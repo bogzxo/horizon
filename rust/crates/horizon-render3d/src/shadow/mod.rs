@@ -11,6 +11,10 @@
 //! - `cull.wgsl` with lights.wgsl finds the clusters for all of these at once, in the light's own detail,
 //! - expand.wgsl and draw.wgsl draw them.
 //!
+//! What moved a short time ago is a mover. The still part of a page that a mover touches is kept in a second, smaller
+//! atlas under the movers, so the next move costs a copy and the movers, not everything else in the page as well. Who
+//! reads shadows only knows the first atlas.
+//!
 //! While nothing changes at all, none of this runs ([`still`]).
 //!
 //! `shadow.wgsl` is what lighting calls. Where a page is missing it takes the next coarser one.
@@ -90,6 +94,12 @@ const AIMS: usize = LEVELS + 4 * LOCAL_VIEWS;
 const COARSER_AT: u64 = (VIRTUAL_PAGES + MAX_LIGHTS) as u64;
 
 const MOST_SLOTS: u32 = 4096;
+/// Pages under the movers, at most, and never more than half of the atlas.
+const MOST_UNDER: u32 = 512;
+/// Frames for which something can be a mover after its last move, with one to spare. `REST` in groups.wgsl.
+const MOVER_FRAMES: u32 = 48;
+/// When no more than this many instances are named as moved, those that are new count as movers at once.
+const NEW_MOVERS: u32 = 1024;
 const BOX_CAP: u32 = 16_384;
 const PAIR_CAP: u32 = 524_288 + 3 * 131_072;
 /// Four lists behind the pairs.
@@ -104,15 +114,20 @@ const MOVED_RANGES: usize = 256;
 const ROW: u32 = 32_768;
 
 // Words of the `state` buffer and masks, as store.wgsl numbers them.
-const STATE_WORDS: u64 = 512;
+const STATE_WORDS: u64 = 1024;
 const S_BOXES: u64 = 2;
 const S_COARSER: u64 = 7;
 const S_SLOT_COUNT: u64 = 136;
 const S_CALM: u64 = 504;
-const M_DRAWN: u64 = 8192;
+const M_DRAWN: u64 = 12_288;
+/// Counters of what goes under the movers.
+const S_UNDER: std::ops::Range<u64> = 640..652;
 const S_JOINED: u64 = 505;
 const ARGS: [&str; 6] = ["touch", "instances", "clusters", "expand", "triangles", "groups"];
 const A_CLEAR: u64 = ARGS.len() as u64;
+const A_DRAWS: u64 = A_CLEAR + 1;
+/// Draws of clusters and triangles for one of the two atlases.
+const DRAW_COUNT: usize = 6;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -166,7 +181,7 @@ struct Shadows {
     range_count: u32,
     group_count: u32,
     page_limit: u32,
-    pad: [u32; 2],
+    under: [u32; 2],
     levels: [SunLevel; LEVELS],
     views: [[u32; 4]; 67],
     stale: [[u32; 4]; 3],
@@ -174,6 +189,8 @@ struct Shadows {
     lights: [MarkLight; SHADOW_LIGHTS],
 }
 const FLAG_SUN: u32 = 1;
+const FLAG_NEW_MOVE: u32 = 2;
+const FLAG_MOVERS: u32 = 4;
 const HOLD_SHIFT: u32 = 8;
 /// Frames a page keeps its place after a pixel wanted it, `[moving, still]` camera. The jitter repeats after eight.
 const HOLD: [u32; 2] = [1, 8];
@@ -183,6 +200,9 @@ struct Pool {
     /// Pages a row and a column of the atlas.
     size: [u32; 2],
     atlas: wgpu::TextureView,
+    /// The same of what is still in pages with movers.
+    under_size: [u32; 2],
+    under: wgpu::TextureView,
     state: wgpu::Buffer,
     masks: wgpu::Buffer,
     slots: wgpu::Buffer,
@@ -191,6 +211,7 @@ struct Pool {
     boxes: wgpu::Buffer,
     casters: wgpu::Buffer,
     groups: wgpu::Buffer,
+    moves: wgpu::Buffer,
     args: wgpu::Buffer,
     /// Of the shadow pages' own culling run.
     visible_clusters: wgpu::Buffer,
@@ -207,18 +228,26 @@ impl Pool {
     fn new(gpu: &Gpu, scene: &mut SceneResources, size: [u32; 2]) -> Self {
         use wgpu::BufferUsages as U;
         let words = |label: &str, count: u64| storage_buffer(gpu, label, count * 4);
-        let atlas = gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("shadow atlas"),
-            size: wgpu::Extent3d { width: size[0] * PAGE_TEXELS, height: size[1] * PAGE_TEXELS, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let atlas = atlas.create_view(&Default::default());
+        let depth = |label, size: [u32; 2]| {
+            let [width, height] = size.map(|pages| pages * PAGE_TEXELS);
+            let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            texture.create_view(&Default::default())
+        };
+        let atlas = depth("shadow atlas", size);
+        let columns = size[0].min(MOST_UNDER);
+        let under_size = [columns, ((size[0] * size[1] / 2).min(MOST_UNDER) / columns).max(1)];
         scene.shadow_atlas = atlas.clone();
         scene.shadow_table = words("shadow page table", COARSER_AT + 1 + u64::from(LOCAL_STRIDE) * LOCAL_VIEWS as u64);
         scene.shadow_views = storage_buffer(gpu, "shadow views", (VIEWS * size_of::<GpuShadowView>()) as u64);
@@ -227,24 +256,27 @@ impl Pool {
         Self {
             size,
             atlas,
+            under_size,
+            under: depth("shadow atlas under the movers", under_size),
             state: words("shadow state", STATE_WORDS),
-            masks: words("shadow page masks", u64::from(MASK_WORDS) * 5),
-            slots: words("shadow slots", u64::from(MOST_SLOTS) * 4),
-            orders: words("shadow orders", u64::from(MOST_SLOTS) * 3 + AIMS as u64 + u64::from(GROUP_CAP)),
+            masks: words("shadow page masks", u64::from(MASK_WORDS) * 9),
+            slots: words("shadow slots", u64::from(MOST_SLOTS + MOST_UNDER) * 4),
+            orders: words("shadow orders", u64::from(MOST_SLOTS) * 3 + AIMS as u64 + u64::from(GROUP_CAP + MOST_UNDER)),
             pairs: words("shadow pairs", u64::from(PAIR_CAP + 4 * LIST_TRIANGLES)),
             boxes: words("moved boxes", u64::from(BOX_CAP) * 8),
             casters: words("shadow casters", u64::from(capacity) * 8),
             groups: words("groups of casters", u64::from(capacity.div_ceil(GROUP)) * 8),
+            moves: words("frames of the last moves", capacity.into()),
             args: gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("shadow arguments"),
-                size: (A_CLEAR + 7) * 16,
+                size: (A_DRAWS + 2 * DRAW_COUNT as u64) * 16,
                 usage: U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC,
                 mapped_at_creation: false,
             }),
             visible_clusters: words("clusters in shadow pages", u64::from(VISIBLE_CAP) * 2),
             raster_list: words("lists of clusters in shadow pages", u64::from(VISIBLE_CAP) * 3),
             counters: words("shadow counters", COUNTER_WORDS.into()),
-            draw_mask: uniform_buffer(gpu, "shadow draw mask", u64::from(MASK_WORDS) * 4),
+            draw_mask: uniform_buffer(gpu, "shadow draw masks", u64::from(MASK_WORDS) * 3 * 4),
             capacity,
         }
     }
@@ -306,6 +338,10 @@ pub struct Shadow {
     frame: Option<u32>,
     /// Frames in which the passes ran. The GPU counts the age of pages in these.
     clock: u32,
+    /// The clock when the world last named something as moved.
+    stirred: Option<u32>,
+    /// What is new in this frame counts as a mover.
+    new_moves: bool,
     still: Still,
     /// The passes don't run in this frame.
     resting: bool,
@@ -353,13 +389,17 @@ impl Kit {
         let stride = gpu.device.limits().min_uniform_buffer_offset_alignment.max(16);
         // Of the first two bins, then of the lists of triangles.
         let list = |list: u32| PAIR_CAP + list * LIST_TRIANGLES;
-        let first_pairs = [0, 524_288, list(0), list(1), list(2), list(3)];
+        let starts = [0, 524_288, list(0), list(1), list(2), list(3)];
+        // What goes under the movers fills the same lists from their ends.
+        let ends = [524_288, 655_360, list(1), list(2), list(3), list(4)];
+        let first_pairs: Vec<_> =
+            starts.map(|at| [at, 0, 0, 0]).into_iter().chain(ends.map(|end| [end - 1, 1, 0, 0])).collect();
         let numbers = |values: &[u32]| values.iter().map(|v| [*v, 0, 0, 0]).collect::<Vec<_>>();
         Self {
             stages: passes::stages(gpu),
             cull_params: parameters(gpu, "shadow culling parameters", stride, &cull_params()),
             sizes: parameters(gpu, "shadow argument steps", stride, &numbers(&[0, 1, 2, 3, 4, 5, 6])),
-            first_pairs: parameters(gpu, "first shadow pairs", stride, &numbers(&first_pairs)),
+            first_pairs: parameters(gpu, "first shadow pairs", stride, &first_pairs),
             stride,
             pool: Pool::new(gpu, scene, size),
         }
@@ -469,6 +509,8 @@ impl Shadow {
             stale: Default::default(),
             frame: None,
             clock: 0,
+            stirred: None,
+            new_moves: false,
             still: Still::default(),
             resting: false,
             may_rest: true,
@@ -618,8 +660,17 @@ impl Shadow {
         let ranges = bytemuck::cast_slice_mut(&mut shadows.ranges);
         [shadows.range_count, shadows.moved_count] = moved_ranges(world, self.instances, all, ranges);
         let count = world.instances.len() as u32;
+        if shadows.moved_count != 0 {
+            self.stirred = Some(self.clock);
+        }
+        self.new_moves = !all && shadows.moved_count <= NEW_MOVERS;
         self.groups = count.max(self.instances).div_ceil(GROUP);
         self.instances = count;
+    }
+
+    /// Whether something may have moved a short time ago. The GPU knows for sure.
+    fn may_have_movers(&self) -> bool {
+        self.stirred.is_some_and(|at| self.clock - at <= MOVER_FRAMES)
     }
 
     /// Fills the uniforms of a camera. Local lights are looked at once a frame, with the first camera.
@@ -637,6 +688,7 @@ impl Shadow {
                 groups: None,
             });
         }
+        let movers = self.may_have_movers();
         let (Some(kit), Some(state)) = (&self.kit, self.cameras.get_mut(ctx.view_index)) else { return };
         let Scratch { page_views, sampled, shadows, .. } = &mut self.scratch;
         let camera = &ctx.view.camera;
@@ -681,7 +733,8 @@ impl Shadow {
                 shadows.levels[level] =
                     SunLevel { moved: change.moved, inside: view.inside, turned: view.turned.into(), pad: [0; 3] };
                 stale[level / 32] &= !(1 << (level % 32));
-                stale[level / 32] |= u32::from(change.stale || forgotten || self.redraw >> level & 1 != 0) << (level % 32);
+                stale[level / 32] |=
+                    u32::from(change.stale || forgotten || self.redraw >> level & 1 != 0) << (level % 32);
                 use_view(shadows, level);
             }
         }
@@ -748,6 +801,8 @@ impl Shadow {
         (shadows.camera, shadows.view_count) = (ctx.view_index as u32, used as u32);
         let hold = HOLD[usize::from(ctx.view.previous == *camera)];
         (shadows.light_count, shadows.flags) = (lights as u32, u32::from(sun) * FLAG_SUN | hold << HOLD_SHIFT);
+        shadows.flags |= u32::from(self.new_moves) * FLAG_NEW_MOVE | u32::from(movers) * FLAG_MOVERS;
+        shadows.under = kit.pool.under_size;
         shadows.instance_count = ctx.world.instances.len() as u32;
         shadows.page_capacity = ctx.scene.capacity.virtual_pages;
         shadows.group_count = shadows.instance_count.div_ceil(GROUP);
@@ -794,17 +849,23 @@ impl Shadow {
         encoder.clear_buffer(&pool.state, (S_BOXES + 1) * 4, Some((S_COARSER - S_BOXES - 1) * 4));
         encoder.copy_buffer_to_buffer(&pool.state, S_COARSER * 4, &scene.shadow_table, COARSER_AT * 4, 4);
         encoder.clear_buffer(&pool.state, S_SLOT_COUNT * 4, Some((S_CALM - S_SLOT_COUNT) * 4));
+        encoder.clear_buffer(&pool.state, S_UNDER.start * 4, Some((S_UNDER.end - S_UNDER.start) * 4));
         encoder.clear_buffer(&pool.masks, 0, None);
         encoder.clear_buffer(&pool.counters, 0, None);
         let begin = |encoder: &'_ mut wgpu::CommandEncoder, label| {
-            encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(label), timestamp_writes: None }).forget_lifetime()
+            encoder
+                .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(label), timestamp_writes: None })
+                .forget_lifetime()
         };
 
         // Which pages are wanted, where they go, and which of them are drawn.
         let mut run = Recorder { pass: begin(encoder, "shadow pages"), kit, groups };
-        if shadows.moved_count != 0 {
+        let movers = self.may_have_movers();
+        if movers {
             if first {
-                run.run(passes::FIND_CASTERS, dispatch_rows(shadows.moved_count));
+                if shadows.moved_count != 0 {
+                    run.run(passes::FIND_CASTERS, dispatch_rows(shadows.moved_count));
+                }
                 let groups = self.groups;
                 run.run(passes::GROUP_BOXES, [groups.min(ROW), groups.div_ceil(ROW)]);
             }
@@ -827,6 +888,9 @@ impl Shadow {
         run.run(passes::LIST_PAGES, words);
         run.run(passes::LIST_SLOTS, slots);
         run.run(passes::ASSIGN, slots);
+        if movers {
+            run.run(passes::UNDER, [(pool.under_size[0] * pool.under_size[1]).div_ceil(64), 1]);
+        }
         run.run(passes::RANK, slots);
         run.run(passes::COLLECT, slots);
         if shadows.light_count != 0 {
@@ -838,7 +902,7 @@ impl Shadow {
         self.mark(encoder, 1);
 
         // The clusters in them. Pages of geometry that are missing go into the camera's list of requests.
-        let mask = u64::from(MASK_WORDS) * 4;
+        let mask = u64::from(MASK_WORDS) * 3 * 4;
         encoder.copy_buffer_to_buffer(&pool.masks, M_DRAWN * 4, &pool.draw_mask, 0, mask);
         let requests = u64::from(C_REQUESTS) * 4;
         encoder.copy_buffer_to_buffer(&scene.counters, requests, &pool.counters, requests, 4);
@@ -852,7 +916,8 @@ impl Shadow {
         for level in 0..ctx.bvh_levels.min(MAX_BVH_LEVELS) {
             let odd = level & 1 == 1;
             run.set(passes::NODES, if odd { PASSES.len() } else { passes::NODES }, Some(level));
-            run.pass.dispatch_workgroups_indirect(&scene.node_args[usize::from(odd)], u64::from(C_NODES_P1 + level) * 16);
+            run.pass
+                .dispatch_workgroups_indirect(&scene.node_args[usize::from(odd)], u64::from(C_NODES_P1 + level) * 16);
         }
         run.size(2);
         run.indirect(passes::CLUSTERS, Some(MAX_BVH_LEVELS), 2);
@@ -865,26 +930,36 @@ impl Shadow {
         encoder.copy_buffer_to_buffer(&pool.counters, requests, &scene.counters, requests, 4);
         self.mark(encoder, 2);
 
-        let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("shadow pages"),
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &pool.atlas,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
-                stencil_ops: None,
-            }),
-            ..Default::default()
-        });
-        for stage in passes::CLEAR..PASSES.len() {
-            let Pipeline::Draw(pipeline) = &kit.stages[stage].pipeline else { continue };
-            render.set_pipeline(pipeline);
-            let bin = stage.saturating_sub(passes::DRAWS) as u32;
-            for (number, group) in groups[stage].iter().enumerate() {
-                let offset = [bin * kit.stride];
-                render.set_bind_group(number as u32, group, if number == 0 { &offset } else { &[] });
+        // Under the movers first, because the atlas takes pages from there.
+        for under in [true, false].into_iter().skip(usize::from(!movers)) {
+            let mut render = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some(if under { "under the movers" } else { "shadow pages" }),
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: if under { &pool.under } else { &pool.atlas },
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            let mut draw = |stage: usize, list: usize, args: u64| {
+                let Pipeline::Draw(pipeline) = &kit.stages[stage].pipeline else { return };
+                render.set_pipeline(pipeline);
+                for (number, group) in groups[stage].iter().enumerate() {
+                    let offset = [list as u32 * kit.stride];
+                    render.set_bind_group(number as u32, group, if number == 0 { &offset } else { &[] });
+                }
+                render.draw_indirect(&pool.args, args * 16);
+            };
+            let [clear, copy] = if under { [passes::CLEAR_UNDER, passes::FILL] } else { [passes::CLEAR, passes::OVER] };
+            draw(clear, 0, A_CLEAR);
+            if movers {
+                draw(copy, 0, A_CLEAR);
             }
-            render.draw_indirect(&pool.args, (A_CLEAR + (stage - passes::CLEAR) as u64) * 16);
+            let first = usize::from(under) * DRAW_COUNT;
+            for list in 0..DRAW_COUNT {
+                draw(passes::DRAWS + list, first + list, A_DRAWS + (first + list) as u64);
+            }
         }
-        drop(render);
         self.mark(encoder, 3);
     }
 }

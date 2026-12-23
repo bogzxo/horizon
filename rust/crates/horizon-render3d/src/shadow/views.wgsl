@@ -8,6 +8,9 @@
 //
 // Pages are drawn for "aims": a level of the sun, or a level of a local light's view. The first 266 aims have the
 // numbers of the views, the finest level of local ones, and after them come 256 for each coarser level.
+//
+// Things that moved a short time ago are "movers". A page they touch has its still part in a second, smaller atlas,
+// "under" the movers. So when they move on, it is copied from there and only the movers are drawn again.
 struct PageView {                     // 112 bytes
     view_proj: mat4x4<f32>,           // relative to `origin` -> clip
     origin: vec3<f32>, lod_scale: f32,                       // in world space
@@ -27,7 +30,7 @@ struct Shadows {
     frame: u32, slots: u32, columns: u32, rows: u32,         // of the atlas, in pages
     camera: u32, view_count: u32, light_count: u32, flags: u32,
     instance_count: u32, page_capacity: u32, moved_count: u32, range_count: u32,
-    group_count: u32, page_limit: u32, pad0: u32, pad1: u32,
+    group_count: u32, page_limit: u32, under_columns: u32, under_rows: u32,   // of the atlas under the movers
     levels: array<SunLevel, 10>,
     views: array<vec4<u32>, 67>,      // the views in use, `view_count` numbers
     stale: array<vec4<u32>, 3>,       // a bit for each view that has to be drawn again as a whole
@@ -36,10 +39,16 @@ struct Shadows {
 }
 @group(0) @binding(0) var<uniform> page_views: array<PageView, 266>;
 @group(0) @binding(1) var<uniform> shadows: Shadows;
-/// The pages that are drawn in this frame, a bit each.
-@group(0) @binding(3) var<uniform> draw_mask: array<vec4<u32>, 512>;
+/// Three masks with a bit a page: those drawn in this frame, those that want what is still, and those that want it in
+/// the atlas under the movers.
+@group(0) @binding(3) var<uniform> draw_mask: array<vec4<u32>, 1536>;
+const DRAWN_ANY = 0u; const DRAWN_STILL = 512u; const DRAWN_UNDER = 1024u;
 
 const FLAG_SUN = 1u;
+/// What is new in this frame counts as a mover from the start.
+const FLAG_NEW_MOVE = 2u;
+/// There may be movers, so the atlas under them is in use.
+const FLAG_MOVERS = 4u;
 /// From this bit of `flags` on: for how many frames a page keeps its place after a pixel wanted it.
 const HOLD_SHIFT = 8u;
 const PAGE = 128u;
@@ -51,12 +60,15 @@ const LOCAL_LEVELS = 4u; const LOCAL_SIDE = 8u;
 const NOT_A_PAGE = 0xffffffffu;
 /// Where the view's number starts in the `instance` of work items and visible clusters.
 const VIEW_SHIFT = 20u;
+/// The bit of a mover in there. Between the two is the aim.
+const MOVER = 0x80000000u;
+fn aim_in(instance: u32) -> u32 { return (instance & ~MOVER) >> VIEW_SHIFT; }
 /// Workgroups in a row of a dispatch, whose sides must not pass 65,535.
 const ROW = 32768u;
 
 /// The number of an invocation in a dispatch of rows with 64 invocations a group.
 fn number(group: vec3<u32>, local: u32) -> u32 { return (group.y * ROW + group.x) * 64u + local; }
-fn is_drawn(page: u32) -> bool { return ((draw_mask[page / 128u][page / 32u % 4u] >> (page % 32u)) & 1u) != 0u; }
+fn is_drawn(mask: u32, page: u32) -> bool { return ((draw_mask[mask + page / 128u][page / 32u % 4u] >> (page % 32u)) & 1u) != 0u; }
 
 fn view_of_aim(aim: u32) -> u32 { return select(LEVELS + (aim - LEVELS) % LOCAL_VIEWS, aim, aim < LEVELS); }
 /// 0 is the finest. The sun's levels are views of their own.

@@ -1,10 +1,13 @@
 // draw.wgsl: draws clusters into pages of the atlas, by vertex pulling and with depth only. An instance of a draw
 // is a pair of a visible cluster and a slot, or the draw is a list of single triangles. Goes after common.wgsl, types.wgsl, geometry.wgsl, raster.wgsl,
 // resolve.wgsl, views.wgsl and store.wgsl. From raster.wgsl it takes the alpha test.
+/// Where a list starts, and 1 behind it when it goes backwards, as those under the movers do.
 @group(0) @binding(2) var<uniform> first_pair: vec4<u32>;
+fn listed_at(number: u32) -> u32 { return select(first_pair.x + number, first_pair.x - number, first_pair.y != 0u); }
 @group(1) @binding(5) var<storage, read> page_pairs: array<u32>;
 @group(1) @binding(6) var<storage, read> page_slots_drawn: array<Slot>;
 @group(1) @binding(7) var<storage, read> drawn_order: array<u32>;
+@group(1) @binding(8) var tiles_from: texture_depth_2d;
 
 // `@invariant`, so that a cluster gives the same depths whichever of the pipelines draws it.
 struct PageOut {
@@ -18,29 +21,66 @@ struct MaskedPageOut {
     @location(2) uv: vec2<f32>,
 }
 
-fn atlas_size() -> vec2<f32> { return vec2<f32>(vec2<u32>(shadows.columns, shadows.rows) * PAGE); }
-fn corner_of(slot: u32) -> vec2<u32> { return vec2<u32>(slot % shadows.columns, slot / shadows.columns); }
-
-/// Sets the pages that are drawn back to nothing.
-@vertex
-fn vs_clear(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> @builtin(position) vec4<f32> {
-    let slot = drawn_order[O_DRAWN + instance];
-    let at = vec2<f32>((corner_of(slot) + vec2<u32>((0x1au >> vertex) & 1u, (0x34u >> vertex) & 1u)) * PAGE) / atlas_size();
-    return vec4<f32>(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, 0.0, 1.0);
+/// Texels of the atlas, or of the one under the movers.
+fn atlas_size(under: bool) -> vec2<f32> {
+    return vec2<f32>(select(vec2<u32>(shadows.columns, shadows.rows), vec2<u32>(shadows.under_columns, shadows.under_rows), under) * PAGE);
+}
+fn corner_of(slot: u32, under: bool) -> vec2<u32> {
+    if !under { return vec2<u32>(slot % shadows.columns, slot / shadows.columns); }
+    let place = under_in(page_slots_drawn[slot]) - 1u;
+    return vec2<u32>(place % shadows.under_columns, place / shadows.under_columns);
 }
 
-/// A page's piece of its view, as the part of the atlas it is drawn to.
-struct Window { m: mat4x4<f32>, origin: vec3<f32>, scale: vec2<f32>, offset: vec2<f32>, corner: vec2<u32>, sun: bool }
-fn window_of(slot: u32) -> Window {
-    let page = page_slots_drawn[slot].page - 1u;
+/// A square over a page, or none when the page isn't drawn in one of these ways, a bit for each DRAW_.
+fn tile(vertex: u32, instance: u32, ways: u32, under: bool) -> vec4<f32> {
+    let entry = drawn_order[O_DRAWN + instance];
+    if ((ways >> (entry >> 12u)) & 1u) == 0u { return OUTSIDE; }
+    let corner = corner_of(entry & 4095u, under) + vec2<u32>((0x1au >> vertex) & 1u, (0x34u >> vertex) & 1u);
+    let at = vec2<f32>(corner * PAGE) / atlas_size(under);
+    return vec4<f32>(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, 0.0, 1.0);
+}
+/// Set pages back to nothing.
+@vertex
+fn vs_clear(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> @builtin(position) vec4<f32> {
+    return tile(vertex, instance, 1u << DRAW_WHOLE, false);
+}
+@vertex
+fn vs_clear_under(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> @builtin(position) vec4<f32> {
+    return tile(vertex, instance, 1u << DRAW_BUILD, true);
+}
+/// Copy pages from one atlas to the other. WebGPU copies depth only as a whole texture.
+struct TileOut { @builtin(position) clip: vec4<f32>, @location(0) @interpolate(flat, first) by: vec2<i32> }
+fn tile_from(vertex: u32, instance: u32, ways: u32, under: bool) -> TileOut {
+    let clip = tile(vertex, instance, ways, under);
+    if clip.x > 1.0 { return TileOut(clip, vec2<i32>(0)); }
+    let slot = drawn_order[O_DRAWN + instance] & 4095u;
+    return TileOut(clip, (vec2<i32>(corner_of(slot, !under)) - vec2<i32>(corner_of(slot, under))) * i32(PAGE));
+}
+@vertex
+fn vs_fill(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> TileOut {
+    return tile_from(vertex, instance, 1u << DRAW_FILL, true);
+}
+@vertex
+fn vs_over(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> TileOut {
+    return tile_from(vertex, instance, (1u << DRAW_OVER) | (1u << DRAW_BUILD) | (1u << DRAW_FILL), false);
+}
+@fragment
+fn fs_tile(in: TileOut) -> @builtin(frag_depth) f32 {
+    return textureLoad(tiles_from, vec2<i32>(in.clip.xy) + in.by, 0);
+}
+
+/// A page's piece of its view, as the part of an atlas it is drawn to.
+struct Window { m: mat4x4<f32>, origin: vec3<f32>, scale: vec2<f32>, offset: vec2<f32>, corner: vec2<u32>, sun: bool, size: vec2<f32> }
+fn window_of(pulled: Pulled) -> Window {
+    let page = page_slots_drawn[pulled.slot].page - 1u;
     let view_number = view_of(page);
     let place = place_of(view_number, page);
-    let corner = corner_of(slot);
-    let size = atlas_size();
+    let corner = corner_of(pulled.slot, pulled.under);
+    let size = atlas_size(pulled.under);
     let side = f32(place.z * PAGE);
     let shift = side + 2.0 * (vec2<f32>(corner * PAGE) - vec2<f32>(place.xy * PAGE));
     return Window(page_views[view_number].view_proj, page_views[view_number].origin, vec2<f32>(side) / size,
-        vec2<f32>(shift.x / size.x - 1.0, 1.0 - shift.y / size.y), corner, page_views[view_number].kind == 0u);
+        vec2<f32>(shift.x / size.x - 1.0, 1.0 - shift.y / size.y), corner, page_views[view_number].kind == 0u, size);
 }
 /// Clip coordinates of the atlas.
 fn into_atlas(window: Window, world: vec3<f32>) -> vec4<f32> {
@@ -50,33 +90,34 @@ fn into_atlas(window: Window, world: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(clip.xy * window.scale + window.offset * clip.w, z, clip.w);
 }
 
-struct Pulled { item: GpuVisibleCluster, data: u32, corners: vec3<u32>, slot: u32, material: u32 }
+struct Pulled { item: GpuVisibleCluster, data: u32, corners: vec3<u32>, slot: u32, material: u32, under: bool }
 fn pull_listed(place: u32) -> Pulled {
-    let listed = page_pairs[first_pair.x + place];
+    let listed = page_pairs[listed_at(place)];
     return pull_page(page_pairs[FAR_PAIRS + (listed >> 7u)], listed & 127u);
 }
 fn pull_page(pair: u32, index: u32) -> Pulled {
     var item = visible_clusters[pair & 0x7ffffu];
     item.instance &= (1u << VIEW_SHIFT) - 1u;
-    let slot = pair >> 19u;
-    if index >= triangle_count(item.cluster) { return Pulled(item, NONE, vec3<u32>(0u), slot, 0u); }
+    let slot = (pair & ~PAIR_UNDER) >> PAIR_SLOT;
+    let under = (pair & PAIR_UNDER) != 0u;
+    if index >= triangle_count(item.cluster) { return Pulled(item, NONE, vec3<u32>(0u), slot, 0u, under); }
     let data = cluster_data(item.cluster);
     let t = triangle(item.cluster, data, index);
     var corners = t.vertices;
     if (instances[item.instance].flags & INSTANCE_MIRRORED) != 0u { corners = corners.xzy; }
-    return Pulled(item, data, corners, slot, instances[item.instance].material_base + t.material_slot);
+    return Pulled(item, data, corners, slot, instances[item.instance].material_base + t.material_slot, under);
 }
 const OUTSIDE = vec4<f32>(2.0, 2.0, 0.0, 1.0);
 
 fn whole(pulled: Pulled, corner: u32) -> PageOut {
     if pulled.data == NONE { return PageOut(OUTSIDE, vec2<u32>(0u)); }
-    let window = window_of(pulled.slot);
+    let window = window_of(pulled);
     let world = to_world(instances[pulled.item.instance].world, position(pulled.data, pulled.corners[corner]));
     return PageOut(into_atlas(window, world), window.corner);
 }
 fn whole_masked(pulled: Pulled, corner: u32) -> MaskedPageOut {
     if pulled.data == NONE { return MaskedPageOut(OUTSIDE, vec2<u32>(0u), 0u, vec2<f32>(0.0)); }
-    let window = window_of(pulled.slot);
+    let window = window_of(pulled);
     let which = pulled.corners[corner];
     let world = to_world(instances[pulled.item.instance].world, position(pulled.data, which));
     return MaskedPageOut(into_atlas(window, world), window.corner, pulled.material, uv_of(pulled.item.cluster, pulled.data, which));
@@ -84,11 +125,11 @@ fn whole_masked(pulled: Pulled, corner: u32) -> MaskedPageOut {
 
 @vertex
 fn vs_page(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> PageOut {
-    return whole(pull_page(page_pairs[first_pair.x + instance], vertex / 3u), vertex % 3u);
+    return whole(pull_page(page_pairs[listed_at(instance)], vertex / 3u), vertex % 3u);
 }
 @vertex
 fn vs_page_masked(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> MaskedPageOut {
-    return whole_masked(pull_page(page_pairs[first_pair.x + instance], vertex / 3u), vertex % 3u);
+    return whole_masked(pull_page(page_pairs[listed_at(instance)], vertex / 3u), vertex % 3u);
 }
 @vertex
 fn vs_page_one(@builtin(vertex_index) vertex: u32) -> PageOut {
@@ -117,18 +158,19 @@ fn cut_edge(a: Corner, b: Corner, da: f32, db: f32) -> Corner {
     return Corner(a.clip + (b.clip - a.clip) * t, a.uv + (b.uv - a.uv) * t);
 }
 /// The sides of a page and a little around it. A corner is inside where the products with its (x, y, w) are positive.
-fn page_sides(corner: vec2<u32>, margin: f32) -> array<vec3<f32>, 4> {
-    let size = atlas_size();
+fn page_sides(window: Window, margin: f32) -> array<vec3<f32>, 4> {
+    let size = window.size;
+    let corner = window.corner;
     let lo = (vec2<f32>(corner * PAGE) - margin) / size;
     let hi = (vec2<f32>((corner + 1u) * PAGE) + margin) / size;
     return array<vec3<f32>, 4>(vec3<f32>(1.0, 0.0, 1.0 - 2.0 * lo.x), vec3<f32>(-1.0, 0.0, 2.0 * hi.x - 1.0),
         vec3<f32>(0.0, -1.0, 1.0 - 2.0 * lo.y), vec3<f32>(0.0, 1.0, 2.0 * hi.y - 1.0));
 }
 /// Corner `wanted` of the fan that is left of a triangle. `w` of the position is -1 for none.
-fn cut_triangle(corners: array<Corner, 3>, corner: vec2<u32>, wanted: u32) -> Corner {
+fn cut_triangle(corners: array<Corner, 3>, window: Window, wanted: u32) -> Corner {
     for (var i = 0u; i < 3u; i++) { polygon[i] = corners[i]; }
     var count = 3u;
-    var sides = page_sides(corner, CUT_MARGIN);
+    var sides = page_sides(window, CUT_MARGIN);
     for (var e = 0u; e < 4u; e++) {
         let edge = sides[e];
         var next: array<Corner, 8>;
@@ -163,15 +205,15 @@ fn corners_of(pulled: Pulled, window: Window, with_uv: bool) -> array<Corner, 3>
 fn vs_page_cut(@builtin(vertex_index) vertex: u32) -> PageOut {
     let pulled = pull_listed(vertex / 15u);
     if pulled.data == NONE { return PageOut(OUTSIDE, vec2<u32>(0u)); }
-    let window = window_of(pulled.slot);
-    return PageOut(cut_triangle(corners_of(pulled, window, false), window.corner, vertex % 15u).clip, window.corner);
+    let window = window_of(pulled);
+    return PageOut(cut_triangle(corners_of(pulled, window, false), window, vertex % 15u).clip, window.corner);
 }
 @vertex
 fn vs_page_cut_masked(@builtin(vertex_index) vertex: u32) -> MaskedPageOut {
     let pulled = pull_listed(vertex / 15u);
     if pulled.data == NONE { return MaskedPageOut(OUTSIDE, vec2<u32>(0u), 0u, vec2<f32>(0.0)); }
-    let window = window_of(pulled.slot);
-    let corner = cut_triangle(corners_of(pulled, window, true), window.corner, vertex % 15u);
+    let window = window_of(pulled);
+    let corner = cut_triangle(corners_of(pulled, window, true), window, vertex % 15u);
     return MaskedPageOut(corner.clip, window.corner, pulled.material, corner.uv);
 }
 
@@ -187,7 +229,7 @@ fn fs_page_masked(in: MaskedPageOut, @builtin(front_facing) front: bool) {
 
 /// Texels a triangle may reach out of its page and still be drawn whole.
 const WHOLE_MARGIN = 64.0;
-struct FarPairs { opaque_count: u32, masked_count: u32 }
+struct FarPairs { over: vec2<u32>, under: vec2<u32> }     // of each opaque ones and masked ones
 var<workgroup> far_pairs: FarPairs;
 var<workgroup> kept: array<atomic<u32>, 2>;
 var<workgroup> kept_from: array<u32, 2>;
@@ -197,37 +239,45 @@ var<workgroup> kept_from: array<u32, 2>;
 @compute @workgroup_size(128)
 fn cs_triangles(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
     if local == 0u {
-        far_pairs = FarPairs(min(atomicLoad(&state[S_PAIRS + 2u]), pairs_cap(2u)), min(atomicLoad(&state[S_PAIRS + 3u]), pairs_cap(3u)));
+        far_pairs.over = min(vec2<u32>(atomicLoad(&state[S_PAIRS + 2u]), atomicLoad(&state[S_PAIRS + 3u])), vec2<u32>(OTHER_PAIRS));
+        far_pairs.under = min(vec2<u32>(atomicLoad(&state[S_UNDER_PAIRS + 2u]), atomicLoad(&state[S_UNDER_PAIRS + 3u])), vec2<u32>(OTHER_PAIRS));
     }
     let far = workgroupUniformLoad(&far_pairs);
-    let number = group.y * ROW + group.x;
-    let masked = u32(number >= far.opaque_count);
-    let pair = select(number, number - far.opaque_count + OTHER_PAIRS, masked == 1u);
+    var number = group.y * ROW + group.x;
+    let over = far.over.x + far.over.y;
+    let under = number >= over;
+    if under { number -= over; }
+    let counts = select(far.over, far.under, under);
+    let masked = u32(number >= counts.x);
+    if masked == 1u { number -= counts.x; }
+    let pair = masked * OTHER_PAIRS + select(number, OTHER_PAIRS - 1u - number, under);
     var kind = NONE;
     var place = 0u;
-    if number < far.opaque_count + far.masked_count {
+    if number < select(counts.x, counts.y, masked == 1u) {
         let pulled = pull_page(pairs[FAR_PAIRS + pair], local);
         if pulled.data != NONE {
-            let window = window_of(pulled.slot);
-            kind = kind_of(corners_of(pulled, window, false), window.corner);
+            let window = window_of(pulled);
+            kind = kind_of(corners_of(pulled, window, false), window);
         }
         if kind != NONE { place = atomicAdd(&kept[kind], 1u); }
     }
     workgroupBarrier();
     if local < 2u {
         let count = atomicLoad(&kept[local]);
-        if count != 0u { kept_from[local] = atomicAdd(&state[S_TRIANGLES + local * 2u + masked], count); }
+        if count != 0u { kept_from[local] = atomicAdd(&state[select(S_TRIANGLES, S_UNDER_TRIANGLES, under) + local * 2u + masked], count); }
     }
     workgroupBarrier();
     if kind == NONE { return; }
     place += kept_from[kind];
-    if place < LIST_TRIANGLES { pairs[triangles_from(kind * 2u + masked) + place] = (pair << 7u) | local; }
+    if place < LIST_TRIANGLES {
+        pairs[triangles_from(kind * 2u + masked) + select(place, LIST_TRIANGLES - 1u - place, under)] = (pair << 7u) | local;
+    }
 }
 /// 0 for a triangle that can be drawn whole, 1 for one to be cut, NONE for one that doesn't touch the page.
-fn kind_of(corners: array<Corner, 3>, corner: vec2<u32>) -> u32 {
+fn kind_of(corners: array<Corner, 3>, window: Window) -> u32 {
     let m = mat3x3<f32>(corners[0].clip.xyw, corners[1].clip.xyw, corners[2].clip.xyw);
-    var near = page_sides(corner, CUT_MARGIN);
-    var far = page_sides(corner, WHOLE_MARGIN);
+    var near = page_sides(window, CUT_MARGIN);
+    var far = page_sides(window, WHOLE_MARGIN);
     var kind = 0u;
     for (var e = 0u; e < 4u; e++) {
         if all(near[e] * m < vec3<f32>(0.0)) { return NONE; }

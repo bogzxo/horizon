@@ -3,16 +3,25 @@
 struct Slot {                         // a page of the atlas
     page: u32,                        // virtual page + 1, 0 for none
     used: u32,                        // the last frame somebody wanted it
-    priority: u32,
+    priority: u32,                    // the lower 8 bits, and above them its place under the movers + 1, 0 for none
     state: u32,                       // SLOT_ bits, from bit 8 on its bucket in the order of eviction, and from
 }                                     // bit 16 on for how many frames it has waited to be drawn
 fn bucket_in(state: u32) -> u32 { return (state >> 8u) & 255u; }
-struct CasterBox { center: vec3<f32>, pad0: u32, extent: vec3<f32>, pad1: u32 }
-struct Group { lo: vec3<f32>, changed: atomic<u32>, hi: vec3<f32>, full: u32 }   // `full` is 0 without a caster
+fn priority_in(slot: Slot) -> u32 { return slot.priority & 255u; }
+fn under_in(slot: Slot) -> u32 { return slot.priority >> 8u; }
+struct CasterBox { center: vec3<f32>, kind: u32, extent: vec3<f32>, pad1: u32 }
+const BOX_STILL = 1u;                 // of something in the still part of pages that came or left
+const BOX_MOVER = 2u;                 // where a mover is or was
+const BOX_SETTLED = 4u;               // of a mover that belongs to the still part from now on
+struct Group {
+    lo: vec3<f32>, changed: atomic<u32>,          // bit 0 for any change, and from bit 1 on the kinds of box
+    hi: vec3<f32>, full: u32,                     // GROUP_ bits, 0 without a caster
+}
+const GROUP_FULL = 1u; const GROUP_MOVES = 2u;
 struct Caster { center: vec3<f32>, key: u32, extent: vec3<f32>, key2: u32 }   // both keys 0: throws no shadow
 
-@group(3) @binding(16) var<storage, read_write> state: array<atomic<u32>, 512>;
-@group(3) @binding(17) var<storage, read_write> masks: array<atomic<u32>, 10240>;
+@group(3) @binding(16) var<storage, read_write> state: array<atomic<u32>, 1024>;
+@group(3) @binding(17) var<storage, read_write> masks: array<atomic<u32>, 18432>;
 @group(3) @binding(18) var<storage, read_write> slots: array<Slot>;
 @group(3) @binding(19) var<storage, read_write> orders: array<u32>;
 /// `shadow_table` of shadow.wgsl. A page is in it only while what the atlas holds is right.
@@ -23,8 +32,10 @@ const ANSWERS = 66561u;               // in `pages`, `SHADOW_ANSWERS` of shadow.
 @group(3) @binding(23) var<storage, read_write> casters: array<Caster>;
 @group(3) @binding(25) var<storage, read_write> groups: array<Group>;
 @group(3) @binding(24) var<storage, read_write> args: array<vec4<u32>>;
+/// For each instance the frame in which it last moved, + 1, or 0 for one that belongs to the still part of pages.
+@group(3) @binding(26) var<storage, read_write> moves: array<u32>;
 
-// Words of `state`. The first two, S_COARSER, S_ROUGH and S_CALM last from frame to frame, S_BOXES and S_JOINED are cleared once
+// Words of `state`. The first two, S_COARSER, S_ROUGH, S_MIXED, S_CALM and the last three last from frame to frame, S_BOXES and S_JOINED are cleared once
 // a frame, and the rest is cleared for each camera.
 const S_BUDGET = 0u; const S_OVERFLOW = 1u; const S_BOXES = 2u;
 const S_DRAWN = 3u; const S_BUSY = 4u; const S_REQUESTS = 5u; const S_USED = 6u;
@@ -41,19 +52,40 @@ const S_GROUPS = 293u;                // groups of instances to look at
 const S_RANK_COUNT = 300u; const S_RANK_NEXT = 332u;         // + rank
 const S_JOINED = 505u;                // boxes around groups, instead of S_BOXES when those were too many
 const S_CALM = 504u;                  // times in a row that a camera had nothing to draw and nothing to wait for
+const S_MIXED = 512u;                 // a bit for each slot with a mover in what the atlas holds
+const S_SETTLED = 640u;               // movers that came to rest in this frame
+const S_UNDER_PAIRS = 644u;           // + bin, from the end of the same lists on
+const S_UNDER_TRIANGLES = 648u;       // + list
+const S_UNDER_FREE = 652u; const S_UNDER_TAKEN = 653u;       // places under the movers
+const S_UNDER_SHORT = 654u;           // not 0 when there were too few
 
 // Masks, a bit a virtual page.
 const MASK = 2048u;                   // words
 const M_WANTED = 0u;                  // by a pixel
 const M_ABOVE = 2048u;                // to stand in for a finer page
-const M_TOUCHED = 4096u;              // by something that moved
-const M_RESIDENT = 6144u;
-const M_DRAWN = 8192u;
+const M_TOUCHED = 4096u;              // by a change of what is still
+const M_STIRRED = 6144u;              // by a mover
+const M_SETTLED = 8192u;              // by a mover that came to rest
+const M_RESIDENT = 10240u;
+const M_DRAWN = 12288u;               // these three are `draw_mask`
+const M_STILL = 14336u;
+const M_UNDER = 16384u;
 
 const SLOT_STALE = 1u;                // has to be drawn before anything reads it
 const SLOT_ROUGH = 2u;                // drawn while finer geometry was missing
 const SLOT_DRAWN = 4u;                // in the last run
+const SLOT_FRESH = 8u;                // stale, and what is still has to be drawn too
+const SLOT_MIXED = 16u;               // the atlas holds a mover in it
+const SLOT_KEPT = 32u;                // its place under the movers holds what is still
+const SLOT_STIRRED = 64u;             // stale because of a mover
 const MOST_SLOTS = 4096u;
+/// Behind the slots of the atlas come those under the movers: `used`, and in `priority` the slot it is for + 1.
+const UNDER_SLOTS = 4096u;
+// How a page is drawn, from bit 12 on of its entry at O_DRAWN.
+const DRAW_WHOLE = 0u;                // all of it into the atlas
+const DRAW_OVER = 1u;                 // what is still is copied from under the movers
+const DRAW_BUILD = 2u;                // what is still is drawn there first
+const DRAW_FILL = 3u;                 // the atlas has only what is still, so that is copied there first
 const O_SLOTS = 0u; const O_ASKED = 4096u; const O_DRAWN = 8192u; const O_BUSY = 12288u;   // parts of `orders`
 const PRIORITIES = 24u; const BUCKETS = 32u;
 const RANKS = 32u;
@@ -76,11 +108,14 @@ fn page_budget() -> u32 { return min(atomicLoad(&state[S_BUDGET]), shadows.page_
 // Instances are looked at in groups of 64. A list in `orders` has the aim, and from bit 0 on the group.
 const GROUP = 64u; const GROUP_SHIFT = 14u;
 const O_GROUPS = 13322u; const GROUP_CAP = 262144u;
+const O_FREE = 275466u;               // places under the movers
 
-// Four lists of (visible cluster, slot): opaque, masked, then both for clusters that reach far out of the page.
+// Four lists of (visible cluster, slot): opaque, masked, then both for clusters that reach far out of the page. What
+// is drawn under the movers has bit 31 and fills each list from its end.
 const SMALL_PAIRS = 524288u; const OTHER_PAIRS = 131072u;
 fn pairs_from(bin: u32) -> u32 { return select(SMALL_PAIRS + (bin - 1u) * OTHER_PAIRS, 0u, bin == 0u); }
 fn pairs_cap(bin: u32) -> u32 { return select(OTHER_PAIRS, SMALL_PAIRS, bin == 0u); }
+const PAIR_SLOT = 19u; const PAIR_UNDER = 0x80000000u;
 // Behind them in the same buffer, the triangles of the clusters that reach far, four lists as well: opaque, masked,
 // then both for triangles that reach far themselves and have to be cut. The upper bits of a word are the number of
 // the pair, counted from FAR_PAIRS, and the lower 7 that of the triangle.
@@ -92,3 +127,4 @@ fn triangles_from(list: u32) -> u32 { return FIRST_TRIANGLE + list * LIST_TRIANG
 const A_TOUCH = 0u; const A_INSTANCES = 1u; const A_CLUSTERS = 2u; const A_EXPAND = 3u;
 const A_TRIANGLES = 4u; const A_GROUPS = 5u; const A_CLEAR = 6u;
 const A_DRAWS = 7u;                   // the first two bins, then the lists of triangles
+const A_UNDER_DRAWS = 13u;            // the same under the movers
