@@ -5,7 +5,7 @@
 //! leaves room for them. Nowhere else has such controls to leave room for.
 //!
 //! C# reads the buttons' frames from AppKit; `winit` 0.30 has no such query, so the numbers here
-//! are AppKit's standard placement of the three buttons in a titled window, in points.
+//! are AppKit's placement of the three buttons in the compact bar the window gets, in points.
 
 /// What the frame controls cover of the window's top edge, in logical points. Multiply by the
 /// display scale ([`Self::scaled`]) for the window's pixels.
@@ -29,11 +29,11 @@ impl FrameInsets {
         exact: false,
     };
 
-    /// AppKit's close, minimise and zoom buttons of a window with a title bar of the standard
-    /// height, as macOS 11 and later place them.
+    /// AppKit's close, minimise and zoom buttons in the compact bar of a window with a toolbar. Measured on macOS 27,
+    /// the last one ends at 72 and their middle is 20 from the top.
     pub const MACOS_TRAFFIC_LIGHTS: Self = Self {
-        leading: 70.0,
-        height: 28.0,
+        leading: 72.0,
+        height: 40.0,
         trailing: 12.0,
         exact: false,
     };

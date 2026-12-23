@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use horizon_input::Key;
+use horizon_input::{Key, Modifiers};
 
 /// How a command's shortcut behaves relative to text input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -17,9 +17,12 @@ pub enum KeyUse {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct KeyStroke {
     pub key: Key,
+    /// The key a system gives its shortcuts: Command on macOS, Control elsewhere.
     pub control: bool,
     pub shift: bool,
     pub alt: bool,
+    /// Control itself on macOS, written `RawCtrl`. Never set elsewhere.
+    pub raw_control: bool,
 }
 
 impl KeyStroke {
@@ -29,6 +32,64 @@ impl KeyStroke {
             control,
             shift,
             alt,
+            raw_control: false,
+        }
+    }
+
+    /// The stroke of a key that went down while `held` were.
+    pub const fn pressed(key: Key, held: Modifiers) -> Self {
+        Self::pressed_on(cfg!(target_os = "macos"), key, held)
+    }
+
+    const fn pressed_on(mac: bool, key: Key, held: Modifiers) -> Self {
+        // macOS takes these for itself together with Command. Every editor there has them with Control.
+        let stays_with_control = matches!(key, Key::Space | Key::Tab | Key::GraveAccent);
+        Self {
+            key,
+            control: if mac {
+                held.super_key || held.control && stays_with_control
+            } else {
+                held.control
+            },
+            shift: held.shift,
+            alt: held.alt,
+            raw_control: mac && held.control && !stays_with_control,
+        }
+    }
+}
+
+/// How far a key goes that moves the caret or deletes beside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaretReach {
+    /// One letter, or one line with Up and Down.
+    One,
+    Word,
+    /// To the start or the end of the line.
+    Line,
+    /// To the start or the end of the text.
+    Text,
+}
+
+impl CaretReach {
+    /// What `key` with `held` reaches on this system. macOS goes by words with Option and to the ends of
+    /// the line and the text with Command, the others go by words with Control and have Home and End.
+    pub const fn of(key: Key, held: Modifiers) -> Self {
+        Self::on(cfg!(target_os = "macos"), key, held)
+    }
+
+    const fn on(mac: bool, key: Key, held: Modifiers) -> Self {
+        let primary = if mac { held.super_key } else { held.control };
+        match key {
+            Key::Left | Key::Right | Key::Backspace | Key::Delete => match (mac, primary) {
+                (true, true) => Self::Line,
+                (true, false) if held.alt => Self::Word,
+                (false, true) => Self::Word,
+                _ => Self::One,
+            },
+            Key::Up | Key::Down if mac && primary => Self::Text,
+            Key::Home | Key::End if primary => Self::Text,
+            Key::Home | Key::End => Self::Line,
+            _ => Self::One,
         }
     }
 }
@@ -145,10 +206,13 @@ pub fn parse_key_stroke(written: &str) -> Option<KeyStroke> {
     let mut control = false;
     let mut shift = false;
     let mut alt = false;
+    let mut raw_control = false;
     let mut key: Option<Key> = None;
     for part in written.split('+').map(str::trim).filter(|p| !p.is_empty()) {
         match part.to_ascii_lowercase().as_str() {
             "ctrl" | "control" | "cmd" | "command" | "primary" => control = true,
+            "rawctrl" if cfg!(target_os = "macos") => raw_control = true,
+            "rawctrl" => control = true,
             "shift" => shift = true,
             "alt" | "option" => alt = true,
             _ => {
@@ -159,11 +223,17 @@ pub fn parse_key_stroke(written: &str) -> Option<KeyStroke> {
             }
         }
     }
-    key.map(|k| KeyStroke::new(k, control, shift, alt))
+    key.map(|k| KeyStroke {
+        raw_control,
+        ..KeyStroke::new(k, control, shift, alt)
+    })
 }
 
 pub fn format_key_stroke(stroke: KeyStroke) -> String {
     let mut out = String::new();
+    if stroke.raw_control {
+        out.push_str("RawCtrl+");
+    }
     if stroke.control {
         out.push_str("Ctrl+");
     }
@@ -2449,6 +2519,52 @@ impl ChooserState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn caret_keys_reach_as_far_as_each_system_is_used_to() {
+        use CaretReach::{Line, One, Text, Word};
+        let none = Modifiers::default();
+        let control = Modifiers {
+            control: true,
+            ..none
+        };
+        let alt = Modifiers { alt: true, ..none };
+        let command = Modifiers {
+            super_key: true,
+            ..none
+        };
+        for key in [Key::Left, Key::Right, Key::Backspace, Key::Delete] {
+            let on = |mac: bool| [none, control, alt, command].map(|m| CaretReach::on(mac, key, m));
+            assert_eq!(on(false), [One, Word, One, One], "{key:?}");
+            assert_eq!(on(true), [One, One, Word, Line], "{key:?} on a Mac");
+        }
+        for key in [Key::Up, Key::Down] {
+            let on = |mac: bool| [none, control, alt, command].map(|m| CaretReach::on(mac, key, m));
+            assert_eq!(on(false), [One; 4]);
+            assert_eq!(on(true), [One, One, One, Text]);
+        }
+        assert_eq!(CaretReach::on(false, Key::End, control), Text);
+        assert_eq!(CaretReach::on(true, Key::End, command), Text);
+        assert_eq!(CaretReach::on(true, Key::Home, none), Line);
+    }
+
+    #[test]
+    fn control_on_a_mac_is_a_key_of_its_own() {
+        let control = Modifiers {
+            control: true,
+            ..Modifiers::default()
+        };
+        let back = KeyStroke::pressed_on(true, Key::Minus, control);
+        assert!(back.raw_control && !back.control);
+        assert_eq!(format_key_stroke(back), "RawCtrl+-");
+        let tab = KeyStroke::pressed_on(true, Key::Tab, control);
+        assert_eq!(tab, KeyStroke::new(Key::Tab, true, false, false));
+        let elsewhere = KeyStroke::pressed_on(false, Key::Minus, control);
+        assert_eq!(elsewhere, KeyStroke::new(Key::Minus, true, false, false));
+        let read = parse_key_stroke("RawCtrl+-").expect("a stroke");
+        let mac = cfg!(target_os = "macos");
+        assert_eq!((read.raw_control, read.control), (mac, !mac));
+    }
 
     fn stroke(key: Key, control: bool, shift: bool, alt: bool) -> KeyStroke {
         KeyStroke::new(key, control, shift, alt)

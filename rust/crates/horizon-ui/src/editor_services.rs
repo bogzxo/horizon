@@ -1,6 +1,6 @@
 use glam::Vec2;
 use horizon_core::{Color, Rect};
-use horizon_graphics::{Canvas, Font, TextOptions, TextWrap};
+use horizon_graphics::{Canvas, Font, Image, TextOptions, TextWrap};
 use horizon_input::{Event, InputEvent, Key, MouseButton, Phase};
 use horizon_text::{TextDocument, TextEdit, TextPosition};
 use horizon_tooling::{
@@ -10,6 +10,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{EventCtx, Paint};
 
+mod hover;
 mod parameters;
 mod suggest;
 use suggest::Suggest;
@@ -402,6 +403,7 @@ pub struct EditorServices {
     completion_chosen: bool,
     suggest: Suggest,
     accepted: Option<CompletionItem>,
+    put_away: bool,
     completion_replace_range: Option<TextRange>,
     completion_replace_ranges: Vec<Option<TextRange>>,
     completion_additional_edits: Vec<Vec<TextEdit>>,
@@ -414,10 +416,15 @@ pub struct EditorServices {
     parameters: parameters::Parameters,
     /// The version of the text last painted, and the line that is being written.
     written: std::cell::Cell<(Option<u64>, Option<usize>)>,
+    /// The line whose message was painted whole after its text.
+    told: std::cell::Cell<Option<usize>>,
     hover: Option<HoverInfo>,
     /// Where the hover was last painted: the card and, when it has one, its button.
     hover_card: std::cell::Cell<(Rect, Rect)>,
     hover_action_pressed: bool,
+    /// How far the card's text is scrolled, and where the pointer last was.
+    hover_scroll: std::cell::Cell<f32>,
+    pointer: Vec2,
     /// The hover's text as Markdown blocks, read once when it is set.
     hover_doc: crate::MarkdownDoc,
     /// What the hover card is not to cover: the room open between the lines.
@@ -615,6 +622,7 @@ impl EditorServices {
 
     pub fn set_hover(&mut self, hover: Option<HoverInfo>) {
         self.hover = hover;
+        self.hover_scroll.set(0.0);
         self.hover_doc = self
             .hover
             .as_ref()
@@ -807,6 +815,17 @@ impl EditorServices {
         self.accepted.take()
     }
 
+    /// Whether the list was put away by hand since this was last asked, with Escape or a click beside it. One that
+    /// closed because of what was typed or taken wasn't, and the host may open the next.
+    pub fn take_put_away(&mut self) -> bool {
+        std::mem::take(&mut self.put_away)
+    }
+
+    fn put_completions_away(&mut self) {
+        self.close_completions();
+        self.put_away = true;
+    }
+
     /// Writes an item into the text. `whole` replaces the rest of the word behind the caret too. `before` is the
     /// character about to be written behind it.
     fn take(
@@ -929,6 +948,9 @@ impl EditorServices {
                 self.place_list(&ctx.font, anchor, layout.line_height, container);
             }
             return self.suggest_event(ctx, doc, event);
+        }
+        if self.hover_event(ctx, event) {
+            return true;
         }
         match &event.event {
             InputEvent::Key {
@@ -1451,15 +1473,20 @@ impl EditorServices {
             PopupKind::Signature => {
                 self.paint_signature(ctx, anchor, layout.line_height, container)
             }
-            PopupKind::Hover => self.paint_hover(ctx, anchor, layout.line_height, container),
+            PopupKind::Hover => {
+                let top = layout.bounds.y;
+                self.paint_hover(ctx, anchor, layout.line_height, container, top);
+            }
             PopupKind::CodeAction => {
                 self.paint_code_actions(ctx, anchor, layout.line_height, container)
             }
             PopupKind::None => {
                 if self.tells_what_is_wrong(doc.version(), caret.line)
+                    && self.told.get() != Some(caret.line)
                     && let Some(diag) = self.diagnostic_for_line(caret.line)
                 {
-                    self.paint_diagnostic(ctx, anchor, layout.line_height, container, diag);
+                    let top = layout.bounds.y;
+                    self.paint_diagnostic(ctx, anchor, layout.line_height, container, top, diag);
                 }
             }
         }
@@ -1508,55 +1535,6 @@ impl EditorServices {
         std::mem::take(&mut self.hover_action_pressed)
     }
 
-    fn paint_hover(&self, ctx: &mut Paint<'_>, anchor: Vec2, line_h: f32, container: Rect) {
-        let Some(hover) = &self.hover else {
-            return;
-        };
-        let w = 420.0f32.min((container.width - 16.0).max(180.0));
-        let px = 12.5;
-        let row_h = ctx.font.line_height(px).max(16.0);
-        let mono = horizon_graphics::Font::mono();
-        let text_h = self
-            .hover_doc
-            .measure_card(w - 20.0, ctx.font, &mono, ctx.theme);
-        // The button keeps its room at the foot, whatever the length of the text.
-        let foot = if hover.action.is_empty() { 0.0 } else { 30.0 };
-        let h = (text_h.max(row_h) + 14.0).min(280.0) + foot;
-        let mut rect = clamp_popup_rect(anchor, Vec2::new(w, h), line_h, container);
-        if let Some(room) = self.keep_clear.get() {
-            rect = rect_clear_of(rect, anchor, line_h, container, room);
-        }
-        let c = &mut *ctx.canvas;
-        c.fill_rect(rect, ctx.theme.elevated);
-        c.stroke_rect(rect, 4.0, 1.0, ctx.theme.border);
-        let inner = Rect::new(
-            rect.x + 10.0,
-            rect.y + 7.0,
-            (rect.width - 20.0).max(0.0),
-            (rect.height - foot - 14.0).max(0.0),
-        );
-        let (doc, font, theme) = (&self.hover_doc, ctx.font, ctx.theme);
-        c.clipped(inner, |c| doc.paint_card(c, inner, font, &mono, theme));
-        let mut button = Rect::ZERO;
-        if !hover.action.is_empty() {
-            let text = ctx.font.measure(&hover.action, px).x;
-            button = Rect::new(
-                rect.x + 8.0,
-                rect.bottom() - 30.0,
-                (text + 20.0).min(rect.width - 16.0),
-                24.0,
-            );
-            c.rounded_rect(button, 5.0, ctx.theme.accent);
-            c.text(
-                ctx.font,
-                &hover.action,
-                Vec2::new(button.x + 10.0, button.y + (24.0 - row_h) * 0.5),
-                px,
-                ctx.theme.on_accent,
-            );
-        }
-        self.hover_card.set((rect, button));
-    }
     fn paint_code_actions(&self, ctx: &mut Paint<'_>, anchor: Vec2, line_h: f32, container: Rect) {
         if self.code_actions.is_empty() {
             return;
@@ -1579,34 +1557,6 @@ impl EditorServices {
                 &action.title,
                 Vec2::new(rect.x + 8.0, y + 2.0),
                 13.0,
-                ctx.theme.text,
-            );
-        }
-    }
-    fn paint_diagnostic(
-        &self,
-        ctx: &mut Paint<'_>,
-        anchor: Vec2,
-        line_h: f32,
-        container: Rect,
-        diag: &DiagnosticDecoration,
-    ) {
-        let w = 420.0f32.min((container.width - 16.0).max(180.0));
-        let px = 12.0;
-        let row_h = ctx.font.line_height(px).max(16.0);
-        let lines = wrap_text_with_font(ctx.font, &diag.message, px, w - 16.0);
-        let h = (lines.len().max(1) as f32 * row_h + 14.0).min(160.0);
-        let rect = clamp_popup_rect(anchor, Vec2::new(w, h), line_h, container);
-        let c = &mut *ctx.canvas;
-        c.shadow(rect, 6.0, 14.0, Color::BLACK.with_alpha(0.28));
-        c.rounded_rect(rect, 6.0, ctx.theme.elevated);
-        c.stroke_rect(rect, 6.0, 1.0, severity_color(diag.severity));
-        for (idx, line) in lines.iter().take(9).enumerate() {
-            c.text(
-                ctx.font,
-                line,
-                Vec2::new(rect.x + 8.0, rect.y + 7.0 + idx as f32 * row_h),
-                px,
                 ctx.theme.text,
             );
         }
@@ -1697,6 +1647,8 @@ fn clamp_popup_rect(anchor: Vec2, size: Vec2, line_h: f32, bounds: Rect) -> Rect
     Rect::new(x, y, size.x, size.y)
 }
 
+/// `card` moved off `avoid`: above both the line and the area, else under the area, and no
+/// taller than the side that has more room.
 /// `card` moved off `avoid`: above both the line and the area, else under the area, and no
 /// taller than the side that has more room.
 fn rect_clear_of(card: Rect, anchor: Vec2, line_h: f32, bounds: Rect, avoid: Rect) -> Rect {

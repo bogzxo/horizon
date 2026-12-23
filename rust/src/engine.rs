@@ -520,6 +520,8 @@ pub struct SceneCommands {
     pub(crate) maximized: Option<bool>,
     pub(crate) toggle_maximized: bool,
     pub(crate) drag_window: bool,
+    pub(crate) movable: Option<bool>,
+    pub(crate) shown_movable: Option<bool>,
     pub(crate) begin_resize: Option<winit::window::ResizeDirection>,
     pub(crate) cursor: Option<winit::window::CursorIcon>,
     /// The resize pointer of the border of a frameless window the pointer is on, which wins over
@@ -806,6 +808,12 @@ impl SceneCommands {
     }
     pub fn drag_window(&mut self) {
         self.drag_window = true;
+    }
+    /// Whether the system moves the window by its own title bar, as it does to begin with. While it does it keeps the
+    /// presses there to itself, so a program with controls in the bar says no while the pointer is on one. Only macOS
+    /// has such a bar, see [`DesktopConfig::native_chrome`](crate::desktop::DesktopConfig::native_chrome).
+    pub fn set_window_movable(&mut self, movable: bool) {
+        self.movable = Some(movable);
     }
     pub fn begin_resize(&mut self, direction: winit::window::ResizeDirection) {
         self.begin_resize = Some(direction);
