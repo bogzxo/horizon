@@ -23,6 +23,8 @@ mod joints;
 mod near;
 pub mod pose;
 mod query;
+#[cfg(test)]
+mod quiet_tests;
 mod round;
 mod scene;
 mod shapes;

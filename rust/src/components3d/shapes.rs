@@ -17,7 +17,7 @@ use crate::blockout3d::csg::{BlockPart, BlockTree, CsgError, CsgOperation};
 use crate::blockout3d::{self, ColliderPiece};
 use crate::physics3d::{Physics3D, ShapeData, ShapeKey, ShapePiece};
 use crate::render3d::nanite::CollisionMesh;
-use crate::scene::{Component, ComponentId, ComponentInfo, Context, Entity, EntityId, Transform3D, World};
+use crate::scene::{Component, ComponentId, ComponentInfo, Context, Entity, EntityId, SeenChanges, Transform3D, World};
 
 /// Which shape each model collides with. A world keeps it when it goes back to a snapshot.
 #[derive(Default)]
@@ -27,6 +27,12 @@ pub struct MeshShapes3D {
     blocks: HashMap<EntityId, (PrototypeBlock3D, ShapeKey)>,
     /// The same for blocks that have parts.
     cuts: HashMap<EntityId, Cut>,
+    /// Up to where the changes of the world are read.
+    seen: SeenChanges,
+    /// The [`losses`](crate::physics3d::ShapeRegistry::losses) of the shapes at that time.
+    losses: u64,
+    /// The entities to look at.
+    ids: Vec<EntityId>,
 }
 
 /// A block with parts, as it was last seen.
@@ -71,8 +77,10 @@ pub fn provide_collision(world: &mut World, asset: &AssetPath, mesh: &CollisionM
     physics.prepare_with(update);
     physics.shapes_mut().insert(key, data);
     let old = world.resources.get_or_default::<MeshShapes3D>().meshes.insert(asset.clone(), key);
+    look_at_everything(world);
     if let Some(old) = old.filter(|old| *old != key) {
         // Colliders move on to the new one now, so that the old one can go.
+        look_at_everything(world);
         update(world);
         forget_unused(world, &[old]);
     }
@@ -233,19 +241,67 @@ enum Change {
     Geometry(ComponentId, Option<ShapeKey>),
 }
 
-/// Gives every block that collides its collider, and every `Collider3D` that takes its shape from a sibling
-/// that shape. In a world where nothing changed it allocates nothing.
-pub(super) fn update(world: &mut World) {
-    if !world.resources.contains::<Physics3D>() {
-        return;
+/// For when something else than the world has changed that shapes come from.
+fn look_at_everything(world: &mut World) {
+    world.resources.get_or_default::<MeshShapes3D>().seen = SeenChanges::default();
+}
+
+impl MeshShapes3D {
+    /// Finds the entities whose shapes may be other ones now, in the order of their ids.
+    fn find_changed(&mut self, world: &World, losses: u64) {
+        self.ids.clear();
+        if losses != self.losses {
+            (self.seen, self.losses) = (SeenChanges::default(), losses);
+        }
+        let Some(changes) = world.changes_since(&mut self.seen) else {
+            self.ids.extend(world.iter().map(|(id, _)| id));
+            self.ids.sort_unstable();
+            return;
+        };
+        for (id, entity) in changes.filter_map(|slot| world.entity_in(slot)) {
+            self.ids.push(id);
+            // A block is a part of the one above it or one of its own, and that one is cut by what is below it. When one
+            // below it comes or goes, that is a change of the one above, too.
+            self.ids.extend_from_slice(entity.children());
+            let mut above = entity.parent();
+            while let Some(id) = above {
+                self.ids.push(id);
+                above = world.parent_of(id).flatten();
+            }
+        }
+        self.ids.sort_unstable();
+        self.ids.dedup();
     }
+}
+
+/// What has to be done so that everything has the shape it should.
+#[derive(Default)]
+struct Found {
+    changes: Vec<Change>,
+    /// Blocks whose shape isn't there yet.
+    missing: Vec<(EntityId, ShapeKey)>,
+    recuts: Vec<Recut>,
+}
+
+/// Gives every block that collides its collider, and every `Collider3D` that takes its shape from a sibling
+/// that shape. It costs what has changed, and in a world where nothing did it allocates nothing.
+pub(super) fn update(world: &mut World) {
+    let Some(losses) = world.resources.get::<Physics3D>().map(|physics| physics.shapes().losses()) else { return };
     // Taken out for as long as the world is read.
     let mut known = std::mem::take(world.resources.get_or_default::<MeshShapes3D>());
-    let Some(physics) = world.resources.get::<Physics3D>() else { return };
-    let mut changes = Vec::new();
-    let mut missing = Vec::new();
-    let mut recuts = Vec::new();
-    for (id, entity) in world.iter() {
+    known.find_changed(world, losses);
+    let ids = std::mem::take(&mut known.ids);
+    let found = find(world, &mut known, &ids);
+    known.ids = ids;
+    carry_out(world, known, found);
+}
+
+fn find(world: &World, known: &mut MeshShapes3D, ids: &[EntityId]) -> Found {
+    let mut found = Found::default();
+    let Found { changes, missing, recuts } = &mut found;
+    let Some(physics) = world.resources.get::<Physics3D>() else { return found };
+    for &id in ids {
+        let Some(entity) = world.entity(id) else { continue };
         let matters =
             |c: ComponentInfo| is::<PrototypeBlock3D>(&c) || is::<BlockCollider3D>(&c) || is::<Collider3D>(&c);
         if known.cuts.is_empty() && !entity.component_infos().any(matters) {
@@ -305,6 +361,20 @@ pub(super) fn update(world: &mut World) {
             }
         }
     }
+    found
+}
+
+/// How much would still be done if every entity was looked at.
+#[cfg(test)]
+pub(super) fn left_to_do(world: &mut World) -> usize {
+    let mut known = std::mem::take(world.resources.get_or_default::<MeshShapes3D>());
+    let ids: Vec<_> = world.iter().map(|(id, _)| id).collect();
+    let Found { changes, missing, recuts } = find(world, &mut known, &ids);
+    *world.resources.get_or_default() = known;
+    changes.len() + missing.len() + recuts.len()
+}
+
+fn carry_out(world: &mut World, mut known: MeshShapes3D, Found { changes, missing, recuts }: Found) {
     if !changes.is_empty() || !missing.is_empty() || !recuts.is_empty() {
         known.blocks.retain(|id, _| world.contains(*id));
         known.cuts.retain(|id, _| world.contains(*id));

@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use glam::{Quat, Vec3};
 use rapier3d::math::Pose;
@@ -49,9 +50,22 @@ pub enum ShapeData {
 }
 
 /// Every static shape a world may use. It is filled from cooked meshes and blocks, never from a snapshot.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct ShapeRegistry {
     shapes: BTreeMap<ShapeKey, Arc<ShapeData>>,
+    losses: u64,
+}
+
+impl Default for ShapeRegistry {
+    fn default() -> Self {
+        Self { shapes: BTreeMap::new(), losses: next() }
+    }
+}
+
+/// One counter for all registries, so that a new one is never taken for the one before.
+fn next() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 impl ShapeRegistry {
@@ -62,13 +76,22 @@ impl ShapeRegistry {
         self.shapes.get(&key)
     }
     pub fn remove(&mut self, key: ShapeKey) -> bool {
-        self.shapes.remove(&key).is_some()
+        let was = self.shapes.remove(&key).is_some();
+        if was {
+            self.losses = next();
+        }
+        was
     }
     /// Takes over every shape of `other`.
     pub fn merge(&mut self, other: &Self) {
         for (key, shape) in &other.shapes {
             self.shapes.entry(*key).or_insert_with(|| shape.clone());
         }
+    }
+    /// Another number whenever a shape was taken out, and in every new registry. While it stays the same, a shape that
+    /// was there is there.
+    pub fn losses(&self) -> u64 {
+        self.losses
     }
     pub fn len(&self) -> usize {
         self.shapes.len()
