@@ -754,3 +754,49 @@ fn the_lines_held_at_the_top_keep_their_colours() {
     // Those of the lines that slide under it are there as well.
     assert!(inks_above(&ed, bounds, line).is_superset(&there));
 }
+
+#[test]
+fn a_long_text_is_looked_through_over_several_frames() {
+    let mut text = "fn a() {\n    b();\n}\n".repeat(20_000);
+    text.push_str(&"long ".repeat(200));
+    let mut ed = CodeEditor::new(text);
+    ed.set_textmate_highlighter(None);
+    let (bounds, font) = (view(), Font::mono());
+    let asks = |ed: &mut CodeEditor| {
+        let mut ctx = context(bounds);
+        ed.tick(&mut ctx, 0.);
+        ctx.needs_redraw()
+    };
+    let known = |ed: &CodeEditor| {
+        let cache = ed.cache.borrow();
+        (cache.syntax_folds.len(), cache.max_line_px)
+    };
+    asks(&mut ed);
+    paint(&ed, bounds);
+    let (folds, width) = known(&ed);
+    assert!(folds > 1_000 && folds < 20_000, "{folds}");
+    // One that nobody draws does not keep the window awake.
+    assert!(asks(&mut ed) && !asks(&mut ed));
+
+    // Edits in between, in the part that is read and below it.
+    for line in [10, 50_000] {
+        ed.document_mut()
+            .set_caret(TextPosition::new(line, 0), TextPosition::new(line, 0));
+        ed.insert_text("{\n\n}\n");
+        paint(&ed, bounds);
+    }
+    let mut frames = 0;
+    while asks(&mut ed) {
+        paint(&ed, bounds);
+        frames += 1;
+        assert!(frames < 10, "it does not end");
+    }
+    let whole = CodeEditor::new(ed.document().text());
+    whole.ensure_syntax_folds();
+    assert_eq!(
+        ed.cache.borrow().syntax_folds,
+        whole.cache.borrow().syntax_folds
+    );
+    assert!(known(&ed).1 > width * 5.);
+    assert!(ed.max_scroll(bounds, &font).x > 1_000.);
+}

@@ -420,41 +420,31 @@ impl TextDocument {
     }
     pub fn from_text(text: &str) -> Self {
         let mut d = Self::new();
-        d.set_text(text.to_owned());
+        d.set_text_of(text);
         d
     }
     pub fn text(&self) -> String {
         self.lines.join("\n")
     }
     pub fn set_text(&mut self, text: String) {
-        let normalized = if text.as_bytes().contains(&b'\r') {
-            let (norm, ending) = normalize_line_endings(&text);
+        self.set_text_of(&text);
+    }
+    fn set_text_of(&mut self, text: &str) {
+        let normalized = if text.contains('\r') {
+            let (norm, ending) = normalize_line_endings(text);
             if let Some(e) = ending {
                 self.line_ending = e;
             }
-            norm
+            std::borrow::Cow::Owned(norm)
         } else {
-            if text.as_bytes().contains(&b'\n') {
+            if text.contains('\n') {
                 self.line_ending = LineEnding::Lf;
             }
-            text
+            std::borrow::Cow::Borrowed(text)
         };
         self.lines.clear();
-        if normalized.is_empty() {
-            self.lines.push(String::new());
-        } else {
-            let line_count = normalized.as_bytes().iter().filter(|&&b| b == b'\n').count() + 1;
-            self.lines.reserve(line_count);
-            let bytes = normalized.as_bytes();
-            let mut start = 0usize;
-            for (i, &b) in bytes.iter().enumerate() {
-                if b == b'\n' {
-                    self.lines.push(normalized[start..i].to_owned());
-                    start = i + 1;
-                }
-            }
-            self.lines.push(normalized[start..].to_owned());
-        }
+        self.lines
+            .extend(normalized.split('\n').map(ToOwned::to_owned));
         self.caret = TextPosition::default();
         self.anchor = TextPosition::default();
         self.preferred_column = 0;
