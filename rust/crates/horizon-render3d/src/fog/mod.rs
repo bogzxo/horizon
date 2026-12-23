@@ -10,6 +10,7 @@ use glam::Vec3;
 use horizon_nanite::gpu::{GpuEnvironment, GpuFroxelView, GpuView};
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureViewDimension};
 
+use crate::api::RenderWorld3D;
 use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::gi::{Gi, GpuVolumes, probe_bindings};
@@ -285,6 +286,18 @@ pub struct Fog {
 impl Fog {
     pub fn new(_gpu: &Gpu) -> Self {
         Self { tools: None, views: vec![] }
+    }
+
+    /// The pipelines, ahead of the first frame, if it has fog or `always`.
+    pub fn make(&mut self, gpu: &Gpu, sampler: &wgpu::Sampler, world: &RenderWorld3D, always: bool) {
+        if always || world.environment.fog_density > 0.0 {
+            self.tools.get_or_insert_with(|| Tools::new(gpu, sampler));
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_made(&self) -> bool {
+        self.tools.is_some()
     }
 
     /// Leaves `ViewResources::fog` and lays it over the HDR colour.

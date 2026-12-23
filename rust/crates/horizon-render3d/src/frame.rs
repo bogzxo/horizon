@@ -234,7 +234,8 @@ impl Passes {
 
     /// Makes now what the passes would else make when they are first used, see
     /// [`Render3D::make`](crate::Render3D::make). Every pass that puts something off like that has a line here.
-    pub fn make(&mut self, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D, view: &View3D) {
+    pub fn make(&mut self, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D, view: &View3D, all: bool) {
+        let sampler = scene.sky.sampler.clone();
         let choice = self.raster.software.choose(&view.settings, crate::view::render_size(view));
         let raster = &mut self.raster;
         let one = || {
@@ -243,7 +244,9 @@ impl Passes {
         };
         let two = || join(|| self.light.make(gpu), || self.debug.make(gpu));
         let three = || join(|| self.shadow.make(gpu, scene, view.settings.shadow_pool), || self.gi.make(gpu, world));
-        join(one, || join(two, three));
+        let four = || join(|| self.glass.make(gpu, world, all), || self.probe.make(gpu, view, all));
+        let five = || join(|| self.fog.make(gpu, &sampler, world, all), || self.grass.make(gpu, world, all));
+        join(one, || join(two, || join(three, || join(four, five))));
     }
 
     /// One step. Tests can record any part of the frame with it.

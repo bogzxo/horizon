@@ -14,6 +14,7 @@ use glam::Vec2;
 use horizon_nanite::gpu::GpuView;
 use wgpu::{BindGroupLayoutEntry, ShaderStages};
 
+use crate::api::RenderWorld3D;
 use crate::frame::FrameContext;
 use crate::pass::*;
 use crate::resources::*;
@@ -264,6 +265,18 @@ impl Kit {
 impl Grass {
     pub fn new(_gpu: &Gpu) -> Self {
         Self::default()
+    }
+
+    /// The pipelines, ahead of the first frame, if it has grass or `always`.
+    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, always: bool) {
+        if always || world.grass.iter().any(|field| field.grows()) {
+            self.kit.get_or_insert_with(|| Kit::new(gpu));
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_made(&self) -> bool {
+        self.kit.is_some()
     }
 
     /// Draws all fields over the G-buffer, the depth and the motion.

@@ -13,6 +13,7 @@ mod tests;
 use horizon_nanite::gpu::*;
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureFormat, TextureViewDimension};
 
+use crate::api::RenderWorld3D;
 use crate::frame::FrameContext;
 use crate::light::{BRDF, FROXEL_GRID};
 use crate::material::textures::map_bindings;
@@ -451,6 +452,18 @@ impl Kit {
 impl Glass {
     pub fn new(_gpu: &Gpu) -> Self {
         Self::default()
+    }
+
+    /// The pipelines, ahead of the first frame, if it has glass or `always`.
+    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, always: bool) {
+        if always || world.materials.iter().any(is_glass) {
+            self.kit.get_or_insert_with(|| Kit::new(gpu));
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_made(&self) -> bool {
+        self.kit.is_some()
     }
 
     pub fn record(&mut self, ctx: &mut FrameContext<'_>) {

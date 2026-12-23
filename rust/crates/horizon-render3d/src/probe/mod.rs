@@ -9,6 +9,7 @@ mod tests;
 use horizon_nanite::gpu::GpuView;
 use wgpu::{BindingResource, ShaderStages, StorageTextureAccess, TextureUsages, TextureViewDimension};
 
+use crate::api::View3D;
 use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::pass::*;
@@ -194,6 +195,18 @@ fn level(texture: &wgpu::Texture, mip: u32) -> wgpu::TextureView {
 impl Probe {
     pub fn new(_gpu: &Gpu) -> Self {
         Self::default()
+    }
+
+    /// The pipelines, ahead of the first frame, if it has reflections or `always`.
+    pub fn make(&mut self, gpu: &Gpu, view: &View3D, always: bool) {
+        if always || view.settings.reflections {
+            self.kit.get_or_insert_with(|| Kit::new(gpu));
+        }
+    }
+
+    #[cfg(test)]
+    pub fn is_made(&self) -> bool {
+        self.kit.is_some()
     }
 
     /// Leaves `ViewResources::reflections`, and `ViewResources::nearest` for the glass.
