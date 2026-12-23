@@ -4,6 +4,10 @@
 // A layer is a thin pane: both of its sides reflect, and what is behind it is seen a little to the side. Its opaque part
 // answers light like any other surface, with the tint as its colour. The less opaque glass is, the more its tint also
 // colours what passes through it, so clear glass is dyed and a dark film of paint only covers.
+//
+// A filled layer is the front of a body, such as wine in a glass. It has one side here, and what passes loses its colour on
+// the way through: the tint is what is left of white after the longest way. In a ball or a round glass the way is as long
+// as the cosine at which light goes in, so it is dark in the middle and clear at the edge, whatever its size.
 @group(0) @binding(16) var glass_depth: texture_depth_2d_array;
 @group(0) @binding(17) var glass_color: texture_2d_array<f32>;       // see surface.wgsl
 @group(0) @binding(18) var glass_data: texture_2d_array<u32>;
@@ -57,16 +61,19 @@ fn pane_at(pixel: vec2<u32>, layer: u32, depth: f32) -> Pane {
     var lit = lit_of(n, to_eye, tint, 0.0, params.x, 0.0, 0.0, table, table);
     let f0 = pow((ior - 1.0) / (ior + 1.0), 2.0);
     let one_side = returned(vec3<f32>(f0), table).x;
-    let reflected = min(2.0 * one_side / (1.0 + one_side), 1.0);
+    let filled = params.z;
+    let reflected = mix(min(2.0 * one_side / (1.0 + one_side), 1.0), one_side, filled);
     lit.f0 = vec3<f32>(f0);
     lit.reflected = vec3<f32>(reflected);
     lit.boost = vec3<f32>(reflected / (f0 * table.x + table.y));
     lit.diffuse = tint * opacity * (1.0 - reflected);
     pane.point = Point(position, to_eye, lit, params.x, 0.0, 1.0, false, vec3<f32>(0.0));
-    pane.through = (1.0 - reflected) * (1.0 - opacity) * mix(vec3<f32>(1.0), tint, pow(1.0 - opacity, 8.0));
+    let inside = refract(-to_eye, n, 1.0 / ior);
+    let dyed = mix(vec3<f32>(1.0), tint, pow(1.0 - opacity, 8.0));
+    let absorbed = pow(max(tint, vec3<f32>(1.0e-4)), vec3<f32>(max(-dot(n, inside), 0.0)));
+    pane.through = (1.0 - reflected) * (1.0 - opacity) * mix(dyed, absorbed, filled);
 
     // Where the ray leaves the pane, and where it would have left it if it went on straight.
-    let inside = refract(-to_eye, n, 1.0 / ior);
     let side = inside * (PANE / max(-dot(n, inside), 0.2)) + to_eye * (PANE / max(n_v, 0.2));
     let entered = view.view_proj * vec4<f32>(position, 1.0);
     let left = view.view_proj * vec4<f32>(position + side, 1.0);

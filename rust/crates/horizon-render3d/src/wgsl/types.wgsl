@@ -8,7 +8,7 @@ struct GpuMaterial {                  // 128 bytes
     base_color_map: u32, normal_map: u32, orm_map: u32, emissive_map: u32,
     shader_class: u32, flags: u32, opacity: f32, ior: f32,
     grid_major: u32, grid_minor: u32, grid_major_m: f32, grid_minor_m: f32,
-    reserved: vec4<f32>,              // x: how much light comes through foliage
+    reserved: vec4<f32>,              // x: how much light comes through foliage, or how far glass is filled (glass.wgsl)
 }
 struct GpuLight {                     // 64 bytes
     position: vec3<f32>, range: f32,  // camera-relative
