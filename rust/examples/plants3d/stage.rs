@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bytemuck::Pod;
-use glam::{Affine3A, Quat, Vec2, Vec3};
+use glam::{Affine3A, Quat, Vec3};
 use horizon::assets3d::{CookService, CookState, CookTicket, MeshSource};
 use horizon::components3d::*;
 use horizon::core::Color;
@@ -17,7 +17,7 @@ use horizon::render3d::frame::FRAME;
 use horizon::render3d::nanite::CookOptions;
 use horizon::render3d::nanite::gpu::*;
 use horizon::render3d::resources::MAX_LIGHTS;
-use horizon::render3d::{Camera, GpuLayer, HeldStill, Projection3D, Settings3D};
+use horizon::render3d::{Camera, GpuLayer, Projection3D, Settings3D};
 use horizon::scene::{EntityId, Spatial, Transform3D, World as Entities};
 use horizon::scene3d::{Extractor3D, Meshes3D, SceneRenderer3D, ViewRequest3D};
 
@@ -266,12 +266,6 @@ impl Stage {
         self.go(scene, time);
         self.extractor.cut();
         self.table.clear();
-    }
-
-    /// Leaves out all that changes from frame to frame while nothing moves, so that pictures can be compared.
-    pub fn hold_still(&mut self) {
-        self.renderer.render_mut().hold_still(HeldStill { jitter: Some(Vec2::ZERO), noise: Some(0) });
-        self.settings.taa = false;
     }
 
     /// Makes the allowed error so many times smaller than the settings say.

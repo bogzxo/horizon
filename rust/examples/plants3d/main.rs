@@ -190,11 +190,12 @@ mod run {
     const STEP: f32 = 1.02;
     /// Blocks of so many pixels are compared, because an eye sees a spot sooner than a pixel.
     const BLOCK: usize = 8;
-    /// How much the brightness of a block changes, of 255, before it counts as a step that shows.
+    /// How much the brightness of a block changes from one frame to the next, of 255, before it counts as a step that
+    /// shows.
     const SHOWS: f32 = 6.0;
 
-    /// How much the brightness of each block differs between two pictures.
-    fn changes([width, height]: [u32; 2], a: &[u8], b: &[u8]) -> Vec<f32> {
+    /// How much brighter each block of one picture is than that of another.
+    fn differences([width, height]: [u32; 2], a: &[u8], b: &[u8]) -> Vec<f32> {
         let (width, height) = (width as usize, height as usize);
         let bright = |p: &[u8]| f32::from(p[0]) * 0.299 + f32::from(p[1]) * 0.587 + f32::from(p[2]) * 0.114;
         let mut out = Vec::with_capacity(width / BLOCK * (height / BLOCK));
@@ -205,38 +206,69 @@ mod run {
                     .flat_map(|row| a[row.clone()].as_chunks::<4>().0.iter().zip(b[row].as_chunks::<4>().0))
                     .map(|(a, b)| bright(a) - bright(b))
                     .sum();
-                out.push(sum.abs() / (BLOCK * BLOCK) as f32);
+                out.push(sum / (BLOCK * BLOCK) as f32);
             }
         }
         out
     }
 
-    /// Draws places of the path with the detail of one frame and with that of the next, and nothing else changed. What
-    /// differs is what jumps while the camera moves. True if no block jumps by so much that it shows.
+    /// The most that each block changes in one frame because of what is different between two walks.
+    fn jumps(walk: &[([u32; 2], Vec<u8>)], other: &[([u32; 2], Vec<u8>)]) -> Vec<f32> {
+        let apart: Vec<Vec<f32>> = walk.iter().zip(other).map(|(a, b)| differences(a.0, &a.1, &b.1)).collect();
+        let mut most = vec![0.0f32; apart[0].len()];
+        for frames in apart.windows(2) {
+            for ((most, before), now) in most.iter_mut().zip(&frames[0]).zip(&frames[1]) {
+                *most = most.max((now - before).abs());
+            }
+        }
+        most
+    }
+
+    /// Walks the same pieces of the path twice, and in the second walk the detail of everything changes in the middle by
+    /// as much as it does from one frame to the next. What the two walks differ by more in one frame than in the one
+    /// before is what jumps in front of a player, with the antialiasing and all else as in a game. True if no block jumps
+    /// by so much that it shows.
     fn steps(stage: &mut Stage, scene: &World, name: &str, out: &Path) -> Outcome<bool> {
         const PLACES: u32 = 8;
-        stage.hold_still();
+        /// Frames before the change, so that the history is that of a moving camera, and pictures from there on.
+        const BEFORE: u32 = 24;
+        const PICTURES: u32 = 8;
         let mut good = true;
         for place in 0..PLACES {
-            let time = SECONDS * (place as f32 + 0.5) / PLACES as f32;
-            stage.finer(1.0);
-            let before = shot(stage, scene, time)?;
-            let same = shot(stage, scene, time)?;
-            stage.finer(STEP);
-            let after = shot(stage, scene, time)?;
-            let noise = changes(before.0, &before.1, &same.1).into_iter().fold(0.0, f32::max);
-            let changes = changes(before.0, &before.1, &after.1);
-            let worst = changes.iter().copied().fold(0.0, f32::max);
+            let from = SECONDS * (place as f32 + 0.5) / PLACES as f32;
+            let mut walk = |times: f32| -> Outcome<Vec<([u32; 2], Vec<u8>)>> {
+                stage.finer(1.0);
+                stage.jump(scene, from);
+                stage.settle()?;
+                let mut pictures = vec![];
+                for frame in 1..BEFORE + PICTURES {
+                    if frame == BEFORE {
+                        stage.finer(times);
+                    }
+                    stage.step(scene, from + frame as f32 / 60.0)?;
+                    if frame + 1 >= BEFORE {
+                        pictures.push(stage.picture()?);
+                    }
+                }
+                Ok(pictures)
+            };
+            let (before, same, after) = (walk(1.0)?, walk(1.0)?, walk(STEP)?);
+            let most = |values: &[f32]| values.iter().copied().fold(0.0, f32::max);
+            let noise = most(&jumps(&before, &same));
+            let changes = jumps(&before, &after);
             let shows = changes.iter().filter(|change| **change > SHOWS).count();
+            let moves = differences(before[0].0, &before[0].1, &before[1].1).iter().map(|by| by.abs()).sum::<f32>();
             println!(
-                "{name} at {time:.1} s: {shows} of {} blocks show a step, the largest is {worst:.1} of 255, {noise:.1} \
-                 without a change of detail",
-                changes.len()
+                "{name} at {from:.1} s: {shows} of {} blocks show a step, the largest is {:.1} of 255, {noise:.1} without \
+                 a change of detail, and the walk itself changes a block by {:.1}",
+                changes.len(),
+                most(&changes),
+                moves / changes.len() as f32,
             );
             if shows > 0 {
                 good = false;
-                save(&out.join(format!("{name}_{place}_before.png")), &before)?;
-                save(&out.join(format!("{name}_{place}_after.png")), &after)?;
+                save(&out.join(format!("{name}_{place}_before.png")), &before[1])?;
+                save(&out.join(format!("{name}_{place}_after.png")), &after[1])?;
             }
         }
         Ok(good)
