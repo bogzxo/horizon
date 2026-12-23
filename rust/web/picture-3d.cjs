@@ -1,6 +1,6 @@
 // Opens the example web3d in a headless browser, waits until its picture has settled and saves it.
 //
-//   node picture-3d.cjs <folder that build.ps1 made> <picture.png> [program of another browser]
+//   node picture-3d.cjs <folder that build.ps1 made> <picture.png> [parts of the scene] [program of another browser]
 //
 // Needs playwright-core and takes Edge, with a profile of its own that is gone afterwards. It draws with a software
 // adapter, at half the size each way, unless HORIZON_ADAPTER=card. Anything the page calls an error makes it fail.
@@ -9,7 +9,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const path = require('node:path');
 
-const [folder, picture, program] = process.argv.slice(2);
+const [folder, picture, parts, program] = process.argv.slice(2);
 const root = path.resolve(folder);
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' };
 
@@ -43,7 +43,7 @@ const server = http.createServer((request, response) => {
             else console.log(message.text());
         });
         page.on('pageerror', error => fail(String(error.stack ?? error)));
-        await page.goto(`http://127.0.0.1:${server.address().port}/index.html?example=web3d&check=still`);
+        await page.goto(`http://127.0.0.1:${server.address().port}/index.html?example=web3d&check=still&scene=${parts ?? ''}`);
         const settled = page.waitForFunction(() => document.getElementById('horizon-canvas')?.dataset.settled, null, { timeout: 200_000 });
         // What goes wrong is said at once, not after the long wait.
         while (!errors.length && !(await Promise.race([settled.then(() => true), new Promise(next => setTimeout(next, 500, false))])));

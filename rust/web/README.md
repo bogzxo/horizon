@@ -55,7 +55,7 @@ Wait for `document.documentElement.dataset.horizonState`. Terminal states are `p
 
 - `?example=dock_workspace` opens the Explorer, editor and inspector with in-window docking and in-memory layout snapshots. OS popouts remain a native workflow.
 
-`.\web\build.ps1 web3d -Release` builds a small scene for the 3D renderer alone, with meshes that are cooked on the PC and fetched by the page. It isn't in `examples.csv`, because the browser workflow below checks 2D pages. `picture-3d.cjs` opens it in Edge, fails on any error of the page and saves its picture, and `cargo run --features nanite --example web3d -- picture <folder of meshes> <picture.png>` draws the same on the PC. Without `?check=still` the camera goes round the scene.
+`.\web\build.ps1 web3d -Release` builds a small scene for the 3D renderer alone, with meshes that are cooked on the PC and fetched by the page. It isn't in `examples.csv`, because the browser workflow below checks 2D pages. `picture-3d.cjs` opens it in Edge, fails on any error of the page and saves its picture, and `cargo run --features nanite --example web3d -- picture <folder of meshes> <picture.png>` draws the same on the PC. Without `?check=still` the camera goes round the scene, and `?scene=glass,fog,grass` or `evening` adds these to it.
 
 These are packaging targets. Type checking alone does not verify WebGPU, storage, input, or launch behavior.
 

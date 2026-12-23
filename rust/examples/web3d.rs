@@ -3,18 +3,23 @@
 //! `web/build.ps1 web3d` cooks the meshes, builds the page and puts both into one folder. On the PC
 //! `cargo run --features nanite --example web3d -- picture <folder of meshes> <picture.png>` draws what the page shows
 //! first, on a device with nothing that a browser lacks, so the two pictures can be laid side by side.
+//!
+//! `?scene=glass,fog,grass` adds these to the scene, and `evening` puts out the sun and lights a lamp, with light probes
+//! and a box of reflections. On the PC the same words are the last argument.
 
 use std::sync::Arc;
 
-use glam::{Quat, Vec3, vec3};
+use glam::{Quat, Vec2, Vec3, vec3};
 use horizon::content::{FetchSource, ReadAll};
 use horizon::graphics::GraphicsDevice;
+use horizon::render3d::glass::instance_flags;
+use horizon::render3d::grass::GrassField;
 use horizon::render3d::nanite::gpu::*;
 use horizon::render3d::nanite::page::{ByteRange, StreamedMesh};
 use horizon::render3d::view::instance_rows;
 use horizon::render3d::{
-    Camera, Caps3D, GiMode, GpuLayer, GpuLayers, InlineJobs, MeshHandle, Projection3D, Render3D,
-    RenderWorld3D, Settings3D, View3D,
+    Camera, Caps3D, GiMode, GpuLayer, GpuLayers, InlineJobs, LightProbeVolume, MeshHandle,
+    Projection3D, ReflectionProbe, Render3D, RenderWorld3D, Settings3D, View3D,
 };
 use wgpu::util::TextureBlitter;
 
@@ -23,6 +28,8 @@ type Failure = Box<dyn std::error::Error>;
 const MESHES: [&str; 4] = ["ground", "box", "ball", "pillar"];
 /// Frames until the history of antialiasing and the shadows have settled.
 const SETTLED: u32 = 64;
+/// Frames that light probes get at most to finish.
+const LATEST: u32 = 600;
 
 /// A file that came whole.
 struct Whole(Vec<u8>);
@@ -47,6 +54,7 @@ struct Stage {
     world: RenderWorld3D,
     blitter: TextureBlitter,
     frame: u32,
+    ev: f32,
 }
 
 impl Stage {
@@ -55,10 +63,11 @@ impl Stage {
         caps: Caps3D,
         onto: wgpu::TextureFormat,
         files: &FetchSource,
+        parts: &str,
     ) -> Result<Self, Failure> {
         let mut world = RenderWorld3D {
             epoch: 1,
-            environment: environment(),
+            environment: environment(parts),
             ..Default::default()
         };
         for (number, name) in MESHES.iter().enumerate() {
@@ -70,6 +79,7 @@ impl Stage {
                 .push((MeshHandle(number as u32), Arc::new(mesh)));
         }
         furnish(&mut world);
+        add(&mut world, parts);
         let render = Render3D::new(&gpu, caps, Arc::new(InlineJobs));
         let blitter = TextureBlitter::new(&gpu.device, onto);
         Ok(Self {
@@ -79,6 +89,7 @@ impl Stage {
             world,
             blitter,
             frame: 0,
+            ev: if has(parts, "evening") { 4.5 } else { 14.0 },
         })
     }
 
@@ -87,9 +98,9 @@ impl Stage {
         let camera = camera(turn);
         let previous = self.world.views.first().map_or(camera, |view| view.camera);
         let settings = Settings3D {
-            gi: GiMode::Sky,
+            gi: GiMode::Probes,
             auto_exposure: false,
-            exposure_ev100: 14.0,
+            exposure_ev100: self.ev,
             ..Default::default()
         };
         let cut = self.frame == 0;
@@ -118,91 +129,188 @@ impl Stage {
     }
 }
 
-fn environment() -> GpuEnvironment {
+impl Stage {
+    fn is_settled(&self) -> bool {
+        let stats = self.render.stats();
+        let busy =
+            stats.light_probes_left > 0 || stats.pages_missing > 0 || self.render.is_making();
+        self.frame >= if busy { LATEST } else { SETTLED }
+    }
+}
+
+fn has(parts: &str, part: &str) -> bool {
+    parts.split(',').any(|it| it == part)
+}
+
+fn environment(parts: &str) -> GpuEnvironment {
+    let evening = has(parts, "evening");
+    let day = if evening { 2.0e-4 } else { 1.0 };
+    let gi = if evening { GiMode::Probes } else { GiMode::Sky };
     let sun = vec3(-0.55, -0.62, -0.56).normalize();
     GpuEnvironment {
         sun_direction: sun.into(),
         sun_cos_radius: 0.265f32.to_radians().cos(),
-        sun_color: [90_000.0, 86_000.0, 78_000.0],
+        sun_color: [90_000.0, 86_000.0, 78_000.0].map(|lux| lux * day),
         sky_intensity: 1.0,
         gi_intensity: 1.0,
-        gi_mode: GiMode::Sky as u32,
+        gi_mode: gi as u32,
         flags: SKY_ATMOSPHERE | SUN_SHADOWS,
         tone_map: TONE_AGX,
+        fog_color: [1.0; 3],
+        fog_density: if has(parts, "fog") { 0.03 } else { 0.0 },
+        fog_height: 0.0,
+        fog_falloff: 0.25,
+        fog_anisotropy: 0.5,
         ..Default::default()
     }
 }
 
 fn furnish(world: &mut RenderWorld3D) {
-    let mut place = |mesh: u32,
-                     position: Vec3,
-                     turn: f32,
-                     scale: Vec3,
-                     color: [f32; 3],
-                     metallic: f32,
-                     roughness: f32| {
-        let (rows, max_scale) = instance_rows(position, Quat::from_rotation_y(turn), scale);
-        let slot = world.materials.len() as u32;
-        let base_color = [color[0], color[1], color[2], 1.0];
-        world.materials.push(GpuMaterial {
-            base_color,
-            metallic,
-            roughness,
-            ..Default::default()
-        });
-        world.instance_materials.push(slot);
-        world.instances.push(GpuInstance {
-            world: rows,
-            prev_world: rows,
-            mesh,
-            material_base: slot,
-            flags: INSTANCE_VISIBLE,
-            entity: slot + 1,
-            max_scale,
-            prev_max_scale: max_scale,
-            ..bytemuck::Zeroable::zeroed()
-        });
+    let matt = |[r, g, b]: [f32; 3], metallic, roughness| GpuMaterial {
+        base_color: [r, g, b, 1.0],
+        metallic,
+        roughness,
+        ..Default::default()
     };
-    place(0, Vec3::ZERO, 0.0, Vec3::ONE, [0.42, 0.44, 0.40], 0.0, 0.9);
+    let brass = matt([0.95, 0.78, 0.45], 1.0, 0.22);
     place(
+        world,
+        0,
+        Vec3::ZERO,
+        0.0,
+        Vec3::ONE,
+        matt([0.42, 0.44, 0.40], 0.0, 0.9),
+    );
+    place(
+        world,
         1,
         vec3(-1.7, 0.6, -0.4),
         0.5,
         Vec3::splat(1.2),
-        [0.62, 0.20, 0.12],
-        0.0,
-        0.6,
+        matt([0.62, 0.20, 0.12], 0.0, 0.6),
     );
+    place(world, 2, vec3(0.2, 0.8, 0.0), 0.0, Vec3::splat(0.8), brass);
     place(
-        2,
-        vec3(0.2, 0.8, 0.0),
-        0.0,
-        Vec3::splat(0.8),
-        [0.95, 0.78, 0.45],
-        1.0,
-        0.22,
-    );
-    place(
+        world,
         2,
         vec3(1.35, 0.4, 1.1),
         0.0,
         Vec3::splat(0.4),
-        [0.12, 0.30, 0.62],
-        0.0,
-        0.3,
+        matt([0.12, 0.30, 0.62], 0.0, 0.3),
     );
     for i in 0..7 {
         let around = i as f32 * std::f32::consts::TAU / 7.0;
         let at = vec3(around.cos() * 4.2, 1.5, around.sin() * 4.2);
         place(
+            world,
             3,
             at,
             0.0,
             vec3(0.45, 3.0, 0.45),
-            [0.75, 0.72, 0.66],
-            0.0,
-            0.75,
+            matt([0.75, 0.72, 0.66], 0.0, 0.75),
         );
+    }
+}
+
+fn place(
+    world: &mut RenderWorld3D,
+    mesh: u32,
+    position: Vec3,
+    turn: f32,
+    scale: Vec3,
+    material: GpuMaterial,
+) {
+    let (rows, max_scale) = instance_rows(position, Quat::from_rotation_y(turn), scale);
+    let slot = world.materials.len() as u32;
+    world.materials.push(material);
+    world.instance_materials.push(slot);
+    world.instances.push(GpuInstance {
+        world: rows,
+        prev_world: rows,
+        mesh,
+        material_base: slot,
+        flags: INSTANCE_VISIBLE | instance_flags([&material]),
+        entity: slot + 1,
+        max_scale,
+        prev_max_scale: max_scale,
+        ..bytemuck::Zeroable::zeroed()
+    });
+}
+
+/// What the words in the address ask for.
+fn add(world: &mut RenderWorld3D, parts: &str) {
+    if has(parts, "glass") {
+        let glass = |color: [f32; 3], opacity| GpuMaterial {
+            base_color: [color[0], color[1], color[2], 1.0],
+            shader_class: CLASS_GLASS,
+            opacity,
+            roughness: 0.0,
+            ..Default::default()
+        };
+        let pane = vec3(1.6, 1.4, 0.04);
+        place(
+            world,
+            1,
+            vec3(-1.2, 0.75, 1.7),
+            0.0,
+            pane,
+            glass([0.75, 0.95, 0.85], 0.15),
+        );
+        place(
+            world,
+            2,
+            vec3(0.75, 0.35, 2.3),
+            0.0,
+            Vec3::splat(0.35),
+            glass([1.0; 3], 0.05),
+        );
+    }
+    if has(parts, "grass") {
+        let size = 33;
+        let density = |x: u32, z: u32| {
+            let from = Vec2::new(x as f32, z as f32) * 0.5 - 8.0;
+            ((from.length() - 2.6) * 0.6).clamp(0.0, 1.0)
+        };
+        let samples =
+            (0..size * size).map(|i| GrassField::sample(0.0, density(i % size, i / size)));
+        world.grass.push(GrassField {
+            origin: Vec2::splat(-8.0),
+            spacing: 0.5,
+            size: [size; 2],
+            samples: samples.collect(),
+            ..Default::default()
+        });
+    }
+    if has(parts, "evening") {
+        world.lights.push(GpuLight {
+            position: [-0.4, 2.6, 1.4],
+            range: 12.0,
+            color: [260.0, 170.0, 90.0],
+            kind: LIGHT_OMNI,
+            source_radius: 0.05,
+            flags: LIGHT_CASTS_SHADOWS,
+            ..bytemuck::Zeroable::zeroed()
+        });
+        let half_extent = vec3(6.0, 2.2, 6.0);
+        let middle = vec3(0.0, 2.0, 0.0);
+        world.light_probes.push(LightProbeVolume {
+            entity: 1000,
+            position: middle,
+            rotation: Quat::IDENTITY,
+            half_extent,
+            spacing: 2.0,
+            blend: 1.0,
+            priority: 0,
+        });
+        world.probes.push(ReflectionProbe {
+            entity: 1001,
+            position: middle,
+            rotation: Quat::IDENTITY,
+            half_extent,
+            blend: 1.0,
+            priority: 0,
+            always: false,
+        });
     }
 }
 
@@ -268,11 +376,13 @@ mod browser {
             .find(|format| *format == format.remove_srgb_suffix())
             .ok_or("no format")?;
         let files = FetchSource::new(canvas.get_attribute("data-assets").unwrap_or_default());
-        let mut stage = Stage::new(gpu, caps, format, &files).await?;
+        let parts = canvas.get_attribute("data-scene").unwrap_or_default();
+        let mut stage = Stage::new(gpu, caps, format, &files, &parts).await?;
         let still = canvas.get_attribute("data-check").as_deref() == Some("still");
 
         let mut size = [0; 2];
         let mut turn = 0.0;
+        let mut settled = false;
         loop {
             let ratio = window.device_pixel_ratio();
             let wanted = [canvas.client_width(), canvas.client_height()]
@@ -301,13 +411,14 @@ mod browser {
                 other => return Err(format!("no picture to draw into: {other:?}").into()),
             }
             say("data-frame", stage.frame.to_string());
-            if stage.frame == SETTLED {
+            if !settled && stage.is_settled() {
+                settled = true;
                 say("data-settled", format!("{:?}", stage.render.stats()));
                 if still {
                     return Ok(());
                 }
             }
-            if stage.frame > SETTLED {
+            if settled {
                 turn += 0.003;
             }
             next_frame(&window).await.map_err(|_| "no next frame")?;
@@ -328,10 +439,11 @@ fn main() -> Result<(), Failure> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match &args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["meshes", folder] => native::cook(folder.as_ref()),
-        ["picture", folder, picture] => {
-            pollster::block_on(native::picture(folder, picture.as_ref()))
+        ["picture", folder, picture, parts @ ..] if parts.len() < 2 => {
+            let parts = parts.first().copied().unwrap_or_default();
+            pollster::block_on(native::picture(folder, picture.as_ref(), parts))
         }
-        _ => Err("web3d meshes <folder>, or web3d picture <folder of meshes> <picture.png>".into()),
+        _ => Err("web3d meshes <folder>, or web3d picture <folder of meshes> <picture.png> [glass,fog,grass,evening]".into()),
     }
 }
 
@@ -359,7 +471,7 @@ mod native {
         Ok(())
     }
 
-    pub async fn picture(folder: &str, picture: &Path) -> Result<(), Failure> {
+    pub async fn picture(folder: &str, picture: &Path, parts: &str) -> Result<(), Failure> {
         let extent @ [width, height] = [1280, 720];
         let (gpu, caps) = GraphicsDevice::request_3d_with(
             &GraphicsDevice::instance_3d(),
@@ -368,8 +480,9 @@ mod native {
         )
         .await?;
         let target = gpu.target(width, height)?;
-        let mut stage = Stage::new(gpu, caps, target.format(), &FetchSource::new(folder)).await?;
-        for _ in 0..SETTLED {
+        let mut stage =
+            Stage::new(gpu, caps, target.format(), &FetchSource::new(folder), parts).await?;
+        while !stage.is_settled() {
             stage.draw(target.view(), extent, 0.0);
             stage.gpu.device.poll(wgpu::PollType::wait_indefinitely())?;
         }
