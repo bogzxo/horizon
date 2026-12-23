@@ -16,7 +16,7 @@
 //!
 //! With `still=64` it draws as many frames of each camera as a window would, and says how much the picture changes
 //! although nothing moves. `<light>_<camera>_swing.png` shows where. Each `region=plates:900,400,300,200` gets numbers of
-//! its own, and with `film` its frames are saved too. `without=taa,jitter,software,occlusion,noise,shadows,bloom,gtao,reflections`
+//! its own, and with `film` its frames are saved too. `without=taa,memory,jitter,software,occlusion,noise,shadows,bloom,gtao,reflections`
 //! leaves parts of the renderer out.
 //!
 //! With `moving=16` the camera walks past and turns, and as many frames are held against the best ones of the same moments,
@@ -98,7 +98,6 @@ fn options() -> Outcome<Options> {
             Some(("times", count)) => options.times = Some(count.parse::<usize>()?.max(2)),
             Some(("region", region)) => options.regions.push(Region::read(region)?),
             Some(("without", parts)) => options.parts = Parts::without(parts)?,
-            Some(("with", parts)) => options.parts = options.parts.with(parts)?,
             Some(("samples", count)) => options.samples = count.parse::<u32>()?.max(1),
             Some(("size", size)) => {
                 let (width, height) = size.split_once('x').ok_or("size=<width>x<height>")?;

@@ -28,9 +28,9 @@ const SPREAD = 1.25;
 /// How much of a jump the history may stay away from the pixels around, and for how many frames. The jitter repeats then.
 const KNOWN = 1.5;
 const KNOWN_FRAMES = 8u;
-/// The share of a jump that counts as the same one again, and what is a large one.
-const SAME = 0.7;
-const LARGE = 0.1;
+/// The share of the mean jump that a pixel has to stand out by to count as the same as before, and what is a large one.
+const SAME = 0.5;
+const LARGE = 0.01;
 /// Of the cubic filter that reads the history. 0.5 is Catmull-Rom, and more makes up for what each reading blurs, which
 /// only a short history bears.
 const SHARP = 0.5;
@@ -55,7 +55,8 @@ fn out_of_curve(t: vec3<f32>, exposure: f32) -> vec3<f32> {
     return min(light / (exposure * (1.0 - light)), vec3<f32>(BRIGHTEST));
 }
 
-/// How many frames are in the history of a pixel, how far it has jumped of late, and how many frames ago.
+/// How many frames are in the history of a pixel, the root of how far it has jumped of late in the mean, and for how many
+/// frames it hasn't stood out from the pixels around it.
 struct State { frames: f32, jump: f32, ago: u32 }
 /// As the bits of a half float, past the smallest ones that a card may take for zero.
 fn pack_state(s: State) -> f32 {
@@ -174,8 +175,9 @@ fn cs_taa(
     // through of late tells that from something that has left, as long as it hardly moves. The jitter brings the wire back
     // within eight frames. What hasn't come back by then is forgotten, or it would stand there as a ghost.
     let calm = clamp(1.0 - speed, 0.0, 1.0);
-    // Without the memory it is the mean of the jumps, which a pixel seldom hit by a wire has little of.
-    let known = KNOWN * select(state.jump * state.jump, state.jump, inputs.memory != 0u) * calm;
+    // The largest jump of the last eight frames would keep more of a wire that seldom hits the pixel, but it changes in steps,
+    // and the history swung with it.
+    let known = KNOWN * state.jump * state.jump * calm;
     let half = SPREAD * sqrt(max(squares - mean * mean, vec3<f32>(0.0))) + known + 1.0e-5;
     let off = old - mean;
     let over = abs(off) / half;
@@ -211,22 +213,14 @@ fn cs_taa(
     // its edge stands out too, and in the next frame it is gone from here.
     let jump = min(abs(now - old), abs(now - mean)) * calm;
     let far = max(jump.x, max(jump.y, jump.z));
-    state = State(floor(count + 1.5), state.jump, state.ago + 1u);
-    if inputs.memory == 0u {
-        state = State(state.frames, sqrt(mix(state.jump * state.jump, far, 1.0 / min(count + 1.0, 8.0))), 0u);
-    } else if far + 0.5 / 31.0 >= state.jump {
-        state.jump = far;
-        state.ago = 0u;
-    } else if state.ago >= KNOWN_FRAMES {
-        // The jitter is where it was when the pixel jumped. If it no longer stands out from the pixels around it, something
-        // large has gone for good, and part of it may still be in the history: too close to those pixels to be cut off, and a
-        // long mean would take seconds to lose it. How far the pixel is from its history says less, because that moves towards
-        // a lamp which every other frame shows.
-        let out = abs(near[middle].xyz - mean) * calm;
-        if max(out.x, max(out.y, out.z)) < SAME * state.jump && state.jump > LARGE { state.frames = min(state.frames, 1.0); }
-        state.jump = far;
-        state.ago = 0u;
-    }
+    let usual = state.jump * state.jump;
+    // Something large may have gone for good while part of it is still in the history, too close to the pixels around to be cut
+    // off, and a long mean would take seconds to lose it. A wire or a lamp comes back with the jitter, and then the pixel stands
+    // out by at least the mean of its jumps. If it hasn't for all eight frames, the history goes.
+    let out = abs(near[middle].xyz - mean) * calm;
+    let quiet = inputs.memory != 0u && usual > LARGE && max(out.x, max(out.y, out.z)) < SAME * usual;
+    state = State(floor(count + 1.5), sqrt(mix(usual, far, 1.0 / min(count + 1.0, 8.0))), select(0u, state.ago + 1u, quiet));
+    if state.ago >= KNOWN_FRAMES { state = State(1.0, 0.0, 0u); }
     // Half floats would swallow the small steps of a long mean, so the last digit is rounded up or down by chance.
     let chance = random_bits(vec3<u32>(vec2<u32>(pixel), view.frame)).x >> 19u;
     textureStore(resolved, pixel, vec4<f32>(into_half(min(mixed, vec3<f32>(BRIGHTEST)), chance), pack_state(state)));
