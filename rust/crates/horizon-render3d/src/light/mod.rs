@@ -8,6 +8,7 @@ pub(crate) mod tests;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2};
+use horizon_graphics::own_shader;
 use horizon_nanite::gpu::{GpuEnvironment, GpuFroxelView, GpuLight, GpuView, SUN_SHADOWS};
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess, TextureViewDimension};
 
@@ -251,10 +252,7 @@ impl Light {
         let layouts: Vec<_> = PASSES.iter().map(|pass| pass.bind_group_layouts(&gpu.device)).collect();
         let compute = |at: usize| {
             let pass = &PASSES[at];
-            let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(pass.entry),
-                source: wgpu::ShaderSource::Wgsl(pass.source().into()),
-            });
+            let module = own_shader(&gpu.device, pass.module());
             gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(pass.entry),
                 layout: Some(&pass.pipeline_layout(&gpu.device, &layouts[at])),
@@ -285,7 +283,7 @@ impl Light {
             masks: compute(MASKS),
             bits: compute(BITS),
             slots: LampSlots::new(gpu),
-            lit: over_hdr(gpu, &PASSES[LIT], &layouts[LIT], behind, kept),
+            lit: over_hdr(gpu, &PASSES[LIT], &own_shader(&gpu.device, PASSES[LIT].module()), &layouts[LIT], behind, kept),
             make_table: Some((compute(TABLE), into_table)),
             table,
             sampler: linear_sampler(gpu),

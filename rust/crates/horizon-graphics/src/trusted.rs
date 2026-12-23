@@ -23,7 +23,9 @@ pub fn own_shader(device: &wgpu::Device, shader: wgpu::ShaderModuleDescriptor<'_
     let checks = checks(std::env::var(SETTING).ok().as_deref());
     // SAFETY: only the counters in loops are left out, so what must be true is that every loop ends. Each loop in the
     // shaders that come here counts up by a fixed step to a number that has a limit of its own, whatever is in the
-    // buffers: a constant, a count of at most 8 bits, the size of the view, or a few pixels round a point. The test
+    // buffers: a constant, a count of at most 8 bits, the size of the view, a few pixels round a point, or the number of
+    // lights or volumes that the renderer has cut to the room there is. Or it goes over the bits of a word and takes one
+    // away in each round, before anything else can happen. The test
     // `every_loop_of_our_own_shaders_is_known_to_end` in horizon-render3d names each of them with its limit. It fails
     // for a loop that isn't in its list, and for a file that calls this and isn't in it either.
     unsafe { device.create_shader_module_trusted(shader, checks) }

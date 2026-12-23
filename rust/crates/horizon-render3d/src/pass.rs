@@ -42,6 +42,14 @@ impl PassDesc {
         crate::fresh::source(crate::shaders::compose(self.shader))
     }
 
+    /// What its shader module is made of.
+    pub(crate) fn module(&self) -> wgpu::ShaderModuleDescriptor<'static> {
+        wgpu::ShaderModuleDescriptor {
+            label: Some(self.entry),
+            source: wgpu::ShaderSource::Wgsl(self.source().into()),
+        }
+    }
+
     /// Storage buffers that `stage` sees.
     pub fn storage_buffers(&self, stage: ShaderStages) -> u32 {
         self.count(stage, |ty| {

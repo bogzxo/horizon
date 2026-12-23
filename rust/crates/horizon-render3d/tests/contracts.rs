@@ -243,8 +243,9 @@ fn check_bindings(pass: &PassDesc, module: &naga::Module, info: &naga::valid::Fu
 /// of the plan has the reasons.
 #[test]
 fn every_loop_of_our_own_shaders_is_known_to_end() {
-    const MAKERS: [&str; 4] = ["cull/mod.rs", "raster/hardware.rs", "raster/merge.rs", "raster/software.rs"];
-    const LOOPS: [&str; 11] = [
+    const MAKERS: [&str; 6] =
+        ["cull/mod.rs", "gi/mod.rs", "light/mod.rs", "raster/hardware.rs", "raster/merge.rs", "raster/software.rs"];
+    const LOOPS: [&str; 29] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -261,6 +262,30 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         // Both counts are 8 bits of the header.
         "for (var index = local; index < vertices; index += 32u) {",
         "for (var index = local; index < triangles; index += 32u) {",
+        // The renderer cuts the number of lights to `MAX_LIGHTS`, and there are 32 in a word.
+        "for (var word = 0u; word < words; word++) {",
+        "for (var i = word * 32u; i < count; i++) {",
+        // The bits of a word. Each round takes one away, which is looked for below.
+        "while bits != 0u {",
+        "while here != 0u {",
+        // Up to the last level of the sun.
+        "while level < SUN_LEVELS - 1u && any(abs(sun_clip(level, position).xy) > vec2<f32>(0.996)) { level++; }",
+        "for (var level = first; level < SUN_LEVELS; level++) {",
+        // Tries, taps, corners, ways and probes of a cell, in a fixed number.
+        "for (var i = 0; i < 4; i++) {",
+        "for (var i = 0u; i < 4u; i++) {",
+        "for (var i = 0u; i < 16u; i++) {",
+        "for (var round = 0u; round < 2u; round++) {",
+        "for (var i = 0u; i < SAMPLES; i++) {",
+        "for (var probe = 0u; probe < 8u; probe++) {",
+        "for (var way = 0u; way < 4u; way++) {",
+        "for (var out = 1.0; out < 3.5 && weight <= 0.0; out += 1.0) {",
+        // The renderer cuts the number of volumes to `MOST_VOLUMES`.
+        "for (var i = 0u; i < probe_volumes.count && rest > 0.001; i++) {",
+        // The faces of a probe have a fixed size.
+        "for (var block = 0u; block < 1536u; block++) {",
+        "for (var pixel = local; pixel < BLOCKS; pixel += 64u) {",
+        "for (var i = 1u; i < 64u; i++) {",
     ];
     fn callers(folder: &std::path::Path, root: &std::path::Path, found: &mut Vec<String>) {
         for entry in std::fs::read_dir(folder).unwrap() {
@@ -280,11 +305,13 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
     found.sort();
     assert_eq!(found, MAKERS);
 
-    use horizon_render3d::{cull, raster};
-    let passes = [cull::PASSES, raster::mesh::PASSES, raster::vertex::PASSES, raster::software::PASSES, raster::merge::PASSES];
+    use horizon_render3d::{cull, gi, light, raster};
+    let of_raster = [raster::mesh::PASSES, raster::vertex::PASSES, raster::software::PASSES, raster::merge::PASSES];
+    let passes = [cull::PASSES, gi::PASSES, light::PASSES].into_iter().chain(of_raster);
     let mut seen = [false; LOOPS.len()];
-    for pass in passes.into_iter().flatten() {
-        for line in pass.shader.iter().flat_map(|part| part.lines()) {
+    for pass in passes.flatten() {
+        let lines: Vec<_> = pass.shader.iter().flat_map(|part| part.lines()).collect();
+        for (at, line) in lines.iter().enumerate() {
             let code = line.split("//").next().unwrap();
             let mut words = code.split(|c: char| !(c.is_alphanumeric() || c == '_'));
             if !words.any(|word| ["for", "while", "loop"].contains(&word)) {
@@ -292,6 +319,11 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
             }
             let known = LOOPS.iter().position(|head| code.trim().starts_with(head));
             seen[known.unwrap_or_else(|| panic!("{} has a loop nobody looked at: {line}", pass.entry))] = true;
+            if let Some(word) = code.trim().strip_prefix("while ").and_then(|rest| rest.strip_suffix(" != 0u {")) {
+                let takes = format!("{word} &= {word} - 1u;");
+                let body = lines[at + 1..].iter().take(2).any(|line| line.trim() == takes);
+                assert!(body, "{}: `{}` has to take a bit away in one of its first two lines", pass.entry, line.trim());
+            }
         }
     }
     assert_eq!(seen, [true; LOOPS.len()], "a loop that is gone can leave the list");

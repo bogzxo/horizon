@@ -156,11 +156,12 @@ impl Tools {
             (4, sight.as_entire_binding()),
         ];
         let (everywhere, lost) = (wgpu::CompareFunction::Always, wgpu::BlendFactor::OneMinusSrcAlpha);
+        let module = gpu.device.create_shader_module(PASSES[DRAW].module());
         Self {
             no_probes: bind(gpu, "no probes", &layouts[LIGHT][1], &entries),
             light: compute(LIGHT),
             sum: compute(SUM),
-            draw: over_hdr(gpu, &PASSES[DRAW], &layouts[DRAW], everywhere, lost),
+            draw: over_hdr(gpu, &PASSES[DRAW], &module, &layouts[DRAW], everywhere, lost),
             layouts,
         }
     }
