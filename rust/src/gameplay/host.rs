@@ -20,6 +20,7 @@ use glam::{Vec2, Vec3};
 use hidl_compiler::bytecode::CompileError;
 use hidl_compiler::{
     Module, Profile, Program,
+    build::{Recipe, Target, choose},
     gameplay::{Behaviour, Lifecycle, WorldSchema, schema},
     mir::{FnId, Global},
     types::TypingMode,
@@ -558,7 +559,7 @@ fn header(text: &str) -> (usize, bool) {
     for line in text.split_inclusive('\n') {
         let words = line.trim();
         let word = words.split([' ', ';']).next().unwrap_or_default();
-        if ["version", "layout", "loose", "namespace"].contains(&word) {
+        if ["layout", "loose", "namespace"].contains(&word) {
             end = offset + line.find(';').map_or(line.trim_end().len(), |semi| semi + 1);
             named |= word == "namespace";
         } else if !words.is_empty() && !words.starts_with("//") {
@@ -738,16 +739,23 @@ pub(super) struct Rules {
     /// its own.
     namespace: Option<String>,
     typing: TypingMode,
+    /// What `@if(…)` asks about.
+    target: Target,
 }
 
 impl Rules {
     pub fn of(project: &ScriptProject) -> Self {
         let manifest = Module { path: "project.hor", source: &project.manifest };
+        let mut target = Target { debug: !project.published, ..Target::default() };
+        if let Ok(asked) = Recipe::read(manifest).and_then(|recipe| recipe.target(&[], target.clone())) {
+            target = asked;
+        }
         let manifest = hidl_compiler::packages::parse_manifest(manifest).ok();
         Self {
             is_3d: project.is_3d,
             typing: manifest.as_ref().and_then(|m| m.typing).unwrap_or(TypingMode::Loose),
             namespace: manifest.map(|m| m.namespace),
+            target,
         }
     }
 }
@@ -843,14 +851,32 @@ fn register_scripts(registry: &mut Registry, catalog: &Catalog, program: &Progra
     register_script_types(registry, behaviours.chain(components));
 }
 
-pub(super) fn transform_sources(sources: &[ScriptSource], rules: &Rules) -> Vec<(String, String)> {
-    let prelude = (PRELUDE_PATH.to_owned(), prelude(rules.is_3d).to_owned());
-    let scripts = sources.iter().map(|source| (source.path.clone(), transform(source, rules)));
-    std::iter::once(prelude).chain(scripts).collect()
+pub(super) fn transform_sources(
+    sources: &[ScriptSource],
+    rules: &Rules,
+) -> Result<Vec<(String, String)>, GameplayError> {
+    let mut texts = vec![(PRELUDE_PATH.to_owned(), prelude(rules.is_3d).to_owned())];
+    let mut problems = Vec::new();
+    for source in sources {
+        // What stands behind an `@if(…)` that isn't so becomes blank, and nothing else moves.
+        let text = match choose(&source.text, &rules.target) {
+            Ok(None) => transform(source, rules),
+            Ok(Some(chosen)) => transform(&ScriptSource::new(source.path.as_str(), chosen), rules),
+            Err(wrong) => {
+                problems.extend(wrong.iter().map(|wrong| {
+                    let line = 1 + source.text[..wrong.span.start].matches('\n').count();
+                    format!("{}:{line}: C005 {}", source.path, wrong.message)
+                }));
+                continue;
+            }
+        };
+        texts.push((source.path.clone(), text));
+    }
+    if problems.is_empty() { Ok(texts) } else { Err(GameplayError::Compile(problems)) }
 }
 
 fn compile(sources: &[ScriptSource], rules: &Rules) -> Result<Program, GameplayError> {
-    compile_texts(&transform_sources(sources, rules), Profile::Dev, rules)
+    compile_texts(&transform_sources(sources, rules)?, Profile::Dev, rules)
 }
 
 /// Compiles what [`transform_sources`] made.
@@ -3856,7 +3882,7 @@ impl GameplayHost {
                 None => sources.push(edit.clone()),
             }
         }
-        let prelude_and_users = transform_sources(&sources, &self.rules);
+        let prelude_and_users = transform_sources(&sources, &self.rules)?;
         let modules: Vec<Module<'_>> =
             prelude_and_users.iter().map(|(path, source)| Module { path, source }).collect();
         let resolution = hidl_compiler::resolve_with_effects(&modules, &host_names(self.is_3d));
