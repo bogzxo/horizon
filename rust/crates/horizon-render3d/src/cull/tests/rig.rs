@@ -6,7 +6,8 @@ use std::sync::Arc;
 use bytemuck::Pod;
 use glam::{Mat4, Vec2, Vec3};
 use horizon_nanite::gpu::*;
-use horizon_nanite::{NaniteMesh, bvh_levels, gpu_mesh};
+use horizon_nanite::page::is_root;
+use horizon_nanite::{MeshAsset, NaniteMesh, bvh_levels, gpu_mesh};
 use wgpu::ShaderStages;
 
 use super::super::Cull;
@@ -234,6 +235,20 @@ fn render_pass<'e>(encoder: &'e mut wgpu::CommandEncoder, targets: &ViewResource
     })
 }
 
+/// The mesh as the stream has it in its tables: the coarsest level is a page of its own behind the others.
+fn with_shared_page(mesh: &NaniteMesh) -> NaniteMesh {
+    let mut mesh = mesh.clone();
+    let (start, mut words) = mesh.coarsest().map(|c| (c.start, c.words.to_vec())).expect("it lies in one page");
+    let last = mesh.pages.len() as u32;
+    for root in mesh.clusters.iter_mut().filter(|c| is_root(c)) {
+        (root.page, root.data_offset) = (last, root.data_offset - start);
+    }
+    words.resize(PAGE_WORDS as usize, 0);
+    mesh.page_data.extend(words);
+    mesh.pages.push(HMeshPage { first_parent: 0, parent_count: 0, ..mesh.pages[0] });
+    mesh
+}
+
 /// Which pages of a mesh are in memory.
 pub type Residency<'a> = &'a dyn Fn(u32) -> bool;
 
@@ -320,7 +335,7 @@ impl Rig {
             }));
             nodes.extend_from_slice(&mesh.bvh);
             let resident: Vec<_> = (0..mesh.pages.len() as u32).map(resident).collect();
-            slots.extend((page_base..).zip(&resident).map(|(slot, r)| if *r { slot } else { NONE }));
+            slots.extend((page_base..).zip(&resident).map(|(slot, r)| if *r { slot * PAGE_WORDS } else { NONE }));
             heap.extend_from_slice(&mesh.page_data);
             levels = levels.max(bvh_levels(&mesh.bvh));
             records.push(record);
@@ -364,10 +379,11 @@ impl Rig {
         }
     }
 
-    /// Nothing is in memory at first, and the renderer's own streaming brings the pages.
+    /// Nothing is in memory at first, and the renderer's own streaming brings the pages. The meshes in `Self::meshes`
+    /// have one page more, see [`with_shared_page`].
     pub fn streaming(device: Device, meshes: &[NaniteMesh], instances: Vec<GpuInstance>, heap_pages: u32, jobs: Arc<dyn PageJobs>) -> Self {
         let absent: Residency<'_> = &|_| false;
-        let mut rig = Self::new(device, meshes.iter().map(|mesh| (mesh.clone(), absent)).collect(), instances);
+        let mut rig = Self::new(device, meshes.iter().map(|mesh| (with_shared_page(mesh), absent)).collect(), instances);
         rig.scene = SceneResources::new(&rig.gpu, Capacity { heap_pages, ..rig.scene.capacity });
         rig.world.meshes = (0..).zip(meshes).map(|(i, mesh)| (MeshHandle(i), Arc::new(mesh.clone()) as _)).collect();
         rig.stream = Some((Stream::new(&rig.gpu), jobs));

@@ -77,6 +77,11 @@ fn above(place: Vec3) -> View3D {
 /// Longer than a full heap takes to make room for a page and to read it, during which nothing changes.
 const QUIET: u32 = 24;
 
+/// In place of a page's number, for the slot with the coarsest levels of all meshes.
+const SHARED: usize = usize::MAX;
+/// There is one of those here.
+const SHARE: u32 = 1;
+
 struct Visit {
     rig: Rig,
     disk: Arc<Disk>,
@@ -104,8 +109,26 @@ impl Visit {
         Self { rig: Rig::streaming(device, meshes, places(), heap_pages, disk.clone()), disk, evicted: 0, bound }
     }
 
+    /// The page in each slot of the heap, or [`SHARED`].
+    fn holders(&self, table: &[u32]) -> Vec<Option<usize>> {
+        let (mut end, mut shared) = (0, BTreeSet::new());
+        for Registered { mesh, .. } in &self.rig.meshes {
+            end += mesh.pages.len();
+            shared.insert(end - 1);
+        }
+        let mut held = vec![None; self.rig.scene.capacity.heap_pages as usize];
+        for (page, start) in table.iter().enumerate().filter(|(_, start)| **start != NONE) {
+            let holder = if shared.contains(&page) { SHARED } else { page };
+            let slot = (start / PAGE_WORDS) as usize;
+            let other = held[slot].replace(holder);
+            assert!(other.is_none_or(|other| other == holder), "slot {slot} holds {other:?} and {holder}");
+        }
+        held
+    }
+
+    /// Slots in use.
     fn resident(&self) -> u32 {
-        self.rig.slots.iter().filter(|slot| **slot != NONE).count() as u32
+        self.holders(&self.rig.slots).iter().flatten().count() as u32
     }
 
     /// Draws a frame and checks what must be true of every one. Says how many pages came or went.
@@ -115,13 +138,9 @@ impl Visit {
         let uniform = self.rig.draw(0, view.clone());
         let what = format!("{what}, frame {}", self.rig.frame);
 
-        let mut held = vec![None; self.rig.scene.capacity.heap_pages as usize];
-        for (page, slot) in before.iter().enumerate().filter(|(_, slot)| **slot != NONE) {
-            held[*slot as usize] = Some(page);
-        }
-        for (page, slot) in self.rig.slots.iter().enumerate().filter(|(_, slot)| **slot != NONE) {
-            let holder = held[*slot as usize].replace(page);
-            assert!(holder.is_none_or(|h| h == page), "{what}: slot {slot} went from page {holder:?} to {page} at once");
+        for (slot, (old, new)) in self.holders(&before).iter().zip(self.holders(&self.rig.slots)).enumerate() {
+            let kept = old.is_none() || new.is_none() || *old == new;
+            assert!(kept, "{what}: slot {slot} went from page {old:?} to {new:?} at once");
         }
         let mut base = 0;
         for Registered { mesh, .. } in &self.rig.meshes {
@@ -181,7 +200,7 @@ impl Visit {
     }
 }
 
-/// From the coarsest pages alone to the picture that has every page, and from there to another place, with a heap
+/// From the coarsest levels alone to the picture that has every page, and from there to another place, with a heap
 /// that holds everything, one that holds one place at a time, and one that is too small for either.
 #[test]
 #[ignore = "needs a GPU"]
@@ -189,7 +208,6 @@ fn streaming_settles_on_the_reference_cut_and_leaves_no_holes() {
     let [hills, rock] = landscape();
     let meshes = [hills.clone(), rock.clone(), hills, rock];
     let pages: u32 = meshes.iter().map(|mesh| mesh.pages.len() as u32).sum();
-    let roots: u32 = meshes.iter().map(|mesh| root_pages(mesh).len() as u32).sum();
     let views = PLACES.map(above);
     for Device { name, gpu } in no_features() {
         let device = || Device {
@@ -200,7 +218,7 @@ fn streaming_settles_on_the_reference_cut_and_leaves_no_holes() {
         gpu.queue.write_buffer(&full.scene.instances, 0, bytemuck::cast_slice(&full.world.instances));
 
         // Room for everything.
-        let mut visit = Visit::new(device(), &meshes, pages, 0);
+        let mut visit = Visit::new(device(), &meshes, pages + SHARE, 0);
         let mut there = [0; 2];
         for ((view, there), what) in views.iter().zip(&mut there).zip(["the first place", "the second place"]) {
             let (uniform, frames) = visit.settle(view, what);
@@ -209,8 +227,8 @@ fn streaming_settles_on_the_reference_cut_and_leaves_no_holes() {
             *there = visit.resident();
         }
         assert_eq!(visit.evicted, 0, "there was room");
-        let needed = [there[0], there[1] - there[0] + roots];
-        println!("{name}: {pages} pages, {roots} of them are roots, and the places need {needed:?}");
+        let needed = [there[0], there[1] - there[0] + SHARE];
+        println!("{name}: {pages} pages, and the places need {needed:?}");
 
         // The whole cut, with nothing hidden and nothing outside the view.
         for instances in [&mut visit.rig.world.instances, &mut full.world.instances] {
@@ -232,7 +250,7 @@ fn streaming_settles_on_the_reference_cut_and_leaves_no_holes() {
         }
 
         // Too little room for either. It is coarser than it should be, and still whole.
-        let mut visit = Visit::new(device(), &meshes, (roots + heap) / 2, 1);
+        let mut visit = Visit::new(device(), &meshes, (SHARE + heap) / 2, 1);
         for (at, what) in [(0, "small, there"), (1, "small, away"), (0, "small, back")] {
             visit.settle(&views[at], what);
         }

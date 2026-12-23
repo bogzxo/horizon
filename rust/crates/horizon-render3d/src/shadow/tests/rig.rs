@@ -203,7 +203,7 @@ impl Rig {
         write(&scene.headers, bytemuck::cast_slice(&clusters));
         write(&scene.bvh_nodes, bytemuck::cast_slice(&nodes));
         write(&scene.meshes, bytemuck::cast_slice(&records));
-        write(&scene.page_table, bytemuck::cast_slice(&(0..pages).collect::<Vec<_>>()));
+        write(&scene.page_table, bytemuck::cast_slice(&(0..pages).map(|p| p * PAGE_WORDS).collect::<Vec<_>>()));
         write(&scene.geometry_heap, bytemuck::cast_slice(&heap));
         write(&scene.materials, bytemuck::cast_slice(&[GpuMaterial { alpha_cutoff: 0.0, ..Default::default() }; 8]));
         Self {
@@ -229,7 +229,7 @@ impl Rig {
     /// Takes pages of a mesh's geometry out of memory, or puts them back.
     pub fn stream(&self, mesh: usize, pages: u32, resident: impl Fn(u32) -> bool) {
         let base = self.page_base[mesh];
-        let slots: Vec<_> = (0..pages).map(|p| if resident(p) { base + p } else { NONE }).collect();
+        let slots: Vec<_> = (0..pages).map(|p| if resident(p) { (base + p) * PAGE_WORDS } else { NONE }).collect();
         self.gpu.queue.write_buffer(&self.scene.page_table, u64::from(base) * 4, bytemuck::cast_slice(&slots));
     }
 

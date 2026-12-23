@@ -102,8 +102,6 @@ pub fn three_levels() -> NaniteMesh {
         }
         let bytes = words.len() as u32 * 4;
         words.resize(PAGE_WORDS as usize, 0);
-        let mut hash = blake3::Hasher::new();
-        words.iter().for_each(|w| _ = hash.update(&w.to_le_bytes()));
         pages.push(HMeshPage {
             offset: 0,
             bytes,
@@ -112,7 +110,7 @@ pub fn three_levels() -> NaniteMesh {
             first_parent: page_parents.len() as u32,
             parent_count: parents.len() as u32,
             lod_level: u32::from(made[0].header.counts[2]),
-            digest: hash.finalize().into(),
+            digest: digest(&words),
         });
         page_parents.extend_from_slice(parents);
         page_data.extend(words);
@@ -282,6 +280,42 @@ struct Made {
     words: Vec<u32>,
 }
 
+fn digest(words: &[u32]) -> [u8; 32] {
+    let mut hash = blake3::Hasher::new();
+    words.iter().for_each(|w| _ = hash.update(&w.to_le_bytes()));
+    hash.finalize().into()
+}
+
+/// [`three_levels`] with a page of its own for each of the two roots, as in a mesh whose coarsest level is too large
+/// for one page. The other pages come one later.
+pub fn roots_on_two_pages() -> NaniteMesh {
+    let mut mesh = three_levels();
+    let split = mesh.clusters[1].data_offset as usize;
+    let size = PAGE_WORDS as usize;
+    let mut second = vec![0; size];
+    second[..size - split].copy_from_slice(&mesh.page_data[split..size]);
+    mesh.page_data[split..size].fill(0);
+    mesh.page_data = [&mesh.page_data[..size], &second, &mesh.page_data[size..]].concat();
+    for (id, cluster) in mesh.clusters.iter_mut().enumerate() {
+        cluster.page += u32::from(id > 0);
+        cluster.child_page += u32::from(cluster.child_page != NONE);
+    }
+    mesh.clusters[1].data_offset = 0;
+
+    let both = mesh.pages[0];
+    let bytes = split as u32 * 4;
+    mesh.pages[0] = HMeshPage { bytes, cluster_count: 1, digest: digest(mesh.page_words(0)), ..both };
+    let digest = digest(mesh.page_words(1));
+    mesh.pages.insert(1, HMeshPage { bytes: both.bytes - bytes, first_cluster: 1, cluster_count: 1, digest, ..both });
+    // The page of the middle level depends on both, and those of the leaves on that one.
+    mesh.page_parents = vec![0, 1, 2, 2];
+    for (page, (first_parent, parent_count)) in mesh.pages[2..].iter_mut().zip([(0, 2), (2, 1), (3, 1)]) {
+        (page.first_parent, page.parent_count) = (first_parent, parent_count);
+    }
+    mesh.header.page_count += 1;
+    mesh
+}
+
 /// `from` is the sphere and error of the group the cluster was simplified from.
 fn make_cluster(faces: Vec<Face>, level: u8, from: Option<([f32; 4], f32)>, child_page: u32) -> Made {
     let mut places = BTreeMap::new();
@@ -427,6 +461,17 @@ mod tests {
         }
         let record = gpu_mesh(&mesh.header, 5, 7);
         assert_eq!((record.cluster_base, record.bvh_base, record.half_extent[0]), (5, 7, 3.5));
+    }
+
+    #[test]
+    fn a_mesh_with_roots_on_two_pages_is_the_same_mesh() {
+        let (whole, mesh) = (three_levels(), roots_on_two_pages());
+        crate::format::check_tables(&mesh).unwrap();
+        assert_eq!(mesh.clusters.iter().map(|c| c.page).collect::<Vec<_>>()[..4], [0, 1, 2, 2]);
+        for (id, header) in (0..).zip(&mesh.clusters) {
+            let words = |mesh: &NaniteMesh| mesh.cluster_words(id)[..crate::payload::words_of(header)].to_vec();
+            assert_eq!(words(&mesh), words(&whole), "cluster {id}");
+        }
     }
 
     #[test]
