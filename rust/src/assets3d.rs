@@ -29,7 +29,7 @@ mod flatten;
 #[cfg_attr(target_arch = "wasm32", path = "assets3d/kitchen_web.rs")]
 mod kitchen;
 #[cfg(not(target_arch = "wasm32"))]
-mod light;
+pub(crate) mod light;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod packed;
 #[cfg(not(target_arch = "wasm32"))]

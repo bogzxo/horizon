@@ -20,6 +20,11 @@ impl LightCache {
     fn file(&self, name: &[u8]) -> PathBuf {
         self.0.join(format!("{}.hlight", Key::new(LIGHT).part(name).finish()))
     }
+
+    /// The file of this name if there is one, for a game that takes it along.
+    pub fn found(&self, name: &[u8]) -> Option<PathBuf> {
+        Some(self.file(name)).filter(|file| file.is_file())
+    }
 }
 
 impl LightStore for LightCache {

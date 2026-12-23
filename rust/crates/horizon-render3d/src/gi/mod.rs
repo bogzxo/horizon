@@ -209,6 +209,13 @@ pub struct Gi {
     views: Vec<Option<ViewState>>,
 }
 
+/// The names under which a [`LightStore`] keeps the light of a world's volumes, as it is lit now.
+pub fn light_names(world: &RenderWorld3D) -> Vec<Vec<u8>> {
+    let environment = light_of(&world.environment);
+    let (grids, _) = Grid::all(&world.light_probes);
+    grids.iter().map(|grid| keep::name(&grid.volume, &environment, &world.lights)).collect()
+}
+
 /// Whether any view of a world wants light from probes.
 fn is_wanted(world: &RenderWorld3D) -> bool {
     !world.light_probes.is_empty()

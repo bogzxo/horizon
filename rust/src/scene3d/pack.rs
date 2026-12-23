@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::cuts::{Role, role};
-use super::extract::component;
+use super::extract::{Extractor3D, component};
 use crate::assets2d::{Assets2D, PrefabOverrides, Registry, SceneAssets, project_layers};
+use crate::assets3d::light::LightCache;
 use crate::assets3d::packed::{PACKED_INDEX, PackedIndex};
 use crate::assets3d::{
     AssetPath, CACHE_DIRECTORY, CookService, CookState, CookTicket, HAS_BC7, MeshSource, TextureFile, TextureKind,
@@ -17,6 +18,7 @@ use crate::assets3d::{
 };
 use crate::components3d::{Material3D, NaniteMesh3D, PrototypeBlock3D, block_tree};
 use crate::content::{ContentStore, DiskSource};
+use crate::render3d::gi::light_names;
 use crate::render3d::nanite::format::hash_matches;
 use crate::render3d::nanite::gpu::PAGE_BYTES;
 use crate::render3d::nanite::{CookOptions, MeshAsset, PlantSway};
@@ -41,6 +43,8 @@ struct Wanted {
     models: BTreeSet<(AssetPath, Option<PlantSway>)>,
     blocks: Vec<MeshSource>,
     textures: Vec<(TextureSource, TextureKind)>,
+    /// What the light of the scenes' light probes is kept under.
+    light: Vec<Vec<u8>>,
 }
 
 impl Wanted {
@@ -112,6 +116,11 @@ pub fn cook_game(
     let mut game = CookedGame::default();
     let root = service.root().to_owned();
     let wanted = read_documents(&root, documents, &mut game.problems);
+    // Without it every player would wait some minutes for the light. A volume whose light nobody has seen yet has no file.
+    for file in wanted.light.iter().filter_map(|name| LightCache::new(&root).found(name)) {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        game.files.insert(format!("{CACHE_DIRECTORY}/{name}"), file.clone());
+    }
     let models = wanted.models.into_iter().map(|(path, plant)| (MeshSource::File(path), plant));
     let meshes: Vec<(MeshSource, Option<PlantSway>, CookTicket)> = models
         .chain(wanted.blocks.into_iter().map(|block| (block, None)))
@@ -253,7 +262,10 @@ fn read_documents(root: &Path, documents: &[String], problems: &mut Vec<String>)
                 _ = prefab.instantiate_with(&mut world, None, &registry, &PrefabOverrides::default(), Some(&scope));
             })
         } else {
-            scope.scene_spec(path).map(|scene| _ = scene.apply_with(&mut world, &registry, Some(&scope)))
+            scope.scene_spec(path).map(|scene| {
+                _ = scene.apply_with(&mut world, &registry, Some(&scope));
+                wanted.light.extend(light_names(&Extractor3D::default().extract(&world, 1.0, &[])));
+            })
         };
         match read {
             Ok(()) => wanted.read(&world),
@@ -270,6 +282,7 @@ mod tests {
     use crate::core::threading::WorkScheduler;
     use crate::render3d::nanite::PlantKind;
     use crate::render3d::nanite::gpu::CLUSTER_SWAYS;
+    use crate::render3d::LightStore;
 
     const SCENE: &str = r#"scene 3d
 entity Hall {
@@ -279,7 +292,10 @@ entity Hall {
     NaniteMesh3D mesh { asset: "models/chair.obj" },
     Material3D wood { base_color_map: "models/wood.png" }
   },
-  entity Bush { NaniteMesh3D mesh { asset: "models/chair.obj", wind: bush, sway: 1.5 } }
+  entity Bush { NaniteMesh3D mesh { asset: "models/chair.obj", wind: bush, sway: 1.5 } },
+  entity Lamp { at: (1, 2, 1), OmniLight3D light { range: 5 } },
+  entity Light { LightProbeVolume3D probes { size: (9, 3, 9) } },
+  entity Dark { at: (40, 0, 0), LightProbeVolume3D probes { size: (9, 3, 9) } }
 }
 "#;
     const CHAIR: &str = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 0 0 1\nv 1 0 1\nv 1 1 1\nv 0 1 1\n\
@@ -318,6 +334,10 @@ entity Hall {
         let mut service = CookService::new(project.path(), WorkScheduler::new(2));
         let documents = ["scenes/Hall.scene.hor".to_owned()];
         assert!(cook_game(&documents, &mut service, &mut |_, _| false).is_none(), "it can be stopped");
+        // Somebody has seen the light of one volume, and nobody that of the other.
+        let light = read_documents(project.path(), &documents, &mut vec![]).light;
+        assert_eq!(light.len(), 2);
+        service.light().unwrap().save(&light[0], vec![7]);
         let game = cook_game(&documents, &mut service, &mut |_, _| true).unwrap();
         assert_eq!(game.problems, Vec::<String>::new());
         assert_eq!(game.replaced.iter().collect::<Vec<_>>(), ["models/chair.obj", "models/wood.png"]);
@@ -330,6 +350,8 @@ entity Hall {
         }
         std::fs::write(player.path().join(&game.index.0), &game.index.1).unwrap();
         let mut service = CookService::new(player.path(), WorkScheduler::new(2));
+        let kept = service.light().unwrap();
+        assert_eq!([0, 1].map(|at| kept.load(&light[at])), [Some(vec![7]), None]);
         let chair = AssetPath::new("models/chair.obj");
         let mesh = service.request(MeshSource::File(chair.clone()), CookOptions::default());
         let mesh = wait(|| service.state(mesh), &mut || true).unwrap().unwrap();
