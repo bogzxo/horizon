@@ -4,6 +4,12 @@ entity Listener {
     Listener listener {},
 }
 
+// All that a page needs to draw a 2D game has to be in it, the lights too.
+entity Lamp {
+    RenderPipeline2D pipeline { ambient: 0x808080 },
+    Light2D light { radius: 80 },
+}
+
 entity Cam {
     Camera2D cam {},
 }

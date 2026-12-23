@@ -178,6 +178,17 @@ const fail = error => {
             if (wrong) fail(`in a window of ${width}x${height} the canvases, place and size are ${wrong}`);
             else console.log(`ok: the picture fills ${width}x${height}`);
         }
+
+        // A game that can't go on tells the player, and doesn't just stand there.
+        const broken = { ...files, 'scenes/Main.scene.hor': 'scene 2d\nentity Odd {\n    NobodyKnowsThis odd {},\n}\n' };
+        const second = await serve(folder, fail, { '/index.html': html, '/game.hpak': pack(broken) });
+        const other = await browser.newPage();
+        await other.goto(second.address);
+        await other.waitForFunction(() => document.documentElement.dataset.game === 'failed', null, { timeout: 30_000 }).catch(() => {});
+        const says = await other.locator('#message').innerText();
+        if (says.includes('The game had to stop.') && says.includes('NobodyKnowsThis')) console.log('ok: a game that stops says why');
+        else fail(`a game that stops says "${says}"`);
+        second.close();
     } finally {
         await browser.close();
         server.close();

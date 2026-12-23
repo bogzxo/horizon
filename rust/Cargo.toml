@@ -203,7 +203,7 @@ required-features = ["assets", "tools", "nanite"]
 [[bin]]
 name = "horizon-page"
 path = "src/bin/horizon_page.rs"
-required-features = ["nanite", "scripting"]
+required-features = ["nanite", "scripting", "effects"]
 
 # These tests start the player, which is only built with the 3D renderer.
 [[test]]

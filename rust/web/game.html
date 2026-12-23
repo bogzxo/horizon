@@ -77,8 +77,9 @@
       if (!navigator.gpu || !(await navigator.gpu.requestAdapter())) {
         return stop("This browser can't show the game.", "It needs WebGPU, which newer versions of Edge, Chrome, Safari and Firefox have. The driver of the graphics card may be too old for it as well.");
       }
+      let game;
       try {
-        const game = await import("./horizon-page.js");
+        game = await import("./horizon-page.js");
         await game.default();
         await game.start();
       } catch (error) {
@@ -88,6 +89,12 @@
       message.hidden = true;
       page.dataset.game = "running";
       play();
+      const watch = setInterval(() => {
+        const trouble = page.dataset.game === "running" && game.trouble();
+        if (!trouble) return;
+        clearInterval(watch);
+        stop("The game had to stop.", trouble);
+      }, 500);
     }
     begin();
   </script>

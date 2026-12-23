@@ -7,7 +7,9 @@ mod game;
 
 #[cfg(target_arch = "wasm32")]
 mod page {
+    use std::cell::{OnceCell, RefCell};
     use std::error::Error;
+    use std::rc::Rc;
 
     use horizon::GameEngine;
     use horizon::assets3d::CookService;
@@ -24,6 +26,15 @@ mod page {
     const CANVAS: &str = "horizon-canvas";
     /// The largest pack a page takes. It is in memory whole while it is read.
     const MOST_BYTES: usize = 256 << 20;
+
+    type Ended = Rc<RefCell<Result<(), String>>>;
+    thread_local!(static ENDED: OnceCell<Ended> = const { OnceCell::new() });
+
+    /// Why the game had to stop, if it had to. The page asks now and then, or its last picture would just stand there.
+    #[wasm_bindgen]
+    pub fn trouble() -> Option<String> {
+        ENDED.with(|ended| ended.get()?.borrow().as_ref().err().cloned())
+    }
 
     /// Loads the game and starts it. Fails with a sentence for the player.
     #[wasm_bindgen]
@@ -54,7 +65,8 @@ mod page {
             use horizon::sound::{AudioConfig, GameEngineAudioExt};
             engine.install_audio(AudioConfig::auto());
         }
-        let (scene, _) = game.begin(true);
+        let (scene, progress) = game.begin(true);
+        ENDED.with(|ended| _ = ended.set(progress.result));
         Ok(engine.run(scene)?)
     }
 }
