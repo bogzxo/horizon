@@ -18,13 +18,9 @@
 @group(0) @binding(21) var glass_around: texture_2d_array<f32>;
 /// The pyramid of trace.wgsl.
 @group(0) @binding(22) var near_depth: texture_2d<f32>;
+@group(0) @binding(23) var lit_image: texture_storage_2d<rgba16float, write>;
 /// Metres.
 const PANE = 0.005;
-
-@vertex
-fn vs_glass_over(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
-    return vec4<f32>(f32(index & 1u) * 4.0 - 1.0, f32(index >> 1u) * 4.0 - 1.0, 0.0, 1.0);
-}
 
 struct Pane {
     point: Point, depth: f32, layer: u32,
@@ -170,11 +166,12 @@ fn seen_through(pixel: vec2<u32>, shift: vec2<f32>, nearest: f32, roughness: f32
     return textureSampleLevel(behind, smooth_sampler, at, level).rgb;
 }
 
-@fragment
-fn fs_glass_over(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
-    let pixel = vec2<u32>(at.xy);
+@compute @workgroup_size(8, 8)
+fn cs_glass_over(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
+    let pixel = pixel_of(group, local);
+    if any(pixel >= textureDimensions(glass_depth)) { return; }
     let nearest = textureLoad(glass_depth, pixel, 0, 0);
-    if nearest == 0.0 { discard; }
+    if nearest == 0.0 { return; }
     var panes: array<Pane, 4>;
     var count = 0u;
     var shift = vec2<f32>(0.0);
@@ -194,5 +191,5 @@ fn fs_glass_over(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         light = light * pane.through + around(pane.point, pixel, pane.layer);
         light += pane_direct(pane.point, max(light.r, max(light.g, light.b)) * 0.002);
     }
-    return vec4<f32>(min(light, vec3<f32>(BRIGHTEST)), 0.0);
+    textureStore(lit_image, pixel, vec4<f32>(min(light, vec3<f32>(BRIGHTEST)), 1.0));
 }

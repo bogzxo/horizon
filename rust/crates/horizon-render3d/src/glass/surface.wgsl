@@ -6,8 +6,8 @@
 @group(0) @binding(8) var glass_data: texture_storage_2d<rg32uint, write>;
 
 @compute @workgroup_size(8, 8)
-fn cs_glass_surface(@builtin(global_invocation_id) id: vec3<u32>) {
-    let pixel = id.xy;
+fn cs_glass_surface(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
+    let pixel = pixel_of(group, local);
     if any(pixel >= textureDimensions(visibility)) { return; }
     let visible = textureLoad(visibility, pixel, 0).xy;
     if visible.x == 0u { return; }
