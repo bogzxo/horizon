@@ -709,6 +709,11 @@ impl Player {
                 self.has_mouse = on;
                 ctx.commands.grab_pointer(on);
             }
+            let look = host.pipeline3d();
+            let resources = &mut ctx.world.resources;
+            if resources.get::<horizon::gameplay::Pipeline3D>().copied().unwrap_or_default() != look {
+                resources.insert(look);
+            }
             let sounds = host.take_sounds();
             if !sounds.is_empty() {
                 let requests = ctx.world.resources.get_or_default::<horizon::sound3d::SoundRequests3D>();

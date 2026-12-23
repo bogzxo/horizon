@@ -10,7 +10,7 @@ use glam::{Affine3, Vec3};
 use crate::assets3d::{AssetPath, Keep};
 use crate::blockout3d::csg::BlockTree;
 use crate::components3d::{
-    AudioListener3D, AudioSource3D, Camera3D, DirectionalLight3D, Exposure3D, Grass3D, GrassField3D, LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ProbeRefresh3D, PrototypeBlock3D,
+    AudioListener3D, AudioSource3D, Camera3D, DirectionalLight3D, Exposure3D, Grass3D, GrassField3D, LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
     ReflectionProbe3D, Sky3D, SpotLight3D, ToneMap3D, WorldEnvironment3D, behind_the_pivot, block_tree,
 };
 use crate::core::Color;
@@ -41,6 +41,14 @@ const CALM: u32 = 30;
 /// inside and half outside.
 const REACH: f32 = 0.05;
 
+/// How fine meshes are drawn, see the fields of [`Settings3D`] with the same names.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Detail3D {
+    pub threshold_px: f32,
+    pub triangle_budget: u32,
+    pub detail_distance: f32,
+}
+
 /// How a view is drawn, and from where.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ViewRequest3D {
@@ -49,7 +57,12 @@ pub struct ViewRequest3D {
     pub extent: [u32; 2],
     /// `None` takes the scene's active [`Camera3D`]. Without one the view is left out.
     pub camera: Option<Camera>,
+    /// The scene's own quality goes before it.
     pub settings: Settings3D,
+    /// What a script asked for, which goes before the scene's quality. `Auto` leaves it to the scene.
+    pub quality: Quality3D,
+    /// Goes before all of them, for whoever tries it out in an editor.
+    pub detail: Option<Detail3D>,
     pub debug: DebugView,
     pub freeze_culling: bool,
     /// The colour of the line round what is [marked](Extractor3D::mark), in sRGB from 0 to 1.
@@ -63,6 +76,8 @@ impl Default for ViewRequest3D {
             extent: [1280, 720],
             camera: None,
             settings: Settings3D::default(),
+            quality: Quality3D::Auto,
+            detail: None,
             debug: DebugView::default(),
             freeze_culling: false,
             outline: None,
@@ -360,10 +375,7 @@ impl Extractor3D {
                     Some(view) => *view = now,
                     None => self.views.push(now),
                 }
-                let mut settings = request.settings.clone();
-                if let Some(look) = look {
-                    apply_look(look, &mut settings);
-                }
+                let mut settings = settings_of(request, look);
                 if loading {
                     // What a light probe sees now would be wrong as soon as the next wall is there.
                     settings.light_probe_faces = 0;
@@ -949,12 +961,31 @@ fn environment_of(from: &WorldEnvironment3D) -> GpuEnvironment {
     }
 }
 
+/// The one place that says how a view is drawn, for the running game, the published one and an editor alike: what the
+/// host has, the scene's quality or that of a script instead of it, then the scene's look.
+fn settings_of(request: &ViewRequest3D, look: Option<&WorldEnvironment3D>) -> Settings3D {
+    let mut settings = request.settings.clone();
+    let scene = look.map_or(Quality3D::Auto, |look| look.quality);
+    let quality = if request.quality == Quality3D::Auto { scene } else { request.quality };
+    quality.apply(&mut settings);
+    if let Some(look) = look {
+        apply_look(look, &mut settings);
+    }
+    if let Some(Detail3D { threshold_px, triangle_budget, detail_distance }) = request.detail {
+        settings = Settings3D { threshold_px, triangle_budget, detail_distance, ..settings };
+    }
+    settings
+}
+
 /// What the scene decides although it is a setting of the view. A switch that is off in the settings stays
 /// off.
 fn apply_look(look: &WorldEnvironment3D, settings: &mut Settings3D) {
     settings.bloom &= look.bloom;
     settings.bloom_intensity = look.bloom_intensity;
     settings.bloom_threshold = look.bloom_threshold;
+    settings.gtao &= look.ambient_occlusion;
+    settings.taa &= look.antialiasing;
+    settings.reflections &= look.reflections;
     settings.auto_exposure &= look.exposure == Exposure3D::Auto;
     settings.exposure_ev100 = look.exposure_ev100;
     settings.white_temperature = look.white_temperature;
@@ -986,5 +1017,36 @@ mod look_tests {
         assert_eq!(after(WorldEnvironment3D::default(), of(0.5, 700, 30.0)), (0.5, 700, 30.0));
         assert_eq!(after(look.clone(), of(1.0, 0, 0.0)), (2.0, 500, 40.0));
         assert_eq!(after(look, of(4.0, 300, 20.0)), (4.0, 300, 20.0));
+    }
+
+    #[test]
+    fn a_script_goes_before_the_scene_and_the_scene_before_the_host() {
+        let host = Settings3D { sw_max_px: Some(3.0), occlusion_culling: false, ..Default::default() };
+        let of = |script, scene: Option<Quality3D>| {
+            let request = ViewRequest3D { settings: host.clone(), quality: script, ..Default::default() };
+            settings_of(&request, scene.map(|quality| WorldEnvironment3D { quality, ..Default::default() }).as_ref())
+        };
+        assert_eq!(of(Quality3D::Auto, None), host);
+        assert_eq!(of(Quality3D::Auto, Some(Quality3D::Auto)), host);
+        let same = |settings: Settings3D, quality: Settings3D| {
+            // How the card draws stays the host's.
+            assert_eq!(settings, Settings3D { sw_max_px: Some(3.0), occlusion_culling: false, ..quality });
+        };
+        same(of(Quality3D::Auto, Some(Quality3D::Performance)), Settings3D::low());
+        same(of(Quality3D::Quality, Some(Quality3D::Performance)), Settings3D::high());
+        same(of(Quality3D::Balanced, None), Settings3D::balanced());
+
+        let look = WorldEnvironment3D {
+            quality: Quality3D::Quality,
+            ambient_occlusion: false,
+            antialiasing: false,
+            reflections: false,
+            ..Default::default()
+        };
+        let detail = Some(Detail3D { threshold_px: 5.0, triangle_budget: 7, detail_distance: 9.0 });
+        let settings = settings_of(&ViewRequest3D { detail, ..Default::default() }, Some(&look));
+        assert!(!settings.gtao && !settings.taa && !settings.reflections);
+        assert_eq!((settings.threshold_px, settings.triangle_budget, settings.detail_distance), (5.0, 7, 9.0));
+        assert_eq!(settings.shadow_pool, Settings3D::high().shadow_pool);
     }
 }

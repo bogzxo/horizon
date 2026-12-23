@@ -17,6 +17,7 @@ pub use crate::physics3d::{
 };
 pub use crate::render3d::{GiMode, Projection3D};
 use crate::physics3d::{Physics3D, place};
+use crate::render3d::Settings3D;
 use crate::scene::{Component, Context, EntityId, World};
 
 mod grass;
@@ -319,6 +320,53 @@ pub enum Exposure3D {
     Manual,
 }
 
+/// How much of the graphics card a scene is meant to use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Quality3D {
+    /// Whoever draws the scene decides.
+    #[default]
+    Auto,
+    Performance,
+    Balanced,
+    Quality,
+    /// For pictures that may take their time: `Quality` at the finest detail there is.
+    Cinematic,
+}
+
+impl Quality3D {
+    /// `None` for [`Auto`](Self::Auto).
+    pub fn settings(self) -> Option<Settings3D> {
+        Some(match self {
+            Self::Auto => return None,
+            Self::Performance => Settings3D::low(),
+            Self::Balanced => Settings3D::balanced(),
+            Self::Quality => Settings3D::high(),
+            Self::Cinematic => {
+                Settings3D { threshold_px: 0.5, triangle_budget: 0, detail_distance: 0.0, ..Settings3D::high() }
+            }
+        })
+    }
+
+    /// Puts what the quality is about into `settings`. How the card draws, what is looked at and what an exposure is
+    /// stay as they are. The room for meshes on the card is only read when a renderer is made.
+    pub(crate) fn apply(self, settings: &mut Settings3D) {
+        let Some(own) = self.settings() else { return };
+        *settings = Settings3D {
+            threshold_px: own.threshold_px,
+            triangle_budget: own.triangle_budget,
+            detail_distance: own.detail_distance,
+            render_scale: own.render_scale,
+            shadow_pool: own.shadow_pool,
+            shadow_page_limit: own.shadow_page_limit,
+            gi: own.gi,
+            glass_layers: own.glass_layers,
+            reflections: own.reflections && settings.reflections,
+            geometry_heap_bytes: own.geometry_heap_bytes,
+            ..settings.clone()
+        };
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum ToneMap3D {
     None,
@@ -367,6 +415,21 @@ pub struct WorldEnvironment3D {
     /// Metres from which on meshes get coarser with the distance. 0 leaves it to the renderer's settings.
     #[serde(default)]
     pub detail_distance: f32,
+    /// A script's `pipeline3d.set_preset` goes before it.
+    #[serde(default)]
+    pub quality: Quality3D,
+    /// Darkens corners and gaps where little light gets.
+    #[serde(default = "on")]
+    pub ambient_occlusion: bool,
+    #[serde(default = "on")]
+    pub antialiasing: bool,
+    /// Smooth surfaces mirror what the screen shows. Without it only probes and the sky.
+    #[serde(default = "on")]
+    pub reflections: bool,
+}
+
+fn on() -> bool {
+    true
 }
 
 impl Default for WorldEnvironment3D {
@@ -397,6 +460,10 @@ impl Default for WorldEnvironment3D {
             detail_error: 0.0,
             triangle_budget: 0,
             detail_distance: 0.0,
+            quality: Quality3D::Auto,
+            ambient_occlusion: true,
+            antialiasing: true,
+            reflections: true,
         }
     }
 }

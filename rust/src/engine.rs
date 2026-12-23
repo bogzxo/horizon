@@ -2281,13 +2281,24 @@ impl GameEngine {
         if self.resources.contains::<crate::scene3d::StartWithRenderer3D>() {
             layer.scene3d.wait_for_renderer(true);
         }
+        #[cfg(feature = "scripting")]
+        let (quality, debug) = {
+            let asked = layer.world.resources.get::<crate::gameplay::Pipeline3D>().copied().unwrap_or_default();
+            // Who looks for a fault from outside sees what they asked for.
+            let debug = if pipeline.debug == Default::default() { asked.debug_view } else { pipeline.debug };
+            (asked.preset.map_or_else(Default::default, Into::into), debug)
+        };
+        #[cfg(not(feature = "scripting"))]
+        let (quality, debug) = (Default::default(), pipeline.debug);
         let pixels = |logical: f32| (logical * frame.scale_factor).round() as u32;
         let view = crate::scene3d::ViewRequest3D {
             layer: crate::scene3d::GAME_LAYER,
             extent: [pixels(frame.viewport.width), pixels(frame.viewport.height)],
             camera: None,
             settings: pipeline.settings,
-            debug: pipeline.debug,
+            quality,
+            detail: None,
+            debug,
             freeze_culling: pipeline.freeze_culling,
             outline: None,
         };
