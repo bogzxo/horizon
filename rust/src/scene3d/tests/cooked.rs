@@ -308,8 +308,12 @@ fn a_model_gets_its_wind_without_a_gap() {
             now && !stage.extractor.is_loading()
         });
         let frame = stage.frame();
-        (frame.instances[0].mesh, frame.instances[0].flags & INSTANCE_SWAYS != 0)
+        let sways = frame.instances[0].flags & INSTANCE_SWAYS != 0;
+        assert_eq!((frame.wind.blows(), stage.extractor.sways()), (sways, sways), "only what sways keeps an editor awake");
+        (frame.instances[0].mesh, sways)
     };
+    let sky = place(&mut stage.world, Vec3::ZERO);
+    stage.world.add(sky, WorldEnvironment3D { wind_strength: 0.5, ..Default::default() });
     let still = wind(&mut stage, WindKind3D::None, 1.0);
     let grass = wind(&mut stage, WindKind3D::Grass, 1.0);
     let tree = wind(&mut stage, WindKind3D::Tree, 1.0);
@@ -318,6 +322,10 @@ fn a_model_gets_its_wind_without_a_gap() {
     assert!(still.0 != grass.0 && grass.0 != tree.0 && tree.0 != far.0);
     assert_eq!(wind(&mut stage, WindKind3D::Tree, 0.0), still, "not moved at all is the still mesh");
     assert_eq!(wind(&mut stage, WindKind3D::None, 1.0), still);
+    wind(&mut stage, WindKind3D::Tree, 1.0);
+    stage.world.destroy(floor);
+    stage.frame();
+    assert!(!stage.extractor.sways(), "nothing is left to move");
 }
 
 /// A trunk of 3 metres with a branch to the right, both flat and seen from the front.

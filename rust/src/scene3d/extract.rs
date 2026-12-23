@@ -239,6 +239,10 @@ pub struct Extractor3D {
     made_parts: Vec<GpuInstance>,
     /// See [`set_time`](Self::set_time).
     time: f64,
+    /// Instances that the wind moves.
+    swaying: usize,
+    /// See [`sways`](Self::sways).
+    windy: bool,
 }
 
 impl Extractor3D {
@@ -264,6 +268,12 @@ impl Extractor3D {
     /// drawn again.
     pub fn set_time(&mut self, seconds: f64) {
         self.time = seconds;
+    }
+
+    /// Whether the last frame had wind and something that moves in it. An editor that rests as long as nothing happens
+    /// goes on drawing then, and counts the seconds for [`set_time`](Self::set_time) itself.
+    pub fn sways(&self) -> bool {
+        self.windy
     }
 
     /// Whether something isn't drawn yet as it should be, because a mesh or texture isn't ready.
@@ -543,7 +553,10 @@ impl Extractor3D {
                 });
             }
             out.environment = environment;
-            out.wind = look.map(|look| wind_of(look, self.time)).unwrap_or_default();
+            // Without anything to move, a wind that is somewhere else in every frame would only keep the renderer awake.
+            let moves = self.swaying > 0 || !out.grass.is_empty();
+            out.wind = look.filter(|_| moves).map(|look| wind_of(look, self.time)).unwrap_or_default();
+            self.windy = out.wind.blows();
         });
         self.views.truncate(world.views.len());
         WorldFrame3D { world, since: taken, link: self.link.clone(), light: self.light.clone() }
@@ -1100,6 +1113,8 @@ impl Extractor3D {
         let old = &mut self.instances[at];
         if bytemuck::bytes_of(old) != bytemuck::bytes_of(&now) {
             self.differs |= GpuInstance { user: now.user, ..*old } != now;
+            self.swaying -= usize::from(old.flags & INSTANCE_SWAYS != 0);
+            self.swaying += usize::from(now.flags & INSTANCE_SWAYS != 0);
             *old = now;
             self.dirty[at / 64] |= 1 << (at % 64);
         }
