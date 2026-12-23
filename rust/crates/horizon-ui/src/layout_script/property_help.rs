@@ -137,7 +137,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "ink_role",
-        "the semantic foreground ink token (default, primary, secondary, muted, control, accent, success, warning, danger, info, on_accent, on_dark) resolved from the live skin",
+        "the semantic foreground ink token (default, muted, accent, success, warning, danger, info, on_accent) resolved from the live skin",
     ),
     ("text", "text, text(\"what\", at, scale, colour)"),
     (
@@ -350,7 +350,7 @@ const HELP: &[(&str, &str)] = &[
     ),
     (
         "header_align",
-        "where the tabs sit across their strip, left, center or right, in the middle unless it says",
+        "where the tabs sit across their strip, left, center or right, at the left unless it says",
     ),
     (
         "tab_padding",
@@ -737,6 +737,28 @@ const HELP: &[(&str, &str)] = &[
 
 /// The properties the Rust script layer takes that the C# table has no line for.
 const RUST_HELP: &[(&str, &str)] = &[
+    (
+        "parent",
+        "the component it is put into, nothing for the layout itself",
+    ),
+    ("label.text", "the words it shows"),
+    ("textbox.text", "what is in it at the start"),
+    ("readout.text", "the number it shows, as text"),
+    ("badge.text", "the letters or the number in it"),
+    ("code.text", "the code it shows"),
+    ("code_editor.text", "what is in it at the start"),
+    (
+        "preserve_focus",
+        "whether a press on it, or on anything inside it, leaves the keyboard with whatever has it now, for a toolbar over a text one is typing in",
+    ),
+    (
+        "button.flat",
+        "draws it without a body or a border until the pointer is on it, chosen it gets a light tint of the accent",
+    ),
+    (
+        "button.suppress_selected_fill",
+        "leaves out the tint and the border a flat button gets while it is chosen, for a layout that marks the chosen one itself",
+    ),
     (
         "resizable",
         "whether the pointer can drag its edges to make it bigger or smaller, the edges that can be dragged are the ones resize names",

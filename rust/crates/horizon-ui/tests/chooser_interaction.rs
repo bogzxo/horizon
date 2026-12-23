@@ -221,7 +221,8 @@ fn disabled_neighbors_and_page_navigation_use_the_same_rows_as_clicks() {
         "0"
     );
     rig.key(Key::PageDown);
-    let at = rig.ui.bounds(rig.id).unwrap().min() + Vec2::new(20., 60. + 3. * 28. + 12.);
+    // The list begins 48 under the top, the box with the query is above it, and four whole rows of 26 fit in
+    let at = rig.ui.bounds(rig.id).unwrap().min() + Vec2::new(20., 48. + 3.5 * 26.);
     rig.click(at);
     assert!(rig.actions().contains(&Action::Command(9)));
 }

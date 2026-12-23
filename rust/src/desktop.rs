@@ -41,6 +41,8 @@ pub mod attention;
 pub mod backdrop;
 pub mod bounds;
 pub mod chrome;
+#[cfg(target_os = "macos")]
+pub(crate) mod mac_frame;
 pub mod clipboard;
 pub mod commands;
 pub mod display;
@@ -170,7 +172,8 @@ pub struct DesktopConfig {
     /// the window is created (unless `initial_bounds` is set) and saved on [`DesktopServices::persist_bounds`].
     pub persist_bounds: Option<String>,
     /// Content runs under a transparent title bar and the system's own buttons stay (macOS; the
-    /// UI's bar leaves [`DesktopSnapshot::frame_insets`] for them). Where there are no such
+    /// UI's bar leaves [`DesktopSnapshot::frame_insets`] for them). The system keeps the presses in
+    /// that bar unless [`crate::SceneCommands::set_window_movable`] says otherwise. Where there are no such
     /// buttons nothing changes. Not with `custom_frame`.
     pub native_chrome: bool,
 }
@@ -599,6 +602,16 @@ impl DesktopServices {
         self.backdrop.effective_clear_color(opaque_fallback)
     }
 
+    /// Gives a new window the frame its attributes can't. Called before it is shown.
+    pub fn dress_window(&self, window: &Window) {
+        #[cfg(target_os = "macos")]
+        if self.config.native_chrome && !self.config.custom_frame {
+            mac_frame::set_compact_bar(window, window.fullscreen().is_none());
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = window;
+    }
+
     /// Updates monitor, bounds, DPI, focus, backdrop, and appearance state from a `WindowEvent`.
     /// Returns `true` if desktop state changed (suggesting a snapshot sync or redraw check).
     pub fn on_window_event(&mut self, window: &Window, event: &mut WindowEvent) -> bool {
@@ -617,6 +630,7 @@ impl DesktopServices {
                         self.window_maximized,
                         self.window_fullscreen,
                     );
+                    self.dress_window(window);
                 }
                 let current_bounds = self.bounds.capture_from_window(window);
                 self.events

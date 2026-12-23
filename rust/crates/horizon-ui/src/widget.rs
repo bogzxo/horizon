@@ -418,8 +418,11 @@ impl EventCtx {
         });
     }
 
+    /// An empty text is not taken, what was copied before stays.
     pub fn copy_text(&mut self, text: String) {
-        self.clipboard = Some(text);
+        if !text.is_empty() {
+            self.clipboard = Some(text);
+        }
     }
 
     /// Say where the caret is (the area of the text being composed), for the host to put the system's input
