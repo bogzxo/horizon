@@ -3994,11 +3994,11 @@ impl Widget for CodeEditor {
         }
         let font = self.code_font.borrow().as_ref()?.1.clone();
         let list = self.completion_bounds(bounds, viewport, &font)?;
-        Some(
-            self.services
-                .suggest_bounds()
-                .map_or(list, |shown| list.union(shown)),
-        )
+        let shown = [
+            self.services.suggest_bounds(),
+            self.services.signature_room(bounds, list),
+        ];
+        Some(shown.into_iter().flatten().fold(list, Rect::union))
     }
 
     fn paint_overlay(&self, ctx: &mut Paint<'_>) {

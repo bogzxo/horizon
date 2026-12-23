@@ -4,7 +4,7 @@ use horizon_core::Rect;
 use horizon_input::{InputEvent, InputState, Key, MouseButton};
 use horizon_text::TextPosition;
 use horizon_ui::{
-    Ui, WidgetId,
+    Ui, Widget, WidgetId,
     editor::CodeEditor,
     editor_services::{CompletionItem, SignatureHelp},
 };
@@ -206,10 +206,18 @@ fn the_parameters_of_a_call_stay_beside_the_list_and_after_it() {
         active_parameter: Some(0),
         ..SignatureHelp::default()
     };
-    let mut bench = Bench::new("clamp(pos|)", items(&["position", "possible"]));
+    let above = "\n".repeat(9);
+    let mut bench = Bench::new(
+        &format!("{above}clamp(pos|)"),
+        items(&["position", "possible"]),
+    );
     // Whichever comes first, neither puts the other away.
     bench.editor().services_mut().set_signature_help(Some(help));
     assert_eq!(bench.chosen(), "position");
+    // What is painted over the text is cut off outside of this.
+    let bounds = bench.ui.bounds(bench.id).expect("on screen");
+    let shown = Widget::overlay_bounds(bench.editor(), bounds, SCREEN);
+    assert!(shown.expect("the list").y < bench.list().y - 60.0);
     bench.key(Key::Down);
     assert_eq!(bench.chosen(), "possible");
     bench.key(Key::Escape);
@@ -221,7 +229,7 @@ fn the_parameters_of_a_call_stay_beside_the_list_and_after_it() {
         .set_completions(items(&["position"]));
     assert!(bench.editor().services().signature_help().is_some());
     bench.key(Key::Enter);
-    assert_eq!(bench.text(), "clamp(position)");
+    assert_eq!(bench.text(), format!("{above}clamp(position)"));
     assert!(bench.editor().services().visible_popup());
     bench.key(Key::Escape);
     assert!(!bench.editor().services().visible_popup());

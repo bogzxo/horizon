@@ -1,5 +1,5 @@
 //! What a call takes, over the line it is written on, with the parameter that is being written marked.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use horizon_syntax::{Highlighter, LineState, SyntaxKind};
 
@@ -17,6 +17,8 @@ pub(super) struct Parameters {
     ink: Vec<(usize, usize, SyntaxKind)>,
     active: Option<(usize, usize)>,
     doc: crate::MarkdownDoc,
+    /// The card, as last painted.
+    painted: Cell<Rect>,
     /// The parts of the label that share a row, and the room they were found for.
     rows: RefCell<(f32, Vec<(usize, usize)>)>,
 }
@@ -43,6 +45,7 @@ impl Parameters {
             ink,
             active,
             doc: doc.unwrap_or_default(),
+            painted: Cell::default(),
             rows: RefCell::default(),
         }
     }
@@ -104,6 +107,20 @@ impl EditorServices {
         }
     }
 
+    /// Where the parameters are, or can be before they were painted, while the list is up. Over the text only the
+    /// whole height they can have counts, since they may grow with the next frame.
+    pub(crate) fn signature_room(&self, text: Rect, list: Rect) -> Option<Rect> {
+        self.signature_help.as_ref()?;
+        let top = (list.y - TALLEST_DOC - 160.0).max(text.y);
+        let over = Rect::new(text.x, top, text.width, (list.y - top).max(0.0));
+        let painted = self.parameters.painted.get();
+        Some(if painted.is_empty() {
+            over
+        } else {
+            over.union(painted)
+        })
+    }
+
     pub(super) fn paint_signature(
         &self,
         ctx: &mut Paint<'_>,
@@ -161,6 +178,7 @@ impl EditorServices {
             .min(container.right() - size.x - 6.0)
             .max(container.x + 6.0);
         let card = Rect::new(x, y, size.x, size.y);
+        known.painted.set(card);
         let c = &mut *ctx.canvas;
         c.shadow(card, 8.0, 18.0, Color::BLACK.with_alpha(0.32));
         c.rounded_rect(card, 8.0, theme.elevated);
