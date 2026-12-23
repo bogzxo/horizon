@@ -312,15 +312,18 @@ impl Stage {
     /// error. It ends on a multiple of 64, so that whatever a pass does by the number of its frame is the same every
     /// time.
     pub fn settle(&mut self) -> Outcome<()> {
-        let (mut quiet, mut error) = (0, 0.0);
-        for number in 0.. {
+        // A large scene loads for longer than it takes to settle, so frames count from when it is there.
+        let (mut quiet, mut error, mut loaded) = (0, 0.0, 0);
+        loop {
             self.draw()?;
             let loading = self.extractor.is_loading();
             let stats = self.renderer.render().stats();
             // The budget follows the triangles for good, by less and less.
             let steady = (stats.error_px / error - 1.0f32).abs() < 0.01;
             error = stats.error_px;
-            let complete = stats.pages_missing == 0 && stats.light_probes_left == 0 && !stats.shadows_waiting;
+            // In a forest that sways there are always shadows left to draw, and those that matter most come first.
+            let shaded = !stats.shadows_waiting || loaded >= 400;
+            let complete = stats.pages_missing == 0 && stats.light_probes_left == 0 && shaded;
             let done = !loading && complete && steady;
             quiet = if done { quiet + 1 } else { 0 };
             if quiet >= 48 && self.frames.is_multiple_of(64) {
@@ -328,8 +331,12 @@ impl Stage {
             }
             if loading {
                 std::thread::sleep(Duration::from_millis(5));
-            } else if number >= 2000 {
-                println!("  not settled after {number} frames: {stats:?}");
+                continue;
+            }
+            loaded += 1;
+            if loaded >= 2000 {
+                let waits = [stats.pages_missing > 0, stats.light_probes_left > 0, stats.shadows_waiting, !steady];
+                println!("  not settled after {loaded} frames, pages, probes, shadows, error {waits:?}: {stats:?}");
                 break;
             }
         }
