@@ -1,10 +1,8 @@
-//! `.scene.hor` and `.prefab.hor` documents: parsed from HIDL values, spawned into a [`World`].
+//! What `.scene.hor` and `.prefab.hor` documents say, spawned into a [`World`].
 //!
-//! The document format is the C# one (`let scene = { name, scene_type, properties, entities }`
-//! and `let prefab = { name, root }`, entities with `name`, `type`, `tag`, `layer`, `enabled`,
-//! `transform_2d`, `properties`, `components` and `children`). Rust components are plain types,
-//! so what a `type` name means is decided by a [`Registry`] of factories the game fills in; a
-//! name nothing is registered for is reported, not guessed at.
+//! [`DocumentV2`](super::DocumentV2) reads the text. Rust components are plain types, so what the
+//! type of a component means is decided by a [`Registry`] of factories the game fills in; a name
+//! nothing is registered for is reported, not guessed at.
 
 use glam::{Vec2, Vec3};
 use horizon_core::Origin;
@@ -379,29 +377,6 @@ impl EntitySpec {
 }
 
 impl SceneSpec {
-    /// Reads the `scene` object of a document.
-    pub fn from_value(value: &Value) -> Result<Self, String> {
-        let Some(object) = value.as_object() else {
-            return Err("`scene` must be an object".to_owned());
-        };
-        let mut budget = MAX_ENTITIES;
-        let mut entities = Vec::new();
-        for item in field(object, "entities")
-            .and_then(Value::as_array)
-            .unwrap_or_default()
-        {
-            if item.as_object().is_some() {
-                entities.push(EntitySpec::parse(item, 0, &mut budget)?);
-            }
-        }
-        Ok(Self {
-            name: text(object, "name"),
-            scene_type: text(object, "scene_type"),
-            properties: properties(object, "properties"),
-            entities,
-        })
-    }
-
     /// Whether the scene is a `scene 3d`.
     pub fn is_3d(&self) -> bool {
         self.scene_type == SCENE_3D || self.entities.iter().any(EntitySpec::has_3d)
@@ -481,20 +456,6 @@ impl SceneSpec {
 }
 
 impl PrefabSpec {
-    /// Reads the `prefab` object of a document.
-    pub fn from_value(value: &Value) -> Result<Self, String> {
-        let Some(object) = value.as_object() else {
-            return Err("`prefab` must be an object".to_owned());
-        };
-        let root = field(object, "root")
-            .ok_or_else(|| "a prefab needs a `root` entity block".to_owned())?;
-        let mut budget = MAX_ENTITIES;
-        Ok(Self {
-            name: text(object, "name"),
-            root: EntitySpec::parse(root, 0, &mut budget)?,
-        })
-    }
-
     /// Spawns a fresh copy under `parent` (or as a root), with `overrides` applied to its root.
     pub fn instantiate(
         &self,

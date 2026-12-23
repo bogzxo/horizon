@@ -890,10 +890,9 @@ mod tests {
     #[test]
     fn registered_sprite_reads_its_blend_mode_by_name() {
         let spec = SceneSpec::parse(
-            r#"let scene = { name: "stage", entities: [
-            {name:"shade",type:"Sprite2D",properties:{BlendMode:"multiply"}},
-            {name:"copy",type:"Sprite2D",properties:{BlendMode: "replace"}}
-        ] };"#,
+            r#"scene 2d
+            entity shade { Sprite2D look { blend_mode: multiply } }
+            entity copy { Sprite2D look { blend_mode: replace } }"#,
         )
         .unwrap();
         let registry = Registry::standard();
@@ -987,7 +986,7 @@ mod tests {
     fn physics_preset_retains_fixture_and_full_mask() {
         use horizon_physics2d::RigidBody2D;
         let spec = SceneSpec::parse(
-            r#"let scene = { name: "stage", entities: [{name:"box",type:"PhysicsBody2D"}] };"#,
+            r#"scene 2d entity box { type: PhysicsBody2D }"#,
         )
         .unwrap();
         let registry = Registry::standard();
@@ -1021,9 +1020,8 @@ mod tests {
         let source = MemorySource::from_embedded(&[("room.tmx", tmx)]).unwrap();
         let assets = Assets2D::new(Arc::new(ContentStore::new(Arc::new(source))));
         let scope = SceneAssets::new(&assets, "stage");
-        let spec = SceneSpec::parse(r#"let scene = { name: "stage", entities: [
-            {name:"room",type:"TileMap",properties:{Asset:"room.tmx",Origin:(4,8),Collision:true}}
-        ] };"#).unwrap();
+        let spec = SceneSpec::parse(r#"scene 2d
+            entity room { Tilemap2D map { asset: "room.tmx", origin: (4, 8), collision: true } }"#).unwrap();
         let mut world = World::new();
         let registry = Registry::standard();
         let report = spec.apply_with(&mut world, &registry, Some(&scope));
@@ -1194,13 +1192,16 @@ mod emitter_tests {
     #[test]
     fn emitter_capture_preserves_configuration_and_excludes_live_particles() {
         let spec = SceneSpec::parse(
-            r#"let scene={name:"Smoke",entities:[
-            {name:"sparks",type:"ParticleRenderer2D",properties:{
-                Maximum:32,Seed:"18446744073709551615",Rate:60,Speed:50,Direction:(1,0),
-                Gravity:(0,-12),Lifetime:2,Space:"local",StartColor:(1,0.5,0),
-                EndColor:(0,0,1,0),StartEmissiveStrength:0.5,EndEmissiveStrength:0,BlendMode:"additive",SortingLayer:7
-            }}
-        ]};"#,
+            r#"scene 2d
+            namespace Smoke;
+            entity sparks {
+                ParticleRenderer2D particles {
+                    maximum: 32, seed: "18446744073709551615", rate: 60, speed: 50, direction: (1, 0),
+                    gravity: (0, -12), lifetime: 2, space: local, start_color: (1, 0.5, 0),
+                    end_color: (0, 0, 1, 0), start_emissive_strength: 0.5, end_emissive_strength: 0,
+                    blend_mode: additive, sorting_layer: 7,
+                },
+            }"#,
         )
         .unwrap();
         let registry = Registry::standard();

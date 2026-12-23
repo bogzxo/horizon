@@ -228,7 +228,7 @@ impl EntitySpec {
 }
 
 /// How many components of `id` are bookkeeping the registry types write as properties
-/// (entity layer, asset sources) and so are not "skipped".
+/// (entity layer, asset sources, the names of components) and so are not "skipped".
 fn own_components(world: &World, id: EntityId) -> usize {
     use super::builtins::{FontSource, SpriteSource};
     let Some(entity) = world.entity(id) else {
@@ -236,24 +236,11 @@ fn own_components(world: &World, id: EntityId) -> usize {
     };
     let count = entity.components::<EntityLayer>().count()
         + entity.components::<SpriteSource>().count()
-        + entity.components::<FontSource>().count();
+        + entity.components::<FontSource>().count()
+        + entity.components::<super::ComponentNames>().count();
     #[cfg(feature = "nanite")]
     let count = count + entity.components::<crate::components3d::BlockCollider3D>().count();
     count
-}
-
-fn parse_global(text: &str, name: &str) -> Result<Value, String> {
-    let globals = horizon_hidl::run_with_host_and_resolver(
-        text,
-        |call, _| Err(format!("`{call}` is not available in a {name} document")),
-        |include| Err(format!("cannot include '{include}' when parsing text")),
-    )
-    .map_err(|e| e.to_string())?;
-    globals
-        .into_iter()
-        .find(|(k, _)| k == name)
-        .map(|(_, v)| v)
-        .ok_or_else(|| format!("the text must declare `let {name} = {{ ... }};`"))
 }
 
 impl SceneSpec {
@@ -295,13 +282,10 @@ impl SceneSpec {
         }
     }
 
-    /// Reads `.scene.hor` text that has no `include`s (a file with them is read through
+    /// Reads `.scene.hor` text without prefabs (a file with them is read through
     /// [`Assets2D::scene_spec`](super::Assets2D::scene_spec)).
     pub fn parse(text: &str) -> Result<Self, String> {
-        if super::documents_v2::kind(text).is_some() {
-            return super::DocumentV2::parse(text)?.scene("", super::documents_v2::no_prefab);
-        }
-        Self::from_value(&parse_global(text, "scene")?)
+        super::DocumentV2::parse(text)?.scene("", super::documents_v2::no_prefab)
     }
 }
 
@@ -327,12 +311,9 @@ impl PrefabSpec {
         })
     }
 
-    /// Reads `.prefab.hor` text that has no `include`s.
+    /// Reads `.prefab.hor` text without other prefabs.
     pub fn parse(text: &str) -> Result<Self, String> {
-        if super::documents_v2::kind(text).is_some() {
-            return super::DocumentV2::parse(text)?.prefab("", super::documents_v2::no_prefab);
-        }
-        Self::from_value(&parse_global(text, "prefab")?)
+        super::DocumentV2::parse(text)?.prefab("", super::documents_v2::no_prefab)
     }
 }
 
@@ -362,11 +343,12 @@ mod prefab_frame_tests {
         let scope = SceneAssets::new(&assets, "coins");
         let registry = Registry::standard();
         let spec = PrefabSpec::parse(
-            r#"let prefab = { name:"CoinPrefab",root:{
-            name:"Coin", type:"Sprite2D",tag:"Pickup",layer:5,
-            transform_2d:{pos:(12,24),size:(16,16),scale:(1.5,1.5),origin: "bottom"},
-            properties:{Asset:"sprites/coin.png",SortingLayer:2,OrderInLayer:7}
-        }};"#,
+            r#"prefab 2d
+            namespace CoinPrefab;
+            entity Coin {
+                tag: Pickup, layer: 5, at: (12, 24), size: (16, 16), scale: (1.5, 1.5), origin: bottom,
+                Sprite2D look { asset: "sprites/coin.png", sorting_layer: 2, order_in_layer: 7 },
+            }"#,
         )
         .unwrap();
         let mut authored = World::new();

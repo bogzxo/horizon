@@ -135,8 +135,8 @@ fn invalid_asset_keeps_the_scene_then_catalog_installs_a_valid_scene() {
     };
     use std::sync::Arc;
     let files = MemorySource::from_embedded(&[
-        ("bad.hor", b"let scene = {" as &[u8]),
-        ("room.hor", br#"let scene={name:"room",entities:[{name:"sign",type:"Text2D",properties:{Text:"Room"}}]};"#),
+        ("bad.hor", b"scene 2d entity {" as &[u8]),
+        ("room.hor", br#"scene 2d entity sign { Text2D words { text: "Room" } }"#),
     ])
     .unwrap();
     let mut engine = GameEngine::default();

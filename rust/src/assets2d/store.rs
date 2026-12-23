@@ -6,10 +6,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use horizon_atlas::{AsepriteFile, SpriteSheetDefinition};
 use horizon_content::source::ListenerId;
 use horizon_content::{
-    AssetCache, AssetScope, ContentError, ContentStore, FoundContent, ReloadWatcher, run_script,
+    AssetCache, AssetScope, ContentError, ContentStore, FoundContent, ReloadWatcher,
 };
 use horizon_graphics::{Filter, FloatImage, Font, Image};
-use horizon_hidl::Value;
 use horizon_ui::layout_script::LayoutDocument;
 
 use super::catalog::{CatalogError, GameSceneCatalog};
@@ -489,7 +488,7 @@ impl Assets2D {
         ))
     }
 
-    /// A parsed `.scene.hor` (its `scene` object). Spawn it with [`SceneSpec::apply`].
+    /// A parsed `.scene.hor` (one that starts with `scene 2d` or `scene 3d`). Spawn it with [`SceneSpec::apply`].
     pub fn scene_spec(
         &self,
         path: &str,
@@ -497,18 +496,11 @@ impl Assets2D {
     ) -> Result<Arc<SceneSpec>, AssetError> {
         self.cached(&self.inner.scenes, "scene", path, scope, |found| {
             let text = self.read_text(found)?;
-            if super::documents_v2::kind(&text).is_some() {
-                return self.read_v2(found, &text, AssetKind::Scene, |document, path, load| {
-                    document.scene(path, load)
-                });
-            }
-            let value = self.document(found, "scene", AssetKind::Scene)?;
-            SceneSpec::from_value(&value)
-                .map_err(|e| AssetError::decode(&found.path, AssetKind::Scene, e))
+            self.read_v2(found, &text, AssetKind::Scene, |document, path, load| document.scene(path, load))
         })
     }
 
-    /// A parsed `.prefab.hor` (its `prefab` object). Spawn it with [`PrefabSpec::instantiate`].
+    /// A parsed `.prefab.hor` (one that starts with `prefab 2d` or `prefab 3d`). Spawn it with [`PrefabSpec::instantiate`].
     pub fn prefab_spec(
         &self,
         path: &str,
@@ -516,14 +508,7 @@ impl Assets2D {
     ) -> Result<Arc<PrefabSpec>, AssetError> {
         self.cached(&self.inner.prefabs, "prefab", path, scope, |found| {
             let text = self.read_text(found)?;
-            if super::documents_v2::kind(&text).is_some() {
-                return self.read_v2(found, &text, AssetKind::Prefab, |document, path, load| {
-                    document.prefab(path, load)
-                });
-            }
-            let value = self.document(found, "prefab", AssetKind::Prefab)?;
-            PrefabSpec::from_value(&value)
-                .map_err(|e| AssetError::decode(&found.path, AssetKind::Prefab, e))
+            self.read_v2(found, &text, AssetKind::Prefab, |document, path, load| document.prefab(path, load))
         })
     }
 
@@ -570,12 +555,7 @@ impl Assets2D {
             };
             let found = self.store().find(&path);
             let text = self.read_text(&found).map_err(|error| error.to_string())?;
-            let doc = if super::documents_v2::kind(&text).is_some() {
-                super::DocumentV2::parse(&text)?
-            } else {
-                let value = self.document(&found, "prefab", AssetKind::Prefab).map_err(|error| error.to_string())?;
-                super::PrefabSpec::from_value(&value)?.to_document()?
-            };
+            let doc = super::DocumentV2::parse(&text)?;
             dependencies.push(found.path.clone());
             Ok((found.path, doc))
         };
@@ -584,26 +564,6 @@ impl Assets2D {
             .map_err(|error| AssetError::decode(&found.path, kind, error));
         self.depend(&found.path, &dependencies);
         output
-    }
-
-    /// Runs a document script and takes its `name` global, tracking what it included.
-    fn document(
-        &self,
-        found: &FoundContent,
-        name: &str,
-        kind: AssetKind,
-    ) -> Result<Value, AssetError> {
-        let run = run_script(self.store(), &found.path, |call, _| {
-            Err(format!("`{call}` is not available in a {name} document"))
-        })?;
-        self.depend(&found.path, &run.includes);
-        run.global(name).cloned().ok_or_else(|| {
-            AssetError::decode(
-                &found.path,
-                kind,
-                format!("the file must declare `let {name} = {{ ... }};`"),
-            )
-        })
     }
 
     /// The project's [`GameSceneCatalog`]: the `scenes.hor` in `directory` (empty for the root of
