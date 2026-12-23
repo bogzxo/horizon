@@ -2560,6 +2560,9 @@ fn flag_row_pointer_press_toggles_on_release_inside_and_ignores_cancel_drag_righ
         Some(&Value::Bool(true))
     );
 
+    // It opened the row's menu under the pointer, which goes away first.
+    driver.press(Key::Escape);
+
     // Down on row then drag outside before Up does not toggle.
     driver.give(
         InputEvent::mouse(MouseButton::Left, true, empty_pt),
