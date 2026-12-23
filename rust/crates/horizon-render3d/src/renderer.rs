@@ -404,7 +404,7 @@ impl Render3D {
     /// The answer to a pick. Once it is not `Pending` the ticket is used up.
     pub fn picked(&mut self, ticket: PickTicket) -> PickAnswer {
         // Lets the callback run even when no more frames are drawn.
-        let _ = self.gpu.device.poll(wgpu::PollType::Poll);
+        let _ = horizon_graphics::poll(&self.gpu.device, wgpu::PollType::Poll);
         self.picks.answer(ticket)
     }
 }

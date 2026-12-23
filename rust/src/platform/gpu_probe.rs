@@ -60,7 +60,7 @@ impl Timer {
         let mut result = None;
         if let Some(rx) = &self.pending {
             #[cfg(not(target_arch = "wasm32"))]
-            let _ = gpu.device.poll(wgpu::PollType::Poll);
+            let _ = crate::graphics::poll(&gpu.device, wgpu::PollType::Poll);
             match rx.try_recv() {
                 Ok(true) => {
                     if let Ok(bytes) = self.staging.slice(..).get_mapped_range() {

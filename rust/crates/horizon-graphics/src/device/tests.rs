@@ -1272,3 +1272,9 @@ mod device_3d {
         });
     }
 }
+
+#[test]
+fn a_panic_of_wgpu_about_a_lost_device_stops_no_frame() {
+    assert_eq!(unless_it_panics(|| Some(3)), Some(3));
+    assert_eq!(unless_it_panics(|| -> Option<u32> { panic!("Error in Device::poll: device lost") }), None);
+}

@@ -706,6 +706,16 @@ impl Presenter {
     pub fn device_lost(&self) -> Option<String> {
         self.lost.lock().ok()?.clone()
     }
+    /// Why the surface gave no picture. wgpu calls every error at this place one of validation, so also a device that the
+    /// driver has just taken away. A device that was destroyed says so once its last work is done.
+    fn refused(&self) -> RunError {
+        let wait = wgpu::PollType::Wait { submission_index: None, timeout: Some(Duration::from_secs(2)) };
+        let lost = self.device_lost().or_else(|| {
+            crate::graphics::poll(&self.gpu.device, wait);
+            self.device_lost()
+        });
+        lost.map_or(RunError::Validation, RunError::DeviceLost)
+    }
     /// Waits for pictures being read back, so a file is on disk before leaving.
     /// Drain native readbacks with a bounded wait. Browser callbacks complete asynchronously.
     pub fn finish_captures(&self) {
@@ -1050,7 +1060,7 @@ impl Presenter {
                     self.recovery.lose(self.detached);
                     return Ok(false);
                 }
-                Status::Validation => return Err(RunError::Validation),
+                Status::Validation => return Err(self.refused()),
             };
             (Some(surface_frame), suboptimal)
         } else {

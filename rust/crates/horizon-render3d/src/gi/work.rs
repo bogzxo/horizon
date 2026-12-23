@@ -543,7 +543,7 @@ impl Work {
 
     /// Takes in what is known of the probes that were drawn, and asks for the pages that they missed.
     fn receive(&mut self, gpu: &Gpu, passes: &mut Passes) {
-        let _ = gpu.device.poll(wgpu::PollType::Poll);
+        let _ = horizon_graphics::poll(&gpu.device, wgpu::PollType::Poll);
         for copy in &mut self.copies {
             let state = copy.state.load(Ordering::Acquire);
             if state == FREE || state == MAPPING {
