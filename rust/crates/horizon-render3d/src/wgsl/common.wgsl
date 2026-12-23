@@ -44,7 +44,7 @@ struct GpuWorkItem { instance: u32, index: u32 }               // 8 bytes: of a 
 struct GpuVisibleCluster { instance: u32, cluster: u32 }       // 8 bytes
 
 const NONE = 0xffffffffu;
-const VIEW_ORTHO = 1u; const VIEW_HZB_VALID = 2u; const VIEW_NO_OCCLUSION = 4u;
+const VIEW_ORTHO = 1u; const VIEW_HZB_VALID = 2u; const VIEW_NO_OCCLUSION = 4u; const VIEW_COARSER_LEAVES = 8u;
 const INSTANCE_VISIBLE = 1u; const INSTANCE_MIRRORED = 2u;
 const INSTANCE_NO_CONE = 4u; const INSTANCE_FORCE_MASKED = 8u;
 const INSTANCE_NO_SHADOW = 16u; const INSTANCE_NO_HOLES = 32u; const INSTANCE_COARSER_SHIFT = 24u;

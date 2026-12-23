@@ -101,7 +101,8 @@ fn any_detail(random: &mut Random, instances: &mut [GpuInstance]) -> Settings3D 
         }
     }
     let detail_distance = if random.below(3) == 0 { 0.0 } else { random.float(-1.0, 8.0).exp2() };
-    Settings3D { threshold_px: random.float(-2.0, 3.0).exp2(), detail_distance, ..Default::default() }
+    let coarser_leaves = random.below(4) == 0;
+    Settings3D { threshold_px: random.float(-2.0, 3.0).exp2(), detail_distance, coarser_leaves, ..Default::default() }
 }
 
 /// The five sets of pages of the fixture that streaming can leave behind.

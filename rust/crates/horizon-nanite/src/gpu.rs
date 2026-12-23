@@ -157,6 +157,8 @@ pub const NONE: u32 = u32::MAX;
 pub const VIEW_ORTHO: u32 = 1;
 pub const VIEW_HZB_VALID: u32 = 2;
 pub const VIEW_NO_OCCLUSION: u32 = 4;
+/// The distance makes instances with [`INSTANCE_LEAVES`] coarser too.
+pub const VIEW_COARSER_LEAVES: u32 = 8;
 
 /// `GpuInstance::flags`.
 pub const INSTANCE_VISIBLE: u32 = 1;

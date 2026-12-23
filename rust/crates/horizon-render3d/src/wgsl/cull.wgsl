@@ -56,7 +56,8 @@ fn error_scale(instance: u32) -> f32 {
 
 /// One over the distance from which on the error of an instance grows, 0 for never.
 fn falloff(instance: u32) -> f32 {
-    return select(view.detail.x, 0.0, (instances[instance].flags & INSTANCE_LEAVES) != 0u);
+    let leaves = (instances[instance].flags & INSTANCE_LEAVES) != 0u && (view.flags & VIEW_COARSER_LEAVES) == 0u;
+    return select(view.detail.x, 0.0, leaves);
 }
 
 /// A product that stays one of its own. A compiler may turn `a * b + c` into one operation that rounds once, and it

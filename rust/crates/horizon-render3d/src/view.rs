@@ -1,7 +1,7 @@
 //! From a [`View3D`] to the [`GpuView`] every shader reads (plan section 5.1).
 
 use glam::{Mat4, Quat, Vec2, Vec3};
-use horizon_nanite::gpu::{GpuView, VIEW_HZB_VALID, VIEW_NO_OCCLUSION, VIEW_ORTHO};
+use horizon_nanite::gpu::{GpuView, VIEW_COARSER_LEAVES, VIEW_HZB_VALID, VIEW_NO_OCCLUSION, VIEW_ORTHO};
 
 use crate::{Camera, DebugView, Projection3D, View3D};
 
@@ -124,6 +124,9 @@ pub fn gpu_view(view: &View3D, inputs: &ViewInputs) -> GpuView {
     }
     if !view.settings.occlusion_culling {
         flags |= VIEW_NO_OCCLUSION;
+    }
+    if view.settings.coarser_leaves {
+        flags |= VIEW_COARSER_LEAVES;
     }
     GpuView {
         view_proj: view_proj.to_cols_array_2d(),
