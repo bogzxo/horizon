@@ -202,8 +202,6 @@ struct Field {
     behind: Behind,
     /// Some probes have no light yet, or not all of it.
     guesses: bool,
-    /// See `GpuVolumes::most`.
-    most: [f32; 2],
     /// How far each probe was moved, and 1 for one that counts. See `probe_places` in gi.wgsl.
     places: wgpu::Buffer,
     sight: wgpu::Buffer,
@@ -226,7 +224,6 @@ impl Field {
             shown: eased("light of the probes on show"),
             behind: Behind::default(),
             guesses: false,
-            most: [0.0; 2],
             places,
             sight: storage_buffer(gpu, "what the probes see", u64::from(probes.max(1)) * SIGHT_WORDS * 4),
         }
@@ -506,7 +503,6 @@ impl Gi {
         volumes.ambient = environment.ambient.map(|a| a * std::f32::consts::PI / environment.gi_intensity.max(1.0e-3));
         volumes.tiles = [COLUMNS, field.light.texture.height() / TILE];
         volumes.guesses = u32::from(field.guesses) * if ctx.targets.capture { 2 } else { 1 };
-        volumes.most = field.most;
         if let Some(turns) = &mut view.turns {
             let camera = ctx.view.camera;
             let last = turns.last.replace((ctx.frame, camera)).filter(|(at, _)| !ctx.view.cut && ctx.frame.wrapping_sub(*at) == 1);

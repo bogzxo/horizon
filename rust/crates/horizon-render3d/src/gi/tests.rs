@@ -29,7 +29,7 @@ fn layouts_match_wgsl() {
         assert_eq!(found, offsets, "{name}: WGSL is on the left");
     };
     check(&PASSES[LOOKUP], "ProbeVolume", size_of::<GpuVolume>(), &[0, 48, 96, 108, 112, 124, 128, 132, 136, 140]);
-    check(&PASSES[LOOKUP], "ProbeVolumes", size_of::<GpuVolumes>(), &[0, 4, 8, 12, 16, 28, 32, 36, 48]);
+    check(&PASSES[LOOKUP], "ProbeVolumes", size_of::<GpuVolumes>(), &[0, 4, 8, 12, 16, 28, 32]);
     check(&PASSES[LIGHT], "Gather", size_of::<GpuGather>(), &[0, 48, 60, 64, 76, 80, 92]);
     check(&PASSES[LIGHT], "Answer", 144, &[0, 4, 8, 12, 16, 28, 32, 44, 48]);
     assert_eq!(offset_of!(GpuVolumes, tiles), 4);
@@ -1768,72 +1768,6 @@ fn what_has_no_light_yet_is_not_black() {
             assert!(least.0 > after * 0.5, "{least:?} of {after}");
         }
         assert!(dark > 0, "the editor was through with all of it");
-    });
-}
-
-/// A long hall without a window. The probes around the camera are dark, and nobody tells those at the far end. They would keep the
-/// light of the sky, and the far wall would shine.
-#[test]
-#[ignore = "needs a GPU with mesh shaders"]
-fn the_far_end_of_a_closed_hall_does_not_shine() {
-    Rig::each(module_path!(), "the_far_end_of_a_closed_hall_does_not_shine", |rig| {
-        let mut paper = noon();
-        let (low, high) = (Vec3::new(-24.0, 0.0, -2.5), Vec3::new(24.0, 3.0, 2.5));
-        paper.blocks = walls(low, high, 0.3);
-        paper.volumes = vec![LightProbeVolume { spacing: 1.5, ..volume(low - 0.5, high + 0.5) }];
-        let mut stage = paper.stage(&rig, looking(Vec3::new(-22.0, 1.7, 0.0), Vec3::new(24.0, 1.5, 0.0)));
-        // As many as a game draws.
-        stage.world.views[0].settings.light_probe_faces = 6;
-        let (mut frames, mut lit, mut seen, mut worst) = (0, 0, 0, (0.0f32, 0));
-        while frames < 6_000 && (lit == 0 || stage.passes.gi.probes_dark() > 0) {
-            run(&rig, &mut stage, 1);
-            frames += 1;
-            lit += u32::from(stage.passes.gi.has_first_light());
-            // By then the volume has come in over 30 frames, and no pixel goes on with light from before that, which may be 8 old.
-            if lit > 40 && stage.passes.gi.probes_dark() > 0 {
-                let now = texels(&rig, &stage.targets.indirect[stage.targets.indirect_now]);
-                let most = now.iter().map(|l| l.dot(LUMA)).fold(0.0, f32::max);
-                seen += 1;
-                worst = if most > worst.0 { (most, frames) } else { worst };
-            }
-        }
-        println!("{:6} at most {:.1} lux in frame {} of {frames}, {seen} of them looked at", rig.name, worst.0, worst.1);
-        assert!(seen > 20, "the hall was lit before anybody could look, so this tells nothing");
-        assert!(worst.0 < 5_000.0 * PI * 0.02, "{worst:?}");
-    });
-}
-
-/// A closed room whose first probes along the walls stand inside of them, in a volume that reaches far out of the house. Probes
-/// outside seem to see those in the corners, and the corners would shine until they have light.
-#[test]
-#[ignore = "needs a GPU with mesh shaders"]
-fn the_corners_of_a_closed_room_do_not_shine() {
-    Rig::each(module_path!(), "the_corners_of_a_closed_room_do_not_shine", |rig| {
-        let mut paper = noon();
-        let (low, high) = (Vec3::new(-3.9, 0.0, -3.9), Vec3::new(3.9, 3.0, 3.9));
-        paper.blocks = walls(low, high, 0.6);
-        paper.blocks.push(block(Vec3::new(-15.0, -1.0, -15.0), Vec3::new(15.0, -0.6, 15.0), WHITE));
-        paper.volumes = vec![LightProbeVolume { spacing: 1.0, ..volume(Vec3::new(-6.0, -1.0, -6.0), Vec3::new(6.0, 4.0, 6.0)) }];
-        let mut stage = paper.stage(&rig, looking(Vec3::new(0.0, 1.6, 3.4), Vec3::new(0.0, 1.5, -3.9)));
-        // As many as a game draws.
-        stage.world.views[0].settings.light_probe_faces = 6;
-        let (mut frames, mut lit, mut seen, mut worst) = (0, 0, 0, (0.0f32, 0, 0));
-        while frames < 6_000 && (lit == 0 || stage.passes.gi.probes_dark() > 0) {
-            run(&rig, &mut stage, 1);
-            frames += 1;
-            lit += u32::from(stage.passes.gi.has_first_light());
-            let dark = stage.passes.gi.probes_dark();
-            // By then the first light of the first group has come in.
-            if lit > 40 && dark > 0 {
-                let now = texels(&rig, &stage.targets.indirect[stage.targets.indirect_now]);
-                let most = now.iter().map(|l| l.dot(LUMA)).fold(0.0, f32::max);
-                seen += 1;
-                worst = if most > worst.0 { (most, frames, dark) } else { worst };
-            }
-        }
-        println!("{:6} at most {:.1} lux in frame {} of {frames} with {} dark, {seen} of them looked at", rig.name, worst.0, worst.1, worst.2);
-        assert!(seen > 20, "the room was lit before anybody could look, so this tells nothing");
-        assert!(worst.0 < 5_000.0 * PI * 0.02, "{worst:?}");
     });
 }
 

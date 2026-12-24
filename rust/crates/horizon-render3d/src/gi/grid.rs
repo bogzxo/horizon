@@ -38,9 +38,6 @@ pub struct GpuVolumes {
     pub ambient: [f32; 3],
     /// 1 for a frame that follows the one before it and may use its light.
     pub goes_on: f32,
-    /// The most lux that a place without light is thought to have, and how much that is known, from 0 to 1.
-    pub most: [f32; 2],
-    pad: [f32; 2],
     volumes: [GpuVolume; MOST_VOLUMES],
 }
 
