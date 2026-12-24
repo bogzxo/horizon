@@ -213,3 +213,30 @@ fn the_world_can_be_asked_about_a_switched_off_body() {
     let world: &horizon_physics2d::PhysicsWorld = &physics.world;
     assert!(!world.body(body_of(&scene, id)).unwrap().is_enabled());
 }
+
+/// Whoever asks the scene what has changed hears of the body that moves and of none that stands. With thousands of crates
+/// at rest every reader would otherwise go over all of them in every tick.
+#[test]
+fn a_body_at_rest_is_no_change() {
+    let mut scene = SceneWorld::new();
+    let still = mover(&mut scene, "still");
+    let moving = mover(&mut scene, "moving");
+    scene.initialize_all();
+    go(&mut scene, moving, 60.0);
+    let mut seen = Default::default();
+    for _ in 0..3 {
+        scene.fixed_update(DT);
+        scene.update(DT);
+    }
+    drop(scene.changes_since(&mut seen));
+    scene.fixed_update(DT);
+    scene.update(DT);
+    let changed: Vec<_> = scene.changes_since(&mut seen).unwrap().collect();
+    assert_eq!(changed, [moving.index()]);
+    assert!((x_of(&scene, moving) - 4.0).abs() < 1e-3);
+
+    // Somebody else puts it elsewhere, and its body takes it back.
+    scene.entity_mut(still).unwrap().transform_mut().position.x = 5.0;
+    scene.update(DT);
+    assert_eq!(x_of(&scene, still), 0.0);
+}

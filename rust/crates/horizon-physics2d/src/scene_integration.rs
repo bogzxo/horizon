@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::collections::HashMap;
 use std::fmt;
 
 use glam::Vec2;
@@ -26,11 +27,56 @@ struct BodyLink {
     sync_body_to_transform: bool,
 }
 
+/// The links in the order they were made in, and where the link of each body is.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+#[serde(from = "Vec<BodyLink>", into = "Vec<BodyLink>")]
+struct Links {
+    list: Vec<BodyLink>,
+    places: HashMap<BodyHandle, usize>,
+}
+
+impl From<Vec<BodyLink>> for Links {
+    fn from(list: Vec<BodyLink>) -> Self {
+        let places = list.iter().enumerate().map(|(at, link)| (link.body, at)).collect();
+        Self { list, places }
+    }
+}
+
+impl From<Links> for Vec<BodyLink> {
+    fn from(links: Links) -> Self {
+        links.list
+    }
+}
+
+impl Links {
+    fn put(&mut self, link: BodyLink) {
+        match self.places.get(&link.body) {
+            Some(at) => self.list[*at] = link,
+            None => {
+                self.places.insert(link.body, self.list.len());
+                self.list.push(link);
+            }
+        }
+    }
+
+    fn remove(&mut self, body: BodyHandle) {
+        let Some(at) = self.places.remove(&body) else { return };
+        self.list.remove(at);
+        for (place, link) in self.list.iter().enumerate().skip(at) {
+            self.places.insert(link.body, place);
+        }
+    }
+
+    fn entity_of(&self, body: BodyHandle) -> Option<EntityId> {
+        self.places.get(&body).map(|at| self.list[*at].entity)
+    }
+}
+
 /// Scene resource owning a 2D physics world.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct PhysicsWorld2D {
     pub world: PhysicsWorld,
-    links: Vec<BodyLink>,
+    links: Links,
     pending_events: Vec<ContactEvent>,
     /// Set false for applications that call step and flush_step themselves.
     /// Explicit PhysicsStep2D components still request their own cadence.
@@ -47,7 +93,7 @@ impl PhysicsWorld2D {
     pub fn new() -> Self {
         Self {
             world: PhysicsWorld::new(),
-            links: Vec::new(),
+            links: Links::default(),
             pending_events: Vec::new(),
             auto_step: true,
         }
@@ -98,31 +144,21 @@ impl PhysicsWorld2D {
         offset: Vec2,
         sync_body_to_transform: bool,
     ) {
-        if let Some(entry) = self.links.iter_mut().find(|l| l.body == body) {
-            entry.entity = entity;
-            entry.offset = offset;
-            entry.sync_body_to_transform = sync_body_to_transform;
-        } else {
-            self.links.push(BodyLink {
-                body,
-                entity,
-                offset,
-                sync_body_to_transform,
-            });
-        }
+        self.links.put(BodyLink { body, entity, offset, sync_body_to_transform });
     }
 
     pub fn unlink_body(&mut self, body: BodyHandle) {
-        self.links.retain(|l| l.body != body);
+        self.links.remove(body);
     }
 
     pub fn entity_for_body(&self, body: BodyHandle) -> Option<EntityId> {
-        self.links.iter().find(|l| l.body == body).map(|l| l.entity)
+        self.links.entity_of(body)
     }
 
-    /// Copies simulated body positions back onto linked scene entities right after a physics step.
+    /// Copies simulated body positions back onto linked scene entities right after a physics step. What stands where its body
+    /// is already is left alone, so that nobody takes a body at rest for one that has moved.
     pub fn sync_transforms(&self, scene: &mut SceneWorld) {
-        for link in &self.links {
+        for link in &self.links.list {
             if !link.sync_body_to_transform {
                 continue;
             }
@@ -138,11 +174,14 @@ impl PhysicsWorld2D {
                 .parent_of(link.entity)
                 .flatten()
                 .and_then(|id| scene.transform(id));
+            let Some(now) = scene.entity(link.entity).map(|entity| *entity.transform()) else { continue };
+            let there = parent.filter(|_| now.inherit_parent).map_or(pos, |p| p.inverse_transform_point(pos));
+            if now.position == there {
+                continue;
+            }
             if let Some(entity) = scene.entity_mut(link.entity) {
                 // Continuous motion must not reset interpolation samples.
-                entity.transform_mut().position = parent
-                    .filter(|_| entity.transform().inherit_parent)
-                    .map_or(pos, |p| p.inverse_transform_point(pos));
+                entity.transform_mut().position = there;
             }
         }
     }
@@ -168,7 +207,7 @@ impl PhysicsWorld2D {
             let links = &physics.links;
             let mut batch = Vec::with_capacity(physics.pending_events.len());
             for ev in physics.pending_events.drain(..) {
-                if let Some(entity) = links.iter().find(|l| l.body == ev.body).map(|l| l.entity) {
+                if let Some(entity) = links.entity_of(ev.body) {
                     batch.push((entity, ev));
                 }
             }
@@ -551,12 +590,26 @@ impl Component for RigidBody2D {
         if self.sync_body_to_transform {
             if let Some(b) = physics.world.body(body) {
                 let pos = b.position() - self.offset;
-                ctx.transform.position = ctx
+                let there = ctx
                     .parent_transform()
                     .filter(|_| ctx.transform.inherit_parent)
                     .map_or(pos, |p| p.inverse_transform_point(pos));
+                // The step has put it there already, unless somebody stepped the world of the body alone.
+                if ctx.transform.position != there {
+                    let entity = ctx.entity;
+                    ctx.commands.defer(move |world| {
+                        if let Some(entity) = world.entity_mut(entity) {
+                            entity.transform_mut().position = there;
+                        }
+                    });
+                }
             }
         }
+    }
+
+    /// What moves is moved by the step, which says so itself. A body at rest is no change then.
+    fn stays_as_it_is(&self) -> bool {
+        self.pending_colliders.is_empty()
     }
 
     fn message(&mut self, ctx: &mut Context<'_>, message: &dyn Any) {
