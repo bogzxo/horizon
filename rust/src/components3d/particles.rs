@@ -84,7 +84,8 @@ pub struct ParticleEmitter3D {
     pub layer: u32,
     /// In the world they stay behind when the entity moves, and in the local space they come along.
     pub space: ParticleSpace,
-    /// Keeps the shape around the camera instead of the entity, for rain and dust that are everywhere.
+    /// Takes the shape along with the camera, for rain and dust that are everywhere. The place of the entity is counted from
+    /// the camera then, so rain falls from above whoever looks.
     pub follows_camera: bool,
     /// How many there can be at once.
     pub maximum: u32,

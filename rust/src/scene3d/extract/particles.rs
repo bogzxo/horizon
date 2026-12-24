@@ -226,7 +226,7 @@ impl Flows {
             if from.follows_camera
                 && let Some(camera) = around.camera
             {
-                place.translation = camera.into();
+                place.translation += camera;
             }
             if from.lands != ParticleLands3D::Passes {
                 self.lands = true;
