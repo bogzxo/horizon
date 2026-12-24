@@ -587,6 +587,7 @@ struct Uploads {
     light_buffer: Option<wgpu::Buffer>,
     lights: usize,
     told: bool,
+    told_lights: bool,
 }
 
 impl Uploads {
@@ -646,6 +647,9 @@ impl Uploads {
     /// read, so they are copied there one view after the other.
     fn lights(&mut self, gpu: &Gpu, world: &RenderWorld3D) {
         self.lights = world.lights.len().min(MAX_LIGHTS as usize);
+        if self.lights < world.lights.len() && !std::mem::replace(&mut self.told_lights, true) {
+            log_warning!("Only the first {MAX_LIGHTS} of {} lights shine, because there can't be more in one scene.", world.lights.len());
+        }
         if self.lights == 0 {
             return;
         }

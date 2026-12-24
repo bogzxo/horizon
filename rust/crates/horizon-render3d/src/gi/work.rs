@@ -10,7 +10,7 @@ use horizon_core::log_warning;
 use horizon_nanite::gpu::{C_REQUESTS, GpuEnvironment, GpuLight};
 
 use super::ease::ease;
-use super::grid::{Grid, rows};
+use super::grid::{Grid, MOST_PROBES, MOST_VOLUMES, rows};
 use super::keep::{self, Part, Progress, Saving};
 use super::sight::{Ball, Far, Tiles, UNKNOWN, balls_in};
 use super::stood::{self, Known, Shape, Stood};
@@ -630,7 +630,9 @@ impl Work {
     fn start(&mut self, passes: &mut Passes, gpu: &Gpu, world: &RenderWorld3D) {
         let (grids, left_out) = Grid::all(&world.light_probes);
         if left_out > 0 {
-            log_warning!("{left_out} light probe volumes are left out, because all of them together have too many probes.");
+            log_warning!(
+                "{left_out} light probe volumes are left out. There can be {MOST_VOLUMES} of them, with {MOST_PROBES} probes in all, so a larger `spacing` or fewer volumes help."
+            );
         }
         self.made_for.clone_from(&world.light_probes);
         let fresh = Probe {
