@@ -276,6 +276,12 @@ impl Gi {
         }
     }
 
+    /// Makes the pipelines that ask the probes again, because their shaders are others now.
+    pub(crate) fn renew(&mut self) {
+        self.lookup = None;
+        self.views.clear();
+    }
+
     /// All light probes, those that are still to be drawn, the faces that were drawn ahead of this frame, and how often probes
     /// are still drawn at most.
     pub fn counts(&self) -> [u32; 4] {

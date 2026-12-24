@@ -77,6 +77,8 @@ pub struct Render3D {
     wind: Option<(Table, f32)>,
     held: HeldStill,
     before: Option<BeforeStep>,
+    /// Of the switches that shaders have, see [`trial`](crate::trial).
+    trial: u32,
 }
 
 impl Render3D {
@@ -100,6 +102,18 @@ impl Render3D {
             wind: None,
             held: HeldStill::default(),
             before: None,
+            trial: 0,
+        }
+    }
+
+    /// Takes in what is tried in this run, before anything is made of it.
+    fn try_out(&mut self) {
+        crate::trial::look();
+        let now = crate::trial::shaders();
+        if std::mem::replace(&mut self.trial, now) != now
+            && let Some((_, passes)) = &mut self.scene
+        {
+            passes.renew(&self.gpu);
         }
     }
 
@@ -110,6 +124,7 @@ impl Render3D {
     /// needs them, and are missing from its picture until then.
     pub fn make(&mut self, world: &RenderWorld3D, all: bool) {
         let Some(view) = world.views.first() else { return };
+        self.try_out();
         let gpu = &self.gpu;
         let (scene, passes) = self.scene.get_or_insert_with(|| {
             (SceneResources::growing(gpu, Capacity::new(&view.settings, &gpu.caps)), Passes::new(gpu))
@@ -126,6 +141,7 @@ impl Render3D {
     /// without a view is passed over whole, and so are its new meshes.
     pub fn prepare(&mut self, world: &RenderWorld3D) {
         let Some(first) = world.views.first() else { return };
+        self.try_out();
         let gpu = &self.gpu;
         let (scene, passes) = self.scene.get_or_insert_with(|| {
             (SceneResources::growing(gpu, Capacity::new(&first.settings, &gpu.caps)), Passes::new(gpu))

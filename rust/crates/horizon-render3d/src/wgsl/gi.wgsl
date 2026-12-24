@@ -32,6 +32,8 @@ struct ProbeVolumes {                 // 32 + 16 * 144 bytes, uniform. The first
 const PROBE_SCALE = 16.0;
 /// Places along each side of a cell.
 const SIGHT = 8;
+/// How a pixel finds the probes that see it, `sight` in trial.rs.
+const TRIAL_SIGHT = 0u;
 
 fn to_square(d: vec3<f32>) -> vec2<f32> {
     let p = d.xy / (abs(d.x) + abs(d.y) + abs(d.z));

@@ -36,6 +36,9 @@
 //!
 //! With `times=200` it draws as many frames of each camera as a window would, and says how long they and their steps take:
 //! the middle one, and the one that only 1 % are slower than. It saves no pictures.
+//!
+//! With `trials=list.txt` it goes through settings of the switches that the engine has for what is being tried, and says for each
+//! what the passes take and how far the picture is from that of the first one, see [`trials`].
 
 mod busy;
 mod moving;
@@ -43,6 +46,7 @@ mod scene;
 mod shifting;
 mod stage;
 mod still;
+mod trials;
 #[allow(dead_code)]
 mod volumes;
 mod walk;
@@ -78,6 +82,7 @@ struct Options {
     /// Degrees that the sun goes in a frame.
     pace: f32,
     times: Option<usize>,
+    trials: Option<String>,
     regions: Vec<Region>,
     film: bool,
     light: bool,
@@ -104,6 +109,7 @@ fn options() -> Outcome<Options> {
         shifting: None,
         pace: 0.005,
         times: None,
+        trials: None,
         regions: vec![],
         film: false,
         light: false,
@@ -128,6 +134,7 @@ fn options() -> Outcome<Options> {
             }
             Some(("pace", degrees)) => options.pace = degrees.parse()?,
             Some(("times", count)) => options.times = Some(count.parse::<usize>()?.max(2)),
+            Some(("trials", file)) => options.trials = Some(file.into()),
             Some(("region", region)) => options.regions.push(Region::read(region)?),
             Some(("without", parts)) => options.parts = Parts::without(parts)?,
             Some(("samples", count)) => options.samples = count.parse::<u32>()?.max(1),
@@ -148,6 +155,7 @@ fn main() -> Outcome<()> {
     let options = options()?;
     let show = Show::read(&options.project.join(&options.show))?;
     std::fs::create_dir_all(&options.pictures)?;
+    let trials = options.trials.as_deref().map(trials::read).transpose()?;
     let start = Instant::now();
     if options.cook {
         let kitchen = stage::Kitchen::new(&options.project, &show)?;
@@ -192,6 +200,10 @@ fn main() -> Outcome<()> {
             }
             if options.ways {
                 ways::ways(&mut stage, &name, &show.cameras, camera, light, &options)?;
+                continue;
+            }
+            if let Some(list) = &trials {
+                trials::trials(&mut stage, &name, camera, light, &options, list, options.times.unwrap_or(100))?;
                 continue;
             }
             if let Some(frames) = options.times {

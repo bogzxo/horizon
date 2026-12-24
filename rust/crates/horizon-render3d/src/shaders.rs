@@ -4,11 +4,11 @@
 /// Goes in front of everything else in a module with task or mesh shaders.
 pub const ENABLE_MESH_SHADER: &str = "enable wgpu_mesh_shader;\n";
 
-/// Joins modules into one source.
+/// Joins modules into one source, each as [`trial`](crate::trial) wants it.
 pub fn compose(modules: &[&str]) -> String {
     let mut out = String::with_capacity(modules.iter().map(|m| m.len() + 1).sum());
     for module in modules {
-        out.push_str(module);
+        out.push_str(&crate::trial::text(module));
         out.push('\n');
     }
     out

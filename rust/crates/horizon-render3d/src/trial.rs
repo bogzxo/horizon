@@ -1,0 +1,278 @@
+//! Things that can be done in more than one way, tried on one build. Compiling takes many minutes, so all the ways go into one
+//! program and are chosen while it runs.
+//!
+//! A [`Switch`] has a name and a number. Rust reads the number with [`Switch::get`]. A shader has a line such as
+//! `const TRIAL_SIGHT = 0u;`, whose number is put in when the shader is compiled, so a way that isn't chosen costs nothing.
+//!
+//! `HORIZON_TRIAL` sets them at the start, as `sight=1`, or names a file with such lines, which is read again
+//! whenever it is saved. `HORIZON_TRIAL_SHADERS` names the folder `src` of this crate, and its shaders then take the place of
+//! those in the program as soon as they are saved. One with a mistake is named in the log, and the last good one stays.
+//!
+//! Once it is known which way is best, the switch goes and so do the other ways.
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+use std::sync::{Mutex, PoisonError, RwLock};
+
+use horizon_core::{log_info, log_warning};
+
+/// How often files are looked at, in frames.
+const LOOKS: u32 = 15;
+
+pub struct Switch {
+    pub name: &'static str,
+    /// For whoever sees it in a panel.
+    pub says: &'static str,
+    /// The least, the most and the step between two values.
+    pub range: [f32; 3],
+    /// What a program does that nobody tries anything with.
+    pub usual: f32,
+    /// The constant in the shaders, or nothing for one that only Rust reads.
+    constant: &'static str,
+    now: AtomicU32,
+}
+
+impl Switch {
+    const fn new(name: &'static str, says: &'static str, range: [f32; 3], usual: f32, constant: &'static str) -> Self {
+        Self { name, says, range, usual, constant, now: AtomicU32::new(usual.to_bits()) }
+    }
+
+    pub fn get(&self) -> f32 {
+        f32::from_bits(self.now.load(Relaxed))
+    }
+
+    pub fn on(&self) -> bool {
+        self.get() != 0.0
+    }
+
+    pub fn set(&self, value: f32) {
+        let value = value.clamp(self.range[0], self.range[1]);
+        if self.now.swap(value.to_bits(), Relaxed) != value.to_bits() && !self.constant.is_empty() {
+            SHADERS.fetch_add(1, Relaxed);
+        }
+    }
+}
+
+pub static SIGHT: Switch = Switch::new(
+    "sight",
+    "How a pixel finds the probes that see it. 0 loops over arrays, 1 straight lines, 2 those and a short way for open places",
+    [0.0, 2.0, 1.0],
+    0.0,
+    "TRIAL_SIGHT",
+);
+
+/// In the order a panel shows them.
+pub static ALL: [&Switch; 1] = [&SIGHT];
+
+/// Goes up with each change after which shaders have to be compiled again.
+static SHADERS: AtomicU32 = AtomicU32::new(0);
+static STARTED: AtomicBool = AtomicBool::new(false);
+static FRAMES: AtomicU32 = AtomicU32::new(0);
+/// Shaders from the disk, by the first line of the one in the program.
+static TEXTS: RwLock<Option<HashMap<String, String>>> = RwLock::new(None);
+static FILES: Mutex<Files> = Mutex::new(Files { settings: None, shaders: None, seen: String::new(), refused: None });
+
+struct Files {
+    settings: Option<PathBuf>,
+    shaders: Option<PathBuf>,
+    /// The settings as they were read last.
+    seen: String,
+    /// Shaders with a mistake, so that it's told once.
+    refused: Option<HashMap<String, String>>,
+}
+
+/// Sets the switches in `text`, such as `sight=1`, and all others to what is usual. Lines are fine too, and
+/// whatever follows a `#` is left out.
+pub fn set(text: &str) -> Result<(), String> {
+    let mut wanted: Vec<f32> = ALL.iter().map(|switch| switch.usual).collect();
+    let lines = text.lines().map(|line| line.split('#').next().unwrap_or(""));
+    for one in lines.flat_map(|line| line.split(',')).map(str::trim).filter(|one| !one.is_empty()) {
+        let (name, value) = one.split_once('=').ok_or_else(|| format!("`{one}` isn't a name and a number, as in `sight=1`"))?;
+        let at = ALL.iter().position(|switch| switch.name == name.trim());
+        let at = at.ok_or_else(|| format!("no switch is called `{}`. There are {}", name.trim(), names()))?;
+        wanted[at] = value.trim().parse().map_err(|_| format!("`{}` isn't a number, in `{one}`", value.trim()))?;
+    }
+    ALL.iter().zip(wanted).for_each(|(switch, value)| switch.set(value));
+    Ok(())
+}
+
+fn names() -> String {
+    ALL.map(|switch| switch.name).join(", ")
+}
+
+/// The switches that aren't at what is usual, as [`set`] takes them.
+pub fn now() -> String {
+    let other = ALL.iter().filter(|switch| switch.get() != switch.usual);
+    other.map(|switch| format!("{}={}", switch.name, switch.get())).collect::<Vec<_>>().join(",")
+}
+
+/// Changes when shaders have to be compiled again.
+pub(crate) fn shaders() -> u32 {
+    SHADERS.load(Relaxed)
+}
+
+/// Reads what is new in the files, at the start and then every few frames. Without the two variables it does nothing.
+pub(crate) fn look() {
+    let first = !STARTED.swap(true, Relaxed);
+    if !first && FRAMES.fetch_add(1, Relaxed) % LOOKS != 0 {
+        return;
+    }
+    let mut files = FILES.lock().unwrap_or_else(PoisonError::into_inner);
+    if first {
+        files.shaders = std::env::var_os("HORIZON_TRIAL_SHADERS").map(PathBuf::from);
+        if let Ok(given) = std::env::var("HORIZON_TRIAL") {
+            if Path::new(&given).is_file() {
+                files.settings = Some(given.into());
+            } else if let Err(why) = set(&given) {
+                log_warning!("HORIZON_TRIAL: {why}.");
+            }
+        }
+    }
+    // A file that is being written can't be read for a moment, and the next look finds it.
+    if let Some(text) = files.settings.as_ref().and_then(|file| std::fs::read_to_string(file).ok())
+        && text != files.seen
+    {
+        match set(&text) {
+            Ok(()) => log_info!("Trial: {}", now()),
+            Err(why) => log_warning!("Trial: {why}. Nothing was changed."),
+        }
+        files.seen = text;
+    }
+    if let Some(folder) = files.shaders.clone() {
+        let mut found = HashMap::new();
+        read(&folder, &mut found);
+        take(found, &mut files.refused);
+    }
+}
+
+/// Tells whether any of `passes` is another shader than before.
+pub(crate) fn print(passes: &[crate::pass::PassDesc]) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut print = DefaultHasher::new();
+    passes.iter().for_each(|pass| pass.source().hash(&mut print));
+    print.finish()
+}
+
+fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or("").trim_end()
+}
+
+fn read(folder: &Path, found: &mut HashMap<String, String>) {
+    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    for path in entries.flatten().map(|entry| entry.path()) {
+        if path.is_dir() {
+            read(&path, found);
+        } else if path.extension().is_some_and(|end| end == "wgsl")
+            && let Ok(text) = std::fs::read_to_string(&path)
+        {
+            found.insert(first_line(&text).to_string(), text);
+        }
+    }
+}
+
+/// Puts the shaders of the disk in the place of the program's own, if each pass can still be made of them.
+fn take(found: HashMap<String, String>, refused: &mut Option<HashMap<String, String>>) {
+    let before = TEXTS.read().unwrap_or_else(PoisonError::into_inner).clone();
+    // An editor empties a file before it writes it.
+    if before.as_ref() == Some(&found) || refused.as_ref() == Some(&found) || found.is_empty() {
+        return;
+    }
+    let text = |texts: Option<&HashMap<String, String>>, pass: &crate::pass::PassDesc| {
+        pass.shader.iter().map(|own| texts.and_then(|all| all.get(first_line(own))).map_or(*own, |text| text)).collect::<Vec<_>>().join("\n")
+    };
+    let mut changed = vec![];
+    for pass in crate::frame::pass_table() {
+        let new = text(Some(&found), pass);
+        if new == text(before.as_ref(), pass) {
+            continue;
+        }
+        if let Err(why) = check(&new) {
+            log_warning!("Trial: {} stays as it was. {why}", pass.entry);
+            *refused = Some(found);
+            return;
+        }
+        changed.push(pass.entry);
+    }
+    *refused = None;
+    *TEXTS.write().unwrap_or_else(PoisonError::into_inner) = Some(found);
+    if !changed.is_empty() {
+        log_info!("Trial: new shaders for {}", changed.join(", "));
+        SHADERS.fetch_add(1, Relaxed);
+    }
+}
+
+fn check(source: &str) -> Result<(), String> {
+    use wgpu::naga::{front::wgsl, valid};
+    let module = wgsl::parse_str(source).map_err(|e| e.emit_to_string(source))?;
+    let mut validator = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all());
+    validator.validate(&module).map(drop).map_err(|e| e.emit_to_string(source))
+}
+
+/// One module of a shader as it is to be compiled now: from the disk if it comes from there, with the numbers of the switches.
+pub(crate) fn text(own: &str) -> Cow<'_, str> {
+    let texts = TEXTS.read().unwrap_or_else(PoisonError::into_inner);
+    let found = texts.as_ref().and_then(|texts| texts.get(first_line(own)));
+    let mut text = found.map_or(Cow::Borrowed(own), |text| Cow::Owned(text.clone()));
+    for switch in ALL.iter().filter(|switch| !switch.constant.is_empty() && switch.get() != switch.usual) {
+        if let Some((from, to, number)) = number_of(&text, switch.constant) {
+            let new = written(number, switch.get());
+            text.to_mut().replace_range(from..to, &new);
+        }
+    }
+    text
+}
+
+/// Where the number of a constant is in a text, and the number.
+fn number_of<'a>(text: &'a str, constant: &str) -> Option<(usize, usize, &'a str)> {
+    let head = format!("const {constant} = ");
+    let from = text.find(&head)? + head.len();
+    let to = from + text[from..].find(';')?;
+    Some((from, to, &text[from..to]))
+}
+
+/// A number in the way that another one is written.
+fn written(like: &str, value: f32) -> String {
+    match like {
+        _ if like.ends_with('u') => format!("{}u", value.max(0.0) as u32),
+        _ if like.contains('.') => format!("{value:?}"),
+        _ => format!("{}", value as i32),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A program that nobody tries anything with has to do what the switches call usual.
+    #[test]
+    fn shaders_hold_what_is_usual() {
+        for switch in ALL.iter().filter(|switch| !switch.constant.is_empty()) {
+            let mut count = 0;
+            for own in crate::frame::pass_table().iter().flat_map(|pass| pass.shader) {
+                if let Some((.., number)) = number_of(own, switch.constant) {
+                    assert_eq!(number, written(number, switch.usual), "{}", switch.constant);
+                    count += 1;
+                }
+            }
+            assert!(count > 0, "no shader has {}", switch.constant);
+        }
+    }
+
+    #[test]
+    fn numbers_are_written_like_the_ones_before() {
+        assert_eq!((written("0u", 2.0), written("1.5", 3.0), written("4", 2.0)), ("2u".into(), "3.0".into(), "2".into()));
+        assert_eq!(number_of("a\nconst TRIAL_X = 3u;\n", "TRIAL_X").map(|(.., number)| number), Some("3u"));
+    }
+
+    /// The disk's shaders are found by their first lines.
+    #[test]
+    fn no_two_shaders_begin_with_the_same_line() {
+        let mut lines = HashMap::new();
+        for own in crate::frame::pass_table().iter().flat_map(|pass| pass.shader).filter(|own| own.starts_with("//")) {
+            let other = lines.insert(first_line(own), *own);
+            assert!(other.is_none_or(|other| other == *own), "{}", first_line(own));
+        }
+    }
+}
