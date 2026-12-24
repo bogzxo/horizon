@@ -119,8 +119,8 @@ pub static SUN_ONCE: Switch = Switch::new(
 );
 pub static UNIFORM_VIEWS: Switch = Switch::new(
     "uniform_views",
-    "How shaders read the views that shadows are drawn from. 0 out of a storage buffer, 1 out of a uniform one, which cards read faster, above all on DX12",
-    [0.0, 1.0, 1.0],
+    "How shaders read the views that shadows are drawn from. 0 out of a storage buffer, 1 out of a uniform one, which cards may read faster, above all on DX12, 2 also the lamps where pixels ask for their shadows",
+    [0.0, 2.0, 1.0],
     0.0,
     "TRIAL_UNIFORM_VIEWS",
 );
@@ -128,6 +128,11 @@ pub static UNIFORM_VIEWS: Switch = Switch::new(
 const VIEW_LINES: [&str; 2] = [
     "@group(3) @binding(0) var<storage, read> shadow_views: array<GpuShadowView>;",
     "@group(3) @binding(3) var<uniform> shadow_views: array<GpuShadowView, 267>;",
+];
+/// The same for the lamps in shadow_bits.wgsl, from 2 on.
+const LAMP_LINES: [&str; 2] = [
+    "@group(1) @binding(0) var<storage, read> lights: array<GpuLight>;",
+    "@group(1) @binding(8) var<uniform> lights: array<GpuLight, 1024>;",
 ];
 pub static PLAIN_TILES: Switch = Switch::new(
     "plain_tiles",
@@ -604,9 +609,12 @@ pub(crate) fn text(own: &str) -> Cow<'_, str> {
             text.to_mut().replace_range(from..to, &new);
         }
     }
-    let [stored, uniform] = VIEW_LINES;
-    if UNIFORM_VIEWS.on() && text.contains(stored) {
-        text = Cow::Owned(text.replacen(stored, uniform, 1));
+    for (least, [stored, uniform]) in [(1.0, VIEW_LINES), (2.0, LAMP_LINES)] {
+        // Other shaders have the same line for the lamps, and no place for the second one.
+        let has = text.contains(stored) && (least < 2.0 || own.starts_with("// shadow_bits.wgsl"));
+        if has && UNIFORM_VIEWS.get() >= least {
+            text = Cow::Owned(text.replacen(stored, uniform, 1));
+        }
     }
     text
 }
@@ -657,7 +665,13 @@ mod tests {
         for pass in passes {
             let text = pass.shader.join("\n");
             assert!(text.contains(stored), "{}", pass.entry);
-            check(&text.replacen(stored, uniform, 1)).unwrap_or_else(|why| panic!("{}: {why}", pass.entry));
+            let mut other = text.replacen(stored, uniform, 1);
+            if pass.entry == "cs_tile_bits" {
+                let [stored, uniform] = LAMP_LINES;
+                assert!(other.contains(stored) && uniform.contains(&format!(", {}>", crate::resources::MAX_LIGHTS)));
+                other = other.replacen(stored, uniform, 1);
+            }
+            check(&other).unwrap_or_else(|why| panic!("{}: {why}", pass.entry));
             assert!(pass.groups[3].iter().any(|entry| entry.binding == 3), "{} has no place for them", pass.entry);
         }
     }

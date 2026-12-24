@@ -48,7 +48,7 @@ use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::pass::*;
 use crate::inputs::Input;
-use crate::resources::{DEPTH_FORMAT, Gpu, MAX_LIGHTS, SceneResources, storage_buffer, uniform_buffer};
+use crate::resources::{DEPTH_FORMAT, Gpu, MAX_LIGHTS, SceneResources, read_both_ways, storage_buffer, uniform_buffer};
 use crate::{Camera, Projection3D, RenderWorld3D, View3D};
 
 pub use self::passes::PASSES;
@@ -66,13 +66,7 @@ const fn uniform_views(stages: ShaderStages) -> BindGroupLayoutEntry {
 
 /// Room for the views of the sun and of all lamps, with nothing in it. Shaders read it as storage or as a uniform.
 pub(crate) fn views_buffer(gpu: &Gpu) -> wgpu::Buffer {
-    use wgpu::BufferUsages as U;
-    gpu.device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("shadow views"),
-        size: (VIEWS * size_of::<GpuShadowView>()) as u64,
-        usage: U::STORAGE | U::UNIFORM | U::COPY_DST | U::COPY_SRC,
-        mapped_at_creation: false,
-    })
+    read_both_ways(gpu, "shadow views", (VIEWS * size_of::<GpuShadowView>()) as u64)
 }
 
 /// What belongs into that group. Make it again when `SceneResources::generation` changes.

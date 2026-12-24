@@ -79,6 +79,12 @@ pub fn storage_buffer(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
     buffer(gpu, label, bytes, U::STORAGE | U::COPY_DST | U::COPY_SRC)
 }
 
+/// One that shaders read as storage or as a uniform, so of 64 KB at the most.
+pub fn read_both_ways(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
+    use wgpu::BufferUsages as U;
+    buffer(gpu, label, bytes, U::STORAGE | U::UNIFORM | U::COPY_DST | U::COPY_SRC)
+}
+
 pub fn uniform_buffer(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
     buffer(gpu, label, bytes, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST)
 }
@@ -175,7 +181,7 @@ impl SceneResources {
             instances: sized("instances", capacity.instances, size_of::<GpuInstance>()),
             instance_materials: sized("instance materials", capacity.instance_materials, 4),
             materials: sized("materials", capacity.materials, size_of::<GpuMaterial>()),
-            lights: sized("lights", MAX_LIGHTS, size_of::<GpuLight>()),
+            lights: read_both_ways(gpu, "lights", u64::from(MAX_LIGHTS) * size_of::<GpuLight>() as u64),
             environment: uniform_buffer(gpu, "environment", size_of::<GpuEnvironment>() as u64),
             environment_now: None,
             meshes: sized("meshes", capacity.meshes, size_of::<GpuMesh>()),

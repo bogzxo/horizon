@@ -73,7 +73,8 @@ const BITS_GROUPS: &[&[BindGroupLayoutEntry]] = &[
         storage_mut(14, C),
         storage_mut(15, C),
     ],
-    &[storage(0, C), storage(1, C), storage(4, C)],
+    // The lamps are there twice, for the switch `uniform_views`.
+    &[storage(0, C), storage(1, C), storage(4, C), uniform::<[GpuLight; MAX_LIGHTS as usize]>(8, C)],
     &[],
     &sample_bindings(C),
 ];
@@ -471,7 +472,7 @@ impl Light {
             (4, self.slots.buffer.as_entire_binding()),
             (5, BindingResource::Sampler(&self.nearest)),
         ];
-        let to_bits = [(0, lights), (1, masks), (4, self.slots.buffer.as_entire_binding())];
+        let to_bits = [(0, lights.clone()), (1, masks), (4, self.slots.buffer.as_entire_binding()), (8, lights)];
         let shadows = |pass: usize| {
             gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("shadows"),
