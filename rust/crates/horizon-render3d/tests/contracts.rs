@@ -269,7 +269,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "shadow/passes.rs",
         "trial.rs",
     ];
-    const LOOPS: [&str; 95] = [
+    const LOOPS: [&str; 96] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -324,6 +324,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = 0u; i < 2u; i++) {",
         "for (var through = 0u; through < 2u; through++) {",
         "for (var turn = 0u; turn < 3u; turn++) {",
+        "for (var i = 0u; i < 8u && least > 0.0; i++) {",
         "for (var k = 0u; k < 2u; k++) {",
         "for (var i = 0; i < 9; i++) {",
         "for (var i = 0; i < 49; i++) {",
