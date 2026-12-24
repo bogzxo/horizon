@@ -14,6 +14,7 @@ use crate::assets3d::{AssetPath, Keep, MeshSource};
 use crate::components3d::*;
 use crate::core::Color;
 use crate::render3d::nanite::gpu::*;
+use crate::render3d::grass::gives;
 use crate::render3d::nanite::fixtures;
 use crate::render3d::{Camera, MeshHandle, Pick3D, Settings3D};
 use crate::scene::{EntityId, World};
@@ -496,6 +497,12 @@ fn grass_is_told_what_it_stands_on() {
     assert_eq!(colors(&mut stage), [slate, blue]);
     stage.world.get_mut::<PrototypeBlock3D>(step).unwrap().material = "orange".into();
     assert_eq!(colors(&mut stage), [slate, orange]);
+    // A block isn't ground whose colour grass would have, unless somebody has set how much of it.
+    let given = |stage: &mut Stage| stage.frame().grass[0].earths.iter().map(|earth| earth.gives).collect::<Vec<_>>();
+    assert_eq!(given(&mut stage), [gives::NOTHING; 2]);
+    stage.world.get_mut::<GrassField3D>(lawn).unwrap().ground_color = 0.5;
+    colors(&mut stage);
+    assert_eq!(given(&mut stage), [gives::ANY_COLOR; 2]);
 }
 
 #[test]

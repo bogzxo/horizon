@@ -35,10 +35,12 @@ struct Field {
 @group(0) @binding(4) var<storage, read_write> bundles_out: array<vec2<u32>>;
 @group(0) @binding(5) var<storage, read> bundles: array<vec2<u32>>;
 @group(0) @binding(6) var depth: texture_depth_2d;
-/// The mean colour of each, and how much it drifts. Below 0 if its picture hasn't arrived.
+/// The mean colour of each, how much it drifts, and `EARTH_STEP` times whether it gives its colour, as in `Standing`. Below 0 if
+/// its picture hasn't arrived.
 @group(0) @binding(7) var<storage, read> earth_colors: array<vec4<f32>>;
-/// The number of its material, and the tint of the instance that wears it.
-@group(0) @binding(8) var<storage, read> earths: array<vec2<u32>>;
+/// The number of a material, the tint of the instance that wears it, and `Gives` of mod.rs: whether grass on it takes its colour.
+struct Standing { material: u32, tint: u32, gives: u32 }
+@group(0) @binding(8) var<storage, read> earths: array<Standing>;
 @group(0) @binding(9) var<storage, read_write> earth_colors_out: array<vec4<f32>>;
 
 /// 0 for near blades with four bends, 1 for two bends and 2 for a single triangle.
@@ -51,6 +53,8 @@ override PART: u32 = 0u;
 const ROOM = 32768u;
 /// Metres from which on blades have fewer bends.
 const BENDS = vec2<f32>(4.0, 20.0);
+const EARTH_STEP = 4.0;
+const GIVES_UNLESS_GREY = 1.0; const GIVES_ALWAYS = 2.0;
 
 fn mixed(v: vec3<u32>) -> vec3<u32> {     // pcg3d, Jarzynski and Olano 2020
     var a = v * 1664525u + 1013904223u;
@@ -94,17 +98,25 @@ fn inside(place: vec2<f32>) -> f32 {
     return smoothstep(0.0, 1.0, 1.5 * nearest - 0.5 * hills(place * 1.3));
 }
 
-/// The colour of the ground at a place, and how much of it is known.
-struct Earth { color: vec3<f32>, known: f32 }
+/// The colour of the ground at a place, how much of it is known, and how much of it the grass on it takes.
+struct Earth { color: vec3<f32>, known: f32, gives: f32 }
+/// Grass on concrete or gravel stays green, or it would look like straw.
+fn gives_color(color: vec3<f32>, kind: f32) -> f32 {
+    let most = max(max(color.r, color.g), color.b);
+    let least = min(min(color.r, color.g), color.b);
+    let colorful = smoothstep(0.15, 0.35, 1.0 - least / max(most, 1.0e-4));
+    return select(select(0.0, colorful, kind == GIVES_UNLESS_GREY), 1.0, kind == GIVES_ALWAYS);
+}
 /// `covers` is how many metres of the ground a pixel has.
 fn earth_at(place: vec3<f32>, covers: f32) -> Earth {
-    if field.earths == 0u { return Earth(vec3<f32>(0.0), 0.0); }
+    if field.earths == 0u { return Earth(vec3<f32>(0.0), 0.0, 0.0); }
     let change = drift(drift_at(place), covers);
     let last = vec2<f32>(field.size - 1u);
     let at = clamp((place.xz - field.origin) / field.spacing, vec2<f32>(0.0), last);
     let cell = floor(at);
     let f = at - cell;
     var sum = vec4<f32>(0.0);
+    var gives = 0.0;
     for (var i = 0u; i < 4u; i++) {
         let side = vec2<f32>(f32(i & 1u), f32(i >> 1u));
         let p = vec2<u32>(min(cell + side, last));
@@ -114,9 +126,11 @@ fn earth_at(place: vec3<f32>, covers: f32) -> Earth {
         let found = earth_colors[number];
         if found.a < 0.0 { continue; }
         let much = mix(1.0 - f, f, side);
-        sum += much.x * much.y * vec4<f32>(found.rgb * max(1.0 + found.a * change, vec3<f32>(0.0)), 1.0);
+        let kind = floor(found.a / EARTH_STEP);
+        sum += much.x * much.y * vec4<f32>(found.rgb * max(1.0 + (found.a - kind * EARTH_STEP) * change, vec3<f32>(0.0)), 1.0);
+        gives += much.x * much.y * gives_color(found.rgb, kind);
     }
-    return Earth(sum.rgb / max(sum.a, 1.0e-4), sum.a);
+    return Earth(sum.rgb / max(sum.a, 1.0e-4), sum.a, gives);
 }
 /// The mean of the picture that a material has, times its colour.
 @compute @workgroup_size(16)
@@ -124,11 +138,11 @@ fn cs_grass_earths(@builtin(global_invocation_id) id: vec3<u32>) {
     if id.x >= field.earths { return; }
     let earth = earths[id.x];
     // Nobody has found what lies there.
-    if earth.x >= arrayLength(&materials) {
+    if earth.material >= arrayLength(&materials) {
         earth_colors_out[id.x] = vec4<f32>(0.0, 0.0, 0.0, -1.0);
         return;
     }
-    let material = materials[earth.x];
+    let material = materials[earth.material];
     let map = material.base_color_map;
     // The last level of a picture may have more than one texel.
     var sum = vec3<f32>(0.0);
@@ -136,9 +150,9 @@ fn cs_grass_earths(@builtin(global_invocation_id) id: vec3<u32>) {
         let uv = (vec2<f32>(f32(i & 3u), f32(i >> 2u)) + 0.5) * 0.25;
         sum += sample_map(map, uv, vec2<f32>(0.25, 0.0), vec2<f32>(0.0, 0.25), vec4<f32>(1.0)).rgb;
     }
-    let tint = select(unpack4x8unorm(earth.y).rgb, vec3<f32>(1.0), earth.y == 0u);
+    let tint = select(unpack4x8unorm(earth.tint).rgb, vec3<f32>(1.0), earth.tint == 0u);
     let waits = (map & 0x8000u) != 0u && !has_map(map);
-    earth_colors_out[id.x] = vec4<f32>(sum / 16.0 * material.base_color.rgb * tint, select(max(material.reserved.z, 0.0), -1.0, waits));
+    earth_colors_out[id.x] = vec4<f32>(sum / 16.0 * material.base_color.rgb * tint, select(clamp(material.reserved.z, 0.0, 0.9 * EARTH_STEP) + f32(earth.gives) * EARTH_STEP, -1.0, waits));
 }
 
 /// How much of what makes it grass is gone at a distance: its shade, its own colour and the way it bends the light.
@@ -146,14 +160,14 @@ fn settled(distance: f32) -> f32 { return smoothstep(0.4, 0.9, distance / field.
 /// From a few metres on a blade is smaller than what the eye tells apart, and a meadow becomes a surface: each blade has more of
 /// the ground's normal and less shade of its own.
 fn softened(distance: f32) -> f32 { return max(0.6 * smoothstep(3.0, 30.0, distance), settled(distance)); }
-/// The colours at the root and at the tip of grass on such ground, and that of the ground where there is any. `even` is what
+/// The colours at the root and at the tip of grass on such ground, and that of the ground where it gives one. `even` is what
 /// the ground's has to be multiplied by, so that a meadow of many blades is as light as the ground.
 struct Colors { low: vec3<f32>, high: vec3<f32>, bare: vec3<f32> }
 fn colors_on(earth: Earth, even: vec3<f32>) -> Colors {
-    let own = mix(vec2<f32>(1.0), field.own, earth.known);
+    let own = mix(vec2<f32>(1.0), field.own, earth.gives);
     let low = mix(earth.color * even, field.root, own.x);
     let high = mix(earth.color * even, field.tip.rgb, own.y);
-    return Colors(low, high, mix(mix(low, high, 0.6), earth.color, earth.known));
+    return Colors(low, high, mix(mix(low, high, 0.6), earth.color, earth.gives));
 }
 /// The share of the blades that is there at a distance. It ends at 0, so the last blades go before the grass does.
 fn kept(distance: f32) -> f32 {

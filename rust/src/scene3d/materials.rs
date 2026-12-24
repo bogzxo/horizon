@@ -186,6 +186,14 @@ impl MaterialTable {
         layers.into_iter().find(|layer| *layer >= 0.0).map(|layer| layer as u32)
     }
 
+    /// Whether a material that [`earth`](Self::earth) gave is that of real ground: a layer of one, or anything with a picture of its
+    /// colour. Prototype blocks and plain colours are none.
+    pub fn is_real_ground(&self, RunId(id): RunId, earth: u32) -> bool {
+        let run = &self.runs[id as usize].materials;
+        self.materials[earth as usize].base_color_map != 0
+            || run.iter().any(|place| self.materials[*place as usize].shader_class == CLASS_GROUND)
+    }
+
     fn new_run(&mut self, materials: &[u32]) -> u32 {
         let start = self.gaps.get_mut(materials.len()).and_then(Vec::pop).unwrap_or_else(|| {
             let start = self.instance_materials.len();
