@@ -112,7 +112,7 @@ fn a_script_goes_from_scene_to_scene() {
     fs::create_dir_all(root.join("scripts")).unwrap();
     fs::write(root.join("project.hor"), "project { name: \"Scenes\" }").unwrap();
     fs::write(root.join("scenes/menu.scene.hor"), "scene 2d\nentity Menu { Menu menu {} }\n").unwrap();
-    let level = "scene 2d\ntick_rate: 120\nentity Hero { Level level {} }\nentity Rock {}\n";
+    let level = "scene 2d\nsettings { tick_rate: 120 }\nentity Hero { Level level {} }\nentity Rock {}\n";
     fs::write(root.join("scenes/level.scene.hor"), level).unwrap();
     let script = r#"
 var visits = 0;
