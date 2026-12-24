@@ -44,6 +44,11 @@ impl Space {
         }
     }
 
+    /// Whether the room gets something of it.
+    pub fn echoes(&self) -> bool {
+        self.target.echo > 0.0
+    }
+
     pub fn is_plain(&self) -> bool {
         let none = VoiceSpace::default();
         self.now == none && self.target == none
@@ -78,9 +83,12 @@ impl Space {
     }
 }
 
+/// What makes a room ring, and the sample rate it does it for.
+pub(crate) type Reverb = (u32, Freeverb<f32>);
+
 /// The room around the listener. All voices share it.
 pub(crate) struct Room {
-    reverb: Option<(u32, Freeverb<f32>)>,
+    reverb: Option<Reverb>,
     metres: f32,
     set: f32,
     pub send: Vec<f32>,
@@ -104,6 +112,19 @@ impl Room {
         }
     }
 
+    pub fn reverb_for(rate: u32) -> Reverb {
+        (rate, Freeverb::new(rate.max(8_000) as usize))
+    }
+
+    /// Takes over one that the game has made. Gives back the one that isn't needed.
+    pub fn take_reverb(&mut self, made: Reverb) -> Option<Reverb> {
+        if self.reverb.as_ref().is_some_and(|(rate, _)| *rate == made.0) {
+            return Some(made);
+        }
+        self.set = 0.0;
+        self.reverb.replace(made)
+    }
+
     /// Seconds until a sound has gone down by 60 dB, with walls so far away on average.
     pub fn seconds(metres: f32) -> f32 {
         (0.25 + metres * 0.13).min(6.0)
@@ -112,7 +133,7 @@ impl Room {
     /// Adds what comes back of `send` to `output`. Whether there will be more.
     pub fn ring(&mut self, send: &[f32], output: &mut [f32], rate: u32) -> bool {
         if self.reverb.as_ref().is_none_or(|(of, _)| *of != rate) {
-            self.reverb = Some((rate, Freeverb::new(rate.max(8_000) as usize)));
+            self.reverb = Some(Self::reverb_for(rate));
             self.set = 0.0;
         }
         let Some((_, reverb)) = &mut self.reverb else { return false };
@@ -200,6 +221,23 @@ mod tests {
         assert!(small.0 > 0.01 && large.0 > 0.01, "{small:?} {large:?}");
         assert!((3..20).contains(&small.1), "{} tenths of a second in a small room", small.1);
         assert!(large.1 > small.1 * 2 && large.1 < 100, "{} tenths in a hall", large.1);
+    }
+
+    #[test]
+    fn a_room_rings_on_at_another_rate() {
+        let mixer = AudioMixer::new(RATE);
+        mixer.set_room(25.0);
+        let voice = mixer.play_with(Some(&tone(400.0, 0.5)), PlayOptions { looping: true, ..PlayOptions::default() });
+        let near = VoiceSpace { muffled: 0.0, echo: 0.5 };
+        mixer.set_space(voice, near);
+        mixer.render_frames(RATE as usize / 10);
+        mixer.set_sample_rate(44_100);
+        mixer.set_space(voice, near);
+        mixer.render_frames(4_410);
+        mixer.stop(voice, 0.0);
+        // It is made for the new rate once, and what is in it stays there from block to block.
+        let tails: Vec<_> = (0..4).map(|_| loudness(&mixer.render_frames(4_410))).collect();
+        assert!(tails.iter().all(|tail| *tail > 0.002), "{tails:?}");
     }
 
     #[test]

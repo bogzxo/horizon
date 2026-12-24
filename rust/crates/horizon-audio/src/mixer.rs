@@ -1,8 +1,9 @@
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::atomic::Ordering;
+use std::sync::{Mutex, MutexGuard, TryLockError};
 
-use crate::effects::{Effects, peak_of};
-use crate::room::{Room, Space, VoiceSpace};
+use crate::effects::Wanted;
+use crate::room::{Reverb, Room, VoiceSpace};
+use crate::voices::{Fade, Settings, Switches, Voice, Voices};
 use crate::{
     AudioError, AudioPeaks, AudioStream, BiquadFilter, EchoEffect, LimiterEffect, Sound,
 };
@@ -18,7 +19,7 @@ pub enum AudioBus {
 }
 
 impl AudioBus {
-    fn index(self) -> usize {
+    pub(crate) fn index(self) -> usize {
         match self {
             Self::Music => 0,
             Self::Effects => 1,
@@ -74,189 +75,135 @@ impl Default for PlayOptions {
     }
 }
 
-/// A volume on its way to somewhere, a bus's or the master's.
-#[derive(Debug, Clone, Copy)]
-struct Ramp {
-    target: f32,
-    per_second: f32,
-}
-
 pub const MAX_VOICES: usize = 48;
-const STREAM_FRAMES: usize = 8192;
+/// How often mixing looks again for the notes when the game is writing on them, before it goes on without.
+const LOOKS: usize = 64;
 
+/// What the game knows of a voice, and what it wants of it. A voice that isn't there has no id.
 #[derive(Default)]
-struct Voice {
-    sound: Option<Sound>,
-    stream: Option<Box<dyn AudioStream + Send>>,
-    stream_sample_rate: u32,
-    stream_buffer: Vec<f32>, // interleaved stereo
-    buffered_frames: usize,
-    stream_ended: bool,
-    decoding: bool,
-    dispose_stream_after_decode: bool,
-
-    position: f64, // frame position (can be fractional)
-    volume: f32,
-    pitch: f32,
-    pan: f32,
-    bus: AudioBus,
-    looping: bool,
+struct Slot {
     id: u32,
     started: u64,
-
-    space: Space,
-
-    fade: f32,
-    fade_target: f32,
-    fade_step: f32, // per frame
-    stop_when_silent: bool,
-
-    /// Held where it is: nothing is mixed and the position, the fade and a stream's decoding stay as they were.
-    paused: bool,
-    stream_can_seek: bool,
-    /// How many frames of the stream (at its own rate) come before the first frame in `stream_buffer`.
-    stream_origin: f64,
-    /// Where a stream is to move to (seconds), done by whoever reads it next.
-    pending_seek: Option<f64>,
-    /// Where (in the stream's frames, like `stream_origin`) the current pass through the stream began, and where
-    /// the looped passes after it begin, for telling where in the stream a looping track is.
-    pass_start: f64,
-    wraps: Vec<f64>,
+    /// None for a stream.
+    sound: Option<Sound>,
+    can_seek: bool,
+    /// It is fading out, and ends then.
+    stopping: bool,
+    is: Settings,
+    /// In seconds of itself, after the last block.
+    position: f64,
+    wants: Wants,
 }
 
-impl Voice {
-    fn is_active_source(&self) -> bool {
-        self.sound.is_some() || self.stream.is_some() || self.decoding
-    }
+/// What the voices that play haven't been told yet, in the order in which it is done. A later wish takes the place of the
+/// same one before it, so there is never more than this, however long nothing is mixed.
+#[derive(Default)]
+struct Wants {
+    end: bool,
+    start: Option<Voice>,
+    settings: bool,
+    /// In seconds.
+    seek: Option<f64>,
+    level: Option<f32>,
+    fade: Option<Fade>,
 }
 
-struct State {
-    voices: Vec<Voice>,
+/// The volume of a bus or of the master.
+struct Volume {
+    /// After the last block, for one that fades.
+    now: f32,
+    set: bool,
+    /// Where to, and in how many seconds.
+    fade: Option<(f32, f32)>,
+}
+
+/// What has been used up. The game throws it away, because giving memory back can take a while.
+enum Spent {
+    Voice(Voice),
+    Ring(Vec<f32>),
+    Reverb(Reverb),
+}
+
+/// All that has been used up between two calls of the game fits in here.
+const SPENT: usize = MAX_VOICES * 2 + 5;
+
+/// The notes that the game writes and that mixing reads between two blocks.
+struct Notes {
+    slots: Vec<Slot>,
     next_id: u32,
     started: u64,
     music: SoundHandle,
-    sample_rate: u32,
-    /// One voice alone, while its space changes it.
-    alone: Vec<f32>,
+    /// The three buses, and then the master.
+    volumes: [Volume; 4],
+    effects: Wanted,
+    metres: Option<f32>,
+    /// A room for the voices with an echo, and the rate it is made for.
+    reverb: Option<Reverb>,
+    reverb_rate: u32,
+    spent: Vec<Spent>,
 }
 
 /// Mixes playing sounds and streams into interleaved stereo `f32` output.
 ///
 /// The mixer is safe to control from multiple threads. `mix()` renders into a caller-provided
 /// buffer and is intended to be called by the audio output/device host.
+///
+/// An output asks for its next samples a few milliseconds before they are heard, so `mix()` never waits for the game. The game
+/// notes down what it wants, and mixing takes the notes before a block when nobody is writing on them, or else before the next.
 pub struct AudioMixer {
-    state: Mutex<State>,
-    master_volume_bits: AtomicU32,
-    bus_volume_bits: [AtomicU32; 3],
-    active_voices: AtomicU32,
-    master_muted: AtomicBool,
-    bus_muted: [AtomicBool; 3],
-    bus_solo: [AtomicBool; 3],
-    bus_paused: [AtomicBool; 3],
-    // Volumes that are fading, the three buses and then the master, stepped once a block
-    ramps: Mutex<[Option<Ramp>; 4]>,
-    ramping: AtomicBool,
-    effects: Mutex<Effects>,
-    // Whether a block has to go through the buses one by one: something is done to one, or the peaks are asked for
-    effects_active: AtomicBool,
-    echo_tail: AtomicBool,
-    room: Mutex<Room>,
-    // Whether a voice sends something to the room, or something still comes back from it
-    room_rings: AtomicBool,
-    metering: AtomicBool,
-    peak_bits: [AtomicU32; 4],
+    notes: Mutex<Notes>,
+    /// Only who mixes takes it, for as long as a block takes.
+    voices: Mutex<Voices>,
+    switches: Switches,
 }
 
 impl AudioMixer {
     pub fn new(sample_rate: u32) -> Self {
-        let mut voices = Vec::with_capacity(MAX_VOICES);
-        for _ in 0..MAX_VOICES {
-            voices.push(Voice::default());
-        }
+        let volume = || Volume { now: 1.0, set: false, fade: None };
         Self {
-            state: Mutex::new(State {
-                voices,
+            notes: Mutex::new(Notes {
+                slots: (0..MAX_VOICES).map(|_| Slot::default()).collect(),
                 next_id: 1,
                 started: 0,
                 music: SoundHandle::NONE,
-                sample_rate: sample_rate.max(1),
-                alone: Vec::new(),
+                volumes: [volume(), volume(), volume(), volume()],
+                effects: Wanted::default(),
+                metres: None,
+                reverb: None,
+                reverb_rate: 0,
+                spent: Vec::with_capacity(SPENT),
             }),
-            master_volume_bits: AtomicU32::new(1.0f32.to_bits()),
-            bus_volume_bits: [
-                AtomicU32::new(1.0f32.to_bits()),
-                AtomicU32::new(1.0f32.to_bits()),
-                AtomicU32::new(1.0f32.to_bits()),
-            ],
-            active_voices: AtomicU32::new(0),
-            master_muted: AtomicBool::new(false),
-            bus_muted: Default::default(),
-            bus_solo: Default::default(),
-            bus_paused: Default::default(),
-            ramps: Mutex::new([None; 4]),
-            ramping: AtomicBool::new(false),
-            effects: Mutex::new(Effects::default()),
-            effects_active: AtomicBool::new(false),
-            echo_tail: AtomicBool::new(false),
-            room: Mutex::new(Room::default()),
-            room_rings: AtomicBool::new(false),
-            metering: AtomicBool::new(false),
-            peak_bits: Default::default(),
+            voices: Mutex::new(Voices::new(sample_rate)),
+            switches: Switches::new(sample_rate),
         }
     }
 
     pub fn sample_rate(&self) -> u32 {
-        self.lock().sample_rate
+        self.switches.rate.load(Ordering::Relaxed)
     }
 
     pub fn set_sample_rate(&self, new_sample_rate: u32) {
-        let new_sample_rate = new_sample_rate.max(1);
-        let mut state = self.lock();
-        let old = state.sample_rate;
-        if old == new_sample_rate {
-            return;
-        }
-        state.sample_rate = new_sample_rate;
-        let ratio = old as f32 / new_sample_rate as f32;
-        for voice in &mut state.voices {
-            if voice.is_active_source() && voice.fade_step > 0.0 {
-                voice.fade_step *= ratio;
-            }
-        }
+        self.switches.rate.store(new_sample_rate.max(1), Ordering::Relaxed);
     }
 
     pub fn master_volume(&self) -> f32 {
-        f32::from_bits(self.master_volume_bits.load(Ordering::Relaxed))
+        self.notes().volumes[MASTER].now
     }
 
     pub fn set_master_volume(&self, volume: f32) {
-        let clamped = if volume.is_finite() {
-            volume.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        self.master_volume_bits
-            .store(clamped.to_bits(), Ordering::Relaxed);
-        self.cancel_ramp(3);
+        self.notes().volumes[MASTER].set(volume);
     }
 
     pub fn volume_of(&self, bus: AudioBus) -> f32 {
-        f32::from_bits(self.bus_volume_bits[bus.index()].load(Ordering::Relaxed))
+        self.notes().volumes[bus.index()].now
     }
 
     pub fn set_bus_volume(&self, bus: AudioBus, volume: f32) {
-        let clamped = if volume.is_finite() {
-            volume.clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        self.bus_volume_bits[bus.index()].store(clamped.to_bits(), Ordering::Relaxed);
-        self.cancel_ramp(bus.index());
+        self.notes().volumes[bus.index()].set(volume);
     }
 
     pub fn playing(&self) -> usize {
-        let state = self.lock();
-        state.voices.iter().filter(|v| v.is_active_source()).count()
+        self.notes().slots.iter().filter(|slot| slot.id != 0).count()
     }
 
     pub fn play(
@@ -289,40 +236,32 @@ impl AudioMixer {
         if sound.frames() == 0 {
             return SoundHandle::NONE;
         }
-        let mut state = self.lock();
-        let slot = pick_free_slot(&mut state.voices, Some(sound));
-        release_voice(&mut state.voices[slot], &self.active_voices);
-        let id = alloc_id(&mut state);
-        let started = state.started;
-        state.started = state.started.wrapping_add(1);
-        let fade_step = fade_step_for(options.fade_in, state.sample_rate);
-        let start = if options.start_seconds.is_finite() && options.start_seconds > 0.0 {
-            let frame = f64::from(options.start_seconds) * f64::from(sound.sample_rate());
-            if frame < sound.frames() as f64 { frame } else { 0.0 }
-        } else {
-            0.0
-        };
-
-        state.voices[slot] = Voice {
+        let rate = f64::from(sound.sample_rate());
+        let start = f64::from(options.start_seconds) * rate;
+        let start = if start > 0.0 && start < sound.frames() as f64 { start } else { 0.0 };
+        let fades = takes_time(options.fade_in);
+        let mut notes = self.notes();
+        let slot = notes.free_slot(Some(sound));
+        let id = notes.next_id();
+        notes.begin(slot, Slot {
+            id,
             sound: Some(sound.clone()),
-            position: start,
-            volume: sanitize_volume(options.volume),
-            pitch: sanitize_pitch(options.pitch),
-            pan: sanitize_pan(options.pan),
-            bus: options.bus,
-            looping: options.looping,
-            id,
-            started,
-            fade: if fade_step > 0.0 { 0.0 } else { 1.0 },
-            fade_target: 1.0,
-            fade_step,
-            ..Voice::default()
-        };
-        self.active_voices.fetch_add(1, Ordering::Relaxed);
-        SoundHandle {
-            slot: slot as u32,
-            id,
-        }
+            is: Settings {
+                volume: sanitize_volume(options.volume),
+                pitch: sanitize_pitch(options.pitch),
+                pan: sanitize_pan(options.pan),
+                bus: options.bus,
+                looping: options.looping,
+                ..Settings::default()
+            },
+            position: start / rate,
+            wants: Wants {
+                start: Some(Voice::of_sound(id, sound.clone(), start, if fades { 0.0 } else { 1.0 })),
+                fade: fades.then_some(Fade { target: 1.0, seconds: options.fade_in, whole: true, ends: false }),
+                ..Wants::default()
+            },
+            ..Slot::default()
+        })
     }
 
     pub fn play_music(
@@ -332,135 +271,89 @@ impl AudioMixer {
         volume: f32,
         looping: bool,
     ) -> SoundHandle {
-        let stream_sample_rate = stream.sample_rate().max(1);
-        let stream_can_seek = stream.can_seek();
-        let mut state = self.lock();
-        let old_music = state.music;
-        stop_locked(self, &mut state, old_music, fade_seconds);
+        let fades = takes_time(fade_seconds);
+        let can_seek = stream.can_seek();
+        // Its buffers are made before anybody can wait for them.
+        let mut voice = Voice::of_stream(0, stream, if fades { 0.0 } else { 1.0 });
+        let mut notes = self.notes();
+        let old_music = notes.music;
+        notes.stop(&self.switches, old_music, fade_seconds);
 
-        let slot = pick_free_slot(&mut state.voices, None);
-        release_voice(&mut state.voices[slot], &self.active_voices);
-        let id = alloc_id(&mut state);
-        let started = state.started;
-        state.started = state.started.wrapping_add(1);
-        let sample_rate = state.sample_rate;
-        let has_fade = fade_seconds.is_finite() && fade_seconds > 0.0;
-        let fade_step = if has_fade {
-            let step = 1.0 / (fade_seconds * sample_rate as f32);
-            if step.is_finite() && step > 0.0 {
-                step
-            } else {
-                1.0
-            }
-        } else {
-            0.0
-        };
-
-        state.voices[slot] = Voice {
-            sound: None,
-            stream: Some(stream),
-            stream_sample_rate,
-            stream_buffer: vec![0.0; STREAM_FRAMES * 2],
-            buffered_frames: 0,
-            stream_ended: false,
-            decoding: false,
-            dispose_stream_after_decode: false,
-            position: 0.0,
-            volume: sanitize_volume(volume),
-            pitch: 1.0,
-            pan: 0.0,
-            bus: AudioBus::Music,
-            looping,
-            id,
-            started,
-            fade: if has_fade && fade_step < 1.0 {
-                0.0
-            } else {
-                1.0
+        let slot = notes.free_slot(None);
+        voice.id = notes.next_id();
+        let music = notes.begin(slot, Slot {
+            id: voice.id,
+            can_seek,
+            is: Settings {
+                volume: sanitize_volume(volume),
+                pitch: 1.0,
+                bus: AudioBus::Music,
+                looping,
+                ..Settings::default()
             },
-            fade_target: 1.0,
-            fade_step,
-            stop_when_silent: false,
-            paused: false,
-            stream_can_seek,
-            stream_origin: 0.0,
-            pending_seek: None,
-            pass_start: 0.0,
-            wraps: Vec::new(),
-            space: Space::default(),
-        };
-        self.active_voices.fetch_add(1, Ordering::Relaxed);
-        let handle = SoundHandle {
-            slot: slot as u32,
-            id,
-        };
-        state.music = handle;
-        handle
+            wants: Wants {
+                start: Some(voice),
+                fade: fades.then_some(Fade { target: 1.0, seconds: fade_seconds, whole: true, ends: false }),
+                ..Wants::default()
+            },
+            ..Slot::default()
+        });
+        notes.music = music;
+        music
     }
 
     pub fn stop_music(&self, fade_seconds: f32) {
-        let mut state = self.lock();
-        let music = state.music;
-        stop_locked(self, &mut state, music, fade_seconds);
+        let mut notes = self.notes();
+        let music = notes.music;
+        notes.stop(&self.switches, music, fade_seconds);
     }
 
     pub fn stop(&self, handle: SoundHandle, fade_seconds: f32) {
-        let mut state = self.lock();
-        stop_locked(self, &mut state, handle, fade_seconds);
+        self.notes().stop(&self.switches, handle, fade_seconds);
     }
 
     pub fn set_volume(&self, handle: SoundHandle, volume: f32) {
-        let mut state = self.lock();
-        if let Some(voice) = current_voice_mut(&mut state, handle) {
-            voice.volume = sanitize_volume(volume);
-        }
+        self.change(handle, |voice| voice.volume = sanitize_volume(volume));
     }
 
     pub fn set_pan(&self, handle: SoundHandle, pan: f32) {
-        let mut state = self.lock();
-        if let Some(voice) = current_voice_mut(&mut state, handle) {
-            voice.pan = sanitize_pan(pan);
-        }
+        self.change(handle, |voice| voice.pan = sanitize_pan(pan));
     }
 
     /// What walls and the room do to a voice that was started with a [`Sound`]. It goes there over a moment, and a voice of
     /// which nothing has been heard yet begins there.
     pub fn set_space(&self, handle: SoundHandle, space: VoiceSpace) {
-        let mut state = self.lock();
-        if let Some(voice) = current_voice_mut(&mut state, handle) {
-            voice.space.set(space);
-            if space.echo > 0.0 {
-                self.room_rings.store(true, Ordering::Relaxed);
+        let mut notes = self.notes();
+        let rate = self.sample_rate();
+        if let Some(slot) = notes.slot(handle) {
+            slot.is.space = space;
+            slot.wants.settings = true;
+            if space.echo > 0.0 && notes.reverb_rate != rate {
+                notes.reverb = Some(Room::reverb_for(rate));
+                notes.reverb_rate = rate;
             }
         }
     }
 
     /// How far the walls around the listener are away on average, in metres. Voices with an echo ring longer in a larger room.
     pub fn set_room(&self, metres: f32) {
-        self.room.lock().unwrap_or_else(|e| e.into_inner()).set_metres(metres);
+        self.notes().metres = Some(metres);
     }
 
     pub fn set_pitch(&self, handle: SoundHandle, pitch: f32) {
-        if !pitch.is_finite() {
-            return;
-        }
-        let mut state = self.lock();
-        if let Some(voice) = current_voice_mut(&mut state, handle) {
-            voice.pitch = sanitize_pitch(pitch);
+        if pitch.is_finite() {
+            self.change(handle, |voice| voice.pitch = sanitize_pitch(pitch));
         }
     }
 
     pub fn is_playing(&self, handle: SoundHandle) -> bool {
-        let state = self.lock();
-        is_current(&state, handle)
+        self.notes().slot(handle).is_some()
     }
 
     pub fn stop_all(&self) {
-        let mut state = self.lock();
-        for i in 0..state.voices.len() {
-            release_voice(&mut state.voices[i], &self.active_voices);
-        }
-        state.music = SoundHandle::NONE;
+        let mut notes = self.notes();
+        notes.slots.iter_mut().filter(|slot| slot.id != 0).for_each(Slot::end);
+        notes.music = SoundHandle::NONE;
     }
 
     // ----- Playback controls -----------------------------------------------------------------------------------------
@@ -468,36 +361,23 @@ impl AudioMixer {
     /// Holds a sound where it is, its place, its fade and a stream's decoding kept, until [`resume`](Self::resume).
     /// Says whether there was a sound to hold.
     pub fn pause(&self, handle: SoundHandle) -> bool {
-        let mut state = self.lock();
-        current_voice_mut(&mut state, handle).is_some_and(|voice| {
-            voice.paused = true;
-            true
-        })
+        self.change(handle, |voice| voice.paused = true)
     }
 
     /// Carries a paused sound on from where it was held.
     pub fn resume(&self, handle: SoundHandle) -> bool {
-        let mut state = self.lock();
-        current_voice_mut(&mut state, handle).is_some_and(|voice| {
-            voice.paused = false;
-            true
-        })
+        self.change(handle, |voice| voice.paused = false)
     }
 
     /// Whether a sound is held by [`pause`](Self::pause) (not whether its bus is, see
     /// [`is_bus_paused`](Self::is_bus_paused)).
     pub fn is_paused(&self, handle: SoundHandle) -> bool {
-        let state = self.lock();
-        is_current(&state, handle) && state.voices[handle.slot as usize].paused
+        self.notes().slot(handle).is_some_and(|slot| slot.is.paused)
     }
 
     /// Makes a sound play on (or stop) looping. A stream that has already read to its end does not start again.
     pub fn set_loop(&self, handle: SoundHandle, looping: bool) -> bool {
-        let mut state = self.lock();
-        current_voice_mut(&mut state, handle).is_some_and(|voice| {
-            voice.looping = looping;
-            true
-        })
+        self.change(handle, |voice| voice.looping = looping)
     }
 
     /// Moves a sound to `seconds` into itself. A sound that is not looped refuses a place past its end. A stream has
@@ -507,55 +387,31 @@ impl AudioMixer {
         if !seconds.is_finite() || seconds < 0.0 {
             return false;
         }
-        let mut state = self.lock();
-        let Some(voice) = current_voice_mut(&mut state, handle) else {
+        let mut notes = self.notes();
+        let Some(slot) = notes.slot(handle) else {
             return false;
         };
-        if let Some(sound) = &voice.sound {
-            let length = sound.frames() as f64;
-            let mut frame = f64::from(seconds) * f64::from(sound.sample_rate());
-            if frame >= length {
-                if !voice.looping {
+        let mut place = f64::from(seconds);
+        if let Some(sound) = &slot.sound {
+            let length = sound.frames() as f64 / f64::from(sound.sample_rate());
+            if place >= length {
+                if !slot.is.looping {
                     return false;
                 }
-                wrap_position(&mut frame, sound.frames());
+                place %= length;
             }
-            voice.position = frame;
-            return true;
-        }
-        if !voice.stream_can_seek {
+        } else if !slot.can_seek {
             return false;
         }
-        voice.pending_seek = Some(f64::from(seconds));
-        voice.stream_origin = f64::from(seconds) * f64::from(voice.stream_sample_rate);
-        voice.pass_start = 0.0;
-        voice.wraps.clear();
-        voice.stream_ended = false;
-        if !voice.decoding {
-            // Nothing is reading it now, what was decoded ahead is from before the move
-            voice.buffered_frames = 0;
-            voice.position = 0.0;
-        }
+        slot.position = place;
+        slot.wants.seek = Some(f64::from(seconds));
         true
     }
 
     /// Where a sound is, in seconds of itself. A looping stream starts over at 0 with each go round, as the sound of
     /// a loop does, and a stream that was moved counts from where it was moved to.
     pub fn position(&self, handle: SoundHandle) -> Option<f64> {
-        let mut state = self.lock();
-        let voice = current_voice_mut(&mut state, handle)?;
-        if let Some(sound) = &voice.sound {
-            return Some(voice.position / f64::from(sound.sample_rate()));
-        }
-        let rate = f64::from(voice.stream_sample_rate.max(1));
-        let at = voice.stream_origin + voice.position;
-        // Each loop the stream has gone round since it started counts from its own start
-        let passed = voice.wraps.iter().take_while(|w| **w <= at).count();
-        if passed > 0 {
-            voice.pass_start = voice.wraps[passed - 1];
-            voice.wraps.drain(..passed);
-        }
-        Some((at - voice.pass_start) / rate)
+        self.notes().slot(handle).map(|slot| slot.position)
     }
 
     /// Takes a sound's fade (its own level, 0 to 1, on top of its volume) to `target` over `seconds`, at once for none.
@@ -565,50 +421,35 @@ impl AudioMixer {
             return false;
         }
         let target = target.clamp(0.0, 1.0);
-        let mut state = self.lock();
-        let rate = state.sample_rate;
-        let Some(voice) = current_voice_mut(&mut state, handle) else {
+        let mut notes = self.notes();
+        let Some(slot) = notes.slot(handle).filter(|slot| !slot.stopping) else {
             return false;
         };
-        if voice.stop_when_silent {
-            return false;
-        }
-        let step = fade_step_for(seconds, rate);
-        voice.fade_target = target;
-        if step <= 0.0 {
-            voice.fade = target;
-            voice.fade_step = 0.0;
+        if takes_time(seconds) {
+            slot.wants.fade = Some(Fade { target, seconds, whole: false, ends: false });
         } else {
-            voice.fade_step = step * (target - voice.fade).abs().max(f32::EPSILON);
+            (slot.wants.level, slot.wants.fade) = (Some(target), None);
         }
         true
     }
 
     /// Takes the bus a sound is on to another (the way a sound the player turns on moves to the interface).
     pub fn set_bus(&self, handle: SoundHandle, bus: AudioBus) -> bool {
-        let mut state = self.lock();
-        current_voice_mut(&mut state, handle).is_some_and(|voice| {
-            voice.bus = bus;
-            true
-        })
+        self.change(handle, |voice| voice.bus = bus)
     }
 
     /// The bus a sound is on.
     pub fn bus_of(&self, handle: SoundHandle) -> Option<AudioBus> {
-        let state = self.lock();
-        is_current(&state, handle).then(|| state.voices[handle.slot as usize].bus)
+        self.notes().slot(handle).map(|slot| slot.is.bus)
     }
 
     // ----- Music -----------------------------------------------------------------------------------------------------
 
     /// The music that is playing, none when there is not any.
     pub fn music(&self) -> SoundHandle {
-        let state = self.lock();
-        if is_current(&state, state.music) {
-            state.music
-        } else {
-            SoundHandle::NONE
-        }
+        let mut notes = self.notes();
+        let music = notes.music;
+        if notes.slot(music).is_some() { music } else { SoundHandle::NONE }
     }
 
     pub fn is_music_playing(&self) -> bool {
@@ -651,224 +492,109 @@ impl AudioMixer {
 
     /// Silences a bus while its sounds go on playing underneath (they keep their places and run out).
     pub fn set_bus_muted(&self, bus: AudioBus, muted: bool) {
-        self.bus_muted[bus.index()].store(muted, Ordering::Relaxed);
+        self.switches.bus_muted[bus.index()].store(muted, Ordering::Relaxed);
     }
 
     pub fn is_bus_muted(&self, bus: AudioBus) -> bool {
-        self.bus_muted[bus.index()].load(Ordering::Relaxed)
+        self.switches.bus_muted[bus.index()].load(Ordering::Relaxed)
     }
 
     /// With any bus solo only the solo ones are heard.
     pub fn set_bus_solo(&self, bus: AudioBus, solo: bool) {
-        self.bus_solo[bus.index()].store(solo, Ordering::Relaxed);
+        self.switches.bus_solo[bus.index()].store(solo, Ordering::Relaxed);
     }
 
     pub fn is_bus_solo(&self, bus: AudioBus) -> bool {
-        self.bus_solo[bus.index()].load(Ordering::Relaxed)
+        self.switches.bus_solo[bus.index()].load(Ordering::Relaxed)
     }
 
     /// Holds every sound of a bus where it is, as [`pause`](Self::pause) does for one, music included.
     pub fn set_bus_paused(&self, bus: AudioBus, paused: bool) {
-        self.bus_paused[bus.index()].store(paused, Ordering::Relaxed);
+        self.switches.bus_paused[bus.index()].store(paused, Ordering::Relaxed);
     }
 
     pub fn is_bus_paused(&self, bus: AudioBus) -> bool {
-        self.bus_paused[bus.index()].load(Ordering::Relaxed)
+        self.switches.bus_paused[bus.index()].load(Ordering::Relaxed)
     }
 
     pub fn set_master_muted(&self, muted: bool) {
-        self.master_muted.store(muted, Ordering::Relaxed);
+        self.switches.master_muted.store(muted, Ordering::Relaxed);
     }
 
     pub fn is_master_muted(&self) -> bool {
-        self.master_muted.load(Ordering::Relaxed)
+        self.switches.master_muted.load(Ordering::Relaxed)
     }
 
     /// Stops every sound of a bus, fading them out over `fade_seconds`. Says how many it was.
     pub fn stop_bus(&self, bus: AudioBus, fade_seconds: f32) -> usize {
-        let mut state = self.lock();
-        let mut stopped = 0;
-        for slot in 0..state.voices.len() {
-            if !state.voices[slot].is_active_source() || state.voices[slot].bus != bus {
-                continue;
-            }
-            let handle = SoundHandle {
-                slot: slot as u32,
-                id: state.voices[slot].id,
-            };
-            stop_locked(self, &mut state, handle, fade_seconds);
-            stopped += 1;
-        }
-        stopped
+        let mut notes = self.notes();
+        let on_bus: Vec<_> = notes.handles().filter(|(_, slot)| slot.is.bus == bus).map(|(handle, _)| handle).collect();
+        on_bus.iter().for_each(|handle| notes.stop(&self.switches, *handle, fade_seconds));
+        on_bus.len()
     }
 
     /// Takes the volume of a bus to `target` (0 to 1) over `seconds`, in steps of a block of output, a duck or a
     /// swell under everything on it. A later [`set_bus_volume`](Self::set_bus_volume) ends it where it is.
     pub fn fade_bus_volume(&self, bus: AudioBus, target: f32, seconds: f32) {
-        self.start_ramp(bus.index(), target, seconds);
+        self.notes().volumes[bus.index()].fade(target, seconds);
     }
 
     pub fn fade_master_volume(&self, target: f32, seconds: f32) {
-        self.start_ramp(3, target, seconds);
-    }
-
-    fn level(&self, index: usize) -> f32 {
-        if index < 3 {
-            f32::from_bits(self.bus_volume_bits[index].load(Ordering::Relaxed))
-        } else {
-            self.master_volume()
-        }
-    }
-
-    fn store_level(&self, index: usize, level: f32) {
-        let cell = if index < 3 {
-            &self.bus_volume_bits[index]
-        } else {
-            &self.master_volume_bits
-        };
-        cell.store(level.to_bits(), Ordering::Relaxed);
-    }
-
-    fn cancel_ramp(&self, index: usize) {
-        if self.ramping.load(Ordering::Relaxed) {
-            self.ramps.lock().unwrap_or_else(|e| e.into_inner())[index] = None;
-        }
-    }
-
-    fn start_ramp(&self, index: usize, target: f32, seconds: f32) {
-        let target = if target.is_finite() {
-            target.clamp(0.0, 1.0)
-        } else {
-            return;
-        };
-        if !seconds.is_finite() || seconds <= 0.0 {
-            self.store_level(index, target);
-            self.cancel_ramp(index);
-            return;
-        }
-        let distance = (target - self.level(index)).abs();
-        if distance == 0.0 {
-            self.cancel_ramp(index);
-            return;
-        }
-        self.ramps.lock().unwrap_or_else(|e| e.into_inner())[index] = Some(Ramp {
-            target,
-            per_second: distance / seconds,
-        });
-        self.ramping.store(true, Ordering::Relaxed);
-    }
-
-    /// Steps the volumes that are fading by the time `frames` of output take.
-    fn advance_ramps(&self, frames: usize) {
-        if !self.ramping.load(Ordering::Relaxed) {
-            return;
-        }
-        let seconds = frames as f32 / self.sample_rate().max(1) as f32;
-        let mut ramps = self.ramps.lock().unwrap_or_else(|e| e.into_inner());
-        let mut any = false;
-        for (index, slot) in ramps.iter_mut().enumerate() {
-            let Some(ramp) = *slot else { continue };
-            let now = self.level(index);
-            let step = ramp.per_second * seconds;
-            let next = if now < ramp.target {
-                (now + step).min(ramp.target)
-            } else {
-                (now - step).max(ramp.target)
-            };
-            self.store_level(index, next);
-            if next == ramp.target {
-                *slot = None;
-            } else {
-                any = true;
-            }
-        }
-        self.ramping.store(any, Ordering::Relaxed);
-    }
-
-    /// Whether anything of this bus is heard: not muted, and soloed if any is.
-    fn is_audible(&self, bus: AudioBus) -> bool {
-        let index = bus.index();
-        if self.master_muted.load(Ordering::Relaxed) || self.bus_muted[index].load(Ordering::Relaxed)
-        {
-            return false;
-        }
-        !self.bus_solo.iter().any(|s| s.load(Ordering::Relaxed))
-            || self.bus_solo[index].load(Ordering::Relaxed)
-    }
-
-    fn is_held(&self, voice: &Voice) -> bool {
-        voice.paused || self.bus_paused[voice.bus.index()].load(Ordering::Relaxed)
+        self.notes().volumes[MASTER].fade(target, seconds);
     }
 
     // ----- Filters, echo, the limiter and the meters ----------------------------------------------------------------
 
     pub fn bus_filter(&self, bus: AudioBus) -> BiquadFilter {
-        self.fx().buses[bus.index()].filter()
+        self.notes().effects.buses[bus.index()].filter()
     }
 
     /// Filters everything of a bus. A mode of none takes the filter off.
     pub fn set_bus_filter(&self, bus: AudioBus, filter: BiquadFilter) -> Result<(), AudioError> {
-        let mut fx = self.fx();
-        fx.buses[bus.index()].set_filter(filter)?;
-        self.refresh_effects(&fx);
-        Ok(())
+        self.notes().effects.buses[bus.index()].set_filter(filter)
     }
 
     pub fn master_filter(&self) -> BiquadFilter {
-        self.fx().master.filter()
+        self.notes().effects.master.filter()
     }
 
     /// Filters the whole output, after the buses are put together.
     pub fn set_master_filter(&self, filter: BiquadFilter) -> Result<(), AudioError> {
-        let mut fx = self.fx();
-        fx.master.set_filter(filter)?;
-        self.refresh_effects(&fx);
-        Ok(())
+        self.notes().effects.master.set_filter(filter)
     }
 
     pub fn bus_echo(&self, bus: AudioBus) -> EchoEffect {
-        self.fx().buses[bus.index()].echo()
+        self.notes().effects.buses[bus.index()].echo()
     }
 
     /// Puts an echo on a bus (a cave for the effects, a hall for the music). Its tail goes on after the sounds stop.
     pub fn set_bus_echo(&self, bus: AudioBus, echo: EchoEffect) -> Result<(), AudioError> {
-        let mut fx = self.fx();
-        fx.buses[bus.index()].set_echo(echo)?;
-        self.refresh_effects(&fx);
-        Ok(())
+        self.notes().effects.buses[bus.index()].set_echo(echo, self.sample_rate())
     }
 
     pub fn master_echo(&self) -> EchoEffect {
-        self.fx().master.echo()
+        self.notes().effects.master.echo()
     }
 
     pub fn set_master_echo(&self, echo: EchoEffect) -> Result<(), AudioError> {
-        let mut fx = self.fx();
-        fx.master.set_echo(echo)?;
-        self.refresh_effects(&fx);
-        Ok(())
+        self.notes().effects.master.set_echo(echo, self.sample_rate())
     }
 
     pub fn master_limiter(&self) -> LimiterEffect {
-        self.fx().limiter()
+        self.notes().effects.limiter()
     }
 
     /// Holds the master to the limiter's threshold with a smooth release, in front of the final clipping.
     pub fn set_master_limiter(&self, limiter: LimiterEffect) -> Result<(), AudioError> {
-        let mut fx = self.fx();
-        fx.set_limiter(limiter)?;
-        self.refresh_effects(&fx);
-        Ok(())
+        self.notes().effects.set_limiter(limiter)
     }
 
     /// The loudest level of the last block that was mixed, of each bus and of the whole. The meters are switched on
     /// by the first ask (that one reads nothing yet) and cost a little more mixing from then on, see
     /// [`set_metering`](Self::set_metering).
     pub fn peaks(&self) -> AudioPeaks {
-        if !self.metering.load(Ordering::Relaxed) {
-            self.set_metering(true);
-        }
-        let read = |i: usize| f32::from_bits(self.peak_bits[i].load(Ordering::Relaxed));
+        self.switches.metering.store(true, Ordering::Relaxed);
+        let read = |i: usize| f32::from_bits(self.switches.peaks[i].load(Ordering::Relaxed));
         AudioPeaks {
             music: read(0),
             effects: read(1),
@@ -879,25 +605,13 @@ impl AudioMixer {
 
     /// Switches the peak meters on or off. Off, they read 0 and the mixing goes straight to the output.
     pub fn set_metering(&self, on: bool) {
-        self.metering.store(on, Ordering::Relaxed);
+        self.switches.metering.store(on, Ordering::Relaxed);
         if !on {
-            self.store_peaks([0.0; 4]);
+            self.switches.store_peaks([0.0; 4]);
         }
-        let fx = self.fx();
-        self.refresh_effects(&fx);
     }
 
-    fn fx(&self) -> MutexGuard<'_, Effects> {
-        self.effects.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn refresh_effects(&self, fx: &Effects) {
-        self.effects_active.store(
-            fx.any_active() || self.metering.load(Ordering::Relaxed),
-            Ordering::Relaxed,
-        );
-        self.echo_tail.store(fx.any_echo(), Ordering::Relaxed);
-    }
+    // ----- Mixing ----------------------------------------------------------------------------------------------------
 
     /// Renders `frames` interleaved stereo frames into a newly allocated buffer (useful for
     /// deterministic offline mixing in tests or headless runs).
@@ -911,305 +625,194 @@ impl AudioMixer {
     /// Returns `true` if any voice was active.
     pub fn mix(&self, output: &mut [f32]) -> bool {
         output.fill(0.0);
-        let frames = output.len() / 2;
-        self.advance_ramps(frames);
-        let voices_playing = self.active_voices.load(Ordering::Relaxed) != 0;
-        let effects_on = self.effects_active.load(Ordering::Relaxed);
-        // An echo goes on ringing after the last sound has gone
-        let in_room = self.room_rings.load(Ordering::Relaxed);
-        let ringing = in_room || (effects_on && self.echo_tail.load(Ordering::Relaxed));
-        if !voices_playing && !ringing {
-            if self.metering.load(Ordering::Relaxed) {
-                self.store_peaks([0.0; 4]);
-            }
-            return false;
-        }
+        let mut voices = self.voices.lock().unwrap_or_else(|e| e.into_inner());
+        voices.set_rate(self.sample_rate());
+        self.pass_notes(&mut voices);
+        let heard = voices.mix(&self.switches, output);
+        self.pass_notes(&mut voices);
+        heard
+    }
 
-        let mut scratch = if effects_on {
-            self.effects
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .take_scratch(output.len())
-        } else {
-            Vec::new()
+    /// Does what the game has noted down, and notes for it where everything is. Without waiting: while the game is writing,
+    /// and it may be put aside in the middle of that when the computer is busy, all goes on as it was until the next block.
+    fn pass_notes(&self, voices: &mut Voices) {
+        let look = || match self.notes.try_lock() {
+            Ok(notes) => Some(notes),
+            Err(TryLockError::Poisoned(notes)) => Some(notes.into_inner()),
+            Err(TryLockError::WouldBlock) => {
+                std::hint::spin_loop();
+                None
+            }
         };
-        let mut send = if in_room {
-            let mut send = std::mem::take(&mut self.room.lock().unwrap_or_else(|e| e.into_inner()).send);
-            send.clear();
-            send.resize(output.len(), 0.0);
-            send
+        let Some(mut notes) = (0..LOOKS).find_map(|_| look()) else { return };
+        let Notes { slots, volumes, effects, metres, reverb, spent, .. } = &mut *notes;
+        let rate = voices.rate();
+
+        for (at, slot) in slots.iter_mut().enumerate() {
+            let voice = &mut voices.voices[at];
+            if voice.over && voice.id == slot.id {
+                *slot = Slot::default();
+            }
+            let wants = &mut slot.wants;
+            let start = wants.start.take();
+            if voice.over || std::mem::take(&mut wants.end) || start.is_some() {
+                let old = std::mem::replace(voice, start.unwrap_or_default());
+                if old.id != 0 {
+                    spent.push(Spent::Voice(old));
+                }
+            }
+            if voice.id == 0 || voice.id != slot.id {
+                continue;
+            }
+            if std::mem::take(&mut wants.settings) {
+                voices.set_voice(at, slot.is);
+            }
+            let voice = &mut voices.voices[at];
+            if let Some(seconds) = wants.seek.take() {
+                voice.seek(seconds);
+            }
+            if let Some(level) = wants.level.take() {
+                voice.set_level(level);
+            }
+            if let Some(fade) = wants.fade.take() {
+                voice.fade(fade, rate);
+            }
+            slot.position = voice.seconds();
+        }
+
+        for (at, volume) in volumes.iter_mut().enumerate() {
+            if std::mem::take(&mut volume.set) {
+                voices.set_level(at, volume.now);
+            }
+            if let Some((target, seconds)) = volume.fade.take() {
+                voices.fade_level(at, target, seconds);
+            }
+            volume.now = voices.level(at);
+        }
+        voices.effects.take(effects, |ring| spent.push(Spent::Ring(ring)));
+        if let Some(metres) = metres.take() {
+            voices.room.set_metres(metres);
+        }
+        if let Some(old) = reverb.take().and_then(|made| voices.room.take_reverb(made)) {
+            spent.push(Spent::Reverb(old));
+        }
+    }
+
+    /// The notes, for the game.
+    fn notes(&self) -> MutexGuard<'_, Notes> {
+        let lock = || self.notes.lock().unwrap_or_else(|e| e.into_inner());
+        let mut notes = lock();
+        if notes.spent.is_empty() {
+            return notes;
+        }
+        let spent = std::mem::replace(&mut notes.spent, Vec::with_capacity(SPENT));
+        drop(notes);
+        for spent in spent {
+            match spent {
+                Spent::Voice(voice) => drop(voice),
+                Spent::Ring(ring) => drop(ring),
+                Spent::Reverb(reverb) => drop(reverb),
+            }
+        }
+        lock()
+    }
+
+    /// Changes what a voice is set to. Whether it is there.
+    fn change(&self, handle: SoundHandle, how: impl FnOnce(&mut Settings)) -> bool {
+        self.notes().slot(handle).is_some_and(|slot| {
+            how(&mut slot.is);
+            slot.wants.settings = true;
+            true
+        })
+    }
+}
+
+/// The place of the master behind the buses.
+const MASTER: usize = 3;
+
+impl Volume {
+    fn set(&mut self, volume: f32) {
+        (self.now, self.set, self.fade) = (sanitize_volume(volume).min(1.0), true, None);
+    }
+
+    fn fade(&mut self, target: f32, seconds: f32) {
+        if !target.is_finite() {
+            return;
+        }
+        if takes_time(seconds) {
+            self.fade = Some((target.clamp(0.0, 1.0), seconds));
         } else {
-            Vec::new()
+            self.set(target);
+        }
+    }
+}
+
+impl Slot {
+    fn end(&mut self) {
+        *self = Self { wants: Wants { end: true, ..Wants::default() }, ..Self::default() };
+    }
+}
+
+impl Notes {
+    fn next_id(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id = id.checked_add(1).unwrap_or(1);
+        id
+    }
+
+    /// The voice of a handle, unless it has ended.
+    fn slot(&mut self, handle: SoundHandle) -> Option<&mut Slot> {
+        self.slots.get_mut(handle.slot as usize).filter(|slot| !handle.is_none() && slot.id == handle.id)
+    }
+
+    fn handles(&self) -> impl Iterator<Item = (SoundHandle, &Slot)> {
+        let playing = self.slots.iter().enumerate().filter(|(_, slot)| slot.id != 0);
+        playing.map(|(at, slot)| (SoundHandle { slot: at as u32, id: slot.id }, slot))
+    }
+
+    fn begin(&mut self, at: usize, mut slot: Slot) -> SoundHandle {
+        slot.started = self.started;
+        slot.wants.settings = true;
+        self.started = self.started.wrapping_add(1);
+        let handle = SoundHandle { slot: at as u32, id: slot.id };
+        self.slots[at] = slot;
+        handle
+    }
+
+    fn stop(&mut self, switches: &Switches, handle: SoundHandle, fade_seconds: f32) {
+        let Some(slot) = self.slot(handle) else { return };
+        // A sound that is held, on its own or on a paused bus, cannot fade out, it would hang there until it is let go.
+        // Nothing of it is heard either way, so it ends at once.
+        if takes_time(fade_seconds) && !switches.is_held(&slot.is) {
+            slot.stopping = true;
+            slot.wants.fade = Some(Fade { target: 0.0, seconds: fade_seconds, whole: true, ends: true });
+        } else {
+            slot.end();
+        }
+    }
+
+    /// Where a new voice goes: a free place, or that of the oldest one when there is none. A sound that plays as often as it
+    /// may takes the place of its own oldest.
+    fn free_slot(&self, sound: Option<&Sound>) -> usize {
+        let oldest = |of: &dyn Fn(&Slot) -> bool| {
+            let those = self.slots.iter().enumerate().filter(|(_, slot)| slot.id != 0 && of(slot));
+            those.min_by_key(|(_, slot)| slot.started).map(|(at, _)| at)
         };
-        let active_any = voices_playing && self.mix_voices(output, &mut scratch, &mut send, effects_on, frames);
-        if in_room {
-            let rate = self.sample_rate();
-            // What comes back is an effect as well, whatever bus it came from.
-            let target = if effects_on { &mut scratch[AudioBus::Effects.index()][..] } else { &mut *output };
-            let mut room = self.room.lock().unwrap_or_else(|e| e.into_inner());
-            let more = room.ring(&send, target, rate);
-            room.send = send;
-            // A voice that is quiet for a while still has its echo to come.
-            if !more && !self.lock().voices.iter().any(|voice| voice.is_active_source() && !voice.space.is_plain()) {
-                self.room_rings.store(false, Ordering::Relaxed);
+        if let Some(sound) = sound {
+            let same = |slot: &Slot| slot.sound.as_ref().is_some_and(|other| same_sound(other, sound));
+            if self.slots.iter().filter(|slot| same(slot)).count() >= sound.max_playing().max(1) {
+                return oldest(&same).unwrap_or(0);
             }
         }
-
-        let mut bus_peaks = [0.0f32; 4];
-        if effects_on {
-            let rate = self.sample_rate();
-            let metering = self.metering.load(Ordering::Relaxed);
-            let mut fx = self.effects.lock().unwrap_or_else(|e| e.into_inner());
-            for (bus, block) in scratch.iter_mut().enumerate() {
-                fx.buses[bus].process(block, rate);
-                if metering {
-                    bus_peaks[bus] = peak_of(block);
-                }
-                for (out, add) in output.iter_mut().zip(block.iter()) {
-                    *out += *add;
-                }
-            }
-            fx.master.process(output, rate);
-            fx.limit(output, rate);
-            fx.scratch = scratch;
-        }
-
-        if !active_any && !ringing {
-            return false;
-        }
-        // Too many loud things at once is clipped rather than wrapped round into a crack
-        clamp_output(output);
-        if self.metering.load(Ordering::Relaxed) {
-            bus_peaks[3] = peak_of(output);
-            self.store_peaks(bus_peaks);
-        }
-        true
-    }
-
-    /// Mixes every voice that is playing into `output`, or into the buffer of its bus when `effects_on`. Says
-    /// whether there was any.
-    fn mix_voices(
-        &self,
-        output: &mut [f32],
-        scratch: &mut [Vec<f32>],
-        send: &mut [f32],
-        effects_on: bool,
-        frames: usize,
-    ) -> bool {
-        let mut active_any = false;
-        let mut offset = 0;
-        let mut i = 0usize;
-        while i < MAX_VOICES {
-            let mut state = self.lock();
-            if i >= state.voices.len() {
-                break;
-            }
-            if !state.voices[i].is_active_source() {
-                i += 1;
-                continue;
-            }
-            active_any = true;
-
-            if self.is_held(&state.voices[i]) {
-                i += 1;
-                continue;
-            }
-
-            // Into the sound's own bus when the buses are worked on one by one, else straight into the output
-            let bus_index = state.voices[i].bus.index();
-            let target: &mut [f32] = if effects_on {
-                &mut scratch[bus_index]
-            } else {
-                &mut *output
-            };
-
-            if state.voices[i].sound.is_some() {
-                let rate = state.sample_rate;
-                let keep = if state.voices[i].space.is_plain() {
-                    mix_sound_voice(self, rate, &mut state.voices[i], target, frames)
-                } else {
-                    let mut alone = std::mem::take(&mut state.alone);
-                    alone.clear();
-                    alone.resize(frames * 2, 0.0);
-                    let keep = mix_sound_voice(self, rate, &mut state.voices[i], &mut alone, frames);
-                    state.voices[i].space.go(&mut alone, send, rate);
-                    target.iter_mut().zip(&alone).for_each(|(into, add)| *into += *add);
-                    state.alone = alone;
-                    keep
-                };
-                if !keep {
-                    release_voice(&mut state.voices[i], &self.active_voices);
-                }
-                i += 1;
-                continue;
-            }
-
-            let action = mix_stream_voice_locked(
-                self,
-                &mut state,
-                i,
-                &mut target[offset * 2..],
-                frames - offset,
-            );
-            let base = offset;
-            offset = 0;
-            match action {
-                StreamAction::Done | StreamAction::Released => {
-                    i += 1;
-                }
-                StreamAction::NeedsRefill {
-                    slot,
-                    id,
-                    mut stream,
-                    looping,
-                    mut local_buf,
-                    start_frame,
-                    written,
-                    seek,
-                } => {
-                    drop(state);
-
-                    let mut added_frames = 0usize;
-                    let mut ended_now = false;
-                    let mut room_frames = local_buf.len() / 2 - start_frame;
-                    let mut write_frame = start_frame;
-                    let mut rewound_empty = false;
-                    // Where in the buffer a new go round the stream starts, and whether it went back to the start
-                    // because it could not be moved to where it was asked to
-                    let mut loop_marks: Vec<usize> = Vec::new();
-                    let mut from_start = false;
-
-                    if let Some(seconds) = seek
-                        && stream.seek(seconds).is_err()
-                    {
-                        if stream.rewind().is_err() {
-                            ended_now = true;
-                        } else {
-                            from_start = true;
-                        }
-                    }
-
-                    while room_frames > 0 && !ended_now {
-                        let dst = &mut local_buf[write_frame * 2..(write_frame + room_frames) * 2];
-                        let got = stream.read(dst).min(room_frames);
-                        if got > 0 {
-                            added_frames += got;
-                            write_frame += got;
-                            room_frames -= got;
-                            rewound_empty = false;
-                        } else if looping && !rewound_empty {
-                            if stream.rewind().is_err() {
-                                ended_now = true;
-                            } else {
-                                rewound_empty = true;
-                                loop_marks.push(write_frame);
-                            }
-                        } else {
-                            ended_now = true;
-                        }
-                    }
-
-                    let mut state = self.lock();
-                    let mut stream_opt = Some(stream);
-                    let should_dispose = if slot < state.voices.len()
-                        && state.voices[slot].id == id
-                        && state.voices[slot].decoding
-                    {
-                        let dispose = state.voices[slot].dispose_stream_after_decode;
-                        if dispose {
-                            state.voices[slot].stream = None;
-                            release_voice(&mut state.voices[slot], &self.active_voices);
-                            true
-                        } else {
-                            let voice = &mut state.voices[slot];
-                            voice.stream_buffer = local_buf;
-                            if voice.pending_seek.is_some() {
-                                // Moved while this was being read: it is from before the move, the next read follows it
-                                voice.buffered_frames = 0;
-                                voice.position = 0.0;
-                                voice.stream_ended = false;
-                            } else {
-                                voice.buffered_frames = start_frame + added_frames;
-                                voice.stream_ended = ended_now;
-                                if from_start {
-                                    voice.stream_origin = 0.0;
-                                    voice.pass_start = 0.0;
-                                    voice.wraps.clear();
-                                }
-                                for mark in loop_marks {
-                                    let at = voice.stream_origin + mark as f64;
-                                    voice.wraps.push(at);
-                                }
-                                // Only the latest few are kept, the older ones have gone by
-                                while voice.wraps.len() > 64 {
-                                    voice.pass_start = voice.wraps.remove(0);
-                                }
-                            }
-                            voice.stream = stream_opt.take();
-                            voice.decoding = false;
-                            false
-                        }
-                    } else {
-                        true
-                    };
-                    drop(state);
-                    if should_dispose {
-                        drop(stream_opt);
-                        i += 1;
-                    } else {
-                        offset = base + written;
-                    }
-                    // Retry same slot so newly refilled data can be mixed.
-                    continue;
-                }
-            }
-        }
-
-        active_any
-    }
-
-    fn store_peaks(&self, peaks: [f32; 4]) {
-        for (cell, peak) in self.peak_bits.iter().zip(peaks) {
-            cell.store(peak.to_bits(), Ordering::Relaxed);
-        }
-    }
-
-    fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(|e| e.into_inner())
+        let free = self.slots.iter().position(|slot| slot.id == 0);
+        // Music goes on.
+        free.or_else(|| oldest(&|slot| slot.sound.is_some())).unwrap_or(0)
     }
 }
 
-enum StreamAction {
-    Done,
-    Released,
-    NeedsRefill {
-        slot: usize,
-        id: u32,
-        stream: Box<dyn AudioStream + Send>,
-        looping: bool,
-        local_buf: Vec<f32>,
-        start_frame: usize,
-        written: usize,
-        seek: Option<f64>,
-    },
-}
-
-fn alloc_id(state: &mut State) -> u32 {
-    let id = state.next_id;
-    state.next_id = state.next_id.wrapping_add(1);
-    if state.next_id == 0 {
-        state.next_id = 1;
-    }
-    if id == 0 { 1 } else { id }
-}
-
-/// How much a fade moves a frame to take `seconds` to go the whole way, none (0) for at once.
-fn fade_step_for(seconds: f32, sample_rate: u32) -> f32 {
-    if !seconds.is_finite() || seconds <= 0.0 {
-        return 0.0;
-    }
-    let step = 1.0 / (seconds * sample_rate.max(1) as f32);
-    if step.is_finite() && step > 0.0 { step } else { 1.0 }
+/// Whether a fade over so many seconds is one, and not at once.
+fn takes_time(seconds: f32) -> bool {
+    seconds.is_finite() && seconds > 0.0
 }
 
 fn sanitize_pitch(pitch: f32) -> f32 {
@@ -1236,301 +839,8 @@ fn sanitize_pan(pan: f32) -> f32 {
     }
 }
 
-fn is_current(state: &State, handle: SoundHandle) -> bool {
-    if handle.is_none() {
-        return false;
-    }
-    let slot = handle.slot as usize;
-    slot < state.voices.len()
-        && state.voices[slot].id == handle.id
-        && state.voices[slot].is_active_source()
-}
-
-fn current_voice_mut(state: &mut State, handle: SoundHandle) -> Option<&mut Voice> {
-    if handle.is_none() {
-        return None;
-    }
-    let slot = handle.slot as usize;
-    if slot >= state.voices.len() {
-        return None;
-    }
-    let v = &mut state.voices[slot];
-    if v.id == handle.id && v.is_active_source() {
-        Some(v)
-    } else {
-        None
-    }
-}
-
-fn gains(mixer: &AudioMixer, voice: &Voice) -> (f32, f32) {
-    if !mixer.is_audible(voice.bus) {
-        return (0.0, 0.0);
-    }
-    let volume = voice.volume * mixer.volume_of(voice.bus) * mixer.master_volume();
-    let left = volume * (1.0 - voice.pan).min(1.0);
-    let right = volume * (1.0 + voice.pan).min(1.0);
-    (left, right)
-}
-
-fn step_fade(voice: &mut Voice) -> f32 {
-    if voice.fade_step > 0.0 {
-        if voice.fade < voice.fade_target {
-            voice.fade = (voice.fade + voice.fade_step).min(voice.fade_target);
-        } else if voice.fade > voice.fade_target {
-            voice.fade = (voice.fade - voice.fade_step).max(voice.fade_target);
-        }
-        if voice.fade == voice.fade_target {
-            voice.fade_step = 0.0;
-        }
-    }
-    voice.fade
-}
-
-fn step_fade_values(fade: &mut f32, fade_target: f32, fade_step: &mut f32) -> f32 {
-    if *fade_step > 0.0 {
-        if *fade < fade_target {
-            *fade = (*fade + *fade_step).min(fade_target);
-        } else if *fade > fade_target {
-            *fade = (*fade - *fade_step).max(fade_target);
-        }
-        if *fade == fade_target {
-            *fade_step = 0.0;
-        }
-    }
-    *fade
-}
-
-fn release_voice(voice: &mut Voice, active_voices: &AtomicU32) {
-    if !voice.is_active_source() {
-        *voice = Voice::default();
-        return;
-    }
-    *voice = Voice::default();
-    dec_active(active_voices);
-}
-
-fn dec_active(active_voices: &AtomicU32) {
-    let mut cur = active_voices.load(Ordering::Relaxed);
-    loop {
-        let next = cur.saturating_sub(1);
-        match active_voices.compare_exchange_weak(cur, next, Ordering::Relaxed, Ordering::Relaxed) {
-            Ok(_) => break,
-            Err(v) => cur = v,
-        }
-    }
-}
-
-fn stop_locked(mixer: &AudioMixer, state: &mut State, handle: SoundHandle, fade_seconds: f32) {
-    let active_voices = &mixer.active_voices;
-    if !is_current(state, handle) {
-        return;
-    }
-    let slot = handle.slot as usize;
-    // A sound that is held, on its own or on a paused bus, cannot fade out, it would hang there until it is let go.
-    // Nothing of it is heard either way, so it ends at once
-    let fade_seconds = if mixer.is_held(&state.voices[slot]) { 0.0 } else { fade_seconds };
-    if !fade_seconds.is_finite() || fade_seconds <= 0.0 {
-        let voice = &mut state.voices[slot];
-        if voice.decoding {
-            voice.dispose_stream_after_decode = true;
-            voice.stop_when_silent = true;
-            voice.fade = 0.0;
-            voice.fade_target = 0.0;
-            voice.fade_step = 0.0;
-            voice.stream_ended = true;
-            return;
-        }
-        release_voice(voice, active_voices);
-        return;
-    }
-    let sample_rate = state.sample_rate.max(1);
-    let voice = &mut state.voices[slot];
-    voice.fade_target = 0.0;
-    voice.fade_step = 1.0 / (fade_seconds * sample_rate as f32);
-    if !voice.fade_step.is_finite() || voice.fade_step <= 0.0 {
-        voice.fade_step = 1.0;
-    }
-    voice.stop_when_silent = true;
-}
-
-fn pick_free_slot(voices: &mut [Voice], sound: Option<&Sound>) -> usize {
-    let mut free: Option<usize> = None;
-    let mut same_count: usize = 0;
-    let mut oldest_same: Option<usize> = None;
-    let mut oldest_non_music: Option<usize> = None;
-
-    for (i, voice) in voices.iter().enumerate() {
-        if !voice.is_active_source() {
-            if free.is_none() {
-                free = Some(i);
-            }
-            continue;
-        }
-
-        if let Some(sound) = sound {
-            if let Some(vs) = &voice.sound {
-                if same_sound(vs, sound) {
-                    same_count += 1;
-                    if oldest_same.is_none_or(|o| voice.started < voices[o].started) {
-                        oldest_same = Some(i);
-                    }
-                }
-            }
-        }
-
-        let is_music_stream = voice.sound.is_none() && (voice.stream.is_some() || voice.decoding);
-        if !is_music_stream && oldest_non_music.is_none_or(|o| voice.started < voices[o].started) {
-            oldest_non_music = Some(i);
-        }
-    }
-
-    if let Some(sound) = sound {
-        if same_count >= sound.max_playing().max(1) {
-            if let Some(oldest_same) = oldest_same {
-                return oldest_same;
-            }
-        }
-    }
-
-    if let Some(free) = free {
-        return free;
-    }
-    if let Some(oldest) = oldest_non_music {
-        return oldest;
-    }
-    0
-}
-
 fn same_sound(a: &Sound, b: &Sound) -> bool {
     a.shares_buffer(b) && a.sample_rate() == b.sample_rate()
-}
-
-fn wrap_position(position: &mut f64, length: usize) {
-    if length == 0 {
-        *position = 0.0;
-        return;
-    }
-    let len = length as f64;
-    *position %= len;
-    if *position < 0.0 {
-        *position += len;
-    }
-    if *position >= len {
-        *position = 0.0;
-    }
-}
-
-fn mix_sound_voice(
-    mixer: &AudioMixer,
-    output_rate: u32,
-    voice: &mut Voice,
-    output: &mut [f32],
-    frames: usize,
-) -> bool {
-    let Some(sound) = voice.sound.as_ref() else {
-        return false;
-    };
-    let length = sound.frames();
-    if length == 0 {
-        return false;
-    }
-    let sample_rate = sound.sample_rate();
-    let step = voice.pitch as f64 * sample_rate as f64 / output_rate as f64;
-    let (mut left, mut right) = gains(mixer, voice);
-    left *= Sound::SCALE;
-    right *= Sound::SCALE;
-
-    // Fast path for 1:1 pitch/rate, no fade stepping, frame-aligned.
-    if (step - 1.0).abs() < f64::EPSILON && voice.fade_step == 0.0 && voice.position.fract() == 0.0
-    {
-        if voice.stop_when_silent && voice.fade <= 0.0 {
-            return frames == 0;
-        }
-        let gain_l = left * voice.fade;
-        let gain_r = right * voice.fade;
-        let mut frame = 0usize;
-        while frame < frames {
-            if voice.position < 0.0 || (voice.position as usize) >= length {
-                if !voice.looping {
-                    return false;
-                }
-                wrap_position(&mut voice.position, length);
-            }
-            let at = voice.position as usize;
-            if at >= length {
-                if !voice.looping {
-                    return false;
-                }
-                wrap_position(&mut voice.position, length);
-                continue;
-            }
-            let chunk = (frames - frame).min(length - at);
-            let sound = voice.sound.as_ref().unwrap();
-            let samples = sound.samples();
-            mix_i16_stereo_1to1(
-                &samples[at * 2..(at + chunk) * 2],
-                &mut output[frame * 2..(frame + chunk) * 2],
-                gain_l,
-                gain_r,
-            );
-            frame += chunk;
-            voice.position += chunk as f64;
-        }
-        return voice.looping || voice.position < length as f64;
-    }
-
-    for frame in 0..frames {
-        if voice.position < 0.0 || voice.position >= length as f64 {
-            if !voice.looping {
-                return false;
-            }
-            wrap_position(&mut voice.position, length);
-            if voice.position >= length as f64 {
-                voice.position = 0.0;
-            }
-        }
-
-        let at = voice.position as usize;
-        if at >= length {
-            if !voice.looping {
-                return false;
-            }
-            wrap_position(&mut voice.position, length);
-            continue;
-        }
-        let next = if at + 1 < length {
-            at + 1
-        } else if voice.looping {
-            0
-        } else {
-            at
-        };
-        let t = (voice.position - at as f64) as f32;
-        let fade = step_fade_values(&mut voice.fade, voice.fade_target, &mut voice.fade_step);
-        let sound = voice.sound.as_ref().unwrap();
-        let samples = sound.samples();
-        let l0 = samples[at * 2] as f32;
-        let l1 = samples[next * 2] as f32;
-        let r0 = samples[at * 2 + 1] as f32;
-        let r1 = samples[next * 2 + 1] as f32;
-        output[frame * 2] += (l0 + (l1 - l0) * t) * left * fade;
-        output[frame * 2 + 1] += (r0 + (r1 - r0) * t) * right * fade;
-        voice.position += step;
-
-        if voice.stop_when_silent && voice.fade <= 0.0 {
-            return false;
-        }
-    }
-    voice.looping || voice.position < length as f64
-}
-
-fn mix_i16_stereo_1to1(src: &[i16], dst: &mut [f32], gain_l: f32, gain_r: f32) {
-    let mut i = 0usize;
-    while i + 1 < src.len() && i + 1 < dst.len() {
-        dst[i] += src[i] as f32 * gain_l;
-        dst[i + 1] += src[i + 1] as f32 * gain_r;
-        i += 2;
-    }
 }
 
 pub fn clamp_output(output: &mut [f32]) {
@@ -1543,202 +853,10 @@ pub fn clamp_output(output: &mut [f32]) {
     }
 }
 
-fn mix_stream_voice_locked(
-    mixer: &AudioMixer,
-    state: &mut State,
-    slot: usize,
-    output: &mut [f32],
-    frames: usize,
-) -> StreamAction {
-    let sample_rate = state.sample_rate.max(1) as f64;
-    let mut frame = 0usize;
-
-    while frame < frames {
-        if !state.voices[slot].is_active_source() {
-            return StreamAction::Released;
-        }
-        if state.voices[slot].stop_when_silent && state.voices[slot].fade <= 0.0 {
-            if state.voices[slot].decoding {
-                state.voices[slot].dispose_stream_after_decode = true;
-                return StreamAction::Done;
-            }
-            release_voice(&mut state.voices[slot], &mixer.active_voices);
-            return StreamAction::Released;
-        }
-
-        let at = state.voices[slot].position.floor() as isize;
-        let buffered = state.voices[slot].buffered_frames as isize;
-        if state.voices[slot].decoding {
-            return StreamAction::Done;
-        }
-        let needs_next = state.voices[slot].position.fract() != 0. && at + 1 >= buffered;
-        if (at >= buffered || needs_next) && !state.voices[slot].stream_ended {
-            // Need refill: compact and request decode outside lock.
-            let Some(stream) = state.voices[slot].stream.take() else {
-                if state.voices[slot].decoding {
-                    return StreamAction::Done;
-                }
-                release_voice(&mut state.voices[slot], &mixer.active_voices);
-                return StreamAction::Released;
-            };
-            let id = state.voices[slot].id;
-            let looping = state.voices[slot].looping;
-            let seek = state.voices[slot].pending_seek.take();
-            let from = (state.voices[slot].position.floor().max(0.0) as usize)
-                .min(state.voices[slot].buffered_frames);
-            let keep = state.voices[slot].buffered_frames.saturating_sub(from);
-            if keep > 0 && from > 0 {
-                state.voices[slot]
-                    .stream_buffer
-                    .copy_within(from * 2..(from + keep) * 2, 0);
-            }
-            state.voices[slot].position -= from as f64;
-            state.voices[slot].stream_origin += from as f64;
-            state.voices[slot].buffered_frames = keep;
-            state.voices[slot].decoding = true;
-            state.voices[slot].dispose_stream_after_decode = false;
-
-            let capacity_frames = state.voices[slot].stream_buffer.len() / 2;
-            let start_frame = keep;
-            let room_frames = capacity_frames.saturating_sub(start_frame);
-            if room_frames == 0 {
-                // No room; put stream back and avoid infinite loop.
-                state.voices[slot].stream = Some(stream);
-                state.voices[slot].decoding = false;
-                return StreamAction::Done;
-            }
-            let local_buf = std::mem::take(&mut state.voices[slot].stream_buffer);
-            return StreamAction::NeedsRefill {
-                slot,
-                id,
-                stream,
-                looping,
-                local_buf,
-                start_frame,
-                written: frame,
-                seek,
-            };
-        }
-
-        let at_usize = state.voices[slot].position.floor() as usize;
-        let buffered_now = state.voices[slot].buffered_frames;
-        if at_usize >= buffered_now {
-            if state.voices[slot].decoding {
-                return StreamAction::Done;
-            }
-            release_voice(&mut state.voices[slot], &mixer.active_voices);
-            return StreamAction::Released;
-        }
-
-        let stream_rate = state.voices[slot].stream_sample_rate.max(1) as f64;
-        let step = state.voices[slot].pitch as f64 * stream_rate / sample_rate;
-        let (left, right) = gains(mixer, &state.voices[slot]);
-
-        // Fast path 1:1, no fade step, frame aligned.
-        if (step - 1.0).abs() < f64::EPSILON
-            && state.voices[slot].fade_step == 0.0
-            && state.voices[slot].position.fract() == 0.0
-        {
-            let gain_l = left * state.voices[slot].fade;
-            let gain_r = right * state.voices[slot].fade;
-            while frame < frames {
-                let at = state.voices[slot].position.floor() as usize;
-                let buffered = state.voices[slot].buffered_frames;
-                if at >= buffered {
-                    if !state.voices[slot].stream_ended {
-                        break;
-                    }
-                    if state.voices[slot].decoding {
-                        return StreamAction::Done;
-                    }
-                    release_voice(&mut state.voices[slot], &mixer.active_voices);
-                    return StreamAction::Released;
-                }
-                let chunk = (frames - frame).min(buffered - at);
-                let src_start = at * 2;
-                let src_end = (at + chunk) * 2;
-                let dst_start = frame * 2;
-                let dst_end = (frame + chunk) * 2;
-                let src = &state.voices[slot].stream_buffer[src_start..src_end];
-                mix_f32_stereo_1to1(src, &mut output[dst_start..dst_end], gain_l, gain_r);
-                frame += chunk;
-                state.voices[slot].position += chunk as f64;
-
-                if state.voices[slot].stop_when_silent && state.voices[slot].fade <= 0.0 {
-                    if state.voices[slot].decoding {
-                        state.voices[slot].dispose_stream_after_decode = true;
-                        return StreamAction::Done;
-                    }
-                    release_voice(&mut state.voices[slot], &mixer.active_voices);
-                    return StreamAction::Released;
-                }
-
-                let at2 = state.voices[slot].position.floor() as usize;
-                let buffered2 = state.voices[slot].buffered_frames;
-                let ended2 = state.voices[slot].stream_ended;
-                if at2 >= buffered2 && !ended2 {
-                    break;
-                }
-            }
-            if frame >= frames {
-                return StreamAction::Done;
-            }
-            continue;
-        }
-
-        // General path.
-        let at_usize = state.voices[slot].position.floor() as usize;
-        let buffered_now = state.voices[slot].buffered_frames;
-        if at_usize >= buffered_now {
-            if state.voices[slot].decoding {
-                return StreamAction::Done;
-            }
-            release_voice(&mut state.voices[slot], &mixer.active_voices);
-            return StreamAction::Released;
-        }
-        let next = if at_usize + 1 < buffered_now {
-            at_usize + 1
-        } else {
-            at_usize
-        };
-        let t = (state.voices[slot].position - at_usize as f64) as f32;
-        let fade = step_fade(&mut state.voices[slot]);
-        let l0 = state.voices[slot].stream_buffer[at_usize * 2];
-        let l1 = state.voices[slot].stream_buffer[next * 2];
-        let r0 = state.voices[slot].stream_buffer[at_usize * 2 + 1];
-        let r1 = state.voices[slot].stream_buffer[next * 2 + 1];
-        output[frame * 2] += (l0 + (l1 - l0) * t) * left * fade;
-        output[frame * 2 + 1] += (r0 + (r1 - r0) * t) * right * fade;
-
-        let step = state.voices[slot].pitch as f64 * stream_rate / sample_rate;
-        state.voices[slot].position += step;
-        frame += 1;
-
-        if state.voices[slot].stop_when_silent && state.voices[slot].fade <= 0.0 {
-            if state.voices[slot].decoding {
-                state.voices[slot].dispose_stream_after_decode = true;
-                return StreamAction::Done;
-            }
-            release_voice(&mut state.voices[slot], &mixer.active_voices);
-            return StreamAction::Released;
-        }
-    }
-
-    StreamAction::Done
-}
-
-fn mix_f32_stereo_1to1(src: &[f32], dst: &mut [f32], gain_l: f32, gain_r: f32) {
-    let mut i = 0usize;
-    while i + 1 < src.len() && i + 1 < dst.len() {
-        dst[i] += src[i] * gain_l;
-        dst[i + 1] += src[i + 1] * gain_r;
-        i += 2;
-    }
-}
-
 #[cfg(test)]
 mod refill_tests {
     use super::*;
+    use crate::voices::STREAM_FRAMES;
     struct Pattern(usize);
     impl AudioStream for Pattern {
         fn sample_rate(&self) -> u32 {
@@ -1774,5 +892,113 @@ mod refill_tests {
         let output = mixer.render_frames(STREAM_FRAMES * 2 + 1);
         let want = ((STREAM_FRAMES - 1) % 31 + STREAM_FRAMES % 31) as f32 / 128.;
         assert_eq!(output[STREAM_FRAMES * 4 - 2], want);
+    }
+}
+
+#[cfg(test)]
+mod note_tests {
+    use std::sync::mpsc::channel;
+    use std::sync::{Arc, Mutex};
+    use std::thread::{self, ThreadId};
+    use std::time::Duration;
+
+    use super::*;
+
+    fn tone(level: f32, frames: usize) -> Sound {
+        Sound::from_levels(&vec![level; frames * 2], 48_000, "tone").unwrap()
+    }
+
+    fn looping(mixer: &AudioMixer) -> SoundHandle {
+        mixer.play_with(Some(&tone(0.5, 480)), PlayOptions { looping: true, ..PlayOptions::default() })
+    }
+
+    #[test]
+    fn the_sound_goes_on_while_the_game_is_put_aside() {
+        let mixer = Arc::new(AudioMixer::new(48_000));
+        let voice = looping(&mixer);
+        mixer.render_frames(480);
+        mixer.set_volume(voice, 0.5);
+
+        // The game's thread is put aside in the middle of a call.
+        let game = mixer.notes.lock().unwrap();
+        let (tell, heard) = channel();
+        let other = mixer.clone();
+        let output = thread::spawn(move || tell.send(other.render_frames(4_800)).unwrap());
+        let block = heard.recv_timeout(Duration::from_secs(20)).expect("mixing waited for the game");
+        assert!(block.iter().all(|level| (level - 0.5).abs() < 0.001), "it went on as it was");
+        drop(game);
+        output.join().unwrap();
+
+        let next = mixer.render_frames(480);
+        assert!(next.iter().all(|level| (level - 0.25).abs() < 0.001), "and does what was wanted after that");
+    }
+
+    #[test]
+    fn what_has_ended_is_thrown_away_by_the_game() {
+        struct Short(Arc<Mutex<Option<ThreadId>>>);
+        impl AudioStream for Short {
+            fn sample_rate(&self) -> u32 {
+                48_000
+            }
+            fn read(&mut self, _: &mut [f32]) -> usize {
+                0
+            }
+            fn rewind(&mut self) -> Result<(), AudioError> {
+                Ok(())
+            }
+        }
+        impl Drop for Short {
+            fn drop(&mut self) {
+                *self.0.lock().unwrap() = Some(thread::current().id());
+            }
+        }
+        let thrown = Arc::new(Mutex::new(None));
+        let mixer = Arc::new(AudioMixer::new(48_000));
+        mixer.play_music(Box::new(Short(thrown.clone())), 0.0, 1.0, false);
+        let other = mixer.clone();
+        thread::spawn(move || drop(other.render_frames(480))).join().unwrap();
+        assert_eq!(*thrown.lock().unwrap(), None);
+        assert_eq!(mixer.playing(), 0);
+        assert_eq!(*thrown.lock().unwrap(), Some(thread::current().id()));
+    }
+
+    #[test]
+    fn what_is_wanted_between_two_blocks_is_done_in_order() {
+        let mixer = AudioMixer::new(48_000);
+        let steps: Vec<f32> = (0..960).map(|at| (at / 2) as f32 / 1000.0).collect();
+        let steps = Sound::from_levels(&steps, 48_000, "steps").unwrap();
+        let voice = mixer.play(Some(&steps), AudioBus::Effects, 1.0, 1.0, 0.0, false);
+        assert!(mixer.seek(voice, 0.005));
+        assert_eq!(mixer.position(voice), Some(f64::from(0.005f32)));
+        assert!(mixer.fade_to(voice, 0.5, 0.0));
+        mixer.set_volume(voice, 0.5);
+        let block = mixer.render_frames(2);
+        assert!((block[0] - 0.06).abs() < 0.001, "{} is a quarter of the 240th frame", block[0]);
+
+        // A voice that is stopped before anything of it was heard never plays, and leaves its place to the next.
+        let never = looping(&mixer);
+        mixer.stop_all();
+        assert!(!mixer.is_playing(voice) && !mixer.is_playing(never));
+        let next = mixer.play(Some(&tone(0.25, 480)), AudioBus::Effects, 1.0, 1.0, 0.0, false);
+        assert!(mixer.render_frames(480).iter().all(|level| (level - 0.25).abs() < 0.001));
+        assert!(!mixer.is_playing(next), "it has come to its end");
+        assert!(mixer.render_frames(480).iter().all(|level| *level == 0.0));
+    }
+
+    #[test]
+    fn wishes_that_nobody_hears_dont_pile_up() {
+        let mixer = AudioMixer::new(48_000);
+        for _ in 0..1_000 {
+            let voice = looping(&mixer);
+            mixer.set_volume(voice, 0.5);
+            mixer.stop(voice, 0.0);
+        }
+        let last = looping(&mixer);
+        assert_eq!(mixer.playing(), 1);
+        assert!(mixer.render_frames(480).iter().all(|level| (level - 0.5).abs() < 0.001));
+        mixer.fade_bus_volume(AudioBus::Effects, 0.0, 0.005);
+        mixer.render_frames(480);
+        assert_eq!(mixer.volume_of(AudioBus::Effects), 0.0);
+        assert!(mixer.is_playing(last));
     }
 }

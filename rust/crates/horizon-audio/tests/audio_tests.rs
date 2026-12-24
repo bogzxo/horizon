@@ -451,6 +451,8 @@ fn stream_decode_does_not_hold_mixer_lock() {
     release.store(true, Ordering::Release);
     handle.join().unwrap();
     assert!(done.load(Ordering::Acquire));
+    // The game throws it away with its next call, the thread that mixes has no time for that.
+    assert_eq!(mixer.playing(), 0);
     assert!(
         disposed.load(Ordering::Acquire),
         "stream must be disposed after stop_all while decoding"

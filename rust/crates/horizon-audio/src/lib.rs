@@ -16,6 +16,7 @@ pub use scene::register_snapshot_codecs;
 mod sound;
 mod spatial;
 mod stream;
+mod voices;
 mod wave;
 
 #[cfg(feature = "content")]
