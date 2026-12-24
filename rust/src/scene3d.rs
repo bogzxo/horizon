@@ -21,6 +21,8 @@ mod meshes;
 mod painted;
 #[cfg(not(target_arch = "wasm32"))]
 mod pack;
+#[cfg(not(target_arch = "wasm32"))]
+mod shine;
 mod ring;
 mod textures;
 mod uses;
@@ -35,6 +37,8 @@ pub use link::{SceneRenderer3D, WorldFrame3D};
 pub(crate) use link::Making3D;
 #[cfg(not(target_arch = "wasm32"))]
 pub use pack::{CookedGame, cook_game};
+#[cfg(not(target_arch = "wasm32"))]
+pub use shine::{FinishedLight, LightProgress, finish_light};
 pub use meshes::{MeshLibrary3D, MeshState3D, Meshes3D, ReadyMesh3D};
 
 use crate::render3d::{DebugView, GpuLayer, Settings3D};

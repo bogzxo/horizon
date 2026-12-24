@@ -187,8 +187,8 @@ impl Render3D {
         self.scene.as_ref().is_some_and(|(_, passes)| passes.is_making())
     }
 
-    /// Where the light of light probes is kept, so that the scene has it at once the next time. Only finished light goes
-    /// there. If a program ends before that, the next one finds it anew.
+    /// Where the light of light probes is kept, so that the scene has it at once the next time. If a program ends before it is
+    /// finished, the next one goes on with it.
     pub fn keep_light(&mut self, store: Option<Arc<dyn LightStore>>) {
         self.light = store;
     }
@@ -204,6 +204,16 @@ impl Render3D {
         if let Some((_, passes)) = &mut self.scene {
             crate::gi::save_now(passes, &self.gpu, world);
         }
+    }
+
+    /// Whether some light probes have no light at all yet, and what they light is still dark.
+    pub fn is_dark(&self) -> bool {
+        self.scene.as_ref().is_some_and(|(_, passes)| passes.gi.is_starting())
+    }
+
+    /// How far the light of the light probes is, from 0 to 1, and whether all of it is done and handed over to be written.
+    pub fn light_progress(&self) -> (f32, bool) {
+        self.scene.as_ref().map_or((0.0, false), |(_, passes)| (passes.gi.progress(), passes.gi.is_kept()))
     }
 
     /// Records every view of `world` and puts its image into `layers`.

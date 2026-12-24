@@ -250,6 +250,8 @@ pub struct SceneRenderer3D {
     card: Option<CardLog>,
     /// The last frame, while the light of its probes has yet to be written.
     unwritten: Option<WorldFrame3D>,
+    /// Since when a covered picture lacks nothing but the first light of some probes.
+    dark: Option<Stopwatch>,
 }
 
 /// Logs what the graphics card holds for the program whenever it changes, with `HORIZON_LOG_MEMORY=1`. Windows
@@ -365,6 +367,8 @@ const SMOOTH: u32 = QUIET + 40;
 /// Seconds after which it is over in any case. The exposure is then within a hundredth of where it goes: it gets
 /// used to the dark at a rate of 1 a second.
 const LONGEST: f32 = 5.0;
+/// Seconds that a cover stays for nothing but light.
+const LONGEST_DARK: f32 = 5.0;
 /// Seconds that a program which ends waits at most until its light is written.
 const LONGEST_JOBS: f32 = 5.0;
 
@@ -397,6 +401,7 @@ impl SceneRenderer3D {
             wind: None,
             card: CardLog::on(device),
             unwritten: None,
+            dark: None,
         }
     }
 
@@ -562,10 +567,21 @@ impl SceneRenderer3D {
         frame.link.pages.iter().zip(pages).for_each(|(link, pages)| link.store(pages, Ordering::Release));
         // Grass that was painted is there some frames after its ground, and only then its pipelines are made.
         let lacks = brings || pages[1] > 0 || self.render.is_making() || self.reads.load(Ordering::Acquire) > 0;
-        frame.link.drew(lacks);
+        frame.link.drew(lacks || self.waits_for_light(frame, lacks));
         if let Some(stats) = &mut frame.link.talk().stats {
             stats.clone_from(self.render.stats());
         }
+    }
+
+    /// Whether the cover of a scene stays because the light probes have no light yet, which would leave black walls. In a large
+    /// scene that takes minutes, so only a while. Then those around the camera have some.
+    fn waits_for_light(&mut self, frame: &WorldFrame3D, lacks: bool) -> bool {
+        if !(self.render.is_dark() && frame.views.iter().any(|view| view.covered)) {
+            self.dark = None;
+        } else if self.dark.is_none() && !lacks {
+            self.dark = Some(Stopwatch::start());
+        }
+        self.dark.as_ref().is_some_and(|dark| dark.elapsed() < LONGEST_DARK)
     }
 
     /// Writes the light that the probes have found and that no file has yet, so that the next start goes on from there. Call it
@@ -614,6 +630,12 @@ impl SceneRenderer3D {
     /// Tells it about a frame without a 3D scene, after which there is nothing to wait for.
     pub fn rest(&mut self) {
         (self.quiet, self.settled) = (QUIET, QUIET);
+    }
+
+    /// Whether pages are being read or light written.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn is_reading(&self) -> bool {
+        self.reads.load(Ordering::Acquire) > 0
     }
 
     pub fn layers(&self) -> &GpuLayers {

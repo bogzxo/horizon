@@ -339,6 +339,12 @@ fn previous_transform_is_last_rendered() {
     assert!(frame.views[0].cut);
     renderer.draw(&frame);
     assert!(!stage.frame().views[0].cut);
+    // Nobody waits for a frame behind a cover, and the light of the probes has to be there when it comes off.
+    let faces = stage.frame().views[0].settings.light_probe_faces;
+    stage.extractor.cover(true);
+    assert!(stage.frame().views[0].settings.light_probe_faces >= faces * 4 && faces > 0);
+    stage.extractor.cover(false);
+    assert_eq!(stage.frame().views[0].settings.light_probe_faces, faces);
 }
 
 #[test]

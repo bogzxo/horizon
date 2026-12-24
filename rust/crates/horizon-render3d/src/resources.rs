@@ -283,6 +283,8 @@ pub struct ViewResources {
     /// Volume of scattered light in rgb and opacity in alpha (4C). Even frames have the first of them and odd ones the other,
     /// and in between each holds the light that the next frame goes on from.
     pub fog: [wgpu::TextureView; 2],
+    /// The scene has only begun and the light around the camera isn't there yet, so nobody is used to how bright it is.
+    pub begins: bool,
     /// This is a face of a cube, which shows the backs of surfaces too.
     pub capture: bool,
     /// Where the faces of a cube get their data from, see [`FrameContext::write`](crate::frame::FrameContext::write).
@@ -324,6 +326,7 @@ impl ViewResources {
             boxes: crate::probe::Shown::new(gpu),
             last: None,
             fog: no_fog(gpu),
+            begins: false,
             capture: false,
             belt: None,
         }

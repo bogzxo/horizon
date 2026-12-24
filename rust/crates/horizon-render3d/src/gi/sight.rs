@@ -79,12 +79,31 @@ impl Tiles {
             middle.dot(way) >= cos * tile_cos - sin * tile_sin - 1.0e-5 && near <= metres(*far)
         })
     }
+
+    /// Whether a point is no farther than what the probe sees in the piece that it lies in.
+    pub fn reach(far: &Far, from: Vec3, to: Vec3) -> bool {
+        let to = to - from;
+        let face = to.abs().max_position() * 2;
+        let face = face + usize::from(to[face / 2] < 0.0);
+        let (ahead, up) = axes(face);
+        let long = to.dot(ahead);
+        if long <= 0.0 {
+            return true;
+        }
+        let at = |v: f32| (((v / long * 0.5 + 0.5) * SIDE as f32) as usize).min(SIDE - 1);
+        to.length() <= metres(far[face * SIDE * SIDE + at(-to.dot(up)) * SIDE + at(to.dot(ahead.cross(up)))])
+    }
+}
+
+/// Where a face looks, and what is up on it.
+fn axes(face: usize) -> (Vec3, Vec3) {
+    let ahead = Vec3::AXES[face / 2] * if face % 2 == 1 { -1.0 } else { 1.0 };
+    (ahead, if face / 2 == 1 { Vec3::Z } else { Vec3::Y })
 }
 
 /// `way_of` in gather.wgsl for a place on a face, from -1 to 1.
 fn way(face: usize, x: f32, y: f32) -> Vec3 {
-    let ahead = Vec3::AXES[face / 2] * if face % 2 == 1 { -1.0 } else { 1.0 };
-    let up = if face / 2 == 1 { Vec3::Z } else { Vec3::Y };
+    let (ahead, up) = axes(face);
     (ahead + ahead.cross(up) * x - up * y).normalize()
 }
 
@@ -116,6 +135,18 @@ mod tests {
             far[tile] = far[tile].max(code(room(way)));
         }
         far
+    }
+
+    #[test]
+    fn a_point_is_reached_in_the_room_and_through_the_window() {
+        let far = sight();
+        for (_, way) in pixels().step_by(7) {
+            assert!(Tiles::reach(&far, Vec3::ONE, Vec3::ONE + way * room(way).min(50.0) * 0.99), "{way}");
+        }
+        for behind in [Vec3::new(-4.5, 0.3, 0.2), Vec3::new(0.4, 5.0, 0.1), Vec3::new(4.5, 0.2, 4.3), Vec3::new(0.0, -0.5, -4.5)] {
+            assert!(!Tiles::reach(&far, Vec3::ONE, Vec3::ONE + behind), "{behind}");
+        }
+        assert!(Tiles::reach(&UNKNOWN, Vec3::ZERO, Vec3::ONE));
     }
 
     #[test]

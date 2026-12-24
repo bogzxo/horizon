@@ -157,7 +157,9 @@ struct Field {
     /// What the views see, which follows `light`.
     shown: Target,
     behind: Behind,
-    /// How far each probe was moved, and 1 for one that counts.
+    /// Some probes have no light yet, or not all of it.
+    guesses: bool,
+    /// How far each probe was moved, and 1 for one that counts. See `probe_places` in gi.wgsl.
     places: wgpu::Buffer,
     sight: wgpu::Buffer,
 }
@@ -168,6 +170,8 @@ impl Field {
         let rows = probes.div_ceil(COLUMNS).max(1);
         let usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_DST;
         let size = [COLUMNS * TILE, rows * TILE];
+        let places = storage_buffer(gpu, "places of the probes", u64::from(probes.max(1)) * 16);
+        gpu.queue.write_buffer(&places, 0, bytemuck::cast_slice(&vec![[0.0f32, 0.0, 0.0, -1.0]; probes as usize]));
         let eased = |label| Target::new(gpu, label, size, 1, HDR_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
         Self {
             generation,
@@ -176,7 +180,8 @@ impl Field {
             between: eased("light of the probes on its way"),
             shown: eased("light of the probes on show"),
             behind: Behind::default(),
-            places: storage_buffer(gpu, "places of the probes", u64::from(probes.max(1)) * 16),
+            guesses: false,
+            places,
             sight: storage_buffer(gpu, "what the probes see", u64::from(probes.max(1)) * SIGHT_WORDS * 4),
         }
     }
@@ -211,13 +216,22 @@ pub struct Gi {
     /// By handle.
     meshes: Vec<Shape>,
     views: Vec<Option<ViewState>>,
+    /// Frames for which the scene still begins, at most. It is over when the probes around the camera have their first light.
+    begins: u32,
 }
 
-/// The names under which a [`LightStore`] keeps the light of a world's volumes, as it is lit now.
-pub fn light_names(world: &RenderWorld3D) -> Vec<Vec<u8>> {
+/// Frames after which a scene has begun, whatever its probes do. A view may leave them without light for good.
+const LONGEST_BEGIN: u32 = 1_200;
+
+/// The names under which a [`LightStore`] keeps the light of a world's volumes, as it is lit now. The second one of each is that
+/// of the lamps it was found with, by which a game with a flame finds the light.
+pub fn light_names(world: &RenderWorld3D, store: &dyn LightStore) -> Vec<[Vec<u8>; 2]> {
     let environment = light_of(&world.environment);
     let (grids, _) = Grid::all(&world.light_probes);
-    grids.iter().map(|grid| keep::name(&grid.volume, &environment, &world.lights)).collect()
+    let mut lamps = world.lights.clone();
+    work::lamps_as_found(store, &grids, &environment, &mut lamps);
+    let names = |grid: &Grid| [keep::name(&grid.volume, &environment, &lamps), keep::lamps_name(&grid.volume, &environment)];
+    grids.iter().map(names).collect()
 }
 
 /// The one of `names` whose light is the same as that of `wanted`, or so near that nobody sees the difference.
@@ -225,6 +239,8 @@ pub fn nearest_light<'a>(wanted: &[u8], names: impl IntoIterator<Item = &'a [u8]
     let near = names.into_iter().enumerate().filter_map(|(at, name)| Some((at, keep::distance(wanted, name)?)));
     near.min_by(|(_, a), (_, b)| a.total_cmp(b)).map(|(at, _)| at)
 }
+
+pub use keep::is_finished;
 
 /// Whether any view of a world wants light from probes.
 fn is_wanted(world: &RenderWorld3D) -> bool {
@@ -248,6 +264,7 @@ impl Gi {
             store: None,
             meshes: vec![],
             views: vec![],
+            begins: LONGEST_BEGIN,
         }
     }
 
@@ -265,10 +282,32 @@ impl Gi {
         self.work.as_ref().map_or([0; 4], Work::counts)
     }
 
+    /// Light probes that have no light yet.
+    #[cfg(test)]
+    pub fn probes_dark(&self) -> u32 {
+        self.work.as_ref().map_or(0, Work::dark)
+    }
+
+    /// How far the light of all probes is, from 0 to 1. The last part of the way is a guess, because nobody knows how often the
+    /// light still goes back and forth.
+    pub fn progress(&self) -> f32 {
+        self.work.as_ref().map_or(1.0, Work::progress)
+    }
+
+    /// Whether all probes have their light and nothing of it is still to be written to its file.
+    pub fn is_kept(&self) -> bool {
+        self.work.as_ref().is_some_and(Work::is_kept)
+    }
+
     /// The next world is another one.
     pub fn forget(&mut self) {
-        (self.field, self.work) = (None, None);
+        (self.field, self.work, self.begins) = (None, None, LONGEST_BEGIN);
         self.meshes.clear();
+    }
+
+    /// Whether some probes have no light at all yet.
+    pub fn is_starting(&self) -> bool {
+        self.work.as_ref().is_some_and(Work::is_starting)
     }
 
     /// Whether some light isn't in a file yet and will be written once it is time.
@@ -311,6 +350,7 @@ impl Gi {
     pub fn record(&mut self, ctx: &mut FrameContext<'_>) {
         let on = ctx.environment().gi_mode.min(ctx.view.settings.gi as u32) >= GiMode::Probes as u32;
         self.views.resize_with(view_slots(ctx), || None);
+        ctx.targets.begins = on && self.begins > 0;
         let Some(field) = self.field.as_ref().filter(|_| on) else {
             // Lighting takes the sky wherever this image is a single texel.
             if self.views[ctx.view_index].take().is_some() {
@@ -376,6 +416,7 @@ impl Gi {
         let environment = ctx.environment();
         volumes.ambient = environment.ambient.map(|a| a * std::f32::consts::PI / environment.gi_intensity.max(1.0e-3));
         volumes.tiles = [COLUMNS, field.light.texture.height() / TILE];
+        volumes.guesses = u32::from(field.guesses) * if ctx.targets.capture { 2 } else { 1 };
         ctx.write(&view.volumes, bytemuck::bytes_of(&volumes));
         let mut pass = ctx
             .encoder

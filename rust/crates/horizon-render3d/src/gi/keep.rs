@@ -52,7 +52,8 @@ pub struct Progress {
     pub times: [u8; 4],
     pub light: f32,
     pub change: f32,
-    pub pad: u32,
+    /// What it is thought to get as long as it has no light, below 0 if nobody has told it anything.
+    pub guess: f32,
     pub around: Around,
 }
 
@@ -104,7 +105,7 @@ pub fn other_lamps(before: &[GpuLight], now: &[GpuLight]) -> Option<Vec<Ball>> {
 }
 
 /// Whether a lamp shines on anything in a volume, with a cell around it, because its probes light what stands just outside.
-fn reaches(light: &GpuLight, volume: &LightProbeVolume) -> bool {
+pub fn reaches(light: &GpuLight, volume: &LightProbeVolume) -> bool {
     let to = volume.rotation.inverse() * (Vec3::from(light.position) - volume.position);
     let beside = (to.abs() - volume.half_extent - volume.spacing).max(Vec3::ZERO);
     // Also when it has no end, or a place that is no number.
@@ -152,6 +153,29 @@ pub fn distance(a: &[u8], b: &[u8]) -> Option<f32> {
     Some(largest)
 }
 
+/// What the list of lamps is found by with which the light of a volume was found last.
+pub fn lamps_name(volume: &LightProbeVolume, environment: &GpuEnvironment) -> Vec<u8> {
+    let mut name = name(volume, environment, &[]);
+    name.extend_from_slice(b"lamps");
+    name
+}
+
+/// That list as a file, and back.
+fn lamps_file(lamps: &[GpuLight]) -> Vec<u8> {
+    bytemuck::cast_slice(lamps).to_vec()
+}
+pub fn lamps_of(file: &[u8]) -> Vec<GpuLight> {
+    if file.len().is_multiple_of(size_of::<GpuLight>()) { bytemuck::pod_collect_to_vec(file) } else { vec![] }
+}
+
+/// Whether the light in a file has nothing left to do.
+pub fn is_finished(file: &[u8]) -> bool {
+    file.get(..size_of::<Header>()).is_some_and(|header| {
+        let header: Header = bytemuck::pod_read_unaligned(header);
+        header.magic == MAGIC && header.version == VERSION && header.finished != 0
+    })
+}
+
 /// Mixes bytes into a number. Two of them with other starts are enough to tell scenes apart, nobody forges any.
 pub fn mixed(start: u64, bytes: &[u8]) -> u64 {
     let mut sum = start;
@@ -177,6 +201,8 @@ const FAILED: u8 = 2;
 /// What of a volume goes into its file besides the light.
 pub struct Part {
     pub name: Vec<u8>,
+    /// The name of the list of its lamps, and those that shine on it.
+    pub lamps: (Vec<u8>, Vec<GpuLight>),
     /// The number of its first probe.
     pub first: u32,
     pub finished: bool,
@@ -230,7 +256,14 @@ impl Saving {
             WAITS => return false,
             READY => {
                 if let Ok(bytes) = self.buffer.get_mapped_range(..) {
-                    let files: Vec<_> = self.parts.drain(..).map(|part| file_of(part, self.probes, &bytes)).collect();
+                    let files: Vec<_> = self
+                        .parts
+                        .drain(..)
+                        .flat_map(|mut part| {
+                            let (name, lamps) = std::mem::take(&mut part.lamps);
+                            [file_of(part, self.probes, &bytes), (name, lamps_file(&lamps))]
+                        })
+                        .collect();
                     let store = store.clone();
                     jobs.start(Box::new(move || files.into_iter().for_each(|(name, file)| store.save(&name, file))));
                 }
@@ -295,7 +328,10 @@ pub fn load(gpu: &Gpu, field: &Field, [first, count]: [u32; 2], file: &[u8], fin
     let (places, rest) = rest.split_at(count as usize * 16);
     let (sight, rest) = rest.split_at(count as usize * SIGHT);
     let (light, things) = rest.split_at(count as usize * LIGHT);
-    gpu.queue.write_buffer(&field.places, u64::from(first) * 16, places);
+    // Light that was still coming in is all there now.
+    let mut places: Vec<[f32; 4]> = bytemuck::pod_collect_to_vec(places);
+    places.iter_mut().filter(|place| place[3] > 0.0).for_each(|place| place[3] = 1.0);
+    gpu.queue.write_buffer(&field.places, u64::from(first) * 16, bytemuck::cast_slice(&places));
     gpu.queue.write_buffer(&field.sight, u64::from(first) * SIGHT as u64, sight);
     for (at, long) in runs(first, first, count) {
         // Side by side in the image, one behind the other in the file.
@@ -409,8 +445,9 @@ mod tests {
         let (first, count) = (60, 80);
         let probes = vec![Progress::zeroed(); count];
         let things = vec![Known::zeroed(); 5];
-        let part = Part { name: vec![7], first, finished: true, added: 3, probes, things };
+        let part = Part { name: vec![7], lamps: Default::default(), first, finished: true, added: 3, probes, things };
         let (name, file) = file_of(part, all, &field);
+        assert!(is_finished(&file) && !is_finished(&file[1..]) && !is_finished(&[]));
         assert_eq!((name, file.len()), (vec![7], size_of::<Header>() + count * EACH + 5 * size_of::<Known>()));
         let rest = &file[size_of::<Header>() + count * size_of::<Progress>()..];
         for at in 0..count {

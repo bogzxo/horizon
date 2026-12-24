@@ -182,6 +182,9 @@ struct LastView {
     previous: Camera,
 }
 
+/// Faces of light probes in a frame that nobody sees. It may take longer, and the less is dark when the cover comes off.
+const FACES_BEHIND_A_COVER: u32 = 64;
+
 /// Belongs to the simulation, one for each [`World`] that is drawn in 3D.
 ///
 /// Everything about the renderer that could go wrong is taken care of here and in
@@ -577,6 +580,8 @@ impl Extractor3D {
                 if loading {
                     // What a light probe sees now would be wrong as soon as the next wall is there.
                     settings.light_probe_faces = 0;
+                } else if self.covered && settings.light_probe_faces > 0 {
+                    settings.light_probe_faces = settings.light_probe_faces.max(FACES_BEHIND_A_COVER);
                 }
                 out.views.push(View3D {
                     layer: request.layer,

@@ -163,7 +163,9 @@ impl PackedIndex {
         self.textures.insert(texture_key(source, kind), texture.into());
     }
 
+    /// Two scenes may have the same room, and its light may have been finished since it was added.
     pub fn add_light(&mut self, light: PackedLight) {
+        self.light.retain(|other| other.file != light.file);
         self.light.push(light);
     }
 

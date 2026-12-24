@@ -31,7 +31,8 @@ pub struct GpuVolumes {
     count: u32,
     /// Columns and rows of the image with the light.
     pub tiles: [u32; 2],
-    pad: u32,
+    /// While some probes have no light yet, 1 for a view and 2 for a face of a probe.
+    pub guesses: u32,
     /// Lux from everywhere but the sky where no volume is. What the probes find is multiplied with `gi_intensity` later, and
     /// this comes along, so it is divided by it.
     pub ambient: [f32; 3],
@@ -143,6 +144,23 @@ impl Grid {
         })
     }
 
+    /// The probes up to `far` of them away along each axis.
+    pub fn near(&self, index: u32, far: u32) -> impl Iterator<Item = u32> + use<> {
+        let ([x, y, z], first, [columns, rows, _]) = (self.cell(index), self.first, self.counts);
+        let [across, up, along] =
+            [0, 1, 2].map(|axis| [x, y, z][axis].saturating_sub(far)..([x, y, z][axis] + far + 1).min(self.counts[axis]));
+        along.flat_map(move |z| {
+            let across = across.clone();
+            up.clone().flat_map(move |y| across.clone().map(move |x| first + x + columns * (y + rows * z)))
+        })
+    }
+
+    /// Whether a place is in the volume, where its light counts in full.
+    pub fn holds(&self, place: Vec3) -> bool {
+        let to = self.volume.rotation.inverse() * (place - self.volume.position);
+        to.abs().cmple(self.volume.half_extent - self.volume.blend).all()
+    }
+
     /// The probe that is nearest to a place, for a place in the volume.
     pub fn nearest(&self, place: Vec3) -> Option<u32> {
         let at = self.to_world().inverse().transform_point3(place).round();
@@ -198,6 +216,11 @@ mod tests {
             assert_eq!(grid.nearest(grid.home(index) + Vec3::splat(0.2)), Some(index));
         }
         assert_eq!(grid.nearest(Vec3::splat(50.0)), None);
+        for index in 9..9 + grid.len() {
+            let near = |other: &u32| (0..3).all(|axis| grid.cell(*other)[axis].abs_diff(grid.cell(index)[axis]) <= 2);
+            assert_eq!(grid.near(index, 2).collect::<Vec<_>>(), (9..9 + grid.len()).filter(near).collect::<Vec<_>>());
+        }
+        assert!(grid.holds(grid.volume.position) && !grid.holds(grid.home(9)));
     }
 
     #[test]

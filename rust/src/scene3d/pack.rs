@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use super::cuts::{Role, role};
 use super::extract::{Extractor3D, component};
+use super::shine::FinishedLight;
 use crate::assets2d::{Assets2D, PrefabOverrides, Registry, SceneAssets, project_layers};
 use crate::assets3d::light::LightCache;
 use crate::assets3d::packed::{PACKED_INDEX, PackedIndex, PackedLight};
@@ -46,7 +47,7 @@ struct Wanted {
     /// Masks of ground, which the game also reads as they are, to know what somebody stands on.
     masks: BTreeSet<AssetPath>,
     /// What the light of the scenes' light probes is kept under.
-    light: Vec<Vec<u8>>,
+    light: Vec<[Vec<u8>; 2]>,
 }
 
 impl Wanted {
@@ -102,6 +103,35 @@ impl Wanted {
     }
 }
 
+/// The files there are of light with these names, and what a game writes down about each.
+pub(super) fn files_of_light(root: &Path, names: &[[Vec<u8>; 2]]) -> Vec<(PackedLight, PathBuf)> {
+    let cache = LightCache::new(root);
+    let files = names.iter().flatten().filter_map(|name| Some((name, cache.found(name)?)));
+    files
+        .map(|(name, path)| {
+            let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+            let size = path.metadata().map_or(0, |about| about.len());
+            (PackedLight { name: name.clone(), file, size }, path)
+        })
+        .collect()
+}
+
+impl CookedGame {
+    /// Takes along what [`finish_light`](super::finish_light) has found.
+    pub fn take_light(&mut self, light: &FinishedLight) {
+        let mut index = PackedIndex::parse(&self.index.1);
+        self.add_light(light.found.clone(), &mut index);
+        self.index.1 = index.to_json();
+    }
+
+    fn add_light(&mut self, found: Vec<(PackedLight, PathBuf)>, index: &mut PackedIndex) {
+        for (light, path) in found {
+            self.files.insert(format!("{CACHE_DIRECTORY}/{}", light.file), path);
+            index.add_light(light);
+        }
+    }
+}
+
 fn is_3d(text: &str) -> bool {
     let line = text.lines().map(str::trim).find(|line| !line.is_empty() && !line.starts_with("//"));
     line.is_some_and(|line| matches!(line.split_whitespace().collect::<Vec<_>>()[..], ["scene" | "prefab", "3d", ..]))
@@ -141,15 +171,7 @@ pub fn cook_game(
     let wanted = read_documents(&root, documents, &mut game.problems);
     // Without it every player would wait some minutes for the light. A volume whose light nobody has seen yet has no file.
     let mut index = PackedIndex::new();
-    for name in &wanted.light {
-        let Some(path) = LightCache::new(&root).found(name) else { continue };
-        let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-        // Two scenes may have the same room.
-        if game.files.insert(format!("{CACHE_DIRECTORY}/{file}"), path.clone()).is_none() {
-            let size = path.metadata().map_or(0, |about| about.len());
-            index.add_light(PackedLight { name: name.clone(), file, size });
-        }
-    }
+    game.add_light(files_of_light(&root, &wanted.light), &mut index);
     let models = wanted.models.into_iter().map(|(path, plant)| (MeshSource::File(path), plant));
     let meshes: Vec<(MeshSource, Option<PlantSway>, CookTicket)> = models
         .chain(wanted.blocks.into_iter().map(|block| (block, None)))
@@ -279,12 +301,12 @@ fn finish_pictures(pictures: &[TextureFile], go_on: &mut dyn FnMut() -> bool) ->
     })
 }
 
-fn read_documents(root: &Path, documents: &[String], problems: &mut Vec<String>) -> Wanted {
+/// Hands over what stands in each 3D scene and prefab, or why it can't be read.
+pub(super) fn each_document(root: &Path, documents: &[String], mut hears: impl FnMut(&str, Result<World, String>)) {
     let store = ContentStore::new(Arc::new(DiskSource::with_root(root)));
     let assets = Assets2D::new(Arc::new(store));
     let mut registry = Registry::standard();
     registry.set_layers(project_layers(&assets.text("project.hor").unwrap_or_default()));
-    let mut wanted = Wanted::default();
     for path in documents {
         let Ok(text) = assets.text(path) else { continue };
         if !is_3d(&text) {
@@ -293,21 +315,32 @@ fn read_documents(root: &Path, documents: &[String], problems: &mut Vec<String>)
         let scope = SceneAssets::new(&assets, path);
         let mut world = World::new();
         // What the engine doesn't know in it, such as the scripts, shows nothing.
-        let read = if path.ends_with(".prefab.hor") {
+        let read = if is_prefab(path) {
             scope.prefab_spec(path).map(|prefab| {
                 _ = prefab.instantiate_with(&mut world, None, &registry, &PrefabOverrides::default(), Some(&scope));
             })
         } else {
-            scope.scene_spec(path).map(|scene| {
-                _ = scene.apply_with(&mut world, &registry, Some(&scope));
-                wanted.light.extend(light_names(&Extractor3D::default().extract(&world, 1.0, &[])));
-            })
+            scope.scene_spec(path).map(|scene| _ = scene.apply_with(&mut world, &registry, Some(&scope)))
         };
-        match read {
-            Ok(()) => wanted.read(&world),
-            Err(why) => problems.push(why.to_string()),
-        }
+        hears(path, read.map(|()| world).map_err(|why| why.to_string()));
     }
+}
+
+pub(super) fn is_prefab(path: &str) -> bool {
+    path.ends_with(".prefab.hor")
+}
+
+fn read_documents(root: &Path, documents: &[String], problems: &mut Vec<String>) -> Wanted {
+    let (mut wanted, light) = (Wanted::default(), LightCache::new(root));
+    each_document(root, documents, |path, world| match world {
+        Ok(world) => {
+            wanted.read(&world);
+            if !is_prefab(path) {
+                wanted.light.extend(light_names(&Extractor3D::default().extract(&world, 1.0, &[]), &light));
+            }
+        }
+        Err(why) => problems.push(why),
+    });
     wanted
 }
 
@@ -385,7 +418,7 @@ entity Hall {
         // Somebody has seen the light of one volume, and nobody that of the other.
         let light = read_documents(project.path(), &documents, &mut vec![]).light;
         assert_eq!(light.len(), 2);
-        service.light().unwrap().save(&light[0], vec![7]);
+        service.light().unwrap().save(&light[0][0], vec![7]);
         let game = cook_game(&documents, &mut service, &mut |_, _| true).unwrap();
         assert_eq!(game.problems, Vec::<String>::new());
         assert_eq!(game.replaced.iter().collect::<Vec<_>>(), ["models/chair.obj", "models/mask.png", "models/wood.png"]);
@@ -403,11 +436,20 @@ entity Hall {
         crate::assets3d::ship(player.path(), &file, places);
         let mut service = CookService::new(player.path(), WorkScheduler::new(2));
         let kept = service.light().unwrap();
-        assert_eq!([0, 1].map(|at| kept.load(&light[at])), [KeptLight::There(vec![7]), KeptLight::Missing]);
+        assert_eq!([0, 1].map(|at| kept.load(&light[at][0])), [KeptLight::There(vec![7]), KeptLight::Missing]);
         let list = PackedIndex::parse(&game.index.1);
         let [there] = list.light() else { panic!("one light, not {}", list.light().len()) };
         let path = &game.files[&format!("{CACHE_DIRECTORY}/{}", there.file)];
-        assert_eq!((&there.name, there.size), (&light[0], path.metadata().unwrap().len()));
+        assert_eq!((&there.name, there.size), (&light[0][0], path.metadata().unwrap().len()));
+
+        // Light that is found after the models were cooked. A browser asks the list for it.
+        LightCache::new(project.path()).save(&light[1][0], vec![8]);
+        let mut game = game;
+        game.take_light(&FinishedLight { found: files_of_light(project.path(), &light), unlit: vec![] });
+        let list = PackedIndex::parse(&game.index.1);
+        assert_eq!(list.light().iter().map(|light| &light.name).collect::<Vec<_>>(), [&light[0][0], &light[1][0]]);
+        assert!(list.light().iter().all(|light| game.files.contains_key(&format!("{CACHE_DIRECTORY}/{}", light.file))));
+        assert_eq!(game.index.1.len(), PackedIndex::to_json(&list).len());
         let chair = AssetPath::new("models/chair.obj");
         let mesh = service.request(MeshSource::File(chair.clone()), CookOptions::default());
         let mesh = wait(|| service.state(mesh), &mut || true).unwrap().unwrap();
