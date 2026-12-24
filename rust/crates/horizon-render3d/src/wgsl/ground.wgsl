@@ -88,7 +88,7 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     let found = find(group, local.xy, GROUND);
     if !found.there { return; }
     let material = materials[found.material];
-    let s = surface_at(found.visible, found.pixel);
+    let s = surface_of(found.hit);
     let word = instances[s.instance].tint;
     let tint = select(unpack4x8unorm(word).rgb, vec3<f32>(1.0), word == 0u);
     var share = mask_at(material, s, tint);
@@ -160,15 +160,12 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         let m = mapping_of(layer, s);
         let way = moves[part_of];
         var painted = vec3<f32>(0.0);
-        if way.much < 0.99 {
-            let there = moved(s, way.first);
-            painted = (1.0 - way.much) * sample_surface(layer.base_color_map, m, there, vec4<f32>(1.0)).rgb;
-            normal += a * (1.0 - way.much) * mapped_normal(layer, m, there);
-        }
-        if way.much > 0.01 {
-            let there = moved(s, way.second);
-            painted += way.much * sample_surface(layer.base_color_map, m, there, vec4<f32>(1.0)).rgb;
-            normal += a * way.much * mapped_normal(layer, m, there);
+        for (var k = 0u; k < 2u; k++) {
+            let of_it = select(1.0 - way.much, way.much, k == 1u);
+            if of_it <= 0.01 { continue; }
+            let there = moved(s, select(way.first, way.second, k == 1u));
+            painted += of_it * sample_surface(layer.base_color_map, m, there, vec4<f32>(1.0)).rgb;
+            normal += a * of_it * mapped_normal(layer, m, there);
         }
         g.color += a * layer.base_color.rgb * painted * max(1.0 + layer.reserved.z * change, vec3<f32>(0.0));
         g.occlusion += a * orm[part_of].r;

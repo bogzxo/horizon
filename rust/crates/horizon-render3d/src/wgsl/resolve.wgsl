@@ -104,8 +104,10 @@ struct Hit {
 }
 /// The corners of its triangle in the space of the mesh, bent by the wind or the bones of this frame or of the last one.
 fn hit_corners(h: Hit, before: bool) -> mat3x3<f32> {
-    return mat3x3<f32>(bent(h.cluster, h.data, h.vertices.x, h.instance, before),
-        bent(h.cluster, h.data, h.vertices.y, h.instance, before), bent(h.cluster, h.data, h.vertices.z, h.instance, before));
+    var gust = vec2<i32>(0);
+    if sways(h.cluster, h.instance) { gust = gust_of(h.instance, before); }
+    return mat3x3<f32>(bent_by(h.cluster, h.data, h.vertices.x, h.instance, gust, before),
+        bent_by(h.cluster, h.data, h.vertices.y, h.instance, gust, before), bent_by(h.cluster, h.data, h.vertices.z, h.instance, gust, before));
 }
 /// Where the triangle is, and nothing about the leaf that a brick shows there.
 fn place_at(visible: vec2<u32>, ndc: vec2<f32>) -> Hit {

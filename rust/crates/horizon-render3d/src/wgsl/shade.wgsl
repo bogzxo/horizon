@@ -143,8 +143,8 @@ fn emitted(material: GpuMaterial, m: Mapping, s: Surface) -> vec3<f32> {
 }
 
 /// A pixel that a class has to shade. If it isn't `there`, nothing else counts.
-/// `hit` is only known where the pixel shows a brick, because then the material is asked for with it.
-struct Found { there: bool, pixel: vec2<u32>, visible: vec2<u32>, material: u32, has_hit: bool, hit: Hit }
+struct Found { there: bool, pixel: vec2<u32>, material: u32, hit: Hit }
+fn is_of(material: u32, kind: u32) -> bool { return (materials[material].shader_class & 15u) == kind; }
 fn find(group: vec3<u32>, local: vec2<u32>, kind: u32) -> Found {
     var none: Found;
     let list = select(kind, PLAIN_TILES, PLAIN_ONLY);
@@ -157,18 +157,20 @@ fn find(group: vec3<u32>, local: vec2<u32>, kind: u32) -> Found {
     let visible = textureLoad(visibility, pixel, 0).xy;
     if visible.x == 0u { return none; }
     let item = visible_clusters[visible.x - 1u];
-    var slot = 0u;
-    var hit: Hit;
     let bricks = has_bricks(item.cluster);
-    if bricks {
-        // Each of its cells can have another one.
-        hit = hit_at(visible, ndc_of(pixel));
-        slot = hit.material_slot;
-    } else {
-        slot = triangle(item.cluster, cluster_data(item.cluster), visible.y).material_slot;
+    var number = 0u;
+    if !bricks {
+        number = material_of(item.instance, triangle(item.cluster, cluster_data(item.cluster), visible.y).material_slot);
+        if !is_of(number, kind) { return none; }
     }
-    let number = material_of(item.instance, slot);
-    return Found((materials[number].shader_class & 15u) == kind, pixel, visible, number, bricks, hit);
+    // Asked for in one place for both, because the compiled shader has all of it once for each place.
+    let hit = hit_at(visible, ndc_of(pixel));
+    if bricks {
+        // Each of its cells can have another material.
+        number = material_of(item.instance, hit.material_slot);
+        if !is_of(number, kind) { return none; }
+    }
+    return Found(true, pixel, number, hit);
 }
 
 /// Writes the G-buffer.
@@ -186,26 +188,27 @@ fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
     let found = find(group, local, kind);
     if !found.there { return; }
     let material = materials[found.material];
-    var hit = found.hit;
-    if !found.has_hit { hit = hit_at(found.visible, ndc_of(found.pixel)); }
-    let s = surface_of(hit);
+    let s = surface_of(found.hit);
 
     var g: GBuffer;
     g.normal = s.normal;
     g.occlusion = 1.0;
     if kind == PROTOTYPE {
-        let world = s.position + view.camera_pos;
-        var p: Prototype;
+        var place = s.position + view.camera_pos;
+        var right = s.position_dx;
+        var down = s.position_dy;
+        var normal = s.normal;
         if (material.flags & MATERIAL_OWN_GRID) != 0u {
             // The axes of the block at their true length, so that the squares keep their metre.
-            let m = instances[visible_clusters[found.visible.x - 1u].instance].world;
+            let m = instances[s.instance].world;
             let turn = transpose(mat3x3<f32>(normalize(vec3<f32>(m[0].x, m[1].x, m[2].x)),
                 normalize(vec3<f32>(m[0].y, m[1].y, m[2].y)), normalize(vec3<f32>(m[0].z, m[1].z, m[2].z))));
-            let place = turn * (world - vec3<f32>(m[0].w, m[1].w, m[2].w));
-            p = prototype_surface(material, place, turn * s.position_dx, turn * s.position_dy, turn * s.normal, s.normal.y);
-        } else {
-            p = prototype_surface(material, world, s.position_dx, s.position_dy, s.normal, s.normal.y);
+            place = turn * (place - vec3<f32>(m[0].w, m[1].w, m[2].w));
+            right = turn * right;
+            down = turn * down;
+            normal = turn * normal;
         }
+        let p = prototype_surface(material, place, right, down, normal, s.normal.y);
         g.color = p.color * s.color.rgb;
         g.roughness = p.roughness;
         g.metallic = material.metallic;

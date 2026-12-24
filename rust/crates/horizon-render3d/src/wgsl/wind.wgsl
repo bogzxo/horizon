@@ -48,13 +48,18 @@ fn way_at(turn: u32, aside: i32, before: bool) -> vec2<i32> {
     return vec2<i32>(way.x * ahead - way.y * aside, way.x * aside + way.y * ahead) >> vec2<u32>(10u);
 }
 
+/// The gust at the foot of a plant.
+fn gust_of(instance: u32, before: bool) -> vec2<i32> {
+    let foot = vec2<f32>(instances[instance].world[0].w, instances[instance].world[2].w);
+    return gust_at(foot, (instances[instance].flags & INSTANCE_SLOW) != 0u, before);
+}
+
 /// Steps on the grid by which a vertex is off its place. `word` is its wind word: how much the stem, the branch and the
 /// leaf carry it along, and the phases of its branch and its leaf. `sway` is the power of two that a full weight and the
 /// strongest wind move it by.
-fn sway_steps(word: u32, instance: u32, sway: u32, before: bool) -> vec3<i32> {
+fn sway_steps(word: u32, instance: u32, sway: u32, gust: vec2<i32>, before: bool) -> vec3<i32> {
     let flags = instances[instance].flags;
     let slow = (flags & INSTANCE_SLOW) != 0u;
-    let gust = gust_at(vec2<f32>(instances[instance].world[0].w, instances[instance].world[2].w), slow, before);
     let phase = flags >> INSTANCE_PHASE_SHIFT;
     let stem = i32(word & 127u);
     let branch = i32((word >> 7u) & 127u);
@@ -81,10 +86,20 @@ fn bent(cluster: u32, data: u32, vertex: u32, instance: u32, before: bool) -> ve
     if is_posed(cluster, instance) { return posed(cluster, data, vertex, instance, before); }
     let place = grid_place(cluster, data, vertex);
     if !sways(cluster, instance) { return on_grid(data, vec3<f32>(place)); }
+    return swayed(cluster, data, vertex, place, instance, gust_of(instance, before), before);
+}
+/// `bent` for one of several vertices of the same plant, whose gust is known.
+fn bent_by(cluster: u32, data: u32, vertex: u32, instance: u32, gust: vec2<i32>, before: bool) -> vec3<f32> {
+    if is_posed(cluster, instance) { return posed(cluster, data, vertex, instance, before); }
+    let place = grid_place(cluster, data, vertex);
+    if !sways(cluster, instance) { return on_grid(data, vec3<f32>(place)); }
+    return swayed(cluster, data, vertex, place, instance, gust, before);
+}
+fn swayed(cluster: u32, data: u32, vertex: u32, place: vec3<u32>, instance: u32, gust: vec2<i32>, before: bool) -> vec3<f32> {
     let bits = headers[cluster].layout_bits;
     // The last word a vertex has.
     let word = geometry_heap[attributes_at(cluster, data) + (vertex + 1u) * attribute_words(cluster) - 1u];
-    return on_grid(data, vec3<f32>(vec3<i32>(place) + sway_steps(word, instance, (bits >> SWAY_SHIFT) & 31u, before)));
+    return on_grid(data, vec3<f32>(vec3<i32>(place) + sway_steps(word, instance, (bits >> SWAY_SHIFT) & 31u, gust, before)));
 }
 
 /// The same wind for what has no mesh, like blades of grass: how far it is carried off, along the axes of the world.
