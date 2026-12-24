@@ -925,6 +925,21 @@ fn a_character_walks_in_its_solid_collider_and_not_in_a_sensor_before_it() {
     }
 }
 
+/// As a script does it that lets somebody vanish.
+#[test]
+fn a_character_may_shrink_to_nothing_and_grow_again() {
+    let mut scene = Scene::default();
+    scene.ground();
+    let id = scene.character(Vec3::ZERO);
+    let sizes = [1.0, 0.5, 0.01, 0.004, 0.002, 1e-4, 1e-9, 0.0, 1e-9, 1e-4, 0.002, 0.004, 0.01, 0.5, 1.0];
+    for size in sizes {
+        let place = Pose3D { scale: Vec3::splat(size), ..at(scene.position(id)) };
+        scene.world.set_spatial(id, Spatial::D3(place));
+        scene.walk(id, Vec3::X);
+        assert!(scene.position(id).is_finite(), "{size}");
+    }
+}
+
 #[test]
 fn something_that_grows_leaves_no_shapes_behind() {
     let mut scene = Scene::default();

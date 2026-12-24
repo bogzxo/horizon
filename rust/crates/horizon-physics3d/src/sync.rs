@@ -718,6 +718,9 @@ pub fn walks_in(record: &Record) -> Option<ColliderHandle> {
     solid(record).next().map(|(_, handle)| handle)
 }
 
+/// Metres. A character that shrinks away walks in a capsule at least this wide, which leaves room for the skin around it.
+const LEAST_RADIUS: f32 = 0.002;
+
 /// The capsule a character walks in: its radius, whole height and middle, in the entity's space.
 fn hull(record: &Record) -> Option<[f32; 5]> {
     let scale = record.place.scale;
@@ -730,7 +733,8 @@ fn hull(record: &Record) -> Option<[f32; 5]> {
             _ => (c.size.x.max(c.size.z) * 0.5 * around, c.size.y * size.y),
         };
         let middle = c.offset * scale;
-        (radius > 0.0).then_some([radius, height.max(radius * 2.0), middle.x, middle.y, middle.z])
+        let wide = radius.max(LEAST_RADIUS);
+        (radius > 0.0).then_some([wide, height.max(wide * 2.0), middle.x, middle.y, middle.z])
     })
 }
 
