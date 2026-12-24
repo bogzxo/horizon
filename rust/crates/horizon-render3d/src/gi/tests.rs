@@ -921,7 +921,10 @@ fn the_room_around_the_camera_is_lit_first() {
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn other_light_comes_in_without_steps() {
+    use crate::trial::SHARE;
     Rig::each(module_path!(), "other_light_comes_in_without_steps", |rig| {
+        // A pixel that waits for its turn has the steps of some frames at once, while those beside it had theirs in between.
+        SHARE.set(0.0);
         let (mut paper, camera) = cornell();
         // A metre apart, or the test takes minutes.
         paper.volumes = vec![volume(Vec3::new(-2.75, 0.0, -2.75), Vec3::new(2.75, 5.5, 2.75))];
@@ -945,6 +948,7 @@ fn other_light_comes_in_without_steps() {
             (last, frames) = (now, frames + 1);
             assert!(frames < 2000, "{} probes are left", stage.passes.gi.probes_left());
         }
+        SHARE.set(SHARE.usual);
         let mean = |lux: &[Vec3]| lux.iter().map(|l| l.dot(LUMA)).sum::<f32>();
         let grown = mean(&last) / mean(&first);
         println!("{:6} {grown:.3} times the light after {frames} frames, at most {:.1} % of the old light in one", rig.name, largest * 100.0);
