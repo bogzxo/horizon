@@ -351,8 +351,17 @@ fn names() -> String {
 
 /// The switches that aren't at what is usual, as [`set`] takes them.
 pub fn now() -> String {
-    let other = ALL.iter().filter(|switch| switch.get() != switch.usual);
+    said(ALL.into_iter())
+}
+fn said(switches: impl Iterator<Item = &'static Switch>) -> String {
+    let other = switches.filter(|switch| switch.get() != switch.usual);
     other.map(|switch| format!("{}={}", switch.name, switch.get())).collect::<Vec<_>>().join(",")
+}
+
+/// The same, but only of those that change what light probes see. Their light is kept, and that of one setting is wrong for
+/// another.
+pub(crate) fn now_for_probes() -> String {
+    said([&SOFT_LAMPS, &LAMP_CONTACT, &LEAF_LIGHT].into_iter())
 }
 
 /// Changes when shaders have to be compiled again.

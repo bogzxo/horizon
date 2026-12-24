@@ -119,6 +119,11 @@ pub fn reaches(light: &GpuLight, volume: &LightProbeVolume) -> bool {
 
 /// What the file of a volume is found by.
 pub fn name(volume: &LightProbeVolume, environment: &GpuEnvironment, lights: &[GpuLight]) -> Vec<u8> {
+    name_with(volume, environment, lights, &crate::trial::now_for_probes())
+}
+
+/// `switches` are those that aren't at what is usual, so the name of usual light has nothing of them.
+fn name_with(volume: &LightProbeVolume, environment: &GpuEnvironment, lights: &[GpuLight], switches: &str) -> Vec<u8> {
     let mut name = VERSION.to_le_bytes().to_vec();
     let LightProbeVolume { entity: _, position, rotation, half_extent, spacing, blend: _, priority: _ } = *volume;
     name.extend_from_slice(bytemuck::bytes_of(&[position.to_array(), half_extent.to_array(), [spacing, 0.0, 0.0]]));
@@ -127,6 +132,8 @@ pub fn name(volume: &LightProbeVolume, environment: &GpuEnvironment, lights: &[G
     for light in lights.iter().filter(|light| reaches(light, volume)) {
         name.extend_from_slice(bytemuck::bytes_of(light));
     }
+    // `distance` compares numbers, and two letters that differ are never near each other.
+    name.extend(switches.bytes().flat_map(|letter| f32::from(letter).to_le_bytes()));
     name
 }
 
@@ -414,6 +421,12 @@ mod tests {
         assert_ne!(first, name(&volume, &noon, &[lamp(6.9)]));
         assert_eq!(first, name(&volume, &noon, &[lamp(7.1)]));
         assert_ne!(name(&volume, &noon, &[lamp(3.0)]), name(&volume, &noon, &[lamp(3.5)]));
+        // Light that was found with other shadows isn't taken for this one, also not by a game that looks for the nearest.
+        let with = |switches: &str| name_with(&volume, &noon, &[], switches);
+        assert_eq!(first, with(""));
+        let other = ["soft_lamps=0", "soft_lamps=1", "leaf_light=1"].map(with);
+        assert!(other.iter().all(|other| super::super::nearest_light(&first, [&other[..]]).is_none()));
+        assert_eq!(super::super::nearest_light(&other[0], [&other[1][..], &other[2][..]]), None);
     }
 
     #[test]
