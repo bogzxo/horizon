@@ -269,7 +269,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "shadow/passes.rs",
         "trial.rs",
     ];
-    const LOOPS: [&str; 94] = [
+    const LOOPS: [&str; 95] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -306,7 +306,6 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var round = 0u; round < 2u; round++) {",
         "for (var i = 0u; i < SAMPLES; i++) {",
         "for (var attempt = 1u; attempt < 6u; attempt++) {",
-        "for (var i = 0u; i < 8u && least > 0.0; i++) {",
         "for (var corner = 0u; corner < 4u; corner++) {",
         // The renderer cuts the number of volumes to `MOST_VOLUMES`.
         "for (var i = 0u; i < probe_volumes.count && rest > 0.001; i++) {",
@@ -324,6 +323,8 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = 1u; i < 4u; i++) {",
         "for (var i = 0u; i < 2u; i++) {",
         "for (var through = 0u; through < 2u; through++) {",
+        "for (var turn = 0u; turn < 3u; turn++) {",
+        "for (var k = 0u; k < 2u; k++) {",
         "for (var i = 0; i < 9; i++) {",
         "for (var i = 0; i < 49; i++) {",
         "for (var k = 0u; k < 5u; k++) {",
