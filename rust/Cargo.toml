@@ -36,7 +36,8 @@ horizon-graphics = { path = "crates/horizon-graphics" }
 horizon-ui = { path = "crates/horizon-ui" }
 
 horizon-docking = { path = "crates/horizon-docking" }
-horizon-syntax = { path = "crates/horizon-syntax" }
+# Whoever edits code asks for the grammars. In a finished game they would be 6 MB that nobody reads.
+horizon-syntax = { path = "crates/horizon-syntax", default-features = false }
 horizon-atlas = { path = "crates/horizon-atlas" }
 horizon-lighting = { path = "crates/horizon-lighting" }
 horizon-tooling = { path = "crates/horizon-tooling" }
@@ -98,7 +99,7 @@ gameplay = ["dep:horizon-physics2d", "horizon-physics2d/gpu-particles", "dep:hor
 assets = ["dep:horizon-hidl", "dep:horizon-content", "dep:horizon-atlas", "horizon-atlas/content", "dep:horizon-tilemap", "horizon-tilemap/content", "horizon-audio?/content"]
 tools = ["dep:horizon-tooling", "dep:horizon-bridge"]
 audio = ["dep:horizon-audio", "horizon-audio/device", "horizon-audio/scene"]
-editor = ["dep:horizon-terminal", "horizon-terminal/hidl", "horizon-ui/terminal-hidl", "dep:horizon-syntax", "dep:horizon-docking"]
+editor = ["dep:horizon-terminal", "horizon-terminal/hidl", "horizon-ui/terminal-hidl", "dep:horizon-syntax", "horizon-syntax/bundled-grammars", "dep:horizon-docking"]
 effects = ["dep:horizon-tween", "dep:horizon-lighting", "horizon-tilemap?/lighting"]
 gamepad = ["horizon-input/hardware"]
 # The 3D renderer. Off by default in the library until the browser build is known. Hex and the player always have it.
