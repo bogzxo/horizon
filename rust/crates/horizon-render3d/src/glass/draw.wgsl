@@ -9,6 +9,9 @@
 @group(2) @binding(2) var<storage, read> glass_list: array<u32>;
 const CLASS_GLASS = 4u;
 const MATERIAL_TWO_SIDED = 4u;
+/// The light probes also want the backs, and only what is as large as this. See panes.rs.
+const BOTH_SIDES = false;
+const LEAST = 0.0;                     // metres, the radius of a cluster
 
 struct GlassOut {
     @builtin(position) @invariant clip: vec4<f32>,
@@ -24,6 +27,7 @@ fn vs_glass(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
     // Outside the clip volume, for what isn't there and for triangles of other materials.
     let nowhere = GlassOut(vec4<f32>(2.0, 2.0, 0.0, 1.0), vec2<u32>(0u), 0u);
     if index >= triangle_count(item.cluster) { return nowhere; }
+    if headers[item.cluster].cull_radius * instances[item.instance].max_scale < LEAST { return nowhere; }
     let data = cluster_data(item.cluster);
     let t = triangle(item.cluster, data, index);
     let material = instance_materials[instances[item.instance].material_base + t.material_slot];
@@ -37,7 +41,7 @@ fn vs_glass(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
 @fragment
 fn fs_glass(in: GlassOut, @builtin(front_facing) front: bool) -> @location(0) vec2<u32> {
     // The back of a pane belongs to its front, which is shaded as glass with two sides.
-    if !front && in.two_sided == 0u { discard; }
+    if !front && in.two_sided == 0u && !BOTH_SIDES { discard; }
     let pixel = vec2<u32>(in.clip.xy);
     if in.clip.z <= textureLoad(opaque_depth, pixel, 0) { discard; }
     // A little further, so that a layer isn't found again by a depth that is rounded otherwise.

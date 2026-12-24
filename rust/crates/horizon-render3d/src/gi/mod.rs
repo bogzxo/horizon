@@ -44,8 +44,9 @@ const GATHER: &str = include_str!("gather.wgsl");
 const COLUMNS: u32 = 64;
 /// Texels a side of a probe's tile.
 const TILE: u32 = 8;
-/// Words of the bits that say which probes see the 8 x 8 x 8 places of a cell.
-const SIGHT_WORDS: u64 = 128;
+/// Words of the bits that say which probes see the 8 x 8 x 8 places of a cell, first without what they see through a window
+/// pane and then with it.
+const SIGHT_WORDS: u64 = 256;
 
 /// Group 1 of a pass that asks the probes, as gi.wgsl declares it.
 pub const fn probe_bindings(stages: ShaderStages) -> [BindGroupLayoutEntry; 5] {

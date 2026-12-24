@@ -654,6 +654,75 @@ fn sunlit_window_lights_a_room() {
     });
 }
 
+/// The light on the places of a room between two corners when there is a pane in its window: the mean as a part of the paper's,
+/// and the largest such part.
+fn light_beside_pane(rig: &Rig, paper: &Paper, camera: Camera, pane: [Vec3; 2], name: &str, [low, high]: [Vec3; 2]) -> [f32; 2] {
+    let glass = GpuMaterial {
+        base_color: [1.0; 4],
+        shader_class: horizon_nanite::gpu::CLASS_GLASS,
+        opacity: 0.0,
+        roughness: 0.0,
+        ior: 1.5,
+        ..Default::default()
+    };
+    let mut stage = paper.stage(rig, camera);
+    let cube = stage.cook(&primitives::cuboid(Vec3::splat(2.0)));
+    stage.place(cube, pane[0], Quat::IDENTITY, pane[1], glass);
+    stage.world.instances.last_mut().unwrap().flags |= crate::glass::instance_flags([&glass]);
+    stage.settle(rig);
+    bake(rig, &mut stage);
+    let found = lux(rig, &stage, name);
+    let mut random = Random(5);
+    let (mut is, mut expected, mut count, mut most) = (0.0, 0.0, 0, 0.0f32);
+    for pixel in (0..found.len()).step_by(17) {
+        let Some((_, n, _, p)) = paper.seen(&camera, stage.targets.size, pixel) else { continue };
+        if p.cmplt(low).any() || p.cmpgt(high).any() {
+            continue;
+        }
+        let paper = paper.indirect(p, n, 1024, &mut random).dot(LUMA);
+        (is, expected, count) = (is + found[pixel].dot(LUMA), expected + paper, count + 1);
+        most = most.max(found[pixel].dot(LUMA) / paper);
+    }
+    let (is, expected) = (is / count as f32, expected / count as f32);
+    println!("{:6} {name}: {is:.0} lux, {expected:.0} on paper, {most:.2} times at most, {count} places", rig.name);
+    [is / expected, most]
+}
+
+/// A probe in the street sees a shelf under a small window through its pane, and gave it the light of the street, up to seven
+/// times what comes in there. Without it the shelf is too dark, because no other probe stands as close to the window.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_window_pane_keeps_the_street_out_of_a_room() {
+    Rig::each(module_path!(), "a_window_pane_keeps_the_street_out_of_a_room", |rig| {
+        let (mut paper, _) = window_room();
+        paper.blocks = walls(Vec3::new(-2.5, 0.0, -3.0), Vec3::new(2.5, 2.7, 3.0), 0.2);
+        let front = paper.blocks.pop().unwrap();
+        paper.blocks.extend(pierced(front, [-0.2, 1.2], [0.2, 1.6]));
+        paper.blocks.push(block(Vec3::new(-60.0, -1.0, -60.0), Vec3::new(60.0, -0.2, 60.0), Vec3::splat(0.3)));
+        paper.blocks.push(block(Vec3::new(-0.6, 1.06, 2.4), Vec3::new(0.6, 1.1, 2.98), WHITE));
+        let camera = looking(Vec3::new(-0.5, 2.0, 1.8), Vec3::new(0.0, 1.1, 2.8));
+        let pane = [Vec3::new(0.0, 1.4, 3.1), Vec3::new(0.25, 0.25, 0.005)];
+        let shelf = [Vec3::new(-0.25, 1.099, 2.65), Vec3::new(0.25, 1.101, 2.95)];
+        let [mean, most] = light_beside_pane(&rig, &paper, camera, pane, "pane_shelf", shelf);
+        assert!(mean > 0.25 && most < 1.5, "{}: {mean} in the mean, {most} at most", rig.name);
+    });
+}
+
+/// The back of a curtain has no other light than what the probes in the street know of it through the pane.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_curtain_behind_a_pane_has_the_light_of_the_street() {
+    Rig::each(module_path!(), "a_curtain_behind_a_pane_has_the_light_of_the_street", |rig| {
+        let (mut paper, _) = window_room();
+        paper.blocks.push(block(Vec3::new(0.35, 0.4, 2.8), Vec3::new(1.6, 2.5, 2.84), WHITE));
+        let camera = looking(Vec3::new(-0.8, 1.6, 5.5), Vec3::new(0.6, 1.6, 2.84));
+        let pane = [Vec3::new(0.0, 1.55, 3.1), Vec3::new(0.85, 0.7, 0.005)];
+        let back = [Vec3::new(0.35, 1.0, 2.839), Vec3::new(0.75, 2.1, 2.841)];
+        let [mean, _] = light_beside_pane(&rig, &paper, camera, pane, "pane_curtain", back);
+        assert!((0.5..1.5).contains(&mean), "{}: {mean}", rig.name);
+    });
+}
+
 /// A street of 12 m between two rows of houses 15 m high, with the sun across it. A part of the ground and one of the walls
 /// are lit, and the rest has only the sky between the roofs and what is sent back.
 fn street() -> (Paper, Camera) {
