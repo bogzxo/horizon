@@ -394,11 +394,23 @@ pub(crate) fn write_output<T: SampleFromF32>(
             continue;
         }
         for ch in 0..channels {
-            let sample = if ch % 2 == 0 { left } else { right };
+            let sample = match ch {
+                _ if stands_in_the_middle(ch, channels) => (left + right) * 0.5,
+                _ if ch % 2 == 0 => left,
+                _ => right,
+            };
             data[frame * channels + ch] = T::from_f32_sample(sample);
         }
     }
     true
+}
+
+/// Whether a speaker belongs to neither side. After the front left and the front right come the one between them and the one
+/// for low tones, where there are both. With three speakers the last is one of the two, and with four they are behind the
+/// listener.
+#[cfg(any(test, all(feature = "device", not(target_arch = "wasm32"))))]
+fn stands_in_the_middle(channel: usize, channels: usize) -> bool {
+    matches!((channel, channels), (2, 3) | (2 | 3, 6..))
 }
 
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
@@ -578,6 +590,20 @@ mod lifecycle_tests {
         for frame in out.chunks(4) {
             assert!(frame[0] > 0.0 && frame[2] > 0.0, "left channels");
             assert_eq!((frame[1], frame[3]), (0.0, 0.0), "right channels");
+        }
+        // What is all on one side comes half as loud from the speaker in the middle, whichever side it is.
+        for (pan, loud, quiet) in [(-1.0, 0, 1), (1.0, 1, 0)] {
+            for channels in [3, 6, 8] {
+                let (_, out) = pull_f32(64, channels, &playing(pan), &state);
+                for frame in out.chunks(channels) {
+                    assert!(frame[loud] > 0.0 && frame[quiet] == 0.0);
+                    assert!((frame[2] - frame[loud] * 0.5).abs() < 1.0e-5, "{channels} channels, {pan}");
+                    if channels >= 6 {
+                        assert!((frame[3] - frame[2]).abs() < 1.0e-5);
+                        assert_eq!((frame[4], frame[5]), (frame[0], frame[1]), "behind the listener");
+                    }
+                }
+            }
         }
         assert!(state.try_pause());
         for channels in [1, 2, 6] {

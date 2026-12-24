@@ -201,11 +201,7 @@ impl<R: Read + Seek> OggStream<R> {
             for frame in 0..take {
                 let src = self.block_pos + frame * self.channels;
                 let left = self.block[src] as f32 * Sound::SCALE;
-                let right = if self.channels > 1 {
-                    self.block[src + 1] as f32 * Sound::SCALE
-                } else {
-                    left
-                };
+                let right = self.block[src + right_of(self.channels)] as f32 * Sound::SCALE;
                 let dst = (written + frame) * 2;
                 out[dst] = left;
                 out[dst + 1] = right;
@@ -215,6 +211,22 @@ impl<R: Read + Seek> OggStream<R> {
         }
         Ok(written)
     }
+}
+
+/// Where the right channel is in a frame of Vorbis. With three of them, and from five on, the one in the middle comes between
+/// left and right.
+fn right_of(channels: usize) -> usize {
+    match channels {
+        0 | 1 => 0,
+        2 | 4 => 1,
+        _ => 2,
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_right_channel_is_not_the_one_in_the_middle() {
+    assert_eq!([1, 2, 3, 4, 5, 6, 7, 8].map(right_of), [0, 1, 2, 1, 2, 2, 2, 2]);
 }
 
 /// Decodes a whole Ogg Vorbis stream into a [`Sound`].
