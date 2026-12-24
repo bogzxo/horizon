@@ -32,8 +32,6 @@ const BRIGHTEST = 60000.0;
 const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
 /// Whether tile_bits.wgsl lists the lamps of each tile, `tile_list` in trial.rs.
 const TRIAL_TILE_LIST = 1u;
-/// Whether one_read.wgsl wrote the bits, `one_read` there: one bit a lamp, and the last four for the sun.
-const TRIAL_ONE_READ = 1u;
 /// Whether lamps have slots in the second word too, `more_slots` there.
 const TRIAL_MORE_SLOTS = 1u;
 /// How much of a lamp is lost where it lies outside of the cone that GTAO has found open, `cone_shadow` there.
@@ -144,19 +142,14 @@ fn seen_around(pixel: vec2<u32>, middle: f32) -> Seen {
     let off = 0.003 * middle + 0.5 * (abs(slope.x) + abs(slope.y));
     // The middle of an even number of pixels is half a pixel off, and it stays there. If it changed sides from frame to frame,
     // the edges of shadows would swing wherever no TAA takes the mean.
-    let more = TRIAL_ONE_READ != 0u && TRIAL_MORE_SLOTS != 0u && (textureLoad(shadow_bits, pixel, 0).y & TILE_HAS_MORE) != 0u;
-    let both = TRIAL_ONE_READ == 0u || more;
-    let a = four_at(at, vec2<i32>(-1, -1), middle, slope, off, both);
-    let b = four_at(at, vec2<i32>(1, -1), middle, slope, off, both);
-    let c = four_at(at, vec2<i32>(-1, 1), middle, slope, off, both);
-    let d = four_at(at, vec2<i32>(1, 1), middle, slope, off, both);
+    let more = TRIAL_MORE_SLOTS != 0u && (textureLoad(shadow_bits, pixel, 0).y & TILE_HAS_MORE) != 0u;
+    let a = four_at(at, vec2<i32>(-1, -1), middle, slope, off, more);
+    let b = four_at(at, vec2<i32>(1, -1), middle, slope, off, more);
+    let c = four_at(at, vec2<i32>(-1, 1), middle, slope, off, more);
+    let d = four_at(at, vec2<i32>(1, 1), middle, slope, off, more);
     let count = count_bits(a.first, b.first, c.first, d.first);
     var seen = Seen(count, count, a.pixels + b.pixels + c.pixels + d.pixels);
-    if TRIAL_ONE_READ != 0u && !more { return seen; }
-    // The words differ only where a light passes some of the reads of a pixel, which is at the edges of a few lights.
-    if any(((a.first ^ a.second) | (b.first ^ b.second) | (c.first ^ c.second) | (d.first ^ d.second)) != vec4<u32>(0u)) {
-        seen.second = count_bits(a.second, b.second, c.second, d.second);
-    }
+    if more { seen.second = count_bits(a.second, b.second, c.second, d.second); }
     return seen;
 }
 fn count_of(count: Count, slot: u32) -> u32 {
@@ -164,17 +157,13 @@ fn count_of(count: Count, slot: u32) -> u32 {
 }
 /// The part of a light that arrives, 0 to 1.
 fn open_to(seen: Seen, slot: u32) -> f32 {
-    if TRIAL_ONE_READ != 0u {
-        if TRIAL_MORE_SLOTS != 0u && slot >= LAMP_MORE { return f32(count_of(seen.second, slot - LAMP_MORE)) / max(seen.pixels, 1.0); }
-        return f32(count_of(seen.first, slot)) / max(seen.pixels, 1.0);
-    }
-    return f32(count_of(seen.first, slot) + 2u * count_of(seen.second, slot)) / (max(seen.pixels, 1.0) * f32(LAMP_READS));
+    if TRIAL_MORE_SLOTS != 0u && slot >= LAMP_MORE { return f32(count_of(seen.second, slot - LAMP_MORE)) / max(seen.pixels, 1.0); }
+    return f32(count_of(seen.first, slot)) / max(seen.pixels, 1.0);
 }
 
 /// The part of the sun that arrives.
 fn sun_open(seen: Seen) -> f32 {
-    if TRIAL_ONE_READ == 0u { return open_to(seen, LAMP_SUN); }
-    return (open_to(seen, 28u) + open_to(seen, 29u) + open_to(seen, 30u) + open_to(seen, 31u)) * 0.25;
+    return (open_to(seen, LAMP_SUN) + open_to(seen, LAMP_SUN + 1u) + open_to(seen, LAMP_SUN + 2u) + open_to(seen, LAMP_SUN + 3u)) / f32(SUN_BITS);
 }
 
 /// How much of the sun reaches the other side of a leaf.

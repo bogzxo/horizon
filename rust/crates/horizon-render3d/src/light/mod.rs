@@ -32,7 +32,6 @@ pub const ARRIVING: &str = include_str!("arriving.wgsl");
 /// The answer of a surface to light, without bindings.
 pub const BRDF: &str = include_str!("brdf.wgsl");
 const SHADOW_BITS: &str = include_str!("shadow_bits.wgsl");
-const ONE_READ: &str = include_str!("one_read.wgsl");
 const TILE_BITS_TEXT: &str = include_str!("tile_bits.wgsl");
 const COUNTED: &str = include_str!("counted.wgsl");
 const NEAR: &str = include_str!("near.wgsl");
@@ -56,34 +55,22 @@ const MASKS: usize = 0;
 const TABLE: usize = 1;
 const LIT: usize = 2;
 const BITS: usize = 3;
-/// In place of `BITS`, with [`crate::trial::ONE_READ`].
-const ONE_READ_BITS: usize = 4;
-/// In place of both, with [`crate::trial::TILE_LIST`].
-const TILE_BITS: usize = 5;
+/// In place of `BITS`, with [`crate::trial::TILE_LIST`].
+const TILE_BITS: usize = 4;
 
 /// Whether each tile finds its own lamps in tile_bits.wgsl, which has no way to look for things too small for a shadow map.
 fn lists_tiles() -> bool {
-    use crate::trial::{NEAR_THINGS, ONE_READ, TILE_LIST};
-    TILE_LIST.on() && ONE_READ.on() && !NEAR_THINGS.on()
+    use crate::trial::{NEAR_THINGS, TILE_LIST};
+    TILE_LIST.on() && !NEAR_THINGS.on()
 }
 
 /// The slots that lamps may have, as [`assign_slots`] takes them.
 fn free_slots() -> u64 {
-    let first = if crate::trial::ONE_READ.on() { ONE_READ_SUN } else { LAMP_SUN };
     let more = lists_tiles() && crate::trial::MORE_SLOTS.on();
-    ((1 << first) - 1) | if more { ((1 << MORE_SLOTS) - 1) << 32 } else { 0 }
+    ((1 << LAMP_SUN) - 1) | if more { ((1 << MORE_SLOTS) - 1) << 32 } else { 0 }
 }
 
-/// Which of the passes writes the bits.
-fn bits_pass() -> usize {
-    match (crate::trial::ONE_READ.on(), lists_tiles()) {
-        (true, true) => TILE_BITS,
-        (true, false) => ONE_READ_BITS,
-        (false, _) => BITS,
-    }
-}
-
-/// Two bits a light, of the lights that reach a pixel.
+/// A bit for each lamp that reaches a pixel, and four for the sun.
 const BITS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
 const BITS_GROUPS: &[&[BindGroupLayoutEntry]] = &[
     &[
@@ -155,19 +142,11 @@ pub const PASSES: &[PassDesc] = &[
         groups: BITS_GROUPS,
     },
     PassDesc {
-        entry: "cs_shadow_bits",
-        also: &[],
-        kind: PassKind::Compute,
-        max_storage: 7,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, COUNTED, NEAR, ONE_READ],
-        groups: BITS_GROUPS,
-    },
-    PassDesc {
         entry: "cs_tile_bits",
         also: &[],
         kind: PassKind::Compute,
         max_storage: 7,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, COUNTED, NEAR, ONE_READ, TILE_BITS_TEXT],
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, COUNTED, NEAR, SHADOW_BITS, TILE_BITS_TEXT],
         groups: BITS_GROUPS,
     },
 ];
@@ -228,12 +207,10 @@ struct SceneGroups {
 }
 
 /// `LAMP_*` in shadow.wgsl.
-const LAMP_SUN: u32 = 31;
+const LAMP_SUN: u32 = 28;
 /// `LEFT_SUN_SHADOW` in shadow.wgsl, and `LEFT_LAMP_SHADOWS` with `LEFT_LAMPS`. Without either of them there are no bits to find.
 const LEFT_SUN_SHADOW: u32 = 1;
 const LEFT_LAMP_SHADOWS: u32 = 2 + 4;
-/// `ONE_READ_SUN` in one_read.wgsl.
-const ONE_READ_SUN: u32 = 28;
 const LAMP_OPEN: u32 = 32;
 const LAMP_ALONE: u32 = 33;
 const LAMP_MORE: u32 = 64;
@@ -375,7 +352,7 @@ impl Shadowed {
         let module = own_shader(&gpu.device, PASSES[LIT].module());
         Self {
             lit: over_hdr(gpu, &PASSES[LIT], &module, &layouts[LIT], behind, kept, constants),
-            bits: compute(gpu, bits_pass(), &layouts[BITS], constants),
+            bits: compute(gpu, if lists_tiles() { TILE_BITS } else { BITS }, &layouts[BITS], constants),
         }
     }
 }

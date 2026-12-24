@@ -1470,12 +1470,12 @@ fn lights_that_meet_have_different_bits() {
     }
     assert!(slots.iter().filter(|s| **s == LAMP_ALONE).count() < 40, "{slots:?}");
     assign_slots(&[[0.0, 0.0, 0.0, 1.0]; 40], (1 << LAMP_SUN) - 1, &mut slots);
-    assert_eq!(slots[..31], (0..31).collect::<Vec<_>>()[..]);
-    assert_eq!(slots[31..], [LAMP_ALONE; 9]);
+    assert_eq!(slots[..28], (0..28).collect::<Vec<_>>()[..]);
+    assert_eq!(slots[28..], [LAMP_ALONE; 12]);
     // With slots in the second word too, and the last ones without any again.
-    let free = ((1 << ONE_READ_SUN) - 1) | (((1 << MORE_SLOTS) - 1) << 32);
+    let free = ((1 << LAMP_SUN) - 1) | (((1 << MORE_SLOTS) - 1) << 32);
     assign_slots(&[[0.0, 0.0, 0.0, 1.0]; 60], free, &mut slots);
-    let expected: Vec<_> = (0..ONE_READ_SUN).chain(LAMP_MORE..LAMP_MORE + MORE_SLOTS).chain([LAMP_ALONE; 2]).collect();
+    let expected: Vec<_> = (0..LAMP_SUN).chain(LAMP_MORE..LAMP_MORE + MORE_SLOTS).chain([LAMP_ALONE; 2]).collect();
     assert_eq!(slots, expected);
 }
 

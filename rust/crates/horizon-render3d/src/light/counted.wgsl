@@ -1,5 +1,5 @@
-// counted.wgsl: how much work the light of a pixel is, for `light_counts` in trial.rs. Goes in front of shadow_bits.wgsl or
-// one_read.wgsl, which call `count_pixel` once they know a pixel. What lighting.wgsl reads of the shadow maps by itself is read
+// counted.wgsl: how much work the light of a pixel is, for `light_counts` in trial.rs. Goes in front of shadow_bits.wgsl and
+// tile_bits.wgsl, which call `count_pixel` once they know a pixel. What lighting.wgsl reads of the shadow maps by itself is read
 // here once more and thrown away, so a frame that counts takes longer than others.
 /// For each `COUNTED_*` how many pixels had 0, 1, 2 and so on, and in the last place all with that many or more.
 @group(0) @binding(14) var<storage, read_write> counted: array<atomic<u32>>;
