@@ -1,52 +1,105 @@
-//! Keyboard and mouse input mapping from live `horizon_input::InputState` into deterministic
+//! Keyboard, mouse and gamepad from live `horizon_input::InputState` into deterministic
 //! per-tick [`TickInput`] frames consumed by HIDL v1 gameplay scripts.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 
 use glam::Vec2;
-use horizon_input::{InputState, Key, MouseButton};
-
-use hidl_compiler::gameplay::schema::{ACTIONS, ACTIONS_3D};
+use hidl_compiler::packages::{self, Action, Button};
+use horizon_input::{Gamepad, GamepadInput, InputState, Key, MouseButton};
 
 use super::TickInput;
-use crate::assets2d::layers::manifest_list;
 
 /// What a gamepad's stick held all the way adds to `look_x` and `look_y` in a second, in pixels of the mouse.
 const STICK_LOOK: f32 = 1500.0;
 
-/// Every key an action listens to.
-const WATCHED_KEYS: &[Key] = &[
-    Key::A,
-    Key::D,
-    Key::W,
-    Key::S,
-    Key::Left,
-    Key::Right,
-    Key::Up,
-    Key::Down,
-    Key::Space,
-    Key::ShiftLeft,
-    Key::ShiftRight,
-    Key::ControlLeft,
-    Key::ControlRight,
-    Key::J,
-    Key::K,
-    Key::Z,
-    Key::X,
-    Key::E,
-    Key::F,
-    Key::T,
-    Key::P,
-    Key::Tab,
-    Key::Enter,
-    Key::C,
-    Key::V,
-    Key::Escape,
-];
-
-/// Parses `actions: [move_x, jump, ...]` from a `project.hor` manifest.
+/// The `actions` of a `project.hor`, each as it stands there with its keys: `map: [M, Tab]`.
 pub fn parse_manifest_actions(manifest_text: &str) -> Vec<String> {
-    manifest_list(manifest_text, "actions")
+    packages::actions(manifest_text).iter().map(Action::to_string).collect()
+}
+
+/// Something a player holds down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Held {
+    Key(Key),
+    Mouse(MouseButton),
+    Pad(GamepadInput),
+}
+
+impl Held {
+    /// What `project.hor` calls so. Every name the checker knows is one, see the test below.
+    fn of(button: &Button) -> Option<Self> {
+        Some(match button {
+            Button::Key(name) => Self::Key(Key::parse(name)?),
+            Button::Mouse(name) => Self::Mouse(match *name {
+                "Left" => MouseButton::Left,
+                "Right" => MouseButton::Right,
+                "Middle" => MouseButton::Middle,
+                "Button4" => MouseButton::Button4,
+                "Button5" => MouseButton::Button5,
+                _ => return None,
+            }),
+            Button::Pad(name) => Self::Pad(GamepadInput::parse(name)?),
+        })
+    }
+
+    fn went_down(self, input: &InputState) -> bool {
+        match self {
+            Self::Key(key) => input.key(key).pressed,
+            Self::Mouse(button) => input.button(button).pressed,
+            Self::Pad(button) => input.gamepads.last_used().is_some_and(|pad| pad.was_pressed(button)),
+        }
+    }
+
+    /// Whether it is down, and from 0 to 1 how far.
+    fn state(self, input: &InputState) -> (bool, f32) {
+        let whole = |down: bool| (down, f32::from(u8::from(down)));
+        match self {
+            Self::Key(key) => whole(input.key(key).down),
+            Self::Mouse(button) => whole(input.button(button).down),
+            Self::Pad(button) => match input.gamepads.last_used() {
+                Some(pad) => (pad.is_down(button), pushed(pad, button)),
+                None => (false, 0.0),
+            },
+        }
+    }
+}
+
+/// How far a button, a trigger or one way of a stick is pushed.
+fn pushed(pad: &Gamepad, button: GamepadInput) -> f32 {
+    use GamepadInput::*;
+    let state = &pad.state;
+    let far = match button {
+        LeftTrigger => state.left_trigger,
+        RightTrigger => state.right_trigger,
+        LeftStickUp => state.left_stick.y,
+        LeftStickDown => -state.left_stick.y,
+        LeftStickRight => state.left_stick.x,
+        LeftStickLeft => -state.left_stick.x,
+        RightStickUp => state.right_stick.y,
+        RightStickDown => -state.right_stick.y,
+        RightStickRight => state.right_stick.x,
+        RightStickLeft => -state.right_stick.x,
+        _ => f32::from(u8::from(pad.is_down(button))),
+    };
+    far.clamp(0.0, 1.0)
+}
+
+/// An action with what does it.
+#[derive(Clone, Debug)]
+struct Bound {
+    name: String,
+    minus: Vec<Held>,
+    plus: Vec<Held>,
+}
+
+impl Bound {
+    fn new(action: Action) -> Self {
+        let held = |buttons: &[Button]| buttons.iter().filter_map(Held::of).collect();
+        Self { minus: held(&action.minus), plus: held(&action.plus), name: action.name }
+    }
+    fn all(&self) -> impl Iterator<Item = Held> {
+        self.minus.iter().chain(&self.plus).copied()
+    }
 }
 
 /// Turns what the devices do from frame to frame into the input of each tick. A key that goes down is `pressed` in
@@ -54,64 +107,43 @@ pub fn parse_manifest_actions(manifest_text: &str) -> Vec<String> {
 /// ticks, in the same frame too, only see it `held` for as long as it is down.
 #[derive(Default)]
 pub struct InputBinder {
-    actions: Vec<String>,
-    latched_keys: HashSet<Key>,
-    latched_buttons: HashSet<MouseButton>,
+    /// By name, as a replay has them.
+    actions: Vec<Bound>,
+    /// What the project wrote.
+    own: Vec<Action>,
+    /// What went down since the last tick.
+    latched: HashSet<Held>,
     /// Whether the mouse or the stick went sideways and up or down in the last tick.
     looked: [bool; 2],
-    is_3d: bool,
     /// How far the mouse went since the last tick, in pixels.
     look: Vec2,
 }
 
 impl InputBinder {
-    /// Creates a binder exposing `manifest_actions` plus built-in defaults.
+    /// The actions of the engine and those of the project, as [`parse_manifest_actions`] gives them. One that both
+    /// have has the keys of the project.
     pub fn new(manifest_actions: Vec<String>) -> Self {
-        let mut set = BTreeSet::new();
-        for name in ACTIONS {
-            set.insert((*name).to_owned());
-        }
-        for name in manifest_actions {
-            let trimmed = name.trim();
-            if !trimmed.is_empty() {
-                set.insert(trimmed.to_owned());
-            }
-        }
-        Self {
-            actions: set.into_iter().collect(),
-            latched_keys: HashSet::new(),
-            latched_buttons: HashSet::new(),
-            looked: [false; 2],
-            is_3d: false,
-            look: Vec2::ZERO,
-        }
+        Self::with(manifest_actions.iter().filter_map(|entry| packages::action(entry)).collect(), false)
+    }
+
+    fn with(own: Vec<Action>, is_3d: bool) -> Self {
+        let of_the_engine = packages::engine_actions(is_3d).into_iter();
+        let mut all: Vec<_> = of_the_engine.filter(|action| !own.iter().any(|own| own.name == action.name)).collect();
+        all.extend(own.iter().cloned());
+        all.sort_by(|a, b| a.name.cmp(&b.name));
+        Self { actions: all.into_iter().map(Bound::new).collect(), own, ..Self::default() }
     }
 
     /// For a 3D project, where W is the way forward and doesn't jump, and the mouse looks around.
     pub fn in_3d(self) -> Self {
-        let actions = self.actions.into_iter().chain(ACTIONS_3D.iter().map(|&name| name.to_owned()));
-        Self { is_3d: true, ..Self::new(actions.collect()) }
-    }
-
-    /// Actions tracked by this binder.
-    pub fn actions(&self) -> &[String] {
-        &self.actions
+        Self::with(self.own, true)
     }
 
     /// Takes note of what went down in this frame, and adds up the way of the mouse. Call it exactly once per
     /// frame, before the frame's ticks, also in a frame without one.
     pub fn observe(&mut self, input: &InputState) {
         self.look += input.relative_motion;
-        for &key in WATCHED_KEYS {
-            if input.key(key).pressed {
-                self.latched_keys.insert(key);
-            }
-        }
-        for button in [MouseButton::Left, MouseButton::Right] {
-            if input.button(button).pressed {
-                self.latched_buttons.insert(button);
-            }
-        }
+        self.latched.extend(self.actions.iter().flat_map(Bound::all).filter(|held| held.went_down(input)));
     }
 
     /// The input of the next tick: what is held now, and what [`observe`](Self::observe) saw go down since the
@@ -128,131 +160,25 @@ impl InputBinder {
             // Up is up on a stick, and down the screen for a mouse.
             look += pad.state.right_stick * Vec2::new(1.0, -1.0) * STICK_LOOK * dt;
         }
-        let held_key = |k: Key| input.key(k).down;
-        let pressed_key = |k: Key| self.latched_keys.contains(&k);
-        let held_btn = |b: MouseButton| input.button(b).down;
-        let pressed_btn = |b: MouseButton| self.latched_buttons.contains(&b);
-
-        let any_held = |keys: &[Key], btns: &[MouseButton]| {
-            keys.iter().copied().any(held_key) || btns.iter().copied().any(held_btn)
-        };
-        let any_pressed = |keys: &[Key], btns: &[MouseButton]| {
-            keys.iter().copied().any(pressed_key) || btns.iter().copied().any(pressed_btn)
-        };
-
-        let left = held_key(Key::A) || held_key(Key::Left);
-        let right = held_key(Key::D) || held_key(Key::Right);
-        let down = held_key(Key::S) || held_key(Key::Down);
-        let up = held_key(Key::W) || held_key(Key::Up);
-
-        let axis_x = (i8::from(right) - i8::from(left)) as f32;
-        let axis_y = (i8::from(up) - i8::from(down)) as f32;
-
-        let mut tick = TickInput::default();
         let looks = [look.x != 0.0, look.y != 0.0];
-
+        let mut tick = TickInput::default();
         for action in &self.actions {
-            let (axis, held, pressed) = match action.as_str() {
-                "move_x" | "steer" => {
-                    let p = any_pressed(&[Key::A, Key::D, Key::Left, Key::Right], &[]);
-                    (axis_x, axis_x != 0.0, p)
-                }
-                "move_y" => {
-                    let p = any_pressed(&[Key::W, Key::S, Key::Up, Key::Down], &[]);
-                    (axis_y, axis_y != 0.0, p)
-                }
+            let (axis, held, pressed) = match action.name.as_str() {
                 "look_x" => (look.x, looks[0], looks[0] && !self.looked[0]),
                 "look_y" => (look.y, looks[1], looks[1] && !self.looked[1]),
-                "jump" if self.is_3d => {
-                    let h = any_held(&[Key::Space], &[]);
-                    (f32::from(u8::from(h)), h, any_pressed(&[Key::Space], &[]))
+                _ => {
+                    let far = |all: &[Held]| all.iter().map(|held| held.state(input).1).fold(0.0, f32::max);
+                    let axis = far(&action.plus) - far(&action.minus);
+                    let held = match action.minus.is_empty() {
+                        true => action.plus.iter().any(|held| held.state(input).0),
+                        false => axis != 0.0,
+                    };
+                    (axis, held, action.all().any(|held| self.latched.contains(&held)))
                 }
-                "sprint" => {
-                    let h = any_held(&[Key::ShiftLeft, Key::ShiftRight], &[]);
-                    let p = any_pressed(&[Key::ShiftLeft, Key::ShiftRight], &[]);
-                    (f32::from(u8::from(h)), h, p)
-                }
-                "crouch" => {
-                    let h = any_held(&[Key::ControlLeft, Key::C], &[]);
-                    let p = any_pressed(&[Key::ControlLeft, Key::C], &[]);
-                    (f32::from(u8::from(h)), h, p)
-                }
-                "toggle_view" => {
-                    let h = any_held(&[Key::V], &[]);
-                    (f32::from(u8::from(h)), h, any_pressed(&[Key::V], &[]))
-                }
-                "jump" => {
-                    let h = any_held(&[Key::Space, Key::W, Key::Up, Key::Z, Key::K], &[]);
-                    let p = any_pressed(&[Key::Space, Key::W, Key::Up, Key::Z, Key::K], &[]);
-                    (f32::from(u8::from(h)), h, p)
-                }
-                "run" => {
-                    let h = any_held(&[Key::ShiftLeft, Key::ShiftRight, Key::X, Key::J], &[]);
-                    let p = any_pressed(&[Key::ShiftLeft, Key::ShiftRight, Key::X, Key::J], &[]);
-                    (f32::from(u8::from(h)), h, p)
-                }
-                "fire" | "shoot" => {
-                    let h = any_held(&[Key::J, Key::Z, Key::ControlLeft], &[MouseButton::Left]);
-                    let p = any_pressed(&[Key::J, Key::Z, Key::ControlLeft], &[MouseButton::Left]);
-                    (f32::from(u8::from(h)), h, p)
-                }
-                "attack" => {
-                    let h = any_held(&[Key::J, Key::Z, Key::K, Key::X], &[MouseButton::Left]);
-                    let p = any_pressed(&[Key::J, Key::Z, Key::K, Key::X], &[MouseButton::Left]);
-                    (f32::from(u8::from(h)), h, p)
-                }
-                "dash" => {
-                    let h = any_held(&[Key::Space, Key::ShiftLeft, Key::ShiftRight], &[]);
-                    let p = any_pressed(&[Key::Space, Key::ShiftLeft, Key::ShiftRight], &[]);
-                    (f32::from(u8::from(h)), h, p)
-                }
-                "interact" => {
-                    let h = any_held(&[Key::E, Key::Enter, Key::F], &[MouseButton::Right]);
-                    let p = any_pressed(&[Key::E, Key::Enter, Key::F], &[MouseButton::Right]);
-                    (f32::from(u8::from(h)), h, p)
-                }
-                "throttle" | "accelerate" => {
-                    let h = any_held(&[Key::W, Key::Up], &[]);
-                    let p = any_pressed(&[Key::W, Key::Up], &[]);
-                    (f32::from(u8::from(h)), h, p)
-                }
-                "brake" => {
-                    let h = any_held(&[Key::S, Key::Down], &[]);
-                    let p = any_pressed(&[Key::S, Key::Down], &[]);
-                    (f32::from(u8::from(h)), h, p)
-                }
-                "turbo" => {
-                    let h = any_held(
-                        &[Key::Space, Key::ShiftLeft, Key::ShiftRight, Key::Z, Key::X],
-                        &[],
-                    );
-                    let p = any_pressed(
-                        &[Key::Space, Key::ShiftLeft, Key::ShiftRight, Key::Z, Key::X],
-                        &[],
-                    );
-                    (f32::from(u8::from(h)), h, p)
-                }
-                "sunset_toggle" => {
-                    let h = any_held(&[Key::Tab, Key::T], &[]);
-                    let p = any_pressed(&[Key::Tab, Key::T], &[]);
-                    (f32::from(u8::from(h)), h, p)
-                }
-                "quit" => {
-                    let h = any_held(&[Key::Escape], &[]);
-                    (f32::from(u8::from(h)), h, any_pressed(&[Key::Escape], &[]))
-                }
-                "render_toggle" | "pipeline_toggle" => {
-                    let h = any_held(&[Key::P], &[]);
-                    let p = any_pressed(&[Key::P], &[]);
-                    (f32::from(u8::from(h)), h, p)
-                }
-                _ => (0.0, false, false),
             };
-            tick.actions.push((action.clone(), axis, held, pressed));
+            tick.actions.push((action.name.clone(), axis, held, pressed));
         }
-
-        self.latched_keys.clear();
-        self.latched_buttons.clear();
+        self.latched.clear();
         self.looked = looks;
         tick
     }
@@ -261,7 +187,7 @@ impl InputBinder {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use horizon_input::InputEvent;
+    use horizon_input::{GamepadSnapshot, InputEvent};
 
     fn action(tick: &TickInput, name: &str) -> (f32, bool, bool) {
         let (_, axis, held, pressed) = tick.actions.iter().find(|(a, ..)| a == name).expect("action present");
@@ -270,7 +196,7 @@ mod tests {
 
     #[test]
     fn the_mouse_looks_around_in_3d() {
-        let mut binder = InputBinder::new(vec!["jump".into()]).in_3d();
+        let mut binder = InputBinder::new(Vec::new()).in_3d();
         let mut input = InputState::default();
         // Two frames before the first tick, and none before the second.
         for step in [Vec2::new(3.0, -1.0), Vec2::new(4.5, 0.0)] {
@@ -296,11 +222,12 @@ mod tests {
         let manifest = r#"
             project {
                 name: "Demo",
-                actions: [move_x, jump, sunset_toggle, custom_action],
+                actions: { custom_action: [M, Pad.A], brake: [Q], zoom: { minus: [N], plus: [E, Pad.RightTrigger] } },
             }
         "#;
         let actions = parse_manifest_actions(manifest);
-        assert_eq!(actions, vec!["move_x", "jump", "sunset_toggle", "custom_action"]);
+        let zoom = "zoom: { minus: [N], plus: [E, Pad.RightTrigger] }";
+        assert_eq!(actions, ["brake: [Q]", "custom_action: [M, Pad.A]", zoom]);
 
         let mut binder = InputBinder::new(actions);
         let mut input = InputState::default();
@@ -329,6 +256,53 @@ mod tests {
         let next = binder.take_tick_input(&input);
         let jump_next = next.actions.iter().find(|(a, _, _, _)| a == "jump").unwrap();
         assert!(!jump_next.3, "edge latch must clear after tick");
+    }
+
+    #[test]
+    fn a_project_has_keys_of_its_own() {
+        let project = "project { actions: { map: [M, Mouse.Middle, Pad.Y], jump: [J], gas: [Pad.RightTrigger], \
+                       zoom: { minus: [Q, Pad.LeftStickDown], plus: [E, Pad.LeftStickUp] } } }";
+        let binder = InputBinder::new(parse_manifest_actions(project));
+        let mut binder = binder.in_3d();
+        let mut input = InputState::default();
+        let mut after = |events: &[InputEvent]| {
+            events.iter().for_each(|event| input.push(event.clone()));
+            binder.observe(&input);
+            let tick = binder.take_tick_input(&input);
+            input.end_frame();
+            tick
+        };
+        let key = |key, down| InputEvent::key(key, down);
+        assert_eq!(action(&after(&[key(Key::M, true)]), "map"), (1.0, true, true));
+        let tick = after(&[key(Key::M, false), InputEvent::mouse(MouseButton::Middle, true, Vec2::ZERO)]);
+        assert_eq!(action(&tick, "map"), (1.0, true, true));
+        let tick = after(&[key(Key::Space, true), InputEvent::mouse(MouseButton::Middle, false, Vec2::ZERO)]);
+        assert_eq!(action(&tick, "jump"), (0.0, false, false), "the project gave it another key");
+        assert_eq!(action(&tick, "map"), (0.0, false, false));
+        let tick = after(&[key(Key::J, true), key(Key::Q, true)]);
+        assert_eq!((action(&tick, "jump"), action(&tick, "zoom")), ((1.0, true, true), (-1.0, true, true)));
+        assert_eq!(action(&after(&[key(Key::Q, false)]), "zoom"), (0.0, false, false));
+
+        let mut state = GamepadSnapshot::holding(&[GamepadInput::Y, GamepadInput::LeftStickUp]);
+        state.right_trigger = 0.25;
+        let tick = after(&[
+            InputEvent::GamepadConnected { id: 1, name: "Pad".into() },
+            InputEvent::GamepadState { id: 1, state },
+        ]);
+        assert_eq!((action(&tick, "map"), action(&tick, "zoom")), ((1.0, true, true), (1.0, true, true)));
+        // A trigger pushed a little is not held yet, but its axis says how far.
+        assert_eq!(action(&tick, "gas"), (0.25, false, false));
+    }
+
+    /// The compiler, which knows nothing of the engine's input, has the names of its keys.
+    #[test]
+    fn the_checker_knows_every_key() {
+        use hidl_compiler::gameplay::schema::{KEYS, MOUSE, PAD};
+        assert!(KEYS.iter().copied().eq(Key::ALL.iter().map(|key| key.name())));
+        assert!(PAD.iter().copied().eq(GamepadInput::ALL.iter().map(|button| button.name())));
+        for name in MOUSE {
+            assert!(Held::of(&Button::Mouse(name)).is_some(), "{name}");
+        }
     }
 
     /// `(held, pressed)` of an action in each tick, for frames that are key events and a number of ticks.

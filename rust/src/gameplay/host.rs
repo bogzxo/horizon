@@ -21,7 +21,7 @@ use hidl_compiler::bytecode::CompileError;
 use hidl_compiler::{
     Module, Profile, Program,
     build::{Recipe, Target, choose},
-    gameplay::{Behaviour, Lifecycle, WorldSchema, schema::{self, ACTIONS, ACTIONS_3D}},
+    gameplay::{Behaviour, Lifecycle, WorldSchema, schema},
     mir::{FnId, Global},
     types::TypingMode,
 };
@@ -1154,9 +1154,9 @@ impl GameplayHost {
             )));
         }
         let mut actions = actions;
-        for name in ACTIONS.iter().chain(ACTIONS_3D.iter().filter(|_| is_3d)) {
+        for (name, _) in schema::actions(is_3d) {
             if !actions.iter().any(|own| own == name) {
-                actions.push((*name).to_owned());
+                actions.push(name.to_owned());
             }
         }
         let names = [("layers", &layers[..]), ("tags", &tags[..]), ("actions", &actions[..])];

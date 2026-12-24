@@ -34,7 +34,7 @@ fn boot(script: &str, scene: &str) -> (GameplayHost, World) {
 
 fn boot_with(script: &str, scene: &str) -> (GameplayHost, World, SpawnReport) {
     let files = [
-        ("project.hor", "project { actions: [jump, toggle_view, quit] }"),
+        ("project.hor", "project { }"),
         ("scripts/Probe.hor", script),
         ("scenes/Main.scene.hor", scene),
     ];
@@ -135,7 +135,7 @@ behaviour Probe {
 #[test]
 fn a_script_ends_the_game_once() {
     let (mut host, mut world) = boot(QUITTER, "scene 2d\nentity Probe { Probe probe {} }\n");
-    let mut binder = InputBinder::new(vec!["quit".into()]);
+    let mut binder = InputBinder::new(Vec::new());
     let mut input = InputState::default();
     let probe = world.find("Probe").unwrap();
     for tick in 1..=6 {

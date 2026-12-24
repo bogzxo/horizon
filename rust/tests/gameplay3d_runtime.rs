@@ -21,7 +21,7 @@ use horizon::{
 };
 
 const DT: f32 = 1.0 / 60.0;
-const MANIFEST: &str = "project { layers: [world, actors, camera_blockers], tags: [player, crate], actions: [jump, look_x] }";
+const MANIFEST: &str = "project { layers: [world, actors, camera_blockers], tags: [player, crate] }";
 
 /// A project in memory.
 #[derive(Clone, Default)]

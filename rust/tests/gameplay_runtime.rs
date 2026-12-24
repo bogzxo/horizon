@@ -105,7 +105,6 @@ project {
     entry_scene: "scenes/Main.scene.hor",
     layers: [ground, actors, pickups],
     tags: [player, pickup, hazard],
-    actions: [move_x, jump, fire],
 }
 "#,
     );

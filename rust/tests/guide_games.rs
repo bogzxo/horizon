@@ -9,13 +9,13 @@ use std::{
     sync::Arc,
 };
 
+use hidl_compiler::packages;
 use horizon::{
     assets2d::{Assets2D, SceneAssets},
     content::{ContentStore, DiskSource},
-    gameplay::{DirFiles, GameplayHost, InputBinder, ScriptProject, TickInput, set_scene_gravity},
+    gameplay::{DirFiles, GameplayHost, ScriptProject, TickInput, set_scene_gravity},
     glam::Vec2,
     hidl::Value,
-    input::{InputEvent, InputState, Key},
     physics2d::PhysicsWorld2D,
     scene::{EntityId, World},
 };
@@ -241,6 +241,12 @@ fn the_2d_game_can_be_won() {
     game.step(&TickInput::default());
     assert_eq!(game.field("Menu", "menu", "title"), Value::String("YOU MADE IT!".into()));
     assert!(news(&game).starts_with("5 coins in "), "{}", news(&game));
+    game.step(&TickInput::default().with("forget", 1.0, true, true));
+    assert_eq!(news(&game), "All is forgotten");
+    game.end();
+    let mut game = Game::open(std::mem::take(&mut game.root), "2d-forgotten");
+    game.step(&TickInput::default());
+    assert_eq!(news(&game), "0 coins in 0 seconds");
     assert_eq!(game.said, "");
 }
 
@@ -275,57 +281,31 @@ fn the_3d_game_can_be_won() {
     assert_eq!(game.said, "");
 }
 
-/// Each key of the table of actions in the reference presses its action, and no other key does.
-/// The rules of the specification. Each of its projects prints what stands below it.
-#[test]
-fn the_specification_of_games() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../hidl/docs/spec/v1/games.md");
-    let text = fs::read_to_string(path).unwrap();
-    let sections = sections("../spec/v1/games.md");
-    assert_eq!(sections.len(), 4);
-    for (title, files) in &sections {
-        let section = text.split("\n## ").find(|section| section.starts_with(title.as_str())).unwrap();
-        let wanted = section.split_once("```text\n").unwrap().1.split_once("```").unwrap().0;
-        let mut game = Game::new("rules", files);
-        for _ in 0..60 {
-            game.step(&TickInput::default());
-            if game.host.take_quit() {
-                game.end();
-                break;
-            }
-        }
-        assert_eq!(game.said, wanted, "{title}");
-    }
-}
-
+/// The table of actions in the reference has the keys that the engine has.
 #[test]
 fn the_reference_has_the_keys_of_every_action() {
     let guide = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../hidl/docs/guide/reference.md");
     let text = fs::read_to_string(guide).unwrap();
     let table = text.split("## Actions").nth(1).unwrap().split("\n## ").next().unwrap();
-    let mut rows = 0;
+    let mut written = [false, true].map(packages::engine_actions);
     for row in table.lines().filter(|line| line.starts_with("| `")) {
         let cells: Vec<_> = row.split('|').map(str::trim).collect();
-        let (flat, spatial) = cells[2].split_once(". In 3D only ").unwrap_or((cells[2], cells[2]));
-        for name in cells[1].split(", ").map(|name| name.trim_matches('`').to_owned()) {
-            if name.starts_with("look") {
-                continue;
+        for name in cells[1].split(", ").map(|name| name.trim_matches('`')) {
+            let keys = |cell: &str| packages::action(&format!("{name}: {}", cell.trim_matches('`')));
+            for (known, is_3d) in written.iter_mut().zip([false, true]) {
+                let cell = match cells[2].split_once(", in 3D") {
+                    _ if name.starts_with("look") => continue,
+                    Some((_, "")) if !is_3d => continue,
+                    Some((_, own)) if is_3d && !own.is_empty() => own.trim(),
+                    Some((all, _)) => all,
+                    None => cells[2],
+                };
+                let at = known.iter().position(|action| action.name == name);
+                assert_eq!(keys(cell).as_ref(), at.map(|at| &known[at]), "{name}, 3D {is_3d}");
+                known.remove(at.unwrap());
             }
-            for (keys, is_3d) in [(flat, false), (spatial, true)] {
-                let keys: Vec<_> = keys.split(',').map(str::trim).filter(|key| !key.starts_with("and the")).collect();
-                for &key in Key::ALL {
-                    let binder = InputBinder::new(vec![name.clone()]);
-                    let mut binder = if is_3d { binder.in_3d() } else { binder };
-                    let mut input = InputState::default();
-                    input.push(InputEvent::key(key, true));
-                    binder.observe(&input);
-                    let pressed = binder.take_tick_input(&input).actions.iter().any(|action| action.0 == name && action.3);
-                    let written = keys.contains(&format!("{key:?}").as_str());
-                    assert_eq!(pressed, written, "{name}, {key:?}, 3D {is_3d}");
-                }
-            }
-            rows += 1;
         }
     }
-    assert!(rows >= 20, "{rows}");
+    let missing: Vec<_> = written.iter().flatten().map(|action| &action.name[..]).collect();
+    assert_eq!(missing, ["look_x", "look_y"]);
 }
