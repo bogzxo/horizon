@@ -14,7 +14,7 @@ use horizon_nanite::gpu::*;
 use horizon_nanite::mesh3d::primitives;
 
 use self::rig::*;
-use self::room::{in_view, near_joints, room};
+use self::room::{closed_room, in_view, near_joints, room};
 use self::yard::*;
 use super::{BOX_CAP, LOCAL_PAGES, LOCAL_STRIDE, PAGE_TEXELS, S_BOXES, near_groups};
 use crate::light::tests::Stage;
@@ -1040,6 +1040,64 @@ fn lamps_make_room_for_the_sun() {
     });
 }
 
+/// While only lamps throw shadows, things move that also stand in the sun. When it comes back from where it was, its shadows
+/// are where the things are now, all of them in its first frame.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_sun_that_comes_back_forgets_its_old_shadows() {
+    each("a_sun_that_comes_back_forgets_its_old_shadows", |name, gpu| {
+        let mut world = yard([1280, 720], POOL);
+        world.lights = lamps();
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        rig.draw();
+        rig.world.views[0].cut = false;
+        rig.world.views[0].settings.shadow_page_limit = 16;
+        (0..8).for_each(|_| rig.draw());
+        // For a moment, and for longer than something that has moved is remembered.
+        for (frames, way) in [(1, 0.8), (60, -1.6)] {
+            rig.world.environment.flags &= !SUN_SHADOWS;
+            rig.draw();
+            shift(&mut rig, &[5, 13, 21, 33, 62], Vec3::new(way, 0.0, 0.0));
+            (0..frames).for_each(|_| rig.draw());
+            rig.world.environment.flags |= SUN_SHADOWS;
+            rig.draw();
+            assert_eq!(rig.hidden(), 0, "{name}: pages wait in the first frame, after {frames} without a sun");
+            let texel = |at: Vec3| sun_texel(&rig.world, at) * 5.0;
+            check_receivers(&rig, None, texel, 5_000, &format!("sun back after {frames} frames"));
+            same_as_drawn_from_nothing(&mut rig, "with the sun back");
+            (0..8).for_each(|_| rig.draw());
+        }
+    });
+}
+
+/// Nor does the sun shine into a closed room while its shadows are on their way, however few pages a frame may draw.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_sun_that_comes_out_stays_outside_of_a_closed_room() {
+    each("a_sun_that_comes_out_stays_outside_of_a_closed_room", |name, gpu| {
+        let mut rig = Rig::new(name, gpu, &meshes(), closed_room([1920, 1080], [8192, 8192]));
+        rig.world.views[0].settings.shadow_page_limit = 16;
+        let points = Rays::new(&rig.world).receivers(&rig.world, None, |_| 0.02, 6_000, &mut Random(9));
+        assert!(points.iter().all(|(_, lit)| *lit != Some(true)), "{name}: the room is not closed");
+        let points: Vec<_> = points.into_iter().filter(|(_, lit)| lit.is_some()).map(|(point, _)| point).collect();
+        assert!(points.len() > 1_000, "{name}: only {} points", points.len());
+        // One that was never there, and one that was.
+        for time in 0..2 {
+            rig.world.environment.flags &= !SUN_SHADOWS;
+            for _ in 0..12 {
+                rig.draw();
+                rig.world.views[0].cut = false;
+            }
+            rig.world.environment.flags |= SUN_SHADOWS;
+            for frame in 0..10 {
+                rig.draw();
+                let lit = rig.ask(&points).iter().filter(|answer| **answer != [0.0; 2]).count();
+                assert_eq!(lit, 0, "{name}: of {} points in frame {frame} of the sun, time {time}", points.len());
+            }
+        }
+    });
+}
+
 /// The jitter wants other pages in each frame. In an atlas with room for those of any one frame and not for those of all of
 /// them, lamps get coarser until all fit. Pages that take turns would be drawn again for ever.
 #[test]
@@ -2042,6 +2100,40 @@ fn the_lit_image_has_the_shadows() {
         let path = format!("{folder}/lit_room-{}-1920x1080.rgba", rig.name);
         std::fs::write(&path, bytes).unwrap();
         println!("{path}");
+    });
+}
+
+/// The whole picture of a closed room, with a lamp in it, stays as it is in the first ten frames of a sun that comes out at
+/// full light.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn no_flash_in_a_closed_room_when_the_sun_comes_out() {
+    crate::raster::hardware::rig::Rig::each(module_path!(), "no_flash_in_a_closed_room_when_the_sun_comes_out", |rig| {
+        let world = closed_room([1920, 1080], [8192, 8192]);
+        let mut stage = Stage::new(&rig, world.views[0].clone());
+        let primitives = [primitives::cuboid(Vec3::ONE), primitives::sphere(1.0, 120)];
+        let [block, ball] = primitives.map(|mesh| stage.cook(&mesh));
+        assert_eq!([block, ball], [BOX, BALL]);
+        stage.world.instances = world.instances.clone();
+        stage.world.materials = vec![GpuMaterial { base_color: [0.8, 0.8, 0.8, 1.0], ..Default::default() }];
+        stage.world.instance_materials = vec![0];
+        stage.world.lights = vec![GpuLight { color: [100.0; 3], ..world.lights[0] }];
+        // As the engine tells of a sun without light.
+        let night = GpuEnvironment { sun_color: [0.0; 3], flags: world.environment.flags & !SUN_SHADOWS, ..world.environment };
+        stage.world.environment = night;
+        stage.settle(&rig);
+        stage.world.views[0].cut = false;
+        stage.world.views[0].settings.shadow_page_limit = 16;
+        let before = stage.shoot(&rig).hdr;
+        stage.world.environment = GpuEnvironment { sun_color: [100_000.0; 3], ..world.environment };
+        for frame in 0..10 {
+            let now = stage.shoot(&rig).hdr;
+            // The lamp sends a few cd/m² back from a wall, the sun would send thousands.
+            let brighter = before.iter().zip(&now).filter(|(before, now)| (**now - **before).max_element() > 100.0).count();
+            println!("{}: {brighter} pixels brighter in frame {frame}", rig.name);
+            // Some lie on a joint of two walls.
+            assert!(brighter * 10_000 <= before.len(), "{}: {brighter} pixels in frame {frame}", rig.name);
+        }
     });
 }
 
