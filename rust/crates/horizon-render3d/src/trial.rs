@@ -73,6 +73,13 @@ pub static SHARE_EDGES: Switch = Switch::new(
     1.0,
     "TRIAL_SHARE_EDGES",
 );
+pub static KEEP_SCENE: Switch = Switch::new(
+    "keep_scene",
+    "From one scene to the next. 0 all geometry and all textures leave the card, 1 what both scenes use stays there",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "",
+);
 pub static PLANT_SELF: Switch = Switch::new(
     "plant_self",
     "With plant_shadows, a plant throws no shadow on what is nearer to it than this part of the way the wind moves it. With 0 trees have dark patches of their own that come and go, and with much more than 1 shadows end before they reach the plant",
