@@ -203,9 +203,7 @@ impl Stage {
     /// With `anew` the light probes begin from nothing, and what is found stays out of the project.
     pub fn new(vulkan: bool, project: &Path, show: &Show, anew: bool) -> Outcome<Self> {
         let instance = if vulkan {
-            let mut description = wgpu::InstanceDescriptor::new_without_display_handle();
-            description.backends = wgpu::Backends::VULKAN;
-            wgpu::Instance::new(description)
+            GraphicsDevice::instance_3d_on(wgpu::Backends::VULKAN)
         } else {
             GraphicsDevice::instance_3d()
         };

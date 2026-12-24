@@ -250,9 +250,7 @@ entity Room {
     }
 
     fn vulkan() -> wgpu::Instance {
-        let mut like = wgpu::InstanceDescriptor::new_without_display_handle();
-        like.backends = if cfg!(target_os = "macos") { wgpu::Backends::METAL } else { wgpu::Backends::VULKAN };
-        wgpu::Instance::new(like)
+        GraphicsDevice::instance_3d_on(if cfg!(target_os = "macos") { wgpu::Backends::METAL } else { wgpu::Backends::VULKAN })
     }
 
     /// Faces of light probes that a game draws in so many frames, in which its flame flickers and sways.

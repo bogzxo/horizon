@@ -140,9 +140,7 @@ fn settings(options: &Options) -> Outcome<(String, Settings3D)> {
 impl Stage {
     pub fn new(options: &Options, scene: &World) -> Outcome<Self> {
         let instance = if options.vulkan {
-            let mut description = wgpu::InstanceDescriptor::new_without_display_handle();
-            description.backends = wgpu::Backends::VULKAN;
-            wgpu::Instance::new(description)
+            GraphicsDevice::instance_3d_on(wgpu::Backends::VULKAN)
         } else {
             GraphicsDevice::instance_3d()
         };

@@ -663,14 +663,12 @@ pub(crate) mod rig {
             match std::env::var(BACKEND).as_deref() {
                 Ok("DX12") => return run(Self::new("DX12", GraphicsDevice::instance_3d(), wgpu::Backend::Dx12)),
                 Ok("Metal") => {
-                    let mut metal = wgpu::InstanceDescriptor::new_without_display_handle();
-                    metal.backends = wgpu::Backends::METAL;
-                    return run(Self::new("Metal", wgpu::Instance::new(metal), wgpu::Backend::Metal));
+                    let metal = GraphicsDevice::instance_3d_on(wgpu::Backends::METAL);
+                    return run(Self::new("Metal", metal, wgpu::Backend::Metal));
                 }
                 Ok(_) => {
-                    let mut vulkan = wgpu::InstanceDescriptor::new_without_display_handle();
-                    vulkan.backends = wgpu::Backends::VULKAN;
-                    return run(Self::new("Vulkan", wgpu::Instance::new(vulkan), wgpu::Backend::Vulkan));
+                    let vulkan = GraphicsDevice::instance_3d_on(wgpu::Backends::VULKAN);
+                    return run(Self::new("Vulkan", vulkan, wgpu::Backend::Vulkan));
                 }
                 Err(_) => {}
             }

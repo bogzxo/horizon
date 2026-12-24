@@ -155,9 +155,8 @@ fn points(project: &Path, model: &AssetPath, clip: &str, time: f32, file: &Path)
 
 impl Stage {
     fn new(project: &str, model: &AssetPath, options: &Options) -> Outcome<Self> {
-        let mut instance = wgpu::InstanceDescriptor::new_without_display_handle();
-        instance.backends = if options.vulkan { wgpu::Backends::VULKAN } else { wgpu::Backends::DX12 };
-        let instance = if options.vulkan { wgpu::Instance::new(instance) } else { GraphicsDevice::instance_3d() };
+        let instance =
+            if options.vulkan { GraphicsDevice::instance_3d_on(wgpu::Backends::VULKAN) } else { GraphicsDevice::instance_3d() };
         let (device, caps) = pollster::block_on(GraphicsDevice::request_3d(&instance, None))?;
         let info = device.adapter.get_info();
         println!("{} on {:?}, {caps:?}", info.name, info.backend);

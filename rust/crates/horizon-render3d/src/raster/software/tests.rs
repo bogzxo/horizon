@@ -216,9 +216,7 @@ impl Bench {
             return None;
         }
         let instance = if rig.name == "DX12" { GraphicsDevice::instance_3d() } else {
-            let mut vulkan = wgpu::InstanceDescriptor::new_without_display_handle();
-            vulkan.backends = if rig.name == "Metal" { wgpu::Backends::METAL } else { wgpu::Backends::VULKAN };
-            wgpu::Instance::new(vulkan)
+            GraphicsDevice::instance_3d_on(if rig.name == "Metal" { wgpu::Backends::METAL } else { wgpu::Backends::VULKAN })
         };
         let mut device = pollster::block_on(GraphicsDevice::request(&instance, None)).unwrap();
         let limits = wgpu::Limits {
