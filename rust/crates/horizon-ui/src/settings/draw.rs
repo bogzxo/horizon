@@ -1071,7 +1071,7 @@ impl SettingsPage {
             SCROLLBAR - 2.0,
             (rows.height - 4.0).max(0.0),
         );
-        let thumb_h = (rows.height / layout.total * track.height).clamp(24.0, track.height);
+        let thumb_h = (rows.height / layout.total * track.height).clamp(24.0_f32.min(track.height), track.height);
         let travel = (layout.total - rows.height).max(1.0);
         let thumb_y = track.y + (self.scroll / travel).clamp(0.0, 1.0) * (track.height - thumb_h);
         Some((track, Rect::new(track.x, thumb_y, track.width, thumb_h)))

@@ -57,7 +57,7 @@ fn draw_scrollbar(paint: &mut Paint<'_>, area: Rect, content_h: f32, scroll_y: f
         .canvas
         .rounded_rect(track, 3.0, paint.theme.border.with_alpha(0.15));
     let max_scroll = (content_h - area.height).max(1.0);
-    let thumb_h = (area.height / content_h * track.height).clamp(18.0, track.height);
+    let thumb_h = (area.height / content_h * track.height).clamp(18.0_f32.min(track.height), track.height);
     let thumb_y = track.y + (scroll_y / max_scroll) * (track.height - thumb_h);
     let thumb = Rect::new(track.x, thumb_y, track.width, thumb_h);
     paint

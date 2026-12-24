@@ -1683,7 +1683,7 @@ impl MultibufferEditor {
             BAR - 2.0,
             content.height,
         );
-        let thumb = (content.height / total * track.height).clamp(24.0, track.height);
+        let thumb = (content.height / total * track.height).clamp(24.0_f32.min(track.height), track.height);
         let travel = (total - content.height).max(1.0);
         let scroll = self.scroll.y.clamp(0.0, travel);
         let y = track.y + (scroll / travel) * (track.height - thumb);

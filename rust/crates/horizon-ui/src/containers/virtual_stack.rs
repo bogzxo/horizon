@@ -955,7 +955,7 @@ impl Widget for VirtualStackWidget {
             ctx.canvas
                 .rounded_rect(track, 2.0, ctx.theme.border.with_alpha(0.2));
             let max_scroll = (content_h - content.height).max(1.0);
-            let thumb_h = (content.height / content_h * track.height).clamp(16.0, track.height);
+            let thumb_h = (content.height / content_h * track.height).clamp(16.0_f32.min(track.height), track.height);
             let thumb_y = track.y + ((window.offset / max_scroll) * (track.height - thumb_h));
             ctx.canvas.rounded_rect(
                 Rect::new(track.x, thumb_y, track.width, thumb_h),
