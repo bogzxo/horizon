@@ -18,6 +18,7 @@ mod extract;
 mod link;
 mod materials;
 mod meshes;
+mod painted;
 #[cfg(not(target_arch = "wasm32"))]
 mod pack;
 mod ring;

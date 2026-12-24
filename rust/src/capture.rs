@@ -480,7 +480,7 @@ impl Readbacks {
     pub(crate) fn poll(&self, gpu: &GraphicsDevice) {
         #[cfg(not(target_arch = "wasm32"))]
         if self.in_flight.load(Ordering::SeqCst) > 0 {
-            let _ = gpu.device.poll(wgpu::PollType::Poll);
+            let _ = crate::graphics::poll(&gpu.device, wgpu::PollType::Poll);
         }
         #[cfg(target_arch = "wasm32")]
         let _ = gpu;
@@ -492,7 +492,7 @@ impl Readbacks {
         {
             let give_up = Instant::now() + Duration::from_secs(30);
             while self.in_flight.load(Ordering::SeqCst) > 0 && Instant::now() < give_up {
-                let _ = gpu.device.poll(wgpu::PollType::Poll);
+                let _ = crate::graphics::poll(&gpu.device, wgpu::PollType::Poll);
                 std::thread::sleep(Duration::from_millis(1));
             }
         }

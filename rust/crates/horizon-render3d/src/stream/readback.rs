@@ -94,7 +94,7 @@ impl ReadBack {
             }
         }
         // Lets the callbacks run. An error is a lost device, which the owner of the device sees as well.
-        let _ = gpu.device.poll(wgpu::PollType::Poll);
+        let _ = horizon_graphics::poll(&gpu.device, wgpu::PollType::Poll);
         for copy in &self.copies {
             match copy.state.load(Ordering::Acquire) {
                 READY => {

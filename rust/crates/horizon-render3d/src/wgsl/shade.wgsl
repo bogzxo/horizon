@@ -126,21 +126,40 @@ fn emitted(material: GpuMaterial, m: Mapping, s: Surface) -> vec3<f32> {
     return material.emissive * sample_surface(material.emissive_map, m, s, absent).rgb;
 }
 
-fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
+/// A pixel that a class has to shade. If it isn't `there`, nothing else counts.
+struct Found { there: bool, pixel: vec2<u32>, visible: vec2<u32>, material: u32 }
+fn find(group: vec3<u32>, local: vec2<u32>, kind: u32) -> Found {
+    var none: Found;
     let place = group.y * TILE_ROW + group.x;
-    if place >= class_tiles[kind * 4u + 3u] { return; }
+    if place >= class_tiles[kind * 4u + 3u] { return none; }
     let capacity = (arrayLength(&class_tiles) - CLASSES * 4u) / CLASSES;
     let tile = class_tiles[CLASSES * 4u + kind * capacity + place];
     let pixel = vec2<u32>(tile & 0xffffu, tile >> 16u) * 8u + local;
-    if any(pixel >= textureDimensions(visibility)) { return; }
+    if any(pixel >= textureDimensions(visibility)) { return none; }
     let visible = textureLoad(visibility, pixel, 0).xy;
-    if visible.x == 0u { return; }
+    if visible.x == 0u { return none; }
     let item = visible_clusters[visible.x - 1u];
     let slot = triangle(item.cluster, cluster_data(item.cluster), visible.y).material_slot;
     let number = material_of(item.instance, slot);
-    if (materials[number].shader_class & 15u) != kind { return; }
-    let material = materials[number];
-    let s = surface_at(visible, pixel);
+    return Found((materials[number].shader_class & 15u) == kind, pixel, visible, number);
+}
+
+/// Writes the G-buffer.
+fn fill(pixel: vec2<u32>, kind: u32, g: GBuffer, to_eye: vec3<f32>) {
+    var light = g.emissive;
+    if kind == UNLIT { light += g.color; } else if FIXED_SUN { light += fixed_sun(g, to_eye); }
+    let coat = u32(clamp(g.coat_roughness, 0.0, 1.0) * 15.0 + 0.5);
+    textureStore(gb_color, pixel, sqrt(clamp(vec4<f32>(g.color, g.metallic), vec4<f32>(0.0), vec4<f32>(1.0))));
+    textureStore(gb_normal, pixel, vec4<u32>(octahedral(g.normal), 0u, 0u, 0u));
+    textureStore(gb_params, pixel, vec4<f32>(g.roughness, g.occlusion, g.clearcoat, f32(kind | (coat << 4u)) / 255.0));
+    textureStore(hdr, pixel, vec4<f32>(light, 1.0));
+}
+
+fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
+    let found = find(group, local, kind);
+    if !found.there { return; }
+    let material = materials[found.material];
+    let s = surface_at(found.visible, found.pixel);
 
     var g: GBuffer;
     g.normal = s.normal;
@@ -168,14 +187,7 @@ fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
         }
         if kind == FOLIAGE { g.clearcoat = material.reserved.x; }
     }
-
-    var light = g.emissive;
-    if kind == UNLIT { light += g.color; } else if FIXED_SUN { light += fixed_sun(g, s.to_eye); }
-    let coat = u32(clamp(g.coat_roughness, 0.0, 1.0) * 15.0 + 0.5);
-    textureStore(gb_color, pixel, sqrt(clamp(vec4<f32>(g.color, g.metallic), vec4<f32>(0.0), vec4<f32>(1.0))));
-    textureStore(gb_normal, pixel, vec4<u32>(octahedral(g.normal), 0u, 0u, 0u));
-    textureStore(gb_params, pixel, vec4<f32>(g.roughness, g.occlusion, g.clearcoat, f32(kind | (coat << 4u)) / 255.0));
-    textureStore(hdr, pixel, vec4<f32>(light, 1.0));
+    fill(found.pixel, kind, g, s.to_eye);
 }
 
 @compute @workgroup_size(8, 8)

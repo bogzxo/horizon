@@ -13,11 +13,12 @@ use bytemuck::cast;
 
 use crate::assets3d::TextureKind::{Color as Colors, Data, Normal};
 use crate::assets3d::{CookId, TextureFile};
-use crate::components3d::Material3D;
+use crate::components3d::{Ground3D, GroundLayer3D, Material3D};
 use crate::core::Color;
 use crate::render3d::material::PrototypePreset;
 use crate::render3d::nanite::gpu::*;
 use crate::render3d::nanite::mesh3d::import::ImportedMaterial;
+use crate::scene::Entity;
 
 use super::textures::{TextureTable, TextureUse, Used};
 
@@ -29,15 +30,16 @@ type Key = (Bytes, [Option<CookId>; 4]);
 
 /// A material as the renderer gets it, and the pictures behind its maps. One that the renderer doesn't have yet
 /// counts as none, because its arrival is a change that everybody sees.
-#[derive(Clone, Copy)]
 pub(super) struct Dressed {
     material: GpuMaterial,
     pictures: [Option<CookId>; 4],
+    /// Of ground, whose own entry holds their places.
+    layers: Option<Box<[Option<Dressed>; 4]>>,
 }
 
 impl From<GpuMaterial> for Dressed {
     fn from(material: GpuMaterial) -> Self {
-        Self { material, pictures: [None; 4] }
+        Self { material, pictures: [None; 4], layers: None }
     }
 }
 
@@ -194,17 +196,25 @@ impl MaterialTable {
         id
     }
 
-    fn place(&mut self, dressed: Dressed) -> u32 {
+    fn place(&mut self, mut dressed: Dressed) -> u32 {
+        let layers = dressed.layers.take().map(|layers| layers.map(|layer| layer.map(|layer| self.place(layer))));
+        if let Some(layers) = layers {
+            // A float has whole numbers up to 16 million.
+            dressed.material.reserved = layers.map(|place| place.map_or(-1.0, |place| place as f32));
+        }
         let (key, material) = (dressed.key(), dressed.material);
         if let Some(place) = self.places.get(&key) {
-            self.users[*place as usize] += 1;
-            let here = &mut self.materials[*place as usize];
+            let place = *place;
+            self.users[place as usize] += 1;
+            let here = &mut self.materials[place as usize];
             if *here != material {
                 // A picture has another size and so another handle.
                 *here = material;
                 self.version += 1;
             }
-            return *place;
+            // The entry holds its layers already.
+            layers.into_iter().flatten().flatten().for_each(|layer| self.give_back(layer));
+            return place;
         }
         self.version += 1;
         let place = match self.free_places.pop() {
@@ -231,6 +241,10 @@ impl MaterialTable {
         if *users == 0 {
             self.places.remove(&self.keys[place as usize]);
             self.free_places.push(place);
+            let material = self.materials[place as usize];
+            if material.shader_class == CLASS_GROUND {
+                material.reserved.into_iter().filter(|layer| *layer >= 0.0).for_each(|layer| self.give_back(layer as u32));
+            }
         }
     }
 }
@@ -250,7 +264,7 @@ fn with_maps(
     uses.extend(maps.iter().flatten().map(|texture| Used { texture: *texture, metres }));
     let [base_color, normal, orm, emissive] = maps.map(|map| map.map_or(0, |map| textures.handle(map)));
     (to.base_color_map, to.normal_map, to.orm_map, to.emissive_map) = (base_color, normal, orm, emissive);
-    Dressed { material: to, pictures: maps.map(|map| textures.shown(map?)) }
+    Dressed { material: to, pictures: maps.map(|map| textures.shown(map?)), layers: None }
 }
 
 /// A component's material and its textures.
@@ -262,6 +276,71 @@ pub(super) fn textured(from: &Material3D, metres: f32, textures: &mut TextureTab
         textures.named(&from.emissive_map, Colors),
     ];
     with_maps(material(from), maps, metres, textures, uses)
+}
+
+/// Ground with its layers and their textures.
+pub(super) fn ground(from: &GroundLook, textures: &mut TextureTable, uses: &mut Vec<Used>) -> Dressed {
+    let Ground3D { mask, size, center, sharpness, .. } = &from.ground;
+    let size = size.abs().max(glam::Vec2::splat(1e-3));
+    let to = GpuMaterial {
+        metallic: sharpness.clamp(0.0, 1.0),
+        clearcoat: center.x,
+        clearcoat_roughness: center.y,
+        uv_scale: size.recip().into(),
+        shader_class: CLASS_GROUND,
+        flags: if from.ground.vertex_colors { MATERIAL_VERTEX_MASK } else { 0 },
+        ..Default::default()
+    };
+    // `with_maps` takes a scale of the UVs for repeats, and here a repeat is the whole mask.
+    let mut ground = with_maps(to, [textures.named(mask, Data), None, None, None], 1.0, textures, uses);
+    let mut layer = |from: &GroundLayer3D| {
+        let base_color = glam::Vec4::from(Color::from(from.base_color).linear());
+        let to = GpuMaterial {
+            base_color: base_color.into(),
+            metallic: 1.0,
+            roughness: from.roughness,
+            normal_scale: from.normal_strength,
+            uv_scale: [1.0 / from.metres.abs().max(1e-3); 2],
+            flags: MATERIAL_TRIPLANAR,
+            reserved: [if from.height_map.is_empty() { 0.0 } else { from.height }, 0.0, 0.0, 0.0],
+            ..Default::default()
+        };
+        let maps = [
+            textures.named(&from.base_color_map, Colors),
+            textures.named(&from.normal_map, Normal),
+            from.surface_map().and_then(|source| textures.source(source, Data)),
+            None,
+        ];
+        with_maps(to, maps, 1.0, textures, uses)
+    };
+    ground.layers = Some(Box::new(from.layers.each_ref().map(|from| from.as_ref().map(&mut layer))));
+    ground
+}
+
+/// A `Ground3D` and its layers, to see when they change.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct GroundLook {
+    pub ground: Ground3D,
+    layers: [Option<GroundLayer3D>; 4],
+}
+
+impl GroundLook {
+    /// Of an entity that may have one.
+    pub fn of(entity: &Entity) -> Option<Self> {
+        let ground = entity.components::<Ground3D>().next()?.clone();
+        Some(Self { ground, layers: Ground3D::layers(entity).map(|layer| layer.cloned()) })
+    }
+
+    /// Whether [`of`](Self::of) would still say the same.
+    pub fn is_of(look: Option<&Self>, entity: &Entity) -> bool {
+        match (look, entity.components::<Ground3D>().next()) {
+            (None, None) => true,
+            (Some(look), Some(ground)) => {
+                look.ground == *ground && look.layers.each_ref().map(Option::as_ref) == Ground3D::layers(entity)
+            }
+            _ => false,
+        }
+    }
 }
 
 /// The material a model came with and its textures. Its colours are linear already.
@@ -395,6 +474,7 @@ mod tests {
         let with = |handle: u32, picture: u8, red: f32| Dressed {
             material: GpuMaterial { base_color_map: handle, ..colored(red) },
             pictures: [(picture > 0).then_some(CookId([picture; 32])), None, None, None],
+            layers: None,
         };
         let bare = table.acquire([with(0, 0, 0.5)].into_iter());
         let mut run = table.acquire([with(1, 1, 0.5)].into_iter());
@@ -414,6 +494,36 @@ mod tests {
         assert_ne!(table.base(others[0]), table.base(others[1]));
         others.into_iter().chain([run, bare]).for_each(|run| table.release(run));
         assert!(table.places.is_empty() && table.by_materials.is_empty());
+    }
+
+    #[test]
+    fn ground_holds_its_layers_and_gives_them_back() {
+        let mut table = MaterialTable::default();
+        let ground = |red: f32, handle: u32| {
+            let grass = GpuMaterial { orm_map: handle, ..colored(red) };
+            let grass = Dressed { material: grass, pictures: [None, None, Some(CookId([3; 32])), None], layers: None };
+            Dressed {
+                layers: Some(Box::new([Some(colored(0.1).into()), None, Some(grass), None])),
+                ..GpuMaterial { shader_class: CLASS_GROUND, ..Default::default() }.into()
+            }
+        };
+        let a = table.acquire([ground(0.5, 1)].into_iter());
+        let entry = |table: &MaterialTable, run| table.materials[table.instance_materials[table.base(run) as usize] as usize];
+        let numbers = entry(&table, a).reserved;
+        assert_eq!((numbers[1], numbers[3]), (-1.0, -1.0));
+        assert_eq!(table.materials[numbers[0] as usize], colored(0.1));
+        // Another size of a picture is written where the layer is, and the ground stays what it was.
+        let b = table.acquire([ground(0.5, 2)].into_iter());
+        assert_eq!((a, table.materials.len()), (b, 3));
+        assert_eq!(table.materials[numbers[2] as usize].orm_map, 2);
+        let c = table.acquire([ground(0.7, 2)].into_iter());
+        assert_ne!(table.base(c), table.base(a), "a layer with another colour is another ground");
+        assert_eq!(entry(&table, c).reserved[0], numbers[0], "and both have the same base");
+        table.release(a);
+        table.release(b);
+        assert_eq!(table.materials[entry(&table, c).reserved[0] as usize], colored(0.1));
+        table.release(c);
+        assert!(table.places.is_empty() && table.users.iter().all(|users| *users == 0));
     }
 
     #[test]

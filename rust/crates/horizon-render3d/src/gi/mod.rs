@@ -8,6 +8,8 @@
 mod ease;
 mod grid;
 mod keep;
+mod sight;
+mod stood;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod tests;
 mod work;
@@ -24,6 +26,7 @@ pub(crate) use self::work::light_of;
 pub(crate) use self::grid::GpuVolumes;
 use self::ease::{Behind, Easing};
 use self::grid::Grid;
+use self::stood::Shape;
 use self::work::Work;
 use crate::capture::{self, view_slots};
 use crate::frame::FrameContext;
@@ -83,6 +86,8 @@ pub const PASSES: &[PassDesc] = &[
                 texture_smooth(3, C, FLAT),
                 uniform::<GpuSkyLight>(4, C),
                 storage_texture(5, C, StorageTextureAccess::WriteOnly, HDR_FORMAT),
+                texture_smooth(6, C, FLAT),
+                texture_smooth(7, C, FLAT),
             ],
             &probe_bindings(C),
         ],
@@ -195,11 +200,20 @@ pub struct Gi {
     /// New light comes in over some frames. Without it, it is there at once, one probe after the other. It is off until
     /// `other_light_comes_in_without_steps` has shown that it does what it is for.
     pub eases: bool,
+    /// Faces after which unfinished light is written to its file, so that a program that ends doesn't lose more than them.
+    pub piece: u32,
     /// Where finished light is kept, and what writes it.
     store: Option<(Arc<dyn LightStore>, Arc<dyn PageJobs>)>,
-    /// By handle, what tells a mesh from others in every run.
-    meshes: Vec<u64>,
+    /// By handle.
+    meshes: Vec<Shape>,
     views: Vec<Option<ViewState>>,
+}
+
+/// The names under which a [`LightStore`] keeps the light of a world's volumes, as it is lit now.
+pub fn light_names(world: &RenderWorld3D) -> Vec<Vec<u8>> {
+    let environment = light_of(&world.environment);
+    let (grids, _) = Grid::all(&world.light_probes);
+    grids.iter().map(|grid| keep::name(&grid.volume, &environment, &world.lights)).collect()
 }
 
 /// Whether any view of a world wants light from probes.
@@ -219,6 +233,7 @@ impl Gi {
             work: None,
             easing: None,
             eases: false,
+            piece: work::PIECE,
             store: None,
             meshes: vec![],
             views: vec![],
@@ -317,6 +332,8 @@ impl Gi {
                 (3, TextureView(&ctx.targets.occlusion)),
                 (4, ctx.scene.sky.light.as_entire_binding()),
                 (5, TextureView(&target.view)),
+                (6, TextureView(&ctx.targets.gb_color.view)),
+                (7, TextureView(&ctx.targets.gb_params.view)),
             ];
             let probes = [
                 (0, volumes.as_entire_binding()),
@@ -342,7 +359,7 @@ impl Gi {
         let environment = ctx.environment();
         volumes.ambient = environment.ambient.map(|a| a * std::f32::consts::PI / environment.gi_intensity.max(1.0e-3));
         volumes.tiles = [COLUMNS, field.light.texture.height() / TILE];
-        ctx.gpu.queue.write_buffer(&view.volumes, 0, bytemuck::bytes_of(&volumes));
+        ctx.write(&view.volumes, bytemuck::bytes_of(&volumes));
         let mut pass = ctx
             .encoder
             .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("light probes"), timestamp_writes: None });

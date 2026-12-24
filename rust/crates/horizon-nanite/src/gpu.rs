@@ -257,12 +257,16 @@ pub const CLASS_UNLIT: u32 = 3;
 pub const CLASS_GLASS: u32 = 4;
 /// Leaves and other thin things that light comes through. The first number of [`GpuMaterial::reserved`] says how much.
 pub const CLASS_FOLIAGE: u32 = 5;
+/// Several other materials with a mask, see `ground.wgsl` in horizon-render3d.
+pub const CLASS_GROUND: u32 = 6;
 pub const CLASSES: u32 = 16;
 
 /// `GpuMaterial::flags`.
 pub const MATERIAL_SLOPE_ACCENT: u32 = 1;
 pub const MATERIAL_TRIPLANAR: u32 = 2;
 pub const MATERIAL_TWO_SIDED: u32 = 4;
+/// The colours of the vertices are the mask of a ground.
+pub const MATERIAL_VERTEX_MASK: u32 = 8;
 
 /// `GpuLight::kind`.
 pub const LIGHT_OMNI: u32 = 0;

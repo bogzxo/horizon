@@ -4,10 +4,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::assets3d::{AssetPath, CookId, CookState, CookTicket, TextureFile, TextureKind, TextureSet, TextureSource};
+use crate::components3d::GroundMasks3D;
 use crate::core::log_warning;
 use crate::render3d::{CookedTexture, TEXTURE_ARRAYS};
 
 use super::meshes::Meshes3D;
+use super::painted::Canvas;
 
 /// Layers of an array on every device that can draw a scene. The extraction has no device to ask for more.
 const LAYERS: u32 = 256;
@@ -31,7 +33,7 @@ pub(super) struct Used {
 
 /// A picture that a component names. It is cooked first.
 struct Named {
-    key: (AssetPath, TextureKind),
+    key: (TextureSource, TextureKind),
     ticket: Option<CookTicket>,
     /// What the materials have now.
     current: Option<CookId>,
@@ -42,6 +44,18 @@ struct Named {
     users: u32,
     /// The table's version since which `current` is what it is.
     changed: u32,
+    /// Shown in place of `current`.
+    painted: Option<Box<Painted>>,
+}
+
+/// A picture that somebody paints, see [`GroundMasks3D`].
+struct Painted {
+    id: CookId,
+    canvas: Canvas,
+    /// The version of the mask it shows.
+    seen: u64,
+    /// Nobody paints any more, and it stays until the file is there. Holds which one was there before.
+    leaving: Option<Option<CookId>>,
 }
 
 /// A picture that came with a model.
@@ -63,7 +77,7 @@ pub(super) struct TextureTable {
     /// By model, whether `set` has them or not.
     files: HashMap<CookId, Model>,
     named: Vec<Named>,
-    by_key: HashMap<(AssetPath, TextureKind), u32>,
+    by_key: HashMap<(TextureSource, TextureKind), u32>,
     free: Vec<u32>,
     /// Goes up when a handle changes, see [`changed_since`](Self::changed_since).
     pub version: u32,
@@ -94,6 +108,7 @@ impl TextureTable {
         for named in &mut self.named {
             // They are looked up again.
             (named.current, named.next, named.failed, named.changed) = (None, None, false, version);
+            named.painted = None;
         }
         self.sent.clear();
         (self.set, self.bc7, self.version) = (Some(set), bc7, version);
@@ -101,13 +116,15 @@ impl TextureTable {
 
     /// Before the materials of a frame are looked at. The renderer has all textures up to epoch `taken`, and
     /// `epoch` is the one of this frame. `bc7` is whether its device reads that, once there is one.
-    pub fn update(&mut self, taken: u64, epoch: u64, bc7: Option<bool>) {
+    pub fn update(&mut self, taken: u64, epoch: u64, bc7: Option<bool>, masks: Option<&GroundMasks3D>) {
         if let Some(bc7) = bc7
             && (self.set.is_none() || self.bc7 != bc7)
         {
             self.choose(bc7);
         }
-        let Some(library) = &self.library else { return };
+        if self.library.is_none() {
+            return;
+        }
         if taken < self.taken {
             // The device is another one, or another scene was drawn in between.
             self.sent.clear();
@@ -117,6 +134,8 @@ impl TextureTable {
         }
         self.taken = taken;
         self.sent.retain(|(sent, ..)| *sent > taken);
+        self.paint(masks);
+        let Some(library) = &self.library else { return };
 
         if !self.named.is_empty() {
             let mut library = library.lock();
@@ -127,9 +146,9 @@ impl TextureTable {
                 if !changed && !is_new {
                     continue;
                 }
-                let (path, kind) = &named.key;
+                let (source, kind) = &named.key;
                 if named.ticket.is_none() {
-                    named.ticket = library.request_texture(TextureSource::File(path.clone()), *kind);
+                    named.ticket = library.request_texture(source.clone(), *kind);
                 }
                 match named.ticket.and_then(|ticket| library.texture_state(ticket)) {
                     Some(CookState::Ready(file)) => {
@@ -174,20 +193,82 @@ impl TextureTable {
                 }
             }
         }
+        for named in &mut self.named {
+            // The file takes over once it is there and is another one than before.
+            let left = named.painted.as_ref().and_then(|painted| painted.leaving);
+            let is_there = |id: &CookId| set.handle(*id) != 0 && named.next.is_none();
+            if let Some(before) = left
+                && named.current.filter(is_there).is_some_and(|id| Some(id) != before)
+                && let Some(painted) = named.painted.take()
+            {
+                set.release(painted.id);
+                named.changed = set.next_version();
+            }
+        }
         self.version = set.version();
+    }
+
+    /// Takes over what was painted since the last frame.
+    fn paint(&mut self, masks: Option<&GroundMasks3D>) {
+        let (Some(set), Some(library)) = (&mut self.set, &self.library) else { return };
+        for (at, named) in self.named.iter_mut().enumerate().filter(|(_, named)| named.users > 0) {
+            let (TextureSource::File(path), kind) = &named.key else { continue };
+            let seen = named.painted.as_ref().map(|painted| painted.seen);
+            let Some((paint, version, changed)) = masks.and_then(|masks| masks.since(path, seen)) else {
+                if let Some(painted) = named.painted.as_mut().filter(|painted| painted.leaving.is_none()) {
+                    // Asked for anew, so that the file is read as it is now.
+                    let mut library = library.lock();
+                    named.ticket.take().into_iter().for_each(|ticket| library.release(ticket));
+                    (painted.leaving, named.failed) = (Some(named.next.or(named.current)), false);
+                    self.seen = None;
+                }
+                continue;
+            };
+            let [width, height] = paint.pixels();
+            let size = crate::assets3d::size_for(width, height);
+            if let Some(painted) = named.painted.as_mut().filter(|painted| painted.canvas.size() == size) {
+                painted.leaving = None;
+                if painted.seen == version {
+                    continue;
+                }
+                painted.seen = version;
+                painted.canvas.renew(paint, changed);
+                set.paint(painted.id, *kind, painted.canvas.picture());
+                continue;
+            }
+            // No cooked file has this name, because those are made from what is in them.
+            let mut name = [0; 32];
+            name[..8].copy_from_slice(b"painted ");
+            name[8..12].copy_from_slice(&(at as u32).to_le_bytes());
+            name[12..16].copy_from_slice(&size.to_le_bytes());
+            let (id, canvas) = (CookId(name), Canvas::new(paint, size, self.bc7));
+            if !set.paint(id, *kind, canvas.picture()) {
+                continue;
+            }
+            named.changed = set.next_version();
+            if let Some(old) = named.painted.replace(Box::new(Painted { id, canvas, seen: version, leaving: None })) {
+                set.release(old.id);
+            }
+        }
     }
 
     /// A picture that a component names. `None` for an empty path.
     pub fn named(&mut self, path: &AssetPath, kind: TextureKind) -> Option<TextureUse> {
-        if path.is_empty() || self.library.is_none() {
+        if path.is_empty() {
             return None;
         }
-        let key = (path.clone(), kind);
+        self.source(TextureSource::File(path.clone()), kind)
+    }
+
+    /// One that is put together from several first.
+    pub fn source(&mut self, source: TextureSource, kind: TextureKind) -> Option<TextureUse> {
+        self.library.as_ref()?;
+        let key = (source, kind);
         if let Some(at) = self.by_key.get(&key) {
             self.named[*at as usize].users += 1;
             return Some(TextureUse::Named(*at));
         }
-        let named = Named { key: key.clone(), ticket: None, current: None, next: None, failed: false, users: 1, changed: self.version };
+        let named = Named { key: key.clone(), ticket: None, current: None, next: None, failed: false, users: 1, changed: self.version, painted: None };
         let at = match self.free.pop() {
             Some(at) => {
                 self.named[at as usize] = named;
@@ -229,7 +310,11 @@ impl TextureTable {
 
     fn picture(&self, texture: TextureUse) -> Option<CookId> {
         match texture {
-            TextureUse::Named(at) => self.named[at as usize].current,
+            TextureUse::Named(at) => {
+                let named = &self.named[at as usize];
+                let there = |id: &CookId| self.set.as_ref().is_some_and(|set| set.handle(*id) != 0);
+                named.painted.as_ref().map(|painted| painted.id).filter(there).or(named.current)
+            }
             TextureUse::File(id) => Some(id),
         }
     }
@@ -241,7 +326,8 @@ impl TextureTable {
             TextureUse::File(id) => of(id),
             TextureUse::Named(at) => {
                 let named = &self.named[at as usize];
-                named.changed.wrapping_sub(version) as i32 > 0 || named.current.is_some_and(of)
+                let painted = named.painted.as_ref().map(|painted| painted.id);
+                named.changed.wrapping_sub(version) as i32 > 0 || [named.current, painted].into_iter().flatten().any(of)
             }
         }
     }
@@ -298,7 +384,8 @@ impl TextureTable {
                     return;
                 }
                 if let Some(set) = &mut self.set {
-                    [named.current.take(), named.next.take()].into_iter().flatten().for_each(|id| set.release(id));
+                    let painted = named.painted.take().map(|painted| painted.id);
+                    [named.current.take(), named.next.take(), painted].into_iter().flatten().for_each(|id| set.release(id));
                 }
                 if let (Some(ticket), Some(library)) = (named.ticket.take(), &self.library) {
                     library.lock().release(ticket);
@@ -344,6 +431,6 @@ fn acquire(set: &mut TextureSet, file: &TextureFile) {
 
 fn tell(named: &mut Named, why: &str) {
     if !std::mem::replace(&mut named.failed, true) {
-        log_warning!("The texture {} is not drawn: {why}.", named.key.0.as_str());
+        log_warning!("The texture {} is not drawn: {why}.", named.key.0.title());
     }
 }

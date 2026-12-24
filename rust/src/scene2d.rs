@@ -5,6 +5,8 @@ use glam::{Affine2, Vec2};
 use horizon_camera::{ActiveCamera2D, Camera2D};
 use horizon_core::{Color, Rect};
 use horizon_scene::{ComponentId, HeldFrame, World};
+#[cfg(feature = "effects")]
+use horizon_scene::Holders;
 
 use crate::{EngineConfig, Frame, Scene, SceneCommands, SceneContext};
 
@@ -199,6 +201,11 @@ pub struct Scene2D<A: Scene2DApp> {
     /// Whether the scene's own `RenderPipeline2D` last said which effects the frame has.
     #[cfg(feature = "effects")]
     applies_pipeline: bool,
+    /// Who has settings for the picture and who has a lamp, kept from frame to frame.
+    #[cfg(feature = "effects")]
+    settings: Holders<crate::components2d::PipelineSettings2D>,
+    #[cfg(feature = "effects")]
+    lamps: Holders<crate::components2d::SceneLight2D>,
     design_size: Option<Vec2>,
     extract_render_world: bool,
     #[cfg(feature = "assets")]
@@ -234,6 +241,10 @@ impl<A: Scene2DApp> Scene2D<A> {
             lighting: None,
             #[cfg(feature = "effects")]
             applies_pipeline: false,
+            #[cfg(feature = "effects")]
+            settings: Holders::default(),
+            #[cfg(feature = "effects")]
+            lamps: Holders::default(),
             design_size: None,
             extract_render_world: false,
             #[cfg(feature = "assets")]
@@ -444,9 +455,9 @@ impl<A: Scene2DApp> Scene for Scene2D<A> {
         #[cfg(feature = "effects")]
         {
             use crate::components2d::{PipelineSettings2D, SceneLight2D};
-            let settings = PipelineSettings2D::active(ctx.world);
+            let settings = PipelineSettings2D::active_among(ctx.world, self.settings.find(ctx.world));
             let mut lighting = self.lighting.clone();
-            for (id, entity) in ctx.world.iter().filter(|(id, _)| ctx.world.hierarchy_enabled(*id)) {
+            for (id, entity) in self.lamps.find(ctx.world).filter(|(id, _)| ctx.world.hierarchy_enabled(*id)) {
                 for info in entity.component_infos().filter(|info| info.enabled) {
                     if let Some(light) = ctx.world.component::<SceneLight2D>(info.id)
                         && light.0.enabled

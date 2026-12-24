@@ -123,6 +123,8 @@ pub fn register(registry: &mut Registry) {
         .register(attachment())
         .register(block())
         .register(material())
+        .register(ground())
+        .register(ground_layer())
         .register(fields!(component::<DirectionalLight3D>("Rendering", "DirectionalLight3D", "Lighting");
             color: color;
             float: illuminance, angular_size;
@@ -219,6 +221,23 @@ fn material() -> ComponentType<Material3D> {
     texts!(material; Asset:
         base_color_map = AssetPath::new, normal_map = AssetPath::new,
         orm_map = AssetPath::new, emissive_map = AssetPath::new)
+}
+
+fn ground() -> ComponentType<Ground3D> {
+    let ground = texts!(component::<Ground3D>("Rendering", "Ground3D", "Rendering"); Text: slot = str::to_owned);
+    fields!(texts!(ground; Asset: mask = AssetPath::new); vec2: size, center; float: sharpness; bool: vertex_colors;)
+}
+
+fn ground_layer() -> ComponentType<GroundLayer3D> {
+    let layer = choice!(component::<GroundLayer3D>("Rendering", "GroundLayer3D", "Rendering"), paint: GroundPart3D {
+        "base" = Base, "red" = Red, "green" = Green, "blue" = Blue,
+    });
+    let layer =
+        layer.color("base_color", |c| color4(c.base_color), |c, v| c.base_color = Vec4::new(v.r, v.g, v.b, v.a));
+    let layer = fields!(layer; float: roughness, normal_strength, metres, height;);
+    texts!(layer; Asset:
+        base_color_map = AssetPath::new, normal_map = AssetPath::new,
+        orm_map = AssetPath::new, height_map = AssetPath::new)
 }
 
 fn grass() -> ComponentType<GrassField3D> {

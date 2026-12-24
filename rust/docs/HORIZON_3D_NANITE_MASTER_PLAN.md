@@ -1791,7 +1791,7 @@ Fog takes height falloff and Henyey-Greenstein anisotropy, and samples the same 
 |---|---|
 | GTAO | Half resolution, 2 slices × 6 steps, bent normal, joint bilateral upsample. Applied to indirect light only |
 | TAA | 8-sample Halton jitter, motion dilated to the nearest depth in 3 × 3, history clipped to the neighbourhood's variance in YCoCg |
-| Bloom | 6 mips, 13-tap down, tent up. Threshold and intensity as in 2D |
+| Bloom | 6 mips, 13-tap down, tent up, each size with 0.6 of the weight of the one below it. Threshold as in 2D, and at most 16 whites over it |
 | Exposure | 64-bin luminance histogram in one storage buffer, 5% to 95% average, separate speeds for brighter and darker |
 | Tone map | ACES or AgX through `tone_map_linear`, sharing its constants with the 2D version. Triangular dither to 10 bits |
 
@@ -1970,7 +1970,7 @@ entity World {
     exposure: auto
     tonemap: agx
     bloom: true
-    bloom_intensity: 0.25
+    bloom_intensity: 0.3
   }
 }
 

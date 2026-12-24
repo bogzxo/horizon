@@ -82,7 +82,11 @@ mod tests {
         let bad = || [folder.join("missing.dll"), text.clone(), empty.clone(), folder.clone()];
 
         assert_eq!(first_usable(bad()), None);
-        let vendored = vendored().expect("tests are debug builds");
+        // Only a debug build carries the vendored files, a release build takes the ones beside the program.
+        let Some(vendored) = vendored() else {
+            assert!(!cfg!(debug_assertions), "a debug build has the vendored compiler");
+            return;
+        };
         assert_eq!(
             first_usable(bad().into_iter().chain([vendored.clone()])),
             Some(std::path::absolute(&vendored).unwrap())

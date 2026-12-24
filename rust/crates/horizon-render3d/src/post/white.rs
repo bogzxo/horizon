@@ -6,17 +6,14 @@ use glam::{DMat3, DVec2, DVec3, Mat3};
 pub const NEUTRAL: f32 = 6500.0;
 /// How far off the curve of daylight and lamps a tint of 1 is, in the CIE 1960 diagram.
 const TINT: f64 = 0.05;
-const D65: DVec2 = DVec2::new(0.3127, 0.3290);
+/// No part of the light that is to look white counts as less than this. Lamps below 2300 K and strong tints have next to
+/// no blue, or less than sRGB can show, and what is left of it would turn into coloured noise.
+const LEAST: f64 = 0.1;
 
 /// Linear sRGB to XYZ (IEC 61966-2-1).
 const TO_XYZ: DMat3 = DMat3::from_cols_array(&[
     0.4124, 0.2126, 0.0193, 0.3576, 0.7152, 0.1192, 0.1805, 0.0722, 0.9505,
 ]);
-/// XYZ to the eye's cones as Bradford has them (Lam 1985, and ICC.1 annex E).
-const TO_CONES: DMat3 = DMat3::from_cols_array(&[
-    0.8951, -0.7502, 0.0389, 0.2664, 1.7135, -0.0685, -0.1614, 0.0367, 1.0296,
-]);
-
 /// Of a glowing body, in the CIE 1960 diagram (Krystek 1985).
 fn glowing(t: f64) -> DVec2 {
     DVec2::new(
@@ -57,14 +54,14 @@ fn xyz(c: DVec2) -> DVec3 {
     DVec3::new(c.x, c.y, 1.0 - c.x - c.y) / c.y
 }
 
-/// Turns linear sRGB so that a light of this temperature and tint comes out white.
+/// Turns linear sRGB so that a light of this temperature and tint comes out white, with a gain for each channel. The
+/// renderer multiplies light and paint channel by channel too, so this gives every paint the colour that its texture has.
+/// An adaptation of the eye's cones, as Bradford's, does that only for greys here, and turns red walls pink.
 pub(super) fn balance(temperature: f32, tint: f32) -> Mat3 {
     if temperature == NEUTRAL && tint == 0.0 {
         return Mat3::IDENTITY;
     }
-    let cones = TO_CONES * TO_XYZ;
-    let gain = (TO_CONES * xyz(D65)) / (cones * light(temperature, tint));
-    (cones.inverse() * DMat3::from_diagonal(gain) * cones).as_mat3()
+    DMat3::from_diagonal(1.0 / light(temperature, tint).max(DVec3::splat(LEAST))).as_mat3()
 }
 
 #[cfg(test)]
@@ -97,10 +94,15 @@ mod tests {
 
     #[test]
     fn the_light_that_is_set_becomes_white() {
-        for t in [1500.0, 2700.0, 3000.0, 4000.0, 4500.0, 5500.0, 9000.0, 20_000.0] {
-            for tint in [-1.0, -0.3, 0.0, 0.5, 1.0] {
-                let white = balance(t, tint).as_dmat3() * light(t, tint);
-                assert!((white - DVec3::ONE).abs().max_element() < 1e-3, "{t} K, {tint}: {white}");
+        for t in [2500.0, 2700.0, 3000.0, 4000.0, 4500.0, 5500.0, 9000.0, 20_000.0] {
+            let white = balance(t, 0.0).as_dmat3() * light(t, 0.0);
+            assert!((white - DVec3::ONE).abs().max_element() < 1e-3, "{t} K: {white}");
+        }
+        // Where sRGB has no such light, the image gets no more than ten times as much of anything.
+        for t in [1500.0, 2000.0, 3000.0, 5000.0, 20_000.0] {
+            for tint in [-1.0, -0.3, 0.5, 1.0] {
+                let gain = balance(t, tint) * glam::Vec3::ONE;
+                assert!(gain.min_element() > 0.0 && gain.max_element() <= 10.001, "{t} K, {tint}: {gain}");
             }
         }
         let lamp = light(3000.0, 0.0);
@@ -111,5 +113,16 @@ mod tests {
         let green = balance(5000.0, 0.0).as_dmat3() * light(5000.0, 0.5);
         let magenta = balance(5000.0, 0.5).as_dmat3() * light(5000.0, 0.0);
         assert!(green.y > green.x.max(green.z) && magenta.y < magenta.x.min(magenta.z));
+    }
+
+    /// With Bradford's cones the red one came out as (0.58, 0.11, 0.10).
+    #[test]
+    fn paint_has_the_colour_of_its_texture_under_the_light_that_is_set() {
+        for t in [2500.0, 3000.0, 5000.0, 9000.0] {
+            for paint in [DVec3::new(0.45, 0.10, 0.06), DVec3::new(0.08, 0.20, 0.04), DVec3::new(0.05, 0.10, 0.40)] {
+                let seen = balance(t, 0.0).as_dmat3() * (paint * light(t, 0.0));
+                assert!((seen / paint - DVec3::ONE).abs().max_element() < 0.01, "{t} K: {seen}, not {paint}");
+            }
+        }
     }
 }

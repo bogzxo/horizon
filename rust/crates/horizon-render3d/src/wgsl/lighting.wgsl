@@ -117,13 +117,20 @@ fn open_to(seen: ptr<function, Seen>, slot: u32) -> f32 {
     return f32((n.x | (n.y << 1u) | (n.z << 2u) | (n.w << 3u)) + ((((*seen).planes[4] >> slot) & 1u) << 4u)) / max((*seen).pixels, 1.0);
 }
 
+/// The part of the sun that arrives. It has several bits, each for other places of the filter.
+fn sun_open(seen: ptr<function, Seen>) -> f32 {
+    var open = 0.0;
+    for (var i = 0u; i < LAMP_SUN_BITS; i++) { open += open_to(seen, LAMP_SUN + i); }
+    return open / f32(LAMP_SUN_BITS);
+}
+
 fn direct(p: Point, noise: vec2<f32>, seen_here: Seen) -> vec3<f32> {
     var seen = seen_here;
     var sum = vec3<f32>(0.0);
     let to_sun = -environment.sun_direction;
     if any(sky_light.sun > vec3<f32>(0.0)) {
         let spread = sqrt(max(1.0 - environment.sun_cos_radius * environment.sun_cos_radius, 0.0));
-        let open = select(1.0, open_to(&seen, LAMP_SUN), (environment.flags & SUN_SHADOWS) != 0u);
+        let open = select(1.0, sun_open(&seen), (environment.flags & SUN_SHADOWS) != 0u);
         if open > 0.0 { sum += answer(p.lit, to_sun, spread) * sky_light.sun * open; }
         // The other side of a leaf has a shadow of its own, and no pixel holds its bit.
         let behind = -dot(p.lit.normal, to_sun);
@@ -195,7 +202,7 @@ fn ambient(p: Point, place: vec2<f32>) -> vec3<f32> {
             // Of the pixel's own size, so this is the pixel. Alpha is how much of what is around it is sky.
             let found = textureSampleLevel(indirect_map, linear, place, 0.0);
             arriving = found.rgb;
-            // The probes were asked for this side only, and in the air both sides get much the same.
+            // For a leaf it's what both of its sides get together.
             behind = found.rgb;
             sky_share = found.a;
         }

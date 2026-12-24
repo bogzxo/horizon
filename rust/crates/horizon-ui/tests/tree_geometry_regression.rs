@@ -112,6 +112,7 @@ fn plain_tree_glyphs_stay_in_their_own_rows_and_advance_past_file_icons() {
         let (_, plain) = paint("", icon);
         let (rows, quads) = paint("MMM", icon);
         let glyphs: Vec<_> = quads.into_iter().filter(|r| !plain.contains(r)).collect();
+        let glyphs = one_per_letter(glyphs, quads_per_letter(&font, 14.));
         assert_eq!(glyphs.len(), 6);
         for (row, label) in rows.iter().zip(glyphs.chunks_exact(3)) {
             for glyph in label {
@@ -124,6 +125,28 @@ fn plain_tree_glyphs_stay_in_their_own_rows_and_advance_past_file_icons() {
         glyphs[3].x
     };
     assert!(label_left("file") - label_left("") >= 14.);
+}
+
+/// How many quads one letter of this size is on this computer: one where it is smoothed in grays, two where ClearType
+/// erases behind it and then inks it.
+fn quads_per_letter(font: &Font, px: f32) -> usize {
+    let mut canvas = Canvas::new();
+    canvas.text(font, "M", Vec2::ZERO, px, horizon_core::Color::rgb8(255, 255, 255));
+    let quads = canvas.len();
+    assert!(quads == 1 || quads == 2, "one letter became {quads} quads");
+    quads
+}
+
+/// The quads with each place once, after checking that every place has as many as a letter takes.
+fn one_per_letter(quads: Vec<Rect>, per_letter: usize) -> Vec<Rect> {
+    let mut places: Vec<Rect> = Vec::new();
+    for quad in &quads {
+        if !places.contains(quad) {
+            places.push(*quad);
+        }
+    }
+    assert_eq!(quads.len(), places.len() * per_letter);
+    places
 }
 
 fn setup(tree: TreeView) -> (Ui, WidgetId, Rect, Font) {

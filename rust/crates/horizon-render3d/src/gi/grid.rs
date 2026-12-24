@@ -134,6 +134,23 @@ impl Grid {
         self.first + x + columns * (y + rows * z)
     }
 
+    /// The probes beside one, up to six.
+    pub fn around(&self, index: u32) -> impl Iterator<Item = u32> + use<> {
+        let (cell, counts) = (self.cell(index), self.counts);
+        [1, counts[0], counts[0] * counts[1]].into_iter().enumerate().flat_map(move |(axis, step)| {
+            let before = (cell[axis] > 0).then(|| index - step);
+            before.into_iter().chain((cell[axis] + 1 < counts[axis]).then(|| index + step))
+        })
+    }
+
+    /// The probe that is nearest to a place, for a place in the volume.
+    pub fn nearest(&self, place: Vec3) -> Option<u32> {
+        let at = self.to_world().inverse().transform_point3(place).round();
+        let last = Vec3::from(self.counts.map(|count| (count - 1) as f32));
+        let [x, y, z] = (at.cmpge(Vec3::ZERO).all() && at.cmple(last).all()).then(|| at.to_array().map(|v| v as u32))?;
+        Some(self.first + x + self.counts[0] * (y + self.counts[1] * z))
+    }
+
     pub fn home(&self, index: u32) -> Vec3 {
         self.to_world().transform_point3(Vec3::from(self.cell(index).map(|c| c as f32)))
     }
@@ -168,6 +185,19 @@ mod tests {
         assert!((grid.home(187) - corner(1.0)).length() < 1e-5);
         assert_eq!(grid.cell(100 + 11 * 4 + 11 * 2 + 5), [5, 2, 1]);
         assert!((grid.home(101) - grid.home(100)).length() - 1.0 < 1e-5);
+    }
+
+    #[test]
+    fn a_probe_knows_those_beside_it() {
+        let grid = Grid::new(volume(Vec3::new(3.0, 2.0, 4.0), 1.0), 9);
+        for index in 9..9 + grid.len() {
+            let mut beside: Vec<_> = grid.around(index).collect();
+            beside.sort_unstable();
+            let near = |other: &u32| *other != index && grid.home(*other).distance(grid.home(index)) < 1.1;
+            assert_eq!(beside, (9..9 + grid.len()).filter(near).collect::<Vec<_>>());
+            assert_eq!(grid.nearest(grid.home(index) + Vec3::splat(0.2)), Some(index));
+        }
+        assert_eq!(grid.nearest(Vec3::splat(50.0)), None);
     }
 
     #[test]

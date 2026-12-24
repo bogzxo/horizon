@@ -1087,6 +1087,92 @@ fn triplanar_maps_lie_in_metres() {
     });
 }
 
+/// A floor whose mask goes from the base to red along x. The base has high and low stripes, and red is as high as
+/// their middle, so it fills the low ones first.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn the_higher_layer_of_ground_wins() {
+    Rig::each(module_path!(), "the_higher_layer_of_ground_wins", |mut rig| {
+        let (mask, orm) = (map_handle(512, MapKind::Data, 0), map_handle(512, MapKind::Data, 1));
+        let ramp = |level: u32, x: u32, _| [(255 * x / (511 >> level).max(1)) as u8, 0, 0, 255];
+        let stripes = |level: u32, _, y: u32| [255, 128, 0, if y < (256 >> level).max(1) { 255 } else { 0 }];
+        give(&mut rig, vec![(mask, painted(512, ramp)), (orm, painted(512, stripes))]);
+        let down = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+        // The last one has the ramp in its vertices, and a tint that must not count for it.
+        for (yaw, center, layers, vertices) in
+            [(0.0, 0.0, 2, false), (0.0, 1.0, 2, false), (0.6, 0.0, 2, false), (0.0, 0.0, 1, false), (0.0, 0.0, 2, true)]
+        {
+            let turn = Quat::from_rotation_y(yaw);
+            let mut shape = upright_square();
+            shape.normals = vec![Vec3::Z; 4];
+            if vertices {
+                shape.colors = [0, 255, 255, 0].map(|red| [red, 0, 0, 255]).into();
+            }
+            let mut scene = Scene::new(&[shape]);
+            let layer = |red: f32, green: f32| GpuMaterial {
+                base_color: [red, green, 0.0, 1.0],
+                metallic: 1.0,
+                roughness: 1.0,
+                uv_scale: [1.0; 2],
+                flags: MATERIAL_TRIPLANAR,
+                ..Default::default()
+            };
+            scene.materials = vec![
+                GpuMaterial {
+                    base_color_map: if vertices { 0 } else { mask.into() },
+                    flags: if vertices { MATERIAL_VERTEX_MASK } else { 0 },
+                    uv_scale: [0.125; 2],
+                    clearcoat: center,
+                    metallic: 1.0,
+                    shader_class: CLASS_GROUND,
+                    reserved: [1.0, if layers == 2 { 2.0 } else { -1.0 }, -1.0, -1.0],
+                    ..Default::default()
+                },
+                GpuMaterial { orm_map: orm.into(), reserved: [1.0, 0.0, 0.0, 0.0], ..layer(0.0, 1.0) },
+                layer(1.0, 0.0),
+            ];
+            scene.instance_materials = vec![0];
+            let half = if vertices { 4.0 } else { 20.0 };
+            scene.add(BIN_OPAQUE, 0, Vec3::NEG_Y * 2.0, turn * down, Vec3::new(half, half, 1.0));
+            let half_as_bright = u32::from_le_bytes([128, 128, 128, 255]);
+            if vertices {
+                scene.instances[0].tint = half_as_bright;
+            }
+            everything_first(&mut scene);
+            let mut loaded = rig.load(&scene);
+            let mut view = flat_view(6.0, [600, 600]);
+            view.camera.rotation = down;
+            let image = shade(&mut rig, &mut loaded, &view);
+            let mut seen = [0; 2];
+            for y in (3..600).step_by(7) {
+                for x in (3..600).step_by(7) {
+                    // The camera looks down with -Z at the top of the picture.
+                    let at = Vec3::new((x as f32 + 0.5) / 100.0 - 3.0, 0.0, (y as f32 + 0.5) / 100.0 - 3.0);
+                    let red = (((turn.inverse() * at).x - center) / 8.0 + 0.5).clamp(0.0, 1.0);
+                    let stripe = at.z - at.z.floor();
+                    let high = stripe < 0.5;
+                    // Where they change, and where both are as high.
+                    let line = if high { 0.75 } else { 0.25 };
+                    if (stripe * 2.0).fract() < 0.04 || (stripe * 2.0).fract() > 0.96 || (red - line).abs() < 0.03 {
+                        continue;
+                    }
+                    let is_red = layers == 2 && red > line;
+                    seen[usize::from(is_red)] += 1;
+                    let pixel = image.at(x, y);
+                    assert_eq!(image.class[pixel], CLASS_GROUND, "{}", rig.name);
+                    let expected = if is_red { Vec3::X } else { Vec3::Y } * if vertices { 128.0 / 255.0 } else { 1.0 };
+                    let found = image.color[pixel].truncate();
+                    assert!((found - expected).abs().max_element() < 0.01, "{} {yaw} {center} at {at}, {red}: {found}", rig.name);
+                    let rough = if is_red { 1.0 } else { 0.5 };
+                    assert!((image.params[pixel].x - rough).abs() < 0.01, "{} at {at}: {}", rig.name, image.params[pixel]);
+                    assert!(image.normal[pixel].y > 0.99);
+                }
+            }
+            assert!(seen[0] > 1000 && (layers == 1 || seen[1] > 1000), "{} {seen:?}", rig.name);
+        }
+    });
+}
+
 /// Where each point was a frame ago, in 64 bits.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]

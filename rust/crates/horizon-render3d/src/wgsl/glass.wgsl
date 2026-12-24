@@ -1,5 +1,5 @@
 // glass.wgsl: lights the layers of glass and lays them over the image, the furthest first (plan section 7.8). Goes after
-// lighting.wgsl, whose lights and shadows it uses, and after on_tiles.wgsl and boxes.wgsl.
+// lighting.wgsl, whose lights and shadows it uses, and after on_tiles.wgsl, boxes.wgsl and fog_look.wgsl.
 //
 // A layer is a thin pane: both of its sides reflect, and what is behind it is seen a little to the side. Its opaque part
 // answers light like any other surface, with the tint as its colour. The less opaque glass is, the more its tint also
@@ -19,6 +19,8 @@
 /// The pyramid of trace.wgsl.
 @group(0) @binding(22) var near_depth: texture_2d<f32>;
 @group(0) @binding(23) var lit_image: texture_storage_2d<rgba16float, write>;
+/// The sum that fog.wgsl made, one texel without fog.
+@group(0) @binding(24) var fog_map: texture_3d<f32>;
 /// Metres.
 const PANE = 0.005;
 
@@ -226,8 +228,11 @@ fn cs_glass_over(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocat
     var light = seen_through(pixel, shift, deepest, roughness);
     for (var i = count; i > 0u; i--) {
         let pane = panes[i - 1u];
-        light = light * pane.through + around(pane.point, pixel, pane.layer);
-        light += pane_direct(pane.point, max(light.r, max(light.g, light.b)) * 0.002);
+        // The image has all the fog as far as what is behind the glass. The part of it in front of the pane isn't dyed.
+        var fog = vec4<f32>(0.0);
+        if textureDimensions(fog_map).x > 1u { fog = fog_seen(pane.point.position); }
+        light = light * pane.through + (1.0 - pane.through) * fog.rgb + around(pane.point, pixel, pane.layer) * (1.0 - fog.a);
+        light += pane_direct(pane.point, max(light.r, max(light.g, light.b)) * 0.002) * (1.0 - fog.a);
     }
     textureStore(lit_image, pixel, vec4<f32>(min(light, vec3<f32>(BRIGHTEST)), 1.0));
 }

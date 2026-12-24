@@ -24,6 +24,7 @@ use crate::scene::{Component, Context, EntityId, World};
 mod animator;
 mod attachment;
 mod grass;
+mod ground;
 mod help;
 mod registry;
 mod shapes;
@@ -34,6 +35,7 @@ mod tests;
 pub use animator::{AnimationEnds3D, Animator3D, Rigs3D, provide_rig};
 pub use attachment::{BoneAttachment3D, attach_to_bone, bone_place};
 pub use grass::{Grass3D, GrassField3D, GrassPaint};
+pub use ground::{Ground3D, GroundFrame, GroundLayer3D, GroundMasks3D, GroundPaint, GroundPart3D, GroundUnder, PixelRect};
 pub use help::field_help;
 pub(crate) use registry::register;
 pub use shapes::{MeshShapes3D, block_tree, provide_collision};
@@ -530,9 +532,9 @@ pub struct WorldEnvironment3D {
     pub tonemap: ToneMap3D,
     /// Bright spots shine over their edges.
     pub bloom: bool,
-    /// How strong that glow is.
+    /// How much of the light over `bloom_threshold` lies around what glows. Most of that is close by.
     pub bloom_intensity: f32,
-    /// How bright something has to be to glow, where 1 is white on the screen.
+    /// In whites, after the exposure.
     pub bloom_threshold: f32,
     /// How far, in pixels, the drawn meshes may be from the finest ones. 0 leaves it to the renderer's settings.
     #[serde(default)]
@@ -590,7 +592,7 @@ impl Default for WorldEnvironment3D {
             white_tint: 0.0,
             tonemap: ToneMap3D::Aces,
             bloom: true,
-            bloom_intensity: 0.25,
+            bloom_intensity: 0.3,
             bloom_threshold: 1.0,
             detail_error: 0.0,
             triangle_budget: 0,
@@ -801,7 +803,7 @@ macro_rules! placed {
     };
 }
 placed!(
-    Material3D, DirectionalLight3D, OmniLight3D, SpotLight3D, WorldEnvironment3D, ReflectionProbe3D,
+    Material3D, Ground3D, GroundLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D, WorldEnvironment3D, ReflectionProbe3D,
     LightProbeVolume3D, GrassField3D, Camera3D, AudioSource3D, AudioListener3D
 );
 
@@ -820,8 +822,8 @@ impl Component for PrototypeBlock3D {
         place(ctx);
         shapes::attach(ctx);
     }
-    fn fixed_update(&mut self, ctx: &mut Context<'_>, dt: f32) {
-        Physics3D::request(ctx, dt);
+    fn fixed_update(&mut self, ctx: &mut Context<'_>, _: f32) {
+        Physics3D::request(ctx);
     }
     fn stays_as_it_is(&self) -> bool {
         true

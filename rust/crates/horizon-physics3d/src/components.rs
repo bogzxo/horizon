@@ -180,8 +180,8 @@ macro_rules! physical {
             fn initialize(&mut self, ctx: &mut Context<'_>) {
                 place(ctx);
             }
-            fn fixed_update(&mut self, ctx: &mut Context<'_>, dt: f32) {
-                Physics3D::request(ctx, dt);
+            fn fixed_update(&mut self, ctx: &mut Context<'_>, _: f32) {
+                Physics3D::request(ctx);
             }
             fn stays_as_it_is(&self) -> bool {
                 true

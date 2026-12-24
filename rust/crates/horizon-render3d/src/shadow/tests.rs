@@ -15,7 +15,7 @@ use horizon_nanite::mesh3d::primitives;
 use self::rig::*;
 use self::room::{near_joints, room};
 use self::yard::*;
-use super::{BOX_CAP, Held, LOCAL_PAGES, LOCAL_STRIDE, PAGE_TEXELS, S_BOXES};
+use super::{BOX_CAP, LOCAL_PAGES, LOCAL_STRIDE, PAGE_TEXELS, S_BOXES};
 use crate::light::tests::Stage;
 use crate::material::textures::{MapArrays, MapKind, map_handle};
 use crate::{CookedTexture, GiMode, RenderWorld3D, TextureFormat3D};
@@ -398,12 +398,13 @@ fn work_over_the_limit_waits() {
 }
 
 /// Under many lamps far more pages wait than either limit lets through, and they lie all over the list of slots. Every frame
-/// still draws about as much as the limits allow, and not only the few pages that come early in both.
+/// still draws about as much as the limits allow, and not only the few pages that come early in both. It counts the work, since
+/// the pages can be a few heavy ones or many light ones, as the threads of the card happen to take them.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_crowd_that_waits_uses_the_whole_limit() {
     each("a_crowd_that_waits_uses_the_whole_limit", |name, gpu| {
-        /// So many pages of the usual weight fit into a frame's work, and more into its number of pages.
+        /// About so many pages of the usual weight fit into a frame's work, and more into its number of pages.
         const FIT: u32 = 16;
         const FRAMES: u32 = 40;
         let mut world = yard([2560, 1440], [8192, 8192]);
@@ -430,7 +431,7 @@ fn a_crowd_that_waits_uses_the_whole_limit() {
         view.cut = false;
         (view.settings.shadow_page_limit, view.settings.shadow_work_limit) = (128, limit);
         let movers: Vec<_> = (first..first + 1_000).collect();
-        let (mut fewest, mut drawn) = (u32::MAX, 0);
+        let (mut fewest, mut drawn, mut work) = (u32::MAX, 0, 0);
         for frame in 0..FRAMES + 20 {
             shift(&mut rig, &movers, Vec3::new(0.01, 0.0, 0.01));
             rig.draw();
@@ -438,12 +439,15 @@ fn a_crowd_that_waits_uses_the_whole_limit() {
             if frame >= 20 {
                 fewest = fewest.min(rig.drawn());
                 drawn += rig.drawn();
+                work += rig.work();
             }
         }
-        let mean = drawn as f32 / FRAMES as f32;
-        println!("{name}: {wanted} pages with {all} pairs, {limit} pairs fit, {mean:.1} pages a frame, at least {fewest}");
+        let [mean, work] = [drawn, work].map(|sum| sum as f32 / FRAMES as f32);
+        println!(
+            "{name}: {wanted} pages with {all} pairs, {limit} fit, {work:.0} drawn in {mean:.1} pages a frame, at least {fewest} pages"
+        );
         assert!(wanted > 1_000, "{name}: only {wanted} pages wait");
-        assert!(fewest > 0 && mean > FIT as f32 / 2.0, "{name}: {mean:.1} pages a frame, at least {fewest}");
+        assert!(fewest > 0 && work > limit as f32 / 2.0, "{name}: {work:.0} of {limit} drawn a frame, at least {fewest} pages");
     });
 }
 
@@ -462,6 +466,35 @@ fn pages_by_lamp(rig: &Rig) -> Vec<Page> {
         true
     });
     pages
+}
+
+/// Spots that shine up into the air light nothing that is seen. So the lamp below them has the same pages as without them, and
+/// none of its fine ones go to them, however strong they are.
+#[test]
+#[ignore = "needs a GPU"]
+fn spots_that_shine_elsewhere_take_no_pages() {
+    each("spots_that_shine_elsewhere_take_no_pages", |name, gpu| {
+        let pages = |spots: i32| {
+            let mut world = yard([1280, 720], POOL);
+            world.environment.flags &= !SUN_SHADOWS;
+            world.lights = vec![lamps()[0]];
+            let up = |i: i32| {
+                let at = Vec3::new(i as f32 * 2.0 - 7.0, 8.0, 3.0);
+                spot(at, at + Vec3::Y, 30.0, 30.0, Vec3::splat(100.0))
+            };
+            world.lights.extend((0..spots).map(up));
+            let mut rig = Rig::new(name, gpu.clone(), &meshes(), world);
+            (0..12).for_each(|_| rig.draw());
+            let mut pages: Vec<_> = pages_by_lamp(&rig).iter().map(|page| page.number).collect();
+            pages.sort_unstable();
+            pages
+        };
+        let alone = pages(0);
+        let finest = alone.iter().filter(|page| *page % LOCAL_STRIDE < 64).count();
+        println!("{name}: {} pages, {finest} of them fine", alone.len());
+        assert!(finest > 10, "{name}: {finest}");
+        assert_eq!(pages(8), alone, "{name}");
+    });
 }
 
 /// Two lamps glide, once with room for all of their pages in a frame and once with an eighth of it. Their shadows are those
@@ -485,7 +518,7 @@ fn lamps_that_move_keep_their_shadows() {
             view.settings.shadow_work_limit = limit;
             // The hurry after the opening is over.
             (0..2 * super::OPENS_IN).for_each(|_| rig.draw());
-            let (mut most, mut furthest) = (0, 0.0_f32);
+            let (mut most, mut behind) = (0, [0.0_f32; 2]);
             let (mut firsts, mut turns) = ([0; 2], [vec![], vec![]]);
             for frame in 0..60 {
                 for light in &mut rig.world.lights {
@@ -495,9 +528,8 @@ fn lamps_that_move_keep_their_shadows() {
                 most = most.max(rig.pairs());
                 for light in 0..2 {
                     let there = rig.world.lights[light].position;
-                    let Held { first, .. } = rig.shadow.locals.held()[light];
-                    let shown = rig.shadow.locals.held()[light].position();
-                    furthest = furthest.max(shown.distance(there.into()) / STEP.length());
+                    let (first, shown) = rig.lamp_on_show(light);
+                    behind[light] = behind[light].max(shown.distance(there.into()) / STEP.length());
                     if std::mem::replace(&mut firsts[light], first) != first {
                         turns[light].push(frame);
                     }
@@ -510,13 +542,17 @@ fn lamps_that_move_keep_their_shadows() {
                     }
                 }
             }
-            println!("{name}: {all} pairs for all, limit {limit}, at most {most}, at most {furthest:.1} frames behind");
+            println!("{name}: {all} pairs for all, limit {limit}, at most {most}, at most {behind:.1?} frames behind");
             println!("{name}: new shadows in frames {turns:?}");
             assert!(most < 2 * limit, "{name}: {most} pairs in a frame");
-            // Drawing takes at most twice as long as with full frames, and the answer that all is there three frames. The
-            // shadow on show is from the turn before.
-            let turn = if part == 1 { 1 } else { 2 * part } + 3;
-            assert!(furthest > 0.0 && furthest <= 2.0 * turn as f32, "{name}: {furthest} frames behind");
+            // With room for all of it a lamp is behind by the frame it is drawn in and the one in which the renderer hears of
+            // it. Drawn side by side with an eighth of the room, both were up to 32 frames behind. Now the one that looks larger
+            // is at least a quarter better than that, and the other one no worse.
+            let sizes = [0, 1].map(|light| rig.shadow.locals.size(light));
+            let near = usize::from(sizes[1] > sizes[0]);
+            let bounds = if part == 1 { [2.1; 2] } else { [24.1, 32.1] };
+            assert!(behind[near] <= bounds[0], "{name}: the near lamp is {} frames behind", behind[near]);
+            assert!(behind[1 - near] <= bounds[1], "{name}: the far lamp is {} frames behind", behind[1 - near]);
             let mut frames = 0;
             while rig.shadow.locals.is_late() || rig.drawn() > 0 {
                 rig.draw();
@@ -1221,6 +1257,33 @@ fn geometry_is_asked_for_after_a_rest() {
     });
 }
 
+/// The line in the log names the pages that never came to rest.
+#[test]
+fn the_log_says_what_waits() {
+    let mut state = vec![0; 1024];
+    // One page drawn from rough geometry, by the word that holds a bit for each slot.
+    (state[3], state[5], state[8], state[292]) = (2, 4, 1 << 2, 1);
+    let slots = [[0; 4], [8, 70, 70 << 20, 1], [9, 70, 66 << 20, 0], [10, 69, 0, 1], [11, 70, 0, 0]];
+    let line = super::what_waits(&state, &slots, "lamps late");
+    for part in ["In frame 70 3 pages", "4 new ones", "4 of 5 places", "2 pages drawn, 1 waited, 1 came", "lamps late", ": 1 7 0x1 70, 2 8 0x0 66"] {
+        assert!(line.contains(part), "{part} is missing in: {line}");
+    }
+}
+
+/// Without an answer from the GPU nobody waits for ever, and what moves or loads begins the wait anew.
+#[test]
+fn nobody_waits_for_ever() {
+    use super::still::{LONGEST, Still};
+    let mut still = Still::default();
+    still.stir(5);
+    assert!(still.waits(5) && still.waits(4 + LONGEST) && !still.waits(5 + LONGEST));
+    still.loads(300);
+    assert!(still.waits(299 + LONGEST) && !still.waits(300 + LONGEST));
+    assert!(still.gives_up(300 + LONGEST) && !still.gives_up(299 + LONGEST) && !still.gives_up(301 + LONGEST));
+    still.stir(2_000);
+    assert!(still.waits(2_000) && !still.waits(2_000 + LONGEST));
+}
+
 /// Draws until the passes rest, while all the geometry of the ball that is asked for comes after a frame. Pages that wait
 /// are looked at again every 16 frames, so this takes some rounds.
 fn rests_once_all_is_there(rig: &mut Rig, ball: &horizon_nanite::NaniteMesh, there: &mut [bool]) {
@@ -1555,6 +1618,88 @@ fn the_lit_image_has_the_shadows() {
         let path = format!("{folder}/lit_room-{}-1920x1080.rgba", rig.name);
         std::fs::write(&path, bytes).unwrap();
         println!("{path}");
+    });
+}
+
+/// The edge of a plate far above the floor is as soft as the disc of the sun makes it. In the lit image a pixel is as bright
+/// as the part of the disc that rays see from there, for an edge of a few pixels and for one of a hundred.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn soft_edges_are_as_wide_as_the_sun() {
+    crate::raster::hardware::rig::Rig::each(module_path!(), "soft_edges_are_as_wide_as_the_sun", |rig| {
+        let mut world = yard([1280, 720], [8192, 8192]);
+        world.views = vec![looking(Vec3::new(0.5, 5.0, 4.0), Vec3::ZERO, [1280, 720], [8192, 8192])];
+        world.instances.truncate(1);
+        // Its edge throws its shadow through the middle of the picture, at a slant.
+        let sun = Vec3::new(0.3, -1.0, 0.2);
+        let (height, turn) = (30.0, Quat::from_rotation_y(0.4));
+        let middle = turn * Vec3::new(-20.0, 0.0, 0.0) - sun * height;
+        world.instances.push(instance(BOX, middle, turn, Vec3::new(40.0, 0.02, 60.0)));
+        world.environment.sun_direction = sun.normalize().into();
+        world.environment.sun_color = [1000.0; 3];
+        let mut stage = Stage::new(&rig, world.views[0].clone());
+        assert_eq!(stage.cook(&primitives::cuboid(Vec3::ONE)), BOX);
+        stage.world.instances = world.instances.clone();
+        stage.world.materials = vec![GpuMaterial { base_color: [0.8, 0.8, 0.8, 1.0], ..Default::default() }];
+        stage.world.instance_materials = vec![0; 2];
+        let scene = Rays::new(&world);
+        let side = sun.normalize().any_orthonormal_vector();
+        let other = side.cross(sun.normalize());
+        // How far above a surface the shadow map is asked, in parts of the distance to the camera. `sun_gap` takes three pixels
+        // against surfaces that shade themselves.
+        let crate::Projection3D::Perspective { fov } = world.views[0].camera.projection else { panic!("a flat camera") };
+        let lift = 3.0 * 2.0 * (fov.to_radians() * 0.5).tan() / 720.0;
+        let mut found = vec![];
+        for degrees in [0.1f32, 0.265, 1.0] {
+            let slope = degrees.to_radians().tan();
+            world.environment.sun_cos_radius = degrees.to_radians().cos();
+            stage.world.environment = world.environment;
+            stage.settle(&rig);
+            let shaded = stage.shoot(&rig).hdr;
+            stage.world.environment.flags &= !SUN_SHADOWS;
+            let open = stage.shoot(&rig).hdr;
+            let mut random = Random(5);
+            let (mut points, mut sum, mut worst) = (0, 0.0, 0.0f32);
+            for _ in 0..200_000 {
+                let pixel = [1278.0, 718.0].map(|side| 1 + (random.unit() * side) as u32);
+                // The four times four pixels that are counted lie around the corner of this one, and the lift moves all of the
+                // edge by about a pixel. Here it is about how soft the edge is, so the rays start there too.
+                let [Some((position, normal)), Some((next, _))] = [pixel, pixel.map(|p| p + 1)].map(|p| scene.seen(&world, p))
+                else {
+                    continue;
+                };
+                let position = (position + next) * 0.5;
+                let start = position + normal * position.distance(world.views[0].camera.position) * lift;
+                let reached = |radius: f32, angle: f32| {
+                    let way = side * (angle.cos() * radius) + other * (angle.sin() * radius) - sun.normalize();
+                    scene.first(start, way * 1000.0, 1.0).is_none()
+                };
+                // Where the whole rim of the disc is seen, or nothing of it, there is no soft edge.
+                let rim = (0..8).filter(|i| reached(slope, *i as f32 * std::f32::consts::FRAC_PI_4)).count();
+                if rim % 8 == 0 {
+                    continue;
+                }
+                // Evenly over the disc.
+                let open_to = |i: &i32| reached(((*i as f32 + 0.5) / 256.0).sqrt() * slope, *i as f32 * 2.399_963);
+                let right = (0..256).filter(open_to).count() as f32 / 256.0;
+                if !(0.02..0.98).contains(&right) {
+                    continue;
+                }
+                let at = (pixel[1] * 1280 + pixel[0]) as usize;
+                let off = shaded[at].x / open[at].x - right;
+                (points, sum, worst) = (points + 1, sum + off * off, worst.max(off.abs()));
+                if points == 2_000 {
+                    break;
+                }
+            }
+            let error = (sum / points as f32).sqrt();
+            println!("{}, a sun of {degrees} degrees: {error:.3} off at {points} points, at most {worst:.2}", rig.name);
+            found.push((points, error));
+        }
+        // Sixteen pixels with one read each and a search each are 0.08, 0.14 and 0.16 off, and these reads with an endlessly
+        // fine map 0.04, 0.02 and 0.01. The edge of the smallest sun is only some texels wide, and with those it is 0.05.
+        let right = |((points, error), most): (&(i32, f32), f32)| *points >= 1_000 && *error < most;
+        assert!(found.iter().zip([0.06, 0.05, 0.05]).all(right), "{}: {found:?}", rig.name);
     });
 }
 

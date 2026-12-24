@@ -15,6 +15,9 @@ use crate::{Camera, RenderWorld3D};
 const CALM: u32 = 8;
 /// They run once after this many frames all the same, because finer geometry that arrives changes what pixels want.
 const LOOK_AGAIN: u32 = 32;
+/// After so many frames in which nothing was new, nobody waits for the shadows any more. By then every page has been drawn
+/// many times over, and only a page that never comes to rest is left. The passes go on for it.
+pub const LONGEST: u32 = 600;
 
 #[derive(Default)]
 pub struct Still {
@@ -24,6 +27,8 @@ pub struct Still {
     sun: ([f32; 3], bool),
     /// The recorded frame that last had something new in it.
     since: u32,
+    /// The same, or the last with geometry on its way.
+    busy: u32,
     /// Frames in a row without the passes.
     skipped: u32,
     /// The recorded frame the GPU was last asked about.
@@ -49,11 +54,26 @@ impl Still {
 
     /// Something is new in the recorded frame `clock`.
     pub fn stir(&mut self, clock: u32) {
-        (self.since, self.skipped) = (clock, 0);
+        (self.since, self.busy, self.skipped) = (clock, clock, 0);
+    }
+
+    /// Geometry is on its way in the recorded frame `clock`.
+    pub fn loads(&mut self, clock: u32) {
+        self.busy = self.busy.max(clock);
+    }
+
+    /// Whether pages may still be waiting in the recorded frame `clock`.
+    pub fn waits(&self, clock: u32) -> bool {
+        !self.is_calm() && clock.saturating_sub(self.busy) < LONGEST
+    }
+
+    /// Whether the wait ends in the recorded frame `clock` though the shadows have not come to rest.
+    pub fn gives_up(&self, clock: u32) -> bool {
+        !self.is_calm() && clock.checked_sub(self.busy) == Some(LONGEST)
     }
 
     /// Nothing has been new for a while, and the GPU had nothing left to draw in any of the frames since then.
-    pub fn is_calm(&self) -> bool {
+    fn is_calm(&self) -> bool {
         let answer = self.answer.load(Ordering::Acquire);
         let (at, count) = ((answer >> 32) as u32, answer as u32);
         at >= self.since.saturating_add(CALM) && count >= CALM * self.views.len() as u32

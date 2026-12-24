@@ -6,7 +6,7 @@ pub mod textures;
 
 use std::sync::Arc;
 
-use horizon_nanite::gpu::{CLASS_CLEARCOAT, CLASS_FOLIAGE, CLASS_PROTOTYPE, CLASS_STANDARD, CLASS_UNLIT, CLASSES, GpuMaterial, GpuView, MATERIAL_SLOPE_ACCENT};
+use horizon_nanite::gpu::{CLASS_CLEARCOAT, CLASS_FOLIAGE, CLASS_GROUND, CLASS_PROTOTYPE, CLASS_STANDARD, CLASS_UNLIT, CLASSES, GpuMaterial, GpuView, MATERIAL_SLOPE_ACCENT};
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess};
 
 use self::textures::{MapArrays, MapError, map_bindings};
@@ -16,7 +16,7 @@ use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::pass::*;
 use crate::resources::*;
-use crate::shaders::{CLASSIFY, COMMON, GEOMETRY, PROTOTYPE, RESOLVE, SHADE, TYPES, WIND};
+use crate::shaders::{CLASSIFY, COMMON, GEOMETRY, GROUND, PROTOTYPE, RESOLVE, SHADE, TYPES, WIND};
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
@@ -46,13 +46,15 @@ const SHADE_GROUPS: &[&[BindGroupLayoutEntry]] = &[
     &map_bindings(C),
 ];
 
-const fn shade_pass(entry: &'static str) -> PassDesc {
+const SHADE_SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, WIND, RESOLVE, PROTOTYPE, SHADE];
+
+const fn shade_pass(entry: &'static str, shader: &'static [&'static str]) -> PassDesc {
     PassDesc {
         entry,
         also: &[],
         kind: PassKind::IndirectCompute,
         max_storage: 8,
-        shader: &[COMMON, TYPES, GEOMETRY, WIND, RESOLVE, PROTOTYPE, SHADE],
+        shader,
         groups: SHADE_GROUPS,
     }
 }
@@ -67,17 +69,18 @@ pub const PASSES: &[PassDesc] = &[
         groups: &[&[texture_uint(1, C)], GEOMETRY_GROUP, &[storage(0, C), storage(1, C), storage_mut(2, C)]],
     },
     // In the order of `SHADED`.
-    shade_pass("cs_shade_standard"),
-    shade_pass("cs_shade_prototype"),
-    shade_pass("cs_shade_clearcoat"),
-    shade_pass("cs_shade_unlit"),
-    shade_pass("cs_shade_foliage"),
+    shade_pass("cs_shade_standard", SHADE_SHADER),
+    shade_pass("cs_shade_prototype", SHADE_SHADER),
+    shade_pass("cs_shade_clearcoat", SHADE_SHADER),
+    shade_pass("cs_shade_unlit", SHADE_SHADER),
+    shade_pass("cs_shade_foliage", SHADE_SHADER),
+    shade_pass("cs_shade_ground", &[COMMON, TYPES, GEOMETRY, WIND, RESOLVE, PROTOTYPE, SHADE, GROUND]),
     PassDesc {
         entry: "cs_motion",
         also: &[],
         kind: PassKind::Compute,
         max_storage: 5,
-        shader: &[COMMON, TYPES, GEOMETRY, WIND, RESOLVE, PROTOTYPE, SHADE],
+        shader: SHADE_SHADER,
         groups: &[&[uniform::<GpuView>(0, C), texture_uint(1, C), written(6, MOTION_FORMAT), texture_depth(9, C)], GEOMETRY_GROUP],
     },
 ];
@@ -85,9 +88,11 @@ pub const PASSES: &[PassDesc] = &[
 /// Where [`PASSES`] holds each entry point.
 const CLASSIFY_PASS: usize = 0;
 const SHADE_PASS: usize = 1;
-const MOTION_PASS: usize = 6;
+const GROUND_PASS: usize = 6;
+const MOTION_PASS: usize = 7;
 /// Classes that have a shader here.
-const SHADED: [u32; MOTION_PASS - SHADE_PASS] = [CLASS_STANDARD, CLASS_PROTOTYPE, CLASS_CLEARCOAT, CLASS_UNLIT, CLASS_FOLIAGE];
+const SHADED: [u32; MOTION_PASS - SHADE_PASS] =
+    [CLASS_STANDARD, CLASS_PROTOTYPE, CLASS_CLEARCOAT, CLASS_UNLIT, CLASS_FOLIAGE, CLASS_GROUND];
 
 /// Pixels of a tile each way.
 const TILE: u32 = 8;
@@ -251,9 +256,10 @@ impl Material {
             gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source })
         };
         let (classify, shade) = (module("classify.wgsl", CLASSIFY_PASS), module("shade.wgsl", SHADE_PASS));
+        let ground = module("ground.wgsl", GROUND_PASS);
         let stages = at_once(PASSES.len(), |at| match at {
             CLASSIFY_PASS => Stage::new(gpu, &PASSES[at], &classify, &[]),
-            _ => Stage::new(gpu, &PASSES[at], &shade, &[("FIXED_SUN", f64::from(u8::from(sun)))]),
+            _ => Stage::new(gpu, &PASSES[at], if at == GROUND_PASS { &ground } else { &shade }, &[("FIXED_SUN", f64::from(u8::from(sun)))]),
         });
         Self {
             stages,

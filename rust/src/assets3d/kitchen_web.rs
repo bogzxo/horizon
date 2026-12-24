@@ -12,11 +12,13 @@ use std::sync::{Arc, Mutex};
 use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 
+use super::key::shipped_mask;
 use super::packed::{PackedIndex, PackedTexture, tell_of_wind};
 use super::service::{CookStats, Lanes, Live, locked};
 use super::{
     AssetPath, CookFailure, CookedMesh, Keep, Mender, MeshSource, PACKED_INDEX, TextureFile, TextureKind, TextureSource,
 };
+use crate::components3d::GroundPaint;
 use crate::content::fetch::{Part, fetch_part};
 use crate::render3d::nanite::mesh3d::import::ModelOutline;
 use crate::render3d::nanite::page::{ByteRange, StreamedMesh};
@@ -27,6 +29,8 @@ const FIRST: usize = 32 << 10;
 /// Milliseconds until a request that failed is made again. Each pause is twice as long as the one before.
 const PAUSE: i32 = 250;
 const TRIES: u32 = 4;
+/// More than the largest mask of a ground has as a picture.
+const MOST_OF_A_MASK: usize = 256 << 20;
 
 /// What a job promises.
 pub(super) type Answer<T> = Pin<Box<dyn Future<Output = Result<T, CookFailure>>>>;
@@ -113,6 +117,15 @@ impl Kitchen {
 
     pub fn outline(&self, path: &AssetPath) -> Result<ModelOutline, CookFailure> {
         self.packed.outline(path).ok_or_else(|| CookFailure::NotPacked { what: path.as_str().into() })
+    }
+
+    /// The mask of a ground lies among the cooked files as it is.
+    pub fn mask(self: &Arc<Self>, path: &AssetPath, _: &Live) -> Answer<Arc<GroundPaint>> {
+        let file = self.root.join(shipped_mask(path));
+        Box::pin(async move {
+            let part = fetch(&file, 0, MOST_OF_A_MASK, false).await?;
+            GroundPaint::read(&part.bytes, glam::Vec2::ONE).map(Arc::new).map_err(|why| failure(&file, why))
+        })
     }
 
     /// Only names it. [`TextureFile::fetch`] brings the levels.

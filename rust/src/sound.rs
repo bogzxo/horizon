@@ -199,7 +199,7 @@ mod imp {
         /// Mixes deterministically into `output` when no real-time audio device is open. While paused (by the
         /// application or the host) it writes silence and leaves the mixer where it was.
         pub fn mix_offline(&self, output: &mut [f32]) -> Result<bool, AudioError> {
-            if self.device.is_open() {
+            if self.device.is_wanted() {
                 return Err(AudioError::Device(
                     "cannot run deterministic offline mix while an output device is open".into(),
                 ));
@@ -226,7 +226,8 @@ mod imp {
         }
 
         fn activate_for_host(&mut self, run_mode: RunMode) {
-            if self.offline_locked || self.device.is_open() || self.device.is_stopped() {
+            // One that waits for its output is kept, or everything that plays would end.
+            if self.offline_locked || self.device.is_wanted() || self.device.is_stopped() {
                 return;
             }
             let should_open = match self.config.mode {

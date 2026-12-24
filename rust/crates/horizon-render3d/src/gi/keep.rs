@@ -1,22 +1,29 @@
 //! Finished light on its way to a file and back, so that a scene doesn't start dark.
 //!
-//! A file belongs to volumes of probes and to the light in the scene. What stands in the scene is only known when all of it
+//! Each volume has a file of its own, so another one that is moved or added leaves it as it is. A file belongs to the volume, to
+//! the sun and the sky, and to the lamps that reach into it. What stands in the scene is only known when all of it
 //! is loaded, and by then the light has long been shown. So the file also says what stood there, and if that is something
-//! else now, all probes are drawn again.
+//! else now, the probes that see it are drawn again.
+//!
+//! Many probes take minutes, so their light is written from time to time while it isn't finished. Such a file has how far each
+//! probe is as well, and the next start goes on from there as if nothing had been in between.
 
-use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use bytemuck::{Pod, Zeroable};
-use glam::Vec4;
-use horizon_nanite::gpu::{GpuEnvironment, GpuLight, INSTANCE_VISIBLE};
+use glam::Vec3;
+use horizon_nanite::gpu::{GpuEnvironment, GpuLight};
 
+use super::sight::Ball;
+use super::stood::Known;
+use super::work::Around;
 use super::{COLUMNS, Field, SIGHT_WORDS, TILE};
 use crate::resources::Gpu;
-use crate::{LightProbeVolume, LightStore, PageJobs, RenderWorld3D};
+use crate::{LightProbeVolume, LightStore, PageJobs};
 
 /// Goes up when the same scene gives other light than before, or the file has another layout.
-const VERSION: u32 = 4;
+const VERSION: u32 = 6;
 const MAGIC: [u8; 8] = *b"HLIGHT\0\0";
 
 #[repr(C)]
@@ -25,10 +32,36 @@ struct Header {
     magic: [u8; 8],
     version: u32,
     probes: u32,
-    content: [u64; 2],
+    /// How many [`Known`] are at the end.
+    things: u32,
+    /// 1 when no probe has anything left to do.
+    finished: u32,
+    /// Rounds that were added because light still changed.
+    added: u32,
+    pad: u32,
 }
 
-/// Bytes of the places, the sight and the light of so many probes, one behind the other.
+/// How far a probe is, everything that `Probe` knows but its volume.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct Progress {
+    pub at: [f32; 3],
+    /// Its yes and no, a bit for each.
+    pub is: u32,
+    /// `waited`, `left` and `moves`.
+    pub times: [u8; 4],
+    pub light: f32,
+    pub change: f32,
+    pub pad: u32,
+    pub around: Around,
+}
+
+/// The light of one probe as it is in the image, without what lies between its rows there.
+const LIGHT: usize = (TILE * TILE) as usize * 8;
+const LINE: usize = TILE as usize * 8;
+const SIGHT: usize = SIGHT_WORDS as usize * 4;
+
+/// Bytes of the places, the sight and the light of so many probes on the card, one behind the other.
 fn parts(probes: u32) -> [u64; 3] {
     let rows = u64::from(probes.div_ceil(COLUMNS).max(1));
     let probes = u64::from(probes.max(1));
@@ -38,22 +71,61 @@ fn parts(probes: u32) -> [u64; 3] {
 const ROW: u64 = (COLUMNS * TILE) as u64 * 8;
 const _: () = assert!(ROW.is_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64));
 
-/// What a file is found by.
-pub fn name(volumes: &[LightProbeVolume], environment: &GpuEnvironment, lights: &[GpuLight]) -> Vec<u8> {
+/// Where each line of a probe's light begins in the image.
+fn lines(index: u32) -> impl Iterator<Item = usize> {
+    let (column, row) = ((index % COLUMNS) as usize, (index / COLUMNS * TILE) as usize);
+    (0..TILE as usize).map(move |line| (row + line) * ROW as usize + column * LINE)
+}
+
+/// Pieces of `count` probes that stand in one row of the image both from `from` and from `to` on, as offset and length.
+fn runs(from: u32, to: u32, count: u32) -> impl Iterator<Item = (u32, u32)> {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        let left = |first: u32| COLUMNS - (first + at) % COLUMNS;
+        let long = (count - at).min(left(from)).min(left(to));
+        let run = (at, long);
+        at += long;
+        (long > 0).then_some(run)
+    })
+}
+
+/// Where a probe's light begins in the image, in texels.
+fn corner(index: u32) -> wgpu::Origin3d {
+    wgpu::Origin3d { x: index % COLUMNS * TILE, y: index / COLUMNS * TILE, z: 0 }
+}
+
+/// The balls that lamps reach which only one of the lists has. `None` when one of them reaches everything.
+pub fn other_lamps(before: &[GpuLight], now: &[GpuLight]) -> Option<Vec<Ball>> {
+    let gone = before.iter().filter(|light| !now.contains(light));
+    let new = now.iter().filter(|light| !before.contains(light));
+    gone.chain(new)
+        .map(|light| light.range.is_finite().then(|| Ball { center: light.position.into(), radius: light.range.max(0.0) }))
+        .collect()
+}
+
+/// Whether a lamp shines on anything in a volume, with a cell around it, because its probes light what stands just outside.
+fn reaches(light: &GpuLight, volume: &LightProbeVolume) -> bool {
+    let to = volume.rotation.inverse() * (Vec3::from(light.position) - volume.position);
+    let beside = (to.abs() - volume.half_extent - volume.spacing).max(Vec3::ZERO);
+    // Also when it has no end, or a place that is no number.
+    !(beside.length() > light.range)
+}
+
+/// What the file of a volume is found by.
+pub fn name(volume: &LightProbeVolume, environment: &GpuEnvironment, lights: &[GpuLight]) -> Vec<u8> {
     let mut name = VERSION.to_le_bytes().to_vec();
-    for v in volumes {
-        let LightProbeVolume { entity: _, position, rotation, half_extent, spacing, blend: _, priority } = *v;
-        let numbers = [position.to_array(), half_extent.to_array(), [spacing, priority as f32, 0.0]];
-        name.extend_from_slice(bytemuck::bytes_of(&numbers));
-        name.extend_from_slice(bytemuck::bytes_of(&rotation.to_array()));
-    }
+    let LightProbeVolume { entity: _, position, rotation, half_extent, spacing, blend: _, priority: _ } = *volume;
+    name.extend_from_slice(bytemuck::bytes_of(&[position.to_array(), half_extent.to_array(), [spacing, 0.0, 0.0]]));
+    name.extend_from_slice(bytemuck::bytes_of(&rotation.to_array()));
     name.extend_from_slice(bytemuck::bytes_of(environment));
-    name.extend_from_slice(bytemuck::cast_slice(lights));
+    for light in lights.iter().filter(|light| reaches(light, volume)) {
+        name.extend_from_slice(bytemuck::bytes_of(light));
+    }
     name
 }
 
 /// Mixes bytes into a number. Two of them with other starts are enough to tell scenes apart, nobody forges any.
-fn mixed(start: u64, bytes: &[u8]) -> u64 {
+pub fn mixed(start: u64, bytes: &[u8]) -> u64 {
     let mut sum = start;
     for piece in bytes.chunks(8) {
         let mut word = [0; 8];
@@ -70,41 +142,32 @@ pub fn mesh_name(mesh: &dyn horizon_nanite::MeshAsset) -> u64 {
     mixed(mixed(1, bytemuck::bytes_of(mesh.header())), &first)
 }
 
-/// What stands in the world. The order of the instances and the numbers of meshes and materials don't matter, because they
-/// depend on what was loaded first.
-pub fn content(world: &RenderWorld3D, meshes: &[u64]) -> [u64; 2] {
-    let mut sum = [0u64; 2];
-    for instance in world.instances.iter().filter(|i| i.flags & INSTANCE_VISIBLE != 0) {
-        let mesh = meshes.get(instance.mesh as usize).copied().unwrap_or(0);
-        let first = world.instance_materials.get(instance.material_base as usize);
-        let material = first.and_then(|at| world.materials.get(*at as usize));
-        for (seed, sum) in (1u64..).zip(&mut sum) {
-            let mut one = mixed(seed ^ mesh, bytemuck::bytes_of(&instance.world));
-            if let Some(material) = material {
-                one = mixed(one, bytemuck::bytes_of(&material.base_color));
-                one = mixed(one, bytemuck::bytes_of(&material.emissive));
-                one = mixed(one, bytemuck::bytes_of(&material.reserved));
-            }
-            *sum = sum.wrapping_add(one);
-        }
-    }
-    sum
-}
-
 const WAITS: u8 = 0;
 const READY: u8 = 1;
 const FAILED: u8 = 2;
 
-/// The light of a field that is being read back.
+/// What of a volume goes into its file besides the light.
+pub struct Part {
+    pub name: Vec<u8>,
+    /// The number of its first probe.
+    pub first: u32,
+    pub finished: bool,
+    pub added: u32,
+    pub probes: Vec<Progress>,
+    pub things: Vec<Known>,
+}
+
+/// The light of a field that is being read back, for the files of some of its volumes.
 pub struct Saving {
-    name: Vec<u8>,
-    header: Header,
+    parts: Vec<Part>,
+    /// Probes of the whole field.
+    probes: u32,
     buffer: wgpu::Buffer,
     state: Arc<AtomicU8>,
 }
 
 impl Saving {
-    pub fn start(gpu: &Gpu, field: &Field, name: Vec<u8>, content: [u64; 2]) -> Self {
+    pub fn start(gpu: &Gpu, field: &Field, volumes: Vec<Part>) -> Self {
         let probes = field.grids.iter().map(super::Grid::len).sum();
         let [places, sight, light] = parts(probes);
         let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -116,7 +179,8 @@ impl Saving {
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         encoder.copy_buffer_to_buffer(&field.places, 0, &buffer, 0, places);
         encoder.copy_buffer_to_buffer(&field.sight, 0, &buffer, places, sight);
-        let layout = wgpu::TexelCopyBufferLayout { offset: places + sight, bytes_per_row: Some(ROW as u32), rows_per_image: None };
+        let layout =
+            wgpu::TexelCopyBufferLayout { offset: places + sight, bytes_per_row: Some(ROW as u32), rows_per_image: None };
         let texture = &field.light.texture;
         encoder.copy_texture_to_buffer(
             texture.as_image_copy(),
@@ -129,7 +193,7 @@ impl Saving {
         buffer.map_async(wgpu::MapMode::Read, .., move |result| {
             told.store(if result.is_ok() { READY } else { FAILED }, Ordering::Release);
         });
-        Self { name, header: Header { magic: MAGIC, version: VERSION, probes, content }, buffer, state }
+        Self { parts: volumes, probes, buffer, state }
     }
 
     /// Hands the light over once it is there. Says whether it is done.
@@ -138,9 +202,9 @@ impl Saving {
             WAITS => return false,
             READY => {
                 if let Ok(bytes) = self.buffer.get_mapped_range(..) {
-                    let file = [bytemuck::bytes_of(&self.header), &bytes[..]].concat();
-                    let (name, store) = (std::mem::take(&mut self.name), store.clone());
-                    jobs.start(Box::new(move || store.save(&name, file)));
+                    let files: Vec<_> = self.parts.drain(..).map(|part| file_of(part, self.probes, &bytes)).collect();
+                    let store = store.clone();
+                    jobs.start(Box::new(move || files.into_iter().for_each(|(name, file)| store.save(&name, file))));
                 }
                 self.buffer.unmap();
             }
@@ -150,79 +214,166 @@ impl Saving {
     }
 }
 
-/// Puts the light of a file into a field. Gives where each probe stands with 1 for one that counts, and what stood in the
-/// scene. Nothing if the file is none of these probes.
-pub fn load(gpu: &Gpu, field: &Field, file: &[u8]) -> Option<(Vec<Vec4>, [u64; 2])> {
+/// The name and the file of a volume, from the bytes of a whole field.
+fn file_of(part: Part, all: u32, bytes: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let count = part.probes.len();
+    let [places, sight, _] = parts(all).map(|bytes| bytes as usize);
+    let (first, light) = (part.first as usize, &bytes[places + sight..]);
+    let header = Header {
+        magic: MAGIC,
+        version: VERSION,
+        probes: count as u32,
+        things: part.things.len() as u32,
+        finished: part.finished.into(),
+        added: part.added,
+        pad: 0,
+    };
+    let things: &[u8] = bytemuck::cast_slice(&part.things);
+    let mut file = Vec::with_capacity(size_of::<Header>() + count * EACH + things.len());
+    file.extend_from_slice(bytemuck::bytes_of(&header));
+    file.extend_from_slice(bytemuck::cast_slice(&part.probes));
+    file.extend_from_slice(&bytes[first * 16..][..count * 16]);
+    file.extend_from_slice(&bytes[places + first * SIGHT..][..count * SIGHT]);
+    for index in part.first..part.first + count as u32 {
+        lines(index).for_each(|at| file.extend_from_slice(&light[at..][..LINE]));
+    }
+    file.extend_from_slice(things);
+    (part.name, file)
+}
+/// Bytes of a probe in a file.
+const EACH: usize = size_of::<Progress>() + 16 + SIGHT + LIGHT;
+
+/// What a file says of a volume.
+pub struct Kept {
+    pub finished: bool,
+    pub added: u32,
+    pub probes: Vec<Progress>,
+    pub things: Vec<Known>,
+}
+
+/// Puts the light of a file into the part of a field that begins with probe `first`. Nothing if the file isn't one of so many
+/// probes, or isn't finished and `finished` is asked for.
+pub fn load(gpu: &Gpu, field: &Field, [first, count]: [u32; 2], file: &[u8], finished: bool) -> Option<Kept> {
     let (header, rest) = file.split_at_checked(size_of::<Header>())?;
     let header: Header = bytemuck::pod_read_unaligned(header);
-    let probes = field.grids.iter().map(super::Grid::len).sum();
-    let sizes = parts(probes).map(|bytes| bytes as usize);
-    let fits = Header { content: header.content, magic: MAGIC, version: VERSION, probes } == header;
-    if !fits || rest.len() != sizes.iter().sum::<usize>() {
+    let fits = Header { magic: MAGIC, version: VERSION, probes: count, ..header } == header;
+    if !fits
+        || rest.len() != count as usize * EACH + header.things as usize * size_of::<Known>()
+        || finished && header.finished == 0
+    {
         return None;
     }
-    let (places, rest) = rest.split_at(sizes[0]);
-    let (sight, light) = rest.split_at(sizes[1]);
-    gpu.queue.write_buffer(&field.places, 0, places);
-    gpu.queue.write_buffer(&field.sight, 0, sight);
-    let texture = &field.light.texture;
-    let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(ROW as u32), rows_per_image: None };
-    gpu.queue.write_texture(texture.as_image_copy(), light, layout, texture.size());
-    Some((bytemuck::pod_collect_to_vec(places), header.content))
+    let (probes, rest) = rest.split_at(count as usize * size_of::<Progress>());
+    let (places, rest) = rest.split_at(count as usize * 16);
+    let (sight, rest) = rest.split_at(count as usize * SIGHT);
+    let (light, things) = rest.split_at(count as usize * LIGHT);
+    gpu.queue.write_buffer(&field.places, u64::from(first) * 16, places);
+    gpu.queue.write_buffer(&field.sight, u64::from(first) * SIGHT as u64, sight);
+    for (at, long) in runs(first, first, count) {
+        // Side by side in the image, one behind the other in the file.
+        let tiles = &light[at as usize * LIGHT..][..long as usize * LIGHT];
+        let line = |line: usize| tiles.chunks_exact(LIGHT).flat_map(move |tile| tile[line * LINE..][..LINE].iter().copied());
+        let image: Vec<u8> = (0..TILE as usize).flat_map(line).collect();
+        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(long * LINE as u32), rows_per_image: None };
+        let to = wgpu::TexelCopyTextureInfo { origin: corner(first + at), ..field.light.texture.as_image_copy() };
+        let size = wgpu::Extent3d { width: long * TILE, height: TILE, depth_or_array_layers: 1 };
+        gpu.queue.write_texture(to, &image, layout, size);
+    }
+    Some(Kept {
+        finished: header.finished != 0,
+        added: header.added,
+        probes: bytemuck::pod_collect_to_vec(probes),
+        things: bytemuck::pod_collect_to_vec(things),
+    })
+}
+
+/// Takes what the probes of a volume have found from one field into another. Each of `volumes` is the number of its first
+/// probe there and here, and how many it has.
+pub fn carry(gpu: &Gpu, from: &Field, to: &Field, volumes: &[[u32; 3]]) {
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    for &[there, here, count] in volumes {
+        for (old, new, each) in [(&from.places, &to.places, 16), (&from.sight, &to.sight, SIGHT as u64)] {
+            let [there, here, bytes] = [there, here, count].map(|probes| u64::from(probes) * each);
+            encoder.copy_buffer_to_buffer(old, there, new, here, bytes);
+        }
+        for (at, long) in runs(there, here, count) {
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo { origin: corner(there + at), ..from.light.texture.as_image_copy() },
+                wgpu::TexelCopyTextureInfo { origin: corner(here + at), ..to.light.texture.as_image_copy() },
+                wgpu::Extent3d { width: long * TILE, height: TILE, depth_or_array_layers: 1 },
+            );
+        }
+    }
+    gpu.queue.submit([encoder.finish()]);
 }
 
 #[cfg(test)]
 mod tests {
-    use horizon_nanite::gpu::{GpuInstance, GpuMaterial};
-
     use super::*;
 
-    fn world(order: [usize; 2]) -> RenderWorld3D {
-        let one = |at: usize| GpuInstance {
-            world: [[at as f32 + 1.0; 4]; 3],
-            flags: INSTANCE_VISIBLE,
-            mesh: at as u32,
-            material_base: at as u32,
-            ..Zeroable::zeroed()
-        };
-        let red = GpuMaterial { base_color: [1.0, 0.0, 0.0, 1.0], ..Default::default() };
-        RenderWorld3D {
-            instances: order.map(one).to_vec(),
-            instance_materials: vec![0, 1],
-            materials: vec![GpuMaterial::default(), red],
-            ..Default::default()
-        }
-    }
-
     #[test]
-    fn a_scene_is_known_again_in_another_order_and_not_with_something_moved() {
-        let first = content(&world([0, 1]), &[7, 8]);
-        assert_eq!(first, content(&world([1, 0]), &[7, 8]));
-        assert_ne!(first, content(&world([0, 1]), &[7, 9]));
-        let mut other = world([0, 1]);
-        other.instances[0].world[0][3] += 0.5;
-        assert_ne!(first, content(&other, &[7, 8]));
-        other = world([0, 1]);
-        other.materials[1].base_color[1] = 0.5;
-        assert_ne!(first, content(&other, &[7, 8]));
-    }
-
-    #[test]
-    fn a_file_is_found_by_the_light_and_the_volumes() {
+    fn a_file_is_found_by_its_volume_and_the_light_there() {
         let volume = LightProbeVolume {
             entity: 3,
-            position: glam::Vec3::ONE,
+            position: Vec3::ONE,
             rotation: glam::Quat::IDENTITY,
-            half_extent: glam::Vec3::ONE,
+            half_extent: Vec3::ONE,
             spacing: 1.0,
             blend: 0.5,
             priority: 0,
         };
         let noon = GpuEnvironment { sun_color: [9.0; 3], ..Default::default() };
-        let first = name(&[volume], &noon, &[]);
-        assert_eq!(first, name(&[LightProbeVolume { entity: 4, blend: 1.0, ..volume }], &noon, &[]));
-        assert_ne!(first, name(&[LightProbeVolume { spacing: 2.0, ..volume }], &noon, &[]));
-        assert_ne!(first, name(&[volume], &GpuEnvironment::default(), &[]));
-        assert_ne!(first, name(&[volume], &noon, &[Zeroable::zeroed()]));
+        let lamp = |x: f32| GpuLight { position: [x, 1.0, 1.0], range: 4.0, ..Zeroable::zeroed() };
+        let first = name(&volume, &noon, &[]);
+        assert_eq!(first, name(&LightProbeVolume { entity: 4, blend: 1.0, priority: 7, ..volume }, &noon, &[]));
+        assert_ne!(first, name(&LightProbeVolume { spacing: 2.0, ..volume }, &noon, &[]));
+        assert_ne!(first, name(&volume, &GpuEnvironment::default(), &[]));
+        // The volume ends at 2 m, there is a cell of 1 m around it, and the lamp reaches 4 m.
+        assert_ne!(first, name(&volume, &noon, &[lamp(6.9)]));
+        assert_eq!(first, name(&volume, &noon, &[lamp(7.1)]));
+        assert_ne!(name(&volume, &noon, &[lamp(3.0)]), name(&volume, &noon, &[lamp(3.5)]));
+    }
+
+    #[test]
+    fn a_file_has_the_light_of_its_own_probes() {
+        let all = 150;
+        let [places, sight, light] = parts(all).map(|bytes| bytes as usize);
+        let mut field = vec![0u8; places + sight + light];
+        for index in 0..all {
+            field[index as usize * 16] = index as u8;
+            field[places + index as usize * SIGHT] = index as u8;
+            for (line, at) in lines(index).enumerate() {
+                field[places + sight + at] = index as u8 ^ line as u8;
+            }
+        }
+        // It begins in the first row of the image and ends in the third.
+        let (first, count) = (60, 80);
+        let probes = vec![Progress::zeroed(); count];
+        let things = vec![Known::zeroed(); 5];
+        let part = Part { name: vec![7], first, finished: true, added: 3, probes, things };
+        let (name, file) = file_of(part, all, &field);
+        assert_eq!((name, file.len()), (vec![7], size_of::<Header>() + count * EACH + 5 * size_of::<Known>()));
+        let rest = &file[size_of::<Header>() + count * size_of::<Progress>()..];
+        for at in 0..count {
+            let index = first as u8 + at as u8;
+            assert_eq!([rest[at * 16], rest[count * 16 + at * SIGHT]], [index; 2]);
+            let tile = &rest[count * (16 + SIGHT) + at * LIGHT..][..LIGHT];
+            assert!((0..TILE as usize).all(|line| tile[line * LINE] == index ^ line as u8), "{at}");
+        }
+    }
+
+    #[test]
+    fn runs_stay_in_a_row_on_both_sides() {
+        for (from, to, count) in [(0, 0, 200), (60, 3, 150), (5, 69, 1), (64, 0, 64), (9, 9, 0)] {
+            let mut next = 0;
+            for (at, long) in runs(from, to, count) {
+                assert_eq!(at, next);
+                for first in [from + at, to + at] {
+                    assert_eq!(first / COLUMNS, (first + long - 1) / COLUMNS, "{from} {to} {at}");
+                }
+                next += long;
+            }
+            assert_eq!(next, count);
+        }
     }
 }

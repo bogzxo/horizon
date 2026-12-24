@@ -2,7 +2,7 @@
 
 use twox_hash::XxHash3_64;
 
-use super::CookId;
+use super::{AssetPath, CookId};
 use crate::render3d::nanite::{BUILDER_VERSION, CookOptions, HMESH_VERSION};
 
 /// Goes up when the same source gives another record, triangle mesh or texture than before. The cooker of the
@@ -12,6 +12,11 @@ const SERVICE_VERSION: u32 = 3;
 /// See [`RECORD`](super::cache::RECORD). A texture in blocks lies beside its picture, with its number in the extension.
 pub const BC7: &str = "2.bc7";
 pub const BC5: &str = "2.bc5";
+
+/// What the mask of a ground is called among the cooked files of a finished game, which reads it as it is.
+pub(crate) fn shipped_mask(path: &AssetPath) -> String {
+    format!("mask-{}.png", Key::new("mask").part(path.as_str().as_bytes()).finish())
+}
 
 /// Collects what goes into a cooked file. Every part has its length in front, so parts cannot run together.
 pub struct Key(blake3::Hasher);

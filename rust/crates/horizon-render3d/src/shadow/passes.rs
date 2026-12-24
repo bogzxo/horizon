@@ -112,6 +112,7 @@ pub const PASSES: &[PassDesc] = &[
     compute("cs_under", 3, PAGES, &[PLAIN, &[], &[], &[STATE, SLOTS, ORDERS]]),
     compute("cs_rank", 4, PAGES, &[PLAIN, &[], &[], &[STATE, MASKS, SLOTS, TABLE]]),
     compute("cs_collect", 5, PAGES, &[PLAIN, &[], &[], &[STATE, MASKS, SLOTS, ORDERS, TABLE]]),
+    compute("cs_follow", 3, PAGES, &[PLAIN, &[], &[], &[STATE, TABLE]]),
     compute("cs_answers", 1, PAGES, &[PLAIN, &[], &[], &[TABLE]]),
     compute(
         "cs_sizes",
@@ -211,23 +212,24 @@ pub const ASSIGN: usize = 11;
 pub const UNDER: usize = 12;
 pub const RANK: usize = 13;
 pub const COLLECT: usize = 14;
-pub const ANSWERS: usize = 15;
-pub const SIZES: usize = 16;
-pub const GROUPS_SEEN: usize = 17;
-pub const INSTANCES: usize = 18;
-pub const NODES: usize = 19;
-pub const CLUSTERS: usize = 20;
-pub const EXPAND: usize = 21;
-pub const TRIANGLES: usize = 22;
+pub const FOLLOW: usize = 15;
+pub const ANSWERS: usize = 16;
+pub const SIZES: usize = 17;
+pub const GROUPS_SEEN: usize = 18;
+pub const INSTANCES: usize = 19;
+pub const NODES: usize = 20;
+pub const CLUSTERS: usize = 21;
+pub const EXPAND: usize = 22;
+pub const TRIANGLES: usize = 23;
 /// Under the movers: pages set back to nothing, and pages copied from the atlas.
-pub const CLEAR_UNDER: usize = 23;
-pub const FILL: usize = 24;
+pub const CLEAR_UNDER: usize = 24;
+pub const FILL: usize = 25;
 /// In the atlas: pages set back to nothing, and pages copied from under the movers.
-pub const CLEAR: usize = 25;
-pub const OVER: usize = 26;
+pub const CLEAR: usize = 26;
+pub const OVER: usize = 27;
 /// Whole clusters, then triangles of clusters that reach far, then triangles that are cut. Of each the opaque ones
 /// and the masked ones. For both atlases.
-pub const DRAWS: usize = 27;
+pub const DRAWS: usize = 28;
 
 pub enum Pipeline {
     Compute(wgpu::ComputePipeline),

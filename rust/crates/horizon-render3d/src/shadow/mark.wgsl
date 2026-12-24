@@ -51,8 +51,15 @@ fn taken_in(s: Strongest, value: f32) -> Strongest {
     return Strongest(s.a, put_for(s.b, b, value));
 }
 
-/// What a lamp sends to a point this far away, without its cone and the way the surface faces, which nobody knows here.
-fn sent(light: MarkLight, d2: f32) -> f32 {
+/// What a lamp sends to a point, `from_light` from it, without the way the surface faces, which nobody knows here. Outside its
+/// cone it is nothing. Otherwise spots that shine elsewhere take the fine pages from the lamps that light the point.
+fn sent(light: MarkLight, from_light: vec3<f32>) -> f32 {
+    if shadow_views[light.first].kind != 2u {
+        // The view of a spot is a little wider than its cone.
+        let clip = shadow_views[light.first].view_proj * vec4<f32>(from_light, 1.0);
+        if length(clip.xy) >= clip.w { return 0.0; }
+    }
+    let d2 = dot(from_light, from_light);
     let share = d2 / (light.range * light.range);
     let window = max(1.0 - share * share, 0.0);
     return abs(light.candela) * window * window / max(d2, max(light.source_radius * light.source_radius, 1e-4));
@@ -127,8 +134,7 @@ fn cs_mark(
             bits &= bits - 1u;
             // It counts once, whether or not it has moved.
             if light.candela < 0.0 { continue; }
-            let from_light = position - light.position;
-            let here = sent(light, dot(from_light, from_light));
+            let here = sent(light, position - light.position);
             all_sent += here;
             strongest = taken_in(strongest, here);
         }
@@ -147,7 +153,7 @@ fn cs_mark(
             let seen_by = local_view(light.first, from_light);
             let clip = shadow_views[seen_by].view_proj * vec4<f32>(from_light, 1.0);
             if clip.w <= clip.z || any(abs(clip.xy) >= vec2<f32>(clip.w)) { continue; }
-            let here = sent(light, dot(from_light, from_light));
+            let here = sent(light, from_light);
             let share = here / max(all_sent, 1e-20);
             if share < NO_SHARE { continue; }
             let weak = select(max(log2(FULL_SHARE / share), 0.0), f32(LAMP_LEVELS), here < sixth);

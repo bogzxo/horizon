@@ -80,6 +80,17 @@ fn log_3d(gpu: &GraphicsDevice, caps: Caps3D) {
     );
 }
 
+/// Lets the callbacks of a device run, for whatever draws frames. When the driver says at this place that the device is
+/// lost, wgpu panics, where its other functions only report the error. The callback for a lost device has run by then,
+/// so the next frame finds out, and the program goes on with another device.
+pub fn poll(device: &wgpu::Device, how: wgpu::PollType) -> Option<wgpu::PollStatus> {
+    unless_it_panics(|| device.poll(how).ok())
+}
+
+fn unless_it_panics<T>(work: impl FnOnce() -> Option<T>) -> Option<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).ok().flatten()
+}
+
 #[derive(Debug, Clone)]
 pub struct GraphicsDevice {
     pub adapter: wgpu::Adapter,

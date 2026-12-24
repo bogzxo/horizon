@@ -11,13 +11,14 @@ use serde::{Deserialize, Serialize};
 
 use super::cache::{self, Digests, RECORD, digest, file_failure, mark_used, opened, remove_unused, sealed};
 use super::flatten::flatten;
-use super::key::{BC5, BC7, Key};
+use super::key::{BC5, BC7, Key, shipped_mask};
 use super::packed::{PackedIndex, PackedTexture, tell_of_wind};
 use super::service::{CookStats, Lanes, Live, locked};
 use super::texture::{self, TextureFile, TextureKind, TextureSource};
 use super::shipped::{self, open_mesh};
 use super::{AssetPath, CACHE_DIRECTORY, CookFailure, CookId, CookedMesh, Keep, Mender, MeshSource, SHARED_CACHE};
 use crate::blockout3d::shape;
+use crate::components3d::GroundPaint;
 use crate::desktop::PlatformPaths;
 use crate::render3d::nanite::mesh3d::TriMesh;
 use crate::render3d::nanite::mesh3d::import::{
@@ -420,6 +421,20 @@ impl Kitchen {
         self.cook_picture(source, kind, live)
     }
 
+    /// A mask of ground, as it is in its file.
+    pub fn mask(&self, path: &AssetPath, live: &Live) -> Answer<Arc<GroundPaint>> {
+        let (name, bytes) = match self.main_file(path, live) {
+            Ok((_, name, bytes)) => (name, bytes),
+            // A finished game has it among the cooked files.
+            Err(why) => {
+                let shipped = shipped::read(&self.root.join(CACHE_DIRECTORY).join(shipped_mask(path)));
+                (path.as_str().to_owned(), shipped.map_err(|_| why)?)
+            }
+        };
+        let paint = GroundPaint::read(&bytes, glam::Vec2::ONE);
+        paint.map(Arc::new).map_err(|why| cache::file_failure(Path::new(&name), why))
+    }
+
     fn cook_picture(
         self: &Arc<Self>,
         source: &TextureSource,
@@ -443,6 +458,10 @@ impl Kitchen {
                     height: 1,
                     pixels: vec![255; 4],
                 })
+            }
+            TextureSource::Heights { orm, height } => {
+                let of = |path: &AssetPath| (!path.is_empty()).then(|| read(path)).transpose();
+                texture::with_heights(source.title(), of(orm)?, of(height)?)?
             }
         };
         live.report(0.3);

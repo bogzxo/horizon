@@ -32,6 +32,8 @@ const OCCLUSION_RADIUS: f32 = 1.5;
 /// The most a slice may reach to each side, as a share of the image's height. Close to the camera the radius shrinks to it.
 const OCCLUSION_REACH: f32 = 0.25;
 const BLOOM_LEVELS: u32 = 6;
+/// The weights of all of them together, 1, 0.6, 0.6² and so on. `bloom.wgsl` has the 0.6.
+const GLOW_IN_ALL: f32 = 2.383;
 /// Where the passes after TAA find the image: in one of the two histories or in `ViewResources::hdr`.
 const HDR: usize = 2;
 
@@ -242,7 +244,7 @@ impl Post {
             keep_history: (view.goes_on && view.resolved.is_some_and(|f| ctx.frame.wrapping_sub(f) == 1)).into(),
             stride: stride(shortest),
             threshold: settings.bloom_threshold.max(0.0),
-            bloom_intensity: if switches[2] { settings.bloom_intensity } else { 0.0 },
+            bloom_intensity: if switches[2] { settings.bloom_intensity / GLOW_IN_ALL } else { 0.0 },
             curve: curve(environment.tone_map) as u32,
             ev100: settings.exposure_ev100,
             memory: settings.taa_memory.into(),

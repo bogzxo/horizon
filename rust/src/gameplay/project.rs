@@ -196,7 +196,8 @@ impl Pack {
         Ok(pack)
     }
 
-    /// The files that were left in the pack, each with the place where it begins and its size.
+    /// The files that were left in the pack, each with the place where it begins and its size. Who reads there has to
+    /// notice damaged bytes itself: only [`unpack`](Self::unpack) compares a file with its sum.
     pub fn left(&self) -> impl Iterator<Item = (&str, u64, u64)> {
         self.left.iter().map(|(name, entry)| (name.as_str(), entry.offset, entry.length))
     }

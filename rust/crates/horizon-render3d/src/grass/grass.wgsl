@@ -249,11 +249,19 @@ fn fs_grass_ground(@builtin(position) at: vec4<f32>) -> Fallen {
     let above = abs(p.y + view.camera_pos.y - here.height) / (0.4 * field.blade_height);
     if above >= 1.0 { discard; }
     let much = cover(here) * (1.0 - smoothstep(0.8, 1.0, far)) * (1.0 - smoothstep(0.5, 1.0, above));
-    if 1.0 - exp(-2.5 * much) <= 0.02 + 0.96 * noise(place * 11.0, 91u) { discard; }
+    let hidden = (1.0 - exp(-2.5 * much) - 0.12) / 0.88;
+    if hidden <= 0.0 { discard; }
     // Strands that are smaller than a pixel would flicker.
     let pixel = 2.0 * distance / (view.viewport.y * length(vec3<f32>(view.view_proj[0].y, view.view_proj[1].y, view.view_proj[2].y)));
-    let lying = max(strands(place, vec2<f32>(0.9, 0.436), 92u), strands(place, vec2<f32>(-0.3, 0.954), 93u));
-    let bright = 0.4 + 1.0 * mix(0.6, lying, 1.0 - smoothstep(0.002, 0.006, pixel));
+    let fine = 1.0 - smoothstep(0.002, 0.006, pixel);
+    // None of them is straight. Those on top hide the darker ones under them, or the two would look woven.
+    let bent = place + 0.09 * vec2<f32>(noise(place * 4.0, 94u), noise(place * 4.0, 95u));
+    let top = strands(bent, vec2<f32>(0.9, 0.436), 92u);
+    let below = strands(bent, vec2<f32>(0.42, 0.907), 93u);
+    let lying = mix(0.5, mix(0.65 * below, top, smoothstep(0.4, 0.55, top)), fine);
+    // Where the grass ends the strands end one by one.
+    if hidden <= 0.02 + 0.96 * mix(noise(place * 11.0, 91u), 1.0 - lying, 0.5) { discard; }
+    let bright = 0.55 + 0.8 * lying;
     let light = light_under(much);
     let color = mix(field.root, field.tip.rgb, 0.3) * DRY * bright * light.x;
     return Fallen(vec4<f32>(sqrt(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0))), 0.0), vec4<f32>(1.0, light.y, 0.0, leaf_with(light.z)));
@@ -283,7 +291,8 @@ fn fs_grass(in: Blade) -> Written {
     // The layout of shade.wgsl. A blade is a leaf and lets light through, or a meadow against the sun would be black.
     out.color = vec4<f32>(sqrt(color), 0.0);
     out.normal = pack2x16snorm(select(folded, p, n.z >= 0.0));
-    out.params = vec4<f32>(0.6, light.y, THROUGH, leaf_with(light.z));
+    // The blades around it stand before the bright sky near the horizon, which is most of what an upright blade mirrors.
+    out.params = vec4<f32>(0.6, light.y, THROUGH, leaf_with(0.6 * light.z * light.z));
     out.emissive = vec4<f32>(0.0);
     let before = in.position + in.blown + view.camera_pos - view.prev_camera_pos;
     out.motion = pack2x16float(motion_from(vec4<f32>(before, 1.0), vec4<f32>(in.position, 1.0)));

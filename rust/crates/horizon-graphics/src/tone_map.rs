@@ -22,7 +22,8 @@ pub enum ToneMap {
     Reinhard = 1,
     /// The fitted ACES film curve: contrast in the middle, highlights that go to white.
     Aces = 2,
-    /// The AgX base curve: gentle highlights that lose colour as film does.
+    /// AgX: gentle highlights that lose colour as film does, with some contrast around middle grey. Its base curve
+    /// alone is meant to be graded afterwards, and looks flat and chalky without that.
     Agx = 3,
 }
 
@@ -67,7 +68,8 @@ impl ToneMap {
                 let logs = (AGX_IN * light)
                     .max(Vec3::splat(1e-10))
                     .to_array()
-                    .map(|v| ((v.log2() + 12.47393) / 16.5).clamp(0.0, 1.0));
+                    .map(|v| (v.log2() + 12.47393) / 16.5)
+                    .map(|v| (AGX_GREY + (v - AGX_GREY) * AGX_CONTRAST).clamp(0.0, 1.0));
                 let x = Vec3::from_array(logs);
                 let (x2, x4) = (x * x, x * x * x * x);
                 let curve = x4 * x2 * 15.5 - x4 * x * 40.14 + x4 * 31.96 - x2 * x * 6.868
@@ -81,6 +83,11 @@ impl ToneMap {
         mapped.clamp(Vec3::ZERO, Vec3::ONE).powf(1.0 / 2.2)
     }
 }
+
+/// Where a grey of 0.18 lies between the darkest and the brightest light that AgX knows.
+const AGX_GREY: f32 = 0.60606;
+/// How much further from it everything else gets. 1 is the base curve. `TONE_MAP_WGSL` has both numbers too.
+const AGX_CONTRAST: f32 = 1.2;
 
 const AGX_IN: Mat3 = Mat3::from_cols_array(&[
     0.842479, 0.0423283, 0.0423757, 0.0784336, 0.878469, 0.0784336, 0.0792237, 0.0791661, 0.879143,
@@ -119,7 +126,8 @@ fn tone_map_linear(light: vec3<f32>, kind: u32) -> vec3<f32> {
             vec3<f32>(-0.0990298, -0.0989612, 1.15107),
         );
         let logs = log2(max(to_agx * light, vec3<f32>(1e-10)));
-        let x = clamp((logs + 12.47393) / 16.5, vec3<f32>(0.0), vec3<f32>(1.0));
+        // Contrast around middle grey, which stays where it is.
+        let x = clamp(0.60606 + ((logs + 12.47393) / 16.5 - 0.60606) * 1.2, vec3<f32>(0.0), vec3<f32>(1.0));
         let x2 = x * x;
         let x4 = x2 * x2;
         let curve = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x
@@ -151,6 +159,16 @@ mod tests {
         assert_eq!(ToneMap::None.apply(Vec3::splat(3.0)), Vec3::splat(3.0));
     }
 
+    /// Without it a street at noon looked as if through a dusty window.
+    #[test]
+    fn agx_has_contrast_and_leaves_middle_grey_where_it_is() {
+        let shown = |light: f32| ToneMap::Agx.apply_linear(Vec3::splat(light)).y;
+        assert!((shown(0.18) - 0.497).abs() < 0.003, "{}", shown(0.18));
+        // Two stops down and two up. The base curve has 0.266 and 0.738 there.
+        let (dark, bright) = (shown(0.045), shown(0.72));
+        assert!((0.21..0.24).contains(&dark) && (0.77..0.80).contains(&bright), "{dark} {bright}");
+    }
+
     #[test]
     fn names_round_trip() {
         for kind in ToneMap::ALL {
@@ -168,19 +186,7 @@ mod tests {
             ToneMap::Aces => {
                 (light * (light * 2.51 + 0.03)) / (light * (light * 2.43 + 0.59) + 0.14)
             }
-            ToneMap::Agx => {
-                let logs = (AGX_IN * light)
-                    .max(Vec3::splat(1e-10))
-                    .to_array()
-                    .map(|v| ((v.log2() + 12.47393) / 16.5).clamp(0.0, 1.0));
-                let x = Vec3::from_array(logs);
-                let (x2, x4) = (x * x, x * x * x * x);
-                let curve = x4 * x2 * 15.5 - x4 * x * 40.14 + x4 * 31.96 - x2 * x * 6.868
-                    + x2 * 0.4298
-                    + x * 0.1191
-                    - 0.00232;
-                return (AGX_OUT * curve).clamp(Vec3::ZERO, Vec3::ONE);
-            }
+            ToneMap::Agx => unreachable!("it has got its contrast since"),
         };
         mapped.clamp(Vec3::ZERO, Vec3::ONE).powf(1.0 / 2.2)
     }
@@ -205,7 +211,7 @@ mod tests {
 
     #[test]
     fn tone_map_2d_is_bit_identical() {
-        for kind in ToneMap::ALL {
+        for kind in [ToneMap::None, ToneMap::Reinhard, ToneMap::Aces] {
             for color in samples() {
                 assert_eq!(bits(kind.apply(color)), bits(apply_before(kind, color)), "{kind:?} {color}");
             }
@@ -233,27 +239,8 @@ fn tone_map(color: vec3<f32>, kind: u32) -> vec3<f32> {
     var mapped = light;
     if (kind == 1u) {
         mapped = light * (1.0 + light / 16.0) / (1.0 + light);
-    } else if (kind == 2u) {
-        mapped = (light * (light * 2.51 + 0.03)) / (light * (light * 2.43 + 0.59) + 0.14);
     } else {
-        let to_agx = mat3x3<f32>(
-            vec3<f32>(0.842479, 0.0423283, 0.0423757),
-            vec3<f32>(0.0784336, 0.878469, 0.0784336),
-            vec3<f32>(0.0792237, 0.0791661, 0.879143),
-        );
-        let from_agx = mat3x3<f32>(
-            vec3<f32>(1.19688, -0.0528969, -0.0529716),
-            vec3<f32>(-0.0980209, 1.1519, -0.0980435),
-            vec3<f32>(-0.0990298, -0.0989612, 1.15107),
-        );
-        let logs = log2(max(to_agx * light, vec3<f32>(1e-10)));
-        let x = clamp((logs + 12.47393) / 16.5, vec3<f32>(0.0), vec3<f32>(1.0));
-        let x2 = x * x;
-        let x4 = x2 * x2;
-        let curve = 15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x
-            + 0.4298 * x2 + 0.1191 * x - 0.00232;
-        // The curve already ends in display values.
-        return clamp(from_agx * curve, vec3<f32>(0.0), vec3<f32>(1.0));
+        mapped = (light * (light * 2.51 + 0.03)) / (light * (light * 2.43 + 0.59) + 0.14);
     }
     return pow(clamp(mapped, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
 }
@@ -339,7 +326,9 @@ fn tone_map(color: vec3<f32>, kind: u32) -> vec3<f32> {
                 let before = on_the_gpu(&gpu, BEFORE_WGSL, "tone_map").await;
                 let after = on_the_gpu(&gpu, TONE_MAP_WGSL, "tone_map").await;
                 assert_eq!(before.len(), samples().len() * 16);
-                let differ = before.iter().zip(&after).filter(|(a, b)| a != b).count();
+                // AgX is the last one and has got its contrast since.
+                let same = samples().len() * 4 * 3;
+                let differ = before[..same].iter().zip(&after).filter(|(a, b)| a != b).count();
                 assert_eq!(differ, 0, "{:?}", gpu.adapter.get_info().backend);
 
                 // The shader and the CPU agree on linear light too.

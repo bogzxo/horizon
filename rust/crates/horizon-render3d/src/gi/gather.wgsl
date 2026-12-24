@@ -5,11 +5,13 @@ struct Gather {                       // 96 bytes, uniform
     counts: vec3<u32>, index: u32,    // probes along each axis; its own number
     cell: vec3<u32>, slot: u32,       // where it is in the grid; where its answer goes
 }
-struct Answer {                       // 48 bytes
+struct Answer {                       // 144 bytes
     // Share of directions with backs; distance of the nearest back and front; the mean light from everywhere, any unit.
     backs: f32, back: f32, front: f32, light: f32,
     to_back: vec3<f32>, pad1: f32,
     to_front: vec3<f32>, pad2: f32,
+    // How far it sees at most in each of 16 pieces of each face, four to a word. See `code_of`.
+    far: array<u32, 24>,
 }
 @group(0) @binding(0) var<uniform> gather: Gather;
 @group(0) @binding(1) var<storage, read> faces: array<f32>;
@@ -140,6 +142,12 @@ fn cs_probe_sight(@builtin(global_invocation_id) id: vec3<u32>) {
 var<workgroup> found: array<vec3<f32>, 64>;      // backs, nearest back, nearest front
 var<workgroup> pixels: array<vec2<u32>, 64>;
 var<workgroup> nearest: vec3<f32>;               // the same of all
+var<workgroup> farthest: array<atomic<u32>, 96>; // of each piece of the faces
+
+/// A distance in a byte, which grows by 4.4 % from one to the next. It is rounded up. 255 is 3 km and everything beyond.
+fn code_of(distance: f32) -> u32 {
+    return u32(clamp(ceil(log2(max(distance, 0.05) / 0.05) * 16.0), 0.0, 255.0));
+}
 
 fn way_of(pixel: u32) -> vec3<f32> {
     let face = pixel / (SIDE * SIDE);
@@ -176,6 +184,8 @@ fn cs_probe_place(@builtin(local_invocation_index) local: u32) {
     var at = vec2<u32>(BLOCKS);
     for (var pixel = local; pixel < BLOCKS; pixel += 64u) {
         let distance = faces[pixel];
+        let piece = pixel / (SIDE * SIDE) * 16u + pixel / (SIDE * 16u) % 4u * 4u + pixel % SIDE / 16u;
+        atomicMax(&farthest[piece], code_of(abs(distance)));
         if distance < 0.0 {
             if -distance <= mine.y * AS_NEAR { at.x = min(at.x, pixel); }
         } else if distance <= mine.z * AS_NEAR { at.y = min(at.y, pixel); }
@@ -194,5 +204,16 @@ fn cs_probe_place(@builtin(local_invocation_index) local: u32) {
         light += dot(vec3<f32>(faces[at], faces[at + 1u], faces[at + 2u]), vec3<f32>(0.2126, 0.7152, 0.0722)) * share;
         all += share;
     }
-    answers[gather.slot] = Answer(mine.x / (4.0 * HALF_TURN), mine.y, mine.z, light / all, normalize(way_of(at.x)), 0.0, normalize(way_of(at.y)), 0.0);
+    let slot = gather.slot;
+    answers[slot].backs = mine.x / (4.0 * HALF_TURN);
+    answers[slot].back = mine.y;
+    answers[slot].front = mine.z;
+    answers[slot].light = light / all;
+    answers[slot].to_back = normalize(way_of(at.x));
+    answers[slot].to_front = normalize(way_of(at.y));
+    for (var word = 0u; word < 24u; word++) {
+        let first = word * 4u;
+        answers[slot].far[word] = atomicLoad(&farthest[first]) | (atomicLoad(&farthest[first + 1u]) << 8u)
+            | (atomicLoad(&farthest[first + 2u]) << 16u) | (atomicLoad(&farthest[first + 3u]) << 24u);
+    }
 }
