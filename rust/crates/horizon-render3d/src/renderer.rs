@@ -254,6 +254,8 @@ impl Render3D {
     pub fn encode(&mut self, encoder: &mut wgpu::CommandEncoder, world: &RenderWorld3D, layers: &mut GpuLayers) {
         let Some((scene, passes)) = &mut self.scene else { return };
         self.frame = self.frame.wrapping_add(1).max(1);
+        // The commands of the last frame are submitted.
+        self.gpu.inputs.free();
         self.views.truncate(world.views.len());
         self.uploads.lights(&self.gpu, scene, world);
         self.picks.ask(&self.gpu, world);

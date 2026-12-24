@@ -20,15 +20,38 @@ struct Block {
     bytes: Vec<u8>,
     /// What the card doesn't have yet.
     fresh: Range<usize>,
-    /// Places that are given out, in their order.
+    places: Places,
+}
+
+/// Which places of a block are given out.
+#[derive(Default)]
+struct Places {
+    /// In their order.
     taken: Vec<Range<u64>>,
+    /// Those of them that nobody has any more. Commands that were recorded before may still read them, and they see what is there
+    /// when they run. So nobody else gets them before those commands are submitted.
+    left: Vec<Range<u64>>,
+}
+
+impl Places {
+    fn take(&mut self, bytes: u64, room: u64) -> Option<Range<u64>> {
+        let (place, at) = gap(&self.taken, bytes, room)?;
+        self.taken.insert(place, at.clone());
+        Some(at)
+    }
+
+    fn free(&mut self) {
+        for one in self.left.drain(..) {
+            self.taken.retain(|other| *other != one);
+        }
+    }
 }
 
 /// All blocks of a device. Clones are the same ones.
 #[derive(Clone, Default)]
 pub struct Inputs(Arc<Mutex<Vec<Block>>>);
 
-/// A place for one uniform. It is given back when this is dropped.
+/// A place for one uniform. When this is dropped the place is given back, by the next [`Inputs::free`].
 pub struct Input {
     all: Inputs,
     block: usize,
@@ -39,6 +62,11 @@ pub struct Input {
 impl Inputs {
     fn blocks(&self) -> MutexGuard<'_, Vec<Block>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Gives out again what was dropped. Has to be called while no commands wait to be submitted.
+    pub fn free(&self) {
+        self.blocks().iter_mut().for_each(|block| block.places.free());
     }
 
     /// Sends what was written since the last time. Has to come before the commands that read it are submitted.
@@ -74,13 +102,13 @@ impl Input {
         let all = gpu.inputs.clone();
         let mut blocks = all.blocks();
         let shares = bytes <= SHARED / 16;
-        let found = blocks.iter().enumerate().find_map(|(number, block)| {
+        let found = blocks.iter_mut().enumerate().find_map(|(number, block)| {
             let room = block.bytes.len() as u64;
             // One that somebody had alone is good for the same size again.
             let fits = if room == SHARED { shares } else { room == bytes };
-            gap(&block.taken, bytes, room).filter(|_| fits).map(|(place, at)| (number, place, at))
+            fits.then(|| block.places.take(bytes, room)).flatten().map(|at| (number, at))
         });
-        let (number, place, at) = found.unwrap_or_else(|| {
+        let (number, at) = found.unwrap_or_else(|| {
             use wgpu::BufferUsages as U;
             let size = if shares { SHARED } else { bytes };
             let buffer = gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -89,11 +117,11 @@ impl Input {
                 usage: U::UNIFORM | U::COPY_DST | U::COPY_SRC,
                 mapped_at_creation: false,
             });
-            blocks.push(Block { buffer, bytes: vec![0; size as usize], fresh: 0..0, taken: vec![] });
-            (blocks.len() - 1, 0, 0..bytes)
+            let places = Places { taken: vec![0..bytes], left: vec![] };
+            blocks.push(Block { buffer, bytes: vec![0; size as usize], fresh: 0..0, places });
+            (blocks.len() - 1, 0..bytes)
         });
         let block = &mut blocks[number];
-        block.taken.insert(place, at.clone());
         let bytes = at.start as usize..at.end as usize;
         // What the last one left there.
         block.bytes[bytes.clone()].fill(0);
@@ -150,7 +178,7 @@ impl Input {
 impl Drop for Input {
     fn drop(&mut self) {
         let mut blocks = self.all.blocks();
-        blocks[self.block].taken.retain(|one| *one != self.at);
+        blocks[self.block].places.left.push(self.at.clone());
     }
 }
 
@@ -166,6 +194,19 @@ mod tests {
         assert_eq!(gap(&taken, 300, SHARED), Some((2, 768..1068)));
         assert_eq!(gap(&taken, 300, 1024), None);
         assert_eq!(gap(&taken[1..], 512, SHARED), Some((0, 0..512)));
+    }
+
+    /// A step may drop its input behind the commands that read it, and the step after it asks for one of the same size.
+    #[test]
+    fn a_place_that_was_left_waits_for_the_commands() {
+        let mut places = Places::default();
+        let one = places.take(100, SHARED).unwrap();
+        places.left.push(one.clone());
+        let two = places.take(100, SHARED).unwrap();
+        assert_ne!(one, two);
+        places.free();
+        assert_eq!(places.take(100, SHARED), Some(one));
+        assert_eq!(places.taken.len(), 2);
     }
 
     #[test]
