@@ -1441,6 +1441,66 @@ fn plant_places(rig: &Rig) -> Vec<(u32, u32)> {
     places
 }
 
+/// The large faces of a fir stay lit while a storm bends it under a low sun.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_fir_in_the_wind_has_no_patches_of_its_own() {
+    each("a_fir_in_the_wind_has_no_patches_of_its_own", |name, gpu| {
+        let fir = plant::fir();
+        let mut meshes = meshes();
+        meshes.push(fir.clone());
+        let mut world = yard([1280, 720], POOL);
+        world.instances.truncate(1);
+        world.lights.clear();
+        // 25 degrees above the ground, from behind the eye and from the side.
+        let sun = Vec3::new(-0.6, -0.42, -0.68).normalize();
+        world.environment.sun_direction = sun.to_array();
+        let foot = Vec3::new(-1.0, 0.0, 5.0);
+        let mut stands = instance(meshes.len() as u32 - 1, foot, Quat::IDENTITY, Vec3::ONE);
+        stands.flags |= crate::wind::tests::swaying(9, 0);
+        world.instances.push(stands);
+        let mut rig = Rig::new(name, gpu, &meshes, world);
+        (0..40).for_each(|_| rig.draw());
+        let mut random = Random(43);
+        let upright = plant::triangles(&fir, &stands, None);
+        // The same places on its faces at every moment, more of them on larger ones.
+        let area = |[a, b, c]: &[Vec3; 3]| (*b - *a).cross(*c - *a).length();
+        let largest = upright.iter().map(area).fold(0.0, f32::max);
+        let mut places = vec![];
+        while places.len() < 4_000 {
+            let at = (random.unit() * upright.len() as f32) as usize;
+            let (u, v) = (random.unit(), random.unit());
+            if u + v < 0.98 && random.unit() * largest < area(&upright[at]) {
+                places.push((at, u.max(0.01), v.max(0.01)));
+            }
+        }
+        // Places that nothing keeps the sun from, and how many of them are dark.
+        let [mut lit, mut dark] = [0; 2];
+        for moment in 0..30 {
+            rig.world.wind = crate::wind::Wind { direction: glam::Vec2::new(0.8, -0.6), strength: 1.0, time: 5.0 + 0.37 * f64::from(moment) };
+            rig.draw();
+            assert_eq!(rig.drawn(), 0, "{name}: pages were drawn because of the wind");
+            let bent = plant::triangles(&fir, &stands, Some(&rig.world.wind.table()));
+            let mut asked = vec![];
+            for (at, u, v) in &places {
+                let [a, b, c] = bent[*at];
+                let normal = (b - a).cross(c - a).normalize_or(Vec3::Y);
+                let normal = if normal.dot(a - foot.with_y(a.y)) < 0.0 { -normal } else { normal };
+                let point = Receiver { position: a + (b - a) * *u + (c - a) * *v, normal, light: NONE };
+                let open = !plant::blocked(&bent, point.position + normal * 0.03, -sun * 100.0);
+                if open && to_light(&rig.world, &point, 0.2).is_some() && in_view(&rig.world, point.position) {
+                    asked.push(point);
+                }
+            }
+            lit += asked.len();
+            dark += rig.ask(&asked).iter().filter(|answer| answer[0] < 0.5).count();
+        }
+        println!("{name}: {dark} of {lit} places on lit faces are dark");
+        assert!(lit > 10_000, "{name}: only {lit}");
+        assert!(dark * 100 < lit, "{name}: {dark} of {lit}");
+    });
+}
+
 /// A small wood gets places for its plants, gives them back when it is cut down, and does without some of them in an atlas that
 /// is too small. There its shadows are the same as long as there is no wind.
 #[test]
