@@ -84,15 +84,16 @@ fn lamp_read(first: u32, source_radius: f32, position: vec3<f32>, now: vec3<f32>
     return local_ratio(maps, from_light + shadow_spread(taps.edge, along, normal) * radius, normal, finest, far_off, level, push) <= 0.0;
 }
 
-/// What a pixel knows about the sun before it asks for its edge: how wide that is, and which answers it still can get.
-struct SunLook { normal: vec3<f32>, push: vec4<f32>, radius: f32, can_be: u32 }
+/// What a pixel knows about the sun before it asks for its edge: the level it reads, how wide the edge is, and which answers it still
+/// can get.
+struct SunLook { normal: vec3<f32>, level: u32, push: vec4<f32>, radius: f32, can_be: u32 }
 const SUN_OPEN = 1u; const SUN_CLOSED = 2u;
 
 /// Looks for what throws the shadow of the sun on a point, at its middle and at `SUN_BITS` places. They look together and all take
 /// the width they find. With a search each, those that found nothing drew a hard edge into the middle of a soft one.
 fn sun_look(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_radius: f32, places: array<vec2<f32>, 4>) -> SunLook {
     let normal = shadow_facing(shading, direction);
-    if !has_sun_shadow() { return SunLook(normal, vec4<f32>(0.0), 0.0, SUN_OPEN); }
+    if !has_sun_shadow() { return SunLook(normal, 0u, vec4<f32>(0.0), 0.0, SUN_OPEN); }
     var taps = places;
     let level = sun_level(position);
     let sharp = SHADOW_SHARP * shadow_views[level].texel_m;
@@ -113,13 +114,13 @@ fn sun_look(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_r
     let radius = clamp(slope * gaps / max(f32(found), 1.0) / axis, sharp, search);
     // In a wide shadow small holes give a little light that only the reads of the edge find, so nobody takes it for dark.
     let dark = found == SUN_BITS + 1u && radius <= 2.0 * sharp;
-    return SunLook(normal, push, radius, select(select(SUN_OPEN | SUN_CLOSED, SUN_CLOSED, dark), SUN_OPEN, found == 0u));
+    return SunLook(normal, level, push, radius, select(select(SUN_OPEN | SUN_CLOSED, SUN_CLOSED, dark), SUN_OPEN, found == 0u));
 }
 /// Whether the sun reaches a point, with a bit for each of the `SUN_BITS` places of the filter.
 fn sun_reads(position: vec3<f32>, look: SunLook, direction: vec3<f32>, places: array<vec2<f32>, 4>) -> u32 {
     if !has_sun_shadow() { return ALL_SUN; }
     var taps = places;
-    let edge_level = sun_filter_level(sun_level(position), look.radius);
+    let edge_level = sun_filter_level(look.level, look.radius);
     var lit = 0u;
     for (var i = 0u; i < SUN_BITS; i++) {
         let at = position + shadow_spread(taps[i], direction, look.normal) * look.radius;

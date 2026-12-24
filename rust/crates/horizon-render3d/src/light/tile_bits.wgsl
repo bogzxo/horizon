@@ -11,8 +11,9 @@
 // each lamp first, and all 64 invocations share that work. Where they all say the same, the other pixels take their word, and
 // where they don't, each asks for itself.
 //
-// For the sun each pixel first looks at five places for what throws a shadow. If none of the 320 in a tile found anything, it is
-// lit, and nobody asks for the four places of an edge. The same goes for a tile right behind something, where all found it.
+// For the sun each pixel first looks at five places for what throws a shadow. With `TRIAL_SUN_TILES` nobody asks for the four places
+// of an edge if none of the 320 in a tile found anything, because then it is lit. The same goes for a tile right behind something,
+// where all found it.
 //
 // The memory of the group isn't cleared for it, so it clears what it adds to.
 @group(0) @binding(15) var<storage, read_write> tile_lamps: array<u32>;
@@ -27,6 +28,8 @@ const SLOT_WORDS = 2u;
 /// For tests: every lamp of the froxels counts as one whose light can arrive, and each pixel asks for all of them and for the sun by itself.
 override ALL_LAMPS: bool = false;
 override EACH_ASKS: bool = false;
+/// Whether the pixels of a tile tell each other what they found of the sun, `sun_tiles` in trial.rs.
+const TRIAL_SUN_TILES = 0u;
 /// How much the normal of a pixel may differ from that of the reader beside it, as a cosine, and how far it may be from its plane, as
 /// a part of the way to the eye.
 const SAME_WAY = 0.7;
@@ -347,6 +350,7 @@ fn cs_tile_bits(
     let sun = environment.sun_direction;
     var sun_places: array<vec2<f32>, 4>;
     var look: SunLook;
+    let sun_alone = EACH_ASKS || TRIAL_SUN_TILES == 0u;
     if is_there && (environment.flags & SUN_SHADOWS) != 0u && any(environment.sun_color > vec3<f32>(0.0))
         && dot(sunny, sun) < TURNED_AWAY && !is_left_out(LEFT_SUN_SHADOW) {
         let least = dot(min(tile.normal_lo * sun, tile.normal_hi * sun), vec3<f32>(1.0));
@@ -355,7 +359,11 @@ fn cs_tile_bits(
             var all_places = SUN_TILE;
             sun_places = all_places[(pixel.x & 3u) | ((pixel.y & 3u) << 2u)];
             look = sun_look(mine.position, sunny, sun, environment.sun_cos_radius, sun_places);
-            if (atomicLoad(&sun_can_be) & look.can_be) != look.can_be { atomicOr(&sun_can_be, look.can_be); }
+            if sun_alone {
+                bits.x = sun_reads(mine.position, look, sun, sun_places) << LAMP_SUN;
+            } else if (atomicLoad(&sun_can_be) & look.can_be) != look.can_be {
+                atomicOr(&sun_can_be, look.can_be);
+            }
         }
     }
     if words != 0u {
@@ -381,9 +389,9 @@ fn cs_tile_bits(
     }
     workgroupBarrier();
 
-    if look.can_be != 0u {
+    if !sun_alone && look.can_be != 0u {
         let can_be = atomicLoad(&sun_can_be);
-        if can_be == (SUN_OPEN | SUN_CLOSED) || EACH_ASKS {
+        if can_be == (SUN_OPEN | SUN_CLOSED) {
             bits.x = sun_reads(mine.position, look, sun, sun_places) << LAMP_SUN;
         } else if can_be == SUN_OPEN {
             bits.x = ALL_SUN << LAMP_SUN;

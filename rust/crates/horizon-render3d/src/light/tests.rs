@@ -1018,6 +1018,7 @@ fn a_tile_finds_all_lamps_that_light_it() {
 fn tiles_without_an_edge_ask_less_for_the_sun() {
     Rig::each(module_path!(), "tiles_without_an_edge_ask_less_for_the_sun", |rig| {
         let shoot = |each: bool| {
+            crate::trial::SUN_TILES.set(1.0);
             // The lamp is out of reach of everything.
             let mut stage = leaf_and_lamps(&rig, vec![lamp(Vec3::new(0.0, 90.0, 0.0), Vec3::ONE, 1.0)]);
             if each {
@@ -1026,6 +1027,7 @@ fn tiles_without_an_edge_ask_less_for_the_sun() {
             (stage.shoot(&rig).hdr, stage.light_counts(&rig)[2].mean)
         };
         let [(alone, reads), (tiles, fewer)] = [true, false].map(shoot);
+        crate::trial::SUN_TILES.set(crate::trial::SUN_TILES.usual);
         let brightest = alone.iter().map(|p| p.max_element()).fold(0.0, f32::max);
         let off = |by: f32| alone.iter().zip(&tiles).filter(|(a, b)| (**a - **b).abs().max_element() > by * brightest).count();
         println!("{}: {} of {} px are others and {} clearly, {reads} reads for a pixel and then {fewer}", rig.name, off(1e-3), alone.len(), off(0.1));
