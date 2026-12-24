@@ -941,6 +941,49 @@ fn tiles_that_need_less_look_the_same() {
     });
 }
 
+/// A hill far behind the detail distance is drawn much coarser than its shadow maps are fine. What faces the sun there is lit.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn far_ground_does_not_shade_itself() {
+    use crate::trial::FAR_OFFSET;
+    Rig::each(module_path!(), "far_ground_does_not_shade_itself", |rig| {
+        let camera = looking(Vec3::new(0.0, 30.0, 0.0), Vec3::new(0.0, 10.0, -400.0));
+        let shaded = [0.0, 1.0].map(|grows| {
+            FAR_OFFSET.set(grows);
+            let mut stage = Stage::new(&rig, gi_view([640, 360], camera, GiMode::Off));
+            let settings = &mut stage.world.views[0].settings;
+            (settings.taa, settings.gtao, settings.detail_distance) = (false, false, 30.0);
+            let hill = stage.cook(&primitives::sphere(1.0, 192));
+            let grey = GpuMaterial { base_color: [0.5, 0.5, 0.5, 1.0], roughness: 1.0, ..Default::default() };
+            stage.place(hill, Vec3::new(0.0, -60.0, -400.0), Quat::IDENTITY, Vec3::splat(160.0), grey);
+            stage.world.environment = GpuEnvironment {
+                sun_direction: sun_from(20.0, 50.0),
+                sun_cos_radius: 0.265f32.to_radians().cos(),
+                sun_color: [100.0; 3],
+                flags: SUN_SHADOWS,
+                ..Default::default()
+            };
+            stage.settle(&rig);
+            // Until every page of the shadows is drawn.
+            for _ in 0..40 {
+                stage.shoot(&rig);
+            }
+            let with = stage.shoot(&rig).hdr;
+            stage.world.environment.flags = 0;
+            let without = stage.shoot(&rig).hdr;
+            // Where the sun only grazes the hill a shadow is right.
+            let most = without.iter().map(|light| light.y).fold(0.0, f32::max);
+            let facing: Vec<_> = with.iter().zip(&without).filter(|(_, without)| without.y > 0.3 * most).collect();
+            assert!(facing.len() > 5_000, "{}: only {} px face the sun", rig.name, facing.len());
+            let dark = facing.iter().filter(|(with, without)| with.y < 0.9 * without.y).count();
+            println!("{} far_offset {grows}: {dark} of {} px that face the sun are in a shadow", rig.name, facing.len());
+            dark as f32 / facing.len() as f32
+        });
+        FAR_OFFSET.set(FAR_OFFSET.usual);
+        assert!(shaded[1] < 0.002 && shaded[1] <= shaded[0], "{}: {shaded:?}", rig.name);
+    });
+}
+
 /// What is left out for measuring is what its name says and nothing else, and a frame that counts has the usual picture.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]

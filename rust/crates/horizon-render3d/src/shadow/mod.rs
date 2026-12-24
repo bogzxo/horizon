@@ -1043,6 +1043,10 @@ impl Shadow {
         (sampled[0].light, sampled[1].light) = (pixel.to_bits(), flat.into());
         sampled[2].light = geometry.to_bits();
         sampled[3].light = self.plants.into();
+        // Leaves keep their detail far away, and for them this is more than is needed. That only makes their own shade a
+        // little brighter.
+        let grows = if crate::trial::FAR_OFFSET.on() { crate::view::falloff(ctx.view.settings.detail_distance) } else { 0.0 };
+        sampled[4].light = grows.to_bits();
         state.geometry = geometry;
 
         let mut lights = 0;

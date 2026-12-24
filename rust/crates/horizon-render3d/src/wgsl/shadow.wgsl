@@ -15,7 +15,8 @@
 // table wraps round: bits 0..8 pages a side, 8..16 and 16..24 the column and row of the window's first page.
 // `light` of level 0 is the size of a pixel one metre away, as an f32, and `light` of level 1 is 1 when that
 // size is the same at every distance. `light` of level 2 is how far the drawn geometry may be off, like level 0.
-// `light` of level 3 is 0 while no plant sways.
+// `light` of level 3 is 0 while no plant sways. `light` of level 4 is one over the distance from which on that grows once more
+// with the distance, 0 for nowhere.
 const SUN_LEVELS = 10u;
 const SUN_PAGES = 32u;
 const SHADOW_PAGE = 128u;             // texels a side
@@ -78,8 +79,7 @@ fn shadow_texel(entry: u32, texel: vec2<u32>) -> vec2<u32> {
 /// How far a point is moved along its normal, so that it isn't in the shadow of its own surface. The map has
 /// the surface at its texels, in the light's level of detail, and the point lies on the camera's.
 fn shadow_offset(position: vec3<f32>, texel: f32) -> f32 {
-    let distance = select(length(position), 1.0, shadow_views[1].light == 1u);
-    return max(SHADOW_OFFSET * texel, 0.5 * texel + bitcast<f32>(shadow_views[2].light) * distance);
+    return max(SHADOW_OFFSET * texel, 0.5 * texel + shadow_level_of_detail(position));
 }
 
 fn sun_clip(level: u32, position: vec3<f32>) -> vec3<f32> {
@@ -446,7 +446,8 @@ const SHADOW_SHARP = 1.5;
 
 /// How far the drawn geometry may be off at a point.
 fn shadow_level_of_detail(position: vec3<f32>) -> f32 {
-    return bitcast<f32>(shadow_views[2].light) * select(length(position), 1.0, shadow_views[1].light == 1u);
+    let distance = select(length(position), 1.0, shadow_views[1].light == 1u);
+    return bitcast<f32>(shadow_views[2].light) * distance * max(distance * bitcast<f32>(shadow_views[4].light), 1.0);
 }
 /// The normal, or where it is turned away from the light the nearest one that isn't.
 fn shadow_facing(normal: vec3<f32>, along: vec3<f32>) -> vec3<f32> {

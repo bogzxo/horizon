@@ -170,7 +170,7 @@ fn travel(view: &View3D) -> u32 {
 }
 
 /// `GpuView::detail` for a [`Settings3D::detail_distance`](crate::Settings3D::detail_distance).
-fn falloff(distance: f32) -> f32 {
+pub(crate) fn falloff(distance: f32) -> f32 {
     if distance > 0.0 { 1.0 / distance.max(1e-3) } else { 0.0 }
 }
 
