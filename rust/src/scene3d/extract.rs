@@ -941,8 +941,10 @@ impl Extractor3D {
                 else {
                     continue;
                 };
-                let outer = light.outer_angle.clamp(0.1, 89.0);
-                let inner = light.inner_angle.clamp(0.0, outer);
+                // A script may have divided nothing by nothing.
+                let number = |angle: f32| if angle.is_nan() { 0.0 } else { angle };
+                let outer = number(light.outer_angle).clamp(0.1, 89.0);
+                let inner = number(light.inner_angle).clamp(0.0, outer);
                 self.light_ids.push(number_of(info.id));
                 self.lights.push(GpuLight {
                     position: matrix.translation.into(),
