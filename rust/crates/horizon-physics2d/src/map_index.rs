@@ -8,6 +8,8 @@ use crate::shape::ColliderShape;
 
 /// Cell size of the index, the same as the world's static grid.
 const CELL: f32 = 32.0;
+/// A map with more cells than this has larger ones, so that a single shape far away doesn't take all memory.
+const MOST_CELLS: i64 = 1 << 20;
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct MapIndex {
@@ -16,6 +18,7 @@ pub(crate) struct MapIndex {
     min: Vec2,
     max: Vec2,
     origin: Vec2,
+    cell: f32,
     width: i32,
     height: i32,
     cells: Vec<Vec<u32>>,
@@ -34,6 +37,7 @@ impl MapIndex {
             min: Vec2::splat(f32::MAX),
             max: Vec2::splat(f32::MIN),
             origin: Vec2::ZERO,
+            cell: CELL,
             width: 0,
             height: 0,
             cells: Vec::new(),
@@ -46,8 +50,14 @@ impl MapIndex {
             index.max = index.max.max(*bmax);
         }
         index.origin = index.min;
-        index.width = ((index.max.x - index.min.x) / CELL) as i32 + 1;
-        index.height = ((index.max.y - index.min.y) / CELL) as i32 + 1;
+        // A size that isn't a number or has no end leaves one cell, which is a list of everything.
+        let size = index.max - index.min;
+        let size = if size.is_finite() { size } else { Vec2::ZERO };
+        let cells = |cell: f32| (size / cell).to_array().map(|count| (count as i64).saturating_add(1));
+        while cells(index.cell).into_iter().fold(1, i64::saturating_mul) > MOST_CELLS {
+            index.cell *= 2.0;
+        }
+        [index.width, index.height] = cells(index.cell).map(|count| count as i32);
         index.cells = vec![Vec::new(); (index.width * index.height) as usize];
         for i in 0..count {
             let (bmin, bmax) = index.bounds[i];
@@ -75,7 +85,7 @@ impl MapIndex {
     }
 
     fn cell_range(&self, min: Vec2, max: Vec2) -> (i32, i32, i32, i32) {
-        let inv = 1.0 / CELL;
+        let inv = 1.0 / self.cell;
         let x0 = (((min.x - self.origin.x) * inv).floor() as i32).clamp(0, self.width - 1);
         let y0 = (((min.y - self.origin.y) * inv).floor() as i32).clamp(0, self.height - 1);
         let x1 = (((max.x - self.origin.x) * inv).floor() as i32).clamp(0, self.width - 1);
@@ -253,6 +263,23 @@ mod tests {
         assert!(map.is_near(Vec2::new(20.0, 8.0), 8.0));
         // Far further than a cell
         assert!(map.is_near(Vec2::new(160.0, 160.0), 200.0));
+    }
+
+    /// One shape far away costs no memory worth naming, and everything is still found.
+    #[test]
+    fn a_shape_far_away_makes_the_cells_larger() {
+        let far = Vec2::new(3e6, -4e6);
+        for end in [far, Vec2::new(1e30, 1e30), Vec2::new(f32::INFINITY, 0.0)] {
+            let map = MapIndex::build(vec![
+                rect(Vec2::ZERO, Vec2::new(16.0, 16.0)),
+                rect(Vec2::new(320.0, 320.0), Vec2::new(16.0, 16.0)),
+                rect(end, Vec2::new(16.0, 16.0)),
+            ]);
+            assert!(map.cells.len() as i64 <= MOST_CELLS, "{end}: {}", map.cells.len());
+            assert!(map.contains(Vec2::new(8.0, 8.0)) && map.contains(Vec2::new(328.0, 328.0)), "{end}");
+            assert!(!map.contains(Vec2::new(100.0, 100.0)), "{end}");
+        }
+        assert!(MapIndex::build(vec![rect(Vec2::ZERO, Vec2::ONE), rect(far, Vec2::new(16.0, 16.0))]).contains(far + 8.0));
     }
 
     #[test]
