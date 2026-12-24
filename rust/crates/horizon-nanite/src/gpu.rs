@@ -185,6 +185,8 @@ pub const VIEW_HZB_VALID: u32 = 2;
 pub const VIEW_NO_OCCLUSION: u32 = 4;
 /// The distance makes instances with [`INSTANCE_LEAVES`] coarser too.
 pub const VIEW_COARSER_LEAVES: u32 = 8;
+/// From this bit on: how far the camera looks ahead, in steps of 0.25 m.
+pub const VIEW_TRAVEL_SHIFT: u32 = 24;
 
 /// `GpuInstance::flags`.
 pub const INSTANCE_VISIBLE: u32 = 1;
