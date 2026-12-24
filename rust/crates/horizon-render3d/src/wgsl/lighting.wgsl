@@ -35,7 +35,7 @@ const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
 /// Whether `cs_shadow_bits` lists the lamps of each tile, see trial.rs.
 const TRIAL_TILE_LAMPS = 0u;
 /// Whether one_read.wgsl wrote the bits, `one_read` there: one bit a lamp, and the last four for the sun.
-const TRIAL_ONE_READ = 0u;
+const TRIAL_ONE_READ = 1u;
 /// Whether the shadow on the other side of a leaf has three reads of its edge in place of sixteen, `leaf_light` there.
 const TRIAL_LEAF_LIGHT = 0u;
 /// The tiles that this pipeline lights, with `light_kinds` there.

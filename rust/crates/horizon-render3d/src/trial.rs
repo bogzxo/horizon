@@ -98,9 +98,9 @@ pub static LAMP_CONTACT: Switch = Switch::new(
 );
 pub static ONE_READ: Switch = Switch::new(
     "one_read",
-    "1 gives shadows the edges they had in the sixth merge: one read for each lamp and four for the sun. soft_lamps, lamp_contact, soft_tiles, light_turns, tile_lamps and shared_lamps then do nothing",
+    "1 is one read of the shadows for each lamp and four for the sun, which is the fastest. soft_lamps, lamp_contact, soft_tiles, light_turns, tile_lamps and shared_lamps need 0, and a list with one of them gives 0 by itself",
     [0.0, 1.0, 1.0],
-    0.0,
+    1.0,
     "TRIAL_ONE_READ",
 );
 pub static SOFT_TILES: Switch = Switch::new(
@@ -351,17 +351,26 @@ struct Files {
     refused: Option<HashMap<String, String>>,
 }
 
+/// Those that do something only without [`ONE_READ`].
+static MORE_READS: [&Switch; 5] = [&SOFT_LAMPS, &SOFT_TILES, &LIGHT_TURNS, &TILE_LAMPS, &SHARED_LAMPS];
+
 /// Sets the switches in `text`, such as `tile_lamps=1, share=2`, and all others to what is usual. Lines are fine too, and
-/// whatever follows a `#` is left out.
+/// whatever follows a `#` is left out. [`ONE_READ`] goes off with any of [`MORE_READS`], unless `text` names it, because
+/// whoever tries one of them would otherwise see and measure nothing of it.
 pub fn set(text: &str) -> Result<(), String> {
     let mut wanted: Vec<f32> = ALL.iter().map(|switch| switch.usual).collect();
+    let place = |name: &str| ALL.iter().position(|switch| switch.name == name);
+    let mut says_reads = false;
     let lines = text.lines().map(|line| line.split('#').next().unwrap_or(""));
     for one in lines.flat_map(|line| line.split(',')).map(str::trim).filter(|one| !one.is_empty()) {
         let (name, value) = one.split_once('=').ok_or_else(|| format!("`{one}` isn't a name and a number, as in `share=1`"))?;
-        let at = ALL.iter().position(|switch| switch.name == name.trim());
-        let at = at.ok_or_else(|| format!("no switch is called `{}`. There are {}", name.trim(), names()))?;
+        let at = place(name.trim()).ok_or_else(|| format!("no switch is called `{}`. There are {}", name.trim(), names()))?;
         let number = value.trim().parse().ok().filter(|number: &f32| number.is_finite());
         wanted[at] = number.ok_or_else(|| format!("`{}` isn't a number, in `{one}`", value.trim()))?;
+        says_reads |= name.trim() == ONE_READ.name;
+    }
+    if !says_reads && MORE_READS.iter().any(|switch| place(switch.name).is_some_and(|at| wanted[at] != 0.0)) {
+        wanted[place(ONE_READ.name).expect("all switches are in the list")] = 0.0;
     }
     ALL.iter().zip(wanted).for_each(|(switch, value)| switch.set(value));
     Ok(())
@@ -552,6 +561,15 @@ mod tests {
             assert!(set(text).is_err(), "{text}");
         }
         assert_eq!(SHARE.get(), SHARE.usual);
+    }
+
+    /// Whoever tries soft edges gets the shader that can do them.
+    #[test]
+    fn soft_edges_take_the_fast_way_back() {
+        for (text, reads) in [("light_turns=4", 0.0), ("soft_lamps=2, one_read=1", 1.0), ("soft_lamps=0", 1.0), ("one_read=0", 0.0), ("", 1.0)] {
+            set(text).unwrap();
+            assert_eq!(ONE_READ.get(), reads, "{text}");
+        }
     }
 
     #[test]

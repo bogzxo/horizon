@@ -891,12 +891,13 @@ fn a_still_picture_without_taa_stays_as_it_is() {
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn tiles_that_need_less_look_the_same() {
-    use crate::trial::{LIGHT_KINDS, PLAIN_TILES, TILE_LAMPS};
+    use crate::trial::{LIGHT_KINDS, ONE_READ, PLAIN_TILES, TILE_LAMPS};
     Rig::each(module_path!(), "tiles_that_need_less_look_the_same", |rig| {
         let shoot = |kinds: f32, lamps: f32| {
             LIGHT_KINDS.set(kinds);
             PLAIN_TILES.set(kinds);
             TILE_LAMPS.set(lamps);
+            ONE_READ.set(1.0 - lamps);
             let eye = looking(Vec3::new(1.0, 2.4, 6.5), Vec3::new(0.0, 1.0, -2.0));
             let mut stage = Stage::new(&rig, gi_view([640, 360], eye, GiMode::Off));
             stage.world.views[0].settings.taa = false;
@@ -936,7 +937,7 @@ fn tiles_that_need_less_look_the_same() {
             println!("{} tile_lamps {lamps}: {off} of {} px are others", rig.name, long.len());
             assert_eq!(off, 0);
         }
-        [&LIGHT_KINDS, &PLAIN_TILES, &TILE_LAMPS].into_iter().for_each(|switch| switch.set(switch.usual));
+        [&LIGHT_KINDS, &PLAIN_TILES, &TILE_LAMPS, &ONE_READ].into_iter().for_each(|switch| switch.set(switch.usual));
     });
 }
 
@@ -945,7 +946,7 @@ fn tiles_that_need_less_look_the_same() {
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn light_in_turns_looks_the_same() {
-    use crate::trial::{LIGHT_TURNS, SOFT_LAMPS, SOFT_TILES, TILE_LAMPS};
+    use crate::trial::{LIGHT_TURNS, ONE_READ, SOFT_LAMPS, SOFT_TILES, TILE_LAMPS};
     const LUMA: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
     Rig::each(module_path!(), "light_in_turns_looks_the_same", |rig| {
         // The picture at rest, that after a lamp has moved, and the last one of a walk.
@@ -982,6 +983,7 @@ fn light_in_turns_looks_the_same() {
         };
         // Soft edges have the most to go wrong.
         SOFT_LAMPS.set(2.0);
+        ONE_READ.set(0.0);
         let all = shoot(0.0, 0.0, 0.0);
         for (turns, soft, tiles) in [(0.0, 1.0, 0.0), (2.0, 0.0, 0.0), (4.0, 0.0, 0.0), (8.0, 0.0, 0.0), (4.0, 1.0, 1.0)] {
             let some = shoot(turns, soft, tiles);
@@ -995,7 +997,7 @@ fn light_in_turns_looks_the_same() {
                 assert!(most < 0.08 && whole < 0.02, "{what}: {most} {whole}");
             }
         }
-        [&LIGHT_TURNS, &SOFT_LAMPS, &SOFT_TILES, &TILE_LAMPS].into_iter().for_each(|switch| switch.set(switch.usual));
+        [&LIGHT_TURNS, &SOFT_LAMPS, &SOFT_TILES, &TILE_LAMPS, &ONE_READ].into_iter().for_each(|switch| switch.set(switch.usual));
     });
 }
 
