@@ -407,6 +407,7 @@ impl Render3D {
     pub fn forget_scene(&mut self) {
         let Some((scene, passes)) = &mut self.scene else { return };
         passes.gi.forget();
+        passes.probe.forget();
         if crate::trial::KEEP_SCENE.on() {
             passes.stream.leave(&self.gpu, scene);
         } else {

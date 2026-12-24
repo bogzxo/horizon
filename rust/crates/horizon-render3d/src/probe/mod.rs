@@ -248,6 +248,11 @@ impl Probe {
         self.kit.is_making()
     }
 
+    /// The next world is another one.
+    pub fn forget(&mut self) {
+        self.boxes.forget();
+    }
+
     /// Reflection probes that wait for a picture.
     pub fn left(&self) -> u32 {
         self.boxes.left()
