@@ -1,7 +1,8 @@
 //! From a [`View3D`] to the [`GpuView`] every shader reads (plan section 5.1).
 
+use bytemuck::Zeroable;
 use glam::{Mat4, Quat, Vec2, Vec3};
-use horizon_nanite::gpu::{GpuView, VIEW_COARSER_LEAVES, VIEW_HZB_VALID, VIEW_NO_OCCLUSION, VIEW_ORTHO};
+use horizon_nanite::gpu::{GpuView, GpuWind, VIEW_COARSER_LEAVES, VIEW_HZB_VALID, VIEW_NO_OCCLUSION, VIEW_ORTHO};
 
 use crate::{Camera, DebugView, Projection3D, View3D};
 
@@ -149,8 +150,8 @@ pub fn gpu_view(view: &View3D, inputs: &ViewInputs) -> GpuView {
         page_capacity: inputs.page_capacity,
         sw_max_px: inputs.sw_max_px,
         detail: [falloff(view.settings.detail_distance), 1.0 + fade, 0.0, 0.0],
-        wind: [[0; 4]; 64],
-        wind_before: [[0; 4]; 64],
+        wind: GpuWind::zeroed(),
+        wind_before: GpuWind::zeroed(),
     }
 }
 

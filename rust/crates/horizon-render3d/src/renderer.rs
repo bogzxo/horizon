@@ -29,7 +29,6 @@ use crate::resources::{
 };
 use crate::shaders::{COMMON, GEOMETRY, TYPES};
 use crate::view::{self, ViewInputs};
-use crate::wind::Table;
 use crate::{
     Caps3D, DebugView, GpuLayers, LightStore, PageJobs, Pick3D, PickAnswer, PickTicket, RenderWorld3D, Stats3D, View3D,
 };
@@ -74,7 +73,7 @@ pub struct Render3D {
     light: Option<Arc<dyn LightStore>>,
     stats: Stats3D,
     /// Of the last frame, with its reach.
-    wind: Option<(Table, f32)>,
+    wind: Option<(GpuWind, f32)>,
     held: HeldStill,
     before: Option<BeforeStep>,
     /// Of the switches that shaders have, see [`trial`](crate::trial).

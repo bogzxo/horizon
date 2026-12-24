@@ -117,12 +117,12 @@ const BOX_CAP: u32 = 16_384;
 const MOST_PLANTS: u32 = 1024;
 /// Cells of the field of such a page, and words a cell while it is made.
 const FIELD: u32 = 256;
-const CELL_WORDS: u32 = 5;
+const CELL_WORDS: u32 = 6;
 /// Pairs with plants, behind the triangles.
 const SWAY_PAIRS: u32 = 524_288;
 /// In the page table: the wind as `SHADOW_WIND` of shadow.wgsl has it, and behind it the fields.
 const WIND_AT: u64 = 99_329;
-const FIELDS_AT: u64 = 99_584;
+const FIELDS_AT: u64 = 100_864;
 const _: () = assert!(COARSER_AT + 1 + LOCAL_STRIDE as u64 * LOCAL_VIEWS as u64 + MOST_SLOTS as u64 == WIND_AT);
 const PAIR_CAP: u32 = 524_288 + 3 * 131_072;
 /// Four lists behind the pairs.
@@ -225,7 +225,7 @@ struct Shadows {
     next_view: u32,
     next_count: u32,
     plants: u32,
-    pad: u32,
+    gust_cells: f32,
     later: [u32; VIEW_WORDS],
     levels: [SunLevel; SUN_VIEWS],
     view_of_table: [[u32; 4]; 3],
@@ -300,7 +300,7 @@ impl Pool {
         let columns = size[0].min(MOST_UNDER);
         let under_size = [columns, ((size[0] * size[1] / 2).min(MOST_UNDER) / columns).max(1)];
         scene.shadow_atlas = atlas.clone();
-        scene.shadow_table = words("shadow page table", FIELDS_AT + u64::from(FIELD * plants));
+        scene.shadow_table = words("shadow page table", FIELDS_AT + u64::from(2 * FIELD * plants));
         scene.shadow_views = storage_buffer(gpu, "shadow views", (VIEWS * size_of::<GpuShadowView>()) as u64);
         scene.changed();
         let capacity = scene.capacity.instances;
@@ -569,16 +569,16 @@ fn what_waits(state: &[u32], slots: &[[u32; 4]], known: &str) -> String {
     line.trim_end_matches([',', ':']).into()
 }
 
-/// How far stems lean and branches swing by phase, and the way the wind blows.
-fn wind_words(wind: &crate::wind::Wind) -> [f32; 130] {
+/// The wind for whoever reads shadows, as shadow.wgsl has it from `SHADOW_WIND` on.
+fn wind_words(wind: &crate::wind::Wind) -> Vec<u32> {
     let table = wind.table();
-    let part = |value: i32, most: f32| value as f32 / most;
-    std::array::from_fn(|at| match at {
-        0..64 => part(table[at][0], 2047.0),
-        64..128 => part(table[at - 64][1], 2047.0),
-        128 => part(i32::from(table[0][3] as u16 as i16), 1023.0),
-        _ => part(table[0][3] >> 16, 1023.0),
-    })
+    let low = |word: i32| i32::from(word as u16 as i16);
+    let phases = |of: fn(&[i32; 4]) -> i32| table.phases.iter().map(move |words| of(words) as f32 / 2047.0);
+    let stems = phases(|words| i32::from(words[0] as u16 as i16));
+    let [calm, strong] = [phases(|words| words[0] >> 16), phases(|words| i32::from(words[1] as u16 as i16))];
+    let way = [low(table.phases[0][3]), table.phases[0][3] >> 16].map(|part| part as f32 / 1023.0);
+    let floats = stems.chain(calm).chain(strong).chain(way).map(f32::to_bits);
+    floats.chain(table.gusts.iter().flatten().copied()).collect()
 }
 
 /// Metres a pixel covers at a distance of one metre, or anywhere in an orthographic view.
@@ -1051,6 +1051,7 @@ impl Shadow {
         shadows.flags |= u32::from(self.new_moves) * FLAG_NEW_MOVE | u32::from(movers) * FLAG_MOVERS;
         shadows.under = kit.pool.under_size;
         shadows.plants = kit.pool.plants;
+        shadows.gust_cells = crate::wind::grain();
         shadows.flags |= u32::from(kit.pool.plants != 0) * FLAG_PLANTS;
         shadows.instance_count = ctx.world.instances.len() as u32;
         shadows.page_capacity = ctx.scene.capacity.virtual_pages;

@@ -31,7 +31,7 @@ struct Caster { center: vec3<f32>, key: u32, extent: vec3<f32>, key2: u32 }   //
 const LIGHT_BASE = 69632u;            // in `pages`, `SHADOW_LIGHT_BASE` of shadow.wgsl
 const ANSWERS = 70657u;               // in `pages`, `SHADOW_ANSWERS` of shadow.wgsl
 const SWAY_TABLE = 95233u;            // in `pages`, `SHADOW_SWAYS` of shadow.wgsl
-const SWAY_FIELDS = 99584u;           // in `pages`, `SHADOW_FIELDS` of shadow.wgsl
+const SWAY_FIELDS = 100864u;           // in `pages`, `SHADOW_FIELDS` of shadow.wgsl
 @group(3) @binding(21) var<storage, read_write> pairs: array<u32>;
 @group(3) @binding(22) var<storage, read_write> boxes: array<CasterBox>;
 @group(3) @binding(23) var<storage, read_write> casters: array<Caster>;

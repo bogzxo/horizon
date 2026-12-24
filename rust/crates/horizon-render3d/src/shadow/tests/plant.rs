@@ -8,7 +8,7 @@ use horizon_nanite::{CookOptions, NaniteMesh, PlantKind};
 
 use super::rig::Rig;
 use super::yard::Random;
-use crate::wind::{Table, tests::steps};
+use crate::wind::tests::steps;
 
 /// A trunk of 6 m with twenty branches and leaves on them, all of it without holes.
 pub fn tree() -> NaniteMesh {
@@ -61,7 +61,7 @@ pub fn tree() -> NaniteMesh {
 }
 
 /// The finest triangles of a mesh, bent by a wind, or upright without one.
-pub fn triangles(mesh: &NaniteMesh, instance: &GpuInstance, wind: Option<&Table>) -> Vec<[Vec3; 3]> {
+pub fn triangles(mesh: &NaniteMesh, instance: &GpuInstance, wind: Option<&GpuWind>) -> Vec<[Vec3; 3]> {
     let world = Rig::world_of(&instance.world);
     let mut found = vec![];
     for number in mesh.cut_ortho(1e6, &|_| true) {
@@ -71,7 +71,7 @@ pub fn triangles(mesh: &NaniteMesh, instance: &GpuInstance, wind: Option<&Table>
         let power = header.layout_bits >> SWAY_SHIFT & 31;
         let place = |vertex: u8| {
             let vertex = usize::from(vertex);
-            let moved = wind.map_or([0; 3], |table| steps(cluster.sway(vertex).unwrap(), instance.flags, power, table));
+            let moved = wind.map_or([0; 3], |table| steps(cluster.sway(vertex).unwrap(), instance, power, table));
             let grid = Vec3::from_array(std::array::from_fn(|axis| (cluster.grid(vertex)[axis] as i32 + moved[axis]) as f32));
             world.transform_point3(Vec3::new(x, y, z) + grid * step)
         };

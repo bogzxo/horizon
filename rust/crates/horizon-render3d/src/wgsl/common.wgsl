@@ -1,5 +1,8 @@
 // nanite_common.wgsl: prepended to every module below. Mirrors horizon-nanite/src/gpu.rs field for field.
-struct GpuView {                      // 2432 bytes, uniform
+struct GpuWind {                      // 6160 bytes, see wind.wgsl
+    about: vec4<f32>, phases: array<vec4<i32>, 128>, gusts: array<vec4<u32>, 256>,
+}
+struct GpuView {                      // 12704 bytes, uniform
     view_proj: mat4x4<f32>,           // camera-relative world -> clip, jittered, infinite reverse-Z
     inv_view_proj: mat4x4<f32>,
     prev_view_proj: mat4x4<f32>,      // last frame's, relative to last frame's camera, with its jitter
@@ -12,7 +15,7 @@ struct GpuView {                      // 2432 bytes, uniform
     hzb_size: vec2<u32>, hzb_mips: u32, flags: u32,
     frame: u32, instance_count: u32, page_capacity: u32, sw_max_px: f32,
     detail: vec4<f32>,                // 1 / distance from which the allowed error grows, 1 where INSTANCE_COARSER counts, strength of the wind now and before
-    wind: array<vec4<i32>, 64>, wind_before: array<vec4<i32>, 64>,   // see wind.wgsl
+    wind: GpuWind, wind_before: GpuWind,
 }
 struct GpuInstance {                  // 128 bytes
     world: mat3x4<f32>,               // three ROWS of the affine matrix; p' = vec4(p, 1) * world
@@ -49,7 +52,7 @@ const INSTANCE_VISIBLE = 1u; const INSTANCE_MIRRORED = 2u;
 const INSTANCE_NO_CONE = 4u; const INSTANCE_FORCE_MASKED = 8u;
 const INSTANCE_NO_SHADOW = 16u; const INSTANCE_NO_HOLES = 32u; const INSTANCE_COARSER_SHIFT = 24u;
 const INSTANCE_PART = 64u; const INSTANCE_WHOLE = 128u; const INSTANCE_GLASS = 256u;
-const INSTANCE_LEAVES = 4194304u; const INSTANCE_SWAYS = 512u;
+const INSTANCE_LEAVES = 4194304u; const INSTANCE_SWAYS = 512u; const INSTANCE_SLOW = 8388608u;
 const INSTANCE_PHASE_SHIFT = 10u; const INSTANCE_TURN_SHIFT = 16u;
 const CLUSTER_SWAYS = 1024u; const SWAY_SHIFT = 16u; const ROOM_SHIFT = 21u;            // of layout_bits and of the flags of a mesh
 const CLUSTER_MASKED = 256u; const CLUSTER_BRICKS = 512u; const CLUSTER_FADES = 8192u;      // of layout_bits

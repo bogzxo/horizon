@@ -13,7 +13,7 @@ use crate::blockout3d::csg::BlockTree;
 use crate::components3d::{
     AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, DirectionalLight3D, Exposure3D, Grass3D, GrassField3D,
     Ground3D, GroundMasks3D, LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
-    ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WorldEnvironment3D, behind_the_pivot, block_tree,
+    ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WindKind3D, WorldEnvironment3D, behind_the_pivot, block_tree,
 };
 use crate::core::Color;
 use crate::core::diagnostics::SlowRender;
@@ -1195,6 +1195,9 @@ impl Extractor3D {
                 // It keeps its phase when it moves, or it would jump to another moment of its swaying.
                 let phase = if was { old.flags >> INSTANCE_PHASE_SHIFT & 63 } else { phase(t.into()) };
                 now.flags |= INSTANCE_SWAYS | phase << INSTANCE_PHASE_SHIFT | turn(&matrix) << INSTANCE_TURN_SHIFT;
+                if matches!(&slot.shape, Shape::Mesh(mesh) if mesh.wind == WindKind3D::Tree) {
+                    now.flags |= INSTANCE_SLOW;
+                }
             }
             now.prev_world = match (was, walk.drawn) {
                 (false, _) => now.world,

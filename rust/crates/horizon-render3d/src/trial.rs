@@ -112,9 +112,26 @@ pub static FADE: Switch = Switch::new(
     0.25,
     "",
 );
+pub static WIND_STRENGTH: Switch =
+    Switch::new("wind_strength", "The wind is this many times as strong as the scene says", [0.0, 3.0, 0.05], 1.0, "");
+pub static WIND_TREMBLE: Switch =
+    Switch::new("wind_tremble", "Stems, branches and leaves go to and fro this many times as fast", [0.0, 3.0, 0.05], 1.0, "");
+pub static GUST_SPEED: Switch =
+    Switch::new("gust_speed", "Gusts travel over the land this many times as fast", [0.0, 3.0, 0.05], 1.0, "");
+pub static GUST_SIZE: Switch = Switch::new("gust_size", "Metres from a gust to the calm beside it", [4.0, 100.0, 1.0], 24.0, "");
+pub static GUST_CONTRAST: Switch = Switch::new(
+    "gust_contrast",
+    "How much a gust differs from the calm between two of them. 0 is the same wind everywhere",
+    [0.0, 1.0, 0.05],
+    1.0,
+    "",
+);
+pub static GUST_TURN: Switch =
+    Switch::new("gust_turn", "Degrees by which the wind goes another way in some places, at most", [0.0, 45.0, 1.0], 28.0, "");
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 11] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &FADE];
+pub static ALL: [&Switch; 17] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &FADE, &WIND_STRENGTH,
+    &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN];
 
 /// Goes up with each change after which shaders have to be compiled again.
 static SHADERS: AtomicU32 = AtomicU32::new(0);

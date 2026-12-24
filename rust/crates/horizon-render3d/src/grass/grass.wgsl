@@ -244,8 +244,8 @@ struct Blade {
     @location(8) @interpolate(flat) shade: vec4<f32>,
 }
 /// How far the wind has carried a tip off. It bends the blade and doesn't make it longer, so the tip comes down.
-fn tip_in_wind(phase: u32, height: f32, before: bool) -> vec3<f32> {
-    let off = carried(phase, 0.6 * height, 0.1 * height, before);
+fn tip_in_wind(root: vec2<f32>, phase: u32, height: f32, before: bool) -> vec3<f32> {
+    let off = carried(root, phase, 0.6 * height, 0.1 * height, before);
     return off - vec3<f32>(0.0, 0.5 * dot(off, off) / max(height, 1.0e-4), 0.0);
 }
 
@@ -278,9 +278,9 @@ fn vs_grass(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
     let lean = height * (0.2 + 0.6 * b.z * clump.z);
     // A quadratic curve from the root over a knee to the tip.
     let knee = vec3<f32>(0.0, height * 0.75, 0.0) + facing * lean * 0.15;
-    // A gust goes over the meadow, and neighbours follow it a little apart.
-    let phase = gust_phase(root) + u32(b.x * 8.0);
-    let blown = tip_in_wind(phase, height, false);
+    // A gust goes over the meadow. Each clump sways by itself in it, and its blades a little apart.
+    let phase = u32(clump.z * 64.0) + u32(b.x * 10.0);
+    let blown = tip_in_wind(root, phase, height, false);
     let tip = vec3<f32>(0.0, height - lean * 0.25, 0.0) + facing * lean + blown;
 
     // Two corners a bend, and one at the tip: the strip as separate triangles.
@@ -319,7 +319,7 @@ fn vs_grass(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
     let colors = colors_on(earth, EVEN);
     let look = mix(vec3<f32>(1.0), DRY, dry) * (0.75 + 0.35 * clump.x + 0.2 * (b.x - 0.5));
     return Blade(view.view_proj * vec4<f32>(position, 1.0), position, normal, t, far, under,
-        (tip_in_wind(phase, height, true) - blown) * t * t, mix(colors.low * look, colors.bare, far), mix(colors.high * look, colors.bare, far),
+        (tip_in_wind(root, phase, height, true) - blown) * t * t, mix(colors.low * look, colors.bare, far), mix(colors.high * look, colors.bare, far),
         shade_in(cover(ground_here), steep, soft));
 }
 
