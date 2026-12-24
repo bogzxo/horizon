@@ -68,6 +68,14 @@ fn number_of(id: ComponentId) -> u64 {
 /// Frames in which all instances have said once how large they are seen. The eye sees nothing of it if a texture comes a few
 /// frames later, and there are many thousands of them.
 const LOOKS: usize = 4;
+/// How many one frame looks at. A level with more takes more frames, but never more than [`MOST_LOOKS`].
+const LOOKED_AT: usize = 4096;
+const MOST_LOOKS: usize = 16;
+
+/// The frames in which so many have all been looked at.
+fn looks_for(sights: usize) -> usize {
+    sights.div_ceil(LOOKED_AT).clamp(LOOKS, MOST_LOOKS)
+}
 
 /// Metres by which a volume of light probes is larger than its box at least. Lying exactly at its edge, walls would be half
 /// inside and half outside.
@@ -756,7 +764,8 @@ impl Extractor3D {
             return;
         }
         let (look, start) = self.looks;
-        let end = self.sights.len() * (look + 1) / LOOKS;
+        let looks = looks_for(self.sights.len());
+        let end = self.sights.len() * (look + 1).min(looks) / looks;
         for (request, last) in views.iter().zip(self.views.iter().map(Some).chain(std::iter::repeat(None))) {
             let Some(camera) = request.camera.or(own) else { continue };
             let soon = last.filter(|_| !cut).map_or(camera.position, |last| ahead(last.camera.position, camera.position));
@@ -778,7 +787,7 @@ impl Extractor3D {
         }
         self.seen_anew.clear();
         self.looks = (look + 1, end);
-        if self.looks.0 == LOOKS {
+        if self.looks.0 >= looks {
             self.looks = (0, 0);
             self.uses.tell(&mut self.textures);
             self.textures.settle();
