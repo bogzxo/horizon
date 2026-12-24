@@ -431,7 +431,7 @@ impl Work {
         self.compare(passes, world);
         // Things look as they will stay once their textures are there, so what stands here is written down again when all rests.
         if self.told.is_none() || self.drew && self.left() == 0 {
-            (self.told, self.drew) = (Some(stood::all(world, &passes.gi.meshes)), false);
+            (self.told, self.drew) = (Some(self.stood.all(world, &passes.gi.meshes)), false);
         }
         self.save(passes, gpu, world);
         // The answers that are on their way belong into the next file, which waits for them. Whatever is drawn now would too.
@@ -622,7 +622,8 @@ impl Work {
         let Some(field) = passes.gi.field.as_ref().filter(|_| self.books.iter().any(|book| book.before.is_some())) else {
             return;
         };
-        let now = stood::all(world, &passes.gi.meshes);
+        let mut now = self.stood.all(world, &passes.gi.meshes);
+        self.books.iter().filter_map(|book| book.before.as_ref()).for_each(|before| self.stood.leave_alone(before, &mut now));
         for number in 0..self.books.len() {
             let Some(before) = self.books[number].before.take() else { continue };
             let grid = &field.grids[number];
@@ -655,7 +656,7 @@ impl Work {
             return;
         }
         self.unsaved = 0;
-        let things = stood::all(world, &passes.gi.meshes);
+        let things = self.stood.all(world, &passes.gi.meshes);
         let mut parts = vec![];
         for (number, grid) in field.grids.iter().enumerate().filter(|(number, _)| self.books[*number].new) {
             let own = grid.first as usize..(grid.first + grid.len()) as usize;
@@ -960,7 +961,8 @@ impl Work {
     /// The things that aren't what they were. `None` means that nobody knows, and that it may be any of them.
     fn movers(&mut self, world: &RenderWorld3D, shapes: &[Shape]) -> Option<Vec<Ball>> {
         let known = self.stood.is_known();
-        if world.only_marks || world.moved.is_empty() && (!known || world.instances.len() == self.stood.len()) {
+        let same = world.moved.is_empty() && (!known || world.instances.len() == self.stood.len());
+        if (world.only_marks || same) && !self.stood.has_movers() {
             return Some(vec![]);
         }
         known.then(|| self.stood.changes(world, shapes))

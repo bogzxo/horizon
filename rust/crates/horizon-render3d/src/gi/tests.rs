@@ -3,7 +3,7 @@
 use std::f32::consts::PI;
 use std::mem::offset_of;
 
-use glam::{Quat, Vec3};
+use glam::{Mat3, Quat, Vec3};
 use horizon_nanite::gpu::*;
 use horizon_nanite::mesh3d::{TriMesh, primitives};
 use wgpu::naga;
@@ -553,6 +553,158 @@ fn a_model_that_arrives_is_seen_by_few() {
         // Half of them are in the other room.
         assert!(most > all / 10 && most <= all * 7 / 10, "{most} of {all}");
         assert!(stage.passes.gi.probes_left() == 0 && error < 0.02, "{error}");
+    });
+}
+
+/// A figure with bones walks to and fro in a room, and a fan turns in it. Neither ever stops. The light is finished all the
+/// same and goes into its file, as if there were no figure. When the fan stops, the probes look at it once more.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn light_is_finished_in_a_room_where_something_always_moves() {
+    Rig::each(module_path!(), "light_is_finished_in_a_room_where_something_always_moves", |rig| {
+        let fan = |turn: f32| {
+            let blades = block(Vec3::new(0.3, 2.2, -1.5), Vec3::new(2.1, 2.25, -1.2), Vec3::new(0.2, 0.2, 0.6));
+            Block { turn: Quat::from_rotation_y(turn), ..blades }
+        };
+        let room = |turn: f32| {
+            let (low, high) = (Vec3::new(-2.5, 0.0, -2.5), Vec3::new(2.5, 2.7, 2.5));
+            let mut paper = Paper { blocks: walls(low, high, 0.2), ..Default::default() };
+            paper.lamps.push((Vec3::new(-1.2, 1.9, -1.0), Vec3::new(900.0, 700.0, 400.0)));
+            // A volume fades inside of its box, and the walls shall have all of its light. Its probes stand far apart, because
+            // many of them are drawn again in each frame until they leave the fan alone.
+            paper.volumes = vec![LightProbeVolume { spacing: 2.0, ..volume(low - 0.3, high + 0.3) }];
+            paper.blocks.push(fan(turn));
+            paper
+        };
+        // The figure is behind the camera.
+        let camera = looking(Vec3::new(0.0, 1.5, 1.0), Vec3::new(0.0, 1.2, -2.0));
+        let kept = std::sync::Arc::new(Files::default());
+        let files: std::sync::Arc<dyn crate::LightStore> = kept.clone();
+        let jobs: std::sync::Arc<dyn crate::PageJobs> = std::sync::Arc::new(AtOnce);
+        let start = |turn: f32| {
+            let mut stage = room(turn).stage(&rig, camera);
+            stage.passes.gi.keep_in(Some(&files), &jobs);
+            let cube = stage.cook(&primitives::cuboid(Vec3::splat(2.0)));
+            let red = painted(Vec3::new(0.7, 0.1, 0.1), Vec3::ZERO);
+            stage.place(cube, Vec3::new(0.0, 0.9, 1.8), Quat::IDENTITY, Vec3::new(0.3, 0.9, 0.2), red);
+            // The box around its pose, in the space of the mesh.
+            let pose = [[0.0, 0.0, 0.0, 1.8], [1.0; 4], [0.0; 4]];
+            let figure = stage.world.instances.len() - 1;
+            stage.world.instances[figure].pose = figure as u32 + 1;
+            stage.world.instances.push(horizon_nanite::gpu::GpuInstance { world: pose, prev_world: pose, ..Zeroable::zeroed() });
+            (stage, figure)
+        };
+        let (mut stage, figure) = start(0.0);
+        let blades = figure - 1;
+        let move_on = |stage: &mut Stage, frame: u32, turns: bool| {
+            stage.world.instances[figure].world[0][3] = (frame as f32 * 0.02).sin() * 1.5;
+            stage.world.instances[figure + 1].entity = frame;
+            stage.world.moved = vec![figure as u32..figure as u32 + 2];
+            if turns {
+                let size = Mat3::from_diagonal(Vec3::new(0.9, 0.025, 0.15));
+                let turn = Mat3::from_rotation_y(frame as f32 * 0.05) * size;
+                for (at, row) in turn.transpose().to_cols_array_2d().into_iter().enumerate() {
+                    stage.world.instances[blades].world[at][..3].copy_from_slice(&row);
+                }
+                stage.world.moved.insert(0, blades as u32..blades as u32 + 1);
+            }
+        };
+        let mut finished = None;
+        for frame in 1..500 {
+            move_on(&mut stage, frame, true);
+            run(&rig, &mut stage, 1);
+            if frame > 20 && stage.passes.gi.probes_left() == 0 && !kept.0.lock().unwrap().is_empty() {
+                finished = Some(frame);
+                break;
+            }
+        }
+        println!("{:6} finished after {finished:?} frames", rig.name);
+        let stopped = finished.expect("something that always moves keeps the probes busy");
+        // The file knows what never rests, so the next start has nothing to draw, although the fan stands otherwise.
+        let (mut next, _) = start(1.0);
+        let mut faces = 0;
+        for frame in 1..300 {
+            move_on(&mut next, frame, true);
+            run(&rig, &mut next, 1);
+            faces += next.passes.gi.counts()[2];
+        }
+        assert_eq!((faces, next.passes.gi.probes_left()), (0, 0));
+        let mut again = 0;
+        for frame in stopped + 1..stopped + 500 {
+            move_on(&mut stage, frame, false);
+            run(&rig, &mut stage, 1);
+            again = again.max(stage.passes.gi.probes_left());
+            if again > 0 && stage.passes.gi.probes_left() == 0 {
+                break;
+            }
+        }
+        run(&rig, &mut stage, 10);
+        assert!(again > 0 && stage.passes.gi.probes_left() == 0, "{again} probes looked at the fan when it stood still");
+        let found = lux(&rig, &stage, "always_moving");
+        let mut fresh = room(stopped as f32 * 0.05).stage(&rig, camera);
+        fresh.settle(&rig);
+        bake(&rig, &mut fresh);
+        let wanted = lux(&rig, &fresh, "always_moving_fresh");
+        let light: f32 = wanted.iter().map(|l| l.dot(LUMA)).sum();
+        let error = found.iter().zip(&wanted).map(|(a, b)| (*a - *b).abs().dot(LUMA)).sum::<f32>() / light;
+        println!("{:6} {again} probes looked once more, the light is {:.2} % off in the mean", rig.name, error * 100.0);
+        assert!(error < 0.03, "{error}");
+    });
+}
+
+/// A long hall whose light is finished and in a file, with a hundred small things in turns at its two ends. At the next start
+/// all of them stand a little further on. Only the probes at the ends are drawn again, and the light is that of a hall
+/// that was never another one.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn small_things_that_changed_cost_few_probes_of_a_file() {
+    Rig::each(module_path!(), "small_things_that_changed_cost_few_probes_of_a_file", |rig| {
+        let hall = |further: f32| {
+            let (low, high) = (Vec3::new(-15.0, 0.0, -1.5), Vec3::new(15.0, 2.6, 1.5));
+            let mut paper = Paper { blocks: walls(low, high, 0.2), ..Default::default() };
+            paper.lamps = [-10.0, 0.0, 10.0].map(|x| (Vec3::new(x, 2.2, 0.3), Vec3::new(500.0, 400.0, 300.0))).to_vec();
+            // It fades inside of its box, and the walls shall have all of its light.
+            paper.volumes = vec![LightProbeVolume { spacing: 1.5, ..volume(low - 0.3, high + 0.3) }];
+            for at in 0..100u8 {
+                let end = if at % 2 == 0 { -14.5 } else { 14.0 };
+                let place = Vec3::new(end + f32::from(at / 2 % 5) * 0.1, f32::from(at / 10) * 0.1, further);
+                paper.blocks.push(block(place, place + 0.06, Vec3::new(0.7, 0.2, 0.1)));
+            }
+            paper
+        };
+        let camera = looking(Vec3::new(-11.0, 1.6, 1.2), Vec3::new(-14.5, 0.5, -0.5));
+        let files: std::sync::Arc<dyn crate::LightStore> = std::sync::Arc::new(Files::default());
+        let jobs: std::sync::Arc<dyn crate::PageJobs> = std::sync::Arc::new(AtOnce);
+        let start = |further: f32, kept: bool| {
+            let mut stage = hall(further).stage(&rig, camera);
+            if kept {
+                stage.passes.gi.keep_in(Some(&files), &jobs);
+            }
+            stage
+        };
+        bake(&rig, &mut start(0.0, true));
+        let mut again = start(0.3, true);
+        let mut most = 0;
+        for _ in 0..5_000 {
+            run(&rig, &mut again, 1);
+            most = most.max(again.passes.gi.probes_left() as u32);
+            if most > 0 && again.passes.gi.probes_left() == 0 {
+                break;
+            }
+        }
+        // As long as after the light of the other hall.
+        run(&rig, &mut again, 40);
+        let found = lux(&rig, &again, "changed");
+        let mut fresh = start(0.3, false);
+        bake(&rig, &mut fresh);
+        let wanted = lux(&rig, &fresh, "changed_fresh");
+        let light: f32 = wanted.iter().map(|l| l.dot(LUMA)).sum();
+        let error = found.iter().zip(&wanted).map(|(a, b)| (*a - *b).abs().dot(LUMA)).sum::<f32>() / light;
+        let all = again.passes.gi.counts()[0];
+        let more = found.iter().map(|l| l.dot(LUMA)).sum::<f32>() / light - 1.0;
+        println!("{:6} {most} of {all} probes drawn again, {:.2} % off in the mean, {:.2} % more light", rig.name, error * 100.0, more * 100.0);
+        assert!(most > 0 && most < all * 6 / 10, "{most} of {all}");
+        assert!(again.passes.gi.probes_left() == 0 && error < 0.02, "{error}");
     });
 }
 

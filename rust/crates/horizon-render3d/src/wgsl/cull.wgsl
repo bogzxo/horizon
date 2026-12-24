@@ -210,7 +210,8 @@ fn put_cluster(pass_index: u32, at: u32, item: GpuWorkItem) {
 }
 
 const DROP = 0xffffffffu;
-/// Set by `capture::both_sides`, for a point that may stand inside something.
+/// Set by `capture::both_sides`, for a point that may stand inside something. It sees no figures: they move all the time, and
+/// what it sees is kept.
 const BOTH_SIDES = false;
 
 // Reading. For DX12, naga turns atomicLoad() on a buffer into an atomic "or" with 0, so invocations that read
@@ -426,6 +427,7 @@ var<workgroup> crowded: bool;
 
 /// The bin of a cluster that is drawn, `CLUSTER_LATER` for one the next pass decides about, or `DROP`.
 fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
+    if BOTH_SIDES && instances[instance].pose != 0u { return DROP; }
     let world = instances[instance].world;
     let scale = instances[instance].max_scale;
 
