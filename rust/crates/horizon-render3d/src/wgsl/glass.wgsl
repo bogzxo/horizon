@@ -11,14 +11,17 @@
 @group(0) @binding(16) var glass_depth: texture_depth_2d_array;
 @group(0) @binding(17) var glass_color: texture_2d_array<f32>;       // see surface.wgsl
 @group(0) @binding(18) var glass_data: texture_2d_array<u32>;
-/// The image without glass, and smaller ones after it.
+/// The image without glass.
 @group(0) @binding(19) var behind: texture_2d<f32>;
+/// The same from half the size on, one texel if all glass is smooth.
+@group(0) @binding(25) var behind_smaller: texture_2d<f32>;
 @group(0) @binding(20) var smooth_sampler: sampler;
 /// What the light probes know of the way each layer mirrors, see around.wgsl. One texel without probes.
 @group(0) @binding(21) var glass_around: texture_2d_array<f32>;
 /// The pyramid of trace.wgsl.
 @group(0) @binding(22) var near_depth: texture_2d<f32>;
-@group(0) @binding(23) var lit_image: texture_storage_2d<rgba16float, write>;
+/// The pixels with glass, which back.wgsl brings into the image.
+@group(0) @binding(23) var with_glass: texture_storage_2d<rgba16float, write>;
 /// The sum that fog.wgsl made, one texel without fog.
 @group(0) @binding(24) var fog_map: texture_3d<f32>;
 /// Metres.
@@ -30,6 +33,14 @@ struct Pane {
     /// How far something at the pane's own distance is moved on the screen, over the pane's depth. The ray leaves a pane in
     /// the direction it came, so what is further away moves by less: by this times its own depth.
     shift: vec2<f32>,
+}
+
+/// The image without glass at one of its levels, or between two.
+fn behind_at(place: vec2<f32>, wanted: f32) -> vec3<f32> {
+    let light = textureSampleLevel(behind, smooth_sampler, place, 0.0).rgb;
+    if wanted <= 0.0 || textureDimensions(behind_smaller).x <= 1u { return light; }
+    let level = min(wanted, f32(textureNumLevels(behind_smaller)));
+    return mix(light, textureSampleLevel(behind_smaller, smooth_sampler, place, max(level - 1.0, 0.0)).rgb, min(level, 1.0));
 }
 
 fn place_of(pixel: vec2<f32>, depth: f32) -> vec3<f32> {
@@ -184,8 +195,7 @@ fn around(p: Point, pixel: vec2<u32>, layer: u32) -> vec3<f32> {
             let distance = metres_of(textureLoad(depth, vec2<u32>(found.pixel), 0));
             // The smaller levels are only made for glass that is this rough.
             let pixels = select(1.0, max(lobe_pixels(p.roughness, found.way, distance), 1.0), p.roughness >= 0.05);
-            let level = min(log2(pixels), f32(textureNumLevels(behind) - 1u));
-            let light = textureSampleLevel(behind, smooth_sampler, found.pixel * view.viewport.zw, level).rgb;
+            let light = behind_at(found.pixel * view.viewport.zw, log2(pixels));
             mirrored = mix(mirrored, light, share * (1.0 - smoothstep(0.3, 0.4, p.roughness)));
         }
     }
@@ -201,13 +211,12 @@ fn seen_through(pixel: vec2<u32>, shift: vec2<f32>, nearest: f32, roughness: f32
     depth_there = textureLoad(depth, vec2<u32>(at * view.viewport.xy), 0);
     // Something in front of the glass isn't behind it.
     if depth_there >= nearest { at = place; depth_there = textureLoad(depth, pixel, 0); }
-    if roughness < 0.05 { return textureSampleLevel(behind, smooth_sampler, at, 0.0).rgb; }
+    if roughness < 0.05 { return behind_at(at, 0.0); }
     // Reverse-Z: the distance is as 1 / depth, so this is the way behind the glass as a share of the whole way.
     var gap = 1.0 - depth_there / nearest;
     if (view.flags & VIEW_ORTHO) != 0u { gap = 1.0; }
     let pixels = roughness * roughness * gap * 0.5 * view.viewport.y / abs(froxel.tan_half.y);
-    let level = clamp(log2(max(pixels, 1.0)), 0.0, f32(textureNumLevels(behind) - 1u));
-    return textureSampleLevel(behind, smooth_sampler, at, level).rgb;
+    return behind_at(at, log2(max(pixels, 1.0)));
 }
 
 @compute @workgroup_size(8, 8)
@@ -238,5 +247,5 @@ fn cs_glass_over(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocat
         light = light * pane.through + (1.0 - pane.through) * fog.rgb + around(pane.point, pixel, pane.layer) * (1.0 - fog.a);
         light += pane_direct(pane.point, max(light.r, max(light.g, light.b)) * 0.002) * (1.0 - fog.a);
     }
-    textureStore(lit_image, pixel, vec4<f32>(min(light, vec3<f32>(BRIGHTEST)), 1.0));
+    textureStore(with_glass, pixel, vec4<f32>(min(light, vec3<f32>(BRIGHTEST)), 1.0));
 }
