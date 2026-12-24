@@ -6,6 +6,7 @@ use horizon_nanite::gpu::GpuEnvironment;
 
 use crate::at_once::join;
 pub use crate::commands::Commands;
+use crate::inputs::Input;
 use crate::pass::PassDesc;
 use crate::resources::{Gpu, SceneResources, ViewResources};
 use crate::{HardwareRaster, RenderWorld3D, SoftwareRaster, View3D};
@@ -208,6 +209,14 @@ impl FrameContext<'_> {
         match (&mut self.targets.belt, wgpu::BufferSize::new(bytes.len() as u64)) {
             (Some(belt), Some(size)) => belt.write_buffer(&mut self.encoder, buffer, 0, size).copy_from_slice(bytes),
             _ => self.gpu.queue.write_buffer(buffer, 0, bytes),
+        }
+    }
+
+    /// The same for one of the inputs that share a buffer.
+    pub(crate) fn give(&mut self, input: &Input, bytes: &[u8]) {
+        match &mut self.targets.belt {
+            Some(belt) => input.write_now(belt, &mut self.encoder, bytes),
+            None => input.write(0, bytes),
         }
     }
 }

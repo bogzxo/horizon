@@ -85,7 +85,7 @@ pub struct Render3D {
 impl Render3D {
     pub fn new(device: &GraphicsDevice, caps: Caps3D, jobs: Arc<dyn PageJobs>) -> Self {
         Self {
-            gpu: Gpu { device: device.device.clone(), queue: device.queue.clone(), caps },
+            gpu: Gpu { device: device.device.clone(), queue: device.queue.clone(), caps, inputs: Default::default() },
             jobs,
             scene: None,
             uploads: Uploads::default(),
@@ -309,7 +309,7 @@ impl Render3D {
             let bvh_levels = passes.stream.bvh_levels();
             let mut ctx = FrameContext {
                 gpu: &self.gpu,
-                encoder: Commands::new(encoder),
+                encoder: Commands::new(&self.gpu, encoder),
                 scene: &mut *scene,
                 targets: &mut *targets,
                 world,
@@ -368,7 +368,7 @@ impl Render3D {
         let bvh_levels = passes.stream.bvh_levels();
         let mut ctx = FrameContext {
             gpu: &self.gpu,
-            encoder: Commands::new(encoder),
+            encoder: Commands::new(&self.gpu, encoder),
             scene,
             targets: &mut state.resources,
             world,
@@ -665,7 +665,9 @@ impl Uploads {
         if grew {
             scene.changed();
         }
-        gpu.queue.write_buffer(&scene.environment, 0, bytemuck::bytes_of(&world.environment));
+        if scene.environment_now.replace(world.environment) != Some(world.environment) {
+            gpu.queue.write_buffer(&scene.environment, 0, bytemuck::bytes_of(&world.environment));
+        }
     }
 
     /// Lights are relative to the camera, and each view has its own. All views share the buffer the shaders

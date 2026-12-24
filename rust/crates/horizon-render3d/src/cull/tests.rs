@@ -886,7 +886,7 @@ fn build_hzb(gpu: &Gpu, writer: &DepthWriter, size: [u32; 2], values: &[f32]) ->
         writer.write(gpu, &mut encoder, &targets, values);
         let mut ctx = FrameContext {
             gpu,
-            encoder: crate::frame::Commands::new(&mut encoder),
+            encoder: crate::frame::Commands::new(gpu, &mut encoder),
             scene: &mut scene,
             targets: &mut targets,
             world: &RenderWorld3D::default(),
@@ -898,6 +898,7 @@ fn build_hzb(gpu: &Gpu, writer: &DepthWriter, size: [u32; 2], values: &[f32]) ->
             software: SoftwareRaster::Off,
         };
         cull.hzb(&mut ctx, Occlusion::First);
+        drop(ctx);
         gpu.queue.submit([encoder.finish()]);
     }
     targets

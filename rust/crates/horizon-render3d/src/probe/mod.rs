@@ -259,7 +259,7 @@ impl Probe {
             ctx.targets.boxes = self.boxes.shown(ctx.gpu);
             ctx.targets.changed();
         }
-        let boxes = if ctx.targets.capture { 0 } else { self.boxes.show(ctx.gpu, &ctx.targets.boxes, ctx.view.camera.position) };
+        let boxes = if ctx.targets.capture { 0 } else { self.boxes.show(&ctx.targets.boxes, ctx.view.camera.position) };
         let rays = ctx.view.settings.reflections;
         if !rays && boxes == 0 || ctx.targets.capture {
             // Lighting and glass take a single texel for no reflections.

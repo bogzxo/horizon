@@ -18,7 +18,8 @@ use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::late::Late;
 use crate::pass::*;
-use crate::resources::{FROXELS, Gpu, MAX_LIGHTS, SceneResources, Target, storage_buffer, uniform_buffer};
+use crate::inputs::Input;
+use crate::resources::{FROXELS, Gpu, MAX_LIGHTS, SceneResources, Target, storage_buffer};
 use crate::shaders::{COMMON, LIGHTING, LIGHTS, SHADOW, TYPES};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::atmosphere::{Atmosphere, linear_sampler};
@@ -209,8 +210,8 @@ struct ViewGroup {
     /// Of the scene and of the view.
     made_for: [u64; 2],
     /// Copied into `SceneResources::froxel_view` when the view is drawn.
-    froxel: wgpu::Buffer,
-    inputs: wgpu::Buffer,
+    froxel: Input,
+    inputs: Input,
     group: wgpu::BindGroup,
     /// Writes the bits that `group` reads.
     bits: wgpu::BindGroup,
@@ -451,13 +452,7 @@ impl Light {
     fn view_group(&self, ctx: &FrameContext<'_>) -> ViewGroup {
         use BindingResource::TextureView;
         let (gpu, targets, scene) = (ctx.gpu, &*ctx.targets, &*ctx.scene);
-        let froxel = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("froxel view of a view"),
-            size: size_of::<GpuFroxelView>() as u64,
-            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let inputs = uniform_buffer(gpu, "lighting inputs", size_of::<LightingInputs>() as u64);
+        let (froxel, inputs) = (Input::of::<GpuFroxelView>(gpu), Input::of::<LightingInputs>(gpu));
         let bits = Target::new(gpu, "lights that reach a pixel", targets.size, 1, BITS_FORMAT, wgpu::TextureUsages::STORAGE_BINDING);
         // A bit for each lamp there may be, for every 8 x 8 pixels.
         let tiles = u64::from(targets.size[0].div_ceil(8)) * u64::from(targets.size[1].div_ceil(8));
@@ -477,7 +472,7 @@ impl Light {
             (0, targets.uniform.as_entire_binding()),
             (1, scene.environment.as_entire_binding()),
             (2, scene.froxel_view.as_entire_binding()),
-            (3, inputs.as_entire_binding()),
+            (3, inputs.binding()),
             (4, TextureView(&targets.depth.view)),
             (5, TextureView(&targets.gb_color.view)),
             (6, TextureView(&targets.gb_normal.view)),
@@ -556,9 +551,8 @@ impl Light {
         self.refresh(ctx);
         let (Some(scene), Some(view)) = (&self.scene, &self.views[ctx.view_index]) else { return };
         let froxel = froxel_view(ctx.view, ctx.targets.size, count);
-        ctx.write(&view.froxel, bytemuck::bytes_of(&froxel));
-        let size = size_of::<GpuFroxelView>() as u64;
-        ctx.encoder.copy_buffer_to_buffer(&view.froxel, 0, &ctx.scene.froxel_view, 0, size);
+        ctx.give(&view.froxel, bytemuck::bytes_of(&froxel));
+        view.froxel.copy_to(&mut ctx.encoder, &ctx.scene.froxel_view);
         let pass = ctx.encoder.compute("light masks");
         if let Some((pipeline, group)) = self.make_table.take() {
             pass.set_pipeline(&pipeline);
@@ -585,7 +579,7 @@ impl Light {
         let sun = ctx.environment().flags & SUN_SHADOWS != 0;
         let list = self.tile_lamps && !ctx.scene.lamps.now(ctx.world).is_empty();
         let inputs = LightingInputs { gi, capture, tile_lamps: list.into(), unused: 0 };
-        ctx.write(&view.inputs, bytemuck::bytes_of(&inputs));
+        ctx.give(&view.inputs, bytemuck::bytes_of(&inputs));
         let mut shadowed = &self.still;
         ctx.scene.finds_plants &= crate::trial::PLANT_SHADOWS.on();
         if ctx.scene.plants_sway && crate::trial::PLANT_SHADOWS.on() {

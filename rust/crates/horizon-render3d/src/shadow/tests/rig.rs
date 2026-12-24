@@ -74,7 +74,7 @@ pub fn device(name: &str) -> Gpu {
     }))
     .expect(name);
     println!("{name}: {} ({:?})", info.name, info.backend);
-    Gpu { device, queue, caps: Caps3D::default() }
+    Gpu { device, queue, caps: Caps3D::default(), inputs: Default::default() }
 }
 
 pub fn read<T: Pod>(gpu: &Gpu, buffer: &wgpu::Buffer, first: u64, count: u64) -> Vec<T> {
@@ -320,7 +320,7 @@ impl Rig {
             self.gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(&uniform));
             let mut ctx = FrameContext {
                 gpu: &self.gpu,
-                encoder: crate::frame::Commands::new(&mut encoder),
+                encoder: crate::frame::Commands::new(&self.gpu, &mut encoder),
                 scene: &mut self.scene,
                 targets,
                 world: &self.world,

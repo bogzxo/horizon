@@ -12,6 +12,7 @@ use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureUsages, T
 use crate::capture::{Capture, FACES, Studio};
 use crate::frame::Passes;
 use crate::pass::*;
+use crate::inputs::Input;
 use crate::resources::{Gpu, HDR_FORMAT, SceneResources, uniform_buffer};
 use crate::shaders::{COMMON, TYPES};
 use crate::sky::atmosphere::linear_sampler;
@@ -104,19 +105,19 @@ pub struct GpuBoxes {
 
 /// What a pass with [`LOOKUP`] binds.
 pub struct Shown {
-    uniform: wgpu::Buffer,
+    uniform: Input,
     images: wgpu::TextureView,
     /// There are none.
     empty: bool,
 }
 pub fn entries(shown: &Shown) -> [(u32, BindingResource<'_>); 2] {
-    [(30, shown.uniform.as_entire_binding()), (31, BindingResource::TextureView(&shown.images))]
+    [(30, shown.uniform.binding()), (31, BindingResource::TextureView(&shown.images))]
 }
 
 impl Shown {
     /// No boxes at all.
     pub fn new(gpu: &Gpu) -> Self {
-        let uniform = uniform_buffer(gpu, "reflection boxes", size_of::<GpuBoxes>() as u64);
+        let uniform = Input::of::<GpuBoxes>(gpu);
         Self { uniform, images: whole(&cubes(gpu, "no reflection probes", 1, 1, 1)), empty: true }
     }
 }
@@ -480,7 +481,7 @@ impl Boxes {
     }
 
     /// Writes what a view sees of the boxes, and says how many there are.
-    pub fn show(&self, gpu: &Gpu, shown: &Shown, eye: Vec3) -> u32 {
+    pub fn show(&self, shown: &Shown, eye: Vec3) -> u32 {
         if shown.empty {
             return 0;
         }
@@ -499,7 +500,7 @@ impl Boxes {
             };
             all.count += 1;
         }
-        gpu.queue.write_buffer(&shown.uniform, 0, bytemuck::bytes_of(&all));
+        shown.uniform.write(0, bytemuck::bytes_of(&all));
         all.count
     }
 }

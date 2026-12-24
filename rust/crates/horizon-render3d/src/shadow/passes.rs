@@ -9,6 +9,7 @@ use crate::material::textures::Maps;
 use crate::pass::*;
 use crate::raster::geometry_bindings;
 use crate::raster::hardware::{MASKED_MAPS, MASKED_MATERIALS, depth_state};
+use crate::inputs::Input;
 use crate::resources::{Gpu, SceneResources, ViewResources};
 use crate::shaders::{COMMON, CULL, DETAIL, GEOMETRY, RASTER, RESOLVE, SHADOW, TYPES, WIND};
 
@@ -343,8 +344,8 @@ pub struct Resources<'a> {
     pub scene: &'a SceneResources,
     pub targets: &'a ViewResources,
     pub pool: &'a super::Pool,
-    pub page_views: &'a wgpu::Buffer,
-    pub shadows: &'a wgpu::Buffer,
+    pub(super) page_views: &'a Input,
+    pub(super) shadows: &'a Input,
     pub cull_params: &'a wgpu::Buffer,
     pub sizes: &'a wgpu::Buffer,
     pub first_pairs: &'a wgpu::Buffer,
@@ -356,8 +357,8 @@ impl<'a> Resources<'a> {
         let (scene, pool) = (self.scene, self.pool);
         let culls = matches!(stage, INSTANCES | NODES | CLUSTERS);
         let buffer = match (group, binding) {
-            (0, 0) => self.page_views,
-            (0, 1) => self.shadows,
+            (0, 0) => return self.page_views.binding(),
+            (0, 1) => return self.shadows.binding(),
             (0, 2) if stage == MARK || stage == MARK_NEAR => &self.targets.uniform,
             (0, 2) => {
                 let buffer = if culls {

@@ -47,6 +47,7 @@ use self::still::Still;
 use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::pass::*;
+use crate::inputs::Input;
 use crate::resources::{DEPTH_FORMAT, Gpu, MAX_LIGHTS, SceneResources, storage_buffer, uniform_buffer};
 use crate::{Camera, Projection3D, RenderWorld3D, View3D};
 
@@ -366,10 +367,10 @@ struct CameraState {
     geometry: f32,
     /// What `cs_mark_near` looks at in this frame, see [`near_groups`].
     near: [[u32; 2]; 2],
-    page_views: wgpu::Buffer,
-    shadows: wgpu::Buffer,
+    page_views: Input,
+    shadows: Input,
     /// Copied into `SceneResources::shadow_views` when it is this camera's turn.
-    sampled: wgpu::Buffer,
+    sampled: Input,
     /// With the generations they were made for: of the scene, the view and the maps.
     groups: Option<([u64; 3], Vec<Vec<wgpu::BindGroup>>)>,
 }
@@ -876,10 +877,10 @@ impl Shadow {
         if changed {
             state.geometry = geometry;
             let at = 2 * size_of::<GpuShadowView>() + offset_of!(GpuShadowView, light);
-            ctx.gpu.queue.write_buffer(&state.sampled, at as u64, bytemuck::bytes_of(&geometry));
+            state.sampled.write(at as u64, bytemuck::bytes_of(&geometry));
         }
         if changed || ctx.world.views.len() > 1 {
-            ctx.encoder.copy_buffer_to_buffer(&state.sampled, 0, &ctx.scene.shadow_views, 0, state.sampled.size());
+            state.sampled.copy_to(&mut ctx.encoder, &ctx.scene.shadow_views);
         }
     }
 
@@ -966,9 +967,9 @@ impl Shadow {
                 opens: [0; 2],
                 geometry: 0.0,
                 near: [[0; 2]; 2],
-                page_views: uniform_buffer(gpu, "shadow page views", size_of::<[PageView; VIEWS]>() as u64),
-                shadows: uniform_buffer(gpu, "shadow uniforms", size_of::<Shadows>() as u64),
-                sampled: storage_buffer(gpu, "shadow views of a camera", size_of::<[GpuShadowView; VIEWS]>() as u64),
+                page_views: Input::of::<[PageView; VIEWS]>(gpu),
+                shadows: Input::of::<Shadows>(gpu),
+                sampled: Input::of::<[GpuShadowView; VIEWS]>(gpu),
                 groups: None,
             });
         }
@@ -1135,9 +1136,9 @@ impl Shadow {
         shadows.moving_coarser = crate::trial::MOVING_COARSER.get();
         bytemuck::cast_slice_mut::<_, u32>(&mut shadows.stale)[..stale.len()].copy_from_slice(&stale);
         state.frame = self.clock;
-        ctx.write(&state.page_views, bytemuck::bytes_of(&**page_views));
-        ctx.write(&state.sampled, bytemuck::bytes_of(&**sampled));
-        ctx.write(&state.shadows, bytemuck::bytes_of(&**shadows));
+        ctx.give(&state.page_views, bytemuck::bytes_of(&**page_views));
+        ctx.give(&state.sampled, bytemuck::bytes_of(&**sampled));
+        ctx.give(&state.shadows, bytemuck::bytes_of(&**shadows));
 
         let maps = &ctx.scene.material_maps;
         let generations = [ctx.scene.generation(), ctx.targets.generation(), maps.generation()];
@@ -1165,7 +1166,7 @@ impl Shadow {
         let shadows = &self.scratch.shadows;
 
         self.mark(encoder, 0);
-        encoder.copy_buffer_to_buffer(&state.sampled, 0, &scene.shadow_views, 0, state.sampled.size());
+        state.sampled.copy_to(encoder, &scene.shadow_views);
         if first {
             encoder.clear_buffer(&pool.state, S_BOXES * 4, Some(4));
             encoder.clear_buffer(&pool.state, S_JOINED * 4, Some(4));

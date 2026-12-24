@@ -122,7 +122,7 @@ impl Stage {
         for (number, step) in steps.iter().enumerate() {
             let mut ctx = FrameContext {
                 gpu,
-                encoder: crate::frame::Commands::new(&mut encoder),
+                encoder: crate::frame::Commands::new(gpu, &mut encoder),
                 scene: &mut self.scene,
                 targets: &mut self.targets,
                 world,
@@ -134,6 +134,7 @@ impl Stage {
                 software: SoftwareRaster::Off,
             };
             self.passes.step(*step, &mut ctx);
+            drop(ctx);
             around(number + 1, &mut encoder);
         }
         encoder

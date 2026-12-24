@@ -180,7 +180,7 @@ mod on_the_gpu {
         fn new(change: impl FnOnce(&mut Capacity)) -> Self {
             assert_eq!(std::env::var("HORIZON_GPU_TEST").as_deref(), Ok("1"), "set HORIZON_GPU_TEST=1");
             let device = pollster::block_on(GraphicsDevice::headless()).unwrap();
-            let gpu = Gpu { device: device.device.clone(), queue: device.queue.clone(), caps: Caps3D::default() };
+            let gpu = Gpu { device: device.device.clone(), queue: device.queue.clone(), caps: Caps3D::default(), inputs: Default::default() };
             let mut capacity = Capacity::new(&Settings3D::low(), &gpu.caps);
             change(&mut capacity);
             let world = RenderWorld3D { views: vec![View3D::default()], ..Default::default() };
@@ -215,7 +215,7 @@ mod on_the_gpu {
             let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
             let mut ctx = FrameContext {
                 gpu: &self.gpu,
-                encoder: crate::frame::Commands::new(&mut encoder),
+                encoder: crate::frame::Commands::new(&self.gpu, &mut encoder),
                 scene: &mut self.scene,
                 targets: &mut self.targets,
                 world: &self.world,
@@ -228,6 +228,7 @@ mod on_the_gpu {
             };
             self.stream.upload(&mut ctx);
             self.stream.read_back(&mut ctx);
+            drop(ctx);
             self.gpu.queue.submit([encoder.finish()]);
             // Only the test waits, so that the next frame has this one's report.
             self.wait();

@@ -243,7 +243,7 @@ impl Capture {
         let view_uniform = self.targets.uniform.clone();
         let mut ctx = FrameContext {
             gpu,
-            encoder: Commands::new(&mut encoder),
+            encoder: Commands::new(gpu, &mut encoder),
             scene,
             targets: &mut self.targets,
             world,

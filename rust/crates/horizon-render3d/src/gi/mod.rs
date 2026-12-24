@@ -31,6 +31,7 @@ use self::work::Work;
 use crate::capture::{self, view_slots};
 use crate::frame::FrameContext;
 use crate::pass::*;
+use crate::inputs::Input;
 use crate::resources::{Gpu, HDR_FORMAT, Target, storage_buffer, uniform_buffer};
 use crate::shaders::{COMMON, GI, KEPT, TYPES, VOLUMES};
 use crate::sky::{GpuSkyLight, SKY_LIGHT, bind, filtering, texture_smooth};
@@ -234,7 +235,7 @@ impl Field {
 struct ViewState {
     /// The generations of the view, the field and the sky.
     made_for: [u64; 3],
-    volumes: wgpu::Buffer,
+    volumes: Input,
     target: Target,
     groups: [wgpu::BindGroup; 2],
     turns: Option<Turns>,
@@ -401,7 +402,7 @@ impl Gi {
     pub(crate) fn lent(&self, view_index: usize) -> Option<([u64; 3], [(u32, BindingResource<'_>); 5])> {
         let (field, view) = (self.field.as_ref()?, self.views.get(view_index)?.as_ref()?);
         let entries = [
-            (0, view.volumes.as_entire_binding()),
+            (0, view.volumes.binding()),
             (1, BindingResource::TextureView(&field.shown.view)),
             (2, BindingResource::Sampler(self.sampler.as_ref()?)),
             (3, field.places.as_entire_binding()),
@@ -437,7 +438,7 @@ impl Gi {
                 }
                 _ => {
                     let usage = wgpu::TextureUsages::STORAGE_BINDING;
-                    let volumes = uniform_buffer(ctx.gpu, "probe volumes", size_of::<GpuVolumes>() as u64);
+                    let volumes = Input::of::<GpuVolumes>(ctx.gpu);
                     (volumes, Target::new(ctx.gpu, "indirect light", ctx.targets.size, 1, HDR_FORMAT, usage))
                 }
             };
@@ -457,7 +458,7 @@ impl Gi {
                 (7, TextureView(&ctx.targets.gb_params.view)),
             ];
             let probes = [
-                (0, volumes.as_entire_binding()),
+                (0, volumes.binding()),
                 (1, TextureView(if ctx.targets.capture { &field.light.view } else { &field.shown.view })),
                 (2, Sampler(sampler)),
                 (3, field.places.as_entire_binding()),
@@ -493,7 +494,7 @@ impl Gi {
         volumes.guesses = u32::from(field.guesses) * if ctx.targets.capture { 2 } else { 1 };
         let goes_on = |last: u32| !ctx.view.cut && ctx.frame.wrapping_sub(last) == 1;
         volumes.goes_on = f32::from(view.turns.as_mut().and_then(|turns| turns.last.replace(ctx.frame)).is_some_and(goes_on));
-        ctx.write(&view.volumes, bytemuck::bytes_of(&volumes));
+        ctx.give(&view.volumes, bytemuck::bytes_of(&volumes));
         let pass = ctx.encoder.compute("light probes");
         let [width, height] = ctx.targets.size;
         pass.set_bind_group(1, &view.groups[1], &[]);

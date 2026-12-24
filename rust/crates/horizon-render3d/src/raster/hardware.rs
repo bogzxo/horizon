@@ -705,7 +705,7 @@ pub(crate) mod rig {
         }
 
         pub fn on(name: &'static str, device: GraphicsDevice, caps: Caps3D) -> Self {
-            let gpu = Gpu { device: device.device.clone(), queue: device.queue.clone(), caps };
+            let gpu = Gpu { device: device.device.clone(), queue: device.queue.clone(), caps, inputs: Default::default() };
             Self { name, hardware: Hardware::new(&gpu), material: None, device, gpu, generations: 0, targets: None }
         }
 
@@ -798,7 +798,7 @@ pub(crate) mod rig {
             let mut encoder = self.device.encoder("raster test");
             let mut ctx = FrameContext {
                 gpu: &gpu,
-                encoder: crate::frame::Commands::new(&mut encoder),
+                encoder: crate::frame::Commands::new(&gpu, &mut encoder),
                 scene: resources,
                 targets: &mut targets,
                 world: &world,
@@ -810,6 +810,7 @@ pub(crate) mod rig {
                 software: SoftwareRaster::Off,
             };
             record(self, &mut ctx);
+            drop(ctx);
             self.targets = Some(targets);
             encoder
         }

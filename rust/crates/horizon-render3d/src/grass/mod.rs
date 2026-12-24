@@ -20,6 +20,7 @@ use crate::frame::FrameContext;
 use crate::late::Late;
 use crate::material::textures::map_bindings;
 use crate::pass::*;
+use crate::inputs::Input;
 use crate::resources::*;
 use crate::shaders::{COMMON, DRIFT, GEOMETRY, RESOLVE, TYPES, WIND};
 use crate::sky::bind;
@@ -428,6 +429,8 @@ struct Kit {
     cover: [wgpu::RenderPipeline; 2],
     /// By detail.
     draw: [wgpu::RenderPipeline; 3],
+    /// Arguments of draws of nothing, copied before the bundles are counted.
+    nothing: wgpu::Buffer,
 }
 
 /// A field in a view.
@@ -444,7 +447,7 @@ struct Patch {
     /// [`GrassField::rooms`] of its bundles.
     rooms: [u32; 4],
     look: wgpu::BindGroup,
-    uniform: wgpu::Buffer,
+    uniform: Input,
     /// Arguments of the three draws.
     draws: wgpu::Buffer,
     pick: wgpu::BindGroup,
@@ -540,7 +543,10 @@ impl Kit {
                 cache: None,
             })
         });
-        Self { layouts, pick, earths, draw, cover }
+        let args = BENDS.map(|bends| [BUNDLE * (bends * 2 + 1) * 3, 0, 0, 0]);
+        let nothing = storage_buffer(gpu, "no grass", size_of_val(&args) as u64);
+        gpu.queue.write_buffer(&nothing, 0, bytemuck::cast_slice(&args));
+        Self { layouts, pick, earths, draw, cover, nothing }
     }
 
     fn patch(&self, ctx: &FrameContext<'_>, field: &GrassField, reach: f32) -> Patch {
@@ -552,7 +558,7 @@ impl Kit {
         let list = storage_buffer(gpu, "what grass stands on", known.len().max(1) as u64 * 8);
         gpu.queue.write_buffer(&list, 0, bytemuck::cast_slice(known));
         let colors = storage_buffer(gpu, "colours under grass", known.len().max(1) as u64 * 16);
-        let uniform = uniform_buffer(gpu, "grass", size_of::<GpuField>() as u64);
+        let uniform = Input::of::<GpuField>(gpu);
         let draws = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("grass draws"),
             size: 48,
@@ -562,7 +568,7 @@ impl Kit {
         let rooms = field.rooms(reach);
         let bundles = storage_buffer(gpu, "bundles of grass", u64::from(rooms[3]).max(1) * 8);
         let view = ctx.targets.uniform.as_entire_binding();
-        let (given, land) = (uniform.as_entire_binding(), buffer.as_entire_binding());
+        let (given, land) = (uniform.binding(), buffer.as_entire_binding());
         let pick = [
             (0, view.clone()),
             (1, given.clone()),
@@ -684,9 +690,8 @@ impl Grass {
                 );
             }
             let given = GpuField::new(field, ctx.view.camera.position, reach, full, field.soft(&fields), ctx.world.environment.sun_direction);
-            ctx.gpu.queue.write_buffer(&patch.uniform, 0, bytemuck::bytes_of(&given));
-            let args = BENDS.map(|bends| [BUNDLE * (bends * 2 + 1) * 3, 0, 0, 0]);
-            ctx.gpu.queue.write_buffer(&patch.draws, 0, bytemuck::cast_slice(&args));
+            patch.uniform.write(0, bytemuck::bytes_of(&given));
+            ctx.encoder.copy_buffer_to_buffer(&kit.nothing, 0, &patch.draws, 0, kit.nothing.size());
         }
         let drawn: Vec<_> = near.iter().filter_map(|(at, field)| Some((patches[*at].as_ref()?, *field))).collect();
         let pass = ctx.encoder.compute("grass in view");
