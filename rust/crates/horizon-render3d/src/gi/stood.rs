@@ -133,6 +133,12 @@ impl Stood {
         !self.movers.is_empty()
     }
 
+    /// Where things are that moved a moment ago or still do, and where the probes last heard of them.
+    pub fn on_the_move(&self) -> Vec<Ball> {
+        let now = |at: &usize| self.things.get(*at).and_then(|thing| thing.ball);
+        together(self.movers.iter().flat_map(|(at, mover)| [mover.told, now(at)]).flatten().collect(), BALLS)
+    }
+
     pub fn forget(&mut self) {
         self.things.clear();
         self.movers.clear();

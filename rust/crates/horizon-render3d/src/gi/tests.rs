@@ -553,6 +553,59 @@ fn what_was_taken_away_leaves_no_shadow() {
     });
 }
 
+/// A thick slab stands right before a wall. No probe sees the places in it, and until they are asked again they don't know
+/// that it went away. The wall behind it has some light all the same, in the first frame and also behind a slab that never
+/// rests, which the probes leave alone after a while.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn what_stood_behind_a_thing_is_never_black() {
+    Rig::each(module_path!(), "what_stood_behind_a_thing_is_never_black", |rig| {
+        let mut paper = Paper { blocks: walls(Vec3::new(-3.0, 0.0, -2.5), Vec3::new(3.0, 2.8, 2.5), 0.2), ..Default::default() };
+        paper.lamps.push((Vec3::new(-1.8, 2.3, 0.0), Vec3::new(900.0, 700.0, 400.0)));
+        paper.blocks.push(block(Vec3::new(0.2, 0.0, -2.49), Vec3::new(1.8, 1.7, -1.6), WHITE));
+        paper.volumes = vec![volume(Vec3::new(-3.1, 0.0, -2.6), Vec3::new(3.1, 2.8, 2.6))];
+        let camera = looking(Vec3::new(-0.6, 1.5, 2.0), Vec3::new(1.0, 0.8, -2.5));
+        let mut stage = paper.stage(&rig, camera);
+        let slab = stage.world.instances.len() - 1;
+        let height = stage.world.instances[slab].world[1][3];
+        let lift = |stage: &mut Stage, by: f32| {
+            stage.world.instances[slab].world[1][3] = height + by;
+            stage.world.moved = vec![slab as u32..slab as u32 + 1];
+            stage.world.epoch += 1;
+            run(&rig, stage, 1);
+            stage.world.moved.clear();
+        };
+        // Pixels with less than a twentieth of the mean light.
+        let black = |stage: &Stage, name: &str| {
+            let lux: Vec<f32> = lux(&rig, stage, name).iter().map(|l| l.dot(LUMA)).collect();
+            let mean = lux.iter().sum::<f32>() / lux.len() as f32;
+            lux.iter().filter(|l| **l < mean * 0.05).count()
+        };
+        stage.settle(&rig);
+        // Far away for a start, so that it is known how many pixels are dark without it.
+        lift(&mut stage, 40.0);
+        bake(&rig, &mut stage);
+        let before = black(&stage, "never_hidden");
+        lift(&mut stage, 0.0);
+        bake(&rig, &mut stage);
+        lift(&mut stage, 40.0);
+        let first = black(&stage, "just_gone");
+        bake(&rig, &mut stage);
+        run(&rig, &mut stage, 60);
+        let later = black(&stage, "long_gone");
+        // Up and down for longer than the probes follow it.
+        let mut most = 0;
+        for frame in 0..320u32 {
+            lift(&mut stage, (1.0 - (frame as f32 * 0.08).cos()) * 1.2);
+            if frame > 150 && frame % 10 == 0 {
+                most = most.max(black(&stage, "always_on_the_way"));
+            }
+        }
+        println!("{:6} {before} black pixels, {first} behind what went, {later} later, {most} behind what never rests", rig.name);
+        assert!(first <= before + 5 && later <= before + 5 && most <= before + 40, "{before}, {first}, {later}, {most}");
+    });
+}
+
 /// Whoever puts a model into a room that is lit already doesn't wait for the light of the whole level.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
