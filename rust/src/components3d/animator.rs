@@ -11,6 +11,7 @@ use crate::render3d::nanite::mesh3d::rig::{Clip, Pose, Rig, mix};
 use crate::scene::{Component, Context, EntityId, Resources, World};
 
 use super::limbs::{self, Aim, Limbs, smooth};
+use super::ragdoll::Fall;
 use super::{NaniteMesh3D, place};
 
 /// More clips than this are never mixed. The oldest go first.
@@ -81,6 +82,8 @@ pub struct Animator3D {
     travel: Vec3,
     /// What is done to the pose after the clips.
     limbs: Limbs,
+    /// The pose of a [`Ragdoll3D`](super::Ragdoll3D) over all of it.
+    fall: Option<Fall>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -150,6 +153,7 @@ impl Default for Animator3D {
             parts: vec![],
             travel: Vec3::ZERO,
             limbs: Limbs::default(),
+            fall: None,
         }
     }
 }
@@ -249,6 +253,10 @@ impl Animator3D {
 
     pub(super) fn limbs_mut(&mut self) -> &mut Limbs {
         &mut self.limbs
+    }
+
+    pub(super) fn fall_mut(&mut self) -> &mut Option<Fall> {
+        &mut self.fall
     }
 
     /// Seconds since the clip began.
@@ -361,12 +369,19 @@ impl Animator3D {
         self.layers.iter().any(|l| l.time[0] != l.time[1] || differs(&l.share) || differs(&l.blend_share))
             || self.parts.iter().any(|part| part.time[0] != part.time[1] || differs(&part.share))
             || self.limbs.is_moving()
+            || self.fall.as_ref().is_some_and(Fall::is_moving)
     }
 
     /// The pose, so far from the last tick to the next.
     pub fn pose(&self, rig: &Rig, alpha: f32, made: &mut Poses) {
         self.clips(rig, alpha, made);
         self.limbs.apply(rig, alpha, &mut made.pose, &mut made.places);
+        if let Some(fall) = self.fall.as_ref().filter(|fall| fall.pose.iter().all(|pose| pose.len() == made.pose.len())) {
+            let share = smooth(between(fall.share, alpha));
+            for ((own, now), before) in made.pose.iter_mut().zip(&fall.pose[0]).zip(&fall.pose[1]) {
+                *own = own.toward(&before.toward(now, alpha), share);
+            }
+        }
     }
 
     /// The pose of the clips alone.
@@ -515,6 +530,9 @@ impl Component for Animator3D {
         let mesh = ctx.get::<NaniteMesh3D>();
         let rig = mesh.and_then(|mesh| ctx.resources.get::<Rigs3D>()?.get(&mesh.asset));
         self.go_on(dt, |clip| Some(rig?.clip(clip)?.seconds));
+        if self.fall.as_mut().is_some_and(|fall| !fall.go_on(dt)) {
+            self.fall = None;
+        }
         self.travel = rig.filter(|_| self.root_motion).map_or(Vec3::ZERO, |rig| self.way(rig));
         AnimationEnds3D::forget(ctx.resources, ctx.entity);
         for clip in self.finished() {
@@ -537,7 +555,8 @@ impl Component for Animator3D {
             let is_told = (top.speed, top.looping) == (self.speed, self.looping)
                 && (&top.blend, top.blend_share[0]) == (&self.blend, self.wanted_blend())
                 && top.end != End::Now;
-            let is_alone = self.parts.is_empty() && self.limbs.is_empty() && self.travel == Vec3::ZERO;
+            let is_alone =
+                self.parts.is_empty() && self.limbs.is_empty() && self.fall.is_none() && self.travel == Vec3::ZERO;
             holds && is_told && is_alone && !self.is_moving()
         })
     }

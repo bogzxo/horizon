@@ -48,7 +48,7 @@ use super::{
     pipeline3d,
 };
 #[cfg(feature = "nanite")]
-use crate::components3d::{AnimationEnds3D, Animator3D};
+use crate::components3d::{AnimationEnds3D, Animator3D, Ragdoll3D};
 #[cfg(feature = "nanite")]
 use crate::physics3d::{CharacterState3D, Contact3D, ContactPhase3D, Physics3D};
 use crate::assets2d::{
@@ -2201,6 +2201,13 @@ impl GameplayHost {
                     && let Some(animator) = world.get::<Animator3D>(id)
                 {
                     physics3d::show_animation(heap, comp.handle, &mut comp.time, animator)?;
+                }
+                #[cfg(feature = "nanite")]
+                if self.is_3d
+                    && comp.ty.kind3d == Some(Kind3D::Ragdoll)
+                    && let Some(ragdoll) = world.get::<Ragdoll3D>(id)
+                {
+                    physics3d::show_ragdoll(heap, comp.handle, ragdoll)?;
                 }
                 let slot = comp.ty.slot;
                 if same && comp.own_values {

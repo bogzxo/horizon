@@ -123,6 +123,7 @@ pub fn register(registry: &mut Registry) {
         .register(animator())
         .register(attachment())
         .register(feet())
+        .register(ragdoll())
         .register(block())
         .register(material())
         .register(ground())
@@ -343,6 +344,15 @@ fn rigid_body() -> ComponentType<RigidBody3D> {
         vec3: velocity, angular_velocity;
         bool: lock_rotation, continuous;
     )
+}
+
+fn ragdoll() -> ComponentType<Ragdoll3D> {
+    let ragdoll = fields!(component::<Ragdoll3D>("Physics", "Ragdoll3D", "Physics");
+        bool: limp;
+        float: fade, mass, muscles, friction;
+    );
+    let ragdoll = layers(ragdoll, "layer", |c| c.layer, |c, v| c.layer = v);
+    layers(ragdoll, "mask", |c| c.mask, |c, v| c.mask = v)
 }
 
 fn joint() -> ComponentType<Joint3D> {

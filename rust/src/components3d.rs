@@ -31,6 +31,7 @@ mod ground;
 mod help;
 mod limbs;
 mod particles;
+mod ragdoll;
 mod registry;
 mod shapes;
 mod snapshot;
@@ -46,6 +47,7 @@ pub use ground::{Ground3D, GroundFrame, GroundLayer3D, GroundMasks3D, GroundPain
 pub use help::field_help;
 pub use limbs::{FootPlacement3D, Limbs3D};
 pub use particles::{ParticleBlend3D, ParticleEmitter3D, ParticleLands3D, ParticleLook3D, ParticleShape3D};
+pub use ragdoll::{Ragdoll3D, Ragdolls3D};
 pub(crate) use registry::register;
 pub use shapes::{MeshShapes3D, block_tree, provide_collision};
 pub use snapshot::register_snapshot_codecs;

@@ -26,6 +26,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "animator-3d": Animator3D,
         "bone-attachment-3d": BoneAttachment3D,
         "foot-placement-3d": FootPlacement3D,
+        "ragdoll-3d": Ragdoll3D,
         "prototype-block-3d": PrototypeBlock3D,
         "material-3d": Material3D,
         "ground-3d": Ground3D,
@@ -55,6 +56,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     codecs.host_resource::<AnimationEnds3D>();
     // Empty between two ticks.
     codecs.host_resource::<Limbs3D>();
+    codecs.host_resource::<Ragdolls3D>();
     // Nothing but sounds depends on it.
     codecs.host_resource::<super::Steps3D>();
     codecs.host_resource::<super::GroundMasks3D>();

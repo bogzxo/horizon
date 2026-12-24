@@ -10,12 +10,12 @@ use horizon::{
     components2d::SceneLight2D,
     assets3d::AssetPath,
     components3d::{
-        Animator3D, Camera3D, Collider3D, GroundMasks3D, GroundPaint, GroundPart3D, RigidBody3D, WorldEnvironment3D, provide_rig,
+        Animator3D, Camera3D, Collider3D, GroundMasks3D, GroundPaint, GroundPart3D, Poses, RigidBody3D, WorldEnvironment3D, provide_rig,
     },
     content::{ContentStore, MemorySource},
     gameplay::{GameplayHost, Preset3D, ProjectFiles, ScriptProject, ScriptSource, ScriptTier, TickInput, set_scene_gravity},
-    glam::{Vec2, Vec3},
-    render3d::nanite::mesh3d::rig::{Clip, Rig},
+    glam::{Affine3A, Vec2, Vec3},
+    render3d::nanite::mesh3d::rig::{Bone, Clip, Joint, Placement, Rig},
     hidl::Value,
     physics3d::Physics3D,
     render3d::DebugView,
@@ -958,6 +958,55 @@ fn a_script_plays_animations() {
     let now = animator(&game);
     assert_eq!((now.clip.as_str(), now.playing), ("Wave", true));
     assert_eq!(game.text("seen"), "Wave true");
+    assert_eq!(game.host.take_output(), "");
+}
+
+/// A body, a neck and a head, with something to see around each.
+fn doll() -> Rig {
+    let mut rig = Rig::default();
+    for (at, name) in ["Hips", "Spine", "Head"].into_iter().enumerate() {
+        let up = Vec3::Y * 0.5;
+        let rest = Placement { translation: up, ..Placement::IDENTITY };
+        rig.joints.push(Joint { name: name.into(), parent: at.checked_sub(1).map(|at| at as u32), rest });
+        let bind = Affine3A::from_translation(-up * (at + 1) as f32);
+        let low = up * (at + 1) as f32 - Vec3::new(0.1, 0.0, 0.1);
+        rig.bones.push(Bone { joint: at as u32, bind, low, high: low + Vec3::new(0.2, 0.5, 0.2) });
+    }
+    rig
+}
+
+#[test]
+fn a_script_lets_a_figure_fall_and_get_up() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var seen: text = "";
+    on fixed_tick(dt) {
+        this.tick += 1;
+        let ragdoll = nodes.Model.ragdoll;
+        if this.tick == 5 { ragdoll.limp = true; ragdoll.push(vec3(0.0, 0.0, 40.0)); }
+        if ragdoll.still && this.seen == "" { this.seen = $"{ragdoll.face_up}"; ragdoll.limp = false; }
+        if this.tick == 500 { this.seen += $" {ragdoll.still} {ragdoll.limp}"; }
+    }
+}"#,
+        "entity Probe { Probe probe {}, entity Model {
+            NaniteMesh3D mesh { asset: \"assets/models/doll.glb\" }, Animator3D animator {}, Ragdoll3D ragdoll { fade: 0.2 },
+         } }
+         entity Floor { at: (0, -0.5, 0), PrototypeBlock3D block { size: (30, 1, 30) } }",
+    );
+    provide_rig(&mut game.world, &AssetPath::new("assets/models/doll.glb"), Some(&Arc::new(doll())));
+    let head = |game: &Game| {
+        let (rig, mut made) = (doll(), Poses::default());
+        animator(game).pose(&rig, 1.0, &mut made);
+        Vec3::from(rig.joints_of(&made.pose)[2].translation)
+    };
+    (0..4).for_each(|_| game.step());
+    assert!(head(&game).abs_diff_eq(Vec3::Y * 1.5, 1e-4), "{}", head(&game));
+    (0..90).for_each(|_| game.step());
+    assert!(head(&game).y < 0.5 && head(&game).z > 0.3, "it lies where it was pushed: {}", head(&game));
+    (0..410).for_each(|_| game.step());
+    assert!(game.text("seen").ends_with(" false false"), "{}", game.text("seen"));
+    assert!(head(&game).abs_diff_eq(Vec3::Y * 1.5, 1e-4), "{}", head(&game));
     assert_eq!(game.host.take_output(), "");
 }
 

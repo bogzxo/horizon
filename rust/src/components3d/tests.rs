@@ -296,6 +296,13 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             layer: 0b11,
         },
         StepSound3D { ground: "gravel".into(), audio: AssetPath::new("assets/audio/gravel.wav") },
+        {
+            let mut ragdoll = Ragdoll3D::default();
+            (ragdoll.limp, ragdoll.fade, ragdoll.mass) = (true, 0.7, 82.0);
+            (ragdoll.muscles, ragdoll.friction) = (0.25, 0.9);
+            (ragdoll.layer, ragdoll.mask) = (0b100, 0b1011);
+            ragdoll
+        },
     );
 }
 
@@ -314,7 +321,7 @@ fn state(world: &World) -> Vec<(String, String)> {
             GroundLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
             WorldEnvironment3D, ReflectionProbe3D, LightProbeVolume3D, GrassField3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
             Joint3D, CharacterBody3D, Collider3D,
-            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, StepSound3D);
+            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, StepSound3D, Ragdoll3D);
     }
     out
 }

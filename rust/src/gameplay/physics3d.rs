@@ -21,7 +21,7 @@ use super::{
     view3d::{read_vec3, vec3},
 };
 use crate::{
-    components3d::{Animator3D, Camera3D, Ground3D, GroundAsked, GroundMasks3D, behind_the_pivot},
+    components3d::{Animator3D, Camera3D, Ground3D, GroundAsked, GroundMasks3D, Ragdoll3D, behind_the_pivot},
     assets2d::{SceneSpec, layers},
     hidl::Value as Doc,
     physics3d::{ALL_LAYERS, CharacterState3D, Filter, Hit3D, Physics3D},
@@ -343,6 +343,7 @@ fn point_of(camera: &Camera, place: Vec3) -> Option<Vec2> {
 pub(super) enum Kind3D {
     Character,
     Rigid,
+    Ragdoll,
     Audio,
     Animator,
     Environment,
@@ -355,6 +356,7 @@ impl Kind3D {
         Some(match type_name {
             "Horizon.Physics.CharacterBody3D" => Self::Character,
             "Horizon.Physics.RigidBody3D" => Self::Rigid,
+            "Horizon.Physics.Ragdoll3D" => Self::Ragdoll,
             "Horizon.Audio.AudioSource3D" => Self::Audio,
             "Horizon.Rendering.Animator3D" => Self::Animator,
             "Horizon.Rendering.WorldEnvironment3D" => Self::Environment,
@@ -369,6 +371,7 @@ impl Kind3D {
         Some(match self {
             Self::Character => "make_character_view3d",
             Self::Rigid => "make_rigid_view3d",
+            Self::Ragdoll => "make_ragdoll_view3d",
             Self::Audio => "make_audio_view3d",
             Self::Animator => "make_animator_view3d",
             Self::Ground => "make_ground_view3d",
@@ -424,6 +427,16 @@ pub(super) fn show_animation(
     let travel = animator.travel();
     if heap.object(view)?.get("travel").and_then(|was| read_vec3(heap, was)) != Some(travel) {
         heap.set_field(view, "travel", vec3(travel))?;
+    }
+    Ok(())
+}
+
+/// Shows a script how a limp figure lies.
+pub(super) fn show_ragdoll(heap: &mut Heap, view: Handle<Object>, ragdoll: &Ragdoll3D) -> Result<(), Trap> {
+    for (field, now) in [("still", ragdoll.still()), ("face_up", ragdoll.face_up())] {
+        if !matches!(heap.object(view)?.get(field), Some(Value::Bool(was)) if *was == now) {
+            heap.set_field(view, field, Value::Bool(now))?;
+        }
     }
     Ok(())
 }
@@ -530,7 +543,7 @@ pub(super) fn carry_out(
 ) -> Result<(), Trap> {
     let (field, nothing) = match kind {
         Kind3D::Character => ("_leave", Value::Bool(false)),
-        Kind3D::Rigid => ("_pushes", Value::Null),
+        Kind3D::Rigid | Kind3D::Ragdoll => ("_pushes", Value::Null),
         Kind3D::Audio => ("_sound", Value::Null),
         Kind3D::Animator | Kind3D::Environment | Kind3D::Ground | Kind3D::Camera => return Ok(()),
     };
@@ -545,7 +558,7 @@ pub(super) fn carry_out(
             world.resources.get_or_default::<Physics3D>().leave_floor(entity);
         }
         (Kind3D::Audio, Value::Bool(play)) => sounds.push(SoundRequest3D { entity, play }),
-        (Kind3D::Rigid, mut last) => {
+        (Kind3D::Rigid | Kind3D::Ragdoll, mut last) => {
             let mut pushes = Vec::new();
             while let Value::Object(push) = last {
                 let fields = heap.object(push)?;
@@ -555,9 +568,14 @@ pub(super) fn carry_out(
                 }
                 last = fields.get("before").cloned().unwrap_or(Value::Null);
             }
-            let physics = world.resources.get_or_default::<Physics3D>();
-            for (impulse, at) in pushes.into_iter().rev() {
-                physics.push(entity, impulse, at);
+            let pushes = pushes.into_iter().rev();
+            if kind == Kind3D::Ragdoll {
+                if let Some(ragdoll) = world.get_mut::<Ragdoll3D>(entity) {
+                    pushes.for_each(|(impulse, at)| ragdoll.push(impulse, at));
+                }
+            } else {
+                let physics = world.resources.get_or_default::<Physics3D>();
+                pushes.for_each(|(impulse, at)| physics.push(entity, impulse, at));
             }
         }
         _ => {}
