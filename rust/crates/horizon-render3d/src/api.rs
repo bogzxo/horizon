@@ -252,6 +252,8 @@ pub struct Settings3D {
     /// Clusters at most this large on screen go to the compute rasteriser. `None` takes what was measured for the
     /// card, and 0 without 64-bit atomics.
     pub sw_max_px: Option<f32>,
+    /// The most the pages of meshes may take. It starts small and grows as the scene needs it. When this is too little for
+    /// what is in view, everything is drawn coarser until it fits.
     pub geometry_heap_bytes: u64,
     /// What the textures may take. With less than they need all of them are less sharp than the picture could show.
     pub texture_budget_bytes: u64,
@@ -335,7 +337,7 @@ impl Settings3D {
             gi: GiMode::Sky,
             glass_layers: 1,
             reflections: false,
-            geometry_heap_bytes: 64 << 20,
+            geometry_heap_bytes: 128 << 20,
             texture_budget_bytes: 256 << 20,
             ..Self::default()
         }
@@ -344,7 +346,12 @@ impl Settings3D {
     /// The defaults with limits for large scenes. The defaults themselves have none, because pictures and probes that
     /// are drawn once build on them.
     pub fn balanced() -> Self {
-        Self { triangle_budget: 3_000_000, detail_distance: 120.0, ..Self::default() }
+        Self {
+            triangle_budget: 3_000_000,
+            detail_distance: 120.0,
+            geometry_heap_bytes: 256 << 20,
+            ..Self::default()
+        }
     }
 
     /// The geometry heap is cut to what the device can bind.
