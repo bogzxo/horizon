@@ -274,6 +274,9 @@ pub struct ViewResources {
     pub uniform: wgpu::Buffer,
     /// `(visible cluster + 1, triangle)`, 0 for the sky.
     pub visibility: Target,
+    /// Which lamps reach each pixel, until it is lit. After that it holds what `visibility` does for the glass, a layer after
+    /// the other.
+    pub reaching: Target,
     pub depth: Target,
     pub hzb: Target,
     pub gb_color: Target,
@@ -343,6 +346,7 @@ impl ViewResources {
             size,
             uniform: uniform_buffer(gpu, "view", size_of::<GpuView>() as u64),
             visibility: target("visibility", VISIBILITY_FORMAT, U::RENDER_ATTACHMENT),
+            reaching: target("lights that reach a pixel", VISIBILITY_FORMAT, U::STORAGE_BINDING | U::RENDER_ATTACHMENT),
             depth: target("depth", DEPTH_FORMAT, U::RENDER_ATTACHMENT),
             hzb: Target::new(gpu, "HZB", hzb_size, hzb_mips, HZB_FORMAT, U::STORAGE_BINDING),
             gb_color: target("G-buffer colour", GB_COLOR_FORMAT, U::STORAGE_BINDING | U::RENDER_ATTACHMENT),

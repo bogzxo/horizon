@@ -21,7 +21,7 @@ use crate::frame::FrameContext;
 use crate::late::Late;
 use crate::pass::*;
 use crate::inputs::Input;
-use crate::resources::{FROXELS, Gpu, MAX_LIGHTS, SceneResources, Target, storage_buffer};
+use crate::resources::{FROXELS, Gpu, MAX_LIGHTS, SceneResources, storage_buffer};
 use crate::shaders::{COMMON, LIGHTING, LIGHTS, SHADOW, TYPES};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::atmosphere::{Atmosphere, linear_sampler};
@@ -75,7 +75,7 @@ fn free_slots() -> u64 {
 }
 
 /// A bit for each lamp that reaches a pixel, and four for the sun.
-const BITS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
+const BITS_FORMAT: wgpu::TextureFormat = crate::resources::VISIBILITY_FORMAT;
 const BITS_GROUPS: &[&[BindGroupLayoutEntry]] = &[
     &[
         uniform::<GpuView>(0, C),
@@ -452,7 +452,6 @@ impl Light {
         use BindingResource::TextureView;
         let (gpu, targets, scene) = (ctx.gpu, &*ctx.targets, &*ctx.scene);
         let (froxel, inputs) = (Input::of::<GpuFroxelView>(gpu), Input::of::<LightingInputs>(gpu));
-        let bits = Target::new(gpu, "lights that reach a pixel", targets.size, 1, BITS_FORMAT, wgpu::TextureUsages::STORAGE_BINDING);
         // A bit for each lamp there may be, for every 8 x 8 pixels.
         let tiles = u64::from(targets.size[0].div_ceil(8)) * u64::from(targets.size[1].div_ceil(8));
         let list = storage_buffer(gpu, "lamps in a tile", if self.tile_lamps { tiles * u64::from(MAX_LIGHTS / 8) } else { 4 });
@@ -463,7 +462,7 @@ impl Light {
             (4, TextureView(&targets.depth.view)),
             (6, TextureView(&targets.gb_normal.view)),
             (7, TextureView(&targets.gb_params.view)),
-            (12, TextureView(&bits.view)),
+            (12, TextureView(&targets.reaching.view)),
             (14, self.counts.buffer.as_entire_binding()),
             (15, list.as_entire_binding()),
         ];
@@ -479,7 +478,7 @@ impl Light {
             (8, TextureView(&targets.occlusion)),
             (9, TextureView(indirect)),
             (10, TextureView(&targets.reflections)),
-            (13, TextureView(&bits.view)),
+            (13, TextureView(&targets.reaching.view)),
             (15, list.as_entire_binding()),
         ]);
         let groups = targets.indirect.each_ref().map(lit);
