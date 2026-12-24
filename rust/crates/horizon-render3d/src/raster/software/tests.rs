@@ -439,7 +439,7 @@ fn bricks_cover_what_the_leaves_cover() {
     let mut random = Random(12);
     let slots = vec![MaterialSlot { name: "Leaves".into(), raster: RasterClass::Masked }];
     let mut mesh = TriMesh { slots, ..TriMesh::default() };
-    for _ in 0..12_000 {
+    for _ in 0..20_000 {
         let turn = random.rotation();
         let middle = random.rotation() * Vec3::X * random.between(0.5, 1.0);
         let first = mesh.positions.len() as u32;
@@ -494,7 +494,7 @@ fn bricks_cover_what_the_leaves_cover() {
                     image.covered(),
                     expected.covered(),
                 );
-                assert!((0.7..1.5).contains(&share), "{share}");
+                assert!((0.85..1.15).contains(&share), "{share}");
             }
         }
     });

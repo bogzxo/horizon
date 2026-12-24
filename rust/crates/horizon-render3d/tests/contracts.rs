@@ -132,6 +132,13 @@ fn gpu_constants_match_wgsl() {
     assert_eq!(wgsl, HashMap::from(rust));
 }
 
+/// The cook leaves as many cells empty as makes up for the size the shader draws the full ones in.
+#[test]
+fn cells_of_bricks_are_drawn_as_large_as_the_cook_expects() {
+    let growth = format!("const CELL_GROWTH = {};", horizon_render3d::nanite::brick::CELL_GROWTH);
+    assert!(include_str!("../src/wgsl/brick.wgsl").contains(&growth), "brick.wgsl has no `{growth}`");
+}
+
 const STAGES: [ShaderStages; 5] =
     [ShaderStages::VERTEX, ShaderStages::FRAGMENT, ShaderStages::COMPUTE, ShaderStages::TASK, ShaderStages::MESH];
 

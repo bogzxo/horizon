@@ -21,6 +21,13 @@ fn heap_vec4(at: u32) -> vec4<f32> {
     return bitcast<vec4<f32>>(vec4<u32>(geometry_heap[at], geometry_heap[at + 1u], geometry_heap[at + 2u], geometry_heap[at + 3u]));
 }
 /// 21 bits an axis on the mesh's own grid: a vertex decodes to the same bits in every cluster and LOD.
+/// Clusters of bricks stand for far plants, see horizon-nanite/src/brick.rs. Behind the triangles of such a cluster are
+/// the start of the lattice and the size of a cell, and then 4 words for each brick: 64 cells, full or empty, its place
+/// in the lattice, and its UV a metre.
+fn has_bricks(cluster: u32) -> bool { return (headers[cluster].layout_bits & CLUSTER_BRICKS) != 0u; }
+fn lattice_of(cluster: u32, data: u32) -> u32 {
+    return data + PREFIX_WORDS + vertex_count(cluster) * (2u + attribute_words(cluster)) + triangle_count(cluster);
+}
 fn position(data: u32, vertex: u32) -> vec3<f32> { return on_grid(data, vec3<f32>(grid_place(data, vertex))); }
 fn on_grid(data: u32, place: vec3<f32>) -> vec3<f32> {
     let grid = heap_vec4(data);
