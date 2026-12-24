@@ -2249,6 +2249,11 @@ impl GameEngine {
             if self.waits_noticeably() {
                 let progress = crate::loading::ScreenProgress { fraction: 0.0, indeterminate: true };
                 crate::loading::screen::draw_bar(&mut frame.ui_canvas, frame.viewport, progress, self.runtime);
+                let start = self.resources.get::<crate::scene3d::StartWithRenderer3D>();
+                if let Some(text) = start.and_then(|start| start.says()) {
+                    let font = &self.resources.get_or_default::<crate::loading::screen::BarFont>().0;
+                    crate::loading::screen::draw_words(&mut frame.ui_canvas, frame.viewport, font, &text);
+                }
             }
             self.scenes.commands.request_redraw_after(Duration::from_millis(16));
         }

@@ -890,6 +890,19 @@ fn a_game_that_starts_with_its_renderer_is_held_until_the_time_is_up_without_one
     assert!(slow.waits(true, (1, 5), 0, false, StartWithRenderer3D::LONGEST - 1.0));
     assert!(!slow.waits(true, (1, 5), 0, false, 2.0));
 
+    // Who waits for longer reads what for.
+    let mut told = StartWithRenderer3D::default();
+    let mut after = |drawn, left| {
+        told.waits(drawn, left, 0, false, 1.0);
+        told.says().unwrap_or_default()
+    };
+    assert_eq!(after(false, none), "");
+    assert!(after(false, none).starts_with("Preparing the graphics card"));
+    assert_eq!(after(false, (12, 5)), "Loading models, 0 of 12");
+    assert_eq!(after(true, (4, 9)), "Loading models, 8 of 12");
+    assert_eq!(after(true, (0, 2)), "Loading textures, 7 of 9");
+    assert_eq!(after(true, none), "Almost there");
+
     let mut flat = engine_with(Hall { in_3d: false });
     flat.resources.insert(StartWithRenderer3D::default());
     flat.tick(1.0 / 60.0);
