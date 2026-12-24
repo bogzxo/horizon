@@ -5,6 +5,10 @@
 //! An engine does this by itself for the scene it draws in 3D. It is heard from the first active
 //! [`AudioListener3D`](crate::components3d::AudioListener3D), and without one from the camera.
 
+use glam::Vec3;
+
+use crate::assets3d::AssetPath;
+use crate::components3d::AudioSource3D;
 use crate::scene::EntityId;
 
 #[cfg(feature = "audio")]
@@ -15,6 +19,10 @@ pub(crate) use play::Sounds3D;
 #[derive(Debug, Default)]
 pub struct SoundRequests3D {
     asked: Vec<(EntityId, bool)>,
+    /// Sounds of their own at a place.
+    placed: Vec<(AudioSource3D, Vec3)>,
+    /// Files that are wanted soon.
+    ready: Vec<AssetPath>,
 }
 
 impl SoundRequests3D {
@@ -29,6 +37,27 @@ impl SoundRequests3D {
 
     pub fn stop(&mut self, entity: EntityId) {
         self.ask(entity, false);
+    }
+
+    /// Plays a sound once at a place, such as a step or a shot, without an entity for it. `source` says how it is heard. A
+    /// loop is played once too, and there is no way to stop it.
+    pub fn play_at(&mut self, source: AudioSource3D, at: Vec3) {
+        if self.placed.len() == Self::MOST {
+            self.placed.remove(0);
+        }
+        self.placed.push((source, at));
+    }
+
+    /// Reads a file ahead, so that the first [`play_at`](Self::play_at) with it isn't late.
+    pub fn get_ready(&mut self, file: AssetPath) {
+        if self.ready.len() < Self::MOST && !self.ready.contains(&file) {
+            self.ready.push(file);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_placed(&mut self) -> Vec<(AudioSource3D, Vec3)> {
+        std::mem::take(&mut self.placed)
     }
 
     fn ask(&mut self, entity: EntityId, play: bool) {
@@ -68,6 +97,10 @@ mod play {
     const RIM: f32 = 0.25;
     /// Seconds over which a sound ends whose entity is gone or switched off. At once would click.
     const LET_GO: f32 = 0.05;
+    /// Seconds for which a sound at a place waits for its file. A step that is heard later than that belongs to nothing.
+    const LATE: f64 = 0.2;
+    /// How many of those are heard at once at most, the newest ones.
+    const PLACED: usize = 48;
 
     /// Metres before a source where a wall counts no more. A radio has a collider of its own, and stands on something.
     const AROUND: f32 = 0.4;
@@ -279,7 +312,56 @@ mod play {
         seen: u32,
     }
 
+    /// A sound at a place that belongs to nobody.
+    struct Placed {
+        from: AudioSource3D,
+        place: Affine3,
+        source: Source,
+        since: f64,
+    }
+
+    /// What all sounds of a frame have in common.
+    struct Hearing<'a> {
+        walls: Option<Walls<'a>>,
+        ears: Affine3,
+        /// How loud the room sends a sound back.
+        closed: f32,
+        mixer: &'a AudioMixer,
+        now: f64,
+    }
+
     impl Source {
+        /// Starts it if it is time, and tells the mixer how it is heard now.
+        fn hear(&mut self, from: &AudioSource3D, place: &Affine3, hearing: &Hearing) {
+            let &Hearing { ref walls, ref ears, closed, mixer, now } = hearing;
+            let (mut volume, side) = heard(from, place, ears);
+            let mut space = VoiceSpace::default();
+            if from.spatialize && volume > 0.0 && (self.wanted || self.voice.is_some()) {
+                if let Some(walls) = walls.as_ref().filter(|_| from.walls > 0.0 && SOUND_WALLS.on()) {
+                    let hidden = self.hidden.look(walls, ears.translation.into(), place.translation.into());
+                    space.muffled = hidden * from.walls.min(1.0);
+                }
+                // A room is full of a sound also where its source is far or behind a corner, so the echo goes down with the
+                // root of the distance only.
+                space.echo = closed * from.echo.clamp(0.0, 1.0) * (from.volume / volume).clamp(1.0, 16.0).sqrt();
+                volume *= 1.0 - TAKEN * space.muffled;
+            } else {
+                // By the time it is heard again it may be somewhere else.
+                self.hidden.known = false;
+            }
+            if self.wanted
+                && let Some(sound) = self.clip.get()
+            {
+                self.wanted = false;
+                self.voice = sound.clone().map(|sound| Voice::new(sound, now));
+            }
+            if let Some(voice) = &mut self.voice
+                && !voice.go_on(mixer, from, (volume, side, space), now)
+            {
+                self.voice = None;
+            }
+        }
+
         fn stop(&mut self, mixer: &AudioMixer, seconds: f32) {
             self.wanted = false;
             if let Some(handle) = self.voice.take().and_then(|voice| voice.handle) {
@@ -292,6 +374,7 @@ mod play {
     #[derive(Default)]
     pub(crate) struct Sounds3D {
         sources: HashMap<ComponentId, Source>,
+        placed: Vec<Placed>,
         clips: HashMap<AssetPath, Clip>,
         jobs: Option<Arc<dyn PageJobs>>,
         mixer: Option<Arc<AudioMixer>>,
@@ -304,7 +387,8 @@ mod play {
     impl Drop for Sounds3D {
         fn drop(&mut self) {
             if let Some(mixer) = &self.mixer {
-                self.sources.values_mut().for_each(|source| source.stop(mixer, LET_GO));
+                let placed = self.placed.iter_mut().map(|one| &mut one.source);
+                self.sources.values_mut().chain(placed).for_each(|source| source.stop(mixer, LET_GO));
             }
         }
     }
@@ -319,7 +403,8 @@ mod play {
             mixer: &Arc<AudioMixer>,
             now: f64,
         ) {
-            if places.is_empty() && self.sources.is_empty() {
+            self.take_placed(world, now);
+            if places.is_empty() && self.sources.is_empty() && self.placed.is_empty() {
                 return;
             }
             if self.mixer.is_none() {
@@ -356,37 +441,44 @@ mod play {
                 closed = self.around.closed * SENT_BACK;
                 mixer.set_room(self.around.metres);
             }
+            let hearing = Hearing { walls, ears, closed, mixer, now };
             for (id, place) in places {
-                let (Some(from), Some(source)) = (world.component::<AudioSource3D>(*id), self.sources.get_mut(id)) else {
-                    continue;
-                };
-                let (mut volume, side) = heard(from, place, &ears);
-                let mut space = VoiceSpace::default();
-                if from.spatialize && volume > 0.0 && (source.wanted || source.voice.is_some()) {
-                    if let Some(walls) = walls.as_ref().filter(|_| from.walls > 0.0 && SOUND_WALLS.on()) {
-                        let hidden = source.hidden.look(walls, head, place.translation.into());
-                        space.muffled = hidden * from.walls.min(1.0);
-                    }
-                    // A room is full of a sound also where its source is far or behind a corner, so the echo goes down with the
-                    // root of the distance only.
-                    space.echo = closed * from.echo.clamp(0.0, 1.0) * (from.volume / volume).clamp(1.0, 16.0).sqrt();
-                    volume *= 1.0 - TAKEN * space.muffled;
-                } else {
-                    // By the time it is heard again it may be somewhere else.
-                    source.hidden.known = false;
-                }
-                if source.wanted
-                    && let Some(sound) = source.clip.get()
-                {
-                    source.wanted = false;
-                    source.voice = sound.clone().map(|sound| Voice::new(sound, now));
-                }
-                if let Some(voice) = &mut source.voice
-                    && !voice.go_on(mixer, from, (volume, side, space), now)
-                {
-                    source.voice = None;
+                if let (Some(from), Some(source)) = (world.component::<AudioSource3D>(*id), self.sources.get_mut(id)) {
+                    source.hear(from, place, &hearing);
                 }
             }
+            for one in &mut self.placed {
+                one.source.hear(&one.from, &one.place, &hearing);
+            }
+            self.placed.retain(|one| one.source.voice.is_some() || one.source.wanted && now - one.since < LATE);
+        }
+
+        /// Takes the sounds that were asked for at a place, and reads files ahead.
+        fn take_placed(&mut self, world: &mut World, now: f64) {
+            let Some(requests) = world.resources.get_mut::<SoundRequests3D>() else { return };
+            if requests.placed.is_empty() && requests.ready.is_empty() {
+                return;
+            }
+            let (placed, ready) = (std::mem::take(&mut requests.placed), std::mem::take(&mut requests.ready));
+            for file in ready {
+                self.clip(world, &file);
+            }
+            for (from, at) in placed {
+                let clip = self.clip(world, &from.clip);
+                let from = AudioSource3D { looping: false, ..from };
+                let source = Source {
+                    path: from.clip.clone(),
+                    clip,
+                    wanted: true,
+                    voice: None,
+                    hidden: Hidden::default(),
+                    seen: 0,
+                };
+                self.placed.push(Placed { from, place: Affine3::from_translation(at), source, since: now });
+            }
+            let old = self.placed.len().saturating_sub(PLACED);
+            // Their voices end by themselves in a moment.
+            self.placed.drain(..old);
         }
 
         /// The file of a clip was written. Whoever has it takes the new one, and what plays begins again with it.
@@ -626,6 +718,32 @@ mod play {
             stage.ask(true);
             let heard = (0..20).take_while(|_| stage.frame() != [0.0; 2]).count();
             assert!((9..=11).contains(&heard), "a second of sound was heard for {heard} tenths");
+        }
+
+        #[test]
+        fn a_sound_at_a_place_needs_no_entity() {
+            let mut stage = Stage::new(AudioSource3D::default());
+            let ask = |stage: &mut Stage, clip: &str| {
+                let from = AudioSource3D { clip: AssetPath::new(clip), min_distance: 4.0, looping: true, ..Default::default() };
+                stage.world.resources.get_or_default::<SoundRequests3D>().play_at(from, Vec3::new(3.0, 0.0, 4.0));
+            };
+            ask(&mut stage, "horn.ogg");
+            let [left, right] = stage.frame();
+            assert!((left - 0.1).abs() < 1e-3 && (right - 0.5).abs() < 1e-3, "{left} {right}");
+            let heard = (0..20).take_while(|_| stage.frame() != [0.0; 2]).count();
+            assert!((8..=10).contains(&heard), "once, although it says it is a loop: {heard}");
+            assert!(stage.sounds.placed.is_empty());
+            // A file that comes too late isn't heard any more.
+            stage.sounds.clips.insert(AssetPath::new("late.ogg"), Clip::default());
+            ask(&mut stage, "late.ogg");
+            stage.frame();
+            assert_eq!(stage.sounds.placed.len(), 1);
+            (0..3).for_each(|_| _ = stage.frame());
+            assert!(stage.sounds.placed.is_empty());
+            // A crowd doesn't take all voices of the mixer.
+            (0..100).for_each(|_| ask(&mut stage, "horn.ogg"));
+            stage.frame();
+            assert_eq!(stage.sounds.placed.len(), PLACED);
         }
 
         #[test]
