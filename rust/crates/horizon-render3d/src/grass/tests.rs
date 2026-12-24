@@ -159,6 +159,51 @@ fn the_ground_is_darker_the_more_grass_is_over_it() {
     });
 }
 
+/// A meadow that ends on a bare floor, with the sun behind it. Its shade lies on the floor beside it, and nothing else changes.
+#[test]
+#[ignore = "needs a GPU"]
+fn grass_throws_shade_on_the_floor_beside_it() {
+    use crate::trial::GRASS_SHADE;
+    Rig::each(module_path!(), "grass_throws_shade_on_the_floor_beside_it", |rig| {
+        let camera = looking(Vec3::new(0.0, 6.0, 0.0), Vec3::new(0.0, 0.0, -0.01));
+        let settings = Settings3D { gtao: false, bloom: false, taa: false, reflections: false, ..Default::default() };
+        let mut stage = Stage::new(&rig, View3D { extent: SIZE, camera, previous: camera, settings, ..Default::default() });
+        // The light goes towards low x.
+        let sun_direction = sun_from(30.0, 90.0);
+        stage.world.environment = GpuEnvironment { sun_direction, sun_color: [100.0; 3], ..Zeroable::zeroed() };
+        let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+        let light = GpuMaterial { base_color: [0.5, 0.5, 0.5, 1.0], roughness: 1.0, ..Default::default() };
+        stage.place(cube, Vec3::new(0.0, -0.5, 0.0), Quat::IDENTITY, Vec3::new(200.0, 1.0, 200.0), light);
+        stage.settle(&rig);
+        let bare = stage.shoot(&rig);
+        // It grows from the middle of the picture on towards high x.
+        let samples = (0..81 * 81).map(|at| GrassField::sample(0.0, if at % 81 >= 40 { 1.0 } else { 0.0 })).collect();
+        let field = GrassField { origin: Vec2::splat(-10.0), spacing: 0.25, size: [81; 2], samples, blade_height: 0.5, ..Default::default() };
+        stage.world.grass = vec![field];
+        let [without, with] = [0.0, 1.0].map(|much| {
+            GRASS_SHADE.set(much);
+            stage.shoot(&rig)
+        });
+        GRASS_SHADE.set(GRASS_SHADE.usual);
+        let crate::Projection3D::Perspective { fov } = camera.projection else { panic!("only perspective") };
+        let across = (fov.to_radians() * 0.5).tan() * 6.0 * 2.0 / SIZE[1] as f32;
+        let left = |low: f32, high: f32| {
+            let x = |i: usize| ((i % SIZE[0] as usize) as f32 + 0.5 - 0.5 * SIZE[0] as f32) * across;
+            let floor: Vec<_> = (0..bare.hdr.len()).filter(|i| (low..high).contains(&x(*i)) && with.depth[*i] == bare.depth[*i]).collect();
+            assert!(floor.len() > 1_000, "{}: only {} pixels of the floor", rig.name, floor.len());
+            let sum = |hdr: &[Vec3]| floor.iter().map(|i| hdr[*i].y).sum::<f32>();
+            sum(&with.hdr) / sum(&without.hdr)
+        };
+        let [near, further, far] = [left(-0.5, -0.3), left(-0.8, -0.6), left(-3.0, -1.5)];
+        println!("{}: of the light on the floor there is left {near:.2} beside the grass, {further:.2} further away and {far:.3} far away", rig.name);
+        assert!(near < 0.8 && near < further && further <= 1.0, "{}", rig.name);
+        assert!((far - 1.0).abs() < 1.0e-3, "{}", rig.name);
+        // The blades keep their light.
+        let changed = (0..bare.hdr.len()).filter(|i| with.depth[*i] != bare.depth[*i] && (with.hdr[*i] - without.hdr[*i]).abs().max_element() > 1.0e-3);
+        assert_eq!(changed.count(), 0, "{}: blades have changed", rig.name);
+    });
+}
+
 /// Thin grass on a light floor would otherwise look as if patches had been cut out of paper.
 #[test]
 #[ignore = "needs a GPU"]

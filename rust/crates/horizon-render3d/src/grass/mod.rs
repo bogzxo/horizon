@@ -307,6 +307,8 @@ struct GpuField {
     earths: u32,
     pad: u32,
     soft: [f32; 4],
+    /// The way to the sun, and how much of the shade beside the blades there is.
+    sun: [f32; 4],
 }
 
 impl GpuField {
@@ -330,6 +332,7 @@ impl GpuField {
             earths: field.known().len() as u32,
             pad: 0,
             soft,
+            sun: [-sun_direction[0], -sun_direction[1], -sun_direction[2], crate::trial::GRASS_SHADE.get()],
         }
     }
 }
