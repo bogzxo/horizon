@@ -109,6 +109,10 @@ impl Stops {
         }
         vm
     }
+    /// Whether the debugger that is there doesn't want to stop at faults.
+    pub fn lets_faults_pass(&self) -> bool {
+        self.guest.as_ref().is_some_and(Guest::lets_faults_pass)
+    }
     pub fn resumes(&mut self, vm: &mut Vm, handle: Waiting) {
         if let Some(guest) = self.guest.as_mut().filter(|_| !self.quiet) {
             guest.resumes(vm, handle);

@@ -1695,14 +1695,15 @@ impl GameplayHost {
     }
 
     /// Lets the game go on without a call that fails, and say so once in its output. Without this the scripts of
-    /// the whole game stand still after it, which is right where somebody can look at it, go back and mend it.
+    /// the whole game stand still after it, which is right where somebody can look at it, go back and mend it. It
+    /// also goes on while a debugger is there that doesn't want to stop at faults.
     pub fn go_on_after_faults(&mut self) {
         self.goes_on = true;
     }
 
     fn failed(&mut self, fault: ScriptFault) -> Result<Value, ScriptFault> {
         // Without its object a behaviour can't come into the game, see `bind_all`.
-        if !self.goes_on || fault.hook == CONSTRUCT {
+        if !(self.goes_on || self.stops.lets_faults_pass()) || fault.hook == CONSTRUCT {
             return Err(fault);
         }
         self.leave_out(&fault);
