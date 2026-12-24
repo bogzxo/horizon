@@ -238,7 +238,7 @@ impl Stage {
             std::thread::sleep(Duration::from_millis(1));
         }
         let [x, z, strength] = show.wind;
-        world.wind = Wind { direction: Vec2::new(x, z), strength, time: 0.0 };
+        world.wind = Wind { direction: Vec2::new(x, z), strength, ..Wind::default() };
         for land in &show.grass {
             let words = std::fs::read(project.join(&land.file)).map_err(|e| format!("{}: {e}", land.file))?;
             world.grass.push(GrassField {
