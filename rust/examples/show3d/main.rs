@@ -2,6 +2,9 @@
 //!
 //! `show3d <project folder> <folder for the pictures> [vulkan] [show=show.json] [only=<camera, light or light_camera>] [size=2560x1440] [samples=16]`
 //!
+//! The light of the light probes is kept in the project's cache, as in a game, and a start that is stopped or doesn't get to the
+//! end of it leaves what it has for the next one. `anew` finds it from nothing and keeps none, to see how long it takes.
+//!
 //! With `cook` it fills the cache and needs no GPU. The project folder has a `show.json`, which [`scene::Show`] describes. Everything else goes the way of a game:
 //! models are cooked by `CookService` into the project's cache, their pages stream in, and every step of the
 //! renderer's frame runs in its order.
@@ -89,6 +92,7 @@ struct Options {
     regions: Vec<Region>,
     film: bool,
     light: bool,
+    anew: bool,
     parts: Parts,
 }
 
@@ -117,6 +121,7 @@ fn options() -> Outcome<Options> {
         regions: vec![],
         film: false,
         light: false,
+        anew: false,
         parts: Parts::default(),
     };
     for arg in args {
@@ -127,6 +132,7 @@ fn options() -> Outcome<Options> {
             None if arg == "ways" => options.ways = true,
             None if arg == "film" => options.film = true,
             None if arg == "light" => options.light = true,
+            None if arg == "anew" => options.anew = true,
             None if arg == "dx12" => options.vulkan = false,
             Some(("show", file)) => options.show = file.into(),
             Some(("only", name)) => options.only = Some(name.into()),
@@ -171,7 +177,7 @@ fn main() -> Outcome<()> {
         println!("everything is cooked after {:.1} s", start.elapsed().as_secs_f32());
         return Ok(());
     }
-    let mut stage = Stage::new(options.vulkan, &options.project, &show)?;
+    let mut stage = Stage::new(options.vulkan, &options.project, &show, options.anew)?;
     println!("{}: ready after {:.1} s", stage.name, start.elapsed().as_secs_f32());
     println!("{} triangles in all shapes, {} lamps", stage.shape_triangles(), show.lamps.len());
     let wanted = |name: &str| options.only.as_ref().is_none_or(|only| only == name);
