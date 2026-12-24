@@ -264,6 +264,12 @@ pub const CLUSTER_MASKED: u32 = 1 << 8;
 pub const CLUSTER_BRICKS: u32 = 1 << 9;
 /// Bit 13 of `GpuClusterHeader::layout_bits`: the level below this one is made of bricks too, so the two can be mixed.
 pub const CLUSTER_FADES: u32 = 1 << 13;
+/// Bit 14 of `GpuClusterHeader::layout_bits`: all triangles have one material slot, which the cluster names once. Only
+/// packed clusters have it, see [`PLACE_SHIFT`].
+pub const CLUSTER_ONE_SLOT: u32 = 1 << 14;
+/// From this bit of `GpuClusterHeader::layout_bits` on: how many bits the place of a vertex takes in a cluster that is packed,
+/// 1 to 63, or 0 for one that isn't. See [`packed_layout`](crate::payload::packed_layout).
+pub const PLACE_SHIFT: u32 = 26;
 /// Bit 31 of `GpuBvhChild::child`: the child is a group of clusters and not a node.
 pub const BVH_LEAF: u32 = 1 << 31;
 

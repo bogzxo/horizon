@@ -79,11 +79,11 @@ fn sway_steps(word: u32, instance: u32, sway: u32, before: bool) -> vec3<i32> {
 /// Where the wind or its bones have a vertex in this frame, or had it in the last one, in the space of its mesh.
 fn bent(cluster: u32, data: u32, vertex: u32, instance: u32, before: bool) -> vec3<f32> {
     if is_posed(cluster, instance) { return posed(cluster, data, vertex, instance, before); }
-    let place = grid_place(data, vertex);
+    let place = grid_place(cluster, data, vertex);
     if !sways(cluster, instance) { return on_grid(data, vec3<f32>(place)); }
     let bits = headers[cluster].layout_bits;
     // The last word a vertex has.
-    let word = geometry_heap[data + PREFIX_WORDS + vertex_count(cluster) * 2u + (vertex + 1u) * attribute_words(cluster) - 1u];
+    let word = geometry_heap[attributes_at(cluster, data) + (vertex + 1u) * attribute_words(cluster) - 1u];
     return on_grid(data, vec3<f32>(vec3<i32>(place) + sway_steps(word, instance, (bits >> SWAY_SHIFT) & 31u, before)));
 }
 

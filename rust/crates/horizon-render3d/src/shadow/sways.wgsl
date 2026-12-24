@@ -87,7 +87,7 @@ fn leaning(at: u32, vertex: u32) -> Leaning {
     let page = slots[slot].page - 1u;
     let view = view_of(page);
     let window = place_of(view, page);
-    let world = to_world(instances[instance].world, position(data, vertex));
+    let world = to_world(instances[instance].world, position(item.cluster, data, vertex));
     let clip = page_views[view].view_proj * vec4<f32>(world - page_views[view].origin, 1.0);
     let sun = page_views[view].kind == 0u;
     if !sun && clip.w <= clip.z { return nothing; }
@@ -96,7 +96,7 @@ fn leaning(at: u32, vertex: u32) -> Leaning {
     let inside = all(texel >= vec2<f32>(0.0)) && all(texel < vec2<f32>(f32(PAGE)));
     let metres = select(8191.0 - clip.w, clip.z * 8192.0, sun);
     // The last word a vertex has, see `sway_steps` of wind.wgsl.
-    let word = geometry_heap[data + PREFIX_WORDS + vertex_count(item.cluster) * 2u + (vertex + 1u) * attribute_words(item.cluster) - 1u];
+    let word = geometry_heap[attributes_at(item.cluster, data) + (vertex + 1u) * attribute_words(item.cluster) - 1u];
     let step = bitcast<f32>(geometry_heap[data + 3u]) * instances[instance].max_scale;
     let full = step * f32(1u << ((headers[item.cluster].layout_bits >> SWAY_SHIFT) & 31u)) * select(1024.0 / clip.w, 256.0, sun) / 127.0;
     let phase = instances[instance].flags >> INSTANCE_PHASE_SHIFT;

@@ -776,7 +776,7 @@ fn make(cooked: &NaniteMesh, cell: f32, bricks: &[Brick], colors: bool) -> Made 
         }
     }
     let mut words = vec![];
-    write_cluster(header.grid_origin, step, &vertices, &triangles, colors, &[], &mut words);
+    write_cluster(header.grid_origin, step, &vertices, &triangles, vertex_layout(colors, false), &[], &mut words);
     words.extend(lo.extend(cell).to_array().map(f32::to_bits));
     for brick in bricks {
         let at = brick.at.as_uvec3();

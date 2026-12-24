@@ -57,6 +57,7 @@ const INSTANCE_PHASE_SHIFT = 10u; const INSTANCE_TURN_SHIFT = 16u;
 const CLUSTER_SWAYS = 1024u; const SWAY_SHIFT = 16u; const ROOM_SHIFT = 21u;            // of layout_bits and of the flags of a mesh
 const CLUSTER_MASKED = 256u; const CLUSTER_BRICKS = 512u; const CLUSTER_FADES = 8192u;      // of layout_bits
 const CLUSTER_BONES = 4096u;          // of layout_bits and of the flags of a mesh
+const CLUSTER_ONE_SLOT = 16384u; const PLACE_SHIFT = 26u;                                  // of layout_bits
 const PAGE_WORDS = 32768u;            // 128 KiB
 const MAX_TRIANGLES = 124u;
 const QUEUE_CAP = 262144u; const CLUSTER_CAP = 1048576u;

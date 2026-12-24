@@ -5,7 +5,8 @@ use glam::{Vec2, Vec3};
 use horizon_mesh3d::rig::Influence;
 
 use crate::gpu::{
-    BONES_SHIFT, CLUSTER_BONES, CLUSTER_BRICKS, CLUSTER_COLORS, CLUSTER_SWAYS, GpuClusterHeader, MAX_TRIANGLES, MAX_VERTICES,
+    BONES_SHIFT, CLUSTER_BONES, CLUSTER_BRICKS, CLUSTER_COLORS, CLUSTER_ONE_SLOT, CLUSTER_SWAYS, GpuClusterHeader, MAX_TRIANGLES,
+    MAX_VERTICES, PLACE_SHIFT,
 };
 
 /// `grid_origin.xyz`, `grid_step`, `uv_min.xy`, `uv_extent.xy`.
@@ -69,9 +70,90 @@ pub const fn read_sway_word(word: u32) -> SwayWord {
     }
 }
 
-/// Words a cluster takes with so many attribute words a vertex.
-pub const fn cluster_words(vertices: usize, triangles: usize, attributes: u32) -> usize {
-    PREFIX_WORDS + vertices * (2 + attributes as usize) + triangles
+/// Words behind the prefix of a packed cluster: the least place of its vertices on the grid, 21 bits an axis, and then five
+/// bits each for how many bits x and y take, and from bit 16 on the material slot of all triangles.
+pub const PACKED_WORDS: usize = 3;
+/// Bits of a triangle whose material slot stands with the cluster.
+const TRIANGLE_BITS: usize = 18;
+
+/// The bits of `layout_bits` for a cluster that is written packed, or 0 if that would save nothing. Its vertices count from
+/// the least of them on each axis and take only the bits they need, one after the other. The places stay the same to the last
+/// step of the grid, so clusters side by side fit together whether they are packed or not.
+pub fn packed_layout(grids: impl Iterator<Item = [u32; 3]>, slots: impl Iterator<Item = u8>) -> u32 {
+    let (mut vertices, mut lo, mut hi) = (0, [u32::MAX; 3], [0; 3]);
+    for grid in grids {
+        vertices += 1;
+        for axis in 0..3 {
+            (lo[axis], hi[axis]) = (lo[axis].min(grid[axis]), hi[axis].max(grid[axis]));
+        }
+    }
+    let (mut triangles, mut first, mut is_one) = (0, None, true);
+    for slot in slots {
+        triangles += 1;
+        is_one &= *first.get_or_insert(slot) == slot;
+    }
+    if vertices == 0 {
+        return 0;
+    }
+    let bits: u32 = widths(lo, hi).iter().sum();
+    let packed = bits.max(1) << PLACE_SHIFT | if is_one { CLUSTER_ONE_SLOT } else { 0 };
+    if cluster_words(vertices, triangles, packed) < cluster_words(vertices, triangles, 0) { packed } else { 0 }
+}
+
+/// Bits that hold what lies between two places on each axis.
+fn widths(lo: [u32; 3], hi: [u32; 3]) -> [u32; 3] {
+    [0, 1, 2].map(|axis| u32::BITS - (hi[axis] - lo[axis]).leading_zeros())
+}
+
+const fn place_bits(layout_bits: u32) -> usize {
+    (layout_bits >> PLACE_SHIFT) as usize
+}
+
+/// Words from the prefix to the attributes.
+const fn place_words(vertices: usize, layout_bits: u32) -> usize {
+    match place_bits(layout_bits) {
+        0 => vertices * 2,
+        bits => PACKED_WORDS + (vertices * bits).div_ceil(32),
+    }
+}
+
+/// Words a cluster takes with these `layout_bits`, which may be no more than its attribute words a vertex.
+pub const fn cluster_words(vertices: usize, triangles: usize, layout_bits: u32) -> usize {
+    let has_one_slot = layout_bits & CLUSTER_ONE_SLOT != 0;
+    let triangles = if has_one_slot { (triangles * TRIANGLE_BITS).div_ceil(32) } else { triangles };
+    PREFIX_WORDS + place_words(vertices, layout_bits) + vertices * (layout_bits & 255) as usize + triangles
+}
+
+/// Puts numbers of a few bits one after the other.
+struct BitWriter<'a> {
+    out: &'a mut Vec<u32>,
+    held: u64,
+    count: u32,
+}
+
+impl BitWriter<'_> {
+    /// `value` has no more than `bits`, which are 32 at most.
+    fn put(&mut self, value: u32, bits: u32) {
+        self.held |= u64::from(value) << self.count;
+        self.count += bits;
+        if self.count >= 32 {
+            self.out.push(self.held as u32);
+            self.held >>= 32;
+            self.count -= 32;
+        }
+    }
+    fn end(self) {
+        if self.count > 0 {
+            self.out.push(self.held as u32);
+        }
+    }
+}
+
+/// `count` bits from bit `at` of `words` on, 32 at most.
+fn bits_at(words: &[u32], at: usize, count: usize) -> u32 {
+    let word = |at: usize| u64::from(words.get(at).copied().unwrap_or(0));
+    let both = word(at / 32) | word(at / 32 + 1) << 32;
+    (both >> (at % 32) & ((1 << count) - 1)) as u32
 }
 
 /// Triangles that stand for one brick: X, Y and Z, each facing up its axis and then down.
@@ -88,11 +170,10 @@ pub(crate) const fn brick_cluster_words(bricks: usize, attributes: u32) -> usize
 /// Words a cluster takes in its page, with bricks or without.
 pub const fn words_of(header: &GpuClusterHeader) -> usize {
     let [vertices, triangles, ..] = header.counts;
-    let attributes = header.layout_bits & 255;
     if header.layout_bits & CLUSTER_BRICKS == 0 {
-        cluster_words(vertices as usize, triangles as usize, attributes)
+        cluster_words(vertices as usize, triangles as usize, header.layout_bits)
     } else {
-        brick_cluster_words(vertices as usize / 4, attributes)
+        brick_cluster_words(vertices as usize / 4, header.layout_bits & 255)
     }
 }
 
@@ -118,7 +199,7 @@ pub const fn bone_words(influence: Influence) -> [u32; 2] {
     [u32::from_le_bytes(influence.bones), u32::from_le_bytes(influence.weights)]
 }
 
-/// Appends a cluster to `out`. `last` has the last words of each vertex: one from [`sway_word`], two from
+/// Appends a cluster to `out`. Of `layout_bits` the bits of [`vertex_layout`] and [`packed_layout`] count. `last` has the last words of each vertex: one from [`sway_word`], two from
 /// [`bone_words`], or none at all.
 ///
 /// # Panics
@@ -130,7 +211,7 @@ pub fn write_cluster(
     grid_step: f32,
     vertices: &[PayloadVertex],
     triangles: &[PayloadTriangle],
-    colors: bool,
+    layout_bits: u32,
     last: &[u32],
     out: &mut Vec<u32>,
 ) {
@@ -141,25 +222,46 @@ pub fn write_cluster(
     let (uv_min, uv_extent) = if vertices.is_empty() { (Vec2::ZERO, Vec2::ZERO) } else { (uv_min, uv_max - uv_min) };
     out.extend(grid_origin.map(f32::to_bits));
     out.extend([grid_step, uv_min.x, uv_min.y, uv_extent.x, uv_extent.y].map(f32::to_bits));
-    for vertex in vertices {
-        let [x, y, z] = vertex.grid;
-        assert!(x.max(y).max(z) <= GRID_MAX, "a vertex is off its mesh's grid");
-        out.extend([x | y << 21, y >> 11 | z << 10]);
+    assert!(vertices.iter().flat_map(|v| v.grid).all(|v| v <= GRID_MAX), "a vertex is off its mesh's grid");
+    let two_words = |[x, y, z]: [u32; 3]| [x | y << 21, y >> 11 | z << 10];
+    if place_bits(layout_bits) == 0 {
+        out.extend(vertices.iter().flat_map(|v| two_words(v.grid)));
+    } else {
+        let lo = vertices.iter().fold([GRID_MAX; 3], |lo, v| [0, 1, 2].map(|axis| lo[axis].min(v.grid[axis])));
+        let hi = vertices.iter().fold([0; 3], |hi, v| [0, 1, 2].map(|axis| hi[axis].max(v.grid[axis])));
+        let [x, y, _] = widths(lo, hi);
+        let z = place_bits(layout_bits) as u32 - x - y;
+        out.extend(two_words(lo));
+        out.push(x | y << 5 | triangles.first().map_or(0, |t| u32::from(t.material_slot)) << 16);
+        let mut places = BitWriter { out: &mut *out, held: 0, count: 0 };
+        for vertex in vertices {
+            for (axis, bits) in [x, y, z].into_iter().enumerate() {
+                places.put(vertex.grid[axis] - lo[axis], bits);
+            }
+        }
+        places.end();
     }
     for (place, vertex) in vertices.iter().enumerate() {
         out.push(octahedral(vertex.normal));
         let share = |value: f32, extent: f32| if extent > 0.0 { value / extent } else { 0.0 };
         let from = vertex.uv - uv_min;
         out.push(unorm16(share(from.x, uv_extent.x)) | unorm16(share(from.y, uv_extent.y)) << 16);
-        if colors {
+        if layout_bits & CLUSTER_COLORS != 0 {
             out.push(u32::from_le_bytes(vertex.color));
         }
         out.extend(&last[place * each..(place + 1) * each]);
     }
-    for triangle in triangles {
+    let corners = |triangle: &PayloadTriangle| {
         let [a, b, c] = triangle.vertices.map(u32::from);
         assert!(a.max(b).max(c) < vertices.len() as u32, "a triangle names a vertex its cluster lacks");
-        out.push(a | b << 6 | c << 12 | u32::from(triangle.material_slot) << 18);
+        a | b << 6 | c << 12
+    };
+    if layout_bits & CLUSTER_ONE_SLOT == 0 {
+        out.extend(triangles.iter().map(|t| corners(t) | u32::from(t.material_slot) << 18));
+    } else {
+        let mut packed = BitWriter { out, held: 0, count: 0 };
+        triangles.iter().for_each(|t| packed.put(corners(t), TRIANGLE_BITS as u32));
+        packed.end();
     }
 }
 
@@ -204,7 +306,7 @@ impl<'a> ClusterReader<'a> {
     pub fn new(words: &'a [u32], header: &GpuClusterHeader) -> Option<Self> {
         let [vertices, triangles, ..] = header.counts.map(usize::from);
         let attributes = (header.layout_bits & 255) as usize;
-        let needed = PREFIX_WORDS + vertices * (2 + attributes) + triangles;
+        let needed = cluster_words(vertices, triangles, header.layout_bits);
         (attributes >= 2).then_some(())?;
         Some(Self { words: words.get(..needed)?, vertices, triangles, attributes, layout: header.layout_bits })
     }
@@ -217,17 +319,41 @@ impl<'a> ClusterReader<'a> {
     fn float(&self, at: usize) -> f32 {
         f32::from_bits(self.words[at])
     }
+    /// The bits that x, y and z take in a packed cluster. `None` if they can't be right.
+    fn widths(&self) -> Option<[usize; 3]> {
+        let word = self.words[PREFIX_WORDS + 2] as usize;
+        let [x, y] = [word & 31, word >> 5 & 31];
+        let z = place_bits(self.layout).checked_sub(x + y)?;
+        (x.max(y).max(z) <= 21).then_some([x, y, z])
+    }
+    /// Whether the places can be read at all, and all of them are on the grid. Only the bytes of a damaged file are not.
+    pub fn has_places(&self) -> bool {
+        place_bits(self.layout) == 0
+            || self.widths().is_some() && (0..self.vertices).all(|v| self.grid(v).iter().all(|v| *v <= GRID_MAX))
+    }
     pub fn grid(&self, vertex: usize) -> [u32; 3] {
-        let a = self.words[PREFIX_WORDS + vertex * 2];
-        let b = self.words[PREFIX_WORDS + vertex * 2 + 1];
-        [a & 0x1f_ffff, a >> 21 | (b & 0x3ff) << 11, b >> 10 & 0x1f_ffff]
+        let two_words = |at: usize| {
+            let [a, b] = [self.words[at], self.words[at + 1]];
+            [a & 0x1f_ffff, a >> 21 | (b & 0x3ff) << 11, b >> 10 & 0x1f_ffff]
+        };
+        if place_bits(self.layout) == 0 {
+            return two_words(PREFIX_WORDS + vertex * 2);
+        }
+        let (lo, widths) = (two_words(PREFIX_WORDS), self.widths().unwrap_or_default());
+        let mut at = vertex * place_bits(self.layout);
+        let mut place = lo;
+        for (place, width) in place.iter_mut().zip(widths) {
+            *place += bits_at(&self.words[PREFIX_WORDS + PACKED_WORDS..], at, width);
+            at += width;
+        }
+        place
     }
     pub fn position(&self, vertex: usize) -> Vec3 {
         let q = self.grid(vertex).map(|v| v as f32);
         Vec3::new(self.float(0), self.float(1), self.float(2)) + Vec3::from(q) * self.float(3)
     }
     fn attribute(&self, vertex: usize, word: usize) -> u32 {
-        self.words[PREFIX_WORDS + self.vertices * 2 + vertex * self.attributes + word]
+        self.words[PREFIX_WORDS + place_words(self.vertices, self.layout) + vertex * self.attributes + word]
     }
     pub fn normal(&self, vertex: usize) -> Vec3 {
         from_octahedral(self.attribute(vertex, 0))
@@ -253,11 +379,14 @@ impl<'a> ClusterReader<'a> {
         (self.layout & CLUSTER_BONES != 0).then(|| Influence { bones: word(2), weights: word(1) })
     }
     pub fn triangle(&self, triangle: usize) -> PayloadTriangle {
-        let word = self.words[PREFIX_WORDS + self.vertices * (2 + self.attributes) + triangle];
-        PayloadTriangle {
-            vertices: [word, word >> 6, word >> 12].map(|v| (v & 63) as u8),
-            material_slot: (word >> 18) as u8,
-        }
+        let start = PREFIX_WORDS + place_words(self.vertices, self.layout) + self.vertices * self.attributes;
+        let (word, slot) = if self.layout & CLUSTER_ONE_SLOT == 0 {
+            (self.words[start + triangle], self.words[start + triangle] >> 18)
+        } else {
+            let word = bits_at(&self.words[start..], triangle * TRIANGLE_BITS, TRIANGLE_BITS);
+            (word, self.words[PREFIX_WORDS + 2] >> 16)
+        };
+        PayloadTriangle { vertices: [word, word >> 6, word >> 12].map(|v| (v & 63) as u8), material_slot: slot as u8 }
     }
 }
 
@@ -286,8 +415,8 @@ mod tests {
                 .collect();
             let mut words = vec![];
             let sway: Vec<u32> = (0..64).filter(|_| sways).map(|i| 0x9e37_79b9u32.wrapping_mul(i)).collect();
-            write_cluster([-1.0, 2.0, 0.5], 1.0 / 1024.0, &vertices, &triangles, colors, &sway, &mut words);
             let layout_bits = vertex_layout(colors, sways);
+            write_cluster([-1.0, 2.0, 0.5], 1.0 / 1024.0, &vertices, &triangles, layout_bits, &sway, &mut words);
             assert_eq!(layout_bits & 255, 2 + u32::from(colors) + u32::from(sways));
             assert_eq!(words.len(), cluster_words(64, 124, layout_bits & 255));
             assert_eq!(words.len(), 388 + 64 * (usize::from(colors) + usize::from(sways)));
@@ -307,5 +436,54 @@ mod tests {
                 assert_eq!(cluster.triangle(i), *t);
             }
         }
+    }
+
+    /// Places as far apart as `span` on each axis, close to the end of the grid.
+    fn spread(count: u32, span: [u32; 3]) -> Vec<PayloadVertex> {
+        let place = |i: u32, span: u32| if i == 0 { 0 } else { (i * 7919).wrapping_mul(i) % span.max(1) };
+        let vertex = |i: u32| PayloadVertex {
+            grid: span.map(|span| GRID_MAX - span + if i + 1 == count { span } else { place(i, span) }),
+            normal: Vec3::Y,
+            uv: Vec2::new(i as f32, 0.0),
+            color: [i as u8, 0, 0, 255],
+        };
+        (0..count).map(vertex).collect()
+    }
+
+    #[test]
+    fn a_packed_cluster_has_the_same_places_and_triangles() {
+        let spans = [[0; 3], [1, 0, 0], [0, 0, 5], [900, 3, 70_000], [131_071; 3], [GRID_MAX, 0, 12], [GRID_MAX, 65_535, 1 << 20]];
+        for (span, one_slot) in spans.into_iter().flat_map(|span| [(span, false), (span, true)]) {
+            for (count, faces) in [(3, 1), (4, 2), (37, 61), (64, 124)] {
+                let vertices = spread(count, span);
+                let triangles: Vec<_> = (0..faces)
+                    .map(|i| PayloadTriangle {
+                        vertices: [i % count, (i * 5 + 1) % count, (i * 11 + 2) % count].map(|v| v as u8),
+                        material_slot: if one_slot { 201 } else { i as u8 },
+                    })
+                    .collect();
+                let packed = packed_layout(vertices.iter().map(|v| v.grid), triangles.iter().map(|t| t.material_slot));
+                let layout_bits = vertex_layout(true, false) | packed;
+                let mut words = vec![];
+                write_cluster([0.0; 3], 1.0, &vertices, &triangles, layout_bits, &[], &mut words);
+                let counts = [count as u8, faces as u8, 0, 0];
+                let header = GpuClusterHeader { counts, layout_bits, ..Zeroable::zeroed() };
+                assert_eq!(words.len(), words_of(&header));
+                assert!(words.len() <= cluster_words(count as usize, faces as usize, 3), "never larger");
+                let cluster = ClusterReader::new(&words, &header).unwrap();
+                assert!(cluster.has_places());
+                for (i, vertex) in vertices.iter().enumerate() {
+                    assert_eq!(cluster.grid(i), vertex.grid, "vertex {i} of {count} over {span:?}");
+                    assert_eq!(cluster.color(i), Some(vertex.color));
+                }
+                for (i, triangle) in triangles.iter().enumerate() {
+                    assert_eq!(cluster.triangle(i), *triangle);
+                }
+            }
+        }
+        // A cluster of 64 vertices and 124 triangles that is 8 m wide loses a quarter.
+        let vertices = spread(64, [131_071; 3]);
+        let packed = packed_layout(vertices.iter().map(|v| v.grid), std::iter::repeat_n(0, 124));
+        assert_eq!([cluster_words(64, 124, 2), cluster_words(64, 124, 2 | packed)], [388, 311]);
     }
 }

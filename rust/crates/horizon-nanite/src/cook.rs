@@ -30,11 +30,12 @@ mod native {
     use crate::cluster::{Face, Surface, morton, weld};
     use crate::dag::{self, Dag, collect, grid_place};
     use crate::gpu::{
-        CLUSTER_COLORS, CLUSTER_MASKED, GpuBvhChild, GpuClusterHeader, HMeshHeader, HMeshPage, NONE, PAGE_WORDS, bvh_leaf,
+        CLUSTER_BONES, CLUSTER_COLORS, CLUSTER_MASKED, GpuBvhChild, GpuClusterHeader, HMeshHeader, HMeshPage, NONE,
+        PAGE_WORDS, bvh_leaf,
     };
     use crate::group::MAX_GROUP;
     use crate::payload::{
-        PayloadTriangle, PayloadVertex, bone_layout, cluster_words, read_sway_word, vertex_layout, write_cluster,
+        PayloadTriangle, PayloadVertex, bone_layout, cluster_words, packed_layout, read_sway_word, vertex_layout, write_cluster,
     };
     use horizon_mesh3d::rig::Rig;
     use crate::{CollisionMesh, CookError, CookOptions, CookedSlot, HMESH_MAGIC, HMESH_VERSION, Jobs, NaniteMesh, sdf};
@@ -84,10 +85,10 @@ mod native {
         jobs.reached(0.9);
         let collision = collision(&surface, &dag, options.collision_error);
         let sdf = sdf::build(mesh, options.sdf_resolution, jobs);
-        let layout = lay_out(&dag, words & 255);
+        let layout = lay_out(&surface, &dag, words & 255, options.packed);
         let bvh = bvh::build(items(&surface, &dag, &layout))?;
         let (clusters, mut pages, page_parents) = tables(&surface, &dag, &layout, words | moves);
-        let page_data = write_pages(surface.clone(), dag, layout, [mesh.colors.is_some(), bones.is_some()], &mut pages, jobs)?;
+        let page_data = write_pages(surface.clone(), dag, layout, words, &mut pages, jobs)?;
 
         let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
         for vertex in faces.iter().flatten() {
@@ -188,13 +189,15 @@ mod native {
         /// By node: its set, and where in its page its words start.
         set_of: Vec<u32>,
         offset: Vec<u32>,
+        /// By node: what [`packed_layout`] says.
+        packed: Vec<u32>,
         /// By page: words used.
         page_words: Vec<u32>,
     }
 
     /// Puts the sets in order, coarsest first, and fills page after page with them. A set is never split,
     /// because a group is refined as a whole, and for that all of it has to be there.
-    fn lay_out(dag: &Dag, attributes: u32) -> Layout {
+    fn lay_out(surface: &Surface, dag: &Dag, attributes: u32, packed: bool) -> Layout {
         let mut by_origin: BTreeMap<(bool, u32), Vec<u32>> = BTreeMap::new();
         for root in &dag.roots {
             let from = dag.nodes[*root as usize].from;
@@ -210,15 +213,22 @@ mod native {
         groups.sort_by_key(|g| std::cmp::Reverse(g.round));
         sets.extend(groups.into_iter().map(|g| set(g.children.clone(), g.round)));
 
-        let mut layout =
-            Layout { sets, set_of: vec![0; dag.nodes.len()], offset: vec![0; dag.nodes.len()], page_words: vec![0] };
+        let packed = |faces: &[Face]| {
+            let entry = |v: u32| &surface.vertices[v as usize];
+            let grids = vertices_of(faces).into_iter().map(|v| entry(v).grid);
+            // There are no more slots than a triangle of the source can name, which is 256.
+            if packed { packed_layout(grids, faces.iter().map(|f| entry(f[0]).slot as u8)) } else { 0 }
+        };
+        let packed: Vec<u32> = dag.nodes.iter().map(|n| packed(&n.faces)).collect();
+        let nothing = vec![0; dag.nodes.len()];
+        let mut layout = Layout { sets, set_of: nothing.clone(), offset: nothing, packed, page_words: vec![0] };
         let mut clusters = 0;
         for (id, set) in layout.sets.iter_mut().enumerate() {
             let sizes: Vec<u32> = set
                 .nodes
                 .iter()
-                .map(|n| &dag.nodes[*n as usize])
-                .map(|n| cluster_words(n.vertices, n.faces.len(), attributes) as u32)
+                .map(|n| (&dag.nodes[*n as usize], attributes | layout.packed[*n as usize]))
+                .map(|(n, bits)| cluster_words(n.vertices, n.faces.len(), bits) as u32)
                 .collect();
             let mut used = layout.page_words.pop().unwrap_or(0);
             if used + sizes.iter().sum::<u32>() > PAGE_WORDS {
@@ -312,7 +322,7 @@ mod native {
                         data_offset: layout.offset[*node as usize],
                         counts: [n.vertices as u8, n.faces.len() as u8, n.level, strength(&n.faces)],
                         group: set_number,
-                        layout_bits: bits | if n.masked { CLUSTER_MASKED } else { 0 },
+                        layout_bits: bits | layout.packed[*node as usize] | if n.masked { CLUSTER_MASKED } else { 0 },
                     });
                 }
                 set_number += 1;
@@ -335,13 +345,13 @@ mod native {
         (clusters, pages, page_parents)
     }
 
-    /// Writes the words of every page and fills in the hashes. Pages are independent of each other. `has` says whether
-    /// vertices have colours and bones.
+    /// Writes the words of every page and fills in the hashes. Pages are independent of each other. `bits` say what
+    /// vertices have.
     fn write_pages(
         surface: Arc<Surface>,
         dag: Dag,
         layout: Layout,
-        has: [bool; 2],
+        bits: u32,
         pages: &mut [HMeshPage],
         jobs: &dyn Jobs,
     ) -> Result<Vec<u32>, CookError> {
@@ -352,7 +362,7 @@ mod native {
         let written = collect(jobs, pages.len(), move |page| {
             let mut words = Vec::with_capacity(PAGE_WORDS as usize);
             for node in &contents[page] {
-                write_node(&surface, &dag.nodes[*node as usize].faces, has, &mut words);
+                write_node(&surface, &dag.nodes[*node as usize].faces, bits | layout.packed[*node as usize], &mut words);
             }
             words.resize(PAGE_WORDS as usize, 0);
             let mut bytes = Vec::with_capacity(words.len() * 4);
@@ -368,7 +378,7 @@ mod native {
         Ok(data)
     }
 
-    fn write_node(surface: &Surface, faces: &[Face], [colors, bones]: [bool; 2], words: &mut Vec<u32>) {
+    fn write_node(surface: &Surface, faces: &[Face], bits: u32, words: &mut Vec<u32>) {
         let corners = vertices_of(faces);
         let entry = |v: &u32| &surface.vertices[*v as usize];
         let vertices: Vec<PayloadVertex> = corners
@@ -376,7 +386,7 @@ mod native {
             .map(entry)
             .map(|v| PayloadVertex { grid: v.grid, normal: v.normal(), uv: v.uv(), color: v.color })
             .collect();
-        let last: Vec<u32> = if bones {
+        let last: Vec<u32> = if bits & CLUSTER_BONES != 0 {
             corners.iter().map(entry).flat_map(|v| v.bones).collect()
         } else {
             corners.iter().filter_map(|v| surface.sways.get(*v as usize)).copied().collect()
@@ -387,7 +397,7 @@ mod native {
             // There are no more slots than a triangle of the source can name, which is 256.
             .map(|f| PayloadTriangle { vertices: f.map(place), material_slot: entry(&f[0]).slot as u8 })
             .collect();
-        write_cluster(surface.origin.into(), surface.step, &vertices, &triangles, colors, &last, words);
+        write_cluster(surface.origin.into(), surface.step, &vertices, &triangles, bits, &last, words);
     }
 
     /// The surface at one fixed error everywhere. It is a cut like any other, so it has no cracks.
@@ -986,6 +996,38 @@ mod tests {
             fn run(&self, _: usize, _: Arc<dyn Fn(usize) + Send + Sync>) {}
         }
         assert_eq!(cook(&torus(8, 8, |_| 1.0), &CookOptions::default(), &Lazy), Err(CookError::Cancelled));
+    }
+
+    /// The same triangles at the same places, in the same clusters, in less room.
+    #[test]
+    fn a_packed_mesh_is_the_same_mesh() {
+        let shapes = twelve().into_iter().chain(broken()).map(|s| (s.name.to_string(), s.mesh));
+        for (name, mesh) in shapes.chain([("plant".to_string(), plant())]) {
+            let plain = cook(&mesh, &CookOptions::default(), &WorkScheduler::new(4)).unwrap();
+            let packed = cook(&mesh, &CookOptions { packed: true, ..CookOptions::default() }, &WorkScheduler::new(4)).unwrap();
+            check_tables(&name, &packed);
+            crate::format::check_tables(&packed).unwrap();
+            assert_eq!(plain.clusters.len(), packed.clusters.len(), "{name}");
+            assert!(packed.pages.len() <= plain.pages.len(), "{name}");
+            let read = |mesh: &NaniteMesh| {
+                let clusters = (0u32..).zip(&mesh.clusters);
+                clusters
+                    .map(|(id, header)| {
+                        let cluster = ClusterReader::new(mesh.cluster_words(id), header).unwrap();
+                        assert!(cluster.has_places());
+                        let vertices = (0..cluster.vertex_count()).map(|v| (cluster.grid(v), cluster.uv(v), cluster.normal(v)));
+                        let triangles = (0..cluster.triangle_count()).map(|t| cluster.triangle(t));
+                        (vertices.collect::<Vec<_>>(), triangles.collect::<Vec<_>>())
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert!(read(&plain) == read(&packed), "{name}");
+            let words = |mesh: &NaniteMesh| mesh.pages.iter().map(|page| page.bytes).sum::<u32>();
+            assert!(words(&packed) <= words(&plain), "{name}");
+            let mut file = vec![];
+            packed.write(&mut file).unwrap();
+            assert!(NaniteMesh::read(&file).unwrap() == packed, "{name}");
+        }
     }
 
     #[test]

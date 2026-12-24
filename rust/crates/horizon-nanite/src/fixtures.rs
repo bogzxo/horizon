@@ -347,7 +347,7 @@ fn make_cluster(faces: Vec<Face>, level: u8, from: Option<([f32; 4], f32)>, chil
         })
         .collect();
     let mut words = vec![];
-    write_cluster(grid_origin().into(), MIN_GRID_STEP, &vertices, &triangles, false, &[], &mut words);
+    write_cluster(grid_origin().into(), MIN_GRID_STEP, &vertices, &triangles, vertex_layout(false, false), &[], &mut words);
 
     let at: Vec<Vec3> = points.iter().map(|p| position(*p)).collect();
     let lo = at.iter().copied().fold(Vec3::MAX, Vec3::min);

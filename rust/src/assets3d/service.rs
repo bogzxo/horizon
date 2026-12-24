@@ -134,7 +134,7 @@ impl CookService {
     /// A `.hmesh` file is used as it is, whatever the options say.
     pub fn request(&mut self, source: MeshSource, options: CookOptions) -> CookTicket {
         self.tickets += 1;
-        self.start(self.tickets, source, options, Keep::Final);
+        self.start(self.tickets, source, as_tried(options), Keep::Final);
         CookTicket(self.tickets)
     }
 
@@ -155,6 +155,7 @@ impl CookService {
     /// it says so. Only that shape is written to the disk.
     pub fn replace(&mut self, ticket: CookTicket, source: MeshSource, options: CookOptions, keep: Keep) -> bool {
         let Some(key) = self.meshes.tickets.get(&ticket.0).map(|holder| &holder.key) else { return false };
+        let options = as_tried(options);
         // What is kept already is as good as a passing step.
         if *key == request_key(&source, &options, Keep::Final) || *key == request_key(&source, &options, keep) {
             return true;
@@ -330,10 +331,15 @@ impl CookService {
     }
 }
 
+/// The options with what a trial changes in them.
+fn as_tried(options: CookOptions) -> CookOptions {
+    CookOptions { packed: options.packed || crate::render3d::trial::PACKED_MESHES.on(), ..options }
+}
+
 /// Equal requests have equal keys.
 fn request_key(source: &MeshSource, options: &CookOptions, keep: Keep) -> String {
-    let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant } = options;
-    let options = (collision_error.to_bits(), min_grid_step.to_bits(), plant);
+    let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant, packed } = options;
+    let options = (collision_error.to_bits(), min_grid_step.to_bits(), plant, packed);
     let source = match source {
         MeshSource::File(path) => format!("{path:?}"),
         MeshSource::Block(spec) => match spec.canonical().0 {
