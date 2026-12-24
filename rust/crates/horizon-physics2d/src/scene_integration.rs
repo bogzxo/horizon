@@ -28,8 +28,8 @@ struct BodyLink {
 }
 
 /// The links in the order they were made in, and where the link of each body is.
-#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
-#[serde(from = "Vec<BodyLink>", into = "Vec<BodyLink>")]
+#[derive(Default, serde::Deserialize)]
+#[serde(from = "Vec<BodyLink>")]
 struct Links {
     list: Vec<BodyLink>,
     places: HashMap<BodyHandle, usize>,
@@ -42,9 +42,10 @@ impl From<Vec<BodyLink>> for Links {
     }
 }
 
-impl From<Links> for Vec<BodyLink> {
-    fn from(links: Links) -> Self {
-        links.list
+// The history of a game writes them in every tick, so nothing is copied for it.
+impl serde::Serialize for Links {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        self.list.serialize(to)
     }
 }
 
