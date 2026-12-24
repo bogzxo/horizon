@@ -106,6 +106,14 @@ const TILE_ROW: u32 = 64;
 /// Bytes before the lists of tiles: dispatch arguments for every class.
 const ARGS_BYTES: u64 = CLASSES as u64 * 16;
 
+/// The classes that a pixel can have, one bit each. A list of tiles that is always empty needs no dispatch: it does nothing,
+/// but the processor and the card have to go through it. Without any materials nobody knows them, and it is all.
+fn classes_of(materials: &[GpuMaterial]) -> u32 {
+    // What no material has been written for reads as 0, and that is the standard one.
+    let known = materials.iter().fold(1 << CLASS_STANDARD, |bits, material| bits | 1 << (material.shader_class & 15));
+    if materials.is_empty() { u32::MAX } else { known }
+}
+
 /// The looks of prototype blocks (plan section 6.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PrototypePreset {
@@ -412,7 +420,8 @@ impl Material {
         pass.set_bind_group(1, &scene.geometry, &[]);
         pass.set_bind_group(2, &scene.shade, &[]);
         pass.set_bind_group(3, maps, &[]);
-        for (at, class) in SHADED.into_iter().enumerate() {
+        let used = classes_of(&ctx.world.materials);
+        for (at, class) in SHADED.into_iter().enumerate().filter(|(_, class)| used >> class & 1 != 0) {
             pass.set_pipeline(&self.stages[SHADE_PASS + at].pipeline);
             pass.dispatch_workgroups_indirect(&self.tiles.buffer, u64::from(class) * 16);
         }
