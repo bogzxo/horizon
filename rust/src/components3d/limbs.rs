@@ -1,0 +1,697 @@
+//! What a pose gets after its clips: feet that stand on the ground that is there, a head that looks at something, a hand
+//! that reaches for it. All of it is worked out once a tick, after physics, and a frame goes from one tick to the next.
+
+use glam::{Affine3A, Quat, Vec3};
+use serde::{Deserialize, Serialize};
+
+use crate::physics3d::{ALL_LAYERS, CharacterBody3D, Collider3D, Filter, Physics3D, RigidBody3D, place};
+use crate::render3d::nanite::mesh3d::rig::{Pose, Rig, turn_of};
+use crate::scene::{Component, Context, EntityId, World};
+
+use super::{Animator3D, BoneAttachment3D, NaniteMesh3D, Rigs3D, attach_to_bone};
+
+/// Seconds in which a bone begins and ends to do what a script wants of it.
+const EASE: f32 = 0.2;
+/// Radians a second at which a bone turns after what it looks at.
+const LOOK_SPEED: f32 = 7.0;
+/// How far a bone turns to the side and up or down to look at something, and from where on it gives up. In radians.
+const LOOK_SIDE: f32 = 1.3;
+const LOOK_UP: f32 = 0.8;
+const LOOK_LOST: f32 = 2.2;
+/// The steepest that a foot is laid on a slope, in radians.
+const MOST_TILT: f32 = 0.7;
+/// Metres above the place it has at rest from which on a foot is in the air and isn't laid on the ground.
+const IN_THE_AIR: f32 = 0.15;
+/// Metres that the toes are higher than the slope under the heel says, for it to be an edge.
+const EDGE: f32 = 0.03;
+
+/// Puts the feet of the [`Animator3D`] beside it on the ground that is there: both feet on their own step of a stair, and
+/// laid flat on a slope. The body goes down as far as the lower foot needs. It also takes the jerk out of the steps that a
+/// [`CharacterBody3D`] above it goes up and down.
+///
+/// The clips are made for flat ground at the height of the entity. In the air the feet are as in the clip.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FootPlacement3D {
+    /// The bone of the left ankle, by its name in the file of the model. Without one it is looked for by the usual names.
+    pub left: String,
+    /// The bone of the right ankle.
+    pub right: String,
+    /// How far above and below its own height the ground may be, in metres.
+    pub reach: f32,
+    /// How fast a foot finds its height. 15 is usual, and half of it takes twice as long.
+    pub speed: f32,
+    /// How much a foot is laid on a slope, from 0 for as in the clip to 1.
+    pub tilt: f32,
+    /// The layers of the colliders it stands on.
+    pub layer: u32,
+}
+
+impl Default for FootPlacement3D {
+    fn default() -> Self {
+        Self { left: String::new(), right: String::new(), reach: 0.4, speed: 15.0, tilt: 1.0, layer: ALL_LAYERS }
+    }
+}
+
+impl Component for FootPlacement3D {
+    fn initialize(&mut self, ctx: &mut Context<'_>) {
+        place(ctx);
+    }
+    fn fixed_update(&mut self, ctx: &mut Context<'_>, dt: f32) {
+        ask(ctx, dt, true);
+    }
+}
+
+/// Whose limbs are to be looked at after the physics of this tick, and whether that is for the feet.
+#[derive(Default)]
+pub struct Limbs3D(Vec<(EntityId, bool)>);
+
+pub(super) fn ask(ctx: &mut Context<'_>, dt: f32, feet: bool) {
+    ctx.resources.get_or_default::<Limbs3D>().0.push((ctx.entity, feet));
+    ctx.commands.observe_fixed::<Limbs3D>(move |world| {
+        let mut asked = std::mem::take(&mut world.resources.get_or_default::<Limbs3D>().0);
+        asked.sort_unstable();
+        // The last of the same entity is the one that asks for its feet, if any does.
+        for at in 0..asked.len() {
+            if asked.get(at + 1).is_none_or(|next| next.0 != asked[at].0) {
+                settle(world, asked[at].0, asked[at].1, dt);
+            }
+        }
+        asked.clear();
+        world.resources.get_or_default::<Limbs3D>().0 = asked;
+    });
+}
+
+/// What a script wants of a bone.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub(super) enum Aim {
+    /// Turned beside what the clip does, about the axes of the model.
+    Turn(Quat),
+    /// Its model looks along -Z, and this turns it to a place in the world.
+    Look(Vec3),
+    /// The bone is at a place in the world, and the two above it bend for it.
+    Reach(Vec3),
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Hold {
+    bone: String,
+    aim: Aim,
+    /// How much of it there is to be, and how much there is. Now, and one tick before.
+    goal: f32,
+    share: [f32; 2],
+    /// In the space of the model.
+    turn: [Quat; 2],
+    place: [Vec3; 2],
+    joint: Option<u32>,
+}
+
+/// All heights in the units of the model.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+struct Foot {
+    joint: u32,
+    /// Height of the joint at rest.
+    rest: f32,
+    /// Of the ground under it, from where the body would be without the jerk of a step.
+    ground: f32,
+    /// How far it is above the place in the clip. Now, and one tick before.
+    lift: [f32; 2],
+    tilt: [Quat; 2],
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+struct Feet {
+    /// What both legs hang on.
+    hips: Option<u32>,
+    each: [Foot; 2],
+    low: f32,
+    /// How far the body is above its place in the clip. Now, and one tick before.
+    sink: [f32; 2],
+}
+
+/// Belongs to an [`Animator3D`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(super) struct Limbs {
+    holds: Vec<Hold>,
+    feet: Option<Feet>,
+}
+
+impl Limbs {
+    pub fn is_empty(&self) -> bool {
+        self.holds.is_empty() && self.feet.is_none()
+    }
+
+    pub fn is_moving(&self) -> bool {
+        let differs = |two: &[f32; 2]| two[0] != two[1];
+        self.holds.iter().any(|h| differs(&h.share) || h.turn[0] != h.turn[1] || h.place[0] != h.place[1])
+            || self.feet.is_some_and(|feet| {
+                differs(&feet.sink) || feet.each.iter().any(|foot| differs(&foot.lift) || foot.tilt[0] != foot.tilt[1])
+            })
+    }
+
+    /// `share` is how much of it there is to be.
+    pub fn hold(&mut self, bone: &str, aim: Aim, share: f32) {
+        let goal = if share.is_finite() { share.clamp(0.0, 1.0) } else { 1.0 };
+        let same = |hold: &&mut Hold| {
+            hold.bone == bone && std::mem::discriminant(&hold.aim) == std::mem::discriminant(&aim)
+        };
+        match self.holds.iter_mut().find(same) {
+            Some(hold) => (hold.aim, hold.goal) = (aim, goal),
+            None => self.holds.push(Hold {
+                bone: bone.to_owned(),
+                aim,
+                goal,
+                share: [0.0; 2],
+                turn: [Quat::IDENTITY; 2],
+                place: [Vec3::ZERO; 2],
+                joint: None,
+            }),
+        }
+    }
+
+    /// The clip has the bone to itself again in a moment.
+    pub fn release(&mut self, bone: &str) {
+        self.holds.iter_mut().filter(|hold| hold.bone == bone).for_each(|hold| hold.goal = 0.0);
+    }
+
+    /// Puts all of it into a pose. `places` is there to be used again.
+    pub fn apply(&self, rig: &Rig, alpha: f32, pose: &mut Pose, places: &mut Vec<Affine3A>) {
+        if self.is_empty() {
+            return;
+        }
+        *places = rig.joints_of(pose);
+        let mut body = Body { rig, pose, places };
+        let holds = || self.holds.iter().filter_map(|hold| Some((hold, hold.joint? as usize)));
+        let between = |two: &[f32; 2]| two[1] + (two[0] - two[1]) * alpha;
+        for (hold, joint) in holds().filter(|(hold, _)| !matches!(hold.aim, Aim::Reach(_))) {
+            let turn = hold.turn[1].slerp(hold.turn[0], alpha);
+            body.turn(joint, Quat::IDENTITY.slerp(turn, smooth(between(&hold.share))));
+        }
+        if let Some(feet) = &self.feet {
+            let was = feet.each.map(|foot| body.places.get(foot.joint as usize).copied().unwrap_or(Affine3A::IDENTITY));
+            if let Some(hips) = feet.hips {
+                body.shift(hips as usize, Vec3::Y * between(&feet.sink));
+            }
+            for (foot, was) in feet.each.iter().zip(was) {
+                let joint = foot.joint as usize;
+                // A knee bends forwards, so the axis is to the left.
+                body.reach(joint, Vec3::from(was.translation) + Vec3::Y * between(&foot.lift), Vec3::NEG_X);
+                // The shin has taken the foot along.
+                let wanted = foot.tilt[1].slerp(foot.tilt[0], alpha) * turn_of(&was);
+                body.turn(joint, wanted * body.turn_at(joint).inverse());
+            }
+        }
+        for (hold, joint) in holds().filter(|(hold, _)| matches!(hold.aim, Aim::Reach(_))) {
+            let is = body.place_at(joint);
+            let goal = hold.place[1].lerp(hold.place[0], alpha);
+            // An elbow bends the other way.
+            body.reach(joint, is.lerp(goal, smooth(between(&hold.share))), Vec3::X);
+        }
+    }
+}
+
+/// Slow at both ends, so that nothing jerks.
+pub(super) fn smooth(share: f32) -> f32 {
+    let share = share.clamp(0.0, 1.0);
+    share * share * (3.0 - 2.0 * share)
+}
+
+/// A pose together with where its joints are in the space of the model.
+struct Body<'a> {
+    rig: &'a Rig,
+    pose: &'a mut Pose,
+    places: &'a mut Vec<Affine3A>,
+}
+
+impl Body<'_> {
+    fn place_at(&self, joint: usize) -> Vec3 {
+        self.places.get(joint).map_or(Vec3::ZERO, |place| place.translation.into())
+    }
+
+    fn turn_at(&self, joint: usize) -> Quat {
+        self.places.get(joint).map_or(Quat::IDENTITY, turn_of)
+    }
+
+    fn above(&self, joint: usize) -> Option<usize> {
+        self.rig.joints.get(joint)?.parent.map(|parent| parent as usize)
+    }
+
+    fn matrix_above(&self, joint: usize) -> Affine3A {
+        self.above(joint).and_then(|parent| self.places.get(parent)).copied().unwrap_or(Affine3A::IDENTITY)
+    }
+
+    /// Joints come after their parents, so nothing before this one has moved.
+    fn place_from(&mut self, joint: usize) {
+        for at in joint..self.places.len().min(self.pose.len()) {
+            self.places[at] = self.matrix_above(at) * self.pose[at].matrix();
+        }
+    }
+
+    /// Turns a joint where it is, about the axes of the model.
+    fn turn(&mut self, joint: usize, by: Quat) {
+        if joint >= self.pose.len() || !by.is_finite() || by == Quat::IDENTITY {
+            return;
+        }
+        let above = turn_of(&self.matrix_above(joint));
+        let place = &mut self.pose[joint];
+        place.rotation = (above.inverse() * by * above * place.rotation).normalize();
+        self.place_from(joint);
+    }
+
+    fn shift(&mut self, joint: usize, by: Vec3) {
+        let above = self.matrix_above(joint);
+        if joint >= self.pose.len() || by == Vec3::ZERO || above.matrix3.determinant().abs() < 1e-12 {
+            return;
+        }
+        self.pose[joint].translation += above.inverse().transform_vector3(by);
+        self.place_from(joint);
+    }
+
+    /// Bends the joint above `end` and turns the one above that, until `end` is at `goal` or as near as it gets. `axis` is
+    /// what the middle one bends about when the limb is straight.
+    fn reach(&mut self, end: usize, goal: Vec3, axis: Vec3) {
+        let Some(middle) = self.above(end) else { return };
+        let Some(top) = self.above(middle) else { return };
+        let [a, b, c] = [top, middle, end].map(|joint| self.place_at(joint));
+        let (upper, lower) = (b - a, c - b);
+        let (long, short) = (upper.length(), lower.length());
+        if !goal.is_finite() || long < 1e-6 || short < 1e-6 || goal.distance_squared(c) < 1e-12 {
+            return;
+        }
+        // Never quite straight, or the knee would snap.
+        let far = (goal - a).length().clamp((long - short).abs() * 1.001 + 1e-5, (long + short) * 0.9995);
+        let wanted = ((far * far - long * long - short * short) / (2.0 * long * short)).clamp(-1.0, 1.0).acos();
+        let is = upper.angle_between(lower);
+        let across = upper.cross(lower);
+        let about = if is > 0.02 { across.normalize_or(axis) } else { axis };
+        self.turn(middle, Quat::from_axis_angle(about, wanted - is));
+        let (from, to) = (self.place_at(end) - a, goal - a);
+        if let (Some(from), Some(to)) = (from.try_normalize(), to.try_normalize()) {
+            self.turn(top, Quat::from_rotation_arc(from, to));
+        }
+    }
+}
+
+/// Works out the limbs of an entity after physics.
+fn settle(world: &mut World, id: EntityId, wants_feet: bool, dt: f32) {
+    let Some(found) = settled(world, id, wants_feet, dt) else { return };
+    // Asking for the animator to change it counts as a change.
+    if world.get::<Animator3D>(id).is_some_and(|animator| *animator.limbs() != found) {
+        if let Some(animator) = world.get_mut::<Animator3D>(id) {
+            *animator.limbs_mut() = found;
+        }
+        // They took the pose from before.
+        for child in world.children_of(id).map(<[_]>::to_vec).unwrap_or_default() {
+            if world.get::<BoneAttachment3D>(child).is_some() {
+                attach_to_bone(world, child);
+            }
+        }
+    }
+}
+
+fn settled(world: &World, id: EntityId, wants_feet: bool, dt: f32) -> Option<Limbs> {
+    let animator = world.get::<Animator3D>(id)?;
+    let rig = world.resources.get::<Rigs3D>()?.get(&world.get::<NaniteMesh3D>(id)?.asset)?;
+    let matrix = Affine3A::from(world.world_matrix(id)?);
+    if matrix.matrix3.determinant().abs() < 1e-12 {
+        return None;
+    }
+    let mut limbs = animator.limbs().clone();
+    let mut made = Default::default();
+    animator.clips(rig, 1.0, &mut made);
+    let places = rig.joints_of(&made.pose);
+    let inverse = matrix.inverse();
+    limbs.holds.iter_mut().for_each(|hold| hold.go_on(rig, &places, &inverse, dt));
+    limbs.holds.retain(|hold| hold.goal > 0.0 || hold.share != [0.0; 2]);
+    let component = world.get::<FootPlacement3D>(id).filter(|_| wants_feet);
+    limbs.feet = Ground::under(world, id, component, matrix, inverse).feet(rig, &places, limbs.feet, dt);
+    Some(limbs)
+}
+
+impl Hold {
+    fn go_on(&mut self, rig: &Rig, places: &[Affine3A], inverse: &Affine3A, dt: f32) {
+        self.joint = match self.joint {
+            Some(joint) if rig.joints.get(joint as usize).is_some_and(|joint| joint.name == self.bone) => Some(joint),
+            _ => rig.joints.iter().position(|joint| joint.name == self.bone).map(|joint| joint as u32),
+        };
+        let begins = self.share == [0.0; 2];
+        (self.share[1], self.turn[1], self.place[1]) = (self.share[0], self.turn[0], self.place[0]);
+        let step = dt / EASE;
+        self.share[0] += (self.goal - self.share[0]).clamp(-step, step);
+        match self.aim {
+            Aim::Turn(turn) => self.turn[0] = if turn.is_finite() { turn.normalize() } else { Quat::IDENTITY },
+            Aim::Reach(place) => self.place[0] = inverse.transform_point3(place),
+            Aim::Look(place) => {
+                let from = self.joint.and_then(|joint| places.get(joint as usize));
+                let from = from.map_or(Vec3::ZERO, |place| place.translation.into());
+                let goal = looking(inverse.transform_point3(place) - from);
+                self.turn[0] = if begins { goal } else { self.turn[0].rotate_towards(goal, LOOK_SPEED * dt) };
+            }
+        }
+        if begins {
+            (self.turn[1], self.place[1]) = (self.turn[0], self.place[0]);
+        }
+    }
+}
+
+/// How something that looks along -Z is turned to look along `way`, without leaning to a side.
+fn looking(way: Vec3) -> Quat {
+    let Some(way) = way.try_normalize() else { return Quat::IDENTITY };
+    let side = f32::atan2(-way.x, -way.z);
+    if side.abs() > LOOK_LOST {
+        return Quat::IDENTITY;
+    }
+    let up = way.y.clamp(-1.0, 1.0).asin();
+    Quat::from_rotation_y(side.clamp(-LOOK_SIDE, LOOK_SIDE)) * Quat::from_rotation_x(up.clamp(-LOOK_UP, LOOK_UP))
+}
+
+/// What an entity with feet stands on.
+struct Ground<'a> {
+    component: Option<&'a FootPlacement3D>,
+    physics: Option<&'a Physics3D>,
+    filter: Filter,
+    matrix: Affine3A,
+    inverse: Affine3A,
+    /// Whether it stands, as far as anybody knows.
+    stands: bool,
+    /// How far the body would be above its place if it took a step without a jerk, in metres.
+    lag: f32,
+}
+
+impl<'a> Ground<'a> {
+    fn under(
+        world: &'a World,
+        id: EntityId,
+        component: Option<&'a FootPlacement3D>,
+        matrix: Affine3A,
+        inverse: Affine3A,
+    ) -> Self {
+        let physics = world.resources.get::<Physics3D>();
+        let (mut next, mut own, mut state) = (Some(id), None, None);
+        while let Some((id, entity)) = next.and_then(|id| Some((id, world.entity(id)?))) {
+            if entity.get::<CharacterBody3D>().is_some() {
+                (own, state) = (Some(id), physics.and_then(|physics| physics.character(id)));
+                break;
+            }
+            let is_solid = entity.get::<Collider3D>().is_some() || entity.get::<RigidBody3D>().is_some();
+            own = own.or(is_solid.then_some(id));
+            next = entity.parent();
+        }
+        let mask = component.map_or(0, |component| component.layer);
+        let filter = Filter { mask, exclude: Some(own.unwrap_or(id)), sensors: false };
+        // Lying or hanging, it has no ground below its feet that a clip knows of.
+        let is_upright = matrix.transform_vector3(Vec3::Y).normalize_or_zero().y > 0.9;
+        let stands = component.is_some() && is_upright && state.is_none_or(|state| state.on_floor);
+        Self { component, physics, filter, matrix, inverse, stands, lag: state.map_or(0.0, |state| state.step_lag) }
+    }
+
+    /// The height of the ground at a place, from the entity's own, and how it lies.
+    fn at(&self, place: Vec3) -> Option<(f32, Vec3)> {
+        let reach = self.component?.reach.clamp(0.0, 10.0);
+        let from = Vec3::new(place.x, self.matrix.translation.y + reach, place.z);
+        let hit = self.physics?.raycast(from, Vec3::NEG_Y, reach * 2.0, self.filter)?;
+        // A ray that begins inside of something says nothing about its top.
+        (hit.normal.y > 0.5 && hit.distance > 0.0).then(|| (reach - hit.distance, hit.normal))
+    }
+
+    fn feet(&self, rig: &Rig, places: &[Affine3A], was: Option<Feet>, dt: f32) -> Option<Feet> {
+        let mut feet = match (self.component, was) {
+            (Some(component), was) => {
+                let names = [(&component.left, Side::Left), (&component.right, Side::Right)];
+                match was.filter(|was| was.each.iter().zip(names).all(|(foot, (name, side))| foot.is(rig, name, side))) {
+                    Some(was) => was,
+                    None => Feet::of(rig, names)?,
+                }
+            }
+            (None, was) => was?,
+        };
+        let is_new = was.is_none_or(|was| was.each.map(|foot| foot.joint) != feet.each.map(|foot| foot.joint));
+        let speed = self.component.map_or(15.0, |component| component.speed);
+        let near = if is_new || !speed.is_finite() { 1.0 } else { 1.0 - (-speed.max(0.0) * dt).exp() };
+        let tilt = self.component.map_or(0.0, |component| component.tilt.clamp(0.0, 1.0));
+        // Metres in the units of the model.
+        let up = self.inverse.transform_vector3(Vec3::Y).y;
+        let mut lowest: Option<f32> = None;
+        for foot in &mut feet.each {
+            let joint = foot.joint as usize;
+            let is = Vec3::from(places.get(joint)?.translation);
+            let heel = self.matrix.transform_point3(is);
+            let found = if self.stands { self.at(heel) } else { None };
+            let (mut goal, mut lies) = (0.0, Quat::IDENTITY);
+            if let Some((height, normal)) = found {
+                goal = height;
+                let toes = rig.joints.iter().position(|other| other.parent == Some(foot.joint));
+                let toes = toes.and_then(|toes| places.get(toes)).map(|place| self.matrix.transform_point3a(place.translation));
+                let toes = toes.map(Vec3::from).and_then(|toes| Some((toes, self.at(toes)?.0)));
+                let slope = |to: Vec3| height - ((to.x - heel.x) * normal.x + (to.z - heel.z) * normal.z) / normal.y;
+                match toes {
+                    // Half on a step, it stands on the edge.
+                    Some((toes, over)) if over > slope(toes) + EDGE => goal = over,
+                    _ => {
+                        let normal = self.inverse.transform_vector3(normal).normalize_or(Vec3::Y);
+                        lies = Quat::from_rotation_arc(Vec3::Y, normal);
+                        lies = Quat::IDENTITY.rotate_towards(lies, MOST_TILT);
+                    }
+                }
+                goal -= self.lag;
+                lowest = Some(lowest.map_or(goal, |low| low.min(goal)));
+            }
+            let lifted = ((is.y - foot.rest) / (IN_THE_AIR * up.abs()).max(1e-6)).clamp(0.0, 1.0);
+            lies = Quat::IDENTITY.slerp(lies, tilt * (1.0 - lifted));
+            foot.ground += (goal * up - foot.ground) * near;
+            foot.lift = [foot.ground + self.lag * up, foot.lift[0]];
+            foot.tilt = [foot.tilt[0].slerp(lies, near).normalize(), foot.tilt[0]];
+        }
+        feet.low += (lowest.unwrap_or(0.0) * up - feet.low) * near;
+        feet.sink = [feet.low + self.lag * up, feet.sink[0]];
+        if is_new {
+            feet.sink[1] = feet.sink[0];
+            feet.each.iter_mut().for_each(|foot| (foot.lift[1], foot.tilt[1]) = (foot.lift[0], foot.tilt[0]));
+        }
+        feet.calm(1e-4 * up.abs());
+        let is_level = |foot: &Foot| foot.lift == [0.0; 2] && foot.tilt == [Quat::IDENTITY; 2];
+        let is_over = self.component.is_none() && feet.sink == [0.0; 2] && feet.each.iter().all(is_level);
+        (!is_over).then_some(feet)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    Left,
+    Right,
+}
+
+impl Feet {
+    /// `None` for a model that has no two legs, or whose feet nobody can tell.
+    fn of(rig: &Rig, names: [(&String, Side); 2]) -> Option<Self> {
+        let rest = rig.joints_of(&rig.rest());
+        let above = |joint: usize| rig.joints[joint].parent.map(|parent| parent as usize);
+        let find = |(name, side): (&String, Side)| {
+            let joint = rig.joints.iter().position(|joint| is_foot(&joint.name, name, side))?;
+            above(above(joint)?)?;
+            let still = [Quat::IDENTITY; 2];
+            Some(Foot { joint: joint as u32, rest: rest[joint].translation.y, ground: 0.0, lift: [0.0; 2], tilt: still })
+        };
+        let each = [find(names[0])?, find(names[1])?];
+        let path = |foot: Foot| std::iter::successors(above(foot.joint as usize), |joint| above(*joint));
+        let hips = path(each[0]).find(|joint| path(each[1]).any(|other| other == *joint));
+        Some(Self { hips: hips.map(|joint| joint as u32), each, low: 0.0, sink: [0.0; 2] })
+    }
+
+    /// What nobody could see is made to rest, so that nothing has to be drawn anew for a figure that stands.
+    fn calm(&mut self, least: f32) {
+        let rest = |two: &mut [f32; 2]| {
+            if two[0].abs() < least {
+                two[0] = 0.0;
+            } else if (two[0] - two[1]).abs() < least * 0.1 {
+                two[0] = two[1];
+            }
+        };
+        rest(&mut self.sink);
+        for foot in &mut self.each {
+            rest(&mut foot.lift);
+            let is_near = |other: Quat| foot.tilt[0].dot(other).abs() > 1.0 - 1e-7;
+            if is_near(Quat::IDENTITY) {
+                foot.tilt[0] = Quat::IDENTITY;
+            } else if is_near(foot.tilt[1]) {
+                foot.tilt[0] = foot.tilt[1];
+            }
+        }
+    }
+}
+
+impl Foot {
+    fn is(&self, rig: &Rig, name: &str, side: Side) -> bool {
+        rig.joints.get(self.joint as usize).is_some_and(|joint| is_foot(&joint.name, name, side))
+    }
+}
+
+/// Whether a bone is the ankle of a side, by the name that is asked for or else by the usual ones: `LeftFoot`, `foot_l`,
+/// `mixamorig:LeftFoot`, `J_Bip_L_Foot`, `Foot.L`, `L_Ankle`.
+fn is_foot(bone: &str, wanted: &str, side: Side) -> bool {
+    if !wanted.is_empty() {
+        return bone == wanted;
+    }
+    let lower = bone.to_ascii_lowercase();
+    if !(lower.contains("foot") || lower.contains("ankle")) {
+        return false;
+    }
+    if ["toe", "ctrl", "pole", "twist", "roll", "nub", "_ik", "ik_", ".ik"].iter().any(|other| lower.contains(other)) {
+        return false;
+    }
+    let (word, letter) = match side {
+        Side::Left => ("left", 'l'),
+        Side::Right => ("right", 'r'),
+    };
+    let capital = letter.to_ascii_uppercase();
+    lower.contains(word)
+        || lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part.len() == 1 && part.starts_with(letter))
+        // `FootL` and `LFoot`, but not `foot` or `Lower`.
+        || bone.ends_with(capital) && bone.chars().rev().nth(1).is_some_and(|c| c.is_ascii_lowercase())
+        || bone.starts_with(capital) && bone.chars().nth(1).is_some_and(|c| c.is_ascii_uppercase())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::assets3d::AssetPath;
+    use crate::components3d::{Poses, provide_rig};
+    use crate::render3d::nanite::mesh3d::rig::{Joint, Placement};
+    use crate::scene::{Spatial, Transform3D};
+
+    /// Two legs of 0.4 + 0.4 m under hips at 0.9 m, with slightly bent knees, an arm and a head, below a root in centimetres.
+    fn rig() -> Arc<Rig> {
+        let root = Placement { scale: Vec3::splat(0.01), ..Placement::IDENTITY };
+        let mut joints = vec![Joint { name: "Armature".into(), parent: None, rest: root }];
+        let mut add = |name: &str, parent: u32, (x, y, z): (f32, f32, f32)| {
+            let rest = Placement { translation: Vec3::new(x, y, z) * 100.0, ..Placement::IDENTITY };
+            joints.push(Joint { name: name.into(), parent: Some(parent), rest });
+            joints.len() as u32 - 1
+        };
+        let hips = add("mixamorig:Hips", 0, (0.0, 0.9, 0.0));
+        for (side, x) in [("Left", -0.1), ("Right", 0.1)] {
+            let leg = add(&format!("mixamorig:{side}UpLeg"), hips, (x, 0.0, 0.0));
+            let shin = add(&format!("mixamorig:{side}Leg"), leg, (0.0, -0.4, -0.02));
+            let foot = add(&format!("mixamorig:{side}Foot"), shin, (0.0, -0.4, 0.02));
+            add(&format!("mixamorig:{side}ToeBase"), foot, (0.0, -0.08, -0.15));
+        }
+        let arm = add("mixamorig:RightArm", hips, (0.2, 0.5, 0.0));
+        let forearm = add("mixamorig:RightForeArm", arm, (0.0, -0.3, 0.02));
+        add("mixamorig:RightHand", forearm, (0.0, -0.3, -0.02));
+        add("mixamorig:Head", hips, (0.0, 0.7, 0.0));
+        Arc::new(Rig { joints, bones: vec![], clips: vec![] })
+    }
+
+    /// A figure at the origin, and boxes as its ground, each by its middle and size.
+    fn world(ground: &[(Vec3, Vec3, Quat)]) -> (World, EntityId) {
+        let mut world = World::new();
+        for (at, size, rotation) in ground {
+            let id = world.spawn("ground");
+            world.set_spatial(id, Spatial::D3(Transform3D { rotation: *rotation, ..Transform3D::at(*at) }));
+            world.add(id, Collider3D { size: *size, ..Default::default() });
+        }
+        let hero = world.spawn("Hero");
+        world.set_spatial(hero, Spatial::D3(Transform3D::default()));
+        let asset = AssetPath::new("hero.glb");
+        world.add(hero, NaniteMesh3D { asset: asset.clone(), ..Default::default() });
+        world.add(hero, Animator3D::default());
+        world.add(hero, FootPlacement3D::default());
+        provide_rig(&mut world, &asset, Some(&rig()));
+        (world, hero)
+    }
+
+    fn go_on(world: &mut World, ticks: usize) {
+        (0..ticks).for_each(|_| world.fixed_update(1.0 / 60.0));
+    }
+
+    fn bone(world: &World, id: EntityId, name: &str) -> (Vec3, Quat) {
+        let (rig, mut made) = (rig(), Poses::default());
+        world.get::<Animator3D>(id).unwrap().pose(&rig, 1.0, &mut made);
+        let joint = rig.joints.iter().position(|joint| joint.name == format!("mixamorig:{name}")).unwrap();
+        let place = rig.joints_of(&made.pose)[joint];
+        (place.translation.into(), turn_of(&place))
+    }
+
+    #[test]
+    fn feet_have_the_usual_names() {
+        for name in ["LeftFoot", "foot_l", "mixamorig:LeftFoot", "J_Bip_L_Foot", "Foot.L", "L_Ankle", "FootL", "LFoot"] {
+            assert!(is_foot(name, "", Side::Left) && !is_foot(name, "", Side::Right), "{name}");
+        }
+        for name in ["LeftToeBase", "foot_ik_l", "LeftLeg", "Foot"] {
+            assert!(!is_foot(name, "", Side::Left), "{name}");
+        }
+        assert!(is_foot("Pfote", "Pfote", Side::Right) && !is_foot("RightFoot", "Pfote", Side::Right));
+    }
+
+    #[test]
+    fn each_foot_stands_on_its_own_step() {
+        // The right one has a step of 0.2 m under it, the left one is on the ground.
+        let ground = [
+            (Vec3::new(0.0, -0.5, 0.0), Vec3::new(4.0, 1.0, 4.0), Quat::IDENTITY),
+            (Vec3::new(1.0, 0.1, 0.0), Vec3::new(2.0, 0.2, 4.0), Quat::IDENTITY),
+        ];
+        let (mut world, hero) = world(&ground);
+        go_on(&mut world, 60);
+        let (left, right) = (bone(&world, hero, "LeftFoot").0, bone(&world, hero, "RightFoot").0);
+        assert!((left.y - 0.1).abs() < 2e-3 && (right.y - 0.3).abs() < 2e-3, "{left} {right}");
+        assert!(left.x < -0.09 && right.x > 0.09 && right.z.abs() < 0.01, "{left} {right}");
+        let knee = bone(&world, hero, "RightLeg").0;
+        assert!(knee.z < -0.1, "it bends forwards: {knee}");
+        assert!((bone(&world, hero, "Hips").0.y - 0.9).abs() < 1e-3);
+        // Nothing has to be drawn anew once it stands.
+        assert!(!world.get::<Animator3D>(hero).unwrap().is_moving());
+
+        // The entity stands on the step now, so its body has to go down for the left foot.
+        world.entity_mut(hero).unwrap().transform3d_mut().unwrap().position.y = 0.2;
+        go_on(&mut world, 60);
+        let (left, right) = (bone(&world, hero, "LeftFoot").0, bone(&world, hero, "RightFoot").0);
+        assert!((left.y + 0.1).abs() < 2e-3 && (right.y - 0.1).abs() < 2e-3, "{left} {right}");
+        assert!((bone(&world, hero, "Hips").0.y - 0.7).abs() < 2e-3);
+
+        // Without the component the clip has its feet back, and nothing is left of it.
+        let component = world.entity(hero).unwrap().component_infos().last().unwrap().id;
+        world.remove(component);
+        go_on(&mut world, 120);
+        assert!(world.get::<Animator3D>(hero).unwrap().limbs().is_empty());
+        assert!((bone(&world, hero, "LeftFoot").0.y - 0.1).abs() < 1e-4);
+    }
+
+    #[test]
+    fn feet_lie_flat_on_a_slope() {
+        let slope = Quat::from_rotation_z(0.35);
+        let (mut world, hero) = world(&[(slope * Vec3::NEG_Y * 0.5, Vec3::new(6.0, 1.0, 6.0), slope)]);
+        go_on(&mut world, 60);
+        for side in ["LeftFoot", "RightFoot"] {
+            let (at, turn) = bone(&world, hero, side);
+            assert!(turn.angle_between(slope) < 0.01, "{side}: {turn}");
+            assert!((at.y - 0.1 - at.x * 0.35f32.tan()).abs() < 5e-3, "{side}: {at}");
+        }
+    }
+
+    #[test]
+    fn a_hand_reaches_and_a_head_looks() {
+        let (mut world, hero) = world(&[]);
+        let place = Vec3::new(0.3, 1.5, -0.3);
+        world.entity_mut(hero).unwrap().transform3d_mut().unwrap().position = Vec3::X * 5.0;
+        let animator = world.get_mut::<Animator3D>(hero).unwrap();
+        animator.reach("mixamorig:RightHand", place + Vec3::X * 5.0, 1.0);
+        animator.look_at("mixamorig:Head", Vec3::new(8.0, 1.6, 0.0), 1.0);
+        go_on(&mut world, 5);
+        let on_its_way = bone(&world, hero, "RightHand").0;
+        assert!(on_its_way.distance(place) > 0.05, "it takes a moment");
+        go_on(&mut world, 60);
+        let (hand, elbow) = (bone(&world, hero, "RightHand").0, bone(&world, hero, "RightForeArm").0);
+        assert!(hand.distance(place) < 1e-3, "{hand}");
+        assert!((elbow.distance(hand) - 0.3).abs() < 2e-3, "arms don't get longer");
+        // To its right, as far as a neck goes.
+        let looks = bone(&world, hero, "Head").1 * Vec3::NEG_Z;
+        assert!(looks.x > 0.9 && looks.y.abs() < 0.05, "{looks}");
+        let animator = world.get_mut::<Animator3D>(hero).unwrap();
+        animator.release("mixamorig:RightHand");
+        animator.release("mixamorig:Head");
+        go_on(&mut world, 30);
+        assert!(bone(&world, hero, "Head").1.angle_between(Quat::IDENTITY) < 1e-3);
+        assert!(bone(&world, hero, "RightHand").0.distance(Vec3::new(0.2, 0.8, 0.0)) < 1e-3);
+    }
+}

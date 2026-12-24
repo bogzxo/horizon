@@ -6,8 +6,8 @@ use std::collections::HashMap;
 use glam::Affine3A;
 
 use super::*;
-use crate::components3d::Animator3D;
-use crate::render3d::nanite::mesh3d::rig::{Pose, Rig};
+use crate::components3d::{Animator3D, Poses};
+use crate::render3d::nanite::mesh3d::rig::Rig;
 
 /// The run of an instance. It lives as long as the mesh has the same number of bones.
 pub(super) struct Run {
@@ -23,8 +23,7 @@ pub(super) struct Bones {
     free: HashMap<u32, Vec<u32>>,
     /// Counts poses, so that shadows see that one has changed.
     number: u32,
-    pose: Pose,
-    other: Pose,
+    poses: Poses,
 }
 
 /// What became of the pose of an instance in a frame.
@@ -55,10 +54,8 @@ impl Extractor3D {
         let is_new = old.is_none();
         let start = old.map_or_else(|| self.run(bones), |run| run.start);
 
-        let (mut pose, mut other) = (std::mem::take(&mut self.bones.pose), std::mem::take(&mut self.bones.other));
-        animator.pose(&rig, walk.alpha, &mut pose, &mut other);
-        let places = rig.bones_of(&rig.joints_of(&pose));
-        (self.bones.pose, self.bones.other) = (pose, other);
+        animator.pose(&rig, walk.alpha, &mut self.bones.poses);
+        let places = rig.bones_of(&rig.joints_of(&self.bones.poses.pose));
 
         // As in `instance`: what was on the screen last.
         let fresh = walk.fresh || is_new;

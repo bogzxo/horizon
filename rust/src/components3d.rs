@@ -29,18 +29,20 @@ mod attachment;
 mod grass;
 mod ground;
 mod help;
+mod limbs;
 mod registry;
 mod shapes;
 mod snapshot;
 #[cfg(test)]
 mod tests;
 
-pub use animator::{AnimationEnds3D, Animator3D, Rigs3D, provide_rig};
+pub use animator::{AnimationEnds3D, Animator3D, Poses, Rigs3D, provide_rig};
 pub use attachment::{BoneAttachment3D, attach_to_bone, bone_place};
 pub use grass::{Grass3D, GrassField3D, GrassGround3D, GrassPaint};
 pub(crate) use ground::GroundAsked;
 pub use ground::{Ground3D, GroundFrame, GroundLayer3D, GroundMasks3D, GroundPaint, GroundPart3D, GroundUnder, PixelRect};
 pub use help::field_help;
+pub use limbs::{FootPlacement3D, Limbs3D};
 pub(crate) use registry::register;
 pub use shapes::{MeshShapes3D, block_tree, provide_collision};
 pub use snapshot::register_snapshot_codecs;

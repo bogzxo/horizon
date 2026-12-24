@@ -25,6 +25,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "nanite-mesh-3d": NaniteMesh3D,
         "animator-3d": Animator3D,
         "bone-attachment-3d": BoneAttachment3D,
+        "foot-placement-3d": FootPlacement3D,
         "prototype-block-3d": PrototypeBlock3D,
         "material-3d": Material3D,
         "ground-3d": Ground3D,
@@ -49,6 +50,8 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     codecs.host_resource::<MeshShapes3D>();
     codecs.host_resource::<Rigs3D>();
     codecs.host_resource::<AnimationEnds3D>();
+    // Empty between two ticks.
+    codecs.host_resource::<Limbs3D>();
     codecs.host_resource::<super::GroundMasks3D>();
     // It grows from the fields and the ground, and nothing in a tick asks for it.
     codecs.host_resource::<super::Grass3D>();

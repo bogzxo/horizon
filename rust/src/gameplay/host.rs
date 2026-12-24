@@ -1822,8 +1822,9 @@ impl GameplayHost {
             let views = self.state.views.0.iter().flatten();
             let mut hands = self.space.hands.borrow_mut();
             hands.set_entities(views.clone().map(|(id, view)| (*id, view.handle)));
-            let has_ground = |view: &View| view.comps.iter().any(|comp| comp.ty.kind3d == Some(Kind3D::Ground));
-            hands.set_grounds(views.filter(|(_, view)| has_ground(view)).map(|(id, _)| *id));
+            let has = |view: &View, kind| view.comps.iter().any(|comp| comp.ty.kind3d == Some(kind));
+            hands.set_grounds(views.clone().filter(|(_, view)| has(view, Kind3D::Ground)).map(|(id, _)| *id));
+            hands.set_cameras(views.filter(|(_, view)| has(view, Kind3D::Camera)).map(|(id, _)| *id));
         }
     }
 
@@ -1924,7 +1925,7 @@ impl GameplayHost {
             ty.names(name, |names| mirror(heap, handle, names, value))?;
         }
         #[cfg(feature = "nanite")]
-        if ty.kind3d == Some(Kind3D::Ground) {
+        if matches!(ty.kind3d, Some(Kind3D::Ground | Kind3D::Camera)) {
             heap.set_field(handle, "_entity", Value::Int(entity_key(id) as i64))?;
         }
         heap.set_field(view_handle, field, Value::Object(handle))?;
@@ -2204,7 +2205,7 @@ impl GameplayHost {
                     && comp.ty.kind3d == Some(Kind3D::Animator)
                     && let Some(animator) = world.get::<Animator3D>(id)
                 {
-                    physics3d::show_animation(heap, comp.handle, &mut comp.time, animator.time())?;
+                    physics3d::show_animation(heap, comp.handle, &mut comp.time, animator)?;
                 }
                 let slot = comp.ty.slot;
                 if same && comp.own_values {
@@ -2301,6 +2302,8 @@ impl GameplayHost {
                 match name.as_str() {
                     "clip" => *value = Doc::String(clip.clone()),
                     "playing" => *value = Doc::Bool(true),
+                    "blend" => *value = Doc::String(String::new()),
+                    "blend_share" => *value = Doc::Number(0.0),
                     _ => {}
                 }
             }

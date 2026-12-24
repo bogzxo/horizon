@@ -1,12 +1,12 @@
 //! Lets an entity go with a bone of its parent, such as a sword with a hand.
 
-use glam::{Affine3A, Mat3, Quat, Vec3};
+use glam::{Affine3A, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::render3d::nanite::mesh3d::rig::Rig;
+use crate::render3d::nanite::mesh3d::rig::{Rig, turn_of};
 use crate::scene::{Component, Context, Entity, EntityId, Transform3D, World};
 
-use super::{Animator3D, NaniteMesh3D, Rigs3D, place};
+use super::{Animator3D, NaniteMesh3D, Poses, Rigs3D, place};
 
 /// Puts its entity where a bone of the parent is, turned like it, in every tick. The parent has the
 /// [`NaniteMesh3D`] with the bone and the [`Animator3D`] that moves it. The size of the entity stays its own.
@@ -65,21 +65,20 @@ fn place_of(world: &World, id: EntityId) -> Option<(Vec3, Quat)> {
 /// Where a bone is in the space of its model after the last tick, and how it is turned. Without an animator at rest.
 pub fn bone_place(rig: &Rig, animator: Option<&Animator3D>, name: &str) -> Option<(Vec3, Quat)> {
     let mut at = Some(rig.joints.iter().position(|joint| joint.name == name)?);
-    let (mut pose, mut other) = (vec![], vec![]);
-    match animator {
-        Some(animator) => animator.pose(rig, 1.0, &mut pose, &mut other),
-        None => pose = rig.rest(),
-    }
+    let pose = match animator {
+        Some(animator) => {
+            let mut made = Poses::default();
+            animator.pose(rig, 1.0, &mut made);
+            made.pose
+        }
+        None => rig.rest(),
+    };
     let mut place = Affine3A::IDENTITY;
     while let Some(joint) = at {
         place = pose.get(joint)?.matrix() * place;
         at = rig.joints[joint].parent.map(|parent| parent as usize);
     }
-    // Models have bones of any size, which may be uneven or mirrored. Only the turn counts.
-    let m = place.matrix3;
-    let x = Vec3::from(m.x_axis).normalize_or(Vec3::X);
-    let y = Vec3::from(m.y_axis).reject_from_normalized(x).normalize_or(x.any_orthonormal_vector());
-    let found = (Vec3::from(place.translation), Quat::from_mat3(&Mat3::from_cols(x, y, x.cross(y))).normalize());
+    let found = (Vec3::from(place.translation), turn_of(&place));
     (found.0.is_finite() && found.1.is_finite()).then_some(found)
 }
 

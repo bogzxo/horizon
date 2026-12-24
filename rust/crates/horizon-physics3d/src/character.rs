@@ -90,6 +90,7 @@ impl Character {
             floor_normal: self.floor.map_or(Vec3::ZERO, |f| f.normal),
             platform_velocity: self.platform_velocity,
             smooth_height: self.feet + self.lag,
+            step_lag: self.lag,
         }
     }
 }
