@@ -1723,6 +1723,8 @@ impl GameplayHost {
             self.output.push('\n');
         }
         self.vm.abandon();
+        // Else a tick could not be kept for going back, because the last call in it failed.
+        self.vm.forget_fault();
     }
 
     // ---- views ------------------------------------------------------------------------------
