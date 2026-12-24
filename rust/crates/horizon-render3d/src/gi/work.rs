@@ -1215,7 +1215,7 @@ impl Work {
             }
         }
         if self.starting && !looking {
-            self.seen_rounds = self.seen_rounds.saturating_add(u8::from(!self.covered));
+            self.seen_rounds = self.seen_rounds.saturating_add(u8::from(!self.covered && !drawn.is_empty()));
             self.tell(gpu, passes, &drawn);
         }
         for (grid, book) in field.grids.iter().zip(&mut self.books) {
