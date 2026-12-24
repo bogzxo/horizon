@@ -189,13 +189,12 @@ impl Limbs {
         self.holds.iter_mut().filter(|hold| hold.bone == bone).for_each(|hold| hold.goal = 0.0);
     }
 
-    /// Puts all of it into a pose. `places` is there to be used again.
-    pub fn apply(&self, rig: &Rig, alpha: f32, pose: &mut Pose, places: &mut Vec<Affine3A>) {
+    /// Puts all of it into a pose with the places of its joints. `moved` is room to be used again.
+    pub fn apply(&self, rig: &Rig, alpha: f32, (pose, places): (&mut Pose, &mut Vec<Affine3A>), moved: &mut Vec<bool>) {
         if self.is_empty() {
             return;
         }
-        *places = rig.joints_of(pose);
-        let mut body = Body { rig, pose, places };
+        let mut body = Body { rig, pose, places, moved };
         let holds = || self.holds.iter().filter_map(|hold| Some((hold, hold.joint? as usize)));
         let between = |two: &[f32; 2]| two[1] + (two[0] - two[1]) * alpha;
         for (hold, joint) in holds().filter(|(hold, _)| !matches!(hold.aim, Aim::Reach(_))) {
@@ -237,6 +236,7 @@ struct Body<'a> {
     rig: &'a Rig,
     pose: &'a mut Pose,
     places: &'a mut Vec<Affine3A>,
+    moved: &'a mut Vec<bool>,
 }
 
 impl Body<'_> {
@@ -256,10 +256,16 @@ impl Body<'_> {
         self.above(joint).and_then(|parent| self.places.get(parent)).copied().unwrap_or(Affine3A::IDENTITY)
     }
 
-    /// Joints come after their parents, so nothing before this one has moved.
+    /// Finds the places of a joint and of all that hangs on it. Joints come after their parents.
     fn place_from(&mut self, joint: usize) {
-        for at in joint..self.places.len().min(self.pose.len()) {
-            self.places[at] = self.matrix_above(at) * self.pose[at].matrix();
+        let end = self.places.len().min(self.pose.len());
+        self.moved.clear();
+        self.moved.resize(end, false);
+        for at in joint..end {
+            if at == joint || self.above(at).is_some_and(|parent| self.moved[parent]) {
+                self.moved[at] = true;
+                self.places[at] = self.matrix_above(at) * self.pose[at].matrix();
+            }
         }
     }
 
@@ -567,7 +573,8 @@ impl Soles {
         let rig = world.resources.get::<Rigs3D>()?.get(&mesh.asset)?;
         let matrix = Affine3A::from(world.world_matrix(id)?);
         let mut made = Poses::default();
-        world.get::<Animator3D>(id)?.clips(rig, 1.0, &mut made);
+        let wanted = rig.carriers_of(self.feet.each.map(|foot| foot.joint as usize));
+        world.get::<Animator3D>(id)?.clips_some(rig, 1.0, &mut made, |joint| wanted[joint]);
         let places = rig.joints_of(&made.pose);
         // Metres that a unit of the model is high.
         let up = matrix.transform_vector3(Vec3::Y).length();
@@ -760,7 +767,9 @@ mod tests {
         let (rig, mut made) = (rig(), Poses::default());
         world.get::<Animator3D>(id).unwrap().pose(&rig, 1.0, &mut made);
         let joint = rig.joints.iter().position(|joint| joint.name == format!("mixamorig:{name}")).unwrap();
-        let place = rig.joints_of(&made.pose)[joint];
+        let places = rig.joints_of(&made.pose);
+        assert!(made.places == places, "the places go along with the pose");
+        let place = places[joint];
         (place.translation.into(), turn_of(&place))
     }
 

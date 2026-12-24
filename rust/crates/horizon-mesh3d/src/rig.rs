@@ -224,9 +224,14 @@ impl Rig {
 
     /// The pose of a clip at a time, which stays inside the clip. Joints it doesn't move are at rest.
     pub fn sample(&self, clip: &Clip, time: f32, into: &mut Pose) {
+        self.sample_some(clip, time, into, |_| true);
+    }
+
+    /// The same for some of the joints. The others are at rest.
+    pub fn sample_some(&self, clip: &Clip, time: f32, into: &mut Pose, wanted: impl Fn(usize) -> bool) {
         into.clear();
         into.extend(self.joints.iter().map(|joint| joint.rest));
-        for (joint, track) in &clip.tracks {
+        for (joint, track) in clip.tracks.iter().filter(|(joint, _)| wanted(*joint as usize)) {
             let Some(place) = into.get_mut(*joint as usize) else { continue };
             match track {
                 Track::Translation(keys) => {
@@ -294,18 +299,46 @@ impl Rig {
 
     /// Where each joint is in the space of the model.
     pub fn joints_of(&self, pose: &Pose) -> Vec<Affine3A> {
-        let mut places: Vec<Affine3A> = Vec::with_capacity(self.joints.len());
+        let mut places = Vec::new();
+        self.joints_into(pose, &mut places);
+        places
+    }
+
+    /// The same in room that is there already.
+    pub fn joints_into(&self, pose: &Pose, places: &mut Vec<Affine3A>) {
+        places.clear();
+        places.reserve(self.joints.len());
         for (joint, place) in self.joints.iter().zip(pose) {
             let parent = joint.parent.and_then(|parent| places.get(parent as usize)).copied();
             places.push(parent.unwrap_or(Affine3A::IDENTITY) * place.matrix());
         }
-        places
+    }
+
+    /// Those of some joints and of everything they hang on, by the numbers of the joints.
+    pub fn carriers_of(&self, joints: impl IntoIterator<Item = usize>) -> Vec<bool> {
+        let mut found = vec![false; self.joints.len()];
+        for joint in joints {
+            let mut next = Some(joint);
+            while let Some(at) = next.filter(|at| found.get(*at) == Some(&false)) {
+                found[at] = true;
+                next = self.joints[at].parent.map(|parent| parent as usize);
+            }
+        }
+        found
     }
 
     /// What each bone does to the vertices of the mesh.
     pub fn bones_of(&self, joints: &[Affine3A]) -> Vec<Affine3A> {
+        let mut bones = Vec::new();
+        self.bones_into(joints, &mut bones);
+        bones
+    }
+
+    /// The same in room that is there already.
+    pub fn bones_into(&self, joints: &[Affine3A], bones: &mut Vec<Affine3A>) {
         let place = |bone: &Bone| joints.get(bone.joint as usize).copied().unwrap_or(Affine3A::IDENTITY) * bone.bind;
-        self.bones.iter().map(place).collect()
+        bones.clear();
+        bones.extend(self.bones.iter().map(place));
     }
 
     /// A box that holds every vertex of the mesh. A vertex lies between the places its bones would put it, and each of
@@ -329,11 +362,6 @@ pub fn turn_of(place: &Affine3A) -> Quat {
     let x = Vec3::from(m.x_axis).normalize_or(Vec3::X);
     let y = Vec3::from(m.y_axis).reject_from_normalized(x).normalize_or(x.any_orthonormal_vector());
     Quat::from_mat3(&Mat3::from_cols(x, y, x.cross(y))).normalize()
-}
-
-/// Mixes a pose into another: 0 leaves it, 1 takes its place.
-pub fn mix(into: &mut Pose, other: &Pose, share: f32) {
-    into.iter_mut().zip(other).for_each(|(into, other)| *into = into.toward(other, share));
 }
 
 #[cfg(test)]

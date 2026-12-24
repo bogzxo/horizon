@@ -24,6 +24,7 @@ pub(super) struct Bones {
     /// Counts poses, so that shadows see that one has changed.
     number: u32,
     poses: Poses,
+    places: Vec<Affine3A>,
 }
 
 /// What became of the pose of an instance in a frame.
@@ -55,7 +56,8 @@ impl Extractor3D {
         let start = old.map_or_else(|| self.run(bones), |run| run.start);
 
         animator.pose(&rig, walk.alpha, &mut self.bones.poses);
-        let places = rig.bones_of(&rig.joints_of(&self.bones.poses.pose));
+        let mut places = std::mem::take(&mut self.bones.places);
+        rig.bones_into(&self.bones.poses.places, &mut places);
 
         // As in `instance`: what was on the screen last.
         let fresh = walk.fresh || is_new;
@@ -90,6 +92,7 @@ impl Extractor3D {
         };
         now.prev_world = before(&old, &now);
         self.write(start as usize, now);
+        self.bones.places = places;
         if let Some(slot) = &mut self.slots[at] {
             slot.run = Some(Run { start, bones, room });
         }
