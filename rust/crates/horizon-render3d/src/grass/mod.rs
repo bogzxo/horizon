@@ -183,6 +183,14 @@ impl GrassField {
         [self.origin, self.origin + size]
     }
 
+    /// Metres from a place to the nearest one where a blade can stand.
+    fn away(&self, eye: Vec3) -> f32 {
+        let [first, last] = self.corners();
+        let low = Vec3::new(first.x, self.low, first.y);
+        let high = Vec3::new(last.x, self.low + self.range, last.y);
+        (low - eye).max(eye - high).max(Vec3::ZERO).length()
+    }
+
     /// `full`, or less if the blades would be more than there is room for. Then all of the field gets thinner, from afar first,
     /// because blades grow wider and go one by one with the distance anyway. If the picking had to leave bundles out itself, it
     /// would be other squares in each picture.
@@ -373,8 +381,8 @@ pub struct Grass {
     kit: Late<Kit>,
     /// The materials and their pictures, for the generations of the scene and of the maps.
     materials: Option<([u64; 2], [wgpu::BindGroup; 2])>,
-    /// By view, and then by field.
-    views: Vec<Vec<Patch>>,
+    /// By view, and then by field. A field that is out of reach has none.
+    views: Vec<Vec<Option<Patch>>>,
     /// Whether the log has it that a field asks for too much.
     told: bool,
 }
@@ -546,19 +554,32 @@ impl Grass {
         let patches = &mut self.views[ctx.view_index];
         // Light probes don't look at grass. It is no occluder to speak of, and it would be in the way of their faces.
         let fields: Vec<_> = ctx.world.grass.iter().filter(|field| field.grows() && !ctx.targets.capture).collect();
-        patches.truncate(fields.len());
-        if fields.is_empty() {
+        patches.resize_with(fields.len(), || None);
+        let amount = ctx.view.settings.grass.clamp(0.05, 1.0);
+        // A large meadow is made of many fields, and each is a picture of its own to go over. What is out of reach has no blade
+        // and no shade in the picture. It keeps its buffers for some metres more, so that nobody who walks to and fro makes
+        // them again and again.
+        let mut near = vec![];
+        for (at, field) in fields.iter().enumerate() {
+            let reach = field.reach.min(MOST_REACH) * amount;
+            let past = field.away(ctx.view.camera.position) - reach - 8.0 * field.blade_height;
+            if past < 0.0 {
+                near.push((at, *field));
+            } else if past > 0.25 * reach {
+                patches[at] = None;
+            }
+        }
+        if near.is_empty() {
             return;
         }
         let Some(kit) = self.kit.get(ctx.gpu, Kit::new) else { return };
-        let amount = ctx.view.settings.grass.clamp(0.05, 1.0);
-        for (at, field) in fields.iter().enumerate() {
+        for (at, field) in near.iter().copied() {
             let fits = |p: &Patch| {
                 let lengths = |samples: &[u32], under: &[u8], earths: &[Earth]| [samples.len(), under.len(), earths.len()];
                 p.made_for == ctx.targets.generation()
                     && lengths(&p.samples, &p.under, &p.earths) == lengths(&field.samples, &field.under, &field.earths)
             };
-            match patches.get_mut(at) {
+            let patch = match &mut patches[at] {
                 Some(patch) if fits(patch) => {
                     // Grass that is being painted is new many times a second.
                     if !Arc::ptr_eq(&patch.samples, &field.samples) || !Arc::ptr_eq(&patch.under, &field.under) {
@@ -570,11 +591,10 @@ impl Grass {
                         ctx.gpu.queue.write_buffer(&patch.list, 0, bytemuck::cast_slice(field.known()));
                         patch.earths = field.earths.clone();
                     }
+                    patch
                 }
-                Some(_) => patches[at] = kit.patch(ctx, field),
-                None => patches.push(kit.patch(ctx, field)),
-            }
-            let patch = &patches[at];
+                other => other.insert(kit.patch(ctx, field)),
+            };
             let (reach, wanted) = (field.reach.min(MOST_REACH) * amount, field.full * amount);
             let full = field.fitting(&ctx.view.camera, ctx.view.extent, reach, wanted);
             if full < wanted && !self.told {
@@ -589,10 +609,11 @@ impl Grass {
             let args = BENDS.map(|bends| [BUNDLE * (bends * 2 + 1) * 3, 0, 0, 0]);
             ctx.gpu.queue.write_buffer(&patch.draws, 0, bytemuck::cast_slice(&args));
         }
+        let drawn: Vec<_> = near.iter().filter_map(|(at, field)| Some((patches[*at].as_ref()?, *field))).collect();
         let mut pass = ctx
             .encoder
             .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("grass in view"), timestamp_writes: None });
-        if fields.iter().any(|field| !field.known().is_empty()) {
+        if drawn.iter().any(|(_, field)| !field.known().is_empty()) {
             // Every frame, because a picture may have come and a colour may be another one, and it is next to nothing.
             let scene = &*ctx.scene;
             let made_for = [scene.generation(), scene.material_maps.generation()];
@@ -606,13 +627,13 @@ impl Grass {
                 pass.set_bind_group(2, materials, &[]);
                 pass.set_bind_group(3, maps, &[]);
             }
-            for (patch, field) in patches.iter().zip(&fields).filter(|(_, field)| !field.known().is_empty()) {
+            for (patch, field) in drawn.iter().filter(|(_, field)| !field.known().is_empty()) {
                 pass.set_bind_group(0, &patch.look, &[]);
                 pass.dispatch_workgroups((field.known().len() as u32).div_ceil(16), 1, 1);
             }
         }
         pass.set_pipeline(&kit.pick);
-        for (patch, field) in patches.iter().zip(&fields) {
+        for (patch, field) in &drawn {
             let tiles = (2 * (field.reach.min(MOST_REACH) * amount).ceil() as u32 + 1).div_ceil(8);
             pass.set_bind_group(0, &patch.pick, &[]);
             pass.dispatch_workgroups(tiles, tiles, 1);
@@ -630,7 +651,7 @@ impl Grass {
             color_attachments: &[&t.gb_color.view, &t.gb_params.view].map(load),
             ..Default::default()
         });
-        for patch in patches.iter() {
+        for (patch, _) in &drawn {
             pass.set_bind_group(0, &patch.cover, &[]);
             for part in &kit.cover {
                 pass.set_pipeline(part);
@@ -648,7 +669,7 @@ impl Grass {
             }),
             ..Default::default()
         });
-        for patch in patches.iter() {
+        for (patch, _) in &drawn {
             pass.set_bind_group(0, &patch.draw, &[]);
             for (detail, pipeline) in (0u64..).zip(&kit.draw) {
                 pass.set_pipeline(pipeline);

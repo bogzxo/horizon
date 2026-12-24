@@ -39,7 +39,7 @@ fn grass_grows_where_the_map_says() {
         let (left, right) = (changed(0, 260), changed(400, 640));
         println!("{}: {:.1} % of the left and {:.1} % of the right are grass", rig.name, left * 100.0, right * 100.0);
         assert!(left > 0.6 && right < 0.01);
-        let draws: Vec<u32> = stage.buffer(&rig, &stage.passes.grass.views[0][0].draws);
+        let draws: Vec<u32> = stage.buffer(&rig, &stage.passes.grass.views[0][0].as_ref().unwrap().draws);
         println!("{}: bundles by detail {:?}", rig.name, [draws[1], draws[5], draws[9]]);
         assert!([1, 5, 9].iter().all(|i| draws[*i] > 0 && u64::from(draws[*i]) < ROOM));
         // Painted shorter, and then down to nothing.
@@ -109,7 +109,7 @@ fn a_field_that_asks_for_too_much_stands_still() {
                 let camera = looking(from.into(), to.into());
                 (stage.world.views[0].camera, stage.world.views[0].previous) = (camera, camera);
                 let shots = [(); 2].map(|_| stage.shoot(&rig));
-                let draws: Vec<u32> = stage.buffer(&rig, &stage.passes.grass.views[0][0].draws);
+                let draws: Vec<u32> = stage.buffer(&rig, &stage.passes.grass.views[0][0].as_ref().unwrap().draws);
                 let bundles = [draws[1], draws[5], draws[9]];
                 println!("{}: {blades} blades from {from:?}: {bundles:?} bundles", rig.name);
                 // The last square that finds no room takes its bundles off again, so a full list looks as if it had fitted.
@@ -458,4 +458,18 @@ fn a_field_ends_softly_only_where_no_other_goes_on() {
     assert_eq!(middle.soft(&[&middle]), [SOFT; 4]);
     let strip = GrassField { size: [5, 41], ..middle.clone() };
     assert!((strip.soft(&[&strip])[0] - 0.3).abs() < 1e-5, "a narrow strip keeps its middle");
+}
+
+/// A field that no blade of is in reach costs nothing.
+#[test]
+fn a_field_knows_how_far_away_it_is() {
+    let field = GrassField { origin: Vec2::new(10.0, -5.0), size: [11, 6], spacing: 2.0, low: 3.0, range: 2.0, ..Default::default() };
+    for (eye, away) in [
+        ([20.0, 4.0, 0.0], 0.0),
+        ([7.0, 4.0, 0.0], 3.0),
+        ([7.0, 9.0, 0.0], 5.0),
+        ([33.0, 0.0, 9.0], (9.0f32 + 9.0 + 16.0).sqrt()),
+    ] {
+        assert!((field.away(eye.into()) - away).abs() < 1.0e-5, "{eye:?}");
+    }
 }
