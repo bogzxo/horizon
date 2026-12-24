@@ -17,12 +17,18 @@ const PLAIN_TILES = 8u;
 const NOT_PLAIN = 0x10000u;
 var<workgroup> tile_classes: atomic<u32>;
 
+/// Whether a pixel of the same tile to the left or above shows the same triangle, which then has said everything about this one.
+fn is_known(pixel: vec2<u32>, visible: vec2<u32>) -> bool {
+    if (pixel.x & 7u) != 0u && all(textureLoad(visibility, pixel - vec2<u32>(1u, 0u), 0).xy == visible) { return true; }
+    return (pixel.y & 7u) != 0u && all(textureLoad(visibility, pixel - vec2<u32>(0u, 1u), 0).xy == visible);
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_classify(@builtin(workgroup_id) tile: vec3<u32>, @builtin(global_invocation_id) id: vec3<u32>,
                @builtin(local_invocation_index) local: u32) {
     if all(id.xy < textureDimensions(visibility)) {
         let v = textureLoad(visibility, id.xy, 0).xy;
-        if v.x != 0u {
+        if v.x != 0u && !is_known(id.xy, v) {
             let item = visible_clusters[v.x - 1u];
             let data = cluster_data(item.cluster);
             let own = triangle(item.cluster, data, v.y);
