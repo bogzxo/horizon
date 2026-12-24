@@ -15,7 +15,7 @@ pub enum BodyKind3D {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RigidBody3D {
-    /// Falls and is pushed, is moved by its pose and pushes others, or stays where it is.
+    /// Falls and is pushed, or is moved by its pose and pushes others. Whatever stands still needs a collider only.
     pub kind: BodyKind3D,
     /// Kilograms.
     pub mass: f32,
@@ -23,7 +23,7 @@ pub struct RigidBody3D {
     pub velocity: Vec3,
     /// Radians a second.
     pub angular_velocity: Vec3,
-    /// How much it holds on to what it touches. 0 slides as on ice.
+    /// How much it holds on to what it touches, and what touches it to this one. 0 slides as on ice.
     pub friction: f32,
     /// How much it bounces. 0 stays down, 1 comes back up as high as it fell.
     pub restitution: f32,

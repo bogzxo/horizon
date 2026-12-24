@@ -4,7 +4,7 @@
 use glam::{Quat, Vec3};
 use horizon_scene::EntityId;
 use rapier3d::dynamics::{
-    GenericJoint, GenericJointBuilder, JointAxesMask, JointAxis, RigidBodyBuilder, RigidBodyHandle,
+    CoefficientCombineRule, GenericJoint, GenericJointBuilder, JointAxesMask, JointAxis, RigidBodyBuilder, RigidBodyHandle,
 };
 use rapier3d::geometry::{
     ActiveCollisionTypes, ColliderBuilder, ColliderHandle, Group, InteractionGroups, SolverFlags,
@@ -221,6 +221,7 @@ impl State {
                 .clone()
                 .mass((setup.whole_mass() * room(part) / whole.max(1.0e-9)).max(0.05))
                 .friction(setup.friction.max(0.0))
+                .friction_combine_rule(CoefficientCombineRule::GeometricMean)
                 .collision_groups(groups)
                 .active_collision_types(ActiveCollisionTypes::default())
                 .active_events(ActiveEvents::COLLISION_EVENTS)

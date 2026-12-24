@@ -576,6 +576,8 @@ impl State {
             .active_events(ActiveEvents::COLLISION_EVENTS)
             .density(0.0)
             .friction(friction)
+            // What slides like ice does so on any floor. By the average, half of the floor's friction would be left.
+            .friction_combine_rule(CoefficientCombineRule::GeometricMean)
             .restitution(restitution)
             // A ball that bounces does so on any floor.
             .restitution_combine_rule(CoefficientCombineRule::Max);

@@ -995,6 +995,35 @@ fn bodies_fall_rest_and_take_pushes() {
 }
 
 #[test]
+fn ice_is_slippery_whichever_of_the_two_it_is() {
+    // How fast a crate that set off with 4 m/s still is after a second.
+    let after = |crate_has: f32, floor_has: Option<f32>, later: Option<f32>| {
+        let mut scene = Scene::default();
+        let floor = scene.entity("floor", at(Vec3::Y * -0.5));
+        scene.world.add(floor, Collider3D { size: Vec3::new(60.0, 1.0, 60.0), ..Default::default() });
+        if let Some(friction) = floor_has {
+            scene.world.add(floor, RigidBody3D { kind: BodyKind3D::Kinematic, friction, ..Default::default() });
+        }
+        let body = RigidBody3D { velocity: Vec3::X * 4.0, friction: crate_has, lock_rotation: true, ..Default::default() };
+        let sent = scene.body(at(Vec3::Y * 0.5), body, Collider3D::default());
+        scene.step();
+        if let Some(friction) = later {
+            scene.world.get_mut::<RigidBody3D>(floor).unwrap().friction = friction;
+        }
+        for _ in 0..60 {
+            scene.step();
+        }
+        scene.world.get::<RigidBody3D>(sent).unwrap().velocity.x
+    };
+    assert!(after(0.5, None, None).abs() < 0.1);
+    assert!(after(0.5, Some(0.5), None).abs() < 0.1);
+    assert!(after(0.0, None, None) > 3.9, "a crate of ice");
+    assert!(after(0.5, Some(0.0), None) > 3.9, "a floor of ice");
+    assert!(after(0.5, Some(0.5), Some(0.0)) > 3.5, "a floor that freezes");
+    assert!(after(0.5, Some(0.0), Some(0.5)).abs() < 0.1, "a floor that thaws");
+}
+
+#[test]
 fn a_body_that_sleeps_stays_when_the_body_it_hangs_on_sets_off() {
     let mut scene = Scene::default();
     scene.ground();
