@@ -169,6 +169,19 @@ impl Stage {
         Shot { size: t.size, hdr: halves(&hdr), depth: depth.into_iter().map(f32::from_bits).collect(), color, normal, params }
     }
 
+    /// What `light_counts` finds now. A copy is asked for after one frame and is there after a later one, so it is looked for behind each.
+    fn light_counts(&mut self, rig: &Rig) -> Vec<crate::api::LightCount> {
+        crate::trial::LIGHT_COUNTS.set(1.0);
+        let mut found = vec![];
+        for _ in 0..8 {
+            self.shoot(rig);
+            self.passes.light.receive_counts(&mut found);
+        }
+        crate::trial::LIGHT_COUNTS.set(0.0);
+        assert!(!found.is_empty(), "{}: nothing was counted in eight frames", rig.name);
+        found
+    }
+
     pub fn buffer<T: bytemuck::Pod>(&self, rig: &Rig, buffer: &wgpu::Buffer) -> Vec<T> {
         let bytes = pollster::block_on(rig.device.read_buffer(buffer, 0, buffer.size())).unwrap();
         bytemuck::pod_collect_to_vec(&bytes)
@@ -928,7 +941,7 @@ fn leaf_and_lamps(rig: &Rig, lamps: Vec<GpuLight>) -> Stage {
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn a_tile_finds_all_lamps_that_light_it() {
-    use crate::trial::{LIGHT_COUNTS, TILE_EDGES, TILE_LIST, TILE_READS, WEAK_LAMPS};
+    use crate::trial::{TILE_EDGES, TILE_LIST, TILE_READS, WEAK_LAMPS};
     Rig::each(module_path!(), "a_tile_finds_all_lamps_that_light_it", |rig| {
         let shoot = |(list, readers, edges, weak): (f32, f32, f32, f32)| {
             (TILE_LIST.set(list), TILE_READS.set(readers), TILE_EDGES.set(edges), WEAK_LAMPS.set(weak));
@@ -945,11 +958,7 @@ fn a_tile_finds_all_lamps_that_light_it() {
             }
             let mut stage = leaf_and_lamps(&rig, lamps);
             let picture = stage.shoot(&rig).hdr;
-            LIGHT_COUNTS.set(1.0);
-            (0..4).for_each(|_| drop(stage.shoot(&rig)));
-            let mut counts = vec![];
-            stage.passes.light.receive_counts(&mut counts);
-            LIGHT_COUNTS.set(0.0);
+            let counts = stage.light_counts(&rig);
             (picture, counts[0].mean, counts[2].mean)
         };
         let ways = [(0.0, 0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0), (1.0, 16.0, 0.0, 0.0), (1.0, 16.0, 1.0, 0.0), (1.0, 16.0, 0.0, 0.05)];
@@ -979,18 +988,14 @@ fn a_tile_finds_all_lamps_that_light_it() {
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn forty_lamps_in_one_place_have_slots() {
-    use crate::trial::{LIGHT_COUNTS, MORE_SLOTS, TILE_LIST, TILE_READS};
+    use crate::trial::{MORE_SLOTS, TILE_LIST, TILE_READS};
     Rig::each(module_path!(), "forty_lamps_in_one_place_have_slots", |rig| {
         let shoot = |(more, readers): (f32, f32)| {
             (TILE_LIST.set(1.0), MORE_SLOTS.set(more), TILE_READS.set(readers));
             let at = |i: u32| Vec3::new((i % 8) as f32 * 1.1 - 4.0, 2.5 + (i % 3) as f32 * 0.4, (i / 8) as f32 * 1.2 - 4.0);
             let mut stage = leaf_and_lamps(&rig, (0..40).map(|i| lamp(at(i), Vec3::splat(20.0), 12.0)).collect());
             let picture = stage.shoot(&rig).hdr;
-            LIGHT_COUNTS.set(1.0);
-            (0..4).for_each(|_| drop(stage.shoot(&rig)));
-            let mut counts = vec![];
-            stage.passes.light.receive_counts(&mut counts);
-            LIGHT_COUNTS.set(0.0);
+            let counts = stage.light_counts(&rig);
             (picture, counts[3].mean)
         };
         let [(alone, reads), (each, few), (shared, _)] = [(0.0, 0.0), (1.0, 0.0), (1.0, 16.0)].map(shoot);
@@ -1097,11 +1102,14 @@ fn parts_of_the_light_can_be_left_out_and_counted() {
         let mut shoot = |left: f32, counts: f32| {
             LEAVE_OUT.set(left);
             LIGHT_COUNTS.set(counts);
-            // The numbers come some frames later.
-            let pictures: Vec<_> = (0..4).map(|_| stage.shoot(&rig).hdr).collect();
             let mut found = vec![];
-            stage.passes.light.receive_counts(&mut found);
-            (pictures.into_iter().next_back().unwrap(), found)
+            let mut picture = vec![];
+            // The numbers come some frames later.
+            for _ in 0..8 {
+                picture = stage.shoot(&rig).hdr;
+                stage.passes.light.receive_counts(&mut found);
+            }
+            (picture, found)
         };
         let sum = |picture: &[Vec3]| picture.iter().map(|p| f64::from(p.element_sum())).sum::<f64>();
         let (whole, none) = shoot(0.0, 0.0);
