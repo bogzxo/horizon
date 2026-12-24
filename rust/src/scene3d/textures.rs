@@ -122,7 +122,9 @@ impl TextureTable {
         {
             self.choose(bc7);
         }
-        let Some(library) = &self.library else { return };
+        if self.library.is_none() {
+            return;
+        }
         if taken < self.taken {
             // The device is another one, or another scene was drawn in between.
             self.sent.clear();
