@@ -1694,8 +1694,8 @@ fn each_volume_keeps_its_own_light() {
             let field = stage.passes.gi.field.as_ref().unwrap();
             let own = field.grids[volume].first..field.grids[volume].first + field.grids[volume].len();
             let (places, light) = found(&rig, stage, field);
-            let row = 2 * COLUMNS * TILE;
-            let probe = |at: usize| (at as u32 / row / TILE) * COLUMNS + at as u32 % row / TILE % COLUMNS;
+            let row = COLUMNS * TILE;
+            let probe = |at: usize| (at as u32 / row / TILE) * COLUMNS + at as u32 % row / TILE;
             let light = light.into_iter().enumerate().map(|(at, l)| (probe(at), l));
             let light: Vec<_> = light.filter(|(at, _)| own.contains(at)).map(|(at, l)| (at - own.start, l)).collect();
             (places[own.start as usize..own.end as usize].to_vec(), light)

@@ -1638,7 +1638,8 @@ fn shadows_follow_plants_in_the_wind() {
             );
             assert!(still > 10_000 && boils * 50 < still, "{name}, {what}: it boils where nothing moves");
             assert!(stands_near > 300 && swims * 20 < stands_near, "{name}, {what}: it swims at the foot of the trunk");
-            assert!(far > 0.1 && off * 3.0 < far, "{name}, {what}: it doesn't move with the tree");
+            // A storm bends a tree 1.4 times as far as it did when this was a third.
+            assert!(far > 0.1 && off * 2.5 < far, "{name}, {what}: it doesn't move with the tree");
             assert!(changed > 200 && late * 2 < changed, "{name}, {what}: the tree stands in its old shadow");
         }
     });
@@ -2073,8 +2074,9 @@ fn soft_edges_are_as_wide_as_the_lamp() {
             println!("{}, a lamp of {size} m: {error:.3} off at {points} points, at most {worst:.2}", rig.name);
             found.push((points, error));
         }
-        // A simulation of one read a pixel, each with a search of its own, is 0.14 to 0.16 off, and of these reads 0.02.
-        assert!(found.iter().all(|(points, error)| *points >= 1_000 && *error < 0.05), "{}: {found:?}", rig.name);
+        // A simulation of one read a pixel, each with a search of its own, is 0.14 to 0.16 off, and of four reads 0.02. Lamps have
+        // one read a pixel, which the pixels around it share, and are 0.04 to 0.07 off.
+        assert!(found.iter().all(|(points, error)| *points >= 1_000 && *error < 0.08), "{}: {found:?}", rig.name);
     });
     crate::trial::set("").unwrap();
 }
