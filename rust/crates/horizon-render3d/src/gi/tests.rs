@@ -1190,6 +1190,37 @@ fn rough_metal_mirrors_the_side_it_faces() {
     });
 }
 
+/// A window gets another size, and with it the view gets new images. The frame in which they are new has the light of the probes
+/// like all others.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn new_images_keep_the_light_of_the_probes() {
+    Rig::each(module_path!(), "new_images_keep_the_light_of_the_probes", |rig| {
+        let mut paper = Paper { blocks: walls(Vec3::new(-2.5, 0.0, -2.5), Vec3::new(2.5, 2.7, 2.5), 0.2), ..Default::default() };
+        let panel = block(Vec3::new(-0.8, 2.55, -0.8), Vec3::new(0.8, 2.75, 0.8), Vec3::splat(0.5));
+        paper.volumes = vec![volume(Vec3::new(-3.0, -0.5, -3.0), Vec3::new(3.0, 3.2, 3.0))];
+        paper.blocks.push(Block { glow: Vec3::splat(3_000.0), ..panel });
+        let mut stage = paper.stage(&rig, looking(Vec3::new(2.0, 1.6, 2.1), Vec3::new(-1.5, 0.7, -1.8)));
+        (stage.world.views[0].settings.gtao, stage.world.views[0].settings.reflections) = (false, false);
+        stage.settle(&rig);
+        bake(&rig, &mut stage);
+        // Only the panel sends light of its own, so most pixels are black without the probes.
+        let median = |shot: crate::light::tests::Shot| {
+            let mut all: Vec<_> = shot.hdr.iter().map(|light| light.dot(LUMA)).collect();
+            all.sort_by(f32::total_cmp);
+            all[all.len() / 2]
+        };
+        let before = median(stage.shoot(&rig));
+        stage.targets = crate::resources::ViewResources::new(&rig.gpu, stage.targets.size, 1_000);
+        let first = median(stage.shoot(&rig));
+        run(&rig, &mut stage, 5);
+        let later = median(stage.shoot(&rig));
+        println!("{:6} {before:.2} before, {first:.2} in the first frame with new images, {later:.2} later", rig.name);
+        assert!(before > 10.0 && (later / before - 1.0).abs() < 0.01, "{before} and {later}");
+        assert!((first / later - 1.0).abs() < 0.01, "{first} instead of {later}");
+    });
+}
+
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn glowing_panel_lights_a_room() {
