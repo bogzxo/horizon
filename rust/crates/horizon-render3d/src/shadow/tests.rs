@@ -1219,6 +1219,42 @@ fn pages_wait_for_geometry() {
     });
 }
 
+/// A page that is wanted in some of the frames only, as the jitter has it, is drawn again as well once the fine geometry is
+/// there, whichever frames these are.
+#[test]
+#[ignore = "needs a GPU"]
+fn rough_pages_have_their_turn_when_wanted_now_and_then() {
+    each("rough_pages_have_their_turn_when_wanted_now_and_then", |name, gpu| {
+        let mut meshes = meshes();
+        meshes[BALL as usize] = cook(&primitives::sphere(1.0, 300));
+        let pages = meshes[BALL as usize].pages.len() as u32;
+        let mut world = yard([1280, 720], POOL);
+        world.instances.truncate(1);
+        world.instances.push(instance(BALL, Vec3::new(-1.0, 3.0, 7.0), Quat::IDENTITY, Vec3::splat(2.0)));
+        let here = world.views[0].camera.rotation;
+        let mut rig = Rig::new(name, gpu, &meshes, world);
+        let rough = |rig: &Rig| {
+            let slots: Vec<[u32; 4]> = read(&rig.gpu, &rig.pool().slots, 0, rig.pool().slot_count().into());
+            slots.iter().filter(|s| s[0] != 0 && s[3] & SLOT_ROUGH != 0).count()
+        };
+        rig.stream(BALL as usize, pages, |page| page == 0);
+        (0..3).for_each(|_| rig.draw());
+        let waiting = rough(&rig);
+        assert!(waiting > 0, "{name}: no page waits");
+        rig.stream(BALL as usize, pages, |_| true);
+        // One look at the yard in eight frames, and otherwise at the sky.
+        for frame in 0..64 {
+            let up = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+            rig.world.views[0].camera.rotation = if frame % 8 == 7 { here } else { up };
+            rig.draw();
+        }
+        println!("{name}: {waiting} pages waited for {pages} pages of geometry, {} still do", rough(&rig));
+        assert_eq!(rough(&rig), 0, "{name}");
+        rig.draw();
+        same_as_drawn_from_nothing(&mut rig, "after looking now and then");
+    });
+}
+
 /// The passes rest for a long time, and meanwhile a camera asks for geometry that never comes. When a shadow needs the same
 /// geometry after that, it asks for it in its first frame, and the passes rest again once it is there.
 #[test]

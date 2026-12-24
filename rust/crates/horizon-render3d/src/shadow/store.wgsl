@@ -96,6 +96,7 @@ const SLOT_FRESH = 8u;                // stale, and what is still has to be draw
 const SLOT_MIXED = 16u;               // the atlas holds a mover in it
 const SLOT_KEPT = 32u;                // its place under the movers holds what is still
 const SLOT_STIRRED = 64u;             // stale because of a mover
+const SLOT_TURN = 128u;               // rough, and drawn again when it is wanted next
 const MOST_SLOTS = 4096u;
 /// Behind the slots of the atlas come those under the movers: `used`, and in `priority` the slot it is for + 1.
 const UNDER_SLOTS = 4096u;
