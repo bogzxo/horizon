@@ -1407,6 +1407,77 @@ fn a_flame_lets_the_probes_rest() {
     });
 }
 
+/// Written out without loops, a pixel finds the same light in its probes.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn probes_are_asked_without_a_loop_for_the_same_light() {
+    use crate::trial::SIGHT;
+    Rig::each(module_path!(), "probes_are_asked_without_a_loop_for_the_same_light", |rig| {
+        for (name, (paper, camera)) in [("cornell", cornell()), ("window", window_room()), ("street", street())] {
+            let mut stage = paper.stage(&rig, camera);
+            bake(&rig, &mut stage);
+            let loops = lux(&rig, &stage, &format!("{name}_sight_0"));
+            let mean = loops.iter().map(|l| l.dot(LUMA)).sum::<f32>() / loops.len() as f32;
+            for way in [1.0, 2.0] {
+                SIGHT.set(way);
+                run(&rig, &mut stage, 2);
+                let straight = lux(&rig, &stage, &format!("{name}_sight_{way}"));
+                SIGHT.set(SIGHT.usual);
+                // The light itself eases for ever in its last bits, and half floats round.
+                let most = loops.iter().zip(&straight).map(|(a, b)| (*a - *b).abs().dot(LUMA) / (a.dot(LUMA) + mean * 0.1)).fold(0.0, f32::max);
+                println!("{:6} {name}, sight {way}: {:.3} % off at most", rig.name, most * 100.0);
+                assert!(most < 0.02, "{name} {way}: {most}");
+            }
+        }
+    });
+}
+
+/// With pixels that take turns the light of a picture at rest is the same, and while the camera moves nobody sees who had no turn.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn pixels_that_take_turns_have_the_light_of_their_places() {
+    use crate::trial::{SHARE, SHARE_PART};
+    Rig::each(module_path!(), "pixels_that_take_turns_have_the_light_of_their_places", |rig| {
+        let (paper, camera) = window_room();
+        let mut stage = paper.stage(&rig, camera);
+        bake(&rig, &mut stage);
+        // A step to the side and a turn of the head, frame after frame. Gives the last picture.
+        let walk = |stage: &mut Stage, frames: u32| {
+            for frame in 0..=frames {
+                let view = &mut stage.world.views[0];
+                view.previous = view.camera;
+                view.camera = Camera {
+                    position: camera.position + Vec3::X * 0.02 * frame as f32,
+                    rotation: Quat::from_rotation_y(0.006 * frame as f32) * camera.rotation,
+                    ..camera
+                };
+                run(&rig, stage, 1);
+            }
+            lux(&rig, stage, &format!("turns_{frames}_{}_{}", SHARE.get(), SHARE_PART.get()))
+        };
+        for frames in [0, 40] {
+            SHARE.set(0.0);
+            let all = walk(&mut stage, frames);
+            let mean = all.iter().map(|l| l.dot(LUMA)).sum::<f32>() / all.len() as f32;
+            for part in [2.0, 4.0] {
+                (SHARE.set(1.0), SHARE_PART.set(part));
+                if frames == 0 {
+                    run(&rig, &mut stage, 20);
+                }
+                let turns = walk(&mut stage, frames);
+                let mut others: Vec<_> =
+                    all.iter().zip(&turns).map(|(a, b)| (*a - *b).abs().dot(LUMA) / (a.dot(LUMA) + mean * 0.1)).collect();
+                others.sort_by(f32::total_cmp);
+                let [most, whole] = [others[others.len() * 99 / 100], others.iter().sum::<f32>() / others.len() as f32];
+                println!("{:6} {frames} frames, one of {part}: {:.2} % off for 99 of 100 pixels, {:.2} % in the mean", rig.name, most * 100.0, whole * 100.0);
+                let allowed = if frames == 0 { [0.02, 0.005] } else { [0.12, 0.02] };
+                assert!(most < allowed[0] && whole < allowed[1], "{most} {whole}");
+            }
+            (SHARE.set(SHARE.usual), SHARE_PART.set(SHARE_PART.usual));
+        }
+    });
+}
+
 /// Two rooms with a volume and a lamp in each. Whatever is done to one of them, nothing is drawn again in the other one, neither
 /// now nor at the next start.
 #[test]
