@@ -1892,8 +1892,17 @@ pub(crate) struct Pacer {
     power_due: Option<Instant>,
     /// Set while nothing asks for frames, until the next frame takes it.
     slept: bool,
+    /// When the last frame of a game began that waits for the display, and how many in a row came too fast for one.
+    began: Option<Instant>,
+    quick: u32,
+    /// Until when a game keeps to the refresh rate itself.
+    alone_until: Option<Instant>,
 }
 impl Pacer {
+    /// So many frames in a row that take less than half a refresh are no display catching up after a slow one.
+    const QUICK: u32 = 30;
+    /// How long a game goes by its own clock before it looks whether the display holds it back again.
+    const ALONE: Duration = Duration::from_secs(1);
     /// How long after the last input a window counts as busy (C# `IDLE_AFTER`).
     /// Half a second bridges the pauses between wheel notches, keystrokes and clicks.
     const INPUT_LEASE: Duration = Duration::from_millis(500);
@@ -1926,7 +1935,31 @@ impl Pacer {
             last_rate: 0.,
             power: (false, false),
             power_due: None,
+            began: None,
+            quick: 0,
+            alone_until: None,
         }
+    }
+    /// Before a frame of a game that waits for the display, or with `waits` false of one that doesn't. No display holds back a
+    /// window that lies behind others. The game would then draw as fast as it can for nobody, with a whole core and all the
+    /// memory its frames can take.
+    fn note_start(&mut self, now: Instant, waits: bool) {
+        let half = self.refresh_period() / 2;
+        let last = std::mem::replace(&mut self.began, waits.then_some(now));
+        let quick = waits && last.is_some_and(|last| now.saturating_duration_since(last) < half);
+        self.quick = if quick { self.quick + 1 } else { 0 };
+        if self.quick >= Self::QUICK {
+            (self.quick, self.alone_until) = (0, Some(now + Self::ALONE));
+        }
+        if !waits {
+            self.alone_until = None;
+        }
+    }
+    /// When a game that draws all the time draws next.
+    fn next_refresh(&self, now: Instant) -> Wake {
+        let alone = self.alone_until.is_some_and(|until| until > now);
+        let next = self.began.filter(|_| alone).map(|last| last + self.refresh_period());
+        next.filter(|at| *at > now).map_or(Wake::Now, Wake::At)
     }
     pub(crate) fn mode(&self) -> RunMode {
         self.mode
@@ -2061,7 +2094,7 @@ impl Pacer {
             || self.policy.low_power
             || self.policy.thermal >= ThermalLevel::Serious;
         if self.mode == RunMode::Game && !constrained {
-            return Wake::Now;
+            return self.next_refresh(now);
         }
         let live = |lease: Option<Instant>| lease.is_some_and(|until| until > now);
         if live(self.uncapped_until) && !constrained {
@@ -2863,6 +2896,12 @@ impl<S: Scene> Host<S> {
         self.rest.busy();
         let lap = Lap::start(&self.engine.loops);
         self.pacer.begin_frame();
+        #[cfg(feature = "nanite")]
+        let paced = crate::render3d::trial::OWN_PACE.on();
+        #[cfg(not(feature = "nanite"))]
+        let paced = true;
+        let waits = paced && self.pacer.mode() == RunMode::Game && self.engine.config.window.vsync;
+        self.pacer.note_start(now, waits);
         let diagnostics = Arc::clone(&self.engine.diagnostics);
         diagnostics.frames.begin_frame();
         let _open = OpenFrame(diagnostics);
@@ -3841,6 +3880,37 @@ mod pacing_tests {
             );
             assert_eq!(p.schedule(end, true, false), Wake::Idle);
         }
+    }
+
+    /// Vsync holds a game back only while its window is seen.
+    #[test]
+    fn a_game_behind_other_windows_keeps_to_the_refresh_rate() {
+        let mut p = Pacer::new(RunMode::Game);
+        p.set_refresh_hz(Some(100.));
+        let (mut now, mut drawn) = (Instant::now(), 0);
+        let start = now;
+        let mut run = |p: &mut Pacer, seconds: u64, takes: Duration, waits: bool| {
+            let (end, before) = (now + Duration::from_secs(seconds), drawn);
+            while now < end {
+                match p.schedule(now, false, false) {
+                    Wake::At(at) => now = at,
+                    _ => {
+                        p.note_start(now, waits);
+                        drawn += 1;
+                        now += takes;
+                    }
+                }
+            }
+            drawn - before
+        };
+        // The display takes one frame every 10 ms.
+        assert_eq!(run(&mut p, 2, Duration::from_millis(10), true), 200);
+        // Nobody does, and one is ready after a tenth of that.
+        let hidden = run(&mut p, 10, Duration::from_millis(1), true);
+        assert!((1000..1400).contains(&hidden), "{hidden} frames in 10 s");
+        // Without vsync it was asked for.
+        assert_eq!(run(&mut p, 1, Duration::from_millis(1), false), 1000);
+        assert!(now > start);
     }
 
     #[test]
