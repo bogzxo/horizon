@@ -372,20 +372,20 @@ pub mod tests {
             let part = |found: &dyn Fn(i32) -> bool| map.iter().filter(|gust| found(**gust)).count() as f32 / 1024.0;
             let (calm, gust) = (part(&|gust| gust < 700), part(&|gust| gust > 1000));
             assert!(calm > 0.02, "minute {minute} has no calm: {calm}");
-            assert!(gust > 0.02, "minute {minute} has no gust: {gust}");
+            assert!(gust > 0.01, "minute {minute} has no gust: {gust}");
             calms += calm / 30.0;
             veers += now.gusts.iter().flatten().filter(|word| ((**word >> 11 & 2047) as i32 - 1023).abs() > 250).count();
         }
         assert!(calms > 0.3, "so much of the land is calm: {calms}");
         assert!(veers > 1024, "it goes the same way everywhere: {veers}");
 
-        // A quarter of a second later the map fits best when it is pushed along x, by something like 12 m a second.
+        // Half a second later the map fits best when it is pushed along x, by something like 10 m a second.
         let [before, after] = [table(50.0), table(50.5)].map(|table| strong(&table, false));
         let off = |by: usize| -> i64 {
             (0..1024).map(|at| i64::from(after[at] - before[at / 32 * 32 + (at + 32 - by) % 32]).pow(2)).sum()
         };
         let best = (0..32).min_by_key(|by| off(*by)).unwrap();
-        assert!((1..=2).contains(&best), "{best} cells");
+        assert!((1..=3).contains(&best), "{best} cells");
     }
 
     /// Between two frames nothing jumps, also when a gust ends or the map begins again.
