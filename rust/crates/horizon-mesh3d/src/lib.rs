@@ -25,6 +25,8 @@ pub enum RasterClass {
     Opaque,
     /// Alpha-tested or two-sided.
     Masked,
+    /// The same, and its triangles end where the holes begin.
+    Outlined,
 }
 
 /// A named place for a material. Names come from the source file.

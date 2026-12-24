@@ -1145,7 +1145,7 @@ impl Extractor3D {
                     let from = ready.materials.get(slot).and_then(Option::as_ref);
                     from.is_some_and(|m| m.two_sided || m.alpha_cutout > 0.0)
                 };
-                slot.raster = self.materials.raster_flags(run, cooked);
+                slot.raster = self.materials.raster_flags(run, cooked, |i| ready.outlined.get(i) == Some(&true));
                 slot.glass = self.materials.has_glass(run);
                 slot.sways = ready.mesh.header().flags & CLUSTER_SWAYS != 0;
             }

@@ -30,6 +30,7 @@ use crate::render3d::nanite::mesh3d::import::{
 };
 use crate::render3d::nanite::mesh3d::rig::MAX_BONES;
 use crate::render3d::nanite::mesh3d::{RasterClass, TriMesh};
+use crate::render3d::nanite::outline::{OUTLINE_VERSION, Picture};
 use crate::render3d::nanite::page::{ByteRange, StreamedMesh};
 use crate::render3d::nanite::{self, CookOptions, HMeshError, MeshAsset};
 
@@ -803,6 +804,9 @@ impl Kitchen {
             return Ok((id, cooked));
         }
         live.check()?;
+        let outlined = if options.cut_leaves { self.cut_leaves(mesh, holes)? } else { None };
+        let mesh = outlined.as_ref().unwrap_or(mesh);
+        live.check()?;
         let mut cooked = nanite::cook(mesh, options, jobs)?;
         live.check()?;
         if has_bricks(mesh, options) {
@@ -822,6 +826,24 @@ impl Kitchen {
         drop(cooked);
         let failure = |source: HMeshError| CookFailure::HMesh { path: file.clone(), source: Arc::new(source) };
         Ok((id, open_mesh(&file).map_err(failure)?))
+    }
+
+    /// The mesh with its leaves cut out, if that is worth it.
+    fn cut_leaves(&self, mesh: &TriMesh, holes: &[HolesOf]) -> Result<Option<TriMesh>, CookFailure> {
+        let load = |hole: &HolesOf| self.texture_file(hole.texture.clone(), &Mender::default()).load_from(OUTLINE_SIZE);
+        let leaves = holes.iter().map(load).collect::<Result<Vec<_>, _>>()?;
+        let pictures: Vec<_> = holes
+            .iter()
+            .zip(&leaves)
+            .map(|(hole, leaf)| Picture {
+                slot: hole.slot,
+                rgba: &leaf.mips[0],
+                size: [leaf.size; 2],
+                cutout: hole.cutout,
+                uv_scale: hole.uv_scale,
+            })
+            .collect();
+        Ok(nanite::outline::cut(mesh, &pictures))
     }
 
     /// Anything wrong with a cached file is a reason to make it again.
@@ -857,6 +879,7 @@ impl Kitchen {
             sdf: Arc::new(cooked.sdf.clone()),
             slots: cooked.slots.iter().map(|slot| slot.name.clone()).collect(),
             texture_metres: cooked.slots.iter().map(|slot| slot.texture_metres).collect(),
+            outlined: cooked.slots.iter().map(|slot| slot.raster == RasterClass::Outlined).collect(),
             materials: vec![None; cooked.slots.len()].into(),
             mesh: Arc::new(cooked),
             textures: [].into(),
@@ -932,6 +955,8 @@ fn shared_cache() -> Option<(PathBuf, &'static str)> {
 
 /// Pixels along a side of the level of a texture that says where its holes are.
 const HOLES_SIZE: u32 = 512;
+/// The same for the level whose outlines leaves are cut out along.
+const OUTLINE_SIZE: u32 = 1024;
 
 /// A slot whose texture has holes.
 struct HolesOf {
@@ -955,7 +980,7 @@ fn holes(materials: &[Option<ImportedMaterial>], textures: &[RecordedTexture]) -
 
 /// Whether bricks stand for the mesh from far away. Triangles can't be made fewer where every leaf is one of its own.
 fn has_bricks(mesh: &TriMesh, options: &CookOptions) -> bool {
-    let leaves = options.plant.is_some() || mesh.slots.iter().any(|slot| slot.raster == RasterClass::Masked);
+    let leaves = options.plant.is_some() || mesh.slots.iter().any(|slot| slot.raster != RasterClass::Opaque);
     leaves && mesh.rig.is_none()
 }
 
@@ -987,6 +1012,7 @@ fn geometry_id(mesh: &TriMesh, source: &str, options: &CookOptions, holes: &[Hol
     } else {
         key
     };
+    let key = if options.cut_leaves { key.number(OUTLINE_VERSION).number(OUTLINE_SIZE) } else { key };
     let slots = mesh.slots.iter();
     slots.fold(key, |key, slot| key.part(slot.name.as_bytes()).number(slot.raster as u32)).finish()
 }

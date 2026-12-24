@@ -22,6 +22,8 @@ pub struct ReadyMesh3D {
     pub slots: Arc<[String]>,
     /// By slot: metres that a texture covers with one repeat.
     pub texture_metres: Arc<[f32]>,
+    /// By slot: whether its triangles end where the holes of its own material begin.
+    pub outlined: Arc<[bool]>,
     /// What each slot looks like unless a `Material3D` replaces it. A slot without one is plain white.
     pub materials: Arc<[Option<ImportedMaterial>]>,
     /// What the maps of `materials` count in.
@@ -93,6 +95,7 @@ impl MeshLibrary3D for CookService {
                     mesh: cooked.mesh,
                     slots: cooked.slots,
                     texture_metres: cooked.texture_metres,
+                    outlined: cooked.outlined,
                     materials: cooked.materials,
                     textures: cooked.textures,
                 })
