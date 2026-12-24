@@ -446,6 +446,8 @@ const LAMP_ALONE = 33u;
 const LAMP_MORE = 64u;
 /// The tile has a lamp with a slot in the second word.
 const TILE_HAS_MORE = 0x40000000u;
+/// Not all pixels of the tile have the same bits, or this one is the sky and has none.
+const TILE_HAS_EDGE = 0x80000000u;
 /// The narrowest filter here, in texels. The pixels it is shared with make it wider.
 const SHADOW_SHARP = 1.5;
 

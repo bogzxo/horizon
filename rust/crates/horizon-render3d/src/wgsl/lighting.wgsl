@@ -40,6 +40,8 @@ const TRIAL_TILE_LIST = 0u;
 const TRIAL_ONE_READ = 1u;
 /// Whether lamps have slots in the second word too, `more_slots` there.
 const TRIAL_MORE_SLOTS = 0u;
+/// Whether tiles say where all of their pixels have the same bits, `tile_edges` there.
+const TRIAL_TILE_EDGES = 0u;
 /// Whether the shadow on the other side of a leaf has three reads of its edge in place of sixteen, `leaf_light` there.
 const TRIAL_LEAF_LIGHT = 0u;
 /// How much of a lamp is lost where it lies outside of the cone that GTAO has found open, `cone_shadow` there.
@@ -171,6 +173,18 @@ fn seen_around(pixel: vec2<u32>, middle: f32) -> Seen {
 fn seen_alone(pixel: vec2<u32>) -> Seen {
     let bits = textureLoad(shadow_bits, pixel, 0);
     return Seen(Count(vec4<u32>(bits.x, 0u, 0u, 0u), 0u), Count(vec4<u32>(bits.y, 0u, 0u, 0u), 0u), 1.0);
+}
+/// Whether the 4 x 4 pixels around one may have different bits. They lie in up to four tiles, and each of their corners in one of those.
+fn is_edge_near(pixel: vec2<u32>) -> bool {
+    let at = vec2<i32>(pixel);
+    let last = vec2<i32>(textureDimensions(shadow_bits)) - 1;
+    let lo = max(at - 1, vec2<i32>(0));
+    let hi = min(at + 2, last);
+    let a = textureLoad(shadow_bits, lo, 0).xy;
+    let b = textureLoad(shadow_bits, vec2<i32>(hi.x, lo.y), 0).xy;
+    let c = textureLoad(shadow_bits, vec2<i32>(lo.x, hi.y), 0).xy;
+    let d = textureLoad(shadow_bits, hi, 0).xy;
+    return ((a.y | b.y | c.y | d.y) & TILE_HAS_EDGE) != 0u || any(((a ^ b) | (a ^ c) | (a ^ d)) != vec2<u32>(0u));
 }
 fn count_of(count: Count, slot: u32) -> u32 {
     return dot((count.low >> vec4<u32>(slot)) & vec4<u32>(1u), vec4<u32>(1u, 2u, 4u, 8u)) + (((count.all >> slot) & 1u) << 4u);
@@ -397,7 +411,13 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         return vec4<f32>(min(kept_light(p, pixel) + around, vec3<f32>(BRIGHTEST)), kept);
     }
     var seen: Seen;
-    if LIGHT_KIND < KIND_EDGES || is_left_out(LEFT_NEIGHBOURS) { seen = seen_alone(pixel); } else { seen = seen_around(pixel, textureLoad(depth, pixel, 0)); }
+    // Where all pixels around it say the same, counting them gives what the pixel says itself.
+    let tiles_say = TRIAL_TILE_EDGES != 0u && TRIAL_TILE_LIST != 0u && TRIAL_ONE_READ != 0u && inputs.tile_lamps != 0u;
+    if LIGHT_KIND < KIND_EDGES || is_left_out(LEFT_NEIGHBOURS) || (tiles_say && !is_edge_near(pixel)) {
+        seen = seen_alone(pixel);
+    } else {
+        seen = seen_around(pixel, textureLoad(depth, pixel, 0));
+    }
     if TRIAL_CONE_SHADOW > 0.0 {
         let closed = textureSampleLevel(occlusion_map, linear, at.xy * view.viewport.zw, 0.0);
         // The part of a hemisphere that a cone leaves open, weighted by the cosine, is the square of the sine of its angle.

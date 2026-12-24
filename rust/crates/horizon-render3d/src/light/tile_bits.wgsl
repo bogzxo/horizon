@@ -20,6 +20,8 @@ const TRIAL_TILE_READS = 0u;
 const TRIAL_TILE_CAREFUL = 1u;
 /// Whether lamps have slots in the second word too, `more_slots` there.
 const TRIAL_MORE_SLOTS = 0u;
+/// Whether lighting wants to know where all pixels of a tile have the same bits, `tile_edges` there.
+const TRIAL_TILE_EDGES = 0u;
 const SLOT_WORDS = 1u + TRIAL_MORE_SLOTS;
 const READERS = max(TRIAL_TILE_READS, 1u);
 /// How much the normal of a pixel may differ from that of the reader beside it, as a cosine, and how far it may be from its plane, as
@@ -47,6 +49,9 @@ var<workgroup> taken: array<atomic<u32>, 2>;
 var<workgroup> twice: array<atomic<u32>, 2>;
 var<workgroup> some_lit: array<atomic<u32>, 2>;
 var<workgroup> some_dark: array<atomic<u32>, 2>;
+/// The bits that a pixel of the tile has, and those that one doesn't have.
+var<workgroup> some_have: array<atomic<u32>, 2>;
+var<workgroup> some_lack: array<atomic<u32>, 2>;
 
 /// The word and the bit of a slot, and a pixel's two words with nothing but that.
 fn has_slot(slot: u32) -> bool { return slot < ONE_READ_SUN || (TRIAL_MORE_SLOTS != 0u && slot >= LAMP_MORE); }
@@ -233,6 +238,8 @@ fn cs_tile_bits(
         atomicStore(&twice[index], 0u);
         atomicStore(&some_lit[index], 0u);
         atomicStore(&some_dark[index], 0u);
+        atomicStore(&some_have[index], 0u);
+        atomicStore(&some_lack[index], 0u);
     }
 
     var seen = 0.0;
@@ -299,11 +306,29 @@ fn cs_tile_bits(
         read_for_all(index);
         workgroupBarrier();
     }
-    if !is_there { return; }
-    if !is_left_out(LEFT_LAMP_SHADOWS) {
+    if is_there && !is_left_out(LEFT_LAMP_SHADOWS) {
         if TRIAL_TILE_READS != 0u { bits |= bits_after_readers(index, mine, words); } else { bits |= bits_of_list(mine, words, vec2<u32>(0xffffffffu)); }
     }
-    bits.y |= atomicLoad(&some_more);
+    var edge = 0u;
+    if TRIAL_TILE_EDGES != 0u {
+        if is_there {
+            for (var half = 0u; half < SLOT_WORDS; half++) {
+                let mine_here = select(bits.x, bits.y, half != 0u);
+                atomicOr(&some_have[half], mine_here);
+                atomicOr(&some_lack[half], ~mine_here);
+            }
+        }
+        workgroupBarrier();
+        if !is_there {
+            textureStore(bits_out, pixel, vec4<u32>(0u, TILE_HAS_EDGE, 0u, 0u));
+            return;
+        }
+        for (var half = 0u; half < SLOT_WORDS; half++) {
+            if (atomicLoad(&some_have[half]) & atomicLoad(&some_lack[half])) != 0u { edge = TILE_HAS_EDGE; }
+        }
+    }
+    if !is_there { return; }
+    bits.y |= atomicLoad(&some_more) | edge;
     textureStore(bits_out, pixel, vec4<u32>(bits, 0u, 0u));
     if COUNTS_READS {
         tile_listed = 0u;
