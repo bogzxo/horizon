@@ -180,8 +180,10 @@ pub fn decode(bytes: &[u8], shapes: &ShapeRegistry) -> Result<(State, Vec3), Sna
         handles.into_iter().map(move |handle| (handle.into_raw_parts(), id))
     };
     let limp = read.ragdolls.iter().flat_map(|(id, limp)| limp.colliders().map(move |handle| (handle.into_raw_parts(), *id)));
+    let are = |is: fn(&Record) -> bool| read.records.iter().filter(|(_, r)| is(r)).map(|(id, _)| *id).collect();
     let state = State {
-        lively: read.records.iter().filter(|(_, r)| r.kind != Kind::Static || r.arm.is_some()).map(|(id, _)| *id).collect(),
+        lively: are(|r| r.kind != Kind::Static || r.arm.is_some()),
+        guided: are(|r| matches!(r.kind, Kind::Kinematic | Kind::Character) || r.arm.is_some()),
         owners: read.records.iter().flat_map(owner).chain(limp).collect(),
         sim: Sim {
             params: read.params,

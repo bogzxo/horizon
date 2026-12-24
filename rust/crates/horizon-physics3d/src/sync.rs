@@ -113,11 +113,20 @@ pub struct Reading {
     looked: Vec<u32>,
     /// Slots to look at.
     slots: Vec<usize>,
+    /// Entities that are as the sync before has found them, apart from their components.
+    same: Vec<EntityId>,
     /// Slots to look at because of what is above them, and whether the entities above are other ones.
     below: Vec<(usize, bool)>,
     /// How many entities the last sync brought up to date.
     #[cfg(test)]
     pub visited: usize,
+}
+
+impl Reading {
+    /// The entity that the last sync has found in a slot.
+    pub fn in_slot(&self, slot: usize) -> Option<EntityId> {
+        self.passed.get(slot)?.id
+    }
 }
 
 impl State {
@@ -155,7 +164,7 @@ impl State {
         }
         // An arm finds what carries it once every record is up to date.
         ids.clear();
-        ids.extend(self.lively().filter(|(_, r)| r.arm.is_some()).map(|(id, _)| id));
+        ids.extend(self.guided().filter(|(_, r)| r.arm.is_some()).map(|(id, _)| id));
         for id in ids.drain(..) {
             if let Some(arm) = world.entity(id).and_then(|entity| active::<SpringArm3D>(world, entity)) {
                 self.set_arm(id, arm);
@@ -163,6 +172,30 @@ impl State {
         }
         self.sync_joints(world, &mut ids);
         self.ids = ids;
+        self.let_rest();
+    }
+
+    /// Leaves out the bodies that sleep from now on. Where they are has been written since they fell asleep, and the world
+    /// took it as it did before.
+    fn let_rest(&mut self) {
+        let mut same = std::mem::take(&mut self.reading.same);
+        if std::mem::take(&mut self.stepped) {
+            for id in &same {
+                if !self.lively.contains(id) {
+                    continue;
+                }
+                let sleeps = self.records.get(id).is_some_and(|record| {
+                    let body = record.body.filter(|_| record.kind == Kind::Dynamic && record.arm.is_none() && record.joint.is_none());
+                    body.and_then(|body| self.sim.bodies.get(body)).is_some_and(RigidBody::is_sleeping)
+                });
+                if sleeps && !self.unheld.contains(id) {
+                    self.lively.remove(id);
+                    self.resting.insert(*id);
+                }
+            }
+        }
+        same.clear();
+        self.reading.same = same;
     }
 
     /// Finds the entities that have to be brought up to date, and those that are gone. One may be in it twice.
@@ -199,6 +232,7 @@ impl State {
                 reading.passed.resize(slot + 1, Passed::default());
                 reading.looked.resize(slot + 1, self.syncs.wrapping_sub(1));
             }
+            let first = reading.looked[slot] != self.syncs;
             reading.looked[slot] = self.syncs;
             let old = reading.passed[slot];
             let Some((id, entity)) = world.entity_in(slot) else {
@@ -224,6 +258,9 @@ impl State {
             };
             reading.passed[slot] = now;
             let other = other || (old.id, old.parent) != (now.id, now.parent);
+            if first && old == now {
+                reading.same.push(id);
+            }
             if other || old != now {
                 reading.below.extend(entity.children().iter().map(|child| (child.index(), other)));
             }
@@ -289,6 +326,8 @@ impl State {
             return;
         };
         self.lively.remove(&id);
+        self.guided.remove(&id);
+        self.resting.remove(&id);
         self.unfinished.remove(&id);
         self.uneven.remove(&id);
         self.unheld.remove(&id);
@@ -350,7 +389,7 @@ impl State {
         if fresh || scaled {
             self.check_parent(world, id, entity, record.kind);
         }
-        self.sync_body(&mut record, &wanted, moved);
+        self.sync_body(id, &mut record, &wanted, moved);
 
         let mut slot = 0;
         for info in entity.component_infos().filter(|c| c.enabled) {
@@ -379,7 +418,10 @@ impl State {
             record.arm = None;
         }
         let fresh = record.arm.is_none();
-        set(&mut self.lively, id, record.kind != Kind::Static || wanted.arm.is_some());
+        let guided = matches!(record.kind, Kind::Kinematic | Kind::Character) || wanted.arm.is_some();
+        set(&mut self.guided, id, guided);
+        set(&mut self.lively, id, guided || record.kind == Kind::Dynamic);
+        self.resting.remove(&id);
         // A shape may still come.
         set(&mut self.unfinished, id, record.colliders.iter().any(|c| c.handle.is_none() && c.source.is_on()));
         self.records.insert(id, record);
@@ -411,7 +453,7 @@ impl State {
         }
     }
 
-    fn sync_body(&mut self, record: &mut Record, wanted: &Wanted<'_>, moved: bool) {
+    fn sync_body(&mut self, id: EntityId, record: &mut Record, wanted: &Wanted<'_>, moved: bool) {
         let kind = match record.kind {
             Kind::Static => return,
             Kind::Dynamic => RigidBodyType::Dynamic,
@@ -420,7 +462,11 @@ impl State {
         let fresh = record.body.is_none();
         let handle = *record
             .body
-            .get_or_insert_with(|| self.sim.bodies.insert(RigidBodyBuilder::new(kind).pose(record.place.pose())));
+            .get_or_insert_with(|| {
+                // Its slot, by which it is found again when rapier wakes it. 0 is nobody's.
+                let builder = RigidBodyBuilder::new(kind).user_data(id.index() as u128 + 1);
+                self.sim.bodies.insert(builder.pose(record.place.pose()))
+            });
         // A platform moves to its new place during the step, so that it carries and pushes on the way.
         if moved
             && !fresh
