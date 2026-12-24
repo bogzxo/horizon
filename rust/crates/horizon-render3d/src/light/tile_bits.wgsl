@@ -20,6 +20,9 @@ const TRIAL_TILE_READS = 0u;
 const TRIAL_TILE_CAREFUL = 1u;
 /// Whether lamps have slots in the second word too, `more_slots` there.
 const TRIAL_MORE_SLOTS = 1u;
+/// A tile asks for a light if one of its normals is turned away from it by no more than this, `tile_away` there. The pixels of other
+/// tiles count these bits too, and theirs may look another way.
+const TRIAL_TILE_AWAY = 0.35;
 const SLOT_WORDS = 1u + TRIAL_MORE_SLOTS;
 const READERS = max(TRIAL_TILE_READS, 1u);
 /// How much the normal of a pixel may differ from that of the reader beside it, as a cosine, and how far it may be from its plane, as
@@ -102,7 +105,7 @@ fn reaches(light: GpuLight, tile: Extent, leaf: bool) -> vec2<bool> {
     let d = tile.normal_hi * hi;
     let least = dot(min(min(a, b), min(c, d)), vec3<f32>(1.0));
     let far = length(max(abs(lo), abs(hi)));
-    return vec2<bool>(leaf || least < 1.0e-3 * far, least < (TURNED_AWAY + 1.0e-3) * far);
+    return vec2<bool>(leaf || least < 1.0e-3 * far, least < (TRIAL_TILE_AWAY + 1.0e-3) * far);
 }
 
 /// What a pixel needs to ask for a lamp.
@@ -246,11 +249,6 @@ fn cs_tile_bits(
         let at = view.inv_view_proj * vec4<f32>(ndc, seen, 1.0);
         let place = (pixel.x & 3u) | ((pixel.y & 3u) << 2u);
         mine = asking_at(at.xyz / at.w, normal_at(pixel), place);
-        if (environment.flags & SUN_SHADOWS) != 0u && any(environment.sun_color > vec3<f32>(0.0))
-            && dot(mine.normal, environment.sun_direction) < TURNED_AWAY && !is_left_out(LEFT_SUN_SHADOW) {
-            var sun_places = SUN_TILE;
-            bits.x = sun_reads(mine.position, mine.normal, environment.sun_direction, environment.sun_cos_radius, sun_places[place]) << ONE_READ_SUN;
-        }
     }
     places[index] = vec4<f32>(mine.position, select(0.0, 1.0, is_there));
     normals[index] = mine.normal;
@@ -269,8 +267,18 @@ fn cs_tile_bits(
     }
     workgroupBarrier();
 
+    let tile = around_tile();
+    if is_there && (environment.flags & SUN_SHADOWS) != 0u && any(environment.sun_color > vec3<f32>(0.0))
+        && dot(mine.normal, environment.sun_direction) < TURNED_AWAY && !is_left_out(LEFT_SUN_SHADOW) {
+        let sun = environment.sun_direction;
+        let least = dot(min(tile.normal_lo * sun, tile.normal_hi * sun), vec3<f32>(1.0));
+        if least < TRIAL_TILE_AWAY + 1.0e-3 {
+            var sun_places = SUN_TILE;
+            let place = (pixel.x & 3u) | ((pixel.y & 3u) << 2u);
+            bits.x = sun_reads(mine.position, mine.normal, sun, environment.sun_cos_radius, sun_places[place]) << ONE_READ_SUN;
+        }
+    }
     if words != 0u {
-        let tile = around_tile();
         let leaf = atomicLoad(&some_leaf) != 0u;
         for (var i = index; i < froxel.light_count; i += 64u) {
             if ((atomicLoad(&froxel_lamps[i / 32u]) >> (i & 31u)) & 1u) == 0u { continue; }
