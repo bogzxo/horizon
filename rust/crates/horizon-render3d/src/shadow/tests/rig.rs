@@ -283,6 +283,14 @@ impl Rig {
         self.gpu.queue.write_buffer(&self.scene.meshes, at, bytemuck::bytes_of(&record));
     }
 
+    /// Makes room for more instances than the rig was made with, as a world that grows does.
+    pub fn reserve(&mut self, instances: u32) {
+        self.scene.capacity.instances = instances;
+        let bytes = u64::from(instances) * size_of::<GpuInstance>() as u64;
+        self.scene.instances = crate::resources::storage_buffer(&self.gpu, "instances", bytes);
+        self.scene.changed();
+    }
+
     /// Forgets every shadow, as if the game had just started.
     pub fn start_again(&mut self) {
         self.shadow = Shadow::new(&self.gpu);

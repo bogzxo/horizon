@@ -278,6 +278,15 @@ struct Pool {
     capacity: u32,
 }
 
+/// The casters, their groups and the frames of their last moves.
+fn caster_lists(gpu: &Gpu, instances: u32) -> [wgpu::Buffer; 3] {
+    [
+        storage_buffer(gpu, "shadow casters", u64::from(instances) * 32),
+        storage_buffer(gpu, "groups of casters", u64::from(instances.div_ceil(GROUP)) * 32),
+        storage_buffer(gpu, "frames of the last moves", u64::from(instances) * 4),
+    ]
+}
+
 impl Pool {
     /// Puts the atlas and the tables into `scene`.
     fn new(gpu: &Gpu, scene: &mut SceneResources, size: [u32; 2], plants: bool) -> Self {
@@ -311,6 +320,7 @@ impl Pool {
         scene.shadow_views = storage_buffer(gpu, "shadow views", (VIEWS * size_of::<GpuShadowView>()) as u64);
         scene.changed();
         let capacity = scene.capacity.instances;
+        let [casters, groups, moves] = caster_lists(gpu, capacity);
         Self {
             size,
             plants,
@@ -324,9 +334,9 @@ impl Pool {
             orders: words("shadow orders", u64::from(MOST_SLOTS) * 3 + AIMS as u64 + u64::from(GROUP_CAP + MOST_UNDER + MOST_PLANTS)),
             pairs: words("shadow pairs", u64::from(PAIR_CAP + 4 * LIST_TRIANGLES + SWAY_PAIRS)),
             boxes: words("moved boxes", u64::from(BOX_CAP) * 8),
-            casters: words("shadow casters", u64::from(capacity) * 8),
-            groups: words("groups of casters", u64::from(capacity.div_ceil(GROUP)) * 8),
-            moves: words("frames of the last moves", capacity.into()),
+            casters,
+            groups,
+            moves,
             fields: words("sway fields in the making", u64::from((plants * FIELD * CELL_WORDS).max(1))),
             args: gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("shadow arguments"),
@@ -339,6 +349,20 @@ impl Pool {
             counters: words("shadow counters", COUNTER_WORDS.into()),
             draw_mask: uniform_buffer(gpu, "shadow draw masks", u64::from(MASK_WORDS) * 3 * 4),
             capacity,
+        }
+    }
+
+    /// The instances' buffer may have grown, and what goes with it has to as well. Only the GPU knows what is in these, so
+    /// it copies that, and no shadow has to be drawn again. A larger buffer of instances is a new generation of the scene,
+    /// which makes the bind groups again.
+    fn grow(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, instances: u32) {
+        if instances <= self.capacity {
+            return;
+        }
+        self.capacity = instances;
+        for (held, larger) in [&mut self.casters, &mut self.groups, &mut self.moves].into_iter().zip(caster_lists(gpu, instances)) {
+            encoder.copy_buffer_to_buffer(held, 0, &larger, 0, held.size());
+            *held = larger;
         }
     }
 
@@ -759,8 +783,7 @@ impl Shadow {
             self.plants = ctx.scene.plants_sway && ctx.scene.finds_plants && crate::trial::PLANT_SHADOWS.on();
         }
         let plants = self.plants;
-        // The instances' buffer has grown, so the one that goes with it has to as well.
-        let fits = |kit: &Kit| kit.pool.size == size && kit.pool.hides == crate::trial::HIDDEN_CASTERS.on() && (kit.pool.plants != 0) == plants && kit.pool.capacity >= ctx.scene.capacity.instances;
+        let fits = |kit: &Kit| kit.pool.size == size && kit.pool.hides == crate::trial::HIDDEN_CASTERS.on() && (kit.pool.plants != 0) == plants;
         let mut everything = false;
         if !self.kit.as_ref().is_some_and(fits) {
             everything = true;
@@ -768,6 +791,8 @@ impl Shadow {
                 Some(kit) => kit.pool = Pool::new(ctx.gpu, ctx.scene, size, plants),
                 None => self.kit = Some(Kit::new(ctx.gpu, ctx.scene, size, plants)),
             }
+        } else if let Some(kit) = &mut self.kit {
+            kit.pool.grow(ctx.gpu, &mut ctx.encoder, ctx.scene.capacity.instances);
         }
         let first = self.frame != Some(ctx.frame);
         if first {

@@ -57,7 +57,7 @@ impl Capacity {
         let binding = caps.max_binding.max(128 << 20);
         let heap = settings.geometry_heap_bytes.clamp(PAGE_BYTES as u64, binding);
         Self {
-            instances: 131_072,
+            instances: 32_768,
             meshes: 16_384,
             headers: (4 << 20) / size_of::<GpuClusterHeader>() as u32,
             bvh_nodes: (2 << 20) / size_of::<GpuBvhNode>() as u32,

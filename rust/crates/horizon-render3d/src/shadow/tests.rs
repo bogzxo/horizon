@@ -150,6 +150,34 @@ fn still_scene_draws_no_shadow_pages() {
     });
 }
 
+/// The lists that go with the instances grow with them, and keep what they know.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_world_that_grows_keeps_its_shadows() {
+    each("a_world_that_grows_keeps_its_shadows", |name, gpu| {
+        let mut world = yard([1280, 720], POOL);
+        world.lights = lamps();
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        rig.draw();
+        rig.draw();
+        let (first, room) = (rig.world.instances.len() as u32, rig.scene.capacity.instances);
+        for i in 0..2 * room {
+            let place = Vec3::new(0.0, 2.0, 4.0) + Vec3::Y * 1e-3 * i as f32;
+            rig.world.instances.push(instance(BALL, place, Quat::IDENTITY, Vec3::splat(0.2)));
+        }
+        rig.reserve(4 * room);
+        rig.world.moved = vec![first..first + 2 * room];
+        rig.draw();
+        let (drawn, all) = (rig.drawn(), rig.pages().len() as u32);
+        println!("{name}: {drawn} of {all} pages drawn when it grew");
+        assert!(drawn > 0 && drawn < all / 3, "{name}: {drawn} of {all}");
+        // Where this one was is known only from before.
+        shift(&mut rig, &[62], Vec3::new(0.5, 0.0, 0.0));
+        rig.draw();
+        same_as_drawn_from_nothing(&mut rig, "grown");
+    });
+}
+
 /// Frames until the passes stop, or `most`.
 fn frames_to_rest(rig: &mut Rig, most: u32) -> u32 {
     for frame in 0..most {
