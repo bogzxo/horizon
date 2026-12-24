@@ -245,6 +245,14 @@ mod run {
         most
     }
 
+    /// How far apart two walks are after their first picture, for each block in the mean of all the others. A change that
+    /// goes over slowly is still small there, while a jump is nearly done.
+    fn drifts(walk: &[([u32; 2], Vec<u8>)], other: &[([u32; 2], Vec<u8>)]) -> Vec<f32> {
+        let apart: Vec<Vec<f32>> = walk.iter().zip(other).map(|(a, b)| differences(a.0, &a.1, &b.1)).collect();
+        let mean = |block: usize| apart[1..].iter().map(|frame| frame[block]).sum::<f32>() / (apart.len() - 1) as f32;
+        (0..apart[0].len()).map(|block| mean(block).abs()).collect()
+    }
+
     /// Walks the same pieces of the path twice, and in the second walk the detail of everything changes in the middle by
     /// as much as it does from one frame to the next. What the two walks differ by more in one frame than in the one
     /// before is what jumps in front of a player, with the antialiasing and all else as in a game. True if no block jumps
@@ -278,13 +286,17 @@ mod run {
             let noise = most(&jumps(&before, &same));
             let changes = jumps(&before, &after);
             let shows = changes.iter().filter(|change| **change > SHOWS).count();
+            let drifts = drifts(&before, &after);
+            let drifted = drifts.iter().filter(|drift| **drift > SHOWS).count();
             let moves = differences(before[0].0, &before[0].1, &before[1].1).iter().map(|by| by.abs()).sum::<f32>();
             println!(
                 "{name} at {from:.1} s: {shows} of {} blocks show a step, the largest is {:.1} of 255, {noise:.1} without \
-                 a change of detail, and the walk itself changes a block by {:.1}",
+                 a change of detail, and the walk itself changes a block by {:.1}. In the mean of the {PICTURES} frames \
+                 after it {drifted} blocks differ by as much, the most by {:.1}",
                 changes.len(),
                 most(&changes),
                 moves / changes.len() as f32,
+                most(&drifts),
             );
             if shows > 0 {
                 good = false;
