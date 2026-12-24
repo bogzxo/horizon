@@ -1,63 +1,118 @@
-// shadow_bits.wgsl: cs_shadow_bits (plan section 7.2), which lights reach a pixel, with one bit a light. Put it after
+// shadow_bits.wgsl: cs_shadow_bits (plan section 7.2), which lights reach a pixel, with two bits a light. Put it after
 // common.wgsl, types.wgsl, shadow.wgsl and froxels.wgsl.
 //
-// A soft edge needs many reads of the shadow map. Here each pixel makes one of them, at one of 16 places of the
-// filter, and lighting.wgsl counts the bits of the 4 x 4 pixels around its own, which hold each of these places once.
+// A soft edge needs many reads of the shadow map. Here each pixel makes a few of them, at its own places of the filter,
+// and lighting.wgsl adds up the 4 x 4 pixels around its own, which hold each of these places once.
+// Each lamp gets one read. The sun and the two lamps that light a pixel most get three, and two bits hold how many of them
+// the light passes, from 0 to `LAMP_READS`: the low bits of all lights in one word and the high bits in the other.
+// With one read, an edge a hundred pixels wide has 16 steps anybody sees. Those of the other lamps are lost in the light of
+// the strong ones. Where the first reads of 8 x 8 pixels all say the same of a lamp there is no edge, and it gets no more.
 // The places stay the same from frame to frame. When they turned, the edges crawled in a still picture: neighbouring
 // pixels share most of their places, so TAA took the noise for a change and followed it. A light whose slot is
-// `LAMP_ALONE` found no bit of its own, and lighting asks for its shadow itself.
-//
-// The sun is far brighter than what lies in its shadow, and its edges can be a hundred pixels wide. There one pixel in 16
-// is a step anybody sees. So each pixel reads four places of the filter for the sun, and four bits hold what it found.
+// `LAMP_ALONE` found no bits of its own, and lighting asks for its shadow itself.
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> environment: GpuEnvironment;
 @group(0) @binding(2) var<uniform> froxel: GpuFroxelView;
 @group(0) @binding(4) var depth: texture_depth_2d;
 @group(0) @binding(6) var gb_normal: texture_2d<u32>;
-@group(0) @binding(12) var bits_out: texture_storage_2d<r32uint, write>;
+@group(0) @binding(7) var gb_params: texture_2d<f32>;
+@group(0) @binding(12) var bits_out: texture_storage_2d<rg32uint, write>;
 @group(0) @binding(14) var<uniform> probe_volumes: ProbeVolumes;
 @group(1) @binding(0) var<storage, read> lights: array<GpuLight>;
 @group(1) @binding(1) var<storage, read> light_masks: array<u32>;
 @group(1) @binding(4) var<storage, read> lamp_slots: array<u32>;
 
 const SUN_SHADOWS = 4u;
-/// A normal map may turn a surface away from a light that its neighbours still see. They count this pixel's bit, so it is
+/// A normal map may turn a surface away from a light that its neighbours still see. They count this pixel's bits, so it is
 /// asked for up to here.
 const TURNED_AWAY = 0.35;
-/// The place of the filter that each pixel of a 4 x 4 tile reads, in the unit disk. They were searched for by computer, so
-/// that any 4 x 4 pixels count an edge of any slant as evenly as possible. With places in no such order, edges had teeth
-/// of 4 to 8 pixels.
-const TILE = array<vec2<f32>, 16>(
-    vec2<f32>(-0.3926, -0.3614), vec2<f32>(-0.4311, 0.5062), vec2<f32>(0.5147, 0.1385), vec2<f32>(0.3504, -0.2294),
-    vec2<f32>(0.4644, 0.3559), vec2<f32>(0.3196, -0.4832), vec2<f32>(-0.3028, 0.6475), vec2<f32>(-0.4947, -0.5613),
-    vec2<f32>(-0.4075, -0.3880), vec2<f32>(-0.4444, 0.4859), vec2<f32>(0.6071, -0.1947), vec2<f32>(0.2864, 0.2433),
-    vec2<f32>(0.4501, 0.3369), vec2<f32>(0.3015, -0.4866), vec2<f32>(-0.4644, -0.5731), vec2<f32>(-0.4207, 0.6166));
-/// The same for the sun, four places for each pixel of a tile, spread evenly over the disc of the sun. With the clumps of
-/// `TILE` a wide edge had two jumps instead of a slope.
-const SUN_TILE = array<array<vec2<f32>, 4>, 16>(
-    array<vec2<f32>, 4>(vec2<f32>(-0.4289, -0.6815), vec2<f32>(0.0333, 0.9137), vec2<f32>(0.0037, -0.7552), vec2<f32>(-0.7723, -0.0716)),
-    array<vec2<f32>, 4>(vec2<f32>(-0.0632, -0.4880), vec2<f32>(0.9170, 0.3890), vec2<f32>(0.4486, -0.0986), vec2<f32>(-0.1129, 0.1034)),
-    array<vec2<f32>, 4>(vec2<f32>(0.8233, -0.2538), vec2<f32>(0.6258, -0.4750), vec2<f32>(-0.0255, 0.5514), vec2<f32>(-0.2531, 0.6047)),
-    array<vec2<f32>, 4>(vec2<f32>(-0.7335, 0.3764), vec2<f32>(-0.0827, 0.3078), vec2<f32>(0.6010, 0.3159), vec2<f32>(0.1269, 0.4045)),
-    array<vec2<f32>, 4>(vec2<f32>(0.2899, -0.7819), vec2<f32>(-0.6477, -0.6573), vec2<f32>(-0.5058, 0.5467), vec2<f32>(0.7859, 0.2154)),
-    array<vec2<f32>, 4>(vec2<f32>(0.7317, -0.0606), vec2<f32>(0.3794, -0.5901), vec2<f32>(0.0173, -0.1969), vec2<f32>(-0.6014, -0.1918)),
-    array<vec2<f32>, 4>(vec2<f32>(0.3076, 0.5368), vec2<f32>(-0.8902, 0.1109), vec2<f32>(-0.5720, -0.4430), vec2<f32>(0.3179, 0.7809)),
-    array<vec2<f32>, 4>(vec2<f32>(-0.4402, 0.7510), vec2<f32>(0.3811, -0.3792), vec2<f32>(-0.9396, -0.2162), vec2<f32>(-0.1424, 0.7826)),
-    array<vec2<f32>, 4>(vec2<f32>(0.1330, -0.5912), vec2<f32>(0.0884, 0.0000), vec2<f32>(0.1207, 0.7023), vec2<f32>(-0.2738, 0.3894)),
-    array<vec2<f32>, 4>(vec2<f32>(0.1423, 0.1856), vec2<f32>(-0.5225, 0.0216), vec2<f32>(-0.4867, 0.3386), vec2<f32>(0.5871, -0.6897)),
-    array<vec2<f32>, 4>(vec2<f32>(0.2473, -0.1573), vec2<f32>(-0.3561, 0.1470), vec2<f32>(0.1717, -0.3669), vec2<f32>(-0.3824, -0.2216)),
-    array<vec2<f32>, 4>(vec2<f32>(-0.2259, -0.6279), vec2<f32>(0.9300, 0.0476), vec2<f32>(0.1310, -0.9388), vec2<f32>(0.7242, 0.5144)),
-    array<vec2<f32>, 4>(vec2<f32>(-0.6675, 0.1760), vec2<f32>(0.5744, 0.0773), vec2<f32>(0.3883, 0.3272), vec2<f32>(-0.1578, -0.3038)),
-    array<vec2<f32>, 4>(vec2<f32>(-0.4101, -0.8991), vec2<f32>(0.8459, -0.4793), vec2<f32>(0.5422, 0.7874), vec2<f32>(-0.1846, -0.8599)),
-    array<vec2<f32>, 4>(vec2<f32>(-0.2611, -0.0462), vec2<f32>(-0.3025, 0.9324), vec2<f32>(0.5841, -0.2699), vec2<f32>(-0.7243, 0.5985)),
-    array<vec2<f32>, 4>(vec2<f32>(0.5143, 0.5669), vec2<f32>(-0.3626, -0.4345), vec2<f32>(-0.7703, -0.3650), vec2<f32>(0.3423, 0.1250)));
+/// The places of the filter that each pixel of a 4 x 4 tile reads, in the unit disk. They were searched for by computer, so
+/// that all of them lie evenly over the disc, and the first ones of the pixels alone do too.
+const TILE = array<array<vec2<f32>, 3>, 16>(
+    array<vec2<f32>, 3>(vec2<f32>(-0.7564, 0.2034), vec2<f32>(0.3329, -0.8997), vec2<f32>(0.1455, 0.8523)),
+    array<vec2<f32>, 3>(vec2<f32>(0.1742, 0.1264), vec2<f32>(-0.2286, -0.0514), vec2<f32>(0.0545, -0.0113)),
+    array<vec2<f32>, 3>(vec2<f32>(-0.4515, 0.0852), vec2<f32>(0.4484, -0.4227), vec2<f32>(0.0355, 0.3740)),
+    array<vec2<f32>, 3>(vec2<f32>(0.2706, 0.5040), vec2<f32>(-0.6785, -0.1854), vec2<f32>(0.5481, -0.2930)),
+    array<vec2<f32>, 3>(vec2<f32>(0.1480, -0.4520), vec2<f32>(0.0529, 0.6071), vec2<f32>(-0.4091, -0.5176)),
+    array<vec2<f32>, 3>(vec2<f32>(0.3844, 0.7382), vec2<f32>(-0.6473, -0.5003), vec2<f32>(0.8951, -0.0540)),
+    array<vec2<f32>, 3>(vec2<f32>(0.6909, -0.5073), vec2<f32>(-0.0863, 0.9574), vec2<f32>(-0.4897, -0.8000)),
+    array<vec2<f32>, 3>(vec2<f32>(0.9116, 0.2534), vec2<f32>(-0.7641, 0.4818), vec2<f32>(0.4950, -0.7014)),
+    array<vec2<f32>, 3>(vec2<f32>(-0.8953, -0.3219), vec2<f32>(0.8208, -0.2884), vec2<f32>(-0.5666, 0.7212)),
+    array<vec2<f32>, 3>(vec2<f32>(-0.3077, 0.4453), vec2<f32>(-0.0914, -0.3995), vec2<f32>(0.3998, 0.2474)),
+    array<vec2<f32>, 3>(vec2<f32>(-0.4382, -0.3379), vec2<f32>(0.4527, -0.0224), vec2<f32>(-0.2594, 0.5552)),
+    array<vec2<f32>, 3>(vec2<f32>(-0.3019, 0.8061), vec2<f32>(-0.2573, -0.7951), vec2<f32>(0.6780, 0.4533)),
+    array<vec2<f32>, 3>(vec2<f32>(-0.1773, -0.5838), vec2<f32>(0.5685, 0.3040), vec2<f32>(-0.5006, 0.1198)),
+    array<vec2<f32>, 3>(vec2<f32>(0.6499, -0.0307), vec2<f32>(-0.5043, 0.3788), vec2<f32>(0.1668, -0.6648)),
+    array<vec2<f32>, 3>(vec2<f32>(-0.0030, -0.9314), vec2<f32>(0.6144, 0.6593), vec2<f32>(-0.9377, 0.0294)),
+    array<vec2<f32>, 3>(vec2<f32>(0.2010, -0.2294), vec2<f32>(-0.1050, 0.1790), vec2<f32>(-0.2363, -0.1988)));
 
-@compute @workgroup_size(8, 8)
-fn cs_shadow_bits(@builtin(global_invocation_id) id: vec3<u32>) {
-    let pixel = id.xy;
-    if any(vec2<f32>(pixel) >= view.viewport.xy) { return; }
+/// In which sixteenth of a step each pixel of a tile looks, so that neighbours look at places in between.
+const CLOSE_TURNS = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
+/// How many of the lamps that light a pixel most get all of their reads, `soft_lamps` in trial.rs, and whether those look for
+/// what lies close by, `lamp_contact` there.
+const TRIAL_SOFT_LAMPS = 2u;
+const TRIAL_LAMP_CONTACT = 1u;
+/// Metres. The way that is looked along is never longer, and things are taken to be this thick along the line of sight. If
+/// they had no end, whatever stands in front of the way would darken what is far behind it.
+const CLOSE_REACH = 0.05;
+const CLOSE_THICKNESS = 0.015;
+/// Whether something near a point keeps a lamp from it. A shadow map is asked some way above the surface and misses what lies
+/// below that, like the cutlery on a table, which its texels are too large for anyway. So this follows the light through the
+/// depth of the picture for as far as the map has missed. `lift` is how far above the surface that was asked.
+fn is_covered(position: vec3<f32>, normal: vec3<f32>, along: vec3<f32>, lift: f32, pixel: f32, place: u32) -> bool {
+    let reach = min(lift / max(-dot(normal, along), 0.15), CLOSE_REACH);
+    // Nobody sees that.
+    if reach < 3.0 * pixel { return false; }
+    var turns = CLOSE_TURNS;
+    let start = position + normal * (0.5 * pixel);
+    let clip_start = view.view_proj * vec4<f32>(start, 1.0);
+    let clip_way = view.view_proj * vec4<f32>(-along * reach, 0.0);
+    for (var i = 0u; i < 8u; i++) {
+        let part = (f32(i) + (turns[place] + 0.5) / 16.0) / 8.0;
+        let clip = clip_start + clip_way * part;
+        if clip.w <= 0.0 || any(abs(clip.xy) >= vec2<f32>(clip.w)) { break; }
+        let ndc = clip.xy / clip.w;
+        let nearest = textureLoad(depth, vec2<u32>((ndc * vec2<f32>(0.5, -0.5) + 0.5) * view.viewport.xy), 0);
+        if nearest * clip.w <= clip.z { continue; }
+        let front = view.inv_view_proj * vec4<f32>(ndc, nearest, 1.0);
+        let behind = distance(front.xyz / front.w, start - along * (reach * part));
+        if behind > 0.5 * pixel && behind < CLOSE_THICKNESS { return true; }
+    }
+    return false;
+}
+
+/// A lamp that lights a pixel, its way there, and its lux if nothing is in the way.
+struct Strong { lamp: u32, lux: f32, along: vec3<f32>, distance: f32 }
+
+/// What the first reads of 8 x 8 pixels say, a bit a slot.
+var<workgroup> some_lit: atomic<u32>;
+var<workgroup> some_dark: atomic<u32>;
+
+/// A pixel between the two rounds of reads.
+struct Asked {
+    is_there: bool, position: vec3<f32>, normal: vec3<f32>, bits: vec2<u32>, worth: f32, far_off: f32, across: f32,
+    strong: Strong, second: Strong,
+}
+
+/// How many times as strong a lamp is by its highlight, for a surface whose metal nobody knows here. Without it a lamp that
+/// mirrors in a knife counted as a weak one, and its shadow had steps.
+fn gloss(normal: vec3<f32>, to_eye: vec3<f32>, along: vec3<f32>, roughness: f32, spread: f32) -> f32 {
+    let n_h = dot(normal, normalize(to_eye - along));
+    let alpha = min(roughness * roughness + spread * 0.5 + 0.002, 1.0);
+    let d = n_h * n_h * (alpha * alpha - 1.0) + 1.0;
+    let n_l_n_v = max(-dot(normal, along), 0.05) * max(dot(normal, to_eye), 0.05);
+    return 1.0 + 0.05 * alpha * alpha / (d * d * n_l_n_v);
+}
+
+/// The number of a light at its place in both words.
+fn number_at(slot: u32, lit: u32) -> vec2<u32> { return vec2<u32>(lit & 1u, lit >> 1u) << vec2<u32>(slot); }
+
+/// The sun, and one read of every lamp.
+fn first_round(pixel: vec2<u32>, place: u32, places: array<vec2<f32>, 3>) -> Asked {
+    var asked: Asked;
+    if any(vec2<f32>(pixel) >= view.viewport.xy) { return asked; }
     let seen = textureLoad(depth, pixel, 0);
-    if seen == 0.0 { return; }                                       // the sky, which nobody counts
+    if seen == 0.0 { return asked; }                                  // the sky, which nobody counts
     let ndc = (vec2<f32>(pixel) + 0.5) * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
     let at = view.inv_view_proj * vec4<f32>(ndc, seen, 1.0);
     let position = at.xyz / at.w;
@@ -66,21 +121,31 @@ fn cs_shadow_bits(@builtin(global_invocation_id) id: vec3<u32>) {
     normal -= vec3<f32>(select(vec2<f32>(-1.0), vec2<f32>(1.0), normal.xy >= vec2<f32>(0.0)) * max(-normal.z, 0.0), 0.0);
     normal = normalize(normal);
 
-    let place = (pixel.x & 3u) | ((pixel.y & 3u) << 2u);
-    var tile = TILE;
-    let taps = ShadowTaps(tile[(place + 1u) & 15u], tile[place]);
+    let roughness = textureLoad(gb_params, pixel, 0).x;
+    // As in lighting.wgsl.
+    let line = vec3<f32>(view.view_proj[0].z, view.view_proj[1].z, view.view_proj[2].z);
+    let to_eye = normalize(select(-position, line, (view.flags & VIEW_ORTHO) != 0u));
 
-    var bits = 0u;
+    var bits = vec2<u32>(0u);
+    // Lux from which on a lamp is worth more than one read. Beside the sun nobody sees the steps of a weak one.
+    var worth = 0.0;
     if (environment.flags & SUN_SHADOWS) != 0u && any(environment.sun_color > vec3<f32>(0.0))
         && dot(normal, environment.sun_direction) < TURNED_AWAY {
-        var places = SUN_TILE;
-        bits = sun_taps(position, normal, environment.sun_direction, environment.sun_cos_radius, places[place]) << LAMP_SUN;
+        let lit = sun_taps(position, normal, environment.sun_direction, environment.sun_cos_radius, places);
+        bits = number_at(LAMP_SUN, lit);
+        let sun = environment.sun_color;
+        worth = max(sun.x, max(sun.y, sun.z)) * max(-dot(normal, environment.sun_direction), 0.0) * f32(lit) * 0.01;
     }
+    var far_off = 0.0;
+    var across = 0.0;
+    var strong = Strong(0u, 0.0, vec3<f32>(0.0), 0.0);
+    var second = strong;
+    var dark = 0u;
     let words = (froxel.light_count + 31u) / 32u;
     if words != 0u {
         let far = far_inside(position);
-        let far_off = shadow_level_of_detail(position);
-        let across = sun_pixel(position);
+        far_off = shadow_level_of_detail(position);
+        across = sun_pixel(position);
         let first = froxel_of(position) * 32u;
         for (var word = 0u; word < words; word++) {
             var here = light_masks[first + word];
@@ -98,11 +163,63 @@ fn cs_shadow_bits(@builtin(global_invocation_id) id: vec3<u32>) {
                 let along = from_light / distance;
                 if dot(normal, along) >= TURNED_AWAY { continue; }
                 if lights[i].kind == 1u && dot(lights[i].direction, along) <= lights[i].cos_outer { continue; }
-                if local_tap(first_local_view(i), lights[i].source_radius, from_light, distance, along, normal, far_off, across, taps) {
-                    bits |= 1u << slot;
+                let maps = first_local_view(i);
+                if maps == 0u { bits |= number_at(slot, LAMP_READS); continue; }
+                let share = d2 / (range * range);
+                let window = max(1.0 - share * share, 0.0);
+                let color = lights[i].color;
+                let lux = max(color.x, max(color.y, color.z)) * window * window * max(-dot(normal, along), 0.0) / max(d2, 1.0e-4)
+                    * gloss(normal, to_eye, along, roughness, min(lights[i].source_radius / distance, 1.0));
+                if local_tap(maps, lights[i].source_radius, from_light, distance, along, normal, far_off, across, places) {
+                    bits |= number_at(slot, LAMP_READS);
+                } else {
+                    dark |= 1u << slot;
+                }
+                if lux > strong.lux {
+                    second = strong;
+                    strong = Strong(i, lux, along, distance);
+                } else if lux > second.lux {
+                    second = Strong(i, lux, along, distance);
                 }
             }
         }
     }
-    textureStore(bits_out, pixel, vec4<u32>(bits, 0u, 0u, 0u));
+    atomicOr(&some_lit, bits.x);
+    atomicOr(&some_dark, dark);
+    worth = max(worth, strong.lux * 0.05);
+    return Asked(true, position, normal, bits, worth, far_off, across, strong, second);
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_shadow_bits(@builtin(global_invocation_id) id: vec3<u32>) {
+    let place = (id.x & 3u) | ((id.y & 3u) << 2u);
+    var tile = TILE;
+    let places = tile[place];
+    let asked = first_round(id.xy, place, places);
+    workgroupBarrier();
+    if !asked.is_there { return; }
+    let edges = atomicLoad(&some_lit) & atomicLoad(&some_dark);
+    var bits = asked.bits;
+    var strong = asked.strong;
+    // Only two lamps, so the cost of this does not grow with them.
+    for (var round = 0u; round < TRIAL_SOFT_LAMPS; round++) {
+        if strong.lux > asked.worth {
+            let i = strong.lamp;
+            let slot = lamp_slots[i];
+            let maps = first_local_view(i);
+            let whole = number_at(slot, LAMP_READS);
+            var lit = select(0u, LAMP_READS, (bits.x & whole.x) != 0u);
+            if (edges & whole.x) != 0u {
+                lit = local_taps(maps, lights[i].source_radius, asked.position - lights[i].position, strong.distance, strong.along,
+                    asked.normal, asked.far_off, asked.across, places);
+            }
+            if TRIAL_LAMP_CONTACT != 0u && lit != 0u {
+                let lift = local_lift(maps, strong.distance, asked.far_off, asked.across);
+                if is_covered(asked.position, asked.normal, strong.along, lift, asked.across, place) { lit = 0u; }
+            }
+            bits = (bits & ~whole) | number_at(slot, lit);
+        }
+        strong = asked.second;
+    }
+    textureStore(bits_out, id.xy, vec4<u32>(bits, 0u, 0u));
 }

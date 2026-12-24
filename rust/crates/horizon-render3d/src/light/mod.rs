@@ -51,8 +51,8 @@ const TABLE: usize = 1;
 const LIT: usize = 2;
 const BITS: usize = 3;
 
-/// A bit a light, of the lights that reach a pixel.
-const BITS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
+/// Two bits a light, of the lights that reach a pixel.
+const BITS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
 
 pub const PASSES: &[PassDesc] = &[
     PassDesc {
@@ -111,6 +111,7 @@ pub const PASSES: &[PassDesc] = &[
                 uniform::<GpuFroxelView>(2, C),
                 texture_depth(4, C),
                 texture_uint(6, C),
+                texture_load(7, C),
                 storage_texture(12, C, StorageTextureAccess::WriteOnly, BITS_FORMAT),
                 uniform::<GpuVolumes>(14, C),
             ],
@@ -175,11 +176,11 @@ struct SceneGroups {
 }
 
 /// `LAMP_*` in shadow.wgsl.
-const LAMP_SUN: u32 = 28;
+const LAMP_SUN: u32 = 31;
 const LAMP_OPEN: u32 = 32;
 const LAMP_ALONE: u32 = 33;
 
-/// The bit of each light with shadows in the image of `cs_shadow_bits`. Two lights that can reach the same point never have
+/// The slot of each light with shadows in the image of `cs_shadow_bits`. Two lights that can reach the same point never have
 /// the same one.
 struct LampSlots {
     /// One word a light.
@@ -198,7 +199,7 @@ impl LampSlots {
         Self { buffer, slots: Vec::with_capacity(room), made_for: Vec::with_capacity(room), any: false }
     }
 
-    /// Lights that stay where they are keep their bits, and cost nothing.
+    /// Lights that stay where they are keep their slots, and cost nothing.
     fn update(&mut self, gpu: &Gpu, lights: &[GpuLight]) {
         let lights = lights.iter().take(MAX_LIGHTS as usize);
         let shape = |l: &GpuLight| {
@@ -216,7 +217,7 @@ impl LampSlots {
     }
 }
 
-/// Gives each sphere the first bit that none before it has which it touches.
+/// Gives each sphere the first slot that none before it has which it touches.
 fn assign_slots(spheres: &[[f32; 4]], slots: &mut Vec<u32>) {
     slots.clear();
     for [x, y, z, range] in spheres {
@@ -350,6 +351,7 @@ impl Light {
             (2, scene.froxel_view.as_entire_binding()),
             (4, TextureView(&targets.depth.view)),
             (6, TextureView(&targets.gb_normal.view)),
+            (7, TextureView(&targets.gb_params.view)),
             (12, TextureView(&bits.view)),
             (14, volumes.as_entire_binding()),
         ];

@@ -1939,6 +1939,84 @@ fn soft_edges_are_as_wide_as_the_sun() {
     });
 }
 
+/// The same for a lamp above a counter, where the soft edge of a shelf is a hundred pixels wide.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn soft_edges_are_as_wide_as_the_lamp() {
+    crate::raster::hardware::rig::Rig::each(module_path!(), "soft_edges_are_as_wide_as_the_lamp", |rig| {
+        const SIZE: [u32; 2] = [1280, 720];
+        let mut world = yard(SIZE, [8192, 8192]);
+        let eye = Vec3::new(1.3, 1.0, 0.6);
+        world.views = vec![looking(eye, Vec3::new(0.32, 0.0, 0.0), SIZE, [8192, 8192])];
+        world.instances.truncate(1);
+        let turn = Quat::from_rotation_y(0.4);
+        let shelf = turn * Vec3::new(-0.5, 0.0, 0.0) + Vec3::Y * 0.3;
+        world.instances.push(instance(BOX, shelf, turn, Vec3::new(1.5, 0.02, 3.0)));
+        world.environment.sun_color = [0.0; 3];
+        let mut stage = Stage::new(&rig, world.views[0].clone());
+        assert_eq!(stage.cook(&primitives::cuboid(Vec3::ONE)), BOX);
+        stage.world.instances = world.instances.clone();
+        stage.world.materials = vec![GpuMaterial { base_color: [0.8, 0.8, 0.8, 1.0], ..Default::default() }];
+        stage.world.instance_materials = vec![0; 2];
+        stage.world.environment = world.environment;
+        let scene = Rays::new(&world);
+        let lamp = Vec3::new(0.0, 1.4, 0.0);
+        let mut found = vec![];
+        for size in [0.06f32, 0.18] {
+            stage.world.lights = vec![GpuLight { source_radius: size, ..omni(lamp, 8.0, Vec3::splat(100.0)) }];
+            stage.settle(&rig);
+            let shaded = stage.shoot(&rig).hdr;
+            stage.world.lights[0].shadow = 0;
+            stage.settle(&rig);
+            let open = stage.shoot(&rig).hdr;
+            let mut random = Random(5);
+            let (mut points, mut sum, mut worst) = (0, 0.0, 0.0f32);
+            for _ in 0..200_000 {
+                let pixel = [1278.0, 718.0].map(|side| 1 + (random.unit() * side) as u32);
+                // As for the sun, the rays start where the map is asked.
+                let [Some((position, normal)), Some((next, _))] = [pixel, pixel.map(|p| p + 1)].map(|p| scene.seen(&world, p))
+                else {
+                    continue;
+                };
+                // The sides of the shelf and what is below it have no light of the lamp to compare with.
+                if position.y.max(next.y) > 1e-3 {
+                    continue;
+                }
+                let position = (position + next) * 0.5;
+                // One and a half texels above the surface. A face of the cube has 1024 of them.
+                let start = position + normal * position.distance(lamp) * (1.5 * 2.0 / 1024.0);
+                let to_lamp = lamp - start;
+                let side = to_lamp.any_orthogonal_vector().normalize();
+                let other = side.cross(to_lamp).normalize();
+                let reached = |radius: f32, angle: f32| {
+                    let way = to_lamp + side * (angle.cos() * radius) + other * (angle.sin() * radius);
+                    scene.first(start, way, 1.0).is_none()
+                };
+                let rim = (0..8).filter(|i| reached(size, *i as f32 * std::f32::consts::FRAC_PI_4)).count();
+                if rim % 8 == 0 {
+                    continue;
+                }
+                let open_to = |i: &i32| reached(((*i as f32 + 0.5) / 256.0).sqrt() * size, *i as f32 * 2.399_963);
+                let right = (0..256).filter(open_to).count() as f32 / 256.0;
+                if !(0.02..0.98).contains(&right) {
+                    continue;
+                }
+                let at = (pixel[1] * SIZE[0] + pixel[0]) as usize;
+                let off = shaded[at].x / open[at].x - right;
+                (points, sum, worst) = (points + 1, sum + off * off, worst.max(off.abs()));
+                if points == 2_000 {
+                    break;
+                }
+            }
+            let error = (sum / points as f32).sqrt();
+            println!("{}, a lamp of {size} m: {error:.3} off at {points} points, at most {worst:.2}", rig.name);
+            found.push((points, error));
+        }
+        // A simulation of one read a pixel, each with a search of its own, is 0.14 to 0.16 off, and of these reads 0.02.
+        assert!(found.iter().all(|(points, error)| *points >= 1_000 && *error < 0.05), "{}: {found:?}", rig.name);
+    });
+}
+
 /// A curtain whose lower half is cut away by its map throws the shadow of the upper half, and leaves of a
 /// one-sided material only throw one from their front.
 #[test]
@@ -2125,5 +2203,73 @@ fn time_of_shadow_pages() {
         measure(&mut rig, "sun and 8 lights, nothing moves", Change::Nothing);
         let some = tenth(&mut rig);
         measure(&mut rig, "sun and 8 lights, a tenth moves", some);
+    });
+}
+
+/// Two bars like a knife and a fork lie a few millimetres above a table, under lamps as far off as in a room. The texels of
+/// their shadow maps are as large as the bars are wide, so this is what looking through the depth of the picture finds.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn what_lies_on_a_table_has_a_shadow() {
+    crate::raster::hardware::rig::Rig::each(module_path!(), "what_lies_on_a_table_has_a_shadow", |rig| {
+        const SIZE: [u32; 2] = [1600, 900];
+        let mut world = yard(SIZE, [8192, 8192]);
+        world.views = vec![looking(Vec3::new(1.13, 0.63, 0.47), Vec3::ZERO, SIZE, [8192, 8192])];
+        world.views[0].camera.projection = crate::Projection3D::Perspective { fov: 34.0 };
+        world.instances.truncate(1);
+        let bars = [
+            (Vec3::new(0.0, 0.005, 0.05), 0.4, Vec3::new(0.2, 0.004, 0.012)),
+            (Vec3::new(0.0, 0.006, 0.0), 0.5, Vec3::new(0.2, 0.006, 0.01)),
+        ];
+        world.instances.extend(bars.map(|(at, turn, size)| instance(BOX, at, Quat::from_rotation_y(turn), size)));
+        world.environment.sun_color = [0.0; 3];
+        let mut stage = Stage::new(&rig, world.views[0].clone());
+        assert_eq!(stage.cook(&primitives::cuboid(Vec3::ONE)), BOX);
+        stage.world.instances = world.instances.clone();
+        stage.world.materials = vec![GpuMaterial { base_color: [0.8, 0.8, 0.8, 1.0], ..Default::default() }];
+        stage.world.instance_materials = vec![0; 3];
+        stage.world.environment = world.environment;
+        let scene = Rays::new(&world);
+        let mut found = vec![];
+        for (turn, slant) in [(200.0f32, 51.0f32), (290.0, 55.0)] {
+            let ((sine, cosine), (away, up)) = (turn.to_radians().sin_cos(), slant.to_radians().sin_cos());
+            let at = Vec3::new(away * cosine, up, away * sine) * 3.4;
+            let lamp = GpuLight { source_radius: 0.2, ..omni(at, 14.0, Vec3::splat(100.0)) };
+            stage.world.lights = vec![lamp];
+            stage.settle(&rig);
+            let shaded = stage.shoot(&rig).hdr;
+            stage.world.lights[0].shadow = 0;
+            stage.settle(&rig);
+            let open = stage.shoot(&rig).hdr;
+            // Points without any light of the lamp and how many of them are lit, then those with all of it that are dark.
+            let mut counts = [0usize; 4];
+            for (x, y) in (1..SIZE[1] - 2).flat_map(|y| (1..SIZE[0] - 2).map(move |x| (x, y))) {
+                let Some((position, normal)) = scene.seen(&world, [x, y]) else { continue };
+                if position.y > 1e-3 || position.x.abs() > 0.13 || (position.z - 0.025).abs() > 0.09 {
+                    continue;
+                }
+                let to_lamp = Vec3::from(lamp.position) - position;
+                let side = to_lamp.any_orthogonal_vector().normalize();
+                let other = side.cross(to_lamp).normalize();
+                let arrives = |i: &u32| {
+                    let ((sine, cosine), out) = ((*i as f32 * 2.399_963).sin_cos(), ((*i as f32 + 0.5) / 32.0).sqrt() * 0.2);
+                    scene.first(position + normal * 1e-4, to_lamp + (side * cosine + other * sine) * out, 1.0).is_none()
+                };
+                let right = (0..32).filter(arrives).count();
+                let at = (y * SIZE[0] + x) as usize;
+                let lit = shaded[at].x > open[at].x * 0.5;
+                counts[0] += usize::from(right < 4);
+                counts[1] += usize::from(right < 4 && lit);
+                counts[2] += usize::from(right == 32);
+                counts[3] += usize::from(right == 32 && !lit);
+            }
+            let [dark, missed, bright, wrong] = counts;
+            let which = format!("{}, lamp at {turn} degrees", rig.name);
+            println!("{which}: {missed} of {dark} dark points are lit, {wrong} of {bright} lit ones dark");
+            found.push(counts);
+        }
+        // With the maps alone all of the dark points are lit. A simulation with exact maps leaves a tenth of them, at the edges.
+        assert!(found.iter().all(|[dark, missed, ..]| *dark > 1_000 && missed * 4 < *dark), "{}: {found:?}", rig.name);
+        assert!(found.iter().all(|[.., bright, wrong]| wrong * 50 < *bright), "{}: {found:?}", rig.name);
     });
 }

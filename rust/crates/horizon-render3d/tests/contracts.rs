@@ -245,7 +245,7 @@ fn check_bindings(pass: &PassDesc, module: &naga::Module, info: &naga::valid::Fu
 fn every_loop_of_our_own_shaders_is_known_to_end() {
     const MAKERS: [&str; 6] =
         ["cull/mod.rs", "gi/mod.rs", "light/mod.rs", "raster/hardware.rs", "raster/merge.rs", "raster/software.rs"];
-    const LOOPS: [&str; 34] = [
+    const LOOPS: [&str; 35] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -275,8 +275,9 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = 0u; i < 4u; i++) {",
         "for (var i = 0u; i < 16u; i++) {",
         "for (var round = 0u; round < 2u; round++) {",
+        "for (var round = 0u; round < TRIAL_SOFT_LAMPS; round++) {",
         "for (var i = 0u; i < SAMPLES; i++) {",
-        "for (var i = 0u; i < LAMP_SUN_BITS; i++) {",
+        "for (var i = 0u; i < LAMP_READS; i++) {",
         "for (var probe = 0u; probe < 8u; probe++) {",
         "for (var way = 0u; way < 4u; way++) {",
         "for (var attempt = 0u; attempt < 6u && weight <= 0.0; attempt++) {",

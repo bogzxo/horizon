@@ -91,9 +91,23 @@ pub static FIRST_LIGHT: Switch = Switch::new(
 );
 pub static PLANT_SHADOWS: Switch =
     Switch::new("plant_shadows", "Shadows of plants. 0 they stand still, 1 they move in the wind", [0.0, 1.0, 1.0], 1.0, "");
+pub static SOFT_LAMPS: Switch = Switch::new(
+    "soft_lamps",
+    "For how many of the lamps that light a pixel most the soft edge of a shadow is read three times. The others have one read",
+    [0.0, 2.0, 1.0],
+    2.0,
+    "TRIAL_SOFT_LAMPS",
+);
+pub static LAMP_CONTACT: Switch = Switch::new(
+    "lamp_contact",
+    "With soft_lamps, small things close to a surface throw a shadow on it. 0 no, 1 yes",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "TRIAL_LAMP_CONTACT",
+);
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 8] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS];
+pub static ALL: [&Switch; 10] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT];
 
 /// Goes up with each change after which shaders have to be compiled again.
 static SHADERS: AtomicU32 = AtomicU32::new(0);
