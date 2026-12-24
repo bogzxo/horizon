@@ -101,9 +101,10 @@ fn thought_at(v: ProbeVolume, cell: vec3<f32>, grid: vec3<f32>, p: vec3<f32>, no
 }
 fn all_zero(v: vec3<f32>) -> bool { return all(v == vec3<f32>(0.0)); }
 
-/// Light that is at most this bright.
+/// Light that is at most this bright. Its share of the sky is dimmed with it: surfaces mirror the sky by that share, and with all
+/// of it a dark room would have a bright one in its walls.
 fn at_most(light: vec4<f32>, most: f32) -> vec4<f32> {
-    return vec4<f32>(light.rgb * min(most / max(brightness(light), 1.0e-6), 1.0), light.a);
+    return light * min(most / max(brightness(light), 1.0e-6), 1.0);
 }
 
 /// The light that was found, and bit by bit what is thought where the point belongs to dark probes. It gets no brighter by that:

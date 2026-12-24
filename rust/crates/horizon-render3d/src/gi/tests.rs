@@ -1779,6 +1779,24 @@ fn what_has_no_light_yet_is_not_black() {
     });
 }
 
+/// The brightest place of the picture as an eye sees it, with all that is mirrored, which the light of the probes alone doesn't tell.
+fn brightest_seen(rig: &Rig, stage: &Stage) -> f32 {
+    texels(rig, &stage.targets.hdr.view).iter().map(|l| l.dot(LUMA)).fold(0.0, f32::max)
+}
+
+/// What is seen in the mean while a closed room that has just begun is still as bright as if it had no probes.
+fn seen_as_by_day(rig: &Rig, stage: &mut Stage) -> f32 {
+    let settings = &mut stage.world.views[0].settings;
+    (settings.taa, settings.auto_exposure) = (false, false);
+    // The first frames have neither walls nor shadows.
+    run(rig, stage, 6);
+    assert!(!stage.passes.gi.has_first_light(), "the probes have light already, so nothing is as by day");
+    let seen = texels(rig, &stage.targets.hdr.view);
+    seen.iter().map(|l| l.dot(LUMA)).sum::<f32>() / seen.len() as f32
+}
+/// An eye in a dark room is used to the dark, so the part of that which still counts as nothing is small.
+const HARDLY_LIT: f32 = 0.005;
+
 /// A long hall without a window. The probes around the camera are dark, and nobody tells those at the far end. They would keep the
 /// light of the sky, and the far wall would shine.
 #[test]
@@ -1792,7 +1810,8 @@ fn the_far_end_of_a_closed_hall_does_not_shine() {
         let mut stage = paper.stage(&rig, looking(Vec3::new(-22.0, 1.7, 0.0), Vec3::new(24.0, 1.5, 0.0)));
         // As many as a game draws.
         stage.world.views[0].settings.light_probe_faces = 6;
-        let (mut frames, mut lit, mut seen, mut worst) = (0, 0, 0, (0.0f32, 0));
+        let by_day = seen_as_by_day(&rig, &mut stage);
+        let (mut frames, mut lit, mut seen, mut worst, mut shown) = (0, 0, 0, (0.0f32, 0), 0.0f32);
         while frames < 6_000 && (lit == 0 || stage.passes.gi.probes_dark() > 0) {
             run(&rig, &mut stage, 1);
             frames += 1;
@@ -1803,10 +1822,18 @@ fn the_far_end_of_a_closed_hall_does_not_shine() {
                 let most = now.iter().map(|l| l.dot(LUMA)).fold(0.0, f32::max);
                 seen += 1;
                 worst = if most > worst.0 { (most, frames) } else { worst };
+                shown = shown.max(brightest_seen(&rig, &stage) / by_day);
             }
         }
-        println!("{:6} at most {:.1} lux in frame {} of {frames}, {seen} of them looked at", rig.name, worst.0, worst.1);
+        println!(
+            "{:6} at most {:.1} lux in frame {} of {frames}, {seen} of them looked at, and {:.2} % of what is seen by day",
+            rig.name,
+            worst.0,
+            worst.1,
+            shown * 100.0
+        );
         assert!(seen > 20, "the hall was lit before anybody could look, so this tells nothing");
+        assert!(shown < HARDLY_LIT, "{shown}");
         assert!(worst.0 < 5_000.0 * PI * 0.02, "{worst:?}");
     });
 }
@@ -1825,7 +1852,8 @@ fn the_corners_of_a_closed_room_do_not_shine() {
         let mut stage = paper.stage(&rig, looking(Vec3::new(0.0, 1.6, 3.4), Vec3::new(0.0, 1.5, -3.9)));
         // As many as a game draws.
         stage.world.views[0].settings.light_probe_faces = 6;
-        let (mut frames, mut lit, mut seen, mut worst) = (0, 0, 0, (0.0f32, 0, 0));
+        let by_day = seen_as_by_day(&rig, &mut stage);
+        let (mut frames, mut lit, mut seen, mut worst, mut shown) = (0, 0, 0, (0.0f32, 0, 0), (0.0f32, 0, 0));
         while frames < 6_000 && (lit == 0 || stage.passes.gi.probes_dark() > 0) {
             run(&rig, &mut stage, 1);
             frames += 1;
@@ -1837,10 +1865,14 @@ fn the_corners_of_a_closed_room_do_not_shine() {
                 let most = now.iter().map(|l| l.dot(LUMA)).fold(0.0, f32::max);
                 seen += 1;
                 worst = if most > worst.0 { (most, frames, dark) } else { worst };
+                let now = brightest_seen(&rig, &stage) / by_day;
+                shown = if now > shown.0 { (now, frames, dark) } else { shown };
             }
         }
         println!("{:6} at most {:.1} lux in frame {} of {frames} with {} dark, {seen} of them looked at", rig.name, worst.0, worst.1, worst.2);
+        println!("{:6} at most {:.2} % of what is seen by day, in frame {} with {} dark", rig.name, shown.0 * 100.0, shown.1, shown.2);
         assert!(seen > 20, "the room was lit before anybody could look, so this tells nothing");
+        assert!(shown.0 < HARDLY_LIT, "{shown:?}");
         assert!(worst.0 < 5_000.0 * PI * 0.02, "{worst:?}");
     });
 }
