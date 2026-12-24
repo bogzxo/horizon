@@ -610,7 +610,7 @@ fn light_is_finished_in_a_room_where_something_always_moves() {
             }
         };
         let mut finished = None;
-        for frame in 1..500 {
+        for frame in 1..250 {
             move_on(&mut stage, frame, true);
             run(&rig, &mut stage, 1);
             if frame > 20 && stage.passes.gi.probes_left() == 0 && !kept.0.lock().unwrap().is_empty() {
