@@ -80,7 +80,7 @@ fn cs_particles_see(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invo
     s.air = vec3<f32>(emitters[e].lit);
     s.soft = emitters[e].soft;
     s.look = look;
-    s.more = (p.chance >> 28u) | (u32(clamp(emitters[e].covers, 0.0, 1.0) * 255.0 + 0.5) << 4u) | (min(emitters[e].material, 0xffffu) << 16u);
+    s.more = select(0u, DRAWN_OUT, dot(along, along) > 0.0) | (p.chance >> 28u) | (u32(clamp(emitters[e].covers, 0.0, 1.0) * 255.0 + 0.5) << 4u) | (min(emitters[e].material, 0xffffu) << 16u);
     shown[at] = s;
     order[at] = vec2<u32>(bitcast<u32>(max(away, 1.0e-6)), at);
 }

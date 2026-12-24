@@ -4,7 +4,7 @@
 @group(0) @binding(1) var<storage, read> shown: array<Shown>;
 @group(0) @binding(2) var<storage, read> order: array<vec2<u32>>;
 @group(0) @binding(3) var depth: texture_depth_2d;
-/// 16 puffs: how dense each is, and which way its surface looks.
+/// 16 puffs: how dense each is, which way its surface looks, and how dense its tongue is, for one that is drawn out along its way.
 @group(0) @binding(4) var puffs: texture_2d<f32>;
 @group(0) @binding(5) var smooth_sampler: sampler;
 /// Of the nearest layer of glass, 0 where there is none. One texel for `SIDE` 0.
@@ -96,7 +96,7 @@ fn fs_particles(in: Corner) -> Drawn {
         let puff = textureSampleGrad(puffs, smooth_sampler, uv, across * 0.245, down * 0.245);
         // It is eaten up from its thin places on, so that it breaks apart and doesn't only get fainter.
         let edge = 0.03 + 0.42 * shown[which].age;
-        share = smoothstep(edge, edge + 0.42, puff.r);
+        share = smoothstep(edge, edge + 0.42, select(puff.r, puff.a, (more & DRAWN_OUT) != 0u));
         bent = around(shown[which].turn, puff.gb * 2.0 - 1.0);
     } else if look == LOOK_SPARK {
         let side = 1.0 - in.uv.x * in.uv.x;

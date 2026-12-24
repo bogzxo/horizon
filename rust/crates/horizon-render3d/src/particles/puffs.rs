@@ -1,5 +1,6 @@
-//! The sixteen puffs that smoke is made of: how dense each is at a place, and which way its surface looks there. They are
-//! worked out once, when the first particles come, so no file has to come along.
+//! The sixteen puffs that smoke is made of: how dense each is at a place, and which way its surface looks there. Beside each is
+//! a tongue, for smoke that is drawn out along its way, as flames are: broad behind and pointed ahead. They are worked out once,
+//! when the first particles come, so no file has to come along.
 
 use glam::Vec2;
 
@@ -14,11 +15,13 @@ const LEVELS: u32 = 4;
 /// Four bytes for each pixel, the largest level first.
 pub fn levels() -> Vec<Vec<u8>> {
     let mut dense = vec![0.0f32; SIDE * SIDE];
-    for (at, dense) in dense.iter_mut().enumerate() {
+    let mut tongues = vec![0.0f32; SIDE * SIDE];
+    for (at, (dense, tongue)) in dense.iter_mut().zip(&mut tongues).enumerate() {
         let (x, y) = (at % SIDE, at / SIDE);
         let puff = (y / EACH * PUFFS + x / EACH) as u32;
         let place = Vec2::new((x % EACH) as f32 + 0.5, (y % EACH) as f32 + 0.5) / EACH as f32 * 2.0 - 1.0;
         *dense = density(puff, place);
+        *tongue = lick(puff, place);
     }
     let mut whole = Vec::with_capacity(SIDE * SIDE * 4);
     for at in 0..SIDE * SIDE {
@@ -30,7 +33,7 @@ pub fn levels() -> Vec<Vec<u8>> {
         let way = slope * EACH as f32 * 0.5 * 0.35;
         let way = way / (1.0 + way.length_squared()).sqrt();
         let byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0 + 0.5) as u8;
-        whole.extend([byte(dense[at]), byte(way.x * 0.5 + 0.5), byte(way.y * 0.5 + 0.5), 255]);
+        whole.extend([byte(dense[at]), byte(way.x * 0.5 + 0.5), byte(way.y * 0.5 + 0.5), byte(tongues[at])]);
     }
     let mut levels = vec![whole];
     for level in 1..LEVELS as usize {
@@ -46,16 +49,36 @@ pub fn levels() -> Vec<Vec<u8>> {
     levels
 }
 
-/// From 0 to 1. Nothing is left at the edge.
-fn density(puff: u32, at: Vec2) -> f32 {
+/// Noise with ever smaller parts, from 0 to 1.
+fn cloud(seed: u32, at: Vec2) -> f32 {
     let (mut sum, mut weight, mut size) = (0.0, 0.0, 2.2);
     for octave in 0..5 {
         let share = 0.55f32.powi(octave);
-        sum += noise(puff * 16 + octave as u32, at * size + 40.0) * share;
+        sum += noise(seed * 16 + octave as u32, at * size + 40.0) * share;
         weight += share;
         size *= 2.07;
     }
-    let cloud = sum / weight;
+    sum / weight
+}
+
+/// How dense a tongue is, from 0 to 1. It goes along y, with its tip where that is 1. Nothing is left at the edge.
+fn lick(puff: u32, at: Vec2) -> f32 {
+    let up = (at.y + 1.0) * 0.5;
+    // It bends to and fro, the more the farther up.
+    let bends = |y: f32| noise(200 + puff, Vec2::new(y * 1.4 + 7.0, 0.5));
+    let x = at.x - (bends(at.y) - bends(-1.0)) * 0.8 * up;
+    let wide = 0.72 * (up / 0.35).min(1.0).sqrt() * (1.0 - ((up - 0.35) / 0.65).max(0.0).powf(1.1)).max(0.0) + 0.001;
+    // Drawn out like the tongue, and torn more towards the tip.
+    let cloud = cloud(64 + puff, Vec2::new(x * 1.3, at.y * 0.5));
+    let body = (1.0 - (x.abs() / wide).powf(1.3) - (cloud - 0.5) * 1.9 * (0.4 + up)).clamp(0.0, 1.0);
+    let within = |v: f32| (1.0 - 1.0 / EACH as f32 - v.abs()).max(0.0);
+    let end = (within(at.x) / 0.12).min(1.0) * (within(at.y) / 0.1).min(1.0) * (up / 0.25).min(1.0).sqrt();
+    (body * (0.45 + cloud * 1.1)).min(1.0) * end
+}
+
+/// From 0 to 1. Nothing is left at the edge.
+fn density(puff: u32, at: Vec2) -> f32 {
+    let cloud = cloud(puff, at);
     // The noise pushes the edge in and out, so none of them is a disc.
     let radius = at.length() + (cloud - 0.5) * 0.9;
     let body = (1.0 - radius.max(0.0) / 0.92).clamp(0.0, 1.0);
@@ -124,4 +147,20 @@ fn puffs_end_before_their_edge_and_are_all_different() {
     sums.dedup();
     assert_eq!(sums.len(), PUFFS * PUFFS);
     assert_eq!(levels.iter().map(Vec::len).collect::<Vec<_>>(), [0, 1, 2, 3].map(|level| (SIDE >> level) * (SIDE >> level) * 4));
+}
+
+#[test]
+fn tongues_are_pointed_ahead_and_end_before_their_edge() {
+    let whole = &levels()[0];
+    for puff in 0..PUFFS * PUFFS {
+        let dense = |x: usize, y: usize| whole[((puff / PUFFS * EACH + y) * SIDE + puff % PUFFS * EACH + x) * 4 + 3];
+        for along in 0..EACH {
+            let edge = [dense(along, 0), dense(along, EACH - 1), dense(0, along), dense(EACH - 1, along)];
+            assert_eq!(edge, [0; 4], "tongue {puff} is cut off at its edge");
+        }
+        // Pixels of a row that show at the birth of a particle. The rows go on along its way.
+        let wide = |y: usize| (0..EACH).filter(|x| dense(*x, y) > 30).count();
+        let [behind, ahead] = [EACH * 3 / 10, EACH * 9 / 10].map(wide);
+        assert!(behind > EACH / 4 && ahead < behind / 2, "tongue {puff} is {behind} pixels wide and {ahead} at its tip");
+    }
 }
