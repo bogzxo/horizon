@@ -30,6 +30,7 @@ use crate::late::Late;
 use crate::light::{ARRIVING, FROXEL_GRID};
 use crate::material::textures::map_bindings;
 use crate::pass::*;
+use crate::inputs::Input;
 use crate::resources::*;
 use crate::shaders::{COMMON, FOG_LOOK, GEOMETRY, GI, RESOLVE, SHADOW, TYPES, VOLUMES, WIND};
 use crate::shadow::{sample_bindings, sample_entries};
@@ -459,7 +460,7 @@ struct Shared {
 struct ViewState {
     /// Particles that there is room for.
     room: u32,
-    seeing: wgpu::Buffer,
+    seeing: Input,
     shown: wgpu::Buffer,
     order: wgpu::Buffer,
     /// What each dispatch of the sorting is told, and for how many places.
@@ -613,7 +614,7 @@ impl Particles {
                 gi: ctx.environment().gi_mode.min(ctx.view.settings.gi as u32),
                 pad: [0; 4],
             };
-            ctx.gpu.queue.write_buffer(&state.seeing, 0, bytemuck::bytes_of(&seeing));
+            state.seeing.write(0, bytemuck::bytes_of(&seeing));
             if sorts {
                 state.tell_sorting(ctx.gpu, places);
             }
@@ -814,7 +815,7 @@ impl ViewState {
     fn new(gpu: &Gpu, size: [u32; 2]) -> Self {
         Self {
             room: 0,
-            seeing: uniform_buffer(gpu, "view of particles", size_of::<GpuSeeing>() as u64),
+            seeing: Input::of::<GpuSeeing>(gpu),
             shown: storage_buffer(gpu, "particles in view", 16),
             order: storage_buffer(gpu, "order of particles", 16),
             sorting: uniform_buffer(gpu, "sorting of particles", STRIDE),
@@ -865,7 +866,7 @@ impl ViewState {
         let see = [
             (0, targets.uniform.as_entire_binding()),
             (1, kit.emitters.as_entire_binding()),
-            (2, self.seeing.as_entire_binding()),
+            (2, self.seeing.binding()),
             (3, shared.particles.as_entire_binding()),
             (4, shared.chunks.as_entire_binding()),
             (5, self.shown.as_entire_binding()),
@@ -881,7 +882,7 @@ impl ViewState {
                 (0, targets.uniform.as_entire_binding()),
                 (1, scene.environment.as_entire_binding()),
                 (2, scene.froxel_view.as_entire_binding()),
-                (3, self.seeing.as_entire_binding()),
+                (3, self.seeing.binding()),
                 (4, scene.sky.light.as_entire_binding()),
                 (5, Sampler(&scene.sky.sampler)),
                 (6, TextureView(&targets.fog[frame])),

@@ -31,15 +31,11 @@ const SUN_SHADOWS = 4u;
 const BRIGHTEST = 60000.0;
 const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
 /// Whether tile_bits.wgsl lists the lamps of each tile, `tile_list` in trial.rs.
-const TRIAL_TILE_LIST = 0u;
+const TRIAL_TILE_LIST = 1u;
 /// Whether one_read.wgsl wrote the bits, `one_read` there: one bit a lamp, and the last four for the sun.
 const TRIAL_ONE_READ = 1u;
 /// Whether lamps have slots in the second word too, `more_slots` there.
-const TRIAL_MORE_SLOTS = 0u;
-/// Whether tiles say where all of their pixels have the same bits, `tile_edges` there.
-const TRIAL_TILE_EDGES = 0u;
-/// Whether the shadow on the other side of a leaf has three reads of its edge in place of sixteen, `leaf_light` there.
-const TRIAL_LEAF_LIGHT = 0u;
+const TRIAL_MORE_SLOTS = 1u;
 /// How much of a lamp is lost where it lies outside of the cone that GTAO has found open, `cone_shadow` there.
 const TRIAL_CONE_SHADOW = 0.0;
 /// Over how much of the cosine that begins, so that the shade of small things has no hard end.
@@ -163,23 +159,6 @@ fn seen_around(pixel: vec2<u32>, middle: f32) -> Seen {
     }
     return seen;
 }
-/// What a pixel says of itself. That is the same as around it where no shadow has an edge.
-fn seen_alone(pixel: vec2<u32>) -> Seen {
-    let bits = textureLoad(shadow_bits, pixel, 0);
-    return Seen(Count(vec4<u32>(bits.x, 0u, 0u, 0u), 0u), Count(vec4<u32>(bits.y, 0u, 0u, 0u), 0u), 1.0);
-}
-/// Whether the 4 x 4 pixels around one may have different bits. They lie in up to four tiles, and each of their corners in one of those.
-fn is_edge_near(pixel: vec2<u32>) -> bool {
-    let at = vec2<i32>(pixel);
-    let last = vec2<i32>(textureDimensions(shadow_bits)) - 1;
-    let lo = max(at - 1, vec2<i32>(0));
-    let hi = min(at + 2, last);
-    let a = textureLoad(shadow_bits, lo, 0).xy;
-    let b = textureLoad(shadow_bits, vec2<i32>(hi.x, lo.y), 0).xy;
-    let c = textureLoad(shadow_bits, vec2<i32>(lo.x, hi.y), 0).xy;
-    let d = textureLoad(shadow_bits, hi, 0).xy;
-    return ((a.y | b.y | c.y | d.y) & TILE_HAS_EDGE) != 0u || any(((a ^ b) | (a ^ c) | (a ^ d)) != vec2<u32>(0u));
-}
 fn count_of(count: Count, slot: u32) -> u32 {
     return dot((count.low >> vec4<u32>(slot)) & vec4<u32>(1u), vec4<u32>(1u, 2u, 4u, 8u)) + (((count.all >> slot) & 1u) << 4u);
 }
@@ -200,20 +179,11 @@ fn sun_open(seen: Seen) -> f32 {
 
 /// How much of the sun reaches the other side of a leaf.
 fn sun_behind(p: Point, noise: vec2<f32>) -> f32 {
-    if TRIAL_LEAF_LIGHT != 0u {
-        return f32(sun_taps(p.position, -p.lit.normal, environment.sun_direction, environment.sun_cos_radius, leaf_places(noise))) / f32(LAMP_READS);
-    }
     return sun_shadow(p.position, -p.lit.normal, environment.sun_direction, environment.sun_cos_radius, noise);
 }
 
 /// The same for a lamp.
 fn lamp_behind(i: u32, p: Point, noise: vec2<f32>) -> f32 {
-    if TRIAL_LEAF_LIGHT != 0u {
-        let from_light = p.position - lights[i].position;
-        let distance = max(length(from_light), 1.0e-6);
-        return f32(local_taps(first_local_view(i), lights[i].source_radius, from_light, distance, from_light / distance, -p.lit.normal,
-            shadow_level_of_detail(p.position), sun_pixel(p.position), leaf_places(noise))) / f32(LAMP_READS);
-    }
     return local_shadow(i, lights[i].position, lights[i].source_radius, p.position, -p.lit.normal, noise);
 }
 
@@ -383,10 +353,10 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     var around = vec3<f32>(0.0);
     if !is_left_out(LEFT_AMBIENT) { around = ambient(p, at.xy * view.viewport.zw); }
     var seen: Seen;
-    // Where all pixels around it say the same, counting them gives what the pixel says itself.
-    let tiles_say = TRIAL_TILE_EDGES != 0u && TRIAL_TILE_LIST != 0u && TRIAL_ONE_READ != 0u && inputs.tile_lamps != 0u;
-    if is_left_out(LEFT_NEIGHBOURS) || (tiles_say && !is_edge_near(pixel)) {
-        seen = seen_alone(pixel);
+    if is_left_out(LEFT_NEIGHBOURS) {
+        // What the pixel says of itself.
+        let bits = textureLoad(shadow_bits, pixel, 0);
+        seen = Seen(Count(vec4<u32>(bits.x, 0u, 0u, 0u), 0u), Count(vec4<u32>(bits.y, 0u, 0u, 0u), 0u), 1.0);
     } else {
         seen = seen_around(pixel, textureLoad(depth, pixel, 0));
     }

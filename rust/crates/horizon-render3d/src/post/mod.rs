@@ -19,7 +19,8 @@ pub use self::passes::PASSES;
 use self::passes::*;
 use crate::at_once::at_once;
 use crate::frame::FrameContext;
-use crate::resources::{Gpu, HDR_FORMAT, LAYER_FORMAT, Target, storage_buffer, uniform_buffer};
+use crate::inputs::Input;
+use crate::resources::{Gpu, HDR_FORMAT, LAYER_FORMAT, Target, storage_buffer};
 use crate::sky::atmosphere::linear_sampler;
 use crate::sky::bind;
 use crate::view::ORTHO_FAR;
@@ -80,8 +81,8 @@ struct Groups {
 struct View {
     images: Option<Images>,
     groups: Option<Groups>,
-    occlusion_inputs: wgpu::Buffer,
-    inputs: wgpu::Buffer,
+    occlusion_inputs: Input,
+    inputs: Input,
     /// [`Counted`]
     counted: wgpu::Buffer,
     /// The frame that this view was last prepared in.
@@ -106,8 +107,8 @@ impl View {
         Self {
             images: None,
             groups: None,
-            occlusion_inputs: uniform_buffer(gpu, "GTAO inputs", size_of::<GtaoInputs>() as u64),
-            inputs: uniform_buffer(gpu, "post inputs", size_of::<PostInputs>() as u64),
+            occlusion_inputs: Input::of::<GtaoInputs>(gpu),
+            inputs: Input::of::<PostInputs>(gpu),
             counted: storage_buffer(gpu, "exposure", size_of::<Counted>() as u64),
             frame: None,
             resolved: None,
@@ -251,7 +252,7 @@ impl Post {
                 .to_cols_array_2d()
                 .map(|[r, g, b]| [r, g, b, 0.0]),
         };
-        ctx.gpu.queue.write_buffer(&view.inputs, 0, bytemuck::bytes_of(&inputs));
+        view.inputs.write(0, bytemuck::bytes_of(&inputs));
         (view.frame, view.seconds) = (Some(ctx.frame), now);
     }
 
@@ -262,11 +263,11 @@ impl Post {
         let make = |pass: usize, entries: &[(u32, BindingResource<'_>)]| {
             bind(gpu, PASSES[pass].entry, &self.stages[pass].layout, entries)
         };
-        let (inputs, counted) = (view.inputs.as_entire_binding(), view.counted.as_entire_binding());
+        let (inputs, counted) = (view.inputs.binding(), view.counted.as_entire_binding());
         let histories = images.history.as_ref().map(|h| [&h[0].view, &h[1].view]);
         let picture = |at: usize| if at == HDR { Some(&targets.hdr.view) } else { histories.map(|h| h[at]) };
 
-        let given = view.occlusion_inputs.as_entire_binding();
+        let given = view.occlusion_inputs.binding();
         let uniform = targets.uniform.as_entire_binding();
         let (depth, normal) = (Texture(&targets.depth.view), Texture(&targets.gb_normal.view));
         let occlusion = images.occlusion.as_ref().map(|o| {
@@ -395,7 +396,7 @@ impl Post {
         let goes_on = view.goes_on && view.closed.is_some_and(|f| ctx.frame.wrapping_sub(f) == 1);
         let keep = (goes_on && ctx.view.settings.taa).into();
         let inputs = GtaoInputs { keep, ..occlusion_inputs(ctx, OCCLUSION_RADIUS) };
-        ctx.gpu.queue.write_buffer(&view.occlusion_inputs, 0, bytemuck::bytes_of(&inputs));
+        view.occlusion_inputs.write(0, bytemuck::bytes_of(&inputs));
         let pass = ctx.encoder.compute("GTAO");
         let half = [occlusion.raw.texture.width(), occlusion.raw.texture.height()];
         self.run(pass, OCCLUSION, first, half);

@@ -74,7 +74,7 @@ pub fn devices(extra: wgpu::Features) -> Vec<Device> {
             }))
             .expect(name);
             println!("{name}: {} ({:?})", info.name, info.backend);
-            Device { name: name.into(), gpu: Gpu { device, queue, caps: Caps3D::default() } }
+            Device { name: name.into(), gpu: Gpu { device, queue, caps: Caps3D::default(), inputs: Default::default() } }
         })
         .collect()
 }
@@ -538,7 +538,7 @@ impl Rig {
         for (at, step) in (1u32..).zip(steps) {
             let mut ctx = FrameContext {
                 gpu: &self.gpu,
-                encoder: crate::frame::Commands::new(&mut encoder),
+                encoder: crate::frame::Commands::new(&self.gpu, &mut encoder),
                 scene: &mut self.scene,
                 targets: &mut state.targets,
                 world: &self.world,
@@ -584,6 +584,7 @@ impl Rig {
                 }
                 other => panic!("{other:?} is not a step of culling"),
             }
+            drop(ctx);
             if let Some(times) = &self.times {
                 encoder.write_timestamp(times, at);
             }
@@ -689,7 +690,7 @@ impl Rig {
         for pass in [Occlusion::First, Occlusion::Second] {
             let mut ctx = FrameContext {
                 gpu: &self.gpu,
-                encoder: crate::frame::Commands::new(&mut encoder),
+                encoder: crate::frame::Commands::new(&self.gpu, &mut encoder),
                 scene: &mut self.scene,
                 targets,
                 world: &self.world,
@@ -739,7 +740,7 @@ impl Rig {
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         let mut ctx = FrameContext {
             gpu: &self.gpu,
-            encoder: crate::frame::Commands::new(&mut encoder),
+            encoder: crate::frame::Commands::new(&self.gpu, &mut encoder),
             scene: &mut self.scene,
             targets: &mut self.views.get_mut(&0).expect("a view was drawn").targets,
             world: &self.world,
@@ -751,6 +752,7 @@ impl Rig {
             software: SoftwareRaster::Off,
         };
         self.cull.make_args(&mut ctx, step);
+        drop(ctx);
         self.gpu.queue.submit([encoder.finish()]);
         self.gpu.read(&self.scene.frame_args, 0, 1)[0]
     }

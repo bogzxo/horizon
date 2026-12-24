@@ -11,7 +11,8 @@ use crate::Projection3D;
 use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::pass::*;
-use crate::resources::{Gpu, uniform_buffer};
+use crate::inputs::Input;
+use crate::resources::Gpu;
 use crate::shaders::COMMON;
 
 const C: ShaderStages = ShaderStages::COMPUTE;
@@ -217,7 +218,7 @@ pub(super) const TABLES: [PassDesc; 7] = [
 /// Bind groups of one view, which has inputs of its own because its camera has a height of its own.
 struct ViewGroups {
     generation: u64,
-    inputs: wgpu::Buffer,
+    inputs: Input,
     /// By stage.
     groups: Vec<wgpu::BindGroup>,
 }
@@ -297,10 +298,10 @@ impl Tables {
 
     fn view_groups(&self, ctx: &FrameContext<'_>) -> ViewGroups {
         let gpu = ctx.gpu;
-        let inputs = uniform_buffer(gpu, "sky inputs", size_of::<SkyInputs>() as u64);
+        let inputs = Input::of::<SkyInputs>(gpu);
         let maps = &self.maps;
         let seen = |binding, view| (binding, BindingResource::TextureView(view));
-        let start = [(0, inputs.as_entire_binding()), (1, BindingResource::Sampler(&maps.sampler))];
+        let start = [(0, inputs.binding()), (1, BindingResource::Sampler(&maps.sampler))];
         let transmittance = seen(2, &maps.transmittance);
         let scattered = seen(3, &self.scattered);
         let sky_view = seen(4, &maps.sky_view);
@@ -389,7 +390,7 @@ impl Atmosphere {
         {
             inputs = held;
         }
-        ctx.write(&view.inputs, bytemuck::bytes_of(&inputs));
+        ctx.give(&view.inputs, bytemuck::bytes_of(&inputs));
 
         let pass = ctx.encoder.compute("sky");
         let mut run = |stage: usize, output: usize, [x, y]: [u32; 2]| {

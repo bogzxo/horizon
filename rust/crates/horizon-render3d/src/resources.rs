@@ -16,6 +16,7 @@ pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub caps: Caps3D,
+    pub inputs: crate::inputs::Inputs,
 }
 
 pub const VISIBILITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
@@ -103,6 +104,8 @@ pub struct SceneResources {
     pub lights: wgpu::Buffer,
     /// One [`GpuEnvironment`].
     pub environment: wgpu::Buffer,
+    /// What `environment` holds, once something was written.
+    pub(crate) environment_now: Option<GpuEnvironment>,
     /// Filled when a mesh is registered, and by streaming (1C).
     pub meshes: wgpu::Buffer,
     pub headers: wgpu::Buffer,
@@ -171,6 +174,7 @@ impl SceneResources {
             materials: sized("materials", capacity.materials, size_of::<GpuMaterial>()),
             lights: sized("lights", MAX_LIGHTS, size_of::<GpuLight>()),
             environment: uniform_buffer(gpu, "environment", size_of::<GpuEnvironment>() as u64),
+            environment_now: None,
             meshes: sized("meshes", capacity.meshes, size_of::<GpuMesh>()),
             headers: sized("cluster headers", capacity.headers, size_of::<GpuClusterHeader>()),
             bvh_nodes: sized("BVH nodes", capacity.bvh_nodes, size_of::<GpuBvhNode>()),

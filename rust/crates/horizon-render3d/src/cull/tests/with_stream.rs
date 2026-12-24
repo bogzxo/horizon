@@ -212,7 +212,7 @@ fn streaming_settles_on_the_reference_cut_and_leaves_no_holes() {
     for Device { name, gpu } in no_features() {
         let device = || Device {
             name: name.clone(),
-            gpu: Gpu { device: gpu.device.clone(), queue: gpu.queue.clone(), caps: Default::default() },
+            gpu: Gpu { device: gpu.device.clone(), queue: gpu.queue.clone(), caps: Default::default(), inputs: Default::default() },
         };
         let mut full = Rig::new(device(), meshes.iter().map(|mesh| (mesh.clone(), EVERYTHING)).collect(), places());
         gpu.queue.write_buffer(&full.scene.instances, 0, bytemuck::cast_slice(&full.world.instances));

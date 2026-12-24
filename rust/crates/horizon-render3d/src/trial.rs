@@ -121,7 +121,7 @@ pub static TILE_LIST: Switch = Switch::new(
     "tile_list",
     "The lamps of 8 x 8 pixels, with one_read and without near_things. 0 every pixel goes over all that reach a froxel, 160 pixels wide, 1 the tile finds the few whose light can arrive in it. The picture is the same",
     [0.0, 1.0, 1.0],
-    0.0,
+    1.0,
     "TRIAL_TILE_LIST",
 );
 pub static TILE_READS: Switch = Switch::new(
@@ -138,26 +138,19 @@ pub static TILE_CAREFUL: Switch = Switch::new(
     1.0,
     "TRIAL_TILE_CAREFUL",
 );
+pub static TILE_AWAY: Switch = Switch::new(
+    "tile_away",
+    "With tile_list, a tile asks for the shadow of a light if one of its pixels is turned away from it by no more than this. 0.35 is what a pixel asks by itself, 0 only lights that one of them faces. Then the edges of things may have a dark line, a pixel wide, on the side of a lamp",
+    [0.0, 0.35, 0.05],
+    0.35,
+    "TRIAL_TILE_AWAY",
+);
 pub static MORE_SLOTS: Switch = Switch::new(
     "more_slots",
     "With tile_list, how many lamps with shadows may reach the same place before the next one has to read its shadow while shading, with up to 25 reads. 0 is 28 of them, 1 is 58, and cones count with the room they shine into only",
     [0.0, 1.0, 1.0],
-    0.0,
+    1.0,
     "TRIAL_MORE_SLOTS",
-);
-pub static TILE_EDGES: Switch = Switch::new(
-    "tile_edges",
-    "With tile_list, 1 lets lighting look at the pixels around one only where the edge of a shadow is near. 0 always. The picture is the same",
-    [0.0, 1.0, 1.0],
-    0.0,
-    "TRIAL_TILE_EDGES",
-);
-pub static WEAK_LAMPS: Switch = Switch::new(
-    "weak_lamps",
-    "With tile_reads, a lamp that gives less than this part of the brightest light of a pixel has the edge of its shadow in steps of 2 pixels, for a quarter of the reads. 0 none, 1 all",
-    [0.0, 1.0, 0.01],
-    0.0,
-    "TRIAL_WEAK_LAMPS",
 );
 pub static SHARED_LAMPS: Switch = Switch::new(
     "shared_lamps",
@@ -165,13 +158,6 @@ pub static SHARED_LAMPS: Switch = Switch::new(
     [0.0, 1.0, 1.0],
     0.0,
     "TRIAL_SHARED_LAMPS",
-);
-pub static LEAF_LIGHT: Switch = Switch::new(
-    "leaf_light",
-    "Shadow on the far side of a leaf that light comes through. 0 up to 25 reads, 1 up to 7",
-    [0.0, 1.0, 1.0],
-    0.0,
-    "TRIAL_LEAF_LIGHT",
 );
 pub static PLAIN_TILES: Switch = Switch::new(
     "plain_tiles",
@@ -466,7 +452,7 @@ pub static PARTICLE_PAST: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 65] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &FIRST_LIGHT, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &SOFT_LAMPS, &LAMP_CONTACT, &ONE_READ, &TILE_LIST, &TILE_READS, &TILE_CAREFUL, &MORE_SLOTS, &TILE_EDGES, &WEAK_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
+pub static ALL: [&Switch; 63] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &FIRST_LIGHT, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &SOFT_LAMPS, &LAMP_CONTACT, &ONE_READ, &TILE_LIST, &TILE_READS, &TILE_CAREFUL, &TILE_AWAY, &MORE_SLOTS, &SHARED_LAMPS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
     &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &NEAR_THINGS, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &WALK_FRAMES, &SHARP_PAST, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST];
 
 /// Goes up with each change after which shaders have to be compiled again.
@@ -527,7 +513,7 @@ fn said(switches: impl Iterator<Item = &'static Switch>) -> String {
 /// The same, but only of those that change what light probes see. Their light is kept, and that of one setting is wrong for
 /// another.
 pub(crate) fn now_for_probes() -> String {
-    said([&SOFT_LAMPS, &LAMP_CONTACT, &ONE_READ, &NEAR_THINGS, &LEAF_LIGHT, &TILE_READS, &TILE_CAREFUL, &MORE_SLOTS, &WEAK_LAMPS].into_iter())
+    said([&SOFT_LAMPS, &LAMP_CONTACT, &ONE_READ, &NEAR_THINGS, &TILE_READS, &TILE_CAREFUL, &TILE_AWAY, &MORE_SLOTS].into_iter())
 }
 
 /// Changes when shaders have to be compiled again.

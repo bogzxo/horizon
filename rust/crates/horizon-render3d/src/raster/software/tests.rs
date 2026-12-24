@@ -303,7 +303,7 @@ impl Bench {
                 encoder.copy_buffer_to_buffer(&loaded.dispatches, pass as u64 * 16, &loaded.resources.frame_args, to, 16);
                 let mut ctx = FrameContext {
                     gpu: &self.rig.gpu,
-                    encoder: crate::frame::Commands::new(&mut encoder),
+                    encoder: crate::frame::Commands::new(&self.rig.gpu, &mut encoder),
                     scene: &mut loaded.resources,
                     targets,
                     world: &world,

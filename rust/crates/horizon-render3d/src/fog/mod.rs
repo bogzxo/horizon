@@ -17,7 +17,8 @@ use crate::gi::{Gi, probe_bindings};
 use crate::late::Late;
 use crate::light::{ARRIVING, FROXEL_GRID, froxel_view};
 use crate::pass::*;
-use crate::resources::{Gpu, HDR_FORMAT, uniform_buffer};
+use crate::inputs::Input;
+use crate::resources::{Gpu, HDR_FORMAT};
 use crate::shaders::{COMMON, FOG, FOG_LOOK, GI, SHADOW, TYPES, VOLUMES};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::{GpuSkyLight, SKY_LIGHT, bind, filtering, over_hdr, texture_smooth};
@@ -169,7 +170,7 @@ struct Groups {
 }
 
 struct ViewState {
-    inputs: wgpu::Buffer,
+    inputs: Input,
     size: [u32; 3],
     /// One gets the light of this frame. The other has that of the frame before, and once that was read it gets the sum.
     volumes: [wgpu::TextureView; 2],
@@ -198,7 +199,7 @@ impl ViewState {
             texture.create_view(&Default::default())
         };
         Self {
-            inputs: uniform_buffer(gpu, "fog view", size_of::<GpuFogView>() as u64),
+            inputs: Input::of::<GpuFogView>(gpu),
             size,
             volumes: [volume("fog 0"), volume("fog 1")],
             groups: None,
@@ -218,7 +219,7 @@ impl ViewState {
         let light = [0, 1].map(|to: usize| {
             let mut all = base.to_vec();
             all.extend([
-                (3, self.inputs.as_entire_binding()),
+                (3, self.inputs.binding()),
                 (4, scene.sky.light.as_entire_binding()),
                 (5, Sampler(&scene.sky.sampler)),
                 (6, TextureView(&self.volumes[1 - to])),
@@ -340,7 +341,7 @@ impl Fog {
             tan_before: before.tan_half,
             pad: [0.0; 2],
         };
-        ctx.gpu.queue.write_buffer(&state.inputs, 0, bytemuck::bytes_of(&inputs));
+        state.inputs.write(0, bytemuck::bytes_of(&inputs));
 
         let to = (ctx.frame & 1) as usize;
         let pass = ctx.encoder.compute("fog");

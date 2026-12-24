@@ -471,13 +471,11 @@ const LAMP_SUN = 31u;
 const LAMP_READS = 3u;
 const LAMP_OPEN = 32u;
 const LAMP_ALONE = 33u;
-/// The slots from here on are the bits of the second word, `more_slots` in trial.rs. The two bits after them say something of the
+/// The slots from here on are the bits of the second word, `more_slots` in trial.rs. The bit after them says something of the
 /// tile, see tile_bits.wgsl.
 const LAMP_MORE = 64u;
 /// The tile has a lamp with a slot in the second word.
 const TILE_HAS_MORE = 0x40000000u;
-/// Not all pixels of the tile have the same bits, or this one is the sky and has none.
-const TILE_HAS_EDGE = 0x80000000u;
 /// The narrowest filter here, in texels. The pixels it is shared with make it wider.
 const SHADOW_SHARP = 1.5;
 
@@ -545,11 +543,6 @@ fn local_level(first: u32, distance: f32, pixel: f32) -> u32 {
 fn local_lift(first: u32, distance: f32, far_off: f32, pixel: f32) -> f32 {
     let texel = shadow_views[first].texel_m * distance * f32(1u << local_level(first, distance, pixel));
     return max(SHADOW_OFFSET * texel, 0.5 * texel + far_off);
-}
-
-/// Three places of the filter for the other side of a leaf, turned by the noise of the pixel.
-fn leaf_places(noise: vec2<f32>) -> array<vec2<f32>, 3> {
-    return array<vec2<f32>, 3>(shadow_tap(1u, noise), shadow_tap(6u, noise), shadow_tap(12u, noise));
 }
 
 /// Whether a light with its shadow views from `first` on reaches a point, with one read of the filter. `pixel` is the size of

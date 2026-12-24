@@ -23,6 +23,7 @@ use crate::light::{ARRIVING, BRDF, FROXEL_GRID, LightingInputs};
 use crate::material::textures::map_bindings;
 use crate::pass::*;
 use crate::probe::{LOOKUP, TRACE};
+use crate::inputs::Input;
 use crate::resources::*;
 use crate::shaders::{COMMON, FOG_LOOK, GEOMETRY, GI, GLASS, LIGHTING, PROTOTYPE, RESOLVE, SHADE, SHADOW, TYPES, VOLUMES, WIND};
 use crate::shadow::{sample_bindings, sample_entries};
@@ -219,7 +220,7 @@ struct ViewState {
     layers: u32,
     /// Whether there was glass in view, so that the layers are those of this frame.
     is_drawn: bool,
-    inputs: wgpu::Buffer,
+    inputs: Input,
     visibility: wgpu::TextureView,
     behind: wgpu::Texture,
     /// By layer: the depth to draw into, the inputs of the draw, and those of the surface.
@@ -259,6 +260,8 @@ struct Kit {
     list: wgpu::Buffer,
     list_args: wgpu::Buffer,
     draw_args: wgpu::Buffer,
+    /// [`TILES_HEAD`], copied before every list of tiles.
+    tiles_head: wgpu::Buffer,
 }
 
 #[derive(Default)]
@@ -381,6 +384,8 @@ impl Kit {
             let usage = U::STORAGE | U::INDIRECT;
             gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: 16, usage, mapped_at_creation: false })
         };
+        let tiles_head = storage_buffer(gpu, "head of the tiles with glass", size_of_val(&TILES_HEAD) as u64);
+        gpu.queue.write_buffer(&tiles_head, 0, bytemuck::bytes_of(&TILES_HEAD));
         let no_layer = make_texture(gpu, "no glass", [1; 2], [1; 2], DEPTH_FORMAT, wgpu::TextureUsages::empty());
         Self {
             compute: std::array::from_fn(compute),
@@ -391,6 +396,7 @@ impl Kit {
             list: storage_buffer(gpu, "glass clusters", u64::from(VISIBLE_CAP) * 4),
             list_args: args("glass list arguments"),
             draw_args: args("glass draw arguments"),
+            tiles_head,
             layouts,
         }
     }
@@ -478,7 +484,7 @@ impl Kit {
             group(AROUND_STAGE, 0, &entries)
         });
 
-        let inputs = uniform_buffer(gpu, "glass inputs", size_of::<LightingInputs>() as u64);
+        let inputs = Input::of::<LightingInputs>(gpu);
         let (all_depths, all_colors, all_data) = (whole(&depth), whole(&color), whole(&data));
         let all_around = whole(&around_image);
         let whole_behind = behind.create_view(&Default::default());
@@ -491,7 +497,7 @@ impl Kit {
                     uniform(),
                     (1, scene.environment.as_entire_binding()),
                     (2, scene.froxel_view.as_entire_binding()),
-                    (3, inputs.as_entire_binding()),
+                    (3, inputs.binding()),
                     (4, TextureView(&targets.depth.view)),
                     (16, TextureView(&all_depths)),
                     (17, TextureView(&all_colors)),
@@ -621,9 +627,9 @@ impl Glass {
             return false;
         }
         let gi = ctx.environment().gi_mode.min(ctx.view.settings.gi as u32);
-        ctx.gpu.queue.write_buffer(&state.inputs, 0, bytemuck::bytes_of(&LightingInputs { gi, ..Default::default() }));
+        state.inputs.write(0, bytemuck::bytes_of(&LightingInputs { gi, ..Default::default() }));
         for tiles in &state.tiles {
-            ctx.gpu.queue.write_buffer(tiles, 0, bytemuck::bytes_of(&TILES_HEAD));
+            ctx.encoder.copy_buffer_to_buffer(&kit.tiles_head, 0, tiles, 0, kit.tiles_head.size());
         }
 
         let [columns, rows] = ctx.targets.size.map(|v| v.div_ceil(TILE));

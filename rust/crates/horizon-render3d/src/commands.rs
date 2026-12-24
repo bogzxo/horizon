@@ -7,7 +7,7 @@
 
 use std::ops::{Deref, DerefMut};
 
-use crate::resources::ViewResources;
+use crate::resources::{Gpu, ViewResources};
 use crate::sky::begin_over_hdr;
 use crate::trial::FEW_PASSES;
 
@@ -21,11 +21,12 @@ pub struct Commands<'a> {
     // Before the encoder, which is locked for as long as the pass is there.
     open: Option<Open>,
     encoder: &'a mut wgpu::CommandEncoder,
+    gpu: &'a Gpu,
 }
 
 impl<'a> Commands<'a> {
-    pub fn new(encoder: &'a mut wgpu::CommandEncoder) -> Self {
-        Self { open: None, encoder }
+    pub fn new(gpu: &'a Gpu, encoder: &'a mut wgpu::CommandEncoder) -> Self {
+        Self { open: None, encoder, gpu }
     }
 
     /// The pass that is open, or a new one with this label. Pipelines and bind groups of other steps may still be set in it, so
@@ -52,6 +53,13 @@ impl<'a> Commands<'a> {
             Some(Open::OverHdr(pass)) => pass,
             _ => unreachable!("it was opened above"),
         }
+    }
+}
+
+/// Whoever has the encoder back may submit it.
+impl Drop for Commands<'_> {
+    fn drop(&mut self) {
+        self.gpu.inputs.send(&self.gpu.queue);
     }
 }
 

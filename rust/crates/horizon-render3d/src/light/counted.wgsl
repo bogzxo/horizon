@@ -7,8 +7,6 @@ const COUNTED_PLACES = 512u;
 /// Lamps in the list of the pixel, lamps whose light arrives if nothing is in the way, reads of the shadow maps for the bits, and
 /// the same while lighting shades.
 const COUNTED_LISTED = 0u; const COUNTED_REACHING = 1u; const COUNTED_READS = 2u; const COUNTED_READS_LATER = 3u;
-/// Whether the shadow on the other side of a leaf has three reads of its edge in place of sixteen, `leaf_light` there.
-const TRIAL_LEAF_LIGHT = 0u;
 
 /// How many lamps the list of the tile has that the pixel goes over, if it doesn't go over that of its froxel.
 const NO_TILE = 0xffffffffu;
@@ -26,11 +24,7 @@ fn count_pixel(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>) {
     let sun = environment.sun_direction;
     if leaf && (environment.flags & 4u) != 0u && any(environment.sun_color > vec3<f32>(0.0)) && dot(normal, sun) > 0.0
         && !is_left_out(LEFT_SUN_SHADOW) {
-        if TRIAL_LEAF_LIGHT != 0u {
-            _ = sun_taps(position, -normal, sun, environment.sun_cos_radius, leaf_places(noise));
-        } else {
-            _ = sun_shadow(position, -normal, sun, environment.sun_cos_radius, noise);
-        }
+        _ = sun_shadow(position, -normal, sun, environment.sun_cos_radius, noise);
     }
     var listed = 0u;
     var reaching = 0u;
@@ -51,13 +45,7 @@ fn count_pixel(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>) {
             reaching += 1u;
             let slot = lamp_slots[i];
             if is_left_out(LEFT_LAMP_SHADOWS) || slot == LAMP_OPEN || (!behind && slot != LAMP_ALONE) { continue; }
-            let radius = lights[i].source_radius;
-            if behind && TRIAL_LEAF_LIGHT != 0u {
-                _ = local_taps(first_local_view(i), radius, from_light, distance, along, -normal, shadow_level_of_detail(position),
-                    sun_pixel(position), leaf_places(noise));
-            } else {
-                _ = local_shadow(i, lights[i].position, radius, position, select(normal, -normal, behind), noise);
-            }
+            _ = local_shadow(i, lights[i].position, lights[i].source_radius, position, select(normal, -normal, behind), noise);
         }
     }
     count_one(COUNTED_LISTED, select(tile_listed, listed, tile_listed == NO_TILE));

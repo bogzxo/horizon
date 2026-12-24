@@ -29,6 +29,7 @@ pub mod gi;
 pub mod glass;
 pub mod grass;
 pub mod particles;
+mod inputs;
 mod late;
 mod nearest;
 pub mod light;
