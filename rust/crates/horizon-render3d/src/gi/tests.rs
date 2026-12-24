@@ -1648,7 +1648,8 @@ fn shade_is_never_black_when_probes_are_turned_on() {
 
 /// A long street begins in an editor, which has no cover, and twice in a game behind its cover, with no light at all and with what
 /// an editor had found around a camera at the other end. The cover comes off far too early, as on a slow computer. Nothing may be
-/// black, and the probes around the camera of the game are the next ones that get light.
+/// black, and the probes around the camera of the game are the next ones that get light. A lift that never rests is in one of
+/// them, and all probes get light all the same.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn what_has_no_light_yet_is_not_black() {
@@ -1658,6 +1659,8 @@ fn what_has_no_light_yet_is_not_black() {
         paper.blocks = vec![block(Vec3::new(-24.0, -1.0, -5.0), Vec3::new(24.0, 0.0, 5.0), WHITE)];
         // It keeps the sun off what the cameras look at.
         paper.blocks.extend([-1.0f32, 1.0].map(|side| block(Vec3::new(-24.0, 0.0, side * 4.5 - 0.5), Vec3::new(24.0, 6.0, side * 4.5 + 0.5), WHITE)));
+        paper.blocks.push(block(Vec3::new(14.0, 0.1, -1.0), Vec3::new(16.0, 1.6, 1.0), WHITE));
+        let lift = paper.blocks.len() as u32 - 1;
         paper.volumes = vec![LightProbeVolume { spacing: 1.5, ..volume(Vec3::new(-24.0, -0.5, -4.5), Vec3::new(24.0, 6.0, 4.5)) }];
         let at = |end: Vec3| looking(end + Vec3::Y * 1.7, Vec3::Y * 1.5);
         let shade = |stage: &Stage| {
@@ -1686,7 +1689,7 @@ fn what_has_no_light_yet_is_not_black() {
         super::save_now(&mut first.passes, &rig.gpu, &first.world);
         drop(first);
         for (name, files, begun, cover) in
-            [("no cover", files(), 0, 0), ("nothing", files(), 0, 12), ("half of it", editor, dark, 12)]
+            [("no cover", files(), 0, 0), ("a lift", files(), 0, 0), ("nothing", files(), 0, 12), ("half of it", editor, dark, 12)]
         {
             let mut stage = start(&files, ends[1]);
             stage.world.views[0].covered = cover > 0;
@@ -1696,14 +1699,22 @@ fn what_has_no_light_yet_is_not_black() {
             stage.world.views[0].covered = false;
             let mut least = (f32::INFINITY, 0);
             let mut frames = 0;
+            let height = stage.world.instances[lift as usize].world[1][3];
             while frames < 6_000 && stage.passes.gi.is_starting() {
+                if name == "a lift" {
+                    stage.world.instances[lift as usize].world[1][3] = height + 2.0 - 2.0 * (frames as f32 * 0.03).cos();
+                    stage.world.moved = vec![lift..lift + 1];
+                    stage.world.epoch += 1;
+                }
                 run(&rig, &mut stage, 1);
+                stage.world.moved.clear();
                 frames += 1;
                 let now = shade(&stage);
                 if now < least.0 {
                     least = (now, frames);
                 }
             }
+            assert!(!stage.passes.gi.is_starting(), "{} are dark after {frames} frames with {name}", stage.passes.gi.probes_dark());
             bake(&rig, &mut stage);
             let after = shade(&stage);
             println!(
