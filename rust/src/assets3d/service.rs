@@ -851,7 +851,11 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert!(matches!(desk.state(first), Some(CookState::Failed(CookFailure::Stopped))));
-        assert_eq!(locked(&queue.jobs).running, 0);
+        // The answer is there a moment before the worker leaves the line.
+        while locked(&queue.jobs).running > 0 {
+            assert!(start.elapsed().as_secs() < 60, "a cook never leaves the line");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
     }
 
     #[test]
