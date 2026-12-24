@@ -2734,7 +2734,10 @@ impl Ui {
                 modifiers: Default::default(),
                 mouse: ui.last_pointer,
             };
+            // It comes again by the time below, and not by that of a key that is held as well.
+            let held = ui.arrow_held;
             ui.route_event(&event, out);
+            ui.arrow_held = held;
         };
         let before = self.pad_way.map(|(key, _)| key);
         if before != way {
