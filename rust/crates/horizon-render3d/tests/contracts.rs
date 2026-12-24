@@ -265,7 +265,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "shadow/passes.rs",
         "trial.rs",
     ];
-    const LOOPS: [&str; 87] = [
+    const LOOPS: [&str; 88] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -312,6 +312,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = 0u; i < gather.lamp_count; i++) {",
         // The pixels of a block of 16 x 16.
         "for (var at = index; at < count; at += 64u) {",
+        "for (var i = 0u; i < 64u; i++) {",
         "for (var i = 1u; i < 64u; i++) {",
         "for (var word = 0u; word < 24u; word++) {",
         // Taps, neighbours, layers and digits, in a fixed number.

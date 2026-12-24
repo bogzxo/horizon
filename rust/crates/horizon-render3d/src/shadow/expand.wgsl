@@ -25,6 +25,43 @@ fn is_rough(c: GpuClusterHeader, instance: u32, aim: u32) -> bool {
     let away = length(to_world(instances[instance].world, sphere.xyz) - page_views[view].origin);
     return error > max(away - sphere.w * instances[instance].max_scale, page_views[view].near);
 }
+/// Whether a box lies wholly behind what the next coarser level shows there, so that nobody who can see the light can see it.
+/// That level is up to two of its texels off, and its cells hold their farthest texel, so holes in what stands in front count.
+fn is_hidden(aim: u32, center: vec3<f32>, extent: vec3<f32>) -> bool {
+    var coarser = aim + 1u;
+    if aim >= SUN_VIEWS {
+        if level_of_aim(aim) + 1u >= LOCAL_LEVELS { return false; }
+        coarser = aim + LOCAL_VIEWS;
+    } else if coarser >= LEVELS || shadows.levels[aim].turned != 0u {
+        return false;
+    }
+    let foot = footprint(coarser, center, extent);
+    if foot.beside || foot.lo.x > foot.hi.x { return false; }
+    let texels = f32(side_of(coarser) * PAGE);
+    let last = vec2<f32>(texels - 1.0);
+    let lo = vec2<u32>(clamp(foot.lo - 1.0, vec2<f32>(0.0), last)) / (PAGE / HIDE_CELLS);
+    let hi = vec2<u32>(clamp(foot.hi + 1.0, vec2<f32>(0.0), last)) / (PAGE / HIDE_CELLS);
+    // What is that large is hardly ever hidden, and asking takes a while.
+    if any(hi - lo > vec2<u32>(5u)) { return false; }
+    // Depth is reversed. In a lamp's view a texel is as wide as a part of the distance, and so is the way to stay clear of.
+    var nearest = foot.nearest * (1.0 + 8.0 / texels);
+    if aim < SUN_VIEWS {
+        let m = page_views[coarser].view_proj;
+        nearest = foot.nearest + 6.0 / texels * length(vec3<f32>(m[0].z, m[1].z, m[2].z)) / length(vec3<f32>(m[0].x, m[1].x, m[2].x));
+    }
+    for (var y = lo.y; y <= hi.y; y++) {
+        for (var x = lo.x; x <= hi.x; x++) {
+            let page = page_at(coarser, vec2<u32>(x, y) / HIDE_CELLS);
+            let slot = pages[page];
+            if slot == 0u { return false; }
+            let words = hides_at(slot - 1u);
+            if pages[words] != page + 1u { return false; }
+            let cell = (y % HIDE_CELLS) * HIDE_CELLS + x % HIDE_CELLS;
+            if bitcast<f32>(pages[words + 1u + cell]) <= nearest { return false; }
+        }
+    }
+    return true;
+}
 fn bin_of(foot: Footprint, place: vec2<u32>, masked: u32) -> u32 {
     let start = vec2<f32>(place * PAGE);
     let far = foot.beside || any(foot.lo < start - GUARD) || any(foot.hi > start + f32(PAGE) + GUARD);
@@ -60,6 +97,7 @@ fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
     let flags = instances[instance].flags;
     // What moves by itself is drawn over the page as it stands, plants too.
     let sways = !moves && pose == 0u && (shadows.flags & FLAG_PLANTS) != 0u && (flags & INSTANCE_SWAYS) != 0u && (c.layout_bits & CLUSTER_SWAYS) != 0u;
+    if !sways && (shadows.flags & FLAG_HIDES) != 0u && is_hidden(aim, to_world(world, center), to_world_extent(world, extent) + more) { return; }
     var wide = foot;
     if sways { wide = footprint(aim, to_world(world, center), to_world_extent(world, extent + sway_room_of(c.layout_bits)) + more); }
     var found = all_of(aim);

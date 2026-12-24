@@ -124,6 +124,8 @@ const SWAY_PAIRS: u32 = 524_288;
 const WIND_AT: u64 = 99_329;
 const FIELDS_AT: u64 = 100_864;
 const _: () = assert!(COARSER_AT + 1 + LOCAL_STRIDE as u64 * LOCAL_VIEWS as u64 + MOST_SLOTS as u64 == WIND_AT);
+/// Behind the fields, for each slot: which page the rest is for, and 16 x 16 depths.
+const HIDE_WORDS: u64 = 257;
 const PAIR_CAP: u32 = 524_288 + 3 * 131_072;
 /// Four lists behind the pairs.
 const LIST_TRIANGLES: u32 = 262_144;
@@ -161,6 +163,7 @@ const A_DRAWS: u64 = A_CLEAR + 1;
 /// Draws of clusters and triangles for one of the two atlases.
 const DRAW_COUNT: usize = 6;
 const A_SWAYS: u64 = A_DRAWS + 2 * DRAW_COUNT as u64;
+const A_HIDES: u64 = A_SWAYS + 1;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -241,6 +244,7 @@ const FLAG_SUN: u32 = 1;
 const FLAG_NEW_MOVE: u32 = 2;
 const FLAG_MOVERS: u32 = 4;
 const FLAG_PLANTS: u32 = 8;
+const FLAG_HIDES: u32 = 16;
 const HOLD_SHIFT: u32 = 8;
 /// Frames a page keeps its place after a pixel wanted it, `[moving, still]` camera. The jitter repeats after eight.
 const HOLD: [u32; 2] = [1, 8];
@@ -251,6 +255,8 @@ struct Pool {
     size: [u32; 2],
     /// How many at its end are for plants that sway.
     plants: u32,
+    /// Whether the table has room for what hides behind each page.
+    hides: bool,
     atlas: wgpu::TextureView,
     /// The same of what is still in pages with movers.
     under_size: [u32; 2],
@@ -303,13 +309,16 @@ impl Pool {
         let columns = size[0].min(MOST_UNDER);
         let under_size = [columns, ((size[0] * size[1] / 2).min(MOST_UNDER) / columns).max(1)];
         scene.shadow_atlas = atlas.clone();
-        scene.shadow_table = words("shadow page table", FIELDS_AT + u64::from(2 * FIELD * plants));
+        let hides = crate::trial::HIDDEN_CASTERS.on();
+        let depths = if hides { u64::from(size[0] * size[1]) * HIDE_WORDS } else { 0 };
+        scene.shadow_table = words("shadow page table", FIELDS_AT + u64::from(2 * FIELD * plants) + depths);
         scene.shadow_views = storage_buffer(gpu, "shadow views", (VIEWS * size_of::<GpuShadowView>()) as u64);
         scene.changed();
         let capacity = scene.capacity.instances;
         Self {
             size,
             plants,
+            hides,
             atlas,
             under_size,
             under: depth("shadow atlas under the movers", under_size),
@@ -325,7 +334,7 @@ impl Pool {
             fields: words("sway fields in the making", u64::from((plants * FIELD * CELL_WORDS).max(1))),
             args: gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("shadow arguments"),
-                size: (A_SWAYS + 1) * 16,
+                size: (A_HIDES + 1) * 16,
                 usage: U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC,
                 mapped_at_creation: false,
             }),
@@ -750,7 +759,7 @@ impl Shadow {
         }
         let plants = self.plants;
         // The instances' buffer has grown, so the one that goes with it has to as well.
-        let fits = |kit: &Kit| kit.pool.size == size && (kit.pool.plants != 0) == plants && kit.pool.capacity >= ctx.scene.capacity.instances;
+        let fits = |kit: &Kit| kit.pool.size == size && kit.pool.hides == crate::trial::HIDDEN_CASTERS.on() && (kit.pool.plants != 0) == plants && kit.pool.capacity >= ctx.scene.capacity.instances;
         let mut everything = false;
         if !self.kit.as_ref().is_some_and(fits) {
             everything = true;
@@ -1095,7 +1104,7 @@ impl Shadow {
         shadows.under = kit.pool.under_size;
         shadows.plants = kit.pool.plants;
         shadows.gust_cells = crate::wind::grain();
-        shadows.flags |= u32::from(kit.pool.plants != 0) * FLAG_PLANTS;
+        shadows.flags |= u32::from(kit.pool.plants != 0) * FLAG_PLANTS | u32::from(kit.pool.hides) * FLAG_HIDES;
         shadows.instance_count = ctx.world.instances.len() as u32;
         shadows.page_capacity = ctx.scene.capacity.virtual_pages;
         shadows.stamp = ctx.frame;
@@ -1301,6 +1310,10 @@ impl Shadow {
             for list in 0..DRAW_COUNT {
                 draw(passes::DRAWS + list, first + list, A_DRAWS + (first + list) as u64);
             }
+        }
+        if pool.hides {
+            let mut run = Recorder { pass: begin(encoder, "what hides behind shadow pages"), kit, groups };
+            run.indirect(passes::HIDE, None, A_HIDES);
         }
         self.mark(encoder, 3);
     }

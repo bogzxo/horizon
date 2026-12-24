@@ -67,6 +67,8 @@ const FLAG_NEW_MOVE = 2u;
 const FLAG_MOVERS = 4u;
 /// Something may sway in the wind.
 const FLAG_PLANTS = 8u;
+/// Pages say what hides behind them, see hides.wgsl.
+const FLAG_HIDES = 16u;
 /// How far plants reach out of their boxes, in parts of what a full weight moves. A stem and a branch hardly ever have all
 /// of theirs at once.
 const SWAY_REACH = 1.25;

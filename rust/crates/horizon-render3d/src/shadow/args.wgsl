@@ -40,6 +40,7 @@ fn cs_sizes() {
         case 6u: { args[A_INSTANCES] = rows(min(atomicLoad(&state[S_GROUPS]), GROUP_CAP)); }
         default: {
             args[A_CLEAR] = vec4<u32>(6u, atomicLoad(&state[S_DRAWN]), 0u, 0u);
+            args[A_HIDES] = rows(atomicLoad(&state[S_DRAWN]));
             var overflow = atomicLoad(&counters[C_OVERFLOW]);
             if atomicLoad(&state[S_GROUPS]) > GROUP_CAP { overflow |= 32u; }
             if atomicLoad(&state[S_SWAY_PAIRS]) > SWAY_PAIRS_CAP { overflow |= 64u; }

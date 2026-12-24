@@ -21,6 +21,7 @@ const STORE: &str = include_str!("store.wgsl");
 const PAGES: &[&str] = &[COMMON, VIEWS, STORE, include_str!("pages.wgsl")];
 const CASTERS: &[&str] = &[COMMON, VIEWS, STORE, include_str!("casters.wgsl")];
 const GROUPED: &[&str] = &[COMMON, VIEWS, STORE, include_str!("groups.wgsl")];
+const HIDES: &[&str] = &[COMMON, VIEWS, STORE, include_str!("hides.wgsl")];
 const SWAYS: &[&str] = &[COMMON, GEOMETRY, VIEWS, STORE, include_str!("sways.wgsl")];
 /// The culling shader with the views of the lights where the camera would be.
 const CULLING: &[&str] = &[COMMON, VIEWS, include_str!("lights.wgsl"), DETAIL, CULL, STORE, include_str!("instances.wgsl")];
@@ -213,6 +214,7 @@ pub const PASSES: &[PassDesc] = &[
     draw("vs_page_cut", &["fs_page"], &[DRAW_VIEW, PAIR_GEOMETRY]),
     draw("vs_page_cut_masked", &["fs_page_masked"], &[DRAW_VIEW, PAIR_GEOMETRY, MASKED_MATERIALS, MASKED_MAPS]),
     marking("cs_mark_near"),
+    indirect("cs_hides", 4, HIDES, &[PLAIN, &[texture_depth(8, C)], &[], &[STATE, SLOTS, ORDERS, TABLE]]),
 ];
 
 // Where `PASSES` holds each of them.
@@ -258,7 +260,9 @@ pub const CLEAR_PLANTS: usize = 34;
 /// Whole clusters, then triangles of clusters that reach far, then triangles that are cut. Of each the opaque ones
 /// and the masked ones. For both atlases.
 pub const DRAWS: usize = 35;
-pub const MARK_NEAR: usize = PASSES.len() - 1;
+pub const MARK_NEAR: usize = PASSES.len() - 2;
+/// How far the pages that were drawn let light through.
+pub const HIDE: usize = PASSES.len() - 1;
 
 pub enum Pipeline {
     Compute(wgpu::ComputePipeline),
@@ -381,7 +385,7 @@ impl<'a> Resources<'a> {
             (1, 5) => &pool.pairs,
             (1, 6) => &pool.slots,
             (1, 7) => &pool.orders,
-            (1, 8) => return BindingResource::TextureView(if stage == FILL { &pool.atlas } else { &pool.under }),
+            (1, 8) => return BindingResource::TextureView(if stage == FILL || stage == HIDE { &pool.atlas } else { &pool.under }),
             (2, 0) if culls => &scene.work_queue,
             (2, 1) if culls => &scene.cluster_queue,
             (2, 2) => &pool.counters,

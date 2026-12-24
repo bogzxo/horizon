@@ -2274,6 +2274,34 @@ fn what_lies_on_a_table_has_a_shadow() {
     });
 }
 
+/// Under a roof nothing has to be drawn into the sun's pages but the roof, and the pages are the same to the last texel.
+#[test]
+#[ignore = "needs a GPU"]
+fn what_lies_under_a_roof_is_not_drawn() {
+    each("what_lies_under_a_roof_is_not_drawn", |name, gpu| {
+        let walk = |hidden: f32| {
+            crate::trial::HIDDEN_CASTERS.set(hidden);
+            let mut world = yard([1280, 720], POOL);
+            world.instances.push(instance(yard::BOX, Vec3::new(0.0, 9.0, -4.0), Quat::IDENTITY, Vec3::new(60.0, 0.3, 60.0)));
+            let mut rig = Rig::new(name, gpu.clone(), &meshes(), world);
+            (0..2).for_each(|_| rig.draw());
+            let mut pairs = 0;
+            for step in 1..=24 {
+                let along = step as f32 * 0.5;
+                rig.world.views[0] = looking(Vec3::new(1.0, 6.0 - along * 0.3, 15.0 - along), Vec3::new(0.0, 0.5, -4.0), [1280, 720], POOL);
+                rig.draw();
+                pairs += rig.pairs();
+            }
+            (pairs, rig.pages())
+        };
+        let ((all, right), (left, kept)) = (walk(0.0), walk(1.0));
+        crate::trial::HIDDEN_CASTERS.set(0.0);
+        println!("{name}: {all} pairs of a cluster and a page, {left} without those under the roof");
+        assert!(same_but_for_rounding(&kept, &right), "{name}");
+        assert!(left * 2 < all, "{name}: {left} of {all}");
+    });
+}
+
 /// Only the part of the picture that a lamp can reach is asked for its shadow at once.
 #[test]
 fn a_lamp_that_moves_is_looked_for_where_it_shines() {

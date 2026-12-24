@@ -156,6 +156,13 @@ pub static NEAR_MARKS: Switch = Switch::new(
 );
 pub static MOVING_COARSER: Switch =
     Switch::new("moving_coarser", "Levels that the shadow of a lamp is drawn coarser while it moves", [0.0, 2.0, 1.0], 0.0, "");
+pub static HIDDEN_CASTERS: Switch = Switch::new(
+    "hidden_casters",
+    "Pages of shadow. 1 leaves out what lies behind something else as the light sees it, by the next coarser page, 0 draws all",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
 pub static WHOLE_WALK: Switch = Switch::new(
     "whole_walk",
     "1 looks at everything in the world in every frame, as it was before frames only looked at what has changed",
@@ -226,7 +233,7 @@ pub(crate) fn our_module(device: &wgpu::Device, shader: wgpu::ShaderModuleDescri
 }
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 30] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &TILE_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &WHOLE_WALK, &PACKED_MESHES, &SMALL_PAGES, &FADE, &FOLLOW, &WIND_STRENGTH,
+pub static ALL: [&Switch; 31] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &TILE_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &WHOLE_WALK, &PACKED_MESHES, &SMALL_PAGES, &FADE, &FOLLOW, &WIND_STRENGTH,
     &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &COUNTED];
 
 /// Goes up with each change after which shaders have to be compiled again.
