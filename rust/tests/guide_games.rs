@@ -167,6 +167,10 @@ fn the_2d_game_can_be_won() {
     let gate = |game: &Game| game.field("Gate", "gate", "won") == Value::Bool(true);
     game.until("through the gate", 12.0, |_| walk(1.0, false), gate);
     assert_eq!(game.said, "");
+
+    assert!(!game.host.take_quit());
+    game.step(&TickInput::default().with("quit", 1.0, true, true));
+    assert!(game.host.take_quit(), "Escape ends the game");
 }
 
 #[test]

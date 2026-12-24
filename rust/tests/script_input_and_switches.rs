@@ -34,7 +34,7 @@ fn boot(script: &str, scene: &str) -> (GameplayHost, World) {
 
 fn boot_with(script: &str, scene: &str) -> (GameplayHost, World, SpawnReport) {
     let files = [
-        ("project.hor", "project { actions: [jump, toggle_view] }"),
+        ("project.hor", "project { actions: [jump, toggle_view, quit] }"),
         ("scripts/Probe.hor", script),
         ("scenes/Main.scene.hor", scene),
     ];
@@ -119,6 +119,52 @@ fn a_press_counts_once_in_2d() {
 #[test]
 fn a_press_counts_once_in_3d() {
     a_press_counts_once("scene 3d\nentity Probe { Probe probe {} }\n", true);
+}
+
+const QUITTER: &str = r#"
+behaviour Probe {
+    var ticks: int = 0;
+    on fixed_tick(dt) {
+        if input.pressed(quit) { quit(); }
+        this.ticks += 1;
+    }
+}
+"#;
+
+/// Escape ends the game after its tick, and going back to that tick or over it doesn't.
+#[test]
+fn a_script_ends_the_game_once() {
+    let (mut host, mut world) = boot(QUITTER, "scene 2d\nentity Probe { Probe probe {} }\n");
+    let mut binder = InputBinder::new(vec!["quit".into()]);
+    let mut input = InputState::default();
+    let probe = world.find("Probe").unwrap();
+    for tick in 1..=6 {
+        input.push(InputEvent::key(Key::Escape, tick == 4));
+        binder.observe(&input);
+        let given = binder.take_tick_input_for(&input, DT);
+        host.step(&mut world, DT, &given).unwrap_or_else(|fault| panic!("{fault}"));
+        input.end_frame();
+        assert_eq!(number(&host, probe, "ticks"), f64::from(tick), "the tick runs to its end");
+        assert_eq!((host.take_quit(), host.take_quit()), (tick == 4, false), "{tick}");
+    }
+    host.rewind_to_tick(&mut world, 4).unwrap();
+    assert!(!host.take_quit());
+    host.rewind_to_tick(&mut world, 6).unwrap();
+    host.replay_from_tick(&mut world, DT, probe, 0, &ReplayChange::default()).unwrap();
+    assert_eq!((host.tick(), host.take_quit()), (6, false));
+}
+
+/// A function of that name of the script's own is the one it means.
+#[test]
+fn a_script_may_have_its_own_quit() {
+    let own = QUITTER.replace("on fixed_tick", "func quit() { this.ticks += 100; }\n    on fixed_tick");
+    let own = own.replace("if input.pressed(quit) ", "if this.ticks == 2 ");
+    let (mut host, mut world) = boot(&own, "scene 2d\nentity Probe { Probe probe {} }\n");
+    for _ in 0..3 {
+        host.step(&mut world, DT, &Default::default()).unwrap_or_else(|fault| panic!("{fault}"));
+    }
+    let probe = world.find("Probe").unwrap();
+    assert_eq!((number(&host, probe, "ticks"), host.take_quit()), (103.0, false));
 }
 
 const SWITCHER: &str = r#"

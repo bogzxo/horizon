@@ -453,6 +453,7 @@ struct Globals {
     anchor: Handle<Object>,
     spawn_queue: Global,
     destroy_queue: Global,
+    quit_wanted: Global,
     input: Handle<Object>,
     world_view: Handle<Object>,
     /// `pipeline`, the view of the scene's `RenderPipeline2D`.
@@ -509,6 +510,8 @@ pub struct GameplayHost {
     tier: ScriptTier,
     /// What `print` and `println` wrote and the host has not taken yet.
     output: String,
+    /// Whether a script called `quit()` and the program has not asked yet.
+    quit: bool,
     /// The hook whose changes the next writeback copies to the world.
     wrote_in: Lifecycle,
     /// How long scripts ran since somebody asked.
@@ -572,7 +575,7 @@ fn header(text: &str) -> (usize, bool) {
 
 /// Whether a script means the host's `name`, which is `pipeline` or `pipeline3d`: it names one that it does not
 /// declare itself.
-fn names_pipeline(text: &str, name: &str) -> bool {
+fn mentions(text: &str, name: &str, then: char) -> bool {
     let word = |c: char| c.is_alphanumeric() || c == '_';
     let mut named = false;
     for line in text.lines() {
@@ -584,10 +587,10 @@ fn names_pipeline(text: &str, name: &str) -> bool {
             }
             let declares = ["let", "var", "for", "func"];
             let last = before.split_whitespace().next_back();
-            if last.is_some_and(|last| declares.contains(&last)) || after.trim_start().starts_with(':') {
+            if last.is_some_and(|last| declares.contains(&last)) || then == '.' && after.trim_start().starts_with(':') {
                 return false;
             }
-            named |= after.trim_start().starts_with('.');
+            named |= after.trim_start().starts_with(then);
         }
     }
     named
@@ -773,10 +776,11 @@ fn transform(source: &ScriptSource, rules: &Rules) -> String {
     // An import names a module relative to the importing file's folder.
     let up = "../".repeat(source.path.matches('/').count());
     let prelude_import = if !source.text.contains(&format!("from \"{up}horizon.hor\"")) {
-        let pipeline = if names_pipeline(&source.text, "pipeline") { ", pipeline" } else { "" };
+        let pipeline = if mentions(&source.text, "pipeline", '.') { ", pipeline" } else { "" };
         let pipeline3d =
-            if is_3d && names_pipeline(&source.text, "pipeline3d") { ", pipeline3d" } else { "" };
-        format!("{namespace}import {{ spawn, destroy{pipeline}{pipeline3d} }} from \"{up}horizon.hor\"; ")
+            if is_3d && mentions(&source.text, "pipeline3d", '.') { ", pipeline3d" } else { "" };
+        let quit = if mentions(&source.text, "quit", '(') { ", quit" } else { "" };
+        format!("{namespace}import {{ spawn, destroy{quit}{pipeline}{pipeline3d} }} from \"{up}horizon.hor\"; ")
     } else {
         namespace
     };
@@ -1069,7 +1073,7 @@ impl GameplayHost {
         install_standard_library(&mut vm)?;
         #[cfg(feature = "nanite")]
         let space = Space {
-            uses_pipeline: is_3d && sources.iter().any(|source| names_pipeline(&source.text, "pipeline3d")),
+            uses_pipeline: is_3d && sources.iter().any(|source| mentions(&source.text, "pipeline3d", '.')),
             ..Space::default()
         };
         #[cfg(feature = "nanite")]
@@ -1096,7 +1100,7 @@ impl GameplayHost {
         vm.finish_tick()?;
         let codecs = standard_snapshot_codecs(assets.clone())
             .map_err(|e| GameplayError::Snapshot(e.to_string()))?;
-        let uses_pipeline = sources.iter().any(|source| names_pipeline(&source.text, "pipeline"));
+        let uses_pipeline = sources.iter().any(|source| mentions(&source.text, "pipeline", '.'));
         Ok(Self {
             vm,
             sources,
@@ -1119,6 +1123,7 @@ impl GameplayHost {
             pipeline: None,
             tier,
             output: String::new(),
+            quit: false,
             wrote_in: Lifecycle::Ready,
             script_time: Duration::ZERO,
             scene_paths: HashMap::new(),
@@ -1166,6 +1171,7 @@ impl GameplayHost {
         let presets = object(vm, "pipeline_presets")?;
         let spawn_queue = find("spawn_queue")?;
         let destroy_queue = find("destroy_queue")?;
+        let quit_wanted = find("quit_wanted")?;
         let heap = vm.heap_mut();
         heap.set_field(anchor, "pipeline", Value::Object(pipeline))?;
         #[cfg(feature = "nanite")]
@@ -1217,6 +1223,7 @@ impl GameplayHost {
             anchor,
             spawn_queue,
             destroy_queue,
+            quit_wanted,
             input,
             world_view,
             pipeline,
@@ -1511,7 +1518,27 @@ impl GameplayHost {
         self.collect_output();
         let tick = self.state.tick;
         self.stops.finish_tick(&mut self.vm, tick);
-        self.vm.finish_tick().map_err(|trap| self.host_fault(tick, trap))
+        let ended = self.hear_quit().and_then(|()| self.vm.finish_tick());
+        ended.map_err(|trap| self.host_fault(tick, trap))
+    }
+
+    /// Takes the wish to end out of the scripts, so that no tick of the history has it in it.
+    fn hear_quit(&mut self) -> Result<(), Trap> {
+        if *self.vm.global(self.globals.quit_wanted)? == Value::Bool(true) {
+            self.vm.set_global(self.globals.quit_wanted, Value::Bool(false))?;
+            self.quit = true;
+        }
+        Ok(())
+    }
+
+    /// Whether a script called `quit()` since the last call. Whoever runs the game asks after a tick and ends the
+    /// program then.
+    pub fn take_quit(&mut self) -> bool {
+        std::mem::take(&mut self.quit)
+    }
+
+    pub(super) fn set_quit(&mut self, quit: bool) {
+        self.quit = quit;
     }
 
     fn host_fault(&self, tick: u64, trap: Trap) -> ScriptFault {
@@ -3799,6 +3826,7 @@ impl GameplayHost {
         }
         self.refresh_hooks();
         self.fault = None;
+        self.quit = false;
         #[cfg(feature = "nanite")]
         {
             self.note_entities();
@@ -3831,11 +3859,11 @@ impl GameplayHost {
     }
 
     fn take_sources(&mut self, sources: Vec<ScriptSource>) {
-        let names = |name| sources.iter().any(|source| names_pipeline(&source.text, name));
-        self.uses_pipeline = names("pipeline");
+        let used = |name| sources.iter().any(|source| mentions(&source.text, name, '.'));
+        self.uses_pipeline = used("pipeline");
         #[cfg(feature = "nanite")]
         {
-            self.space.uses_pipeline = self.is_3d && names("pipeline3d");
+            self.space.uses_pipeline = self.is_3d && used("pipeline3d");
         }
         self.sources = sources;
         self.take_program();
@@ -3848,6 +3876,7 @@ impl GameplayHost {
         let globals = prelude_globals(self.vm.program());
         self.globals.spawn_queue = globals["spawn_queue"];
         self.globals.destroy_queue = globals["destroy_queue"];
+        self.globals.quit_wanted = globals["quit_wanted"];
     }
 
     /// Replaces what has been printed and not taken yet.

@@ -68,3 +68,38 @@ fn player_replays_snapshot_byte_for_byte() {
     assert!(stdout.contains("replay verified over 60 ticks"), "{stdout}");
     let _ = fs::remove_dir_all(root);
 }
+
+/// `quit()` lets the tick run to its end, and then the program ends without an error.
+#[cfg(feature = "scripting")]
+#[test]
+fn a_script_ends_the_program() {
+    let root = project("quit");
+    fs::create_dir_all(root.join("scripts")).unwrap();
+    fs::write(root.join("project.hor"), "project { name: \"Quit\" }").unwrap();
+    fs::write(root.join("scenes/quit.scene.hor"), "scene 2d\nentity One { Quitter quitter {} }\n").unwrap();
+    let script = r#"
+behaviour Quitter {
+    var ticks: int = 0;
+    on fixed_tick(dt) {
+        this.ticks += 1;
+        if this.ticks == 5 { quit(); println("bye"); }
+        println($"end of {this.ticks}");
+    }
+    on destroy { println("destroyed"); }
+}
+"#;
+    fs::write(root.join("scripts/Quitter.hor"), script).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_horizon-player"))
+        .arg("--project")
+        .arg(&root)
+        .args(["--scene", "scenes/quit.scene.hor", "--headless-ticks", "120"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+    assert!(stdout.contains("bye\nend of 5\n") && !stdout.contains("end of 6"), "{stdout}");
+    // Nothing is destroyed when the window is closed either.
+    assert!(!stdout.contains("destroyed"), "{stdout}");
+    assert!(stdout.contains("ran 5 headless ticks"), "{stdout}");
+    let _ = fs::remove_dir_all(root);
+}

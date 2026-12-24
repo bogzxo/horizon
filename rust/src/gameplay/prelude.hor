@@ -5,6 +5,7 @@ loose; struct SpawnRequest { prefab: dynamic, at: dynamic }
 var spawn_queue: map<text, SpawnRequest> = {};
 var destroy_queue: map<text, dynamic> = {};
 var queue_seq: int = 0;
+var quit_wanted = false;
 var anchor = new {};
 func spawn(prefab: dynamic, at: dynamic): dynamic {
     spawn_queue[$"s{queue_seq}"] = { prefab: prefab, at: at };
@@ -15,6 +16,7 @@ func destroy(target: dynamic) {
     destroy_queue[$"d{queue_seq}"] = target;
     queue_seq += 1;
 }
+func quit() { quit_wanted = true; }
 class InputFrame { public:
     var axes: map<text,
     f32> = {};
