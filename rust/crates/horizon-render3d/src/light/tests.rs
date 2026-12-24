@@ -938,6 +938,14 @@ fn leaf_and_lamps(rig: &Rig, lamps: Vec<GpuLight>) -> Stage {
     stage
 }
 
+/// How many pixels of two pictures aren't the same but for rounding. Says of the first few where they are and what they are.
+fn others(of: &[Vec3], than: &[Vec3]) -> usize {
+    let off = |(_, (a, b)): &(usize, (&Vec3, &Vec3))| (**a - **b).abs().max_element() > 1e-4 * a.max_element() + 1e-5;
+    let found: Vec<_> = of.iter().zip(than).enumerate().filter(off).collect();
+    found.iter().take(12).for_each(|(i, (a, b))| println!("pixel {i} is {a} and {b}"));
+    found.len()
+}
+
 /// Tiles that find their own lamps light every pixel as those that go over all lamps of a froxel, with small lamps, narrow cones
 /// and lamps behind what they would shine on. Those that share their reads as well differ at edges of shadows only, and read less.
 #[test]
@@ -965,10 +973,9 @@ fn a_tile_finds_all_lamps_that_light_it() {
             let counts = stage.light_counts(&rig);
             (picture, counts[0].mean, counts[2].mean)
         };
-        let [(plain, all, reads), (listed, few, _), (shared, _, fewer)] = [(0.0, 0.0), (1.0, 0.0), (1.0, 16.0)].map(shoot);
-        let others = |of: &[Vec3], than: &[Vec3]| {
-            of.iter().zip(than).filter(|(a, b)| (**a - **b).abs().max_element() > 1e-4 * a.max_element() + 1e-5).count()
-        };
+        let [(plain, all, reads), (again, ..), (listed, few, _), (shared, _, fewer)] =
+            [(0.0, 0.0), (0.0, 0.0), (1.0, 0.0), (1.0, 16.0)].map(shoot);
+        println!("{}: {} px are others in the same picture again", rig.name, others(&plain, &again));
         let off = others(&plain, &listed);
         println!("{}: {off} of {} px are others, {all} lamps for a pixel in a froxel and {few} in a tile", rig.name, plain.len());
         [&TILE_LIST, &TILE_READS, &MORE_SLOTS].into_iter().for_each(|switch| switch.set(switch.usual));
@@ -1023,9 +1030,9 @@ fn two_shaders_light_a_picture_like_one() {
         let [one, two, again] = [true, false, true].map(&mut shoot);
         WHOLE.store(false, Relaxed);
         assert!(stage.passes.light.slots.slots.contains(&LAMP_ALONE));
-        let off = |than: &[Vec3]| one.iter().zip(than).filter(|(a, b)| (**a - **b).abs().max_element() > 1e-4 * a.max_element() + 1e-5).count();
-        println!("{}: {} of {} px are others, and {} in the same picture again", rig.name, off(&two), one.len(), off(&again));
-        assert_eq!(off(&two), 0);
+        let off = others(&one, &two);
+        println!("{}: {off} of {} px are others, and {} in the same picture again", rig.name, one.len(), others(&one, &again));
+        assert_eq!(off, 0);
     });
 }
 
