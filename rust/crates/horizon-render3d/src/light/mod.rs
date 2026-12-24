@@ -236,18 +236,18 @@ pub const PASSES: &[PassDesc] = &[
 
 /// `LightingInputs` in lighting.wgsl.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
-struct LightingInputs {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub(crate) struct LightingInputs {
     /// `GI_*`
-    gi: u32,
+    pub gi: u32,
     /// 1 for a face of a cube, 2 for one of a light probe.
-    capture: u32,
+    pub capture: u32,
     /// 1 if `cs_shadow_bits` has listed the lamps of each tile.
-    tile_lamps: u32,
-    lights: u32,
+    pub tile_lamps: u32,
+    pub lights: u32,
     /// 1 if the frame before was one of the same view, for pixels that take turns.
-    goes_on: u32,
-    unused: [u32; 3],
+    pub goes_on: u32,
+    pub unused: [u32; 3],
 }
 
 /// The froxel grid of a view with `lights` lights.

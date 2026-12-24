@@ -230,7 +230,10 @@ fn check_bindings(pass: &PassDesc, module: &naga::Module, info: &naga::valid::Fu
         let slot = group.iter().find(|e| e.binding == at.binding && e.visibility.contains(stage));
         let slot = slot.unwrap_or_else(|| panic!("{place}, which its layout lacks"));
         let fits = match (&global.space, &module.types[global.ty].inner, &slot.ty) {
-            (AddressSpace::Uniform, _, BindingType::Buffer { ty: BufferBindingType::Uniform, .. }) => true,
+            // Two passes may share the shader and each have a layout of its own, and wgpu refuses one that is too short.
+            (AddressSpace::Uniform, inner, BindingType::Buffer { ty: BufferBindingType::Uniform, min_binding_size, .. }) => {
+                min_binding_size.is_none_or(|least| least.get() >= u64::from(inner.size(module.to_ctx())))
+            }
             (AddressSpace::Storage { access }, _, BindingType::Buffer { ty: BufferBindingType::Storage { read_only }, .. }) => {
                 *read_only != access.contains(naga::StorageAccess::STORE)
             }
