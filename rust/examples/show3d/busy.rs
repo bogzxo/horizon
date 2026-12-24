@@ -84,7 +84,7 @@ pub fn busy(stage: &mut Stage, show: &Show, light: &Light, options: &Options, wh
                 stage.shift(&things, Vec3::new(side, 0.0, side * 0.5));
             }
             stage.shift_lamps(&lamps, Vec3::new(side, 0.0, side * 0.5));
-            let [ms, processor] = stage.frame_parts()?;
+            let [ms, processor, _] = stage.frame_parts()?;
             if timed {
                 for (_, times) in &mut passes {
                     times.push(0.0);
