@@ -1318,7 +1318,6 @@ impl Extractor3D {
     }
 }
 
-/// Whether it stood still in the last frame too.
 /// Whether physics or a script moves this entity or one above it.
 fn hangs_on_a_body(world: &World, entity: &Entity) -> bool {
     let is_moved = |entity: &Entity| {
@@ -1334,6 +1333,7 @@ fn hangs_on_a_body(world: &World, entity: &Entity) -> bool {
     false
 }
 
+/// Whether it stood still in the last frame too.
 fn is_settled(instance: &GpuInstance) -> bool {
     instance.world == instance.prev_world
 }
