@@ -280,12 +280,15 @@ fn vs_grass(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
     let a = chances(vec3<u32>(seed, number * 2u));
     let b = chances(vec3<u32>(seed, number * 2u + 1u));
     let root = vec2<f32>(square) + a.xy;
+    // The blade is at least as far away as its root is on a map, so one that would be gone there needs no ground.
+    let turn_of = (f32(number) + 0.5) / field.blades;
+    if turn_of >= kept(length(root - view.camera_pos.xz)) { return nothing; }
     let ground_here = ground(root);
     let foot = vec3<f32>(root.x, ground_here.height, root.y) - view.camera_pos;
     let distance = length(foot);
     // The blade shrinks into the ground as its turn comes.
     let share = kept(distance);
-    let alive = clamp((share - (f32(number) + 0.5) / field.blades) / (0.15 * share + 1.0e-6), 0.0, 1.0);
+    let alive = clamp((share - turn_of) / (0.15 * share + 1.0e-6), 0.0, 1.0);
     if alive <= 0.0 || a.z >= ground_here.density || ground_here.tall < 0.02 { return nothing; }
 
     // Clumps of a third of a metre have a height and a way to lean of their own, or a meadow looks mown.
@@ -299,11 +302,16 @@ fn vs_grass(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
     let knee = vec3<f32>(0.0, height * 0.75, 0.0) + facing * lean * 0.15;
     // A gust goes over the meadow. Each clump sways by itself in it, and its blades a little apart.
     let phase = u32(clump.z * 64.0) + u32(b.x * 10.0);
-    let blown = tip_in_wind(root, phase, height, false);
+    // The root stays where it is, and what is `t * t` below is 0 there.
+    let step = vertex % corners;
+    var blown = vec3<f32>(0.0); var blown_before = vec3<f32>(0.0);
+    if step > 1u {
+        blown = tip_in_wind(root, phase, height, false);
+        blown_before = tip_in_wind(root, phase, height, true);
+    }
     let tip = vec3<f32>(0.0, height - lean * 0.25, 0.0) + facing * lean + blown;
 
     // Two corners a bend, and one at the tip. `corners` of mod.rs makes triangles of them.
-    let step = vertex % corners;
     let last = bends * 2u + 2u;
     let level = step / 2u;
     var t = f32(level) / f32(bends + 1u);
@@ -337,7 +345,7 @@ fn vs_grass(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
     let colors = colors_on(earth, EVEN);
     let look = mix(vec3<f32>(1.0), DRY, dry) * (0.75 + 0.35 * clump.x + 0.2 * (b.x - 0.5));
     return Blade(view.view_proj * vec4<f32>(position, 1.0), position, normal, t, far, under,
-        (tip_in_wind(root, phase, height, true) - blown) * t * t, mix(colors.low * look, colors.bare, far), mix(colors.high * look, colors.bare, far),
+        (blown_before - blown) * t * t, mix(colors.low * look, colors.bare, far), mix(colors.high * look, colors.bare, far),
         shade_in(cover(ground_here), steep, soft));
 }
 
