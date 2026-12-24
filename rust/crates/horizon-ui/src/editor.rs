@@ -5,6 +5,7 @@ mod annotations;
 mod gutter;
 mod pulse;
 mod swatches;
+mod text_drag;
 mod rooms;
 mod scroll_bars;
 mod scrub;
@@ -18,11 +19,14 @@ mod caret;
 mod clipboard;
 mod hosting;
 mod inlays;
+mod marks;
 mod modal;
 mod prediction;
 mod reading;
 mod shaped;
+mod trail;
 mod twin;
+pub use marks::SymbolMark;
 pub use caret::{CaretStyle, FastCaret};
 pub(crate) use inlays::InlaySource;
 pub use modal::{ModalDialect, ModalMode};
@@ -44,7 +48,7 @@ use horizon_syntax::{
     BracketScope, FoldRange, Highlighter, Language, LanguageRegistry, SemanticIndex,
     SharedHighlightResult, SyntaxSpan, TextEdit as SyntaxTextEdit, TextMateHighlighter,
 };
-use horizon_text::{TextDocument, TextPosition};
+use horizon_text::{PairRules, TextDocument, TextPosition};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::commands::CaretReach;
@@ -56,7 +60,7 @@ pub use self::gutter::{ExecutionMarkerKind, InlineLineValue, LineHeat};
 pub use self::hosting::{FoldingRange, InlineHint, LineHighlight, RangeHighlight};
 pub use self::overlays::{CodeLensItem, WhitespaceMode};
 use self::overlays::{
-    LensHitRect, compute_bracket_pair, compute_bracket_scope,
+    BRACKETS_SEEN, LensHitRect, compute_bracket_pair, compute_bracket_scope,
     follow_edits, merged_line_spans, minimap_rect, minimap_rect_for_content, paint_bracket_match,
     paint_indent_guides, paint_lenses_for_line, paint_minimap, paint_rulers, paint_span_modifiers,
     paint_todo_highlights, paint_whitespace, rebuild_minimap_bars, sync_semantic_index,
@@ -160,6 +164,8 @@ const MAX_ZOOM_FONT: f32 = 48.0;
 
 pub struct CodeEditor {
     pub read_only: bool,
+    /// Whether a text longer than the view scrolls on until its last line is at the top.
+    pub scroll_past_end: bool,
     pub line_numbers: bool,
     pub highlight: bool,
     pub check_syntax: bool,
@@ -175,6 +181,8 @@ pub struct CodeEditor {
     room: rooms::Room,
     scrub: scrub::Scrub,
     hosting: hosting::Hosting,
+    marks: marks::Marks,
+    trail: trail::Trail,
     pub on_agent_hint_dismissed: Option<Box<dyn FnMut(&str)>>,
     /// A press on the strip of marks at the left of the gutter, with the line it was on.
     pub on_gutter_pressed: Option<Box<dyn FnMut(usize)>>,
@@ -200,7 +208,6 @@ pub struct CodeEditor {
     zoomed_font_px: Option<f32>,
     /// What a swipe has zoomed of the next pixel of font size.
     zoom_pixels: f32,
-    gutter_pad: f32,
     scroll: std::cell::Cell<Vec2>,
     scroll_ease_y: crate::motion::SmoothScroll,
     /// A jump moved the caret and the next tick with a size brings it into view.
@@ -223,6 +230,7 @@ pub struct CodeEditor {
     /// Where the pointer was last while text is chosen with it, and the keys held then.
     drag_at: Option<(Vec2, horizon_input::Modifiers)>,
     drag_anchor: Option<TextPosition>,
+    text_drag: Option<text_drag::TextDrag>,
     drag_word: Option<(TextPosition, TextPosition)>,
     minimap_dragging: bool,
     /// The thumb of a scroll bar that the pointer holds.
@@ -313,9 +321,9 @@ impl FreshLines {
         }
         let join = |a: &Range<usize>, b: &Range<usize>| a.start.min(b.start)..a.end.max(b.end);
         let [a, b] = &mut self.0;
-        if a.is_empty() {
+        if (*a).is_empty() {
             *a = lines;
-        } else if b.is_empty() {
+        } else if (*b).is_empty() {
             *b = lines;
         } else if join(a, &lines).len() - a.len() <= join(b, &lines).len() - b.len() {
             *a = join(a, &lines);
@@ -323,14 +331,14 @@ impl FreshLines {
             *b = join(b, &lines);
         }
         // Lines in both would be looked at twice.
-        if !b.is_empty() && a.start <= b.end && b.start <= a.end {
+        if !(*b).is_empty() && a.start <= b.end && b.start <= a.end {
             self.0 = [join(a, b), 0..0];
         }
     }
     /// Makes room for lines that moved by up to `by`.
     fn widen(&mut self, by: usize) {
         for lines in &mut self.0 {
-            if !lines.is_empty() {
+            if !(*lines).is_empty() {
                 *lines = lines.start.saturating_sub(by)..lines.end.saturating_add(by);
             }
         }
@@ -464,6 +472,8 @@ impl CodeEditor {
             swatches: Default::default(),
             room: Default::default(),
             scrub: Default::default(),
+            marks: Default::default(),
+            trail: Default::default(),
             hosting: Default::default(),
             on_agent_hint_dismissed: None,
             on_gutter_pressed: None,
@@ -479,6 +489,7 @@ impl CodeEditor {
             highlighter,
             syntax: OnceCell::new(),
             read_only: false,
+            scroll_past_end: false,
             line_numbers: true,
             highlight: true,
             check_syntax: false,
@@ -490,7 +501,6 @@ impl CodeEditor {
             font_px: 14.0,
             zoomed_font_px: None,
             zoom_pixels: 0.0,
-            gutter_pad: 10.0,
             scroll: Default::default(),
             reveal_pending: false,
             reveal_below: 0.,
@@ -509,6 +519,7 @@ impl CodeEditor {
             dragging: false,
             drag_at: None,
             drag_anchor: None,
+            text_drag: None,
             drag_word: None,
             minimap_dragging: false,
             held_bar: None,
@@ -1248,6 +1259,24 @@ impl CodeEditor {
         };
         doc.set_line_comment(line);
         doc.set_block_comment(block_open, block_close);
+        doc.set_pair_rules(PairRules {
+            quotes: match lang {
+                Language::JavaScript | Language::TypeScript | Language::Shell => "'`",
+                Language::Markdown => "`",
+                Language::Python | Language::Toml | Language::Html | Language::Xml | Language::Css => "'",
+                _ => "",
+            },
+            triple: matches!(lang, Language::Python | Language::Toml),
+            angles: matches!(
+                lang,
+                Language::Rust
+                    | Language::CSharp
+                    | Language::Html
+                    | Language::Xml
+                    | Language::TypeScript
+                    | Language::Markdown
+            ),
+        });
     }
 
     pub fn set_find_query(
@@ -2558,7 +2587,10 @@ impl CodeEditor {
     fn max_scroll(&self, bounds: Rect, font: &Font) -> Vec2 {
         let row_h = self.effective_line_height(font);
         let content_h = self.total_visual_rows(bounds, font) as f32 * row_h;
-        let max_y = (content_h - bounds.height + row_h * 2.0).max(0.0);
+        let mut max_y = (content_h - bounds.height + row_h * 2.0).max(0.0);
+        if self.scroll_past_end && max_y > 0.0 {
+            max_y = max_y.max(content_h - row_h);
+        }
         if self.word_wrap {
             return Vec2::new(0.0, max_y);
         }
@@ -2633,9 +2665,9 @@ impl CodeEditor {
             cache.bracket_version = doc_ver;
             cache.bracket_caret = caret;
             cache.bracket_language = Some(self.language);
-            cache.bracket_pair = compute_bracket_pair(&self.doc, |l| self.line_spans(l));
+            cache.bracket_pair = compute_bracket_pair(&self.doc, |l| self.line_spans(l), BRACKETS_SEEN);
             cache.bracket_scope = if self.bracket_scope_guides {
-                compute_bracket_scope(&self.doc, |l| self.line_spans(l), self.language)
+                compute_bracket_scope(&self.doc, |l| self.line_spans(l), BRACKETS_SEEN)
             } else {
                 None
             };
@@ -2655,6 +2687,9 @@ impl CodeEditor {
         // Outside of the rows the nearest of them is meant. Those beyond it come as the text scrolls.
         let row = pos_px.y.clamp(seen.y, (seen.bottom() - 1.0).max(seen.y));
         let pos = self.pointer_position(bounds, font, Vec2::new(pos_px.x, row));
+        if self.pull_text(pos, pos_px) {
+            return;
+        }
         let anchor = self.drag_anchor.unwrap_or(pos);
         if self.click_count == 2 {
             let (ws, we) = self.drag_word.unwrap_or((anchor, anchor));
@@ -3058,6 +3093,9 @@ impl Widget for CodeEditor {
     fn cursor(&self, bounds: Rect, point: Vec2) -> Option<Cursor> {
         if self.is_scrubbing() {
             return Some(Cursor::ResizeHorizontal);
+        }
+        if self.is_pulling_text() {
+            return Some(Cursor::Default);
         }
         if let Some((content, full)) = self.room_content_at(bounds, point) {
             return Some(content.cursor(full, point).unwrap_or(Cursor::Default));
@@ -3503,6 +3541,7 @@ impl Widget for CodeEditor {
                 }
 
                 canvas.clipped(text_viewport, |c| {
+                    self.paint_marks(c, line, (vis_start, vis_end), &row, (y, row_h), theme);
                     if self.doc.has_selection() {
                         self.paint_selection_range(
                             c,
@@ -3849,6 +3888,8 @@ impl Widget for CodeEditor {
                         );
                     }
 
+                    let range = (vrow.start_col, vrow.end_col, vrow.is_last_row_of_line);
+                    self.paint_text_drag(c, line, range, &row, (y, row_h), theme);
                     if ctx.focused && self.caret_visible {
                         let draw_if_in_row = |cc: &mut Canvas, pos: TextPosition, primary: bool| {
                             if pos.line != line {
@@ -4152,6 +4193,7 @@ impl Widget for CodeEditor {
         if self.tick_fold_alpha(dt) {
             ctx.redraw();
         }
+        self.note_carets();
         self.tick_reveal(ctx);
         if ctx.bounds.height > 0. && self.scroll_ease_y.is_active() {
             let font = self.editor_font(&ctx.font);
@@ -4288,6 +4330,7 @@ impl Widget for CodeEditor {
                 self.caret_look.replaying = false;
             }
         }
+        self.note_carets();
         // The caret stays lit while it is moved or typed with
         if matches!(
             event.event,
@@ -4343,6 +4386,7 @@ impl Widget for CodeEditor {
             self.composition_text.clear();
             self.composition_cursor = None;
             self.dragging = false;
+            self.text_drag = None;
             self.minimap_dragging = false;
             self.held_bar = None;
             self.caret_visible = false;
@@ -4470,6 +4514,18 @@ impl Widget for CodeEditor {
                 }
                 _ => {}
             }
+        }
+
+        if self.is_pulling_text()
+            && let InputEvent::Key { key: Key::Escape, down: true, .. } = &event.event
+        {
+            // The text stays where it was.
+            self.text_drag = None;
+            self.dragging = false;
+            ctx.release();
+            ctx.consume();
+            ctx.redraw();
+            return;
         }
 
         self.refresh_prediction();
@@ -4744,6 +4800,12 @@ impl Widget for CodeEditor {
                                     let anchor = self.doc.anchor();
                                     self.doc.select_column(anchor, pos);
                                     self.drag_anchor = Some(anchor);
+                                } else if !mods.shift
+                                    && !mods.control
+                                    && p.button == MouseButton::Left
+                                    && self.hold_text(pos, p.position)
+                                {
+                                    self.drag_anchor = None;
                                 } else {
                                     self.doc.move_to(pos, mods.shift);
                                     self.drag_anchor =
@@ -4794,6 +4856,8 @@ impl Widget for CodeEditor {
                     }
                     Phase::Up => {
                         if self.dragging || self.minimap_dragging || self.held_bar.is_some() {
+                            let mods = event.modifiers;
+                            self.drop_text(if cfg!(target_os = "macos") { mods.alt } else { mods.control });
                             self.dragging = false;
                             self.minimap_dragging = false;
                             self.held_bar = None;

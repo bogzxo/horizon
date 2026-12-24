@@ -876,7 +876,7 @@ impl CodeEditor {
     /// Puts the caret at the partner of the bracket it touches, on the same side of it. `false`
     /// where it touches none.
     pub fn go_to_bracket(&mut self) -> bool {
-        let Some((here, there)) = compute_bracket_pair(&self.doc, |line| self.line_spans(line))
+        let Some((here, there)) = compute_bracket_pair(&self.doc, |line| self.line_spans(line), usize::MAX)
         else {
             return false;
         };

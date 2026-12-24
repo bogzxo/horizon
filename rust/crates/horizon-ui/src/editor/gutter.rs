@@ -24,6 +24,8 @@ impl BreakpointMark {
     pub const CONDITIONAL: Self = Self(1);
     pub const LOG: Self = Self(2);
     pub const DISABLED: Self = Self(4);
+    /// The program runs and has no code there to stop at.
+    pub const UNBOUND: Self = Self(8);
 
     pub const fn contains(self, other: Self) -> bool {
         other.0 != 0 && self.0 & other.0 == other.0
@@ -973,7 +975,8 @@ impl CodeEditor {
 
         // Lane 2: Breakpoint / conditional / logpoint dot, lightbulb, or diagnostic mark.
         if breakpoint && !mark.is_plain() {
-            paint_breakpoint_mark(canvas, centre, side, mark, red, theme.surface);
+            let colour = if mark.contains(BreakpointMark::UNBOUND) { theme.muted } else { red };
+            paint_breakpoint_mark(canvas, centre, side, mark, colour, theme.surface);
         } else if let Some((_, preferred)) = action.filter(|_| !breakpoint) {
             paint_lightbulb(canvas, centre, side, preferred, amber);
             self.gutter.action_bounds.set(Some(slot));
@@ -1097,7 +1100,7 @@ fn paint_breakpoint_mark(
     cut: Color,
 ) {
     let r = side * 0.4;
-    let off = mark.contains(BreakpointMark::DISABLED);
+    let off = mark.contains(BreakpointMark::DISABLED) || mark.contains(BreakpointMark::UNBOUND);
     let ring = (side * 0.1).max(1.2);
     if mark.contains(BreakpointMark::LOG) {
         let diamond = [

@@ -1,0 +1,203 @@
+//! The marks behind the symbol the caret is on wherever else it is used, and behind the other places of the text
+//! that is selected.
+use super::shaped::Row;
+use super::CodeEditor;
+use crate::Theme;
+use horizon_core::Rect;
+use horizon_graphics::{Canvas, Color};
+use horizon_text::TextPosition;
+
+/// A longer selection is a piece of code, and nobody looks for the same one again by selecting it.
+const LONGEST_SELECTION: usize = 200;
+
+/// A place where a symbol is used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SymbolMark {
+    pub start: TextPosition,
+    pub end: TextPosition,
+    /// Something is written to it there.
+    pub writes: bool,
+}
+
+#[derive(Default)]
+pub(super) struct Marks {
+    symbol: Option<Symbol>,
+}
+
+struct Symbol {
+    version: u64,
+    /// The word the caret was on.
+    word: (TextPosition, TextPosition),
+    /// In order. `None` marks the word itself wherever it is written.
+    places: Option<Vec<SymbolMark>>,
+}
+
+fn is_word(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
+/// Where `needle` is in a line, as a word of its own if `whole`.
+fn finds<'a>(line: &'a str, needle: &'a str, whole: bool) -> impl Iterator<Item = (usize, usize)> + 'a {
+    line.match_indices(needle).map(|(at, found)| (at, at + found.len())).filter(move |&(from, to)| {
+        !whole || !line[..from].ends_with(is_word) && !line[to..].starts_with(is_word)
+    })
+}
+
+impl CodeEditor {
+    /// The word that a lone caret is on. Numbers are none.
+    pub fn word_at_caret(&self) -> Option<(TextPosition, TextPosition)> {
+        if self.doc.has_selection() || self.doc.has_extra_carets() {
+            return None;
+        }
+        let caret = self.doc.caret();
+        let (start, end) = self.doc.word_at(caret);
+        let word = &self.doc.line_at(caret.line)[start..end];
+        let named = word.chars().next().is_some_and(|ch| !ch.is_numeric());
+        named.then(|| (TextPosition::new(caret.line, start), TextPosition::new(caret.line, end)))
+    }
+
+    /// Whether the marks are for the word the caret is on now.
+    pub fn symbol_is_marked(&self) -> bool {
+        self.shown_symbol().is_some()
+    }
+
+    fn shown_symbol(&self) -> Option<&Symbol> {
+        let symbol = self.marks.symbol.as_ref()?;
+        (symbol.version == self.doc.version() && self.word_at_caret() == Some(symbol.word)).then_some(symbol)
+    }
+
+    /// Marks the places a language server says the symbol at the caret is used at, or with `None` every place its
+    /// word is written at. The marks go as soon as the caret leaves the word.
+    pub fn mark_symbol(&mut self, places: Option<Vec<SymbolMark>>) {
+        let places = places.map(|mut places| {
+            places.sort_by_key(|mark| (mark.start, mark.end));
+            places
+        });
+        let version = self.doc.version();
+        self.marks.symbol = self.word_at_caret().map(|word| Symbol { version, word, places });
+        self.annotations.request_redraw();
+    }
+
+    pub fn clear_symbol_marks(&mut self) {
+        if self.marks.symbol.take().is_some() {
+            self.annotations.request_redraw();
+        }
+    }
+
+    /// The marked pieces of a line, each with whether it is written there.
+    pub fn symbol_marks_on(&self, line: usize) -> Vec<(usize, usize, bool)> {
+        let Some(symbol) = self.shown_symbol() else {
+            return Vec::new();
+        };
+        let text = self.doc.line_at(line);
+        let Some(places) = &symbol.places else {
+            let (start, end) = symbol.word;
+            let word = &self.doc.line_at(start.line)[start.column..end.column];
+            return finds(text, word, true).map(|(from, to)| (from, to, false)).collect();
+        };
+        let first = places.partition_point(|mark| mark.end.line < line);
+        places[first..]
+            .iter()
+            .take_while(|mark| mark.start.line <= line)
+            .map(|mark| {
+                let from = if mark.start.line == line { mark.start.column } else { 0 };
+                let to = if mark.end.line == line { mark.end.column } else { text.len() };
+                (from.min(text.len()), to.min(text.len()), mark.writes)
+            })
+            .collect()
+    }
+
+    /// The other places of a line that say the same as what is selected.
+    pub fn selection_marks_on(&self, line: usize) -> Vec<(usize, usize)> {
+        let (start, end) = (self.doc.selection_start(), self.doc.selection_end());
+        if start.line != end.line || !(1..=LONGEST_SELECTION).contains(&(end.column - start.column)) {
+            return Vec::new();
+        }
+        let said = &self.doc.line_at(start.line)[start.column..end.column];
+        // One letter or a bracket is everywhere, and more than that is not what is looked for.
+        if said.trim().is_empty() || said.chars().nth(1).is_none() {
+            return Vec::new();
+        }
+        let selected = |from: TextPosition, to: TextPosition| {
+            let more = self.doc.extra_carets().iter().any(|at| at.start() < to && at.end() > from);
+            more || start < to && end > from
+        };
+        finds(self.doc.line_at(line), said, false)
+            .filter(|&(from, to)| !selected(TextPosition::new(line, from), TextPosition::new(line, to)))
+            .collect()
+    }
+
+    pub(super) fn paint_marks(
+        &self,
+        canvas: &mut Canvas,
+        line: usize,
+        (row_start, row_end): (usize, usize),
+        row: &Row,
+        (y, row_h): (f32, f32),
+        theme: &Theme,
+    ) {
+        let mut mark = |from: usize, to: usize, color: Color| {
+            let (from, to) = (from.max(row_start), to.min(row_end));
+            if from < to {
+                for (x, width) in row.boxes(from, to) {
+                    canvas.rounded_rect(Rect::new(x, y + 1.0, width, (row_h - 2.0).max(2.0)), 3.0, color);
+                }
+            }
+        };
+        for (from, to) in self.selection_marks_on(line) {
+            mark(from, to, theme.selection.with_alpha(theme.selection.a * 0.55));
+        }
+        for (from, to, writes) in self.symbol_marks_on(line) {
+            let color = if writes { theme.accent.with_alpha(0.26) } else { theme.text.with_alpha(0.11) };
+            mark(from, to, color);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(line: usize, column: usize) -> TextPosition {
+        TextPosition::new(line, column)
+    }
+
+    #[test]
+    fn the_word_at_the_caret_is_marked_until_the_caret_leaves_it() {
+        let mut editor = CodeEditor::new("let max = 1;\nmax + maximum + max");
+        editor.document_mut().move_to(at(0, 5), false);
+        assert!(editor.symbol_marks_on(1).is_empty(), "nobody asked yet");
+        editor.mark_symbol(None);
+        assert_eq!(editor.symbol_marks_on(1), [(0, 3, false), (16, 19, false)]);
+        editor.document_mut().move_to(at(0, 7), false);
+        assert_eq!(editor.symbol_marks_on(1).len(), 2, "still the same word");
+        editor.document_mut().move_to(at(0, 1), false);
+        assert!(editor.symbol_marks_on(1).is_empty());
+        editor.document_mut().move_to(at(0, 5), false);
+        editor.mark_symbol(None);
+        editor.document_mut().insert("i");
+        assert!(editor.symbol_marks_on(1).is_empty(), "the text is another");
+    }
+
+    #[test]
+    fn the_places_of_a_server_come_before_the_word() {
+        let mut editor = CodeEditor::new("let max = 1;\nmax + self.max\nmax = 2");
+        editor.document_mut().move_to(at(0, 4), false);
+        let mark = |line, from, to, writes| SymbolMark { start: at(line, from), end: at(line, to), writes };
+        editor.mark_symbol(Some(vec![mark(2, 0, 3, true), mark(1, 0, 3, false), mark(0, 4, 7, true)]));
+        assert!(editor.symbol_is_marked());
+        assert_eq!(editor.symbol_marks_on(0), [(4, 7, true)]);
+        assert_eq!(editor.symbol_marks_on(1), [(0, 3, false)]);
+        assert_eq!(editor.symbol_marks_on(2), [(0, 3, true)]);
+    }
+
+    #[test]
+    fn what_is_selected_is_marked_where_it_is_said_again() {
+        let mut editor = CodeEditor::new("a.go() + b.go()\n.go .go");
+        editor.document_mut().select(at(0, 1), at(0, 4));
+        assert_eq!(editor.selection_marks_on(0), [(10, 13)]);
+        assert_eq!(editor.selection_marks_on(1), [(0, 3), (4, 7)]);
+        editor.document_mut().select(at(0, 1), at(0, 2));
+        assert!(editor.selection_marks_on(1).is_empty(), "one letter is everywhere");
+    }
+}

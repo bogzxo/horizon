@@ -48,6 +48,17 @@ impl CodeEditor {
         });
     }
 
+    /// Whether tags are written in this file, `Some(true)` when it is a script that has them beside its code.
+    pub(super) fn has_tags(&self) -> Option<bool> {
+        let ends = |endings: &[&str]| {
+            matches!(&self.selection, Selection::File { path, .. } if endings.iter().any(|end| path.ends_with(end)))
+        };
+        if matches!(self.language, Language::Html | Language::Xml) || ends(&[".vue", ".svelte"]) {
+            return Some(false);
+        }
+        ends(&[".tsx", ".jsx"]).then_some(true)
+    }
+
     pub(super) fn select_syntax(&mut self, selection: Selection) {
         self.selection = selection;
         self.refresh_selection(true);

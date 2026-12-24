@@ -330,6 +330,9 @@ impl CodeEditor {
         let before = self.doc.caret();
         let version = self.doc.version();
         self.doc.type_char(ch);
+        if ch == '>' && let Some(script) = self.has_tags() {
+            self.doc.close_tag(script);
+        }
         self.sync_inlays();
         if matches && let Some(mut p) = self.prediction.take() {
             let at = self.doc.caret();
@@ -343,7 +346,7 @@ impl CodeEditor {
                     '(' => Some(')'),
                     '[' => Some(']'),
                     '{' => Some('}'),
-                    '\'' | '"' => Some(ch),
+                    '\'' | '"' | '`' => Some(ch),
                     _ => None,
                 }
                 && self.doc.line_at(at.line)[at.column..].starts_with(close)

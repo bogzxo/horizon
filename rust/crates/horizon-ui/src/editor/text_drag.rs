@@ -1,0 +1,123 @@
+//! Selected text pulled to another place with the mouse. With Ctrl held where it is let go a copy lands there.
+
+use glam::Vec2;
+use horizon_core::Rect;
+use horizon_graphics::Canvas;
+use horizon_text::TextPosition;
+
+use super::CodeEditor;
+use super::shaped::Row;
+use crate::Theme;
+
+/// How far the pointer goes before a press on selected text is a pull and no longer a click.
+const PULL_FROM: f32 = 5.0;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct TextDrag {
+    pressed: Vec2,
+    at: TextPosition,
+    /// Where the text would land. `None` while it is still a click.
+    lands: Option<TextPosition>,
+}
+
+impl CodeEditor {
+    /// Takes hold of the selected text when the press at `at` is on it.
+    pub(super) fn hold_text(&mut self, at: TextPosition, pressed: Vec2) -> bool {
+        let (start, end) = (self.doc.selection_start(), self.doc.selection_end());
+        let on_it = start < end && at >= start && at < end;
+        if self.read_only || self.doc.has_extra_carets() || !on_it {
+            return false;
+        }
+        self.text_drag = Some(TextDrag { pressed, at, lands: None });
+        true
+    }
+
+    /// The pointer went on to `to` with text in it. `false` when it holds none.
+    pub(super) fn pull_text(&mut self, to: TextPosition, point: Vec2) -> bool {
+        let Some(drag) = &mut self.text_drag else {
+            return false;
+        };
+        if drag.lands.is_some() || (point - drag.pressed).length() >= PULL_FROM {
+            drag.lands = Some(to);
+        }
+        true
+    }
+
+    /// The button was let go. A press that never moved puts the caret there, as any other does.
+    pub(super) fn drop_text(&mut self, copy: bool) {
+        let Some(drag) = self.text_drag.take() else {
+            return;
+        };
+        match drag.lands {
+            None => self.doc.move_to(drag.at, false),
+            Some(to) => {
+                if self.doc.move_selected_text(to, copy) {
+                    self.after_edit();
+                }
+            }
+        }
+    }
+
+    pub(super) fn is_pulling_text(&self) -> bool {
+        self.text_drag.is_some_and(|drag| drag.lands.is_some())
+    }
+
+    /// The line where the text would land.
+    pub(super) fn paint_text_drag(
+        &self,
+        canvas: &mut Canvas,
+        line: usize,
+        (start, end, last): (usize, usize, bool),
+        row: &Row,
+        (y, row_h): (f32, f32),
+        theme: &Theme,
+    ) {
+        let Some(to) = self.text_drag.and_then(|drag| drag.lands).filter(|to| to.line == line) else {
+            return;
+        };
+        if to.column >= start && (to.column < end || last && to.column == end) {
+            let x = row.x_at(to.column, self.affinity(to));
+            canvas.fill_rect(Rect::new(x - 1.0, y, 2.0, row_h), theme.text.with_alpha(0.8));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn at(line: usize, column: usize) -> TextPosition {
+        TextPosition::new(line, column)
+    }
+
+    fn holding() -> CodeEditor {
+        let mut editor = CodeEditor::new("one two\nthree");
+        editor.document_mut().select(at(0, 0), at(0, 4));
+        assert!(!editor.hold_text(at(0, 4), Vec2::ZERO), "behind the selection");
+        assert!(editor.hold_text(at(0, 1), Vec2::ZERO));
+        editor
+    }
+
+    #[test]
+    fn selected_text_lands_where_it_is_let_go() {
+        let mut editor = holding();
+        assert!(editor.pull_text(at(1, 5), Vec2::new(40.0, 20.0)));
+        assert!(editor.is_pulling_text());
+        editor.drop_text(false);
+        assert_eq!(editor.document().text(), "two\nthreeone ");
+        let mut editor = holding();
+        editor.pull_text(at(1, 0), Vec2::new(0.0, 20.0));
+        editor.drop_text(true);
+        assert_eq!(editor.document().text(), "one two\none three");
+    }
+
+    #[test]
+    fn a_click_on_the_selection_puts_the_caret_there() {
+        let mut editor = holding();
+        editor.pull_text(at(0, 1), Vec2::new(2.0, 1.0));
+        editor.drop_text(false);
+        assert_eq!(editor.document().text(), "one two\nthree");
+        assert!(!editor.document().has_selection());
+        assert_eq!(editor.caret_position(), at(0, 1));
+    }
+}
