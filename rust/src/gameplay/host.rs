@@ -1036,6 +1036,10 @@ impl GameplayHost {
         project: ScriptProject,
         assets: Option<SceneAssets>,
     ) -> Result<Self, GameplayError> {
+        if !project.unreadable.is_empty() {
+            let told = project.unreadable.iter().map(|path| format!("{path}: this is no UTF-8 text"));
+            return Err(GameplayError::Compile(told.collect()));
+        }
         let program = compile(&project.scripts, &Rules::of(&project))?;
         let catalog = catalog_of(&program);
         let globals = prelude_globals(&program);

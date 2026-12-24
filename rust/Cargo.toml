@@ -114,6 +114,8 @@ serde.workspace = true
 glam.workspace = true
 bytemuck.workspace = true
 web-time = "1"
+# Paths as people write them, without the `\\?\` of Windows.
+dunce = "1"
 wgpu.workspace = true
 winit = "0.30"
 thiserror = "2"

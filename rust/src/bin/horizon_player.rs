@@ -738,9 +738,31 @@ struct Loaded {
     dt: f32,
 }
 
+/// Why nobody knows which scene a project starts with.
+#[cfg(feature = "scripting")]
+fn why_no_scene(project: &std::path::Path) -> String {
+    let path = project.join("project.hor");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return format!("'{}' is no project, it has no file project.hor", project.display());
+        }
+        Err(error) => return format!("{}: {error}", path.display()),
+    };
+    let module = hidl_compiler::Module { path: "project.hor", source: &text };
+    match hidl_compiler::packages::parse_manifest(module) {
+        Ok(_) => format!("{} names no entry_scene, and there is no --scene", path.display()),
+        Err(wrong) => {
+            let line = 1 + text[..wrong.start.min(text.len())].matches('\n').count();
+            format!("{}:{line}: {} {}", path.display(), wrong.code, wrong.message)
+        }
+    }
+}
+
 /// The scene of a project folder, as a path in it.
 fn scene_in(project: &std::path::Path, scene: &str) -> Result<String, Box<dyn std::error::Error>> {
-    let path = project.join(scene).canonicalize()?;
+    let path = project.join(scene);
+    let path = dunce::canonicalize(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     let relative = path.strip_prefix(project).map_err(|_| "scene path must be inside the project")?;
     Ok(relative.to_str().ok_or("scene path must be UTF-8")?.replace('\\', "/"))
 }
@@ -773,11 +795,12 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         }
         files
     } else {
-        let project = options.project.as_ref().ok_or("missing --project")?.canonicalize()?;
+        let project = options.project.as_ref().ok_or("missing --project")?;
+        let project = dunce::canonicalize(project)?;
         let files = DirFiles(project.clone());
         let scene = match &options.scene {
             Some(scene) => scene_in(&project, scene)?,
-            None => entry_scene_from_manifest(&files).ok_or("missing --scene (and project.hor has no entry_scene)")?,
+            None => entry_scene_from_manifest(&files).ok_or_else(|| why_no_scene(&project))?,
         };
         let manifest = files.read("project.hor").ok().and_then(|bytes| String::from_utf8(bytes).ok());
         let mut scripts = ScriptProject::scan(&files);
@@ -794,7 +817,8 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
     };
     #[cfg(not(feature = "scripting"))]
     let files = {
-        let project = options.project.as_ref().ok_or("missing --project")?.canonicalize()?;
+        let project = options.project.as_ref().ok_or("missing --project")?;
+        let project = dunce::canonicalize(project)?;
         let scene = scene_in(&project, options.scene.as_ref().ok_or("missing --scene")?)?;
         Files { source: Arc::new(DiskSource::with_root(project)), scene, name: None }
     };
@@ -959,7 +983,7 @@ fn emit_hni(options: &Options, output: &std::path::Path) -> Result<(), Box<dyn s
     let started = std::time::Instant::now();
     let project = match (&options.pack, &options.project) {
         (Some(pack), _) => ScriptProject::scan(&open_pack(pack)?),
-        (None, Some(project)) => ScriptProject::scan(&DirFiles(project.canonicalize()?)),
+        (None, Some(project)) => ScriptProject::scan(&DirFiles(dunce::canonicalize(project)?)),
         (None, None) => return Err("missing --project or --pack".into()),
     };
     if project.scripts.is_empty() {

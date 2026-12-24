@@ -351,6 +351,8 @@ impl PackSource {
 #[derive(Clone, Debug, Default)]
 pub struct ScriptProject {
     pub scripts: Vec<ScriptSource>,
+    /// Scripts that are no text, by their paths. A game doesn't start with one.
+    pub unreadable: Vec<String>,
     /// `(name, project path)`: a prefab file's stem and where it is.
     pub prefabs: Vec<(String, String)>,
     /// The same of the scenes, for `change_scene`.
@@ -377,10 +379,14 @@ impl ScriptProject {
     pub fn scan(files: &dyn ProjectFiles) -> Self {
         let names = files.list();
         let left_out = |path: &str| path.split('/').any(files::is_left_out);
+        let mut unreadable = Vec::new();
         let scripts = files::scripts(names.iter().map(String::as_str))
             .into_iter()
             .filter_map(|name| {
-                let text = String::from_utf8(files.read(name).ok()?).ok()?;
+                let Ok(text) = String::from_utf8(files.read(name).ok()?) else {
+                    unreadable.push(name.to_owned());
+                    return None;
+                };
                 // A document's own header makes it a layout or a scene, not a script.
                 let first = text
                     .lines()
@@ -399,6 +405,7 @@ impl ScriptProject {
         let manifest = read("project.hor").unwrap_or_default();
         Self {
             scripts,
+            unreadable,
             prefabs,
             scenes,
             is_3d,
@@ -566,5 +573,20 @@ mod tests {
         let paths: Vec<&str> = scanned.scripts.iter().map(|s| s.path.as_str()).collect();
         assert_eq!(paths, vec!["Game.hor"]);
         assert_eq!(scanned.prefabs.len(), 1);
+    }
+
+    #[test]
+    fn a_script_that_is_no_text_is_named() {
+        struct Latin;
+        impl ProjectFiles for Latin {
+            fn list(&self) -> Vec<String> {
+                vec!["scripts/Coin.hor".into()]
+            }
+            fn read(&self, _path: &str) -> io::Result<Vec<u8>> {
+                Ok(b"// gr\xfcn\n".to_vec())
+            }
+        }
+        let refused = super::super::GameplayHost::for_project(ScriptProject::scan(&Latin), None).err().unwrap();
+        assert!(refused.to_string().contains("scripts/Coin.hor: this is no UTF-8 text"), "{refused}");
     }
 }
