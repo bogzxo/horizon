@@ -689,6 +689,8 @@ impl Work {
         }
         let Some(copy) = self.free_copy(gpu) else { return };
         self.list_open(passes);
+        // The rounds may have changed since its first face, and then the others would be drawn in another way.
+        self.current = self.current.filter(|(index, _)| self.probes[*index as usize].looks == self.looking);
         self.copies[copy].spans = self.current.is_some();
         for _ in 0..faces.min((ANSWERS as u32) * FACES) {
             let Some((index, face)) = self.current.take().or_else(|| Some((self.choose()?, 0)))
