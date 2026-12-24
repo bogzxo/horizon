@@ -30,6 +30,7 @@ mod grass;
 mod ground;
 mod help;
 mod limbs;
+mod particles;
 mod registry;
 mod shapes;
 mod snapshot;
@@ -44,6 +45,7 @@ pub(crate) use ground::GroundAsked;
 pub use ground::{Ground3D, GroundFrame, GroundLayer3D, GroundMasks3D, GroundPaint, GroundPart3D, GroundUnder, PixelRect};
 pub use help::field_help;
 pub use limbs::{FootPlacement3D, Limbs3D};
+pub use particles::{ParticleBlend3D, ParticleEmitter3D, ParticleLands3D, ParticleLook3D, ParticleShape3D};
 pub(crate) use registry::register;
 pub use shapes::{MeshShapes3D, block_tree, provide_collision};
 pub use snapshot::register_snapshot_codecs;
@@ -939,7 +941,7 @@ macro_rules! placed {
 }
 placed!(
     Material3D, Ground3D, GroundLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D, WorldEnvironment3D, ReflectionProbe3D,
-    LightProbeVolume3D, GrassField3D, Camera3D, AudioSource3D, AudioListener3D
+    LightProbeVolume3D, GrassField3D, ParticleEmitter3D, Camera3D, AudioSource3D, AudioListener3D
 );
 
 impl Component for NaniteMesh3D {

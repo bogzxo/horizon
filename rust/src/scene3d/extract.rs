@@ -12,7 +12,7 @@ use crate::assets3d::{AssetPath, Keep};
 use crate::blockout3d::csg::BlockTree;
 use crate::components3d::{
     AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, DirectionalLight3D, Exposure3D, Grass3D, GrassField3D,
-    Ground3D, GroundMasks3D, LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
+    Ground3D, GroundMasks3D, LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ParticleEmitter3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
     ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WindKind3D, WorldEnvironment3D, behind_the_pivot, block_tree,
 };
 use crate::core::Color;
@@ -39,6 +39,7 @@ use super::uses::{UseTable, UsesId};
 use visits::{Passed, Visits, is_listed, put};
 
 mod bones;
+mod particles;
 mod plants;
 mod visits;
 
@@ -248,6 +249,8 @@ pub struct Extractor3D {
     grass: Vec<(ComponentId, Vec3)>,
     /// What each of them stands on. A list stays the same one as long as it says the same.
     earths: Vec<Arc<[Earth]>>,
+    /// What emitters of particles have thrown so far.
+    flows: particles::Flows,
     /// The sources of sound that are switched on, and where they are. The first entity that listens, too.
     sounds: Vec<(ComponentId, Affine3)>,
     listener: Option<EntityId>,
@@ -282,6 +285,7 @@ impl Extractor3D {
         if self.meshes.set_library(library) {
             self.textures.set_library(library);
             self.uses = UseTable::default();
+            self.flows.forget_textures();
             self.sights.fill(None);
             self.light = library.and_then(Meshes3D::light);
             for slot in self.slots.iter_mut().flatten() {
@@ -306,10 +310,16 @@ impl Extractor3D {
         self.covered = on;
     }
 
-    /// Whether the last frame had wind and something that moves in it. An editor that rests as long as nothing happens
+    /// Whether the last frame had particles, or wind and something that moves in it. An editor that rests as long as nothing happens
     /// goes on drawing then, and counts the seconds for [`set_time`](Self::set_time) itself.
     pub fn sways(&self) -> bool {
-        self.windy
+        self.windy || self.flows.flows()
+    }
+
+    /// Whether the last frame had particles that land on something. In a world that nobody plays physics has to be told of its
+    /// colliders for them, see [`Grass3D::find_ground`].
+    pub fn needs_ground(&self) -> bool {
+        self.flows.lands
     }
 
     /// Whether something isn't drawn yet as it should be, because a mesh or texture isn't ready.
@@ -501,6 +511,7 @@ impl Extractor3D {
         self.probes.clear();
         self.light_probes.clear();
         self.grass.clear();
+        self.flows.listed.clear();
         self.sounds.clear();
         self.listener = None;
         {
@@ -562,6 +573,10 @@ impl Extractor3D {
 
         self.find_earths(world);
 
+        let camera = views.first().and_then(|view| view.camera).or(own.map(|(_, camera)| camera)).map(|camera| camera.position);
+        let around = particles::Around { world, time: self.time, look, camera, drawn, cut };
+        self.flows.go_on(&around, &mut self.materials, &mut self.textures, &mut self.uses, &mut self.used);
+
         let moved = self.ring.advance();
         for gap in [0, 8, 64, u32::MAX] {
             ranges(&self.dirty, gap, moved);
@@ -575,6 +590,7 @@ impl Extractor3D {
             out.lights.extend_from_slice(&self.lights);
             out.probes.extend_from_slice(&self.probes);
             out.light_probes.extend_from_slice(&self.light_probes);
+            out.emitters.extend_from_slice(&self.flows.out);
             if let Some(grown) = world.resources.get::<Grass3D>() {
                 let fields = self.grass.iter().zip(&self.earths);
                 out.grass.extend(fields.filter_map(|((field, _), earths)| {
@@ -940,6 +956,10 @@ impl Extractor3D {
                     && self.grass.last().is_none_or(|(last, _)| last.owner != id)
                 {
                     self.grass.push((info.id, matrix.translation.into()));
+                }
+            } else if kind == TypeId::of::<ParticleEmitter3D>() {
+                if let (true, Some(matrix)) = place() {
+                    self.flows.listed.push((info.id, matrix));
                 }
             } else if kind == TypeId::of::<AudioSource3D>() && walk.world.hierarchy_enabled(id) {
                 if let Some(matrix) = place().1 {

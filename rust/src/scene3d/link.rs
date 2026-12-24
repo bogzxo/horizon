@@ -14,6 +14,7 @@ use crate::core::threading::WorkScheduler;
 use crate::core::Stopwatch;
 use crate::graphics::GraphicsDevice;
 use crate::render3d::grass::GrassField;
+use crate::render3d::particles::Emitter;
 use crate::render3d::memory::CardMemory;
 use crate::render3d::nanite::gpu::{GpuEnvironment, GpuLight, GpuMaterial};
 use crate::render3d::wind::Wind;
@@ -333,6 +334,7 @@ struct Shine {
     worn: Vec<u32>,
     environment: GpuEnvironment,
     grass: Vec<GrassField>,
+    emitters: Vec<Emitter>,
 }
 
 impl Shine {
@@ -353,11 +355,16 @@ impl Shine {
         if grass {
             self.grass.clone_from(&world.grass);
         }
+        let particles = self.emitters != world.emitters;
+        if particles {
+            self.emitters.clone_from(&world.emitters);
+        }
         differ(&mut self.lights, &world.lights)
             | differ(&mut self.materials, &world.materials)
             | differ(&mut self.worn, &world.instance_materials)
             | environment
             | grass
+            | particles
     }
 }
 

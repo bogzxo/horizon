@@ -37,6 +37,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "reflection-probe-3d": ReflectionProbe3D,
         "light-probe-volume-3d": LightProbeVolume3D,
         "grass-field-3d": GrassField3D,
+        "particle-emitter-3d": ParticleEmitter3D,
         "camera-3d": Camera3D,
         "spring-arm-3d": SpringArm3D,
         "rigid-body-3d": RigidBody3D,
