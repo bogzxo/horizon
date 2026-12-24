@@ -27,6 +27,16 @@ pub const MOST_PARTS: usize = 32;
 const REST: f32 = 0.5;
 const NEAR: f32 = 0.03;
 const TURN: f32 = 0.2;
+/// A figure that touches something and whose parts are all slower than this, in metres and radians a second, for longer than
+/// `CREEPS` seconds only rocks where it lies. Joints that are bent as far as they go push against what the figure lies on and give it back as much speed as it
+/// loses, so within `BRAKES` seconds it gets this much damping on top of its own.
+const SLOW: f32 = 0.5;
+const SLOW_TURN: f32 = 2.5;
+const CREEPS: f32 = 1.0;
+const BRAKES: f32 = 1.0;
+const DRAG: f32 = 30.0;
+/// The damping of a part that falls, of its way and of its turning.
+const DAMPING: [f32; 2] = [0.05, 0.8];
 /// How fast a part turns to where its muscles want it, in radians a second for each radian, and at most.
 const PULL: f32 = 14.0;
 const PULL_MOST: f32 = 12.0;
@@ -101,6 +111,8 @@ pub struct Ragdoll {
     /// Seconds for which it has been lying still, and where the parts were at the beginning of it.
     calm: f32,
     lay: Vec<(Vec3, Quat)>,
+    /// Seconds for which it has been lying somewhere with every part slow.
+    slow: f32,
 }
 
 impl Ragdoll {
@@ -196,8 +208,8 @@ impl State {
                 .pose(part.pose())
                 .linvel(vector(part.velocity))
                 .angvel(vector(part.spin))
-                .linear_damping(0.05)
-                .angular_damping(0.8)
+                .linear_damping(DAMPING[0])
+                .angular_damping(DAMPING[1])
                 .additional_solver_iterations(4)
                 .ccd_enabled(true);
             let body = self.sim.bodies.insert(builder);
@@ -288,7 +300,7 @@ impl State {
         }
     }
 
-    /// After a step: sees who lies still, and takes the characters along.
+    /// After a step: sees who lies still, brakes who only rocks, and takes the characters along.
     pub fn watch_ragdolls(&mut self, dt: f32) {
         for ragdoll in self.ragdolls.values_mut() {
             let bodies = ragdoll.parts.iter().filter_map(|part| self.sim.bodies.get(part.body));
@@ -302,6 +314,28 @@ impl State {
                 ragdoll.lay.clear();
                 ragdoll.lay.extend(places);
                 ragdoll.calm = 0.0;
+            }
+            let mut bodies = ragdoll.parts.iter().filter_map(|part| self.sim.bodies.get(part.body));
+            let slow = bodies.all(|body| {
+                vec3(body.linvel()).length_squared() < SLOW * SLOW && vec3(body.angvel()).length_squared() < SLOW_TURN * SLOW_TURN
+            });
+            // One that floats goes on as slowly as it likes.
+            let lies = |part: &Part| {
+                let whose = |collider| self.sim.colliders.get(collider).map_or(0, |collider| collider.user_data as u64);
+                self.sim.narrow.contact_pairs_with(part.collider).any(|pair| {
+                    pair.has_any_active_contact() && whose(pair.collider1) != whose(pair.collider2)
+                })
+            };
+            let slow = slow && ragdoll.parts.iter().any(lies);
+            let before = ragdoll.slow;
+            ragdoll.slow = if slow { (before + dt).min(CREEPS + BRAKES) } else { 0.0 };
+            let drag = |slow: f32| (slow - CREEPS).max(0.0) / BRAKES * DRAG;
+            if drag(before) != drag(ragdoll.slow) {
+                for part in &ragdoll.parts {
+                    let Some(body) = self.sim.bodies.get_mut(part.body) else { continue };
+                    body.set_linear_damping(DAMPING[0] + drag(ragdoll.slow));
+                    body.set_angular_damping(DAMPING[1] + drag(ragdoll.slow));
+                }
             }
         }
         self.follow_ragdolls();
