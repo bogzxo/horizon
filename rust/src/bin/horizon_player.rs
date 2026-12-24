@@ -41,7 +41,7 @@ use horizon::{
 use game::entry_scene_from_manifest;
 use game::{Files, Game, Player, Progress};
 
-const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--pack FILE.hpak] [--bridge ENDPOINT] [--headless-ticks N] [--verify-replay N] [--vm | --no-aot] [--wait-for-debugger] [--emit-hni FILE]\n  --vm, --no-aot  run the scripts on the bytecode VM, not from the game's NativeAOT image\n  --wait-for-debugger  with --bridge, let no tick begin before a debugger said where to stop, for up to 10 s\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni";
+const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--pack FILE.hpak] [--bridge ENDPOINT] [--headless-ticks N] [--verify-replay N] [--vm | --no-aot] [--wait-for-debugger] [--emit-hni FILE] [--emit-shaders FILE]\n  --vm, --no-aot  run the scripts on the bytecode VM, not from the game's NativeAOT image\n  --wait-for-debugger  with --bridge, let no tick begin before a debugger said where to stop, for up to 10 s\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni\n  --emit-shaders  write the shaders that DX12 compiled on this computer in the last days and exit;\n                  as shaders.dxil beside a program they make its first start seconds shorter";
 
 #[derive(Clone)]
 struct Options {
@@ -58,6 +58,8 @@ struct Options {
     wait_for_debugger: bool,
     #[cfg(feature = "scripting")]
     emit_hni: Option<PathBuf>,
+    #[cfg(all(feature = "nanite", target_os = "windows"))]
+    emit_shaders: Option<PathBuf>,
 }
 
 fn options() -> Result<Option<Options>, String> {
@@ -69,6 +71,8 @@ fn options() -> Result<Option<Options>, String> {
     let mut verify_replay = None;
     #[cfg(feature = "scripting")]
     let (mut vm, mut wait_for_debugger, mut emit_hni) = (false, false, None);
+    #[cfg_attr(not(all(feature = "nanite", target_os = "windows")), allow(unused_mut))]
+    let mut emit_shaders: Option<PathBuf> = None;
     let mut args = env::args_os().skip(1);
     while let Some(argument) = args.next() {
         if argument == "--help" || argument == "-h" {
@@ -101,6 +105,11 @@ fn options() -> Result<Option<Options>, String> {
             emit_hni = Some(PathBuf::from(value));
             continue;
         }
+        #[cfg(all(feature = "nanite", target_os = "windows"))]
+        if key == "--emit-shaders" {
+            emit_shaders = Some(PathBuf::from(value));
+            continue;
+        }
         let value = value
             .into_string()
             .map_err(|_| format!("{key} value must be UTF-8"))?;
@@ -122,7 +131,7 @@ fn options() -> Result<Option<Options>, String> {
     if project.is_some() && pack.is_some() {
         return Err("pass either --project or --pack, not both".into());
     }
-    if project.is_none() && pack.is_none() {
+    if project.is_none() && pack.is_none() && emit_shaders.is_none() {
         #[cfg(feature = "scripting")]
         {
             if let Some(found) = Pack::beside_executable() {
@@ -151,6 +160,8 @@ fn options() -> Result<Option<Options>, String> {
         wait_for_debugger,
         #[cfg(feature = "scripting")]
         emit_hni,
+        #[cfg(all(feature = "nanite", target_os = "windows"))]
+        emit_shaders,
     }))
 }
 
@@ -1005,7 +1016,25 @@ fn emit_hni(options: &Options, output: &std::path::Path) -> Result<(), Box<dyn s
     Ok(())
 }
 
+/// Writes the file that a program can have beside it for its first start.
+#[cfg(all(feature = "nanite", target_os = "windows"))]
+fn emit_shaders(output: &std::path::Path) -> Result<(), Box<dyn std::error::Error>> {
+    use horizon::graphics::shader_store;
+    shader_store::keep_in(horizon::desktop::PlatformPaths::cache("Horizon")?.join("shaders"));
+    let shaders = shader_store::recent();
+    if shaders.is_empty() {
+        return Err("no program of the engine drew with DX12 here in the last days".into());
+    }
+    std::fs::write(output, &shaders)?;
+    println!("wrote shaders {} ({} bytes)", output.display(), shaders.len());
+    Ok(())
+}
+
 fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(all(feature = "nanite", target_os = "windows"))]
+    if let Some(output) = &options.emit_shaders {
+        return emit_shaders(output);
+    }
     #[cfg(feature = "scripting")]
     if let Some(output) = &options.emit_hni {
         return emit_hni(&options, output);
