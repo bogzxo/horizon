@@ -1,4 +1,4 @@
-//! The two games of HIDL's guide, `docs/guide` in `hidl`. After each section of a chapter the project has to load
+//! The two games of HIDL's guide, `docs/guide` in `hidl`, and the one of its page for agents. After each section of a chapter the project has to load
 //! and run without a word, and at the end the game is played.
 #![cfg(all(feature = "scripting", feature = "nanite"))]
 
@@ -278,6 +278,47 @@ fn the_3d_game_can_be_won() {
     game.step(&TickInput::default().with("interact", 0.0, true, true));
     assert_eq!(game.field("Door", "door", "open"), Value::Bool(true));
     game.until("out of the yard", 8.0, |game| to(game, 0.0, -13.0), |game| at(game).z < -10.5);
+    assert_eq!(game.said, "");
+}
+
+/// The game that the skill page shows to agents, played until it is lost and once more.
+#[test]
+fn the_game_of_the_skill_can_be_played() {
+    let sections = sections("../../.agents/skills/hidl/SKILL.md");
+    let (_, files) = sections.iter().find(|(title, _)| title == "A game").unwrap();
+    let files = files.iter().filter_map(|(file, text)| Some((file.strip_prefix("stars/")?.to_owned(), text.clone())));
+    let mut game = Game::new("skill", &files.collect());
+    let number = |game: &Game, field: &str| match game.field("Game", "sky", field) {
+        Value::Number(n) => n,
+        other => panic!("{field} is {other:?}"),
+    };
+    let lowest = |game: &Game| {
+        let stars = game.world.entities_with_tag("star").map(|id| game.world.world_position(id).unwrap());
+        stars.min_by(|a, b| a.y.total_cmp(&b.y)).map(|star| star.x)
+    };
+    let after = |game: &Game| {
+        let x = game.world.world_position(game.find("Basket")).unwrap().x;
+        walk(lowest(game).map_or(0.0, |star| (star - x).signum()), false)
+    };
+    game.step(&TickInput::default());
+    while number(&game, "caught") < 5.0 {
+        game.step(&after(&game));
+        assert!(game.host.tick() < 3600 && number(&game, "lost") < 3.0, "{} caught", number(&game, "caught"));
+    }
+    while number(&game, "lost") < 3.0 {
+        let away = if lowest(&game).unwrap_or(1.0) > 0.0 { -1.0 } else { 1.0 };
+        game.step(&walk(away, false));
+        assert!(game.host.tick() < 7200, "nothing is lost");
+    }
+    for _ in 0..120 {
+        game.step(&TickInput::default());
+    }
+    game.step(&walk(0.0, true));
+    game.step(&TickInput::default());
+    assert_eq!((number(&game, "caught"), number(&game, "lost")), (0.0, 0.0), "Space begins it again");
+    game.end();
+    let saved = fs::read_to_string(game.root.join("saves/save.json")).unwrap();
+    assert!(saved.contains("best") && saved.contains("caught"), "{saved}");
     assert_eq!(game.said, "");
 }
 
