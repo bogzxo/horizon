@@ -234,6 +234,11 @@ impl Render3D {
         self.scene.as_ref().is_some_and(|(_, passes)| passes.gi.is_starting())
     }
 
+    /// Whether at least the light probes around the camera have light.
+    pub fn has_first_light(&self) -> bool {
+        self.scene.as_ref().is_some_and(|(_, passes)| passes.gi.has_first_light())
+    }
+
     /// How far the light of the light probes is, from 0 to 1, and whether all of it is done and handed over to be written.
     pub fn light_progress(&self) -> (f32, bool) {
         self.scene.as_ref().map_or((0.0, false), |(_, passes)| (passes.gi.progress(), passes.gi.is_kept()))
