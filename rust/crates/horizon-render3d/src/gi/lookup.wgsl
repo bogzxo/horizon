@@ -1,6 +1,6 @@
 // lookup.wgsl: the indirect light of every pixel, from the probes and outside of their volumes from the sky (plan section
 // 7.3). Alpha is the share of the sky, by which lighting dims the sky's mirror image. Goes after common.wgsl, types.wgsl,
-// the sky's light.wgsl and gi.wgsl.
+// the sky's light.wgsl, volumes.wgsl and gi.wgsl.
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var depth: texture_depth_2d;
 @group(0) @binding(2) var gb_normal: texture_2d<u32>;

@@ -1407,31 +1407,6 @@ fn a_flame_lets_the_probes_rest() {
     });
 }
 
-/// Written out without loops, a pixel finds the same light in its probes.
-#[test]
-#[ignore = "needs a GPU with mesh shaders"]
-fn probes_are_asked_without_a_loop_for_the_same_light() {
-    use crate::trial::SIGHT;
-    Rig::each(module_path!(), "probes_are_asked_without_a_loop_for_the_same_light", |rig| {
-        for (name, (paper, camera)) in [("cornell", cornell()), ("window", window_room()), ("street", street())] {
-            let mut stage = paper.stage(&rig, camera);
-            bake(&rig, &mut stage);
-            let loops = lux(&rig, &stage, &format!("{name}_sight_0"));
-            let mean = loops.iter().map(|l| l.dot(LUMA)).sum::<f32>() / loops.len() as f32;
-            for way in [1.0, 2.0] {
-                SIGHT.set(way);
-                run(&rig, &mut stage, 2);
-                let straight = lux(&rig, &stage, &format!("{name}_sight_{way}"));
-                SIGHT.set(SIGHT.usual);
-                // The light itself eases for ever in its last bits, and half floats round.
-                let most = loops.iter().zip(&straight).map(|(a, b)| (*a - *b).abs().dot(LUMA) / (a.dot(LUMA) + mean * 0.1)).fold(0.0, f32::max);
-                println!("{:6} {name}, sight {way}: {:.3} % off at most", rig.name, most * 100.0);
-                assert!(most < 0.02, "{name} {way}: {most}");
-            }
-        }
-    });
-}
-
 /// With pixels that take turns the light of a picture at rest is the same, and while the camera moves nobody sees who had no turn.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]

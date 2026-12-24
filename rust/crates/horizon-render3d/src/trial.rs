@@ -2,9 +2,9 @@
 //! program and are chosen while it runs.
 //!
 //! A [`Switch`] has a name and a number. Rust reads the number with [`Switch::get`]. A shader has a line such as
-//! `const TRIAL_SIGHT = 0u;`, whose number is put in when the shader is compiled, so a way that isn't chosen costs nothing.
+//! `const TRIAL_TILE_LAMPS = 0u;`, whose number is put in when the shader is compiled, so a way that isn't chosen costs nothing.
 //!
-//! `HORIZON_TRIAL` sets them at the start, as `sight=1,share=2`, or names a file with such lines, which is read again
+//! `HORIZON_TRIAL` sets them at the start, as `tile_lamps=1,share=2`, or names a file with such lines, which is read again
 //! whenever it is saved. `HORIZON_TRIAL_SHADERS` names the folder `src` of this crate, and its shaders then take the place of
 //! those in the program as soon as they are saved. One with a mistake is named in the log, and the last good one stays.
 //!
@@ -55,13 +55,6 @@ impl Switch {
     }
 }
 
-pub static SIGHT: Switch = Switch::new(
-    "sight",
-    "How a pixel finds the probes that see it. 0 loops over arrays, 1 straight lines, 2 those and a short way for open places",
-    [0.0, 2.0, 1.0],
-    0.0,
-    "TRIAL_SIGHT",
-);
 pub static SHARE: Switch = Switch::new(
     "share",
     "Light of the probes. 0 every pixel asks in every frame, 1 the pixels take turns",
@@ -331,7 +324,7 @@ pub static PARTICLE_PAST: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 46] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &SOFT_TILES, &LIGHT_TURNS, &TILE_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &LIGHT_KINDS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
+pub static ALL: [&Switch; 45] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &SOFT_TILES, &LIGHT_TURNS, &TILE_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &LIGHT_KINDS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
     &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &PARTICLE_SORT, &PARTICLE_PAST];
 
 /// Goes up with each change after which shaders have to be compiled again.
@@ -351,13 +344,13 @@ struct Files {
     refused: Option<HashMap<String, String>>,
 }
 
-/// Sets the switches in `text`, such as `sight=1, share=2`, and all others to what is usual. Lines are fine too, and
+/// Sets the switches in `text`, such as `tile_lamps=1, share=2`, and all others to what is usual. Lines are fine too, and
 /// whatever follows a `#` is left out.
 pub fn set(text: &str) -> Result<(), String> {
     let mut wanted: Vec<f32> = ALL.iter().map(|switch| switch.usual).collect();
     let lines = text.lines().map(|line| line.split('#').next().unwrap_or(""));
     for one in lines.flat_map(|line| line.split(',')).map(str::trim).filter(|one| !one.is_empty()) {
-        let (name, value) = one.split_once('=').ok_or_else(|| format!("`{one}` isn't a name and a number, as in `sight=1`"))?;
+        let (name, value) = one.split_once('=').ok_or_else(|| format!("`{one}` isn't a name and a number, as in `share=1`"))?;
         let at = ALL.iter().position(|switch| switch.name == name.trim());
         let at = at.ok_or_else(|| format!("no switch is called `{}`. There are {}", name.trim(), names()))?;
         let number = value.trim().parse().ok().filter(|number: &f32| number.is_finite());
@@ -548,10 +541,10 @@ mod tests {
     /// A clamp lets one that is no number through, and a shader with it can't be compiled.
     #[test]
     fn what_is_no_number_is_refused() {
-        for text in ["sight=nan", "sight=inf", "sight=-inf", "sight=", "sight", "nothing=1"] {
+        for text in ["share=nan", "share=inf", "share=-inf", "share=", "share", "nothing=1"] {
             assert!(set(text).is_err(), "{text}");
         }
-        assert_eq!(SIGHT.get(), SIGHT.usual);
+        assert_eq!(SHARE.get(), SHARE.usual);
     }
 
     #[test]
