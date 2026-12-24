@@ -145,7 +145,7 @@ impl Kitchen {
         &self.root
     }
 
-    pub fn changed(&self) {}
+    pub fn changed(&self, _: &AssetPath) {}
 
     pub fn light(&self) -> Option<Arc<dyn LightStore>> {
         (!self.light.all.is_empty()).then(|| Arc::new(LightOfPage(self.light.clone())) as Arc<dyn LightStore>)

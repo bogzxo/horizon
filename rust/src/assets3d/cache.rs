@@ -4,12 +4,12 @@ use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::key::checksum;
-use super::service::{Live, locked};
-use super::{CookFailure, CookId};
+use super::service::{Live, is_under, locked};
+use super::{AssetPath, CookFailure, CookId};
 use crate::desktop::{DiskStorage, StorageBackend};
 
 /// The form that a kind of file is written in is a part of its name, and a file that is written differently gets another
@@ -22,6 +22,9 @@ use crate::desktop::{DiskStorage, StorageBackend};
 /// bricks since 5.
 pub const RECORD: &str = "record 5";
 pub const LIGHT: &str = "light 2";
+/// The record of a picture that a material names itself.
+pub const PICTURE: &str = "picture 1";
+
 pub fn digest(bytes: &[u8]) -> CookId {
     CookId(blake3::hash(bytes).into())
 }
@@ -33,9 +36,21 @@ pub fn sealed(mut bytes: Vec<u8>) -> Vec<u8> {
 }
 
 /// The content of source files, each read once for as long as its size and its time stay the same. Hundreds of
-/// parts of a model stand on one file, and each of them asks whether it is still the one it was cooked from.
+/// parts of a model stand on one file, and each of them asks whether it is still the one it was cooked from. A street has
+/// gigabytes of such files, so what was found is kept for the next start as well.
 #[derive(Default)]
-pub struct Digests(Mutex<HashMap<PathBuf, (Stamp, CookId)>>);
+pub struct Digests {
+    seen: Mutex<Seen>,
+    /// A line for each file, the last one counts. Several programs may add to it at the same time.
+    kept: Option<PathBuf>,
+}
+
+#[derive(Default)]
+struct Seen {
+    files: HashMap<PathBuf, (Stamp, CookId)>,
+    /// Whether the lines have been read.
+    read: bool,
+}
 
 /// Size and time of the last change.
 type Stamp = (u64, SystemTime);
@@ -45,23 +60,103 @@ type Stamp = (u64, SystemTime);
 const SETTLED: Duration = Duration::from_secs(3);
 
 impl Digests {
+    pub fn kept_in(file: PathBuf) -> Self {
+        Self { seen: Mutex::default(), kept: Some(file) }
+    }
+
+    fn seen(&self) -> MutexGuard<'_, Seen> {
+        let mut seen = locked(&self.seen);
+        if !std::mem::replace(&mut seen.read, true)
+            && let Some(kept) = &self.kept
+        {
+            seen.files = read_lines(kept);
+        }
+        seen
+    }
+
     /// Reads the file unless it is known.
     pub fn of(&self, file: &Path) -> io::Result<CookId> {
         let stamp = || fs::metadata(file).and_then(|about| Ok((about.len(), about.modified()?)));
         let before = stamp()?;
-        if let Some((_, digest)) = locked(&self.0).get(file).filter(|(seen, _)| *seen == before) {
+        if let Some((_, digest)) = self.seen().files.get(file).filter(|(seen, _)| *seen == before) {
             return Ok(*digest);
         }
         let digest = CookId(blake3::Hasher::new().update_reader(File::open(file)?)?.finalize().into());
         if stamp()? == before && age(Ok(before.1)) > SETTLED {
-            locked(&self.0).insert(file.into(), (before, digest));
+            self.seen().files.insert(file.into(), (before, digest));
+            if let (Some(kept), Some(line)) = (&self.kept, line(file, before, digest)) {
+                // Without it the next start reads the file again.
+                _ = add(kept, &line);
+            }
         }
         Ok(digest)
     }
 
-    /// Reads every file again the next time.
-    pub fn forget(&self) {
-        locked(&self.0).clear();
+    /// Reads a file of the project in `root` again the next time, or all those in a folder. An empty path stands for the
+    /// whole project, of which nobody knows what has changed in it, and there the next start still goes by size and time.
+    pub fn forget(&self, root: &Path, changed: &AssetPath) {
+        let mut seen = self.seen();
+        if changed.is_empty() {
+            seen.files.clear();
+            return;
+        }
+        let before = seen.files.len();
+        let root = root.canonicalize().unwrap_or_else(|_| root.into());
+        // The files are known by where they really are, and a link may lead there.
+        let real = root.join(changed.as_str()).canonicalize().ok();
+        seen.files.retain(|file, _| {
+            let path = file.strip_prefix(&root).unwrap_or(file).to_string_lossy().replace('\\', "/");
+            !is_under(&path, changed.as_str()) && real.as_ref().is_none_or(|real| !file.starts_with(real))
+        });
+        if let Some(kept) = self.kept.as_ref().filter(|_| seen.files.len() < before) {
+            write_lines(kept, &seen.files);
+        }
+    }
+}
+
+/// `None` for a file whose name or time can't be written down.
+fn line(file: &Path, (size, time): Stamp, digest: CookId) -> Option<String> {
+    let (time, file) = (time.duration_since(UNIX_EPOCH).ok()?, file.to_str()?);
+    let (seconds, rest) = (time.as_secs(), time.subsec_nanos());
+    (!file.contains(['\n', '\r'])).then(|| format!("{digest} {size} {seconds} {rest} {file}\n"))
+}
+
+/// What [`line`] has written. Somebody may have ended while they wrote one.
+fn read_line(line: &str) -> Option<(PathBuf, (Stamp, CookId))> {
+    let mut parts = line.splitn(5, ' ');
+    let digest = CookId::try_from(parts.next()?.to_owned()).ok()?;
+    let mut number = || parts.next()?.parse::<u64>().ok();
+    let (size, seconds, rest) = (number()?, number()?, number()?);
+    let time = UNIX_EPOCH.checked_add(Duration::from_secs(seconds))?.checked_add(Duration::from_nanos(rest))?;
+    Some((parts.next()?.into(), ((size, time), digest)))
+}
+
+fn add(kept: &Path, line: &str) -> io::Result<()> {
+    if let Some(folder) = kept.parent() {
+        fs::create_dir_all(folder)?;
+    }
+    OpenOptions::new().create(true).append(true).open(kept)?.write_all(line.as_bytes())
+}
+
+fn read_lines(kept: &Path) -> HashMap<PathBuf, (Stamp, CookId)> {
+    if !mark_used(kept) {
+        return HashMap::new();
+    }
+    let bytes = fs::read(kept).unwrap_or_default();
+    let text = String::from_utf8_lossy(&bytes);
+    let files: HashMap<_, _> = text.split_terminator('\n').filter_map(read_line).collect();
+    // Each change of a file leaves a line that no longer counts.
+    if text.lines().count() > 2 * files.len() + 100 {
+        write_lines(kept, &files);
+    }
+    files
+}
+
+fn write_lines(kept: &Path, files: &HashMap<PathBuf, (Stamp, CookId)>) {
+    let text: String = files.iter().filter_map(|(file, (stamp, digest))| line(file, *stamp, *digest)).collect();
+    // Lines that are wrong are worse than none.
+    if save(kept, &Live::default(), |out| out.write_all(text.as_bytes()).map_err(|e| file_failure(kept, e))).is_err() {
+        _ = fs::remove_file(kept);
     }
 }
 
@@ -129,7 +224,7 @@ pub fn mark_used(file: &Path) -> bool {
 fn is_own(name: &str) -> bool {
     let id = name.split('.').next().unwrap_or_default();
     let extension = name.rsplit('.').next().unwrap_or_default();
-    ["bc5", "bc7", "hlight", "hmesh", "json", "png", "tmp"].contains(&extension) && CookId::try_from(id.to_owned()).is_ok()
+    ["bc5", "bc7", "hlight", "hmesh", "json", "png", "seen", "tmp"].contains(&extension) && CookId::try_from(id.to_owned()).is_ok()
 }
 
 /// Removes the cooked files that nobody has used for [`KEPT`] from the cache at `place` in `root`, and returns how

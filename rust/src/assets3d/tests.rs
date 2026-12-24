@@ -348,7 +348,7 @@ fn a_source_file_is_read_again_only_when_it_changed() {
     write(b"two", 100);
     assert_eq!(now(), digest(b"one"));
     // The watcher of the project does.
-    digests.forget();
+    digests.forget(&project.0, &AssetPath::new("a.bin"));
     assert_eq!(now(), digest(b"two"));
     write(b"one", 50);
     assert_eq!(now(), digest(b"one"), "another time");
@@ -363,6 +363,83 @@ fn a_source_file_is_read_again_only_when_it_changed() {
     assert_eq!(now(), digest(b"five"));
     std::fs::remove_file(&path).unwrap();
     assert!(digests.of(&path).is_err());
+}
+
+#[test]
+fn the_next_start_knows_what_source_files_hold() {
+    let project = Project::new();
+    let (path, kept) = (project.0.join("sub").join("a.bin"), project.0.join("cache").join("x.seen"));
+    let write = |bytes: &[u8], ago: u64| {
+        project.write("sub/a.bin", bytes);
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 - ago)).unwrap();
+    };
+    let start = || Digests::kept_in(kept.clone());
+    write(b"one", 100);
+    assert_eq!(start().of(&path).unwrap(), digest(b"one"));
+    // As nothing tells of this change, the file was not read.
+    write(b"two", 100);
+    let running = start();
+    assert_eq!(running.of(&path).unwrap(), digest(b"one"));
+    // Another file is no reason to read this one, but its folder is.
+    running.forget(&project.0, &AssetPath::new("su"));
+    assert_eq!(running.of(&path).unwrap(), digest(b"one"));
+    running.forget(&project.0, &AssetPath::new("sub"));
+    assert_eq!(start().of(&path).unwrap(), digest(b"two"));
+    // Somebody ended while they wrote.
+    let mut text = std::fs::read(&kept).unwrap();
+    text.extend(b"0123 7 \xff");
+    std::fs::write(&kept, text).unwrap();
+    assert_eq!(start().of(&path).unwrap(), digest(b"two"));
+    // The list doesn't grow with every change.
+    for ago in 200..400 {
+        write(b"two", ago);
+        running.of(&path).unwrap();
+    }
+    start().of(&path).unwrap();
+    assert_eq!(std::fs::read_to_string(&kept).unwrap().lines().count(), 1);
+}
+
+#[test]
+fn a_picture_that_is_in_the_cache_is_not_read() {
+    let project = Project::new();
+    let write = |name: &str, bytes: &[u8]| {
+        project.write(name, bytes);
+        let file = std::fs::File::options().write(true).open(project.0.join(name)).unwrap();
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000)).unwrap();
+    };
+    let [colour, normal] = [png(8, [9, 8, 7, 255]), png(8, [128, 128, 255, 255])];
+    write("a.png", &colour);
+    write("b.png", &normal);
+    let start = || {
+        let mut service = project.service();
+        let path = AssetPath::new;
+        let surface = TextureSource::surface(&path("a.png"), &path(""), &path("b.png")).unwrap();
+        let mut ask = |source, kind| {
+            let ticket = service.request_texture(source, kind);
+            wait("a texture", || ended(service.texture_state(ticket)))
+        };
+        let all = [
+            ask(TextureSource::File(path("a.png")), TextureKind::Color),
+            ask(TextureSource::File(path("a.png")), TextureKind::Data),
+            ask(surface, TextureKind::Data),
+        ];
+        (all.map(|texture| texture.map(|texture| (texture.id, texture.name))), service.stats())
+    };
+    let (first, stats) = start();
+    let first = first.map(Result::unwrap);
+    assert_eq!((stats.textures_cooked, stats.hits), (3, 0));
+    // With the same size and time these are the same pictures for the service, and they can't be read any more.
+    write("a.png", &vec![0; colour.len()]);
+    write("b.png", &vec![0; normal.len()]);
+    let (again, stats) = start();
+    assert_eq!(again.map(Result::unwrap), first);
+    assert_eq!((stats.textures_cooked, stats.hits), (0, 3));
+    // Another picture is read.
+    project.write("a.png", png(8, [1, 2, 3, 255]));
+    let (other, stats) = start();
+    assert!(other[0].as_ref().is_ok_and(|other| *other != first[0]));
+    assert_eq!(stats.textures_cooked, 2);
 }
 
 #[test]
