@@ -4767,7 +4767,7 @@ impl Widget for NumericBox {
         }
         let factor = if event.modifiers.shift {
             10.0
-        } else if event.modifiers.control || event.modifiers.alt {
+        } else if event.modifiers.control || event.modifiers.primary() || event.modifiers.alt {
             0.1
         } else {
             1.0

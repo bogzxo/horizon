@@ -251,7 +251,7 @@ impl CodeEditor {
         let mut step = 10f64.powi(-(decimals as i32));
         if modifiers.shift {
             step *= 10.0;
-        } else if modifiers.control && decimals > 0 {
+        } else if (modifiers.control || modifiers.primary()) && decimals > 0 {
             step *= 0.1;
             decimals += 1;
         }

@@ -668,7 +668,7 @@ impl TerminalWidget {
 
     fn find_key(&mut self, ctx: &mut EventCtx, key: Key, mods: Modifiers) -> bool {
         // Copy still copies what the match selected
-        if key == Key::C && mods.control {
+        if key == Key::C && (mods.control || mods.primary()) {
             return false;
         }
         match key {
