@@ -9,10 +9,12 @@ use std::{collections::HashMap, rc::Rc};
 
 use crate::value::{Env, V, empty};
 
-/// How many values one look goes through. What lies behind them counts as held from outside.
+/// How many things that can hold others one look finds. What is in a list or an object that has more values than are
+/// left of these counts as held from outside.
 const MOST: usize = 1 << 16;
 
 /// Something that can be part of a ring.
+#[derive(Clone)]
 enum Part {
     Scope(Env),
     Value(V),
@@ -53,38 +55,40 @@ impl Graph {
         Some(self.place(address, || Part::Value(v.clone())))
     }
 
-    /// Notes what the part at a place holds. Returns how many values that were.
-    fn follow(&mut self, at: usize) -> usize {
-        let (mut values, mut scope) = (Vec::new(), None);
-        match &self.nodes[at].part {
+    /// Notes which others the part at a place holds and returns how many. A list or an object with more than `most`
+    /// values is not looked into.
+    fn follow(&mut self, at: usize, most: usize) -> usize {
+        let mut to = Vec::new();
+        let mut scope = None;
+        match self.nodes[at].part.clone() {
             Part::Scope(env) => {
                 if let Ok(vars) = env.vars.try_borrow() {
-                    values.extend(vars.iter().map(|(_, slot)| slot.value.clone()));
+                    to.extend(vars.iter().filter_map(|(_, slot)| self.value(&slot.value)));
                 }
                 scope.clone_from(&env.parent);
             }
             Part::Value(V::Func(closure)) => scope = Some(closure.env.clone()),
             Part::Value(V::List(items)) => {
-                if let Ok(items) = items.try_borrow() {
-                    values.extend(items.iter().cloned());
+                if let Some(items) = items.try_borrow().ok().filter(|items| items.len() <= most) {
+                    to.extend(items.iter().filter_map(|item| self.value(item)));
                 }
             }
             Part::Value(V::Obj(map)) => {
-                if let Ok(map) = map.try_borrow() {
-                    values.extend(map.iter().map(|(_, item)| item.clone()));
+                if let Some(map) = map.try_borrow().ok().filter(|map| map.len() <= most) {
+                    to.extend(map.iter().filter_map(|(_, item)| self.value(item)));
                 }
             }
-            Part::Value(V::Builtin(builtin)) => values.extend(builtin.recv.clone()),
+            Part::Value(V::Builtin(builtin)) => to.extend(builtin.recv.as_ref().and_then(|v| self.value(v))),
             Part::Value(_) => {}
         }
-        let mut to: Vec<usize> = values.iter().filter_map(|v| self.value(v)).collect();
         // Only scopes that have run are in question, and those are here from the beginning.
         to.extend(scope.and_then(|env| self.by_address.get(&Rc::as_ptr(&env).cast())));
         for &other in &to {
             self.nodes[other].inside += 1;
         }
+        let count = to.len();
         self.nodes[at].to = to;
-        values.len() + 1
+        count
     }
 }
 
@@ -111,10 +115,9 @@ pub(crate) fn let_go_together(scopes: Vec<Env>) {
         graph.place(Rc::as_ptr(&scope).cast(), || Part::Scope(scope));
     }
     let count = graph.nodes.len();
-    let (mut at, mut seen) = (0, 0);
-    // What isn't followed is not among the holders of what it holds, so that is taken to be held from outside.
-    while at < graph.nodes.len() && seen < MOST {
-        seen += graph.follow(at);
+    let (mut at, mut left) = (0, MOST);
+    while at < graph.nodes.len() {
+        left = left.saturating_sub(graph.follow(at, left));
         at += 1;
     }
     let mut held: Vec<bool> = graph.nodes.iter().map(Node::is_held).collect();

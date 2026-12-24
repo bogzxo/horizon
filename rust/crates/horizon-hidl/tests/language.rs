@@ -620,6 +620,10 @@ fn a_function_made_in_a_call_goes_with_it() {
     ] {
         let still = held(source, 1000);
         assert!(still < 500, "{still} {source}");
+        // Also behind a large list that a function which is still needed holds.
+        let grid = "func fill() { let all = []; let i = 0; while (i < 70000) { all.push(i); i += 1 } return func() { return all } } let full = fill();";
+        let still = held(&format!("{grid} {source}"), 1000);
+        assert!(still < 500, "{still} {source} behind a large list");
         assert_eq!(held(&format!("let all = []; func inner() {{ {} }} func turn() {{ all.push(inner()); return 1 }}", "let mine = held(); for (i in [1]) { let deep = func() { return mine }; return deep }"), 200), 200);
     }
     // One that is still needed stays, and goes a while after it isn't.
