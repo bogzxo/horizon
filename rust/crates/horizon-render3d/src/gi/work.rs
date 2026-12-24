@@ -54,6 +54,8 @@ const PAGES: u64 = 128;
 const GROUP: u32 = 96;
 /// Rounds of the first group before the next one begins.
 const FIRST_ROUNDS: u8 = 3;
+/// Rounds after which the next group begins in any case. Something that moves all the time has probes drawn again without an end.
+const LONGEST_ROUNDS: u8 = 6;
 /// The part of a finished probe's light that one without light is thought to get, if they may see each other. Too dark is
 /// better than a closed room that shines.
 const GUESS: f32 = 0.3;
@@ -185,6 +187,9 @@ struct Probe {
     answer: Option<Answer>,
     /// It has been drawn with light since the volume is there.
     lit: bool,
+    /// It had light once, or no place was found for it. The groups after its own don't wait for it any more, whatever moves
+    /// around it.
+    once: bool,
     /// How far it is from its place in the grid. What the GPU shows stays where it was until it is drawn here with light.
     at: Vec3,
     /// What it had around it the last time, and how far that was from the time before.
@@ -254,6 +259,7 @@ impl Probe {
             outdated: false,
             answer: is(4).then_some(Answer { around: from.around, coarse: is(5), unsure: is(6), spans: is(7) }),
             lit: is(3),
+            once: is(3) || !is(0) && !is(1),
             at: from.at.into(),
             light: from.light,
             change: from.change,
@@ -274,6 +280,10 @@ impl Probe {
     /// Whether it has no light and will get some.
     fn is_dark(&self) -> bool {
         !self.lit && (self.looks || self.counts)
+    }
+    /// Whether it is dark and never had its turn.
+    fn is_new(&self) -> bool {
+        self.is_dark() && !self.once
     }
     /// Whether it is drawn in a round in which probes look for places, or in one for light. While some are still dark, one
     /// that has light gets more of it only until `enough` rounds are left.
@@ -382,6 +392,8 @@ pub struct Work {
     first_group: bool,
     /// The probes around the camera have had the rounds that they begin with.
     near_ones: bool,
+    /// Rounds with light since the scene is seen, as long as it is starting.
+    seen_rounds: u8,
     /// Some light comes from a file that wasn't finished, and may be that of probes around another camera.
     elsewhere: bool,
     /// The lux that probes are thought to get which nobody has told anything. Below 0 as long as no probe has light.
@@ -490,6 +502,7 @@ impl Work {
             is_listed: false,
             first_group: false,
             near_ones: false,
+            seen_rounds: 0,
             elsewhere: false,
             rest: -1.0,
             covered: false,
@@ -552,7 +565,7 @@ impl Work {
     /// that has gone to and fro only once is half as bright as it gets in a room with bright walls. All others wait until
     /// nobody is dark. Behind a cover it matters more that no wall is black when it comes off.
     fn begins(&self) -> u8 {
-        match (self.starting, self.covered || self.near_ones) {
+        match (self.starting, self.covered || self.near_ones || self.seen_rounds >= LONGEST_ROUNDS) {
             (false, _) => 0,
             (true, false) => ROUNDS - FIRST_ROUNDS,
             (true, true) => ROUNDS,
@@ -714,6 +727,7 @@ impl Work {
             outdated: false,
             answer: None,
             lit: false,
+            once: false,
             at: BESIDE,
             light: 0.0,
             change: 0.0,
@@ -770,7 +784,7 @@ impl Work {
         }
         if carried.is_empty() {
             (self.unsaved, self.first_group, self.near_ones, self.lamps_come) = (0, false, false, false);
-            self.elsewhere = false;
+            (self.elsewhere, self.seen_rounds) = (false, 0);
             self.seen.environment = light_of(&world.environment);
             self.seen.lights.clone_from(&world.lights);
             // A flame is never twice as bright as it was, and the light was found when it had some other brightness.
@@ -802,7 +816,7 @@ impl Work {
         }
         self.added = added.unwrap_or(0);
         self.looking = self.probes.iter().any(|probe| probe.looks && !probe.waits);
-        self.starting = self.probes.iter().any(Probe::is_dark);
+        self.starting = self.probes.iter().any(Probe::is_new);
         // Where a volume is new in a scene, or all of them in one that was drawn without any, the light of before stays until all
         // of its probes have light. In a scene that nobody has seen yet the first probes are enough.
         self.unseen = !std::mem::take(&mut passes.gi.seen_without) && carried.is_empty();
@@ -824,6 +838,7 @@ impl Work {
         self.reopen();
         for probe in self.probes.iter_mut().filter(|probe| self.books[probe.grid as usize].before.is_none()) {
             probe.look();
+            probe.once = probe.lit;
         }
         self.books.iter_mut().filter(|book| book.before.is_none()).for_each(|book| book.stood = false);
         let (probes, books) = (&self.probes, &self.books);
@@ -1222,7 +1237,9 @@ impl Work {
             }
             let spacing = field.grids[probe.grid as usize].step.min_element();
             let verdict = judge(&answer.around, probe.at, spacing, probe.moves > 0);
-            if outdated && verdict != Verdict::Stays {
+            // Beside something that never rests each answer is outdated. A probe that never had its turn takes it all the same, or
+            // it and all groups after its own would stay dark.
+            if outdated && verdict != Verdict::Stays && probe.once {
                 probe.look();
                 continue;
             }
@@ -1236,14 +1253,14 @@ impl Work {
                     } else {
                         (probe.left, probe.waited) = (probe.left.saturating_sub(1), 0);
                     }
-                    probe.lit = true;
+                    (probe.lit, probe.once) = (true, true);
                     (probe.light, probe.change) = (answer.around.light, (answer.around.light - probe.light).abs());
                 }
                 Verdict::Moves(to) => {
                     (probe.at, probe.moves, probe.looks) = (to, probe.moves - 1, true);
                     (probe.waited, probe.left) = (0, ROUNDS);
                 }
-                Verdict::Off => (probe.looks, probe.left) = (false, 0),
+                Verdict::Off => (probe.looks, probe.left, probe.once) = (false, 0, true),
             }
             // While it looks around, its light is still the one from where it stood.
             if verdict == Verdict::Off || probe.counts && !looking && verdict != Verdict::Stays {
@@ -1254,6 +1271,7 @@ impl Work {
             }
         }
         if self.starting && !looking {
+            self.seen_rounds = self.seen_rounds.saturating_add(u8::from(!self.covered));
             self.tell(gpu, passes, &drawn);
         }
         for (grid, book) in field.grids.iter().zip(&mut self.books) {
@@ -1295,7 +1313,7 @@ impl Work {
     /// another one covers there are asked last, because no surface takes any light from them.
     fn next_group(&mut self, gpu: &Gpu, passes: &Passes, world: &RenderWorld3D, faces: u32) {
         let enough = self.begins();
-        if !self.starting || self.probes.iter().any(|probe| !probe.waits && (probe.is_dark() || probe.is_next(false, enough))) {
+        if !self.starting || self.probes.iter().any(|probe| !probe.waits && (probe.is_new() || probe.lit && probe.is_next(false, enough))) {
             return;
         }
         // After a file that wasn't finished the next group is the first one that is chosen by this camera.
@@ -1631,7 +1649,7 @@ impl Work {
                 grid.share = (grid.share + step).min(1.0);
             }
         }
-        self.starting = self.starting && self.probes.iter().any(Probe::is_dark);
+        self.starting = self.starting && self.probes.iter().any(Probe::is_new);
     }
 }
 
@@ -1798,6 +1816,7 @@ mod tests {
             outdated: false,
             answer: Some(answer),
             lit: true,
+            once: true,
             at: Vec3::new(0.1, 0.2, 0.3),
             light: 5.0,
             change: 0.5,
@@ -1811,7 +1830,7 @@ mod tests {
         };
         assert_eq!(again(&probe), format!("{probe:?}"));
         let answer = Answer { coarse: true, unsure: false, spans: true, ..answer };
-        let other = Probe { waits: false, looks: false, counts: true, answer: Some(answer), lit: false, ..probe };
+        let other = Probe { waits: false, looks: false, counts: true, answer: Some(answer), lit: false, once: false, ..probe };
         assert_eq!(again(&other), format!("{other:?}"));
         // Nobody will ever get an answer that was on its way when the program ended, so it is drawn again.
         let waits = Probe { answer: None, ..probe };
