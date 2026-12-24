@@ -2419,6 +2419,12 @@ impl<T> Dropdown<T> {
         self.highlighted = Some(self.highlighted.unwrap_or(0).min(self.visible.len() - 1));
     }
 
+    /// Whether an open list keeps a key although it changes nothing, as an arrow does at its last entry. The arrows would
+    /// else go on to what lies behind the list.
+    pub(crate) fn keeps(&self, key: Key) -> bool {
+        self.open && matches!(key, Key::Up | Key::Down | Key::Left | Key::Right | Key::Home | Key::End)
+    }
+
     fn move_highlight(&mut self, delta: i32) -> DropdownOutcome {
         if self.visible.is_empty() {
             self.highlighted = None;
@@ -3422,6 +3428,9 @@ impl Select {
 }
 
 impl crate::Widget for Select {
+    fn opens_with_arrows(&self) -> bool {
+        !self.model.is_open()
+    }
     fn cursor(&self, _bounds: Rect, _point: Vec2) -> Option<crate::Cursor> {
         Some(crate::Cursor::Pointer)
     }
@@ -3632,6 +3641,7 @@ impl crate::Widget for Select {
                         ctx.consume();
                         ctx.redraw();
                     }
+                    DropdownOutcome::None if self.model.keeps(*key) => ctx.consume(),
                     DropdownOutcome::None => {}
                 }
             }

@@ -781,6 +781,11 @@ pub trait Widget: std::any::Any {
     fn popup_overlay(&self) -> bool {
         true
     }
+    /// Whether the arrows up and down would open a list now. In a menu they pass it by, or a gamepad would never get to
+    /// what comes after it, and Enter opens it.
+    fn opens_with_arrows(&self) -> bool {
+        false
+    }
     /// Painted overlays may have a smaller pointer target, e.g. a scrollbar.
     fn overlay_hit_bounds(&self, bounds: Rect, viewport: Rect) -> Option<Rect> {
         self.overlay_bounds(bounds, viewport)

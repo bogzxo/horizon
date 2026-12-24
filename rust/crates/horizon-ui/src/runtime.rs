@@ -4165,7 +4165,11 @@ impl Ui {
         let target = self.keyboard_target();
         let tab_typed =
             target.is_some_and(|id| self.node(id).is_some_and(|n| n.widget.wants_tab()));
+        let passes_by = self.keys == Keys::Menu
+            && matches!(key, Key::Up | Key::Down)
+            && target.and_then(|id| self.node(id)).is_some_and(|n| n.widget.opens_with_arrows());
         let consumed = match target {
+            _ if passes_by => false,
             Some(id) if !plain_tab || tab_typed => self.dispatch_chain(id, event, out, true),
             _ => false,
         };
@@ -6431,6 +6435,53 @@ mod tests {
         ui.set_keys(Keys::OverAGame);
         update(&mut ui, &[]);
         (ui, ids)
+    }
+
+    #[test]
+    fn the_arrows_stay_in_an_open_list_and_pass_a_closed_one_by() {
+        use crate::choices::Dropdown;
+        use crate::controls::Button;
+        let mut ui = Ui::new();
+        let list = Dropdown::new(vec!["low".to_owned(), "high".to_owned()]);
+        let ids = [ui.add(Button::new("Map")), ui.add(list), ui.add(Button::new("Leave"))];
+        for (at, id) in ids.into_iter().enumerate() {
+            let style = ui.style_mut(id).unwrap();
+            style.size = Vec2::new(200., 30.);
+            style.position.y = at as f32 * 60. - 60.;
+        }
+        let [map, list, leave] = ids;
+        let state = |ui: &Ui| {
+            let of = ui.get::<Dropdown<String>>(list).unwrap();
+            (of.is_open(), of.highlighted(), of.selected())
+        };
+        ui.set_keys(Keys::Menu);
+        update(&mut ui, &[]);
+        for wanted in [list, leave] {
+            update(&mut ui, &tap(Key::Down));
+            assert_eq!((ui.focused(), state(&ui).0), (Some(wanted), false));
+        }
+        update(&mut ui, &tap(Key::Up));
+        update(&mut ui, &tap(Key::Enter));
+        assert!(state(&ui).0);
+        for _ in 0..4 {
+            update(&mut ui, &tap(Key::Down));
+        }
+        update(&mut ui, &tap(Key::Right));
+        assert_eq!((ui.focused(), state(&ui)), (Some(list), (true, Some(1), None)));
+        update(&mut ui, &tap(Key::Escape));
+        assert!(!state(&ui).0 && !ui.escape_unused());
+        update(&mut ui, &tap(Key::Enter));
+        update(&mut ui, &tap(Key::Down));
+        update(&mut ui, &tap(Key::Enter));
+        assert_eq!((state(&ui).0, state(&ui).2), (false, Some(1)));
+        update(&mut ui, &tap(Key::Up));
+        assert_eq!(ui.focused(), Some(map));
+
+        // Where nothing but the UI has the keys, an arrow opens the list as it always did.
+        ui.set_keys(Keys::All);
+        ui.set_focus(Some(list));
+        update(&mut ui, &tap(Key::Down));
+        assert!(state(&ui).0);
     }
 
     /// Says what was pressed in this update.
