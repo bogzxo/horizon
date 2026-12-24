@@ -248,6 +248,8 @@ pub struct SceneRenderer3D {
     shine: Shine,
     wind: Option<Wind>,
     card: Option<CardLog>,
+    /// The last frame, while the light of its probes has yet to be written.
+    unwritten: Option<WorldFrame3D>,
 }
 
 /// Logs what the graphics card holds for the program whenever it changes, with `HORIZON_LOG_MEMORY=1`. Windows
@@ -363,6 +365,17 @@ const SMOOTH: u32 = QUIET + 40;
 /// Seconds after which it is over in any case. The exposure is then within a hundredth of where it goes: it gets
 /// used to the dark at a rate of 1 a second.
 const LONGEST: f32 = 5.0;
+/// Seconds that a program which ends waits at most until its light is written.
+const LONGEST_JOBS: f32 = 5.0;
+
+/// A window that closes, a scene view that goes away and a program that ends all come by here.
+impl Drop for SceneRenderer3D {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            self.write_light();
+        }
+    }
+}
 
 impl SceneRenderer3D {
     /// Reads of the page streamer go through `jobs`.
@@ -383,6 +396,7 @@ impl SceneRenderer3D {
             shine: Shine::default(),
             wind: None,
             card: CardLog::on(device),
+            unwritten: None,
         }
     }
 
@@ -486,6 +500,7 @@ impl SceneRenderer3D {
         }
         let switched = self.receiver.switch(frame);
         if switched {
+            self.write_light();
             self.render.forget_scene();
         }
         let still = |view: &View3D| !view.cut && view.camera == view.previous;
@@ -539,6 +554,7 @@ impl SceneRenderer3D {
             self.render.keep_light(frame.light.clone());
             self.pass_on_picks(&frame.link);
             self.render.encode(encoder, frame, &mut self.layers);
+            self.unwritten = self.render.has_unwritten_light().then(|| frame.clone());
         }
         self.receiver.drew(frame);
         let brings = !frame.meshes.is_empty() || !frame.textures.is_empty();
@@ -549,6 +565,23 @@ impl SceneRenderer3D {
         frame.link.drew(lacks);
         if let Some(stats) = &mut frame.link.talk().stats {
             stats.clone_from(self.render.stats());
+        }
+    }
+
+    /// Writes the light that the probes have found and that no file has yet, so that the next start goes on from there. Call it
+    /// before a program ends. It waits for the graphics card and the disk, but not for long.
+    pub fn write_light(&mut self) {
+        let Some(frame) = self.unwritten.take() else { return };
+        // An older file of the same light must not come after this one.
+        self.wait_for_jobs();
+        self.render.write_light(&frame);
+        self.wait_for_jobs();
+    }
+
+    fn wait_for_jobs(&self) {
+        let start = Stopwatch::start();
+        while self.reads.load(Ordering::Acquire) > 0 && start.elapsed() < LONGEST_JOBS {
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
 

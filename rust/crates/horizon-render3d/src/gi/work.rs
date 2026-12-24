@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::{Duration, Instant};
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
@@ -47,6 +48,10 @@ const BESIDE: Vec3 = Vec3::new(0.0031, 0.0047, 0.0023);
 const PAGES: u64 = 128;
 /// `Gi::piece` of a game.
 pub const PIECE: u32 = 4096;
+/// `Gi::while_running` of a game. Each time all of the light is read back, some megabytes in a large level.
+pub const WHILE_RUNNING: Duration = Duration::from_secs(60);
+/// How long a program that ends waits for the graphics card at most.
+const LAST_WAIT: Duration = Duration::from_secs(5);
 /// Bytes of how many pages a face misses, and which.
 const ASKED: u64 = 8 + PAGES * 8;
 /// Times a probe looks around at most while pages are missing. The show's room takes four. Where a camera moves pages may come
@@ -321,6 +326,8 @@ pub struct Work {
     books: Vec<Book>,
     /// Faces drawn since the last file, or since something changed.
     unsaved: u32,
+    /// When the first of them was drawn.
+    since: Option<Instant>,
     /// The light in the scene changed, and there may be a file for what it is now.
     look: bool,
     saving: Option<Saving>,
@@ -344,6 +351,14 @@ pub fn draw_probes(passes: &mut Passes, gpu: &Gpu, scene: &mut SceneResources, w
     work.draw(passes, gpu, scene, world, frame);
     ease(&mut passes.gi, gpu);
     passes.gi.work = Some(work);
+}
+
+/// Writes the light of the probes for a program that ends, see [`Work::save_now`].
+pub fn save_now(passes: &mut Passes, gpu: &Gpu, world: &RenderWorld3D) {
+    if let Some(mut work) = passes.gi.work.take() {
+        work.save_now(passes, gpu, world);
+        passes.gi.work = Some(work);
+    }
 }
 
 impl Work {
@@ -377,6 +392,7 @@ impl Work {
             calm: 0,
             books: vec![],
             unsaved: 0,
+            since: None,
             look: false,
             saving: None,
         }
@@ -458,6 +474,10 @@ impl Work {
             self.drew = true;
             self.books[self.probes[index as usize].grid as usize].new = true;
             self.unsaved += 1;
+        }
+        // A browser has no such clock, and writes nothing.
+        if self.since.is_none() && self.unsaved > 0 && saves(passes) {
+            self.since = Some(Instant::now());
         }
         // The faces of a probe that goes on in the next frame.
         self.capture.submit(gpu);
@@ -670,8 +690,36 @@ impl Work {
 
     /// Whether unfinished light has to be written now.
     fn is_due(&self, passes: &Passes) -> bool {
-        let saves = passes.gi.store.as_ref().is_some_and(|(store, _)| store.saves());
-        self.unsaved >= passes.gi.piece && self.saving.is_none() && saves
+        let is_old = self.since.is_some_and(|since| since.elapsed() >= passes.gi.while_running);
+        self.unsaved > 0 && (self.unsaved >= passes.gi.piece || is_old) && self.saving.is_none() && saves(passes)
+    }
+
+    /// Whether some light isn't in a file yet.
+    pub fn has_unsaved(&self) -> bool {
+        self.unsaved > 0 || self.saving.is_some()
+    }
+
+    /// Writes all light there is, however little is new, for a program that ends. It waits for the graphics card.
+    pub fn save_now(&mut self, passes: &mut Passes, gpu: &Gpu, world: &RenderWorld3D) {
+        if !self.has_unsaved() || !saves(passes) {
+            return;
+        }
+        let how = wgpu::PollType::Wait { submission_index: None, timeout: Some(LAST_WAIT) };
+        let wait = || _ = horizon_graphics::poll(&gpu.device, how.clone());
+        wait();
+        self.receive(gpu, passes);
+        // What is on its way first, and then what is newer.
+        if self.saving.is_some() {
+            self.save(passes, gpu, world);
+        }
+        if self.unsaved > 0 {
+            // With no time to wait, whatever is new is due.
+            let usual = std::mem::replace(&mut passes.gi.while_running, Duration::ZERO);
+            self.save(passes, gpu, world);
+            passes.gi.while_running = usual;
+            wait();
+            self.save(passes, gpu, world);
+        }
     }
 
     /// Keeps the light when all of it is finished and new, and from time to time before.
@@ -692,7 +740,7 @@ impl Work {
         if !(finished || due) || self.books.iter().all(|book| !book.new) {
             return;
         }
-        self.unsaved = 0;
+        (self.unsaved, self.since) = (0, None);
         let things = self.stood.all(world, &passes.gi.meshes);
         let mut parts = vec![];
         for (number, grid) in field.grids.iter().enumerate().filter(|(number, _)| self.books[*number].new) {
@@ -1137,6 +1185,10 @@ fn only_flickers(before: &[GpuLight], now: &[GpuLight]) -> bool {
             && a.color.iter().zip(b.color).all(|(a, b)| b <= a * most && *a <= b * most)
     };
     before.len() == now.len() && before.iter().zip(now).all(near)
+}
+
+fn saves(passes: &Passes) -> bool {
+    passes.gi.store.as_ref().is_some_and(|(store, _)| store.saves())
 }
 
 /// Whether the probes of two volumes stand in the same places.

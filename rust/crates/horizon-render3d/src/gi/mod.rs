@@ -15,13 +15,14 @@ pub(crate) mod tests;
 mod work;
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use bytemuck::Zeroable;
 use horizon_graphics::own_shader;
 use horizon_nanite::gpu::GpuView;
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess, TextureViewDimension};
 
-pub use self::work::draw_probes;
+pub use self::work::{draw_probes, save_now};
 pub(crate) use self::work::light_of;
 pub(crate) use self::grid::GpuVolumes;
 use self::ease::{Behind, Easing};
@@ -201,8 +202,10 @@ pub struct Gi {
     /// New light comes in over some frames. Without it, it is there at once, one probe after the other. It is off until
     /// `other_light_comes_in_without_steps` has shown that it does what it is for.
     pub eases: bool,
-    /// Faces after which unfinished light is written to its file, so that a program that ends doesn't lose more than them.
+    /// Faces after which unfinished light is written to its file, so that a program that crashes doesn't lose more than them.
     pub piece: u32,
+    /// And how long fewer of them wait for it at most.
+    pub while_running: Duration,
     /// Where the light is kept, and what writes it.
     store: Option<(Arc<dyn LightStore>, Arc<dyn PageJobs>)>,
     /// By handle.
@@ -241,6 +244,7 @@ impl Gi {
             easing: None,
             eases: false,
             piece: work::PIECE,
+            while_running: work::WHILE_RUNNING,
             store: None,
             meshes: vec![],
             views: vec![],
@@ -265,6 +269,12 @@ impl Gi {
     pub fn forget(&mut self) {
         (self.field, self.work) = (None, None);
         self.meshes.clear();
+    }
+
+    /// Whether some light isn't in a file yet and will be written once it is time.
+    pub fn has_unsaved(&self) -> bool {
+        let saves = self.store.as_ref().is_some_and(|(store, _)| store.saves());
+        saves && self.work.as_ref().is_some_and(Work::has_unsaved)
     }
 
     pub fn keep_in(&mut self, store: Option<&Arc<dyn LightStore>>, jobs: &Arc<dyn PageJobs>) {

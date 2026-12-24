@@ -723,6 +723,13 @@ impl Presenter {
     pub fn finish_captures(&self) {
         self.readbacks.finish(&self.gpu);
     }
+    /// The light that 3D scenes have found so far goes into its files. Not every platform lets a program clean up later.
+    fn write_light(&mut self) {
+        #[cfg(feature = "nanite")]
+        if let Some(scene) = &mut self.scene3d {
+            scene.write_light();
+        }
+    }
     pub(crate) fn is_detached(&self) -> bool {
         self.detached
     }
@@ -2995,6 +3002,7 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
             presenter.pipeline.set_wake_handle(None);
             self.secondary.suspend_wakes();
             presenter.finish_captures();
+            presenter.write_light();
             presenter.suspend();
         }
         #[cfg(target_arch = "wasm32")]
@@ -3017,8 +3025,9 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
         self.hide_for_exit();
         #[cfg(not(target_arch = "wasm32"))]
         self.engine.set_work_waker(None);
-        if let Some(presenter) = &self.presenter {
+        if let Some(presenter) = &mut self.presenter {
             presenter.finish_captures();
+            presenter.write_light();
         }
         self.secondary.close_all();
         self.engine.finish_scenes();

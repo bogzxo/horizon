@@ -556,6 +556,13 @@ fn a_model_that_arrives_is_seen_by_few() {
     });
 }
 
+/// Keeps the light in `files`. How long a test takes doesn't change when they are written.
+fn keep_in(stage: &mut Stage, files: &std::sync::Arc<dyn crate::LightStore>) {
+    let jobs: std::sync::Arc<dyn crate::PageJobs> = std::sync::Arc::new(AtOnce);
+    stage.passes.gi.keep_in(Some(files), &jobs);
+    stage.passes.gi.while_running = std::time::Duration::MAX;
+}
+
 /// A figure with bones walks to and fro in a room, and a fan turns in it. Neither ever stops. The light is finished all the
 /// same and goes into its file, as if there were no figure. When the fan stops, the probes look at it once more.
 #[test]
@@ -580,10 +587,9 @@ fn light_is_finished_in_a_room_where_something_always_moves() {
         let camera = looking(Vec3::new(0.0, 1.5, 1.0), Vec3::new(0.0, 1.2, -2.0));
         let kept = std::sync::Arc::new(Files::default());
         let files: std::sync::Arc<dyn crate::LightStore> = kept.clone();
-        let jobs: std::sync::Arc<dyn crate::PageJobs> = std::sync::Arc::new(AtOnce);
         let start = |turn: f32| {
             let mut stage = room(turn).stage(&rig, camera);
-            stage.passes.gi.keep_in(Some(&files), &jobs);
+            keep_in(&mut stage, &files);
             let cube = stage.cook(&primitives::cuboid(Vec3::splat(2.0)));
             let red = painted(Vec3::new(0.7, 0.1, 0.1), Vec3::ZERO);
             stage.place(cube, Vec3::new(0.0, 0.9, 1.8), Quat::IDENTITY, Vec3::new(0.3, 0.9, 0.2), red);
@@ -674,11 +680,10 @@ fn small_things_that_changed_cost_few_probes_of_a_file() {
         };
         let camera = looking(Vec3::new(-11.0, 1.6, 1.2), Vec3::new(-14.5, 0.5, -0.5));
         let files: std::sync::Arc<dyn crate::LightStore> = std::sync::Arc::new(Files::default());
-        let jobs: std::sync::Arc<dyn crate::PageJobs> = std::sync::Arc::new(AtOnce);
         let start = |further: f32, kept: bool| {
             let mut stage = hall(further).stage(&rig, camera);
             if kept {
-                stage.passes.gi.keep_in(Some(&files), &jobs);
+                keep_in(&mut stage, &files);
             }
             stage
         };
@@ -1080,7 +1085,6 @@ fn stopped_light_goes_on_at_the_next_start() {
         let (mut paper, camera) = window_room();
         paper.lamps.push((Vec3::new(1.0, 2.2, 1.0), Vec3::new(900.0, 700.0, 400.0)));
         let files: std::sync::Arc<dyn crate::LightStore> = std::sync::Arc::new(Files::default());
-        let jobs: std::sync::Arc<dyn crate::PageJobs> = std::sync::Arc::new(AtOnce);
         // Draws until the light is finished or so many faces are drawn. Gives how many it were.
         let go = |stage: &mut Stage, most: u32| {
             stage.world.views[0].settings.light_probe_faces = 0;
@@ -1103,7 +1107,7 @@ fn stopped_light_goes_on_at_the_next_start() {
         let (mut starts, mut sum) = (0, 0);
         let last = loop {
             let mut stage = paper.stage(&rig, camera);
-            stage.passes.gi.keep_in(Some(&files), &jobs);
+            keep_in(&mut stage, &files);
             stage.passes.gi.piece = PIECE;
             sum += go(&mut stage, PIECE * 5 / 2);
             starts += 1;
@@ -1124,8 +1128,62 @@ fn stopped_light_goes_on_at_the_next_start() {
         assert!(sum <= all + (starts - 1) * (PIECE + 4 * 384), "{sum} faces in {starts} starts, {all} in one");
 
         let mut stage = paper.stage(&rig, camera);
-        stage.passes.gi.keep_in(Some(&files), &jobs);
+        keep_in(&mut stage, &files);
         assert_eq!(go(&mut stage, u32::MAX), 0, "finished light is drawn again");
+    });
+}
+
+/// Somebody plays for a short while at a time, and draws fewer faces than a file waits for. The first program is stopped at once
+/// and has written its light because some time had gone by, and the second one ends in order. The third one draws only the rest.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_little_light_is_kept_when_a_program_ends() {
+    use std::time::Duration;
+    const A_FRAME: u32 = 24;
+    Rig::each(module_path!(), "a_little_light_is_kept_when_a_program_ends", |rig| {
+        let (mut paper, camera) = window_room();
+        paper.lamps.push((Vec3::new(1.0, 2.2, 1.0), Vec3::new(900.0, 700.0, 400.0)));
+        let files: std::sync::Arc<dyn crate::LightStore> = std::sync::Arc::new(Files::default());
+        let start = |while_running: Duration| {
+            let mut stage = paper.stage(&rig, camera);
+            keep_in(&mut stage, &files);
+            stage.passes.gi.while_running = while_running;
+            stage.world.views[0].settings.light_probe_faces = 0;
+            stage.settle(&rig);
+            stage
+        };
+        let go = |stage: &mut Stage, a_frame: u32, most: u32| {
+            stage.world.views[0].settings.light_probe_faces = a_frame;
+            let mut faces = 0;
+            for _ in 0..5_000 {
+                run(&rig, stage, 1);
+                faces += stage.passes.gi.counts()[2];
+                if faces >= most || stage.passes.gi.probes_left() == 0 {
+                    break;
+                }
+            }
+            faces
+        };
+        let long = Duration::from_secs(100_000);
+        let mut whole = paper.stage(&rig, camera);
+        whole.world.views[0].settings.light_probe_faces = 0;
+        whole.settle(&rig);
+        let all = go(&mut whole, 384, u32::MAX);
+        let mut first = start(Duration::ZERO);
+        let mut sum = go(&mut first, A_FRAME, 600);
+        drop(first);
+        let mut second = start(long);
+        sum += go(&mut second, A_FRAME, 600);
+        super::save_now(&mut second.passes, &rig.gpu, &second.world);
+        assert!(!second.passes.gi.has_unsaved(), "some of it isn't written");
+        drop(second);
+        let mut third = start(long);
+        sum += go(&mut third, 384, u32::MAX);
+        println!("{:6} {sum} faces in three starts, {all} in one", rig.name);
+        assert!(all > 2_400 && third.passes.gi.probes_left() == 0, "{all}");
+        // The first one loses what a few frames draw, and the second one a probe that isn't through. While probes have no light
+        // yet four times as many faces are drawn.
+        assert!(sum <= all + 6 * 4 * A_FRAME + 6, "{sum} faces in three starts, {all} in one");
     });
 }
 
@@ -1141,10 +1199,9 @@ fn light_on_its_way_is_waited_for() {
         let mut paper = Paper { blocks: walls(low, high, 0.2), volumes: vec![volume(low, high)], ..Default::default() };
         paper.lamps.push((Vec3::new(0.5, 2.0, 0.5), Vec3::new(900.0, 700.0, 400.0)));
         let camera = looking(Vec3::new(1.5, 1.5, 1.5), Vec3::new(-2.0, 0.6, -1.5));
-        let jobs: Arc<dyn crate::PageJobs> = Arc::new(AtOnce);
         let start = |store: Arc<dyn crate::LightStore>| {
             let mut stage = paper.stage(&rig, camera);
-            stage.passes.gi.keep_in(Some(&store), &jobs);
+            keep_in(&mut stage, &store);
             stage.passes.gi.piece = 600;
             stage.world.views[0].settings.light_probe_faces = 0;
             stage.settle(&rig);
@@ -1213,7 +1270,6 @@ fn a_flame_lets_the_probes_rest() {
         paper.lamps.push((Vec3::new(0.5, 2.0, 0.5), Vec3::new(900.0, 700.0, 400.0)));
         let camera = looking(Vec3::new(1.5, 1.5, 1.5), Vec3::new(-2.0, 0.6, -1.5));
         let files: std::sync::Arc<dyn crate::LightStore> = std::sync::Arc::new(Files::default());
-        let jobs: std::sync::Arc<dyn crate::PageJobs> = std::sync::Arc::new(AtOnce);
         // Draws until no probe is left, with a flame or without. Gives the faces.
         let go = |stage: &mut Stage, flame: bool| {
             let lamp = stage.world.lights[0];
@@ -1235,7 +1291,7 @@ fn a_flame_lets_the_probes_rest() {
         };
         let start = || {
             let mut stage = paper.stage(&rig, camera);
-            stage.passes.gi.keep_in(Some(&files), &jobs);
+            keep_in(&mut stage, &files);
             stage.world.views[0].settings.light_probe_faces = 0;
             stage.settle(&rig);
             stage.world.views[0].settings.light_probe_faces = 384;
@@ -1269,12 +1325,11 @@ fn each_volume_keeps_its_own_light() {
         let camera = looking(Vec3::new(-10.5, 1.5, 1.5), Vec3::new(-14.0, 0.6, -1.5));
         let kept = std::sync::Arc::new(Files::default());
         let files: std::sync::Arc<dyn crate::LightStore> = kept.clone();
-        let jobs: std::sync::Arc<dyn crate::PageJobs> = std::sync::Arc::new(AtOnce);
         let start = |paper: &Paper, change: &dyn Fn(&mut Stage)| {
             let mut stage = paper.stage(&rig, camera);
             stage.world.lights.iter_mut().for_each(|light| light.range = 8.0);
             change(&mut stage);
-            stage.passes.gi.keep_in(Some(&files), &jobs);
+            keep_in(&mut stage, &files);
             stage.world.views[0].settings.light_probe_faces = 0;
             stage.settle(&rig);
             stage.world.views[0].settings.light_probe_faces = 384;

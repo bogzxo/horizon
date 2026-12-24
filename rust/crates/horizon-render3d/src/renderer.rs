@@ -193,6 +193,19 @@ impl Render3D {
         self.light = store;
     }
 
+    /// Whether the light probes have light that no file has yet.
+    pub fn has_unwritten_light(&self) -> bool {
+        self.scene.as_ref().is_some_and(|(_, passes)| passes.gi.has_unsaved())
+    }
+
+    /// Hands all light that the probes have over to be written, for a program that ends. `world` is the last one it drew. The
+    /// next start goes on from there.
+    pub fn write_light(&mut self, world: &RenderWorld3D) {
+        if let Some((_, passes)) = &mut self.scene {
+            crate::gi::save_now(passes, &self.gpu, world);
+        }
+    }
+
     /// Records every view of `world` and puts its image into `layers`.
     pub fn encode(&mut self, encoder: &mut wgpu::CommandEncoder, world: &RenderWorld3D, layers: &mut GpuLayers) {
         let Some((scene, passes)) = &mut self.scene else { return };
