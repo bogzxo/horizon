@@ -196,8 +196,9 @@ struct ViewGroup {
     /// Copied into `SceneResources::froxel_view` when the view is drawn.
     froxel: Input,
     inputs: Input,
-    group: wgpu::BindGroup,
-    /// Writes the bits that `group` reads.
+    /// For each of `ViewResources::indirect`.
+    groups: [wgpu::BindGroup; 2],
+    /// Writes the bits that `groups` read.
     bits: wgpu::BindGroup,
 }
 
@@ -466,7 +467,7 @@ impl Light {
             (14, self.counts.buffer.as_entire_binding()),
             (15, list.as_entire_binding()),
         ];
-        let entries = [
+        let lit = |indirect: &wgpu::TextureView| bind(gpu, "lighting view", &self.layouts[LIT][0], &[
             (0, targets.uniform.as_entire_binding()),
             (1, scene.environment.as_entire_binding()),
             (2, scene.froxel_view.as_entire_binding()),
@@ -476,14 +477,14 @@ impl Light {
             (6, TextureView(&targets.gb_normal.view)),
             (7, TextureView(&targets.gb_params.view)),
             (8, TextureView(&targets.occlusion)),
-            (9, TextureView(&targets.indirect)),
+            (9, TextureView(indirect)),
             (10, TextureView(&targets.reflections)),
             (13, TextureView(&bits.view)),
             (15, list.as_entire_binding()),
-        ];
-        let group = bind(gpu, "lighting view", &self.layouts[LIT][0], &entries);
+        ]);
+        let groups = targets.indirect.each_ref().map(lit);
         let bits = bind(gpu, "lights that reach a pixel", &self.layouts[BITS][0], &to_bits);
-        ViewGroup { made_for: [scene.generation(), targets.generation()], froxel, inputs, group, bits }
+        ViewGroup { made_for: [scene.generation(), targets.generation()], froxel, inputs, groups, bits }
     }
 
     fn scene_groups(&self, gpu: &Gpu, scene: &SceneResources) -> SceneGroups {
@@ -617,8 +618,9 @@ impl Light {
         if counting {
             self.counts.end(ctx.gpu, &mut ctx.encoder);
         }
+        let now = ctx.targets.indirect_now;
         let pass = ctx.encoder.over_hdr(ctx.targets, "lighting");
-        pass.set_bind_group(0, &view.group, &[]);
+        pass.set_bind_group(0, &view.groups[now], &[]);
         pass.set_bind_group(1, &scene.lights, &[]);
         pass.set_bind_group(2, sky, &[]);
         pass.set_bind_group(3, &scene.shadows, &[]);

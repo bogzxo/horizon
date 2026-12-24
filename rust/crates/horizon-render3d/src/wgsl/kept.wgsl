@@ -17,11 +17,11 @@ fn out_of_square(square: vec2<f32>) -> vec3<f32> {
     return normalize(n);
 }
 
-/// A surface as the next frame has to know it: 16 bits of distance along the view, 12 of the normal, 4 of how old what is kept
-/// for it is. No surface has the word 0.
-fn packed(distance: f32, n: vec3<f32>, age: u32) -> u32 {
+/// A surface as the next frame has to know it: 16 bits of distance along the view, 12 of the normal, 4 of when what is kept
+/// for it was found. No surface has the word 0.
+fn packed(distance: f32, n: vec3<f32>, found: u32) -> u32 {
     let square = vec2<u32>(clamp((into_square(n) * 0.5 + 0.5) * 63.0 + 0.5, vec2<f32>(0.0), vec2<f32>(63.0)));
-    return (pack2x16float(vec2<f32>(min(distance, 60000.0), 0.0)) & 0xffffu) | (square.x << 16u) | (square.y << 22u) | (age << 28u);
+    return (pack2x16float(vec2<f32>(min(distance, 60000.0), 0.0)) & 0xffffu) | (square.x << 16u) | (square.y << 22u) | (found << 28u);
 }
 fn packed_normal(word: u32) -> vec3<f32> {
     return out_of_square(vec2<f32>(vec2<u32>(word >> 16u, word >> 22u) & vec2<u32>(63u)) / 63.0 * 2.0 - 1.0);

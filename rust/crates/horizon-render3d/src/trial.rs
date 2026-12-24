@@ -68,8 +68,8 @@ pub static SHARE_AGE: Switch =
     Switch::new("share_age", "With share, frames after which light is too old", [4.0, 15.0, 1.0], 8.0, "TRIAL_SHARE_AGE");
 pub static SHARE_EDGES: Switch = Switch::new(
     "share_edges",
-    "With share, 1 lets pixels beside the edge of something ask in every frame, 0 leaves dark dots there",
-    [0.0, 1.0, 1.0],
+    "With share, 1 lets pixels beside the edge of something ask in every frame, 2 in every second one, 0 leaves dark dots there",
+    [0.0, 2.0, 1.0],
     1.0,
     "TRIAL_SHARE_EDGES",
 );

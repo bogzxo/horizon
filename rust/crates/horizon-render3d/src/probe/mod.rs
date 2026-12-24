@@ -117,7 +117,8 @@ struct Mirrored {
 struct Last {
     view: wgpu::TextureView,
     blurs: Vec<(wgpu::BindGroup, [u32; 2])>,
-    reflect: wgpu::BindGroup,
+    /// For each of `ViewResources::indirect`.
+    reflect: [wgpu::BindGroup; 2],
 }
 
 #[derive(Default)]
@@ -190,7 +191,7 @@ impl Kit {
         });
         let targets = &*ctx.targets;
         let [boxes, images] = entries(&targets.boxes);
-        let entries = [
+        let reflect = targets.indirect.each_ref().map(|indirect| self.group(ctx.gpu, REFLECTED, &[
             (0, targets.uniform.as_entire_binding()),
             (1, TextureView(&targets.depth.view)),
             (2, TextureView(&near.view)),
@@ -203,11 +204,11 @@ impl Kit {
             (10, TextureView(&mirrored.target.view)),
             (11, TextureView(&targets.occlusion)),
             (12, TextureView(&mirrored.near.view)),
-            (13, TextureView(&targets.indirect)),
-            boxes,
-            images,
-        ];
-        Last { view: last.clone(), blurs: blurs.collect(), reflect: self.group(ctx.gpu, REFLECTED, &entries) }
+            (13, TextureView(indirect)),
+            boxes.clone(),
+            images.clone(),
+        ]));
+        Last { view: last.clone(), blurs: blurs.collect(), reflect }
     }
 
     fn run(&self, pass: &mut wgpu::ComputePass<'_>, stage: usize, group: &wgpu::BindGroup, [width, height]: [u32; 2]) {
@@ -326,7 +327,7 @@ impl Probe {
             for (group, size) in &last.blurs {
                 kit.run(pass, BLUR, group, *size);
             }
-            kit.run(pass, REFLECTED, &last.reflect, ctx.targets.size);
+            kit.run(pass, REFLECTED, &last.reflect[ctx.targets.indirect_now], ctx.targets.size);
         }
         if rays {
             let size = mirrored.near.texture.size();

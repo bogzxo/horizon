@@ -6,6 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
 
 use glam::Vec2;
 use serde::{Deserialize, Serialize};
@@ -357,12 +358,12 @@ impl Kitchen {
         match source {
             MeshSource::Block(spec) => {
                 shape::check(spec)?;
-                self.block(&shape::canonical_spec(spec).mesh(), options, keep, live, jobs, &mender)
+                self.block(shape::canonical_spec(spec).mesh(), options, keep, live, jobs, &mender)
             }
             MeshSource::Cut(tree) => {
                 let mesh = tree.mesh()?;
                 live.check()?;
-                self.block(&mesh, options, keep, live, jobs, &mender)
+                self.block(mesh, options, keep, live, jobs, &mender)
             }
             MeshSource::File(path) if is_cooked(path.file()) => self.cooked_file(path, live),
             MeshSource::File(path) => self.model(path, options, live, jobs, &mender),
@@ -371,7 +372,7 @@ impl Kitchen {
 
     fn block(
         &self,
-        mesh: &TriMesh,
+        mesh: TriMesh,
         options: &CookOptions,
         keep: Keep,
         live: &Live,
@@ -379,7 +380,7 @@ impl Kitchen {
         mender: &Mender,
     ) -> Result<CookedMesh, CookFailure> {
         if keep == Keep::Passing {
-            return self.passing(mesh, options, live, jobs, mender);
+            return self.passing(&mesh, options, live, jobs, mender);
         }
         let (id, mesh) = self.geometry(mesh, "", options, &[], live, jobs)?;
         let slots = mesh.slots().len();
@@ -606,7 +607,7 @@ impl Kitchen {
 
         let source = name.rsplit('/').next().unwrap_or_default();
         let holes = holes(&materials, &textures);
-        let (id, cooked) = self.geometry(&mesh, source, options, &holes, live, jobs)?;
+        let (id, cooked) = self.geometry(mesh, source, options, &holes, live, jobs)?;
         let record = Record { files, mesh: id, materials, textures, warnings };
         let json = sealed(serde_json::to_vec(&record).map_err(|e| file_failure(&record_file, e))?);
         self.save(&record_file, live, |out| out.write_all(&json).map_err(|e| file_failure(&record_file, e)))?;
@@ -792,36 +793,51 @@ impl Kitchen {
     /// Takes the clusters of a triangle mesh from the cache, or makes them.
     fn geometry(
         &self,
-        mesh: &TriMesh,
+        mesh: TriMesh,
         source: &str,
         options: &CookOptions,
         holes: &[HolesOf],
         live: &Live,
         jobs: &Lanes,
     ) -> Result<(CookId, StreamedMesh), CookFailure> {
-        let id = geometry_id(mesh, source, options, holes);
+        let id = geometry_id(&mesh, source, options, holes);
         if let Some(cooked) = self.cached_geometry(id) {
             return Ok((id, cooked));
         }
         live.check()?;
-        let outlined = if options.cut_leaves { self.cut_leaves(mesh, holes)? } else { None };
-        let mesh = outlined.as_ref().unwrap_or(mesh);
+        let started = Instant::now();
+        let outlined = if options.cut_leaves { self.cut_leaves(&mesh, holes)? } else { None };
+        let mesh = Arc::new(outlined.unwrap_or(mesh));
+        let leaves = started.elapsed();
         live.check()?;
-        let mut cooked = nanite::cook(mesh, options, jobs)?;
+        let mut cooked = nanite::cook(&mesh, options, jobs)?;
+        let clusters = started.elapsed();
         live.check()?;
-        if has_bricks(mesh, options) {
+        if has_bricks(&mesh, options) {
             let mut filled = Holes::default();
             for HolesOf { slot, texture, cutout, uv_scale } in holes {
                 // A small level has every hole that can be seen from where there are bricks.
                 let leaf = self.texture_file(texture.clone(), &Mender::default()).load_from(HOLES_SIZE)?;
                 filled.cut(*slot, &leaf.mips[0], [leaf.size; 2], *cutout, *uv_scale);
             }
-            cooked = nanite::brick::far(mesh, cooked, &|slot, uv| filled.covers(slot, uv), options.mixed_bricks)?;
+            let covers = Arc::new(move |slot, uv| filled.covers(slot, uv));
+            cooked = nanite::brick::far(&mesh, cooked, covers, options.mixed_bricks, jobs)?;
             live.check()?;
         }
+        let bricks = started.elapsed();
         cooked.source = source.into();
         let file = self.mesh_file(id);
         self.save(&file, live, |mut out| cooked.write(&mut out).map_err(|e| file_failure(&file, e)))?;
+        let all = started.elapsed();
+        if all > SLOW {
+            let [leaves, clusters, bricks, file] =
+                [leaves, clusters - leaves, bricks - clusters, all - bricks].map(|t| t.as_secs_f32());
+            crate::core::log_info!(
+                "The mesh of {source} with {} triangles took {:.1} s to cook. Its leaves took {leaves:.1} s, its clusters {clusters:.1} s, its bricks {bricks:.1} s and its file {file:.1} s.",
+                mesh.indices.len(),
+                all.as_secs_f32(),
+            );
+        }
         count(&self.counts.meshes);
         drop(cooked);
         let failure = |source: HMeshError| CookFailure::HMesh { path: file.clone(), source: Arc::new(source) };
@@ -951,6 +967,9 @@ fn shared_cache() -> Option<(PathBuf, &'static str)> {
         None => Some((PlatformPaths::cache("Horizon").ok()?, "nanite")),
     }
 }
+
+/// A mesh that takes longer says in the log what it spent the time on.
+const SLOW: Duration = Duration::from_secs(2);
 
 /// Pixels along a side of the level of a texture that says where its holes are.
 const HOLES_SIZE: u32 = 512;

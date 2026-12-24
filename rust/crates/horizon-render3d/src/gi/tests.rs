@@ -241,7 +241,7 @@ pub fn bake(rig: &Rig, stage: &mut Stage) {
 
 /// The lux of every pixel. With `HORIZON_PICTURES` set to a folder, a picture goes there.
 fn lux(rig: &Rig, stage: &Stage, name: &str) -> Vec<Vec3> {
-    let found = texels(rig, &stage.targets.indirect);
+    let found = texels(rig, &stage.targets.indirect[stage.targets.indirect_now]);
     let [width, height] = stage.targets.size;
     assert_eq!(found.len(), (width * height) as usize);
     picture(&format!("{name}_{}", rig.name), stage.targets.size, &found);
@@ -873,7 +873,7 @@ fn the_room_around_the_camera_is_lit_first() {
                 }
                 // The first frames have neither walls nor shadows.
                 if faces > 0 && dark > 0 {
-                    let now = texels(&rig, &stage.targets.indirect);
+                    let now = texels(&rig, &stage.targets.indirect[stage.targets.indirect_now]);
                     seen.push((mean(&now), most(&now), dark));
                     if most(&now) > worst.0 {
                         worst = (most(&now), dark, now.iter().position(|l| l.dot(LUMA) == most(&now)));
@@ -1618,6 +1618,21 @@ fn pixels_that_take_turns_have_the_light_of_their_places() {
             }
             (SHARE.set(SHARE.usual), SHARE_PART.set(SHARE_PART.usual));
         }
+        // It stops after its walk, and then each pixel goes on in its own place.
+        let mut stop = |share: f32| {
+            SHARE.set(share);
+            walk(&mut stage, 13);
+            let view = &mut stage.world.views[0];
+            view.previous = view.camera;
+            run(&rig, &mut stage, 11);
+            lux(&rig, &stage, &format!("turns_stop_{share}"))
+        };
+        let [all, turns] = [0.0, 1.0].map(&mut stop);
+        SHARE.set(SHARE.usual);
+        let off: Vec<_> = all.iter().zip(&turns).map(|(a, b)| (*a - *b).abs().dot(LUMA)).collect();
+        let whole = off.iter().sum::<f32>() / all.iter().map(|l| l.dot(LUMA)).sum::<f32>();
+        println!("{:6} {:.2} % off in the mean after a stop", rig.name, whole * 100.0);
+        assert!(whole < 0.005);
     });
 }
 

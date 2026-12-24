@@ -35,7 +35,7 @@ use crate::inputs::Input;
 use crate::resources::{Gpu, HDR_FORMAT, Target, storage_buffer, uniform_buffer};
 use crate::shaders::{COMMON, GI, KEPT, TYPES, VOLUMES};
 use crate::sky::{GpuSkyLight, SKY_LIGHT, bind, filtering, texture_smooth};
-use crate::{GiMode, LightStore, PageJobs, RenderWorld3D};
+use crate::{Camera, GiMode, LightStore, PageJobs, RenderWorld3D};
 
 const C: ShaderStages = ShaderStages::COMPUTE;
 const FLAT: TextureViewDimension = TextureViewDimension::D2;
@@ -153,8 +153,7 @@ pub const PASSES: &[PassDesc] = &[
                 texture_uint(8, C),
                 texture_smooth(9, C, FLAT),
                 texture_uint(10, C),
-                storage_texture(11, C, StorageTextureAccess::WriteOnly, HDR_FORMAT),
-                storage_texture(12, C, StorageTextureAccess::WriteOnly, SURFACE_FORMAT),
+                storage_texture(11, C, StorageTextureAccess::ReadWrite, SURFACE_FORMAT),
             ],
             &probe_bindings(C),
         ],
@@ -237,17 +236,21 @@ struct ViewState {
     made_for: [u64; 3],
     volumes: Input,
     target: Target,
+    /// The other of two images, while pixels take turns.
+    second: Option<Target>,
     groups: [wgpu::BindGroup; 2],
     turns: Option<Turns>,
 }
 
 /// What a view goes on from when its pixels take turns, see turns.wgsl.
 struct Turns {
-    /// Group 0 for even and odd frames, with the light and the surfaces of two frames. An even frame writes the first and reads
-    /// the second.
+    /// Group 0 with the light and the surfaces of two frames. The first one writes `target` and reads `second`, the other one the
+    /// other way round.
     groups: [wgpu::BindGroup; 2],
-    /// The last frame that wrote one.
-    last: Option<u32>,
+    /// Which of them the last frame had. While the camera stands still it stays the same.
+    now: usize,
+    /// That frame, and where its camera was.
+    last: Option<(u32, Camera)>,
 }
 
 pub struct Gi {
@@ -424,8 +427,8 @@ impl Gi {
         let Some(field) = self.field.as_ref().filter(|_| on) else {
             // Lighting takes the sky wherever this image is a single texel.
             if self.views[ctx.view_index].take().is_some() {
-                let usage = wgpu::TextureUsages::empty();
-                ctx.targets.indirect = Target::new(ctx.gpu, "no indirect light", [1; 2], 1, HDR_FORMAT, usage).view;
+                let none = Target::new(ctx.gpu, "no indirect light", [1; 2], 1, HDR_FORMAT, wgpu::TextureUsages::empty()).view;
+                (ctx.targets.indirect, ctx.targets.indirect_now) = ([none.clone(), none], 0);
                 ctx.targets.probes = None;
                 ctx.targets.changed();
             }
@@ -437,20 +440,17 @@ impl Gi {
         let made_for = |ctx: &FrameContext<'_>| [ctx.targets.generation(), field.generation, ctx.scene.sky.generation()];
         if slot.as_ref().is_none_or(|v| v.made_for != made_for(ctx)) {
             let old = slot.take();
-            let (volumes, target) = match old {
+            let (volumes, target, second) = match old {
                 Some(v) if v.target.texture.width() == ctx.targets.size[0] && v.target.texture.height() == ctx.targets.size[1] => {
-                    (v.volumes, v.target)
+                    (v.volumes, v.target, v.second)
                 }
                 _ => {
                     let usage = wgpu::TextureUsages::STORAGE_BINDING;
                     let volumes = Input::of::<GpuVolumes>(ctx.gpu);
-                    (volumes, Target::new(ctx.gpu, "indirect light", ctx.targets.size, 1, HDR_FORMAT, usage))
+                    (volumes, Target::new(ctx.gpu, "indirect light", ctx.targets.size, 1, HDR_FORMAT, usage), None)
                 }
             };
-            if ctx.targets.indirect != target.view {
-                ctx.targets.indirect = target.view.clone();
-                ctx.targets.changed();
-            }
+            show(ctx, &target, second.as_ref());
             use BindingResource::{Sampler, TextureView};
             let view = [
                 (0, ctx.targets.uniform.as_entire_binding()),
@@ -476,7 +476,7 @@ impl Gi {
             if ctx.targets.probes.replace(groups[1].clone()).is_none() {
                 ctx.targets.changed();
             }
-            *slot = Some(ViewState { made_for: made_for(ctx), volumes, target, groups, turns: None });
+            *slot = Some(ViewState { made_for: made_for(ctx), volumes, target, second, groups, turns: None });
         }
         let Some(view) = slot else { return };
         // A face of a cube has no frame before it, and an orthographic view is one of an editor.
@@ -484,11 +484,17 @@ impl Gi {
             && !ctx.targets.capture
             && matches!(ctx.view.camera.projection, crate::Projection3D::Perspective { .. });
         if !shares {
-            view.turns = None;
+            (view.turns, view.second) = (None, None);
         } else if view.turns.is_none() {
             let stage = self.turns.get_or_insert_with(|| Stage::new(ctx.gpu, &PASSES[TURNS]));
-            view.turns = Some(Turns::new(ctx, stage, &view.target));
+            let second = view.second.get_or_insert_with(|| {
+                Target::new(ctx.gpu, "indirect light of a frame", ctx.targets.size, 1, HDR_FORMAT, wgpu::TextureUsages::STORAGE_BINDING)
+            });
+            view.turns = Some(Turns::new(ctx, stage, [&view.target, second]));
         }
+        show(ctx, &view.target, view.second.as_ref());
+        // That made nothing of what this view asks the probes with old.
+        view.made_for = made_for(ctx);
 
         let mut volumes = GpuVolumes::zeroed();
         // A face sees no light at all where the probes have none yet. The sky would come through the walls.
@@ -497,15 +503,23 @@ impl Gi {
         volumes.ambient = environment.ambient.map(|a| a * std::f32::consts::PI / environment.gi_intensity.max(1.0e-3));
         volumes.tiles = [COLUMNS, field.light.texture.height() / TILE];
         volumes.guesses = u32::from(field.guesses) * if ctx.targets.capture { 2 } else { 1 };
-        let goes_on = |last: u32| !ctx.view.cut && ctx.frame.wrapping_sub(last) == 1;
-        volumes.goes_on = f32::from(view.turns.as_mut().and_then(|turns| turns.last.replace(ctx.frame)).is_some_and(goes_on));
+        if let Some(turns) = &mut view.turns {
+            let camera = ctx.view.camera;
+            let last = turns.last.replace((ctx.frame, camera)).filter(|(at, _)| !ctx.view.cut && ctx.frame.wrapping_sub(*at) == 1);
+            let still = last.is_some_and(|(_, before)| before == camera);
+            volumes.goes_on = if still { 2.0 } else { f32::from(last.is_some()) };
+            if !still {
+                turns.now ^= 1;
+            }
+        }
+        ctx.targets.indirect_now = view.turns.as_ref().map_or(0, |turns| turns.now);
         ctx.give(&view.volumes, bytemuck::bytes_of(&volumes));
         let pass = ctx.encoder.compute("light probes");
         let [width, height] = ctx.targets.size;
         pass.set_bind_group(1, &view.groups[1], &[]);
         if let (Some(turns), Some(stage)) = (&view.turns, &self.turns) {
             pass.set_pipeline(&stage.pipeline);
-            pass.set_bind_group(0, &turns.groups[(ctx.frame & 1) as usize], &[]);
+            pass.set_bind_group(0, &turns.groups[turns.now], &[]);
             pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
             return;
         }
@@ -515,30 +529,38 @@ impl Gi {
     }
 }
 
+/// Gives the image, or both of them, to whoever reads the light of a view.
+fn show(ctx: &mut FrameContext<'_>, target: &Target, second: Option<&Target>) {
+    let images = [target, second.unwrap_or(target)].map(|image| image.view.clone());
+    if ctx.targets.indirect != images {
+        ctx.targets.indirect = images;
+        ctx.targets.changed();
+    }
+}
+
 impl Turns {
-    fn new(ctx: &FrameContext<'_>, stage: &Stage, target: &Target) -> Self {
+    fn new(ctx: &FrameContext<'_>, stage: &Stage, light: [&Target; 2]) -> Self {
         use BindingResource::TextureView;
-        let made = |label, format| Target::new(ctx.gpu, label, ctx.targets.size, 1, format, wgpu::TextureUsages::STORAGE_BINDING);
-        let frames = [0, 1].map(|_| [made("indirect light of a frame", HDR_FORMAT), made("surfaces of a frame", SURFACE_FORMAT)]);
+        let usage = wgpu::TextureUsages::STORAGE_BINDING;
+        let surfaces = [0, 1].map(|_| Target::new(ctx.gpu, "surfaces of a frame", ctx.targets.size, 1, SURFACE_FORMAT, usage));
         let groups = [0, 1].map(|now: usize| {
-            let (now, before) = (&frames[now], &frames[1 - now]);
+            let before = 1 - now;
             let entries = [
                 (0, ctx.targets.uniform.as_entire_binding()),
                 (1, TextureView(&ctx.targets.depth.view)),
                 (2, TextureView(&ctx.targets.gb_normal.view)),
                 (3, TextureView(&ctx.targets.occlusion)),
                 (4, ctx.scene.sky.light.as_entire_binding()),
-                (5, TextureView(&target.view)),
+                (5, TextureView(&light[now].view)),
                 (6, TextureView(&ctx.targets.gb_color.view)),
                 (7, TextureView(&ctx.targets.gb_params.view)),
                 (8, TextureView(&ctx.targets.motion.view)),
-                (9, TextureView(&before[0].view)),
-                (10, TextureView(&before[1].view)),
-                (11, TextureView(&now[0].view)),
-                (12, TextureView(&now[1].view)),
+                (9, TextureView(&light[before].view)),
+                (10, TextureView(&surfaces[before].view)),
+                (11, TextureView(&surfaces[now].view)),
             ];
             bind(ctx.gpu, "indirect light in turns", &stage.layouts[0], &entries)
         });
-        Self { groups, last: None }
+        Self { groups, now: 0, last: None }
     }
 }

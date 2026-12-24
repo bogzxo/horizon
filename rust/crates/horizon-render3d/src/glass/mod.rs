@@ -695,6 +695,7 @@ impl Glass {
                 }
             });
         }
+        ctx.part("glass: layers");
         true
     }
 
@@ -725,7 +726,8 @@ impl Glass {
                 }
             });
         }
-        compute(encoder, &|pass| {
+        ctx.part("glass: picture behind");
+        compute(&mut ctx.encoder, &|pass| {
             last.into_iter().for_each(|last| pass.set_pipeline(last));
             pass.set_bind_group(0, &state.over[(ctx.frame & 1) as usize], &[]);
             for (number, group) in (1..).zip(&state.over_rest) {
@@ -733,5 +735,6 @@ impl Glass {
             }
             pass.dispatch_workgroups_indirect(&state.tiles[0], 0);
         });
+        ctx.part("glass: light");
     }
 }
