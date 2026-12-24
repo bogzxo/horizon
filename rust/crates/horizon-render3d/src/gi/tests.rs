@@ -823,16 +823,16 @@ impl crate::PageJobs for AtOnce {
     }
 }
 
-/// A program that ends before the light is finished leaves nothing behind. The next one begins anew, and in the end its light is
-/// that of a program that ran through. Nobody takes a file that isn't finished.
+/// A program that ends before the light is finished goes on at the next start, and draws hardly anything twice. In the end the
+/// light is that of a program that ran through.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
-fn stopped_light_begins_anew_and_ends_the_same() {
-    Rig::each(module_path!(), "stopped_light_begins_anew_and_ends_the_same", |rig| {
+fn stopped_light_goes_on_at_the_next_start() {
+    const PIECE: u32 = 600;
+    Rig::each(module_path!(), "stopped_light_goes_on_at_the_next_start", |rig| {
         let (mut paper, camera) = window_room();
         paper.lamps.push((Vec3::new(1.0, 2.2, 1.0), Vec3::new(900.0, 700.0, 400.0)));
-        let kept = std::sync::Arc::new(Files::default());
-        let files: std::sync::Arc<dyn crate::LightStore> = kept.clone();
+        let files: std::sync::Arc<dyn crate::LightStore> = std::sync::Arc::new(Files::default());
         let jobs: std::sync::Arc<dyn crate::PageJobs> = std::sync::Arc::new(AtOnce);
         // Draws until the light is finished or so many faces are drawn. Gives how many it were.
         let go = |stage: &mut Stage, most: u32| {
@@ -844,7 +844,6 @@ fn stopped_light_begins_anew_and_ends_the_same() {
                 run(&rig, stage, 1);
                 faces += stage.passes.gi.counts()[2];
                 if faces >= most || stage.passes.gi.probes_left() == 0 {
-                    run(&rig, stage, if faces >= most { 1 } else { 10 });
                     return faces;
                 }
             }
@@ -854,35 +853,32 @@ fn stopped_light_begins_anew_and_ends_the_same() {
         let all = go(&mut whole, u32::MAX);
         let (old_places, old_light) = found(&rig, &whole, whole.passes.gi.field.as_ref().unwrap());
 
-        let start = || {
+        let (mut starts, mut sum) = (0, 0);
+        let last = loop {
             let mut stage = paper.stage(&rig, camera);
             stage.passes.gi.keep_in(Some(&files), &jobs);
-            stage
+            stage.passes.gi.piece = PIECE;
+            sum += go(&mut stage, PIECE * 5 / 2);
+            starts += 1;
+            assert!(starts < 100, "{sum} faces were drawn and {all} are enough");
+            if stage.passes.gi.probes_left() == 0 {
+                run(&rig, &mut stage, 10);
+                break stage;
+            }
         };
-        for part in [4, 2] {
-            let mut stage = start();
-            go(&mut stage, all / part);
-            assert!(stage.passes.gi.probes_left() > 0);
-            assert!(kept.0.lock().unwrap().is_empty(), "there is a file after 1/{part} of the light");
-        }
-        let mut last = start();
-        let again = go(&mut last, u32::MAX);
         let (places, light) = found(&rig, &last, last.passes.gi.field.as_ref().unwrap());
         let [farthest, most, worst] = apart([&places, &old_places], [&light, &old_light]);
         println!(
-            "{:6} {again} faces after two programs that were stopped, {all} in one; places up to {farthest:.6} m apart, light {most:.3} % apart for 99 of 100 texels, {worst:.3} % at most",
+            "{:6} {sum} faces in {starts} starts, {all} in one; places up to {farthest:.6} m apart, light {most:.3} % apart for 99 of 100 texels, {worst:.3} % at most",
             rig.name
         );
-        assert!(farthest == 0.0 && most < 1.0 && worst < 5.0);
-        assert_eq!(kept.0.lock().unwrap().len(), 1);
+        assert!(starts > 3 && farthest == 0.0 && most < 1.0 && worst < 5.0);
+        // What was drawn behind the last file is lost, and that is a piece and what a few frames draw.
+        assert!(sum <= all + (starts - 1) * (PIECE + 4 * 384), "{sum} faces in {starts} starts, {all} in one");
 
-        let mut stage = start();
+        let mut stage = paper.stage(&rig, camera);
+        stage.passes.gi.keep_in(Some(&files), &jobs);
         assert_eq!(go(&mut stage, u32::MAX), 0, "finished light is drawn again");
-        assert!(found(&rig, &stage, stage.passes.gi.field.as_ref().unwrap()) == (places, light));
-
-        // The number behind the name of the format, its version, and the numbers of probes and things.
-        kept.0.lock().unwrap().values_mut().for_each(|file| file[20..24].fill(0));
-        assert!(go(&mut start(), 1) > 0, "a file that isn't finished is taken");
     });
 }
 

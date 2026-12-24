@@ -5,8 +5,8 @@
 //! is loaded, and by then the light has long been shown. So the file also says what stood there, and if that is something
 //! else now, the probes that see it are drawn again.
 //!
-//! Only light that is finished has files. Light goes from one volume to another, so they are written once all of them are
-//! finished. Wrong light in a file would come back at every start.
+//! Many probes take minutes, so their light is written from time to time while it isn't finished. Such a file has how far each
+//! probe is as well, and the next start goes on from there as if nothing had been in between.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -151,6 +151,7 @@ pub struct Part {
     pub name: Vec<u8>,
     /// The number of its first probe.
     pub first: u32,
+    pub finished: bool,
     pub added: u32,
     pub probes: Vec<Progress>,
     pub things: Vec<Known>,
@@ -223,7 +224,7 @@ fn file_of(part: Part, all: u32, bytes: &[u8]) -> (Vec<u8>, Vec<u8>) {
         version: VERSION,
         probes: count as u32,
         things: part.things.len() as u32,
-        finished: 1,
+        finished: part.finished.into(),
         added: part.added,
         pad: 0,
     };
@@ -244,20 +245,21 @@ const EACH: usize = size_of::<Progress>() + 16 + SIGHT + LIGHT;
 
 /// What a file says of a volume.
 pub struct Kept {
+    pub finished: bool,
     pub added: u32,
     pub probes: Vec<Progress>,
     pub things: Vec<Known>,
 }
 
 /// Puts the light of a file into the part of a field that begins with probe `first`. Nothing if the file isn't one of so many
-/// probes, or isn't finished.
-pub fn load(gpu: &Gpu, field: &Field, [first, count]: [u32; 2], file: &[u8]) -> Option<Kept> {
+/// probes, or isn't finished and `finished` is asked for.
+pub fn load(gpu: &Gpu, field: &Field, [first, count]: [u32; 2], file: &[u8], finished: bool) -> Option<Kept> {
     let (header, rest) = file.split_at_checked(size_of::<Header>())?;
     let header: Header = bytemuck::pod_read_unaligned(header);
     let fits = Header { magic: MAGIC, version: VERSION, probes: count, ..header } == header;
     if !fits
         || rest.len() != count as usize * EACH + header.things as usize * size_of::<Known>()
-        || header.finished == 0
+        || finished && header.finished == 0
     {
         return None;
     }
@@ -278,6 +280,7 @@ pub fn load(gpu: &Gpu, field: &Field, [first, count]: [u32; 2], file: &[u8]) -> 
         gpu.queue.write_texture(to, &image, layout, size);
     }
     Some(Kept {
+        finished: header.finished != 0,
         added: header.added,
         probes: bytemuck::pod_collect_to_vec(probes),
         things: bytemuck::pod_collect_to_vec(things),
@@ -347,7 +350,7 @@ mod tests {
         let (first, count) = (60, 80);
         let probes = vec![Progress::zeroed(); count];
         let things = vec![Known::zeroed(); 5];
-        let part = Part { name: vec![7], first, added: 3, probes, things };
+        let part = Part { name: vec![7], first, finished: true, added: 3, probes, things };
         let (name, file) = file_of(part, all, &field);
         assert_eq!((name, file.len()), (vec![7], size_of::<Header>() + count * EACH + 5 * size_of::<Known>()));
         let rest = &file[size_of::<Header>() + count * size_of::<Progress>()..];
