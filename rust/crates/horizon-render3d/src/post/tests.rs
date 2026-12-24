@@ -1193,3 +1193,55 @@ fn moving_images(test: &str, scene: (&str, f32, f32, f32), exposure: f32) {
         assert!(failed.is_empty(), "{failed:?}");
     });
 }
+
+/// The camera walks up to things that are drawn finer the nearer they are. No frame on the way has a step that can be seen: what a
+/// frame changes besides the walk itself is what it changes against the same walk with everything in its finest level.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn levels_of_detail_change_unseen_on_a_walk() {
+    const FRAMES: u32 = 60;
+    /// A twentieth between black and white, on the display.
+    const SEEN: f32 = 0.05;
+    let (size, exposure) = ([640u32, 360], 0.18 / 4100.0);
+    Rig::each(module_path!(), "levels_of_detail_change_unseen_on_a_walk", |rig| {
+        let start = picture_camera();
+        let back = start.rotation * Vec3::Z;
+        // From 14 m to 2 m before where the picture is usually taken.
+        let camera_at = |frame: u32| Camera { position: start.position + back * (14.0 - 16.0 * frame as f32 / FRAMES as f32), ..start };
+        let mut walk = |threshold_px: f32| -> Vec<Vec<Vec3>> {
+            let mut stage = Stage::new(&rig, gi_view(size, camera_at(0), GiMode::Sky));
+            set_scene(&mut stage);
+            light_up(&mut stage, SCENES[0]);
+            expose(&mut stage, exposure);
+            let settings = &mut stage.world.views[0].settings;
+            (settings.bloom, settings.taa, settings.threshold_px) = (false, false, threshold_px);
+            stage.settle(&rig);
+            (0..FRAMES)
+                .map(|frame| {
+                    film(&rig, &mut stage, camera_at(frame), Vec2::ZERO, frame == 0);
+                    resolved(&rig, &stage).into_iter().map(|light| shown(light, exposure)).collect()
+                })
+                .collect()
+        };
+        let (usual, finest) = (walk(1.0), walk(0.1));
+        let off: Vec<Vec<Vec3>> = usual.iter().zip(&finest).map(|(a, b)| a.iter().zip(b).map(|(a, b)| *a - *b).collect()).collect();
+        let steps: Vec<f32> = off
+            .windows(2)
+            .map(|two| {
+                let seen = two[0].iter().zip(&two[1]).filter(|(a, b)| (**b - **a).abs().max_element() > SEEN).count();
+                100.0 * seen as f32 / two[0].len() as f32
+            })
+            .collect();
+        let mut sorted = steps.clone();
+        sorted.sort_by(f32::total_cmp);
+        let (middle, worst) = (sorted[sorted.len() / 2], sorted[sorted.len() - 1]);
+        let at = steps.iter().position(|step| *step == worst).unwrap() + 1;
+        println!("{}: {middle:.3} % of the pixels change by themselves in a usual frame, and {worst:.3} % in the worst, which is frame {at}", rig.name);
+        for (name, image) in [("before", &usual[at - 1]), ("after", &usual[at]), ("finest", &finest[at])] {
+            save(&format!("level_step_{name}"), &rig, size, image.iter().copied());
+        }
+        assert!(off.iter().flatten().any(|off| off.max_element() > 0.0), "{}: both walks have the same levels", rig.name);
+        // Edges are drawn in whole pixels here, so some change in every frame. A step is a frame that has many more of them.
+        assert!(worst < 3.0 * middle + 0.3, "{}: frame {at} has a step", rig.name);
+    });
+}
