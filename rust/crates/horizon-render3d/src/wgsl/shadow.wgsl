@@ -236,38 +236,78 @@ fn sun_moved(level: u32, clip: vec3<f32>, push: vec3<f32>) -> vec3<f32> {
 fn may_be_itself(gap: f32, facing: f32, push: vec4<f32>) -> bool {
     return gap * max(facing, STEEPEST) <= (push.w - 1.0) * TRIAL_PLANT_SELF;
 }
-/// The depth of the plants over a place of a level, or 0 for none.
-fn sun_plants(level: u32, clip: vec3<f32>, normal: vec3<f32>, push: vec4<f32>) -> f32 {
-    let place = sun_moved(level, clip, push.xyz);
-    let sways = sun_sways(level, place);
+/// What is the same for all places of a filter in a level of the sun, so that the level's view is only read once for them. `clip` is
+/// the point a little above its surface, `base` and `first` say where its pages are in the table, `push` is how far the wind has moved
+/// the plants there, and `facing` is how depth changes along the normal, in metres for each metre.
+struct SunMap { clip: vec3<f32>, base: u32, first: vec2<u32>, push: vec3<f32>, facing: f32 }
+/// Texels are up to two pixels large, and the offset is always the one for two: if it went with the level, edges would jump where the
+/// levels meet. `push` is what `sun_push` gives.
+fn sun_map(level: u32, position: vec3<f32>, normal: vec3<f32>, push: vec4<f32>) -> SunMap {
+    let m = shadow_views[level].view_proj;
+    let texel_m = max(shadow_views[level].texel_m, 2.0 * sun_pixel(position));
+    let above = position + normal * shadow_offset(position, texel_m) - shadow_views[level].origin;
+    var map: SunMap;
+    map.clip = (m * vec4<f32>(above, 1.0)).xyz;
+    map.base = shadow_views[level].page_table_base;
+    map.first = (vec2<u32>(shadow_views[level].pages_x) >> vec2<u32>(8u, 16u)) & vec2<u32>(255u);
+    if SHADOW_PLANTS && push.w != 0.0 {
+        map.push = (m * vec4<f32>(push.xyz, 0.0)).xyz;
+        // Depth grows towards the sun, by 1 over its whole range.
+        map.facing = dot(normal, vec3<f32>(m[0].z, m[1].z, m[2].z)) * SUN_DEPTH_RANGE;
+    }
+    return map;
+}
+/// What the table has for the page at a place, 0 for nothing.
+fn sun_page(map: SunMap, clip: vec3<f32>) -> u32 {
+    if any(abs(clip.xy) >= vec2<f32>(1.0)) { return 0u; }
+    let page = vec2<u32>(sun_texel(clip)) / SHADOW_PAGE;
+    let at = (page + map.first) & vec2<u32>(SUN_PAGES - 1u);
+    return shadow_table[map.base + at.y * SUN_PAGES + at.x];
+}
+/// The depth of the plants over a place, or 0 for none.
+fn sun_plants(map: SunMap, clip: vec3<f32>, push: vec4<f32>) -> f32 {
+    let place = clip - map.push;
+    let entry = sun_page(map, place);
+    if entry == 0u { return 0.0; }
+    let sways = shadow_table[SHADOW_SWAYS + entry - 1u];
     if sways == 0u { return 0.0; }
     if COUNTS_READS { shadow_reads += 1u; }
     let depth = textureLoad(shadow_atlas, shadow_texel(sways & 0xffffu, vec2<u32>(sun_texel(place))), 0);
     if depth == 0.0 { return 0.0; }
-    // Depth grows towards the sun, by 1 over its whole range.
-    let m = shadow_views[level].view_proj;
-    let facing = dot(normal, vec3<f32>(m[0].z, m[1].z, m[2].z)) * SUN_DEPTH_RANGE;
-    if may_be_itself((depth - place.z) * SUN_DEPTH_RANGE, facing, push) { return 0.0; }
+    if may_be_itself((depth - place.z) * SUN_DEPTH_RANGE, map.facing, push) { return 0.0; }
     return depth + clip.z - place.z;
 }
-/// Metres by which something is nearer to the sun than the point, 0 or less for nothing. Where a level has no
-/// page the next coarser one answers, with an offset that fits its texels. Texels are up to two pixels large, and
-/// the offset is always the one for two: if it went with the level, edges would jump where the levels meet. `push` is what
-/// `sun_push` gives.
+/// Metres by which something is nearer to the sun than a place, 0 or less for nothing. `entry` is what `sun_page` gives for it.
+fn sun_gap_at(map: SunMap, clip: vec3<f32>, entry: u32, push: vec4<f32>) -> f32 {
+    if COUNTS_READS { shadow_reads += 1u; }
+    var depth = textureLoad(shadow_atlas, shadow_texel(entry, vec2<u32>(sun_texel(clip))), 0);
+    if SHADOW_PLANTS && push.w != 0.0 { depth = max(depth, sun_plants(map, clip, push)); }
+    return (depth - clip.z) * SUN_DEPTH_RANGE;
+}
+/// The same for a point. Where a level has no page the next coarser one answers, with an offset that fits its texels.
 fn sun_gap(first: u32, position: vec3<f32>, normal: vec3<f32>, push: vec4<f32>) -> f32 {
     for (var level = first; level < SUN_LEVELS; level++) {
-        let texel_m = max(shadow_views[level].texel_m, 2.0 * sun_pixel(position));
-        let clip = sun_clip(level, position + normal * shadow_offset(position, texel_m));
-        if any(abs(clip.xy) >= vec2<f32>(1.0)) { continue; }
-        let texel = vec2<u32>(sun_texel(clip));
-        let entry = shadow_table[sun_entry(level, texel / SHADOW_PAGE)];
-        if entry == 0u { continue; }
-        if COUNTS_READS { shadow_reads += 1u; }
-        var depth = textureLoad(shadow_atlas, shadow_texel(entry, texel), 0);
-        if SHADOW_PLANTS && push.w != 0.0 { depth = max(depth, sun_plants(level, clip, normal, push)); }
-        return (depth - clip.z) * SUN_DEPTH_RANGE;
+        let map = sun_map(level, position, normal, push);
+        let entry = sun_page(map, map.clip);
+        if entry != 0u { return sun_gap_at(map, map.clip, entry, push); }
     }
     return 0.0;
+}
+/// A filter around a point in a level of the sun. Its places lie in the plane of the receiver, and the view of the sun has no
+/// perspective, so each is the middle and a part of two ways, in clip space as well as in metres.
+struct SunFilter { level: u32, map: SunMap, clip_side: vec3<f32>, clip_up: vec3<f32>, side: vec3<f32>, up: vec3<f32> }
+fn sun_filter(level: u32, position: vec3<f32>, normal: vec3<f32>, direction: vec3<f32>, radius: f32, push: vec4<f32>) -> SunFilter {
+    let side = shadow_spread(vec2<f32>(radius, 0.0), direction, normal);
+    let up = shadow_spread(vec2<f32>(0.0, radius), direction, normal);
+    let m = shadow_views[level].view_proj;
+    return SunFilter(level, sun_map(level, position, normal, push), (m * vec4<f32>(side, 0.0)).xyz, (m * vec4<f32>(up, 0.0)).xyz, side, up);
+}
+/// `sun_gap` at a place of the unit disk.
+fn sun_filter_gap(around: SunFilter, tap: vec2<f32>, position: vec3<f32>, normal: vec3<f32>, push: vec4<f32>) -> f32 {
+    let clip = around.map.clip + around.clip_side * tap.x + around.clip_up * tap.y;
+    let entry = sun_page(around.map, clip);
+    if entry != 0u { return sun_gap_at(around.map, clip, entry, push); }
+    return sun_gap(around.level + 1u, position + around.side * tap.x + around.up * tap.y, normal, push);
 }
 /// Before anything casts a shadow the buffers hold a single 0, and that is what a place behind their end gives.
 fn has_sun_shadow() -> bool { return shadow_views[0].texel_m > 0.0; }

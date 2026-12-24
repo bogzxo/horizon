@@ -25,6 +25,8 @@ const SUN_SHADOWS = 4u;
 const ALL_SUN = (1u << SUN_BITS) - 1u;
 /// Whether a leaf that the sun shines on from behind asks for the shadow on its other side here, `leaf_bits` in trial.rs.
 const TRIAL_LEAF_BITS = 0u;
+/// Whether the places of a filter are projected together, `sun_once` in trial.rs.
+const TRIAL_SUN_ONCE = 0u;
 /// Places in the unit disk: of the search for what throws the shadow, and of the filter.
 struct ShadowTaps { search: vec2<f32>, edge: vec2<f32> }
 /// A normal map may turn a surface away from a light that its neighbours still see. They count this pixel's bit, so it is
@@ -105,8 +107,15 @@ fn sun_look(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_r
     let middle = max(sun_gap(level, position, normal, push), 0.0);
     var gaps = middle;
     var found = select(0u, 1u, middle > 0.0);
+    var around: SunFilter;
+    if TRIAL_SUN_ONCE != 0u { around = sun_filter(search_level, position, normal, direction, search, push); }
     for (var i = 0u; i < SUN_BITS; i++) {
-        let gap = max(sun_gap(search_level, position + shadow_spread(taps[i], direction, normal) * search, normal, push), 0.0);
+        var gap = 0.0;
+        if TRIAL_SUN_ONCE != 0u {
+            gap = max(sun_filter_gap(around, taps[i], position, normal, push), 0.0);
+        } else {
+            gap = max(sun_gap(search_level, position + shadow_spread(taps[i], direction, normal) * search, normal, push), 0.0);
+        }
         gaps += gap;
         found += select(0u, 1u, gap > 0.0);
     }
@@ -121,10 +130,17 @@ fn sun_reads(position: vec3<f32>, look: SunLook, direction: vec3<f32>, places: a
     if !has_sun_shadow() { return ALL_SUN; }
     var taps = places;
     let edge_level = sun_filter_level(look.level, look.radius);
+    var around: SunFilter;
+    if TRIAL_SUN_ONCE != 0u { around = sun_filter(edge_level, position, look.normal, direction, look.radius, look.push); }
     var lit = 0u;
     for (var i = 0u; i < SUN_BITS; i++) {
-        let at = position + shadow_spread(taps[i], direction, look.normal) * look.radius;
-        lit |= select(0u, 1u << i, sun_gap(edge_level, at, look.normal, look.push) <= 0.0);
+        var gap = 0.0;
+        if TRIAL_SUN_ONCE != 0u {
+            gap = sun_filter_gap(around, taps[i], position, look.normal, look.push);
+        } else {
+            gap = sun_gap(edge_level, position + shadow_spread(taps[i], direction, look.normal) * look.radius, look.normal, look.push);
+        }
+        lit |= select(0u, 1u << i, gap <= 0.0);
     }
     return lit;
 }
