@@ -53,6 +53,15 @@ impl Files {
             image: wants_native.then(|| native_image(pack)).flatten(),
         })
     }
+
+    /// What the scripts save goes to the user's own folder, or to the storage of the browser. Without this, as in a run
+    /// that nobody plays, the game forgets it when it ends.
+    pub fn keep_saves(&mut self) {
+        match horizon::gameplay::save_file(&self.scripts.manifest) {
+            Ok(file) => self.scripts.saves = Some(file),
+            Err(error) => complain(&format!("this game can't save: {error}")),
+        }
+    }
 }
 
 /// A game that is read and has not begun.

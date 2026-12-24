@@ -731,7 +731,10 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
     #[cfg(feature = "scripting")]
     let files = if let Some(pack_path) = &options.pack {
         let pack = open_pack(pack_path)?;
-        let files = Files::of_pack(&pack, options.scene.clone(), wants_native)?;
+        let mut files = Files::of_pack(&pack, options.scene.clone(), wants_native)?;
+        if options.headless_ticks.is_none() {
+            files.keep_saves();
+        }
         #[cfg(feature = "nanite")]
         {
             // Without a folder of the user's the game still starts, with its sky and lights.
@@ -748,10 +751,13 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
             None => entry_scene_from_manifest(&files).ok_or("missing --scene (and project.hor has no entry_scene)")?,
         };
         let manifest = files.read("project.hor").ok().and_then(|bytes| String::from_utf8(bytes).ok());
+        let mut scripts = ScriptProject::scan(&files);
+        // Trying a game doesn't write over what the published one has saved.
+        scripts.saves = options.headless_ticks.is_none().then(|| project.join(".hex/save.json"));
         Files {
             scene,
             name: manifest.as_deref().and_then(manifest_name),
-            scripts: ScriptProject::scan(&files),
+            scripts,
             actions: manifest.as_deref().map(parse_manifest_actions).unwrap_or_default(),
             image: wants_native.then(|| native_image(&files)).flatten(),
             source: Arc::new(DiskSource::with_root(project)),
