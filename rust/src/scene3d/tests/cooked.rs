@@ -209,6 +209,8 @@ fn a_texture_in_another_size_moves_nothing() {
             if !stage.extractor.is_sharpening() && away > 6.0 {
                 away *= 0.9;
                 stage.move_to(stage.camera, Vec3::Z * away);
+                // Put there and not on its way, or textures would come for the place where it seems to go.
+                stage.extractor.cut();
             }
             let (at, size, moved) = look(&mut stage, &mut renderer);
             assert!(!moved && at == base, "{size} at {away} m moves the floor to {at} from {base}");
