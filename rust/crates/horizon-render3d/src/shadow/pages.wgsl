@@ -147,13 +147,15 @@ fn cs_slots(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocat
             let is_wanted = asked || (since < MARK_TURNS && shadows.frame - slot.used <= 1u && !moved_on(view, page));
             // An old shadow may stay on show until it is this page's turn, but not for as long as nobody wants it.
             wrong |= !is_wanted && (is & SLOT_STALE) != 0u;
+            // The finer geometry has been asked for. A few of these pages look again in each frame. The jitter may want a page
+            // only in some of its frames, so a turn that comes in another one waits for the page to be wanted.
+            if (is & SLOT_ROUGH) != 0u && (shadows.frame + id.x) % 16u == 0u { is |= SLOT_TURN; }
             if is_wanted {
                 slot.used = shadows.frame;
                 atomicAdd(&state[S_USED], 1u);
                 if asked { slot.priority = (slot.priority & 0xfff00u) | priority_of(view, stands_in) | (shadows.frame << 20u); }
-                // The finer geometry has been asked for. A few of these pages look again in each frame.
                 if (is & SLOT_ROUGH) != 0u {
-                    if (shadows.frame + id.x) % 16u == 0u { is |= SLOT_STALE | SLOT_FRESH; }
+                    if (is & SLOT_TURN) != 0u { is |= SLOT_STALE | SLOT_FRESH; }
                     atomicOr(&state[S_UNREST], 1u);
                 }
             }
