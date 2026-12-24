@@ -165,7 +165,16 @@ fn cs_field_spread(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         cells[local] = mine;
         phases[local] = phase;
     }
+    workgroupBarrier();
+    // A large triangle has its corners some cells away, and moves in between them as far as one of those.
+    var most = vec2<f32>(0.0);
+    for (var i = 0; i < 49; i++) {
+        let beside = vec2<i32>(x + i % 7 - 3, y + i / 7 - 3);
+        if any(beside < vec2<i32>(0)) || any(beside >= vec2<i32>(i32(CELLS))) { continue; }
+        most = max(most, cells[beside.y * i32(CELLS) + beside.x].xy);
+    }
+    let wide = vec2<u32>(min(ceil(most / 8.0), vec2<f32>(127.0)));
     let word = SWAY_FIELDS + (group.x * FIELD + local) * 2u;
     pages[word] = u32(mine.x + 0.5) | (u32(mine.y + 0.5) << 10u) | (phase.x << 20u);
-    pages[word + 1u] = phase.y;
+    pages[word + 1u] = phase.y | (wide.x << 17u) | (wide.y << 24u);
 }

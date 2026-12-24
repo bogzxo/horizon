@@ -60,6 +60,36 @@ pub fn tree() -> NaniteMesh {
     horizon_nanite::cook(&mesh, &options, &horizon_core::threading::WorkScheduler::new(4)).unwrap()
 }
 
+/// A fir of 5 m from a few large faces: a trunk and three hats, each narrower than the one below it.
+pub fn fir() -> NaniteMesh {
+    let slots = primitives::cuboid(Vec3::ONE).slots;
+    let mut mesh = TriMesh { slots, ..Default::default() };
+    // From the foot up: the height and the width of each ring, and whether the next one goes on from it.
+    let rings = [(0.0, 0.14), (1.0, 0.12), (0.9, 1.3), (2.5, 0.7), (2.3, 1.05), (3.8, 0.5), (3.6, 0.75), (5.0, 0.02)];
+    for pair in rings.chunks_exact(2) {
+        let [(low, wide), (high, narrow)] = [pair[0], pair[1]];
+        for side in 0..8 {
+            let corner = |side: u32, height: f32, radius: f32| {
+                let (sine, cosine) = (side as f32 * std::f32::consts::TAU / 8.0).sin_cos();
+                Vec3::new(cosine * radius, height, sine * radius)
+            };
+            let [a, b, c, d] = [corner(side, low, wide), corner(side + 1, low, wide), corner(side + 1, high, narrow), corner(side, high, narrow)];
+            let middle = Vec3::Y * low;
+            for face in [&[a, d, c, b][..], &[middle, a, b]] {
+                let normal = (face[1] - face[0]).cross(face[2] - face[0]).normalize_or(Vec3::Y);
+                let first = mesh.positions.len() as u32;
+                mesh.positions.extend(face);
+                mesh.normals.extend(face.iter().map(|_| normal));
+                mesh.uvs.extend(face.iter().map(|at| Vec2::new(at.x + at.z, at.y)));
+                mesh.indices.extend((2..face.len() as u32).map(|at| [first, first + at - 1, first + at]));
+            }
+        }
+    }
+    mesh.triangle_slots = vec![0; mesh.indices.len()];
+    let options = CookOptions { plant: Some(PlantKind::Tree.into()), ..Default::default() };
+    horizon_nanite::cook(&mesh, &options, &horizon_core::threading::WorkScheduler::new(4)).unwrap()
+}
+
 /// The finest triangles of a mesh, bent by a wind, or upright without one.
 pub fn triangles(mesh: &NaniteMesh, instance: &GpuInstance, wind: Option<&GpuWind>) -> Vec<[Vec3; 3]> {
     let world = Rig::world_of(&instance.world);
