@@ -938,14 +938,16 @@ fn leaf_and_lamps(rig: &Rig, lamps: Vec<GpuLight>) -> Stage {
 }
 
 /// Tiles that find their own lamps light every pixel as those that go over all lamps of a froxel, with small lamps, narrow cones
-/// and lamps behind what they would shine on. It stays the same if only pixels near an edge look around. Those that share their reads as well differ at edges of shadows only, and read less.
+/// and lamps behind what they would shine on. Those that share their reads as well differ at edges of shadows only, and read less.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn a_tile_finds_all_lamps_that_light_it() {
-    use crate::trial::{TILE_EDGES, TILE_LIST, TILE_READS, WEAK_LAMPS};
+    use crate::trial::{MORE_SLOTS, TILE_LIST, TILE_READS};
     Rig::each(module_path!(), "a_tile_finds_all_lamps_that_light_it", |rig| {
-        let shoot = |(list, readers, edges, weak): (f32, f32, f32, f32)| {
-            (TILE_LIST.set(list), TILE_READS.set(readers), TILE_EDGES.set(edges), WEAK_LAMPS.set(weak));
+        // Both ways have the same slots, or some shadows would have another filter.
+        MORE_SLOTS.set(0.0);
+        let shoot = |(list, readers): (f32, f32)| {
+            (TILE_LIST.set(list), TILE_READS.set(readers));
             let mut lamps = three_lights(400.0);
             // Even steps of the golden ratio and its powers spread points over a room without a pattern.
             let spread = |i: u32, by: f32| (i as f32 * by).fract();
@@ -962,22 +964,17 @@ fn a_tile_finds_all_lamps_that_light_it() {
             let counts = stage.light_counts(&rig);
             (picture, counts[0].mean, counts[2].mean)
         };
-        let ways = [(0.0, 0.0, 0.0, 0.0), (1.0, 0.0, 0.0, 0.0), (1.0, 16.0, 0.0, 0.0), (1.0, 16.0, 1.0, 0.0), (1.0, 16.0, 0.0, 0.05)];
-        let [(plain, all, reads), (listed, few, _), (shared, _, fewer), (near_edges, ..), (weak, _, fewest)] = ways.map(shoot);
+        let [(plain, all, reads), (listed, few, _), (shared, _, fewer)] = [(0.0, 0.0), (1.0, 0.0), (1.0, 16.0)].map(shoot);
         let others = |of: &[Vec3], than: &[Vec3]| {
             of.iter().zip(than).filter(|(a, b)| (**a - **b).abs().max_element() > 1e-4 * a.max_element() + 1e-5).count()
         };
-        let (off, off_edges) = (others(&plain, &listed), others(&shared, &near_edges));
-        println!("{}: {off_edges} px are others if only those near an edge look around", rig.name);
+        let off = others(&plain, &listed);
         println!("{}: {off} of {} px are others, {all} lamps for a pixel in a froxel and {few} in a tile", rig.name, plain.len());
-        [&TILE_LIST, &TILE_READS, &TILE_EDGES, &WEAK_LAMPS].into_iter().for_each(|switch| switch.set(switch.usual));
-        assert_eq!([off, off_edges], [0, 0]);
+        [&TILE_LIST, &TILE_READS, &MORE_SLOTS].into_iter().for_each(|switch| switch.set(switch.usual));
+        assert_eq!(off, 0);
         assert!(few < all * 0.7);
         let sum = |picture: &[Vec3]| picture.iter().map(|p| f64::from(p.element_sum())).sum::<f64>();
-        let from_plain = |other: &[Vec3]| plain.iter().zip(other).map(|(a, b)| f64::from((*a - *b).abs().element_sum())).sum::<f64>();
-        let (apart, weak) = (from_plain(&shared), from_plain(&weak));
-        println!("{}: without edges for weak lamps {weak} is others, with {fewest} reads", rig.name);
-        assert!(weak < sum(&plain) * 0.02 && fewest <= fewer);
+        let apart = plain.iter().zip(&shared).map(|(a, b)| f64::from((*a - *b).abs().element_sum())).sum::<f64>();
         println!("{}: with shared reads {apart} of {} is others, {reads} reads for a pixel and then {fewer}", rig.name, sum(&plain));
         assert!(apart < sum(&plain) * 0.01);
         assert!(fewer < reads);

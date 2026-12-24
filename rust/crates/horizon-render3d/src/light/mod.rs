@@ -237,7 +237,7 @@ const ONE_READ_SUN: u32 = 28;
 const LAMP_OPEN: u32 = 32;
 const LAMP_ALONE: u32 = 33;
 const LAMP_MORE: u32 = 64;
-/// How many there are from `LAMP_MORE` on. The last two bits of the word say something else.
+/// How many there are from `LAMP_MORE` on. The last but one bit of the word says something else.
 const MORE_SLOTS: u32 = 30;
 
 /// The slot of each light with shadows in the image of `cs_shadow_bits`. Two lights that can reach the same point never have
@@ -248,6 +248,8 @@ struct LampSlots {
     slots: Vec<u32>,
     /// The balls that the lights they were made for shine in, with a negative range for one without shadows.
     made_for: Vec<[f32; 4]>,
+    /// The slots there were to give, which a switch may change.
+    free: u64,
     /// There is a light with shadows.
     any: bool,
     /// Goes up when a light gets another slot, so bits of a frame before belong to others.
@@ -258,7 +260,7 @@ impl LampSlots {
     fn new(gpu: &Gpu) -> Self {
         let room = MAX_LIGHTS as usize;
         let buffer = storage_buffer(gpu, "light slots", u64::from(MAX_LIGHTS) * 4);
-        Self { buffer, slots: Vec::with_capacity(room), made_for: Vec::with_capacity(room), any: false, changes: 0 }
+        Self { buffer, slots: Vec::with_capacity(room), made_for: Vec::with_capacity(room), free: 0, any: false, changes: 0 }
     }
 
     /// Lights that stay where they are keep their slots, and cost nothing.
@@ -269,13 +271,15 @@ impl LampSlots {
             let [x, y, z, reach] = if cones { ball_of(l) } else { [l.position[0], l.position[1], l.position[2], l.range] };
             [x, y, z, if l.shadow != 0 { reach } else { -1.0 }]
         };
-        if lights.clone().map(shape).eq(self.made_for.iter().copied()) {
+        let free = free_slots();
+        if free == self.free && lights.clone().map(shape).eq(self.made_for.iter().copied()) {
             return;
         }
+        self.free = free;
         self.made_for.clear();
         self.made_for.extend(lights.map(shape));
         let before = self.slots.clone();
-        assign_slots(&self.made_for, free_slots(), &mut self.slots);
+        assign_slots(&self.made_for, free, &mut self.slots);
         self.changes += u32::from(before != self.slots);
         self.any = self.slots.iter().any(|slot| *slot != LAMP_OPEN);
         gpu.queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&self.slots));
