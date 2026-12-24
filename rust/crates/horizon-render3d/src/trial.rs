@@ -73,6 +73,13 @@ pub static SHARE_PART: Switch =
     Switch::new("share_part", "With share, one of how many pixels asks in a frame", [2.0, 4.0, 2.0], 4.0, "TRIAL_SHARE_PART");
 pub static SHARE_AGE: Switch =
     Switch::new("share_age", "With share, frames after which light is too old", [4.0, 15.0, 1.0], 8.0, "TRIAL_SHARE_AGE");
+pub static SHARE_EDGES: Switch = Switch::new(
+    "share_edges",
+    "With share, 1 lets pixels beside the edge of something ask in every frame, 0 leaves dark dots there",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "TRIAL_SHARE_EDGES",
+);
 pub static LAMPS_FAR: Switch = Switch::new(
     "lamps_far",
     "Metres from which on the light of fixed lamps comes through the probes. 0 is never",
@@ -107,10 +114,24 @@ pub static LAMP_CONTACT: Switch = Switch::new(
 );
 pub static ONE_READ: Switch = Switch::new(
     "one_read",
-    "1 gives shadows the edges they had in the sixth merge: one read for each lamp and four for the sun. soft_lamps, lamp_contact, tile_lamps and shared_lamps then do nothing",
+    "1 gives shadows the edges they had in the sixth merge: one read for each lamp and four for the sun. soft_lamps, lamp_contact, soft_tiles, light_turns, tile_lamps and shared_lamps then do nothing",
     [0.0, 1.0, 1.0],
     0.0,
     "TRIAL_ONE_READ",
+);
+pub static SOFT_TILES: Switch = Switch::new(
+    "soft_tiles",
+    "Soft edges of lamps for less. 1 looks for highlights and small things only in the 8 x 8 pixels where there are some, in fewer steps far away",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_SOFT_TILES",
+);
+pub static LIGHT_TURNS: Switch = Switch::new(
+    "light_turns",
+    "Light of the sun and the lamps with their shadows. 0 every pixel asks in every frame, else one of 2, 4 or 8, and all of them where something changes",
+    [0.0, 8.0, 2.0],
+    0.0,
+    "TRIAL_LIGHT_TURNS",
 );
 pub static TILE_LAMPS: Switch = Switch::new(
     "tile_lamps",
@@ -315,9 +336,19 @@ pub(crate) fn our_module(device: &wgpu::Device, shader: wgpu::ShaderModuleDescri
     }
 }
 
+pub static PARTICLE_SORT: Switch =
+    Switch::new("particle_sort", "Particles in 3D. 1 draws the furthest first, 0 in the order in which they lie", [0.0, 1.0, 1.0], 1.0, "");
+pub static PARTICLE_PAST: Switch = Switch::new(
+    "particle_past",
+    "Where particles cover a pixel, the share of the last pictures that stays in it. 1 as everywhere else, 0 only this one",
+    [0.0, 1.0, 0.05],
+    0.25,
+    "TRIAL_PARTICLE_PAST",
+);
+
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 44] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &ONE_READ, &TILE_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &LIGHT_KINDS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
-    &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED];
+pub static ALL: [&Switch; 49] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &ONE_READ, &SOFT_TILES, &LIGHT_TURNS, &TILE_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &LIGHT_KINDS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
+    &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &PARTICLE_SORT, &PARTICLE_PAST];
 
 /// Goes up with each change after which shaders have to be compiled again.
 static SHADERS: AtomicU32 = AtomicU32::new(0);
@@ -368,7 +399,7 @@ fn said(switches: impl Iterator<Item = &'static Switch>) -> String {
 /// The same, but only of those that change what light probes see. Their light is kept, and that of one setting is wrong for
 /// another.
 pub(crate) fn now_for_probes() -> String {
-    said([&SOFT_LAMPS, &LAMP_CONTACT, &ONE_READ, &LEAF_LIGHT].into_iter())
+    said([&SOFT_LAMPS, &LAMP_CONTACT, &ONE_READ, &SOFT_TILES, &LEAF_LIGHT].into_iter())
 }
 
 /// Changes when shaders have to be compiled again.

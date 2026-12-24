@@ -8,7 +8,7 @@ use crate::at_once::join;
 use crate::pass::PassDesc;
 use crate::resources::{Gpu, SceneResources, ViewResources};
 use crate::{HardwareRaster, RenderWorld3D, SoftwareRaster, View3D};
-use crate::{cull, debug, fog, gi, glass, grass, light, material, post, probe, raster, shadow, sky, stream};
+use crate::{cull, debug, fog, gi, glass, grass, light, material, particles, post, probe, raster, shadow, sky, stream};
 
 /// The two occlusion passes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -59,6 +59,8 @@ pub enum Step {
     Sky,
     Fog,
     Glass,
+    /// Moves them as well, in the first view.
+    Particles,
     Taa,
     Bloom,
     Exposure,
@@ -109,6 +111,7 @@ pub const FRAME: &[Step] = &[
     Sky,
     Fog,
     Glass,
+    Particles,
     Taa,
     Bloom,
     Exposure,
@@ -155,6 +158,7 @@ impl Step {
             Sky => "sky",
             Fog => "fog",
             Glass => "glass",
+            Particles => "particles",
             Taa => "taa",
             Bloom => "bloom",
             Exposure => "exposure",
@@ -214,6 +218,7 @@ pub struct Passes {
     pub fog: fog::Fog,
     pub glass: glass::Glass,
     pub grass: grass::Grass,
+    pub particles: particles::Particles,
     pub debug: debug::Debug,
     /// Of the shaders of light, post, light probes and reflections, for `renew`.
     prints: [u64; 4],
@@ -240,6 +245,7 @@ impl Passes {
             fog: fog::Fog::new(gpu),
             glass: glass::Glass::new(gpu),
             grass: grass::Grass::new(gpu),
+            particles: particles::Particles::new(gpu),
             debug: debug::Debug::new(gpu),
             prints: [light::PASSES, post::PASSES, gi::PASSES, probe::PASSES].map(crate::trial::print),
         }
@@ -259,7 +265,8 @@ impl Passes {
         let three = || join(|| self.shadow.make(gpu, scene, view.settings.shadow_pool), || self.gi.make(gpu, world));
         let four = || join(|| self.glass.make(gpu, world, all), || self.probe.make(gpu, view, all));
         let five = || join(|| self.fog.make(gpu, &sampler, world, all), || self.grass.make(gpu, world, all));
-        join(one, || join(two, || join(three, || join(four, five))));
+        let six = || self.particles.make(gpu, &sampler, world, all);
+        join(one, || join(two, || join(three, || join(four, || join(five, six)))));
     }
 
     /// Makes the passes again whose shaders are others than they were, see [`trial`](crate::trial). The other passes take new
@@ -283,7 +290,12 @@ impl Passes {
 
     /// Whether a part of the picture is missing because its pipelines are still being made.
     pub fn is_making(&self) -> bool {
-        self.light.is_making() || self.glass.is_making() || self.probe.is_making() || self.fog.is_making() || self.grass.is_making()
+        self.light.is_making()
+            || self.glass.is_making()
+            || self.probe.is_making()
+            || self.fog.is_making()
+            || self.grass.is_making()
+            || self.particles.is_making()
     }
 
     /// One step. Tests can record any part of the frame with it.
@@ -313,6 +325,7 @@ impl Passes {
             Sky => self.sky.record(ctx),
             Fog => self.fog.record(ctx, &self.gi),
             Glass => self.glass.record(ctx),
+            Particles => self.particles.record(ctx, &self.gi),
             Taa => self.post.taa(ctx),
             Bloom => self.post.bloom(ctx),
             Exposure => self.post.exposure(ctx),
@@ -356,6 +369,7 @@ pub fn pass_table() -> Vec<&'static PassDesc> {
         fog::PASSES,
         glass::PASSES,
         grass::PASSES,
+        particles::PASSES,
         debug::PASSES,
         stream::PASSES,
     ]
@@ -385,7 +399,8 @@ mod tests {
             [Hzb(Second), ShadowPages, LightMasks, Classify, Shade],
             [Shade, Motion, Grass, Gtao, Gi],
             [Grass, Gtao, Gi, Reflections, Lighting],
-            [Lighting, Sky, Fog, Glass, Taa],
+            [Sky, Fog, Glass, Particles, Taa],
+            [Gi, Lighting, Sky, Fog, Particles],
             [Taa, Bloom, Exposure, ToneMap, ReadBack],
         ] {
             assert!(order.windows(2).all(|pair| at(pair[0]) < at(pair[1])), "{order:?}");

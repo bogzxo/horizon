@@ -318,6 +318,7 @@ impl Post {
                     (6, Texture(histories[1 - written])),
                     (7, Sampler(&self.sampler)),
                     (8, Texture(histories[written])),
+                    (9, Texture(&targets.fresh)),
                 ];
                 make(RESOLVE, &entries)
             };

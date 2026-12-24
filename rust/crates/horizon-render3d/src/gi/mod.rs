@@ -35,7 +35,7 @@ use crate::frame::FrameContext;
 use crate::light::ARRIVING;
 use crate::pass::*;
 use crate::resources::{Gpu, HDR_FORMAT, Target, storage_buffer, uniform_buffer};
-use crate::shaders::{COMMON, GI, TYPES, VOLUMES};
+use crate::shaders::{COMMON, GI, KEPT, TYPES, VOLUMES};
 use crate::sky::{GpuSkyLight, SKY_LIGHT, bind, filtering, texture_smooth};
 use crate::{GiMode, LightStore, PageJobs, RenderWorld3D};
 
@@ -64,6 +64,21 @@ pub const fn probe_bindings(stages: ShaderStages) -> [BindGroupLayoutEntry; 5] {
         storage(3, stages),
         storage(4, stages),
     ]
+}
+
+/// Stands in for that group where a world has no probes.
+pub(crate) fn nobody(gpu: &Gpu, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler) -> wgpu::BindGroup {
+    let volumes = uniform_buffer(gpu, "no probe volumes", size_of::<GpuVolumes>() as u64);
+    let [places, sight] = ["no places", "no sight"].map(|label| storage_buffer(gpu, label, 16));
+    let light = Target::new(gpu, "no probes", [1; 2], 1, HDR_FORMAT, wgpu::TextureUsages::empty());
+    let entries = [
+        (0, volumes.as_entire_binding()),
+        (1, BindingResource::TextureView(&light.view)),
+        (2, BindingResource::Sampler(sampler)),
+        (3, places.as_entire_binding()),
+        (4, sight.as_entire_binding()),
+    ];
+    bind(gpu, "no probes", layout, &entries)
 }
 
 const GATHER_PASS: PassDesc = PassDesc {
@@ -128,7 +143,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 6,
-        shader: &[COMMON, TYPES, SKY_LIGHT, VOLUMES, GI, LOOKUP_TEXT, include_str!("turns.wgsl")],
+        shader: &[COMMON, TYPES, SKY_LIGHT, VOLUMES, GI, LOOKUP_TEXT, KEPT, include_str!("turns.wgsl")],
         groups: &[
             &[
                 uniform::<GpuView>(0, C),

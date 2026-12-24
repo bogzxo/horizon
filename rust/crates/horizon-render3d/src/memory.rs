@@ -5,7 +5,7 @@ use std::fmt;
 
 /// The owners, with words that the labels of their buffers and textures start with. The first that fits counts.
 /// A label that is on no list shows up under "other" with its name.
-const OWNERS: [(&str, &[&str]); 11] = [
+const OWNERS: [(&str, &[&str]); 12] = [
     ("textures", &["sRGB maps", "linear maps", "normal maps", "no maps", "maps that"]),
     ("geometry", &["geometry heap", "stream", "meshes", "cluster headers", "BVH nodes", "page table", "page requests"]),
     (
@@ -16,7 +16,7 @@ const OWNERS: [(&str, &[&str]); 11] = [
         "picture",
         &[
             "visibility", "depth", "G-buffer", "HDR", "motion", "occlusion", "bloom", "last picture", "3D layer", "TAA", "GTAO",
-            "indirect light", "reflections", "software", "lights that reach a pixel", "light kinds", "light masks", "lamps in a tile",
+            "indirect light", "reflections", "software", "lights that reach a pixel", "surfaces of a frame", "kept light", "no kept light", "light kinds", "light masks", "lamps in a tile",
         ],
     ),
     ("instances", &["instance", "materials", "lights", "light slots", "fixed lamps"]),
@@ -27,6 +27,7 @@ const OWNERS: [(&str, &[&str]); 11] = [
     ("light probes", &["light of the probes", "light probe", "reflection", "cube face", "places of the probes", "what the probes see", "gather", "answers"]),
     ("sky and fog", &["sky", "fog", "froxel", "atmosphere", "BRDF"]),
     ("grass", &["grass", "land with grass", "colours under grass", "bundles of grass", "ground under grass", "what grass stands on"]),
+    ("particles", &["particles", "puffs of smoke"]),
     ("glass", &["glass", "pane", "no glass", "behind the glass", "around the glass", "nearest pane"]),
     ("on its way", &["(wgpu internal)", "read back", "picks"]),
 ];

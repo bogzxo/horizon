@@ -11,3 +11,6 @@ const KIND_LAYERS = 3u;
 const KIND_ANY = 4u;
 /// Nothing that light falls on.
 const KIND_DARK = 5u;
+
+/// One of how many pixels finds the light of the sun and the lamps in a frame, 0 for all. `light_turns` in trial.rs.
+const TRIAL_LIGHT_TURNS = 0u;
