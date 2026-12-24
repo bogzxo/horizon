@@ -340,7 +340,8 @@ impl Stage {
         };
         self.world.lights = self.lamps.iter().filter(lit).map(dimmed).collect();
         let fill = self.surround(&view, light);
-        self.world.views = vec![View3D { cut: true, ..view }];
+        // The camera stands still from here on, wherever it was before.
+        self.world.views = vec![View3D { cut: true, previous: view.camera, ..view }];
         for (instance, only_in) in self.world.instances.iter_mut().zip(&self.only_in) {
             let there = only_in.as_ref().is_none_or(|name| *name == light.name);
             instance.flags = instance.flags & !INSTANCE_VISIBLE | if there { INSTANCE_VISIBLE } else { 0 };
