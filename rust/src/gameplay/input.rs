@@ -335,7 +335,8 @@ mod tests {
     #[test]
     fn a_free_mouse_does_not_look_around() {
         let mut binder = InputBinder::new(Vec::new()).in_3d();
-        let input = InputState { relative_motion: Vec2::new(5.0, 2.0), ..InputState::default() };
+        let mut input = InputState::default();
+        input.relative_motion = Vec2::new(5.0, 2.0);
         binder.observe(&input);
         binder.ignore_look();
         assert_eq!(action(&binder.take_tick_input(&input), "look_x"), (0.0, false, false));

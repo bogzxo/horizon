@@ -44,10 +44,29 @@ async function serve(folder, fail, more = {}) {
 
 /// Edge without a window and with a profile of its own that is gone afterwards. It draws with a software adapter unless
 /// HORIZON_ADAPTER=card. HORIZON_BROWSER_CHANNEL names another browser that playwright-core finds.
+///
+/// Closing it ends all of its processes at once, because the one that draws can be left over when the browser goes first.
+/// A check that isn't done after HORIZON_LIMIT seconds, 180 without it, fails and closes its browser too. Whoever runs
+/// it with a limit from outside gives it more than that.
 async function open(viewport, fail, said = () => {}) {
     const args = ['--mute-audio'];
     if (process.env.HORIZON_ADAPTER !== 'card') args.push('--enable-unsafe-webgpu', '--use-webgpu-adapter=swiftshader');
-    const browser = await chromium.launch({ channel: process.env.HORIZON_BROWSER_CHANNEL ?? 'msedge', headless: true, args });
+    const started = await chromium.launchServer({ channel: process.env.HORIZON_BROWSER_CHANNEL ?? 'msedge', headless: true, args });
+    const seconds = Number(process.env.HORIZON_LIMIT ?? 180);
+    const late = setTimeout(async () => {
+        console.error(`error: not done after ${seconds} seconds`);
+        await started.kill();
+        process.exit(3);
+    }, seconds * 1000);
+    const browser = await chromium.connect(started.wsEndpoint()).catch(async error => {
+        clearTimeout(late);
+        await started.kill();
+        throw error;
+    });
+    browser.close = async () => {
+        clearTimeout(late);
+        await started.kill();
+    };
     const page = await browser.newPage({ viewport });
     page.setDefaultTimeout(90_000);
     await page.addInitScript(() => {
