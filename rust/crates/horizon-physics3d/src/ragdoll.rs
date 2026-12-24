@@ -221,7 +221,10 @@ impl State {
             }
             parts.push(Part { body, collider, parent });
         }
-        let feet = setup.carrier.and_then(|carrier| self.records.get(&carrier)).map(|record| record.place.position.y);
+        let feet = setup.carrier.and_then(|carrier| self.records.get(&carrier)).map(|record| {
+            let from = record.character.as_ref().map_or(Vec3::ZERO, |walk| walk.feet_from(record.place.rotation));
+            record.place.position.y + from.y
+        });
         let height = feet.map_or(0.0, |feet| (setup_parts[0].position.y - feet).max(0.0));
         let ragdoll = Ragdoll { parts, carrier: setup.carrier, height, ..Default::default() };
         self.ragdolls.insert(id, ragdoll);
@@ -324,10 +327,12 @@ impl State {
             // In the air it hangs as far below as it stood.
             let feet = hit.map_or(hips.y - height, |hit| hit.point.y.max(hips.y - height));
             if let Some(record) = self.records.get_mut(&id) {
-                record.place.position = Vec3::new(hips.x, feet, hips.z);
+                let mut from = Vec3::ZERO;
                 if let Some(walk) = &mut record.character {
                     walk.lie_down(feet);
+                    from = walk.feet_from(record.place.rotation);
                 }
+                record.place.position = Vec3::new(hips.x, feet, hips.z) - from;
                 let (place, body) = (record.place.pose(), record.body);
                 if let Some(body) = body.and_then(|body| self.sim.bodies.get_mut(body)) {
                     body.set_position(place, false);
