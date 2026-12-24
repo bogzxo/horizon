@@ -1,32 +1,28 @@
-//! Lets a figure fall: the bones of its model become bodies that hang together, and once it gets up again its clips take over
-//! from the way it lay. Where the parts are is worked out by [`Physics3D`], and here the pose is made of it once a tick.
+//! Lets a figure fall: the bones of its model become bodies that hang together, and once it gets up again its clips take
+//! over from the way it lay. Where the parts are is worked out by [`Physics3D`], and here the pose is made of it once a
+//! tick.
 
 use glam::{Affine3A, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::physics3d::{
-    ALL_LAYERS, Bend3D, CharacterBody3D, PartPlace3D, Physics3D, Ragdoll3DSetup, RagdollPart3D, place,
+    ALL_LAYERS, CharacterBody3D, PartPlace3D, Physics3D, Ragdoll3DSetup, place,
 };
 use crate::render3d::nanite::mesh3d::rig::{Pose, Rig, turn_of};
 use crate::scene::{Component, Context, EntityId, Resources, World};
 
 use super::{Animator3D, BoneAttachment3D, NaniteMesh3D, Poses, Rigs3D, attach_to_bone};
 
-/// More parts than this say nothing more about how somebody falls. Fingers and toes go with the hand and the foot.
-const MOST: usize = 24;
-/// Of the height of the model: how large a bone is with all that hangs on it, and how far from the one before it, to be a part of
-/// its own.
-const LARGE: f32 = 0.08;
-const APART: f32 = 0.04;
-/// Metres a second, and radians a second, that a part has at most when it begins to fall. A clip that jumps has no speed.
-const FASTEST: f32 = 25.0;
-const MOST_SPIN: f32 = 15.0;
+mod plan;
+
+use plan::Plan;
+
 /// Pushes that wait for the next tick. A script that goes on pushing somebody who stands gets no more.
 const MOST_PUSHES: usize = 16;
 
-/// Lets the model beside it go limp and fall. It takes the bones of the [`NaniteMesh3D`] and goes on from the pose and the speed
-/// that the [`Animator3D`] gives them. A [`CharacterBody3D`] on the same entity or above it goes along on the ground and walks
-/// again once the figure isn't limp any more.
+/// Lets the model beside it go limp and fall. It takes the bones of the [`NaniteMesh3D`] and goes on from the pose and the
+/// speed that the [`Animator3D`] gives them. A [`CharacterBody3D`] on the same entity or above it goes along on the ground
+/// and walks again once the figure isn't limp any more.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Ragdoll3D {
     /// Whether it lies or falls. Off, the clips take over again from the way it lies.
@@ -37,6 +33,15 @@ pub struct Ragdoll3D {
     pub mass: f32,
     /// How hard it tries to keep the pose of its clip while it falls, from 0 for limp to 1 for stiff.
     pub muscles: f32,
+    /// How hard it holds the pose it had when it went limp, from 0 to 1. Its muscles give way within `tone_fade` seconds, so
+    /// that it goes down at its knees and hips instead of dropping like a sack.
+    pub tone: f32,
+    /// Seconds in which its muscles give way.
+    pub tone_fade: f32,
+    /// How quickly its joints stop turning, by the second. With less of it the arms and legs fly about.
+    pub damping: f32,
+    /// How fast a limb turns at most when it goes limp, in radians a second. The clip may have moved it faster.
+    pub most_spin: f32,
     /// How much it holds on to what it lies on. 0 slides like on ice.
     pub friction: f32,
     /// The layer its parts are on.
@@ -98,6 +103,10 @@ impl Default for Ragdoll3D {
             fade: 0.4,
             mass: 70.0,
             muscles: 0.0,
+            tone: 0.25,
+            tone_fade: 0.5,
+            damping: 8.0,
+            most_spin: 10.0,
             friction: 0.6,
             layer: 1,
             mask: ALL_LAYERS,
@@ -120,8 +129,8 @@ impl Ragdoll3D {
         self.face_up
     }
 
-    /// An impulse in newton seconds on the part that is nearest to a place, such as where a shot hit, or on its middle. It counts
-    /// in the next tick, and only if it is limp then.
+    /// An impulse in newton seconds on the part that is nearest to a place, such as where a shot hit, or on its middle. It
+    /// counts in the next tick, and only if it is limp then.
     pub fn push(&mut self, impulse: Vec3, at: Option<Vec3>) {
         if impulse.is_finite() && self.pushes.len() < MOST_PUSHES {
             self.pushes.push((impulse, at));
@@ -251,53 +260,30 @@ fn begin(world: &World, id: EntityId, dt: f32) -> Option<(Lying, Ragdoll3DSetup,
         animator.pose(rig, alpha, &mut made);
         std::mem::take(&mut made.pose)
     });
-    let [is, was] = [&now, &before].map(|pose| rig.joints_of(pose));
     let rest = rig.joints_of(&rig.rest());
     let carrier = carrier_of(world, id);
     let speed = carrier.and_then(|carrier| world.get::<CharacterBody3D>(carrier)).map_or(Vec3::ZERO, |body| body.velocity);
-    let rested = |joint: usize| turn_of(&rest[joint]);
-    let part = |planned: &Planned| {
-        let joint = planned.joint as usize;
-        let [here, there] = [&is, &was].map(|places| matrix * places[joint]);
-        let (rotation, own) = (turn_of(&here), rested(joint).inverse());
-        let moved = Vec3::from(here.translation - there.translation) / dt.max(1.0e-3);
-        let turned = rotation * turn_of(&there).inverse();
-        let turned = if turned.w < 0.0 { -turned } else { turned };
-        let from = Vec3::from(rest[joint].translation);
-        RagdollPart3D {
-            parent: planned.parent,
-            position: here.translation.into(),
-            rotation,
-            velocity: (speed + moved.clamp_length_max(FASTEST)).clamp_length_max(FASTEST * 4.0),
-            spin: (turned.to_scaled_axis() / dt.max(1.0e-3)).clamp_length_max(MOST_SPIN),
-            ends: planned.ends.map(|end| own * (end - from) * size),
-            radius: planned.radius * size,
-            rest: planned.parent.map_or(Quat::IDENTITY, |parent| {
-                rested(plan.parts[usize::from(parent)].joint as usize).inverse() * planned.lean * rested(joint)
-            }),
-            bend: match planned.bend {
-                Bend3D::Hinge { axis, from, to } => Bend3D::Hinge { axis: own * axis, from, to },
-                Bend3D::Ball { along, swing, twist } => Bend3D::Ball { along: own * along, swing, twist },
-            },
-        }
-    };
     let setup = Ragdoll3DSetup {
-        parts: plan.parts.iter().map(part).collect(),
+        parts: plan.start(rig, &matrix, [&now, &before], (speed, ragdoll.most_spin), dt),
         mass: ragdoll.mass,
         friction: ragdoll.friction,
+        tone: ragdoll.tone,
+        tone_fade: ragdoll.tone_fade,
+        damping: ragdoll.damping,
         layer: ragdoll.layer,
         mask: ragdoll.mask,
         carrier,
     };
     let lying = Lying {
         joints: plan.parts.iter().map(|part| part.joint).collect(),
-        front: rested(plan.parts[0].joint as usize).inverse() * plan.front,
+        front: turn_of(&rest[plan.parts[0].joint as usize]).inverse() * plan.front,
         base: now.clone(),
     };
     Some((lying, setup, [now, before]))
 }
 
-/// The pose with the parts where they are. With muscles it also gives how each part is turned on the one it hangs on in the clip.
+/// The pose with the parts where they are. With muscles it also gives how each part is turned on the one it hangs on in the
+/// clip.
 fn shown(
     world: &World,
     id: EntityId,
@@ -333,8 +319,8 @@ fn shown(
     Some(laid(rig, lying, parts, &matrix))
 }
 
-/// All joints with those of the parts turned as these are. The first part also says where it is. The others are where their bones
-/// put them, so that no arm gets longer.
+/// All joints with those of the parts turned as these are. The first part also says where it is. The others are where their
+/// bones put them, so that no arm gets longer.
 fn laid(rig: &Rig, lying: &Lying, parts: &[PartPlace3D], matrix: &Affine3A) -> Pose {
     let (inverse, turned) = (matrix.inverse(), turn_of(matrix).inverse());
     let mut pose = lying.base.clone();
@@ -352,308 +338,21 @@ fn laid(rig: &Rig, lying: &Lying, parts: &[PartPlace3D], matrix: &Affine3A) -> P
     pose
 }
 
-/// A part in the space of the model, at rest.
-#[derive(Clone, Copy, Debug)]
-struct Planned {
-    joint: u32,
-    parent: Option<u8>,
-    ends: [Vec3; 2],
-    radius: f32,
-    bend: Bend3D,
-    /// From the pose at rest to the middle of where it can go.
-    lean: Quat,
-}
-
-/// Which bones of a model become parts.
-#[derive(Debug)]
-struct Plan {
-    /// Each after the one it hangs on. The first are the hips.
-    parts: Vec<Planned>,
-    front: Vec3,
-}
-
-/// What a bone is, as far as its name says.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Limb {
-    Hips,
-    Spine,
-    Neck,
-    Head,
-    Collar,
-    UpperArm,
-    Forearm,
-    Hand,
-    Thigh,
-    Shin,
-    Foot,
-    Other,
-}
-
-impl Limb {
-    /// By the names that Mixamo, Unreal, 3ds Max, VRM and Blender's rigs give them.
-    fn of(name: &str) -> Self {
-        let name: String = name.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
-        let known: [(&[&str], Self); 12] = [
-            (&["armature"], Self::Other),
-            (&["forearm", "lowerarm", "elbow"], Self::Forearm),
-            (&["upperarm"], Self::UpperArm),
-            (&["upleg", "upperleg", "thigh"], Self::Thigh),
-            (&["lowerleg", "calf", "shin", "knee"], Self::Shin),
-            (&["clavicle", "shoulder", "collar"], Self::Collar),
-            (&["hand", "fist", "wrist"], Self::Hand),
-            (&["foot", "ankle"], Self::Foot),
-            (&["head"], Self::Head),
-            (&["neck"], Self::Neck),
-            (&["hips", "pelvis"], Self::Hips),
-            (&["spine", "chest", "torso", "abdomen"], Self::Spine),
-        ];
-        let found = known.iter().find(|(words, _)| words.iter().any(|word| name.contains(word)));
-        match found {
-            Some((_, limb)) => *limb,
-            None if name.contains("arm") => Self::UpperArm,
-            None if name.contains("leg") => Self::Shin,
-            None => Self::Other,
-        }
-    }
-
-    /// How thick it is at most, as a part of the height.
-    fn thick(self) -> f32 {
-        match self {
-            Self::Hips | Self::Spine => 0.08,
-            Self::Head => 0.06,
-            Self::Thigh => 0.05,
-            Self::Shin => 0.035,
-            Self::Neck | Self::Collar | Self::UpperArm => 0.03,
-            Self::Forearm | Self::Hand | Self::Foot => 0.025,
-            Self::Other => 0.07,
-        }
-    }
-
-    /// Degrees to all sides, and about itself.
-    fn bends(self) -> (f32, f32) {
-        match self {
-            Self::Hips | Self::Spine => (15.0, 12.0),
-            Self::Neck => (25.0, 25.0),
-            Self::Head => (40.0, 40.0),
-            Self::Collar => (10.0, 5.0),
-            Self::UpperArm => (85.0, 45.0),
-            Self::Hand => (45.0, 20.0),
-            Self::Thigh => (70.0, 25.0),
-            Self::Foot => (35.0, 15.0),
-            Self::Shin | Self::Forearm | Self::Other => (30.0, 20.0),
-        }
-    }
-}
-
-/// Whether the name says that a bone only helps others, or carries hair and clothes. Those go with what they hang on.
-fn helps(name: &str) -> bool {
-    let mut words: Vec<String> = vec![];
-    let mut before = ' ';
-    for c in name.chars() {
-        // A new word begins after a mark and at a large letter behind a small one.
-        let goes_on = c.is_alphabetic() && before.is_alphabetic() && !(c.is_uppercase() && before.is_lowercase());
-        if c.is_alphabetic() {
-            if !goes_on {
-                words.push(String::new());
-            }
-            words.last_mut().into_iter().for_each(|word| word.extend(c.to_lowercase()));
-        }
-        before = c;
-    }
-    const ALONE: [&str; 5] = ["ik", "pole", "roll", "target", "ctrl"];
-    const INSIDE: [&str; 9] = ["twist", "hair", "skirt", "cloth", "cape", "ribbon", "weapon", "breast", "ponytail"];
-    words.iter().any(|word| ALONE.contains(&word.as_str()) || INSIDE.iter().any(|part| word.contains(part)))
-}
-
-/// A box that begins empty.
-#[derive(Clone, Copy, Debug)]
-struct Room {
-    low: Vec3,
-    high: Vec3,
-}
-
-impl Room {
-    const NONE: Self = Self { low: Vec3::MAX, high: Vec3::MIN };
-
-    fn take(&mut self, point: Vec3) {
-        (self.low, self.high) = (self.low.min(point), self.high.max(point));
-    }
-    fn is_empty(&self) -> bool {
-        !self.low.cmple(self.high).all()
-    }
-    fn size(&self) -> Vec3 {
-        if self.is_empty() { Vec3::ZERO } else { self.high - self.low }
-    }
-    fn middle(&self) -> Vec3 {
-        (self.low + self.high) * 0.5
-    }
-}
-
-impl Plan {
-    fn of(rig: &Rig) -> Self {
-        let none = Self { parts: vec![], front: Vec3::NEG_Z };
-        let places = rig.joints_of(&rig.rest());
-        let points: Vec<Vec3> = places.iter().map(|place| place.translation.into()).collect();
-        // What goes with each joint, and with all that hangs on it.
-        let mut own = vec![Room::NONE; places.len()];
-        for bone in rig.bones.iter().filter(|bone| bone.low.cmple(bone.high).all()) {
-            let place = places[bone.joint as usize] * bone.bind;
-            for corner in 0..8 {
-                let far = glam::BVec3::new(corner & 1 != 0, corner & 2 != 0, corner & 4 != 0);
-                own[bone.joint as usize].take(place.transform_point3(Vec3::select(far, bone.high, bone.low)));
-            }
-        }
-        let helps: Vec<bool> = rig.joints.iter().map(|joint| helps(&joint.name)).collect();
-        let mut below: Vec<Room> =
-            own.iter().zip(&helps).map(|(own, helps)| if *helps { Room::NONE } else { *own }).collect();
-        let mut all = Room::NONE;
-        for joint in (0..places.len()).rev().collect::<Vec<_>>() {
-            if below[joint].is_empty() {
-                continue;
-            }
-            if !helps[joint] {
-                below[joint].take(points[joint]);
-            }
-            let Room { low, high } = below[joint];
-            for point in [low, high] {
-                all.take(point);
-                if let Some(parent) = rig.joints[joint].parent {
-                    below[parent as usize].take(point);
-                }
-            }
-        }
-        let height = all.size().max_element();
-        if !(height.is_finite() && height > 1.0e-6) {
-            return none;
-        }
-        let counts = |joint: usize| !helps[joint] && !below[joint].is_empty();
-        let limbs: Vec<Limb> = rig.joints.iter().map(|joint| Limb::of(&joint.name)).collect();
-        // The hips by their name, or else the joint on which most of the model hangs, as far down as it forks.
-        let carries = |joint: usize| below[joint].size().max_element() > 0.6 * height;
-        let named = (0..places.len()).find(|joint| counts(*joint) && limbs[*joint] == Limb::Hips && carries(*joint));
-        let forks = || {
-            let mut at = (0..places.len()).find(|joint| counts(*joint))?;
-            loop {
-                let mut on = (at + 1..places.len()).filter(|j| rig.joints[*j].parent == Some(at as u32) && counts(*j));
-                match (on.next(), on.next()) {
-                    (Some(only), None) if own[at].is_empty() => at = only,
-                    _ => return Some(at),
-                }
-            }
-        };
-        let Some(top) = named.or_else(forks) else { return none };
-
-        // Joints come after their parents.
-        let mut holder: Vec<Option<usize>> = vec![None; places.len()];
-        let mut kept = vec![top];
-        holder[top] = Some(top);
-        for joint in top + 1..places.len() {
-            let Some(above) = rig.joints[joint].parent.and_then(|parent| holder[parent as usize]) else { continue };
-            let is_large = below[joint].size().max_element() >= LARGE * height;
-            let is_apart = points[joint].distance(points[above]) >= APART * height;
-            holder[joint] = Some(if counts(joint) && is_large && is_apart { joint } else { above });
-            if holder[joint] == Some(joint) {
-                kept.push(joint);
-            }
-        }
-        if kept.len() > MOST {
-            // What hangs on one is never larger than that, so nobody loses the one above.
-            let mut by_size = kept.clone();
-            by_size.sort_by(|a, b| below[*b].size().max_element().total_cmp(&below[*a].size().max_element()).then(a.cmp(b)));
-            by_size.truncate(MOST);
-            kept.retain(|joint| *joint == top || by_size.contains(joint));
-        }
-        let above = |joint: usize| {
-            let mut next = rig.joints[joint].parent;
-            while let Some(parent) = next {
-                if let Some(at) = kept.iter().position(|kept| *kept == parent as usize) {
-                    return Some(at);
-                }
-                next = rig.joints[parent as usize].parent;
-            }
-            None
-        };
-        let parents: Vec<Option<usize>> = kept.iter().map(|joint| if *joint == top { None } else { above(*joint) }).collect();
-
-        // Toes point to the front, whichever way the model was made.
-        let feet = kept.iter().filter(|joint| limbs[**joint] == Limb::Foot);
-        let toes: Vec3 = feet.map(|joint| below[*joint].middle() - points[*joint]).sum();
-        let toes = Vec3::new(toes.x, 0.0, toes.z);
-        let front = if toes.length() > 0.02 * height { toes.normalize() } else { Vec3::NEG_Z };
-
-        let parts = kept.iter().enumerate().map(|(at, &joint)| {
-            let (limb, from) = (limbs[joint], points[joint]);
-            let hangs: Vec<Vec3> = (0..kept.len()).filter(|on| parents[*on] == Some(at)).map(|on| points[kept[on]]).collect();
-            let room = if hangs.is_empty() || own[joint].is_empty() { below[joint] } else { own[joint] };
-            let to = match hangs.len() {
-                // The box begins about at the joint, so its middle is half of the way.
-                0 => from + (room.middle() - from) * 2.0,
-                many => hangs.iter().sum::<Vec3>() / many as f32,
-            };
-            let mut ends = [from, to];
-            // Hips are wider than they are high.
-            for (number, one) in hangs.iter().enumerate() {
-                for other in &hangs[number + 1..] {
-                    if one.distance(*other) > ends[0].distance(ends[1]) {
-                        ends = [*one, *other];
-                    }
-                }
-            }
-            let along = (to - from).normalize_or(Vec3::Y);
-            let across = (ends[1] - ends[0]).normalize_or(along);
-            // Half of the box to the sides, where it is thinner.
-            let (side, other) = across.any_orthonormal_pair();
-            let half = room.size() * 0.5;
-            let thin = side.abs().dot(half).min(other.abs().dot(half)) * 0.8;
-            let thick = limb.thick() * height;
-            let mut radius = thin.clamp(thick * 0.5, thick);
-            if limb == Limb::Other {
-                radius = radius.min((ends[0].distance(ends[1]) * 0.35).max(thick * 0.3));
-            }
-            if hangs.is_empty() {
-                ends[1] -= across * radius.min(ends[0].distance(ends[1]));
-            }
-            let degrees = |angle: f32| angle.to_radians();
-            let hinge = |way: Vec3| {
-                Bend3D::Hinge { axis: along.cross(way).normalize_or(Vec3::X), from: degrees(-3.0), to: degrees(140.0) }
-            };
-            let bend = match limb {
-                Limb::Shin => hinge(-front),
-                Limb::Forearm => hinge(front),
-                _ => {
-                    let (swing, twist) = limb.bends();
-                    Bend3D::Ball { along, swing: degrees(swing), twist: degrees(twist) }
-                }
-            };
-            // A leg goes further to the front than to the back, and an arm all around where it points to the side.
-            let middle = match limb {
-                Limb::Thigh => along.rotate_towards(front, degrees(35.0)),
-                Limb::UpperArm => {
-                    let side = (from - points[top]).reject_from(Vec3::Y).reject_from(front).normalize_or(along);
-                    (side * 0.8 + Vec3::NEG_Y * 0.3 + front * 0.4).normalize_or(along)
-                }
-                _ => along,
-            };
-            let lean = Quat::from_rotation_arc(along, middle);
-            Planned { joint: joint as u32, parent: parents[at].map(|parent| parent as u8), ends, radius, bend, lean }
-        });
-        Self { parts: parts.collect(), front }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
+    use super::plan::{Limb, helps};
     use super::*;
     use crate::assets3d::AssetPath;
     use crate::components3d::provide_rig;
-    use crate::physics3d::{Collider3D, ColliderShape3D};
+    use crate::physics3d::{Bend3D, Collider3D, ColliderShape3D};
     use crate::render3d::nanite::mesh3d::rig::{Bone, Joint, Placement};
     use crate::scene::{Spatial, Transform3D};
 
-    /// A figure of 1.75 m with its arms to the sides, in centimetres below a root, as models from Mixamo are. It has fingers, a
-    /// ponytail and a bone that helps the forearm, which are no parts of their own.
+    /// A figure of 1.75 m with its arms to the sides, in centimetres below a root, as models from Mixamo are. It has
+    /// fingers, a ponytail and a bone that helps the forearm, which are no parts of their own, and neither are its neck and
+    /// the bone right above its hips.
     fn rig() -> Arc<Rig> {
         let root = Placement { scale: Vec3::splat(0.01), ..Placement::IDENTITY };
         let mut rig = Rig { joints: vec![Joint { name: "Armature".into(), parent: None, rest: root }], ..Default::default() };
@@ -745,7 +444,7 @@ mod tests {
         let rig = rig();
         let plan = Plan::of(&rig);
         let names: Vec<&str> = plan.parts.iter().map(|part| rig.joints[part.joint as usize].name.as_str()).collect();
-        let wanted = ["Hips", "Spine", "Spine2", "Neck", "Head"].map(|name| format!("mixamorig:{name}")).to_vec();
+        let wanted = ["Hips", "Spine2", "Head"].map(|name| format!("mixamorig:{name}")).to_vec();
         let sides = ["Left", "Right"].iter().flat_map(|side| {
             ["Arm", "ForeArm", "Hand", "UpLeg", "Leg", "Foot"].map(|name| format!("mixamorig:{side}{name}"))
         });
@@ -771,7 +470,8 @@ mod tests {
     #[test]
     fn names_say_what_a_bone_is() {
         for (name, limb) in [
-            ("mixamorig:LeftUpLeg", Limb::Thigh), ("mixamorig:LeftLeg", Limb::Shin), ("mixamorig:LeftArm", Limb::UpperArm),
+            ("mixamorig:LeftUpLeg", Limb::Thigh), ("mixamorig:LeftLeg", Limb::Leg), ("LegLeft", Limb::Leg),
+            ("mixamorig:LeftArm", Limb::UpperArm),
             ("mixamorig:LeftForeArm", Limb::Forearm), ("calf_l", Limb::Shin), ("lowerarm_r", Limb::Forearm),
             ("clavicle_l", Limb::Collar), ("spine_03", Limb::Spine), ("J_Bip_L_UpperLeg", Limb::Thigh), ("Bip001 Pelvis", Limb::Hips),
             ("UpperArm.L", Limb::UpperArm), ("shin.R", Limb::Shin), ("Armature", Limb::Other), ("Tail", Limb::Other),
@@ -783,6 +483,41 @@ mod tests {
         }
         for name in ["Spike", "Bike", "LeftHand", "Controller", "spine_01"] {
             assert!(!helps(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_leg_is_a_thigh_where_nothing_else_is() {
+        let mut other = (*rig()).clone();
+        for joint in &mut other.joints {
+            joint.name = joint.name.replace("mixamorig:", "").replace("LeftLeg", "ShinLeft").replace("RightLeg", "ShinRight");
+            joint.name = joint.name.replace("LeftUpLeg", "LegLeft").replace("RightUpLeg", "LegRight");
+        }
+        let mixamo = rig();
+        let others = ["Left", "Right"].map(|side| (&other, format!("Leg{side}"), format!("Shin{side}")));
+        for (rig, thigh, shin) in others.into_iter().chain([(&*mixamo, "LeftUpLeg".to_string(), "LeftLeg".to_string())]) {
+            let (thigh, shin) = (thigh.as_str(), shin.as_str());
+            let plan = Plan::of(rig);
+            let bend = |name: &str| {
+                plan.parts.iter().find(|part| rig.joints[part.joint as usize].name.ends_with(name)).unwrap().bend
+            };
+            assert!(matches!(bend(thigh), Bend3D::Ball { .. }), "{thigh}: {:?}", bend(thigh));
+            assert!(matches!(bend(shin), Bend3D::Hinge { .. }), "{shin}: {:?}", bend(shin));
+        }
+    }
+
+    #[test]
+    fn the_parts_are_as_heavy_as_those_of_a_person() {
+        let rig = rig();
+        let plan = Plan::of(&rig);
+        let whole: f32 = plan.parts.iter().map(|part| part.weight).sum();
+        let share = |name: &str| {
+            let own = plan.parts.iter().filter(|part| rig.joints[part.joint as usize].name.ends_with(name));
+            own.map(|part| part.weight).sum::<f32>() / whole
+        };
+        let wanted = [("Hips", 0.12, 0.18), ("Head", 0.05, 0.08), ("LeftUpLeg", 0.08, 0.12), ("RightHand", 0.004, 0.01)];
+        for (name, least, most) in wanted {
+            assert!((least..most).contains(&share(name)), "{name} has {} of it", share(name));
         }
     }
 
@@ -854,6 +589,34 @@ mod tests {
             crate::physics3d::Filter::default(),
         );
         assert_eq!(hit.map(|hit| hit.entity), Some(hero));
+    }
+
+    #[test]
+    fn a_push_throws_nobody_into_the_air() {
+        for push in [Vec3::ZERO, Vec3::Z * 60.0, Vec3::new(20.0, 40.0, -160.0), Vec3::new(-160.0, 40.0, 20.0)] {
+            let (mut world, _, figure) = world(0.0);
+            go_on(&mut world, 20);
+            ragdoll(&mut world, figure).limp = true;
+            ragdoll(&mut world, figure).push(push, Some(Vec3::Y * 1.4));
+            let rig = rig();
+            let named = |name: &str| rig.joints.iter().position(|joint| joint.name.ends_with(name)).unwrap();
+            let (hips, head) = (named("Hips"), named("Head"));
+            let mut last = joints(&world, figure, 1.0);
+            let stood = last[hips].y;
+            for tick in 1..=30 {
+                go_on(&mut world, 1);
+                let now = joints(&world, figure, 1.0);
+                // What the push gives to all of it, more of that where it hits, and what falling adds.
+                let most = push.length() / 70.0 * 2.5 + 9.81 * tick as f32 / 60.0 + 1.0;
+                for (at, (now, last)) in now.iter().zip(&last).enumerate() {
+                    let speed = now.distance(*last) * 60.0;
+                    assert!(speed < most, "push {push}, tick {tick}: {} has {speed} m/s", rig.joints[at].name);
+                }
+                assert!(now[hips].y < stood + 0.05, "push {push}, tick {tick}: the hips are {} m up", now[hips].y);
+                assert!(now[head].y > now[hips].y, "push {push}, tick {tick}: it stands on its head");
+                last = now;
+            }
+        }
     }
 
     #[test]
