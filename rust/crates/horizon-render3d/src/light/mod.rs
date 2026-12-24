@@ -393,11 +393,6 @@ impl Light {
         let (Some(scene), Some(view)) = (&self.scene, &self.views[ctx.view_index]) else { return };
         let froxel = froxel_view(ctx.view, ctx.targets.size, ctx.world.lights.len() as u32);
         ctx.write(&view.froxel, bytemuck::bytes_of(&froxel));
-        let gi = ctx.environment().gi_mode.min(ctx.view.settings.gi as u32);
-        // The faces of the light probes come right behind the views of the world.
-        let for_probe = ctx.view_index == ctx.world.views.len();
-        let capture = if ctx.targets.capture { 1 + u32::from(for_probe) } else { 0 };
-        ctx.write(&view.inputs, bytemuck::bytes_of(&LightingInputs { gi, capture, pad: [0; 2] }));
         let size = size_of::<GpuFroxelView>() as u64;
         ctx.encoder.copy_buffer_to_buffer(&view.froxel, 0, &ctx.scene.froxel_view, 0, size);
         let mut pass =
@@ -419,6 +414,12 @@ impl Light {
     pub fn lighting(&mut self, ctx: &mut FrameContext<'_>) {
         self.refresh(ctx);
         let (Some(scene), Some(view), Some((_, sky))) = (&self.scene, &self.views[ctx.view_index], &self.sky) else { return };
+        // Not before, because the steps since the masks may have replaced an image, and then the inputs are new and empty.
+        let gi = ctx.environment().gi_mode.min(ctx.view.settings.gi as u32);
+        // The faces of the light probes come right behind the views of the world.
+        let for_probe = ctx.view_index == ctx.world.views.len();
+        let capture = if ctx.targets.capture { 1 + u32::from(for_probe) } else { 0 };
+        ctx.write(&view.inputs, bytemuck::bytes_of(&LightingInputs { gi, capture, pad: [0; 2] }));
         let sun = ctx.environment().flags & SUN_SHADOWS != 0;
         if sun || self.slots.any {
             let mut pass = ctx
