@@ -1295,6 +1295,9 @@ impl Shadow {
         run.size(1);
 
         self.mark(encoder, 1);
+        ctx.part("shadow pages: which");
+        let encoder = &mut ctx.encoder;
+        let scene = &*ctx.scene;
 
         // The clusters in them. Pages of geometry that are missing go into the camera's list of requests.
         let mask = u64::from(MASK_WORDS) * 3 * 4;
@@ -1333,6 +1336,8 @@ impl Shadow {
         run.size(5);
         encoder.copy_buffer_to_buffer(&pool.counters, requests, &scene.counters, requests, 4);
         self.mark(encoder, 2);
+        ctx.part("shadow pages: clusters");
+        let encoder = &mut ctx.encoder;
 
         // Under the movers first, because the atlas takes pages from there.
         for under in [true, false].into_iter().skip(usize::from(!movers)) {
@@ -1372,6 +1377,7 @@ impl Shadow {
             run.indirect(passes::HIDE, None, A_HIDES);
         }
         self.mark(encoder, 3);
+        ctx.part("shadow pages: drawing");
     }
 }
 
