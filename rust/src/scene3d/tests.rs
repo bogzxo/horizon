@@ -819,6 +819,22 @@ fn a_game_that_starts_with_its_renderer_is_held_until_the_time_is_up_without_one
     assert!(engine.total_time > 0.0);
     assert!(!engine.resources.contains::<StartWithRenderer3D>());
 
+    // With a picture it goes on once nothing is lacking in it, or some seconds after the last thing was loaded.
+    let mut start = StartWithRenderer3D::default();
+    let (some, none) = ((3, 5), (0, 0));
+    assert!(start.waits(false, some, 0, false, 10.0) && start.waits(true, some, 0, false, 25.0));
+    assert!(start.waits(true, none, 7, false, 4.0) && start.waits(true, none, 7, false, 9.0));
+    assert!(!start.clone().waits(true, none, 7, true, 0.1) && !start.clone().waits(true, none, 7, false, 4.0));
+    // More pages of geometry are a reason to wait on, but not those that only take the place of others.
+    assert!(!start.clone().waits(true, none, 6, false, 4.0) && start.waits(true, none, 8, false, 4.0));
+    assert!(start.waits(true, none, 7, false, 9.0) && !start.waits(true, none, 8, false, 4.0));
+
+    // However slow a computer is, it is waited for as long as something still arrives.
+    let mut slow = StartWithRenderer3D::default();
+    assert!((1..10).rev().all(|left| slow.waits(true, (left, 5), 0, false, StartWithRenderer3D::LONGEST - 1.0)));
+    assert!(slow.waits(true, (1, 5), 0, false, StartWithRenderer3D::LONGEST - 1.0));
+    assert!(!slow.waits(true, (1, 5), 0, false, 2.0));
+
     let mut flat = engine_with(Hall { in_3d: false });
     flat.resources.insert(StartWithRenderer3D::default());
     flat.tick(1.0 / 60.0);
