@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
 use super::cache::{self, Digests, RECORD, digest, file_failure, mark_used, remove_unused, sealed};
@@ -22,12 +23,13 @@ use crate::blockout3d::shape;
 use crate::components3d::GroundPaint;
 use crate::desktop::PlatformPaths;
 use crate::render3d::LightStore;
-use crate::render3d::nanite::mesh3d::TriMesh;
+use crate::render3d::nanite::brick::{BRICK_VERSION, Holes};
 use crate::render3d::nanite::mesh3d::import::{
     self, FolderFiles, ImportError, ImportFiles, ImportedImage, ImportedMaterial, ModelOutline, OpenModel,
     PackedMaterial,
 };
 use crate::render3d::nanite::mesh3d::rig::MAX_BONES;
+use crate::render3d::nanite::mesh3d::{RasterClass, TriMesh};
 use crate::render3d::nanite::page::{ByteRange, StreamedMesh};
 use crate::render3d::nanite::{self, CookOptions, HMeshError, MeshAsset};
 
@@ -378,7 +380,7 @@ impl Kitchen {
         if keep == Keep::Passing {
             return self.passing(mesh, options, live, jobs, mender);
         }
-        let (id, mesh) = self.geometry(mesh, "", options, live, jobs)?;
+        let (id, mesh) = self.geometry(mesh, "", options, &[], live, jobs)?;
         let slots = mesh.slots().len();
         Ok(self.serve(id, self.mesh_file(id), mesh, vec![None; slots], vec![], vec![], mender))
     }
@@ -538,7 +540,7 @@ impl Kitchen {
         let reader = self.reader(&file, live)?;
         let name = reader.folder_path(file.as_str().rsplit('/').next().unwrap_or_default());
         let record_file_of = |content: CookId| {
-            let key = Key::new(RECORD).cooker(options).part(name.as_bytes()).part(&content.0);
+            let key = Key::new(RECORD).cooker(options).number(BRICK_VERSION).part(name.as_bytes()).part(&content.0);
             let key = part.iter().fold(key, |key, part| key.part(part.as_bytes())).finish();
             self.cache_file(&format!("{key}.json"))
         };
@@ -591,7 +593,8 @@ impl Kitchen {
             textures = self.material_textures(used, std::mem::take(&mut model.images), live, jobs)?;
             files = reader.read.take();
         }
-        let materials = slots.iter().map(|slot| slot.and_then(|slot| model.materials.get(slot).cloned())).collect();
+        let materials: Vec<_> =
+            slots.iter().map(|slot| slot.and_then(|slot| model.materials.get(slot).cloned())).collect();
         let mut warnings = std::mem::take(&mut model.warnings);
         if mesh.rig.is_none() && !model.clips.is_empty() {
             warnings.push(format!("The model needs more than {MAX_BONES} bones. It stands still."));
@@ -601,7 +604,8 @@ impl Kitchen {
         live.report(TEXTURES);
 
         let source = name.rsplit('/').next().unwrap_or_default();
-        let (id, cooked) = self.geometry(&mesh, source, options, live, jobs)?;
+        let holes = holes(&materials, &textures);
+        let (id, cooked) = self.geometry(&mesh, source, options, &holes, live, jobs)?;
         let record = Record { files, mesh: id, materials, textures, warnings };
         let json = sealed(serde_json::to_vec(&record).map_err(|e| file_failure(&record_file, e))?);
         self.save(&record_file, live, |out| out.write_all(&json).map_err(|e| file_failure(&record_file, e)))?;
@@ -790,16 +794,27 @@ impl Kitchen {
         mesh: &TriMesh,
         source: &str,
         options: &CookOptions,
+        holes: &[HolesOf],
         live: &Live,
         jobs: &Lanes,
     ) -> Result<(CookId, StreamedMesh), CookFailure> {
-        let id = geometry_id(mesh, source, options);
+        let id = geometry_id(mesh, source, options, holes);
         if let Some(cooked) = self.cached_geometry(id) {
             return Ok((id, cooked));
         }
         live.check()?;
         let mut cooked = nanite::cook(mesh, options, jobs)?;
         live.check()?;
+        if has_bricks(mesh, options) {
+            let mut filled = Holes::default();
+            for HolesOf { slot, texture, cutout, uv_scale } in holes {
+                // A small level has every hole that can be seen from where there are bricks.
+                let leaf = self.texture_file(texture.clone(), &Mender::default()).load_from(HOLES_SIZE)?;
+                filled.cut(*slot, &leaf.mips[0], [leaf.size; 2], *cutout, *uv_scale);
+            }
+            cooked = nanite::brick::far(mesh, cooked, &|slot, uv| filled.covers(slot, uv))?;
+            live.check()?;
+        }
         cooked.source = source.into();
         let file = self.mesh_file(id);
         self.save(&file, live, |mut out| cooked.write(&mut out).map_err(|e| file_failure(&file, e)))?;
@@ -826,7 +841,7 @@ impl Kitchen {
         jobs: &Lanes,
         mender: &Mender,
     ) -> Result<CookedMesh, CookFailure> {
-        let id = geometry_id(mesh, "", options);
+        let id = geometry_id(mesh, "", options, &[]);
         if let Some(cooked) = self.cached_geometry(id) {
             let slots = cooked.slots().len();
             return Ok(self.serve(id, self.mesh_file(id), cooked, vec![None; slots], vec![], vec![], mender));
@@ -915,8 +930,37 @@ fn shared_cache() -> Option<(PathBuf, &'static str)> {
     }
 }
 
+/// Pixels along a side of the level of a texture that says where its holes are.
+const HOLES_SIZE: u32 = 512;
+
+/// A slot whose texture has holes.
+struct HolesOf {
+    slot: u8,
+    texture: RecordedTexture,
+    /// Below this alpha there is a hole.
+    cutout: f32,
+    uv_scale: Vec2,
+}
+
+fn holes(materials: &[Option<ImportedMaterial>], textures: &[RecordedTexture]) -> Vec<HolesOf> {
+    let cut = |(slot, material): (usize, &Option<ImportedMaterial>)| {
+        let material = material.as_ref().filter(|material| material.alpha_cutout > 0.0)?;
+        let texture = textures.get(material.base_color_map?)?.clone();
+        // The colour of the material makes the whole leaf more transparent.
+        let cutout = material.alpha_cutout / material.base_color.w.max(1e-3);
+        Some(HolesOf { slot: slot.try_into().ok()?, texture, cutout, uv_scale: material.uv_scale })
+    };
+    materials.iter().enumerate().filter_map(cut).collect()
+}
+
+/// Whether bricks stand for the mesh from far away. Triangles can't be made fewer where every leaf is one of its own.
+fn has_bricks(mesh: &TriMesh, options: &CookOptions) -> bool {
+    let leaves = options.plant.is_some() || mesh.slots.iter().any(|slot| slot.raster == RasterClass::Masked);
+    leaves && mesh.rig.is_none()
+}
+
 /// What a mesh is called when it is cooked with these options.
-fn geometry_id(mesh: &TriMesh, source: &str, options: &CookOptions) -> CookId {
+fn geometry_id(mesh: &TriMesh, source: &str, options: &CookOptions, holes: &[HolesOf]) -> CookId {
     let key = Key::new("mesh")
         .cooker(options)
         .part(source.as_bytes())
@@ -934,6 +978,14 @@ fn geometry_id(mesh: &TriMesh, source: &str, options: &CookOptions) -> CookId {
             let influences: Vec<u8> = mesh.influences.iter().flat_map(|i| [i.bones, i.weights].concat()).collect();
             key.part(&influences).part(&serde_json::to_vec(rig.as_ref()).unwrap_or_default())
         }
+    };
+    let key = if has_bricks(mesh, options) {
+        holes.iter().fold(key.number(BRICK_VERSION), |key, HolesOf { slot, texture, cutout, uv_scale }| {
+            let numbers = [*cutout, uv_scale.x, uv_scale.y].map(f32::to_bits);
+            numbers.into_iter().fold(key.number((*slot).into()).part(&texture.id.0), Key::number)
+        })
+    } else {
+        key
     };
     let slots = mesh.slots.iter();
     slots.fold(key, |key, slot| key.part(slot.name.as_bytes()).number(slot.raster as u32)).finish()

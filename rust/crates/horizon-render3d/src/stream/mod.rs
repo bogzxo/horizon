@@ -184,12 +184,57 @@ impl Stream {
         self.receive();
         self.read_reports(gpu);
         self.make_room(gpu, scene);
-        self.ask(jobs);
-        self.stats.pages_free = scene.most_heap_pages - scene.capacity.heap_pages;
+        self.give_room_back(gpu, scene);
+        // What it has too many of is not for new pages.
+        let over = scene.capacity.heap_pages.saturating_sub(scene.most_heap_pages);
+        self.ask(jobs, over);
+        self.stats.pages_free = scene.most_heap_pages.saturating_sub(scene.capacity.heap_pages);
         // Counting takes a moment, and as long as the heap can grow nobody has to know.
         if let Some(residency) = self.residency.as_mut().filter(|_| self.stats.pages_free == 0) {
-            self.stats.pages_free = residency.room(self.frame) as u32;
+            self.stats.pages_free = (residency.room(self.frame) as u32).saturating_sub(over);
         }
+    }
+
+    /// How many pages the geometry heap may have from now on. It gets smaller over some frames if it has more, and larger
+    /// when the scene needs it. What has to stay always has room, and some detail beside it.
+    pub fn allow(&mut self, gpu: &Gpu, scene: &mut SceneResources, pages: u32) {
+        if self.residency.is_none() || self.preset == pages {
+            return;
+        }
+        self.preset = pages;
+        scene.most_heap_pages = self.preset.max(self.least_pages(gpu));
+    }
+
+    /// Pages for all coarsest levels and [`RESERVE`], if a heap can have as many.
+    fn least_pages(&self, gpu: &Gpu) -> u32 {
+        let limits = gpu.device.limits();
+        let binding = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size);
+        let needed = self.pinned.div_ceil(u64::from(PAGE_WORDS));
+        (binding / PAGE_BYTES as u64).min(needed + u64::from(self.reserve)) as u32
+    }
+
+    /// Makes the geometry heap smaller when it may no longer be as large as it is.
+    fn give_room_back(&mut self, gpu: &Gpu, scene: &mut SceneResources) {
+        let Self { residency: Some(residency), reader, frame, .. } = self else { return };
+        if scene.capacity.heap_pages <= scene.most_heap_pages {
+            return;
+        }
+        let clear = |change| apply(gpu, scene, reader, change);
+        let Some((pages, moved)) = residency.shrink(scene.most_heap_pages, *frame, clear) else { return };
+        let smaller = storage_buffer(gpu, "geometry heap", u64::from(pages) * PAGE_BYTES as u64);
+        let mut encoder = gpu.device.create_command_encoder(&Default::default());
+        let at = |page: u32| u64::from(page) * PAGE_BYTES as u64;
+        encoder.copy_buffer_to_buffer(&scene.geometry_heap, 0, &smaller, 0, at(pages));
+        for [_, old, new] in &moved {
+            encoder.copy_buffer_to_buffer(&scene.geometry_heap, at(*old), &smaller, at(*new), at(1));
+        }
+        gpu.queue.submit([encoder.finish()]);
+        for [page, _, new] in &moved {
+            write_items(gpu, &scene.page_table, *page, &[new * PAGE_WORDS]);
+        }
+        scene.geometry_heap = smaller;
+        scene.capacity.heap_pages = pages;
+        scene.changed();
     }
 
     /// Makes the geometry heap larger, by a quarter at least, when what is in use and what is asked for doesn't fit.
@@ -304,10 +349,8 @@ impl Stream {
             None => Coarsest::Pages(roots),
         };
         self.pinned += coarsest.words();
-        // What has to stay always has room, and some detail beside it.
         let needed = self.pinned.div_ceil(u64::from(PAGE_WORDS));
-        let most = (binding / PAGE_BYTES as u64).min(needed + u64::from(self.reserve)) as u32;
-        scene.most_heap_pages = self.preset.max(most).max(scene.capacity.heap_pages);
+        scene.most_heap_pages = self.preset.max(self.least_pages(gpu));
         if needed > u64::from(scene.most_heap_pages) {
             log_warning!(
                 "The geometry heap has {} pages, and the coarsest levels of all meshes need {}. Some will not be drawn.",
@@ -395,12 +438,13 @@ impl Stream {
     }
 
     /// Starts reads: coarsest levels first, then what the shaders asked for.
-    fn ask(&mut self, jobs: &Arc<dyn PageJobs>) {
+    /// `over` is how many pages the heap has too many.
+    fn ask(&mut self, jobs: &Arc<dyn PageJobs>, over: u32) {
         let Self { residency: Some(residency), meshes, reader, .. } = self else { return };
         if self.pending.is_empty() && self.requests.is_empty() {
             return;
         }
-        let mut room = residency.room(self.frame);
+        let mut room = residency.room(self.frame).saturating_sub(over as usize);
         let mut read = |read: residency::Read| {
             if let Some(mesh) = &meshes[read.mesh as usize] {
                 reader.start(&**jobs, &mesh.asset, read);

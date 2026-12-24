@@ -21,6 +21,9 @@ pub enum PassKind {
     IndirectMeshTasks,
 }
 
+/// For pipelines that find the shadows of plants that sway, see shadow.wgsl.
+pub const WITH_PLANTS: &[(&str, f64)] = &[("SHADOW_PLANTS", 1.0)];
+
 /// One pipeline of the frame.
 #[derive(Clone, Copy, Debug)]
 pub struct PassDesc {

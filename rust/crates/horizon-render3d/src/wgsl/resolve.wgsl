@@ -133,14 +133,39 @@ fn surface_of(h: Hit) -> Surface {
     s.uv = uvs * l.value;
     s.uv_dx = uvs * l.ddx;
     s.uv_dy = uvs * l.ddy;
+    let bricks = has_bricks(h.cluster);
+    var look = 0u;
+    if bricks {
+        // Each vertex of a brick has the normal, the UV and the colour of a leaf, and each cell shows one of them.
+        let lattice = lattice_of(h.cluster, h.data);
+        let start = heap_vec4(lattice);
+        let cell = bitcast<vec3<u32>>(vec3<i32>(floor((h.local * l.value - start.xyz) / start.w)));
+        var mixed = (cell.x * 0x8da6b343u) ^ (cell.y * 0xd8163841u) ^ (cell.z * 0xcb1ab31fu);
+        mixed = (mixed ^ (mixed >> 15u)) * 0x2c1b3c6du;
+        // A leaf seen from its edge covers less than one seen from its face, and is shown by fewer cells.
+        let m = instances[h.instance].world;
+        let way = sight(s.position);
+        let normals = mat4x3<f32>(normal_of(h.cluster, h.data, v.x), normal_of(h.cluster, h.data, v.x + 1u),
+            normal_of(h.cluster, h.data, v.x + 2u), normal_of(h.cluster, h.data, v.x + 3u));
+        let seen = abs((m[0].xyz * way.x + m[1].xyz * way.y + m[2].xyz * way.z) * normals);
+        let sums = vec3<f32>(seen.x, seen.x + seen.y, seen.x + seen.y + seen.z);
+        let drawn = f32(mixed >> 8u) / 16777216.0 * (sums.z + seen.w);
+        look = v.x + dot(vec3<u32>(vec3<f32>(drawn) >= sums), vec3<u32>(1u));
+        // As large as on that leaf, whichever way the card lies.
+        let density = bitcast<f32>(geometry_heap[lattice + 4u + (v.x >> 2u) * 4u + 3u]) / instances[h.instance].max_scale;
+        s.uv = uv_of(h.cluster, h.data, look);
+        s.uv_dx = vec2<f32>(length(s.position_dx) * density, 0.0);
+        s.uv_dy = vec2<f32>(0.0, length(s.position_dy) * density);
+    }
 
     let flags = instances[h.instance].flags;
     let mirrored = select(1.0, -1.0, (flags & INSTANCE_MIRRORED) != 0u);
     let e1 = h.world[1] - h.world[0];
     let e2 = h.world[2] - h.world[0];
     s.face = normalize(cross(e1, e2)) * mirrored;
-    let n = mat3x3<f32>(posed_normal(h.cluster, h.data, v.x, h.instance), posed_normal(h.cluster, h.data, v.y, h.instance),
+    var n = mat3x3<f32>(posed_normal(h.cluster, h.data, v.x, h.instance), posed_normal(h.cluster, h.data, v.y, h.instance),
         posed_normal(h.cluster, h.data, v.z, h.instance)) * l.value;
+    if bricks { n = normal_of(h.cluster, h.data, look); }
     // Cofactors give the inverse transpose: right for any non-uniform scale, with no second matrix stored.
     let r = instances[h.instance].world;
     let k = 1.0 / instances[h.instance].max_scale;                   // or the squares of small scales vanish
@@ -153,7 +178,8 @@ fn surface_of(h: Hit) -> Surface {
     s.to_eye = -eye;
     let side = select(1.0, -1.0, dot(s.face, eye) > 1e-3);
     s.face *= side;
-    s.normal *= side;
+    // Of a leaf in a brick the side is seen that faces the camera, whichever way the card lies.
+    s.normal *= select(side, select(1.0, -1.0, dot(s.normal, eye) > 0.0), bricks);
 
     // Tangent frame from the triangle's own UV gradient, made square with the shading normal. The side of
     // the bitangent is read from the gradient too, which holds for mirrored UVs, mirrored instances and backs.
@@ -180,8 +206,9 @@ fn surface_of(h: Hit) -> Surface {
     let bits = headers[h.cluster].layout_bits;
     if words - ((bits / CLUSTER_SWAYS) & 1u) - ((bits / CLUSTER_BONES) & 1u) * 2u > 2u {
         let at = h.data + PREFIX_WORDS + vertex_count(h.cluster) * 2u + 2u;
-        s.color *= unpack4x8unorm(geometry_heap[at + v.x * words]) * l.value.x + unpack4x8unorm(geometry_heap[at + v.y * words]) * l.value.y
-            + unpack4x8unorm(geometry_heap[at + v.z * words]) * l.value.z;
+        let corners = select(v, vec3<u32>(look), bricks);
+        s.color *= unpack4x8unorm(geometry_heap[at + corners.x * words]) * l.value.x + unpack4x8unorm(geometry_heap[at + corners.y * words]) * l.value.y
+            + unpack4x8unorm(geometry_heap[at + corners.z * words]) * l.value.z;
     }
     s.material_slot = h.material_slot;
     s.instance = h.instance;

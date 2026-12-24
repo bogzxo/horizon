@@ -132,6 +132,10 @@ pub struct SceneResources {
     /// Slot + 1 of each virtual shadow page. 0 stands for no page, which is lit.
     pub shadow_table: wgpu::Buffer,
     pub shadow_atlas: wgpu::TextureView,
+    /// Something sways in the wind, so lighting makes what finds the shadows of plants (`SHADOW_PLANTS` in shadow.wgsl).
+    pub plants_sway: bool,
+    /// Lighting has that. Until then plants stand upright among all other shadows.
+    pub finds_plants: bool,
     /// Set by `Material::upload` (2B). A bind group made of it holds as long as its own generation, which
     /// `changed` has no part in.
     pub material_maps: Maps,
@@ -181,6 +185,8 @@ impl SceneResources {
             froxel_view: uniform_buffer(gpu, "froxel view", size_of::<GpuFroxelView>() as u64),
             shadow_views: sized("shadow views", 1, size_of::<GpuShadowView>()),
             shadow_table: sized("shadow page table", 1, 4),
+            plants_sway: false,
+            finds_plants: false,
             shadow_atlas: single_texel(gpu, "shadow atlas", DEPTH_FORMAT, wgpu::TextureDimension::D2),
             material_maps: Maps::empty(gpu),
             sky: SkyMaps::empty(gpu),
@@ -272,6 +278,8 @@ pub struct ViewResources {
     pub indirect: wgpu::TextureView,
     /// Group 1 of a pass that asks the light probes, see `gi::probe_bindings`. None while there are none.
     pub probes: Option<wgpu::BindGroup>,
+    /// The first binding of that group, `ProbeVolumes` in volumes.wgsl, which lighting asks as well.
+    pub volumes: Option<wgpu::Buffer>,
     /// Reflected light in rgb, and in alpha how much of it is known. The sky fills the rest (4B).
     pub reflections: wgpu::TextureView,
     /// The nearest depth below each texel, with the layout of the HZB, for rays over the screen. One texel without reflections.
@@ -283,6 +291,8 @@ pub struct ViewResources {
     /// Volume of scattered light in rgb and opacity in alpha (4C). Even frames have the first of them and odd ones the other,
     /// and in between each holds the light that the next frame goes on from.
     pub fog: [wgpu::TextureView; 2],
+    /// The scene has only begun and the light around the camera isn't there yet, so nobody is used to how bright it is.
+    pub begins: bool,
     /// This is a face of a cube, which shows the backs of surfaces too.
     pub capture: bool,
     /// Where the faces of a cube get their data from, see [`FrameContext::write`](crate::frame::FrameContext::write).
@@ -319,11 +329,13 @@ impl ViewResources {
             occlusion: input("occlusion", flat),
             indirect: input("indirect light", flat),
             probes: None,
+            volumes: None,
             reflections: input("reflections", flat),
             nearest: single_texel(gpu, "no nearest depths", HZB_FORMAT, flat),
             boxes: crate::probe::Shown::new(gpu),
             last: None,
             fog: no_fog(gpu),
+            begins: false,
             capture: false,
             belt: None,
         }

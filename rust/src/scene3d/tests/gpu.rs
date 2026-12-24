@@ -22,6 +22,7 @@ use super::*;
 use crate::blockout3d::shape::canonical_spec;
 use crate::core::Rect;
 use crate::render3d::PickAnswer;
+use crate::render3d::memory::CardMemory;
 use crate::render3d::nanite::{CookOptions, NaniteMesh, SerialJobs, cook};
 use crate::{Capture, Presenter, RunError};
 
@@ -143,6 +144,7 @@ impl Show {
         self.compare(&mut engine, &mut presenter);
         self.finished(&mut engine, &mut presenter);
         self.pick(&mut engine, &mut presenter);
+        self.presets(&mut engine, &mut presenter);
         self.time(&mut engine, &mut presenter);
 
         // Everything on the device is gone, and with a new one the picture is the same. Nobody asks the device here how it
@@ -334,6 +336,86 @@ impl Show {
         }
     }
 
+    /// A player goes through all presets in a menu, and through all of them again. Each draws the scene with everything a
+    /// preset can change in it, and the second time it looks as it did the first time.
+    fn presets(&self, engine: &mut GameEngine, presenter: &mut Presenter) {
+        let world = engine.scenes.world_mut().unwrap();
+        let sky = world.query::<WorldEnvironment3D>().next().unwrap().0;
+        let before = world.get::<WorldEnvironment3D>(sky).unwrap().clone();
+        *world.get_mut::<WorldEnvironment3D>(sky).unwrap() = WorldEnvironment3D {
+            exposure: Exposure3D::Manual,
+            exposure_ev100: 14.0,
+            fog_density: 0.01,
+            fog_height: 2.0,
+            ..Default::default()
+        };
+        let block = |world: &mut World, shape, at: Vec3, size: Vec3, material: &str| {
+            let id = place(world, at);
+            world.add(id, PrototypeBlock3D { shape, size, material: material.into(), ..Default::default() });
+            id
+        };
+        let ball = block(world, BlockKind3D::Sphere, Vec3::new(-2.4, 0.7, 3.4), Vec3::splat(1.4), "putty");
+        world.add(ball, Material3D { metallic: 1.0, roughness: 0.08, ..Default::default() });
+        let panes = [3.4, 3.8, 4.2].map(|z| {
+            block(world, BlockKind3D::Box, Vec3::new(2.6, 1.0, z), Vec3::new(1.4, 2.0, 0.05), "glass")
+        });
+        let lamp = place(world, Vec3::new(-0.8, 1.2, 4.0));
+        world.add(lamp, OmniLight3D { intensity: 4000.0, range: 6.0, cast_shadows: true, ..Default::default() });
+        let probes = place(world, Vec3::new(0.0, 1.6, 0.0));
+        world.add(probes, LightProbeVolume3D { size: Vec3::new(12.0, 3.0, 10.0), spacing: 3.0, ..Default::default() });
+        let lawn = place(world, Vec3::new(5.0, 0.5, 4.5));
+        world.add(lawn, GrassField3D { size: Vec3::new(5.0, 2.0, 3.0), ..Default::default() });
+
+        use Quality3D::*;
+        let presets = [Performance, Balanced, Quality, Cinematic];
+        let mut choose = |quality| {
+            let mut darkness = vec![brightness(&frame(engine, presenter, 0.0))];
+            engine.resources.insert(Pipeline3D { settings: plain(), quality, ..Default::default() });
+            darkness.extend((0..40).map(|_| brightness(&frame(engine, presenter, 1.0 / 60.0))));
+            let picture = settle(engine, presenter);
+            // Nothing is dark for a moment, because something that a preset turns on isn't there yet.
+            let ends = darkness[0].min(brightness(&picture));
+            let darkest = darkness.iter().copied().fold(f64::MAX, f64::min);
+            println!("{quality:?}: the darkest frame has {darkest:.1}, both ends at least {ends:.1}, {darkness:.0?}");
+            assert!(darkest > ends * 0.95, "{quality:?} is dark for a moment");
+            let stats = presenter.render3d().unwrap().stats();
+            assert_eq!((stats.overflow, stats.pages_missing), (0, 0), "{quality:?}");
+            // Settled frames gave back what the preset before had. DX12 and Vulkan both say what they hold.
+            let memory = CardMemory::of(&presenter.gpu.device).unwrap();
+            (picture, memory)
+        };
+        let first = presets.map(&mut choose);
+        // The other way round, so that each comes after another one than before.
+        let mut again = [Cinematic, Quality, Balanced, Performance].map(&mut choose);
+        again.reverse();
+        for (quality, ((_, first), (_, again))) in presets.iter().zip(first.iter().zip(&again)) {
+            let [used, more] = [first, again].map(|memory| memory.used() >> 20);
+            println!("{quality:?}: {used} MiB of {} in use, the second time {more} of {}", first.reserved >> 20, again.reserved >> 20);
+            assert!(more <= used + 24, "{quality:?} leaves memory behind\n{first}\n{again}");
+        }
+        assert!(again[0].1.used() < again[3].1.used(), "less quality takes less memory");
+        let [first, again] = [first, again].map(|all| all.map(|(picture, _)| picture));
+        for ((quality, first), again) in presets.iter().zip(&first).zip(&again) {
+            self.keep(first, &format!("{quality:?}").to_lowercase());
+            let changed = far_apart(first, again);
+            println!("{quality:?}: {changed} pixels are another colour the second time");
+            assert!(changed < 200, "{quality:?}: {changed}");
+        }
+        for (at, pair) in first.windows(2).enumerate().take(2) {
+            let changed = far_apart(&pair[0], &pair[1]);
+            println!("{:?} and {:?}: {changed} pixels", presets[at], presets[at + 1]);
+            assert!(changed > 200, "{:?} looks like the next one", presets[at]);
+        }
+
+        let world = engine.scenes.world_mut().unwrap();
+        for id in panes.into_iter().chain([ball, lamp, probes, lawn]) {
+            world.destroy(id);
+        }
+        *world.get_mut::<WorldEnvironment3D>(sky).unwrap() = before;
+        engine.resources.insert(Pipeline3D { settings: plain(), ..Default::default() });
+        settle(engine, presenter);
+    }
+
     /// Prints how long a frame takes with nothing moving.
     fn time(&self, engine: &mut GameEngine, presenter: &mut Presenter) {
         presenter.render3d().unwrap().time_steps(true);
@@ -378,6 +460,27 @@ fn differences(a: &Capture, b: &Capture) -> usize {
     differ
 }
 
+/// How many pixels of two pictures have clearly another colour. The noise of the shadows is less than that.
+fn far_apart(a: &Capture, b: &Capture) -> usize {
+    let pixels = a.rgba.chunks(4).zip(b.rgba.chunks(4));
+    pixels.filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 24)).count()
+}
+
+/// The mean of all pixels, from 0 to 255.
+fn brightness(picture: &Capture) -> f64 {
+    let sum: u64 = picture.rgba.chunks(4).map(|p| p[..3].iter().map(|c| u64::from(*c)).sum::<u64>()).sum();
+    sum as f64 / (picture.rgba.len() / 4 * 3) as f64
+}
+
+/// Draws one frame and gives it back.
+fn frame(engine: &mut GameEngine, presenter: &mut Presenter, seconds: f32) -> Capture {
+    let (send, receive) = mpsc::channel();
+    let shown = presenter.present_with_readback(engine.tick(seconds), move |picture| send.send(picture).unwrap());
+    assert!(shown.unwrap());
+    presenter.finish_captures();
+    receive.recv_timeout(Duration::from_secs(10)).unwrap().unwrap()
+}
+
 /// Frames that are drawn at least, which is more than the scene needs.
 const FRAMES: u32 = 100;
 
@@ -396,11 +499,7 @@ fn settle(engine: &mut GameEngine, presenter: &mut Presenter) -> Capture {
         (still, resident) = (if quiet { still + 1 } else { 0 }, stats.pages_resident);
     }
     println!("at rest after {frames} frames");
-    let (send, receive) = mpsc::channel();
-    let shown = presenter.present_with_readback(engine.tick(0.0), move |picture| send.send(picture).unwrap());
-    assert!(shown.unwrap());
-    presenter.finish_captures();
-    receive.recv_timeout(Duration::from_secs(10)).unwrap().unwrap()
+    frame(engine, presenter, 0.0)
 }
 
 impl ApplicationHandler for Show {

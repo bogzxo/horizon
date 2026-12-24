@@ -11,17 +11,18 @@ use glam::{Affine3, Vec3};
 use crate::assets3d::{AssetPath, Keep};
 use crate::blockout3d::csg::BlockTree;
 use crate::components3d::{
-    AudioListener3D, AudioSource3D, BlockCsg3D, Camera3D, DirectionalLight3D, Exposure3D, Grass3D, GrassField3D,
+    AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, DirectionalLight3D, Exposure3D, Grass3D, GrassField3D,
     Ground3D, GroundMasks3D, LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
-    ReflectionProbe3D, Sky3D, SpotLight3D, ToneMap3D, WorldEnvironment3D, behind_the_pivot, block_tree,
+    ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WorldEnvironment3D, behind_the_pivot, block_tree,
 };
 use crate::core::Color;
 use crate::core::diagnostics::SlowRender;
 use crate::render3d::debug::MARKED;
+use crate::render3d::grass::{Earth, GrassField};
 use crate::render3d::nanite::gpu::*;
 use crate::render3d::wind::{Wind, phase};
 use crate::render3d::{
-    Camera, DebugView, GiMode, GpuLayer, LightProbeVolume, LightStore, MeshHandle, Pick3D, PickAnswer, PickTicket,
+    Camera, DebugView, GpuLayer, LightProbeVolume, LightStore, MeshHandle, Pick3D, PickAnswer, PickTicket,
     Projection3D, ReflectionProbe, Settings3D, Stats3D, View3D,
 };
 use crate::scene::{Component, ComponentId, Entity, EntityId, SeenChanges, World};
@@ -71,8 +72,12 @@ pub struct ViewRequest3D {
     pub camera: Option<Camera>,
     /// The scene's own quality goes before it.
     pub settings: Settings3D,
-    /// What a script asked for, which goes before the scene's quality. `Auto` leaves it to the scene.
+    /// What the player or a script asked for, which goes before the scene's quality. `Auto` leaves it to the scene.
     pub quality: Quality3D,
+    /// Single values that go before the quality, whoever chose it.
+    pub by_hand: ByHand3D,
+    /// For a scene for which nobody has chosen one, see [`Quality3D::for_card`]. With `Auto` it has the `settings`.
+    pub for_card: Quality3D,
     /// Goes before all of them, for whoever tries it out in an editor.
     pub detail: Option<Detail3D>,
     pub debug: DebugView,
@@ -89,6 +94,8 @@ impl Default for ViewRequest3D {
             camera: None,
             settings: Settings3D::default(),
             quality: Quality3D::Auto,
+            by_hand: ByHand3D::default(),
+            for_card: Quality3D::Auto,
             detail: None,
             debug: DebugView::default(),
             freeze_culling: false,
@@ -182,6 +189,9 @@ struct LastView {
     previous: Camera,
 }
 
+/// Faces of light probes in a frame that nobody sees. It may take longer, and the less is dark when the cover comes off.
+const FACES_BEHIND_A_COVER: u32 = 64;
+
 /// Belongs to the simulation, one for each [`World`] that is drawn in 3D.
 ///
 /// Everything about the renderer that could go wrong is taken care of here and in
@@ -224,6 +234,8 @@ pub struct Extractor3D {
     light_probes: Vec<LightProbeVolume>,
     /// The fields of grass that are switched on, and where they are.
     grass: Vec<(ComponentId, Vec3)>,
+    /// What each of them stands on. A list stays the same one as long as it says the same.
+    earths: Vec<Arc<[Earth]>>,
     /// The sources of sound that are switched on, and where they are. The first entity that listens, too.
     sounds: Vec<(ComponentId, Affine3)>,
     listener: Option<EntityId>,
@@ -536,6 +548,8 @@ impl Extractor3D {
 
         self.look_at_textures(views, own.map(|(_, camera)| camera));
 
+        self.find_earths(world);
+
         let moved = self.ring.advance();
         for gap in [0, 8, 64, u32::MAX] {
             ranges(&self.dirty, gap, moved);
@@ -550,7 +564,10 @@ impl Extractor3D {
             out.probes.extend_from_slice(&self.probes);
             out.light_probes.extend_from_slice(&self.light_probes);
             if let Some(grown) = world.resources.get::<Grass3D>() {
-                out.grass.extend(self.grass.iter().filter_map(|(field, _)| grown.of(field.owner)).cloned());
+                let fields = self.grass.iter().zip(&self.earths);
+                out.grass.extend(fields.filter_map(|((field, _), earths)| {
+                    Some(GrassField { earths: earths.clone(), ..grown.of(field.owner)?.clone() })
+                }));
             }
             self.meshes.send(taken, &mut out.meshes);
             self.textures.send(&mut out.textures);
@@ -577,6 +594,8 @@ impl Extractor3D {
                 if loading {
                     // What a light probe sees now would be wrong as soon as the next wall is there.
                     settings.light_probe_faces = 0;
+                } else if self.covered && settings.light_probe_faces > 0 {
+                    settings.light_probe_faces = settings.light_probe_faces.max(FACES_BEHIND_A_COVER);
                 }
                 out.views.push(View3D {
                     layer: request.layer,
@@ -600,6 +619,32 @@ impl Extractor3D {
         });
         self.views.truncate(world.views.len());
         WorldFrame3D { world, since: taken, link: self.link.clone(), light: self.light.clone() }
+    }
+
+    /// Which materials the grass stands on, by their places in this frame.
+    fn find_earths(&mut self, world: &World) {
+        let mut all = std::mem::take(&mut self.earths);
+        all.resize_with(self.grass.len(), || Arc::new([]));
+        if let Some(grown) = world.resources.get::<Grass3D>() {
+            for ((field, _), earths) in self.grass.iter().zip(&mut all) {
+                let found = grown.stands_on(field.owner).iter().map(|(ground, part)| self.earth(world, *ground, *part));
+                if !found.clone().eq(earths.iter().copied()) {
+                    *earths = found.collect();
+                }
+            }
+        }
+        self.earths = all;
+    }
+
+    /// The material of an entity's ground. One that has only the collider may have a child that is seen.
+    fn earth(&self, world: &World, ground: EntityId, part: u8) -> Earth {
+        let of = |id: EntityId| {
+            let slot = self.slots.get(*self.heads.get(id.index())? as usize)?.as_ref()?;
+            let material = self.materials.earth(slot.materials.filter(|_| slot.component.owner == id)?, part)?;
+            Some(Earth { material, tint: slot.look.0 })
+        };
+        let children = || world.entity(ground)?.children().iter().find_map(|child| of(*child));
+        of(ground).or_else(children).unwrap_or(Earth { material: u32::MAX, tint: 0 })
     }
 
     /// The entity a pick hit, unless it is gone.
@@ -1403,12 +1448,8 @@ fn environment_of(from: &WorldEnvironment3D) -> GpuEnvironment {
         fog_falloff: from.fog_falloff,
         fog_anisotropy: from.fog_anisotropy,
         exposure_bias: from.exposure_bias,
-        gi_mode: match GiMode::from(from.gi) {
-            GiMode::Off => GI_OFF,
-            GiMode::Sky => GI_SKY,
-            GiMode::Probes => GI_PROBES,
-            GiMode::RadianceCache => GI_RADIANCE_CACHE,
-        },
+        // The settings of the view have the last word, see `settings_of`.
+        gi_mode: GI_PROBES,
         tone_map: match from.tonemap {
             ToneMap3D::None => TONE_NONE,
             ToneMap3D::Aces => TONE_ACES,
@@ -1418,42 +1459,54 @@ fn environment_of(from: &WorldEnvironment3D) -> GpuEnvironment {
     }
 }
 
-/// The one place that says how a view is drawn, for the running game, the published one and an editor alike: what the
-/// host has, the scene's quality or that of a script instead of it, then the scene's look.
+/// The one place that says how a view is drawn, for the running game, the published one and an editor alike. Each goes
+/// before the ones in front of it: what the host has, the quality for the card, the scene's quality and its single values,
+/// the quality a player or a script chose, their single values, and what an editor tries out.
 fn settings_of(request: &ViewRequest3D, look: Option<&WorldEnvironment3D>) -> Settings3D {
     let mut settings = request.settings.clone();
     let scene = look.map_or(Quality3D::Auto, |look| look.quality);
-    let quality = if request.quality == Quality3D::Auto { scene } else { request.quality };
-    quality.apply(&mut settings);
+    let chosen = [request.quality, scene, request.for_card].into_iter().find(|quality| *quality != Quality3D::Auto);
+    chosen.unwrap_or_default().apply(&mut settings);
     if let Some(look) = look {
-        apply_look(look, &mut settings);
+        apply_look(look, request.quality, &mut settings);
     }
+    request.by_hand.apply(&mut settings);
     if let Some(Detail3D { threshold_px, triangle_budget, detail_distance }) = request.detail {
         settings = Settings3D { threshold_px, triangle_budget, detail_distance, ..settings };
     }
     if cfg!(target_arch = "wasm32") { settings.in_a_browser() } else { settings }
 }
 
-/// What the scene decides although it is a setting of the view. A switch that is off in the settings stays
-/// off.
-fn apply_look(look: &WorldEnvironment3D, settings: &mut Settings3D) {
+/// What the scene decides although it is a setting of the view. When the player has `chosen` a quality, a scene may ask
+/// for less than that and not for more, because it doesn't know their card.
+fn apply_look(look: &WorldEnvironment3D, chosen: Quality3D, settings: &mut Settings3D) {
+    let is_free = chosen == Quality3D::Auto;
+    let of = |wanted: Quality3D| if is_free { wanted } else { wanted.min(chosen) };
+    ByHand3D { shadows: of(look.shadows), textures: of(look.textures), grass: of(look.grass), ..Default::default() }
+        .apply(settings);
+    let switch = |wanted: Switch3D, now: bool| wanted.or(now) && (is_free || now);
+    settings.gtao = switch(look.ambient_occlusion, settings.gtao);
+    settings.reflections = switch(look.reflections, settings.reflections);
+    if let Some(wanted) = look.gi.mode() {
+        settings.gi = if is_free { wanted } else { wanted.min(settings.gi) };
+    }
     settings.bloom &= look.bloom;
     settings.bloom_intensity = look.bloom_intensity;
     settings.bloom_threshold = look.bloom_threshold;
-    settings.gtao &= look.ambient_occlusion;
     settings.taa &= look.antialiasing;
-    settings.reflections &= look.reflections;
     settings.auto_exposure &= look.exposure == Exposure3D::Auto;
     settings.exposure_ev100 = look.exposure_ev100;
     settings.white_temperature = look.white_temperature;
     settings.white_tint = look.white_tint;
-    // A scene may ask for less than the settings allow, not for more.
-    settings.threshold_px = settings.threshold_px.max(look.detail_error);
-    settings.triangle_budget = match (settings.triangle_budget, look.triangle_budget) {
-        (0, budget) | (budget, 0) => budget,
-        (allowed, wanted) => allowed.min(wanted),
-    };
-    if look.detail_distance > 0.0 && (settings.detail_distance <= 0.0 || look.detail_distance < settings.detail_distance) {
+    if look.detail_error > 0.0 && (is_free || look.detail_error > settings.threshold_px) {
+        settings.threshold_px = look.detail_error;
+    }
+    if look.triangle_budget > 0 && (is_free || settings.triangle_budget == 0 || look.triangle_budget < settings.triangle_budget) {
+        settings.triangle_budget = look.triangle_budget;
+    }
+    if look.detail_distance > 0.0
+        && (is_free || settings.detail_distance <= 0.0 || look.detail_distance < settings.detail_distance)
+    {
         settings.detail_distance = look.detail_distance;
     }
 }
@@ -1461,19 +1514,93 @@ fn apply_look(look: &WorldEnvironment3D, settings: &mut Settings3D) {
 #[cfg(test)]
 mod look_tests {
     use super::*;
+    use crate::components3d::Gi3D;
+    use crate::render3d::GiMode;
 
     #[test]
-    fn a_scene_asks_for_less_detail_and_not_for_more() {
-        let after = |look: WorldEnvironment3D, settings: Settings3D| {
+    fn single_values_of_a_scene_go_before_its_quality_and_a_player_may_ask_for_less() {
+        let after = |look: &WorldEnvironment3D, chosen: Quality3D, settings: Settings3D| {
             let mut settings = settings;
-            apply_look(&look, &mut settings);
+            apply_look(look, chosen, &mut settings);
             (settings.threshold_px, settings.triangle_budget, settings.detail_distance)
         };
         let of = |threshold_px, triangle_budget, detail_distance| Settings3D { threshold_px, triangle_budget, detail_distance, ..Default::default() };
         let look = WorldEnvironment3D { detail_error: 2.0, triangle_budget: 500, detail_distance: 40.0, ..Default::default() };
-        assert_eq!(after(WorldEnvironment3D::default(), of(0.5, 700, 30.0)), (0.5, 700, 30.0));
-        assert_eq!(after(look.clone(), of(1.0, 0, 0.0)), (2.0, 500, 40.0));
-        assert_eq!(after(look, of(4.0, 300, 20.0)), (4.0, 300, 20.0));
+        for chosen in [Quality3D::Auto, Quality3D::Balanced] {
+            assert_eq!(after(&WorldEnvironment3D::default(), chosen, of(0.5, 700, 30.0)), (0.5, 700, 30.0));
+            assert_eq!(after(&look, chosen, of(1.0, 0, 0.0)), (2.0, 500, 40.0));
+        }
+        assert_eq!(after(&look, Quality3D::Auto, of(4.0, 300, 20.0)), (2.0, 500, 40.0));
+        assert_eq!(after(&look, Quality3D::Balanced, of(4.0, 300, 20.0)), (4.0, 300, 20.0));
+
+        let rich = WorldEnvironment3D {
+            quality: Quality3D::Performance,
+            shadows: Quality3D::Quality,
+            textures: Quality3D::Balanced,
+            grass: Quality3D::Quality,
+            gi: Gi3D::Probes,
+            ambient_occlusion: Switch3D::On,
+            reflections: Switch3D::On,
+            ..Default::default()
+        };
+        let low = Settings3D::low();
+        let settings = settings_of(&ViewRequest3D::default(), Some(&rich));
+        assert_eq!(settings.shadow_pool, Settings3D::high().shadow_pool);
+        assert_eq!(settings.texture_budget_bytes, Settings3D::balanced().texture_budget_bytes);
+        assert_eq!((settings.grass, settings.gi), (1.0, GiMode::Probes));
+        assert!(settings.gtao && settings.reflections);
+        assert_eq!((settings.threshold_px, settings.render_scale), (low.threshold_px, low.render_scale));
+        // A player whose card can't do that gets none of it.
+        let chosen = ViewRequest3D { quality: Quality3D::Performance, ..Default::default() };
+        assert_eq!(settings_of(&chosen, Some(&rich)), low);
+        // One who wants it all the same sets it by hand.
+        let by_hand = ByHand3D {
+            shadows: Quality3D::Quality,
+            reflections: Switch3D::On,
+            antialiasing: Switch3D::Off,
+            render_scale: Some(0.9),
+            ..Default::default()
+        };
+        let settings = settings_of(&ViewRequest3D { by_hand, ..chosen }, Some(&rich));
+        let high = Settings3D::high();
+        let expected = Settings3D {
+            shadow_pool: high.shadow_pool,
+            shadow_page_limit: high.shadow_page_limit,
+            shadow_work_limit: high.shadow_work_limit,
+            reflections: true,
+            taa: false,
+            render_scale: 0.9,
+            ..low
+        };
+        assert_eq!(settings, expected);
+    }
+
+    #[test]
+    fn the_card_decides_when_nobody_else_does() {
+        use crate::graphics::Card;
+        use crate::graphics::wgpu::{Backend, DeviceType::*};
+        let card = |kind, backend, gigabytes: Option<f32>| {
+            let memory = gigabytes.map(|size| (size * 1e9) as u64);
+            Quality3D::for_card(&Card { name: String::new(), kind, backend, memory })
+        };
+        // As cards of 2, 4, 12 and 16 GB report themselves.
+        assert_eq!(card(DiscreteGpu, Backend::Dx12, Some(2.1)), Quality3D::Performance);
+        assert_eq!(card(DiscreteGpu, Backend::Dx12, Some(4.2)), Quality3D::Balanced);
+        assert_eq!(card(DiscreteGpu, Backend::Vulkan, Some(12.7)), Quality3D::Balanced);
+        assert_eq!(card(DiscreteGpu, Backend::Vulkan, Some(17.0)), Quality3D::Quality);
+        assert_eq!(card(DiscreteGpu, Backend::Vulkan, None), Quality3D::Balanced);
+        assert_eq!(card(IntegratedGpu, Backend::Vulkan, Some(17.0)), Quality3D::Performance);
+        assert_eq!(card(IntegratedGpu, Backend::Metal, None), Quality3D::Balanced);
+        assert_eq!(card(Cpu, Backend::Dx12, None), Quality3D::Performance);
+        assert_eq!(card(Other, Backend::BrowserWebGpu, None), Quality3D::Balanced);
+
+        let of = |quality, scene| {
+            let request = ViewRequest3D { quality, for_card: Quality3D::Performance, ..Default::default() };
+            settings_of(&request, Some(&WorldEnvironment3D { quality: scene, ..Default::default() }))
+        };
+        assert_eq!(of(Quality3D::Auto, Quality3D::Auto), Settings3D::low());
+        assert_eq!(of(Quality3D::Auto, Quality3D::Balanced), Settings3D::balanced());
+        assert_eq!(of(Quality3D::Balanced, Quality3D::Quality), Settings3D::balanced());
     }
 
     #[test]
@@ -1496,9 +1623,9 @@ mod look_tests {
 
         let look = WorldEnvironment3D {
             quality: Quality3D::Quality,
-            ambient_occlusion: false,
+            ambient_occlusion: Switch3D::Off,
             antialiasing: false,
-            reflections: false,
+            reflections: Switch3D::Off,
             ..Default::default()
         };
         let detail = Some(Detail3D { threshold_px: 5.0, triangle_budget: 7, detail_distance: 9.0 });

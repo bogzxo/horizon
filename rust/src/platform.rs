@@ -746,6 +746,8 @@ impl Presenter {
     }
     pub(crate) fn publish_status(&self, engine: &mut GameEngine) {
         engine.resources.insert(self.recovery.clone());
+        #[cfg(feature = "nanite")]
+        engine.resources.insert(crate::graphics::Card::of(&self.gpu.adapter));
         let prev = engine.resources.get::<SurfaceStatus>();
         engine.resources.insert(SurfaceStatus {
             state: if self.detached {

@@ -185,7 +185,9 @@ impl Rig {
             instance_materials: 8,
             materials: 8,
         };
-        let scene = SceneResources::new(&gpu, capacity);
+        let mut scene = SceneResources::new(&gpu, capacity);
+        // The probes here do.
+        scene.finds_plants = true;
         let (mut clusters, mut nodes, mut records, mut heap, mut page_base) = (vec![], vec![], vec![], vec![], vec![]);
         let mut pages = 0;
         for mesh in meshes {
@@ -580,7 +582,7 @@ impl Rig {
             layout: Some(&desc.pipeline_layout(device, &layouts)),
             module: &module,
             entry_point: Some(desc.entry),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions { constants: WITH_PLANTS, ..Default::default() },
             cache: None,
         });
         let mut encoder = device.create_command_encoder(&Default::default());

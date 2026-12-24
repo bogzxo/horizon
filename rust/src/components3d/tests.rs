@@ -115,7 +115,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             sky_intensity: 0.6,
             ambient: color(0.6),
             ambient_intensity: 2_500.0,
-            gi: Gi3D::RadianceCache,
+            gi: Gi3D::Sky,
             gi_intensity: 0.9,
             fog_density: 0.02,
             fog_height: 2.0,
@@ -133,9 +133,12 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             bloom_threshold: 1.2,
             detail_error: 1.5,
             quality: Quality3D::Balanced,
-            ambient_occlusion: false,
+            shadows: Quality3D::Performance,
+            textures: Quality3D::Cinematic,
+            grass: Quality3D::Quality,
+            ambient_occlusion: Switch3D::On,
             antialiasing: false,
-            reflections: false,
+            reflections: Switch3D::Off,
             triangle_budget: 2_000_000,
             detail_distance: 60.0,
             wind_strength: 0.4,
@@ -162,6 +165,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             reach: 60.0,
             root: Color { r: 0.25, g: 0.5, b: 0.0, a: 1.0 },
             tip: Color { r: 0.5, g: 1.0, b: 0.25, a: 1.0 },
+            ground_color: 0.25,
             painted: "Y2BgYAAA".into(),
         },
         Camera3D { fov: 55.0, near: 0.1, active: false, projection: CameraProjection3D::Orthographic, height: 12.0 },
@@ -416,7 +420,7 @@ fn documents_use_the_names_of_the_plan() {
     let (world, report) = load(
         r#"scene 3d
 entity Environment {
-  WorldEnvironment3D world { sky: atmosphere, gi: radiance_cache, exposure: auto, tonemap: agx, bloom_threshold: 1.0 },
+  WorldEnvironment3D world { sky: atmosphere, gi: probes, ambient_occlusion: off, exposure: auto, tonemap: agx, bloom_threshold: 1.0 },
 }
 entity Stairs {
   PrototypeBlock3D block { shape: linear_stairs, size: (3, 2.4, 4.2), steps: 14, material: "orange" },
@@ -432,7 +436,8 @@ entity Fountain {
     assert!(report.is_clean(), "{report:?}");
     let find = |name: &str| world.find(name).unwrap();
     let environment = world.get::<WorldEnvironment3D>(find("Environment")).unwrap();
-    assert_eq!((environment.gi, environment.tonemap), (Gi3D::RadianceCache, ToneMap3D::Agx));
+    assert_eq!((environment.gi, environment.tonemap), (Gi3D::Probes, ToneMap3D::Agx));
+    assert_eq!((environment.ambient_occlusion, environment.reflections), (Switch3D::Off, Switch3D::Auto));
     let block = world.get::<PrototypeBlock3D>(find("Stairs")).unwrap();
     assert_eq!((block.shape, block.steps), (BlockKind3D::LinearStairs, 14));
     let bronze = world.get::<Material3D>(find("Statue")).unwrap();

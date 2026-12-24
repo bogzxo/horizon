@@ -18,12 +18,12 @@ use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureFormat, T
 use crate::api::RenderWorld3D;
 use crate::frame::FrameContext;
 use crate::late::Late;
-use crate::light::{BRDF, FROXEL_GRID};
+use crate::light::{ARRIVING, BRDF, FROXEL_GRID};
 use crate::material::textures::map_bindings;
 use crate::pass::*;
 use crate::probe::{LOOKUP, TRACE};
 use crate::resources::*;
-use crate::shaders::{COMMON, FOG_LOOK, GEOMETRY, GI, GLASS, LIGHTING, PROTOTYPE, RESOLVE, SHADE, SHADOW, TYPES, WIND};
+use crate::shaders::{COMMON, FOG_LOOK, GEOMETRY, GI, GLASS, LIGHTING, PROTOTYPE, RESOLVE, SHADE, SHADOW, TYPES, VOLUMES, WIND};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::atmosphere::linear_sampler;
 use crate::sky::{GpuSkyLight, SKY_LIGHT, TABLE_FORMAT, bind, filtering, texture_smooth};
@@ -134,7 +134,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::IndirectCompute,
         max_storage: 3,
-        shader: &[COMMON, TYPES, SKY_LIGHT, GI, TILES, ON_TILES, AROUND],
+        shader: &[COMMON, TYPES, SKY_LIGHT, VOLUMES, GI, TILES, ON_TILES, AROUND],
         groups: &[
             &[
                 uniform::<GpuView>(0, C),
@@ -152,7 +152,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::IndirectCompute,
         max_storage: 5,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, BRDF, SKY_LIGHT, LIGHTING, FOG_LOOK, TRACE, LOOKUP, TILES, ON_TILES, GLASS],
+        shader: &[COMMON, TYPES, VOLUMES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, LIGHTING, FOG_LOOK, TRACE, LOOKUP, TILES, ON_TILES, GLASS],
         groups: &[
             &[
                 uniform::<GpuView>(0, C),
@@ -257,6 +257,8 @@ struct Kit {
 #[derive(Default)]
 pub struct Glass {
     kit: Late<Kit>,
+    /// The last stage with the shadows of plants that sway.
+    swaying: Late<wgpu::ComputePipeline>,
     views: Vec<Option<ViewState>>,
 }
 
@@ -321,6 +323,19 @@ fn brdf_table(gpu: &Gpu) -> wgpu::TextureView {
     table
 }
 
+/// Puts the glass over the picture, with its light.
+fn over(gpu: &Gpu, layouts: &[wgpu::BindGroupLayout], constants: &[(&str, f64)]) -> wgpu::ComputePipeline {
+    let pass = &PASSES[OVER_STAGE];
+    gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(pass.entry),
+        layout: Some(&pass.pipeline_layout(&gpu.device, layouts)),
+        module: &gpu.device.create_shader_module(pass.module()),
+        entry_point: Some(pass.entry),
+        compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
+        cache: None,
+    })
+}
+
 impl Kit {
     fn new(gpu: &Gpu) -> Self {
         let layouts: Vec<_> = PASSES.iter().map(|pass| pass.bind_group_layouts(&gpu.device)).collect();
@@ -330,6 +345,9 @@ impl Kit {
         };
         let compute = |stage: usize| {
             let pass = &PASSES[stage];
+            if stage == OVER_STAGE {
+                return Some(over(gpu, &layouts[stage], &[]));
+            }
             (stage != DRAW_STAGE).then(|| {
                 gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                     label: Some(pass.entry),
@@ -534,7 +552,11 @@ impl Glass {
 
     /// The pipelines, ahead of the first frame, if it has glass or `always`.
     pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, always: bool) {
-        self.kit.prepare(always || world.materials.iter().any(is_glass), || Kit::new(gpu));
+        let glass = always || world.materials.iter().any(is_glass);
+        self.kit.prepare(glass, || Kit::new(gpu));
+        let sways = always || world.instances.iter().any(|instance| instance.flags & INSTANCE_SWAYS != 0);
+        let layouts = || PASSES[OVER_STAGE].bind_group_layouts(&gpu.device);
+        self.swaying.prepare(glass && sways, || over(gpu, &layouts(), WITH_PLANTS));
     }
 
     #[cfg(test)]
@@ -543,7 +565,7 @@ impl Glass {
     }
 
     pub fn is_making(&self) -> bool {
-        self.kit.is_making()
+        self.kit.is_making() || self.swaying.is_making()
     }
 
     pub fn record(&mut self, ctx: &mut FrameContext<'_>) {
@@ -556,6 +578,12 @@ impl Glass {
         }
         let rough = glass.any(|m| m.roughness >= 0.05);
         let Some(kit) = self.kit.get(ctx.gpu, Kit::new) else { return };
+        let mut last = kit.compute[OVER_STAGE].as_ref();
+        if ctx.scene.finds_plants {
+            let layouts = kit.layouts[OVER_STAGE].clone();
+            // Until it is there plants throw no shadow on glass.
+            last = self.swaying.get(ctx.gpu, move |gpu| over(gpu, &layouts, WITH_PLANTS)).map(|made| &*made).or(last);
+        }
         let scene = &*ctx.scene;
         let made_for =
             [scene.generation(), ctx.targets.generation(), scene.material_maps.generation(), scene.sky.generation()];
@@ -655,7 +683,7 @@ impl Glass {
             });
         }
         compute(encoder, &|pass| {
-            pipeline(pass, OVER_STAGE);
+            last.into_iter().for_each(|last| pass.set_pipeline(last));
             pass.set_bind_group(0, &state.over[(ctx.frame & 1) as usize], &[]);
             for (number, group) in (1..).zip(&state.over_rest) {
                 pass.set_bind_group(number, group, &[]);

@@ -3,6 +3,7 @@
 use std::path::Path;
 
 use glam::{Affine3A, EulerRot, Quat, Vec2, Vec3};
+use horizon::render3d::nanite::PlantKind;
 use horizon::render3d::nanite::gpu::*;
 use horizon::render3d::{Camera, GiMode, Projection3D, Settings3D, View3D};
 use serde::Deserialize;
@@ -62,6 +63,9 @@ pub struct Model {
     /// The name of the light it belongs to. Without one it is always there.
     #[serde(default)]
     pub light: Option<String>,
+    /// `Grass`, `Bush` or `Tree` if it sways in the wind. Its Y axis has to point up from the ground.
+    #[serde(default)]
+    pub plant: Option<PlantKind>,
     /// It surrounds the scene and lets the sun through.
     #[serde(default)]
     pub backdrop: bool,

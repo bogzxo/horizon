@@ -21,6 +21,11 @@ const WAIT_FRAMES: u32 = 120;
 /// Frames after which nobody is expected to look at a page again, so that the heap doesn't grow to keep it.
 const KEPT_FRAMES: u32 = 600;
 
+/// Pages that leave in one frame when the heap has to get smaller, and how many of them may still be in the picture.
+/// Coarser ones are drawn in their place.
+const LEAVE: usize = 64;
+const LEAVE_SEEN: usize = 5;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum State {
     Absent,
@@ -143,6 +148,60 @@ impl<B> Residency<B> {
         self.slots.resize(slots.max(old) as usize, None);
         // The last one is taken first.
         self.free.splice(0..0, (old..slots).rev());
+    }
+
+    /// Makes it as small as `slots`, or as small as the slots allow that others have [claimed](Self::claim). Pages leave a
+    /// few at a time, those nobody looks at first, and `None` says that there are still too many. Then all that are
+    /// behind the new end move to free slots. Gives back the new number of slots, and each page that moves with the slot
+    /// it had and the one it has now. The caller copies them into another heap, so slots that were just cleared are free.
+    pub fn shrink(
+        &mut self,
+        slots: u32,
+        frame: u32,
+        mut change: impl FnMut(Change<B>),
+    ) -> Option<(u32, Vec<[u32; 3]>)> {
+        let mut empty = vec![false; self.slots.len()];
+        for slot in self.free.iter().copied().chain(self.cooling.iter().map(|(slot, _)| *slot)) {
+            empty[slot as usize] = true;
+        }
+        let claimed = |slot: usize| self.slots[slot].is_none() && !empty[slot];
+        let end = (0..self.slots.len()).rev().find(|slot| claimed(*slot)).map_or(0, |last| last + 1).max(slots as usize);
+        if end >= self.slots.len() {
+            return None;
+        }
+        let mut seen = LEAVE_SEEN;
+        for _ in 0..LEAVE {
+            if self.resident as usize + self.claimed + self.reads <= end {
+                break;
+            }
+            let idle = self.oldest(frame, false);
+            seen -= usize::from(idle.is_none());
+            let victim = idle.or_else(|| self.oldest(frame, true).filter(|_| seen > 0))?;
+            if let State::Resident { slot } = self.state(victim) {
+                empty[slot as usize] = true;
+            }
+            self.evict(victim, frame);
+            change(Change::Clear { page: victim });
+        }
+        if self.resident as usize + self.claimed + self.reads > end {
+            return None;
+        }
+        let mut free: Vec<u32> = (0..end as u32).rev().filter(|slot| empty[*slot as usize]).collect();
+        let mut moved = vec![];
+        for old in end..self.slots.len() {
+            let Some(page) = self.slots[old] else { continue };
+            // There is one for each, as they were counted above.
+            let slot = free.pop()?;
+            self.slots[slot as usize] = Some(page);
+            if let Some(entry) = self.page_mut(page) {
+                entry.state = State::Resident { slot };
+            }
+            moved.push([page, old as u32, slot]);
+        }
+        self.slots.truncate(end);
+        self.cooling.clear();
+        self.free = free;
+        Some((end as u32, moved))
     }
 
     /// Slots that a scene of this kind needs: those of pages that have to stay or were in use within [`KEPT_FRAMES`],
@@ -539,11 +598,11 @@ mod tests {
     #[test]
     fn residency_is_closed_upwards() {
         let mut random = Random(0x1234_5678_9abc_def1);
-        let (mut fills, mut clears, mut faults) = (0, 0, 0);
+        let (mut fills, mut clears, mut faults, mut moves) = (0, 0, 0, 0);
         for order in 0..10_000u32 {
             // Two meshes of up to 20 pages with any parents that come before them.
             let mut gpu = Gpu { table: vec![], heap: vec![], cleared: vec![], parents: vec![] };
-            let slots = 3 + random.below(12);
+            let mut slots = 3 + random.below(12);
             let mut residency = Residency::new(slots);
             (gpu.heap, gpu.cleared) = (vec![NONE; slots as usize], vec![0; slots as usize]);
             for mesh in 0..2 {
@@ -602,7 +661,32 @@ mod tests {
                     // Not only at the end of a frame, but after every single write.
                     gpu.check();
                 });
+                if random.below(6) == 0 {
+                    // As small as the two that have to stay, or as large as it was at most.
+                    let wanted = 2 + random.below(slots);
+                    if let Some((left, moved)) = residency.shrink(wanted, frame, |change| gpu.apply(frame, change)) {
+                        assert!(left >= wanted && left < slots && claimed.iter().all(|slot| *slot < left));
+                        for [page, old, new] in moved {
+                            assert!(old >= left && new < left && !claimed.contains(&new) && !gpu.table.contains(&new));
+                            assert_eq!(std::mem::replace(&mut gpu.table[page as usize], new), old);
+                            gpu.heap[new as usize] = page;
+                            moves += 1;
+                        }
+                        slots = left;
+                        gpu.heap.truncate(slots as usize);
+                        // It is another heap, which no earlier frame draws from.
+                        gpu.cleared = vec![0; slots as usize];
+                    }
+                    gpu.check();
+                } else if random.below(20) == 0 {
+                    slots += 1 + random.below(4);
+                    residency.grow(slots);
+                    gpu.heap.resize(slots as usize, NONE);
+                    gpu.cleared.resize(slots as usize, 0);
+                }
                 assert_eq!(residency.resident_pages() as usize, gpu.table.iter().filter(|s| **s != NONE).count());
+                let slots_used = residency.resident_pages() as usize + claimed.len();
+                assert_eq!(residency.free.len() + residency.cooling.len() + slots_used, slots as usize, "no slot is lost");
             }
             if order % 4 == 0 {
                 // A mesh that goes while its pages are still being read leaves nothing behind.
@@ -615,8 +699,8 @@ mod tests {
                 assert_eq!((residency.reads, residency.resident, residency.free.len()), (0, 0, slots as usize));
             }
         }
-        println!("{fills} fills, {clears} clears, {faults} faults");
-        assert!(fills > 50_000 && clears > 10_000 && faults > 5_000, "{fills} {clears} {faults}");
+        println!("{fills} fills, {clears} clears, {faults} faults, {moves} moves");
+        assert!(fills > 50_000 && clears > 10_000 && faults > 5_000 && moves > 1_000, "{fills} {clears} {faults} {moves}");
     }
 
     fn load(residency: &mut Residency<u32>, page: u32, frame: u32) {

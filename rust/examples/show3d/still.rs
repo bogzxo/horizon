@@ -96,6 +96,14 @@ impl Parts {
         }
         Ok(parts)
     }
+
+    /// Takes the shadows from the lights of the stage if they are left out.
+    pub fn light(self, stage: &mut Stage) {
+        if !self.shadows {
+            stage.world.lights.iter_mut().for_each(|lamp| lamp.shadow = 0);
+            stage.world.environment.flags &= !SUN_SHADOWS;
+        }
+    }
 }
 
 /// Black where nothing changes, then blue, red and yellow, and white from 64 steps on.
@@ -155,6 +163,7 @@ pub fn view_of(stage: &Stage, shot: &Shot, light: &Light, options: &Options) -> 
     let fill = stage.fill(view.camera.position, light);
     let ev = fill.ev + shot.ev;
     let settings = &mut view.settings;
+    settings.threshold_px = options.error.unwrap_or(settings.threshold_px);
     settings.taa = parts.taa;
     settings.taa_memory = parts.memory;
     settings.occlusion_culling = parts.occlusion;
@@ -174,10 +183,7 @@ pub fn still(stage: &mut Stage, name: &str, shot: &Shot, light: &Light, options:
     let view = view_of(stage, shot, light, options);
     let look = |stage: &mut Stage| {
         stage.look(view.clone(), light);
-        if !parts.shadows {
-            stage.world.lights.iter_mut().for_each(|lamp| lamp.shadow = 0);
-            stage.world.environment.flags &= !SUN_SHADOWS;
-        }
+        parts.light(stage);
     };
     look(stage);
     stage.settle()?;

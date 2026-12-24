@@ -16,7 +16,7 @@ use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::pass::*;
 use crate::resources::*;
-use crate::shaders::{CLASSIFY, COMMON, GEOMETRY, GROUND, PROTOTYPE, RESOLVE, SHADE, TYPES, WIND};
+use crate::shaders::{CLASSIFY, COMMON, DRIFT, GEOMETRY, GROUND, PROTOTYPE, RESOLVE, SHADE, TYPES, WIND};
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
@@ -74,7 +74,7 @@ pub const PASSES: &[PassDesc] = &[
     shade_pass("cs_shade_clearcoat", SHADE_SHADER),
     shade_pass("cs_shade_unlit", SHADE_SHADER),
     shade_pass("cs_shade_foliage", SHADE_SHADER),
-    shade_pass("cs_shade_ground", &[COMMON, TYPES, GEOMETRY, WIND, RESOLVE, PROTOTYPE, SHADE, GROUND]),
+    shade_pass("cs_shade_ground", &[COMMON, TYPES, GEOMETRY, WIND, RESOLVE, PROTOTYPE, SHADE, DRIFT, GROUND]),
     PassDesc {
         entry: "cs_motion",
         also: &[],

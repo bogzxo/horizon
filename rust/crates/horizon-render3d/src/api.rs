@@ -215,8 +215,6 @@ pub enum GiMode {
     Sky,
     #[default]
     Probes,
-    /// Not there yet. It is drawn as `Probes`, and no preset asks for it.
-    RadianceCache,
 }
 
 /// Everything about one view that is a matter of taste or speed. What the scene looks like, such as the
@@ -252,6 +250,8 @@ pub struct Settings3D {
     /// Clusters at most this large on screen go to the compute rasteriser. `None` takes what was measured for the
     /// card, and 0 without 64-bit atomics.
     pub sw_max_px: Option<f32>,
+    /// The most the pages of meshes may take. It starts small and grows as the scene needs it. When this is too little for
+    /// what is in view, everything is drawn coarser until it fits.
     pub geometry_heap_bytes: u64,
     /// What the textures may take. With less than they need all of them are less sharp than the picture could show.
     pub texture_budget_bytes: u64,
@@ -284,6 +284,11 @@ pub struct Settings3D {
     pub white_tint: f32,
     /// How many cube faces of light probes may be drawn a frame, six for a probe. 0 leaves all probes as they are.
     pub light_probe_faces: u32,
+    /// How much of the grass there is, as a share of the distances that its fields ask for. Near the camera it stays as
+    /// dense as it is, and further away there are fewer and wider blades. At 0.6 about a third of them are left.
+    pub grass: f32,
+    /// Places across, down and away from the camera at which the light in the fog is worked out.
+    pub fog_size: [u32; 3],
 }
 
 impl Default for Settings3D {
@@ -317,6 +322,8 @@ impl Default for Settings3D {
             white_temperature: 6500.0,
             white_tint: 0.0,
             light_probe_faces: 6,
+            grass: 1.0,
+            fog_size: [160, 90, 64],
         }
     }
 }
@@ -335,7 +342,10 @@ impl Settings3D {
             gi: GiMode::Sky,
             glass_layers: 1,
             reflections: false,
-            geometry_heap_bytes: 64 << 20,
+            gtao: false,
+            grass: 0.6,
+            fog_size: [96, 54, 48],
+            geometry_heap_bytes: 128 << 20,
             texture_budget_bytes: 256 << 20,
             ..Self::default()
         }
@@ -344,7 +354,13 @@ impl Settings3D {
     /// The defaults with limits for large scenes. The defaults themselves have none, because pictures and probes that
     /// are drawn once build on them.
     pub fn balanced() -> Self {
-        Self { triangle_budget: 3_000_000, detail_distance: 120.0, ..Self::default() }
+        Self {
+            triangle_budget: 3_000_000,
+            detail_distance: 120.0,
+            geometry_heap_bytes: 256 << 20,
+            grass: 0.8,
+            ..Self::default()
+        }
     }
 
     /// The geometry heap is cut to what the device can bind.

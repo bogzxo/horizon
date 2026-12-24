@@ -25,6 +25,7 @@ fn look_through(aim: u32) {
     view.planes = array<vec4<f32>, 5>(rows[3] + rows[0], rows[3] - rows[0], rows[3] + rows[1], rows[3] - rows[1],
         select(vec4<f32>(0.0, 0.0, 0.0, 1.0), vec4<f32>(rows[3].xyz, -near), local));
     view.viewport = vec4<f32>(side, side, 1.0 / side, 1.0 / side);
+    view.detail.z = select(0.0, SWAY_REACH, (shadows.flags & FLAG_PLANTS) != 0u);
     view.flags = select(VIEW_ORTHO, 0u, local);
     // Cameras put their stamps into the same table. With numbers that lag behind theirs, a page that a camera has asked for
     // before could not be asked for here, and pages that only shadows use would look as if nobody did.

@@ -339,6 +339,12 @@ fn previous_transform_is_last_rendered() {
     assert!(frame.views[0].cut);
     renderer.draw(&frame);
     assert!(!stage.frame().views[0].cut);
+    // Nobody waits for a frame behind a cover, and the light of the probes has to be there when it comes off.
+    let faces = stage.frame().views[0].settings.light_probe_faces;
+    stage.extractor.cover(true);
+    assert!(stage.frame().views[0].settings.light_probe_faces >= faces * 4 && faces > 0);
+    stage.extractor.cover(false);
+    assert_eq!(stage.frame().views[0].settings.light_probe_faces, faces);
 }
 
 #[test]
@@ -458,6 +464,38 @@ fn a_block_shares_its_mesh_and_has_its_size_from_the_instance() {
     assert_eq!(frame.instances.iter().filter(|i| i.flags != 0).count(), 2);
     let color = |i: &GpuInstance| frame.materials[frame.instance_materials[i.material_base as usize] as usize].base_color;
     assert_eq!((color(&a), color(&b)), ([0.10, 0.11, 0.13, 1.0], [0.05, 0.20, 0.70, 1.0]));
+}
+
+/// Grass takes the colour of what it stands on, so it has to be told which material that is, also when it is another one.
+#[test]
+fn grass_is_told_what_it_stands_on() {
+    let mut stage = Stage::new();
+    let block = |size: Vec3, material: &str| PrototypeBlock3D { size, material: material.into(), ..Default::default() };
+    let floor = place(&mut stage.world, Vec3::ZERO);
+    stage.world.add(floor, block(Vec3::new(20.0, 1.0, 20.0), "slate"));
+    let step = place(&mut stage.world, Vec3::new(6.0, 0.5, 0.0));
+    stage.world.add(step, block(Vec3::new(4.0, 1.0, 4.0), "blue"));
+    let lawn = place(&mut stage.world, Vec3::ZERO);
+    stage.world.add(lawn, GrassField3D::default());
+    let colors = |stage: &mut Stage| {
+        for _ in 0..20 {
+            Grass3D::find_ground(&mut stage.world);
+            stage.frame();
+            Grass3D::grow(&mut stage.world, stage.extractor.grass());
+        }
+        let frame = stage.frame();
+        let field = &frame.grass[0];
+        assert_eq!(field.under.len(), field.samples.len());
+        [0.0, 6.0].map(|x| {
+            let place = ((glam::Vec2::new(x, 0.0) - field.origin) / field.spacing).round().as_uvec2();
+            let earth = field.earths[field.under[(place.y * field.size[0] + place.x) as usize] as usize];
+            frame.materials[earth.material as usize].base_color
+        })
+    };
+    let [slate, blue, orange] = ["slate", "blue", "orange"].map(|name| block_material(name).base_color);
+    assert_eq!(colors(&mut stage), [slate, blue]);
+    stage.world.get_mut::<PrototypeBlock3D>(step).unwrap().material = "orange".into();
+    assert_eq!(colors(&mut stage), [slate, orange]);
 }
 
 /// A wall of 4 by 3 m with a door in it, both of them blocks.

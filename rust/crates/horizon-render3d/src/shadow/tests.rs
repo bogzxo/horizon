@@ -2,6 +2,7 @@
 //!
 //! Run them with `HORIZON_GPU_TEST=1 cargo test -p horizon-render3d shadow -- --ignored --test-threads=1`.
 
+mod plant;
 mod rig;
 mod room;
 mod yard;
@@ -13,7 +14,7 @@ use horizon_nanite::gpu::*;
 use horizon_nanite::mesh3d::primitives;
 
 use self::rig::*;
-use self::room::{near_joints, room};
+use self::room::{in_view, near_joints, room};
 use self::yard::*;
 use super::{BOX_CAP, LOCAL_PAGES, LOCAL_STRIDE, PAGE_TEXELS, S_BOXES};
 use crate::light::tests::Stage;
@@ -1384,6 +1385,205 @@ fn nothing_waits_for_geometry_nobody_asks_for() {
     });
 }
 
+/// The place of the plants of each slot that has one, of those whose pages were wanted in the last frame. Nobody else has it, and those who read a shadow find it there.
+fn plant_places(rig: &Rig) -> Vec<(u32, u32)> {
+    // As in store.wgsl.
+    const SWAY_OF: u64 = 4608;
+    const SWAY_TABLE: u64 = 95_233;
+    let pool = rig.pool();
+    let [first, plants] = [pool.slot_count(), pool.plants];
+    let slots: Vec<[u32; 4]> = read(&rig.gpu, &pool.slots, 0, u64::from(first + plants));
+    let own: Vec<[u32; 4]> = read(&rig.gpu, &pool.slots, SWAY_OF, first.into());
+    let table: Vec<u32> = read(&rig.gpu, &rig.scene.shadow_table, SWAY_TABLE, first.into());
+    let mut places = vec![];
+    for (slot, [place, ..]) in (0..).zip(own) {
+        let [page, used, ..] = slots[slot as usize];
+        if page == 0 || used != rig.shadow.clock {
+            continue;
+        }
+        let told = if place == 0 { 0 } else { place | (place - 1 - first) << 16 };
+        assert_eq!(table[slot as usize], told, "{}: slot {slot}", rig.name);
+        if place != 0 {
+            assert!((first..first + plants).contains(&(place - 1)), "{}: {place} is no place for plants", rig.name);
+            assert_eq!(slots[place as usize - 1][0], slot + 1, "{}: place {place} belongs to two", rig.name);
+            places.push((slot, place));
+        }
+    }
+    places
+}
+
+/// A small wood gets places for its plants, gives them back when it is cut down, and does without some of them in an atlas that
+/// is too small. There its shadows are the same as long as there is no wind.
+#[test]
+#[ignore = "needs a GPU"]
+fn plants_share_the_places_there_are() {
+    each("plants_share_the_places_there_are", |name, gpu| {
+        let mut meshes = meshes();
+        meshes.push(plant::tree());
+        let mut world = yard([1280, 720], POOL);
+        world.lights = lamps();
+        let others = world.instances.len();
+        let rays = Rays::new(&world);
+        let mut random = Random(5);
+        for at in 0..60 {
+            let foot = Vec3::new(random.between(-16.0, 16.0), 0.0, random.between(-18.0, 9.0));
+            let mut tree = instance(meshes.len() as u32 - 1, foot, Quat::from_rotation_y(random.between(0.0, 6.0)), Vec3::ONE);
+            tree.flags |= crate::wind::tests::swaying(at, 0);
+            world.instances.push(tree);
+        }
+        // No wind, so a plant throws the same shadow from both places.
+        world.wind.strength = 0.0;
+        let mut rig = Rig::new(name, gpu, &meshes, world);
+        assert!(frames_to_rest(&mut rig, 60) < 60, "{name}: no rest");
+        let places = plant_places(&rig);
+        let state = rig.state();
+        println!("{name}: {} of {} pages have plants", places.len(), state[S_USED]);
+        assert!(places.len() > 50, "{name}: {}", places.len());
+
+        // Far too few places. Whoever gets none stands among what is still, and nobody waits for one for ever.
+        let mut random = Random(6);
+        let points = rays.receivers(&rig.world, None, |_| 0.05, 4_000, &mut random);
+        let points: Vec<Receiver> = points.into_iter().map(|(point, _)| point).collect();
+        let right = rig.ask(&points);
+        rig.world.views[0].settings.shadow_pool = [2048, 2048];
+        assert!(frames_to_rest(&mut rig, 400) < 400, "{name}: no rest with few places");
+        let few = plant_places(&rig);
+        let short = rig.state()[771];
+        println!("{name}: {} places in a small atlas of {}, too few in frame {short}", few.len(), rig.pool().plants);
+        assert!(short > 0 && few.len() as u32 <= rig.pool().plants, "{name}: there were enough");
+        let other = rig.ask(&points).iter().zip(&right).filter(|(a, b)| (a[0] > 0.5) != (b[0] > 0.5)).count();
+        println!("{name}: {other} of {} points have other light in it", points.len());
+        assert!(other * 10 < points.len(), "{name}: shadows of plants are missing");
+
+        // The wood is cut down.
+        rig.world.views[0].settings.shadow_pool = POOL;
+        assert!(frames_to_rest(&mut rig, 60) < 60, "{name}: no rest with room again");
+        assert!(plant_places(&rig).len() * 10 > places.len() * 9, "{name}");
+        rig.world.instances.truncate(others);
+        (0..12).for_each(|_| rig.draw());
+        let left = plant_places(&rig);
+        println!("{name}: {} places are left without the wood", left.len());
+        assert!(left.is_empty(), "{name}: {left:?}");
+    });
+}
+
+/// A tree in a storm, in the light of the sun and of a lamp. What nobody can see is allowed: that the shadow of a leaf isn't
+/// where the leaf is. Its shadow moves as far as the true one and at the same time, it stays where it is at the foot of the
+/// trunk and wherever no moment of the wind changes anything, and no page is drawn because of the wind.
+#[test]
+#[ignore = "needs a GPU"]
+fn shadows_follow_plants_in_the_wind() {
+    const SIDE: usize = 96;
+    each("shadows_follow_plants_in_the_wind", |name, gpu| {
+        let tree = plant::tree();
+        let mut meshes = meshes();
+        meshes.push(tree.clone());
+        let mut world = yard([1280, 720], POOL);
+        world.instances.truncate(1);
+        // Its shadow falls into the middle of the picture.
+        let foot = Vec3::new(-1.0, 0.0, 6.0);
+        let mut stands = instance(meshes.len() as u32 - 1, foot, Quat::from_rotation_y(0.7), Vec3::ONE);
+        // As `scene3d` works out the turn from the X axis.
+        stands.flags |= crate::wind::tests::swaying(9, (-0.7f32 / std::f32::consts::TAU * 64.0).round() as i32 as u32);
+        world.instances.push(stands);
+        world.lights = vec![omni(Vec3::new(1.5, 9.0, 8.0), 24.0, Vec3::ONE)];
+        let mut rig = Rig::new(name, gpu, &meshes, world);
+        (0..40).for_each(|_| rig.draw());
+        let upright = plant::triangles(&tree, &stands, None);
+        let mut random = Random(41);
+        // The storm, after a moment without any wind.
+        let moments: Vec<_> = (0..11)
+            .map(|at| crate::wind::Wind {
+                direction: glam::Vec2::new(0.8, -0.6),
+                strength: if at == 0 { 0.0 } else { 1.0 },
+                time: 3.7 * f64::from(at),
+            })
+            .collect();
+        for (what, light) in [("sun", NONE), ("lamp", 0)] {
+            let lamp = Vec3::from(rig.world.lights[0].position);
+            let sun = -Vec3::from(rig.world.environment.sun_direction);
+            let away = |from: Vec3| if light == NONE { sun } else { lamp - from };
+            // The ground that the shadow of the upright tree lies on, and some more around it.
+            let thrown = upright.iter().map(|[a, ..]| *a - away(*a) * (a.y / away(*a).y));
+            let (lo, hi) = thrown.fold((Vec3::MAX, Vec3::MIN), |(lo, hi), at| (lo.min(at), hi.max(at)));
+            let ground: Vec<Receiver> = (0..SIDE * SIDE)
+                .map(|at| Vec3::new((at % SIDE) as f32, 0.0, (at / SIDE) as f32) / (SIDE - 1) as f32)
+                .map(|share| lo - 0.5 + (hi - lo + 1.0) * share)
+                .map(|at| Receiver { position: at.with_y(0.0), normal: Vec3::Y, light })
+                .collect();
+            let seen: Vec<bool> = ground.iter().map(|r| in_view(&rig.world, r.position)).collect();
+            let (mut truths, mut answers) = (vec![], vec![]);
+            // Points on the tree on which the wind changes the light, and how many of them don't have it.
+            let [mut changed, mut late] = [0; 2];
+            for wind in &moments {
+                rig.world.wind = *wind;
+                rig.draw();
+                assert_eq!(rig.drawn(), 0, "{name}, {what}: pages were drawn because of the wind");
+                let bent = plant::triangles(&tree, &stands, Some(&wind.table()));
+                let open = |triangles: &[[Vec3; 3]], from: Vec3| !plant::blocked(triangles, from, away(from) * 100.0);
+                truths.push(ground.iter().map(|r| open(&bent, r.position)).collect::<Vec<_>>());
+                answers.push(rig.ask(&ground).iter().map(|answer| answer[0] > 0.5).collect::<Vec<_>>());
+                let mut points = vec![];
+                for _ in 0..4_000 {
+                    let [a, b, c] = bent[(random.unit() * bent.len() as f32) as usize];
+                    let position = a + (b - a) * random.unit() * 0.5 + (c - a) * random.unit() * 0.5;
+                    let normal = (b - a).cross(c - a).normalize_or(Vec3::Y);
+                    let normal = if normal.dot(away(position)) < 0.0 { -normal } else { normal };
+                    let point = Receiver { position, normal, light };
+                    if to_light(&rig.world, &point, 0.35).is_none() || !in_view(&rig.world, position) {
+                        continue;
+                    }
+                    let start = position + normal * texel_at(&rig, light, position).max(0.006) * 3.0;
+                    let lit = open(&bent, start);
+                    if open(&upright, start) != lit {
+                        points.push((point, lit));
+                    }
+                }
+                // Without wind there are none.
+                if points.is_empty() {
+                    continue;
+                }
+                let asked: Vec<_> = points.iter().map(|(point, _)| *point).collect();
+                changed += points.len();
+                late += points.iter().zip(rig.ask(&asked)).filter(|((_, lit), answer)| (answer[0] > 0.5) != *lit).count();
+            }
+            // What is the same at every moment, with the points around it.
+            let same = |at: usize| truths.iter().all(|truth| truth[at] == truths[0][at]);
+            let inside = |at: usize| (1..SIDE - 1).contains(&(at % SIDE)) && (1..SIDE - 1).contains(&(at / SIDE));
+            let still = |at: &usize| {
+                let like = |beside: usize| same(beside) && truths[0][beside] == truths[0][*at];
+                inside(*at) && seen[*at] && [0, 1, SIDE].iter().all(|by| like(at - by) && like(at + by))
+            };
+            let near = |at: &usize| seen[*at] && same(*at) && ground[*at].position.distance(foot) < 0.5;
+            let stirred = |points: Vec<usize>| {
+                let moved = |answer: &Vec<bool>| points.iter().filter(|at| answer[**at] != answers[0][**at]).count();
+                (points.len() * (answers.len() - 1), answers.iter().map(moved).sum::<usize>())
+            };
+            let (still, boils) = stirred((0..ground.len()).filter(still).collect());
+            let (stands_near, swims) = stirred((0..ground.len()).filter(near).collect());
+            // How far the middle of the shadow is from where it is without wind.
+            let middle = |lit: &Vec<bool>| {
+                let dark = || (0..ground.len()).filter(|at| seen[*at] && !lit[*at]).map(|at| ground[at].position);
+                dark().sum::<Vec3>() / dark().count().max(1) as f32
+            };
+            let way = |picture: &Vec<bool>, first: &Vec<bool>| middle(picture) - middle(first);
+            let ways = |pictures: &[Vec<bool>]| pictures[1..].iter().map(|p| way(p, &pictures[0])).collect::<Vec<_>>();
+            let (right, ours) = (ways(&truths), ways(&answers));
+            let length = |ways: &mut dyn Iterator<Item = Vec3>| ways.map(Vec3::length_squared).sum::<f32>().sqrt();
+            let far = length(&mut right.iter().copied());
+            let off = length(&mut right.iter().zip(&ours).map(|(right, ours)| *right - *ours));
+            println!(
+                "{name}, {what}: {boils} of {still} still points change, {swims} of {stands_near} at the foot, the shadow goes {far} m \
+                 and is {off} m off, and {late} of {changed} points on the tree have the light they had"
+            );
+            assert!(still > 10_000 && boils * 50 < still, "{name}, {what}: it boils where nothing moves");
+            assert!(stands_near > 300 && swims * 20 < stands_near, "{name}, {what}: it swims at the foot of the trunk");
+            assert!(far > 0.1 && off * 3.0 < far, "{name}, {what}: it doesn't move with the tree");
+            assert!(changed > 200 && late * 2 < changed, "{name}, {what}: the tree stands in its old shadow");
+        }
+    });
+}
+
 /// Clusters in the masked bin give the same pages as opaque ones when nothing is cut out, whether they are drawn
 /// whole or cut to the page. A material that is cut away everywhere throws no shadow, and one that faces away
 /// from the light only when it is two-sided.
@@ -1739,6 +1939,84 @@ fn soft_edges_are_as_wide_as_the_sun() {
     });
 }
 
+/// The same for a lamp above a counter, where the soft edge of a shelf is a hundred pixels wide.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn soft_edges_are_as_wide_as_the_lamp() {
+    crate::raster::hardware::rig::Rig::each(module_path!(), "soft_edges_are_as_wide_as_the_lamp", |rig| {
+        const SIZE: [u32; 2] = [1280, 720];
+        let mut world = yard(SIZE, [8192, 8192]);
+        let eye = Vec3::new(1.3, 1.0, 0.6);
+        world.views = vec![looking(eye, Vec3::new(0.32, 0.0, 0.0), SIZE, [8192, 8192])];
+        world.instances.truncate(1);
+        let turn = Quat::from_rotation_y(0.4);
+        let shelf = turn * Vec3::new(-0.5, 0.0, 0.0) + Vec3::Y * 0.3;
+        world.instances.push(instance(BOX, shelf, turn, Vec3::new(1.5, 0.02, 3.0)));
+        world.environment.sun_color = [0.0; 3];
+        let mut stage = Stage::new(&rig, world.views[0].clone());
+        assert_eq!(stage.cook(&primitives::cuboid(Vec3::ONE)), BOX);
+        stage.world.instances = world.instances.clone();
+        stage.world.materials = vec![GpuMaterial { base_color: [0.8, 0.8, 0.8, 1.0], ..Default::default() }];
+        stage.world.instance_materials = vec![0; 2];
+        stage.world.environment = world.environment;
+        let scene = Rays::new(&world);
+        let lamp = Vec3::new(0.0, 1.4, 0.0);
+        let mut found = vec![];
+        for size in [0.06f32, 0.18] {
+            stage.world.lights = vec![GpuLight { source_radius: size, ..omni(lamp, 8.0, Vec3::splat(100.0)) }];
+            stage.settle(&rig);
+            let shaded = stage.shoot(&rig).hdr;
+            stage.world.lights[0].shadow = 0;
+            stage.settle(&rig);
+            let open = stage.shoot(&rig).hdr;
+            let mut random = Random(5);
+            let (mut points, mut sum, mut worst) = (0, 0.0, 0.0f32);
+            for _ in 0..200_000 {
+                let pixel = [1278.0, 718.0].map(|side| 1 + (random.unit() * side) as u32);
+                // As for the sun, the rays start where the map is asked.
+                let [Some((position, normal)), Some((next, _))] = [pixel, pixel.map(|p| p + 1)].map(|p| scene.seen(&world, p))
+                else {
+                    continue;
+                };
+                // The sides of the shelf and what is below it have no light of the lamp to compare with.
+                if position.y.max(next.y) > 1e-3 {
+                    continue;
+                }
+                let position = (position + next) * 0.5;
+                // One and a half texels above the surface. A face of the cube has 1024 of them.
+                let start = position + normal * position.distance(lamp) * (1.5 * 2.0 / 1024.0);
+                let to_lamp = lamp - start;
+                let side = to_lamp.any_orthogonal_vector().normalize();
+                let other = side.cross(to_lamp).normalize();
+                let reached = |radius: f32, angle: f32| {
+                    let way = to_lamp + side * (angle.cos() * radius) + other * (angle.sin() * radius);
+                    scene.first(start, way, 1.0).is_none()
+                };
+                let rim = (0..8).filter(|i| reached(size, *i as f32 * std::f32::consts::FRAC_PI_4)).count();
+                if rim % 8 == 0 {
+                    continue;
+                }
+                let open_to = |i: &i32| reached(((*i as f32 + 0.5) / 256.0).sqrt() * size, *i as f32 * 2.399_963);
+                let right = (0..256).filter(open_to).count() as f32 / 256.0;
+                if !(0.02..0.98).contains(&right) {
+                    continue;
+                }
+                let at = (pixel[1] * SIZE[0] + pixel[0]) as usize;
+                let off = shaded[at].x / open[at].x - right;
+                (points, sum, worst) = (points + 1, sum + off * off, worst.max(off.abs()));
+                if points == 2_000 {
+                    break;
+                }
+            }
+            let error = (sum / points as f32).sqrt();
+            println!("{}, a lamp of {size} m: {error:.3} off at {points} points, at most {worst:.2}", rig.name);
+            found.push((points, error));
+        }
+        // A simulation of one read a pixel, each with a search of its own, is 0.14 to 0.16 off, and of these reads 0.02.
+        assert!(found.iter().all(|(points, error)| *points >= 1_000 && *error < 0.05), "{}: {found:?}", rig.name);
+    });
+}
+
 /// A curtain whose lower half is cut away by its map throws the shadow of the upper half, and leaves of a
 /// one-sided material only throw one from their front.
 #[test]
@@ -1925,5 +2203,73 @@ fn time_of_shadow_pages() {
         measure(&mut rig, "sun and 8 lights, nothing moves", Change::Nothing);
         let some = tenth(&mut rig);
         measure(&mut rig, "sun and 8 lights, a tenth moves", some);
+    });
+}
+
+/// Two bars like a knife and a fork lie a few millimetres above a table, under lamps as far off as in a room. The texels of
+/// their shadow maps are as large as the bars are wide, so this is what looking through the depth of the picture finds.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn what_lies_on_a_table_has_a_shadow() {
+    crate::raster::hardware::rig::Rig::each(module_path!(), "what_lies_on_a_table_has_a_shadow", |rig| {
+        const SIZE: [u32; 2] = [1600, 900];
+        let mut world = yard(SIZE, [8192, 8192]);
+        world.views = vec![looking(Vec3::new(1.13, 0.63, 0.47), Vec3::ZERO, SIZE, [8192, 8192])];
+        world.views[0].camera.projection = crate::Projection3D::Perspective { fov: 34.0 };
+        world.instances.truncate(1);
+        let bars = [
+            (Vec3::new(0.0, 0.005, 0.05), 0.4, Vec3::new(0.2, 0.004, 0.012)),
+            (Vec3::new(0.0, 0.006, 0.0), 0.5, Vec3::new(0.2, 0.006, 0.01)),
+        ];
+        world.instances.extend(bars.map(|(at, turn, size)| instance(BOX, at, Quat::from_rotation_y(turn), size)));
+        world.environment.sun_color = [0.0; 3];
+        let mut stage = Stage::new(&rig, world.views[0].clone());
+        assert_eq!(stage.cook(&primitives::cuboid(Vec3::ONE)), BOX);
+        stage.world.instances = world.instances.clone();
+        stage.world.materials = vec![GpuMaterial { base_color: [0.8, 0.8, 0.8, 1.0], ..Default::default() }];
+        stage.world.instance_materials = vec![0; 3];
+        stage.world.environment = world.environment;
+        let scene = Rays::new(&world);
+        let mut found = vec![];
+        for (turn, slant) in [(200.0f32, 51.0f32), (290.0, 55.0)] {
+            let ((sine, cosine), (away, up)) = (turn.to_radians().sin_cos(), slant.to_radians().sin_cos());
+            let at = Vec3::new(away * cosine, up, away * sine) * 3.4;
+            let lamp = GpuLight { source_radius: 0.2, ..omni(at, 14.0, Vec3::splat(100.0)) };
+            stage.world.lights = vec![lamp];
+            stage.settle(&rig);
+            let shaded = stage.shoot(&rig).hdr;
+            stage.world.lights[0].shadow = 0;
+            stage.settle(&rig);
+            let open = stage.shoot(&rig).hdr;
+            // Points without any light of the lamp and how many of them are lit, then those with all of it that are dark.
+            let mut counts = [0usize; 4];
+            for (x, y) in (1..SIZE[1] - 2).flat_map(|y| (1..SIZE[0] - 2).map(move |x| (x, y))) {
+                let Some((position, normal)) = scene.seen(&world, [x, y]) else { continue };
+                if position.y > 1e-3 || position.x.abs() > 0.13 || (position.z - 0.025).abs() > 0.09 {
+                    continue;
+                }
+                let to_lamp = Vec3::from(lamp.position) - position;
+                let side = to_lamp.any_orthogonal_vector().normalize();
+                let other = side.cross(to_lamp).normalize();
+                let arrives = |i: &u32| {
+                    let ((sine, cosine), out) = ((*i as f32 * 2.399_963).sin_cos(), ((*i as f32 + 0.5) / 32.0).sqrt() * 0.2);
+                    scene.first(position + normal * 1e-4, to_lamp + (side * cosine + other * sine) * out, 1.0).is_none()
+                };
+                let right = (0..32).filter(arrives).count();
+                let at = (y * SIZE[0] + x) as usize;
+                let lit = shaded[at].x > open[at].x * 0.5;
+                counts[0] += usize::from(right < 4);
+                counts[1] += usize::from(right < 4 && lit);
+                counts[2] += usize::from(right == 32);
+                counts[3] += usize::from(right == 32 && !lit);
+            }
+            let [dark, missed, bright, wrong] = counts;
+            let which = format!("{}, lamp at {turn} degrees", rig.name);
+            println!("{which}: {missed} of {dark} dark points are lit, {wrong} of {bright} lit ones dark");
+            found.push(counts);
+        }
+        // With the maps alone all of the dark points are lit. A simulation with exact maps leaves a tenth of them, at the edges.
+        assert!(found.iter().all(|[dark, missed, ..]| *dark > 1_000 && missed * 4 < *dark), "{}: {found:?}", rig.name);
+        assert!(found.iter().all(|[.., bright, wrong]| wrong * 50 < *bright), "{}: {found:?}", rig.name);
     });
 }

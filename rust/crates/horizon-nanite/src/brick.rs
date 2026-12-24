@@ -7,21 +7,26 @@
 //!
 //! Every brick also has six triangles, two for each axis, one facing each way. The compute rasteriser fills the pixels
 //! of the full cells and names the triangle that faces the camera most. So everything that reads the visibility buffer
-//! finds a plane with a normal, a UV and a material, and doesn't need to know about bricks. Where nothing can draw the
-//! cells, the triangles are drawn themselves, as three crossed cards as large as the cells they stand for.
+//! finds a plane and a material, and doesn't need to know about bricks. Where nothing can draw the cells, the triangles
+//! are drawn themselves, as three crossed cards as large as the cells they stand for.
+//!
+//! The corners of the cards don't have a normal, a UV and a colour of the card. They have those of four pieces of the
+//! surface in the brick, each standing for a quarter of its area, and shading takes one of the four for each cell. A mean
+//! would not do: leaves that face every way reflect about as much from all sides, while their mean normal makes one
+//! side of a crown bright and the other dark.
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::collections::{BTreeMap, HashMap};
 
 use bytemuck::Zeroable;
-use glam::{DVec3, IVec3, Vec2, Vec3};
+use glam::{DVec3, IVec2, IVec3, Quat, Vec2, Vec3};
 use horizon_mesh3d::TriMesh;
 
 use crate::bvh::{self, Item, enclose_boxes};
 use crate::cluster::morton;
 use crate::dag::enclose;
 use crate::format::parents_of;
-use crate::gpu::{CLUSTER_BRICKS, GpuBvhChild, GpuClusterHeader, HMeshPage, NONE, PAGE_WORDS, bvh_leaf};
+use crate::gpu::{CLUSTER_BRICKS, CLUSTER_FADES, GpuBvhChild, GpuClusterHeader, HMeshPage, NONE, PAGE_WORDS, bvh_leaf};
 pub use crate::payload::BRICK_TRIANGLES;
 use crate::payload::{GRID_MAX, PayloadTriangle, PayloadVertex, brick_cluster_words, vertex_layout, write_cluster};
 use crate::{CookError, NaniteMesh, ROOT_ERROR};
@@ -35,49 +40,91 @@ const WORTH: f32 = 0.5;
 /// The longest side of a mesh in cells of its finest level. A brick's place has 10 bits an axis.
 const FINEST: f32 = 4_000.0;
 
-/// What the surface inside a cell or a brick adds up to.
-#[derive(Clone, Copy)]
+/// What the surface inside a brick adds up to.
+#[derive(Clone, Copy, Default)]
 struct Sum {
     area: f32,
     normal: Vec3,
     place: Vec3,
-    color: [f32; 4],
 }
 
 impl Sum {
-    const NONE: Self = Self { area: 0.0, normal: Vec3::ZERO, place: Vec3::ZERO, color: [0.0; 4] };
-
-    fn add(&mut self, other: &Self) {
-        self.area += other.area;
-        self.normal += other.normal;
-        self.place += other.place;
-        self.color.iter_mut().zip(other.color).for_each(|(sum, more)| *sum += more);
+    fn add(&mut self, area: f32, normal: Vec3, place: Vec3) {
+        self.area += area;
+        self.normal += normal * area;
+        self.place += place * area;
     }
 }
 
+/// The part of a triangle that lies in a brick.
+#[derive(Clone, Copy)]
+struct Piece {
+    face: u32,
+    slot: u8,
+    area: f32,
+    /// At one place in it, which is not in a hole.
+    look: Look,
+    /// UV a metre.
+    density: f32,
+    /// Of a branch only the half that faces the eye is seen, of a leaf all.
+    has_inside: bool,
+}
+
+/// What shading takes from a place on the surface.
+#[derive(Clone, Copy)]
+struct Look {
+    normal: Vec3,
+    uv: Vec2,
+    color: [u8; 4],
+}
+
+impl Look {
+    const NONE: Self = Self { normal: Vec3::Y, uv: Vec2::ZERO, color: [255; 4] };
+}
+
+#[derive(Default)]
 struct Building {
     sum: Sum,
-    areas: [f32; 64],
-    /// Area by material slot, with the UV and the steps of UV a metre of the largest piece.
-    slots: BTreeMap<u8, (f32, f32, Vec2, f32)>,
+    /// The part of `sum` that is not of a trunk.
+    loose: Sum,
+    /// Of what is loose, by cell.
+    areas: Areas,
+    /// Cells inside a trunk.
+    filled: u64,
+    /// How much of a cell a branch hides that is too thin to have a cell inside it.
+    thin: Option<Box<[f32; 64]>>,
+    pieces: Vec<Piece>,
 }
+
+/// By cell of a brick.
+struct Areas([f32; 64]);
+
+impl Default for Areas {
+    fn default() -> Self {
+        Self([0.0; 64])
+    }
+}
+
+/// Pieces of its surface that a brick shows, one for each vertex it has.
+const LOOKS: usize = 4;
 
 struct Brick {
     at: IVec3,
     cells: u64,
     sum: Sum,
     slot: u8,
-    uv: Vec2,
+    looks: [Look; LOOKS],
     /// UV a metre.
     density: f32,
-    /// How far its UV may reach, so that it stays inside the largest triangle. Around a leaf an atlas is empty.
-    span: f32,
 }
 
 struct Level {
     cell: f32,
     bricks: Vec<Brick>,
 }
+
+/// Raise it when other bricks are made of the same mesh, so that caches make theirs anew.
+pub const BRICK_VERSION: u32 = 9;
 
 /// Says whether a material slot covers a place of its UV, or has a hole there.
 pub type Covers<'a> = &'a dyn Fn(u8, Vec2) -> bool;
@@ -157,9 +204,274 @@ fn solid(mesh: &TriMesh, covers: Covers) -> Vec<f32> {
         .collect()
 }
 
+/// Which triangles belong to a trunk, a branch or anything else with an inside, and not to leaves.
+///
+/// What has an inside is closed but for a few ends, while a leaf is open all around. So the open edges of each connected
+/// part are held against its area: their length squared is 16 times the area for a square and more for longer leaves, and
+/// for a tube that is open at both ends 25 times its radius over its length. In the fir of Poly Haven trunks and branches
+/// have 0.1 to 2.3 and nearly all twigs 58 and more.
+struct Parts {
+    /// By triangle, and by nothing else: vertices at the same place count as one.
+    part: Vec<u32>,
+    /// By triangle.
+    has_inside: Vec<bool>,
+    /// All triangles, those of a part one after the other.
+    order: Vec<u32>,
+}
+
+/// Open edges squared over the area, up to which a part has an inside.
+const OPEN: f32 = 8.0;
+
+impl Parts {
+    fn of(mesh: &TriMesh, solid: &[f32]) -> Self {
+        fn top(above: &mut [u32], mut at: u32) -> u32 {
+            while above[at as usize] != at {
+                above[at as usize] = above[above[at as usize] as usize];
+                at = above[at as usize];
+            }
+            at
+        }
+        let mut first = HashMap::new();
+        let same: Vec<u32> = (0..)
+            .zip(&mesh.positions)
+            .map(|(vertex, at)| *first.entry((*at + 0.0).to_array().map(f32::to_bits)).or_insert(vertex))
+            .collect();
+        let mut above: Vec<u32> = (0..mesh.positions.len() as u32).collect();
+        // How many triangles have an edge.
+        let mut edges: HashMap<[u32; 2], u32> = HashMap::new();
+        for face in &mesh.indices {
+            let [a, b, c] = face.map(|v| same[v as usize]);
+            for [from, to] in [[a, b], [b, c], [c, a]] {
+                *edges.entry([from.min(to), from.max(to)]).or_default() += 1;
+                let (from, to) = (top(&mut above, from), top(&mut above, to));
+                above[from as usize] = to;
+            }
+        }
+        let part: Vec<u32> = mesh.indices.iter().map(|face| top(&mut above, same[face[0] as usize])).collect();
+        let place = |vertex: u32| mesh.positions[vertex as usize];
+        // The length of the open edges, the area, and whether there are holes.
+        let mut sums: HashMap<u32, (f32, f32, bool)> = HashMap::new();
+        for ((face, part), solid) in mesh.indices.iter().zip(&part).zip(solid) {
+            let [a, b, c] = face.map(|v| same[v as usize]);
+            let sum = sums.entry(*part).or_default();
+            sum.1 += (place(b) - place(a)).cross(place(c) - place(a)).length() * 0.5;
+            sum.2 |= *solid < 1.0;
+            for [from, to] in [[a, b], [b, c], [c, a]] {
+                if from != to && edges[&[from.min(to), from.max(to)]] == 1 {
+                    sum.0 += place(from).distance(place(to));
+                }
+            }
+        }
+        let has_inside = part.iter().map(|part| sums[part]);
+        let has_inside = has_inside.map(|(open, area, holes)| !holes && open * open <= OPEN * area).collect();
+        let mut order: Vec<u32> = (0..part.len() as u32).collect();
+        order.sort_by_key(|triangle| part[*triangle as usize]);
+        Self { part, has_inside, order }
+    }
+}
+
+/// The cells around the surface of one part that has an inside.
+#[derive(Default)]
+struct Trunk {
+    /// By cell, what the surface is like where it is nearest to the middle of the cell.
+    near: HashMap<IVec3, Nearest>,
+    /// The area in each cell.
+    areas: HashMap<IVec3, f32>,
+}
+
+struct Nearest {
+    /// Squared, in cells.
+    distance: f32,
+    /// How far the middle is behind the surface, in cells, and not above 0 in front of it or past an open end.
+    depth: f32,
+    /// The way to the next cell further in.
+    inwards: IVec3,
+    place: Vec3,
+    piece: Piece,
+}
+
+impl Trunk {
+    /// A full cell is drawn as a square, so a trunk would come out thicker than it is if all cells inside were full.
+    /// Those less deep than this are left out where the next one further in is deeper.
+    const SHALLOW: f32 = 0.2;
+    /// But only where that one is at least so deep. A branch about as thin as a cell needs all of its cells.
+    const DEEP: f32 = 0.5;
+
+    fn is_full(&self, at: IVec3) -> bool {
+        let Some(near) = self.near.get(&at).filter(|near| near.depth > 0.0) else { return false };
+        // Cells further in than any that are known are deeper.
+        let next = self.near.get(&(at + near.inwards));
+        at.cmpge(IVec3::ZERO).all()
+            && (near.depth >= Self::SHALLOW || next.is_some_and(|next| next.depth <= near.depth.max(Self::DEEP)))
+    }
+
+    /// Fills the cells whose middle is behind the surface. Each of them is at most a cell away from it, and those further
+    /// in nobody sees. Leaves nothing for the next part.
+    fn fill(&mut self, found: &mut HashMap<IVec3, Building>, full: f32) {
+        let index = |at: IVec3| ((at.x & 3) + (at.y & 3) * 4 + (at.z & 3) * 16) as usize;
+        // Always in the same order, so that a mesh always gives the same bricks.
+        let mut inside: Vec<IVec3> = self.near.keys().copied().filter(|at| self.is_full(*at)).collect();
+        inside.sort_by_key(|at| at.to_array());
+        for at in &inside {
+            let near = &self.near[at];
+            let brick = found.entry(*at >> 2).or_default();
+            brick.filled |= 1 << index(*at);
+            // The surface may lie in the next brick, and this one needs a look too.
+            brick.add(Piece { area: 0.05 * full, ..near.piece }, near.place);
+        }
+        for (at, area) in &self.areas {
+            let is_thick = (0..27).any(|i| self.is_full(*at + IVec3::new(i % 3, i / 3 % 3, i / 9) - 1));
+            if !is_thick {
+                // Seen from the side, a round branch hides its area over pi.
+                let thin = found.entry(*at >> 2).or_default().thin.get_or_insert_with(|| Box::new([0.0; 64]));
+                thin[index(*at)] += area / (full * std::f32::consts::PI);
+            }
+        }
+        self.near.clear();
+        self.areas.clear();
+    }
+}
+
+impl Building {
+    /// The rest of the same triangle only adds its area.
+    fn add(&mut self, piece: Piece, place: Vec3) {
+        self.sum.add(piece.area, piece.look.normal, place);
+        match self.pieces.last_mut().filter(|last| last.face == piece.face) {
+            Some(last) => last.area += piece.area,
+            None => self.pieces.push(piece),
+        }
+    }
+}
+
+/// A mesh, and what all of its levels need to know of it.
+struct Source<'a> {
+    mesh: &'a TriMesh,
+    covers: Covers<'a>,
+    /// How much of each triangle has no holes.
+    solid: Vec<f32>,
+    parts: Parts,
+    /// `None` without leaves.
+    outline: Option<Outline>,
+}
+
+impl<'a> Source<'a> {
+    fn of(mesh: &'a TriMesh, covers: Covers<'a>) -> Self {
+        let solid = solid(mesh, covers);
+        let parts = Parts::of(mesh, &solid);
+        let outline = Outline::of(mesh, &parts, covers);
+        Self { mesh, covers, solid, parts, outline }
+    }
+}
+
+/// How much the leaves of a mesh hide of what is behind them, seen from a few sides.
+///
+/// This doesn't follow from their area. Needles sit close together on their twig and hide each other, so those of a fir
+/// hide only about two thirds of what as many would that are spread by chance.
+struct Outline {
+    /// From the middle of the mesh to that of a picture, in pixels.
+    turns: [Quat; 5],
+    middle: Vec3,
+    pixels: f32,
+    /// In all of the pictures.
+    wanted: usize,
+}
+
+impl Outline {
+    /// Pixels of a picture along a side.
+    const SIDE: i32 = 640;
+
+    fn of(mesh: &TriMesh, parts: &Parts, covers: Covers) -> Option<Self> {
+        let leaves =
+            || mesh.indices.iter().zip(&mesh.triangle_slots).zip(&parts.has_inside).filter(|(_, inside)| !**inside);
+        let corners = || leaves().flat_map(|((face, _), _)| face.map(|v| mesh.positions[v as usize]));
+        let (lo, hi) = corners().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), at| (lo.min(at), hi.max(at)));
+        let size = (hi - lo).length();
+        if !(size > 0.0 && size.is_finite()) {
+            return None;
+        }
+        // None of them looks along the lattice.
+        let turns = [(0.4, 0.3), (1.2, -0.2), (1.8, 0.7), (2.4, -0.6), (3.0, 0.1)]
+            .map(|(y, x)| Quat::from_rotation_x(x) * Quat::from_rotation_y(y));
+        let mut outline = Self { turns, middle: (lo + hi) * 0.5, pixels: Self::SIDE as f32 / (size * 1.05), wanted: 0 };
+        outline.wanted = turns
+            .iter()
+            .map(|turn| {
+                let mut picture = Picture::new(Self::SIDE);
+                for ((face, slot), _) in leaves() {
+                    let uv = face.map(|v| mesh.uvs[v as usize]);
+                    let corners = face.map(|v| outline.see(*turn, mesh.positions[v as usize]));
+                    picture.triangle(corners, |weights| covers(*slot, uv_at(uv, weights)));
+                }
+                picture.count()
+            })
+            .sum();
+        (outline.wanted > 0).then_some(outline)
+    }
+
+    fn see(&self, turn: Quat, at: Vec3) -> Vec2 {
+        (turn * (at - self.middle)).truncate() * self.pixels + Self::SIDE as f32 * 0.5
+    }
+
+    /// How much cells with these middles hide, of what the leaves do.
+    fn share(&self, cell: f32, middles: &[Vec3]) -> f32 {
+        let reach = cell * CELL_GROWTH * 0.5 * self.pixels;
+        let hidden = self.turns.iter().map(|turn| {
+            let mut picture = Picture::new(Self::SIDE);
+            for at in middles.iter().map(|at| self.see(*turn, *at)) {
+                picture.fill(at - reach, at + reach, |_| true);
+            }
+            picture.count()
+        });
+        hidden.sum::<usize>() as f32 / self.wanted as f32
+    }
+}
+
+/// Which pixels have something in them.
+struct Picture {
+    side: i32,
+    seen: Vec<bool>,
+}
+
+impl Picture {
+    fn new(side: i32) -> Self {
+        Self { side, seen: vec![false; (side * side) as usize] }
+    }
+
+    fn count(&self) -> usize {
+        self.seen.iter().filter(|seen| **seen).count()
+    }
+
+    /// The pixels whose middle lies in a rectangle, where `inside` agrees.
+    fn fill(&mut self, lo: Vec2, hi: Vec2, inside: impl Fn(Vec2) -> bool) {
+        let first = |at: Vec2| (at - 0.5).ceil().as_ivec2().clamp(IVec2::ZERO, IVec2::splat(self.side));
+        let (lo, hi) = (first(lo), first(hi));
+        for y in lo.y..hi.y {
+            for x in lo.x..hi.x {
+                let seen = &mut self.seen[(y * self.side + x) as usize];
+                *seen = *seen || inside(IVec2::new(x, y).as_vec2() + 0.5);
+            }
+        }
+    }
+
+    /// The pixels whose middle lies in a triangle, where `covers` agrees, which gets the weights of the corners.
+    fn triangle(&mut self, [a, b, c]: [Vec2; 3], covers: impl Fn([f32; 3]) -> bool) {
+        let area = (b - a).perp_dot(c - a);
+        if area == 0.0 || !area.is_finite() {
+            return;
+        }
+        self.fill(a.min(b).min(c), a.max(b).max(c), |at| {
+            let weights = [(b, c), (c, a), (a, b)].map(|(from, to)| (to - from).perp_dot(at - from) / area);
+            weights.iter().all(|weight| *weight >= 0.0) && covers(weights)
+        });
+    }
+}
+
 /// Puts bricks in place of the coarse levels of `cooked`, which was made from `mesh`. A mesh for which triangles stay
-/// cheaper at every distance comes back as it was.
+/// cheaper at every distance comes back as it was, and so does one with bones, which cells don't follow.
 pub fn far(mesh: &TriMesh, cooked: NaniteMesh, covers: Covers) -> Result<NaniteMesh, CookError> {
+    if cooked.rig.is_some() {
+        return Ok(cooked);
+    }
     let levels = levels(mesh, &cooked, covers);
     let Some(finest) = levels.last().map(|l| l.cell) else {
         return Ok(cooked);
@@ -172,7 +484,7 @@ fn levels(mesh: &TriMesh, cooked: &NaniteMesh, covers: Covers) -> Vec<Level> {
     let (lo, hi) = (Vec3::from(cooked.header.bounds_min), Vec3::from(cooked.header.bounds_max));
     let longest = (hi - lo).max_element();
     let finest = cooked.clusters.iter().filter(|c| c.self_error <= 0.0).count();
-    let solid = solid(mesh, covers);
+    let source = Source::of(mesh, covers);
     let mut levels: Vec<Level> = vec![];
     // Up to the finest level that is worth it. Very far away a few triangles cost as little, but once a mesh is made of
     // bricks it stays so.
@@ -180,7 +492,7 @@ fn levels(mesh: &TriMesh, cooked: &NaniteMesh, covers: Covers) -> Vec<Level> {
     let mut cell = longest / 4.0;
     while cell > longest / FINEST && cell > 0.0 {
         let cut = cooked.clusters.iter().filter(|c| c.self_error <= cell && cell < c.parent_error).count();
-        let bricks = voxelise(mesh, lo, cell, covers, &solid);
+        let bricks = voxelise(&source, lo, cell);
         let count = bricks.len().div_ceil(BRICKS);
         if count > finest {
             break;
@@ -200,11 +512,107 @@ fn levels(mesh: &TriMesh, cooked: &NaniteMesh, covers: Covers) -> Vec<Level> {
     levels
 }
 
+/// A UV near `at` that is not in a hole, if a few tries on the triangle find one.
+fn covered(slot: u8, uv: [Vec2; 3], at: Vec2, covers: Covers) -> Vec2 {
+    let tries = std::iter::once(at).chain(middles(PATTERN).step_by(7).map(|weights| uv_at(uv, weights)));
+    tries.into_iter().find(|uv| covers(slot, *uv)).unwrap_or(at)
+}
+
+/// The pieces in the middle of each quarter of the area, and the mean of the UV a metre.
+fn looks<'a>(pieces: impl Iterator<Item = &'a Piece>, area: f32) -> ([Look; LOOKS], f32) {
+    let mut looks = [Look::NONE; LOOKS];
+    let (mut so_far, mut density, mut found) = (0.0, 0.0, 0);
+    for piece in pieces {
+        so_far += piece.area;
+        density += piece.density * piece.area;
+        // Up to the last one, which rounding could leave out otherwise.
+        looks[found..].fill(piece.look);
+        while found < LOOKS && so_far >= area * (found as f32 + 0.5) / LOOKS as f32 {
+            found += 1;
+        }
+    }
+    (looks, density / area)
+}
+
+/// How much larger than its cell the shader draws a full one, see `brick.wgsl`.
+/// Squares on a lattice that is turned leave gaps, and this much larger they leave few.
+pub const CELL_GROWTH: f32 = 1.15;
+
+/// The loose surface in a brick and the 26 around it.
+fn around(found: &HashMap<IVec3, Building>, at: IVec3) -> Sum {
+    let places = (0..27).map(|i| at + IVec3::new(i % 3, i / 3 % 3, i / 9) - 1);
+    let mut all = Sum::default();
+    for brick in places.filter_map(|place| found.get(&place)) {
+        all.area += brick.loose.area;
+        all.normal += brick.loose.normal;
+        all.place += brick.loose.place;
+    }
+    all
+}
+
+/// 1 for a wall and 0 for leaves that face every way. A leaf alone in its brick is as flat as a wall, but fills little of
+/// it, and seen from all sides it covers only half of its area. A cell always covers its whole face. A wall can fill as
+/// little where it only grazes the brick, but it goes on in the bricks around.
+fn wall(found: &HashMap<IVec3, Building>, at: IVec3, full: f32) -> f32 {
+    let brick = &found[&at];
+    let flat = |sum: &Sum| sum.normal.length() / sum.area.max(f32::MIN_POSITIVE);
+    let own = (1.5 * brick.loose.normal.length() / (16.0 * full)).min(1.0);
+    let around = around(found, at);
+    let goes_on = flat(&around) * (2.5 * around.normal.length() / (144.0 * full)).min(1.0);
+    flat(&brick.loose) * goes_on.max(own * own)
+}
+
+/// The full cells of each brick, for leaves that hide as much as if they had `thickness` times their area. `full` is the
+/// area of a cell's face.
+fn choose(found: &HashMap<IVec3, Building>, places: &[IVec3], walls: &[f32], full: f32, thickness: f32) -> Vec<u64> {
+    // A leaf a few cells large is a wall too, but grows by all the cells that its edge touches. Where the leaves hide too
+    // much, those go first. Straight through a wall one cell always has half of a face or more, so no hole comes of it.
+    let touched = (0.02 + 0.64 * (1.0 - thickness).max(0.0)).min(0.5);
+    let mut owed = 0.0;
+    let bricks = places.iter().zip(walls).map(|(at, wall)| {
+        let brick = &found[at];
+        let seen = 0.5 + 0.5 * wall;
+        let mut cells = brick.filled;
+        for (index, area) in brick.areas.0.iter().enumerate() {
+            let thin = brick.thin.as_ref().map_or(0.0, |thin| thin[index]);
+            if brick.filled >> index & 1 != 0 || *area <= 0.0 && thin <= 0.0 {
+                continue;
+            }
+            let covers = area / full * seen * thickness;
+            // Leaves hide each other by chance, and cells next to each other never do. The shader also draws them
+            // larger than they are.
+            let loose = 1.0 - (-covers / (CELL_GROWTH * CELL_GROWTH)).exp();
+            // Every cell that a wall goes through is needed, or it gets holes. The rest are only touched.
+            let whole = *wall > 0.7 && *area >= full * touched;
+            let share = if whole { 1.0 } else { (loose + (covers.min(1.0) - loose) * wall + thin).min(1.0) };
+            owed += share;
+            if owed >= 0.5 {
+                cells |= 1 << index;
+                owed -= 1.0;
+            }
+        }
+        cells
+    });
+    bricks.collect()
+}
+
 /// The cells the surface goes through. Where it fills only part of a cell, as many cells are full as cover what it does,
 /// spread evenly, so that a crown is neither thinner nor thicker than its leaves.
-fn voxelise(mesh: &TriMesh, origin: Vec3, cell: f32, covers: Covers, solid: &[f32]) -> Vec<Brick> {
+///
+/// A trunk or a branch is different: it has to be as thick as it is, without holes and with a straight outline. So the cells
+/// are full whose middle is inside. A branch may be too thin to have any of those, and is treated like leaves then.
+fn voxelise(source: &Source, origin: Vec3, cell: f32) -> Vec<Brick> {
+    let Source { mesh, covers, solid, parts, outline } = source;
     let mut found: HashMap<IVec3, Building> = HashMap::new();
-    for ((face, slot), solid) in mesh.indices.iter().zip(&mesh.triangle_slots).zip(solid) {
+    let mut trunk = Trunk::default();
+    let mut last = None;
+    for number in &parts.order {
+        let at = *number as usize;
+        let (face, slot, solid, has_inside) =
+            (&mesh.indices[at], &mesh.triangle_slots[at], &solid[at], parts.has_inside[at]);
+        if last.replace(parts.part[at]).is_some_and(|last| last != parts.part[at]) {
+            trunk.fill(&mut found, cell * cell);
+        }
         if *solid <= 0.0 {
             continue;
         }
@@ -228,68 +636,111 @@ fn voxelise(mesh: &TriMesh, origin: Vec3, cell: f32, covers: Covers, solid: &[f3
             }
             let blend = |of: &dyn Fn(usize) -> Vec3| (0..3).map(|i| of(corner[i]) * weights[i]).sum::<Vec3>();
             let place = blend(&|v| mesh.positions[v]);
-            let mut color = [piece; 4];
-            if let Some(colors) = &mesh.colors {
-                color = [0, 1, 2, 3].map(|channel| {
-                    (0..3).map(|i| f32::from(colors[corner[i]][channel]) * weights[i]).sum::<f32>() * piece
-                });
+            let normal = blend(&|v| mesh.normals[v]).normalize_or_zero();
+            let at = (place - origin) / cell;
+            let whole = at.floor().as_ivec3().max(IVec3::ZERO);
+            let brick = found.entry(whole >> 2).or_default();
+            if has_inside {
+                *trunk.areas.entry(whole).or_default() += piece;
+            } else {
+                brick.loose.add(piece, normal, place);
+                let inside = whole & 3;
+                brick.areas.0[(inside.x + inside.y * 4 + inside.z * 16) as usize] += piece;
             }
-            let normal = blend(&|v| mesh.normals[v]).normalize_or_zero() * piece;
-            let sum = Sum { area: piece, normal, place: place * piece, color };
-            let at = ((place - origin) / cell).floor().as_ivec3().max(IVec3::ZERO);
-            let inside = at & 3;
-            let brick = found.entry(at >> 2).or_insert_with(|| Building {
-                sum: Sum::NONE,
-                areas: [0.0; 64],
-                slots: BTreeMap::new(),
+            let is_new = brick.pieces.last().is_none_or(|last| last.face != *number);
+            // A place in a hole has no colour of its own.
+            let look = (is_new || has_inside).then(|| Look {
+                normal,
+                uv: if steps >= PATTERN { place_uv } else { covered(*slot, uv, place_uv, *covers) },
+                color: mesh.colors.as_ref().map_or([255; 4], |colors| {
+                    [0, 1, 2, 3].map(|channel| {
+                        (0..3).map(|i| f32::from(colors[corner[i]][channel]) * weights[i]).sum::<f32>().round() as u8
+                    })
+                }),
             });
-            brick.sum.add(&sum);
-            brick.areas[(inside.x + inside.y * 4 + inside.z * 16) as usize] += piece;
-            let entry = brick.slots.entry(*slot).or_insert((0.0, 0.0, Vec2::ZERO, 0.0));
-            entry.0 += piece;
-            // Its colour comes from here, so not from a hole when there is anything else.
-            if area > entry.1 && (entry.1 == 0.0 || steps >= PATTERN || covers(*slot, place_uv)) {
-                (entry.1, entry.2, entry.3) = (area, place_uv, density);
+            let look = look.or(brick.pieces.last().map(|last| last.look)).unwrap_or(Look::NONE);
+            let piece = Piece { face: *number, slot: *slot, area: piece, look, density, has_inside };
+            brick.add(piece, place);
+            if !has_inside {
+                continue;
+            }
+            // The eight cells with their middles around this place.
+            let flat = (b - a).cross(c - a).normalize_or_zero();
+            let outwards = flat * flat.dot(normal).signum();
+            let inwards = (-outwards).round().as_ivec3();
+            let corner = (at - 0.5).floor().as_ivec3();
+            for cell in (0..8).map(|i| corner + IVec3::new(i & 1, i >> 1 & 1, i >> 2)) {
+                let way = at - (cell.as_vec3() + 0.5);
+                let distance = way.length_squared();
+                if trunk.near.get(&cell).is_none_or(|near| distance < near.distance) {
+                    // Samples are half a cell apart. Where the nearest is further to the side, the surface has ended.
+                    let depth = way.dot(outwards);
+                    let depth = if distance - depth * depth > 0.25 { 0.0 } else { depth };
+                    trunk.near.insert(cell, Nearest { distance, depth, inwards, place, piece });
+                }
             }
         }
     }
+    trunk.fill(&mut found, cell * cell);
     let mut places: Vec<IVec3> = found.keys().copied().collect();
     places.sort_by_key(|at| morton(at.as_dvec3()));
-    let mut owed = 0.0;
-    let full = cell * cell;
-    let mut bricks = Vec::with_capacity(places.len());
-    for at in places {
-        let brick = &found[&at];
-        // 1 for a wall and 0 for leaves that face every way. Those cover only half of their area on average, while a
-        // cell always covers its whole face.
-        let flat = brick.sum.normal.length() / brick.sum.area;
-        let seen = 0.5 + 0.5 * flat;
-        let mut cells = 0u64;
-        for (index, area) in brick.areas.iter().enumerate().filter(|(_, area)| **area > 0.0) {
-            // A wall that crosses a corner of a cell must not get a hole there.
-            let share = if flat > 0.7 && *area >= full * 0.5 { 1.0 } else { (*area / full * seen).min(1.0) };
-            owed += share;
-            if owed >= 0.5 {
-                cells |= 1 << index;
-                owed -= 1.0;
+    let walls: Vec<f32> = places.iter().map(|at| wall(&found, *at, cell * cell)).collect();
+    let choose = |thickness: f32| choose(&found, &places, &walls, cell * cell, thickness);
+    let mut thickness = 1.0;
+    let mut chosen = choose(thickness);
+    // A few rounds until the full cells hide as much as the leaves. Where walls hide more than their share, thinner leaves
+    // would only get holes, so what barely helps is taken back.
+    let mut before = None;
+    for _ in 0..6 {
+        let Some(outline) = outline else { break };
+        let mut middles = vec![];
+        for (at, cells) in places.iter().zip(&chosen) {
+            let brick = &found[at];
+            for index in (0..64).filter(|index| (cells & !brick.filled) >> index & 1 != 0) {
+                if brick.areas.0[index as usize] > 0.0 {
+                    let inside = IVec3::new(index & 3, index >> 2 & 3, index >> 4);
+                    middles.push(origin + ((*at * 4 + inside).as_vec3() + 0.5) * cell);
+                }
             }
         }
+        let share = outline.share(cell, &middles);
+        let wrong = (share - 1.0).abs();
+        match before.take() {
+            Some((last, cells)) if wrong > last * 0.75 => {
+                chosen = cells;
+                break;
+            }
+            _ if middles.is_empty() || wrong < 0.02 => break,
+            _ => {}
+        }
+        thickness = (thickness * share.powf(-1.4)).clamp(0.1, 1.5);
+        before = Some((wrong, std::mem::replace(&mut chosen, choose(thickness))));
+    }
+    let mut owed_slots = [0.0f32; 256];
+    let mut bricks = Vec::with_capacity(places.len());
+    for (at, cells) in places.into_iter().zip(chosen) {
+        let brick = &found[&at];
         if cells == 0 {
             continue;
         }
-        let best = brick.slots.iter().max_by(|a, b| a.1.0.total_cmp(&b.1.0));
-        let Some((slot, (_, largest, uv, density))) = best else {
+        let mut slots = BTreeMap::<u8, f32>::new();
+        for piece in &brick.pieces {
+            *slots.entry(piece.slot).or_default() += piece.area * if piece.has_inside { 0.5 } else { 1.0 };
+        }
+        let sum: f32 = slots.values().sum();
+        // A brick has one material. Each gets its share of the bricks, or needles on their twigs would all look like bark.
+        let count = cells.count_ones() as f32;
+        for (slot, area) in &slots {
+            owed_slots[usize::from(*slot)] += area / sum * count;
+        }
+        let owed = |slot: u8| owed_slots[usize::from(slot)];
+        let Some((slot, _)) = slots.into_iter().max_by(|a, b| owed(a.0).total_cmp(&owed(b.0))) else {
             continue;
         };
-        bricks.push(Brick {
-            at,
-            cells,
-            sum: brick.sum,
-            slot: *slot,
-            uv: *uv,
-            density: *density,
-            span: density * largest.sqrt() * 0.5,
-        });
+        owed_slots[usize::from(slot)] -= count;
+        let area = brick.pieces.iter().filter(|piece| piece.slot == slot).map(|piece| piece.area).sum();
+        let (looks, density) = looks(brick.pieces.iter().filter(|piece| piece.slot == slot), area);
+        bricks.push(Brick { at, cells, sum: brick.sum, slot, looks, density });
     }
     bricks
 }
@@ -308,26 +759,14 @@ fn make(cooked: &NaniteMesh, cell: f32, bricks: &[Brick], colors: bool) -> Made 
     let mut vertices = vec![];
     let mut triangles = vec![];
     for brick in bricks {
-        let sum = &brick.sum;
-        let middle = sum.place / sum.area;
-        // Leaves that face every way have no normal of their own and take that of the crown.
-        let crown = (middle - (lo + hi) * 0.5).normalize_or(Vec3::Y);
-        let mean = sum.normal / sum.area;
-        let normal = if mean.length() > 0.1 { mean.normalize() } else { crown };
+        let middle = brick.sum.place / brick.sum.area;
         // Each card has the area of the full cells seen along one axis, and lies with its middle on the surface.
         let side = cell * (2.0 * (brick.cells.count_ones() as f32).min(16.0)).sqrt();
         let corner = middle - Vec3::splat(side * 0.25);
-        let reach = (side * brick.density).min(brick.span);
-        let start = brick.uv - Vec2::splat(reach * 0.25);
-        let uvs = [Vec2::ZERO, Vec2::X, Vec2::Y, Vec2::ONE].map(|along| start + along * reach);
         let first = vertices.len() as u8;
-        for (offset, uv) in [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z].into_iter().zip(uvs) {
-            vertices.push(PayloadVertex {
-                grid: snap(corner + offset * side).as_uvec3().into(),
-                normal,
-                uv,
-                color: if colors { sum.color.map(|c| (c / sum.area).round() as u8) } else { [255; 4] },
-            });
+        for (offset, look) in [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z].into_iter().zip(brick.looks) {
+            let grid = snap(corner + offset * side).as_uvec3().into();
+            vertices.push(PayloadVertex { grid, normal: look.normal, uv: look.uv, color: look.color });
         }
         for [a, b] in [[2, 3], [3, 1], [1, 2]] {
             for [b, c] in [[a, b], [b, a]] {
@@ -341,7 +780,8 @@ fn make(cooked: &NaniteMesh, cell: f32, bricks: &[Brick], colors: bool) -> Made 
     words.extend(lo.extend(cell).to_array().map(f32::to_bits));
     for brick in bricks {
         let at = brick.at.as_uvec3();
-        words.extend([brick.cells as u32, (brick.cells >> 32) as u32, at.x | at.y << 11 | at.z << 22]);
+        let place = at.x | at.y << 11 | at.z << 22;
+        words.extend([brick.cells as u32, (brick.cells >> 32) as u32, place, brick.density.to_bits()]);
     }
     debug_assert_eq!(words.len(), brick_cluster_words(bricks.len(), vertex_layout(colors, false) & 255));
 
@@ -422,6 +862,7 @@ fn join(cooked: NaniteMesh, levels: &[Level], finest: f32, colors: bool) -> Resu
     for (number, level) in levels.iter().enumerate() {
         let start = clusters.len();
         let parent_error = if number == 0 { ROOT_ERROR } else { levels[number - 1].cell };
+        let fades = if number + 1 < levels.len() { CLUSTER_FADES } else { 0 };
         for bricks in level.bricks.chunks(BRICKS * SET) {
             let made: Vec<Made> = bricks.chunks(BRICKS).map(|b| make(&cooked, level.cell, b, colors)).collect();
             let size: usize = made.iter().map(|m| m.words.len()).sum();
@@ -441,6 +882,7 @@ fn join(cooked: NaniteMesh, levels: &[Level], finest: f32, colors: bool) -> Resu
                     data_offset: used[page] as u32,
                     counts: [header.counts[0], header.counts[1], 255 - number as u8, 0],
                     group: sets.len() as u32 - 1,
+                    layout_bits: header.layout_bits | fades,
                     ..header
                 });
                 used[page] += words.len();
@@ -617,26 +1059,258 @@ mod tests {
         assert!(finest < 0.1, "{finest}");
     }
 
-    fn area(mesh: &TriMesh) -> f32 {
-        let corners = mesh.indices.iter().map(|f| f.map(|v| mesh.positions[v as usize]));
-        corners.map(|[a, b, c]| (b - a).cross(c - a).length() * 0.5).sum()
+    fn parts_of(mesh: &TriMesh) -> Parts {
+        Parts::of(mesh, &solid(mesh, &|_, _| true))
     }
 
-    /// The area of the full cells as a share of that of the leaves.
-    fn share(mesh: &TriMesh, cell: f32, covers: Covers) -> f32 {
-        let bricks = voxelise(mesh, Vec3::splat(-1.1), cell, covers, &solid(mesh, covers));
-        let cells: u32 = bricks.iter().map(|b| b.cells.count_ones()).sum();
-        cells as f32 * cell * cell / area(mesh)
+    /// Pixels as large as a cell that have something in them, seen along Z after a turn: those whose middle a triangle
+    /// covers, and those that `brick.wgsl` fills for the cells.
+    fn covered_pixels(mesh: &TriMesh, bricks: &[Brick], cell: f32, turn: Quat) -> [usize; 2] {
+        pictures(mesh, bricks, cell, turn, Vec2::ZERO).1.map(|pixels| pixels.iter().filter(|seen| **seen).count())
     }
 
-    /// One leaf in a brick lines its cells up like a wall. Many in a brick cover half of their area.
+    /// The pixels themselves, row after row, and how many a row has, with everything moved by a part of a pixel.
+    fn pictures(mesh: &TriMesh, bricks: &[Brick], cell: f32, turn: Quat, shift: Vec2) -> (usize, [Vec<bool>; 2]) {
+        let side = (2.6 / cell) as i32;
+        let mut seen = [(); 2].map(|_| Picture::new(side));
+        let on_screen = |at: Vec3| ((turn * at).truncate() + 1.3) / cell + shift;
+        for face in &mesh.indices {
+            seen[0].triangle(face.map(|v| on_screen(mesh.positions[v as usize])), |_| true);
+        }
+        for brick in bricks {
+            for index in (0..64).filter(|index| brick.cells >> index & 1 != 0) {
+                let inside = IVec3::new(index & 3, index >> 2 & 3, index >> 4);
+                let at = on_screen(((brick.at * 4 + inside).as_vec3() + 0.5) * cell - 1.1);
+                seen[1].fill(at - CELL_GROWTH * 0.5, at + CELL_GROWTH * 0.5, |_| true);
+            }
+        }
+        (side as usize, seen.map(|picture| picture.seen))
+    }
+
+    /// From a few leaves to a thick crown, near and far, from every side.
     #[test]
     fn full_cells_cover_what_the_leaves_cover() {
-        let source = bush(20_000);
-        let (one, many) = (share(&source, 0.005, &|_, _| true), share(&source, 0.04, &|_, _| true));
-        println!("one leaf in a brick: {one}, many: {many}");
-        assert!((0.85..1.15).contains(&one));
-        assert!((0.45..0.75).contains(&many));
+        let mut random = Random(9);
+        let turns = [(); 4].map(|_| Quat::from_rotation_arc(Vec3::Z, random.vector().normalize_or(Vec3::Y)));
+        let (mut sum, mut tries) = (0.0, 0.0);
+        for (leaves, cell) in
+            [1_500, 5_000, 20_000].iter().flat_map(|leaves| [0.02, 0.04, 0.08].map(|cell| (*leaves, cell)))
+        {
+            let source = bush(leaves);
+            let bricks = voxelise(&Source::of(&source, &|_, _| true), Vec3::splat(-1.1), cell);
+            let counts = turns.map(|turn| covered_pixels(&source, &bricks, cell, turn));
+            let [wanted, got] = [0, 1].map(|which| counts.iter().map(|count| count[which]).sum::<usize>() as f32);
+            println!("{leaves} leaves in cells of {cell} m: {:.3} of the pixels", got / wanted);
+            assert!((0.92..1.08).contains(&(got / wanted)), "{} for {leaves} leaves at {cell} m", got / wanted);
+            (sum, tries) = (sum + got / wanted, tries + 1.0);
+        }
+        println!("mean {:.3}", sum / tries);
+        assert!((0.97..1.03).contains(&(sum / tries)));
+    }
+
+    /// Needles close to each other on their twigs hide much less than as many that are spread by chance.
+    #[test]
+    fn needles_on_twigs_are_no_thicker_as_cells() {
+        let mut random = Random(4);
+        let mut mesh = bush(0);
+        for _ in 0..700 {
+            let from = random.vector().normalize_or(Vec3::Y) * (0.3 + random.unit() * 0.6);
+            let along = random.vector().normalize_or(Vec3::Y);
+            for needle in 0..60 {
+                let out = random.vector().normalize_or(Vec3::Y);
+                let (at, wide) = (from + along * needle as f32 * 0.003, out.any_orthonormal_vector() * 0.0015);
+                let first = mesh.positions.len() as u32;
+                mesh.positions.extend([at - wide, at + wide, at + out * 0.03]);
+                mesh.normals.extend([out.cross(wide).normalize_or(Vec3::Y); 3]);
+                mesh.uvs.extend([Vec2::ZERO; 3]);
+                mesh.indices.push([first, first + 1, first + 2]);
+                mesh.triangle_slots.push(0);
+            }
+        }
+        let source = Source::of(&mesh, &|_, _| true);
+        let turns = [(); 3].map(|_| Quat::from_rotation_arc(Vec3::Z, random.vector().normalize_or(Vec3::Y)));
+        let mut all = 0.0;
+        for cell in [0.02, 0.04, 0.08] {
+            let bricks = voxelise(&source, Vec3::splat(-1.1), cell);
+            let mut sums = [0; 2];
+            // Pixels far smaller than a cell, or few of them would meet a needle.
+            for turn in turns {
+                let on_screen = |at: Vec3| ((turn * at).truncate() + 1.3) * 400.0;
+                let mut seen = [(); 2].map(|_| Picture::new(1_040));
+                mesh.indices
+                    .iter()
+                    .for_each(|face| seen[0].triangle(face.map(|v| on_screen(mesh.positions[v as usize])), |_| true));
+                for at in bricks.iter().flat_map(|brick| {
+                    let full = (0..64).filter(|index| brick.cells >> index & 1 != 0);
+                    full.map(|index| brick.at * 4 + IVec3::new(index & 3, index >> 2 & 3, index >> 4))
+                }) {
+                    let (at, reach) = (on_screen((at.as_vec3() + 0.5) * cell - 1.1), cell * CELL_GROWTH * 200.0);
+                    seen[1].fill(at - reach, at + reach, |_| true);
+                }
+                sums.iter_mut().zip(&seen).for_each(|(sum, seen)| *sum += seen.count());
+            }
+            let share = sums[1] as f32 / sums[0] as f32;
+            println!("twigs in cells of {cell} m: {share:.3} of the pixels");
+            // With large cells there are few of them, and each side looks a little different.
+            assert!((0.9..1.1).contains(&share), "{share} at {cell} m");
+            all += share / 3.0;
+        }
+        assert!((0.95..1.05).contains(&all), "{all} on average");
+    }
+
+    /// A trunk or a wall, whatever way it lies in the grid.
+    #[test]
+    fn a_wall_of_cells_has_no_holes() {
+        let mut random = Random(3);
+        for _ in 0..12 {
+            let turn = Quat::from_rotation_arc(Vec3::Z, random.vector().normalize_or(Vec3::Y));
+            let corners =
+                [(-0.7, -0.7), (0.7, -0.7), (0.7, 0.7), (-0.7, 0.7)].map(|(x, y)| turn * Vec3::new(x, y, 0.0));
+            let wall = TriMesh {
+                positions: corners.to_vec(),
+                normals: vec![turn * Vec3::Z; 4],
+                uvs: vec![Vec2::ZERO, Vec2::X, Vec2::ONE, Vec2::Y],
+                indices: vec![[0, 1, 2], [0, 2, 3]],
+                triangle_slots: vec![0, 0],
+                ..bush(0)
+            };
+            let bricks = voxelise(&Source::of(&wall, &|_, _| true), Vec3::splat(-1.1), 0.04);
+            let [wanted, got] = covered_pixels(&wall, &bricks, 0.04, turn.inverse());
+            println!("{got} pixels for {wanted}");
+            assert!((0.98..1.15).contains(&(got as f32 / wanted as f32)), "{got} for {wanted}");
+        }
+    }
+
+    /// The side of a round trunk of 20 corners through the middle, open at its ends as the parts of trees often are.
+    fn trunk(turn: Quat, radius: impl Fn(f32) -> f32) -> TriMesh {
+        let mut mesh = bush(0);
+        // 20 rings of quads.
+        for (ring, at) in (0..=20).flat_map(|ring| (0..20).map(move |at| (ring, at))) {
+            let normal = Quat::from_rotation_y(at as f32 * std::f32::consts::TAU / 20.0) * Vec3::X;
+            let along = ring as f32 * 0.08 - 0.8;
+            mesh.positions.push(turn * (normal * radius(along) + Vec3::Y * along));
+            mesh.normals.push(turn * normal);
+            mesh.uvs.push(Vec2::new(at as f32, along));
+        }
+        for (ring, at) in (0..20).flat_map(|ring| (0..20).map(move |at| (ring * 20, at))) {
+            let [a, b] = [ring + at, ring + (at + 1) % 20];
+            mesh.indices.extend([[a, a + 20, b], [b, a + 20, b + 20]]);
+            mesh.triangle_slots.extend([0, 0]);
+        }
+        mesh
+    }
+
+    #[test]
+    fn a_trunk_of_cells_is_as_thick_as_it_was_and_whole() {
+        let mut random = Random(4);
+        let cell = 0.04;
+        let mut wrong = vec![];
+        for radius in [0.4f32, 0.7, 1.0, 1.5, 2.5, 4.0, 8.0] {
+            let mut sums = [0; 4];
+            for _ in 0..12 {
+                let turn = Quat::from_rotation_arc(Vec3::Y, random.vector().normalize_or(Vec3::Y));
+                let mesh = trunk(turn, |_| radius * cell);
+                let bricks = voxelise(&Source::of(&mesh, &|_, _| true), Vec3::splat(-1.1), cell);
+                // Seen from the side. With its middle always at the same place in a pixel, its width would jump by whole pixels.
+                let shift = Vec2::new(random.unit(), random.unit());
+                let (row, [wanted, got]) = pictures(&mesh, &bricks, cell, turn.inverse(), shift);
+                // Without the ends, where cells reach a little further.
+                let rows = (0.6 / cell) as usize..(2.0 / cell) as usize;
+                for at in rows.start * row..rows.end * row {
+                    let inside = [at, at - 1, at + 1, at - row, at + row].iter().all(|at| wanted[*at]);
+                    let count = [wanted[at], got[at], inside, inside && !got[at]];
+                    sums.iter_mut().zip(count).for_each(|(sum, more)| *sum += usize::from(more));
+                }
+            }
+            let [wanted, got, inside, holes] = sums;
+            let thick = got as f32 / wanted as f32;
+            let more = (thick - 1.0) * 2.0 * radius;
+            println!(
+                "radius {radius} cells: {thick:.3} of the pixels, {more:.2} cells too thick, {holes} holes in {inside}"
+            );
+            // Thinner than a cell it has gaps, which the antialiasing makes a fainter trunk of.
+            let least = if radius < 0.5 { 0.7 } else { 0.9 };
+            if holes * 200 > inside || thick < least || more > 0.4 {
+                wrong.push(radius);
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// As the firs of Poly Haven have it: the trunk gets thinner, and its foot and a mound of earth are one piece.
+    #[test]
+    fn a_trunk_on_a_mound_stays_whole() {
+        let mut random = Random(6);
+        let radius = |along: f32| if along < -0.7 { 0.5 } else { 0.1 - 0.05 * (along + 0.7) };
+        for cell in [0.01, 0.02, 0.03, 0.05, 0.07] {
+            let (mut wanted, mut got) = (0, 0);
+            for _ in 0..8 {
+                let turn = Quat::from_rotation_arc(Vec3::Y, random.vector().normalize_or(Vec3::Y));
+                let mesh = trunk(turn, radius);
+                let parts = parts_of(&mesh);
+                assert!(parts.has_inside.iter().all(|has| *has));
+                let bricks = voxelise(&Source::of(&mesh, &|_, _| true), Vec3::splat(-1.1), cell);
+                let shift = Vec2::new(random.unit(), random.unit());
+                let (row, seen) = pictures(&mesh, &bricks, cell, turn.inverse(), shift);
+                // Without the ends, where cells reach a little further. The lower one is in the ground.
+                let (first, last) = ((0.5 / cell) as usize + 1, (2.1 / cell) as usize);
+                let rows = |which: usize| {
+                    let rows = seen[which].chunks(row).take(last).skip(first);
+                    rows.map(|row| row.iter().filter(|seen| **seen).count())
+                };
+                wanted += rows(0).sum::<usize>();
+                got += rows(1).sum::<usize>();
+                let empty = rows(0).zip(rows(1)).filter(|(wanted, got)| *wanted > 0 && *got == 0).count();
+                // At its top it is 0.05 m wide, and what is thinner than a cell can't fill every row.
+                let most = if cell > 0.05 { row / 5 } else { 1 };
+                assert!(empty <= most, "{empty} of {row} rows are empty at {cell} m");
+            }
+            println!("{:.3} of the pixels at {cell} m", got as f32 / wanted as f32);
+            let share = got as f32 / wanted as f32;
+            assert!((0.9..1.15).contains(&share), "{share} at {cell} m");
+        }
+        assert!(parts_of(&bush(50)).has_inside.iter().all(|has| !has));
+    }
+
+    /// Bark under needles must not take their colour away.
+    #[test]
+    fn each_material_gets_its_share_of_the_bricks() {
+        let mut source = bush(20_000);
+        source.slots.push(MaterialSlot { name: "Bark".into(), raster: RasterClass::Opaque });
+        // Three of ten leaves, each made of two triangles.
+        let slots = source.triangle_slots.iter_mut().enumerate();
+        slots.for_each(|(at, slot)| *slot = u8::from(at / 2 % 10 < 3));
+        for cell in [0.01, 0.04] {
+            let none = |_: u8, _: Vec2| true;
+            let bricks = voxelise(&Source::of(&source, &none), Vec3::splat(-1.1), cell);
+            let cells = |slot: u8| bricks.iter().filter(|b| b.slot == slot).map(|b| b.cells.count_ones()).sum::<u32>();
+            let share = cells(1) as f32 / (cells(0) + cells(1)) as f32;
+            println!("{share} of the cells are bark at {cell} m");
+            assert!((0.27..0.33).contains(&share));
+        }
+    }
+
+    /// A crown of leaves that face every way reflects as much from each side, and has the colours of its leaves in their
+    /// shares.
+    #[test]
+    fn bricks_look_like_their_leaves_on_average() {
+        let mut source = bush(20_000);
+        // Every fourth leaf is red, the others are green.
+        let color = |leaf: usize| if leaf.is_multiple_of(4) { [200, 0, 0, 255] } else { [0, 200, 0, 255] };
+        source.colors = Some((0..source.positions.len()).map(|vertex| color(vertex / 4)).collect());
+        for cell in [0.005, 0.02, 0.04] {
+            let bricks = voxelise(&Source::of(&source, &|_, _| true), Vec3::splat(-1.1), cell);
+            let mean = |of: &dyn Fn(&Look) -> f32| {
+                let sum = bricks.iter().map(|b| b.looks.iter().map(of).sum::<f32>() * b.sum.area).sum::<f32>();
+                sum / LOOKS as f32 / bricks.iter().map(|b| b.sum.area).sum::<f32>()
+            };
+            for light in [Vec3::X, Vec3::Y, Vec3::Z, Vec3::ONE.normalize()] {
+                let lit = mean(&|look| look.normal.dot(light).abs());
+                assert!((0.47..0.53).contains(&lit), "{lit} from {light} at {cell} m");
+            }
+            let red = mean(&|look| f32::from(u8::from(look.color[0] > 100)));
+            assert!((0.22..0.28).contains(&red), "{red} at {cell} m");
+        }
     }
 
     #[test]
@@ -658,16 +1332,22 @@ mod tests {
         holes.covers(2, Vec2::splat(-1e-9));
     }
 
+    /// How many cells are full.
+    fn full(mesh: &TriMesh, cell: f32, covers: Covers) -> f32 {
+        let bricks = voxelise(&Source::of(mesh, covers), Vec3::splat(-1.1), cell);
+        bricks.iter().map(|b| b.cells.count_ones()).sum::<u32>() as f32
+    }
+
     #[test]
     fn holes_of_a_texture_fill_no_cells() {
         let source = bush(20_000);
         // Two thirds of each leaf are empty.
         let covers = |_: u8, uv: Vec2| uv.x < 1.0 / 3.0;
         for cell in [0.005, 0.04] {
-            let part = share(&source, cell, &covers) / share(&source, cell, &|_, _| true);
+            let part = full(&source, cell, &covers) / full(&source, cell, &|_, _| true);
             println!("a third of each leaf at {cell} m fills {part}");
             assert!((0.28..0.42).contains(&part));
         }
-        assert_eq!(share(&source, 0.04, &|_, _| false), 0.0);
+        assert_eq!(full(&source, 0.04, &|_, _| false), 0.0);
     }
 }

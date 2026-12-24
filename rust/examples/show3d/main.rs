@@ -8,6 +8,7 @@
 //!
 //! Each camera gives a lit picture and one with a colour for each cluster. The lit one is what a window shows once the
 //! antialiasing has come to rest, with the bloom and the renderer's own exposure and tone map.
+//! `error=0.1` allows shapes only that part of a pixel, so far levels can be held against nearly the source.
 //!
 //! With `light` the light before all of that is saved too, in cd/m² and as three floats for each pixel, the mean of
 //! `samples` frames that differ by a part of a pixel. Each `region=` then says how bright it is.
@@ -36,6 +37,9 @@
 //!
 //! With `times=200` it draws as many frames of each camera as a window would, and says how long they and their steps take:
 //! the middle one, and the one that only 1 % are slower than. It saves no pictures.
+//!
+//! With `trials=list.txt` it goes through settings of the switches that the engine has for what is being tried, and says for each
+//! what the passes take and how far the picture is from that of the first one, see [`trials`].
 
 mod busy;
 mod moving;
@@ -43,6 +47,7 @@ mod scene;
 mod shifting;
 mod stage;
 mod still;
+mod trials;
 #[allow(dead_code)]
 mod volumes;
 mod walk;
@@ -77,7 +82,10 @@ struct Options {
     shifting: Option<String>,
     /// Degrees that the sun goes in a frame.
     pace: f32,
+    /// How far, in pixels, a shape may be from the truth. A small one draws nearly the source.
+    error: Option<f32>,
     times: Option<usize>,
+    trials: Option<String>,
     regions: Vec<Region>,
     film: bool,
     light: bool,
@@ -103,7 +111,9 @@ fn options() -> Outcome<Options> {
         moving: None,
         shifting: None,
         pace: 0.005,
+        error: None,
         times: None,
+        trials: None,
         regions: vec![],
         film: false,
         light: false,
@@ -127,7 +137,9 @@ fn options() -> Outcome<Options> {
                 options.shifting = Some(what.into())
             }
             Some(("pace", degrees)) => options.pace = degrees.parse()?,
+            Some(("error", pixels)) => options.error = Some(pixels.parse()?),
             Some(("times", count)) => options.times = Some(count.parse::<usize>()?.max(2)),
+            Some(("trials", file)) => options.trials = Some(file.into()),
             Some(("region", region)) => options.regions.push(Region::read(region)?),
             Some(("without", parts)) => options.parts = Parts::without(parts)?,
             Some(("samples", count)) => options.samples = count.parse::<u32>()?.max(1),
@@ -148,6 +160,7 @@ fn main() -> Outcome<()> {
     let options = options()?;
     let show = Show::read(&options.project.join(&options.show))?;
     std::fs::create_dir_all(&options.pictures)?;
+    let trials = options.trials.as_deref().map(trials::read).transpose()?;
     let start = Instant::now();
     if options.cook {
         let kitchen = stage::Kitchen::new(&options.project, &show)?;
@@ -194,12 +207,17 @@ fn main() -> Outcome<()> {
                 ways::ways(&mut stage, &name, &show.cameras, camera, light, &options)?;
                 continue;
             }
+            if let Some(list) = &trials {
+                trials::trials(&mut stage, &name, camera, light, &options, list, options.times.unwrap_or(100))?;
+                continue;
+            }
             if let Some(frames) = options.times {
                 times(&mut stage, &name, camera, light, &options, frames)?;
                 continue;
             }
             let view = still::view_of(&stage, camera, light, &options);
             stage.look(view.clone(), light);
+            options.parts.light(&mut stage);
             println!(
                 "{} triangles in {} instances of {} meshes",
                 stage.source_triangles(),
@@ -212,6 +230,7 @@ fn main() -> Outcome<()> {
                 bright(&mut stage, &name, &options)?;
             }
             stage.look(view, light);
+            options.parts.light(&mut stage);
             stage.like_a_window(Some(options.parts));
             let mut picture = stage.shown()?;
             for _ in 1..still::SETTLE {

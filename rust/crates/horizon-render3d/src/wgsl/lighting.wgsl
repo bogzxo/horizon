@@ -1,6 +1,6 @@
 // lighting.wgsl: deferred lighting (plan section 7.1). One triangle covers the view and adds to the emissive light that
 // is in the HDR image already, so nothing has to read and write that image at once. The depth test leaves out the sky.
-// Put it after common.wgsl, types.wgsl, shadow.wgsl, froxels.wgsl, brdf.wgsl and the sky's light.wgsl.
+// Put it after common.wgsl, types.wgsl, volumes.wgsl, shadow.wgsl, froxels.wgsl, brdf.wgsl and the sky's light.wgsl.
 struct LightingInputs { gi: u32, capture: u32, pad1: u32, pad2: u32 }   // capture is 1 for a face of a cube, 2 for one of a light probe
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> environment: GpuEnvironment;
@@ -14,6 +14,7 @@ struct LightingInputs { gi: u32, capture: u32, pad1: u32, pad2: u32 }   // captu
 @group(0) @binding(9) var indirect_map: texture_2d<f32>;
 @group(0) @binding(10) var reflection_map: texture_2d<f32>;
 @group(0) @binding(13) var shadow_bits: texture_2d<u32>;             // see shadow_bits.wgsl
+@group(0) @binding(14) var<uniform> probe_volumes: ProbeVolumes;
 @group(1) @binding(0) var<storage, read> lights: array<GpuLight>;
 @group(1) @binding(1) var<storage, read> light_masks: array<u32>;
 @group(1) @binding(2) var brdf_table: texture_2d<f32>;
@@ -73,21 +74,54 @@ fn point_at(pixel: vec2<u32>) -> Point {
     return p;
 }
 
-/// How many of the pixels around one a light reaches, of each light: bit `i` of the five numbers together counts light `i`.
-struct Seen { planes: array<u32, 5>, pixels: f32 }
+/// How many of the pixels around one have a bit, for each of the 32 bits: bit `i` of the numbers together counts bit `i`, those
+/// of `low` for 1, 2, 4 and 8 pixels and that of `all` for 16.
+struct Count { low: vec4<u32>, all: u32 }
+/// The two words of `cs_shadow_bits`, counted, and how many pixels that was.
+struct Seen { first: Count, second: Count, pixels: f32 }
 
-fn count_bits(seen: ptr<function, Seen>, bits: u32) {
-    var carry = bits;
-    for (var i = 0u; i < 5u; i++) {
-        let sum = (*seen).planes[i];
-        (*seen).planes[i] = sum ^ carry;
-        carry &= sum;
-    }
+/// Adds three numbers of one bit for each of the 32 lights: the sums, and what is carried.
+fn add_bits(a: u32, b: u32, c: u32) -> vec2<u32> {
+    let odd = a ^ b;
+    return vec2<u32>(odd ^ c, (a & b) | (odd & c));
 }
-/// The bits of the 4 x 4 pixels around one that lie on the same surface. The depth is linear across a plane on the screen,
-/// so where the surface goes on is known from the pixels beside it.
+/// How many of four words have each bit, as three words for 1, 2 and 4.
+fn count_four(words: vec4<u32>) -> vec3<u32> {
+    let odd = words.xz ^ words.yw;
+    let both = words.xz & words.yw;
+    return vec3<u32>(odd.x ^ odd.y, both.x ^ both.y ^ (odd.x & odd.y), both.x & both.y);
+}
+/// How many of sixteen words have each bit. No loop, because what a loop writes to by its number stays in slow memory.
+fn count_bits(a4: vec4<u32>, b4: vec4<u32>, c4: vec4<u32>, d4: vec4<u32>) -> Count {
+    let a = count_four(a4);
+    let b = count_four(b4);
+    let c = count_four(c4);
+    let d = count_four(d4);
+    let ones = count_four(vec4<u32>(a.x, b.x, c.x, d.x));
+    let twos = count_four(vec4<u32>(a.y, b.y, c.y, d.y));
+    let fours = count_four(vec4<u32>(a.z, b.z, c.z, d.z));
+    // `ones` counts from 1 on, `twos` from 2 on and `fours` from 4 on, so they are added a step apart.
+    let four = add_bits(ones.z, twos.y, ones.y & twos.x);
+    let eight = add_bits(twos.z, fours.y, four.y);
+    let last = four.x & fours.x;
+    return Count(vec4<u32>(ones.x, ones.y ^ twos.x, four.x ^ fours.x, eight.x ^ last), fours.z | eight.y | (eight.x & last));
+}
+/// The words of 2 x 2 pixels, 0 for those that don't count, and how many do.
+struct Four { first: vec4<u32>, second: vec4<u32>, pixels: f32 }
+
+/// Of 2 x 2 pixels, `corner` away from one, those that lie on its surface. The depth is linear across a plane on the screen, so
+/// where the surface goes on is known from the pixels beside it.
+fn four_at(at: vec2<i32>, corner: vec2<i32>, middle: f32, slope: vec2<f32>, off: f32) -> Four {
+    let place = vec2<f32>(at + corner + 1) * view.viewport.zw;
+    let steps = vec2<f32>(corner);
+    let expected = middle + slope.x * (steps.x + vec4<f32>(0.0, 1.0, 1.0, 0.0)) + slope.y * (steps.y + vec4<f32>(1.0, 1.0, 0.0, 0.0));
+    let same = abs(textureGather(depth, nearest, place) - expected) < vec4<f32>(off);
+    let first = select(vec4<u32>(0u), textureGather(0, shadow_bits, nearest, place), same);
+    let second = select(vec4<u32>(0u), textureGather(1, shadow_bits, nearest, place), same);
+    return Four(first, second, dot(vec4<f32>(same), vec4<f32>(1.0)));
+}
+/// The bits of the 4 x 4 pixels around one that lie on the same surface.
 fn seen_around(pixel: vec2<u32>, middle: f32) -> Seen {
-    var seen: Seen;
     let at = vec2<i32>(pixel);
     let sides = vec4<f32>(textureLoad(depth, at + vec2<i32>(1, 0), 0) - middle, middle - textureLoad(depth, at - vec2<i32>(1, 0), 0),
         textureLoad(depth, at + vec2<i32>(0, 1), 0) - middle, middle - textureLoad(depth, at - vec2<i32>(0, 1), 0));
@@ -95,42 +129,32 @@ fn seen_around(pixel: vec2<u32>, middle: f32) -> Seen {
     let off = 0.003 * middle + 0.5 * (abs(slope.x) + abs(slope.y));
     // The middle of an even number of pixels is half a pixel off, and it stays there. If it changed sides from frame to frame,
     // the edges of shadows would swing wherever no TAA takes the mean.
-    let first = vec2<i32>(-1);
-    for (var i = 0; i < 4; i++) {
-        let corner = first + vec2<i32>(i & 1, i >> 1u) * 2;
-        let place = vec2<f32>(at + corner + 1) * view.viewport.zw;
-        let steps = vec2<f32>(corner);
-        let expected = middle + slope.x * (steps.x + vec4<f32>(0.0, 1.0, 1.0, 0.0)) + slope.y * (steps.y + vec4<f32>(1.0, 1.0, 0.0, 0.0));
-        let same = abs(textureGather(depth, nearest, place) - expected) < vec4<f32>(off);
-        let bits = select(vec4<u32>(0u), textureGather(0, shadow_bits, nearest, place), same);
-        count_bits(&seen, bits.x);
-        count_bits(&seen, bits.y);
-        count_bits(&seen, bits.z);
-        count_bits(&seen, bits.w);
-        seen.pixels += dot(vec4<f32>(same), vec4<f32>(1.0));
+    let a = four_at(at, vec2<i32>(-1, -1), middle, slope, off);
+    let b = four_at(at, vec2<i32>(1, -1), middle, slope, off);
+    let c = four_at(at, vec2<i32>(-1, 1), middle, slope, off);
+    let d = four_at(at, vec2<i32>(1, 1), middle, slope, off);
+    let count = count_bits(a.first, b.first, c.first, d.first);
+    var seen = Seen(count, count, a.pixels + b.pixels + c.pixels + d.pixels);
+    // The words differ only where a light passes some of the reads of a pixel, which is at the edges of a few lights.
+    if any(((a.first ^ a.second) | (b.first ^ b.second) | (c.first ^ c.second) | (d.first ^ d.second)) != vec4<u32>(0u)) {
+        seen.second = count_bits(a.second, b.second, c.second, d.second);
     }
     return seen;
 }
+fn count_of(count: Count, slot: u32) -> u32 {
+    return dot((count.low >> vec4<u32>(slot)) & vec4<u32>(1u), vec4<u32>(1u, 2u, 4u, 8u)) + (((count.all >> slot) & 1u) << 4u);
+}
 /// The part of a light that arrives, 0 to 1.
-fn open_to(seen: ptr<function, Seen>, slot: u32) -> f32 {
-    let n = (vec4<u32>((*seen).planes[0], (*seen).planes[1], (*seen).planes[2], (*seen).planes[3]) >> vec4<u32>(slot)) & vec4<u32>(1u);
-    return f32((n.x | (n.y << 1u) | (n.z << 2u) | (n.w << 3u)) + ((((*seen).planes[4] >> slot) & 1u) << 4u)) / max((*seen).pixels, 1.0);
+fn open_to(seen: Seen, slot: u32) -> f32 {
+    return f32(count_of(seen.first, slot) + 2u * count_of(seen.second, slot)) / (max(seen.pixels, 1.0) * f32(LAMP_READS));
 }
 
-/// The part of the sun that arrives. It has several bits, each for other places of the filter.
-fn sun_open(seen: ptr<function, Seen>) -> f32 {
-    var open = 0.0;
-    for (var i = 0u; i < LAMP_SUN_BITS; i++) { open += open_to(seen, LAMP_SUN + i); }
-    return open / f32(LAMP_SUN_BITS);
-}
-
-fn direct(p: Point, noise: vec2<f32>, seen_here: Seen) -> vec3<f32> {
-    var seen = seen_here;
+fn direct(p: Point, noise: vec2<f32>, seen: Seen) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     let to_sun = -environment.sun_direction;
     if any(sky_light.sun > vec3<f32>(0.0)) {
         let spread = sqrt(max(1.0 - environment.sun_cos_radius * environment.sun_cos_radius, 0.0));
-        let open = select(1.0, sun_open(&seen), (environment.flags & SUN_SHADOWS) != 0u);
+        let open = select(1.0, open_to(seen, LAMP_SUN), (environment.flags & SUN_SHADOWS) != 0u);
         if open > 0.0 { sum += answer(p.lit, to_sun, spread) * sky_light.sun * open; }
         // The other side of a leaf has a shadow of its own, and no pixel holds its bit.
         let behind = -dot(p.lit.normal, to_sun);
@@ -145,15 +169,23 @@ fn direct(p: Point, noise: vec2<f32>, seen_here: Seen) -> vec3<f32> {
     let words = (froxel.light_count + 31u) / 32u;
     if words == 0u { return sum; }
     let first = froxel_of(p.position) * 32u;
+    let far = far_inside(p.position);
     for (var word = 0u; word < words; word++) {
         var bits = light_masks[first + word];
+        var given = 0u;
+        if far > 0.0 {
+            given = probe_volumes.given[word >> 2u][word & 3u];
+            if far >= ALL_FAR { bits &= ~given; }
+        }
         while bits != 0u {
             let i = word * 32u + firstTrailingBit(bits);
             bits &= bits - 1u;
+            // The rest of it comes through the probes.
+            let own = select(1.0, 1.0 - far, ((given >> (i & 31u)) & 1u) != 0u);
             let slot = lamp_slots[i];
             let to_light = lights[i].position - p.position;
             if any(p.through > vec3<f32>(0.0)) && dot(p.lit.normal, to_light) < 0.0 {
-                let part = arriving(lights[i], to_light);
+                let part = arriving(lights[i], to_light) * own;
                 if part <= 0.0 { continue; }
                 var lit = 1.0;
                 if slot != LAMP_OPEN {
@@ -163,9 +195,9 @@ fn direct(p: Point, noise: vec2<f32>, seen_here: Seen) -> vec3<f32> {
                 continue;
             }
             var open = 1.0;
-            if slot < LAMP_SUN { open = open_to(&seen, slot); }
+            if slot < LAMP_SUN { open = open_to(seen, slot); }
             if open <= 0.0 { continue; }
-            let part = arriving(lights[i], to_light);
+            let part = arriving(lights[i], to_light) * own;
             if part <= 0.0 { continue; }
             let distance = max(length(to_light), 1.0e-6);
             let spread = min(lights[i].source_radius / distance, 1.0);

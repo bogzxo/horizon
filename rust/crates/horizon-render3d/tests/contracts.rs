@@ -125,11 +125,18 @@ fn gpu_constants_match_wgsl() {
     let rust = constants![
         NONE, VIEW_ORTHO, VIEW_HZB_VALID, VIEW_NO_OCCLUSION, VIEW_COARSER_LEAVES, INSTANCE_VISIBLE, INSTANCE_MIRRORED, INSTANCE_NO_CONE,
         INSTANCE_FORCE_MASKED, INSTANCE_NO_SHADOW, INSTANCE_NO_HOLES, INSTANCE_GLASS, INSTANCE_LEAVES, INSTANCE_SWAYS, INSTANCE_PHASE_SHIFT, INSTANCE_TURN_SHIFT, CLUSTER_SWAYS, CLUSTER_BONES, SWAY_SHIFT, ROOM_SHIFT, INSTANCE_COARSER_SHIFT, INSTANCE_PART,
-        INSTANCE_WHOLE, CLUSTER_MASKED, CLUSTER_BRICKS, PAGE_WORDS, MAX_TRIANGLES, QUEUE_CAP, CLUSTER_CAP, VISIBLE_CAP, REQUEST_CAP,
+        INSTANCE_WHOLE, CLUSTER_MASKED, CLUSTER_BRICKS, CLUSTER_FADES, PAGE_WORDS, MAX_TRIANGLES, QUEUE_CAP, CLUSTER_CAP, VISIBLE_CAP, REQUEST_CAP,
         C_NODES_P1, C_NODES_P2, C_OCCLUDED_INSTANCES, C_CLUSTERS, C_VISIBLE, C_RASTER, C_RASTER_P1, C_OVERFLOW,
         C_REQUESTS, C_TRIANGLES, BIN_OPAQUE, BIN_MASKED, BIN_SOFTWARE,
     ];
     assert_eq!(wgsl, HashMap::from(rust));
+}
+
+/// The cook leaves as many cells empty as makes up for the size the shader draws the full ones in.
+#[test]
+fn cells_of_bricks_are_drawn_as_large_as_the_cook_expects() {
+    let growth = format!("const CELL_GROWTH = {};", horizon_render3d::nanite::brick::CELL_GROWTH);
+    assert!(include_str!("../src/wgsl/brick.wgsl").contains(&growth), "brick.wgsl has no `{growth}`");
 }
 
 const STAGES: [ShaderStages; 5] =
@@ -245,7 +252,7 @@ fn check_bindings(pass: &PassDesc, module: &naga::Module, info: &naga::valid::Fu
 fn every_loop_of_our_own_shaders_is_known_to_end() {
     const MAKERS: [&str; 6] =
         ["cull/mod.rs", "gi/mod.rs", "light/mod.rs", "raster/hardware.rs", "raster/merge.rs", "raster/software.rs"];
-    const LOOPS: [&str; 31] = [
+    const LOOPS: [&str; 35] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -272,20 +279,26 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "while level < SUN_LEVELS - 1u && any(abs(sun_clip(level, position).xy) > vec2<f32>(0.996)) { level++; }",
         "for (var level = first; level < SUN_LEVELS; level++) {",
         // Tries, taps, corners, ways and probes of a cell, in a fixed number.
-        "for (var i = 0; i < 4; i++) {",
         "for (var i = 0u; i < 4u; i++) {",
         "for (var i = 0u; i < 16u; i++) {",
         "for (var round = 0u; round < 2u; round++) {",
+        "for (var round = 0u; round < TRIAL_SOFT_LAMPS; round++) {",
         "for (var i = 0u; i < SAMPLES; i++) {",
-        "for (var i = 0u; i < LAMP_SUN_BITS; i++) {",
+        "for (var i = 0u; i < LAMP_READS; i++) {",
         "for (var probe = 0u; probe < 8u; probe++) {",
         "for (var way = 0u; way < 4u; way++) {",
         "for (var attempt = 0u; attempt < 6u && weight <= 0.0; attempt++) {",
+        "for (var i = 0u; i < 8u && least > 0.0; i++) {",
+        "for (var corner = 0u; corner < 4u; corner++) {",
         // The renderer cuts the number of volumes to `MOST_VOLUMES`.
         "for (var i = 0u; i < probe_volumes.count && rest > 0.001; i++) {",
         // The faces of a probe have a fixed size.
         "for (var block = 0u; block < 1536u; block++) {",
         "for (var pixel = local; pixel < BLOCKS; pixel += 64u) {",
+        // The renderer cuts the number of these to `MAX_LIGHTS` as well.
+        "for (var i = 0u; i < gather.lamp_count; i++) {",
+        // The pixels of a block of 16 x 16.
+        "for (var at = index; at < count; at += 64u) {",
         "for (var i = 1u; i < 64u; i++) {",
         "for (var word = 0u; word < 24u; word++) {",
     ];

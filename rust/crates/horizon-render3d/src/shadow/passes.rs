@@ -10,7 +10,7 @@ use crate::pass::*;
 use crate::raster::geometry_bindings;
 use crate::raster::hardware::{MASKED_MAPS, MASKED_MATERIALS, depth_state};
 use crate::resources::{Gpu, SceneResources, ViewResources};
-use crate::shaders::{COMMON, CULL, GEOMETRY, RASTER, RESOLVE, SHADOW, TYPES, WIND};
+use crate::shaders::{COMMON, CULL, DETAIL, GEOMETRY, RASTER, RESOLVE, SHADOW, TYPES, WIND};
 
 const C: ShaderStages = ShaderStages::COMPUTE;
 const V: ShaderStages = ShaderStages::VERTEX;
@@ -21,8 +21,9 @@ const STORE: &str = include_str!("store.wgsl");
 const PAGES: &[&str] = &[COMMON, VIEWS, STORE, include_str!("pages.wgsl")];
 const CASTERS: &[&str] = &[COMMON, VIEWS, STORE, include_str!("casters.wgsl")];
 const GROUPED: &[&str] = &[COMMON, VIEWS, STORE, include_str!("groups.wgsl")];
+const SWAYS: &[&str] = &[COMMON, GEOMETRY, VIEWS, STORE, include_str!("sways.wgsl")];
 /// The culling shader with the views of the lights where the camera would be.
-const CULLING: &[&str] = &[COMMON, VIEWS, include_str!("lights.wgsl"), CULL, STORE, include_str!("instances.wgsl")];
+const CULLING: &[&str] = &[COMMON, VIEWS, include_str!("lights.wgsl"), DETAIL, CULL, STORE, include_str!("instances.wgsl")];
 const DRAWING: &[&str] = &[COMMON, TYPES, GEOMETRY, WIND, RASTER, RESOLVE, VIEWS, STORE, include_str!("draw.wgsl")];
 
 const fn page_views(stages: ShaderStages) -> BindGroupLayoutEntry {
@@ -51,6 +52,7 @@ const CASTER_LIST: BindGroupLayoutEntry = storage_mut(23, C);
 const ARGS: BindGroupLayoutEntry = storage_mut(24, C);
 const GROUPS: BindGroupLayoutEntry = storage_mut(25, C);
 const MOVES: BindGroupLayoutEntry = storage_mut(26, C);
+const FIELDS: BindGroupLayoutEntry = storage_mut(27, C);
 
 const fn compute(
     entry: &'static str,
@@ -75,6 +77,14 @@ const fn draw(
 ) -> PassDesc {
     PassDesc { kind: PassKind::IndirectDraw, also, ..compute(entry, 8, DRAWING, groups) }
 }
+
+/// The clusters in pages of plants, and the fields made from them.
+const LEANING: &[&[BindGroupLayoutEntry]] = &[
+    PLAIN,
+    &[storage(0, C), storage(1, C), storage(2, C), storage(3, C), storage(4, C)],
+    &[],
+    &[SLOTS, PAIRS, FIELDS],
+];
 
 /// That of geometry.wgsl, then the pairs and the slots.
 const PAIR_GEOMETRY: &[BindGroupLayoutEntry] = &geometry_bindings(V, V);
@@ -184,10 +194,17 @@ pub const PASSES: &[PassDesc] = &[
             &[STATE, PAIRS],
         ],
     ),
+    compute("cs_sway_free", 5, SWAYS, &[PLAIN, &[], &[], &[STATE, MASKS, SLOTS, ORDERS, TABLE]]),
+    compute("cs_sway_give", 4, SWAYS, &[PLAIN, &[], &[], &[STATE, SLOTS, ORDERS, TABLE]]),
+    compute("cs_field_clear", 2, SWAYS, &[PLAIN, &[], &[], &[SLOTS, FIELDS]]),
+    indirect("cs_field_tops", 8, SWAYS, LEANING),
+    indirect("cs_field_sums", 8, SWAYS, LEANING),
+    compute("cs_field_spread", 3, SWAYS, &[PLAIN, &[], &[], &[SLOTS, TABLE, FIELDS]]),
     draw("vs_clear_under", &[], &[DRAW_VIEW, TILES]),
     draw("vs_fill", &["fs_tile"], &[DRAW_VIEW, TILES_FROM]),
     draw("vs_clear", &[], &[DRAW_VIEW, TILES]),
     draw("vs_over", &["fs_tile"], &[DRAW_VIEW, TILES_FROM]),
+    draw("vs_clear_plants", &[], &[DRAW_VIEW, TILES]),
     draw("vs_page", &["fs_page"], &[DRAW_VIEW, PAIR_GEOMETRY]),
     draw("vs_page_masked", &["fs_page_masked"], &[DRAW_VIEW, PAIR_GEOMETRY, MASKED_MATERIALS, MASKED_MAPS]),
     draw("vs_page_one", &["fs_page"], &[DRAW_VIEW, PAIR_GEOMETRY]),
@@ -221,15 +238,24 @@ pub const NODES: usize = 20;
 pub const CLUSTERS: usize = 21;
 pub const EXPAND: usize = 22;
 pub const TRIANGLES: usize = 23;
+/// Places for plants, and how far the wind moves what is in them.
+pub const SWAY_FREE: usize = 24;
+pub const SWAY_GIVE: usize = 25;
+pub const FIELD_CLEAR: usize = 26;
+pub const FIELD_TOPS: usize = 27;
+pub const FIELD_SUMS: usize = 28;
+pub const FIELD_SPREAD: usize = 29;
 /// Under the movers: pages set back to nothing, and pages copied from the atlas.
-pub const CLEAR_UNDER: usize = 24;
-pub const FILL: usize = 25;
+pub const CLEAR_UNDER: usize = 30;
+pub const FILL: usize = 31;
 /// In the atlas: pages set back to nothing, and pages copied from under the movers.
-pub const CLEAR: usize = 26;
-pub const OVER: usize = 27;
+pub const CLEAR: usize = 32;
+pub const OVER: usize = 33;
+/// The same as the first of these for the places of plants.
+pub const CLEAR_PLANTS: usize = 34;
 /// Whole clusters, then triangles of clusters that reach far, then triangles that are cut. Of each the opaque ones
 /// and the masked ones. For both atlases.
-pub const DRAWS: usize = 28;
+pub const DRAWS: usize = 35;
 
 pub enum Pipeline {
     Compute(wgpu::ComputePipeline),
@@ -375,6 +401,7 @@ impl<'a> Resources<'a> {
             (3, 24) => &pool.args,
             (3, 25) => &pool.groups,
             (3, 26) => &pool.moves,
+            (3, 27) => &pool.fields,
             other => unreachable!("{} has no {other:?}", PASSES[stage].entry),
         };
         buffer.as_entire_binding()

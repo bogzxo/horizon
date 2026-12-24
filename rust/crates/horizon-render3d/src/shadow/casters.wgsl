@@ -29,7 +29,9 @@ fn caster(index: u32) -> Caster {
         key = vec2<u32>(mix_in(key.x, instances[pose].entity, 0x9e3779b1u), mix_in(key.y, instances[pose].entity, 0x85ebca77u));
         return Caster(to_world(world, instances[pose].world[0].xyz), key.x | 1u, to_world_extent(world, instances[pose].world[1].xyz), key.y);
     }
-    return Caster(to_world(world, meshes[mesh].bounds_center), key.x | 1u, to_world_extent(world, meshes[mesh].half_extent), key.y);
+    var extent = meshes[mesh].half_extent;
+    if (instances[index].flags & INSTANCE_SWAYS) != 0u && (meshes[mesh].flags & CLUSTER_SWAYS) != 0u { extent += sway_room_of(meshes[mesh].flags); }
+    return Caster(to_world(world, meshes[mesh].bounds_center), key.x | 1u, to_world_extent(world, extent), key.y);
 }
 
 @compute @workgroup_size(64)

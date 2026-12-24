@@ -12,7 +12,7 @@ use horizon::core::threading::WorkScheduler;
 use horizon::layout::Style;
 use horizon::prelude::*;
 use horizon::render3d::nanite::CookOptions;
-use horizon::render3d::{DebugView, Settings3D, Stats3D};
+use horizon::render3d::{DebugView, Settings3D, Stats3D, trial};
 use horizon::scene::{Spatial, Transform3D};
 use horizon::scene3d::{Meshes3D, Pipeline3D};
 use horizon::ui::{
@@ -57,10 +57,14 @@ enum Knob {
     Budget,
     /// Metres, as a power of two. The right end is no such distance.
     Distance,
+    /// One of [`trial::ALL`]. The left end is what the engine did before.
+    Trial(usize),
 }
 
 impl Knob {
-    const ALL: [Self; 3] = [Self::Error, Self::Budget, Self::Distance];
+    fn all() -> impl Iterator<Item = Self> {
+        [Self::Error, Self::Budget, Self::Distance].into_iter().chain((0..trial::ALL.len()).map(Self::Trial))
+    }
 
     /// The ends, the step and where it stands at first.
     fn range(self) -> [f32; 4] {
@@ -68,6 +72,10 @@ impl Knob {
             Self::Error => [-4.0, 1.0, 0.25, 0.0],
             Self::Budget => [50.0, 1550.0, 50.0, 1550.0],
             Self::Distance => [0.0, 7.5, 0.5, 7.5],
+            Self::Trial(at) => {
+                let [min, max, step] = trial::ALL[at].range;
+                [min, max, step, trial::ALL[at].get()]
+            }
         }
     }
 
@@ -77,6 +85,7 @@ impl Knob {
             Self::Error => settings.threshold_px = (-value).exp2(),
             Self::Budget => settings.triangle_budget = if off { 0 } else { value as u32 * 1000 },
             Self::Distance => settings.detail_distance = if off { 0.0 } else { value.exp2() },
+            Self::Trial(at) => trial::ALL[at].set(value),
         }
     }
 
@@ -87,6 +96,7 @@ impl Knob {
             Self::Budget => format!("Triangle budget: {}", grouped(settings.triangle_budget.into())),
             Self::Distance if settings.detail_distance == 0.0 => "Coarser with distance: no".into(),
             Self::Distance => format!("Coarser from {:.1} m on", settings.detail_distance),
+            Self::Trial(at) => format!("Trial {}: {}", trial::ALL[at].name, trial::ALL[at].get()),
         }
     }
 }
@@ -149,7 +159,9 @@ struct Viewer {
     ui: Ui,
     numbers: WidgetId,
     /// The label and the slider of each.
-    knobs: [(Knob, WidgetId, WidgetId); 3],
+    knobs: Vec<(Knob, WidgetId, WidgetId)>,
+    /// Where the sliders of [`trial::ALL`] stood in the last frame.
+    trials: Vec<f32>,
     clock: Clock,
     walk: Option<Going>,
     /// What the last walk took.
@@ -297,7 +309,7 @@ impl Viewer {
         };
         ui.set_style(help, style);
         let mut row = 0.0;
-        let knobs = Knob::ALL.map(|knob| {
+        let knobs = Knob::all().map(|knob| {
             let at = |down: f32, size: Vec2| Style {
                 position: vec2(-SLIDERS.x + 12.0, 22.0 + SLIDERS.y * row + down),
                 anchor: Origin::TopRight,
@@ -317,6 +329,7 @@ impl Viewer {
             row += 1.0;
             (knob, label, slider)
         });
+        let knobs = knobs.collect();
         let first = &show.cameras[0];
         Self {
             fly: Fly::towards(first.from, first.to),
@@ -338,6 +351,7 @@ impl Viewer {
             ui,
             numbers,
             knobs,
+            trials: trial::ALL.iter().map(|switch| switch.get()).collect(),
             clock: Clock { since: Instant::now(), frames: 0 },
             walk: None,
             walked: vec![],
@@ -534,9 +548,16 @@ impl Viewer {
     /// Takes what the sliders say into the settings of the next frame.
     fn turn_knobs(&mut self, ctx: &mut SceneContext<'_>) {
         let Some(pipeline) = ctx.resources.get_mut::<Pipeline3D>() else { return };
-        for (knob, label, slider) in self.knobs {
+        for &(knob, label, slider) in &self.knobs {
             if let Some(slider) = self.ui.get_mut::<Slider>(slider) {
-                knob.set(slider.value, &mut pipeline.settings);
+                match knob {
+                    // A file or a variable can set it as well, and then the slider follows.
+                    Knob::Trial(at) if slider.value == self.trials[at] => slider.value = trial::ALL[at].get(),
+                    _ => knob.set(slider.value, &mut pipeline.settings),
+                }
+                if let Knob::Trial(at) = knob {
+                    self.trials[at] = slider.value;
+                }
             }
             let text = knob.text(&pipeline.settings);
             if let Some(label) = self.ui.get_mut::<Label>(label) {
@@ -724,7 +745,7 @@ impl Scene for Viewer {
     fn draw(&mut self, ctx: &mut SceneContext<'_>, frame: &mut Frame) {
         let panel = Rect::new(12.0, 12.0, 400.0, 20.0 + 19.0 * self.lines.max(4) as f32);
         frame.ui_canvas.rounded_rect(panel, 8.0, Color::rgba(0.0, 0.0, 0.0, 0.55));
-        let sliders = Rect::new(ctx.viewport.right() - SLIDERS.x, 12.0, SLIDERS.x - 12.0, 18.0 + SLIDERS.y * 3.0);
+        let sliders = Rect::new(ctx.viewport.right() - SLIDERS.x, 12.0, SLIDERS.x - 12.0, 18.0 + SLIDERS.y * self.knobs.len() as f32);
         frame.ui_canvas.rounded_rect(sliders, 8.0, Color::rgba(0.0, 0.0, 0.0, 0.55));
         frame.draw_ui(&mut self.ui);
     }

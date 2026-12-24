@@ -9,21 +9,24 @@ pub(crate) mod tests;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2};
 use horizon_graphics::own_shader;
-use horizon_nanite::gpu::{GpuEnvironment, GpuFroxelView, GpuLight, GpuView, SUN_SHADOWS};
+use horizon_nanite::gpu::{GpuEnvironment, GpuFroxelView, GpuLight, GpuView, INSTANCE_SWAYS, SUN_SHADOWS};
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess, TextureViewDimension};
 
 use crate::capture::view_slots;
 use crate::frame::FrameContext;
+use crate::gi::GpuVolumes;
+use crate::late::Late;
 use crate::pass::*;
 use crate::resources::{FROXELS, Gpu, MAX_LIGHTS, SceneResources, Target, storage_buffer, uniform_buffer};
-use crate::shaders::{COMMON, LIGHTING, LIGHTS, SHADOW, TYPES};
+use crate::shaders::{COMMON, LIGHTING, LIGHTS, SHADOW, TYPES, VOLUMES};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::atmosphere::{Atmosphere, linear_sampler};
 use crate::sky::{GpuSkyLight, SKY_LIGHT, TABLE_FORMAT, begin_over_hdr, bind, filtering, over_hdr, texture_smooth};
-use crate::{Projection3D, View3D};
+use crate::{Projection3D, RenderWorld3D, View3D};
 
 /// The grid of the light masks. A pass that reads them declares `froxel` and calls `froxel_of`.
 pub const FROXEL_GRID: &str = include_str!("froxels.wgsl");
+pub const ARRIVING: &str = include_str!("arriving.wgsl");
 /// The answer of a surface to light, without bindings.
 pub const BRDF: &str = include_str!("brdf.wgsl");
 const SHADOW_BITS: &str = include_str!("shadow_bits.wgsl");
@@ -48,8 +51,8 @@ const TABLE: usize = 1;
 const LIT: usize = 2;
 const BITS: usize = 3;
 
-/// A bit a light, of the lights that reach a pixel.
-const BITS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
+/// Two bits a light, of the lights that reach a pixel.
+const BITS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
 
 pub const PASSES: &[PassDesc] = &[
     PassDesc {
@@ -73,7 +76,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &["fs_lighting"],
         kind: PassKind::Draw,
         max_storage: 6,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, BRDF, SKY_LIGHT, LIGHTING],
+        shader: &[COMMON, TYPES, VOLUMES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, LIGHTING],
         groups: &[
             &[
                 uniform::<GpuView>(0, F),
@@ -88,6 +91,7 @@ pub const PASSES: &[PassDesc] = &[
                 texture_smooth(9, F, FLAT),
                 texture_smooth(10, F, FLAT),
                 texture_uint(13, F),
+                uniform::<GpuVolumes>(14, F),
             ],
             &[storage(0, F), storage(1, F), texture_smooth(2, F, FLAT), filtering(3, F), storage(4, F), NEAREST],
             &[uniform::<GpuSkyLight>(0, F), texture_smooth(1, F, FLAT)],
@@ -99,7 +103,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 5,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, SHADOW_BITS],
+        shader: &[COMMON, TYPES, VOLUMES, SHADOW, FROXEL_GRID, SHADOW_BITS],
         groups: &[
             &[
                 uniform::<GpuView>(0, C),
@@ -107,7 +111,9 @@ pub const PASSES: &[PassDesc] = &[
                 uniform::<GpuFroxelView>(2, C),
                 texture_depth(4, C),
                 texture_uint(6, C),
+                texture_load(7, C),
                 storage_texture(12, C, StorageTextureAccess::WriteOnly, BITS_FORMAT),
+                uniform::<GpuVolumes>(14, C),
             ],
             &[storage(0, C), storage(1, C), storage(4, C)],
             &[],
@@ -170,11 +176,11 @@ struct SceneGroups {
 }
 
 /// `LAMP_*` in shadow.wgsl.
-const LAMP_SUN: u32 = 28;
+const LAMP_SUN: u32 = 31;
 const LAMP_OPEN: u32 = 32;
 const LAMP_ALONE: u32 = 33;
 
-/// The bit of each light with shadows in the image of `cs_shadow_bits`. Two lights that can reach the same point never have
+/// The slot of each light with shadows in the image of `cs_shadow_bits`. Two lights that can reach the same point never have
 /// the same one.
 struct LampSlots {
     /// One word a light.
@@ -193,7 +199,7 @@ impl LampSlots {
         Self { buffer, slots: Vec::with_capacity(room), made_for: Vec::with_capacity(room), any: false }
     }
 
-    /// Lights that stay where they are keep their bits, and cost nothing.
+    /// Lights that stay where they are keep their slots, and cost nothing.
     fn update(&mut self, gpu: &Gpu, lights: &[GpuLight]) {
         let lights = lights.iter().take(MAX_LIGHTS as usize);
         let shape = |l: &GpuLight| {
@@ -211,7 +217,7 @@ impl LampSlots {
     }
 }
 
-/// Gives each sphere the first bit that none before it has which it touches.
+/// Gives each sphere the first slot that none before it has which it touches.
 fn assign_slots(spheres: &[[f32; 4]], slots: &mut Vec<u32>) {
     slots.clear();
     for [x, y, z, range] in spheres {
@@ -229,17 +235,50 @@ fn assign_slots(spheres: &[[f32; 4]], slots: &mut Vec<u32>) {
     }
 }
 
+fn compute(gpu: &Gpu, at: usize, layouts: &[wgpu::BindGroupLayout], constants: &[(&str, f64)]) -> wgpu::ComputePipeline {
+    let pass = &PASSES[at];
+    gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(pass.entry),
+        layout: Some(&pass.pipeline_layout(&gpu.device, layouts)),
+        module: &own_shader(&gpu.device, pass.module()),
+        entry_point: Some(pass.entry),
+        compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
+        cache: None,
+    })
+}
+
+/// What reads shadows.
+struct Shadowed {
+    lit: wgpu::RenderPipeline,
+    bits: wgpu::ComputePipeline,
+}
+
+impl Shadowed {
+    fn new(gpu: &Gpu, layouts: &[Vec<wgpu::BindGroupLayout>], constants: &[(&str, f64)]) -> Self {
+        // The sky has depth 0, and the triangle lies there too. The shader says how much of what is in the image stays.
+        let (behind, kept) = (wgpu::CompareFunction::Less, wgpu::BlendFactor::SrcAlpha);
+        let module = own_shader(&gpu.device, PASSES[LIT].module());
+        Self {
+            lit: over_hdr(gpu, &PASSES[LIT], &module, &layouts[LIT], behind, kept, constants),
+            bits: compute(gpu, BITS, &layouts[BITS], constants),
+        }
+    }
+}
+
 pub struct Light {
     layouts: Vec<Vec<wgpu::BindGroupLayout>>,
     masks: wgpu::ComputePipeline,
-    lit: wgpu::RenderPipeline,
-    bits: wgpu::ComputePipeline,
+    still: Shadowed,
+    /// The same with the shadows of plants that sway.
+    swaying: Late<Shadowed>,
     slots: LampSlots,
     table: wgpu::TextureView,
     /// Fills the table, once.
     make_table: Option<(wgpu::ComputePipeline, wgpu::BindGroup)>,
     sampler: wgpu::Sampler,
     nearest: wgpu::Sampler,
+    /// For a view without light probes.
+    no_volumes: wgpu::Buffer,
     atmosphere: Atmosphere,
     views: Vec<Option<ViewGroup>>,
     scene: Option<SceneGroups>,
@@ -250,18 +289,6 @@ pub struct Light {
 impl Light {
     pub fn new(gpu: &Gpu) -> Self {
         let layouts: Vec<_> = PASSES.iter().map(|pass| pass.bind_group_layouts(&gpu.device)).collect();
-        let compute = |at: usize| {
-            let pass = &PASSES[at];
-            let module = own_shader(&gpu.device, pass.module());
-            gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(pass.entry),
-                layout: Some(&pass.pipeline_layout(&gpu.device, &layouts[at])),
-                module: &module,
-                entry_point: Some(pass.entry),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        };
         let table = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("BRDF table"),
             size: wgpu::Extent3d { width: TABLE_SIZE, height: TABLE_SIZE, depth_or_array_layers: 1 },
@@ -277,17 +304,16 @@ impl Light {
         });
         let table = table.create_view(&Default::default());
         let into_table = bind(gpu, "BRDF table", &layouts[TABLE][0], &[(0, BindingResource::TextureView(&table))]);
-        // The sky has depth 0, and the triangle lies there too. The shader says how much of what is in the image stays.
-        let (behind, kept) = (wgpu::CompareFunction::Less, wgpu::BlendFactor::SrcAlpha);
         Self {
-            masks: compute(MASKS),
-            bits: compute(BITS),
+            masks: compute(gpu, MASKS, &layouts[MASKS], &[]),
+            still: Shadowed::new(gpu, &layouts, &[]),
+            swaying: Late::default(),
             slots: LampSlots::new(gpu),
-            lit: over_hdr(gpu, &PASSES[LIT], &own_shader(&gpu.device, PASSES[LIT].module()), &layouts[LIT], behind, kept),
-            make_table: Some((compute(TABLE), into_table)),
+            make_table: Some((compute(gpu, TABLE, &layouts[TABLE], &[]), into_table)),
             table,
             sampler: linear_sampler(gpu),
             nearest: gpu.device.create_sampler(&wgpu::SamplerDescriptor { label: Some("nearest"), ..Default::default() }),
+            no_volumes: uniform_buffer(gpu, "no probe volumes", size_of::<GpuVolumes>() as u64),
             atmosphere: Atmosphere::new(gpu),
             views: vec![],
             scene: None,
@@ -296,9 +322,15 @@ impl Light {
         }
     }
 
-    /// What the sky needs, ahead of the first frame with one.
-    pub fn make(&mut self, gpu: &Gpu) {
+    /// What the sky needs, ahead of the first frame with one, and what plants need if there are some or `always`.
+    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, always: bool) {
         self.atmosphere.make(gpu);
+        let sways = world.instances.iter().any(|instance| instance.flags & INSTANCE_SWAYS != 0);
+        self.swaying.prepare(always || sways, || Shadowed::new(gpu, &self.layouts, WITH_PLANTS));
+    }
+
+    pub fn is_making(&self) -> bool {
+        self.swaying.is_making()
     }
 
     fn view_group(&self, ctx: &FrameContext<'_>) -> ViewGroup {
@@ -312,13 +344,16 @@ impl Light {
         });
         let inputs = uniform_buffer(gpu, "lighting inputs", size_of::<LightingInputs>() as u64);
         let bits = Target::new(gpu, "lights that reach a pixel", targets.size, 1, BITS_FORMAT, wgpu::TextureUsages::STORAGE_BINDING);
+        let volumes = targets.volumes.as_ref().unwrap_or(&self.no_volumes);
         let to_bits = [
             (0, targets.uniform.as_entire_binding()),
             (1, scene.environment.as_entire_binding()),
             (2, scene.froxel_view.as_entire_binding()),
             (4, TextureView(&targets.depth.view)),
             (6, TextureView(&targets.gb_normal.view)),
+            (7, TextureView(&targets.gb_params.view)),
             (12, TextureView(&bits.view)),
+            (14, volumes.as_entire_binding()),
         ];
         let entries = [
             (0, targets.uniform.as_entire_binding()),
@@ -333,6 +368,7 @@ impl Light {
             (9, TextureView(&targets.indirect)),
             (10, TextureView(&targets.reflections)),
             (13, TextureView(&bits.view)),
+            (14, volumes.as_entire_binding()),
         ];
         let group = bind(gpu, "lighting view", &self.layouts[LIT][0], &entries);
         let bits = bind(gpu, "lights that reach a pixel", &self.layouts[BITS][0], &to_bits);
@@ -420,12 +456,21 @@ impl Light {
         let for_probe = ctx.view_index == ctx.world.views.len();
         let capture = if ctx.targets.capture { 1 + u32::from(for_probe) } else { 0 };
         ctx.write(&view.inputs, bytemuck::bytes_of(&LightingInputs { gi, capture, pad: [0; 2] }));
+        let mut shadowed = &self.still;
+        ctx.scene.finds_plants &= crate::trial::PLANT_SHADOWS.on();
+        if ctx.scene.plants_sway && crate::trial::PLANT_SHADOWS.on() {
+            let layouts = self.layouts.clone();
+            if let Some(swaying) = self.swaying.get(ctx.gpu, move |gpu| Shadowed::new(gpu, &layouts, WITH_PLANTS)) {
+                shadowed = swaying;
+                ctx.scene.finds_plants = true;
+            }
+        }
         let sun = ctx.environment().flags & SUN_SHADOWS != 0;
         if sun || self.slots.any {
             let mut pass = ctx
                 .encoder
                 .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("shadow bits"), timestamp_writes: None });
-            pass.set_pipeline(&self.bits);
+            pass.set_pipeline(&shadowed.bits);
             pass.set_bind_group(0, &view.bits, &[]);
             pass.set_bind_group(1, &scene.bits_lights, &[]);
             pass.set_bind_group(3, &scene.bits_shadows, &[]);
@@ -433,7 +478,7 @@ impl Light {
             pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
         }
         let mut pass = begin_over_hdr(ctx.encoder, ctx.targets, "lighting");
-        pass.set_pipeline(&self.lit);
+        pass.set_pipeline(&shadowed.lit);
         pass.set_bind_group(0, &view.group, &[]);
         pass.set_bind_group(1, &scene.lights, &[]);
         pass.set_bind_group(2, sky, &[]);

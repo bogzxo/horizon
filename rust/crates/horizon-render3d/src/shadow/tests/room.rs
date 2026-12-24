@@ -98,7 +98,7 @@ pub fn near_joints(world: &RenderWorld3D, count: usize, reach: f32) -> Vec<Recei
     }
     found
 }
-fn in_view(world: &RenderWorld3D, position: Vec3) -> bool {
+pub fn in_view(world: &RenderWorld3D, position: Vec3) -> bool {
     let view = &world.views[0];
     let crate::Projection3D::Perspective { fov } = view.camera.projection else { return false };
     let half = (fov.to_radians() * 0.5).tan();

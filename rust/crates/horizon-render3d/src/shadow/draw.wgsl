@@ -25,6 +25,12 @@ struct MaskedPageOut {
 fn atlas_size(under: bool) -> vec2<f32> {
     return vec2<f32>(select(vec2<u32>(shadows.columns, shadows.rows), vec2<u32>(shadows.under_columns, shadows.under_rows), under) * PAGE);
 }
+/// Where the plants of a slot are drawn, in pages: a place of their own, or among the rest when there is none.
+fn corner_of_plants(slot: u32) -> vec2<u32> {
+    let place = page_slots_drawn[SWAY_OF + slot].page;
+    let at = select(place - 1u, slot, place == 0u);
+    return vec2<u32>(at % shadows.columns, at / shadows.columns);
+}
 fn corner_of(slot: u32, under: bool) -> vec2<u32> {
     if !under { return vec2<u32>(slot % shadows.columns, slot / shadows.columns); }
     let place = under_in(page_slots_drawn[slot]) - 1u;
@@ -43,6 +49,17 @@ fn tile(vertex: u32, instance: u32, ways: u32, under: bool) -> vec4<f32> {
 @vertex
 fn vs_clear(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> @builtin(position) vec4<f32> {
     return tile(vertex, instance, 1u << DRAW_WHOLE, false);
+}
+/// The same for the places of plants that are drawn.
+@vertex
+fn vs_clear_plants(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> @builtin(position) vec4<f32> {
+    let entry = drawn_order[O_DRAWN + instance];
+    let slot = entry & 4095u;
+    let is_still = (((1u << DRAW_WHOLE) | (1u << DRAW_BUILD)) >> (entry >> 12u)) & 1u;
+    if is_still == 0u || page_slots_drawn[SWAY_OF + slot].page == 0u { return OUTSIDE; }
+    let corner = corner_of_plants(slot) + vec2<u32>((0x1au >> vertex) & 1u, (0x34u >> vertex) & 1u);
+    let at = vec2<f32>(corner * PAGE) / atlas_size(false);
+    return vec4<f32>(at.x * 2.0 - 1.0, 1.0 - at.y * 2.0, 0.0, 1.0);
 }
 @vertex
 fn vs_clear_under(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> @builtin(position) vec4<f32> {
@@ -75,7 +92,8 @@ fn window_of(pulled: Pulled) -> Window {
     let page = page_slots_drawn[pulled.slot].page - 1u;
     let view_number = view_of(page);
     let place = place_of(view_number, page);
-    let corner = corner_of(pulled.slot, pulled.under);
+    var corner = corner_of(pulled.slot, pulled.under);
+    if pulled.sways { corner = corner_of_plants(pulled.slot); }
     let size = atlas_size(pulled.under);
     let side = f32(place.z * PAGE);
     let shift = side + 2.0 * (vec2<f32>(corner * PAGE) - vec2<f32>(place.xy * PAGE));
@@ -90,22 +108,25 @@ fn into_atlas(window: Window, world: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(clip.xy * window.scale + window.offset * clip.w, z, clip.w);
 }
 
-struct Pulled { item: GpuVisibleCluster, data: u32, corners: vec3<u32>, slot: u32, material: u32, under: bool }
+struct Pulled { item: GpuVisibleCluster, data: u32, corners: vec3<u32>, slot: u32, material: u32, under: bool, sways: bool }
 fn pull_listed(place: u32) -> Pulled {
     let listed = page_pairs[listed_at(place)];
     return pull_page(page_pairs[FAR_PAIRS + (listed >> 7u)], listed & 127u);
 }
 fn pull_page(pair: u32, index: u32) -> Pulled {
     var item = visible_clusters[pair & 0x7ffffu];
+    let moves = (item.instance & MOVER) != 0u;
     item.instance &= (1u << VIEW_SHIFT) - 1u;
+    let sways = !moves && (shadows.flags & FLAG_PLANTS) != 0u && (instances[item.instance].flags & INSTANCE_SWAYS) != 0u
+        && (headers[item.cluster].layout_bits & CLUSTER_SWAYS) != 0u;
     let slot = (pair & ~PAIR_UNDER) >> PAIR_SLOT;
     let under = (pair & PAIR_UNDER) != 0u;
-    if index >= triangle_count(item.cluster) { return Pulled(item, NONE, vec3<u32>(0u), slot, 0u, under); }
+    if index >= triangle_count(item.cluster) { return Pulled(item, NONE, vec3<u32>(0u), slot, 0u, under, sways); }
     let data = cluster_data(item.cluster);
     let t = triangle(item.cluster, data, index);
     var corners = t.vertices;
     if (instances[item.instance].flags & INSTANCE_MIRRORED) != 0u { corners = corners.xzy; }
-    return Pulled(item, data, corners, slot, instances[item.instance].material_base + t.material_slot, under);
+    return Pulled(item, data, corners, slot, instances[item.instance].material_base + t.material_slot, under, sways);
 }
 const OUTSIDE = vec4<f32>(2.0, 2.0, 0.0, 1.0);
 

@@ -4,11 +4,11 @@
 /// Goes in front of everything else in a module with task or mesh shaders.
 pub const ENABLE_MESH_SHADER: &str = "enable wgpu_mesh_shader;\n";
 
-/// Joins modules into one source.
+/// Joins modules into one source, each as [`trial`](crate::trial) wants it.
 pub fn compose(modules: &[&str]) -> String {
     let mut out = String::with_capacity(modules.iter().map(|m| m.len() + 1).sum());
     for module in modules {
-        out.push_str(module);
+        out.push_str(&crate::trial::text(module));
         out.push('\n');
     }
     out
@@ -16,6 +16,8 @@ pub fn compose(modules: &[&str]) -> String {
 
 pub const COMMON: &str = include_str!("wgsl/common.wgsl");
 pub const TYPES: &str = include_str!("wgsl/types.wgsl");
+/// Goes in front of `CULL` and of `BRICK`.
+pub const DETAIL: &str = include_str!("wgsl/detail.wgsl");
 pub const CULL: &str = include_str!("wgsl/cull.wgsl");
 pub const ARGS: &str = include_str!("wgsl/args.wgsl");
 pub const HZB: &str = include_str!("wgsl/hzb.wgsl");
@@ -28,6 +30,7 @@ pub const RESOLVE: &str = include_str!("wgsl/resolve.wgsl");
 pub const CLASSIFY: &str = include_str!("wgsl/classify.wgsl");
 pub const PROTOTYPE: &str = include_str!("wgsl/prototype.wgsl");
 pub const SHADE: &str = include_str!("wgsl/shade.wgsl");
+pub const DRIFT: &str = include_str!("wgsl/drift.wgsl");
 pub const GROUND: &str = include_str!("wgsl/ground.wgsl");
 pub const SOFTWARE: &str = include_str!("wgsl/software.wgsl");
 pub const BRICK: &str = include_str!("wgsl/brick.wgsl");
@@ -44,6 +47,7 @@ pub const TAA: &str = include_str!("wgsl/taa.wgsl");
 pub const BLOOM: &str = include_str!("wgsl/bloom.wgsl");
 pub const EXPOSURE: &str = include_str!("wgsl/exposure.wgsl");
 pub const TONE_MAP: &str = include_str!("wgsl/tone_map.wgsl");
+pub const VOLUMES: &str = include_str!("wgsl/volumes.wgsl");
 pub const GI: &str = include_str!("wgsl/gi.wgsl");
 pub const GI_SCREEN: &str = include_str!("wgsl/gi_screen.wgsl");
 pub const PROBE: &str = include_str!("wgsl/probe.wgsl");

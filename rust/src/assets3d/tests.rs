@@ -20,7 +20,7 @@ use crate::physics3d::{Filter, Physics3D};
 use crate::render3d::{KeptLight, LightStore};
 use crate::render3d::api::{CookedTexture, TextureFormat3D};
 use crate::render3d::nanite::format::hash_matches;
-use crate::render3d::nanite::gpu::PAGE_BYTES;
+use crate::render3d::nanite::gpu::{CLUSTER_BRICKS, PAGE_BYTES};
 use crate::render3d::nanite::mesh3d::import::{ImportedImage, ImportedMesh, ImportedModel, ImportedNode, ImportedSkin};
 use crate::render3d::nanite::mesh3d::rig::{Between, Clip, Influence, Keys, Track};
 use crate::render3d::nanite::mesh3d::{TriMesh, primitives};
@@ -414,6 +414,53 @@ fn unused_files_leave_the_cache_after_a_month() {
     // It is simply cooked again.
     cook(&mut service, file("b.obj")).unwrap();
     assert_eq!(service.stats().meshes_cooked, 1);
+}
+
+/// From far away a bush is made of bricks, and what is empty in the texture of its leaves is empty there too.
+#[test]
+fn bricks_of_a_bush_know_the_holes_of_its_leaves() {
+    let project = Project::new();
+    let mut leaves = String::from("mtllib a.mtl\nusemtl leaf\n");
+    // Leaves on the one side of the bush show the left half of the picture, and those on the other side its right half.
+    for (from, to) in [(0.1, 0.4), (0.6, 0.9)] {
+        leaves += &format!("vt {from} 0\nvt {to} 0\nvt {to} 1\nvt {from} 1\n");
+    }
+    for leaf in 0..20_000 {
+        // Spread evenly over a ball, each turned another way.
+        let part = |step: f32| (leaf as f32 * step).fract() * 2.0 - 1.0;
+        let middle = Vec3::new(part(0.7549), part(0.5698), part(0.4302));
+        let turn = Quat::from_euler(glam::EulerRot::XYZ, part(0.618) * 3.0, part(0.414) * 3.0, part(0.732) * 3.0);
+        for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            let at = middle.normalize_or_zero() * middle.length().min(1.0) + turn * Vec3::new(x, y, 0.0) * 0.03;
+            leaves += &format!("v {} {} {}\n", at.x, at.y, at.z);
+        }
+        leaves += if middle.x < 0.0 { "f -4/1 -3/2 -2/3 -1/4\n" } else { "f -4/5 -3/6 -2/7 -1/8\n" };
+    }
+    project.write("a.obj", leaves);
+    project.write("a.mtl", "newmtl leaf\nmap_Kd a.png\nmap_d a.png\n");
+    let mut service = project.service();
+    // How far the finest bricks reach along x, with all of the picture empty, its left half, and nothing.
+    let [none, half, all] = [64, 32, 0].map(|empty| {
+        let picture =
+            image::RgbaImage::from_fn(64, 64, |x, _| image::Rgba([40, 90, 20, if x < empty { 0 } else { 255 }]));
+        let mut bytes = std::io::Cursor::new(vec![]);
+        picture.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        project.write("a.png", bytes.into_inner());
+        service.changed(&AssetPath::new("a.png"));
+        let cooked = cook(&mut service, file("a.obj")).unwrap();
+        let mesh = NaniteMesh::read(&std::fs::read(&cooked.file).unwrap()).unwrap();
+        let bricks = mesh.clusters.iter().filter(|cluster| cluster.layout_bits & CLUSTER_BRICKS != 0);
+        let finest = bricks.clone().map(|cluster| cluster.self_error).fold(f32::MAX, f32::min);
+        let reach = bricks.filter(|cluster| cluster.self_error == finest).map(|cluster| {
+            let (middle, half) = (cluster.cull_center[0], cluster.half_extent[0]);
+            [middle - half, middle + half]
+        });
+        reach.reduce(|a, b| [a[0].min(b[0]), a[1].max(b[1])])
+    });
+    println!("bricks from {none:?} for empty leaves, {half:?} for half of them, {all:?} for whole ones");
+    assert_eq!(none, None);
+    let (half, all) = (half.unwrap(), all.unwrap());
+    assert!(all[0] < -0.9 && all[1] > 0.9 && half[0] > -0.3 && half[1] > 0.9);
 }
 
 /// Programs of several versions share a cache.

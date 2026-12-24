@@ -1,9 +1,11 @@
-// gather.wgsl: from the six faces around a probe to what is kept of it (plan section 7.3). `faces` is what face.wgsl wrote.
-struct Gather {                       // 96 bytes, uniform
+// gather.wgsl: from the six faces around a probe to what is kept of it (plan section 7.3). `faces` is what face.wgsl wrote. Put it
+// after common.wgsl, types.wgsl and arriving.wgsl.
+struct Gather {                       // 112 bytes, uniform
     to_world: mat3x4<f32>,            // from the grid, as in gi.wgsl
     moved: vec3<f32>, first: u32,     // how far the probe is from its place in the grid; the first of its volume
     counts: vec3<u32>, index: u32,    // probes along each axis; its own number
     cell: vec3<u32>, slot: u32,       // where it is in the grid; where its answer goes
+    lamp_count: u32, pad0: u32, pad1: u32, pad2: u32,
 }
 struct Answer {                       // 144 bytes
     // Share of directions with backs; distance of the nearest back and front; the mean light from everywhere, any unit.
@@ -18,6 +20,7 @@ struct Answer {                       // 144 bytes
 @group(0) @binding(2) var light: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(3) var<storage, read_write> sight: array<u32>;
 @group(0) @binding(4) var<storage, read_write> answers: array<Answer>;
+@group(0) @binding(5) var<storage, read> lamps: array<GpuLight>;     // the fixed ones that reach the volume, in the world
 
 const SIDE = 64u;
 const BLOCKS = 24576u;
@@ -25,7 +28,7 @@ const PANES = 36864u;
 const NOWHERE = 1.0e9;
 const HALF_TURN = 3.14159265;
 const PROBE_SCALE = 16.0;
-const COLUMNS = 64u;                  // tiles in a row of `light`
+const COLUMNS = 64u;                  // tiles in a row of each half of `light`
 
 /// Also for places up to a texel beyond the edge, which are those on the other half of the same edge.
 fn from_square(place: vec2<f32>) -> vec3<f32> {
@@ -95,6 +98,30 @@ fn cs_probe_light(@builtin(local_invocation_id) texel: vec3<u32>) {
     sum /= all;
     let tile = vec2<u32>(gather.index % COLUMNS, gather.index / COLUMNS) * 8u;
     textureStore(light, tile + texel.xy, vec4<f32>(min(sum.rgb * (HALF_TURN / PROBE_SCALE), vec3<f32>(60000.0)), sum.a));
+    let direct = from_lamps(normal, behind) / PROBE_SCALE;
+    textureStore(light, tile + vec2<u32>(COLUMNS * 8u, 0u) + texel.xy, vec4<f32>(min(direct, vec3<f32>(60000.0)), 0.0));
+}
+
+/// Metres around a lamp in which things belong to it. The probe sees the lamp's own glass or shade there.
+const LAMP_SHADE = 0.3;
+
+/// Lux of the fixed lamps on a surface with this normal, `behind` metres behind the probe. The probe stands for the surface, so what
+/// the probe can't see gives no light.
+fn from_lamps(normal: vec3<f32>, behind: f32) -> vec3<f32> {
+    let home = to_world(gather.to_world, vec3<f32>(gather.cell)) + gather.moved;
+    var sum = vec3<f32>(0.0);
+    for (var i = 0u; i < gather.lamp_count; i++) {
+        let from_probe = lamps[i].position - home;
+        let to_lamp = from_probe + normal * behind;
+        let facing = dot(normal, to_lamp);
+        if facing <= 0.0 { continue; }
+        let part = arriving(lamps[i], to_lamp);
+        if part <= 0.0 { continue; }
+        let long = length(from_probe);
+        if lamps[i].shadow != 0u && long > 0.01 && long > reach(from_probe, 0u) * 1.01 + lamps[i].source_radius + LAMP_SHADE { continue; }
+        sum += lamps[i].color * (part * facing / max(length(to_lamp), 1.0e-4));
+    }
+    return sum;
 }
 
 /// How far one can see from the probe along a way. Across a plane one over the depth is linear in the picture, so between

@@ -173,6 +173,18 @@ impl MaterialTable {
         self.runs[id as usize].materials.iter().any(|place| class(place) == CLASS_GLASS)
     }
 
+    /// What shows of an instance with this run, for the grass on it: of ground with layers the one that is `part`, or its base, and of
+    /// anything else the first material. `None` where the ground has no material.
+    pub fn earth(&self, RunId(id): RunId, part: u8) -> Option<u32> {
+        let run = &self.runs[id as usize].materials;
+        let grounds = run.iter().map(|place| &self.materials[*place as usize]);
+        let Some(ground) = grounds.into_iter().find(|material| material.shader_class == CLASS_GROUND) else {
+            return run.first().copied();
+        };
+        let layers = [ground.reserved[usize::from(part).min(3)], ground.reserved[0]];
+        layers.into_iter().find(|layer| *layer >= 0.0).map(|layer| layer as u32)
+    }
+
     fn new_run(&mut self, materials: &[u32]) -> u32 {
         let start = self.gaps.get_mut(materials.len()).and_then(Vec::pop).unwrap_or_else(|| {
             let start = self.instance_materials.len();
@@ -522,6 +534,9 @@ mod tests {
         let numbers = entry(&table, a).reserved;
         assert_eq!((numbers[1], numbers[3]), (-1.0, -1.0));
         assert_eq!(table.materials[numbers[0] as usize], colored(0.1));
+        let [base, red, green] = [0, 1, 2].map(|part| table.earth(a, part));
+        assert_eq!((base, green), (Some(numbers[0] as u32), Some(numbers[2] as u32)));
+        assert_eq!(red, base, "a layer that isn't there shows the base");
         // Another size of a picture is written where the layer is, and the ground stays what it was.
         let b = table.acquire([ground(0.5, 2)].into_iter());
         assert_eq!((a, table.materials.len()), (b, 3));

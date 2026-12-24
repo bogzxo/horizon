@@ -215,6 +215,8 @@ pub struct Passes {
     pub glass: glass::Glass,
     pub grass: grass::Grass,
     pub debug: debug::Debug,
+    /// Of the shaders of light, post and light probes, for `renew`.
+    prints: [u64; 3],
 }
 
 impl Passes {
@@ -239,6 +241,7 @@ impl Passes {
             glass: glass::Glass::new(gpu),
             grass: grass::Grass::new(gpu),
             debug: debug::Debug::new(gpu),
+            prints: [light::PASSES, post::PASSES, gi::PASSES].map(crate::trial::print),
         }
     }
 
@@ -252,16 +255,32 @@ impl Passes {
             join(|| raster.hardware.make(gpu, choice.hardware), || raster.software.make(gpu, choice.software));
             raster.merge.make(gpu, choice.software);
         };
-        let two = || join(|| self.light.make(gpu), || self.debug.make(gpu));
+        let two = || join(|| self.light.make(gpu, world, all), || self.debug.make(gpu));
         let three = || join(|| self.shadow.make(gpu, scene, view.settings.shadow_pool), || self.gi.make(gpu, world));
         let four = || join(|| self.glass.make(gpu, world, all), || self.probe.make(gpu, view, all));
         let five = || join(|| self.fog.make(gpu, &sampler, world, all), || self.grass.make(gpu, world, all));
         join(one, || join(two, || join(three, || join(four, five))));
     }
 
+    /// Makes the passes again whose shaders are others than they were, see [`trial`](crate::trial). The other passes take new
+    /// shaders only when the program starts.
+    pub(crate) fn renew(&mut self, gpu: &Gpu) {
+        let now = [light::PASSES, post::PASSES, gi::PASSES].map(crate::trial::print);
+        let was = std::mem::replace(&mut self.prints, now);
+        if now[0] != was[0] {
+            self.light = light::Light::new(gpu);
+        }
+        if now[1] != was[1] {
+            self.post = post::Post::new(gpu);
+        }
+        if now[2] != was[2] {
+            self.gi.renew();
+        }
+    }
+
     /// Whether a part of the picture is missing because its pipelines are still being made.
     pub fn is_making(&self) -> bool {
-        self.glass.is_making() || self.probe.is_making() || self.fog.is_making() || self.grass.is_making()
+        self.light.is_making() || self.glass.is_making() || self.probe.is_making() || self.fog.is_making() || self.grass.is_making()
     }
 
     /// One step. Tests can record any part of the frame with it.

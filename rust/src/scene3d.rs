@@ -21,6 +21,8 @@ mod meshes;
 mod painted;
 #[cfg(not(target_arch = "wasm32"))]
 mod pack;
+#[cfg(not(target_arch = "wasm32"))]
+mod shine;
 mod ring;
 mod textures;
 mod uses;
@@ -35,8 +37,11 @@ pub use link::{SceneRenderer3D, WorldFrame3D};
 pub(crate) use link::Making3D;
 #[cfg(not(target_arch = "wasm32"))]
 pub use pack::{CookedGame, cook_game};
+#[cfg(not(target_arch = "wasm32"))]
+pub use shine::{FinishedLight, LightProgress, finish_light};
 pub use meshes::{MeshLibrary3D, MeshState3D, Meshes3D, ReadyMesh3D};
 
+use crate::components3d::{ByHand3D, Quality3D};
 use crate::render3d::{DebugView, GpuLayer, Settings3D};
 
 /// The layer an engine draws its 3D scene into.
@@ -124,8 +129,14 @@ impl StartWithRenderer3D {
 /// show what the renderer did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Pipeline3D {
-    /// For a scene whose environment and scripts ask for no quality of their own.
+    /// For a scene for which nobody has chosen a quality. While there is no `Pipeline3D`, the graphics card decides, see
+    /// [`Quality3D::for_card`](crate::components3d::Quality3D::for_card).
     pub settings: Settings3D,
+    /// What the player has chosen, as in a menu. It goes before the quality of the scene, and a script's
+    /// `pipeline3d.set_preset` before it. It can change at any time, and the next frame follows.
+    pub quality: Quality3D,
+    /// Single values that the player has set beside it.
+    pub by_hand: ByHand3D,
     pub debug: DebugView,
     pub freeze_culling: bool,
     /// Measures the GPU time of every step, see [`Stats3D::gpu_ms`](crate::render3d::Stats3D::gpu_ms). A frame then

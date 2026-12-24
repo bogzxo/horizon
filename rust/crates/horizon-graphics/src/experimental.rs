@@ -1,4 +1,4 @@
-//! One of the two places with unsafe code, next to src/trusted.rs. See `unsafe_is_only_where_it_is_allowed`.
+//! One of the places with unsafe code, next to src/trusted.rs and src/card.rs. See `unsafe_is_only_where_it_is_allowed`.
 #![allow(unsafe_code)]
 
 /// Turns on wgpu's experimental features for a device. Only `GraphicsDevice::request_3d_with` calls

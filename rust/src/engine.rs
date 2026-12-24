@@ -2351,7 +2351,13 @@ impl GameEngine {
 
     #[cfg(feature = "nanite")]
     fn extract_3d(&mut self, i: usize, frame: &mut Frame) {
-        let pipeline = self.resources.get::<crate::scene3d::Pipeline3D>().cloned().unwrap_or_default();
+        use crate::components3d::Quality3D;
+        let pipeline = self.resources.get::<crate::scene3d::Pipeline3D>().cloned();
+        let for_card = match self.resources.get::<crate::graphics::Card>() {
+            Some(card) if pipeline.is_none() => Quality3D::for_card(card),
+            _ => Quality3D::Auto,
+        };
+        let pipeline = pipeline.unwrap_or_default();
         let layer = &mut self.scenes.layers[i];
         layer.scene3d.set_library(self.resources.get::<crate::scene3d::Meshes3D>());
         let starts = self.resources.contains::<crate::scene3d::StartWithRenderer3D>();
@@ -2364,10 +2370,10 @@ impl GameEngine {
             let asked = layer.world.resources.get::<crate::gameplay::Pipeline3D>().copied().unwrap_or_default();
             // Who looks for a fault from outside sees what they asked for.
             let debug = if pipeline.debug == Default::default() { asked.debug_view } else { pipeline.debug };
-            (asked.preset.map_or_else(Default::default, Into::into), debug)
+            (asked.preset.map_or(pipeline.quality, Into::into), debug)
         };
         #[cfg(not(feature = "scripting"))]
-        let (quality, debug) = (Default::default(), pipeline.debug);
+        let (quality, debug) = (pipeline.quality, pipeline.debug);
         let pixels = |logical: f32| (logical * frame.scale_factor).round() as u32;
         layer.scene3d.set_time(layer.time);
         let view = crate::scene3d::ViewRequest3D {
@@ -2376,6 +2382,8 @@ impl GameEngine {
             camera: None,
             settings: pipeline.settings,
             quality,
+            by_hand: pipeline.by_hand,
+            for_card,
             detail: None,
             debug,
             freeze_culling: pipeline.freeze_culling,

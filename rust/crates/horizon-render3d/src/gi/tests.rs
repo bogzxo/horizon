@@ -29,8 +29,8 @@ fn layouts_match_wgsl() {
         assert_eq!(found, offsets, "{name}: WGSL is on the left");
     };
     check(&PASSES[LOOKUP], "ProbeVolume", size_of::<GpuVolume>(), &[0, 48, 96, 108, 112, 124, 128, 132, 136, 140]);
-    check(&PASSES[LOOKUP], "ProbeVolumes", size_of::<GpuVolumes>(), &[0, 4, 8, 12, 16, 28, 32]);
-    check(&PASSES[LIGHT], "Gather", size_of::<GpuGather>(), &[0, 48, 60, 64, 76, 80, 92]);
+    check(&PASSES[LOOKUP], "ProbeVolumes", size_of::<GpuVolumes>(), &[0, 4, 8, 12, 16, 28, 32, 48, 176]);
+    check(&PASSES[LIGHT], "Gather", size_of::<GpuGather>(), &[0, 48, 60, 64, 76, 80, 92, 96, 100, 104, 108]);
     check(&PASSES[LIGHT], "Answer", 144, &[0, 4, 8, 12, 16, 28, 32, 44, 48]);
     assert_eq!(offset_of!(GpuVolumes, tiles), 4);
 }
@@ -761,6 +761,88 @@ fn small_things_that_changed_cost_few_probes_of_a_file() {
     });
 }
 
+/// A scene that starts at noon with a hall under the open sky, a cellar below it and a room with a lamp far away, all in one
+/// volume. Nobody may see the light of the sky or of the hall in the cellar while its probes have no light, and the room around
+/// the camera has its light long before all probes have theirs.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn the_room_around_the_camera_is_lit_first() {
+    Rig::each(module_path!(), "the_room_around_the_camera_is_lit_first", |rig| {
+        let mut paper = noon();
+        let (hall, cellar) =
+            ((Vec3::new(-3.0, 0.0, -3.0), Vec3::new(3.0, 3.0, 3.0)), (Vec3::new(-3.0, -3.0, -3.0), Vec3::new(3.0, -0.3, 3.0)));
+        paper.blocks = walls(cellar.0, cellar.1, 0.3);
+        // The hall has no roof.
+        paper.blocks.extend(walls(hall.0, hall.1, 0.3).into_iter().enumerate().filter(|(at, _)| *at != 1).map(|(_, wall)| wall));
+        let lamp_room = (Vec3::new(-3.0, -3.0, 18.0), Vec3::new(3.0, 0.0, 24.0));
+        paper.blocks.extend(walls(lamp_room.0, lamp_room.1, 0.3));
+        paper.lamps = vec![(Vec3::new(0.5, -0.8, 21.0), Vec3::new(900.0, 700.0, 400.0))];
+        paper.volumes = vec![LightProbeVolume { spacing: 1.4, ..volume(Vec3::new(-3.5, -3.5, -3.5), Vec3::new(3.5, 3.5, 24.5)) }];
+        let mean = |lux: &[Vec3]| lux.iter().map(|l| l.dot(LUMA)).sum::<f32>() / lux.len() as f32;
+        let most = |lux: &[Vec3]| lux.iter().map(|l| l.dot(LUMA)).fold(0.0, f32::max);
+        for (name, from, to) in [
+            ("cellar", Vec3::new(2.4, -1.2, 2.4), Vec3::new(-2.0, -2.2, -2.0)),
+            ("lamp", Vec3::new(2.4, -1.2, 23.4), Vec3::new(-2.0, -2.2, 19.0)),
+        ] {
+            let mut stage = paper.stage(&rig, looking(from, to));
+            // As many as a game draws.
+            stage.world.views[0].settings.light_probe_faces = 6;
+            let (mut seen, mut frames, mut begun) = (vec![], 0, None);
+            let mut worst = (0.0, 0, None);
+            while frames < 6_000 {
+                run(&rig, &mut stage, 1);
+                frames += 1;
+                let ([_, left, faces, _], dark) = (stage.passes.gi.counts(), stage.passes.gi.probes_dark());
+                // The eye jumps to what it sees until then, and never again.
+                assert!(!stage.targets.begins || begun.is_none(), "it begins again after {frames} frames");
+                if !stage.targets.begins && begun.is_none() {
+                    begun = Some(dark);
+                }
+                // The first frames have neither walls nor shadows.
+                if faces > 0 && dark > 0 {
+                    let now = texels(&rig, &stage.targets.indirect);
+                    seen.push((mean(&now), most(&now), dark));
+                    if most(&now) > worst.0 {
+                        worst = (most(&now), dark, now.iter().position(|l| l.dot(LUMA) == most(&now)));
+                    }
+                } else if dark == 0 && !seen.is_empty() {
+                    // What comes now is tested elsewhere.
+                    stage.world.views[0].settings.light_probe_faces = 384;
+                }
+                if !seen.is_empty() && left == 0 {
+                    break;
+                }
+            }
+            run(&rig, &mut stage, 40);
+            let end = lux(&rig, &stage, &format!("first_{name}"));
+            let (all, [end_mean, end_most]) = (stage.passes.gi.counts()[0], [mean(&end), most(&end)]);
+            let brightest = seen.iter().map(|(_, most, _)| *most).fold(0.0, f32::max);
+            let there = seen.iter().position(|(mean, ..)| (mean / end_mean.max(1.0) - 1.0).abs() < 0.25);
+            let dark_then = there.map_or(0, |at| seen[at].2);
+            println!(
+                "{:6} {name}: at most {brightest:.1} lux while it starts, {end_most:.1} at the end; near its {end_mean:.1} in the mean after {there:?} of {} frames, with {dark_then} of {all} probes still dark",
+                rig.name, seen.len()
+            );
+            println!("{:6} {name}: brightest {worst:?}, lux, dark probes and pixel of {}", rig.name, stage.targets.size[0]);
+            assert!(stage.passes.gi.probes_left() == 0, "{frames}");
+            assert!(begun.is_some_and(|dark| (1..all).contains(&dark)), "{begun:?} of {all} were dark when it had begun");
+            // Nor does it when a volume comes in the middle of a game.
+            stage.world.light_probes.push(volume(Vec3::new(-3.0, -3.0, 40.0), Vec3::new(3.0, 0.0, 46.0)));
+            for _ in 0..5 {
+                run(&rig, &mut stage, 1);
+                assert!(stage.passes.gi.probes_dark() > 0 && !stage.targets.begins);
+            }
+            if name == "cellar" {
+                // Outside are about 100,000 lux.
+                assert!(brightest < 20.0, "{brightest}");
+            } else {
+                assert!(brightest < end_most * 1.5, "{brightest} and {end_most}");
+                assert!(dark_then > all / 2, "{dark_then} of {all}");
+            }
+        }
+    });
+}
+
 /// A lamp goes to three times its strength, and no pixel gets there in steps that show.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
@@ -1273,8 +1355,10 @@ fn light_on_its_way_is_waited_for() {
         let files = Arc::new(Files::default());
         let mut published = start(files.clone());
         let all = go(&mut published, 5_000);
-        run(&rig, &mut published, 10);
-        assert!(all > 0 && files.0.lock().unwrap().len() == 1);
+        // The first light of a probe takes 20 frames to come in.
+        run(&rig, &mut published, 30);
+        // The light, and the list of the lamps it was found with.
+        assert!(all > 0 && files.0.lock().unwrap().len() == 2);
         let network = || Arc::new(Network { files: files.clone(), ..Default::default() });
 
         let net = network();
@@ -1284,6 +1368,20 @@ fn light_on_its_way_is_waited_for() {
         net.arrived.store(true, Relaxed);
         assert_eq!(go(&mut page, 5_000), 0, "finished light is drawn again");
         assert!(page.passes.gi.probes_left() == 0 && light(&page) == light(&published));
+
+        // A flame burns there, and it is never as bright as it was for the publisher.
+        let net = network();
+        let mut page = start(net.clone());
+        page.world.lights[0].color = page.world.lights[0].color.map(|c| c * 1.2);
+        assert_eq!(go(&mut page, 5), 0, "probes are drawn although the list of the lamps is on its way");
+        net.arrived.store(true, Relaxed);
+        let mut flame = 0;
+        for frame in 0..60 {
+            let strength = if frame % 2 == 0 { 1.2 } else { 1.1 };
+            page.world.lights[0].color = published.world.lights[0].color.map(|c| c * strength);
+            flame += go(&mut page, 1);
+        }
+        assert!(flame == 0 && light(&page) == light(&published), "{flame} faces beside a flame");
 
         // Another light while the file is still on its way. It arrives, and is of no use any more.
         let net = network();
@@ -1357,6 +1455,182 @@ fn a_flame_lets_the_probes_rest() {
     });
 }
 
+/// Written out without loops, a pixel finds the same light in its probes.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn probes_are_asked_without_a_loop_for_the_same_light() {
+    use crate::trial::SIGHT;
+    Rig::each(module_path!(), "probes_are_asked_without_a_loop_for_the_same_light", |rig| {
+        for (name, (paper, camera)) in [("cornell", cornell()), ("window", window_room()), ("street", street())] {
+            let mut stage = paper.stage(&rig, camera);
+            bake(&rig, &mut stage);
+            let loops = lux(&rig, &stage, &format!("{name}_sight_0"));
+            let mean = loops.iter().map(|l| l.dot(LUMA)).sum::<f32>() / loops.len() as f32;
+            for way in [1.0, 2.0] {
+                SIGHT.set(way);
+                run(&rig, &mut stage, 2);
+                let straight = lux(&rig, &stage, &format!("{name}_sight_{way}"));
+                SIGHT.set(SIGHT.usual);
+                // The light itself eases for ever in its last bits, and half floats round.
+                let most = loops.iter().zip(&straight).map(|(a, b)| (*a - *b).abs().dot(LUMA) / (a.dot(LUMA) + mean * 0.1)).fold(0.0, f32::max);
+                println!("{:6} {name}, sight {way}: {:.3} % off at most", rig.name, most * 100.0);
+                assert!(most < 0.02, "{name} {way}: {most}");
+            }
+        }
+    });
+}
+
+/// With pixels that take turns the light of a picture at rest is the same, and while the camera moves nobody sees who had no turn.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn pixels_that_take_turns_have_the_light_of_their_places() {
+    use crate::trial::{SHARE, SHARE_PART};
+    Rig::each(module_path!(), "pixels_that_take_turns_have_the_light_of_their_places", |rig| {
+        let (paper, camera) = window_room();
+        let mut stage = paper.stage(&rig, camera);
+        bake(&rig, &mut stage);
+        // A step to the side and a turn of the head, frame after frame. Gives the last picture.
+        let walk = |stage: &mut Stage, frames: u32| {
+            for frame in 0..=frames {
+                let view = &mut stage.world.views[0];
+                view.previous = view.camera;
+                view.camera = Camera {
+                    position: camera.position + Vec3::X * 0.02 * frame as f32,
+                    rotation: Quat::from_rotation_y(0.006 * frame as f32) * camera.rotation,
+                    ..camera
+                };
+                run(&rig, stage, 1);
+            }
+            lux(&rig, stage, &format!("turns_{frames}_{}_{}", SHARE.get(), SHARE_PART.get()))
+        };
+        for frames in [0, 40] {
+            SHARE.set(0.0);
+            let all = walk(&mut stage, frames);
+            let mean = all.iter().map(|l| l.dot(LUMA)).sum::<f32>() / all.len() as f32;
+            for part in [2.0, 4.0] {
+                (SHARE.set(1.0), SHARE_PART.set(part));
+                if frames == 0 {
+                    run(&rig, &mut stage, 20);
+                }
+                let turns = walk(&mut stage, frames);
+                let mut others: Vec<_> =
+                    all.iter().zip(&turns).map(|(a, b)| (*a - *b).abs().dot(LUMA) / (a.dot(LUMA) + mean * 0.1)).collect();
+                others.sort_by(f32::total_cmp);
+                let [most, whole] = [others[others.len() * 99 / 100], others.iter().sum::<f32>() / others.len() as f32];
+                println!("{:6} {frames} frames, one of {part}: {:.2} % off for 99 of 100 pixels, {:.2} % in the mean", rig.name, most * 100.0, whole * 100.0);
+                let allowed = if frames == 0 { [0.02, 0.005] } else { [0.12, 0.02] };
+                assert!(most < allowed[0] && whole < allowed[1], "{most} {whole}");
+            }
+            (SHARE.set(SHARE.usual), SHARE_PART.set(SHARE_PART.usual));
+        }
+    });
+}
+
+/// A long hall with fixed lamps, from its end. Whether the far ones shine by themselves or through the probes is hard to see: no lamp
+/// counts twice and none is missing. One that a script turns down shines by itself in the same frame.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn far_lamps_shine_through_the_probes() {
+    use crate::trial::{LAMPS_FADE, LAMPS_FAR};
+    Rig::each(module_path!(), "far_lamps_shine_through_the_probes", |rig| {
+        let (low, high) = (Vec3::new(-2.0, 0.0, -36.0), Vec3::new(2.0, 3.0, 0.0));
+        let mut paper = Paper { blocks: walls(low, high, 0.3), volumes: vec![volume(low, high)], ..Default::default() };
+        paper.lamps = (0..7).map(|at| (Vec3::new(0.3, 2.4, -3.0 - 5.0 * at as f32), Vec3::new(600.0, 500.0, 350.0))).collect();
+        let mut stage = paper.stage(&rig, looking(Vec3::new(0.0, 1.6, -0.5), Vec3::new(0.0, 1.2, -30.0)));
+        for lamp in &mut stage.world.lights {
+            lamp.range = 9.0;
+        }
+        bake(&rig, &mut stage);
+        run(&rig, &mut stage, 80);
+        let size = stage.targets.size;
+        let camera = stage.world.views[0].camera;
+        // The light that surfaces from some metres on send to the eye, the mean of it and of how far two pictures are apart.
+        let far: Vec<usize> = (0..(size[0] * size[1]) as usize)
+            .filter(|pixel| paper.seen(&camera, size, *pixel).is_some_and(|(far, ..)| (8.0..30.0).contains(&far)))
+            .collect();
+        let picture = |stage: &Stage| -> Vec<f32> {
+            let all = texels(&rig, &stage.targets.hdr.view);
+            far.iter().map(|pixel| all[*pixel].dot(LUMA)).collect()
+        };
+        let mean = |light: &[f32]| light.iter().sum::<f32>() / light.len() as f32;
+        let own = picture(&stage);
+        LAMPS_FAR.set(4.0);
+        LAMPS_FADE.set(1.5);
+        run(&rig, &mut stage, 2);
+        let through = picture(&stage);
+        let apart = own.iter().zip(&through).map(|(a, b)| (a - b).abs()).sum::<f32>() / own.iter().sum::<f32>();
+        let ratio = mean(&through) / mean(&own);
+        println!("{:6} the far lamps give {ratio:.3} times their light through the probes, a pixel is {apart:.3} off", rig.name);
+        assert!((ratio - 1.0).abs() < 0.1, "a lamp is missing or counts twice: {ratio}");
+        assert!(apart < 0.25, "{apart}");
+
+        // All of them go out. A hall with their light in the probes only would stay as bright as it was.
+        let lamps = stage.world.lights.clone();
+        stage.world.lights.iter_mut().for_each(|lamp| lamp.color = [0.0; 3]);
+        run(&rig, &mut stage, 90);
+        let dark = mean(&picture(&stage)) / mean(&own);
+        println!("{:6} {dark:.4} of it is left after they went out", rig.name);
+        assert!(dark < 0.05, "{dark}");
+        // They come back and shine by themselves until they have been as they are for some time.
+        stage.world.lights = lamps;
+        run(&rig, &mut stage, 90);
+        assert_eq!(stage.passes.gi.work.as_ref().unwrap().given().0[0][0], 0);
+        run(&rig, &mut stage, 700);
+        assert_eq!(stage.passes.gi.work.as_ref().unwrap().given(), ([[0x7f, 0, 0, 0], [0; 4], [0; 4], [0; 4], [0; 4], [0; 4], [0; 4], [0; 4]], 1.0));
+        let again = mean(&picture(&stage)) / mean(&own);
+        assert!((again - 1.0).abs() < 0.1, "{again}");
+        LAMPS_FAR.set(LAMPS_FAR.usual);
+        LAMPS_FADE.set(LAMPS_FADE.usual);
+    });
+}
+
+/// A player chooses a quality with light probes in a scene that had none. The shade keeps the light of the sky until all probes
+/// have theirs, and is never black. A scene that begins is dark until then, or not, by `first_light` in trial.rs.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn shade_is_never_black_when_probes_are_turned_on() {
+    use crate::trial::FIRST_LIGHT;
+    Rig::each(module_path!(), "shade_is_never_black_when_probes_are_turned_on", |rig| {
+        let (paper, camera) = street();
+        let start = |gi: GiMode| {
+            let mut stage = paper.stage(&rig, camera);
+            let settings = &mut stage.world.views[0].settings;
+            (settings.gi, settings.light_probe_faces, settings.taa, settings.auto_exposure) = (gi, 6, false, false);
+            stage
+        };
+        // The darkest tenth of the picture is the shade.
+        let shade = |stage: &Stage| {
+            let mut all: Vec<f32> = texels(&rig, &stage.targets.hdr.view).iter().map(|l| l.dot(LUMA)).collect();
+            all.sort_by(f32::total_cmp);
+            let tenth = all.len() / 10;
+            all[..tenth].iter().sum::<f32>() / tenth as f32
+        };
+        let darkest = |stage: &mut Stage, frames: u32| {
+            let one = |_| {
+                run(&rig, stage, 1);
+                shade(stage)
+            };
+            (0..frames).map(one).fold(f32::INFINITY, f32::min)
+        };
+        let mut stage = start(GiMode::Sky);
+        run(&rig, &mut stage, 10);
+        let before = shade(&stage);
+        stage.world.views[0].settings.gi = GiMode::Probes;
+        let least = darkest(&mut stage, 60);
+        bake(&rig, &mut stage);
+        let least = least.min(darkest(&mut stage, 60));
+        let after = shade(&stage);
+        println!("{:6} the shade has {before:.3} without probes, {after:.3} with them, and {least:.3} at least on the way", rig.name);
+        assert!(least > before.min(after) * 0.9, "{least}");
+
+        FIRST_LIGHT.set(1.0);
+        let least = darkest(&mut start(GiMode::Probes), 30);
+        FIRST_LIGHT.set(FIRST_LIGHT.usual);
+        println!("{:6} a scene that begins has {least:.3} at least", rig.name);
+        assert!(least > before.min(after) * 0.5, "{least}");
+    });
+}
+
 /// Two rooms with a volume and a lamp in each. Whatever is done to one of them, nothing is drawn again in the other one, neither
 /// now nor at the next start.
 #[test]
@@ -1403,13 +1677,15 @@ fn each_volume_keeps_its_own_light() {
             let field = stage.passes.gi.field.as_ref().unwrap();
             let own = field.grids[volume].first..field.grids[volume].first + field.grids[volume].len();
             let (places, light) = found(&rig, stage, field);
-            let probe = |at: usize| (at as u32 / (COLUMNS * TILE) / TILE) * COLUMNS + at as u32 % (COLUMNS * TILE) / TILE;
+            let row = 2 * COLUMNS * TILE;
+            let probe = |at: usize| (at as u32 / row / TILE) * COLUMNS + at as u32 % row / TILE % COLUMNS;
             let light = light.into_iter().enumerate().map(|(at, l)| (probe(at), l));
             let light: Vec<_> = light.filter(|(at, _)| own.contains(at)).map(|(at, l)| (at - own.start, l)).collect();
             (places[own.start as usize..own.end as usize].to_vec(), light)
         };
         let count = |stage: &Stage| stage.passes.gi.field.as_ref().unwrap().grids.iter().map(Grid::len).collect::<Vec<_>>();
-        let files_now = || kept.0.lock().unwrap().len();
+        // Without the lists of lamps, which have files of their own.
+        let files_now = || kept.0.lock().unwrap().values().filter(|file| file.starts_with(b"HLIGHT")).count();
         // Probes of a volume that stand outside of its room, where they had to go to get out of the wall. Nobody knows that the
         // walls of the other room end the light of its lamp, so they are drawn again with it.
         let outside = |stage: &Stage, volume: usize| {

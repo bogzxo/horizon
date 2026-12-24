@@ -6,7 +6,7 @@
 //! Commands: `report` draws the path and writes `report_<scene>.txt`, and a picture of each view. `pictures`
 //! writes only the pictures. `check` draws each view twice and fails if a pixel differs. `steps` looks for a step
 //! that shows when the detail changes under a moving camera, and fails if there is one. `levels` needs no GPU and says
-//! what each shape costs at which distance.
+//! what each shape costs at which distance, or each model of `model=<file>`, where `#` and a name pick a part.
 //!
 //! Settings: `bare` for a report without pictures, `scene=meadow|forest|street|all`, `project=<the Bistro show folder>` for the street,
 //! `size=2560x1440`, `frames=1200`, `wind=0.4` from 0 to 1, `gi=sky|probes` (without it, probes if the show has boxes of them),
@@ -49,13 +49,14 @@ mod run {
     use std::path::{Path, PathBuf};
     use std::time::Instant;
 
-    use horizon::assets3d::{CookService, CookState, MeshSource};
+    use horizon::assets3d::{AssetPath, CookService, CookState, MeshSource};
     use horizon::core::threading::WorkScheduler;
     use horizon::render3d::nanite::CookOptions;
+    use horizon::render3d::nanite::gpu::CLUSTER_BRICKS;
 
     use crate::Outcome;
     use crate::stage::{Options, Stage};
-    use crate::world::{self, SECONDS, Sizes, World};
+    use crate::world::{self, SECONDS, Sizes, Source, World};
 
     #[derive(PartialEq)]
     enum Command {
@@ -74,6 +75,7 @@ mod run {
         scene: String,
         frames: u32,
         bare: bool,
+        models: Vec<String>,
         options: Options,
         sizes: Sizes,
     }
@@ -87,7 +89,7 @@ mod run {
             Some("check") => Command::Check,
             Some("steps") => Command::Steps,
             Some("levels") => Command::Levels,
-            _ => return Err("plants3d report|pictures|check|steps|levels plants=<folder> [project=<folder>] out=<folder>".into()),
+            _ => return Err("plants3d report|pictures|check|steps|levels plants=<folder>|model=<file> [project=<folder>] out=<folder>".into()),
         };
         let mut settings = Settings {
             command,
@@ -97,6 +99,7 @@ mod run {
             scene: "all".into(),
             frames: 1200,
             bare: false,
+            models: vec![],
             options: Options {
                 vulkan: false,
                 size: [2560, 1440],
@@ -117,6 +120,7 @@ mod run {
                 Some(("software", pixels)) => settings.options.software = Some(pixels.parse()?),
                 Some(("plants", path)) => settings.plants = Some(path.into()),
                 Some(("project", path)) => settings.project = Some(path.into()),
+                Some(("model", path)) => settings.models.push(path.into()),
                 Some(("out", path)) => settings.out = path.into(),
                 Some(("scene", name)) if ["meadow", "forest", "street", "all"].contains(&name) => {
                     settings.scene = name.into();
@@ -167,10 +171,10 @@ mod run {
     }
 
     /// What each shape costs at which distance, for a whole pixel of error.
-    fn levels(scene: &World, height: u32) -> Outcome<()> {
-        let mut service = CookService::new(&scene.sources.first().ok_or("no meshes")?.root, WorkScheduler::new(3));
-        let pixels = height as f32 / (2.0 * (scene.fov.to_radians() / 2.0).tan());
-        for source in &scene.sources {
+    fn levels(sources: &[Source], fov: f32, height: u32) -> Outcome<()> {
+        let pixels = height as f32 / (2.0 * (fov.to_radians() / 2.0).tan());
+        for source in sources {
+            let mut service = CookService::new(&source.root, WorkScheduler::new(3));
             let ticket = service.request(MeshSource::File(source.file.clone()), CookOptions::default());
             let mesh = loop {
                 match service.state(ticket) {
@@ -183,8 +187,21 @@ mod run {
             for distance in [0.0, 10.0, 20.0, 40.0, 80.0, 160.0, 320.0, 640.0, 1e9f32] {
                 let error = distance / pixels;
                 let drawn = mesh.clusters().iter().filter(|c| c.self_error <= error && c.parent_error > error);
-                let (clusters, triangles) = drawn.fold((0, 0), |(c, t), of| (c + 1, t + u32::from(of.counts[1])));
-                println!("  {distance:>10} m, off by {:8.1} mm: {clusters:>6} clusters, {triangles:>7} triangles", error * 1e3);
+                let (mut clusters, mut bricks, mut triangles) = (0, 0, 0);
+                for cluster in drawn {
+                    clusters += 1;
+                    if cluster.layout_bits & CLUSTER_BRICKS != 0 {
+                        // Its triangles are there to be read, and never drawn.
+                        bricks += 1;
+                    } else {
+                        triangles += u32::from(cluster.counts[1]);
+                    }
+                }
+                println!(
+                    "  {distance:>10} m, off by {:8.1} mm: {clusters:>6} clusters, {bricks:>6} of them bricks, \
+                     {triangles:>7} triangles",
+                    error * 1e3
+                );
             }
         }
         Ok(())
@@ -228,6 +245,14 @@ mod run {
         most
     }
 
+    /// How far apart two walks are after their first picture, for each block in the mean of all the others. A change that
+    /// goes over slowly is still small there, while a jump is nearly done.
+    fn drifts(walk: &[([u32; 2], Vec<u8>)], other: &[([u32; 2], Vec<u8>)]) -> Vec<f32> {
+        let apart: Vec<Vec<f32>> = walk.iter().zip(other).map(|(a, b)| differences(a.0, &a.1, &b.1)).collect();
+        let mean = |block: usize| apart[1..].iter().map(|frame| frame[block]).sum::<f32>() / (apart.len() - 1) as f32;
+        (0..apart[0].len()).map(|block| mean(block).abs()).collect()
+    }
+
     /// Walks the same pieces of the path twice, and in the second walk the detail of everything changes in the middle by
     /// as much as it does from one frame to the next. What the two walks differ by more in one frame than in the one
     /// before is what jumps in front of a player, with the antialiasing and all else as in a game. True if no block jumps
@@ -261,13 +286,17 @@ mod run {
             let noise = most(&jumps(&before, &same));
             let changes = jumps(&before, &after);
             let shows = changes.iter().filter(|change| **change > SHOWS).count();
+            let drifts = drifts(&before, &after);
+            let drifted = drifts.iter().filter(|drift| **drift > SHOWS).count();
             let moves = differences(before[0].0, &before[0].1, &before[1].1).iter().map(|by| by.abs()).sum::<f32>();
             println!(
                 "{name} at {from:.1} s: {shows} of {} blocks show a step, the largest is {:.1} of 255, {noise:.1} without \
-                 a change of detail, and the walk itself changes a block by {:.1}",
+                 a change of detail, and the walk itself changes a block by {:.1}. In the mean of the {PICTURES} frames \
+                 after it {drifted} blocks differ by as much, the most by {:.1}",
                 changes.len(),
                 most(&changes),
                 moves / changes.len() as f32,
+                most(&drifts),
             );
             if shows > 0 {
                 good = false;
@@ -280,6 +309,14 @@ mod run {
 
     pub fn main() -> Outcome<()> {
         let settings = settings()?;
+        if settings.command == Command::Levels && !settings.models.is_empty() {
+            let source = |model: &String| {
+                let (folder, file) = model.rsplit_once(['/', '\\']).unwrap_or((".", model));
+                Source { root: folder.into(), file: AssetPath::new(file) }
+            };
+            let sources: Vec<Source> = settings.models.iter().map(source).collect();
+            return levels(&sources, 60.0, settings.options.size[1]);
+        }
         std::fs::create_dir_all(&settings.out)?;
         let names: &[&str] = match settings.scene.as_str() {
             "meadow" => &["meadow"],
@@ -292,7 +329,7 @@ mod run {
             let start = Instant::now();
             let scene = make(name, &settings)?;
             if settings.command == Command::Levels {
-                levels(&scene, settings.options.size[1])?;
+                levels(&scene.sources, scene.fov, settings.options.size[1])?;
                 continue;
             }
             let mut stage = Stage::new(&settings.options, &scene)?;

@@ -1271,7 +1271,7 @@ fn a_rough_plate_does_not_shine_from_afar() {
         let (normal, lost) = (map_handle(512, MapKind::Normal, 0), map_handle(512, MapKind::Data, 0));
         let [normals, losses] = bumps();
         give(&mut rig, vec![(normal, normals), (lost, losses)]);
-        let name = rig.name.clone();
+        let name = rig.name;
         // The mean of all pixels for a light that is twice each of these degrees away from the eye.
         let mut highlight = |material: GpuMaterial, repeats: f32| {
             let mut scene = Scene::new(&[upright_square()]);

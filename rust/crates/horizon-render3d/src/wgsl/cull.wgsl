@@ -46,20 +46,6 @@ fn world_box(m: mat3x4<f32>, camera: vec3<f32>, center: vec3<f32>, extent: vec3<
     return WorldBox(to_world(m, center) - camera, to_world_extent(m, extent) + size * ROUNDING);
 }
 
-/// What an instance's errors are multiplied by: its scale and the view's, over how much coarser than others it may be.
-/// The shadow pages leave that out, because they are drawn once for every camera.
-fn error_scale(instance: u32) -> f32 {
-    let bits = instances[instance].flags >> INSTANCE_COARSER_SHIFT;
-    let coarser = select(1.0, f32((8u + (bits & 7u)) << (bits >> 3u)) / 8.0, view.detail.y != 0.0);
-    return instances[instance].max_scale * view.lod_scale / coarser;
-}
-
-/// One over the distance from which on the error of an instance grows, 0 for never.
-fn falloff(instance: u32) -> f32 {
-    let leaves = (instances[instance].flags & INSTANCE_LEAVES) != 0u && (view.flags & VIEW_COARSER_LEAVES) == 0u;
-    return select(view.detail.x, 0.0, leaves);
-}
-
 /// A product that stays one of its own. A compiler may turn `a * b + c` into one operation that rounds once, and it
 /// decides that anew at every place. That there are only two passes is something nobody but the uniform knows.
 fn exact(product: vec4<f32>) -> vec4<f32> {
@@ -109,28 +95,6 @@ fn may_refine(sphere: vec4<f32>, error: f32, world: mat3x4<f32>, scale: f32, err
 fn sway_room(instance: u32, bits: u32) -> f32 {
     if (instances[instance].flags & INSTANCE_SWAYS) == 0u || (bits & CLUSTER_SWAYS) == 0u { return 0.0; }
     return exp2(f32((bits >> ROOM_SHIFT) & 31u) - 16.0) * 1.001 * max(view.detail.z, view.detail.w);
-}
-
-/// Where the triangles of something may be: its box in the space of the mesh, with room for the wind. A pose can carry them
-/// anywhere, so everything an instance with one has is judged by the box of the whole.
-struct Room { center: vec3<f32>, extent: vec3<f32> }
-fn room_of(instance: u32, center: vec3<f32>, extent: vec3<f32>, bits: u32) -> Room {
-    let pose = instances[instance].pose;
-    if pose != 0u { return Room(instances[pose].world[0].xyz, instances[pose].world[1].xyz); }
-    return Room(center, extent + sway_room(instance, bits));
-}
-/// The sphere whose distance tells how fine a group has to be. With a pose it is the one round the whole for all of them,
-/// which then agree without knowing where their bones are.
-fn sphere_of(instance: u32, sphere: vec4<f32>) -> vec4<f32> {
-    let pose = instances[instance].pose;
-    if pose != 0u { return instances[pose].world[0]; }
-    return sphere;
-}
-/// The most by which the bones stretch an error.
-fn stretch_of(instance: u32) -> f32 {
-    let pose = instances[instance].pose;
-    if pose != 0u { return instances[pose].world[1].w; }
-    return 1.0;
 }
 
 fn in_frustum(box: WorldBox) -> bool {
@@ -435,7 +399,14 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
     let refined = refine(sphere_of(instance, c.parent_sphere), sphere_of(instance, c.lod_sphere),
                          vec2<f32>(c.parent_error, c.self_error) * stretch_of(instance), world, scale, error_scale(instance), falloff(instance));
     if !refined.x || !is_resident(c.page) { return DROP; }
-    if c.child_page != NONE && refined.y {
+    // Close to the change both levels are drawn, each on its share of the pixels, see brick.wgsl.
+    var shares = false;
+    if refined.y && fade() > 0.0 && (c.layout_bits & CLUSTER_FADES) != 0u && is_resident(c.child_page) {
+        let sphere = sphere_of(instance, c.lod_sphere);
+        let error = c.self_error * stretch_of(instance) / (1.0 + fade());
+        shares = !refine(sphere, sphere, vec2<f32>(error), world, scale, error_scale(instance), falloff(instance)).y;
+    }
+    if c.child_page != NONE && refined.y && !shares {
         if is_resident(c.child_page) { use_page(c.child_page); return DROP; }
         if stamp(c.child_page) {
             let at = atomicAdd(&counters[C_REQUESTS], 1u);
@@ -443,6 +414,7 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
         }
     }
     use_page(c.page);
+    if shares { use_page(c.child_page); }
 
     let flags = instances[instance].flags;
     let room = room_of(instance, c.cull_center, c.half_extent, c.layout_bits);
