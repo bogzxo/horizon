@@ -335,6 +335,20 @@ fn pages_are_loaded_through_the_callback_and_a_missing_one_is_named() {
     ));
 }
 
+/// The number of a page comes from the file, and a damaged one mustn't ask for room for all pages before it
+#[test]
+fn a_page_with_a_huge_number_takes_no_more_room_than_another() {
+    let mut font = BitmapFont::parse_fnt(
+        "common lineHeight=20\npage id=4294967295 file=\"far.png\"\nchar id=65 x=0 y=0 width=1 height=1 xoffset=0 yoffset=0 xadvance=4 page=4294967295\n",
+    )
+    .expect("a font");
+    assert!(font.page_image(u32::MAX).is_none());
+    let page = Image::from_rgba(1, 1, vec![255; 4], Filter::Nearest).expect("a page");
+    font.attach_page(u32::MAX, page);
+    assert!(font.page_image(u32::MAX).is_some());
+    assert!(font.page_image(0).is_none());
+}
+
 #[test]
 fn the_shipped_klaxon_mono_font_reads_and_becomes_a_distance_field() {
     let fnt = include_str!("../../../../Horizon/Assets/fonts/klaxon_mono/klaxon_mono.fnt");
