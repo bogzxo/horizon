@@ -49,6 +49,13 @@ var<workgroup> taken: array<atomic<u32>, 2>;
 var<workgroup> twice: array<atomic<u32>, 2>;
 var<workgroup> some_lit: array<atomic<u32>, 2>;
 var<workgroup> some_dark: array<atomic<u32>, 2>;
+/// What pixels leave to all others, each with its pixel in the lowest 6 bits and the place of the lamp in `lamp_of` above them. If there
+/// is more than fits, pixels ask by themselves.
+const LEFT_ROOM = 1024u;
+var<workgroup> many_left: atomic<u32>;
+var<workgroup> left_over: array<u32, 1024>;
+/// Two words for each pixel.
+var<workgroup> found_later: array<atomic<u32>, 128>;
 /// The word and the bit of a slot, and a pixel's two words with nothing but that.
 fn has_slot(slot: u32) -> bool { return slot < LAMP_SUN || slot >= LAMP_MORE; }
 fn word_of(slot: u32) -> u32 { return select(0u, 1u, slot >= LAMP_MORE); }
@@ -117,17 +124,22 @@ fn asking_at(position: vec3<f32>, normal: vec3<f32>, place: u32) -> Asking {
     return Asking(position, normal, shadow_level_of_detail(position), sun_pixel(position), taps);
 }
 
+/// Whether the light of a lamp arrives at a pixel if nothing is in the way.
+fn shines_on(i: u32, position: vec3<f32>, normal: vec3<f32>) -> bool {
+    let from_light = position - lights[i].position;
+    let range = lights[i].range;
+    let d2 = dot(from_light, from_light);
+    if d2 >= range * range { return false; }
+    let along = from_light / sqrt(max(d2, 1.0e-12));
+    return dot(normal, along) < TURNED_AWAY && (lights[i].kind != 1u || dot(lights[i].direction, along) > lights[i].cos_outer);
+}
 /// What `ask` finds: the lamp doesn't light the pixel, something is in the way, or nothing is.
 const NO_LIGHT = 0u; const DARK = 1u; const LIT = 2u;
 fn ask(i: u32, from_here: Asking) -> u32 {
+    if !shines_on(i, from_here.position, from_here.normal) { return NO_LIGHT; }
     let from_light = from_here.position - lights[i].position;
-    let range = lights[i].range;
-    let d2 = dot(from_light, from_light);
-    if d2 >= range * range { return NO_LIGHT; }
-    let distance = sqrt(max(d2, 1.0e-12));
+    let distance = max(length(from_light), 1.0e-6);
     let along = from_light / distance;
-    if dot(from_here.normal, along) >= TURNED_AWAY { return NO_LIGHT; }
-    if lights[i].kind == 1u && dot(lights[i].direction, along) <= lights[i].cos_outer { return NO_LIGHT; }
     let lit = lamp_read(first_local_view(i), lights[i].source_radius, from_light, distance, along, from_here.normal, from_here.far_off,
         from_here.across, from_here.taps);
     return select(DARK, LIT, lit);
@@ -150,15 +162,17 @@ fn is_beside(reader: u32, mine: Asking) -> bool {
         && abs(dot(mine.position - place.xyz, normal)) < SAME_PLANE * length(mine.position);
 }
 
+/// The same for any pixel of the tile.
+fn asking_in(at: u32) -> Asking { return asking_at(places[at].xyz, normals[at], (at & 3u) | (((at >> 3u) & 3u) << 2u)); }
+
 /// Asks for some of the lamps from the places of the readers.
 fn read_for_all(index: u32) {
     let jobs = atomicLoad(&many_asked) * READERS;
     for (var job = index; job < jobs; job += 64u) {
         let i = asked_list[job / READERS];
         let at = reader_at(job % READERS);
-        let place = places[at];
-        if place.w == 0.0 { continue; }
-        let answer = ask(i, asking_at(place.xyz, normals[at], (at & 3u) | (((at >> 3u) & 3u) << 2u)));
+        if places[at].w == 0.0 { continue; }
+        let answer = ask(i, asking_in(at));
         let slot = lamp_slots[i];
         if answer == LIT {
             atomicOr(&some_lit[word_of(slot)], bit_of(slot));
@@ -169,11 +183,13 @@ fn read_for_all(index: u32) {
     }
 }
 
-/// The bits of the lamps for a pixel, once the readers are done.
-fn bits_after_readers(index: u32, mine: Asking, words: u32) -> vec2<u32> {
+/// What a pixel still asks for once the readers are done: the bits it has from them, and the slots with several lamps. It leaves the
+/// rest to all 64 invocations. A few pixels, on an edge or beside no reader, ask for all lamps and most for none, and if each asked
+/// by itself, all of them would wait for those few.
+struct Rest { bits: vec2<u32>, several: vec2<u32> }
+fn leave_to_all(index: u32, mine: Asking) -> Rest {
     let beside = is_beside(reader_of(index), mine);
-    var bits = vec2<u32>(0u);
-    var several = vec2<u32>(0u);
+    var rest = Rest(vec2<u32>(0u), vec2<u32>(0u));
     for (var half = 0u; half < SLOT_WORDS; half++) {
         let lit = atomicLoad(&some_lit[half]);
         let shared_slots = atomicLoad(&twice[half]);
@@ -187,13 +203,28 @@ fn bits_after_readers(index: u32, mine: Asking, words: u32) -> vec2<u32> {
         while here != 0u {
             let slot = firstTrailingBit(here);
             here &= here - 1u;
-            if ask(lamp_of[half * 32u + slot], mine) == LIT { found |= 1u << slot; }
+            let i = lamp_of[half * 32u + slot];
+            if !shines_on(i, mine.position, mine.normal) { continue; }
+            let at = atomicAdd(&many_left, 1u);
+            if at < LEFT_ROOM {
+                left_over[at] = index | ((half * 32u + slot) << 6u);
+            } else if ask(i, mine) == LIT {
+                found |= 1u << slot;
+            }
         }
-        if half == 0u { bits.x = found; several.x = shared_slots; } else { bits.y = found; several.y = shared_slots; }
+        if half == 0u { rest.bits.x = found; rest.several.x = shared_slots; } else { rest.bits.y = found; rest.several.y = shared_slots; }
     }
-    // Two lamps with the same slot never reach the same point, but both may reach into the tile.
-    if any(several != vec2<u32>(0u)) { bits |= bits_of_list(mine, words, several); }
-    return bits;
+    return rest;
+}
+
+/// Asks for some of what the pixels left.
+fn read_what_is_left(index: u32) {
+    let count = min(atomicLoad(&many_left), LEFT_ROOM);
+    for (var job = index; job < count; job += 64u) {
+        let at = left_over[job] & 63u;
+        let place = left_over[job] >> 6u;
+        if ask(lamp_of[place], asking_in(at)) == LIT { atomicOr(&found_later[at * 2u + (place >> 5u)], 1u << (place & 31u)); }
+    }
 }
 
 /// The bits of all lamps in the list of the tile whose slot is one of these.
@@ -225,8 +256,11 @@ fn cs_tile_bits(
     if index == 0u {
         atomicStore(&some_leaf, 0u);
         atomicStore(&many_asked, 0u);
+        atomicStore(&many_left, 0u);
         atomicStore(&about_tile, 0u);
     }
+    atomicStore(&found_later[index * 2u], 0u);
+    atomicStore(&found_later[index * 2u + 1u], 0u);
     if index < 2u {
         atomicStore(&taken[index], 0u);
         atomicStore(&twice[index], 0u);
@@ -305,10 +339,16 @@ fn cs_tile_bits(
     if !EACH_ASKS && !is_left_out(LEFT_LAMP_SHADOWS) {
         read_for_all(index);
         workgroupBarrier();
+        var rest = Rest(vec2<u32>(0u), vec2<u32>(0u));
+        if is_there { rest = leave_to_all(index, mine); }
+        workgroupBarrier();
+        read_what_is_left(index);
+        workgroupBarrier();
+        bits |= rest.bits | vec2<u32>(atomicLoad(&found_later[index * 2u]), atomicLoad(&found_later[index * 2u + 1u]));
+        // Two lamps with the same slot never reach the same point, but both may reach into the tile.
+        if any(rest.several != vec2<u32>(0u)) { bits |= bits_of_list(mine, words, rest.several); }
     }
-    if is_there && !is_left_out(LEFT_LAMP_SHADOWS) {
-        if EACH_ASKS { bits |= bits_of_list(mine, words, vec2<u32>(0xffffffffu)); } else { bits |= bits_after_readers(index, mine, words); }
-    }
+    if EACH_ASKS && is_there && !is_left_out(LEFT_LAMP_SHADOWS) { bits |= bits_of_list(mine, words, vec2<u32>(0xffffffffu)); }
     if !is_there { return; }
     bits.y |= atomicLoad(&about_tile);
     textureStore(bits_out, pixel, vec4<u32>(bits, 0u, 0u));
