@@ -36,7 +36,7 @@ mod heap;
 mod trusted;
 #[doc(hidden)]
 pub use trusted::own_shader;
-pub use card::Card;
+pub use card::{Card, vulkan_refusals};
 pub use heap::Heap;
 pub use caps3d::{Caps3D, HardwareRaster, SoftwareRaster};
 pub use gpu_layer::{GpuLayer, GpuLayers};
