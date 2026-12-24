@@ -175,7 +175,8 @@ impl State {
     }
 
     /// Leaves out the bodies that sleep from now on. Where they are has been written since they fell asleep, and the world
-    /// took it as it did before.
+    /// took it as it did before. One that hangs on something physics moves has to be put back whenever that sets off, so it
+    /// stays among those that are written.
     fn let_rest(&mut self) {
         let mut same = std::mem::take(&mut self.reading.same);
         if std::mem::take(&mut self.stepped) {
@@ -184,7 +185,8 @@ impl State {
                     continue;
                 }
                 let sleeps = self.records.get(id).is_some_and(|record| {
-                    let body = record.body.filter(|_| record.kind == Kind::Dynamic && record.arm.is_none() && record.joint.is_none());
+                    let alone = !record.carried && record.arm.is_none() && record.joint.is_none();
+                    let body = record.body.filter(|_| record.kind == Kind::Dynamic && alone);
                     body.and_then(|body| self.sim.bodies.get(body)).is_some_and(RigidBody::is_sleeping)
                 });
                 if sleeps && !self.unheld.contains(id) {

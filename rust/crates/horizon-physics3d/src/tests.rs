@@ -980,6 +980,33 @@ fn bodies_fall_rest_and_take_pushes() {
 }
 
 #[test]
+fn a_body_that_sleeps_stays_when_the_body_it_hangs_on_sets_off() {
+    let mut scene = Scene::default();
+    scene.ground();
+    let parent = scene.crate_at(Vec3::Y * 0.5, 1.0);
+    let child = scene.child(parent, "child", at(Vec3::new(4.0, 0.5, 0.0)));
+    scene.world.add(child, RigidBody3D::default());
+    scene.world.add(child, Collider3D::default());
+    let sleeps = |scene: &Scene, id| {
+        let state = scene.physics.state();
+        state.sim.bodies[state.records[&id].body.unwrap()].is_sleeping()
+    };
+    for _ in 0..600 {
+        scene.step();
+    }
+    assert!(sleeps(&scene, parent) && sleeps(&scene, child));
+    let pose = |scene: &Scene, id| world_pose(&scene.world, id).unwrap().position;
+    let (from, before) = (pose(&scene, parent), pose(&scene, child));
+    scene.physics.push(parent, Vec3::Y * 6.0, None);
+    for tick in 0..30 {
+        scene.step();
+        assert!(pose(&scene, child).distance(before) < 1e-3, "it goes along in tick {tick}");
+        assert!(sleeps(&scene, child), "it wakes in tick {tick}");
+    }
+    assert!(pose(&scene, parent).y > from.y + 0.5);
+}
+
+#[test]
 fn a_body_below_a_moving_parent_keeps_its_collider_and_falls_asleep() {
     let mut scene = Scene::default();
     scene.ground();
