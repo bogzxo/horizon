@@ -179,7 +179,18 @@ fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
     g.normal = s.normal;
     g.occlusion = 1.0;
     if kind == PROTOTYPE {
-        let p = prototype_surface(material, s.position + view.camera_pos, s.position_dx, s.position_dy, s.normal);
+        let world = s.position + view.camera_pos;
+        var p: Prototype;
+        if (material.flags & MATERIAL_OWN_GRID) != 0u {
+            // The axes of the block at their true length, so that the squares keep their metre.
+            let m = instances[visible_clusters[found.visible.x - 1u].instance].world;
+            let turn = transpose(mat3x3<f32>(normalize(vec3<f32>(m[0].x, m[1].x, m[2].x)),
+                normalize(vec3<f32>(m[0].y, m[1].y, m[2].y)), normalize(vec3<f32>(m[0].z, m[1].z, m[2].z))));
+            let place = turn * (world - vec3<f32>(m[0].w, m[1].w, m[2].w));
+            p = prototype_surface(material, place, turn * s.position_dx, turn * s.position_dy, turn * s.normal, s.normal.y);
+        } else {
+            p = prototype_surface(material, world, s.position_dx, s.position_dy, s.normal, s.normal.y);
+        }
         g.color = p.color * s.color.rgb;
         g.roughness = p.roughness;
         g.metallic = material.metallic;

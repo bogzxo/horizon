@@ -19,6 +19,7 @@
 @group(3) @binding(13) var<uniform> maps_ready: array<vec4<u32>, 24>;
 
 const MATERIAL_SLOPE_ACCENT = 1u; const MATERIAL_TRIPLANAR = 2u; const MATERIAL_TWO_SIDED = 4u;
+const MATERIAL_OWN_GRID = 16u;
 const MAP_LAYERS = 256u;
 
 fn has_map(handle: u32) -> bool {

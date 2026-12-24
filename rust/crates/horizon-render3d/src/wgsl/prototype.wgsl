@@ -1,5 +1,5 @@
 // prototype.wgsl: the prototype material (plan section 6.4). A grid in metres of world space, with the metre
-// at every fifth major line.
+// at every fifth major line. A block on a body that moves has a grid of its own, or the lines would slide over it.
 
 /// A world-aligned metric grid. `p` is in metres, so no scale of the block can stretch it.
 fn grid_line(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, spacing: f32, width_m: f32) -> f32 {
@@ -86,8 +86,11 @@ fn ticks(p: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, side: vec2<f32>, spacing: f
 }
 
 struct Prototype { color: vec3<f32>, roughness: f32 }
-/// `world` is in world space, and not relative to the camera.
-fn prototype_surface(material: GpuMaterial, world: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, normal: vec3<f32>) -> Prototype {
+/// `world` is in world space, and not relative to the camera, or in the space of a block that has its own grid. `up` is
+/// how far the surface looks up in the world.
+fn prototype_surface(
+    material: GpuMaterial, world: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>, normal: vec3<f32>, up: f32,
+) -> Prototype {
     var w = pow(abs(normal), vec3<f32>(8.0));
     w /= w.x + w.y + w.z;
     let major_m = max(material.grid_major_m, 0.01);
@@ -112,9 +115,9 @@ fn prototype_surface(material: GpuMaterial, world: vec3<f32>, dx: vec3<f32>, dy:
     var color = mix(material.base_color.rgb, fine.rgb, minor * fine.a);
     color = mix(color, coarse.rgb, major * coarse.a);
     // Slope accent: slopes of 20 to 45 degrees warm up, steeper ones go red.
-    if (material.flags & MATERIAL_SLOPE_ACCENT) != 0u && normal.y > 0.05 {
-        let walkable = (1.0 - smoothstep(0.90, 0.94, normal.y)) * smoothstep(0.70, 0.72, normal.y);
-        let steep = 1.0 - smoothstep(0.70, 0.72, normal.y);
+    if (material.flags & MATERIAL_SLOPE_ACCENT) != 0u && up > 0.05 {
+        let walkable = (1.0 - smoothstep(0.90, 0.94, up)) * smoothstep(0.70, 0.72, up);
+        let steep = 1.0 - smoothstep(0.70, 0.72, up);
         color = mix(color, vec3<f32>(0.95, 0.55, 0.10), 0.35 * walkable);
         color = mix(color, vec3<f32>(0.85, 0.08, 0.06), 0.35 * steep);
     }
