@@ -90,10 +90,11 @@ impl Shown {
             rig.device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
             self.world.meshes.clear();
         }
-        assert_eq!(self.render.stats().pages_missing, 0);
     }
 
+    /// What it shows once all of it is there. After a few frames a page of a mesh may still be on its way.
     fn picture(&self, rig: &Rig) -> Vec<[i32; 3]> {
+        assert_eq!(self.render.stats().pages_missing, 0);
         let view = self.layers.get(GpuLayer(0)).unwrap();
         let texels = rig.read(rig.device.encoder("read back"), &[(view.texture(), wgpu::TextureAspect::All, 1)]).remove(0);
         texels.into_iter().map(|texel| [0, 10, 20].map(|at| (texel >> at & 1023) as i32)).collect()
@@ -187,18 +188,18 @@ fn what_comes_later_is_drawn_like_what_was_there() {
         shown.draw(&rig, FRAMES * 3);
         let mut found = vec![near("a leaf and panes that came later", &shown.picture(&rig), &whole)];
 
-        // The smooth pane gets rough, and the first ball gets another colour.
+        // The smooth pane gets rough, and the balls, the rock and the knot get another colour.
         let smooth = full.materials.iter().position(|one| one.shader_class == CLASS_GLASS).unwrap();
         let mut other = room(&rig, true, true);
         for materials in [&mut shown.world.materials, &mut other.materials] {
             materials[smooth].roughness = 0.5;
-            materials[0].base_color = [0.1, 0.3, 1.0, 1.0];
+            materials[..4].iter_mut().for_each(|one| one.base_color = [0.1, 0.3, 1.0, 1.0]);
         }
         shown.world.material_versions = [2, 3];
         let other = from_the_start(other);
-        assert!(near("two other materials", &other, &whole).is_err());
+        assert!(near("other materials", &other, &whole).is_err());
         shown.draw(&rig, FRAMES * 3);
-        found.push(near("two materials that changed later", &shown.picture(&rig), &other));
+        found.push(near("materials that changed later", &shown.picture(&rig), &other));
         let wrong: Vec<_> = found.into_iter().filter_map(Result::err).collect();
         assert!(wrong.is_empty(), "{wrong:?}");
     });

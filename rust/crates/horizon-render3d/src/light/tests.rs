@@ -956,8 +956,11 @@ impl Stage {
 }
 
 /// How many pixels of two pictures aren't the same but for rounding. Says of the first few where they are and what they are.
+///
+/// A picture has 16 bits for each colour, whose steps are up to a 1024th of the number. Two shaders that work out the same in
+/// another order may end up on two sides of one.
 fn others(of: &[Vec3], than: &[Vec3]) -> usize {
-    let off = |(_, (a, b)): &(usize, (&Vec3, &Vec3))| (**a - **b).abs().max_element() > 1e-4 * a.max_element() + 1e-5;
+    let off = |(_, (a, b)): &(usize, (&Vec3, &Vec3))| (**a - **b).abs().cmpgt(a.max(**b) / 1000.0 + 1e-5).any();
     let found: Vec<_> = of.iter().zip(than).enumerate().filter(off).collect();
     found.iter().take(12).for_each(|(i, (a, b))| println!("pixel {i} is {a} and {b}"));
     found.len()
