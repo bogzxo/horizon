@@ -8,6 +8,8 @@ pub mod places;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod tests;
 
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2};
 use horizon_graphics::own_shader;
@@ -40,6 +42,8 @@ const BRDF_TABLE: &str = include_str!("brdf_table.wgsl");
 const C: ShaderStages = ShaderStages::COMPUTE;
 const F: ShaderStages = ShaderStages::FRAGMENT;
 const FLAT: TextureViewDimension = TextureViewDimension::D2;
+/// One shader for all pixels, for a test that compares it with two.
+static WHOLE: AtomicBool = AtomicBool::new(false);
 const NEAREST: BindGroupLayoutEntry = BindGroupLayoutEntry {
     binding: 5,
     visibility: F,
@@ -161,7 +165,8 @@ pub(crate) struct LightingInputs {
     pub capture: u32,
     /// 1 if the pass before has listed the lamps of each tile.
     pub tile_lamps: u32,
-    pub unused: u32,
+    /// 1 if plain pixels are left to [`Light::plain`].
+    pub split: u32,
 }
 
 /// The froxel grid of a view with `lights` lights.
@@ -214,7 +219,7 @@ const LEFT_LAMP_SHADOWS: u32 = 2 + 4;
 const LAMP_OPEN: u32 = 32;
 const LAMP_ALONE: u32 = 33;
 const LAMP_MORE: u32 = 64;
-/// How many there are from `LAMP_MORE` on. The last but one bit of the word says something else.
+/// How many there are from `LAMP_MORE` on. The last two bits of the word say something else.
 const MORE_SLOTS: u32 = 30;
 
 /// The slot of each light with shadows in the image of `cs_shadow_bits`. Two lights that can reach the same point never have
@@ -339,6 +344,18 @@ fn compute(gpu: &Gpu, at: usize, layouts: &[wgpu::BindGroupLayout], constants: &
     })
 }
 
+fn lit(gpu: &Gpu, layouts: &[Vec<wgpu::BindGroupLayout>], constants: &[(&str, f64)]) -> wgpu::RenderPipeline {
+    // The sky has depth 0, and the triangle lies there too. The shader says how much of what is in the image stays.
+    let (behind, kept) = (wgpu::CompareFunction::Less, wgpu::BlendFactor::SrcAlpha);
+    let module = own_shader(&gpu.device, PASSES[LIT].module());
+    over_hdr(gpu, &PASSES[LIT], &module, &layouts[LIT], behind, kept, constants)
+}
+
+/// Lights the pixels that need nothing of the shadow maps any more, which are nearly all of a picture. All that leaves, coats and
+/// lamps without a slot need is a lot of code. It made every other pixel slower too, by 1.4 to 2 ms on the RTX 3060 in the
+/// evening, although it does nothing for them.
+const PLAIN: &[(&str, f64)] = &[("PLAIN", 1.0)];
+
 /// What reads shadows.
 struct Shadowed {
     lit: wgpu::RenderPipeline,
@@ -347,11 +364,8 @@ struct Shadowed {
 
 impl Shadowed {
     fn new(gpu: &Gpu, layouts: &[Vec<wgpu::BindGroupLayout>], constants: &[(&str, f64)]) -> Self {
-        // The sky has depth 0, and the triangle lies there too. The shader says how much of what is in the image stays.
-        let (behind, kept) = (wgpu::CompareFunction::Less, wgpu::BlendFactor::SrcAlpha);
-        let module = own_shader(&gpu.device, PASSES[LIT].module());
         Self {
-            lit: over_hdr(gpu, &PASSES[LIT], &module, &layouts[LIT], behind, kept, constants),
+            lit: lit(gpu, layouts, constants),
             bits: compute(gpu, if lists_tiles() { TILE_BITS } else { BITS }, &layouts[BITS], constants),
         }
     }
@@ -360,11 +374,13 @@ impl Shadowed {
 pub struct Light {
     layouts: Vec<Vec<wgpu::BindGroupLayout>>,
     masks: wgpu::ComputePipeline,
+    /// See [`PLAIN`].
+    plain: wgpu::RenderPipeline,
     still: Shadowed,
     /// The same with the shadows of plants that sway.
     swaying: Late<Shadowed>,
-    /// With [`crate::trial::LEAVE_OUT`] and [`crate::trial::LIGHT_COUNTS`], and what they were at.
-    tried: Option<([u32; 3], Shadowed)>,
+    /// With [`crate::trial::LEAVE_OUT`] and [`crate::trial::LIGHT_COUNTS`], what they were at, and `plain` with the first.
+    tried: Option<([u32; 3], Shadowed, wgpu::RenderPipeline)>,
     counts: counts::Counts,
     slots: LampSlots,
     table: wgpu::TextureView,
@@ -401,6 +417,7 @@ impl Light {
         let into_table = bind(gpu, "BRDF table", &layouts[TABLE][0], &[(0, BindingResource::TextureView(&table))]);
         Self {
             masks: compute(gpu, MASKS, &layouts[MASKS], &[]),
+            plain: lit(gpu, &layouts, PLAIN),
             still: Shadowed::new(gpu, &layouts, &[]),
             swaying: Late::default(),
             tried: None,
@@ -559,9 +576,10 @@ impl Light {
         let capture = if ctx.targets.capture { 1 + u32::from(for_probe) } else { 0 };
         let sun = ctx.environment().flags & SUN_SHADOWS != 0;
         let list = self.tile_lamps && !ctx.scene.lamps.now(ctx.world).is_empty();
-        let inputs = LightingInputs { gi, capture, tile_lamps: list.into(), unused: 0 };
+        let split = capture == 0 && self.tile_lamps && !WHOLE.load(Relaxed);
+        let inputs = LightingInputs { gi, capture, tile_lamps: list.into(), split: split.into() };
         ctx.give(&view.inputs, bytemuck::bytes_of(&inputs));
-        let mut shadowed = &self.still;
+        let (mut shadowed, mut plain) = (&self.still, &self.plain);
         ctx.scene.finds_plants &= crate::trial::PLANT_SHADOWS.on();
         if ctx.scene.plants_sway && crate::trial::PLANT_SHADOWS.on() {
             let layouts = self.layouts.clone();
@@ -575,12 +593,13 @@ impl Light {
         let left = if capture == 0 { crate::trial::LEAVE_OUT.get() as u32 } else { 0 };
         if counting || left != 0 {
             let wanted = [left, counting.into(), ctx.scene.finds_plants.into()];
-            if self.tried.as_ref().is_none_or(|(made, _)| *made != wanted) {
+            if self.tried.as_ref().is_none_or(|(made, ..)| *made != wanted) {
                 let [left, counts, plants] = wanted.map(f64::from);
                 let constants = [("LEAVE_OUT", left), ("COUNTS_READS", counts), ("SHADOW_PLANTS", plants)];
-                self.tried = Some((wanted, Shadowed::new(ctx.gpu, &self.layouts, &constants)));
+                let plain = lit(ctx.gpu, &self.layouts, &[("LEAVE_OUT", left), PLAIN[0]]);
+                self.tried = Some((wanted, Shadowed::new(ctx.gpu, &self.layouts, &constants), plain));
             }
-            shadowed = self.tried.as_ref().map_or(shadowed, |(_, made)| made);
+            (shadowed, plain) = self.tried.as_ref().map_or((shadowed, plain), |(_, made, plain)| (made, plain));
         }
         if counting {
             self.counts.begin(&mut ctx.encoder);
@@ -603,8 +622,11 @@ impl Light {
         pass.set_bind_group(1, &scene.lights, &[]);
         pass.set_bind_group(2, sky, &[]);
         pass.set_bind_group(3, &scene.shadows, &[]);
-        pass.set_pipeline(&shadowed.lit);
-        pass.draw(0..3, 0..1);
+        // Each pixel is lit by one of them and left as it is by the other.
+        for pipeline in split.then_some(plain).into_iter().chain([&shadowed.lit]) {
+            pass.set_pipeline(pipeline);
+            pass.draw(0..3, 0..1);
+        }
         ctx.part("lighting: drawing");
     }
 }

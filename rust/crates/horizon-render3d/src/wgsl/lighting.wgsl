@@ -2,7 +2,9 @@
 // is in the HDR image already, so nothing has to read and write that image at once. The depth test leaves out the sky.
 // Put it after common.wgsl, types.wgsl, shadow.wgsl, froxels.wgsl, brdf.wgsl and the sky's light.wgsl.
 /// `capture` is 1 for a face of a cube, 2 for one of a light probe.
-struct LightingInputs { gi: u32, capture: u32, tile_lamps: u32, unused: u32 }
+/// With `split` a shader with `PLAIN` lights all pixels that have no other layer and no lamp without a slot, and one without it the rest.
+struct LightingInputs { gi: u32, capture: u32, tile_lamps: u32, split: u32 }
+override PLAIN: bool = false;
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> environment: GpuEnvironment;
 @group(0) @binding(2) var<uniform> froxel: GpuFroxelView;
@@ -64,7 +66,7 @@ fn point_at(pixel: vec2<u32>) -> Point {
     n -= vec3<f32>(select(vec2<f32>(-1.0), vec2<f32>(1.0), n.xy >= vec2<f32>(0.0)) * max(-n.z, 0.0), 0.0);
     n = normalize(n);
     // The gloss that a light probe happens to see is not there for the points around it.
-    p.roughness = select(params.x, 1.0, inputs.capture != 0u);
+    p.roughness = select(params.x, 1.0, !PLAIN && inputs.capture != 0u);
     p.coat_roughness = f32(packed >> 4u) / 15.0;
     p.occlusion = params.y;
     let roots = textureLoad(gb_color, pixel, 0);
@@ -72,7 +74,7 @@ fn point_at(pixel: vec2<u32>) -> Point {
     let n_v = clamp(dot(n, p.to_eye), 1.0e-3, 1.0);
     let table = textureSampleLevel(brdf_table, linear, table_place(n_v, p.roughness), 0.0).xy;
     var coat_table = vec2<f32>(1.0, 0.0);
-    let layers = !is_left_out(LEFT_LAYERS);
+    let layers = !PLAIN && !is_left_out(LEFT_LAYERS);
     if layers { coat_table = textureSampleLevel(brdf_table, linear, table_place(n_v, p.coat_roughness), 0.0).xy; }
     let leaf = layers && (packed & 15u) == CLASS_FOLIAGE;
     p.lit = lit_of(n, p.to_eye, color.rgb, color.a, p.roughness, select(params.z, 0.0, leaf || !layers), p.coat_roughness, table, coat_table);
@@ -211,7 +213,7 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
     }
     let words = (froxel.light_count + 31u) / 32u;
     if words == 0u || is_left_out(LEFT_LAMPS) { return sum; }
-    let by_tile = TRIAL_TILE_LIST != 0u && inputs.tile_lamps != 0u;
+    let by_tile = PLAIN || (TRIAL_TILE_LIST != 0u && inputs.tile_lamps != 0u);
     var first = 0u;
     if by_tile {
         first = (pixel.y / 8u * ((textureDimensions(shadow_bits).x + 7u) / 8u) + pixel.x / 8u) * words;
@@ -246,7 +248,7 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
             let distance = max(length(to_light), 1.0e-6);
             let spread = min(lights[i].source_radius / distance, 1.0);
             let light = answer_to(p.lit, to_light / distance, spread) * lights[i].color * part;
-            if slot == LAMP_ALONE && !is_left_out(LEFT_LAMP_SHADOWS) && any(light > vec3<f32>(0.0)) {
+            if !PLAIN && slot == LAMP_ALONE && !is_left_out(LEFT_LAMP_SHADOWS) && any(light > vec3<f32>(0.0)) {
                 open = local_shadow(i, lights[i].position, lights[i].source_radius, p.position, p.lit.normal, noise);
             }
             open *= cone_open(to_light / distance);
@@ -331,13 +333,21 @@ fn is_shade_of_lamp(position: vec3<f32>) -> bool {
     return false;
 }
 
+/// Whether the shader with `PLAIN` lights a pixel.
+fn is_plain(pixel: vec2<u32>) -> bool {
+    let params = textureLoad(gb_params, pixel, 0);
+    return params.z == 0.0 && (u32(params.a * 255.0 + 0.5) & 15u) != CLASS_FOLIAGE
+        && (textureLoad(shadow_bits, pixel, 0).y & TILE_HAS_ALONE) == 0u;
+}
+
 /// Alpha is the part of the light in the HDR image that stays.
 @fragment
 fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let pixel = vec2<u32>(at.xy);
-    if is_left_out(LEFT_ALL) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+    if is_left_out(LEFT_ALL) || (inputs.split != 0u && is_plain(pixel) != PLAIN) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
     let p = point_at(pixel);
-    let kept = select(1.0, 0.0, inputs.capture == 2u && is_shade_of_lamp(p.position));
+    var kept = 1.0;
+    if !PLAIN && inputs.capture == 2u && is_shade_of_lamp(p.position) { kept = 0.0; }
     if p.unlit { return vec4<f32>(0.0, 0.0, 0.0, kept); }
     var around = vec3<f32>(0.0);
     if !is_left_out(LEFT_AMBIENT) { around = ambient(p, at.xy * view.viewport.zw); }

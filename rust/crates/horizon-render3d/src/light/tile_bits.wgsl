@@ -41,7 +41,7 @@ var<workgroup> froxel_lamps: array<atomic<u32>, 32>;
 var<workgroup> near_lamps: array<atomic<u32>, 32>;
 var<workgroup> asked_lamps: array<atomic<u32>, 32>;
 var<workgroup> some_leaf: atomic<u32>;
-var<workgroup> some_more: atomic<u32>;
+var<workgroup> about_tile: atomic<u32>;
 /// For readers: the lamps to ask for, that of each slot, the slots with a lamp, those with several, and what was found for each.
 var<workgroup> many_asked: atomic<u32>;
 var<workgroup> asked_list: array<u32, 64>;
@@ -230,7 +230,7 @@ fn cs_tile_bits(
     if index == 0u {
         atomicStore(&some_leaf, 0u);
         atomicStore(&many_asked, 0u);
-        atomicStore(&some_more, 0u);
+        atomicStore(&about_tile, 0u);
     }
     if index < 2u {
         atomicStore(&taken[index], 0u);
@@ -285,7 +285,9 @@ fn cs_tile_bits(
             let found = reaches(lights[i], tile, leaf);
             if found.x { atomicOr(&near_lamps[i / 32u], 1u << (i & 31u)); }
             let slot = lamp_slots[i];
-            if TRIAL_MORE_SLOTS != 0u && found.x && slot >= LAMP_MORE { atomicStore(&some_more, TILE_HAS_MORE); }
+            if found.x && slot >= LAMP_ALONE {
+                atomicOr(&about_tile, select(TILE_HAS_MORE, TILE_HAS_ALONE, slot == LAMP_ALONE));
+            }
             if !found.y || !has_slot(slot) { continue; }
             atomicOr(&asked_lamps[i / 32u], 1u << (i & 31u));
             if TRIAL_TILE_READS == 0u { continue; }
@@ -312,7 +314,7 @@ fn cs_tile_bits(
         if TRIAL_TILE_READS != 0u { bits |= bits_after_readers(index, mine, words); } else { bits |= bits_of_list(mine, words, vec2<u32>(0xffffffffu)); }
     }
     if !is_there { return; }
-    bits.y |= atomicLoad(&some_more);
+    bits.y |= atomicLoad(&about_tile);
     textureStore(bits_out, pixel, vec4<u32>(bits, 0u, 0u));
     if COUNTS_READS {
         tile_listed = 0u;

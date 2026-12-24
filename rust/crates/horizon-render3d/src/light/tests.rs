@@ -1006,6 +1006,28 @@ fn forty_lamps_in_one_place_have_slots() {
     });
 }
 
+/// Plain pixels have a shader of their own. With a leaf, a coat, and at one end of the room more lamps than there are slots, each
+/// pixel is lit once and as by the one shader that can do everything.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn two_shaders_light_a_picture_like_one() {
+    Rig::each(module_path!(), "two_shaders_light_a_picture_like_one", |rig| {
+        let at = |i: u32| Vec3::new((i % 8) as f32 * 0.2 - 4.0, 1.5 + (i % 3) as f32 * 0.4, (i / 8) as f32 * 0.2 - 3.5);
+        let lamps = (0..70).map(|i| lamp(at(i), Vec3::splat(20.0), 3.5)).chain(three_lights(400.0)).collect();
+        let mut stage = leaf_and_lamps(&rig, lamps);
+        let mut shoot = |whole: bool| {
+            WHOLE.store(whole, Relaxed);
+            stage.shoot(&rig).hdr
+        };
+        let [one, two, again] = [true, false, true].map(&mut shoot);
+        WHOLE.store(false, Relaxed);
+        assert!(stage.passes.light.slots.slots.contains(&LAMP_ALONE));
+        let off = |than: &[Vec3]| one.iter().zip(than).filter(|(a, b)| (**a - **b).abs().max_element() > 1e-4 * a.max_element() + 1e-5).count();
+        println!("{}: {} of {} px are others, and {} in the same picture again", rig.name, off(&two), one.len(), off(&again));
+        assert_eq!(off(&two), 0);
+    });
+}
+
 /// A hill far behind the detail distance is drawn much coarser than its shadow maps are fine. What faces the sun there is lit.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
