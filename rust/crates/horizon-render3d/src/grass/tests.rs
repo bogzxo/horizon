@@ -99,6 +99,39 @@ fn the_ground_is_darker_the_more_grass_is_over_it() {
     });
 }
 
+/// Thin grass on a light floor would otherwise look as if patches had been cut out of paper.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_ground_under_thin_grass_has_no_hard_edges() {
+    Rig::each(module_path!(), "the_ground_under_thin_grass_has_no_hard_edges", |rig| {
+        let camera = looking(Vec3::new(0.0, 3.0, 0.0), Vec3::new(0.0, 0.0, -1.0));
+        let settings = Settings3D { gtao: false, bloom: false, taa: false, ..Default::default() };
+        let mut stage = Stage::new(&rig, View3D { extent: SIZE, camera, previous: camera, settings, ..Default::default() });
+        stage.world.environment = GpuEnvironment { sun_direction: [0.0, -1.0, 0.0], ambient: [1.0; 3], ..Zeroable::zeroed() };
+        let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+        let light = GpuMaterial { base_color: [0.5, 0.5, 0.5, 1.0], roughness: 1.0, ..Default::default() };
+        stage.place(cube, Vec3::new(0.0, -0.5, 0.0), Quat::IDENTITY, Vec3::new(200.0, 1.0, 200.0), light);
+        stage.settle(&rig);
+        let bare = stage.shoot(&rig);
+        for density in [0.35, 0.6] {
+            let samples = (0..40 * 40).map(|_| GrassField::sample(0.0, density)).collect();
+            // Few wide blades, between which the ground is seen.
+            let field = GrassField { origin: Vec2::splat(-10.0), spacing: 0.5, size: [40; 2], samples, blades: 60.0, blade_width: 0.1, ..Default::default() };
+            stage.world.grass = vec![field];
+            let shot = stage.shoot(&rig);
+            let of = |i: usize| (shot.depth[i] == bare.depth[i]).then(|| shot.hdr[i].y / bare.hdr[i].y);
+            let wide = SIZE[0] as usize;
+            let pairs = (0..shot.hdr.len() - wide).filter(|i| i % wide + 1 < wide).flat_map(|i| [(i, i + 1), (i, i + wide)]);
+            let steps: Vec<f32> = pairs.filter_map(|(a, b)| Some((of(a)? - of(b)?).abs())).collect();
+            let hard = steps.iter().filter(|step| **step > 0.3).count();
+            let covered = (0..shot.hdr.len()).filter_map(of).filter(|share| *share < 0.7).count();
+            println!("{}: at a density of {density} {hard} of {} steps are hard, and {covered} pixels are covered", rig.name, steps.len());
+            assert!(steps.len() > 50_000 && covered > 1_000, "{}", rig.name);
+            assert!(hard * 1000 < steps.len(), "{}: {hard}", rig.name);
+        }
+    });
+}
+
 /// Without the way a blade came from the antialiasing would smear a meadow in the wind.
 #[test]
 #[ignore = "needs a GPU"]
