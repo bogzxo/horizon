@@ -63,6 +63,8 @@ fn room(rig: &Rig, leaf: bool, glass: bool) -> RenderWorld3D {
     world.material_versions = [1; 2];
     let settings = &mut world.views[0].settings;
     (settings.gtao, settings.reflections, settings.auto_exposure) = (true, true, false);
+    // The usual 15 is a day outside. Under this small sun all of the room was black, and black pictures are always the same.
+    settings.exposure_ev100 = 7.0;
     world
 }
 
@@ -107,19 +109,21 @@ fn apart(a: &[[i32; 3]], b: &[[i32; 3]]) -> [f32; 2] {
     [steps().sum::<f32>() / a.len() as f32, steps().filter(|step| *step > 2.0).count() as f32 * 100.0 / a.len() as f32]
 }
 
-/// Those with no difference only do less for the same picture. The others leave something out, and the limits are how much of it
-/// nobody sees.
+/// Two pictures of one setting are 0.004 of 255 apart too, so nothing is held to less than this.
+const SAME: [f32; 2] = [0.02, 0.05];
+/// Those with [`SAME`] only do less for the same picture. The others leave something out, and the limits are how much of it nobody
+/// sees.
 const WAYS: [(&str, [f32; 2]); 17] = [
-    ("", [0.0; 2]),
-    ("few_passes=1", [0.0; 2]),
-    ("known_lists=0", [0.0; 2]),
-    ("glass_seen=0", [0.0; 2]),
-    ("lamp_places=0", [0.0; 2]),
-    ("small_pages=1", [0.0; 2]),
-    ("near_marks=1", [0.0; 2]),
-    ("plain_tiles=1", [0.01, 0.0]),
-    ("counted=1", [0.01, 0.0]),
-    ("hidden_casters=1", [0.02, 0.05]),
+    ("", SAME),
+    ("few_passes=1", SAME),
+    ("known_lists=0", SAME),
+    ("glass_seen=0", SAME),
+    ("lamp_places=0", SAME),
+    ("small_pages=1", SAME),
+    ("near_marks=1", SAME),
+    ("plain_tiles=1", SAME),
+    ("counted=1", SAME),
+    ("hidden_casters=1", SAME),
     ("far_offset=1", [0.1, 0.5]),
     ("tile_away=0", [0.1, 0.5]),
     ("leaf_bits=1", [0.1, 0.5]),
@@ -234,6 +238,7 @@ fn what_comes_later_is_drawn_like_what_was_there() {
             (off[0] < 0.3 && off[1] < 1.0).then_some(()).ok_or(format!("{what}: {off:?}"))
         };
         let (bare, whole) = (from_the_start(room(&rig, false, false)), from_the_start(room(&rig, true, true)));
+        assert!(whole.iter().filter(|pixel| pixel[1] > 100).count() > whole.len() / 2, "the room is dark");
         assert!(near("a room without them", &bare, &whole).is_err());
 
         let mut shown = Shown::new(&rig, room(&rig, false, false));
