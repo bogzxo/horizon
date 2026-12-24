@@ -44,8 +44,9 @@ const GATHER: &str = include_str!("gather.wgsl");
 const COLUMNS: u32 = 64;
 /// Texels a side of a probe's tile.
 const TILE: u32 = 8;
-/// Words of the bits that say which probes see the 8 x 8 x 8 places of a cell.
-const SIGHT_WORDS: u64 = 128;
+/// Words of the bits that say which probes see the 8 x 8 x 8 places of a cell, first without what they see through a window
+/// pane and then with it.
+const SIGHT_WORDS: u64 = 256;
 
 /// Group 1 of a pass that asks the probes, as gi.wgsl declares it.
 pub const fn probe_bindings(stages: ShaderStages) -> [BindGroupLayoutEntry; 5] {
@@ -200,7 +201,9 @@ pub struct Gi {
     /// New light comes in over some frames. Without it, it is there at once, one probe after the other. It is off until
     /// `other_light_comes_in_without_steps` has shown that it does what it is for.
     pub eases: bool,
-    /// Where finished light is kept, and what writes it.
+    /// Faces after which unfinished light is written to its file, so that a program that ends doesn't lose more than them.
+    pub piece: u32,
+    /// Where the light is kept, and what writes it.
     store: Option<(Arc<dyn LightStore>, Arc<dyn PageJobs>)>,
     /// By handle.
     meshes: Vec<Shape>,
@@ -231,6 +234,7 @@ impl Gi {
             work: None,
             easing: None,
             eases: false,
+            piece: work::PIECE,
             store: None,
             meshes: vec![],
             views: vec![],

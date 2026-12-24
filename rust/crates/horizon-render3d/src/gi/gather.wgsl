@@ -21,6 +21,7 @@ struct Answer {                       // 144 bytes
 
 const SIDE = 64u;
 const BLOCKS = 24576u;
+const PANES = 36864u;
 const NOWHERE = 1.0e9;
 const HALF_TURN = 3.14159265;
 const PROBE_SCALE = 16.0;
@@ -62,7 +63,7 @@ fn cs_probe_light(@builtin(local_invocation_id) texel: vec3<u32>) {
     let apart = max(length(vec3<f32>(gather.to_world[0].x, gather.to_world[1].x, gather.to_world[2].x)),
         max(length(vec3<f32>(gather.to_world[0].y, gather.to_world[1].y, gather.to_world[2].y)),
             length(vec3<f32>(gather.to_world[0].z, gather.to_world[1].z, gather.to_world[2].z))));
-    var behind = reach(-normal);
+    var behind = reach(-normal, 0u);
     // Farther away it is nearer to another probe.
     behind *= 1.0 - smoothstep(1.0, 1.5, behind / apart);
     var sum = vec4<f32>(0.0);
@@ -97,8 +98,9 @@ fn cs_probe_light(@builtin(local_invocation_id) texel: vec3<u32>) {
 }
 
 /// How far one can see from the probe along a way. Across a plane one over the depth is linear in the picture, so between
-/// four pixels it is exact there, and at the edge of a face it goes on past the last one.
-fn reach(way: vec3<f32>) -> f32 {
+/// four pixels it is exact there, and at the edge of a face it goes on past the last one. From `PANES` on it is the way to the
+/// nearest window pane.
+fn reach(way: vec3<f32>, first: u32) -> f32 {
     let size = abs(way);
     var axis = 2u;
     if size.x >= size.y && size.x >= size.z { axis = 0u; } else if size.y >= size.z { axis = 1u; }
@@ -113,13 +115,14 @@ fn reach(way: vec3<f32>) -> f32 {
     for (var i = 0u; i < 4u; i++) {
         let pixel = vec2<u32>(corner) + vec2<u32>(i & 1u, i >> 1u);
         let place = (vec2<f32>(pixel) + 0.5) / f32(SIDE) * 2.0 - 1.0;
-        near[i] = sqrt(1.0 + dot(place, place)) / abs(faces[face * SIDE * SIDE + pixel.y * SIDE + pixel.x]);
+        near[i] = sqrt(1.0 + dot(place, place)) / abs(faces[first + face * SIDE * SIDE + pixel.y * SIDE + pixel.x]);
     }
     let one_over = mix(mix(near[0], near[1], part.x), mix(near[2], near[3], part.x), part.y);
     return sqrt(1.0 + dot(flat_, flat_)) / max(one_over, 1.0e-9);
 }
 
-/// The bits of this probe in the 8 cells around it. An invocation has a word of its own, which holds four places in a row.
+/// The bits of this probe in the 8 cells around it. An invocation has a word of its own, which holds four places in a row. The
+/// second half of a cell has what the probe sees through glass too.
 @compute @workgroup_size(64)
 fn cs_probe_sight(@builtin(global_invocation_id) id: vec3<u32>) {
     let probe = id.x >> 7u;
@@ -129,14 +132,18 @@ fn cs_probe_sight(@builtin(global_invocation_id) id: vec3<u32>) {
     let cell = gather.cell - corner;
     if any(cell + 1u >= gather.counts) { return; }
     let index = gather.first + cell.x + gather.counts.x * (cell.y + gather.counts.y * cell.z);
-    let at = index * 128u + word;
-    var bits = sight[at] & ~(0x01010101u << probe);
+    let at = index * 256u + word;
+    var bits = vec2<u32>(sight[at], sight[at + 128u]) & vec2<u32>(~(0x01010101u << probe));
     for (var i = 0u; i < 4u; i++) {
         let place = (vec3<f32>(vec3<u32>((word & 1u) * 4u + i, (word >> 1u) & 7u, word >> 4u)) + 0.5) / 8.0;
         let way = vec4<f32>(place - vec3<f32>(corner), 0.0) * gather.to_world - gather.moved;
-        if length(way) * 1.005 + 0.005 <= reach(way) { bits |= 1u << (i * 8u + probe); }
+        let far = length(way) * 1.005 + 0.005;
+        if far > reach(way, 0u) { continue; }
+        let bit = 1u << (i * 8u + probe);
+        bits |= vec2<u32>(select(0u, bit, far <= reach(way, PANES)), bit);
     }
-    sight[at] = bits;
+    sight[at] = bits.x;
+    sight[at + 128u] = bits.y;
 }
 
 var<workgroup> found: array<vec3<f32>, 64>;      // backs, nearest back, nearest front

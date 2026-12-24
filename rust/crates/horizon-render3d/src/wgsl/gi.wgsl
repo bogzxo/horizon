@@ -20,7 +20,7 @@ struct ProbeVolumes {                 // 32 + 16 * 144 bytes, uniform. The first
 @group(1) @binding(1) var probe_light: texture_2d<f32>;              // 8 x 8 texels a probe
 @group(1) @binding(2) var probe_sampler: sampler;
 @group(1) @binding(3) var<storage, read> probe_places: array<vec4<f32>>;   // how far it was moved, and 1 for one that counts
-@group(1) @binding(4) var<storage, read> probe_sight: array<u32>;    // 128 words a cell, 8 bits a place
+@group(1) @binding(4) var<storage, read> probe_sight: array<u32>;    // twice 128 words a cell, 8 bits a place
 
 /// Light is kept as a part of its lux, so that a sunlit place fits into half floats.
 const PROBE_SCALE = 16.0;
@@ -40,15 +40,15 @@ fn probe_lux(index: u32, normal: vec3<f32>) -> vec4<f32> {
 }
 
 /// Which probes of a cell see a place, and of which ones that is known. The place may lie in the next cell, which shares
-/// only some of its probes with this one.
-fn sight_of(v: ProbeVolume, cell: vec3<i32>, place: vec3<i32>) -> vec2<u32> {
+/// only some of its probes with this one. With `through` at 1 they also see it through window panes.
+fn sight_of(v: ProbeVolume, cell: vec3<i32>, place: vec3<i32>, through: u32) -> vec2<u32> {
     let step = vec3<i32>(place >= vec3<i32>(SIGHT)) - vec3<i32>(place < vec3<i32>(0));
     let there = cell + step;
     if any(there < vec3<i32>(0)) || any(there >= vec3<i32>(v.counts) - 1) { return vec2<u32>(0u); }
     let at = vec3<u32>(place - step * SIGHT);
     let c = vec3<u32>(there);
     let index = v.first + c.x + v.counts.x * (c.y + v.counts.y * c.z);
-    var bits = (probe_sight[index * 128u + at.z * 16u + at.y * 2u + (at.x >> 2u)] >> ((at.x & 3u) * 8u)) & 255u;
+    var bits = (probe_sight[index * 256u + through * 128u + at.z * 16u + at.y * 2u + (at.x >> 2u)] >> ((at.x & 3u) * 8u)) & 255u;
     var known = 255u;
     if step.x > 0 { bits = (bits & 0x55u) << 1u; known &= 0xaau; } else if step.x < 0 { bits = (bits & 0xaau) >> 1u; known &= 0x55u; }
     if step.y > 0 { bits = (bits & 0x33u) << 2u; known &= 0xccu; } else if step.y < 0 { bits = (bits & 0xccu) >> 2u; known &= 0x33u; }
@@ -58,7 +58,7 @@ fn sight_of(v: ProbeVolume, cell: vec3<i32>, place: vec3<i32>) -> vec2<u32> {
 
 /// How well each of the 8 probes of a cell sees a point, from the 8 places around it. Places behind a wall don't count: those
 /// that no probe sees, and those that share no probe with the place that matters most.
-fn sight_around(v: ProbeVolume, cell: vec3<i32>, in_cell: vec3<f32>) -> array<f32, 8> {
+fn sight_around(v: ProbeVolume, cell: vec3<i32>, in_cell: vec3<f32>, through: u32) -> array<f32, 8> {
     let at = in_cell * f32(SIGHT) - 0.5;
     let first = floor(at);
     let part = at - first;
@@ -70,7 +70,7 @@ fn sight_around(v: ProbeVolume, cell: vec3<i32>, in_cell: vec3<f32>) -> array<f3
         let corner = vec3<u32>(i, i >> 1u, i >> 2u) & vec3<u32>(1u);
         let w = mix(1.0 - part, part, vec3<f32>(corner));
         weights[i] = w.x * w.y * w.z;
-        bits[i] = sight_of(v, cell, vec3<i32>(first) + vec3<i32>(corner));
+        bits[i] = sight_of(v, cell, vec3<i32>(first) + vec3<i32>(corner), through);
         if bits[i].x != 0u && weights[i] > most { most = weights[i]; own = bits[i].x; }
     }
     var seen: array<f32, 8>;
@@ -95,7 +95,7 @@ fn light_outside(sky: vec3<f32>) -> vec4<f32> {
 
 /// How well each of the 8 probes of a cell sees the way from a point to itself, a place and a half before the surface. For
 /// points in a corner: at the foot of a kerb every place in front of it lies half in the ground, and none of them is seen.
-fn sight_towards(v: ProbeVolume, cell: vec3<f32>, p: vec3<f32>, normal: vec3<f32>, far: f32) -> array<f32, 8> {
+fn sight_towards(v: ProbeVolume, cell: vec3<f32>, p: vec3<f32>, normal: vec3<f32>, far: f32, through: u32) -> array<f32, 8> {
     var seen: array<f32, 8>;
     for (var i = 0u; i < 8u; i++) {
         let c = cell + vec3<f32>(vec3<u32>(i, i >> 1u, i >> 2u) & vec3<u32>(1u));
@@ -104,12 +104,14 @@ fn sight_towards(v: ProbeVolume, cell: vec3<f32>, p: vec3<f32>, normal: vec3<f32
         // Whoever stands behind the surface knows another room.
         if dot(way, normal) <= 0.0 { continue; }
         let before = to_world(v.to_grid, p + way * min(far / max(length(way), 1.0e-4), 1.0)) - cell;
-        seen[i] = f32((sight_of(v, vec3<i32>(cell), vec3<i32>(floor(before * f32(SIGHT)))).x >> i) & 1u);
+        seen[i] = f32((sight_of(v, vec3<i32>(cell), vec3<i32>(floor(before * f32(SIGHT))), through).x >> i) & 1u);
     }
     return seen;
 }
 
 /// The light of a volume's probes at a point of a surface: lux in rgb, and the share of the sky. 0 where no probe sees it.
+/// Those in the street see into a room through its window. They count only where nobody else sees a place, as on the back of a
+/// curtain, for they don't know what the wall around the window keeps out.
 fn volume_light(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, towards: vec3<f32>) -> vec4<f32> {
     let last = vec3<f32>(v.counts) - 1.0;
     let grid = clamp(to_world(v.to_grid, p), vec3<f32>(0.0), last);
@@ -117,11 +119,13 @@ fn volume_light(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, towards: vec3<f
     let place = max(v.spacing.x, max(v.spacing.y, v.spacing.z)) / f32(SIGHT);
     var sum = vec4<f32>(0.0);
     var weight = 0.0;
-    for (var out = 1.0; out < 3.5 && weight <= 0.0; out += 1.0) {
+    for (var attempt = 0u; attempt < 6u && weight <= 0.0; attempt++) {
+        let through = attempt / 3u;
+        let out = f32(attempt % 3u) + 1.0;
         let before = clamp(to_world(v.to_grid, p + normal * place * min(out, 2.0)), vec3<f32>(0.0), last);
         let cell = clamp(floor(before), vec3<f32>(0.0), last - 1.0);
         var seen: array<f32, 8>;
-        if out < 2.5 { seen = sight_around(v, vec3<i32>(cell), before - cell); } else { seen = sight_towards(v, cell, p, normal, place * 1.5); }
+        if out < 2.5 { seen = sight_around(v, vec3<i32>(cell), before - cell, through); } else { seen = sight_towards(v, cell, p, normal, place * 1.5, through); }
         let part = clamp(grid - cell, vec3<f32>(0.0), vec3<f32>(1.0));
         for (var i = 0u; i < 8u; i++) {
             if seen[i] <= 0.0 { continue; }
@@ -150,17 +154,22 @@ fn volume_air(v: ProbeVolume, p: vec3<f32>) -> vec4<f32> {
     let grid = clamp(to_world(v.to_grid, p), vec3<f32>(0.0), last);
     let cell = clamp(floor(grid), vec3<f32>(0.0), last - 1.0);
     let part = grid - cell;
-    let seen = sight_around(v, vec3<i32>(cell), part);
     var sum = vec4<f32>(0.0);
     var weight = 0.0;
-    for (var i = 0u; i < 8u; i++) {
-        if seen[i] <= 0.0 { continue; }
+    var seen = sight_around(v, vec3<i32>(cell), part, 0u);
+    for (var i = 0u; i < 16u; i++) {
+        // Nobody has seen it without looking through a window.
+        if i == 8u {
+            if weight > 0.0 { break; }
+            seen = sight_around(v, vec3<i32>(cell), part, 1u);
+        }
+        if seen[i & 7u] <= 0.0 { continue; }
         let corner = vec3<u32>(i, i >> 1u, i >> 2u) & vec3<u32>(1u);
         let c = vec3<u32>(cell) + corner;
         let index = v.first + c.x + v.counts.x * (c.y + v.counts.y * c.z);
         if probe_places[index].w <= 0.0 { continue; }
         let shares = mix(1.0 - part, part, vec3<f32>(corner));
-        let counts = (shares.x * shares.y * shares.z + 1.0e-4) * seen[i];
+        let counts = (shares.x * shares.y * shares.z + 1.0e-4) * seen[i & 7u];
         for (var way = 0u; way < 4u; way++) { sum += probe_lux(index, ways[way]) * counts * 0.25; }
         weight += counts;
     }

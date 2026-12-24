@@ -1,0 +1,165 @@
+//! How far it is to the nearest window pane in a face of a light probe. The passes of the opaque image leave glass out, so a
+//! probe in the street saw into the rooms and gave them its light.
+
+use super::*;
+use crate::capture::both_sides;
+
+/// Metres. A smaller piece of a mesh is a bottle or a drinking glass, and a probe looks past those.
+pub const LEAST: f32 = 0.25;
+
+pub struct Panes {
+    layouts: [Vec<wgpu::BindGroupLayout>; 3],
+    args: wgpu::ComputePipeline,
+    list: wgpu::ComputePipeline,
+    draw: wgpu::RenderPipeline,
+    /// The clusters, and the arguments of the list and of the draw.
+    buffers: [wgpu::Buffer; 3],
+    visibility: wgpu::TextureView,
+    pub depth: wgpu::TextureView,
+    no_layer: wgpu::TextureView,
+    /// With the generations of the scene and of the face.
+    groups: Option<([u64; 2], [wgpu::BindGroup; 5])>,
+}
+
+/// What stands for the depth of a world without glass, a single texel.
+pub fn no_depth(gpu: &Gpu) -> wgpu::TextureView {
+    make_texture(gpu, "no glass", [1; 2], [1; 2], DEPTH_FORMAT, wgpu::TextureUsages::empty()).create_view(&Default::default())
+}
+
+impl Panes {
+    pub fn is_needed(world: &RenderWorld3D) -> bool {
+        world.materials.iter().any(is_glass)
+    }
+
+    pub fn new(gpu: &Gpu, side: u32) -> Self {
+        use wgpu::{BufferUsages as B, TextureUsages as U};
+        let layouts = [ARGS_STAGE, LIST_STAGE, DRAW_STAGE].map(|stage| PASSES[stage].bind_group_layouts(&gpu.device));
+        let module = |pass: &PassDesc, source: String| {
+            let source = wgpu::ShaderSource::Wgsl(source.into());
+            gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(pass.entry), source })
+        };
+        let compute = |stage: usize| {
+            let pass = &PASSES[stage];
+            gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(pass.entry),
+                layout: Some(&pass.pipeline_layout(&gpu.device, &layouts[stage])),
+                module: &module(pass, pass.source().to_string()),
+                entry_point: Some(pass.entry),
+                compilation_options: Default::default(),
+                cache: None,
+            })
+        };
+        let pass = &PASSES[DRAW_STAGE];
+        const ALL: &str = "const LEAST = 0.0;";
+        let source = both_sides(&pass.source());
+        debug_assert_eq!(source.matches(ALL).count(), 1);
+        let source = source.replace(ALL, &format!("const LEAST = {LEAST:?};"));
+        let layout = pass.pipeline_layout(&gpu.device, &layouts[2]);
+        let draw = crate::raster::vertex::pipeline(gpu, pass, &layout, &module(pass, source), Default::default());
+        let arguments = |label| {
+            let usage = B::STORAGE | B::INDIRECT;
+            gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: 16, usage, mapped_at_creation: false })
+        };
+        let image = |label, format| {
+            make_texture(gpu, label, [side; 2], [1; 2], format, U::RENDER_ATTACHMENT).create_view(&Default::default())
+        };
+        Self {
+            args: compute(ARGS_STAGE),
+            list: compute(LIST_STAGE),
+            draw,
+            buffers: [
+                storage_buffer(gpu, "pane clusters", u64::from(VISIBLE_CAP) * 4),
+                arguments("pane list arguments"),
+                arguments("pane draw arguments"),
+            ],
+            visibility: image("pane visibility", VISIBILITY_FORMAT),
+            depth: image("pane depth", DEPTH_FORMAT),
+            no_layer: no_depth(gpu),
+            groups: None,
+            layouts,
+        }
+    }
+
+    /// Behind the passes of a face, which leave the clusters of the masked bin.
+    pub fn record(&mut self, ctx: &mut FrameContext<'_>) {
+        let made_for = [ctx.scene.generation(), ctx.targets.generation()];
+        if self.groups.as_ref().is_none_or(|(old, _)| *old != made_for) {
+            self.groups = Some((made_for, self.bind(ctx)));
+        }
+        let Some((_, [args, list, layer, geometry, materials])) = &self.groups else { return };
+        let encoder = &mut *ctx.encoder;
+        let what = wgpu::ComputePassDescriptor { label: Some("panes"), timestamp_writes: None };
+        // Two passes, because the arguments of the second are written in the first.
+        let mut pass = encoder.begin_compute_pass(&what);
+        pass.set_pipeline(&self.args);
+        pass.set_bind_group(0, args, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+        drop(pass);
+        let mut pass = encoder.begin_compute_pass(&what);
+        pass.set_pipeline(&self.list);
+        pass.set_bind_group(0, list, &[]);
+        pass.dispatch_workgroups_indirect(&self.buffers[1], 0);
+        drop(pass);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("nearest pane"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &self.visibility,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Discard },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.depth,
+                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.draw);
+        for (number, group) in (0..).zip([layer, geometry, materials]) {
+            pass.set_bind_group(number, group, &[]);
+        }
+        pass.draw_indirect(&self.buffers[2], 0);
+    }
+
+    fn bind(&self, ctx: &FrameContext<'_>) -> [wgpu::BindGroup; 5] {
+        use BindingResource::TextureView;
+        let scene = &*ctx.scene;
+        let [clusters, list_args, draw_args] = &self.buffers;
+        let group = |layout: &wgpu::BindGroupLayout, list: &[(u32, &wgpu::Buffer)]| {
+            let entries: Vec<_> = list.iter().map(|(at, buffer)| (*at, buffer.as_entire_binding())).collect();
+            bind(ctx.gpu, "panes", layout, &entries)
+        };
+        let layer = [
+            (0, ctx.targets.uniform.as_entire_binding()),
+            (1, TextureView(&ctx.targets.depth.view)),
+            (2, TextureView(&self.no_layer)),
+        ];
+        [
+            group(&self.layouts[0][0], &[(0, &scene.counters), (1, list_args), (2, draw_args)]),
+            group(
+                &self.layouts[1][0],
+                &[
+                    (0, &scene.counters),
+                    (2, draw_args),
+                    (3, &scene.instances),
+                    (4, &scene.visible_clusters),
+                    (5, &scene.raster_list),
+                    (6, clusters),
+                ],
+            ),
+            bind(ctx.gpu, "panes", &self.layouts[2][0], &layer),
+            group(
+                &self.layouts[2][1],
+                &[
+                    (0, &scene.instances),
+                    (1, &scene.headers),
+                    (2, &scene.page_table),
+                    (3, &scene.geometry_heap),
+                    (4, &scene.visible_clusters),
+                ],
+            ),
+            group(&self.layouts[2][2], &[(0, &scene.materials), (1, &scene.instance_materials), (2, clusters)]),
+        ]
+    }
+}

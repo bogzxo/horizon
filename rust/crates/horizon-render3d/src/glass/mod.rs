@@ -8,6 +8,7 @@
 //! An instance with a material of the class [`CLASS_GLASS`] has the flags [`instance_flags`] gives. Without them its
 //! glass is missing, or is drawn as something opaque without a shader.
 
+pub mod panes;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
@@ -202,7 +203,7 @@ pub const PASSES: &[PassDesc] = &[
 pub fn instance_flags<'a>(materials: impl IntoIterator<Item = &'a GpuMaterial>) -> u32 {
     if materials.into_iter().any(is_glass) { INSTANCE_GLASS | INSTANCE_FORCE_MASKED } else { 0 }
 }
-fn is_glass(material: &GpuMaterial) -> bool {
+pub fn is_glass(material: &GpuMaterial) -> bool {
     material.shader_class & (CLASSES - 1) == CLASS_GLASS
 }
 

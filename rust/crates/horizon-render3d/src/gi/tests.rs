@@ -3,7 +3,7 @@
 use std::f32::consts::PI;
 use std::mem::offset_of;
 
-use glam::{Quat, Vec3};
+use glam::{Mat3, Quat, Vec3};
 use horizon_nanite::gpu::*;
 use horizon_nanite::mesh3d::{TriMesh, primitives};
 use wgpu::naga;
@@ -556,6 +556,158 @@ fn a_model_that_arrives_is_seen_by_few() {
     });
 }
 
+/// A figure with bones walks to and fro in a room, and a fan turns in it. Neither ever stops. The light is finished all the
+/// same and goes into its file, as if there were no figure. When the fan stops, the probes look at it once more.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn light_is_finished_in_a_room_where_something_always_moves() {
+    Rig::each(module_path!(), "light_is_finished_in_a_room_where_something_always_moves", |rig| {
+        let fan = |turn: f32| {
+            let blades = block(Vec3::new(0.3, 2.2, -1.5), Vec3::new(2.1, 2.25, -1.2), Vec3::new(0.2, 0.2, 0.6));
+            Block { turn: Quat::from_rotation_y(turn), ..blades }
+        };
+        let room = |turn: f32| {
+            let (low, high) = (Vec3::new(-2.5, 0.0, -2.5), Vec3::new(2.5, 2.7, 2.5));
+            let mut paper = Paper { blocks: walls(low, high, 0.2), ..Default::default() };
+            paper.lamps.push((Vec3::new(-1.2, 1.9, -1.0), Vec3::new(900.0, 700.0, 400.0)));
+            // A volume fades inside of its box, and the walls shall have all of its light. Its probes stand far apart, because
+            // many of them are drawn again in each frame until they leave the fan alone.
+            paper.volumes = vec![LightProbeVolume { spacing: 2.0, ..volume(low - 0.3, high + 0.3) }];
+            paper.blocks.push(fan(turn));
+            paper
+        };
+        // The figure is behind the camera.
+        let camera = looking(Vec3::new(0.0, 1.5, 1.0), Vec3::new(0.0, 1.2, -2.0));
+        let kept = std::sync::Arc::new(Files::default());
+        let files: std::sync::Arc<dyn crate::LightStore> = kept.clone();
+        let jobs: std::sync::Arc<dyn crate::PageJobs> = std::sync::Arc::new(AtOnce);
+        let start = |turn: f32| {
+            let mut stage = room(turn).stage(&rig, camera);
+            stage.passes.gi.keep_in(Some(&files), &jobs);
+            let cube = stage.cook(&primitives::cuboid(Vec3::splat(2.0)));
+            let red = painted(Vec3::new(0.7, 0.1, 0.1), Vec3::ZERO);
+            stage.place(cube, Vec3::new(0.0, 0.9, 1.8), Quat::IDENTITY, Vec3::new(0.3, 0.9, 0.2), red);
+            // The box around its pose, in the space of the mesh.
+            let pose = [[0.0, 0.0, 0.0, 1.8], [1.0; 4], [0.0; 4]];
+            let figure = stage.world.instances.len() - 1;
+            stage.world.instances[figure].pose = figure as u32 + 1;
+            stage.world.instances.push(horizon_nanite::gpu::GpuInstance { world: pose, prev_world: pose, ..Zeroable::zeroed() });
+            (stage, figure)
+        };
+        let (mut stage, figure) = start(0.0);
+        let blades = figure - 1;
+        let move_on = |stage: &mut Stage, frame: u32, turns: bool| {
+            stage.world.instances[figure].world[0][3] = (frame as f32 * 0.02).sin() * 1.5;
+            stage.world.instances[figure + 1].entity = frame;
+            stage.world.moved = vec![figure as u32..figure as u32 + 2];
+            if turns {
+                let size = Mat3::from_diagonal(Vec3::new(0.9, 0.025, 0.15));
+                let turn = Mat3::from_rotation_y(frame as f32 * 0.05) * size;
+                for (at, row) in turn.transpose().to_cols_array_2d().into_iter().enumerate() {
+                    stage.world.instances[blades].world[at][..3].copy_from_slice(&row);
+                }
+                stage.world.moved.insert(0, blades as u32..blades as u32 + 1);
+            }
+        };
+        let mut finished = None;
+        for frame in 1..250 {
+            move_on(&mut stage, frame, true);
+            run(&rig, &mut stage, 1);
+            if frame > 20 && stage.passes.gi.probes_left() == 0 && !kept.0.lock().unwrap().is_empty() {
+                finished = Some(frame);
+                break;
+            }
+        }
+        println!("{:6} finished after {finished:?} frames", rig.name);
+        let stopped = finished.expect("something that always moves keeps the probes busy");
+        // The file knows what never rests, so the next start has nothing to draw, although the fan stands otherwise.
+        let (mut next, _) = start(1.0);
+        let mut faces = 0;
+        for frame in 1..300 {
+            move_on(&mut next, frame, true);
+            run(&rig, &mut next, 1);
+            faces += next.passes.gi.counts()[2];
+        }
+        assert_eq!((faces, next.passes.gi.probes_left()), (0, 0));
+        let mut again = 0;
+        for frame in stopped + 1..stopped + 500 {
+            move_on(&mut stage, frame, false);
+            run(&rig, &mut stage, 1);
+            again = again.max(stage.passes.gi.probes_left());
+            if again > 0 && stage.passes.gi.probes_left() == 0 {
+                break;
+            }
+        }
+        run(&rig, &mut stage, 10);
+        assert!(again > 0 && stage.passes.gi.probes_left() == 0, "{again} probes looked at the fan when it stood still");
+        let found = lux(&rig, &stage, "always_moving");
+        let mut fresh = room(stopped as f32 * 0.05).stage(&rig, camera);
+        fresh.settle(&rig);
+        bake(&rig, &mut fresh);
+        let wanted = lux(&rig, &fresh, "always_moving_fresh");
+        let light: f32 = wanted.iter().map(|l| l.dot(LUMA)).sum();
+        let error = found.iter().zip(&wanted).map(|(a, b)| (*a - *b).abs().dot(LUMA)).sum::<f32>() / light;
+        println!("{:6} {again} probes looked once more, the light is {:.2} % off in the mean", rig.name, error * 100.0);
+        assert!(error < 0.03, "{error}");
+    });
+}
+
+/// A long hall whose light is finished and in a file, with a hundred small things in turns at its two ends. At the next start
+/// all of them stand a little further on. Only the probes at the ends are drawn again, and the light is that of a hall
+/// that was never another one.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn small_things_that_changed_cost_few_probes_of_a_file() {
+    Rig::each(module_path!(), "small_things_that_changed_cost_few_probes_of_a_file", |rig| {
+        let hall = |further: f32| {
+            let (low, high) = (Vec3::new(-15.0, 0.0, -1.5), Vec3::new(15.0, 2.6, 1.5));
+            let mut paper = Paper { blocks: walls(low, high, 0.2), ..Default::default() };
+            paper.lamps = [-10.0, 0.0, 10.0].map(|x| (Vec3::new(x, 2.2, 0.3), Vec3::new(500.0, 400.0, 300.0))).to_vec();
+            // It fades inside of its box, and the walls shall have all of its light.
+            paper.volumes = vec![LightProbeVolume { spacing: 1.5, ..volume(low - 0.3, high + 0.3) }];
+            for at in 0..100u8 {
+                let end = if at % 2 == 0 { -14.5 } else { 14.0 };
+                let place = Vec3::new(end + f32::from(at / 2 % 5) * 0.1, f32::from(at / 10) * 0.1, further);
+                paper.blocks.push(block(place, place + 0.06, Vec3::new(0.7, 0.2, 0.1)));
+            }
+            paper
+        };
+        let camera = looking(Vec3::new(-11.0, 1.6, 1.2), Vec3::new(-14.5, 0.5, -0.5));
+        let files: std::sync::Arc<dyn crate::LightStore> = std::sync::Arc::new(Files::default());
+        let jobs: std::sync::Arc<dyn crate::PageJobs> = std::sync::Arc::new(AtOnce);
+        let start = |further: f32, kept: bool| {
+            let mut stage = hall(further).stage(&rig, camera);
+            if kept {
+                stage.passes.gi.keep_in(Some(&files), &jobs);
+            }
+            stage
+        };
+        bake(&rig, &mut start(0.0, true));
+        let mut again = start(0.3, true);
+        let mut most = 0;
+        for _ in 0..5_000 {
+            run(&rig, &mut again, 1);
+            most = most.max(again.passes.gi.probes_left() as u32);
+            if most > 0 && again.passes.gi.probes_left() == 0 {
+                break;
+            }
+        }
+        // As long as after the light of the other hall.
+        run(&rig, &mut again, 40);
+        let found = lux(&rig, &again, "changed");
+        let mut fresh = start(0.3, false);
+        bake(&rig, &mut fresh);
+        let wanted = lux(&rig, &fresh, "changed_fresh");
+        let light: f32 = wanted.iter().map(|l| l.dot(LUMA)).sum();
+        let error = found.iter().zip(&wanted).map(|(a, b)| (*a - *b).abs().dot(LUMA)).sum::<f32>() / light;
+        let all = again.passes.gi.counts()[0];
+        let more = found.iter().map(|l| l.dot(LUMA)).sum::<f32>() / light - 1.0;
+        println!("{:6} {most} of {all} probes drawn again, {:.2} % off in the mean, {:.2} % more light", rig.name, error * 100.0, more * 100.0);
+        assert!(most > 0 && most < all * 6 / 10, "{most} of {all}");
+        assert!(again.passes.gi.probes_left() == 0 && error < 0.02, "{error}");
+    });
+}
+
 /// A lamp goes to three times its strength, and no pixel gets there in steps that show.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
@@ -651,6 +803,75 @@ fn sunlit_window_lights_a_room() {
         bake(&rig, &mut stage);
         let error = compare(&paper, &rig, &stage, "window", 1024);
         assert!(error < 0.2, "{error}");
+    });
+}
+
+/// The light on the places of a room between two corners when there is a pane in its window: the mean as a part of the paper's,
+/// and the largest such part.
+fn light_beside_pane(rig: &Rig, paper: &Paper, camera: Camera, pane: [Vec3; 2], name: &str, [low, high]: [Vec3; 2]) -> [f32; 2] {
+    let glass = GpuMaterial {
+        base_color: [1.0; 4],
+        shader_class: horizon_nanite::gpu::CLASS_GLASS,
+        opacity: 0.0,
+        roughness: 0.0,
+        ior: 1.5,
+        ..Default::default()
+    };
+    let mut stage = paper.stage(rig, camera);
+    let cube = stage.cook(&primitives::cuboid(Vec3::splat(2.0)));
+    stage.place(cube, pane[0], Quat::IDENTITY, pane[1], glass);
+    stage.world.instances.last_mut().unwrap().flags |= crate::glass::instance_flags([&glass]);
+    stage.settle(rig);
+    bake(rig, &mut stage);
+    let found = lux(rig, &stage, name);
+    let mut random = Random(5);
+    let (mut is, mut expected, mut count, mut most) = (0.0, 0.0, 0, 0.0f32);
+    for pixel in (0..found.len()).step_by(17) {
+        let Some((_, n, _, p)) = paper.seen(&camera, stage.targets.size, pixel) else { continue };
+        if p.cmplt(low).any() || p.cmpgt(high).any() {
+            continue;
+        }
+        let paper = paper.indirect(p, n, 1024, &mut random).dot(LUMA);
+        (is, expected, count) = (is + found[pixel].dot(LUMA), expected + paper, count + 1);
+        most = most.max(found[pixel].dot(LUMA) / paper);
+    }
+    let (is, expected) = (is / count as f32, expected / count as f32);
+    println!("{:6} {name}: {is:.0} lux, {expected:.0} on paper, {most:.2} times at most, {count} places", rig.name);
+    [is / expected, most]
+}
+
+/// A probe in the street sees a shelf under a small window through its pane, and gave it the light of the street, up to seven
+/// times what comes in there. Without it the shelf is too dark, because no other probe stands as close to the window.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_window_pane_keeps_the_street_out_of_a_room() {
+    Rig::each(module_path!(), "a_window_pane_keeps_the_street_out_of_a_room", |rig| {
+        let (mut paper, _) = window_room();
+        paper.blocks = walls(Vec3::new(-2.5, 0.0, -3.0), Vec3::new(2.5, 2.7, 3.0), 0.2);
+        let front = paper.blocks.pop().unwrap();
+        paper.blocks.extend(pierced(front, [-0.2, 1.2], [0.2, 1.6]));
+        paper.blocks.push(block(Vec3::new(-60.0, -1.0, -60.0), Vec3::new(60.0, -0.2, 60.0), Vec3::splat(0.3)));
+        paper.blocks.push(block(Vec3::new(-0.6, 1.06, 2.4), Vec3::new(0.6, 1.1, 2.98), WHITE));
+        let camera = looking(Vec3::new(-0.5, 2.0, 1.8), Vec3::new(0.0, 1.1, 2.8));
+        let pane = [Vec3::new(0.0, 1.4, 3.1), Vec3::new(0.25, 0.25, 0.005)];
+        let shelf = [Vec3::new(-0.25, 1.099, 2.65), Vec3::new(0.25, 1.101, 2.95)];
+        let [mean, most] = light_beside_pane(&rig, &paper, camera, pane, "pane_shelf", shelf);
+        assert!(mean > 0.25 && most < 1.5, "{}: {mean} in the mean, {most} at most", rig.name);
+    });
+}
+
+/// The back of a curtain has no other light than what the probes in the street know of it through the pane.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_curtain_behind_a_pane_has_the_light_of_the_street() {
+    Rig::each(module_path!(), "a_curtain_behind_a_pane_has_the_light_of_the_street", |rig| {
+        let (mut paper, _) = window_room();
+        paper.blocks.push(block(Vec3::new(0.35, 0.4, 2.8), Vec3::new(1.6, 2.5, 2.84), WHITE));
+        let camera = looking(Vec3::new(-0.8, 1.6, 5.5), Vec3::new(0.6, 1.6, 2.84));
+        let pane = [Vec3::new(0.0, 1.55, 3.1), Vec3::new(0.85, 0.7, 0.005)];
+        let back = [Vec3::new(0.35, 1.0, 2.839), Vec3::new(0.75, 2.1, 2.841)];
+        let [mean, _] = light_beside_pane(&rig, &paper, camera, pane, "pane_curtain", back);
+        assert!((0.5..1.5).contains(&mean), "{}: {mean}", rig.name);
     });
 }
 
@@ -823,16 +1044,16 @@ impl crate::PageJobs for AtOnce {
     }
 }
 
-/// A program that ends before the light is finished leaves nothing behind. The next one begins anew, and in the end its light is
-/// that of a program that ran through. Nobody takes a file that isn't finished.
+/// A program that ends before the light is finished goes on at the next start, and draws hardly anything twice. In the end the
+/// light is that of a program that ran through.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
-fn stopped_light_begins_anew_and_ends_the_same() {
-    Rig::each(module_path!(), "stopped_light_begins_anew_and_ends_the_same", |rig| {
+fn stopped_light_goes_on_at_the_next_start() {
+    const PIECE: u32 = 600;
+    Rig::each(module_path!(), "stopped_light_goes_on_at_the_next_start", |rig| {
         let (mut paper, camera) = window_room();
         paper.lamps.push((Vec3::new(1.0, 2.2, 1.0), Vec3::new(900.0, 700.0, 400.0)));
-        let kept = std::sync::Arc::new(Files::default());
-        let files: std::sync::Arc<dyn crate::LightStore> = kept.clone();
+        let files: std::sync::Arc<dyn crate::LightStore> = std::sync::Arc::new(Files::default());
         let jobs: std::sync::Arc<dyn crate::PageJobs> = std::sync::Arc::new(AtOnce);
         // Draws until the light is finished or so many faces are drawn. Gives how many it were.
         let go = |stage: &mut Stage, most: u32| {
@@ -844,7 +1065,6 @@ fn stopped_light_begins_anew_and_ends_the_same() {
                 run(&rig, stage, 1);
                 faces += stage.passes.gi.counts()[2];
                 if faces >= most || stage.passes.gi.probes_left() == 0 {
-                    run(&rig, stage, if faces >= most { 1 } else { 10 });
                     return faces;
                 }
             }
@@ -854,35 +1074,32 @@ fn stopped_light_begins_anew_and_ends_the_same() {
         let all = go(&mut whole, u32::MAX);
         let (old_places, old_light) = found(&rig, &whole, whole.passes.gi.field.as_ref().unwrap());
 
-        let start = || {
+        let (mut starts, mut sum) = (0, 0);
+        let last = loop {
             let mut stage = paper.stage(&rig, camera);
             stage.passes.gi.keep_in(Some(&files), &jobs);
-            stage
+            stage.passes.gi.piece = PIECE;
+            sum += go(&mut stage, PIECE * 5 / 2);
+            starts += 1;
+            assert!(starts < 100, "{sum} faces were drawn and {all} are enough");
+            if stage.passes.gi.probes_left() == 0 {
+                run(&rig, &mut stage, 10);
+                break stage;
+            }
         };
-        for part in [4, 2] {
-            let mut stage = start();
-            go(&mut stage, all / part);
-            assert!(stage.passes.gi.probes_left() > 0);
-            assert!(kept.0.lock().unwrap().is_empty(), "there is a file after 1/{part} of the light");
-        }
-        let mut last = start();
-        let again = go(&mut last, u32::MAX);
         let (places, light) = found(&rig, &last, last.passes.gi.field.as_ref().unwrap());
         let [farthest, most, worst] = apart([&places, &old_places], [&light, &old_light]);
         println!(
-            "{:6} {again} faces after two programs that were stopped, {all} in one; places up to {farthest:.6} m apart, light {most:.3} % apart for 99 of 100 texels, {worst:.3} % at most",
+            "{:6} {sum} faces in {starts} starts, {all} in one; places up to {farthest:.6} m apart, light {most:.3} % apart for 99 of 100 texels, {worst:.3} % at most",
             rig.name
         );
-        assert!(farthest == 0.0 && most < 1.0 && worst < 5.0);
-        assert_eq!(kept.0.lock().unwrap().len(), 1);
+        assert!(starts > 3 && farthest == 0.0 && most < 1.0 && worst < 5.0);
+        // What was drawn behind the last file is lost, and that is a piece and what a few frames draw.
+        assert!(sum <= all + (starts - 1) * (PIECE + 4 * 384), "{sum} faces in {starts} starts, {all} in one");
 
-        let mut stage = start();
+        let mut stage = paper.stage(&rig, camera);
+        stage.passes.gi.keep_in(Some(&files), &jobs);
         assert_eq!(go(&mut stage, u32::MAX), 0, "finished light is drawn again");
-        assert!(found(&rig, &stage, stage.passes.gi.field.as_ref().unwrap()) == (places, light));
-
-        // The number behind the name of the format, its version, and the numbers of probes and things.
-        kept.0.lock().unwrap().values_mut().for_each(|file| file[20..24].fill(0));
-        assert!(go(&mut start(), 1) > 0, "a file that isn't finished is taken");
     });
 }
 
@@ -1138,13 +1355,38 @@ fn pictures_without_and_with_probes() {
 }
 
 /// The only light comes from a panel that glows.
+/// The light that rough metal facing up at a place sends to an eye, from squares that glow with one brightness. Each has its
+/// middle, the way it faces, and its area.
+fn rough_metal(metal: Vec3, roughness: f32, eye: Vec3, at: Vec3, glow: f32, squares: impl Iterator<Item = (Vec3, Vec3, f32)>) -> Vec3 {
+    use crate::light::tests::reference::{Surface, alpha, table};
+    use glam::{DVec2, DVec3};
+    let to_eye = (eye - at).normalize().as_dvec3();
+    let surface = Surface {
+        normal: DVec3::Y,
+        to_eye,
+        color: metal.as_dvec3(),
+        metallic: 1.0,
+        roughness: roughness.into(),
+        coat: 0.0,
+        coat_roughness: 0.0,
+        table: table(to_eye.y, alpha(roughness.into())),
+        coat_table: DVec2::ONE,
+    };
+    let sum: DVec3 = squares
+        .map(|(middle, facing, area)| {
+            let way = middle - at;
+            let l = way.normalize();
+            surface.answer(l.as_dvec3(), 0.0) * f64::from(glow * area * -l.dot(facing) / way.length_squared())
+        })
+        .sum();
+    sum.as_vec3()
+}
+
 /// A block of rough metal in a black room with one glowing wall, seen towards the wall and away from it. The light that comes
 /// back is that of the mirrored side: with the same light for both it looked like clay.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn rough_metal_mirrors_the_side_it_faces() {
-    use crate::light::tests::reference::{Surface, alpha, table};
-    use glam::{DVec2, DVec3};
     Rig::each(module_path!(), "rough_metal_mirrors_the_side_it_faces", |rig| {
         let (roughness, glow, metal) = (0.74f32, 1000.0f32, Vec3::new(0.9, 0.7, 0.4));
         let (low, high) = (Vec3::new(-3.0, 0.0, -3.0), Vec3::new(3.0, 3.0, 3.0));
@@ -1163,25 +1405,8 @@ fn rough_metal_mirrors_the_side_it_faces() {
             bake(&rig, &mut stage);
             let is = stage.shoot(&rig).hdr[(90 * 320 + 160) as usize];
             // Everything that the wall sends to the block, in squares of 5 cm.
-            let to_eye = (eye - top).normalize().as_dvec3();
-            let surface = Surface {
-                normal: DVec3::Y,
-                to_eye,
-                color: metal.as_dvec3(),
-                metallic: 1.0,
-                roughness: roughness.into(),
-                coat: 0.0,
-                coat_roughness: 0.0,
-                table: table(to_eye.y, alpha(roughness.into())),
-                coat_table: DVec2::ONE,
-            };
-            let mut sum = DVec3::ZERO;
-            for (i, j) in (0..120).flat_map(|i| (0..60).map(move |j| (i, j))) {
-                let way = Vec3::new(i as f32 * 0.05 - 2.975, j as f32 * 0.05 + 0.025, -3.0) - top;
-                let l = way.normalize();
-                sum += surface.answer(l.as_dvec3(), 0.0) * f64::from(glow * 0.0025 * -l.z / way.length_squared());
-            }
-            let expected = sum.as_vec3();
+            let squares = (0..120).flat_map(|i| (0..60).map(move |j| Vec3::new(i as f32 * 0.05 - 2.975, j as f32 * 0.05 + 0.025, -3.0)));
+            let expected = rough_metal(metal, roughness, eye, top, glow, squares.map(|middle| (middle, Vec3::Z, 0.0025)));
             println!("{:6} from {eye}: {is:.1}, {expected:.1} on paper", rig.name);
             (is, expected)
         });
@@ -1191,6 +1416,93 @@ fn rough_metal_mirrors_the_side_it_faces() {
         assert!((away / dark - 1.0).abs().max_element() < 0.35, "{away} instead of {dark}");
         let ratio = towards.x / away.x * dark.x / bright.x;
         assert!((0.75..1.33).contains(&ratio), "{towards} and {away} instead of {bright} and {dark}");
+    });
+}
+
+/// A window gets another size, and with it the view gets new images. The frame in which they are new has the light of the probes
+/// like all others.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn new_images_keep_the_light_of_the_probes() {
+    Rig::each(module_path!(), "new_images_keep_the_light_of_the_probes", |rig| {
+        let mut paper = Paper { blocks: walls(Vec3::new(-2.5, 0.0, -2.5), Vec3::new(2.5, 2.7, 2.5), 0.2), ..Default::default() };
+        let panel = block(Vec3::new(-0.8, 2.55, -0.8), Vec3::new(0.8, 2.75, 0.8), Vec3::splat(0.5));
+        paper.volumes = vec![volume(Vec3::new(-3.0, -0.5, -3.0), Vec3::new(3.0, 3.2, 3.0))];
+        paper.blocks.push(Block { glow: Vec3::splat(3_000.0), ..panel });
+        let mut stage = paper.stage(&rig, looking(Vec3::new(2.0, 1.6, 2.1), Vec3::new(-1.5, 0.7, -1.8)));
+        (stage.world.views[0].settings.gtao, stage.world.views[0].settings.reflections) = (false, false);
+        stage.settle(&rig);
+        bake(&rig, &mut stage);
+        // Only the panel sends light of its own, so most pixels are black without the probes.
+        let median = |shot: crate::light::tests::Shot| {
+            let mut all: Vec<_> = shot.hdr.iter().map(|light| light.dot(LUMA)).collect();
+            all.sort_by(f32::total_cmp);
+            all[all.len() / 2]
+        };
+        let before = median(stage.shoot(&rig));
+        stage.targets = crate::resources::ViewResources::new(&rig.gpu, stage.targets.size, 1_000);
+        let first = median(stage.shoot(&rig));
+        run(&rig, &mut stage, 5);
+        let later = median(stage.shoot(&rig));
+        println!("{:6} {before:.2} before, {first:.2} in the first frame with new images, {later:.2} later", rig.name);
+        assert!(before > 10.0 && (later / before - 1.0).abs() < 0.01, "{before} and {later}");
+        assert!((first / later - 1.0).abs() < 0.01, "{first} instead of {later}");
+    });
+}
+
+/// A black room with one glowing wall and a reflection probe, and a wall across it with a door. A plate of rough metal behind
+/// that wall mirrors what the box shows in its place, which is the glowing wall, and gets hardly any of its light. It shone as if
+/// nothing stood between. The plate in front of the wall has to stay as it was.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_rough_surface_mirrors_no_more_light_than_it_gets() {
+    Rig::each(module_path!(), "a_rough_surface_mirrors_no_more_light_than_it_gets", |rig| {
+        let (roughness, glow, metal) = (0.74f32, 1000.0f32, Vec3::new(0.9, 0.7, 0.4));
+        let (low, high) = (Vec3::new(-6.0, 0.0, -2.0), Vec3::new(6.0, 3.0, 2.0));
+        let mut paper = Paper { blocks: walls(low, high, 0.2), volumes: vec![volume(low - 0.5, high + 0.5)], ..Default::default() };
+        // The door is at the side, 1 m wide and as high as the room.
+        paper.blocks.push(block(Vec3::new(1.0, 0.0, -2.1), Vec3::new(1.2, 3.1, 1.0), Vec3::ZERO));
+        paper.blocks.iter_mut().for_each(|b| b.color = Vec3::ZERO);
+        paper.blocks[2].glow = Vec3::splat(glow);
+        for x in [-1.0, 3.0] {
+            paper.blocks.push(block(Vec3::new(x - 0.5, 0.0, -0.5), Vec3::new(x + 0.5, 0.1, 0.5), metal));
+        }
+        let [front, behind] = [-1.0f32, 3.0].map(|x| {
+            let top = Vec3::new(x, 0.1, 0.0);
+            let eye = top + Vec3::new(1.5, 1.0, 0.0);
+            let mut stage = paper.stage(&rig, looking(eye, top));
+            for material in stage.world.materials.iter_mut().filter(|m| m.base_color[0] == metal.x) {
+                (material.metallic, material.roughness) = (1.0, roughness);
+            }
+            // Only what the box knows.
+            stage.world.views[0].settings.reflections = false;
+            stage.world.probes.push(crate::ReflectionProbe {
+                entity: 7,
+                position: (low + high) * 0.5,
+                rotation: Quat::IDENTITY,
+                half_extent: (high - low) * 0.5,
+                blend: 0.05,
+                priority: 0,
+                always: false,
+            });
+            stage.settle(&rig);
+            bake(&rig, &mut stage);
+            run(&rig, &mut stage, 60);
+            assert_eq!(stage.passes.probe.left(), 0, "{}: the box still has no picture", rig.name);
+            let is = stage.shoot(&rig).hdr[(90 * 320 + 160) as usize];
+            let squares = (0..80).flat_map(|i| (0..60).map(move |j| Vec3::new(low.x, j as f32 * 0.05 + 0.025, i as f32 * 0.05 - 1.975)));
+            let from = top + Vec3::Y * 1.0e-3;
+            let seen = squares.filter(|middle| {
+                let way = *middle - from;
+                paper.hit(from, way.normalize()).is_some_and(|(t, ..)| t > way.length() - 0.01)
+            });
+            let expected = rough_metal(metal, roughness, eye, top, glow, seen.map(|middle| (middle, Vec3::X, 0.0025)));
+            println!("{:6} plate at {x:4}: {is:.2}, {expected:.2} on paper", rig.name);
+            [is.x, expected.x]
+        });
+        assert!((0.5..2.0).contains(&(front[0] / front[1])), "{}: {front:?} in front of the wall", rig.name);
+        // By the light of the glowing wall in front, so that a dark place may be a little less dark.
+        assert!(behind[0] < behind[1] * 2.0 + front[1] * 0.003, "{}: {behind:?} behind the wall", rig.name);
     });
 }
 

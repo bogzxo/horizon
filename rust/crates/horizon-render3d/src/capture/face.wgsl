@@ -3,7 +3,8 @@
 //
 // `faces` holds the distance of every pixel of the six faces, below 0 where the back of a surface is seen, and then
 // for each block of 4 x 4 pixels its light, the share of the sky, its direction times its solid angle, and the solid angle
-// in which backs are seen.
+// in which backs are seen. Behind the blocks comes the distance of the nearest window pane in every pixel, as light goes through
+// it but a probe in the street must not look into a room.
 struct Face { number: u32, pad0: u32, pad1: u32, pad2: u32 }
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var visibility: texture_2d<u32>;
@@ -11,10 +12,12 @@ struct Face { number: u32, pad0: u32, pad1: u32, pad2: u32 }
 @group(0) @binding(3) var sky_map: texture_2d<f32>;
 @group(0) @binding(4) var linear: sampler;
 @group(0) @binding(5) var<uniform> face: Face;
+@group(0) @binding(6) var panes: texture_depth_2d;     // one texel in a world without glass
 @group(2) @binding(2) var<storage, read_write> faces: array<f32>;
 
 const SIDE = 64u;
 const BLOCKS = 24576u;                // where they begin
+const PANES = 36864u;                 // and where the panes do
 const NOWHERE = 1.0e9;                // the distance of the sky
 
 var<workgroup> lights: array<vec4<f32>, 64>;
@@ -50,7 +53,15 @@ fn cs_face(
             light = vec4<f32>(textureLoad(hdr, id.xy, 0).rgb, 0.0);
         }
     }
-    faces[face.number * SIDE * SIDE + id.y * SIDE + id.x] = distance;
+    let pixel = face.number * SIDE * SIDE + id.y * SIDE + id.x;
+    faces[pixel] = distance;
+    var pane = NOWHERE;
+    if textureDimensions(panes).x == SIDE {
+        let z = textureLoad(panes, id.xy, 0);
+        let there = view.inv_view_proj * vec4<f32>(ndc, z, 1.0);
+        if z > 0.0 { pane = length(there.xyz / there.w); }
+    }
+    faces[PANES + pixel] = pane;
     lights[local] = light * solid;
     ways[local] = vec4<f32>(way, back) * solid;
     workgroupBarrier();

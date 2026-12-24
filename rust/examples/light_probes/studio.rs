@@ -135,10 +135,11 @@ pub fn run() -> Outcome<()> {
         })
         .collect();
 
-    for mirrored in &show.boxes {
-        let at = Transform3D { rotation: mirrored.rotation(), ..Transform3D::at(mirrored.at) };
-        let id = spawn(&mut world, "reflections", at);
-        world.add(id, mirrored.component());
+    let mut mirrored = vec![];
+    for one in &show.boxes {
+        let id = spawn(&mut world, "reflections", Transform3D { rotation: one.rotation(), ..Transform3D::at(one.at) });
+        world.add(id, one.component());
+        mirrored.push(id);
     }
 
     let mut extractor = Extractor3D::default();
@@ -184,7 +185,18 @@ pub fn run() -> Outcome<()> {
                 (studio.settings.gtao, studio.settings.bloom) = (true, false);
                 studio.settle()?;
                 studio.save(&beside("no_bloom"))?;
-                studio.settings.bloom = true;
+                (studio.settings.bloom, studio.settings.reflections) = (true, false);
+                studio.settle()?;
+                studio.save(&beside("no_rays"))?;
+                for id in &mirrored {
+                    studio.world.set_entity_enabled(*id, false);
+                }
+                studio.settle()?;
+                studio.save(&beside("no_boxes"))?;
+                studio.settings.reflections = true;
+                for id in &mirrored {
+                    studio.world.set_entity_enabled(*id, true);
+                }
             }
         }
     }

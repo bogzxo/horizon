@@ -1,6 +1,6 @@
 //! What stood where, to say which things are others now and where they are.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
@@ -9,35 +9,46 @@ use horizon_nanite::gpu::{GpuInstance, INSTANCE_VISIBLE};
 
 use super::keep::{mesh_name, mixed};
 use super::sight::{Ball, SMALLEST};
+use crate::glass::is_glass;
+use crate::glass::panes::LEAST;
 use crate::{LightProbeVolume, RenderWorld3D};
 
-/// Balls that are looked for one by one. More of them are put together, those beside each other in the list.
+/// Balls that are looked for one by one in a frame. More of them are put together, those beside each other in space.
 const BALLS: usize = 64;
+/// The same when a scene is compared with its file, which happens once.
+const BALLS_OF_A_FILE: usize = 4096;
+/// Frames that a thing moves before the probes no longer follow it. A fan never stops, and they would never be done.
+const RESTLESS: u32 = 120;
+/// Frames that it stands still before they look at it again.
+const REST: u32 = 30;
 
 /// What is known of a mesh.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shape {
     /// Tells it from others in every run.
     pub name: u64,
+    /// The same for meshes that differ in nothing but their normals and what else is on their vertices.
+    pub outline: u64,
     pub ball: Ball,
     pub materials: u32,
 }
 
 impl Shape {
-    pub const NONE: Self = Self { name: 0, ball: Ball { center: Vec3::ZERO, radius: 0.0 }, materials: 0 };
+    pub const NONE: Self = Self { name: 0, outline: 0, ball: Ball { center: Vec3::ZERO, radius: 0.0 }, materials: 0 };
 
     pub fn of(mesh: &dyn MeshAsset) -> Self {
         let header = mesh.header();
         let (low, high) = (Vec3::from(header.bounds_min), Vec3::from(header.bounds_max));
         let ball = Ball { center: (low + high) * 0.5, radius: (high - low).length() * 0.5 };
-        Self { name: mesh_name(mesh), ball, materials: header.material_slot_count }
+        Self { name: mesh_name(mesh), outline: mixed(2, bytemuck::bytes_of(header)), ball, materials: header.material_slot_count }
     }
 }
 
 /// A thing as it was when it was last looked at.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Thing {
-    /// Nothing for what can't be seen.
+    /// Nothing for what no probe can see. That goes for bottles and drinking glasses too, see panes.rs, and for figures with
+    /// bones, which are left out of the faces.
     ball: Option<Ball>,
     /// All that decides how it looks to a probe.
     look: u64,
@@ -45,20 +56,31 @@ struct Thing {
 
 impl Thing {
     fn of(instance: &GpuInstance, world: &RenderWorld3D, shapes: &[Shape]) -> Self {
-        let shape = shapes.get(instance.mesh as usize).filter(|_| instance.flags & INSTANCE_VISIBLE != 0);
+        let shape = shapes.get(instance.mesh as usize).filter(|_| instance.flags & INSTANCE_VISIBLE != 0 && instance.pose == 0);
         let Some(shape) = shape else { return Self { ball: None, look: 0 } };
         let rows = instance.world;
         let place = |p: Vec3| Vec3::from(rows.map(|row| Vec3::new(row[0], row[1], row[2]).dot(p) + row[3]));
         let axis = |at: usize| Vec3::from(rows.map(|row| row[at])).length();
         let scale = axis(0).max(axis(1)).max(axis(2));
-        let mut look = mixed(shape.name ^ u64::from(instance.flags), bytemuck::bytes_of(&rows));
+        let of = |name: u64| mixed(name ^ u64::from(instance.flags), bytemuck::bytes_of(&rows));
+        let mut look = of(shape.name);
         let first = instance.material_base as usize;
+        let mut clear = true;
         for at in world.instance_materials.iter().skip(first).take(shape.materials.max(1) as usize) {
             if let Some(material) = world.materials.get(*at as usize) {
                 look = mixed(look, bytemuck::bytes_of(material));
+                clear &= is_glass(material);
             }
         }
-        Self { ball: Some(Ball { center: place(shape.ball.center), radius: shape.ball.radius * largest(&rows, scale) }), look }
+        let radius = shape.ball.radius * largest(&rows, scale);
+        if clear && radius < LEAST {
+            return Self { ball: None, look: 0 };
+        }
+        // A pane ends what a probe sees of a room, and that is all.
+        if clear {
+            look = of(shape.outline);
+        }
+        Self { ball: Some(Ball { center: place(shape.ball.center), radius }), look }
     }
 }
 
@@ -70,43 +92,124 @@ fn largest(rows: &[[f32; 4]; 3], scale: f32) -> f32 {
     (scale * scale + 2.0 * shear).sqrt()
 }
 
+/// A thing that moved a moment ago.
+struct Mover {
+    /// Frames in which it moved, and those since the last of them.
+    moved: u32,
+    still: u32,
+    /// Where it was when the probes last heard of it.
+    told: Option<Ball>,
+}
+
 /// All instances of a world, by their place in it.
 #[derive(Default)]
-pub struct Stood(Vec<Thing>);
+pub struct Stood {
+    things: Vec<Thing>,
+    movers: BTreeMap<usize, Mover>,
+}
 
 impl Stood {
     pub fn len(&self) -> usize {
-        self.0.len()
+        self.things.len()
     }
 
     pub fn is_known(&self) -> bool {
-        !self.0.is_empty()
+        !self.things.is_empty()
+    }
+
+    /// Whether something moved a moment ago. Then `changes` has to be asked in frames without any movement too.
+    pub fn has_movers(&self) -> bool {
+        !self.movers.is_empty()
     }
 
     pub fn forget(&mut self) {
-        self.0.clear();
+        self.things.clear();
+        self.movers.clear();
     }
 
     pub fn learn(&mut self, world: &RenderWorld3D, shapes: &[Shape]) {
-        self.0.clear();
-        self.0.extend(world.instances.iter().map(|instance| Thing::of(instance, world, shapes)));
+        self.forget();
+        self.things.extend(world.instances.iter().map(|instance| Thing::of(instance, world, shapes)));
     }
 
-    /// Where things are, and where they were, that aren't what they were. Only those are looked at that the world says moved.
+    /// All that can be seen in a world. The numbers of meshes and materials are none of it, because they depend on what was loaded
+    /// first.
+    pub fn all(&self, world: &RenderWorld3D, shapes: &[Shape]) -> Vec<Known> {
+        let known = |(at, instance): (usize, &GpuInstance)| {
+            let ball = Thing::of(instance, world, shapes).ball?;
+            let shape = &shapes[instance.mesh as usize];
+            let first = instance.material_base as usize;
+            let slots = world.instance_materials.iter().skip(first).take(shape.materials.max(1) as usize);
+            let materials: Vec<_> = slots.filter_map(|at| world.materials.get(*at as usize)).collect();
+            let clear = materials.iter().all(|material| is_glass(material));
+            let mut colors = [0.0; 2];
+            if !clear {
+                let sum = |numbers: &mut dyn Iterator<Item = f32>| {
+                    (1..).zip(numbers).map(|(at, number)| number * (0.5 + (at as f32 * 0.618_034).fract())).sum::<f32>()
+                };
+                colors = [
+                    sum(&mut materials.iter().flat_map(|material| material.base_color.into_iter().chain(material.reserved))),
+                    sum(&mut materials.iter().flat_map(|material| material.emissive)),
+                ];
+            }
+            Some(Known {
+                center: ball.center.into(),
+                radius: ball.radius,
+                world: instance.world,
+                colors,
+                mesh: if clear { shape.outline } else { shape.name },
+                restless: self.movers.get(&at).is_some_and(|mover| mover.moved > RESTLESS).into(),
+                instance: at as u32,
+            })
+        };
+        world.instances.iter().enumerate().filter_map(known).collect()
+    }
+
+    /// Finds what never rested when a list was written, wherever it is `now`, and leaves it alone again until it rests.
+    pub fn leave_alone(&mut self, before: &[Known], now: &mut [Known]) {
+        for old in before.iter().filter(|thing| thing.restless != 0) {
+            let far = |thing: &Known| Vec3::from(thing.center).distance_squared(old.center.into());
+            let same = now.iter_mut().filter(|thing| thing.mesh == old.mesh);
+            if let Some(thing) = same.min_by(|a, b| far(a).total_cmp(&far(b))) {
+                thing.restless = 1;
+                let restless = Mover { moved: RESTLESS + 1, still: 0, told: Some(old.ball()) };
+                self.movers.entry(thing.instance as usize).or_insert(restless).moved = RESTLESS + 1;
+            }
+        }
+    }
+
+    /// Where things are, and where they were, that aren't what they were. Only those are looked at that the world says moved. One
+    /// that goes on moving is left out until it stands still.
     pub fn changes(&mut self, world: &RenderWorld3D, shapes: &[Shape]) -> Vec<Ball> {
         let count = world.instances.len();
         let mut balls = vec![];
         // Those that are gone, and those that are new.
-        balls.extend(self.0.drain(count.min(self.0.len())..).filter_map(|thing| thing.ball));
-        self.0.resize(count, Thing { ball: None, look: 0 });
+        balls.extend(self.things.drain(count.min(self.things.len())..).filter_map(|thing| thing.ball));
+        balls.extend(self.movers.split_off(&count).into_values().filter_map(|mover| mover.told));
+        self.movers.values_mut().for_each(|mover| mover.still += 1);
+        self.things.resize(count, Thing { ball: None, look: 0 });
         for at in world.moved.iter().flat_map(|range| range.start as usize..(range.end as usize).min(count)) {
             let now = Thing::of(&world.instances[at], world, shapes);
-            let before = std::mem::replace(&mut self.0[at], now);
-            if before != now {
+            let before = std::mem::replace(&mut self.things[at], now);
+            if before == now {
+                continue;
+            }
+            let mover = self.movers.entry(at).or_insert(Mover { moved: 0, still: 0, told: before.ball });
+            (mover.moved, mover.still) = (mover.moved + 1, 0);
+            if mover.moved <= RESTLESS {
+                mover.told = now.ball;
                 balls.extend([before.ball, now.ball].into_iter().flatten());
             }
         }
-        together(balls)
+        let things = &self.things;
+        self.movers.retain(|at, mover| {
+            let rests = mover.still >= REST;
+            if rests && mover.moved > RESTLESS {
+                balls.extend([mover.told, things[*at].ball].into_iter().flatten());
+            }
+            !rests
+        });
+        together(balls, BALLS)
     }
 }
 
@@ -116,34 +219,33 @@ impl Stood {
 pub struct Known {
     center: [f32; 3],
     radius: f32,
-    /// The same for the same thing in every run.
-    look: u64,
+    world: [[f32; 4]; 3],
+    /// What its materials reflect and what they glow with, each as one sum with a weight for every number.
+    colors: [f32; 2],
+    /// The mesh. It is the same number in every run, and on every machine.
+    mesh: u64,
+    /// 1 for one that never stood still. Then it only counts that it is there.
+    restless: u32,
+    /// Its place in the world of this run, which means nothing in a file.
+    instance: u32,
 }
 
 impl Known {
     fn ball(&self) -> Ball {
         Ball { center: self.center.into(), radius: self.radius }
     }
+
+    /// Whether both are the same thing at the same place. A browser rounds a sine and a power otherwise than Windows does, so the
+    /// numbers of a turned thing aren't the same there to the last bit.
+    fn is(&self, other: &Self) -> bool {
+        let numbers = |thing: &Self| thing.world.as_flattened().iter().chain(&thing.colors).copied().collect::<Vec<_>>();
+        self.mesh == other.mesh && numbers(self).into_iter().zip(numbers(other)).all(|(a, b)| (a - b).abs() <= leeway(a))
+    }
 }
 
-/// All that can be seen in a world. The numbers of meshes and materials are none of it, because they depend on what was loaded
-/// first.
-pub fn all(world: &RenderWorld3D, shapes: &[Shape]) -> Vec<Known> {
-    let known = |instance: &GpuInstance| {
-        let ball = Thing::of(instance, world, shapes).ball?;
-        let shape = &shapes[instance.mesh as usize];
-        let mut look = mixed(shape.name, bytemuck::bytes_of(&instance.world));
-        let first = instance.material_base as usize;
-        for at in world.instance_materials.iter().skip(first).take(shape.materials.max(1) as usize) {
-            if let Some(material) = world.materials.get(*at as usize) {
-                look = mixed(look, bytemuck::bytes_of(&material.base_color));
-                look = mixed(look, bytemuck::bytes_of(&material.emissive));
-                look = mixed(look, bytemuck::bytes_of(&material.reserved));
-            }
-        }
-        Some(Known { center: ball.center.into(), radius: ball.radius, look })
-    };
-    world.instances.iter().filter_map(known).collect()
+/// How far a number may be from this one and still be the same.
+fn leeway(number: f32) -> f32 {
+    number.abs().max(1.0) * 1.0e-4
 }
 
 /// Those that are large enough for some probe of a volume to see them.
@@ -156,30 +258,52 @@ pub fn seen_from(volume: &LightProbeVolume, all: &[Known]) -> Vec<Known> {
     all.iter().filter(|thing| far(thing) * SMALLEST <= thing.radius).copied().collect()
 }
 
-/// Where the things are that only one of the lists has. The order in them doesn't matter.
+/// Where the things are that only one of the lists has. The order in them doesn't matter, and those that never rest are left out.
 pub fn differences(before: &[Known], now: &[Known]) -> Vec<Ball> {
-    let mut more: HashMap<u64, i32> = HashMap::new();
-    now.iter().for_each(|thing| *more.entry(thing.look).or_default() += 1);
-    before.iter().for_each(|thing| *more.entry(thing.look).or_default() -= 1);
+    let rests = |list: &[Known]| list.iter().filter(|thing| thing.restless == 0).copied().collect::<Vec<_>>();
+    let mut now = rests(now);
+    now.sort_unstable_by(|a, b| a.mesh.cmp(&b.mesh).then(a.center[0].total_cmp(&b.center[0])));
+    let mut found = vec![false; now.len()];
     let mut balls = vec![];
-    for (list, step) in [(before, 1), (now, -1)] {
-        for thing in list {
-            if let Some(more) = more.get_mut(&thing.look).filter(|more| **more * step < 0) {
-                *more += step;
-                balls.push(thing.ball());
-            }
+    for thing in rests(before) {
+        let [low, high] = [-1.0, 1.0].map(|side| thing.center[0] + side * 2.0 * leeway(thing.center[0]));
+        let first = now.partition_point(|other| (other.mesh, other.center[0]) < (thing.mesh, low));
+        let near = now[first..].iter().take_while(|other| other.mesh == thing.mesh && other.center[0] <= high);
+        match (first..).zip(near).find(|(at, other)| !found[*at] && thing.is(other)) {
+            Some((at, _)) => found[at] = true,
+            None => balls.push(thing.ball()),
         }
     }
-    together(balls)
+    balls.extend(now.iter().zip(&found).filter(|(_, found)| !**found).map(|(thing, _)| thing.ball()));
+    // What only looks different is in both lists.
+    balls.sort_unstable_by_key(|ball| ball.center.extend(ball.radius).to_array().map(f32::to_bits));
+    balls.dedup();
+    together(balls, BALLS_OF_A_FILE)
 }
 
-/// The same balls, or fewer that hold all of them.
-fn together(balls: Vec<Ball>) -> Vec<Ball> {
-    if balls.len() <= BALLS {
+/// The same balls, or at most so many that hold all of them. Two far from each other would make one that all probes see, so
+/// those go together that are in the same cell of a grid, the finest one that has so few cells with something in them.
+fn together(balls: Vec<Ball>, most: usize) -> Vec<Ball> {
+    if balls.len() <= most {
         return balls;
     }
-    let each = balls.len().div_ceil(BALLS);
-    balls.chunks(each).filter_map(|some| some.iter().copied().reduce(Ball::with)).collect()
+    let low = balls.iter().map(|ball| ball.center).fold(Vec3::INFINITY, Vec3::min);
+    let high = balls.iter().map(|ball| ball.center).fold(Vec3::NEG_INFINITY, Vec3::max);
+    let mut cell = (high - low).max_element().max(1.0e-3) / 1024.0;
+    loop {
+        let mut cells: BTreeMap<[u32; 3], Ball> = BTreeMap::new();
+        for ball in &balls {
+            let at = ((ball.center - low) / cell).to_array().map(|v| v as u32);
+            cells.entry(at).and_modify(|all| *all = all.with(*ball)).or_insert(*ball);
+            if cells.len() > most {
+                break;
+            }
+        }
+        if cells.len() <= most {
+            return cells.into_values().collect();
+        }
+        cell *= 2.0;
+    }
 }
 
 #[cfg(test)]
@@ -200,10 +324,14 @@ mod tests {
         world.instances = [0.0, 10.0, 20.0].map(thing).to_vec();
         world.instance_materials = vec![0];
         world.materials = vec![GpuMaterial::default()];
-        let shapes = [Shape { name: 7, ball: Ball { center: Vec3::X, radius: 0.5 }, materials: 1 }];
+        let shapes = [Shape { name: 7, outline: 3, ball: Ball { center: Vec3::X, radius: 0.5 }, materials: 1 }];
         let mut stood = Stood::default();
         stood.learn(&world, &shapes);
         (world, shapes, stood)
+    }
+
+    fn all(world: &RenderWorld3D, shapes: &[Shape]) -> Vec<Known> {
+        Stood::default().all(world, shapes)
     }
 
     #[test]
@@ -220,6 +348,29 @@ mod tests {
     }
 
     #[test]
+    fn what_never_rests_is_left_alone_until_it_does() {
+        let (mut world, shapes, mut stood) = stage();
+        world.moved = vec![1..2];
+        let mut told = 0;
+        for frame in 0..1000u16 {
+            world.instances[1] = thing(10.0 + f32::from(frame % 7 + 1));
+            told += u32::from(!stood.changes(&world, &shapes).is_empty());
+        }
+        assert_eq!(told, RESTLESS);
+        world.moved.clear();
+        let after: Vec<_> = (0..100).map(|_| stood.changes(&world, &shapes)).filter(|balls| !balls.is_empty()).collect();
+        // It was at 11 m when they last heard of it, and stands at 16 m.
+        assert_eq!(after, [[ball(11.0 + ((RESTLESS - 1) % 7) as f32), ball(10.0 + (999 % 7 + 1) as f32)]]);
+        assert!(!stood.has_movers());
+        // A figure is nothing to them, wherever it goes.
+        world.instances[1].pose = 2;
+        stood.learn(&world, &shapes);
+        world.instances[1].world[0][3] = 40.0;
+        world.moved = vec![1..2];
+        assert_eq!((stood.changes(&world, &shapes), all(&world, &shapes).len()), (vec![], 2));
+    }
+
+    #[test]
     fn what_comes_and_goes_counts_once() {
         let (mut world, shapes, mut stood) = stage();
         world.instances.truncate(2);
@@ -229,6 +380,32 @@ mod tests {
         world.moved = vec![0..1, 2..3];
         assert_eq!(stood.changes(&world, &shapes), [ball(0.0), ball(30.0)]);
         assert_eq!(stood.changes(&world, &shapes), []);
+    }
+
+    #[test]
+    fn a_drinking_glass_is_nothing_to_a_probe_and_a_pane_is() {
+        let (mut world, mut shapes, mut stood) = stage();
+        let count = |world: &RenderWorld3D, shapes: &[Shape]| all(world, shapes).len();
+        world.moved = vec![0..3];
+        world.materials[0].shader_class = horizon_nanite::gpu::CLASS_GLASS;
+        assert_eq!((count(&world, &shapes), stood.changes(&world, &shapes).len()), (3, 6));
+        // They are drawn twice as wide.
+        shapes[0].ball.radius = 0.1;
+        stood.learn(&world, &shapes);
+        world.instances[1] = thing(12.0);
+        assert_eq!((count(&world, &shapes), stood.changes(&world, &shapes).len()), (0, 0));
+        world.materials[0].shader_class = 0;
+        assert_eq!(count(&world, &shapes), 3);
+        // Of a pane only the shape counts.
+        shapes[0].ball.radius = 0.5;
+        let before = all(&world, &shapes);
+        world.materials[0].shader_class = horizon_nanite::gpu::CLASS_GLASS;
+        let pane = all(&world, &shapes);
+        world.materials[0].base_color = [0.5; 4];
+        shapes[0].name = 8;
+        assert_eq!((differences(&before, &pane).len(), differences(&pane, &all(&world, &shapes)).len()), (3, 0));
+        shapes[0].outline = 4;
+        assert_eq!(differences(&pane, &all(&world, &shapes)).len(), 3);
     }
 
     #[test]
@@ -242,9 +419,9 @@ mod tests {
         world.instances[1] = thing(30.0);
         assert_eq!(differences(&before, &all(&world, &shapes)), [ball(20.0), ball(30.0)]);
         world.materials[0].base_color = [0.5; 4];
-        assert_eq!(differences(&all(&stage().0, &shapes), &all(&world, &shapes)).len(), 7);
+        assert_eq!(differences(&all(&stage().0, &shapes), &all(&world, &shapes)).len(), 4);
         let other = [Shape { name: 8, ..shapes[0] }];
-        assert_eq!(differences(&all(&world, &shapes), &all(&world, &other)).len(), 8);
+        assert_eq!(differences(&all(&world, &shapes), &all(&world, &other)).len(), 4);
         let volume = LightProbeVolume {
             entity: 0,
             position: Vec3::ZERO,
@@ -258,11 +435,61 @@ mod tests {
         assert_eq!(seen_from(&volume, &all(&world, &shapes)).len(), 1);
     }
 
+    /// A browser gives the last bits of a turned thing's matrix and of a color otherwise than Windows.
+    #[test]
+    fn a_number_that_was_rounded_otherwise_is_the_same() {
+        let (mut world, shapes, _) = stage();
+        world.instances = (0..200u16).map(|at| thing(f32::from(at / 4) * 0.5 - 40.0)).collect();
+        (0..200).for_each(|at| world.instances[at].world[1][3] = (at % 4) as f32);
+        let before = all(&world, &shapes);
+        for (at, instance) in world.instances.iter_mut().enumerate() {
+            let off = if at % 3 == 0 { 7.6e-6 } else { -7.6e-6 };
+            instance.world.as_flattened_mut().iter_mut().for_each(|number| *number += off);
+        }
+        world.materials[0].base_color = [1.0 - 6.0e-8; 4];
+        assert_eq!(differences(&before, &all(&world, &shapes)), []);
+        // A millimetre is another place, and a color a little darker is another one.
+        world.instances[7].world[1][3] += 0.001;
+        assert_eq!(differences(&before, &all(&world, &shapes)).len(), 2);
+        world.materials[0].base_color[1] = 0.99;
+        assert_eq!(differences(&before, &all(&world, &shapes)).len(), 400);
+    }
+
+    #[test]
+    fn what_never_rested_is_left_alone_after_the_next_start() {
+        let (mut world, shapes, mut stood) = stage();
+        world.moved = vec![1..2];
+        let last = RESTLESS + 1;
+        for frame in 1..=last {
+            world.instances[1] = thing(10.0 + (frame % 5) as f32 * 0.5);
+            stood.changes(&world, &shapes);
+        }
+        let before = stood.all(&world, &shapes);
+        assert_eq!(before.iter().map(|thing| thing.restless).collect::<Vec<_>>(), [0, 1, 0]);
+        // At the next start it is somewhere else, and has another number.
+        world.instances = [20.0, 0.0, 11.3].map(thing).to_vec();
+        let mut next = Stood::default();
+        next.learn(&world, &shapes);
+        let mut now = next.all(&world, &shapes);
+        next.leave_alone(&before, &mut now);
+        assert_eq!(differences(&before, &now), []);
+        world.moved = vec![2..3];
+        world.instances[2] = thing(11.5);
+        assert_eq!(next.changes(&world, &shapes), []);
+        // Once it stands still it is looked at.
+        world.moved.clear();
+        let after: Vec<_> = (0..100).map(|_| next.changes(&world, &shapes)).filter(|balls| !balls.is_empty()).collect();
+        assert_eq!(after, [[ball(10.0 + (last % 5) as f32 * 0.5), ball(11.5)]]);
+    }
+
     #[test]
     fn many_balls_become_few_that_hold_them() {
         let balls: Vec<_> = (0..1000u16).map(|at| ball(f32::from(at))).collect();
-        let few = together(balls.clone());
+        let few = together(balls.clone(), BALLS);
         assert!(few.len() <= BALLS);
+        // Two heaps far apart, in turns and one larger than the other.
+        let heaps = (0..999u16).map(|at| ball(f32::from(at % 2) * 1000.0 + f32::from(at % 10))).collect();
+        assert!(together(heaps, BALLS).iter().all(|ball| ball.radius < 20.0));
         assert!(balls.iter().all(|b| few.iter().any(|f| f.center.distance(b.center) + b.radius <= f.radius + 1.0e-3)));
     }
 }

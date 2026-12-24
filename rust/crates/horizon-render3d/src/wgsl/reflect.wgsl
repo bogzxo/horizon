@@ -21,6 +21,8 @@
 @group(0) @binding(11) var occlusion_map: texture_2d<f32>;
 /// The nearest depth of the last frame in every two by two pixels, 0 where there is none.
 @group(0) @binding(12) var last_near: texture_2d<f32>;
+/// Lux from the light probes, and in alpha the share of the sky. One texel where nobody has filled it.
+@group(0) @binding(13) var indirect_map: texture_2d<f32>;
 
 /// Rougher surfaces show no picture of what is around them. The first one is where that begins to fade.
 const ROUGH_FROM = 0.3;
@@ -29,6 +31,7 @@ const ROUGH_TO = 0.4;
 const BOXED_FROM = 0.6;
 const BOXED_TO = 0.9;
 const CLASS_UNLIT = 3u;
+const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
 
 fn depth_or_far(at: vec2<u32>) -> f32 {
     if any(at >= textureDimensions(depth)) { return 0.0; }
@@ -71,24 +74,61 @@ fn was_covered(there: vec2<u32>, before: vec2<f32>) -> bool {
     return nearest > 0.0 && distance - metres_of(nearest) > THICK + THICK_FAR * distance;
 }
 
-/// What a ray over the screen finds, times how sure it is, which is in alpha.
-fn on_screen(p: vec3<f32>, n: vec3<f32>, way: vec3<f32>, roughness: f32) -> vec4<f32> {
+/// How far a place has gone over the screen since the last frame, in shares of its size.
+fn moved_at(there: vec2<u32>) -> vec2<f32> { return unpack2x16float(textureLoad(motion, there, 0).x); }
+
+/// The nearest place that the last frame shows of what is `there` now, where that was behind the thing which mirrors it. It
+/// lies on the side from which that thing came, as far as it has moved, and a little further, as `last_near` is coarse.
+/// Negative if it isn't the same surface or was hidden as well.
+fn beside_cover(found: vec2<f32>, there: vec2<u32>, own: vec2<f32>) -> vec2<f32> {
+    let across = (own - moved_at(there)) * view.viewport.xy;
+    let far = length(across);
+    if far < 0.5 { return vec2<f32>(-1.0); }
+    let next = found - across * (1.0 + 3.0 / far);
+    if any(next < vec2<f32>(0.0)) || any(next >= view.viewport.xy) { return vec2<f32>(-1.0); }
+    let place = vec2<u32>(next);
+    let distance = metres_of(textureLoad(depth, there, 0));
+    if abs(metres_of(textureLoad(depth, place, 0)) - distance) > THICK + 0.1 * distance { return vec2<f32>(-1.0); }
+    let before = next * view.viewport.zw - moved_at(place);
+    if any(before <= vec2<f32>(0.0)) || any(before >= vec2<f32>(1.0)) || was_covered(place, before) { return vec2<f32>(-1.0); }
+    return before;
+}
+
+/// What a ray over the screen finds, times how sure it is, which is in alpha. `own` is how far the mirror has moved.
+fn on_screen(p: vec3<f32>, n: vec3<f32>, way: vec3<f32>, roughness: f32, own: vec2<f32>) -> vec4<f32> {
     if roughness >= ROUGH_TO || textureDimensions(last).x == 1u { return vec4<f32>(0.0); }
     let found = trace(p + n * (0.002 + 0.002 * length(p)), way);
     if found.share <= 0.0 { return vec4<f32>(0.0); }
     let there = min(vec2<u32>(found.pixel), textureDimensions(depth) - 1u);
     // The back of something, of which the screen shows the front.
     if dot(normal_at(there), way) > 0.1 { return vec4<f32>(0.0); }
-    let before = found.pixel * view.viewport.zw - unpack2x16float(textureLoad(motion, there, 0).x);
+    var before = found.pixel * view.viewport.zw - moved_at(there);
     if any(before <= vec2<f32>(0.0)) || any(before >= vec2<f32>(1.0)) { return vec4<f32>(0.0); }
 
-    // Lighting fills in what a box or the light probes know.
-    if was_covered(there, before) { return vec4<f32>(0.0); }
+    if was_covered(there, before) {
+        before = beside_cover(found.pixel, there, own);
+        // Lighting fills in what a box or the light probes know.
+        if before.x < 0.0 { return vec4<f32>(0.0); }
+    }
     let level = log2(max(lobe_pixels(roughness, found.way, metres_of(textureLoad(depth, there, 0))), 1.0));
     var light = textureSampleLevel(last, linear, before, 0.0).rgb;
     if level > 0.0 { light = mix(light, textureSampleLevel(last_smaller, linear, before, max(level - 1.0, 0.0)).rgb, min(level, 1.0)); }
     let share = found.share * (1.0 - smoothstep(ROUGH_FROM, ROUGH_TO, roughness));
     return vec4<f32>(min(light, vec3<f32>(60000.0)) * share, share);
+}
+
+/// The most that a rough surface may send back of what is around it, as brightness, by the light that arrives at its place. A
+/// box doesn't know what stands between the surface and the wall it looks up, so a wall in a dark corner mirrored the bright
+/// windows of the room. But no light comes back that didn't arrive: the lobe takes the brightness from each way with a weight,
+/// and arriving light counts it with the cosine, so the lobe can't get more than the largest part of the two. A smooth surface
+/// may see one small bright thing, and for it this is so much that it says nothing.
+fn most_here(pixel: vec2<u32>, cosine: f32, roughness: f32) -> f32 {
+    if textureDimensions(indirect_map).x <= 1u { return 1.0e9; }
+    let found = textureLoad(indirect_map, pixel, 0);
+    // The box leaves the sky out, and so does this.
+    let lux = dot(found.rgb, LUMA) * (1.0 - found.a);
+    let a = max(roughness * roughness, 1.0e-3);
+    return lux / (4.0 * 3.14159265 * a * a * max(cosine, 0.1));
 }
 
 fn mirrored_at(pixel: vec2<u32>) -> vec4<f32> {
@@ -106,14 +146,16 @@ fn mirrored_at(pixel: vec2<u32>) -> vec4<f32> {
     let n = normal_at(pixel);
     // As lighting leans it.
     let way = normalize(mix(reflect(-to_eye, n), n, roughness * roughness * 0.5));
-    var light = on_screen(p, n, way, roughness);
+    var light = on_screen(p, n, way, roughness, moved_at(pixel));
     if boxed && light.a < 1.0 {
         // A picture from the middle of the room knows nothing of the dark below a cupboard, so it is dimmed there, as lighting
         // dims the sky.
         let open = params.y * (1.0 - textureSampleLevel(occlusion_map, linear, place, 0.0).a);
         let clear = clamp(pow(max(dot(n, to_eye), 0.0) + open, exp2(-16.0 * roughness - 1.0)) - 1.0 + open, 0.0, 1.0);
-        let known = boxed_light(p, way, roughness, linear) * (1.0 - smoothstep(BOXED_FROM, BOXED_TO, roughness)) * (1.0 - light.a);
-        light += vec4<f32>(known.rgb * clear, known.a);
+        let found = boxed_light(p, way, roughness, linear);
+        let bright = min(most_here(pixel, dot(n, way), roughness) / max(dot(found.rgb, LUMA), 1.0e-6), 1.0);
+        let known = found * (1.0 - smoothstep(BOXED_FROM, BOXED_TO, roughness)) * (1.0 - light.a);
+        light += vec4<f32>(known.rgb * clear * bright, known.a);
     }
     return light;
 }

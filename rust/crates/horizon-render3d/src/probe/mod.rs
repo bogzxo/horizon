@@ -75,6 +75,7 @@ pub const PASSES: &[PassDesc] = &[
             storage_texture(10, C, StorageTextureAccess::WriteOnly, HDR_FORMAT),
             texture_smooth(11, C, FLAT),
             texture_load(12, C),
+            texture_load(13, C),
             bindings()[0],
             bindings()[1],
         ]],
@@ -203,6 +204,7 @@ impl Kit {
             (10, TextureView(&mirrored.target.view)),
             (11, TextureView(&targets.occlusion)),
             (12, TextureView(&mirrored.near.view)),
+            (13, TextureView(&targets.indirect)),
             boxes,
             images,
         ];

@@ -11,6 +11,7 @@ use horizon_nanite::gpu::{GpuLight, GpuView};
 use wgpu::{BindingResource, ShaderStages, TextureViewDimension};
 
 use crate::frame::{ArgsStep, FrameContext, Occlusion, Passes, Step};
+use crate::glass::panes::{Panes, no_depth};
 use crate::pass::*;
 use crate::resources::{Gpu, MAX_LIGHTS, SceneResources, ViewResources, storage_buffer, uniform_buffer};
 use crate::shaders::{COMMON, GEOMETRY, RESOLVE, TYPES, WIND};
@@ -22,8 +23,8 @@ const C: ShaderStages = ShaderStages::COMPUTE;
 /// Pixels a side of a face for the light probes, `SIDE` in face.wgsl.
 pub const SIDE: u32 = 64;
 pub const FACES: u32 = 6;
-/// The distance of every pixel, and 8 words for each block of 4 x 4 of them.
-const FACE_WORDS: u64 = (SIDE * SIDE * FACES) as u64 * 3 / 2;
+/// The distance of every pixel, 8 words for each block of 4 x 4 of them, and the distance of the nearest pane in every pixel.
+const FACE_WORDS: u64 = (SIDE * SIDE * FACES) as u64 * 5 / 2;
 /// Metres. A probe has to stand farther than this from everything.
 pub const NEAR: f32 = 0.02;
 /// Bytes for the data of a few faces, most of it the views of the shadows.
@@ -49,6 +50,7 @@ pub const FACE: PassDesc = PassDesc {
             texture_smooth(3, C, TextureViewDimension::D2),
             filtering(4, C),
             uniform::<GpuFace>(5, C),
+            texture_depth(6, C),
         ],
         &[storage(0, C), storage(1, C), storage(2, C), storage(3, C), storage(4, C)],
         &[storage(0, C), storage(1, C), storage_mut(2, C)],
@@ -134,8 +136,11 @@ pub struct Capture {
     /// What `cs_face` leaves of all six faces.
     pub faces: wgpu::Buffer,
     lights: Vec<GpuLight>,
-    /// With the generations of the scene, the targets and the sky.
-    groups: Option<([u64; 3], [wgpu::BindGroup; 3])>,
+    /// Where the window panes are, once a world has glass, and what stands for them before.
+    panes: Option<Panes>,
+    no_panes: wgpu::TextureView,
+    /// With the generations of the scene, the targets and the sky, and whether there are panes.
+    groups: Option<([u64; 4], [wgpu::BindGroup; 3])>,
 }
 
 impl Capture {
@@ -172,6 +177,8 @@ impl Capture {
             face: uniform_buffer(gpu, "cube face", size_of::<GpuFace>() as u64),
             faces: storage_buffer(gpu, "no cube faces", 4),
             lights: Vec::with_capacity(MAX_LIGHTS as usize),
+            panes: None,
+            no_panes: no_depth(gpu),
             groups: None,
         }
     }
@@ -254,6 +261,13 @@ impl Capture {
             }
             passes.step(*step, &mut ctx);
         }
+        if lit && self.gather.is_some() {
+            if !Panes::is_needed(world) {
+                self.panes = None;
+            } else {
+                self.panes.get_or_insert_with(|| Panes::new(gpu, side)).record(&mut ctx);
+            }
+        }
         self.refresh(gpu, scene);
         if let (Some((_, groups)), Some((_, pipeline))) = (&self.groups, &self.gather) {
             let mut pass = encoder
@@ -278,7 +292,7 @@ impl Capture {
     }
 
     fn refresh(&mut self, gpu: &Gpu, scene: &SceneResources) {
-        let made_for = [scene.generation(), self.targets.generation(), scene.sky.generation()];
+        let made_for = [scene.generation(), self.targets.generation(), scene.sky.generation(), u64::from(self.panes.is_some())];
         if self.groups.as_ref().is_some_and(|(old, _)| *old == made_for) {
             return;
         }
@@ -298,6 +312,7 @@ impl Capture {
                     (3, TextureView(&scene.sky.sky_map)),
                     (4, Sampler(&scene.sky.sampler)),
                     (5, self.face.as_entire_binding()),
+                    (6, TextureView(self.panes.as_ref().map_or(&self.no_panes, |panes| &panes.depth))),
                 ],
             ),
             make(1, &geometry),
