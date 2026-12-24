@@ -216,7 +216,7 @@ impl Capture {
         let view = View3D { extent: [side; 2], camera, previous: camera, cut: true, settings, ..View3D::default() };
         let inputs = ViewInputs {
             frame: *frame,
-            instance_count: (world.instances.len() as u32).min(scene.capacity.instances),
+            instance_count: scene.instances_of(world),
             page_capacity: scene.capacity.virtual_pages,
             size: [side; 2],
             jitter: Vec2::ZERO,

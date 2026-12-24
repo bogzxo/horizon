@@ -86,15 +86,9 @@ const _: () = assert!(LOCAL_PAGES + LOCAL_STRIDE * LOCAL_VIEWS as u32 <= VIRTUAL
 
 /// Work items of the shadow views carry the view's number above these bits of `instance`.
 const VIEW_SHIFT: u32 = 20;
-/// Instances the shadow pages can tell apart. As many as fit in one binding of WebGPU's default limits.
+/// Instances the shadow pages can tell apart, and so the most that a scene has room for. As many as fit in one binding of
+/// WebGPU's default limits.
 pub const MAX_INSTANCES: usize = 1 << VIEW_SHIFT;
-fn check_instance_count(count: usize) {
-    assert!(
-        count <= MAX_INSTANCES,
-        "{count} instances are too many for shadow pages, which can tell {MAX_INSTANCES} apart: the work items of \
-         culling hold the number of the shadow view above the {VIEW_SHIFT} bits of the instance",
-    );
-}
 const _: () = assert!(AIMS <= 1 << (32 - VIEW_SHIFT));
 /// What pages are drawn for: a level of the sun, or one of the four of a local light's view.
 const AIMS: usize = SUN_VIEWS + 4 * LOCAL_VIEWS;
@@ -646,10 +640,9 @@ fn wants_sun(world: &RenderWorld3D) -> bool {
     world.environment.flags & SUN_SHADOWS != 0 && direction.is_finite() && direction.length_squared() > 1e-12
 }
 
-/// Puts the ranges of instances that may have changed into `out`, each with the number of instances before it.
+/// Puts the ranges of the first `count` instances that may have changed into `out`, each with the number of instances before it.
 /// When there are too many of them, neighbours become one. What didn't change is found out later.
-fn moved_ranges(world: &RenderWorld3D, before: u32, everything: bool, out: &mut [[u32; 2]]) -> [u32; 2] {
-    let count = world.instances.len() as u32;
+fn moved_ranges(world: &RenderWorld3D, count: u32, before: u32, everything: bool, out: &mut [[u32; 2]]) -> [u32; 2] {
     if everything {
         out[0] = [0, 0];
         return [1, count.max(before)];
@@ -750,7 +743,6 @@ impl Shadow {
             self.hide(ctx);
             return;
         }
-        check_instance_count(ctx.world.instances.len());
         let size = atlas_pages(ctx.gpu, ctx.world.views.first().unwrap_or(ctx.view).settings.shadow_pool);
         if self.frame != Some(ctx.frame) {
             ctx.scene.plants_sway = ctx.scene.plants_sway || self.has_new_plants(ctx.world);
@@ -866,7 +858,7 @@ impl Shadow {
             && self.cameras.iter().all(|camera| !wants_sun(world) || camera.clip.is_settled())
             && world.moved.is_empty()
             && world.epoch <= self.epoch.saturating_add(1)
-            && world.instances.len() as u32 == self.instances;
+            && ctx.scene.instances_of(world) == self.instances;
         let Some(kit) = self.kit.as_ref().filter(|_| same && self.may_rest) else {
             self.still.stir(self.clock + 1);
             return false;
@@ -947,8 +939,8 @@ impl Shadow {
         let all = everything || arrived || world.epoch > self.epoch.saturating_add(1);
         let shadows = &mut self.scratch.shadows;
         let ranges = bytemuck::cast_slice_mut(&mut shadows.ranges);
-        [shadows.range_count, shadows.moved_count] = moved_ranges(world, self.instances, all, ranges);
-        let count = world.instances.len() as u32;
+        let count = ctx.scene.instances_of(world);
+        [shadows.range_count, shadows.moved_count] = moved_ranges(world, count, self.instances, all, ranges);
         if shadows.moved_count != 0 {
             self.stirred = Some(self.clock);
         }
@@ -1109,7 +1101,7 @@ impl Shadow {
         shadows.plants = kit.pool.plants;
         shadows.gust_cells = crate::wind::grain();
         shadows.flags |= u32::from(kit.pool.plants != 0) * FLAG_PLANTS | u32::from(kit.pool.hides) * FLAG_HIDES;
-        shadows.instance_count = ctx.world.instances.len() as u32;
+        shadows.instance_count = ctx.scene.instances_of(ctx.world);
         shadows.page_capacity = ctx.scene.capacity.virtual_pages;
         shadows.stamp = ctx.frame;
         shadows.group_count = shadows.instance_count.div_ceil(GROUP);

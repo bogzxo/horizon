@@ -1617,11 +1617,14 @@ fn masked_clusters_are_tested() {
     });
 }
 
+/// A scene with more instances than there is room for is drawn without the last ones.
 #[test]
-#[should_panic(expected = "1048577 instances are too many for shadow pages")]
-fn too_many_instances_are_refused() {
-    super::check_instance_count(super::MAX_INSTANCES);
-    super::check_instance_count(super::MAX_INSTANCES + 1);
+fn what_has_no_room_is_not_among_what_moved() {
+    let world = RenderWorld3D { instances: vec![bytemuck::Zeroable::zeroed(); 10], moved: vec![1..2, 4..9, 9..10], ..Default::default() };
+    let mut ranges = [[0; 2]; 256];
+    let found = super::moved_ranges(&world, 6, 6, false, &mut ranges);
+    assert_eq!((found, &ranges[..2]), ([2, 3], &[[1, 0], [4, 1]][..]));
+    assert_eq!(super::moved_ranges(&world, 6, 8, true, &mut ranges), [1, 8]);
 }
 
 /// Whether `kept` has all pages of `right`, and they hold the same. It may have a few more, because what a pixel wanted

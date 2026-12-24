@@ -29,6 +29,7 @@ use crate::resources::{
     Capacity, Gpu, LAYER_FORMAT, MAX_LIGHTS, SceneResources, ViewResources, storage_buffer, uniform_buffer,
 };
 use crate::shaders::{COMMON, GEOMETRY, TYPES};
+use crate::shadow::MAX_INSTANCES;
 use crate::view::{self, ViewInputs};
 use crate::{
     Caps3D, DebugView, GpuLayers, LightStore, PageJobs, Pick3D, PickAnswer, PickTicket, RenderWorld3D, Stats3D, View3D,
@@ -285,9 +286,9 @@ impl Render3D {
             let Choice { hardware, software, sw_max_px } = passes.raster.software.choose(&view.settings, size);
             let jitter = if view::is_jittered(view) { view::jitter(state.age, size) } else { Vec2::ZERO };
             let jitter = self.held.jitter.unwrap_or(jitter);
-            let mut inputs = ViewInputs {
+            let inputs = ViewInputs {
                 frame: self.held.noise.unwrap_or(self.frame),
-                instance_count: world.instances.len() as u32,
+                instance_count: scene.instances_of(world),
                 page_capacity: scene.capacity.virtual_pages,
                 size,
                 jitter,
@@ -295,7 +296,6 @@ impl Render3D {
                 hzb_valid: state.age > 0,
                 sw_max_px,
             };
-            inputs.instance_count = inputs.instance_count.min(scene.capacity.instances);
             let mut uniform = view::gpu_view(view, &inputs);
             // After a cut nothing has moved.
             let before = if view.cut || state.age == 0 { wind } else { wind_before };
@@ -591,7 +591,7 @@ struct Uploads {
 
 impl Uploads {
     fn world(&mut self, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D) {
-        let needed = world.instances.len() as u32;
+        let needed = world.instances.len().min(MAX_INSTANCES) as u32;
         let follows = self.epoch != 0 && (self.epoch..=self.epoch + 1).contains(&world.epoch);
         let mut whole = world.epoch == 0 || !follows;
         // Everything is written again, so nothing of the old buffer is kept.
@@ -602,8 +602,9 @@ impl Uploads {
             whole = true;
         }
         let room = scene.capacity.instances.min(needed);
-        if room < needed && !std::mem::replace(&mut self.told, true) {
-            log_warning!("Only {room} of {needed} instances are drawn: the device has no larger buffers.");
+        if (room as usize) < world.instances.len() && !std::mem::replace(&mut self.told, true) {
+            let why = if needed == room { "there can't be more in one scene" } else { "the device has no larger buffers" };
+            log_warning!("Only {room} of {} instances are drawn, because {why}.", world.instances.len());
         }
         let write = |first: u32, end: u32| {
             let items = &world.instances[first as usize..end as usize];

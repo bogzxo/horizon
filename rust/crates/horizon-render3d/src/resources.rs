@@ -8,7 +8,7 @@ use horizon_nanite::gpu::*;
 
 use crate::material::textures::Maps;
 use crate::sky::SkyMaps;
-use crate::{Caps3D, Settings3D, view};
+use crate::{Caps3D, RenderWorld3D, Settings3D, view};
 
 /// A device and what it can do.
 #[derive(Clone)]
@@ -197,6 +197,12 @@ impl SceneResources {
         let absent = vec![NONE; capacity.virtual_pages as usize];
         gpu.queue.write_buffer(&this.page_table, 0, bytemuck::cast_slice(&absent));
         this
+    }
+
+    /// How many instances of a world are in the buffer. Whoever goes over them asks here and not the world, which may
+    /// have more than there is room for.
+    pub fn instances_of(&self, world: &RenderWorld3D) -> u32 {
+        world.instances.len().min(self.capacity.instances as usize) as u32
     }
 
     pub fn generation(&self) -> u64 {

@@ -450,7 +450,7 @@ impl Cull {
             self.pyramid(ctx, Some(StillStep::Before));
         }
         let (scene, view) = self.groups(ctx.view_index);
-        let count = ctx.world.instances.len() as u32;
+        let count = ctx.scene.instances_of(ctx.world);
         let frame_args = ctx.scene.frame_args.clone();
         let mut compute = self.begin(ctx, INSTANCES);
         compute.set_bind_group(0, &view.view, &[instance_slot(pass) * self.stride]);
