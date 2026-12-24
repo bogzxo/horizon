@@ -464,7 +464,7 @@ fn a_small_field_costs_less_and_looks_the_same() {
         stage.world.environment = day(20.0, 60.0);
         // Beside the camera, under it, on both edges of the picture and one behind it.
         for (x, z, long) in [(0.0, 0.0, 9), (-9.0, -12.0, 13), (4.0, 7.0, 7), (9.5, -3.0, 11), (0.0, 25.0, 9), (-30.0, -40.0, 41)] {
-            let field = GrassField { origin: Vec2::new(x, z), earths: Arc::new([Earth { material, tint: 0 }]), ..meadow(long, Some([0.5; 2])) };
+            let field = GrassField { origin: Vec2::new(x, z), earths: Arc::new([Earth { material, tint: 0, gives: gives::COLOR }]), ..meadow(long, Some([0.5; 2])) };
             stage.world.grass.push(field);
         }
         stage.settle(&rig);
