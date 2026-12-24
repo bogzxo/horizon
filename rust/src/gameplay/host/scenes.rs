@@ -143,16 +143,41 @@ impl GameplayHost {
         Some(change)
     }
 
-    /// What `change_scene` gave along for the parameters of `behaviour`, if that is written for the scene that has just
-    /// begun.
-    pub(super) fn brought(&self, behaviour: &Behaviour) -> Vec<(String, Value)> {
-        let target = behaviour.target.as_deref().and_then(|target| target.strip_prefix("scenes."));
-        if target.is_none() || target != self.state.entered.as_deref() {
+    /// What was given along for the parameters of `behaviour` on `entity`: by `change_scene`, if that is written for the
+    /// scene that has just begun, and by `spawn`, if it is written for the prefab of the copy that the entity is in.
+    pub(super) fn brought(&self, world: &World, entity: EntityId, behaviour: &Behaviour) -> Vec<(String, Value)> {
+        let Some((root, name)) = behaviour.target.as_deref().and_then(|target| target.split_once('.')) else {
             return vec![];
-        }
-        let Ok(&Value::Object(values)) = self.vm.global(self.globals.asked.values) else { return vec![] };
+        };
+        let values = match root {
+            "scenes" if Some(name) == self.state.entered.as_deref() => match self.vm.global(self.globals.asked.values) {
+                Ok(&Value::Object(values)) => Some(values),
+                _ => None,
+            },
+            "prefabs" if !self.state.given.is_empty() => self.given(world, entity, name),
+            _ => None,
+        };
+        let Some(values) = values else { return vec![] };
         let values = self.vm.heap().object(values).map(|values| values.iter());
         values.map_or_else(|_| vec![], |values| values.map(|(name, value)| (name.as_str().to_owned(), value.clone())).collect())
+    }
+
+    /// What `spawn` gave along to the copy of the prefab `name` that `entity` is in.
+    fn given(&self, world: &World, entity: EntityId, name: &str) -> Option<Handle<Object>> {
+        let heap = self.vm.heap();
+        let Some(Value::Object(prefabs)) = heap.object(self.globals.anchor).ok()?.get("prefabs") else { return None };
+        let prefabs = heap.object(*prefabs).ok()?;
+        let found = prefabs.get(name).or_else(|| prefabs.get(&name.to_ascii_lowercase()));
+        let Some(Value::Text(file)) = found else { return None };
+        let mut within = Some(entity);
+        while let Some(at) = within {
+            let mut given = self.state.given.iter();
+            if let Some((.., values)) = given.find(|(copy, path, _)| *copy == at && path == file.as_str()) {
+                return Some(*values);
+            }
+            within = world.parent_of(at).flatten();
+        }
+        None
     }
 
     pub(in crate::gameplay) fn take_wishes(&mut self) -> Wishes {
@@ -238,6 +263,7 @@ impl GameplayHost {
             heap.set_field(view.handle, "id", Value::Int(-1))?;
         }
         heap.remove_field(self.globals.anchor, "views")?;
+        let _ = heap.remove_field(self.globals.anchor, GIVEN);
         // What the last scripts of the old scene asked for has nothing to come to.
         self.take_queues()?;
         self.vm.set_global(self.globals.asked.scene, Value::Null)?;

@@ -17,6 +17,7 @@ use crate::components3d::{
 };
 use crate::core::Color;
 use crate::core::diagnostics::SlowRender;
+use crate::physics3d::{CharacterBody3D, RigidBody3D};
 use crate::render3d::debug::MARKED;
 use crate::render3d::grass::{Earth, GrassField};
 use crate::render3d::nanite::gpu::*;
@@ -147,6 +148,8 @@ struct Slot {
     sways: bool,
     /// `INSTANCE_GLASS` for one with glass.
     glass: bool,
+    /// It is a block that hangs on a body, whose grid goes with it.
+    rides: bool,
     /// From the shape: `GpuInstance::tint`, what its size is multiplied by to get `max_scale`, and how much coarser it
     /// may be, as flags.
     look: (u32, f32, u32),
@@ -1029,6 +1032,7 @@ impl Extractor3D {
             raster: 0,
             sways: false,
             glass: false,
+            rides: false,
             run: None,
             plant: None,
         };
@@ -1077,13 +1081,15 @@ impl Extractor3D {
         let posed = self.pose(walk, entity, at);
         let Some(slot) = &mut self.slots[at] else { return };
         slot.seen = self.walks;
+        let is_block = !matches!(slot.shape, Shape::Mesh(_));
+        let rides = std::mem::replace(&mut slot.rides, is_block && hangs_on_a_body(walk.world, entity));
         let (version, ready) = slot.mesh.map_or((NONE, None), |mesh| self.meshes.get(mesh));
         let same = slot.overrides.iter().eq(entity.components::<Material3D>())
             && GroundLook::is_of(slot.ground.as_deref(), entity);
         let since = std::mem::replace(&mut slot.texture_version, self.textures.version);
         let retouched = since != self.textures.version
             && slot.textures.is_some_and(|set| self.uses.changed_since(set, &self.textures, since));
-        if slot.version != version || !same || retouched {
+        if slot.version != version || !same || retouched || rides != slot.rides {
             slot.version = version;
             slot.made_for = None;
             // Given back when the new materials have theirs, so that a texture in both stays where it is.
@@ -1105,10 +1111,14 @@ impl Extractor3D {
             }
             let old = slot.materials.take();
             if let Some(ready) = ready {
-                let block = |name: &str| match &slot.shape {
-                    Shape::Block(block) => Some(block_material(&block.material)),
-                    Shape::Cut(_) => Some(block_material(name)),
-                    Shape::Mesh(_) => None,
+                let block = |name: &str| {
+                    let mut material = match &slot.shape {
+                        Shape::Block(block) => block_material(&block.material),
+                        Shape::Cut(_) => block_material(name),
+                        Shape::Mesh(_) => return None,
+                    };
+                    material.flags |= if slot.rides { MATERIAL_OWN_GRID } else { 0 };
+                    Some(material)
                 };
                 let count = (ready.mesh.header().material_slot_count as usize).max(1);
                 let run = self.materials.acquire((0..count).map(|i| {
@@ -1286,6 +1296,21 @@ impl Extractor3D {
 }
 
 /// Whether it stood still in the last frame too.
+/// Whether physics or a script moves this entity or one above it.
+fn hangs_on_a_body(world: &World, entity: &Entity) -> bool {
+    let is_moved = |entity: &Entity| {
+        entity.components::<RigidBody3D>().next().is_some() || entity.components::<CharacterBody3D>().next().is_some()
+    };
+    let mut at = Some(entity);
+    while let Some(entity) = at {
+        if is_moved(entity) {
+            return true;
+        }
+        at = entity.parent().and_then(|parent| world.entity(parent));
+    }
+    false
+}
+
 fn is_settled(instance: &GpuInstance) -> bool {
     instance.world == instance.prev_world
 }

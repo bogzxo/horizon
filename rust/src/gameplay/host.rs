@@ -428,6 +428,8 @@ pub(crate) struct State {
     begun: bool,
     /// The scene that `change_scene` led to, until its first scripts have what it gave along.
     entered: Option<String>,
+    /// What `spawn` gave along since the last tick: the copy, the file of its prefab and the values.
+    given: Vec<(EntityId, String, Handle<Object>)>,
     next_instance: u32,
     instances: Vec<Instance>,
     suspended: Vec<(Handle<hidl_runtime::Coroutine>, u32)>,
@@ -1008,7 +1010,7 @@ pub(super) fn catalog_of(program: &Program) -> Catalog {
     }
 }
 
-fn entity_key(id: EntityId) -> u64 {
+pub(super) fn entity_key(id: EntityId) -> u64 {
     (u64::from(id.generation()) << 32) | id.index() as u64
 }
 
@@ -1536,9 +1538,9 @@ impl GameplayHost {
         #[cfg(feature = "nanite")]
         if self.is_3d {
             let hands = self.space.hands.clone();
-            hands.borrow_mut().swap(world);
+            hands.borrow_mut().take(world);
             let out = physics3d::lend(&hands, || scripts(self, world));
-            hands.borrow_mut().swap(world);
+            hands.borrow_mut().give(world);
             return out;
         }
         scripts(self, world)
@@ -1801,7 +1803,10 @@ impl GameplayHost {
     fn note_entities(&mut self) {
         if self.is_3d {
             let views = self.state.views.0.iter().flatten();
-            self.space.hands.borrow_mut().set_entities(views.map(|(id, view)| (*id, view.handle)));
+            let mut hands = self.space.hands.borrow_mut();
+            hands.set_entities(views.clone().map(|(id, view)| (*id, view.handle)));
+            let has_ground = |view: &View| view.comps.iter().any(|comp| comp.ty.kind3d == Some(Kind3D::Ground));
+            hands.set_grounds(views.filter(|(_, view)| has_ground(view)).map(|(id, _)| *id));
         }
     }
 
@@ -1900,6 +1905,10 @@ impl GameplayHost {
         };
         for (name, value) in &props {
             ty.names(name, |names| mirror(heap, handle, names, value))?;
+        }
+        #[cfg(feature = "nanite")]
+        if ty.kind3d == Some(Kind3D::Ground) {
+            heap.set_field(handle, "_entity", Value::Int(entity_key(id) as i64))?;
         }
         heap.set_field(view_handle, field, Value::Object(handle))?;
         // The view of the pipeline is a part and a name of its own.
@@ -2930,7 +2939,7 @@ impl GameplayHost {
                 })
                 .collect::<Result<_, _>>()
                 .map_err(&fail)?;
-            let brought = self.brought(&behaviour);
+            let brought = self.brought(world, entity, &behaviour);
             let heap = self.vm.heap_mut();
             let mut params = Vec::new();
             let mut supplied = Vec::new();
@@ -3461,11 +3470,16 @@ impl GameplayHost {
     // ---- spawn and destroy ------------------------------------------------------------------
 
     fn drain_queues(&mut self, world: &mut World) -> Result<(), Halt> {
+        if !self.state.given.is_empty() {
+            // The scripts of those copies have it by now.
+            self.state.given.clear();
+            let _ = self.vm.heap_mut().remove_field(self.globals.anchor, GIVEN);
+        }
         let (spawns, destroys) = self.take_queues().map_err(|t| self.host_fault(self.state.tick, t))?;
         if spawns.is_empty() && destroys.is_empty() {
             return Ok(());
         }
-        for (path, at) in spawns {
+        for Spawn { path, at, values } in spawns {
             let Some(assets) = self.assets.clone() else { continue };
             let spec = match assets.prefab_spec(&path) {
                 Ok(spec) => spec,
@@ -3482,12 +3496,13 @@ impl GameplayHost {
                 None => (None, None),
             };
             let overrides = PrefabOverrides { position, position3d, ..PrefabOverrides::default() };
-            let (_, report) = spec.instantiate_with(world, None, &self.registry, &overrides, Some(&assets));
+            let (copy, report) = spec.instantiate_with(world, None, &self.registry, &overrides, Some(&assets));
             if !report.is_clean() {
                 let mut fault = self.host_fault(self.state.tick, Trap::OutOfBounds);
                 fault.message = format!("spawn {path}: {}", scene_problems(&report).join("; "));
                 self.failed(fault)?;
             }
+            self.state.given.extend(values.map(|values| (copy, path, values)));
         }
         let ran = self.destroy_all(world, destroys.into());
         self.or_later(ran, || Todo::Spawned)?;
@@ -3513,12 +3528,12 @@ impl GameplayHost {
         Ok(())
     }
 
-    fn take_queues(&mut self) -> Result<(Vec<(String, Option<At>)>, Vec<u64>), Trap> {
+    fn take_queues(&mut self) -> Result<(Vec<Spawn>, Vec<u64>), Trap> {
         let mut spawns = Vec::new();
         let mut destroys = Vec::new();
         {
             let heap = self.vm.heap();
-            let push_spawn = |request: &Value, spawns: &mut Vec<(String, Option<At>)>| -> Result<(), Trap> {
+            let push_spawn = |request: &Value, spawns: &mut Vec<Spawn>| -> Result<(), Trap> {
                 let Value::Object(fields) = request else { return Ok(()) };
                 let fields = heap.object(*fields)?;
                 let path = match fields.get("prefab") {
@@ -3529,7 +3544,11 @@ impl GameplayHost {
                     Value::Vec3(at) => Some(At::Space((*at).into())),
                     v => read_vec2(heap, v).map(At::Flat),
                 });
-                spawns.push((path, at));
+                let values = match fields.get("values") {
+                    Some(Value::Object(values)) => Some(*values),
+                    _ => None,
+                };
+                spawns.push(Spawn { path, at, values });
                 Ok(())
             };
             match self.vm.global(self.globals.spawn_queue)? {
@@ -3584,6 +3603,11 @@ impl GameplayHost {
                 }
                 _ => {}
             }
+        }
+        if spawns.iter().any(|spawn| spawn.values.is_some()) {
+            // Nothing else holds the values between here and the constructors that take them.
+            let queue = self.vm.global(self.globals.spawn_queue)?.clone();
+            self.vm.heap_mut().set_field(self.globals.anchor, GIVEN, queue)?;
         }
         for global in [self.globals.spawn_queue, self.globals.destroy_queue] {
             let idle = match self.vm.global(global)? {
@@ -4303,6 +4327,17 @@ enum At {
     Flat(Vec2),
     Space(Vec3),
 }
+
+/// A copy of a prefab that a script asked for.
+struct Spawn {
+    path: String,
+    at: Option<At>,
+    /// What goes along, by the names of the parameters.
+    values: Option<Handle<Object>>,
+}
+
+/// Where the anchor holds the values of [`State::given`].
+const GIVEN: &str = "given";
 
 /// Prints what is wrong, unless it was `said` before.
 fn say(output: &mut String, said: &mut HashSet<String>, problem: String) {

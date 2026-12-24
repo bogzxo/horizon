@@ -498,6 +498,25 @@ fn grass_is_told_what_it_stands_on() {
     assert_eq!(colors(&mut stage), [slate, orange]);
 }
 
+#[test]
+fn the_grid_of_a_block_goes_with_the_body_it_hangs_on() {
+    let mut stage = Stage::new();
+    let block = || PrototypeBlock3D { material: "slate".into(), ..Default::default() };
+    let floor = place(&mut stage.world, Vec3::ZERO);
+    stage.world.add(floor, block());
+    let lift = place(&mut stage.world, Vec3::X * 5.0);
+    stage.world.add(lift, crate::physics3d::RigidBody3D::default());
+    let cabin = place(&mut stage.world, Vec3::Y);
+    stage.world.add(cabin, block());
+    stage.world.set_parent(cabin, Some(lift)).unwrap();
+    let frame = stage.frame();
+    let own_grid = |id: EntityId| {
+        let slot = instance(&frame, id).1.material_base as usize;
+        frame.materials[frame.instance_materials[slot] as usize].flags & MATERIAL_OWN_GRID != 0
+    };
+    assert_eq!((own_grid(floor), own_grid(cabin)), (false, true));
+}
+
 /// A wall of 4 by 3 m with a door in it, both of them blocks.
 fn wall_with_door(world: &mut World) -> (EntityId, EntityId) {
     let block = |size, csg, material: &str| PrototypeBlock3D { size, csg, material: material.into(), ..Default::default() };

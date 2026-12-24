@@ -285,6 +285,8 @@ pub const MATERIAL_TRIPLANAR: u32 = 2;
 pub const MATERIAL_TWO_SIDED: u32 = 4;
 /// The colours of the vertices are the mask of a ground.
 pub const MATERIAL_VERTEX_MASK: u32 = 8;
+/// The grid of a prototype block moves and turns with it.
+pub const MATERIAL_OWN_GRID: u32 = 16;
 
 /// `GpuLight::kind`.
 pub const LIGHT_OMNI: u32 = 0;
