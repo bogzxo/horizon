@@ -420,6 +420,8 @@ fn a_fault_shows_where_it_is_and_then_ends_the_scripts() {
     let source = source.replace("this.count = note(this.stride + this.begun);", "this.count = 0;");
     game.host.reload_scripts(&mut game.world, &[ScriptSource::new("scripts/Game.hor", source)]).unwrap();
     game.attach();
+    // Variables are there as soon as the scripts are looked at line by line.
+    game.breakpoints(&[game.line("println($\"gone")]);
     for _ in 0..4 {
         assert!(!game.host.is_stopped());
         game.step();
@@ -431,6 +433,47 @@ fn a_fault_shows_where_it_is_and_then_ends_the_scripts() {
     let fault = game.host.step(&mut game.world, DT, &TickInput::default()).unwrap_err();
     assert_eq!((fault.hook, fault.line), ("on tick", game.line("this.seen +=")));
     assert!(game.host.fault().is_some() && !game.host.is_stopped());
+}
+
+/// Without a breakpoint the scripts run as compiled code, which the debugger leaves alone until something fails.
+#[test]
+fn a_fault_stops_a_game_that_runs_at_full_speed() {
+    let mut game = Game::new(false);
+    // Another function fails, which one with many turns calls.
+    let source = game.source.replace("this.seen += note(this.seen) % 7;", "var turn = 0;\nwhile (turn < 300) { turn += 1; this.seen += share(this.count, turn); }");
+    let source = source.replace("this.count = note(this.stride + this.begun);", "this.count = 0;");
+    let source = format!("{source}\nfunc share(count: int, turn: int): int {{\n    return turn / (90 - count);\n}}\n");
+    game.source = source.clone();
+    game.host.reload_scripts(&mut game.world, &[ScriptSource::new("scripts/Game.hor", source)]).unwrap();
+    game.host.go_on_after_faults();
+    game.attach();
+    for _ in 0..90 {
+        assert!(!game.host.is_stopped());
+        game.step();
+        // So that the compiled code is there before it fails.
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let (reason, _) = game.stop();
+    assert_eq!(reason, "exception");
+    let trace = game.ask("stackTrace", json!({"threadId":1}));
+    let lines: Vec<usize> = trace["stackFrames"].as_array().unwrap().iter().map(|frame| frame["line"].as_u64().unwrap() as usize).collect();
+    assert_eq!(lines, [game.line("return turn /"), game.line("while (turn < 300)")], "{trace}");
+    let scopes = game.ask("scopes", json!({"frameId":trace["stackFrames"][0]["id"]}));
+    let locals = game.ask("variables", json!({"variablesReference":scopes["scopes"][0]["variablesReference"]}));
+    assert_eq!(locals["variables"], json!([]));
+    assert!(game.said.iter().any(|m| m["body"]["output"].as_str().is_some_and(|said| said.contains("breakpoint in this function"))));
+    assert_eq!(game.answer("evaluate", json!({"expression":"count","frameId":trace["stackFrames"][0]["id"]}))["success"], false);
+    assert_eq!(game.answer("hidl/patch", json!({"expression":"1"}))["success"], false);
+
+    // One that is set now holds from the next tick on, with its variables.
+    game.breakpoints(&[game.line("return turn /")]);
+    game.ask("continue", json!({"threadId":1}));
+    game.step();
+    while !game.host.is_stopped() {
+        game.step();
+    }
+    assert_eq!(game.stop(), ("breakpoint".into(), game.line("return turn /")));
+    assert_eq!(game.value("turn"), "1");
 }
 
 /// Whoever doesn't want to stop at faults has the game go on without the call that failed.

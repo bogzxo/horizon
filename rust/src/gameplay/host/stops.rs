@@ -128,6 +128,10 @@ impl Stops {
             guest.relink(vm, before);
         }
     }
+    /// Whether every call has to be made on its own, because a script may stop at any line.
+    pub fn looks_at_lines(&mut self, vm: &mut Vm) -> bool {
+        self.guest.as_mut().is_some_and(|guest| self.quiet || !guest.looks_at_faults(vm))
+    }
     fn answer(&mut self, request: &Json, refused: Option<&str>) {
         let mut answer = json!({
             "type": "response", "request_seq": request["seq"], "command": request["command"],
@@ -309,6 +313,25 @@ impl GameplayHost {
         Ok(self.after_call(result, hook, index)?)
     }
 
+    /// How the last of many calls ended that were made at once, see [`Stops::looks_at_lines`].
+    pub(super) fn came_back(
+        &mut self,
+        result: Result<Value, Trap>,
+        hook: &'static str,
+        index: usize,
+    ) -> Result<Value, Halt> {
+        let result = match &mut self.stops.guest {
+            Some(guest) => guest.returned(&mut self.vm, result),
+            None => Some(result),
+        };
+        let Some(result) = result else {
+            let instance = &self.state.instances[index];
+            self.stops.call = Some(Call { hook, owner: Some((instance.id, instance.entity)) });
+            return Err(Halt::Stopped);
+        };
+        Ok(self.after_call(result, hook, Some(index))?)
+    }
+
     /// Notes what is left to do if `ran` stopped.
     pub(super) fn or_later<T>(&mut self, ran: Result<T, Halt>, rest: impl FnOnce() -> Todo) -> Result<T, Halt> {
         if matches!(ran, Err(Halt::Stopped)) {
@@ -418,6 +441,9 @@ impl GameplayHost {
             }
             self.stops.guest_of = message["session"].as_u64();
         }
+        if let Err(why) = self.give_symbols(Some(&message)) {
+            return self.stops.answer(&message, Some(&why.to_string()));
+        }
         let Some(guest) = &mut self.stops.guest else { return };
         if let Some(root) = root
             && message["command"] == "attach"
@@ -494,9 +520,22 @@ impl GameplayHost {
 
     fn begin_debugging(&mut self) -> Result<(), GameplayError> {
         self.reloadable()?;
-        let before = self.with_symbols(true)?;
-        let guest = Guest::new(&mut self.vm, Some(before), &[PRELUDE_PATH]);
+        let guest = Guest::new(&mut self.vm, None, &[PRELUDE_PATH]);
         self.stops.guest = Some(guest.map_err(GameplayError::Reload)?);
+        Ok(())
+    }
+
+    /// Gives the scripts their debug symbols when the debugger wants to stop somewhere else than at faults, which
+    /// `message` may ask for. Compiled code runs without them, many times as fast. They stay until it leaves.
+    fn give_symbols(&mut self, message: Option<&Json>) -> Result<(), GameplayError> {
+        let wanted = self.stops.guest.as_ref().is_some_and(|guest| guest.wants_symbols(message));
+        if !wanted || self.is_stopped() || self.vm.program().symbols().is_some() {
+            return Ok(());
+        }
+        self.reloadable()?;
+        self.stops.aside(&mut self.vm);
+        let before = self.with_symbols(true)?;
+        self.stops.relink(&mut self.vm, Some(before));
         Ok(())
     }
 
@@ -508,7 +547,9 @@ impl GameplayHost {
         self.stops.aside(&mut self.vm);
         self.stops.hear();
         self.stops.guest = None;
-        if let Err(why) = self.with_symbols(false) {
+        if self.vm.program().symbols().is_some()
+            && let Err(why) = self.with_symbols(false)
+        {
             self.say(format!("the scripts stay as a debugger needs them: {why}"));
         }
     }
@@ -535,12 +576,8 @@ impl GameplayHost {
         if self.stops.guest.is_none() || self.stops.quiet {
             return Ok(());
         }
-        let before = match self.vm.program().symbols().is_some() {
-            true => None,
-            false => Some(self.with_symbols(true)?),
-        };
-        self.stops.relink(&mut self.vm, before);
-        Ok(())
+        self.stops.relink(&mut self.vm, None);
+        self.give_symbols(None)
     }
 
     /// Keeps scripts that were saved while one was stopped for the end of its tick.
@@ -554,6 +591,10 @@ impl GameplayHost {
     /// Before a tick: what the editor asked for while a script was stopped.
     pub(super) fn catch_up_with_editor(&mut self, world: &mut World) {
         self.hear_debugger();
+        // Breakpoints that came while a script stood still at a fault.
+        if let Err(why) = self.give_symbols(None) {
+            self.output.push_str(&format!("no script stops at its breakpoints: {why}\n"));
+        }
         let edits = std::mem::take(&mut self.stops.edits);
         if !edits.is_empty()
             && let Err(why) = self.reload_scripts(world, &edits)
