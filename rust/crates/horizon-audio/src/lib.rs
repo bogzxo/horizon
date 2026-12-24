@@ -6,6 +6,8 @@ mod error;
 #[cfg(any(test, all(feature = "device", not(target_arch = "wasm32"))))]
 mod keeper;
 mod mixer;
+#[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+mod priority;
 mod room;
 #[cfg(feature = "scene")]
 mod scene;

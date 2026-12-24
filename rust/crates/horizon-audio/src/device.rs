@@ -459,10 +459,14 @@ mod native {
             let mut scratch = Vec::<f32>::with_capacity(4096 * 2);
             let (mixer, state, facts) = (self.mixer.clone(), self.state.clone(), facts.clone());
             let channels = config.channels as usize;
+            let mut comes_first = false;
             device
                 .build_output_stream(
                     config,
                     move |data: &mut [T], _| {
+                        if !std::mem::replace(&mut comes_first, true) {
+                            crate::priority::first();
+                        }
                         facts.note_asked();
                         let _ = write_output(data, channels, &mixer, &state, &mut scratch);
                     },

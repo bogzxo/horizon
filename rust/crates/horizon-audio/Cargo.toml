@@ -6,7 +6,7 @@ publish.workspace = true
 
 [features]
 default = []
-device = ["dep:cpal", "dep:js-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys"]
+device = ["dep:cpal", "dep:thread-priority", "dep:js-sys", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:web-sys"]
 scene = ["dep:horizon-scene"]
 content = ["dep:horizon-content"]
 
@@ -20,6 +20,9 @@ freeverb = "0.2"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 cpal = { version = "0.15", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+thread-priority = { version = "3.1", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = { version = "0.3", optional = true }
