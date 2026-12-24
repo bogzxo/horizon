@@ -1012,6 +1012,8 @@ fn other_ways_to_read_shadows_draw_the_same() {
             ("left_room=256", 0),
             ("sun_once=1", few),
             ("bits_apart=2,uniform_views=2,filter_places=1,left_room=256,sun_once=1", few),
+            // Last once more, which tells a way that draws something else from a card that does so after some time.
+            ("", 0),
         ];
         let found = ways.map(|(way, most)| (way, others(&usual, &shoot(way)), most));
         crate::trial::set("").unwrap();
