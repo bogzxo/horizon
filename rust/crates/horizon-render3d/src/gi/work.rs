@@ -201,6 +201,13 @@ struct Probe {
     skips: bool,
 }
 
+/// Whether the end of a round finds nothing to do with a probe, in this frame or in any other until something changes.
+fn has_ended(probe: &Probe) -> bool {
+    !(probe.waits || probe.looks || probe.left > 0 || probe.asked || probe.outdated || probe.skips)
+        && probe.answer.is_none()
+        && probe.change == 0.0
+}
+
 impl Probe {
     /// Looks for its place from the beginning, whatever it knew. So the place depends on nothing but what stands around it.
     fn look(&mut self) {
@@ -364,6 +371,9 @@ pub struct Work {
     looking: bool,
     /// Some probes have no light yet.
     starting: bool,
+    /// All probes have ended, see [`has_ended`]. A large level has thirty thousand of them, and going through them several times
+    /// in each frame takes milliseconds. Whoever gives one something to do says so here.
+    ended: bool,
     /// The first group of probes has its light. The next one begins in the same frame.
     first_group: bool,
     /// The probes around the camera have had the rounds that they begin with.
@@ -464,6 +474,7 @@ impl Work {
             next: 0,
             looking: true,
             starting: false,
+            ended: false,
             first_group: false,
             near_ones: false,
             covered: false,
@@ -493,7 +504,8 @@ impl Work {
     /// Probes that have to be drawn at least once more. It is one as long as light from a file hasn't been compared with what
     /// stands in the scene, because nobody knows yet.
     pub fn left(&self) -> usize {
-        let left = self.probes.iter().filter(|probe| probe.looks || probe.left > 0).count();
+        let has_any = |probe: &&Probe| probe.looks || probe.left > 0;
+        let left = if self.ended { 0 } else { self.probes.iter().filter(has_any).count() };
         left.max(self.books.iter().any(|book| book.before.is_some()).into())
     }
 
@@ -564,9 +576,13 @@ impl Work {
         let is_through = |probe: &Probe| {
             probe.looks != looking || if probe.asked { probe.answer.is_some() } else { !probe.is_next(looking, self.begins()) }
         };
-        if self.current.is_none() && self.probes.iter().all(is_through) {
+        if self.ended {
+            // A round without probes, over in the frame in which it begins.
+            (self.came, self.round) = (passes.stream.came(), [0, self.round[0]]);
+        } else if self.current.is_none() && self.probes.iter().all(is_through) {
             self.end_round(gpu, passes);
             self.take_turns(passes, world);
+            self.ended = self.probes.iter().all(has_ended);
         }
         self.look_for_changes(passes, gpu, world);
         let is_coming = self.take_files(passes, gpu, world);
@@ -635,6 +651,7 @@ impl Work {
             );
         }
         self.made_for.clone_from(&world.light_probes);
+        self.ended = false;
         let fresh = Probe {
             grid: 0,
             waits: true,
@@ -755,6 +772,7 @@ impl Work {
     /// All probes look for their places again. Until they have found them the light stays as it is. A volume that is still to be
     /// compared with what stands here is left out.
     fn look_again(&mut self) {
+        self.ended = false;
         for probe in self.probes.iter_mut().filter(|probe| self.books[probe.grid as usize].before.is_none()) {
             probe.look();
         }
@@ -787,6 +805,7 @@ impl Work {
             }
             KeptLight::Missing => return None,
         };
+        self.ended = false;
         let own = first as usize..(first + count) as usize;
         for (index, progress) in own.clone().zip(&kept.probes) {
             self.probes[index] = Probe::at_progress(number as u16, progress);
@@ -912,10 +931,13 @@ impl Work {
             }
             return;
         }
+        if self.books.iter().all(|book| !book.new) {
+            return;
+        }
         // Light may still go from one volume to another, so none is finished before all are.
         let finished = self.probes.iter().all(|probe| !probe.looks && probe.left == 0 && !probe.asked);
         let due = self.is_due(passes) && self.copies.iter().all(|copy| copy.state.load(Ordering::Acquire) == FREE);
-        if !(finished || due) || self.books.iter().all(|book| !book.new) {
+        if !(finished || due) {
             return;
         }
         (self.unsaved, self.since) = (0, None);
@@ -943,7 +965,7 @@ impl Work {
     /// The next probe that has to be drawn. It stands beside the last one, because the pages of the sun's shadow are then
     /// mostly there already.
     fn choose(&mut self, grids: &[Grid]) -> Option<u32> {
-        let count = self.probes.len() as u32;
+        let count = if self.ended { 0 } else { self.probes.len() as u32 };
         for _ in 0..count {
             let grid = &grids[self.probes[self.next as usize].grid as usize];
             let index = grid.beside(self.next);
@@ -1507,6 +1529,7 @@ impl Work {
             }
             (probe.left, any) = (ROUNDS, true);
         }
+        self.ended &= !any;
         any
     }
 
@@ -1521,7 +1544,7 @@ impl Work {
                 grid.share = (grid.share + 1.0 / FADE).min(1.0);
             }
         }
-        self.starting &= self.probes.iter().any(Probe::is_dark);
+        self.starting = self.starting && self.probes.iter().any(Probe::is_dark);
     }
 }
 
