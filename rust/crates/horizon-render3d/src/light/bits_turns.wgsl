@@ -95,7 +95,7 @@ fn cs_bits_turns(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocat
                 own_tile = ((in_group.y >> 3u) * 2u + (in_group.x >> 3u)) * ((froxel.light_count + 31u) / 32u);
                 asked = first_round(pixel, place, places);
                 if TRIAL_SHARED_LAMPS != 0u && asked.later != 0u {
-                    ask(&asked, asked.to_eye, asked.roughness, far_inside(asked.position), places, asked.later, 0.0, 0u);
+                    ask(&asked, asked.to_eye, asked.roughness, places, asked.later, 0.0, 0u);
                 }
             }
             workgroupBarrier();

@@ -29,8 +29,8 @@ fn layouts_match_wgsl() {
         assert_eq!(found, offsets, "{name}: WGSL is on the left");
     };
     check(&PASSES[LOOKUP], "ProbeVolume", size_of::<GpuVolume>(), &[0, 48, 96, 108, 112, 124, 128, 132, 136, 140]);
-    check(&PASSES[LOOKUP], "ProbeVolumes", size_of::<GpuVolumes>(), &[0, 4, 8, 12, 16, 28, 32, 48, 176]);
-    check(&PASSES[LIGHT], "Gather", size_of::<GpuGather>(), &[0, 48, 60, 64, 76, 80, 92, 96, 100, 104, 108]);
+    check(&PASSES[LOOKUP], "ProbeVolumes", size_of::<GpuVolumes>(), &[0, 4, 8, 12, 16, 28, 32]);
+    check(&PASSES[LIGHT], "Gather", size_of::<GpuGather>(), &[0, 48, 60, 64, 76, 80, 92]);
     check(&PASSES[LIGHT], "Answer", 144, &[0, 4, 8, 12, 16, 28, 32, 44, 48]);
     assert_eq!(offset_of!(GpuVolumes, tiles), 4);
 }
@@ -1475,64 +1475,6 @@ fn pixels_that_take_turns_have_the_light_of_their_places() {
             }
             (SHARE.set(SHARE.usual), SHARE_PART.set(SHARE_PART.usual));
         }
-    });
-}
-
-/// A long hall with fixed lamps, from its end. Whether the far ones shine by themselves or through the probes is hard to see: no lamp
-/// counts twice and none is missing. One that a script turns down shines by itself in the same frame.
-#[test]
-#[ignore = "needs a GPU with mesh shaders"]
-fn far_lamps_shine_through_the_probes() {
-    use crate::trial::{LAMPS_FADE, LAMPS_FAR};
-    Rig::each(module_path!(), "far_lamps_shine_through_the_probes", |rig| {
-        let (low, high) = (Vec3::new(-2.0, 0.0, -36.0), Vec3::new(2.0, 3.0, 0.0));
-        let mut paper = Paper { blocks: walls(low, high, 0.3), volumes: vec![volume(low, high)], ..Default::default() };
-        paper.lamps = (0..7).map(|at| (Vec3::new(0.3, 2.4, -3.0 - 5.0 * at as f32), Vec3::new(600.0, 500.0, 350.0))).collect();
-        let mut stage = paper.stage(&rig, looking(Vec3::new(0.0, 1.6, -0.5), Vec3::new(0.0, 1.2, -30.0)));
-        for lamp in &mut stage.world.lights {
-            lamp.range = 9.0;
-        }
-        bake(&rig, &mut stage);
-        run(&rig, &mut stage, 80);
-        let size = stage.targets.size;
-        let camera = stage.world.views[0].camera;
-        // The light that surfaces from some metres on send to the eye, the mean of it and of how far two pictures are apart.
-        let far: Vec<usize> = (0..(size[0] * size[1]) as usize)
-            .filter(|pixel| paper.seen(&camera, size, *pixel).is_some_and(|(far, ..)| (8.0..30.0).contains(&far)))
-            .collect();
-        let picture = |stage: &Stage| -> Vec<f32> {
-            let all = texels(&rig, &stage.targets.hdr.view);
-            far.iter().map(|pixel| all[*pixel].dot(LUMA)).collect()
-        };
-        let mean = |light: &[f32]| light.iter().sum::<f32>() / light.len() as f32;
-        let own = picture(&stage);
-        LAMPS_FAR.set(4.0);
-        LAMPS_FADE.set(1.5);
-        run(&rig, &mut stage, 2);
-        let through = picture(&stage);
-        let apart = own.iter().zip(&through).map(|(a, b)| (a - b).abs()).sum::<f32>() / own.iter().sum::<f32>();
-        let ratio = mean(&through) / mean(&own);
-        println!("{:6} the far lamps give {ratio:.3} times their light through the probes, a pixel is {apart:.3} off", rig.name);
-        assert!((ratio - 1.0).abs() < 0.1, "a lamp is missing or counts twice: {ratio}");
-        assert!(apart < 0.25, "{apart}");
-
-        // All of them go out. A hall with their light in the probes only would stay as bright as it was.
-        let lamps = stage.world.lights.clone();
-        stage.world.lights.iter_mut().for_each(|lamp| lamp.color = [0.0; 3]);
-        run(&rig, &mut stage, 90);
-        let dark = mean(&picture(&stage)) / mean(&own);
-        println!("{:6} {dark:.4} of it is left after they went out", rig.name);
-        assert!(dark < 0.05, "{dark}");
-        // They come back and shine by themselves until they have been as they are for some time.
-        stage.world.lights = lamps;
-        run(&rig, &mut stage, 90);
-        assert_eq!(stage.passes.gi.work.as_ref().unwrap().given().0[0][0], 0);
-        run(&rig, &mut stage, 700);
-        assert_eq!(stage.passes.gi.work.as_ref().unwrap().given(), ([[0x7f, 0, 0, 0], [0; 4], [0; 4], [0; 4], [0; 4], [0; 4], [0; 4], [0; 4]], 1.0));
-        let again = mean(&picture(&stage)) / mean(&own);
-        assert!((again - 1.0).abs() < 0.1, "{again}");
-        LAMPS_FAR.set(LAMPS_FAR.usual);
-        LAMPS_FADE.set(LAMPS_FADE.usual);
     });
 }
 

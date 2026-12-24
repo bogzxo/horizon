@@ -14,11 +14,10 @@ use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAc
 
 use crate::capture::view_slots;
 use crate::frame::FrameContext;
-use crate::gi::GpuVolumes;
 use crate::late::Late;
 use crate::pass::*;
 use crate::resources::{FROXELS, Gpu, HDR_FORMAT, MAX_LIGHTS, SceneResources, Target, storage_buffer, uniform_buffer};
-use crate::shaders::{COMMON, KEPT, LIGHTING, LIGHTS, SHADOW, TYPES, VOLUMES};
+use crate::shaders::{COMMON, KEPT, LIGHTING, LIGHTS, SHADOW, TYPES};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::atmosphere::{Atmosphere, linear_sampler};
 use crate::sky::{GpuSkyLight, SKY_LIGHT, TABLE_FORMAT, begin_over_hdr, bind, filtering, over_hdr, texture_smooth};
@@ -86,7 +85,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &["fs_lighting"],
         kind: PassKind::Draw,
         max_storage: 7,
-        shader: &[COMMON, TYPES, VOLUMES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, KIND, LIGHTING],
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, KIND, LIGHTING],
         groups: &[
             &[
                 uniform::<GpuView>(0, F),
@@ -101,7 +100,6 @@ pub const PASSES: &[PassDesc] = &[
                 texture_smooth(9, F, FLAT),
                 texture_smooth(10, F, FLAT),
                 texture_uint(13, F),
-                uniform::<GpuVolumes>(14, F),
                 storage(15, F),
                 texture_load(23, F),
             ],
@@ -115,7 +113,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 6,
-        shader: &[COMMON, TYPES, VOLUMES, SHADOW, FROXEL_GRID, SHADOW_BITS],
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, SHADOW_BITS],
         groups: &[
             &[
                 uniform::<GpuView>(0, C),
@@ -125,7 +123,6 @@ pub const PASSES: &[PassDesc] = &[
                 texture_uint(6, C),
                 texture_load(7, C),
                 storage_texture(12, C, StorageTextureAccess::WriteOnly, BITS_FORMAT),
-                uniform::<GpuVolumes>(14, C),
                 storage_mut(15, C),
             ],
             &[storage(0, C), storage(1, C), storage(4, C)],
@@ -152,7 +149,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 6,
-        shader: &[COMMON, TYPES, VOLUMES, SHADOW, FROXEL_GRID, SHADOW_BITS, KEPT, KIND, TURNS_TEXT, include_str!("bits_turns.wgsl")],
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, SHADOW_BITS, KEPT, KIND, TURNS_TEXT, include_str!("bits_turns.wgsl")],
         groups: &[
             &[
                 uniform::<GpuView>(0, C),
@@ -163,7 +160,6 @@ pub const PASSES: &[PassDesc] = &[
                 texture_uint(6, C),
                 texture_load(7, C),
                 storage_texture(12, C, StorageTextureAccess::WriteOnly, BITS_FORMAT),
-                uniform::<GpuVolumes>(14, C),
                 storage_mut(15, C),
                 texture_uint(16, C),
                 texture_uint(17, C),
@@ -181,7 +177,7 @@ pub const PASSES: &[PassDesc] = &[
         kind: PassKind::Compute,
         max_storage: 7,
         shader: &[
-            COMMON, TYPES, VOLUMES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, KIND, LIGHTING, KEPT, TURNS_TEXT,
+            COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, KIND, LIGHTING, KEPT, TURNS_TEXT,
             include_str!("direct_turns.wgsl"),
         ],
         groups: &[
@@ -195,7 +191,6 @@ pub const PASSES: &[PassDesc] = &[
                 texture_uint(6, C),
                 texture_load(7, C),
                 texture_uint(13, C),
-                uniform::<GpuVolumes>(14, C),
                 storage(15, C),
                 texture_uint(16, C),
                 texture_load(20, C),
@@ -418,8 +413,6 @@ pub struct Light {
     make_table: Option<(wgpu::ComputePipeline, wgpu::BindGroup)>,
     sampler: wgpu::Sampler,
     nearest: wgpu::Sampler,
-    /// For a view without light probes.
-    no_volumes: wgpu::Buffer,
     /// The shaders were made with [`crate::trial::TILE_LAMPS`].
     tile_lamps: bool,
     /// The same with [`crate::trial::LIGHT_TURNS`].
@@ -461,7 +454,6 @@ impl Light {
             table,
             sampler: linear_sampler(gpu),
             nearest: gpu.device.create_sampler(&wgpu::SamplerDescriptor { label: Some("nearest"), ..Default::default() }),
-            no_volumes: uniform_buffer(gpu, "no probe volumes", size_of::<GpuVolumes>() as u64),
             tile_lamps: crate::trial::TILE_LAMPS.on(),
             turns: crate::trial::LIGHT_TURNS.on(),
             no_direct: Target::new(gpu, "no kept light", [1, 1], 1, HDR_FORMAT, wgpu::TextureUsages::empty()),
@@ -511,7 +503,6 @@ impl Light {
         let kept = self.takes_turns(ctx).then(|| {
             [bits.clone(), bits_image()].map(|bits| [bits, made("surfaces of a frame", SURFACE_FORMAT), made("kept light", HDR_FORMAT)])
         });
-        let volumes = targets.volumes.as_ref().unwrap_or(&self.no_volumes);
         // A bit for each lamp there may be, for every 8 x 8 pixels, and behind them a word for the kind of each.
         let tiles = u64::from(targets.size[0].div_ceil(8)) * u64::from(targets.size[1].div_ceil(8));
         let list = tiles * (4 + if self.tile_lamps { u64::from(MAX_LIGHTS / 8) } else { 0 });
@@ -524,7 +515,6 @@ impl Light {
             (6, TextureView(&targets.gb_normal.view)),
             (7, TextureView(&targets.gb_params.view)),
             (12, TextureView(&bits.view)),
-            (14, volumes.as_entire_binding()),
             (15, list.as_entire_binding()),
         ];
         // The bits and the light that a frame of either kind has made.
@@ -552,7 +542,6 @@ impl Light {
             (9, TextureView(&targets.indirect)),
             (10, TextureView(&targets.reflections)),
             (13, TextureView(bits)),
-            (14, volumes.as_entire_binding()),
             (15, list.as_entire_binding()),
             (23, TextureView(direct)),
         ];
@@ -568,7 +557,6 @@ impl Light {
                     (4, TextureView(&targets.depth.view)),
                     (6, TextureView(&targets.gb_normal.view)),
                     (7, TextureView(&targets.gb_params.view)),
-                    (14, volumes.as_entire_binding()),
                     (15, list.as_entire_binding()),
                     (16, TextureView(&targets.motion.view)),
                 ];

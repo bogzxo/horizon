@@ -279,8 +279,6 @@ pub struct ViewResources {
     pub indirect: wgpu::TextureView,
     /// Group 1 of a pass that asks the light probes, see `gi::probe_bindings`. None while there are none.
     pub probes: Option<wgpu::BindGroup>,
-    /// The first binding of that group, `ProbeVolumes` in volumes.wgsl, which lighting asks as well.
-    pub volumes: Option<wgpu::Buffer>,
     /// Reflected light in rgb, and in alpha how much of it is known. The sky fills the rest (4B).
     pub reflections: wgpu::TextureView,
     /// The nearest depth below each texel, with the layout of the HZB, for rays over the screen. One texel without reflections.
@@ -336,7 +334,6 @@ impl ViewResources {
             occlusion: input("occlusion", flat),
             indirect: input("indirect light", flat),
             probes: None,
-            volumes: None,
             reflections: input("reflections", flat),
             nearest: single_texel(gpu, "no nearest depths", HZB_FORMAT, flat),
             boxes: crate::probe::Shown::new(gpu),

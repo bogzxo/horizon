@@ -19,7 +19,7 @@ const OWNERS: [(&str, &[&str]); 12] = [
             "indirect light", "reflections", "software", "lights that reach a pixel", "surfaces of a frame", "kept light", "no kept light", "light kinds", "light masks", "lamps in a tile",
         ],
     ),
-    ("instances", &["instance", "materials", "lights", "light slots", "fixed lamps"]),
+    ("instances", &["instance", "materials", "lights", "light slots"]),
     (
         "shadows",
         &["shadow", "lists of clusters in shadow", "clusters in shadow", "moved boxes", "groups of casters", "frames of the last moves", "sway fields"],

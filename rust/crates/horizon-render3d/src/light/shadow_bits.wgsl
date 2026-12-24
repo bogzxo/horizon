@@ -17,7 +17,6 @@
 @group(0) @binding(6) var gb_normal: texture_2d<u32>;
 @group(0) @binding(7) var gb_params: texture_2d<f32>;
 @group(0) @binding(12) var bits_out: texture_storage_2d<rg32uint, write>;
-@group(0) @binding(14) var<uniform> probe_volumes: ProbeVolumes;
 @group(1) @binding(0) var<storage, read> lights: array<GpuLight>;
 @group(1) @binding(1) var<storage, read> light_masks: array<u32>;
 @group(1) @binding(4) var<storage, read> lamp_slots: array<u32>;
@@ -158,13 +157,12 @@ fn lamp_at(i: u32, position: vec3<f32>, normal: vec3<f32>, to_eye: vec3<f32>, ro
 
 /// Asks for the shadows of the lamps that `wanted` has the slots of, or of all but the weak ones that the pixel beside this one
 /// asks for, if `share_below` is more than 0. Those are left in `later`.
-fn ask(p: ptr<function, Asked>, to_eye: vec3<f32>, roughness: f32, far: f32, places: array<vec2<f32>, 3>, wanted: u32, share_below: f32,
+fn ask(p: ptr<function, Asked>, to_eye: vec3<f32>, roughness: f32, places: array<vec2<f32>, 3>, wanted: u32, share_below: f32,
     odd: u32) -> f32 {
     var arrived = 0.0;
     let words = (froxel.light_count + 31u) / 32u;
     for (var word = 0u; word < words; word++) {
         var here = light_masks[(*p).first + word];
-        if far >= ALL_FAR { here &= ~probe_volumes.given[word >> 2u][word & 3u]; }
         while here != 0u {
             let i = word * 32u + firstTrailingBit(here);
             here &= here - 1u;
@@ -232,7 +230,6 @@ fn first_round(pixel: vec2<u32>, place: u32, places: array<vec2<f32>, 3>) -> Ask
     var first = 0u;
     let words = (froxel.light_count + 31u) / 32u;
     if words != 0u {
-        let far = far_inside(position);
         far_off = shadow_level_of_detail(position);
         across = sun_pixel(position);
         first = froxel_of(position) * 32u;
@@ -241,7 +238,6 @@ fn first_round(pixel: vec2<u32>, place: u32, places: array<vec2<f32>, 3>) -> Ask
             var all = by_sun;
             for (var word = 0u; word < words; word++) {
                 var here = light_masks[first + word];
-                if far >= ALL_FAR { here &= ~probe_volumes.given[word >> 2u][word & 3u]; }
                 while here != 0u {
                     let i = word * 32u + firstTrailingBit(here);
                     here &= here - 1u;
@@ -259,10 +255,10 @@ fn first_round(pixel: vec2<u32>, place: u32, places: array<vec2<f32>, 3>) -> Ask
                 }
             }
             var p = Asked(true, position, normal, bits, max(worth, strong.lux * 0.05), far_off, across, strong, second, first, 0u, 0u, to_eye, roughness);
-            let arrived = by_sun + ask(&p, to_eye, roughness, far, places, 0xffffffffu, SHARED_LAMP * all, (pixel.x ^ pixel.y) & 1u);
+            let arrived = by_sun + ask(&p, to_eye, roughness, places, 0xffffffffu, SHARED_LAMP * all, (pixel.x ^ pixel.y) & 1u);
             // Where the strong lamps are behind something a weak one may be most of the light, and then its edge shows.
             if p.later != 0u && arrived < 0.5 * all {
-                ask(&p, to_eye, roughness, far, places, p.later, 0.0, 0u);
+                ask(&p, to_eye, roughness, places, p.later, 0.0, 0u);
                 p.later = 0u;
             }
             atomicOr(&some_lit, p.bits.x);
@@ -270,7 +266,6 @@ fn first_round(pixel: vec2<u32>, place: u32, places: array<vec2<f32>, 3>) -> Ask
         }
         for (var word = 0u; word < words; word++) {
             var here = light_masks[first + word];
-            if far >= ALL_FAR { here &= ~probe_volumes.given[word >> 2u][word & 3u]; }
             while here != 0u {
                 let i = word * 32u + firstTrailingBit(here);
                 here &= here - 1u;
@@ -363,11 +358,9 @@ fn soft_round(asked: Asked, edges: u32, covered: bool, places: array<vec2<f32>, 
     if mine != 0u && TRIAL_SOFT_LAMPS != 0u {
         var strong = Strong(0u, 0.0, vec3<f32>(0.0), 0.0);
         var second = strong;
-        let far = far_inside(asked.position);
         let words = (froxel.light_count + 31u) / 32u;
         for (var word = 0u; word < words; word++) {
             var here = light_masks[asked.first + word];
-            if far >= ALL_FAR { here &= ~probe_volumes.given[word >> 2u][word & 3u]; }
             while here != 0u {
                 let i = word * 32u + firstTrailingBit(here);
                 here &= here - 1u;
@@ -406,7 +399,7 @@ fn take_from_beside(pixel: vec2<u32>, p: ptr<function, Asked>, beside: Told, pla
     (*p).bits |= vec2<u32>(beside.lit & known);
     let left = (*p).later & ~known;
     if left == 0u { return; }
-    ask(p, vec3<f32>(0.0, 1.0, 0.0), 1.0, far_inside((*p).position), places, left, 0.0, 0u);
+    ask(p, vec3<f32>(0.0, 1.0, 0.0), 1.0, places, left, 0.0, 0u);
 }
 
 @compute @workgroup_size(8, 8)
