@@ -102,7 +102,7 @@ pub static SOFT_LAMPS: Switch = Switch::new(
     "soft_lamps",
     "For how many of the lamps that light a pixel most the soft edge of a shadow is read three times. The others have one read",
     [0.0, 2.0, 1.0],
-    2.0,
+    0.0,
     "TRIAL_SOFT_LAMPS",
 );
 pub static LAMP_CONTACT: Switch = Switch::new(
