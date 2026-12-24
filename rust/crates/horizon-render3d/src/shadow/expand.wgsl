@@ -7,6 +7,12 @@ const GUARD = 128.0;
 /// More than all rounding in the comparison of an error with its limit.
 const ROUGHLY = 1.001;
 
+/// How far the bones stretch a figure at most, as cull.wgsl has it.
+fn stretch_of(instance: u32) -> f32 {
+    let pose = instances[instance].pose;
+    if pose == 0u { return 1.0; }
+    return instances[pose].world[1].w;
+}
 /// Whether the cluster stands in for a finer one that isn't in memory yet. Only the culling decides which geometry is
 /// asked for, and its stamp says that it did so in this frame. Without the stamp a rounding here that differs from the one
 /// there would leave a page waiting for geometry that nobody asks for. The error only sorts out what others asked for.
@@ -15,11 +21,10 @@ fn is_rough(c: GpuClusterHeader, instance: u32, aim: u32) -> bool {
     if c.child_page == NONE || page_slots[c.child_page] != NONE { return false; }
     if page_slots[shadows.page_capacity + c.child_page] != shadows.stamp { return false; }
     var sphere = c.lod_sphere;
-    var stretch = 1.0;
     let pose = instances[instance].pose;
     // As cull.wgsl has it.
-    if pose != 0u { sphere = instances[pose].world[0]; stretch = instances[pose].world[1].w; }
-    let error = c.self_error * stretch * instances[instance].max_scale * lod_scale_of(aim) * ROUGHLY;
+    if pose != 0u { sphere = instances[pose].world[0]; }
+    let error = c.self_error * stretch_of(instance) * instances[instance].max_scale * lod_scale_of(aim) * ROUGHLY;
     if page_views[view].kind == 0u { return error > 1.0; }
     let away = length(to_world(instances[instance].world, sphere.xyz) - page_views[view].origin);
     return error > max(away - sphere.w * instances[instance].max_scale, page_views[view].near);
@@ -102,7 +107,7 @@ fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
     let world = instances[instance].world;
     // The finer shape that is missing may reach into a page this one doesn't touch, and that page has to wait too.
     let rough = is_rough(c, instance, aim);
-    let more = select(0.0, c.self_error * instances[instance].max_scale, rough);
+    let more = select(0.0, c.self_error * stretch_of(instance) * instances[instance].max_scale, rough);
     var center = c.cull_center;
     var extent = c.half_extent;
     let pose = instances[instance].pose;
