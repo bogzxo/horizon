@@ -1,6 +1,5 @@
 // expand.wgsl: from visible clusters to pairs of a cluster and a page it touches. Goes after common.wgsl,
 // geometry.wgsl, views.wgsl and store.wgsl.
-@group(2) @binding(2) var<storage, read> counters: array<u32, 64>;
 
 /// Texels a cluster may reach past a page. The fragments there are thrown away, which costs less than cutting
 /// the triangles. Clusters that reach further are cut.
@@ -62,6 +61,21 @@ fn is_hidden(aim: u32, center: vec3<f32>, extent: vec3<f32>) -> bool {
     }
     return true;
 }
+/// The box around a cluster as the bones hold it, in the space of its mesh: its middle, and half its size. The box of a pose
+/// is around the whole figure. With that one every part of a figure would be drawn into every page the figure touches. That
+/// is so much that the pages would have to take turns, and then an arm throws its shadow from where it was some frames ago.
+fn box_in_pose(cluster: u32, instance: u32) -> array<vec3<f32>, 2> {
+    let data = cluster_data(cluster);
+    let count = vertex_count(cluster);
+    var lo = vec3<f32>(1e30);
+    var hi = vec3<f32>(-1e30);
+    for (var vertex = 0u; vertex < count; vertex++) {
+        let at = posed(cluster, data, vertex, instance, false);
+        lo = min(lo, at);
+        hi = max(hi, at);
+    }
+    return array<vec3<f32>, 2>((lo + hi) * 0.5, (hi - lo) * 0.5);
+}
 fn bin_of(foot: Footprint, place: vec2<u32>, masked: u32) -> u32 {
     let start = vec2<f32>(place * PAGE);
     let far = foot.beside || any(foot.lo < start - GUARD) || any(foot.hi > start + f32(PAGE) + GUARD);
@@ -78,7 +92,7 @@ fn take_pairs(counter: u32, count: u32) -> u32 {
 @compute @workgroup_size(64)
 fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
     let at = number(group, local);
-    if at >= min(counters[C_VISIBLE], VISIBLE_CAP) { return; }
+    if at >= atomicLoad(&state[S_SEEN]) { return; }
     let item = visible_clusters[at];
     let aim = aim_in(item.instance);
     let moves = (item.instance & MOVER) != 0u;
@@ -92,7 +106,11 @@ fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
     var center = c.cull_center;
     var extent = c.half_extent;
     let pose = instances[instance].pose;
-    if pose != 0u { center = instances[pose].world[0].xyz; extent = instances[pose].world[1].xyz; }
+    if is_posed(item.cluster, instance) {
+        let around = box_in_pose(item.cluster, instance);
+        center = around[0];
+        extent = around[1];
+    }
     let foot = footprint(aim, to_world(world, center), to_world_extent(world, extent) + more);
     let flags = instances[instance].flags;
     // What moves by itself is drawn over the page as it stands, plants too.

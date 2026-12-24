@@ -17,6 +17,7 @@ use self::rig::*;
 use self::room::{closed_room, in_view, near_joints, room};
 use self::yard::*;
 use super::{BOX_CAP, LOCAL_PAGES, LOCAL_STRIDE, PAGE_TEXELS, S_BOXES, near_groups};
+use crate::cull::tests::with_raster;
 use crate::light::tests::Stage;
 use crate::material::textures::{MapArrays, MapKind, map_handle};
 use crate::{CookedTexture, GiMode, RenderWorld3D, TextureFormat3D, TexturePart};
@@ -970,6 +971,83 @@ fn same_as_drawn_from_nothing(rig: &mut Rig, what: &str) {
     rig.start_again();
     rig.draw();
     assert!(same_but_for_rounding(&kept, &rig.pages()), "{}, {what}", rig.name);
+}
+
+/// Whether the pages that both frames wanted hold the same.
+fn same_where_both_have(kept: &[Page], right: &[Page]) -> bool {
+    let shared = |own: &[Page], other: &[Page]| -> Vec<Page> {
+        own.iter().filter(|page| other.iter().any(|o| o.number == page.number)).cloned().collect()
+    };
+    let (kept, right) = (shared(kept, right), shared(right, kept));
+    right.len() > 20 && same_but_for_rounding(&kept, &right)
+}
+
+/// A figure runs past the camera and bends in every frame. The body is compared with its own shadow, so each page has to be
+/// what it would be if all were drawn in that frame. A figure counts as many pairs of a cluster and a page as it has parts
+/// there, and not all of its parts in every page, or that would be more than the limit on the work.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_figure_throws_the_shadows_of_its_own_frame() {
+    each("a_figure_throws_the_shadows_of_its_own_frame", |name, gpu| {
+        let mut body = with_raster::column();
+        // Folds, or a few clusters would be enough for it.
+        for p in &mut body.positions {
+            let fold = 1.0 + 0.03 * (40.0 * p.z.atan2(p.x)).sin() * (40.0 * p.y).sin();
+            (p.x, p.z) = (p.x * fold, p.z * fold);
+        }
+        let mut meshes = meshes();
+        let figure = meshes.len() as u32;
+        meshes.push(cook(&body));
+        let bones = meshes[figure as usize].rig.clone().unwrap();
+        for (what, by_lamp, follows) in
+            [("in the sun", false, false), ("in the sun, the camera goes along", false, true), ("beside a lamp", true, false)]
+        {
+            // Behind the things of the yard comes the figure, and then its bones.
+            let number = 1;
+            let scene = || {
+                let mut world = yard([1920, 1080], [8192, 4096]);
+                world.instances.truncate(number as usize);
+                world.views[0] = looking(Vec3::new(0.0, 2.4, 3.6), Vec3::new(0.0, 1.9, 0.0), [1920, 1080], [8192, 4096]);
+                world.views[0].settings.shadow_work_limit = 4_000;
+                if by_lamp {
+                    world.environment.flags &= !SUN_SHADOWS;
+                    world.lights = vec![omni(Vec3::new(-2.0, 3.5, 3.5), 14.0, Vec3::splat(3.0))];
+                }
+                world.instances.push(GpuInstance { pose: number + 1, ..instance(figure, Vec3::ZERO, Quat::IDENTITY, Vec3::ONE) });
+                world.instances.extend(with_raster::records(&bones, &with_raster::bent(&bones, Quat::IDENTITY, 1.0), 0));
+                world
+            };
+            let mut rig = Rig::new(name, gpu.clone(), &meshes, scene());
+            let mut fresh = Rig::new(name, gpu.clone(), &meshes, scene());
+            for frame in 0..32u32 {
+                let along = frame as f32 * 0.08 - 1.3;
+                let turn = Quat::from_rotation_z((frame as f32 * 0.5).sin() * 0.4);
+                let own = &mut rig.world.instances[number as usize..];
+                own[0] = GpuInstance { pose: number + 1, ..instance(figure, Vec3::new(along, 2.1, 0.0), Quat::IDENTITY, Vec3::ONE) };
+                own[1..].copy_from_slice(&with_raster::records(&bones, &with_raster::bent(&bones, turn, 1.0), frame + 1));
+                rig.world.moved.push(number..number + 1);
+                if follows {
+                    let view = &mut rig.world.views[0];
+                    view.previous = view.camera;
+                    view.camera.position.x = along;
+                }
+                rig.draw();
+                rig.world.views[0].cut = false;
+                // By then the first frames, which have no limit, are over, and the figure is known to move.
+                if frame < 12 {
+                    continue;
+                }
+                let (pages, work) = (rig.pages(), rig.work());
+                fresh.world.instances.clone_from(&rig.world.instances);
+                fresh.world.views.clone_from(&rig.world.views);
+                fresh.start_again();
+                fresh.draw();
+                println!("{name}, {what}, frame {frame}: {} pages, {} of them drawn, work {work}", pages.len(), rig.drawn());
+                assert!(same_where_both_have(&pages, &fresh.pages()), "{name}, {what}, frame {frame}");
+                assert!(work <= 4_000, "{name}, {what}, frame {frame}: {work}");
+            }
+        }
+    });
 }
 
 /// An atlas far too small for the view. What is dark stays dark and what is lit stays lit, only with coarser edges,
