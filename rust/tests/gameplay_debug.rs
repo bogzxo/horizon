@@ -122,7 +122,9 @@ impl Game {
         Self::of(in_space, &SHARED.replace("MOVE", by))
     }
     fn of(in_space: bool, source: &str) -> Self {
-        let scene = if in_space { SPACE } else { FLAT };
+        Self::in_scene(in_space, source, if in_space { SPACE } else { FLAT })
+    }
+    fn in_scene(in_space: bool, source: &str, scene: &str) -> Self {
         let source = source.to_owned();
         let drone = if in_space { DRONE.to_owned() } else { DRONE.replace("3d", "2d") };
         let files = [
@@ -805,5 +807,62 @@ fn a_breakpoint_asks_whatever_the_script_could() {
         assert_eq!(game.value("me.name"), "\"Lamp\"");
         assert_ne!(game.value("total"), "0");
         assert!(game.said.iter().all(|m| m["event"] != "output"), "{:?}", game.said);
+    }
+}
+
+/// How much longer scripts take while a debugger is there that only waits for faults. To be read, in a release build:
+/// `cargo test --release --features nanite --test gameplay_debug what_a_debugger_costs -- --ignored --nocapture`
+#[test]
+#[ignore]
+fn what_a_debugger_costs() {
+    const WORK: &str = r#"behaviour Patrol(pace: int = 3) { on enable { me.enabled = true; } }
+behaviour Walker(stride: int = 1) {
+    var count: int = 0;
+    var sum: float = 0.0;
+    on fixed_tick(dt) {
+        this.count += this.stride;
+        me.at = me.at + vec3(0.0001 * (this.count % 7), 0.0, 0.0);
+    }
+    on tick(dt) {
+        var i = 0;
+        while (i < TURNS) {
+            i += 1;
+            this.sum = sin(this.sum + dt * i);
+        }
+    }
+}
+"#;
+    // Many scripts that do little, and few that do much.
+    for (name, many, turns) in [("2000 small ones", 2000, 1), ("20 large ones", 20, 5000)] {
+        let source = WORK.replace("TURNS", &turns.to_string());
+        let scene: String = (0..many).map(|n| format!("entity E{n} {{ at: ({n}, 1, 0), Walker walker {{}} }}\n")).collect();
+        let scene = format!("scene 3d\n{scene}");
+        let mut games = [false, true].map(|debugged| {
+            let mut game = Game::in_scene(true, &source, &scene);
+            if debugged {
+                game.attach();
+            }
+            // Machine code comes from another thread and takes the scripts over when it is there.
+            let until = std::time::Instant::now() + Duration::from_secs(4);
+            while std::time::Instant::now() < until {
+                game.step();
+            }
+            game
+        });
+        let mut took = [vec![], vec![]];
+        // In turns, so that whatever else the computer does meets both.
+        for _ in 0..40 {
+            for (game, took) in games.iter_mut().zip(&mut took) {
+                game.host.take_script_time();
+                (0..10).for_each(|_| game.step());
+                took.push(game.host.take_script_time() / 10);
+            }
+        }
+        let [without, with] = took.map(|mut took| {
+            took.sort();
+            took[took.len() / 2]
+        });
+        let more = (with.as_secs_f64() / without.as_secs_f64() - 1.0) * 100.0;
+        println!("{name}: {without:?} a tick without a debugger, {with:?} with one, {more:+.1} %");
     }
 }
