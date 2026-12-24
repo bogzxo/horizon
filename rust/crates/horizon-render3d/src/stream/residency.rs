@@ -5,7 +5,8 @@
 //! shader draws a group's children only when their page is there, and its parents otherwise, so with this
 //! rule a missing page costs detail and never leaves a hole.
 
-use std::collections::VecDeque;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, VecDeque};
 use std::sync::Arc;
 
 use horizon_nanite::format::parents_of;
@@ -125,6 +126,8 @@ struct Page {
     dependants: u32,
     /// Belongs to the coarsest level and stays as long as its mesh.
     pinned: bool,
+    /// It has an entry in [`Residency::leaves`].
+    listed: bool,
     /// Will never be readable.
     broken: bool,
     failures: u32,
@@ -198,6 +201,10 @@ pub struct Residency<B> {
     coming: [usize; KINDS],
     /// Whether small pages share slots.
     pub shares: bool,
+    /// The resident pages that no other depends on, by kind, those first that were last seen longest ago. The frame in
+    /// an entry is brought up to date only when the entry is looked at, so a page may have been seen since, but never
+    /// earlier. An entry may also be of a page that has gone or that others depend on again.
+    leaves: [BinaryHeap<Reverse<(u32, u32)>>; KINDS],
     /// For [`room`](Self::room): how many pages of each slot may go.
     leaving: Vec<u8>,
     arrived: Vec<(u32, B)>,
@@ -220,6 +227,7 @@ impl<B> Residency<B> {
             cooling: VecDeque::with_capacity(slots as usize),
             coming: [0; KINDS],
             shares: false,
+            leaves: Default::default(),
             leaving: vec![],
             arrived: Vec::with_capacity(MAX_READS),
             spare: Vec::with_capacity(MAX_READS),
@@ -256,7 +264,7 @@ impl<B> Residency<B> {
             }
             let idle = self.oldest(frame, false);
             seen -= usize::from(idle.is_none());
-            let victim = idle.or_else(|| self.oldest(frame, true).filter(|_| seen > 0))?;
+            let (_, victim) = idle.or_else(|| self.oldest(frame, true).filter(|_| seen > 0))?;
             self.evict(victim, frame);
             change(Change::Clear { page: victim });
         }
@@ -296,7 +304,8 @@ impl<B> Residency<B> {
 
     /// Bytes of its own lists. The lists of parents are the meshes' own, once more.
     pub fn held(&self) -> u64 {
-        (self.pages.capacity() * size_of::<Option<Page>>() + self.slots.capacity() * size_of::<Slot>()) as u64
+        let leaves: usize = self.leaves.iter().map(|leaves| leaves.capacity() * size_of::<Reverse<(u32, u32)>>()).sum();
+        (self.pages.capacity() * size_of::<Option<Page>>() + self.slots.capacity() * size_of::<Slot>() + leaves) as u64
     }
 
     /// Slots with something in them that can still be drawn in the next frame.
@@ -307,7 +316,12 @@ impl<B> Residency<B> {
 
     /// Slots that a scene of this kind needs: those of pages that have to stay or were in use within [`KEPT_FRAMES`],
     /// those that were claimed, and those that pages on their way will get.
-    pub fn needed(&self, frame: u32) -> usize {
+    /// The exact number matters only above `enough`.
+    pub fn needed(&self, frame: u32, enough: usize) -> usize {
+        let most = self.slots.len() - self.free.len() + self.reads;
+        if most <= enough {
+            return most;
+        }
         let used = |page: u32| self.page(page).is_some_and(|p| p.pinned || p.stamp.saturating_add(KEPT_FRAMES) >= frame);
         let is_needed = |slot: &&Slot| **slot == Slot::Claimed || slot.pages().any(used);
         self.slots.iter().filter(is_needed).count() + self.reads
@@ -366,6 +380,7 @@ impl<B> Residency<B> {
                 stamp: 0,
                 dependants: 0,
                 pinned: roots.contains(&(local as u32)),
+                listed: false,
                 broken: false,
                 failures: 0,
                 retry_at: 0,
@@ -395,6 +410,30 @@ impl<B> Residency<B> {
                 State::Absent | State::Arrived => {}
             }
             self.pages[page as usize] = None;
+        }
+        // The entries of these pages are still in the lists. Before too many of them come together, the lists are made anew.
+        if self.leaves.iter().map(BinaryHeap::len).sum::<usize>() > 2 * self.resident as usize + 1024 {
+            self.leaves.iter_mut().for_each(BinaryHeap::clear);
+            for at in 0..self.slots.len() {
+                let slot = self.slots[at];
+                for page in slot.pages() {
+                    if let Some(entry) = self.page_mut(page) {
+                        entry.listed = false;
+                    }
+                    self.list(page);
+                }
+            }
+        }
+    }
+
+    /// Takes a resident page into [`leaves`](Self::leaves) if no other depends on it.
+    fn list(&mut self, page: u32) {
+        let Some(entry) = self.page_mut(page) else { return };
+        let is_leaf = matches!(entry.state, State::Resident { .. }) && entry.dependants == 0 && !entry.pinned;
+        if is_leaf && !entry.listed {
+            entry.listed = true;
+            let (kind, stamp) = (kind_of(entry.parts), entry.stamp);
+            self.leaves[kind].push(Reverse((stamp, page)));
         }
     }
 
@@ -469,16 +508,16 @@ impl<B> Residency<B> {
 
     /// Clears a place for a page of this kind, if nothing is lost by it or `forced` says that it has to be.
     fn make_place(&mut self, parts: u32, frame: u32, forced: bool, change: &mut impl FnMut(Change<B>)) {
+        let Some((_, oldest)) = self.oldest(frame, forced) else { return };
+        // One of the same size is enough for a small page. Otherwise it takes a slot from which all can go.
+        let beside = self.oldest_of(kind_of(parts), frame, forced);
         let stamp = |page: u32| self.page(page).map_or(0, |p| p.stamp);
         let can_go = |page: u32| self.can_go(page, frame, forced);
-        // One of the same size is enough for a small page. Otherwise it takes a slot from which all can go.
-        let beside = self.slots.iter().filter(|slot| matches!(slot, Slot::Split { parts: own, .. } if *own == parts));
-        let beside = beside.flat_map(Slot::pages).filter(|page| can_go(*page)).min_by_key(|page| (stamp(*page), *page));
-        let victims: Vec<u32> = beside.map(|page| vec![page]).unwrap_or_else(|| {
+        let victims: Vec<u32> = beside.map(|(_, page)| vec![page]).unwrap_or_else(|| {
             let whole = self.slots.iter().filter(|slot| slot.pages().next().is_some() && slot.pages().all(can_go));
             let whole = whole.min_by_key(|slot| (slot.pages().map(stamp).max(), slot.pages().min()));
             // Where one page depends on another in the same slot, they go one after the other.
-            whole.map(|slot| slot.pages().collect()).or_else(|| self.oldest(frame, forced).map(|page| vec![page])).unwrap_or_default()
+            whole.map_or_else(|| vec![oldest], |slot| slot.pages().collect())
         });
         for page in victims {
             self.evict(page, frame);
@@ -491,6 +530,11 @@ impl<B> Residency<B> {
         if let Some(page) = self.page_mut(page) {
             page.stamp = page.stamp.max(frame);
         }
+    }
+
+    /// Whether there is an empty slot for every read that could start now, so that nobody has to count the [room](Self::room).
+    pub fn has_plenty(&self) -> Option<Room> {
+        (self.free.len() >= MAX_READS).then(|| Room { slots: self.free.len(), ..Default::default() })
     }
 
     /// Places that are free, or could be made so without taking anything from the picture, and that no page
@@ -604,8 +648,9 @@ impl<B> Residency<B> {
         let Some((first, count)) = self.page(page).map(|p| (p.first_parent, p.parent_count)) else { return };
         for at in first..first + count {
             let parent = entry_parent(&self.pages, page, at);
-            if let Some(parent) = self.page_mut(parent) {
-                parent.dependants = parent.dependants.wrapping_add_signed(change);
+            if let Some(entry) = self.page_mut(parent) {
+                entry.dependants = entry.dependants.wrapping_add_signed(change);
+                self.list(parent);
             }
         }
     }
@@ -684,15 +729,41 @@ impl<B> Residency<B> {
                 entry.state = State::Resident { at };
                 entry.stamp = entry.stamp.max(frame);
             }
+            self.list(page);
             change(Change::Fill { page, at, bytes, block });
         }
         self.spare = waiting;
     }
 
-    /// The page that was out of use for longest.
-    fn oldest(&self, frame: u32, forced: bool) -> Option<u32> {
-        let candidates = self.slots.iter().flat_map(Slot::pages).filter(|page| self.can_go(*page, frame, forced));
-        candidates.min_by_key(|page| (self.page(*page).map_or(0, |p| p.stamp), *page))
+    /// The page that was out of use for longest, and the frame in which it was last seen.
+    fn oldest(&mut self, frame: u32, forced: bool) -> Option<(u32, u32)> {
+        (0..KINDS).filter_map(|kind| self.oldest_of(kind, frame, forced)).min()
+    }
+
+    /// The same among the pages of one kind.
+    fn oldest_of(&mut self, kind: usize, frame: u32, forced: bool) -> Option<(u32, u32)> {
+        while let Some(Reverse((seen, page))) = self.leaves[kind].peek().copied() {
+            // All others were seen in that frame or later.
+            if !forced && seen.saturating_add(KEEP_FRAMES) >= frame {
+                return None;
+            }
+            let entry = self.page(page).filter(|p| matches!(p.state, State::Resident { .. }) && kind_of(p.parts) == kind);
+            match entry.filter(|p| p.dependants == 0 && !p.pinned).map(|p| p.stamp) {
+                Some(stamp) if stamp == seen => return Some((seen, page)),
+                Some(stamp) => {
+                    if let Some(mut first) = self.leaves[kind].peek_mut() {
+                        *first = Reverse((stamp, page));
+                    }
+                }
+                None => {
+                    self.leaves[kind].pop();
+                    if let Some(entry) = self.page_mut(page) {
+                        entry.listed = false;
+                    }
+                }
+            }
+        }
+        None
     }
 
     fn evict(&mut self, page: u32, frame: u32) {
@@ -798,6 +869,13 @@ mod tests {
         }
     }
 
+    /// What [`Residency::oldest_of`] has to find, by looking at every page.
+    fn oldest_of_all(residency: &Residency<u32>, kind: usize, frame: u32, forced: bool) -> Option<(u32, u32)> {
+        let pages = residency.slots.iter().flat_map(Slot::pages).filter(|page| residency.can_go(*page, frame, forced));
+        let entries = pages.map(|page| (residency.page(page).unwrap(), page)).filter(|(entry, _)| kind_of(entry.parts) == kind);
+        entries.map(|(entry, page)| (entry.stamp, page)).min()
+    }
+
     #[test]
     fn residency_is_closed_upwards() {
         let mut random = Random(0x1234_5678_9abc_def1);
@@ -899,6 +977,10 @@ mod tests {
                     residency.grow(slots);
                     gpu.heap.resize(eighths(slots), NONE);
                     gpu.cleared.resize(eighths(slots), 0);
+                }
+                for (kind, forced) in (0..KINDS).flat_map(|kind| [(kind, false), (kind, true)]) {
+                    let expected = oldest_of_all(&residency, kind, frame, forced);
+                    assert_eq!(residency.oldest_of(kind, frame, forced), expected, "kind {kind}, forced {forced}, frame {frame}");
                 }
                 assert_eq!(residency.resident_pages() as usize, gpu.table.iter().filter(|s| **s != NONE).count());
                 assert_eq!(residency.used_slots(), gpu.slots_used() + claimed.len());
@@ -1005,7 +1087,7 @@ mod tests {
         assert_eq!(residency.claim(30, |change| changes.push(change)), None);
         assert_eq!(changes, [Change::Clear { page: 0 }], "one is enough");
         assert_eq!(residency.claim(31, |_| panic!("a slot is free")), Some(0));
-        assert_eq!((residency.needed(31), residency.room(31)), (2, slots(0)));
+        assert_eq!((residency.needed(31, 0), residency.room(31)), (2, slots(0)));
 
         // The rest gets along with the other slot.
         load(&mut residency, 2, 60);
@@ -1054,7 +1136,7 @@ mod tests {
         (0..8).for_each(|page| load(&mut residency, page, 1));
         let places: Vec<u32> = upload(&mut residency, 1).iter().map(|c| if let Change::Fill { at, .. } = c { *at } else { NONE }).collect();
         assert_eq!(places, [0, 2, 4, 6, 8, 10, 12, 14]);
-        assert_eq!((residency.used_slots(), residency.needed(1), residency.room(1)), (2, 2, slots(1)));
+        assert_eq!((residency.used_slots(), residency.needed(1, 0), residency.room(1)), (2, 2, slots(1)));
         load(&mut residency, 9, 1);
         assert_eq!(upload(&mut residency, 1), [Change::Fill { page: 9, at: 16, bytes: pages[9].bytes, block: 9 }]);
 

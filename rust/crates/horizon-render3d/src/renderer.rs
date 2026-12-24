@@ -169,6 +169,9 @@ impl Render3D {
         passes.light.receive_counts(&mut self.stats.light_counts);
 
         // Every view uses the shared lists from the start, so the fullest view counts.
+        if self.pressure.needs_free(passes.stream.stats().pages_missing) {
+            passes.stream.count_free(scene);
+        }
         let stream = passes.stream.stats();
         let counters = (0..world.views.len()).filter_map(|view| passes.stream.counters(view));
         read_counters(&mut self.stats, counters.clone());
@@ -533,6 +536,11 @@ impl Pressure {
             self.lists = coarser;
             self.old = Self::LATE;
         }
+    }
+
+    /// Whether [`update_heap`](Self::update_heap) would do something else with another number of free pages.
+    fn needs_free(&self, missing: u32) -> bool {
+        missing > 0 || self.heap > 1.0
     }
 
     /// `missing` pages were asked for and aren't there, and `free` of the `most` that the heap can have are not in use.

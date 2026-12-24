@@ -398,6 +398,7 @@ mod on_the_gpu {
             bench.frame(&[2]);
         }
         assert!([0, 1].iter().all(|handle| bench.record(*handle).bvh_base != 0));
+        bench.stream.count_free(&bench.scene);
         assert_eq!((bench.scene.most_heap_pages, bench.stream.stats().pages_free), (3, 0));
         assert_eq!(bench.pages(), [3, 1]);
     }

@@ -60,7 +60,7 @@ pub struct StreamStats {
     /// Pages the last frame that reported asked for and that aren't there yet.
     pub pages_missing: u32,
     /// Slots for pages beyond those in use and on their way: empty ones, those with pages nobody has looked at for some
-    /// frames, and those the heap may still grow by.
+    /// frames, and those the heap may still grow by. As of the last [`Streamer::count_free`].
     pub pages_free: u32,
 }
 
@@ -200,8 +200,13 @@ impl Stream {
         // What it has too many of is not for new pages.
         let over = scene.capacity.heap_pages.saturating_sub(scene.most_heap_pages);
         self.ask(jobs, over);
+    }
+
+    /// Counts how many pages the geometry heap could still take. That takes a moment, so only who needs the number asks.
+    pub fn count_free(&mut self, scene: &SceneResources) {
+        let over = scene.capacity.heap_pages.saturating_sub(scene.most_heap_pages);
         self.stats.pages_free = scene.most_heap_pages.saturating_sub(scene.capacity.heap_pages);
-        // Counting takes a moment, and as long as the heap can grow nobody has to know.
+        // As long as the heap can grow, nobody has to know more.
         if let Some(residency) = self.residency.as_mut().filter(|_| self.stats.pages_free == 0) {
             self.stats.pages_free = (residency.room(self.frame).slots as u32).saturating_sub(over);
         }
@@ -263,7 +268,10 @@ impl Stream {
             waiting += mesh.coarsest.waiting() as usize;
         }
         absent += waiting.div_ceil(PAGE_WORDS as usize);
-        let needed = residency.needed(self.frame) + absent + residency::MAX_READS;
+        let needed = {
+            let others = absent + residency::MAX_READS;
+            residency.needed(self.frame, (now as usize).saturating_sub(others)) + others
+        };
         if needed <= now as usize {
             return;
         }
@@ -458,7 +466,8 @@ impl Stream {
         if self.pending.is_empty() && self.requests.is_empty() {
             return;
         }
-        let mut room = residency.room(self.frame).without(over as usize);
+        let plenty = residency.has_plenty().filter(|_| over == 0);
+        let mut room = plenty.unwrap_or_else(|| residency.room(self.frame).without(over as usize));
         let mut read = |read: residency::Read| {
             if let Some(mesh) = &meshes[read.mesh as usize] {
                 reader.start(&**jobs, &mesh.asset, read);
