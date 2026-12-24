@@ -979,6 +979,10 @@ fn a_tile_finds_all_lamps_that_light_it() {
             }
             let picture = stage.shoot(&rig).hdr;
             let counts = stage.light_counts(&rig);
+            // Lamps that a whole tile agrees about are among those that 4 x 4 pixels agree about.
+            let [asking, calm, tile] = [4, 5, 6].map(|at| counts[at].mean);
+            println!("{}: {asking} shadows for a pixel, 4 x 4 pixels agree about {calm} and a tile about {tile}", rig.name);
+            assert!(tile > 0.0 && tile <= calm && calm < asking);
             (picture, counts[0].mean, counts[2].mean)
         };
         let [(plain, all, reads), (listed, few, _), (shared, _, fewer)] = [(true, true), (false, true), (false, false)].map(shoot);

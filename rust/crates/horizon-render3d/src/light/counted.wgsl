@@ -5,8 +5,10 @@
 @group(0) @binding(14) var<storage, read_write> counted: array<atomic<u32>>;
 const COUNTED_PLACES = 512u;
 /// Lamps in the list of the pixel, lamps whose light arrives if nothing is in the way, reads of the shadow maps for the bits, and
-/// the same while lighting shades.
+/// the same while lighting shades. Then lamps whose shadow a pixel wants to know, those of them for which 4 x 4 pixels all say the same,
+/// and those for which the whole tile does. What nobody disagrees about could be kept for the next frames.
 const COUNTED_LISTED = 0u; const COUNTED_REACHING = 1u; const COUNTED_READS = 2u; const COUNTED_READS_LATER = 3u;
+const COUNTED_ASKING = 4u; const COUNTED_CALM = 5u; const COUNTED_CALM_TILE = 6u;
 
 /// How many lamps the list of the tile has that the pixel goes over.
 var<private> tile_listed: u32 = 0u;

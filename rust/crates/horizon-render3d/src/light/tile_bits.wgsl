@@ -56,6 +56,9 @@ var<workgroup> many_left: atomic<u32>;
 var<workgroup> left_over: array<u32, 1024>;
 /// Two words for each pixel.
 var<workgroup> found_later: array<atomic<u32>, 128>;
+/// While reads are counted: the slots in whose light one of 4 x 4 pixels lies, and those in whose shadow one does, two words for each.
+var<workgroup> block_lit: array<atomic<u32>, 8>;
+var<workgroup> block_dark: array<atomic<u32>, 8>;
 /// The word and the bit of a slot, and a pixel's two words with nothing but that.
 fn has_slot(slot: u32) -> bool { return slot < LAMP_SUN || slot >= LAMP_MORE; }
 fn word_of(slot: u32) -> u32 { return select(0u, 1u, slot >= LAMP_MORE); }
@@ -242,6 +245,39 @@ fn bits_of_list(mine: Asking, words: u32, slots: vec2<u32>) -> vec2<u32> {
     return bits;
 }
 
+/// The slots of the tile whose lamp shines on a pixel if nothing is in the way.
+fn slots_that_shine(mine: Asking) -> vec2<u32> {
+    var found = vec2<u32>(0u);
+    for (var half = 0u; half < SLOT_WORDS; half++) {
+        var here = atomicLoad(&taken[half]) & ~atomicLoad(&twice[half]);
+        while here != 0u {
+            let slot = half * 32u + firstTrailingBit(here);
+            here &= here - 1u;
+            if shines_on(lamp_of[slot], mine.position, mine.normal) { found[half] |= 1u << (slot & 31u); }
+        }
+    }
+    return found;
+}
+/// Counts for how many of these lamps the pixels around say the same.
+fn count_calm(index: u32, asking: vec2<u32>) {
+    let block = ((index >> 5u) * 2u + ((index >> 2u) & 1u)) * 2u;
+    var here = vec2<u32>(0u);
+    var tile = vec2<u32>(0u);
+    for (var half = 0u; half < SLOT_WORDS; half++) {
+        here[half] = asking[half] & ~(atomicLoad(&block_lit[block + half]) & atomicLoad(&block_dark[block + half]));
+        var lit = 0u;
+        var dark = 0u;
+        for (var other = half; other < 8u; other += SLOT_WORDS) {
+            lit |= atomicLoad(&block_lit[other]);
+            dark |= atomicLoad(&block_dark[other]);
+        }
+        tile[half] = asking[half] & ~(lit & dark);
+    }
+    count_one(COUNTED_ASKING, countOneBits(asking.x) + countOneBits(asking.y));
+    count_one(COUNTED_CALM, countOneBits(here.x) + countOneBits(here.y));
+    count_one(COUNTED_CALM_TILE, countOneBits(tile.x) + countOneBits(tile.y));
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_tile_bits(
     @builtin(global_invocation_id) id: vec3<u32>,
@@ -266,6 +302,11 @@ fn cs_tile_bits(
         atomicStore(&twice[index], 0u);
         atomicStore(&some_lit[index], 0u);
         atomicStore(&some_dark[index], 0u);
+    }
+
+    if COUNTS_READS && index < 8u {
+        atomicStore(&block_lit[index], 0u);
+        atomicStore(&block_dark[index], 0u);
     }
 
     var seen = 0.0;
@@ -349,6 +390,19 @@ fn cs_tile_bits(
         if any(rest.several != vec2<u32>(0u)) { bits |= bits_of_list(mine, words, rest.several); }
     }
     if EACH_ASKS && is_there && !is_left_out(LEFT_LAMP_SHADOWS) { bits |= bits_of_list(mine, words, vec2<u32>(0xffffffffu)); }
+    if COUNTS_READS {
+        var asking = vec2<u32>(0u);
+        if is_there {
+            asking = slots_that_shine(mine);
+            let block = ((index >> 5u) * 2u + ((index >> 2u) & 1u)) * 2u;
+            for (var half = 0u; half < SLOT_WORDS; half++) {
+                atomicOr(&block_lit[block + half], asking[half] & bits[half]);
+                atomicOr(&block_dark[block + half], asking[half] & ~bits[half]);
+            }
+        }
+        workgroupBarrier();
+        if is_there { count_calm(index, asking); }
+    }
     if !is_there { return; }
     bits.y |= atomicLoad(&about_tile);
     textureStore(bits_out, pixel, vec4<u32>(bits, 0u, 0u));
