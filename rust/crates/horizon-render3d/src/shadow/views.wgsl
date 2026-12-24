@@ -1,11 +1,11 @@
 // views.wgsl: what every pass that makes shadow pages knows. Goes after common.wgsl.
 //
-// A "virtual page" is a place in the page table. The first 4 x 11 x 1,024 are the sun's, for four cameras with
+// A "virtual page" is a place in the page table. The first 6 x 11 x 1,024 are the sun's, for six cameras with
 // ten levels of 32 x 32 pages each. A level's window moves with its camera, and the table wraps round, so a page
 // keeps its place for as long as it is inside. The eleventh table of a camera is the spare one: when the sun moves, the
 // next version of one level at a time is drawn there over a few frames, and then the two tables change places. Then come 256 views of local lights with 96 places each: 8 x 8
 // pages, then from 64 on the same view with half the texels each way as 4 x 4, from 80 on as 2 x 2, and at 84 as one
-// page. Every set of virtual pages is a mask of 2,176 words, and in the sun's part a word is one row.
+// page. Every set of virtual pages is a mask of 2,880 words, and in the sun's part a word is one row.
 //
 // Pages are drawn for "aims": a level of the sun, or a level of a local light's view. The first 267 aims have the
 // numbers of the views, the finest level of local ones, and after them come 256 for each coarser level.
@@ -57,8 +57,8 @@ struct Shadows {
 @group(0) @binding(1) var<uniform> shadows: Shadows;
 /// Three masks with a bit a page: those drawn in this frame, those that want what is still, and those that want it in
 /// the atlas under the movers.
-@group(0) @binding(3) var<uniform> draw_mask: array<vec4<u32>, 1632>;
-const DRAWN_ANY = 0u; const DRAWN_STILL = 544u; const DRAWN_UNDER = 1088u;
+@group(0) @binding(3) var<uniform> draw_mask: array<vec4<u32>, 2160>;
+const DRAWN_ANY = 0u; const DRAWN_STILL = 720u; const DRAWN_UNDER = 1440u;
 
 const FLAG_SUN = 1u;
 /// What is new in this frame counts as a mover from the start.
@@ -79,7 +79,7 @@ const PAGE = 128u;
 const LEVELS = 10u; const LEVEL_PAGES = 1024u; const CAMERA_PAGES = 11264u;
 /// The view of the spare table, and how many views come before those of lamps.
 const SPARE = 10u; const SUN_VIEWS = 11u; const NO_LEVEL = 0xffffffffu;
-const LOCAL_PAGES = 45056u; const LOCAL_STRIDE = 96u; const WHOLE = 84u;
+const LOCAL_PAGES = 67584u; const LOCAL_STRIDE = 96u; const WHOLE = 84u;
 const LOCAL_VIEWS = 256u;
 /// Levels of a local view, and pages a side of the finest one.
 const LOCAL_LEVELS = 4u; const LOCAL_SIDE = 8u;

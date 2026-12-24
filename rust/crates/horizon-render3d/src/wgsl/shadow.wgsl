@@ -20,25 +20,25 @@
 const SUN_LEVELS = 10u;
 const SUN_PAGES = 32u;
 const SHADOW_PAGE = 128u;             // texels a side
-const SHADOW_LIGHT_BASE = 69632u;     // in the table: the first view of each light, 0 for none
+const SHADOW_LIGHT_BASE = 92160u;     // in the table: the first view of each light, 0 for none
 /// In the table: how many levels coarser lamps are asked for because the atlas is full, an f32.
-const SHADOW_COARSER = 70656u;
+const SHADOW_COARSER = 93184u;
 /// In the table, for each page of a local light's view the finest that is there: slot + 1, and its level from bit 16 on.
-const SHADOW_ANSWERS = 70657u;
+const SHADOW_ANSWERS = 93185u;
 /// In the table, for each slot: where its plants are, slot + 1, and from bit 16 on the number of their field, 0 for none.
-const SHADOW_SWAYS = 95233u;
+const SHADOW_SWAYS = 117761u;
 /// In the table, the wind of this frame as floats from -1 to 1, in 128 phases each as `GpuWind` has them: how far a full gust
 /// leans stems, how branches swing in a breeze and how they do in a full gust. Then the way it blows along x and z.
-const SHADOW_WIND = 99329u;
+const SHADOW_WIND = 121857u;
 /// In the table: the gusts of `GpuWind`.
-const SHADOW_GUSTS = 99715u;
+const SHADOW_GUSTS = 122243u;
 /// In the table: fields of 16 x 16 cells with two words each. The first has how far the strongest wind moves the stem and the
 /// branch there, ten bits each in steps of 1 / 256 m, and the phases of both. The second has where in the gusts the plant
 /// stands, in eighths of a cell along x and z, and whether it is a large one, and then the most that a stem and a branch move in
 /// the cells around, seven bits each in steps of 1 / 32 m. sways.wgsl fills them.
-const SHADOW_FIELDS = 100864u;
+const SHADOW_FIELDS = 123392u;
 const FIELD_CELLS = 16u;
-const SHADOW_LOCAL_PAGES = 45056u;    // where local views start in the table
+const SHADOW_LOCAL_PAGES = 67584u;    // where local views start in the table
 /// Pages a side of a local view's finest level. Each of the three coarser ones has half as many.
 const LAMP_PAGES = 8u;
 const LAMP_LEVELS = 4u;

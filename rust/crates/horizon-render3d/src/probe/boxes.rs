@@ -300,7 +300,7 @@ impl Boxes {
         self.look(passes, world);
         // The settings of the light probes say whether anything may be drawn ahead of a frame.
         let allowed = world.views.iter().any(|view| view.settings.light_probe_faces > 0 || view.settings.gi != crate::GiMode::Probes);
-        if !allowed || passes.stream.is_waiting() || self.calm < CALM || !crate::capture::has_room(world) {
+        if !allowed || passes.stream.is_waiting() || self.calm < CALM || !crate::capture::has_room(world, 1) {
             return;
         }
         let first = self.known.iter().any(|known| known.picture.is_none());

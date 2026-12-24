@@ -71,15 +71,16 @@ pub fn sample_entries(scene: &SceneResources) -> [BindGroupEntry<'_>; 3] {
 /// Of the sun: its levels, and the spare table.
 const SUN_VIEWS: usize = LEVELS + 1;
 const VIEWS: usize = SUN_VIEWS + LOCAL_VIEWS;
-/// Cameras whose sun levels have a place in the page table. A view past these has no shadows of the sun.
-pub(crate) const CAMERAS: usize = 4;
+/// Cameras whose sun levels have a place in the page table: four players, and behind them the faces of the light probes and
+/// those of the reflection probes. A view past these has no shadows of the sun.
+pub(crate) const CAMERAS: usize = 6;
 const LEVEL_PAGES: u32 = (PAGES * PAGES) as u32;
 const CAMERA_PAGES: u32 = LEVEL_PAGES * SUN_VIEWS as u32;
 const LOCAL_PAGES: u32 = CAMERA_PAGES * CAMERAS as u32;
 /// 8 x 8 pages of a view, then 4 x 4, 2 x 2 and 1 with coarser texels.
 const LOCAL_STRIDE: u32 = 96;
 /// Places of the page table.
-const VIRTUAL_PAGES: u32 = 69_632;
+const VIRTUAL_PAGES: u32 = 92_160;
 /// Words of one mask with a bit a page.
 const MASK_WORDS: u32 = VIRTUAL_PAGES / 32;
 const _: () = assert!(LOCAL_PAGES + LOCAL_STRIDE * LOCAL_VIEWS as u32 <= VIRTUAL_PAGES);
@@ -115,8 +116,8 @@ const CELL_WORDS: u32 = 6;
 /// Pairs with plants, behind the triangles.
 const SWAY_PAIRS: u32 = 524_288;
 /// In the page table: the wind as `SHADOW_WIND` of shadow.wgsl has it, and behind it the fields.
-const WIND_AT: u64 = 99_329;
-const FIELDS_AT: u64 = 100_864;
+const WIND_AT: u64 = 121_857;
+const FIELDS_AT: u64 = 123_392;
 const _: () = assert!(COARSER_AT + 1 + LOCAL_STRIDE as u64 * LOCAL_VIEWS as u64 + MOST_SLOTS as u64 == WIND_AT);
 /// Behind the fields, for each slot: which page the rest is for, and 16 x 16 depths.
 const HIDE_WORDS: u64 = 257;
@@ -138,7 +139,7 @@ const S_BOXES: u64 = 2;
 const S_COARSER: u64 = 7;
 const S_SLOT_COUNT: u64 = 136;
 const S_CALM: u64 = 504;
-const M_DRAWN: u64 = 13_056;
+const M_DRAWN: u64 = 17_280;
 /// Counters of what goes under the movers.
 const S_UNDER: std::ops::Range<u64> = 640..652;
 /// Work by level and by rank.

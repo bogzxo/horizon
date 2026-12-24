@@ -476,7 +476,7 @@ pub struct Stats3D {
     pub light_counts: Vec<LightCount>,
     pub light_probes: u32,
     /// How many of them are still to be drawn, and how many reflection probes. 0 too while nothing can be drawn, because
-    /// there are four views.
+    /// there are more than four views, which leave no shadows of the sun for them.
     pub light_probes_left: u32,
     /// How often light probes are still drawn at most. It falls with each one that is drawn and rises only when the light or
     /// the world has changed. If it doesn't fall for long, the probes begin again and again.

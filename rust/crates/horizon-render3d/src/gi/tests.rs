@@ -339,6 +339,26 @@ fn closed_room_stays_dark() {
     });
 }
 
+/// The faces of the probes come behind the views of the players and need shadows of the sun as well.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn four_players_have_light_probes() {
+    Rig::each(module_path!(), "four_players_have_light_probes", |rig| {
+        let (paper, camera) = window_room();
+        let [one, four] = [1, 4].map(|players| {
+            let mut stage = paper.stage(&rig, camera);
+            stage.world.views = vec![stage.world.views[0].clone(); players];
+            stage.settle(&rig);
+            bake(&rig, &mut stage);
+            lux(&rig, &stage, &format!("players_{players}"))
+        });
+        let sum = |lux: &[Vec3]| lux.iter().map(|lux| f64::from(lux.element_sum())).sum::<f64>();
+        let apart: f64 = one.iter().zip(&four).map(|(one, four)| f64::from((one - four).abs().element_sum())).sum();
+        println!("{} apart {:.5} of the light", rig.name, apart / sum(&one));
+        assert!(sum(&one) > 0.0 && apart < 0.02 * sum(&one), "{apart} of {}", sum(&one));
+    });
+}
+
 fn add(to: &mut TriMesh, b: &Block) {
     let mesh = primitives::cuboid(b.half * 2.0);
     let first = to.positions.len() as u32;

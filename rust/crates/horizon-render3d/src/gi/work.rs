@@ -29,8 +29,6 @@ const MORE_ROUNDS: u32 = 24;
 const SMALL: [f32; 2] = [0.01, 1.0e-4];
 /// Times a probe is moved before it is given up.
 const MOVES: u8 = 4;
-/// Cameras whose sun has shadows. A face without them would let the sun into every room.
-const SUN_CAMERAS: usize = 4;
 /// Probes that may be finished in a frame.
 const ANSWERS: usize = 64;
 /// Frames in which a volume comes in once its probes have light.
@@ -625,7 +623,7 @@ impl Work {
 
         let faces = world.views.iter().map(|view| view.settings.light_probe_faces).max().unwrap_or(0);
         let faces = if self.starting { faces * 4 } else { faces };
-        (self.faces, self.rests) = (0, faces == 0 || world.views.len() >= SUN_CAMERAS);
+        (self.faces, self.rests) = (0, faces == 0 || !crate::capture::has_room(world, 0));
         // A mesh that isn't there yet would let the sky in.
         if passes.stream.is_waiting() || self.rests || self.calm < CALM {
             return;

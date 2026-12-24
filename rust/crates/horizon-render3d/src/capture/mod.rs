@@ -93,9 +93,10 @@ pub fn view_slots(ctx: &FrameContext<'_>) -> usize {
     (ctx.world.views.len() + faces).max(ctx.view_index + 1)
 }
 
-/// Whether the faces of the reflection probes, which come after those of the light probes, have shadows of the sun.
-pub fn has_room(world: &RenderWorld3D) -> bool {
-    world.views.len() + 1 < crate::shadow::CAMERAS
+/// Whether faces have shadows of the sun, those of the light probes in slot 0 and those of the reflection probes in slot 1.
+/// Without them the sun would shine into every room.
+pub fn has_room(world: &RenderWorld3D, slot: usize) -> bool {
+    world.views.len() + slot < crate::shadow::CAMERAS
 }
 
 /// The shader that draws the backs of surfaces too. Something that stands inside a wall has to see that it does.

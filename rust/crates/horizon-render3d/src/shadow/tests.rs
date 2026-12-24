@@ -1418,7 +1418,7 @@ fn nothing_waits_for_geometry_nobody_asks_for() {
 fn plant_places(rig: &Rig) -> Vec<(u32, u32)> {
     // As in store.wgsl.
     const SWAY_OF: u64 = 4608;
-    const SWAY_TABLE: u64 = 95_233;
+    const SWAY_TABLE: u64 = 117_761;
     let pool = rig.pool();
     let [first, plants] = [pool.slot_count(), pool.plants];
     let slots: Vec<[u32; 4]> = read(&rig.gpu, &pool.slots, 0, u64::from(first + plants));
