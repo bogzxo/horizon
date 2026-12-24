@@ -1347,6 +1347,43 @@ fn blocks_look_like_the_picture_and_are_made_once() {
     assert_eq!(formats, [(0xA000, TextureFormat3D::Bc7), (0xC000, TextureFormat3D::Bc5)]);
 }
 
+/// A texture that is seen smaller keeps its size for a while, but not if another one needs the room.
+#[test]
+fn a_texture_nobody_needs_as_large_gives_its_room_to_another() {
+    let project = Project::new();
+    let mut service = project.service();
+    let mut cooked = |name: &str, value: u8| {
+        image::RgbaImage::from_pixel(2048, 2048, image::Rgba([value; 4])).save(project.0.join(name)).unwrap();
+        let ticket = service.request_texture(TextureSource::File(AssetPath::new(name)), TextureKind::Data);
+        wait("the texture", || ended(service.texture_state(ticket))).unwrap()
+    };
+    let (old, new) = (cooked("old.png", 1), cooked("new.png", 2));
+    let mut set = TextureSet::new(WorkScheduler::new(2), 256);
+    // Room for the array of the small ones and for one of the largest.
+    set.set_budget(Some(50 << 20));
+    let mut sent = vec![];
+    let mut look = |set: &mut TextureSet, texels: [f32; 2]| {
+        set.see(old.id, texels[0]);
+        set.see(new.id, texels[1]);
+        set.settle();
+        wait("loading", || {
+            set.collect(&mut sent);
+            (!set.is_busy()).then_some(())
+        });
+        // Layers that were left are free some frames later.
+        (0..3).for_each(|_| _ = set.collect(&mut sent));
+    };
+    set.acquire(&old).unwrap();
+    set.acquire(&new).unwrap();
+    look(&mut set, [10.0, 10.0]);
+    look(&mut set, [1500.0, 10.0]);
+    assert_eq!(set.handle(old.id) & 0x7800, 0x3000, "2048 pixels");
+    // The first look finds no room, the second makes some, and the third takes it. All of that is over long before the while.
+    (0..3).for_each(|_| look(&mut set, [10.0, 1500.0]));
+    assert_eq!([old.id, new.id].map(|id| set.handle(id) & 0x7800), [0x2000, 0x3000]);
+    assert!(set.taken() <= 50 << 20, "{:?}", set.layers());
+}
+
 /// With a budget a texture is as large as it is seen.
 #[test]
 fn textures_grow_and_shrink_with_what_is_seen() {

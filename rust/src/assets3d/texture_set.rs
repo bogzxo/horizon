@@ -195,6 +195,8 @@ pub struct TextureSet {
     version: u32,
     bc7: bool,
     budget: Option<u64>,
+    /// In the last [`settle`](Self::settle) something had to stay smaller than it is seen, because others had the room.
+    short: bool,
     /// 1, or [`COVERED`].
     haste: usize,
 }
@@ -220,6 +222,7 @@ impl TextureSet {
             version: 0,
             bc7: false,
             budget: None,
+            short: false,
             haste: 1,
         }
     }
@@ -640,7 +643,8 @@ impl TextureSet {
             coarser *= std::f32::consts::SQRT_2;
         }
 
-        let full = self.taken() > budget;
+        // What is larger than it has to be keeps its size only as long as nobody else needs the room.
+        let full = std::mem::take(&mut self.short) || self.taken() > budget;
         let mut changes = vec![];
         let mut on_the_way = 0;
         for (id, entry) in &mut self.entries {
@@ -675,6 +679,7 @@ impl TextureSet {
             let place = sizes.rev().find_map(|size| {
                 let place = self.reserve(kind, size)?;
                 if size > old && self.taken() > budget {
+                    self.short = true;
                     self.arrays[place.array()].give_back(place.layer());
                     return None;
                 }
