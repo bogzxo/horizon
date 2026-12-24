@@ -1799,6 +1799,40 @@ fn the_far_end_of_a_closed_hall_does_not_shine() {
     });
 }
 
+/// A closed room whose first probes along the walls stand inside of them, in a volume that reaches far out of the house. Probes
+/// outside seem to see those in the corners, and the corners would shine until they have light.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn the_corners_of_a_closed_room_do_not_shine() {
+    Rig::each(module_path!(), "the_corners_of_a_closed_room_do_not_shine", |rig| {
+        let mut paper = noon();
+        let (low, high) = (Vec3::new(-3.9, 0.0, -3.9), Vec3::new(3.9, 3.0, 3.9));
+        paper.blocks = walls(low, high, 0.6);
+        paper.blocks.push(block(Vec3::new(-15.0, -1.0, -15.0), Vec3::new(15.0, -0.6, 15.0), WHITE));
+        paper.volumes = vec![LightProbeVolume { spacing: 1.0, ..volume(Vec3::new(-6.0, -1.0, -6.0), Vec3::new(6.0, 4.0, 6.0)) }];
+        let mut stage = paper.stage(&rig, looking(Vec3::new(0.0, 1.6, 3.4), Vec3::new(0.0, 1.5, -3.9)));
+        // As many as a game draws.
+        stage.world.views[0].settings.light_probe_faces = 6;
+        let (mut frames, mut lit, mut seen, mut worst) = (0, 0, 0, (0.0f32, 0, 0));
+        while frames < 6_000 && (lit == 0 || stage.passes.gi.probes_dark() > 0) {
+            run(&rig, &mut stage, 1);
+            frames += 1;
+            lit += u32::from(stage.passes.gi.has_first_light());
+            let dark = stage.passes.gi.probes_dark();
+            // By then the first light of the first group has come in.
+            if lit > 40 && dark > 0 {
+                let now = texels(&rig, &stage.targets.indirect[stage.targets.indirect_now]);
+                let most = now.iter().map(|l| l.dot(LUMA)).fold(0.0, f32::max);
+                seen += 1;
+                worst = if most > worst.0 { (most, frames, dark) } else { worst };
+            }
+        }
+        println!("{:6} at most {:.1} lux in frame {} of {frames} with {} dark, {seen} of them looked at", rig.name, worst.0, worst.1, worst.2);
+        assert!(seen > 20, "the room was lit before anybody could look, so this tells nothing");
+        assert!(worst.0 < 5_000.0 * PI * 0.02, "{worst:?}");
+    });
+}
+
 /// Two rooms with a volume and a lamp in each. Whatever is done to one of them, nothing is drawn again in the other one, neither
 /// now nor at the next start.
 #[test]
