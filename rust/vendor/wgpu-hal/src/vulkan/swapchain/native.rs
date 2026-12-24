@@ -473,12 +473,17 @@ impl Swapchain for NativeSwapchain {
         };
 
         if let Some(fence) = self.fence {
-            // Horizon: an image that nobody took may still signal it.
-            if self.late.take().is_some() {
-                const SECOND: u64 = 1_000_000_000;
-                let _ = unsafe { device.shared.raw.wait_for_fences(&[fence], true, SECOND) };
+            // Horizon: an image that nobody took may still signal it and the semaphore it was asked for with. If it isn't
+            // there after another second, both are left to the driver, because nobody knows when it is done with them.
+            const SECOND: u64 = 1_000_000_000;
+            let stays = self.late.take().is_some()
+                && unsafe { device.shared.raw.wait_for_fences(&[fence], true, SECOND) }
+                    == Err(vk::Result::TIMEOUT);
+            if !stays {
+                unsafe { device.shared.raw.destroy_fence(fence, None) }
+            } else if self.next_acquire_index < self.acquire_semaphores.len() {
+                drop(self.acquire_semaphores.swap_remove(self.next_acquire_index));
             }
-            unsafe { device.shared.raw.destroy_fence(fence, None) }
         }
 
         destroy_swapchain_semaphores(
