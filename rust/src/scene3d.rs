@@ -56,6 +56,9 @@ pub struct StartWithRenderer3D {
     /// How many meshes and textures were still to come, and for how many seconds none of them has.
     left: (usize, usize),
     stuck: f32,
+    /// The most meshes and textures there were to come at once, and whether the renderer has drawn anything yet.
+    most: (usize, usize),
+    drawn: bool,
     /// The most pages of geometry the renderer has held.
     pages: u32,
 }
@@ -79,6 +82,8 @@ impl StartWithRenderer3D {
         elapsed: f32,
     ) -> bool {
         self.held += elapsed;
+        self.drawn = drawn;
+        self.most = (self.most.0.max(left.0), self.most.1.max(left.1));
         // Only more pages than ever count. In a memory that is too small one page drives out another for ever.
         if left != self.left || pages > self.pages {
             (self.stuck, self.unfinished) = (0.0, 0.0);
@@ -91,6 +96,25 @@ impl StartWithRenderer3D {
             self.unfinished += elapsed;
         }
         !(drawn && whole) && self.unfinished <= Self::LONGEST_UNFINISHED && self.stuck <= Self::LONGEST
+    }
+
+    /// What is waited for, for somebody who has looked at the bar for a while.
+    pub(crate) fn says(&self) -> Option<String> {
+        /// Before this many seconds a text would only flash.
+        const WORTH_A_WORD: f32 = 1.5;
+        let ((meshes, textures), (most_meshes, most_textures)) = (self.left, self.most);
+        let of = |what: &str, left: usize, most: usize| format!("Loading {what}, {} of {most}", most - left);
+        (self.held > WORTH_A_WORD).then(|| {
+            if meshes > 0 {
+                of("models", meshes, most_meshes)
+            } else if textures > 0 {
+                of("textures", textures, most_textures)
+            } else if !self.drawn {
+                "Preparing the graphics card. The first start takes the longest.".into()
+            } else {
+                "Almost there".into()
+            }
+        })
     }
 }
 

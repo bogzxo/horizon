@@ -242,6 +242,22 @@ impl LoadingScreen {
     }
 }
 
+/// What the words under the bar are written with.
+#[cfg(feature = "nanite")]
+#[derive(Default)]
+pub(crate) struct BarFont(pub crate::graphics::Font);
+
+/// Says under the bar of [`draw_bar`] what is waited for.
+#[cfg(feature = "nanite")]
+pub(crate) fn draw_words(canvas: &mut crate::graphics::Canvas, viewport: Rect, font: &crate::graphics::Font, text: &str) {
+    const SIZE: f32 = 13.0;
+    let size = viewport.size();
+    let width = font.measure(text, SIZE).x;
+    let top = viewport.bottom() - (size.y * 0.1).max(36.0) + 10.0;
+    let at = Vec2::new((viewport.left() + (size.x - width) * 0.5).max(viewport.left()).round(), top.round());
+    canvas.text(font, text, at, SIZE, Color::rgba(1.0, 1.0, 1.0, 0.7));
+}
+
 pub(crate) fn draw_bar(
     canvas: &mut crate::graphics::Canvas,
     viewport: Rect,
