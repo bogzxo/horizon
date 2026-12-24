@@ -29,21 +29,18 @@ thread_local! {
     static BEGINS_WITH: RefCell<Kept> = const { RefCell::new(Kept::new()) };
 }
 
-/// The file in which the game of this `project.hor` keeps what a player has reached. Its folder is named after the game
-/// and who made it, so another version of the game finds it again.
+/// The file in which the game of this `project.hor` keeps what a player has reached. Its folder is the `save_folder`
+/// there, or is named after the game and who made it, so another version of the game finds it again.
 pub fn save_file(manifest: &str) -> Result<PathBuf, PlatformError> {
     let source = Module { path: "project.hor", source: manifest };
-    let name = hidl_compiler::packages::parse_manifest(source).map(|manifest| manifest.name).unwrap_or_default();
-    Ok(PlatformStorage::data(&folder_name(&name, &authors(manifest)))?.join(FILE))
-}
-
-/// The text behind `authors:`, or the first one in a list.
-fn authors(manifest: &str) -> String {
-    let found = manifest.lines().find_map(|line| {
-        let line = line.trim_start().trim_start_matches(['{', ',']).trim_start();
-        line.strip_prefix("authors")?.trim_start().strip_prefix(':')
-    });
-    found.and_then(|value| value.split('"').nth(1)).unwrap_or_default().to_owned()
+    let folder = match hidl_compiler::packages::parse_manifest(source) {
+        Ok(manifest) => match manifest.save_folder {
+            Some(folder) => folder,
+            None => folder_name(&manifest.name, manifest.author.as_deref().unwrap_or_default()),
+        },
+        Err(_) => folder_name("", ""),
+    };
+    Ok(PlatformStorage::data(&folder)?.join(FILE))
 }
 
 /// A name that every system takes for a folder.
@@ -300,11 +297,15 @@ mod tests {
     #[test]
     fn the_folder_is_named_after_the_game_and_its_maker() {
         for (manifest, name) in [
-            ("project {\n    name: \"Coin Run\",\n    authors: \"Ann Lee\",\n}", ("Coin Run", "Ann Lee")),
-            ("project { name: \"A\",\n authors: [\"Ann\", \"Bo\"] }", ("A", "Ann")),
-            ("project { name: \"A\" }", ("A", "")),
+            ("name: \"Coin Run\",\n    authors: \"Ann Lee\"", "Coin Run (Ann Lee)"),
+            ("name: \"A\", authors: [\"Ann\", \"Bo\"]", "A (Ann)"),
+            ("name: \"A\"", "A (game)"),
+            // What the first one kept is found again under another name and another maker.
+            ("name: \"Gold Run\", authors: \"Bo\", save_folder: \"Coin Run (Ann Lee)\"", "Coin Run (Ann Lee)"),
         ] {
-            assert_eq!(authors(manifest), name.1, "{manifest}");
+            let manifest = format!("project {{ {manifest}, namespace: A, version: 1.0.0 }}");
+            let file = save_file(&manifest).unwrap();
+            assert_eq!(file, PlatformStorage::data(name).unwrap().join(FILE), "{manifest}");
         }
         assert_eq!(folder_name("Coin Run", "Ann Lee"), "Coin Run (Ann Lee)");
         assert_eq!(folder_name("Who: me?", ""), "Who_ me_ (game)");

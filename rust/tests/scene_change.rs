@@ -376,3 +376,94 @@ public var score = 0;
         assert!(said.starts_with("saving\n") && !said.contains("must not"), "{said}");
     }
 }
+
+/// What a scene and the game end with stops like any other script, while the world and the time wait.
+#[test]
+fn a_debugger_stops_in_what_a_scene_and_the_game_end_with() {
+    let script = r#"
+namespace Doors;
+behaviour Menu(name: text = "") {
+    on ready { println($"in {this.name}"); }
+    on disable {
+        println($"off {this.name}");
+    }
+    on destroy {
+        println($"gone {this.name}");
+    }
+    on quit {
+        let left = 1;
+        println($"bye {this.name} {left}");
+    }
+}
+"#;
+    let scene = "scene 2d\nentity A { Menu menu { name: \"a\" } }\nentity B { Menu menu { name: \"b\" } }\n";
+    let files = [("scripts/Game.hor", script), ("scenes/menu.scene.hor", scene)];
+    let mut game = Game::new(&files);
+    let mut plain = Game::new(&files);
+    for command in ["initialize", "attach", "configurationDone"] {
+        ask(&mut game, command, json!({}));
+    }
+    let wanted = ["off {", "gone {", "bye {"].map(|text| line(script, text));
+    let lines: Vec<_> = wanted.iter().map(|line| json!({"line":line})).collect();
+    let source = json!({"path":"/games/one/scripts/Game.hor"});
+    ask(&mut game, "setBreakpoints", json!({"source":source,"breakpoints":lines}));
+    // Where it stopped and for whom, after some pictures in which nothing moves.
+    let stopped = |game: &mut Game, wait: &mut dyn FnMut(&mut Game) -> bool| {
+        for _ in 0..3 {
+            assert!(!wait(game) && game.host.is_stopped());
+        }
+        let trace = ask(game, "stackTrace", json!({"threadId":1})).0;
+        let frame = &trace["stackFrames"][0];
+        let name = ask(game, "evaluate", json!({"expression":"this.name","frameId":frame["id"]})).0;
+        (frame["line"].as_u64().unwrap() as usize, name["result"].as_str().unwrap().to_owned())
+    };
+    let next = SceneChange { path: "scenes/menu.scene.hor".into(), fade: None };
+    game.play(2);
+    plain.play(2);
+
+    let mut leave = |game: &mut Game| game.host.leave_scene(&mut game.world);
+    assert!(!leave(&mut game));
+    for (line, name) in [(wanted[0], "\"a\""), (wanted[1], "\"a\""), (wanted[0], "\"b\"")] {
+        assert_eq!(stopped(&mut game, &mut leave), (line, name.to_owned()));
+        ask(&mut game, "continue", json!({"threadId":1}));
+        // The last breakpoint is left by the debugger itself.
+        assert!(!leave(&mut game));
+    }
+    ask(&mut game, "stepOut", json!({"threadId":1}));
+    assert!(leave(&mut game) && !game.host.is_stopped());
+    game.host.begin_scene(None).unwrap();
+    game.enter();
+    plain.go(next.clone());
+    assert_eq!(game.play(2), plain.play(2), "it goes on as without a debugger");
+
+    let limit = Duration::from_millis(200);
+    let mut quit = |game: &mut Game| game.host.end_game(&mut game.world, limit);
+    assert!(!quit(&mut game));
+    assert_eq!(stopped(&mut game, &mut quit), (wanted[2], "\"a\"".to_owned()));
+    std::thread::sleep(limit * 2);
+    ask(&mut game, "next", json!({"threadId":1}));
+    assert!(!quit(&mut game), "a step is a stop");
+    ask(&mut game, "continue", json!({"threadId":1}));
+    assert!(!quit(&mut game));
+    assert_eq!(stopped(&mut game, &mut quit), (wanted[2], "\"b\"".to_owned()));
+    // Without the debugger it goes on.
+    ask(&mut game, "disconnect", json!({}));
+    assert!(quit(&mut game));
+    assert!(plain.host.end_game(&mut plain.world, limit));
+    let said = game.host.take_output();
+    assert_eq!(said, "bye a 1\nbye b 1\n");
+    assert_eq!(said, plain.host.take_output());
+
+    // Whoever doesn't wait for the debugger leaves out the rest, and the game goes on.
+    let mut game = Game::new(&files);
+    for command in ["initialize", "attach", "configurationDone"] {
+        ask(&mut game, command, json!({}));
+    }
+    ask(&mut game, "setBreakpoints", json!({"source":source,"breakpoints":lines}));
+    game.play(2);
+    game.go(next);
+    assert!(!game.host.is_stopped());
+    assert_eq!(game.play(2), "in a\nin b\n");
+    assert!(!game.host.leave_scene(&mut game.world));
+    assert!(game.host.end_game(&mut game.world, limit), "nobody of the scene is left to say goodbye");
+}

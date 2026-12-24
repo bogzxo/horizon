@@ -529,6 +529,8 @@ pub struct GameplayHost {
     destination: Option<String>,
     /// Whether `on quit` has run.
     has_ended: bool,
+    /// What runs before the scene or the game is over.
+    last: Option<scenes::Last>,
     /// The hook whose changes the next writeback copies to the world.
     wrote_in: Lifecycle,
     /// How long scripts ran since somebody asked.
@@ -1158,6 +1160,7 @@ impl GameplayHost {
             wishes: Wishes::default(),
             destination: None,
             has_ended: false,
+            last: None,
             wrote_in: Lifecycle::Ready,
             script_time: Duration::ZERO,
             scene_paths: HashMap::new(),

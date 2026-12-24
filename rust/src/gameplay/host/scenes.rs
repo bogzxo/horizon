@@ -29,6 +29,13 @@ pub(in crate::gameplay) struct Wishes {
     scene: Option<SceneChange>,
 }
 
+/// What a scene or the game ends with.
+pub(super) struct Last {
+    calls: VecDeque<(u32, Lifecycle)>,
+    /// How much time is left for them, if there is a limit.
+    left: Option<Duration>,
+}
+
 /// Where the prelude keeps what the scripts ask for.
 #[derive(Clone, Copy)]
 pub(super) struct Asked {
@@ -157,22 +164,43 @@ impl GameplayHost {
     }
 
     /// Ends everything the scripts have in `world`, which is thrown away then: `on disable` and `on destroy` run as for
-    /// `destroy`, and what waits is over. No debugger stops in it, as there is no picture any more to look at.
-    pub fn leave_scene(&mut self, world: &mut World) {
-        self.give_up_tick();
-        if self.fault.is_none() {
-            let ids: Vec<u32> = self.state.instances.iter().map(|instance| instance.id).collect();
-            self.quietly(|host| {
-                host.with_physics(world, |host, _| {
-                    for id in &ids {
-                        for hook in [Lifecycle::Disable, Lifecycle::Destroy] {
-                            host.last_call(*id, hook);
-                        }
-                    }
-                });
-            });
+    /// `destroy`, and what waits is over.
+    ///
+    /// Gives `false` while a debugger holds one of them. Then the world has to stay as it is, and whoever runs the game
+    /// goes on drawing it, hands over what the debugger says and calls this again with every picture until it gives
+    /// `true`. Whoever goes on to [`begin_scene`](Self::begin_scene) before leaves out the rest.
+    pub fn leave_scene(&mut self, world: &mut World) -> bool {
+        if self.last.is_none() {
+            self.give_up_tick();
+            let instances = self.state.instances.iter().filter(|_| self.fault.is_none());
+            let calls = instances.flat_map(|i| [(i.id, Lifecycle::Disable), (i.id, Lifecycle::Destroy)]).collect();
+            self.last = Some(Last { calls, left: None });
         }
-        self.end_scripts_of_scene();
+        let is_over = self.run_last(world);
+        if is_over {
+            self.last = None;
+            self.end_scripts_of_scene();
+        }
+        is_over
+    }
+
+    /// Goes on with the calls that the scene or the game ends with. Whether all are over.
+    fn run_last(&mut self, world: &mut World) -> bool {
+        let Some(mut last) = self.last.take() else { return true };
+        let start = web_time::Instant::now();
+        let is_over = self.with_physics(world, |host, _| {
+            while host.finish_last() {
+                let in_time = last.left.is_none_or(|left| start.elapsed() < left);
+                let Some((id, hook)) = last.calls.pop_front().filter(|_| in_time) else { return true };
+                host.last_call(id, hook);
+            }
+            false
+        });
+        // The time in which a debugger holds a script isn't the game's.
+        last.left = last.left.map(|left| left.saturating_sub(start.elapsed()));
+        self.last = Some(last);
+        self.collect_output();
+        is_over
     }
 
     /// Calls a hook after which nobody goes back to the tick, so a fault is only said.
@@ -198,6 +226,9 @@ impl GameplayHost {
     /// program, its machine code and the debugger stay, and so do the variables of files. The scene's own world can be
     /// filled before or after this, with the same [`registry`](Self::registry).
     pub fn begin_scene(&mut self, assets: Option<SceneAssets>) -> Result<(), GameplayError> {
+        if self.last.take().is_some() {
+            self.give_up_tick();
+        }
         self.end_scripts_of_scene();
         self.vm.abandon();
         let heap = self.vm.heap_mut();
@@ -249,27 +280,31 @@ impl GameplayHost {
     /// a debugger or a fault stopped it, ends as it is.
     ///
     /// What they and the ticks before them saved is on the disk then, if it takes that long only.
-    pub fn end_game(&mut self, world: &mut World, limit: Duration) {
-        let end = web_time::Instant::now() + limit;
-        if !self.is_stopped() && self.fault.is_none() && !std::mem::replace(&mut self.has_ended, true) {
-            self.say_goodbye(world, limit, end);
+    ///
+    /// Gives `false` while a debugger holds one of them, as [`leave_scene`](Self::leave_scene) does, and has to be called
+    /// again then. The time stands still meanwhile, and `limit` counts from the first call only.
+    pub fn end_game(&mut self, world: &mut World, limit: Duration) -> bool {
+        if self.last.take_if(|last| last.left.is_none()).is_some() {
+            // In the middle of leaving a scene.
+            self.give_up_tick();
+            self.end_scripts_of_scene();
         }
-        self.finish_saves(end);
-    }
-
-    fn say_goodbye(&mut self, world: &mut World, limit: Duration, end: web_time::Instant) {
-        self.vm.last_steps((limit.as_secs_f64() * STEPS_A_SECOND) as u64);
-        self.quietly(|host| {
-            host.with_physics(world, |host, world| {
-                let instances = host.state.instances.iter();
-                let on = instances.filter(|i| i.kind == Kind::Behaviour && i.ready && host.is_on(world, i.entity));
-                for id in on.map(|i| i.id).collect::<Vec<_>>() {
-                    if web_time::Instant::now() < end {
-                        host.last_call(id, Lifecycle::Quit);
-                    }
-                }
-            });
-        });
-        self.collect_output();
+        if self.last.is_none()
+            && !self.is_stopped()
+            && self.fault.is_none()
+            && !std::mem::replace(&mut self.has_ended, true)
+        {
+            self.vm.last_steps((limit.as_secs_f64() * STEPS_A_SECOND) as u64);
+            let instances = self.state.instances.iter();
+            let on = instances.filter(|i| i.kind == Kind::Behaviour && i.ready && self.is_on(world, i.entity));
+            let calls = on.map(|i| (i.id, Lifecycle::Quit)).collect();
+            self.last = Some(Last { calls, left: Some(limit) });
+        }
+        if !self.run_last(world) {
+            return false;
+        }
+        let left = self.last.take().and_then(|last| last.left).unwrap_or(limit);
+        self.finish_saves(web_time::Instant::now() + left);
+        true
     }
 }
