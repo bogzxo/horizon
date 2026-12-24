@@ -903,6 +903,28 @@ fn what_a_script_turns_and_moves_slowly_gets_there() {
     assert!(scene.state(walker).on_floor && scene.world.contains(ground));
 }
 
+/// What it notices others with has layers of its own, and may come first in the list.
+#[test]
+fn a_character_walks_in_its_solid_collider_and_not_in_a_sensor_before_it() {
+    let mut scene = Scene::default();
+    scene.ground();
+    let id = scene.entity("character", at(Vec3::Y * HEIGHT * 0.5));
+    scene.world.add(id, CharacterBody3D::default());
+    let reach = Collider3D { shape: ColliderShape3D::Sphere, radius: 2.0, sensor: true, layer: 4, mask: 4, ..Default::default() };
+    scene.world.add(id, reach);
+    scene.world.add(id, capsule());
+    for _ in 0..60 {
+        scene.walk(id, Vec3::X * 3.0);
+    }
+    assert!(scene.state(id).on_floor && scene.feet(id).y.abs() < 0.02, "it is at {}", scene.feet(id));
+    // Both are where it is, for whoever asks before the next step.
+    let state = scene.physics.state();
+    for collider in &state.records[&id].colliders {
+        let at = convert::vec3(state.sim.colliders[collider.handle.unwrap()].translation());
+        assert!(at.abs_diff_eq(scene.position(id), 1e-4), "{at}");
+    }
+}
+
 #[test]
 fn bodies_fall_rest_and_take_pushes() {
     let mut scene = Scene::default();

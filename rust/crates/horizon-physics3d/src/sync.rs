@@ -702,16 +702,23 @@ fn local(source: &Source, scale: Vec3) -> Pose {
     }
 }
 
+/// The colliders of a character that it can walk in.
+fn solid(record: &Record) -> impl Iterator<Item = (&Collider3D, ColliderHandle)> {
+    record.colliders.iter().filter_map(|c| match &c.source {
+        Source::Collider(collider) if !collider.sensor => Some((collider, c.handle?)),
+        _ => None,
+    })
+}
+
+/// The collider whose layers say what a character runs into.
+pub fn walks_in(record: &Record) -> Option<ColliderHandle> {
+    solid(record).next().map(|(_, handle)| handle)
+}
+
 /// The capsule a character walks in: its radius, whole height and middle, in the entity's space.
 fn hull(record: &Record) -> Option<[f32; 5]> {
     let scale = record.place.scale;
-    record.colliders.iter().filter(|c| c.handle.is_some()).find_map(|c| {
-        let Source::Collider(c) = &c.source else {
-            return None;
-        };
-        if c.sensor {
-            return None;
-        }
+    solid(record).find_map(|(c, _)| {
         let size = scale.abs();
         let around = size.x.max(size.z);
         let (radius, height) = match c.shape {
