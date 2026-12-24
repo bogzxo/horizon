@@ -246,11 +246,21 @@ fn with_half_the_room_for_shapes_nothing_is_missing() {
         let mut short = shown(half);
         let mut quiet = 0;
         let mut frames = 0;
+        // One line for 40 frames, because the last one alone doesn't tell a heap that is too small from an error that goes to and
+        // fro.
+        let mut most = 0;
         while quiet < 120 {
             short.draw(&rig, 1);
             frames += 1;
-            quiet = if short.render.stats().pages_missing == 0 && frames > 60 { quiet + 1 } else { 0 };
-            assert!(frames < 2_000, "{}: {} pages of {half} are still missing", rig.name, short.render.stats().pages_missing);
+            let now = short.render.stats();
+            most = most.max(now.pages_missing);
+            if frames % 40 == 0 {
+                let [missing, there, error] = [now.pages_missing as f32, now.pages_resident as f32, now.error_px];
+                println!("{}: frame {frames}: {missing} missing, at most {most}, {there} there, {error:.2} pixels", rig.name);
+                most = 0;
+            }
+            quiet = if now.pages_missing == 0 && frames > 60 { quiet + 1 } else { 0 };
+            assert!(frames < 2_000, "{}: {} pages of {half} are still missing", rig.name, now.pages_missing);
         }
         let now = short.render.stats();
         println!(
