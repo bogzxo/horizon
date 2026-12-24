@@ -3425,6 +3425,13 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
             self.mobile.sync_snapshot_to_engine(&mut self.engine);
             self.pacer.request_frame();
         }
+        #[cfg(target_os = "macos")]
+        if let Some(window) = &self.window
+            && self.desktop.follow_fullscreen(window)
+        {
+            self.desktop.sync_snapshot_to_engine(&mut self.engine);
+            self.pacer.request_frame();
+        }
         events.set_control_flow(ControlFlow::Wait);
         let _ = self.secondary.drain_queue(events, &self.secondary_queue);
         #[cfg(not(target_arch = "wasm32"))]

@@ -612,6 +612,27 @@ impl DesktopServices {
         let _ = window;
     }
 
+    /// Takes over the window's place and state, and gives it the frame that goes with them.
+    fn follow_window_state(&mut self, window: &Window) {
+        let before = (self.window_maximized, self.window_fullscreen);
+        self.refresh_window_geometry(window);
+        if before != (self.window_maximized, self.window_fullscreen) {
+            self.frame_appearance.apply_to_window(window, self.window_maximized, self.window_fullscreen);
+            self.dress_window(window);
+        }
+    }
+
+    /// Whether the window went into full screen or out of it since the last event that says anything about the window.
+    /// On macOS it has its old size back before it is out, and no event follows when it is.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn follow_fullscreen(&mut self, window: &Window) -> bool {
+        let changed = self.window_fullscreen != window.fullscreen().is_some();
+        if changed {
+            self.follow_window_state(window);
+        }
+        changed
+    }
+
     /// Updates monitor, bounds, DPI, focus, backdrop, and appearance state from a `WindowEvent`.
     /// Returns `true` if desktop state changed (suggesting a snapshot sync or redraw check).
     pub fn on_window_event(&mut self, window: &Window, event: &mut WindowEvent) -> bool {
@@ -619,19 +640,7 @@ impl DesktopServices {
             WindowEvent::Resized(_) => {
                 self.resize.note(Instant::now());
                 self.resize_state.set(true);
-                let prev_maximized = self.window_maximized;
-                let prev_fullscreen = self.window_fullscreen;
-                self.refresh_window_geometry(window);
-                if self.window_maximized != prev_maximized
-                    || self.window_fullscreen != prev_fullscreen
-                {
-                    self.frame_appearance.apply_to_window(
-                        window,
-                        self.window_maximized,
-                        self.window_fullscreen,
-                    );
-                    self.dress_window(window);
-                }
+                self.follow_window_state(window);
                 let current_bounds = self.bounds.capture_from_window(window);
                 self.events
                     .push_back(DesktopEvent::BoundsChanged(current_bounds));
