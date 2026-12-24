@@ -44,6 +44,8 @@ pub mod raster;
 mod rehearsal;
 mod renderer;
 pub mod resources;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod same_picture;
 mod seam;
 pub mod shaders;
 pub mod shadow;

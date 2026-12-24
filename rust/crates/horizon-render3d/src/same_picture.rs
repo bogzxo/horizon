@@ -1,0 +1,208 @@
+//! The whole renderer draws a room with some of everything, in each way that a switch of `trial.rs` offers and after changes in a
+//! scene that goes on. All of these pictures have to be the one that the usual way draws from the start.
+
+use std::sync::Arc;
+
+use glam::{Quat, Vec3};
+use horizon_nanite::gpu::*;
+use horizon_nanite::mesh3d::{RasterClass, primitives};
+
+use crate::light::tests::{Stage, gi_view, lamp, looking, set_scene, sun_from, three_lights};
+use crate::raster::hardware::rig::Rig;
+use crate::{GiMode, GpuLayer, GpuLayers, InlineJobs, Render3D, RenderWorld3D};
+
+const SIZE: [u32; 2] = [640, 360];
+/// The antialiasing counts up to 40 frames.
+const FRAMES: u32 = 48;
+
+/// A stone room with metal, varnish, a rock, a leaf and two panes, one of them rough, under a sun, a fog and more lamps than a tile
+/// has pixels to ask for each. `glass` and `leaf` say whether those are there.
+fn room(rig: &Rig, leaf: bool, glass: bool) -> RenderWorld3D {
+    let eye = looking(Vec3::new(1.0, 2.4, 6.5), Vec3::new(0.0, 1.0, -2.0));
+    let mut stage = Stage::new(rig, gi_view(SIZE, eye, GiMode::Off));
+    set_scene(&mut stage);
+    let mut thin = primitives::plane(1.5, 4);
+    thin.slots[0].raster = RasterClass::Masked;
+    let (thin, block) = (stage.cook(&thin), stage.cook(&primitives::cuboid(Vec3::ONE)));
+    if leaf {
+        let green = GpuMaterial {
+            base_color: [0.2, 0.5, 0.1, 1.0],
+            roughness: 1.0,
+            shader_class: CLASS_FOLIAGE,
+            flags: MATERIAL_TWO_SIDED,
+            reserved: [0.6, 0.0, 0.0, 0.0],
+            ..Default::default()
+        };
+        stage.place(thin, Vec3::new(2.6, 1.6, 0.0), Quat::from_rotation_x(0.6), Vec3::ONE, green);
+    }
+    if glass {
+        for (at, roughness) in [(Vec3::new(-2.4, 1.0, 0.4), 0.0), (Vec3::new(-0.6, 0.8, 1.2), 0.5)] {
+            let pane = GpuMaterial { shader_class: CLASS_GLASS, base_color: [0.6, 0.9, 0.8, 1.0], opacity: 0.2, roughness, ior: 1.5, ..Default::default() };
+            stage.place(block, at, Quat::from_rotation_y(0.3), Vec3::new(1.4, 1.6, 0.05), pane);
+            stage.world.instances.last_mut().unwrap().flags |= crate::glass::instance_flags([&pane]);
+        }
+    }
+    let mut world = stage.world;
+    let spread = |i: u32, by: f32| (i as f32 * by).fract();
+    let small = |i: u32| {
+        let at = Vec3::new(spread(i, 0.819) * 12.0 - 6.0, spread(i, 0.671) * 3.0 + 0.4, spread(i, 0.549) * 9.0 - 6.0);
+        lamp(at, Vec3::new(1.0, 0.7, 0.3 + spread(i, 0.31) * 0.7) * 60.0, 1.5 + spread(i, 0.23) * 3.0)
+    };
+    world.lights = three_lights(400.0).into_iter().chain((0..36).map(small)).collect();
+    world.lights.iter_mut().for_each(|light| light.shadow = 1);
+    world.light_ids = (1..=world.lights.len() as u64).collect();
+    world.environment = GpuEnvironment {
+        sun_direction: sun_from(35.0, 60.0),
+        sun_cos_radius: 0.265f32.to_radians().cos(),
+        sun_color: [100.0, 90.0, 70.0],
+        ambient: [20.0, 25.0, 35.0],
+        fog_density: 0.01,
+        flags: SUN_SHADOWS,
+        ..Default::default()
+    };
+    world.material_versions = [1; 2];
+    let settings = &mut world.views[0].settings;
+    (settings.gtao, settings.reflections, settings.auto_exposure) = (true, true, false);
+    world
+}
+
+/// The renderer of a game with its picture.
+struct Shown {
+    render: Render3D,
+    layers: GpuLayers,
+    world: RenderWorld3D,
+}
+
+impl Shown {
+    fn new(rig: &Rig, world: RenderWorld3D) -> Self {
+        let mut render = Render3D::new(&rig.device, rig.gpu.caps, Arc::new(InlineJobs));
+        render.make(&world, true);
+        Self { render, layers: GpuLayers::default(), world }
+    }
+
+    fn draw(&mut self, rig: &Rig, frames: u32) {
+        for _ in 0..frames {
+            self.world.epoch += 1;
+            let mut encoder = rig.device.encoder("a room");
+            self.render.prepare(&self.world);
+            self.render.encode(&mut encoder, &self.world, &mut self.layers);
+            rig.device.submit(encoder);
+            rig.device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            self.world.meshes.clear();
+        }
+        assert_eq!(self.render.stats().pages_missing, 0);
+    }
+
+    fn picture(&self, rig: &Rig) -> Vec<[i32; 3]> {
+        let view = self.layers.get(GpuLayer(0)).unwrap();
+        let texels = rig.read(rig.device.encoder("read back"), &[(view.texture(), wgpu::TextureAspect::All, 1)]).remove(0);
+        texels.into_iter().map(|texel| [0, 10, 20].map(|at| (texel >> at & 1023) as i32)).collect()
+    }
+}
+
+/// The mean difference in steps of 255, and the per cent of pixels with more than 2 of them.
+fn apart(a: &[[i32; 3]], b: &[[i32; 3]]) -> [f32; 2] {
+    let steps = || a.iter().zip(b).map(|(a, b)| (0..3).map(|at| (a[at] - b[at]).abs()).max().unwrap() as f32 * 255.0 / 1023.0);
+    [steps().sum::<f32>() / a.len() as f32, steps().filter(|step| *step > 2.0).count() as f32 * 100.0 / a.len() as f32]
+}
+
+/// Those with no difference only do less for the same picture. The others leave something out, and the limits are how much of it
+/// nobody sees.
+const WAYS: [(&str, [f32; 2]); 20] = [
+    ("", [0.0; 2]),
+    ("few_passes=1", [0.0; 2]),
+    ("known_lists=0", [0.0; 2]),
+    ("glass_seen=0", [0.0; 2]),
+    ("lamp_places=0", [0.0; 2]),
+    ("small_pages=1", [0.0; 2]),
+    ("near_marks=1", [0.0; 2]),
+    ("plain_tiles=1", [0.01, 0.0]),
+    ("counted=1", [0.01, 0.0]),
+    ("hidden_casters=1", [0.02, 0.05]),
+    ("far_offset=1", [0.1, 0.5]),
+    ("tile_list=0,more_slots=0", [0.1, 0.5]),
+    ("tile_away=0", [0.1, 0.5]),
+    ("leaf_bits=1", [0.1, 0.5]),
+    ("tile_reads=8", [0.2, 1.0]),
+    ("tile_reads=8,tile_careful=0", [0.3, 1.5]),
+    ("gtao_once=1", [0.3, 1.0]),
+    ("gtao_open=1", [0.5, 3.0]),
+    ("rough_half=1", [0.5, 3.0]),
+    ("walk_frames=8,sharp_past=1", [0.3, 2.0]),
+];
+
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn every_way_draws_the_picture_of_the_usual_one() {
+    Rig::each(module_path!(), "every_way_draws_the_picture_of_the_usual_one", |rig| {
+        let shoot = |way: &str| {
+            crate::trial::set(way).unwrap();
+            let mut shown = Shown::new(&rig, room(&rig, true, true));
+            shown.draw(&rig, FRAMES);
+            shown.picture(&rig)
+        };
+        let usual = shoot("");
+        let bright = usual.iter().filter(|pixel| pixel[1] > 100).count();
+        assert!(bright > usual.len() / 2, "{bright} pixels of {} are lit", usual.len());
+        let mut wrong = vec![];
+        for (way, most) in WAYS {
+            let off = apart(&usual, &shoot(way));
+            println!("{}: {way}: {:.3} of 255 in the mean, {:.3} % of the pixels by more than 2", rig.name, off[0], off[1]);
+            if off[0] > most[0] || off[1] > most[1] {
+                wrong.push(way);
+            }
+        }
+        crate::trial::set("").unwrap();
+        assert!(wrong.is_empty(), "another picture with {wrong:?}");
+    });
+}
+
+/// Glass, leaves and other materials that come while a scene goes on, against a scene that had them from the start: passes and
+/// images that were left out are there then, and the lists of the materials are the new ones.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn what_comes_later_is_drawn_like_what_was_there() {
+    Rig::each(module_path!(), "what_comes_later_is_drawn_like_what_was_there", |rig| {
+        let from_the_start = |world: RenderWorld3D| {
+            let mut shown = Shown::new(&rig, world);
+            shown.draw(&rig, FRAMES);
+            shown.picture(&rig)
+        };
+        let near = |what: &str, a: &[[i32; 3]], b: &[[i32; 3]]| {
+            let off = apart(a, b);
+            println!("{}: {what}: {:.3} of 255 in the mean, {:.3} % of the pixels by more than 2", rig.name, off[0], off[1]);
+            (off[0] < 0.3 && off[1] < 1.0).then_some(()).ok_or(format!("{what}: {off:?}"))
+        };
+        let (bare, whole) = (from_the_start(room(&rig, false, false)), from_the_start(room(&rig, true, true)));
+        assert!(near("a room without them", &bare, &whole).is_err());
+
+        let mut shown = Shown::new(&rig, room(&rig, false, false));
+        shown.draw(&rig, 8);
+        let mut full = room(&rig, true, true);
+        let count = shown.world.instances.len() as u32;
+        shown.world.moved = vec![count..full.instances.len() as u32];
+        shown.world.instances = std::mem::take(&mut full.instances);
+        (shown.world.materials, shown.world.instance_materials) = (full.materials.clone(), full.instance_materials);
+        shown.world.material_versions = [2; 2];
+        shown.draw(&rig, 1);
+        shown.world.moved.clear();
+        // What the antialiasing has from before has to fade.
+        shown.draw(&rig, FRAMES * 3);
+        let mut found = vec![near("a leaf and panes that came later", &shown.picture(&rig), &whole)];
+
+        // The smooth pane gets rough, and the first ball gets another colour.
+        let smooth = full.materials.iter().position(|one| one.shader_class == CLASS_GLASS).unwrap();
+        let mut other = room(&rig, true, true);
+        for materials in [&mut shown.world.materials, &mut other.materials] {
+            materials[smooth].roughness = 0.5;
+            materials[0].base_color = [0.1, 0.3, 1.0, 1.0];
+        }
+        shown.world.material_versions = [2, 3];
+        let other = from_the_start(other);
+        assert!(near("two other materials", &other, &whole).is_err());
+        shown.draw(&rig, FRAMES * 3);
+        found.push(near("two materials that changed later", &shown.picture(&rig), &other));
+        let wrong: Vec<_> = found.into_iter().filter_map(Result::err).collect();
+        assert!(wrong.is_empty(), "{wrong:?}");
+    });
+}

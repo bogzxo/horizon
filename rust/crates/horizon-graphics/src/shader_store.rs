@@ -4,17 +4,20 @@
 //!
 //! Every program that is made with the engine shares one folder. A published game brings its shaders along, so that its
 //! first start has them as well: [`recent`] gives them to whoever publishes, and [`ship`] takes them back in the game.
+//! A program can have them in a file beside it too, [`BESIDE`], for its own first start on a computer.
 
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use wgpu::hal::dx12::{SHADER_STORE, ShaderRequest, ShaderStore};
 
 /// Where a published game has what [`recent`] gave.
 pub const IN_A_PACK: &str = "__hpak__/shaders.dxil";
+/// Where a program has it, in its own folder. `horizon-player --emit-shaders` writes the file.
+pub const BESIDE: &str = "shaders.dxil";
 
 const KIND: &str = "dxil";
 /// Goes up when the vendored wgpu-hal hands DXC other arguments.
@@ -29,6 +32,8 @@ const MOST: usize = 32 << 20;
 const HASH: usize = 32;
 
 type Hash = [u8; HASH];
+/// Each as in its file.
+type Shaders = HashMap<Hash, Vec<u8>>;
 
 struct Store {
     folder: PathBuf,
@@ -36,8 +41,14 @@ struct Store {
     compiler: Hash,
 }
 
-/// Those of a published game, each as in its file.
-static SHIPPED: Mutex<Option<HashMap<Hash, Vec<u8>>>> = Mutex::new(None);
+/// Those of a published game.
+static SHIPPED: Mutex<Option<Shaders>> = Mutex::new(None);
+/// Those beside the program. Only read when a shader is in no other place, so not again once the folder has them.
+static BROUGHT: LazyLock<Shaders> = LazyLock::new(|| {
+    let program = std::env::current_exe().ok();
+    let file = program.and_then(|program| fs::read(program.with_file_name(BESIDE)).ok());
+    file.map(|bytes| taken_apart(&bytes)).unwrap_or_default()
+});
 static FOLDER: OnceLock<PathBuf> = OnceLock::new();
 
 /// From here on compiled shaders are kept in `folder`. Only the first call of a program counts.
@@ -54,16 +65,20 @@ pub fn keep_in(folder: PathBuf) {
 
 /// Takes the shaders that came with a game, as [`recent`] put them together.
 pub fn ship(bytes: &[u8]) {
-    let mut shipped = HashMap::new();
+    *SHIPPED.lock().unwrap_or_else(PoisonError::into_inner) = Some(taken_apart(bytes));
+}
+
+fn taken_apart(bytes: &[u8]) -> Shaders {
+    let mut shaders = HashMap::new();
     let mut rest = bytes;
     while let Some((name, after)) = rest.split_first_chunk::<HASH>()
         && let Some((length, after)) = after.split_first_chunk::<4>()
         && let Some((file, after)) = after.split_at_checked(u32::from_le_bytes(*length) as usize)
     {
-        shipped.insert(*name, file.to_vec());
+        shaders.insert(*name, file.to_vec());
         rest = after;
     }
-    *SHIPPED.lock().unwrap_or_else(PoisonError::into_inner) = Some(shipped);
+    shaders
 }
 
 /// The shaders that programs of the engine used on this computer in the last days, for a game that is published. Empty
@@ -135,6 +150,15 @@ impl Store {
         self.folder.join(&*name.to_hex()).with_extension(KIND)
     }
 
+    /// One of those beside the program. The folder has it from then on, so that the next start doesn't read all of
+    /// them, and a game published here takes it along.
+    fn brought(&self, name: &blake3::Hash, brought: &Shaders) -> Option<Vec<u8>> {
+        let file = brought.get(name.as_bytes())?;
+        let shader = shader_of(file)?;
+        self.write(&self.path(name), file);
+        Some(shader.to_vec())
+    }
+
     fn write(&self, path: &Path, file: &[u8]) {
         // Two programs may write the same one at the same time. Each has a name of its own until the file is whole.
         let new = path.with_extension(format!("{}.tmp", std::process::id()));
@@ -158,7 +182,12 @@ impl ShaderStore for Store {
             return Some(shader.to_vec());
         }
         let shipped = SHIPPED.lock().unwrap_or_else(PoisonError::into_inner);
-        shipped.as_ref()?.get(name.as_bytes()).and_then(|file| shader_of(file)).map(<[u8]>::to_vec)
+        let file = shipped.as_ref().and_then(|shipped| shipped.get(name.as_bytes()));
+        if let Some(shader) = file.and_then(|file| shader_of(file)) {
+            return Some(shader.to_vec());
+        }
+        drop(shipped);
+        self.brought(&name, &BROUGHT)
     }
 
     fn save(&self, request: &ShaderRequest<'_>, shader: &[u8]) {
@@ -210,6 +239,13 @@ mod tests {
         assert_eq!(store.load(&request("b")), None);
         ship(&taken[..taken.len() - 1]);
         assert_eq!(store.load(&request("a")), None);
+
+        // What lies beside the program goes into the folder when it is used.
+        let name = store.name(&request("a"));
+        assert_eq!(store.brought(&name, &taken_apart(&taken[..taken.len() - 1])), None);
+        assert_eq!(store.brought(&name, &taken_apart(&taken)).as_deref(), Some(&b"compiled a"[..]));
+        assert_eq!(store.load(&request("a")).as_deref(), Some(&b"compiled a"[..]));
+        assert_eq!(recent_in(&folder), taken);
         fs::remove_dir_all(folder).unwrap();
     }
 }
