@@ -1230,6 +1230,121 @@ fn nobody_sees_the_ground_repeat() {
     });
 }
 
+/// A normal map of 512 px whose slopes lie as they do on rough ground, and a map that has in alpha what its smaller levels lose.
+/// They are made as the cooker makes them.
+fn bumps() -> [CookedTexture; 2] {
+    let waves = [(37, 11, 0.3), (-23, 41, 1.1), (5, -47, 2.0), (43, 29, 0.7), (-31, -19, 4.0), (13, 53, 5.0), (17, -33, 0.2), (-49, 7, 3.0)];
+    let slope = |x: u32, y: u32| {
+        let at = Vec2::new(x as f32, y as f32) / 512.0 * std::f32::consts::TAU;
+        let wave = |(right, down, start): (i32, i32, f32)| {
+            let way = Vec2::new(right as f32, down as f32);
+            0.12 * way.normalize() * (way.dot(at) + start).cos()
+        };
+        waves.into_iter().map(wave).sum::<Vec2>()
+    };
+    let mut level: Vec<Vec3> = (0..512 * 512).map(|i| (-slope(i % 512, i / 512)).extend(1.0).normalize()).collect();
+    let mut maps = [vec![], vec![]];
+    for shift in 0..10 {
+        let byte = |v: f32| (v * 255.0).round() as u8;
+        let direction = |n: &Vec3| (n.normalize() * 0.5 + 0.5).extend(1.0).to_array().map(byte);
+        maps[0].push(level.iter().flat_map(direction).collect());
+        let lost = |n: &Vec3| [255, 255, 255, byte(1.0 - (1.0 - n.length()).max(0.0).sqrt())];
+        maps[1].push(level.iter().flat_map(lost).collect());
+        let side = 512usize >> shift;
+        let mean = |i: usize| {
+            let at = i / (side / 2) * 2 * side + i % (side / 2) * 2;
+            (level[at] + level[at + 1] + level[at + side] + level[at + side + 1]) / 4.0
+        };
+        if side > 1 {
+            level = (0..side * side / 4).map(mean).collect();
+        }
+    }
+    maps.map(|mips| CookedTexture { format: TextureFormat3D::Rgba8, size: 512, mips })
+}
+
+/// From afar the bumps of a rough plate are smaller than a pixel. Its highlight then stays as bright on the whole as it is close
+/// by, and doesn't become a small bright spot as on varnish.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_rough_plate_does_not_shine_from_afar() {
+    Rig::each(module_path!(), "a_rough_plate_does_not_shine_from_afar", |mut rig| {
+        let (normal, lost) = (map_handle(512, MapKind::Normal, 0), map_handle(512, MapKind::Data, 0));
+        let [normals, losses] = bumps();
+        give(&mut rig, vec![(normal, normals), (lost, losses)]);
+        let name = rig.name.clone();
+        // The mean of all pixels for a light that is twice each of these degrees away from the eye.
+        let mut highlight = |material: GpuMaterial, repeats: f32| {
+            let mut scene = Scene::new(&[upright_square()]);
+            scene.materials = vec![GpuMaterial { normal_map: normal.into(), uv_scale: [repeats; 2], ..material }];
+            scene.instance_materials = vec![0];
+            scene.add(BIN_OPAQUE, 0, Vec3::NEG_Z * 2.0, Quat::IDENTITY, Vec3::ONE);
+            everything_first(&mut scene);
+            let mut loaded = rig.load(&scene);
+            let image = shade(&mut rig, &mut loaded, &flat_view(2.0, [1024, 1024]));
+            assert_eq!(image.covered(), 1024 * 1024);
+            [0.0f32, 5.0, 10.0, 15.0].map(|degrees| {
+                let half = Vec3::new(degrees.to_radians().sin(), 0.0, degrees.to_radians().cos());
+                let light = Vec3::new((2.0 * degrees).to_radians().sin(), 0.0, (2.0 * degrees).to_radians().cos());
+                let sent = image.normal.iter().zip(&image.params).map(|(n, params)| {
+                    // `lobe` of shade.wgsl without the colour.
+                    let (nl, nv, nh) = (n.dot(light).max(0.0), n.z.max(1e-3), n.dot(half).max(0.0));
+                    let a2 = (params.x * params.x).max(0.002).powi(2);
+                    let d = nh * nh * (a2 - 1.0) + 1.0;
+                    let lit = nl * (nv * nv * (1.0 - a2) + a2).sqrt() + nv * (nl * nl * (1.0 - a2) + a2).sqrt();
+                    f64::from(a2 / (std::f32::consts::PI * d * d) * 0.5 / lit.max(1e-5) * nl)
+                });
+                sent.sum::<f64>() / f64::from(1024 * 1024)
+            })
+        };
+        for (strength, polished) in [(1.0, 0.26), (0.5, 0.26), (1.0, 0.5)] {
+            let bare = GpuMaterial { roughness: polished, normal_scale: strength, ..Default::default() };
+            let kept = GpuMaterial { orm_map: lost.into(), ..bare };
+            let near = highlight(kept, 1.0);
+            for repeats in [16.0, 64.0] {
+                let share = |far: [f64; 4]| [0, 1, 2, 3].map(|at| far[at] / near[at]);
+                let (far, varnish) = (share(highlight(kept, repeats)), share(highlight(bare, repeats)));
+                println!("{name}: strength {strength}, roughness {polished}, {repeats} repeats: {far:.2?} of near by, {varnish:.2?} without the map");
+                assert!(far.iter().all(|share| (0.65..1.6).contains(share)), "{name}: {far:?}");
+                assert!(varnish[0] > 1.4 * far[0], "{name}: {varnish:?}, so the plate says nothing");
+            }
+        }
+    });
+}
+
+/// Where a layer of ground has heights in alpha, green has what its bumps lose, or a roughness that is larger by it already.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn ground_is_as_rough_as_its_bumps_say() {
+    Rig::each(module_path!(), "ground_is_as_rough_as_its_bumps_say", |mut rig| {
+        let (normal, surface) = (map_handle(512, MapKind::Normal, 0), map_handle(512, MapKind::Data, 0));
+        give(&mut rig, vec![
+            (normal, painted(512, |_, _, _| [128, 128, 255, 255])),
+            (surface, painted(512, |_, _, _| [255, 204, 0, 153])),
+        ]);
+        let wide = |roughness: f32, lost: f32| (roughness.powi(4) + 2.0 * lost * lost).powf(0.25);
+        for (bumps, expected) in [(0.0, 0.3 * 0.8), (1.0, wide(0.3 * 0.8, 0.4)), (2.0, wide(0.3, 0.2))] {
+            let mut scene = Scene::new(&[upright_square()]);
+            let layer = GpuMaterial {
+                roughness: 0.3,
+                flags: MATERIAL_TRIPLANAR,
+                normal_map: normal.into(),
+                orm_map: surface.into(),
+                reserved: [0.0, bumps, 0.0, 0.0],
+                ..Default::default()
+            };
+            let ground = GpuMaterial { shader_class: CLASS_GROUND, reserved: [1.0, -1.0, -1.0, -1.0], ..Default::default() };
+            scene.materials = vec![ground, layer];
+            scene.instance_materials = vec![0];
+            scene.add(BIN_OPAQUE, 0, Vec3::NEG_Z * 2.0, Quat::IDENTITY, Vec3::ONE);
+            everything_first(&mut scene);
+            let mut loaded = rig.load(&scene);
+            let image = shade(&mut rig, &mut loaded, &flat_view(2.0, [64, 64]));
+            let found = image.params[image.at(32, 32)].x;
+            assert!((found - expected).abs() < 0.01, "{} {bumps}: {found}, not {expected}", rig.name);
+        }
+    });
+}
+
 /// Where each point was a frame ago, in 64 bits.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]

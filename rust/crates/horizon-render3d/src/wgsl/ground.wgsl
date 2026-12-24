@@ -9,8 +9,9 @@
 //   metallic                          how hard the edges are, from 0 to 1
 //   reserved                          the numbers of the layers in `materials`, and -1 for one that isn't there
 // A layer is a material as others are, with 1 / metres of a repeat in `uv_scale`, its height in the alpha of the
-// ORM map, and in `reserved.x` how much that counts. `reserved.z` is how much its colour changes over many metres, and
-// `reserved.w` is 1 if its pictures are moved about.
+// ORM map, and in `reserved.x` how much that counts. `reserved.y` says where the map keeps what `widened` takes for its
+// bumps: 1 for alpha, if the layer has no heights, 2 for green, which then has no roughness, and 0 if there is nothing to add.
+// `reserved.z` is how much its colour changes over many metres, and `reserved.w` is 1 if its pictures are moved about.
 const GROUND = 6u;
 const MATERIAL_VERTEX_MASK = 8u;
 /// A layer with less of the mask than this isn't there.
@@ -147,11 +148,13 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         }
         let layer = materials[u32(numbers[i])];
         let m = mapping_of(layer, s);
+        // Until its map has arrived nothing is lost of its bumps.
+        let plain = vec4<f32>(PLAIN.rgb, select(PLAIN.a, 1.0, layer.reserved.y == 1.0));
         var way = moves_of(layer, at);
-        var found_orm = sample_surface(layer.orm_map, m, moved(s, way.first), PLAIN);
+        var found_orm = sample_surface(layer.orm_map, m, moved(s, way.first), plain);
         if way.much > 0.0 {
             // Between two patches the higher one wins, as between two layers.
-            let other = sample_surface(layer.orm_map, m, moved(s, way.second), PLAIN);
+            let other = sample_surface(layer.orm_map, m, moved(s, way.second), plain);
             let higher = 0.25 * min(layer.reserved.x, 1.0) * (other.a - found_orm.a);
             way.much = smoothstep(-0.1, 0.1, way.much - 0.5 + higher);
             found_orm = mix(found_orm, other, way.much);
@@ -204,7 +207,10 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         }
         g.color += a * layer.base_color.rgb * painted * max(1.0 + layer.reserved.z * change, vec3<f32>(0.0));
         g.occlusion += a * orm[part_of].r;
-        g.roughness += a * layer.roughness * orm[part_of].g;
+        let bumps = layer.reserved.y;
+        let rough = layer.roughness * select(orm[part_of].g, 1.0, bumps == 2.0);
+        let kept = select(select(1.0, orm[part_of].a, bumps == 1.0), orm[part_of].g, bumps == 2.0);
+        g.roughness += a * widened(rough, kept, layer.normal_scale);
         g.metallic += a * layer.metallic * orm[part_of].b;
     }
     g.color *= select(s.color.rgb, tint, (material.flags & MATERIAL_VERTEX_MASK) != 0u);

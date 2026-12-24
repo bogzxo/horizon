@@ -63,7 +63,7 @@ struct PackedNode {
 }
 
 fn cooker() -> CookId {
-    Key::new("packed 5").cooker(&CookOptions::default()).finish()
+    Key::new("packed 7").cooker(&CookOptions::default()).finish()
 }
 
 /// A name for what a material asks for.
@@ -73,7 +73,9 @@ fn texture_key(source: &TextureSource, kind: TextureKind) -> String {
         TextureSource::Orm { occlusion, roughness, metallic } => {
             format!("{kind:?} {}|{}|{}", occlusion.as_str(), roughness.as_str(), metallic.as_str())
         }
-        TextureSource::Heights { orm, height } => format!("{kind:?} {}|{}", orm.as_str(), height.as_str()),
+        TextureSource::Heights { orm, height, normal } => {
+            format!("{kind:?} {}|{} on {}", orm.as_str(), height.as_str(), normal.as_str())
+        }
     }
 }
 

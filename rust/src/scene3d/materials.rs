@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use bytemuck::cast;
 
 use crate::assets3d::TextureKind::{Color as Colors, Data, Normal};
-use crate::assets3d::{CookId, TextureFile};
+use crate::assets3d::{CookId, Lost, TextureFile};
 use crate::components3d::{Ground3D, GroundLayer3D, Material3D};
 use crate::core::Color;
 use crate::render3d::material::PrototypePreset;
@@ -272,7 +272,7 @@ pub(super) fn textured(from: &Material3D, metres: f32, textures: &mut TextureTab
     let maps = [
         textures.named(&from.base_color_map, Colors),
         textures.named(&from.normal_map, Normal),
-        textures.named(&from.orm_map, Data),
+        from.surface_map().and_then(|source| textures.source(source, Data)),
         textures.named(&from.emissive_map, Colors),
     ];
     with_maps(material(from), maps, metres, textures, uses)
@@ -295,16 +295,21 @@ pub(super) fn ground(from: &GroundLook, textures: &mut TextureTable, uses: &mut 
     let mut ground = with_maps(to, [textures.named(mask, Data), None, None, None], 1.0, textures, uses);
     let mut layer = |from: &GroundLayer3D| {
         let base_color = glam::Vec4::from(Color::from(from.base_color).linear());
+        let lost = match from.surface_map().and_then(|source| source.lost()) {
+            None | Some(Lost::Roughness) => 0.0,
+            Some(Lost::Alpha) => 1.0,
+            Some(Lost::Green) => 2.0,
+        };
         let to = GpuMaterial {
             base_color: base_color.into(),
-            metallic: 1.0,
+            metallic: if from.orm_map.is_empty() { 0.0 } else { 1.0 },
             roughness: from.roughness,
             normal_scale: from.normal_strength,
             uv_scale: [1.0 / from.metres.abs().max(1e-3); 2],
             flags: MATERIAL_TRIPLANAR,
             reserved: [
                 if from.height_map.is_empty() { 0.0 } else { from.height },
-                0.0,
+                lost,
                 from.variation,
                 f32::from(from.scatter),
             ],

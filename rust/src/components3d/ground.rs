@@ -110,14 +110,9 @@ impl Default for GroundLayer3D {
 }
 
 impl GroundLayer3D {
-    /// The ORM map with the heights in its alpha, as the renderer wants it. Without heights it is the file as it is.
+    /// The ORM map with the heights and what the bumps do from afar, as the renderer wants it. Without both it is the file as it is.
     pub(crate) fn surface_map(&self) -> Option<TextureSource> {
-        let (orm, height) = (&self.orm_map, &self.height_map);
-        match (orm.is_empty(), height.is_empty()) {
-            (true, true) => None,
-            (false, true) => Some(TextureSource::File(orm.clone())),
-            _ => Some(TextureSource::Heights { orm: orm.clone(), height: height.clone() }),
-        }
+        TextureSource::surface(&self.orm_map, &self.height_map, &self.normal_map)
     }
 }
 

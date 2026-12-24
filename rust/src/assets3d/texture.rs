@@ -29,9 +29,48 @@ pub enum TextureSource {
     /// The red channels of three pictures become one with occlusion in red, roughness in green and metallic in
     /// blue. An empty path stands for white, so that the material's own number counts.
     Orm { occlusion: AssetPath, roughness: AssetPath, metallic: AssetPath },
-    /// A picture with occlusion, roughness and metallic, and the red channel of a second one as its alpha: how high each
-    /// spot of a layer of ground is. Without the first nothing is metal or in the shade, and without the second all is as high.
-    Heights { orm: AssetPath, height: AssetPath },
+    /// A picture with occlusion, roughness and metallic, and what else lies on the same surface.
+    ///
+    /// The red channel of `height` becomes its alpha, how high each spot of a layer of ground is. With one and without `orm`
+    /// nothing is metal or in the shade.
+    ///
+    /// `normal` is the normal map of the same material. From afar its bumps are smaller than a pixel, and what they did to the
+    /// light has to come from the roughness. [`Lost`] says where that is kept. An empty path stands for none.
+    Heights { orm: AssetPath, height: AssetPath, normal: AssetPath },
+}
+
+/// Where a cooked picture keeps how far the normals of a texel point apart. It is one less the root of what their mean lacks
+/// to a length of 1, so 1 stands for a flat surface. The largest level always has 1, close by the normal map shows them itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Lost {
+    /// In alpha.
+    Alpha,
+    /// Alpha has heights, and the roughness in green is larger by it already.
+    Roughness,
+    /// Alpha has heights, and green has no roughness, so it is there.
+    Green,
+}
+
+impl TextureSource {
+    /// `None` without a normal map.
+    pub(crate) fn lost(&self) -> Option<Lost> {
+        let Self::Heights { orm, height, normal } = self else { return None };
+        match (normal.is_empty(), height.is_empty(), orm.is_empty()) {
+            (true, ..) => None,
+            (false, true, _) => Some(Lost::Alpha),
+            (false, false, false) => Some(Lost::Roughness),
+            (false, false, true) => Some(Lost::Green),
+        }
+    }
+
+    /// The picture for the surface of a material with these maps, `None` if it needs none.
+    pub(crate) fn surface(orm: &AssetPath, height: &AssetPath, normal: &AssetPath) -> Option<Self> {
+        match (orm.is_empty(), height.is_empty() && normal.is_empty()) {
+            (true, true) => None,
+            (false, true) => Some(Self::File(orm.clone())),
+            _ => Some(Self::Heights { orm: orm.clone(), height: height.clone(), normal: normal.clone() }),
+        }
+    }
 }
 
 impl TextureSource {
@@ -42,9 +81,10 @@ impl TextureSource {
                 let named = [roughness, occlusion, metallic].into_iter().find(|path| !path.is_empty());
                 format!("{} (occlusion, roughness, metallic)", named.map_or("white", AssetPath::as_str))
             }
-            Self::Heights { orm, height } => {
-                let named = [orm, height].into_iter().find(|path| !path.is_empty());
-                format!("{} (with heights)", named.map_or("white", AssetPath::as_str))
+            Self::Heights { orm, height, normal } => {
+                let named = [orm, height, normal].into_iter().find(|path| !path.is_empty());
+                let what = if height.is_empty() { "surface" } else { "with heights" };
+                format!("{} ({what})", named.map_or("white", AssetPath::as_str))
             }
         }
     }
@@ -113,7 +153,7 @@ impl TextureFile {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) use native::{is_whole, mips, with_heights, write};
+pub(super) use native::{is_whole, keep_lost, mips, with_heights, write};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -186,6 +226,61 @@ mod native {
         Ok(mips)
     }
 
+    /// Writes how far the normals of each texel point apart into the levels of a picture that has the roughness.
+    pub fn keep_lost(
+        mips: &mut [Vec<u8>],
+        size: u32,
+        normals: &ImportedImage,
+        lost: Lost,
+        check: &dyn Fn() -> Result<(), CookFailure>,
+    ) -> Result<(), CookFailure> {
+        let failure = |e: &dyn std::fmt::Display| file_failure(Path::new(&normals.name), e.to_string());
+        let mut resizer = Resizer::new();
+        let mut resize = |from: &Picture, side: u32, filter: FilterType| {
+            let mut to = Picture::new(side, side);
+            let how = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(filter)).use_alpha(false);
+            resizer.resize_typed(from, &mut to, &how).map_err(|e| failure(&e)).map(|()| to)
+        };
+        let read = |texel: &U16x4| glam::Vec3::from_slice(&texel.0.map(|v| f32::from(v) / 32767.5 - 1.0));
+        let texels = normals.pixels.as_chunks::<4>().0.iter().map(|t| U16x4::new(t.map(|byte| u16::from(byte) * 257)));
+        let mut level =
+            Picture::from_pixels(normals.width, normals.height, texels.collect()).map_err(|e| failure(&e))?;
+        let mut side = size_for(normals.width, normals.height);
+        if (normals.width, normals.height) != (side, side) {
+            level = resize(&level, side, FilterType::CatmullRom)?;
+        }
+        // Eight bits don't give a length of exactly 1, and none of that is a bump. From here on every level is the mean of the
+        // one before, and isn't made longer again.
+        let whole = level.pixels().iter().map(|texel| {
+            let [x, y, z] = read(texel).try_normalize().unwrap_or(glam::Vec3::Z).to_array();
+            U16x4::new([x, y, z, 1.0].map(|v| ((v + 1.0) * 32767.5).round() as u16))
+        });
+        level = Picture::from_pixels(side, side, whole.collect()).map_err(|e| failure(&e))?;
+        while side > 1 {
+            check()?;
+            side /= 2;
+            level = resize(&level, side, FilterType::Bilinear)?;
+            if side >= size {
+                continue;
+            }
+            let mip = &mut mips[(size / side).ilog2() as usize];
+            for (texel, to) in level.pixels().iter().zip(mip.as_chunks_mut::<4>().0) {
+                let gone = (1.0 - read(texel).length()).clamp(0.0, 1.0);
+                let kept = ((1.0 - gone.sqrt()) * 255.0).round() as u8;
+                match lost {
+                    Lost::Alpha => to[3] = kept,
+                    Lost::Green => to[1] = kept,
+                    // As `widened` in shade.wgsl does it.
+                    Lost::Roughness => {
+                        let wide = (f32::from(to[1]) / 255.0).powi(4) + 2.0 * gone;
+                        to[1] = (wide.powf(0.25).min(1.0) * 255.0).round() as u8;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn narrow(level: &[U16x4], kind: TextureKind) -> Vec<u8> {
         // The nearest number of 8 bits.
         let plain = |value: u16| ((u32::from(value) + 128) / 257) as u8;
@@ -211,7 +306,8 @@ mod native {
         bytes
     }
 
-    /// One picture of the size of the larger, with occlusion, roughness and metallic of the one and the red of the other.
+    /// One picture of the size of the larger, with occlusion, roughness and metallic of the one and the red of the other. White
+    /// without either.
     pub fn with_heights(
         name: String,
         orm: Option<ImportedImage>,
@@ -230,7 +326,10 @@ mod native {
             let from = from.ok_or_else(|| failure(&"its size is wrong"))?;
             Ok(image::imageops::resize(&from, width, high, image::imageops::FilterType::Triangle).into_raw())
         };
-        let bare = orm.is_none();
+        let (bare, flat) = (orm.is_none(), height.is_none());
+        if bare && flat {
+            return Ok(ImportedImage { name, width: 1, height: 1, pixels: vec![255; 4] });
+        }
         let (mut pixels, height) = (fitted(orm)?, fitted(height)?);
         for (to, from) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(height.as_chunks::<4>().0) {
             to[3] = from[0];

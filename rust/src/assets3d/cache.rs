@@ -23,8 +23,9 @@ const SERVICE_VERSION: u32 = 3;
 /// alone, which [`remove_unused`] takes away when nobody has used them for long. With one name for both forms each would
 /// take the files of the other for damaged and write them again.
 ///
-/// The record of a model also gets another number when more is read from the same file, as with the bones since 3.
-pub const RECORD: &str = "record 3";
+/// The record of a model also gets another number when more is read from the same file, as with the bones since 3, or when its
+/// textures are made of others, as with the bumps in the roughness since 4.
+pub const RECORD: &str = "record 4";
 pub const LIGHT: &str = "light 2";
 /// See [`RECORD`]. A texture in blocks lies beside its picture, with its number in the extension.
 pub const BC7: &str = "2.bc7";

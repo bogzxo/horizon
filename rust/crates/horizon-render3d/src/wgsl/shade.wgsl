@@ -93,6 +93,20 @@ fn tilt(texel: vec4<f32>, strength: f32) -> vec3<f32> {
     let xy = texel.xy * 2.0 - 1.0;
     return vec3<f32>(xy * strength, sqrt(max(1.0 - dot(xy, xy), 0.0)));
 }
+/// Bumps smaller than a pixel spread the light like a rougher surface. `kept` is what the cooked map has for how far the
+/// normals of a texel point apart: one less the root of what their mean lacks to a length of 1 (Toksvig 2005).
+/// Blocks miss a value by a step or so, which alone would take the shine off something polished. That much isn't counted, and
+/// as it goes off the square nothing worth mentioning is missing from real bumps.
+fn widened(roughness: f32, kept: f32, strength: f32) -> f32 {
+    const STEP = 1.5 / 255.0;
+    let lost = max((1.0 - kept) * (1.0 - kept) - STEP * STEP, 0.0) * strength * strength;
+    let squared = roughness * roughness;
+    return min(sqrt(sqrt(squared * squared + 2.0 * lost)), 1.0);
+}
+/// The roughness of a material with a normal map, of which the ORM map keeps in alpha what is lost from afar.
+fn roughness_of(material: GpuMaterial, orm: vec4<f32>) -> f32 {
+    return widened(material.roughness * orm.g, select(1.0, orm.a, has_map(material.normal_map)), material.normal_scale);
+}
 fn mapped_normal(material: GpuMaterial, m: Mapping, s: Surface) -> vec3<f32> {
     if !has_map(material.normal_map) { return s.normal; }
     let strength = material.normal_scale;
@@ -175,9 +189,9 @@ fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
         g.color = material.base_color.rgb * s.color.rgb * sample_surface(material.base_color_map, m, s, vec4<f32>(1.0)).rgb;
         g.emissive = emitted(material, m, s);
         if kind != UNLIT {
-            let orm = sample_surface(material.orm_map, m, s, vec4<f32>(1.0)).rgb;
+            let orm = sample_surface(material.orm_map, m, s, vec4<f32>(1.0));
             g.occlusion = 1.0 + material.occlusion * (orm.r - 1.0);
-            g.roughness = material.roughness * orm.g;
+            g.roughness = roughness_of(material, orm);
             g.metallic = material.metallic * orm.b;
             g.normal = mapped_normal(material, m, s);
         }

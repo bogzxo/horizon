@@ -15,7 +15,7 @@ use super::cache::{
 use super::flatten::flatten;
 use super::packed::{PackedIndex, PackedTexture};
 use super::service::{CookStats, Lanes, Live, locked};
-use super::texture::{self, TextureFile, TextureKind, TextureSource};
+use super::texture::{self, Lost, TextureFile, TextureKind, TextureSource};
 use super::shipped::{self, open_mesh};
 use super::{AssetPath, CACHE_DIRECTORY, CookFailure, CookId, CookedMesh, Keep, Mender, MeshSource, SHARED_CACHE};
 use crate::blockout3d::shape;
@@ -465,13 +465,17 @@ impl Kitchen {
                     pixels: vec![255; 4],
                 })
             }
-            TextureSource::Heights { orm, height } => {
+            TextureSource::Heights { orm, height, .. } => {
                 let of = |path: &AssetPath| (!path.is_empty()).then(|| read(path)).transpose();
                 texture::with_heights(source.title(), of(orm)?, of(height)?)?
             }
         };
+        let normals = match source {
+            TextureSource::Heights { normal, .. } if !normal.is_empty() => Some(read(normal)?),
+            _ => None,
+        };
         live.report(0.3);
-        let made = self.cook_texture(&image, kind, live)?;
+        let made = self.cook_texture(&image, kind, normals.as_ref().zip(source.lost()), live)?;
         let from = source.clone();
         let mender = self.mender(move |kitchen, live| {
             if let Err(why) = kitchen.cook_picture(&from, kind, live) {
@@ -700,14 +704,21 @@ impl Kitchen {
         live: &Arc<Live>,
         jobs: &Lanes,
     ) -> Result<Vec<RecordedTexture>, CookFailure> {
-        let mut wanted: Vec<(usize, TextureKind)> = vec![];
+        // The picture, what it is, and the normal map whose bumps go into its roughness.
+        type Wanted = (Option<usize>, TextureKind, Option<usize>);
+        let mut wanted: Vec<Wanted> = vec![];
         // One picture can be the colour of one material and the data of another, which are two textures.
-        let mut places: HashMap<(usize, TextureKind), usize> = HashMap::new();
+        let mut places: HashMap<Wanted, usize> = HashMap::new();
         for material in materials {
+            let normal = material.normal_map.filter(|image| *image < images.len());
+            // Nobody sees on a dull surface what its bumps would add.
+            let shines = material.roughness < DULL;
             for (map, kind) in maps(material) {
-                *map = map.filter(|image| *image < images.len()).map(|image| {
-                    *places.entry((image, kind)).or_insert_with(|| {
-                        wanted.push((image, kind));
+                let image = map.filter(|image| *image < images.len());
+                let normal = normal.filter(|_| kind == TextureKind::Data);
+                *map = (image.is_some() || normal.is_some() && shines).then(|| {
+                    *places.entry((image, kind, normal)).or_insert_with(|| {
+                        wanted.push((image, kind, normal));
                         wanted.len() - 1
                     })
                 });
@@ -720,8 +731,16 @@ impl Kitchen {
         let (kitchen, images, live) = (self.clone(), Arc::new(images), live.clone());
         let (into, done) = (cooked.clone(), AtomicUsize::new(0));
         jobs.each(count, move |at| {
-            let (image, kind) = wanted[at];
-            _ = into[at].set(kitchen.cook_texture(&images[image], kind, &live));
+            let (image, kind, normal) = wanted[at];
+            let normals = normal.map(|image| (&images[image], Lost::Alpha));
+            let white = image.is_none().then(|| ImportedImage {
+                name: normals.map_or_else(String::new, |(normals, _)| format!("{} (surface)", normals.name)),
+                width: 1,
+                height: 1,
+                pixels: vec![255; 4],
+            });
+            let picture = white.as_ref().unwrap_or_else(|| &images[image.unwrap_or_default()]);
+            _ = into[at].set(kitchen.cook_texture(picture, kind, normals, &live));
             let done = done.fetch_add(1, Ordering::Relaxed) + 1;
             live.report(IMPORTED + (TEXTURES - IMPORTED) * done as f32 / count as f32);
         });
@@ -732,21 +751,28 @@ impl Kitchen {
         &self,
         image: &ImportedImage,
         kind: TextureKind,
+        normals: Option<(&ImportedImage, Lost)>,
         live: &Live,
     ) -> Result<RecordedTexture, CookFailure> {
         live.check()?;
-        let id = Key::new("texture")
-            .number(kind as u32)
-            .number(image.width)
-            .number(image.height)
-            .part(&image.pixels)
-            .finish();
-        let size = texture::size_for(image.width, image.height);
+        let mut id = Key::new("texture").number(kind as u32).number(image.width).number(image.height).part(&image.pixels);
+        let mut size = texture::size_for(image.width, image.height);
+        if let Some((normals, lost)) = normals {
+            id = id.part(b"lost 1").number(lost as u32).number(normals.width).number(normals.height).part(&normals.pixels);
+            if (image.width, image.height) == (1, 1) {
+                // It has nothing of its own to show, and one step less than the normal map is enough.
+                size = size.max(texture::size_for(normals.width, normals.height) / 2);
+            }
+        }
+        let id = id.finish();
         let file = self.texture_path(id);
         if self.has(&file) && texture::is_whole(&file, size) {
             count(&self.counts.hits);
         } else {
-            let mips = texture::mips(image, size, kind, &|| live.check())?;
+            let mut mips = texture::mips(image, size, kind, &|| live.check())?;
+            if let Some((normals, lost)) = normals {
+                texture::keep_lost(&mut mips, size, normals, lost, &|| live.check())?;
+            }
             self.save(&file, live, |out| texture::write(size, &mips, out).map_err(|e| file_failure(&file, e)))?;
             count(&self.counts.textures);
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -928,6 +954,9 @@ fn geometry_id(mesh: &TriMesh, source: &str, options: &CookOptions) -> CookId {
     let slots = mesh.slots.iter();
     slots.fold(key, |key, slot| key.part(slot.name.as_bytes()).number(slot.raster as u32)).finish()
 }
+
+/// From this roughness on a material without a picture of it gets none for its bumps.
+const DULL: f32 = 0.9;
 
 fn maps(material: &mut ImportedMaterial) -> [(&mut Option<usize>, TextureKind); 4] {
     [

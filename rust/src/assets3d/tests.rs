@@ -743,7 +743,7 @@ fn a_changed_texture_does_not_cook_the_mesh_again() {
     let third = cooked(&service, ticket).unwrap();
     assert_ne!(third.textures, second.textures);
     assert_eq!((first.id, second.id), (second.id, third.id));
-    assert_eq!((service.stats().meshes_cooked, service.stats().textures_cooked), (1, 5));
+    assert_eq!((service.stats().meshes_cooked, service.stats().textures_cooked), (1, 6), "the bumps go into the third picture");
     // And changes back, without telling anybody. The next start sees it all the same.
     project.write("art/textures/wall.png", png(4, [10, 20, 30, 255]));
     let mut service = project.service();
@@ -788,7 +788,7 @@ fn textures_are_cooked_on_their_own_too() {
     assert_eq!(wait("white", || ended(service.texture_state(ticket))).unwrap().load().unwrap().mips[9], [255; 4]);
     let mut heights = |orm: &AssetPath, height: &AssetPath| {
         let ticket = service.request_texture(
-            TextureSource::Heights { orm: orm.clone(), height: height.clone() },
+            TextureSource::Heights { orm: orm.clone(), height: height.clone(), normal: AssetPath::default() },
             TextureKind::Data,
         );
         wait("the heights", || ended(service.texture_state(ticket))).unwrap().load().unwrap().mips[0][..4].to_vec()
@@ -905,6 +905,79 @@ fn mips_are_made_for_what_a_picture_means() {
     }
     let stop = texture::mips(&every, 512, TextureKind::Data, &|| Err(CookFailure::Cancelled));
     assert!(matches!(stop, Err(CookFailure::Cancelled)));
+}
+
+/// A material's bumps are smaller than a texel in the small levels, and the picture for its roughness has what they lose.
+#[test]
+fn bumps_go_into_the_roughness() {
+    // Slopes to both sides, 45 degrees each, of which every other column has one.
+    let ridges = picture(1024, 1024, |x, _| [if x % 2 == 0 { 218 } else { 37 }, 128, 218, 255]);
+    let gone = 1.0 - 218.0f32.mul_add(2.0 / 255.0, -1.0) / (181.0f32 / 255.0).hypot(181.0 / 255.0);
+    let kept = ((1.0 - gone.sqrt()) * 255.0).round() as u8;
+    let wide = |rough: f32| (((rough / 255.0).powi(4) + 2.0 * gone).powf(0.25).min(1.0) * 255.0).round() as u8;
+    let near = |a: &[u8], b: [u8; 4]| a.iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 1);
+    let mips = |size: u32, normals: &ImportedImage, lost| {
+        let flat = picture(1, 1, |_, _| [250, 60, 20, 90]);
+        let mut mips = texture::mips(&flat, size, TextureKind::Data, &|| Ok(())).unwrap();
+        texture::keep_lost(&mut mips, size, normals, lost, &|| Ok(())).unwrap();
+        mips
+    };
+    for (lost, expected) in [
+        (Lost::Alpha, [250, 60, 20, kept]),
+        (Lost::Green, [250, kept, 20, 90]),
+        (Lost::Roughness, [250, wide(60.0), 20, 90]),
+    ] {
+        // Larger than the normal map, as large, and smaller. The largest level and those the normal map can't fill stay.
+        for (size, first) in [(2048, 2), (1024, 1), (512, 1)] {
+            let mips = mips(size, &ridges, lost);
+            for (level, mip) in mips.iter().enumerate() {
+                let expected = if level < first { [250, 60, 20, 90] } else { expected };
+                let side = size as usize >> level;
+                let middle = &mip[(side / 2 * side + side / 2) * 4..][..4];
+                assert!(near(middle, expected), "{lost:?} of {size}, level {level}: {middle:?}, not {expected:?}");
+            }
+        }
+    }
+    // A flat map loses nothing, though its bytes are no direction of exactly one unit.
+    let flat = picture(512, 512, |_, _| [128, 128, 255, 255]);
+    assert!(mips(512, &flat, Lost::Alpha).iter().skip(1).flatten().skip(3).step_by(4).all(|alpha| *alpha >= 254));
+
+    let project = Project::new();
+    let png = |image: &ImportedImage| {
+        let mut bytes = std::io::Cursor::new(vec![]);
+        let image = image::RgbaImage::from_raw(image.width, image.height, image.pixels.clone()).unwrap();
+        image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    };
+    project.write("bumps.png", png(&ridges));
+    project.write("flat.png", png(&flat));
+    project.write("rough.png", png(&picture(4, 4, |_, _| [250, 60, 20, 255])));
+    let mut service = project.service();
+    let mut cook = |orm: &str, height: &str, normal: &str| {
+        let source = TextureSource::surface(&AssetPath::new(orm), &AssetPath::new(height), &AssetPath::new(normal));
+        let ticket = service.request_texture(source.unwrap(), TextureKind::Data);
+        wait("the surface", || ended(service.texture_state(ticket))).unwrap()
+    };
+    let last = |texture: &TextureFile| texture.load().unwrap().mips.last().unwrap().clone();
+    let alone = cook("", "", "bumps.png");
+    assert_eq!(alone.size, 512, "a step less than its normal map");
+    assert!(near(&last(&alone), [255, 255, 255, kept]));
+    let both = cook("rough.png", "", "bumps.png");
+    assert!(near(&last(&both), [250, 60, 20, kept]));
+    assert!(near(&last(&cook("rough.png", "rough.png", "bumps.png")), [250, wide(60.0), 20, 250]));
+    assert!(near(&last(&cook("", "rough.png", "bumps.png")), [255, kept, 0, 250]));
+    let other = cook("rough.png", "", "flat.png");
+    assert!(other.id != both.id, "another normal map is another picture");
+    assert_eq!(cook("rough.png", "", "").load().unwrap().mips[0][..4], [250, 60, 20, 255]);
+    if HAS_BC7 {
+        // The largest level is opaque and the others aren't.
+        let blocks = both.load_bc7().unwrap();
+        let sheet = both.load().unwrap();
+        for level in [0, 1, 4] {
+            let (worst, _) = block_error(&blocks.mips[level], &sheet.mips[level], 512 >> level, false);
+            assert!(worst <= 4, "level {level} is off by {worst}");
+        }
+    }
 }
 
 #[test]
@@ -1374,7 +1447,7 @@ fn another_record_of_a_model_needs_another_number() {
     let records = project.cached("json");
     assert_eq!(records.len(), 1);
     let record = digest(&std::fs::read(&records[0]).unwrap()).to_string();
-    assert_eq!((super::cache::RECORD, &record[..16]), ("record 3", "66f56fdac5b66afa"));
+    assert_eq!((super::cache::RECORD, &record[..16]), ("record 4", "66f56fdac5b66afa"));
 }
 
 /// A wall of 20 by 3 m with windows of half a metre, the first of them `up` metres over the middle.

@@ -16,7 +16,7 @@ fn cs_glass_surface(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invo
     let m = mapping_of(material, s);
     let texel = sample_surface(material.base_color_map, m, s, vec4<f32>(1.0));
     let tint = clamp(material.base_color.rgb * s.color.rgb * texel.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-    let roughness = material.roughness * sample_surface(material.orm_map, m, s, vec4<f32>(1.0)).g;
+    let roughness = roughness_of(material, sample_surface(material.orm_map, m, s, vec4<f32>(1.0)));
     let ior = (max(material.ior, 1.0) - 1.0) * 0.5;
     textureStore(glass_color, pixel, vec4<f32>(sqrt(tint), clamp(material.opacity * texel.a, 0.0, 1.0)));
     textureStore(glass_data, pixel, vec4<u32>(octahedral(mapped_normal(material, m, s)), pack4x8unorm(vec4<f32>(roughness, ior, material.reserved.x, 0.0)), 0u, 0u));
