@@ -265,7 +265,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "shadow/passes.rs",
         "trial.rs",
     ];
-    const LOOPS: [&str; 88] = [
+    const LOOPS: [&str; 87] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -328,7 +328,6 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "while digits < 9u && value >= ten_to(digits) {",
         // Bins, slices, steps of a ray and rows of cells, which are constants.
         "for (var i = 0u; i < BINS; i++) {",
-        "for (var slice = 0u; slice < SLICES; slice++) {",
         "for (var i = 0u; i < STEPS; i++) {",
         "for (var i = 0u; i < TRACE_STEPS; i++) {",
         "for (var word = 0u; word < CELL_WORDS; word++) {",

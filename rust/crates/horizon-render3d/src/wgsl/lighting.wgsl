@@ -1,7 +1,7 @@
 // lighting.wgsl: deferred lighting (plan section 7.1). One triangle covers the view and adds to the emissive light that
 // is in the HDR image already, so nothing has to read and write that image at once. The depth test leaves out the sky.
 // Put it after common.wgsl, types.wgsl, volumes.wgsl, shadow.wgsl, froxels.wgsl, brdf.wgsl and the sky's light.wgsl.
-struct LightingInputs { gi: u32, capture: u32, pad1: u32, pad2: u32 }   // capture is 1 for a face of a cube, 2 for one of a light probe
+struct LightingInputs { gi: u32, capture: u32, tile_lamps: u32, pad: u32 }   // capture is 1 for a face of a cube, 2 for one of a light probe
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> environment: GpuEnvironment;
 @group(0) @binding(2) var<uniform> froxel: GpuFroxelView;
@@ -15,6 +15,7 @@ struct LightingInputs { gi: u32, capture: u32, pad1: u32, pad2: u32 }   // captu
 @group(0) @binding(10) var reflection_map: texture_2d<f32>;
 @group(0) @binding(13) var shadow_bits: texture_2d<u32>;             // see shadow_bits.wgsl
 @group(0) @binding(14) var<uniform> probe_volumes: ProbeVolumes;
+@group(0) @binding(15) var<storage, read> tile_lamps: array<u32>;    // the same, for 8 x 8 pixels each
 @group(1) @binding(0) var<storage, read> lights: array<GpuLight>;
 @group(1) @binding(1) var<storage, read> light_masks: array<u32>;
 @group(1) @binding(2) var brdf_table: texture_2d<f32>;
@@ -28,6 +29,10 @@ const GI_OFF = 0u; const GI_PROBES = 2u;
 const CLASS_UNLIT = 3u; const CLASS_FOLIAGE = 5u;
 const SUN_SHADOWS = 4u;
 const BRIGHTEST = 60000.0;
+/// Whether `cs_shadow_bits` lists the lamps of each tile, see trial.rs.
+const TRIAL_TILE_LAMPS = 0u;
+/// Whether the shadow on the other side of a leaf has three reads of its edge in place of sixteen, `leaf_light` there.
+const TRIAL_LEAF_LIGHT = 0u;
 
 @vertex
 fn vs_lighting(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
@@ -149,7 +154,30 @@ fn open_to(seen: Seen, slot: u32) -> f32 {
     return f32(count_of(seen.first, slot) + 2u * count_of(seen.second, slot)) / (max(seen.pixels, 1.0) * f32(LAMP_READS));
 }
 
-fn direct(p: Point, noise: vec2<f32>, seen: Seen) -> vec3<f32> {
+/// Three places of the filter for the other side of a leaf, turned by the noise of the pixel.
+fn leaf_places(noise: vec2<f32>) -> array<vec2<f32>, 3> {
+    return array<vec2<f32>, 3>(shadow_tap(1u, noise), shadow_tap(6u, noise), shadow_tap(12u, noise));
+}
+/// How much of the sun reaches the other side of a leaf.
+fn sun_behind(p: Point, noise: vec2<f32>) -> f32 {
+    if TRIAL_LEAF_LIGHT != 0u {
+        return f32(sun_taps(p.position, -p.lit.normal, environment.sun_direction, environment.sun_cos_radius, leaf_places(noise))) / f32(LAMP_READS);
+    }
+    return sun_shadow(p.position, -p.lit.normal, environment.sun_direction, environment.sun_cos_radius, noise);
+}
+
+/// The same for a lamp.
+fn lamp_behind(i: u32, p: Point, noise: vec2<f32>) -> f32 {
+    if TRIAL_LEAF_LIGHT != 0u {
+        let from_light = p.position - lights[i].position;
+        let distance = max(length(from_light), 1.0e-6);
+        return f32(local_taps(first_local_view(i), lights[i].source_radius, from_light, distance, from_light / distance, -p.lit.normal,
+            shadow_level_of_detail(p.position), sun_pixel(p.position), leaf_places(noise))) / f32(LAMP_READS);
+    }
+    return local_shadow(i, lights[i].position, lights[i].source_radius, p.position, -p.lit.normal, noise);
+}
+
+fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     let to_sun = -environment.sun_direction;
     if any(sky_light.sun > vec3<f32>(0.0)) {
@@ -161,17 +189,24 @@ fn direct(p: Point, noise: vec2<f32>, seen: Seen) -> vec3<f32> {
         if behind > 0.0 && any(p.through > vec3<f32>(0.0)) {
             var lit = 1.0;
             if (environment.flags & SUN_SHADOWS) != 0u {
-                lit = sun_shadow(p.position, -p.lit.normal, environment.sun_direction, environment.sun_cos_radius, noise);
+                lit = sun_behind(p, noise);
             }
             sum += p.through / PI * behind * sky_light.sun * lit;
         }
     }
     let words = (froxel.light_count + 31u) / 32u;
     if words == 0u { return sum; }
-    let first = froxel_of(p.position) * 32u;
+    let by_tile = TRIAL_TILE_LAMPS != 0u && inputs.tile_lamps != 0u;
+    var first = 0u;
+    if by_tile {
+        first = (pixel.y / 8u * ((textureDimensions(shadow_bits).x + 7u) / 8u) + pixel.x / 8u) * words;
+    } else {
+        first = froxel_of(p.position) * 32u;
+    }
     let far = far_inside(p.position);
     for (var word = 0u; word < words; word++) {
-        var bits = light_masks[first + word];
+        var bits = 0u;
+        if by_tile { bits = tile_lamps[first + word]; } else { bits = light_masks[first + word]; }
         var given = 0u;
         if far > 0.0 {
             given = probe_volumes.given[word >> 2u][word & 3u];
@@ -189,7 +224,7 @@ fn direct(p: Point, noise: vec2<f32>, seen: Seen) -> vec3<f32> {
                 if part <= 0.0 { continue; }
                 var lit = 1.0;
                 if slot != LAMP_OPEN {
-                    lit = local_shadow(i, lights[i].position, lights[i].source_radius, p.position, -p.lit.normal, noise);
+                    lit = lamp_behind(i, p, noise);
                 }
                 sum += p.through / PI * -dot(p.lit.normal, normalize(to_light)) * lights[i].color * part * lit;
                 continue;
@@ -288,6 +323,6 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let p = point_at(pixel);
     let kept = select(1.0, 0.0, inputs.capture == 2u && is_shade_of_lamp(p.position));
     if p.unlit { return vec4<f32>(0.0, 0.0, 0.0, kept); }
-    let light = direct(p, shadow_noise(pixel, 0u), seen_around(pixel, textureLoad(depth, pixel, 0))) + ambient(p, at.xy * view.viewport.zw);
+    let light = direct(p, pixel, shadow_noise(pixel, 0u), seen_around(pixel, textureLoad(depth, pixel, 0))) + ambient(p, at.xy * view.viewport.zw);
     return vec4<f32>(min(light, vec3<f32>(BRIGHTEST)), kept);
 }

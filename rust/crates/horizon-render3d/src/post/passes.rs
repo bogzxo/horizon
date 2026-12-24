@@ -14,7 +14,8 @@ use crate::sky::{filtering, texture_smooth};
 const STATE: &str = include_str!("state.wgsl");
 
 pub(super) const CLOSED_FORMAT: TextureFormat = TextureFormat::Rgba8Snorm;
-pub(super) const DISTANCE_FORMAT: TextureFormat = TextureFormat::R32Float;
+/// `surface_map` in gtao.wgsl.
+pub(super) const SURFACE_FORMAT: TextureFormat = TextureFormat::Rg32Uint;
 /// `Kept` in gtao.wgsl.
 pub(super) const KEPT_FORMAT: TextureFormat = TextureFormat::Rg32Uint;
 
@@ -63,7 +64,7 @@ pub const PASSES: &[PassDesc] = &[
             texture_uint(2, C),
             texture_load(3, C),
             written(4, CLOSED_FORMAT),
-            written(5, DISTANCE_FORMAT),
+            written(5, SURFACE_FORMAT),
         ]],
     ),
     compute(
@@ -75,7 +76,7 @@ pub const PASSES: &[PassDesc] = &[
             uniform::<GpuView>(9, C),
             texture_uint(2, C),
             texture_load(6, C),
-            texture_load(7, C),
+            texture_uint(7, C),
             texture_uint(10, C),
             written(11, KEPT_FORMAT),
             texture_uint(12, C),
@@ -90,7 +91,7 @@ pub const PASSES: &[PassDesc] = &[
             uniform::<GpuView>(9, C),
             texture_depth(1, C),
             texture_uint(2, C),
-            texture_load(7, C),
+            texture_uint(7, C),
             written(8, CLOSED_FORMAT),
             texture_uint(10, C),
         ]],

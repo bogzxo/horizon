@@ -31,6 +31,11 @@ const ROUGH_TO = 0.4;
 const BOXED_FROM = 0.6;
 const BOXED_TO = 0.9;
 const CLASS_UNLIT = 3u;
+const CLASS_FOLIAGE = 5u;
+/// `rough_half` in trial.rs.
+const TRIAL_ROUGH_HALF = 0u;
+/// From this roughness on what a pixel mirrors hardly differs from what the one beside it does, so every other one asks.
+const HALF_FROM = 0.15;
 const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
 
 fn depth_or_far(at: vec2<u32>) -> f32 {
@@ -159,8 +164,64 @@ fn mirrored_at(pixel: vec2<u32>) -> vec4<f32> {
     }
     return light;
 }
+/// What a pixel of the tile tells those around it. `faces` is its normal, and `depth` is 0 for one that asked for nothing.
+struct Asked { light: vec4<f32>, faces: vec3<f32>, depth: f32 }
+var<workgroup> asked: array<Asked, 64>;
+
+/// Whether a pixel may take what those around it have found. A leaf of a plant shares its surface with none of them.
+fn takes(pixel: vec2<u32>) -> bool {
+    if ((pixel.x ^ pixel.y) & 1u) == 0u { return false; }
+    let params = textureLoad(gb_params, pixel, 0);
+    return params.x >= HALF_FROM && (u32(params.a * 255.0 + 0.5) & 15u) != CLASS_FOLIAGE;
+}
+
+/// The mean of the pixels beside one that lie on its surface, or less than nothing in alpha if there are none.
+fn from_beside(pixel: vec2<u32>, local: vec2<u32>) -> vec4<f32> {
+    let z = textureLoad(depth, pixel, 0);
+    if z <= 0.0 { return vec4<f32>(0.0); }
+    let n = normal_at(pixel);
+    let distance = metres_of(z);
+    var sides = array<vec2<i32>, 4>(vec2<i32>(-1, 0), vec2<i32>(1, 0), vec2<i32>(0, -1), vec2<i32>(0, 1));
+    var sum = vec4<f32>(0.0);
+    var total = 0.0;
+    for (var i = 0u; i < 4u; i++) {
+        let at = vec2<i32>(local) + sides[i];
+        if any(at < vec2<i32>(0)) || any(at > vec2<i32>(7)) { continue; }
+        let other = asked[at.y * 8 + at.x];
+        if other.depth <= 0.0 || abs(metres_of(other.depth) - distance) > 0.02 * distance { continue; }
+        // Bumps smaller than two pixels are what makes a rough surface sparkle, so those that face another way count for less.
+        let weight = smoothstep(0.9, 0.99, dot(other.faces, n));
+        sum += other.light * weight;
+        total += weight;
+    }
+    if total < 0.5 { return vec4<f32>(0.0, 0.0, 0.0, -1.0); }
+    return sum / total;
+}
+
 @compute @workgroup_size(8, 8)
-fn cs_reflect(@builtin(global_invocation_id) id: vec3<u32>) {
-    if any(id.xy >= textureDimensions(reflections)) { return; }
-    textureStore(reflections, id.xy, mirrored_at(id.xy));
+fn cs_reflect(
+    @builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(local_invocation_id) local: vec3<u32>,
+    @builtin(local_invocation_index) index: u32,
+) {
+    let inside = all(id.xy < textureDimensions(reflections));
+    if TRIAL_ROUGH_HALF == 0u {
+        if inside { textureStore(reflections, id.xy, mirrored_at(id.xy)); }
+        return;
+    }
+    let waits = inside && takes(id.xy);
+    var light = vec4<f32>(0.0);
+    var tells = Asked(light, vec3<f32>(0.0), 0.0);
+    if inside && !waits {
+        light = mirrored_at(id.xy);
+        tells = Asked(light, normal_at(id.xy), textureLoad(depth, id.xy, 0));
+    }
+    asked[index] = tells;
+    workgroupBarrier();
+    if !inside { return; }
+    if waits {
+        light = from_beside(id.xy, local.xy);
+        if light.a < 0.0 { light = mirrored_at(id.xy); }
+    }
+    textureStore(reflections, id.xy, light);
 }

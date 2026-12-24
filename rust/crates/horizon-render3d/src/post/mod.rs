@@ -52,7 +52,7 @@ struct Images {
 
 struct Occlusion {
     raw: Target,
-    distance: Target,
+    surface: Target,
     /// What the frames before have found, and this one.
     kept: [Target; 2],
     whole: Target,
@@ -276,7 +276,7 @@ impl Post {
                 (2, normal.clone()),
                 (3, Texture(&targets.hzb.view)),
                 (4, Texture(&o.raw.view)),
-                (5, Texture(&o.distance.view)),
+                (5, Texture(&o.surface.view)),
                 (9, uniform.clone()),
             ];
             make(OCCLUSION, &first)
@@ -287,7 +287,7 @@ impl Post {
                     (0, given.clone()),
                     (2, normal.clone()),
                     (6, Texture(&o.raw.view)),
-                    (7, Texture(&o.distance.view)),
+                    (7, Texture(&o.surface.view)),
                     (9, uniform.clone()),
                     (10, Texture(&o.kept[1 - written].view)),
                     (11, Texture(&o.kept[written].view)),
@@ -297,7 +297,7 @@ impl Post {
                     (0, given.clone()),
                     (1, depth.clone()),
                     (2, normal.clone()),
-                    (7, Texture(&o.distance.view)),
+                    (7, Texture(&o.surface.view)),
                     (8, Texture(&o.whole.view)),
                     (9, uniform.clone()),
                     (10, Texture(&o.kept[written].view)),
@@ -505,7 +505,7 @@ impl Images {
         let half = size.map(|v| v.div_ceil(2));
         let occlusion = gtao.then(|| Occlusion {
             raw: target("GTAO", half, CLOSED_FORMAT),
-            distance: target("GTAO distance", half, DISTANCE_FORMAT),
+            surface: target("GTAO surfaces", half, SURFACE_FORMAT),
             kept: [(); 2].map(|_| target("GTAO over the frames", half, KEPT_FORMAT)),
             whole: target("occlusion", size, CLOSED_FORMAT),
         });

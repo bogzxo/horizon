@@ -105,6 +105,48 @@ pub static LAMP_CONTACT: Switch = Switch::new(
     1.0,
     "TRIAL_LAMP_CONTACT",
 );
+pub static TILE_LAMPS: Switch = Switch::new(
+    "tile_lamps",
+    "Lamps that lighting goes over. 0 all that reach a froxel, 160 pixels wide, 1 those whose light can arrive in 8 x 8 pixels",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_TILE_LAMPS",
+);
+pub static SHARED_LAMPS: Switch = Switch::new(
+    "shared_lamps",
+    "1 lets two neighbouring pixels share the shadows of the lamps with less than a tenth of the light. 0 each asks for all",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_SHARED_LAMPS",
+);
+pub static LEAF_LIGHT: Switch = Switch::new(
+    "leaf_light",
+    "Shadow on the far side of a leaf that light comes through. 0 up to 25 reads, 1 up to 7",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_LEAF_LIGHT",
+);
+pub static GTAO_ONCE: Switch = Switch::new(
+    "gtao_once",
+    "Soft shading. 1 reads the normals of the half-size texels from one image that its first pass leaves, 0 finds them anew each time",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_GTAO_ONCE",
+);
+pub static GTAO_OPEN: Switch = Switch::new(
+    "gtao_open",
+    "Soft shading. 1 looks only half as far around where nothing closes off a whole tile of 16 x 16 pixels, 0 looks everywhere",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_GTAO_OPEN",
+);
+pub static ROUGH_HALF: Switch = Switch::new(
+    "rough_half",
+    "Reflections. 1 lets every other pixel of a surface that isn't smooth take what those beside it have found, 0 each pixel asks",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_ROUGH_HALF",
+);
 pub static FADE: Switch = Switch::new(
     "fade",
     "Far plants go over from one level of detail to the next while its error grows by this part. 0 changes at once",
@@ -154,7 +196,7 @@ pub(crate) fn our_module(device: &wgpu::Device, shader: wgpu::ShaderModuleDescri
 }
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 19] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &FADE, &FOLLOW, &WIND_STRENGTH,
+pub static ALL: [&Switch; 25] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &TILE_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &FADE, &FOLLOW, &WIND_STRENGTH,
     &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &COUNTED];
 
 /// Goes up with each change after which shaders have to be compiled again.

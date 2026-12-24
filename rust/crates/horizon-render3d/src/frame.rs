@@ -215,8 +215,8 @@ pub struct Passes {
     pub glass: glass::Glass,
     pub grass: grass::Grass,
     pub debug: debug::Debug,
-    /// Of the shaders of light, post and light probes, for `renew`.
-    prints: [u64; 3],
+    /// Of the shaders of light, post, light probes and reflections, for `renew`.
+    prints: [u64; 4],
 }
 
 impl Passes {
@@ -241,7 +241,7 @@ impl Passes {
             glass: glass::Glass::new(gpu),
             grass: grass::Grass::new(gpu),
             debug: debug::Debug::new(gpu),
-            prints: [light::PASSES, post::PASSES, gi::PASSES].map(crate::trial::print),
+            prints: [light::PASSES, post::PASSES, gi::PASSES, probe::PASSES].map(crate::trial::print),
         }
     }
 
@@ -265,7 +265,7 @@ impl Passes {
     /// Makes the passes again whose shaders are others than they were, see [`trial`](crate::trial). The other passes take new
     /// shaders only when the program starts.
     pub(crate) fn renew(&mut self, gpu: &Gpu) {
-        let now = [light::PASSES, post::PASSES, gi::PASSES].map(crate::trial::print);
+        let now = [light::PASSES, post::PASSES, gi::PASSES, probe::PASSES].map(crate::trial::print);
         let was = std::mem::replace(&mut self.prints, now);
         if now[0] != was[0] {
             self.light = light::Light::new(gpu);
@@ -275,6 +275,9 @@ impl Passes {
         }
         if now[2] != was[2] {
             self.gi.renew();
+        }
+        if now[3] != was[3] {
+            self.probe.renew();
         }
     }
 
