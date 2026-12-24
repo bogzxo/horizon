@@ -25,6 +25,7 @@ use crate::{LightProbeVolume, LightStore, PageJobs};
 /// Goes up when the same scene gives other light than before, or the file has another layout.
 const VERSION: u32 = 9;
 const MAGIC: [u8; 8] = *b"HLIGHT\0\0";
+const LAMPS_MAGIC: [u8; 8] = *b"HLAMPS\0\0";
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
@@ -164,12 +165,16 @@ pub fn lamps_name(volume: &LightProbeVolume, environment: &GpuEnvironment) -> Ve
     name
 }
 
-/// That list as a file, and back.
+/// That list as a file, and back. One of another version is as good as none.
 fn lamps_file(lamps: &[GpuLight]) -> Vec<u8> {
-    bytemuck::cast_slice(lamps).to_vec()
+    let start = [LAMPS_MAGIC.as_slice(), &VERSION.to_le_bytes(), &(lamps.len() as u32).to_le_bytes()].concat();
+    [&start, bytemuck::cast_slice(lamps)].concat()
 }
 pub fn lamps_of(file: &[u8]) -> Vec<GpuLight> {
-    if file.len().is_multiple_of(size_of::<GpuLight>()) { bytemuck::pod_collect_to_vec(file) } else { vec![] }
+    let Some((start, lamps)) = file.split_at_checked(16) else { return vec![] };
+    let count = u32::from_le_bytes([start[12], start[13], start[14], start[15]]) as usize;
+    let ours = start[..8] == LAMPS_MAGIC && start[8..12] == VERSION.to_le_bytes();
+    if ours && lamps.len() == count * size_of::<GpuLight>() { bytemuck::pod_collect_to_vec(lamps) } else { vec![] }
 }
 
 /// Whether the light in a file has nothing left to do.
@@ -409,6 +414,22 @@ mod tests {
         assert_ne!(first, name(&volume, &noon, &[lamp(6.9)]));
         assert_eq!(first, name(&volume, &noon, &[lamp(7.1)]));
         assert_ne!(name(&volume, &noon, &[lamp(3.0)]), name(&volume, &noon, &[lamp(3.5)]));
+    }
+
+    #[test]
+    fn a_list_of_lamps_of_another_version_is_none() {
+        let lamp = |x: f32| GpuLight { position: [x, 1.0, 1.0], range: 4.0, ..Zeroable::zeroed() };
+        for lamps in [vec![], vec![lamp(1.0), lamp(2.0)]] {
+            let file = lamps_file(&lamps);
+            assert_eq!(lamps_of(&file), lamps);
+            for byte in [0, 8] {
+                let mut other = file.clone();
+                other[byte] ^= 1;
+                assert_eq!(lamps_of(&other), []);
+            }
+            assert_eq!(lamps_of(&file[..file.len() - 1]), []);
+        }
+        assert_eq!(lamps_of(&[]), []);
     }
 
     #[test]
