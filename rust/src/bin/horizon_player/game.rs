@@ -243,7 +243,12 @@ impl Player {
             say(&printed);
         }
         if host.take_quit() {
-            ctx.commands.exit();
+            if host.is_debugged() {
+                self.way.ending = Some(Ending::Game);
+                ctx.commands.request_frame();
+            } else {
+                ctx.commands.exit();
+            }
         } else if let Some(change) = host.take_scene() {
             self.way.next = Some(Next::begin(change, &self.assets, &self.way));
             ctx.commands.request_frame();
@@ -350,7 +355,9 @@ impl Scene2DApp for Player {
         self.way.gone = true;
         if let Some(host) = &self.gameplay {
             let mut host = host.borrow_mut();
-            host.leave_scene(ctx.world);
+            if !std::mem::take(&mut self.way.left) {
+                host.leave_scene(ctx.world);
+            }
             say(&host.take_output());
         }
     }
@@ -369,7 +376,29 @@ impl Scene2DApp for Player {
         }
     }
 
+    /// With a debugger the scripts say goodbye while there still is a picture, as it may stop them there. Who asks once
+    /// more doesn't want to wait for that.
+    #[cfg(feature = "scripting")]
+    fn close_requested(&mut self, ctx: &mut Scene2DContext<'_>) -> bool {
+        let is_debugged = self.gameplay.as_ref().is_some_and(|host| {
+            let host = host.borrow();
+            host.is_debugged() && !host.is_stopped()
+        });
+        if !is_debugged || matches!(self.way.ending, Some(Ending::Game)) {
+            return true;
+        }
+        self.way.ending = Some(Ending::Game);
+        // A paused game has no ticks, and it is in one that the end goes on.
+        ctx.commands.set_paused(false);
+        ctx.commands.request_frame();
+        false
+    }
+
     fn fixed_update(&mut self, ctx: &mut Scene2DContext<'_>, dt: f32) {
+        #[cfg(feature = "scripting")]
+        if self.way.ending.is_some() {
+            return self.go_on_ending(ctx);
+        }
         #[cfg(feature = "scripting")]
         if let Some(gameplay) = self.gameplay.clone()
             && self.way.next.is_none()
@@ -503,6 +532,17 @@ struct Way {
     replaced: bool,
     /// Whether that has happened.
     gone: bool,
+    /// What the scripts are held in by a debugger, or may be.
+    ending: Option<Ending>,
+    /// Whether the scripts have left this scene already, ahead of the change.
+    left: bool,
+}
+
+/// What ends while a debugger looks on. The scene stays in the picture and nothing in it moves until its scripts are done.
+#[cfg(feature = "scripting")]
+enum Ending {
+    Scene(SceneChange, Box<Opened>),
+    Game,
 }
 
 /// A scene that a script asked for. The one before stays in the picture while this one is read, without its scripts.
@@ -577,6 +617,37 @@ impl Player {
             Ok(opened) => opened,
             Err(error) => return complain(&format!("{} can't be shown, the game stays where it is: {error}", change.path)),
         };
+        if self.gameplay.as_ref().is_some_and(|host| host.borrow().is_debugged()) {
+            self.way.ending = Some(Ending::Scene(change, Box::new(opened)));
+            return ctx.commands.request_frame();
+        }
+        self.replace(ctx, change, opened);
+    }
+
+    /// Lets the scripts of a scene or a game do what they end with, as far as the debugger allows it. While it holds them
+    /// this is asked again whenever it lets go.
+    fn go_on_ending(&mut self, ctx: &mut Scene2DContext<'_>) {
+        let (Some(ending), Some(host)) = (self.way.ending.take(), self.gameplay.clone()) else { return };
+        let mut host = host.borrow_mut();
+        let is_over = match &ending {
+            Ending::Scene(..) => host.leave_scene(ctx.world),
+            Ending::Game => host.end_game(ctx.world, LAST_WORDS),
+        };
+        say(&host.take_output());
+        if !is_over {
+            self.way.ending = Some(ending);
+            return self.hold(ctx);
+        }
+        match ending {
+            Ending::Scene(change, opened) => {
+                self.way.left = true;
+                self.replace(ctx, change, *opened);
+            }
+            Ending::Game => ctx.commands.exit(),
+        }
+    }
+
+    fn replace(&mut self, ctx: &mut Scene2DContext<'_>, change: SceneChange, opened: Opened) {
         let seconds = change.fade.unwrap_or(FADE);
         let transition = if seconds > 0.0 && seconds.is_finite() {
             Some(SceneTransition::fade(seconds))

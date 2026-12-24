@@ -174,7 +174,12 @@ impl LocalBridge {
                             engine.time_scale = scale;
                         }
                     }
-                    Control::Stop => engine.exit(),
+                    // Like the button of the window, so a game that has something left to do may do it first.
+                    Control::Stop => {
+                        if engine.close_requested() {
+                            engine.exit();
+                        }
+                    }
                     #[cfg(feature = "audio")]
                     Control::Mute => {
                         let mute = value
