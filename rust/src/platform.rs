@@ -1524,7 +1524,21 @@ pub(crate) fn apply_window_commands(
             let _ = window.set_cursor_grab(CursorGrabMode::None);
             false
         };
-        window.set_cursor_visible(!grabbed);
+        if cfg!(not(target_arch = "wasm32")) {
+            window.set_cursor_visible(!grabbed);
+            c.has_pointer = grabbed;
+        }
+    }
+    // A browser gives the mouse later or not at all, and takes it back without asking.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let locked = web_sys::window()
+            .and_then(|page| page.document())
+            .is_some_and(|document| document.pointer_lock_element().is_some());
+        if locked != c.has_pointer {
+            window.set_cursor_visible(!locked);
+            c.has_pointer = locked;
+        }
     }
     if let Some(text) = c.copy.take() {
         clipboard.set_text(text);

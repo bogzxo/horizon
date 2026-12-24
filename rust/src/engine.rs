@@ -529,6 +529,9 @@ pub struct SceneCommands {
     /// `cursor` (see `route_caption`).
     pub(crate) edge_cursor: Option<winit::window::CursorIcon>,
     pub(crate) grab: Option<bool>,
+    /// Whether the window has the mouse locked, as far as the platform said.
+    pub(crate) has_pointer: bool,
+    tick_rate: Option<u32>,
     pub(crate) copy: Option<String>,
     pub(crate) last_copied: Option<String>,
     pub(crate) ime: Option<bool>,
@@ -763,6 +766,11 @@ impl SceneCommands {
     pub fn hold_step(&mut self) {
         self.hold = true;
     }
+    /// How many fixed steps a second has from the next frame on. A scene that brings its own asks for it in
+    /// `initialize`.
+    pub fn set_tick_rate(&mut self, hz: u32) {
+        self.tick_rate = Some(hz.max(1));
+    }
     /// Asks to close the window. The scene's `close_requested` can veto it,
     /// unlike `exit`.
     pub fn close(&mut self) {
@@ -855,6 +863,11 @@ impl SceneCommands {
     }
     pub fn grab_pointer(&mut self, yes: bool) {
         self.grab = Some(yes)
+    }
+    /// Whether the window has the mouse locked now. Asking for it with [`grab_pointer`](Self::grab_pointer) is not
+    /// always enough. A browser gives it only after a click, and takes it back when Escape is pressed.
+    pub fn has_pointer(&self) -> bool {
+        self.has_pointer
     }
     pub fn copy_text(&mut self, text: impl Into<String>) {
         let text = text.into();
@@ -1065,6 +1078,9 @@ pub trait Scene: Any {
     }
     fn initialize(&mut self, _ctx: &mut SceneContext<'_>) {}
     fn on_shown(&mut self, _ctx: &mut SceneContext<'_>) {}
+    /// Another scene takes this one's place next. Nothing of the other one exists yet, and this one has already
+    /// been drawn for the last time.
+    fn on_replacing(&mut self, _ctx: &mut SceneContext<'_>) {}
     fn on_suspended(&mut self, _ctx: &mut SceneContext<'_>) {}
     fn on_resumed(&mut self, _ctx: &mut SceneContext<'_>) {}
     fn on_left(&mut self, _ctx: &mut SceneContext<'_>) {}
@@ -1253,6 +1269,10 @@ impl Default for GameEngine {
         Self::new(EngineConfig::default())
     }
 }
+fn steps_of(config: &EngineConfig) -> FixedStepAccumulator {
+    FixedStepAccumulator::new(1. / config.physics_hz.max(1) as f64).with_max_steps(config.max_catch_up.max(1))
+}
+
 impl GameEngine {
     pub fn new(config: EngineConfig) -> Self {
         Self::new_with_render_scale(config, None)
@@ -1272,8 +1292,7 @@ impl GameEngine {
             |message| crate::capture::log(&message),
         );
         let [w, h] = config.window.size;
-        let physics = FixedStepAccumulator::new(1. / config.physics_hz.max(1) as f64)
-            .with_max_steps(config.max_catch_up.max(1));
+        let physics = steps_of(&config);
         let mut inactive = InputState::default();
         inactive.focused = false;
         let mut resources = Resources::default();
@@ -1587,7 +1606,8 @@ impl GameEngine {
             },
         )
     }
-    pub(crate) fn finish_scenes(&mut self) {
+    /// Lets go of all scenes, as at the end of the program. Only whoever ticks the engine himself calls it.
+    pub fn finish_scenes(&mut self) {
         while let Some(layer) = self.scenes.layers.pop() {
             self.retire(layer);
         }
@@ -1753,6 +1773,12 @@ impl GameEngine {
             Some(layer)
         }
     }
+    fn say_replacing(&mut self) {
+        if !self.scenes.layers.is_empty() {
+            let (scene, mut ctx) = self.context_at(self.scenes.depth(), false);
+            scene.on_replacing(&mut ctx);
+        }
+    }
     fn apply(&mut self, change: Change) {
         self.apply_timed(change, 0.);
     }
@@ -1800,12 +1826,14 @@ impl GameEngine {
                 returned = true;
             }
             Change::Reset(scene) => {
+                self.say_replacing();
                 // Keep assets shared with the new scene alive until it has finished setup.
                 reset_layers = std::mem::take(&mut self.scenes.layers);
                 let layer = self.new_layer(scene);
                 self.scenes.layers.push(layer);
             }
             Change::Replace(scene) => {
+                self.say_replacing();
                 previous = self.scenes.layers.pop();
                 let layer = self.new_layer(scene);
                 self.scenes.layers.push(layer);
@@ -2047,6 +2075,12 @@ impl GameEngine {
             crate::loading::pump_engine(self);
         });
         self.changes(dt);
+        if let Some(hz) = self.scenes.commands.tick_rate.take()
+            && hz != self.config.physics_hz
+        {
+            self.config.physics_hz = hz;
+            self.physics = steps_of(&self.config);
+        }
         if let Some(paused) = self.scenes.commands.pause_request.take() {
             self.scenes.paused = paused;
         }

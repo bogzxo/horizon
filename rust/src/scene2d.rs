@@ -33,6 +33,8 @@ pub trait Scene2DApp: 'static {
     fn on_shown(&mut self, _ctx: &mut Scene2DContext<'_>) {}
     fn on_hidden(&mut self, _ctx: &mut Scene2DContext<'_>) {}
     fn on_exit(&mut self, _ctx: &mut Scene2DContext<'_>) {}
+    /// Another scene takes this one's place next, see [`Scene::on_replacing`].
+    fn on_replacing(&mut self, _ctx: &mut Scene2DContext<'_>) {}
     /// The window asked to close. Return false, or call `commands.veto_close()`, to refuse.
     fn close_requested(&mut self, _ctx: &mut Scene2DContext<'_>) -> bool {
         true
@@ -385,6 +387,11 @@ impl<A: Scene2DApp> Scene for Scene2D<A> {
         self.visible = true;
         let mut sctx = ctx!(self, ctx, 0.0, 1.0);
         self.app.on_shown(&mut sctx);
+    }
+
+    fn on_replacing(&mut self, ctx: &mut SceneContext<'_>) {
+        let mut sctx = ctx!(self, ctx, 0.0, 1.0);
+        self.app.on_replacing(&mut sctx);
     }
 
     // A scene suspended under another may still be drawn, see `SceneBelow`. Only the
