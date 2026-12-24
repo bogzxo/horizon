@@ -5,8 +5,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use glam::{Affine3A, Quat, Vec2, Vec3};
 
-use super::cache::{Digests, Key, digest, save};
+use super::cache::{Digests, digest, save};
 use super::flatten::flatten;
+use super::key::Key;
 use super::kitchen::Kitchen;
 use super::light::LightCache;
 use super::service::Live;
@@ -16,7 +17,7 @@ use crate::blockout3d::csg::{BlockPart, CsgOperation};
 use crate::components3d::{Collider3D, ColliderShape3D, NaniteMesh3D};
 use crate::core::threading::WorkScheduler;
 use crate::physics3d::{Filter, Physics3D};
-use crate::render3d::LightStore;
+use crate::render3d::{KeptLight, LightStore};
 use crate::render3d::api::{CookedTexture, TextureFormat3D};
 use crate::render3d::nanite::format::hash_matches;
 use crate::render3d::nanite::gpu::PAGE_BYTES;
@@ -444,7 +445,7 @@ fn files_in_another_form_are_left_alone() {
     others.iter().for_each(|file| std::fs::write(file, "another form").unwrap());
 
     let cache = LightCache::new(&project.0);
-    assert_eq!(cache.load(b"noon"), None);
+    assert_eq!(cache.load(b"noon"), KeptLight::Missing);
     cache.save(b"noon", vec![1, 2, 3]);
     let (first, _) = cook();
     assert_eq!((first.hits, first.imported), (0, 1));
@@ -452,7 +453,7 @@ fn files_in_another_form_are_left_alone() {
     // Each finds its own the next time.
     let (second, _) = cook();
     assert_eq!((second.hits, second.imported, second.meshes_cooked, second.textures_cooked), (1, 0, 0, 0));
-    assert_eq!(cache.load(b"noon"), Some(vec![1, 2, 3]));
+    assert_eq!(cache.load(b"noon"), KeptLight::There(vec![1, 2, 3]));
     assert!(of_others());
 
     // When nobody uses the other version any more its files go, and ours stay.
@@ -1022,7 +1023,7 @@ fn blocks_look_like_the_picture_and_are_made_once() {
             assert!(mean < 12.0, "{name}, level {level}: {mean:.2} on average");
         }
         // The next start finds it. A file that was cut short is made again.
-        let kept = file.file.with_extension(super::cache::BC7);
+        let kept = file.file.with_extension(super::key::BC7);
         let bytes = std::fs::read(&kept).unwrap();
         assert!(bytes.starts_with(&made.mips.concat()));
         std::fs::remove_file(&file.file).unwrap();
@@ -1162,7 +1163,7 @@ fn textures_grow_and_shrink_with_what_is_seen() {
     // The cooker makes the blocks of the small levels, and a larger one is made when it is wanted.
     let plain = near.load().unwrap();
     super::blocks::begin(&near, &plain.mips).unwrap();
-    let kept = near.file.with_extension(super::cache::BC7);
+    let kept = near.file.with_extension(super::key::BC7);
     // A checksum for each of the 12 levels is at the end.
     let length = || std::fs::metadata(&kept).unwrap().len() - 12 * 8;
     assert_eq!(length(), fresh.mips.concat().len() as u64);

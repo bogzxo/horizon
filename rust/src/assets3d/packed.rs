@@ -2,14 +2,17 @@
 //! player needs neither the models nor the time to cook them.
 
 use std::collections::BTreeMap;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
 use glam::Affine3A;
 use serde::{Deserialize, Serialize};
 
-use super::cache::Key;
+use super::key::Key;
 use super::texture::{TextureFile, TextureKind, TextureSource};
-use super::{AssetPath, CACHE_DIRECTORY, CookId, CookedMesh, MeshSource};
+#[cfg(not(target_arch = "wasm32"))]
+use super::CACHE_DIRECTORY;
+use super::{AssetPath, CookId, CookedMesh, MeshSource};
 use crate::blockout3d::BlockKey;
 use crate::blockout3d::csg::BlockTree;
 use crate::render3d::nanite::mesh3d::import::{ImportedMaterial, ImportedNode, ModelOutline};
@@ -30,6 +33,33 @@ pub struct PackedIndex {
     cuts: Vec<(BlockTree, PackedMesh)>,
     textures: BTreeMap<String, PackedTexture>,
     outlines: BTreeMap<AssetPath, PackedOutline>,
+    light: Vec<PackedLight>,
+}
+
+/// The finished light of a volume of light probes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PackedLight {
+    /// All that decides about the light, as the renderer writes it.
+    #[serde(with = "bytes")]
+    pub name: Vec<u8>,
+    pub file: String,
+    /// Bytes of the file.
+    pub size: u64,
+}
+
+/// Bytes as Base64, because a list of numbers would be three times as long.
+mod bytes {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD_NO_PAD;
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&STANDARD_NO_PAD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<u8>, D::Error> {
+        STANDARD_NO_PAD.decode(String::deserialize(from)?).map_err(D::Error::custom)
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -63,7 +93,7 @@ struct PackedNode {
 }
 
 fn cooker() -> CookId {
-    Key::new("packed 5").cooker(&CookOptions::default()).finish()
+    Key::new("packed 6").cooker(&CookOptions::default()).finish()
 }
 
 /// A name for what a material asks for.
@@ -82,18 +112,23 @@ impl From<&TextureFile> for PackedTexture {
     }
 }
 
+// Browsers read an index and never write one.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 impl PackedIndex {
     pub fn new() -> Self {
         Self { cooker: Some(cooker()), ..Self::default() }
     }
 
     /// The one in a project's folder, if it has one that this cooker can use.
+    #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn read(root: &Path) -> Self {
         let text = super::shipped::read(&root.join(CACHE_DIRECTORY).join(PACKED_INDEX)).unwrap_or_default();
-        if text.is_empty() {
-            return Self::default();
-        }
-        match serde_json::from_slice(&text) {
+        if text.is_empty() { Self::default() } else { Self::parse(&text) }
+    }
+
+    /// Empty if another cooker made the files.
+    pub(crate) fn parse(text: &[u8]) -> Self {
+        match serde_json::from_slice(text) {
             Ok::<Self, _>(read) if read.cooker == Some(cooker()) => read,
             _ => {
                 crate::core::log_warning!("The cooked models were made by another version of the engine. Publish the game again.");
@@ -123,6 +158,14 @@ impl PackedIndex {
 
     pub fn add_texture(&mut self, source: &TextureSource, kind: TextureKind, texture: &TextureFile) {
         self.textures.insert(texture_key(source, kind), texture.into());
+    }
+
+    pub fn add_light(&mut self, light: PackedLight) {
+        self.light.push(light);
+    }
+
+    pub(crate) fn light(&self) -> &[PackedLight] {
+        &self.light
     }
 
     pub fn add_outline(&mut self, path: &AssetPath, outline: &ModelOutline) {
@@ -170,5 +213,18 @@ impl PackedIndex {
             skin: None,
         });
         Some(ModelOutline { nodes: nodes.collect(), parts: found.parts.clone() })
+    }
+}
+
+/// Says so if a model came with another wind than the one that is asked for.
+pub(super) fn tell_of_wind(source: &MeshSource, packed: &PackedMesh, plant: Option<PlantSway>) {
+    if let MeshSource::File(path) = source
+        && packed.plant != plant
+    {
+        let wanted = plant.map_or("wind: none".into(), |plant| {
+            format!("wind: {} sway: {}", format!("{:?}", plant.kind).to_lowercase(), plant.sway())
+        });
+        let path = path.as_str();
+        crate::core::log_warning!("{path} moves as it was packed, because no scene has it with `{wanted}`.");
     }
 }

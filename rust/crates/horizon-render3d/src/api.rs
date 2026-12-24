@@ -358,6 +358,18 @@ impl Settings3D {
             ..Self::default()
         }
     }
+
+    /// The same with no more memory than a page may count on. A browser ends a page that takes too much, on computers
+    /// without a graphics card of their own long before a game on the same computer would run out.
+    pub fn in_a_browser(self) -> Self {
+        let [width, height] = self.shadow_pool;
+        Self {
+            geometry_heap_bytes: self.geometry_heap_bytes.min(128 << 20),
+            texture_budget_bytes: self.texture_budget_bytes.min(384 << 20),
+            shadow_pool: [width.min(4096), height.min(4096)],
+            ..self
+        }
+    }
 }
 
 /// The visualisers of plan section 13.4.
@@ -494,10 +506,23 @@ pub trait PageJobs: Send + Sync {
 /// Keeps the light of light probes between two runs, also while it isn't finished. Each volume has a name of its own, which
 /// changes with the volume and with the light that reaches it. A game keeps it on the disk.
 pub trait LightStore: Send + Sync {
-    /// What was saved under this name, if anything was. Called on the render thread.
-    fn load(&self, name: &[u8]) -> Option<Vec<u8>>;
+    /// What was saved under this name. Called on the render thread, and in every frame again while the light is on its way.
+    fn load(&self, name: &[u8]) -> KeptLight;
     /// Takes the place of what had this name. Called on any thread.
     fn save(&self, name: &[u8], light: Vec<u8>);
+    /// Whether it keeps what is saved. If not, nothing is read back from the card for it.
+    fn saves(&self) -> bool {
+        true
+    }
+}
+
+/// The answer of a [`LightStore`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeptLight {
+    There(Vec<u8>),
+    /// A browser is still fetching it.
+    OnItsWay,
+    Missing,
 }
 
 impl PageJobs for Arc<WorkScheduler> {
@@ -525,6 +550,19 @@ impl PageJobs for InlineJobs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_takes_no_more_memory_than_browsers_give() {
+        for settings in [Settings3D::low(), Settings3D::balanced(), Settings3D::high()] {
+            let page = settings.clone().in_a_browser();
+            let shadows = u64::from(page.shadow_pool[0]) * u64::from(page.shadow_pool[1]) * 4;
+            assert!(page.geometry_heap_bytes + page.texture_budget_bytes + shadows <= 576 << 20);
+            // Everything else stays as it was asked for, and nothing gets more.
+            assert_eq!((page.threshold_px, page.triangle_budget), (settings.threshold_px, settings.triangle_budget));
+            assert!(page.texture_budget_bytes <= settings.texture_budget_bytes);
+        }
+        assert_eq!(Settings3D::low().in_a_browser(), Settings3D::low());
+    }
 
     #[test]
     fn a_render_world_crosses_threads() {
