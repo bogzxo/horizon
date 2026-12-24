@@ -60,6 +60,66 @@ fn grass_grows_where_the_map_says() {
     });
 }
 
+/// Far more blades than there is room for, of fields as large and as small as in a game.
+fn too_much() -> GrassField {
+    let samples = (0..151 * 151).map(|_| GrassField::sample(0.0, 1.0)).collect();
+    GrassField { origin: Vec2::splat(-75.0), size: [151; 2], samples, blades: 400.0, blade_height: 0.6, full: 20.0, reach: 150.0, ..Default::default() }
+}
+
+/// What asks for too much is thinned out evenly, and the more the more it asks for. What fits stays as it is written.
+#[test]
+fn a_field_that_asks_for_too_much_is_thinner() {
+    let camera = looking(Vec3::new(0.0, 9.0, 60.0), Vec3::new(0.0, 0.0, 0.0));
+    let of = |field: &GrassField, camera: &Camera| field.fitting(camera, SIZE, field.reach, field.full);
+    let usual = GrassField { samples: too_much().samples, size: [151; 2], ..Default::default() };
+    assert_eq!(of(&usual, &camera), usual.full, "a usual field fits");
+    let much = too_much();
+    let more = GrassField { blades: 1200.0, ..much.clone() };
+    let (much_full, more_full) = (of(&much, &camera), of(&more, &camera));
+    println!("full up to {much_full} and {more_full} m");
+    assert!(more_full > 1.0 && more_full < much_full && much_full <= much.full);
+    let small = GrassField { size: [31; 2], ..much.clone() };
+    assert_eq!(of(&small, &camera), small.full, "a small field with as many blades fits");
+    // Turning on the spot, all of them level or as steep.
+    for steep in [0.0f32, -0.4] {
+        let turned = [0.0f32, 0.7, 2.0, 4.0].map(|turn| {
+            let rotation = Quat::from_rotation_y(turn) * Quat::from_rotation_x(steep);
+            of(&more, &Camera { rotation, ..camera })
+        });
+        assert!(turned.iter().all(|full| (full - turned[0]).abs() < 0.02 * turned[0]), "it changes as the camera turns: {turned:?}");
+    }
+}
+
+/// A field that asks for too much has no squares left out, which would be other ones in each picture.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_field_that_asks_for_too_much_stands_still() {
+    Rig::each(module_path!(), "a_field_that_asks_for_too_much_stands_still", |rig| {
+        let settings = Settings3D { gtao: false, bloom: false, taa: false, ..Default::default() };
+        let mut stage = Stage::new(&rig, View3D { extent: SIZE, settings, ..Default::default() });
+        stage.world.environment = GpuEnvironment { sun_direction: [0.0, -1.0, 0.0], ambient: [1.0; 3], ..Zeroable::zeroed() };
+        let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+        let grey = GpuMaterial { base_color: [0.5, 0.5, 0.5, 1.0], roughness: 1.0, ..Default::default() };
+        stage.place(cube, Vec3::new(0.0, -0.5, 0.0), Quat::IDENTITY, Vec3::new(300.0, 1.0, 300.0), grey);
+        stage.settle(&rig);
+        let views = [([0.0, 1.6, 70.0], [0.0, 0.0, 0.0]), ([0.0, 9.0, 60.0], [0.0, 0.0, 0.0]), ([0.0, 40.0, 1.0], [0.0; 3]), ([60.0, 100.0, 60.0], [0.0; 3])];
+        for blades in [400.0, 1500.0] {
+            stage.world.grass = vec![GrassField { blades, ..too_much() }];
+            for (from, to) in views {
+                let camera = looking(from.into(), to.into());
+                (stage.world.views[0].camera, stage.world.views[0].previous) = (camera, camera);
+                let shots = [(); 2].map(|_| stage.shoot(&rig));
+                let draws: Vec<u32> = stage.buffer(&rig, &stage.passes.grass.views[0][0].draws);
+                let bundles = [draws[1], draws[5], draws[9]];
+                println!("{}: {blades} blades from {from:?}: {bundles:?} bundles", rig.name);
+                // The last square that finds no room takes its bundles off again, so a full list looks as if it had fitted.
+                assert!(bundles.iter().all(|count| u64::from(*count) + 64 < ROOM), "{}", rig.name);
+                assert!(shots[0].hdr == shots[1].hdr, "{}: it isn't the same twice", rig.name);
+            }
+        }
+    });
+}
+
 /// Blades throw no shadows, so what they take from the ground's light comes from how many there are and how low the sun is.
 #[test]
 #[ignore = "needs a GPU"]

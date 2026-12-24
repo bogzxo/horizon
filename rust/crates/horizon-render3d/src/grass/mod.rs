@@ -10,11 +10,12 @@ mod tests;
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use glam::Vec2;
+use glam::{Vec2, Vec3, Vec4, Vec4Swizzles};
+use horizon_core::log_warning;
 use horizon_nanite::gpu::GpuView;
 use wgpu::{BindGroupLayoutEntry, ShaderStages};
 
-use crate::api::RenderWorld3D;
+use crate::api::{Camera, RenderWorld3D};
 use crate::frame::FrameContext;
 use crate::late::Late;
 use crate::material::textures::map_bindings;
@@ -74,6 +75,11 @@ const EARTHS: usize = 3;
 const BUNDLE: u32 = 32;
 const ROOM: u64 = 32_768;
 const BENDS: [u32; 3] = [4, 2, 0];
+/// `BENDS` in grass.wgsl: metres from which on blades have fewer bends.
+const NEAR: [f32; 2] = [4.0, 20.0];
+/// Directions in which [`GrassField::fitting`] looks, and metres from one of its rings to the next.
+const AROUND: u32 = 48;
+const RING: f32 = 2.0;
 /// The furthest that grass can reach, in metres.
 const MOST_REACH: f32 = 200.0;
 /// Metres in which a field ends at its edge, and the largest share of its size that this may take.
@@ -177,6 +183,78 @@ impl GrassField {
         [self.origin, self.origin + size]
     }
 
+    /// `full`, or less if the blades would be more than there is room for. Then all of the field gets thinner, from afar first,
+    /// because blades grow wider and go one by one with the distance anyway. If the picking had to leave bundles out itself, it
+    /// would be other squares in each picture.
+    ///
+    /// Grass is taken to be everywhere around the camera, up to the size of the field. So the answer depends on how high the
+    /// camera is and how steep it looks down, and stays the same while it turns or walks on level ground.
+    fn fitting(&self, camera: &Camera, extent: [u32; 2], reach: f32, full: f32) -> f32 {
+        let tall = self.blade_height * 1.5;
+        // As far as a blade of a square can be from its middle, with what the wind does to it.
+        let (over, side) = (tall * 1.5, std::f32::consts::SQRT_2);
+        let wide = side * (0.5 + over);
+        let low = self.low - camera.position.y;
+        let high = low + self.range + tall;
+        // Metres down to the highest blade, or up to the lowest.
+        let away = low.max(-high).max(0.0);
+        let [first, last] = self.corners();
+        let size = last - first + 2.0;
+        let ring = |at: u32, seen: f32| {
+            let middle = (at as f32 + 0.5) * RING;
+            let nearest = Vec2::new((middle - 0.5 * RING - wide).max(0.0), away).length();
+            (nearest, seen * std::f32::consts::TAU * middle * RING)
+        };
+        let rings = (reach / RING).ceil() as u32 + 1;
+        let fits = |rings: &[(f32, f32)], full: f32| {
+            let mut sum = [0.0; 3];
+            for (nearest, squares) in rings.iter().filter(|(nearest, _)| *nearest < reach) {
+                let detail = NEAR.iter().filter(|from| *nearest >= **from).count();
+                sum[detail] += squares * (kept(*nearest, full, reach) * self.blades / BUNDLE as f32).ceil();
+            }
+            sum.iter().all(|sum| *sum <= 0.95 * ROOM as f32)
+        };
+        // The nearest squares have the most blades, so those are the ones that a small field is taken to have.
+        let rings_with = |seen: &dyn Fn(u32) -> f32| -> Vec<_> {
+            let mut left = size.x * size.y;
+            let cut = |(nearest, squares): (f32, f32)| {
+                let squares = squares.min(left);
+                left -= squares;
+                (nearest, squares)
+            };
+            (0..rings).map(|at| ring(at, seen(at))).map(cut).collect()
+        };
+        // Most fields fit even if the camera could see all around.
+        if fits(&rings_with(&|_| 1.0), full) {
+            return full;
+        }
+        let planes = crate::view::planes(camera, extent).map(Vec4::from);
+        let ahead = camera.rotation * Vec3::NEG_Z;
+        let ahead = ahead.z.atan2(ahead.x);
+        let seen = |at: u32| {
+            let there = (0..AROUND).filter(|part| {
+                let (z, x) = (ahead + *part as f32 / AROUND as f32 * std::f32::consts::TAU).sin_cos();
+                let place = Vec3::new(x, 0.0, z) * ((at as f32 + 0.5) * RING) + Vec3::Y * 0.5 * (low + high);
+                planes.iter().all(|plane| {
+                    let much = (wide + 0.5 * RING) * plane.xz().length() + 0.5 * (high - low) * plane.y.abs();
+                    plane.dot(place.extend(1.0)) >= -much
+                })
+            });
+            // Between two directions one more may begin to be seen.
+            ((there.count() + 1) as f32 / AROUND as f32).min(1.0)
+        };
+        let all = rings_with(&seen);
+        if fits(&all, full) {
+            return full;
+        }
+        let (mut few, mut many) = (0.0, full);
+        for _ in 0..12 {
+            let middle = 0.5 * (few + many);
+            *(if fits(&all, middle) { &mut few } else { &mut many }) = middle;
+        }
+        few
+    }
+
     /// Metres in which it ends at its low and high x and its low and high z. Where another one goes on it doesn't end, so a
     /// large meadow can be made of several.
     fn soft(&self, all: &[&GrassField]) -> [f32; 4] {
@@ -199,6 +277,12 @@ impl GrassField {
             if (0..8).all(|at| goes_on(along((at as f32 + 0.5) / 8.0))) { 0.0 } else { SOFT.min(across * MOST_SOFT) }
         })
     }
+}
+
+/// `kept` in grass.wgsl: the share of the blades that is there at a distance.
+fn kept(distance: f32, full: f32, reach: f32) -> f32 {
+    let end = ((distance / reach - 0.8) / 0.2).clamp(0.0, 1.0);
+    (full / distance.max(0.01)).min(1.0) * (1.0 - end * end * (3.0 - 2.0 * end))
 }
 
 /// `Field` in grass.wgsl.
@@ -226,8 +310,7 @@ struct GpuField {
 }
 
 impl GpuField {
-    /// `amount` is [`Settings3D::grass`](crate::Settings3D::grass).
-    fn new(field: &GrassField, amount: f32, soft: [f32; 4], sun_direction: [f32; 3]) -> Self {
+    fn new(field: &GrassField, reach: f32, full: f32, soft: [f32; 4], sun_direction: [f32; 3]) -> Self {
         let [r, g, b] = field.tip;
         Self {
             origin: field.origin.into(),
@@ -238,8 +321,8 @@ impl GpuField {
             blade_width: field.blade_width,
             blades: field.blades,
             size: field.size,
-            reach: field.reach.min(MOST_REACH) * amount,
-            full: field.full * amount,
+            reach,
+            full,
             root: field.root,
             slant: 1.0 / (-sun_direction[1]).max(0.1),
             tip: [r, g, b, 1.0],
@@ -289,6 +372,8 @@ pub struct Grass {
     materials: Option<([u64; 2], [wgpu::BindGroup; 2])>,
     /// By view, and then by field.
     views: Vec<Vec<Patch>>,
+    /// Whether the log has it that a field asks for too much.
+    told: bool,
 }
 
 impl Kit {
@@ -487,7 +572,16 @@ impl Grass {
                 None => patches.push(kit.patch(ctx, field)),
             }
             let patch = &patches[at];
-            let given = GpuField::new(field, amount, field.soft(&fields), ctx.world.environment.sun_direction);
+            let (reach, wanted) = (field.reach.min(MOST_REACH) * amount, field.full * amount);
+            let full = field.fitting(&ctx.view.camera, ctx.view.extent, reach, wanted);
+            if full < wanted && !self.told {
+                self.told = true;
+                log_warning!(
+                    "A field of grass asks for more blades than there is room for, so it is thinner: all {} blades of a square metre are there up to {full:.0} m and not up to {wanted:.0}. Fewer or wider `blades`, or a shorter `reach`, leave it as it is written.",
+                    field.blades
+                );
+            }
+            let given = GpuField::new(field, reach, full, field.soft(&fields), ctx.world.environment.sun_direction);
             ctx.gpu.queue.write_buffer(&patch.uniform, 0, bytemuck::bytes_of(&given));
             let args = BENDS.map(|bends| [BUNDLE * (bends * 2 + 1) * 3, 0, 0, 0]);
             ctx.gpu.queue.write_buffer(&patch.draws, 0, bytemuck::cast_slice(&args));
