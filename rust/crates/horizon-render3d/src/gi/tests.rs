@@ -1879,6 +1879,56 @@ fn the_far_end_of_a_closed_hall_does_not_shine() {
     });
 }
 
+/// A closed hall as people build them, seen from its end at the size of a game, with all light there. What the sun sends past an edge
+/// for good shows here, and in no test that holds pictures of the same hall against each other. Walls of 10 cm are only printed.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_finished_hall_is_dark() {
+    Rig::each(module_path!(), "a_finished_hall_is_dark", |rig| {
+        let size = [1280, 720];
+        let mut leaks = vec![];
+        for thick in [0.2, 0.1] {
+            // High beside the hall, low beside it, and low along it onto the far wall.
+            for [height, turn] in [[50.0, 30.0], [20.0, 0.0], [20.0, 90.0], [20.0, 270.0]] {
+                let mut paper = noon();
+                paper.sun = Some((-Vec3::from(sun_from(height, turn)), Vec3::splat(NOON)));
+                let (low, high) = (Vec3::new(-20.0, 0.0, -2.5), Vec3::new(20.0, 3.0, 2.5));
+                paper.blocks = walls(low, high, thick);
+                paper.blocks.push(block(Vec3::new(-60.0, -1.0, -60.0), Vec3::new(60.0, -0.3, 60.0), WHITE));
+                paper.volumes = vec![LightProbeVolume { spacing: 1.5, ..volume(low - 0.5, high + 0.5) }];
+                let camera = looking(Vec3::new(-19.0, 1.7, 0.0), Vec3::new(20.0, 1.5, 0.0));
+                let mut stage = paper.stage_of(&rig, camera, size);
+                let settings = &mut stage.world.views[0].settings;
+                (settings.taa, settings.auto_exposure) = (false, false);
+                stage.settle(&rig);
+                bake(&rig, &mut stage);
+                let seen = texels(&rig, &stage.targets.hdr.view);
+                let name = format!("hall_{:.0}_{height}_{turn}", thick * 100.0);
+                picture(&format!("{name}_{}", rig.name), size, &seen);
+                // Beside white walls that see nothing but the sky.
+                let by_day = paper.sky.x * WHITE.x;
+                let share = |pixel: usize| seen[pixel].dot(LUMA) / by_day;
+                let bright: Vec<_> = (0..seen.len()).filter(|pixel| share(*pixel) > HARDLY_LIT).collect();
+                let away = |pixel: usize| paper.seen(&camera, size, pixel).map_or(f32::INFINITY, |(t, ..)| t);
+                let worst = (0..seen.len()).max_by(|a, b| share(*a).total_cmp(&share(*b))).unwrap();
+                println!(
+                    "{:6} {name}: {:.2} % of a day at most, at {:?} and {:.1} m away. {} pixels are too bright, from {:.1} m on",
+                    rig.name,
+                    share(worst) * 100.0,
+                    [worst % size[0] as usize, worst / size[0] as usize],
+                    away(worst),
+                    bright.len(),
+                    bright.iter().map(|pixel| away(*pixel)).fold(f32::INFINITY, f32::min)
+                );
+                if thick > 0.15 && !bright.is_empty() {
+                    leaks.push(name);
+                }
+            }
+        }
+        assert!(leaks.is_empty(), "{leaks:?}");
+    });
+}
+
 /// A closed room whose first probes along the walls stand inside of them, in a volume that reaches far out of the house. Probes
 /// outside seem to see those in the corners, and the corners would shine until they have light.
 #[test]
