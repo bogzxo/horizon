@@ -124,6 +124,13 @@ pub static TILE_AWAY: Switch = Switch::new(
     0.35,
     "TRIAL_TILE_AWAY",
 );
+pub static LEAF_BITS: Switch = Switch::new(
+    "leaf_bits",
+    "Leaves that turn away from the sun and shine because it comes through them. 1 asks for the shadow on their other side with 9 reads, as everything else does, 0 with 25",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_LEAF_BITS",
+);
 pub static MORE_SLOTS: Switch = Switch::new(
     "more_slots",
     "With tile_list, how many lamps with shadows may reach the same place before the next one has to read its shadow while shading, with up to 25 reads. 0 is 28 of them, 1 is 58, and cones count with the room they shine into only",
@@ -424,7 +431,7 @@ pub static PARTICLE_PAST: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 59] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &FIRST_LIGHT, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_LIST, &TILE_READS, &TILE_CAREFUL, &TILE_AWAY, &MORE_SLOTS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
+pub static ALL: [&Switch; 60] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &FIRST_LIGHT, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_LIST, &TILE_READS, &TILE_CAREFUL, &TILE_AWAY, &LEAF_BITS, &MORE_SLOTS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
     &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &NEAR_THINGS, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &WALK_FRAMES, &SHARP_PAST, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST];
 
 /// Goes up with each change after which shaders have to be compiled again.
@@ -476,7 +483,7 @@ fn said(switches: impl Iterator<Item = &'static Switch>) -> String {
 /// The same, but only of those that change what light probes see. Their light is kept, and that of one setting is wrong for
 /// another.
 pub(crate) fn now_for_probes() -> String {
-    said([&NEAR_THINGS, &TILE_READS, &TILE_CAREFUL, &TILE_AWAY, &MORE_SLOTS].into_iter())
+    said([&NEAR_THINGS, &TILE_READS, &TILE_CAREFUL, &TILE_AWAY, &LEAF_BITS, &MORE_SLOTS].into_iter())
 }
 
 /// Changes when shaders have to be compiled again.

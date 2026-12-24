@@ -1407,6 +1407,7 @@ pub fn time(rig: &Rig, stage: &mut Stage, moving: bool) -> Vec<f64> {
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn a_leaf_lit_from_behind_shines() {
+    use crate::trial::{LEAF_BITS, TILE_LIST};
     Rig::each(module_path!(), "a_leaf_lit_from_behind_shines", |rig| {
         let color = Vec3::new(0.2, 0.5, 0.1);
         let shoot = |shader_class, lamps: bool| {
@@ -1433,9 +1434,12 @@ fn a_leaf_lit_from_behind_shines() {
             let hdr = stage.shoot(&rig).hdr;
             [hdr[45 * 160 + 45], hdr[45 * 160 + 115]]
         };
-        for lamps in [false, true] {
+        // Lamps, whether the bits of a pixel tell of the other side, and whether tiles or pixels write them.
+        for (lamps, bits, tiles) in [(false, 0.0, 1.0), (false, 1.0, 1.0), (false, 1.0, 0.0), (true, 0.0, 1.0)] {
+            (LEAF_BITS.set(bits), TILE_LIST.set(tiles));
             let (open, roofed) = (shoot(CLASS_FOLIAGE, lamps), shoot(CLASS_STANDARD, lamps));
-            println!("{:6} lamps {lamps}: a leaf {open:?}, anything else {roofed:?}", rig.name);
+            [&LEAF_BITS, &TILE_LIST].into_iter().for_each(|switch| switch.set(switch.usual));
+            println!("{:6} lamps {lamps}, bits {bits}, tiles {tiles}: a leaf {open:?}, anything else {roofed:?}", rig.name);
             let [a, b] = [open[0], open[1]].map(|c| c.max_element());
             assert!(a > 1.0 && b < a * 0.01, "{open:?}: light on the left, the shadow of the roof on the right");
             assert!((open[0] / open[0].y - color / color.y).abs().max_element() < 0.02, "it has the colour of the leaf");

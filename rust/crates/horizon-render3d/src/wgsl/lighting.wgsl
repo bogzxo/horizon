@@ -36,6 +36,8 @@ const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
 const TRIAL_TILE_LIST = 1u;
 /// Whether lamps have slots in the second word too, `more_slots` there.
 const TRIAL_MORE_SLOTS = 1u;
+/// Whether the bits of a leaf that turns away from the sun are those of its other side, `leaf_bits` there.
+const TRIAL_LEAF_BITS = 0u;
 /// How much of a lamp is lost where it lies outside of the cone that GTAO has found open, `cone_shadow` there.
 const TRIAL_CONE_SHADOW = 0.0;
 /// Over how much of the cosine that begins, so that the shade of small things has no hard end.
@@ -201,12 +203,12 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
         if open > 0.0 {
             sum += answer_to(p.lit, to_sun, spread) * sky_light.sun * open;
         }
-        // The other side of a leaf has a shadow of its own, and no pixel holds its bit.
+        // The other side of a leaf has a shadow of its own.
         let behind = -dot(p.lit.normal, to_sun);
         if behind > 0.0 && any(p.through > vec3<f32>(0.0)) {
             var lit = 1.0;
             if (environment.flags & SUN_SHADOWS) != 0u && !is_left_out(LEFT_SUN_SHADOW) {
-                lit = sun_behind(p, noise);
+                if TRIAL_LEAF_BITS != 0u { lit = sun_open(seen); } else { lit = sun_behind(p, noise); }
             }
             sum += p.through / PI * behind * sky_light.sun * lit;
         }

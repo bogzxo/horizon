@@ -23,6 +23,8 @@
 const SUN_SHADOWS = 4u;
 /// Whether the lamp that lights a pixel most is also kept from it by things too small for its shadow map, `near_things` in trial.rs.
 const TRIAL_NEAR_THINGS = 0u;
+/// Whether a leaf that the sun shines on from behind asks for the shadow on its other side here, `leaf_bits` in trial.rs.
+const TRIAL_LEAF_BITS = 0u;
 /// Beside the sun a lamp with a smaller part of its light needs no such shadow.
 const BESIDE_SUN = 0.05;
 /// Places in the unit disk: of the search for what throws the shadow, and of the filter.
@@ -113,6 +115,15 @@ fn sun_reads(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_
     return lit;
 }
 
+/// The way a pixel looks when it asks for the sun. What comes through a leaf arrives on its other side, and on the side that is
+/// seen the sun gives it nothing then, so nobody misses the bits of that one.
+fn sunny_side(pixel: vec2<u32>, normal: vec3<f32>) -> vec3<f32> {
+    if TRIAL_LEAF_BITS == 0u || dot(normal, environment.sun_direction) <= 0.0 { return normal; }
+    let params = textureLoad(gb_params, pixel, 0);
+    let shines = (u32(params.a * 255.0 + 0.5) & 15u) == 5u && params.z > 0.0;
+    return select(normal, -normal, shines);
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_shadow_bits(@builtin(global_invocation_id) id: vec3<u32>) {
     let pixel = id.xy;
@@ -132,10 +143,11 @@ fn cs_shadow_bits(@builtin(global_invocation_id) id: vec3<u32>) {
     let taps = ShadowTaps(tile[(place + 1u) & 15u], tile[place]);
 
     var bits = 0u;
+    let sunny = sunny_side(pixel, normal);
     if (environment.flags & SUN_SHADOWS) != 0u && any(environment.sun_color > vec3<f32>(0.0))
-        && dot(normal, environment.sun_direction) < TURNED_AWAY && !is_left_out(LEFT_SUN_SHADOW) {
+        && dot(sunny, environment.sun_direction) < TURNED_AWAY && !is_left_out(LEFT_SUN_SHADOW) {
         var places = SUN_TILE;
-        bits = sun_reads(position, normal, environment.sun_direction, environment.sun_cos_radius, places[place]) << LAMP_SUN;
+        bits = sun_reads(position, sunny, environment.sun_direction, environment.sun_cos_radius, places[place]) << LAMP_SUN;
     }
     let words = select((froxel.light_count + 31u) / 32u, 0u, is_left_out(LEFT_LAMPS | LEFT_LAMP_SHADOWS));
     if words != 0u {
