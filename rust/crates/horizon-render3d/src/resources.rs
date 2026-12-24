@@ -224,6 +224,7 @@ fn single_texel(gpu: &Gpu, label: &str, format: wgpu::TextureFormat, dimension: 
 }
 
 /// A screen-sized texture with its whole view.
+#[derive(Clone)]
 pub struct Target {
     pub texture: wgpu::Texture,
     pub view: wgpu::TextureView,

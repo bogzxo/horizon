@@ -1,5 +1,5 @@
 // turns.wgsl: the indirect light of every pixel, for which only a part of the pixels asks the probes in a frame. The others go on
-// with what the same place had in the frame before. Goes after lookup.wgsl.
+// with what the same place had in the frame before. Goes after lookup.wgsl and kept.wgsl.
 //
 // The light of probes changes slowly and is the same for a place from wherever it is seen, so light that is some frames old is
 // right. Where nothing moves, each pixel has light of its own, found at its own place. A place that wasn't seen a frame ago, or
@@ -14,25 +14,14 @@
 const TRIAL_SHARE_PART = 4u;
 /// Frames after which light is too old, at most 15. `share_age` in trial.rs.
 const TRIAL_SHARE_AGE = 8u;
-/// How far from a surface a place may be to lie on it, in parts of its distance, and in metres.
-const OFF = 0.004;
-const OFF_NEAR = 0.002;
+/// Whether pixels beside the edge of something always ask, and turns go past the places of the jitter. `share_edges` in trial.rs.
+/// A pixel there has one surface with one place of the jitter and another one with the next, and with the light of one of them for
+/// eight frames there were dark dots along edges.
+const TRIAL_SHARE_EDGES = 1u;
 
 /// Of the 16 x 16 pixels of a group, those that have to ask for themselves, one after the other. So the work is shared evenly.
 var<workgroup> left: atomic<u32>;
 var<workgroup> left_over: array<u32, 256>;
-
-/// A surface as the next frame has to know it: 16 bits of distance along the view, 12 of the normal, 4 of how old its light is.
-fn packed(distance: f32, n: vec3<f32>, age: u32) -> u32 {
-    let square = vec2<u32>(clamp((to_square(n) * 0.5 + 0.5) * 63.0 + 0.5, vec2<f32>(0.0), vec2<f32>(63.0)));
-    return (pack2x16float(vec2<f32>(min(distance, 60000.0), 0.0)) & 0xffffu) | (square.x << 16u) | (square.y << 22u) | (age << 28u);
-}
-fn packed_normal(word: u32) -> vec3<f32> {
-    let square = vec2<f32>(vec2<u32>(word >> 16u, word >> 22u) & vec2<u32>(63u)) / 63.0 * 2.0 - 1.0;
-    var n = vec3<f32>(square, 1.0 - abs(square.x) - abs(square.y));
-    n -= vec3<f32>(select(vec2<f32>(-1.0), vec2<f32>(1.0), n.xy >= vec2<f32>(0.0)) * max(-n.z, 0.0), 0.0);
-    return normalize(n);
-}
 
 fn store(pixel: vec2<u32>, s: Surface, light: vec4<f32>, age: u32) {
     textureStore(indirect, pixel, light);
@@ -61,24 +50,30 @@ fn go_on(pixel: vec2<u32>) -> bool {
     let word = textureLoad(surface_before, was, 0).x;
     let age = (word >> 28u) + 1u;
     if age >= TRIAL_SHARE_AGE { return false; }
-    // The place as the camera of the last frame saw it. What stands still must be there at that distance. The next pixel of a
-    // floor seen at a slant is much farther away and still on it, so what counts is how far it is off the surface.
-    let p = s.p + (view.camera_pos - view.prev_camera_pos);
-    let expected = (view.prev_view_proj * vec4<f32>(p, 1.0)).w;
-    let found = unpack2x16float(word).x;
-    if expected <= 0.0 || abs((found / expected - 1.0) * dot(p, s.n)) > OFF * expected + OFF_NEAR { return false; }
-    if abs(found / expected - 1.0) > 0.25 || dot(packed_normal(word), s.n) < 0.9 { return false; }
+    if !was_here(word, s.p, s.n) || (TRIAL_SHARE_EDGES != 0u && at_edge(pixel, s)) { return false; }
     store(pixel, s, textureLoad(light_before, was, 0), age);
     return true;
 }
 
-/// Whether a pixel asks in this frame. The order changes from one block of 2 x 2 to the next, or a camera that moves at the pace
-/// of the turns would carry a place past every one of them.
+/// Whether another surface begins beside a pixel.
+fn at_edge(pixel: vec2<u32>, s: Surface) -> bool {
+    let at = vec2<i32>(pixel);
+    let last = vec2<i32>(view.viewport.xy) - 1;
+    let sides = array<vec2<i32>, 4>(max(at - vec2<i32>(1, 0), vec2<i32>(0)), min(at + vec2<i32>(1, 0), last), max(at - vec2<i32>(0, 1), vec2<i32>(0)),
+        min(at + vec2<i32>(0, 1), last));
+    if any(at == vec2<i32>(0)) || any(at == last) { return false; }
+    if has_step(textureLoad(depth, sides[0], 0), s.z, textureLoad(depth, sides[1], 0))
+        || has_step(textureLoad(depth, sides[2], 0), s.z, textureLoad(depth, sides[3], 0)) { return true; }
+    let a = out_of_square(unpack2x16snorm(textureLoad(gb_normal, sides[0], 0).x));
+    let b = out_of_square(unpack2x16snorm(textureLoad(gb_normal, sides[1], 0).x));
+    let c = out_of_square(unpack2x16snorm(textureLoad(gb_normal, sides[2], 0).x));
+    let d = out_of_square(unpack2x16snorm(textureLoad(gb_normal, sides[3], 0).x));
+    return min(min(dot(a, s.n), dot(b, s.n)), min(dot(c, s.n), dot(d, s.n))) < EDGE_TURN;
+}
+
+/// Whether a pixel asks in this frame.
 fn has_turn(pixel: vec2<u32>) -> bool {
-    if TRIAL_SHARE_PART == 2u { return ((pixel.x + pixel.y + view.frame) & 1u) == 0u; }
-    let block = pixel >> vec2<u32>(1u);
-    let turn = (view.frame + block.x * 3u + block.y * 2u + ((block.x * block.y) & 1u)) & 3u;
-    return ((pixel.x & 1u) | ((pixel.y & 1u) << 1u)) == turn;
+    return turn_comes(pixel, TRIAL_SHARE_PART, select(view.frame, past_the_jitter(view.frame), TRIAL_SHARE_EDGES != 0u));
 }
 
 @compute @workgroup_size(8, 8)       // 16 x 16 pixels, 2 x 2 for each invocation

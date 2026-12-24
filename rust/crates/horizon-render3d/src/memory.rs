@@ -16,7 +16,7 @@ const OWNERS: [(&str, &[&str]); 12] = [
         "picture",
         &[
             "visibility", "depth", "G-buffer", "HDR", "motion", "occlusion", "bloom", "last picture", "3D layer", "TAA", "GTAO",
-            "indirect light", "reflections", "software", "lights that reach a pixel", "light kinds", "light masks", "lamps in a tile",
+            "indirect light", "reflections", "software", "lights that reach a pixel", "surfaces of a frame", "kept light", "no kept light", "light kinds", "light masks", "lamps in a tile",
         ],
     ),
     ("instances", &["instance", "materials", "lights", "light slots", "fixed lamps"]),

@@ -35,7 +35,7 @@ use crate::frame::FrameContext;
 use crate::light::ARRIVING;
 use crate::pass::*;
 use crate::resources::{Gpu, HDR_FORMAT, Target, storage_buffer, uniform_buffer};
-use crate::shaders::{COMMON, GI, TYPES, VOLUMES};
+use crate::shaders::{COMMON, GI, KEPT, TYPES, VOLUMES};
 use crate::sky::{GpuSkyLight, SKY_LIGHT, bind, filtering, texture_smooth};
 use crate::{GiMode, LightStore, PageJobs, RenderWorld3D};
 
@@ -143,7 +143,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 6,
-        shader: &[COMMON, TYPES, SKY_LIGHT, VOLUMES, GI, LOOKUP_TEXT, include_str!("turns.wgsl")],
+        shader: &[COMMON, TYPES, SKY_LIGHT, VOLUMES, GI, LOOKUP_TEXT, KEPT, include_str!("turns.wgsl")],
         groups: &[
             &[
                 uniform::<GpuView>(0, C),

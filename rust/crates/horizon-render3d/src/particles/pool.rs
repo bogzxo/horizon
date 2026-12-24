@@ -203,7 +203,6 @@ fn wanted(from: &Emitter, born: u32) -> u32 {
 }
 
 impl Pool {
-
     /// Goes on by a frame.
     pub fn plan(&mut self, emitters: &[Emitter]) -> Plan {
         let mut plan = Plan::default();

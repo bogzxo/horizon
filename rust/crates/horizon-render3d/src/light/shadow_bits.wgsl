@@ -58,6 +58,8 @@ const TRIAL_LAMP_CONTACT = 1u;
 /// Whether lighting gets a list of the lamps in each tile, and whether two pixels share the weak lamps, see trial.rs.
 const TRIAL_TILE_LAMPS = 0u;
 const TRIAL_SHARED_LAMPS = 0u;
+/// Whether highlights and what lies close by are only looked for in tiles that have some, `soft_tiles` there.
+const TRIAL_SOFT_TILES = 0u;
 /// A lamp with less than this part of the light at a point is shared with the pixel beside it. Its shadow's edge then has 8
 /// steps instead of 16, each of them a hundredth of the light at most.
 const SHARED_LAMP = 0.1;
@@ -81,8 +83,11 @@ fn is_covered(position: vec3<f32>, normal: vec3<f32>, along: vec3<f32>, lift: f3
     let start = position + normal * (0.5 * pixel);
     let clip_start = view.view_proj * vec4<f32>(start, 1.0);
     let clip_way = view.view_proj * vec4<f32>(-along * reach, 0.0);
-    for (var i = 0u; i < 8u; i++) {
-        let part = (f32(i) + (turns[place] + 0.5) / 16.0) / 8.0;
+    var looks = 8u;
+    // Far away the way is only a few pixels long, and more looks would see the same ones again.
+    if TRIAL_SOFT_TILES != 0u { looks = u32(clamp(reach / (2.0 * pixel), 3.0, 8.0)); }
+    for (var i = 0u; i < looks; i++) {
+        let part = (f32(i) + (turns[place] + 0.5) / 16.0) / f32(looks);
         let clip = clip_start + clip_way * part;
         if clip.w <= 0.0 || any(abs(clip.xy) >= vec2<f32>(clip.w)) { break; }
         let ndc = clip.xy / clip.w;
@@ -101,8 +106,12 @@ struct Strong { lamp: u32, lux: f32, along: vec3<f32>, distance: f32 }
 /// What the first reads of 8 x 8 pixels say, a bit a slot.
 var<workgroup> some_lit: atomic<u32>;
 var<workgroup> some_dark: atomic<u32>;
-/// The lamps whose light can arrive at one of the 8 x 8 pixels.
-var<workgroup> in_tile: array<atomic<u32>, 32>;
+/// The lamps whose light can arrive at one of the 8 x 8 pixels, for up to four such tiles, and where those of the pixel's own
+/// begin.
+var<workgroup> in_tile: array<atomic<u32>, 128>;
+var<private> own_tile: u32 = 0u;
+/// Something small keeps a lamp from one of the pixels that look first.
+var<workgroup> some_covered: atomic<u32>;
 /// What a pixel tells the one beside it: where it is, which slots it asked for, and which of those lamps reach it.
 struct Told { position: vec3<f32>, asked: u32, normal: vec3<f32>, lit: u32 }
 var<workgroup> told: array<Told, 64>;
@@ -112,6 +121,7 @@ struct Asked {
     is_there: bool, position: vec3<f32>, normal: vec3<f32>, bits: vec2<u32>, worth: f32, far_off: f32, across: f32,
     strong: Strong, second: Strong,
     first: u32, mine: u32, later: u32,   // its froxel's word in `light_masks`, the slots it asked for and those that are left
+    to_eye: vec3<f32>, roughness: f32,
 }
 
 /// How many times as strong a lamp is by its highlight, for a surface whose metal nobody knows here. Without it a lamp that
@@ -127,7 +137,7 @@ fn gloss(normal: vec3<f32>, to_eye: vec3<f32>, along: vec3<f32>, roughness: f32,
 /// Whether a leaf lies at a pixel, which takes light on both of its sides.
 fn is_leaf(params: vec4<f32>) -> bool { return (u32(params.a * 255.0 + 0.5) & 15u) == 5u; }
 
-fn note_in_tile(i: u32) { atomicOr(&in_tile[(i >> 5u) & 31u], 1u << (i & 31u)); }
+fn note_in_tile(i: u32) { atomicOr(&in_tile[(own_tile + (i >> 5u)) & 127u], 1u << (i & 31u)); }
 
 /// A lamp as a point sees it if nothing is in the way, with less than no lux if its light can't arrive there.
 fn lamp_at(i: u32, position: vec3<f32>, normal: vec3<f32>, to_eye: vec3<f32>, roughness: f32) -> Strong {
@@ -219,12 +229,13 @@ fn first_round(pixel: vec2<u32>, place: u32, places: array<vec2<f32>, 3>) -> Ask
     var strong = Strong(0u, 0.0, vec3<f32>(0.0), 0.0);
     var second = strong;
     var dark = 0u;
+    var first = 0u;
     let words = (froxel.light_count + 31u) / 32u;
     if words != 0u {
         let far = far_inside(position);
         far_off = shadow_level_of_detail(position);
         across = sun_pixel(position);
-        let first = froxel_of(position) * 32u;
+        first = froxel_of(position) * 32u;
         if TRIAL_SHARED_LAMPS != 0u {
             // How much light there would be without a shadow says which lamps are weak.
             var all = by_sun;
@@ -247,7 +258,7 @@ fn first_round(pixel: vec2<u32>, place: u32, places: array<vec2<f32>, 3>) -> Ask
                     }
                 }
             }
-            var p = Asked(true, position, normal, bits, max(worth, strong.lux * 0.05), far_off, across, strong, second, first, 0u, 0u);
+            var p = Asked(true, position, normal, bits, max(worth, strong.lux * 0.05), far_off, across, strong, second, first, 0u, 0u, to_eye, roughness);
             let arrived = by_sun + ask(&p, to_eye, roughness, far, places, 0xffffffffu, SHARED_LAMP * all, (pixel.x ^ pixel.y) & 1u);
             // Where the strong lamps are behind something a weak one may be most of the light, and then its edge shows.
             if p.later != 0u && arrived < 0.5 * all {
@@ -282,8 +293,8 @@ fn first_round(pixel: vec2<u32>, place: u32, places: array<vec2<f32>, 3>) -> Ask
                 let share = d2 / (range * range);
                 let window = max(1.0 - share * share, 0.0);
                 let color = lights[i].color;
-                let lux = max(color.x, max(color.y, color.z)) * window * window * max(-dot(normal, along), 0.0) / max(d2, 1.0e-4)
-                    * gloss(normal, to_eye, along, roughness, min(lights[i].source_radius / distance, 1.0));
+                var lux = max(color.x, max(color.y, color.z)) * window * window * max(-dot(normal, along), 0.0) / max(d2, 1.0e-4);
+                if TRIAL_SOFT_TILES == 0u { lux *= gloss(normal, to_eye, along, roughness, min(lights[i].source_radius / distance, 1.0)); }
                 if local_tap(maps, lights[i].source_radius, from_light, distance, along, normal, far_off, across, places) {
                     bits |= number_at(slot, LAMP_READS);
                 } else {
@@ -301,7 +312,89 @@ fn first_round(pixel: vec2<u32>, place: u32, places: array<vec2<f32>, 3>) -> Ask
     atomicOr(&some_lit, bits.x);
     atomicOr(&some_dark, dark);
     worth = max(worth, strong.lux * 0.05);
-    return Asked(true, position, normal, bits, worth, far_off, across, strong, second, 0u, 0u, 0u);
+    return Asked(true, position, normal, bits, worth, far_off, across, strong, second, first, 0u, 0u, to_eye, roughness);
+}
+
+/// The other reads of the lamps that light a pixel most, for the slots of which `edges` has a bit, and what lies close by. Only
+/// two lamps, so the cost of this does not grow with them.
+fn second_round(asked: Asked, edges: u32, place: u32, places: array<vec2<f32>, 3>) -> vec2<u32> {
+    var bits = asked.bits;
+    var strong = asked.strong;
+    for (var round = 0u; round < TRIAL_SOFT_LAMPS; round++) {
+        if strong.lux > asked.worth {
+            let i = strong.lamp;
+            let slot = lamp_slots[i];
+            let maps = first_local_view(i);
+            let whole = number_at(slot, LAMP_READS);
+            var lit = select(0u, LAMP_READS, (bits.x & whole.x) != 0u);
+            if (edges & whole.x) != 0u {
+                lit = local_taps(maps, lights[i].source_radius, asked.position - lights[i].position, strong.distance, strong.along,
+                    asked.normal, asked.far_off, asked.across, places);
+            }
+            // Without maps nothing was asked, and nothing missed.
+            if TRIAL_LAMP_CONTACT != 0u && lit != 0u && maps != 0u {
+                let lift = local_lift(maps, strong.distance, asked.far_off, asked.across);
+                if is_covered(asked.position, asked.normal, strong.along, lift, asked.across, place) { lit = 0u; }
+            }
+            bits = (bits & ~whole) | number_at(slot, lit);
+        }
+        strong = asked.second;
+    }
+    return bits;
+}
+
+// The same with `soft_tiles`: a few pixels look for what lies close by, then the others where one of them has found something.
+// How much a lamp mirrors only counts where its shadow has an edge, so nobody works that out elsewhere.
+
+/// Whether something small keeps the strongest lamp from a pixel.
+fn is_near_covered(asked: Asked, place: u32) -> bool {
+    if TRIAL_LAMP_CONTACT == 0u || TRIAL_SOFT_LAMPS == 0u || asked.strong.lux <= asked.worth { return false; }
+    let slot = lamp_slots[asked.strong.lamp];
+    let maps = first_local_view(asked.strong.lamp);
+    if maps == 0u || ((asked.bits.x >> slot) & 1u) == 0u { return false; }
+    let lift = local_lift(maps, asked.strong.distance, asked.far_off, asked.across);
+    return is_covered(asked.position, asked.normal, asked.strong.along, lift, asked.across, place);
+}
+
+/// The bits of a pixel once all is known, with whether something small keeps the strongest lamp from it.
+fn soft_round(asked: Asked, edges: u32, covered: bool, places: array<vec2<f32>, 3>) -> vec2<u32> {
+    var bits = asked.bits;
+    let mine = edges & ~(1u << LAMP_SUN);
+    if mine != 0u && TRIAL_SOFT_LAMPS != 0u {
+        var strong = Strong(0u, 0.0, vec3<f32>(0.0), 0.0);
+        var second = strong;
+        let far = far_inside(asked.position);
+        let words = (froxel.light_count + 31u) / 32u;
+        for (var word = 0u; word < words; word++) {
+            var here = light_masks[asked.first + word];
+            if far >= ALL_FAR { here &= ~probe_volumes.given[word >> 2u][word & 3u]; }
+            while here != 0u {
+                let i = word * 32u + firstTrailingBit(here);
+                here &= here - 1u;
+                let slot = lamp_slots[i];
+                if slot >= LAMP_SUN || ((mine >> slot) & 1u) == 0u { continue; }
+                let lamp = lamp_at(i, asked.position, asked.normal, asked.to_eye, asked.roughness);
+                if lamp.lux > strong.lux {
+                    second = strong;
+                    strong = lamp;
+                } else if lamp.lux > second.lux {
+                    second = lamp;
+                }
+            }
+        }
+        for (var round = 0u; round < TRIAL_SOFT_LAMPS; round++) {
+            if strong.lux > asked.worth {
+                let i = strong.lamp;
+                let slot = lamp_slots[i];
+                let lit = local_taps(first_local_view(i), lights[i].source_radius, asked.position - lights[i].position, strong.distance,
+                    strong.along, asked.normal, asked.far_off, asked.across, places);
+                bits = (bits & ~number_at(slot, LAMP_READS)) | number_at(slot, lit);
+            }
+            strong = second;
+        }
+    }
+    if covered { bits &= ~number_at(lamp_slots[asked.strong.lamp], LAMP_READS); }
+    return bits;
 }
 
 /// The lamps that were left to the pixel beside this one.
@@ -336,30 +429,19 @@ fn cs_shadow_bits(
         }
     }
     if TRIAL_SHARED_LAMPS != 0u && asked.later != 0u { take_from_beside(id.xy, &asked, told[index ^ 1u], places); }
+    if TRIAL_SOFT_TILES != 0u {
+        // One pixel of each 2 x 2 looks first.
+        let is_first = (index & 9u) == 0u;
+        var covered = is_first && asked.is_there && is_near_covered(asked, place);
+        if covered { atomicOr(&some_covered, 1u); }
+        workgroupBarrier();
+        if !asked.is_there { return; }
+        if !is_first && atomicLoad(&some_covered) != 0u { covered = is_near_covered(asked, place); }
+        let soft = soft_round(asked, atomicLoad(&some_lit) & atomicLoad(&some_dark), covered, places);
+        textureStore(bits_out, id.xy, vec4<u32>(soft, 0u, 0u));
+        return;
+    }
     if !asked.is_there { return; }
     let edges = atomicLoad(&some_lit) & atomicLoad(&some_dark);
-    var bits = asked.bits;
-    var strong = asked.strong;
-    // Only two lamps, so the cost of this does not grow with them.
-    for (var round = 0u; round < TRIAL_SOFT_LAMPS; round++) {
-        if strong.lux > asked.worth {
-            let i = strong.lamp;
-            let slot = lamp_slots[i];
-            let maps = first_local_view(i);
-            let whole = number_at(slot, LAMP_READS);
-            var lit = select(0u, LAMP_READS, (bits.x & whole.x) != 0u);
-            if (edges & whole.x) != 0u {
-                lit = local_taps(maps, lights[i].source_radius, asked.position - lights[i].position, strong.distance, strong.along,
-                    asked.normal, asked.far_off, asked.across, places);
-            }
-            // Without maps nothing was asked, and nothing missed.
-            if TRIAL_LAMP_CONTACT != 0u && lit != 0u && maps != 0u {
-                let lift = local_lift(maps, strong.distance, asked.far_off, asked.across);
-                if is_covered(asked.position, asked.normal, strong.along, lift, asked.across, place) { lit = 0u; }
-            }
-            bits = (bits & ~whole) | number_at(slot, lit);
-        }
-        strong = asked.second;
-    }
-    textureStore(bits_out, id.xy, vec4<u32>(bits, 0u, 0u));
+    textureStore(bits_out, id.xy, vec4<u32>(second_round(asked, edges, place, places), 0u, 0u));
 }
