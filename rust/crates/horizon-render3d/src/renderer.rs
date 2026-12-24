@@ -392,23 +392,35 @@ impl Render3D {
         self.picks.receive();
     }
 
-    /// Lets go of every mesh and texture and starts with the next world as if it were the first, which may
-    /// come from another scene. Pipelines and buffers stay. The next world has to name all of its meshes.
+    /// The next world may come from another scene, so nothing of the last one is drawn any more and all handles are free.
+    /// Pipelines and buffers stay. The next world has to name all of its meshes. Those that the last one had too, the very
+    /// same [`MeshAsset`](horizon_nanite::MeshAsset), are still on the card and are drawn at once. Textures stay where they
+    /// are, and whoever gives out their handles may go on with them, see [`texture_layers`](Self::texture_layers).
     pub fn forget_scene(&mut self) {
         let Some((scene, passes)) = &mut self.scene else { return };
-        passes.stream = crate::stream::Stream::new(&self.gpu);
         passes.gi.forget();
-        // A mesh without a record draws nothing, and a page that isn't in the table isn't read. What reports
-        // of older frames say about pages goes with the old stream.
-        let write = |buffer: &wgpu::Buffer, bytes: &[u8]| self.gpu.queue.write_buffer(buffer, 0, bytes);
-        write(&scene.meshes, bytemuck::cast_slice(&vec![GpuMesh::zeroed(); scene.capacity.meshes as usize]));
-        let mut table = vec![NONE; scene.capacity.virtual_pages as usize];
-        table.resize(table.len() * 2, 0);
-        write(&scene.page_table, bytemuck::cast_slice(&table));
+        if crate::trial::KEEP_SCENE.on() {
+            passes.stream.leave(&self.gpu, scene);
+        } else {
+            passes.stream = crate::stream::Stream::new(&self.gpu);
+            // A mesh without a record draws nothing, and a page that isn't in the table isn't read. What reports
+            // of older frames say about pages goes with the old stream.
+            let write = |buffer: &wgpu::Buffer, bytes: &[u8]| self.gpu.queue.write_buffer(buffer, 0, bytes);
+            write(&scene.meshes, bytemuck::cast_slice(&vec![GpuMesh::zeroed(); scene.capacity.meshes as usize]));
+            let mut table = vec![NONE; scene.capacity.virtual_pages as usize];
+            table.resize(table.len() * 2, 0);
+            write(&scene.page_table, bytemuck::cast_slice(&table));
+        }
         self.uploads.epoch = 0;
         self.views.clear();
         self.pressure = Pressure::default();
         self.forecast.forget();
+    }
+
+    /// Layers that the texture arrays have on the card now, in the order of
+    /// [`RenderWorld3D::texture_layers`].
+    pub fn texture_layers(&self) -> [u32; crate::TEXTURE_ARRAYS] {
+        self.scene.as_ref().map(|(_, passes)| passes.material.map_layers()).unwrap_or_default()
     }
 
     /// Two or three frames old. Never waits for the GPU.

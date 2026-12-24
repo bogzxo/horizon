@@ -362,6 +362,41 @@ mod on_the_gpu {
         assert_eq!(bench.stream.stats().pages_resident, 1);
     }
 
+    /// What two scenes have in common stays on the card with its fine pages, and the rest goes after a while.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_next_scene_draws_what_it_shares_at_once() {
+        let mut bench = Bench::new(|_| {});
+        let [both, first] = [(); 2].map(|()| Arc::new(three_levels()));
+        bench.world.meshes.push((MeshHandle(0), first.clone()));
+        bench.world.meshes.push((MeshHandle(1), both.clone()));
+        for _ in 0..5 {
+            bench.frame(&[2, 3, 7, 8]);
+        }
+        assert_eq!([bench.present(0, &first), bench.present(5, &both)], [[true; 4]; 2]);
+        let (old, came) = (bench.record(1), bench.stream.came());
+
+        // It has other handles there, and the first one is of a mesh that nobody knew.
+        bench.stream.leave(&bench.gpu, &bench.scene);
+        assert_eq!([0, 1].map(|handle| bench.record(handle).bvh_base), [0; 2], "nothing is drawn");
+        bench.world.meshes.push((MeshHandle(0), Arc::new(roots_on_two_pages())));
+        bench.world.meshes.push((MeshHandle(7), both.clone()));
+        bench.frame(&[]);
+        assert_eq!(bench.record(7), old, "in the first frame, from the same place");
+        assert_eq!((bench.present(5, &both), bench.stream.came()), (vec![true; 4], came), "nothing was read again");
+        for _ in 0..LEFT_FOR + 2 {
+            bench.frame(&[]);
+        }
+        assert_eq!(bench.present(0, &first), [false; 4], "nobody wanted it");
+        assert_eq!((bench.present(5, &both), bench.stream.left.len()), (vec![true; 4], 0));
+
+        // A mesh with the same content that was loaded once more is another one.
+        bench.stream.leave(&bench.gpu, &bench.scene);
+        bench.world.meshes.push((MeshHandle(7), Arc::new(three_levels())));
+        bench.frame(&[]);
+        assert_ne!(bench.record(7).cluster_base, old.cluster_base);
+    }
+
     /// With a page for each coarsest level only three of these meshes would ever be drawn.
     #[test]
     #[ignore = "needs a GPU"]

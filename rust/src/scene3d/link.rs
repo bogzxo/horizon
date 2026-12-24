@@ -11,16 +11,18 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::core::threading::WorkScheduler;
+use crate::assets3d::CookId;
 use crate::core::Stopwatch;
 use crate::graphics::GraphicsDevice;
 use crate::render3d::grass::GrassField;
 use crate::render3d::particles::Emitter;
 use crate::render3d::memory::CardMemory;
 use crate::render3d::nanite::gpu::{GpuEnvironment, GpuLight, GpuMaterial};
+use crate::render3d::trial::KEEP_SCENE;
 use crate::render3d::wind::Wind;
 use crate::render3d::{
     Caps3D, DebugView, GpuLayers, LightStore, PageJobs, PickAnswer, PickTicket, Render3D, RenderWorld3D, Settings3D,
-    Stats3D, View3D,
+    Stats3D, TEXTURE_ARRAYS, View3D,
 };
 
 use super::held::{Held, Listed};
@@ -38,6 +40,10 @@ pub(super) struct Link {
     pages: [AtomicU32; 2],
     /// Whether the renderer's device reads BC7: 0 until one has drawn, then 1 for no and 2 for yes.
     bc7: AtomicU8,
+    /// Which texture the extraction put behind which handle, and the epoch in which it was sent.
+    maps: Mutex<Vec<(u16, CookId, u64)>>,
+    /// What the renderer had when it came from another scene. The extraction takes it once.
+    heritage: Mutex<Option<Heritage>>,
     /// Whether a frame that would look like the last one is left undrawn.
     rests: AtomicBool,
     /// Whether the scene goes without a picture until the renderer is made.
@@ -48,7 +54,25 @@ pub(super) struct Link {
     held: Mutex<Held>,
 }
 
+/// Textures of the scene before that are still on the card.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Heritage {
+    pub maps: Vec<(u16, CookId)>,
+    /// How many layers each array has.
+    pub layers: [u32; TEXTURE_ARRAYS],
+}
+
 impl Link {
+    pub fn name_maps(&self, maps: impl Iterator<Item = (u16, CookId, u64)>) {
+        let mut own = self.maps.lock().unwrap_or_else(PoisonError::into_inner);
+        own.clear();
+        own.extend(maps);
+    }
+
+    pub fn take_heritage(&self) -> Option<Heritage> {
+        self.heritage.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+
     /// Calls `held` only if somebody asked since the last time.
     pub fn tell_held(&self, held: impl FnOnce() -> Held) {
         if self.asks_held.swap(false, Ordering::AcqRel) {
@@ -198,11 +222,13 @@ pub(super) struct Receiver {
     taken: u64,
     /// Whether the device reads BC7.
     bc7: bool,
+    /// Textures of the scene before, until the first frame of this one is recorded.
+    left: Option<Vec<(u16, CookId)>>,
 }
 
 impl Receiver {
     fn new(bc7: bool) -> Self {
-        Self { link: None, taken: 0, bc7 }
+        Self { link: None, taken: 0, bc7, left: None }
     }
 
     /// Whether `frame` is from another scene than the last one, so that everything has to be forgotten.
@@ -211,13 +237,23 @@ impl Receiver {
             return false;
         }
         let first = self.link.is_none();
+        self.left = self.link.as_ref().filter(|_| KEEP_SCENE.on()).map(|link| {
+            let maps = link.maps.lock().unwrap_or_else(PoisonError::into_inner);
+            // What was sent later never got here.
+            maps.iter().filter(|(_, _, epoch)| *epoch <= self.taken).map(|(handle, id, _)| (*handle, *id)).collect()
+        });
         self.leave();
         self.link = Some(frame.link.clone());
         !first
     }
 
-    /// Call it when the frame is recorded.
-    fn drew(&mut self, frame: &WorldFrame3D) {
+    /// Call it when the frame is recorded. `layers` is how many each array of textures has now.
+    fn drew(&mut self, frame: &WorldFrame3D, layers: impl FnOnce() -> [u32; TEXTURE_ARRAYS]) {
+        // Before the scene hears of the device, because then it gives out its first handles.
+        if let Some(maps) = self.left.take() {
+            let heritage = Heritage { maps, layers: layers() };
+            *frame.link.heritage.lock().unwrap_or_else(PoisonError::into_inner) = Some(heritage);
+        }
         // A frame that was made for a renderer with more meshes than this one lacks some. The scene hears
         // about it below and sends them all.
         if frame.since <= self.taken {
@@ -232,6 +268,10 @@ impl Receiver {
     fn leave(&mut self) {
         if let Some(link) = self.link.take() {
             link.taken.store(0, Ordering::Release);
+            if KEEP_SCENE.on() {
+                // When it is drawn again the handles may be others, so it gives none out until then.
+                link.bc7.store(0, Ordering::Release);
+            }
             link.whole.store(0, Ordering::Release);
             link.talk().give_up();
         }
@@ -616,7 +656,7 @@ impl SceneRenderer3D {
             self.render.encode(encoder, frame, &mut self.layers);
             self.unwritten = self.render.has_unwritten_light().then(|| frame.clone());
         }
-        self.receiver.drew(frame);
+        self.receiver.drew(frame, || self.render.texture_layers());
         let brings = !frame.meshes.is_empty() || !frame.textures.is_empty();
         let pages = [self.render.stats().pages_resident, self.render.stats().pages_missing];
         frame.link.pages.iter().zip(pages).for_each(|(link, pages)| link.store(pages, Ordering::Release));
@@ -728,7 +768,10 @@ impl FakeRenderer {
     pub fn draw(&mut self, frame: &WorldFrame3D) {
         if self.receiver.switch(frame) {
             self.meshes.clear();
-            self.textures.clear();
+            match &self.receiver.left {
+                Some(left) => self.textures.retain(|handle, _| left.iter().any(|(kept, _)| kept == handle)),
+                None => self.textures.clear(),
+            }
             self.epoch = 0;
         }
         for (handle, mesh) in &frame.meshes {
@@ -747,7 +790,12 @@ impl FakeRenderer {
             self.instances[range.clone()].copy_from_slice(&frame.instances[range]);
         }
         self.epoch = frame.epoch;
-        self.receiver.drew(frame);
+        let mut layers = [0; TEXTURE_ARRAYS];
+        for handle in self.textures.keys() {
+            let (array, layer) = (usize::from(handle >> 11 & 15), u32::from(handle & 0x7ff));
+            layers[array] = layers[array].max(layer + 1);
+        }
+        self.receiver.drew(frame, || layers);
     }
 }
 

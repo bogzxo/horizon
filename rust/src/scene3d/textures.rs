@@ -6,8 +6,10 @@ use std::sync::Arc;
 use crate::assets3d::{AssetPath, CookId, CookState, CookTicket, TextureFile, TextureKind, TextureSet, TextureSource};
 use crate::components3d::GroundMasks3D;
 use crate::core::log_warning;
+use crate::render3d::trial::KEEP_SCENE;
 use crate::render3d::{CookedTexture, TEXTURE_ARRAYS};
 
+use super::link::Heritage;
 use super::meshes::Meshes3D;
 use super::painted::Canvas;
 
@@ -88,6 +90,9 @@ pub(super) struct TextureTable {
     scratch: Vec<(u16, Arc<CookedTexture>)>,
     taken: u64,
     seen: Option<u64>,
+    /// [`TextureSet::moves`] when [`names`](Self::names) said last what is behind the handles, and which epochs were on
+    /// their way.
+    named_at: Option<(u32, u64)>,
 }
 
 impl TextureTable {
@@ -100,12 +105,16 @@ impl TextureTable {
         }
     }
 
-    /// Starts with an empty set, for a device that reads BC7 or one that doesn't.
-    fn choose(&mut self, bc7: bool) {
+    /// Starts with an empty set, for a device that reads BC7 or one that doesn't. If another scene was drawn on it before,
+    /// `heritage` is what is still there of it.
+    fn choose(&mut self, bc7: bool, heritage: Option<Heritage>) {
         let Some(work) = self.library.as_ref().and_then(|library| library.lock().work()) else { return };
         let version = self.version.wrapping_add(1);
         let mut set = TextureSet::new(work, LAYERS).with_bc7(bc7).with_version(version);
         set.set_budget(self.budget);
+        if let Some(Heritage { maps, layers }) = heritage {
+            set.inherit(&maps, layers);
+        }
         self.files.values().for_each(|model| acquire(&mut set, &model.file));
         for named in &mut self.named {
             // They are looked up again.
@@ -113,16 +122,27 @@ impl TextureTable {
             named.painted = None;
         }
         self.sent.clear();
-        (self.set, self.bc7, self.version) = (Some(set), bc7, version);
+        self.sharper.clear();
+        (self.set, self.bc7, self.version, self.named_at) = (Some(set), bc7, version, None);
+        // The set is as new as the renderer's last word.
+        self.taken = 0;
     }
 
     /// Before the materials of a frame are looked at. The renderer has all textures up to epoch `taken`, and
-    /// `epoch` is the one of this frame. `bc7` is whether its device reads that, once there is one.
-    pub fn update(&mut self, taken: u64, epoch: u64, bc7: Option<bool>, masks: Option<&GroundMasks3D>) {
+    /// `epoch` is the one of this frame. `bc7` is whether its device reads that, once there is one, and `heritage` what it
+    /// said of the scene before when it came to this one.
+    pub fn update(&mut self, taken: u64, epoch: u64, bc7: Option<bool>, heritage: Option<Heritage>, masks: Option<&GroundMasks3D>) {
+        if bc7.is_none() && self.set.is_some() && KEEP_SCENE.on() {
+            // The renderer has gone to another scene. What is behind the handles when it comes back nobody knows.
+            self.set = None;
+            self.version = self.version.wrapping_add(1);
+            self.sent.clear();
+            self.sharper.clear();
+        }
         if let Some(bc7) = bc7
-            && (self.set.is_none() || self.bc7 != bc7)
+            && (self.set.is_none() || self.bc7 != bc7 || heritage.is_some())
         {
-            self.choose(bc7);
+            self.choose(bc7, heritage);
         }
         if self.library.is_none() {
             return;
@@ -325,7 +345,10 @@ impl TextureTable {
 
     /// Whether [`handle`](Self::handle) says something else since [`version`](Self::version) was that.
     pub fn changed_since(&self, texture: TextureUse, version: u32) -> bool {
-        let of = |id: CookId| self.set.as_ref().is_some_and(|set| set.changed_since(id, version));
+        let of = |id: CookId| match &self.set {
+            Some(set) => set.changed_since(id, version),
+            None => self.version.wrapping_sub(version) as i32 > 0,
+        };
         match texture {
             TextureUse::File(id) => of(id),
             TextureUse::Named(at) => {
@@ -334,6 +357,19 @@ impl TextureTable {
                 named.changed.wrapping_sub(version) as i32 > 0 || [named.current, painted].into_iter().flatten().any(of)
             }
         }
+    }
+
+    /// Which texture is behind which handle, and the epoch in which it was sent, if that is something else than what was said
+    /// last. The renderer tells the next scene.
+    pub fn names(&mut self) -> Option<impl Iterator<Item = (u16, CookId, u64)> + '_> {
+        let now = (self.set.as_ref().map_or(0, TextureSet::moves), self.sent.last().map_or(0, |(epoch, ..)| *epoch));
+        if self.named_at.replace(now) == Some(now) {
+            return None;
+        }
+        let sent = &self.sent;
+        let epoch_of = move |handle: u16| sent.iter().rev().find(|(_, sent, _)| *sent == handle).map_or(0, |(epoch, ..)| *epoch);
+        let places = self.set.iter().flat_map(TextureSet::places);
+        Some(places.map(move |(handle, id)| (handle, id, epoch_of(handle))))
     }
 
     /// What the renderer's arrays may take.

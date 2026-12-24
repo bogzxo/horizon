@@ -80,6 +80,13 @@ pub static FIRST_LIGHT: Switch = Switch::new(
     0.0,
     "",
 );
+pub static KEEP_SCENE: Switch = Switch::new(
+    "keep_scene",
+    "From one scene to the next. 0 all geometry and all textures leave the card, 1 what both scenes use stays there",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "",
+);
 pub static ONE_SKY: Switch = Switch::new(
     "one_sky",
     "With an atmosphere in a split screen. 0 every view makes the sky for the height of its own camera, 1 the later ones take that of the first when they are less than 50 metres above or below it",
@@ -459,7 +466,7 @@ pub static PARTICLE_PAST: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 64] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &FIRST_LIGHT, &PLANT_SHADOWS, &PLANT_SELF, &ONE_SKY, &SOFT_LAMPS, &LAMP_CONTACT, &ONE_READ, &TILE_LIST, &TILE_READS, &TILE_CAREFUL, &MORE_SLOTS, &TILE_EDGES, &WEAK_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
+pub static ALL: [&Switch; 65] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &FIRST_LIGHT, &PLANT_SHADOWS, &PLANT_SELF, &ONE_SKY, &KEEP_SCENE, &SOFT_LAMPS, &LAMP_CONTACT, &ONE_READ, &TILE_LIST, &TILE_READS, &TILE_CAREFUL, &MORE_SLOTS, &TILE_EDGES, &WEAK_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
     &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &NEAR_THINGS, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &WALK_FRAMES, &SHARP_PAST, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST];
 
 /// Goes up with each change after which shaders have to be compiled again.

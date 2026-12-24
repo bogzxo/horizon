@@ -1085,6 +1085,23 @@ fn a_texture_layer_is_used_again_after_a_whole_frame() {
     assert_eq!(set.handle(big.id), 0);
     assert!(matches!(set.failure(big.id), Some(CookFailure::File { .. })));
 
+    // Another scene finds what it uses too, and only that.
+    let maps: Vec<_> = set.places().collect();
+    let mut next = TextureSet::new(WorkScheduler::new(2), 2);
+    next.inherit(&maps, set.layers().map(u32::from));
+    next.acquire(&others[1]).unwrap();
+    assert_eq!((next.handle(others[1].id), next.is_loading()), (0x8000, false));
+    next.acquire(&color).unwrap();
+    assert!(next.is_loading() && next.handle(data.id) == 0, "it had to make room");
+    let mut own = vec![];
+    wait("loading", || {
+        next.collect(&mut own);
+        (!next.is_loading()).then_some(())
+    });
+    assert_eq!((next.handle(color.id), own.len()), (0x8001, 1));
+    next.acquire(&data).unwrap();
+    assert!(next.is_loading(), "what was left went as soon as there was no room");
+
     // A lost device gets all of them again, in the same places.
     sent.clear();
     set.reload();

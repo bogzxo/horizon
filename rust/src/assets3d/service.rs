@@ -4,6 +4,9 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::Duration;
+
+use web_time::Instant;
 
 use super::kitchen::{Answer, Kitchen, Shelf, ShelfUse};
 use super::{AssetPath, CookFailure, CookId, CookState, CookTicket, CookedMesh, Keep, MeshSource};
@@ -15,6 +18,7 @@ use crate::render3d::LightStore;
 use crate::render3d::nanite::mesh3d::import::ModelOutline;
 use crate::render3d::nanite::mesh3d::rig::Rig;
 use crate::render3d::nanite::{CollisionMesh, CookOptions, Jobs};
+use crate::render3d::trial::KEEP_SCENE;
 use crate::scene::World;
 
 pub(super) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -301,6 +305,8 @@ impl CookService {
     /// several options, the oldest request counts.
     pub fn provide_collisions(&mut self, world: &mut World) {
         self.provide_masks(world);
+        self.meshes.clear();
+        self.textures.clear();
         // Read first, so that a job that ends in the meantime is seen the next time.
         let ended = self.queue.ended.load(Ordering::Acquire);
         if self.collected != Some(ended) {
@@ -459,7 +465,13 @@ struct Entry<T> {
     /// The last good result, while a newer one is made or after that failed.
     kept: Option<T>,
     job: Arc<Job<T>>,
+    /// Since when it is finished and nobody has a ticket for it.
+    left: Option<Instant>,
 }
+
+/// For how long a result stays after the last ticket for it is gone. The next scene may want the same one, and only if it
+/// gets the very same one does the renderer know that it has it already.
+const LEFT_FOR: Duration = Duration::from_secs(20);
 
 impl<T: Clone> Entry<T> {
     fn state(&self) -> CookState<T> {
@@ -482,22 +494,25 @@ struct Holder<T> {
 struct Desk<T> {
     entries: HashMap<String, Entry<T>>,
     tickets: HashMap<u64, Holder<T>>,
+    /// Keys of entries nobody has a ticket for, those first that were left first. Some may have a ticket again.
+    left: VecDeque<(Instant, String)>,
 }
 
 impl<T> Default for Desk<T> {
     fn default() -> Self {
-        Self { entries: HashMap::new(), tickets: HashMap::new() }
+        Self { entries: HashMap::new(), tickets: HashMap::new(), left: VecDeque::new() }
     }
 }
 
 impl<T: Clone + Send + 'static> Desk<T> {
     fn request(&mut self, ticket: u64, key: String, title: String, order: Order<T>, queue: &Arc<Queue>) -> CookTicket {
+        self.clear();
         match self.entries.get_mut(&key) {
             Some(entry) if entry.job.is_cancelled() => entry.job = start(&entry.title, &entry.order, queue),
-            Some(_) => {}
+            Some(entry) => entry.left = None,
             None => {
                 let job = start(&title, &order, queue);
-                self.entries.insert(key.clone(), Entry { title, order, kept: None, job });
+                self.entries.insert(key.clone(), Entry { title, order, kept: None, job, left: None });
             }
         }
         self.tickets.insert(ticket, Holder { key, cancelled: false, before: None });
@@ -554,8 +569,26 @@ impl<T: Clone + Send + 'static> Desk<T> {
     }
 
     fn release(&mut self, ticket: CookTicket) {
-        if let Some(holder) = self.tickets.remove(&ticket.0) {
-            self.forget(&holder.key);
+        self.clear();
+        let Some(holder) = self.tickets.remove(&ticket.0) else { return };
+        let is_ready = |entry: &&mut Entry<T>| matches!(entry.job.state(), CookState::Ready(_)) && KEEP_SCENE.on();
+        if let Some(entry) = self.entries.get_mut(&holder.key).filter(is_ready) {
+            if !self.tickets.values().any(|other| other.key == holder.key) {
+                let now = Instant::now();
+                entry.left = Some(now);
+                self.left.push_back((now, holder.key));
+            }
+            return;
+        }
+        self.forget(&holder.key);
+    }
+
+    /// Lets go of what nobody has asked for in a while.
+    fn clear(&mut self) {
+        while let Some((since, key)) = self.left.pop_front_if(|(since, _)| since.elapsed() > LEFT_FOR) {
+            if self.entries.get(&key).is_some_and(|entry| entry.left == Some(since)) {
+                self.entries.remove(&key);
+            }
         }
     }
 
@@ -568,6 +601,8 @@ impl<T: Clone + Send + 'static> Desk<T> {
     }
 
     fn changed(&mut self, path: &AssetPath, queue: &Arc<Queue>) {
+        // Whoever wants it again gets it from the new file.
+        self.entries.retain(|_, entry| entry.left.is_none() || !entry.job.live.depends_on(path.as_str()));
         for entry in self.entries.values_mut() {
             let given_up = entry.kept.is_none() && entry.job.is_cancelled();
             if given_up || !entry.job.live.depends_on(path.as_str()) {

@@ -362,6 +362,59 @@ fn textures_come_in_the_format_that_the_device_reads() {
     shows(FakeRenderer::default(), Rgba8);
 }
 
+/// The same mesh and the same textures are used by the next scene, so neither is read or sent again, whatever happens to
+/// the first scene. The other texture of the first one makes room for one that only the second has.
+#[test]
+fn the_next_scene_goes_on_with_what_is_on_the_card() {
+    let project = Project::new();
+    let library = project.library();
+    let scene = |maps: &[&str]| {
+        let mut stage = Stage::new();
+        stage.extractor.set_library(Some(&library));
+        for (at, map) in maps.iter().enumerate() {
+            let floor = stage.mesh(Vec3::X * 20.0 * at as f32);
+            stage.world.get_mut::<NaniteMesh3D>(floor).unwrap().asset = AssetPath::new("floor.obj");
+            stage.world.add(floor, Material3D { base_color_map: AssetPath::new(*map), ..Default::default() });
+        }
+        stage
+    };
+    let mut renderer = FakeRenderer::with_bc7();
+    let mut sent = 0;
+    // Draws until everything is there, and gives the red of each texture as the card has it.
+    let mut show = |stage: &mut Stage, sent: &mut usize| {
+        let mut maps = vec![];
+        until("the scene", || {
+            let frame = stage.frame();
+            *sent += frame.textures.len();
+            renderer.draw(&frame);
+            let material = |i: &GpuInstance| frame.instance_materials[i.material_base as usize] as usize;
+            maps = frame.instances.iter().map(|i| frame.materials[material(i)].base_color_map as u16).collect();
+            let visible = frame.instances.iter().all(|i| i.flags & INSTANCE_VISIBLE != 0);
+            visible && !stage.extractor.is_loading() && maps.iter().all(|map| *map != 0)
+        });
+        let looks = maps.iter().map(|map| renderer.textures[map].mips.last().unwrap().clone()).collect::<Vec<_>>();
+        (looks, renderer.meshes.values().next().unwrap().clone())
+    };
+    let mut first = scene(&["paint.png", "other.png"]);
+    let (looks, mesh) = show(&mut first, &mut sent);
+    assert!(sent >= 2 && looks[0] != looks[1]);
+
+    // The first one is still there, but another one is shown, which has them the other way round.
+    let mut second = scene(&["other.png", "paint.png"]);
+    sent = 0;
+    let (now, same) = show(&mut second, &mut sent);
+    assert_eq!((now, sent), (vec![looks[1].clone(), looks[0].clone()], 0));
+    assert!(Arc::ptr_eq(&mesh, &same));
+    // Back again, and then one that begins after all others have gone.
+    assert_eq!(show(&mut first, &mut sent).0, looks);
+    assert_eq!(sent, 0);
+    drop((first, second));
+    let mut third = scene(&["other.png"]);
+    let (now, same) = show(&mut third, &mut sent);
+    assert_eq!((now, sent), (vec![looks[1].clone()], 0));
+    assert!(Arc::ptr_eq(&mesh, &same), "the library still had it");
+}
+
 #[test]
 fn a_model_gets_its_wind_without_a_gap() {
     let project = Project::new();

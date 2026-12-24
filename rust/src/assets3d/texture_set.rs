@@ -36,6 +36,8 @@ const CHANGES: usize = 16;
 
 /// Bytes from which on an array changes its size alone, see [`MAPS_ALONE`]. Until its content is copied the card holds it twice.
 const HEAVY: u64 = 16 << 20;
+/// Frames for which a texture that the scene before left on the card waits for somebody who uses it.
+const LEFT_FOR: u64 = 600;
 /// Frames after which the card has given an array back that was copied.
 const COPYING: u64 = 4;
 
@@ -173,6 +175,11 @@ pub struct TextureSet {
     /// Four sizes of colours, then the same four of plain numbers and of normals.
     arrays: [Layers; TEXTURE_ARRAYS],
     waiting: VecDeque<CookId>,
+    /// What the scene before left on the card and nobody uses yet, see [`inherit`](Self::inherit), and until which frame.
+    left: HashMap<CookId, Place>,
+    left_until: u64,
+    /// Goes up when [`places`](Self::places) says something else.
+    moves: u32,
     /// Those from [`paint`](Self::paint) that have to go to the renderer.
     repainted: Vec<CookId>,
     loading: Vec<Loading>,
@@ -197,6 +204,9 @@ impl TextureSet {
             entries: HashMap::new(),
             arrays: Default::default(),
             waiting: VecDeque::new(),
+            left: HashMap::new(),
+            left_until: 0,
+            moves: 0,
             repainted: vec![],
             loading: vec![],
             freed: VecDeque::new(),
@@ -236,6 +246,11 @@ impl TextureSet {
             entry.users += 1;
             return Ok(());
         }
+        if let Some(entry) = self.inherited(texture) {
+            self.entries.insert(texture.id, entry);
+            self.moves = self.moves.wrapping_add(1);
+            return Ok(());
+        }
         let no_room = |layers| CookFailure::NoRoom { texture: texture.name.to_string(), size: texture.size, layers };
         let most = SIZES.iter().position(|size| *size == texture.size).ok_or_else(|| no_room(0))?;
         // Where sizes change anyway, another one is better than nothing.
@@ -259,6 +274,80 @@ impl TextureSet {
         self.waiting.push_back(texture.id);
         self.load_next();
         Ok(())
+    }
+
+    /// The renderer still has the textures of the scene before: which one lies behind which handle, and how many layers each
+    /// of its arrays has. Whoever acquires one of them finds it there and loads nothing. Those that nobody wants leave after a
+    /// while, or as soon as there is no room. Call it before the first texture.
+    pub fn inherit(&mut self, maps: &[(u16, CookId)], layers: [u32; TEXTURE_ARRAYS]) {
+        assert!(self.entries.is_empty(), "layers are taken over before the first texture");
+        for (array, layers) in self.arrays.iter_mut().zip(layers) {
+            array.room = layers.min(self.most_layers);
+        }
+        for (handle, id) in maps {
+            let place = Place(*handle);
+            let Some(array) = self.arrays.get_mut(place.array()) else { continue };
+            if u32::from(place.layer()) >= array.room {
+                continue;
+            }
+            while array.end <= place.layer() {
+                array.free.insert(array.end);
+                array.end += 1;
+            }
+            // While it changed its size it was there twice.
+            if array.free.remove(&place.layer())
+                && let Some(other) = self.left.insert(*id, place)
+            {
+                let place = if other.size() > place.size() { self.left.insert(*id, other).unwrap_or(place) } else { other };
+                self.arrays[place.array()].give_back(place.layer());
+            }
+        }
+        self.left_until = self.frame + LEFT_FOR;
+        self.moves = self.moves.wrapping_add(1);
+    }
+
+    /// The entry of a texture that the scene before left on the card. Without a budget it has to have its full size.
+    fn inherited(&mut self, texture: &TextureFile) -> Option<Entry> {
+        let place = self.left.remove(&texture.id)?;
+        let most = SIZES.iter().position(|size| *size == texture.size).unwrap_or(0);
+        let fits = if self.budget.is_some() { place.size() <= most } else { place.size() == most };
+        if !fits || array_of(texture.kind, place.size()) != place.array() {
+            self.arrays[place.array()].give_back(place.layer());
+            return None;
+        }
+        Some(Entry {
+            file: texture.clone(),
+            most,
+            users: 1,
+            place: Some(place),
+            coming: None,
+            failure: None,
+            painted: None,
+            seen: 0.0,
+            saw: 0.0,
+            needed: Instant::now(),
+            version: self.version,
+        })
+    }
+
+    /// Nobody draws with what is still left of the scene before, so its layers are free at once.
+    fn let_go(&mut self) {
+        for (_, place) in self.left.drain() {
+            self.arrays[place.array()].give_back(place.layer());
+        }
+        self.moves = self.moves.wrapping_add(1);
+    }
+
+    /// Which texture is behind which handle, for [`inherit`](Self::inherit). Without those that are painted, which only their
+    /// own scene knows. [`moves`](Self::moves) is another number when it may have changed.
+    pub fn places(&self) -> impl Iterator<Item = (u16, CookId)> + '_ {
+        let files = self.entries.iter().filter(|(_, entry)| entry.painted.is_none());
+        let own = files.filter_map(|(id, entry)| Some((entry.place?.0, *id)));
+        own.chain(self.left.iter().map(|(id, place)| (place.0, *id)))
+    }
+
+    pub fn moves(&self) -> u32 {
+        self.moves
     }
 
     /// Shows a picture that lies in memory, in the format of this set. The first time it takes a layer and counts as
@@ -304,6 +393,7 @@ impl TextureSet {
             let places = [entry.place, entry.coming];
             self.freed.extend(places.into_iter().flatten().map(|place| (self.frame, place)));
             self.entries.remove(&id);
+            self.moves = self.moves.wrapping_add(1);
             self.waiting.retain(|waiting| *waiting != id);
         }
     }
@@ -361,6 +451,9 @@ impl TextureSet {
     pub fn collect(&mut self, into: &mut Vec<(u16, Arc<CookedTexture>)>) -> bool {
         self.frame += 1;
         self.sharper.clear();
+        if !self.left.is_empty() && self.frame > self.left_until {
+            self.let_go();
+        }
         while let Some((_, place)) = self.freed.pop_front_if(|(frame, _)| *frame + 2 <= self.frame) {
             self.arrays[place.array()].give_back(place.layer());
         }
@@ -427,6 +520,7 @@ impl TextureSet {
         }
         if changed {
             self.version = version;
+            self.moves = self.moves.wrapping_add(1);
         }
         self.load_next();
         for (number, array) in self.arrays.iter_mut().enumerate() {
@@ -463,6 +557,7 @@ impl TextureSet {
     /// the meantime and the same as before after that.
     pub fn reload(&mut self) {
         self.version = self.version.wrapping_add(1);
+        self.let_go();
         let ids: Vec<_> = self.entries.keys().copied().collect();
         for id in ids {
             let Some(entry) = self.entries.get_mut(&id) else { continue };
@@ -506,6 +601,9 @@ impl TextureSet {
     /// After everything that is seen was named: changes sizes to what they have to be, as far as the budget goes.
     pub fn settle(&mut self) {
         let Some(budget) = self.budget else { return };
+        if !self.left.is_empty() && self.taken() > budget {
+            self.let_go();
+        }
         let now = Instant::now();
         let fits = |seen: f32, most: usize| {
             let size = SIZES[..most].iter().position(|size| *size as f32 >= seen * EARLY);
@@ -592,7 +690,12 @@ impl TextureSet {
 
     fn reserve(&mut self, kind: TextureKind, size: usize) -> Option<Place> {
         let array = array_of(kind, size);
-        self.arrays[array].take(self.most_layers).map(|layer| Place::new(array, layer))
+        let mut layer = self.arrays[array].take(self.most_layers);
+        if layer.is_none() && !self.left.is_empty() {
+            self.let_go();
+            layer = self.arrays[array].take(self.most_layers);
+        }
+        layer.map(|layer| Place::new(array, layer))
     }
 
     fn load_next(&mut self) {

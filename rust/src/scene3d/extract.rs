@@ -534,7 +534,12 @@ impl Extractor3D {
         }
         // Read once: what is sent has to fit what the renderer is told the frame needs.
         let taken = self.link.taken();
-        self.textures.update(taken, self.ring.epoch() + 1, self.link.bc7(), world.resources.get::<GroundMasks3D>());
+        let bc7 = self.link.bc7();
+        let heritage = bc7.and_then(|_| self.link.take_heritage());
+        self.textures.update(taken, self.ring.epoch() + 1, bc7, heritage, world.resources.get::<GroundMasks3D>());
+        if let Some(names) = self.textures.names() {
+            self.link.name_maps(names);
+        }
         let mut environment = GpuEnvironment::default();
         let mut look = None;
         let changes = world.changes_since(&mut self.visits.seen);

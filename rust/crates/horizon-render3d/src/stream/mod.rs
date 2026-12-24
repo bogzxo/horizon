@@ -50,6 +50,10 @@ const HEAP_STEP: u32 = 64;
 /// Pages the heap has for detail at least, 16 MiB, however little the preset allows and however many meshes there are.
 const RESERVE: u32 = 128;
 
+/// Frames in which no new mesh came before what the scene before left behind goes, and how many meshes go in a frame then.
+const LEFT_FOR: u32 = 600;
+const LEAVING: usize = 64;
+
 /// Pages that go to the GPU in one frame, 4 MiB.
 const UPLOADS: usize = 32;
 
@@ -111,6 +115,10 @@ pub struct Stream {
     entries: HashMap<u32, Entry>,
     /// Meshes that wait for their coarsest level.
     pending: Vec<u32>,
+    /// Meshes of the scene before, by [`address`]. They have no handle until this scene names them too.
+    left: HashMap<usize, u32>,
+    /// Frames since one of them was named, or any other new mesh.
+    left_for: u32,
     headers: RangePool,
     nodes: RangePool,
     pages: RangePool,
@@ -145,6 +153,8 @@ impl Stream {
             meshes: vec![],
             entries: HashMap::new(),
             pending: vec![],
+            left: HashMap::new(),
+            left_for: 0,
             headers: RangePool::default(),
             nodes: RangePool::default(),
             pages: RangePool::default(),
@@ -190,8 +200,12 @@ impl Stream {
             let empty = GpuBvhNode { children: [GpuBvhChild { child: NONE, ..Zeroable::zeroed() }; 8] };
             gpu.queue.write_buffer(&scene.bvh_nodes, 0, bytemuck::bytes_of(&empty));
         }
+        self.left_for = if world.meshes.is_empty() { self.left_for.saturating_add(1) } else { 0 };
         for (handle, asset) in &world.meshes {
             self.register(gpu, scene, handle.0, asset);
+        }
+        if self.left_for > LEFT_FOR {
+            self.let_go(gpu, scene, LEAVING);
         }
         self.receive();
         self.read_reports(gpu);
@@ -210,6 +224,42 @@ impl Stream {
         if let Some(residency) = self.residency.as_mut().filter(|_| self.stats.pages_free == 0) {
             self.stats.pages_free = (residency.room(self.frame).slots as u32).saturating_sub(over);
         }
+    }
+
+    /// The scene goes and another one comes, with handles of its own. What was drawn stays without a handle for a while, in
+    /// case the next scene names it too.
+    pub fn leave(&mut self, gpu: &Gpu, scene: &SceneResources) {
+        // Among them is every mesh that would have replaced another one.
+        for id in std::mem::take(&mut self.pending) {
+            self.unregister(gpu, scene, id);
+        }
+        let entries = std::mem::take(&mut self.entries);
+        // A mesh without a record draws nothing.
+        let end = entries.keys().max().map_or(0, |last| *last as usize + 1);
+        write_items(gpu, &scene.meshes, 0, &vec![GpuMesh::zeroed(); end]);
+        for id in entries.into_values().filter_map(|entry| entry.shown) {
+            let Some(mesh) = &self.meshes[id as usize] else { continue };
+            // The same one under two handles is needed once.
+            if let Some(other) = self.left.insert(address(&mesh.asset), id) {
+                self.unregister(gpu, scene, other);
+            }
+        }
+        self.left_for = 0;
+        self.requests.clear();
+        self.wanted.clear();
+        self.counters.clear();
+        self.stats = StreamStats::default();
+    }
+
+    /// Lets go of so many meshes that the scene before left behind. Returns whether there were any.
+    fn let_go(&mut self, gpu: &Gpu, scene: &SceneResources, most: usize) -> bool {
+        let gone: Vec<usize> = self.left.keys().copied().take(most).collect();
+        for address in &gone {
+            if let Some(id) = self.left.remove(address) {
+                self.unregister(gpu, scene, id);
+            }
+        }
+        !gone.is_empty()
     }
 
     /// How many pages the geometry heap may have from now on. It gets smaller over some frames if it has more, and larger
@@ -292,6 +342,12 @@ impl Stream {
         if handle >= scene.capacity.meshes {
             return refuse("there are too many meshes");
         }
+        if let Some(id) = self.left.remove(&address(asset)) {
+            if let Some(mesh) = &mut self.meshes[id as usize] {
+                mesh.handle = handle;
+            }
+            return self.wait_for(gpu, scene, handle, id);
+        }
         let counts = [asset.clusters().len(), asset.bvh().len(), asset.pages().len()];
         if counts.contains(&0) {
             return refuse("it is empty");
@@ -308,16 +364,25 @@ impl Stream {
         let binding = limits.max_storage_buffer_binding_size.min(limits.max_buffer_size);
         let most = |size: usize| (binding / size as u64).min(u64::from(u32::MAX)) as u32;
         let Some(headers) = self.headers.take(clusters, most(size_of::<GpuClusterHeader>())) else {
+            if self.let_go(gpu, scene, usize::MAX) {
+                return self.register(gpu, scene, handle, asset);
+            }
             return refuse("the cluster headers of all meshes do not fit into one buffer");
         };
         let Some(nodes) = self.nodes.take(nodes, most(size_of::<GpuBvhNode>())) else {
             self.headers.give_back(headers);
+            if self.let_go(gpu, scene, usize::MAX) {
+                return self.register(gpu, scene, handle, asset);
+            }
             return refuse("the hierarchies of all meshes do not fit into one buffer");
         };
         let own = u32::from(coarsest.is_some());
         let Some(numbers) = self.pages.take(pages.saturating_add(own), scene.capacity.virtual_pages) else {
             self.headers.give_back(headers);
             self.nodes.give_back(nodes);
+            if self.let_go(gpu, scene, usize::MAX) {
+                return self.register(gpu, scene, handle, asset);
+            }
             return refuse("all meshes together have too many pages");
         };
 
@@ -369,8 +434,11 @@ impl Stream {
             None => Coarsest::Pages(roots),
         };
         self.pinned += coarsest.words();
-        let needed = self.pinned.div_ceil(u64::from(PAGE_WORDS));
         scene.most_heap_pages = self.preset.max(self.least_pages(gpu));
+        if self.pinned.div_ceil(u64::from(PAGE_WORDS)) > u64::from(scene.most_heap_pages) {
+            self.let_go(gpu, scene, usize::MAX);
+        }
+        let needed = self.pinned.div_ceil(u64::from(PAGE_WORDS));
         if needed > u64::from(scene.most_heap_pages) {
             log_warning!(
                 "The geometry heap has {} pages, and the coarsest levels of all meshes need {}. Some will not be drawn.",
@@ -383,8 +451,13 @@ impl Stream {
         // Counts from now on, though the mesh isn't drawn yet: the frame that first draws it is told the
         // number of levels before its pages arrive.
         self.levels = self.levels.max(levels);
-        self.pending.push(id as u32);
-        if let Some(unused) = self.entries.entry(handle).or_default().next.replace(id as u32) {
+        self.wait_for(gpu, scene, handle, id as u32);
+    }
+
+    /// The mesh is drawn for the handle as soon as its coarsest level is there, and takes the place of any other then.
+    fn wait_for(&mut self, gpu: &Gpu, scene: &SceneResources, handle: u32, id: u32) {
+        self.pending.push(id);
+        if let Some(unused) = self.entries.entry(handle).or_default().next.replace(id) {
             self.pending.retain(|pending| *pending != unused);
             self.unregister(gpu, scene, unused);
         }
@@ -588,6 +661,11 @@ impl Stream {
     pub fn counters(&self, view: usize) -> Option<&[u32; COUNTER_WORDS as usize]> {
         self.counters.get(view)
     }
+}
+
+/// Tells two meshes apart that are both alive.
+fn address(asset: &Arc<dyn MeshAsset>) -> usize {
+    Arc::as_ptr(asset).cast::<()>() as usize
 }
 
 /// Carries out a change. The queue keeps the order, and all of it happens before the frame's commands.
