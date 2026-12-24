@@ -874,11 +874,12 @@ mod device_3d {
     /// "Unsafe code" in rust/CONTRIBUTING.md.
     #[test]
     fn unsafe_is_only_where_it_is_allowed() {
-        const ALLOWED: [(&str, &str); 6] = [
+        const ALLOWED: [(&str, &str); 7] = [
             ("card.rs", "adapter.as_hal::<wgpu::hal::api::Vulkan>()"),
             ("card.rs", "adapter.as_hal::<wgpu::hal::api::Dx12>()?.raw_adapter().GetDesc1()"),
             ("card.rs", "instance.get_physical_device_memory_properties(card.raw_physical_device())"),
             ("experimental.rs", "ExperimentalFeatures::enabled()"),
+            ("heap.rs", "HeapSummary(GetProcessHeap(), 0, &mut found)"),
             ("pipeline_store.rs", "let cache = "),
             ("trusted.rs", "create_shader_module_trusted(shader, checks)"),
         ];

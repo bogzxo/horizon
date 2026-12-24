@@ -23,10 +23,13 @@ futures-channel = "0.3"
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 blake3 = "1.8"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Memory"] }
+
 [dev-dependencies]
 fontdue = "0.9"
 pollster = "1"
 
 [lints.rust]
-# `forbid` in every other crate. src/experimental.rs, src/trusted.rs, src/card.rs and src/pipeline_store.rs are the exceptions, and a test names them.
+# `forbid` in every other crate. src/experimental.rs, src/trusted.rs, src/card.rs, src/heap.rs and src/pipeline_store.rs are the exceptions, and a test names them.
 unsafe_code = "deny"

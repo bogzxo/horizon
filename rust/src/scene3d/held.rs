@@ -48,6 +48,9 @@ impl fmt::Display for Listed {
                 mb(private.saturating_sub(card)),
                 mb(all.physical_mem as u64)
             )?;
+            if let Some(heap) = crate::graphics::Heap::now() {
+                writeln!(f, "{:>8.1} MB in the heap, {:.1} with what is free in it", mb(heap.used), mb(heap.taken))?;
+            }
         }
         let mut kinds: Held = vec![];
         for (kind, bytes) in &self.kinds {
