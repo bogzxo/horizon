@@ -1,6 +1,7 @@
 //! The acceptance tests of the seam. Those that need no GPU draw with a stand-in that keeps the rules of
 //! `Render3D::prepare`.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use glam::{Quat, Vec3};
@@ -702,6 +703,23 @@ fn a_scene_that_comes_back_sends_its_meshes_again() {
     assert_eq!((draw(&mut a), draw(&mut a)), (1, 1));
     assert_eq!((draw(&mut b), draw(&mut b)), (2, 2));
     assert_eq!((draw(&mut a), draw(&mut a)), (1, 1));
+}
+
+#[test]
+fn a_lamp_is_known_by_its_name() {
+    let mut stage = Stage::new();
+    let lamps: Vec<_> = (0..3)
+        .map(|x| {
+            let lamp = place(&mut stage.world, Vec3::X * x as f32);
+            (lamp, stage.world.add(lamp, OmniLight3D::default()))
+        })
+        .collect();
+    let names = stage.frame().light_ids.clone();
+    assert_eq!((names.len(), names.iter().collect::<HashSet<_>>().len()), (3, 3));
+    stage.world.entity_mut(lamps[0].0).unwrap().enabled = false;
+    assert_eq!(stage.frame().light_ids, names[1..]);
+    stage.world.entity_mut(lamps[0].0).unwrap().enabled = true;
+    assert_eq!(stage.frame().light_ids, names);
 }
 
 #[test]

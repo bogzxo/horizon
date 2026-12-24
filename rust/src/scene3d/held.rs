@@ -24,6 +24,7 @@ pub(super) fn world(world: &RenderWorld3D) -> u64 {
         + room(&world.instance_materials)
         + room(&world.materials)
         + room(&world.lights)
+        + room(&world.light_ids)
         + room(&world.moved)
         + world.grass.iter().map(|field| (field.samples.len() * 4 + field.under.len()) as u64).sum::<u64>()
 }

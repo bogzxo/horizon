@@ -324,7 +324,7 @@ impl Fog {
         }
         let Some(groups) = &state.groups else { return };
 
-        let now = froxel_view(ctx.view, ctx.targets.size, ctx.world.lights.len() as u32);
+        let now = froxel_view(ctx.view, ctx.targets.size, ctx.scene.lamps.now(ctx.world).len() as u32);
         let camera = ctx.view.camera.position;
         let last = state.last.filter(|(frame, ..)| !ctx.view.cut && ctx.frame.wrapping_sub(*frame) == 1);
         state.length = if last.is_some() { (state.length + 1).min(1000) } else { 0 };

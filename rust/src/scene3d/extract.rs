@@ -3,6 +3,7 @@
 
 use std::any::TypeId;
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
 use bytemuck::Zeroable;
@@ -55,6 +56,13 @@ const MOST_AHEAD: f32 = 30.0;
 /// Where a camera that went from `last` to `now` in a frame is when a texture that is asked for now has come.
 fn ahead(last: Vec3, now: Vec3) -> Vec3 {
     now + ((now - last) * crate::render3d::trial::LOOK_AHEAD.get()).clamp_length_max(MOST_AHEAD)
+}
+
+/// Another number for each component, the same one as long as it lives.
+fn number_of(id: ComponentId) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    id.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Frames in which all instances have said once how large they are seen. The eye sees nothing of it if a texture comes a few
@@ -243,6 +251,8 @@ pub struct Extractor3D {
     /// One bit an instance that differs from the last frame's.
     dirty: Vec<u64>,
     lights: Vec<GpuLight>,
+    /// Who each of them is.
+    light_ids: Vec<u64>,
     probes: Vec<ReflectionProbe>,
     light_probes: Vec<LightProbeVolume>,
     /// The fields of grass that are switched on, and where they are.
@@ -508,6 +518,7 @@ impl Extractor3D {
         self.dirty.clear();
         self.dirty.resize(self.instances.len().div_ceil(64), 0);
         self.lights.clear();
+        self.light_ids.clear();
         self.probes.clear();
         self.light_probes.clear();
         self.grass.clear();
@@ -588,6 +599,7 @@ impl Extractor3D {
         let world = self.ring.fill(&self.instances, &self.materials, |out| {
             out.only_marks = !self.differs;
             out.lights.extend_from_slice(&self.lights);
+            out.light_ids.extend_from_slice(&self.light_ids);
             out.probes.extend_from_slice(&self.probes);
             out.light_probes.extend_from_slice(&self.light_probes);
             out.emitters.extend_from_slice(&self.flows.out);
@@ -655,7 +667,7 @@ impl Extractor3D {
     fn held(&self) -> Held {
         let entities = room(&self.instances) + room(&self.slots) + room(&self.has) + room(&self.sights) + room(&self.heads);
         vec![
-            ("shapes, lights and materials of the scene", entities + room(&self.lights) + room(&self.dirty)),
+            ("shapes, lights and materials of the scene", entities + room(&self.lights) + room(&self.light_ids) + room(&self.dirty)),
             ("the same on its way to the renderer", self.ring.held()),
             ("textures on their way", self.textures.held()),
         ]
@@ -874,6 +886,7 @@ impl Extractor3D {
                 else {
                     continue;
                 };
+                self.light_ids.push(number_of(info.id));
                 self.lights.push(GpuLight {
                     position: matrix.translation.into(),
                     range: light.range,
@@ -893,6 +906,7 @@ impl Extractor3D {
                 };
                 let outer = light.outer_angle.clamp(0.1, 89.0);
                 let inner = light.inner_angle.clamp(0.0, outer);
+                self.light_ids.push(number_of(info.id));
                 self.lights.push(GpuLight {
                     position: matrix.translation.into(),
                     range: light.range,

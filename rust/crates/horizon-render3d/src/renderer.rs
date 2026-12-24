@@ -247,7 +247,7 @@ impl Render3D {
         let Some((scene, passes)) = &mut self.scene else { return };
         self.frame = self.frame.wrapping_add(1).max(1);
         self.views.truncate(world.views.len());
-        self.uploads.lights(&self.gpu, world);
+        self.uploads.lights(&self.gpu, scene, world);
         self.picks.ask(&self.gpu, world);
         passes.gi.keep_in(self.light.as_ref(), &self.jobs);
         crate::gi::draw_probes(passes, &self.gpu, scene, world, self.frame);
@@ -647,10 +647,18 @@ impl Uploads {
 
     /// Lights are relative to the camera, and each view has its own. All views share the buffer the shaders
     /// read, so they are copied there one view after the other.
-    fn lights(&mut self, gpu: &Gpu, world: &RenderWorld3D) {
-        self.lights = world.lights.len().min(MAX_LIGHTS as usize);
-        if self.lights < world.lights.len() && !std::mem::replace(&mut self.told_lights, true) {
-            log_warning!("Only the first {MAX_LIGHTS} of {} lights shine, because there can't be more in one scene.", world.lights.len());
+    fn lights(&mut self, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D) {
+        let by_place = crate::trial::LAMP_PLACES.on();
+        if by_place {
+            scene.lamps.follow(world);
+        } else {
+            scene.lamps.forget();
+        }
+        let lamps = scene.lamps.now(world);
+        self.lights = lamps.len();
+        if world.lights.len() > MAX_LIGHTS as usize && !std::mem::replace(&mut self.told_lights, true) {
+            let which = if by_place { "nearest" } else { "first" };
+            log_warning!("Only the {which} {MAX_LIGHTS} of {} lights shine, because there can't be more at the same time.", world.lights.len());
         }
         if self.lights == 0 {
             return;
@@ -658,7 +666,7 @@ impl Uploads {
         self.light_scratch.clear();
         for view in &world.views {
             let camera = view.camera.position;
-            self.light_scratch.extend(world.lights[..self.lights].iter().map(|light| {
+            self.light_scratch.extend(lamps.iter().map(|light| {
                 let position = (glam::Vec3::from(light.position) - camera).into();
                 GpuLight { position, ..*light }
             }));

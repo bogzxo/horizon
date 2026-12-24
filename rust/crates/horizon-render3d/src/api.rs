@@ -35,6 +35,9 @@ pub struct RenderWorld3D {
     pub materials: Vec<GpuMaterial>,
     /// Positions are in world space here. The renderer makes them relative to each view's camera.
     pub lights: Vec<GpuLight>,
+    /// Who each of them is, from frame to frame, so that its shadow stays its own when others come and go. Without them a
+    /// light is its place in the list.
+    pub light_ids: Vec<u64>,
     pub probes: Vec<ReflectionProbe>,
     pub light_probes: Vec<LightProbeVolume>,
     pub grass: Vec<GrassField>,
@@ -68,6 +71,7 @@ impl RenderWorld3D {
         self.instance_materials.clear();
         self.materials.clear();
         self.lights.clear();
+        self.light_ids.clear();
         self.probes.clear();
         self.light_probes.clear();
         self.grass.clear();

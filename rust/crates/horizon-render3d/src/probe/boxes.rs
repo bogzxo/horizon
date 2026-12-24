@@ -12,7 +12,7 @@ use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureUsages, T
 use crate::capture::{Capture, FACES, Studio};
 use crate::frame::Passes;
 use crate::pass::*;
-use crate::resources::{Gpu, HDR_FORMAT, MAX_LIGHTS, SceneResources, uniform_buffer};
+use crate::resources::{Gpu, HDR_FORMAT, SceneResources, uniform_buffer};
 use crate::shaders::{COMMON, TYPES};
 use crate::sky::atmosphere::linear_sampler;
 use crate::sky::{bind, filtering, texture_smooth};
@@ -430,7 +430,7 @@ impl Boxes {
         let Some(layer) = (0..images.count).find(|layer| !taken(*layer)) else { return };
         let kit = self.kit.get_or_insert_with(|| Kit::new(gpu));
         if step < FACES {
-            let lamps = world.lights.len().min(MAX_LIGHTS as usize) as u32;
+            let lamps = scene.lamps.now(world).len() as u32;
             let at = STRIDE * u64::from(step) + std::mem::offset_of!(GpuFill, lamps) as u64;
             gpu.queue.write_buffer(&kit.fills, at, bytemuck::bytes_of(&lamps));
             let lights = scene.lights.clone();

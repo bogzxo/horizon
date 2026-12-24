@@ -138,6 +138,8 @@ pub struct SceneResources {
     pub finds_plants: bool,
     /// Where the glass of the world is, which [`Glass`](crate::glass::Glass) asks before it draws any.
     pub glass_seen: crate::glass::seen::Seen,
+    /// The lights of the world that `lights` has, in the same order.
+    pub lamps: crate::light::places::Places,
     /// Set by `Material::upload` (2B). A bind group made of it holds as long as its own generation, which
     /// `changed` has no part in.
     pub material_maps: Maps,
@@ -190,6 +192,7 @@ impl SceneResources {
             plants_sway: false,
             finds_plants: false,
             glass_seen: Default::default(),
+            lamps: Default::default(),
             shadow_atlas: single_texel(gpu, "shadow atlas", DEPTH_FORMAT, wgpu::TextureDimension::D2),
             material_maps: Maps::empty(gpu),
             sky: SkyMaps::empty(gpu),

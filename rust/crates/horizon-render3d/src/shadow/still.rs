@@ -23,6 +23,8 @@ pub const LONGEST: u32 = 600;
 pub struct Still {
     views: Vec<(Camera, [u32; 2])>,
     lights: Vec<GpuLight>,
+    /// What [`changes`](crate::light::places::Places::changes) said of their places.
+    places: u32,
     /// Its direction, and whether it throws shadows.
     sun: ([f32; 3], bool),
     /// The recorded frame that last had something new in it.
@@ -39,15 +41,15 @@ pub struct Still {
 
 impl Still {
     /// Takes in what a frame looks at, and says whether it is the same as before.
-    pub fn same(&mut self, world: &RenderWorld3D) -> bool {
+    pub fn same(&mut self, world: &RenderWorld3D, places: u32) -> bool {
         let views = world.views.iter().map(|view| (view.camera, crate::view::render_size(view)));
         let sun = (world.environment.sun_direction, world.environment.flags & SUN_SHADOWS != 0);
-        let same = !self.views.is_empty() && self.views.iter().copied().eq(views.clone()) && self.lights == world.lights && self.sun == sun;
+        let same = !self.views.is_empty() && self.views.iter().copied().eq(views.clone()) && self.lights == world.lights && self.places == places && self.sun == sun;
         if !same {
             self.views.clear();
             self.views.extend(views);
             self.lights.clone_from(&world.lights);
-            self.sun = sun;
+            (self.sun, self.places) = (sun, places);
         }
         same
     }

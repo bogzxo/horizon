@@ -95,6 +95,7 @@ impl Ring {
             }
             world.views.clear();
             world.lights.clear();
+            world.light_ids.clear();
             world.probes.clear();
             world.light_probes.clear();
             world.grass.clear();

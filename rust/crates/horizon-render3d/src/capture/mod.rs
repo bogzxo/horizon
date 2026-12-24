@@ -231,9 +231,9 @@ impl Capture {
         let new = || gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label });
         let mut encoder = self.encoder.take().unwrap_or_else(new);
         self.lights.clear();
-        self.lights.extend(lamps.iter().take(MAX_LIGHTS as usize).map(|light| GpuLight {
+        self.lights.extend(scene.lamps.of(lamps).map(|light| GpuLight {
             position: (Vec3::from(light.position) - place).into(),
-            ..*light
+            ..light
         }));
         if !self.lights.is_empty() {
             gpu.queue.write_buffer(&scene.lights, 0, bytemuck::cast_slice(&self.lights));

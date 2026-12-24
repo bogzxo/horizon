@@ -100,6 +100,35 @@ fn shadow_matches_ray_cast() {
     });
 }
 
+/// A lamp that is switched off takes its shadow along, and no other lamp's.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_lamp_that_goes_out_leaves_the_shadows_of_others() {
+    each("a_lamp_that_goes_out_leaves_the_shadows_of_others", |name, gpu| {
+        let mut world = yard([1280, 720], POOL);
+        world.environment.flags &= !SUN_SHADOWS;
+        (world.lights, world.light_ids) = (lamps(), vec![1, 2]);
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        rig.draw();
+        rig.world.views[0].cut = false;
+        (0..8).for_each(|_| rig.draw());
+        rig.world.lights.remove(0);
+        rig.world.light_ids.remove(0);
+        for frame in 0..10 {
+            rig.draw();
+            assert_eq!(rig.drawn(), 0, "{name}: frame {frame} without the first lamp");
+        }
+        rig.world.lights.insert(0, lamps()[0]);
+        rig.world.light_ids.insert(0, 1);
+        rig.draw();
+        assert!(rig.drawn() > 0, "{name}: it is back, and has no shadow");
+        for light in 0..2 {
+            let from = Vec3::from(rig.world.lights[light as usize].position);
+            check_receivers(&rig, Some(light), |at| at.distance(from) * 2.0 / 256.0 * 4.0, 5_000, &format!("light {light}"));
+        }
+    });
+}
+
 #[test]
 #[ignore = "needs a GPU"]
 fn still_scene_draws_no_shadow_pages() {

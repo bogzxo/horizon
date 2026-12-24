@@ -851,7 +851,7 @@ impl Shadow {
     /// Whether the shadows of the last frame are right for all views of this one.
     fn rests(&mut self, ctx: &FrameContext<'_>, everything: bool) -> bool {
         let world = ctx.world;
-        let same = self.still.same(world)
+        let same = self.still.same(world, ctx.scene.lamps.changes())
             && !everything
             && !self.locals.is_late()
             && !ctx.targets.capture
@@ -899,7 +899,7 @@ impl Shadow {
         let stale = &mut self.stale;
         *stale = if everything { [u32::MAX; VIEWS.div_ceil(32)] } else { Default::default() };
         let views = if world.views.is_empty() { std::slice::from_ref(ctx.view) } else { &world.views };
-        let lights = &world.lights[..world.lights.len().min(MAX_LIGHTS as usize)];
+        let lights = ctx.scene.lamps.now(world);
         let (settings, follow) = (&ctx.view.settings, &self.follow);
         let progress = Progress {
             clock: self.clock,
@@ -1074,7 +1074,7 @@ impl Shadow {
                     use_view(shadows, place);
                 }
             }
-            let light = &ctx.world.lights[number];
+            let light = &ctx.scene.lamps.now(ctx.world)[number];
             shadows.lights[lights] = MarkLight {
                 position: (held.position() - camera.position).into(),
                 range: light.range,

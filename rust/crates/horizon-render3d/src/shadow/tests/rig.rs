@@ -292,7 +292,10 @@ impl Rig {
     pub fn draw(&mut self) {
         self.frame += 1;
         self.gpu.queue.write_buffer(&self.scene.instances, 0, bytemuck::cast_slice(&self.world.instances));
-        self.gpu.queue.write_buffer(&self.scene.lights, 0, bytemuck::cast_slice(&self.world.lights));
+        if !self.world.light_ids.is_empty() {
+            self.scene.lamps.follow(&self.world);
+        }
+        self.gpu.queue.write_buffer(&self.scene.lights, 0, bytemuck::cast_slice(self.scene.lamps.now(&self.world)));
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         self.targets.truncate(self.world.views.len());
         for (index, view) in self.world.views.iter().enumerate() {

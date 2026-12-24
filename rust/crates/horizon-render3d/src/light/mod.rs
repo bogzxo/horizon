@@ -4,6 +4,7 @@
 //! image. Every colour is linear.
 
 mod counts;
+pub mod places;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod tests;
 
@@ -685,10 +686,12 @@ impl Light {
     /// Fills `SceneResources::sky` for the view, and then marks for each froxel the lights that may reach it.
     pub fn masks(&mut self, ctx: &mut FrameContext<'_>) {
         self.atmosphere.update(ctx);
-        self.slots.update(ctx.gpu, &ctx.world.lights);
+        let lamps = ctx.scene.lamps.now(ctx.world);
+        let count = lamps.len() as u32;
+        self.slots.update(ctx.gpu, lamps);
         self.refresh(ctx);
         let (Some(scene), Some(view)) = (&self.scene, &self.views[ctx.view_index]) else { return };
-        let froxel = froxel_view(ctx.view, ctx.targets.size, ctx.world.lights.len() as u32);
+        let froxel = froxel_view(ctx.view, ctx.targets.size, count);
         ctx.write(&view.froxel, bytemuck::bytes_of(&froxel));
         let size = size_of::<GpuFroxelView>() as u64;
         ctx.encoder.copy_buffer_to_buffer(&view.froxel, 0, &ctx.scene.froxel_view, 0, size);
@@ -717,7 +720,7 @@ impl Light {
         let for_probe = ctx.view_index == ctx.world.views.len();
         let capture = if ctx.targets.capture { 1 + u32::from(for_probe) } else { 0 };
         let sun = ctx.environment().flags & SUN_SHADOWS != 0;
-        let lights = (ctx.world.lights.len() as u32).min(MAX_LIGHTS);
+        let lights = ctx.scene.lamps.now(ctx.world).len() as u32;
         let list = self.tile_lamps && lights != 0;
         let mut goes_on = false;
         if let Some(turns) = &mut view.turns {
