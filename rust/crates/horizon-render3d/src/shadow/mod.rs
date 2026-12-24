@@ -348,10 +348,11 @@ impl Pool {
     }
 }
 
-/// Pages a row and a column for the texels the settings ask for.
+/// Pages a row and a column for the texels the settings ask for. A row has a power of two, so that every read finds its page without
+/// a division.
 fn atlas_pages(gpu: &Gpu, texels: [u32; 2]) -> [u32; 2] {
     let most = gpu.device.limits().max_texture_dimension_2d / PAGE_TEXELS;
-    let columns = (texels[0] / PAGE_TEXELS).clamp(1, most.min(MOST_SLOTS));
+    let columns = 1 << (texels[0] / PAGE_TEXELS).clamp(1, most.min(MOST_SLOTS)).ilog2();
     [columns, (texels[1] / PAGE_TEXELS).clamp(1, most.min(MOST_SLOTS / columns))]
 }
 
@@ -1041,6 +1042,7 @@ impl Shadow {
         // little brighter.
         let grows = if crate::trial::FAR_OFFSET.on() { crate::view::falloff(ctx.view.settings.detail_distance) } else { 0.0 };
         sampled[4].light = grows.to_bits();
+        sampled[5].light = kit.pool.size[0].ilog2();
         state.geometry = geometry;
 
         let mut lights = 0;
