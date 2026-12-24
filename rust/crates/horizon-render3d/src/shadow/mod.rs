@@ -241,6 +241,7 @@ const FLAG_NEW_MOVE: u32 = 2;
 const FLAG_MOVERS: u32 = 4;
 const FLAG_PLANTS: u32 = 8;
 const FLAG_HIDES: u32 = 16;
+const FLAG_FINER: u32 = 32;
 const HOLD_SHIFT: u32 = 8;
 /// Frames a page keeps its place after a pixel wanted it, `[moving, still]` camera. The jitter repeats after eight.
 const HOLD: [u32; 2] = [1, 8];
@@ -442,6 +443,10 @@ pub struct Shadow {
     still: Still,
     /// Geometry is still coming.
     loading: bool,
+    /// The largest `SceneResources::coarser_shadows` that a page on show may have been drawn with.
+    coarsest: f32,
+    /// All pages are drawn again, because their shapes may be finer now.
+    finer: bool,
     /// The passes don't run in this frame.
     resting: bool,
     /// For tools that measure the passes: false runs them in every frame.
@@ -467,6 +472,13 @@ pub struct Shadow {
     #[cfg(test)]
     times: Option<(wgpu::QuerySet, u32)>,
 }
+
+/// Whether shadows whose shapes were `drawn` this many times coarser are worth drawing again now that `may` is enough. What
+/// they have too little falls slowly, so it goes in steps.
+fn is_finer(drawn: f32, may: f32) -> bool {
+    drawn > may * 1.5 || may == 1.0 && drawn > 1.05
+}
+
 /// Which of the next views of lamps the GPU shows already, as it was some frames ago.
 #[derive(Default)]
 struct Follow {
@@ -723,6 +735,8 @@ impl Shadow {
             resting: false,
             may_rest: true,
             redraw: 0,
+            coarsest: 1.0,
+            finer: false,
             thorough: false,
             plants: false,
             epoch: 0,
@@ -805,8 +819,11 @@ impl Shadow {
             if self.loading {
                 self.still.loads(self.clock + 1);
             }
-            self.resting = self.rests(ctx, everything || arrived);
+            let coarser = ctx.scene.coarser_shadows;
+            self.finer = is_finer(self.coarsest, coarser);
+            self.resting = self.rests(ctx, everything || arrived || self.finer);
             if !self.resting {
+                self.coarsest = if everything || self.finer { coarser } else { self.coarsest.max(coarser) };
                 if let Some(kit) = self.kit.as_ref().filter(|_| self.locals.is_late()) {
                     self.follow.ask(ctx.gpu, &kit.pool.state, self.clock);
                 }
@@ -1136,6 +1153,7 @@ impl Shadow {
         shadows.plants = kit.pool.plants;
         shadows.gust_cells = crate::wind::grain();
         shadows.flags |= u32::from(kit.pool.plants != 0) * FLAG_PLANTS | u32::from(kit.pool.hides) * FLAG_HIDES;
+        shadows.flags |= u32::from(self.finer) * FLAG_FINER;
         shadows.instance_count = ctx.scene.instances_of(ctx.world);
         shadows.page_capacity = ctx.scene.capacity.virtual_pages;
         shadows.stamp = ctx.frame;

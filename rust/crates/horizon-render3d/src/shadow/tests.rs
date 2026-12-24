@@ -1312,6 +1312,37 @@ fn shadows_ask_for_less_when_the_heap_is_full() {
     });
 }
 
+/// What was drawn from coarse shapes while there was no room for finer ones is drawn again once there is, though nothing moves.
+#[test]
+#[ignore = "needs a GPU"]
+fn shadows_get_finer_when_the_heap_has_room_again() {
+    each("shadows_get_finer_when_the_heap_has_room_again", |name, gpu| {
+        let mut meshes = meshes();
+        meshes[BALL as usize] = cook(&primitives::sphere(1.0, 300));
+        let mut world = yard([1280, 720], POOL);
+        world.lights = lamps();
+        world.instances.truncate(1);
+        world.instances.push(instance(BALL, Vec3::new(-1.0, 3.0, 7.0), Quat::IDENTITY, Vec3::splat(2.0)));
+        let mut rig = Rig::new(name, gpu, &meshes, world);
+        let rest = |rig: &mut Rig| {
+            for frame in 0.. {
+                rig.draw();
+                if rig.drawn() == 0 && frame > 4 {
+                    break;
+                }
+                assert!(frame < 100, "{name}: the shadows don't come to rest");
+            }
+        };
+        rig.scene.coarser_shadows = 16.0;
+        rest(&mut rig);
+        rig.scene.coarser_shadows = 1.0;
+        rig.draw();
+        assert!(rig.drawn() > 0, "{name}: nothing is drawn again");
+        rest(&mut rig);
+        same_as_drawn_from_nothing(&mut rig, "after a time without room");
+    });
+}
+
 /// A page that is wanted in some of the frames only, as the jitter has it, is drawn again as well once the fine geometry is
 /// there, whichever frames these are.
 #[test]

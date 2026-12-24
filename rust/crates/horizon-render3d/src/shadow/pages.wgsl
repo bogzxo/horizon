@@ -131,7 +131,7 @@ fn cs_slots(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocat
         is &= ~SLOT_DRAWN;
         let view = view_of(page);
         if view != NOT_A_PAGE {
-            if has(M_TOUCHED, page) { is |= SLOT_STALE | SLOT_FRESH; }
+            if has(M_TOUCHED, page) || (shadows.flags & FLAG_FINER) != 0u { is |= SLOT_STALE | SLOT_FRESH; }
             if has(M_STIRRED, page) { is |= SLOT_STALE | SLOT_STIRRED; }
             if has(M_SETTLED, page) { is &= ~SLOT_KEPT; }
             fresh |= moved_on(view, page);

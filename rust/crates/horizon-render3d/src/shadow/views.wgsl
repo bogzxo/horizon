@@ -69,6 +69,8 @@ const FLAG_MOVERS = 4u;
 const FLAG_PLANTS = 8u;
 /// Pages say what hides behind them, see hides.wgsl.
 const FLAG_HIDES = 16u;
+/// Pages were drawn from coarser shapes than they may be now, so all are drawn again. The old ones stay on show until then.
+const FLAG_FINER = 32u;
 /// How far plants reach out of their boxes, in parts of what a full weight moves. A stem and a branch hardly ever have all
 /// of theirs at once.
 const SWAY_REACH = 1.25;
