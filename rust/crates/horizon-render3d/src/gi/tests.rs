@@ -1765,7 +1765,7 @@ fn each_volume_keeps_its_own_light() {
 
         let mut stage = start(&paper, &|_| ());
         let (all, _) = go(&mut stage);
-        let [left, right] = [0, 1].map(|at| light(&stage, at));
+        let [mut left, right] = [0, 1].map(|at| light(&stage, at));
         assert_eq!(files_now(), 2);
 
         // A lamp in the left room.
@@ -1788,12 +1788,17 @@ fn each_volume_keeps_its_own_light() {
         assert!(light(&stage, 0) == left_moved);
         assert_eq!(files_now(), 4);
 
-        // The lamp goes back to where there is light for it.
+        // The lamp goes back to where there is light for it. That was kept when the volume in the right room was another one, which
+        // the probes outside of the left room see too, so those look again. In the room not a bit is different.
         stage.world.lights[0].position[0] += 1.0;
         let (back, _) = go(&mut stage);
-        let out = outside(&stage, 1).len() as u32;
-        println!("{:6} {back} faces for the lamp back at its place, {out} probes of the other room are outside", rig.name);
-        assert!(back <= 2 * 384 + out * crate::capture::FACES * 4 && light(&stage, 0) == left, "{back} faces, {out} probes outside");
+        let out_left = outside(&stage, 0);
+        let out = (outside(&stage, 1).len() + out_left.len()) as u32;
+        println!("{:6} {back} faces for the lamp back at its place, {out} probes are outside of their rooms", rig.name);
+        assert!(back <= 2 * 384 + out * crate::capture::FACES * 4, "{back} faces, {out} probes outside");
+        let first = std::mem::replace(&mut left, light(&stage, 0));
+        let others = left.1.iter().zip(&first.1).filter(|(new, old)| new != old && !out_left.contains(&new.0)).count();
+        assert_eq!(others, 0, "of {} in the room have other light", left.1.len());
 
         // The next program begins with all of it, and one in which the right room has a box more draws only what sees it.
         let mut stage = start(&paper, &finer);
