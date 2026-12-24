@@ -835,8 +835,8 @@ fn small_things_that_changed_cost_few_probes_of_a_file() {
 }
 
 /// A scene that starts at noon with a hall under the open sky, a cellar below it and a room with a lamp far away, all in one
-/// volume. Nobody may see the light of the sky or of the hall in the cellar while its probes have no light, and the room around
-/// the camera has its light long before all probes have theirs.
+/// volume. Until the first probes have light everything has that of the sky, as without probes. From then on nobody may see the
+/// light of the sky or of the hall in the cellar, and the room around the camera has its light long before all probes have theirs.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn the_room_around_the_camera_is_lit_first() {
@@ -861,7 +861,7 @@ fn the_room_around_the_camera_is_lit_first() {
             // As many as a game draws.
             stage.world.views[0].settings.light_probe_faces = 6;
             let (mut seen, mut frames, mut begun) = (vec![], 0, None);
-            let mut worst = (0.0, 0, None);
+            let (mut worst, mut lit) = ((0.0, 0, None), 0);
             while frames < 6_000 {
                 run(&rig, &mut stage, 1);
                 frames += 1;
@@ -871,8 +871,9 @@ fn the_room_around_the_camera_is_lit_first() {
                 if !stage.targets.begins && begun.is_none() {
                     begun = Some(dark);
                 }
-                // The first frames have neither walls nor shadows.
-                if faces > 0 && dark > 0 {
+                lit += u32::from(stage.passes.gi.has_first_light());
+                // Their light has come in after as many frames as this.
+                if lit > 35 && faces > 0 && dark > 0 {
                     let now = texels(&rig, &stage.targets.indirect[stage.targets.indirect_now]);
                     seen.push((mean(&now), most(&now), dark));
                     if most(&now) > worst.0 {
@@ -1390,6 +1391,43 @@ fn a_little_light_is_kept_when_a_program_ends() {
     });
 }
 
+/// A lamp goes to another place and back. In the frame in which it comes back some probes are drawn, and in the next one there is
+/// the file for it. Nothing is left to be written then, and what changes later is drawn.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn light_from_a_file_leaves_nothing_to_write() {
+    Rig::each(module_path!(), "light_from_a_file_leaves_nothing_to_write", |rig| {
+        let (mut paper, camera) = window_room();
+        paper.lamps.push((Vec3::new(1.0, 2.2, 1.0), Vec3::new(900.0, 700.0, 400.0)));
+        let files: std::sync::Arc<dyn crate::LightStore> = std::sync::Arc::new(Files::default());
+        let mut stage = paper.stage(&rig, camera);
+        keep_in(&mut stage, &files);
+        // As after a second of drawing, with any light that isn't written.
+        stage.passes.gi.while_running = std::time::Duration::ZERO;
+        stage.settle(&rig);
+        stage.world.views[0].settings.light_probe_faces = 384;
+        let go = |stage: &mut Stage, x: f32| {
+            stage.world.lights[0].position[0] = x;
+            run(&rig, stage, 1);
+            let first = stage.passes.gi.counts()[2];
+            for frame in 1..5_000 {
+                if stage.passes.gi.probes_left() == 0 && !stage.passes.gi.has_unsaved() {
+                    return [first, frame];
+                }
+                run(&rig, stage, 1);
+            }
+            panic!("{} probes are left, light to write: {}", stage.passes.gi.probes_left(), stage.passes.gi.has_unsaved());
+        };
+        let there = go(&mut stage, 1.0);
+        let away = go(&mut stage, -1.0);
+        let [first, back] = go(&mut stage, 1.0);
+        let other = go(&mut stage, 0.0);
+        println!("{:6} faces of the first frame and frames: {there:?}, {away:?}, back {:?}, other {other:?}", rig.name, [first, back]);
+        assert!(first > 0, "nothing was drawn before the file came, so this tells nothing");
+        assert!(back < 60 && other[1] > back, "{back} {other:?}");
+    });
+}
+
 /// A page gets the finished light a while after it has begun to draw. It draws no probes until then, and none after it. If the
 /// light has changed meanwhile or nothing comes, it makes the light itself.
 #[test]
@@ -1600,11 +1638,10 @@ fn pixels_that_take_turns_have_the_light_of_their_places() {
 }
 
 /// A player chooses a quality with light probes in a scene that had none. The shade keeps the light of the sky until all probes
-/// have theirs, and is never black. A scene that begins is dark until then, or not, by `first_light` in trial.rs.
+/// have theirs, and is never black. In a scene that begins it keeps that light until the first of them have some.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn shade_is_never_black_when_probes_are_turned_on() {
-    use crate::trial::FIRST_LIGHT;
     Rig::each(module_path!(), "shade_is_never_black_when_probes_are_turned_on", |rig| {
         let (paper, camera) = street();
         let start = |gi: GiMode| {
@@ -1638,11 +1675,95 @@ fn shade_is_never_black_when_probes_are_turned_on() {
         println!("{:6} the shade has {before:.3} without probes, {after:.3} with them, and {least:.3} at least on the way", rig.name);
         assert!(least > before.min(after) * 0.9, "{least}");
 
-        FIRST_LIGHT.set(1.0);
         let least = darkest(&mut start(GiMode::Probes), 30);
-        FIRST_LIGHT.set(FIRST_LIGHT.usual);
         println!("{:6} a scene that begins has {least:.3} at least", rig.name);
         assert!(least > before.min(after) * 0.5, "{least}");
+    });
+}
+
+/// A long street begins in an editor, which has no cover, and twice in a game behind its cover, with no light at all and with what
+/// an editor had found around a camera at the other end. The cover comes off far too early, as on a slow computer. Nothing may be
+/// black, and the probes around the camera of the game are the next ones that get light. A lift that never rests is in one of
+/// them, and all probes get light all the same.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn what_has_no_light_yet_is_not_black() {
+    Rig::each(module_path!(), "what_has_no_light_yet_is_not_black", |rig| {
+        let (mut paper, _) = street();
+        let ends = [-22.0, 22.0].map(Vec3::splat).map(|v| v * Vec3::X);
+        paper.blocks = vec![block(Vec3::new(-24.0, -1.0, -5.0), Vec3::new(24.0, 0.0, 5.0), WHITE)];
+        // It keeps the sun off what the cameras look at.
+        paper.blocks.extend([-1.0f32, 1.0].map(|side| block(Vec3::new(-24.0, 0.0, side * 4.5 - 0.5), Vec3::new(24.0, 6.0, side * 4.5 + 0.5), WHITE)));
+        paper.blocks.push(block(Vec3::new(14.0, 0.1, -1.0), Vec3::new(16.0, 1.6, 1.0), WHITE));
+        let lift = paper.blocks.len() as u32 - 1;
+        paper.volumes = vec![LightProbeVolume { spacing: 1.5, ..volume(Vec3::new(-24.0, -0.5, -4.5), Vec3::new(24.0, 6.0, 4.5)) }];
+        let at = |end: Vec3| looking(end + Vec3::Y * 1.7, Vec3::Y * 1.5);
+        let shade = |stage: &Stage| {
+            let mut all: Vec<f32> = texels(&rig, &stage.targets.hdr.view).iter().map(|l| l.dot(LUMA)).collect();
+            all.sort_by(f32::total_cmp);
+            let tenth = all.len() / 10;
+            all[..tenth].iter().sum::<f32>() / tenth as f32
+        };
+        let start = |files: &std::sync::Arc<dyn crate::LightStore>, end: Vec3| {
+            let mut stage = paper.stage(&rig, at(end));
+            keep_in(&mut stage, files);
+            let settings = &mut stage.world.views[0].settings;
+            (settings.light_probe_faces, settings.taa, settings.auto_exposure) = (6, false, false);
+            stage
+        };
+        let files = || -> std::sync::Arc<dyn crate::LightStore> { std::sync::Arc::new(Files::default()) };
+        let editor = files();
+        let mut first = start(&editor, ends[0]);
+        for _ in 0..2_000 {
+            run(&rig, &mut first, 1);
+            if first.passes.gi.has_first_light() {
+                break;
+            }
+        }
+        let dark = first.passes.gi.probes_dark();
+        super::save_now(&mut first.passes, &rig.gpu, &first.world);
+        drop(first);
+        for (name, files, begun, cover) in
+            [("no cover", files(), 0, 0), ("a lift", files(), 0, 0), ("nothing", files(), 0, 12), ("half of it", editor, dark, 12)]
+        {
+            let mut stage = start(&files, ends[1]);
+            stage.world.views[0].covered = cover > 0;
+            // The first frames have neither walls nor shadows.
+            run(&rig, &mut stage, cover.max(3));
+            let light = stage.passes.gi.has_first_light();
+            stage.world.views[0].covered = false;
+            let mut least = (f32::INFINITY, 0);
+            let mut frames = 0;
+            let height = stage.world.instances[lift as usize].world[1][3];
+            while frames < 6_000 && stage.passes.gi.is_starting() {
+                if name == "a lift" {
+                    stage.world.instances[lift as usize].world[1][3] = height + 2.0 - 2.0 * (frames as f32 * 0.03).cos();
+                    stage.world.moved = vec![lift..lift + 1];
+                    stage.world.epoch += 1;
+                }
+                run(&rig, &mut stage, 1);
+                stage.world.moved.clear();
+                frames += 1;
+                let now = shade(&stage);
+                if now < least.0 {
+                    least = (now, frames);
+                }
+            }
+            assert!(!stage.passes.gi.is_starting(), "{} are dark after {frames} frames with {name}", stage.passes.gi.probes_dark());
+            // Once the lift stands still all that see it are drawn once more.
+            stage.world.views[0].settings.light_probe_faces = 384;
+            run(&rig, &mut stage, 100);
+            bake(&rig, &mut stage);
+            let after = shade(&stage);
+            println!(
+                "{:6} with {name}: {begun} dark at first, the shade has {after:.3} in the end and at least {:.3}, in frame {} of {frames}",
+                rig.name, least.0, least.1
+            );
+            assert!(!light && frames > 60, "the cover was there until the first light, so this tells nothing");
+            // Its light may be half of what it gets in the end, as if there were no probes, but no less.
+            assert!(least.0 > after * 0.5, "{least:?} of {after}");
+        }
+        assert!(dark > 0, "the editor was through with all of it");
     });
 }
 
@@ -1692,8 +1813,8 @@ fn each_volume_keeps_its_own_light() {
             let field = stage.passes.gi.field.as_ref().unwrap();
             let own = field.grids[volume].first..field.grids[volume].first + field.grids[volume].len();
             let (places, light) = found(&rig, stage, field);
-            let row = 2 * COLUMNS * TILE;
-            let probe = |at: usize| (at as u32 / row / TILE) * COLUMNS + at as u32 % row / TILE % COLUMNS;
+            let row = COLUMNS * TILE;
+            let probe = |at: usize| (at as u32 / row / TILE) * COLUMNS + at as u32 % row / TILE;
             let light = light.into_iter().enumerate().map(|(at, l)| (probe(at), l));
             let light: Vec<_> = light.filter(|(at, _)| own.contains(at)).map(|(at, l)| (at - own.start, l)).collect();
             (places[own.start as usize..own.end as usize].to_vec(), light)
@@ -1737,7 +1858,12 @@ fn each_volume_keeps_its_own_light() {
         println!("{:6} {volume} faces for another volume in the other one, {most} probes at once", rig.name);
         let out = outside(&stage, 0).len() as u32;
         assert!(volume > 0 && most <= count(&stage)[1] + out, "{most} probes, {out} of the other room are outside");
-        assert!(light(&stage, 0) == left_moved);
+        // The probes outside of the left room see the other volume too. In the room not a bit is different.
+        let out_left = outside(&stage, 0);
+        let now = light(&stage, 0);
+        let others = now.1.iter().zip(&left_moved.1).filter(|(new, old)| new != old && !out_left.contains(&new.0)).count();
+        assert_eq!(others, 0, "of {} in the room have other light, {} probes are outside", now.1.len(), out_left.len());
+        assert!(now.0 == left_moved.0, "they stand where they stood");
         assert_eq!(files_now(), 4);
 
         // The lamp goes back to where there is light for it. That was kept when the volume in the right room was another one, which

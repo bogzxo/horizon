@@ -59,7 +59,7 @@ pub static SHARE: Switch = Switch::new(
     "share",
     "Light of the probes. 0 every pixel asks in every frame, 1 the pixels take turns",
     [0.0, 1.0, 1.0],
-    0.0,
+    1.0,
     "",
 );
 pub static SHARE_PART: Switch =
@@ -72,20 +72,6 @@ pub static SHARE_EDGES: Switch = Switch::new(
     [0.0, 2.0, 1.0],
     1.0,
     "TRIAL_SHARE_EDGES",
-);
-pub static FIRST_LIGHT: Switch = Switch::new(
-    "first_light",
-    "While a scene begins and the probes have no light, shadows are 0 black, 1 as bright as without probes",
-    [0.0, 1.0, 1.0],
-    0.0,
-    "",
-);
-pub static KEEP_SCENE: Switch = Switch::new(
-    "keep_scene",
-    "From one scene to the next. 0 all geometry and all textures leave the card, 1 what both scenes use stays there",
-    [0.0, 1.0, 1.0],
-    1.0,
-    "",
 );
 pub static PLANT_SELF: Switch = Switch::new(
     "plant_self",
@@ -257,12 +243,12 @@ pub static FOLLOW: Switch = Switch::new(
     "",
 );
 pub static WIND_STRENGTH: Switch =
-    Switch::new("wind_strength", "The wind is this many times as strong as the scene says", [0.0, 3.0, 0.05], 1.0, "");
+    Switch::new("wind_strength", "The wind is this many times as strong as the scene says", [0.0, 3.0, 0.05], 1.4, "");
 pub static WIND_TREMBLE: Switch =
-    Switch::new("wind_tremble", "Stems, branches and leaves go to and fro this many times as fast", [0.0, 3.0, 0.05], 1.0, "");
+    Switch::new("wind_tremble", "Stems, branches and leaves go to and fro this many times as fast", [0.0, 3.0, 0.05], 0.6, "");
 pub static GUST_SPEED: Switch =
-    Switch::new("gust_speed", "Gusts travel over the land this many times as fast", [0.0, 3.0, 0.05], 1.0, "");
-pub static GUST_SIZE: Switch = Switch::new("gust_size", "Metres from a gust to the calm beside it", [4.0, 100.0, 1.0], 24.0, "");
+    Switch::new("gust_speed", "Gusts travel over the land this many times as fast", [0.0, 3.0, 0.05], 0.8, "");
+pub static GUST_SIZE: Switch = Switch::new("gust_size", "Metres from a gust to the calm beside it", [4.0, 100.0, 1.0], 12.0, "");
 pub static GUST_CONTRAST: Switch = Switch::new(
     "gust_contrast",
     "How much a gust differs from the calm between two of them. 0 is the same wind everywhere",
@@ -431,7 +417,7 @@ pub static PARTICLE_PAST: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 60] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &FIRST_LIGHT, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_LIST, &TILE_READS, &TILE_CAREFUL, &TILE_AWAY, &LEAF_BITS, &MORE_SLOTS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
+pub static ALL: [&Switch; 59] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_LIST, &TILE_READS, &TILE_CAREFUL, &TILE_AWAY, &LEAF_BITS, &MORE_SLOTS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
     &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &NEAR_THINGS, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &WALK_FRAMES, &SHARP_PAST, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST];
 
 /// Goes up with each change after which shaders have to be compiled again.

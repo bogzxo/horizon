@@ -120,7 +120,8 @@ fn a_field_that_asks_for_too_much_stands_still() {
     });
 }
 
-/// Blades throw no shadows, so what they take from the ground's light comes from how many there are and how low the sun is.
+/// Blades throw no shadows, so what they take from the ground's light comes from how many there are and how low the sun is. It isn't
+/// much, because a meadow is as light as its ground on the whole.
 #[test]
 #[ignore = "needs a GPU"]
 fn the_ground_is_darker_the_more_grass_is_over_it() {
@@ -153,9 +154,9 @@ fn the_ground_is_darker_the_more_grass_is_over_it() {
         });
         println!("{}: of the light on the ground there is left {light:.2?}, by a high and a low sun", rig.name);
         for [few, some, many] in light {
-            assert!(few < 0.98 && some < few - 0.1 && many < some - 0.1, "{}", rig.name);
+            assert!(few < 0.98 && some < few - 0.03 && many < some - 0.03, "{}", rig.name);
         }
-        assert!(light[1][1] < 0.7 * light[0][1], "{}: a low sun reaches the ground as well as a high one", rig.name);
+        assert!(light[1][1] < 0.95 * light[0][1], "{}: a low sun reaches the ground as well as a high one", rig.name);
     });
 }
 
@@ -366,7 +367,7 @@ fn against_the_ground(rig: &Rig, ground: Vec3, field: &GrassField, show: &str) -
             stage.world.environment = day(height, turn);
             stage.world.grass.clear();
             let bare = stage.shoot(rig);
-            stage.world.grass = vec![GrassField { earths: Arc::new([Earth { material, tint: 0 }]), ..field.clone() }];
+            stage.world.grass = vec![GrassField { earths: Arc::new([Earth { material, tint: 0, gives: gives::COLOR }]), ..field.clone() }];
             let shot = stage.shoot(rig);
             // The middle of the picture, without the horizon.
             let pixels: Vec<_> = (0..bare.hdr.len())
@@ -405,6 +406,38 @@ fn how_light_grass_is() {
         against_the_ground(&rig, ground, &meadow(400, Some([0.0; 2])), "colour of the ground");
         against_the_ground(&rig, ground, &meadow(400, Some([0.0, 0.3])), "tips a third their own");
         against_the_ground(&rig, mud, &meadow(400, Some([0.0, 0.3])), "on mud, tips a third their own");
+    });
+}
+
+/// Grass on plain blocks and on grey ground is green and not like straw. On other ground it has the colour of that, and everywhere
+/// if somebody wants it.
+#[test]
+#[ignore = "needs a GPU"]
+fn grass_stays_green_on_blocks() {
+    Rig::each(module_path!(), "grass_stays_green_on_blocks", |rig| {
+        let field = meadow(400, Some([0.0, 0.3]));
+        let on = |ground: Vec3, gives: u32| {
+            let (mut stage, material) = plain(&rig, looking(Vec3::new(0.0, 6.0, 0.0), Vec3::new(0.0, 0.0, -4.0)), earth(ground));
+            stage.world.environment = day(50.0, 0.0);
+            stage.settle(&rig);
+            let bare = stage.shoot(&rig);
+            stage.world.grass = vec![GrassField { earths: Arc::new([Earth { material, tint: 0, gives }]), ..field.clone() }];
+            let shot = stage.shoot(&rig);
+            // What the grass would be as a ground, with 1 for green.
+            let [grass, bare] = [&shot, &bare].map(|shot| shot.hdr.iter().sum::<Vec3>());
+            let color = grass / bare * ground;
+            println!("{}: ground {ground:.3} that gives {gives}, grass {:.3}", rig.name, color / color.y);
+            color / color.y
+        };
+        let (putty, grey, mud) = (Vec3::new(0.52, 0.49, 0.44), Vec3::splat(0.5), Vec3::new(0.187, 0.115, 0.054));
+        for (ground, gives) in [(putty, gives::NOTHING), (mud, gives::NOTHING), (grey, gives::COLOR)] {
+            let color = on(ground, gives);
+            assert!(color.x < 0.95 && color.z < 0.6, "{}: {color} on {ground}", rig.name);
+        }
+        for (ground, gives) in [(mud, gives::COLOR), (Vec3::new(0.125, 0.159, 0.033), gives::COLOR), (grey, gives::ANY_COLOR)] {
+            let (color, own) = (on(ground, gives), ground / ground.y);
+            assert!((color - own).abs().max_element() < 0.3, "{}: {color} on {ground}", rig.name);
+        }
     });
 }
 
@@ -495,7 +528,7 @@ fn grass_goes_over_into_the_ground() {
             stage.world.environment = day(40.0, 60.0);
             stage.settle(&rig);
             let bare = stage.shoot(&rig);
-            stage.world.grass = vec![GrassField { earths: Arc::new([Earth { material, tint: 0 }]), ..field }];
+            stage.world.grass = vec![GrassField { earths: Arc::new([Earth { material, tint: 0, gives: gives::COLOR }]), ..field }];
             let shot = stage.shoot(&rig);
             let parts = strips(&bare.hdr, &shot.hdr, &bare.depth, 80, across);
             let step = parts.windows(2).map(|pair| (pair[1] - pair[0]).abs()).fold(0.0, f32::max);

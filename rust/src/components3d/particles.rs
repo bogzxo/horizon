@@ -62,7 +62,7 @@ pub struct ParticleEmitter3D {
     pub start_color: Color,
     /// The colour when they fade.
     pub end_color: Color,
-    /// How much light they give off when they are born.
+    /// How much light they give off when they are born. Flames that show by day need some thousand.
     pub start_emissive_strength: f32,
     /// How much light they give off when they fade.
     pub end_emissive_strength: f32,

@@ -44,11 +44,14 @@ pub struct GrassField3D {
     pub full: f32,
     /// Metres after which no blade is left.
     pub reach: f32,
-    /// The colour of a blade at the ground. With the one it has from the start, a blade has the colour of the ground there.
+    /// The colour of a blade at the ground. As long as it is the one it has from the start, a blade has the colour of real
+    /// ground there: of a `Ground3D` or of a material with a picture, unless that is grey. On blocks and plain colours it has this one.
     pub root: Color,
-    /// The colour of a blade at its tip. As long as it is the one it has from the start, `ground_color` mixes the ground's into it.
+    /// The colour of a blade at its tip. As long as it is the one it has from the start, `ground_color` mixes that of
+    /// real ground into it.
     pub tip: Color,
-    /// How much of the ground's colour goes up to the tips, from 0 to 1. The colours that somebody has chosen are left alone.
+    /// How much of the ground's colour goes up to the tips, from 0 to 1. The colours that somebody has chosen are left alone. With
+    /// another number than from the start, blocks and plain colours give theirs too.
     pub ground_color: f32,
     /// What was painted in the view. It is not meant to be written by hand.
     pub painted: String,

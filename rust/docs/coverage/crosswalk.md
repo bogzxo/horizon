@@ -1,10 +1,10 @@
 # 2D parity crosswalk: C# Horizon against the Rust port
 
-For the December 20 assertion review, frozen run and isolated reproduction, see the [review snapshot](crosswalk/review-snapshot.md). The original inventory below retains its earlier scope and counts.
+For the December 20 assertion review and the frozen run, see the [review snapshot](crosswalk/review-snapshot.md). The original inventory below retains its earlier scope and counts.
 
-This is the reading of the generated data in [crosswalk/](crosswalk/). The tables are in [crosswalk/report.md](crosswalk/report.md) and are rewritten by `scripts/coverage-2d.ps1`; this file is written by hand and holds the judgments the script cannot make. It reconciles section 5 of [phase1.md](phase1.md), which was written earlier and counted by file, against the tree as it stands now.
+This is the reading of the generated data in [crosswalk/](crosswalk/). The tables are in [crosswalk/report.md](crosswalk/report.md) and were written by a script that read the C# sources and was removed with them; this file is written by hand and holds the judgments the script could not make. It reconciles section 5 of [phase1.md](phase1.md), which was written earlier and counted by file, against the tree as it stands now.
 
-The numbers below are from the run at 2026-12-20 15:10. Rerun the script and read `report.md` for current ones.
+The numbers below are from the run at 2026-12-20 15:10.
 
 ## What this is and is not
 
@@ -186,17 +186,7 @@ The gallery ids: 39 are in both the C# catalog and the Rust one. C# only: `check
 
 `horizon-ui` is a framework, and much of its public surface is for applications, so 549 there is not alarming. The ones that deserve a look are items only a test reaches, which means the production path never calls them: 494 across the tree, of which `horizon-graphics` (46), `src/desktop` (25) and `horizon-syntax` (20) are the biggest groups after `horizon-ui`. `compiler-never-used.csv` has the 76 `never used` warnings the compiler itself raised, which are certain rather than name based.
 
-## Rerunning
-
-From `rust/`, with Windows PowerShell 5.1:
-
-```
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\coverage-2d.ps1
-```
-
-It takes about 70 seconds and writes `docs/coverage/crosswalk/` and nothing else. Options: `-OutDir` to write elsewhere (used for experiments), `-EvidenceRoot` to read logs from another folder, `-Stage tests,evidence,product,callers,catalog` to run part of it, `-NoWrite` to only print. It builds no Rust and runs no tests; to refresh run evidence, run cargo or `verify.ps1` yourself so a new log lands under `target/` (the script reads `target/astra-integration`, `verify`, `verify-gpu`, `web-evidence`, `transport-verification`, `native-verification`, `compare-2d/runs`, `ui-evidence`, `port-interface` and `scratch-ui`; add roots in `scripts/coverage-2d/scope.psd1`). A log is attributed to the newest file with the same package, target and test path, and a source edited after it is marked stale.
-
-To change a judgment, edit `docs/coverage/crosswalk/judgments.csv`. The script never overwrites it. A `scope` row moves a test class between scopes. A `feature` row has a verdict, a priority, C# paths, a Rust probe regex and the evidence behind it. When a feature gets implemented the probe starts to hit and the script prints `REJUDGE` for the row; change the verdict to `present` and say where. When a C# path moves it prints `STALE`.
+## The files
 
 Layout of the files:
 
@@ -213,7 +203,7 @@ Layout of the files:
 
 ## What would raise confidence next
 
-1. Run the scoped native suites again so logs are newer than the source, then rerun the script. 95 passes and the syntax failures change state.
+1. Run the scoped native suites again so logs are newer than the source. 95 passes and the syntax failures change state.
 2. Route the five missing or partial features above to owners, and decide the unverified list.
 3. Decide which entity lifecycle semantics the port promises, and write the Rust tests for them.
 4. Read the 15 `diverges` tests side by side.
@@ -222,11 +212,5 @@ Layout of the files:
 ## 2026-12-20 classification pass (scope boundaries)
 
 Safety: script inspected (`scripts/coverage-2d.ps1` static read-only scan; writes only to `-OutDir`/report/summary files). One source census regeneration was run after a concrete scope-rule fix (`scope.psd1`: portable platform/display/input contracts `DisplayColorInfo`, `DisplayTimingInfo`, `TextInputContext`, `IPlatformInput` moved from `platform-os` blanket to `2d`; Vulkan/OS hosts remain platform-os). Manual human judgments preserved (`crosswalk-reviewed.csv`, `crosswalk-review.md`, existing `judgments.csv` rows unchanged). Large generated outputs were written only to C (`C:\Users\bogdan\AppData\Local\HorizonNativePhase1\crosswalk`); D `docs/coverage/crosswalk/*` generated files left untouched.
-
-Exact reproducible PowerShell 5.1 command (run from `horizon/rust`):
-
-```
-powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\coverage-2d.ps1 -OutDir C:\Users\bogdan\AppData\Local\HorizonNativePhase1\crosswalk -JudgmentsDir .\docs\coverage\crosswalk
-```
 
 Relevant scope counts from that run (`summary.json`): C# test classes 649 / methods 4584; scope classes/methods = 2d 295/1982, 3d 282/2150, gpu-backend 3/22, platform-os 39/225, tooling 6/42, upscaler 24/163; 2D class status = mapped 39/358, partial 57/573, cited-only 21/120, unmapped 178/931; 2D method tiers = values 384, named 127, diverges 16, cited 477, none 1104; 2D public types 1154 (411 not found in Rust names). Evidence: [crosswalk-classification.md](crosswalk-classification.md).

@@ -111,6 +111,8 @@ const RESIDENT: [&[u32]; 5] = [&[0], &[0, 1], &[0, 1, 2], &[0, 1, 3], &[0, 1, 2,
 #[test]
 #[ignore = "needs a GPU"]
 fn gpu_cut_equals_reference_cut() {
+    // The camera jumps, and what it would need if it went on like that isn't asked for.
+    crate::trial::set("look_ahead=0").unwrap();
     for device in no_features() {
         let loaded = RESIDENT.map(|pages| move |page: u32| pages.contains(&page));
         let meshes = loaded.iter().map(|r| (three_levels(), r as &dyn Fn(u32) -> bool)).collect();
@@ -217,6 +219,8 @@ fn gpu_cut_equals_reference_cut() {
 #[test]
 #[ignore = "needs a GPU"]
 fn gpu_cut_equals_reference_cut_of_cooked_meshes() {
+    // The camera jumps, and what it would need if it went on like that isn't asked for.
+    crate::trial::set("look_ahead=0").unwrap();
     let cooked = cooked();
     let copies: Vec<_> = cooked.iter().flat_map(|mesh| [(mesh, 1), (mesh, 2), (mesh, usize::MAX)]).collect();
     let loaded: Vec<_> = copies

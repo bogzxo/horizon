@@ -278,6 +278,7 @@ fn barycentrics_and_gradients_match_reference() {
 #[ignore = "needs a GPU with mesh shaders"]
 fn a_sharper_map_begins_where_the_last_one_was() {
     let code = "
+        @group(0) @binding(0) var<uniform> view: GpuView;
         @group(0) @binding(7) var<storage, read_write> out: array<f32>;
         @compute @workgroup_size(1) fn cs_probe(@builtin(global_invocation_id) id: vec3<u32>) {
             // Steps of half a texel, one, two and four.

@@ -8,14 +8,15 @@
 @group(1) @binding(2) var probe_sampler: sampler;
 // How far each probe was moved. The last number is 1 for one that counts and 0 for one that never will. While its first light
 // comes in it is that light's share, with the lux that were guessed for it before in front of the point. Without any light yet it
-// is below 0, and that much below -1 are those lux. From IN_DOUBT on it counts like 1, but something near it moves or has just
-// gone away, and what it is known to see may be from before.
+// is below 0, and that much below -1 are those lux. They begin at UNTOLD if no probe near it has light. From IN_DOUBT on it
+// counts like 1, but something near it moves or has just gone away, and what it is known to see may be from before.
 @group(1) @binding(3) var<storage, read> probe_places: array<vec4<f32>>;
 @group(1) @binding(4) var<storage, read> probe_sight: array<u32>;    // twice 128 words a cell, 8 bits a place
 
 /// Light is kept as a part of its lux, so that a sunlit place fits into half floats.
 const PROBE_SCALE = 16.0;
 const IN_DOUBT = 1.0e6;
+const UNTOLD = 524288.0;
 /// Places along each side of a cell.
 const SIGHT = 8;
 
@@ -30,11 +31,25 @@ fn probe_lux(index: u32, normal: vec3<f32>) -> vec4<f32> {
     let place = (tile + 1.0 + (to_square(normal) * 0.5 + 0.5) * 6.0) / (vec2<f32>(vec2<u32>(probe_volumes.columns, probe_volumes.rows)) * 8.0);
     return textureSampleLevel(probe_light, probe_sampler, place, 0.0) * vec4<f32>(vec3<f32>(PROBE_SCALE), 1.0);
 }
-/// The same while its first light comes in, from what was guessed before. `is` is the last number of its place, above 0.
-fn probe_lux_now(index: u32, normal: vec3<f32>, is: f32) -> vec4<f32> {
+/// The light of a place whose probe has none yet, from the lux that were guessed for it and from what it would have `outside` of
+/// all volumes. It keeps the light of the sky, as if there were no probes, so nothing gets darker before its own light is there.
+/// Only where the probes around it have next to nothing of the sky's light it is a room, and has what was guessed.
+fn light_until_then(guess: f32, outside: vec4<f32>) -> vec4<f32> {
+    // Probes that are drawn themselves must not take a guess for light, for it would stay among them.
+    if probe_volumes.guesses != 1u { return vec4<f32>(0.0); }
+    let untold = guess >= UNTOLD;
+    let lux = select(guess, guess - UNTOLD, untold);
+    let open = dot(outside.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    // Nobody knows a colour, and no part of it is the sky's.
+    let grey = vec4<f32>(vec3<f32>(lux), 0.0);
+    if lux >= open { return grey; }
+    return mix(grey, outside, select(smoothstep(0.02, 0.1, lux / open), 1.0, untold));
+}
+
+/// The same while its first light comes in, from what its place had before. `is` is the last number of its place, above 0.
+fn probe_lux_now(index: u32, normal: vec3<f32>, is: f32, outside: vec4<f32>) -> vec4<f32> {
     if is == 1.0 || is >= IN_DOUBT || probe_volumes.guesses != 1u { return probe_lux(index, normal); }
-    // Nobody knew a colour, and no part of it was the sky's.
-    return mix(vec4<f32>(vec3<f32>(floor(is)), 0.0), probe_lux(index, normal), fract(is));
+    return mix(light_until_then(floor(is), outside), probe_lux(index, normal), fract(is));
 }
 
 /// The first number is 1 if some probes of a cell have no light yet, and the second one the fewest lux that were guessed for
@@ -48,21 +63,20 @@ fn guess_in(v: ProbeVolume, cell: vec3<f32>) -> vec2<f32> {
         let is = probe_places[v.first + c.x + v.counts.x * (c.y + v.counts.y * c.z)].w;
         if is < 0.0 { guess = vec2<f32>(1.0, min(guess.y, -1.0 - is)); }
     }
-    if probe_volumes.guesses != 1u { guess.y = 0.0; }
     return guess;
 }
 
 /// What is guessed for a point that no probe sees yet, and at most what the probes of its cell with light have. Beside a wall
 /// some of them stand outside, and when only those are still dark, their guess says nothing about the room.
-fn guess_at(v: ProbeVolume, cell: vec3<f32>, guess: f32, towards: vec3<f32>) -> vec4<f32> {
+fn guess_at(v: ProbeVolume, cell: vec3<f32>, guess: f32, towards: vec3<f32>, outside: vec4<f32>) -> vec4<f32> {
     var least = guess;
     for (var i = 0u; i < 8u && least > 0.0; i++) {
         let c = vec3<u32>(cell) + (vec3<u32>(i, i >> 1u, i >> 2u) & vec3<u32>(1u));
         let index = v.first + c.x + v.counts.x * (c.y + v.counts.y * c.z);
         let is = probe_places[index].w;
-        if is > 0.0 { least = min(least, dot(probe_lux_now(index, towards, is).rgb, vec3<f32>(0.2126, 0.7152, 0.0722))); }
+        if is > 0.0 { least = min(least, dot(probe_lux_now(index, towards, is, outside).rgb, vec3<f32>(0.2126, 0.7152, 0.0722))); }
     }
-    return vec4<f32>(vec3<f32>(least), 0.0);
+    return light_until_then(least, outside);
 }
 
 /// Which probes of a cell see a place, and of which ones that is known. The place may lie in the next cell, which shares
@@ -202,7 +216,7 @@ fn sight_towards(v: ProbeVolume, cell: vec3<f32>, p: vec3<f32>, normal: vec3<f32
 struct Counted { light: vec4<f32>, weight: f32 }
 
 /// What one of the 8 probes of a cell adds.
-fn from_probe(v: ProbeVolume, cell: vec3<u32>, corner: vec3<u32>, open: f32, part: vec3<f32>, p: vec3<f32>, normal: vec3<f32>, towards: vec3<f32>) -> Counted {
+fn from_probe(v: ProbeVolume, cell: vec3<u32>, corner: vec3<u32>, open: f32, part: vec3<f32>, p: vec3<f32>, normal: vec3<f32>, towards: vec3<f32>, outside: vec4<f32>) -> Counted {
     if open <= 0.0 { return Counted(vec4<f32>(0.0), 0.0); }
     let c = cell + corner;
     let index = v.first + c.x + v.counts.x * (c.y + v.counts.y * c.z);
@@ -212,28 +226,28 @@ fn from_probe(v: ProbeVolume, cell: vec3<u32>, corner: vec3<u32>, open: f32, par
     let way = to_world(v.to_world, vec3<f32>(c)) + moved.xyz - p;
     let facing = dot(way, normal) / max(length(way), 1.0e-4) * 0.5 + 0.5;
     let counts = (shares.x * shares.y * shares.z + 1.0e-4) * (facing * facing + 0.1) * open;
-    return Counted(probe_lux_now(index, towards, moved.w) * counts, counts);
+    return Counted(probe_lux_now(index, towards, moved.w, outside) * counts, counts);
 }
 
 /// What the 8 probes of a cell add, as well as each of them sees the point. `grid` is where it is among all probes.
-fn from_cell(v: ProbeVolume, cell: vec3<f32>, grid: vec3<f32>, seen: Eight, p: vec3<f32>, normal: vec3<f32>, towards: vec3<f32>) -> Counted {
+fn from_cell(v: ProbeVolume, cell: vec3<f32>, grid: vec3<f32>, seen: Eight, p: vec3<f32>, normal: vec3<f32>, towards: vec3<f32>, outside: vec4<f32>) -> Counted {
     let part = clamp(grid - cell, vec3<f32>(0.0), vec3<f32>(1.0));
     let first = vec3<u32>(cell);
-    let a = from_probe(v, first, vec3<u32>(0u, 0u, 0u), seen.near.x, part, p, normal, towards);
-    let b = from_probe(v, first, vec3<u32>(1u, 0u, 0u), seen.near.y, part, p, normal, towards);
-    let c = from_probe(v, first, vec3<u32>(0u, 1u, 0u), seen.near.z, part, p, normal, towards);
-    let d = from_probe(v, first, vec3<u32>(1u, 1u, 0u), seen.near.w, part, p, normal, towards);
-    let e = from_probe(v, first, vec3<u32>(0u, 0u, 1u), seen.far.x, part, p, normal, towards);
-    let f = from_probe(v, first, vec3<u32>(1u, 0u, 1u), seen.far.y, part, p, normal, towards);
-    let g = from_probe(v, first, vec3<u32>(0u, 1u, 1u), seen.far.z, part, p, normal, towards);
-    let h = from_probe(v, first, vec3<u32>(1u, 1u, 1u), seen.far.w, part, p, normal, towards);
+    let a = from_probe(v, first, vec3<u32>(0u, 0u, 0u), seen.near.x, part, p, normal, towards, outside);
+    let b = from_probe(v, first, vec3<u32>(1u, 0u, 0u), seen.near.y, part, p, normal, towards, outside);
+    let c = from_probe(v, first, vec3<u32>(0u, 1u, 0u), seen.near.z, part, p, normal, towards, outside);
+    let d = from_probe(v, first, vec3<u32>(1u, 1u, 0u), seen.near.w, part, p, normal, towards, outside);
+    let e = from_probe(v, first, vec3<u32>(0u, 0u, 1u), seen.far.x, part, p, normal, towards, outside);
+    let f = from_probe(v, first, vec3<u32>(1u, 0u, 1u), seen.far.y, part, p, normal, towards, outside);
+    let g = from_probe(v, first, vec3<u32>(0u, 1u, 1u), seen.far.z, part, p, normal, towards, outside);
+    let h = from_probe(v, first, vec3<u32>(1u, 1u, 1u), seen.far.w, part, p, normal, towards, outside);
     return Counted(a.light + b.light + c.light + d.light + e.light + f.light + g.light + h.light,
         a.weight + b.weight + c.weight + d.weight + e.weight + f.weight + g.weight + h.weight);
 }
 
 /// What a place gets that no probe is known to see, from those around it whose sight is in doubt. It may have been hidden by
 /// what has moved on since. Whoever stands behind the surface knows another room. Its weight is 0 if none of them is in doubt.
-fn light_in_doubt(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, towards: vec3<f32>) -> Counted {
+fn light_in_doubt(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, towards: vec3<f32>, outside: vec4<f32>) -> Counted {
     let last = vec3<f32>(v.counts) - 1.0;
     let grid = clamp(to_world(v.to_grid, p), vec3<f32>(0.0), last);
     let place = max(v.spacing.x, max(v.spacing.y, v.spacing.z)) / f32(SIGHT);
@@ -246,7 +260,7 @@ fn light_in_doubt(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, towards: vec3
         let c = vec3<u32>(cell) + corner;
         let moved = probe_places[v.first + c.x + v.counts.x * (c.y + v.counts.y * c.z)];
         if moved.w < IN_DOUBT || dot(to_world(v.to_world, vec3<f32>(c)) + moved.xyz - p, normal) <= 0.0 { continue; }
-        let one = from_probe(v, vec3<u32>(cell), corner, 1.0, part, p, normal, towards);
+        let one = from_probe(v, vec3<u32>(cell), corner, 1.0, part, p, normal, towards, outside);
         sum.light += one.light;
         sum.weight += one.weight;
     }
@@ -255,8 +269,9 @@ fn light_in_doubt(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, towards: vec3
 
 /// The light of a volume's probes at a point of a surface: lux in rgb, and the share of the sky. 0 where no probe sees it.
 /// Those in the street see into a room through its window. They count only where nobody else sees a place, as on the back of a
-/// curtain, for they don't know what the wall around the window keeps out.
-fn volume_light(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, towards: vec3<f32>) -> vec4<f32> {
+/// curtain, for they don't know what the wall around the window keeps out. `outside` is what the point would have outside of all
+/// volumes, and is only asked for with `probe_volumes.guesses`.
+fn volume_light(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, towards: vec3<f32>, outside: vec4<f32>) -> vec4<f32> {
     let last = vec3<f32>(v.counts) - 1.0;
     let grid = clamp(to_world(v.to_grid, p), vec3<f32>(0.0), last);
     // One place, in metres. That far before a wall all of the places around a point are on its side of it.
@@ -264,7 +279,7 @@ fn volume_light(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, towards: vec3<f
     let before = clamp(to_world(v.to_grid, p + normal * place), vec3<f32>(0.0), last);
     let cell = clamp(floor(before), vec3<f32>(0.0), last - 1.0);
     let guess = guess_in(v, cell);
-    let found = from_cell(v, cell, grid, sight_around(v, vec3<i32>(cell), before - cell, 0u, guess.x > 0.0), p, normal, towards);
+    let found = from_cell(v, cell, grid, sight_around(v, vec3<i32>(cell), before - cell, 0u, guess.x > 0.0), p, normal, towards, outside);
     // Nearly every pixel ends here.
     if found.weight > 0.0 { return found.light / found.weight; }
     for (var attempt = 1u; attempt < 6u; attempt++) {
@@ -281,18 +296,18 @@ fn volume_light(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, towards: vec3<f
         } else {
             seen = sight_towards(v, there, p, normal, place * 1.5, through);
         }
-        let other = from_cell(v, there, grid, seen, p, normal, towards);
+        let other = from_cell(v, there, grid, seen, p, normal, towards, outside);
         if other.weight > 0.0 { return other.light / other.weight; }
     }
-    let doubted = light_in_doubt(v, p, normal, towards);
+    let doubted = light_in_doubt(v, p, normal, towards, outside);
     if doubted.weight > 0.0 { return doubted.light / doubted.weight; }
-    if guess.x > 0.0 { return guess_at(v, cell, guess.y, towards); }
+    if guess.x > 0.0 { return guess_at(v, cell, guess.y, towards, outside); }
     return vec4<f32>(0.0);
 }
 
 /// What one of the 8 probes of a cell adds to a point in the air, the mean over all ways a surface could face there. The four
 /// corners of a tetrahedron give the mean of everything a probe's tile can hold but its finest detail.
-fn air_from(v: ProbeVolume, cell: vec3<u32>, corner: vec3<u32>, open: f32, part: vec3<f32>) -> Counted {
+fn air_from(v: ProbeVolume, cell: vec3<u32>, corner: vec3<u32>, open: f32, part: vec3<f32>, outside: vec4<f32>) -> Counted {
     if open <= 0.0 { return Counted(vec4<f32>(0.0), 0.0); }
     let c = cell + corner;
     let index = v.first + c.x + v.counts.x * (c.y + v.counts.y * c.z);
@@ -300,46 +315,46 @@ fn air_from(v: ProbeVolume, cell: vec3<u32>, corner: vec3<u32>, open: f32, part:
     if is <= 0.0 { return Counted(vec4<f32>(0.0), 0.0); }
     let shares = mix(1.0 - part, part, vec3<f32>(corner));
     let counts = (shares.x * shares.y * shares.z + 1.0e-4) * open;
-    let light = probe_lux_now(index, vec3<f32>(0.57735), is) + probe_lux_now(index, vec3<f32>(0.57735, -0.57735, -0.57735), is)
-        + probe_lux_now(index, vec3<f32>(-0.57735, 0.57735, -0.57735), is) + probe_lux_now(index, vec3<f32>(-0.57735, -0.57735, 0.57735), is);
+    let light = probe_lux_now(index, vec3<f32>(0.57735), is, outside) + probe_lux_now(index, vec3<f32>(0.57735, -0.57735, -0.57735), is, outside)
+        + probe_lux_now(index, vec3<f32>(-0.57735, 0.57735, -0.57735), is, outside) + probe_lux_now(index, vec3<f32>(-0.57735, -0.57735, 0.57735), is, outside);
     return Counted(light * counts * 0.25, counts);
 }
 /// The same for all 8.
-fn air_in(v: ProbeVolume, cell: vec3<u32>, seen: Eight, part: vec3<f32>) -> Counted {
-    let a = air_from(v, cell, vec3<u32>(0u, 0u, 0u), seen.near.x, part);
-    let b = air_from(v, cell, vec3<u32>(1u, 0u, 0u), seen.near.y, part);
-    let c = air_from(v, cell, vec3<u32>(0u, 1u, 0u), seen.near.z, part);
-    let d = air_from(v, cell, vec3<u32>(1u, 1u, 0u), seen.near.w, part);
-    let e = air_from(v, cell, vec3<u32>(0u, 0u, 1u), seen.far.x, part);
-    let f = air_from(v, cell, vec3<u32>(1u, 0u, 1u), seen.far.y, part);
-    let g = air_from(v, cell, vec3<u32>(0u, 1u, 1u), seen.far.z, part);
-    let h = air_from(v, cell, vec3<u32>(1u, 1u, 1u), seen.far.w, part);
+fn air_in(v: ProbeVolume, cell: vec3<u32>, seen: Eight, part: vec3<f32>, outside: vec4<f32>) -> Counted {
+    let a = air_from(v, cell, vec3<u32>(0u, 0u, 0u), seen.near.x, part, outside);
+    let b = air_from(v, cell, vec3<u32>(1u, 0u, 0u), seen.near.y, part, outside);
+    let c = air_from(v, cell, vec3<u32>(0u, 1u, 0u), seen.near.z, part, outside);
+    let d = air_from(v, cell, vec3<u32>(1u, 1u, 0u), seen.near.w, part, outside);
+    let e = air_from(v, cell, vec3<u32>(0u, 0u, 1u), seen.far.x, part, outside);
+    let f = air_from(v, cell, vec3<u32>(1u, 0u, 1u), seen.far.y, part, outside);
+    let g = air_from(v, cell, vec3<u32>(0u, 1u, 1u), seen.far.z, part, outside);
+    let h = air_from(v, cell, vec3<u32>(1u, 1u, 1u), seen.far.w, part, outside);
     return Counted(a.light + b.light + c.light + d.light + e.light + f.light + g.light + h.light,
         a.weight + b.weight + c.weight + d.weight + e.weight + f.weight + g.weight + h.weight);
 }
 
-/// Lux at a point in the air from every side, and the share of the sky.
-fn volume_air(v: ProbeVolume, p: vec3<f32>) -> vec4<f32> {
+/// Lux at a point in the air from every side, and the share of the sky. `outside` is as in `volume_light`.
+fn volume_air(v: ProbeVolume, p: vec3<f32>, outside: vec4<f32>) -> vec4<f32> {
     let last = vec3<f32>(v.counts) - 1.0;
     let grid = clamp(to_world(v.to_grid, p), vec3<f32>(0.0), last);
     let cell = clamp(floor(grid), vec3<f32>(0.0), last - 1.0);
     let part = grid - cell;
     let guess = guess_in(v, cell);
-    var found = air_in(v, vec3<u32>(cell), sight_around(v, vec3<i32>(cell), part, 0u, guess.x > 0.0), part);
+    var found = air_in(v, vec3<u32>(cell), sight_around(v, vec3<i32>(cell), part, 0u, guess.x > 0.0), part, outside);
     if found.weight <= 0.0 && guess.x <= 0.0 {
         // Nobody has seen it without looking through a window.
-        found = air_in(v, vec3<u32>(cell), sight_around(v, vec3<i32>(cell), part, 1u, false), part);
+        found = air_in(v, vec3<u32>(cell), sight_around(v, vec3<i32>(cell), part, 1u, false), part, outside);
     }
     if found.weight <= 0.0 {
         for (var i = 0u; i < 8u; i++) {
             let corner = vec3<u32>(i, i >> 1u, i >> 2u) & vec3<u32>(1u);
             let c = vec3<u32>(cell) + corner;
             if probe_places[v.first + c.x + v.counts.x * (c.y + v.counts.y * c.z)].w < IN_DOUBT { continue; }
-            let one = air_from(v, vec3<u32>(cell), corner, 1.0, part);
+            let one = air_from(v, vec3<u32>(cell), corner, 1.0, part, outside);
             found.light += one.light;
             found.weight += one.weight;
         }
-        if found.weight <= 0.0 && guess.x > 0.0 { return guess_at(v, cell, guess.y, vec3<f32>(0.57735)); }
+        if found.weight <= 0.0 && guess.x > 0.0 { return guess_at(v, cell, guess.y, vec3<f32>(0.57735), outside); }
     }
     return found.light / max(found.weight, 1.0e-9);
 }

@@ -214,7 +214,7 @@ impl Field {
         let usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_DST;
         let size = [COLUMNS * TILE, rows * TILE];
         let places = storage_buffer(gpu, "places of the probes", u64::from(probes.max(1)) * 16);
-        gpu.queue.write_buffer(&places, 0, bytemuck::cast_slice(&vec![[0.0f32, 0.0, 0.0, -1.0]; probes as usize]));
+        gpu.queue.write_buffer(&places, 0, bytemuck::cast_slice(&vec![[0.0f32, 0.0, 0.0, -1.0 - work::UNTOLD]; probes as usize]));
         let eased = |label| Target::new(gpu, label, size, 1, HDR_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
         Self {
             generation,
@@ -376,6 +376,11 @@ impl Gi {
     /// Whether some probes have no light at all yet.
     pub fn is_starting(&self) -> bool {
         self.work.as_ref().is_some_and(Work::is_starting)
+    }
+
+    /// Whether the probes around the camera have light.
+    pub fn has_first_light(&self) -> bool {
+        self.work.as_ref().is_some_and(Work::has_first_light)
     }
 
     /// Whether some light isn't in a file yet and will be written once it is time.
