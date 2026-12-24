@@ -105,6 +105,13 @@ pub static LAMP_CONTACT: Switch = Switch::new(
     1.0,
     "TRIAL_LAMP_CONTACT",
 );
+pub static ONE_READ: Switch = Switch::new(
+    "one_read",
+    "1 gives shadows the edges they had in the sixth merge: one read for each lamp and four for the sun. soft_lamps, lamp_contact, tile_lamps and shared_lamps then do nothing",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_ONE_READ",
+);
 pub static TILE_LAMPS: Switch = Switch::new(
     "tile_lamps",
     "Lamps that lighting goes over. 0 all that reach a froxel, 160 pixels wide, 1 those whose light can arrive in 8 x 8 pixels",
@@ -309,7 +316,7 @@ pub(crate) fn our_module(device: &wgpu::Device, shader: wgpu::ShaderModuleDescri
 }
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 43] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &TILE_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &LIGHT_KINDS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
+pub static ALL: [&Switch; 44] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &ONE_READ, &TILE_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &LIGHT_KINDS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
     &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED];
 
 /// Goes up with each change after which shaders have to be compiled again.
