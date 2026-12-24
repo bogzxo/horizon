@@ -20,7 +20,7 @@ use gestures::{Gestures, Settings};
 use glam::{Affine2, Vec2};
 use horizon_core::{Color, Origin, Rect};
 use horizon_graphics::{Canvas, Font};
-use horizon_input::{Event, InputEvent, InputState, Phase, Pointer, Scroll, ScrollUnit};
+use horizon_input::{Event, InputEvent, InputState, MouseButton, Phase, Pointer, PointerKind, Scroll, ScrollUnit};
 use horizon_layout::{Style, viewport_bounds};
 use retained::Retained;
 pub use retained::RetainedFrame;
@@ -657,6 +657,8 @@ pub struct UiCompositor {
     gestures: Gestures,
     pointer_at: Vec2,
     last_mouse: Vec2,
+    /// The last press and the module it went to, until it is let go.
+    pressed_module: Option<(PointerKind, u64, MouseButton, ModuleId)>,
     tooltips: Tooltips,
     retained: Retained,
     // Restore only live handles after the last modal in another module closes.
@@ -722,6 +724,7 @@ impl UiCompositor {
             gestures: Gestures::default(),
             pointer_at: Vec2::ZERO,
             last_mouse: Vec2::ZERO,
+            pressed_module: None,
             tooltips: Tooltips::default(),
             retained: Retained::default(),
             suspended_focus: Vec::new(),
@@ -1206,8 +1209,18 @@ impl UiCompositor {
                 return true;
             };
             let mut blocked = false;
+            if let Some((kind, id, button, pressed)) = self.pressed_module
+                && pointer.phase == Phase::Up
+                && (kind, id, button) == (pointer.kind, pointer.id, pointer.button)
+            {
+                self.pressed_module = None;
+                // A window that closed with the press doesn't leave the release to what was behind it.
+                let there = |(id, m): &(ModuleId, UiModule)| *id == pressed && m.enabled && m.interactive;
+                blocked = !self.modules.iter().any(there);
+            }
             for (_, module) in &mut self.modules {
-                blocked |= module.ui.finish_blocked_pointer(pointer);
+                let point = module.to_local(pointer.position);
+                blocked |= module.ui.finish_blocked_pointer(pointer, point);
             }
             !blocked
         });
@@ -1283,6 +1296,12 @@ impl UiCompositor {
                 .iter()
                 .any(|e| matches!(&e.event, InputEvent::Pointer(p) if p.phase == Phase::Down))
         });
+        if let Some(press) = events.iter().rev().find_map(|e| match &e.event {
+            InputEvent::Pointer(p) if p.phase == Phase::Down => Some(p),
+            _ => None,
+        }) {
+            self.pressed_module = pressed_in.map(|module| (press.kind, press.id, press.button, module));
+        }
         for (id, module) in &mut self.modules {
             if pressed_in.is_some_and(|owner| owner != *id) && module.ui.focused().is_some() {
                 module.ui.set_keyboard_focus(None);

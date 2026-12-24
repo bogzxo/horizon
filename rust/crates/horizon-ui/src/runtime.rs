@@ -177,6 +177,8 @@ pub struct Ui {
     hovered: Option<WidgetId>,
     capture: Option<WidgetId>,
     blocked_releases: Vec<(PointerKind, u64, horizon_input::MouseButton)>,
+    /// The last press that went into a popup or a modal widget, and which one, until it is let go.
+    pressed_above: Option<(PointerKind, u64, horizon_input::MouseButton, WidgetId)>,
     actions: VecDeque<(WidgetId, Action)>,
     redraw: bool,
     smooth: bool,
@@ -301,6 +303,7 @@ impl Ui {
             hovered: None,
             capture: None,
             blocked_releases: Vec::new(),
+            pressed_above: None,
             actions: VecDeque::new(),
             redraw: true,
             smooth: false,
@@ -2768,7 +2771,27 @@ impl Ui {
         false
     }
 
-    pub(crate) fn finish_blocked_pointer(&mut self, p: &Pointer) -> bool {
+    /// Whether a release belongs to a press that is over already, so that nobody gets it. `point` is where it is in
+    /// the space of this tree.
+    pub(crate) fn finish_blocked_pointer(&mut self, p: &Pointer, point: Vec2) -> bool {
+        // A list that closes with the press on an entry is gone when the button comes up, and what lies under the
+        // entry must not take that for a click of its own.
+        if let Some((kind, id, button, above)) = self.pressed_above
+            && (kind, id) == (p.kind, p.id)
+            && ((p.phase == Phase::Up && button == p.button) || p.phase == Phase::Cancel)
+        {
+            self.pressed_above = None;
+            if p.phase == Phase::Up
+                && self.capture.is_none_or(|held| !self.is_visible_enabled(held))
+                && self.hit_test(point).is_none_or(|hit| !self.is_inside(hit, above))
+            {
+                self.blocked_releases
+                    .retain(|&blocked| blocked != (p.kind, p.id, p.button));
+                self.capture = None;
+                self.refresh_hover();
+                return true;
+            }
+        }
         let Some(at) = self
             .blocked_releases
             .iter()
@@ -3146,7 +3169,7 @@ impl Ui {
         if Self::dismisses_tooltip(event) {
             self.dismiss_hover_tip();
         }
-        if matches!(&event.event, InputEvent::Pointer(p) if self.finish_blocked_pointer(p)) {
+        if matches!(&event.event, InputEvent::Pointer(p) if self.finish_blocked_pointer(p, p.position)) {
             return;
         }
         if self.route_context_menu(event, out) || self.route_autoscroll(event) {
@@ -3184,6 +3207,7 @@ impl Ui {
             InputEvent::Focus(gained) => {
                 if !*gained {
                     self.blocked_releases.clear();
+                    self.pressed_above = None;
                     self.soft_keyboard = false;
                     if let Some(id) = self.resizing {
                         self.end_resize(id);
@@ -3251,6 +3275,17 @@ impl Ui {
                     }
                 };
                 self.hovered = target;
+                self.pressed_above = target
+                    .filter(|_| held.is_none())
+                    .and_then(|id| {
+                        let node = self.node(id)?;
+                        let popup = node.widget.overlay_hit_bounds(node.bounds, self.viewport);
+                        popup
+                            .is_some_and(|popup| popup.contains(pointer.position))
+                            .then_some(id)
+                            .or_else(|| self.topmost_modal())
+                    })
+                    .map(|above| (pointer.kind, pointer.id, pointer.button, above));
                 if let Some(id) = target {
                     let consumed = self.dispatch_chain(id, event, out, held.is_none());
                     if !self.is_visible_enabled(id) {
@@ -5978,6 +6013,59 @@ mod tests {
             assert!(!ui.take_smooth_requested());
             assert_eq!(ui.get_mut::<ScrollReceiver>(id).unwrap().offset, before);
         }
+    }
+
+    #[test]
+    fn choosing_in_an_open_list_does_not_press_what_lies_under_it() {
+        use crate::controls::Button;
+        let mut ui = Ui::new();
+        let list = ui.add(crate::lists::dropdown_strings(["Large", "Medium", "Small"]));
+        let button = ui.add(Button::new("Forget"));
+        ui.style_mut(list).unwrap().size = Vec2::new(200., 30.);
+        ui.style_mut(button).unwrap().size = Vec2::new(200., 200.);
+        ui.style_mut(button).unwrap().position.y = 120.;
+        let screen = Rect::new(0., 0., 800., 600.);
+        ui.update(&InputState::default(), screen, 0.);
+        let click = |ui: &mut Ui, at: Vec2| {
+            ui.route_event_for_test(&ptr_event(Phase::Down, at));
+            ui.update(&InputState::default(), screen, 0.);
+            ui.route_event_for_test(&ptr_event(Phase::Up, at));
+            ui.drain_actions().collect::<Vec<_>>()
+        };
+        let on_list = ui.bounds(list).unwrap().center();
+        click(&mut ui, on_list);
+        let popup = ui.overlay_rect(list).expect("the list is open");
+        let entry = Vec2::new(popup.center().x, popup.bottom() - 2.);
+        assert!(ui.bounds(button).unwrap().contains(entry), "the button isn't under the entry");
+        let said = click(&mut ui, entry);
+        assert!(ui.overlay_rect(list).is_none(), "the list is still open");
+        assert!(said.iter().any(|(id, what)| *id == list && matches!(what, Action::Selected(2))), "{said:?}");
+        assert!(said.iter().all(|(id, _)| *id != button), "the button under the entry was pressed: {said:?}");
+        // The next click is the button's again.
+        let said = click(&mut ui, entry);
+        assert!(said.iter().any(|(id, what)| *id == button && matches!(what, Action::Pressed)), "{said:?}");
+    }
+
+    #[test]
+    fn a_modal_that_goes_away_while_the_button_is_down_keeps_the_release() {
+        use crate::controls::Button;
+        let mut ui = Ui::new();
+        let below = ui.add(Button::new("Leave"));
+        let modal = ui.add(Probe::default());
+        for id in [below, modal] {
+            ui.style_mut(id).unwrap().size = Vec2::new(200., 60.);
+        }
+        ui.set_modal(modal, true);
+        let screen = Rect::new(0., 0., 800., 600.);
+        ui.update(&InputState::default(), screen, 0.);
+        let at = ui.bounds(below).unwrap().center();
+        assert_eq!(ui.hit_test(at), Some(modal));
+        ui.route_event_for_test(&ptr_event(Phase::Down, at));
+        ui.remove(modal);
+        ui.update(&InputState::default(), screen, 0.);
+        assert_eq!(ui.hit_test(at), Some(below));
+        ui.route_event_for_test(&ptr_event(Phase::Up, at));
+        assert!(ui.drain_actions().all(|(id, _)| id != below));
     }
 
     #[test]
