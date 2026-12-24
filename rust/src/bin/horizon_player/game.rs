@@ -167,7 +167,9 @@ fn say(text: &str) {
     #[cfg(not(target_arch = "wasm32"))]
     print!("{text}");
     #[cfg(target_arch = "wasm32")]
-    web_sys::console::log_1(&text.trim_end().into());
+    if !text.is_empty() {
+        web_sys::console::log_1(&text.trim_end().into());
+    }
 }
 
 /// Something went wrong.

@@ -186,6 +186,15 @@ foreach ($imp in $imports) {
     if ($imp.Module -eq "__wbindgen_placeholder__") {
         throw "Unrewritten __wbindgen_placeholder__ import '$($imp.Name)' remains in '$wasmPath'."
     }
+    # What a script of ours exports as it is, the page takes from there and not from the glue.
+    if ($imp.Module.StartsWith("./snippets/")) {
+        $snippet = Join-Path (Split-Path $jsPath) $imp.Module
+        if (-not $js.Contains($imp.Module) -or -not (Test-Path $snippet) -or
+            [System.IO.File]::ReadAllText($snippet) -notmatch "export\s+function\s+$([regex]::Escape($imp.Name))\b") {
+            throw "'$snippet' doesn't export '$($imp.Name)', or '$jsPath' doesn't use it."
+        }
+        continue
+    }
     if (-not $js.Contains($imp.Name)) {
         throw "Generated JS glue '$jsPath' is missing imported Wasm symbol '$($imp.Name)' (module '$($imp.Module)')."
     }

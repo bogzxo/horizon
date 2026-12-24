@@ -349,6 +349,13 @@ impl PageJobs for Counted {
     }
 }
 
+/// A renderer that is made beside the window.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type Making3D = std::thread::JoinHandle<SceneRenderer3D>;
+/// In a browser its pipelines are what is waited for. With them is the frame it is made for, and since when.
+#[cfg(target_arch = "wasm32")]
+pub(crate) type Making3D = (crate::render3d::Rehearsal, WorldFrame3D, Stopwatch);
+
 /// Frames without a change after which every page has arrived.
 const QUIET: u32 = 8;
 /// And after which the antialiasing has the 40 frames it takes the mean of.
@@ -441,6 +448,33 @@ impl SceneRenderer3D {
         }
     }
 
+    /// The same in a browser, which has no threads but compiles pipelines beside the page if they are ordered ahead. How
+    /// that goes is in `rehearsal.js`.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn ready(device: &GraphicsDevice, frame: &WorldFrame3D, making: &mut Option<Making3D>) -> Option<Self> {
+        if let Some((rehearsal, first, started)) = making {
+            if !rehearsal.is_over() {
+                return None;
+            }
+            crate::core::log_info!("[Startup] the pipelines of the 3D renderer took {:.0} ms.", started.elapsed() * 1000.0);
+            let mut made = Self::on(device);
+            // By now the scene may have grass, whose pipelines haven't been ordered yet. They are when it is drawn.
+            made.render.make(first, false);
+            *making = None;
+            return Some(made);
+        }
+        if !frame.link.patient.load(Ordering::Acquire) {
+            return Some(Self::on(device));
+        }
+        // Without a view nothing would be made.
+        if !frame.views.is_empty() {
+            let started = Stopwatch::start();
+            let rehearsal = crate::render3d::Rehearsal::of(|| Self::on(device).render.make(frame, false));
+            *making = Some((rehearsal, frame.clone(), started));
+        }
+        None
+    }
+
     /// Records every view of the frame. Submit `encoder` before the canvas that shows the
     /// [`layers`](Self::layers) is drawn.
     pub fn draw(&mut self, encoder: &mut wgpu::CommandEncoder, frame: &WorldFrame3D) {
@@ -510,7 +544,9 @@ impl SceneRenderer3D {
         let brings = !frame.meshes.is_empty() || !frame.textures.is_empty();
         let pages = [self.render.stats().pages_resident, self.render.stats().pages_missing];
         frame.link.pages.iter().zip(pages).for_each(|(link, pages)| link.store(pages, Ordering::Release));
-        frame.link.drew(brings || pages[1] > 0 || self.reads.load(Ordering::Acquire) > 0);
+        // Grass that was painted is there some frames after its ground, and only then its pipelines are made.
+        let lacks = brings || pages[1] > 0 || self.render.is_making() || self.reads.load(Ordering::Acquire) > 0;
+        frame.link.drew(lacks);
         if let Some(stats) = &mut frame.link.talk().stats {
             stats.clone_from(self.render.stats());
         }

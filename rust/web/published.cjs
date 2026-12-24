@@ -77,6 +77,28 @@ async function open(viewport, fail, said = () => {}) {
                 window.soundOutputs.push(this);
             }
         };
+        // The renderer of 3D scenes orders its pipelines ahead. One that it makes without having ordered it lets the
+        // page stand still while it is compiled. Those for 2D are small and aren't ordered, and their names begin with
+        // Horizon.
+        const ordered = new Set();
+        window.latePipelines = [];
+        const name = ({ label, layout, compute, vertex, fragment }) => {
+            const stages = [compute, vertex, fragment].map(stage => stage && [stage.entryPoint, stage.constants, stage.module.label]);
+            return JSON.stringify([label, layout.label, stages]);
+        };
+        const device = window.GPUDevice?.prototype;
+        for (const kind of device ? ['Compute', 'Render'] : []) {
+            const [make, order] = [device[`create${kind}Pipeline`], device[`create${kind}PipelineAsync`]];
+            device[`create${kind}Pipeline`] = function (descriptor) {
+                const is3D = !/^horizon/i.test(descriptor.label);
+                if (is3D && ordered.size > 0 && !ordered.has(name(descriptor))) window.latePipelines.push(descriptor.label);
+                return make.call(this, descriptor);
+            };
+            device[`create${kind}PipelineAsync`] = function (descriptor) {
+                ordered.add(name(descriptor));
+                return order.call(this, descriptor);
+            };
+        }
     });
     page.on('console', message => {
         // Browsers on Windows say of every page that they choose the card themselves.
@@ -100,4 +122,7 @@ const state = page => page.evaluate(() => document.documentElement.dataset.game)
 /// What the outputs for sound do, "running" or "suspended" each. A browser lets them run after a key or a click.
 const sound = page => page.evaluate(() => window.soundOutputs.map(output => output.state));
 
-module.exports = { serve, open, begin, state, sound };
+/// The pipelines of the 3D renderer that were first compiled while the game ran.
+const late = page => page.evaluate(() => window.latePipelines);
+
+module.exports = { serve, open, begin, state, sound, late };

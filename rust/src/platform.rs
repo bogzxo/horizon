@@ -363,8 +363,8 @@ pub struct Presenter {
     #[cfg(feature = "nanite")]
     scene3d: Option<crate::scene3d::SceneRenderer3D>,
     /// On its way, for a scene that waits for it.
-    #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
-    making3d: Option<std::thread::JoinHandle<crate::scene3d::SceneRenderer3D>>,
+    #[cfg(feature = "nanite")]
+    making3d: Option<crate::scene3d::Making3D>,
 }
 // Same extent and format as the surface. Sampling and writing an sRGB pair
 // decodes and encodes once each. No alpha blending or second UI/effects pass.
@@ -593,7 +593,7 @@ impl Presenter {
             pipeline,
             #[cfg(feature = "nanite")]
             scene3d: None,
-            #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+            #[cfg(feature = "nanite")]
             making3d: None,
         };
         presenter.reconfigure();
@@ -967,7 +967,7 @@ impl Presenter {
         if self.scene3d.as_ref().is_some_and(|scene| scene.wants_frame()) {
             engine.scenes.commands.request_redraw();
         }
-        #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+        #[cfg(feature = "nanite")]
         if self.making3d.is_some() {
             engine.scenes.commands.request_redraw_after(Duration::from_millis(50));
         }
@@ -1158,14 +1158,7 @@ impl Presenter {
         if let Some(world) = &frame.world3d {
             let gpu = &self.gpu;
             if self.scene3d.is_none() {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    self.scene3d = crate::scene3d::SceneRenderer3D::ready(gpu, world, &mut self.making3d);
-                }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    self.scene3d = Some(crate::scene3d::SceneRenderer3D::on(gpu));
-                }
+                self.scene3d = crate::scene3d::SceneRenderer3D::ready(gpu, world, &mut self.making3d);
             }
             if let Some(scene) = &mut self.scene3d {
                 let mut encoder = gpu.encoder("Horizon 3D");
