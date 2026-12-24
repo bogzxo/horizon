@@ -1511,8 +1511,9 @@ impl GameplayHost {
                 0 => self.bind_new(world),
                 1 => {
                     let hits = self.deliver_hits(world, 0, None);
-                    self.or_later(hits, || Todo::Said(0, 0))?;
-                    self.tell_said(world, 0, 0)
+                    // A stop in here still leaves the parts after this one to do.
+                    let hits = self.or_later(hits, || Todo::Said(0, 0));
+                    hits.and_then(|()| self.tell_said(world, 0, 0))
                 }
                 #[cfg(feature = "nanite")]
                 2 => self.deliver_contacts(world),
