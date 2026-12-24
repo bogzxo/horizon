@@ -326,6 +326,11 @@ impl GameplayHost {
         }
     }
 
+    /// Whether nobody stops at a breakpoint now.
+    pub(super) fn is_quiet(&self) -> bool {
+        self.stops.quiet
+    }
+
     /// Runs scripts that no debugger is to stop in.
     pub(crate) fn quietly<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
         let before = std::mem::replace(&mut self.stops.quiet, true);
