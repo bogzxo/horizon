@@ -51,6 +51,7 @@ const AROUND: &str = include_str!("around.wgsl");
 const TILES: &str = include_str!("tiles.wgsl");
 const FIND: &str = include_str!("find.wgsl");
 const ON_TILES: &str = include_str!("on_tiles.wgsl");
+const BACK: &str = include_str!("back.wgsl");
 /// Pixels of a tile each way, as the shaders know it.
 const TILE: u32 = 8;
 /// Before the places of the tiles.
@@ -72,6 +73,7 @@ const AROUND_STAGE: usize = 5;
 const OVER_STAGE: usize = 6;
 const FIND_STAGE: usize = 7;
 const BEHIND_STAGE: usize = 8;
+const BACK_STAGE: usize = 9;
 
 /// The next smaller level of a picture, for reflections too.
 pub const BLUR: PassDesc = PassDesc {
@@ -176,6 +178,7 @@ pub const PASSES: &[PassDesc] = &[
                 storage(10, C),
                 crate::probe::bindings()[0],
                 crate::probe::bindings()[1],
+                texture_smooth(25, C, FLAT),
             ],
             &[storage(0, C), storage(1, C), texture_smooth(2, C, FLAT), filtering(3, C)],
             &[uniform::<GpuSkyLight>(0, C), texture_smooth(1, C, FLAT)],
@@ -198,6 +201,14 @@ pub const PASSES: &[PassDesc] = &[
         shader: &[TILES, FIND],
         groups: &[&[texture_uint(1, C), storage_mut(2, C), storage(3, C)]],
     },
+    PassDesc {
+        entry: "cs_glass_back",
+        also: &[],
+        kind: PassKind::IndirectCompute,
+        max_storage: 1,
+        shader: &[TILES, ON_TILES, BACK],
+        groups: &[&[texture_depth(0, C), texture_load(1, C), written(2, HDR_FORMAT), storage(10, C)]],
+    },
 ];
 
 /// The flags an instance with these materials needs for its glass to be drawn, 0 without glass.
@@ -214,6 +225,10 @@ pub fn is_glass(material: &GpuMaterial) -> bool {
 fn is_rough(material: &GpuMaterial) -> bool {
     is_glass(material) && material.roughness >= 0.05
 }
+/// Whether pixels of this glass may be rough. The bumps of a normal map that are smaller than a pixel make it so as well.
+fn may_blur(material: &GpuMaterial) -> bool {
+    is_rough(material) || is_glass(material) && material.normal_map & 0x8000 != 0
+}
 /// How many levels of the picture behind the glass there are. Smooth glass shows it as sharp as it is, and without glass there is
 /// none.
 pub fn levels_behind(ctx: &FrameContext<'_>) -> u32 {
@@ -229,12 +244,16 @@ struct ViewState {
     /// `Glass::made` when these were made.
     number: u64,
     layers: u32,
-    /// Of `behind`, see [`levels_behind`].
+    /// See [`levels_behind`].
     levels: u32,
     /// Whether there was glass in view, so that the layers are those of this frame.
     is_drawn: bool,
+    /// Whether any of it needs the smaller levels of what is behind it.
+    blurs_it: bool,
     inputs: Input,
     visibility: wgpu::TextureView,
+    /// In its first level come the pixels with glass, and in the others is what is behind them, smaller and smaller.
+    #[cfg(test)]
     behind: wgpu::Texture,
     /// By layer: the depth to draw into, the inputs of the draw, and those of the surface.
     depths: Vec<wgpu::TextureView>,
@@ -250,6 +269,7 @@ struct ViewState {
     /// By `frame & 1`, as the fog is in another volume each frame.
     over: [wgpu::BindGroup; 2],
     over_rest: [wgpu::BindGroup; 3],
+    back: wgpu::BindGroup,
     args: wgpu::BindGroup,
     list: wgpu::BindGroup,
     draw_geometry: wgpu::BindGroup,
@@ -270,6 +290,8 @@ struct Kit {
     table: wgpu::TextureView,
     /// Stands for the layer before the first one.
     no_layer: wgpu::TextureView,
+    /// Stands for the smaller levels of the picture when all glass is smooth.
+    no_smaller: wgpu::TextureView,
     list: wgpu::Buffer,
     list_args: wgpu::Buffer,
     draw_args: wgpu::Buffer,
@@ -400,12 +422,14 @@ impl Kit {
         let tiles_head = storage_buffer(gpu, "head of the tiles with glass", size_of_val(&TILES_HEAD) as u64);
         gpu.queue.write_buffer(&tiles_head, 0, bytemuck::bytes_of(&TILES_HEAD));
         let no_layer = make_texture(gpu, "no glass", [1; 2], [1; 2], DEPTH_FORMAT, wgpu::TextureUsages::empty());
+        let no_smaller = make_texture(gpu, "no rough glass", [1; 2], [1; 2], HDR_FORMAT, wgpu::TextureUsages::empty());
         Self {
             compute: std::array::from_fn(compute),
             draw,
             sampler: linear_sampler(gpu),
             table: brdf_table(gpu),
             no_layer: no_layer.create_view(&Default::default()),
+            no_smaller: no_smaller.create_view(&Default::default()),
             list: storage_buffer(gpu, "glass clusters", u64::from(VISIBLE_CAP) * 4),
             list_args: args("glass list arguments"),
             draw_args: args("glass draw arguments"),
@@ -439,7 +463,7 @@ impl Kit {
         // Without reflections it is a single texel.
         let behind = match [mirrored.width(), mirrored.height()] == size && mirrored.mip_level_count() >= levels {
             true => mirrored.clone(),
-            false => make_texture(gpu, "behind the glass", size, [1, levels], HDR_FORMAT, U::STORAGE_BINDING | U::COPY_DST),
+            false => make_texture(gpu, "behind the glass", size, [1, levels], HDR_FORMAT, U::STORAGE_BINDING),
         };
         // The lamps in it are done with.
         let visibility = targets.reaching.view.clone();
@@ -484,7 +508,9 @@ impl Kit {
             group(SURFACE_STAGE, 0, &entries)
         });
         let blurs = (1..levels).map(|level| {
-            let (larger, smaller) = (part(&behind, 0, level - 1), part(&behind, 0, level));
+            // The first one is the picture itself.
+            let larger = if level == 1 { targets.hdr.view.clone() } else { part(&behind, 0, level - 1) };
+            let smaller = part(&behind, 0, level);
             let entries = [(0, TextureView(&larger)), (1, TextureView(&smaller)), (2, Sampler(&self.sampler))];
             (group(BLUR_STAGE, 0, &entries), size.map(|v| (v >> level).max(1).div_ceil(8)))
         });
@@ -509,7 +535,11 @@ impl Kit {
         let inputs = Input::of::<LightingInputs>(gpu);
         let (all_depths, all_colors, all_data) = (whole(&depth), whole(&color), whole(&data));
         let all_around = whole(&around_image);
-        let whole_behind = behind.create_view(&wgpu::TextureViewDescriptor { mip_level_count: Some(levels), ..Default::default() });
+        let behind_smaller = match levels {
+            0 | 1 => self.no_smaller.clone(),
+            _ => behind.create_view(&wgpu::TextureViewDescriptor { base_mip_level: 1, mip_level_count: Some(levels - 1), ..Default::default() }),
+        };
+        let with_glass = part(&behind, 0, 0);
         let [boxes, box_images] = crate::probe::entries(&targets.boxes);
         let over = [0, 1].map(|frame: usize| {
             group(
@@ -524,18 +554,25 @@ impl Kit {
                     (16, TextureView(&all_depths)),
                     (17, TextureView(&all_colors)),
                     (18, TextureView(&all_data)),
-                    (19, TextureView(&whole_behind)),
+                    (19, TextureView(&targets.hdr.view)),
                     (20, Sampler(&self.sampler)),
                     (21, TextureView(&all_around)),
                     (22, TextureView(&targets.nearest)),
-                    (23, TextureView(&targets.hdr.view)),
+                    (23, TextureView(&with_glass)),
                     (24, TextureView(&targets.fog[frame])),
                     (10, tiles[0].as_entire_binding()),
                     boxes.clone(),
                     box_images.clone(),
+                    (25, TextureView(&behind_smaller)),
                 ],
             )
         });
+        let back = [
+            (0, TextureView(&depths[0])),
+            (1, TextureView(&with_glass)),
+            (2, TextureView(&targets.hdr.view)),
+            (10, tiles[0].as_entire_binding()),
+        ];
         let over_rest = [
             group(
                 OVER_STAGE,
@@ -568,6 +605,7 @@ impl Kit {
             made_for,
             number: 0,
             is_drawn: false,
+            blurs_it: false,
             layers,
             levels,
             draws: draws.collect(),
@@ -576,6 +614,7 @@ impl Kit {
             blurs: blurs.collect(),
             over,
             over_rest,
+            back: group(BACK_STAGE, 0, &back),
             args: buffers(ARGS_STAGE, 0, &[&scene.counters, &self.list_args, &self.draw_args]),
             list: group(LIST_STAGE, 0, &list.map(|(at, buffer)| (at, buffer.as_entire_binding()))),
             draw_geometry: buffers(DRAW_STAGE, 1, &geometry),
@@ -585,6 +624,7 @@ impl Kit {
             maps: scene.material_maps.bind_group(gpu, &self.layouts[SURFACE_STAGE][3]),
             inputs,
             visibility,
+            #[cfg(test)]
             behind,
             depths,
             tiles,
@@ -650,6 +690,7 @@ impl Glass {
         if !state.is_drawn {
             return false;
         }
+        state.blurs_it = !crate::trial::GLASS_SEEN.on() || ctx.scene.glass_seen.has(ctx.world, ctx.view, ctx.targets.size, may_blur);
         let gi = ctx.environment().gi_mode.min(ctx.view.settings.gi as u32);
         state.inputs.write(0, bytemuck::bytes_of(&LightingInputs { gi, ..Default::default() }));
         for tiles in &state.tiles {
@@ -733,15 +774,8 @@ impl Glass {
             // Until it is there plants throw no shadow on glass.
             last = self.swaying.get(ctx.gpu, move |gpu| over(gpu, &layouts, WITH_PLANTS)).map(|made| &*made).or(last);
         }
-        let encoder = &mut ctx.encoder;
-        let [width, height] = ctx.targets.size;
-        encoder.copy_texture_to_texture(
-            ctx.targets.hdr.texture.as_image_copy(),
-            state.behind.as_image_copy(),
-            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
-        );
-        if !state.blurs.is_empty() {
-            compute(encoder, &|pass| {
+        if state.blurs_it && !state.blurs.is_empty() {
+            compute(&mut ctx.encoder, &|pass| {
                 kit.compute[BLUR_STAGE].iter().for_each(|blur| pass.set_pipeline(blur));
                 for (group, [columns, rows]) in &state.blurs {
                     pass.set_bind_group(0, group, &[]);
@@ -756,6 +790,11 @@ impl Glass {
             for (number, group) in (1..).zip(&state.over_rest) {
                 pass.set_bind_group(number, group, &[]);
             }
+            pass.dispatch_workgroups_indirect(&state.tiles[0], 0);
+        });
+        compute(&mut ctx.encoder, &|pass| {
+            kit.compute[BACK_STAGE].iter().for_each(|back| pass.set_pipeline(back));
+            pass.set_bind_group(0, &state.back, &[]);
             pass.dispatch_workgroups_indirect(&state.tiles[0], 0);
         });
         ctx.part("glass: light");

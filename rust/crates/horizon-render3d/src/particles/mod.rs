@@ -512,6 +512,11 @@ impl Particles {
         self.kit.prepare(always || !world.emitters.is_empty(), || Kit::new(gpu, sampler));
     }
 
+    /// The next world is another one, whose emitters may have the same numbers.
+    pub fn forget(&mut self) {
+        self.pool.forget();
+    }
+
     #[cfg(test)]
     pub fn is_made(&self) -> bool {
         self.kit.is_made()
@@ -589,7 +594,11 @@ impl Particles {
         let sorts = trial::PARTICLE_SORT.on() && self.plan.from.iter().any(minds);
         let places = if sorts { (chunks * CHUNK).next_power_of_two().max(BLOCK) } else { chunks * CHUNK };
         if chunks > 0 {
+            // Both may take the groups away, so they come before those are made. A frame without any groups draws nothing.
             state.make_room(ctx.gpu, places);
+            if sorts {
+                state.tell_sorting(ctx.gpu, places);
+            }
             let made_for = (
                 [
                     ctx.scene.generation(),
@@ -615,9 +624,6 @@ impl Particles {
                 pad: [0; 4],
             };
             state.seeing.write(0, bytemuck::bytes_of(&seeing));
-            if sorts {
-                state.tell_sorting(ctx.gpu, places);
-            }
         }
         let groups = state.groups.as_ref().filter(|_| chunks > 0);
         if let Some(groups) = groups {

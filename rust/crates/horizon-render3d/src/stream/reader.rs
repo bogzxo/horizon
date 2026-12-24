@@ -64,9 +64,11 @@ impl Reader {
         (self.blocks.len() * PAGE_BYTES) as u64
     }
 
-    /// Takes a block back.
+    /// Takes a block back. More of them than are read into at once in an ordinary frame are only needed for a start.
     pub fn recycle(&mut self, block: Block) {
-        self.blocks.push(block);
+        if self.blocks.len() < MAX_READS {
+            self.blocks.push(block);
+        }
     }
 }
 

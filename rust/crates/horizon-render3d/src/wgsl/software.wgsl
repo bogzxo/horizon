@@ -8,6 +8,8 @@ const MARGIN_DEPTH: f32 = 0.999755859375;         // 1 - 1/4096: behind the neig
 /// Rounding errors of a corner's place, as a share of it. With products and sums joined in another order than the
 /// hardware's, 21 holes were left in 58 million pixels at 0, 2 at 2^-22 and none from 2^-21.
 const SNAP_DOUBT: f32 = 0.000000476837158203125;  // 2^-21
+/// Pixels beside the first one from which on a row of a triangle's box looks for its own beginning and end.
+const WIDE_BOX = 4;
 struct SoftwareParams { bin: u32, second_pass: u32, phase: u32, epoch: u32 }
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> raster: SoftwareParams;
@@ -121,22 +123,27 @@ fn cs_software(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocatio
     workgroupBarrier();
 
     if !drawn { return; }
-    // In the order of `inside` below: across from the first corner, from the second, from the third.
-    var is_open = vec3<bool>(open_edge(v.y, v.z), open_edge(v.z, v.x), open_edge(v.x, v.y));
+    let given = v;
     // Counter-clockwise faces have a negative area once y points down, so two corners trade places.
-    if (instances[item.instance].flags & INSTANCE_MIRRORED) == 0u { v = v.xzy; is_open = is_open.xzy; }
+    var turned = (instances[item.instance].flags & INSTANCE_MIRRORED) == 0u;
+    if turned { v = v.xzy; }
     var area = edge(vec2<i32>(corners[v.x].xy), vec2<i32>(corners[v.y].xy), vec2<i32>(corners[v.z].xy));
     // The masked clusters that come here show their backs too.
     let both_sides = ((headers[item.cluster].layout_bits >> 8u) & 1u) != 0u ||
         (instances[item.instance].flags & INSTANCE_FORCE_MASKED) != 0u;
-    if both_sides && area < 0 { area = -area; v = v.xzy; is_open = is_open.xzy; }
+    if both_sides && area < 0 { area = -area; v = v.xzy; turned = !turned; }
     let pa = corners[v.x]; let pb = corners[v.y]; let pc = corners[v.z];
     let a = vec2<i32>(pa.xy); let b = vec2<i32>(pb.xy); let c = vec2<i32>(pc.xy);
-    if area < 0 || (area == 0 && !any(is_open)) { return; }
+    if area < 0 { return; }
     // The first and the last pixel centre inside, or not more than 1/256 px outside.
     let lo = max((min(a, min(b, c)) + 126) >> vec2<u32>(8u), vec2<i32>(0));
     let hi = min((max(a, max(b, c)) - 127) >> vec2<u32>(8u), vec2<i32>(view.viewport.xy) - 1);
     if any(lo > hi) { return; }
+    // Most triangles are gone by now. In the order of `inside` below: across from the first corner, from the second, from
+    // the third.
+    var is_open = vec3<bool>(open_edge(given.y, given.z), open_edge(given.z, given.x), open_edge(given.x, given.y));
+    if turned { is_open = is_open.xzy; }
+    if area == 0 && !any(is_open) { return; }
 
     // How far a pixel is inside each edge, less one unit on the edges whose pixels belong to the neighbour.
     let owed = vec3<i32>(bias(b, c), bias(c, a), bias(a, b));
@@ -152,9 +159,22 @@ fn cs_software(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocatio
     let slope = divide(vec2<f32>(pb.z - pa.z, pc.z - pa.z), f32(max(area, 1)));
     let payload = ((visible + 1u) << 7u) | local;
     let left = left_to_bricks(item.cluster, item.instance);
+    // Half of a wide box and more is beside its triangle. So a row begins and ends where the edges cross it, with a little room
+    // for rounding, because the test of each pixel decides.
+    let wide = hi.x - lo.x;
+    let across = 1.0 / vec3<f32>(select(right, vec3<i32>(1), right == vec3<i32>(0)));
     for (var y = lo.y; y <= hi.y; y++) {
-        var inside = row;
-        for (var x = lo.x; x <= hi.x; x++) {
+        var skipped = 0;
+        var last = wide;
+        if wide >= WIDE_BOX {
+            let crossing = -vec3<f32>(row) * across;
+            let from_left = select(vec3<f32>(0.0), crossing, right > vec3<i32>(0));
+            let from_right = select(vec3<f32>(f32(wide)), crossing, right < vec3<i32>(0));
+            skipped = i32(ceil(clamp(max(from_left.x, max(from_left.y, from_left.z)) - 0.01, 0.0, f32(wide + 1))));
+            last = i32(floor(clamp(min(from_right.x, min(from_right.y, from_right.z)) + 0.01, -1.0, f32(wide))));
+        }
+        var inside = row + right * skipped;
+        for (var x = lo.x + skipped; x <= lo.x + last; x++) {
             if (inside.x | inside.y | inside.z) >= 0 && (left <= 0.0 || turn_of(vec2<i32>(x, y)) >= left) {
                 let from_edge = inside - margin;
                 let steps = exact(vec4<f32>(vec2<f32>(from_edge.yz) * slope, 0.0, 0.0));

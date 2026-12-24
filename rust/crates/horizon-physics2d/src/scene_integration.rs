@@ -575,7 +575,10 @@ impl Component for RigidBody2D {
         }
         physics.link_body_with_sync(body, ctx.entity, self.offset, self.sync_body_to_transform);
         if self.sync_transform_to_body {
-            if let Some(b) = physics.world.body_mut(body) {
+            // Whoever takes a body to change it has it told to rapier, and with one that stands still the whole map for the
+            // particles is made anew.
+            let is_there = physics.world.body(body).is_some_and(|b| b.position() == pos);
+            if !is_there && let Some(b) = physics.world.body_mut(body) {
                 b.set_position(pos);
             }
         }
@@ -1109,6 +1112,25 @@ pub fn draw_fluid_group(
 #[cfg(test)]
 mod schedule_tests {
     use super::*;
+
+    #[test]
+    fn a_wall_that_stands_still_is_no_new_map_for_the_particles() {
+        let mut scene = SceneWorld::new();
+        let wall = scene.spawn("wall");
+        scene.add(wall, RigidBody2D::new(BodyKind::Static).with_rectangle(Vec2::ONE));
+        let tick = |scene: &mut SceneWorld| {
+            scene.fixed_update(1. / 60.);
+            let physics = scene.resources.get::<PhysicsWorld2D>().unwrap();
+            let body = scene.get::<RigidBody2D>(wall).unwrap().body.unwrap();
+            (physics.world.static_version(), physics.world.body(body).unwrap().position())
+        };
+        tick(&mut scene);
+        let before = tick(&mut scene);
+        assert_eq!([(); 3].map(|_| tick(&mut scene)), [before; 3]);
+        scene.entity_mut(wall).unwrap().transform_mut().position.x = 5.;
+        let after = tick(&mut scene);
+        assert_eq!((after.0 != before.0, after.1), (true, Vec2::new(5., 0.)));
+    }
 
     #[test]
     fn manual_step_opt_out_and_body_removal() {

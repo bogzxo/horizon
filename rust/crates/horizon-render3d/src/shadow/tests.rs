@@ -1477,7 +1477,7 @@ fn a_fir_in_the_wind_has_no_patches_of_its_own() {
         // Places that nothing keeps the sun from, and how many of them are dark.
         let [mut lit, mut dark] = [0; 2];
         for moment in 0..30 {
-            rig.world.wind = crate::wind::Wind { direction: glam::Vec2::new(0.8, -0.6), strength: 1.0, time: 5.0 + 0.37 * f64::from(moment) };
+            rig.world.wind = crate::wind::Wind { direction: glam::Vec2::new(0.8, -0.6), strength: 1.0, time: 5.0 + 0.37 * f64::from(moment), ..Default::default() };
             rig.draw();
             assert_eq!(rig.drawn(), 0, "{name}: pages were drawn because of the wind");
             let bent = plant::triangles(&fir, &stands, Some(&rig.world.wind.table()));
@@ -1586,6 +1586,7 @@ fn shadows_follow_plants_in_the_wind() {
                 direction: glam::Vec2::new(0.8, -0.6),
                 strength: if at == 0 { 0.0 } else { 1.0 },
                 time: 3.7 * f64::from(at),
+                ..Default::default()
             })
             .collect();
         for (what, light) in [("sun", NONE), ("lamp", 0)] {
@@ -1869,7 +1870,7 @@ fn the_lit_image_has_the_shadows() {
         stage.world.instance_materials = vec![0];
         let scene = Rays::new(&world);
         let dark_sun = GpuEnvironment { sun_color: [0.0; 3], ..world.environment };
-        // The last time there are so many tiny lamps around the lamp that it gets no bit of its own in `cs_shadow_bits`.
+        // The last time there are so many tiny lamps around the lamp that it gets no bit of its own in `cs_tile_bits`.
         for (light, around) in [(NONE, 0), (0, 0), (1, 0), (2, 0), (0, 31)] {
             let lamp = world.lights.get(light as usize);
             let tiny = lamp.map(|l| GpuLight { color: [0.0; 3], range: 0.05, ..*l });
@@ -2218,78 +2219,6 @@ fn time_of_shadow_pages() {
         measure(&mut rig, "sun and 8 lights, nothing moves", Change::Nothing);
         let some = tenth(&mut rig);
         measure(&mut rig, "sun and 8 lights, a tenth moves", some);
-    });
-}
-
-/// Two bars like a knife and a fork lie a few millimetres above a table, under lamps as far off as in a room. The texels of
-/// their shadow maps are as large as the bars are wide, so this is what looking through the depth of the picture finds.
-#[test]
-#[ignore = "needs a GPU with mesh shaders"]
-fn what_lies_on_a_table_has_a_shadow() {
-    use crate::trial::NEAR_THINGS;
-    crate::raster::hardware::rig::Rig::each(module_path!(), "what_lies_on_a_table_has_a_shadow", |rig| {
-        const SIZE: [u32; 2] = [1600, 900];
-        let mut world = yard(SIZE, [8192, 8192]);
-        world.views = vec![looking(Vec3::new(1.13, 0.63, 0.47), Vec3::ZERO, SIZE, [8192, 8192])];
-        world.views[0].camera.projection = crate::Projection3D::Perspective { fov: 34.0 };
-        world.instances.truncate(1);
-        let bars = [
-            (Vec3::new(0.0, 0.005, 0.05), 0.4, Vec3::new(0.2, 0.004, 0.012)),
-            (Vec3::new(0.0, 0.006, 0.0), 0.5, Vec3::new(0.2, 0.006, 0.01)),
-        ];
-        world.instances.extend(bars.map(|(at, turn, size)| instance(BOX, at, Quat::from_rotation_y(turn), size)));
-        world.environment.sun_color = [0.0; 3];
-        let mut stage = Stage::new(&rig, world.views[0].clone());
-        assert_eq!(stage.cook(&primitives::cuboid(Vec3::ONE)), BOX);
-        stage.world.instances = world.instances.clone();
-        stage.world.materials = vec![GpuMaterial { base_color: [0.8, 0.8, 0.8, 1.0], ..Default::default() }];
-        stage.world.instance_materials = vec![0; 3];
-        stage.world.environment = world.environment;
-        let scene = Rays::new(&world);
-        let mut found = vec![];
-        NEAR_THINGS.set(1.0);
-        for (turn, slant) in [(200.0f32, 51.0f32), (290.0, 55.0)] {
-            stage.passes.light = crate::light::Light::new(&rig.gpu);
-            let ((sine, cosine), (away, up)) = (turn.to_radians().sin_cos(), slant.to_radians().sin_cos());
-            let at = Vec3::new(away * cosine, up, away * sine) * 3.4;
-            let lamp = GpuLight { source_radius: 0.2, ..omni(at, 14.0, Vec3::splat(100.0)) };
-            stage.world.lights = vec![lamp];
-            stage.settle(&rig);
-            let shaded = stage.shoot(&rig).hdr;
-            stage.world.lights[0].shadow = 0;
-            stage.settle(&rig);
-            let open = stage.shoot(&rig).hdr;
-            // Points without any light of the lamp and how many of them are lit, then those with all of it that are dark.
-            let mut counts = [0usize; 4];
-            for (x, y) in (1..SIZE[1] - 2).flat_map(|y| (1..SIZE[0] - 2).map(move |x| (x, y))) {
-                let Some((position, normal)) = scene.seen(&world, [x, y]) else { continue };
-                if position.y > 1e-3 || position.x.abs() > 0.13 || (position.z - 0.025).abs() > 0.09 {
-                    continue;
-                }
-                let to_lamp = Vec3::from(lamp.position) - position;
-                let side = to_lamp.any_orthogonal_vector().normalize();
-                let other = side.cross(to_lamp).normalize();
-                let arrives = |i: &u32| {
-                    let ((sine, cosine), out) = ((*i as f32 * 2.399_963).sin_cos(), ((*i as f32 + 0.5) / 32.0).sqrt() * 0.2);
-                    scene.first(position + normal * 1e-4, to_lamp + (side * cosine + other * sine) * out, 1.0).is_none()
-                };
-                let right = (0..32).filter(arrives).count();
-                let at = (y * SIZE[0] + x) as usize;
-                let lit = shaded[at].x > open[at].x * 0.5;
-                counts[0] += usize::from(right < 4);
-                counts[1] += usize::from(right < 4 && lit);
-                counts[2] += usize::from(right == 32);
-                counts[3] += usize::from(right == 32 && !lit);
-            }
-            let [dark, missed, bright, wrong] = counts;
-            let which = format!("{}, lamp at {turn} degrees", rig.name);
-            println!("{which}: {missed} of {dark} dark points are lit, {wrong} of {bright} lit ones dark");
-            found.push(counts);
-        }
-        NEAR_THINGS.set(NEAR_THINGS.usual);
-        // With the maps alone all of the dark points are lit. A simulation with exact maps leaves a tenth of them, at the edges.
-        assert!(found.iter().all(|[dark, missed, ..]| *dark > 1_000 && missed * 4 < *dark), "{}: {found:?}", rig.name);
-        assert!(found.iter().all(|[.., bright, wrong]| wrong * 50 < *bright), "{}: {found:?}", rig.name);
     });
 }
 

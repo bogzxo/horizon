@@ -7,7 +7,7 @@ use glam::{Affine3A, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::assets3d::AssetPath;
-use crate::render3d::nanite::mesh3d::rig::{Clip, Pose, Rig, mix};
+use crate::render3d::nanite::mesh3d::rig::{Clip, Pose, Rig};
 use crate::scene::{Component, Context, EntityId, Resources, World};
 
 use super::limbs::{self, Aim, Limbs, smooth};
@@ -119,13 +119,14 @@ struct Part {
     end: End,
 }
 
-/// Room to work out a pose in, to be used again. `pose` is what came out.
+/// Room to work out a pose in, to be used again. `pose` is what came out, and `places` where each joint is in the space of the
+/// model, which only [`Animator3D::pose`] says.
 #[derive(Default)]
 pub struct Poses {
     pub pose: Pose,
+    pub places: Vec<Affine3A>,
     other: Pose,
     third: Pose,
-    places: Vec<Affine3A>,
     covered: Vec<bool>,
 }
 
@@ -379,37 +380,59 @@ impl Animator3D {
     /// The pose, so far from the last tick to the next.
     pub fn pose(&self, rig: &Rig, alpha: f32, made: &mut Poses) {
         self.clips(rig, alpha, made);
-        self.limbs.apply(rig, alpha, &mut made.pose, &mut made.places);
+        rig.joints_into(&made.pose, &mut made.places);
+        self.limbs.apply(rig, alpha, (&mut made.pose, &mut made.places), &mut made.covered);
         if let Some(fall) = self.fall.as_ref().filter(|fall| fall.pose.iter().all(|pose| pose.len() == made.pose.len())) {
             let share = smooth(between(fall.share, alpha));
             for ((own, now), before) in made.pose.iter_mut().zip(&fall.pose[0]).zip(&fall.pose[1]) {
                 *own = own.toward(&before.toward(now, alpha), share);
             }
+            rig.joints_into(&made.pose, &mut made.places);
+        }
+    }
+
+    /// The pose of some joints. What they hang on has to be among them, see [`Rig::carriers_of`]. Nobody may ask it for the
+    /// others.
+    pub(super) fn pose_some(&self, rig: &Rig, alpha: f32, made: &mut Poses, wanted: &[bool]) {
+        if self.limbs.is_empty() && self.fall.is_none() {
+            self.clips_some(rig, alpha, made, |joint| wanted.get(joint) == Some(&true));
+        } else {
+            self.pose(rig, alpha, made);
         }
     }
 
     /// The pose of the clips alone.
     pub(super) fn clips(&self, rig: &Rig, alpha: f32, made: &mut Poses) {
-        let first = self.layer(1.0, 0.0);
-        let layers = if self.top().is_some() { &self.layers[..] } else { std::slice::from_ref(&first) };
+        self.clips_some(rig, alpha, made, |_| true);
+    }
+
+    /// The same for some joints.
+    pub(super) fn clips_some(&self, rig: &Rig, alpha: f32, made: &mut Poses, wanted: impl Fn(usize) -> bool + Copy) {
+        let first;
+        let layers = if self.top().is_some() {
+            &self.layers[..]
+        } else {
+            first = self.layer(1.0, 0.0);
+            std::slice::from_ref(&first)
+        };
         let Poses { pose, other, third, covered, .. } = made;
         for (number, layer) in layers.iter().enumerate() {
             let target = if number == 0 { &mut *pose } else { &mut *other };
-            layer.sample(rig, alpha, self.root_motion, target, third);
+            layer.sample(rig, alpha, self.root_motion, (target, third), wanted);
             if number > 0 {
-                mix(pose, other, smooth(between(layer.share, alpha)));
+                mix(pose, other, smooth(between(layer.share, alpha)), wanted);
             }
         }
         for part in &self.parts {
             let Some(top) = rig.joints.iter().position(|joint| joint.name == part.bone) else { continue };
             let Some(clip) = rig.clip(&part.clip) else { continue };
-            rig.sample(clip, inside(between64(part.time, alpha), clip.seconds, part.looping), other);
+            rig.sample_some(clip, inside(between64(part.time, alpha), clip.seconds, part.looping), other, wanted);
             let share = smooth(between(part.share, alpha));
             covered.clear();
             for (at, joint) in rig.joints.iter().enumerate() {
                 let is_covered = at == top || joint.parent.is_some_and(|parent| covered[parent as usize]);
                 covered.push(is_covered);
-                if is_covered {
+                if is_covered && wanted(at) {
                     pose[at] = pose[at].toward(&other[at], share);
                 }
             }
@@ -450,11 +473,19 @@ impl Layer {
         Some((other, rounds * f64::from(other.seconds)))
     }
 
-    fn sample(&self, rig: &Rig, alpha: f32, stays: bool, into: &mut Pose, other: &mut Pose) {
+    /// Into the first of the two poses. The other one is room.
+    fn sample(
+        &self,
+        rig: &Rig,
+        alpha: f32,
+        stays: bool,
+        (into, other): (&mut Pose, &mut Pose),
+        wanted: impl Fn(usize) -> bool + Copy,
+    ) {
         let time = between64(self.time, alpha);
         let one = |clip: &Clip, time: f64, into: &mut Pose| {
             let time = inside(time, clip.seconds, self.looping);
-            rig.sample(clip, time, into);
+            rig.sample_some(clip, time, into, wanted);
             if stays {
                 rig.stay(clip, time, into);
             }
@@ -469,7 +500,7 @@ impl Layer {
         }
         if let Some((blend, time)) = self.other(rig, clip, time) {
             one(blend, time, other);
-            mix(into, other, between(self.blend_share, alpha));
+            mix(into, other, between(self.blend_share, alpha), wanted);
         }
     }
 
@@ -510,6 +541,12 @@ impl Part {
         self.share[0] = (self.share[0] + if self.leaves { -step } else { step }).clamp(0.0, 1.0);
         self.end == End::Now || !self.leaves || self.share != [0.0; 2]
     }
+}
+
+/// Mixes a pose into another: 0 leaves it, 1 takes its place.
+fn mix(into: &mut Pose, other: &Pose, share: f32, wanted: impl Fn(usize) -> bool) {
+    let both = into.iter_mut().zip(other).enumerate().filter(|(joint, _)| wanted(*joint));
+    both.for_each(|(_, (into, other))| *into = into.toward(other, share));
 }
 
 fn between([now, before]: [f32; 2], alpha: f32) -> f32 {
@@ -737,6 +774,37 @@ mod tests {
         animator.stop_on("arm", 0.5);
         (0..4).for_each(|_| drop(tick(&mut animator)));
         assert!(animator.parts.is_empty());
+    }
+
+    #[test]
+    fn some_joints_are_where_they_are_with_all_the_others() {
+        let mut rig = rig();
+        let rest = Placement { translation: Vec3::Y, ..Placement::IDENTITY };
+        let joint = |(name, parent): (&str, u32)| Joint { name: name.into(), parent: Some(parent), rest };
+        rig.joints.extend([("arm", 0), ("hand", 1), ("leg", 0), ("foot", 3)].map(joint));
+        for (clip, speed) in rig.clips.iter_mut().zip([1.0, 3.0]) {
+            let turns = |joint: u32| {
+                let to = Quat::from_rotation_z(speed + joint as f32 * 0.1);
+                Track::Rotation(Keys { between: Between::Linear, times: vec![0.0, 2.0], values: vec![Quat::IDENTITY, to] })
+            };
+            clip.tracks.extend((0..5).map(|joint| (joint, turns(joint))));
+        }
+        let hand = rig.carriers_of([2]);
+        assert_eq!(hand, [true, true, true, false, false]);
+        assert_eq!(rig.carriers_of([1, 4, 9]), [true, true, false, true, true]);
+        let mut animator = Animator3D { blend: "run".into(), blend_share: 0.4, root_motion: true, ..Animator3D::new("walk") };
+        animator.go_on(0.3, |clip| Some(rig.clip(clip)?.seconds));
+        animator.play("run", 0.5);
+        animator.play_on("arm", "walk", 0.25, true);
+        for _ in 0..3 {
+            animator.go_on(0.1, |clip| Some(rig.clip(clip)?.seconds));
+            let [mut all, mut some] = [Poses::default(), Poses::default()];
+            animator.pose(&rig, 0.7, &mut all);
+            animator.pose_some(&rig, 0.7, &mut some, &hand);
+            assert_eq!(all.pose[..3], some.pose[..3]);
+            assert!(all.places == rig.joints_of(&all.pose));
+            assert!(some.pose[4] == rest && all.pose[4] != rest, "nobody has asked for the foot");
+        }
     }
 
     #[test]

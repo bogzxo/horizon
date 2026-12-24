@@ -189,6 +189,8 @@ const MOST: usize = 16_384;
 /// How much of what has become ready one frame takes in, counted as in [`Entry::work`]. A second start finds all of a
 /// street cooked, and taking it in at once is a pause everybody sees.
 const MOST_NEW: usize = 512;
+/// The same while something covers the picture.
+const MOST_NEW_COVERED: usize = 8 * MOST_NEW;
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 enum Key {
@@ -413,14 +415,14 @@ impl MeshTable {
     }
 
     /// Takes in what has become ready since the last frame, or at least a part of it. `epoch` is that of the frame being
-    /// made.
-    pub fn update(&mut self, epoch: u64) {
+    /// made, and `covered` whether something covers its picture.
+    pub fn update(&mut self, epoch: u64, covered: bool) {
         self.epoch = epoch;
         let Some(library) = &self.library else { return };
         let mut library = library.lock();
         let version = library.version();
         let changed = self.seen.replace(version) != Some(version);
-        let mut left = MOST_NEW;
+        let mut left = if covered { MOST_NEW_COVERED } else { MOST_NEW };
         for entry in self.entries.iter_mut().filter(|entry| entry.users > 0) {
             let replaced = entry.replacing && entry.ticket.is_none_or(|ticket| !library.is_replacing(ticket));
             entry.replacing &= !replaced;

@@ -778,6 +778,13 @@ fn scene_in(project: &std::path::Path, scene: &str) -> Result<String, Box<dyn st
     Ok(relative.to_str().ok_or("scene path must be UTF-8")?.replace('\\', "/"))
 }
 
+/// The device is made while the project is read. On a Mac the window makes its own.
+fn begin_graphics(options: &Options) {
+    if options.headless_ticks.is_none() && cfg!(not(target_os = "macos")) {
+        horizon::prepare_graphics();
+    }
+}
+
 fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
     #[cfg(feature = "nanite")]
     #[cfg_attr(not(feature = "scripting"), expect(unused_mut))]
@@ -788,6 +795,13 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
     #[cfg(feature = "scripting")]
     let files = if let Some(pack_path) = &options.pack {
         let pack = open_pack(pack_path)?;
+        // Without them the first start on a computer compiles for seconds, but only with DX12. The device looks for them
+        // with its first shader.
+        #[cfg(all(feature = "nanite", target_os = "windows"))]
+        if let Some(shaders) = pack.get(horizon::graphics::shader_store::IN_A_PACK) {
+            horizon::graphics::shader_store::ship(shaders);
+        }
+        begin_graphics(options);
         let mut files = Files::of_pack(&pack, options.scene.clone(), wants_native)?;
         if options.headless_ticks.is_none() {
             files.keep_saves();
@@ -798,15 +812,11 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
             if let Ok(cache) = horizon::desktop::PlatformPaths::cache("Horizon") {
                 models = models_of(&pack, pack_path, &cache.join("games"))?;
             }
-            // Without them the first start on a computer compiles for seconds, but only with DX12.
-            #[cfg(target_os = "windows")]
-            if let Some(shaders) = pack.get(horizon::graphics::shader_store::IN_A_PACK) {
-                horizon::graphics::shader_store::ship(shaders);
-            }
         }
         files
     } else {
         let project = options.project.as_ref().ok_or("missing --project")?;
+        begin_graphics(options);
         let project = dunce::canonicalize(project)?;
         let files = DirFiles(project.clone());
         let scene = match &options.scene {
@@ -833,6 +843,10 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         let scene = scene_in(&project, options.scene.as_ref().ok_or("missing --scene")?)?;
         Files { source: Arc::new(DiskSource::with_root(project)), scene, name: None }
     };
+    #[cfg(all(feature = "nanite", feature = "scripting", not(target_os = "macos")))]
+    if files.scripts.is_3d && options.headless_ticks.is_none() {
+        horizon::prepare_3d();
+    }
     let mut read = Game::read(files)?;
     #[cfg(feature = "scripting")]
     let gameplay = read.scripts.clone();

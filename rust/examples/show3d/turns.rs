@@ -2,7 +2,7 @@
 //! and held against their mean, because a card gets warm and a computer has other things to do while a list goes on. How far
 //! those two are apart stands beside each number, and a saving that isn't larger says nothing.
 //!
-//! The list is a file with a line for each, such as `quarter: tile_list=1, share=1`. The first is what all others are held against.
+//! The list is a file with a line for each, such as `away: tile_away=0, share=1`. The first is what all others are held against.
 
 use std::fmt::Write as _;
 

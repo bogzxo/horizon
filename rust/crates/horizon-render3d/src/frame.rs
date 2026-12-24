@@ -9,7 +9,7 @@ pub use crate::commands::Commands;
 use crate::inputs::Input;
 use crate::pass::PassDesc;
 use crate::resources::{Gpu, SceneResources, ViewResources};
-use crate::{HardwareRaster, RenderWorld3D, SoftwareRaster, View3D};
+use crate::{HardwareRaster, RenderWorld3D, Settings3D, SoftwareRaster, View3D};
 use crate::{cull, debug, fog, gi, glass, grass, light, material, particles, post, probe, raster, shadow, sky, stream};
 
 /// The two occlusion passes.
@@ -206,9 +206,9 @@ impl FrameContext<'_> {
     /// Fills the beginning of a buffer that is another one in each view. The faces of a cube share a submission, and all that
     /// `Queue::write_buffer` writes is there before the first of them. So they get it from a belt, in the order of the commands.
     pub fn write(&mut self, buffer: &wgpu::Buffer, bytes: &[u8]) {
-        match (&mut self.targets.belt, wgpu::BufferSize::new(bytes.len() as u64)) {
-            (Some(belt), Some(size)) => belt.write_buffer(&mut self.encoder, buffer, 0, size).copy_from_slice(bytes),
-            _ => self.gpu.queue.write_buffer(buffer, 0, bytes),
+        match &mut self.targets.belt {
+            Some(belt) => crate::inputs::put(belt, &mut self.encoder, buffer, 0, bytes),
+            None => self.gpu.queue.write_buffer(buffer, 0, bytes),
         }
     }
 
@@ -269,6 +269,18 @@ impl Passes {
         }
     }
 
+    /// Makes what nearly every world draws with on this card, before there is one. The settings of a world can still ask for
+    /// others.
+    pub fn begin(&mut self, gpu: &Gpu) {
+        let choice = self.raster.software.choose(&Settings3D::default(), [1920, 1080]);
+        let (raster, debug) = (&mut self.raster, &mut self.debug);
+        let draw = || {
+            join(|| raster.hardware.make(gpu, choice.hardware), || raster.software.make(gpu, choice.software));
+            raster.merge.make(gpu, choice.software);
+        };
+        join(draw, || debug.make(gpu));
+    }
+
     /// Makes now what the passes would else make when they are first used, see
     /// [`Render3D::make`](crate::Render3D::make). Every pass that puts something off like that has a line here.
     pub fn make(&mut self, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D, view: &View3D, all: bool) {
@@ -280,7 +292,7 @@ impl Passes {
             raster.merge.make(gpu, choice.software);
         };
         let two = || join(|| self.light.make(gpu, world, all), || self.debug.make(gpu));
-        let three = || join(|| self.shadow.make(gpu, scene, view.settings.shadow_pool), || self.gi.make(gpu, world));
+        let three = || join(|| self.shadow.make(gpu, scene, view.settings.shadow_pool), || self.gi.make(gpu, world, all));
         let four = || join(|| self.glass.make(gpu, world, all), || self.probe.make(gpu, view, all));
         let five = || join(|| self.fog.make(gpu, &sampler, world, all), || self.grass.make(gpu, world, all));
         let six = || self.particles.make(gpu, &sampler, world, all);

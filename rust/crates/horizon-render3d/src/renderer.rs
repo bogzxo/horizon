@@ -61,6 +61,8 @@ pub struct Render3D {
     jobs: Arc<dyn PageJobs>,
     /// Made with the first frame that has a view, so a 2D game never pays for them.
     scene: Option<(SceneResources, Passes)>,
+    /// See [`begin`](Self::begin).
+    begun: Option<Passes>,
     uploads: Uploads,
     views: Vec<ViewState>,
     /// Of views whose first frame comes now, with their numbers.
@@ -88,6 +90,7 @@ impl Render3D {
             gpu: Gpu { device: device.device.clone(), queue: device.queue.clone(), caps, inputs: Default::default() },
             jobs,
             scene: None,
+            begun: None,
             uploads: Uploads::default(),
             views: vec![],
             firsts: vec![],
@@ -112,10 +115,31 @@ impl Render3D {
         crate::trial::look();
         let now = crate::trial::shaders();
         if std::mem::replace(&mut self.trial, now) != now
-            && let Some((_, passes)) = &mut self.scene
+            && let Some(passes) = self.scene.as_mut().map(|(_, passes)| passes).or(self.begun.as_mut())
         {
             passes.renew(&self.gpu);
         }
+    }
+
+    /// Makes the pipelines that every world needs, for a program that knows there will be one and doesn't have it yet.
+    /// [`make`](Self::make) makes the rest.
+    pub fn begin(&mut self) {
+        self.try_out();
+        let gpu = &self.gpu;
+        if self.scene.is_some() || self.begun.is_some() {
+            return;
+        }
+        let (painter, picks) = (&mut self.painter, &mut self.picks.pipeline);
+        let own = || {
+            painter.get_or_insert_with(|| Painter::new(gpu));
+            picks.get_or_insert_with(|| PickPipeline::new(gpu));
+        };
+        let passes = || {
+            let mut passes = Passes::new(gpu);
+            passes.begin(gpu);
+            passes
+        };
+        self.begun = Some(crate::at_once::join(own, passes).1);
     }
 
     /// Makes every pipeline and buffer that would else be made when something is first drawn, for a world like this
@@ -127,8 +151,10 @@ impl Render3D {
         let Some(view) = world.views.first() else { return };
         self.try_out();
         let gpu = &self.gpu;
+        let begun = &mut self.begun;
         let (scene, passes) = self.scene.get_or_insert_with(|| {
-            (SceneResources::growing(gpu, Capacity::new(&view.settings, &gpu.caps)), Passes::new(gpu))
+            let scene = SceneResources::growing(gpu, Capacity::new(&view.settings, &gpu.caps));
+            (scene, begun.take().unwrap_or_else(|| Passes::new(gpu)))
         });
         let (painter, picks) = (&mut self.painter, &mut self.picks.pipeline);
         let own = || {
@@ -144,8 +170,10 @@ impl Render3D {
         let Some(first) = world.views.first() else { return };
         self.try_out();
         let gpu = &self.gpu;
+        let begun = &mut self.begun;
         let (scene, passes) = self.scene.get_or_insert_with(|| {
-            (SceneResources::growing(gpu, Capacity::new(&first.settings, &gpu.caps)), Passes::new(gpu))
+            let scene = SceneResources::growing(gpu, Capacity::new(&first.settings, &gpu.caps));
+            (scene, begun.take().unwrap_or_else(|| Passes::new(gpu)))
         });
         let slow = SlowRender::scope("3D meshes", "take in");
         let pages = Capacity::new(&first.settings, &gpu.caps).heap_pages;
@@ -407,6 +435,9 @@ impl Render3D {
     pub fn forget_scene(&mut self) {
         let Some((scene, passes)) = &mut self.scene else { return };
         passes.gi.forget();
+        passes.probe.forget();
+        passes.shadow.forget();
+        passes.particles.forget();
         if crate::trial::KEEP_SCENE.on() {
             passes.stream.leave(&self.gpu, scene);
         } else {
@@ -1690,6 +1721,24 @@ mod tests {
                 max_scale: 1.0,
                 pose: 0,
                 ..Zeroable::zeroed()
+            }
+        }
+
+        /// The card may go while the faces of a probe are drawn, and the game goes on with another.
+        #[test]
+        #[ignore = "needs a GPU"]
+        fn a_card_that_goes_leaves_the_belt_alone() {
+            let rig = Rig::new(1);
+            let device = &rig.device.device;
+            let to = storage_buffer(&rig.render.gpu, "test", 64);
+            let mut belt = wgpu::util::StagingBelt::new(device.clone(), 256);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            crate::inputs::put(&mut belt, &mut encoder, &to, 0, &[1; 64]);
+            device.on_uncaptured_error(Arc::new(|_| {}));
+            device.destroy();
+            // The belt has room for some of them, and then it asks for more.
+            for _ in 0..8 {
+                crate::inputs::put(&mut belt, &mut encoder, &to, 0, &[2; 64]);
             }
         }
 

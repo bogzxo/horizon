@@ -140,14 +140,23 @@ pub struct State {
     /// The figures that are limp, by the entity with their model.
     pub ragdolls: BTreeMap<EntityId, crate::ragdoll::Ragdoll>,
     pub syncs: u32,
-    /// What has a [`Record`] that says something new in every step: whatever has a body, and arms.
+    /// What has a [`Record`] that may say something new in every step: whatever has a body, and arms.
     pub lively: BTreeSet<EntityId>,
+    /// Those of them that every step has to do something for: characters, platforms and arms.
+    pub guided: BTreeSet<EntityId>,
+    /// Bodies that sleep and are where the world has them. They are lively again as soon as rapier wakes them or somebody
+    /// changes them. A snapshot leaves it out, and then they come here anew.
+    pub resting: BTreeSet<EntityId>,
+    /// Whether a step has been taken since the last sync.
+    pub stepped: bool,
     /// What has a collider that isn't there although it should be, because its shape isn't known yet.
     pub unfinished: BTreeSet<EntityId>,
     /// A snapshot leaves it out. The next sync looks at the whole world then.
     pub reading: crate::sync::Reading,
     /// Shapes that are in use, so that equal colliders share one.
     pub built: BTreeMap<Order, SharedShape>,
+    /// Whether a collider has let go of one since they were last looked through.
+    pub outgrown: bool,
     pub problems: Vec<crate::Problem3D>,
     /// Bodies whose parent's scale has been reported.
     pub uneven: BTreeSet<EntityId>,
@@ -177,6 +186,26 @@ impl State {
         self.lively.iter().filter_map(|id| Some((*id, self.records.get(id)?)))
     }
 
+    /// The same of [`guided`](Self::guided).
+    pub fn guided(&self) -> impl Iterator<Item = (EntityId, &Record)> {
+        self.guided.iter().filter_map(|id| Some((*id, self.records.get(id)?)))
+    }
+
+    /// Finds those that rapier has woken.
+    fn notice_the_woken(&mut self) {
+        if self.resting.is_empty() {
+            return;
+        }
+        for body in self.sim.islands.active_bodies() {
+            let slot = self.sim.bodies.get(body).and_then(|body| (body.user_data as usize).checked_sub(1));
+            if let Some(id) = slot.and_then(|slot| self.reading.in_slot(slot))
+                && self.resting.remove(&id)
+            {
+                self.lively.insert(id);
+            }
+        }
+    }
+
     pub fn owner(&self, handle: ColliderHandle) -> Option<EntityId> {
         self.owners.get(&handle.into_raw_parts()).copied()
     }
@@ -184,7 +213,7 @@ impl State {
     pub fn step(&mut self, dt: f32, gravity: Vec3) {
         self.sim.params.dt = dt;
         self.moved.clear();
-        self.contacts.changes.clear();
+        self.contacts.start();
         for (entity, impulse, at) in self.pushes.drain(..) {
             let Some(record) = self.records.get(&entity).filter(|r| r.kind == Kind::Dynamic) else {
                 continue;
@@ -197,7 +226,7 @@ impl State {
                 None => body.apply_impulse(vector(impulse), true),
             }
         }
-        for record in self.lively.iter().filter_map(|id| self.records.get(id)).filter(|r| r.kind == Kind::Kinematic) {
+        for record in self.guided.iter().filter_map(|id| self.records.get(id)).filter(|r| r.kind == Kind::Kinematic) {
             if let Some(body) = record.body.and_then(|b| self.sim.bodies.get_mut(b)) {
                 body.set_next_kinematic_position(record.place.pose());
             }
@@ -222,6 +251,8 @@ impl State {
                 &self.events,
             );
         });
+        self.stepped = true;
+        self.notice_the_woken();
         for id in &self.lively {
             let Some(record) = self.records.get_mut(id).filter(|r| r.kind == Kind::Dynamic) else { continue };
             let Some(body) = record.body.and_then(|b| self.sim.bodies.get(b)) else {
@@ -239,12 +270,12 @@ impl State {
 
         let mut ids = std::mem::take(&mut self.ids);
         ids.clear();
-        ids.extend(self.lively().filter(|(id, r)| r.kind == Kind::Character && !self.lies(*id)).map(|(id, _)| id));
+        ids.extend(self.guided().filter(|(id, r)| r.kind == Kind::Character && !self.lies(*id)).map(|(id, _)| id));
         for id in &ids {
             self.step_character(*id, dt);
         }
         ids.clear();
-        ids.extend(self.lively().filter(|(_, r)| r.arm.is_some()).map(|(id, _)| id));
+        ids.extend(self.guided().filter(|(_, r)| r.arm.is_some()).map(|(id, _)| id));
         for id in &ids {
             self.step_arm(*id, dt);
         }
@@ -335,10 +366,17 @@ impl State {
     }
 
     pub fn write_back(&self, world: &mut World) {
-        let depth = self.lively().map(|(_, r)| r.ancestors.len()).max().unwrap_or(0);
         // Parents first, because an entity's children go where it goes.
-        for depth in 0..=depth {
-            for (id, record) in self.lively().filter(|(_, r)| r.ancestors.len() == depth) {
+        let mut next = Some(0);
+        while let Some(depth) = next.take() {
+            for (id, record) in self.lively() {
+                let own = record.ancestors.len();
+                if own > depth {
+                    next = Some(next.map_or(own, |next: usize| next.min(own)));
+                }
+                if own != depth {
+                    continue;
+                }
                 if !matches!(record.kind, Kind::Dynamic | Kind::Character) {
                     continue;
                 }
@@ -387,7 +425,7 @@ impl State {
     }
 
     pub fn contacts(&self) -> &[Contact3D] {
-        &self.contacts.changes
+        self.contacts.reported()
     }
 }
 

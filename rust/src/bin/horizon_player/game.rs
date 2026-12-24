@@ -165,7 +165,14 @@ impl Game {
 #[cfg(feature = "scripting")]
 fn say(text: &str) {
     #[cfg(not(target_arch = "wasm32"))]
-    print!("{text}");
+    {
+        use std::io::Write;
+        print!("{text}");
+        // A line that hasn't ended would wait for its end otherwise.
+        if !text.is_empty() && !text.ends_with('\n') {
+            _ = std::io::stdout().flush();
+        }
+    }
     #[cfg(target_arch = "wasm32")]
     if !text.is_empty() {
         web_sys::console::log_1(&text.trim_end().into());

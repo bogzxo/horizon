@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
-use super::cache::{self, Digests, RECORD, digest, file_failure, mark_used, remove_unused, sealed};
+use super::cache::{self, Digests, PICTURE, RECORD, digest, file_failure, mark_used, remove_unused, sealed};
 use super::flatten::flatten;
 use super::key::{BC5, BC7, Key, opened, shipped_mask};
 use super::light::LightCache;
@@ -206,8 +206,12 @@ impl Kitchen {
 
     pub fn with_shared(root: PathBuf, shared: Option<(PathBuf, &'static str)>) -> Self {
         let own = root.join(CACHE_DIRECTORY);
+        let caches: Vec<_> = shared.iter().map(|(folder, place)| folder.join(place)).chain([own]).collect();
+        let place = root.canonicalize().unwrap_or_else(|_| root.clone());
+        let seen = Key::new("seen").part(place.as_os_str().as_encoded_bytes()).finish();
         Self {
-            caches: shared.iter().map(|(folder, place)| folder.join(place)).chain([own]).collect(),
+            digests: Digests::kept_in(caches[0].join(format!("{seen}.seen"))),
+            caches,
             shared,
             packed: PackedIndex::read(&root),
             root,
@@ -216,7 +220,6 @@ impl Kitchen {
             damaged: Mutex::default(),
             mended: Mutex::default(),
             bring: None,
-            digests: Digests::default(),
             changes: AtomicU64::new(0),
             shelves: Mutex::default(),
         }
@@ -244,10 +247,10 @@ impl Kitchen {
         &self.root
     }
 
-    /// A source file changed, and its time may not tell.
-    pub fn changed(&self) {
+    /// A source file changed, or something in a folder, and its time may not tell.
+    pub fn changed(&self, path: &AssetPath) {
         self.changes.fetch_add(1, Ordering::AcqRel);
-        self.digests.forget();
+        self.digests.forget(&self.root, path);
     }
 
     pub fn light(&self) -> Option<Arc<dyn LightStore>> {
@@ -451,8 +454,24 @@ impl Kitchen {
         kind: TextureKind,
         live: &Arc<Live>,
     ) -> Result<TextureFile, CookFailure> {
+        let from = source.clone();
+        let mender = self.mender(move |kitchen, live| {
+            if let Err(why) = kitchen.cook_picture(&from, kind, live) {
+                crate::core::log_warning!("It couldn't be made again. {why}");
+            }
+        });
+        // To take a large picture apart only to see that it is in the cache would take longer than all else.
+        let now: Option<Vec<_>> = source.files().iter().map(|path| self.content_of(path, live)).collect();
+        let recorded = now.and_then(|contents| self.recorded_picture(&self.picture_record(source, kind, &contents)));
+        if let Some(texture) = recorded {
+            count(&self.counts.hits);
+            return Ok(self.texture_file(texture, &mender));
+        }
+        live.check()?;
+        let contents = RefCell::new(HashMap::new());
         let read = |path: &AssetPath| -> Result<ImportedImage, CookFailure> {
             let (_, name, bytes) = self.main_file(path, live)?;
+            contents.borrow_mut().insert(path.clone(), digest(&bytes));
             import::read_image(&name, &bytes).map_err(import_failure)
         };
         let image = match source {
@@ -480,13 +499,52 @@ impl Kitchen {
         };
         live.report(0.3);
         let made = self.cook_texture(&image, kind, normals.as_ref().zip(source.lost()), live)?;
-        let from = source.clone();
-        let mender = self.mender(move |kitchen, live| {
-            if let Err(why) = kitchen.cook_picture(&from, kind, live) {
-                crate::core::log_warning!("It couldn't be made again. {why}");
-            }
-        });
+        // What was read, which may be something else by now than it was when the cache was asked.
+        let contents: Vec<_> = source.files().iter().map(|path| contents.borrow().get(*path).copied()).collect();
+        let record = self.picture_record(source, kind, &contents);
+        if let Ok(json) = serde_json::to_vec(&made).map(sealed) {
+            // The texture is good without it, only the next start has to read the picture again.
+            _ = self.save(&record, live, |out| out.write_all(&json).map_err(|e| file_failure(&record, e)));
+        }
         Ok(self.texture_file(made, &mender))
+    }
+
+    /// What a picture holds now: nothing if there is no picture, and `None` if it can't be read.
+    fn content_of(&self, path: &AssetPath, live: &Live) -> Option<Option<CookId>> {
+        if path.is_empty() {
+            return Some(None);
+        }
+        let reader = self.reader(path, live).ok()?;
+        let name = reader.folder_path(path.as_str().rsplit('/').next().unwrap_or_default());
+        reader.content(&name).map(Some)
+    }
+
+    /// Where the record of a picture is, by what its files hold.
+    fn picture_record(&self, source: &TextureSource, kind: TextureKind, contents: &[Option<CookId>]) -> PathBuf {
+        let what = match source {
+            TextureSource::File(_) => 0,
+            TextureSource::Orm { .. } => 1,
+            TextureSource::Heights { .. } => 2,
+        };
+        let key = Key::new(PICTURE).number(what).number(kind as u32);
+        let key = source.files().into_iter().zip(contents).fold(key, |key, (path, content)| {
+            key.part(path.as_str().as_bytes()).part(content.as_ref().map_or(&[], |content| &content.0[..]))
+        });
+        self.cache_file(&format!("{}.json", key.finish()))
+    }
+
+    fn recorded_picture(&self, file: &Path) -> Option<RecordedTexture> {
+        if !self.has(file) {
+            return None;
+        }
+        let texture = serde_json::from_slice(&opened(shipped::read(file).ok()?)?).ok()?;
+        self.is_whole(&texture).then_some(texture)
+    }
+
+    /// Whether a texture is still in the cache.
+    fn is_whole(&self, texture: &RecordedTexture) -> bool {
+        let file = self.texture_path(texture.id);
+        self.has(&file) && texture::is_whole(&file, texture.size)
     }
 
     /// Opens a file that came from somewhere else. It is not copied into the cache.
@@ -623,12 +681,8 @@ impl Kitchen {
         if record.files.iter().any(|(path, content)| reader.content(path) != *content) {
             return None;
         }
-        let whole = |t: &RecordedTexture| {
-            let file = self.texture_path(t.id);
-            self.has(&file) && texture::is_whole(&file, t.size)
-        };
         let mesh = self.mesh_file(record.mesh);
-        if !record.textures.iter().all(whole) || !self.has(&mesh) {
+        if !record.textures.iter().all(|texture| self.is_whole(texture)) || !self.has(&mesh) {
             return None;
         }
         let mesh = open_mesh(&mesh).ok()?;

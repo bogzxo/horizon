@@ -68,6 +68,14 @@ fn number_of(id: ComponentId) -> u64 {
 /// Frames in which all instances have said once how large they are seen. The eye sees nothing of it if a texture comes a few
 /// frames later, and there are many thousands of them.
 const LOOKS: usize = 4;
+/// How many one frame looks at. A level with more takes more frames, but never more than [`MOST_LOOKS`].
+const LOOKED_AT: usize = 4096;
+const MOST_LOOKS: usize = 16;
+
+/// The frames in which so many have all been looked at.
+fn looks_for(sights: usize) -> usize {
+    sights.div_ceil(LOOKED_AT).clamp(LOOKS, MOST_LOOKS)
+}
 
 /// Metres by which a volume of light probes is larger than its box at least. Lying exactly at its edge, walls would be half
 /// inside and half outside.
@@ -287,6 +295,8 @@ pub struct Extractor3D {
     swaying: usize,
     /// See [`sways`](Self::sways).
     windy: bool,
+    /// The wind that the last frame was to have, and the one that it had.
+    wind: [Wind; 2],
 }
 
 impl Extractor3D {
@@ -527,11 +537,12 @@ impl Extractor3D {
         self.listener = None;
         {
             let _slow = SlowRender::scope("3D scene", "take in meshes");
-            self.meshes.update(self.ring.epoch() + 1);
+            self.meshes.update(self.ring.epoch() + 1, self.covered);
         }
         if let Some(budget) = views.iter().map(|view| view.settings.texture_budget_bytes).max() {
             self.textures.set_budget(budget);
         }
+        self.textures.cover(self.covered);
         // Read once: what is sent has to fit what the renderer is told the frame needs.
         let taken = self.link.taken();
         let bc7 = self.link.bc7();
@@ -661,7 +672,16 @@ impl Extractor3D {
             out.environment = environment;
             // Without anything to move, a wind that is somewhere else in every frame would only keep the renderer awake.
             let moves = self.swaying > 0 || !out.grass.is_empty();
-            out.wind = look.filter(|_| moves).map(|look| wind_of(look, self.time)).unwrap_or_default();
+            let wind = look.filter(|_| moves).map(|look| wind_of(look, self.time)).unwrap_or_default();
+            let [asked, blowing] = &mut self.wind;
+            // A frame of the same moment has the same wind, also while that is still turning.
+            if cut {
+                *blowing = wind;
+            } else if wind != *asked {
+                *blowing = wind.after(blowing);
+            }
+            *asked = wind;
+            out.wind = *blowing;
             self.windy = out.wind.blows();
         });
         self.views.truncate(world.views.len());
@@ -744,7 +764,8 @@ impl Extractor3D {
             return;
         }
         let (look, start) = self.looks;
-        let end = self.sights.len() * (look + 1) / LOOKS;
+        let looks = looks_for(self.sights.len());
+        let end = self.sights.len() * (look + 1).min(looks) / looks;
         for (request, last) in views.iter().zip(self.views.iter().map(Some).chain(std::iter::repeat(None))) {
             let Some(camera) = request.camera.or(own) else { continue };
             let soon = last.filter(|_| !cut).map_or(camera.position, |last| ahead(last.camera.position, camera.position));
@@ -766,7 +787,7 @@ impl Extractor3D {
         }
         self.seen_anew.clear();
         self.looks = (look + 1, end);
-        if self.looks.0 == LOOKS {
+        if self.looks.0 >= looks {
             self.looks = (0, 0);
             self.uses.tell(&mut self.textures);
             self.textures.settle();
@@ -1520,7 +1541,7 @@ fn tint_of(color: Color) -> u32 {
 
 fn wind_of(from: &WorldEnvironment3D, time: f64) -> Wind {
     let direction = glam::Vec2::from_angle(from.wind_direction.to_radians());
-    Wind { direction, strength: from.wind_strength, time }
+    Wind { direction, strength: from.wind_strength, time, ..Wind::default() }
 }
 
 /// Where the x axis of an instance points to on the ground, in 64ths of a turn.

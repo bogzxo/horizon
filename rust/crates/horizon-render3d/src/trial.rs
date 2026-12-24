@@ -2,9 +2,9 @@
 //! program and are chosen while it runs.
 //!
 //! A [`Switch`] has a name and a number. Rust reads the number with [`Switch::get`]. A shader has a line such as
-//! `const TRIAL_TILE_READS = 0u;`, whose number is put in when the shader is compiled, so a way that isn't chosen costs nothing.
+//! `const TRIAL_LEAF_BITS = 0u;`, whose number is put in when the shader is compiled, so a way that isn't chosen costs nothing.
 //!
-//! `HORIZON_TRIAL` sets them at the start, as `tile_list=1,share=2`, or names a file with such lines, which is read again
+//! `HORIZON_TRIAL` sets them at the start, as `tile_away=0,share=0`, or names a file with such lines, which is read again
 //! whenever it is saved. `HORIZON_TRIAL_SHADERS` names the folder `src` of this crate, and its shaders then take the place of
 //! those in the program as soon as they are saved. One with a mistake is named in the log, and the last good one stays.
 //!
@@ -89,30 +89,9 @@ pub static PLANT_SELF: Switch = Switch::new(
 );
 pub static PLANT_SHADOWS: Switch =
     Switch::new("plant_shadows", "Shadows of plants. 0 they stand still, 1 they move in the wind", [0.0, 1.0, 1.0], 1.0, "");
-pub static TILE_LIST: Switch = Switch::new(
-    "tile_list",
-    "The lamps of 8 x 8 pixels, without near_things. 0 every pixel goes over all that reach a froxel, 160 pixels wide, 1 the tile finds the few whose light can arrive in it. The picture is the same",
-    [0.0, 1.0, 1.0],
-    1.0,
-    "TRIAL_TILE_LIST",
-);
-pub static TILE_READS: Switch = Switch::new(
-    "tile_reads",
-    "With tile_list, how many of the 64 pixels of a tile ask for the shadow of a lamp first. Only where they don't agree every pixel asks. 0 every pixel asks for every lamp",
-    [0.0, 16.0, 8.0],
-    0.0,
-    "TRIAL_TILE_READS",
-);
-pub static TILE_CAREFUL: Switch = Switch::new(
-    "tile_careful",
-    "With tile_reads, every pixel asks also where one of the first found something close to the edge of the shadow. 0 only where they don't agree",
-    [0.0, 1.0, 1.0],
-    1.0,
-    "TRIAL_TILE_CAREFUL",
-);
 pub static TILE_AWAY: Switch = Switch::new(
     "tile_away",
-    "With tile_list, a tile asks for the shadow of a light if one of its pixels is turned away from it by no more than this. 0.35 is what a pixel asks by itself, 0 only lights that one of them faces. Then the edges of things may have a dark line, a pixel wide, on the side of a lamp",
+    "A tile asks for the shadow of a light if one of its pixels is turned away from it by no more than this. 0.35 is what a pixel asks by itself, 0 only lights that one of them faces. Then the edges of things may have a dark line, a pixel wide, on the side of a lamp",
     [0.0, 0.35, 0.05],
     0.35,
     "TRIAL_TILE_AWAY",
@@ -123,13 +102,6 @@ pub static LEAF_BITS: Switch = Switch::new(
     [0.0, 1.0, 1.0],
     0.0,
     "TRIAL_LEAF_BITS",
-);
-pub static MORE_SLOTS: Switch = Switch::new(
-    "more_slots",
-    "With tile_list, how many lamps with shadows may reach the same place before the next one has to read its shadow while shading, with up to 25 reads. 0 is 28 of them, 1 is 58, and cones count with the room they shine into only",
-    [0.0, 1.0, 1.0],
-    1.0,
-    "TRIAL_MORE_SLOTS",
 );
 pub static PLAIN_TILES: Switch = Switch::new(
     "plain_tiles",
@@ -242,6 +214,13 @@ pub static SOUND_WALLS: Switch =
     Switch::new("sound_walls", "Sounds in 3D. 1 muffles what is behind a wall, 0 hears through walls", [0.0, 1.0, 1.0], 1.0, "");
 pub static SOUND_ROOMS: Switch =
     Switch::new("sound_rooms", "Sounds in 3D. 1 gives them the echo of the room around the listener", [0.0, 1.0, 1.0], 1.0, "");
+pub static SOUND_RESERVE: Switch = Switch::new(
+    "sound_reserve",
+    "How many ms the output of the sound holds on Windows. 20 is the least it can. More helps when the computer is so busy that sound breaks off, and is heard as delay",
+    [20.0, 40.0, 10.0],
+    20.0,
+    "",
+);
 pub static FOLLOW: Switch = Switch::new(
     "follow",
     "Light that never rests, as the sun of a day that passes. 1 draws the probes by the camera more often and lets it in evenly",
@@ -311,16 +290,9 @@ pub static LIGHT_COUNTS: Switch = Switch::new(
     "",
 );
 
-pub static NEAR_THINGS: Switch = Switch::new(
-    "near_things",
-    "Shadows of plates and cutlery under lamps. 1 follows the light of the strongest lamp through the depth of the picture for up to 5 cm",
-    [0.0, 1.0, 1.0],
-    0.0,
-    "TRIAL_NEAR_THINGS",
-);
 pub static CONE_SHADOW: Switch = Switch::new(
     "cone_shadow",
-    "The same for next to nothing: how much of a lamp is lost where GTAO says that its way is closed. 0 none, 1 all",
+    "Shadows of plates and cutlery under lamps for next to nothing: how much of a lamp is lost where GTAO says that its way is closed. 0 none, 1 all",
     [0.0, 1.0, 0.05],
     0.0,
     "TRIAL_CONE_SHADOW",
@@ -424,8 +396,8 @@ pub static PARTICLE_PAST: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 59] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_LIST, &TILE_READS, &TILE_CAREFUL, &TILE_AWAY, &LEAF_BITS, &MORE_SLOTS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
-    &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &NEAR_THINGS, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &WALK_FRAMES, &SHARP_PAST, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST];
+pub static ALL: [&Switch; 55] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &WIND_STRENGTH,
+    &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &WALK_FRAMES, &SHARP_PAST, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST];
 
 /// Goes up with each change after which shaders have to be compiled again.
 static SHADERS: AtomicU32 = AtomicU32::new(0);
@@ -444,7 +416,7 @@ struct Files {
     refused: Option<HashMap<String, String>>,
 }
 
-/// Sets the switches in `text`, such as `tile_list=1, share=2`, and all others to what is usual. Lines are fine too, and
+/// Sets the switches in `text`, such as `tile_away=0, share=0`, and all others to what is usual. Lines are fine too, and
 /// whatever follows a `#` is left out.
 pub fn set(text: &str) -> Result<(), String> {
     let mut wanted: Vec<f32> = ALL.iter().map(|switch| switch.usual).collect();
@@ -476,7 +448,7 @@ fn said(switches: impl Iterator<Item = &'static Switch>) -> String {
 /// The same, but only of those that change what light probes see. Their light is kept, and that of one setting is wrong for
 /// another.
 pub(crate) fn now_for_probes() -> String {
-    said([&NEAR_THINGS, &TILE_READS, &TILE_CAREFUL, &TILE_AWAY, &LEAF_BITS, &MORE_SLOTS].into_iter())
+    said([&TILE_AWAY, &LEAF_BITS].into_iter())
 }
 
 /// Changes when shaders have to be compiled again.

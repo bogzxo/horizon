@@ -34,9 +34,8 @@ pub const ARRIVING: &str = include_str!("arriving.wgsl");
 /// The answer of a surface to light, without bindings.
 pub const BRDF: &str = include_str!("brdf.wgsl");
 const SHADOW_BITS: &str = include_str!("shadow_bits.wgsl");
-const TILE_BITS_TEXT: &str = include_str!("tile_bits.wgsl");
+const TILE_BITS: &str = include_str!("tile_bits.wgsl");
 const COUNTED: &str = include_str!("counted.wgsl");
-const NEAR: &str = include_str!("near.wgsl");
 const BRDF_TABLE: &str = include_str!("brdf_table.wgsl");
 
 const C: ShaderStages = ShaderStages::COMPUTE;
@@ -59,21 +58,6 @@ const MASKS: usize = 0;
 const TABLE: usize = 1;
 const LIT: usize = 2;
 const BITS: usize = 3;
-/// In place of `BITS`, with [`crate::trial::TILE_LIST`].
-const TILE_BITS: usize = 4;
-
-/// Whether each tile finds its own lamps in tile_bits.wgsl, which has no way to look for things too small for a shadow map.
-fn lists_tiles() -> bool {
-    use crate::trial::{NEAR_THINGS, TILE_LIST};
-    TILE_LIST.on() && !NEAR_THINGS.on()
-}
-
-/// The slots that lamps may have, as [`assign_slots`] takes them.
-fn free_slots() -> u64 {
-    let more = lists_tiles() && crate::trial::MORE_SLOTS.on();
-    ((1 << LAMP_SUN) - 1) | if more { ((1 << MORE_SLOTS) - 1) << 32 } else { 0 }
-}
-
 /// A bit for each lamp that reaches a pixel, and four for the sun.
 const BITS_FORMAT: wgpu::TextureFormat = crate::resources::VISIBILITY_FORMAT;
 const BITS_GROUPS: &[&[BindGroupLayoutEntry]] = &[
@@ -138,19 +122,11 @@ pub const PASSES: &[PassDesc] = &[
         ],
     },
     PassDesc {
-        entry: "cs_shadow_bits",
-        also: &[],
-        kind: PassKind::Compute,
-        max_storage: 7,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, COUNTED, NEAR, SHADOW_BITS],
-        groups: BITS_GROUPS,
-    },
-    PassDesc {
         entry: "cs_tile_bits",
         also: &[],
         kind: PassKind::Compute,
         max_storage: 7,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, COUNTED, NEAR, SHADOW_BITS, TILE_BITS_TEXT],
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, COUNTED, SHADOW_BITS, TILE_BITS],
         groups: BITS_GROUPS,
     },
 ];
@@ -163,10 +139,9 @@ pub(crate) struct LightingInputs {
     pub gi: u32,
     /// 1 for a face of a cube, 2 for one of a light probe.
     pub capture: u32,
-    /// 1 if the pass before has listed the lamps of each tile.
-    pub tile_lamps: u32,
     /// 1 if plain pixels are left to [`Light::plain`].
     pub split: u32,
+    pub pad: u32,
 }
 
 /// The froxel grid of a view with `lights` lights.
@@ -222,8 +197,10 @@ const LAMP_ALONE: u32 = 33;
 const LAMP_MORE: u32 = 64;
 /// How many there are from `LAMP_MORE` on. The last two bits of the word say something else.
 const MORE_SLOTS: u32 = 30;
+/// All of them, as [`assign_slots`] takes them.
+const SLOTS: u64 = ((1 << LAMP_SUN) - 1) | (((1 << MORE_SLOTS) - 1) << 32);
 
-/// The slot of each light with shadows in the image of `cs_shadow_bits`. Two lights that can reach the same point never have
+/// The slot of each light with shadows in the image of `cs_tile_bits`. Two lights that can reach the same point never have
 /// the same one.
 struct LampSlots {
     /// One word a light.
@@ -231,8 +208,6 @@ struct LampSlots {
     slots: Vec<u32>,
     /// The balls that the lights they were made for shine in, with a negative range for one without shadows.
     made_for: Vec<[f32; 4]>,
-    /// The slots there were to give, which a switch may change.
-    free: u64,
     /// There is a light with shadows.
     any: bool,
     /// Goes up when a light gets another slot, so bits of a frame before belong to others.
@@ -243,26 +218,23 @@ impl LampSlots {
     fn new(gpu: &Gpu) -> Self {
         let room = MAX_LIGHTS as usize;
         let buffer = storage_buffer(gpu, "light slots", u64::from(MAX_LIGHTS) * 4);
-        Self { buffer, slots: Vec::with_capacity(room), made_for: Vec::with_capacity(room), free: 0, any: false, changes: 0 }
+        Self { buffer, slots: Vec::with_capacity(room), made_for: Vec::with_capacity(room), any: false, changes: 0 }
     }
 
     /// Lights that stay where they are keep their slots, and cost nothing.
     fn update(&mut self, gpu: &Gpu, lights: &[GpuLight]) {
         let lights = lights.iter().take(MAX_LIGHTS as usize);
-        let cones = lists_tiles() && crate::trial::MORE_SLOTS.on();
         let shape = |l: &GpuLight| {
-            let [x, y, z, reach] = if cones { ball_of(l) } else { [l.position[0], l.position[1], l.position[2], l.range] };
+            let [x, y, z, reach] = ball_of(l);
             [x, y, z, if l.shadow != 0 { reach } else { -1.0 }]
         };
-        let free = free_slots();
-        if free == self.free && lights.clone().map(shape).eq(self.made_for.iter().copied()) {
+        if lights.clone().map(shape).eq(self.made_for.iter().copied()) {
             return;
         }
-        self.free = free;
         self.made_for.clear();
         self.made_for.extend(lights.map(shape));
         let before = self.slots.clone();
-        assign_slots(&self.made_for, free, &mut self.slots);
+        assign_slots(&self.made_for, SLOTS, &mut self.slots);
         self.changes += u32::from(before != self.slots);
         self.any = self.slots.iter().any(|slot| *slot != LAMP_OPEN);
         gpu.queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&self.slots));
@@ -339,7 +311,7 @@ fn compute(gpu: &Gpu, at: usize, layouts: &[wgpu::BindGroupLayout], constants: &
         compilation_options: wgpu::PipelineCompilationOptions {
             constants,
             // It clears what it adds to by itself, all at once in place of one after the other.
-            zero_initialize_workgroup_memory: at != TILE_BITS,
+            zero_initialize_workgroup_memory: at != BITS,
         },
         cache: None,
     })
@@ -367,7 +339,7 @@ impl Shadowed {
     fn new(gpu: &Gpu, layouts: &[Vec<wgpu::BindGroupLayout>], constants: &[(&str, f64)]) -> Self {
         Self {
             lit: lit(gpu, layouts, constants),
-            bits: compute(gpu, if lists_tiles() { TILE_BITS } else { BITS }, &layouts[BITS], constants),
+            bits: compute(gpu, BITS, &layouts[BITS], constants),
         }
     }
 }
@@ -389,8 +361,6 @@ pub struct Light {
     make_table: Option<(wgpu::ComputePipeline, wgpu::BindGroup)>,
     sampler: wgpu::Sampler,
     nearest: wgpu::Sampler,
-    /// The shaders were made with [`crate::trial::TILE_LIST`], and each tile has a list of its lamps.
-    tile_lamps: bool,
     atmosphere: Atmosphere,
     views: Vec<Option<ViewGroup>>,
     scene: Option<SceneGroups>,
@@ -428,7 +398,6 @@ impl Light {
             table,
             sampler: linear_sampler(gpu),
             nearest: gpu.device.create_sampler(&wgpu::SamplerDescriptor { label: Some("nearest"), ..Default::default() }),
-            tile_lamps: lists_tiles(),
             atmosphere: Atmosphere::new(gpu),
             views: vec![],
             scene: None,
@@ -454,7 +423,7 @@ impl Light {
         let (froxel, inputs) = (Input::of::<GpuFroxelView>(gpu), Input::of::<LightingInputs>(gpu));
         // A bit for each lamp there may be, for every 8 x 8 pixels.
         let tiles = u64::from(targets.size[0].div_ceil(8)) * u64::from(targets.size[1].div_ceil(8));
-        let list = storage_buffer(gpu, "lamps in a tile", if self.tile_lamps { tiles * u64::from(MAX_LIGHTS / 8) } else { 4 });
+        let list = storage_buffer(gpu, "lamps in a tile", tiles * u64::from(MAX_LIGHTS / 8));
         let to_bits = [
             (0, targets.uniform.as_entire_binding()),
             (1, scene.environment.as_entire_binding()),
@@ -575,9 +544,9 @@ impl Light {
         let for_probe = ctx.view_index == ctx.world.views.len();
         let capture = if ctx.targets.capture { 1 + u32::from(for_probe) } else { 0 };
         let sun = ctx.environment().flags & SUN_SHADOWS != 0;
-        let list = self.tile_lamps && !ctx.scene.lamps.now(ctx.world).is_empty();
-        let split = capture == 0 && self.tile_lamps && !WHOLE.load(Relaxed);
-        let inputs = LightingInputs { gi, capture, tile_lamps: list.into(), split: split.into() };
+        let list = !ctx.scene.lamps.now(ctx.world).is_empty();
+        let split = capture == 0 && !WHOLE.load(Relaxed);
+        let inputs = LightingInputs { gi, capture, split: split.into(), pad: 0 };
         ctx.give(&view.inputs, bytemuck::bytes_of(&inputs));
         let (mut shadowed, mut plain) = (&self.still, &self.plain);
         ctx.scene.finds_plants &= crate::trial::PLANT_SHADOWS.on();

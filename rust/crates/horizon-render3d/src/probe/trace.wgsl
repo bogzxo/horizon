@@ -3,7 +3,7 @@
 // anything thin. Depth is linear along a line on the screen, so the steps are exact.
 //
 // Goes after common.wgsl. Whoever includes it declares `view`, `depth` (texture_depth_2d) and `near_depth`
-// (texture_2d<f32>), the pyramid of `cs_near_first`. Without a pyramid that is a single texel, and then nothing is found.
+// (texture_2d<f32>), the pyramid of near.wgsl. Without a pyramid that is a single texel, and then nothing is found.
 const TRACE_STEPS = 72u;
 /// How thick things are taken to be, in metres and as a share of their distance. A ray that passes further behind one
 /// goes on, as nobody knows what is there.

@@ -3,7 +3,7 @@
 // Put it after common.wgsl, types.wgsl, shadow.wgsl, froxels.wgsl, brdf.wgsl and the sky's light.wgsl.
 /// `capture` is 1 for a face of a cube, 2 for one of a light probe.
 /// With `split` a shader with `PLAIN` lights all pixels that have no other layer and no lamp without a slot, and one without it the rest.
-struct LightingInputs { gi: u32, capture: u32, tile_lamps: u32, split: u32 }
+struct LightingInputs { gi: u32, capture: u32, split: u32, pad: u32 }
 override PLAIN: bool = false;
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> environment: GpuEnvironment;
@@ -17,7 +17,7 @@ override PLAIN: bool = false;
 @group(0) @binding(9) var indirect_map: texture_2d<f32>;
 @group(0) @binding(10) var reflection_map: texture_2d<f32>;
 @group(0) @binding(13) var shadow_bits: texture_2d<u32>;             // see shadow_bits.wgsl
-@group(0) @binding(15) var<storage, read> tile_lamps: array<u32>;    // the same, for 8 x 8 pixels each, see tile_bits.wgsl
+@group(0) @binding(15) var<storage, read> tile_lamps: array<u32>;    // a bit for each lamp of 8 x 8 pixels, see tile_bits.wgsl
 @group(1) @binding(0) var<storage, read> lights: array<GpuLight>;
 @group(1) @binding(1) var<storage, read> light_masks: array<u32>;
 @group(1) @binding(2) var brdf_table: texture_2d<f32>;
@@ -32,10 +32,6 @@ const CLASS_UNLIT = 3u; const CLASS_FOLIAGE = 5u;
 const SUN_SHADOWS = 4u;
 const BRIGHTEST = 60000.0;
 const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
-/// Whether tile_bits.wgsl lists the lamps of each tile, `tile_list` in trial.rs.
-const TRIAL_TILE_LIST = 1u;
-/// Whether lamps have slots in the second word too, `more_slots` there.
-const TRIAL_MORE_SLOTS = 1u;
 /// Whether the bits of a leaf that turns away from the sun are those of its other side, `leaf_bits` there.
 const TRIAL_LEAF_BITS = 0u;
 /// How much of a lamp is lost where it lies outside of the cone that GTAO has found open, `cone_shadow` there.
@@ -93,8 +89,9 @@ fn point_at(pixel: vec2<u32>) -> Point {
 /// How many of the pixels around one have a bit, for each of the 32 bits: bit `i` of the numbers together counts bit `i`, those
 /// of `low` for 1, 2, 4 and 8 pixels and that of `all` for 16.
 struct Count { low: vec4<u32>, all: u32 }
-/// The two words of `cs_shadow_bits`, counted, and how many pixels that was.
-struct Seen { first: Count, second: Count, pixels: f32 }
+/// The two words of `cs_tile_bits`, counted, and how many pixels that was. `whole` is 1 for each 2 x 2 pixels around that lie on the
+/// surface all four.
+struct Seen { first: Count, second: Count, pixels: f32, whole: vec4<f32> }
 
 /// Adds three numbers of one bit for each of the 32 lights: the sums, and what is carried.
 fn add_bits(a: u32, b: u32, c: u32) -> vec2<u32> {
@@ -146,13 +143,14 @@ fn seen_around(pixel: vec2<u32>, middle: f32) -> Seen {
     let off = 0.003 * middle + 0.5 * (abs(slope.x) + abs(slope.y));
     // The middle of an even number of pixels is half a pixel off, and it stays there. If it changed sides from frame to frame,
     // the edges of shadows would swing wherever no TAA takes the mean.
-    let more = TRIAL_MORE_SLOTS != 0u && (textureLoad(shadow_bits, pixel, 0).y & TILE_HAS_MORE) != 0u;
+    let more = (textureLoad(shadow_bits, pixel, 0).y & TILE_HAS_MORE) != 0u;
     let a = four_at(at, vec2<i32>(-1, -1), middle, slope, off, more);
     let b = four_at(at, vec2<i32>(1, -1), middle, slope, off, more);
     let c = four_at(at, vec2<i32>(-1, 1), middle, slope, off, more);
     let d = four_at(at, vec2<i32>(1, 1), middle, slope, off, more);
     let count = count_bits(a.first, b.first, c.first, d.first);
-    var seen = Seen(count, count, a.pixels + b.pixels + c.pixels + d.pixels);
+    let pixels = vec4<f32>(a.pixels, b.pixels, c.pixels, d.pixels);
+    var seen = Seen(count, count, dot(pixels, vec4<f32>(1.0)), step(vec4<f32>(3.5), pixels));
     if more { seen.second = count_bits(a.second, b.second, c.second, d.second); }
     return seen;
 }
@@ -161,7 +159,7 @@ fn count_of(count: Count, slot: u32) -> u32 {
 }
 /// The part of a light that arrives, 0 to 1.
 fn open_to(seen: Seen, slot: u32) -> f32 {
-    if TRIAL_MORE_SLOTS != 0u && slot >= LAMP_MORE { return f32(count_of(seen.second, slot - LAMP_MORE)) / max(seen.pixels, 1.0); }
+    if slot >= LAMP_MORE { return f32(count_of(seen.second, slot - LAMP_MORE)) / max(seen.pixels, 1.0); }
     return f32(count_of(seen.first, slot)) / max(seen.pixels, 1.0);
 }
 
@@ -215,16 +213,9 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
     }
     let words = (froxel.light_count + 31u) / 32u;
     if words == 0u || is_left_out(LEFT_LAMPS) { return sum; }
-    let by_tile = PLAIN || (TRIAL_TILE_LIST != 0u && inputs.tile_lamps != 0u);
-    var first = 0u;
-    if by_tile {
-        first = (pixel.y / 8u * ((textureDimensions(shadow_bits).x + 7u) / 8u) + pixel.x / 8u) * words;
-    } else {
-        first = froxel_of(p.position) * 32u;
-    }
+    let first = (pixel.y / 8u * ((textureDimensions(shadow_bits).x + 7u) / 8u) + pixel.x / 8u) * words;
     for (var word = 0u; word < words; word++) {
-        var bits = 0u;
-        if by_tile { bits = tile_lamps[first + word]; } else { bits = light_masks[first + word]; }
+        var bits = tile_lamps[first + word];
         while bits != 0u {
             let i = word * 32u + firstTrailingBit(bits);
             bits &= bits - 1u;
@@ -243,7 +234,7 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
                 continue;
             }
             var open = 1.0;
-            if (slot < LAMP_SUN || (TRIAL_MORE_SLOTS != 0u && slot >= LAMP_MORE)) && !is_left_out(LEFT_LAMP_SHADOWS) { open = open_to(seen, slot); }
+            if (slot < LAMP_SUN || slot >= LAMP_MORE) && !is_left_out(LEFT_LAMP_SHADOWS) { open = open_to(seen, slot); }
             if open <= 0.0 { continue; }
             let part = arriving(lights[i], to_light);
             if part <= 0.0 { continue; }
@@ -264,8 +255,27 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
 /// What a surface mirrors of light from everywhere.
 fn mirrors(p: Point) -> vec3<f32> { return p.lit.reflected * (1.0 - p.lit.coat_reflected) + p.lit.coat_reflected; }
 
+/// Between these the ends of what a surface mirrors begin to blur.
+const DULL_FROM = 0.15;
+const DULL_TO = 0.25;
+/// What a surface mirrors of its surroundings. A ray finds something or not, and the bumps of wood or plaster tear the line between the
+/// two into teeth of some pixels. A surface as rough as that has no such sharp line, so it takes the mean of the 4 x 4 pixels around
+/// that lie on it. A bilinear read between four pixels is the mean of them.
+fn reflected_at(place: vec2<f32>, roughness: f32, whole: vec4<f32>) -> vec4<f32> {
+    let own = textureSampleLevel(reflection_map, linear, place, 0.0);
+    let many = dot(whole, vec4<f32>(1.0));
+    if roughness <= DULL_FROM || many == 0.0 || textureDimensions(reflection_map).x <= 1u { return own; }
+    let one = view.viewport.zw;
+    var sum = vec4<f32>(0.0);
+    if whole.x != 0.0 { sum += textureSampleLevel(reflection_map, linear, place + vec2<f32>(-0.5, -0.5) * one, 0.0); }
+    if whole.y != 0.0 { sum += textureSampleLevel(reflection_map, linear, place + vec2<f32>(1.5, -0.5) * one, 0.0); }
+    if whole.z != 0.0 { sum += textureSampleLevel(reflection_map, linear, place + vec2<f32>(-0.5, 1.5) * one, 0.0); }
+    if whole.w != 0.0 { sum += textureSampleLevel(reflection_map, linear, place + vec2<f32>(1.5, 1.5) * one, 0.0); }
+    return mix(own, sum / many, smoothstep(DULL_FROM, DULL_TO, roughness));
+}
+
 /// The light from everywhere else. A map with one texel is one that nobody has filled, and then the sky stands in.
-fn ambient(p: Point, place: vec2<f32>) -> vec3<f32> {
+fn ambient(p: Point, place: vec2<f32>, whole: vec4<f32>) -> vec3<f32> {
     let n = p.lit.normal;
     // GTAO gives how much is closed, and the way that is most open.
     var closed = vec4<f32>(0.0);
@@ -308,7 +318,7 @@ fn ambient(p: Point, place: vec2<f32>) -> vec3<f32> {
     }
     // Reflections are dimmed where the surface sees little of what is around it (Lagarde and de Rousiers 2014).
     let clear = clamp(pow(p.lit.n_v + open, exp2(-16.0 * p.roughness - 1.0)) - 1.0 + open, 0.0, 1.0);
-    let known = textureSampleLevel(reflection_map, linear, place, 0.0);
+    let known = reflected_at(place, p.roughness, whole);
     mirrored = mirrored * clear * (1.0 - known.a) + known.rgb;
     coat_mirrored = coat_mirrored * clear * (1.0 - known.a) + known.rgb;
     let base = (p.lit.diffuse * arriving + p.through * behind) / PI * open + p.lit.reflected * mirrored;
@@ -351,16 +361,16 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     var kept = 1.0;
     if !PLAIN && inputs.capture == 2u && is_shade_of_lamp(p.position) { kept = 0.0; }
     if p.unlit { return vec4<f32>(0.0, 0.0, 0.0, kept); }
-    var around = vec3<f32>(0.0);
-    if !is_left_out(LEFT_AMBIENT) { around = ambient(p, at.xy * view.viewport.zw); }
     var seen: Seen;
     if is_left_out(LEFT_NEIGHBOURS) {
         // What the pixel says of itself.
         let bits = textureLoad(shadow_bits, pixel, 0);
-        seen = Seen(Count(vec4<u32>(bits.x, 0u, 0u, 0u), 0u), Count(vec4<u32>(bits.y, 0u, 0u, 0u), 0u), 1.0);
+        seen = Seen(Count(vec4<u32>(bits.x, 0u, 0u, 0u), 0u), Count(vec4<u32>(bits.y, 0u, 0u, 0u), 0u), 1.0, vec4<f32>(0.0));
     } else {
         seen = seen_around(pixel, textureLoad(depth, pixel, 0));
     }
+    var around = vec3<f32>(0.0);
+    if !is_left_out(LEFT_AMBIENT) { around = ambient(p, at.xy * view.viewport.zw, seen.whole); }
     if TRIAL_CONE_SHADOW > 0.0 {
         let closed = textureSampleLevel(occlusion_map, linear, at.xy * view.viewport.zw, 0.0);
         // The part of a hemisphere that a cone leaves open, weighted by the cosine, is the square of the sine of its angle.

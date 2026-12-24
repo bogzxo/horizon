@@ -14,8 +14,8 @@ use crate::view;
 /// As long as nobody [told](Self::follow) it of a world, there may be glass everywhere.
 #[derive(Default)]
 pub struct Seen {
-    /// The sphere round each mesh, by its number.
-    meshes: Vec<Option<(Vec3, f32)>>,
+    /// The sphere round each mesh, by its number, and how many materials it takes.
+    meshes: Vec<Option<(Vec3, f32, u32)>>,
     /// A bit for each instance, set for those that are glass and visible.
     glass: Vec<u64>,
     is_told: bool,
@@ -31,7 +31,7 @@ impl Seen {
                 self.meshes.resize(at + 1, None);
             }
             let mesh = horizon_nanite::gpu_mesh(mesh.header(), 0, 0);
-            self.meshes[at] = Some((mesh.bounds_center.into(), mesh.bounds_radius));
+            self.meshes[at] = Some((mesh.bounds_center.into(), mesh.bounds_radius, mesh.material_slots));
         }
         self.is_told = true;
         let room = world.instances.len().min(room as usize);
@@ -53,6 +53,20 @@ impl Seen {
 
     /// Whether a view of `size` may show glass. What isn't known for sure counts as seen.
     pub fn is_in(&self, world: &RenderWorld3D, view: &View3D, size: [u32; 2]) -> bool {
+        self.any(world, view, size, |_| true)
+    }
+
+    /// Whether a view may show glass with a material like this.
+    pub fn has(&self, world: &RenderWorld3D, view: &View3D, size: [u32; 2], like: impl Fn(&GpuMaterial) -> bool) -> bool {
+        self.any(world, view, size, |instance| {
+            let Some((.., slots)) = self.meshes.get(instance.mesh as usize).copied().flatten() else { return true };
+            let first = instance.material_base as usize;
+            let of = |slot| world.materials.get(*world.instance_materials.get(slot)? as usize);
+            (first..first + slots as usize).any(|slot| of(slot).is_none_or(&like))
+        })
+    }
+
+    fn any(&self, world: &RenderWorld3D, view: &View3D, size: [u32; 2], counts: impl Fn(&GpuInstance) -> bool) -> bool {
         if !self.is_told {
             return true;
         }
@@ -60,7 +74,10 @@ impl Seen {
         let mut words = self.glass.iter().enumerate().filter(|(_, word)| **word != 0);
         words.any(|(number, word)| {
             let bits = std::iter::successors(Some(*word), |left| Some(left & (left - 1))).take_while(|left| *left != 0);
-            bits.into_iter().any(|left| self.may_show(world, number * 64 + left.trailing_zeros() as usize, view.camera.position, &planes))
+            bits.into_iter().any(|left| {
+                let at = number * 64 + left.trailing_zeros() as usize;
+                self.may_show(world, at, view.camera.position, &planes) && world.instances.get(at).is_some_and(&counts)
+            })
         })
     }
 
@@ -72,6 +89,7 @@ impl Seen {
         }
         let pose = (instance.pose != 0).then(|| world.instances.get(instance.pose as usize)).flatten();
         let mesh = self.meshes.get(instance.mesh as usize).copied().flatten();
+        let mesh = mesh.map(|(middle, radius, _)| (middle, radius));
         let Some((middle, radius)) = pose.map(|pose| (Vec4::from(pose.world[0]).truncate(), pose.world[0][3])).or(mesh) else {
             return true;
         };
@@ -130,6 +148,21 @@ mod tests {
             seen.follow(&world, 1, None);
             assert!(!seen.is_in(&world, &view, SIZE));
             world.instances[0].flags |= flag;
+        }
+        // Rough glass behind the camera doesn't count, and what lies past the end of a list may be any.
+        let is_rough = |material: &GpuMaterial| material.roughness > 0.5;
+        let [smooth, rough] = [0.0, 1.0].map(|roughness| GpuMaterial { roughness, ..Default::default() });
+        world.materials = vec![smooth, rough];
+        let slots = world.meshes[0].1.header().material_slot_count as usize;
+        world.instance_materials = [vec![0; slots], vec![1; slots]].concat();
+        let of = |at: Vec3, material: usize| GpuInstance { material_base: (material * slots) as u32, ..place(at) };
+        view.camera.rotation = Quat::IDENTITY;
+        let cases = [([(before, 0), (behind, 1)], false), ([(before, 1), (behind, 0)], true), ([(before, 2), (behind, 0)], true)];
+        for (at, wanted) in cases {
+            world.instances = at.map(|(at, material)| of(at, material)).to_vec();
+            seen.follow(&world, 2, None);
+            assert!(seen.is_in(&world, &view, SIZE));
+            assert_eq!(seen.has(&world, &view, SIZE, is_rough), wanted);
         }
         // Nobody knows how large this mesh is.
         world.instances = vec![GpuInstance { mesh: 7, ..place(before) }];

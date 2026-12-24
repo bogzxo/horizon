@@ -386,6 +386,54 @@ fn what_stands_still_is_not_looked_at() {
     assert_eq!([(); 2].map(|_| visits(&mut world)), [102, 1], "the group, what is in it, and the character");
 }
 
+/// Costs nothing while it sleeps, and is back when something falls on it, when it is pushed and when a script moves it.
+#[test]
+fn a_body_that_sleeps_is_not_looked_at() {
+    let mut world = World::new();
+    let put = |world: &mut World, name: &str, at: Vec3, body: bool| {
+        let id = world.spawn(name);
+        world.set_spatial(id, Spatial::D3(Pose3D::at(at)));
+        world.add(id, Collider3D::default());
+        if body {
+            world.add(id, RigidBody3D::default());
+        }
+        id
+    };
+    let floor = put(&mut world, "floor", -Vec3::Y * 0.5, false);
+    world.get_mut::<Collider3D>(floor).unwrap().size = Vec3::new(400.0, 1.0, 9.0);
+    let group = world.spawn("group");
+    world.set_spatial(group, Spatial::D3(Pose3D::at(Vec3::new(0.3, 0.1, -0.7))));
+    let crates: Vec<_> = (0..60).map(|i| put(&mut world, "crate", Vec3::new(i as f32 * 3.0 - 90.0, 0.6, 0.0), true)).collect();
+    for id in &crates[30..] {
+        world.set_parent(*id, Some(group)).unwrap();
+    }
+    let visits = |world: &mut World| {
+        world.fixed_update(DT);
+        world.resources.get::<Physics3D>().unwrap().state().reading.visited
+    };
+    let settles = |world: &mut World| (0..600).any(|_| visits(world) == 0);
+    let height = |world: &World, id: EntityId| world_pose(world, id).unwrap().position.y;
+    assert!(settles(&mut world), "all of them sleep");
+    assert!((height(&world, crates[3]) - 0.5).abs() < 0.02);
+
+    let above = world_pose(&world, crates[7]).unwrap().position + Vec3::new(0.4, 3.0, 0.0);
+    let falls = put(&mut world, "crate", above, true);
+    assert!((0..60).any(|_| visits(&mut world) == 2), "it wakes the one it falls on and no other");
+    assert!(settles(&mut world) && height(&world, falls) < 1.6);
+
+    for id in [crates[11], crates[41]] {
+        world.resources.get_mut::<Physics3D>().unwrap().push(id, Vec3::Y * 5.0, None);
+        let before = height(&world, id);
+        (0..6).for_each(|_| _ = visits(&mut world));
+        assert!(height(&world, id) > before + 0.1, "it flies, and the world has seen it");
+        assert!(settles(&mut world));
+    }
+
+    world.entity_mut(crates[20]).unwrap().transform3d_mut().unwrap().position.y = 4.0;
+    (0..200).for_each(|_| _ = visits(&mut world));
+    assert!((height(&world, crates[20]) - 0.5).abs() < 0.02, "it fell from where it was put");
+}
+
 /// The random run hardly ever comes by here.
 #[test]
 fn what_is_deep_down_knows_that_it_hangs_on_something_else_though_it_stays_where_it_is() {

@@ -6,7 +6,7 @@ struct ProbeVolume {                  // 144 bytes
     spacing: vec3<f32>, blend: f32,   // metres between two, and over which the volume fades at its edge
     share: f32, pad0: f32, pad1: f32, pad2: f32,   // 0 while its probes have no light yet
 }
-struct ProbeVolumes {                 // 32 + 16 * 144 bytes, uniform. The first one that has a point wins
+struct ProbeVolumes {                 // 48 + 16 * 144 bytes, uniform. The first one that has a point wins
     count: u32, columns: u32, rows: u32,             // tiles of `probe_light`
     // 0 once all probes have light. Before that 1 for a view that sees what is guessed, and 2 for the faces of probes, which
     // take no light from guesses.
@@ -14,6 +14,9 @@ struct ProbeVolumes {                 // 32 + 16 * 144 bytes, uniform. The first
     // Lux that stand for what surfaces send back wherever no volume is. Inside of them the probes know it.
     ambient: vec3<f32>,
     goes_on: f32,                                    // 1 for a frame that follows the one before it, 2 with the same camera, see turns.wgsl
+    // The most lux that a place without light is thought to have, from what the probes around the camera found, and how much
+    // that is known, from 0 to 1.
+    most: f32, most_known: f32,
     volumes: array<ProbeVolume, 16>,
 }
 

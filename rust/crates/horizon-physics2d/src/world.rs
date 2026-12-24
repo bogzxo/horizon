@@ -904,10 +904,13 @@ impl PhysicsWorld {
             body.on_floor |= normal.y > 0.5;
             body.on_wall |= normal.x.abs() > 0.5;
         }
+        // Each of them has the other one or neither has. A crate has few and the floor below all crates has many.
+        let known = [(col_a, col_b), (col_b, col_a)].map(|(mine, other)| Some((&self.collider(mine)?.active_contacts, other)));
+        let known = known.into_iter().flatten().min_by_key(|(list, _)| list.len()).is_some_and(|(list, other)| list.contains(&other));
         for (mine, other) in [(col_a, col_b), (col_b, col_a)] {
             let Some(c) = self.collider_record_mut(mine) else { continue };
             let first = !std::mem::replace(&mut c.is_touching, true);
-            if !c.active_contacts.contains(&other) {
+            if !known {
                 c.active_contacts.push(other);
             }
             if first {

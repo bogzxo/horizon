@@ -203,6 +203,11 @@ fn wanted(from: &Emitter, born: u32) -> u32 {
 }
 
 impl Pool {
+    /// Nobody has any particles any more. The places in the buffer stay and are cleared when somebody gets them.
+    pub fn forget(&mut self) {
+        self.kept.clear();
+    }
+
     /// Goes on by a frame. `eyes` are where the cameras are.
     pub fn plan(&mut self, emitters: &[Emitter], eyes: &[Vec3]) -> Plan {
         let mut plan = Plan::default();
@@ -376,6 +381,19 @@ mod tests {
         let back = pool.plan(&[warm(50.0)], &[]);
         assert_eq!(back.emitters[0].born, 40);
         assert!(matches!(back.tasks[..], [Task::Clear(_)]));
+    }
+
+    /// The emitter of another scene may have the same number and the same time.
+    #[test]
+    fn another_scene_begins_without_the_particles_of_the_last_one() {
+        let mut pool = Pool::default();
+        for frame in 0..30 {
+            pool.plan(&[emitter(1, 40.0, f64::from(frame) / 60.0)], &[]);
+        }
+        pool.forget();
+        let plan = pool.plan(&[emitter(1, 40.0, 0.5)], &[]);
+        assert!(matches!(plan.tasks[..], [Task::Clear(_)]), "{:?}", plan.tasks.len());
+        assert_eq!(plan.emitters[0].serial, 0);
     }
 
     #[test]

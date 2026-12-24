@@ -262,6 +262,18 @@ struct Seen {
     probes_change: bool,
 }
 
+/// A picture that is being made.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Making {
+    /// Whose it is, and from where it is taken.
+    entity: u32,
+    from: Vec3,
+    /// The image it goes to. It stays the same until the picture is done, whichever others become free meanwhile.
+    layer: u32,
+    /// What comes next.
+    step: u32,
+}
+
 #[derive(Default)]
 pub struct Boxes {
     kit: Option<Kit>,
@@ -269,8 +281,7 @@ pub struct Boxes {
     images: Option<Images>,
     /// The first one has the highest priority.
     known: Vec<Known>,
-    /// The box whose picture is being made, from where, and the next step of it.
-    current: Option<(u32, Vec3, u32)>,
+    current: Option<Making>,
     /// The last one that got a picture.
     turn: usize,
     seen: Seen,
@@ -286,6 +297,12 @@ pub fn draw_boxes(passes: &mut Passes, gpu: &Gpu, scene: &mut SceneResources, wo
 }
 
 impl Boxes {
+    /// The next world is another one, whose boxes may have the same numbers. The pipelines and images stay.
+    pub fn forget(&mut self) {
+        self.known.clear();
+        (self.current, self.turn, self.seen, self.calm) = (None, 0, Seen::default(), 0);
+    }
+
     /// Boxes that wait for a picture.
     pub fn left(&self) -> u32 {
         self.known.iter().filter(|known| known.old.is_some()).count() as u32
@@ -310,8 +327,8 @@ impl Boxes {
             if self.current.is_none() {
                 self.current = self.choose();
             }
-            let Some((entity, from, step)) = self.current else { return };
-            self.step(passes, gpu, scene, world, frame, (entity, from, step));
+            let Some(making) = self.current else { return };
+            self.step(passes, gpu, scene, world, frame, making);
         }
     }
 
@@ -349,8 +366,8 @@ impl Boxes {
         // A small box inside of a large one knows more of its place.
         let size = |known: &Known| known.probe.half_extent.element_product();
         self.known.sort_by(|a, b| b.probe.priority.cmp(&a.probe.priority).then(size(a).total_cmp(&size(b))));
-        if let Some((entity, ..)) = self.current
-            && !self.known.iter().any(|known| known.probe.entity == entity)
+        if let Some(making) = self.current
+            && !self.known.iter().any(|known| known.probe.entity == making.entity)
         {
             self.current = None;
         }
@@ -403,7 +420,10 @@ impl Boxes {
     }
 
     /// The next box that has something new to show. Those without a picture come first.
-    fn choose(&mut self) -> Option<(u32, Vec3, u32)> {
+    fn choose(&mut self) -> Option<Making> {
+        // The image that belongs to no box.
+        let taken = |layer: u32| self.known.iter().any(|known| known.picture.is_some_and(|(own, _)| own == layer));
+        let layer = (0..=self.known.len() as u32).find(|layer| !taken(*layer))?;
         let count = self.known.len();
         let waits_for_light = self.seen.probes_change;
         let ready = |known: &Known| known.old.is_some_and(|frames| !waits_for_light || frames > PATIENCE);
@@ -412,7 +432,7 @@ impl Boxes {
         self.turn = at;
         let known = &mut self.known[at];
         known.old = None;
-        Some((known.probe.entity, known.probe.position, 0))
+        Some(Making { entity: known.probe.entity, from: known.probe.position, layer, step: 0 })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -423,12 +443,10 @@ impl Boxes {
         scene: &mut SceneResources,
         world: &RenderWorld3D,
         frame: u32,
-        (entity, from, step): (u32, Vec3, u32),
+        making: Making,
     ) {
+        let Making { entity, from, layer, step } = making;
         let Some(images) = &self.images else { return };
-        // The image that belongs to no box.
-        let taken = |layer: u32| self.known.iter().any(|known| known.picture.is_some_and(|(own, _)| own == layer));
-        let Some(layer) = (0..images.count).find(|layer| !taken(*layer)) else { return };
         let kit = self.kit.get_or_insert_with(|| Kit::new(gpu));
         if step < FACES {
             let lamps = scene.lamps.now(world).len() as u32;
@@ -459,7 +477,7 @@ impl Boxes {
             kit.blur(gpu, &mut encoder, &images.texture, layer, step - FACES);
             gpu.queue.submit([encoder.finish()]);
         }
-        self.current = Some((entity, from, step + 1));
+        self.current = Some(Making { step: step + 1, ..making });
         if step + 1 == STEPS {
             self.current = None;
             if let Some(known) = self.known.iter_mut().find(|known| known.probe.entity == entity) {
@@ -548,6 +566,34 @@ mod tests {
         // Between two rooms nothing comes and goes.
         let there = rooms(204.0);
         assert!(there.contains(&20) && (0..20).all(|step| rooms(204.0 + (step % 2) as f32) == there));
+    }
+
+    #[test]
+    fn a_picture_stays_in_its_image_until_it_is_done() {
+        let probe = |entity: u32| ReflectionProbe {
+            entity,
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            half_extent: Vec3::splat(1.0 + entity as f32),
+            blend: 0.5,
+            priority: 0,
+            always: false,
+        };
+        let mut boxes = Boxes::default();
+        boxes.meet(&[probe(1), probe(2), probe(3)], &[]);
+        for (at, known) in boxes.known.iter_mut().enumerate().take(2) {
+            (known.picture, known.old) = (Some((at as u32, Vec3::ZERO)), None);
+        }
+        let making = boxes.choose().unwrap();
+        assert_eq!((making.entity, making.layer), (3, 2));
+        boxes.current = Some(Making { step: FACES + 2, ..making });
+        // The first image is free now, and has nothing of the picture.
+        boxes.meet(&[probe(2), probe(3)], &[]);
+        assert_eq!(boxes.current.map(|making| (making.layer, making.step)), Some((2, FACES + 2)));
+        // Another scene has a box with the same number.
+        boxes.forget();
+        boxes.meet(&[probe(2)], &[]);
+        assert!(boxes.current.is_none() && boxes.known[0].picture.is_none() && boxes.left() == 1);
     }
 
     #[test]

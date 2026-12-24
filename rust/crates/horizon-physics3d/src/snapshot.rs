@@ -50,6 +50,7 @@ struct Out<'a> {
     counts: &'a BTreeMap<Pair, u32>,
     ragdolls: &'a BTreeMap<EntityId, crate::ragdoll::Ragdoll>,
     changes: Vec<Change>,
+    told: u32,
     syncs: u32,
     /// The only place with shapes in it.
     colliders: &'a ColliderSet,
@@ -72,6 +73,7 @@ struct In {
     counts: BTreeMap<Pair, u32>,
     ragdolls: BTreeMap<EntityId, crate::ragdoll::Ragdoll>,
     changes: Vec<Change>,
+    told: u32,
     syncs: u32,
     colliders: ColliderSet,
 }
@@ -110,6 +112,7 @@ pub fn encode(state: &State, gravity: Vec3, out: &mut Vec<u8>) {
         counts: &state.contacts.counts,
         ragdolls: &state.ragdolls,
         changes: state.contacts.changes.iter().map(change).collect(),
+        told: state.contacts.told as u32,
         syncs: state.syncs,
         colliders: &sim.colliders,
     };
@@ -180,8 +183,11 @@ pub fn decode(bytes: &[u8], shapes: &ShapeRegistry) -> Result<(State, Vec3), Sna
         handles.into_iter().map(move |handle| (handle.into_raw_parts(), id))
     };
     let limp = read.ragdolls.iter().flat_map(|(id, limp)| limp.colliders().map(move |handle| (handle.into_raw_parts(), *id)));
+    let are = |is: fn(&Record) -> bool| read.records.iter().filter(|(_, r)| is(r)).map(|(id, _)| *id).collect();
+    let told = (read.told as usize).min(read.changes.len());
     let state = State {
-        lively: read.records.iter().filter(|(_, r)| r.kind != Kind::Static || r.arm.is_some()).map(|(id, _)| *id).collect(),
+        lively: are(|r| r.kind != Kind::Static || r.arm.is_some()),
+        guided: are(|r| matches!(r.kind, Kind::Kinematic | Kind::Character) || r.arm.is_some()),
         owners: read.records.iter().flat_map(owner).chain(limp).collect(),
         sim: Sim {
             params: read.params,
@@ -198,7 +204,7 @@ pub fn decode(bytes: &[u8], shapes: &ShapeRegistry) -> Result<(State, Vec3), Sna
         retired: read.retired,
         pushes: read.pushes,
         ragdolls: read.ragdolls,
-        contacts: Contacts { counts: read.counts, changes: read.changes.into_iter().map(change).collect() },
+        contacts: Contacts { counts: read.counts, changes: read.changes.into_iter().map(change).collect(), told },
         syncs: read.syncs,
         ..Default::default()
     };

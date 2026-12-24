@@ -64,11 +64,13 @@ fn place_of(world: &World, id: EntityId) -> Option<(Vec3, Quat)> {
 
 /// Where a bone is in the space of its model after the last tick, and how it is turned. Without an animator at rest.
 pub fn bone_place(rig: &Rig, animator: Option<&Animator3D>, name: &str) -> Option<(Vec3, Quat)> {
-    let mut at = Some(rig.joints.iter().position(|joint| joint.name == name)?);
+    let bone = rig.joints.iter().position(|joint| joint.name == name)?;
+    let mut at = Some(bone);
     let pose = match animator {
         Some(animator) => {
             let mut made = Poses::default();
-            animator.pose(rig, 1.0, &mut made);
+            // The rest of the body makes no difference to a sword.
+            animator.pose_some(rig, 1.0, &mut made, &rig.carriers_of([bone]));
             made.pose
         }
         None => rig.rest(),

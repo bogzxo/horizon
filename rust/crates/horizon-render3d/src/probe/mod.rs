@@ -27,6 +27,8 @@ use crate::view::hzb_size;
 
 /// Following a ray over the screen, for every pass that declares what it needs.
 pub const TRACE: &str = include_str!("trace.wgsl");
+/// The pyramid of depths that they go through.
+const NEAR: &str = include_str!("near.wgsl");
 
 const C: ShaderStages = ShaderStages::COMPUTE;
 const FLAT: TextureViewDimension = TextureViewDimension::D2;
@@ -38,22 +40,28 @@ const NEXT: usize = 1;
 const BLUR: usize = 2;
 const REFLECTED: usize = 3;
 
+/// How many levels of the pyramid a dispatch makes.
+const LEVELS_AT_ONCE: usize = 4;
+const fn near_level(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    storage_texture(binding, C, StorageTextureAccess::WriteOnly, HZB_FORMAT)
+}
+
 pub const PASSES: &[PassDesc] = &[
     PassDesc {
         entry: "cs_near_first",
         also: &[],
         kind: PassKind::Compute,
         max_storage: 0,
-        shader: &[COMMON, TRACE, LOOKUP, REFLECT],
-        groups: &[&[texture_depth(1, C), storage_texture(3, C, StorageTextureAccess::WriteOnly, HZB_FORMAT)]],
+        shader: &[NEAR],
+        groups: &[&[texture_depth(0, C), near_level(2), near_level(3), near_level(4), near_level(5)]],
     },
     PassDesc {
         entry: "cs_near_next",
         also: &[],
         kind: PassKind::Compute,
         max_storage: 0,
-        shader: &[COMMON, TRACE, LOOKUP, REFLECT],
-        groups: &[&[texture_load(2, C), storage_texture(3, C, StorageTextureAccess::WriteOnly, HZB_FORMAT)]],
+        shader: &[NEAR],
+        groups: &[&[texture_load(1, C), near_level(2), near_level(3), near_level(4), near_level(5)]],
     },
     crate::glass::BLUR,
     PassDesc {
@@ -98,12 +106,12 @@ struct Kit {
     black: wgpu::TextureView,
 }
 
-/// The pyramid, with a group and a size for each level.
+/// The pyramid, with a group for every four levels and what the screen covers of the first of them.
 struct Near {
     made_for: u64,
     texture: wgpu::Texture,
     view: wgpu::TextureView,
-    levels: Vec<(wgpu::BindGroup, [u32; 2])>,
+    steps: Vec<(wgpu::BindGroup, [u32; 2])>,
 }
 
 struct Mirrored {
@@ -169,15 +177,21 @@ impl Kit {
         let (size, mips) = hzb_size(ctx.targets.size);
         let target = Target::new(ctx.gpu, "nearest depths", size, mips, HZB_FORMAT, TextureUsages::STORAGE_BINDING);
         let views: Vec<_> = (0..mips).map(|mip| level(&target.texture, mip)).collect();
-        let levels = views.iter().enumerate().map(|(mip, view)| {
-            let group = match mip {
-                0 => self.group(ctx.gpu, FIRST, &[(1, TextureView(&ctx.targets.depth.view)), (3, TextureView(view))]),
-                _ => self.group(ctx.gpu, NEXT, &[(2, TextureView(&views[mip - 1])), (3, TextureView(view))]),
+        // They stand in for levels after the last one. Each binding needs a texture of its own.
+        let spare = Target::new(ctx.gpu, "no nearest depth", [4, 4], 3, HZB_FORMAT, TextureUsages::STORAGE_BINDING).texture;
+        let spare = [0, 1, 2].map(|mip| level(&spare, mip));
+        let steps = views.chunks(LEVELS_AT_ONCE).enumerate().map(|(step, made)| {
+            let mip = step * LEVELS_AT_ONCE;
+            let (stage, input) = match mip.checked_sub(1) {
+                None => (FIRST, (0, TextureView(&ctx.targets.depth.view))),
+                Some(before) => (NEXT, (1, TextureView(&views[before]))),
             };
-            (group, size.map(|v| (v >> mip).max(1)))
+            let outputs = (2..).zip(made.iter().chain(&spare).take(LEVELS_AT_ONCE).map(TextureView));
+            let entries: Vec<_> = std::iter::once(input).chain(outputs).collect();
+            (self.group(ctx.gpu, stage, &entries), ctx.targets.size.map(|v| v.div_ceil(2 << mip)))
         });
-        let levels = levels.collect();
-        Near { made_for, texture: target.texture, view: target.view, levels }
+        let steps = steps.collect();
+        Near { made_for, texture: target.texture, view: target.view, steps }
     }
 
     fn last(&self, ctx: &FrameContext<'_>, near: &Near, mirrored: &Mirrored, last: &wgpu::TextureView) -> Last {
@@ -246,6 +260,11 @@ impl Probe {
 
     pub fn is_making(&self) -> bool {
         self.kit.is_making()
+    }
+
+    /// The next world is another one.
+    pub fn forget(&mut self) {
+        self.boxes.forget();
     }
 
     /// Reflection probes that wait for a picture.
@@ -326,18 +345,21 @@ impl Probe {
             });
         }
         let pass = ctx.encoder.compute("reflections");
-        for (mip, (group, size)) in near.levels.iter().enumerate().filter(|_| rays) {
-            kit.run(pass, if mip == 0 { FIRST } else { NEXT }, group, *size);
+        for (step, (group, size)) in near.steps.iter().enumerate().filter(|_| rays) {
+            kit.run(pass, if step == 0 { FIRST } else { NEXT }, group, *size);
         }
+        for (group, size) in last.iter().flat_map(|last| &last.blurs) {
+            kit.run(pass, BLUR, group, *size);
+        }
+        ctx.part("reflections: smaller pictures");
         if let Some(last) = last {
-            for (group, size) in &last.blurs {
-                kit.run(pass, BLUR, group, *size);
-            }
+            let pass = ctx.encoder.compute("reflections");
             kit.run(pass, REFLECTED, &last.reflect[ctx.targets.indirect_now], ctx.targets.size);
         }
         if rays {
             let size = mirrored.near.texture.size();
             ctx.encoder.copy_texture_to_texture(near.texture.as_image_copy(), mirrored.near.texture.as_image_copy(), size);
         }
+        ctx.part("reflections: rays");
     }
 }

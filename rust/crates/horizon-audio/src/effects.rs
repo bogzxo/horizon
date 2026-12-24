@@ -72,6 +72,11 @@ impl EchoEffect {
     /// The longest delay there is room for.
     pub const MAX_DELAY: f32 = 10.0;
 
+    /// How many frames the longest one takes at this rate.
+    fn room(rate: u32) -> usize {
+        (Self::MAX_DELAY * rate as f32).ceil() as usize + 1
+    }
+
     fn validate(&self) -> Result<(), AudioError> {
         if !self.delay_seconds.is_finite()
             || self.delay_seconds < 0.0
@@ -192,33 +197,82 @@ pub(crate) struct BusEffects {
     ring_at: usize,
 }
 
-impl BusEffects {
+/// What the game wants a bus to do to its sound.
+#[derive(Debug, Default)]
+pub(crate) struct Chain {
+    filter: Option<BiquadFilter>,
+    echo: Option<EchoEffect>,
+    is: (BiquadFilter, EchoEffect),
+    /// The memory for an echo that begins, or none for one that ends.
+    ring: Option<Vec<f32>>,
+}
+
+impl Chain {
     pub(crate) fn filter(&self) -> BiquadFilter {
-        self.filter
+        self.is.0
     }
 
     pub(crate) fn echo(&self) -> EchoEffect {
-        self.echo
+        self.is.1
     }
 
     pub(crate) fn set_filter(&mut self, filter: BiquadFilter) -> Result<(), AudioError> {
         filter.validate()?;
-        self.filter = filter;
-        self.coefficients_rate = 0;
-        if filter.mode == AudioFilterMode::None {
-            self.memory = [[0.0; 2]; 2];
-        }
+        self.is.0 = filter;
+        self.filter = Some(filter);
         Ok(())
     }
 
-    pub(crate) fn set_echo(&mut self, echo: EchoEffect) -> Result<(), AudioError> {
+    pub(crate) fn set_echo(&mut self, echo: EchoEffect, rate: u32) -> Result<(), AudioError> {
         echo.validate()?;
-        if !echo.enabled {
-            self.ring = Vec::new();
+        if echo.enabled != self.is.1.enabled {
+            self.ring = Some(if echo.enabled { vec![0.0; EchoEffect::room(rate) * 2] } else { Vec::new() });
+        }
+        self.is.1 = echo;
+        self.echo = Some(echo);
+        Ok(())
+    }
+}
+
+/// What the game wants of all of them.
+#[derive(Debug, Default)]
+pub(crate) struct Wanted {
+    pub(crate) buses: [Chain; 3],
+    pub(crate) master: Chain,
+    limiter: LimiterEffect,
+    limiter_changed: bool,
+}
+
+impl Wanted {
+    pub(crate) fn limiter(&self) -> LimiterEffect {
+        self.limiter
+    }
+
+    pub(crate) fn set_limiter(&mut self, limiter: LimiterEffect) -> Result<(), AudioError> {
+        limiter.validate()?;
+        self.limiter = limiter;
+        self.limiter_changed = true;
+        Ok(())
+    }
+}
+
+impl BusEffects {
+    /// Does what is wanted from now on. `spent` gets the memory that isn't needed any more.
+    fn take(&mut self, wanted: &mut Chain, spent: &mut impl FnMut(Vec<f32>)) {
+        if let Some(filter) = wanted.filter.take() {
+            self.filter = filter;
+            self.coefficients_rate = 0;
+            if filter.mode == AudioFilterMode::None {
+                self.memory = [[0.0; 2]; 2];
+            }
+        }
+        if let Some(echo) = wanted.echo.take() {
+            self.echo = echo;
+        }
+        if let Some(ring) = wanted.ring.take() {
+            spent(std::mem::replace(&mut self.ring, ring));
             self.ring_at = 0;
         }
-        self.echo = echo;
-        Ok(())
     }
 
     pub(crate) fn echo_on(&self) -> bool {
@@ -253,7 +307,7 @@ impl BusEffects {
         if self.echo.enabled {
             let delay = (self.echo.delay_seconds.min(EchoEffect::MAX_DELAY) * rate as f32).round() as usize;
             let delay = delay.max(1);
-            let room = (EchoEffect::MAX_DELAY * rate as f32).ceil() as usize + 1;
+            let room = EchoEffect::room(rate);
             if self.ring.len() != room * 2 {
                 self.ring = vec![0.0; room * 2];
                 self.ring_at = 0;
@@ -286,15 +340,19 @@ pub(crate) struct Effects {
 }
 
 impl Effects {
-    pub(crate) fn limiter(&self) -> LimiterEffect {
-        self.limiter
+    pub(crate) fn with_room_for(floats: usize) -> Self {
+        Self { scratch: (0..3).map(|_| Vec::with_capacity(floats)).collect(), ..Self::default() }
     }
 
-    pub(crate) fn set_limiter(&mut self, limiter: LimiterEffect) -> Result<(), AudioError> {
-        limiter.validate()?;
-        self.limiter = limiter;
-        self.limiter_gain = 1.0;
-        Ok(())
+    pub(crate) fn take(&mut self, wanted: &mut Wanted, mut spent: impl FnMut(Vec<f32>)) {
+        for (bus, wanted) in self.buses.iter_mut().zip(&mut wanted.buses) {
+            bus.take(wanted, &mut spent);
+        }
+        self.master.take(&mut wanted.master, &mut spent);
+        if std::mem::take(&mut wanted.limiter_changed) {
+            self.limiter = wanted.limiter;
+            self.limiter_gain = 1.0;
+        }
     }
 
     pub(crate) fn any_active(&self) -> bool {

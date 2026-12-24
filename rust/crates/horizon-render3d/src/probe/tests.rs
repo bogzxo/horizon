@@ -48,6 +48,39 @@ fn a_floor_mirrors_what_stands_on_it() {
     });
 }
 
+/// Where the mirror image of a post ends on a dull floor, the light changes over some pixels and not from one to the next, or the bumps
+/// of wood would give it teeth. A polished floor keeps the sharp line.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_dull_floor_has_no_sharp_mirror_images() {
+    Rig::each(module_path!(), "a_dull_floor_has_no_sharp_mirror_images", |rig| {
+        let steps = [0.0, 0.27].map(|roughness| {
+            let camera = looking(Vec3::new(0.0, 1.5, 6.0), Vec3::new(0.0, 0.5, 0.0));
+            let settings = Settings3D { gtao: false, bloom: false, taa: false, ..Default::default() };
+            let mut stage = Stage::new(&rig, View3D { extent: SIZE, camera, previous: camera, cut: false, settings, ..Default::default() });
+            stage.world.environment = GpuEnvironment { sun_direction: [0.0, -1.0, 0.0], ..Zeroable::zeroed() };
+            let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+            let red = GpuMaterial { base_color: [0.8, 0.0, 0.0, 1.0], shader_class: CLASS_UNLIT, ..Default::default() };
+            let floor = GpuMaterial { base_color: [1.0; 4], metallic: 1.0, roughness, ..Default::default() };
+            stage.place(cube, Vec3::new(0.0, -0.1, 0.0), Quat::IDENTITY, Vec3::new(20.0, 0.2, 12.0), floor);
+            stage.place(cube, Vec3::new(0.0, 0.5, 0.0), Quat::IDENTITY, Vec3::new(0.5, 1.0, 0.5), red);
+            stage.settle(&rig);
+            let shot = stage.shoot(&rig);
+            // Close below the foot of the post, where even a dull floor mirrors it sharply.
+            let matrix = crate::view::view_projection(&camera, 1.6, glam::Vec2::ZERO);
+            let clip = matrix * (Vec3::new(0.0, -0.08, 0.25) - camera.position).extend(1.0);
+            let row = ((1.0 - clip.y / clip.w) * 200.0) as usize * 640;
+            let row = &shot.hdr[row..row + 640];
+            let most = row.iter().map(|light| light.x).fold(0.0, f32::max);
+            let step = row.windows(2).map(|pair| (pair[0].x - pair[1].x).abs()).fold(0.0, f32::max);
+            println!("{}, roughness {roughness}: {most} at most, {step} from one pixel to the next", rig.name);
+            assert!(most > 0.3);
+            step / most
+        });
+        assert!(steps[0] > 0.8 && steps[1] < 0.5, "{steps:?}");
+    });
+}
+
 /// A red post that stood in front of a green wall has gone to the other side. The last frame still shows it where the wall
 /// can be seen now, and the floor must not mirror red there. It mirrors the rest of the wall, and the post in its new place.
 #[test]

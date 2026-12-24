@@ -266,7 +266,7 @@ impl CookService {
     /// The project's watcher saw this file change, appear or go, so whatever came from it is cooked again. For a
     /// folder that means everything in it, and an empty path stands for the whole project.
     pub fn changed(&mut self, path: &AssetPath) {
-        self.kitchen.changed();
+        self.kitchen.changed(path);
         self.meshes.changed(path, &self.queue);
         self.textures.changed(path, &self.queue);
         self.masks.changed(path, &self.queue);
@@ -414,15 +414,16 @@ impl Live {
     /// Whether a changed file or folder is one the job has looked at. Some file systems ignore case, and one cook
     /// too many costs only a look into the cache.
     fn depends_on(&self, path: &str) -> bool {
-        let path = path.trim_matches('/').as_bytes();
-        let uses = |file: &String| {
-            let file = file.as_bytes();
-            path.is_empty()
-                || file.get(..path.len()).is_some_and(|start| start.eq_ignore_ascii_case(path))
-                    && matches!(file.get(path.len()), None | Some(b'/'))
-        };
-        locked(&self.files).iter().any(uses)
+        locked(&self.files).iter().any(|file| is_under(file, path))
     }
+}
+
+/// Whether `file` is the one at `path`, or in the folder there. An empty path stands for the whole project.
+pub(super) fn is_under(file: &str, path: &str) -> bool {
+    let (file, path) = (file.as_bytes(), path.trim_matches('/').as_bytes());
+    path.is_empty()
+        || file.get(..path.len()).is_some_and(|start| start.eq_ignore_ascii_case(path))
+            && matches!(file.get(path.len()), None | Some(b'/'))
 }
 
 struct Job<T> {

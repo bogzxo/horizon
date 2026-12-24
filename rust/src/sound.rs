@@ -69,12 +69,14 @@ impl AudioConfig {
 #[cfg(feature = "audio")]
 mod imp {
     use std::sync::Arc;
+    use std::time::{Duration, Instant};
 
     use glam::Vec2;
     use horizon_audio::{AudioDevice, AudioError, AudioListener2D, AudioMixer};
     use horizon_scene::{Resources, World};
 
     use super::{AudioConfig, AudioMode};
+    use crate::core::{log_debug, log_info};
     use crate::{GameEngine, RunMode, SceneContext};
 
     /// Engine audio service owning the shared [`AudioMixer`] and platform [`AudioDevice`].
@@ -88,6 +90,8 @@ mod imp {
         offline_locked: bool,
         last_generation: Option<u64>,
         explicit_listener: Option<Vec2>,
+        /// The breaks that the log knows of, and when it was told.
+        told: (u64, Option<Instant>),
     }
 
     impl AudioSystem {
@@ -117,6 +121,7 @@ mod imp {
                 offline_locked,
                 last_generation: None,
                 explicit_listener: None,
+                told: (0, None),
             }
         }
 
@@ -219,8 +224,26 @@ mod imp {
             Ok(output)
         }
 
+        /// Says in the log when the sound has broken off, every few seconds at most.
+        fn watch(&mut self) {
+            #[cfg(feature = "nanite")]
+            {
+                // The least that an output can hold is asked for with 0.
+                let reserve = crate::render3d::trial::SOUND_RESERVE.get() as u32;
+                self.device.set_reserve(if reserve > 20 { reserve } else { 0 });
+            }
+            let quiet = self.told.1.is_none_or(|told| told.elapsed() >= Duration::from_secs(5));
+            if let Some(flow) = self.device.flow().filter(|flow| quiet && flow.breaks() > self.told.0) {
+                log_info!("[Sound] {flow}.");
+                self.told = (flow.breaks(), Some(Instant::now()));
+            }
+        }
+
         /// Stops the device and all playing mixer voices. Safe to call multiple times.
         pub fn shutdown(&mut self) {
+            if let Some(flow) = self.device.flow() {
+                log_debug!("[Sound] {flow}.");
+            }
             let _ = self.device.stop();
             self.mixer.stop_all();
         }
@@ -365,6 +388,7 @@ mod imp {
         let (scene_changed, explicit_listener) = match engine.resources.get_mut::<AudioSystem>() {
             Some(system) => {
                 system.set_held(held);
+                system.watch();
                 let changed = system.last_generation != Some(generation);
                 system.last_generation = Some(generation);
                 (changed, system.explicit_listener)

@@ -74,6 +74,16 @@ impl TextureSource {
 }
 
 impl TextureSource {
+    /// The pictures it is made of. The path of one that it does without is empty.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn files(&self) -> Vec<&AssetPath> {
+        match self {
+            Self::File(path) => vec![path],
+            Self::Orm { occlusion, roughness, metallic } => vec![occlusion, roughness, metallic],
+            Self::Heights { orm, height, normal } => vec![orm, height, normal],
+        }
+    }
+
     pub(crate) fn title(&self) -> String {
         match self {
             Self::File(path) => path.as_str().into(),

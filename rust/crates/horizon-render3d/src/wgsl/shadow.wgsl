@@ -462,7 +462,7 @@ fn local_shadow(light: u32, light_position: vec3<f32>, source_radius: f32, posit
     return lit / 16.0;
 }
 
-// The reads of cs_shadow_bits.
+// The reads of cs_tile_bits.
 
 /// What `lamp_slots` holds for a light: its slot, `LAMP_OPEN` for one without shadows, or `LAMP_ALONE` when all slots are
 /// taken where it shines. A slot is a bit, and the sun has the last ones, from `LAMP_SUN` on.
@@ -470,8 +470,7 @@ const LAMP_SUN = 28u;
 const SUN_BITS = 4u;
 const LAMP_OPEN = 32u;
 const LAMP_ALONE = 33u;
-/// The slots from here on are the bits of the second word, `more_slots` in trial.rs. The two bits after them say something of the
-/// tile, see tile_bits.wgsl.
+/// The slots from here on are the bits of the second word. The two bits after them say something of the tile, see tile_bits.wgsl.
 const LAMP_MORE = 64u;
 /// The tile has a lamp with a slot in the second word.
 const TILE_HAS_MORE = 0x40000000u;
@@ -547,15 +546,4 @@ fn local_ratio(maps: LampMaps, from_light: vec3<f32>, normal: vec3<f32>, texel: 
         level = answer >> 16u;
     }
     return 0.0;
-}
-
-/// The level a light's shadow is asked at for a point this far from it, where a pixel is `pixel` metres large.
-fn local_level(first: u32, distance: f32, pixel: f32) -> u32 {
-    let finest = shadow_views[first].texel_m * distance;
-    return lamp_level_near(log2(max(pixel, 1e-9) / max(finest, 1e-9)) + bitcast<f32>(shadow_table[SHADOW_COARSER]));
-}
-/// How far above the surface `local_ratio` asks there, in metres.
-fn local_lift(first: u32, distance: f32, far_off: f32, pixel: f32) -> f32 {
-    let texel = shadow_views[first].texel_m * distance * f32(1u << local_level(first, distance, pixel));
-    return max(SHADOW_OFFSET * texel, 0.5 * texel + far_off);
 }

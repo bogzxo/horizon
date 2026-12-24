@@ -14,6 +14,11 @@ fn own_pixels(cluster: u32, instance: u32) -> vec2<f32> {
     return vec2<f32>(taken_over(each, headers[cluster].parent_error), select(taken_over(each, headers[cluster].self_error), 1.0, alone));
 }
 
+fn takes(own: vec2<f32>, pixel: vec2<i32>) -> bool {
+    let turn = turn_of(pixel);
+    return turn >= own.x && turn < own.y;
+}
+
 /// 8 invocations a brick, each with 8 of its cells.
 fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
     let brick = local >> 3u;
@@ -45,6 +50,8 @@ fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
     let last = vec2<i32>(view.viewport.xy) - 1;
     let own = own_pixels(item.cluster, item.instance);
     if own.x >= own.y { return; }
+    // `turn_of` is never below 0 and never 1.
+    let all_pixels = own.x <= 0.0 && own.y >= 1.0;
     // The middle of the first cell on the screen, and the steps to the next one along each axis of the lattice. The cells of a
     // brick lie on a grid, and the projection keeps that until the division.
     let first = view.view_proj * vec4<f32>(to_world(world, start.xyz + (place + vec3<f32>(vec3<u32>(0u, (layer & 1u) << 1u, layer >> 1u)) + 0.5) * start.w)
@@ -64,8 +71,7 @@ fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
         let depth = bitcast<u32>(clip.z / clip.w);
         for (var y = lo.y; y <= hi.y; y++) {
             for (var x = lo.x; x <= hi.x; x++) {
-                let turn = turn_of(vec2<i32>(x, y));
-                if turn >= own.x && turn < own.y { plot(vec2<u32>(vec2<i32>(x, y)), depth, payload); }
+                if all_pixels || takes(own, vec2<i32>(x, y)) { plot(vec2<u32>(vec2<i32>(x, y)), depth, payload); }
             }
         }
     }

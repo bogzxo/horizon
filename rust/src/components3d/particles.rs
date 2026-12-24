@@ -54,7 +54,7 @@ pub struct ParticleEmitter3D {
     pub end_size: f32,
     /// How much smaller or larger some of them are, from 0 to 1.
     pub size_spread: f32,
-    /// Draws them longer the faster they are, by this many seconds of their way.
+    /// Draws them longer the faster they are, by this many seconds of their way. Smoke becomes tongues then, as of a fire.
     pub stretch: f32,
     /// Degrees a second by which they turn at most, one way or the other.
     pub turn: f32,

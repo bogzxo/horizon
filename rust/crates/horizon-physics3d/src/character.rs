@@ -385,7 +385,7 @@ impl State {
             return;
         };
         let (mut place, body) = (record.place, record.body);
-        let collider = record.colliders.iter().find_map(|c| c.handle);
+        let collider = crate::sync::walks_in(record);
         let Some(mut c) = record.character.take() else {
             return;
         };
@@ -394,9 +394,11 @@ impl State {
         let Some([radius, height, x, y, z]) = c.hull else {
             // Nothing to run into things with.
             place.position += velocity * dt;
-            c.floor = None;
-            c.feet = place.position.y;
-            return self.finish_character(id, c, place, body, collider);
+            (c.floor, c.on_wall, c.on_ceiling) = (None, false, false);
+            c.platform_velocity = Vec3::ZERO;
+            (c.feet, c.lag, c.lag_speed) = (place.position.y, 0.0, 0.0);
+            self.touch(id, &mut c.touching, &mut Vec::new(), place.position);
+            return self.finish_character(id, c, place, body);
         };
 
         let settings = &c.component;
@@ -587,7 +589,7 @@ impl State {
         self.touch(id, &mut c.touching, &mut touched, place.position);
         self.walk.hits = hits;
         self.walk.touched = touched;
-        self.finish_character(id, c, place, body, collider);
+        self.finish_character(id, c, place, body);
     }
 
     fn finish_character(
@@ -596,7 +598,6 @@ impl State {
         c: Character,
         place: crate::solver::Place,
         body: Option<rapier3d::dynamics::RigidBodyHandle>,
-        collider: Option<ColliderHandle>,
     ) {
         let Some(record) = self.records.get_mut(&id) else {
             return;
@@ -612,7 +613,7 @@ impl State {
         if let Some(body) = body.and_then(|b| rapier(|| self.sim.bodies.get_mut(b))) {
             body.set_position(place.pose(), true);
         }
-        if let Some(handle) = collider {
+        for handle in record.colliders.iter().filter_map(|c| c.handle) {
             if let Some(collider) = self.sim.colliders.get_mut(handle) {
                 let local = collider.position_wrt_parent().copied().unwrap_or(Pose::IDENTITY);
                 collider.set_position(place.pose() * local);
