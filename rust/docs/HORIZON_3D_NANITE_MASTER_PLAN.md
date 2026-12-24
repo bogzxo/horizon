@@ -2090,7 +2090,7 @@ Types are what the registry stores. "Choice" is a bare word from a fixed list. R
 | `ReflectionProbe3D` | `size: vec3`, `blend: float (1)`, `refresh: choice (once, always)`, `priority: int` |
 | `LightProbeVolume3D` | `size: vec3 (10,4,10)`, `spacing: float (1)` metres, `blend: float (0.5)` metres, `priority: int`, `baked: asset` |
 | `Camera3D` | `fov: float (70)` vertical degrees, `near: float (0.05)`, `active: bool`, `projection: choice (perspective, orthographic)`, `height: float (10)` for orthographic |
-| `SpringArm3D` | `length: float (4)`, `radius: float (0.2)`, `layer: text`, `return_speed: float (8)`, `late_look: bool (true)` |
+| `SpringArm3D` | `length: float (4)`, `radius: float (0.2)`, `layer: text`, `return_speed: float (8)` |
 | `RigidBody3D` | `kind: choice (dynamic, kinematic)`, `mass: float (1)`, `velocity: vec3`, `angular_velocity: vec3`, `friction (0.5)`, `restitution (0)`, `linear_damping`, `angular_damping`, `gravity_scale (1)`, `lock_rotation: bool`, `continuous: bool (false)` |
 | `CharacterBody3D` | `slope_limit: float (46)`, `step_height: float (0.35)`, `snap_distance: float (0.25)`, `skin: float (0.02)`, `push_force: float (40)`, `inherit_platform: bool (true)`, `velocity: vec3` |
 | `Collider3D` | `shape: choice (box, sphere, capsule, cylinder, convex, mesh)`, `size: vec3`, `radius`, `height`, `offset: vec3`, `sensor: bool`, `enabled: bool`, `mask: list` of layers |
@@ -2338,8 +2338,6 @@ The step test is what lets a capsule climb the 17 cm risers of `linear_stairs` w
 ### 10.3 Spring arm
 
 After the characters, each `SpringArm3D` casts a sphere of `radius` from its pivot backwards. A hit pulls the camera in at once, and it moves back out at `return_speed`. A camera never waits inside a wall.
-
-`late_look: true` keeps mouse look sharp above the tick rate: the renderer adds the mouse motion that the simulation has not consumed yet to the arm's yaw and pitch, for that image only. The simulation never sees it, so replays are untouched.
 
 ---
 
