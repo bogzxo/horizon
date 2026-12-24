@@ -1563,6 +1563,30 @@ fn a_figure_that_only_trembles_lies_still() {
 }
 
 #[test]
+fn a_limp_figure_rides_along_on_a_slow_platform() {
+    let mut scene = Scene::default();
+    let platform = scene.platform(Vec3::new(8.0, 0.4, 8.0), Vec3::ZERO);
+    let figure = scene.entity("figure", at(Vec3::ZERO));
+    scene.physics.set_ragdoll(figure, &pole(None, Vec3::ZERO));
+    for _ in 0..300 {
+        scene.step();
+    }
+    let place = |scene: &Scene| {
+        let mut parts = vec![];
+        scene.physics.ragdoll(figure, &mut parts);
+        parts[1].position - world_pose(&scene.world, platform).unwrap().position
+    };
+    assert!(scene.physics.ragdoll_rests(figure));
+    let before = place(&scene);
+    for _ in 0..600 {
+        scene.world.entity_mut(platform).unwrap().transform3d_mut().unwrap().position.x += 0.4 * DT;
+        scene.step();
+    }
+    let gone = place(&scene).distance(before);
+    assert!(gone < 0.1, "the platform went 4 m, and it stayed {gone} m behind");
+}
+
+#[test]
 fn a_figure_that_rocks_on_the_ground_comes_to_rest() {
     let mut scene = Scene::default();
     scene.ground();

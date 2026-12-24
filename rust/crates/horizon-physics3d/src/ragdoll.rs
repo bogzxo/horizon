@@ -35,6 +35,8 @@ const SLOW_TURN: f32 = 2.5;
 const CREEPS: f32 = 1.0;
 const BRAKES: f32 = 1.0;
 const DRAG: f32 = 30.0;
+/// What is slower than this stands still for whoever lies on it. Friction holds a braked figure on it easily.
+const STANDS: f32 = 0.05;
 /// The damping of a part that falls, of its way and of its turning.
 const DAMPING: [f32; 2] = [0.05, 0.8];
 /// How fast a part turns to where its muscles want it, in radians a second for each radian, and at most.
@@ -319,14 +321,25 @@ impl State {
             let slow = bodies.all(|body| {
                 vec3(body.linvel()).length_squared() < SLOW * SLOW && vec3(body.angvel()).length_squared() < SLOW_TURN * SLOW_TURN
             });
-            // One that floats goes on as slowly as it likes.
-            let lies = |part: &Part| {
-                let whose = |collider| self.sim.colliders.get(collider).map_or(0, |collider| collider.user_data as u64);
-                self.sim.narrow.contact_pairs_with(part.collider).any(|pair| {
-                    pair.has_any_active_contact() && whose(pair.collider1) != whose(pair.collider2)
-                })
-            };
-            let slow = slow && ragdoll.parts.iter().any(lies);
+            // One that floats goes on as slowly as it likes. The brake holds it to where it is in the world, so one that is
+            // carried away by a platform isn't braked either, or it would be left behind.
+            let whose = |collider| self.sim.colliders.get(collider).map_or(0, |collider| collider.user_data as u64);
+            let (mut lies, mut rides) = (false, false);
+            for part in ragdoll.parts.iter().filter(|_| slow) {
+                let at = self.sim.bodies.get(part.body).map(|body| body.center_of_mass());
+                for pair in self.sim.narrow.contact_pairs_with(part.collider) {
+                    if !pair.has_any_active_contact() || whose(pair.collider1) == whose(pair.collider2) {
+                        continue;
+                    }
+                    let other = if pair.collider1 == part.collider { pair.collider2 } else { pair.collider1 };
+                    let other = self.sim.colliders.get(other).and_then(|other| self.sim.bodies.get(other.parent()?));
+                    let speed = other.zip(at).map_or(Vec3::ZERO, |(other, at)| vec3(other.velocity_at_point(at)));
+                    let stands = speed.length_squared() < STANDS * STANDS;
+                    lies |= stands;
+                    rides |= !stands && other.is_some_and(|other| other.is_kinematic());
+                }
+            }
+            let slow = slow && lies && !rides;
             let before = ragdoll.slow;
             ragdoll.slow = if slow { (before + dt).min(CREEPS + BRAKES) } else { 0.0 };
             let drag = |slow: f32| (slow - CREEPS).max(0.0) / BRAKES * DRAG;
