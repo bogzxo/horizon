@@ -370,6 +370,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = 0u; i < PRIORITIES; i++) {",
         "for (var i = 0u; i < BUCKETS; i++) {",
         "for (var i = 0u; i < RANKS; i++) {",
+        "for (var i = 0u; i < ONE_READ_SUN_BITS; i++) {",
         "for (var i = 0u; i < MOST_SLOTS / 32u; i++) {",
         "for (var word = 0u; word < AIM_WORDS; word++) {",
         "for (var word = 0u; word < 8u",
