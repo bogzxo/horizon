@@ -133,12 +133,14 @@ impl Tools {
                 label: Some(pass.entry),
                 source: wgpu::ShaderSource::Wgsl(pass.source().into()),
             });
+            // It looks only once for each place in the air, so there is no second pipeline without plants.
+            let constants = if at == LIGHT { WITH_PLANTS } else { &[] };
             gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(pass.entry),
                 layout: Some(&pass.pipeline_layout(&gpu.device, &layouts[at])),
                 module: &module,
                 entry_point: Some(pass.entry),
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
                 cache: None,
             })
         };
@@ -161,7 +163,7 @@ impl Tools {
             no_probes: bind(gpu, "no probes", &layouts[LIGHT][1], &entries),
             light: compute(LIGHT),
             sum: compute(SUM),
-            draw: over_hdr(gpu, &PASSES[DRAW], &module, &layouts[DRAW], everywhere, lost),
+            draw: over_hdr(gpu, &PASSES[DRAW], &module, &layouts[DRAW], everywhere, lost, &[]),
             layouts,
         }
     }

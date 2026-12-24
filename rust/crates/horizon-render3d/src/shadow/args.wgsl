@@ -36,11 +36,13 @@ fn cs_sizes() {
             }
             args[A_TRIANGLES] = rows(far);
         }
+        case 7u: { args[A_SWAYS] = rows(min(atomicLoad(&state[S_SWAY_PAIRS]), SWAY_PAIRS_CAP)); }
         case 6u: { args[A_INSTANCES] = rows(min(atomicLoad(&state[S_GROUPS]), GROUP_CAP)); }
         default: {
             args[A_CLEAR] = vec4<u32>(6u, atomicLoad(&state[S_DRAWN]), 0u, 0u);
             var overflow = atomicLoad(&counters[C_OVERFLOW]);
             if atomicLoad(&state[S_GROUPS]) > GROUP_CAP { overflow |= 32u; }
+            if atomicLoad(&state[S_SWAY_PAIRS]) > SWAY_PAIRS_CAP { overflow |= 64u; }
             for (var bin = 0u; bin < 4u; bin++) {
                 let count = atomicLoad(&state[S_PAIRS + bin]);
                 let under = atomicLoad(&state[S_UNDER_PAIRS + bin]);

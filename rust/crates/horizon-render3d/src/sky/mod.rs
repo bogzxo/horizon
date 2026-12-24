@@ -66,6 +66,7 @@ pub(crate) fn over_hdr(
     layouts: &[wgpu::BindGroupLayout],
     depth_compare: wgpu::CompareFunction,
     keep: wgpu::BlendFactor,
+    constants: &[(&str, f64)],
 ) -> wgpu::RenderPipeline {
     let add = |dst_factor| wgpu::BlendComponent {
         src_factor: wgpu::BlendFactor::One,
@@ -93,7 +94,7 @@ pub(crate) fn over_hdr(
         fragment: Some(wgpu::FragmentState {
             module,
             entry_point: Some(pass.also[0]),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
             targets: &[Some(wgpu::ColorTargetState {
                 format: HDR_FORMAT,
                 blend: Some(wgpu::BlendState { color: add(keep), alpha: add(wgpu::BlendFactor::One) }),
@@ -156,7 +157,7 @@ impl Sky {
         let layouts = DRAW.bind_group_layouts(&gpu.device);
         let (nearer, lost) = (wgpu::CompareFunction::GreaterEqual, wgpu::BlendFactor::OneMinusSrcAlpha);
         let module = gpu.device.create_shader_module(DRAW.module());
-        Self { pipeline: over_hdr(gpu, &DRAW, &module, &layouts, nearer, lost), layouts, views: vec![], maps: None }
+        Self { pipeline: over_hdr(gpu, &DRAW, &module, &layouts, nearer, lost, &[]), layouts, views: vec![], maps: None }
     }
 
     pub fn record(&mut self, ctx: &mut FrameContext<'_>) {

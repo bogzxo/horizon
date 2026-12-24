@@ -132,6 +132,10 @@ pub struct SceneResources {
     /// Slot + 1 of each virtual shadow page. 0 stands for no page, which is lit.
     pub shadow_table: wgpu::Buffer,
     pub shadow_atlas: wgpu::TextureView,
+    /// Something sways in the wind, so lighting makes what finds the shadows of plants (`SHADOW_PLANTS` in shadow.wgsl).
+    pub plants_sway: bool,
+    /// Lighting has that. Until then plants stand upright among all other shadows.
+    pub finds_plants: bool,
     /// Set by `Material::upload` (2B). A bind group made of it holds as long as its own generation, which
     /// `changed` has no part in.
     pub material_maps: Maps,
@@ -181,6 +185,8 @@ impl SceneResources {
             froxel_view: uniform_buffer(gpu, "froxel view", size_of::<GpuFroxelView>() as u64),
             shadow_views: sized("shadow views", 1, size_of::<GpuShadowView>()),
             shadow_table: sized("shadow page table", 1, 4),
+            plants_sway: false,
+            finds_plants: false,
             shadow_atlas: single_texel(gpu, "shadow atlas", DEPTH_FORMAT, wgpu::TextureDimension::D2),
             material_maps: Maps::empty(gpu),
             sky: SkyMaps::empty(gpu),

@@ -15,6 +15,9 @@
 //! atlas under the movers, so the next move costs a copy and the movers, not everything else in the page as well. Who
 //! reads shadows only knows the first atlas.
 //!
+//! Plants that sway in the wind have pages of their own at the end of the atlas, where they stand upright. Who reads a
+//! shadow looks up the place the wind has them from, so the wind never has a page drawn again (sways.wgsl).
+//!
 //! While nothing changes at all, none of this runs ([`still`]).
 //!
 //! `shadow.wgsl` is what lighting calls. Where a page is missing it takes the next coarser one.
@@ -110,6 +113,17 @@ const OPENS_IN: u32 = 10;
 /// They stop hurrying after so many frames, whatever still arrives, because somebody may be playing by then.
 const OPENS_FOR: u32 = 180;
 const BOX_CAP: u32 = 16_384;
+/// Pages for plants that sway, at most, and never more than a quarter of the atlas.
+const MOST_PLANTS: u32 = 1024;
+/// Cells of the field of such a page, and words a cell while it is made.
+const FIELD: u32 = 256;
+const CELL_WORDS: u32 = 5;
+/// Pairs with plants, behind the triangles.
+const SWAY_PAIRS: u32 = 524_288;
+/// In the page table: the wind as `SHADOW_WIND` of shadow.wgsl has it, and behind it the fields.
+const WIND_AT: u64 = 99_329;
+const FIELDS_AT: u64 = 99_584;
+const _: () = assert!(COARSER_AT + 1 + LOCAL_STRIDE as u64 * LOCAL_VIEWS as u64 + MOST_SLOTS as u64 == WIND_AT);
 const PAIR_CAP: u32 = 524_288 + 3 * 131_072;
 /// Four lists behind the pairs.
 const LIST_TRIANGLES: u32 = 262_144;
@@ -134,6 +148,8 @@ const S_UNDER: std::ops::Range<u64> = 640..652;
 /// Work by level and by rank.
 const S_WORK_SUMS: std::ops::Range<u64> = 656..752;
 const S_JOINED: u64 = 505;
+/// Places and pairs of plants, then a bit for each slot with some.
+const S_SWAY: [std::ops::Range<u64>; 2] = [768..771, 776..904];
 /// A bit for each view of a lamp with something missing.
 const S_LATE: u64 = 752;
 /// A bit for the first view of a lamp's next views once they are on show.
@@ -144,6 +160,7 @@ const A_CLEAR: u64 = ARGS.len() as u64;
 const A_DRAWS: u64 = A_CLEAR + 1;
 /// Draws of clusters and triangles for one of the two atlases.
 const DRAW_COUNT: usize = 6;
+const A_SWAYS: u64 = A_DRAWS + 2 * DRAW_COUNT as u64;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -207,7 +224,8 @@ struct Shadows {
     finish_in: u32,
     next_view: u32,
     next_count: u32,
-    pad: [u32; 2],
+    plants: u32,
+    pad: u32,
     later: [u32; VIEW_WORDS],
     levels: [SunLevel; SUN_VIEWS],
     view_of_table: [[u32; 4]; 3],
@@ -219,6 +237,7 @@ struct Shadows {
 const FLAG_SUN: u32 = 1;
 const FLAG_NEW_MOVE: u32 = 2;
 const FLAG_MOVERS: u32 = 4;
+const FLAG_PLANTS: u32 = 8;
 const HOLD_SHIFT: u32 = 8;
 /// Frames a page keeps its place after a pixel wanted it, `[moving, still]` camera. The jitter repeats after eight.
 const HOLD: [u32; 2] = [1, 8];
@@ -227,6 +246,8 @@ const HOLD: [u32; 2] = [1, 8];
 struct Pool {
     /// Pages a row and a column of the atlas.
     size: [u32; 2],
+    /// How many at its end are for plants that sway.
+    plants: u32,
     atlas: wgpu::TextureView,
     /// The same of what is still in pages with movers.
     under_size: [u32; 2],
@@ -240,6 +261,7 @@ struct Pool {
     casters: wgpu::Buffer,
     groups: wgpu::Buffer,
     moves: wgpu::Buffer,
+    fields: wgpu::Buffer,
     args: wgpu::Buffer,
     /// Of the shadow pages' own culling run.
     visible_clusters: wgpu::Buffer,
@@ -253,7 +275,7 @@ struct Pool {
 
 impl Pool {
     /// Puts the atlas and the tables into `scene`.
-    fn new(gpu: &Gpu, scene: &mut SceneResources, size: [u32; 2]) -> Self {
+    fn new(gpu: &Gpu, scene: &mut SceneResources, size: [u32; 2], plants: bool) -> Self {
         use wgpu::BufferUsages as U;
         let words = |label: &str, count: u64| storage_buffer(gpu, label, count * 4);
         let depth = |label, size: [u32; 2]| {
@@ -274,30 +296,33 @@ impl Pool {
             texture.create_view(&Default::default())
         };
         let atlas = depth("shadow atlas", size);
+        let plants = if plants { (size[0] * size[1] / 4).min(MOST_PLANTS) } else { 0 };
         let columns = size[0].min(MOST_UNDER);
         let under_size = [columns, ((size[0] * size[1] / 2).min(MOST_UNDER) / columns).max(1)];
         scene.shadow_atlas = atlas.clone();
-        scene.shadow_table = words("shadow page table", COARSER_AT + 1 + u64::from(LOCAL_STRIDE) * LOCAL_VIEWS as u64);
+        scene.shadow_table = words("shadow page table", FIELDS_AT + u64::from(FIELD * plants));
         scene.shadow_views = storage_buffer(gpu, "shadow views", (VIEWS * size_of::<GpuShadowView>()) as u64);
         scene.changed();
         let capacity = scene.capacity.instances;
         Self {
             size,
+            plants,
             atlas,
             under_size,
             under: depth("shadow atlas under the movers", under_size),
             state: words("shadow state", STATE_WORDS),
             masks: words("shadow page masks", u64::from(MASK_WORDS) * 9),
-            slots: words("shadow slots", u64::from(MOST_SLOTS + MOST_UNDER) * 4),
-            orders: words("shadow orders", u64::from(MOST_SLOTS) * 3 + AIMS as u64 + u64::from(GROUP_CAP + MOST_UNDER)),
-            pairs: words("shadow pairs", u64::from(PAIR_CAP + 4 * LIST_TRIANGLES)),
+            slots: words("shadow slots", u64::from(2 * MOST_SLOTS + MOST_UNDER + 1) * 4),
+            orders: words("shadow orders", u64::from(MOST_SLOTS) * 3 + AIMS as u64 + u64::from(GROUP_CAP + MOST_UNDER + MOST_PLANTS)),
+            pairs: words("shadow pairs", u64::from(PAIR_CAP + 4 * LIST_TRIANGLES + SWAY_PAIRS)),
             boxes: words("moved boxes", u64::from(BOX_CAP) * 8),
             casters: words("shadow casters", u64::from(capacity) * 8),
             groups: words("groups of casters", u64::from(capacity.div_ceil(GROUP)) * 8),
             moves: words("frames of the last moves", capacity.into()),
+            fields: words("sway fields in the making", u64::from((plants * FIELD * CELL_WORDS).max(1))),
             args: gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("shadow arguments"),
-                size: (A_DRAWS + 2 * DRAW_COUNT as u64) * 16,
+                size: (A_SWAYS + 1) * 16,
                 usage: U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC,
                 mapped_at_creation: false,
             }),
@@ -309,8 +334,9 @@ impl Pool {
         }
     }
 
+    /// Pages for all but plants that sway.
     fn slot_count(&self) -> u32 {
-        self.size[0] * self.size[1]
+        self.size[0] * self.size[1] - self.plants
     }
 }
 
@@ -390,6 +416,8 @@ pub struct Shadow {
     /// Looks for pages at all pixels in every frame that otherwise take turns. For tools.
     #[doc(hidden)]
     pub thorough: bool,
+    /// There has been an instance that sways.
+    plants: bool,
     epoch: u64,
     /// [`Stream::loaded`](crate::stream::Stream::loaded) as it was in the last frame.
     meshes: u32,
@@ -457,7 +485,7 @@ fn parameters(gpu: &Gpu, label: &str, stride: u32, values: &[[u32; 4]]) -> wgpu:
 }
 
 impl Kit {
-    fn new(gpu: &Gpu, scene: &mut SceneResources, size: [u32; 2]) -> Self {
+    fn new(gpu: &Gpu, scene: &mut SceneResources, size: [u32; 2], plants: bool) -> Self {
         let stride = gpu.device.limits().min_uniform_buffer_offset_alignment.max(16);
         // Of the first two bins, then of the lists of triangles.
         let list = |list: u32| PAIR_CAP + list * LIST_TRIANGLES;
@@ -470,10 +498,10 @@ impl Kit {
         Self {
             stages: passes::stages(gpu),
             cull_params: parameters(gpu, "shadow culling parameters", stride, &cull_params()),
-            sizes: parameters(gpu, "shadow argument steps", stride, &numbers(&[0, 1, 2, 3, 4, 5, 6])),
+            sizes: parameters(gpu, "shadow argument steps", stride, &numbers(&[0, 1, 2, 3, 4, 5, 6, 7])),
             first_pairs: parameters(gpu, "first shadow pairs", stride, &first_pairs),
             stride,
-            pool: Pool::new(gpu, scene, size),
+            pool: Pool::new(gpu, scene, size, plants),
         }
     }
 }
@@ -539,6 +567,18 @@ fn what_waits(state: &[u32], slots: &[[u32; 4]], known: &str) -> String {
         line += &format!(" {at} {} {:#x} {},", slot[0] - 1, slot[3], slot[2] >> 20);
     }
     line.trim_end_matches([',', ':']).into()
+}
+
+/// How far stems lean and branches swing by phase, and the way the wind blows.
+fn wind_words(wind: &crate::wind::Wind) -> [f32; 130] {
+    let table = wind.table();
+    let part = |value: i32, most: f32| value as f32 / most;
+    std::array::from_fn(|at| match at {
+        0..64 => part(table[at][0], 2047.0),
+        64..128 => part(table[at - 64][1], 2047.0),
+        128 => part(i32::from(table[0][3] as u16 as i16), 1023.0),
+        _ => part(table[0][3] >> 16, 1023.0),
+    })
 }
 
 /// Metres a pixel covers at a distance of one metre, or anywhere in an orthographic view.
@@ -621,6 +661,7 @@ impl Shadow {
             may_rest: true,
             redraw: 0,
             thorough: false,
+            plants: false,
             epoch: 0,
             meshes: 0,
             instances: 0,
@@ -641,7 +682,7 @@ impl Shadow {
 
     /// The pipelines and the atlas, ahead of the first frame with something that casts a shadow.
     pub fn make(&mut self, gpu: &Gpu, scene: &mut SceneResources, texels: [u32; 2]) {
-        self.kit.get_or_insert_with(|| Kit::new(gpu, scene, atlas_pages(gpu, texels)));
+        self.kit.get_or_insert_with(|| Kit::new(gpu, scene, atlas_pages(gpu, texels), false));
     }
 
     /// For tools that count: `state`, `slots` and `masks` of store.wgsl, and how many views moved boxes were tested in.
@@ -668,14 +709,20 @@ impl Shadow {
         }
         check_instance_count(ctx.world.instances.len());
         let size = atlas_pages(ctx.gpu, ctx.world.views.first().unwrap_or(ctx.view).settings.shadow_pool);
+        if self.frame != Some(ctx.frame) {
+            ctx.scene.plants_sway = ctx.scene.plants_sway || self.has_new_plants(ctx.world);
+            // Nobody would find them in pages of their own before lighting looks there.
+            self.plants = ctx.scene.plants_sway && ctx.scene.finds_plants && crate::trial::PLANT_SHADOWS.on();
+        }
+        let plants = self.plants;
         // The instances' buffer has grown, so the one that goes with it has to as well.
-        let fits = |kit: &Kit| kit.pool.size == size && kit.pool.capacity >= ctx.scene.capacity.instances;
+        let fits = |kit: &Kit| kit.pool.size == size && (kit.pool.plants != 0) == plants && kit.pool.capacity >= ctx.scene.capacity.instances;
         let mut everything = false;
         if !self.kit.as_ref().is_some_and(fits) {
             everything = true;
             match &mut self.kit {
-                Some(kit) => kit.pool = Pool::new(ctx.gpu, ctx.scene, size),
-                None => self.kit = Some(Kit::new(ctx.gpu, ctx.scene, size)),
+                Some(kit) => kit.pool = Pool::new(ctx.gpu, ctx.scene, size, plants),
+                None => self.kit = Some(Kit::new(ctx.gpu, ctx.scene, size, plants)),
             }
         }
         let first = self.frame != Some(ctx.frame);
@@ -699,6 +746,10 @@ impl Shadow {
                     self.say_what_waits(ctx, missing);
                 }
                 self.begin_frame(ctx, everything, arrived);
+            }
+            if plants {
+                let at = WIND_AT * 4;
+                ctx.gpu.queue.write_buffer(&ctx.scene.shadow_table, at, bytemuck::cast_slice(&wind_words(&ctx.world.wind)));
             }
             (self.epoch, self.frame, self.shown) = (ctx.world.epoch, Some(ctx.frame), true);
         }
@@ -749,6 +800,17 @@ impl Shadow {
                 say_too(&found);
             }
         });
+    }
+
+    /// Whether something that sways has come since the last frame.
+    fn has_new_plants(&self, world: &RenderWorld3D) -> bool {
+        let sways = |instances: &[GpuInstance]| instances.iter().any(|instance| instance.flags & INSTANCE_SWAYS != 0);
+        let known = self.instances as usize;
+        if self.frame.is_none() || !self.shown || world.epoch > self.epoch.saturating_add(1) {
+            return sways(&world.instances);
+        }
+        let moved = world.moved.iter().filter_map(|some| world.instances.get(some.start as usize..(some.end as usize).min(world.instances.len())));
+        moved.into_iter().any(sways) || world.instances.get(known..).is_some_and(sways)
     }
 
     /// Whether the shadows of the last frame are right for all views of this one.
@@ -928,6 +990,7 @@ impl Shadow {
         let pixel = if ctx.targets.capture { pixel / crate::capture::finer_shadows(ctx.targets.size[0]) } else { pixel };
         (sampled[0].light, sampled[1].light) = (pixel.to_bits(), flat.into());
         sampled[2].light = geometry.to_bits();
+        sampled[3].light = self.plants.into();
         state.geometry = geometry;
 
         let mut lights = 0;
@@ -987,6 +1050,8 @@ impl Shadow {
         (shadows.light_count, shadows.flags) = (lights as u32, u32::from(sun) * FLAG_SUN | hold << HOLD_SHIFT);
         shadows.flags |= u32::from(self.new_moves) * FLAG_NEW_MOVE | u32::from(movers) * FLAG_MOVERS;
         shadows.under = kit.pool.under_size;
+        shadows.plants = kit.pool.plants;
+        shadows.flags |= u32::from(kit.pool.plants != 0) * FLAG_PLANTS;
         shadows.instance_count = ctx.world.instances.len() as u32;
         shadows.page_capacity = ctx.scene.capacity.virtual_pages;
         shadows.stamp = ctx.frame;
@@ -1056,7 +1121,8 @@ impl Shadow {
         encoder.clear_buffer(&pool.state, (S_BOXES + 1) * 4, Some((S_COARSER - S_BOXES - 1) * 4));
         encoder.copy_buffer_to_buffer(&pool.state, S_COARSER * 4, &scene.shadow_table, COARSER_AT * 4, 4);
         encoder.clear_buffer(&pool.state, S_SLOT_COUNT * 4, Some((S_CALM - S_SLOT_COUNT) * 4));
-        for words in [S_UNDER, S_WORK_SUMS] {
+        let [counts, bits] = S_SWAY;
+        for words in [S_UNDER, S_WORK_SUMS, counts, bits] {
             encoder.clear_buffer(&pool.state, words.start * 4, Some((words.end - words.start) * 4));
         }
         encoder.clear_buffer(&pool.masks, 0, None);
@@ -1136,6 +1202,15 @@ impl Shadow {
         run.indirect(passes::CLUSTERS, Some(MAX_BVH_LEVELS), 2);
         run.size(3);
         run.indirect(passes::EXPAND, None, 3);
+        if pool.plants != 0 {
+            run.run(passes::SWAY_FREE, [pool.plants.div_ceil(64), 1]);
+            run.run(passes::SWAY_GIVE, slots);
+            run.run(passes::FIELD_CLEAR, [pool.plants, 1]);
+            run.size(7);
+            run.indirect(passes::FIELD_TOPS, None, A_SWAYS);
+            run.indirect(passes::FIELD_SUMS, None, A_SWAYS);
+            run.run(passes::FIELD_SPREAD, [pool.plants, 1]);
+        }
         run.size(4);
         run.indirect(passes::TRIANGLES, None, 4);
         run.size(5);
@@ -1167,6 +1242,9 @@ impl Shadow {
             draw(clear, 0, A_CLEAR);
             if movers {
                 draw(copy, 0, A_CLEAR);
+            }
+            if !under && pool.plants != 0 {
+                draw(passes::CLEAR_PLANTS, 0, A_CLEAR);
             }
             let first = usize::from(under) * DRAW_COUNT;
             for list in 0..DRAW_COUNT {

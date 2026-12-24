@@ -1,0 +1,161 @@
+// sways.wgsl: plants that the wind moves. They are drawn upright into pages of their own at the end of the atlas, and
+// whoever reads a shadow looks up the place where the wind has them from. How far that is stands in a field of 16 x 16
+// cells for each of these pages. So the wind never has a page drawn again. Goes after common.wgsl, geometry.wgsl,
+// views.wgsl and store.wgsl.
+//
+// A field is made from the corners of the clusters in its page, in cells that hold those nearest to the light.
+@group(3) @binding(27) var<storage, read_write> fields: array<atomic<u32>>;
+const CELLS = 16u; const CELL_WORDS = 5u;          // the nearest, sums of stem and branch, how many, and phases
+const FIELD = CELLS * CELLS;
+/// Corners up to a metre behind the nearest one count, in steps of 1 / 256 m.
+const BEHIND = 256u;
+/// What lies in the page itself comes before what is only moved into it.
+const INSIDE = 1u << 24u;
+/// The most a full weight can move something, in steps of 1 / 256 m. For a lamp the steps are 1 / 1024 of the distance to it, so
+/// nobody who reads the field has to know how far from the lamp the plant is.
+const MOST_PUSH = 1023.0;
+
+fn is_drawn_still(page: u32) -> bool { return ((atomicLoad(&masks[M_STILL + page / 32u]) >> (page % 32u)) & 1u) != 0u; }
+fn wants_place(slot: u32) -> bool { return ((atomicLoad(&state[S_SWAYS + slot / 32u]) >> (slot % 32u)) & 1u) != 0u; }
+
+/// Lists the places that are free: those whose page is gone or was drawn without plants. When there were too few, also
+/// those of pages nobody wants now.
+@compute @workgroup_size(64)
+fn cs_sway_free(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x >= shadows.plants { return; }
+    let place = shadows.slots + id.x;
+    if slots[place].page != 0u {
+        let owner = slots[place].page - 1u;
+        let page = slots[owner].page;
+        let mine = slots[SWAY_OF + owner].page == place + 1u;
+        var keep = mine && page != 0u && slots[SWAY_OF + owner].used == page && (!is_drawn_still(page - 1u) || wants_place(owner));
+        if keep && atomicLoad(&state[S_SWAY_SHORT]) + 1u >= shadows.frame && slots[owner].used != shadows.frame {
+            keep = false;
+            pages[page - 1u] = 0u;
+            slots[owner].state |= SLOT_STALE | SLOT_FRESH;
+        }
+        if keep { return; }
+        if mine { slots[SWAY_OF + owner].page = 0u; pages[SWAY_TABLE + owner] = 0u; }
+        slots[place].page = 0u;
+    }
+    orders[O_SWAY_FREE + atomicAdd(&state[S_SWAY_FREE], 1u)] = id.x;
+}
+
+/// Gives a place to each slot whose plants are drawn in this frame.
+@compute @workgroup_size(64)
+fn cs_sway_give(@builtin(global_invocation_id) id: vec3<u32>) {
+    if id.x == 0u { slots[SWAY_COUNT].page = min(atomicLoad(&state[S_SWAY_PAIRS]), SWAY_PAIRS_CAP); }
+    if id.x >= shadows.slots || !wants_place(id.x) { return; }
+    var place = slots[SWAY_OF + id.x].page;
+    if place == 0u {
+        let at = atomicAdd(&state[S_SWAY_TAKEN], 1u);
+        if at >= atomicLoad(&state[S_SWAY_FREE]) {
+            // They stand upright among what is still. What is kept under the movers lacks them, so it can't be used.
+            atomicStore(&state[S_SWAY_SHORT], shadows.frame);
+            atomicOr(&state[S_MIXED + id.x / 32u], 1u << (id.x % 32u));
+            slots[id.x].state &= ~SLOT_KEPT;
+            return;
+        }
+        place = shadows.slots + orders[O_SWAY_FREE + at] + 1u;
+    }
+    slots[SWAY_OF + id.x] = Slot(place, slots[id.x].page, 0u, 0u);
+    slots[place - 1u] = Slot(id.x + 1u, shadows.frame, 0u, 0u);
+    pages[SWAY_TABLE + id.x] = place | ((place - 1u - shadows.slots) << 16u);
+}
+
+fn is_new(place: u32) -> bool { return place < shadows.plants && slots[shadows.slots + place].page != 0u && slots[shadows.slots + place].used == shadows.frame; }
+
+@compute @workgroup_size(256)
+fn cs_field_clear(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+    if !is_new(group.x) { return; }
+    for (var word = 0u; word < CELL_WORDS; word++) { atomicStore(&fields[(group.x * FIELD + local) * CELL_WORDS + word], 0u); }
+}
+
+/// A corner of a cluster in the field of a page.
+struct Leaning { cell: u32, near: u32, stem: u32, branch: u32, phases: u32 }
+fn leaning(at: u32, vertex: u32) -> Leaning {
+    let nothing = Leaning(NONE, 0u, 0u, 0u, 0u);
+    if at >= slots[SWAY_COUNT].page { return nothing; }
+    let pair = pairs[SWAY_PAIRS + at];
+    let slot = pair >> PAIR_SLOT;
+    let place = slots[SWAY_OF + slot].page;
+    if place == 0u { return nothing; }
+    let item = visible_clusters[pair & 0x7ffffu];
+    if vertex >= vertex_count(item.cluster) { return nothing; }
+    let data = cluster_data(item.cluster);
+    let instance = item.instance & ((1u << VIEW_SHIFT) - 1u);
+    let page = slots[slot].page - 1u;
+    let view = view_of(page);
+    let window = place_of(view, page);
+    let world = to_world(instances[instance].world, position(data, vertex));
+    let clip = page_views[view].view_proj * vec4<f32>(world - page_views[view].origin, 1.0);
+    let sun = page_views[view].kind == 0u;
+    if !sun && clip.w <= clip.z { return nothing; }
+    let texel = (clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5) * f32(window.z * PAGE) - vec2<f32>(window.xy * PAGE);
+    let cell = clamp(vec2<i32>(floor(texel * (f32(CELLS) / f32(PAGE)))), vec2<i32>(0), vec2<i32>(i32(CELLS) - 1));
+    let inside = all(texel >= vec2<f32>(0.0)) && all(texel < vec2<f32>(f32(PAGE)));
+    let metres = select(8191.0 - clip.w, clip.z * 8192.0, sun);
+    // The last word a vertex has, see `sway_steps` of wind.wgsl.
+    let word = geometry_heap[data + PREFIX_WORDS + vertex_count(item.cluster) * 2u + (vertex + 1u) * attribute_words(item.cluster) - 1u];
+    let step = bitcast<f32>(geometry_heap[data + 3u]) * instances[instance].max_scale;
+    let full = step * f32(1u << ((headers[item.cluster].layout_bits >> SWAY_SHIFT) & 31u)) * select(1024.0 / clip.w, 256.0, sun) / 127.0;
+    let phase = instances[instance].flags >> INSTANCE_PHASE_SHIFT;
+    return Leaning((place - 1u - shadows.slots) * FIELD + u32(cell.y) * CELLS + u32(cell.x),
+        u32(clamp(metres, 0.0, 16383.0) * 256.0) + select(1u, INSIDE, inside),
+        u32(min(f32(word & 127u) * full, MOST_PUSH)), u32(min(f32((word >> 7u) & 127u) * full, MOST_PUSH)),
+        (phase & 63u) | (((phase + (word >> 20u)) & 63u) << 6u));
+}
+
+@compute @workgroup_size(64)
+fn cs_field_tops(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+    let found = leaning(group.y * ROW + group.x, local);
+    if found.cell != NONE { atomicMax(&fields[found.cell * CELL_WORDS], found.near); }
+}
+@compute @workgroup_size(64)
+fn cs_field_sums(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+    let found = leaning(group.y * ROW + group.x, local);
+    if found.cell == NONE { return; }
+    let at = found.cell * CELL_WORDS;
+    if found.near + BEHIND < atomicLoad(&fields[at]) { return; }
+    atomicAdd(&fields[at + 1u], found.stem);
+    atomicAdd(&fields[at + 2u], found.branch);
+    atomicAdd(&fields[at + 3u], 1u);
+    atomicMax(&fields[at + 4u], (found.branch << 12u) | found.phases);
+}
+
+/// Stem, branch and 1 of a cell, or 0 for one without plants, and its phases.
+var<workgroup> cells: array<vec3<f32>, 256>;
+var<workgroup> phases: array<u32, 256>;
+
+/// The means, spread over the cells around, because a plant also throws its shadow where it only is when it leans.
+@compute @workgroup_size(256)
+fn cs_field_spread(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
+    if !is_new(group.x) { return; }
+    let at = (group.x * FIELD + local) * CELL_WORDS;
+    let count = atomicLoad(&fields[at + 3u]);
+    var mine = vec3<f32>(0.0);
+    var phase = atomicLoad(&fields[at + 4u]) & 0xfffu;
+    if count != 0u { mine = vec3<f32>(f32(atomicLoad(&fields[at + 1u])) / f32(count), f32(atomicLoad(&fields[at + 2u])) / f32(count), 1.0); }
+    cells[local] = mine;
+    phases[local] = phase;
+    let x = i32(local % CELLS);
+    let y = i32(local / CELLS);
+    for (var round = 0u; round < CELLS; round++) {
+        workgroupBarrier();
+        if mine.z == 0.0 {
+            var sum = vec3<f32>(0.0);
+            for (var i = 0; i < 9; i++) {
+                let beside = vec2<i32>(x + i % 3 - 1, y + i / 3 - 1);
+                if any(beside < vec2<i32>(0)) || any(beside >= vec2<i32>(i32(CELLS))) { continue; }
+                let other = cells[beside.y * i32(CELLS) + beside.x];
+                if other.z != 0.0 { phase = phases[beside.y * i32(CELLS) + beside.x]; }
+                sum += other;
+            }
+            if sum.z != 0.0 { mine = sum / sum.z; }
+        }
+        workgroupBarrier();
+        cells[local] = mine;
+        phases[local] = phase;
+    }
+    pages[SWAY_FIELDS + group.x * FIELD + local] = u32(mine.x + 0.5) | (u32(mine.y + 0.5) << 10u) | (phase << 20u);
+}

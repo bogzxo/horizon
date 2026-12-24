@@ -255,7 +255,7 @@ impl Passes {
             join(|| raster.hardware.make(gpu, choice.hardware), || raster.software.make(gpu, choice.software));
             raster.merge.make(gpu, choice.software);
         };
-        let two = || join(|| self.light.make(gpu), || self.debug.make(gpu));
+        let two = || join(|| self.light.make(gpu, world, all), || self.debug.make(gpu));
         let three = || join(|| self.shadow.make(gpu, scene, view.settings.shadow_pool), || self.gi.make(gpu, world));
         let four = || join(|| self.glass.make(gpu, world, all), || self.probe.make(gpu, view, all));
         let five = || join(|| self.fog.make(gpu, &sampler, world, all), || self.grass.make(gpu, world, all));
@@ -280,7 +280,7 @@ impl Passes {
 
     /// Whether a part of the picture is missing because its pipelines are still being made.
     pub fn is_making(&self) -> bool {
-        self.glass.is_making() || self.probe.is_making() || self.fog.is_making() || self.grass.is_making()
+        self.light.is_making() || self.glass.is_making() || self.probe.is_making() || self.fog.is_making() || self.grass.is_making()
     }
 
     /// One step. Tests can record any part of the frame with it.

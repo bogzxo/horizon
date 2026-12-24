@@ -89,9 +89,11 @@ pub static FIRST_LIGHT: Switch = Switch::new(
     0.0,
     "",
 );
+pub static PLANT_SHADOWS: Switch =
+    Switch::new("plant_shadows", "Shadows of plants. 0 they stand still, 1 they move in the wind", [0.0, 1.0, 1.0], 1.0, "");
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 7] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT];
+pub static ALL: [&Switch; 8] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS];
 
 /// Goes up with each change after which shaders have to be compiled again.
 static SHADERS: AtomicU32 = AtomicU32::new(0);

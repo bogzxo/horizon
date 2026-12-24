@@ -56,7 +56,7 @@ fn fog_light(p: vec3<f32>, wide: f32) -> vec3<f32> {
         // Pages are only drawn for the surfaces that are seen, at levels that fit their distance. Those are the level for this
         // place or a coarser one, and the search goes that way until one answers.
         let up = -environment.sun_direction;
-        if (environment.flags & SUN_SHADOWS) == 0u || !has_sun_shadow() || sun_gap(sun_level(p), p, up) <= 0.0 {
+        if (environment.flags & SUN_SHADOWS) == 0u || sun_lit(p, up) {
             sum += sky_light.sun * fog_turned(dot(environment.sun_direction, onward));
         }
     }

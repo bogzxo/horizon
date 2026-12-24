@@ -2,6 +2,7 @@
 //!
 //! Run them with `HORIZON_GPU_TEST=1 cargo test -p horizon-render3d shadow -- --ignored --test-threads=1`.
 
+mod plant;
 mod rig;
 mod room;
 mod yard;
@@ -13,7 +14,7 @@ use horizon_nanite::gpu::*;
 use horizon_nanite::mesh3d::primitives;
 
 use self::rig::*;
-use self::room::{near_joints, room};
+use self::room::{in_view, near_joints, room};
 use self::yard::*;
 use super::{BOX_CAP, LOCAL_PAGES, LOCAL_STRIDE, PAGE_TEXELS, S_BOXES};
 use crate::light::tests::Stage;
@@ -1381,6 +1382,205 @@ fn nothing_waits_for_geometry_nobody_asks_for() {
         let mut there: Vec<bool> = (0..ball.pages.len()).map(|page| page == 0).collect();
         rig.stream(BALL as usize, there.len() as u32, |page| page == 0);
         rests_once_all_is_there(&mut rig, ball, &mut there);
+    });
+}
+
+/// The place of the plants of each slot that has one, of those whose pages were wanted in the last frame. Nobody else has it, and those who read a shadow find it there.
+fn plant_places(rig: &Rig) -> Vec<(u32, u32)> {
+    // As in store.wgsl.
+    const SWAY_OF: u64 = 4608;
+    const SWAY_TABLE: u64 = 95_233;
+    let pool = rig.pool();
+    let [first, plants] = [pool.slot_count(), pool.plants];
+    let slots: Vec<[u32; 4]> = read(&rig.gpu, &pool.slots, 0, u64::from(first + plants));
+    let own: Vec<[u32; 4]> = read(&rig.gpu, &pool.slots, SWAY_OF, first.into());
+    let table: Vec<u32> = read(&rig.gpu, &rig.scene.shadow_table, SWAY_TABLE, first.into());
+    let mut places = vec![];
+    for (slot, [place, ..]) in (0..).zip(own) {
+        let [page, used, ..] = slots[slot as usize];
+        if page == 0 || used != rig.shadow.clock {
+            continue;
+        }
+        let told = if place == 0 { 0 } else { place | (place - 1 - first) << 16 };
+        assert_eq!(table[slot as usize], told, "{}: slot {slot}", rig.name);
+        if place != 0 {
+            assert!((first..first + plants).contains(&(place - 1)), "{}: {place} is no place for plants", rig.name);
+            assert_eq!(slots[place as usize - 1][0], slot + 1, "{}: place {place} belongs to two", rig.name);
+            places.push((slot, place));
+        }
+    }
+    places
+}
+
+/// A small wood gets places for its plants, gives them back when it is cut down, and does without some of them in an atlas that
+/// is too small. There its shadows are the same as long as there is no wind.
+#[test]
+#[ignore = "needs a GPU"]
+fn plants_share_the_places_there_are() {
+    each("plants_share_the_places_there_are", |name, gpu| {
+        let mut meshes = meshes();
+        meshes.push(plant::tree());
+        let mut world = yard([1280, 720], POOL);
+        world.lights = lamps();
+        let others = world.instances.len();
+        let rays = Rays::new(&world);
+        let mut random = Random(5);
+        for at in 0..60 {
+            let foot = Vec3::new(random.between(-16.0, 16.0), 0.0, random.between(-18.0, 9.0));
+            let mut tree = instance(meshes.len() as u32 - 1, foot, Quat::from_rotation_y(random.between(0.0, 6.0)), Vec3::ONE);
+            tree.flags |= crate::wind::tests::swaying(at, 0);
+            world.instances.push(tree);
+        }
+        // No wind, so a plant throws the same shadow from both places.
+        world.wind.strength = 0.0;
+        let mut rig = Rig::new(name, gpu, &meshes, world);
+        assert!(frames_to_rest(&mut rig, 60) < 60, "{name}: no rest");
+        let places = plant_places(&rig);
+        let state = rig.state();
+        println!("{name}: {} of {} pages have plants", places.len(), state[S_USED]);
+        assert!(places.len() > 50, "{name}: {}", places.len());
+
+        // Far too few places. Whoever gets none stands among what is still, and nobody waits for one for ever.
+        let mut random = Random(6);
+        let points = rays.receivers(&rig.world, None, |_| 0.05, 4_000, &mut random);
+        let points: Vec<Receiver> = points.into_iter().map(|(point, _)| point).collect();
+        let right = rig.ask(&points);
+        rig.world.views[0].settings.shadow_pool = [2048, 2048];
+        assert!(frames_to_rest(&mut rig, 400) < 400, "{name}: no rest with few places");
+        let few = plant_places(&rig);
+        let short = rig.state()[771];
+        println!("{name}: {} places in a small atlas of {}, too few in frame {short}", few.len(), rig.pool().plants);
+        assert!(short > 0 && few.len() as u32 <= rig.pool().plants, "{name}: there were enough");
+        let other = rig.ask(&points).iter().zip(&right).filter(|(a, b)| (a[0] > 0.5) != (b[0] > 0.5)).count();
+        println!("{name}: {other} of {} points have other light in it", points.len());
+        assert!(other * 10 < points.len(), "{name}: shadows of plants are missing");
+
+        // The wood is cut down.
+        rig.world.views[0].settings.shadow_pool = POOL;
+        assert!(frames_to_rest(&mut rig, 60) < 60, "{name}: no rest with room again");
+        assert!(plant_places(&rig).len() * 10 > places.len() * 9, "{name}");
+        rig.world.instances.truncate(others);
+        (0..12).for_each(|_| rig.draw());
+        let left = plant_places(&rig);
+        println!("{name}: {} places are left without the wood", left.len());
+        assert!(left.is_empty(), "{name}: {left:?}");
+    });
+}
+
+/// A tree in a storm, in the light of the sun and of a lamp. What nobody can see is allowed: that the shadow of a leaf isn't
+/// where the leaf is. Its shadow moves as far as the true one and at the same time, it stays where it is at the foot of the
+/// trunk and wherever no moment of the wind changes anything, and no page is drawn because of the wind.
+#[test]
+#[ignore = "needs a GPU"]
+fn shadows_follow_plants_in_the_wind() {
+    const SIDE: usize = 96;
+    each("shadows_follow_plants_in_the_wind", |name, gpu| {
+        let tree = plant::tree();
+        let mut meshes = meshes();
+        meshes.push(tree.clone());
+        let mut world = yard([1280, 720], POOL);
+        world.instances.truncate(1);
+        // Its shadow falls into the middle of the picture.
+        let foot = Vec3::new(-1.0, 0.0, 6.0);
+        let mut stands = instance(meshes.len() as u32 - 1, foot, Quat::from_rotation_y(0.7), Vec3::ONE);
+        // As `scene3d` works out the turn from the X axis.
+        stands.flags |= crate::wind::tests::swaying(9, (-0.7f32 / std::f32::consts::TAU * 64.0).round() as i32 as u32);
+        world.instances.push(stands);
+        world.lights = vec![omni(Vec3::new(1.5, 9.0, 8.0), 24.0, Vec3::ONE)];
+        let mut rig = Rig::new(name, gpu, &meshes, world);
+        (0..40).for_each(|_| rig.draw());
+        let upright = plant::triangles(&tree, &stands, None);
+        let mut random = Random(41);
+        // The storm, after a moment without any wind.
+        let moments: Vec<_> = (0..11)
+            .map(|at| crate::wind::Wind {
+                direction: glam::Vec2::new(0.8, -0.6),
+                strength: if at == 0 { 0.0 } else { 1.0 },
+                time: 3.7 * f64::from(at),
+            })
+            .collect();
+        for (what, light) in [("sun", NONE), ("lamp", 0)] {
+            let lamp = Vec3::from(rig.world.lights[0].position);
+            let sun = -Vec3::from(rig.world.environment.sun_direction);
+            let away = |from: Vec3| if light == NONE { sun } else { lamp - from };
+            // The ground that the shadow of the upright tree lies on, and some more around it.
+            let thrown = upright.iter().map(|[a, ..]| *a - away(*a) * (a.y / away(*a).y));
+            let (lo, hi) = thrown.fold((Vec3::MAX, Vec3::MIN), |(lo, hi), at| (lo.min(at), hi.max(at)));
+            let ground: Vec<Receiver> = (0..SIDE * SIDE)
+                .map(|at| Vec3::new((at % SIDE) as f32, 0.0, (at / SIDE) as f32) / (SIDE - 1) as f32)
+                .map(|share| lo - 0.5 + (hi - lo + 1.0) * share)
+                .map(|at| Receiver { position: at.with_y(0.0), normal: Vec3::Y, light })
+                .collect();
+            let seen: Vec<bool> = ground.iter().map(|r| in_view(&rig.world, r.position)).collect();
+            let (mut truths, mut answers) = (vec![], vec![]);
+            // Points on the tree on which the wind changes the light, and how many of them don't have it.
+            let [mut changed, mut late] = [0; 2];
+            for wind in &moments {
+                rig.world.wind = *wind;
+                rig.draw();
+                assert_eq!(rig.drawn(), 0, "{name}, {what}: pages were drawn because of the wind");
+                let bent = plant::triangles(&tree, &stands, Some(&wind.table()));
+                let open = |triangles: &[[Vec3; 3]], from: Vec3| !plant::blocked(triangles, from, away(from) * 100.0);
+                truths.push(ground.iter().map(|r| open(&bent, r.position)).collect::<Vec<_>>());
+                answers.push(rig.ask(&ground).iter().map(|answer| answer[0] > 0.5).collect::<Vec<_>>());
+                let mut points = vec![];
+                for _ in 0..4_000 {
+                    let [a, b, c] = bent[(random.unit() * bent.len() as f32) as usize];
+                    let position = a + (b - a) * random.unit() * 0.5 + (c - a) * random.unit() * 0.5;
+                    let normal = (b - a).cross(c - a).normalize_or(Vec3::Y);
+                    let normal = if normal.dot(away(position)) < 0.0 { -normal } else { normal };
+                    let point = Receiver { position, normal, light };
+                    if to_light(&rig.world, &point, 0.35).is_none() || !in_view(&rig.world, position) {
+                        continue;
+                    }
+                    let start = position + normal * texel_at(&rig, light, position).max(0.006) * 3.0;
+                    let lit = open(&bent, start);
+                    if open(&upright, start) != lit {
+                        points.push((point, lit));
+                    }
+                }
+                // Without wind there are none.
+                if points.is_empty() {
+                    continue;
+                }
+                let asked: Vec<_> = points.iter().map(|(point, _)| *point).collect();
+                changed += points.len();
+                late += points.iter().zip(rig.ask(&asked)).filter(|((_, lit), answer)| (answer[0] > 0.5) != *lit).count();
+            }
+            // What is the same at every moment, with the points around it.
+            let same = |at: usize| truths.iter().all(|truth| truth[at] == truths[0][at]);
+            let inside = |at: usize| (1..SIDE - 1).contains(&(at % SIDE)) && (1..SIDE - 1).contains(&(at / SIDE));
+            let still = |at: &usize| {
+                let like = |beside: usize| same(beside) && truths[0][beside] == truths[0][*at];
+                inside(*at) && seen[*at] && [0, 1, SIDE].iter().all(|by| like(at - by) && like(at + by))
+            };
+            let near = |at: &usize| seen[*at] && same(*at) && ground[*at].position.distance(foot) < 0.5;
+            let stirred = |points: Vec<usize>| {
+                let moved = |answer: &Vec<bool>| points.iter().filter(|at| answer[**at] != answers[0][**at]).count();
+                (points.len() * (answers.len() - 1), answers.iter().map(moved).sum::<usize>())
+            };
+            let (still, boils) = stirred((0..ground.len()).filter(still).collect());
+            let (stands_near, swims) = stirred((0..ground.len()).filter(near).collect());
+            // How far the middle of the shadow is from where it is without wind.
+            let middle = |lit: &Vec<bool>| {
+                let dark = || (0..ground.len()).filter(|at| seen[*at] && !lit[*at]).map(|at| ground[at].position);
+                dark().sum::<Vec3>() / dark().count().max(1) as f32
+            };
+            let way = |picture: &Vec<bool>, first: &Vec<bool>| middle(picture) - middle(first);
+            let ways = |pictures: &[Vec<bool>]| pictures[1..].iter().map(|p| way(p, &pictures[0])).collect::<Vec<_>>();
+            let (right, ours) = (ways(&truths), ways(&answers));
+            let length = |ways: &mut dyn Iterator<Item = Vec3>| ways.map(Vec3::length_squared).sum::<f32>().sqrt();
+            let far = length(&mut right.iter().copied());
+            let off = length(&mut right.iter().zip(&ours).map(|(right, ours)| *right - *ours));
+            println!(
+                "{name}, {what}: {boils} of {still} still points change, {swims} of {stands_near} at the foot, the shadow goes {far} m \
+                 and is {off} m off, and {late} of {changed} points on the tree have the light they had"
+            );
+            assert!(still > 10_000 && boils * 50 < still, "{name}, {what}: it boils where nothing moves");
+            assert!(stands_near > 300 && swims * 20 < stands_near, "{name}, {what}: it swims at the foot of the trunk");
+            assert!(far > 0.1 && off * 3.0 < far, "{name}, {what}: it doesn't move with the tree");
+            assert!(changed > 200 && late * 2 < changed, "{name}, {what}: the tree stands in its old shadow");
+        }
     });
 }
 

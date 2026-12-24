@@ -57,23 +57,36 @@ fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
     let pose = instances[instance].pose;
     if pose != 0u { center = instances[pose].world[0].xyz; extent = instances[pose].world[1].xyz; }
     let foot = footprint(aim, to_world(world, center), to_world_extent(world, extent) + more);
-    var found = all_of(aim);
-    if !foot.beside { found = touched(aim, foot.lo, foot.hi); }
-    if !found.any { return; }
-    // Leaves without holes need no look at their map. The pipelines without one draw both sides, as leaves need it.
     let flags = instances[instance].flags;
+    // What moves by itself is drawn over the page as it stands, plants too.
+    let sways = !moves && pose == 0u && (shadows.flags & FLAG_PLANTS) != 0u && (flags & INSTANCE_SWAYS) != 0u && (c.layout_bits & CLUSTER_SWAYS) != 0u;
+    var wide = foot;
+    if sways { wide = footprint(aim, to_world(world, center), to_world_extent(world, extent + sway_room_of(c.layout_bits)) + more); }
+    var found = all_of(aim);
+    if !wide.beside { found = touched(aim, wide.lo, wide.hi); }
+    if !found.any { return; }
+    var own = found;
+    if sways && !foot.beside { own = touched(aim, foot.lo, foot.hi); }
+    // Leaves without holes need no look at their map. The pipelines without one draw both sides, as leaves need it.
     let is_masked = (flags & INSTANCE_NO_HOLES) == 0u && (((c.layout_bits >> 8u) & 1u) != 0u || (flags & INSTANCE_FORCE_MASKED) != 0u);
     let masked = select(BIN_OPAQUE, BIN_MASKED, is_masked);
     var next = vec4<u32>(0u);
     var next_under = vec4<u32>(0u);
+    var next_sway = 0u;
     // Counts, takes its places, and then fills them.
     for (var round = 0u; round < 2u; round++) {
         for (var row = found.lo.y; row <= found.hi.y; row++) {
             for (var column = found.lo.x; column <= found.hi.x; column++) {
                 let page = page_at(aim, vec2<u32>(column, row));
                 if !is_drawn(wants, page) { continue; }
+                if sways {
+                    if round == 1u { put_sway(next_sway, at, page); }
+                    next_sway++;
+                    // Only the wind brings it into this page.
+                    if !own.any || column < own.lo.x || column > own.hi.x || row < own.lo.y || row > own.hi.y { continue; }
+                }
                 let bin = bin_of(foot, vec2<u32>(column, row), masked);
-                let under = !moves && is_drawn(DRAWN_UNDER, page);
+                let under = !moves && !sways && is_drawn(DRAWN_UNDER, page);
                 if round == 1u { put_pair(bin, select(next[bin], next_under[bin], under), at, page, rough, under, moves); }
                 if under { next_under += one_in(bin); } else { next += one_in(bin); }
             }
@@ -83,8 +96,14 @@ fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
                 take_pairs(S_PAIRS + 3u, next.w));
             next_under = vec4<u32>(take_pairs(S_UNDER_PAIRS, next_under.x), take_pairs(S_UNDER_PAIRS + 1u, next_under.y),
                 take_pairs(S_UNDER_PAIRS + 2u, next_under.z), take_pairs(S_UNDER_PAIRS + 3u, next_under.w));
+            next_sway = take_pairs(S_SWAY_PAIRS, next_sway);
         }
     }
+}
+fn put_sway(at: u32, visible: u32, page: u32) {
+    let slot = pages[page] - 1u;
+    if at < SWAY_PAIRS_CAP { pairs[SWAY_PAIRS + at] = visible | (slot << PAIR_SLOT); }
+    atomicOr(&state[S_SWAYS + slot / 32u], 1u << (slot % 32u));
 }
 fn put_pair(bin: u32, at: u32, visible: u32, page: u32, rough: bool, under: bool, moves: bool) {
     let slot = pages[page] - 1u;

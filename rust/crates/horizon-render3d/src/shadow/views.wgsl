@@ -39,7 +39,8 @@ struct Shadows {
     stamp: u32,                       // the renderer's number of this frame. `frame` stands still while the passes rest
     finish_in: u32,                   // frames until all pages have to be drawn, whatever the limits say, 0 for no hurry
     next_view: u32, next_count: u32,  // the views of a lamp that has moved and comes first
-    pad0: u32, pad1: u32,
+    plants: u32,                      // places for plants behind the slots
+    pad0: u32,
     later: array<vec4<u32>, 2>,       // a bit for each view of a lamp that has moved and whose turn has not come
     levels: array<SunLevel, 11>,      // of the spare one `inside` is where the window of the next finer level begins in it
     view_of_table: array<vec4<u32>, 3>,
@@ -60,6 +61,12 @@ const FLAG_SUN = 1u;
 const FLAG_NEW_MOVE = 2u;
 /// There may be movers, so the atlas under them is in use.
 const FLAG_MOVERS = 4u;
+/// Something may sway in the wind.
+const FLAG_PLANTS = 8u;
+/// How far plants reach out of their boxes, in parts of what a full weight moves. A stem and a branch hardly ever have all
+/// of theirs at once.
+const SWAY_REACH = 1.25;
+fn sway_room_of(layout_bits: u32) -> f32 { return exp2(f32((layout_bits >> ROOM_SHIFT) & 31u) - 16.0) * SWAY_REACH; }
 /// From this bit of `flags` on: for how many frames a page keeps its place after a pixel wanted it.
 const HOLD_SHIFT = 8u;
 const PAGE = 128u;

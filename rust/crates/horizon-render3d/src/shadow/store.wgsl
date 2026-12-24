@@ -30,6 +30,8 @@ struct Caster { center: vec3<f32>, key: u32, extent: vec3<f32>, key2: u32 }   //
 @group(3) @binding(20) var<storage, read_write> pages: array<u32>;
 const LIGHT_BASE = 69632u;            // in `pages`, `SHADOW_LIGHT_BASE` of shadow.wgsl
 const ANSWERS = 70657u;               // in `pages`, `SHADOW_ANSWERS` of shadow.wgsl
+const SWAY_TABLE = 95233u;            // in `pages`, `SHADOW_SWAYS` of shadow.wgsl
+const SWAY_FIELDS = 99584u;           // in `pages`, `SHADOW_FIELDS` of shadow.wgsl
 @group(3) @binding(21) var<storage, read_write> pairs: array<u32>;
 @group(3) @binding(22) var<storage, read_write> boxes: array<CasterBox>;
 @group(3) @binding(23) var<storage, read_write> casters: array<Caster>;
@@ -66,6 +68,10 @@ const S_KIND_WORK = 656u; const S_KIND_PAGES = 672u;         // + kind, of what 
 const S_RANK_WORK = 688u; const S_RANK_WORK_NEXT = 720u;     // + rank
 const S_SHOWN = 760u;                 // a bit for the first view of a lamp's next views once they are on show
 const S_LATE = 752u;                  // a bit for each view of a lamp with a page that has nothing to show and has to wait, once a frame
+const S_SWAY_FREE = 768u; const S_SWAY_TAKEN = 769u;         // places for plants
+const S_SWAY_PAIRS = 770u;
+const S_SWAY_SHORT = 771u;            // the last frame with too few places, which lasts
+const S_SWAYS = 776u;                 // a bit for each slot with plants that are drawn in this frame
 /// Two words for each slot: the work of what is still + 1, 0 when it isn't known, and that of the movers.
 const S_WORK = 1024u;
 /// Work is counted in pairs of a cluster and a page. A page costs this many by itself, and a pair that reaches far more.
@@ -100,6 +106,11 @@ const SLOT_TURN = 128u;               // rough, and drawn again when it is wante
 const MOST_SLOTS = 4096u;
 /// Behind the slots of the atlas come those under the movers: `used`, and in `priority` the slot it is for + 1.
 const UNDER_SLOTS = 4096u;
+/// Behind those, for each slot of the atlas its place for plants + 1 in `page`, and in `used` what `page` of the slot was
+/// then. The places themselves are at the end of the atlas, from `shadows.slots` on. There `page` is the slot it is
+/// for + 1, and `used` the frame in which the plants were drawn.
+const SWAY_OF = 4608u;
+const SWAY_COUNT = 8704u;             // in its `page` how many pairs have plants
 // How a page is drawn, from bit 12 on of its entry at O_DRAWN.
 const DRAW_WHOLE = 0u;                // all of it into the atlas
 const DRAW_OVER = 1u;                 // what is still is copied from under the movers
@@ -128,6 +139,7 @@ fn page_budget() -> u32 { return min(atomicLoad(&state[S_BUDGET]), shadows.page_
 const GROUP = 64u; const GROUP_SHIFT = 14u;
 const O_GROUPS = 13323u; const GROUP_CAP = 262144u;
 const O_FREE = 275467u;               // places under the movers
+const O_SWAY_FREE = 275979u;          // places for plants
 
 // Four lists of (visible cluster, slot): opaque, masked, then both for clusters that reach far out of the page. What
 // is drawn under the movers has bit 31 and fills each list from its end.
@@ -140,6 +152,8 @@ const PAIR_SLOT = 19u; const PAIR_UNDER = 0x80000000u;
 // the pair, counted from FAR_PAIRS, and the lower 7 that of the triangle.
 const FAR_PAIRS = 655360u;
 const FIRST_TRIANGLE = 917504u; const LIST_TRIANGLES = 262144u;
+// And behind those the pairs with plants that sway, which are in the lists above too unless they only lean into the page.
+const SWAY_PAIRS = 1966080u; const SWAY_PAIRS_CAP = 524288u;
 fn triangles_from(list: u32) -> u32 { return FIRST_TRIANGLE + list * LIST_TRIANGLES; }
 
 // Dispatches and draws in `args`.
@@ -147,3 +161,4 @@ const A_TOUCH = 0u; const A_INSTANCES = 1u; const A_CLUSTERS = 2u; const A_EXPAN
 const A_TRIANGLES = 4u; const A_GROUPS = 5u; const A_CLEAR = 6u;
 const A_DRAWS = 7u;                   // the first two bins, then the lists of triangles
 const A_UNDER_DRAWS = 13u;            // the same under the movers
+const A_SWAYS = 19u;
