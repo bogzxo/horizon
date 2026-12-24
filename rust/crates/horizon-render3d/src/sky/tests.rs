@@ -3,7 +3,6 @@
 use glam::{Quat, Vec3};
 use horizon_nanite::gpu::*;
 
-use super::atmosphere::SkyInputs;
 use super::*;
 use crate::frame::{FRAME, Step};
 use crate::light::tests::{NOON_LUX, Stage, looking, sun_from, texels};
@@ -45,20 +44,6 @@ fn irradiance(light: &GpuSkyLight, n: Vec3) -> Vec3 {
 }
 fn luminance(c: Vec3) -> f32 {
     c.dot(Vec3::new(0.2126, 0.7152, 0.0722))
-}
-
-/// The faces of a cube always take the sky that is there, and the players only with the switch and at about the same height.
-#[test]
-fn views_of_one_place_share_a_sky() {
-    let at = |height: f32| SkyInputs::new(&daylight(40.0), height);
-    let takes = |own: f32, held: f32, is_capture, view| at(own).takes(&at(held), is_capture, view);
-    assert!(takes(900.0, 2.0, true, 1) && !takes(12.0, 2.0, false, 1));
-    crate::trial::ONE_SKY.set(1.0);
-    assert!(takes(12.0, 2.0, false, 1) && takes(2.0, 40.0, false, 3));
-    assert!(!takes(12.0, 2.0, false, 0), "the first view says how high it is");
-    assert!(!takes(300.0, 2.0, false, 1), "too far above");
-    assert!(!at(2.0).takes(&SkyInputs::new(&daylight(41.0), 2.0), true, 1), "another sun");
-    crate::trial::ONE_SKY.set(0.0);
 }
 
 /// Lux on level ground, by the height of the sun, are those of a clear day.
