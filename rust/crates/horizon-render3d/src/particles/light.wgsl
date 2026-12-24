@@ -46,7 +46,7 @@ fn cs_particles_light(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_in
     if seeing.gi != GI_OFF {
         var around = vec3<f32>(0.0);
         var rest = 1.0;
-        for (var i = 0u; i < probe_volumes.count && rest > 0.001; i++) {
+        for (var i = 0u; i < min(probe_volumes.count, 16u) && rest > 0.001; i++) {
             let share = volume_share(probe_volumes.volumes[i], p) * rest;
             if share <= 0.0 { continue; }
             around += volume_air(probe_volumes.volumes[i], p).rgb * share;

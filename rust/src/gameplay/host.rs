@@ -21,7 +21,7 @@ use hidl_compiler::bytecode::CompileError;
 use hidl_compiler::{
     Module, Profile, Program,
     build::{Recipe, Target, choose},
-    gameplay::{Behaviour, Lifecycle, WorldSchema, schema},
+    gameplay::{AuthoredField, Behaviour, Lifecycle, WorldSchema, schema},
     mir::{FnId, Global},
     types::TypingMode,
 };
@@ -1036,6 +1036,10 @@ impl GameplayHost {
         project: ScriptProject,
         assets: Option<SceneAssets>,
     ) -> Result<Self, GameplayError> {
+        if !project.unreadable.is_empty() {
+            let told = project.unreadable.iter().map(|path| format!("{path}: this is no UTF-8 text"));
+            return Err(GameplayError::Compile(told.collect()));
+        }
         let program = compile(&project.scripts, &Rules::of(&project))?;
         let catalog = catalog_of(&program);
         let globals = prelude_globals(&program);
@@ -1514,8 +1518,9 @@ impl GameplayHost {
                 0 => self.bind_new(world),
                 1 => {
                     let hits = self.deliver_hits(world, 0, None);
-                    self.or_later(hits, || Todo::Said(0, 0))?;
-                    self.tell_said(world, 0, 0)
+                    // A stop in here still leaves the parts after this one to do.
+                    let hits = self.or_later(hits, || Todo::Said(0, 0));
+                    hits.and_then(|()| self.tell_said(world, 0, 0))
                 }
                 #[cfg(feature = "nanite")]
                 2 => self.deliver_contacts(world),
@@ -4286,6 +4291,7 @@ impl GameplayHost {
                     self.vm.fill_in(object)?;
                 }
             }
+            self.take_new_defaults(index, &before);
         }
         let mut report = ReloadReport {
             migrated: applied.migrated,
@@ -4364,6 +4370,45 @@ impl GameplayHost {
             Kind::Component => self.catch_up_component(object, fresh, &had, &has),
         };
         self.trap(done, "construct", Some(&instance))
+    }
+
+    /// Fields whose default is another one in the new text take it, if no document sets them and the game hasn't changed
+    /// them. So a number behind `=` can be tried while the game runs. What isn't written out as a value stays.
+    fn take_new_defaults(&mut self, index: usize, before: &Program) {
+        let instance = &self.state.instances[index];
+        let Value::Object(object) = instance.object else { return };
+        let fields = |program: &Program| {
+            let gameplay = program.gameplay();
+            let name = &instance.type_name;
+            match instance.kind {
+                Kind::Behaviour => gameplay.behaviours.iter().find(|b| b.name == *name).map(|b| b.parameters.clone()),
+                Kind::Component => gameplay.components.iter().find(|c| c.name == *name).map(|c| c.fields.clone()),
+            }
+        };
+        let (Some(had), Some(has)) = (fields(before), fields(self.vm.program())) else { return };
+        let written = |field: &AuthoredField| {
+            let fields = crate::assets2d::parse_fields(&format!("{}: {}", field.name, field.default.as_ref()?)).ok()?;
+            Some(fields.into_iter().next()?.1)
+        };
+        let mut new = vec![];
+        for field in has {
+            let Some(old) = had.iter().find(|old| old.name == field.name && old.ty == field.ty) else { continue };
+            if old.default == field.default || instance.authored.iter().any(|(name, _)| *name == field.name) {
+                continue;
+            }
+            let (Some(was), Some(is)) = (written(old), written(&field)) else { continue };
+            let heap = self.vm.heap();
+            let Some(value) = heap.object(object).ok().and_then(|held| held.get(&field.name)) else { continue };
+            if from_vm(heap, value) == was {
+                new.push((field.name, is));
+            }
+        }
+        for (name, value) in new {
+            if let Err(problem) = self.give_field(index, object, &name, &value) {
+                let problem = format!("{}.{name}: {problem}", self.state.instances[index].type_name);
+                self.say(problem);
+            }
+        }
     }
 
     /// An object with all that the behaviour or component of `instance` has now. It has the values of

@@ -18,7 +18,7 @@ use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureFormat, T
 use crate::api::RenderWorld3D;
 use crate::frame::FrameContext;
 use crate::late::Late;
-use crate::light::{ARRIVING, BRDF, FROXEL_GRID, KIND};
+use crate::light::{ARRIVING, BRDF, FROXEL_GRID, KIND, LightingInputs};
 use crate::material::textures::map_bindings;
 use crate::pass::*;
 use crate::probe::{LOOKUP, TRACE};
@@ -159,7 +159,7 @@ pub const PASSES: &[PassDesc] = &[
                 uniform::<GpuView>(0, C),
                 uniform::<GpuEnvironment>(1, C),
                 uniform::<GpuFroxelView>(2, C),
-                uniform::<[u32; 4]>(3, C),
+                uniform::<LightingInputs>(3, C),
                 texture_depth(4, C),
                 texture(16, C, wgpu::TextureSampleType::Depth, ARRAY),
                 texture(17, C, wgpu::TextureSampleType::Float { filterable: false }, ARRAY),
@@ -462,7 +462,7 @@ impl Kit {
             group(AROUND_STAGE, 0, &entries)
         });
 
-        let inputs = uniform_buffer(gpu, "glass inputs", 16);
+        let inputs = uniform_buffer(gpu, "glass inputs", size_of::<LightingInputs>() as u64);
         let (all_depths, all_colors, all_data) = (whole(&depth), whole(&color), whole(&data));
         let all_around = whole(&around_image);
         let whole_behind = behind.create_view(&Default::default());
@@ -595,7 +595,7 @@ impl Glass {
         }
         let state = state.get_or_insert_with(|| kit.view_state(ctx, made_for, layers));
         let gi = ctx.environment().gi_mode.min(ctx.view.settings.gi as u32);
-        ctx.gpu.queue.write_buffer(&state.inputs, 0, bytemuck::bytes_of(&[gi, 0, 0, 0]));
+        ctx.gpu.queue.write_buffer(&state.inputs, 0, bytemuck::bytes_of(&LightingInputs { gi, ..Default::default() }));
         for tiles in &state.tiles {
             ctx.gpu.queue.write_buffer(tiles, 0, bytemuck::bytes_of(&TILES_HEAD));
         }

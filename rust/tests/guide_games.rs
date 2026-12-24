@@ -335,7 +335,7 @@ fn the_reference_has_the_keys_of_every_action() {
             let keys = |cell: &str| packages::action(&format!("{name}: {}", cell.trim_matches('`')));
             for (known, is_3d) in written.iter_mut().zip([false, true]) {
                 let cell = match cells[2].split_once(", in 3D") {
-                    _ if name.starts_with("look") => continue,
+                    _ if ["look", "pointer"].iter().any(|of| name.starts_with(of)) => continue,
                     Some((_, "")) if !is_3d => continue,
                     Some((_, own)) if is_3d && !own.is_empty() => own.trim(),
                     Some((all, _)) => all,
@@ -348,5 +348,5 @@ fn the_reference_has_the_keys_of_every_action() {
         }
     }
     let missing: Vec<_> = written.iter().flatten().map(|action| &action.name[..]).collect();
-    assert_eq!(missing, ["look_x", "look_y"]);
+    assert_eq!(missing, ["look_x", "look_y", "pointer_x", "pointer_y"]);
 }

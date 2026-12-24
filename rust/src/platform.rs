@@ -2465,6 +2465,8 @@ struct Host<S> {
     last: Option<Instant>,
     error: Option<RunError>,
     occluded: bool,
+    /// The system asked to close the window, and the scene is asked with the next paint.
+    asks_to_close: bool,
     focused: bool,
     minimized: bool,
     /// Between the platform's `suspended` and `resumed`, with no window.
@@ -2543,6 +2545,7 @@ impl GameEngine {
             last: None,
             error: None,
             occluded: false,
+            asks_to_close: false,
             focused: true,
             minimized: false,
             suspended: false,
@@ -2587,6 +2590,18 @@ impl GameEngine {
 }
 
 impl<S: Scene> Host<S> {
+    /// Closes the window unless the scene refuses.
+    fn close(&mut self, events: &ActiveEventLoop) {
+        if self.engine.close_requested() {
+            self.hide_for_exit();
+            self.secondary.close_all();
+            events.exit();
+        } else {
+            // Let it draw, such as a confirmation.
+            self.note_input();
+            self.redraw();
+        }
+    }
     /// Takes every window off the screen once a close is accepted, before the scenes, the sound and the device
     /// are taken down, which can take a while.
     fn hide_for_exit(&mut self) {
@@ -3265,16 +3280,20 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
         }
         let scale = window.scale_factor() as f32;
         match &event {
+            // The scene may ask whether to save, in a box of the system that waits for its answer. Windows only shows such a
+            // box once the thread has no more messages. winit answers a paint that comes while it hands out any other event by
+            // asking for the next one, so there would always be one more. While it hands out a paint none is waiting.
+            WindowEvent::CloseRequested if cfg!(windows) => {
+                self.asks_to_close = true;
+                self.redraw();
+                return;
+            }
             WindowEvent::CloseRequested => {
-                if self.engine.close_requested() {
-                    self.hide_for_exit();
-                    self.secondary.close_all();
-                    events.exit();
-                } else {
-                    // The scene refused. Let it draw, such as a confirmation.
-                    self.note_input();
-                    self.redraw();
-                }
+                self.close(events);
+                return;
+            }
+            WindowEvent::RedrawRequested if std::mem::take(&mut self.asks_to_close) => {
+                self.close(events);
                 return;
             }
             WindowEvent::Destroyed => {

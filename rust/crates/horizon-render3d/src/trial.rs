@@ -86,7 +86,7 @@ pub static SOFT_LAMPS: Switch = Switch::new(
     "soft_lamps",
     "For how many of the lamps that light a pixel most the soft edge of a shadow is read three times. The others have one read",
     [0.0, 2.0, 1.0],
-    2.0,
+    0.0,
     "TRIAL_SOFT_LAMPS",
 );
 pub static LAMP_CONTACT: Switch = Switch::new(
@@ -95,6 +95,13 @@ pub static LAMP_CONTACT: Switch = Switch::new(
     [0.0, 1.0, 1.0],
     1.0,
     "TRIAL_LAMP_CONTACT",
+);
+pub static ONE_READ: Switch = Switch::new(
+    "one_read",
+    "1 gives shadows the edges they had in the sixth merge: one read for each lamp and four for the sun. soft_lamps, lamp_contact, soft_tiles, light_turns, tile_lamps and shared_lamps then do nothing",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_ONE_READ",
 );
 pub static SOFT_TILES: Switch = Switch::new(
     "soft_tiles",
@@ -324,7 +331,7 @@ pub static PARTICLE_PAST: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 45] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &SOFT_TILES, &LIGHT_TURNS, &TILE_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &LIGHT_KINDS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
+pub static ALL: [&Switch; 46] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &ONE_READ, &SOFT_TILES, &LIGHT_TURNS, &TILE_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &LIGHT_KINDS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
     &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &PARTICLE_SORT, &PARTICLE_PAST];
 
 /// Goes up with each change after which shaders have to be compiled again.
@@ -376,7 +383,7 @@ fn said(switches: impl Iterator<Item = &'static Switch>) -> String {
 /// The same, but only of those that change what light probes see. Their light is kept, and that of one setting is wrong for
 /// another.
 pub(crate) fn now_for_probes() -> String {
-    said([&SOFT_LAMPS, &LAMP_CONTACT, &SOFT_TILES, &LEAF_LIGHT].into_iter())
+    said([&SOFT_LAMPS, &LAMP_CONTACT, &ONE_READ, &SOFT_TILES, &LEAF_LIGHT].into_iter())
 }
 
 /// Changes when shaders have to be compiled again.

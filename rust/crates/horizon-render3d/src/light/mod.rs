@@ -29,6 +29,7 @@ pub const ARRIVING: &str = include_str!("arriving.wgsl");
 /// The answer of a surface to light, without bindings.
 pub const BRDF: &str = include_str!("brdf.wgsl");
 const SHADOW_BITS: &str = include_str!("shadow_bits.wgsl");
+const ONE_READ: &str = include_str!("one_read.wgsl");
 const BRDF_TABLE: &str = include_str!("brdf_table.wgsl");
 pub const KIND: &str = include_str!("kind.wgsl");
 const KINDS: &str = include_str!("kinds.wgsl");
@@ -53,15 +54,38 @@ const TABLE: usize = 1;
 const LIT: usize = 2;
 const BITS: usize = 3;
 const SORT: usize = 4;
+/// In place of `BITS`, with [`crate::trial::ONE_READ`].
+const ONE_READ_BITS: usize = 7;
 const BITS_TURNS: usize = 5;
 const LIT_TURNS: usize = 6;
 /// `KIND_*` in kind.wgsl that something is drawn for, from 0 on.
 const DRAWN_KINDS: u32 = 4;
 
+/// Whether pixels take turns with the light. The bits of the sixth merge have another order, which those of the turns don't know.
+fn takes_turns() -> bool {
+    crate::trial::LIGHT_TURNS.on() && !crate::trial::ONE_READ.on()
+}
+
 /// Two bits a light, of the lights that reach a pixel.
 const BITS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
 /// What a view keeps of its surfaces for the next frame, see kept.wgsl.
 const SURFACE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
+
+const BITS_GROUPS: &[&[BindGroupLayoutEntry]] = &[
+    &[
+        uniform::<GpuView>(0, C),
+        uniform::<GpuEnvironment>(1, C),
+        uniform::<GpuFroxelView>(2, C),
+        texture_depth(4, C),
+        texture_uint(6, C),
+        texture_load(7, C),
+        storage_texture(12, C, StorageTextureAccess::WriteOnly, BITS_FORMAT),
+        storage_mut(15, C),
+    ],
+    &[storage(0, C), storage(1, C), storage(4, C)],
+    &[],
+    &sample_bindings(C),
+];
 
 pub const PASSES: &[PassDesc] = &[
     PassDesc {
@@ -114,21 +138,7 @@ pub const PASSES: &[PassDesc] = &[
         kind: PassKind::Compute,
         max_storage: 6,
         shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, SHADOW_BITS],
-        groups: &[
-            &[
-                uniform::<GpuView>(0, C),
-                uniform::<GpuEnvironment>(1, C),
-                uniform::<GpuFroxelView>(2, C),
-                texture_depth(4, C),
-                texture_uint(6, C),
-                texture_load(7, C),
-                storage_texture(12, C, StorageTextureAccess::WriteOnly, BITS_FORMAT),
-                storage_mut(15, C),
-            ],
-            &[storage(0, C), storage(1, C), storage(4, C)],
-            &[],
-            &sample_bindings(C),
-        ],
+        groups: BITS_GROUPS,
     },
     PassDesc {
         entry: "cs_light_kinds",
@@ -209,22 +219,30 @@ pub const PASSES: &[PassDesc] = &[
             &sample_bindings(C),
         ],
     },
+    PassDesc {
+        entry: "cs_shadow_bits",
+        also: &[],
+        kind: PassKind::Compute,
+        max_storage: 6,
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ONE_READ],
+        groups: BITS_GROUPS,
+    },
 ];
 
 /// `LightingInputs` in lighting.wgsl.
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
-struct LightingInputs {
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub(crate) struct LightingInputs {
     /// `GI_*`
-    gi: u32,
+    pub gi: u32,
     /// 1 for a face of a cube, 2 for one of a light probe.
-    capture: u32,
+    pub capture: u32,
     /// 1 if `cs_shadow_bits` has listed the lamps of each tile.
-    tile_lamps: u32,
-    lights: u32,
+    pub tile_lamps: u32,
+    pub lights: u32,
     /// 1 if the frame before was one of the same view, for pixels that take turns.
-    goes_on: u32,
-    unused: [u32; 3],
+    pub goes_on: u32,
+    pub unused: [u32; 3],
 }
 
 /// The froxel grid of a view with `lights` lights.
@@ -286,6 +304,8 @@ struct SceneGroups {
 
 /// `LAMP_*` in shadow.wgsl.
 const LAMP_SUN: u32 = 31;
+/// `ONE_READ_SUN` in one_read.wgsl.
+const ONE_READ_SUN: u32 = 28;
 const LAMP_OPEN: u32 = 32;
 const LAMP_ALONE: u32 = 33;
 
@@ -323,23 +343,23 @@ impl LampSlots {
         self.made_for.clear();
         self.made_for.extend(lights.map(shape));
         let before = self.slots.clone();
-        assign_slots(&self.made_for, &mut self.slots);
+        assign_slots(&self.made_for, if crate::trial::ONE_READ.on() { ONE_READ_SUN } else { LAMP_SUN }, &mut self.slots);
         self.changes += u32::from(before != self.slots);
         self.any = self.slots.iter().any(|slot| *slot != LAMP_OPEN);
         gpu.queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&self.slots));
     }
 }
 
-/// Gives each sphere the first slot that none before it has which it touches.
-fn assign_slots(spheres: &[[f32; 4]], slots: &mut Vec<u32>) {
+/// Gives each sphere the first of so many slots that none before it has which it touches.
+fn assign_slots(spheres: &[[f32; 4]], many: u32, slots: &mut Vec<u32>) {
     slots.clear();
     for [x, y, z, range] in spheres {
         if *range < 0.0 {
             slots.push(LAMP_OPEN);
             continue;
         }
-        let mut taken = u32::MAX << LAMP_SUN;
-        for (other, slot) in spheres.iter().zip(slots.iter()).filter(|(_, slot)| **slot < LAMP_SUN) {
+        let mut taken = u32::MAX << many;
+        for (other, slot) in spheres.iter().zip(slots.iter()).filter(|(_, slot)| **slot < many) {
             let [dx, dy, dz] = [other[0] - x, other[1] - y, other[2] - z];
             let reach = other[3] + range;
             taken |= u32::from(dx * dx + dy * dy + dz * dz < reach * reach) << slot;
@@ -375,8 +395,8 @@ impl Shadowed {
         let module = own_shader(&gpu.device, PASSES[LIT].module());
         Self {
             lit: over_hdr(gpu, &PASSES[LIT], &module, &layouts[LIT], behind, kept, constants),
-            bits: compute(gpu, BITS, &layouts[BITS], constants),
-            turns: crate::trial::LIGHT_TURNS.on().then(|| [BITS_TURNS, LIT_TURNS].map(|pass| compute(gpu, pass, &layouts[pass], constants))),
+            bits: compute(gpu, if crate::trial::ONE_READ.on() { ONE_READ_BITS } else { BITS }, &layouts[BITS], constants),
+            turns: takes_turns().then(|| [BITS_TURNS, LIT_TURNS].map(|pass| compute(gpu, pass, &layouts[pass], constants))),
         }
     }
 }
@@ -454,8 +474,8 @@ impl Light {
             table,
             sampler: linear_sampler(gpu),
             nearest: gpu.device.create_sampler(&wgpu::SamplerDescriptor { label: Some("nearest"), ..Default::default() }),
-            tile_lamps: crate::trial::TILE_LAMPS.on(),
-            turns: crate::trial::LIGHT_TURNS.on(),
+            tile_lamps: crate::trial::TILE_LAMPS.on() && !crate::trial::ONE_READ.on(),
+            turns: takes_turns(),
             no_direct: Target::new(gpu, "no kept light", [1, 1], 1, HDR_FORMAT, wgpu::TextureUsages::empty()),
             atmosphere: Atmosphere::new(gpu),
             views: vec![],

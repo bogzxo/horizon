@@ -248,6 +248,29 @@ fn a_pane_outside_of_all_probes_keeps_the_ambient_light() {
     });
 }
 
+/// A pane at the side whose mirrored rays end behind a dark wall. The screen doesn't show what is there, but it isn't the
+/// bright sky, which a pane mirrors when nothing stands in the way.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_pane_mirrors_no_sky_where_something_hides_the_view() {
+    Rig::each(module_path!(), "a_pane_mirrors_no_sky_where_something_hides_the_view", |rig| {
+        let dark = GpuMaterial { base_color: [0.05, 0.05, 0.05, 1.0], roughness: 1.0, ..Default::default() };
+        let [open, hidden] = [false, true].map(|wall| {
+            let (mut stage, cube) = stage(&rig, 2);
+            put(&mut stage, cube, [-1.3, -3.0, -3.0], [-1.1, 3.0, 2.0], dark);
+            put(&mut stage, cube, [-1.02, -1.0, -2.0], [-1.0, 1.0, 2.0], glass([1.0; 3], 0.0));
+            if wall {
+                put(&mut stage, cube, [0.3, -3.0, -1.05], [3.0, 3.0, -1.0], dark);
+            }
+            stage.settle(&rig);
+            at(&stage.shoot(&rig), -0.223, 0.03)
+        });
+        println!("{}: a pane with the open sky {open:.3}, and with a wall there {hidden:.3}", rig.name);
+        assert!(open.min_element() > 0.25, "{}: {open}", rig.name);
+        assert!(hidden.max_element() < 0.4 * open.min_element(), "{}: {hidden} instead of {open}", rig.name);
+    });
+}
+
 /// Things that pass in front of a pane or behind it, and a camera that moves, leave nothing on the glass. Without TAA the
 /// next frame is that of a scene where nothing has ever moved. TAA forgets an edge over some frames, with a pane or without
 /// one, so there the same scene without the pane is the measure, drawn in the same run.

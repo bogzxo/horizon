@@ -505,6 +505,107 @@ fn what_moves_is_drawn_again_by_those_who_see_it() {
     });
 }
 
+/// A closed box stands in a lit room for a while and is taken away again, as a block in Hex that somebody deletes. The room has
+/// the light of before again, however little time the probes had for the box, and also if the world without it is the first one
+/// that is drawn after another that said that it goes. A window behind others drops such a world.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn what_was_taken_away_leaves_no_shadow() {
+    Rig::each(module_path!(), "what_was_taken_away_leaves_no_shadow", |rig| {
+        let mut paper = Paper { blocks: walls(Vec3::new(-3.0, 0.0, -2.5), Vec3::new(3.0, 2.8, 2.5), 0.2), ..Default::default() };
+        let room = paper.blocks.len();
+        paper.lamps.push((Vec3::new(-1.8, 2.3, 0.0), Vec3::new(900.0, 700.0, 400.0)));
+        paper.blocks.extend(walls(Vec3::new(0.7, 0.2, -1.8), Vec3::new(2.6, 1.8, 0.6), 0.2));
+        paper.volumes = vec![volume(Vec3::new(-3.1, 0.0, -2.6), Vec3::new(3.1, 2.8, 2.6))];
+        let camera = looking(Vec3::new(-2.6, 1.9, 2.1), Vec3::new(1.8, 0.2, -1.0));
+        let mut stage = paper.stage(&rig, camera);
+        let boxed = stage.world.instances[room..].to_vec();
+        let moved = room as u32..stage.world.instances.len() as u32;
+        // `tells` is false for one that comes after another that was never drawn.
+        let next = |stage: &mut Stage, there: bool, tells: bool| {
+            let show = |thing: &GpuInstance| if there { *thing } else { Zeroable::zeroed() };
+            stage.world.instances.splice(room.., boxed.iter().map(show)).for_each(drop);
+            stage.world.moved = if tells { vec![moved.clone()] } else { vec![] };
+            stage.world.epoch += if tells { 1 } else { 2 };
+            run(&rig, stage, 1);
+            stage.world.epoch += 1;
+            stage.world.moved.clear();
+        };
+        next(&mut stage, false, true);
+        stage.settle(&rig);
+        bake(&rig, &mut stage);
+        let wanted = lux(&rig, &stage, "never_boxed");
+        let mean = wanted.iter().map(|l| l.dot(LUMA)).sum::<f32>() / wanted.len() as f32;
+        // `None` stands for all the time that the probes need.
+        for (frames, tells) in [(None, true), (None, false), (Some(1), true), (Some(2), true), (Some(3), true), (Some(5), false)] {
+            next(&mut stage, true, true);
+            match frames {
+                Some(frames) => run(&rig, &mut stage, frames),
+                None => bake(&rig, &mut stage),
+            }
+            next(&mut stage, false, tells);
+            bake(&rig, &mut stage);
+            let after = lux(&rig, &stage, "no_longer_boxed");
+            let off = after.iter().zip(&wanted).map(|(a, b)| (*a - *b).abs().dot(LUMA)).sum::<f32>() / wanted.len() as f32;
+            println!("{:6} box for {frames:?} frames, told {tells}: {:.2} % off in the mean", rig.name, off / mean * 100.0);
+            assert!(off / mean < 0.02, "{}", off / mean);
+        }
+    });
+}
+
+/// A thick slab stands right before a wall. No probe sees the places in it, and until they are asked again they don't know
+/// that it went away. The wall behind it has some light all the same, in the first frame and also behind a slab that never
+/// rests, which the probes leave alone after a while.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn what_stood_behind_a_thing_is_never_black() {
+    Rig::each(module_path!(), "what_stood_behind_a_thing_is_never_black", |rig| {
+        let mut paper = Paper { blocks: walls(Vec3::new(-3.0, 0.0, -2.5), Vec3::new(3.0, 2.8, 2.5), 0.2), ..Default::default() };
+        paper.lamps.push((Vec3::new(-1.8, 2.3, 0.0), Vec3::new(900.0, 700.0, 400.0)));
+        paper.blocks.push(block(Vec3::new(0.2, 0.0, -2.49), Vec3::new(1.8, 1.7, -1.6), WHITE));
+        paper.volumes = vec![volume(Vec3::new(-3.1, 0.0, -2.6), Vec3::new(3.1, 2.8, 2.6))];
+        let camera = looking(Vec3::new(-0.6, 1.5, 2.0), Vec3::new(1.0, 0.8, -2.5));
+        let mut stage = paper.stage(&rig, camera);
+        let slab = stage.world.instances.len() - 1;
+        let height = stage.world.instances[slab].world[1][3];
+        let lift = |stage: &mut Stage, by: f32| {
+            stage.world.instances[slab].world[1][3] = height + by;
+            stage.world.moved = vec![slab as u32..slab as u32 + 1];
+            stage.world.epoch += 1;
+            run(&rig, stage, 1);
+            stage.world.moved.clear();
+        };
+        // Pixels with less than a twentieth of the mean light.
+        let black = |stage: &Stage, name: &str| {
+            let lux: Vec<f32> = lux(&rig, stage, name).iter().map(|l| l.dot(LUMA)).collect();
+            let mean = lux.iter().sum::<f32>() / lux.len() as f32;
+            lux.iter().filter(|l| **l < mean * 0.05).count()
+        };
+        stage.settle(&rig);
+        // Far away for a start, so that it is known how many pixels are dark without it.
+        lift(&mut stage, 40.0);
+        bake(&rig, &mut stage);
+        let before = black(&stage, "never_hidden");
+        lift(&mut stage, 0.0);
+        bake(&rig, &mut stage);
+        lift(&mut stage, 40.0);
+        let first = black(&stage, "just_gone");
+        bake(&rig, &mut stage);
+        run(&rig, &mut stage, 60);
+        let later = black(&stage, "long_gone");
+        // Up and down for longer than the probes follow it.
+        let mut most = 0;
+        for frame in 0..320u32 {
+            lift(&mut stage, (1.0 - (frame as f32 * 0.08).cos()) * 1.2);
+            if frame > 150 && frame % 10 == 0 {
+                most = most.max(black(&stage, "always_on_the_way"));
+            }
+        }
+        println!("{:6} {before} black pixels, {first} behind what went, {later} later, {most} behind what never rests", rig.name);
+        assert!(first <= before + 5 && later <= before + 5 && most <= before + 40, "{before}, {first}, {later}, {most}");
+    });
+}
+
 /// Whoever puts a model into a room that is lit already doesn't wait for the light of the whole level.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
@@ -1306,7 +1407,17 @@ fn light_on_its_way_is_waited_for() {
 
         let files = Arc::new(Files::default());
         let mut published = start(files.clone());
-        let all = go(&mut published, 5_000);
+        // The lamp is a flame, which flickers for the publisher as well. So no probe keeps its light as that of a fixed lamp.
+        let color = published.world.lights[0].color;
+        let mut all = 0;
+        for frame in 0..5_000 {
+            published.world.lights[0].color = color.map(|c| c * if frame % 2 == 0 { 1.1 } else { 1.0 });
+            all += go(&mut published, 1);
+            if published.passes.gi.probes_left() == 0 {
+                break;
+            }
+        }
+        published.world.lights[0].color = color;
         // The first light of a probe takes 20 frames to come in.
         run(&rig, &mut published, 30);
         // The light, and the list of the lamps it was found with.
@@ -1571,7 +1682,7 @@ fn each_volume_keeps_its_own_light() {
 
         let mut stage = start(&paper, &|_| ());
         let (all, _) = go(&mut stage);
-        let [left, right] = [0, 1].map(|at| light(&stage, at));
+        let [mut left, right] = [0, 1].map(|at| light(&stage, at));
         assert_eq!(files_now(), 2);
 
         // A lamp in the left room.
@@ -1594,12 +1705,17 @@ fn each_volume_keeps_its_own_light() {
         assert!(light(&stage, 0) == left_moved);
         assert_eq!(files_now(), 4);
 
-        // The lamp goes back to where there is light for it.
+        // The lamp goes back to where there is light for it. That was kept when the volume in the right room was another one, which
+        // the probes outside of the left room see too, so those look again. In the room not a bit is different.
         stage.world.lights[0].position[0] += 1.0;
         let (back, _) = go(&mut stage);
-        let out = outside(&stage, 1).len() as u32;
-        println!("{:6} {back} faces for the lamp back at its place, {out} probes of the other room are outside", rig.name);
-        assert!(back <= 2 * 384 + out * crate::capture::FACES * 4 && light(&stage, 0) == left, "{back} faces, {out} probes outside");
+        let out_left = outside(&stage, 0);
+        let out = (outside(&stage, 1).len() + out_left.len()) as u32;
+        println!("{:6} {back} faces for the lamp back at its place, {out} probes are outside of their rooms", rig.name);
+        assert!(back <= 2 * 384 + out * crate::capture::FACES * 4, "{back} faces, {out} probes outside");
+        let first = std::mem::replace(&mut left, light(&stage, 0));
+        let others = left.1.iter().zip(&first.1).filter(|(new, old)| new != old && !out_left.contains(&new.0)).count();
+        assert_eq!(others, 0, "of {} in the room have other light", left.1.len());
 
         // The next program begins with all of it, and one in which the right room has a box more draws only what sees it.
         let mut stage = start(&paper, &finer);

@@ -15,6 +15,9 @@ struct Found {
     pixel: vec2<f32>,                 // where it ends
     way: f32,                         // metres from its start
     share: f32,                       // how much of it is known, 0 for a ray that found nothing
+    /// How sure it is that there is something at its end at all, if only what hides it, which `pixel` shows then. 0 for a ray
+    /// that went off into the open or left the screen.
+    hidden: f32,
 }
 
 /// Level 0 is the depth image. A pixel is in cell `pixel >> level`.
@@ -29,7 +32,7 @@ fn metres_of(z: f32) -> f32 {
 
 /// `start` is relative to the camera, and `way` has the length 1.
 fn trace(start: vec3<f32>, way: vec3<f32>) -> Found {
-    let nothing = Found(vec2<f32>(0.0), 0.0, 0.0);
+    var nothing = Found(vec2<f32>(0.0), 0.0, 0.0, 0.0);
     if all(textureDimensions(near_depth) == vec2<u32>(1u)) { return nothing; }
     let a = view.view_proj * vec4<f32>(start, 1.0);
     let b = view.view_proj * vec4<f32>(way, 0.0);
@@ -68,6 +71,7 @@ fn trace(start: vec3<f32>, way: vec3<f32>) -> Found {
         let there = near_at(vec2<i32>(cell), level);
         let z_out = origin.z + d.z * out;
         if min(here.z, z_out) > there {
+            nothing.hidden = 0.0;
             t = out + 0.01 / longest;
             level = min(level + 1, top);
             continue;
@@ -89,7 +93,13 @@ fn trace(start: vec3<f32>, way: vec3<f32>) -> Found {
             // So does what comes back towards the eye: the screen shows the other side of the things on that way.
             // And what passes just behind the edge of something, or its mirror image would be torn there.
             let share = smoothstep(0.0, 0.1, min(border.x, border.y)) * (1.0 - smoothstep(0.3, 0.8, back)) * (1.0 - smoothstep(0.2, 1.0, behind_it));
-            return Found(at, length(hit.xyz / hit.w - start), share);
+            return Found(at, length(hit.xyz / hit.w - start), share, smoothstep(0.0, 0.1, min(border.x, border.y)));
+        }
+        if nothing.hidden == 0.0 {
+            // Here it goes behind something. A little further in, as an edge has light of both sides in it.
+            nothing.pixel = clamp(here.xy + d.xy * (3.0 / longest), vec2<f32>(0.5), size - 0.5);
+            let border = min(nothing.pixel, size - nothing.pixel) / size;
+            nothing.hidden = max(smoothstep(0.0, 0.1, min(border.x, border.y)), 1.0e-3);
         }
         t = out + 0.01 / longest;
         level = 1;

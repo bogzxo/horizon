@@ -2,7 +2,7 @@
 
 use bytemuck::Zeroable;
 use glam::{Mat4, Quat, Vec2, Vec3};
-use horizon_nanite::gpu::{GpuView, GpuWind, VIEW_COARSER_LEAVES, VIEW_HZB_VALID, VIEW_NO_OCCLUSION, VIEW_ORTHO};
+use horizon_nanite::gpu::{GpuView, GpuWind, VIEW_COARSER_LEAVES, VIEW_HZB_VALID, VIEW_NO_OCCLUSION, VIEW_ORTHO, VIEW_TRAVEL_SHIFT};
 
 use crate::{Camera, DebugView, Projection3D, View3D};
 
@@ -156,8 +156,6 @@ pub fn gpu_view(view: &View3D, inputs: &ViewInputs) -> GpuView {
     }
 }
 
-/// As in common.wgsl.
-const VIEW_TRAVEL_SHIFT: u32 = 24;
 /// Frames times metres a frame that a camera is taken to go on as it went, see [`LOOK_AHEAD`](crate::trial::LOOK_AHEAD). A
 /// camera that is suddenly somewhere else and doesn't say `cut` only looks this many metres ahead.
 const MOST_TRAVEL: f32 = 30.0;
@@ -209,7 +207,8 @@ mod tests {
 
     #[test]
     fn only_a_camera_that_moves_looks_ahead() {
-        let camera = cameras()[0];
+        // Far from the middle of the world 0.1 m would be rounded.
+        let camera = Camera { position: Vec3::ZERO, ..cameras()[0] };
         let looks = |by: f32, cut: bool| {
             let previous = Camera { position: camera.position - Vec3::X * by, ..camera };
             travel(&View3D { camera, previous, cut, ..Default::default() })

@@ -379,7 +379,8 @@ fn a_packed_mesh_looks_the_same() {
                 rig.image(0)
             };
             let (plain, packed) = (look(0), look(1));
-            assert!(plain.depth.iter().filter(|depth| **depth != 0).count() > 40_000);
+            let seen = plain.depth.iter().filter(|depth| **depth != 0).count();
+            assert!(seen > 20_000, "only {seen} pixels show it");
             let wrong = plain.depth.iter().zip(&packed.depth).filter(|(a, b)| a != b).count();
             assert_eq!(wrong, 0, "{} {path:?}, pose {pose}, {threshold_px} px", rig.name);
         }

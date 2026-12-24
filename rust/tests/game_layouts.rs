@@ -354,9 +354,9 @@ stack menu {
     anchor: top_left,
     padding: 10,
     spacing: 10,
-    button play { text: "Play", size: 200x40, on_pressed: "play" },
+    button play { label: "Play", size: 200x40, on_pressed: "play" },
     toggle sound { label: "Sound", size: 200x40, on_changed: "sound" },
-    button mute { text: "Nobody hears this", size: 200x40 },
+    button mute { label: "Nobody hears this", size: 200x40 },
     label coins { text: $"COINS {scene.Hero.stats.coins}" },
 }
 "#;

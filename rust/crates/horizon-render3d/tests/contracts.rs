@@ -124,9 +124,9 @@ fn gpu_constants_match_wgsl() {
     }
     macro_rules! constants { ($($name:ident),* $(,)?) => { [$((stringify!($name), gpu::$name)),*] } }
     let rust = constants![
-        NONE, VIEW_ORTHO, VIEW_HZB_VALID, VIEW_NO_OCCLUSION, VIEW_COARSER_LEAVES, INSTANCE_VISIBLE, INSTANCE_MIRRORED, INSTANCE_NO_CONE,
+        NONE, VIEW_ORTHO, VIEW_HZB_VALID, VIEW_NO_OCCLUSION, VIEW_COARSER_LEAVES, VIEW_TRAVEL_SHIFT, INSTANCE_VISIBLE, INSTANCE_MIRRORED, INSTANCE_NO_CONE,
         INSTANCE_FORCE_MASKED, INSTANCE_NO_SHADOW, INSTANCE_NO_HOLES, INSTANCE_GLASS, INSTANCE_LEAVES, INSTANCE_SWAYS, INSTANCE_SLOW, INSTANCE_PHASE_SHIFT, INSTANCE_TURN_SHIFT, CLUSTER_SWAYS, CLUSTER_BONES, SWAY_SHIFT, ROOM_SHIFT, INSTANCE_COARSER_SHIFT, INSTANCE_PART,
-        INSTANCE_WHOLE, CLUSTER_MASKED, CLUSTER_BRICKS, CLUSTER_FADES, CLUSTER_NEAR_FADES, CLUSTER_ONE_SLOT, PLACE_SHIFT, PAGE_WORDS, MAX_TRIANGLES, QUEUE_CAP, CLUSTER_CAP, VISIBLE_CAP, REQUEST_CAP,
+        INSTANCE_WHOLE, CLUSTER_MASKED, CLUSTER_BRICKS, CLUSTER_FADES, CLUSTER_NEAR_FADES, CLUSTER_ONE_SLOT, PLACE_SHIFT, PAGE_WORDS, MAX_TRIANGLES, QUEUE_CAP, CLUSTER_CAP, VISIBLE_CAP, REQUEST_CAP, REQUEST_AHEAD,
         C_NODES_P1, C_NODES_P2, C_OCCLUDED_INSTANCES, C_CLUSTERS, C_VISIBLE, C_RASTER, C_RASTER_P1, C_OVERFLOW,
         C_REQUESTS, C_TRIANGLES, BIN_OPAQUE, BIN_MASKED, BIN_SOFTWARE,
     ];
@@ -230,7 +230,10 @@ fn check_bindings(pass: &PassDesc, module: &naga::Module, info: &naga::valid::Fu
         let slot = group.iter().find(|e| e.binding == at.binding && e.visibility.contains(stage));
         let slot = slot.unwrap_or_else(|| panic!("{place}, which its layout lacks"));
         let fits = match (&global.space, &module.types[global.ty].inner, &slot.ty) {
-            (AddressSpace::Uniform, _, BindingType::Buffer { ty: BufferBindingType::Uniform, .. }) => true,
+            // Two passes may share the shader and each have a layout of its own, and wgpu refuses one that is too short.
+            (AddressSpace::Uniform, inner, BindingType::Buffer { ty: BufferBindingType::Uniform, min_binding_size, .. }) => {
+                min_binding_size.is_none_or(|least| least.get() >= u64::from(inner.size(module.to_ctx())))
+            }
             (AddressSpace::Storage { access }, _, BindingType::Buffer { ty: BufferBindingType::Storage { read_only }, .. }) => {
                 *read_only != access.contains(naga::StorageAccess::STORE)
             }
@@ -251,12 +254,13 @@ fn check_bindings(pass: &PassDesc, module: &naga::Module, info: &naga::valid::Fu
 /// of the plan has the reasons.
 #[test]
 fn every_loop_of_our_own_shaders_is_known_to_end() {
-    const MAKERS: [&str; 12] = [
+    const MAKERS: [&str; 13] = [
         "cull/mod.rs",
         "gi/mod.rs",
         "glass/mod.rs",
         "light/mod.rs",
         "material/mod.rs",
+        "particles/mod.rs",
         "post/mod.rs",
         "probe/mod.rs",
         "raster/hardware.rs",
@@ -265,7 +269,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "shadow/passes.rs",
         "trial.rs",
     ];
-    const LOOPS: [&str; 88] = [
+    const LOOPS: [&str; 99] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -370,6 +374,21 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = 0u; i < PRIORITIES; i++) {",
         "for (var i = 0u; i < BUCKETS; i++) {",
         "for (var i = 0u; i < RANKS; i++) {",
+        "for (var i = 0u; i < ONE_READ_SUN_BITS; i++) {",
+        "for (var i = index; i < RING * RING; i += 64u) {",
+        "for (var part = 0u; part < 2u; part++) {",
+        "for (var top = 1u; top <= 9u; top++) {",
+        // Down to 1 from there, so it never goes below 0.
+        "for (var step = top; step >= 1u; step--) {",
+        // Counted in the group itself, which has 256 pixels.
+        "for (var from_here = 0u; from_here < many; from_here += 64u) {",
+        "for (var nth = index; nth < count.y; nth += 64u) {",
+        "for (var at = index; at < count.x; at += 64u) {",
+        // The words that a frame's lights take, for four tiles.
+        "for (var i = index; i < long * 4u; i += 64u) {",
+        // Cut to a constant in the lines above.
+        "for (var i = 0u; i < looks; i++) {",
+        "for (var i = 0u; i < steps; i++) {",
         "for (var i = 0u; i < MOST_SLOTS / 32u; i++) {",
         "for (var word = 0u; word < AIM_WORDS; word++) {",
         "for (var word = 0u; word < 8u",
@@ -400,10 +419,10 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
     found.sort();
     assert_eq!(found, MAKERS);
 
-    use horizon_render3d::{cull, gi, glass, light, material, post, probe, raster, shadow};
+    use horizon_render3d::{cull, gi, glass, light, material, particles, post, probe, raster, shadow};
     let of_raster = [raster::mesh::PASSES, raster::vertex::PASSES, raster::software::PASSES, raster::merge::PASSES];
     // Those of the reflections that come after the first four fill the boxes, and they keep their counters.
-    let of_the_rest = [glass::PASSES, material::PASSES, post::PASSES, probe::PASSES.split_at(4).0, shadow::PASSES];
+    let of_the_rest = [glass::PASSES, material::PASSES, particles::PASSES, post::PASSES, probe::PASSES.split_at(4).0, shadow::PASSES];
     let passes = [cull::PASSES, gi::PASSES, light::PASSES].into_iter().chain(of_raster).chain(of_the_rest);
     let mut seen = [false; LOOPS.len()];
     for pass in passes.flatten() {

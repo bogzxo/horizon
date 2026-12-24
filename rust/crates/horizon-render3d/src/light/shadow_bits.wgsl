@@ -52,7 +52,7 @@ const TILE = array<array<vec2<f32>, 3>, 16>(
 const CLOSE_TURNS = array<f32, 16>(0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0);
 /// How many of the lamps that light a pixel most get all of their reads, `soft_lamps` in trial.rs, and whether those look for
 /// what lies close by, `lamp_contact` there.
-const TRIAL_SOFT_LAMPS = 2u;
+const TRIAL_SOFT_LAMPS = 0u;
 const TRIAL_LAMP_CONTACT = 1u;
 /// Whether lighting gets a list of the lamps in each tile, and whether two pixels share the weak lamps, see trial.rs.
 const TRIAL_TILE_LAMPS = 0u;

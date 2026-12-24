@@ -76,6 +76,11 @@ const ASKED: u64 = 8 + PAGES * 8;
 const PATIENCE: u8 = 12;
 /// Stands in a list of probes for one whose answer nobody wants anymore.
 const NOBODY: u32 = u32::MAX;
+/// `IN_DOUBT` in gi.wgsl.
+const IN_DOUBT: f32 = 1.0e6;
+/// Probes in a frame of which it is asked whether what they see of the places around them is still so, and those that say it.
+const DOUBTS: u32 = 64;
+const SAID: usize = 512;
 
 /// `Gather` in gather.wgsl.
 #[repr(C)]
@@ -175,6 +180,8 @@ struct Probe {
     counts: bool,
     /// It has been drawn in this round.
     asked: bool,
+    /// Something around it changed since, or while its faces were drawn, so the answer is about what isn't there anymore.
+    outdated: bool,
     answer: Option<Answer>,
     /// It has been drawn with light since the volume is there.
     lit: bool,
@@ -187,6 +194,9 @@ struct Probe {
     guess: f32,
     /// Somebody has told it that.
     told: bool,
+    /// Something that it sees moved a moment ago or still does. The places behind it are seen by nobody, wherever it is by
+    /// now, and without this they would be black.
+    doubts: bool,
     /// This round isn't its turn.
     skips: bool,
 }
@@ -195,11 +205,11 @@ impl Probe {
     /// Looks for its place from the beginning, whatever it knew. So the place depends on nothing but what stands around it.
     fn look(&mut self) {
         (self.looks, self.waited, self.moves, self.at) = (true, 0, MOVES, BESIDE);
-        (self.left, self.asked, self.answer) = (ROUNDS, false, None);
+        (self.left, self.asked, self.outdated, self.answer) = (ROUNDS, false, false, None);
     }
     /// `far` is what is known of its sight, which it may have although it has no answer.
     fn progress(&self, far: Far) -> Progress {
-        let answer = self.answer;
+        let answer = self.answer.filter(|_| !self.outdated);
         let is = [
             self.looks,
             self.counts,
@@ -234,6 +244,7 @@ impl Probe {
             moves: moves.min(MOVES),
             counts: is(1),
             asked: is(2),
+            outdated: false,
             answer: is(4).then_some(Answer { around: from.around, coarse: is(5), unsure: is(6), spans: is(7) }),
             lit: is(3),
             at: from.at.into(),
@@ -241,12 +252,17 @@ impl Probe {
             change: from.change,
             guess: from.guess.max(0.0),
             told: from.guess >= 0.0,
+            doubts: false,
             skips: false,
         }
     }
     /// Whether it gives all the light it can for now, or none for good.
     fn has_light(&self) -> bool {
         !self.looks && (self.lit || !self.counts)
+    }
+    /// The last number of its place once all of its light is there.
+    fn whole(&self) -> f32 {
+        if self.doubts { IN_DOUBT } else { 1.0 }
     }
     /// Whether it has no light and will get some.
     fn is_dark(&self) -> bool {
@@ -356,6 +372,9 @@ pub struct Work {
     covered: bool,
     /// Those whose first light comes in, and how much of it is there.
     coming: Vec<(u32, f32)>,
+    /// Probes whose doubts are others than the card knows, and the next one that is asked for its doubts.
+    doubting: Vec<u32>,
+    asked_for_doubts: u32,
     /// Frames since the light was another one, and since it began to change.
     rested: u32,
     changing: u32,
@@ -368,6 +387,8 @@ pub struct Work {
     /// Rounds that were added because light still changed.
     added: u32,
     seen: Seen,
+    /// Of the world that was looked at last.
+    epoch: u64,
     /// Faces drawn ahead of this frame.
     faces: u32,
     /// There are too many views to draw any, or the settings allow none.
@@ -447,6 +468,8 @@ impl Work {
             near_ones: false,
             covered: false,
             coming: vec![],
+            doubting: vec![],
+            asked_for_doubts: 0,
             rested: 0,
             changing: 0,
             round: [0; 2],
@@ -454,6 +477,7 @@ impl Work {
             came: 0,
             added: 0,
             seen: Seen::default(),
+            epoch: 0,
             faces: 0,
             rests: false,
             calm: 0,
@@ -548,6 +572,7 @@ impl Work {
         let is_coming = self.take_files(passes, gpu, world);
         self.fade(passes);
         self.come_in(passes, gpu);
+        self.doubt(passes, gpu);
 
         let faces = world.views.iter().map(|view| view.settings.light_probe_faces).max().unwrap_or(0);
         let faces = if self.starting { faces * 4 } else { faces };
@@ -617,6 +642,7 @@ impl Work {
             moves: MOVES,
             counts: false,
             asked: false,
+            outdated: false,
             answer: None,
             lit: false,
             at: BESIDE,
@@ -624,6 +650,7 @@ impl Work {
             change: 0.0,
             guess: 0.0,
             told: false,
+            doubts: false,
             skips: false,
         };
         // Nobody goes on with what was coming in, because all of them get other numbers.
@@ -633,6 +660,7 @@ impl Work {
         let old_field = passes.gi.field.take();
         let old_probes = std::mem::take(&mut self.probes);
         let old_far = std::mem::take(&mut self.far);
+        self.doubting.clear();
         let mut old_books: Vec<_> = std::mem::take(&mut self.books).into_iter().map(Some).collect();
         passes.gi.generations += 1;
         let mut field = Field::new(gpu, passes.gi.generations, grids);
@@ -994,7 +1022,8 @@ impl Work {
         }
         // It goes with the next submission, which is the first that sees the new light.
         if lit && last {
-            let is = if self.probes[index as usize].lit { 1.0 } else { 1.0 / COMES_IN };
+            let probe = &self.probes[index as usize];
+            let is = if probe.lit { probe.whole() } else { 1.0 / COMES_IN };
             gpu.queue.write_buffer(
                 &places,
                 u64::from(index) * 16,
@@ -1110,6 +1139,7 @@ impl Work {
                 continue;
             }
             let Some(answer) = probe.answer.take() else { continue };
+            let outdated = std::mem::take(&mut probe.outdated);
             probe.asked = false;
             drawn.push(index as u32);
             if looking && answer.looks_again(probe.lit, missed) && probe.waited < PATIENCE {
@@ -1118,6 +1148,10 @@ impl Work {
             }
             let spacing = field.grids[probe.grid as usize].step.min_element();
             let verdict = judge(&answer.around, probe.at, spacing, probe.moves > 0);
+            if outdated && verdict != Verdict::Stays {
+                probe.look();
+                continue;
+            }
             match verdict {
                 Verdict::Stays if looking => (probe.looks, probe.counts, probe.waited) = (false, true, 0),
                 Verdict::Stays => {
@@ -1139,7 +1173,7 @@ impl Work {
             }
             // While it looks around, its light is still the one from where it stood.
             if verdict == Verdict::Off || probe.counts && !looking && verdict != Verdict::Stays {
-                probe.counts = false;
+                (probe.counts, probe.doubts) = (false, false);
                 self.coming.retain(|(coming, _)| u64::from(*coming) != index);
                 let is = if verdict == Verdict::Off { 0.0 } else { -1.0 - probe.guess };
                 gpu.queue.write_buffer(&field.places, index * 16, bytemuck::bytes_of(&probe.at.extend(is)));
@@ -1254,7 +1288,7 @@ impl Work {
     /// How much of the light of a probe the views see.
     fn show(&self, passes: &Passes, gpu: &Gpu, index: u32, share: f32) {
         let (Some(field), Some(probe)) = (&passes.gi.field, self.probes.get(index as usize)) else { return };
-        let is = if share < 1.0 { probe.guess.floor() + share } else { 1.0 };
+        let is = if share < 1.0 { probe.guess.floor() + share } else { probe.whole() };
         gpu.queue.write_buffer(&field.places, u64::from(index) * 16 + 12, bytemuck::bytes_of(&is));
     }
 
@@ -1269,6 +1303,36 @@ impl Work {
         self.coming = coming;
         if let Some(field) = &mut passes.gi.field {
             field.guesses = self.starting || !self.coming.is_empty();
+        }
+    }
+
+    /// Says of some probes whether what they see of the places around them can be trusted. It can't from the moment something
+    /// moves until they have been drawn again without it. Those that leave alone what never rests saw it where it was then.
+    fn doubt(&mut self, passes: &Passes, gpu: &Gpu) {
+        let Some(field) = &passes.gi.field else { return };
+        let (balls, count) = (self.stood.on_the_move(), self.probes.len() as u32);
+        for _ in 0..DOUBTS.min(count) {
+            let index = self.asked_for_doubts % count;
+            self.asked_for_doubts = index + 1;
+            let probe = &mut self.probes[index as usize];
+            let place = field.grids[probe.grid as usize].home(index) + probe.at;
+            let far = &self.far[index as usize];
+            let waits = probe.left > 0 || probe.looks || probe.asked || probe.outdated;
+            let is = probe.lit
+                && probe.counts
+                && (probe.doubts && waits || balls.iter().any(|ball| self.tiles.see(far, place, *ball)));
+            if is != probe.doubts {
+                probe.doubts = is;
+                self.doubting.push(index);
+            }
+        }
+        // Those that change in one frame because something large moved can be many.
+        let said = self.doubting.split_off(self.doubting.len().saturating_sub(SAID));
+        for index in said {
+            let shows = self.probes.get(index as usize).is_some_and(|probe| probe.lit && probe.counts);
+            if shows && !self.coming.iter().any(|(coming, _)| *coming == index) {
+                self.show(passes, gpu, index, 1.0);
+            }
         }
     }
 
@@ -1319,11 +1383,14 @@ impl Work {
     /// The things that aren't what they were. `None` means that nobody knows, and that it may be any of them.
     fn movers(&mut self, world: &RenderWorld3D, shapes: &[Shape]) -> Option<Vec<Ball>> {
         let known = self.stood.is_known();
-        let same = world.moved.is_empty() && (!known || world.instances.len() == self.stood.len());
-        if (world.only_marks || same) && !self.stood.has_movers() {
+        // A world that was never drawn may have moved something, or taken it away, that this one doesn't tell of.
+        let tells = world.epoch <= self.epoch.saturating_add(1);
+        self.epoch = world.epoch;
+        let same = tells && world.moved.is_empty() && (!known || world.instances.len() == self.stood.len());
+        if (tells && world.only_marks || same) && !self.stood.has_movers() {
             return Some(vec![]);
         }
-        known.then(|| self.stood.changes(world, shapes))
+        known.then(|| self.stood.changes(world, shapes, tells))
     }
 
     /// Draws probes again when the light or what stands around them is no longer what they saw. Other light is seen by all of
@@ -1419,6 +1486,7 @@ impl Work {
                 balls.as_ref().is_none_or(|balls| balls.iter().any(|ball| self.tiles.see(far, place, *ball)))
             };
             let other_place = sees(&changes.things);
+            probe.outdated |= other_place && (probe.asked || self.current.is_some_and(|(current, _)| current == index));
             if !other_place && !(probe.counts && (changes.sun || sees(&changes.lamps))) {
                 continue;
             }
@@ -1429,6 +1497,11 @@ impl Work {
                 if !probe.counts {
                     (probe.at, probe.looks, probe.waited) = (BESIDE, true, 0);
                 }
+            }
+            // While a scene loads nobody knows what moved, and all of it is drawn anyway.
+            if other_place && changes.things.is_some() && probe.lit && probe.counts && !probe.doubts {
+                probe.doubts = true;
+                self.doubting.push(index);
             }
             (probe.left, any) = (ROUNDS, true);
         }
@@ -1611,6 +1684,7 @@ mod tests {
             moves: 1,
             counts: false,
             asked: true,
+            outdated: false,
             answer: Some(answer),
             lit: true,
             at: Vec3::new(0.1, 0.2, 0.3),
@@ -1618,6 +1692,7 @@ mod tests {
             change: 0.5,
             guess: 40.0,
             told: true,
+            doubts: false,
             skips: false,
         };
         let again = |probe: &Probe| {
@@ -1630,6 +1705,9 @@ mod tests {
         // Nobody will ever get an answer that was on its way when the program ended, so it is drawn again.
         let waits = Probe { answer: None, ..probe };
         assert_eq!(again(&waits), format!("{:?}", Probe { asked: false, ..waits }));
+        // And so is one whose answer is about things that have gone since.
+        let outdated = Probe { outdated: true, ..probe };
+        assert_eq!(again(&outdated), format!("{:?}", Probe { asked: false, answer: None, ..probe }));
     }
 
     #[test]

@@ -177,13 +177,16 @@ fn around(p: Point, pixel: vec2<u32>, layer: u32) -> vec3<f32> {
     if layer == 0u && p.roughness < 0.4 && p.lit.reflected.x > 0.0 {
         let way = reflect(-p.to_eye, p.lit.normal);
         let found = trace(p.position + p.lit.normal * (0.002 + 0.002 * length(p.position)), way);
-        if found.share > 0.0 {
+        // Without probes nobody knows more of what the screen hides than that it isn't the sky, which would stand as bright shreds
+        // between the parts of a mirrored room.
+        let share = select(found.share, max(found.share, found.hidden), textureDimensions(glass_around).x <= 1u);
+        if share > 0.0 {
             let distance = metres_of(textureLoad(depth, vec2<u32>(found.pixel), 0));
             // The smaller levels are only made for glass that is this rough.
             let pixels = select(1.0, max(lobe_pixels(p.roughness, found.way, distance), 1.0), p.roughness >= 0.05);
             let level = min(log2(pixels), f32(textureNumLevels(behind) - 1u));
             let light = textureSampleLevel(behind, smooth_sampler, found.pixel * view.viewport.zw, level).rgb;
-            mirrored = mix(mirrored, light, found.share * (1.0 - smoothstep(0.3, 0.4, p.roughness)));
+            mirrored = mix(mirrored, light, share * (1.0 - smoothstep(0.3, 0.4, p.roughness)));
         }
     }
     return p.lit.diffuse / PI * arriving + p.lit.reflected * mirrored;

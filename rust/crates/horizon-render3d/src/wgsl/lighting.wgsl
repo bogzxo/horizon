@@ -34,6 +34,8 @@ const BRIGHTEST = 60000.0;
 const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
 /// Whether `cs_shadow_bits` lists the lamps of each tile, see trial.rs.
 const TRIAL_TILE_LAMPS = 0u;
+/// Whether one_read.wgsl wrote the bits, `one_read` there: one bit a lamp, and the last four for the sun.
+const TRIAL_ONE_READ = 0u;
 /// Whether the shadow on the other side of a leaf has three reads of its edge in place of sixteen, `leaf_light` there.
 const TRIAL_LEAF_LIGHT = 0u;
 /// The tiles that this pipeline lights, with `light_kinds` there.
@@ -129,7 +131,8 @@ fn four_at(at: vec2<i32>, corner: vec2<i32>, middle: f32, slope: vec2<f32>, off:
     let expected = middle + slope.x * (steps.x + vec4<f32>(0.0, 1.0, 1.0, 0.0)) + slope.y * (steps.y + vec4<f32>(1.0, 1.0, 0.0, 0.0));
     let same = abs(textureGather(depth, nearest, place) - expected) < vec4<f32>(off);
     let first = select(vec4<u32>(0u), textureGather(0, shadow_bits, nearest, place), same);
-    let second = select(vec4<u32>(0u), textureGather(1, shadow_bits, nearest, place), same);
+    var second = first;
+    if TRIAL_ONE_READ == 0u { second = select(vec4<u32>(0u), textureGather(1, shadow_bits, nearest, place), same); }
     return Four(first, second, dot(vec4<f32>(same), vec4<f32>(1.0)));
 }
 /// The bits of the 4 x 4 pixels around one that lie on the same surface.
@@ -147,6 +150,7 @@ fn seen_around(pixel: vec2<u32>, middle: f32) -> Seen {
     let d = four_at(at, vec2<i32>(1, 1), middle, slope, off);
     let count = count_bits(a.first, b.first, c.first, d.first);
     var seen = Seen(count, count, a.pixels + b.pixels + c.pixels + d.pixels);
+    if TRIAL_ONE_READ != 0u { return seen; }
     // The words differ only where a light passes some of the reads of a pixel, which is at the edges of a few lights.
     if any(((a.first ^ a.second) | (b.first ^ b.second) | (c.first ^ c.second) | (d.first ^ d.second)) != vec4<u32>(0u)) {
         seen.second = count_bits(a.second, b.second, c.second, d.second);
@@ -163,7 +167,14 @@ fn count_of(count: Count, slot: u32) -> u32 {
 }
 /// The part of a light that arrives, 0 to 1.
 fn open_to(seen: Seen, slot: u32) -> f32 {
+    if TRIAL_ONE_READ != 0u { return f32(count_of(seen.first, slot)) / max(seen.pixels, 1.0); }
     return f32(count_of(seen.first, slot) + 2u * count_of(seen.second, slot)) / (max(seen.pixels, 1.0) * f32(LAMP_READS));
+}
+
+/// The part of the sun that arrives.
+fn sun_open(seen: Seen) -> f32 {
+    if TRIAL_ONE_READ == 0u { return open_to(seen, LAMP_SUN); }
+    return (open_to(seen, 28u) + open_to(seen, 29u) + open_to(seen, 30u) + open_to(seen, 31u)) * 0.25;
 }
 
 /// Three places of the filter for the other side of a leaf, turned by the noise of the pixel.
@@ -199,7 +210,7 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
     let to_sun = -environment.sun_direction;
     if any(sky_light.sun > vec3<f32>(0.0)) {
         let spread = sqrt(max(1.0 - environment.sun_cos_radius * environment.sun_cos_radius, 0.0));
-        let open = select(1.0, open_to(seen, LAMP_SUN), (environment.flags & SUN_SHADOWS) != 0u);
+        let open = select(1.0, sun_open(seen), (environment.flags & SUN_SHADOWS) != 0u);
         if open > 0.0 {
             sum += answer(p.lit, to_sun, spread) * sky_light.sun * open;
             if keeps_lux { lux_front += clamp(dot(p.lit.normal, to_sun), 0.0, 1.0) * sky_light.sun * open; }

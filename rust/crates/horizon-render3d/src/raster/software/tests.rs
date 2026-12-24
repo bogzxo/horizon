@@ -2,6 +2,7 @@
 
 use glam::{Mat4, Quat, Vec3, Vec4};
 use horizon_graphics::GraphicsDevice;
+use horizon_nanite::NaniteMesh;
 use horizon_nanite::gpu::*;
 
 use super::*;
@@ -532,7 +533,7 @@ fn two_levels_of_bricks_share_the_pixels() {
                 cells.iter().flat_map(|cell| bricks(*cell)).for_each(|(cluster, _)| _ = scene.show(BIN_OPAQUE, bush, cluster));
                 let lists = Lists::hardware(scene).pick(|_, _| true);
                 let mut loaded = bench.load(&lists, HardwareRaster::VertexPulling);
-                bench.tiers().map(|tier| bench.draw(&mut loaded, &view, tier).covered() as f32).collect::<Vec<_>>()
+                bench.tiers().into_iter().map(|tier| bench.draw(&mut loaded, &view, tier).covered() as f32).collect::<Vec<_>>()
             };
             let [both, other, coarser, finer] =
                 [(&[coarse, fine][..], fade), (&[fine], fade), (&[coarse], 0.0), (&[fine], 0.0)].map(&mut draw);
@@ -582,7 +583,7 @@ fn bricks_and_triangles_share_the_pixels() {
                 let lists = Lists::hardware(scene).pick(|_, _| true);
                 let lists = if compute { lists.split_leaves(&view, f32::MAX) } else { lists };
                 let mut loaded = bench.load(&lists, HardwareRaster::VertexPulling);
-                bench.tiers().map(|tier| bench.draw(&mut loaded, &view, tier).covered() as f32).collect::<Vec<_>>()
+                bench.tiers().into_iter().map(|tier| bench.draw(&mut loaded, &view, tier).covered() as f32).collect::<Vec<_>>()
             };
             let [both, near, far, finer] =
                 [(true, true, fade), (false, true, fade), (true, false, 0.0), (false, true, 0.0)].map(&mut draw);

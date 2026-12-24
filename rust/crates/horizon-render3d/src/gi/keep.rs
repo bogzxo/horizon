@@ -411,7 +411,7 @@ mod tests {
         // Light that was found with other shadows isn't taken for this one, also not by a game that looks for the nearest.
         let with = |switches: &str| name_with(&volume, &noon, &[], switches);
         assert_eq!(first, with(""));
-        let other = ["soft_lamps=0", "soft_lamps=1", "leaf_light=1"].map(with);
+        let other = ["soft_lamps=2", "soft_lamps=1", "leaf_light=1"].map(with);
         assert!(other.iter().all(|other| super::super::nearest_light(&first, [&other[..]]).is_none()));
         assert_eq!(super::super::nearest_light(&other[0], [&other[1][..], &other[2][..]]), None);
     }

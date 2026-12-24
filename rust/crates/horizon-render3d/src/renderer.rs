@@ -970,9 +970,9 @@ fn cs_pick() {
         let data = cluster_data(item.cluster);
         let v = triangle(item.cluster, data, seen.y).vertices;
         let world = instances[item.instance].world;
-        let a = to_world(world, position(data, v.x)) - view.camera_pos;
-        let b = to_world(world, position(data, v.y)) - view.camera_pos;
-        let c = to_world(world, position(data, v.z)) - view.camera_pos;
+        let a = to_world(world, position(item.cluster, data, v.x)) - view.camera_pos;
+        let b = to_world(world, position(item.cluster, data, v.y)) - view.camera_pos;
+        let c = to_world(world, position(item.cluster, data, v.z)) - view.camera_pos;
         let ndc = (vec2<f32>(ask.pixel) + 0.5) * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
         let near = unproject(ndc, 1.0);
         let along = unproject(ndc, 0.5) - near;
@@ -1199,9 +1199,9 @@ fn fs_paint(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
         let data = cluster_data(item.cluster);
         let t = triangle(item.cluster, data, seen.y);
         let i = instances[item.instance];
-        let a = to_world(i.world, position(data, t.vertices.x));
-        let b = to_world(i.world, position(data, t.vertices.y));
-        let c = to_world(i.world, position(data, t.vertices.z));
+        let a = to_world(i.world, position(item.cluster, data, t.vertices.x));
+        let b = to_world(i.world, position(item.cluster, data, t.vertices.y));
+        let c = to_world(i.world, position(item.cluster, data, t.vertices.z));
         var normal = normalize(cross(b - a, c - a));
         if dot(normal, a - view.camera_pos) > 0.0 && (view.flags & VIEW_ORTHO) == 0u { normal = -normal; }
         color = color_of(item.cluster * 64u + item.instance) * under_the_sun(normal);

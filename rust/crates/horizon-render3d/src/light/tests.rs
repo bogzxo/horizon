@@ -936,7 +936,7 @@ fn tiles_that_need_less_look_the_same() {
             println!("{} tile_lamps {lamps}: {off} of {} px are others", rig.name, long.len());
             assert_eq!(off, 0);
         }
-        [&LIGHT_KINDS, &PLAIN_TILES, &TILE_LAMPS].map(|switch| switch.set(switch.usual));
+        [&LIGHT_KINDS, &PLAIN_TILES, &TILE_LAMPS].into_iter().for_each(|switch| switch.set(switch.usual));
     });
 }
 
@@ -945,7 +945,7 @@ fn tiles_that_need_less_look_the_same() {
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn light_in_turns_looks_the_same() {
-    use crate::trial::{LIGHT_TURNS, SOFT_TILES, TILE_LAMPS};
+    use crate::trial::{LIGHT_TURNS, SOFT_LAMPS, SOFT_TILES, TILE_LAMPS};
     const LUMA: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
     Rig::each(module_path!(), "light_in_turns_looks_the_same", |rig| {
         // The picture at rest, that after a lamp has moved, and the last one of a walk.
@@ -980,6 +980,8 @@ fn light_in_turns_looks_the_same() {
             }
             [rest, brighter, stage.shoot(&rig).hdr]
         };
+        // Soft edges have the most to go wrong.
+        SOFT_LAMPS.set(2.0);
         let all = shoot(0.0, 0.0, 0.0);
         for (turns, soft, tiles) in [(0.0, 1.0, 0.0), (2.0, 0.0, 0.0), (4.0, 0.0, 0.0), (8.0, 0.0, 0.0), (4.0, 1.0, 1.0)] {
             let some = shoot(turns, soft, tiles);
@@ -993,7 +995,7 @@ fn light_in_turns_looks_the_same() {
                 assert!(most < 0.08 && whole < 0.02, "{what}: {most} {whole}");
             }
         }
-        [&LIGHT_TURNS, &SOFT_TILES, &TILE_LAMPS].map(|switch| switch.set(switch.usual));
+        [&LIGHT_TURNS, &SOFT_LAMPS, &SOFT_TILES, &TILE_LAMPS].into_iter().for_each(|switch| switch.set(switch.usual));
     });
 }
 
@@ -1329,7 +1331,7 @@ fn lights_that_meet_have_different_bits() {
     let mut spheres: Vec<[f32; 4]> = (0..400).map(|_| [random.unit() * 90.0, random.unit() * 4.0, random.unit() * 90.0, 6.0]).collect();
     spheres[7][3] = -1.0;
     let mut slots = vec![];
-    assign_slots(&spheres, &mut slots);
+    assign_slots(&spheres, LAMP_SUN, &mut slots);
     assert_eq!(slots[7], LAMP_OPEN);
     for (i, a) in spheres.iter().enumerate() {
         for (j, b) in spheres.iter().enumerate().take(i).filter(|(j, _)| slots[*j] < LAMP_SUN && slots[i] < LAMP_SUN) {
@@ -1338,7 +1340,7 @@ fn lights_that_meet_have_different_bits() {
         }
     }
     assert!(slots.iter().filter(|s| **s == LAMP_ALONE).count() < 40, "{slots:?}");
-    assign_slots(&[[0.0, 0.0, 0.0, 1.0]; 40], &mut slots);
+    assign_slots(&[[0.0, 0.0, 0.0, 1.0]; 40], LAMP_SUN, &mut slots);
     assert_eq!(slots[..31], (0..31).collect::<Vec<_>>()[..]);
     assert_eq!(slots[31..], [LAMP_ALONE; 9]);
 }
