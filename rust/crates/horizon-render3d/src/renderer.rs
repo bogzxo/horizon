@@ -554,6 +554,12 @@ struct Pressure {
     heap: f32,
     /// Frames in a row in which pages were missing and the heap had no room.
     starved: u32,
+    /// `heap` and the pages in use when it last began to fall. It is forgotten once that has turned out well.
+    from: Option<(f32, u32)>,
+    /// The same of a time when it turned out badly: with a finer picture than this, pages were missing again.
+    floor: Option<(f32, u32)>,
+    /// Frames in a row in which `heap` stayed as it was and nothing was missing.
+    calm: u32,
     /// Frames whose counts still are of something else than what is shown.
     old: u32,
     /// How full the fullest list was the last time.
@@ -562,7 +568,7 @@ struct Pressure {
 
 impl Default for Pressure {
     fn default() -> Self {
-        Self { lists: 1.0, heap: 1.0, starved: 0, old: 0, before: 0.0 }
+        Self { lists: 1.0, heap: 1.0, starved: 0, from: None, floor: None, calm: 0, old: 0, before: 0.0 }
     }
 }
 
@@ -573,6 +579,8 @@ impl Pressure {
     /// The part of the heap that may be free without anything getting finer. Where the error comes to rest it lies
     /// between none and this, so a still picture asks for nothing.
     const SPARE: f32 = 0.2;
+    /// Frames after which it is sure that everything fits. Shadows are drawn a few at a time, so they ask late.
+    const CALM: u32 = 120;
     /// More would leave nothing but the roots.
     const MOST: f32 = 64.0;
     /// Frames from a picture to its counts.
@@ -597,7 +605,14 @@ impl Pressure {
     }
 
     /// `missing` pages were asked for and aren't there, and `free` of the `most` that the heap can have are not in use.
+    ///
+    /// What a scene needs doesn't fall evenly with the error. Many meshes of a kind change their level at nearly the same one,
+    /// and shadows that are drawn no longer use their pages. So more than [`SPARE`](Self::SPARE) can be free with one error and
+    /// far too little with the next finer one, and a still picture would go to and fro between them for ever. Whoever has
+    /// tried that once stays at the coarser one until less is in use than when it was tried.
     fn update_heap(&mut self, missing: u32, free: u32, most: u32) {
+        let used = most.saturating_sub(free);
+        let before = self.heap;
         let is_short = missing > 0 && free == 0;
         self.starved = if is_short { self.starved + 1 } else { 0 };
         let most = most.max(1) as f32;
@@ -605,11 +620,25 @@ impl Pressure {
         // An answer comes some frames late, and a page counts as in use for some more, so each step is a small part of
         // the way.
         if self.starved >= Self::STARVED {
+            if self.starved == Self::STARVED {
+                self.floor = self.from.take().filter(|(error, _)| self.heap < *error);
+            }
             self.heap *= (1.0 + missing as f32 / most).powf(0.05).max(1.002);
         } else if spare > 0.0 {
-            self.heap /= 1.002 + 0.02 * spare;
+            // At the floor a tenth less in use says that something else is in view.
+            let is_less = |then: u32| u64::from(used) * 10 < u64::from(then) * 9;
+            self.floor = self.floor.filter(|(error, then)| self.heap > *error || !is_less(*then));
+            let least = self.floor.map_or(1.0, |(error, _)| error);
+            if self.heap > least {
+                self.from.get_or_insert((self.heap, used));
+                self.heap = (self.heap / (1.002 + 0.02 * spare)).max(least);
+            }
         }
         self.heap = self.heap.clamp(1.0, Self::MOST);
+        self.calm = if missing == 0 && self.heap == before { self.calm + 1 } else { 0 };
+        if self.calm >= Self::CALM {
+            self.from = None;
+        }
     }
 
     /// `fullest` is how full the fullest list was.
@@ -1528,6 +1557,48 @@ mod tests {
                 (0..1_500).for_each(|_| pressure.update_heap(0, 900, 1_000));
                 assert_eq!(pressure.coarser(), 1.0, "{what}");
             }
+        }
+    }
+
+    /// Many meshes of a kind change their level with the same error, and shadows use their pages only while they are drawn. With
+    /// one error a lot is free then, and with the next finer one far too little.
+    #[test]
+    fn a_still_picture_comes_to_rest_where_a_little_finer_would_need_far_more() {
+        const MOST: f32 = 1_000.0;
+        // What is wanted with an error that has been the same for so many frames, in parts of the heap.
+        let jumps: [(&str, fn(f32, u32) -> f32); 4] = [
+            ("all at once", |error, _| if error < 2.0 { 1.5 } else { 0.7 }),
+            ("a small step to far less", |error, _| if error < 1.3 { 2.0 } else { 0.5 }),
+            ("halves", |error, _| 3.0 / error.log2().floor().exp2()),
+            ("shadows that are drawn once", |error, frames| if frames < 200 { 1.9 / error } else { 0.95 / error }),
+        ];
+        for (what, wanted) in jumps {
+            let mut pressure = Pressure::default();
+            let mut used = std::collections::VecDeque::from([0.0f32; 11]);
+            let (mut there, mut late, mut errors, mut missing) = (0.0f32, [0u32; 3], vec![], vec![]);
+            let (mut same, mut last) = (0, 0.0);
+            for _ in 0..3_000 {
+                same = if pressure.coarser() == last { same + 1 } else { 0 };
+                last = pressure.coarser();
+                let wanted = wanted(last, same) * MOST;
+                let free = MOST - used.iter().copied().fold(0.0, f32::max);
+                there = if wanted > there { there + (wanted - there).min(free).min(32.0) } else { wanted };
+                used.pop_front();
+                used.push_back(there);
+                late = [late[1], late[2], (wanted - there).round() as u32];
+                let free = MOST - used.iter().copied().fold(0.0, f32::max);
+                pressure.update_heap(late[0], free as u32, MOST as u32);
+                errors.push(pressure.coarser());
+                missing.push(late[2]);
+            }
+            let there = missing.iter().rposition(|m| *m > 0).unwrap() + 1;
+            println!("{what}: nothing missing after {there} frames, error {:.2} times", errors[2_999]);
+            assert!(there < 1_000, "{what}: pages are missing until frame {there}");
+            assert!(errors[1_500..].iter().all(|e| *e == errors[2_999]), "{what}: the error still moves");
+            assert!(errors[2_999] < 4.5, "{what}: {} is too coarse", errors[2_999]);
+            // The camera turns to a wall.
+            (0..1_500).for_each(|_| pressure.update_heap(0, 900, 1_000));
+            assert_eq!(pressure.coarser(), 1.0, "{what}");
         }
     }
 
