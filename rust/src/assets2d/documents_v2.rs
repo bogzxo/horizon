@@ -697,6 +697,7 @@ impl Resolved {
         if let [key] = path {
             not_of_an_entity(key)?;
             refused(Some(EngineFields::of_entity(in_3d)), key)?;
+            super::documents::check_pose(key, &value, in_3d)?;
             return put_path(&mut self.fields, &[*key], value);
         }
         if let Some(child) = self.child_mut(path[0]) {
@@ -1435,7 +1436,8 @@ entity Character {
             ("z_offset: 1", "'z_offset'"),
         ] {
             let error = read(fields).unwrap_err();
-            assert!(error.contains("'Box'") && error.contains(says), "{error}");
+            // A value that can't be is found where it is written, and a name that isn't there in the entity.
+            assert!((error.starts_with("1:") || error.contains("'Box'")) && error.contains(says), "{error}");
         }
         let spec = read("Transform3D pose { at: (1, 2, 3), scale: (2, 2, 2) }").unwrap();
         assert!(spec.entities[0].components.is_empty());

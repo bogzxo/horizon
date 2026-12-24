@@ -212,7 +212,7 @@ impl GameplayHost {
                 assert!(now == shown && local.rotation == shadow.rotation, "a script sees '{name}' where it was");
             }
             for comp in &view.comps {
-                let same = self.registry.component_unchanged(world, *id, comp.ty.slot, &comp.shadow);
+                let same = self.registry.component_unchanged(world, *id, comp.ty.slot, comp.nth, &comp.shadow);
                 assert_ne!(same, Some(false), "a script sees {} of '{name}' as it was", comp.field);
             }
         }

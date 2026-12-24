@@ -94,9 +94,10 @@ impl Transform3DSpec {
                 "size" => return Err("a 3D entity has no 'size'. A block or a collider has one".into()),
                 _ => return Err(format!("a 3D entity has no '{name}'")),
             };
-            let numbers = read_vec3(value).map_err(|error| format!("'{name}': {error}"))?;
+            let shown = if name == "pos" { "at" } else { name };
+            let numbers = read_vec3(value).map_err(|error| format!("'{shown}': {error}"))?;
             if !numbers.is_finite() {
-                return Err(format!("'{name}' is not finite"));
+                return Err(format!("'{shown}' is not finite"));
             }
             *field = Some(numbers);
         }
@@ -321,6 +322,15 @@ fn parse_transform(object: &[(String, Value)]) -> Result<TransformSpec, String> 
         read.map_err(|error| format!("'{}': {error}", if name == "pos" { "at" } else { name }))?;
     }
     Ok(spec)
+}
+
+/// Whether `value` can be a part of the pose of an entity, for whoever knows where it is written.
+pub(super) fn check_pose(name: &str, value: &Value, in_3d: bool) -> Result<(), String> {
+    if !matches!(name, "at" | "rotation" | "size" | "scale" | "origin" | "z_offset") {
+        return Ok(());
+    }
+    let own = [(if name == "at" { "pos" } else { name }.to_owned(), value.clone())];
+    if in_3d { Transform3DSpec::parse(&own).map(drop) } else { parse_transform(&own).map(drop) }
 }
 
 impl EntitySpec {

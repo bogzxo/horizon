@@ -1005,9 +1005,10 @@ fn a_script_lets_a_figure_fall_and_get_up() {
     };
     (0..4).for_each(|_| game.step());
     assert!(head(&game).abs_diff_eq(Vec3::Y * 1.5, 1e-4), "{}", head(&game));
-    (0..90).for_each(|_| game.step());
-    assert!(head(&game).y < 0.5 && head(&game).z > 0.3, "it lies where it was pushed: {}", head(&game));
-    (0..410).for_each(|_| game.step());
+    (0..55).for_each(|_| game.step());
+    // The push went to its hips, so they left and the head came down behind them.
+    assert!(head(&game).y < 0.2 && head(&game).z < -0.3, "it lies where it fell: {}", head(&game));
+    (0..445).for_each(|_| game.step());
     assert!(game.text("seen").ends_with(" false false"), "{}", game.text("seen"));
     assert!(head(&game).abs_diff_eq(Vec3::Y * 1.5, 1e-4), "{}", head(&game));
     assert_eq!(game.host.take_output(), "");

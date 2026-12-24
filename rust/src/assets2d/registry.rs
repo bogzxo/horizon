@@ -1300,7 +1300,7 @@ impl Registry {
         id: EntityId,
         type_name: &str,
     ) -> Option<Vec<(String, Value)>> {
-        self.read_component_at(world, id, self.component_index(type_name).ok()?)
+        self.read_component_at(world, id, self.component_index(type_name).ok()?, 0)
     }
 
     /// Where the type `type_name` means is kept, for a caller that reads it every tick and
@@ -1310,18 +1310,21 @@ impl Registry {
         self.component_index(type_name).ok()
     }
 
-    /// [`read_component`](Self::read_component) by [`component_slot`](Self::component_slot).
+    /// [`read_component`](Self::read_component) by [`component_slot`](Self::component_slot), of the component of that
+    /// type that `nth` says, counted from 0 in the order the document has them.
     pub(crate) fn read_component_at(
         &self,
         world: &World,
         id: EntityId,
         slot: usize,
+        nth: usize,
     ) -> Option<Vec<(String, Value)>> {
         let component = self.components.get(slot)?;
         world
             .entity(id)?
             .component_ids()
-            .find_map(|cid| component.read(world, id, cid))
+            .filter_map(|cid| component.read(world, id, cid))
+            .nth(nth)
     }
 
     /// Whether [`read_component_at`](Self::read_component_at) would give `last` again. It makes
@@ -1332,13 +1335,15 @@ impl Registry {
         world: &World,
         id: EntityId,
         slot: usize,
+        nth: usize,
         last: &Props,
     ) -> Option<bool> {
         let component = self.components.get(slot)?;
         world
             .entity(id)?
             .component_ids()
-            .find_map(|cid| component.unchanged(world, id, cid, last))
+            .filter_map(|cid| component.unchanged(world, id, cid, last))
+            .nth(nth)
     }
 
     /// Brings what [`read_component_at`](Self::read_component_at) gave earlier up to date and tells `changed` of
@@ -1349,11 +1354,17 @@ impl Registry {
         world: &World,
         id: EntityId,
         slot: usize,
+        nth: usize,
         last: &mut Props,
         changed: &mut dyn FnMut(&str, &Value),
     ) -> bool {
         let (Some(component), Some(entity)) = (self.components.get(slot), world.entity(id)) else { return false };
-        entity.component_ids().any(|cid| component.reread(world, cid, last, changed))
+        let mut all = entity.component_ids();
+        if nth == 0 {
+            return all.any(|cid| component.reread(world, cid, last, changed));
+        }
+        let which = all.filter(|cid| component.unchanged(world, id, *cid, &[]).is_some()).nth(nth);
+        which.is_some_and(|cid| component.reread(world, cid, last, changed))
     }
 
     /// Sets one property of the first component of `type_name` on `id`.
@@ -1470,7 +1481,7 @@ mod tests {
         let written = registry.read_component(&world, id, "Lamp").unwrap();
         assert_eq!(horizon_hidl::write_value(&written[0].1), "0.1deg");
         let slot = registry.component_index("Lamp").unwrap();
-        assert_eq!(registry.component_unchanged(&world, id, slot, &written), Some(true));
+        assert_eq!(registry.component_unchanged(&world, id, slot, 0, &written), Some(true));
     }
 
     #[test]
@@ -1498,7 +1509,7 @@ mod tests {
         let written = registry.read_component(&world, id, "Lamp").unwrap();
         assert!(written.iter().zip(&authored).all(|((_, a), (_, b))| a == b), "{written:?}");
         let slot = registry.component_index("Lamp").unwrap();
-        assert_eq!(registry.component_unchanged(&world, id, slot, &written), Some(true));
+        assert_eq!(registry.component_unchanged(&world, id, slot, 0, &written), Some(true));
 
         let mut set = |name: &str, value| registry.set_property(&mut world, id, "Lamp", name, &value);
         for numbers in [vec![1.0, 2.0], vec![1.0; 4]] {
@@ -1506,7 +1517,7 @@ mod tests {
         }
         assert!(set("model", Value::Number(1.0)).is_err());
         set("turn", Value::Vector(vec![0.0, 180.0, 0.0])).unwrap();
-        assert_eq!(registry.component_unchanged(&world, id, slot, &written), Some(false));
+        assert_eq!(registry.component_unchanged(&world, id, slot, 0, &written), Some(false));
         assert_eq!(world.get::<Lamp>(id).unwrap().turn, Vec3::new(0.0, 180.0, 0.0));
     }
 
@@ -1521,13 +1532,13 @@ mod tests {
         let slot = registry.component_index("Lamp").unwrap();
         let mut known = registry.read_component(&world, id, "Lamp").unwrap();
         known.push(("Enabled".into(), Value::Bool(true)));
-        assert_eq!(registry.component_unchanged(&world, id, slot, &known), Some(true));
+        assert_eq!(registry.component_unchanged(&world, id, slot, 0, &known), Some(true));
 
         registry.set_property(&mut world, id, "Lamp", "enabled", &Value::Bool(false)).unwrap();
         assert_eq!(world.is_enabled(lamp), Some(false));
-        assert_eq!(registry.component_unchanged(&world, id, slot, &known), Some(false));
+        assert_eq!(registry.component_unchanged(&world, id, slot, 0, &known), Some(false));
         let mut told = Vec::new();
-        assert!(registry.reread_component(&world, id, slot, &mut known, &mut |name, value| {
+        assert!(registry.reread_component(&world, id, slot, 0, &mut known, &mut |name, value| {
             told.push((name.to_owned(), value.clone()));
         }));
         assert_eq!(told, [("Enabled".to_owned(), Value::Bool(false))]);

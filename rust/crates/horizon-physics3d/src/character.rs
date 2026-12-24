@@ -82,6 +82,11 @@ pub struct Character {
 }
 
 impl Character {
+    /// Its feet as seen from the place of its entity, which may stand in the middle of the figure or anywhere else.
+    pub fn feet_from(&self, rotation: Quat) -> Vec3 {
+        self.hull.map_or(Vec3::ZERO, |[_, height, x, y, z]| rotation * Vec3::new(x, y, z) - Vec3::Y * height * 0.5)
+    }
+
     /// Its figure is limp and lies on ground at this height.
     pub fn lie_down(&mut self, feet: f32) {
         self.component.velocity = Vec3::ZERO;
