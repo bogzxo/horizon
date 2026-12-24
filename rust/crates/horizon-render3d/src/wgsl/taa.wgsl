@@ -18,11 +18,14 @@
 
 const BRIGHTEST = 60000.0;
 /// Frames that count, for what stands still, and for what creeps by an eighth of a pixel. Every reading between two pixels
-/// blurs the history. From a pixel a frame on, those that count are the ones in which something came `WAY` pixels far, as
-/// light and shadow glide over what moves.
+/// blurs the history. From a pixel a frame on, those that count are the ones in which something came `TRIAL_WALK_FRAMES`
+/// pixels far, as light and shadow glide over what moves. That is `walk_frames` in trial.rs.
 const STILL = 40.0;
 const CREEPING = 5.0;
-const WAY = 2.0;
+const TRIAL_WALK_FRAMES = 2.0;
+/// Whether the history is read with a filter of 6 x 6 pixels, `sharp_past` there. It keeps fine lines over many frames, where the
+/// one of 4 x 4 blurs them or makes them stand out more and more.
+const TRIAL_SHARP_PAST = 0u;
 /// Pixels that the motions around may differ by until nothing of the history counts.
 const APART = 2.0;
 /// Deviations of the pixels around that the history may be away from their mean.
@@ -113,6 +116,40 @@ fn sharp_history(uv: vec2<f32>, sharp: f32) -> vec3<f32> {
     let sum = up + left + on + right + down;
     return max(sum.rgb / sum.a, vec3<f32>(0.0));
 }
+
+/// A wave of the filter of Lanczos: 1 at 0, and 0 at every other whole number.
+fn wave(x: f32) -> f32 {
+    let turn = max(abs(x), 1.0e-4) * 3.14159265;
+    return sin(turn) / turn;
+}
+fn lanczos(x: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(wave(x.x) * wave(x.x / 3.0), wave(x.y) * wave(x.y / 3.0));
+}
+/// The filter of Lanczos over 6 x 6 pixels, whose corners weigh next to nothing and are left out. The two in the middle of each
+/// row and column are read as one.
+fn sharper_history(uv: vec2<f32>) -> vec3<f32> {
+    let at = uv * view.viewport.xy;
+    let middle = floor(at - 0.5) + 0.5;
+    let f = at - middle;
+    let w0 = lanczos(f + 2.0);
+    let w1 = lanczos(f + 1.0);
+    let w2 = lanczos(f);
+    let w3 = lanczos(f - 1.0);
+    let w4 = lanczos(f - 2.0);
+    let w5 = lanczos(f - 3.0);
+    let w23 = w2 + w3;
+    let p0 = (middle - 2.0) * view.viewport.zw;
+    let p1 = (middle - 1.0) * view.viewport.zw;
+    let p23 = (middle + w3 / w23) * view.viewport.zw;
+    let p4 = (middle + 2.0) * view.viewport.zw;
+    let p5 = (middle + 3.0) * view.viewport.zw;
+    var sum = tap(p23.x, p0.y, w23.x * w0.y) + tap(p23.x, p5.y, w23.x * w5.y);
+    sum += tap(p1.x, p1.y, w1.x * w1.y) + tap(p23.x, p1.y, w23.x * w1.y) + tap(p4.x, p1.y, w4.x * w1.y);
+    sum += tap(p0.x, p23.y, w0.x * w23.y) + tap(p1.x, p23.y, w1.x * w23.y) + tap(p23.x, p23.y, w23.x * w23.y);
+    sum += tap(p4.x, p23.y, w4.x * w23.y) + tap(p5.x, p23.y, w5.x * w23.y);
+    sum += tap(p1.x, p4.y, w1.x * w4.y) + tap(p23.x, p4.y, w23.x * w4.y) + tap(p4.x, p4.y, w4.x * w4.y);
+    return max(sum.rgb / sum.a, vec3<f32>(0.0));
+}
 fn tap(x: f32, y: f32, weight: f32) -> vec4<f32> {
     return vec4<f32>(textureSampleLevel(history, linear, vec2<f32>(x, y), 0.0).rgb, 1.0) * weight;
 }
@@ -170,7 +207,13 @@ fn cs_taa(
     let was = vec2<i32>(before * view.viewport.xy);
     let stored = textureLoad(history, select(was, pixel, still), 0);
     var light = stored.rgb;
-    if !still { light = sharp_history(before, mix(SHARP, SHARP_MOVING, clamp(speed, 0.0, 1.0))); }
+    if !still {
+        if TRIAL_SHARP_PAST != 0u {
+            light = sharper_history(before);
+        } else {
+            light = sharp_history(before, mix(SHARP, SHARP_MOVING, clamp(speed, 0.0, 1.0)));
+        }
+    }
     let old = into_curve(light, exposure);
     var state = unpack_state(stored.a);
     // It comes from off the screen.
@@ -191,8 +234,9 @@ fn cs_taa(
     // The less of the history is left, the fewer frames it stands for. Where something goes past something else, the
     // history beside its edge shows what was behind it a frame ago, somewhere else.
     let apart = length((largest - least) * view.viewport.xy) / APART;
-    let moving = 1.0 + WAY / max(speed, 1.0);
-    let most = mix(mix(mix(STILL, CREEPING, clamp(speed * 8.0, 0.0, 1.0)), moving, clamp(speed, 0.0, 1.0)), 1.0, clamp(apart, 0.0, 1.0));
+    let moving = 1.0 + TRIAL_WALK_FRAMES / max(speed, 1.0);
+    let creeping = max(CREEPING, 1.0 + TRIAL_WALK_FRAMES);
+    let most = mix(mix(mix(STILL, creeping, clamp(speed * 8.0, 0.0, 1.0)), moving, clamp(speed, 0.0, 1.0)), 1.0, clamp(apart, 0.0, 1.0));
     let covered = textureLoad(fresh, min(vec2<u32>(pixel), textureDimensions(fresh) - 1u), 0).r;
     let count = min(state.frames / farthest, most - 1.0) * mix(1.0, TRIAL_PARTICLE_PAST, covered);
 
