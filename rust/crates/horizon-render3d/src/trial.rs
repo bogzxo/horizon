@@ -110,6 +110,13 @@ pub static SUN_TILES: Switch = Switch::new(
     0.0,
     "TRIAL_SUN_TILES",
 );
+pub static LEFT_ROOM: Switch = Switch::new(
+    "left_room",
+    "Shadows of lamps. How many questions the pixels of a tile can leave to all others. Each takes 4 bytes of the memory that they share, and a card runs fewer tiles at once when they take much",
+    [256.0, 1024.0, 256.0],
+    1024.0,
+    "TRIAL_LEFT_ROOM",
+);
 pub static SUN_ONCE: Switch = Switch::new(
     "sun_once",
     "Shadow of the sun. 1 projects the places of a filter together, 0 one by one, as it was. Pixels at an edge may differ",
@@ -434,7 +441,7 @@ pub static PARTICLE_PAST: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 59] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &SUN_ONCE, &UNIFORM_VIEWS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &WIND_STRENGTH,
+pub static ALL: [&Switch; 60] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LEFT_ROOM, &SUN_ONCE, &UNIFORM_VIEWS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &WIND_STRENGTH,
     &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &WALK_FRAMES, &SHARP_PAST, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST];
 
 /// Goes up with each change after which shaders have to be compiled again.
