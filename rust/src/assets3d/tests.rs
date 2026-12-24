@@ -1265,7 +1265,8 @@ fn textures_grow_and_shrink_with_what_is_seen() {
     assert_eq!(sizes(&mut sent), [(0xB000, 2048, 12, 1)]);
     assert_eq!(set.sharper(), [(0xB000, 2)], "two levels more than before");
     assert_eq!((set.handle(near.id), set.handle(far.id)), (0xB000, 0xA001));
-    assert!(set.changed_since(near.id, before) && !set.changed_since(far.id, before));
+    // Whoever has one of them needs the new handle, and that is all. A size is no other picture.
+    assert!(set.version() != before && [near.id, far.id].iter().all(|id| !set.came_or_went_since(*id, before)));
     // Its old layer is free two frames later. The array of the large ones has room for one.
     set.collect(&mut sent);
     set.collect(&mut sent);

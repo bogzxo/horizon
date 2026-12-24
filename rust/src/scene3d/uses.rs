@@ -15,7 +15,7 @@ type Key = (TextureUse, u32);
 struct Set {
     uses: Box<[Used]>,
     users: u32,
-    /// Whether a texture of it has another handle than in the last frame.
+    /// Whether a texture of it is another one than in the last frame, whatever its size.
     is_new: bool,
     /// Texels that something with it needs for each metre of a repeat, see [`UseTable::see`].
     texels: f32,
@@ -79,11 +79,14 @@ impl UseTable {
         self.sets[at as usize].uses.iter().any(|used| textures.changed_since(used.texture, version))
     }
 
-    /// Finds out for [`is_new`](Self::is_new) which sets have changed since the table had that version.
-    pub fn compare(&mut self, textures: &TextureTable, version: u32) {
+    /// Finds out for [`is_new`](Self::is_new) which sets have changed since the table had that version, and whether any has.
+    pub fn compare(&mut self, textures: &TextureTable, version: u32) -> bool {
+        let mut any = false;
         for set in &mut self.sets {
             set.is_new = set.uses.iter().any(|used| textures.changed_since(used.texture, version));
+            any |= set.is_new;
         }
+        any
     }
 
     pub fn is_new(&self, UsesId(at): UsesId) -> bool {
