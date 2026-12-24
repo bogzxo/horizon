@@ -449,11 +449,18 @@ fn take(found: HashMap<String, String>, refused: &mut Option<HashMap<String, Str
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn check(source: &str) -> Result<(), String> {
     use wgpu::naga::{front::wgsl, valid};
     let module = wgsl::parse_str(source).map_err(|e| e.emit_to_string(source))?;
     let mut validator = valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::all());
     validator.validate(&module).map(drop).map_err(|e| e.emit_to_string(source))
+}
+
+/// A browser reads the shaders itself, and has no folder to take new ones from.
+#[cfg(target_arch = "wasm32")]
+fn check(_: &str) -> Result<(), String> {
+    Ok(())
 }
 
 /// One module of a shader as it is to be compiled now: from the disk if it comes from there, with the numbers of the switches.

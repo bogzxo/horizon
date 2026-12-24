@@ -2900,7 +2900,8 @@ impl<S: Scene> Host<S> {
         let paced = crate::render3d::trial::OWN_PACE.on();
         #[cfg(not(feature = "nanite"))]
         let paced = true;
-        let waits = paced && self.pacer.mode() == RunMode::Game && self.engine.config.window.vsync;
+        // A page is asked for each frame by its browser, which asks nothing of one that isn't seen.
+        let waits = paced && cfg!(not(target_arch = "wasm32")) && self.pacer.mode() == RunMode::Game && self.engine.config.window.vsync;
         self.pacer.note_start(now, waits);
         let diagnostics = Arc::clone(&self.engine.diagnostics);
         diagnostics.frames.begin_frame();

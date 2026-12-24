@@ -328,6 +328,84 @@ entity House {
 }
 "#;
 
+    /// Ground with four layers under a low sun: earth, tiles, pebbles with a height and bumps, and one that is only a colour. The
+    /// second piece shares the mask of the first and is turned.
+    const FIELD: &str = r#"scene 3d
+
+entity World {
+    WorldEnvironment3D environment { sky: atmosphere, gi: sky, exposure: manual, exposure_ev100: 13 },
+}
+entity Sun {
+    rotation: (-24, 40, 0),
+    DirectionalLight3D light { illuminance: 60000 },
+}
+entity Eye {
+    at: (0, 2.2, 8.5),
+    rotation: (-16, 0, 0),
+    Camera3D camera { fov: 60deg },
+}
+entity Near {
+    at: (0, -0.5, 2),
+    PrototypeBlock3D block { shape: box, size: (16, 1, 12) },
+    Ground3D ground { mask: "models/paths.png", size: (16, 24), center: (0, -6), sharpness: 0.8 },
+    GroundLayer3D earth { base_color: 0xa08c76, roughness: 0.95 },
+    GroundLayer3D tiles { paint: red, base_color_map: "models/tiles.png", normal_map: "models/bumps.png", metres: 3, scatter: false, variation: 0.2 },
+    GroundLayer3D pebbles { paint: green, base_color_map: "models/pebbles.png", height_map: "models/pebbles.png", metres: 1.5 },
+    GroundLayer3D moss { paint: blue, base_color: 0x6f9550 },
+}
+entity Far {
+    at: (0, -0.5, -10),
+    rotation: (0, 180, 0),
+    PrototypeBlock3D block { shape: box, size: (16, 1, 12) },
+    Ground3D ground { mask: "models/paths.png", size: (16, 24), center: (0, -6) },
+    GroundLayer3D pebbles { base_color_map: "models/pebbles.png", height_map: "models/pebbles.png", metres: 1.5 },
+    GroundLayer3D tiles { paint: red, base_color_map: "models/tiles.png", metres: 3, scatter: false },
+}
+entity Ball {
+    at: (-2.2, 1, 1),
+    NaniteMesh3D mesh { asset: "models/ball.obj" },
+    Material3D look { base_color: 0xe8e8ea, roughness: 0.15, metallic: 1 },
+}
+"#;
+
+    /// Three rooms in a row behind each other, each with probes of its own: a coarse volume round all of them, one in the middle
+    /// that is turned with its room and counts more, and a small dense one at the end. Light comes in at both ends only.
+    const HOUSE: &str = r#"scene 3d
+
+entity World {
+    WorldEnvironment3D environment { sky: atmosphere, gi: probes, exposure: manual, exposure_ev100: 8 },
+}
+entity Sun {
+    rotation: (-41.3, 163.7, 0),
+    DirectionalLight3D light { illuminance: 90000 },
+}
+entity Eye { at: (0.9, 1.6, 5.4), rotation: (-5, 6, 0), Camera3D camera { fov: 68deg } }
+entity Floor { at: (0, -0.1, 0), PrototypeBlock3D block { shape: box, size: (5.4, 0.2, 13.4) } }
+entity Ceiling { at: (0, 2.7, 0), PrototypeBlock3D block { shape: box, size: (5.4, 0.2, 13.4) } }
+entity Left { at: (-2.6, 1.3, 0), PrototypeBlock3D block { shape: box, size: (0.2, 2.6, 13), material: "orange" } }
+entity Right { at: (2.6, 1.3, 0), PrototypeBlock3D block { shape: box, size: (0.2, 2.6, 13) } }
+entity Front { at: (0, 1.3, 6.6), PrototypeBlock3D block { shape: box, size: (5.4, 2.6, 0.2) } }
+entity Back {
+    at: (0, 1.3, -6.6),
+    PrototypeBlock3D block { shape: box, size: (5.4, 2.6, 0.2) },
+    entity Window { at: (0.4, 0.2, 0), PrototypeBlock3D block { size: (2.4, 1.4, 1), csg: subtract } },
+}
+entity First {
+    at: (0, 1.3, 2.2),
+    PrototypeBlock3D block { shape: box, size: (5, 2.6, 0.2) },
+    entity Door { at: (-0.6, -0.3, 0), PrototypeBlock3D block { size: (1.4, 2, 1), csg: subtract } },
+}
+entity Second {
+    at: (0, 1.3, -2.2),
+    PrototypeBlock3D block { shape: box, size: (5, 2.6, 0.2) },
+    entity Door { at: (0.4, -0.3, 0), PrototypeBlock3D block { size: (1.4, 2, 1), csg: subtract } },
+}
+entity Lamp { at: (1.7, 2.1, 4.8), OmniLight3D light { range: 7, intensity: 220 } }
+entity All { at: (0, 1.3, 0), LightProbeVolume3D probes { size: (5.4, 2.6, 13.4), spacing: 2 } }
+entity Middle { at: (0, 1.3, 0), rotation: (0, 21.7, 0), LightProbeVolume3D probes { size: (3.4, 2.5, 3.2), spacing: 0.8, priority: 1 } }
+entity Last { at: (0, 1.3, -4.4), LightProbeVolume3D probes { size: (5, 2.5, 4), spacing: 0.7, blend: 0.3, priority: 2 } }
+"#;
+
     /// Six crates and a ball that fall into a yard, where a beam turns that a script moves. It also pushes the ball.
     const YARD: &str = r#"scene 3d
 
@@ -369,6 +447,8 @@ entity F { at: (1.7, 4.4, -1.6), RigidBody3D body {}, PrototypeBlock3D block { s
         fs::create_dir_all(project.join("models"))?;
         fs::write(project.join("scenes/Hall.scene.hor"), HALL)?;
         fs::write(project.join("scenes/Room.scene.hor"), ROOM)?;
+        fs::write(project.join("scenes/Field.scene.hor"), FIELD)?;
+        fs::write(project.join("scenes/House.scene.hor"), HOUSE)?;
         fs::create_dir_all(project.join("scripts"))?;
         fs::write(project.join("scenes/Yard.scene.hor"), YARD)?;
         fs::write(project.join("scripts/Beam.hor"), BEAM)?;
@@ -413,6 +493,20 @@ entity F { at: (1.7, 4.4, -1.6), RigidBody3D body {}, PrototypeBlock3D block { s
                 _ => 128,
             };
             [slope(x), slope(y), 235]
+        })?;
+        // Round stones that lie in a grid, each a bit off its place, white on top.
+        picture("pebbles.png", &|x, y| {
+            let from = |at: u32, other: u32| (at % 64) as f32 - 32.0 - ((other / 64 * 37 + 11) % 13) as f32 + 6.0;
+            let height = 1.0 - from(x, y).hypot(from(y, x)) / 30.0;
+            [(60.0 + 170.0 * height.clamp(0.0, 1.0).sqrt()) as u8; 3]
+        })?;
+        // A path that winds down the middle, pebbles beside it and moss in the corners.
+        picture("paths.png", &|x, y| {
+            let (across, along) = (x as f32 / 1024.0 - 0.5, y as f32 / 1024.0);
+            let off = (across - 0.12 * (along * 9.0).sin()).abs();
+            let level = |from: f32, to: f32| (((off - from) / (to - from)).clamp(0.0, 1.0) * 255.0) as u8;
+            let (path, side) = (255 - level(0.07, 0.09), level(0.16, 0.24));
+            [path, level(0.07, 0.09).saturating_sub(side), if along > 0.75 { side } else { 0 }]
         })?;
         Ok(())
     }
