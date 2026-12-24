@@ -294,6 +294,44 @@ mod tests {
         assert_eq!(action(&tick, "gas"), (0.25, false, false));
     }
 
+    #[test]
+    fn a_gamepad_plays_a_game_that_says_nothing_of_it() {
+        let seen = |is_3d: bool, buttons: &[GamepadInput], stick: Vec2| {
+            let mut binder = InputBinder::new(Vec::new());
+            if is_3d {
+                binder = binder.in_3d();
+            }
+            let mut input = InputState::default();
+            let mut state = GamepadSnapshot::holding(buttons);
+            if stick != Vec2::ZERO {
+                state.left_stick = stick;
+            }
+            input.push(InputEvent::GamepadConnected { id: 1, name: "Pad".into() });
+            input.push(InputEvent::GamepadState { id: 1, state });
+            binder.observe(&input);
+            binder.take_tick_input(&input)
+        };
+        use GamepadInput::*;
+        for is_3d in [false, true] {
+            let tick = seen(is_3d, &[A, DPadLeft, DPadUp], Vec2::ZERO);
+            assert_eq!(action(&tick, "jump"), (1.0, true, true));
+            assert_eq!((action(&tick, "move_x").0, action(&tick, "move_y").0), (-1.0, 1.0));
+            let tick = seen(is_3d, &[], Vec2::new(0.75, 0.0));
+            let (far, held, _) = action(&tick, "move_x");
+            assert!(far > 0.5 && far < 1.0 && held, "{far}");
+            let tick = seen(is_3d, &[], Vec2::new(0.05, 0.05));
+            assert_eq!((action(&tick, "move_x").0, action(&tick, "move_y").0), (0.0, 0.0), "a stick at rest");
+        }
+        let tick = seen(false, &[RightTrigger, Y, Back], Vec2::ZERO);
+        for name in ["fire", "shoot", "throttle", "interact", "quit"] {
+            assert_eq!(action(&tick, name), (1.0, true, true), "{name}");
+        }
+        let tick = seen(true, &[LeftStick, B, RightStick], Vec2::ZERO);
+        for name in ["sprint", "crouch", "toggle_view"] {
+            assert_eq!(action(&tick, name), (1.0, true, true), "{name}");
+        }
+    }
+
     /// The compiler, which knows nothing of the engine's input, has the names of its keys.
     #[test]
     fn the_checker_knows_every_key() {
