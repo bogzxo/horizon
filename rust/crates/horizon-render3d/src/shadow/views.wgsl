@@ -27,7 +27,8 @@ struct SunLevel {                     // 32 bytes
     turned: u32,                      // 1 when the next level was drawn for another direction of the sun
     pad0: u32, pad1: u32, pad2: u32,
 }
-/// `candela` is below 0 in the second entry of a lamp that has moved, for the views that follow it.
+/// `candela` is below 0 in the second entry of a lamp that has moved, for the views that follow it. `source_radius` is below 0
+/// for a lamp that is on its way somewhere.
 struct MarkLight { position: vec3<f32>, range: f32, first: u32, count: u32, candela: f32, source_radius: f32 }
 struct Shadows {
     frame: u32, slots: u32, columns: u32, rows: u32,         // of the atlas, in pages
@@ -41,6 +42,9 @@ struct Shadows {
     next_view: u32, next_count: u32,  // the views of a lamp that has moved and comes first
     plants: u32,                      // places for plants behind the slots
     gust_cells: f32,                  // how many 64ths of a cell of the gusts a metre has
+    near_at: vec2<u32>,               // the first group of cs_mark_near
+    moving_coarser: f32,              // levels that lamps on their way are drawn coarser
+    pad: u32,
     later: array<vec4<u32>, 2>,       // a bit for each view of a lamp that has moved and whose turn has not come
     levels: array<SunLevel, 11>,      // of the spare one `inside` is where the window of the next finer level begins in it
     view_of_table: array<vec4<u32>, 3>,

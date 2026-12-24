@@ -33,7 +33,7 @@ use std::mem::offset_of;
 use std::sync::{Arc, Mutex};
 
 use bytemuck::{Pod, Zeroable};
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use horizon_core::log_warning;
 use horizon_nanite::MAX_BVH_LEVELS;
 use horizon_nanite::gpu::*;
@@ -226,6 +226,9 @@ struct Shadows {
     next_count: u32,
     plants: u32,
     gust_cells: f32,
+    near_at: [u32; 2],
+    moving_coarser: f32,
+    pad: u32,
     later: [u32; VIEW_WORDS],
     levels: [SunLevel; SUN_VIEWS],
     view_of_table: [[u32; 4]; 3],
@@ -357,6 +360,8 @@ struct CameraState {
     opens: [u32; 2],
     /// How far geometry may be off, a metre away.
     geometry: f32,
+    /// What `cs_mark_near` looks at in this frame, see [`near_groups`].
+    near: [[u32; 2]; 2],
     page_views: wgpu::Buffer,
     shadows: wgpu::Buffer,
     /// Copied into `SceneResources::shadow_views` when it is this camera's turn.
@@ -391,6 +396,8 @@ pub struct Shadow {
     follow: Follow,
     /// The views of a lamp are new in this frame, and what they need has to be known at once.
     follows: bool,
+    /// Where the lamps are whose views are new, and how far they reach.
+    begun: Vec<(Vec3, f32)>,
     scratch: Scratch,
     /// Views of local lights that have to be drawn again in this frame.
     stale: [u32; VIEWS.div_ceil(32)],
@@ -599,6 +606,32 @@ fn pixel_near(views: &[View3D], position: Vec3, range: f32) -> f32 {
     views.iter().map(one).fold(f32::MAX, f32::min)
 }
 
+/// The groups of `cs_mark_near` that see what `lamps` may reach: the first one, and how many there are each way. A lamp is a
+/// box here, which the view shows as a box around its corners, or as the whole picture if one of them is behind the camera.
+fn near_groups(camera: &Camera, [width, height]: [u32; 2], lamps: &[(Vec3, f32)]) -> [[u32; 2]; 2] {
+    // 8 groups of 2 pixels.
+    const SIDE: f32 = 16.0;
+    let size = Vec2::new(width as f32, height as f32);
+    let clip = crate::view::view_projection(camera, size.x / size.y, Vec2::ZERO);
+    let (mut least, mut most) = (Vec2::INFINITY, Vec2::NEG_INFINITY);
+    for (position, range) in lamps {
+        let away = *position - camera.position;
+        for corner in 0..8 {
+            let sign = |axis: u32| if corner >> axis & 1 == 0 { -range } else { *range };
+            let at = clip * (away + Vec3::new(sign(0), sign(1), sign(2))).extend(1.0);
+            if at.w <= camera.near.max(1e-3) {
+                (least, most) = (Vec2::ZERO, size);
+                break;
+            }
+            let pixel = (Vec2::new(at.x, -at.y) / at.w * 0.5 + 0.5) * size;
+            (least, most) = (least.min(pixel), most.max(pixel));
+        }
+    }
+    let first = (least.clamp(Vec2::ZERO, size) / SIDE).floor().as_uvec2();
+    let end = (most.clamp(Vec2::ZERO, size) / SIDE).ceil().as_uvec2();
+    if lamps.is_empty() || end.cmple(first).any() { [[0; 2]; 2] } else { [first.into(), (end - first).into()] }
+}
+
 fn wants_sun(world: &RenderWorld3D) -> bool {
     let direction = Vec3::from(world.environment.sun_direction);
     world.environment.flags & SUN_SHADOWS != 0 && direction.is_finite() && direction.length_squared() > 1e-12
@@ -644,6 +677,7 @@ impl Shadow {
             locals: LocalViews::new(),
             follow: Follow::default(),
             follows: false,
+            begun: vec![],
             scratch: Scratch {
                 page_views: Box::new([Zeroable::zeroed(); VIEWS]),
                 sampled: Box::new([Zeroable::zeroed(); VIEWS]),
@@ -883,6 +917,14 @@ impl Shadow {
             |view| stale[(SUN_VIEWS + view) / 32] |= 1 << ((SUN_VIEWS + view) % 32),
         );
         self.follows = before != *stale;
+        self.begun.clear();
+        if self.follows && crate::trial::NEAR_MARKS.on() {
+            let begun = self.locals.all().filter(|(_, held, _)| {
+                let view = SUN_VIEWS + held.first as usize;
+                (before[view / 32] ^ stale[view / 32]) >> (view % 32) & 1 != 0
+            });
+            self.begun.extend(begun.map(|(light, held, _)| (held.position(), lights[light].range)));
+        }
         for (first, held) in self.scratch.first_views.iter_mut().zip(self.locals.held()) {
             *first = if held.count == 0 { 0 } else { SUN_VIEWS as u32 + held.first };
         }
@@ -921,6 +963,7 @@ impl Shadow {
                 frame: 0,
                 opens: [0; 2],
                 geometry: 0.0,
+                near: [[0; 2]; 2],
                 page_views: uniform_buffer(gpu, "shadow page views", size_of::<[PageView; VIEWS]>() as u64),
                 shadows: uniform_buffer(gpu, "shadow uniforms", size_of::<Shadows>() as u64),
                 sampled: storage_buffer(gpu, "shadow views of a camera", size_of::<[GpuShadowView; VIEWS]>() as u64),
@@ -1035,7 +1078,7 @@ impl Shadow {
                 // Below 0 for those that nobody sees yet.
                 candela: Vec3::from(light.color).dot(Vec3::new(0.2126, 0.7152, 0.0722)).max(1e-6)
                     * if is_next { -1.0 } else { 1.0 },
-                source_radius: light.source_radius,
+                source_radius: if self.locals.moves(number) { -light.source_radius.max(1e-6) } else { light.source_radius },
             };
             lights += 1;
         }
@@ -1080,7 +1123,10 @@ impl Shadow {
         // One pixel in 16, and in four frames each of those that are two apart.
         let turn = [[0, 0], [2, 2], [2, 0], [0, 2]][self.clock as usize % 4];
         (shadows.mark_step, shadows.mark_at) =
-            if whole || self.thorough || self.follows { (2, [0; 2]) } else { (4, turn) };
+            if whole || self.thorough || self.follows && self.begun.is_empty() { (2, [0; 2]) } else { (4, turn) };
+        state.near = if shadows.mark_step == 4 { near_groups(camera, ctx.targets.size, &self.begun) } else { [[0; 2]; 2] };
+        shadows.near_at = state.near[0];
+        shadows.moving_coarser = crate::trial::MOVING_COARSER.get();
         bytemuck::cast_slice_mut::<_, u32>(&mut shadows.stale)[..stale.len()].copy_from_slice(&stale);
         state.frame = self.clock;
         ctx.write(&state.page_views, bytemuck::bytes_of(&**page_views));
@@ -1150,6 +1196,10 @@ impl Shadow {
         }
         let [width, height] = ctx.targets.size;
         run.run(passes::MARK, [width, height].map(|side| side.div_ceil(8 * shadows.mark_step)));
+        let [_, near] = state.near;
+        if near[0] * near[1] != 0 {
+            run.run(passes::MARK_NEAR, near);
+        }
         if sun {
             run.run(passes::ABOVE, [1, 1]);
         }
@@ -1257,4 +1307,4 @@ impl Shadow {
 }
 
 const _: () = assert!(size_of::<PageView>() == 112 && size_of::<MarkLight>() == 32 && size_of::<SunLevel>() == 32);
-const _: () = assert!(offset_of!(Shadows, levels) == 144 && size_of::<Shadows>() & 15 == 0);
+const _: () = assert!(offset_of!(Shadows, levels) == 160 && size_of::<Shadows>() & 15 == 0);

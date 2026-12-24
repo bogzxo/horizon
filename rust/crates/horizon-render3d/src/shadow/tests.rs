@@ -16,7 +16,7 @@ use horizon_nanite::mesh3d::primitives;
 use self::rig::*;
 use self::room::{in_view, near_joints, room};
 use self::yard::*;
-use super::{BOX_CAP, LOCAL_PAGES, LOCAL_STRIDE, PAGE_TEXELS, S_BOXES};
+use super::{BOX_CAP, LOCAL_PAGES, LOCAL_STRIDE, PAGE_TEXELS, S_BOXES, near_groups};
 use crate::light::tests::Stage;
 use crate::material::textures::{MapArrays, MapKind, map_handle};
 use crate::{CookedTexture, GiMode, RenderWorld3D, TextureFormat3D};
@@ -2272,4 +2272,20 @@ fn what_lies_on_a_table_has_a_shadow() {
         assert!(found.iter().all(|[dark, missed, ..]| *dark > 1_000 && missed * 4 < *dark), "{}: {found:?}", rig.name);
         assert!(found.iter().all(|[.., bright, wrong]| wrong * 50 < *bright), "{}: {found:?}", rig.name);
     });
+}
+
+/// Only the part of the picture that a lamp can reach is asked for its shadow at once.
+#[test]
+fn a_lamp_that_moves_is_looked_for_where_it_shines() {
+    let camera = Camera { position: Vec3::new(3.0, 1.0, 5.0), projection: Projection3D::Perspective { fov: 60.0 }, near: 0.1, ..Default::default() };
+    let groups = |lamps: &[(Vec3, f32)]| near_groups(&camera, [1920, 1080], lamps);
+    let ahead = |right: f32, far: f32| camera.position + camera.rotation * Vec3::new(right, 0.0, -far);
+    assert_eq!(groups(&[]), [[0; 2]; 2]);
+    let [first, count] = groups(&[(ahead(0.0, 20.0), 1.0)]);
+    // 1 m at 19 m is 49 pixels, which the middle of the picture has to each side.
+    assert_eq!((first, count), ([56, 30], [8, 7]));
+    assert_eq!(groups(&[(ahead(0.0, 1.0), 4.0)]), [[0; 2], [120, 68]], "the camera is where it shines");
+    assert_eq!(groups(&[(ahead(90.0, 20.0), 1.0)])[1][0], 0, "beside the picture");
+    let [first, count] = groups(&[(ahead(-5.0, 20.0), 1.0), (ahead(5.0, 20.0), 1.0)]);
+    assert!(first[0] < 48 && first[0] + count[0] > 72, "both of two lamps");
 }

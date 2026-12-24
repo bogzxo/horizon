@@ -71,14 +71,29 @@ fn cs_mark(
     @builtin(local_invocation_index) local: u32,
     @builtin(workgroup_id) group: vec3<u32>,
 ) {
-    let pixel = id.xy * shadows.mark_step + shadows.mark_at;
+    mark(id.xy, local, group.xy, shadows.mark_step, shadows.mark_at, (shadows.flags & FLAG_SUN) != 0u);
+}
+/// The part of the picture that lamps reach whose views are new in this frame. What those need has to be known at once, and
+/// for that every other pixel is looked at. The rest of the picture is left to `cs_mark`.
+@compute @workgroup_size(8, 8)
+fn cs_mark_near(
+    @builtin(global_invocation_id) id: vec3<u32>,
+    @builtin(local_invocation_index) local: u32,
+    @builtin(workgroup_id) group: vec3<u32>,
+) {
+    mark(id.xy + shadows.near_at * 8u, local, group.xy + shadows.near_at, 2u, vec2<u32>(0u), false);
+}
+
+/// Looks at one pixel in `step` by `step`, the one at `at` in each.
+fn mark(id: vec2<u32>, local: u32, group: vec2<u32>, step: u32, at: vec2<u32>, sun: bool) {
+    let pixel = id * step + at;
     var depth = 0.0;
     if all(vec2<f32>(pixel) < view.viewport.xy) { depth = textureLoad(depth_image, pixel, 0); }
     let lit = depth > 0.0;
     var position = vec3<f32>(0.0);
     if lit { position = place_at(vec2<f32>(pixel) + 0.5, depth); }
 
-    if (shadows.flags & FLAG_SUN) != 0u {
+    if sun {
         var level = NO_LEVEL;
         if lit { level = sun_level(position); }
         // The level in the spare table wants its pages there too.
@@ -113,7 +128,7 @@ fn cs_mark(
         var least = vec3<f32>(1e30);
         var most = vec3<f32>(-1e30);
         for (var i = 0u; i < 8u; i++) {
-            let corner = vec2<f32>((group.xy + (vec2<u32>(i, i >> 1u) & vec2<u32>(1u))) * 8u * shadows.mark_step);
+            let corner = vec2<f32>((group + (vec2<u32>(i, i >> 1u) & vec2<u32>(1u))) * 8u * step);
             let p = place_at(corner, select(lo, hi, i >= 4u));
             least = min(least, p);
             most = max(most, p);
@@ -156,7 +171,8 @@ fn cs_mark(
             let here = sent(light, from_light);
             let share = here / max(all_sent, 1e-20);
             if share < NO_SHARE { continue; }
-            let weak = select(max(log2(FULL_SHARE / share), 0.0), f32(LAMP_LEVELS), here < sixth);
+            let moving = select(0.0, shadows.moving_coarser, light.source_radius < 0.0);
+            let weak = select(max(log2(FULL_SHARE / share), 0.0), f32(LAMP_LEVELS), here < sixth) + moving;
             let level = lamp_level_near(max(lamp_level(position, shadow_views[seen_by].texel_m * length(from_light)), 0.0) + weak);
             let side = LAMP_PAGES >> level;
             let around = pages_around((clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5) * f32(side * PAGE), side);

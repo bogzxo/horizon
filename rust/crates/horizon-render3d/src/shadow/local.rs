@@ -166,6 +166,11 @@ impl LocalViews {
         self.next.iter().any(|(next, _)| next.count != 0) || self.waits.iter().any(Option::is_some)
     }
 
+    /// Whether a light is on its way: the shadow on show is from where it was, or the next one is being drawn.
+    pub fn moves(&self, light: usize) -> bool {
+        self.next[light].0.count != 0 || self.waits[light].is_some()
+    }
+
     fn free(&mut self, held: Held) {
         self.owner[held.first as usize..][..held.count as usize].fill(0);
     }
