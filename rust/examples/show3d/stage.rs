@@ -21,7 +21,7 @@ use horizon::render3d::resources::{SceneResources, ViewResources};
 use horizon::render3d::view::jitter;
 use horizon::render3d::wind::{Wind, phase};
 use horizon::render3d::{
-    GpuLayers, HeldStill, InlineJobs, LightCount, LightStore, MeshHandle, Render3D, RenderWorld3D, SoftwareRaster, Stats3D, View3D,
+    GpuLayers, HeldStill, InlineJobs, LightCount, LightStore, MeshHandle, Render3D, RenderWorld3D, SoftwareRaster, Stats3D, TexturePart, View3D,
 };
 
 use crate::Outcome;
@@ -231,7 +231,8 @@ impl Stage {
             let loading = set.is_loading();
             let first = world.textures.len();
             set.collect(&mut world.textures);
-            texture_bytes += world.textures[first..].iter().flat_map(|(_, t)| &t.mips).map(Vec::len).sum::<usize>();
+            let bytes = |part: &TexturePart| part.texture.levels(part.rows.clone()).map(|(.., bytes)| bytes.len()).sum::<usize>();
+            texture_bytes += world.textures[first..].iter().map(bytes).sum::<usize>();
             if !loading {
                 break;
             }

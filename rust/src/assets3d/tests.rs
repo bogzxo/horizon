@@ -18,7 +18,7 @@ use crate::components3d::{Collider3D, ColliderShape3D, NaniteMesh3D, RigidBody3D
 use crate::core::threading::WorkScheduler;
 use crate::physics3d::{Filter, Physics3D};
 use crate::render3d::{KeptLight, LightStore};
-use crate::render3d::api::{CookedTexture, TextureFormat3D};
+use crate::render3d::api::{CookedTexture, TextureFormat3D, TexturePart};
 use crate::render3d::nanite::format::hash_matches;
 use crate::render3d::nanite::gpu::{CLUSTER_BRICKS, PAGE_BYTES};
 use crate::render3d::nanite::mesh3d::import::{ImportedImage, ImportedMesh, ImportedModel, ImportedNode, ImportedSkin};
@@ -1169,7 +1169,7 @@ fn a_texture_layer_is_used_again_after_a_whole_frame() {
     let big = TextureFile { size: 4096, id: digest(b"big"), ..data.clone() };
 
     let mut set = TextureSet::new(WorkScheduler::new(2), 2);
-    let mut sent: Vec<(u16, Arc<CookedTexture>)> = vec![];
+    let mut sent: Vec<TexturePart> = vec![];
     set.acquire(&color).unwrap();
     set.acquire(&color).unwrap();
     set.acquire(&data).unwrap();
@@ -1179,7 +1179,7 @@ fn a_texture_layer_is_used_again_after_a_whole_frame() {
         (!set.is_loading()).then_some(())
     });
     assert_eq!((set.handle(color.id), set.handle(data.id)), (0x8000, 0xA000));
-    let of = |handle| &sent.iter().find(|(sent, _)| *sent == handle).unwrap().1.mips[9];
+    let of = |handle| &sent.iter().find(|sent| sent.handle == handle).unwrap().texture.mips[9];
     assert_eq!((sent.len(), of(0x8000)[0], of(0xA000)[0]), (2, 1, 2));
 
     // Two layers, and one of them has two users.
@@ -1236,7 +1236,7 @@ fn a_texture_layer_is_used_again_after_a_whole_frame() {
         set.collect(&mut sent);
         (!set.is_loading()).then_some(())
     });
-    let mut handles: Vec<_> = sent.iter().map(|(handle, _)| *handle).collect();
+    let mut handles: Vec<_> = sent.iter().map(|sent| sent.handle).collect();
     handles.sort_unstable();
     assert_eq!(handles, [0x8000, 0x8001, 0xA000]);
     assert!(!set.collect(&mut sent));
@@ -1342,8 +1342,8 @@ fn blocks_look_like_the_picture_and_are_made_once() {
         set.collect(&mut sent);
         (!set.is_loading()).then_some(())
     });
-    sent.sort_by_key(|(handle, _)| *handle);
-    let formats: Vec<_> = sent.iter().map(|(handle, texture)| (*handle, texture.format)).collect();
+    sent.sort_by_key(|sent| sent.handle);
+    let formats: Vec<_> = sent.iter().map(|sent| (sent.handle, sent.texture.format)).collect();
     assert_eq!(formats, [(0xA000, TextureFormat3D::Bc7), (0xC000, TextureFormat3D::Bc5)]);
 }
 
@@ -1398,15 +1398,15 @@ fn textures_grow_and_shrink_with_what_is_seen() {
     let mut set = TextureSet::new(WorkScheduler::new(2), 256);
     set.set_budget(Some(1 << 30));
     let mut sent = vec![];
-    let settled = |set: &mut TextureSet, sent: &mut Vec<(u16, Arc<CookedTexture>)>| {
+    let settled = |set: &mut TextureSet, sent: &mut Vec<TexturePart>| {
         wait("loading", || {
             set.collect(sent);
             (!set.is_busy()).then_some(())
         });
     };
-    let sizes = |sent: &mut Vec<(u16, Arc<CookedTexture>)>| {
-        let mut sizes: Vec<_> =
-            sent.drain(..).map(|(handle, t)| (handle, t.size, t.mips.len(), t.mips[0][0])).collect();
+    let sizes = |sent: &mut Vec<TexturePart>| {
+        let one = |part: TexturePart| (part.handle, part.texture.size, part.texture.mips.len(), part.texture.mips[0][0]);
+        let mut sizes: Vec<_> = sent.drain(..).filter(TexturePart::is_last).map(one).collect();
         sizes.sort_unstable();
         sizes
     };

@@ -1,13 +1,12 @@
 //! The textures of one scene: which pictures its materials name, and which of them the renderer has.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 
 use crate::assets3d::{AssetPath, CookId, CookState, CookTicket, TextureFile, TextureKind, TextureSet, TextureSource};
 use crate::components3d::GroundMasks3D;
 use crate::core::log_warning;
 use crate::render3d::trial::KEEP_SCENE;
-use crate::render3d::{CookedTexture, TEXTURE_ARRAYS};
+use crate::render3d::{TEXTURE_ARRAYS, TexturePart};
 
 use super::link::Heritage;
 use super::meshes::Meshes3D;
@@ -85,10 +84,10 @@ pub(super) struct TextureTable {
     /// Goes up when a handle changes, see [`MaterialTable::follow`](super::materials::MaterialTable::follow).
     pub version: u32,
     /// Handed over in an epoch that the renderer hasn't taken yet.
-    sent: Vec<(u64, u16, Arc<CookedTexture>)>,
+    sent: Vec<(u64, TexturePart)>,
     /// Those of them that are sharper than what was there, by how many levels.
     sharper: Vec<(u64, u16, u8)>,
-    scratch: Vec<(u16, Arc<CookedTexture>)>,
+    scratch: Vec<TexturePart>,
     taken: u64,
     seen: Option<u64>,
     /// [`TextureSet::moves`] when [`names`](Self::names) said last what is behind the handles, and which epochs were on
@@ -208,7 +207,7 @@ impl TextureTable {
 
         let Some(set) = &mut self.set else { return };
         set.collect(&mut self.scratch);
-        self.sent.extend(self.scratch.drain(..).map(|(handle, texture)| (epoch, handle, texture)));
+        self.sent.extend(self.scratch.drain(..).map(|part| (epoch, part)));
         self.sharper.extend(set.sharper().iter().map(|(handle, levels)| (epoch, *handle, *levels)));
         for named in self.named.iter_mut().filter(|named| named.next.is_some()) {
             if let (Some(why), Some(next)) = (named.next.and_then(|next| set.failure(next)), named.next) {
@@ -381,7 +380,7 @@ impl TextureTable {
             return None;
         }
         let sent = &self.sent;
-        let epoch_of = move |handle: u16| sent.iter().rev().find(|(_, sent, _)| *sent == handle).map_or(0, |(epoch, ..)| *epoch);
+        let epoch_of = move |handle: u16| sent.iter().rev().find(|(_, sent)| sent.handle == handle).map_or(0, |(epoch, ..)| *epoch);
         let places = self.set.iter().flat_map(TextureSet::places);
         Some(places.map(move |(handle, id)| (handle, id, epoch_of(handle))))
     }
@@ -465,7 +464,7 @@ impl TextureTable {
 
     /// Bytes of the textures in main memory.
     pub fn held(&self) -> u64 {
-        let sent = self.sent.iter().map(|(.., texture)| super::held::texels(texture)).sum::<u64>();
+        let sent = self.sent.iter().map(|(_, part)| part.texture.part(part.rows.start, u64::MAX).1).sum::<u64>();
         self.set.as_ref().map_or(0, TextureSet::on_the_way) + sent
     }
 
@@ -475,8 +474,8 @@ impl TextureTable {
     }
 
     /// Everything the renderer has not said it took.
-    pub fn send(&self, into: &mut Vec<(u16, Arc<CookedTexture>)>) {
-        into.extend(self.sent.iter().map(|(_, handle, texture)| (*handle, texture.clone())));
+    pub fn send(&self, into: &mut Vec<TexturePart>) {
+        into.extend(self.sent.iter().map(|(_, part)| part.clone()));
     }
 
     /// Which of them are sharper than what is there, and by how many levels.

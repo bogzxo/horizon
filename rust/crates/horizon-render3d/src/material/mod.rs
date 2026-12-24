@@ -4,14 +4,12 @@
 
 pub mod textures;
 
-use std::sync::Arc;
-
 use horizon_nanite::gpu::{CLASS_CLEARCOAT, CLASS_FOLIAGE, CLASS_GROUND, CLASS_PROTOTYPE, CLASS_STANDARD, CLASS_UNLIT, CLASSES, GpuMaterial, GpuView, MATERIAL_SLOPE_ACCENT};
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess};
 
 use self::textures::{MapArrays, MapError, map_bindings};
 use crate::at_once::at_once;
-use crate::{CookedTexture, TEXTURE_ARRAYS};
+use crate::{TEXTURE_ARRAYS, TexturePart};
 use crate::capture::view_slots;
 use crate::frame::{Commands, FrameContext};
 use crate::pass::*;
@@ -300,7 +298,7 @@ impl Material {
     /// `SceneResources::material_maps`. The answer names the textures that can't be used, whose handles stay
     /// neutral.
     #[must_use]
-    pub fn upload(&mut self, gpu: &Gpu, scene: &mut SceneResources, textures: &[(u16, Arc<CookedTexture>)]) -> Vec<MapError> {
+    pub fn upload(&mut self, gpu: &Gpu, scene: &mut SceneResources, textures: &[TexturePart]) -> Vec<MapError> {
         let errors = self.arrays.upload(gpu, textures);
         scene.material_maps = self.arrays.maps().clone();
         errors

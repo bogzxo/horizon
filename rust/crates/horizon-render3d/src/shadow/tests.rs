@@ -19,7 +19,7 @@ use self::yard::*;
 use super::{BOX_CAP, LOCAL_PAGES, LOCAL_STRIDE, PAGE_TEXELS, S_BOXES, near_groups};
 use crate::light::tests::Stage;
 use crate::material::textures::{MapArrays, MapKind, map_handle};
-use crate::{CookedTexture, GiMode, RenderWorld3D, TextureFormat3D};
+use crate::{CookedTexture, GiMode, RenderWorld3D, TextureFormat3D, TexturePart};
 
 const POOL: [u32; 2] = [4096, 4096];
 /// As in store.wgsl.
@@ -2162,7 +2162,7 @@ fn maps_cut_holes_into_shadows() {
         };
         let map = CookedTexture { format: TextureFormat3D::Rgba8, size: 512, mips: (0..10).map(level).collect() };
         let mut maps = MapArrays::new(&rig.gpu);
-        assert_eq!(maps.upload(&rig.gpu, &[(handle, Arc::new(map))]), []);
+        assert_eq!(maps.upload(&rig.gpu, &[TexturePart::whole(handle, Arc::new(map))]), []);
         rig.scene.material_maps = maps.maps().clone();
         let material =
             GpuMaterial { alpha_cutoff: 0.5, flags: MATERIAL_TWO_SIDED, base_color_map: handle.into(), ..Default::default() };
