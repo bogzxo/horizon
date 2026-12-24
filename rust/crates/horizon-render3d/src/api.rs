@@ -147,6 +147,9 @@ pub struct View3D {
     /// Since the last frame, for the exposure, which gets used to a new light over time. Without it the renderer looks at the
     /// clock, and what a picture shows depends on how fast it was drawn. More than a tenth counts as a tenth.
     pub seconds: Option<f32>,
+    /// Something covers the picture, as while a scene loads. The exposure then is right in every frame, so that nobody sees
+    /// how it gets used to a scene that has just come.
+    pub covered: bool,
     pub settings: Settings3D,
     pub debug: DebugView,
     pub freeze_culling: bool,
@@ -164,6 +167,7 @@ impl Default for View3D {
             previous: Camera::default(),
             cut: true,
             seconds: None,
+            covered: false,
             settings: Settings3D::default(),
             debug: DebugView::Lit,
             freeze_culling: false,

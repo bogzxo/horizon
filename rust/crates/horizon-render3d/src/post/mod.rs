@@ -240,7 +240,7 @@ impl Post {
             seconds: ctx.view.seconds.unwrap_or((now - view.seconds) as f32).clamp(0.0, LONGEST),
             bias: environment.exposure_bias,
             automatic: settings.auto_exposure.into(),
-            cut: ctx.view.cut.into(),
+            cut: (ctx.view.cut || ctx.view.covered).into(),
             keep_history: (view.goes_on && view.resolved.is_some_and(|f| ctx.frame.wrapping_sub(f) == 1)).into(),
             stride: stride(shortest),
             threshold: settings.bloom_threshold.max(0.0),

@@ -244,6 +244,8 @@ pub struct Extractor3D {
     made_parts: Vec<GpuInstance>,
     /// See [`set_time`](Self::set_time).
     time: f64,
+    /// See [`cover`](Self::cover).
+    covered: bool,
     /// Instances that the wind moves.
     swaying: usize,
     /// See [`sways`](Self::sways).
@@ -273,6 +275,11 @@ impl Extractor3D {
     /// drawn again.
     pub fn set_time(&mut self, seconds: f64) {
         self.time = seconds;
+    }
+
+    /// Whether something covers the picture of the next frame, see [`View3D::covered`].
+    pub fn cover(&mut self, on: bool) {
+        self.covered = on;
     }
 
     /// Whether the last frame had wind and something that moves in it. An editor that rests as long as nothing happens
@@ -578,6 +585,7 @@ impl Extractor3D {
                     previous,
                     cut: last.is_none(),
                     seconds: None,
+                    covered: self.covered,
                     settings,
                     debug: request.debug,
                     freeze_culling: request.freeze_culling,

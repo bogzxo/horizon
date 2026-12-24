@@ -2353,6 +2353,7 @@ impl GameEngine {
         if starts {
             layer.scene3d.wait_for_renderer(true);
         }
+        layer.scene3d.cover(starts);
         #[cfg(feature = "scripting")]
         let (quality, debug) = {
             let asked = layer.world.resources.get::<crate::gameplay::Pipeline3D>().copied().unwrap_or_default();

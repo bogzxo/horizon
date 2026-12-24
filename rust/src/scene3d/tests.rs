@@ -846,11 +846,13 @@ fn a_game_that_starts_with_its_renderer_is_held_until_the_time_is_up_without_one
     engine.resources.insert(StartWithRenderer3D::default());
     for _ in 0..3 {
         // It is held at its first moment, and there is a picture to load for.
-        assert!(engine.tick(1.0 / 60.0).world3d.is_some());
+        let frame = engine.tick(1.0 / 60.0);
+        assert!(frame.world3d.as_ref().unwrap().views[0].covered);
         assert_eq!(engine.total_time, 0.0);
     }
     assert!(!engine.scenes.paused);
-    engine.tick(StartWithRenderer3D::LONGEST);
+    let frame = engine.tick(StartWithRenderer3D::LONGEST);
+    assert!(!frame.world3d.as_ref().unwrap().views[0].covered);
     assert!(engine.total_time > 0.0);
     assert!(!engine.resources.contains::<StartWithRenderer3D>());
 

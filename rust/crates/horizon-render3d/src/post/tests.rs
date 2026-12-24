@@ -401,6 +401,10 @@ fn exposure_is_frame_rate_independent() {
         let before = counted(&rig, &stage).mean;
         flood(&rig, &mut stage, 0.0, 30);
         assert_eq!(counted(&rig, &stage).mean, before);
+        // Behind a cover it is there at once.
+        stage.world.views[0].covered = true;
+        flood(&rig, &mut stage, 5000.0, 1);
+        assert!((counted(&rig, &stage).mean - 5000.0f32.log2()).abs() < 0.02);
     });
 }
 
