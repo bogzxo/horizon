@@ -358,6 +358,18 @@ impl Settings3D {
             ..Self::default()
         }
     }
+
+    /// The same with no more memory than a page may count on. A browser ends a page that takes too much, on computers
+    /// without a graphics card of their own long before a game on the same computer would run out.
+    pub fn in_a_browser(self) -> Self {
+        let [width, height] = self.shadow_pool;
+        Self {
+            geometry_heap_bytes: self.geometry_heap_bytes.min(128 << 20),
+            texture_budget_bytes: self.texture_budget_bytes.min(384 << 20),
+            shadow_pool: [width.min(4096), height.min(4096)],
+            ..self
+        }
+    }
 }
 
 /// The visualisers of plan section 13.4.
@@ -525,6 +537,19 @@ impl PageJobs for InlineJobs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_page_takes_no_more_memory_than_browsers_give() {
+        for settings in [Settings3D::low(), Settings3D::balanced(), Settings3D::high()] {
+            let page = settings.clone().in_a_browser();
+            let shadows = u64::from(page.shadow_pool[0]) * u64::from(page.shadow_pool[1]) * 4;
+            assert!(page.geometry_heap_bytes + page.texture_budget_bytes + shadows <= 576 << 20);
+            // Everything else stays as it was asked for, and nothing gets more.
+            assert_eq!((page.threshold_px, page.triangle_budget), (settings.threshold_px, settings.triangle_budget));
+            assert!(page.texture_budget_bytes <= settings.texture_budget_bytes);
+        }
+        assert_eq!(Settings3D::low().in_a_browser(), Settings3D::low());
+    }
 
     #[test]
     fn a_render_world_crosses_threads() {

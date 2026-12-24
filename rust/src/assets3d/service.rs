@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
-use super::kitchen::{Kitchen, Shelf, ShelfUse};
+use super::kitchen::{Answer, Kitchen, Shelf, ShelfUse};
 use super::{AssetPath, CookFailure, CookId, CookState, CookTicket, CookedMesh, Keep, MeshSource};
 use super::{TextureFile, TextureKind, TextureSource};
 use crate::components3d::{MeshShapes3D, Rigs3D, provide_collision, provide_rig};
@@ -75,6 +75,13 @@ impl CookService {
         bring: impl Fn(&Path) -> bool + Send + Sync + 'static,
     ) -> Self {
         Self::with_kitchen(Kitchen::new(root.into()).bringing(bring), work)
+    }
+
+    /// For a finished game in a browser. `root` is the address of the folder with its cooked files and the
+    /// [list](super::PACKED_INDEX) of them, relative to the page. [`new`](Self::new) has nothing to give there.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn of_page(root: impl Into<PathBuf>, work: Arc<WorkScheduler>) -> Result<Self, CookFailure> {
+        Ok(Self::with_kitchen(Kitchen::fetch(root.into()).await?, work))
     }
 
     pub(super) fn with_kitchen(kitchen: Kitchen, work: Arc<WorkScheduler>) -> Self {
@@ -395,7 +402,7 @@ impl<T: Clone> Job<T> {
     }
 }
 
-type Run<T> = Arc<dyn Fn(&Arc<Live>, &Arc<Queue>) -> Result<T, CookFailure> + Send + Sync>;
+type Run<T> = Arc<dyn Fn(&Arc<Live>, &Arc<Queue>) -> Answer<T> + Send + Sync>;
 
 /// What a job does, and where it finds the model that it takes a part of.
 struct Order<T> {
@@ -547,6 +554,9 @@ impl<T> Drop for Desk<T> {
 /// Whole models that are cooked at the same time, because of the memory they take.
 const MOST_WHOLE: usize = 2;
 
+/// Meshes that are on their way at once in a browser.
+const DOWNLOADS: usize = 8;
+
 /// Keeps cooks from taking all workers and all memory at once.
 pub(super) struct Queue {
     work: Arc<WorkScheduler>,
@@ -572,6 +582,10 @@ impl Queue {
 
     /// Workers for cooks. One is left for the textures of what is on the screen.
     fn workers(&self) -> usize {
+        // There it is how many files are on their way, and nobody works on them.
+        if cfg!(target_arch = "wasm32") {
+            return DOWNLOADS;
+        }
         (self.work.most_at_once() - 1).max(1)
     }
 
@@ -653,37 +667,56 @@ fn start<T: Clone + Send + 'static>(title: &str, order: &Order<T>, queue: &Arc<Q
         if cooked.live.is_cancelled() {
             return queue.end(&cooked, CookFailure::Cancelled);
         }
-        let scheduler = queue.work.clone();
-        let in_worker = (queue.clone(), cooked.clone());
-        let worker = move |context: WorkContext| {
-            // Made here and not outside: a scheduler that drops work it never ran holds its own lock, and ending
-            // the job starts the next. `done` ends a job that never ran.
-            let running = Running(in_worker.0, in_worker.1);
-            let Running(queue, job) = &running;
-            _ = job.live.context.set(context);
-            *locked(&job.state) = CookState::Cooking { progress: 0.0 };
-            let result = job.live.check().and_then(|()| run(&job.live, queue));
-            let (state, answer) = match result {
-                Ok(ready) => (CookState::Ready(ready), Ok(())),
-                // A cancelled job can fail for any reason, and none of them matters.
-                Err(_) if job.live.is_cancelled() => {
-                    (CookState::Failed(CookFailure::Cancelled), Err(WorkError::Cancelled))
-                }
-                Err(failure) => {
-                    let message = failure.to_string();
-                    (CookState::Failed(failure), Err(WorkError::Message(message)))
-                }
-            };
-            *locked(&job.state) = state;
-            drop(running);
-            answer
-        };
-        let done = move |_| queue.end(&cooked, CookFailure::Cancelled);
-        scheduler.start(key, title, worker, Some(Box::new(done)), true);
+        #[cfg(not(target_arch = "wasm32"))]
+        work(&queue, cooked, key, title, move |live, queue| run(live, queue));
+        // Nobody can wait for the network, so the worker begins when everything is here.
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_futures::spawn_local(async move {
+            let result = run(&cooked.live, &queue).await;
+            work(&queue, cooked, key, title, move |_, _| result);
+            queue.work.pump();
+        });
     };
     locked(&queue.jobs).waiting.push_back((order.whole, Box::new(launch)));
     queue.start_next();
     job
+}
+
+/// Lets a worker do what a job has to do, and ends the job.
+fn work<T: Clone + Send + 'static>(
+    queue: &Arc<Queue>,
+    cooked: Arc<Job<T>>,
+    key: String,
+    title: String,
+    run: impl FnOnce(&Arc<Live>, &Arc<Queue>) -> Result<T, CookFailure> + Send + 'static,
+) {
+    let (queue, scheduler) = (queue.clone(), queue.work.clone());
+    let in_worker = (queue.clone(), cooked.clone());
+    let worker = move |context: WorkContext| {
+        // Made here and not outside: a scheduler that drops work it never ran holds its own lock, and ending
+        // the job starts the next. `done` ends a job that never ran.
+        let running = Running(in_worker.0, in_worker.1);
+        let Running(queue, job) = &running;
+        _ = job.live.context.set(context);
+        *locked(&job.state) = CookState::Cooking { progress: 0.0 };
+        let result = job.live.check().and_then(|()| run(&job.live, queue));
+        let (state, answer) = match result {
+            Ok(ready) => (CookState::Ready(ready), Ok(())),
+            // A cancelled job can fail for any reason, and none of them matters.
+            Err(_) if job.live.is_cancelled() => {
+                (CookState::Failed(CookFailure::Cancelled), Err(WorkError::Cancelled))
+            }
+            Err(failure) => {
+                let message = failure.to_string();
+                (CookState::Failed(failure), Err(WorkError::Message(message)))
+            }
+        };
+        *locked(&job.state) = state;
+        drop(running);
+        answer
+    };
+    let done = move |_| queue.end(&cooked, CookFailure::Cancelled);
+    scheduler.start(key, title, worker, Some(Box::new(done)), true);
 }
 
 /// Runs the cooker's jobs on a few of the workers, and passes on what it says about its progress.

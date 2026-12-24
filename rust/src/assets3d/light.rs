@@ -4,7 +4,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::CACHE_DIRECTORY;
-use super::cache::{Key, LIGHT, mark_used, opened, sealed};
+use super::cache::{LIGHT, mark_used, opened, sealed};
+use super::key::Key;
 use super::shipped;
 use crate::core::log_warning;
 use crate::desktop::{DiskStorage, StorageBackend};

@@ -11,7 +11,7 @@ use horizon_mesh3d::rig::Rig;
 use crate::format::{self, HEADER_BYTES, Tables, page_is_sound};
 use crate::gpu::{GpuBvhNode, GpuClusterHeader, HMeshHeader, HMeshPage, PAGE_BYTES};
 use crate::payload::words_of;
-use crate::{Coarsest, CollisionMesh, CookedSlot, HMeshError, MeshAsset, PageSource, ROOT_ERROR, SdfVolume};
+use crate::{Coarsest, CollisionMesh, CookedSlot, HMeshError, Landing, MeshAsset, PageSource, ROOT_ERROR, SdfVolume};
 
 /// Bytes that can be read from any place, by several threads at once: a file, an entry of a pack, or HTTP
 /// ranges on the web.
@@ -19,6 +19,16 @@ pub trait ByteRange: Send + Sync {
     fn size(&self) -> u64;
     /// Fills `into` from `at` on, or fails.
     fn read_at(&self, at: u64, into: &mut [u8]) -> io::Result<()>;
+
+    /// Whether only [`fetch_at`](Self::fetch_at) gets at all of them, see [`PageSource::is_remote`].
+    fn is_remote(&self) -> bool {
+        false
+    }
+
+    /// Begins to read from `at` on and returns at once.
+    fn fetch_at(&self, _at: u64, into: Box<dyn Landing>) {
+        into.landed(Err(io::ErrorKind::Unsupported.into()));
+    }
 }
 
 /// A file, or a part of one.
@@ -209,6 +219,21 @@ impl PageSource for StreamedMesh {
         *self.bytes.write().unwrap_or_else(PoisonError::into_inner) = Arc::from(bytes);
         is_whole()
     }
+
+    fn is_remote(&self) -> bool {
+        self.bytes().is_remote()
+    }
+
+    fn fetch_page(&self, page: u32, mut into: Box<dyn Landing>) {
+        let kept = self.roots.iter().any(|(root, _)| *root == page);
+        match self.tables.pages.get(page as usize) {
+            Some(record) if !kept && into.block().len() == PAGE_BYTES => self.bytes().fetch_at(record.offset, into),
+            _ => {
+                let read = self.read_page(page, into.block());
+                into.landed(read);
+            }
+        }
+    }
 }
 
 impl MeshAsset for StreamedMesh {
@@ -299,6 +324,80 @@ mod tests {
         assert!(coarsest_is_sound(&mesh, coarsest));
         assert_eq!(Some(coarsest), three_levels().coarsest());
         assert!(mesh.read_page(0, &mut vec![0; PAGE_BYTES]).is_err(), "only the level itself is kept, not its page");
+    }
+
+    /// Has only what was fetched, and says what it hasn't.
+    struct Fetched {
+        whole: Vec<u8>,
+        here: Arc<Mutex<Vec<Range<usize>>>>,
+        wanted: Arc<Mutex<Range<usize>>>,
+    }
+    impl ByteRange for Fetched {
+        fn size(&self) -> u64 {
+            self.whole.len() as u64
+        }
+        fn read_at(&self, at: u64, into: &mut [u8]) -> io::Result<()> {
+            let range = at as usize..at as usize + into.len();
+            if !self.here.lock().unwrap().iter().any(|here| here.start <= range.start && here.end >= range.end) {
+                *self.wanted.lock().unwrap() = range;
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            into.copy_from_slice(&self.whole[range]);
+            Ok(())
+        }
+        fn is_remote(&self) -> bool {
+            true
+        }
+        fn fetch_at(&self, at: u64, mut into: Box<dyn Landing>) {
+            let size = into.block().len();
+            into.block().copy_from_slice(&self.whole[at as usize..][..size]);
+            into.landed(Ok(()));
+        }
+    }
+
+    struct Lands(Vec<u8>, std::sync::mpsc::Sender<(Vec<u8>, bool)>);
+    impl Landing for Lands {
+        fn block(&mut self) -> &mut [u8] {
+            &mut self.0
+        }
+        fn landed(self: Box<Self>, read: io::Result<()>) -> bool {
+            let sound = read.is_ok();
+            self.1.send((self.0, sound)).unwrap();
+            sound
+        }
+    }
+
+    /// What a browser does: it opens the mesh again and again, and fetches in between what was missing.
+    #[test]
+    fn a_mesh_opens_from_parts_that_come_one_after_the_other() {
+        for whole in [three_levels(), roots_on_two_pages()] {
+            let mut bytes = vec![];
+            whole.write(&mut bytes).unwrap();
+            let (here, wanted) = (Arc::<Mutex<Vec<_>>>::default(), Arc::<Mutex<_>>::default());
+            let mut fetched = 0;
+            let mesh = loop {
+                let source = Fetched { whole: bytes.clone(), here: here.clone(), wanted: wanted.clone() };
+                match StreamedMesh::new(Box::new(source)) {
+                    Ok(mesh) => break mesh,
+                    Err(HMeshError::Io(why)) if why.kind() == io::ErrorKind::WouldBlock => {
+                        let range = std::mem::take(&mut *wanted.lock().unwrap());
+                        fetched += range.len();
+                        here.lock().unwrap().push(range);
+                    }
+                    Err(other) => panic!("{other}"),
+                }
+            };
+            assert!(mesh.is_remote() && fetched < bytes.len(), "{fetched} of {} bytes", bytes.len());
+            here.lock().unwrap().clear();
+            let (send, came) = std::sync::mpsc::channel();
+            for page in 0..mesh.pages().len() as u32 {
+                mesh.fetch_page(page, Box::new(Lands(vec![0; PAGE_BYTES], send.clone())));
+                let (block, read) = came.recv().unwrap();
+                assert!(read && page_is_sound(&mesh, page, &block), "page {page}");
+            }
+            mesh.fetch_page(99, Box::new(Lands(vec![0; PAGE_BYTES], send.clone())));
+            assert!(!came.recv().unwrap().1, "there is no such page");
+        }
     }
 
     #[test]

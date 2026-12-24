@@ -6,7 +6,8 @@
 //! lies in a project's own [`CACHE_DIRECTORY`] is used as well. [`TextureSet`] gives the textures their places in the
 //! renderer's arrays.
 //!
-//! Cooking needs a disk and native libraries. In the browser every request ends as [`CookFailure::NotBuilt`].
+//! Cooking needs a disk and native libraries. In a browser everything comes from the files that a game was published with,
+//! see `CookService::of_page`, and what isn't among them ends as [`CookFailure::NotPacked`].
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -17,6 +18,7 @@ use crate::blockout3d::BlockSpec;
 use crate::blockout3d::csg::{BlockTree, CsgError};
 use crate::blockout3d::shape::ShapeError;
 use crate::render3d::nanite::mesh3d::import::{ImportError, ImportedMaterial, ModelFormat};
+use crate::render3d::nanite::page::StreamedMesh;
 use crate::render3d::nanite::{CollisionMesh, CookError, HMeshError, MeshAsset, SdfVolume};
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
@@ -26,15 +28,15 @@ pub mod builtin;
 mod cache;
 #[cfg(not(target_arch = "wasm32"))]
 mod flatten;
+mod key;
 #[cfg_attr(target_arch = "wasm32", path = "assets3d/kitchen_web.rs")]
 mod kitchen;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod levels;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod light;
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) mod packed;
-#[cfg(not(target_arch = "wasm32"))]
-pub use packed::PACKED_INDEX;
 mod mend;
+pub(crate) mod packed;
 mod service;
 #[cfg(not(target_arch = "wasm32"))]
 mod shipped;
@@ -42,6 +44,7 @@ mod texture;
 mod texture_set;
 
 pub use mend::Mender;
+pub use packed::PACKED_INDEX;
 pub use service::{CookService, CookStats};
 #[cfg(not(target_arch = "wasm32"))]
 pub use shipped::ship;
@@ -183,6 +186,30 @@ pub struct CookedMesh {
     pub warnings: Arc<[String]>,
 }
 
+impl CookedMesh {
+    fn new(
+        id: CookId,
+        file: PathBuf,
+        mesh: StreamedMesh,
+        materials: Vec<Option<ImportedMaterial>>,
+        textures: Vec<TextureFile>,
+        warnings: Vec<String>,
+    ) -> Self {
+        Self {
+            id,
+            file,
+            collision: Arc::new(mesh.collision().clone()),
+            sdf: Arc::new(mesh.sdf().clone()),
+            slots: mesh.slots().iter().map(|slot| slot.name.clone()).collect(),
+            texture_metres: mesh.slots().iter().map(|slot| slot.texture_metres).collect(),
+            mesh: Arc::new(mesh),
+            materials: materials.into(),
+            textures: textures.into(),
+            warnings: warnings.into(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum CookFailure {
     #[error("{0}")]
@@ -206,6 +233,9 @@ pub enum CookFailure {
     Stopped,
     #[error("this platform cannot cook meshes and textures")]
     NotBuilt,
+    /// In a browser, where nothing can be cooked.
+    #[error("{what} was not published with the game. For a browser it has to be in a scene or a prefab")]
+    NotPacked { what: String },
 }
 
 /// How a request is going, for a mesh or for a [`TextureFile`].
