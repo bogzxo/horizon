@@ -67,6 +67,8 @@ pub struct StreamStats {
     /// Slots for pages beyond those in use and on their way: empty ones, those with pages nobody has looked at for some
     /// frames, and those the heap may still grow by. As of the last [`Streamer::count_free`].
     pub pages_free: u32,
+    /// How many of those that the last frame asked for had been thrown out just before, see [`Residency::again`].
+    pub pages_again: u32,
 }
 
 struct Mesh {
@@ -545,6 +547,7 @@ impl Stream {
     /// `over` is how many pages the heap has too many.
     fn ask(&mut self, jobs: &Arc<dyn PageJobs>, over: u32) {
         let Self { residency: Some(residency), meshes, reader, .. } = self else { return };
+        self.stats.pages_again = 0;
         if self.pending.is_empty() && self.requests.is_empty() {
             return;
         }
@@ -563,6 +566,7 @@ impl Stream {
         for [page, _] in &self.requests {
             residency.request(*page, self.frame, &mut room, &mut read);
         }
+        self.stats.pages_again = residency.again();
     }
 
     /// Puts coarsest levels that share pages into the heap, and after them their entries in the page table.
