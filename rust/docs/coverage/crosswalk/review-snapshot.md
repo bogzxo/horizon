@@ -24,28 +24,3 @@ The scan read 4,584 C# methods and 3,517 Rust test declarations. Method rules pu
 ## Evidence boundary
 
 The native-frozen-20261220-180647 before and after manifest files both hashed to B2F0C8417F3792A05036E2F43DE018C1796E41BF732AF32B4D6DA6661E417175. All features recorded 2,933 passes, four failures and 94 ignored. Defaults recorded 2,926 passes with the same four failures and 94 ignored. Examples recorded 51 passes and two ignored. Keep the two failed jobs visible. In control_geometry a modal leaked presses, releases and wheel input, and an outside popup press leaked its release. Property help lacked dock_workspace.chrome_style. Icon markup trimming missed the ellipsis. Later changes to UI barriers and title and cell layout postdate this freeze. The subsequent four-example job passed 20 tests including both File positions. It does not supersede any of the four failing integration tests.
-
-## Reproduce from the Rust directory
-
-Keep the adjacent Horizon.Tests sources. Targeted contains completed logs only, including timestamp-preserving copies of owner0more/native-after-atlas.log and owner1editor first, second, third and native logs. The editor Wasm build log was open during collection and is excluded from runtime evidence. The C scratch root is outside the checkout. The repository ignores *.log and the Rust subtree ignores /target/ and /dist/. Set CARGO_TARGET_DIR to the C drive before generating reports. The frozen layout pairs logs/all.stdout.log, default.stdout.log and examples.stdout.log with all-harnesses.tsv, default-harnesses.tsv and examples-harnesses.tsv in the parent directory. Preserve original write times. The loader verifies harness order and totals against the corresponding manifests. Use the same inputs for the snapshot or replace the roots with newly captured logs.
-
-```powershell
-$env:CARGO_TARGET_DIR = Join-Path $env:LOCALAPPDATA 'HorizonNativePhase1'
-$t = $env:CARGO_TARGET_DIR
-$roots = @("$t/native-frozen-20261220-180647/logs", "$t/draft-a2/ledger/targeted", "$t/manual-next/graphics-20261220-182504", "$t/manual-next/owner5", "$t/manual-next/owner16", "$t/manual-next/owner0platform", "$t/manual-next/heliumStack")
-& ./scripts/coverage-2d.ps1 -Stage tests -OnlyEvidenceRoot -EvidenceRoot $roots -OutDir "$t/crosswalk-repeat"
-& ./scripts/coverage-2d/tests/manual-collision.ps1 -OutputRoot $t
-```
-
-For independent fresh evidence, use an isolated profile and a new empty log directory on C. Run the desired locked test jobs separately. Keep the complete Cargo Running lines, package-bearing paths and libtest lines in the same stream. For example, from an isolated shell with Cargo and Rustup paths already set, capture the four desktop targets as follows.
-
-```powershell
-$logs = New-Item -ItemType Directory -Path (Join-Path $t ([guid]::NewGuid().ToString('N')))
-cargo test --locked -p horizon --no-fail-fast --example hello_desktop_app --example acrylic_bank --example sales_dashboard --example system_monitor 2>&1 |
-    ForEach-Object { $_.ToString() } | Set-Content -Encoding UTF8 "$logs/desktop.log"
-$jobExit = $LASTEXITCODE
-& ./scripts/coverage-2d.ps1 -Stage tests -OnlyEvidenceRoot -EvidenceRoot $logs.FullName -OutDir "$t/crosswalk-scoped"
-if ($jobExit) { throw "Cargo exited $jobExit" }
-```
-
-Use separate log names for default and all-feature jobs. Omit unavailable suites from claims. The most recent result for the exact package, harness and module-qualified test is used. RunStale compares the test file modification time with its log, so it cannot detect a changed dependency or a copied log with a new timestamp. Regenerate after relevant changes. Check manual-mappings-audit.csv and manual-mappings-unresolved.csv before updating the compact snapshot. The collision fixture is synthetic and excluded from the evidence roots.

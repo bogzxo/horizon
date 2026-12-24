@@ -4,7 +4,7 @@ Status: runner and plan only. **Nothing here has been run.** No C# build, test, 
 
 Scope: 2D and UI only. Out: all 3D, ray and path tracing, upscalers, Hex, HIDL v1, Wasm and browser. The production inventory lives in `engine.md`, `ui.md` and `reference.md`; this file is only how to measure.
 
-Files: `scripts/compare-2d.ps1` (the runner), `scripts/compare-2d/lib.ps1` (parsers, statistics, check and discovery validation), `scripts/compare-2d/windows.ps1` (the opt-in window driver), `scripts/compare-2d/images.ps1` (image comparison), `scripts/compare-2d/checks2d/` (the 2D-only C# check harness, section 7) and `scripts/compare-2d/matrix.psd1` (data: what is paired, what is not confirmed equal, the C# test classes). Nothing in the helpers runs at load. `scripts/verify.ps1` is a different script owned elsewhere; it runs the Rust tests and checks, this one compares against C#.
+The runner this file describes compared with the C# engine and was removed together with it. The file stays as the record of what was compared and found.
 
 ## 1. Host and tools (2026-12-17 snapshot, project tooling refreshed 2026-12-20)
 
@@ -19,84 +19,6 @@ Files: `scripts/compare-2d.ps1` (the runner), `scripts/compare-2d/lib.ps1` (pars
 | Present | `vulkaninfo`, `nvidia-smi`, `dotnet-counters`, `dotnet-trace`, `dotnet-gcdump`, `dotnet-dump`, Edge, `node`, `python`; the `GPU Process Memory` counter set | Per-pid VRAM may be readable (`-GpuMemory`). |
 | Project tool | `target/tools/bin/wasm-bindgen.exe` exists | Both web packagers check the CLI version against `Cargo.lock` at packaging time. The CLI was not executed. |
 | Absent | Chrome, `PresentMon`, `renderdoccmd`, `wasm-pack`, `hyperfine`, `cargo-flamegraph`, llvm-tools, PowerShell 7 (`pwsh`) | See section 10. The runner is written for 5.1 and 7, but only 5.1 was parser-checked. |
-
-## 2. Commands
-
-Run from `horizon\horizon\rust`. Without `-Execute` the runner validates arguments and prints every command, environment value, path and bound, and exits 0. It starts nothing and writes nothing.
-
-```powershell
-# 1. plan only (default workload: sprites)
-.\scripts\compare-2d.ps1
-
-# 2. paired timing and capture, four gallery workloads, 3 repetitions, 20 s each; paired pictures are diffed
-.\scripts\compare-2d.ps1 -Workload sprites,ui-layouts,ui-controls,pacing -Stage Timing,Capture -Execute -Build
-
-# 3. the paired native samples (all five rows of matrix.psd1)
-.\scripts\compare-2d.ps1 -Sample * -Stage Timing,Capture -Execute -Build
-
-# 4. self-check suites: Rust gallery2d --checks, and the 14 allowlisted C# 2D check scenes through the overlay harness (section 7)
-.\scripts\compare-2d.ps1 -Stage Checks -Execute -Build
-.\scripts\compare-2d.ps1 -Stage Checks -Side Rust -Execute -Build                # one side only
-
-# 5. what the C# test filter selects, nothing run; then the tests (which repeat the discovery gate first)
-.\scripts\compare-2d.ps1 -Stage Discover -Execute
-.\scripts\compare-2d.ps1 -Stage Tests -Execute
-
-# 6. separate opt-in allocation pass (C# HORIZON_LOG_ALLOCATIONS; Rust --features allocation-counts build)
-.\scripts\compare-2d.ps1 -Workload pacing -Stage Allocation -Execute -Build
-
-# 7. live resize and idle wake on the event-driven samples (default), window driver on the run's own window only
-.\scripts\compare-2d.ps1 -Stage Resize -DriveWindows -Execute -Build
-.\scripts\compare-2d.ps1 -Sample system-monitor -Stage Resize -DriveWindows -ResizeSizes 1280x720,800x600 -ResizeCaptures -Execute -Build
-
-# 8. Rust GPU diagnostics (opt-in HORIZON_GPU_DIAGNOSTICS=1, Rust timing runs), reported apart from the C# GPU line
-.\scripts\compare-2d.ps1 -Workload sprites -GpuDiagnostics -Execute -Build
-
-# 9. pictures with a masked strip and a finer tile grid
-.\scripts\compare-2d.ps1 -Workload ui -Stage Capture -DiffTiles 8x6 -DiffIgnore 0,0,1600,32 -Execute -Build
-
-# 10. paired A/B for a performance-sensitive Rust change: an older gallery2d.exe against the new build, interleaved
-.\scripts\compare-2d.ps1 -Workload sprites,ui-controls -RustBaselineExe D:\old\gallery2d.exe -Execute -Build
-
-# 11. compare Rust medians with an earlier results.json (host, duration, interval and build mode must match)
-.\scripts\compare-2d.ps1 -Workload sprites -Baseline <earlier>\results.json -Execute -Build
-
-# 12. scripted input on every side (same grammar in both engines), e.g. to press F in particles
-.\scripts\compare-2d.ps1 -Workload particles -InputScript .\my-input.txt -Stage Timing,Capture -Execute -Build
-
-# 13. Rust only, flags with no C# counterpart (never counted as matched)
-.\scripts\compare-2d.ps1 -Workload sprites -Side Rust -Resolution 1280x720 -SpriteCount 2000 -Seed 0x5EED2D01 -Execute -Build
-
-# 14. build the checks overlay from the current sources and stop: nothing is launched, no check runs (section 12)
-.\scripts\compare-2d.ps1 -Stage Checks -Side CSharp -Execute -Build -BuildOnly -MaxCpu 4
-
-# 15. compile-only type check of the embedded C# and of the checks overlay (no build, nothing run; section 10)
-.\scripts\compare-2d\typecheck.ps1
-```
-
-Stages (`-Stage`, several allowed):
-
-| Stage | What runs | Reported |
-| --- | --- | --- |
-| `Timing` | Each pair, `-Repetitions` times per side (default 3), interleaved C#, Rust (and RustBaseline) so drift hits all alike | wall seconds, per-loop turns/s, ms/turn and worst turn from the engines' own log lines, memory peaks, optional VRAM, optional Rust `[Gpu]` figures |
-| `Capture` | One picture, or a series (`-ShotCount`, `-ShotEvery`), per pair and side, in runs separate from Timing because readback costs frame time. Same-size C# and Rust pictures are then compared (section 6) | path, bytes, width, height, SHA256, image-difference metrics, tile table, diff and side-by-side PNGs |
-| `Checks` | C# overlay `Horizon.Testing.exe --allow <14 ids> --report <file> --report-json <file>` (the overlay harness, section 7); Rust `gallery2d --checks --report <file> --report-json <file> --check-timeout <s>` | per-scene held/failed/skipped, failure text, skip reasons; any failed check or report problem is a failure, any skip is "unavailable" |
-| `Allocation` | C# gallery pairs with `HORIZON_LOG_ALLOCATIONS`; Rust builds a second time with `--features allocation-counts` into `cargo-alloc\` and runs `check-ui-apple` and `check-ui-parts` | C# bytes per turn; Rust check result only. Without the feature the two Rust checks report "Requires native --features allocation-counts", which is recorded as unavailable, never as a pass |
-| `Discover` | `dotnet test --list-tests` with the 2D filter. Builds `Horizon.Tests` (which compiles 3D code), executes no test | selected tests per class, a list file, and failures for an empty selection, a class that selects nothing, an unexpected class, or a test name that looks 3D |
-| `Tests` | Discovery first; if it is clean, C# `dotnet test` over the 2D and UI classes of `matrix.psd1` (section 7) | TRX counts and failed test names. Rust tests are not run here: use `scripts\verify.ps1 -Test` |
-| `Resize` | Window driver on the run's own window; needs `-DriveWindows` (section 5) | window-reported client sizes and confirm times, Render loop intervals per phase, optional picture sizes |
-
-Exact commands the runner issues (paths expand under the output root):
-
-| Step | Command |
-| --- | --- |
-| Rust build | `cargo build --release --offline --locked --example <gallery2d or sample>` in `horizon\rust`, `CARGO_TARGET_DIR=...\cargo` (`cargo-alloc` plus `--features allocation-counts` for the allocation stage). `-AllowLockUpdate` drops `--locked` and may rewrite `Cargo.lock`. |
-| C# build | `dotnet build <project> -c Release --artifacts-path ...\csharp --disable-build-servers -p:RestoreConfigFile=...\nuget.offline.config -p:NuGetAudit=false -nologo -v:minimal` in `horizon\horizon`, for `Horizon.Testing` (gallery pairs), the harness `scripts\compare-2d\checks2d\Horizon.Testing.Checks2D.csproj` (checks) and each sample project |
-| Rust gallery run | `gallery2d.exe --scene <id> --resolution <WxH> [--quit-after <s+5> as a backstop]`, cwd the per-run folder (assets are embedded, so the folder is empty) |
-| C# gallery run | `Horizon.Testing.exe <id>`, cwd its own folder |
-| Sample runs | the sample exe or example with the row's `Args` (`--backdrop none` for the three UI samples) |
-| Discovery | `dotnet test Horizon.Tests.csproj -c Release --artifacts-path ...\csharp-tests --disable-build-servers -p:RestoreConfigFile=... -p:NuGetAudit=false -nologo -v:minimal --list-tests --filter <classes>` |
-| Tests | `dotnet test Horizon.Tests.csproj -c Release --artifacts-path ...\csharp-tests --disable-build-servers -p:RestoreConfigFile=... -p:NuGetAudit=false --filter <classes> --results-directory ...\runs\<id>\tests --logger "trx;LogFileName=tests-2d.trx" --blame-hang-timeout 5m` |
 
 ## 3. The matrix: what is paired
 
