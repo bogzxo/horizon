@@ -94,9 +94,9 @@ behaviour Sums(x: f32 = 0.5, two: f32 = 2.0) {
         println("hello");
         print("there ");
         let x = this.x;
-        let a = math.sin(x) + math.cos(x) + math.atan2(x, this.two) + math.sqrt(this.two);
-        let b = math.abs(x) + min(x, this.two) + max(x, this.two) + clamp(this.two, x, x);
-        let c = math.floor(x) + math.ceil(x) + math.round(this.two) + lerp(x, this.two, x);
+        let a = sin(x) + cos(x) + atan2(x, this.two) + sqrt(this.two);
+        let b = abs(x) + min(x, this.two) + max(x, this.two) + clamp(this.two, x, x);
+        let c = floor(x) + ceil(x) + round(this.two) + lerp(x, this.two, x);
         let d = sin(x) + cos(x) + atan2(x, this.two) + sqrt(this.two);
         let e = abs(x) + min(x, this.two) + max(x, this.two) + clamp(this.two, x, x);
         let f = floor(x) + ceil(x) + round(this.two) + lerp(x, this.two, x);
