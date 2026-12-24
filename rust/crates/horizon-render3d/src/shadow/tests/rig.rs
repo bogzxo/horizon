@@ -26,6 +26,7 @@ const ONLY: &str = "HORIZON_GPU_TEST_ONLY";
 pub fn each(test: &str, run: impl FnOnce(&'static str, Gpu)) {
     assert_eq!(std::env::var("HORIZON_GPU_TEST").as_deref(), Ok("1"), "set HORIZON_GPU_TEST=1");
     let has_dxc = std::env::var_os("HORIZON_DXC").is_some();
+    crate::trial::look();
     if let Ok(only) = std::env::var(ONLY) {
         let name = BACKENDS.iter().find(|b| **b == only).unwrap_or_else(|| panic!("there is no {only:?}"));
         return run(name, device(name));

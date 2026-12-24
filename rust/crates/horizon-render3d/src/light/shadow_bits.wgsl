@@ -67,9 +67,14 @@ const CLOSE_REACH = 0.05;
 const CLOSE_THICKNESS = 0.015;
 /// Whether something near a point keeps a lamp from it. A shadow map is asked some way above the surface and misses what lies
 /// below that, like the cutlery on a table, which its texels are too large for anyway. So this follows the light through the
-/// depth of the picture for as far as the map has missed. `lift` is how far above the surface that was asked.
-fn is_covered(position: vec3<f32>, normal: vec3<f32>, along: vec3<f32>, lift: f32, pixel: f32, place: u32) -> bool {
+/// depth of the picture for as far as the map has missed. `lift` is how far above the surface that was asked, and `finest` the size
+/// of a pixel there as shadows take it.
+fn is_covered(position: vec3<f32>, normal: vec3<f32>, along: vec3<f32>, lift: f32, finest: f32, place: u32) -> bool {
     let reach = min(lift / max(-dot(normal, along), 0.15), CLOSE_REACH);
+    let clip_here = view.view_proj * vec4<f32>(position, 1.0);
+    // Faces of probes and cubes ask for finer shadows than their pixels are, and what stands between two of those is not known.
+    let across = vec3<f32>(view.view_proj[0].x, view.view_proj[1].x, view.view_proj[2].x);
+    let pixel = max(finest, 2.0 * clip_here.w / (length(across) * view.viewport.x));
     // Nobody sees that.
     if reach < 3.0 * pixel { return false; }
     var turns = CLOSE_TURNS;
@@ -347,7 +352,8 @@ fn cs_shadow_bits(
                 lit = local_taps(maps, lights[i].source_radius, asked.position - lights[i].position, strong.distance, strong.along,
                     asked.normal, asked.far_off, asked.across, places);
             }
-            if TRIAL_LAMP_CONTACT != 0u && lit != 0u {
+            // Without maps nothing was asked, and nothing missed.
+            if TRIAL_LAMP_CONTACT != 0u && lit != 0u && maps != 0u {
                 let lift = local_lift(maps, strong.distance, asked.far_off, asked.across);
                 if is_covered(asked.position, asked.normal, strong.along, lift, asked.across, place) { lit = 0u; }
             }
