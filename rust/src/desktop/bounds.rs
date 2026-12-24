@@ -7,6 +7,8 @@ pub use title_bar::{
 };
 
 use crate::secondary::SecondaryWindowBounds;
+#[cfg(target_os = "macos")]
+use winit::dpi::LogicalPosition;
 use winit::{
     dpi::{LogicalSize, PhysicalPosition, PhysicalSize},
     event::InnerSizeWriter,
@@ -99,6 +101,11 @@ pub(crate) fn set_maximized(window: &Window, maximized: bool) {
     window.set_maximized(maximized);
 }
 
+/// Whether windows are placed in points, as macOS does. A pixel there counts for the screen it is on: a window of
+/// 1600 pixels on a screen of scale 2 has 800 on one of scale 1, and is as large as before. So bounds saved on one
+/// screen can't be asked for as pixels on another.
+const IN_POINTS: bool = cfg!(target_os = "macos");
+
 /// Standard 100% display DPI baseline on Windows/desktops.
 pub const DEFAULT_DPI: f32 = 96.0;
 
@@ -158,6 +165,19 @@ impl WindowBounds {
             i32::try_from(self.size[0]).unwrap_or(i32::MAX),
             i32::try_from(self.size[1]).unwrap_or(i32::MAX),
         ))
+    }
+
+    /// The same place for another scale, with 1 the place in points.
+    #[must_use]
+    pub fn at_scale(self, scale_factor: f32) -> Self {
+        let scale_factor = sanitize_scale_f32(scale_factor);
+        let ratio = scale_factor / sanitize_scale_f32(self.scale_factor);
+        Self {
+            position: self.position.map(|at| at.map(|v| (v as f32 * ratio).round() as i32)),
+            size: self.size.map(|v| (v as f32 * ratio).round() as u32),
+            scale_factor,
+            ..self
+        }
     }
 
     #[must_use]
@@ -306,6 +326,8 @@ impl WindowBoundsTracker {
             }
             self.normal.size = size;
             self.normal.maximized = false;
+        } else if IN_POINTS {
+            self.normal = self.normal.at_scale(scale);
         }
         self.normal.scale_factor = scale;
 
@@ -337,6 +359,11 @@ impl WindowBoundsTracker {
         let is_minimized = window.is_minimized().unwrap_or(false);
         let is_fullscreen = window.fullscreen().is_some();
 
+        if IN_POINTS {
+            // The window keeps its points by itself, and its size is told in the new scale already.
+            self.normal = self.normal.at_scale(new_scale);
+            return new_scale;
+        }
         let old_scale = sanitize_scale_f32(self.normal.scale_factor);
         self.normal.scale_factor = new_scale;
 
@@ -383,19 +410,31 @@ impl WindowBoundsTracker {
         if !bounds.is_valid() {
             return BoundsRestoreOutcome::InvalidBounds;
         }
-        let monitors: Vec<ScreenRect> = enumerate_monitors(window)
+        let monitors: Vec<(ScreenRect, f32)> = enumerate_monitors(window)
             .into_iter()
-            .map(|m| m.bounds_rect())
+            .map(|m| (m.bounds_rect(), m.scale_factor as f32))
             .collect();
-        let clamped = clamp_bounds_to_monitors(bounds, &monitors, self.min_size);
+        let clamped = if IN_POINTS {
+            clamp_points_to_monitors(bounds, &monitors, self.min_size)
+        } else {
+            let monitors: Vec<_> = monitors.into_iter().map(|(rect, _)| rect).collect();
+            clamp_bounds_to_monitors(bounds, &monitors, self.min_size)
+        };
 
         set_maximized(window, false);
         let mut positioned = false;
         if let Some([x, y]) = clamped.position {
+            #[cfg(target_os = "macos")]
+            window.set_outer_position(LogicalPosition::new(x, y));
+            #[cfg(not(target_os = "macos"))]
             window.set_outer_position(PhysicalPosition::new(x, y));
             positioned = !cfg!(target_arch = "wasm32");
         }
-        let _ = window.request_inner_size(PhysicalSize::new(clamped.size[0], clamped.size[1]));
+        let [width, height] = clamped.size;
+        #[cfg(target_os = "macos")]
+        let _ = window.request_inner_size(LogicalSize::new(width, height));
+        #[cfg(not(target_os = "macos"))]
+        let _ = window.request_inner_size(PhysicalSize::new(width, height));
         self.normal = WindowBounds {
             maximized: false,
             ..clamped
@@ -674,6 +713,52 @@ pub fn clamp_bounds_to_monitors(
     bounds.position = Some([clamped_x, clamped_y]);
     bounds.size = [clamped_w, clamped_h];
     bounds
+}
+
+/// [`clamp_bounds_to_monitors`] where windows are placed in points. The monitors come with their scale and in their own
+/// pixels, as winit tells them, the answer is in points.
+fn clamp_points_to_monitors(bounds: WindowBounds, monitors: &[(ScreenRect, f32)], min_size: [u32; 2]) -> WindowBounds {
+    let points = |&(rect, scale): &(ScreenRect, f32)| {
+        let scale = sanitize_scale_f32(scale);
+        let [x, y, width, height] = [rect.x, rect.y, rect.width, rect.height].map(|v| (v as f32 / scale).round() as i32);
+        ScreenRect::new(x, y, width, height)
+    };
+    let monitors: Vec<_> = monitors.iter().map(points).collect();
+    clamp_bounds_to_monitors(bounds.at_scale(1.0), &monitors, min_size)
+}
+
+#[cfg(test)]
+mod point_tests {
+    use super::*;
+
+    #[test]
+    fn a_window_saved_on_one_screen_comes_back_as_large_on_another() {
+        let saved = |position, size| WindowBounds { scale_factor: 2.0, ..WindowBounds::new(Some(position), size, false) };
+        // The MacBook's own screen, and one of scale 1 to the right of it.
+        let own = (ScreenRect::new(0, 0, 3024, 1964), 2.0);
+        let other = (ScreenRect::new(1512, 0, 2560, 1440), 1.0);
+
+        let on_own = clamp_points_to_monitors(saved([200, 100], [2000, 1400]), &[own, other], [480, 320]);
+        assert_eq!((on_own.position, on_own.size), (Some([100, 50]), [1000, 700]));
+
+        // From the edge of the first screen to the one beside it, with the point it had.
+        let mut beside = WindowBounds::new(Some([1700, 200]), [1200, 800], false);
+        beside.scale_factor = 1.0;
+        let back = clamp_points_to_monitors(beside, &[own, other], [480, 320]);
+        assert_eq!((back.position, back.size), (Some([1700, 200]), [1200, 800]));
+        // The other screen is gone.
+        let back = clamp_points_to_monitors(beside, &[own], [480, 320]);
+        assert_eq!((back.position, back.size), (Some([312, 182]), [1200, 800]));
+    }
+
+    #[test]
+    fn bounds_go_to_another_scale_and_back() {
+        let at_two = WindowBounds { scale_factor: 2.0, ..WindowBounds::new(Some([-300, 40]), [1600, 1000], true) };
+        let at_one = at_two.at_scale(1.0);
+        assert_eq!((at_one.position, at_one.size, at_one.scale_factor), (Some([-150, 20]), [800, 500], 1.0));
+        assert!(at_one.maximized);
+        assert_eq!(at_one.at_scale(2.0), at_two);
+    }
 }
 
 #[cfg(test)]
