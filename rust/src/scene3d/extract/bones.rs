@@ -2,12 +2,19 @@
 //! list of instances: one for the box round the posed mesh, and one for each bone, see [`GpuInstance::pose`].
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use glam::Affine3A;
 
 use super::*;
 use crate::components3d::{Animator3D, Poses};
 use crate::render3d::nanite::mesh3d::rig::Rig;
+use crate::render3d::trial::POSES_AT_ONCE;
+
+/// Fewer figures are posed sooner than other threads wake up.
+const FEW: usize = 24;
+/// What a thread takes at a time.
+const HANDFUL: usize = 8;
 
 /// The run of an instance. It lives as long as the mesh has the same number of bones.
 pub(super) struct Run {
@@ -15,6 +22,28 @@ pub(super) struct Run {
     bones: u32,
     /// The box round the mesh in its pose, in the space of the mesh.
     pub room: (Vec3, Vec3),
+    /// Where [`Bones::ahead`] has its pose, and the walk it was made for.
+    ahead: Option<(u32, usize)>,
+}
+
+/// Where the bones of a figure are.
+#[derive(Default)]
+struct Places {
+    /// The rig it was made with. Taken away with the places.
+    rig: Option<Arc<Rig>>,
+    places: Vec<Affine3A>,
+    room: (Vec3, Vec3),
+    /// The most that a bone makes the mesh larger.
+    stretch: f32,
+}
+
+impl Places {
+    fn make(&mut self, animator: &Animator3D, rig: &Rig, alpha: f32, poses: &mut Poses) {
+        animator.pose(rig, alpha, poses);
+        rig.bones_into(&poses.places, &mut self.places);
+        self.room = room_of(rig, &self.places);
+        self.stretch = self.places.iter().map(|place| largest_scale(&Affine3::from(*place))).fold(0.0, f32::max);
+    }
 }
 
 /// Runs that nobody has, by their length, and what every pose is made with.
@@ -24,7 +53,15 @@ pub(super) struct Bones {
     /// Counts poses, so that shadows see that one has changed.
     number: u32,
     poses: Poses,
-    places: Vec<Affine3A>,
+    places: Places,
+    /// The slots whose pose moved in the last walk and will be asked for again.
+    expected: Vec<usize>,
+    /// Their poses, made before the walk by several threads, each with its own room to work in.
+    ahead: Vec<Places>,
+    hands: Vec<Poses>,
+    /// How many of them were of use.
+    #[cfg(test)]
+    taken: usize,
 }
 
 /// What became of the pose of an instance in a frame.
@@ -36,7 +73,48 @@ pub(super) struct Posed {
     pub moving: bool,
 }
 
+impl Bones {
+    /// The place of a pose that was made ahead, or the one for all others.
+    fn places_of(&mut self, made: Option<usize>) -> &mut Places {
+        match made {
+            Some(number) => &mut self.ahead[number],
+            None => &mut self.places,
+        }
+    }
+}
+
 impl Extractor3D {
+    /// Makes the poses of all who moved in the last frame, on several threads. [`pose`](Self::pose) makes those that are
+    /// missing, so nothing depends on this but time.
+    pub(super) fn pose_ahead(&mut self, walk: &Walk) {
+        let mut expected = std::mem::take(&mut self.bones.expected);
+        self.bones.ahead.iter_mut().for_each(|places| places.rig = None);
+        if expected.len() >= FEW && POSES_AT_ONCE.on() {
+            let mut asked = Vec::with_capacity(expected.len());
+            for at in expected.drain(..) {
+                let Some(slot) = self.slots.get_mut(at).and_then(Option::as_mut) else { continue };
+                if !matches!(slot.shape, Shape::Mesh(_)) {
+                    continue;
+                }
+                let entity = walk.world.entity(slot.component.owner);
+                let animator = entity.and_then(|entity| component::<Animator3D>(walk.world, entity));
+                let rig = slot.mesh.and_then(|mesh| self.meshes.get(mesh).1?.mesh.rig().cloned());
+                if let (Some((_, animator)), Some(rig), Some(run)) = (animator, rig, &mut slot.run) {
+                    run.ahead = Some((self.walks, asked.len()));
+                    asked.push((animator, rig));
+                }
+            }
+            let Bones { ahead, hands, .. } = &mut self.bones;
+            if ahead.len() < asked.len() {
+                ahead.resize_with(asked.len(), Places::default);
+            }
+            hands.resize_with(asked.len().div_ceil(HANDFUL), Poses::default);
+            make_at_once(&asked, ahead, hands, walk.alpha);
+        }
+        expected.clear();
+        self.bones.expected = expected;
+    }
+
     /// Brings the bones of a slot up to date. Its run goes with the animator or with the mesh.
     pub(super) fn pose(&mut self, walk: &Walk, entity: &Entity, at: usize) -> Posed {
         let Some(slot) = &mut self.slots[at] else { return Posed::default() };
@@ -53,11 +131,21 @@ impl Extractor3D {
             self.bones.free.entry(run.bones).or_default().push(run.start);
         }
         let is_new = old.is_none();
+        let made = old.as_ref().and_then(|run| run.ahead).filter(|(walk, _)| *walk == self.walks);
         let start = old.map_or_else(|| self.run(bones), |run| run.start);
 
-        animator.pose(&rig, walk.alpha, &mut self.bones.poses);
-        let mut places = std::mem::take(&mut self.bones.places);
-        rig.bones_into(&self.bones.poses.places, &mut places);
+        let is_of_rig = |made: &Places| made.rig.as_ref().is_some_and(|with| Arc::ptr_eq(with, &rig));
+        let made = made.map(|(_, number)| number).filter(|number| self.bones.ahead.get(*number).is_some_and(is_of_rig));
+        // Taken out while the list of instances is written, and put back so that its room is used again.
+        let mut posed = std::mem::take(self.bones.places_of(made));
+        if made.is_none() {
+            posed.make(animator, &rig, walk.alpha, &mut self.bones.poses);
+        }
+        #[cfg(test)]
+        {
+            self.bones.taken += usize::from(made.is_some());
+        }
+        let Places { places, room, stretch, .. } = &posed;
 
         // As in `instance`: what was on the screen last.
         let fresh = walk.fresh || is_new;
@@ -67,7 +155,7 @@ impl Extractor3D {
             (false, false) => old.prev_world,
         };
         let (mut changed, mut settled) = (is_new, true);
-        for (place, matrix) in (start as usize + 1..).zip(&places) {
+        for (place, matrix) in (start as usize + 1..).zip(places) {
             // A track with absurd numbers must not reach the card.
             let matrix = if matrix.is_finite() { *matrix } else { Affine3A::IDENTITY };
             let old = self.instances[place];
@@ -77,26 +165,29 @@ impl Extractor3D {
             settled &= now.world == now.prev_world;
             self.write(place, now);
         }
-        let room = room_of(&rig, &places);
         let old = self.instances[start as usize];
         if changed {
             self.bones.number = self.bones.number.wrapping_add(1);
         }
         let (middle, half) = ((room.0 + room.1) * 0.5, (room.1 - room.0) * 0.5);
-        let stretch = places.iter().map(|place| largest_scale(&Affine3::from(*place))).fold(0.0, f32::max);
         let mut now = GpuInstance {
-            world: [middle.extend(half.length()).into(), half.extend(stretch).into(), [0.0; 4]],
+            world: [middle.extend(half.length()).into(), half.extend(*stretch).into(), [0.0; 4]],
             entity: if changed { self.bones.number } else { old.entity },
             user: bones.max(1) - 1,
             ..GpuInstance::zeroed()
         };
         now.prev_world = before(&old, &now);
         self.write(start as usize, now);
-        self.bones.places = places;
         if let Some(slot) = &mut self.slots[at] {
-            slot.run = Some(Run { start, bones, room });
+            slot.run = Some(Run { start, bones, room: *room, ahead: None });
         }
-        Posed { start, changed, moving: !settled || animator.is_moving() }
+        posed.rig = None;
+        *self.bones.places_of(made) = posed;
+        let moving = !settled || animator.is_moving();
+        if moving {
+            self.bones.expected.push(at);
+        }
+        Posed { start, changed, moving }
     }
 
     /// Places for the box and the bones, side by side. An instance stands before them, so they never start at 0.
@@ -114,10 +205,45 @@ impl Extractor3D {
         start as u32
     }
 
+    /// How many poses were made ahead and used, or nothing where the computer has too few cores for it.
+    #[cfg(test)]
+    pub(crate) fn poses_made_ahead(&self) -> Option<usize> {
+        pool().map(|_| self.bones.taken)
+    }
+
     pub(super) fn drop_run(&mut self, run: Run) {
         self.bones.free.entry(run.bones).or_default().push(run.start);
     }
 }
+
+/// Threads for poses, half of those the computer has and no more than four, so that sound and loading keep theirs. The
+/// thread that asks waits meanwhile.
+#[cfg(not(target_arch = "wasm32"))]
+fn pool() -> Option<&'static rayon::ThreadPool> {
+    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    let start = || {
+        let threads = std::thread::available_parallelism().map_or(1, |cores| cores.get() / 2).min(4);
+        let builder = rayon::ThreadPoolBuilder::new().num_threads(threads).thread_name(|at| format!("Poses {at}"));
+        (threads > 1).then(|| builder.build().ok()).flatten()
+    };
+    POOL.get_or_init(start).as_ref()
+}
+
+/// Without threads nothing is made here, and each figure is posed when it is visited.
+#[cfg(not(target_arch = "wasm32"))]
+fn make_at_once(asked: &[(&Animator3D, Arc<Rig>)], into: &mut [Places], hands: &mut [Poses], alpha: f32) {
+    use rayon::prelude::*;
+    let Some(pool) = pool() else { return };
+    let make = |((asked, into), poses): ((&[(&Animator3D, Arc<Rig>)], &mut [Places]), &mut Poses)| {
+        for ((animator, rig), places) in asked.iter().zip(into) {
+            places.make(animator, rig, alpha, poses);
+            places.rig = Some(rig.clone());
+        }
+    };
+    pool.install(|| asked.par_chunks(HANDFUL).zip(into.par_chunks_mut(HANDFUL)).zip(hands).for_each(make));
+}
+#[cfg(target_arch = "wasm32")]
+fn make_at_once(_: &[(&Animator3D, Arc<Rig>)], _: &mut [Places], _: &mut [Poses], _: f32) {}
 
 /// A little larger than its bones say, because the card adds up in another order.
 fn room_of(rig: &Rig, places: &[Affine3A]) -> (Vec3, Vec3) {

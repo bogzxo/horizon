@@ -562,6 +562,7 @@ impl Extractor3D {
         self.visits.all = false;
         let walk = Walk { world, alpha: interpolation, fresh: cut, drawn, all: changes.is_none() };
         self.visits.start(walk.all);
+        self.pose_ahead(&walk);
         let known = std::mem::replace(&mut self.known, (self.meshes.version, self.textures.version));
         match changes {
             None => {
