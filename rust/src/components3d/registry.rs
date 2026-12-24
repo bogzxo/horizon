@@ -247,6 +247,9 @@ fn grass() -> ComponentType<GrassField3D> {
         color: root, tip;
     );
     let grass = layers(grass, "layer", |c| c.layer, |c, v| c.layer = v);
+    let grass = choice!(grass, grows_on: GrassGround3D {
+        "any" = Any, "base" = Base, "red" = Red, "green" = Green, "blue" = Blue,
+    });
     texts!(grass; Text: painted = str::to_owned)
 }
 

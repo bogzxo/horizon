@@ -12,6 +12,7 @@ use base64::engine::general_purpose::STANDARD_NO_PAD;
 
 use glam::IVec2;
 
+use super::ground::GroundStamp;
 use super::*;
 use crate::render3d::grass::GrassField;
 use crate::scene::{ComponentId, EntityId};
@@ -28,6 +29,9 @@ pub struct GrassField3D {
     pub slope_limit: f32,
     /// The layers of the colliders it grows on.
     pub layer: u32,
+    /// The layer of a `Ground3D` it grows on, thinner where another one begins. Ground without layers has grass only with
+    /// `Any`, and so has a model whose layers are the colours of its vertices.
+    pub grows_on: GrassGround3D,
     /// How much of it there is where nothing was painted, from 0 to 1.
     pub density: f32,
     /// Blades on a square metre where it is densest.
@@ -55,6 +59,7 @@ impl Default for GrassField3D {
             spacing: 0.5,
             slope_limit: 40.0,
             layer: crate::physics3d::ALL_LAYERS,
+            grows_on: GrassGround3D::Any,
             density: 1.0,
             blades: 600.0,
             blade_height: 0.35,
@@ -65,6 +70,26 @@ impl Default for GrassField3D {
             tip: Color { r: 89.0 / 255.0, g: 115.0 / 255.0, b: 53.0 / 255.0, a: 1.0 },
             painted: String::new(),
         }
+    }
+}
+
+/// What a [`GrassField3D`] grows on.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GrassGround3D {
+    /// All ground, with layers and without.
+    #[default]
+    Any,
+    /// Only where this layer of a [`Ground3D`] lies.
+    Base,
+    Red,
+    Green,
+    Blue,
+}
+
+impl GrassGround3D {
+    /// Its place in what [`Ground3D::shares`] gives.
+    fn part(self) -> Option<usize> {
+        (self as usize).checked_sub(1)
     }
 }
 
@@ -280,6 +305,12 @@ const NONE: Ground = [f32::NAN; 2];
 struct Grown {
     grid: Grid,
     ground: Vec<Ground>,
+    /// Whose collider that is, for a field that grows on one layer.
+    under: Vec<Option<EntityId>>,
+    /// All of `under`, and what decided about their layers when `shares` were found. `None` once there are others.
+    grounds: Option<Vec<(EntityId, Option<GroundStamp>)>>,
+    /// How much of the grass the layers leave at each place. Empty if it grows on any.
+    shares: Vec<f32>,
     /// What still has to be looked at, as columns and rows from and up to, and how far the last of them has come.
     left: Vec<[u32; 4]>,
     done: u32,
@@ -341,6 +372,7 @@ impl Grass3D {
             if let Some(physics) = physics {
                 field.look_down(grid, physics, &mut budget);
             }
+            field.find_shares(world, look.grows_on);
             changed |= field.show(look);
         }
         let before = all.fields.len();
@@ -356,6 +388,9 @@ impl Grown {
         Self {
             grid,
             ground: Vec::new(),
+            under: Vec::new(),
+            grounds: None,
+            shares: Vec::new(),
             left: Vec::new(),
             done: 0,
             version: 0,
@@ -372,6 +407,7 @@ impl Grown {
         if self.grid != grid || self.ground.is_empty() {
             self.grid = grid;
             self.ground = vec![NONE; (grid.size[0] * grid.size[1]) as usize];
+            self.under = vec![None; self.ground.len()];
             self.left = vec![[0, 0, grid.size[0], grid.size[1]]];
             self.done = 0;
         } else if self.version != version {
@@ -400,6 +436,7 @@ impl Grown {
                 let index = ((z0 + number / wide) * grid.size[0] + x0 + number % wide) as usize;
                 let hit = physics.ground_below(grid.place(index), grid.depth, grid.layer);
                 self.ground[index] = hit.map_or(NONE, |hit| [hit.point.y, hit.normal.y]);
+                self.under[index] = hit.map(|hit| hit.entity);
             }
             *budget -= until - self.done;
             self.done = until;
@@ -411,8 +448,38 @@ impl Grown {
             // What is there is shown anew once all of it is known.
             if self.left.is_empty() {
                 self.look.spacing = f32::NAN;
+                self.grounds = None;
             }
         }
+    }
+
+    /// Asks the layers of the ground how much there is of the one that the field grows on, after somebody has painted them, when
+    /// their mask has been read, and when they or the places are others. The rays needn't be cast again for it.
+    fn find_shares(&mut self, world: &World, on: GrassGround3D) {
+        let Some(part) = on.part() else {
+            self.shares.clear();
+            return;
+        };
+        if !self.left.is_empty() {
+            return;
+        }
+        let stamp = |id: EntityId| (id, Ground3D::reader(world, id).map(|reader| reader.stamp));
+        if self.look.grows_on == on
+            && self.shares.len() == self.ground.len()
+            && self.grounds.as_ref().is_some_and(|all| all.iter().all(|known| *known == stamp(known.0)))
+        {
+            return;
+        }
+        let mut readers = BTreeMap::new();
+        let share = |(index, id): (usize, &Option<EntityId>)| {
+            let id = (*id)?;
+            let reader = readers.entry(id).or_insert_with(|| Ground3D::reader(world, id)).as_ref()?;
+            Some(shown(reader.shares(self.grid.place(index))?, part))
+        };
+        let shares = self.under.iter().enumerate().map(share);
+        self.shares = shares.map(|share| share.unwrap_or(0.0)).collect();
+        self.grounds = Some(readers.into_iter().map(|(id, reader)| (id, reader.map(|reader| reader.stamp))).collect());
+        self.look.spacing = f32::NAN;
     }
 
     /// Makes what the renderer gets when the ground or the field has changed. Whether it has.
@@ -476,11 +543,20 @@ impl Grown {
             let (x, z) = (index as u32 % self.grid.size[0], index as u32 / self.grid.size[0]);
             let place = Vec2::new(x as f32, z as f32) * self.grid.spacing - middle;
             let density = if ground[1] >= least { self.paint.at(place).unwrap_or(look.density) } else { 0.0 };
+            let density = density * self.shares.get(index).copied().unwrap_or(1.0);
             let sample = GrassField::sample(if range > 0.0 { (heights[index] - low) / range } else { 0.0 }, density);
             GrassField::shorter(sample, 1.0 - self.paint.height(place))
         };
         (self.ground.iter().enumerate().map(sample).collect(), low, range)
     }
+}
+
+/// How much grows on a layer where there is so much of each. The ground only shows the one of which there is most, so a fifth
+/// is left where another one gets as much. The last blades stand a little beyond that, as they do in the joints of cobbles that
+/// were painted with some grass. Any more of them would lie over the stones.
+fn shown(shares: [f32; 4], part: usize) -> f32 {
+    let others = (0..4).filter(|at| *at != part).map(|at| shares[at]).fold(0.0, f32::max);
+    ((shares[part] - others) * 2.0 + 0.2).clamp(0.0, 1.0)
 }
 
 /// The heights, and where there is no ground that of the nearest place with one. The blades at an edge stand between
@@ -662,5 +738,59 @@ mod tests {
         // When it has grown again nothing is left of it in the scene.
         while paint.trim(size, Vec2::new(-3.0, 2.0), 2.0, 1.0, 0.5) {}
         assert_eq!(paint.text(), before);
+    }
+
+    #[test]
+    fn grass_grows_on_one_layer_of_the_ground() {
+        let mut world = World::new();
+        let path = AssetPath::new("paint/meadow.png");
+        let floor = block(&mut world, Vec3::new(0.0, -0.5, 0.0), Vec3::new(20.0, 1.0, 20.0), Vec3::ZERO);
+        world.add(floor, Ground3D { mask: path.clone(), size: Vec2::splat(20.0), ..Default::default() });
+        for paint in [GroundPart3D::Base, GroundPart3D::Red] {
+            world.add(floor, GroundLayer3D { paint, ..Default::default() });
+        }
+        block(&mut world, Vec3::new(-6.0, 0.5, 6.0), Vec3::new(2.0, 1.0, 2.0), Vec3::ZERO);
+        let mut paint = GrassPaint::default();
+        assert!(paint.dab(Vec3::splat(20.0), 1.0, Vec2::new(4.0, -6.0), 2.0, 0.0, 1.0));
+        let grass = GrassField3D { grows_on: GrassGround3D::Red, painted: paint.text(), ..Default::default() };
+        let red = field(&mut world, grass);
+        let any = field(&mut world, GrassField3D { density: 0.6, ..Default::default() });
+        settle(&mut world);
+        assert_eq!(at(&world, red, 5.0, 0.0).1, 0.0, "nobody has read the mask");
+
+        let mut mask = GroundPaint::new([200, 200], Vec2::splat(20.0));
+        while mask.dab(Vec2::new(5.0, 0.0), 12.0, GroundPart3D::Red, 1.0, 1.0).is_some() {}
+        world.resources.get_or_default::<GroundMasks3D>().paint(&path, &mask, None);
+        assert!(grow(&mut world) && !grow(&mut world), "it follows the mask once");
+        assert_eq!([5.0, 9.0].map(|x| at(&world, red, x, 0.0).1), [1.0; 2]);
+        assert_eq!(at(&world, red, 4.0, -6.0).1, 0.0, "somebody took it away there");
+        assert_eq!(at(&world, red, -9.5, 9.5).1, 0.0, "only the base lies there");
+        assert_eq!(at(&world, red, -6.0, 6.0).1, 0.0, "a stone has no layers");
+        assert!([5.0, -9.5].iter().all(|x| (at(&world, any, *x, 0.0).1 - 0.6).abs() < 0.01));
+
+        // A path is painted across it. The grass is gone on it and thins out beside it.
+        let stroke = mask.dab(Vec2::new(5.0, 0.0), 2.0, GroundPart3D::Base, 1.0, 1.0);
+        world.resources.get_or_default::<GroundMasks3D>().paint(&path, &mask, stroke);
+        assert!(grow(&mut world));
+        let along = [0.0, 0.5, 1.0, 1.5, 2.0, 2.5].map(|away| at(&world, red, 5.0 + away, 0.0).1);
+        assert!(along[0] == 0.0 && along[5] == 1.0 && along.is_sorted(), "{along:?}");
+        assert!(along.iter().any(|density| (0.1..0.9).contains(density)), "{along:?}");
+        let joints = shown([0.0, 0.0, 0.54, 0.46], 3);
+        assert!(joints > 0.0 && joints < 0.1, "{joints} of the grass is on the cobbles");
+
+        // The layer goes, and what was painted with it is base.
+        let layer = |world: &World, part| {
+            world.entity(floor).unwrap().component_ids().find(|id| world.component::<GroundLayer3D>(*id).is_some_and(|layer| layer.paint == part))
+        };
+        let gone = layer(&world, GroundPart3D::Red).unwrap();
+        world.remove(gone);
+        assert!(grow(&mut world));
+        assert_eq!(at(&world, red, 9.0, 0.0).1, 0.0);
+        world.get_mut::<GrassField3D>(red).unwrap().grows_on = GrassGround3D::Base;
+        assert!(grow(&mut world));
+        assert_eq!(at(&world, red, 9.0, 0.0).1, 1.0);
+        world.get_mut::<GrassField3D>(red).unwrap().grows_on = GrassGround3D::Any;
+        assert!(grow(&mut world));
+        assert_eq!(at(&world, red, -6.0, 6.0).1, 1.0, "it grows on the stone as well");
     }
 }

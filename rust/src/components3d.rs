@@ -9,6 +9,7 @@ use glam::{Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
 pub use crate::assets3d::AssetPath;
+use crate::assets3d::TextureSource;
 use crate::blockout3d::{BlockShape, BlockSpec, RoomOpening, RoomSide};
 use crate::core::Color;
 pub use crate::physics3d::{
@@ -34,7 +35,7 @@ mod tests;
 
 pub use animator::{AnimationEnds3D, Animator3D, Rigs3D, provide_rig};
 pub use attachment::{BoneAttachment3D, attach_to_bone, bone_place};
-pub use grass::{Grass3D, GrassField3D, GrassPaint};
+pub use grass::{Grass3D, GrassField3D, GrassGround3D, GrassPaint};
 pub use ground::{Ground3D, GroundFrame, GroundLayer3D, GroundMasks3D, GroundPaint, GroundPart3D, GroundUnder, PixelRect};
 pub use help::field_help;
 pub(crate) use registry::register;
@@ -283,6 +284,13 @@ pub struct Material3D {
     pub orm_map: AssetPath,
     /// Picture of what glows.
     pub emissive_map: AssetPath,
+}
+
+impl Material3D {
+    /// The ORM map with what the bumps do from afar, as the renderer wants it. Without a normal map it is the file as it is.
+    pub(crate) fn surface_map(&self) -> Option<TextureSource> {
+        TextureSource::surface(&self.orm_map, &AssetPath::default(), &self.normal_map)
+    }
 }
 
 impl Default for Material3D {

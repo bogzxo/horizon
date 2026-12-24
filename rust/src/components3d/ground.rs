@@ -111,14 +111,9 @@ impl Default for GroundLayer3D {
 }
 
 impl GroundLayer3D {
-    /// The ORM map with the heights in its alpha, as the renderer wants it. Without heights it is the file as it is.
+    /// The ORM map with the heights and what the bumps do from afar, as the renderer wants it. Without both it is the file as it is.
     pub(crate) fn surface_map(&self) -> Option<TextureSource> {
-        let (orm, height) = (&self.orm_map, &self.height_map);
-        match (orm.is_empty(), height.is_empty()) {
-            (true, true) => None,
-            (false, true) => Some(TextureSource::File(orm.clone())),
-            _ => Some(TextureSource::Heights { orm: orm.clone(), height: height.clone() }),
-        }
+        TextureSource::surface(&self.orm_map, &self.height_map, &self.normal_map)
     }
 }
 
@@ -158,6 +153,62 @@ pub struct GroundUnder {
     pub share: f32,
 }
 
+/// All that decides about the shares of a ground. As long as it is the same, every place has the same shares.
+#[derive(Clone, PartialEq)]
+pub(crate) struct GroundStamp {
+    frame: GroundFrame,
+    size: Vec2,
+    there: [bool; 4],
+    version: MaskVersion,
+}
+
+#[derive(Clone)]
+enum MaskVersion {
+    /// There is no mask, so the base lies everywhere.
+    BaseOnly,
+    Unread,
+    Painted(u64),
+    /// Held, so that no other file ever gets the same address.
+    File(Arc<GroundPaint>),
+}
+
+impl PartialEq for MaskVersion {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::BaseOnly, Self::BaseOnly) | (Self::Unread, Self::Unread) => true,
+            (Self::Painted(a), Self::Painted(b)) => a == b,
+            (Self::File(a), Self::File(b)) => Arc::ptr_eq(a, b),
+            _ => false,
+        }
+    }
+}
+
+/// See [`Ground3D::reader`].
+pub(crate) struct GroundReader<'w> {
+    mask: Option<&'w GroundPaint>,
+    pub stamp: GroundStamp,
+}
+
+impl GroundReader<'_> {
+    /// See [`Ground3D::shares`].
+    pub fn shares(&self, place: Vec3) -> Option<[f32; 4]> {
+        let GroundStamp { frame, size, there, version } = &self.stamp;
+        let mut shares = match (self.mask, version) {
+            (_, MaskVersion::BaseOnly) => [1.0, 0.0, 0.0, 0.0],
+            (mask, _) => {
+                let mask = mask?;
+                mask.at(frame.place(place) / *size * mask.metres())
+            }
+        };
+        for at in 1..4 {
+            if !there[at] {
+                shares[0] += std::mem::take(&mut shares[at]);
+            }
+        }
+        Some(shares)
+    }
+}
+
 impl Ground3D {
     /// Where the mask lies, for an entity with this place in the world. The renderer and an editor's brush both ask here.
     pub fn frame(&self, entity: &Affine3) -> GroundFrame {
@@ -193,24 +244,29 @@ impl Ground3D {
     /// `Ground3D`. What is painted with a layer that isn't there counts as base, as it is drawn. `None` in the same cases
     /// as for [`under`](Self::under).
     pub fn shares(world: &World, entity: EntityId, place: Vec3) -> Option<[f32; 4]> {
+        Self::reader(world, entity)?.shares(place)
+    }
+
+    /// The same for many places of one ground. `None` without a ground, or if only its vertices know.
+    pub(crate) fn reader(world: &World, entity: EntityId) -> Option<GroundReader<'_>> {
         let ground = world.entity(entity)?.components::<Self>().next()?;
         if ground.vertex_colors {
             return None;
         }
-        let mut shares = if ground.mask.is_empty() {
-            [1.0, 0.0, 0.0, 0.0]
-        } else {
-            let mask = world.resources.get::<GroundMasks3D>()?.get(&ground.mask)?;
-            let place = ground.frame(&world.world_matrix(entity)?).place(place);
-            mask.at(place / ground.size.abs().max(Vec2::splat(1e-3)) * mask.metres())
+        let masks = world.resources.get::<GroundMasks3D>().filter(|_| !ground.mask.is_empty());
+        let mask = masks.and_then(|masks| masks.get(&ground.mask));
+        let version = match masks {
+            _ if ground.mask.is_empty() => MaskVersion::BaseOnly,
+            Some(masks) => masks.version_of(&ground.mask),
+            None => MaskVersion::Unread,
         };
-        let layers = Self::layer_ids(world, entity)?;
-        for at in 1..4 {
-            if layers[at].is_none() {
-                shares[0] += std::mem::take(&mut shares[at]);
-            }
-        }
-        Some(shares)
+        let stamp = GroundStamp {
+            frame: ground.frame(&world.world_matrix(entity)?),
+            size: ground.size.abs().max(Vec2::splat(1e-3)),
+            there: Self::layer_ids(world, entity)?.map(|layer| layer.is_some()),
+            version,
+        };
+        Some(GroundReader { mask, stamp })
     }
 
     /// The components of [`layers`](Self::layers).
@@ -455,6 +511,14 @@ impl GroundMasks3D {
     /// The mask of a path, painted or from its file. `None` until it is read.
     pub fn get(&self, path: &AssetPath) -> Option<&GroundPaint> {
         self.painted(path).or_else(|| self.files.get(path)?.as_deref())
+    }
+
+    fn version_of(&self, path: &AssetPath) -> MaskVersion {
+        match (self.masks.get(path), self.files.get(path)) {
+            (Some(mask), _) => MaskVersion::Painted(mask.version),
+            (None, Some(Some(file))) => MaskVersion::File(file.clone()),
+            _ => MaskVersion::Unread,
+        }
     }
 
     /// Looks through what has changed in the world for masks that are new, and gives the files of all.

@@ -80,10 +80,12 @@ impl Wanted {
                 let maps = [
                     (&material.base_color_map, TextureKind::Color),
                     (&material.normal_map, TextureKind::Normal),
-                    (&material.orm_map, TextureKind::Data),
                     (&material.emissive_map, TextureKind::Color),
                 ];
                 maps.into_iter().for_each(|(path, kind)| self.want(path, kind));
+                if let Some(source) = material.surface_map() {
+                    self.want_source(source, TextureKind::Data);
+                }
             }
             for ground in entity.components::<Ground3D>() {
                 self.want(&ground.mask, TextureKind::Data);
@@ -209,6 +211,10 @@ pub fn cook_game(
                         game.files.insert(file, root.join(path.as_str()));
                     }
                     game.replaced.insert(path.as_str().to_owned());
+                }
+                if let TextureSource::Heights { orm, height, .. } = &source {
+                    let used = [orm, height].into_iter().filter(|path| !path.is_empty());
+                    game.replaced.extend(used.map(|path| path.as_str().to_owned()));
                 }
             }
             Err(why) => game.problems.push(why),
