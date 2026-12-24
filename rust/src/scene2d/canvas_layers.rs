@@ -22,7 +22,8 @@ struct Layer {
 pub(super) struct CanvasLayers(Vec<Layer>);
 
 impl CanvasLayers {
-    pub(super) fn update(&mut self, ctx: &mut SceneContext<'_>, dt: f32) {
+    /// `stands_still` says that the game under the layouts isn't played now, so that its keys are theirs.
+    pub(super) fn update(&mut self, ctx: &mut SceneContext<'_>, dt: f32, stands_still: bool) {
         for problem in SceneLayouts::follow(ctx.world) {
             eprintln!("{problem}");
         }
@@ -53,6 +54,7 @@ impl CanvasLayers {
             self.0.push(layer);
         }
         for layer in &mut self.0 {
+            layer.ui.set_over_a_game(!stands_still);
             ctx.update_ui(&mut layer.ui, dt);
             SceneLayouts::note_used(ctx.world, &layer.ui);
             let actions: Vec<_> = layer.ui.drain_actions().collect();

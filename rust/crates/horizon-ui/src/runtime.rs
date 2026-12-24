@@ -217,6 +217,8 @@ pub struct Ui {
     navigator: FocusNavigator,
     /// An arrow key that nobody consumed is down, so the navigator repeats it while it is held.
     arrow_held: bool,
+    /// See [`set_over_a_game`](Self::set_over_a_game).
+    over_a_game: bool,
     /// See [`escape_unused`](Self::escape_unused).
     escape_unused: bool,
     /// See [`used_keys`](Self::used_keys) and [`used_buttons`](Self::used_buttons).
@@ -342,6 +344,7 @@ impl Ui {
             swipe: None,
             navigator: FocusNavigator::new(),
             arrow_held: false,
+            over_a_game: false,
             escape_unused: false,
             used_keys: Vec::new(),
             used_buttons: Vec::new(),
@@ -2618,6 +2621,26 @@ impl Ui {
         moves_focus(key) && !self.tab_stops().is_empty()
     }
 
+    /// Whether this lies over a game that is being played, whose arrows and Space are for walking and jumping. The arrows
+    /// choose nothing then until something is chosen, which Tab does, and Escape lets go of it again. A press of the pointer
+    /// chooses nothing either, or the next Space would press the same button, but a box to type in still gets the keyboard.
+    pub fn set_over_a_game(&mut self, over: bool) {
+        if std::mem::replace(&mut self.over_a_game, over) || !over {
+            return;
+        }
+        // What a pointer chose while the game stood still.
+        if !self.focus_visible && self.focused.is_some_and(|id| !self.accepts_text(id)) {
+            self.leave_to_the_game();
+        }
+    }
+
+    /// Nothing is chosen any more, and an arrow that is still down chooses nothing either.
+    fn leave_to_the_game(&mut self) {
+        self.set_focus(None);
+        self.navigator.clear_repeat();
+        self.arrow_held = false;
+    }
+
     /// Whether Escape was pressed in the last [`update`](Self::update) and nothing here had a use for it, so a
     /// host can take it as the way out.
     pub fn escape_unused(&self) -> bool {
@@ -2932,10 +2955,17 @@ impl Ui {
         let mut cur = hit;
         while let Some(id) = cur {
             if self.is_focusable(id) && self.in_modal_scope(id) {
+                if self.over_a_game && !self.accepts_text(id) {
+                    break;
+                }
                 self.change_focus(Some(id));
                 return;
             }
             cur = self.node(id).and_then(|n| n.parent);
+        }
+        if self.over_a_game && self.topmost_modal().is_none() {
+            self.leave_to_the_game();
+            return;
         }
         if self.topmost_modal().is_none() {
             self.change_focus(None);
@@ -3059,7 +3089,8 @@ impl Ui {
             self.actions.push_back((id, action));
         }
         let blur = ctx.wants_blur() && ctx.focused && self.focused == Some(id);
-        if ctx.wants_focus() && !self.preserves_focus(id) && self.can_take_focus(id) {
+        let is_left = self.over_a_game && !self.focus_visible && !self.accepts_text(id);
+        if ctx.wants_focus() && !is_left && !self.preserves_focus(id) && self.can_take_focus(id) {
             self.change_focus(Some(id));
         }
         match ctx.capture_request() {
@@ -3975,6 +4006,11 @@ impl Ui {
         if down && self.dispatch_shortcut(event, out) {
             return true;
         }
+        // Not even a button that the mouse holds down, which elsewhere would get the key.
+        if self.over_a_game && self.focused.is_none() && key != Key::Tab {
+            self.escape_unused |= down && key == Key::Escape;
+            return false;
+        }
         if down && (moves_focus(key) || event.modifiers.primary() || event.modifiers.alt) {
             self.focus_visible = true;
             self.invalidate();
@@ -4014,6 +4050,10 @@ impl Ui {
             && let Some(bounds) = self.bounds(id)
         {
             return self.open_context_menu(id, bounds.center(), true);
+        }
+        if self.over_a_game && down && key == Key::Escape && self.topmost_modal().is_none() {
+            self.leave_to_the_game();
+            return true;
         }
         self.escape_unused |= down && key == Key::Escape;
         // Nobody wanted the key: it goes where the widget that has the keyboard says, else about the UI.
@@ -6232,6 +6272,96 @@ mod tests {
         };
         assert_eq!(click(Vec2::new(400., 240.)), [horizon_input::MouseButton::Left]);
         assert!(click(Vec2::new(10., 10.)).is_empty());
+    }
+
+    /// Two buttons and a text box, one under the other.
+    fn hud() -> (Ui, [WidgetId; 3]) {
+        use crate::controls::{Button, TextBox};
+        let mut ui = Ui::new();
+        let ids = [ui.add(Button::new("Map")), ui.add(Button::new("Leave")), ui.add(TextBox::new("say"))];
+        for (at, id) in ids.into_iter().enumerate() {
+            let style = ui.style_mut(id).unwrap();
+            style.size = Vec2::new(200., 30.);
+            style.position.y = at as f32 * 60. - 60.;
+        }
+        ui.set_over_a_game(true);
+        update(&mut ui, &[]);
+        (ui, ids)
+    }
+
+    /// Says what was pressed in this update.
+    fn update(ui: &mut Ui, events: &[InputEvent]) -> Vec<WidgetId> {
+        let mut input = InputState::default();
+        events.iter().for_each(|event| input.push(event.clone()));
+        ui.update(&input, Rect::new(0., 0., 800., 600.), 0.);
+        ui.drain_actions().filter(|(_, action)| matches!(action, Action::Pressed)).map(|(id, _)| id).collect()
+    }
+
+    fn tap(key: Key) -> [InputEvent; 2] {
+        [InputEvent::key(key, true), InputEvent::key(key, false)]
+    }
+
+    fn click(at: Vec2) -> [InputEvent; 2] {
+        [true, false].map(|down| InputEvent::mouse(horizon_input::MouseButton::Left, down, at))
+    }
+
+    #[test]
+    fn over_a_running_game_the_arrows_choose_nothing_until_something_is_chosen() {
+        let (mut ui, [map, leave, _]) = hud();
+        for key in [Key::Down, Key::Up, Key::Left, Key::Right, Key::Space, Key::Enter] {
+            assert!(update(&mut ui, &tap(key)).is_empty());
+            assert_eq!((ui.focused(), ui.used_keys()), (None, &[][..]), "{key:?} is for the game");
+        }
+        update(&mut ui, &tap(Key::Tab));
+        assert_eq!((ui.focused(), ui.used_keys()), (Some(map), &[Key::Tab][..]));
+        update(&mut ui, &tap(Key::Down));
+        assert_eq!((ui.focused(), ui.used_keys()), (Some(leave), &[Key::Down][..]));
+        assert_eq!(update(&mut ui, &tap(Key::Space)), [leave]);
+        // And back to the game.
+        update(&mut ui, &tap(Key::Escape));
+        assert_eq!((ui.focused(), ui.used_keys(), ui.escape_unused()), (None, &[Key::Escape][..], false));
+        update(&mut ui, &tap(Key::Down));
+        assert_eq!((ui.focused(), ui.used_keys()), (None, &[][..]));
+        update(&mut ui, &tap(Key::Escape));
+        assert!(ui.escape_unused());
+    }
+
+    #[test]
+    fn a_menu_over_a_game_that_stands_still_has_the_arrows_from_the_start() {
+        let (mut ui, [map, leave, _]) = hud();
+        ui.set_over_a_game(false);
+        update(&mut ui, &tap(Key::Down));
+        assert_eq!((ui.focused(), ui.used_keys()), (Some(map), &[Key::Down][..]));
+        assert_eq!(update(&mut ui, &tap(Key::Space)), [map]);
+        assert_eq!(update(&mut ui, &click(Vec2::new(400., 300.))), [leave]);
+        assert_eq!(ui.focused(), Some(leave));
+        // The game goes on, and what the mouse had chosen isn't chosen any more.
+        ui.set_over_a_game(true);
+        assert!(update(&mut ui, &tap(Key::Space)).is_empty());
+        assert_eq!((ui.focused(), ui.used_keys()), (None, &[][..]));
+    }
+
+    #[test]
+    fn a_click_on_a_button_over_a_game_leaves_it_unchosen() {
+        let (mut ui, [map, _, say]) = hud();
+        let at = Vec2::new(400., 240.);
+        assert_eq!(update(&mut ui, &click(at)), [map]);
+        assert_eq!(ui.used_buttons(), [horizon_input::MouseButton::Left]);
+        for key in [Key::Space, Key::Enter, Key::Down] {
+            assert!(update(&mut ui, &tap(key)).is_empty(), "{key:?} presses nothing");
+            assert_eq!((ui.focused(), ui.used_keys()), (None, &[][..]));
+        }
+        // Also while the mouse is still down, and after something was chosen with Tab.
+        update(&mut ui, &tap(Key::Tab));
+        update(&mut ui, &click(at)[..1]);
+        assert!(update(&mut ui, &tap(Key::Space)).is_empty());
+        assert_eq!(update(&mut ui, &click(at)[1..]), [map]);
+        assert!(update(&mut ui, &tap(Key::Space)).is_empty());
+        // A box to type in is for typing.
+        update(&mut ui, &click(Vec2::new(400., 360.)));
+        assert_eq!(ui.focused(), Some(say));
+        update(&mut ui, &tap(Key::Space));
+        assert_eq!(ui.used_keys(), [Key::Space]);
     }
 
     #[test]
