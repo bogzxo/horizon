@@ -268,6 +268,8 @@ impl CompType {
 struct CompView {
     field: String,
     ty: Rc<CompType>,
+    /// Which of the components of this type on the entity it is, from 0.
+    nth: usize,
     handle: Handle<Object>,
     shadow: Vec<(String, Doc)>,
     /// For each field of the heap object, in its order, the shadow property it stands for.
@@ -637,8 +639,9 @@ fn read_props(
     world: &World,
     id: EntityId,
     ty: &CompType,
+    nth: usize,
 ) -> Option<Vec<(String, Doc)>> {
-    let mut props = registry.read_component_at(world, id, ty.slot)?;
+    let mut props = registry.read_component_at(world, id, ty.slot, nth)?;
     // A scene only names the switch of a component that is off. A script can always ask, and set it.
     let on = !ty.has_switch || props.pop_if(|(name, _)| name == "Enabled").is_none();
     if ty.is_sprite {
@@ -1884,7 +1887,9 @@ impl GameplayHost {
         let Some(ty) = self.comp_type(type_name) else {
             return Ok(());
         };
-        let Some(props) = read_props(&self.registry, world, id, &ty) else {
+        let comps = self.state.views.get(&id).map_or(&[][..], |view| &view.comps);
+        let nth = comps.iter().filter(|comp| Rc::ptr_eq(&comp.ty, &ty)).count();
+        let Some(props) = read_props(&self.registry, world, id, &ty, nth) else {
             return Ok(());
         };
         let taken = |views: &Views, pipeline: Handle<Object>| {
@@ -1939,6 +1944,7 @@ impl GameplayHost {
             view.comps.push(CompView {
                 field: field.to_owned(),
                 ty,
+                nth,
                 handle,
                 shadow: props,
                 fields: Rc::default(),
@@ -2219,7 +2225,7 @@ impl GameplayHost {
                 }
                 let slot = comp.ty.slot;
                 if same && comp.own_values {
-                    debug_assert_ne!(self.registry.component_unchanged(world, id, slot, &comp.shadow), Some(false));
+                    debug_assert_ne!(self.registry.component_unchanged(world, id, slot, comp.nth, &comp.shadow), Some(false));
                     continue;
                 }
                 let (ty, object) = (&comp.ty, comp.handle);
@@ -2231,7 +2237,7 @@ impl GameplayHost {
                         shown = done;
                     }
                 };
-                comp.own_values = self.registry.reread_component(world, id, slot, &mut comp.shadow, &mut show);
+                comp.own_values = self.registry.reread_component(world, id, slot, comp.nth, &mut comp.shadow, &mut show);
                 if comp.own_values {
                     shown?;
                     if known == Some(true) {
@@ -2245,10 +2251,10 @@ impl GameplayHost {
                 }
                 // It says more than what is in the component.
                 restless = true;
-                if self.registry.component_unchanged(world, id, slot, &comp.shadow) != Some(false) {
+                if self.registry.component_unchanged(world, id, slot, comp.nth, &comp.shadow) != Some(false) {
                     continue;
                 }
-                let Some(props) = read_props(&self.registry, world, id, &comp.ty) else {
+                let Some(props) = read_props(&self.registry, world, id, &comp.ty, comp.nth) else {
                     continue;
                 };
                 for (name, value) in &props {
@@ -2535,7 +2541,7 @@ impl GameplayHost {
                 if let Doc::String(path) = doc {
                     assets[asset] = Some(path.clone());
                 }
-            } else if let Err(why) = self.registry.set_property(world, id, &comp.ty.name, property, doc) {
+            } else if let Err(why) = self.registry.set_property_of(world, id, &comp.ty.name, comp.nth, property, doc) {
                 let name = world.entity(id).map_or("", |entity| entity.name.as_str());
                 refused.push(format!("'{name}' keeps its {}.{property}: {why}", comp.field));
             }
@@ -2586,14 +2592,14 @@ impl GameplayHost {
             let mut written = comp_writes.iter().filter(|write| write.0 == index).map(|write| write.1).peekable();
             // Setting a component changes no other one.
             if untouched && comp.own_values && written.peek().is_none() {
-                debug_assert_ne!(self.registry.component_unchanged(world, id, comp.ty.slot, &comp.shadow), Some(false));
+                debug_assert_ne!(self.registry.component_unchanged(world, id, comp.ty.slot, comp.nth, &comp.shadow), Some(false));
                 continue;
             }
             if comp.show_again(heap, &self.registry, world, id, written) {
                 continue;
             }
             all_shown = false;
-            let Some(props) = read_props(&self.registry, world, id, &comp.ty) else {
+            let Some(props) = read_props(&self.registry, world, id, &comp.ty, comp.nth) else {
                 continue;
             };
             for (name, value) in &props {
@@ -4576,7 +4582,7 @@ impl CompView {
         let mut show = |name: &str, value: &Doc| {
             let _ = ty.names(name, |names| mirror(heap, object, names, value));
         };
-        if !registry.reread_component(world, id, ty.slot, &mut self.shadow, &mut show) {
+        if !registry.reread_component(world, id, ty.slot, self.nth, &mut self.shadow, &mut show) {
             return false;
         }
         for property in written {
