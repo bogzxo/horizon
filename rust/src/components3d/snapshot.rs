@@ -46,12 +46,16 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "block-collider-3d": BlockCollider3D,
         "audio-source-3d": AudioSource3D,
         "audio-listener-3d": AudioListener3D,
+        "footsteps-3d": Footsteps3D,
+        "step-sound-3d": StepSound3D,
     );
     codecs.host_resource::<MeshShapes3D>();
     codecs.host_resource::<Rigs3D>();
     codecs.host_resource::<AnimationEnds3D>();
     // Empty between two ticks.
     codecs.host_resource::<Limbs3D>();
+    // Nothing but sounds depends on it.
+    codecs.host_resource::<super::Steps3D>();
     codecs.host_resource::<super::GroundMasks3D>();
     // It grows from the fields and the ground, and nothing in a tick asks for it.
     codecs.host_resource::<super::Grass3D>();

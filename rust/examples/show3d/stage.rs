@@ -20,7 +20,7 @@ use horizon::render3d::resources::{SceneResources, ViewResources};
 use horizon::render3d::view::jitter;
 use horizon::render3d::wind::{Wind, phase};
 use horizon::render3d::{
-    GpuLayers, HeldStill, InlineJobs, MeshHandle, Render3D, RenderWorld3D, SoftwareRaster, Stats3D, View3D,
+    GpuLayers, HeldStill, InlineJobs, LightStore, MeshHandle, Render3D, RenderWorld3D, SoftwareRaster, Stats3D, View3D,
 };
 
 use crate::Outcome;
@@ -139,6 +139,8 @@ pub struct Part {
 pub struct Kitchen {
     work: Arc<WorkScheduler>,
     pub parts: Vec<Part>,
+    /// Where the light of the project's probes is kept.
+    light: Option<Arc<dyn LightStore>>,
 }
 
 impl Kitchen {
@@ -178,7 +180,7 @@ impl Kitchen {
             parts.push(Part { cooked, name: file.as_str().to_string(), places, model });
         }
         println!("{:?}", service.stats());
-        Ok(Self { work, parts })
+        Ok(Self { work, parts, light: service.light() })
     }
 }
 
@@ -198,7 +200,8 @@ fn rows(place: Affine3A) -> ([[f32; 4]; 3], f32) {
 const TEXTURES_AT_ONCE: usize = 4;
 
 impl Stage {
-    pub fn new(vulkan: bool, project: &Path, show: &Show) -> Outcome<Self> {
+    /// With `anew` the light probes begin from nothing, and what is found stays out of the project.
+    pub fn new(vulkan: bool, project: &Path, show: &Show, anew: bool) -> Outcome<Self> {
         let instance = if vulkan {
             let mut description = wgpu::InstanceDescriptor::new_without_display_handle();
             description.backends = wgpu::Backends::VULKAN;
@@ -210,7 +213,7 @@ impl Stage {
         let info = device.adapter.get_info();
         println!("{} on {:?}, {caps:?}", info.name, info.backend);
 
-        let Kitchen { work, parts } = Kitchen::new(project, show)?;
+        let Kitchen { work, parts, light } = Kitchen::new(project, show)?;
         let mut set = TextureSet::new(work, device.device.limits().max_texture_array_layers).with_bc7(caps.bc);
         let mut world = RenderWorld3D::default();
         world.light_probes.extend(show.room.as_ref().and_then(Room::light_probes));
@@ -290,6 +293,8 @@ impl Stage {
             }
         }
         world.epoch = 1;
+        let mut render = Render3D::new(&device, caps, Arc::new(InlineJobs));
+        render.keep_light(light.filter(|_| !anew));
 
         Ok(Self {
             name: match info.backend {
@@ -300,7 +305,7 @@ impl Stage {
             lamps: show.lamps.iter().map(|lamp| (lamp.gpu(), lamp.shadows, lamp.light.clone())).collect(),
             room: show.room.clone(),
             probes: !show.light_probes.is_empty(),
-            render: Render3D::new(&device, caps, Arc::new(InlineJobs)),
+            render,
             layers: GpuLayers::default(),
             frame: 0,
             still: 0,
@@ -486,22 +491,57 @@ impl Stage {
         [stats.light_probes, stats.light_probes_left, stats.light_probe_faces]
     }
 
-    /// Draws frames until no page is missing and all shadows are drawn.
+    /// Draws frames until no page is missing and all shadows are drawn. However many light probes there are, it goes on as long
+    /// as they get any further. Their light is kept in the project, so the next start has it or goes on from there.
     pub fn settle(&mut self) -> Outcome<()> {
-        let mut quiet = 0;
+        /// How long nothing may get any further, and how often the probes that are left are told.
+        const PATIENCE: Duration = Duration::from_secs(60);
+        const TOLD: Duration = Duration::from_secs(15);
+        /// Milliseconds of a frame between which the probes get as many faces as before. A card stops work that takes seconds.
+        const FRAME: [f64; 2] = [200.0, 500.0];
+        /// How often there may be more to do than before.
+        const CHANGES: u32 = 8;
+        let (mut quiet, mut changes) = (0, 0);
         // A window gives light probes little of each frame, and nobody watches here.
-        let faces = std::mem::replace(&mut self.world.views[0].settings.light_probe_faces, 96);
-        for _ in 0..1000 {
-            self.frame_ms()?;
+        let mut faces = 96;
+        let own = std::mem::replace(&mut self.world.views[0].settings.light_probe_faces, faces);
+        let mut least = ((u32::MAX, u32::MAX, true), Instant::now());
+        let mut told = Instant::now();
+        let done = loop {
+            let time = self.frame_ms()?;
             let stats = self.stats();
-            let done = stats.pages_missing == 0 && stats.light_probes_left == 0 && !stats.shadows_waiting;
+            let missing = (stats.light_probe_steps, stats.pages_missing, stats.shadows_waiting);
+            let done = stats.light_probes_left == 0 && missing.1 == 0 && !missing.2 && !self.render.has_unwritten_light();
             quiet = if done { quiet + 1 } else { 0 };
             if self.still > 8 && quiet > 4 {
-                self.world.views[0].settings.light_probe_faces = faces;
-                return Ok(());
+                break Ok(());
             }
+            let changed = missing.0 > least.0.0 && changes < CHANGES;
+            changes += u32::from(changed);
+            if missing < least.0 || done || changed {
+                least = (missing, Instant::now());
+            } else if least.1.elapsed() > PATIENCE {
+                break Err(format!("pages, light probes or shadows don't get any further: {stats:?}").into());
+            }
+            if told.elapsed() > TOLD {
+                told = Instant::now();
+                let share = self.render.light_progress().0 * 100.0;
+                println!("  {share:.0} % of the light, {} of {} probes are left", stats.light_probes_left, stats.light_probes);
+            }
+            if stats.light_probes_left > 0 {
+                faces = match time {
+                    time if time < FRAME[0] => (faces * 2).min(384),
+                    time if time > FRAME[1] => (faces / 2).max(24),
+                    _ => faces,
+                };
+                self.world.views[0].settings.light_probe_faces = faces;
+            }
+        };
+        self.world.views[0].settings.light_probe_faces = own;
+        if done.is_err() {
+            self.render.write_light(&self.world);
         }
-        Err(format!("pages, light probes or shadows are still missing: {:?}", self.stats()).into())
+        done
     }
 
     /// From now on frames are drawn as in a window, without the parts that are left out.

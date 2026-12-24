@@ -183,8 +183,8 @@ struct Groups {
 
 struct ViewState {
     inputs: wgpu::Buffer,
-    /// One gets the light of this frame. The other has that of the frame before, and once that was read it gets the sum.
     size: [u32; 3],
+    /// One gets the light of this frame. The other has that of the frame before, and once that was read it gets the sum.
     volumes: [wgpu::TextureView; 2],
     groups: Option<Groups>,
     /// The last frame with fog, its froxels and its camera.

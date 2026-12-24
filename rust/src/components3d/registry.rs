@@ -168,7 +168,9 @@ pub fn register(registry: &mut Registry) {
             |c, v| c.layer = v,
         ))
         .register(audio_source())
-        .register(fields!(component::<AudioListener3D>("Audio", "AudioListener3D", "Audio"); bool: active;));
+        .register(fields!(component::<AudioListener3D>("Audio", "AudioListener3D", "Audio"); bool: active;))
+        .register(footsteps())
+        .register(step_sound());
 }
 
 fn nanite_mesh() -> ComponentType<NaniteMesh3D> {
@@ -338,6 +340,17 @@ fn collider() -> ComponentType<Collider3D> {
     let hull = fields!(hull; vec3: size, offset; float: radius, height; bool: sensor, enabled;);
     let hull = layers(hull, "layer", |c| c.layer, |c, v| c.layer = v);
     layers(hull, "mask", |c| c.mask, |c, v| c.mask = v)
+}
+
+fn footsteps() -> ComponentType<Footsteps3D> {
+    let steps = texts!(component::<Footsteps3D>("Audio", "Footsteps3D", "Audio"); Asset: audio = AssetPath::new);
+    let steps = fields!(steps; float: volume, full_speed, variation, stride, landing, max_distance;);
+    layers(steps, "layer", |c| c.layer, |c, v| c.layer = v)
+}
+
+fn step_sound() -> ComponentType<StepSound3D> {
+    let sound = texts!(component::<StepSound3D>("Audio", "StepSound3D", "Audio"); Text: ground = str::to_owned);
+    texts!(sound; Asset: audio = AssetPath::new)
 }
 
 fn audio_source() -> ComponentType<AudioSource3D> {

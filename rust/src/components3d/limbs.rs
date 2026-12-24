@@ -8,7 +8,9 @@ use crate::physics3d::{ALL_LAYERS, CharacterBody3D, Collider3D, Filter, Physics3
 use crate::render3d::nanite::mesh3d::rig::{Pose, Rig, turn_of};
 use crate::scene::{Component, Context, EntityId, World};
 
-use super::{Animator3D, BoneAttachment3D, NaniteMesh3D, Rigs3D, attach_to_bone};
+use crate::assets3d::AssetPath;
+
+use super::{Animator3D, BoneAttachment3D, NaniteMesh3D, Poses, Rigs3D, attach_to_bone};
 
 /// Seconds in which a bone begins and ends to do what a script wants of it.
 const EASE: f32 = 0.2;
@@ -474,6 +476,42 @@ impl<'a> Ground<'a> {
     }
 }
 
+/// The feet of a model, for the sounds of its steps.
+pub(super) struct Soles {
+    asset: AssetPath,
+    feet: Feet,
+}
+
+/// `None` for a model without two feet, and until its file is read.
+pub(super) fn soles(world: &World, id: EntityId) -> Option<Soles> {
+    let asset = &world.get::<NaniteMesh3D>(id)?.asset;
+    let rig = world.resources.get::<Rigs3D>()?.get(asset)?;
+    let none = String::new();
+    let names = world.get::<FootPlacement3D>(id).map_or([&none, &none], |feet| [&feet.left, &feet.right]);
+    let feet = Feet::of(rig, [(names[0], Side::Left), (names[1], Side::Right)])?;
+    Some(Soles { asset: asset.clone(), feet })
+}
+
+impl Soles {
+    /// Where each ankle is in the world as the clips have it, and how many metres above its height at rest. `None` once the
+    /// model is another one.
+    pub fn now(&self, world: &World, id: EntityId) -> Option<[(Vec3, f32); 2]> {
+        let mesh = world.get::<NaniteMesh3D>(id).filter(|mesh| mesh.asset == self.asset)?;
+        let rig = world.resources.get::<Rigs3D>()?.get(&mesh.asset)?;
+        let matrix = Affine3A::from(world.world_matrix(id)?);
+        let mut made = Poses::default();
+        world.get::<Animator3D>(id)?.clips(rig, 1.0, &mut made);
+        let places = rig.joints_of(&made.pose);
+        // Metres that a unit of the model is high.
+        let up = matrix.transform_vector3(Vec3::Y).length();
+        let [left, right] = self.feet.each.map(|foot| {
+            let is = places.get(foot.joint as usize)?.translation;
+            Some((matrix.transform_point3a(is).into(), (is.y - foot.rest) * up))
+        });
+        Some([left?, right?])
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Side {
     Left,
@@ -555,8 +593,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::assets3d::AssetPath;
-    use crate::components3d::{Poses, provide_rig};
+    use crate::components3d::provide_rig;
     use crate::render3d::nanite::mesh3d::rig::{Joint, Placement};
     use crate::scene::{Spatial, Transform3D};
 

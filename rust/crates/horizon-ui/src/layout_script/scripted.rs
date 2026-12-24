@@ -387,7 +387,6 @@ impl LayoutHost<'_, '_, '_> {
     }
 }
 
-/// What a widget holds, for a handler of its `Changed`. The control may be in the skin's surface.
 /// Whether a widget offers a choice. That its list was opened, scrolled or pointed at is no change of its value.
 fn is_choice(ui: &Ui, widget: WidgetId) -> bool {
     read::<super::Dropdown<String>>(ui, widget).is_some()
@@ -403,6 +402,7 @@ pub(super) fn is_meant(ui: &Ui, widget: WidgetId, event: &LayoutEvent, action: &
     }
 }
 
+/// What a widget holds, for a handler of its `Changed`. The control may be in the skin's surface.
 pub(super) fn changed_value(ui: &Ui, id: WidgetId) -> Value {
     if let Some(toggle) = read::<Toggle>(ui, id) {
         Value::Bool(toggle.on)

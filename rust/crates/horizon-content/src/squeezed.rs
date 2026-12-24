@@ -12,7 +12,8 @@ use zstd::bulk::{Compressor, Decompressor};
 
 /// As long as a page of a mesh.
 pub const BLOCK: usize = 128 * 1024;
-const MAGIC: &[u8; 8] = b"HZSQUEEZ";
+/// The last three are the version, as in the pack itself.
+const MAGIC: &[u8; 8] = b"HZSQZ001";
 /// Length of the file and letters.
 const END: usize = 16;
 /// Set in the length of a block that is there as it was, because it did not get smaller.
@@ -134,8 +135,11 @@ impl<R: Fn(u64, &mut [u8]) -> io::Result<()>> Squeezed<R> {
             return Ok(Err(read));
         }
         read(length - END as u64, &mut end)?;
-        if &end[8..] != MAGIC {
+        if end[8..13] != MAGIC[..5] {
             return Ok(Err(read));
+        }
+        if &end[8..] != MAGIC {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "a file of the game was made for another version of it"));
         }
         let mut size = [0; 8];
         size.copy_from_slice(&end[..8]);
