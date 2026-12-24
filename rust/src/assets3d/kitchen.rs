@@ -19,6 +19,7 @@ use super::texture::{self, TextureFile, TextureKind, TextureSource};
 use super::shipped::{self, open_mesh};
 use super::{AssetPath, CACHE_DIRECTORY, CookFailure, CookId, CookedMesh, Keep, Mender, MeshSource, SHARED_CACHE};
 use crate::blockout3d::shape;
+use crate::components3d::GroundPaint;
 use crate::desktop::PlatformPaths;
 use crate::render3d::nanite::mesh3d::TriMesh;
 use crate::render3d::nanite::mesh3d::import::{
@@ -425,6 +426,12 @@ impl Kitchen {
             return Ok(self.packed_texture(texture.clone(), &self.mender(|_, _| {})));
         }
         self.cook_picture(source, kind, live)
+    }
+
+    /// A mask of ground, as it is in its file.
+    pub fn mask(&self, path: &AssetPath, live: &Live) -> Result<GroundPaint, CookFailure> {
+        let (_, name, bytes) = self.main_file(path, live)?;
+        GroundPaint::read(&bytes, glam::Vec2::ONE).map_err(|why| cache::file_failure(Path::new(&name), why))
     }
 
     fn cook_picture(

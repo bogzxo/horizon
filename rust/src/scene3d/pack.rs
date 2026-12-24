@@ -43,6 +43,8 @@ struct Wanted {
     models: BTreeSet<(AssetPath, Option<PlantSway>)>,
     blocks: Vec<MeshSource>,
     textures: Vec<(TextureSource, TextureKind)>,
+    /// Masks of ground, whose files the game reads itself.
+    masks: BTreeSet<AssetPath>,
     /// What the light of the scenes' light probes is kept under.
     light: Vec<Vec<u8>>,
 }
@@ -85,6 +87,7 @@ impl Wanted {
             }
             for ground in entity.components::<Ground3D>() {
                 self.want(&ground.mask, TextureKind::Data);
+                self.masks.insert(ground.mask.clone());
             }
             for layer in entity.components::<GroundLayer3D>() {
                 self.want(&layer.base_color_map, TextureKind::Color);
@@ -195,7 +198,9 @@ pub fn cook_game(
             Ok(texture) => {
                 keep(&texture);
                 index.add_texture(&source, kind, &texture);
-                if let TextureSource::File(path) = &source {
+                if let TextureSource::File(path) = &source
+                    && !wanted.masks.contains(path)
+                {
                     game.replaced.insert(path.as_str().to_owned());
                 }
             }

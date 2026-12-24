@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use super::service::{CookStats, Lanes, Live};
 use super::{AssetPath, CookFailure, CookedMesh, Keep, MeshSource, TextureFile, TextureKind, TextureSource};
+use crate::components3d::GroundPaint;
 use crate::render3d::nanite::CookOptions;
 use crate::render3d::nanite::mesh3d::import::ModelOutline;
 
@@ -57,6 +58,10 @@ impl Kitchen {
     }
 
     pub fn outline(&self, _: &AssetPath) -> Result<ModelOutline, CookFailure> {
+        Err(CookFailure::NotBuilt)
+    }
+
+    pub fn mask(&self, _: &AssetPath, _: &Live) -> Result<GroundPaint, CookFailure> {
         Err(CookFailure::NotBuilt)
     }
 

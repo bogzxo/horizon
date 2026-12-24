@@ -5,14 +5,15 @@
 //! one layer. A picture says where they lie, see [`Ground3D::mask`]. [`GroundPaint`] is that picture while an editor
 //! paints it.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::sync::Arc;
 
 use glam::{Affine3, Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
 use super::AssetPath;
 use crate::assets3d::TextureSource;
-use crate::scene::Entity;
+use crate::scene::{ComponentId, Entity, EntityId, SeenChanges, World};
 
 /// Lays up to four materials over the mesh beside it, each a `GroundLayer3D` of the same entity.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -135,6 +136,16 @@ impl GroundFrame {
     }
 }
 
+/// See [`Ground3D::under`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroundUnder {
+    pub part: GroundPart3D,
+    /// The [`GroundLayer3D`]. `None` where the base shows and has no layer.
+    pub layer: Option<ComponentId>,
+    /// How much of it there is, up to 1.
+    pub share: f32,
+}
+
 impl Ground3D {
     /// Where the mask lies, for an entity with this place in the world. The renderer and an editor's brush both ask here.
     pub fn frame(&self, entity: &Affine3) -> GroundFrame {
@@ -152,6 +163,34 @@ impl Ground3D {
             layers[layer.paint as usize].get_or_insert(layer);
         }
         layers
+    }
+
+    /// Which layer lies under a foot that stands on an entity with a `Ground3D`, at `place` in the world. It is the one
+    /// that the mask has most of there. `None` without a ground, or until its mask is read.
+    pub fn under(world: &World, entity: EntityId, place: Vec3) -> Option<GroundUnder> {
+        let it = world.entity(entity)?;
+        let ground = it.components::<Self>().next()?;
+        let shares = if ground.mask.is_empty() {
+            [1.0, 0.0, 0.0, 0.0]
+        } else {
+            let mask = world.resources.get::<GroundMasks3D>()?.get(&ground.mask)?;
+            let place = ground.frame(&world.world_matrix(entity)?).place(place);
+            mask.at(place / ground.size.abs().max(Vec2::splat(1e-3)) * mask.metres())
+        };
+        let mut layers = [None; 4];
+        for id in it.component_ids() {
+            if let Some(layer) = world.component::<GroundLayer3D>(id) {
+                layers[layer.paint as usize].get_or_insert(id);
+            }
+        }
+        // As it is drawn: where a layer is missing lies the base.
+        let missing: f32 = (1..4).filter(|at| layers[*at].is_none()).map(|at| shares[at]).sum();
+        let share = |at: usize| if at == 0 { shares[0] + missing } else { shares[at] };
+        const PARTS: [GroundPart3D; 4] =
+            [GroundPart3D::Base, GroundPart3D::Red, GroundPart3D::Green, GroundPart3D::Blue];
+        let there = (0..4).filter(|at| *at == 0 || layers[*at].is_some());
+        let most = there.max_by(|a, b| share(*a).total_cmp(&share(*b)))?;
+        Some(GroundUnder { part: PARTS[most], layer: layers[most], share: share(most) })
     }
 
     /// What is wrong with the layers of an entity that has a `Ground3D`, for an editor to show. `None` if nothing is.
@@ -328,6 +367,10 @@ impl GroundPaint {
 #[derive(Default)]
 pub struct GroundMasks3D {
     masks: HashMap<AssetPath, Painted>,
+    /// The files, and `None` for one that isn't there yet. Whoever cooks for this world fills them in.
+    files: BTreeMap<AssetPath, Option<Arc<GroundPaint>>>,
+    /// Up to where the changes of the world are read.
+    looked: SeenChanges,
     /// Goes up with every stroke in any of them.
     version: u64,
 }
@@ -376,6 +419,31 @@ impl GroundMasks3D {
     /// The mask of a path that is painted now.
     pub fn painted(&self, path: &AssetPath) -> Option<&GroundPaint> {
         self.masks.get(path).map(|mask| &mask.paint)
+    }
+
+    /// The mask of a path, painted or from its file. `None` until it is read.
+    pub fn get(&self, path: &AssetPath) -> Option<&GroundPaint> {
+        self.painted(path).or_else(|| self.files.get(path)?.as_deref())
+    }
+
+    /// Looks through what has changed in the world for masks that are new, and gives the files of all.
+    pub(crate) fn wanted(
+        &mut self,
+        world: &World,
+    ) -> impl Iterator<Item = (&AssetPath, &mut Option<Arc<GroundPaint>>)> {
+        let files = &mut self.files;
+        let mut look = |entity: &Entity| {
+            for ground in entity.components::<Ground3D>().filter(|ground| !ground.mask.is_empty()) {
+                if !files.contains_key(&ground.mask) {
+                    files.insert(ground.mask.clone(), None);
+                }
+            }
+        };
+        match world.changes_since(&mut self.looked) {
+            Some(changes) => changes.filter_map(|slot| world.entity_in(slot)).for_each(|(_, entity)| look(entity)),
+            None => world.iter().for_each(|(_, entity)| look(entity)),
+        }
+        self.files.iter_mut()
     }
 
     /// The painted mask and its version, and what is different in it since `seen`. That is all of it if nobody knows.
@@ -522,6 +590,33 @@ mod tests {
         assert_eq!(masks.since(&path, Some(version)).unwrap().2.width(), 32);
         masks.let_go(&path);
         assert!(masks.painted(&path).is_none());
+    }
+
+    #[test]
+    fn a_foot_finds_the_layer_it_stands_on() {
+        let path = AssetPath::new("paint/mask.png");
+        let mut world = World::new();
+        let floor = world.spawn("Floor");
+        world.add(floor, Ground3D { mask: path.clone(), size: Vec2::splat(10.0), ..Default::default() });
+        let layer = |paint| GroundLayer3D { paint, ..Default::default() };
+        let base = world.add(floor, layer(GroundPart3D::Base));
+        world.add(floor, layer(GroundPart3D::Red));
+        let green = world.add(floor, layer(GroundPart3D::Green));
+        world.add(floor, layer(GroundPart3D::Green));
+        assert_eq!(Ground3D::under(&world, floor, Vec3::ZERO), None, "nobody has read the mask");
+        // A file knows no metres, so the one that names it counts.
+        let mut paint = GroundPaint::new([100, 100], Vec2::ONE);
+        paint.dab(Vec2::new(0.3, 0.0), 0.1, GroundPart3D::Green, 1.0, 1.0);
+        paint.dab(Vec2::new(-0.3, 0.0), 0.1, GroundPart3D::Blue, 1.0, 1.0);
+        let mut masks = GroundMasks3D::default();
+        let wanted: Vec<_> =
+            masks.wanted(&world).map(|(path, file)| (path.clone(), file.replace(Arc::new(paint.clone())))).collect();
+        assert_eq!(wanted, [(path, None)]);
+        world.resources.insert(masks);
+        let under = |x: f32| Ground3D::under(&world, floor, Vec3::new(x, 3.0, 0.0)).unwrap();
+        assert_eq!((under(3.0).part, under(3.0).layer), (GroundPart3D::Green, green));
+        assert_eq!((under(0.0).part, under(0.0).layer, under(0.0).share), (GroundPart3D::Base, base, 1.0));
+        assert_eq!(under(-3.0).part, GroundPart3D::Base, "there is no blue layer");
     }
 
     #[test]
