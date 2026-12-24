@@ -388,6 +388,21 @@ impl LayoutHost<'_, '_, '_> {
 }
 
 /// What a widget holds, for a handler of its `Changed`. The control may be in the skin's surface.
+/// Whether a widget offers a choice. That its list was opened, scrolled or pointed at is no change of its value.
+fn is_choice(ui: &Ui, widget: WidgetId) -> bool {
+    read::<super::Dropdown<String>>(ui, widget).is_some()
+        || read::<super::ListBox<String>>(ui, widget).is_some()
+        || read::<super::TabPanel>(ui, widget).is_some()
+}
+
+/// Whether an action of a widget is the event that somebody waits for.
+pub(super) fn is_meant(ui: &Ui, widget: WidgetId, event: &LayoutEvent, action: &Action) -> bool {
+    match event {
+        LayoutEvent::Changed if is_choice(ui, widget) => matches!(action, Action::Selected(_)),
+        _ => event.matches(action),
+    }
+}
+
 pub(super) fn changed_value(ui: &Ui, id: WidgetId) -> Value {
     if let Some(toggle) = read::<Toggle>(ui, id) {
         Value::Bool(toggle.on)
@@ -1076,10 +1091,7 @@ impl ScriptedLayout {
     ) -> Vec<(WidgetId, Action)> {
         let mut unhandled = Vec::new();
         for (widget, action) in actions {
-            // Popup hover/open and list scrolling are not C# value changes.
-            let choice = read::<super::Dropdown<String>>(ui, widget).is_some()
-                || read::<super::ListBox<String>>(ui, widget).is_some()
-                || read::<super::TabPanel>(ui, widget).is_some();
+            let choice = is_choice(ui, widget);
             let wanted: Vec<_> = if self.finished() || !ui.is_alive(widget) {
                 Vec::new()
             } else {

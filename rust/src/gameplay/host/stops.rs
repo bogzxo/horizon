@@ -43,6 +43,7 @@ pub(super) enum Todo {
     /// The parts of a fixed tick from this one on, with its length.
     Scripts(u8, f32),
     Hits(usize, VecDeque<Hit>),
+    Said(usize, usize),
     #[cfg(feature = "nanite")]
     Contacts(usize, usize),
     #[cfg(feature = "nanite")]
@@ -264,6 +265,7 @@ impl GameplayHost {
             Todo::Bind(pending) => host.bind_all(world, pending),
             Todo::Scripts(from, dt) => host.run_scripts(world, from, dt),
             Todo::Hits(index, hits) => host.deliver_hits(world, index, Some(hits)),
+            Todo::Said(at, from) => host.tell_said(world, at, from),
             #[cfg(feature = "nanite")]
             Todo::Contacts(at, from) => host.tell_contacts(world, at, from),
             #[cfg(feature = "nanite")]

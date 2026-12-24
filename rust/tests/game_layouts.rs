@@ -10,14 +10,15 @@ use horizon::{
     content::{ContentStore, DiskSource},
     core::{Rect, Vec2},
     gameplay::{DirFiles, GameplayHost, ScriptProject, TickInput},
+    hidl::Value,
     graphics::{Canvas, Color, GraphicsDevice, Renderer2D},
-    input::InputState,
+    input::{InputEvent, InputState, MouseButton, Phase, Pointer},
     layouts::SceneLayouts,
     scene::World,
     scene2d::{EditorCamera2D, Scene2D, Scene2DApp, Scene2DContext},
     ui::{
         Ui,
-        layout_script::{LayoutDocument, LayoutView},
+        layout_script::{LayoutDocument, LayoutView, Said},
     },
 };
 
@@ -155,7 +156,8 @@ impl Scene2DApp for Player {
     }
     fn fixed_update(&mut self, ctx: &mut Scene2DContext<'_>, dt: f32) {
         if !*self.paused.borrow() {
-            let (mut host, input) = (self.host.borrow_mut(), TickInput::default());
+            let input = TickInput { said: SceneLayouts::take_said(ctx.world), ..Default::default() };
+            let mut host = self.host.borrow_mut();
             host.begin_tick(ctx.world, &input).unwrap();
             host.fixed_tick(ctx.world, dt, &input).unwrap();
         }
@@ -181,7 +183,11 @@ impl Run {
 
     /// `edited` as in the scene view of an editor, `paused` before the first tick.
     fn with(name: &str, dimension: &str, edited: bool, paused: bool) -> Self {
-        let project = Rc::new(Project::new(name, dimension, LAYOUT));
+        Self::of(Project::new(name, dimension, LAYOUT), edited, paused)
+    }
+
+    fn of(project: Project, edited: bool, paused: bool) -> Self {
+        let project = Rc::new(project);
         let host = Rc::new(RefCell::new(project.boot().0));
         let paused = Rc::new(RefCell::new(paused));
         let player = Player { project: project.clone(), host: host.clone(), paused: paused.clone(), edited };
@@ -341,6 +347,80 @@ fn the_picture_of_a_game_is_the_picture_of_the_preview() {
     let other = |pixels: &[u8], than: &[u8]| pixels.chunks(4).zip(than.chunks(4)).filter(|(a, b)| a != b).count();
     assert_eq!(other(&game, &preview), 0);
     assert!(other(&game, &picture(&Canvas::new()).unwrap()) > 5000, "nothing can be seen");
+}
+
+const MENU: &str = r#"layout
+stack menu {
+    anchor: top_left,
+    padding: 10,
+    spacing: 10,
+    button play { text: "Play", size: 200x40, on_pressed: "play" },
+    toggle sound { label: "Sound", size: 200x40, on_changed: "sound" },
+    button mute { text: "Nobody hears this", size: 200x40 },
+    label coins { text: $"COINS {scene.Hero.stats.coins}" },
+}
+"#;
+/// Counts what it is told, and says the last of it.
+const EARS: &str = r#"
+    var heard: int = 0;
+    var last: text = "";
+    func on_pressed(name) { this.heard += 1; this.last = name; }
+    func on_changed(name, value) { this.heard += 1; this.last = $"{name} {value}"; }
+"#;
+
+/// Presses the middle of a part, as somebody with a mouse does.
+fn press(run: &mut Run, part: &str) {
+    let mut ui = Ui::new();
+    let tree = LayoutDocument::parse(MENU).unwrap().preview(&|_| Err(String::new())).unwrap();
+    let view = LayoutView::build(&mut ui, tree, None).unwrap();
+    ui.set_scales(1.0, 1.0);
+    ui.update(&InputState::default(), Rect::new(0.0, 0.0, 1280.0, 720.0), DT);
+    let at = ui.bounds(view.get(part).unwrap()).unwrap().center();
+    for phase in [Phase::Move, Phase::Down, Phase::Up] {
+        run.engine.push_input(InputEvent::Pointer(Pointer::mouse(phase, at, MouseButton::Left)));
+        run.engine.tick(DT);
+    }
+    let tick = run.host.borrow().tick();
+    run.until(tick + 2);
+}
+
+#[test]
+fn a_script_hears_what_is_pressed_in_a_layout() {
+    let project = Project::new("menu", "2d", MENU);
+    let script = SCRIPT.replace("    var keys: int = 0;", &format!("    var keys: int = 0;{EARS}"));
+    fs::write(project.0.join("scripts/hero.hor"), script).unwrap();
+    let mut run = Run::of(project, false, false);
+    run.until(5);
+    let heard = |run: &Run| {
+        let host = run.host.borrow();
+        (host.named_value("control.heard"), host.named_value("control.last"))
+    };
+    for (part, wanted) in [("play", ("1", "play")), ("sound", ("2", "sound true")), ("mute", ("2", "sound true")), ("sound", ("3", "sound false"))] {
+        press(&mut run, part);
+        let (count, last) = heard(&run);
+        assert_eq!((count.as_deref(), last.as_deref()), (Some(wanted.0), Some(wanted.1)), "{part}");
+    }
+}
+
+#[test]
+fn what_was_pressed_is_pressed_again_when_a_tick_is_played_again() {
+    let project = Project::new("again", "2d", MENU);
+    let script = SCRIPT.replace("    var keys: int = 0;", &format!("    var keys: int = 0;{EARS}"));
+    fs::write(project.0.join("scripts/hero.hor"), script).unwrap();
+    let (mut host, mut world) = project.boot();
+    host.record_history(60);
+    step(&mut host, &mut world);
+    let said = vec![Said { name: "play".into(), value: None }, Said { name: "volume".into(), value: Some(Value::Number(0.5)) }];
+    host.step(&mut world, DT, &TickInput { said, ..Default::default() }).unwrap();
+    for _ in 0..5 {
+        step(&mut host, &mut world);
+    }
+    assert_eq!(host.named_value("control.heard").as_deref(), Some("2"));
+    assert_eq!(host.named_value("control.last").as_deref(), Some("volume 0.5"));
+    host.step_back(&mut world, 6).unwrap();
+    assert_eq!(host.named_value("control.heard").as_deref(), Some("0"));
+    host.step_forward(&mut world, DT, &TickInput::default()).unwrap();
+    assert_eq!(host.named_value("control.heard").as_deref(), Some("2"));
 }
 
 #[test]

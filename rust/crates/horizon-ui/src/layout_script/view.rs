@@ -16,14 +16,33 @@ pub struct LayoutView {
     /// Which part each name is.
     names: Vec<(String, WidgetId)>,
     places: Vec<((usize, usize), WidgetId)>,
+    /// What the parts want done when somebody uses them.
+    handlers: Vec<HandlerBinding>,
     assets: Option<Rc<dyn AssetResolver>>,
+}
+
+/// What somebody did with a part of a layout, by the name that its `on_*` property gives.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Said {
+    pub name: String,
+    /// What the part says now. Nothing for one that was only pressed.
+    pub value: Option<Value>,
 }
 
 impl LayoutView {
     /// Makes the widgets of a layout. `assets` reads the files its images name.
     pub fn build(ui: &mut Ui, tree: LayoutTree, assets: Option<Rc<dyn AssetResolver>>) -> Result<Self, String> {
         let mut view =
-            Self { tree, scope: 0, widgets: vec![], handles: HashMap::new(), names: vec![], places: vec![], assets };
+            Self {
+                tree,
+                scope: 0,
+                widgets: vec![],
+                handles: HashMap::new(),
+                names: vec![],
+                places: vec![],
+                handlers: vec![],
+                assets,
+            };
         view.make(ui)?;
         Ok(view)
     }
@@ -44,6 +63,18 @@ impl LayoutView {
 
     pub fn get(&self, name: &str) -> Option<WidgetId> {
         self.names.iter().find(|(own, _)| own == name).map(|(_, id)| *id)
+    }
+
+    /// What an action of a widget means to the game: nothing if the layout doesn't say anything of it.
+    pub fn said(&self, ui: &Ui, widget: WidgetId, action: &Action) -> Vec<Said> {
+        let own = self.handlers.iter().filter(|handler| handler.widget == widget);
+        let said = own.filter(|handler| scripted::is_meant(ui, widget, &handler.event, action));
+        said.filter_map(|handler| {
+            let HandlerRef::Name(name) = &handler.handler else { return None };
+            let value = (handler.event != LayoutEvent::Pressed).then(|| scripted::changed_value(ui, widget));
+            Some(Said { name: name.clone(), value })
+        })
+        .collect()
     }
 
     /// Shows the layout as it is now. A value nobody knows at the moment stays as it was.
@@ -74,6 +105,7 @@ impl LayoutView {
         self.handles.clear();
         self.names.clear();
         self.places.clear();
+        self.handlers.clear();
     }
 
     fn make(&mut self, ui: &mut Ui) -> Result<(), String> {
@@ -86,6 +118,7 @@ impl LayoutView {
         }
         self.scope = host.scope;
         self.widgets = std::mem::take(&mut host.widgets);
+        self.handlers = std::mem::take(&mut host.handlers);
         made
     }
 
@@ -94,6 +127,7 @@ impl LayoutView {
         host.scope = self.scope;
         host.assets = self.assets.clone();
         host.widgets = std::mem::take(&mut self.widgets);
+        host.handlers = std::mem::take(&mut self.handlers);
         let mut set = || {
             for (path, name, value) in changes {
                 let handle = self.handles.get(path).cloned().ok_or("no such part")?;
@@ -103,6 +137,7 @@ impl LayoutView {
         };
         let result = set();
         self.widgets = std::mem::take(&mut host.widgets);
+        self.handlers = std::mem::take(&mut host.handlers);
         result
     }
 }
