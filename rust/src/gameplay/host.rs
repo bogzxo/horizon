@@ -2781,15 +2781,84 @@ impl GameplayHost {
     fn bind_new(&mut self, world: &mut World) -> Result<(), Halt> {
         let mut pending: Vec<(EntityId, String, Vec<(String, Doc)>, u32)> = Vec::new();
         let mut ordinal = 0u32;
+        let (mut alive, mut given) = (0, Vec::new());
         let holders = self.scripted.find(world);
         for (entity, binding) in holders.flat_map(|(id, entity)| entity.components::<ScriptBinding>().map(move |one| (id, one))) {
             ordinal += 1;
             if binding.instance.get() == 0 {
                 pending.push((entity, binding.type_name.clone(), binding.authored.clone(), ordinal));
+                continue;
             }
+            alive += 1;
+            if !binding.given.borrow().is_empty() {
+                given.push((binding.instance.get(), binding.given.take()));
+            }
+        }
+        // An editor took a script from an entity that stays.
+        if alive < self.state.instances.len() {
+            let ids: HashSet<u32> = world.query::<ScriptBinding>().map(|(_, binding)| binding.instance.get()).collect();
+            let gone = self.state.instances.iter().map(|instance| instance.id).filter(|id| !ids.contains(id));
+            let gone: Vec<u32> = gone.collect();
+            self.release_instances(&gone)?;
+        }
+        for (id, fields) in given {
+            self.take_given(id, &fields);
         }
         let pending = pending.into_iter().map(|(entity, name, authored, _)| (entity, name, authored));
         self.bind_all(world, pending.collect())
+    }
+
+    /// Gives a script that runs the values an editor has for it now. One it can't take is told, and the game goes on.
+    fn take_given(&mut self, id: u32, fields: &[(String, Doc)]) {
+        let Some(index) = self.state.instance_index(id) else { return };
+        let Value::Object(object) = self.state.instances[index].object else { return };
+        for (name, value) in fields {
+            let authored = &mut self.state.instances[index].authored;
+            match authored.iter_mut().find(|(known, _)| known == name) {
+                Some((_, old)) => old.clone_from(value),
+                None => authored.push((name.clone(), value.clone())),
+            }
+            if let Err(problem) = self.give_field(index, object, name, value) {
+                let type_name = &self.state.instances[index].type_name;
+                let problem = format!("{type_name}.{name}: {problem}");
+                self.say(problem);
+            }
+        }
+    }
+
+    fn give_field(&mut self, index: usize, object: Handle<Object>, name: &str, value: &Doc) -> Result<(), String> {
+        let type_name = &self.state.instances[index].type_name;
+        let of_behaviour = self.catalog.behaviours.iter().find(|b| b.name == *type_name).and_then(|behaviour| {
+            let mut parameters = behaviour.def.parameters.iter();
+            Some(parameters.find(|parameter| parameter.name == name)?.ty.clone())
+        });
+        let of_component = || {
+            let component = self.catalog.components.iter().find(|c| c.name == *type_name)?;
+            Some(component.fields.iter().find(|(field, _)| field == name)?.1.clone())
+        };
+        let ty = of_behaviour.or_else(of_component).ok_or("there is no such field")?;
+        if let Some(case) = ty.as_deref().map_or(Ok(None), |ty| self.enum_case(ty, value))? {
+            let heap = self.vm.heap_mut();
+            let sealed = heap.alloc_object().map_err(|t| t.to_string())?;
+            heap.seal_object(sealed, &case, None).map_err(|t| t.to_string())?;
+            return heap.set_field(object, name, Value::Object(sealed)).map_err(|t| t.to_string());
+        }
+        has_unit_of(value, ty.as_deref()).map_err(|t| t.to_string())?;
+        self.set_field_of(object, name, value, ty.as_deref()).map_err(|t| t.to_string())
+    }
+
+    /// Sets a field of a script to what a document says. Without a type it keeps the one its value has.
+    fn set_field_of(&mut self, object: Handle<Object>, name: &str, value: &Doc, ty: Option<&str>) -> Result<(), Trap> {
+        let value = match (self.vm.heap().object(object)?.get(name), value) {
+            (Some(Value::F32(_)), Doc::Number(n)) => Value::F32(*n as f32),
+            (Some(Value::F64(_)), Doc::Number(n)) => Value::F64(*n),
+            (Some(Value::Int(_)), Doc::Number(n)) => Value::Int(n.round_ties_even() as i64),
+            // Hex sends the number alone.
+            (Some(Value::Degrees(_)), Doc::Number(n)) => Value::Degrees(*n),
+            _ => to_vm(self.vm.heap_mut(), value, ty)?,
+        };
+        self.vm.heap_mut().set_field(object, name, value)?;
+        Ok(())
     }
 
     fn bind_all(
@@ -4073,16 +4142,8 @@ impl GameplayHost {
         let Some(&Value::Object(object)) = heap.object(view.handle)?.get(instance) else {
             return Err(missing());
         };
-        let current = heap.object(object)?.get(field).ok_or_else(missing)?;
-        let value = match (current, value) {
-            (Value::F32(_), Doc::Number(n)) => Value::F32(*n as f32),
-            (Value::F64(_), Doc::Number(n)) => Value::F64(*n),
-            (Value::Int(_), Doc::Number(n)) => Value::Int(n.round_ties_even() as i64),
-            // Hex sends the number alone.
-            (Value::Degrees(_), Doc::Number(n)) => Value::Degrees(*n),
-            _ => to_vm(self.vm.heap_mut(), value, None)?,
-        };
-        self.vm.heap_mut().set_field(object, field, value)?;
+        heap.object(object)?.get(field).ok_or_else(missing)?;
+        self.set_field_of(object, field, value, None)?;
         Ok(())
     }
 

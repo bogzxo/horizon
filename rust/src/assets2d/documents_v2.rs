@@ -476,7 +476,7 @@ impl<'a> Parser<'a> {
 
 /// Reads what an editor sends for a component, a line for each `name: value`.
 #[cfg(feature = "tools")]
-pub(crate) fn parse_fields(source: &str) -> Result<Fields, String> {
+pub fn parse_fields(source: &str) -> Result<Fields, String> {
     let mut parser = Parser::new(source);
     let mut fields = Fields::new();
     while parser.token().kind != TokenKind::EndOfFile {

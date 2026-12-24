@@ -874,7 +874,14 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         if let Err(e) = hello {
             eprintln!("horizon-player: the editor left while the game loaded: {e}");
         }
-        let local = LocalBridge::new(link).with_authoring();
+        let mut local = LocalBridge::new(link).with_authoring();
+        // A packed game has no files that somebody could edit.
+        if options.project.is_some() {
+            local = local.with_reload(|engine, path| {
+                engine.file_changed(path);
+                Ok(1)
+            });
+        }
         #[cfg(feature = "scripting")]
         let local = if let Some(host_rc) = gameplay.clone() {
             let lent = host_rc.clone();

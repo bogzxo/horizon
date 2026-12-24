@@ -389,6 +389,16 @@ mod play {
             }
         }
 
+        /// The file of a clip was written. Whoever has it takes the new one, and what plays begins again with it.
+        pub fn changed(&mut self, file: &AssetPath) -> bool {
+            let known = self.clips.remove(file).is_some();
+            // The next frame meets a source with another file, and takes its clip anew.
+            for source in self.sources.values_mut().filter(|source| source.path == *file) {
+                source.path = AssetPath::default();
+            }
+            known
+        }
+
         /// Makes sure that a source is known, and that its clip is on its way.
         fn meet(&mut self, world: &World, id: ComponentId, mixer: &AudioMixer) {
             let Some(from) = world.component::<AudioSource3D>(id) else { return };
@@ -616,6 +626,21 @@ mod play {
             stage.ask(true);
             let heard = (0..20).take_while(|_| stage.frame() != [0.0; 2]).count();
             assert!((9..=11).contains(&heard), "a second of sound was heard for {heard} tenths");
+        }
+
+        #[test]
+        fn a_file_that_is_saved_is_heard_at_once() {
+            let mut stage = Stage::new(AudioSource3D { min_distance: 9.0, looping: true, autoplay: true, ..Default::default() });
+            stage.frame();
+            let before = stage.frame()[0];
+            assert!(!stage.sounds.changed(&AssetPath::new("drum.ogg")));
+            assert!(stage.sounds.changed(&AssetPath::new("horn.ogg")));
+            stage.sounds.give("horn.ogg", Sound::from_levels(&vec![0.25; RATE as usize * 2], RATE, "horn").unwrap());
+            // The old one fades out meanwhile.
+            stage.frame();
+            stage.frame();
+            let now = stage.frame()[0];
+            assert!((now - before * 0.5).abs() < 1e-2, "{now} after {before}");
         }
 
         #[test]

@@ -3,9 +3,9 @@
 use std::{any::Any, cell::{Cell, RefCell}};
 
 use horizon_hidl::{Unit, Value};
-use horizon_scene::{Component, Context, SnapshotCodecs, SnapshotError};
+use horizon_scene::{Component, Context, SnapshotCodecs, SnapshotError, World};
 
-use crate::assets2d::{RawFields, Registry};
+use crate::assets2d::{RawFields, RawUpdate, Registry};
 use crate::components2d::Hit2DEvent;
 
 /// A script declaration attached to an entity by a `.scene.hor` / `.prefab.hor` document, with
@@ -19,6 +19,8 @@ pub struct ScriptBinding {
     /// Hits the entity took since the host last ran. They are no part of a snapshot, the history of
     /// the host keeps them.
     pub(crate) inbox: RefCell<Vec<Hit2DEvent>>,
+    /// Fields that an editor has given another value since the host last ran.
+    pub(crate) given: RefCell<Vec<(String, Value)>>,
 }
 
 impl ScriptBinding {
@@ -28,6 +30,20 @@ impl ScriptBinding {
             authored,
             instance: Cell::new(0),
             inbox: RefCell::new(Vec::new()),
+            given: RefCell::default(),
+        }
+    }
+
+    /// Gives fields other values. A script that runs already takes them with its next tick, and keeps everything else.
+    pub fn give(&mut self, fields: &[(String, Value)]) {
+        for (name, value) in fields {
+            match self.authored.iter_mut().find(|(known, _)| known == name) {
+                Some((_, old)) => old.clone_from(value),
+                None => self.authored.push((name.clone(), value.clone())),
+            }
+        }
+        if self.instance.get() != 0 {
+            self.given.get_mut().extend_from_slice(fields);
         }
     }
 }
@@ -53,10 +69,19 @@ pub fn register_script_types<'a>(
 ) {
     for (name, fields) in names {
         let type_name = name.to_owned();
-        registry.component_with_fields(name, fields, move |world, id, props| {
+        let add = move |world: &mut World, id, props: &[(String, Value)]| {
             world.add(id, ScriptBinding::new(type_name.clone(), props.to_vec()));
             Ok(())
-        });
+        };
+        let type_name = name.to_owned();
+        let is = move |world: &World, id| {
+            world.component::<ScriptBinding>(id).is_some_and(|binding| binding.type_name == type_name)
+        };
+        let set = |world: &mut World, id, props: &[(String, Value)]| {
+            world.component_mut::<ScriptBinding>(id).ok_or("the script is gone")?.give(props);
+            Ok(())
+        };
+        registry.component_with_update(name, fields, add, RawUpdate { is: Box::new(is), set: Box::new(set) });
     }
 }
 
@@ -95,6 +120,7 @@ pub(crate) fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<()
                 authored,
                 instance: Cell::new(instance),
                 inbox: RefCell::new(Vec::new()),
+                given: RefCell::default(),
             })
         },
     )?;

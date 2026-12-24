@@ -2417,6 +2417,28 @@ impl GameEngine {
         }
     }
 
+    /// A file of the project was written, came or went while the game runs. Pictures, layouts, models, textures, masks
+    /// of the ground and sounds that come from it are read again, and what is on the screen stays until they are there.
+    /// `path` is relative to the project's folder.
+    #[cfg(feature = "assets")]
+    pub fn file_changed(&mut self, path: &str) {
+        if let Some(assets) = self.resources.get::<crate::assets2d::Assets2D>() {
+            assets.reload(path);
+        }
+        #[cfg(feature = "nanite")]
+        {
+            let file = crate::assets3d::AssetPath::new(path);
+            if let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>() {
+                meshes.changed(&file);
+            }
+            #[cfg(feature = "audio")]
+            for layer in self.scenes.layers.iter_mut().chain(self.scenes.persistent.values_mut()) {
+                layer.sounds3d.changed(&file);
+            }
+        }
+        self.scenes.commands.request_frame();
+    }
+
     /// Whether a model in one of the scenes is still being read or cooked, as far as the last frame has asked for it.
     #[cfg(feature = "nanite")]
     pub fn is_loading_models(&self) -> bool {
