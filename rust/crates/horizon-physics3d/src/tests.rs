@@ -321,8 +321,8 @@ impl Everything {
         scene.block(BlockShape::LinearStairs { steps: 10, open: false }, Vec3::new(2.0, 1.7, 2.8), Vec3::new(0.0, 0.0, -2.6));
         scene.block(BlockShape::Wedge, wedge(30.0, 4.0), Vec3::new(4.0, 0.0, -4.0));
         let mesh = ShapeData::Mesh {
-            positions: vec![[-3.0, 0.0, -3.0], [3.0, 0.0, -3.0], [3.0, 0.8, 3.0], [-3.0, 0.8, 3.0]],
-            indices: vec![[0, 2, 1], [0, 3, 2]],
+            positions: [[-3.0, 0.0, -3.0], [3.0, 0.0, -3.0], [3.0, 0.8, 3.0], [-3.0, 0.8, 3.0]].into(),
+            indices: [[0, 2, 1], [0, 3, 2]].into(),
         };
         let geometry = Some(scene.key(mesh));
         let ramp = scene.entity("ramp", at(Vec3::new(-6.0, 0.0, 0.0)));
@@ -925,6 +925,21 @@ fn a_character_walks_in_its_solid_collider_and_not_in_a_sensor_before_it() {
     }
 }
 
+/// As a script does it that lets somebody vanish.
+#[test]
+fn a_character_may_shrink_to_nothing_and_grow_again() {
+    let mut scene = Scene::default();
+    scene.ground();
+    let id = scene.character(Vec3::ZERO);
+    let sizes = [1.0, 0.5, 0.01, 0.004, 0.002, 1e-4, 1e-9, 0.0, 1e-9, 1e-4, 0.002, 0.004, 0.01, 0.5, 1.0];
+    for size in sizes {
+        let place = Pose3D { scale: Vec3::splat(size), ..at(scene.position(id)) };
+        scene.world.set_spatial(id, Spatial::D3(place));
+        scene.walk(id, Vec3::X);
+        assert!(scene.position(id).is_finite(), "{size}");
+    }
+}
+
 #[test]
 fn something_that_grows_leaves_no_shapes_behind() {
     let mut scene = Scene::default();
@@ -977,6 +992,62 @@ fn bodies_fall_rest_and_take_pushes() {
     scene.physics.shapes_mut().insert(key, ShapeData::Pieces(vec![cube]));
     scene.step();
     assert_eq!(ray(&scene).map(|hit| hit.entity), Some(late));
+}
+
+#[test]
+fn ice_is_slippery_whichever_of_the_two_it_is() {
+    // How fast a crate that set off with 4 m/s still is after a second.
+    let after = |crate_has: f32, floor_has: Option<f32>, later: Option<f32>| {
+        let mut scene = Scene::default();
+        let floor = scene.entity("floor", at(Vec3::Y * -0.5));
+        scene.world.add(floor, Collider3D { size: Vec3::new(60.0, 1.0, 60.0), ..Default::default() });
+        if let Some(friction) = floor_has {
+            scene.world.add(floor, RigidBody3D { kind: BodyKind3D::Kinematic, friction, ..Default::default() });
+        }
+        let body = RigidBody3D { velocity: Vec3::X * 4.0, friction: crate_has, lock_rotation: true, ..Default::default() };
+        let sent = scene.body(at(Vec3::Y * 0.5), body, Collider3D::default());
+        scene.step();
+        if let Some(friction) = later {
+            scene.world.get_mut::<RigidBody3D>(floor).unwrap().friction = friction;
+        }
+        for _ in 0..60 {
+            scene.step();
+        }
+        scene.world.get::<RigidBody3D>(sent).unwrap().velocity.x
+    };
+    assert!(after(0.5, None, None).abs() < 0.1);
+    assert!(after(0.5, Some(0.5), None).abs() < 0.1);
+    assert!(after(0.0, None, None) > 3.9, "a crate of ice");
+    assert!(after(0.5, Some(0.0), None) > 3.9, "a floor of ice");
+    assert!(after(0.5, Some(0.5), Some(0.0)) > 3.5, "a floor that freezes");
+    assert!(after(0.5, Some(0.0), Some(0.5)).abs() < 0.1, "a floor that thaws");
+}
+
+#[test]
+fn a_body_that_sleeps_stays_when_the_body_it_hangs_on_sets_off() {
+    let mut scene = Scene::default();
+    scene.ground();
+    let parent = scene.crate_at(Vec3::Y * 0.5, 1.0);
+    let child = scene.child(parent, "child", at(Vec3::new(4.0, 0.5, 0.0)));
+    scene.world.add(child, RigidBody3D::default());
+    scene.world.add(child, Collider3D::default());
+    let sleeps = |scene: &Scene, id| {
+        let state = scene.physics.state();
+        state.sim.bodies[state.records[&id].body.unwrap()].is_sleeping()
+    };
+    for _ in 0..600 {
+        scene.step();
+    }
+    assert!(sleeps(&scene, parent) && sleeps(&scene, child));
+    let pose = |scene: &Scene, id| world_pose(&scene.world, id).unwrap().position;
+    let (from, before) = (pose(&scene, parent), pose(&scene, child));
+    scene.physics.push(parent, Vec3::Y * 6.0, None);
+    for tick in 0..30 {
+        scene.step();
+        assert!(pose(&scene, child).distance(before) < 1e-3, "it goes along in tick {tick}");
+        assert!(sleeps(&scene, child), "it wakes in tick {tick}");
+    }
+    assert!(pose(&scene, parent).y > from.y + 0.5);
 }
 
 #[test]
@@ -1560,6 +1631,71 @@ fn a_figure_that_only_trembles_lies_still() {
         scene.step();
     }
     assert!(scene.physics.ragdoll_rests(figure));
+}
+
+#[test]
+fn a_limp_figure_rides_along_on_a_slow_platform() {
+    let mut scene = Scene::default();
+    let platform = scene.platform(Vec3::new(8.0, 0.4, 8.0), Vec3::ZERO);
+    let figure = scene.entity("figure", at(Vec3::ZERO));
+    scene.physics.set_ragdoll(figure, &pole(None, Vec3::ZERO));
+    for _ in 0..300 {
+        scene.step();
+    }
+    let place = |scene: &Scene| {
+        let mut parts = vec![];
+        scene.physics.ragdoll(figure, &mut parts);
+        parts[1].position - world_pose(&scene.world, platform).unwrap().position
+    };
+    assert!(scene.physics.ragdoll_rests(figure));
+    let before = place(&scene);
+    for _ in 0..600 {
+        scene.world.entity_mut(platform).unwrap().transform3d_mut().unwrap().position.x += 0.4 * DT;
+        scene.step();
+    }
+    let gone = place(&scene).distance(before);
+    assert!(gone < 0.1, "the platform went 4 m, and it stayed {gone} m behind");
+}
+
+#[test]
+fn a_figure_that_rocks_on_the_ground_comes_to_rest() {
+    let mut scene = Scene::default();
+    scene.ground();
+    let figure = scene.entity("figure", at(Vec3::ZERO));
+    scene.physics.set_ragdoll(figure, &Ragdoll3DSetup { friction: 0.0, ..pole(None, Vec3::ZERO) });
+    for _ in 0..300 {
+        scene.step();
+    }
+    let bodies: Vec<_> = scene.physics.state().sim.bodies.iter().filter(|(_, body)| body.is_dynamic()).map(|(id, _)| id).collect();
+    assert_eq!(bodies.len(), 3);
+    // Something in it goes on pushing all of it to and fro once in 1.4 seconds, by some centimetres. The ground hardly holds it, and it doesn't roll.
+    for id in &bodies {
+        let body = &mut scene.physics.state_mut().sim.bodies[*id];
+        body.set_gravity_scale(0.1, true);
+        body.lock_rotations(true, true);
+    }
+    let mut run = |ticks: std::ops::Range<i32>| {
+        let mut rested = 0;
+        for tick in ticks {
+            let push = (tick as f32 / 60.0 / 1.4 * std::f32::consts::TAU).cos() * 1.2 / 60.0;
+            for id in &bodies {
+                let body = &mut scene.physics.state_mut().sim.bodies[*id];
+                let speed = crate::convert::vec3(body.linvel()) + Vec3::Z * push;
+                body.set_linvel(crate::convert::vector(speed), true);
+            }
+            scene.step();
+            rested += i32::from(scene.physics.ragdoll_rests(figure));
+        }
+        rested
+    };
+    run(0..180);
+    assert_eq!(run(180..420), 240, "it lies still all the time");
+    // What gets a real push isn't braked any more.
+    let damping = |scene: &Scene| scene.physics.state().sim.bodies[bodies[0]].linear_damping();
+    assert!(damping(&scene) > 5.0);
+    scene.physics.push_ragdoll(figure, Vec3::X * 60.0, None);
+    scene.step();
+    assert!(damping(&scene) < 0.1 && !scene.physics.ragdoll_rests(figure));
 }
 
 /// A pole of three parts that stands on one end, a metre and a half high.

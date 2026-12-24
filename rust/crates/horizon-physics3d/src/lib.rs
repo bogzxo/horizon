@@ -44,7 +44,7 @@ pub use components::{
 pub use joints::{Joint3D, JointKind3D};
 pub use ragdoll::{Bend3D, PartPlace3D, Ragdoll3DSetup, RagdollPart3D};
 pub use scene::{Problem3D, place};
-pub use shapes::{ShapeData, ShapeKey, ShapePiece, ShapeRegistry};
+pub use shapes::{ShapeData, ShapeKey, ShapePiece, ShapeRegistry, SharedData};
 
 /// Layers are bits, as in 2D. Names belong to the project and are resolved when a document is read.
 pub const ALL_LAYERS: u32 = u32::MAX;

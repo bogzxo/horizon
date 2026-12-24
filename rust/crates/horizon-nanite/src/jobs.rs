@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
 
 use horizon_core::threading::WorkScheduler;
 
@@ -31,7 +31,9 @@ struct Batch {
     /// Jobs that have not ended, and whether one of them panicked.
     left: Mutex<(usize, bool)>,
     ended: Condvar,
-    job: Arc<dyn Fn(usize) + Send + Sync>,
+    /// `None` once all have ended. Helpers that never got a worker can wait for long after that, and what the jobs worked
+    /// on is as large as the mesh.
+    job: RwLock<Option<Arc<dyn Fn(usize) + Send + Sync>>>,
 }
 
 /// Counts a job as ended even when it panics, or the caller would wait for ever.
@@ -54,8 +56,12 @@ impl Batch {
             if index >= self.count {
                 return;
             }
+            // It counts as ended when the job is given back as well.
             let mut ending = Ending(self, false);
-            (self.job)(index);
+            let job = self.job.read().unwrap_or_else(PoisonError::into_inner).clone();
+            if let Some(job) = job {
+                job(index);
+            }
             ending.1 = true;
         }
     }
@@ -74,7 +80,7 @@ impl Jobs for Arc<WorkScheduler> {
             next: AtomicUsize::new(0),
             left: Mutex::new((count, false)),
             ended: Condvar::new(),
-            job,
+            job: RwLock::new(Some(job)),
         });
         let id = BATCHES.fetch_add(1, Ordering::Relaxed);
         for helper in 1..self.most_at_once().min(count) {
@@ -90,6 +96,7 @@ impl Jobs for Arc<WorkScheduler> {
         while left.0 > 0 {
             left = batch.ended.wait(left).unwrap_or_else(|e| e.into_inner());
         }
+        *batch.job.write().unwrap_or_else(PoisonError::into_inner) = None;
         assert!(!left.1, "a cook job panicked");
     }
 }
@@ -112,6 +119,27 @@ mod tests {
         for workers in [1, 2, 8] {
             assert_eq!(squares(&WorkScheduler::new(workers), 200), expected);
         }
+    }
+
+    /// Also while a helper still waits for a worker.
+    #[test]
+    fn a_batch_that_has_ended_holds_nothing() {
+        let scheduler = WorkScheduler::new(2);
+        let (open, gate) = std::sync::mpsc::channel::<()>();
+        let gate = Arc::new(Mutex::new(gate));
+        for busy in 0..2 {
+            let gate = gate.clone();
+            let block = move |_| {
+                _ = gate.lock().unwrap().recv();
+                Ok(())
+            };
+            scheduler.start(format!("busy {busy}"), "busy", block, None, false);
+        }
+        let held = Arc::new(());
+        let own = held.clone();
+        scheduler.run(16, Arc::new(move |_| _ = &own));
+        assert_eq!(Arc::strong_count(&held), 1);
+        drop(open);
     }
 
     #[test]

@@ -3359,16 +3359,23 @@ impl Ui {
     }
 
     fn route_event(&mut self, event: &Event, out: &mut FrameOutput) {
-        // The system says how far the mouse went. Taken for a place that is the corner of the window, and a drag
-        // would jump there and back with every move.
-        let placed;
-        let event = match &event.event {
-            InputEvent::MouseMotion(_) => {
-                placed = Event { event: InputEvent::MouseMotion(event.mouse), ..event.clone() };
-                &placed
+        match &event.event {
+            // How far the mouse itself went is for games. The system says it before the pointer has moved, and not at all
+            // for a pen, over a remote desktop or while another window is in front.
+            InputEvent::MouseMotion(_) => out.captured = false,
+            InputEvent::Pointer(p) if p.phase == Phase::Move && p.kind != PointerKind::Touch => {
+                self.route_placed(event, out);
+                let captured = out.captured;
+                // Widgets that only want to know where the pointer is get it as this.
+                let placed = Event { event: InputEvent::MouseMotion(p.position), ..event.clone() };
+                self.route_placed(&placed, out);
+                out.captured |= captured;
             }
-            _ => event,
-        };
+            _ => self.route_placed(event, out),
+        }
+    }
+
+    fn route_placed(&mut self, event: &Event, out: &mut FrameOutput) {
         out.captured = false;
         if Self::dismisses_tooltip(event) {
             self.dismiss_hover_tip();
@@ -7031,7 +7038,8 @@ mod tests {
         input.push_at(0.0, InputEvent::MouseMotion(to - from));
         input.push_at(0.0, InputEvent::moved(to));
         ui.update(&input, area, 0.016);
-        assert_eq!(ui.get::<Places>(id).unwrap().0, [from, from, to]);
+        // Each move is told as both kinds of event, and with the place where the pointer is after it.
+        assert_eq!(ui.get::<Places>(id).unwrap().0, [from, from, to, to]);
     }
 
     impl Ui {

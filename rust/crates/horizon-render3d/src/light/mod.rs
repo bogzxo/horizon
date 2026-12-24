@@ -16,12 +16,13 @@ use horizon_graphics::own_shader;
 use horizon_nanite::gpu::{GpuEnvironment, GpuFroxelView, GpuLight, GpuView, INSTANCE_SWAYS, LIGHT_SPOT, SUN_SHADOWS};
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess, TextureViewDimension};
 
+use crate::at_once::{array_at_once, join};
 use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::late::Late;
 use crate::pass::*;
 use crate::inputs::Input;
-use crate::resources::{FROXELS, Gpu, MAX_LIGHTS, SceneResources, storage_buffer};
+use crate::resources::{FROXELS, Gpu, MAX_LIGHTS, SceneResources, storage_buffer, uniform_buffer};
 use crate::shaders::{COMMON, LIGHTING, LIGHTS, SHADOW, TYPES};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::atmosphere::{Atmosphere, linear_sampler};
@@ -65,6 +66,7 @@ const BITS_GROUPS: &[&[BindGroupLayoutEntry]] = &[
         uniform::<GpuView>(0, C),
         uniform::<GpuEnvironment>(1, C),
         uniform::<GpuFroxelView>(2, C),
+        uniform::<[[f32; 4]; 40]>(3, C),
         texture_depth(4, C),
         texture_uint(6, C),
         texture_load(7, C),
@@ -72,7 +74,8 @@ const BITS_GROUPS: &[&[BindGroupLayoutEntry]] = &[
         storage_mut(14, C),
         storage_mut(15, C),
     ],
-    &[storage(0, C), storage(1, C), storage(4, C)],
+    // The lamps are there twice, for the switch `uniform_views`.
+    &[storage(0, C), storage(1, C), storage(4, C), uniform::<[GpuLight; MAX_LIGHTS as usize]>(8, C)],
     &[],
     &sample_bindings(C),
 ];
@@ -192,6 +195,7 @@ const LAMP_SUN: u32 = 28;
 /// `LEFT_SUN_SHADOW` in shadow.wgsl, and `LEFT_LAMP_SHADOWS` with `LEFT_LAMPS`. Without either of them there are no bits to find.
 const LEFT_SUN_SHADOW: u32 = 1;
 const LEFT_LAMP_SHADOWS: u32 = 2 + 4;
+const LEFT_LAMPS: u32 = 4;
 const LAMP_OPEN: u32 = 32;
 const LAMP_ALONE: u32 = 33;
 const LAMP_MORE: u32 = 64;
@@ -301,6 +305,19 @@ fn assign_slots(spheres: &[[f32; 4]], free: u64, slots: &mut Vec<u32>) {
     }
 }
 
+/// `TILE` and `SUN_TILE` as shadow_bits.wgsl has them, so that they stand in one place only.
+fn filter_places() -> Vec<[f32; 2]> {
+    let table = |name: &str| {
+        let text = SHADOW_BITS.split_once(name).map_or("", |(_, rest)| rest.split(';').next().unwrap_or(""));
+        let place = |text: &str| {
+            let (x, rest) = text.split_once(", ")?;
+            Some([x.parse().ok()?, rest.split_once(')')?.0.parse().ok()?])
+        };
+        text.split("vec2<f32>(").filter_map(place).collect::<Vec<_>>()
+    };
+    ["const TILE = ", "const SUN_TILE = "].into_iter().flat_map(table).collect()
+}
+
 fn compute(gpu: &Gpu, at: usize, layouts: &[wgpu::BindGroupLayout], constants: &[(&str, f64)]) -> wgpu::ComputePipeline {
     let pass = &PASSES[at];
     gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -313,7 +330,7 @@ fn compute(gpu: &Gpu, at: usize, layouts: &[wgpu::BindGroupLayout], constants: &
             // It clears what it adds to by itself, all at once in place of one after the other.
             zero_initialize_workgroup_memory: at != BITS,
         },
-        cache: None,
+        cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
     })
 }
 
@@ -337,10 +354,8 @@ struct Shadowed {
 
 impl Shadowed {
     fn new(gpu: &Gpu, layouts: &[Vec<wgpu::BindGroupLayout>], constants: &[(&str, f64)]) -> Self {
-        Self {
-            lit: lit(gpu, layouts, constants),
-            bits: compute(gpu, BITS, &layouts[BITS], constants),
-        }
+        let (lit, bits) = join(|| lit(gpu, layouts, constants), || compute(gpu, BITS, &layouts[BITS], constants));
+        Self { lit, bits }
     }
 }
 
@@ -354,6 +369,8 @@ pub struct Light {
     swaying: Late<Shadowed>,
     /// With [`crate::trial::LEAVE_OUT`] and [`crate::trial::LIGHT_COUNTS`], what they were at, and `plain` with the first.
     tried: Option<([u32; 3], Shadowed, wgpu::RenderPipeline)>,
+    /// With [`crate::trial::BITS_APART`], each with what it leaves out, whether it is one of two, and whether it knows of plants.
+    apart: Vec<([u32; 3], wgpu::ComputePipeline)>,
     counts: counts::Counts,
     slots: LampSlots,
     table: wgpu::TextureView,
@@ -361,6 +378,8 @@ pub struct Light {
     make_table: Option<(wgpu::ComputePipeline, wgpu::BindGroup)>,
     sampler: wgpu::Sampler,
     nearest: wgpu::Sampler,
+    /// See [`filter_places`].
+    places: wgpu::Buffer,
     atmosphere: Atmosphere,
     views: Vec<Option<ViewGroup>>,
     scene: Option<SceneGroups>,
@@ -386,19 +405,28 @@ impl Light {
         });
         let table = table.create_view(&Default::default());
         let into_table = bind(gpu, "BRDF table", &layouts[TABLE][0], &[(0, BindingResource::TextureView(&table))]);
+        let list = |at: usize| compute(gpu, at, &layouts[at], &[]);
+        let places = uniform_buffer(gpu, "places of the filter", 40 * 16);
+        gpu.queue.write_buffer(&places, 0, bytemuck::cast_slice(&filter_places()));
+        // The longest of all to compile.
+        let light = || join(|| lit(gpu, &layouts, PLAIN), || Shadowed::new(gpu, &layouts, &[]));
+        let lists = || array_at_once(|at| list([MASKS, TABLE][at]));
+        let ((plain, still), ([masks, make_table], atmosphere)) = join(light, || join(lists, || Atmosphere::new(gpu)));
         Self {
-            masks: compute(gpu, MASKS, &layouts[MASKS], &[]),
-            plain: lit(gpu, &layouts, PLAIN),
-            still: Shadowed::new(gpu, &layouts, &[]),
+            masks,
+            plain,
+            still,
             swaying: Late::default(),
             tried: None,
+            apart: vec![],
             counts: counts::Counts::new(gpu),
             slots: LampSlots::new(gpu),
-            make_table: Some((compute(gpu, TABLE, &layouts[TABLE], &[]), into_table)),
+            make_table: Some((make_table, into_table)),
             table,
             sampler: linear_sampler(gpu),
             nearest: gpu.device.create_sampler(&wgpu::SamplerDescriptor { label: Some("nearest"), ..Default::default() }),
-            atmosphere: Atmosphere::new(gpu),
+            places,
+            atmosphere,
             views: vec![],
             scene: None,
             sky: None,
@@ -408,9 +436,10 @@ impl Light {
 
     /// What the sky needs, ahead of the first frame with one, and what plants need if there are some or `always`.
     pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, always: bool) {
-        self.atmosphere.make(gpu);
         let sways = world.instances.iter().any(|instance| instance.flags & INSTANCE_SWAYS != 0);
-        self.swaying.prepare(always || sways, || Shadowed::new(gpu, &self.layouts, WITH_PLANTS));
+        let Self { atmosphere, swaying, layouts, .. } = self;
+        let plants = || swaying.prepare(always || sways, || Shadowed::new(gpu, layouts, WITH_PLANTS));
+        join(plants, || atmosphere.make(gpu));
     }
 
     pub fn is_making(&self) -> bool {
@@ -423,11 +452,13 @@ impl Light {
         let (froxel, inputs) = (Input::of::<GpuFroxelView>(gpu), Input::of::<LightingInputs>(gpu));
         // A bit for each lamp there may be, for every 8 x 8 pixels.
         let tiles = u64::from(targets.size[0].div_ceil(8)) * u64::from(targets.size[1].div_ceil(8));
-        let list = storage_buffer(gpu, "lamps in a tile", tiles * u64::from(MAX_LIGHTS / 8));
+        // And a word for the sun in each row of a tile, see `SUN_APART` in tile_bits.wgsl.
+        let list = storage_buffer(gpu, "lamps in a tile", tiles * (u64::from(MAX_LIGHTS / 8) + 32));
         let to_bits = [
             (0, targets.uniform.as_entire_binding()),
             (1, scene.environment.as_entire_binding()),
             (2, scene.froxel_view.as_entire_binding()),
+            (3, self.places.as_entire_binding()),
             (4, TextureView(&targets.depth.view)),
             (6, TextureView(&targets.gb_normal.view)),
             (7, TextureView(&targets.gb_params.view)),
@@ -466,7 +497,7 @@ impl Light {
             (4, self.slots.buffer.as_entire_binding()),
             (5, BindingResource::Sampler(&self.nearest)),
         ];
-        let to_bits = [(0, lights), (1, masks), (4, self.slots.buffer.as_entire_binding())];
+        let to_bits = [(0, lights.clone()), (1, masks), (4, self.slots.buffer.as_entire_binding()), (8, lights)];
         let shadows = |pass: usize| {
             gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("shadows"),
@@ -570,17 +601,45 @@ impl Light {
             }
             (shadowed, plain) = self.tried.as_ref().map_or((shadowed, plain), |(_, made, plain)| (made, plain));
         }
+        let has_sun = sun && left & LEFT_SUN_SHADOW == 0 && ctx.environment().sun_color.iter().any(|part| *part > 0.0);
+        let has_lamps = list && left & LEFT_LAMPS == 0;
+        // What each of the shaders leaves out, and whether it is one of two.
+        let shaders: &[[u32; 2]] = match crate::trial::BITS_APART.get() as u32 {
+            0 => &[],
+            _ if counting => &[],
+            _ if !has_sun => &[[LEFT_SUN_SHADOW, 0]],
+            _ if !has_lamps => &[[LEFT_LAMPS, 0]],
+            1 => &[],
+            _ => &[[LEFT_LAMPS, 1], [LEFT_SUN_SHADOW, 1]],
+        };
+        let mut bits = vec![];
+        for [leaves, apart] in shaders {
+            let wanted = [left | leaves, *apart, ctx.scene.finds_plants.into()];
+            let at = self.apart.iter().position(|(made, _)| *made == wanted).unwrap_or_else(|| {
+                let [left, apart, plants] = wanted.map(f64::from);
+                let constants = [("LEAVE_OUT", left), ("SUN_APART", apart), ("SHADOW_PLANTS", plants)];
+                self.apart.push((wanted, compute(ctx.gpu, BITS, &self.layouts[BITS], &constants)));
+                self.apart.len() - 1
+            });
+            bits.push(at);
+        }
+        let mut bits: Vec<_> = bits.into_iter().map(|at| &self.apart[at].1).collect();
+        if bits.is_empty() {
+            bits.push(&shadowed.bits);
+        }
         if counting {
             self.counts.begin(&mut ctx.encoder);
         }
         let [width, height] = ctx.targets.size;
         if (sun && left & LEFT_SUN_SHADOW == 0) || (self.slots.any && left & LEFT_LAMP_SHADOWS == 0) || list || counting {
             let pass = ctx.encoder.compute("shadow bits");
-            pass.set_pipeline(&shadowed.bits);
             pass.set_bind_group(0, &view.bits, &[]);
             pass.set_bind_group(1, &scene.bits_lights, &[]);
             pass.set_bind_group(3, &scene.bits_shadows, &[]);
-            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+            for pipeline in bits {
+                pass.set_pipeline(pipeline);
+                pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+            }
             ctx.part("lighting: shadow bits");
         }
         if counting {

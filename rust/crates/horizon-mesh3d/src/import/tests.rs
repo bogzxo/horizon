@@ -545,6 +545,13 @@ fn accessors_of_every_kind_are_read() {
         }
         assert!(load(&json, &blob).is_err(), "{path}");
     }
+    // Nothing in the file says that it isn't so many, and they would take 200 GB.
+    let mut json = json.clone();
+    for accessor in [0, 1] {
+        json["accessors"][accessor] = json!({"componentType": 5126, "count": 1u64 << 34, "type": "VEC3"});
+    }
+    let error = load(&json, &blob).unwrap_err().to_string();
+    assert!(error.contains("more elements than the file has bytes"), "{error}");
 }
 
 #[test]

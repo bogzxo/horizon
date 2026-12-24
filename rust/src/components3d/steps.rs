@@ -169,7 +169,7 @@ fn step(world: &mut World, dt: f32) {
 
 /// All sounds of an entity with the ground they are for. The own one of the component comes first.
 fn sounds<'a>(world: &'a World, id: EntityId, from: &'a Footsteps3D) -> impl Iterator<Item = (&'a str, &'a AssetPath)> {
-    let others = world.entity(id).into_iter().flat_map(Entity::components::<StepSound3D>);
+    let others = world.entity(id).into_iter().flat_map(Entity::enabled_components::<StepSound3D>);
     std::iter::once(("", &from.audio))
         .chain(others.map(|sound| (sound.ground.trim(), &sound.audio)))
         .filter(|(_, audio)| !audio.as_str().is_empty())
@@ -388,6 +388,11 @@ mod tests {
         let ground = painted.find("Floor").unwrap();
         painted.add(ground, Ground3D::default());
         painted.add(ground, GroundLayer3D::default());
+        // One that is switched off isn't heard, and that for all other ground takes its place.
+        let entity = tagged.entity(hero).unwrap();
+        let wood = entity.component_infos().filter(|info| info.type_id == std::any::TypeId::of::<StepSound3D>()).last().unwrap().id;
+        tagged.set_enabled(wood, false);
+        assert!(files(&go(&mut tagged, hero, Vec3::X * 4.0, 60)).iter().all(|file| *file == "stone.wav"));
         // A layer without a name says nothing.
         assert!(files(&go(&mut painted, hero, Vec3::X * 4.0, 60)).iter().all(|file| *file == "wood.wav"));
     }

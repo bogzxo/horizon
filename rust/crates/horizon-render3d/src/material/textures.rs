@@ -1,13 +1,11 @@
 //! The maps of all materials in twelve texture arrays: four sizes, each for colours, for plain numbers and for
 //! normals (plan section 6.3). A material names a map by a handle, and [`MapArrays::upload`] brings its texels.
 
-use std::sync::Arc;
-
 use wgpu::{BindGroupLayoutEntry, ShaderStages, TextureFormat, TextureSampleType, TextureViewDimension};
 
 use crate::pass::{texture, uniform};
 use crate::resources::{Gpu, uniform_buffer};
-use crate::{CookedTexture, TEXTURE_ARRAYS as ARRAYS, TextureFormat3D};
+use crate::{CookedTexture, TEXTURE_ARRAYS as ARRAYS, TextureFormat3D, TexturePart};
 
 /// Layers every WebGPU device has, and the most `maps_ready` in `resolve.wgsl` has bits for.
 pub const MAX_LAYERS: u32 = 256;
@@ -192,7 +190,7 @@ fn gpu_format(format: TextureFormat3D, linear: bool) -> TextureFormat {
 }
 
 /// Bytes of a row of blocks, rows of blocks, and texels each way, of a square level.
-fn level_layout(format: TextureFormat3D, size: u32) -> (u32, u32, u32) {
+pub(crate) fn level_layout(format: TextureFormat3D, size: u32) -> (u32, u32, u32) {
     match format {
         TextureFormat3D::Rgba8 => (size * 4, size, size),
         TextureFormat3D::Bc7 | TextureFormat3D::Bc5 => (size.div_ceil(4) * 16, size.div_ceil(4), size.next_multiple_of(4)),
@@ -300,9 +298,9 @@ impl MapArrays {
         self.arrays.each_ref().map(|array| array.as_ref().map_or(0, |(texture, _)| texture.depth_or_array_layers()))
     }
 
-    /// Takes in new textures and replaces those whose handle is in use. The good ones are used even if others
+    /// Takes in new textures, or parts of them, and replaces those whose handle is in use. The good ones are used even if others
     /// are not, and the answer names each that isn't.
-    pub fn upload(&mut self, gpu: &Gpu, textures: &[(u16, Arc<CookedTexture>)]) -> Vec<MapError> {
+    pub fn upload(&mut self, gpu: &Gpu, textures: &[TexturePart]) -> Vec<MapError> {
         let mut errors = vec![];
         if textures.is_empty() && self.expected.is_none_or(|expected| self.layers().iter().zip(expected).all(|(have, expected)| *have <= expected.into())) {
             return errors;
@@ -311,7 +309,8 @@ impl MapArrays {
         let mut good = vec![];
         let mut needed = [0; ARRAYS];
         let mut formats = std::array::from_fn::<_, ARRAYS, _>(|i| self.arrays[i].as_ref().map(|(_, format)| *format));
-        for (handle, texture) in textures {
+        for part in textures {
+            let (handle, texture) = (&part.handle, &part.texture);
             let checked = Place::of(*handle).and_then(|place| {
                 check(place, texture, gpu.caps.bc, most)?;
                 let format = *formats[place.array].get_or_insert(texture.format);
@@ -323,7 +322,7 @@ impl MapArrays {
             match checked {
                 Ok(place) => {
                     needed[place.array] = needed[place.array].max(place.layer + 1);
-                    good.push((place, texture));
+                    good.push((place, part));
                 }
                 Err(error) => errors.push(error),
             }
@@ -335,28 +334,32 @@ impl MapArrays {
                 self.resize(gpu, array, format, needed[array], most);
             }
         }
-        for (place, texture) in good {
+        for (place, part) in good {
+            let texture = &part.texture;
             let Some((array, _)) = &self.arrays[place.array] else { continue };
-            for (level, bytes) in (0..).zip(&texture.mips) {
+            for (level, part, bytes) in texture.levels(part.rows.clone()) {
                 let (row, rows, texels) = level_layout(texture.format, (texture.size >> level).max(1));
+                let (high, count) = (texels / rows, part.end - part.start);
                 gpu.queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
                         texture: array,
                         mip_level: level,
-                        origin: wgpu::Origin3d { x: 0, y: 0, z: place.layer },
+                        origin: wgpu::Origin3d { x: 0, y: part.start * high, z: place.layer },
                         aspect: wgpu::TextureAspect::All,
                     },
                     bytes,
-                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(rows) },
-                    wgpu::Extent3d { width: texels, height: texels, depth_or_array_layers: 1 },
+                    wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(count) },
+                    wgpu::Extent3d { width: texels, height: count * high, depth_or_array_layers: 1 },
                 );
             }
             let bit = place.array * MAX_LAYERS as usize + place.layer as usize;
-            self.ready[bit / 32] |= 1 << (bit % 32);
+            if part.is_last() {
+                self.ready[bit / 32] |= 1 << (bit % 32);
+            }
         }
         // Something else may lie there now. Whoever knows better says so with [`ease`](Self::ease).
         self.eases.retain(|(place, _, age)| {
-            let came = textures.iter().any(|(handle, _)| *handle == place.handle);
+            let came = textures.iter().any(|part| part.handle == place.handle);
             !came || *age < SENT_AGAIN
         });
         gpu.queue.write_buffer(&self.maps.ready, 0, bytemuck::cast_slice(&self.ready));
@@ -458,6 +461,32 @@ mod tests {
             let mut texture = cooked(TextureFormat3D::Rgba8, 1024);
             change(&mut texture);
             assert_eq!(check(place, &texture, true, 256), Err(MapError::WrongLevels { handle }));
+        }
+    }
+
+    /// Every byte goes once, in the order of the levels, and no part is larger than it may be.
+    #[test]
+    fn a_large_texture_goes_in_parts() {
+        for (format, most) in [(TextureFormat3D::Bc7, 300_000), (TextureFormat3D::Rgba8, 1 << 20), (TextureFormat3D::Bc5, 1)] {
+            let mut texture = cooked(format, 1024);
+            let mut number = 0u32;
+            texture.mips.iter_mut().flatten().for_each(|byte| (*byte, number) = ((number % 251) as u8, number + 1));
+            let whole: Vec<u8> = texture.mips.concat();
+            let (mut row, mut sent) = (0, vec![]);
+            while row < texture.rows() {
+                let (end, bytes) = texture.part(row, most);
+                let before = sent.len();
+                for (level, rows, bytes) in texture.levels(row..end) {
+                    let (wide, count, _) = level_layout(format, 1024 >> level);
+                    assert!(rows.end <= count && bytes.len() as u32 == (rows.end - rows.start) * wide);
+                    sent.extend_from_slice(bytes);
+                }
+                assert_eq!((sent.len() - before) as u64, bytes);
+                assert!(end > row && (bytes <= most || end == row + 1), "{format:?}: {row}..{end} has {bytes}");
+                row = end;
+            }
+            assert!(sent == whole && row == texture.rows(), "{format:?}");
+            assert_eq!(texture.part(0, u64::MAX), (row, whole.len() as u64));
         }
     }
 

@@ -4,7 +4,7 @@
 use glam::{Quat, Vec3};
 use horizon_scene::EntityId;
 use rapier3d::dynamics::{
-    GenericJoint, GenericJointBuilder, JointAxesMask, JointAxis, RigidBodyBuilder, RigidBodyHandle,
+    CoefficientCombineRule, GenericJoint, GenericJointBuilder, JointAxesMask, JointAxis, RigidBodyBuilder, RigidBodyHandle,
 };
 use rapier3d::geometry::{
     ActiveCollisionTypes, ColliderBuilder, ColliderHandle, Group, InteractionGroups, SolverFlags,
@@ -27,6 +27,18 @@ pub const MOST_PARTS: usize = 32;
 const REST: f32 = 0.5;
 const NEAR: f32 = 0.03;
 const TURN: f32 = 0.2;
+/// A figure that touches something and whose parts are all slower than this, in metres and radians a second, for longer than
+/// `CREEPS` seconds only rocks where it lies. Joints that are bent as far as they go push against what the figure lies on and give it back as much speed as it
+/// loses, so within `BRAKES` seconds it gets this much damping on top of its own.
+const SLOW: f32 = 0.5;
+const SLOW_TURN: f32 = 2.5;
+const CREEPS: f32 = 1.0;
+const BRAKES: f32 = 1.0;
+const DRAG: f32 = 30.0;
+/// What is slower than this stands still for whoever lies on it. Friction holds a braked figure on it easily.
+const STANDS: f32 = 0.05;
+/// The damping of a part that falls, of its way and of its turning.
+const DAMPING: [f32; 2] = [0.05, 0.8];
 /// How fast a part turns to where its muscles want it, in radians a second for each radian, and at most.
 const PULL: f32 = 14.0;
 const PULL_MOST: f32 = 12.0;
@@ -101,6 +113,8 @@ pub struct Ragdoll {
     /// Seconds for which it has been lying still, and where the parts were at the beginning of it.
     calm: f32,
     lay: Vec<(Vec3, Quat)>,
+    /// Seconds for which it has been lying somewhere with every part slow.
+    slow: f32,
 }
 
 impl Ragdoll {
@@ -196,8 +210,8 @@ impl State {
                 .pose(part.pose())
                 .linvel(vector(part.velocity))
                 .angvel(vector(part.spin))
-                .linear_damping(0.05)
-                .angular_damping(0.8)
+                .linear_damping(DAMPING[0])
+                .angular_damping(DAMPING[1])
                 .additional_solver_iterations(4)
                 .ccd_enabled(true);
             let body = self.sim.bodies.insert(builder);
@@ -207,6 +221,7 @@ impl State {
                 .clone()
                 .mass((setup.whole_mass() * room(part) / whole.max(1.0e-9)).max(0.05))
                 .friction(setup.friction.max(0.0))
+                .friction_combine_rule(CoefficientCombineRule::GeometricMean)
                 .collision_groups(groups)
                 .active_collision_types(ActiveCollisionTypes::default())
                 .active_events(ActiveEvents::COLLISION_EVENTS)
@@ -288,7 +303,7 @@ impl State {
         }
     }
 
-    /// After a step: sees who lies still, and takes the characters along.
+    /// After a step: sees who lies still, brakes who only rocks, and takes the characters along.
     pub fn watch_ragdolls(&mut self, dt: f32) {
         for ragdoll in self.ragdolls.values_mut() {
             let bodies = ragdoll.parts.iter().filter_map(|part| self.sim.bodies.get(part.body));
@@ -302,6 +317,39 @@ impl State {
                 ragdoll.lay.clear();
                 ragdoll.lay.extend(places);
                 ragdoll.calm = 0.0;
+            }
+            let mut bodies = ragdoll.parts.iter().filter_map(|part| self.sim.bodies.get(part.body));
+            let slow = bodies.all(|body| {
+                vec3(body.linvel()).length_squared() < SLOW * SLOW && vec3(body.angvel()).length_squared() < SLOW_TURN * SLOW_TURN
+            });
+            // One that floats goes on as slowly as it likes. The brake holds it to where it is in the world, so one that is
+            // carried away by a platform isn't braked either, or it would be left behind.
+            let whose = |collider| self.sim.colliders.get(collider).map_or(0, |collider| collider.user_data as u64);
+            let (mut lies, mut rides) = (false, false);
+            for part in ragdoll.parts.iter().filter(|_| slow) {
+                let at = self.sim.bodies.get(part.body).map(|body| body.center_of_mass());
+                for pair in self.sim.narrow.contact_pairs_with(part.collider) {
+                    if !pair.has_any_active_contact() || whose(pair.collider1) == whose(pair.collider2) {
+                        continue;
+                    }
+                    let other = if pair.collider1 == part.collider { pair.collider2 } else { pair.collider1 };
+                    let other = self.sim.colliders.get(other).and_then(|other| self.sim.bodies.get(other.parent()?));
+                    let speed = other.zip(at).map_or(Vec3::ZERO, |(other, at)| vec3(other.velocity_at_point(at)));
+                    let stands = speed.length_squared() < STANDS * STANDS;
+                    lies |= stands;
+                    rides |= !stands && other.is_some_and(|other| other.is_kinematic());
+                }
+            }
+            let slow = slow && lies && !rides;
+            let before = ragdoll.slow;
+            ragdoll.slow = if slow { (before + dt).min(CREEPS + BRAKES) } else { 0.0 };
+            let drag = |slow: f32| (slow - CREEPS).max(0.0) / BRAKES * DRAG;
+            if drag(before) != drag(ragdoll.slow) {
+                for part in &ragdoll.parts {
+                    let Some(body) = self.sim.bodies.get_mut(part.body) else { continue };
+                    body.set_linear_damping(DAMPING[0] + drag(ragdoll.slow));
+                    body.set_angular_damping(DAMPING[1] + drag(ragdoll.slow));
+                }
             }
         }
         self.follow_ragdolls();

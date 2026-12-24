@@ -175,7 +175,8 @@ impl State {
     }
 
     /// Leaves out the bodies that sleep from now on. Where they are has been written since they fell asleep, and the world
-    /// took it as it did before.
+    /// took it as it did before. One that hangs on something physics moves has to be put back whenever that sets off, so it
+    /// stays among those that are written.
     fn let_rest(&mut self) {
         let mut same = std::mem::take(&mut self.reading.same);
         if std::mem::take(&mut self.stepped) {
@@ -184,7 +185,8 @@ impl State {
                     continue;
                 }
                 let sleeps = self.records.get(id).is_some_and(|record| {
-                    let body = record.body.filter(|_| record.kind == Kind::Dynamic && record.arm.is_none() && record.joint.is_none());
+                    let alone = !record.carried && record.arm.is_none() && record.joint.is_none();
+                    let body = record.body.filter(|_| record.kind == Kind::Dynamic && alone);
                     body.and_then(|body| self.sim.bodies.get(body)).is_some_and(RigidBody::is_sleeping)
                 });
                 if sleeps && !self.unheld.contains(id) {
@@ -574,6 +576,8 @@ impl State {
             .active_events(ActiveEvents::COLLISION_EVENTS)
             .density(0.0)
             .friction(friction)
+            // What slides like ice does so on any floor. By the average, half of the floor's friction would be left.
+            .friction_combine_rule(CoefficientCombineRule::GeometricMean)
             .restitution(restitution)
             // A ball that bounces does so on any floor.
             .restitution_combine_rule(CoefficientCombineRule::Max);
@@ -716,6 +720,9 @@ pub fn walks_in(record: &Record) -> Option<ColliderHandle> {
     solid(record).next().map(|(_, handle)| handle)
 }
 
+/// Metres. A character that shrinks away walks in a capsule at least this wide, which leaves room for the skin around it.
+const LEAST_RADIUS: f32 = 0.002;
+
 /// The capsule a character walks in: its radius, whole height and middle, in the entity's space.
 fn hull(record: &Record) -> Option<[f32; 5]> {
     let scale = record.place.scale;
@@ -728,7 +735,8 @@ fn hull(record: &Record) -> Option<[f32; 5]> {
             _ => (c.size.x.max(c.size.z) * 0.5 * around, c.size.y * size.y),
         };
         let middle = c.offset * scale;
-        (radius > 0.0).then_some([radius, height.max(radius * 2.0), middle.x, middle.y, middle.z])
+        let wide = radius.max(LEAST_RADIUS);
+        (radius > 0.0).then_some([wide, height.max(wide * 2.0), middle.x, middle.y, middle.z])
     })
 }
 

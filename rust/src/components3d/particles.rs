@@ -40,7 +40,7 @@ pub struct ParticleEmitter3D {
     pub drag: f32,
     /// How much of the wind of the scene they feel, from 0 to 1. It needs some drag.
     pub wind: f32,
-    /// Metres a second in which the air turns around them.
+    /// Metres a second in which the air turns around them. It needs some drag too.
     pub turbulence: f32,
     /// Metres from one turn of the air to the next.
     pub turbulence_size: f32,
@@ -76,7 +76,8 @@ pub struct ParticleEmitter3D {
     pub blend_mode: ParticleBlend3D,
     /// Metres in front of a surface in which they get thinner, so that no edge shows where they touch it.
     pub softness: f32,
-    /// What becomes of one that comes down on the ground. Only colliders that stand still count, seen from above.
+    /// What becomes of one that comes down on the ground. Only colliders that stand still count, seen from above. Those that come along
+    /// with their entity, in the space `local`, fall through.
     pub lands: ParticleLands3D,
     /// How high they hop when they bounce, from 0 to 1.
     pub bounce: f32,

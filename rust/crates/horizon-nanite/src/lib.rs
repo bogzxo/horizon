@@ -46,7 +46,7 @@ pub use jobs::{Jobs, SerialJobs};
 use gpu::{BVH_LEAF, GpuBvhNode, GpuClusterHeader, GpuMesh, HMeshHeader, HMeshPage, NONE, PAGE_BYTES, PAGE_WORDS};
 
 /// Part of the cache key of a cooked mesh. Raise it whenever the same input cooks to other bytes.
-pub const BUILDER_VERSION: u32 = 5;
+pub const BUILDER_VERSION: u32 = 6;
 pub const HMESH_MAGIC: [u8; 8] = *b"HZMESH01";
 pub const HMESH_VERSION: u32 = 3;
 /// `parent_error` of a root cluster. Finite, so that it can be multiplied without making a NaN.
@@ -157,15 +157,15 @@ pub enum HMeshError {
     NotBuilt,
 }
 
-/// Welded triangles at a fixed error, for physics.
+/// Welded triangles at a fixed error, for physics. All copies share the lists, which are large for a whole scene.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CollisionMesh {
-    pub positions: Vec<[f32; 3]>,
-    pub indices: Vec<[u32; 3]>,
+    pub positions: Arc<[[f32; 3]]>,
+    pub indices: Arc<[[u32; 3]]>,
     /// By triangle: its material slot. Empty for a mesh that has only one.
-    pub slots: Vec<u8>,
+    pub slots: Arc<[u8]>,
     /// By position: the colour of a vertex there. Empty for a mesh without colours.
-    pub colors: Vec<[u8; 4]>,
+    pub colors: Arc<[[u8; 4]]>,
 }
 
 /// Distances to the surface on a regular grid, for the GI cascades. Empty when it was left out.

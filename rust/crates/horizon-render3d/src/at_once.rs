@@ -2,12 +2,16 @@
 //! thread, and nothing waits for the device meanwhile. In the browser everything runs one after the other.
 
 #[cfg(not(target_arch = "wasm32"))]
-pub use threads::{at_once, join};
+pub use threads::{array_at_once, at_once, join, one_by_one};
 
 /// `make` for every number below `count`, in this order.
 #[cfg(target_arch = "wasm32")]
 pub fn at_once<T>(count: usize, make: impl Fn(usize) -> T) -> Vec<T> {
     (0..count).map(make).collect()
+}
+#[cfg(target_arch = "wasm32")]
+pub fn array_at_once<T, const N: usize>(make: impl Fn(usize) -> T) -> [T; N] {
+    std::array::from_fn(make)
 }
 #[cfg(target_arch = "wasm32")]
 pub fn join<A, B>(a: impl FnOnce() -> A, b: impl FnOnce() -> B) -> (A, B) {
@@ -22,6 +26,15 @@ mod threads {
     /// How many more may compile. All passes share it, and it leaves two cores to the window.
     static FREE: Mutex<Option<usize>> = Mutex::new(None);
     static GIVEN_BACK: Condvar = Condvar::new();
+
+    thread_local! {
+        static ALONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// From here on this thread compiles by itself, for one beside a game that is being played, which needs the other cores.
+    pub fn one_by_one() {
+        ALONE.set(true);
+    }
 
     struct Place;
 
@@ -51,6 +64,9 @@ mod threads {
 
     /// `make` for every number below `count`, in this order. It must not call this again, whose places it holds.
     pub fn at_once<T: Send>(count: usize, make: impl Fn(usize) -> T + Sync) -> Vec<T> {
+        if ALONE.get() {
+            return (0..count).map(make).collect();
+        }
         let make = &make;
         std::thread::scope(|scope| {
             let run = |at| {
@@ -64,8 +80,16 @@ mod threads {
         })
     }
 
+    /// The same for a number that is known.
+    pub fn array_at_once<T: Send, const N: usize>(make: impl Fn(usize) -> T + Sync) -> [T; N] {
+        at_once(N, make).try_into().unwrap_or_else(|_| unreachable!("there are as many as were asked for"))
+    }
+
     /// Both at the same time.
     pub fn join<A: Send, B>(a: impl FnOnce() -> A + Send, b: impl FnOnce() -> B) -> (A, B) {
+        if ALONE.get() {
+            return (a(), b());
+        }
         std::thread::scope(|scope| {
             let a = scope.spawn(a);
             let b = b();
@@ -76,7 +100,7 @@ mod threads {
 
 #[cfg(test)]
 mod tests {
-    use super::{at_once, join};
+    use super::{array_at_once, at_once, join, one_by_one};
 
     #[test]
     fn what_is_made_at_once_keeps_its_order() {
@@ -84,5 +108,19 @@ mod tests {
         assert_eq!(many, (0..100).map(|i| i * 2).collect::<Vec<_>>());
         assert_eq!((few, other), (vec![0, 1, 2], (1..=50).collect()));
         assert!(at_once(0, |i| i).is_empty());
+        assert_eq!(array_at_once(|i| i * 3), [0, 3, 6]);
+    }
+
+    #[test]
+    fn a_thread_beside_a_game_takes_no_other() {
+        let thread = || std::thread::current().id();
+        std::thread::spawn(move || {
+            one_by_one();
+            assert_eq!(at_once(3, |_| thread()), [thread(); 3]);
+            assert_eq!(join(thread, thread), (thread(), thread()));
+        })
+        .join()
+        .unwrap();
+        assert!(!at_once(3, |_| thread()).contains(&thread()));
     }
 }

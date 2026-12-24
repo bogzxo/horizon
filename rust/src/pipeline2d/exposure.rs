@@ -238,7 +238,7 @@ impl ExposureGpu {
             module: &measure_shader,
             entry_point: Some("cs_main"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: crate::graphics::pipeline_store::of(device).cache(),
         });
 
         let draw_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -314,7 +314,7 @@ impl ExposureGpu {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: crate::graphics::pipeline_store::of(device).cache(),
         });
 
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {

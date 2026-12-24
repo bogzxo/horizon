@@ -188,6 +188,8 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # What the program holds in main memory, for the log.
 memory-stats = "1.2"
 pollster = "1"
+# Works out the poses of many figures at the same time.
+rayon = "1.12"
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]
 arboard = { version = "3", default-features = false, features = ["image-data"] }

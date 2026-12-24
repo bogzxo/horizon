@@ -103,6 +103,65 @@ pub static LEAF_BITS: Switch = Switch::new(
     0.0,
     "TRIAL_LEAF_BITS",
 );
+pub static SUN_TILES: Switch = Switch::new(
+    "sun_tiles",
+    "Shadow of the sun. 1 lets the pixels of a tile look for its edge only where they disagree about it, 0 lets each of them look",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_SUN_TILES",
+);
+pub static LAMP_ASKS: Switch = Switch::new(
+    "lamp_asks",
+    "Only to see what asking for the shadows of lamps costs, which are gone with 1 and 2. 1 doesn't ask, 2 works out the place in the map and doesn't read it",
+    [0.0, 2.0, 1.0],
+    0.0,
+    "TRIAL_LAMP_ASKS",
+);
+pub static BITS_APART: Switch = Switch::new(
+    "bits_apart",
+    "Shadows of the sun and of lamps. 0 one shader asks for both, 1 views with only one of them have a shader without the other, 2 they also have one each where a view has both. The first picture after a change comes late",
+    [0.0, 2.0, 1.0],
+    0.0,
+    "",
+);
+pub static FILTER_PLACES: Switch = Switch::new(
+    "filter_places",
+    "Shadows. Where pixels have the places of the filter from. 0 from a table in the shader, which each pixel copies on DX12 before it reads from it, 1 from a buffer",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_FILTER_PLACES",
+);
+pub static LEFT_ROOM: Switch = Switch::new(
+    "left_room",
+    "Shadows of lamps. How many questions the pixels of a tile can leave to all others. Each takes 4 bytes of the memory that they share, and a card runs fewer tiles at once when they take much",
+    [256.0, 1024.0, 256.0],
+    1024.0,
+    "TRIAL_LEFT_ROOM",
+);
+pub static SUN_ONCE: Switch = Switch::new(
+    "sun_once",
+    "Shadow of the sun. 1 projects the places of a filter together, 0 one by one, as it was. Pixels at an edge may differ",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_SUN_ONCE",
+);
+pub static UNIFORM_VIEWS: Switch = Switch::new(
+    "uniform_views",
+    "How shaders read the views that shadows are drawn from. 0 out of a storage buffer, 1 out of a uniform one, which cards may read faster, above all on DX12, 2 also the lamps where pixels ask for their shadows",
+    [0.0, 2.0, 1.0],
+    0.0,
+    "TRIAL_UNIFORM_VIEWS",
+);
+/// The line of shadow.wgsl for each way, see [`UNIFORM_VIEWS`].
+const VIEW_LINES: [&str; 2] = [
+    "@group(3) @binding(0) var<storage, read> shadow_views: array<GpuShadowView>;",
+    "@group(3) @binding(3) var<uniform> shadow_views: array<GpuShadowView, 267>;",
+];
+/// The same for the lamps in shadow_bits.wgsl, from 2 on.
+const LAMP_LINES: [&str; 2] = [
+    "@group(1) @binding(0) var<storage, read> lights: array<GpuLight>;",
+    "@group(1) @binding(8) var<uniform> lights: array<GpuLight, 1024>;",
+];
 pub static PLAIN_TILES: Switch = Switch::new(
     "plain_tiles",
     "1 fills the surfaces of tiles without bricks, wind, bones, painted vertices and materials from three sides by a shorter shader",
@@ -164,6 +223,13 @@ pub static FRAMES_AHEAD: Switch = Switch::new(
 pub static WHOLE_WALK: Switch = Switch::new(
     "whole_walk",
     "1 looks at everything in the world in every frame, as it was before frames only looked at what has changed",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
+pub static POSES_AT_ONCE: Switch = Switch::new(
+    "poses_at_once",
+    "Many animated figures. 1 works out their poses on several threads, 0 one after the other",
     [0.0, 1.0, 1.0],
     0.0,
     "",
@@ -396,7 +462,7 @@ pub static PARTICLE_PAST: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 55] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &WIND_STRENGTH,
+pub static ALL: [&Switch; 63] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &FILTER_PLACES, &LEFT_ROOM, &SUN_ONCE, &UNIFORM_VIEWS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &WIND_STRENGTH,
     &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &WALK_FRAMES, &SHARP_PAST, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST];
 
 /// Goes up with each change after which shaders have to be compiled again.
@@ -571,6 +637,13 @@ pub(crate) fn text(own: &str) -> Cow<'_, str> {
             text.to_mut().replace_range(from..to, &new);
         }
     }
+    for (least, [stored, uniform]) in [(1.0, VIEW_LINES), (2.0, LAMP_LINES)] {
+        // Other shaders have the same line for the lamps, and no place for the second one.
+        let has = text.contains(stored) && (least < 2.0 || own.starts_with("// shadow_bits.wgsl"));
+        if has && UNIFORM_VIEWS.get() >= least {
+            text = Cow::Owned(text.replacen(stored, uniform, 1));
+        }
+    }
     text
 }
 
@@ -607,6 +680,27 @@ mod tests {
                 }
             }
             assert!(count > 0, "no shader has {}", switch.constant);
+        }
+    }
+
+    /// Each pass that asks for shadows can do so with both lines, and the uniform buffer has room for all views.
+    #[test]
+    fn views_can_be_read_in_both_ways() {
+        let [stored, uniform] = VIEW_LINES;
+        assert!(uniform.contains(&format!(", {}>", crate::shadow::VIEWS)));
+        let passes: Vec<_> = crate::frame::pass_table().into_iter().filter(|pass| pass.shader.contains(&crate::shaders::SHADOW)).collect();
+        assert!(passes.len() > 5);
+        for pass in passes {
+            let text = pass.shader.join("\n");
+            assert!(text.contains(stored), "{}", pass.entry);
+            let mut other = text.replacen(stored, uniform, 1);
+            if pass.entry == "cs_tile_bits" {
+                let [stored, uniform] = LAMP_LINES;
+                assert!(other.contains(stored) && uniform.contains(&format!(", {}>", crate::resources::MAX_LIGHTS)));
+                other = other.replacen(stored, uniform, 1);
+            }
+            check(&other).unwrap_or_else(|why| panic!("{}: {why}", pass.entry));
+            assert!(pass.groups[3].iter().any(|entry| entry.binding == 3), "{} has no place for them", pass.entry);
         }
     }
 

@@ -1,5 +1,7 @@
 //! From a visibility buffer that the raster rig draws to the G-buffer, against references in 64 bits.
 
+use std::sync::Arc;
+
 use glam::{DMat3, DMat4, DVec2, DVec3, DVec4, Quat, Vec2, Vec3, Vec4};
 use horizon_nanite::gpu::*;
 use horizon_nanite::payload::from_octahedral;
@@ -9,7 +11,7 @@ use super::*;
 use crate::frame::Occlusion;
 use crate::raster::hardware::rig::*;
 use crate::raster::vertex;
-use crate::{Camera, HardwareRaster, Projection3D, TextureFormat3D, View3D};
+use crate::{Camera, CookedTexture, HardwareRaster, Projection3D, TextureFormat3D, View3D};
 
 /// The images a frame leaves, with the G-buffer decoded.
 struct Shaded {
@@ -92,7 +94,7 @@ fn shade(rig: &mut Rig, loaded: &mut Loaded, view: &View3D) -> Shaded {
 
 /// Gives the rig these maps and expects no complaint.
 fn give(rig: &mut Rig, textures: Vec<(u16, CookedTexture)>) {
-    let textures: Vec<_> = textures.into_iter().map(|(handle, t)| (handle, Arc::new(t))).collect();
+    let textures: Vec<_> = textures.into_iter().map(|(handle, t)| TexturePart::whole(handle, Arc::new(t))).collect();
     let mut material = rig.material.take().unwrap_or_else(|| Material::with_sun(&rig.gpu, false));
     assert_eq!(material.arrays.upload(&rig.gpu, &textures), []);
     // One that isn't sharper than another leaves nothing to wait for.
@@ -1005,7 +1007,8 @@ fn maps_reach_every_array_and_survive_growth() {
             (mixed, Arc::new(painted(2048, |_, _, _| [0; 4]))),
             (far, Arc::new(painted(512, |_, _, _| [0; 4]))),
             (5, Arc::new(plain_bc7(512, [0; 4]))),
-        ];
+        ]
+        .map(|(handle, texture)| TexturePart::whole(handle, texture));
         let expected = [
             MapError::MixedFormats { handle: mixed, format: TextureFormat3D::Rgba8 },
             MapError::NoLayer { handle: far, layers: 256 },
@@ -1016,7 +1019,8 @@ fn maps_reach_every_array_and_survive_growth() {
         let mut plain = rig.gpu.clone();
         plain.caps.bc = false;
         let handle = map_handle(4096, MapKind::Data, 0);
-        assert_eq!(material.upload(&plain, scene, &[(handle, Arc::new(plain_bc7(4096, [0; 4])))]), [MapError::NoBlocks { handle }]);
+        let part = TexturePart::whole(handle, Arc::new(plain_bc7(4096, [0; 4])));
+        assert_eq!(material.upload(&plain, scene, &[part]), [MapError::NoBlocks { handle }]);
         check(&mut rig, &colors);
     });
 }
@@ -1637,7 +1641,7 @@ fn resolve_and_shade_times() {
         let noise = |_: u32, x: u32, y: u32| ((x * 7919) ^ (y * 104_729)).to_le_bytes().map(|b| b | 0x40);
         let handles = [0, 1, 2, 3].map(|layer| [MapKind::Color, MapKind::Data, MapKind::Normal].map(|kind| map_handle(1024, kind, layer)));
         let texture = Arc::new(painted(1024, noise));
-        let maps: Vec<_> = handles.iter().flatten().map(|handle| (*handle, texture.clone())).collect();
+        let maps: Vec<_> = handles.iter().flatten().map(|handle| TexturePart::whole(*handle, texture.clone())).collect();
         let mut materials_of = [false, true].map(|sun| {
             let mut material = Material::with_sun(&rig.gpu, sun);
             assert_eq!(material.arrays.upload(&rig.gpu, &maps), []);

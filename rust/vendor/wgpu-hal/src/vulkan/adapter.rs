@@ -2798,6 +2798,23 @@ impl super::Adapter {
         self.raw
     }
 
+    /// Horizon: bytes of the card's own memory that this program has, and how many the driver lets it have at the moment, which
+    /// is less the more other programs take. `None` for a driver that doesn't say.
+    pub fn memory_budget(&self) -> Option<(u64, u64)> {
+        if !self.phd_capabilities.supports_extension(ext::memory_budget::NAME) {
+            return None;
+        }
+        let asks = self.instance.get_physical_device_properties.as_ref()?;
+        let mut budget = vk::PhysicalDeviceMemoryBudgetPropertiesEXT::default();
+        let mut props = vk::PhysicalDeviceMemoryProperties2::default().push_next(&mut budget);
+        // SAFETY: the physical device belongs to this instance, and the driver has the extension whose struct it fills.
+        unsafe { asks.get_physical_device_memory_properties2(self.raw, &mut props) };
+        let memory = props.memory_properties;
+        let own = memory.memory_heaps_as_slice().iter().zip(budget.heap_usage.iter().zip(&budget.heap_budget));
+        let own = own.filter(|(heap, _)| heap.flags.contains(vk::MemoryHeapFlags::DEVICE_LOCAL));
+        own.max_by_key(|(heap, _)| heap.size).map(|(_, (used, most))| (*used, *most))
+    }
+
     pub fn get_physical_device_features(&self) -> &PhysicalDeviceFeatures {
         &self.phd_features
     }
@@ -3238,7 +3255,7 @@ impl super::Adapter {
         let empty_descriptor_set_layout = unsafe {
             raw_device
                 .create_descriptor_set_layout(&vk::DescriptorSetLayoutCreateInfo::default(), None)
-                .map_err(super::map_host_device_oom_err)?
+                .map_err(|e| super::map_host_device_oom_err(e))?
         };
 
         let shared = Arc::new(super::DeviceShared {

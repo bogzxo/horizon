@@ -1779,9 +1779,55 @@ fn what_has_no_light_yet_is_not_black() {
     });
 }
 
-/// The brightest place of the picture as an eye sees it, with all that is mirrored, which the light of the probes alone doesn't tell.
-fn brightest_seen(rig: &Rig, stage: &Stage) -> f32 {
-    texels(rig, &stage.targets.hdr.view).iter().map(|l| l.dot(LUMA)).fold(0.0, f32::max)
+/// How bright each pixel of the picture was at most while probes were dark, as an eye sees it, with all that is mirrored. The light
+/// of the probes alone doesn't tell that. With it the frame, and how many probes were dark in it.
+#[derive(Default)]
+struct Seen(Vec<(f32, u32, u32)>);
+
+impl Seen {
+    fn look(&mut self, rig: &Rig, stage: &Stage, frame: u32, dark: u32) {
+        let now = texels(rig, &stage.targets.hdr.view);
+        self.0.resize(now.len(), (0.0, 0, 0));
+        for (most, now) in self.0.iter_mut().zip(now) {
+            let now = now.dot(LUMA);
+            if now > most.0 {
+                *most = (now, frame, dark);
+            }
+        }
+    }
+
+    /// How much brighter a pixel was than it ever is once all probes have their light, at most and as a part of `by_day`. What the
+    /// sun sends through a corner of the picture's coarse shadows is there in the end too, so it doesn't count, but it is printed.
+    fn above_the_end(&self, rig: &Rig, stage: &mut Stage, by_day: f32) -> f32 {
+        // The last light comes in over 30 frames, and a pixel goes on with older light for 8.
+        run(rig, stage, 60);
+        // What the sun gets through to may still change a little, so the end is the brightest of some frames too.
+        let mut end = Self::default();
+        for frame in 0..32 {
+            run(rig, stage, 1);
+            end.look(rig, stage, frame, 0);
+        }
+        let end: Vec<f32> = end.0.iter().map(|(most, ..)| *most).collect();
+        let width = stage.world.views[0].extent[0] as usize;
+        let place = |pixel: usize| [pixel % width, pixel / width];
+        let above = |pixel: &usize| self.0[*pixel].0 - end[*pixel];
+        let worst = (0..end.len()).max_by(|a, b| above(a).total_cmp(&above(b))).unwrap();
+        let brightest = (0..end.len()).max_by(|a, b| end[*a].total_cmp(&end[*b])).unwrap();
+        let (most, frame, dark) = self.0[worst];
+        let share = above(&worst) / by_day;
+        println!(
+            "{:6} {:.2} % of what is seen by day too much at most, at {:?} in frame {frame} with {dark} dark: {most:.1} cd/m², and {:.1} in \
+             the end. The brightest in the end is {:?} with {:.1}, {:.2} % of it by day",
+            rig.name,
+            share * 100.0,
+            place(worst),
+            end[worst],
+            place(brightest),
+            end[brightest],
+            end[brightest] / by_day * 100.0
+        );
+        share
+    }
 }
 
 /// What is seen in the mean while a closed room that has just begun is still as bright as if it had no probes.
@@ -1811,7 +1857,7 @@ fn the_far_end_of_a_closed_hall_does_not_shine() {
         // As many as a game draws.
         stage.world.views[0].settings.light_probe_faces = 6;
         let by_day = seen_as_by_day(&rig, &mut stage);
-        let (mut frames, mut lit, mut seen, mut worst, mut shown) = (0, 0, 0, (0.0f32, 0), 0.0f32);
+        let (mut frames, mut lit, mut seen, mut worst, mut shown) = (0, 0, 0, (0.0f32, 0), Seen::default());
         while frames < 6_000 && (lit == 0 || stage.passes.gi.probes_dark() > 0) {
             run(&rig, &mut stage, 1);
             frames += 1;
@@ -1822,19 +1868,64 @@ fn the_far_end_of_a_closed_hall_does_not_shine() {
                 let most = now.iter().map(|l| l.dot(LUMA)).fold(0.0, f32::max);
                 seen += 1;
                 worst = if most > worst.0 { (most, frames) } else { worst };
-                shown = shown.max(brightest_seen(&rig, &stage) / by_day);
+                shown.look(&rig, &stage, frames, stage.passes.gi.probes_dark());
             }
         }
-        println!(
-            "{:6} at most {:.1} lux in frame {} of {frames}, {seen} of them looked at, and {:.2} % of what is seen by day",
-            rig.name,
-            worst.0,
-            worst.1,
-            shown * 100.0
-        );
+        println!("{:6} at most {:.1} lux in frame {} of {frames}, {seen} of them looked at", rig.name, worst.0, worst.1);
         assert!(seen > 20, "the hall was lit before anybody could look, so this tells nothing");
+        let shown = shown.above_the_end(&rig, &mut stage, by_day);
         assert!(shown < HARDLY_LIT, "{shown}");
         assert!(worst.0 < 5_000.0 * PI * 0.02, "{worst:?}");
+    });
+}
+
+/// A closed hall as people build them, seen from its end at the size of a game, with all light there. What the sun sends past an edge
+/// for good shows here, and in no test that holds pictures of the same hall against each other. Walls of 10 cm are only printed.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_finished_hall_is_dark() {
+    Rig::each(module_path!(), "a_finished_hall_is_dark", |rig| {
+        let size = [1280, 720];
+        let mut leaks = vec![];
+        for thick in [0.2, 0.1] {
+            // High beside the hall, low beside it, and low along it onto the far wall.
+            for [height, turn] in [[50.0, 30.0], [20.0, 0.0], [20.0, 90.0], [20.0, 270.0]] {
+                let mut paper = noon();
+                paper.sun = Some((-Vec3::from(sun_from(height, turn)), Vec3::splat(NOON)));
+                let (low, high) = (Vec3::new(-20.0, 0.0, -2.5), Vec3::new(20.0, 3.0, 2.5));
+                paper.blocks = walls(low, high, thick);
+                paper.blocks.push(block(Vec3::new(-60.0, -1.0, -60.0), Vec3::new(60.0, -0.3, 60.0), WHITE));
+                paper.volumes = vec![LightProbeVolume { spacing: 1.5, ..volume(low - 0.5, high + 0.5) }];
+                let camera = looking(Vec3::new(-19.0, 1.7, 0.0), Vec3::new(20.0, 1.5, 0.0));
+                let mut stage = paper.stage_of(&rig, camera, size);
+                let settings = &mut stage.world.views[0].settings;
+                (settings.taa, settings.auto_exposure) = (false, false);
+                stage.settle(&rig);
+                bake(&rig, &mut stage);
+                let seen = texels(&rig, &stage.targets.hdr.view);
+                let name = format!("hall_{:.0}_{height}_{turn}", thick * 100.0);
+                picture(&format!("{name}_{}", rig.name), size, &seen);
+                // Beside white walls that see nothing but the sky.
+                let by_day = paper.sky.x * WHITE.x;
+                let share = |pixel: usize| seen[pixel].dot(LUMA) / by_day;
+                let bright: Vec<_> = (0..seen.len()).filter(|pixel| share(*pixel) > HARDLY_LIT).collect();
+                let away = |pixel: usize| paper.seen(&camera, size, pixel).map_or(f32::INFINITY, |(t, ..)| t);
+                let worst = (0..seen.len()).max_by(|a, b| share(*a).total_cmp(&share(*b))).unwrap();
+                println!(
+                    "{:6} {name}: {:.2} % of a day at most, at {:?} and {:.1} m away. {} pixels are too bright, from {:.1} m on",
+                    rig.name,
+                    share(worst) * 100.0,
+                    [worst % size[0] as usize, worst / size[0] as usize],
+                    away(worst),
+                    bright.len(),
+                    bright.iter().map(|pixel| away(*pixel)).fold(f32::INFINITY, f32::min)
+                );
+                if thick > 0.15 && !bright.is_empty() {
+                    leaks.push(name);
+                }
+            }
+        }
+        assert!(leaks.is_empty(), "{leaks:?}");
     });
 }
 
@@ -1853,7 +1944,7 @@ fn the_corners_of_a_closed_room_do_not_shine() {
         // As many as a game draws.
         stage.world.views[0].settings.light_probe_faces = 6;
         let by_day = seen_as_by_day(&rig, &mut stage);
-        let (mut frames, mut lit, mut seen, mut worst, mut shown) = (0, 0, 0, (0.0f32, 0, 0), (0.0f32, 0, 0));
+        let (mut frames, mut lit, mut seen, mut worst, mut shown) = (0, 0, 0, (0.0f32, 0, 0), Seen::default());
         while frames < 6_000 && (lit == 0 || stage.passes.gi.probes_dark() > 0) {
             run(&rig, &mut stage, 1);
             frames += 1;
@@ -1865,14 +1956,13 @@ fn the_corners_of_a_closed_room_do_not_shine() {
                 let most = now.iter().map(|l| l.dot(LUMA)).fold(0.0, f32::max);
                 seen += 1;
                 worst = if most > worst.0 { (most, frames, dark) } else { worst };
-                let now = brightest_seen(&rig, &stage) / by_day;
-                shown = if now > shown.0 { (now, frames, dark) } else { shown };
+                shown.look(&rig, &stage, frames, dark);
             }
         }
         println!("{:6} at most {:.1} lux in frame {} of {frames} with {} dark, {seen} of them looked at", rig.name, worst.0, worst.1, worst.2);
-        println!("{:6} at most {:.2} % of what is seen by day, in frame {} with {} dark", rig.name, shown.0 * 100.0, shown.1, shown.2);
         assert!(seen > 20, "the room was lit before anybody could look, so this tells nothing");
-        assert!(shown.0 < HARDLY_LIT, "{shown:?}");
+        let shown = shown.above_the_end(&rig, &mut stage, by_day);
+        assert!(shown < HARDLY_LIT, "{shown}");
         assert!(worst.0 < 5_000.0 * PI * 0.02, "{worst:?}");
     });
 }

@@ -2,7 +2,7 @@
 //!
 //! Run them with `HORIZON_GPU_TEST=1 cargo test -p horizon-render3d shadow -- --ignored --test-threads=1`.
 
-mod plant;
+pub(crate) mod plant;
 mod rig;
 mod room;
 mod yard;
@@ -14,12 +14,13 @@ use horizon_nanite::gpu::*;
 use horizon_nanite::mesh3d::primitives;
 
 use self::rig::*;
-use self::room::{in_view, near_joints, room};
+use self::room::{closed_room, in_view, near_joints, room};
 use self::yard::*;
 use super::{BOX_CAP, LOCAL_PAGES, LOCAL_STRIDE, PAGE_TEXELS, S_BOXES, near_groups};
+use crate::cull::tests::with_raster;
 use crate::light::tests::Stage;
 use crate::material::textures::{MapArrays, MapKind, map_handle};
-use crate::{CookedTexture, GiMode, RenderWorld3D, TextureFormat3D};
+use crate::{CookedTexture, GiMode, RenderWorld3D, TextureFormat3D, TexturePart};
 
 const POOL: [u32; 2] = [4096, 4096];
 /// As in store.wgsl.
@@ -147,6 +148,34 @@ fn still_scene_draws_no_shadow_pages() {
         }
         assert!(before == rig.pages(), "{name}: a page has changed");
         println!("{name}: {first} pages in the first frame, 0 in the next 40");
+    });
+}
+
+/// The lists that go with the instances grow with them, and keep what they know.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_world_that_grows_keeps_its_shadows() {
+    each("a_world_that_grows_keeps_its_shadows", |name, gpu| {
+        let mut world = yard([1280, 720], POOL);
+        world.lights = lamps();
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        rig.draw();
+        rig.draw();
+        let (first, room) = (rig.world.instances.len() as u32, rig.scene.capacity.instances);
+        for i in 0..2 * room {
+            let place = Vec3::new(0.0, 2.0, 4.0) + Vec3::Y * 1e-3 * i as f32;
+            rig.world.instances.push(instance(BALL, place, Quat::IDENTITY, Vec3::splat(0.2)));
+        }
+        rig.reserve(4 * room);
+        rig.world.moved = vec![first..first + 2 * room];
+        rig.draw();
+        let (drawn, all) = (rig.drawn(), rig.pages().len() as u32);
+        println!("{name}: {drawn} of {all} pages drawn when it grew");
+        assert!(drawn > 0 && drawn < all / 3, "{name}: {drawn} of {all}");
+        // Where this one was is known only from before.
+        shift(&mut rig, &[62], Vec3::new(0.5, 0.0, 0.0));
+        rig.draw();
+        same_as_drawn_from_nothing(&mut rig, "grown");
     });
 }
 
@@ -944,6 +973,83 @@ fn same_as_drawn_from_nothing(rig: &mut Rig, what: &str) {
     assert!(same_but_for_rounding(&kept, &rig.pages()), "{}, {what}", rig.name);
 }
 
+/// Whether the pages that both frames wanted hold the same.
+fn same_where_both_have(kept: &[Page], right: &[Page]) -> bool {
+    let shared = |own: &[Page], other: &[Page]| -> Vec<Page> {
+        own.iter().filter(|page| other.iter().any(|o| o.number == page.number)).cloned().collect()
+    };
+    let (kept, right) = (shared(kept, right), shared(right, kept));
+    right.len() > 20 && same_but_for_rounding(&kept, &right)
+}
+
+/// A figure runs past the camera and bends in every frame. The body is compared with its own shadow, so each page has to be
+/// what it would be if all were drawn in that frame. A figure counts as many pairs of a cluster and a page as it has parts
+/// there, and not all of its parts in every page, or that would be more than the limit on the work.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_figure_throws_the_shadows_of_its_own_frame() {
+    each("a_figure_throws_the_shadows_of_its_own_frame", |name, gpu| {
+        let mut body = with_raster::column();
+        // Folds, or a few clusters would be enough for it.
+        for p in &mut body.positions {
+            let fold = 1.0 + 0.03 * (40.0 * p.z.atan2(p.x)).sin() * (40.0 * p.y).sin();
+            (p.x, p.z) = (p.x * fold, p.z * fold);
+        }
+        let mut meshes = meshes();
+        let figure = meshes.len() as u32;
+        meshes.push(cook(&body));
+        let bones = meshes[figure as usize].rig.clone().unwrap();
+        for (what, by_lamp, follows) in
+            [("in the sun", false, false), ("in the sun, the camera goes along", false, true), ("beside a lamp", true, false)]
+        {
+            // Behind the things of the yard comes the figure, and then its bones.
+            let number = 1;
+            let scene = || {
+                let mut world = yard([1920, 1080], [8192, 4096]);
+                world.instances.truncate(number as usize);
+                world.views[0] = looking(Vec3::new(0.0, 2.4, 3.6), Vec3::new(0.0, 1.9, 0.0), [1920, 1080], [8192, 4096]);
+                world.views[0].settings.shadow_work_limit = 4_000;
+                if by_lamp {
+                    world.environment.flags &= !SUN_SHADOWS;
+                    world.lights = vec![omni(Vec3::new(-2.0, 3.5, 3.5), 14.0, Vec3::splat(3.0))];
+                }
+                world.instances.push(GpuInstance { pose: number + 1, ..instance(figure, Vec3::ZERO, Quat::IDENTITY, Vec3::ONE) });
+                world.instances.extend(with_raster::records(&bones, &with_raster::bent(&bones, Quat::IDENTITY, 1.0), 0));
+                world
+            };
+            let mut rig = Rig::new(name, gpu.clone(), &meshes, scene());
+            let mut fresh = Rig::new(name, gpu.clone(), &meshes, scene());
+            for frame in 0..32u32 {
+                let along = frame as f32 * 0.08 - 1.3;
+                let turn = Quat::from_rotation_z((frame as f32 * 0.5).sin() * 0.4);
+                let own = &mut rig.world.instances[number as usize..];
+                own[0] = GpuInstance { pose: number + 1, ..instance(figure, Vec3::new(along, 2.1, 0.0), Quat::IDENTITY, Vec3::ONE) };
+                own[1..].copy_from_slice(&with_raster::records(&bones, &with_raster::bent(&bones, turn, 1.0), frame + 1));
+                rig.world.moved.push(number..number + 1);
+                if follows {
+                    let view = &mut rig.world.views[0];
+                    view.previous = view.camera;
+                    view.camera.position.x = along;
+                }
+                rig.draw();
+                rig.world.views[0].cut = false;
+                // By then the first frames, which have no limit, are over, and the figure is known to move.
+                if frame < 12 {
+                    continue;
+                }
+                let (pages, work) = (rig.pages(), rig.work());
+                fresh.world.instances.clone_from(&rig.world.instances);
+                fresh.world.views.clone_from(&rig.world.views);
+                fresh.start_again();
+                fresh.draw();
+                println!("{name}, {what}, frame {frame}: {} pages, {} of them drawn, work {work}", pages.len(), rig.drawn());
+                assert!(same_where_both_have(&pages, &fresh.pages()), "{name}, {what}, frame {frame}");
+                assert!(work <= 4_000, "{name}, {what}, frame {frame}: {work}");
+            }
+        }
+    });
+}
+
 /// An atlas far too small for the view. What is dark stays dark and what is lit stays lit, only with coarser edges,
 /// and the pages don't push each other out again and again.
 #[test]
@@ -1009,6 +1115,64 @@ fn lamps_make_room_for_the_sun() {
         println!("{name}: {} of {} pages of the sun, {lamps} of lamps before, {} places", now.len(), sun.len(), rows * 8);
         assert!(lamps as u32 * 10 > rows * 8 * 9, "{name}: the atlas is not full");
         assert_eq!(now, sun, "{name}");
+    });
+}
+
+/// While only lamps throw shadows, things move that also stand in the sun. When it comes back from where it was, its shadows
+/// are where the things are now, all of them in its first frame.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_sun_that_comes_back_forgets_its_old_shadows() {
+    each("a_sun_that_comes_back_forgets_its_old_shadows", |name, gpu| {
+        let mut world = yard([1280, 720], POOL);
+        world.lights = lamps();
+        let mut rig = Rig::new(name, gpu, &meshes(), world);
+        rig.draw();
+        rig.world.views[0].cut = false;
+        rig.world.views[0].settings.shadow_page_limit = 16;
+        (0..8).for_each(|_| rig.draw());
+        // For a moment, and for longer than something that has moved is remembered.
+        for (frames, way) in [(1, 0.8), (60, -1.6)] {
+            rig.world.environment.flags &= !SUN_SHADOWS;
+            rig.draw();
+            shift(&mut rig, &[5, 13, 21, 33, 62], Vec3::new(way, 0.0, 0.0));
+            (0..frames).for_each(|_| rig.draw());
+            rig.world.environment.flags |= SUN_SHADOWS;
+            rig.draw();
+            assert_eq!(rig.hidden(), 0, "{name}: pages wait in the first frame, after {frames} without a sun");
+            let texel = |at: Vec3| sun_texel(&rig.world, at) * 5.0;
+            check_receivers(&rig, None, texel, 5_000, &format!("sun back after {frames} frames"));
+            same_as_drawn_from_nothing(&mut rig, "with the sun back");
+            (0..8).for_each(|_| rig.draw());
+        }
+    });
+}
+
+/// Nor does the sun shine into a closed room while its shadows are on their way, however few pages a frame may draw.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_sun_that_comes_out_stays_outside_of_a_closed_room() {
+    each("a_sun_that_comes_out_stays_outside_of_a_closed_room", |name, gpu| {
+        let mut rig = Rig::new(name, gpu, &meshes(), closed_room([1920, 1080], [8192, 8192]));
+        rig.world.views[0].settings.shadow_page_limit = 16;
+        let points = Rays::new(&rig.world).receivers(&rig.world, None, |_| 0.02, 6_000, &mut Random(9));
+        assert!(points.iter().all(|(_, lit)| *lit != Some(true)), "{name}: the room is not closed");
+        let points: Vec<_> = points.into_iter().filter(|(_, lit)| lit.is_some()).map(|(point, _)| point).collect();
+        assert!(points.len() > 1_000, "{name}: only {} points", points.len());
+        // One that was never there, and one that was.
+        for time in 0..2 {
+            rig.world.environment.flags &= !SUN_SHADOWS;
+            for _ in 0..12 {
+                rig.draw();
+                rig.world.views[0].cut = false;
+            }
+            rig.world.environment.flags |= SUN_SHADOWS;
+            for frame in 0..10 {
+                rig.draw();
+                let lit = rig.ask(&points).iter().filter(|answer| **answer != [0.0; 2]).count();
+                assert_eq!(lit, 0, "{name}: of {} points in frame {frame} of the sun, time {time}", points.len());
+            }
+        }
     });
 }
 
@@ -1246,6 +1410,72 @@ fn pages_wait_for_geometry() {
         assert!(coarse != rig.pages(), "{name}: the ball looks the same with one page");
         assert_eq!((rig.drawn(), rough(&rig)), (0, 0), "{name}");
         same_as_drawn_from_nothing(&mut rig, "after streaming");
+    });
+}
+
+/// Shadows ask for geometry by their texels. When the heap is full they have to do with less, or they fill it by themselves
+/// and nothing is left for what the camera sees.
+#[test]
+#[ignore = "needs a GPU"]
+fn shadows_ask_for_less_when_the_heap_is_full() {
+    each("shadows_ask_for_less_when_the_heap_is_full", |name, gpu| {
+        let mut meshes = meshes();
+        meshes[BALL as usize] = cook(&primitives::sphere(1.0, 300));
+        let ball = meshes[BALL as usize].clone();
+        let mut world = yard([1280, 720], POOL);
+        world.instances.truncate(1);
+        world.instances.push(instance(BALL, Vec3::new(-1.0, 3.0, 7.0), Quat::IDENTITY, Vec3::splat(2.0)));
+        // The camera asks for next to nothing itself.
+        world.views[0].settings.threshold_px = 1000.0;
+        let mut rig = Rig::new(name, gpu, &meshes, world);
+        let mut asked_for = |coarser: f32| {
+            rig.start_again();
+            rig.scene.coarser_shadows = coarser;
+            let mut there: Vec<bool> = (0..ball.pages.len()).map(|page| page == 0).collect();
+            rig.stream(BALL as usize, there.len() as u32, |page| page == 0);
+            for frame in 0.. {
+                rig.draw();
+                if rig.bring(BALL as usize, &ball, &mut there) == 0 && frame > 2 {
+                    break;
+                }
+                assert!(frame < 100, "{name}: it still asks");
+            }
+            there.iter().filter(|there| **there).count()
+        };
+        let (fine, coarse) = (asked_for(1.0), asked_for(16.0));
+        println!("{name}: {fine} pages of geometry for a fine shadow and {coarse} for a coarse one");
+        assert!(fine > 4 && coarse * 2 < fine, "{name}: {fine} and {coarse}");
+    });
+}
+
+/// What was drawn from coarse shapes while there was no room for finer ones is drawn again once there is, though nothing moves.
+#[test]
+#[ignore = "needs a GPU"]
+fn shadows_get_finer_when_the_heap_has_room_again() {
+    each("shadows_get_finer_when_the_heap_has_room_again", |name, gpu| {
+        let mut meshes = meshes();
+        meshes[BALL as usize] = cook(&primitives::sphere(1.0, 300));
+        let mut world = yard([1280, 720], POOL);
+        world.lights = lamps();
+        world.instances.truncate(1);
+        world.instances.push(instance(BALL, Vec3::new(-1.0, 3.0, 7.0), Quat::IDENTITY, Vec3::splat(2.0)));
+        let mut rig = Rig::new(name, gpu, &meshes, world);
+        let rest = |rig: &mut Rig| {
+            for frame in 0.. {
+                rig.draw();
+                if rig.drawn() == 0 && frame > 4 {
+                    break;
+                }
+                assert!(frame < 100, "{name}: the shadows don't come to rest");
+            }
+        };
+        rig.scene.coarser_shadows = 16.0;
+        rest(&mut rig);
+        rig.scene.coarser_shadows = 1.0;
+        rig.draw();
+        assert!(rig.drawn() > 0, "{name}: nothing is drawn again");
+        rest(&mut rig);
+        same_as_drawn_from_nothing(&mut rig, "after a time without room");
     });
 }
 
@@ -1951,6 +2181,40 @@ fn the_lit_image_has_the_shadows() {
     });
 }
 
+/// The whole picture of a closed room, with a lamp in it, stays as it is in the first ten frames of a sun that comes out at
+/// full light.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn no_flash_in_a_closed_room_when_the_sun_comes_out() {
+    crate::raster::hardware::rig::Rig::each(module_path!(), "no_flash_in_a_closed_room_when_the_sun_comes_out", |rig| {
+        let world = closed_room([1920, 1080], [8192, 8192]);
+        let mut stage = Stage::new(&rig, world.views[0].clone());
+        let primitives = [primitives::cuboid(Vec3::ONE), primitives::sphere(1.0, 120)];
+        let [block, ball] = primitives.map(|mesh| stage.cook(&mesh));
+        assert_eq!([block, ball], [BOX, BALL]);
+        stage.world.instances = world.instances.clone();
+        stage.world.materials = vec![GpuMaterial { base_color: [0.8, 0.8, 0.8, 1.0], ..Default::default() }];
+        stage.world.instance_materials = vec![0];
+        stage.world.lights = vec![GpuLight { color: [100.0; 3], ..world.lights[0] }];
+        // As the engine tells of a sun without light.
+        let night = GpuEnvironment { sun_color: [0.0; 3], flags: world.environment.flags & !SUN_SHADOWS, ..world.environment };
+        stage.world.environment = night;
+        stage.settle(&rig);
+        stage.world.views[0].cut = false;
+        stage.world.views[0].settings.shadow_page_limit = 16;
+        let before = stage.shoot(&rig).hdr;
+        stage.world.environment = GpuEnvironment { sun_color: [100_000.0; 3], ..world.environment };
+        for frame in 0..10 {
+            let now = stage.shoot(&rig).hdr;
+            // The lamp sends a few cd/m² back from a wall, the sun would send thousands.
+            let brighter = before.iter().zip(&now).filter(|(before, now)| (**now - **before).max_element() > 100.0).count();
+            println!("{}: {brighter} pixels brighter in frame {frame}", rig.name);
+            // Some lie on a joint of two walls.
+            assert!(brighter * 10_000 <= before.len(), "{}: {brighter} pixels in frame {frame}", rig.name);
+        }
+    });
+}
+
 /// The edge of a plate far above the floor is as soft as the disc of the sun makes it. In the lit image a pixel is as bright
 /// as the part of the disc that rays see from there, for an edge of a few pixels and for one of a hundred.
 #[test]
@@ -2068,7 +2332,7 @@ fn maps_cut_holes_into_shadows() {
         };
         let map = CookedTexture { format: TextureFormat3D::Rgba8, size: 512, mips: (0..10).map(level).collect() };
         let mut maps = MapArrays::new(&rig.gpu);
-        assert_eq!(maps.upload(&rig.gpu, &[(handle, Arc::new(map))]), []);
+        assert_eq!(maps.upload(&rig.gpu, &[TexturePart::whole(handle, Arc::new(map))]), []);
         rig.scene.material_maps = maps.maps().clone();
         let material =
             GpuMaterial { alpha_cutoff: 0.5, flags: MATERIAL_TWO_SIDED, base_color_map: handle.into(), ..Default::default() };

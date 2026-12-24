@@ -4,7 +4,7 @@
 use std::fmt;
 
 use crate::render3d::memory::CardMemory;
-use crate::render3d::{CookedTexture, RenderWorld3D};
+use crate::render3d::RenderWorld3D;
 
 /// Kinds and their bytes. A kind may be there more than once.
 pub(super) type Held = Vec<(&'static str, u64)>;
@@ -12,10 +12,6 @@ pub(super) type Held = Vec<(&'static str, u64)>;
 /// The room a list has taken, used or not.
 pub(super) fn room<T>(list: &Vec<T>) -> u64 {
     (list.capacity() * size_of::<T>()) as u64
-}
-
-pub(super) fn texels(texture: &CookedTexture) -> u64 {
-    texture.mips.iter().map(room).sum()
 }
 
 /// Without its meshes and textures, which count where they come from.
@@ -48,6 +44,9 @@ impl fmt::Display for Listed {
                 mb(private.saturating_sub(card)),
                 mb(all.physical_mem as u64)
             )?;
+            if let Some(heap) = crate::graphics::Heap::now() {
+                writeln!(f, "{:>8.1} MB in the heap, {:.1} with what is free in it", mb(heap.used), mb(heap.taken))?;
+            }
         }
         let mut kinds: Held = vec![];
         for (kind, bytes) in &self.kinds {

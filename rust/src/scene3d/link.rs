@@ -815,8 +815,8 @@ impl FakeRenderer {
         for (handle, mesh) in &frame.meshes {
             self.meshes.insert(handle.0, mesh.clone());
         }
-        for (handle, texture) in &frame.textures {
-            self.textures.insert(*handle, texture.clone());
+        for part in frame.textures.iter().filter(|part| part.is_last()) {
+            self.textures.insert(part.handle, part.texture.clone());
         }
         self.instances.resize(frame.instances.len(), bytemuck::Zeroable::zeroed());
         let whole = [0..frame.instances.len() as u32];

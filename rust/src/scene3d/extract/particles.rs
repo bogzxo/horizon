@@ -241,7 +241,7 @@ impl Flows {
                 continue;
             }
             if let Some(set) = flow.picture.as_ref().and_then(|picture| picture.uses) {
-                uses.see(set, TEXELS);
+                uses.see(set, TEXELS, true);
             }
             let picture = flow.picture.as_ref().and_then(|picture| materials.earth(picture.run, 0));
             self.out.push(emitter(from, flow, place, around.time, wind, picture));

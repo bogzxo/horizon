@@ -159,7 +159,7 @@ impl Capture {
             module: &module,
             entry_point: Some(pass.entry),
             compilation_options: Default::default(),
-            cache: None,
+            cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
         });
         Self { gather: Some((layouts, pipeline)), faces: storage_buffer(gpu, "cube faces", FACE_WORDS * 4), ..Self::plain(gpu, SIDE, 0) }
     }

@@ -319,10 +319,10 @@ fn read_collision(from: &mut Sections) -> Result<CollisionMesh, HMeshError> {
         return Err(damaged(SECTION, "its materials or colours don't fit its triangles"));
     }
     let mesh = CollisionMesh {
-        positions: from.array(positions, SECTION)?,
-        indices: from.array(triangles, SECTION)?,
-        slots: from.array(slots, SECTION)?,
-        colors: from.array(colors, SECTION)?,
+        positions: from.array(positions, SECTION)?.into(),
+        indices: from.array(triangles, SECTION)?.into(),
+        slots: from.array(slots, SECTION)?.into(),
+        colors: from.array(colors, SECTION)?.into(),
     };
     if !mesh.positions.iter().flatten().all(|v| v.is_finite()) {
         return Err(damaged(SECTION, "a position is not a finite number"));
@@ -704,7 +704,7 @@ pub(crate) mod tests {
         refused(|m| m.clusters[0].child_page = 2);
         refused(|m| (m.pages[2].first_parent, m.pages[2].parent_count) = (0, 2));
         refused(|m| m.page_parents[0] = 1);
-        refused(|m| m.collision.indices[0][0] = u32::MAX);
+        refused(|m| Arc::make_mut(&mut m.collision.indices)[0][0] = u32::MAX);
         refused(|m| m.clusters[0].parent_error = f32::NAN);
     }
 

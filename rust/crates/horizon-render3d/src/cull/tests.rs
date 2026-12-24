@@ -4,7 +4,7 @@
 mod rig;
 pub(crate) mod shapes;
 mod with_parts;
-mod with_raster;
+pub(crate) mod with_raster;
 mod with_software;
 mod with_stream;
 
@@ -165,6 +165,9 @@ fn gpu_cut_equals_reference_cut() {
                             .is_empty()
                 };
                 used.extend(resident.iter().filter(|page| reached(**page)).map(|page| instance.mesh * 4 + page));
+                // What would be drawn if it were there asks for its own page.
+                let own = free.iter().map(|id| mesh.mesh.clusters[*id as usize].page);
+                wanted.extend(own.filter(|page| !resident.contains(page)).map(|page| instance.mesh * 4 + page));
                 for cluster in rig.expected(&uniform, instance) {
                     let id = cluster - mesh.gpu.cluster_base;
                     let header = &mesh.mesh.clusters[id as usize];
@@ -268,6 +271,9 @@ fn gpu_cut_equals_reference_cut_of_cooked_meshes() {
                 let local = local_point(instance, camera.position);
                 let near = uniform.near / instance.max_scale;
                 let free = reference_cut(&mesh.mesh, local, near, detail_of(&uniform, instance), EVERYTHING);
+                let own = free.iter().map(|id| mesh.mesh.clusters[*id as usize].page);
+                let missing = own.filter(|page| !loaded[instance.mesh as usize](*page));
+                wanted.extend(missing.map(|page| page_base[instance.mesh as usize] + page));
                 for cluster in rig.expected(&uniform, instance) {
                     let id = cluster - mesh.gpu.cluster_base;
                     let header = &mesh.mesh.clusters[id as usize];

@@ -12,6 +12,8 @@
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> environment: GpuEnvironment;
 @group(0) @binding(2) var<uniform> froxel: GpuFroxelView;
+/// The places of `TILE` and then those of `SUN_TILE`, two in each.
+@group(0) @binding(3) var<uniform> filter_places: array<vec4<f32>, 40>;
 @group(0) @binding(4) var depth: texture_depth_2d;
 @group(0) @binding(6) var gb_normal: texture_2d<u32>;
 @group(0) @binding(7) var gb_params: texture_2d<f32>;
@@ -25,6 +27,8 @@ const SUN_SHADOWS = 4u;
 const ALL_SUN = (1u << SUN_BITS) - 1u;
 /// Whether a leaf that the sun shines on from behind asks for the shadow on its other side here, `leaf_bits` in trial.rs.
 const TRIAL_LEAF_BITS = 0u;
+/// Whether the places of a filter are projected together, `sun_once` in trial.rs.
+const TRIAL_SUN_ONCE = 0u;
 /// Places in the unit disk: of the search for what throws the shadow, and of the filter.
 struct ShadowTaps { search: vec2<f32>, edge: vec2<f32> }
 /// A normal map may turn a surface away from a light that its neighbours still see. They count this pixel's bit, so it is
@@ -58,10 +62,42 @@ const SUN_TILE = array<array<vec2<f32>, 4>, 16>(
     array<vec2<f32>, 4>(vec2<f32>(-0.2611, -0.0462), vec2<f32>(-0.3025, 0.9324), vec2<f32>(0.5841, -0.2699), vec2<f32>(-0.7243, 0.5985)),
     array<vec2<f32>, 4>(vec2<f32>(0.5143, 0.5669), vec2<f32>(-0.3626, -0.4345), vec2<f32>(-0.7703, -0.3650), vec2<f32>(0.3423, 0.1250)));
 
-/// Whether a light with its shadow views from `first` on reaches a point. `pixel` is the size of a pixel there, in metres.
-fn lamp_read(first: u32, source_radius: f32, from_light: vec3<f32>, distance: f32, along: vec3<f32>, shading: vec3<f32>,
-    far_off: f32, pixel: f32, taps: ShadowTaps) -> bool {
-    if first == 0u { return true; }
+/// Whether both come from `filter_places`, the switch of that name in trial.rs. On DX12 a table in a shader is no constant: each pixel
+/// fills a copy of its own, number by number, before it takes one place out of it.
+const TRIAL_FILTER_PLACES = 0u;
+fn lamp_places(place: u32) -> ShadowTaps {
+    let search = (place + 1u) & 15u;
+    if TRIAL_FILTER_PLACES != 0u {
+        let a = filter_places[search >> 1u];
+        let b = filter_places[place >> 1u];
+        return ShadowTaps(select(a.xy, a.zw, (search & 1u) != 0u), select(b.xy, b.zw, (place & 1u) != 0u));
+    }
+    var tile = TILE;
+    return ShadowTaps(tile[search], tile[place]);
+}
+fn sun_places(place: u32) -> array<vec2<f32>, 4> {
+    if TRIAL_FILTER_PLACES != 0u {
+        let a = filter_places[8u + place * 2u];
+        let b = filter_places[9u + place * 2u];
+        return array<vec2<f32>, 4>(a.xy, a.zw, b.xy, b.zw);
+    }
+    var all_places = SUN_TILE;
+    return all_places[place];
+}
+
+/// Whether a light with its shadow views from `first` on reaches a point. `now` is the way its light travels to there, and
+/// `pixel` the size of a pixel there, in metres.
+///
+/// The views of a lamp that moves are from where it was some frames ago, so all that is asked of them is measured from there.
+/// Measured from where the lamp is by now, a wall it moves away from lies behind itself and is dark.
+fn lamp_read(first: u32, source_radius: f32, position: vec3<f32>, now: vec3<f32>, shading: vec3<f32>, far_off: f32, pixel: f32,
+    taps: ShadowTaps) -> bool {
+    if first == 0u || TRIAL_LAMP_ASKS == 1u { return true; }
+    let from_light = position - shadow_views[first].origin;
+    let distance = max(length(from_light), 1.0e-6);
+    let along = from_light / distance;
+    // The lamp has come round to this side since then, of which the views know nothing.
+    if dot(shading, now) < 0.0 && dot(shading, along) > 0.0 { return true; }
     let normal = shadow_facing(shading, along);
     let finest = shadow_views[first].texel_m * distance;
     let level = lamp_level_near(log2(max(pixel, 1e-9) / max(finest, 1e-9)) + bitcast<f32>(shadow_table[SHADOW_COARSER]));
@@ -75,15 +111,16 @@ fn lamp_read(first: u32, source_radius: f32, from_light: vec3<f32>, distance: f3
     return local_ratio(maps, from_light + shadow_spread(taps.edge, along, normal) * radius, normal, finest, far_off, level, push) <= 0.0;
 }
 
-/// What a pixel knows about the sun before it asks for its edge: how wide that is, and which answers it still can get.
-struct SunLook { normal: vec3<f32>, push: vec4<f32>, radius: f32, can_be: u32 }
+/// What a pixel knows about the sun before it asks for its edge: the level it reads, how wide the edge is, and which answers it still
+/// can get.
+struct SunLook { normal: vec3<f32>, level: u32, push: vec4<f32>, radius: f32, can_be: u32 }
 const SUN_OPEN = 1u; const SUN_CLOSED = 2u;
 
 /// Looks for what throws the shadow of the sun on a point, at its middle and at `SUN_BITS` places. They look together and all take
 /// the width they find. With a search each, those that found nothing drew a hard edge into the middle of a soft one.
 fn sun_look(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_radius: f32, places: array<vec2<f32>, 4>) -> SunLook {
     let normal = shadow_facing(shading, direction);
-    if !has_sun_shadow() { return SunLook(normal, vec4<f32>(0.0), 0.0, SUN_OPEN); }
+    if !has_sun_shadow() { return SunLook(normal, 0u, vec4<f32>(0.0), 0.0, SUN_OPEN); }
     var taps = places;
     let level = sun_level(position);
     let sharp = SHADOW_SHARP * shadow_views[level].texel_m;
@@ -95,8 +132,15 @@ fn sun_look(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_r
     let middle = max(sun_gap(level, position, normal, push), 0.0);
     var gaps = middle;
     var found = select(0u, 1u, middle > 0.0);
+    var around: SunFilter;
+    if TRIAL_SUN_ONCE != 0u { around = sun_filter(search_level, position, normal, direction, search, push); }
     for (var i = 0u; i < SUN_BITS; i++) {
-        let gap = max(sun_gap(search_level, position + shadow_spread(taps[i], direction, normal) * search, normal, push), 0.0);
+        var gap = 0.0;
+        if TRIAL_SUN_ONCE != 0u {
+            gap = max(sun_filter_gap(around, taps[i], position, normal, push), 0.0);
+        } else {
+            gap = max(sun_gap(search_level, position + shadow_spread(taps[i], direction, normal) * search, normal, push), 0.0);
+        }
         gaps += gap;
         found += select(0u, 1u, gap > 0.0);
     }
@@ -104,17 +148,24 @@ fn sun_look(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_r
     let radius = clamp(slope * gaps / max(f32(found), 1.0) / axis, sharp, search);
     // In a wide shadow small holes give a little light that only the reads of the edge find, so nobody takes it for dark.
     let dark = found == SUN_BITS + 1u && radius <= 2.0 * sharp;
-    return SunLook(normal, push, radius, select(select(SUN_OPEN | SUN_CLOSED, SUN_CLOSED, dark), SUN_OPEN, found == 0u));
+    return SunLook(normal, level, push, radius, select(select(SUN_OPEN | SUN_CLOSED, SUN_CLOSED, dark), SUN_OPEN, found == 0u));
 }
 /// Whether the sun reaches a point, with a bit for each of the `SUN_BITS` places of the filter.
 fn sun_reads(position: vec3<f32>, look: SunLook, direction: vec3<f32>, places: array<vec2<f32>, 4>) -> u32 {
     if !has_sun_shadow() { return ALL_SUN; }
     var taps = places;
-    let edge_level = sun_filter_level(sun_level(position), look.radius);
+    let edge_level = sun_filter_level(look.level, look.radius);
+    var around: SunFilter;
+    if TRIAL_SUN_ONCE != 0u { around = sun_filter(edge_level, position, look.normal, direction, look.radius, look.push); }
     var lit = 0u;
     for (var i = 0u; i < SUN_BITS; i++) {
-        let at = position + shadow_spread(taps[i], direction, look.normal) * look.radius;
-        lit |= select(0u, 1u << i, sun_gap(edge_level, at, look.normal, look.push) <= 0.0);
+        var gap = 0.0;
+        if TRIAL_SUN_ONCE != 0u {
+            gap = sun_filter_gap(around, taps[i], position, look.normal, look.push);
+        } else {
+            gap = sun_gap(edge_level, position + shadow_spread(taps[i], direction, look.normal) * look.radius, look.normal, look.push);
+        }
+        lit |= select(0u, 1u << i, gap <= 0.0);
     }
     return lit;
 }

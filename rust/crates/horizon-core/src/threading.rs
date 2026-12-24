@@ -1967,8 +1967,10 @@ impl WorkScheduler {
             let spawned = std::thread::Builder::new()
                 .name("horizon-work".into())
                 .spawn(move || {
-                    if let Some(scheduled) = locked(&worker).take() {
-                        scheduler.run(scheduled);
+                    // What waits goes on here, because a new thread costs more than a small read.
+                    let mut next = locked(&worker).take();
+                    while let Some(scheduled) = next {
+                        next = scheduler.run(scheduled);
                     }
                 });
             if spawned.is_err() {
@@ -1987,7 +1989,9 @@ impl WorkScheduler {
         }
     }
 
-    fn run(self: &Arc<Self>, scheduled: ScheduledWork) {
+    /// Runs it to its end, and gives what is to run in its place, if something waits.
+    #[must_use]
+    fn run(&self, scheduled: ScheduledWork) -> Option<ScheduledWork> {
         let ScheduledWork { item, work } = scheduled;
         let result = if item.is_cancelled() {
             Err(WorkError::Cancelled)
@@ -2003,7 +2007,7 @@ impl WorkScheduler {
             Ok(()) | Err(WorkError::Cancelled) => (WorkState::Cancelled, None),
             Err(WorkError::Message(message)) => (WorkState::Failed, Some(message)),
         };
-        let mut next_to_launch = None;
+        let mut in_its_place = None;
         {
             let mut inner = locked(&self.inner);
             self.finish(&mut inner, item, state, error);
@@ -2014,15 +2018,13 @@ impl WorkScheduler {
                     continue;
                 }
                 inner.running += 1;
-                next_to_launch = Some(next);
+                in_its_place = Some(next);
                 break;
             }
         }
-        if let Some(next) = next_to_launch {
-            self.launch(next);
-        }
         // Item state itself is observable, even without per-item callbacks.
         self.wake();
+        in_its_place
     }
 
     /// End an item and enqueue completion callbacks before notifying waiters.
@@ -2105,7 +2107,9 @@ impl WorkScheduler {
                         if report.work_run > 0 && spent >= budget {
                             deferred.push(PumpTask::Work(work));
                         } else {
-                            me.run(work);
+                            if let Some(next) = me.run(work) {
+                                me.launch(next);
+                            }
                             report.work_run += 1;
                         }
                     }
@@ -2572,6 +2576,34 @@ mod tests {
     use std::sync::atomic::AtomicI64;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn work_that_waits_goes_on_in_the_thread_that_is_free() {
+        let scheduler = WorkScheduler::new(1);
+        let gate = Arc::new(Barrier::new(2));
+        let threads = Arc::new(Mutex::new(vec![]));
+        let mut items = vec![];
+        for number in 0..20 {
+            let (gate, threads) = (gate.clone(), threads.clone());
+            let work = move |_| {
+                if number == 0 {
+                    gate.wait();
+                }
+                locked(&threads).push(std::thread::current().id());
+                // One that panics leaves the thread to the others.
+                assert!(number != 7);
+                Ok(())
+            };
+            items.push(scheduler.start(number.to_string(), "Work", work, None, false));
+        }
+        gate.wait();
+        items.iter().for_each(|item| while item.is_active() { std::thread::yield_now() });
+        let threads = locked(&threads);
+        assert_eq!(threads.len(), 20);
+        assert!(threads.iter().all(|thread| *thread == threads[0]));
+        assert_eq!(scheduler.stats().failed, 1);
+    }
 
     #[test]
     fn loop_statistics_records_and_reports() {

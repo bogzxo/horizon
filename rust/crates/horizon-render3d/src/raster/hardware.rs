@@ -10,6 +10,7 @@ use wgpu::{BindGroupLayoutEntry, ShaderStages};
 
 use super::{mesh, vertex};
 use crate::HardwareRaster;
+use crate::at_once::array_at_once;
 use crate::capture::{both_sides, view_slots};
 use crate::frame::{FrameContext, Occlusion};
 use crate::material::textures::map_bindings;
@@ -93,7 +94,8 @@ impl Path {
         let layouts = passes[BIN_MASKED as usize].bind_group_layouts(&gpu.device);
         let source = wgpu::ShaderSource::Wgsl(source.into());
         let module = own_shader(&gpu.device, wgpu::ShaderModuleDescriptor { label: Some(passes[0].entry), source });
-        let pipelines = BINS.map(|bin| {
+        let pipelines = array_at_once(|at| {
+            let bin = BINS[at];
             let desc = &passes[bin as usize];
             let layout = desc.pipeline_layout(&gpu.device, &layouts[..desc.groups.len()]);
             pipeline(gpu, desc, &layout, &module, state(bin))
@@ -192,6 +194,11 @@ impl Hardware {
             HardwareRaster::VertexPulling => &mut self.vertex,
         };
         path.get_or_insert_with(|| Path::new(gpu, hardware));
+    }
+
+    /// The path of the faces of a cube, ahead of the first of them.
+    pub fn make_captures(&mut self, gpu: &Gpu) {
+        self.both_sides.get_or_insert_with(|| Path::both_sides(gpu));
     }
 
     /// The first pass clears the visibility buffer to 0 and the depth to 0.0.

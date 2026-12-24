@@ -286,6 +286,7 @@ mod play {
         pitch: f32,
         looping: bool,
         space: VoiceSpace,
+        bus: AudioBus,
     }
 
     /// Which of [`LOOKS`] end at a wall.
@@ -564,6 +565,11 @@ mod play {
         /// Tells the mixer what is new. Whether it isn't over yet.
         fn go_on(&mut self, mixer: &AudioMixer, from: &AudioSource3D, (volume, side, space): (f32, f32, VoiceSpace), now: f64) -> bool {
             let (audible, pitch, looping) = (volume > 0.0, from.pitch, from.looping);
+            let bus = match from.bus {
+                AudioBus3D::Music => AudioBus::Music,
+                AudioBus3D::Effects => AudioBus::Effects,
+                AudioBus3D::Interface => AudioBus::Interface,
+            };
             if let Some(handle) = self.handle {
                 let Some(at) = mixer.position(handle) else { return false };
                 if !audible {
@@ -572,7 +578,7 @@ mod play {
                     self.told.looping = looping;
                     return true;
                 }
-                let told = std::mem::replace(&mut self.told, Told { volume, side, pitch, looping, space });
+                let told = std::mem::replace(&mut self.told, Told { volume, side, pitch, looping, space, bus });
                 if told.volume != volume {
                     mixer.set_volume(handle, volume);
                 }
@@ -584,6 +590,9 @@ mod play {
                 }
                 if told.looping != looping {
                     mixer.set_loop(handle, looping);
+                }
+                if told.bus != bus {
+                    mixer.set_bus(handle, bus);
                 }
                 if told.space != space {
                     mixer.set_space(handle, space);
@@ -599,13 +608,8 @@ mod play {
                 at %= length;
             }
             (self.at, self.when) = (at, now);
-            self.told = Told { volume, side, pitch, looping, space };
+            self.told = Told { volume, side, pitch, looping, space, bus };
             if audible {
-                let bus = match from.bus {
-                    AudioBus3D::Music => AudioBus::Music,
-                    AudioBus3D::Effects => AudioBus::Effects,
-                    AudioBus3D::Interface => AudioBus::Interface,
-                };
                 let fade_in = if at == 0.0 { from.fade_in } else { 0.0 };
                 let start_seconds = at as f32;
                 let options = PlayOptions { bus, volume, pitch, pan: side, looping, fade_in, start_seconds };
@@ -727,6 +731,21 @@ mod play {
             stage.ask(true);
             let heard = (0..20).take_while(|_| stage.frame() != [0.0; 2]).count();
             assert!((9..=11).contains(&heard), "a second of sound was heard for {heard} tenths");
+        }
+
+        #[test]
+        fn a_sound_that_plays_goes_to_another_bus() {
+            let mut stage = Stage::new(AudioSource3D { min_distance: 9.0, looping: true, autoplay: true, ..Default::default() });
+            stage.mixer.set_bus_muted(AudioBus::Music, true);
+            stage.frame();
+            assert!(stage.frame()[0] > 0.1);
+            let mut turn_to = |bus: AudioBus3D| {
+                stage.world.get_mut::<AudioSource3D>(stage.horn).unwrap().bus = bus;
+                (0..3).for_each(|_| _ = stage.frame());
+                stage.frame()[0]
+            };
+            assert_eq!(turn_to(AudioBus3D::Music), 0.0, "the bus of music is silent");
+            assert!(turn_to(AudioBus3D::Effects) > 0.1);
         }
 
         #[test]

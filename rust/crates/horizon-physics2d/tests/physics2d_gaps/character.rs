@@ -68,6 +68,20 @@ fn a_jump_just_off_a_ledge_is_not_pulled_down_as_a_fall() {
     );
 }
 
+/// Scenes and scripts can give any number.
+#[test]
+fn an_acceleration_below_zero_is_none() {
+    let (mut world, mut hero) = ledge();
+    (hero.acceleration, hero.deceleration) = (-900.0, -900.0);
+    for wish in [1.0, 0.0, -1.0] {
+        hero.move_input = Vec2::new(wish, 0.0);
+        for _ in 0..10 {
+            tick(&mut world, &mut hero);
+        }
+        assert_eq!(velocity(&world, hero.body).x, 0.0);
+    }
+}
+
 /// C#: `Leave` takes the body out of the world.
 #[test]
 fn leaving_takes_the_body_out_of_the_world() {

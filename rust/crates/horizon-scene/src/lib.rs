@@ -590,6 +590,10 @@ impl Entity {
     pub fn components<T: Component>(&self) -> impl Iterator<Item = &T> {
         self.components.iter().filter_map(Binding::get)
     }
+    /// The [`components`](Self::components) of a type that are switched on.
+    pub fn enabled_components<T: Component>(&self) -> impl Iterator<Item = &T> {
+        self.components.iter().filter(|b| b.enabled).filter_map(Binding::get)
+    }
     pub fn component_ids(&self) -> impl Iterator<Item = ComponentId> + '_ {
         self.components.iter().map(|b| b.id)
     }

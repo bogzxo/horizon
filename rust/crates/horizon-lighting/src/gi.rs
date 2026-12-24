@@ -626,7 +626,7 @@ impl Pipelines {
                 depth_stencil: None,
                 multisample: Default::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: horizon_graphics::pipeline_store::of(device).cache(),
             })
         };
         let [seed, radiance, flood, cascade, resolve] = super::at_once([

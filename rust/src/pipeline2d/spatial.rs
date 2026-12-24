@@ -526,7 +526,7 @@ fn create_pipeline(
         depth_stencil: None,
         multisample: wgpu::MultisampleState::default(),
         multiview_mask: None,
-        cache: None,
+        cache: crate::graphics::pipeline_store::of(device).cache(),
     });
 
     (bind_group_layout, pipeline)

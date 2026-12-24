@@ -99,7 +99,7 @@ const fn marking(entry: &'static str) -> PassDesc {
         &[page_views(C), shadows(C), uniform::<GpuView>(2, C)],
         &[texture_depth(0, C)],
         &[],
-        &[storage(0, C), storage(1, C), MASKS],
+        &[storage(0, C), storage(1, C), super::uniform_views(C), MASKS],
     ];
     compute(entry, 3, MARKING, GROUPS)
 }
@@ -181,8 +181,8 @@ pub const PASSES: &[PassDesc] = &[
         &[COMMON, GEOMETRY, VIEWS, STORE, include_str!("expand.wgsl")],
         &[
             &[page_views(C), shadows(C), draw_mask(C)],
-            &[storage(0, C), storage(1, C), storage(2, C), storage(4, C)],
-            &[storage(2, C)],
+            &[storage(0, C), storage(1, C), storage(2, C), storage(3, C), storage(4, C)],
+            &[],
             &[STATE, TABLE, PAIRS],
         ],
     ),
@@ -324,7 +324,7 @@ fn stage(gpu: &Gpu, desc: &PassDesc, module: &wgpu::ShaderModule) -> Stage {
                 targets: &[],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
         }))
     } else {
         Pipeline::Compute(gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -333,7 +333,7 @@ fn stage(gpu: &Gpu, desc: &PassDesc, module: &wgpu::ShaderModule) -> Stage {
             module,
             entry_point: Some(desc.entry),
             compilation_options: options(),
-            cache: None,
+            cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
         }))
     };
     Stage { pipeline, layouts }
@@ -396,7 +396,7 @@ impl<'a> Resources<'a> {
             (2, 6) => &scene.requests,
             (2, 0) => &scene.materials,
             (2, 1) => &scene.instance_materials,
-            (3, 0) => &scene.shadow_views,
+            (3, 0 | 3) => &scene.shadow_views,
             (3, 1) => &scene.shadow_table,
             (3, 16) => &pool.state,
             (3, 17) => &pool.masks,

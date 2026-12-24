@@ -276,7 +276,7 @@ impl Surface for NativeSurface {
         };
 
         let images = unsafe { functor.get_swapchain_images(raw) }
-            .map_err(crate::vulkan::map_host_device_oom_err)?;
+            .map_err(|e| crate::vulkan::map_host_device_oom_err(e))?;
 
         // This fence is only used to throttle FIFO acquisition on Windows. It is very important to
         // avoid bad frame pacing when the Vulkan driver is using a DXGI swapchain. See
@@ -293,7 +293,7 @@ impl Surface for NativeSurface {
                     .shared
                     .raw
                     .create_fence(&vk::FenceCreateInfo::default(), None)
-                    .map_err(crate::vulkan::map_host_device_oom_err)?
+                    .map_err(|e| crate::vulkan::map_host_device_oom_err(e))?
             };
             Some(raw)
         } else {
@@ -320,6 +320,8 @@ impl Surface for NativeSurface {
             device: Arc::clone(&device.shared),
             images,
             fence,
+            late: None,
+            spoiled: false,
             config: config.clone(),
             acquire_semaphores,
             next_acquire_index: 0,
@@ -346,6 +348,11 @@ pub(crate) struct NativeSwapchain {
     images: Vec<vk::Image>,
     /// Fence used to wait on the acquired image.
     fence: Option<vk::Fence>,
+    /// Horizon: an image that was acquired, and whether it was suboptimal, while its `fence` wasn't signalled in time. The next
+    /// `acquire` goes on waiting for it. Neither the fence nor the semaphore may be used for another image until then.
+    late: Option<(u32, bool)>,
+    /// Horizon: presenting failed in a way that concerns the surface alone, so it has to be made anew.
+    spoiled: bool,
     config: crate::SurfaceConfiguration,
 
     /// Semaphores used between image acquisition and the first submission
@@ -433,6 +440,22 @@ fn destroy_swapchain_semaphores(
     }
 }
 
+/// Horizon: what a result of acquiring or presenting that isn't about the surface by its name leads to. Without memory or without
+/// the device nothing goes on. Any other result can only come from the surface or the screen, such as a mode that another
+/// program has changed, and then a new surface is enough. If the device is broken after all, its next work says so.
+#[track_caller]
+fn refused(error: vk::Result) -> crate::SurfaceError {
+    match error {
+        vk::Result::ERROR_OUT_OF_HOST_MEMORY
+        | vk::Result::ERROR_OUT_OF_DEVICE_MEMORY
+        | vk::Result::ERROR_DEVICE_LOST => map_host_device_oom_and_lost_err(error).into(),
+        other => {
+            crate::vulkan::note(other);
+            crate::SurfaceError::Lost
+        }
+    }
+}
+
 impl Swapchain for NativeSwapchain {
     unsafe fn release_resources(&mut self, device: &crate::vulkan::Device) {
         profiling::scope!("Swapchain::release_resources");
@@ -445,12 +468,22 @@ impl Swapchain for NativeSwapchain {
                     .shared
                     .raw
                     .device_wait_idle()
-                    .map_err(map_host_device_oom_and_lost_err)
+                    .map_err(|e| map_host_device_oom_and_lost_err(e))
             };
         };
 
         if let Some(fence) = self.fence {
-            unsafe { device.shared.raw.destroy_fence(fence, None) }
+            // Horizon: an image that nobody took may still signal it and the semaphore it was asked for with. If it isn't
+            // there after another second, both are left to the driver, because nobody knows when it is done with them.
+            const SECOND: u64 = 1_000_000_000;
+            let stays = self.late.take().is_some()
+                && unsafe { device.shared.raw.wait_for_fences(&[fence], true, SECOND) }
+                    == Err(vk::Result::TIMEOUT);
+            if !stays {
+                unsafe { device.shared.raw.destroy_fence(fence, None) }
+            } else if self.next_acquire_index < self.acquire_semaphores.len() {
+                drop(self.acquire_semaphores.swap_remove(self.next_acquire_index));
+            }
         }
 
         destroy_swapchain_semaphores(
@@ -465,6 +498,9 @@ impl Swapchain for NativeSwapchain {
         timeout: Option<core::time::Duration>,
         fence: &crate::vulkan::Fence,
     ) -> Result<crate::AcquiredSurfaceTexture<crate::api::Vulkan>, crate::SurfaceError> {
+        if self.spoiled {
+            return Err(crate::SurfaceError::Lost);
+        }
         let mut timeout_ns = match timeout {
             Some(duration) => duration.as_nanos() as u64,
             None => u64::MAX,
@@ -514,15 +550,19 @@ impl Swapchain for NativeSwapchain {
         let acquire_fence = self.fence.unwrap_or_else(vk::Fence::null);
 
         // will block if no image is available
-        let (index, suboptimal) = match unsafe {
-            profiling::scope!("vkAcquireNextImageKHR");
-            self.functor.acquire_next_image(
-                self.raw,
-                timeout_ns,
-                acquire_semaphore_guard.acquire,
-                acquire_fence,
-            )
-        } {
+        let acquired = match self.late.take() {
+            Some(late) => Ok(late),
+            None => unsafe {
+                profiling::scope!("vkAcquireNextImageKHR");
+                self.functor.acquire_next_image(
+                    self.raw,
+                    timeout_ns,
+                    acquire_semaphore_guard.acquire,
+                    acquire_fence,
+                )
+            },
+        };
+        let (index, suboptimal) = match acquired {
             // We treat `VK_SUBOPTIMAL_KHR` as `VK_SUCCESS` on Android.
             // See the comment in `Queue::present`.
             #[cfg(target_os = "android")]
@@ -538,7 +578,7 @@ impl Swapchain for NativeSwapchain {
                     vk::Result::ERROR_SURFACE_LOST_KHR => Err(crate::SurfaceError::Lost),
                     // We don't use VK_EXT_full_screen_exclusive
                     // VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT
-                    other => Err(map_host_device_oom_and_lost_err(other).into()),
+                    other => Err(refused(other)),
                 };
             }
         };
@@ -546,15 +586,21 @@ impl Swapchain for NativeSwapchain {
         if let Some(fence) = self.fence {
             unsafe {
                 // The `wait_all` argument must be `true` to avoid crash on some Android devices. See https://github.com/gfx-rs/wgpu/pull/8769
-                self.device
-                    .raw
-                    .wait_for_fences(&[fence], true, timeout_ns)
-                    .map_err(map_host_device_oom_and_lost_err)?;
+                // Horizon: on a computer that is very busy the display may take longer than that. wgpu took this for an error
+                // that nobody knows and gave up the whole device.
+                match self.device.raw.wait_for_fences(&[fence], true, timeout_ns) {
+                    Ok(()) => {}
+                    Err(vk::Result::TIMEOUT) => {
+                        self.late = Some((index, suboptimal));
+                        return Err(crate::SurfaceError::Timeout);
+                    }
+                    Err(e) => return Err(map_host_device_oom_and_lost_err(e).into()),
+                }
 
                 self.device
                     .raw
                     .reset_fences(&[fence])
-                    .map_err(map_host_device_oom_and_lost_err)?;
+                    .map_err(|e| map_host_device_oom_and_lost_err(e))?;
             }
         }
 
@@ -679,15 +725,18 @@ impl Swapchain for NativeSwapchain {
 
         let suboptimal = {
             profiling::scope!("vkQueuePresentKHR");
-            unsafe { self.functor.queue_present(queue.raw, &vk_info) }.map_err(|error| {
-                match error {
-                    vk::Result::ERROR_OUT_OF_DATE_KHR => crate::SurfaceError::Outdated,
-                    vk::Result::ERROR_SURFACE_LOST_KHR => crate::SurfaceError::Lost,
-                    // We don't use VK_EXT_full_screen_exclusive
-                    // VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT
-                    _ => map_host_device_oom_and_lost_err(error).into(),
+            match unsafe { self.functor.queue_present(queue.raw, &vk_info) } {
+                Ok(suboptimal) => suboptimal,
+                Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => return Err(crate::SurfaceError::Outdated),
+                Err(vk::Result::ERROR_SURFACE_LOST_KHR) => return Err(crate::SurfaceError::Lost),
+                // We don't use VK_EXT_full_screen_exclusive
+                // VK_ERROR_FULL_SCREEN_EXCLUSIVE_MODE_LOST_EXT
+                Err(error) => {
+                    let error = refused(error);
+                    self.spoiled = matches!(error, crate::SurfaceError::Lost);
+                    return Err(error);
                 }
-            })?
+            }
         };
         if suboptimal {
             // We treat `VK_SUBOPTIMAL_KHR` as `VK_SUCCESS` on Android.

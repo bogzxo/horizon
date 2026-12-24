@@ -777,6 +777,34 @@ entity Block {
     }
 }
 
+/// Debris of ever new sizes comes and goes for as long as a game runs. The last of it stays for a snapshot to go back to.
+#[test]
+fn the_shapes_of_blocks_that_are_gone_go_too() {
+    let mut world = World::new();
+    let block = |size: usize| PrototypeBlock3D { size: Vec3::new(1.0 + size as f32 * 0.01, 1.0, 1.0), ..Default::default() };
+    let mut spawn = |world: &mut World, size: usize| {
+        let id = world.spawn("chip");
+        world.set_spatial(id, Spatial::D3(Transform3D::default()));
+        world.add(id, block(size));
+        id
+    };
+    let stays = spawn(&mut world, 0);
+    super::shapes::update(&mut world);
+    let count = |world: &World| world.resources.get::<Physics3D>().unwrap().shapes().len();
+    let mut most = 0;
+    for round in 0..100 {
+        // The first of each round is as large as the one that stays.
+        let ids: Vec<_> = (0..100).map(|i| spawn(&mut world, if i == 0 { 0 } else { round * 100 + i })).collect();
+        super::shapes::update(&mut world);
+        ids.into_iter().for_each(|id| drop(world.destroy(id)));
+        super::shapes::update(&mut world);
+        most = most.max(count(&world));
+    }
+    assert!((1000..2500).contains(&most), "{most}");
+    let of = |id| world.get::<BlockCollider3D>(id).unwrap().geometry;
+    assert!(world.resources.get::<Physics3D>().unwrap().shapes().get(of(stays)).is_some());
+}
+
 /// Only what has changed is looked at for a new shape. After each of many random changes a look at everything finds
 /// nothing that is left.
 #[test]
@@ -791,8 +819,8 @@ fn no_shape_is_forgotten_when_something_changes() {
     };
     let mut world = World::new();
     let mesh = |size: f32| CollisionMesh {
-        positions: vec![[0.0; 3], [size, 0.0, 0.0], [0.0, 0.0, size]],
-        indices: vec![[0, 1, 2]],
+        positions: [[0.0; 3], [size, 0.0, 0.0], [0.0, 0.0, size]].into(),
+        indices: [[0, 1, 2]].into(),
         ..Default::default()
     };
     let assets = ["tree.glb", "rock.glb"].map(AssetPath::new);
@@ -938,7 +966,7 @@ entity Ramp {
     assert_eq!(below(&world, 1.0, 1.0).map(|hit| hit.entity), world.find("Ground"));
     // Cooked anew, it is another one, and the old one is gone.
     let mut raised = grid(4);
-    raised.positions.iter_mut().for_each(|p| p[1] = 2.0);
+    std::sync::Arc::make_mut(&mut raised.positions).iter_mut().for_each(|p| p[1] = 2.0);
     let shapes = physics(&world).shapes().len();
     provide_collision(&mut world, &asset, &raised);
     world.fixed_update(DT);

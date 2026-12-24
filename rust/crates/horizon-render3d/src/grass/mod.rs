@@ -16,6 +16,7 @@ use horizon_nanite::gpu::GpuView;
 use wgpu::{BindGroupLayoutEntry, ShaderStages};
 
 use crate::api::{Camera, RenderWorld3D};
+use crate::at_once::{array_at_once, join};
 use crate::frame::FrameContext;
 use crate::late::Late;
 use crate::material::textures::map_bindings;
@@ -496,11 +497,11 @@ impl Kit {
                 module: &module,
                 entry_point: Some(PASSES[at].entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             })
         };
-        let (pick, earths) = (compute(PICK), compute(EARTHS));
-        let draw = [0.0, 1.0, 2.0].map(|detail| {
+        let draw = |at: usize| {
+            let detail = at as f64;
             let constants = &[("DETAIL", detail)];
             let options = || wgpu::PipelineCompilationOptions { constants, ..Default::default() };
             let targets = [GB_COLOR_FORMAT, GB_NORMAL_FORMAT, GB_PARAMS_FORMAT, HDR_FORMAT, MOTION_FORMAT];
@@ -523,10 +524,11 @@ impl Kit {
                     targets: &targets.map(|format| Some(format.into())),
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             })
-        });
-        let cover = [0.0, 1.0].map(|part| {
+        };
+        let cover = |at: usize| {
+            let part = at as f64;
             let constants = &[("PART", part)];
             let options = || wgpu::PipelineCompilationOptions { constants, ..Default::default() };
             let (colour, params) = match part {
@@ -555,9 +557,11 @@ impl Kit {
                     targets: &[Some(colour), Some(params)],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             })
-        });
+        };
+        let computes = || array_at_once(|at| compute([PICK, EARTHS][at]));
+        let ([pick, earths], (draw, cover)) = join(computes, || join(|| array_at_once(draw), || array_at_once(cover)));
         let (corners, parts) = corners();
         let args = parts.map(|part| [part.len() as u32, 0, part.start as u32, 0, 0]);
         let nothing = storage_buffer(gpu, "no grass", size_of_val(&args) as u64);

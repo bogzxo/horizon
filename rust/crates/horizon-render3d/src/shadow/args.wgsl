@@ -28,7 +28,11 @@ fn cs_sizes() {
             args[A_GROUPS] = rows((busy * shadows.group_count + 63u) / 64u);
         }
         case 2u: { args[A_CLUSTERS] = rows((min(atomicLoad(&counters[C_CLUSTERS + 1u]), CLUSTER_CAP) + 63u) / 64u); }
-        case 3u: { args[A_EXPAND] = rows((min(atomicLoad(&counters[C_VISIBLE]), VISIBLE_CAP) + 63u) / 64u); }
+        case 3u: {
+            let seen = min(atomicLoad(&counters[C_VISIBLE]), VISIBLE_CAP);
+            atomicStore(&state[S_SEEN], seen);
+            args[A_EXPAND] = rows((seen + 63u) / 64u);
+        }
         case 4u: {
             var far = 0u;
             for (var bin = 2u; bin < 4u; bin++) {

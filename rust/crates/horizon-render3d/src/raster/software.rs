@@ -7,6 +7,7 @@ use horizon_graphics::own_shader;
 use horizon_nanite::gpu::{BIN_SOFTWARE, GpuFrameArgs, GpuRasterParams, GpuView};
 use wgpu::{BindGroupLayoutEntry, ShaderStages, StorageTextureAccess, TextureFormat};
 
+use crate::at_once::join;
 use crate::frame::{FrameContext, Occlusion};
 use crate::pass::*;
 use crate::raster::geometry_bindings;
@@ -15,7 +16,7 @@ use crate::shaders::{BRICK, COMMON, DETAIL, GEOMETRY, SOFTWARE, SOFTWARE32, SOFT
 use crate::{Caps3D, HardwareRaster, Settings3D, SoftwareRaster};
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests;
+pub(crate) mod tests;
 
 const C: ShaderStages = ShaderStages::COMPUTE;
 const VIEW: &[BindGroupLayoutEntry] = &[uniform::<GpuView>(0, C), uniform_offset::<GpuRasterParams>(1, C)];
@@ -188,12 +189,13 @@ impl Variant {
                     constants: &constants,
                     zero_initialize_workgroup_memory: false,
                 },
-                cache: None,
+                cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             })
         };
+        let (pipeline, forget) = join(|| pipeline(desc.entry), || desc.also.first().map(|entry| pipeline(entry)));
         Self {
-            pipeline: pipeline(desc.entry),
-            forget: desc.also.first().map(|entry| pipeline(entry)),
+            pipeline,
+            forget,
             layouts,
             geometry: None,
             views: vec![],

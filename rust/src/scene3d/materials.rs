@@ -393,13 +393,13 @@ pub(super) struct GroundLook {
 impl GroundLook {
     /// Of an entity that may have one.
     pub fn of(entity: &Entity) -> Option<Self> {
-        let ground = entity.components::<Ground3D>().next()?.clone();
+        let ground = entity.enabled_components::<Ground3D>().next()?.clone();
         Some(Self { ground, layers: Ground3D::layers(entity).map(|layer| layer.cloned()) })
     }
 
     /// Whether [`of`](Self::of) would still say the same.
     pub fn is_of(look: Option<&Self>, entity: &Entity) -> bool {
-        match (look, entity.components::<Ground3D>().next()) {
+        match (look, entity.enabled_components::<Ground3D>().next()) {
             (None, None) => true,
             (Some(look), Some(ground)) => {
                 look.ground == *ground && look.layers.each_ref().map(Option::as_ref) == Ground3D::layers(entity)

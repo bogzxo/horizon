@@ -362,7 +362,7 @@ fn fullscreen(
         multisample: Default::default(),
         depth_stencil: None,
         multiview_mask: None,
-        cache: None,
+        cache: crate::pipeline_store::of(device).cache(),
     })
 }
 

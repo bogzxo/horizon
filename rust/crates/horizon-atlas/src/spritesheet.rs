@@ -527,6 +527,10 @@ fn prepare_definition_atlas_inputs(
         }
 
         let count = sprite.frame_count().max(1);
+        // Each gets a picture of its own, also those that lie beside the source.
+        if count > MOST_FRAMES {
+            return Err(Error::UnsupportedFeature(format!("{sprite_name} has {count} frames, and {MOST_FRAMES} are the most")));
+        }
         let w = sprite.width.max(1) as u32;
         let h = sprite.height.max(1) as u32;
         if frame_size == (0, 0) {
@@ -583,6 +587,9 @@ fn prepare_definition_atlas_inputs(
         frame_size,
     })
 }
+
+/// Of one sprite. No atlas has room for more.
+const MOST_FRAMES: u32 = 1 << 16;
 
 fn crop_rgba_region(src: &RgbaImage, x: i32, y: i32, w: u32, h: u32) -> Result<RgbaImage, Error> {
     let mut out = RgbaImage::clear(w, h)?;

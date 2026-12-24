@@ -27,7 +27,7 @@ mod local;
 mod passes;
 mod still;
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests;
+pub(crate) mod tests;
 
 use std::mem::offset_of;
 use std::sync::{Arc, Mutex};
@@ -48,30 +48,44 @@ use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::pass::*;
 use crate::inputs::Input;
-use crate::resources::{DEPTH_FORMAT, Gpu, MAX_LIGHTS, SceneResources, storage_buffer, uniform_buffer};
+use crate::resources::{DEPTH_FORMAT, Gpu, MAX_LIGHTS, SceneResources, read_both_ways, storage_buffer, uniform_buffer};
 use crate::{Camera, Projection3D, RenderWorld3D, View3D};
 
 pub use self::passes::PASSES;
 
 /// Group 3 of a pass that samples shadows, for the stages it samples them in. Its shader has
 /// [`SHADOW`](crate::shaders::SHADOW) after `COMMON` and `TYPES`.
-pub const fn sample_bindings(stages: ShaderStages) -> [BindGroupLayoutEntry; 3] {
-    [storage(0, stages), storage(1, stages), texture_depth(2, stages)]
+pub const fn sample_bindings(stages: ShaderStages) -> [BindGroupLayoutEntry; 4] {
+    [storage(0, stages), storage(1, stages), texture_depth(2, stages), uniform_views(stages)]
+}
+
+/// The views once more, for the switch `uniform_views`.
+const fn uniform_views(stages: ShaderStages) -> BindGroupLayoutEntry {
+    uniform::<[GpuShadowView; VIEWS]>(3, stages)
+}
+
+/// Where lamps would need more views than these, some have no shadow, and the buffer doesn't grow. So it always fits as a uniform.
+const _: () = assert!(VIEWS * size_of::<GpuShadowView>() <= crate::resources::MOST_UNIFORM);
+
+/// Room for the views of the sun and of all lamps, with nothing in it. Shaders read it as storage or as a uniform.
+pub(crate) fn views_buffer(gpu: &Gpu) -> wgpu::Buffer {
+    read_both_ways(gpu, "shadow views", (VIEWS * size_of::<GpuShadowView>()) as u64)
 }
 
 /// What belongs into that group. Make it again when `SceneResources::generation` changes.
-pub fn sample_entries(scene: &SceneResources) -> [BindGroupEntry<'_>; 3] {
+pub fn sample_entries(scene: &SceneResources) -> [BindGroupEntry<'_>; 4] {
     [
         BindGroupEntry { binding: 0, resource: scene.shadow_views.as_entire_binding() },
         BindGroupEntry { binding: 1, resource: scene.shadow_table.as_entire_binding() },
         BindGroupEntry { binding: 2, resource: BindingResource::TextureView(&scene.shadow_atlas) },
+        BindGroupEntry { binding: 3, resource: scene.shadow_views.as_entire_binding() },
     ]
 }
 
 /// The sun's levels of one camera, then the views of local lights.
 /// Of the sun: its levels, and the spare table.
 const SUN_VIEWS: usize = LEVELS + 1;
-const VIEWS: usize = SUN_VIEWS + LOCAL_VIEWS;
+pub(crate) const VIEWS: usize = SUN_VIEWS + LOCAL_VIEWS;
 /// Cameras whose sun levels have a place in the page table: four players, and behind them the faces of the light probes and
 /// those of the reflection probes. A view past these has no shadows of the sun.
 pub(crate) const CAMERAS: usize = 6;
@@ -241,6 +255,7 @@ const FLAG_NEW_MOVE: u32 = 2;
 const FLAG_MOVERS: u32 = 4;
 const FLAG_PLANTS: u32 = 8;
 const FLAG_HIDES: u32 = 16;
+const FLAG_FINER: u32 = 32;
 const HOLD_SHIFT: u32 = 8;
 /// Frames a page keeps its place after a pixel wanted it, `[moving, still]` camera. The jitter repeats after eight.
 const HOLD: [u32; 2] = [1, 8];
@@ -278,6 +293,15 @@ struct Pool {
     capacity: u32,
 }
 
+/// The casters, their groups and the frames of their last moves.
+fn caster_lists(gpu: &Gpu, instances: u32) -> [wgpu::Buffer; 3] {
+    [
+        storage_buffer(gpu, "shadow casters", u64::from(instances) * 32),
+        storage_buffer(gpu, "groups of casters", u64::from(instances.div_ceil(GROUP)) * 32),
+        storage_buffer(gpu, "frames of the last moves", u64::from(instances) * 4),
+    ]
+}
+
 impl Pool {
     /// Puts the atlas and the tables into `scene`.
     fn new(gpu: &Gpu, scene: &mut SceneResources, size: [u32; 2], plants: bool) -> Self {
@@ -308,9 +332,10 @@ impl Pool {
         let hides = crate::trial::HIDDEN_CASTERS.on();
         let depths = if hides { u64::from(size[0] * size[1]) * HIDE_WORDS } else { 0 };
         scene.shadow_table = words("shadow page table", FIELDS_AT + u64::from(2 * FIELD * plants) + depths);
-        scene.shadow_views = storage_buffer(gpu, "shadow views", (VIEWS * size_of::<GpuShadowView>()) as u64);
+        scene.shadow_views = views_buffer(gpu);
         scene.changed();
         let capacity = scene.capacity.instances;
+        let [casters, groups, moves] = caster_lists(gpu, capacity);
         Self {
             size,
             plants,
@@ -324,9 +349,9 @@ impl Pool {
             orders: words("shadow orders", u64::from(MOST_SLOTS) * 3 + AIMS as u64 + u64::from(GROUP_CAP + MOST_UNDER + MOST_PLANTS)),
             pairs: words("shadow pairs", u64::from(PAIR_CAP + 4 * LIST_TRIANGLES + SWAY_PAIRS)),
             boxes: words("moved boxes", u64::from(BOX_CAP) * 8),
-            casters: words("shadow casters", u64::from(capacity) * 8),
-            groups: words("groups of casters", u64::from(capacity.div_ceil(GROUP)) * 8),
-            moves: words("frames of the last moves", capacity.into()),
+            casters,
+            groups,
+            moves,
             fields: words("sway fields in the making", u64::from((plants * FIELD * CELL_WORDS).max(1))),
             args: gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("shadow arguments"),
@@ -339,6 +364,20 @@ impl Pool {
             counters: words("shadow counters", COUNTER_WORDS.into()),
             draw_mask: uniform_buffer(gpu, "shadow draw masks", u64::from(MASK_WORDS) * 3 * 4),
             capacity,
+        }
+    }
+
+    /// The instances' buffer may have grown, and what goes with it has to as well. Only the GPU knows what is in these, so
+    /// it copies that, and no shadow has to be drawn again. A larger buffer of instances is a new generation of the scene,
+    /// which makes the bind groups again.
+    fn grow(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, instances: u32) {
+        if instances <= self.capacity {
+            return;
+        }
+        self.capacity = instances;
+        for (held, larger) in [&mut self.casters, &mut self.groups, &mut self.moves].into_iter().zip(caster_lists(gpu, instances)) {
+            encoder.copy_buffer_to_buffer(held, 0, &larger, 0, held.size());
+            *held = larger;
         }
     }
 
@@ -418,6 +457,10 @@ pub struct Shadow {
     still: Still,
     /// Geometry is still coming.
     loading: bool,
+    /// The largest `SceneResources::coarser_shadows` that a page on show may have been drawn with.
+    coarsest: f32,
+    /// All pages are drawn again, because their shapes may be finer now.
+    finer: bool,
     /// The passes don't run in this frame.
     resting: bool,
     /// For tools that measure the passes: false runs them in every frame.
@@ -443,6 +486,13 @@ pub struct Shadow {
     #[cfg(test)]
     times: Option<(wgpu::QuerySet, u32)>,
 }
+
+/// Whether shadows whose shapes were `drawn` this many times coarser are worth drawing again now that `may` is enough. What
+/// they have too little falls slowly, so it goes in steps.
+fn is_finer(drawn: f32, may: f32) -> bool {
+    drawn > may * 1.5 || may == 1.0 && drawn > 1.05
+}
+
 /// Which of the next views of lamps the GPU shows already, as it was some frames ago.
 #[derive(Default)]
 struct Follow {
@@ -699,6 +749,8 @@ impl Shadow {
             resting: false,
             may_rest: true,
             redraw: 0,
+            coarsest: 1.0,
+            finer: false,
             thorough: false,
             plants: false,
             epoch: 0,
@@ -759,8 +811,7 @@ impl Shadow {
             self.plants = ctx.scene.plants_sway && ctx.scene.finds_plants && crate::trial::PLANT_SHADOWS.on();
         }
         let plants = self.plants;
-        // The instances' buffer has grown, so the one that goes with it has to as well.
-        let fits = |kit: &Kit| kit.pool.size == size && kit.pool.hides == crate::trial::HIDDEN_CASTERS.on() && (kit.pool.plants != 0) == plants && kit.pool.capacity >= ctx.scene.capacity.instances;
+        let fits = |kit: &Kit| kit.pool.size == size && kit.pool.hides == crate::trial::HIDDEN_CASTERS.on() && (kit.pool.plants != 0) == plants;
         let mut everything = false;
         if !self.kit.as_ref().is_some_and(fits) {
             everything = true;
@@ -768,6 +819,8 @@ impl Shadow {
                 Some(kit) => kit.pool = Pool::new(ctx.gpu, ctx.scene, size, plants),
                 None => self.kit = Some(Kit::new(ctx.gpu, ctx.scene, size, plants)),
             }
+        } else if let Some(kit) = &mut self.kit {
+            kit.pool.grow(ctx.gpu, &mut ctx.encoder, ctx.scene.capacity.instances);
         }
         let first = self.frame != Some(ctx.frame);
         if first {
@@ -780,8 +833,11 @@ impl Shadow {
             if self.loading {
                 self.still.loads(self.clock + 1);
             }
-            self.resting = self.rests(ctx, everything || arrived);
+            let coarser = ctx.scene.coarser_shadows;
+            self.finer = is_finer(self.coarsest, coarser);
+            self.resting = self.rests(ctx, everything || arrived || self.finer);
             if !self.resting {
+                self.coarsest = if everything || self.finer { coarser } else { self.coarsest.max(coarser) };
                 if let Some(kit) = self.kit.as_ref().filter(|_| self.locals.is_late()) {
                     self.follow.ask(ctx.gpu, &kit.pool.state, self.clock);
                 }
@@ -995,10 +1051,14 @@ impl Shadow {
         sampled.fill(Zeroable::zeroed());
         // The faces of a cube are the same camera several times a frame.
         let forgotten = everything || (state.frame + 1 != self.clock && state.frame != self.clock);
+        // While lamps keep the shadows going without a sun, nobody draws its pages again when something moves in them. So
+        // none of them is good any more when it comes back.
+        if forgotten || !sun {
+            state.clip = SunClip::default();
+        }
+        // It may come back at full light, and pages that wait would let it into closed rooms.
+        let comes = sun && state.clip.is_new();
         if sun {
-            if forgotten {
-                state.clip = SunClip::default();
-            }
             let changes = state.clip.update(ctx.environment().sun_direction.into(), camera.position);
             let turn = state.clip.turn();
             (shadows.spare_level, shadows.spare_left) = turn.map_or((u32::MAX, 1), |(level, left)| (level as u32, left));
@@ -1010,7 +1070,7 @@ impl Shadow {
                 page_views[level] = PageView {
                     view_proj: view.view_proj.to_cols_array_2d(),
                     origin: view.origin.as_vec3().into(),
-                    lod_scale: view.lod_scale,
+                    lod_scale: view.lod_scale / ctx.scene.coarser_shadows,
                     base,
                     side: PAGES as u32,
                     wrap: view.wrap,
@@ -1061,7 +1121,7 @@ impl Shadow {
                 page_views[place] = PageView {
                     view_proj: view.view_proj.to_cols_array_2d(),
                     origin: view.position.into(),
-                    lod_scale: view.lod_scale,
+                    lod_scale: view.lod_scale / ctx.scene.coarser_shadows,
                     base,
                     side: view.side,
                     wrap: [0; 2],
@@ -1111,12 +1171,14 @@ impl Shadow {
         shadows.plants = kit.pool.plants;
         shadows.gust_cells = crate::wind::grain();
         shadows.flags |= u32::from(kit.pool.plants != 0) * FLAG_PLANTS | u32::from(kit.pool.hides) * FLAG_HIDES;
+        shadows.flags |= u32::from(self.finer) * FLAG_FINER;
         shadows.instance_count = ctx.scene.instances_of(ctx.world);
         shadows.page_capacity = ctx.scene.capacity.virtual_pages;
         shadows.stamp = ctx.frame;
         shadows.group_count = shadows.instance_count.div_ceil(GROUP);
-        // The first picture has all of its shadows, and so has one that is taken once, for a light probe.
-        let whole = forgotten || ctx.view.cut || ctx.targets.capture;
+        // The first picture has all of its shadows, and so has one that is taken once, for a light probe, and the first with
+        // a sun.
+        let whole = forgotten || comes || ctx.view.cut || ctx.targets.capture;
         let limit = |setting| if whole || setting == 0 { u32::MAX } else { setting };
         let settings = &ctx.view.settings;
         let [so_far, left] = state.opens;
@@ -1238,6 +1300,9 @@ impl Shadow {
         run.size(1);
 
         self.mark(encoder, 1);
+        ctx.part("shadow pages: which");
+        let encoder = &mut ctx.encoder;
+        let scene = &*ctx.scene;
 
         // The clusters in them. Pages of geometry that are missing go into the camera's list of requests.
         let mask = u64::from(MASK_WORDS) * 3 * 4;
@@ -1276,6 +1341,8 @@ impl Shadow {
         run.size(5);
         encoder.copy_buffer_to_buffer(&pool.counters, requests, &scene.counters, requests, 4);
         self.mark(encoder, 2);
+        ctx.part("shadow pages: clusters");
+        let encoder = &mut ctx.encoder;
 
         // Under the movers first, because the atlas takes pages from there.
         for under in [true, false].into_iter().skip(usize::from(!movers)) {
@@ -1315,6 +1382,7 @@ impl Shadow {
             run.indirect(passes::HIDE, None, A_HIDES);
         }
         self.mark(encoder, 3);
+        ctx.part("shadow pages: drawing");
     }
 }
 

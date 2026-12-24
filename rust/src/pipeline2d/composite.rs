@@ -173,7 +173,7 @@ impl CompositePass {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: crate::graphics::pipeline_store::of(device).cache(),
         });
 
         let uniform_buffer = device.create_buffer(&wgpu::BufferDescriptor {

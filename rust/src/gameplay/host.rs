@@ -3296,7 +3296,7 @@ impl GameplayHost {
                 && host.is_on(world, instance.entity)
         };
         // A debugger wants to stop in the middle of any call.
-        if self.stops.guest.is_some() {
+        if self.stops.looks_at_lines(&mut self.vm) {
             for index in from..self.state.instances.len() {
                 if calls(self, index) {
                     let ran = self.call_hook(index, hook, &[Value::F32(dt)]);
@@ -3335,7 +3335,9 @@ impl GameplayHost {
             self.run_as(None);
             done += count;
             // All before the last one simply returned.
-            self.after_call(last, hook_name(hook), Some(called[done - 1]))?;
+            let index = called[done - 1];
+            let ran = self.came_back(last, hook_name(hook), index);
+            self.or_later(ran, || Todo::Hooks(hook, index + 1, dt))?;
         }
         Ok(())
     }

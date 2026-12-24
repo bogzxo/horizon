@@ -1080,12 +1080,11 @@ impl ShapeList {
 
         let emit = |c: &mut Canvas| {
             c.blended(self.blend, |bc| {
-                bc.transformed(self.transform, |tc| {
-                    for &idx in &order {
-                        let mut s = self.shapes[idx];
-                        s.color.a *= opacity;
-                        s.draw(tc);
-                    }
+                // It knows that a premultiplied color fades as a whole.
+                bc.with_opacity(opacity, |oc| {
+                    oc.transformed(self.transform, |tc| {
+                        order.iter().for_each(|&idx| self.shapes[idx].draw(tc));
+                    });
                 });
             });
         };

@@ -7,16 +7,20 @@
 //! acts on collides with what is left.
 
 use std::any::TypeId;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::mem::size_of_val;
 use std::sync::Arc;
 
 use blake3::Hasher;
+use glam::Vec3;
 
-use super::{AssetPath, BlockCollider3D, BlockCsg3D, Collider3D, ColliderShape3D, NaniteMesh3D, PrototypeBlock3D};
+use super::{
+    AssetPath, BlockCollider3D, BlockCsg3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, NaniteMesh3D,
+    PrototypeBlock3D, RigidBody3D,
+};
 use crate::blockout3d::csg::{BlockPart, BlockTree, CsgError, CsgOperation};
 use crate::blockout3d::{self, ColliderPiece};
-use crate::physics3d::{Physics3D, ShapeData, ShapeKey, ShapePiece};
+use crate::physics3d::{Physics3D, ShapeData, ShapeKey, ShapePiece, SharedData, pose::world_pose};
 use crate::render3d::nanite::CollisionMesh;
 use crate::scene::{Component, ComponentId, ComponentInfo, Context, Entity, EntityId, SeenChanges, Transform3D, World};
 
@@ -36,7 +40,17 @@ pub struct MeshShapes3D {
     losses: u64,
     /// The entities to look at.
     ids: Vec<EntityId>,
+    /// How many were destroyed since the last time that their blocks were taken out of the lists here.
+    gone: usize,
+    /// The shapes of blocks that are gone, those first that went first. Others may have the same.
+    left: VecDeque<ShapeKey>,
 }
+
+/// So many destroyed entities are seen to together.
+const GONE: usize = 64;
+/// The shapes of so many blocks stay after the blocks, because a snapshot from before needs them. When there are twice as many
+/// the older half goes. Looking for who else has them goes through the whole world, so that has to be rare.
+const LEFT: usize = 1024;
 
 /// A block with parts, as it was last seen.
 struct Cut {
@@ -69,20 +83,46 @@ impl MeshShapes3D {
 /// Lets every `Collider3D` with `shape: mesh` or `convex` beside a `NaniteMesh3D` of `asset` collide, from the
 /// next tick on. Call it once a mesh is cooked, and again when it is cooked anew.
 pub fn provide_collision(world: &mut World, asset: &AssetPath, mesh: &CollisionMesh) {
+    let (key, shape) = shape_of_mesh(mesh);
+    provide_shape(world, asset, mesh, key, shape);
+}
+
+/// The scales at which colliders in `world` want the triangles of each model, or with `true` their hull.
+pub(crate) fn wanted_of_meshes(world: &World) -> HashMap<AssetPath, Vec<(Vec3, bool)>> {
+    let mut wanted = HashMap::<AssetPath, Vec<_>>::new();
+    for (id, entity) in world.iter() {
+        let collider = first::<Collider3D>(world, entity).filter(|collider| takes_shape(collider));
+        let (Some(collider), Some(mesh)) = (collider, first::<NaniteMesh3D>(world, entity)) else { continue };
+        let Some(pose) = world_pose(world, id) else { continue };
+        let falls = first::<RigidBody3D>(world, entity).is_some_and(|body| body.kind == BodyKind3D::Dynamic)
+            && first::<CharacterBody3D>(world, entity).is_none();
+        // Physics gives a body that moves by itself the hull in place of the triangles.
+        let one = (pose.scale, falls || collider.shape == ColliderShape3D::Convex);
+        let of_mesh = wanted.entry(mesh.asset.clone()).or_default();
+        if !of_mesh.contains(&one) {
+            of_mesh.push(one);
+        }
+    }
+    wanted
+}
+
+/// What a model collides with, by the hash of all its triangles.
+pub(crate) fn shape_of_mesh(mesh: &CollisionMesh) -> (ShapeKey, SharedData) {
     let mut hash = Hasher::new();
     hash.update(b"horizon collision mesh");
     hash.update(&(mesh.positions.len() as u64).to_le_bytes());
-    for number in mesh.positions.as_flattened() {
-        hash.update(&number.to_le_bytes());
-    }
-    for corner in mesh.indices.as_flattened() {
-        hash.update(&corner.to_le_bytes());
-    }
+    // At once and not number by number, since a scene can have millions of them.
+    hash.update(bytemuck::cast_slice(&mesh.positions));
+    hash.update(bytemuck::cast_slice(&mesh.indices));
     let key = ShapeKey(hash.finalize().into());
-    let data = ShapeData::Mesh { positions: mesh.positions.clone(), indices: mesh.indices.clone() };
+    (key, SharedData::new(ShapeData::Mesh { positions: mesh.positions.clone(), indices: mesh.indices.clone() }))
+}
+
+/// [`provide_collision`] with what [`shape_of_mesh`] has made of `mesh`.
+pub(crate) fn provide_shape(world: &mut World, asset: &AssetPath, mesh: &CollisionMesh, key: ShapeKey, shape: SharedData) {
     let physics = world.resources.get_or_default::<Physics3D>();
     physics.prepare_with(update);
-    physics.shapes_mut().insert(key, data);
+    physics.shapes_mut().insert_shared(key, shape);
     let shapes = world.resources.get_or_default::<MeshShapes3D>();
     if mesh.colors.is_empty() {
         shapes.painted.remove(asset);
@@ -229,7 +269,7 @@ fn recut(
     }
     let shape = tree.mesh().map(|mesh| ShapeData::Mesh {
         positions: mesh.positions.iter().map(|p| p.to_array()).collect(),
-        indices: mesh.indices,
+        indices: mesh.indices.into(),
     });
     let last = old.and_then(|old| old.key).filter(|key| physics.shapes().get(*key).is_some());
     let key = if shape.is_ok() { Some(key) } else { last };
@@ -267,11 +307,16 @@ impl MeshShapes3D {
             (self.seen, self.losses) = (SeenChanges::default(), losses);
         }
         let Some(changes) = world.changes_since(&mut self.seen) else {
+            self.gone = GONE;
             self.ids.extend(world.iter().map(|(id, _)| id));
             self.ids.sort_unstable();
             return;
         };
-        for (id, entity) in changes.filter_map(|slot| world.entity_in(slot)) {
+        for slot in changes {
+            let Some((id, entity)) = world.entity_in(slot) else {
+                self.gone += 1;
+                continue;
+            };
             self.ids.push(id);
             // A block is a part of the one above it or one of its own, and that one is cut by what is below it. When one
             // below it comes or goes, that is a change of the one above, too.
@@ -388,10 +433,19 @@ pub(super) fn left_to_do(world: &mut World) -> usize {
 }
 
 fn carry_out(world: &mut World, mut known: MeshShapes3D, Found { changes, missing, recuts }: Found) {
-    if !changes.is_empty() || !missing.is_empty() || !recuts.is_empty() {
-        known.blocks.retain(|id, _| world.contains(*id));
-        known.cuts.retain(|id, _| world.contains(*id));
+    if !changes.is_empty() || !missing.is_empty() || !recuts.is_empty() || known.gone >= GONE {
+        let MeshShapes3D { blocks, cuts, left, gone, .. } = &mut known;
+        *gone = 0;
+        let mut stays = |id: EntityId, key: Option<ShapeKey>| {
+            let stays = world.contains(id);
+            left.extend(key.filter(|_| !stays));
+            stays
+        };
+        blocks.retain(|id, (_, key)| stays(*id, Some(*key)));
+        cuts.retain(|id, cut| stays(*id, cut.key));
     }
+    let too_many = if known.left.len() > 2 * LEFT { known.left.len() - LEFT } else { 0 };
+    let unused: Vec<ShapeKey> = known.left.drain(..too_many).collect();
     for Recut { id, cut, shape } in recuts {
         let name = |id| world.entity(id).map_or("", |entity| entity.name.as_str());
         let message = match &shape {
@@ -415,6 +469,7 @@ fn carry_out(world: &mut World, mut known: MeshShapes3D, Found { changes, missin
     if !changes.is_empty() || !missing.is_empty() {
         apply(world, changes, missing);
     }
+    forget_unused(world, &unused);
 }
 
 fn takes_shape(collider: &Collider3D) -> bool {
