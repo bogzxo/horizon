@@ -1010,7 +1010,7 @@ pub(super) fn catalog_of(program: &Program) -> Catalog {
     }
 }
 
-fn entity_key(id: EntityId) -> u64 {
+pub(super) fn entity_key(id: EntityId) -> u64 {
     (u64::from(id.generation()) << 32) | id.index() as u64
 }
 
@@ -1538,9 +1538,9 @@ impl GameplayHost {
         #[cfg(feature = "nanite")]
         if self.is_3d {
             let hands = self.space.hands.clone();
-            hands.borrow_mut().swap(world);
+            hands.borrow_mut().take(world);
             let out = physics3d::lend(&hands, || scripts(self, world));
-            hands.borrow_mut().swap(world);
+            hands.borrow_mut().give(world);
             return out;
         }
         scripts(self, world)
@@ -1803,7 +1803,10 @@ impl GameplayHost {
     fn note_entities(&mut self) {
         if self.is_3d {
             let views = self.state.views.0.iter().flatten();
-            self.space.hands.borrow_mut().set_entities(views.map(|(id, view)| (*id, view.handle)));
+            let mut hands = self.space.hands.borrow_mut();
+            hands.set_entities(views.clone().map(|(id, view)| (*id, view.handle)));
+            let has_ground = |view: &View| view.comps.iter().any(|comp| comp.ty.kind3d == Some(Kind3D::Ground));
+            hands.set_grounds(views.filter(|(_, view)| has_ground(view)).map(|(id, _)| *id));
         }
     }
 
@@ -1902,6 +1905,10 @@ impl GameplayHost {
         };
         for (name, value) in &props {
             ty.names(name, |names| mirror(heap, handle, names, value))?;
+        }
+        #[cfg(feature = "nanite")]
+        if ty.kind3d == Some(Kind3D::Ground) {
+            heap.set_field(handle, "_entity", Value::Int(entity_key(id) as i64))?;
         }
         heap.set_field(view_handle, field, Value::Object(handle))?;
         // The view of the pipeline is a part and a name of its own.

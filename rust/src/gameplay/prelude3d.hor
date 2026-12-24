@@ -62,6 +62,12 @@ class AnimatorView3D { public:
         this.playing = false;
     }
 }
+// The host writes the number of the entity into `_entity`.
+class GroundView3D { public:
+    var _entity: dynamic = null;
+    func under(place: dynamic): dynamic => __ground_under(this._entity, place);
+}
+func make_ground_view3d(): GroundView3D => GroundView3D();
 func make_animator_view3d(): AnimatorView3D => AnimatorView3D();
 func make_character_view3d(): CharacterView3D => CharacterView3D();
 func make_rigid_view3d(): RigidView3D => RigidView3D();

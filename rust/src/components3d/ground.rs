@@ -12,6 +12,7 @@ use glam::{Affine3, Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
 use super::AssetPath;
+use crate::assets2d::ComponentNames;
 use crate::assets3d::TextureSource;
 use crate::graphics::{Filter, Image};
 use crate::scene::{ComponentId, Entity, EntityId, SeenChanges, World};
@@ -189,6 +190,26 @@ pub(crate) struct GroundReader<'w> {
     pub stamp: GroundStamp,
 }
 
+/// What a game asks a ground while its world is in other hands: everything about it but the mask.
+#[derive(Clone)]
+pub(crate) struct GroundAsked {
+    mask: AssetPath,
+    stamp: GroundStamp,
+    /// The names that the layers have in their document, empty where a layer has none or isn't there.
+    names: [String; 4],
+}
+
+impl GroundAsked {
+    /// The name of the layer that there is most of at `place` in the world, where it lies and how much of it there is.
+    /// `None` until the mask is read.
+    pub fn under(&self, masks: &GroundMasks3D, place: Vec3) -> Option<(&str, &'static str, f32)> {
+        let shares = GroundReader { mask: masks.get(&self.mask), stamp: self.stamp.clone() }.shares(place)?;
+        let there = (0..4).filter(|&at| at == 0 || self.stamp.there[at]);
+        let most = there.max_by(|&a, &b| shares[a].total_cmp(&shares[b]))?;
+        Some((&self.names[most], ["base", "red", "green", "blue"][most], shares[most]))
+    }
+}
+
 impl GroundReader<'_> {
     /// See [`Ground3D::shares`].
     pub fn shares(&self, place: Vec3) -> Option<[f32; 4]> {
@@ -267,6 +288,28 @@ impl Ground3D {
             version,
         };
         Some(GroundReader { mask, stamp })
+    }
+
+    /// See [`GroundAsked`]. `None` in the same cases as for [`reader`](Self::reader).
+    pub(crate) fn asked(world: &World, entity: EntityId) -> Option<GroundAsked> {
+        let stamp = Self::reader(world, entity)?.stamp;
+        let mask = world.entity(entity)?.components::<Self>().next()?.mask.clone();
+        let layers = Self::layer_ids(world, entity)?;
+        // The names stand in the order of the components.
+        let named = world.get::<ComponentNames>(entity);
+        let is_layer = |ty: &str| ty.rsplit('.').next() == Some("GroundLayer3D");
+        let mut written = named.into_iter().flat_map(|names| &names.entries).filter(|(_, ty)| is_layer(ty));
+        let mut names: [String; 4] = Default::default();
+        for id in world.entity(entity)?.component_ids() {
+            if world.component::<GroundLayer3D>(id).is_none() {
+                continue;
+            }
+            let Some((name, _)) = written.next() else { break };
+            if let Some(at) = layers.iter().position(|layer| *layer == Some(id)) {
+                names[at].clone_from(name);
+            }
+        }
+        Some(GroundAsked { mask, stamp, names })
     }
 
     /// The components of [`layers`](Self::layers).

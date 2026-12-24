@@ -17,11 +17,11 @@ use horizon_scene::{EntityId, World};
 
 use super::{
     convert::as_f64,
-    host::{GameplayError, read_f32},
+    host::{GameplayError, entity_key, read_f32},
     view3d::{read_vec3, vec3},
 };
 use crate::{
-    components3d::Animator3D,
+    components3d::{Animator3D, Ground3D, GroundAsked, GroundMasks3D},
     assets2d::{SceneSpec, layers},
     hidl::Value as Doc,
     physics3d::{ALL_LAYERS, CharacterState3D, Filter, Hit3D, Physics3D},
@@ -60,6 +60,11 @@ pub(super) struct Shared {
     pub asker: Option<EntityId>,
     layers: Rc<[String]>,
     found: Vec<EntityId>,
+    /// The entities with a `Ground3D` that scripts see.
+    grounds: Vec<EntityId>,
+    /// The grounds as they are while scripts run, and the world's masks.
+    asked: Vec<(EntityId, GroundAsked)>,
+    masks: GroundMasks3D,
 }
 
 impl Shared {
@@ -67,8 +72,25 @@ impl Shared {
         self.layers = layers;
     }
 
-    /// Takes the world's physics, or gives it back.
-    pub fn swap(&mut self, world: &mut World) {
+    /// Takes what the questions are about out of the world.
+    pub fn take(&mut self, world: &mut World) {
+        self.asked.clear();
+        let asked = self.grounds.iter().filter_map(|&id| Some((id, Ground3D::asked(world, id)?)));
+        self.asked.extend(asked);
+        self.swap(world);
+    }
+
+    /// Gives it back.
+    pub fn give(&mut self, world: &mut World) {
+        self.swap(world);
+    }
+
+    fn swap(&mut self, world: &mut World) {
+        if !self.grounds.is_empty()
+            && let Some(masks) = world.resources.get_mut::<GroundMasks3D>()
+        {
+            std::mem::swap(masks, &mut self.masks);
+        }
         if let Some(physics) = world.resources.get_mut::<Physics3D>() {
             std::mem::swap(physics, &mut self.physics);
         }
@@ -76,6 +98,11 @@ impl Shared {
 
     pub fn physics(&self) -> &Physics3D {
         &self.physics
+    }
+
+    pub fn set_grounds(&mut self, grounds: impl Iterator<Item = EntityId>) {
+        self.grounds.clear();
+        self.grounds.extend(grounds);
     }
 
     pub fn set_entities(&mut self, views: impl Iterator<Item = (EntityId, Handle<Object>)>) {
@@ -159,8 +186,14 @@ const RADIUS: (&str, &str) = ("radius", "f32");
 const LAYER: (&str, &str) = ("layer", "dynamic");
 
 /// The names scripts call the queries by. The compiler makes a direct call of each.
-pub(super) const QUERIES: [&str; 4] =
-    ["physics3d.raycast", "physics3d.sweep_sphere", "physics3d.sweep_capsule", "physics3d.overlap"];
+pub(super) const QUERIES: [&str; 5] = [
+    "physics3d.raycast",
+    "physics3d.sweep_sphere",
+    "physics3d.sweep_capsule",
+    "physics3d.overlap",
+    // Only the prelude calls this one, for `under` of a ground.
+    "__ground_under",
+];
 
 /// Installs the functions of `physics3d`. They only read the bodies, and a rewind puts those back exactly, so
 /// they are the questions `install_query` is for.
@@ -170,7 +203,26 @@ pub(super) fn install(vm: &mut Vm) -> Result<(), GameplayError> {
         let done = vm.bindings_mut().install_query(name, params, "dynamic", call);
         done.map_err(|error| GameplayError::Script(format!("{name}: {error:?}")))
     };
-    let [raycast, sphere, capsule, overlap] = QUERIES;
+    let [raycast, sphere, capsule, overlap, under] = QUERIES;
+    add(under, &[("ground", "dynamic"), ("place", "vec3")], |heap, args| {
+        ask(|hands| {
+            let place = vector(heap, args, 1)?;
+            let Some(Value::Int(key)) = args.first() else { return Ok(Value::Null) };
+            let Some((_, ground)) = hands.asked.iter().find(|(id, _)| entity_key(*id) == *key as u64) else {
+                return Ok(Value::Null);
+            };
+            let Some((name, paint, share)) = ground.under(&hands.masks, place) else { return Ok(Value::Null) };
+            let made = (|| {
+                let object = heap.alloc_object()?;
+                heap.set_field(object, "name", Value::Text(name.into()))?;
+                heap.set_field(object, "paint", Value::Text(paint.into()))?;
+                heap.set_field(object, "share", Value::F32(share))?;
+                close(heap, object, "GroundUnder")?;
+                Ok(Value::Object(object))
+            })();
+            made.map_err(memory)
+        })
+    })?;
     add(raycast, &[FROM, DIRECTION, DISTANCE, LAYER], |heap, args| {
         ask(|hands| {
             let filter = hands.filter(heap, args.get(3))?;
@@ -220,6 +272,7 @@ pub(super) enum Kind3D {
     Audio,
     Animator,
     Environment,
+    Ground,
 }
 
 impl Kind3D {
@@ -230,6 +283,7 @@ impl Kind3D {
             "Horizon.Audio.AudioSource3D" => Self::Audio,
             "Horizon.Rendering.Animator3D" => Self::Animator,
             "Horizon.Rendering.WorldEnvironment3D" => Self::Environment,
+            "Horizon.Rendering.Ground3D" => Self::Ground,
             _ => return None,
         })
     }
@@ -241,6 +295,7 @@ impl Kind3D {
             Self::Rigid => "make_rigid_view3d",
             Self::Audio => "make_audio_view3d",
             Self::Animator => "make_animator_view3d",
+            Self::Ground => "make_ground_view3d",
             Self::Environment => return None,
         })
     }
@@ -354,7 +409,7 @@ pub(super) fn carry_out(
         Kind3D::Character => ("_leave", Value::Bool(false)),
         Kind3D::Rigid => ("_pushes", Value::Null),
         Kind3D::Audio => ("_sound", Value::Null),
-        Kind3D::Animator | Kind3D::Environment => return Ok(()),
+        Kind3D::Animator | Kind3D::Environment | Kind3D::Ground => return Ok(()),
     };
     let asked = match heap.object(view)?.get(field) {
         None | Some(Value::Null | Value::Bool(false)) if kind != Kind3D::Audio => return Ok(()),

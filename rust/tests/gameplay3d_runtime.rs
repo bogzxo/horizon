@@ -9,10 +9,12 @@ use horizon::{
     assets2d::{Assets2D, PropertyKind, Registry, SceneAssets, SceneSpec, SpawnReport},
     components2d::SceneLight2D,
     assets3d::AssetPath,
-    components3d::{Animator3D, Camera3D, Collider3D, RigidBody3D, WorldEnvironment3D, provide_rig},
+    components3d::{
+        Animator3D, Camera3D, Collider3D, GroundMasks3D, GroundPaint, GroundPart3D, RigidBody3D, WorldEnvironment3D, provide_rig,
+    },
     content::{ContentStore, MemorySource},
     gameplay::{GameplayHost, Preset3D, ProjectFiles, ScriptProject, ScriptSource, ScriptTier, TickInput, set_scene_gravity},
-    glam::Vec3,
+    glam::{Vec2, Vec3},
     render3d::nanite::mesh3d::rig::{Clip, Rig},
     hidl::Value,
     physics3d::Physics3D,
@@ -545,6 +547,37 @@ fn queries_take_layers_by_name_and_leave_the_asker_out() {
     assert_eq!(game.text("up"), "nothing Shelf");
     assert_eq!(game.text("wide"), "Crate");
     assert_eq!(game.number("around"), 2.0);
+}
+
+#[test]
+fn a_script_asks_a_ground_which_layer_lies_there() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var left: text = "";
+    var right: text = "";
+    var bare: text = "";
+    func said(under: dynamic): text => under == null ? "nothing" : $"{under.name} {under.paint} {under.share > 0.99}";
+    on fixed_tick(dt) {
+        this.left = this.said(scene.Yard.ground.under(scene.Yard.world_position + vec3(-5.0, 0.0, 0.0)));
+        this.right = this.said(scene.Yard.ground.under(scene.Yard.world_position + vec3(5.0, 0.0, 0.0)));
+        this.bare = this.said(scene.Bare.ground.under(vec3(0.0, 0.0, 0.0)));
+    }
+}"#,
+        "entity Probe { Probe probe {} }
+        entity Yard { at: (30, 0, 0), Ground3D ground { mask: \"masks/yard.png\", size: (20, 20) },
+            GroundLayer3D earth { paint: base }, GroundLayer3D cobbles { paint: red } }
+        entity Bare { Ground3D ground { }, GroundLayer3D sand { paint: base } }",
+    );
+    game.step();
+    assert_eq!((&*game.text("left"), &*game.text("bare")), ("nothing", "sand base true"), "the mask isn't read yet");
+    let mut paint = GroundPaint::new([64, 64], Vec2::splat(20.0));
+    while paint.dab(Vec2::new(5.0, 0.0), 3.0, GroundPart3D::Red, 1.0, 1.0).is_some() {}
+    let masks = game.world.resources.get_or_default::<GroundMasks3D>();
+    masks.paint(&AssetPath::new("masks/yard.png"), &paint, None);
+    game.step();
+    assert_eq!((&*game.text("left"), &*game.text("right")), ("earth base true", "cobbles red true"));
+    let masks = game.world.resources.get::<GroundMasks3D>().unwrap();
+    assert!(masks.painted(&AssetPath::new("masks/yard.png")).is_some(), "the world has its masks back");
 }
 
 #[test]
