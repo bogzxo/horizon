@@ -67,6 +67,8 @@ const DARKER: usize = 10;
 const TELLS: u32 = 3;
 /// Frames in which the first light of a probe comes in.
 const COMES_IN: f32 = 20.0;
+/// On top of `UNTOLD` a share of 31/32 is rounded to 1, which would show what was guessed once more.
+const _: () = assert!(COMES_IN < 32.0);
 /// `Gi::piece` of a game.
 pub const PIECE: u32 = 4096;
 /// `Gi::while_running` of a game. Each time all of the light is read back, some megabytes in a large level.
