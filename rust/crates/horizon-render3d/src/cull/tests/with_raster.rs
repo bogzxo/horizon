@@ -256,7 +256,7 @@ fn what_sways_is_culled_where_it_is() {
 }
 
 /// A column 4 m high with four bones in a row, which lie half a metre from its ends and a metre apart.
-fn column() -> TriMesh {
+pub fn column() -> TriMesh {
     let mut mesh = primitives::sphere(1.0, 96);
     mesh.positions.iter_mut().for_each(|p| p.y *= 2.0);
     horizon_nanite::mesh3d::weld::fill_normals(&mut mesh);
@@ -283,7 +283,7 @@ fn column() -> TriMesh {
 }
 
 /// What the bones do to the column when each is turned by so much against the one below it.
-fn bent(rig: &Skeleton, turn: Quat, scale: f32) -> Vec<Affine3A> {
+pub fn bent(rig: &Skeleton, turn: Quat, scale: f32) -> Vec<Affine3A> {
     let mut pose = rig.rest();
     pose.iter_mut().for_each(|joint| joint.rotation = turn);
     pose[2].scale = Vec3::splat(scale);
@@ -291,7 +291,7 @@ fn bent(rig: &Skeleton, turn: Quat, scale: f32) -> Vec<Affine3A> {
 }
 
 /// The record of the box and those of the bones, as an instance names them.
-fn records(rig: &Skeleton, bones: &[Affine3A], number: u32) -> Vec<GpuInstance> {
+pub fn records(rig: &Skeleton, bones: &[Affine3A], number: u32) -> Vec<GpuInstance> {
     let (low, high) = rig.bounds_of(bones);
     let (middle, half) = ((low + high) * 0.5, (high - low) * 0.5 + 1e-3);
     let stretch = bones.iter().map(|b| Vec3::from(b.matrix3.x_axis).length()).fold(0.0, f32::max);
