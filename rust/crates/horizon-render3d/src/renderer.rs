@@ -616,10 +616,12 @@ impl Uploads {
         };
         if whole {
             write(0, room);
+            scene.glass_seen.follow(world, room, None);
         } else if world.epoch != self.epoch {
             for range in &world.moved {
                 write(range.start.min(room), range.end.min(room));
             }
+            scene.glass_seen.follow(world, room, Some(&world.moved));
         }
         self.epoch = world.epoch;
 

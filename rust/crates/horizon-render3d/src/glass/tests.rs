@@ -397,6 +397,40 @@ fn dark_glass_has_a_motion_of_its_own() {
     });
 }
 
+/// A camera turns from a side without glass to one with a pane, which is there in the first picture, and turns away again.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_pane_that_comes_into_view_is_there_at_once() {
+    use crate::trial::GLASS_SEEN;
+    Rig::each(module_path!(), "a_pane_that_comes_into_view_is_there_at_once", |rig| {
+        let walk = [0.0, 1.0].map(|on| {
+            GLASS_SEEN.set(on);
+            let (mut stage, cube) = stage(&rig, 2);
+            put(&mut stage, cube, [-20.0, -20.0, -3.2], [20.0, 20.0, -3.0], unlit([0.5; 3]));
+            put(&mut stage, cube, [-20.0, -20.0, 12.0], [20.0, 20.0, 12.2], unlit([0.2; 3]));
+            put(&mut stage, cube, [-1.0, -1.0, 0.0], [1.0, 1.0, 0.02], glass([0.9, 0.2, 0.1], 0.5));
+            let [there, away] = [-4.0, 12.0].map(|z| looking(Vec3::new(0.0, 0.0, 4.0), Vec3::new(0.0, 0.0, z)));
+            stage.world.views[0].camera = away;
+            stage.world.views[0].previous = away;
+            let count = stage.world.instances.len() as u32;
+            stage.scene.glass_seen.follow(&stage.world, count, None);
+            stage.settle(&rig);
+            [away, there, there, away].map(|camera| {
+                let view = &mut stage.world.views[0];
+                view.previous = std::mem::replace(&mut view.camera, camera);
+                view.cut = view.previous.rotation != view.camera.rotation;
+                stage.shoot(&rig).hdr
+            })
+        });
+        GLASS_SEEN.set(GLASS_SEEN.usual);
+        let [always, seen] = &walk;
+        for (number, (a, b)) in always.iter().zip(seen).enumerate() {
+            assert!(a == b, "{}: picture {number} is another one", rig.name);
+        }
+        assert!(seen[1] != seen[0], "{}: the pane would not show", rig.name);
+    });
+}
+
 /// Smoke behind a red pane is seen through it, and smoke before it isn't.
 #[test]
 #[ignore = "needs a GPU"]

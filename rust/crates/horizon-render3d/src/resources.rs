@@ -136,6 +136,8 @@ pub struct SceneResources {
     pub plants_sway: bool,
     /// Lighting has that. Until then plants stand upright among all other shadows.
     pub finds_plants: bool,
+    /// Where the glass of the world is, which [`Glass`](crate::glass::Glass) asks before it draws any.
+    pub glass_seen: crate::glass::seen::Seen,
     /// Set by `Material::upload` (2B). A bind group made of it holds as long as its own generation, which
     /// `changed` has no part in.
     pub material_maps: Maps,
@@ -187,6 +189,7 @@ impl SceneResources {
             shadow_table: sized("shadow page table", 1, 4),
             plants_sway: false,
             finds_plants: false,
+            glass_seen: Default::default(),
             shadow_atlas: single_texel(gpu, "shadow atlas", DEPTH_FORMAT, wgpu::TextureDimension::D2),
             material_maps: Maps::empty(gpu),
             sky: SkyMaps::empty(gpu),

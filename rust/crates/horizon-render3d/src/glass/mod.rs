@@ -9,6 +9,7 @@
 //! glass is missing, or is drawn as something opaque without a shader.
 
 pub mod panes;
+pub mod seen;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
@@ -216,6 +217,8 @@ struct ViewState {
     /// `Glass::made` when these were made.
     number: u64,
     layers: u32,
+    /// Whether there was glass in view, so that the layers are those of this frame.
+    is_drawn: bool,
     inputs: wgpu::Buffer,
     visibility: wgpu::TextureView,
     behind: wgpu::Texture,
@@ -536,6 +539,7 @@ impl Kit {
         ViewState {
             made_for,
             number: 0,
+            is_drawn: false,
             layers,
             draws: draws.collect(),
             surfaces: surfaces.collect(),
@@ -585,7 +589,7 @@ impl Glass {
 
     /// The depth of the nearest layer of a view after [`Self::layers`], and a number that is another one when the texture is.
     pub fn nearest(&self, view_index: usize) -> Option<(u64, &wgpu::TextureView)> {
-        let state = self.views.get(view_index)?.as_ref()?;
+        let state = self.views.get(view_index)?.as_ref().filter(|state| state.is_drawn)?;
         Some((state.number, &state.depths[0]))
     }
 
@@ -611,6 +615,11 @@ impl Glass {
             *made += 1;
             ViewState { number: *made, ..kit.view_state(ctx, made_for, layers) }
         });
+        // The textures stay, so that a pane that comes into view has nothing to wait for.
+        state.is_drawn = !crate::trial::GLASS_SEEN.on() || ctx.scene.glass_seen.is_in(ctx.world, ctx.view, ctx.targets.size);
+        if !state.is_drawn {
+            return false;
+        }
         let gi = ctx.environment().gi_mode.min(ctx.view.settings.gi as u32);
         ctx.gpu.queue.write_buffer(&state.inputs, 0, bytemuck::bytes_of(&LightingInputs { gi, ..Default::default() }));
         for tiles in &state.tiles {
