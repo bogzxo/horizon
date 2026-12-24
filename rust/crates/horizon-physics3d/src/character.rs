@@ -82,6 +82,14 @@ pub struct Character {
 }
 
 impl Character {
+    /// Its figure is limp and lies on ground at this height.
+    pub fn lie_down(&mut self, feet: f32) {
+        self.component.velocity = Vec3::ZERO;
+        (self.floor, self.on_wall, self.on_ceiling) = (None, false, false);
+        self.platform_velocity = Vec3::ZERO;
+        (self.feet, self.lag, self.lag_speed) = (feet, 0.0, 0.0);
+    }
+
     pub fn state(&self) -> CharacterState3D {
         CharacterState3D {
             on_floor: self.floor.is_some(),

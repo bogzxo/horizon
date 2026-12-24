@@ -57,11 +57,16 @@ impl Physics3D {
     /// Asks for one step at the end of this tick and of every one after it. Every physical component does so once and has
     /// no turn after that, however many of them there are.
     pub fn request(ctx: &mut Context<'_>) {
+        Self::keep_going(ctx);
+        ctx.rest();
+    }
+
+    /// The same for a component that has more to do in each tick.
+    pub fn keep_going(ctx: &mut Context<'_>) {
         ctx.commands.every_fixed::<Self>(|world, dt| {
             world.resources.get_or_default::<Self>();
             Self::tick(world, dt);
         });
-        ctx.rest();
     }
 
     /// Takes a collider away at once when its component is switched off or removed, because it may have been

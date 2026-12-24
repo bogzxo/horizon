@@ -1438,3 +1438,78 @@ fn a_chain_of_balls_hangs_together_and_goes_on_after_a_snapshot() {
     assert!(scene.position(links[3]).y < first[3].y - 2.0);
     assert!(scene.physics.take_problems().iter().any(|problem| problem.message.contains("Link1")));
 }
+
+/// A pole of three parts that stands on one end, a metre and a half high.
+fn pole(carrier: Option<EntityId>, feet: Vec3) -> Ragdoll3DSetup {
+    let part = |number: u8| RagdollPart3D {
+        parent: number.checked_sub(1),
+        position: feet + Vec3::Y * (1.5 - 0.5 * f32::from(number)),
+        rotation: Quat::IDENTITY,
+        velocity: Vec3::X * 0.5,
+        spin: Vec3::ZERO,
+        ends: [Vec3::ZERO, Vec3::NEG_Y * 0.45],
+        radius: 0.05,
+        rest: Quat::IDENTITY,
+        bend: match number {
+            2 => Bend3D::Hinge { axis: Vec3::Z, from: 0.0, to: 1.0 },
+            _ => Bend3D::Ball { along: Vec3::NEG_Y, swing: 0.6, twist: 0.3 },
+        },
+    };
+    Ragdoll3DSetup { parts: (0..3).map(part).collect(), mass: 30.0, friction: 0.6, layer: 1, mask: ALL_LAYERS, carrier }
+}
+
+#[test]
+fn a_limp_figure_falls_hangs_together_and_takes_its_character_along() {
+    let mut scene = Scene::default();
+    scene.ground();
+    let hero = scene.character(Vec3::ZERO);
+    let figure = scene.child(hero, "figure", at(Vec3::ZERO));
+    for _ in 0..10 {
+        scene.walk(hero, Vec3::ZERO);
+    }
+    scene.physics.set_ragdoll(figure, &pole(Some(hero), Vec3::ZERO));
+    let mut bytes = Vec::new();
+    scene.physics.encode(&mut bytes);
+    let run = |scene: &mut Scene, ticks: usize| {
+        for _ in 0..ticks {
+            scene.walk(hero, Vec3::X * 5.0);
+        }
+        let mut parts = vec![];
+        assert!(scene.physics.ragdoll(figure, &mut parts));
+        parts
+    };
+    let first = run(&mut scene, 300);
+    for (number, pair) in first.windows(2).enumerate() {
+        let end = pair[0].position + pair[0].rotation * Vec3::NEG_Y * 0.5;
+        assert!(end.distance(pair[1].position) < 0.02, "part {number} is torn off");
+    }
+    assert!(first.iter().all(|part| part.position.y > 0.0 && part.position.y < 0.2), "{first:?}");
+    assert!(scene.physics.ragdoll_rests(figure));
+    // Whatever its script wants, the character is where its figure is, on the ground.
+    let feet = scene.feet(hero);
+    let top = first[0].position;
+    assert!(Vec3::new(feet.x - top.x, feet.y, feet.z - top.z).length() < 0.05, "{feet} below {top}");
+    // Nobody runs into the character, and who shoots at the figure hits it.
+    let from = top + Vec3::Y * 3.0;
+    let hit = scene.physics.raycast(from, Vec3::NEG_Y, 5.0, Filter::default()).unwrap();
+    assert_eq!(hit.entity, figure);
+    let own = scene.physics.raycast(from, Vec3::NEG_Y, 5.0, Filter { exclude: Some(hero), ..Default::default() }).unwrap();
+    assert!(own.entity != figure && own.entity != hero, "a character is not in its own way");
+
+    // The same from a snapshot.
+    let shapes = scene.physics.shapes().clone();
+    scene.physics.decode(&bytes, &shapes).unwrap();
+    scene.physics.write_back(&mut scene.world);
+    assert_eq!(run(&mut scene, 300), first);
+
+    scene.physics.push_ragdoll(figure, Vec3::Y * 90.0, None);
+    assert!(run(&mut scene, 10)[0].position.y > 0.3, "a push throws it up");
+    run(&mut scene, 200);
+    scene.physics.remove_ragdoll(figure);
+    assert!(!scene.physics.ragdoll(figure, &mut vec![]));
+    let before = scene.position(hero);
+    for _ in 0..60 {
+        scene.walk(hero, Vec3::X * 5.0);
+    }
+    assert!(scene.position(hero).x > before.x + 3.0, "it walks again");
+}

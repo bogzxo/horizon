@@ -137,6 +137,8 @@ pub struct State {
     pub retired: Vec<(ColliderHandle, EntityId, bool)>,
     pub pushes: Vec<(EntityId, Vec3, Option<Vec3>)>,
     pub contacts: Contacts,
+    /// The figures that are limp, by the entity with their model.
+    pub ragdolls: BTreeMap<EntityId, crate::ragdoll::Ragdoll>,
     pub syncs: u32,
     /// What has a [`Record`] that says something new in every step: whatever has a body, and arms.
     pub lively: BTreeSet<EntityId>,
@@ -200,6 +202,7 @@ impl State {
                 body.set_next_kinematic_position(record.place.pose());
             }
         }
+        self.tense_ragdolls(dt);
 
         let sim = &mut self.sim;
         rapier(|| {
@@ -215,7 +218,7 @@ impl State {
                 &mut sim.multibodies,
                 &mut sim.soft,
                 &mut sim.ccd,
-                &(),
+                &crate::ragdoll::Limp,
                 &self.events,
             );
         });
@@ -232,10 +235,11 @@ impl State {
             }
         }
         self.read_events();
+        self.watch_ragdolls(dt);
 
         let mut ids = std::mem::take(&mut self.ids);
         ids.clear();
-        ids.extend(self.lively().filter(|(_, r)| r.kind == Kind::Character).map(|(id, _)| id));
+        ids.extend(self.lively().filter(|(id, r)| r.kind == Kind::Character && !self.lies(*id)).map(|(id, _)| id));
         for id in &ids {
             self.step_character(*id, dt);
         }

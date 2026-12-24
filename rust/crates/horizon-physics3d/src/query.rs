@@ -31,7 +31,9 @@ impl State {
     /// Whether the collider's entity is `top` or anywhere below it.
     pub fn belongs_to(&self, handle: ColliderHandle, top: EntityId) -> bool {
         self.owner(handle).is_some_and(|owner| {
-            owner == top || self.records.get(&owner).is_some_and(|r| r.ancestors.contains(&top))
+            owner == top
+                || self.records.get(&owner).is_some_and(|r| r.ancestors.contains(&top))
+                || self.ragdolls.get(&owner).is_some_and(|ragdoll| ragdoll.carrier == Some(top))
         })
     }
 

@@ -29,7 +29,7 @@ use crate::{Contact3D, ContactPhase3D};
 
 /// The format's name and version, the number of the world, and a checksum of all the rest.
 const HEADER: usize = 24;
-const MAGIC: [u8; 8] = *b"HZPHY3D\x04";
+const MAGIC: [u8; 8] = *b"HZPHY3D\x05";
 
 type Push = (EntityId, Vec3, Option<Vec3>);
 type Change = (bool, EntityId, EntityId, bool, Vec3, Vec3);
@@ -48,6 +48,7 @@ struct Out<'a> {
     retired: &'a [(ColliderHandle, EntityId, bool)],
     pushes: &'a [Push],
     counts: &'a BTreeMap<Pair, u32>,
+    ragdolls: &'a BTreeMap<EntityId, crate::ragdoll::Ragdoll>,
     changes: Vec<Change>,
     syncs: u32,
     /// The only place with shapes in it.
@@ -69,6 +70,7 @@ struct In {
     retired: Vec<(ColliderHandle, EntityId, bool)>,
     pushes: Vec<Push>,
     counts: BTreeMap<Pair, u32>,
+    ragdolls: BTreeMap<EntityId, crate::ragdoll::Ragdoll>,
     changes: Vec<Change>,
     syncs: u32,
     colliders: ColliderSet,
@@ -106,6 +108,7 @@ pub fn encode(state: &State, gravity: Vec3, out: &mut Vec<u8>) {
         retired: &state.retired,
         pushes: &state.pushes,
         counts: &state.contacts.counts,
+        ragdolls: &state.ragdolls,
         changes: state.contacts.changes.iter().map(change).collect(),
         syncs: state.syncs,
         colliders: &sim.colliders,
@@ -176,9 +179,10 @@ pub fn decode(bytes: &[u8], shapes: &ShapeRegistry) -> Result<(State, Vec3), Sna
         let handles: Vec<_> = record.colliders.iter().filter_map(|c| c.handle).collect();
         handles.into_iter().map(move |handle| (handle.into_raw_parts(), id))
     };
+    let limp = read.ragdolls.iter().flat_map(|(id, limp)| limp.colliders().map(move |handle| (handle.into_raw_parts(), *id)));
     let state = State {
         lively: read.records.iter().filter(|(_, r)| r.kind != Kind::Static || r.arm.is_some()).map(|(id, _)| *id).collect(),
-        owners: read.records.iter().flat_map(owner).collect(),
+        owners: read.records.iter().flat_map(owner).chain(limp).collect(),
         sim: Sim {
             params: read.params,
             islands: read.islands,
@@ -193,6 +197,7 @@ pub fn decode(bytes: &[u8], shapes: &ShapeRegistry) -> Result<(State, Vec3), Sna
         records: read.records,
         retired: read.retired,
         pushes: read.pushes,
+        ragdolls: read.ragdolls,
         contacts: Contacts { counts: read.counts, changes: read.changes.into_iter().map(change).collect() },
         syncs: read.syncs,
         ..Default::default()
