@@ -220,6 +220,8 @@ pub struct CodeEditor {
     blink: f32,
     caret_visible: bool,
     dragging: bool,
+    /// Where the pointer was last while text is chosen with it, and the keys held then.
+    drag_at: Option<(Vec2, horizon_input::Modifiers)>,
     drag_anchor: Option<TextPosition>,
     drag_word: Option<(TextPosition, TextPosition)>,
     minimap_dragging: bool,
@@ -505,6 +507,7 @@ impl CodeEditor {
             blink: 0.0,
             caret_visible: true,
             dragging: false,
+            drag_at: None,
             drag_anchor: None,
             drag_word: None,
             minimap_dragging: false,
@@ -645,7 +648,6 @@ impl CodeEditor {
     }
 
     /// Ctrl with the wheel: a pixel of font size for a notch, or for every forty pixels swiped.
-    /// The text at the top of the view stays at the top.
     fn zoom_by_wheel(
         &mut self,
         ctx: &mut EventCtx,
@@ -653,11 +655,17 @@ impl CodeEditor {
         font: &Font,
         scroll: &horizon_input::Scroll,
     ) {
-        ctx.consume();
         let steps = match scroll.unit {
             ScrollUnit::Lines => scroll.delta.y.signum() * scroll.delta.y.abs().max(1.0),
             _ => scroll.pixels(bounds.size()).y / 40.0,
         };
+        self.zoom_text(ctx, bounds, font, steps);
+    }
+
+    /// Makes the font larger by so many pixels, whole ones as soon as they have come together.
+    /// The text at the top of the view stays at the top.
+    fn zoom_text(&mut self, ctx: &mut EventCtx, bounds: Rect, font: &Font, steps: f32) {
+        ctx.consume();
         self.zoom_pixels += steps;
         let whole = self.zoom_pixels.trunc();
         self.zoom_pixels -= whole;
@@ -2438,6 +2446,11 @@ impl CodeEditor {
     }
 
     fn ensure_caret_visible(&mut self, bounds: Rect, font: &Font) {
+        self.ensure_caret_row_visible(bounds, font);
+        self.ensure_caret_column_visible(bounds, font);
+    }
+
+    fn ensure_caret_row_visible(&mut self, bounds: Rect, font: &Font) {
         self.sync_inlays();
         self.reveal_caret_if_folded();
         let row_h = self.effective_line_height(font);
@@ -2454,7 +2467,9 @@ impl CodeEditor {
         if bottom > self.scroll.get().y + view_h {
             self.scroll.get_mut().y = bottom - view_h;
         }
+    }
 
+    fn ensure_caret_column_visible(&mut self, bounds: Rect, font: &Font) {
         if self.word_wrap {
             self.scroll.get_mut().x = 0.0;
         } else {
@@ -2635,7 +2650,11 @@ impl CodeEditor {
         pos_px: Vec2,
         mods: horizon_input::Modifiers,
     ) {
-        let pos = self.pointer_position(bounds, font, pos_px);
+        self.drag_at = Some((pos_px, mods));
+        let seen = self.rows_seen(bounds, font);
+        // Outside of the rows the nearest of them is meant. Those beyond it come as the text scrolls.
+        let row = pos_px.y.clamp(seen.y, (seen.bottom() - 1.0).max(seen.y));
+        let pos = self.pointer_position(bounds, font, Vec2::new(pos_px.x, row));
         let anchor = self.drag_anchor.unwrap_or(pos);
         if self.click_count == 2 {
             let (ws, we) = self.drag_word.unwrap_or((anchor, anchor));
@@ -2652,7 +2671,66 @@ impl CodeEditor {
         } else {
             self.doc.select(anchor, pos);
         }
-        self.ensure_caret_visible(bounds, font);
+        self.ensure_caret_column_visible(bounds, font);
+    }
+
+    /// The headers that stay over the top of the text, as many as there are rows under them.
+    fn headers_on_top(&self, bounds: Rect, font: &Font) -> Vec<usize> {
+        let first = (self.scroll.get().y / self.effective_line_height(font)) as usize;
+        let (_, rows) = self.visible_rows_in_window(bounds, font, first, 5);
+        self.sticky_above(rows.iter().map(|row| row.line))
+    }
+
+    /// The part of the view where rows of the text are seen, between the headers and the bar at the bottom.
+    fn rows_seen(&self, bounds: Rect, font: &Font) -> Rect {
+        let row = self.effective_line_height(font);
+        let headers = self.headers_on_top(bounds, font).len() as f32 * row;
+        let height = bounds.height - headers - self.level_bar_height(bounds, font);
+        Rect::new(bounds.x, bounds.y + headers, bounds.width, height.max(row))
+    }
+
+    /// Scrolls no further than a row that was pressed and is cut off at an edge needs. More would put other text under
+    /// the pointer, and a drag that begins there would choose lines nobody pointed at.
+    fn show_whole_caret_row(&mut self, bounds: Rect, font: &Font) {
+        let seen = self.rows_seen(bounds, font);
+        let row = self.effective_line_height(font);
+        let place = self.visual_row_of_pos(bounds, font, self.doc.caret()) as f32 * row;
+        let top = bounds.y + place - self.scroll.get().y;
+        let by = (top + row - seen.bottom()).max(0.0) - (seen.y - top).max(0.0);
+        let max = self.max_scroll(bounds, font).y;
+        self.scroll.get_mut().y = (self.scroll.get().y + by).clamp(0.0, max);
+    }
+
+    /// While the pointer is held above or below the rows the text goes on scrolling, faster the further away it is,
+    /// and what is chosen grows with it.
+    fn tick_drag(&mut self, ctx: &mut EventCtx, dt: f32) {
+        let Some((at, mods)) = self.drag_at.filter(|_| self.dragging) else {
+            return;
+        };
+        if ctx.bounds.height <= 0.0 {
+            return;
+        }
+        let bounds = ctx.bounds;
+        let font = self.editor_font(&ctx.font);
+        let seen = self.rows_seen(bounds, &font);
+        let past = (at.y - seen.y).min(0.0) + (at.y - seen.bottom()).max(0.0);
+        if past == 0.0 {
+            return;
+        }
+        let row = self.effective_line_height(&font);
+        let speed = (past.abs() * 10.0 + row * 6.0).min(row * 120.0) * past.signum();
+        let max = self.max_scroll(bounds, &font);
+        let before = self.scroll.get();
+        let next = (before.y + speed * dt.clamp(0.0, 0.05)).clamp(0.0, max.y);
+        if next == before.y {
+            return;
+        }
+        self.scroll_ease_y.set_offset(next, max.y);
+        self.scroll.set(Vec2::new(before.x, next));
+        self.handle_pointer_drag(bounds, &font, at, mods);
+        self.update_ime_area(ctx, bounds, &font);
+        ctx.redraw();
+        ctx.request_smooth();
     }
 
     /// Project the minimap onto the same scroll extent, leaving virtual rows blank.
@@ -4093,6 +4171,7 @@ impl Widget for CodeEditor {
                 ctx.request_smooth();
             }
         }
+        self.tick_drag(ctx, dt);
         self.tick_match_pulse(ctx, dt);
         if !self.scroll_dirty {
             self.previous_scroll.set(self.scroll.get());
@@ -4579,14 +4658,8 @@ impl Widget for CodeEditor {
                         }
 
                         let h = self.effective_line_height(font);
-                        let (_, visible) = self.visible_rows_in_window(
-                            bounds,
-                            font,
-                            (self.scroll.get().y / h) as usize,
-                            5,
-                        );
                         if let Some(&line) = self
-                            .sticky_above(visible.iter().map(|row| row.line))
+                            .headers_on_top(bounds, font)
                             .get(((p.position.y - bounds.y) / h) as usize)
                         {
                             let text = self.doc.line_at(line);
@@ -4679,10 +4752,12 @@ impl Widget for CodeEditor {
                             }
                         }
                         self.dragging = true;
+                        self.drag_at = None;
                         self.caret_visible = true;
                         self.blink = 0.0;
                         self.check_snippet_caret_bounds();
-                        self.ensure_caret_visible(bounds, font);
+                        self.show_whole_caret_row(bounds, font);
+                        self.ensure_caret_column_visible(bounds, font);
                         self.update_ime_area(ctx, bounds, font);
                         ctx.consume();
                         ctx.redraw();
@@ -4702,6 +4777,7 @@ impl Widget for CodeEditor {
                             self.update_ime_area(ctx, bounds, font);
                             ctx.consume();
                             ctx.redraw();
+                            ctx.request_smooth();
                         } else {
                             let new_hover = self
                                 .cache
@@ -4744,6 +4820,7 @@ impl Widget for CodeEditor {
                     self.update_ime_area(ctx, bounds, font);
                     ctx.consume();
                     ctx.redraw();
+                    ctx.request_smooth();
                 } else {
                     let new_hover = self
                         .cache
@@ -4758,11 +4835,17 @@ impl Widget for CodeEditor {
                     }
                 }
             }
+            InputEvent::Magnify(amount) => {
+                if bounds.contains(event.mouse) {
+                    self.zoom_text(ctx, bounds, font, self.font_px * amount);
+                }
+            }
             InputEvent::Scroll(s) => {
                 if !bounds.contains(event.mouse) {
                     return;
                 }
-                if event.modifiers.control && !event.modifiers.alt && s.delta.y != 0.0 {
+                let zooms = event.modifiers.control || event.modifiers.primary();
+                if zooms && !event.modifiers.alt && s.delta.y != 0.0 {
                     self.zoom_by_wheel(ctx, bounds, font, s);
                     return;
                 }
@@ -5552,6 +5635,67 @@ mod tests {
             },
         );
         assert!((editor.scroll_pixels() - before - 7.25).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_pinch_zooms_the_font_by_its_share() {
+        let mut editor = CodeEditor::new("row\n".repeat(140));
+        let mut ctx = mk_ctx();
+        let mouse = ctx.bounds.center();
+        let mut pinch = |editor: &mut CodeEditor, amount| {
+            let event = Event { time: 0.0, event: InputEvent::Magnify(amount), modifiers: Modifiers::default(), mouse };
+            editor.event(&mut ctx, &event);
+        };
+        let before = editor.font_size();
+        for _ in 0..20 {
+            pinch(&mut editor, 0.025);
+        }
+        // Each small piece counts from the size the ones before it have led to.
+        assert!((before * 1.4..before * 1.7).contains(&editor.font_size()), "{}", editor.font_size());
+        assert_eq!(editor.take_zoomed_font_size(), Some(editor.font_size()));
+        for _ in 0..40 {
+            pinch(&mut editor, -0.05);
+        }
+        assert_eq!(editor.font_size(), 8.0);
+    }
+
+    #[test]
+    fn text_scrolls_while_it_is_chosen_past_an_edge() {
+        let mut editor = CodeEditor::new("a row\n".repeat(400));
+        let mut ctx = mk_ctx();
+        let bounds = ctx.bounds;
+        let row = editor.effective_line_height(&editor.editor_font(&ctx.font));
+        editor.set_scroll_pixels(row * 200.0);
+        let middle = bounds.center();
+        let mut send = |editor: &mut CodeEditor, phase, at| {
+            let event = InputEvent::Pointer(horizon_input::Pointer::mouse(phase, at, MouseButton::Left));
+            editor.event(&mut ctx, &Event { time: 0.0, event, modifiers: Modifiers::default(), mouse: at });
+        };
+        send(&mut editor, Phase::Down, middle);
+        let from = editor.document().caret().line;
+        for (y, way) in [(bounds.y - 30.0, -1.0), (bounds.bottom() + 30.0, 1.0)] {
+            send(&mut editor, Phase::Move, Vec2::new(middle.x, y));
+            let before = editor.scroll_pixels();
+            for _ in 0..60 {
+                assert!(tick_once(&mut editor), "it asks for the next frame");
+            }
+            let moved = (editor.scroll_pixels() - before) * way;
+            assert!((row * 8.0..row * 60.0).contains(&moved), "{moved} pixels in a second");
+            assert_eq!(editor.document().anchor().line, from);
+            let line = editor.document().caret().line as f32 * row - editor.scroll_pixels();
+            assert!((-row..bounds.height).contains(&line), "the end of it is in view");
+        }
+        send(&mut editor, Phase::Up, Vec2::new(middle.x, bounds.bottom() + 30.0));
+        let rests = editor.scroll_pixels();
+        tick_once(&mut editor);
+        assert_eq!(editor.scroll_pixels(), rests);
+    }
+
+    /// A frame of the editor. Whether it asked for the next one.
+    fn tick_once(editor: &mut CodeEditor) -> bool {
+        let mut ctx = mk_ctx();
+        editor.tick(&mut ctx, 1.0 / 60.0);
+        ctx.smooth_requested()
     }
 
     #[test]
