@@ -374,6 +374,10 @@ pub struct Work {
     /// All probes have ended, see [`has_ended`]. A large level has thirty thousand of them, and going through them several times
     /// in each frame takes milliseconds. Whoever gives one something to do says so here.
     ended: bool,
+    /// The probes for which [`has_ended`] isn't true, with the step at which [`choose`](Self::choose) comes to each of them, in the
+    /// order of the steps. Some may have ended since. Without `is_listed` nobody knows which they are.
+    open: Vec<[u32; 2]>,
+    is_listed: bool,
     /// The first group of probes has its light. The next one begins in the same frame.
     first_group: bool,
     /// The probes around the camera have had the rounds that they begin with.
@@ -475,6 +479,8 @@ impl Work {
             looking: true,
             starting: false,
             ended: false,
+            open: vec![],
+            is_listed: false,
             first_group: false,
             near_ones: false,
             covered: false,
@@ -501,11 +507,34 @@ impl Work {
         }
     }
 
+    /// Some probes begin again, and nobody knows yet which.
+    fn reopen(&mut self) {
+        (self.ended, self.is_listed) = (false, false);
+    }
+
+    /// Finds out which probes still have something to come. That goes over all of them, so it is only done when some may have
+    /// begun again. In between a frame has to do with those on the list only, which in a large level are few.
+    fn list_open(&mut self, passes: &Passes) {
+        let Some(field) = passes.gi.field.as_ref().filter(|_| !self.is_listed) else { return };
+        self.open.clear();
+        for grid in &field.grids {
+            let steps = (grid.first..grid.first + grid.len()).map(|step| [step, grid.beside(step)]);
+            self.open.extend(steps.filter(|[_, index]| !has_ended(&self.probes[*index as usize])));
+        }
+        self.is_listed = true;
+    }
+
+    /// The probes that may still have something to come.
+    fn open(&self) -> impl Iterator<Item = &Probe> {
+        let (all, some) = if self.is_listed { (&[][..], &self.open[..]) } else { (&self.probes[..], &[][..]) };
+        all.iter().chain(some.iter().map(|[_, index]| &self.probes[*index as usize]))
+    }
+
     /// Probes that have to be drawn at least once more. It is one as long as light from a file hasn't been compared with what
     /// stands in the scene, because nobody knows yet.
     pub fn left(&self) -> usize {
         let has_any = |probe: &&Probe| probe.looks || probe.left > 0;
-        let left = if self.ended { 0 } else { self.probes.iter().filter(has_any).count() };
+        let left = if self.ended { 0 } else { self.open().filter(has_any).count() };
         left.max(self.books.iter().any(|book| book.before.is_some()).into())
     }
 
@@ -531,7 +560,8 @@ impl Work {
 
     pub fn progress(&self) -> f32 {
         let part = |probe: &Probe| if probe.looks { 0.0 } else { 1.0 - f32::from(probe.left) / f32::from(ROUNDS + 1) };
-        let rounds = self.probes.iter().map(part).sum::<f32>() / self.probes.len().max(1) as f32;
+        let ended = self.probes.len() - self.open().count();
+        let rounds = (ended as f32 + self.open().map(part).sum::<f32>()) / self.probes.len().max(1) as f32;
         if self.left() == 0 { 1.0 } else { (rounds * 0.7 + 0.3 * self.added as f32 / MORE_ROUNDS as f32).min(0.99) }
     }
 
@@ -559,7 +589,7 @@ impl Work {
             let places = if probe.looks { looks } else { 0 };
             (places + u32::from(probe.left)).saturating_sub(probe.asked.into())
         };
-        let known: u32 = self.probes.iter().map(each).sum();
+        let known: u32 = self.open().map(each).sum();
         let more = MORE_ROUNDS.saturating_sub(self.added) * self.probes.len() as u32;
         if self.left() > 0 { known + more } else { 0 }
     }
@@ -573,16 +603,19 @@ impl Work {
         self.round[0] = self.round[0].saturating_add(1);
         let looking = self.looking;
         self.covered = world.views.iter().any(|view| view.covered);
+        self.list_open(passes);
         let is_through = |probe: &Probe| {
             probe.looks != looking || if probe.asked { probe.answer.is_some() } else { !probe.is_next(looking, self.begins()) }
         };
         if self.ended {
             // A round without probes, over in the frame in which it begins.
             (self.came, self.round) = (passes.stream.came(), [0, self.round[0]]);
-        } else if self.current.is_none() && self.probes.iter().all(is_through) {
+        } else if self.current.is_none() && self.open().all(is_through) {
             self.end_round(gpu, passes);
             self.take_turns(passes, world);
-            self.ended = self.probes.iter().all(has_ended);
+            self.reopen();
+            self.list_open(passes);
+            self.ended = self.open.is_empty();
         }
         self.look_for_changes(passes, gpu, world);
         let is_coming = self.take_files(passes, gpu, world);
@@ -613,9 +646,10 @@ impl Work {
             return;
         }
         let Some(copy) = self.free_copy(gpu) else { return };
+        self.list_open(passes);
         self.copies[copy].spans = self.current.is_some();
         for _ in 0..faces.min((ANSWERS as u32) * FACES) {
-            let Some((index, face)) = self.current.take().or_else(|| Some((self.choose(&passes.gi.field.as_ref()?.grids)?, 0)))
+            let Some((index, face)) = self.current.take().or_else(|| Some((self.choose()?, 0)))
             else {
                 break;
             };
@@ -632,6 +666,12 @@ impl Work {
         }
         // The faces of a probe that goes on in the next frame.
         self.capture.submit(gpu);
+        #[cfg(test)]
+        {
+            let goes_on = |probe: &&Probe| !has_ended(probe);
+            let all = self.probes.iter().filter(goes_on).count();
+            assert_eq!(self.open().filter(goes_on).count(), all, "some probes have something to come and aren't on the list");
+        }
         let at_once = self.starting || !passes.gi.eases;
         if let Some(field) = passes.gi.field.as_mut().filter(|_| self.faces > 0) {
             field.behind.new_light(at_once);
@@ -651,7 +691,7 @@ impl Work {
             );
         }
         self.made_for.clone_from(&world.light_probes);
-        self.ended = false;
+        self.reopen();
         let fresh = Probe {
             grid: 0,
             waits: true,
@@ -772,7 +812,7 @@ impl Work {
     /// All probes look for their places again. Until they have found them the light stays as it is. A volume that is still to be
     /// compared with what stands here is left out.
     fn look_again(&mut self) {
-        self.ended = false;
+        self.reopen();
         for probe in self.probes.iter_mut().filter(|probe| self.books[probe.grid as usize].before.is_none()) {
             probe.look();
         }
@@ -805,7 +845,7 @@ impl Work {
             }
             KeptLight::Missing => return None,
         };
-        self.ended = false;
+        (self.ended, self.is_listed) = (false, false);
         let own = first as usize..(first + count) as usize;
         for (index, progress) in own.clone().zip(&kept.probes) {
             self.probes[index] = Probe::at_progress(number as u16, progress);
@@ -935,7 +975,7 @@ impl Work {
             return;
         }
         // Light may still go from one volume to another, so none is finished before all are.
-        let finished = self.probes.iter().all(|probe| !probe.looks && probe.left == 0 && !probe.asked);
+        let finished = self.open().all(|probe| !probe.looks && probe.left == 0 && !probe.asked);
         let due = self.is_due(passes) && self.copies.iter().all(|copy| copy.state.load(Ordering::Acquire) == FREE);
         if !(finished || due) {
             return;
@@ -964,18 +1004,15 @@ impl Work {
 
     /// The next probe that has to be drawn. It stands beside the last one, because the pages of the sun's shadow are then
     /// mostly there already.
-    fn choose(&mut self, grids: &[Grid]) -> Option<u32> {
-        let count = if self.ended { 0 } else { self.probes.len() as u32 };
-        for _ in 0..count {
-            let grid = &grids[self.probes[self.next as usize].grid as usize];
-            let index = grid.beside(self.next);
-            self.next = (self.next + 1) % count;
-            let probe = &self.probes[index as usize];
-            if probe.is_next(self.looking, self.begins()) && !probe.asked {
-                return Some(index);
-            }
-        }
-        None
+    fn choose(&mut self) -> Option<u32> {
+        let (before, behind) = self.open.split_at(self.open.partition_point(|[step, _]| *step < self.next));
+        let is_next = |[_, index]: &&[u32; 2]| {
+            let probe = &self.probes[*index as usize];
+            probe.is_next(self.looking, self.begins()) && !probe.asked
+        };
+        let [step, index] = *behind.iter().chain(before).find(is_next)?;
+        self.next = (step + 1) % self.probes.len() as u32;
+        Some(index)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1529,7 +1566,9 @@ impl Work {
             }
             (probe.left, any) = (ROUNDS, true);
         }
-        self.ended &= !any;
+        if any {
+            self.reopen();
+        }
         any
     }
 
