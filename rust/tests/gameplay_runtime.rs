@@ -1161,11 +1161,11 @@ behaviour Mill() {
     assert_eq!(printed, "Task 'share' failed at scripts/Mill.hor:2: Division by zero: 10 / 0\n");
 }
 
-/// The limit is one frame at 60 Hz, for the dev profile. An optimized build is several times as fast and would pass
-/// however slow the host got, so there it is not judged.
+/// The time counts in optimized builds only. With debug assertions the host compares every view with the world in each
+/// tick, to find out when it overlooked a change, and that takes several times as long as the tick. So such a build has
+/// no limit here, and runs the same ticks for the sake of that comparison.
 #[test]
-#[cfg_attr(not(debug_assertions), ignore = "its limit is for the dev profile")]
-fn thousand_active_behaviours_tick_under_16ms() {
+fn thousand_active_behaviours_tick_under_4ms() {
     let script = ScriptSource::new(
         "scripts/Ticker.hor",
         r#"
@@ -1196,10 +1196,16 @@ behaviour Ticker(speed: f32 = 1.0) for prefabs.Unit {
         host.step(&mut world, DT, &TickInput::default()).unwrap();
     }
     assert_eq!(host.instance_count(), 1000);
+    if cfg!(debug_assertions) {
+        for _ in 0..20 {
+            host.step(&mut world, DT, &TickInput::default()).unwrap();
+        }
+        return;
+    }
 
     // Other programs can only make a run slower, so the quickest one is what the host itself takes. While none has
     // made it, the test waits for a quieter moment. A host that got slower never makes it.
-    const LIMIT: f64 = 16.0;
+    const LIMIT: f64 = 4.0;
     let ticks = 20;
     let mut runs: Vec<f64> = Vec::new();
     while runs.len() < 10 || (runs[0] >= LIMIT && runs.len() < 60) {
@@ -1216,7 +1222,7 @@ behaviour Ticker(speed: f32 = 1.0) for prefabs.Unit {
     println!("1,000 active HIDL behaviours: {:.2} ms/tick, the quickest of {} runs", runs[0], runs.len());
     assert!(
         runs[0] < LIMIT,
-        "1,000 behaviours took {:.2} ms/tick (expected < 16.0 ms/tick), all runs: {runs:.2?}",
+        "1,000 behaviours took {:.2} ms/tick (expected < {LIMIT} ms/tick), all runs: {runs:.2?}",
         runs[0]
     );
 }
