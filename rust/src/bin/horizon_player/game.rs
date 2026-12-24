@@ -317,16 +317,14 @@ impl Scene2DApp for Player {
         }
         #[cfg(all(feature = "nanite", feature = "scripting"))]
         horizon::gameplay::set_scene_gravity(ctx.world, &self.scene);
+        // The rest of the scene is there, as after a `change_scene`.
+        #[cfg(feature = "gameplay")]
+        for problem in horizon::gameplay::scene_problems(&report) {
+            complain(&problem);
+        }
+        #[cfg(not(feature = "gameplay"))]
         if !report.is_clean() {
-            let error = format!("scene application failed: {report:?}");
-            complain(&error);
-            // A game that is under way goes on with what there is of the scene.
-            #[cfg(feature = "scripting")]
-            if self.way.followed {
-                return;
-            }
-            *self.result.borrow_mut() = Err(error);
-            ctx.commands.exit();
+            complain(&format!("{report:?}"));
         }
     }
 

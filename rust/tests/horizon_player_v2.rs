@@ -202,3 +202,29 @@ behaviour Level {
     assert_eq!(said, wanted, "{stdout}");
     let _ = fs::remove_dir_all(root);
 }
+
+/// The scene goes on without what one of its entities lacks, and the program says what that is.
+#[cfg(feature = "scripting")]
+#[test]
+fn a_missing_picture_in_the_first_scene_does_not_end_the_game() {
+    let root = project("missing");
+    fs::create_dir_all(root.join("scripts")).unwrap();
+    fs::write(root.join("project.hor"), "project { name: \"Missing\" }").unwrap();
+    let scene = "scene 2d\nentity Tree { Sprite2D look { asset_path: \"art/no_tree.png\" } }\nentity One { Counter counter {} }\n";
+    fs::write(root.join("scenes/missing.scene.hor"), scene).unwrap();
+    let script = "behaviour Counter {\n    var ticks: int = 0;\n    on fixed_tick(dt) {\n        this.ticks += 1;\n        if this.ticks == 5 { println(\"still here\"); }\n    }\n}\n";
+    fs::write(root.join("scripts/Counter.hor"), script).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_horizon-player"))
+        .arg("--project")
+        .arg(&root)
+        .args(["--scene", "scenes/missing.scene.hor", "--headless-ticks", "10"])
+        .output()
+        .unwrap();
+    let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success() && stdout.contains("still here"), "{stdout}\n{stderr}");
+    let said: Vec<&str> = stderr.lines().filter(|line| line.contains("no_tree.png")).collect();
+    assert!(matches!(said[..], [line] if line.starts_with("horizon-player: Tree")), "{stderr}");
+    // It is a sentence and not what Rust prints of its own values.
+    assert!(!stderr.contains("SpawnReport") && !stderr.contains("scene application failed"), "{stderr}");
+    let _ = fs::remove_dir_all(root);
+}
