@@ -67,6 +67,8 @@ fn sample_at(at: vec2<i32>) -> vec3<f32> {
     let s = samples[p.y * field.size.x + p.x];
     return vec3<f32>(field.low + f32(s & 0xffffu) / 65535.0 * field.range, f32((s >> 16u) & 255u) / 255.0, 1.0 - f32(s >> 24u) / 255.0);
 }
+/// How much grass a place has that is so steep, by the height of its normal: all of it up to 55 degrees and none from 70 on.
+fn grows(up: f32) -> f32 { return smoothstep(0.34, 0.57, up); }
 /// The ground at a place of the world. Outside of the map nothing grows.
 fn ground(place: vec2<f32>) -> Ground {
     let at = (place - field.origin) / field.spacing;
@@ -78,7 +80,9 @@ fn ground(place: vec2<f32>) -> Ground {
     let s = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
     let slope = vec2<f32>(mix(b.x - a.x, d.x - c.x, f.y), mix(c.x - a.x, d.x - b.x, f.x)) / field.spacing;
     let inner = inside(place);
-    return Ground(s.x, s.y * inner, s.z * mix(0.4, 1.0, inner), normalize(vec3<f32>(-slope.x, 1.0, -slope.y)));
+    let normal = normalize(vec3<f32>(-slope.x, 1.0, -slope.y));
+    // Between a sample at the foot of a wall and one on top of it the map only knows a steep slope, and nothing grows in the air.
+    return Ground(s.x, s.y * inner * grows(normal.y), s.z * mix(0.4, 1.0, inner), normal);
 }
 /// 0 at the edge of the field and 1 where it is whole. It doesn't end in a line.
 fn inside(place: vec2<f32>) -> f32 {
@@ -349,9 +353,12 @@ fn strands(place: vec2<f32>, way: vec2<f32>, layer: u32) -> f32 {
 @fragment
 fn fs_grass_ground(@builtin(position) at: vec4<f32>) -> Fallen {
     let z = textureLoad(depth, vec2<u32>(at.xy), 0);
-    if z <= 0.0 { discard; }
-    let there = view.inv_view_proj * vec4<f32>(at.xy * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), z, 1.0);
+    let there = view.inv_view_proj * vec4<f32>(at.xy * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), max(z, 1.0e-9), 1.0);
     let p = there.xyz / there.w;
+    // The side of a step or of a wall has the right height somewhere, but nothing lies on it.
+    let faces = cross(dpdx(p), dpdy(p));
+    let level = grows(abs(faces.y) / max(length(faces), 1.0e-12));
+    if z <= 0.0 || level <= 0.0 { discard; }
     let distance = length(p);
     let far = distance / field.reach;
     if far >= 1.0 { discard; }
@@ -361,7 +368,7 @@ fn fs_grass_ground(@builtin(position) at: vec4<f32>) -> Fallen {
     // Between the blades, and not on a stone or a table that stands among them.
     let above = abs(p.y + view.camera_pos.y - here.height) / (0.4 * field.blade_height);
     if above >= 1.0 { discard; }
-    let much = cover(here) * (1.0 - smoothstep(0.8, 1.0, far)) * (1.0 - smoothstep(0.5, 1.0, above));
+    let much = level * cover(here) * (1.0 - smoothstep(0.8, 1.0, far)) * (1.0 - smoothstep(0.5, 1.0, above));
     let hidden = (1.0 - exp(-2.5 * much) - 0.12) / 0.88;
     if hidden <= 0.0 { discard; }
     // Strands that are smaller than a pixel would flicker.

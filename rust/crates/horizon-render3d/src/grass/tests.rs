@@ -132,6 +132,40 @@ fn the_ground_under_thin_grass_has_no_hard_edges() {
     });
 }
 
+/// A terrace a metre high. Between the samples of the map before it and on it the ground is somewhere on the wall, which gets no
+/// colour of grass all the same, and no blades hang in the air before it.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_wall_in_a_meadow_stays_bare() {
+    Rig::each(module_path!(), "a_wall_in_a_meadow_stays_bare", |rig| {
+        let camera = looking(Vec3::new(0.0, 1.1, 2.0), Vec3::new(0.0, 1.1, -2.0));
+        let settings = Settings3D { gtao: false, bloom: false, taa: false, ..Default::default() };
+        let mut stage = Stage::new(&rig, View3D { extent: SIZE, camera, previous: camera, settings, ..Default::default() });
+        stage.world.environment = GpuEnvironment { sun_direction: [0.0, -1.0, 0.0], ambient: [1.0; 3], ..Zeroable::zeroed() };
+        let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+        let light = GpuMaterial { base_color: [0.5, 0.5, 0.5, 1.0], roughness: 1.0, ..Default::default() };
+        stage.place(cube, Vec3::new(0.0, -0.5, 0.0), Quat::IDENTITY, Vec3::new(200.0, 1.0, 200.0), light);
+        stage.place(cube, Vec3::new(0.0, 0.5, -12.25), Quat::IDENTITY, Vec3::new(200.0, 1.0, 20.0), light);
+        stage.settle(&rig);
+        let bare = stage.shoot(&rig);
+        // The wall stands at -2.25, in the middle between two rows of the map.
+        let samples = (0..40 * 40).map(|at| GrassField::sample(if at / 40 < 16 { 1.0 } else { 0.0 }, 1.0)).collect();
+        let low = GrassField { low: 0.0, range: 1.0, blade_height: 0.12, blades: 300.0, ..Default::default() };
+        stage.world.grass = vec![GrassField { origin: Vec2::splat(-10.0), spacing: 0.5, size: [40; 2], samples, ..low }];
+        let shot = stage.shoot(&rig);
+        let crate::Projection3D::Perspective { fov } = camera.projection else { panic!("only perspective") };
+        let across = (fov.to_radians() * 0.5).tan() * 4.25 * 2.0 / SIZE[1] as f32;
+        // Above the tips of what grows at its foot and below those that lean over its edge.
+        let wall = |i: usize| (0.35..0.8).contains(&(1.1 + (SIZE[1] as f32 * 0.5 - (i / SIZE[0] as usize) as f32) * across));
+        let pixels: Vec<_> = (0..bare.hdr.len()).filter(|i| wall(*i)).collect();
+        let other = pixels.iter().filter(|i| shot.depth[**i] != bare.depth[**i] || (shot.hdr[**i].y / bare.hdr[**i].y - 1.0).abs() > 0.02);
+        let (other, grown) = (other.count(), (0..bare.hdr.len()).filter(|i| shot.depth[*i] != bare.depth[*i]).count());
+        println!("{}: {other} of {} pixels of the wall have grass on them, and {grown} pixels are blades", rig.name, pixels.len());
+        assert!(pixels.len() > 10_000 && grown > 1_000, "{}: {}", rig.name, pixels.len());
+        assert!(other * 500 < pixels.len(), "{}: {other}", rig.name);
+    });
+}
+
 /// Without the way a blade came from the antialiasing would smear a meadow in the wind.
 #[test]
 #[ignore = "needs a GPU"]
