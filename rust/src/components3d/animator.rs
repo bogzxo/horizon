@@ -365,6 +365,10 @@ impl Animator3D {
 
     /// Whether the next frame may show another pose than this one.
     pub fn is_moving(&self) -> bool {
+        // Whatever the clips do under a limp figure, nobody sees it.
+        if let Some(fall) = self.fall.as_ref().filter(|fall| fall.share == [1.0; 2]) {
+            return fall.is_moving();
+        }
         let differs = |two: &[f32; 2]| two[0] != two[1];
         self.layers.iter().any(|l| l.time[0] != l.time[1] || differs(&l.share) || differs(&l.blend_share))
             || self.parts.iter().any(|part| part.time[0] != part.time[1] || differs(&part.share))
