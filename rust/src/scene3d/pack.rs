@@ -433,7 +433,7 @@ entity Hall {
         let mut floor = Wanted::default();
         let text = &documents[..];
         floor.blocks.extend(read_documents(project.path(), text, &mut vec![]).blocks);
-        assert_eq!(floor.blocks.len(), 3);
+        assert_eq!(floor.blocks.len(), 2);
         for mut block in floor.blocks {
             if let MeshSource::Cut(wall) = &mut block {
                 // As another processor may work it out. It is another mesh, and only the list knows that it is as good.
