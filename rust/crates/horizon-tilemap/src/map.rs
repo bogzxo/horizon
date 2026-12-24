@@ -1702,34 +1702,40 @@ fn place_csv(
     layer: &mut TileMapLayer,
     ctx: &LayerBuildCtx,
 ) {
-    let mut vals = Vec::with_capacity((w.max(0) as usize) * (h.max(0) as usize));
-    for part in text.split(|c: char| c == ',' || c == '\n' || c == '\r' || c == ' ' || c == '\t') {
-        if part.is_empty() {
+    let parts = text.split([',', '\n', '\r', ' ', '\t']);
+    let vals = parts.filter_map(|part| part.parse::<u32>().ok());
+    place_tiles(vals, start_x, start_y, w, h, layer, ctx);
+}
+
+/// Row after row. It goes by the tiles that are there and not by the size, which a damaged file can have any of.
+fn place_tiles(
+    vals: impl Iterator<Item = u32>,
+    start_x: i32,
+    start_y: i32,
+    w: i32,
+    h: i32,
+    layer: &mut TileMapLayer,
+    ctx: &LayerBuildCtx,
+) {
+    let (w, h) = (i64::from(w), i64::from(h));
+    if w <= 0 {
+        return;
+    }
+    for (from, raw) in (0i64..).zip(vals) {
+        let (row, col) = (from / w, from % w);
+        if row >= h {
+            return;
+        }
+        let (gid, flip) = decode_gid(raw);
+        let lx = i64::from(start_x) + col - i64::from(ctx.left);
+        let ly = i64::from(start_y) + row - i64::from(ctx.top);
+        if lx < 0 || ly < 0 || lx >= i64::from(ctx.width) || ly >= i64::from(ctx.height) {
             continue;
         }
-        if let Ok(v) = part.parse::<u32>() {
-            vals.push(v);
-        }
-    }
-    for row in 0..h {
-        for col in 0..w {
-            let from = (row * w + col) as usize;
-            if from >= vals.len() {
-                continue;
-            }
-            let (gid, flip) = decode_gid(vals[from]);
-            let x = start_x + col;
-            let y = start_y + row;
-            let lx = x - ctx.left;
-            let ly = y - ctx.top;
-            if lx < 0 || ly < 0 || lx >= ctx.width || ly >= ctx.height {
-                continue;
-            }
-            let to = (ly * ctx.width + lx) as usize;
-            if to < layer.gids.len() {
-                layer.gids[to] = gid;
-                layer.flips[to] = flip;
-            }
+        let to = (ly * i64::from(ctx.width) + lx) as usize;
+        if to < layer.gids.len() {
+            layer.gids[to] = gid;
+            layer.flips[to] = flip;
         }
     }
 }
@@ -2906,32 +2912,6 @@ fn place_bytes(
     layer: &mut TileMapLayer,
     ctx: &LayerBuildCtx,
 ) {
-    if w <= 0 || h <= 0 {
-        return;
-    }
-    let mut vals = Vec::with_capacity((w as usize) * (h as usize));
-    for chunk in bytes.chunks_exact(4) {
-        vals.push(u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]));
-    }
-    for row in 0..h {
-        for col in 0..w {
-            let from = (row * w + col) as usize;
-            if from >= vals.len() {
-                continue;
-            }
-            let (gid, flip) = decode_gid(vals[from]);
-            let x = start_x + col;
-            let y = start_y + row;
-            let lx = x - ctx.left;
-            let ly = y - ctx.top;
-            if lx < 0 || ly < 0 || lx >= ctx.width || ly >= ctx.height {
-                continue;
-            }
-            let to = (ly * ctx.width + lx) as usize;
-            if to < layer.gids.len() {
-                layer.gids[to] = gid;
-                layer.flips[to] = flip;
-            }
-        }
-    }
+    let vals = bytes.as_chunks::<4>().0.iter().map(|chunk| u32::from_le_bytes(*chunk));
+    place_tiles(vals, start_x, start_y, w, h, layer, ctx);
 }

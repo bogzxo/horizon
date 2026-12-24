@@ -463,6 +463,10 @@ impl<'a> File<'a> {
             .as_ref()
             .map(|view| Rows::new(self, view, offset, count, width, component))
             .transpose()?;
+        // Zeros take no room in the file, but there is one for each vertex or key, and those do.
+        if rows.is_none() && count > self.buffers.iter().map(|buffer| buffer.len()).sum() {
+            return Err("an accessor without a buffer view has more elements than the file has bytes".into());
+        }
         let sparse = match &accessor.sparse {
             None => None,
             Some(sparse) => {
