@@ -1173,6 +1173,63 @@ fn the_higher_layer_of_ground_wins() {
     });
 }
 
+/// One repeat of a picture is the same as the next, unless the layer changes its colour or moves its pictures about.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn nobody_sees_the_ground_repeat() {
+    Rig::each(module_path!(), "nobody_sees_the_ground_repeat", |mut rig| {
+        let map = map_handle(512, MapKind::Color, 0);
+        let ramps = |level: u32, x: u32, y: u32| {
+            let last = (511 >> level).max(1);
+            [(255 * x / last) as u8, (255 * y / last) as u8, 128, 255]
+        };
+        give(&mut rig, vec![(map, painted(512, ramps))]);
+        let down = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+        let mut look = |variation: f32, scatter: f32| {
+            let mut shape = upright_square();
+            shape.normals = vec![Vec3::Z; 4];
+            let mut scene = Scene::new(&[shape]);
+            scene.materials = vec![
+                GpuMaterial { shader_class: CLASS_GROUND, reserved: [1.0, -1.0, -1.0, -1.0], ..Default::default() },
+                GpuMaterial {
+                    base_color: [1.0; 4],
+                    base_color_map: map.into(),
+                    roughness: 1.0,
+                    uv_scale: [1.0; 2],
+                    flags: MATERIAL_TRIPLANAR,
+                    reserved: [0.0, 0.0, variation, scatter],
+                    ..Default::default()
+                },
+            ];
+            scene.instance_materials = vec![0];
+            scene.add(BIN_OPAQUE, 0, Vec3::NEG_Y * 2.0, down, Vec3::new(40.0, 40.0, 1.0));
+            everything_first(&mut scene);
+            let mut loaded = rig.load(&scene);
+            // 25 pixels for a metre, which is one repeat.
+            let mut view = flat_view(24.0, [600, 600]);
+            view.camera.rotation = down;
+            let image = shade(&mut rig, &mut loaded, &view);
+            let places = (0..575 * 575).map(|i| (i % 575, i / 575));
+            places.map(|(x, y)| [(x, y), (x + 25, y)].map(|(x, y)| image.color[image.at(x, y)].truncate())).collect::<Vec<_>>()
+        };
+        let (plain, changed, moved) = (look(0.0, 0.0), look(1.0, 0.0), look(0.0, 1.0));
+        let others = |of: &[[Vec3; 2]]| {
+            of.iter().filter(|[a, b]| (*a - *b).abs().max_element() > 0.03).count() as f32 / of.len() as f32
+        };
+        let middle = |of: &[[Vec3; 2]]| of.iter().map(|[a, _]| *a).sum::<Vec3>() / of.len() as f32;
+        assert!(others(&plain) < 0.01, "{}: {}", rig.name, others(&plain));
+        assert!(others(&moved) > 0.5, "{}: {}", rig.name, others(&moved));
+        // Neither makes the ground brighter or darker as a whole.
+        for of in [&changed, &moved] {
+            assert!((middle(of) / middle(&plain) - 1.0).abs().max_element() < 0.12, "{}: {} {}", rig.name, middle(of), middle(&plain));
+        }
+        // Blue is the same everywhere in the picture, so it shows the change alone.
+        let blues = changed.iter().map(|[a, _]| a.z / plain[0][0].z);
+        let (least, most) = blues.fold((9.0f32, 0.0f32), |(least, most), v| (least.min(v), most.max(v)));
+        assert!((0.5..0.9).contains(&least) && (1.1..1.5).contains(&most), "{}: {least} to {most}", rig.name);
+    });
+}
+
 /// Where each point was a frame ago, in 64 bits.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
