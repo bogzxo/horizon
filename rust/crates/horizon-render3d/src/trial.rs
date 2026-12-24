@@ -112,6 +112,13 @@ pub static FADE: Switch = Switch::new(
     0.25,
     "",
 );
+pub static FOLLOW: Switch = Switch::new(
+    "follow",
+    "Light that never rests, as the sun of a day that passes. 1 draws the probes by the camera more often and lets it in evenly",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "",
+);
 pub static WIND_STRENGTH: Switch =
     Switch::new("wind_strength", "The wind is this many times as strong as the scene says", [0.0, 3.0, 0.05], 1.0, "");
 pub static WIND_TREMBLE: Switch =
@@ -130,7 +137,7 @@ pub static GUST_TURN: Switch =
     Switch::new("gust_turn", "Degrees by which the wind goes another way in some places, at most", [0.0, 45.0, 1.0], 28.0, "");
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 17] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &FADE, &WIND_STRENGTH,
+pub static ALL: [&Switch; 18] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &FADE, &FOLLOW, &WIND_STRENGTH,
     &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN];
 
 /// Goes up with each change after which shaders have to be compiled again.

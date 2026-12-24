@@ -12,23 +12,39 @@ use crate::sky::bind;
 const STEP: f64 = 0.2;
 /// Frames that ease after the last new light. By then less than 1 % of the way is left, which the last one takes at once.
 const LAST: u32 = 32;
+/// The step for light that comes every so many frames is this through their number. With less it would lag behind more, and with
+/// more it would be seen to stop between two of them.
+const EVEN: f64 = 3.0;
+/// A smaller step is lost in the numbers of the picture, which have eleven bits.
+const SLOWEST: f64 = 0.02;
 
 /// How far the light that is shown is behind.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Behind(u32);
+pub struct Behind {
+    /// Frames that still ease.
+    left: u32,
+    /// The part of the way in each of them.
+    step: f64,
+}
 
 impl Behind {
     /// There is new light. `at_once` when nobody has seen the old one.
     pub fn new_light(&mut self, at_once: bool) {
-        self.0 = if at_once { 1 } else { LAST };
+        (self.left, self.step) = (if at_once { 1 } else { LAST }, STEP);
+    }
+    /// While light never rests, each probe has new light only every so many frames. It comes in over all of them then, or it
+    /// would be seen to go in steps.
+    pub fn takes(&mut self, frames: u32) {
+        self.step = (EVEN / f64::from(frames.max(1))).clamp(SLOWEST, STEP);
+        self.left = (f64::from(LAST) * STEP / self.step).ceil() as u32;
     }
     pub fn is_there(self) -> bool {
-        self.0 == 0
+        self.left == 0
     }
     /// The part of the way for this frame.
     fn step(&mut self) -> Option<f64> {
-        let step = if self.0 == 1 { 1.0 } else { STEP };
-        self.0 = self.0.checked_sub(1)?;
+        let step = if self.left == 1 { 1.0 } else { self.step };
+        self.left = self.left.checked_sub(1)?;
         Some(step)
     }
 }
@@ -140,5 +156,34 @@ mod tests {
         assert!(steps[..24].iter().sum::<f64>() > 0.95, "{steps:?}");
         behind.new_light(true);
         assert_eq!((behind.step(), behind.step()), (Some(1.0), None));
+    }
+
+    /// The sun of a day that passes, whose light a probe sees only every hundred frames.
+    #[test]
+    fn light_that_never_rests_comes_in_evenly() {
+        let speeds = |evenly: bool| {
+            let mut behind = Behind::default();
+            let (mut found, mut between, mut shown) = (0.0, 0.0, 0.0);
+            let mut speeds = vec![];
+            for frame in 0..1000 {
+                if frame % 100 == 0 {
+                    found = f64::from(frame);
+                }
+                // Some probe has new light in every frame.
+                behind.new_light(false);
+                if evenly {
+                    behind.takes(100);
+                }
+                let (step, before) = (behind.step().unwrap(), shown);
+                between += (found - between) * step;
+                shown += (between - shown) * step;
+                speeds.push(shown - before);
+            }
+            let [low, high] = [f64::min, f64::max].map(|pick| speeds[600..].iter().copied().reduce(pick).unwrap());
+            (low, high)
+        };
+        let ((_, jumps), (low, high)) = (speeds(false), speeds(true));
+        assert!(jumps > 7.0, "{jumps}");
+        assert!(low > 0.4 && high < 1.6, "{low} to {high}");
     }
 }
