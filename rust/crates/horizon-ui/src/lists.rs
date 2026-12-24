@@ -2027,6 +2027,9 @@ impl<T: AsRef<str> + 'static> Dropdown<T> {
 }
 
 impl<T: AsRef<str> + 'static> Widget for Dropdown<T> {
+    fn opens_with_arrows(&self) -> bool {
+        !self.is_open()
+    }
     /// Only the open list scrolls, and only when it has more entries than its popup shows; a closed dropdown is
     /// just a box in the way.
     fn accepts_scroll(&self) -> bool {
@@ -2225,6 +2228,7 @@ impl<T: AsRef<str> + 'static> Widget for Dropdown<T> {
                         ctx.consume();
                         ctx.redraw();
                     }
+                    DropdownOutcome::None if self.keeps(*key) => ctx.consume(),
                     DropdownOutcome::None => {
                         if self.is_open() && *key == Key::Backspace && !self.filter().is_empty() {
                             let mut f = self.filter().to_owned();

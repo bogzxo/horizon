@@ -212,6 +212,9 @@ impl<W: Widget> Widget for Styled<W> {
     fn popup_overlay(&self) -> bool {
         self.inner.popup_overlay()
     }
+    fn opens_with_arrows(&self) -> bool {
+        self.inner.opens_with_arrows()
+    }
     fn overlay_hit_bounds(&self, bounds: Rect, viewport: Rect) -> Option<Rect> {
         self.inner.overlay_hit_bounds(bounds, viewport)
     }

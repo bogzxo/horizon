@@ -21,9 +21,12 @@ use crate::{Filter, Physics3D};
 const APART: u32 = 72;
 /// No figure has more parts.
 pub const MOST_PARTS: usize = 32;
-/// Metres a second below which a part counts as lying still, and seconds after which all of them do.
-const SLOW: f32 = 0.12;
+/// A figure lies still when for so many seconds no part has gone further than so many metres or turned by more than so many
+/// radians. How fast one is doesn't count: where a limb is wedged in, its joint and what it lies on push it to and fro
+/// without end, too little to be seen.
 const REST: f32 = 0.5;
+const NEAR: f32 = 0.03;
+const TURN: f32 = 0.2;
 /// How fast a part turns to where its muscles want it, in radians a second for each radian, and at most.
 const PULL: f32 = 14.0;
 const PULL_MOST: f32 = 12.0;
@@ -95,8 +98,9 @@ pub struct Ragdoll {
     /// From 0 for limp to 1, and how each part shall be turned, as seen from its parent.
     strength: f32,
     wanted: Vec<Quat>,
-    /// Seconds for which it has been lying still.
+    /// Seconds for which it has been lying still, and where the parts were at the beginning of it.
     calm: f32,
+    lay: Vec<(Vec3, Quat)>,
 }
 
 impl Ragdoll {
@@ -284,12 +288,18 @@ impl State {
     /// After a step: sees who lies still, and takes the characters along.
     pub fn watch_ragdolls(&mut self, dt: f32) {
         for ragdoll in self.ragdolls.values_mut() {
-            let rests = |part: &Part| {
-                self.sim.bodies.get(part.body).is_none_or(|body| {
-                    body.is_sleeping() || vec3(body.linvel()).length() < SLOW && vec3(body.angvel()).length() < SLOW * 8.0
-                })
+            let bodies = ragdoll.parts.iter().filter_map(|part| self.sim.bodies.get(part.body));
+            let places = bodies.map(|body| (vec3(body.center_of_mass()), quat(*body.rotation())));
+            let is_there = |(now, lay): ((Vec3, Quat), &(Vec3, Quat))| {
+                now.0.distance_squared(lay.0) < NEAR * NEAR && now.1.angle_between(lay.1) < TURN
             };
-            ragdoll.calm = if ragdoll.parts.iter().all(rests) { ragdoll.calm + dt } else { 0.0 };
+            if ragdoll.lay.len() == ragdoll.parts.len() && places.clone().zip(&ragdoll.lay).all(is_there) {
+                ragdoll.calm += dt;
+            } else {
+                ragdoll.lay.clear();
+                ragdoll.lay.extend(places);
+                ragdoll.calm = 0.0;
+            }
         }
         self.follow_ragdolls();
     }

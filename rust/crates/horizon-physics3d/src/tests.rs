@@ -1439,6 +1439,34 @@ fn a_chain_of_balls_hangs_together_and_goes_on_after_a_snapshot() {
     assert!(scene.physics.take_problems().iter().any(|problem| problem.message.contains("Link1")));
 }
 
+#[test]
+fn a_figure_that_only_trembles_lies_still() {
+    let mut scene = Scene::default();
+    scene.ground();
+    let figure = scene.entity("figure", at(Vec3::ZERO));
+    scene.physics.set_ragdoll(figure, &pole(None, Vec3::ZERO));
+    for tick in 0..60 {
+        scene.step();
+        assert!(!scene.physics.ragdoll_rests(figure), "it falls in tick {tick}");
+    }
+    for _ in 0..240 {
+        scene.step();
+    }
+    let mut parts = vec![];
+    scene.physics.ragdoll(figure, &mut parts);
+    let is_last = |body: &rapier3d::dynamics::RigidBody| {
+        body.is_dynamic() && crate::convert::vec3(body.translation()).distance(parts[2].position) < 0.02
+    };
+    let last = scene.physics.state().sim.bodies.iter().find(|(_, body)| is_last(body)).unwrap().0;
+    // One part is pushed to and fro, by less than a centimetre, but fast.
+    for tick in 0..60 {
+        let way = if tick % 2 == 0 { Vec3::X } else { Vec3::NEG_X };
+        scene.physics.state_mut().sim.bodies[last].set_linvel(crate::convert::vector(way * 0.4), true);
+        scene.step();
+    }
+    assert!(scene.physics.ragdoll_rests(figure));
+}
+
 /// A pole of three parts that stands on one end, a metre and a half high.
 fn pole(carrier: Option<EntityId>, feet: Vec3) -> Ragdoll3DSetup {
     let part = |number: u8| RagdollPart3D {

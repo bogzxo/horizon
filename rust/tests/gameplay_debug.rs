@@ -431,7 +431,7 @@ fn a_fault_shows_where_it_is_and_then_ends_the_scripts() {
     assert!(game.host.fault().is_some() && !game.host.is_stopped());
 }
 
-/// Whoever doesn't want to stop at faults has the game go on as without a debugger.
+/// Whoever doesn't want to stop at faults has the game go on without the call that failed.
 #[test]
 fn a_fault_passes_a_debugger_that_does_not_want_it() {
     let mut game = Game::new(true);
@@ -440,9 +440,15 @@ fn a_fault_passes_a_debugger_that_does_not_want_it() {
     game.host.reload_scripts(&mut game.world, &[ScriptSource::new("scripts/Game.hor", source)]).unwrap();
     game.attach();
     game.ask("setExceptionBreakpoints", json!({"filters":[]}));
-    let mut faults = (0..6).filter_map(|_| game.host.step(&mut game.world, DT, &TickInput::default()).err());
-    assert_eq!(faults.next().map(|fault| fault.hook), Some("on tick"));
-    assert!(!game.host.is_stopped() && game.host.fault().is_some());
+    let mut said = String::new();
+    for _ in 0..30 {
+        game.host.step(&mut game.world, DT, &TickInput::default()).unwrap();
+        assert!(!game.host.is_stopped() && game.host.fault().is_none());
+        said += &game.host.take_output();
+    }
+    // It is said once, with its place.
+    let place = format!("scripts/Game.hor:{}: ", game.line("this.seen +="));
+    assert_eq!(said.matches(&place).count(), 1, "{said}");
 }
 
 /// Two entities have the script. The debugger hears which of them stands still.
