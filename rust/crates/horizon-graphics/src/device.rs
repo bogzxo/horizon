@@ -259,7 +259,10 @@ impl GraphicsDevice {
     ) -> Result<(Self, Caps3D), GraphicsError> {
         let mut adapter = Self::adapter(instance, surface).await?;
         let supported = adapter.limits();
-        let mut caps = Caps3D::offered(adapter.features(), &supported).and(wanted);
+        let info = adapter.get_info();
+        let mut caps = Caps3D::offered(adapter.features(), &supported)
+            .that_work_on(info.backend, info.device_type)
+            .and(wanted);
         if caps != Caps3D::default() {
             let limits = caps.limits(required_limits(&supported), &supported);
             let experimental = if caps.mesh_shaders {

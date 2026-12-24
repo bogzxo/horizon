@@ -1,6 +1,7 @@
 //! Which texture is in which layer of the renderer's twelve arrays, and how large it is there.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -75,7 +76,8 @@ struct Entry {
 struct Loading {
     id: CookId,
     size: usize,
-    item: Arc<WorkItem>,
+    /// Whose end says that no answer will come any more. In a browser one always comes.
+    item: Option<Arc<WorkItem>>,
     result: Loaded,
     bytes: u64,
 }
@@ -147,6 +149,8 @@ impl Layers {
 /// Every texture is there in full, unless there is a [`budget`](Self::set_budget). Then each starts small and gets as
 /// large as somebody [`sees`](Self::see) it.
 pub struct TextureSet {
+    /// Browsers load without it.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     work: Arc<WorkScheduler>,
     most_layers: u32,
     entries: HashMap<CookId, Entry>,
@@ -301,7 +305,7 @@ impl TextureSet {
                 return true;
             }
             // In this order: a job that has ended has left its result, unless it panicked.
-            let ended = !item.is_active();
+            let ended = item.as_ref().is_some_and(|item| !item.is_active());
             let result = match locked(result).take() {
                 Some(result) => result,
                 None if ended => Err(CookFailure::Stopped),
@@ -457,7 +461,6 @@ impl TextureSet {
     }
 
     fn load_next(&mut self) {
-        static LOADS: AtomicU64 = AtomicU64::new(0);
         while let Some(id) = self.waiting.front().copied() {
             let Some((entry, place)) = self.entries.get(&id).and_then(|entry| Some((entry, entry.coming?))) else {
                 self.waiting.pop_front();
@@ -473,14 +476,27 @@ impl TextureSet {
             self.waiting.pop_front();
             let (file, result) = (entry.file.clone(), Loaded::default());
             let into = result.clone();
-            let title = format!("Loading {}", file.name);
             let bc7 = self.bc7;
-            let load = move |_| {
-                *locked(&into) = Some(if bc7 { file.load_bc7_from(SIZES[size]) } else { file.load_from(SIZES[size]) });
-                Ok(())
+            #[cfg(target_arch = "wasm32")]
+            let item = {
+                wasm_bindgen_futures::spawn_local(async move {
+                    let came = file.fetch(bc7, SIZES[size]).await;
+                    *locked(&into) = Some(came);
+                });
+                None
             };
-            let key = format!("texture-{}", LOADS.fetch_add(1, Ordering::Relaxed));
-            let item = self.work.start(key, title, load, None, false);
+            #[cfg(not(target_arch = "wasm32"))]
+            let item = {
+                static LOADS: AtomicU64 = AtomicU64::new(0);
+                let title = format!("Loading {}", file.name);
+                let load = move |_| {
+                    let size = SIZES[size];
+                    *locked(&into) = Some(if bc7 { file.load_bc7_from(size) } else { file.load_from(size) });
+                    Ok(())
+                };
+                let key = format!("texture-{}", LOADS.fetch_add(1, Ordering::Relaxed));
+                Some(self.work.start(key, title, load, None, false))
+            };
             self.loading.push(Loading { id, size, item, result, bytes });
         }
     }

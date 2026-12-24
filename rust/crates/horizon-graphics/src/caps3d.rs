@@ -107,6 +107,13 @@ impl Caps3D {
         }
     }
 
+    /// Without what an adapter names but can't do. The software adapter of Chrome and Edge 159 takes textures in BC7 and
+    /// BC5 without an error and reads every one of them as black. Without blocks a page unpacks them itself.
+    pub fn that_work_on(mut self, backend: wgpu::Backend, kind: wgpu::DeviceType) -> Self {
+        self.bc &= backend != wgpu::Backend::BrowserWebGpu || kind != wgpu::DeviceType::Cpu;
+        self
+    }
+
     /// What both have.
     pub fn and(self, other: Self) -> Self {
         Self {
@@ -206,6 +213,15 @@ mod tests {
             max_storage_buffers_per_shader_stage: 64,
             ..Limits::default().using_recommended_minimum_mesh_shader_values()
         }
+    }
+
+    #[test]
+    fn a_software_adapter_of_a_browser_gets_no_blocks() {
+        use wgpu::{Backend, DeviceType};
+        let bc = |backend, kind| Caps3D::ALL.that_work_on(backend, kind).bc;
+        assert!(!bc(Backend::BrowserWebGpu, DeviceType::Cpu));
+        assert!(bc(Backend::BrowserWebGpu, DeviceType::Other));
+        assert!(bc(Backend::Dx12, DeviceType::Cpu) && bc(Backend::Vulkan, DeviceType::DiscreteGpu));
     }
 
     #[test]

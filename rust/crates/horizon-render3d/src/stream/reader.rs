@@ -1,6 +1,7 @@
+use std::io;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use horizon_nanite::MeshAsset;
+use horizon_nanite::{Landing, MeshAsset};
 use horizon_nanite::format::page_is_sound;
 use horizon_nanite::gpu::PAGE_BYTES;
 
@@ -35,6 +36,9 @@ impl Reader {
         let block = self.blocks.pop().unwrap_or_else(|| vec![0; PAGE_BYTES].into());
         let asset = asset.clone();
         let running = Running { inbox: self.inbox.clone(), read, block, fault: Some(Fault::Unreadable) };
+        if asset.is_remote() {
+            return asset.clone().fetch_page(read.local, Box::new(Remote { running, asset }));
+        }
         jobs.start(Box::new(move || {
             // Moves the whole value in. A closure takes single fields otherwise, and those don't report.
             let mut running = running;
@@ -82,10 +86,29 @@ impl Drop for Running {
     }
 }
 
+/// A page on its way over the network.
+struct Remote {
+    running: Running,
+    asset: Arc<dyn MeshAsset>,
+}
+
+impl Landing for Remote {
+    fn block(&mut self) -> &mut [u8] {
+        &mut self.running.block
+    }
+
+    fn landed(mut self: Box<Self>, read: io::Result<()>) -> bool {
+        // The file is whole where it came from, so a page that was damaged on its way is worth another try later.
+        let sound = read.is_ok() && page_is_sound(&*self.asset, self.running.read.local, &self.running.block);
+        if sound {
+            self.running.fault = None;
+        }
+        sound
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use std::io;
-
     use horizon_nanite::fixtures::three_levels;
     use horizon_nanite::gpu::{GpuBvhNode, GpuClusterHeader, HMeshHeader, HMeshPage};
     use horizon_nanite::{Coarsest, NaniteMesh, PageSource};
@@ -164,6 +187,71 @@ mod tests {
             assert_eq!(arrival.fault, fault);
             assert_eq!(arrival.block[..4], whole.page_words(1)[0].to_le_bytes());
         }
+    }
+
+    /// Keeps what was asked for until somebody answers.
+    struct Far(NaniteMesh, Mutex<Vec<(u32, Box<dyn Landing>)>>);
+    impl PageSource for Far {
+        fn read_page(&self, _: u32, _: &mut [u8]) -> io::Result<()> {
+            panic!("nobody can wait for it")
+        }
+        fn is_remote(&self) -> bool {
+            true
+        }
+        fn fetch_page(&self, page: u32, into: Box<dyn Landing>) {
+            self.1.lock().unwrap().push((page, into));
+        }
+    }
+    impl MeshAsset for Far {
+        fn header(&self) -> &HMeshHeader {
+            self.0.header()
+        }
+        fn clusters(&self) -> &[GpuClusterHeader] {
+            self.0.clusters()
+        }
+        fn bvh(&self) -> &[GpuBvhNode] {
+            self.0.bvh()
+        }
+        fn pages(&self) -> &[HMeshPage] {
+            self.0.pages()
+        }
+        fn page_parents(&self) -> &[u32] {
+            self.0.page_parents()
+        }
+        fn coarsest(&self) -> Option<Coarsest<'_>> {
+            self.0.coarsest()
+        }
+    }
+
+    #[test]
+    fn a_page_from_the_network_arrives_later_and_is_asked_for_again_if_it_does_not() {
+        let far = Arc::new(Far(three_levels(), Mutex::default()));
+        let asset: Arc<dyn MeshAsset> = far.clone();
+        let (mut reader, mut arrived) = (Reader::default(), vec![]);
+        for ticket in 0..4 {
+            reader.start(&Now, &asset, Read { page: 9, mesh: 0, local: 1, ticket });
+        }
+        reader.arrived(&mut arrived);
+        assert!(arrived.is_empty());
+        let mut asked = std::mem::take(&mut *far.1.lock().unwrap()).into_iter();
+        let mut next = || {
+            let (page, mut into) = asked.next().unwrap();
+            far.0.read_page(page, into.block()).unwrap();
+            into
+        };
+        assert!(next().landed(Ok(())));
+        let mut damaged = next();
+        damaged.block()[100] ^= 1;
+        assert!(!damaged.landed(Ok(())), "whoever fetched it has to know that it was no good");
+        assert!(!next().landed(Err(io::ErrorKind::ConnectionReset.into())));
+        // Nobody will answer this one.
+        drop(next());
+        reader.arrived(&mut arrived);
+        let faults: Vec<_> = arrived.iter().map(|arrival| (arrival.ticket, arrival.fault)).collect();
+        // None of them counts as damaged, or it would never be asked for again.
+        let later = Some(Fault::Unreadable);
+        assert_eq!(faults, [(0, None), (1, later), (2, later), (3, later)]);
+        assert!(page_is_sound(&*asset, 1, &arrived[0].block));
     }
 
     #[test]

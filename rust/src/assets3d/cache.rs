@@ -7,16 +7,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
-use twox_hash::XxHash3_64;
-
+use super::key::checksum;
 use super::service::{Live, locked};
 use super::{CookFailure, CookId};
 use crate::desktop::{DiskStorage, StorageBackend};
-use crate::render3d::nanite::{BUILDER_VERSION, CookOptions, HMESH_VERSION};
-
-/// Goes up when the same source gives another record, triangle mesh or texture than before. The cooker of the
-/// meshes has a number of its own, [`BUILDER_VERSION`].
-const SERVICE_VERSION: u32 = 3;
 
 /// The form that a kind of file is written in is a part of its name, and a file that is written differently gets another
 /// number here. Programs of several versions share a cache. Each finds its own files there and leaves those of the others
@@ -26,52 +20,8 @@ const SERVICE_VERSION: u32 = 3;
 /// The record of a model also gets another number when more is read from the same file, as with the bones since 3.
 pub const RECORD: &str = "record 3";
 pub const LIGHT: &str = "light 2";
-/// See [`RECORD`]. A texture in blocks lies beside its picture, with its number in the extension.
-pub const BC7: &str = "2.bc7";
-pub const BC5: &str = "2.bc5";
-
-/// Collects what goes into a cooked file. Every part has its length in front, so parts cannot run together.
-pub struct Key(blake3::Hasher);
-
-impl Key {
-    pub fn new(kind: &str) -> Self {
-        Self(blake3::Hasher::new()).part(kind.as_bytes()).number(SERVICE_VERSION)
-    }
-
-    pub fn part(mut self, bytes: &[u8]) -> Self {
-        self.0.update(&(bytes.len() as u64).to_le_bytes());
-        self.0.update(bytes);
-        self
-    }
-
-    pub fn number(self, number: u32) -> Self {
-        self.part(&number.to_le_bytes())
-    }
-
-    /// The cooked file cannot tell with which options it was made, so its name has to.
-    pub fn cooker(self, options: &CookOptions) -> Self {
-        // Nothing is made with `sdf_resolution` yet, and until then it must not cook a mesh twice.
-        let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant } = options;
-        self.number(BUILDER_VERSION)
-            .number(HMESH_VERSION)
-            .number(collision_error.to_bits())
-            .number(min_grid_step.to_bits())
-            .number(plant.map_or(0, |plant| plant.number()))
-    }
-
-    pub fn finish(self) -> CookId {
-        CookId(self.0.finalize().into())
-    }
-}
-
 pub fn digest(bytes: &[u8]) -> CookId {
     CookId(blake3::hash(bytes).into())
-}
-
-/// A checksum for what is read back from the cache. It finds what a disk did to a file, and doesn't protect from anybody who
-/// wants to change one.
-pub fn checksum(bytes: &[u8]) -> [u8; 8] {
-    XxHash3_64::oneshot(bytes).to_le_bytes()
 }
 
 /// Puts the checksum behind the content of a file.
