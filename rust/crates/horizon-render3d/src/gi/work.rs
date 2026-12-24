@@ -52,6 +52,9 @@ const BESIDE: Vec3 = Vec3::new(0.0031, 0.0047, 0.0023);
 const PAGES: u64 = 128;
 /// Probes that get their first light together. The room around the camera has to be among the first.
 const GROUP: u32 = 96;
+/// Probes that are drawn before all others, once and in a few frames. They say how bright it is around the camera, and until they do
+/// a closed room is as bright as if it had no roof, on a slow computer for many seconds.
+const FIRST_FEW: usize = 32;
 /// Rounds of the first group before the next one begins.
 const FIRST_ROUNDS: u8 = 3;
 /// Rounds after which the next group begins in any case. Something that moves all the time has probes drawn again without an end.
@@ -403,6 +406,8 @@ pub struct Work {
     is_listed: bool,
     /// The first group of probes has its light. The next one begins in the same frame.
     first_group: bool,
+    /// The [`FIRST_FEW`] have their turn.
+    first_few: bool,
     /// The probes around the camera have had the rounds that they begin with.
     near_ones: bool,
     /// Rounds with light since the scene is seen, as long as it is starting.
@@ -518,6 +523,7 @@ impl Work {
             open: vec![],
             is_listed: false,
             first_group: false,
+            first_few: false,
             near_ones: false,
             seen_rounds: 0,
             elsewhere: false,
@@ -584,7 +590,7 @@ impl Work {
     /// that has gone to and fro only once is half as bright as it gets in a room with bright walls. All others wait until
     /// nobody is dark. Behind a cover it matters more that no wall is black when it comes off.
     fn begins(&self) -> u8 {
-        match (self.starting, self.covered || self.near_ones || self.seen_rounds >= LONGEST_ROUNDS) {
+        match (self.starting, self.covered || self.first_few || self.near_ones || self.seen_rounds >= LONGEST_ROUNDS) {
             (false, _) => 0,
             (true, false) => ROUNDS - FIRST_ROUNDS,
             (true, true) => ROUNDS,
@@ -806,6 +812,7 @@ impl Work {
         }
         if carried.is_empty() {
             (self.unsaved, self.first_group, self.near_ones, self.lamps_come) = (0, false, false, false);
+            self.first_few = false;
             (self.elsewhere, self.seen_rounds) = (false, 0);
             self.seen.environment = light_of(&world.environment);
             self.seen.lights.clone_from(&world.lights);
@@ -1339,8 +1346,9 @@ impl Work {
         if !self.starting || self.probes.iter().any(|probe| !probe.waits && (probe.is_new() || probe.lit && probe.is_next(false, enough))) {
             return;
         }
+        let begun = self.probes.iter().any(|probe| !probe.waits);
         // After a file that wasn't finished the next group is the first one that is chosen by this camera.
-        self.first_group |= self.probes.iter().any(|probe| !probe.waits) && !std::mem::take(&mut self.elsewhere);
+        self.first_group |= begun && !std::mem::take(&mut self.first_few) && !std::mem::take(&mut self.elsewhere);
         self.near_ones |= self.first_group && !self.covered;
         self.think_of_the_rest(gpu, passes, world);
         let (Some(field), Some(view)) = (&passes.gi.field, world.views.first()) else { return };
@@ -1356,7 +1364,9 @@ impl Work {
         }
         // Each round waits a few frames for its last answers. With many faces a frame those are most of a small group's time. A
         // cover comes off after a while, and what is near the camera must have light by then.
+        self.first_few = !begun;
         let group = if view.covered { GROUP * 2 } else { GROUP.max(faces * 4) } as usize;
+        let group = if self.first_few { FIRST_FEW } else { group };
         if waiting.len() > group {
             waiting.select_nth_unstable_by(group, |a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.cmp(&b.2)));
             waiting.truncate(group);
