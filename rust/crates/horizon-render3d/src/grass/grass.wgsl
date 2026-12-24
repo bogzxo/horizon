@@ -67,8 +67,8 @@ fn sample_at(at: vec2<i32>) -> vec3<f32> {
     let s = samples[p.y * field.size.x + p.x];
     return vec3<f32>(field.low + f32(s & 0xffffu) / 65535.0 * field.range, f32((s >> 16u) & 255u) / 255.0, 1.0 - f32(s >> 24u) / 255.0);
 }
-/// How much grass a place has that is so steep, by the height of its normal: all of it up to 55 degrees and none from 70 on.
-fn grows(up: f32) -> f32 { return smoothstep(0.34, 0.57, up); }
+/// How much grass a place has that is so steep, by the height of its normal: all of it up to 45 degrees and none from 60 on.
+fn grows(up: f32) -> f32 { return smoothstep(0.5, 0.707, up); }
 /// The ground at a place of the world. Outside of the map nothing grows.
 fn ground(place: vec2<f32>) -> Ground {
     let at = (place - field.origin) / field.spacing;
