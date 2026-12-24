@@ -91,7 +91,9 @@ pub(crate) fn has_unit_of(value: &Doc, ty: Option<&str>) -> Result<(), String> {
         Doc::Measure(_, unit) if units.contains(unit) => Ok(()),
         Doc::Number(_) if matches!(ty, "length") || units.is_empty() => Ok(()),
         Doc::Number(_) => Err(format!("this is {what}, so write {}{}", write_value(value), units[0].ending())),
-        Doc::Measure(..) => Err(format!("this is {what}, and {} is not", write_value(value))),
+        Doc::Measure(..) | Doc::String(_) | Doc::Bool(_) | Doc::Vector(_) => {
+            Err(format!("this is {what}, and {} is not", write_value(value)))
+        }
         _ => Ok(()),
     }
 }
