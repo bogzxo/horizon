@@ -1188,7 +1188,7 @@ impl Extractor3D {
         let is_block = !matches!(slot.shape, Shape::Mesh(_));
         let rides = std::mem::replace(&mut slot.rides, is_block && hangs_on_a_body(walk.world, entity));
         let (version, ready) = slot.mesh.map_or((NONE, None), |mesh| self.meshes.get(mesh));
-        let same = slot.overrides.iter().eq(entity.components::<Material3D>())
+        let same = slot.overrides.iter().eq(entity.enabled_components::<Material3D>())
             && GroundLook::is_of(slot.ground.as_deref(), entity);
         let since = std::mem::replace(&mut slot.texture_version, self.textures.version);
         let retouched = since != self.textures.version
@@ -1200,7 +1200,7 @@ impl Extractor3D {
             let old_textures = slot.textures.take();
             if !same {
                 slot.overrides.clear();
-                slot.overrides.extend(entity.components::<Material3D>().cloned());
+                slot.overrides.extend(entity.enabled_components::<Material3D>().cloned());
                 slot.ground = GroundLook::of(entity).map(Box::new);
                 if slot.ground.is_some()
                     && let Some(fault) = Ground3D::fault(entity)
