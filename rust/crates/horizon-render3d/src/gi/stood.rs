@@ -150,6 +150,12 @@ pub fn all(world: &RenderWorld3D, shapes: &[Shape]) -> Vec<Known> {
                 look = mixed(look, bytemuck::bytes_of(&material.base_color));
                 look = mixed(look, bytemuck::bytes_of(&material.emissive));
                 look = mixed(look, bytemuck::bytes_of(&material.reserved));
+                if material.shader_class == CLASS_GROUND {
+                    // Where the mask lies, and how hard its edges are.
+                    let mask = [material.clearcoat, material.clearcoat_roughness, material.metallic];
+                    look = mixed(look, bytemuck::bytes_of(&mask));
+                    look = mixed(look, bytemuck::bytes_of(&material.uv_scale));
+                }
             }
         }
         Some(Known { center: ball.center.into(), radius: ball.radius, look })
@@ -204,6 +210,33 @@ mod tests {
     fn ball(x: f32) -> Ball {
         Ball { center: Vec3::new(x + 2.0, 0.0, 0.0), radius: 1.0 }
     }
+    #[test]
+    fn ground_is_the_same_whatever_numbers_its_layers_have() {
+        let (mut world, shapes, _) = stage();
+        let colored = |red: f32| GpuMaterial { base_color: [red, 0.0, 0.0, 1.0], ..Default::default() };
+        let ground = |base: f32, red: f32, size: f32| GpuMaterial {
+            shader_class: CLASS_GROUND,
+            uv_scale: [size; 2],
+            reserved: [base, red, -1.0, -1.0],
+            ..Default::default()
+        };
+        let mut looks = |ground: GpuMaterial, others: [GpuMaterial; 3]| {
+            world.materials = vec![ground];
+            world.materials.extend(others);
+            let whole = Thing::of(&world.instances[0], &world, &shapes).look;
+            (all(&world, &shapes)[0].look, whole)
+        };
+        let first = looks(ground(1.0, 2.0, 0.1), [colored(0.1), colored(0.2), colored(0.3)]);
+        assert_eq!(first, looks(ground(3.0, 1.0, 0.1), [colored(0.2), colored(0.7), colored(0.1)]));
+        for other in [
+            looks(ground(1.0, 2.0, 0.2), [colored(0.1), colored(0.2), colored(0.3)]),
+            looks(ground(1.0, 2.0, 0.1), [colored(0.1), colored(0.4), colored(0.3)]),
+            looks(ground(2.0, 1.0, 0.1), [colored(0.1), colored(0.2), colored(0.3)]),
+        ] {
+            assert!(other.0 != first.0 && other.1 != first.1, "another mask, another colour, another order");
+        }
+    }
+
     fn stage() -> (RenderWorld3D, [Shape; 1], Stood) {
         let mut world = RenderWorld3D::default();
         world.instances = [0.0, 10.0, 20.0].map(thing).to_vec();
