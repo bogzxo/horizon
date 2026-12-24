@@ -43,19 +43,54 @@ pub const GAME_LAYER: GpuLayer = GpuLayer(0);
 
 /// Lets a program with a window start a 3D scene without standing still while the renderer is made, which can take
 /// seconds. Put it among `GameEngine::resources`: the engine then holds the game at its first moment and shows that
-/// it is loading, until the renderer has drawn the scene, and takes this away again.
+/// it is loading, until the renderer has drawn the scene with all its meshes and textures, and takes this away again.
 ///
 /// Not for an engine without a window, where nothing is ever drawn.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StartWithRenderer3D {
     /// For how many seconds the game was held so far.
     pub(crate) held: f32,
+    /// For how many of them there was a picture that lacked something although nothing was being loaded any more.
+    unfinished: f32,
+    /// How many meshes and textures were still to come, and for how many seconds none of them has.
+    left: (usize, usize),
+    stuck: f32,
+    /// The most pages of geometry the renderer has held.
+    pages: u32,
 }
 
 impl StartWithRenderer3D {
-    /// After this many seconds the game goes on without a picture. A computer that can't draw 3D would otherwise
-    /// never start it.
+    /// After this many seconds in which nothing more was loaded the game goes on without a picture. A computer that
+    /// can't draw 3D would otherwise never start it.
     pub(crate) const LONGEST: f32 = 60.0;
+    /// So long a picture that lacks something stays hidden once every mesh and texture is loaded, counted from the last
+    /// page of geometry that arrived. A scene that is larger than the memory of the card never gets everything.
+    const LONGEST_UNFINISHED: f32 = 10.0;
+
+    /// Whether the game goes on waiting, `elapsed` seconds after it was asked the last time. `left` is how many meshes
+    /// and textures are still to come, `pages` how many pages of geometry the renderer holds.
+    pub(crate) fn waits(
+        &mut self,
+        drawn: bool,
+        left: (usize, usize),
+        pages: u32,
+        whole: bool,
+        elapsed: f32,
+    ) -> bool {
+        self.held += elapsed;
+        // Only more pages than ever count. In a memory that is too small one page drives out another for ever.
+        if left != self.left || pages > self.pages {
+            (self.stuck, self.unfinished) = (0.0, 0.0);
+            (self.left, self.pages) = (left, self.pages.max(pages));
+            return !(drawn && whole);
+        }
+        self.stuck += elapsed;
+        // On a slow or busy computer loading alone takes longer than that, and half a street is worse than a wait.
+        if drawn && left == (0, 0) {
+            self.unfinished += elapsed;
+        }
+        !(drawn && whole) && self.unfinished <= Self::LONGEST_UNFINISHED && self.stuck <= Self::LONGEST
+    }
 }
 
 /// How an engine draws its 3D scenes. Among `GameEngine::resources`, and the default without it.

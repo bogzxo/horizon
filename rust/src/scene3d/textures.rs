@@ -397,10 +397,15 @@ impl TextureTable {
     }
 
     pub fn is_loading(&self) -> bool {
+        self.loading() > 0
+    }
+
+    /// How many textures aren't there at all yet, or still the old ones.
+    pub fn loading(&self) -> usize {
         let cooking =
-            |named: &Named| named.users > 0 && !named.failed && (named.current.is_none() || named.next.is_some());
-        let files = self.set.as_ref().map_or(!self.files.is_empty(), TextureSet::is_loading);
-        files || self.named.iter().any(cooking)
+            |named: &&Named| named.users > 0 && !named.failed && (named.current.is_none() || named.next.is_some());
+        let files = self.set.as_ref().map_or(self.files.len(), TextureSet::loading);
+        files + self.named.iter().filter(cooking).count()
     }
 
     /// Layers that each of the renderer's arrays has to have.

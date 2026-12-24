@@ -2242,12 +2242,15 @@ impl GameEngine {
         });
         #[cfg(feature = "nanite")]
         if waits {
+            // A scene that still lacks something is drawn already, and nobody should see it so. A fade covers it itself.
+            if self.scenes.fade.is_none() {
+                frame.ui_canvas.fill_rect(frame.viewport, self.config.clear_color);
+            }
+            if self.waits_noticeably() {
+                let progress = crate::loading::ScreenProgress { fraction: 0.0, indeterminate: true };
+                crate::loading::screen::draw_bar(&mut frame.ui_canvas, frame.viewport, progress, self.runtime);
+            }
             self.scenes.commands.request_redraw_after(Duration::from_millis(16));
-        }
-        #[cfg(feature = "nanite")]
-        if waits && self.waits_noticeably() {
-            let progress = crate::loading::ScreenProgress { fraction: 0.0, indeterminate: true };
-            crate::loading::screen::draw_bar(&mut frame.ui_canvas, frame.viewport, progress, self.runtime);
         }
         self.after_draw(dt, waits);
         if let Some(after) = frame.wake_after {
@@ -2311,16 +2314,26 @@ impl GameEngine {
         let Some(i) = self.layer_in_3d() else {
             return false;
         };
-        let scene3d = &self.scenes.layers[i].scene3d;
-        let drawn = scene3d.was_drawn() && !scene3d.is_loading_models();
+        let scene = &self.scenes.layers[i].scene3d;
+        let (drawn, left, whole) = (scene.was_drawn(), scene.left_to_load(), scene.is_whole());
+        let [pages, missing] = scene.pages();
         let start = self.resources.get_or_default::<StartWithRenderer3D>();
-        start.held += elapsed;
-        if drawn || start.held > StartWithRenderer3D::LONGEST {
+        let waits = start.waits(drawn, left, pages, whole, elapsed);
+        if !waits {
+            // Who sees half a scene, or a loading picture for a minute, finds here what was missing.
+            let (held, (meshes, textures)) = (start.held, left);
+            if drawn && whole {
+                crate::core::log_info!("[Startup] the 3D scene was held for {held:.1} s and is shown whole.");
+            } else {
+                crate::core::log_warning!(
+                    "The 3D scene is shown although it isn't whole after {held:.1} s. The renderer {}, {meshes} meshes and {textures} textures are still being loaded, and it lacks {missing} pages of geometry and holds {pages}.",
+                    if drawn { "has drawn it" } else { "hasn't drawn it" },
+                );
+            }
             self.resources.remove::<StartWithRenderer3D>();
             self.scenes.starts_with_3d = true;
-            return false;
         }
-        true
+        waits
     }
 
     /// Going to another scene is mostly over before a bar would mean anything.
