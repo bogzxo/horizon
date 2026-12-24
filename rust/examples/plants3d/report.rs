@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 use horizon::render3d::frame::FRAME;
 
 use crate::stage::{Frame, Stage};
+use crate::turns::{Turn, middle};
 use crate::world::World;
 
 /// The rows of the table in section 5 of the foliage plan, each with the renderer's steps that belong to it.
@@ -53,6 +54,18 @@ fn spread<T: Copy + PartialOrd>(values: impl Iterator<Item = T>) -> Option<(T, T
     let mut values: Vec<T> = values.collect();
     values.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
     Some((*values.get(values.len() / 2)?, *values.last()?))
+}
+
+/// The middle one of the frames for each number.
+pub fn turn(frames: &[Frame]) -> Turn {
+    let timed = || frames.iter().filter_map(|frame| frame.ms.as_ref());
+    let steps = FRAME.iter().enumerate().map(|(at, step)| (step.name(), middle(timed().map(|ms| ms[at] as f32).collect())));
+    Turn {
+        frame: None,
+        card: middle(timed().map(|ms| ms.iter().sum::<f64>() as f32).collect()),
+        processor: middle(frames.iter().map(|frame| frame.cpu_ms.iter().sum::<f64>() as f32).collect()),
+        steps: steps.collect(),
+    }
 }
 
 /// The median over the frames of what the steps of a row took, or why there is no number.

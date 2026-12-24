@@ -8,6 +8,9 @@
 //! that shows when the detail changes under a moving camera, and fails if there is one. `levels` needs no GPU and says
 //! what each shape costs at which distance, or each model of `model=<file>`, where `#` and a name pick a part.
 //!
+//! With `trials=list.txt` a `report` is a table instead: what settings of the engine's switches save on the path, each in turns
+//! with the first one of the list, and how far the picture of the first view is from that one's, see [`turns`].
+//!
 //! Settings: `bare` for a report without pictures, `scene=meadow|forest|street|all`, `project=<the Bistro show folder>` for the street,
 //! `size=2560x1440`, `frames=1200`, `wind=0.4` from 0 to 1, `gi=sky|probes` (without it, probes if the show has boxes of them),
 //! `preset=low|balanced|high` (also as `HORIZON_PRESET`), `parts` for the parts of a tree near by, `vulkan`,
@@ -25,6 +28,9 @@ mod report;
 mod show;
 #[cfg(feature = "nanite")]
 mod stage;
+#[cfg(feature = "nanite")]
+#[path = "../show3d/turns.rs"]
+mod turns;
 #[cfg(feature = "nanite")]
 #[path = "../show3d/volumes.rs"]
 #[allow(dead_code)]
@@ -55,7 +61,8 @@ mod run {
     use horizon::render3d::nanite::gpu::CLUSTER_BRICKS;
 
     use crate::Outcome;
-    use crate::stage::{Options, Stage};
+    use crate::stage::{Frame, Options, Stage};
+    use crate::turns::{Trial, turns};
     use crate::world::{self, SECONDS, Sizes, Source, World};
 
     #[derive(PartialEq)]
@@ -75,6 +82,7 @@ mod run {
         scene: String,
         frames: u32,
         bare: bool,
+        trials: Option<String>,
         models: Vec<String>,
         options: Options,
         sizes: Sizes,
@@ -99,6 +107,7 @@ mod run {
             scene: "all".into(),
             frames: 1200,
             bare: false,
+            trials: None,
             models: vec![],
             options: Options {
                 vulkan: false,
@@ -116,6 +125,7 @@ mod run {
                 None if arg == "vulkan" => settings.options.vulkan = true,
                 None if arg == "bare" => settings.bare = true,
                 None if arg == "parts" => settings.options.parts = true,
+                Some(("trials", file)) => settings.trials = Some(file.into()),
                 Some(("preset", name)) => settings.options.preset = Some(name.into()),
                 Some(("software", pixels)) => settings.options.software = Some(pixels.parse()?),
                 Some(("plants", path)) => settings.plants = Some(path.into()),
@@ -307,8 +317,34 @@ mod run {
         Ok(good)
     }
 
+    /// The frames of the path.
+    fn path(stage: &mut Stage, scene: &World, frames: u32) -> Outcome<Vec<Frame>> {
+        stage.jump(scene, 0.0);
+        stage.settle()?;
+        (0..frames).map(|number| stage.step(scene, SECONDS * number as f32 / (frames - 1) as f32)).collect()
+    }
+
+    /// What the settings of a list save on the path, and how far they change the first view.
+    fn trials(stage: &mut Stage, scene: &World, name: &str, list: &[Trial], settings: &Settings) -> Outcome<()> {
+        let ending = stage.backend.to_lowercase();
+        let mut first = true;
+        let table = turns::<Box<dyn std::error::Error>>(&format!("{ending} {name}"), list, |one, wanted| {
+            let turn = crate::report::turn(&path(stage, scene, settings.frames)?);
+            let Some((view, time)) = scene.views.first().filter(|_| wanted) else { return Ok((turn, None)) };
+            let picture = shot(stage, scene, *time)?;
+            if first || one.name != list[0].name {
+                save(&settings.out.join(format!("{name}_{view}_{}_{ending}.png", one.name)), &picture)?;
+            }
+            first = false;
+            Ok((turn, Some(picture.1)))
+        })?;
+        print!("{table}");
+        Ok(())
+    }
+
     pub fn main() -> Outcome<()> {
         let settings = settings()?;
+        let list = settings.trials.as_deref().map(crate::turns::read).transpose()?;
         if settings.command == Command::Levels && !settings.models.is_empty() {
             let source = |model: &String| {
                 let (folder, file) = model.rsplit_once(['/', '\\']).unwrap_or((".", model));
@@ -338,14 +374,12 @@ mod run {
                 stepping += usize::from(!steps(&mut stage, &scene, name, &settings.out)?);
                 continue;
             }
+            if let Some(list) = list.as_ref().filter(|_| settings.command == Command::Report) {
+                trials(&mut stage, &scene, name, list, &settings)?;
+                continue;
+            }
             if settings.command == Command::Report {
-                stage.jump(&scene, 0.0);
-                stage.settle()?;
-                let mut frames = vec![];
-                for number in 0..settings.frames {
-                    let time = SECONDS * number as f32 / (settings.frames - 1) as f32;
-                    frames.push(stage.step(&scene, time)?);
-                }
+                let frames = path(&mut stage, &scene, settings.frames)?;
                 let text = crate::report::write(&stage, &scene, settings.options.size, settings.options.wind, &frames);
                 print!("{text}");
                 std::fs::write(settings.out.join(format!("report_{name}.txt")), text)?;

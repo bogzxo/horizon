@@ -394,11 +394,17 @@ impl Stage {
 
     /// Draws a frame and waits for it. Milliseconds, with what the processor does for it.
     pub fn frame_ms(&mut self) -> Outcome<f64> {
+        Ok(self.frame_parts()?[0])
+    }
+
+    /// The same, and then only what the processor does until the card has the frame.
+    pub fn frame_parts(&mut self) -> Outcome<[f64; 2]> {
         let start = Instant::now();
         let encoder = self.record();
         self.device.submit(encoder);
+        let handed_over = start.elapsed();
         self.device.device.poll(wgpu::PollType::wait_indefinitely())?;
-        Ok(start.elapsed().as_secs_f64() * 1e3)
+        Ok([start.elapsed(), handed_over].map(|time| time.as_secs_f64() * 1e3))
     }
 
     /// The middle and the slowest of 60 frames of a still camera.
@@ -701,12 +707,18 @@ impl Stage {
         Ok(Clusters { picture: ids.iter().zip(&normals).map(pixel).collect(), drawn })
     }
 
-    /// Milliseconds of so many frames in a row, from the start to the end of each, and then of each step on the GPU in as
-    /// many more, see `is_piece` too. The timestamps cost a little, so the frames come without them.
-    pub fn frames_and_steps(&mut self, frames: usize) -> Outcome<(Vec<f64>, Vec<(&'static str, Vec<f32>)>)> {
+    /// Lets the wind and the places within a pixel begin anew, so that pictures so many frames later can be compared.
+    pub fn start_over(&mut self) {
+        self.still = 0;
+        self.world.wind.time = 0.0;
+    }
+
+    /// Milliseconds of so many frames in a row, and then of each step on the GPU in as many more. The timestamps cost a
+    /// little, so the frames come without them.
+    pub fn frames_and_steps(&mut self, frames: usize) -> Outcome<Times> {
         // The first ones only raise the GPU's clock, and the numbers of a step are some frames old.
         const FIRST: usize = 30;
-        let whole = (0..frames + FIRST).map(|_| self.frame_ms()).collect::<Outcome<Vec<_>>>()?.split_off(FIRST);
+        let parts = (0..frames + FIRST).map(|_| self.frame_parts()).collect::<Outcome<Vec<_>>>()?.split_off(FIRST);
         self.render.time_steps(true);
         let mut steps: Vec<(&'static str, Vec<f32>)> = vec![];
         for frame in 0..frames + FIRST {
@@ -719,7 +731,8 @@ impl Stage {
             }
         }
         self.render.time_steps(false);
-        Ok((whole, steps))
+        let part = |at: usize| parts.iter().map(|frame| frame[at]).collect();
+        Ok(Times { whole: part(0), processor: part(1), steps })
     }
 
     /// GPU time of each step, the lower quartile of 40 frames.
@@ -797,6 +810,15 @@ impl Stage {
         let bytes: Vec<u8> = self.buffer(&staging, 0, staging.size())?;
         Ok(bytes.chunks_exact(row as usize).flat_map(|r| bytemuck::pod_collect_to_vec::<u8, T>(&r[..used])).collect())
     }
+}
+
+/// Milliseconds of each of some frames.
+pub struct Times {
+    /// From the start to the end of the frame.
+    pub whole: Vec<f64>,
+    pub processor: Vec<f64>,
+    /// Of other frames than those above. See `is_piece` too.
+    pub steps: Vec<(&'static str, Vec<f32>)>,
 }
 
 /// Whether a name in `pass_times` is one of a piece, whose time is in that of its pass as well.

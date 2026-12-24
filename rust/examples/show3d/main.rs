@@ -41,8 +41,9 @@
 //! With `times=200` it draws as many frames of each camera as a window would, and says how long they and their steps take:
 //! the middle one, and the one that only 1 % are slower than. It saves no pictures.
 //!
-//! With `trials=list.txt` it goes through settings of the switches that the engine has for what is being tried, and says for each
-//! what the passes take and how far the picture is from that of the first one, see [`trials`].
+//! With `trials=list.txt` it goes through settings of the switches that the engine has for what is being tried, in turns with
+//! the first one, and says for each what it saves and how far its picture is from that of the first one, see [`turns`]. Together
+//! with `walk` and `while=` each goes the walk. `steps=450` makes a walk shorter, in fewer and larger steps.
 
 mod busy;
 mod moving;
@@ -51,6 +52,7 @@ mod shifting;
 mod stage;
 mod still;
 mod trials;
+mod turns;
 #[allow(dead_code)]
 mod volumes;
 mod walk;
@@ -89,6 +91,7 @@ struct Options {
     error: Option<f32>,
     times: Option<usize>,
     trials: Option<String>,
+    steps: Option<u32>,
     regions: Vec<Region>,
     film: bool,
     light: bool,
@@ -118,6 +121,7 @@ fn options() -> Outcome<Options> {
         error: None,
         times: None,
         trials: None,
+        steps: None,
         regions: vec![],
         film: false,
         light: false,
@@ -146,6 +150,7 @@ fn options() -> Outcome<Options> {
             Some(("error", pixels)) => options.error = Some(pixels.parse()?),
             Some(("times", count)) => options.times = Some(count.parse::<usize>()?.max(2)),
             Some(("trials", file)) => options.trials = Some(file.into()),
+            Some(("steps", count)) => options.steps = Some(count.parse::<u32>()?.max(100)),
             Some(("region", region)) => options.regions.push(Region::read(region)?),
             Some(("without", parts)) => options.parts = Parts::without(parts)?,
             Some(("samples", count)) => options.samples = count.parse::<u32>()?.max(1),
@@ -164,9 +169,12 @@ fn options() -> Outcome<Options> {
 
 fn main() -> Outcome<()> {
     let options = options()?;
-    let show = Show::read(&options.project.join(&options.show))?;
+    let mut show = Show::read(&options.project.join(&options.show))?;
+    if let (Some(walk), Some(steps)) = (&mut show.walk, options.steps) {
+        walk.steps = steps;
+    }
     std::fs::create_dir_all(&options.pictures)?;
-    let trials = options.trials.as_deref().map(trials::read).transpose()?;
+    let trials = options.trials.as_deref().map(turns::read).transpose()?;
     let start = Instant::now();
     if options.cook {
         let kitchen = stage::Kitchen::new(&options.project, &show)?;
@@ -183,9 +191,16 @@ fn main() -> Outcome<()> {
     let wanted = |name: &str| options.only.as_ref().is_none_or(|only| only == name);
     if options.walk {
         for light in show.lights.iter().filter(|light| wanted(&light.name)) {
-            match &options.shifting {
-                Some(what) => busy::busy(&mut stage, &show, light, &options, what)?,
-                None => walk(&mut stage, &show, light, &options)?,
+            match (&options.shifting, &trials) {
+                (Some(what), Some(list)) => {
+                    let title = format!("{} walk_{}_{what}", stage.name.to_lowercase(), light.name);
+                    let table = turns::turns::<Box<dyn std::error::Error>>(&title, list, |_, _| {
+                        Ok((busy::busy(&mut stage, &show, light, &options, what)?, None))
+                    })?;
+                    print!("{table}");
+                }
+                (Some(what), None) => drop(busy::busy(&mut stage, &show, light, &options, what)?),
+                (None, _) => walk(&mut stage, &show, light, &options)?,
             }
         }
         println!("{}", stage.memory());
@@ -274,7 +289,7 @@ fn times(stage: &mut Stage, name: &str, shot: &scene::Shot, light: &Light, optio
     stage.look(still::view_of(stage, shot, light, options), light);
     stage.settle()?;
     stage.like_a_window(Some(options.parts));
-    let (whole, steps) = stage.frames_and_steps(frames)?;
+    let stage::Times { whole, processor, steps } = stage.frames_and_steps(frames)?;
     stage.like_a_window(None);
     let show = |name: &str, mut times: Vec<f64>| {
         times.sort_by(f64::total_cmp);
@@ -283,6 +298,7 @@ fn times(stage: &mut Stage, name: &str, shot: &scene::Shot, light: &Light, optio
     };
     println!("{name}: {frames} frames, the middle one and the one that 1 % are slower than, in ms");
     show("whole frame", whole);
+    show("processor", processor);
     let count = steps.iter().map(|(_, times)| times.len()).max().unwrap_or(0);
     let every = steps.iter().filter(|(step, times)| times.len() == count && !stage::is_piece(step));
     let sum = |frame: usize| every.clone().map(|(_, times)| f64::from(times[frame])).sum();

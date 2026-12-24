@@ -6,7 +6,8 @@ use horizon::render3d::View3D;
 use horizon::render3d::nanite::gpu::INSTANCE_VISIBLE;
 
 use crate::scene::{Light, Show, view};
-use crate::stage::Stage;
+use crate::stage::{Stage, is_piece};
+use crate::turns::Turn;
 use crate::walk::Way;
 use crate::{Options, Outcome};
 
@@ -24,8 +25,9 @@ const TURN: u32 = 45;
 /// The first frames raise the GPU's clock, and the numbers of a pass are some frames old.
 const FIRST: usize = 30;
 
-/// Goes the walk twice in the same way, once for the frames and once for the passes, because timestamps cost a little.
-pub fn busy(stage: &mut Stage, show: &Show, light: &Light, options: &Options, what: &str) -> Outcome<()> {
+/// Goes the walk twice in the same way, once for the frames and once for the passes, because timestamps cost a little. The answer
+/// is the mean of all frames, since much of the work is in few of them.
+pub fn busy(stage: &mut Stage, show: &Show, light: &Light, options: &Options, what: &str) -> Outcome<Turn> {
     let walk = show.walk.as_ref().ok_or("the show has no walk")?;
     let way = walk.way();
     let eye = |step: u32| way.eye(step as f32 / walk.steps.max(1) as f32).ok_or("the walk goes nowhere");
@@ -82,7 +84,7 @@ pub fn busy(stage: &mut Stage, show: &Show, light: &Light, options: &Options, wh
                 stage.shift(&things, Vec3::new(side, 0.0, side * 0.5));
             }
             stage.shift_lamps(&lamps, Vec3::new(side, 0.0, side * 0.5));
-            let ms = stage.frame_ms()?;
+            let [ms, processor] = stage.frame_parts()?;
             if timed {
                 for (_, times) in &mut passes {
                     times.push(0.0);
@@ -100,6 +102,7 @@ pub fn busy(stage: &mut Stage, show: &Show, light: &Light, options: &Options, wh
                 let near = things.iter().filter(|number| place(stage, **number).0.distance(at) < NEAR).count();
                 frames.push(Frame {
                     ms,
+                    processor,
                     waiting: stage.shadows_waiting(),
                     near,
                     missing: drawn.missing,
@@ -129,7 +132,7 @@ pub fn busy(stage: &mut Stage, show: &Show, light: &Light, options: &Options, wh
     let mut lines = String::from("step,ms,shadows_waiting,things_near,pages_missing,overflow");
     passes.iter().for_each(|(name, _)| lines += &format!(",{name}"));
     for (step, frame) in frames.iter().enumerate() {
-        let Frame { ms, waiting, near, missing, overflow } = frame;
+        let Frame { ms, waiting, near, missing, overflow, .. } = frame;
         lines += &format!("\n{step},{ms:.3},{},{near},{missing},{overflow}", u32::from(*waiting));
         passes.iter().for_each(|(_, times)| lines += &format!(",{:.4}", times[step]));
     }
@@ -168,11 +171,19 @@ pub fn busy(stage: &mut Stage, show: &Show, light: &Light, options: &Options, wh
         count(|frame| frame.waiting),
         frames.len(),
     );
-    Ok(())
+    let mean = |times: &mut dyn Iterator<Item = f64>| times.skip(FIRST).sum::<f64>() as f32 / (frames.len() - FIRST) as f32;
+    let steps: Vec<_> = passes.iter().map(|(name, times)| (*name, mean(&mut times.iter().copied().map(f64::from)))).collect();
+    Ok(Turn {
+        frame: Some(mean(&mut frames.iter().map(|frame| frame.ms))),
+        card: steps.iter().filter(|(name, _)| !is_piece(name)).map(|(_, ms)| ms).sum(),
+        processor: mean(&mut frames.iter().map(|frame| frame.processor)),
+        steps,
+    })
 }
 
 struct Frame {
     ms: f64,
+    processor: f64,
     waiting: bool,
     near: usize,
     missing: u32,
