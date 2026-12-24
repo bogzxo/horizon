@@ -139,6 +139,8 @@ pub enum InputEvent {
     },
     Paste(String),
     Pointer(Pointer),
+    /// How far the mouse itself has moved, whatever the pointer did, for a game that holds the pointer. The UI hands its
+    /// widgets where the pointer is instead.
     MouseMotion(Vec2),
     Scroll(Scroll),
     Magnify(f32),
