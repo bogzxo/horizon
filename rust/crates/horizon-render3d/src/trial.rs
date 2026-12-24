@@ -338,7 +338,8 @@ pub fn set(text: &str) -> Result<(), String> {
         let (name, value) = one.split_once('=').ok_or_else(|| format!("`{one}` isn't a name and a number, as in `sight=1`"))?;
         let at = ALL.iter().position(|switch| switch.name == name.trim());
         let at = at.ok_or_else(|| format!("no switch is called `{}`. There are {}", name.trim(), names()))?;
-        wanted[at] = value.trim().parse().map_err(|_| format!("`{}` isn't a number, in `{one}`", value.trim()))?;
+        let number = value.trim().parse().ok().filter(|number: &f32| number.is_finite());
+        wanted[at] = number.ok_or_else(|| format!("`{}` isn't a number, in `{one}`", value.trim()))?;
     }
     ALL.iter().zip(wanted).for_each(|(switch, value)| switch.set(value));
     Ok(())
@@ -511,6 +512,15 @@ mod tests {
             }
             assert!(count > 0, "no shader has {}", switch.constant);
         }
+    }
+
+    /// A clamp lets one that is no number through, and a shader with it can't be compiled.
+    #[test]
+    fn what_is_no_number_is_refused() {
+        for text in ["sight=nan", "sight=inf", "sight=-inf", "sight=", "sight", "nothing=1"] {
+            assert!(set(text).is_err(), "{text}");
+        }
+        assert_eq!(SIGHT.get(), SIGHT.usual);
     }
 
     #[test]
