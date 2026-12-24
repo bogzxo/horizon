@@ -280,7 +280,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = 0u; i < LAMP_SUN_BITS; i++) {",
         "for (var probe = 0u; probe < 8u; probe++) {",
         "for (var way = 0u; way < 4u; way++) {",
-        "for (var out = 1.0; out < 3.5 && weight <= 0.0; out += 1.0) {",
+        "for (var attempt = 0u; attempt < 6u && weight <= 0.0; attempt++) {",
         // The renderer cuts the number of volumes to `MOST_VOLUMES`.
         "for (var i = 0u; i < probe_volumes.count && rest > 0.001; i++) {",
         // The faces of a probe have a fixed size.
