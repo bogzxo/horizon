@@ -431,6 +431,47 @@ fn a_fault_shows_where_it_is_and_then_ends_the_scripts() {
     assert!(game.host.fault().is_some() && !game.host.is_stopped());
 }
 
+/// Whoever doesn't want to stop at faults has the game go on as without a debugger.
+#[test]
+fn a_fault_passes_a_debugger_that_does_not_want_it() {
+    let mut game = Game::new(true);
+    let source = game.source.replace("this.seen += note(this.seen) % 7;", "this.seen += this.count / (4 - this.count);");
+    let source = source.replace("this.count = note(this.stride + this.begun);", "this.count = 0;");
+    game.host.reload_scripts(&mut game.world, &[ScriptSource::new("scripts/Game.hor", source)]).unwrap();
+    game.attach();
+    game.ask("setExceptionBreakpoints", json!({"filters":[]}));
+    let mut faults = (0..6).filter_map(|_| game.host.step(&mut game.world, DT, &TickInput::default()).err());
+    assert_eq!(faults.next().map(|fault| fault.hook), Some("on tick"));
+    assert!(!game.host.is_stopped() && game.host.fault().is_some());
+}
+
+/// Two entities have the script. The debugger hears which of them stands still.
+#[test]
+fn a_stop_says_whose_script_it_is() {
+    for in_space in [false, true] {
+        let mut game = Game::new(in_space);
+        game.attach();
+        game.breakpoints(&[game.line("me.at = me.at + ")]);
+        let mut whose = vec![];
+        for _ in 0..8 {
+            game.step();
+            if !game.host.is_stopped() {
+                continue;
+            }
+            let (entity, name) = game.host.stopped_in().expect("an entity");
+            assert_eq!(game.world.entity(entity).unwrap().name, name);
+            let stop = game.said.iter().rev().find(|m| m["event"] == "stopped").unwrap()["body"].clone();
+            assert_eq!((stop["entity"]["name"].as_str(), stop["text"].as_str()), (Some(name.as_str()), Some(format!("in {name}").as_str())));
+            assert_eq!(stop["entity"]["id"], (u64::from(entity.generation()) << 32) | entity.index() as u64);
+            assert_eq!(game.ask("threads", json!({}))["threads"][0]["name"], name.as_str());
+            whose.push(name);
+            game.ask("continue", json!({"threadId":1}));
+        }
+        assert!(whose.iter().any(|name| name == "Hero") && whose.iter().any(|name| name == "Lamp"), "{whose:?}");
+        assert!(game.host.stopped_in().is_none() || game.host.is_stopped());
+    }
+}
+
 /// Nobody is there any more who could let it go on.
 #[test]
 fn a_fault_after_the_debugger_left_does_not_stop_the_game() {

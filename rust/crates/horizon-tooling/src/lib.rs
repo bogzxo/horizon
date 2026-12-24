@@ -32,7 +32,8 @@ pub use bounded::{BoundedMap, BoundedQueue};
 pub use dap::{DapError, DapEvent, DapFailure, DapMessage, parse_dap_message};
 pub use dap_modules::{DebugModule, DebugModuleId, DebugModules, ModulesRefresh};
 pub use dap_session::{
-    AttachOptions, ConditionFailure, DebugAnswer, DebugBreakpoint, DebugClient, DebugEvaluation,
+    AttachOptions, ConditionFailure, DebugAnswer, DebugBreakpoint, DebugClient, DebugEntity,
+    DebugEvaluation,
     DebugEvent, DebugEventKind, DebugException, DebugFrame, DebugFunctionBreakpoint, DebugReply,
     DebugRequestId, DebugScope, DebugSource, DebugSourceContent, DebugState, DebugThread,
     DebugVariable, ExceptionFilter, FileBreakpointStatus, HitCondition, HitKind, LaunchOptions,

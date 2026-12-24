@@ -425,11 +425,47 @@ impl GameplayHost {
         self.stops.waits &= !guest.is_ready();
     }
 
+    /// The entity whose script a debugger has stopped, and what it's called. One that has no name goes by the type of
+    /// the script.
+    pub fn stopped_in(&self) -> Option<(EntityId, String)> {
+        let (id, entity) = self.stops.call.as_ref()?.owner?;
+        let script = || {
+            let made = self.stops.todo.iter().find_map(|todo| match todo {
+                Todo::Place(instance) if instance.id == id => Some(&**instance),
+                _ => None,
+            });
+            let instance = self.state.instance_index(id).map(|index| &self.state.instances[index]).or(made);
+            instance.map_or_else(|| "entity".to_owned(), |instance| instance.type_name.clone())
+        };
+        Some((entity, self.names.name(entity).map_or_else(script, str::to_owned)))
+    }
+
+    /// Several entities run the same script. So a message that one stopped says whose it is, and the thread has its
+    /// name as long as it stands still.
+    fn say_whose(&self, messages: &mut [Json]) {
+        let Some((entity, name)) = self.stopped_in() else { return };
+        for message in messages {
+            if message["event"] == "stopped" {
+                let body = &mut message["body"];
+                body["entity"] = json!({
+                    "id": (u64::from(entity.generation()) << 32) | entity.index() as u64,
+                    "name": name,
+                });
+                if body["text"].is_null() {
+                    body["text"] = json!(format!("in {name}"));
+                }
+            } else if message["command"] == "threads" && message["success"] == true {
+                message["body"]["threads"][0]["name"] = json!(name);
+            }
+        }
+    }
+
     /// What the debugger has to hear, in order: answers, and what happened meanwhile.
     pub fn take_debug_messages(&mut self) -> Vec<Json> {
         self.hear_debugger();
         self.stops.hear();
         let mut messages = std::mem::take(&mut self.stops.said);
+        self.say_whose(&mut messages);
         for message in &mut messages {
             self.stops.seq += 1;
             message["seq"] = json!(self.stops.seq);

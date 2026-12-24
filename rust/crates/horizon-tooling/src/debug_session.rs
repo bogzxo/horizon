@@ -18,6 +18,7 @@
 //! while let Some(happened) = session.take_event() { /* ... */ }
 //! ```
 
+use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -371,10 +372,10 @@ impl DebugSession {
             .with(|client, _| client.set_exception_breakpoints(filters))
     }
 
-    /// Which exception filters to break on when the session is configured, by id. Set before launch.
-    pub fn choose_exception_filters(&self, filters: Option<Vec<String>>) {
+    /// The exception filters to break on or not when the session is configured, by id. Set before launch.
+    pub fn choose_exception_filters(&self, choice: BTreeMap<String, bool>) {
         self.shared
-            .with(|client, _| client.choose_exception_filters(filters));
+            .with(|client, _| client.choose_exception_filters(choice));
     }
 
     /// Takes the next thing that happened, `None` when nothing has.

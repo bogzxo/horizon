@@ -123,7 +123,16 @@ impl Names {
     }
 
     fn parent(&self, id: EntityId) -> Option<EntityId> {
-        self.of.get(id.index())?.as_ref().filter(|known| known.id == id)?.parent
+        self.known(id)?.parent
+    }
+
+    fn known(&self, id: EntityId) -> Option<&Known> {
+        self.of.get(id.index())?.as_ref().filter(|known| known.id == id)
+    }
+
+    /// What the entity was called when it was looked at last. Nothing for one without a name.
+    pub fn name(&self, id: EntityId) -> Option<&str> {
+        Some(self.known(id)?.name.as_str()).filter(|name| !name.is_empty())
     }
 
     /// Whoever moves tells those above its old and its new place. So the way up may end at one that is told already,

@@ -13,7 +13,7 @@
 //! are. Lines are the editor's, counted from 0, the protocol's from 1 is this
 //! side's business.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 
 use serde_json::{Value, json};
@@ -188,6 +188,15 @@ pub struct DebugEvent {
     pub exit_code: i32,
     pub exception: Option<DebugException>,
     pub condition_failed: Option<ConditionFailure>,
+    /// Whose script it is, when a game stopped.
+    pub entity: Option<DebugEntity>,
+}
+
+/// An entity of a running game, with the number the game's bridge has for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DebugEntity {
+    pub id: u64,
+    pub name: String,
 }
 
 impl DebugEvent {
@@ -199,6 +208,7 @@ impl DebugEvent {
             exit_code: 0,
             exception: None,
             condition_failed: None,
+            entity: None,
         }
     }
 
@@ -531,6 +541,7 @@ struct StopContext {
     thread: i32,
     reason: String,
     text: Option<String>,
+    entity: Option<DebugEntity>,
     frames: Vec<DebugFrame>,
     breakpoint: Option<DebugBreakpoint>,
     failure: Option<ConditionFailure>,
@@ -651,7 +662,7 @@ pub struct DebugClient {
     placed_functions: Vec<DebugFunctionBreakpoint>,
     initial_functions: Vec<String>,
     exception_selection: HashSet<String>,
-    exception_choice: Option<Vec<String>>,
+    exception_choice: BTreeMap<String, bool>,
     // handshake
     request: Option<(String, Value)>,
     initial_breakpoints: Vec<(String, Vec<DebugBreakpoint>)>,
@@ -704,7 +715,7 @@ impl DebugClient {
             placed_functions: Vec::new(),
             initial_functions: Vec::new(),
             exception_selection: HashSet::new(),
-            exception_choice: None,
+            exception_choice: BTreeMap::new(),
             request: None,
             initial_breakpoints: Vec::new(),
             initialized_event: false,
@@ -797,10 +808,10 @@ impl DebugClient {
         self.exception_selection.contains(filter)
     }
 
-    /// Which exception filters to break on when the session is configured, by id; `None` for the
-    /// adapter's own defaults. Set before [`DebugClient::launch`].
-    pub fn choose_exception_filters(&mut self, filters: Option<Vec<String>>) {
-        self.exception_choice = filters;
+    /// The exception filters to break on or not when the session is configured, by id. One that
+    /// isn't among them is as the adapter has it. Set before [`DebugClient::launch`].
+    pub fn choose_exception_filters(&mut self, choice: BTreeMap<String, bool>) {
+        self.exception_choice = choice;
     }
 
     // -- what goes out and what comes back ---------------------------------------
@@ -1090,18 +1101,8 @@ impl DebugClient {
         if filters.is_empty() {
             return;
         }
-        let selected: Vec<String> = match &self.exception_choice {
-            Some(chosen) => filters
-                .iter()
-                .filter(|f| chosen.contains(&f.id))
-                .map(|f| f.id.clone())
-                .collect(),
-            None => filters
-                .iter()
-                .filter(|f| f.default)
-                .map(|f| f.id.clone())
-                .collect(),
-        };
+        let wanted = |f: &&ExceptionFilter| *self.exception_choice.get(&f.id).unwrap_or(&f.default);
+        let selected = filters.iter().filter(wanted).map(|f| f.id.clone()).collect();
         self.send_exception_filters(selected);
     }
 
@@ -1811,6 +1812,12 @@ impl DebugClient {
                     reason: text("reason").unwrap_or_else(|| "stopped".to_owned()),
                     // lldb-dap says what an exception was in the description and leaves the text out
                     text: text("text").or_else(|| text("description")),
+                    entity: body.and_then(|b| b.get("entity")).and_then(|entity| {
+                        Some(DebugEntity {
+                            id: entity.get("id")?.as_u64()?,
+                            name: entity.get("name")?.as_str()?.to_owned(),
+                        })
+                    }),
                     frames: Vec::new(),
                     breakpoint: None,
                     failure: None,
@@ -2381,6 +2388,7 @@ impl DebugClient {
         stopped.frames = context.frames;
         stopped.exception = exception;
         stopped.condition_failed = context.failure;
+        stopped.entity = context.entity;
         self.stopped_thread = context.thread;
         self.last_stopped = Some(stopped.clone());
         self.state = DebugState::Stopped;
@@ -2626,6 +2634,56 @@ mod tests {
             json!({"seq": 9, "type": "event", "event": "terminated"}),
         ));
         assert_eq!(client.state(), DebugState::Ended);
+    }
+
+    /// What was chosen for one adapter says nothing of the filters of another.
+    #[test]
+    fn a_filter_nobody_chose_is_as_the_adapter_has_it() {
+        let hello = json!({"supportsConfigurationDoneRequest": true, "exceptionBreakpointFilters": [
+            {"filter": "faults", "default": true}, {"filter": "all"}, {"filter": "thrown", "default": true},
+        ]});
+        for (choice, wanted) in [
+            (vec![], vec!["faults", "thrown"]),
+            (vec![("other", true)], vec!["faults", "thrown"]),
+            (vec![("faults", false), ("all", true)], vec!["all", "thrown"]),
+        ] {
+            let mut client = DebugClient::new();
+            client.choose_exception_filters(choice.into_iter().map(|(id, on)| (id.to_owned(), on)).collect());
+            client.attach(AttachOptions::new(0), Vec::new(), 0);
+            let (_, first) = asked(&mut client);
+            client.receive(said(json!({
+                "seq": 1, "type": "response", "request_seq": first, "command": "initialize", "success": true,
+                "body": hello,
+            })));
+            client.receive(said(json!({"seq": 2, "type": "event", "event": "initialized"})));
+            let sent = client.drain_outbox();
+            let set = sent.iter().find(|m| m.command.as_deref() == Some("setExceptionBreakpoints"));
+            let set = set.and_then(|m| m.arguments.clone()).expect("the filters");
+            assert_eq!(set["filters"], json!(wanted));
+        }
+    }
+
+    #[test]
+    fn a_stop_in_a_game_says_whose_script_it_is() {
+        let mut client = DebugClient::new();
+        client.attach(AttachOptions::new(0), Vec::new(), 0);
+        let (_, first) = asked(&mut client);
+        answer(&mut client, first, "initialize");
+        for (entity, wanted) in [
+            (json!({"id": 4_294_967_299_u64, "name": "Guard"}), Some((4_294_967_299, "Guard"))),
+            (Value::Null, None),
+        ] {
+            client.receive(said(json!({"seq": 2, "type": "event", "event": "stopped", "body": {
+                "reason": "breakpoint", "threadId": 1, "text": "in Guard", "entity": entity,
+            }})));
+            let (_, stack) = asked(&mut client);
+            answer(&mut client, stack, "stackTrace");
+            let event = std::iter::from_fn(|| client.take_event())
+                .find(|event| event.kind == DebugEventKind::Stopped)
+                .expect("the stop");
+            assert_eq!(event.text, "breakpoint, in Guard");
+            assert_eq!(event.entity.as_ref().map(|e| (e.id, e.name.as_str())), wanted);
+        }
     }
 
     #[test]
