@@ -453,7 +453,7 @@ mod tests {
                     continue;
                 }
                 let text = std::fs::read_to_string(&path).unwrap_or_default();
-                let text: String = text.split("#[cfg(test)]\nmod ").next().unwrap().split_whitespace().collect();
+                let text: String = text.split("\nmod tests {").next().unwrap().split_whitespace().collect();
                 for rest in text.split("world.resources.").skip(1) {
                     let Some((call, rest)) = rest.split_once("::<") else { continue };
                     if !call.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
