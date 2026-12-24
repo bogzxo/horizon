@@ -1407,7 +1407,17 @@ fn light_on_its_way_is_waited_for() {
 
         let files = Arc::new(Files::default());
         let mut published = start(files.clone());
-        let all = go(&mut published, 5_000);
+        // The lamp is a flame, which flickers for the publisher as well. So no probe keeps its light as that of a fixed lamp.
+        let color = published.world.lights[0].color;
+        let mut all = 0;
+        for frame in 0..5_000 {
+            published.world.lights[0].color = color.map(|c| c * if frame % 2 == 0 { 1.1 } else { 1.0 });
+            all += go(&mut published, 1);
+            if published.passes.gi.probes_left() == 0 {
+                break;
+            }
+        }
+        published.world.lights[0].color = color;
         // The first light of a probe takes 20 frames to come in.
         run(&rig, &mut published, 30);
         // The light, and the list of the lamps it was found with.

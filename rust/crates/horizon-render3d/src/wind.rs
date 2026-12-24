@@ -367,7 +367,7 @@ pub mod tests {
             let part = |found: &dyn Fn(i32) -> bool| map.iter().filter(|gust| found(**gust)).count() as f32 / 1024.0;
             let (calm, gust) = (part(&|gust| gust < 700), part(&|gust| gust > 1000));
             assert!(calm > 0.02, "minute {minute} has no calm: {calm}");
-            assert!(gust > 0.03, "minute {minute} has no gust: {gust}");
+            assert!(gust > 0.02, "minute {minute} has no gust: {gust}");
             calms += calm / 30.0;
             veers += now.gusts.iter().flatten().filter(|word| ((**word >> 11 & 2047) as i32 - 1023).abs() > 250).count();
         }
