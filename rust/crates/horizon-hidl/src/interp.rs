@@ -16,7 +16,7 @@ use std::{
 };
 
 use crate::{
-    Error, Value,
+    Error, FunctionHandle, Value,
     ast::{ArrayItem, Expr, FnDef, ObjectEntry, Pos, Site, Span, Stmt},
     host::{HostCall, HostData},
     library,
@@ -34,6 +34,32 @@ const MAX_CACHED_PROGRAMS: usize = 128;
 
 static NEXT_RUNTIME_ID: AtomicU64 = AtomicU64::new(1);
 
+/// As many functions or scopes as nobody minds.
+const FEW: usize = 64;
+
+/// The functions the host has handles of.
+#[derive(Default)]
+struct Registry {
+    functions: HashMap<u64, (Rc<Closure>, FunctionHandle)>,
+    /// Their numbers, by where they are.
+    numbers: HashMap<*const Closure, u64>,
+    next: u32,
+    /// How many there are when it is time to look for those whose handles are gone.
+    full: usize,
+}
+impl Registry {
+    /// Takes out the functions whose handles nobody has any more.
+    fn take_unused(&mut self) -> Vec<Rc<Closure>> {
+        let unused = self.functions.extract_if(|_, (_, handle)| Arc::strong_count(&handle.0) == 1);
+        let unused: Vec<_> = unused.map(|(_, (closure, _))| closure).collect();
+        for closure in &unused {
+            self.numbers.remove(&Rc::as_ptr(closure));
+        }
+        self.full = (self.functions.len() * 2).max(FEW);
+        unused
+    }
+}
+
 /// What lives as long as a runtime does.
 pub(crate) struct Core {
     pub id: u64,
@@ -41,7 +67,11 @@ pub(crate) struct Core {
     pub user: Env,
     pub defines: BTreeMap<String, String>,
     pub cache: HashMap<String, Arc<Vec<Stmt>>>,
-    pub registry: RefCell<Vec<Rc<Closure>>>,
+    registry: RefCell<Registry>,
+    /// The scopes that functions held on to when they had run.
+    kept: Vec<std::rc::Weak<Scope>>,
+    /// How many there are when it is time to look for those that only their own functions hold.
+    kept_full: usize,
     pub rng: u64,
     pub cancel: Option<Arc<AtomicBool>>,
     pub output: Option<Box<dyn FnMut(&str)>>,
@@ -73,7 +103,9 @@ impl Core {
             user,
             defines,
             cache: HashMap::new(),
-            registry: RefCell::new(Vec::new()),
+            registry: RefCell::default(),
+            kept: Vec::new(),
+            kept_full: FEW,
             rng: seed | 1,
             cancel: None,
             output: None,
@@ -98,17 +130,39 @@ impl Core {
         drop(gone);
     }
 
-    /// The handle a function is called by from the host later, the same function always gets the same one.
-    pub fn register(&self, closure: &Rc<Closure>) -> u64 {
+    /// A scope has run. It is emptied if nothing needs it, and otherwise looked at again later.
+    fn leave(&mut self, scope: &Env) {
+        if !let_go(scope) {
+            return;
+        }
+        self.kept.push(Rc::downgrade(scope));
+        if self.kept.len() >= self.kept_full {
+            self.kept.retain(|kept| kept.upgrade().is_some_and(|kept| let_go(&kept)));
+            self.kept_full = (self.kept.len() * 2).max(FEW);
+        }
+    }
+
+    /// The handle a function is called by from the host later. The same function gets the same one for as long as the
+    /// host has it.
+    pub fn register(&self, closure: &Rc<Closure>) -> FunctionHandle {
         let mut registry = self.registry.borrow_mut();
-        let index = match registry.iter().position(|c| Rc::ptr_eq(c, closure)) {
-            Some(i) => i,
-            None => {
-                registry.push(closure.clone());
-                registry.len() - 1
-            }
+        let known = registry.numbers.get(&Rc::as_ptr(closure)).copied();
+        if let Some((_, handle)) = known.and_then(|number| registry.functions.get(&number)) {
+            return handle.clone();
+        }
+        let unused = match registry.functions.len() >= registry.full {
+            true => registry.take_unused(),
+            false => Vec::new(),
         };
-        (self.id << 32) | index as u64
+        let number = (self.id << 32) | u64::from(registry.next);
+        registry.next = registry.next.wrapping_add(1);
+        let handle = FunctionHandle(Arc::new(number));
+        registry.numbers.insert(Rc::as_ptr(closure), number);
+        registry.functions.insert(number, (closure.clone(), handle.clone()));
+        // What they held is let go of once the registry isn't borrowed
+        drop(registry);
+        drop(unused);
+        handle
     }
 
     pub fn export(&self, v: &V) -> Value {
@@ -214,14 +268,9 @@ impl Core {
             .collect()
     }
 
-    pub fn closure_for(&self, handle: u64) -> Option<Rc<Closure>> {
-        if handle >> 32 != self.id {
-            return None;
-        }
-        self.registry
-            .borrow()
-            .get((handle & 0xFFFF_FFFF) as usize)
-            .cloned()
+    pub fn closure_for(&self, handle: &FunctionHandle) -> Option<Rc<Closure>> {
+        let registry = self.registry.borrow();
+        registry.functions.get(&handle.0).map(|(closure, _)| closure.clone())
     }
 
     /// The next of a stream of numbers from 0 up to 1 (xorshift, enough for a game's dice and no more).
@@ -230,6 +279,16 @@ impl Core {
         self.rng ^= self.rng >> 7;
         self.rng ^= self.rng << 17;
         (self.rng >> 11) as f64 / (1u64 << 53) as f64
+    }
+}
+
+/// The top scope and those that were kept hold their functions, which hold the scope.
+impl Drop for Core {
+    fn drop(&mut self) {
+        self.reset_user();
+        for scope in self.kept.drain(..).filter_map(|scope| scope.upgrade()) {
+            empty(&scope);
+        }
     }
 }
 
@@ -682,7 +741,9 @@ impl<'a> Interp<'a> {
             } else {
                 declare(&scope, var, item, false)?;
             }
-            result = self.exec_block(body, &scope)?;
+            let turn = self.exec_block(body, &scope);
+            self.core.leave(&scope);
+            result = turn?;
             if self.leave_loop()? {
                 break;
             }
@@ -1310,6 +1371,8 @@ impl<'a> Interp<'a> {
         self.depth -= 1;
         let returned = std::mem::replace(&mut self.returned, outer_returned);
         let flow = std::mem::replace(&mut self.flow, outer_flow);
+        // A function among what comes back still counts as held here
+        self.core.leave(&scope);
         let value = result?;
         Ok(if flow == Flow::Return {
             returned
@@ -1392,6 +1455,7 @@ impl<'a> Interp<'a> {
         for (name, slot) in scope.vars.borrow().iter() {
             module.insert(name, slot.value.clone());
         }
+        self.core.leave(&scope);
         Ok(V::obj(module))
     }
 }

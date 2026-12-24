@@ -4,7 +4,7 @@
 mod common;
 
 use common::*;
-use horizon_hidl::{Runtime, Value};
+use horizon_hidl::{HostData, HostMember, HostValue, Runtime, Value, host_ref};
 use std::{cell::RefCell, rc::Rc};
 
 // ---------------------------------------------------------------- values and operators
@@ -575,4 +575,64 @@ fn writer_leaves_functions_out() {
 fn to_text_in_scripts() {
     assert_eq!(text("to_text([1, 2, 3])"), "[1, 2, 3]");
     assert_eq!(text("to_text(vec(1, 2))"), "(1, 2)");
+}
+
+/// How many times a script still holds the host's value after `turn` ran, and that none is left with the runtime gone.
+fn held(source: &str, turns: usize) -> usize {
+    struct Thing;
+    impl HostValue for Thing {
+        fn type_name(&self) -> String {
+            "thing".into()
+        }
+        fn get(&mut self, _: &str) -> HostMember {
+            HostMember::Missing
+        }
+    }
+    let thing = host_ref(Thing);
+    let given = Rc::downgrade(&thing);
+    let mut runtime = Runtime::new();
+    runtime.define_live_function("held", move |_| Ok(HostData::Host(given.upgrade().unwrap())));
+    let nobody = |name: &str, _: &[Value]| Err(format!("nothing answers {name}"));
+    runtime.run(source, nobody).unwrap();
+    for _ in 0..turns {
+        runtime.call_global("turn", &[], nobody).unwrap();
+    }
+    let still = Rc::strong_count(&thing) - 1;
+    drop(runtime);
+    assert_eq!(Rc::strong_count(&thing), 1, "{source}");
+    still
+}
+
+#[test]
+fn a_function_made_in_a_call_goes_with_it() {
+    for source in [
+        "func turn() { let kept = held(); func inner() { return kept } inner() }",
+        "func turn() { let kept = held(); let all = [func() { return kept }, { f: func() { return kept } }]; all[0]() }",
+        "func turn() { for (i in [1, 2]) { let kept = held(); func inner() { return kept } inner() } }",
+    ] {
+        assert_eq!(held(source, 5), 0, "{source}");
+    }
+    // One that is still needed stays, and goes a while after it isn't.
+    let last = "let last = null; func turn() { let kept = held(); func inner() { return kept } last = inner }";
+    assert_eq!(held(last, 1), 1);
+    let still = held(last, 1000);
+    assert!(still < 200, "{still}");
+}
+
+#[test]
+fn a_function_the_host_let_go_of_is_forgotten() {
+    let nobody = |name: &str, _: &[Value]| Err(format!("nothing answers {name}"));
+    let mut runtime = Runtime::new();
+    runtime
+        .run("func add(n) { return func(m) { return n + m } }", nobody)
+        .unwrap();
+    let add = |runtime: &mut Runtime, n: f64| runtime.call_global("add", &[Value::Number(n)], nobody).unwrap();
+    let kept = add(&mut runtime, 1.0);
+    for n in 0..1000 {
+        let one = add(&mut runtime, f64::from(n));
+        assert_eq!(runtime.call(&one, &[Value::Number(2.0)], nobody).unwrap(), Value::Number(f64::from(n) + 2.0));
+    }
+    assert_eq!(runtime.call(&kept, &[Value::Number(2.0)], nobody).unwrap(), Value::Number(3.0));
+    // Another runtime doesn't take it for one of its own.
+    assert!(Runtime::new().call(&kept, &[], nobody).is_err());
 }
