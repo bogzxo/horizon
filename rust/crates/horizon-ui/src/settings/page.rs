@@ -275,6 +275,7 @@ pub(super) struct OpenDropdown {
     pub highlight: usize,
     /// The first option in the list's viewport, for a list longer than `DROPDOWN_ROWS`.
     pub first: usize,
+    pub(super) swipe: horizon_input::SwipeSteps,
 }
 
 /// How many options a dropdown shows before it scrolls.

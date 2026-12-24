@@ -300,6 +300,14 @@ fn union_rect(acc: Option<Rect>, r: Rect) -> Rect {
     }
 }
 
+/// How far a scroll moves a menu, 32 points for each notch of a wheel.
+fn menu_scroll(scroll: &horizon_input::Scroll, viewport: Rect) -> f32 {
+    match scroll.unit {
+        horizon_input::ScrollUnit::Lines => scroll.delta.y * 32.0,
+        _ => scroll.pixels(viewport.size()).y,
+    }
+}
+
 fn rect_contains(r: Rect, p: Vec2) -> bool {
     p.x >= r.x && p.x <= r.right() && p.y >= r.y && p.y <= r.bottom()
 }
@@ -1503,7 +1511,7 @@ impl Widget for MenuBar {
         let viewport = ctx.viewport;
         match &event.event {
             InputEvent::Scroll(scroll) if self.controller.state.is_open() => {
-                let step = -scroll.delta.y * 32.0;
+                let step = -menu_scroll(scroll, viewport);
                 if step.abs() > 0.01 {
                     self.popup_scroll = (self.popup_scroll + step).max(0.0);
                     ctx.consume();
@@ -3061,7 +3069,7 @@ impl Widget for ContextMenu {
         let (rect, rows) = self.layout(ctx.viewport);
         match &event.event {
             InputEvent::Scroll(scroll) => {
-                let step = -scroll.delta.y * 32.0;
+                let step = -menu_scroll(scroll, ctx.viewport);
                 if step.abs() > 0.01 {
                     self.scroll = (self.scroll + step).max(0.0);
                     ctx.consume();

@@ -4846,7 +4846,11 @@ impl Widget for CodeEditor {
                 }
                 let zooms = event.modifiers.control || event.modifiers.primary();
                 if zooms && !event.modifiers.alt && s.delta.y != 0.0 {
-                    self.zoom_by_wheel(ctx, bounds, font, s);
+                    if s.glides() {
+                        ctx.consume();
+                    } else {
+                        self.zoom_by_wheel(ctx, bounds, font, s);
+                    }
                     return;
                 }
                 let max = self.max_scroll(bounds, font);
@@ -4862,6 +4866,9 @@ impl Widget for CodeEditor {
                 let before = self.scroll.get();
                 match s.unit {
                     ScrollUnit::Pixels => {
+                        // Fingers never go quite straight. The text follows the way they mostly go, or it
+                        // sways sideways while it is scrolled.
+                        let px = if px.y.abs() >= px.x.abs() { Vec2::new(0.0, px.y) } else { Vec2::new(px.x, 0.0) };
                         let next_y = (before.y - px.y).clamp(0.0, max.y);
                         self.scroll_ease_y.set_offset(next_y, max.y);
                         let next_x = if self.word_wrap {

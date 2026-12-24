@@ -413,7 +413,8 @@ impl Widget for DrawingPanel {
                 }
             }
             InputEvent::Scroll(scroll) if self.pannable => {
-                if self.zoom_around(event.mouse, Self::WHEEL_STEP.powf(scroll.delta.y)) {
+                let notches = scroll.pixels(ctx.bounds.size()).y / horizon_input::NOTCH_POINTS;
+                if !scroll.glides() && self.zoom_around(event.mouse, Self::WHEEL_STEP.powf(notches)) {
                     ctx.emit(Action::Changed);
                     ctx.consume();
                     ctx.redraw();

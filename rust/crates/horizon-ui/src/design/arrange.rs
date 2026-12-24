@@ -707,7 +707,8 @@ impl Widget for ArrangeOverlay {
                 }
             }
             InputEvent::Scroll(scroll) => {
-                if self.scale_around(event.mouse, scroll.delta.y) {
+                let notches = scroll.pixels(ctx.bounds.size()).y / horizon_input::NOTCH_POINTS;
+                if !scroll.glides() && self.scale_around(event.mouse, notches) {
                     ctx.emit(Action::Changed);
                     ctx.consume();
                     ctx.redraw();

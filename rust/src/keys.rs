@@ -83,6 +83,21 @@ pub(crate) fn route_typed(typed: Typed<'_>, input: &mut InputState, time: f64) -
     false
 }
 
+fn scroll_phase(unit: ScrollUnit, phase: TouchPhase) -> ScrollPhase {
+    if unit == ScrollUnit::Lines {
+        return ScrollPhase::None;
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(phase) = crate::desktop::mac_frame::scroll_phase() {
+        return phase;
+    }
+    match phase {
+        TouchPhase::Started => ScrollPhase::MayBegin,
+        TouchPhase::Moved => ScrollPhase::Touching,
+        TouchPhase::Cancelled | TouchPhase::Ended => ScrollPhase::Released,
+    }
+}
+
 /// Pushes the input carried by `event` into `input`, stamped with `time`.
 /// Lifecycle events (close, resize, focus of the surface, files) are not input and
 /// return `Routed::default()` for the host to handle.
@@ -164,15 +179,7 @@ pub(crate) fn route_input(
                 Input::Scroll(Scroll {
                     delta,
                     unit,
-                    phase: if unit == ScrollUnit::Lines {
-                        ScrollPhase::None
-                    } else {
-                        match phase {
-                            TouchPhase::Started => ScrollPhase::MayBegin,
-                            TouchPhase::Moved => ScrollPhase::Touching,
-                            TouchPhase::Cancelled | TouchPhase::Ended => ScrollPhase::Released,
-                        }
-                    },
+                    phase: scroll_phase(unit, *phase),
                 }),
             )
         }

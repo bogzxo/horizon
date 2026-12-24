@@ -832,6 +832,7 @@ impl SettingsPage {
             setting: index,
             highlight,
             first: 0,
+            swipe: Default::default(),
         };
         reveal_highlight(&mut open, setting.choices.len());
         self.dropdown = Some(open);
@@ -843,6 +844,7 @@ impl SettingsPage {
             setting: open.setting,
             highlight: open.highlight,
             first: open.first,
+            swipe: open.swipe,
         });
         let options = self.dropdown_options(bounds);
         self.dropdown = was;
@@ -993,7 +995,11 @@ impl SettingsPage {
             if let Some(open) = self.dropdown.as_mut() {
                 let count = self.settings[open.setting].choices.len();
                 let row = 28.0 * self.zoom;
-                let steps = (delta.abs() / row).round().max(1.0) as usize;
+                let steps = if scroll.unit == horizon_input::ScrollUnit::Pixels {
+                    open.swipe.take(delta, row).unsigned_abs() as usize
+                } else {
+                    (delta.abs() / row).round().max(1.0) as usize
+                };
                 let most = count.saturating_sub(DROPDOWN_ROWS);
                 open.first = if delta > 0.0 {
                     open.first.saturating_sub(steps)

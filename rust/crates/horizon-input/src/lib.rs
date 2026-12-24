@@ -122,6 +122,11 @@ impl Scroll {
             ScrollUnit::Pages => self.delta * page,
         }
     }
+    /// Whether the system goes on with a swipe by itself, the fingers being up. Moving on is what is
+    /// expected then. A zoom or a choice is over with the fingers.
+    pub fn glides(&self) -> bool {
+        matches!(self.phase, ScrollPhase::Momentum | ScrollPhase::MomentumEnded)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -353,6 +358,23 @@ impl InputState {
     }
     pub fn push_at(&mut self, time: f64, event: InputEvent) {
         let event = self.sanitize(event);
+        let mut belongs = None;
+        match &event {
+            // A press ends a glide, and so does leaving the window. The system goes on sending it.
+            InputEvent::Pointer(Pointer { phase: Phase::Down, .. }) | InputEvent::Focus(false)
+                if self.scroll_gesture.stop_glide() =>
+            {
+                let end = Scroll { delta: Vec2::ZERO, unit: ScrollUnit::Pixels, phase: ScrollPhase::MomentumEnded };
+                self.scroll_gesture.hear(&end, time);
+                let (mouse, modifiers) = self.scroll_gesture.belongs_to(&end, self.mouse, self.modifiers);
+                self.events.push(Event { time, event: InputEvent::Scroll(end), modifiers, mouse });
+            }
+            InputEvent::Scroll(s) if self.scroll_gesture.is_over(s) => return,
+            InputEvent::Scroll(s) => {
+                belongs = Some(self.scroll_gesture.belongs_to(s, self.mouse, self.modifiers));
+            }
+            _ => {}
+        }
         match &event {
             InputEvent::Key { key, down, repeat } => {
                 if let Some(i) = key.index() {
@@ -462,12 +484,8 @@ impl InputState {
             }
             _ => {}
         }
-        self.events.push(Event {
-            time,
-            event,
-            modifiers: self.modifiers,
-            mouse: self.mouse,
-        });
+        let (mouse, modifiers) = belongs.unwrap_or((self.mouse, self.modifiers));
+        self.events.push(Event { time, event, modifiers, mouse });
     }
     /// The same frame without what the keyboard did from the event `from` on, and what was left out. For
     /// a host that lets a key take effect before it hands on the ones typed after it.
@@ -587,6 +605,52 @@ impl InputState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn swipe(phase: ScrollPhase, y: f32) -> InputEvent {
+        InputEvent::Scroll(Scroll { delta: Vec2::new(0., y), unit: ScrollUnit::Pixels, phase })
+    }
+    #[test]
+    fn a_glide_goes_with_its_swipe_and_ends_at_a_press() {
+        let mut input = InputState::default();
+        input.push(InputEvent::moved(Vec2::new(10., 10.)));
+        input.push(swipe(ScrollPhase::MayBegin, 0.));
+        input.push(swipe(ScrollPhase::Touching, 5.));
+        input.push(swipe(ScrollPhase::Released, 0.));
+        input.end_frame();
+        // The pointer goes elsewhere and Command comes down while it glides.
+        input.push(InputEvent::moved(Vec2::new(300., 10.)));
+        input.push(InputEvent::Modifiers(Modifiers { super_key: true, ..Default::default() }));
+        input.push(swipe(ScrollPhase::Momentum, 4.));
+        let glide = input.events().last().unwrap();
+        assert_eq!((glide.mouse, glide.modifiers), (Vec2::new(10., 10.), Modifiers::default()));
+        assert_eq!(input.mouse, Vec2::new(300., 10.));
+        input.end_frame();
+
+        input.push(InputEvent::mouse(MouseButton::Left, true, input.mouse));
+        input.push(swipe(ScrollPhase::Momentum, 3.));
+        input.push(swipe(ScrollPhase::MomentumEnded, 0.));
+        let phases: Vec<_> = input
+            .events()
+            .iter()
+            .filter_map(|e| matches!(e.event, InputEvent::Scroll(_)).then_some((&e.event, e.mouse)))
+            .collect();
+        assert_eq!(phases, [(&swipe(ScrollPhase::MomentumEnded, 0.), Vec2::new(10., 10.))]);
+        input.end_frame();
+
+        // The next swipe is a new one, under the pointer.
+        input.push(swipe(ScrollPhase::Touching, 2.));
+        input.push(swipe(ScrollPhase::Released, 0.));
+        input.push(swipe(ScrollPhase::Momentum, 1.));
+        assert_eq!(input.events().len(), 3);
+        assert!(input.events().iter().all(|e| e.mouse == Vec2::new(300., 10.)));
+    }
+    #[test]
+    fn a_swipe_makes_a_step_of_every_so_many_points() {
+        let mut steps = SwipeSteps::default();
+        assert_eq!((0..10).map(|_| steps.take(5., 20.)).sum::<i32>(), 2);
+        // Turning back begins anew.
+        assert_eq!(steps.take(-15., 20.), 0);
+        assert_eq!(steps.take(-5., 20.), -1);
+    }
     #[test]
     fn a_frame_can_be_split_between_two_keys() {
         let mut input = InputState::default();

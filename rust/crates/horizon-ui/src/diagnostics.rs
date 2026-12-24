@@ -590,6 +590,7 @@ pub struct PerformanceOverlay {
     pub detail: PerformanceDetail,
     pub paused: bool,
     pub show_gpu_passes: bool,
+    pass_swipe: horizon_input::SwipeSteps,
     pub toggle_key: Key,
     pub pause_key: Key,
     sample: Sample,
@@ -612,6 +613,7 @@ impl PerformanceOverlay {
             detail: PerformanceDetail::Compact,
             paused: false,
             show_gpu_passes: true,
+            pass_swipe: horizon_input::SwipeSteps::default(),
             toggle_key: Key::F3,
             pause_key: Key::P,
             sample: Sample::default(),
@@ -1562,7 +1564,9 @@ impl Widget for PerformanceOverlay {
             InputEvent::Scroll(s) => {
                 if ctx.bounds.contains(event.mouse) && self.detail == PerformanceDetail::Full {
                     let dy = s.pixels(ctx.viewport.size()).y;
-                    let delta = if dy > 0.0 {
+                    let delta = if s.unit == horizon_input::ScrollUnit::Pixels {
+                        -self.pass_swipe.take(dy, 24.0) as isize
+                    } else if dy > 0.0 {
                         -1isize
                     } else if dy < 0.0 {
                         1isize

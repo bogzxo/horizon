@@ -3,7 +3,7 @@
 //! Ported from the C# `PreciseScroll`, `Touch` and the gesture half of `Mouse`. Everything
 //! here is pure state: the host feeds `InputEvent`s into `InputState` and reads the
 //! results back, so the same code replays scripted or recorded input identically.
-use crate::{NOTCH_POINTS, Phase, Pointer, PointerKind, Scroll, ScrollPhase, ScrollUnit};
+use crate::{Modifiers, NOTCH_POINTS, Phase, Pointer, PointerKind, Scroll, ScrollPhase, ScrollUnit};
 use glam::Vec2;
 
 /// Replaces each non-finite component with zero.
@@ -201,9 +201,45 @@ pub struct ScrollGesture {
     glide: Vec2,
     pages: Vec2,
     phase: ScrollPhase,
+    /// The glide was stopped here. What the system still sends of it is left out.
+    stopped: bool,
+    /// Where the pointer was and which modifiers were held when the fingers began to move.
+    began: Option<(Vec2, Modifiers)>,
 }
 
 impl ScrollGesture {
+    /// Stops a glide, as a press does. True when one was going and has to be told its end.
+    pub(crate) fn stop_glide(&mut self) -> bool {
+        let gliding = self.phase == ScrollPhase::Momentum;
+        if gliding || self.phase == ScrollPhase::Released {
+            self.stopped = true;
+        }
+        gliding
+    }
+    /// Whether a scroll belongs to a glide that was stopped.
+    pub(crate) fn is_over(&self, scroll: &Scroll) -> bool {
+        self.stopped && matches!(scroll.phase, ScrollPhase::Momentum | ScrollPhase::MomentumEnded)
+    }
+    /// The pointer and the modifiers a scroll goes with. A glide keeps those of its swipe, so moving the
+    /// pointer doesn't hand it to another view and pressing Command doesn't make a zoom of it.
+    pub(crate) fn belongs_to(&mut self, scroll: &Scroll, mouse: Vec2, modifiers: Modifiers) -> (Vec2, Modifiers) {
+        match scroll.phase {
+            ScrollPhase::None => (mouse, modifiers),
+            ScrollPhase::MayBegin => {
+                self.began = None;
+                (mouse, modifiers)
+            }
+            ScrollPhase::Touching => {
+                if !self.fingers_on || self.began.is_none() {
+                    self.began = Some((mouse, modifiers));
+                }
+                (mouse, modifiers)
+            }
+            ScrollPhase::Released | ScrollPhase::Momentum | ScrollPhase::MomentumEnded => {
+                self.began.unwrap_or((mouse, modifiers))
+            }
+        }
+    }
     /// Whether the fingers are on the trackpad.
     pub fn fingers_on(&self) -> bool {
         self.fingers_on
@@ -265,6 +301,7 @@ impl ScrollGesture {
                 self.glide_ended = false;
                 self.glide = Vec2::ZERO;
                 self.released_at = None;
+                self.stopped = false;
             }
             ScrollPhase::Momentum | ScrollPhase::MomentumEnded => {
                 if self.ignore_native_glide {
@@ -312,6 +349,26 @@ impl ScrollGesture {
         self.pages = Vec2::ZERO;
         self.interrupted = false;
         self.precise = false;
+    }
+}
+
+/// Steps made of a swipe, for what goes on by one at a time (a choice, a row). A trackpad sends dozens of
+/// small events where a wheel sends one a notch.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct SwipeSteps {
+    rest: f32,
+}
+
+impl SwipeSteps {
+    /// The whole steps of `each` points that `points` more make, with the sign of `points`.
+    pub fn take(&mut self, points: f32, each: f32) -> i32 {
+        if self.rest * points < 0. {
+            self.rest = 0.;
+        }
+        self.rest += points / each;
+        let whole = self.rest.trunc();
+        self.rest -= whole;
+        whole as i32
     }
 }
 

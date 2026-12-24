@@ -28,6 +28,7 @@ pub struct Selector {
     pub enabled: bool,
     hover_pos: Option<Vec2>,
     pointer_down_pos: Option<Vec2>,
+    swipe: horizon_input::SwipeSteps,
 }
 
 impl Default for Selector {
@@ -53,6 +54,7 @@ impl Selector {
             enabled: true,
             hover_pos: None,
             pointer_down_pos: None,
+            swipe: horizon_input::SwipeSteps::default(),
         }
     }
 
@@ -341,7 +343,12 @@ impl Selector {
                 }
             }
             InputEvent::Scroll(scroll) if bounds.contains(event.mouse) => {
-                let dir = if scroll.delta.y > 0.0 || scroll.delta.x < 0.0 {
+                let dir = if scroll.unit == horizon_input::ScrollUnit::Pixels {
+                    // The wheel's way for up and down, and to the left the one before.
+                    let along = if scroll.delta.y != 0.0 { scroll.delta.y } else { -scroll.delta.x };
+                    let steps = if scroll.glides() { 0 } else { self.swipe.take(along, horizon_input::NOTCH_POINTS) };
+                    -steps.signum()
+                } else if scroll.delta.y > 0.0 || scroll.delta.x < 0.0 {
                     -1
                 } else if scroll.delta.y < 0.0 || scroll.delta.x > 0.0 {
                     1

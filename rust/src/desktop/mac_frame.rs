@@ -2,7 +2,8 @@
 //! the system's three buttons in its middle, and who gets the presses in it.
 
 use objc2::{MainThreadMarker, rc::Retained};
-use objc2_app_kit::{NSApplication, NSToolbar, NSWindow, NSWindowToolbarStyle};
+use horizon_input::{PreciseScroll, ScrollPhase};
+use objc2_app_kit::{NSApplication, NSEventType, NSToolbar, NSWindow, NSWindowToolbarStyle};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::Window;
 
@@ -18,6 +19,14 @@ fn native(window: &Window) -> Option<Retained<NSWindow>> {
             .contentView()
             .is_some_and(|content| Retained::as_ptr(&content).cast() == view)
     })
+}
+
+/// The phase of the scroll that is being handled, as the system says it. `winit` calls the glide after the fingers
+/// are up a touch like the one before it. None when the event on its way is another one.
+pub(crate) fn scroll_phase() -> Option<ScrollPhase> {
+    let event = NSApplication::sharedApplication(MainThreadMarker::new()?).currentEvent()?;
+    (event.r#type() == NSEventType::ScrollWheel)
+        .then(|| PreciseScroll::phase_of(event.phase().0 as i64, event.momentumPhase().0 as i64))
 }
 
 /// Gives the window the compact bar of a Mac program, or takes it away. An empty toolbar makes the bar taller and puts

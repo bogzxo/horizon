@@ -164,6 +164,15 @@ struct Autoscroll {
     via_scroll_event: bool,
 }
 
+/// A swipe of a trackpad that is going on, or gliding after the fingers are up.
+#[derive(Debug, Clone, Copy)]
+struct Swipe {
+    widget: WidgetId,
+    /// The widget moved with it. Until one does, it is only what lay under the pointer.
+    taken: bool,
+    lifted: bool,
+}
+
 /// Retained widget tree runtime.
 pub struct Ui {
     locale: crate::localization::Locale,
@@ -204,6 +213,7 @@ pub struct Ui {
     touch: bool,
     soft_keyboard: bool,
     pub(crate) pan_from: Option<WidgetId>,
+    swipe: Option<Swipe>,
     navigator: FocusNavigator,
     /// An arrow key that nobody consumed is down, so the navigator repeats it while it is held.
     arrow_held: bool,
@@ -329,6 +339,7 @@ impl Ui {
             touch: false,
             soft_keyboard: false,
             pan_from: None,
+            swipe: None,
             navigator: FocusNavigator::new(),
             arrow_held: false,
             escape_unused: false,
@@ -3825,7 +3836,7 @@ impl Ui {
             if scroll.delta.x == 0.0 && scroll.delta.y == 0.0 {
                 continue;
             }
-            let from = self.pan_from.filter(|_| scroll.phase != ScrollPhase::None);
+            let from = self.scroll_from(scroll);
             let Some(mut id) = self
                 .capture
                 .or(from)
@@ -3875,7 +3886,11 @@ impl Ui {
         use horizon_input::ScrollPhase;
         // A deferred finger has no mouse hover. The scroll carries the original
         // hit point even when the moving finger leaves the module or lifts.
-        let from = self.pan_from.filter(|_| scroll.phase != ScrollPhase::None);
+        let from = self.scroll_from(scroll);
+        if from.is_none() && scroll.glides() && self.swipe.is_some() {
+            // What it began over is gone, and the rest of it is for nothing else.
+            return;
+        }
         let Some(mut id) = self
             .capture
             .or(from)
@@ -3887,6 +3902,8 @@ impl Ui {
         };
         let pan = matches!(scroll.phase, ScrollPhase::Touching | ScrollPhase::Momentum);
         let modal = self.topmost_modal();
+        let first = id;
+        let mut taker = None;
         loop {
             if !self.is_visible_enabled(id) || modal.is_some_and(|m| !self.is_inside(id, m)) {
                 break;
@@ -3900,14 +3917,51 @@ impl Ui {
                         && std::iter::successors(self.parent(id), |&p| self.parent(p))
                             .any(|p| self.accepts_scroll(p))
                 });
-            if (!pass && self.dispatch_one(id, event, out))
-                || (self.node(id).is_some_and(|n| n.widget.popup_overlay())
+            if !pass && self.dispatch_one(id, event, out) {
+                taker = Some(id);
+                break;
+            }
+            if (self.node(id).is_some_and(|n| n.widget.popup_overlay())
                     && self.overlay_rect(id).is_some())
             {
                 break;
             }
             let Some(parent) = self.parent(id) else { break };
             id = parent;
+        }
+        self.keep_swipe(scroll, first, taker);
+    }
+
+    /// The widget a swipe already belongs to. Content that comes to lie under the pointer while it moves,
+    /// or after the fingers are up, doesn't take it over.
+    fn scroll_from(&self, scroll: &Scroll) -> Option<WidgetId> {
+        use horizon_input::ScrollPhase;
+        if scroll.phase == ScrollPhase::None {
+            return None;
+        }
+        let anew = scroll.phase == ScrollPhase::MayBegin;
+        let swipe = self.swipe.filter(|s| !anew && !(s.lifted && scroll.phase == ScrollPhase::Touching));
+        self.pan_from.or(swipe.map(|s| s.widget)).filter(|id| self.node(*id).is_some())
+    }
+
+    fn keep_swipe(&mut self, scroll: &Scroll, first: WidgetId, taker: Option<WidgetId>) {
+        use horizon_input::ScrollPhase;
+        match scroll.phase {
+            ScrollPhase::None => {}
+            ScrollPhase::MayBegin | ScrollPhase::MomentumEnded => self.swipe = None,
+            ScrollPhase::Touching => {
+                let kept = self.swipe.filter(|s| !s.lifted && s.taken && self.node(s.widget).is_some());
+                self.swipe = kept.or(Some(Swipe {
+                    widget: taker.unwrap_or(first),
+                    taken: taker.is_some(),
+                    lifted: false,
+                }));
+            }
+            ScrollPhase::Released | ScrollPhase::Momentum => {
+                if let Some(swipe) = &mut self.swipe {
+                    swipe.lifted = true;
+                }
+            }
         }
     }
 
@@ -6054,6 +6108,62 @@ mod tests {
             assert!(!ui.take_smooth_requested());
             assert_eq!(ui.get_mut::<ScrollReceiver>(id).unwrap().offset, before);
         }
+    }
+
+    #[derive(Default)]
+    struct Swiped {
+        by: f32,
+    }
+
+    impl Widget for Swiped {
+        fn measure(&self, _: &Font, available: Vec2) -> Vec2 {
+            available
+        }
+        fn paint(&self, _: &mut Paint<'_>) {}
+        fn accepts_scroll(&self) -> bool {
+            true
+        }
+        fn event(&mut self, ctx: &mut EventCtx, event: &Event) {
+            if let InputEvent::Scroll(scroll) = &event.event {
+                self.by += scroll.delta.y;
+                ctx.consume();
+            }
+        }
+    }
+
+    #[test]
+    fn a_swipe_and_its_glide_stay_with_what_they_began_over() {
+        use horizon_input::{MouseButton, ScrollPhase as P, ScrollUnit};
+        let mut ui = Ui::new();
+        let (left, right) = (ui.add(Swiped::default()), ui.add(Swiped::default()));
+        for (id, x) in [(left, 0.), (right, 200.)] {
+            let style = ui.style_mut(id).unwrap();
+            style.size = Vec2::new(200., 200.);
+            style.position = Vec2::new(x, 0.);
+        }
+        let screen = Rect::new(0., 0., 400., 200.);
+        ui.update(&InputState::default(), screen, 0.);
+        let mut input = InputState::default();
+        let mut send = |ui: &mut Ui, events: &[InputEvent]| {
+            input.end_frame();
+            for event in events {
+                input.push(event.clone());
+            }
+            ui.update(&input, screen, 0.016);
+            [left, right].map(|id| ui.get::<Swiped>(id).unwrap().by)
+        };
+        let swipe = |phase, y| InputEvent::Scroll(Scroll { delta: Vec2::new(0., y), unit: ScrollUnit::Pixels, phase });
+        let at = |x| InputEvent::moved(Vec2::new(x, 100.));
+        assert_eq!(send(&mut ui, &[at(100.), swipe(P::MayBegin, 0.), swipe(P::Touching, 8.)]), [8., 0.]);
+        // The pointer comes over the other one, first with the fingers down and then with them up.
+        assert_eq!(send(&mut ui, &[at(300.), swipe(P::Touching, 8.)]), [16., 0.]);
+        assert_eq!(send(&mut ui, &[swipe(P::Released, 0.), swipe(P::Momentum, 4.)]), [20., 0.]);
+        // A press stops it, wherever it is.
+        let press = InputEvent::mouse(MouseButton::Left, true, Vec2::new(300., 100.));
+        assert_eq!(send(&mut ui, &[press, swipe(P::Momentum, 4.)]), [20., 0.]);
+        assert_eq!(send(&mut ui, &[swipe(P::Momentum, 4.), swipe(P::MomentumEnded, 0.)]), [20., 0.]);
+        // The next one is for what lies under the pointer now.
+        assert_eq!(send(&mut ui, &[swipe(P::Touching, 2.)]), [20., 2.]);
     }
 
     #[test]

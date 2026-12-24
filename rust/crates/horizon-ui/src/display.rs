@@ -302,7 +302,7 @@ impl Widget for ImageView {
         match &event.event {
             InputEvent::Scroll(scroll) if ctx.bounds.contains(event.mouse) => {
                 let notches = scroll_notches(*scroll, ctx.bounds.size());
-                if notches.abs() > f32::EPSILON
+                if !scroll.glides() && notches.abs() > f32::EPSILON
                     && self.apply_zoom(ctx.bounds, event.mouse, 1.15f32.powf(notches))
                 {
                     ctx.emit(Action::Changed);
@@ -705,7 +705,7 @@ impl Widget for Viewport {
         match &event.event {
             InputEvent::Scroll(scroll) if self.pannable && ctx.bounds.contains(event.mouse) => {
                 let notches = scroll_notches(*scroll, ctx.bounds.size());
-                if notches.abs() > f32::EPSILON
+                if !scroll.glides() && notches.abs() > f32::EPSILON
                     && self.apply_zoom(ctx.bounds, event.mouse, 1.15f32.powf(notches))
                 {
                     ctx.emit(Action::Changed);
