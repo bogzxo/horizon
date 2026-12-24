@@ -361,14 +361,33 @@ impl LampSlots {
 
 /// Gives each sphere the first of so many slots that none before it has which it touches.
 fn assign_slots(spheres: &[[f32; 4]], many: u32, slots: &mut Vec<u32>) {
+    // Where a level is the longest, the fewest of them lie side by side.
+    let extent = |axis: usize| {
+        let along = spheres.iter().map(|sphere| sphere[axis]).filter(|at| at.is_finite());
+        let (low, high) = along.fold((f32::MAX, f32::MIN), |(low, high), at| (low.min(at), high.max(at)));
+        high - low
+    };
+    let axis = (0..3).max_by(|a, b| extent(*a).total_cmp(&extent(*b))).unwrap_or(0);
+    let mut sorted: Vec<_> = (0..spheres.len() as u32).filter(|at| spheres[*at as usize][3] >= 0.0).collect();
+    sorted.sort_unstable_by(|a, b| spheres[*a as usize][axis].total_cmp(&spheres[*b as usize][axis]));
+    let longest = sorted.iter().map(|at| spheres[*at as usize][3]).fold(0.0, f32::max);
     slots.clear();
-    for [x, y, z, range] in spheres {
-        if *range < 0.0 {
+    for sphere in spheres {
+        let [x, y, z, range] = sphere;
+        if !(*range >= 0.0) {
             slots.push(LAMP_OPEN);
             continue;
         }
         let mut taken = u32::MAX << many;
-        for (other, slot) in spheres.iter().zip(slots.iter()).filter(|(_, slot)| **slot < many) {
+        // A little more than what can touch it, for what adding rounds off.
+        let far = (range + longest) * 1.001 + sphere[axis].abs() * 1e-6;
+        let first = sorted.partition_point(|at| spheres[*at as usize][axis] < sphere[axis] - far);
+        let beside = sorted[first..].iter().take_while(|at| spheres[**at as usize][axis] <= sphere[axis] + far);
+        for at in beside {
+            // Those behind it in the list have none yet.
+            let (other, Some(slot)) = (&spheres[*at as usize], slots.get(*at as usize).filter(|slot| **slot < many)) else {
+                continue;
+            };
             let [dx, dy, dz] = [other[0] - x, other[1] - y, other[2] - z];
             let reach = other[3] + range;
             taken |= u32::from(dx * dx + dy * dy + dz * dz < reach * reach) << slot;

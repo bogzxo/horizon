@@ -1418,6 +1418,33 @@ fn a_leaf_lit_from_behind_shines() {
     });
 }
 
+/// Lamps are looked for among those that are near, and the slots are the ones that comparing each with each would give.
+#[test]
+fn slots_are_the_same_as_without_sorting() {
+    let mut random = Random(11);
+    for (extent, range) in [([90.0, 4.0, 30.0], 6.0), ([2.0, 200.0, 2.0], 9.0), ([0.0; 3], 1.0), ([500.0, 1.0, 500.0], 40.0)] {
+        let spheres: Vec<[f32; 4]> = (0..500)
+            .map(|i| {
+                let [x, y, z] = extent.map(|long| (random.unit() - 0.5) * long);
+                [x, y, z, if i % 9 == 0 { -1.0 } else { random.unit() * range }]
+            })
+            .collect();
+        let mut plain: Vec<u32> = vec![];
+        for (i, a) in spheres.iter().enumerate() {
+            let touches = |b: &[f32; 4]| {
+                let [x, y, z] = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+                x * x + y * y + z * z < (b[3] + a[3]) * (b[3] + a[3])
+            };
+            let taken: Vec<_> = (0..i).filter(|j| touches(&spheres[*j])).map(|j| plain[j]).collect();
+            let free = (0..LAMP_SUN).find(|slot| !taken.contains(slot)).unwrap_or(LAMP_ALONE);
+            plain.push(if a[3] < 0.0 { LAMP_OPEN } else { free });
+        }
+        let mut slots = vec![];
+        assign_slots(&spheres, LAMP_SUN, &mut slots);
+        assert_eq!(slots, plain, "{extent:?}");
+    }
+}
+
 /// Lights that can reach the same point have different bits, and where too many of them do the last ones have none.
 #[test]
 fn lights_that_meet_have_different_bits() {
