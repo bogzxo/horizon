@@ -472,6 +472,41 @@ fn a_stop_says_whose_script_it_is() {
     }
 }
 
+/// Whatever moves one entity can be looked for, among many that have the same script.
+#[test]
+fn a_game_stops_where_the_place_of_one_entity_changes() {
+    for in_space in [false, true] {
+        let mut game = Game::new(in_space);
+        game.attach();
+        let moves = game.line("me.at = me.at + ");
+        let when = json!([{"line":moves,"condition":"me.name == \"Lamp\""}]);
+        game.ask("setBreakpoints", json!({"source":{"path":"/games/one/scripts/Game.hor"},"breakpoints":when}));
+        while !game.host.is_stopped() {
+            game.step();
+        }
+        let frame = game.ask("stackTrace", json!({"threadId":1}))["stackFrames"][0]["id"].clone();
+        let locals = game.ask("scopes", json!({"frameId":frame}))["scopes"][0]["variablesReference"].clone();
+        let all = game.ask("variables", json!({"variablesReference":locals}));
+        let me = all["variables"].as_array().unwrap().iter().find(|v| v["name"] == "me").expect("me").clone();
+        let of = json!({"variablesReference":me["variablesReference"],"name":"at"});
+        let data = game.ask("dataBreakpointInfo", of)["dataId"].clone();
+        let set = game.ask("setDataBreakpoints", json!({"breakpoints":[{"dataId":data,"accessType":"write"}]}));
+        assert_eq!(set["breakpoints"][0]["verified"], true);
+        game.breakpoints(&[]);
+        for _ in 0..3 {
+            game.ask("continue", json!({"threadId":1}));
+            for _ in 0..12 {
+                game.step();
+                if game.host.is_stopped() {
+                    break;
+                }
+            }
+            assert_eq!(game.stop().0, "data breakpoint");
+            assert_eq!(game.host.stopped_in().expect("an entity").1, "Lamp");
+        }
+    }
+}
+
 /// Nobody is there any more who could let it go on.
 #[test]
 fn a_fault_after_the_debugger_left_does_not_stop_the_game() {
