@@ -19,6 +19,13 @@ fn falloff(instance: u32) -> f32 {
     return select(view.detail.x, 0.0, leaves);
 }
 
+/// By how much the wind can carry the vertices of an instance off, in the space of its mesh. `bits` are those of the mesh
+/// or of one of its clusters.
+fn sway_room(instance: u32, bits: u32) -> f32 {
+    if (instances[instance].flags & INSTANCE_SWAYS) == 0u || (bits & CLUSTER_SWAYS) == 0u { return 0.0; }
+    return exp2(f32((bits >> ROOM_SHIFT) & 31u) - 16.0) * 1.001 * max(view.detail.z, view.detail.w);
+}
+
 /// Where the triangles of something may be: its box in the space of the mesh, with room for the wind. A pose can carry them
 /// anywhere, so everything an instance with one has is judged by the box of the whole.
 struct Room { center: vec3<f32>, extent: vec3<f32> }

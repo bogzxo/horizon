@@ -90,13 +90,6 @@ fn may_refine(sphere: vec4<f32>, error: f32, world: mat3x4<f32>, scale: f32, err
     return projected > nearest * max(nearest * falloff, 1.0);
 }
 
-/// By how much the wind can carry the vertices of an instance off, in the space of its mesh. `bits` are those of the mesh
-/// or of one of its clusters.
-fn sway_room(instance: u32, bits: u32) -> f32 {
-    if (instances[instance].flags & INSTANCE_SWAYS) == 0u || (bits & CLUSTER_SWAYS) == 0u { return 0.0; }
-    return exp2(f32((bits >> ROOM_SHIFT) & 31u) - 16.0) * 1.001 * max(view.detail.z, view.detail.w);
-}
-
 fn in_frustum(box: WorldBox) -> bool {
     for (var i = 0u; i < 5u; i++) {
         let plane = view.planes[i];
