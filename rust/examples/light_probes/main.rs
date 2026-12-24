@@ -9,7 +9,7 @@
 //! them that stands for it only where no volume is. With `lux=yes` the light that arrives at each pixel is saved beside the
 //! picture as well, before any exposure: four half floats, red, green, blue and the share of the sky. The whole picture before
 //! any exposure goes into a file `.light` of the same form. With `parts=yes` there is each picture without the shade of small
-//! gaps too, and one without bloom.
+//! gaps too, one without bloom, one without rays over the screen and one without reflection probes as well.
 
 #[cfg(feature = "nanite")]
 #[path = "../show_viewer/show.rs"]

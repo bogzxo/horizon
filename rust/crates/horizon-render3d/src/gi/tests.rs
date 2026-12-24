@@ -1134,13 +1134,38 @@ fn pictures_without_and_with_probes() {
 }
 
 /// The only light comes from a panel that glows.
+/// The light that rough metal facing up at a place sends to an eye, from squares that glow with one brightness. Each has its
+/// middle, the way it faces, and its area.
+fn rough_metal(metal: Vec3, roughness: f32, eye: Vec3, at: Vec3, glow: f32, squares: impl Iterator<Item = (Vec3, Vec3, f32)>) -> Vec3 {
+    use crate::light::tests::reference::{Surface, alpha, table};
+    use glam::{DVec2, DVec3};
+    let to_eye = (eye - at).normalize().as_dvec3();
+    let surface = Surface {
+        normal: DVec3::Y,
+        to_eye,
+        color: metal.as_dvec3(),
+        metallic: 1.0,
+        roughness: roughness.into(),
+        coat: 0.0,
+        coat_roughness: 0.0,
+        table: table(to_eye.y, alpha(roughness.into())),
+        coat_table: DVec2::ONE,
+    };
+    let sum: DVec3 = squares
+        .map(|(middle, facing, area)| {
+            let way = middle - at;
+            let l = way.normalize();
+            surface.answer(l.as_dvec3(), 0.0) * f64::from(glow * area * -l.dot(facing) / way.length_squared())
+        })
+        .sum();
+    sum.as_vec3()
+}
+
 /// A block of rough metal in a black room with one glowing wall, seen towards the wall and away from it. The light that comes
 /// back is that of the mirrored side: with the same light for both it looked like clay.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn rough_metal_mirrors_the_side_it_faces() {
-    use crate::light::tests::reference::{Surface, alpha, table};
-    use glam::{DVec2, DVec3};
     Rig::each(module_path!(), "rough_metal_mirrors_the_side_it_faces", |rig| {
         let (roughness, glow, metal) = (0.74f32, 1000.0f32, Vec3::new(0.9, 0.7, 0.4));
         let (low, high) = (Vec3::new(-3.0, 0.0, -3.0), Vec3::new(3.0, 3.0, 3.0));
@@ -1159,25 +1184,8 @@ fn rough_metal_mirrors_the_side_it_faces() {
             bake(&rig, &mut stage);
             let is = stage.shoot(&rig).hdr[(90 * 320 + 160) as usize];
             // Everything that the wall sends to the block, in squares of 5 cm.
-            let to_eye = (eye - top).normalize().as_dvec3();
-            let surface = Surface {
-                normal: DVec3::Y,
-                to_eye,
-                color: metal.as_dvec3(),
-                metallic: 1.0,
-                roughness: roughness.into(),
-                coat: 0.0,
-                coat_roughness: 0.0,
-                table: table(to_eye.y, alpha(roughness.into())),
-                coat_table: DVec2::ONE,
-            };
-            let mut sum = DVec3::ZERO;
-            for (i, j) in (0..120).flat_map(|i| (0..60).map(move |j| (i, j))) {
-                let way = Vec3::new(i as f32 * 0.05 - 2.975, j as f32 * 0.05 + 0.025, -3.0) - top;
-                let l = way.normalize();
-                sum += surface.answer(l.as_dvec3(), 0.0) * f64::from(glow * 0.0025 * -l.z / way.length_squared());
-            }
-            let expected = sum.as_vec3();
+            let squares = (0..120).flat_map(|i| (0..60).map(move |j| Vec3::new(i as f32 * 0.05 - 2.975, j as f32 * 0.05 + 0.025, -3.0)));
+            let expected = rough_metal(metal, roughness, eye, top, glow, squares.map(|middle| (middle, Vec3::Z, 0.0025)));
             println!("{:6} from {eye}: {is:.1}, {expected:.1} on paper", rig.name);
             (is, expected)
         });
@@ -1218,6 +1226,62 @@ fn new_images_keep_the_light_of_the_probes() {
         println!("{:6} {before:.2} before, {first:.2} in the first frame with new images, {later:.2} later", rig.name);
         assert!(before > 10.0 && (later / before - 1.0).abs() < 0.01, "{before} and {later}");
         assert!((first / later - 1.0).abs() < 0.01, "{first} instead of {later}");
+    });
+}
+
+/// A black room with one glowing wall and a reflection probe, and a wall across it with a door. A plate of rough metal behind
+/// that wall mirrors what the box shows in its place, which is the glowing wall, and gets hardly any of its light. It shone as if
+/// nothing stood between. The plate in front of the wall has to stay as it was.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_rough_surface_mirrors_no_more_light_than_it_gets() {
+    Rig::each(module_path!(), "a_rough_surface_mirrors_no_more_light_than_it_gets", |rig| {
+        let (roughness, glow, metal) = (0.74f32, 1000.0f32, Vec3::new(0.9, 0.7, 0.4));
+        let (low, high) = (Vec3::new(-6.0, 0.0, -2.0), Vec3::new(6.0, 3.0, 2.0));
+        let mut paper = Paper { blocks: walls(low, high, 0.2), volumes: vec![volume(low - 0.5, high + 0.5)], ..Default::default() };
+        // The door is at the side, 1 m wide and as high as the room.
+        paper.blocks.push(block(Vec3::new(1.0, 0.0, -2.1), Vec3::new(1.2, 3.1, 1.0), Vec3::ZERO));
+        paper.blocks.iter_mut().for_each(|b| b.color = Vec3::ZERO);
+        paper.blocks[2].glow = Vec3::splat(glow);
+        for x in [-1.0, 3.0] {
+            paper.blocks.push(block(Vec3::new(x - 0.5, 0.0, -0.5), Vec3::new(x + 0.5, 0.1, 0.5), metal));
+        }
+        let [front, behind] = [-1.0f32, 3.0].map(|x| {
+            let top = Vec3::new(x, 0.1, 0.0);
+            let eye = top + Vec3::new(1.5, 1.0, 0.0);
+            let mut stage = paper.stage(&rig, looking(eye, top));
+            for material in stage.world.materials.iter_mut().filter(|m| m.base_color[0] == metal.x) {
+                (material.metallic, material.roughness) = (1.0, roughness);
+            }
+            // Only what the box knows.
+            stage.world.views[0].settings.reflections = false;
+            stage.world.probes.push(crate::ReflectionProbe {
+                entity: 7,
+                position: (low + high) * 0.5,
+                rotation: Quat::IDENTITY,
+                half_extent: (high - low) * 0.5,
+                blend: 0.05,
+                priority: 0,
+                always: false,
+            });
+            stage.settle(&rig);
+            bake(&rig, &mut stage);
+            run(&rig, &mut stage, 60);
+            assert_eq!(stage.passes.probe.left(), 0, "{}: the box still has no picture", rig.name);
+            let is = stage.shoot(&rig).hdr[(90 * 320 + 160) as usize];
+            let squares = (0..80).flat_map(|i| (0..60).map(move |j| Vec3::new(low.x, j as f32 * 0.05 + 0.025, i as f32 * 0.05 - 1.975)));
+            let from = top + Vec3::Y * 1.0e-3;
+            let seen = squares.filter(|middle| {
+                let way = *middle - from;
+                paper.hit(from, way.normalize()).is_some_and(|(t, ..)| t > way.length() - 0.01)
+            });
+            let expected = rough_metal(metal, roughness, eye, top, glow, seen.map(|middle| (middle, Vec3::X, 0.0025)));
+            println!("{:6} plate at {x:4}: {is:.2}, {expected:.2} on paper", rig.name);
+            [is.x, expected.x]
+        });
+        assert!((0.5..2.0).contains(&(front[0] / front[1])), "{}: {front:?} in front of the wall", rig.name);
+        // By the light of the glowing wall in front, so that a dark place may be a little less dark.
+        assert!(behind[0] < behind[1] * 2.0 + front[1] * 0.003, "{}: {behind:?} behind the wall", rig.name);
     });
 }
 

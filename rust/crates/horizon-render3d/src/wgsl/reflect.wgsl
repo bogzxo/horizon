@@ -21,6 +21,8 @@
 @group(0) @binding(11) var occlusion_map: texture_2d<f32>;
 /// The nearest depth of the last frame in every two by two pixels, 0 where there is none.
 @group(0) @binding(12) var last_near: texture_2d<f32>;
+/// Lux from the light probes, and in alpha the share of the sky. One texel where nobody has filled it.
+@group(0) @binding(13) var indirect_map: texture_2d<f32>;
 
 /// Rougher surfaces show no picture of what is around them. The first one is where that begins to fade.
 const ROUGH_FROM = 0.3;
@@ -29,6 +31,7 @@ const ROUGH_TO = 0.4;
 const BOXED_FROM = 0.6;
 const BOXED_TO = 0.9;
 const CLASS_UNLIT = 3u;
+const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
 
 fn depth_or_far(at: vec2<u32>) -> f32 {
     if any(at >= textureDimensions(depth)) { return 0.0; }
@@ -114,6 +117,20 @@ fn on_screen(p: vec3<f32>, n: vec3<f32>, way: vec3<f32>, roughness: f32, own: ve
     return vec4<f32>(min(light, vec3<f32>(60000.0)) * share, share);
 }
 
+/// The most that a rough surface may send back of what is around it, as brightness, by the light that arrives at its place. A
+/// box doesn't know what stands between the surface and the wall it looks up, so a wall in a dark corner mirrored the bright
+/// windows of the room. But no light comes back that didn't arrive: the lobe takes the brightness from each way with a weight,
+/// and arriving light counts it with the cosine, so the lobe can't get more than the largest part of the two. A smooth surface
+/// may see one small bright thing, and for it this is so much that it says nothing.
+fn most_here(pixel: vec2<u32>, cosine: f32, roughness: f32) -> f32 {
+    if textureDimensions(indirect_map).x <= 1u { return 1.0e9; }
+    let found = textureLoad(indirect_map, pixel, 0);
+    // The box leaves the sky out, and so does this.
+    let lux = dot(found.rgb, LUMA) * (1.0 - found.a);
+    let a = max(roughness * roughness, 1.0e-3);
+    return lux / (4.0 * 3.14159265 * a * a * max(cosine, 0.1));
+}
+
 fn mirrored_at(pixel: vec2<u32>) -> vec4<f32> {
     let z = textureLoad(depth, pixel, 0);
     if z <= 0.0 { return vec4<f32>(0.0); }
@@ -135,8 +152,10 @@ fn mirrored_at(pixel: vec2<u32>) -> vec4<f32> {
         // dims the sky.
         let open = params.y * (1.0 - textureSampleLevel(occlusion_map, linear, place, 0.0).a);
         let clear = clamp(pow(max(dot(n, to_eye), 0.0) + open, exp2(-16.0 * roughness - 1.0)) - 1.0 + open, 0.0, 1.0);
-        let known = boxed_light(p, way, roughness, linear) * (1.0 - smoothstep(BOXED_FROM, BOXED_TO, roughness)) * (1.0 - light.a);
-        light += vec4<f32>(known.rgb * clear, known.a);
+        let found = boxed_light(p, way, roughness, linear);
+        let bright = min(most_here(pixel, dot(n, way), roughness) / max(dot(found.rgb, LUMA), 1.0e-6), 1.0);
+        let known = found * (1.0 - smoothstep(BOXED_FROM, BOXED_TO, roughness)) * (1.0 - light.a);
+        light += vec4<f32>(known.rgb * clear * bright, known.a);
     }
     return light;
 }
