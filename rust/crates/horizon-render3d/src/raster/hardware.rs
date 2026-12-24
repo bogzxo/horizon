@@ -658,6 +658,8 @@ pub(crate) mod rig {
             const BACKEND: &str = "HORIZON_RASTER_TEST_BACKEND";
             static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
             assert_eq!(std::env::var("HORIZON_GPU_TEST").as_deref(), Ok("1"), "set HORIZON_GPU_TEST=1");
+            // Whoever looks for a cause runs a test with switches of trial.rs.
+            crate::trial::look();
             match std::env::var(BACKEND).as_deref() {
                 Ok("DX12") => return run(Self::new("DX12", GraphicsDevice::instance_3d(), wgpu::Backend::Dx12)),
                 Ok("Metal") => {
