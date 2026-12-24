@@ -812,7 +812,7 @@ impl Kitchen {
                 let leaf = self.texture_file(texture.clone(), &Mender::default()).load_from(HOLES_SIZE)?;
                 filled.cut(*slot, &leaf.mips[0], [leaf.size; 2], *cutout, *uv_scale);
             }
-            cooked = nanite::brick::far(mesh, cooked, &|slot, uv| filled.covers(slot, uv))?;
+            cooked = nanite::brick::far(mesh, cooked, &|slot, uv| filled.covers(slot, uv), options.mixed_bricks)?;
             live.check()?;
         }
         cooked.source = source.into();

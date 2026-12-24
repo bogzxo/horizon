@@ -198,6 +198,13 @@ pub static PACKED_MESHES: Switch = Switch::new(
     0.0,
     "",
 );
+pub static MIXED_BRICKS: Switch = Switch::new(
+    "mixed_bricks",
+    "From the next cook on. 1 lets each cell of a far plant have its own material, 0 one material for 64 cells",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
 pub static SMALL_PAGES: Switch = Switch::new(
     "small_pages",
     "From the next start on. 1 lets pages of geometry that are less than half full share a place in memory, 0 each has its own",
@@ -211,6 +218,13 @@ pub static FADE: Switch = Switch::new(
     [0.0, 0.5, 0.05],
     0.25,
     "",
+);
+pub static FADE_NEAR: Switch = Switch::new(
+    "fade_near",
+    "With fade, plants also go over from bricks to triangles bit by bit. 0 changes at once",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_FADE_NEAR",
 );
 pub static FOLLOW: Switch = Switch::new(
     "follow",
@@ -254,7 +268,7 @@ pub(crate) fn our_module(device: &wgpu::Device, shader: wgpu::ShaderModuleDescri
 }
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 34] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &TILE_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &LIGHT_KINDS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &SMALL_PAGES, &FADE, &FOLLOW, &WIND_STRENGTH,
+pub static ALL: [&Switch; 36] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &TILE_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &LIGHT_KINDS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &WIND_STRENGTH,
     &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &COUNTED];
 
 /// Goes up with each change after which shaders have to be compiled again.

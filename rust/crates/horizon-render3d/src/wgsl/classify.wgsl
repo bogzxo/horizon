@@ -24,8 +24,10 @@ fn cs_classify(@builtin(workgroup_id) tile: vec3<u32>, @builtin(global_invocatio
         let v = textureLoad(visibility, id.xy, 0).xy;
         if v.x != 0u {
             let item = visible_clusters[v.x - 1u];
-            let slot = triangle(item.cluster, cluster_data(item.cluster), v.y).material_slot;
-            let material = instance_materials[instances[item.instance].material_base + slot];
+            let data = cluster_data(item.cluster);
+            let own = triangle(item.cluster, data, v.y);
+            let base = instances[item.instance].material_base;
+            let material = instance_materials[base + own.material_slot];
             let shader = materials[material].shader_class & 15u;
             var bits = 1u << shader;
             if TRIAL_PLAIN_TILES != 0u && shader == 0u {
@@ -33,6 +35,13 @@ fn cs_classify(@builtin(workgroup_id) tile: vec3<u32>, @builtin(global_invocatio
                 let plain = (has & (CLUSTER_BRICKS | CLUSTER_SWAYS | CLUSTER_BONES)) == 0u && (has & 255u) == 2u
                     && (materials[material].flags & 2u) == 0u;                          // MATERIAL_TRIPLANAR
                 bits |= select(NOT_PLAIN, 0u, plain);
+            }
+            if has_bricks(item.cluster) {
+                // Which of them the pixel shows is found out where it is shaded.
+                let look = brick_look(item.cluster, data, own.vertices.x);
+                for (var i = 0u; i < 4u; i++) {
+                    bits |= 1u << (materials[instance_materials[base + slot_in(look, i, own.material_slot)]].shader_class & 15u);
+                }
             }
             atomicOr(&tile_classes, bits);
         }

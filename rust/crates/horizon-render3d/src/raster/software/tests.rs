@@ -449,7 +449,7 @@ fn bush() -> NaniteMesh {
         mesh.triangle_slots.extend([0, 0]);
     }
     let cooked = horizon_nanite::cook(&mesh, &Default::default(), &horizon_nanite::SerialJobs).unwrap();
-    horizon_nanite::brick::far(&mesh, cooked, &|_, _| true).unwrap()
+    horizon_nanite::brick::far(&mesh, cooked, &|_, _| true, false).unwrap()
 }
 
 /// The bush from the distance where a cell is as large as a pixel. It has to cover about as much as its leaves do, whatever
@@ -546,6 +546,57 @@ fn two_levels_of_bricks_share_the_pixels() {
         }
     });
     crate::trial::FADE.set(fade);
+}
+
+/// The same where the finest bricks give way to triangles, drawn by the hardware and by the compute raster.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn bricks_and_triangles_share_the_pixels() {
+    let cooked = bush();
+    let of = |bricks: u32| {
+        let wanted = move |bits: u32| bits & (CLUSTER_NEAR_FADES | CLUSTER_BRICKS) == CLUSTER_NEAR_FADES | bricks;
+        let found = (0u32..).zip(&cooked.clusters).filter(move |(_, c)| wanted(c.layout_bits));
+        found.map(|(cluster, _)| cluster).collect::<Vec<_>>()
+    };
+    let (bricks, triangles) = (of(CLUSTER_BRICKS), of(0));
+    assert!(!bricks.is_empty() && !triangles.is_empty(), "the bush has both");
+    let finest = &cooked.clusters[bricks[0] as usize];
+    let sphere = finest.lod_sphere;
+    for cluster in &triangles {
+        let cluster = &cooked.clusters[*cluster as usize];
+        assert_eq!((cluster.parent_error, cluster.parent_sphere), (finest.self_error, sphere), "both know the same change");
+    }
+    let fade = crate::trial::FADE.usual;
+    crate::trial::FADE_NEAR.set(1.0);
+    Bench::each("bricks_and_triangles_share_the_pixels", |mut bench| {
+        let view = View3D { extent: [640, 360], ..Default::default() };
+        for (through, compute) in [0.0, 0.1, 0.5, 0.9, 1.0].into_iter().flat_map(|through| [(through, false), (through, true)]) {
+            let away = finest.self_error * uniform_of(&view).lod_scale / (1.0 + fade * through) + sphere[3];
+            let place = Vec3::NEG_Z * away - Vec3::new(sphere[0], sphere[1], sphere[2]);
+            let mut draw = |(with_bricks, with_triangles, fade): (bool, bool, f32)| {
+                crate::trial::FADE.set(fade);
+                let mut scene = Scene::of(&cooked);
+                let bush = scene.place(place, Quat::IDENTITY, Vec3::ONE);
+                bricks.iter().filter(|_| with_bricks).for_each(|cluster| _ = scene.show(BIN_OPAQUE, bush, *cluster));
+                triangles.iter().filter(|_| with_triangles).for_each(|cluster| _ = scene.show(BIN_MASKED, bush, *cluster));
+                let lists = Lists::hardware(scene).pick(|_, _| true);
+                let lists = if compute { lists.split_leaves(&view, f32::MAX) } else { lists };
+                let mut loaded = bench.load(&lists, HardwareRaster::VertexPulling);
+                bench.tiers().map(|tier| bench.draw(&mut loaded, &view, tier).covered() as f32).collect::<Vec<_>>()
+            };
+            let [both, near, far, finer] =
+                [(true, true, fade), (false, true, fade), (true, false, 0.0), (false, true, 0.0)].map(&mut draw);
+            for tier in 0..both.len() {
+                let [both, near, far, finer] = [&both, &near, &far, &finer].map(|of| of[tier]);
+                println!("{through}, compute {compute}: {both} px, {near} of triangles, alone they have {far} and {finer}");
+                let whole = far + (finer - far) * through;
+                assert!((0.93..1.07).contains(&(both / whole)), "{both} of {whole}");
+                assert!((near / finer - through).abs() < 0.05, "{near} of {finer} at {through}");
+            }
+        }
+    });
+    crate::trial::FADE.set(fade);
+    crate::trial::FADE_NEAR.set(crate::trial::FADE_NEAR.usual);
 }
 
 /// A wavy ground in clusters that share their borders. Every pixel sees it, and neighbours are in different

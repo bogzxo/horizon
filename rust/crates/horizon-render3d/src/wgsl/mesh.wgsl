@@ -113,7 +113,7 @@ struct MaskedVertex { @builtin(position) @invariant clip: vec4<f32>, @location(0
 struct MaskedTriangle {
     @builtin(triangle_indices) indices: vec3<u32>,
     @builtin(cull_primitive) cull: bool,
-    @per_primitive @location(1) @interpolate(flat) ids: vec3<u32>,   // and the place in `instance_materials`
+    @per_primitive @location(1) @interpolate(flat) ids: vec4<u32>,   // and the place in `instance_materials`, and `left_to_bricks`
 }
 struct MaskedOutput {
     @builtin(vertices) vertices: array<MaskedVertex, 64>,
@@ -139,19 +139,21 @@ fn ms_masked(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
     workgroupBarrier();
     let mirrored = (instances[item.instance].flags & INSTANCE_MIRRORED) != 0u;
     let materials_from = instances[item.instance].material_base;
+    let left = bitcast<u32>(left_to_bricks(item.cluster, item.instance));
     for (var index = local; index < triangles; index += 32u) {
         let t = triangle(item.cluster, data, index);
         var v = t.vertices;
         if mirrored { v = v.xzy; }
         masked_output.triangles[index].indices = v;
         masked_output.triangles[index].cull = invisible(v);
-        masked_output.triangles[index].ids = vec3<u32>(visible + 1u, index, materials_from + t.material_slot);
+        masked_output.triangles[index].ids = vec4<u32>(visible + 1u, index, materials_from + t.material_slot, left);
     }
 }
 
-struct MaskedFragment { @location(0) uv: vec2<f32>, @per_primitive @location(1) @interpolate(flat) ids: vec3<u32> }
+struct MaskedFragment { @builtin(position) at: vec4<f32>, @location(0) uv: vec2<f32>, @per_primitive @location(1) @interpolate(flat) ids: vec4<u32> }
 @fragment
 fn fs_masked_mesh(in: MaskedFragment, @builtin(front_facing) front: bool) -> @location(0) vec2<u32> {
     if is_cut_out(in.ids.z, front, in.uv, dpdx(in.uv), dpdy(in.uv)) { discard; }
+    if turn_of(vec2<i32>(in.at.xy)) < bitcast<f32>(in.ids.w) { discard; }
     return in.ids.xy;
 }

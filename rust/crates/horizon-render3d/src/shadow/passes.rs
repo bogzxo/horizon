@@ -25,7 +25,7 @@ const HIDES: &[&str] = &[COMMON, VIEWS, STORE, include_str!("hides.wgsl")];
 const SWAYS: &[&str] = &[COMMON, GEOMETRY, VIEWS, STORE, include_str!("sways.wgsl")];
 /// The culling shader with the views of the lights where the camera would be.
 const CULLING: &[&str] = &[COMMON, VIEWS, include_str!("lights.wgsl"), DETAIL, CULL, STORE, include_str!("instances.wgsl")];
-const DRAWING: &[&str] = &[COMMON, TYPES, GEOMETRY, WIND, RASTER, RESOLVE, VIEWS, STORE, include_str!("draw.wgsl")];
+const DRAWING: &[&str] = &[COMMON, TYPES, GEOMETRY, WIND, DETAIL, RASTER, RESOLVE, VIEWS, STORE, include_str!("draw.wgsl")];
 
 const fn page_views(stages: ShaderStages) -> BindGroupLayoutEntry {
     uniform::<[PageView; super::VIEWS]>(0, stages)

@@ -82,6 +82,7 @@ struct Hit {
     local: mat3x3<f32>,
     world: mat3x3<f32>,               // camera-relative
     lambda: Lambda,
+    look: u32,                        // of a brick, the vertex whose normal, UV and colour the pixel shows
 }
 /// The corners of its triangle in the space of the mesh, bent by the wind or the bones of this frame or of the last one.
 fn hit_corners(h: Hit, before: bool) -> mat3x3<f32> {
@@ -103,7 +104,28 @@ fn hit_at(visible: vec2<u32>, ndc: vec2<f32>) -> Hit {
         to_world(m, h.local[2]) - view.camera_pos);
     h.lambda = barycentrics(view.view_proj * vec4<f32>(h.world[0], 1.0), view.view_proj * vec4<f32>(h.world[1], 1.0),
         view.view_proj * vec4<f32>(h.world[2], 1.0), ndc, view.viewport.zw);
+    if has_bricks(h.cluster) {
+        h.look = look_at(h);
+        h.material_slot = slot_in(brick_look(h.cluster, h.data, h.look), h.look, h.material_slot);
+    }
     return h;
+}
+/// Each vertex of a brick has the normal, the UV, the colour and the material of a leaf, and each cell shows one of them.
+fn look_at(h: Hit) -> u32 {
+    let first = h.vertices.x;
+    let start = heap_vec4(lattice_of(h.cluster, h.data));
+    let cell = bitcast<vec3<u32>>(vec3<i32>(floor((h.local * h.lambda.value - start.xyz) / start.w)));
+    var mixed = (cell.x * 0x8da6b343u) ^ (cell.y * 0xd8163841u) ^ (cell.z * 0xcb1ab31fu);
+    mixed = (mixed ^ (mixed >> 15u)) * 0x2c1b3c6du;
+    // A leaf seen from its edge covers less than one seen from its face, and is shown by fewer cells.
+    let m = instances[h.instance].world;
+    let way = sight(h.world * h.lambda.value);
+    let normals = mat4x3<f32>(normal_of(h.cluster, h.data, first), normal_of(h.cluster, h.data, first + 1u),
+        normal_of(h.cluster, h.data, first + 2u), normal_of(h.cluster, h.data, first + 3u));
+    let seen = abs((m[0].xyz * way.x + m[1].xyz * way.y + m[2].xyz * way.z) * normals);
+    let sums = vec3<f32>(seen.x, seen.x + seen.y, seen.x + seen.y + seen.z);
+    let drawn = f32(mixed >> 8u) / 16777216.0 * (sums.z + seen.w);
+    return first + dot(vec3<u32>(vec3<f32>(drawn) >= sums), vec3<u32>(1u));
 }
 
 struct Surface {
@@ -135,25 +157,10 @@ fn surface_of(h: Hit) -> Surface {
     s.uv_dx = uvs * l.ddx;
     s.uv_dy = uvs * l.ddy;
     let bricks = has_bricks(h.cluster);
-    var look = 0u;
+    let look = h.look;
     if bricks {
-        // Each vertex of a brick has the normal, the UV and the colour of a leaf, and each cell shows one of them.
-        let lattice = lattice_of(h.cluster, h.data);
-        let start = heap_vec4(lattice);
-        let cell = bitcast<vec3<u32>>(vec3<i32>(floor((h.local * l.value - start.xyz) / start.w)));
-        var mixed = (cell.x * 0x8da6b343u) ^ (cell.y * 0xd8163841u) ^ (cell.z * 0xcb1ab31fu);
-        mixed = (mixed ^ (mixed >> 15u)) * 0x2c1b3c6du;
-        // A leaf seen from its edge covers less than one seen from its face, and is shown by fewer cells.
-        let m = instances[h.instance].world;
-        let way = sight(s.position);
-        let normals = mat4x3<f32>(normal_of(h.cluster, h.data, v.x), normal_of(h.cluster, h.data, v.x + 1u),
-            normal_of(h.cluster, h.data, v.x + 2u), normal_of(h.cluster, h.data, v.x + 3u));
-        let seen = abs((m[0].xyz * way.x + m[1].xyz * way.y + m[2].xyz * way.z) * normals);
-        let sums = vec3<f32>(seen.x, seen.x + seen.y, seen.x + seen.y + seen.z);
-        let drawn = f32(mixed >> 8u) / 16777216.0 * (sums.z + seen.w);
-        look = v.x + dot(vec3<u32>(vec3<f32>(drawn) >= sums), vec3<u32>(1u));
         // As large as on that leaf, whichever way the card lies.
-        let density = bitcast<f32>(geometry_heap[lattice + 4u + (v.x >> 2u) * 4u + 3u]) / instances[h.instance].max_scale;
+        let density = unpack2x16float(brick_look(h.cluster, h.data, v.x)).x / instances[h.instance].max_scale;
         s.uv = uv_of(h.cluster, h.data, look);
         s.uv_dx = vec2<f32>(length(s.position_dx) * density, 0.0);
         s.uv_dy = vec2<f32>(0.0, length(s.position_dy) * density);
@@ -205,7 +212,7 @@ fn surface_of(h: Hit) -> Surface {
     s.color = select(unpack4x8unorm(tint), vec4<f32>(1.0), tint == 0u);
     let words = attribute_words(h.cluster);
     let bits = headers[h.cluster].layout_bits;
-    if !PLAIN && words - ((bits / CLUSTER_SWAYS) & 1u) - ((bits / CLUSTER_BONES) & 1u) * 2u > 2u {
+    if !PLAIN_ONLY && words - ((bits / CLUSTER_SWAYS) & 1u) - ((bits / CLUSTER_BONES) & 1u) * 2u > 2u {
         let at = attributes_at(h.cluster, h.data) + 2u;
         let corners = select(v, vec3<u32>(look), bricks);
         s.color *= unpack4x8unorm(geometry_heap[at + corners.x * words]) * l.value.x + unpack4x8unorm(geometry_heap[at + corners.y * words]) * l.value.y

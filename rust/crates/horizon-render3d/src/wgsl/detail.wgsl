@@ -4,6 +4,33 @@
 /// A level of bricks takes over bit by bit while its error grows from the allowed one to this much more. Whole levels
 /// change at once, and from one frame to the next that shows. Views that don't fade have 0, and so have shadow pages.
 fn fade() -> f32 { return max(view.detail.y - 1.0, 0.0); }
+/// Whether the finest bricks give way to triangles bit by bit too, see trial.rs.
+const TRIAL_FADE_NEAR = 0u;
+/// Whether a cluster of bricks shares its pixels with the level below it before it goes.
+fn gives_way(bits: u32) -> bool {
+    return (bits & CLUSTER_FADES) != 0u
+        || (TRIAL_FADE_NEAR != 0u && (bits & (CLUSTER_NEAR_FADES | CLUSTER_BRICKS)) == (CLUSTER_NEAR_FADES | CLUSTER_BRICKS));
+}
+/// How much of the pixels a level of bricks with this error has already. All of a mesh have the same sphere, and so have the
+/// coarsest triangles that come after them, as the one of their parents.
+fn taken_over(sphere: vec4<f32>, instance: u32, error: f32) -> f32 {
+    let ball = sphere_of(instance, sphere);
+    let away = length(to_world(instances[instance].world, ball.xyz) - view.camera_pos);
+    let nearest = max(away - ball.w * instances[instance].max_scale, view.near);
+    let allowed = select(nearest * max(nearest * falloff(instance), 1.0), 1.0, (view.flags & VIEW_ORTHO) != 0u);
+    let over = error * stretch_of(instance) * error_scale(instance) / allowed;
+    return clamp((1.0 + fade() - over) / fade(), 0.0, 1.0);
+}
+/// How much of its pixels a cluster of triangles still leaves to the bricks it comes after.
+fn left_to_bricks(cluster: u32, instance: u32) -> f32 {
+    if TRIAL_FADE_NEAR == 0u || fade() <= 0.0 || (headers[cluster].layout_bits & CLUSTER_NEAR_FADES) == 0u { return 0.0; }
+    return taken_over(headers[cluster].parent_sphere, instance, headers[cluster].parent_error);
+}
+/// A number from 0 to 1 for each pixel, spread so that a few pixels next to each other have all kinds. It stays the same
+/// from frame to frame, or a camera that stands still would see the mixture boil.
+fn turn_of(pixel: vec2<i32>) -> f32 {
+    return fract(52.9829189 * fract(dot(vec2<f32>(pixel), vec2<f32>(0.06711056, 0.00583715))));
+}
 
 /// What an instance's errors are multiplied by: its scale and the view's, over how much coarser than others it may be.
 /// The shadow pages leave that out, because they are drawn once for every camera.
@@ -17,6 +44,13 @@ fn error_scale(instance: u32) -> f32 {
 fn falloff(instance: u32) -> f32 {
     let leaves = (instances[instance].flags & INSTANCE_LEAVES) != 0u && (view.flags & VIEW_COARSER_LEAVES) == 0u;
     return select(view.detail.x, 0.0, leaves);
+}
+
+/// By how much the wind can carry the vertices of an instance off, in the space of its mesh. `bits` are those of the mesh
+/// or of one of its clusters.
+fn sway_room(instance: u32, bits: u32) -> f32 {
+    if (instances[instance].flags & INSTANCE_SWAYS) == 0u || (bits & CLUSTER_SWAYS) == 0u { return 0.0; }
+    return exp2(f32((bits >> ROOM_SHIFT) & 31u) - 16.0) * 1.001 * max(view.detail.z, view.detail.w);
 }
 
 /// Where the triangles of something may be: its box in the space of the mesh, with room for the wind. A pose can carry them

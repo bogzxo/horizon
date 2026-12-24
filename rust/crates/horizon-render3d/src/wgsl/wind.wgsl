@@ -5,7 +5,7 @@
 // so all of it goes the same way, and leans, swings and flutters by the phases it has of its own.
 /// Whether the vertices of a cluster move in this frame, or did in the last one.
 fn sways(cluster: u32, instance: u32) -> bool {
-    return !PLAIN && max(view.detail.z, view.detail.w) > 0.0 && (instances[instance].flags & INSTANCE_SWAYS) != 0u
+    return !PLAIN_ONLY && max(view.detail.z, view.detail.w) > 0.0 && (instances[instance].flags & INSTANCE_SWAYS) != 0u
         && (headers[cluster].layout_bits & CLUSTER_SWAYS) != 0u;
 }
 

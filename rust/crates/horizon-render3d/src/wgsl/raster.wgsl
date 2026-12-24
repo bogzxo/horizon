@@ -49,17 +49,18 @@ struct MaskedOut {
     @location(1) @interpolate(flat, first) triangle: u32,
     @location(2) @interpolate(flat, first) material: u32,            // place in `instance_materials`
     @location(3) uv: vec2<f32>,
+    @location(4) @interpolate(flat, first) left: f32,                // see `left_to_bricks`
 }
 
 @vertex
 fn vs_masked(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> MaskedOut {
     let drawn = pull(vertex, instance);
-    if drawn.visible == NONE { return MaskedOut(drawn.clip, 0u, 0u, 0u, vec2<f32>(0.0)); }
+    if drawn.visible == NONE { return MaskedOut(drawn.clip, 0u, 0u, 0u, vec2<f32>(0.0), 0.0); }
     let item = visible_clusters[drawn.visible];
     let data = cluster_data(item.cluster);
     let slot = triangle(item.cluster, data, drawn.triangle).material_slot;
     return MaskedOut(drawn.clip, drawn.visible + 1u, drawn.triangle, instances[item.instance].material_base + slot,
-        uv_of(item.cluster, data, drawn.vertex));
+        uv_of(item.cluster, data, drawn.vertex), left_to_bricks(item.cluster, item.instance));
 }
 
 const CLASS_GLASS = 4u;
@@ -79,5 +80,6 @@ fn is_cut_out(place: u32, front: bool, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f3
 @fragment
 fn fs_masked(in: MaskedOut, @builtin(front_facing) front: bool) -> @location(0) vec2<u32> {
     if is_cut_out(in.material, front, in.uv, dpdx(in.uv), dpdy(in.uv)) { discard; }
+    if turn_of(vec2<i32>(in.clip.xy)) < in.left { discard; }
     return vec2<u32>(in.cluster, in.triangle);
 }

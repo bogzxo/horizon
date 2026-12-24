@@ -9,7 +9,7 @@
 @group(1) @binding(4) var<storage, read> visible_clusters: array<GpuVisibleCluster>;
 
 /// For a shader that only gets clusters without bricks, wind, bones and colours, see classify.wgsl.
-override PLAIN: bool = false;
+override PLAIN_ONLY: bool = false;
 
 const PREFIX_WORDS = 8u;   // grid_origin.xyz, grid_step, uv_min.xy, uv_extent.xy
 /// Only in a packed cluster: the least place of its vertices, and how many bits x and y take, 5 for each, and from bit 16
@@ -38,10 +38,16 @@ fn heap_vec4(at: u32) -> vec4<f32> {
 /// 21 bits an axis on the mesh's own grid: a vertex decodes to the same bits in every cluster and LOD.
 /// Clusters of bricks stand for far plants, see horizon-nanite/src/brick.rs. Behind the triangles of such a cluster are
 /// the start of the lattice and the size of a cell, and then 4 words for each brick: 64 cells, full or empty, its place
-/// in the lattice, and its UV a metre.
-fn has_bricks(cluster: u32) -> bool { return !PLAIN && (headers[cluster].layout_bits & CLUSTER_BRICKS) != 0u; }
+/// in the lattice, and its UV a metre as half a float with the material slots of its four vertices, 4 bits each.
+fn has_bricks(cluster: u32) -> bool { return !PLAIN_ONLY && (headers[cluster].layout_bits & CLUSTER_BRICKS) != 0u; }
 fn lattice_of(cluster: u32, data: u32) -> u32 {
     return triangles_at(cluster, data) + triangle_count(cluster);
+}
+/// Of the brick with this vertex. The last of its words.
+fn brick_look(cluster: u32, data: u32, vertex: u32) -> u32 { return geometry_heap[lattice_of(cluster, data) + 4u + (vertex >> 2u) * 4u + 3u]; }
+/// The material slot of one of a brick's vertices. Large ones have no room there, and then all four have that of the triangles.
+fn slot_in(look: u32, vertex: u32, of_triangles: u32) -> u32 {
+    return select((look >> (16u + (vertex & 3u) * 4u)) & 15u, of_triangles, of_triangles >= 16u);
 }
 fn position(cluster: u32, data: u32, vertex: u32) -> vec3<f32> { return on_grid(data, vec3<f32>(grid_place(cluster, data, vertex))); }
 fn on_grid(data: u32, place: vec3<f32>) -> vec3<f32> {
@@ -108,7 +114,7 @@ fn influence_of(cluster: u32, data: u32, vertex: u32, pose: u32) -> Influence {
     return Influence(min(bones, vec4<u32>(instances[pose].user)) + pose + 1u, vec4<f32>((vec4<u32>(geometry_heap[at + 1u]) >> bytes) & vec4<u32>(255u)));
 }
 fn is_posed(cluster: u32, instance: u32) -> bool {
-    return !PLAIN && instances[instance].pose != 0u && (headers[cluster].layout_bits & CLUSTER_BONES) != 0u;
+    return !PLAIN_ONLY && instances[instance].pose != 0u && (headers[cluster].layout_bits & CLUSTER_BONES) != 0u;
 }
 /// A sum of products that comes out the same in every shader. A compiler may turn `a * b + c` into one operation that rounds
 /// once, and it decides that anew at every place. That the flags of a bone are 0 is something it can't know.

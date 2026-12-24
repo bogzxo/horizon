@@ -333,13 +333,15 @@ impl CookService {
 
 /// The options with what a trial changes in them.
 fn as_tried(options: CookOptions) -> CookOptions {
-    CookOptions { packed: options.packed || crate::render3d::trial::PACKED_MESHES.on(), ..options }
+    use crate::render3d::trial::{MIXED_BRICKS, PACKED_MESHES};
+    let mixed_bricks = options.mixed_bricks || MIXED_BRICKS.on();
+    CookOptions { packed: options.packed || PACKED_MESHES.on(), mixed_bricks, ..options }
 }
 
 /// Equal requests have equal keys.
 fn request_key(source: &MeshSource, options: &CookOptions, keep: Keep) -> String {
-    let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant, packed } = options;
-    let options = (collision_error.to_bits(), min_grid_step.to_bits(), plant, packed);
+    let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant, packed, mixed_bricks } = options;
+    let options = (collision_error.to_bits(), min_grid_step.to_bits(), plant, packed, mixed_bricks);
     let source = match source {
         MeshSource::File(path) => format!("{path:?}"),
         MeshSource::Block(spec) => match spec.canonical().0 {

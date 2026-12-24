@@ -86,7 +86,7 @@ fn sample_surface(handle: u32, m: Mapping, s: Surface, neutral: vec4<f32>) -> ve
 fn mapping_of(material: GpuMaterial, s: Surface) -> Mapping {
     var w = max(pow(abs(s.normal), vec3<f32>(8.0)), vec3<f32>(0.0));
     w = select(w, vec3<f32>(0.0), w <= vec3<f32>(0.01));
-    return Mapping(!PLAIN && (material.flags & MATERIAL_TRIPLANAR) != 0u, w / (w.x + w.y + w.z), material.uv_scale);
+    return Mapping(!PLAIN_ONLY && (material.flags & MATERIAL_TRIPLANAR) != 0u, w / (w.x + w.y + w.z), material.uv_scale);
 }
 
 const FLAT = vec4<f32>(0.5, 0.5, 1.0, 1.0);
@@ -146,7 +146,7 @@ fn emitted(material: GpuMaterial, m: Mapping, s: Surface) -> vec3<f32> {
 struct Found { there: bool, pixel: vec2<u32>, visible: vec2<u32>, material: u32 }
 fn find(group: vec3<u32>, local: vec2<u32>, kind: u32) -> Found {
     var none: Found;
-    let list = select(kind, PLAIN_TILES, PLAIN);
+    let list = select(kind, PLAIN_TILES, PLAIN_ONLY);
     let place = group.y * TILE_ROW + group.x;
     if place >= class_tiles[list * 4u + 3u] { return none; }
     let capacity = (arrayLength(&class_tiles) - CLASSES * 4u) / CLASSES;
@@ -156,7 +156,13 @@ fn find(group: vec3<u32>, local: vec2<u32>, kind: u32) -> Found {
     let visible = textureLoad(visibility, pixel, 0).xy;
     if visible.x == 0u { return none; }
     let item = visible_clusters[visible.x - 1u];
-    let slot = triangle(item.cluster, cluster_data(item.cluster), visible.y).material_slot;
+    var slot = 0u;
+    if has_bricks(item.cluster) {
+        // Each of its cells can have another one.
+        slot = hit_at(visible, ndc_of(pixel)).material_slot;
+    } else {
+        slot = triangle(item.cluster, cluster_data(item.cluster), visible.y).material_slot;
+    }
     let number = material_of(item.instance, slot);
     return Found((materials[number].shader_class & 15u) == kind, pixel, visible, number);
 }
@@ -222,7 +228,7 @@ fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
 fn cs_shade_standard(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
     shade(group, local.xy, STANDARD);
 }
-/// With `PLAIN`.
+/// With `PLAIN_ONLY`.
 @compute @workgroup_size(8, 8)
 fn cs_shade_plain(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
     shade(group, local.xy, STANDARD);

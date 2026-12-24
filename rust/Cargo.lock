@@ -2065,6 +2065,7 @@ dependencies = [
  "blake3",
  "bytemuck",
  "glam 0.34.3",
+ "half",
  "horizon-core",
  "horizon-mesh3d",
  "meshopt",

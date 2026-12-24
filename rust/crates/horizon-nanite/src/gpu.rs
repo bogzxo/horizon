@@ -264,6 +264,8 @@ pub const CLUSTER_MASKED: u32 = 1 << 8;
 pub const CLUSTER_BRICKS: u32 = 1 << 9;
 /// Bit 13 of `GpuClusterHeader::layout_bits`: the level below this one is made of bricks too, so the two can be mixed.
 pub const CLUSTER_FADES: u32 = 1 << 13;
+/// Bit 15 of `GpuClusterHeader::layout_bits`: the finest bricks of a mesh, and the triangles that take over from them.
+pub const CLUSTER_NEAR_FADES: u32 = 1 << 15;
 /// Bit 14 of `GpuClusterHeader::layout_bits`: all triangles have one material slot, which the cluster names once. Only
 /// packed clusters have it, see [`PLACE_SHIFT`].
 pub const CLUSTER_ONE_SLOT: u32 = 1 << 14;

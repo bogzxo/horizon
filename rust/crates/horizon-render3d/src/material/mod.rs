@@ -262,7 +262,7 @@ impl Material {
         };
         let (classify, shade) = (module("classify.wgsl", CLASSIFY_PASS), module("shade.wgsl", SHADE_PASS));
         let ground = module("ground.wgsl", GROUND_PASS);
-        let plain = ("PLAIN", 1.0);
+        let plain = ("PLAIN_ONLY", 1.0);
         let count = if crate::trial::PLAIN_TILES.on() { PASSES.len() } else { PLAIN_PASS };
         let stages = at_once(count, |at| match at {
             CLASSIFY_PASS => Stage::new(gpu, &PASSES[at], &classify, &[]),
