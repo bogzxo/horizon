@@ -19,6 +19,8 @@ const IN_DOUBT = 1.0e6;
 const UNTOLD = 524288.0;
 /// Places along each side of a cell.
 const SIGHT = 8;
+/// Whether some probes may have no light yet, or not all of it. A shader that is only there for the time after that is made without.
+override SOME_DARK: bool = true;
 
 fn to_square(d: vec3<f32>) -> vec2<f32> {
     let p = d.xy / (abs(d.x) + abs(d.y) + abs(d.z));
@@ -36,7 +38,7 @@ fn probe_lux(index: u32, normal: vec3<f32>) -> vec4<f32> {
 /// Only where the probes around it have next to nothing of the sky's light it is a room, and has what was guessed.
 fn light_until_then(guess: f32, outside: vec4<f32>) -> vec4<f32> {
     // Probes that are drawn themselves must not take a guess for light, for it would stay among them.
-    if probe_volumes.guesses != 1u { return vec4<f32>(0.0); }
+    if !SOME_DARK || probe_volumes.guesses != 1u { return vec4<f32>(0.0); }
     let untold = guess >= UNTOLD;
     let lux = select(guess, guess - UNTOLD, untold);
     let open = dot(outside.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -48,13 +50,13 @@ fn light_until_then(guess: f32, outside: vec4<f32>) -> vec4<f32> {
 
 /// The same while its first light comes in, from what its place had before. `is` is the last number of its place, above 0.
 fn probe_lux_now(index: u32, normal: vec3<f32>, is: f32, outside: vec4<f32>) -> vec4<f32> {
-    if is == 1.0 || is >= IN_DOUBT || probe_volumes.guesses != 1u { return probe_lux(index, normal); }
+    if !SOME_DARK || is == 1.0 || is >= IN_DOUBT || probe_volumes.guesses != 1u { return probe_lux(index, normal); }
     return mix(light_until_then(floor(is), outside), probe_lux(index, normal), fract(is));
 }
 
 /// Whether some probes of a cell have no light yet. Nobody knows what those see.
 fn is_dark_in(v: ProbeVolume, cell: vec3<f32>) -> bool {
-    if probe_volumes.guesses == 0u { return false; }
+    if !SOME_DARK || probe_volumes.guesses == 0u { return false; }
     for (var i = 0u; i < 8u; i++) {
         let c = vec3<u32>(cell) + (vec3<u32>(i, i >> 1u, i >> 2u) & vec3<u32>(1u));
         if probe_places[v.first + c.x + v.counts.x * (c.y + v.counts.y * c.z)].w < 0.0 { return true; }
@@ -106,7 +108,7 @@ fn at_most(light: vec4<f32>, most: f32) -> vec4<f32> {
 /// nobody knows whether they stand in the same room, and a cellar must not shine because of the court above it.
 fn with_thought(found: vec4<f32>, thought: Thought) -> vec4<f32> {
     // For probes that are drawn nothing is thought, and that would make them darker.
-    if probe_volumes.guesses != 1u { return found; }
+    if !SOME_DARK || probe_volumes.guesses != 1u { return found; }
     return mix(found, at_most(thought.light, brightness(found)), thought.part);
 }
 
@@ -349,7 +351,7 @@ fn volume_light(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, towards: vec3<f
 fn probe_air_now(index: u32, is: f32, outside: vec4<f32>) -> vec4<f32> {
     let light = (probe_lux(index, vec3<f32>(0.57735)) + probe_lux(index, vec3<f32>(0.57735, -0.57735, -0.57735))
         + probe_lux(index, vec3<f32>(-0.57735, 0.57735, -0.57735)) + probe_lux(index, vec3<f32>(-0.57735, -0.57735, 0.57735))) * 0.25;
-    if is == 1.0 || is >= IN_DOUBT || probe_volumes.guesses != 1u { return light; }
+    if !SOME_DARK || is == 1.0 || is >= IN_DOUBT || probe_volumes.guesses != 1u { return light; }
     return mix(light_until_then(floor(is), outside), light, fract(is));
 }
 /// What one of the 8 probes of a cell adds to a point in the air.

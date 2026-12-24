@@ -1630,6 +1630,7 @@ fn pixels_that_take_turns_have_the_light_of_their_places() {
         };
         let [all, turns] = [0.0, 1.0].map(&mut stop);
         SHARE.set(SHARE.usual);
+        assert!(stage.passes.gi.settled.is_made(), "all probes have light, so pixels ask with the shorter shader");
         let off: Vec<_> = all.iter().zip(&turns).map(|(a, b)| (*a - *b).abs().dot(LUMA)).collect();
         let whole = off.iter().sum::<f32>() / all.iter().map(|l| l.dot(LUMA)).sum::<f32>();
         println!("{:6} {:.2} % off in the mean after a stop", rig.name, whole * 100.0);

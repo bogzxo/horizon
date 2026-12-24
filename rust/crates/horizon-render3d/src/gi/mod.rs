@@ -30,6 +30,7 @@ use self::stood::Shape;
 use self::work::Work;
 use crate::capture::{self, view_slots};
 use crate::frame::FrameContext;
+use crate::late::Late;
 use crate::pass::*;
 use crate::inputs::Input;
 use crate::resources::{Gpu, HDR_FORMAT, Target, storage_buffer, uniform_buffer};
@@ -166,6 +167,10 @@ const PLACE: usize = 3;
 const EASE: usize = 5;
 const TURNS: usize = 6;
 
+/// Without all that is thought about probes that have no light yet. It does nothing once they have theirs, and yet it stands in the
+/// shader that every pixel goes through.
+const SETTLED: &[(&str, f64)] = &[("SOME_DARK", 0.0)];
+
 struct Stage {
     pipeline: wgpu::ComputePipeline,
     layouts: Vec<wgpu::BindGroupLayout>,
@@ -173,14 +178,17 @@ struct Stage {
 
 impl Stage {
     fn new(gpu: &Gpu, pass: &PassDesc) -> Self {
-        let layouts = pass.bind_group_layouts(&gpu.device);
+        Self::with(gpu, pass, pass.bind_group_layouts(&gpu.device), &[])
+    }
+
+    fn with(gpu: &Gpu, pass: &PassDesc, layouts: Vec<wgpu::BindGroupLayout>, constants: &[(&str, f64)]) -> Self {
         let module = own_shader(&gpu.device, pass.module());
         let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some(pass.entry),
             layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
             module: &module,
             entry_point: Some(pass.entry),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
             cache: None,
         });
         Self { pipeline, layouts }
@@ -256,6 +264,8 @@ struct Turns {
 pub struct Gi {
     lookup: Option<Stage>,
     turns: Option<Stage>,
+    /// `turns` for the time in which all probes have their light, see [`SETTLED`]. Until it is made the other one does the same.
+    settled: Late<Stage>,
     sampler: Option<wgpu::Sampler>,
     field: Option<Field>,
     generations: u64,
@@ -314,6 +324,7 @@ impl Gi {
         Self {
             lookup: None,
             turns: None,
+            settled: Late::default(),
             sampler: None,
             field: None,
             generations: 0,
@@ -331,16 +342,20 @@ impl Gi {
     }
 
     /// The pipelines, ahead of the first frame. Those that draw the probes only for a world that has some.
-    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D) {
+    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, always: bool) {
         if is_wanted(world) {
             self.lookup.get_or_insert_with(|| Stage::new(gpu, &PASSES[LOOKUP]));
             self.work.get_or_insert_with(|| Work::new(gpu));
+            if crate::trial::SHARE.on() {
+                let layouts = self.turns.get_or_insert_with(|| Stage::new(gpu, &PASSES[TURNS])).layouts.clone();
+                self.settled.prepare(always, || Stage::with(gpu, &PASSES[TURNS], layouts, SETTLED));
+            }
         }
     }
 
     /// Makes the pipelines that ask the probes again, because their shaders are others now.
     pub(crate) fn renew(&mut self) {
-        (self.lookup, self.turns) = (None, None);
+        (self.lookup, self.turns, self.settled) = (None, None, Late::default());
         self.views.clear();
     }
 
@@ -514,11 +529,15 @@ impl Gi {
         }
         ctx.targets.indirect_now = view.turns.as_ref().map_or(0, |turns| turns.now);
         ctx.give(&view.volumes, bytemuck::bytes_of(&volumes));
+        let settled = self.turns.as_ref().filter(|_| volumes.guesses == 0 && view.turns.is_some()).and_then(|stage| {
+            let layouts = stage.layouts.clone();
+            self.settled.get(ctx.gpu, move |gpu| Stage::with(gpu, &PASSES[TURNS], layouts, SETTLED))
+        });
         let pass = ctx.encoder.compute("light probes");
         let [width, height] = ctx.targets.size;
         pass.set_bind_group(1, &view.groups[1], &[]);
         if let (Some(turns), Some(stage)) = (&view.turns, &self.turns) {
-            pass.set_pipeline(&stage.pipeline);
+            pass.set_pipeline(settled.map_or(&stage.pipeline, |settled| &settled.pipeline));
             pass.set_bind_group(0, &turns.groups[turns.now], &[]);
             pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
             return;

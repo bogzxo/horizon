@@ -280,7 +280,7 @@ impl Passes {
             raster.merge.make(gpu, choice.software);
         };
         let two = || join(|| self.light.make(gpu, world, all), || self.debug.make(gpu));
-        let three = || join(|| self.shadow.make(gpu, scene, view.settings.shadow_pool), || self.gi.make(gpu, world));
+        let three = || join(|| self.shadow.make(gpu, scene, view.settings.shadow_pool), || self.gi.make(gpu, world, all));
         let four = || join(|| self.glass.make(gpu, world, all), || self.probe.make(gpu, view, all));
         let five = || join(|| self.fog.make(gpu, &sampler, world, all), || self.grass.make(gpu, world, all));
         let six = || self.particles.make(gpu, &sampler, world, all);
