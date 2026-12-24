@@ -168,23 +168,18 @@ impl GameplayHost {
         self.is_stopped() && self.stops.guest.as_ref().is_some_and(Guest::may_go_on)
     }
 
-    /// Goes on with the tick that a debugger stopped in, if it lets it.
+    /// Goes on with the tick that a debugger stopped in, if it lets it. While a scene is left or the game ends, the
+    /// function that does so goes on itself.
     pub fn go_on(&mut self, world: &mut World) -> Result<Went, ScriptFault> {
-        if self.may_go_on()
+        if self.last.is_none()
+            && self.may_go_on()
             && let Some(call) = self.stops.call.take()
         {
             let start = web_time::Instant::now();
-            self.run_as(call.owner);
-            let result = self.with_physics(world, |host, _| {
-                host.stops.guest.as_mut().and_then(|guest| guest.go_on(&mut host.vm))
-            });
-            self.run_as(None);
+            let returned = self.with_physics(world, |host, _| host.finish_call(call));
             self.script_time += start.elapsed();
-            let Some(result) = result else {
-                self.stops.call = Some(call);
-                return Ok(Went::Stopped);
-            };
-            let ran = self.returned(result, &call).and_then(|value| self.do_the_rest(world, value));
+            let Some(returned) = returned else { return Ok(Went::Stopped) };
+            let ran = returned.and_then(|value| self.do_the_rest(world, value));
             self.concluded(ran)?;
         }
         Ok(match (self.is_stopped(), self.stops.in_frame) {
@@ -192,6 +187,30 @@ impl GameplayHost {
             (false, false) => Went::ToWorld,
             (false, true) => Went::ToEnd,
         })
+    }
+
+    /// Goes on in the call that stopped. Nothing if it stopped again.
+    fn finish_call(&mut self, call: Call) -> Option<Result<Value, Halt>> {
+        self.run_as(call.owner);
+        let result = self.stops.guest.as_mut().and_then(|guest| guest.go_on(&mut self.vm));
+        self.run_as(None);
+        let Some(result) = result else {
+            self.stops.call = Some(call);
+            return None;
+        };
+        Some(self.returned(result, &call))
+    }
+
+    /// [`Self::go_on`] for a call that nothing follows. Whether it is over now.
+    pub(super) fn finish_last(&mut self) -> bool {
+        if !self.may_go_on() {
+            return !self.is_stopped();
+        }
+        let returned = self.stops.call.take().map(|call| self.finish_call(call));
+        if let Some(Some(Err(Halt::Fault(fault)))) = &returned {
+            self.leave_out(fault);
+        }
+        !matches!(returned, Some(None))
     }
 
     fn returned(&mut self, result: Result<Value, Trap>, call: &Call) -> Result<Value, Halt> {
