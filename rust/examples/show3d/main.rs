@@ -217,6 +217,7 @@ fn main() -> Outcome<()> {
             }
             let view = still::view_of(&stage, camera, light, &options);
             stage.look(view.clone(), light);
+            options.parts.light(&mut stage);
             println!(
                 "{} triangles in {} instances of {} meshes",
                 stage.source_triangles(),
@@ -229,6 +230,7 @@ fn main() -> Outcome<()> {
                 bright(&mut stage, &name, &options)?;
             }
             stage.look(view, light);
+            options.parts.light(&mut stage);
             stage.like_a_window(Some(options.parts));
             let mut picture = stage.shown()?;
             for _ in 1..still::SETTLE {
