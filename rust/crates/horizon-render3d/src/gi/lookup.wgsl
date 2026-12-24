@@ -16,10 +16,12 @@ const CLASS_FOLIAGE = 5u;
 fn light_at(p: vec3<f32>, normal: vec3<f32>, towards: vec3<f32>) -> vec4<f32> {
     var light = vec4<f32>(0.0);
     var rest = 1.0;
+    var outside = vec4<f32>(0.0);
+    if probe_volumes.guesses != 0u { outside = light_outside(sky_irradiance(sky_light, towards)); }
     for (var i = 0u; i < probe_volumes.count && rest > 0.001; i++) {
         let share = volume_share(probe_volumes.volumes[i], p) * rest;
         if share <= 0.0 { continue; }
-        light += volume_light(probe_volumes.volumes[i], p, normal, towards) * share;
+        light += volume_light(probe_volumes.volumes[i], p, normal, towards, outside) * share;
         rest -= share;
     }
     if rest > 0.001 { light += light_outside(sky_irradiance(sky_light, towards)) * rest; }

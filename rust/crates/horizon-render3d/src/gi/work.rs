@@ -59,8 +59,10 @@ const FIRST_ROUNDS: u8 = 3;
 /// Rounds after which the next group begins in any case. Something that moves all the time has probes drawn again without an end.
 const LONGEST_ROUNDS: u8 = 6;
 /// The part of a finished probe's light that one without light is thought to get, if they may see each other. Too dark is
-/// better than a closed room that shines.
-const GUESS: f32 = 0.3;
+/// better than a closed room that shines. In the open the light of the sky stays, see `light_until_then` in gi.wgsl.
+const GUESS: f32 = 0.6;
+/// `UNTOLD` in gi.wgsl. The lux that a probe is thought to get which nobody has told anything come on top of it.
+pub const UNTOLD: f32 = 524_288.0;
 /// The part of all probes with light that are darker than what the others are thought to get at least.
 const DARKER: usize = 10;
 /// How far a finished probe tells others of its light, in probes along each axis.
@@ -82,6 +84,7 @@ const PATIENCE: u8 = 12;
 const NOBODY: u32 = u32::MAX;
 /// `IN_DOUBT` in gi.wgsl.
 const IN_DOUBT: f32 = 1.0e6;
+const _: () = assert!(UNTOLD + 60_000.0 < IN_DOUBT);
 /// Probes in a frame of which it is asked whether what they see of the places around them is still so, and those that say it.
 const DOUBTS: u32 = 64;
 const SAID: usize = 512;
@@ -258,7 +261,7 @@ impl Probe {
             at: from.at.into(),
             light: from.light,
             change: from.change,
-            guess: from.guess.max(0.0),
+            guess: if from.guess >= 0.0 { from.guess } else { UNTOLD },
             told: from.guess >= 0.0,
             doubts: false,
             skips: false,
@@ -674,7 +677,7 @@ impl Work {
             at: BESIDE,
             light: 0.0,
             change: 0.0,
-            guess: 0.0,
+            guess: UNTOLD,
             told: false,
             doubts: false,
             skips: false,
@@ -1314,7 +1317,8 @@ impl Work {
     }
 
     /// The probes with light may see none of the others, and what stands between those would be black until they have been drawn,
-    /// for half a minute on a slow computer. So they are thought to get a part of what the darkest of the others have.
+    /// for half a minute on a slow computer. They keep the light of the sky, and where there is none, as at night, they are thought
+    /// to get a part of what the darkest of the others have.
     fn think_of_the_rest(&mut self, gpu: &Gpu, passes: &Passes) {
         let Some(field) = &passes.gi.field else { return };
         let mut light: Vec<f32> = self.probes.iter().filter(|probe| probe.lit && probe.counts).map(|probe| probe.light).collect();
@@ -1331,7 +1335,7 @@ impl Work {
         let untold = |(index, probe): (u32, &mut Probe)| {
             let is = probe.is_dark() && !probe.told;
             if is {
-                probe.guess = rest;
+                probe.guess = UNTOLD + rest;
             }
             is.then_some(index)
         };

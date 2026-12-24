@@ -1725,7 +1725,8 @@ fn what_has_no_light_yet_is_not_black() {
                 rig.name, least.0, least.1
             );
             assert!(!light && frames > 60, "the cover was there until the first light, so this tells nothing");
-            assert!(least.0 > after * 0.1, "{least:?} of {after}");
+            // Its light may be half of what it gets in the end, as if there were no probes, but no less.
+            assert!(least.0 > after * 0.5, "{least:?} of {after}");
         }
         assert!(dark > 0, "the editor was through with all of it");
     });

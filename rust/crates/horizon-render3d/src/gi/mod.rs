@@ -214,7 +214,7 @@ impl Field {
         let usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_DST;
         let size = [COLUMNS * TILE, rows * TILE];
         let places = storage_buffer(gpu, "places of the probes", u64::from(probes.max(1)) * 16);
-        gpu.queue.write_buffer(&places, 0, bytemuck::cast_slice(&vec![[0.0f32, 0.0, 0.0, -1.0]; probes as usize]));
+        gpu.queue.write_buffer(&places, 0, bytemuck::cast_slice(&vec![[0.0f32, 0.0, 0.0, -1.0 - work::UNTOLD]; probes as usize]));
         let eased = |label| Target::new(gpu, label, size, 1, HDR_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
         Self {
             generation,
