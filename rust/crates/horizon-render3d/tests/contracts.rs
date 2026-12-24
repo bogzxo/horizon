@@ -245,7 +245,7 @@ fn check_bindings(pass: &PassDesc, module: &naga::Module, info: &naga::valid::Fu
 fn every_loop_of_our_own_shaders_is_known_to_end() {
     const MAKERS: [&str; 6] =
         ["cull/mod.rs", "gi/mod.rs", "light/mod.rs", "raster/hardware.rs", "raster/merge.rs", "raster/software.rs"];
-    const LOOPS: [&str; 35] = [
+    const LOOPS: [&str; 34] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -272,7 +272,6 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "while level < SUN_LEVELS - 1u && any(abs(sun_clip(level, position).xy) > vec2<f32>(0.996)) { level++; }",
         "for (var level = first; level < SUN_LEVELS; level++) {",
         // Tries, taps, corners, ways and probes of a cell, in a fixed number.
-        "for (var i = 0; i < 4; i++) {",
         "for (var i = 0u; i < 4u; i++) {",
         "for (var i = 0u; i < 16u; i++) {",
         "for (var round = 0u; round < 2u; round++) {",
