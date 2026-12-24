@@ -1670,7 +1670,7 @@ fn other_cooked_bytes_need_another_builder_version() {
     let sphere = BlockSpec { shape: BlockShape::Sphere { sides: 48 }, size: Vec3::ONE };
     let cooked = cook(&mut service, MeshSource::Block(sphere)).unwrap();
     let bytes = digest(&std::fs::read(&cooked.file).unwrap()).to_string();
-    assert_eq!((BUILDER_VERSION, &bytes[..16]), (5, "0fe9ca2c6082c675"));
+    assert_eq!((BUILDER_VERSION, &bytes[..16]), (6, "0fe9ca2c6082c675"));
 }
 
 /// If this fails, something else is read from a model than before, and the caches of all projects still have what was
