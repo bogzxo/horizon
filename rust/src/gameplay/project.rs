@@ -18,7 +18,6 @@ use horizon_content::{ContentSource, ContentStore, MemorySource};
 use sha2::{Digest, Sha256};
 
 use super::host::ScriptSource;
-use super::input::parse_manifest_actions;
 use crate::assets2d::{layers::manifest_list, project_layers};
 
 const MAGIC: &[u8; 8] = b"HZPAK001";
@@ -358,7 +357,7 @@ impl ScriptProject {
             is_3d,
             layers: project_layers(&manifest),
             tags: manifest_list(&manifest, "tags"),
-            actions: parse_manifest_actions(&manifest),
+            actions: hidl_compiler::packages::actions(&manifest).into_iter().map(|action| action.name).collect(),
             manifest,
             published: files.is_published(),
             saves: None,
