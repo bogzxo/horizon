@@ -68,7 +68,7 @@ pub use builtins::{
 pub(crate) use builtins::load_sprite_maps;
 #[cfg(feature = "tools")]
 pub(crate) use documents::set_pose;
-#[cfg(feature = "tools")]
+#[cfg(any(feature = "tools", feature = "scripting"))]
 pub use documents_v2::parse_fields;
 pub use catalog::{CatalogError, GameSceneCatalog, GameSceneEntry};
 pub use documents::{

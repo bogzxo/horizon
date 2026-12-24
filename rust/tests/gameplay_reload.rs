@@ -280,6 +280,31 @@ fn a_new_number_in_a_const_or_a_let_counts_at_once() {
     assert_eq!((game.walker("gold"), game.walker("before")), (236.0, 1.0));
 }
 
+/// A number in the brackets of a script is what one tries while the game runs, and nobody wants to start it anew for that.
+#[test]
+fn a_new_default_counts_where_nobody_set_the_field() {
+    let text = GAME.replace("speed: int = 2", "speed: int = 2, jump: f32 = 4.2, turn: angle = 90deg, high: bool = false");
+    let mut game = Game::new(&[("Game.hor", &text)]);
+    game.steps(3);
+    assert_eq!((game.walker("speed"), game.walker("jump") as f32), (7.0, 4.2));
+    let new = text.replace("speed: int = 2", "speed: int = 3").replace("4.2", "6.5").replace("90deg", "45deg");
+    let new = new.replace("max: int = 120", "max: int = 150").replace("current: int = 100", "current: int = 110");
+    game.save(&[("Game.hor", &new.replace("high: bool = false", "high: bool = true"))]).unwrap();
+    // The scene gives the hero its speed and what is left of its health, and those stay.
+    assert_eq!((game.walker("speed"), game.number("health", "current")), (7.0, 85.0));
+    assert_eq!((game.walker("jump"), game.number("health", "max")), (6.5, 150.0));
+    assert_eq!(game.host.script_field(game.hero, "walker", "high"), Some(Value::Bool(true)));
+    let turn = game.host.script_field(game.hero, "walker", "turn");
+    assert!(format!("{turn:?}").contains("45"), "{turn:?}");
+
+    // What the game has made of a field stays too.
+    let grows = new.replace(COUNTS, "this.count += 1; this.jump += 1;");
+    game.save(&[("Game.hor", &grows)]).unwrap();
+    game.steps(2);
+    game.save(&[("Game.hor", &grows.replace("6.5", "9.5"))]).unwrap();
+    assert_eq!(game.walker("jump"), 8.5);
+}
+
 #[test]
 fn a_start_value_that_failed_is_made_when_it_is_corrected() {
     let mut game = Game::new(&[("Game.hor", COUNTED)]);

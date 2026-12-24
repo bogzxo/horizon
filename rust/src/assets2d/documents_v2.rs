@@ -475,7 +475,7 @@ impl<'a> Parser<'a> {
 }
 
 /// Reads what an editor sends for a component, a line for each `name: value`.
-#[cfg(feature = "tools")]
+#[cfg(any(feature = "tools", feature = "scripting"))]
 pub fn parse_fields(source: &str) -> Result<Fields, String> {
     let mut parser = Parser::new(source);
     let mut fields = Fields::new();
