@@ -329,15 +329,18 @@ impl Probe {
         for (mip, (group, size)) in near.levels.iter().enumerate().filter(|_| rays) {
             kit.run(pass, if mip == 0 { FIRST } else { NEXT }, group, *size);
         }
+        for (group, size) in last.iter().flat_map(|last| &last.blurs) {
+            kit.run(pass, BLUR, group, *size);
+        }
+        ctx.part("reflections: smaller pictures");
         if let Some(last) = last {
-            for (group, size) in &last.blurs {
-                kit.run(pass, BLUR, group, *size);
-            }
+            let pass = ctx.encoder.compute("reflections");
             kit.run(pass, REFLECTED, &last.reflect[ctx.targets.indirect_now], ctx.targets.size);
         }
         if rays {
             let size = mirrored.near.texture.size();
             ctx.encoder.copy_texture_to_texture(near.texture.as_image_copy(), mirrored.near.texture.as_image_copy(), size);
         }
+        ctx.part("reflections: rays");
     }
 }

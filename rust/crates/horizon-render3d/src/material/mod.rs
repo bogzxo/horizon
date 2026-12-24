@@ -13,7 +13,7 @@ use self::textures::{MapArrays, MapError, map_bindings};
 use crate::at_once::at_once;
 use crate::{CookedTexture, TEXTURE_ARRAYS};
 use crate::capture::view_slots;
-use crate::frame::FrameContext;
+use crate::frame::{Commands, FrameContext};
 use crate::pass::*;
 use crate::resources::*;
 use crate::shaders::{CLASSIFY, COMMON, DRIFT, GEOMETRY, GROUND, PROTOTYPE, RESOLVE, SHADE, TYPES, WIND};
@@ -98,9 +98,18 @@ const PLAIN_TILES: u32 = 8;
 /// Classes that have a shader here.
 const SHADED: [u32; MOTION_PASS - SHADE_PASS] =
     [CLASS_STANDARD, CLASS_PROTOTYPE, CLASS_CLEARCOAT, CLASS_UNLIT, CLASS_FOLIAGE, CLASS_GROUND];
+/// What the time of each of them is called.
+const SHADED_NAMES: [&str; SHADED.len()] =
+    ["shade: standard", "shade: prototype", "shade: clearcoat", "shade: unlit", "shade: foliage", "shade: ground"];
 
 /// Pixels of a tile each way.
 const TILE: u32 = 8;
+
+fn with_groups<'a>(encoder: &'a mut Commands<'_>, groups: [&wgpu::BindGroup; 4]) -> &'a mut wgpu::ComputePass<'static> {
+    let pass = encoder.compute("cs_shade");
+    (0..).zip(groups).for_each(|(at, group)| pass.set_bind_group(at, group, &[]));
+    pass
+}
 /// Workgroups in a row of a class's dispatch, as `classify.wgsl` knows it.
 const TILE_ROW: u32 = 64;
 /// Bytes before the lists of tiles: dispatch arguments for every class.
@@ -415,15 +424,18 @@ impl Material {
     pub fn shade(&mut self, ctx: &mut FrameContext<'_>) {
         self.refresh(ctx);
         let (Some(scene), Some(view), Some((_, maps))) = (&self.scene, &self.views[ctx.view_index], &self.maps) else { return };
-        let pass = ctx.encoder.compute("cs_shade");
-        pass.set_bind_group(0, &view.shade, &[]);
-        pass.set_bind_group(1, &scene.geometry, &[]);
-        pass.set_bind_group(2, &scene.shade, &[]);
-        pass.set_bind_group(3, maps, &[]);
+        let groups = [&view.shade, &scene.geometry, &scene.shade, maps];
+        // They share a pass, unless each of them is timed.
+        let is_timed = ctx.targets.parts.is_some();
+        let mut pass = with_groups(&mut ctx.encoder, groups);
         let used = classes_of(&ctx.world.materials);
         for (at, class) in SHADED.into_iter().enumerate().filter(|(_, class)| used >> class & 1 != 0) {
             pass.set_pipeline(&self.stages[SHADE_PASS + at].pipeline);
             pass.dispatch_workgroups_indirect(&self.tiles.buffer, u64::from(class) * 16);
+            if is_timed {
+                ctx.part(SHADED_NAMES[at]);
+                pass = with_groups(&mut ctx.encoder, groups);
+            }
         }
         if let Some(plain) = self.stages.get(PLAIN_PASS) {
             pass.set_pipeline(&plain.pipeline);
