@@ -5,9 +5,10 @@ use std::{collections::BTreeMap, io, time::Duration, time::Instant};
 
 use horizon::{
     assets2d::SceneSpec,
-    gameplay::{GameplayHost, ProjectFiles, SceneChange, ScriptProject, TickInput, build_native_image_for},
+    gameplay::{GameplayHost, ProjectFiles, SceneChange, ScriptProject, ScriptSource, TickInput, build_native_image_for},
     scene::World,
 };
+use serde_json::{Value as Json, json};
 
 const DT: f32 = 1.0 / 60.0;
 
@@ -227,6 +228,103 @@ fn scenes_in_2d_and_3d_follow_each_other() {
     // The levels in turn, then all but the first level.
     plays_through(Game::new(&files(1)));
     plays_through(Game::new(&files(0)));
+}
+
+/// The number of the line in a script that has `text`.
+fn line(script: &str, text: &str) -> usize {
+    script.lines().position(|line| line.contains(text)).unwrap() + 1
+}
+
+/// Asks the game something as a debugger does, and gives the answer with all that came before it.
+fn ask(game: &mut Game, command: &str, arguments: Json) -> (Json, Vec<Json>) {
+    let message = json!({"type":"request","seq":1,"command":command,"arguments":arguments});
+    game.host.debug_message(Some("/games/one"), &message);
+    let said = game.host.take_debug_messages();
+    let answer = said.iter().rev().find(|m| m["type"] == "response" && m["command"] == command).expect("an answer");
+    assert_eq!(answer["success"], true, "{answer}");
+    (answer["body"].clone(), said)
+}
+
+/// Breakpoints and the debugger itself belong to the scripts and not to the scene in which they came.
+#[test]
+fn a_debugger_goes_along_to_the_next_scene() {
+    let mut game = Game::new(&flat());
+    for command in ["initialize", "attach", "configurationDone"] {
+        ask(&mut game, command, json!({}));
+    }
+    let wanted = [line(SCRIPTS, "still here"), line(SCRIPTS, "held {last?.enabled} {scene.Second")];
+    let lines = json!([{"line":wanted[0]},{"line":wanted[1]}]);
+    let source = json!({"path":"/games/one/scripts/Game.hor"});
+    let (body, _) = ask(&mut game, "setBreakpoints", json!({"source":source,"breakpoints":lines}));
+    assert!(body["breakpoints"].as_array().unwrap().iter().all(|on| on["verified"] == true), "{body}");
+
+    let mut stops = vec![];
+    for _ in 0..40 {
+        game.host.step(&mut game.world, DT, &TickInput::default()).unwrap();
+        if game.host.is_stopped() {
+            // In the middle of a tick nobody goes anywhere.
+            assert_eq!(game.host.take_scene(), None);
+            let said = game.host.take_debug_messages();
+            let stop = said.iter().rev().find(|m| m["event"] == "stopped").expect("a stop");
+            let trace = ask(&mut game, "stackTrace", json!({"threadId":1})).0;
+            let frame = trace["stackFrames"][0]["id"].clone();
+            let value = |game: &mut Game, text: &str| {
+                let answer = ask(game, "evaluate", json!({"expression":text,"frameId":frame})).0;
+                answer["result"].as_str().unwrap().to_owned()
+            };
+            let me = value(&mut game, "me.name");
+            stops.push((game.scene.clone(), stop["body"]["hidl"]["line"].as_u64().unwrap() as usize, me, value(&mut game, "score")));
+            ask(&mut game, "continue", json!({"threadId":1}));
+            continue;
+        }
+        if game.host.take_quit() {
+            break;
+        }
+        if let Some(change) = game.host.take_scene() {
+            game.go(change);
+        }
+    }
+    let stop = |scene: &str, line: usize, me: &str, score: &str| (scene.to_owned(), line, format!("\"{me}\""), score.to_owned());
+    assert_eq!(stops, [stop("level1", wanted[0], "Level", "20"), stop("level2", wanted[1], "Second", "20")]);
+    assert_eq!(game.host.take_output(), PLAYED, "it plays on as without a debugger");
+}
+
+/// Saving a script changes the game in whatever scene it is, and the next scenes have the new one too.
+#[test]
+fn a_script_is_changed_after_the_scene() {
+    let mut game = Game::new(&flat());
+    while game.scene != "level1" {
+        game.play(1);
+    }
+    let change = |game: &mut Game, path: &str, text: &str| {
+        game.host.reload_scripts(&mut game.world, &[ScriptSource::new(path, text)]).unwrap();
+    };
+    let new = SCRIPTS.replace("println($\"held {last?.enabled} {scene.Second == me}\");", "println(\"new\"); save(\"score\", score);");
+    let new = new.replace("change_scene(scenes.level2, door: \"west\"", "change_scene(scenes.level2, door: \"east\"");
+    change(&mut game, "scripts/Game.hor", &new);
+    let mut said = String::new();
+    while game.scene != "level2" {
+        said += &game.play(1);
+    }
+    said += &game.play(1);
+    assert!(said.contains("still here\noff\ngone\neast 2 Mood.angry vec2(3, 4) 7\nnew\n"), "{said}");
+
+    // In the second scene again, with what the first one left.
+    let new = new.replace("score += 1;", "let kept: int = load(\"score\") ?? 0;\n        score += kept;").replace("await 1fr;\n        score", "await 3fr;\n        score");
+    change(&mut game, "scripts/Game.hor", &new);
+    change(&mut game, "scripts/Rules.hor", &format!("{RULES}\npublic var other = 5;\n"));
+    // The function that waited ends the way it began.
+    let said = game.play(4);
+    assert_eq!((game.scene.as_str(), said.as_str()), ("menu", "menu, score 21\nheld false\n"));
+
+    // What the engine hands out takes no new names, whatever was changed.
+    let faulty = new.replace("println($\"menu, score {score}\");", "let all: dynamic = scenes; all.cave = 1;");
+    change(&mut game, "scripts/Game.hor", &faulty);
+    game.host.leave_scene(&mut game.world);
+    game.host.begin_scene(None).unwrap();
+    game.enter();
+    let said = game.play(1);
+    assert!(said.contains("fault: ") && said.contains("cave"), "{said}");
 }
 
 /// The last tick of the old scene and the ones after belong together for a debugger, but nobody can go back to it.
