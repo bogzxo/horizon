@@ -939,12 +939,14 @@ fn leaf_and_lamps(rig: &Rig, lamps: Vec<GpuLight>) -> Stage {
 }
 
 impl Stage {
-    /// From here on tiles keep every lamp of their froxels, also those whose light can't arrive.
-    fn keep_all_lamps(&mut self, rig: &Rig) {
+    /// From here on each pixel asks for its lamps by itself. With `all` tiles also keep every lamp of their froxels, those whose
+    /// light can't arrive too.
+    fn ask_alone(&mut self, rig: &Rig, all: bool) {
         let light = &mut self.passes.light;
         let made = |counts: bool| {
-            let counts = ("COUNTS_READS", f64::from(u8::from(counts)));
-            let bits = compute(&rig.gpu, BITS, &light.layouts[BITS], &[("ALL_LAMPS", 1.0), counts]);
+            let [all, counts] = [all, counts].map(|on| f64::from(u8::from(on)));
+            let counts = ("COUNTS_READS", counts);
+            let bits = compute(&rig.gpu, BITS, &light.layouts[BITS], &[("ALL_LAMPS", all), ("EACH_ASKS", 1.0), counts]);
             Shadowed { lit: lit(&rig.gpu, &light.layouts, &[counts]), bits }
         };
         let (still, counting) = (made(false), made(true));
@@ -958,10 +960,8 @@ impl Stage {
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn a_tile_finds_all_lamps_that_light_it() {
-    use crate::trial::TILE_READS;
     Rig::each(module_path!(), "a_tile_finds_all_lamps_that_light_it", |rig| {
-        let shoot = |(finds, readers): (bool, f32)| {
-            TILE_READS.set(readers);
+        let shoot = |(all, each): (bool, bool)| {
             let mut lamps = three_lights(400.0);
             // Even steps of the golden ratio and its powers spread points over a room without a pattern.
             let spread = |i: u32, by: f32| (i as f32 * by).fract();
@@ -974,20 +974,19 @@ fn a_tile_finds_all_lamps_that_light_it() {
                 lamps.push(if i % 2 == 0 { lamp(at, color, range) } else { spot(at, aim, color, range * 1.5, [wide * 0.6, wide]) });
             }
             let mut stage = leaf_and_lamps(&rig, lamps);
-            if !finds {
-                stage.keep_all_lamps(&rig);
+            if each {
+                stage.ask_alone(&rig, all);
             }
             let picture = stage.shoot(&rig).hdr;
             let counts = stage.light_counts(&rig);
             (picture, counts[0].mean, counts[2].mean)
         };
-        let [(plain, all, reads), (listed, few, _), (shared, _, fewer)] = [(false, 0.0), (true, 0.0), (true, 16.0)].map(shoot);
+        let [(plain, all, reads), (listed, few, _), (shared, _, fewer)] = [(true, true), (false, true), (false, false)].map(shoot);
         let others = |of: &[Vec3], than: &[Vec3]| {
             of.iter().zip(than).filter(|(a, b)| (**a - **b).abs().max_element() > 1e-4 * a.max_element() + 1e-5).count()
         };
         let off = others(&plain, &listed);
         println!("{}: {off} of {} px are others, {all} lamps for a pixel in a froxel and {few} in a tile", rig.name, plain.len());
-        TILE_READS.set(TILE_READS.usual);
         assert_eq!(off, 0);
         assert!(few < all * 0.7);
         let sum = |picture: &[Vec3]| picture.iter().map(|p| f64::from(p.element_sum())).sum::<f64>();
@@ -1003,12 +1002,13 @@ fn a_tile_finds_all_lamps_that_light_it() {
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn forty_lamps_in_one_place_have_slots() {
-    use crate::trial::TILE_READS;
     Rig::each(module_path!(), "forty_lamps_in_one_place_have_slots", |rig| {
-        let shoot = |(more, readers): (bool, f32)| {
-            TILE_READS.set(readers);
+        let shoot = |(more, each): (bool, bool)| {
             let at = |i: u32| Vec3::new((i % 8) as f32 * 1.1 - 4.0, 2.5 + (i % 3) as f32 * 0.4, (i / 8) as f32 * 1.2 - 4.0);
             let mut stage = leaf_and_lamps(&rig, (0..40).map(|i| lamp(at(i), Vec3::splat(20.0), 12.0)).collect());
+            if each {
+                stage.ask_alone(&rig, false);
+            }
             let given = &mut stage.passes.light.slots;
             assert!(given.slots.iter().any(|slot| (LAMP_MORE..LAMP_ALONE).contains(slot)), "{:?}", given.slots);
             if !more {
@@ -1020,8 +1020,7 @@ fn forty_lamps_in_one_place_have_slots() {
             let counts = stage.light_counts(&rig);
             (picture, counts[3].mean)
         };
-        let [(alone, reads), (each, few), (shared, _)] = [(false, 0.0), (true, 0.0), (true, 16.0)].map(shoot);
-        TILE_READS.set(TILE_READS.usual);
+        let [(alone, reads), (each, few), (shared, _)] = [(false, true), (true, true), (true, false)].map(shoot);
         let sum = |picture: &[Vec3]| picture.iter().map(|p| f64::from(p.element_sum())).sum::<f64>();
         let apart = |other: &[Vec3]| alone.iter().zip(other).map(|(a, b)| f64::from((*a - *b).abs().element_sum())).sum::<f64>() / sum(&alone);
         println!("{}: {} and {} of the light is others, {reads} reads while shading and then {few}", rig.name, apart(&each), apart(&shared));

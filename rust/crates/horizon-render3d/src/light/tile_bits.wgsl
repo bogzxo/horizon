@@ -6,7 +6,7 @@
 // reach into it. Every pixel goes over that shorter list, and lighting.wgsl does so too. A lamp is only left out if its light can
 // arrive at none of the pixels, so the picture is the same.
 //
-// With `tile_reads` the pixels share the reads of the shadow maps as well. An edge of a shadow lies in few tiles, and in all others
+// The pixels share the reads of the shadow maps as well. An edge of a shadow lies in few tiles, and in all others
 // each pixel gets the same answer for a lamp. So a few pixels, spread over the tile and over the places of the filter, ask for
 // each lamp first, and all 64 invocations share that work. Where they all say the same, the other pixels take their word, and
 // where they don't, each asks for itself.
@@ -14,18 +14,16 @@
 // The memory of the group isn't cleared for it, so it clears what it adds to.
 @group(0) @binding(15) var<storage, read_write> tile_lamps: array<u32>;
 
-/// How many pixels of a tile ask for a lamp before the others do, 8 or 16, and 0 if each asks for itself. `tile_reads` in trial.rs.
-const TRIAL_TILE_READS = 0u;
-/// Whether a lamp is asked for by all pixels also where a reader found something close to the edge of the shadow, `tile_careful` there.
-const TRIAL_TILE_CAREFUL = 1u;
+/// How many pixels of a tile ask for a lamp before the others do.
+const READERS = 8u;
 /// A tile asks for a light if one of its normals is turned away from it by no more than this, `tile_away` there. The pixels of other
 /// tiles count these bits too, and theirs may look another way.
 const TRIAL_TILE_AWAY = 0.35;
 /// Of a pixel, with the slots of lamps in both.
 const SLOT_WORDS = 2u;
-/// For a test: every lamp of the froxels counts as one whose light can arrive.
+/// For tests: every lamp of the froxels counts as one whose light can arrive, and each pixel asks for all of them by itself.
 override ALL_LAMPS: bool = false;
-const READERS = max(TRIAL_TILE_READS, 1u);
+override EACH_ASKS: bool = false;
 /// How much the normal of a pixel may differ from that of the reader beside it, as a cosine, and how far it may be from its plane, as
 /// a part of the way to the eye.
 const SAME_WAY = 0.7;
@@ -135,19 +133,15 @@ fn ask(i: u32, from_here: Asking) -> u32 {
     return select(DARK, LIT, lit);
 }
 
-/// The pixel of a reader in the tile. There is one in each 2 x 2 pixels, or in every other of them, and those of 16 readers have
-/// each place of the 4 x 4 pixels of the filter once.
+/// The pixel of a reader in the tile. There is one in every other 2 x 2 pixels.
 fn reader_at(reader: u32) -> u32 {
-    var cell = vec2<u32>(reader & 3u, reader >> 2u);
-    if TRIAL_TILE_READS == 8u { cell = vec2<u32>((reader & 1u) * 2u + ((reader >> 1u) & 1u), reader >> 1u); }
+    let cell = vec2<u32>((reader & 1u) * 2u + ((reader >> 1u) & 1u), reader >> 1u);
     let at = cell * 2u + (cell >> vec2<u32>(1u));
     return at.y * 8u + at.x;
 }
 /// The reader beside a pixel.
 fn reader_of(index: u32) -> u32 {
-    let cell = vec2<u32>((index & 7u) >> 1u, index >> 4u);
-    if TRIAL_TILE_READS == 8u { return cell.y * 2u + (cell.x >> 1u); }
-    return cell.y * 4u + cell.x;
+    return (index >> 4u) * 2u + ((index & 7u) >> 2u);
 }
 fn is_beside(reader: u32, mine: Asking) -> bool {
     let place = places[reader_at(reader)];
@@ -169,8 +163,7 @@ fn read_for_all(index: u32) {
         if answer == LIT {
             atomicOr(&some_lit[word_of(slot)], bit_of(slot));
         }
-        // Something that a reader found on its way to the edge is close to the shadow, even if the reader itself is lit.
-        if answer == DARK || (answer == LIT && TRIAL_TILE_CAREFUL != 0u && found_near > 0.0) {
+        if answer == DARK {
             atomicOr(&some_dark[word_of(slot)], bit_of(slot));
         }
     }
@@ -294,7 +287,6 @@ fn cs_tile_bits(
             }
             if !found.y || !has_slot(slot) { continue; }
             atomicOr(&asked_lamps[i / 32u], 1u << (i & 31u));
-            if TRIAL_TILE_READS == 0u { continue; }
             let half = word_of(slot);
             if (atomicOr(&taken[half], bit_of(slot)) & bit_of(slot)) == 0u {
                 lamp_of[half * 32u + (slot & 31u)] = i;
@@ -310,12 +302,12 @@ fn cs_tile_bits(
         let across = (textureDimensions(bits_out).x + 7u) / 8u;
         tile_lamps[(group.y * across + group.x) * words + index] = atomicLoad(&near_lamps[index & 31u]);
     }
-    if TRIAL_TILE_READS != 0u && !is_left_out(LEFT_LAMP_SHADOWS) {
+    if !EACH_ASKS && !is_left_out(LEFT_LAMP_SHADOWS) {
         read_for_all(index);
         workgroupBarrier();
     }
     if is_there && !is_left_out(LEFT_LAMP_SHADOWS) {
-        if TRIAL_TILE_READS != 0u { bits |= bits_after_readers(index, mine, words); } else { bits |= bits_of_list(mine, words, vec2<u32>(0xffffffffu)); }
+        if EACH_ASKS { bits |= bits_of_list(mine, words, vec2<u32>(0xffffffffu)); } else { bits |= bits_after_readers(index, mine, words); }
     }
     if !is_there { return; }
     bits.y |= atomicLoad(&about_tile);

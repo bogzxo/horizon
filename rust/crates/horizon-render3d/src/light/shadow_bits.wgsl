@@ -56,13 +56,9 @@ const SUN_TILE = array<array<vec2<f32>, 4>, 16>(
     array<vec2<f32>, 4>(vec2<f32>(-0.2611, -0.0462), vec2<f32>(-0.3025, 0.9324), vec2<f32>(0.5841, -0.2699), vec2<f32>(-0.7243, 0.5985)),
     array<vec2<f32>, 4>(vec2<f32>(0.5143, 0.5669), vec2<f32>(-0.3626, -0.4345), vec2<f32>(-0.7703, -0.3650), vec2<f32>(0.3423, 0.1250)));
 
-/// What `lamp_read` found last on its way to the edge of the shadow, 0 for nothing.
-var<private> found_near: f32 = 0.0;
-
 /// Whether a light with its shadow views from `first` on reaches a point. `pixel` is the size of a pixel there, in metres.
 fn lamp_read(first: u32, source_radius: f32, from_light: vec3<f32>, distance: f32, along: vec3<f32>, shading: vec3<f32>,
     far_off: f32, pixel: f32, taps: ShadowTaps) -> bool {
-    found_near = 0.0;
     if first == 0u { return true; }
     let normal = shadow_facing(shading, along);
     let finest = shadow_views[first].texel_m * distance;
@@ -73,7 +69,6 @@ fn lamp_read(first: u32, source_radius: f32, from_light: vec3<f32>, distance: f3
     let push = lamp_push(first, level, from_light, search);
     let maps = lamp_maps(first);
     let ratio = local_ratio(maps, from_light + shadow_spread(taps.search, along, normal) * search, normal, finest, far_off, level, push);
-    found_near = ratio;
     let radius = clamp(source_radius * ratio, SHADOW_SHARP * texel, widest);
     return local_ratio(maps, from_light + shadow_spread(taps.edge, along, normal) * radius, normal, finest, far_off, level, push) <= 0.0;
 }
