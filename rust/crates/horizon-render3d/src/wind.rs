@@ -3,6 +3,7 @@
 
 use std::f64::consts::TAU;
 
+use bytemuck::Zeroable;
 use glam::Vec2;
 
 use horizon_nanite::gpu::GpuWind;
@@ -98,6 +99,11 @@ impl Wind {
 
     /// What the shaders read for one moment.
     pub fn table(&self) -> GpuWind {
+        let about = [grain(), 0.0, 0.0, 0.0];
+        // The map of the gusts takes a fifth of a millisecond, and in calm air nothing in it moves anything.
+        if !self.blows() {
+            return GpuWind { about, ..Zeroable::zeroed() };
+        }
         let breeze = f64::from(self.breeze()) * CALM;
         let way = self.direction.try_normalize().unwrap_or(Vec2::X);
         let way = f64::from(way.y).atan2(f64::from(way.x));
@@ -123,7 +129,7 @@ impl Wind {
                 pair(cos, sin),
             ]
         });
-        GpuWind { about: [grain(), 0.0, 0.0, 0.0], phases, gusts: self.gusts(way) }
+        GpuWind { about, phases, gusts: self.gusts(way) }
     }
 
     fn gusts(&self, way: f64) -> [[u32; 4]; CELLS * CELLS / 4] {
@@ -219,7 +225,6 @@ pub fn phase(place: [f32; 3]) -> u32 {
 
 #[cfg(test)]
 pub mod tests {
-    use bytemuck::Zeroable;
     use horizon_nanite::gpu::*;
     use horizon_nanite::payload::PREFIX_WORDS;
 
