@@ -1,0 +1,215 @@
+//! Keeps the shaders of DX12 between the starts of a program. DirectX's compiler needs 15 seconds for those of a 3D
+//! scene and does nothing the second time that it didn't do the first, but wgpu forgets them when the program ends.
+//! `vendor/wgpu-hal` asks here before it compiles.
+//!
+//! Every program that is made with the engine shares one folder. A published game brings its shaders along, so that its
+//! first start has them as well: [`recent`] gives them to whoever publishes, and [`ship`] takes them back in the game.
+
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::{Duration, SystemTime};
+
+use wgpu::hal::dx12::{SHADER_STORE, ShaderRequest, ShaderStore};
+
+/// Where a published game has what [`recent`] gave.
+pub const IN_A_PACK: &str = "__hpak__/shaders.dxil";
+
+const KIND: &str = "dxil";
+/// Goes up when the vendored wgpu-hal hands DXC other arguments.
+const VERSION: &[u8] = b"wgpu-hal 31.0.1, 1";
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+/// What nobody has used for so long goes.
+const KEPT: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// What was used in this time goes along with a game.
+const RECENT: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+/// A game takes the newest up to here. All of a scene are about 5 MB.
+const MOST: usize = 32 << 20;
+const HASH: usize = 32;
+
+type Hash = [u8; HASH];
+
+struct Store {
+    folder: PathBuf,
+    /// Which `dxcompiler.dll` it is, as part of every name.
+    compiler: Hash,
+}
+
+/// Those of a published game, each as in its file.
+static SHIPPED: Mutex<Option<HashMap<Hash, Vec<u8>>>> = Mutex::new(None);
+static FOLDER: OnceLock<PathBuf> = OnceLock::new();
+
+/// From here on compiled shaders are kept in `folder`. Only the first call of a program counts.
+pub fn keep_in(folder: PathBuf) {
+    if FOLDER.set(folder.clone()).is_err() || fs::create_dir_all(&folder).is_err() {
+        return;
+    }
+    let length = crate::dxc::find().and_then(|dxc| fs::metadata(dxc).ok()).map_or(0, |about| about.len());
+    let compiler = *blake3::Hasher::new().update(VERSION).update(&length.to_le_bytes()).finalize().as_bytes();
+    let tidied = folder.clone();
+    _ = std::thread::Builder::new().name("Old shaders".into()).spawn(move || remove_old(&tidied));
+    _ = SHADER_STORE.set(Box::new(Store { folder, compiler }));
+}
+
+/// Takes the shaders that came with a game, as [`recent`] put them together.
+pub fn ship(bytes: &[u8]) {
+    let mut shipped = HashMap::new();
+    let mut rest = bytes;
+    while let Some((name, after)) = rest.split_first_chunk::<HASH>()
+        && let Some((length, after)) = after.split_first_chunk::<4>()
+        && let Some((file, after)) = after.split_at_checked(u32::from_le_bytes(*length) as usize)
+    {
+        shipped.insert(*name, file.to_vec());
+        rest = after;
+    }
+    *SHIPPED.lock().unwrap_or_else(PoisonError::into_inner) = Some(shipped);
+}
+
+/// The shaders that programs of the engine used on this computer in the last days, for a game that is published. Empty
+/// where nothing was drawn with DX12.
+pub fn recent() -> Vec<u8> {
+    FOLDER.get().map(|folder| recent_in(folder)).unwrap_or_default()
+}
+
+fn recent_in(folder: &Path) -> Vec<u8> {
+    let mut files = files(folder);
+    files.retain(|(_, _, used)| age(*used) < RECENT);
+    files.sort_by_key(|(name, _, used)| (std::cmp::Reverse(*used), *name));
+    let mut all = Vec::new();
+    for (name, path, _) in files {
+        let Some(file) = fs::read(path).ok().filter(|file| shader_of(file).is_some()) else { continue };
+        if all.len() + file.len() > MOST {
+            break;
+        }
+        all.extend_from_slice(&name);
+        all.extend_from_slice(&(file.len() as u32).to_le_bytes());
+        all.extend_from_slice(&file);
+    }
+    all
+}
+
+/// The files of the folder that are ours, with when they were last used.
+fn files(folder: &Path) -> Vec<(Hash, PathBuf, SystemTime)> {
+    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
+    let ours = entries.filter_map(|entry| {
+        let path = entry.path();
+        let name = path.extension().filter(|kind| *kind == KIND).and(path.file_stem())?.to_str()?;
+        let name = blake3::Hash::from_hex(name).ok()?;
+        let about = entry.metadata().ok().filter(fs::Metadata::is_file)?;
+        Some((*name.as_bytes(), path, about.modified().ok()?))
+    });
+    ours.collect()
+}
+
+fn remove_old(folder: &Path) {
+    for (_, path, used) in files(folder) {
+        if age(used) > KEPT {
+            _ = fs::remove_file(path);
+        }
+    }
+}
+
+fn age(time: SystemTime) -> Duration {
+    time.elapsed().unwrap_or_default()
+}
+
+/// A file is the hash of the shader and the shader. The driver believes what it is given, so half a file or one with
+/// other bytes counts as none.
+fn shader_of(file: &[u8]) -> Option<&[u8]> {
+    let (hash, shader) = file.split_first_chunk::<HASH>()?;
+    (blake3::hash(shader).as_bytes() == hash).then_some(shader)
+}
+
+impl Store {
+    fn name(&self, request: &ShaderRequest<'_>) -> blake3::Hash {
+        let mut hash = blake3::Hasher::new();
+        hash.update(&self.compiler);
+        for part in [request.source, request.entry_point, request.profile, request.switches] {
+            hash.update(&(part.len() as u64).to_le_bytes()).update(part.as_bytes());
+        }
+        hash.finalize()
+    }
+
+    fn path(&self, name: &blake3::Hash) -> PathBuf {
+        self.folder.join(&*name.to_hex()).with_extension(KIND)
+    }
+
+    fn write(&self, path: &Path, file: &[u8]) {
+        // Two programs may write the same one at the same time. Each has a name of its own until the file is whole.
+        let new = path.with_extension(format!("{}.tmp", std::process::id()));
+        if fs::write(&new, file).and_then(|()| fs::rename(&new, path)).is_err() {
+            _ = fs::remove_file(new);
+        }
+    }
+}
+
+impl ShaderStore for Store {
+    fn load(&self, request: &ShaderRequest<'_>) -> Option<Vec<u8>> {
+        let name = self.name(request);
+        let path = self.path(&name);
+        if let Ok(file) = fs::read(&path)
+            && let Some(shader) = shader_of(&file)
+        {
+            let used = fs::metadata(&path).and_then(|about| about.modified());
+            if used.is_ok_and(|used| age(used) > DAY) {
+                _ = OpenOptions::new().write(true).open(&path).and_then(|file: File| file.set_modified(SystemTime::now()));
+            }
+            return Some(shader.to_vec());
+        }
+        let shipped = SHIPPED.lock().unwrap_or_else(PoisonError::into_inner);
+        shipped.as_ref()?.get(name.as_bytes()).and_then(|file| shader_of(file)).map(<[u8]>::to_vec)
+    }
+
+    fn save(&self, request: &ShaderRequest<'_>, shader: &[u8]) {
+        let mut file = blake3::hash(shader).as_bytes().to_vec();
+        file.extend_from_slice(shader);
+        self.write(&self.path(&self.name(request)), &file);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(source: &str) -> ShaderRequest<'_> {
+        ShaderRequest { source, entry_point: "main", profile: "cs_6_6", switches: "dxc" }
+    }
+
+    #[test]
+    fn a_shader_is_kept_and_a_damaged_one_is_not_used() {
+        let folder = std::env::temp_dir().join(format!("horizon-shaders-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let store = Store { folder: folder.clone(), compiler: [1; HASH] };
+        assert_eq!(store.load(&request("a")), None);
+        store.save(&request("a"), b"compiled a");
+        store.save(&request("b"), b"compiled b");
+        assert_eq!(store.load(&request("a")).as_deref(), Some(&b"compiled a"[..]));
+        assert_eq!(store.load(&ShaderRequest { switches: "fxc", ..request("a") }), None);
+        assert_eq!(Store { folder: folder.clone(), compiler: [2; HASH] }.load(&request("a")), None);
+
+        // Half a file, as after the power went.
+        let path = store.path(&store.name(&request("b")));
+        let whole = fs::read(&path).unwrap();
+        fs::write(&path, &whole[..whole.len() - 1]).unwrap();
+        assert_eq!(store.load(&request("b")), None);
+
+        // A game takes what is whole along, and has it without a folder.
+        let taken = recent_in(&folder);
+        fs::write(folder.join("something else.txt"), "stays").unwrap();
+        let old = SystemTime::now() - 2 * KEPT;
+        for (_, path, _) in files(&folder) {
+            OpenOptions::new().write(true).open(path).unwrap().set_modified(old).unwrap();
+        }
+        assert!(recent_in(&folder).is_empty());
+        remove_old(&folder);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        assert_eq!(store.load(&request("a")), None);
+        ship(&taken);
+        assert_eq!(store.load(&request("a")).as_deref(), Some(&b"compiled a"[..]));
+        assert_eq!(store.load(&request("b")), None);
+        ship(&taken[..taken.len() - 1]);
+        assert_eq!(store.load(&request("a")), None);
+        fs::remove_dir_all(folder).unwrap();
+    }
+}

@@ -146,7 +146,8 @@ impl InputBinder {
     pub fn observe(&mut self, input: &InputState) {
         self.look += input.relative_motion;
         self.ignores_escape &= input.key(Key::Escape).down;
-        let went_down = |held: &Held| held.went_down(input) && !self.ignores(*held);
+        let ignored = self.ignores_escape.then_some(Held::Key(Key::Escape));
+        let went_down = |held: &Held| held.went_down(input) && Some(*held) != ignored;
         self.latched.extend(self.actions.iter().flat_map(Bound::all).filter(went_down));
     }
 

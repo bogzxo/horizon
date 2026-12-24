@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -53,6 +54,11 @@ rapier3d = { version = "=0.36.1", features = ["enhanced-determinism", "serde-ser
 # Without `ahash`, which wants a source of random numbers that browsers have to be set up for.
 tobj = { version = "=4.0.5", default-features = false }
 earcut = "=0.4.12"
+
+# Asks `horizon-graphics` for a shader before it compiles one for DX12, see `shader_store.rs` there. Whatever else uses
+# the engine needs the same lines, or its 3D starts seconds later.
+[patch.crates-io]
+wgpu-hal = { path = "vendor/wgpu-hal" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

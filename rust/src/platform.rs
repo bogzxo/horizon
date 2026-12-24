@@ -459,6 +459,11 @@ impl Presenter {
 
     /// What [`create_for_surface`](Self::create_for_surface) needs to find the device for its scenes.
     fn device_instance() -> wgpu::Instance {
+        // One folder for all games and for Hex, because most of their shaders are the same.
+        #[cfg(all(feature = "nanite", target_os = "windows"))]
+        if let Ok(cache) = crate::desktop::PlatformPaths::cache("Horizon") {
+            crate::graphics::shader_store::keep_in(cache.join("shaders"));
+        }
         #[cfg(feature = "nanite")]
         return GraphicsDevice::instance_3d();
         #[cfg(not(feature = "nanite"))]

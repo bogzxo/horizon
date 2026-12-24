@@ -11,6 +11,8 @@ mod canvas;
 mod caps3d;
 #[cfg(windows)]
 mod dxc;
+#[cfg(target_os = "windows")]
+pub mod shader_store;
 #[cfg(not(target_arch = "wasm32"))]
 mod experimental;
 mod gpu_layer;
