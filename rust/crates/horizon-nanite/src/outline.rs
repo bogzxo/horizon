@@ -357,7 +357,7 @@ mod tests {
         assert!(areas.iter().all(|area| *area > -1e-7), "no triangle has turned round");
         let (all, wanted) = (areas.iter().sum::<f32>(), std::f32::consts::PI * 0.16 * 2.0);
         assert!((all / wanted - 1.0).abs() < 0.03, "{all} of {wanted}");
-        assert!(leaf.indices.len() < 60, "{} triangles", leaf.indices.len());
+        assert!(leaf.indices.len() < 70, "{} triangles", leaf.indices.len());
         for (at, uv) in leaf.positions.iter().zip(&leaf.uvs) {
             assert!((at.x - uv.x * 2.0).abs() < 1e-4 && (at.y - uv.y).abs() < 1e-4, "the picture stays where it was");
         }

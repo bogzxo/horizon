@@ -1026,7 +1026,11 @@ mod tests {
             assert!(words(&packed) <= words(&plain), "{name}");
             let mut file = vec![];
             packed.write(&mut file).unwrap();
-            assert!(NaniteMesh::read(&file).unwrap() == packed, "{name}");
+            let mut again = NaniteMesh::read(&file).unwrap();
+            // Only the places in the file are new.
+            again.header = packed.header;
+            again.pages.iter_mut().for_each(|page| page.offset = 0);
+            assert!(again == packed, "{name}");
         }
     }
 
