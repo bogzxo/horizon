@@ -289,7 +289,7 @@ fn times(stage: &mut Stage, name: &str, shot: &scene::Shot, light: &Light, optio
     stage.look(still::view_of(stage, shot, light, options), light);
     stage.settle()?;
     stage.like_a_window(Some(options.parts));
-    let stage::Times { whole, processor, steps } = stage.frames_and_steps(frames)?;
+    let stage::Times { whole, processor, recording, steps } = stage.frames_and_steps(frames)?;
     stage.like_a_window(None);
     let show = |name: &str, mut times: Vec<f64>| {
         times.sort_by(f64::total_cmp);
@@ -297,8 +297,13 @@ fn times(stage: &mut Stage, name: &str, shot: &scene::Shot, light: &Light, optio
         println!("time {name}: {:.3} {:.3}", at(50), at(99));
     };
     println!("{name}: {frames} frames, the middle one and the one that 1 % are slower than, in ms");
+    let rest = |all: &[f64], part: &[f64]| all.iter().zip(part).map(|(all, part)| all - part).collect();
+    let (submitting, waiting) = (rest(&processor, &recording), rest(&whole, &processor));
     show("whole frame", whole);
     show("processor", processor);
+    show("processor: recording", recording);
+    show("processor: handing over", submitting);
+    show("waiting for the card", waiting);
     let count = steps.iter().map(|(_, times)| times.len()).max().unwrap_or(0);
     let every = steps.iter().filter(|(step, times)| times.len() == count && !stage::is_piece(step));
     let sum = |frame: usize| every.clone().map(|(_, times)| f64::from(times[frame])).sum();

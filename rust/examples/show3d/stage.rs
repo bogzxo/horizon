@@ -397,14 +397,15 @@ impl Stage {
         Ok(self.frame_parts()?[0])
     }
 
-    /// The same, and then only what the processor does until the card has the frame.
-    pub fn frame_parts(&mut self) -> Outcome<[f64; 2]> {
+    /// The same, then only what the processor does until the card has the frame, and of that only the recording.
+    pub fn frame_parts(&mut self) -> Outcome<[f64; 3]> {
         let start = Instant::now();
         let encoder = self.record();
+        let recorded = start.elapsed();
         self.device.submit(encoder);
         let handed_over = start.elapsed();
         self.device.device.poll(wgpu::PollType::wait_indefinitely())?;
-        Ok([start.elapsed(), handed_over].map(|time| time.as_secs_f64() * 1e3))
+        Ok([start.elapsed(), handed_over, recorded].map(|time| time.as_secs_f64() * 1e3))
     }
 
     /// The middle and the slowest of 60 frames of a still camera.
@@ -732,7 +733,7 @@ impl Stage {
         }
         self.render.time_steps(false);
         let part = |at: usize| parts.iter().map(|frame| frame[at]).collect();
-        Ok(Times { whole: part(0), processor: part(1), steps })
+        Ok(Times { whole: part(0), processor: part(1), recording: part(2), steps })
     }
 
     /// GPU time of each step, the lower quartile of 40 frames.
@@ -817,6 +818,8 @@ pub struct Times {
     /// From the start to the end of the frame.
     pub whole: Vec<f64>,
     pub processor: Vec<f64>,
+    /// The part of `processor` before the frame is handed over.
+    pub recording: Vec<f64>,
     /// Of other frames than those above. See `is_piece` too.
     pub steps: Vec<(&'static str, Vec<f32>)>,
 }

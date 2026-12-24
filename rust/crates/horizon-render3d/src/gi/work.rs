@@ -61,6 +61,11 @@ const LONGEST_ROUNDS: u8 = 6;
 const GUESS: f32 = 0.6;
 /// `UNTOLD` in gi.wgsl. The lux that a probe is thought to get which nobody has told anything come on top of it.
 pub const UNTOLD: f32 = 524_288.0;
+/// How far around its place a probe is told of a room that it isn't in, in the spacing of its volume. It may stand in the wall of
+/// that room, where nobody sees it, or close behind the wall in a corner.
+const NEARLY: f32 = 0.7;
+/// Probes around a camera that say how bright it is there, as many as a cell has. Of 27 half stood outside of a small cellar.
+const AROUND: usize = 8;
 /// The part of all probes with light that are darker than what the others are thought to get at least.
 const DARKER: usize = 10;
 /// How far a finished probe tells others of its light, in probes along each axis.
@@ -204,6 +209,8 @@ struct Probe {
     guess: f32,
     /// Somebody has told it that.
     told: bool,
+    /// The least light of all that told it, and of those that nearly see it.
+    hears: [f32; 2],
     /// Something that it sees moved a moment ago or still does. The places behind it are seen by nobody, wherever it is by
     /// now, and without this they would be black.
     doubts: bool,
@@ -270,6 +277,7 @@ impl Probe {
             change: from.change,
             guess: if from.guess >= 0.0 { from.guess } else { UNTOLD },
             told: from.guess >= 0.0,
+            hears: [if from.guess >= 0.0 { from.guess / (std::f32::consts::PI * GUESS) } else { f32::INFINITY }, f32::INFINITY],
             doubts: false,
             skips: false,
         }
@@ -403,6 +411,10 @@ pub struct Work {
     elsewhere: bool,
     /// The lux that probes are thought to get which nobody has told anything. Below 0 as long as no probe has light.
     rest: f32,
+    /// The most lux that any place without light is thought to have, as soon as a probe with light sees a camera, and how much of
+    /// that the views show already.
+    most: Option<f32>,
+    most_known: f32,
     /// Something covers the picture.
     covered: bool,
     /// The volumes came together with the scene. Until a probe has light, shadows are as bright as without probes, so nothing is
@@ -510,6 +522,8 @@ impl Work {
             seen_rounds: 0,
             elsewhere: false,
             rest: -1.0,
+            most: None,
+            most_known: 0.0,
             covered: false,
             unseen: false,
             coming: vec![],
@@ -639,7 +653,7 @@ impl Work {
             // A round without probes, over in the frame in which it begins.
             (self.came, self.round) = (passes.stream.came(), [0, self.round[0]]);
         } else if self.current.is_none() && self.open().all(is_through) {
-            self.end_round(gpu, passes);
+            self.end_round(gpu, passes, world);
             self.take_turns(passes, world);
             self.reopen();
             self.list_open(passes);
@@ -738,6 +752,7 @@ impl Work {
             change: 0.0,
             guess: UNTOLD,
             told: false,
+            hears: [f32::INFINITY; 2],
             doubts: false,
             skips: false,
         };
@@ -805,7 +820,7 @@ impl Work {
         // Nobody has seen what isn't there yet, and the light that was there stays as it is.
         field.behind.new_light(true);
         passes.gi.field = Some(field);
-        self.rest = -1.0;
+        (self.rest, self.most, self.most_known) = (-1.0, None, 0.0);
         let mut added = kept.contains(&true).then_some(self.added);
         for number in (0..kept.len()).filter(|&number| !kept[number]) {
             self.books[number].name = self.name(passes, world, number);
@@ -1217,7 +1232,7 @@ impl Work {
 
     /// Moves probes out of walls, and lets those count that can stay. All of a round at once and in their order, so that every
     /// start of a scene goes the same way.
-    fn end_round(&mut self, gpu: &Gpu, passes: &Passes) {
+    fn end_round(&mut self, gpu: &Gpu, passes: &Passes, world: &RenderWorld3D) {
         let Some(field) = &passes.gi.field else { return };
         let looking = self.looking;
         let came = passes.stream.came();
@@ -1277,6 +1292,7 @@ impl Work {
         }
         if self.starting && !looking {
             self.seen_rounds = self.seen_rounds.saturating_add(u8::from(!self.covered && !drawn.is_empty()));
+            self.look_around_cameras(passes, world);
             self.tell(gpu, passes, &drawn);
         }
         for (grid, book) in field.grids.iter().zip(&mut self.books) {
@@ -1324,7 +1340,7 @@ impl Work {
         // After a file that wasn't finished the next group is the first one that is chosen by this camera.
         self.first_group |= self.probes.iter().any(|probe| !probe.waits) && !std::mem::take(&mut self.elsewhere);
         self.near_ones |= self.first_group && !self.covered;
-        self.think_of_the_rest(gpu, passes);
+        self.think_of_the_rest(gpu, passes, world);
         let (Some(field), Some(view)) = (&passes.gi.field, world.views.first()) else { return };
         let eye = view.camera.position;
         let mut waiting: Vec<(bool, f32, u32)> = vec![];
@@ -1352,32 +1368,68 @@ impl Work {
     /// Probes that have light now say so to those around them that have none and that they may see. What a probe sees is only
     /// known in large pieces, so some that stand behind a floor are told as well. So each takes the least that it was told, and
     /// a cellar doesn't shine because the court above it does.
+    ///
+    /// Those that still stand in the walls of a room are seen by nobody in it, but by probes outside that seem to see past the
+    /// edges of the house. So they are told of the room as well, see [`thought_of`].
     fn tell(&mut self, gpu: &Gpu, passes: &Passes, drawn: &[u32]) {
         let Some(field) = &passes.gi.field else { return };
-        let mut told: std::collections::BTreeMap<u32, f32> = Default::default();
+        let mut told: std::collections::BTreeMap<u32, [f32; 2]> = Default::default();
         for index in drawn.iter().copied().filter(|index| self.probes[*index as usize].lit) {
             let probe = &self.probes[index as usize];
             let grid = &field.grids[probe.grid as usize];
             let place = grid.home(index) + probe.at;
+            let far = &self.far[index as usize];
             for beside in grid.near(index, TELLS).filter(|beside| self.probes[*beside as usize].is_dark()) {
                 let there = grid.home(beside) + self.probes[beside as usize].at;
-                if Tiles::reach(&self.far[index as usize], place, there) {
-                    let least = told.entry(beside).or_insert(f32::INFINITY);
-                    *least = least.min(probe.light);
+                let least = told.entry(beside).or_insert(self.probes[beside as usize].hears);
+                if Tiles::reach(far, place, there) {
+                    least[0] = least[0].min(probe.light);
+                }
+                // This one takes longer, so only those are asked that would change something.
+                let ball = Ball { center: grid.home(beside), radius: grid.step.min_element() * NEARLY };
+                if probe.light < least[1] && self.tiles.see(far, place, ball) {
+                    least[1] = probe.light;
                 }
             }
         }
-        for (index, light) in &told {
-            let (probe, guess) = (&mut self.probes[*index as usize], guess_of(*light));
-            (probe.guess, probe.told) = (if probe.told { probe.guess.min(guess) } else { guess }, true);
-        }
+        let most = self.most;
+        told.retain(|index, least| {
+            let probe = &mut self.probes[*index as usize];
+            probe.hears = *least;
+            let Some(guess) = thought_of(probe.hears, most) else { return false };
+            let is_other = !probe.told || probe.guess != guess;
+            (probe.guess, probe.told) = (guess, true);
+            is_other
+        });
         self.show_guesses(gpu, field, told.into_keys());
+    }
+
+    /// How bright it is around the cameras. A place without light has no more than that, or a closed room would keep the sky in it.
+    ///
+    /// Only the nearest probes are asked. What a probe sees is known in large pieces, and some far outside of a house seem to see
+    /// a camera in it past one of its edges.
+    fn look_around_cameras(&mut self, passes: &Passes, world: &RenderWorld3D) {
+        let Some(field) = &passes.gi.field else { return };
+        let lit = || (0u32..).zip(&self.probes).filter(|(_, probe)| probe.lit && probe.counts);
+        let around = |eye: Vec3| {
+            let from = |index: u32, probe: &Probe| field.grids[probe.grid as usize].home(index) + probe.at;
+            let near = |only_seen: bool| {
+                let seen = lit().filter(|(index, probe)| !only_seen || Tiles::reach(&self.far[*index as usize], from(*index, probe), eye));
+                nearest_of(seen.map(|(index, probe)| (from(index, probe).distance_squared(eye), probe.light)).collect())
+            };
+            // Nobody sees a camera that is outside of all volumes or in something.
+            most_of(near(true)).or_else(|| most_of(near(false)))
+        };
+        self.most = world.views.iter().filter_map(|view| around(view.camera.position)).max_by(f32::total_cmp).or(self.most);
     }
 
     /// The probes with light may see none of the others, and what stands between those would be black until they have been drawn,
     /// for half a minute on a slow computer. They keep the light of the sky, and where there is none, as at night, they are thought
     /// to get a part of what the darkest of the others have.
-    fn think_of_the_rest(&mut self, gpu: &Gpu, passes: &Passes) {
+    ///
+    /// The sky isn't believed in a closed room. A place has at most what there is around a camera.
+    fn think_of_the_rest(&mut self, gpu: &Gpu, passes: &Passes, world: &RenderWorld3D) {
+        self.look_around_cameras(passes, world);
         let Some(field) = &passes.gi.field else { return };
         let mut light: Vec<f32> = self.probes.iter().filter(|probe| probe.lit && probe.counts).map(|probe| probe.light).collect();
         if light.is_empty() {
@@ -1434,7 +1486,13 @@ impl Work {
             *share <= 0.999
         });
         self.coming = coming;
+        // Nobody sees a jump behind a cover.
+        self.most_known = if self.covered { 1.0 } else { (self.most_known + 1.0 / COMES_IN).min(1.0) } * f32::from(self.most.is_some());
         if let Some(field) = &mut passes.gi.field {
+            // The next group may have found a window. That comes in bit by bit as well.
+            let most = self.most.unwrap_or(0.0);
+            let step = if self.covered || field.most[1] == 0.0 { 1.0 } else { 2.0 / COMES_IN };
+            field.most = [field.most[0] + (most - field.most[0]) * step, self.most_known];
             field.guesses = self.starting || !self.coming.is_empty();
         }
     }
@@ -1664,6 +1722,32 @@ fn guess_of(light: f32) -> f32 {
     (light * std::f32::consts::PI * GUESS).clamp(0.0, 60_000.0)
 }
 
+/// The light of the nearest [`AROUND`] of some probes, given with the squares of their distances.
+fn nearest_of(mut probes: Vec<(f32, f32)>) -> Vec<f32> {
+    if probes.len() > AROUND {
+        probes.select_nth_unstable_by(AROUND, |a, b| a.0.total_cmp(&b.0));
+        probes.truncate(AROUND);
+    }
+    probes.into_iter().map(|(_, light)| light).collect()
+}
+
+/// The most lux that a place has where probes with so much light are. Some of them may see another place, so it goes by the one in
+/// the middle. What faces the light has about twice the mean of all sides.
+fn most_of(mut light: Vec<f32>) -> Option<f32> {
+    let at = light.len().checked_sub(1)? / 2;
+    Some(*light.select_nth_unstable_by(at, f32::total_cmp).1 * std::f32::consts::PI * 2.0)
+}
+
+/// The lux that a probe without light is thought to get, which has heard of so little light from those that see it and from those
+/// that nearly do. The second are believed as well, but not below what there is around the cameras: a place
+/// close behind a wall may be the room with the camera or the street in front of it.
+fn thought_of([seen, nearly]: [f32; 2], most: Option<f32>) -> Option<f32> {
+    let told = (seen < f32::INFINITY).then(|| guess_of(seen));
+    // `most` is twice what a place has there, and `GUESS` of that is thought.
+    let hidden = most.filter(|_| nearly < seen).map(|most| guess_of(nearly).max((most * 0.5 * GUESS).min(60_000.0)));
+    told.zip(hidden).map(|(a, b)| a.min(b)).or(told).or(hidden)
+}
+
 /// Whether light goes on changing that was another one so many frames ago, and for the first time so many.
 fn never_rests(rested: u32, changing: u32) -> bool {
     crate::trial::FOLLOW.on() && rested < GOES_ON[0] && changing >= GOES_ON[1] + rested
@@ -1742,6 +1826,34 @@ mod tests {
 
     fn around(backs: f32, back: f32, front: f32) -> Around {
         Around { backs, back, front, to_back: [1.0, 0.0, 0.0], to_front: [0.0, -1.0, 0.0], ..Zeroable::zeroed() }
+    }
+
+    #[test]
+    fn few_probes_that_see_elsewhere_light_no_room() {
+        assert_eq!(most_of(vec![]), None);
+        // Some outside seem to see into it past an edge of the house. All of them are farther away.
+        for (inside, outside) in [(4, 3), (30, 0), (30, 90)] {
+            let all = (0..inside).map(|at| (at as f32, 0.0)).chain((0..outside).map(|at| (30.0 + at as f32, 9000.0)));
+            assert_eq!(most_of(nearest_of(all.collect())), Some(0.0), "{inside} and {outside}");
+        }
+        // In the open all of them see it.
+        assert!(most_of(vec![2000.0; 5]).unwrap() > 12_000.0);
+    }
+
+    #[test]
+    fn a_probe_in_a_wall_is_told_of_the_room() {
+        let none = f32::INFINITY;
+        assert_eq!(thought_of([none; 2], Some(0.0)), None);
+        assert_eq!(thought_of([none, 0.0], None), None, "nobody knows yet how bright it is around the camera");
+        assert_eq!(thought_of([100.0, 100.0], None), Some(guess_of(100.0)));
+        // In a corner of a closed room, which one outside seems to see.
+        assert_eq!(thought_of([9000.0, 0.0], Some(0.0)), Some(0.0));
+        assert_eq!(thought_of([none, 0.0], Some(0.0)), Some(0.0));
+        // In front of a dark house, with the camera in the street.
+        let street = most_of(vec![2000.0; 5]);
+        let there = thought_of([2500.0, 0.0], street).unwrap();
+        assert!((there / guess_of(2000.0) - 1.0).abs() < 1e-3, "{there}");
+        assert_eq!(thought_of([10.0, 0.0], street), Some(guess_of(10.0)));
     }
 
     #[test]
@@ -1828,6 +1940,7 @@ mod tests {
             change: 0.5,
             guess: 40.0,
             told: true,
+            hears: [40.0 / (std::f32::consts::PI * GUESS), f32::INFINITY],
             doubts: false,
             skips: false,
         };
