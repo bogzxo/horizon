@@ -21,7 +21,7 @@ use hidl_compiler::bytecode::CompileError;
 use hidl_compiler::{
     Module, Profile, Program,
     build::{Recipe, Target, choose},
-    gameplay::{Behaviour, Lifecycle, WorldSchema, schema::{self, ACTIONS, ACTIONS_3D}},
+    gameplay::{Behaviour, Lifecycle, WorldSchema, schema},
     mir::{FnId, Global},
     types::TypingMode,
 };
@@ -51,7 +51,8 @@ use crate::components3d::{AnimationEnds3D, Animator3D};
 #[cfg(feature = "nanite")]
 use crate::physics3d::{CharacterState3D, Contact3D, ContactPhase3D, Physics3D};
 use crate::assets2d::{
-    ComponentNames, PrefabOverrides, PropertyKind, RawFields, Registry, SceneAssets, project_layers, standard_snapshot_codecs,
+    ComponentNames, PrefabOverrides, PropertyKind, RawFields, Registry, SceneAssets, SpawnReport, project_layers,
+    standard_snapshot_codecs,
 };
 
 mod hud;
@@ -171,11 +172,12 @@ pub struct ScriptFault {
 
 impl fmt::Display for ScriptFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "tick {}: {}.{} faulted at {}:{}: {}",
-            self.tick, self.type_name, self.hook, self.path, self.line, self.message
-        )
+        let Self { tick, type_name, hook, path, line, message, .. } = self;
+        // What the engine refuses has no line of its own.
+        if path.is_empty() {
+            return write!(f, "tick {tick}: {type_name}.{hook} faulted: {message}");
+        }
+        write!(f, "tick {tick}: {type_name}.{hook} faulted at {path}:{line}: {message}")
     }
 }
 
@@ -769,6 +771,27 @@ pub(super) struct Rules {
     scenes: Vec<(String, String)>,
 }
 
+/// Adds the documents that aren't known yet. One that was deleted keeps its name until the game starts again, as the
+/// scripts that run may still use it.
+fn add_named(known: &mut Vec<(String, String)>, found: Vec<(String, String)>) {
+    for (name, path) in found {
+        if known.iter().all(|(known, _)| *known != name) {
+            known.push((name, path));
+        }
+    }
+}
+
+/// `prefabs.guest` is the file of the prefab. A name with capitals has a second one without.
+fn name_prefabs(heap: &mut Heap, table: Handle<Object>, prefabs: &[(String, String)]) -> Result<(), Trap> {
+    let small = prefabs.iter().map(|(name, path)| (name.to_ascii_lowercase(), path));
+    for (name, path) in prefabs.iter().map(|(name, path)| (name.clone(), path)).chain(small) {
+        if heap.object(table)?.get(&name).is_none() {
+            heap.set_field(table, &name, Value::Text(path.as_str().into()))?;
+        }
+    }
+    Ok(())
+}
+
 impl Rules {
     pub fn of(project: &ScriptProject) -> Self {
         let manifest = Module { path: "project.hor", source: &project.manifest };
@@ -862,6 +885,15 @@ fn transform(source: &ScriptSource, rules: &Rules) -> String {
         text.push('\n');
     }
     text
+}
+
+/// What didn't come out of a scene or prefab as it is written, a sentence for each.
+pub fn scene_problems(report: &SpawnReport) -> Vec<String> {
+    let failures = report.failures.iter().map(|(entity, _, why)| format!("{entity}: {}", why.trim_end_matches('.')));
+    let components = report.unknown_components.iter().map(|name| format!("There is no component '{name}'"));
+    let fields = report.unknown_properties.iter().map(|field| format!("Nothing has the field '{field}'"));
+    let mut said = std::collections::HashSet::new();
+    failures.chain(components).chain(fields).filter(|problem| said.insert(problem.clone())).collect()
 }
 
 /// Lets scenes and prefabs name what the scripts declare.
@@ -1122,9 +1154,9 @@ impl GameplayHost {
             )));
         }
         let mut actions = actions;
-        for name in ACTIONS.iter().chain(ACTIONS_3D.iter().filter(|_| is_3d)) {
+        for (name, _) in schema::actions(is_3d) {
             if !actions.iter().any(|own| own == name) {
-                actions.push((*name).to_owned());
+                actions.push(name.to_owned());
             }
         }
         let names = [("layers", &layers[..]), ("tags", &tags[..]), ("actions", &actions[..])];
@@ -1225,13 +1257,7 @@ impl GameplayHost {
         #[cfg(not(feature = "effects"))]
         let _ = presets;
         let table = heap.alloc_object()?;
-        for (name, path) in prefabs {
-            heap.set_field(table, name, Value::Text(path.as_str().into()))?;
-            let lower = name.to_ascii_lowercase();
-            if lower != *name && heap.object(table)?.get(&lower).is_none() {
-                heap.set_field(table, &lower, Value::Text(path.as_str().into()))?;
-            }
-        }
+        name_prefabs(heap, table, prefabs)?;
         close(heap, table, "prefabs")?;
         close(heap, scenes, "scenes")?;
         heap.set_field(anchor, "prefabs", Value::Object(table))?;
@@ -1589,23 +1615,14 @@ impl GameplayHost {
     /// The fault the VM is holding, attributed to `instance`'s `hook`.
     fn fault_of(&self, hook: &'static str, instance: Option<&Instance>) -> ScriptFault {
         let tick = self.state.tick;
-        let (path, line, message) = match self.vm.fault() {
-            Some(f) => (
-                self.vm
-                    .program()
-                    .mir()
-                    .files
-                    .values()
-                    .nth(f.site.file)
-                    .map(|file| file.path.clone())
-                    .unwrap_or_default(),
-                f.line,
-                {
-                    let several = self.several(&f.reason, instance);
-                    format!("{} {}", f.reason.code(), several.unwrap_or_else(|| hidl_debug::describe_reason(&f.reason)))
-                },
-            ),
-            None => (String::new(), 0, "script trapped".into()),
+        let (path, line) = self.vm.fault_place(PRELUDE_PATH).unwrap_or_default();
+        let path = path.to_owned();
+        let message = match self.vm.fault() {
+            Some(f) => {
+                let several = self.several(&f.reason, instance);
+                format!("{} {}", f.reason.code(), several.unwrap_or_else(|| hidl_debug::describe_reason(&f.reason)))
+            }
+            None => "script trapped".into(),
         };
         ScriptFault {
             tick,
@@ -3187,7 +3204,7 @@ impl GameplayHost {
                     heap.set_field(event, "knockback", vec2(hit.knockback))?;
                     let source = self.state.views.get(&hit.source).map(|view| Value::Object(view.handle));
                     heap.set_field(event, "source", source.unwrap_or(Value::Null))?;
-                    close(heap, event, "")?;
+                    close(heap, event, "Hit2D")?;
                     Ok::<_, Trap>(Value::Object(event))
                 })();
                 let event = self.trap(event, "on_hit", self.state.instances.get(index))?;
@@ -3257,7 +3274,7 @@ impl GameplayHost {
             heap.set_field(event, "sensor", Value::Bool(contact.sensor))?;
             heap.set_field(event, "point", view3d::vec3(contact.point))?;
             heap.set_field(event, "normal", view3d::vec3(contact.normal * -side))?;
-            close(heap, event, "")?;
+            close(heap, event, "Contact3D")?;
             Ok::<_, Trap>(Value::Object(event))
         })();
         let event = self.trap(event, "on_contact", self.state.instances.get(index))?;
@@ -3451,7 +3468,7 @@ impl GameplayHost {
             let (_, report) = spec.instantiate_with(world, None, &self.registry, &overrides, Some(&assets));
             if !report.is_clean() {
                 let mut fault = self.host_fault(self.state.tick, Trap::OutOfBounds);
-                fault.message = format!("spawn {path}: {report:?}");
+                fault.message = format!("spawn {path}: {}", scene_problems(&report).join("; "));
                 self.failed(fault)?;
             }
         }
@@ -4040,6 +4057,7 @@ impl GameplayHost {
             self.reload_later(edits);
             return Ok(ReloadReport::default());
         }
+        let new_prefabs = self.look_for_documents();
         let mut sources = self.sources.clone();
         for edit in edits {
             match sources.iter_mut().find(|s| s.path == edit.path) {
@@ -4095,6 +4113,10 @@ impl GameplayHost {
         let nothing = Catalog { behaviours: Vec::new(), components: Vec::new() };
         let catalog = std::mem::replace(&mut self.catalog, nothing);
         self.take_sources(sources);
+        let heap = self.vm.heap_mut();
+        if let Some(Value::Object(table)) = heap.object(self.globals.anchor)?.get("prefabs").cloned() {
+            name_prefabs(heap, table, &new_prefabs)?;
+        }
         self.refresh_hooks();
         for missed in self.stops.aside(&mut self.vm).catch_up_all(&before)? {
             let said = hidl_debug::describe_missed(self.vm.program(), &missed);
@@ -4126,6 +4148,14 @@ impl GameplayHost {
         self.touched.forget();
         self.vm.finish_tick()?;
         Ok(report)
+    }
+
+    /// Finds the scenes and prefabs that were made since the game started. Gives the prefabs there are.
+    fn look_for_documents(&mut self) -> Vec<(String, String)> {
+        let Some(assets) = &self.assets else { return Vec::new() };
+        let (scenes, prefabs) = super::project::documents_in(assets.assets().store());
+        add_named(&mut self.rules.scenes, scenes);
+        prefabs
     }
 
     fn forget_olds(&mut self) {

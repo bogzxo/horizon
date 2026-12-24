@@ -21,7 +21,7 @@ use horizon::{
 };
 
 const DT: f32 = 1.0 / 60.0;
-const MANIFEST: &str = "project { layers: [world, actors, camera_blockers], tags: [player, crate], actions: [jump, look_x] }";
+const MANIFEST: &str = "project { layers: [world, actors, camera_blockers], tags: [player, crate] }";
 
 /// A project in memory.
 #[derive(Clone, Default)]
@@ -256,6 +256,8 @@ fn whole_table() -> Files {
             "Transform3D" => "me.transform",
             "Pose3D" => "me.pose",
             "Hit3D" => "hit",
+            // Only `on_contact` gets one, see the tests of contacts.
+            "Contact3D" => continue,
             other => panic!("what is a {other}"),
         };
         use_members(&mut body, on, shape.members, shape.name);
@@ -730,7 +732,7 @@ fn transforms_read_and_write_under_all_their_names() {
         nodes.A.at = vec3(0.0, 2.0, 0.0);
         nodes.A.rotation = vec3(0.0, 370.0, 0.0);
         nodes.B.pose.at = vec3(0.0, 3.0, 0.0);
-        nodes.B.transform.orientation = quat.from_euler(vec3(0.0, 90.0, 0.0));
+        nodes.B.transform.orientation = quat.from_euler(0deg, 90deg, 0deg);
         nodes.C.world_position = vec3(5.0, 5.0, 5.0);
         nodes.C.scale = vec3(2.0, 2.0, 2.0);
     }
