@@ -187,7 +187,7 @@ impl ScalePass {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipeline_store::of(device).cache(),
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some(label),

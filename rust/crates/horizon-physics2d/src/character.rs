@@ -192,7 +192,8 @@ impl CharacterController2D {
             self.acceleration
         };
         let mut change = wanted - body.velocity;
-        let most = rate * dt;
+        // Below zero it would run away from where it is steered.
+        let most = rate.max(0.0) * dt;
         let asked = change.length();
         if asked > most {
             change *= most / asked;
@@ -253,7 +254,9 @@ impl CharacterController2D {
         if !self.grounded {
             rate *= self.air_control;
         }
-        force.x = mass * (wanted - body.velocity.x).clamp(-rate * dt, rate * dt) / dt;
+        // Below zero it would have no least and no most.
+        let most = rate.max(0.0) * dt;
+        force.x = mass * (wanted - body.velocity.x).clamp(-most, most) / dt;
 
         if self.jump_wanted > 0.0 {
             if self.since_grounded <= self.coyote_time {

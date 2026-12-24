@@ -874,11 +874,13 @@ mod device_3d {
     /// "Unsafe code" in rust/CONTRIBUTING.md.
     #[test]
     fn unsafe_is_only_where_it_is_allowed() {
-        const ALLOWED: [(&str, &str); 5] = [
+        const ALLOWED: [(&str, &str); 7] = [
             ("card.rs", "adapter.as_hal::<wgpu::hal::api::Vulkan>()"),
             ("card.rs", "adapter.as_hal::<wgpu::hal::api::Dx12>()?.raw_adapter().GetDesc1()"),
             ("card.rs", "instance.get_physical_device_memory_properties(card.raw_physical_device())"),
             ("experimental.rs", "ExperimentalFeatures::enabled()"),
+            ("heap.rs", "HeapSummary(GetProcessHeap(), 0, &mut found)"),
+            ("pipeline_store.rs", "let cache = "),
             ("trusted.rs", "create_shader_module_trusted(shader, checks)"),
         ];
         const WORD: &str = concat!("un", "safe");
@@ -938,6 +940,7 @@ mod device_3d {
             .env(CHILD, test)
             // In reach of the 2D program too, which must leave it alone.
             .env("HORIZON_DXC", crate::dxc::vendored().unwrap())
+            .env_remove("HORIZON_SHADERS")
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&output.stdout);
@@ -990,7 +993,9 @@ mod device_3d {
 
     /// The same features and limits as a 2D program's device.
     fn is_plain(gpu: &GraphicsDevice) {
-        assert_eq!(gpu.device.features(), wgpu::Features::CORE_FEATURES_AND_LIMITS);
+        // Compiled pipelines are kept wherever that is possible and there is a folder.
+        let features = gpu.device.features() - wgpu::Features::PIPELINE_CACHE;
+        assert_eq!(features, wgpu::Features::CORE_FEATURES_AND_LIMITS);
         assert_eq!(gpu.device.limits(), required_limits(&gpu.adapter.limits()));
         assert_eq!(gpu.device.limits().max_mesh_output_vertices, 0);
         assert_eq!(gpu.device.limits().max_storage_buffer_binding_size, 128 << 20);
@@ -1257,6 +1262,53 @@ mod device_3d {
                 draws(&gpu).await;
             });
         }
+    }
+
+    /// The driver gives something to keep, takes it back at the next start, and gets nothing that is damaged.
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "requires a Vulkan and a DX12 adapter"]
+    fn vulkan_keeps_its_pipelines() {
+        if !alone("vulkan_keeps_its_pipelines") {
+            return;
+        }
+        fn folder() -> std::path::PathBuf {
+            std::env::temp_dir().join(format!("horizon-kept-{}", std::process::id()))
+        }
+        crate::pipeline_store::keep_in(|| Some(folder()));
+        let start = |instance: wgpu::Instance| {
+            pollster::block_on(async {
+                let (gpu, _) = GraphicsDevice::request_3d(&instance, None).await.unwrap();
+                let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+                draws(&gpu).await;
+                let error = scope.pop().await;
+                assert!(error.is_none(), "{error:?}");
+                gpu.device.features().contains(wgpu::Features::PIPELINE_CACHE)
+            })
+        };
+        let file = || {
+            let files: Vec<_> = std::fs::read_dir(folder()).unwrap().map(|file| file.unwrap().path()).collect();
+            assert_eq!(files.len(), 1, "{files:?}");
+            files[0].clone()
+        };
+        assert!(!start(GraphicsDevice::instance_3d_on(wgpu::Backends::DX12)), "DX12 has a store of its own");
+        assert!(!folder().exists());
+        assert!(start(vulkan()));
+        let first = std::fs::read(file()).unwrap();
+        eprintln!("{} bytes kept", first.len());
+        assert!(first.len() > 100);
+        assert!(start(vulkan()));
+        assert!(std::fs::read(file()).unwrap().len() >= first.len());
+        // Half of it, and one byte that is another one.
+        let mut other = first.clone();
+        *other.last_mut().unwrap() ^= 1;
+        for damaged in [&first[..first.len() / 2], &other[..]] {
+            std::fs::write(file(), damaged).unwrap();
+            assert!(start(vulkan()));
+            let now = std::fs::read(file()).unwrap();
+            assert!(now.len() >= first.len() && now != damaged, "it was thrown away and made anew");
+        }
+        std::fs::remove_dir_all(folder()).unwrap();
     }
 
     /// Without the token wgpu refuses mesh shaders, as a driver may for a reason of its own.

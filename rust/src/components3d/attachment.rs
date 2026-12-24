@@ -56,7 +56,7 @@ pub fn attach_to_bone(world: &mut World, id: EntityId) {
 
 fn place_of(world: &World, id: EntityId) -> Option<(Vec3, Quat)> {
     let entity = world.entity(id)?;
-    let name = &entity.get::<BoneAttachment3D>()?.bone;
+    let name = &entity.enabled_components::<BoneAttachment3D>().next()?.bone;
     let parent = world.entity(entity.parent()?)?;
     let rig = world.resources.get::<Rigs3D>()?.get(&parent.get::<NaniteMesh3D>()?.asset)?;
     bone_place(rig, parent.get(), name)

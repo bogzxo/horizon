@@ -469,6 +469,11 @@ impl Presenter {
         if let Ok(cache) = crate::desktop::PlatformPaths::cache("Horizon") {
             crate::graphics::shader_store::keep_in(cache.join("shaders"));
         }
+        // The same for Vulkan, where each program has a file of its own.
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        crate::graphics::pipeline_store::keep_in(|| {
+            crate::desktop::PlatformPaths::cache("Horizon").ok().map(|cache| cache.join("pipelines"))
+        });
         #[cfg(feature = "nanite")]
         return GraphicsDevice::instance_3d();
         #[cfg(not(feature = "nanite"))]
@@ -515,12 +520,13 @@ impl Presenter {
     ) -> Result<Self, RunError> {
         let lost = Arc::new(Mutex::new(None));
         let report = Arc::downgrade(&lost);
+        let adapter = gpu.adapter.clone();
         gpu.device.set_device_lost_callback(move |reason, message| {
             if let Some(report) = report.upgrade()
                 && let Ok(mut slot) = report.lock()
                 && slot.is_none()
             {
-                let reason = format!("{reason:?}: {message}");
+                let reason = format!("{reason:?}: {message}{}", crate::graphics::vulkan_refusals(&adapter));
                 crate::core::log_warning!("The graphics device was lost, a new one is made. {reason}");
                 *slot = Some(reason);
                 drop(slot);
@@ -1104,6 +1110,10 @@ impl Presenter {
                 }
                 // The surface is gone, such as after a display change. Make another.
                 Status::Lost => {
+                    let why = crate::graphics::vulkan_refusals(&self.gpu.adapter);
+                    if !why.is_empty() {
+                        crate::core::log_warning!("The window's picture was lost and is made anew.{why}");
+                    }
                     self.surface = None;
                     self.configured = false;
                     self.reset_color();
@@ -3021,6 +3031,7 @@ impl<S: Scene> Host<S> {
         match p.present_engine(&mut self.engine, &mut self.captures) {
             Ok(false) => self.pacer.retry(now),
             Ok(true) => {
+                p.gpu.picture_shown();
                 if SHOWN_LATE && self.start.opened.is_none() {
                     // The start ends when the window is on the screen with it.
                     StartupTrace::mark("first submitted frame");
@@ -3224,6 +3235,7 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
         if let Some(presenter) = &mut self.presenter {
             presenter.finish_captures();
             presenter.write_light();
+            presenter.gpu.keep_pipelines();
         }
         self.secondary.close_all();
         self.engine.finish_scenes();

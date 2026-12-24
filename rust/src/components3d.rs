@@ -50,6 +50,8 @@ pub use particles::{ParticleBlend3D, ParticleEmitter3D, ParticleLands3D, Particl
 pub use ragdoll::{Ragdoll3D, Ragdolls3D};
 pub(crate) use registry::register;
 pub use shapes::{MeshShapes3D, block_tree, provide_collision};
+#[cfg(feature = "nanite")]
+pub(crate) use shapes::{provide_shape, shape_of_mesh, wanted_of_meshes};
 pub use snapshot::register_snapshot_codecs;
 pub use steps::{Footsteps3D, StepSound3D, Steps3D};
 
@@ -504,6 +506,16 @@ impl Quality3D {
             (DeviceType::Other, _) if card.backend == Backend::BrowserWebGpu => Self::Balanced,
             _ => Self::Performance,
         }
+    }
+
+    /// What meshes may take on this card if a scene needs it, whatever its quality leaves them. 0 where that is all.
+    ///
+    /// A card with 6 GB has room for as much as `Quality` takes beside everything else of a scene. Nothing of it is taken before
+    /// a scene has filled the rest, and without it such a scene is drawn coarser.
+    pub fn mesh_room(card: &Card) -> u64 {
+        const LARGE: u64 = 6 * (950 << 20);
+        let is_large = card.kind == DeviceType::DiscreteGpu && card.memory.is_some_and(|memory| memory >= LARGE);
+        if is_large { Self::MESH_ROOM } else { 0 }
     }
 
     /// `None` for [`Auto`](Self::Auto).

@@ -75,6 +75,12 @@ pub trait MeshLibrary3D: Send {
     fn changed(&mut self, _file: &AssetPath) {}
     /// Gives the colliders of a world the shapes of the meshes they stand beside. Called before every tick.
     fn provide_collisions(&mut self, _world: &mut World) {}
+    /// Lets workers make what [`provide_collisions`](Self::provide_collisions) will need for a world, and says how many
+    /// models they are still at. For as long as the game is held and nothing can fall through what isn't there yet. `starts`
+    /// is for the first time that it asks.
+    fn prepare_collisions(&mut self, _world: &World, _starts: bool) -> usize {
+        0
+    }
 }
 
 impl MeshLibrary3D for CookService {
@@ -145,6 +151,10 @@ impl MeshLibrary3D for CookService {
     fn provide_collisions(&mut self, world: &mut World) {
         CookService::provide_collisions(self, world);
     }
+
+    fn prepare_collisions(&mut self, world: &World, starts: bool) -> usize {
+        CookService::prepare_collisions(self, world, starts)
+    }
 }
 
 /// The library all scenes of an engine share. Put it into `GameEngine::resources`, and every world with an
@@ -170,6 +180,10 @@ impl Meshes3D {
     /// See [`MeshLibrary3D::provide_collisions`].
     pub fn provide_collisions(&self, world: &mut World) {
         self.lock().provide_collisions(world);
+    }
+    /// See [`MeshLibrary3D::prepare_collisions`].
+    pub fn prepare_collisions(&self, world: &World, starts: bool) -> usize {
+        self.lock().prepare_collisions(world, starts)
     }
     /// See [`MeshLibrary3D::changed`].
     pub fn changed(&self, file: &AssetPath) {

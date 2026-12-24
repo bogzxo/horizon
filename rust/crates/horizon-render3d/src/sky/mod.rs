@@ -102,7 +102,7 @@ pub(crate) fn over_hdr(
             })],
         }),
         multiview_mask: None,
-        cache: None,
+        cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
     })
 }
 

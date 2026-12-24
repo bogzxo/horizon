@@ -149,7 +149,7 @@ impl GpuParticleSimulator {
                 module: &shader,
                 entry_point: Some("main"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
-                cache: None,
+                cache: horizon_graphics::pipeline_store::of(&device.device).cache(),
             });
 
         let particle_bytes = (capacity as u64) * std::mem::size_of::<GpuParticle>() as u64;
@@ -490,7 +490,7 @@ impl AliveProbe {
             module: &module,
             entry_point: Some("main"),
             compilation_options: Default::default(),
-            cache: None,
+            cache: horizon_graphics::pipeline_store::of(device).cache(),
         });
         let counter = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("Horizon live count"),

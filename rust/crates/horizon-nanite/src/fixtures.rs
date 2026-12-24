@@ -264,16 +264,16 @@ fn worst_gap(fine: &[Face], coarse: &[Face]) -> f32 {
 
 fn collision(faces: &[Face]) -> CollisionMesh {
     let mut places = BTreeMap::new();
-    let mut mesh = CollisionMesh::default();
+    let (mut positions, mut indices) = (vec![], vec![]);
     for face in faces {
-        mesh.indices.push(face.map(|p| {
+        indices.push(face.map(|p| {
             *places.entry(p).or_insert_with(|| {
-                mesh.positions.push(position(p).into());
-                mesh.positions.len() as u32 - 1
+                positions.push(position(p).into());
+                positions.len() as u32 - 1
             })
         }));
     }
-    mesh
+    CollisionMesh { positions: positions.into(), indices: indices.into(), ..Default::default() }
 }
 
 struct Made {

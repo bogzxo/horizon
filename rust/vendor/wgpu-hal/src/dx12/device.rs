@@ -451,7 +451,8 @@ impl super::Device {
             }
         };
 
-        {
+        // Horizon: with a store the same shader comes from there again, and up to 200 sources needn't stay in memory.
+        if store.is_none() {
             let mut shader_cache = self.shader_cache.lock();
             shader_cache.nr_of_shaders_compiled += 1;
             let nr_of_shaders_compiled = shader_cache.nr_of_shaders_compiled;

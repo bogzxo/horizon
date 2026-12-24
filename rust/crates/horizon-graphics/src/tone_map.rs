@@ -270,7 +270,7 @@ fn tone_map(color: vec3<f32>, kind: u32) -> vec3<f32> {
             module: &module,
             entry_point: None,
             compilation_options: Default::default(),
-            cache: None,
+            cache: crate::pipeline_store::of(&gpu.device).cache(),
         });
         let colors: Vec<[f32; 4]> = samples().iter().map(|c| c.extend(0.0).to_array()).collect();
         let bytes: &[u8] = bytemuck::cast_slice(&colors);

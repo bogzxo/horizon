@@ -626,7 +626,7 @@ impl Renderer2D {
                 }
             }),
             multiview_mask: None,
-            cache: None,
+            cache: crate::pipeline_store::of(device).cache(),
         })
     }
 

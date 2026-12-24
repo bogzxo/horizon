@@ -2272,7 +2272,7 @@ impl RendererLight2D {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: horizon_graphics::pipeline_store::of(device).cache(),
         });
         let dummy_cells = make_target_texture(
             device,
@@ -2312,7 +2312,7 @@ impl RendererLight2D {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: horizon_graphics::pipeline_store::of(device).cache(),
         });
 
         let [cells_pipeline, pipeline] = at_once([&cells_pipeline, &pipeline]);

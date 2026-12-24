@@ -1,7 +1,7 @@
 //! What a graphics card says about itself, for choosing how much a game asks of it.
 //!
 //! wgpu keeps the size of the card's memory to itself, so it is read from the driver, through the adapter that wgpu lends
-//! for this. Nothing is changed or kept there. These are the only three places for it, and the test
+//! for this. Nothing is changed or kept there. These are the only four places for it, and the test
 //! `unsafe_is_only_where_it_is_allowed` names them.
 #![allow(unsafe_code)]
 
@@ -20,6 +20,41 @@ impl Card {
         let info = adapter.get_info();
         Self { name: info.name, kind: info.device_type, backend: info.backend, memory: memory(adapter) }
     }
+}
+
+/// Why Vulkan gave up a device or a window's picture, for the log: the newest results that wgpu has no name for, the lines of
+/// `vendor/wgpu-hal` that called, and how much of the card's memory is taken. Empty if there is nothing to say. Each result is
+/// said once.
+pub fn vulkan_refusals(adapter: &wgpu::Adapter) -> String {
+    #[cfg(any(windows, target_os = "linux", target_os = "android"))]
+    {
+        let refusals = wgpu::hal::vulkan::take_refusals();
+        if refusals.is_empty() {
+            return String::new();
+        }
+        let of = |refusal: &wgpu::hal::vulkan::Refusal| {
+            let file = refusal.file.replace('\\', "/");
+            let file = file.rsplit_once("src/").map_or(file.as_str(), |(_, file)| file);
+            format!("{} ({}) at {file}:{}", refusal.name, refusal.code, refusal.line)
+        };
+        let results: Vec<_> = refusals.iter().map(of).collect();
+        let memory = budget_on_vulkan(adapter).map_or_else(
+            || "The driver doesn't say how much memory of the card is taken".to_owned(),
+            |(used, most)| format!("This program has {} MiB of the card's memory and may have {}", used >> 20, most >> 20),
+        );
+        format!(" Vulkan said {}. {memory}.", results.join(", then "))
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "android")))]
+    {
+        let _ = adapter;
+        String::new()
+    }
+}
+
+#[cfg(any(windows, target_os = "linux", target_os = "android"))]
+fn budget_on_vulkan(adapter: &wgpu::Adapter) -> Option<(u64, u64)> {
+    // SAFETY: the adapter is only borrowed for this line, and asking for its memory changes nothing.
+    unsafe { adapter.as_hal::<wgpu::hal::api::Vulkan>() }?.memory_budget()
 }
 
 fn memory(adapter: &wgpu::Adapter) -> Option<u64> {

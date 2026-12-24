@@ -59,7 +59,7 @@ pub fn pipeline(
             targets: &[Some(VISIBILITY_FORMAT.into())],
         }),
         multiview: None,
-        cache: None,
+        cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
     })
 }
 

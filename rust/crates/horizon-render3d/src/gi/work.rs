@@ -15,6 +15,7 @@ use super::keep::{self, Part, Progress, Saving};
 use super::sight::{Ball, Far, Tiles, UNKNOWN, balls_in};
 use super::stood::{self, Known, Shape, Stood};
 use super::{Field, GATHER_PASS, LIGHT, PASSES, PLACE, SIGHT, Stage, is_wanted};
+use crate::at_once::{array_at_once, join};
 use crate::capture::{Capture, FACES, NEAR, Studio};
 use crate::frame::Passes;
 use crate::resources::{Gpu, SceneResources, storage_buffer, uniform_buffer};
@@ -498,9 +499,11 @@ pub fn save_now(passes: &mut Passes, gpu: &Gpu, world: &RenderWorld3D) {
 impl Work {
     pub fn new(gpu: &Gpu) -> Self {
         debug_assert_eq!(GATHER_PASS.entry, PASSES[LIGHT].entry);
+        let stages = || array_at_once(|at| Stage::new(gpu, &PASSES[[LIGHT, SIGHT, PLACE][at]]));
+        let (stages, capture) = join(stages, || Capture::new(gpu));
         Self {
-            capture: Capture::new(gpu),
-            stages: [LIGHT, SIGHT, PLACE].map(|at| Stage::new(gpu, &PASSES[at])),
+            capture,
+            stages,
             gather: uniform_buffer(gpu, "gather", size_of::<GpuGather>() as u64),
             answers: storage_buffer(gpu, "answers of the probes", (ANSWERS * size_of::<Around>()) as u64),
             asked: [("pages for a probe", 1), ("pages for probes", ANSWERS as u64)]

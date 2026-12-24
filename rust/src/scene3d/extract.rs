@@ -105,6 +105,8 @@ pub struct ViewRequest3D {
     pub by_hand: ByHand3D,
     /// For a scene for which nobody has chosen one, see [`Quality3D::for_card`]. With `Auto` it has the `settings`.
     pub for_card: Quality3D,
+    /// Bytes that meshes may take on this card, where the quality leaves them less.
+    pub mesh_room: u64,
     /// Goes before all of them, for whoever tries it out in an editor.
     pub detail: Option<Detail3D>,
     pub debug: DebugView,
@@ -123,6 +125,7 @@ impl Default for ViewRequest3D {
             quality: Quality3D::Auto,
             by_hand: ByHand3D::default(),
             for_card: Quality3D::Auto,
+            mesh_room: 0,
             detail: None,
             debug: DebugView::default(),
             freeze_culling: false,
@@ -559,6 +562,7 @@ impl Extractor3D {
         self.visits.all = false;
         let walk = Walk { world, alpha: interpolation, fresh: cut, drawn, all: changes.is_none() };
         self.visits.start(walk.all);
+        self.pose_ahead(&walk);
         let known = std::mem::replace(&mut self.known, (self.meshes.version, self.textures.version));
         match changes {
             None => {
@@ -755,7 +759,7 @@ impl Extractor3D {
     }
 
     /// Tells every texture how many texels it needs for the pictures of these views. What is hidden or behind the camera
-    /// counts too, so that nothing has to come when the camera turns.
+    /// counts too, so that nothing has to come when the camera turns, but what is before it is loaded first.
     fn look_at_textures(&mut self, views: &[ViewRequest3D], own: Option<Camera>, cut: bool) {
         if views.is_empty() {
             self.looks = (0, 0);
@@ -775,6 +779,8 @@ impl Extractor3D {
                 Projection3D::Perspective { fov } => (height * 0.5 / (fov.to_radians() * 0.5).tan(), Some(camera.near)),
                 Projection3D::Orthographic { height: metres } => (height / metres, None),
             };
+            let forward = camera.rotation * Vec3::NEG_Z;
+            let farthest = forward.cmpge(Vec3::ZERO);
             // One that is new may be in a part that was looked at already, and what nobody has seen is made small.
             let anew = self.seen_anew.iter().filter_map(|at| self.sights[*at as usize].as_ref());
             for sight in self.sights[start.min(end)..end].iter().flatten().chain(anew) {
@@ -782,7 +788,9 @@ impl Extractor3D {
                     let from = |eye: Vec3| eye.clamp(sight.low, sight.high).distance(eye);
                     from(camera.position).min(from(soon)).max(near)
                 });
-                self.uses.see(sight.textures, sight.scale * pixels / away);
+                let corner = Vec3::select(farthest, sight.high, sight.low);
+                let is_before = forward.dot(corner - camera.position) > 0.0;
+                self.uses.see(sight.textures, sight.scale * pixels / away, is_before);
             }
         }
         self.seen_anew.clear();
@@ -941,8 +949,10 @@ impl Extractor3D {
                 else {
                     continue;
                 };
-                let outer = light.outer_angle.clamp(0.1, 89.0);
-                let inner = light.inner_angle.clamp(0.0, outer);
+                // A script may have divided nothing by nothing.
+                let number = |angle: f32| if angle.is_nan() { 0.0 } else { angle };
+                let outer = number(light.outer_angle).clamp(0.1, 89.0);
+                let inner = number(light.inner_angle).clamp(0.0, outer);
                 self.light_ids.push(number_of(info.id));
                 self.lights.push(GpuLight {
                     position: matrix.translation.into(),
@@ -1178,7 +1188,7 @@ impl Extractor3D {
         let is_block = !matches!(slot.shape, Shape::Mesh(_));
         let rides = std::mem::replace(&mut slot.rides, is_block && hangs_on_a_body(walk.world, entity));
         let (version, ready) = slot.mesh.map_or((NONE, None), |mesh| self.meshes.get(mesh));
-        let same = slot.overrides.iter().eq(entity.components::<Material3D>())
+        let same = slot.overrides.iter().eq(entity.enabled_components::<Material3D>())
             && GroundLook::is_of(slot.ground.as_deref(), entity);
         let since = std::mem::replace(&mut slot.texture_version, self.textures.version);
         let retouched = since != self.textures.version
@@ -1190,7 +1200,7 @@ impl Extractor3D {
             let old_textures = slot.textures.take();
             if !same {
                 slot.overrides.clear();
-                slot.overrides.extend(entity.components::<Material3D>().cloned());
+                slot.overrides.extend(entity.enabled_components::<Material3D>().cloned());
                 slot.ground = GroundLook::of(entity).map(Box::new);
                 if slot.ground.is_some()
                     && let Some(fault) = Ground3D::fault(entity)
@@ -1589,6 +1599,10 @@ fn settings_of(request: &ViewRequest3D, look: Option<&WorldEnvironment3D>) -> Se
     let scene = look.map_or(Quality3D::Auto, |look| look.quality);
     let chosen = [request.quality, scene, request.for_card].into_iter().find(|quality| *quality != Quality3D::Auto);
     chosen.unwrap_or_default().apply(&mut settings);
+    // Without a quality the host has said itself how much it is.
+    if chosen.is_some() {
+        settings.geometry_heap_bytes = settings.geometry_heap_bytes.max(request.mesh_room);
+    }
     if let Some(look) = look {
         apply_look(look, request.quality, &mut settings);
     }
@@ -1731,6 +1745,14 @@ mod look_tests {
             let request = ViewRequest3D { quality, for_card: Quality3D::Performance, ..Default::default() };
             settings_of(&request, Some(&WorldEnvironment3D { quality: scene, ..Default::default() }))
         };
+        let room = |mesh_room, quality| settings_of(&ViewRequest3D { mesh_room, quality, ..Default::default() }, None).geometry_heap_bytes;
+        assert_eq!([0, 512 << 20].map(|more| room(more, Quality3D::Balanced)), [256 << 20, 512 << 20]);
+        assert_eq!(room(512 << 20, Quality3D::Auto), Settings3D::default().geometry_heap_bytes);
+        let large = |memory| {
+            let card = Card { name: String::new(), kind: DiscreteGpu, backend: Backend::Vulkan, memory };
+            Quality3D::mesh_room(&card)
+        };
+        assert_eq!([Some(4_200_000_000), Some(12_700_000_000), None].map(large), [0, 512 << 20, 0]);
         assert_eq!(of(Quality3D::Auto, Quality3D::Auto), Settings3D::low());
         assert_eq!(of(Quality3D::Auto, Quality3D::Balanced), Settings3D::balanced());
         assert_eq!(of(Quality3D::Balanced, Quality3D::Quality), Settings3D::balanced());

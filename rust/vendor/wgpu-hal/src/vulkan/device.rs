@@ -238,7 +238,7 @@ impl super::DeviceShared {
                 let raw = unsafe {
                     self.raw
                         .create_render_pass(&vk_info, None)
-                        .map_err(super::map_host_device_oom_err)?
+                        .map_err(|e| super::map_host_device_oom_err(e))?
                 };
 
                 *e.insert(raw)
@@ -517,7 +517,7 @@ impl super::Device {
             unsafe {
                 ext.get_memory_win32_handle_properties(handle_type, handle.0 as _, &mut properties)
             }
-            .map_err(super::map_host_oom_err)?;
+            .map_err(|e| super::map_host_oom_err(e))?;
             handle_memory_type_bits = properties.memory_type_bits;
         }
 
@@ -556,13 +556,13 @@ impl super::Device {
             .memory_type_index(mem_type_index as _)
             .push_next(&mut import_memory_info);
         let memory = unsafe { self.shared.raw.allocate_memory(&memory_allocate_info, None) }
-            .map_err(super::map_host_device_oom_err)?;
+            .map_err(|e| super::map_host_device_oom_err(e))?;
         let memory = scopeguard::guard(memory, |memory| unsafe {
             self.shared.raw.free_memory(memory, None)
         });
 
         unsafe { self.shared.raw.bind_image_memory(*raw_image, *memory, 0) }
-            .map_err(super::map_host_device_oom_err)?;
+            .map_err(|e| super::map_host_device_oom_err(e))?;
 
         let memory = scopeguard::ScopeGuard::into_inner(memory);
         let raw_image = scopeguard::ScopeGuard::into_inner(raw_image);
@@ -1078,7 +1078,7 @@ impl crate::Device for super::Device {
             self.shared
                 .raw
                 .create_buffer(&vk_info, None)
-                .map_err(super::map_host_device_oom_and_ioca_err)?
+                .map_err(|e| super::map_host_device_oom_and_ioca_err(e))?
         };
 
         let mut requirements = unsafe { self.shared.raw.get_buffer_memory_requirements(raw) };
@@ -1144,7 +1144,7 @@ impl crate::Device for super::Device {
                 .raw
                 .bind_buffer_memory(raw, allocation.memory(), allocation.offset())
         }
-        .map_err(super::map_host_device_oom_and_ioca_err)
+        .map_err(|e| super::map_host_device_oom_and_ioca_err(e))
         .inspect_err(|_| {
             unsafe { self.shared.raw.destroy_buffer(raw, None) };
         })?;
@@ -1310,7 +1310,7 @@ impl crate::Device for super::Device {
                 .raw
                 .bind_image_memory(image.raw, allocation.memory(), allocation.offset())
         }
-        .map_err(super::map_host_device_oom_err)
+        .map_err(|e| super::map_host_device_oom_err(e))
         .inspect_err(|_| {
             unsafe { self.shared.raw.destroy_image(image.raw, None) };
         })?;
@@ -1403,7 +1403,7 @@ impl crate::Device for super::Device {
         }
 
         let raw = unsafe { self.shared.raw.create_image_view(&vk_info, None) }
-            .map_err(super::map_host_device_oom_and_ioca_err)?;
+            .map_err(|e| super::map_host_device_oom_and_ioca_err(e))?;
 
         if let Some(label) = desc.label {
             unsafe { self.shared.set_object_name(raw, label) };
@@ -1505,7 +1505,7 @@ impl crate::Device for super::Device {
             self.shared
                 .raw
                 .create_command_pool(&vk_info, None)
-                .map_err(super::map_host_device_oom_err)?
+                .map_err(|e| super::map_host_device_oom_err(e))?
         };
 
         self.counters.command_encoders.add(1);
@@ -1672,7 +1672,7 @@ impl crate::Device for super::Device {
             self.shared
                 .raw
                 .create_descriptor_set_layout(&vk_info, None)
-                .map_err(super::map_host_device_oom_err)?
+                .map_err(|e| super::map_host_device_oom_err(e))?
         };
 
         if let Some(label) = desc.label {
@@ -1761,7 +1761,7 @@ impl crate::Device for super::Device {
                 self.shared
                     .raw
                     .create_pipeline_layout(&vk_info, None)
-                    .map_err(super::map_host_device_oom_err)?
+                    .map_err(|e| super::map_host_device_oom_err(e))?
             }
         };
 
@@ -2681,7 +2681,7 @@ impl crate::Device for super::Device {
                     .ray_tracing_pipeline_group_data_size) as usize,
             )
         }
-        .map_err(super::map_host_device_oom_err)
+        .map_err(|e| super::map_host_device_oom_err(e))
     }
 
     unsafe fn create_pipeline_cache(
@@ -2694,7 +2694,7 @@ impl crate::Device for super::Device {
         }
         profiling::scope!("vkCreatePipelineCache");
         let raw = unsafe { self.shared.raw.create_pipeline_cache(&info, None) }
-            .map_err(super::map_host_device_oom_err)?;
+            .map_err(|e| super::map_host_device_oom_err(e))?;
 
         Ok(super::PipelineCache { raw })
     }
@@ -2742,7 +2742,7 @@ impl crate::Device for super::Device {
             .pipeline_statistics(pipeline_statistics);
 
         let raw = unsafe { self.shared.raw.create_query_pool(&vk_info, None) }
-            .map_err(super::map_host_device_oom_err)?;
+            .map_err(|e| super::map_host_device_oom_err(e))?;
         if let Some(label) = desc.label {
             unsafe { self.shared.set_object_name(raw, label) };
         }
@@ -3051,7 +3051,7 @@ impl crate::Device for super::Device {
                 .shared
                 .raw
                 .create_buffer(&vk_buffer_info, None)
-                .map_err(super::map_host_device_oom_and_ioca_err)?;
+                .map_err(|e| super::map_host_device_oom_and_ioca_err(e))?;
 
             let requirements = self.shared.raw.get_buffer_memory_requirements(raw_buffer);
 
@@ -3092,7 +3092,7 @@ impl crate::Device for super::Device {
             self.shared
                 .raw
                 .bind_buffer_memory(raw_buffer, allocation.memory(), allocation.offset())
-                .map_err(super::map_host_device_oom_and_ioca_err)
+                .map_err(|e| super::map_host_device_oom_and_ioca_err(e))
                 .inspect_err(|_| {
                     self.shared.raw.destroy_buffer(raw_buffer, None);
                 })?;
@@ -3110,7 +3110,7 @@ impl crate::Device for super::Device {
             let raw_acceleration_structure = ray_tracing_functions
                 .acceleration_structure
                 .create_acceleration_structure(&vk_info, None)
-                .map_err(super::map_host_oom_and_ioca_err)
+                .map_err(|e| super::map_host_oom_and_ioca_err(e))
                 .inspect_err(|_| {
                     self.shared.raw.destroy_buffer(raw_buffer, None);
                 })?;
@@ -3129,7 +3129,7 @@ impl crate::Device for super::Device {
                     .shared
                     .raw
                     .create_query_pool(&vk_info, None)
-                    .map_err(super::map_host_device_oom_err)
+                    .map_err(|e| super::map_host_device_oom_err(e))
                     .inspect_err(|_| {
                         ray_tracing_functions
                             .acceleration_structure
@@ -3241,7 +3241,7 @@ impl super::DeviceShared {
             let semaphore = self
                 .raw
                 .create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
-                .map_err(super::map_host_device_oom_err)?;
+                .map_err(|e| super::map_host_device_oom_err(e))?;
 
             if !self
                 .instance
@@ -3264,7 +3264,7 @@ impl super::DeviceShared {
             vk::SemaphoreTypeCreateInfo::default().semaphore_type(vk::SemaphoreType::TIMELINE);
         let info = vk::SemaphoreCreateInfo::default().push_next(&mut type_info);
         let semaphore = unsafe { self.raw.create_semaphore(&info, None) }
-            .map_err(super::map_host_device_oom_err)?;
+            .map_err(|e| super::map_host_device_oom_err(e))?;
         unsafe { self.set_object_name(semaphore, name) };
         Ok(semaphore)
     }
@@ -3297,7 +3297,7 @@ impl super::DeviceShared {
             .handle(handle.0 as _);
 
         unsafe { ext.import_semaphore_win32_handle(&import_info) }
-            .map_err(super::map_host_device_oom_err)?;
+            .map_err(|e| super::map_host_device_oom_err(e))?;
         Ok(())
     }
     pub(super) fn wait_for_fence(

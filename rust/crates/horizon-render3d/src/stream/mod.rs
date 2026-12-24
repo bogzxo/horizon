@@ -535,8 +535,8 @@ impl Stream {
                 report.requests[..asked].iter().filter(|[page, _]| *page < REQUEST_AHEAD && !residency.is_resident(*page)).count() as u32;
         });
         requests.append(&mut self.wanted);
-        // What is missing now, and after it what a moving camera will miss soon. The largest error of each first. All errors are
-        // positive, so their bits are in the same order.
+        // What is missing now, and after it what a moving camera will miss soon. The most urgent of each first, see `urgency` in
+        // cull.wgsl. All of these numbers are positive, so their bits are in the same order.
         requests.sort_unstable_by_key(|[page, error]| (*page >= REQUEST_AHEAD, std::cmp::Reverse(*error), *page));
         requests.iter_mut().for_each(|[page, _]| *page &= !REQUEST_AHEAD);
     }

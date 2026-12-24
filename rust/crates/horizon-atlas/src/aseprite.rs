@@ -1512,7 +1512,8 @@ fn read_slice(
         .map_err(|_| Error::InvalidChunk("slice name is not utf-8"))?
         .to_owned();
     let mut p = name_end;
-    let mut keys = Vec::with_capacity(key_count);
+    // A damaged file can name any number, and each key takes 20 bytes.
+    let mut keys = Vec::with_capacity(key_count.min(end.saturating_sub(p) / 20));
     for _ in 0..key_count {
         if p + 20 > end {
             return Err(Error::InvalidChunk("slice key truncated"));

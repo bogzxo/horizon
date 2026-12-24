@@ -1127,7 +1127,7 @@ impl GpuPhysicsParticleBridge {
                     module: &shader,
                     entry_point: Some("main"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    cache: None,
+                    cache: horizon_graphics::pipeline_store::of(&device.device).cache(),
                 });
 
         let physics_params = device.device.create_buffer(&wgpu::BufferDescriptor {

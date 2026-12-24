@@ -14,11 +14,11 @@ use super::service::Live;
 use super::*;
 use crate::blockout3d::BlockShape;
 use crate::blockout3d::csg::{BlockPart, CsgOperation};
-use crate::components3d::{Collider3D, ColliderShape3D, NaniteMesh3D};
+use crate::components3d::{Collider3D, ColliderShape3D, NaniteMesh3D, RigidBody3D};
 use crate::core::threading::WorkScheduler;
 use crate::physics3d::{Filter, Physics3D};
 use crate::render3d::{KeptLight, LightStore};
-use crate::render3d::api::{CookedTexture, TextureFormat3D};
+use crate::render3d::api::{CookedTexture, TextureFormat3D, TexturePart};
 use crate::render3d::nanite::format::hash_matches;
 use crate::render3d::nanite::gpu::{CLUSTER_BRICKS, PAGE_BYTES};
 use crate::render3d::nanite::mesh3d::import::{ImportedImage, ImportedMesh, ImportedModel, ImportedNode, ImportedSkin};
@@ -26,7 +26,7 @@ use crate::render3d::nanite::mesh3d::rig::{Between, Clip, Influence, Keys, Track
 use crate::render3d::nanite::mesh3d::{TriMesh, primitives};
 use crate::render3d::nanite::page::root_pages;
 use crate::render3d::nanite::{BUILDER_VERSION, CookOptions, MeshAsset, NaniteMesh};
-use crate::scene::World;
+use crate::scene::{Spatial, Transform3D, World};
 
 /// A project of its own for each test.
 struct Project(PathBuf);
@@ -925,6 +925,55 @@ fn textures_are_cooked_on_their_own_too() {
     assert!(service.state(ticket).is_none());
 }
 
+/// Workers make the shapes of a large model while the game waits, at the sizes its colliders have, and the first tick has them.
+#[test]
+fn large_shapes_are_made_beside_a_game_that_waits() {
+    let project = Project::new();
+    let mut text = String::new();
+    for i in 0..41 * 41 {
+        text += &format!("v {} {} {}\n", i % 41, (i % 7) as f32 * 0.01, i / 41);
+    }
+    for at in (0..40 * 40).map(|i| i / 40 * 41 + i % 40 + 1) {
+        text += &format!("f {} {} {} {}\n", at, at + 41, at + 42, at + 1);
+    }
+    project.write("land.obj", text);
+    let asset = AssetPath::new("land.obj");
+    let mut world = World::new();
+    for (x, scale) in [(0.0, 1.0), (100.0, 2.0)] {
+        let id = world.spawn("Land");
+        world.add(id, NaniteMesh3D { asset: asset.clone(), ..Default::default() });
+        world.add(id, Collider3D { shape: ColliderShape3D::Mesh, ..Default::default() });
+        let place = Transform3D { position: Vec3::X * x, scale: Vec3::splat(scale), ..Default::default() };
+        world.set_spatial(id, Spatial::D3(place));
+    }
+    // One that falls gets the hull.
+    let mut other = World::new();
+    let id = other.spawn("Raft");
+    other.add(id, NaniteMesh3D { asset: asset.clone(), ..Default::default() });
+    other.add(id, Collider3D { shape: ColliderShape3D::Mesh, ..Default::default() });
+    other.add(id, RigidBody3D::default());
+    let wanted = |world: &World| crate::components3d::wanted_of_meshes(world).remove(&asset).unwrap();
+    assert_eq!(wanted(&world), [(Vec3::ONE, false), (Vec3::splat(2.0), false)]);
+    assert_eq!(wanted(&other), [(Vec3::ONE, true)]);
+    let mut service = project.service();
+    assert_eq!(service.prepare_collisions(&world, true), 0, "nothing is there yet");
+    let options = CookOptions { collision_error: 0.0, ..Default::default() };
+    let ticket = service.request(MeshSource::File(asset.clone()), options);
+    assert!(cooked(&service, ticket).unwrap().collision.indices.len() > 2_048);
+    let started = std::time::Instant::now();
+    while service.prepare_collisions(&world, false) > 0 {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "it is never done");
+        std::thread::yield_now();
+    }
+    service.provide_collisions(&mut world);
+    world.fixed_update(1.0 / 60.0);
+    let physics = world.resources.get::<Physics3D>().unwrap();
+    for x in [20.4, 160.4] {
+        let hit = physics.raycast(Vec3::new(x, 50.0, 20.7), -Vec3::Y, 100.0, Filter::default()).unwrap();
+        assert!(hit.point.y.abs() < 0.2, "{x}: {hit:?}");
+    }
+}
+
 #[test]
 fn a_cooked_mesh_collides_and_still_does_after_a_recook() {
     let project = Project::new();
@@ -1120,7 +1169,7 @@ fn a_texture_layer_is_used_again_after_a_whole_frame() {
     let big = TextureFile { size: 4096, id: digest(b"big"), ..data.clone() };
 
     let mut set = TextureSet::new(WorkScheduler::new(2), 2);
-    let mut sent: Vec<(u16, Arc<CookedTexture>)> = vec![];
+    let mut sent: Vec<TexturePart> = vec![];
     set.acquire(&color).unwrap();
     set.acquire(&color).unwrap();
     set.acquire(&data).unwrap();
@@ -1130,7 +1179,7 @@ fn a_texture_layer_is_used_again_after_a_whole_frame() {
         (!set.is_loading()).then_some(())
     });
     assert_eq!((set.handle(color.id), set.handle(data.id)), (0x8000, 0xA000));
-    let of = |handle| &sent.iter().find(|(sent, _)| *sent == handle).unwrap().1.mips[9];
+    let of = |handle| &sent.iter().find(|sent| sent.handle == handle).unwrap().texture.mips[9];
     assert_eq!((sent.len(), of(0x8000)[0], of(0xA000)[0]), (2, 1, 2));
 
     // Two layers, and one of them has two users.
@@ -1187,7 +1236,7 @@ fn a_texture_layer_is_used_again_after_a_whole_frame() {
         set.collect(&mut sent);
         (!set.is_loading()).then_some(())
     });
-    let mut handles: Vec<_> = sent.iter().map(|(handle, _)| *handle).collect();
+    let mut handles: Vec<_> = sent.iter().map(|sent| sent.handle).collect();
     handles.sort_unstable();
     assert_eq!(handles, [0x8000, 0x8001, 0xA000]);
     assert!(!set.collect(&mut sent));
@@ -1293,9 +1342,46 @@ fn blocks_look_like_the_picture_and_are_made_once() {
         set.collect(&mut sent);
         (!set.is_loading()).then_some(())
     });
-    sent.sort_by_key(|(handle, _)| *handle);
-    let formats: Vec<_> = sent.iter().map(|(handle, texture)| (*handle, texture.format)).collect();
+    sent.sort_by_key(|sent| sent.handle);
+    let formats: Vec<_> = sent.iter().map(|sent| (sent.handle, sent.texture.format)).collect();
     assert_eq!(formats, [(0xA000, TextureFormat3D::Bc7), (0xC000, TextureFormat3D::Bc5)]);
+}
+
+/// A texture that is seen smaller keeps its size for a while, but not if another one needs the room.
+#[test]
+fn a_texture_nobody_needs_as_large_gives_its_room_to_another() {
+    let project = Project::new();
+    let mut service = project.service();
+    let mut cooked = |name: &str, value: u8| {
+        image::RgbaImage::from_pixel(2048, 2048, image::Rgba([value; 4])).save(project.0.join(name)).unwrap();
+        let ticket = service.request_texture(TextureSource::File(AssetPath::new(name)), TextureKind::Data);
+        wait("the texture", || ended(service.texture_state(ticket))).unwrap()
+    };
+    let (old, new) = (cooked("old.png", 1), cooked("new.png", 2));
+    let mut set = TextureSet::new(WorkScheduler::new(2), 256);
+    // Room for the array of the small ones and for one of the largest.
+    set.set_budget(Some(50 << 20));
+    let mut sent = vec![];
+    let mut look = |set: &mut TextureSet, texels: [f32; 2]| {
+        set.see(old.id, texels[0], true);
+        set.see(new.id, texels[1], true);
+        set.settle();
+        wait("loading", || {
+            set.collect(&mut sent);
+            (!set.is_busy()).then_some(())
+        });
+        // Layers that were left are free some frames later.
+        (0..3).for_each(|_| _ = set.collect(&mut sent));
+    };
+    set.acquire(&old).unwrap();
+    set.acquire(&new).unwrap();
+    look(&mut set, [10.0, 10.0]);
+    look(&mut set, [1500.0, 10.0]);
+    assert_eq!(set.handle(old.id) & 0x7800, 0x3000, "2048 pixels");
+    // The first look finds no room, the second makes some, and the third takes it. All of that is over long before the while.
+    (0..3).for_each(|_| look(&mut set, [10.0, 1500.0]));
+    assert_eq!([old.id, new.id].map(|id| set.handle(id) & 0x7800), [0x2000, 0x3000]);
+    assert!(set.taken() <= 50 << 20, "{:?}", set.layers());
 }
 
 /// With a budget a texture is as large as it is seen.
@@ -1312,15 +1398,15 @@ fn textures_grow_and_shrink_with_what_is_seen() {
     let mut set = TextureSet::new(WorkScheduler::new(2), 256);
     set.set_budget(Some(1 << 30));
     let mut sent = vec![];
-    let settled = |set: &mut TextureSet, sent: &mut Vec<(u16, Arc<CookedTexture>)>| {
+    let settled = |set: &mut TextureSet, sent: &mut Vec<TexturePart>| {
         wait("loading", || {
             set.collect(sent);
             (!set.is_busy()).then_some(())
         });
     };
-    let sizes = |sent: &mut Vec<(u16, Arc<CookedTexture>)>| {
-        let mut sizes: Vec<_> =
-            sent.drain(..).map(|(handle, t)| (handle, t.size, t.mips.len(), t.mips[0][0])).collect();
+    let sizes = |sent: &mut Vec<TexturePart>| {
+        let one = |part: TexturePart| (part.handle, part.texture.size, part.texture.mips.len(), part.texture.mips[0][0]);
+        let mut sizes: Vec<_> = sent.drain(..).filter(TexturePart::is_last).map(one).collect();
         sizes.sort_unstable();
         sizes
     };
@@ -1331,9 +1417,9 @@ fn textures_grow_and_shrink_with_what_is_seen() {
     assert_eq!(sizes(&mut sent), [(0xA000, 512, 10, 1), (0xA001, 512, 10, 2)]);
     let before = set.version();
     let see = |set: &mut TextureSet, texels: [f32; 2]| {
-        set.see(near.id, 3.0);
-        set.see(near.id, texels[0]);
-        set.see(far.id, texels[1]);
+        set.see(near.id, 3.0, true);
+        set.see(near.id, texels[0], true);
+        set.see(far.id, texels[1], true);
         set.settle();
     };
     see(&mut set, [1500.0, 400.0]);

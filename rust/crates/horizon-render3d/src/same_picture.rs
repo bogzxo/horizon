@@ -113,7 +113,7 @@ fn apart(a: &[[i32; 3]], b: &[[i32; 3]]) -> [f32; 2] {
 const SAME: [f32; 2] = [0.02, 0.05];
 /// Those with [`SAME`] only do less for the same picture. The others leave something out, and the limits are how much of it nobody
 /// sees.
-const WAYS: [(&str, [f32; 2]); 17] = [
+const WAYS: [(&str, [f32; 2]); 25] = [
     ("", SAME),
     ("few_passes=1", SAME),
     ("known_lists=0", SAME),
@@ -123,10 +123,18 @@ const WAYS: [(&str, [f32; 2]); 17] = [
     ("near_marks=1", SAME),
     ("plain_tiles=1", SAME),
     ("counted=1", SAME),
+    ("bits_apart=1", SAME),
+    ("bits_apart=2", SAME),
+    ("filter_places=1", SAME),
+    ("left_room=256", SAME),
+    ("uniform_views=1", SAME),
+    ("uniform_views=2", SAME),
     ("hidden_casters=1", SAME),
     ("far_offset=1", [0.1, 0.5]),
     ("tile_away=0", [0.1, 0.5]),
     ("leaf_bits=1", [0.1, 0.5]),
+    ("sun_tiles=1", [0.1, 0.5]),
+    ("sun_once=1", [0.03, 0.1]),
     ("gtao_once=1", [0.3, 1.0]),
     ("gtao_open=1", [0.5, 3.0]),
     ("rough_half=1", [0.5, 3.0]),
@@ -156,6 +164,101 @@ fn every_way_draws_the_picture_of_the_usual_one() {
         }
         crate::trial::set("").unwrap();
         assert!(wrong.is_empty(), "another picture with {wrong:?}");
+    });
+}
+
+/// A world with more lamps than there is room for, and with more shadows of them. The renderer picks the lamps before it fills the
+/// buffer, and lamps for whose shadows no view is left have none. So a uniform buffer, which can't be larger, has the same in it as the
+/// storage buffer.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn more_lamps_than_fit_are_the_same_in_both_kinds_of_buffers() {
+    Rig::each(module_path!(), "more_lamps_than_fit_are_the_same_in_both_kinds_of_buffers", |rig| {
+        let shoot = |way: &str| {
+            crate::trial::set(way).unwrap();
+            let mut world = room(&rig, false, false);
+            // Weak ones in front of the others, or the room would only be white.
+            let weak = |i: u32| {
+                let spread = |by: f32| (i as f32 * by).fract();
+                let at = Vec3::new(spread(0.819) * 12.0 - 6.0, spread(0.671) * 3.0 + 0.4, spread(0.549) * 9.0 - 6.0);
+                GpuLight { shadow: 1, ..lamp(at, Vec3::new(1.0, 0.8, 0.6), 1.0 + spread(0.23)) }
+            };
+            world.lights = (0..1_100).map(weak).chain(world.lights).collect();
+            assert!(world.lights.len() > crate::resources::MAX_LIGHTS as usize);
+            world.light_ids = (1..=world.lights.len() as u64).collect();
+            let mut shown = Shown::new(&rig, world);
+            shown.draw(&rig, FRAMES);
+            shown.picture(&rig)
+        };
+        let [stored, again, uniform] = ["", "", "uniform_views=2"].map(shoot);
+        crate::trial::set("").unwrap();
+        let bright = stored.iter().filter(|pixel| pixel[1] > 100 && pixel[1] < 1_000).count();
+        assert!(bright > stored.len() / 4, "only {bright} pixels of {} are neither dark nor white", stored.len());
+        let [twice, other] = [&again, &uniform].map(|picture| apart(&stored, picture));
+        println!("{}: {twice:?} between two pictures of the usual way, {other:?} with uniform buffers", rig.name);
+        assert!(other[0] <= SAME[0] && other[1] <= SAME[1]);
+    });
+}
+
+/// A hundred bushes, each with pages of its own, are drawn with half the room that they and their shadows take when there is
+/// plenty. Then everything is a little coarser, and nothing that is asked for stays away. What stays away leaves a bush as a
+/// heap of cubes.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn with_half_the_room_for_shapes_nothing_is_missing() {
+    Rig::each(module_path!(), "with_half_the_room_for_shapes_nothing_is_missing", |rig| {
+        let bush = crate::raster::software::tests::bush();
+        let shown = |pages: u32| {
+            let eye = looking(Vec3::new(0.0, 4.0, 14.0), Vec3::new(0.0, 0.5, 0.0));
+            let mut stage = Stage::new(&rig, gi_view(SIZE, eye, GiMode::Off));
+            let ground = stage.cook(&primitives::cuboid(Vec3::ONE));
+            stage.place(ground, Vec3::new(0.0, -0.5, 0.0), Quat::IDENTITY, Vec3::new(60.0, 1.0, 60.0), GpuMaterial::default());
+            let mut world = stage.world;
+            for i in 0..100 {
+                let handle = world.meshes.len() as u32;
+                world.meshes.push((crate::MeshHandle(handle), Arc::new(bush.clone())));
+                let at = Vec3::new((i % 10) as f32 * 2.2 - 9.9, 1.0, (i / 10) as f32 * 2.2 - 11.0);
+                let (place, max_scale) = crate::view::instance_rows(at, Quat::from_rotation_y(i as f32), Vec3::ONE);
+                let first = world.instances[0];
+                world.instances.push(GpuInstance { world: place, prev_world: place, mesh: handle, max_scale, ..first });
+            }
+            world.environment = GpuEnvironment {
+                sun_direction: sun_from(35.0, 60.0),
+                sun_cos_radius: 0.265f32.to_radians().cos(),
+                sun_color: [100.0, 90.0, 70.0],
+                ambient: [20.0, 25.0, 35.0],
+                flags: SUN_SHADOWS,
+                ..Default::default()
+            };
+            world.material_versions = [1; 2];
+            let settings = &mut world.views[0].settings;
+            (settings.auto_exposure, settings.geometry_heap_bytes) = (false, u64::from(pages) * PAGE_BYTES as u64);
+            Shown::new(&rig, world)
+        };
+        let mut plenty = shown(4_096);
+        plenty.draw(&rig, 200);
+        let all = plenty.render.stats().clone();
+        assert_eq!(all.pages_missing, 0);
+        // With less than this the renderer takes more than it is given, see `RESERVE` in stream/mod.rs.
+        assert!(all.pages_resident > 400, "{} pages are too few for this", all.pages_resident);
+
+        let half = all.pages_resident / 2;
+        let mut short = shown(half);
+        let mut quiet = 0;
+        let mut frames = 0;
+        while quiet < 120 {
+            short.draw(&rig, 1);
+            frames += 1;
+            quiet = if short.render.stats().pages_missing == 0 && frames > 60 { quiet + 1 } else { 0 };
+            assert!(frames < 2_000, "{}: {} pages of {half} are still missing", rig.name, short.render.stats().pages_missing);
+        }
+        let now = short.render.stats();
+        println!(
+            "{}: {} pages with {} pixels, and with room for {half} there are {} with {} after {frames} frames",
+            rig.name, all.pages_resident, all.error_px, now.pages_resident, now.error_px
+        );
+        // Not coarser than it has to be.
+        assert!(now.pages_resident * 2 > half && now.error_px < all.error_px * 8.0);
     });
 }
 

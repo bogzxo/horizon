@@ -323,8 +323,8 @@ pub struct Replay {
     pub transform: Affine2,
     /// Multiplies every color.
     pub tint: Color,
-    /// Multiplies the alpha of every color. Primitives that overlap blend one by one, as
-    /// they do when drawn directly.
+    /// Multiplies the alpha of every color, and all of a color that is recorded to be blended
+    /// premultiplied. Primitives that overlap blend one by one, as they do when drawn directly.
     pub opacity: f32,
     /// Replaces the pixel density text was recorded at.
     pub density: Option<f32>,
@@ -362,15 +362,28 @@ impl Replay {
         self.density = Some(density);
         self
     }
+}
+
+/// How the operations of one scope are played back.
+#[derive(Clone, Copy)]
+struct Paint<'a> {
+    replay: &'a Replay,
+    premultiplied: bool,
+}
+impl Paint<'_> {
     fn paints(&self, c: Color) -> Color {
-        if self.tint == Color::WHITE && self.opacity == 1. {
+        let Replay { tint, opacity, .. } = *self.replay;
+        if tint == Color::WHITE && opacity == 1. {
             return c;
         }
+        // A premultiplied color has its alpha in it, so what fades fades as a whole.
+        let alpha = tint.a * opacity;
+        let whole = if self.premultiplied { alpha } else { 1. };
         Color::rgba(
-            c.r * self.tint.r,
-            c.g * self.tint.g,
-            c.b * self.tint.b,
-            c.a * self.tint.a * self.opacity,
+            c.r * tint.r * whole,
+            c.g * tint.g * whole,
+            c.b * tint.b * whole,
+            c.a * alpha,
         )
     }
 }
@@ -580,10 +593,11 @@ impl DrawList {
     /// target's own drawing calls, so the target's current transform, clip and blend mode
     /// apply and primitives outside the clip are dropped there.
     pub fn replay<D: Draw2D>(&self, target: &mut D, replay: &Replay) {
+        let paint = Paint { replay, premultiplied: false };
         if replay.transform == Affine2::IDENTITY {
-            self.run(target, replay, 0..self.ops.len());
+            self.run(target, paint, 0..self.ops.len());
         } else {
-            target.transformed(replay.transform, |t| self.run(t, replay, 0..self.ops.len()));
+            target.transformed(replay.transform, |t| self.run(t, paint, 0..self.ops.len()));
         }
     }
 
@@ -594,7 +608,7 @@ impl DrawList {
         Baked(canvas)
     }
 
-    fn run<D: Draw2D>(&self, t: &mut D, r: &Replay, range: Range<usize>) {
+    fn run<D: Draw2D>(&self, t: &mut D, r: Paint<'_>, range: Range<usize>) {
         let mut i = range.start;
         while i < range.end {
             if let Op::Scope { scope, end } = &self.ops[i] {
@@ -606,7 +620,10 @@ impl DrawList {
                         t.rounded_clip(rect, radius, |t| self.run(t, r, body))
                     }
                     Scope::Clip(rect) => t.clipped(rect, |t| self.run(t, r, body)),
-                    Scope::Blend(mode) => t.blended(mode, |t| self.run(t, r, body)),
+                    Scope::Blend(mode) => {
+                        let r = Paint { premultiplied: mode == BlendMode::Premultiplied, ..r };
+                        t.blended(mode, |t| self.run(t, r, body))
+                    }
                 }
                 i = end;
                 continue;
@@ -616,7 +633,7 @@ impl DrawList {
         }
     }
 
-    fn draw_op<D: Draw2D>(&self, t: &mut D, r: &Replay, op: &Op) {
+    fn draw_op<D: Draw2D>(&self, t: &mut D, r: Paint<'_>, op: &Op) {
         match op {
             Op::Scope { .. } => {}
             Op::Rounded {
@@ -712,7 +729,7 @@ impl DrawList {
                 layout,
                 *at,
                 *px,
-                r.density.unwrap_or(*density),
+                r.replay.density.unwrap_or(*density),
                 r.paints(*color),
             ),
             // It is never blended, so a tint and an opacity do not apply.
@@ -1145,6 +1162,47 @@ impl Draw2D for DrawList {
                 color,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod opacity_tests {
+    use super::*;
+    use crate::{ShapeInstance, ShapeList};
+
+    #[test]
+    fn a_premultiplied_color_fades_as_a_whole() {
+        let rect = Rect::new(0., 0., 40., 20.);
+        let list = DrawList::record(|d| {
+            d.fill_rect(rect, Color::WHITE);
+            d.blended(BlendMode::Premultiplied, |d| {
+                d.fill_rect(rect, Color::WHITE);
+                d.blended(BlendMode::Alpha, |d| d.fill_rect(rect, Color::WHITE));
+            });
+        });
+        let replay = Replay::default().opacity(0.5).tint(Color::rgba(1., 0.5, 1., 1.));
+        let half = Color::rgba(1., 0.5, 1., 0.5);
+        let expected = DrawList::record(|d| {
+            d.fill_rect(rect, half);
+            d.blended(BlendMode::Premultiplied, |d| {
+                d.fill_rect(rect, Color::rgba(0.5, 0.25, 0.5, 0.5));
+                d.blended(BlendMode::Alpha, |d| d.fill_rect(rect, half));
+            });
+        });
+        let mut replayed = DrawList::new();
+        list.replay(&mut replayed, &replay);
+        assert_eq!(replayed.first_difference(&expected), None);
+
+        let faded = |blend: BlendMode| {
+            let mut shapes = ShapeList::new();
+            shapes.add(ShapeInstance::disc(Vec2::ZERO, 5., Color::WHITE, 0.));
+            (shapes.blend, shapes.opacity) = (blend, 0.5);
+            let mut canvas = Canvas::new();
+            shapes.draw(&mut canvas);
+            Canvas::render_snapshots([&canvas]).concat().join("\n")
+        };
+        assert!(faded(BlendMode::Alpha).contains("start: [1.0, 1.0, 1.0, 0.5]"));
+        assert!(faded(BlendMode::Premultiplied).contains("start: [0.5, 0.5, 0.5, 0.5]"));
     }
 }
 

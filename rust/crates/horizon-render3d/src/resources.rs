@@ -57,7 +57,7 @@ impl Capacity {
         let binding = caps.max_binding.max(128 << 20);
         let heap = settings.geometry_heap_bytes.clamp(PAGE_BYTES as u64, binding);
         Self {
-            instances: 131_072,
+            instances: 32_768,
             meshes: 16_384,
             headers: (4 << 20) / size_of::<GpuClusterHeader>() as u32,
             bvh_nodes: (2 << 20) / size_of::<GpuBvhNode>() as u32,
@@ -77,6 +77,18 @@ fn buffer(gpu: &Gpu, label: &str, bytes: u64, usage: wgpu::BufferUsages) -> wgpu
 pub fn storage_buffer(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
     use wgpu::BufferUsages as U;
     buffer(gpu, label, bytes, U::STORAGE | U::COPY_DST | U::COPY_SRC)
+}
+
+/// The most that every card and every browser takes for a uniform buffer.
+pub const MOST_UNIFORM: usize = 64 << 10;
+/// A world may have more lamps, but the renderer only hands over the nearest that fit, whichever way they are read.
+const _: () = assert!(MAX_LIGHTS as usize * size_of::<GpuLight>() <= MOST_UNIFORM);
+
+/// One that shaders read as storage or as a uniform, so of [`MOST_UNIFORM`] at the most.
+pub fn read_both_ways(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
+    use wgpu::BufferUsages as U;
+    debug_assert!(bytes <= MOST_UNIFORM as u64);
+    buffer(gpu, label, bytes, U::STORAGE | U::UNIFORM | U::COPY_DST | U::COPY_SRC)
 }
 
 pub fn uniform_buffer(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
@@ -139,6 +151,9 @@ pub struct SceneResources {
     pub plants_sway: bool,
     /// Lighting has that. Until then plants stand upright among all other shadows.
     pub finds_plants: bool,
+    /// How much coarser than a texel shadows are drawn, because the heap has no room for the pages of geometry they want. 1
+    /// for as fine as they show.
+    pub coarser_shadows: f32,
     /// Where the glass of the world is, which [`Glass`](crate::glass::Glass) asks before it draws any.
     pub glass_seen: crate::glass::seen::Seen,
     /// The lights of the world that `lights` has, in the same order.
@@ -172,7 +187,7 @@ impl SceneResources {
             instances: sized("instances", capacity.instances, size_of::<GpuInstance>()),
             instance_materials: sized("instance materials", capacity.instance_materials, 4),
             materials: sized("materials", capacity.materials, size_of::<GpuMaterial>()),
-            lights: sized("lights", MAX_LIGHTS, size_of::<GpuLight>()),
+            lights: read_both_ways(gpu, "lights", u64::from(MAX_LIGHTS) * size_of::<GpuLight>() as u64),
             environment: uniform_buffer(gpu, "environment", size_of::<GpuEnvironment>() as u64),
             environment_now: None,
             meshes: sized("meshes", capacity.meshes, size_of::<GpuMesh>()),
@@ -191,10 +206,11 @@ impl SceneResources {
             args_template: sized("args template", NODE_ARGS, 16),
             light_masks: sized("light masks", FROXELS.iter().product::<u32>() * (MAX_LIGHTS / 32), 4),
             froxel_view: uniform_buffer(gpu, "froxel view", size_of::<GpuFroxelView>() as u64),
-            shadow_views: sized("shadow views", 1, size_of::<GpuShadowView>()),
+            shadow_views: crate::shadow::views_buffer(gpu),
             shadow_table: sized("shadow page table", 1, 4),
             plants_sway: false,
             finds_plants: false,
+            coarser_shadows: 1.0,
             glass_seen: Default::default(),
             lamps: Default::default(),
             shadow_atlas: single_texel(gpu, "shadow atlas", DEPTH_FORMAT, wgpu::TextureDimension::D2),

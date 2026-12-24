@@ -86,6 +86,42 @@ fn an_instance_has_its_bones_behind_it_and_they_say_where_they_were() {
     assert_ne!(head.entity, number, "shadows have to see that the pose is another");
 }
 
+/// Which thread poses a figure must not be seen in anything that is drawn.
+#[test]
+fn poses_made_at_the_same_time_are_those_made_one_after_the_other() {
+    use crate::render3d::trial::POSES_AT_ONCE;
+
+    let play = |at_once: bool| {
+        let mut stage = stage(3);
+        let ids: Vec<_> = (0..60).map(|i| animated(&mut stage, Vec3::X * i as f32)).collect();
+        for (number, id) in ids.iter().enumerate() {
+            stage.world.get_mut::<Animator3D>(*id).unwrap().speed = 0.2 + number as f32 * 0.01;
+        }
+        let mut frames = vec![];
+        for step in 0..6 {
+            POSES_AT_ONCE.set(f32::from(u8::from(at_once)));
+            // One leaves in the middle, and another gets a model of its own with other bones.
+            match step {
+                3 => {
+                    stage.world.destroy(ids[7]);
+                }
+                4 => change_model(&stage, 5),
+                _ => {}
+            }
+            tick(&mut stage, 0.1);
+            frames.push(stage.frame_at(0.5).instances.to_vec());
+        }
+        (frames, stage.extractor.poses_made_ahead())
+    };
+    let (alone, together) = (play(false), play(true));
+    POSES_AT_ONCE.set(POSES_AT_ONCE.usual);
+    for (step, (alone, together)) in alone.0.iter().zip(&together.0).enumerate() {
+        assert_eq!(alone, together, "frame {step}");
+    }
+    assert_eq!(alone.1.unwrap_or(0), 0);
+    assert!(together.1.is_none_or(|count| count > 100), "{:?} were made ahead", together.1);
+}
+
 #[test]
 fn a_pose_that_holds_still_comes_to_rest() {
     let mut stage = stage(2);

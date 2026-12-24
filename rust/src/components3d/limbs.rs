@@ -297,11 +297,14 @@ impl Body<'_> {
         let [a, b, c] = [top, middle, end].map(|joint| self.place_at(joint));
         let (upper, lower) = (b - a, c - b);
         let (long, short) = (upper.length(), lower.length());
-        if !goal.is_finite() || long < 1e-6 || short < 1e-6 || goal.distance_squared(c) < 1e-12 {
+        // Never quite straight, or the knee would snap.
+        let (nearest, farthest) = ((long - short).abs() * 1.001 + 1e-5, (long + short) * 0.9995);
+        // A joint that nearly lies on the one above it, such as those that only twist, can't bend a limb.
+        let bends = nearest < farthest;
+        if !goal.is_finite() || !bends || goal.distance_squared(c) < 1e-12 {
             return;
         }
-        // Never quite straight, or the knee would snap.
-        let far = (goal - a).length().clamp((long - short).abs() * 1.001 + 1e-5, (long + short) * 0.9995);
+        let far = (goal - a).length().clamp(nearest, farthest);
         let wanted = ((far * far - long * long - short * short) / (2.0 * long * short)).clamp(-1.0, 1.0).acos();
         let is = upper.angle_between(lower);
         let across = upper.cross(lower);
@@ -782,6 +785,23 @@ mod tests {
             assert!(!is_foot(name, "", Side::Left), "{name}");
         }
         assert!(is_foot("Pfote", "Pfote", Side::Right) && !is_foot("RightFoot", "Pfote", Side::Right));
+    }
+
+    #[test]
+    fn a_limb_with_a_joint_on_top_of_another_stays_as_it_is() {
+        for (short, bends) in [(0.4, true), (0.01, true), (2e-4, false), (2e-6, false), (0.0, false)] {
+            let mut rig = Rig::clone(&rig());
+            let foot = rig.joints.iter().position(|joint| joint.name == "mixamorig:LeftFoot").unwrap();
+            rig.joints[foot].rest.translation = Vec3::new(0.0, -short * 100.0, 0.0);
+            let mut pose: Pose = rig.joints.iter().map(|joint| joint.rest).collect();
+            let mut places = rig.joints_of(&pose);
+            let before = places.clone();
+            let mut body = Body { rig: &rig, pose: &mut pose, places: &mut places, moved: &mut vec![] };
+            let goal = body.place_at(foot) + Vec3::new(0.05, 0.05, 0.0);
+            body.reach(foot, goal, Vec3::X);
+            assert!(places.iter().all(|place| place.is_finite()), "{short}");
+            assert_eq!(places != before, bends, "{short}");
+        }
     }
 
     #[test]

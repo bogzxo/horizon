@@ -302,7 +302,7 @@ impl SingleInputShader {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: crate::graphics::pipeline_store::of(device).cache(),
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some(label),
@@ -464,7 +464,7 @@ impl DualInputShader {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache: crate::graphics::pipeline_store::of(device).cache(),
         });
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some(label),

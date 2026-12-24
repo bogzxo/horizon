@@ -158,7 +158,7 @@ impl Stage {
             module,
             entry_point: Some(pass.entry),
             compilation_options: Default::default(),
-            cache: None,
+            cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
         });
         Self { pipeline, layouts }
     }
@@ -490,13 +490,20 @@ impl Cull {
         compute.dispatch_workgroups(1, 1, 1);
     }
 
-    pub fn clusters(&mut self, ctx: &mut FrameContext<'_>, pass: Occlusion) {
-        self.refresh(ctx);
-        if ctx.targets.capture && self.both_sides.is_none() {
+    /// The pipeline for the faces of a cube, ahead of the first of them.
+    pub fn make_captures(&mut self, gpu: &Gpu) {
+        self.both_sides.get_or_insert_with(|| {
             let source = wgpu::ShaderSource::Wgsl(both_sides(&PASSES[CLUSTERS].source()).into());
             let label = Some("cull.wgsl, both sides");
-            let module = own_shader(&ctx.gpu.device, wgpu::ShaderModuleDescriptor { label, source });
-            self.both_sides = Some(Stage::new(ctx.gpu, &PASSES[CLUSTERS], &module));
+            let module = own_shader(&gpu.device, wgpu::ShaderModuleDescriptor { label, source });
+            Stage::new(gpu, &PASSES[CLUSTERS], &module)
+        });
+    }
+
+    pub fn clusters(&mut self, ctx: &mut FrameContext<'_>, pass: Occlusion) {
+        self.refresh(ctx);
+        if ctx.targets.capture {
+            self.make_captures(ctx.gpu);
         }
         let (scene, view) = self.groups(ctx.view_index);
         let frame_args = ctx.scene.frame_args.clone();

@@ -2670,15 +2670,20 @@ impl Canvas {
             if field && !face.color {
                 // Large letters are exact in place and in size, there is no pixel grid to keep to.
                 if let Some((image, slot)) = atlas.field_glyph(face, g.index) {
-                    let k = px / crate::distance_field::FIELD_EM as f32;
-                    let pos = at + g.baseline + slot.offset * k;
-                    self.sdf_sprite(
+                    use crate::distance_field::{FIELD_EM, SPREAD};
+                    let k = px / FIELD_EM as f32;
+                    // A heavier letter grows by half of its weight to each side here, and to the right alone when it is a
+                    // bitmap, so it is moved by that half to stand in the same place.
+                    let half = font.0.weight_em * 0.5;
+                    let pos = at + g.baseline + slot.offset * k + Vec2::X * half * px;
+                    self.sdf_sprite_with_bias(
                         &image,
                         slot.source,
                         Rect::from_min_size(pos, slot.source.size() * k),
                         color,
-                        crate::distance_field::SPREAD as f32,
+                        SPREAD as f32,
                         false,
+                        half * FIELD_EM as f32 / (2 * SPREAD) as f32,
                     );
                 }
                 continue;
@@ -2847,6 +2852,24 @@ mod tests {
         let w_bold = bold.layout("Settings", 14.0).size.x;
         assert!(w_semi > w_reg, "semibold ({w_semi}) > regular ({w_reg})");
         assert!(w_bold > w_semi, "bold ({w_bold}) > semibold ({w_semi})");
+    }
+
+    #[test]
+    fn large_letters_are_as_heavy_as_small_ones() {
+        let regular = Font::inter();
+        let drawn = |font: &Font| {
+            let layout = font.layout("I", 200.0);
+            let mut canvas = Canvas::new();
+            canvas.draw_text(font, &layout, Vec2::ZERO, 200.0, 1.0, Color::WHITE);
+            let bounds: Vec<Rect> = canvas.quad_geometry().map(|(_, bounds)| bounds).collect();
+            assert_eq!(bounds.len(), 1);
+            (bounds[0], Canvas::render_snapshots([&canvas]).concat().join("\n"))
+        };
+        let ((thin, thin_quad), (bold, bold_quad)) = (drawn(&regular), drawn(&regular.bold()));
+        assert!((bold.x - thin.x - 200.0 * 0.024).abs() < 1.0e-3, "{thin:?} {bold:?}");
+        // The threshold is the second of the style.
+        assert!(thin_quad.contains("style: [0.0, 0.0, 4.0"), "{thin_quad}");
+        assert!(!bold_quad.contains("style: [0.0, 0.0, 4.0"), "{bold_quad}");
     }
 
     #[test]

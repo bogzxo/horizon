@@ -210,7 +210,7 @@ enum Lies {
 fn shares_of_vertices(mesh: &CollisionMesh, place: Vec3) -> Option<[f32; 4]> {
     let corner = |at: u32| Some((Vec3::from(*mesh.positions.get(at as usize)?), mesh.colors.get(at as usize)?));
     let mut best = (f32::INFINITY, Vec3::ZERO);
-    for [a, b, c] in &mesh.indices {
+    for [a, b, c] in mesh.indices.iter() {
         let [(a, red), (b, green), (c, blue)] = [corner(*a)?, corner(*b)?, corner(*c)?];
         let weights = nearest_in(place, a, b, c);
         let away = (a * weights.x + b * weights.y + c * weights.z).distance_squared(place);
@@ -298,10 +298,10 @@ impl Ground3D {
         GroundFrame { middle: frame.world(self.center), along }
     }
 
-    /// The layers of an entity: base, red, green and blue. Of two with the same `paint` the first counts.
+    /// The layers of an entity that are switched on: base, red, green and blue. Of two with the same `paint` the first counts.
     pub fn layers(entity: &Entity) -> [Option<&GroundLayer3D>; 4] {
         let mut layers = [None; 4];
-        for layer in entity.components::<GroundLayer3D>() {
+        for layer in entity.enabled_components::<GroundLayer3D>() {
             layers[layer.paint as usize].get_or_insert(layer);
         }
         layers
@@ -333,7 +333,7 @@ impl Ground3D {
 
     /// The same for many places of one ground. `None` without a ground, or if only its vertices know.
     pub(crate) fn reader(world: &World, entity: EntityId) -> Option<GroundReader<'_>> {
-        let ground = world.entity(entity)?.components::<Self>().next()?;
+        let ground = world.entity(entity)?.enabled_components::<Self>().next()?;
         if ground.vertex_colors {
             return None;
         }
@@ -357,7 +357,7 @@ impl Ground3D {
     /// they don't, or until the mesh is cooked.
     fn vertices(world: &World, entity: EntityId) -> Option<(Arc<CollisionMesh>, Affine3)> {
         let held = world.entity(entity)?;
-        if !held.components::<Self>().next()?.vertex_colors {
+        if !held.enabled_components::<Self>().next()?.vertex_colors {
             return None;
         }
         let asset = &held.components::<NaniteMesh3D>().next()?.asset;
@@ -369,7 +369,7 @@ impl Ground3D {
     pub(crate) fn asked(world: &World, entity: EntityId) -> Option<GroundAsked> {
         let lies = match Self::reader(world, entity) {
             Some(reader) => {
-                Lies::Mask(world.entity(entity)?.components::<Self>().next()?.mask.clone(), reader.stamp)
+                Lies::Mask(world.entity(entity)?.enabled_components::<Self>().next()?.mask.clone(), reader.stamp)
             }
             None => Self::vertices(world, entity).map(|(mesh, into)| Lies::Vertices(mesh, into))?,
         };
@@ -394,9 +394,9 @@ impl Ground3D {
     /// The components of [`layers`](Self::layers).
     fn layer_ids(world: &World, entity: EntityId) -> Option<[Option<ComponentId>; 4]> {
         let mut layers = [None; 4];
-        for id in world.entity(entity)?.component_ids() {
-            if let Some(layer) = world.component::<GroundLayer3D>(id) {
-                layers[layer.paint as usize].get_or_insert(id);
+        for info in world.entity(entity)?.component_infos().filter(|info| info.enabled) {
+            if let Some(layer) = world.component::<GroundLayer3D>(info.id) {
+                layers[layer.paint as usize].get_or_insert(info.id);
             }
         }
         Some(layers)
@@ -405,7 +405,7 @@ impl Ground3D {
     /// What is wrong with the layers of an entity that has a `Ground3D`, for an editor to show. `None` if nothing is.
     pub fn fault(entity: &Entity) -> Option<String> {
         let mut there = [0; 4];
-        entity.components::<GroundLayer3D>().for_each(|layer| there[layer.paint as usize] += 1);
+        entity.enabled_components::<GroundLayer3D>().for_each(|layer| there[layer.paint as usize] += 1);
         const NAMES: [&str; 4] = ["base", "red", "green", "blue"];
         if let Some(at) = there.iter().position(|count| *count > 1) {
             return Some(format!("{} layers of the ground lie on {}. Only the first is drawn", there[at], NAMES[at]));
@@ -857,7 +857,7 @@ mod tests {
         let mesh = CollisionMesh {
             positions: columns.iter().flat_map(|(x, _)| [[*x, 0.0, -10.0], [*x, 0.0, 10.0]]).collect(),
             colors: columns.iter().flat_map(|(_, color)| [*color; 2]).collect(),
-            indices: vec![[0, 1, 2], [2, 1, 3], [2, 3, 4], [4, 3, 5]],
+            indices: [[0, 1, 2], [2, 1, 3], [2, 3, 4], [4, 3, 5]].into(),
             ..Default::default()
         };
         crate::components3d::provide_collision(&mut world, &model, &mesh);
@@ -877,7 +877,7 @@ mod tests {
         let (_, paint, share) = asked.under(&GroundMasks3D::default(), Vec3::new(91.0, 0.0, 0.0)).unwrap();
         assert!(paint == "red" && (share - 0.9).abs() < 0.01, "{paint} {share}");
         // Cooked anew without colours it knows nothing any more.
-        crate::components3d::provide_collision(&mut world, &model, &CollisionMesh { colors: Vec::new(), ..mesh });
+        crate::components3d::provide_collision(&mut world, &model, &CollisionMesh { colors: [].into(), ..mesh });
         assert_eq!(Ground3D::shares(&world, floor, Vec3::ZERO), None);
     }
 

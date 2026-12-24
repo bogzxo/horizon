@@ -2,6 +2,7 @@
 //! probe in the street saw into the rooms and gave them its light.
 
 use super::*;
+use crate::at_once::{array_at_once, join};
 use crate::capture::both_sides;
 
 /// Metres. A smaller piece of a mesh is a bottle or a drinking glass, and a probe looks past those.
@@ -46,7 +47,7 @@ impl Panes {
                 module: &module(pass, pass.source().to_string()),
                 entry_point: Some(pass.entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             })
         };
         let pass = &PASSES[DRAW_STAGE];
@@ -55,7 +56,8 @@ impl Panes {
         debug_assert_eq!(source.matches(ALL).count(), 1);
         let source = source.replace(ALL, &format!("const LEAST = {LEAST:?};"));
         let layout = pass.pipeline_layout(&gpu.device, &layouts[2]);
-        let draw = crate::raster::vertex::pipeline(gpu, pass, &layout, &module(pass, source), Default::default());
+        let draw = || crate::raster::vertex::pipeline(gpu, pass, &layout, &module(pass, source), Default::default());
+        let ([args, list], draw) = join(|| array_at_once(|at| compute([ARGS_STAGE, LIST_STAGE][at])), draw);
         let arguments = |label| {
             let usage = B::STORAGE | B::INDIRECT;
             gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: 16, usage, mapped_at_creation: false })
@@ -64,8 +66,8 @@ impl Panes {
             make_texture(gpu, label, [side; 2], [1; 2], format, U::RENDER_ATTACHMENT).create_view(&Default::default())
         };
         Self {
-            args: compute(ARGS_STAGE),
-            list: compute(LIST_STAGE),
+            args,
+            list,
             draw,
             buffers: [
                 storage_buffer(gpu, "pane clusters", u64::from(VISIBLE_CAP) * 4),

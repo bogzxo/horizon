@@ -1645,10 +1645,11 @@ impl Canvas {
             return rect;
         }
         let d = self.pixel_scale;
-        let x0 = (rect.x * d).round() / d;
-        let y0 = (rect.y * d).round() / d;
-        let x1 = ((rect.x + rect.width) * d).round() / d;
-        let y1 = ((rect.y + rect.height) * d).round() / d;
+        // Where it lands on the display counts, so it is snapped with what moves it, as text is.
+        let shift = self.translation();
+        let snap = |at: f32, shift: f32| ((at + shift) * d).round() / d - shift;
+        let (x0, x1) = (snap(rect.x, shift.x), snap(rect.x + rect.width, shift.x));
+        let (y0, y1) = (snap(rect.y, shift.y), snap(rect.y + rect.height, shift.y));
         let min_step = 1.0 / d;
         Rect::new(x0, y0, (x1 - x0).max(min_step), (y1 - y0).max(min_step))
     }
@@ -2070,6 +2071,23 @@ fn earclip_into(points: &[Vec2], out: &mut Vec<usize>, ring: &mut Vec<usize>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn boxes_that_are_moved_land_on_whole_device_pixels() {
+        for density in [1.0_f32, 1.25, 1.5, 2.0] {
+            let mut canvas = Canvas::new();
+            canvas.set_pixel_scale(density);
+            canvas.transformed(Affine2::from_translation(Vec2::new(10.3, 7.45)), |canvas| {
+                canvas.rounded_rect(Rect::new(4.1, 9.7, 40., 20.), 4., Color::WHITE);
+                canvas.stroke_rect(Rect::new(4.1, 9.7, 40., 20.), 4., 1., Color::WHITE);
+            });
+            let boxes: Vec<Rect> = canvas.quad_geometry().map(|(_, bounds)| bounds).collect();
+            assert_eq!(boxes.len(), 2);
+            for edge in boxes.iter().flat_map(|b| [b.x, b.y, b.right(), b.bottom()]) {
+                let pixels = edge * density;
+                assert!((pixels - pixels.round()).abs() < 1.0e-2, "{edge} at {density}");
+            }
+        }
+    }
     #[test]
     fn quad_geometry_tracks_repeated_glyphs_across_scroll_selection_and_cache() {
         let font = crate::Font::ui();

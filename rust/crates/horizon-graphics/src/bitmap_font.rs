@@ -90,7 +90,8 @@ pub struct BitmapFont {
     pub scale_w: u32,
     pub scale_h: u32,
     page_files: Vec<BitmapFontPage>,
-    pages: Vec<Option<Image>>,
+    /// By the number the file gives each page, which can be any
+    pages: HashMap<u32, Image>,
     pub glyphs: HashMap<char, BitmapGlyph>,
     pub kerning: HashMap<(char, char), f32>,
     fallback_advance: f32,
@@ -203,13 +204,6 @@ impl BitmapFont {
             info.size = line_height;
         }
 
-        let max_page = page_files
-            .iter()
-            .map(|p| p.id as usize + 1)
-            .chain(glyphs.values().map(|g| g.page as usize + 1))
-            .max()
-            .unwrap_or(1);
-
         let fallback_advance = fallback_advance_of(&glyphs, line_height);
 
         Ok(Self {
@@ -219,7 +213,7 @@ impl BitmapFont {
             scale_w,
             scale_h,
             page_files,
-            pages: vec![None; max_page],
+            pages: HashMap::new(),
             glyphs,
             kerning,
             fallback_advance,
@@ -246,11 +240,7 @@ impl BitmapFont {
 
     /// Resolves and attaches a page texture after [`Self::parse_fnt`].
     pub fn attach_page(&mut self, page_id: u32, image: Image) {
-        let idx = page_id as usize;
-        if idx >= self.pages.len() {
-            self.pages.resize_with(idx + 1, || None);
-        }
-        self.pages[idx] = Some(image);
+        self.pages.insert(page_id, image);
     }
 
     #[must_use]
@@ -260,7 +250,7 @@ impl BitmapFont {
 
     #[must_use]
     pub fn page_image(&self, page_id: u32) -> Option<&Image> {
-        self.pages.get(page_id as usize).and_then(Option::as_ref)
+        self.pages.get(&page_id)
     }
 
     #[must_use]

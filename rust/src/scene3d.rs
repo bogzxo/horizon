@@ -67,6 +67,8 @@ pub struct StartWithRenderer3D {
     drawn: bool,
     /// The most pages of geometry the renderer has held.
     pages: u32,
+    /// How many models workers still make collision shapes of, once they were asked.
+    pub(crate) shapes: Option<usize>,
 }
 
 impl StartWithRenderer3D {

@@ -385,6 +385,15 @@ var<workgroup> crowded: bool;
 /// Metres that a moving camera covers until a page that is asked for now is there. 0 while it stands.
 fn travel() -> f32 { return f32(view.flags >> VIEW_TRAVEL_SHIFT) * 0.25; }
 
+/// Which of the pages that aren't there comes first, the largest number before the others: by how much what is drawn in its place
+/// is too coarse where it is seen. So what is near and large comes before what is far and small. Cubes that are too large fall
+/// apart, which triangles that are too large don't, so they count more. Shadows and light probes can wait for the picture.
+fn urgency(c: GpuClusterHeader, error: f32, sphere: vec4<f32>, instance: u32) -> u32 {
+    let loose = select(1.0, 4.0, (c.layout_bits & CLUSTER_BRICKS) != 0u);
+    let looks = select(0.25, 1.0, view.detail.y != 0.0);
+    return bitcast<u32>(error * too_much(sphere, instance) * loose * looks);
+}
+
 /// Asks for the finer clusters that this one will be too coarse for once the camera has come closer. They are drawn later, so
 /// what is missing now goes first, and half of the list is kept for it.
 fn look_ahead(c: GpuClusterHeader, instance: u32, world: mat3x4<f32>, scale: f32) {
@@ -395,7 +404,17 @@ fn look_ahead(c: GpuClusterHeader, instance: u32, world: mat3x4<f32>, scale: f32
     if is_resident(c.child_page) { use_page(c.child_page); return; }
     if atomicLoad(&counters[C_REQUESTS]) >= REQUEST_CAP / 2u || !stamp(c.child_page) { return; }
     let at = atomicAdd(&counters[C_REQUESTS], 1u);
-    if at < REQUEST_CAP { requests[at] = vec2<u32>(c.child_page | REQUEST_AHEAD, bitcast<u32>(c.self_error)); }
+    if at < REQUEST_CAP { requests[at] = vec2<u32>(c.child_page | REQUEST_AHEAD, urgency(c, c.self_error, c.lod_sphere, instance)); }
+}
+
+/// Asks for the page of a cluster that would be drawn if it were there. What is drawn in its place asks only for the next finer
+/// page, and an answer takes some frames, so from the coarsest level on each level in between would cost as many. Streaming reads
+/// what this page depends on before it. The urgency is that of the next coarser cluster, so all of those come first. Half of
+/// the list is kept for them.
+fn ask_for_itself(c: GpuClusterHeader, instance: u32) {
+    if atomicLoad(&counters[C_REQUESTS]) >= REQUEST_CAP / 2u || !stamp(c.page) { return; }
+    let at = atomicAdd(&counters[C_REQUESTS], 1u);
+    if at < REQUEST_CAP { requests[at] = vec2<u32>(c.page, urgency(c, c.parent_error, c.parent_sphere, instance)); }
 }
 
 /// The bin of a cluster that is drawn, `CLUSTER_LATER` for one the next pass decides about, or `DROP`.
@@ -407,7 +426,11 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
     // The cut: my parent group is refined, and the group I came from is not.
     let refined = refine(sphere_of(instance, c.parent_sphere), sphere_of(instance, c.lod_sphere),
                          vec2<f32>(c.parent_error, c.self_error) * stretch_of(instance), world, scale, error_scale(instance), falloff(instance));
-    if !refined.x || !is_resident(c.page) { return DROP; }
+    if !refined.x { return DROP; }
+    if !is_resident(c.page) {
+        if !refined.y || c.child_page == NONE { ask_for_itself(c, instance); }
+        return DROP;
+    }
     // Close to the change both levels are drawn, each on its share of the pixels, see brick.wgsl.
     var shares = false;
     if refined.y && fade() > 0.0 && gives_way(c.layout_bits) && is_resident(c.child_page) {
@@ -419,7 +442,7 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
         if is_resident(c.child_page) { use_page(c.child_page); return DROP; }
         if stamp(c.child_page) {
             let at = atomicAdd(&counters[C_REQUESTS], 1u);
-            if at < REQUEST_CAP { requests[at] = vec2<u32>(c.child_page, bitcast<u32>(c.self_error)); }
+            if at < REQUEST_CAP { requests[at] = vec2<u32>(c.child_page, urgency(c, c.self_error, c.lod_sphere, instance)); }
         }
     }
     if !refined.y && c.child_page != NONE && travel() > 0.0 { look_ahead(c, instance, world, scale); }

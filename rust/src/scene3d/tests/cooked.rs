@@ -344,7 +344,7 @@ fn textures_come_in_the_format_that_the_device_reads() {
             assert!(!ready(&frame) || frame.instances.len() == 2);
             // The first frame is made before the new device has said anything.
             if renderer.epoch != 0 {
-                assert!(frame.textures.iter().all(|(_, texture)| texture.format == format));
+                assert!(frame.textures.iter().all(|part| part.texture.format == format));
             }
             renderer.draw(&frame);
             let material = |i: &GpuInstance| frame.instance_materials[i.material_base as usize] as usize;

@@ -296,6 +296,8 @@ impl Render3D {
         if let Some(timing) = &mut self.timing {
             timing.begin(&self.gpu, world.views.len());
         }
+        // Shadows go by their texels and not by the error of the view, and what they draw stays in the heap like the rest.
+        scene.coarser_shadows = self.pressure.heap;
         let mut error_px: f32 = 0.0;
         let wind = (world.wind.table(), world.wind.reach());
         let wind_before = self.wind.replace(wind).unwrap_or(wind);
@@ -1156,7 +1158,7 @@ impl PickPipeline {
             module: &module,
             entry_point: Some(PICK.entry),
             compilation_options: Default::default(),
-            cache: None,
+            cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
         });
         let asks = uniform_buffer(gpu, "picks asked", (PICKS * size_of::<GpuPickAsk>()) as u64);
         let answers = storage_buffer(gpu, "picks", (PICKS * size_of::<GpuPick>()) as u64);
@@ -1380,7 +1382,7 @@ impl Painter {
                 targets: &[Some(LAYER_FORMAT.into())],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
         });
         Self { pipeline, layouts }
     }

@@ -10,6 +10,7 @@ use horizon_nanite::MeshAsset;
 use horizon_nanite::gpu::{GpuEnvironment, GpuInstance, GpuLight, GpuMaterial};
 
 use crate::grass::GrassField;
+use crate::material::textures::level_layout;
 use crate::particles::Emitter;
 use crate::wind::Wind;
 use crate::{GpuLayer, HardwareRaster, SoftwareRaster};
@@ -51,12 +52,12 @@ pub struct RenderWorld3D {
     pub wind: Wind,
     /// New since the last epoch.
     pub meshes: Vec<(MeshHandle, Arc<dyn MeshAsset>)>,
-    /// New or changed since the last epoch. The number is the handle of section 6.3, so it names the array and
+    /// New or changed since the last epoch, a large one in parts over some of them. The number is the handle of section 6.3, so it names the array and
     /// layer: `1 << 15 | class << 11 | layer`, where `class` is `size_index + 4 * kind`. The size index is 0
     /// to 3 for 512, 1024, 2048 and 4096. The kind is 0 for base colour and emissive maps, which are sRGB, 1 for
     /// ORM maps and 2 for normal maps, which are linear. Layers count from 0 and none is reserved. A handle of 0 in a material means no map. All textures of one
     /// array have the same format.
-    pub textures: Vec<(u16, Arc<CookedTexture>)>,
+    pub textures: Vec<TexturePart>,
     /// Handles in `textures` that take the place of a smaller one of the same picture, and by how many levels it was smaller.
     pub sharper: Vec<(u16, u8)>,
     /// Layers that each texture array has to have, whether their textures have arrived or not. So it grows once and
@@ -97,7 +98,61 @@ pub struct CookedTexture {
     pub mips: Vec<Vec<u8>>,
 }
 
+/// A texture for the place that its handle names, or some rows of one. The handle can be used once its last row is there.
+#[derive(Clone)]
+pub struct TexturePart {
+    pub handle: u16,
+    pub texture: Arc<CookedTexture>,
+    /// Counted as in [`CookedTexture::rows`].
+    pub rows: Range<u32>,
+}
+
+impl TexturePart {
+    pub fn whole(handle: u16, texture: Arc<CookedTexture>) -> Self {
+        let rows = 0..texture.rows();
+        Self { handle, texture, rows }
+    }
+
+    pub fn is_last(&self) -> bool {
+        self.rows.end >= self.texture.rows()
+    }
+}
+
 impl CookedTexture {
+    /// Rows of texels or, where it has them, of blocks, of all levels together. Those of the largest level come first.
+    pub fn rows(&self) -> u32 {
+        (0..self.mips.len()).map(|level| level_layout(self.format, (self.size >> level).max(1)).1).sum()
+    }
+
+    /// Where a part ends that starts with row `first` and has no more than `most` bytes, but at least one row, and the bytes
+    /// it has.
+    pub fn part(&self, first: u32, most: u64) -> (u32, u64) {
+        let (mut end, mut bytes, mut below) = (first, 0, 0);
+        for level in 0..self.mips.len() {
+            let (row, rows, _) = level_layout(self.format, (self.size >> level).max(1));
+            below += rows;
+            while end < below {
+                if end > first && bytes + u64::from(row) > most {
+                    return (end, bytes);
+                }
+                (end, bytes) = (end + 1, bytes + u64::from(row));
+            }
+        }
+        (end, bytes)
+    }
+
+    /// The levels that these rows are in, which rows of the level they are, and what they hold.
+    pub fn levels(&self, rows: Range<u32>) -> impl Iterator<Item = (u32, Range<u32>, &[u8])> {
+        let mut before = 0;
+        (0..).zip(&self.mips).filter_map(move |(level, bytes)| {
+            let (row, count, _) = level_layout(self.format, (self.size >> level).max(1));
+            let [start, end] = [rows.start, rows.end].map(|row| row.saturating_sub(before).min(count));
+            before += count;
+            let bytes = bytes.get((start * row) as usize..(end * row) as usize)?;
+            (start < end).then_some((level, start..end, bytes))
+        })
+    }
+
     /// Without the levels that are larger.
     pub fn from(mut self, largest: u32) -> Self {
         while self.size > largest && self.mips.len() > 1 {

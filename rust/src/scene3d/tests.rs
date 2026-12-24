@@ -647,6 +647,10 @@ fn a_material_component_replaces_the_slot_it_names() {
     stage.world.get_mut::<Material3D>(id).unwrap().alpha_cutout = 0.5;
     let masked = INSTANCE_FORCE_MASKED | INSTANCE_NO_CONE;
     assert_eq!(instance(&stage.frame(), id).1.flags & masked, masked);
+    stage.world.set_enabled(component, false);
+    assert_eq!(colors(&stage.frame(), id), [1.0, 1.0], "one that is switched off");
+    stage.world.set_enabled(component, true);
+    assert_eq!(colors(&stage.frame(), id), [0.0, 1.0]);
     stage.world.remove(component);
     let frame = stage.frame();
     assert_eq!(colors(&frame, id), [1.0, 1.0]);

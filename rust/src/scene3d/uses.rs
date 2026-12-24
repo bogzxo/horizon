@@ -19,6 +19,8 @@ struct Set {
     is_new: bool,
     /// Texels that something with it needs for each metre of a repeat, see [`UseTable::see`].
     texels: f32,
+    /// Whether one of those is before the camera.
+    is_before: bool,
 }
 
 #[derive(Default)]
@@ -43,7 +45,7 @@ impl UseTable {
             uses.drain(..).for_each(|used| textures.release(used.texture));
             return Some(UsesId(*at));
         }
-        let set = Set { uses: uses.as_slice().into(), users: 1, is_new: false, texels: 0.0 };
+        let set = Set { uses: uses.as_slice().into(), users: 1, is_new: false, texels: 0.0, is_before: false };
         uses.clear();
         let at = match self.free.pop() {
             Some(at) => {
@@ -93,23 +95,25 @@ impl UseTable {
         self.sets[at as usize].is_new
     }
 
-    /// Somebody sees something with it that has so many texels a metre. After everybody comes [`tell`](Self::tell).
-    pub fn see(&mut self, UsesId(at): UsesId, texels: f32) {
+    /// Somebody has something with it near that needs so many texels a metre, and maybe before the camera. After
+    /// everybody comes [`tell`](Self::tell).
+    pub fn see(&mut self, UsesId(at): UsesId, texels: f32, is_before: bool) {
         let set = &mut self.sets[at as usize];
         set.texels = set.texels.max(texels);
+        set.is_before |= is_before;
     }
 
     /// Forgets what was seen.
     pub fn look_away(&mut self) {
-        self.sets.iter_mut().for_each(|set| set.texels = 0.0);
+        self.sets.iter_mut().for_each(|set| (set.texels, set.is_before) = (0.0, false));
     }
 
     /// Hands on what was seen of each set, and starts again.
     pub fn tell(&mut self, textures: &mut TextureTable) {
         for set in &mut self.sets {
-            let texels = std::mem::take(&mut set.texels);
+            let (texels, is_before) = (std::mem::take(&mut set.texels), std::mem::take(&mut set.is_before));
             if texels > 0.0 {
-                set.uses.iter().for_each(|used| textures.see(used.texture, used.metres * texels));
+                set.uses.iter().for_each(|used| textures.see(used.texture, used.metres * texels, is_before));
             }
         }
     }
