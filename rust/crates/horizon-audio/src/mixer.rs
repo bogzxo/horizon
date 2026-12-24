@@ -641,7 +641,9 @@ impl AudioMixer {
         output.fill(0.0);
         let mut voices = self.voices.lock().unwrap_or_else(|e| e.into_inner());
         voices.set_rate(self.sample_rate());
-        self.pass_notes(&mut voices);
+        if !self.pass_notes(&mut voices) {
+            self.switches.without_notes.fetch_add(1, Ordering::Relaxed);
+        }
         let heard = voices.mix(&self.switches, output);
         self.pass_notes(&mut voices);
         heard
@@ -649,7 +651,8 @@ impl AudioMixer {
 
     /// Does what the game has noted down, and notes for it where everything is. Without waiting: while the game is writing,
     /// and it may be put aside in the middle of that when the computer is busy, all goes on as it was until the next block.
-    fn pass_notes(&self, voices: &mut Voices) {
+    /// Whether it could look at the notes.
+    fn pass_notes(&self, voices: &mut Voices) -> bool {
         let look = || match self.notes.try_lock() {
             Ok(notes) => Some(notes),
             Err(TryLockError::Poisoned(notes)) => Some(notes.into_inner()),
@@ -658,7 +661,7 @@ impl AudioMixer {
                 None
             }
         };
-        let Some(mut notes) = (0..LOOKS).find_map(|_| look()) else { return };
+        let Some(mut notes) = (0..LOOKS).find_map(|_| look()) else { return false };
         let Notes { slots, volumes, effects, metres, reverb, spent, .. } = &mut *notes;
         let rate = voices.rate();
 
@@ -710,6 +713,7 @@ impl AudioMixer {
         if let Some(old) = reverb.take().and_then(|made| voices.room.take_reverb(made)) {
             spent.push(Spent::Reverb(old));
         }
+        true
     }
 
     /// Has the next block of every stream ready. Whether there is any.
@@ -744,6 +748,12 @@ impl AudioMixer {
             let begun = std::thread::Builder::new().name("music".into()).spawn(reads);
             begun.map_or_else(|_| std::thread::current(), |handle| handle.thread().clone())
         });
+    }
+
+    /// How many blocks went without the newest notes, and how many without music that was just being read.
+    #[cfg(all(feature = "device", windows))]
+    pub(crate) fn left_out(&self) -> (u64, u64) {
+        (self.switches.without_notes.load(Ordering::Relaxed), self.switches.without_music.load(Ordering::Relaxed))
     }
 
     /// The notes, for the game.
@@ -974,6 +984,7 @@ mod note_tests {
         let output = thread::spawn(move || tell.send(other.render_frames(4_800)).unwrap());
         let block = heard.recv_timeout(Duration::from_secs(20)).expect("mixing waited for the game");
         assert!(block.iter().all(|level| (level - 0.5).abs() < 0.001), "it went on as it was");
+        assert_eq!(mixer.switches.without_notes.load(Ordering::Relaxed), 1);
         drop(game);
         output.join().unwrap();
 

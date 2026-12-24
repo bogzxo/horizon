@@ -2,7 +2,7 @@
 //! game wants of it comes through [`AudioMixer`](crate::AudioMixer) between two blocks, so nothing in here waits for the game.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use crate::effects::{Effects, peak_of};
 use crate::mixer::{AudioBus, MAX_VOICES, clamp_output};
@@ -22,6 +22,9 @@ pub(crate) struct Switches {
     pub bus_paused: [AtomicBool; 3],
     pub metering: AtomicBool,
     pub peaks: [AtomicU32; 4],
+    /// Blocks without the newest notes of the game, and without music that was just being read.
+    pub without_notes: AtomicU64,
+    pub without_music: AtomicU64,
 }
 
 impl Switches {
@@ -34,6 +37,8 @@ impl Switches {
             bus_paused: Default::default(),
             metering: Default::default(),
             peaks: Default::default(),
+            without_notes: Default::default(),
+            without_music: Default::default(),
         }
     }
 
@@ -121,6 +126,8 @@ struct Playing {
     /// Where the stream began last, and where it begins again after that, to tell where in it a looping one is.
     pass_start: f64,
     wraps: Vec<f64>,
+    /// The last block had to do without it.
+    missing: bool,
 }
 
 impl Playing {
@@ -186,6 +193,7 @@ impl Voice {
             origin: -1.0,
             pass_start: 0.0,
             wraps: Vec::with_capacity(WRAPS),
+            missing: false,
         };
         Self {
             source: Some(Source::Stream(Box::new(playing))),
@@ -327,7 +335,10 @@ impl Voice {
             let at = *position as usize;
             let between = position.fract() != 0.0;
             if (at >= playing.frames || (between && at + 1 >= playing.frames)) && !playing.ended {
-                let Some(back) = playing.next() else { return true };
+                let Some(back) = playing.next() else {
+                    playing.missing = true;
+                    return true;
+                };
                 *position -= back;
                 continue;
             }
@@ -534,6 +545,11 @@ impl Voices {
                 more
             };
             voice.over = !more;
+            if let Some(Source::Stream(playing)) = &mut voice.source
+                && std::mem::take(&mut playing.missing)
+            {
+                switches.without_music.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 }

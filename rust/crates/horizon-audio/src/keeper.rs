@@ -8,6 +8,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use crate::flow::Counts;
 use crate::{AudioError, AudioMixer};
 
 /// How often the thread wakes.
@@ -31,6 +32,8 @@ pub(crate) enum Order {
     Pause,
     Resume,
     Lost(u64),
+    /// Opens it again at once, because it is wanted in another way.
+    Again,
     Stop,
 }
 
@@ -65,6 +68,9 @@ pub(crate) struct Facts {
     channels: AtomicU16,
     /// How often a stream has asked for samples.
     asked: AtomicU64,
+    /// How many milliseconds the output should hold, or none for as few as it can.
+    pub reserve: AtomicU32,
+    pub counts: Arc<Counts>,
 }
 
 impl Facts {
@@ -108,6 +114,12 @@ impl Keeper {
 
     pub fn play(&self, plays: bool) {
         _ = self.orders.send(if plays { Order::Resume } else { Order::Pause });
+    }
+
+    pub fn hold(&self, reserve: u32) {
+        if self.facts.reserve.swap(reserve, Ordering::Relaxed) != reserve {
+            _ = self.orders.send(Order::Again);
+        }
     }
 
     pub fn stop(&mut self) {
@@ -172,6 +184,10 @@ fn keep<O: Outputs>(
                 held.as_ref().is_some_and(|(stream, _)| outputs.play(stream, plays).is_err())
             }
             Ok(Order::Lost(of)) => of == turn,
+            Ok(Order::Again) => {
+                next_try = Instant::now();
+                true
+            }
             Err(RecvTimeoutError::Timeout) => held.as_ref().is_some_and(|(_, name)| {
                 let now = facts.asked.load(Ordering::Relaxed);
                 still = if plays && now == asked { still + 1 } else { 0 };
@@ -293,6 +309,14 @@ mod tests {
         first.unwrap();
         fake.0.lock().unwrap().chosen = Some("headphones");
         soon("the headphones are open", || fake.names() == ["speakers", "headphones"] && keeper.facts.is_open());
+    }
+
+    #[test]
+    fn an_output_that_should_hold_more_is_opened_again() {
+        let (outputs, _mixer, keeper, _) = start(Some("speakers"));
+        keeper.hold(0);
+        keeper.hold(30);
+        soon("it is opened once more", || outputs.names().len() == 2 && keeper.facts.is_open());
     }
 
     #[test]

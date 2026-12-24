@@ -3,6 +3,7 @@ mod content;
 mod device;
 mod effects;
 mod error;
+mod flow;
 #[cfg(any(test, all(feature = "device", not(target_arch = "wasm32"))))]
 mod keeper;
 mod mixer;
@@ -25,6 +26,7 @@ pub use content::SoundCache;
 pub use device::AudioDevice;
 pub use effects::{AudioFilterMode, AudioPeaks, BiquadFilter, EchoEffect, LimiterEffect};
 pub use error::AudioError;
+pub use flow::SoundFlow;
 pub use mixer::{AudioBus, AudioMixer, MAX_VOICES, PlayOptions, SoundHandle, clamp_output};
 #[cfg(feature = "scene")]
 pub use scene::{ActiveAudioListener2D, SceneAudioListener2D, SceneAudioSource2D};

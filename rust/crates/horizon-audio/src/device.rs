@@ -1,7 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::{AudioError, AudioMixer};
+use crate::{AudioError, AudioMixer, SoundFlow};
 
 #[cfg(not(target_arch = "wasm32"))]
 const ENV_AUDIO_DISABLE: &str = "HORIZON_AUDIO";
@@ -186,6 +186,27 @@ impl AudioDevice {
     /// Whether this device has been stopped and released.
     pub fn is_stopped(&self) -> bool {
         self.state.is_stopped()
+    }
+
+    /// How the sound has gone since the start, or none where it isn't counted.
+    pub fn flow(&self) -> Option<SoundFlow> {
+        #[cfg(all(feature = "device", windows))]
+        if let DeviceInner::Native(d) = &self.inner {
+            let (without_notes, without_music) = self.mixer.left_out();
+            return Some(SoundFlow { without_notes, without_music, ..d.facts.counts.read() });
+        }
+        None
+    }
+
+    /// Has the output hold so many milliseconds, or as few as it can with 0. Each of them is one of delay. It only makes a
+    /// difference on Windows, where the output is opened again for it.
+    pub fn set_reserve(&self, milliseconds: u32) {
+        #[cfg(all(feature = "device", windows))]
+        if let DeviceInner::Native(d) = &self.inner {
+            d.hold(milliseconds.min(200));
+        }
+        #[cfg(not(all(feature = "device", windows)))]
+        let _ = milliseconds;
     }
 
     /// On browser targets, returns `true` if the `AudioContext` is suspended due to autoplay policy
@@ -383,10 +404,12 @@ pub(crate) fn write_output<T: SampleFromF32>(
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod native {
     use std::sync::Arc;
+    use std::time::Instant;
 
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
     use super::{AudioDeviceState, SampleFromF32, write_output};
+    use crate::flow::Watch;
     use crate::keeper::{Facts, Keeper, Lost, Outputs, Pace};
     use crate::{AudioError, AudioMixer};
 
@@ -416,7 +439,12 @@ mod native {
                 .default_output_config()
                 .map_err(|e| AudioError::Device(format!("output config: {e}")))?;
             let sample_rate = supported.sample_rate().0.max(1);
-            let config = supported.config();
+            let mut config = supported.config();
+            // On other systems this would be the size of a block, and not how much is kept.
+            let reserve = facts.reserve.load(std::sync::atomic::Ordering::Relaxed);
+            if cfg!(windows) && reserve > 0 {
+                config.buffer_size = cpal::BufferSize::Fixed(sample_rate * reserve / 1000);
+            }
             let channels = config.channels;
             if channels == 0 {
                 return Err(AudioError::Unsupported(
@@ -461,6 +489,7 @@ mod native {
             let (mixer, state, facts) = (self.mixer.clone(), self.state.clone(), facts.clone());
             let channels = config.channels as usize;
             let mut comes_first = false;
+            let mut watch = Watch::new(facts.counts.clone(), config.sample_rate.0);
             device
                 .build_output_stream(
                     config,
@@ -469,7 +498,13 @@ mod native {
                             crate::priority::first();
                         }
                         facts.note_asked();
+                        if cfg!(windows) {
+                            watch.begin(data.len() / channels, Instant::now());
+                        }
                         let _ = write_output(data, channels, &mixer, &state, &mut scratch);
+                        if cfg!(windows) {
+                            watch.end(Instant::now());
+                        }
                     },
                     move |error| {
                         // On Windows a stream ends after any error, elsewhere it may only have missed a moment.
