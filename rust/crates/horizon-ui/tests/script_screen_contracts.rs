@@ -1,6 +1,6 @@
 //! HIDL key and screen behavior from UIScriptedLayoutTests and UIScriptedScreensTests.
 use horizon_ui::{
-    Ui,
+    Action, Ui,
     controls::Label,
     layout_script::{
         KeyChord, LayoutOptions, LayoutSource, RuntimeOwner, ScriptedLayout, ScriptedScreens,
@@ -48,6 +48,47 @@ fn modifiers_fallback_and_failure_are_handled_by_the_live_script() {
             .script_name(),
         "page_up"
     );
+}
+
+/// A layout that makes its rows anew over and over, while the program takes the old ones away.
+#[test]
+fn rows_that_are_gone_leave_no_handlers() {
+    let mut ui = Ui::new();
+    let mut view = ScriptedLayout::load(
+        &mut ui,
+        r#"
+ let log = compositor.label({text:""});
+ let panel = compositor.panel({});
+ func rows() {
+     let all = [];
+     for (i in [1, 2, 3]) { all.push({ title: "row " + i, action: func() { log.text = "row " + i; } }); }
+     return all;
+ }
+ func on_key(layout, key) {
+     if (key != "a") { return false; }
+     for (row in rows()) { compositor.button({ parent: panel, label: row.title, on_pressed: row.action }); }
+     return true;
+ }
+ "#,
+        "rows.hor",
+        LayoutOptions::default(),
+    )
+    .unwrap();
+    let panel = view.get("panel").unwrap();
+    let widgets = view.layout().layers.len();
+    for _ in 0..200 {
+        for row in ui.children(panel).unwrap().to_vec() {
+            ui.remove(row);
+        }
+        assert!(view.press(&mut ui, "a", false, false, false), "{:?}", view.error());
+    }
+    assert_eq!(view.bindings().len(), 3);
+    assert_eq!(view.layout().layers.len(), widgets);
+    // Those that are there still answer.
+    let last = *ui.children(panel).unwrap().last().unwrap();
+    assert!(view.dispatch(&mut ui, [(last, Action::Pressed)]).is_empty());
+    let log = view.get("log").unwrap();
+    assert_eq!(read::<Label>(&ui, log).unwrap().text(), "row 3");
 }
 
 #[test]
