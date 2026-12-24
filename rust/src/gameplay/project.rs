@@ -312,6 +312,8 @@ pub struct ScriptProject {
     pub scripts: Vec<ScriptSource>,
     /// `(name, project path)`: a prefab file's stem and where it is.
     pub prefabs: Vec<(String, String)>,
+    /// The same of the scenes, for `change_scene`.
+    pub scenes: Vec<(String, String)>,
     /// Whether one of its scenes or prefabs is in 3D, which gives scripts what
     /// [`schema::D3`](hidl_compiler::gameplay::schema::D3) lists.
     pub is_3d: bool,
@@ -345,6 +347,19 @@ impl ScriptProject {
                     .then(|| ScriptSource::new(name, text))
             })
             .collect();
+        // Those a script can write behind `scenes.`.
+        let is_word = |name: &str| {
+            !name.starts_with(|c: char| c.is_ascii_digit()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        };
+        let mut scenes: Vec<(String, String)> = Vec::new();
+        for path in names.iter().filter(|path| !left_out(path)) {
+            let file = path.rsplit('/').next().unwrap_or(path);
+            if let Some(name) = file.strip_suffix(".scene.hor").filter(|name| !name.is_empty() && is_word(name))
+                && !scenes.iter().any(|(existing, _)| existing == name)
+            {
+                scenes.push((name.to_owned(), path.clone()));
+            }
+        }
         let mut prefabs: Vec<(String, String)> = Vec::new();
         for name in names.iter().filter(|n| n.ends_with(".prefab.hor")) {
             let stem = name
@@ -364,6 +379,7 @@ impl ScriptProject {
         Self {
             scripts,
             prefabs,
+            scenes,
             is_3d,
             layers: project_layers(&manifest),
             tags: manifest_list(&manifest, "tags"),

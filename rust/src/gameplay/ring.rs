@@ -55,6 +55,10 @@ impl Ring {
         self.entries.is_empty()
     }
 
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+
     pub fn push(&mut self, entry: RingEntry) {
         // A tick recorded again (after a rewind) replaces the future it diverged from.
         while self.entries.back().is_some_and(|e| e.tick >= entry.tick) {
