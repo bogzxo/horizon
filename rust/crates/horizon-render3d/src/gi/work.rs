@@ -388,8 +388,8 @@ pub struct Work {
     rest: f32,
     /// Something covers the picture.
     covered: bool,
-    /// The volumes came while something covered the picture. Until a probe has light, shadows are as bright as without probes, so
-    /// nothing is black if the cover comes off before.
+    /// The volumes came together with the scene. Until a probe has light, shadows are as bright as without probes, so nothing is
+    /// black in an editor, which has no cover, nor in a game whose cover comes off before.
     unseen: bool,
     /// Those whose first light comes in, and how much of it is there.
     coming: Vec<(u32, f32)>,
@@ -803,13 +803,9 @@ impl Work {
         self.added = added.unwrap_or(0);
         self.looking = self.probes.iter().any(|probe| probe.looks && !probe.waits);
         self.starting = self.probes.iter().any(Probe::is_dark);
-        // Nobody has seen this scene without probes. Where a volume is new in a scene, or all of them in one that was drawn
-        // without any, the light of before stays until there is other light. Without it every shadow would be black for a while.
-        let is_new = !std::mem::take(&mut passes.gi.seen_without) && !waits_for_light(world);
-        self.unseen = carried.is_empty() && is_new && world.views.iter().any(|view| view.covered);
-        if let Some(field) = passes.gi.field.as_mut().filter(|_| carried.is_empty() && is_new && !self.unseen) {
-            field.grids.iter_mut().for_each(|grid| grid.share = 1.0);
-        }
+        // Where a volume is new in a scene, or all of them in one that was drawn without any, the light of before stays until all
+        // of its probes have light. In a scene that nobody has seen yet the first probes are enough.
+        self.unseen = !std::mem::take(&mut passes.gi.seen_without) && carried.is_empty();
         if !carried.is_empty() && !others.is_empty() {
             let inside = others.iter().flat_map(balls_in).collect();
             self.mark(passes, &Changes { sun: false, lamps: Some(inside), things: Some(vec![]) }, |number| kept[number]);
@@ -1627,11 +1623,10 @@ impl Work {
     /// Lets the volumes in whose probes all have light.
     fn fade(&mut self, passes: &mut Passes) {
         let Some(field) = &mut passes.gi.field else { return };
-        let near = crate::trial::FIRST_LIGHT.on() && self.first_group;
         for (number, grid) in field.grids.iter_mut().enumerate() {
             let own = &self.probes[grid.first as usize..][..grid.len() as usize];
             debug_assert!(own.iter().all(|p| p.grid as usize == number));
-            if near || grid.share > 0.0 || self.unseen && self.rest >= 0.0 || own.iter().all(Probe::has_light) {
+            if grid.share > 0.0 || self.unseen && self.rest >= 0.0 || own.iter().all(Probe::has_light) {
                 let step = if self.unseen && self.covered { 1.0 } else { 1.0 / FADE };
                 grid.share = (grid.share + step).min(1.0);
             }
@@ -1664,12 +1659,6 @@ fn others_of_a_turn(due: &mut [(f32, u32)], turn: &mut usize) -> Vec<u32> {
     *turn = (*turn + 1) % turns;
     let count = others.len();
     others.into_iter().enumerate().filter(|(at, _)| at * turns / count != *turn).map(|(_, index)| index).collect()
-}
-
-/// Whether a scene that begins has the light of the sky until the probes around the camera have theirs. Behind a cover nobody sees
-/// what it has.
-fn waits_for_light(world: &RenderWorld3D) -> bool {
-    crate::trial::FIRST_LIGHT.on() && !world.views.iter().any(|view| view.covered)
 }
 
 /// Whether lamps are only as different as a flame is from one moment to the next.

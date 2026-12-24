@@ -835,8 +835,8 @@ fn small_things_that_changed_cost_few_probes_of_a_file() {
 }
 
 /// A scene that starts at noon with a hall under the open sky, a cellar below it and a room with a lamp far away, all in one
-/// volume. Nobody may see the light of the sky or of the hall in the cellar while its probes have no light, and the room around
-/// the camera has its light long before all probes have theirs.
+/// volume. Until the first probes have light everything has that of the sky, as without probes. From then on nobody may see the
+/// light of the sky or of the hall in the cellar, and the room around the camera has its light long before all probes have theirs.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn the_room_around_the_camera_is_lit_first() {
@@ -861,7 +861,7 @@ fn the_room_around_the_camera_is_lit_first() {
             // As many as a game draws.
             stage.world.views[0].settings.light_probe_faces = 6;
             let (mut seen, mut frames, mut begun) = (vec![], 0, None);
-            let mut worst = (0.0, 0, None);
+            let (mut worst, mut lit) = ((0.0, 0, None), 0);
             while frames < 6_000 {
                 run(&rig, &mut stage, 1);
                 frames += 1;
@@ -871,8 +871,9 @@ fn the_room_around_the_camera_is_lit_first() {
                 if !stage.targets.begins && begun.is_none() {
                     begun = Some(dark);
                 }
-                // The first frames have neither walls nor shadows.
-                if faces > 0 && dark > 0 {
+                lit += u32::from(stage.passes.gi.has_first_light());
+                // Their light has come in after as many frames as this.
+                if lit > 35 && faces > 0 && dark > 0 {
                     let now = texels(&rig, &stage.targets.indirect[stage.targets.indirect_now]);
                     seen.push((mean(&now), most(&now), dark));
                     if most(&now) > worst.0 {
@@ -1637,11 +1638,10 @@ fn pixels_that_take_turns_have_the_light_of_their_places() {
 }
 
 /// A player chooses a quality with light probes in a scene that had none. The shade keeps the light of the sky until all probes
-/// have theirs, and is never black. A scene that begins is dark until then, or not, by `first_light` in trial.rs.
+/// have theirs, and is never black. In a scene that begins it keeps that light until the first of them have some.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn shade_is_never_black_when_probes_are_turned_on() {
-    use crate::trial::FIRST_LIGHT;
     Rig::each(module_path!(), "shade_is_never_black_when_probes_are_turned_on", |rig| {
         let (paper, camera) = street();
         let start = |gi: GiMode| {
@@ -1675,17 +1675,15 @@ fn shade_is_never_black_when_probes_are_turned_on() {
         println!("{:6} the shade has {before:.3} without probes, {after:.3} with them, and {least:.3} at least on the way", rig.name);
         assert!(least > before.min(after) * 0.9, "{least}");
 
-        FIRST_LIGHT.set(1.0);
         let least = darkest(&mut start(GiMode::Probes), 30);
-        FIRST_LIGHT.set(FIRST_LIGHT.usual);
         println!("{:6} a scene that begins has {least:.3} at least", rig.name);
         assert!(least > before.min(after) * 0.5, "{least}");
     });
 }
 
-/// A game begins behind its cover in a long street, once with no light at all and once with what an editor had found around a camera
-/// at the other end. The cover comes off far too early, as on a slow computer. Nothing may be black then, and the probes around
-/// the camera of the game are the next ones that get light.
+/// A long street begins in an editor, which has no cover, and twice in a game behind its cover, with no light at all and with what
+/// an editor had found around a camera at the other end. The cover comes off far too early, as on a slow computer. Nothing may be
+/// black, and the probes around the camera of the game are the next ones that get light.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn what_has_no_light_yet_is_not_black() {
@@ -1722,10 +1720,13 @@ fn what_has_no_light_yet_is_not_black() {
         let dark = first.passes.gi.probes_dark();
         super::save_now(&mut first.passes, &rig.gpu, &first.world);
         drop(first);
-        for (name, files, begun) in [("nothing", files(), 0), ("half of it", editor, dark)] {
+        for (name, files, begun, cover) in
+            [("no cover", files(), 0, 0), ("nothing", files(), 0, 12), ("half of it", editor, dark, 12)]
+        {
             let mut stage = start(&files, ends[1]);
-            stage.world.views[0].covered = true;
-            run(&rig, &mut stage, 12);
+            stage.world.views[0].covered = cover > 0;
+            // The first frames have neither walls nor shadows.
+            run(&rig, &mut stage, cover.max(3));
             let light = stage.passes.gi.has_first_light();
             stage.world.views[0].covered = false;
             let mut least = (f32::INFINITY, 0);
