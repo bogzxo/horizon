@@ -252,14 +252,12 @@ impl<T: AsRef<str> + 'static> Widget for ListBox<T> {
                         self.scroll_discrete_notches(notches);
                     }
                     ScrollUnit::Pixels => {
-                        let delta = if s.delta.y != 0.0 {
-                            s.delta.y
-                        } else {
-                            s.delta.x
-                        };
-                        if delta != 0.0 {
-                            // Input reports finger motion. The model takes viewport travel.
-                            self.scroll_precise_pixels(-delta);
+                        // Input reports finger motion. The model takes viewport travel. What the fingers do sideways
+                        // moves no list up or down, that is for the tilt of a wheel.
+                        if s.delta.y != 0.0 {
+                            self.scroll_precise_pixels(-s.delta.y);
+                        } else if s.delta.x != 0.0 {
+                            return;
                         }
                     }
                     ScrollUnit::Pages => {
@@ -1789,7 +1787,7 @@ impl<T: AsRef<str> + 'static> Widget for TabStrip<T> {
                 }
                 let delta = s.pixels(Vec2::new(ctx.bounds.width, ctx.bounds.height));
                 // A wheel scrolls along the strip; so does sideways scrolling.
-                let along = if delta.x != 0.0 { delta.x } else { delta.y };
+                let along = if delta.x.abs() >= delta.y.abs() { delta.x } else { delta.y };
                 if along == 0.0 {
                     return;
                 }
@@ -1801,11 +1799,14 @@ impl<T: AsRef<str> + 'static> Widget for TabStrip<T> {
                         .iter()
                         .position(|r| r.x >= ctx.bounds.x - 0.5)
                         .unwrap_or(rects.len().saturating_sub(1));
-                    let next = if along > 0.0 {
-                        first.saturating_sub(1)
+                    // A swipe sends dozens of small events where a wheel sends one.
+                    let back = if s.unit == ScrollUnit::Pixels {
+                        let each = rects.get(first).map_or(horizon_input::NOTCH_POINTS, |r| r.width.max(1.0));
+                        self.drag.swipe.take(along, each)
                     } else {
-                        (first + 1).min(rects.len().saturating_sub(1))
+                        along.signum() as i32
                     };
+                    let next = first.saturating_add_signed(-back as isize).min(rects.len().saturating_sub(1));
                     rects
                         .get(next)
                         .map_or(before, |r| before + (r.x - ctx.bounds.x))
@@ -2250,10 +2251,12 @@ impl<T: AsRef<str> + 'static> Widget for Dropdown<T> {
             InputEvent::Scroll(s)
                 if self.is_open() && (ctx.hovered || point_in(popup, event.mouse)) =>
             {
-                let delta = s.pixels(Vec2::new(ctx.bounds.width, popup.height));
-                let step = if delta.y < 0.0 {
+                let step = if s.unit == ScrollUnit::Pixels {
+                    let row = popup.height / self.visible_len().min(self.max_rows()).max(1) as f32;
+                    -self.swipe.take(s.delta.y, row.max(1.0)) as isize
+                } else if s.delta.y < 0.0 {
                     1
-                } else if delta.y > 0.0 {
+                } else if s.delta.y > 0.0 {
                     -1
                 } else {
                     0

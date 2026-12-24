@@ -2201,6 +2201,7 @@ pub struct Dropdown<T> {
     highlighted: Option<usize>,
     open: bool,
     filter: String,
+    pub(crate) swipe: horizon_input::SwipeSteps,
 }
 
 impl<T> Default for Dropdown<T> {
@@ -2215,6 +2216,7 @@ impl<T> Default for Dropdown<T> {
             highlighted: None,
             open: false,
             filter: String::new(),
+            swipe: horizon_input::SwipeSteps::default(),
         }
     }
 }

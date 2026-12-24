@@ -51,6 +51,8 @@ pub(crate) struct TabDrag {
     offsets: Vec<UISpring>,
     pub events: Vec<TabEvent>,
     preview: Option<Vec<TabTearEvent>>,
+    /// The way of a swipe over tabs that go by whole.
+    pub swipe: horizon_input::SwipeSteps,
 }
 impl TabDrag {
     pub fn start(&mut self, index: usize, at: Vec2, rect: Rect, ctx: &mut EventCtx) {
