@@ -34,6 +34,8 @@ const BRIGHTEST = 60000.0;
 const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
 /// Whether `cs_shadow_bits` lists the lamps of each tile, see trial.rs.
 const TRIAL_TILE_LAMPS = 0u;
+/// Whether tile_bits.wgsl does, `tile_list` there.
+const TRIAL_TILE_LIST = 0u;
 /// Whether one_read.wgsl wrote the bits, `one_read` there: one bit a lamp, and the last four for the sun.
 const TRIAL_ONE_READ = 1u;
 /// Whether the shadow on the other side of a leaf has three reads of its edge in place of sixteen, `leaf_light` there.
@@ -241,7 +243,7 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
     }
     let words = (froxel.light_count + 31u) / 32u;
     if words == 0u || LIGHT_KIND == KIND_SUN || is_left_out(LEFT_LAMPS) { return sum; }
-    let by_tile = TRIAL_TILE_LAMPS != 0u && inputs.tile_lamps != 0u;
+    let by_tile = (TRIAL_TILE_LAMPS != 0u || TRIAL_TILE_LIST != 0u) && inputs.tile_lamps != 0u;
     var first = 0u;
     if by_tile {
         first = (pixel.y / 8u * ((textureDimensions(shadow_bits).x + 7u) / 8u) + pixel.x / 8u) * words;

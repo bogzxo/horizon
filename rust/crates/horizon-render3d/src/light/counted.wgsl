@@ -10,6 +10,10 @@ const COUNTED_LISTED = 0u; const COUNTED_REACHING = 1u; const COUNTED_READS = 2u
 /// Whether the shadow on the other side of a leaf has three reads of its edge in place of sixteen, `leaf_light` there.
 const TRIAL_LEAF_LIGHT = 0u;
 
+/// How many lamps the list of the tile has that the pixel goes over, if it doesn't go over that of its froxel.
+const NO_TILE = 0xffffffffu;
+var<private> tile_listed: u32 = NO_TILE;
+
 fn count_one(what: u32, many: u32) { atomicAdd(&counted[what * COUNTED_PLACES + min(many, COUNTED_PLACES - 1u)], 1u); }
 
 /// Call it where all reads for the bits of the pixel are done.
@@ -57,7 +61,7 @@ fn count_pixel(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>) {
             }
         }
     }
-    count_one(COUNTED_LISTED, listed);
+    count_one(COUNTED_LISTED, select(tile_listed, listed, tile_listed == NO_TILE));
     count_one(COUNTED_REACHING, reaching);
     count_one(COUNTED_READS_LATER, shadow_reads);
 }

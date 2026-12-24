@@ -32,6 +32,7 @@ pub const ARRIVING: &str = include_str!("arriving.wgsl");
 pub const BRDF: &str = include_str!("brdf.wgsl");
 const SHADOW_BITS: &str = include_str!("shadow_bits.wgsl");
 const ONE_READ: &str = include_str!("one_read.wgsl");
+const TILE_BITS_TEXT: &str = include_str!("tile_bits.wgsl");
 const COUNTED: &str = include_str!("counted.wgsl");
 const NEAR: &str = include_str!("near.wgsl");
 const BRDF_TABLE: &str = include_str!("brdf_table.wgsl");
@@ -60,6 +61,8 @@ const BITS: usize = 3;
 const SORT: usize = 4;
 /// In place of `BITS`, with [`crate::trial::ONE_READ`].
 const ONE_READ_BITS: usize = 7;
+/// In place of both, with [`crate::trial::TILE_LIST`].
+const TILE_BITS: usize = 8;
 const BITS_TURNS: usize = 5;
 const LIT_TURNS: usize = 6;
 /// `KIND_*` in kind.wgsl that something is drawn for, from 0 on.
@@ -68,6 +71,21 @@ const DRAWN_KINDS: u32 = 4;
 /// Whether pixels take turns with the light. The bits of the sixth merge have another order, which those of the turns don't know.
 fn takes_turns() -> bool {
     crate::trial::LIGHT_TURNS.on() && !crate::trial::ONE_READ.on()
+}
+
+/// Whether each tile finds its own lamps in tile_bits.wgsl, which has no way to look for things too small for a shadow map.
+fn lists_tiles() -> bool {
+    use crate::trial::{NEAR_THINGS, ONE_READ, TILE_LIST};
+    TILE_LIST.on() && ONE_READ.on() && !NEAR_THINGS.on()
+}
+
+/// Which of the passes writes the bits.
+fn bits_pass() -> usize {
+    match (crate::trial::ONE_READ.on(), lists_tiles()) {
+        (true, true) => TILE_BITS,
+        (true, false) => ONE_READ_BITS,
+        (false, _) => BITS,
+    }
 }
 
 /// Two bits a light, of the lights that reach a pixel.
@@ -233,6 +251,14 @@ pub const PASSES: &[PassDesc] = &[
         shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, COUNTED, NEAR, ONE_READ],
         groups: BITS_GROUPS,
     },
+    PassDesc {
+        entry: "cs_tile_bits",
+        also: &[],
+        kind: PassKind::Compute,
+        max_storage: 7,
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, COUNTED, NEAR, ONE_READ, TILE_BITS_TEXT],
+        groups: BITS_GROUPS,
+    },
 ];
 
 /// `LightingInputs` in lighting.wgsl.
@@ -243,7 +269,7 @@ pub(crate) struct LightingInputs {
     pub gi: u32,
     /// 1 for a face of a cube, 2 for one of a light probe.
     pub capture: u32,
-    /// 1 if `cs_shadow_bits` has listed the lamps of each tile.
+    /// 1 if the pass before has listed the lamps of each tile.
     pub tile_lamps: u32,
     pub lights: u32,
     /// 1 if the frame before was one of the same view, for pixels that take turns.
@@ -403,7 +429,11 @@ fn compute(gpu: &Gpu, at: usize, layouts: &[wgpu::BindGroupLayout], constants: &
         layout: Some(&pass.pipeline_layout(&gpu.device, layouts)),
         module: &own_shader(&gpu.device, pass.module()),
         entry_point: Some(pass.entry),
-        compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
+        compilation_options: wgpu::PipelineCompilationOptions {
+            constants,
+            // It clears what it adds to by itself, all at once in place of one after the other.
+            zero_initialize_workgroup_memory: at != TILE_BITS,
+        },
         cache: None,
     })
 }
@@ -423,7 +453,7 @@ impl Shadowed {
         let module = own_shader(&gpu.device, PASSES[LIT].module());
         Self {
             lit: over_hdr(gpu, &PASSES[LIT], &module, &layouts[LIT], behind, kept, constants),
-            bits: compute(gpu, if crate::trial::ONE_READ.on() { ONE_READ_BITS } else { BITS }, &layouts[BITS], constants),
+            bits: compute(gpu, bits_pass(), &layouts[BITS], constants),
             turns: takes_turns().then(|| [BITS_TURNS, LIT_TURNS].map(|pass| compute(gpu, pass, &layouts[pass], constants))),
         }
     }
@@ -464,7 +494,7 @@ pub struct Light {
     make_table: Option<(wgpu::ComputePipeline, wgpu::BindGroup)>,
     sampler: wgpu::Sampler,
     nearest: wgpu::Sampler,
-    /// The shaders were made with [`crate::trial::TILE_LAMPS`].
+    /// The shaders were made with [`crate::trial::TILE_LAMPS`] or [`crate::trial::TILE_LIST`], and each tile has a list of its lamps.
     tile_lamps: bool,
     /// The same with [`crate::trial::LIGHT_TURNS`].
     turns: bool,
@@ -507,7 +537,7 @@ impl Light {
             table,
             sampler: linear_sampler(gpu),
             nearest: gpu.device.create_sampler(&wgpu::SamplerDescriptor { label: Some("nearest"), ..Default::default() }),
-            tile_lamps: crate::trial::TILE_LAMPS.on() && !crate::trial::ONE_READ.on(),
+            tile_lamps: lists_tiles() || (crate::trial::TILE_LAMPS.on() && !crate::trial::ONE_READ.on()),
             turns: takes_turns(),
             no_direct: Target::new(gpu, "no kept light", [1, 1], 1, HDR_FORMAT, wgpu::TextureUsages::empty()),
             atmosphere: Atmosphere::new(gpu),

@@ -887,6 +887,80 @@ fn a_still_picture_without_taa_stays_as_it_is() {
     });
 }
 
+/// A leaf, polished things and rough ones between lamps with shadows, under a sun with a shadow, once all of it has settled.
+fn leaf_and_lamps(rig: &Rig, lamps: Vec<GpuLight>) -> Stage {
+    let eye = looking(Vec3::new(1.0, 2.4, 6.5), Vec3::new(0.0, 1.0, -2.0));
+    let mut stage = Stage::new(rig, gi_view([640, 360], eye, GiMode::Off));
+    stage.world.views[0].settings.taa = false;
+    set_scene(&mut stage);
+    let mut leaf = primitives::plane(1.5, 4);
+    leaf.slots[0].raster = horizon_nanite::mesh3d::RasterClass::Masked;
+    let leaf = stage.cook(&leaf);
+    let green = GpuMaterial {
+        base_color: [0.2, 0.5, 0.1, 1.0],
+        roughness: 1.0,
+        shader_class: CLASS_FOLIAGE,
+        flags: MATERIAL_TWO_SIDED,
+        reserved: [0.6, 0.0, 0.0, 0.0],
+        ..Default::default()
+    };
+    stage.place(leaf, Vec3::new(2.6, 1.6, 0.0), Quat::from_rotation_x(0.6), Vec3::ONE, green);
+    stage.world.lights = lamps;
+    stage.world.lights.iter_mut().for_each(|light| light.shadow = LIGHT_CASTS_SHADOWS);
+    stage.world.environment = GpuEnvironment {
+        sun_direction: sun_from(35.0, 60.0),
+        sun_cos_radius: 0.265f32.to_radians().cos(),
+        sun_color: [100.0, 90.0, 70.0],
+        ambient: [2.0, 3.0, 5.0],
+        flags: SUN_SHADOWS,
+        ..Default::default()
+    };
+    stage.settle(rig);
+    // Until every page of the shadows is drawn.
+    for _ in 0..40 {
+        stage.shoot(rig);
+    }
+    stage
+}
+
+/// Tiles that find their own lamps light every pixel as those that go over all lamps of a froxel, with small lamps, narrow cones
+/// and lamps behind what they would shine on.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_tile_finds_all_lamps_that_light_it() {
+    use crate::trial::{LIGHT_COUNTS, TILE_LIST};
+    Rig::each(module_path!(), "a_tile_finds_all_lamps_that_light_it", |rig| {
+        let shoot = |list: f32| {
+            TILE_LIST.set(list);
+            let mut lamps = three_lights(400.0);
+            // Even steps of the golden ratio and its powers spread points over a room without a pattern.
+            let spread = |i: u32, by: f32| (i as f32 * by).fract();
+            for i in 0..60 {
+                let at = Vec3::new(spread(i, 0.819) * 12.0 - 6.0, spread(i, 0.671) * 4.0 - 0.3, spread(i, 0.549) * 12.0 - 8.0);
+                let color = Vec3::new(1.0, 0.7, 0.3 + spread(i, 0.31) * 0.7) * 60.0;
+                let range = 1.0 + spread(i, 0.23) * 4.0;
+                let aim = at + Vec3::new(spread(i, 0.41) - 0.5, spread(i, 0.77) - 0.7, spread(i, 0.13) - 0.5);
+                let wide = 12.0 + spread(i, 0.93) * 90.0;
+                lamps.push(if i % 2 == 0 { lamp(at, color, range) } else { spot(at, aim, color, range * 1.5, [wide * 0.6, wide]) });
+            }
+            let mut stage = leaf_and_lamps(&rig, lamps);
+            let picture = stage.shoot(&rig).hdr;
+            LIGHT_COUNTS.set(1.0);
+            (0..4).for_each(|_| drop(stage.shoot(&rig)));
+            let mut counts = vec![];
+            stage.passes.light.receive_counts(&mut counts);
+            LIGHT_COUNTS.set(0.0);
+            (picture, counts[0].mean)
+        };
+        let [(plain, all), (listed, few)] = [0.0, 1.0].map(shoot);
+        let off = plain.iter().zip(&listed).filter(|(a, b)| (**a - **b).abs().max_element() > 1e-4 * a.max_element() + 1e-5).count();
+        println!("{}: {off} of {} px are others, {all} lamps for a pixel in a froxel and {few} in a tile", rig.name, plain.len());
+        TILE_LIST.set(TILE_LIST.usual);
+        assert_eq!(off, 0);
+        assert!(few < all * 0.7);
+    });
+}
+
 /// Shorter shaders for tiles that need less give the same picture as the long ones.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
@@ -898,37 +972,7 @@ fn tiles_that_need_less_look_the_same() {
             PLAIN_TILES.set(kinds);
             TILE_LAMPS.set(lamps);
             ONE_READ.set(1.0 - lamps);
-            let eye = looking(Vec3::new(1.0, 2.4, 6.5), Vec3::new(0.0, 1.0, -2.0));
-            let mut stage = Stage::new(&rig, gi_view([640, 360], eye, GiMode::Off));
-            stage.world.views[0].settings.taa = false;
-            set_scene(&mut stage);
-            let mut leaf = primitives::plane(1.5, 4);
-            leaf.slots[0].raster = horizon_nanite::mesh3d::RasterClass::Masked;
-            let leaf = stage.cook(&leaf);
-            let green = GpuMaterial {
-                base_color: [0.2, 0.5, 0.1, 1.0],
-                roughness: 1.0,
-                shader_class: CLASS_FOLIAGE,
-                flags: MATERIAL_TWO_SIDED,
-                reserved: [0.6, 0.0, 0.0, 0.0],
-                ..Default::default()
-            };
-            stage.place(leaf, Vec3::new(2.6, 1.6, 0.0), Quat::from_rotation_x(0.6), Vec3::ONE, green);
-            stage.world.lights = three_lights(400.0);
-            stage.world.lights.iter_mut().for_each(|light| light.shadow = LIGHT_CASTS_SHADOWS);
-            stage.world.environment = GpuEnvironment {
-                sun_direction: sun_from(35.0, 60.0),
-                sun_cos_radius: 0.265f32.to_radians().cos(),
-                sun_color: [100.0, 90.0, 70.0],
-                ambient: [2.0, 3.0, 5.0],
-                flags: SUN_SHADOWS,
-                ..Default::default()
-            };
-            stage.settle(&rig);
-            // Until every page of the shadows is drawn.
-            for _ in 0..40 {
-                stage.shoot(&rig);
-            }
+            let mut stage = leaf_and_lamps(&rig, three_lights(400.0));
             stage.shoot(&rig).hdr
         };
         for lamps in [0.0, 1.0] {

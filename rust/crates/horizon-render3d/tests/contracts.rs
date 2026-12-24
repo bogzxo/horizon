@@ -269,13 +269,14 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "shadow/passes.rs",
         "trial.rs",
     ];
-    const LOOPS: [&str; 96] = [
+    const LOOPS: [&str; 98] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
         // A fixed number of planes, corners, lists and bins, and the bits of a byte.
         "for (var i = 0u; i < 5u; i++) {",
         "for (var i = 0u; i < 8u; i++) {",
+        "for (var i = 1u; i < 8u; i++) {",
         "for (var kind = 0u; kind < 4u; kind++) {",
         "for (var bin = 0u; bin < 3u; bin++) {",
         "for (var bit = 0u; bit < 8u; bit++) {",
@@ -289,6 +290,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         // The renderer cuts the number of lights to `MAX_LIGHTS`, and there are 32 in a word.
         "for (var word = 0u; word < words; word++) {",
         "for (var i = word * 32u; i < count; i++) {",
+        "for (var i = index; i < froxel.light_count; i += 64u) {",
         // The bits of a word. Each round takes one away, which is looked for below.
         "while bits != 0u {",
         "while here != 0u {",
