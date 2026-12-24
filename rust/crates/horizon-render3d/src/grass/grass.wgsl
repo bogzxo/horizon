@@ -33,6 +33,9 @@ struct Field {
 /// 0 for near blades with four bends, 1 for two bends and 2 for a single triangle.
 override DETAIL: u32 = 0u;
 const BUNDLE = 32u;
+/// What of the ground under grass is drawn: 0 mixes its colour in, and 1 says what it is made of, which is either the one
+/// or the other.
+override PART: u32 = 0u;
 /// Bundles that the list holds of each detail.
 const ROOM = 32768u;
 /// Metres from which on blades have fewer bends.
@@ -259,12 +262,16 @@ fn fs_grass_ground(@builtin(position) at: vec4<f32>) -> Fallen {
     let top = strands(bent, vec2<f32>(0.9, 0.436), 92u);
     let below = strands(bent, vec2<f32>(0.42, 0.907), 93u);
     let lying = mix(0.5, mix(0.65 * below, top, smoothstep(0.4, 0.55, top)), fine);
-    // Where the grass ends the strands end one by one.
-    if hidden <= 0.02 + 0.96 * mix(noise(place * 11.0, 91u), 1.0 - lying, 0.5) { discard; }
+    // Where the grass ends the strands end one by one. From further away there are only patches of them, which have no edge.
+    let limit = 0.02 + 0.96 * mix(noise(place * 11.0, 91u), 1.0 - lying, 0.5);
+    let soft = mix(0.35, 0.08, fine);
+    let there_is = smoothstep(limit - soft, limit + soft, hidden) * smoothstep(0.0, 0.25, hidden);
+    if there_is <= select(0.0, 0.5, PART == 1u) { discard; }
     let bright = 0.55 + 0.8 * lying;
     let light = light_under(much);
     let color = mix(field.root, field.tip.rgb, 0.3) * DRY * bright * light.x;
-    return Fallen(vec4<f32>(sqrt(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0))), 0.0), vec4<f32>(1.0, light.y, 0.0, leaf_with(light.z)));
+    // The alpha of the colour mixes it with the ground, and is how much of a metal it is once that has been done.
+    return Fallen(vec4<f32>(sqrt(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0))), select(there_is, 0.0, PART == 1u)), vec4<f32>(1.0, light.y, 0.0, leaf_with(light.z)));
 }
 
 /// The class of leaves in shade.wgsl, and how much of the light behind a blade comes out in front.

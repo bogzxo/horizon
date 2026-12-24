@@ -173,7 +173,7 @@ impl GpuField {
 struct Kit {
     layouts: [wgpu::BindGroupLayout; 3],
     pick: wgpu::ComputePipeline,
-    cover: wgpu::RenderPipeline,
+    cover: [wgpu::RenderPipeline; 2],
     /// By detail.
     draw: [wgpu::RenderPipeline; 3],
 }
@@ -245,26 +245,37 @@ impl Kit {
                 cache: None,
             })
         });
-        let cover = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(PASSES[2].entry),
-            layout: Some(&layout(2)),
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some(PASSES[2].entry),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some(PASSES[2].also[0]),
-                compilation_options: Default::default(),
-                targets: &[GB_COLOR_FORMAT, GB_PARAMS_FORMAT].map(|format| Some(format.into())),
-            }),
-            multiview_mask: None,
-            cache: None,
+        let cover = [0.0, 1.0].map(|part| {
+            let constants = &[("PART", part)];
+            let options = || wgpu::PipelineCompilationOptions { constants, ..Default::default() };
+            let (colour, params) = match part {
+                0.0 => (wgpu::ColorWrites::COLOR, wgpu::ColorWrites::empty()),
+                _ => (wgpu::ColorWrites::ALPHA, wgpu::ColorWrites::ALL),
+            };
+            let blend = (part == 0.0).then_some(wgpu::BlendState::ALPHA_BLENDING);
+            let colour = wgpu::ColorTargetState { format: GB_COLOR_FORMAT, blend, write_mask: colour };
+            let params = wgpu::ColorTargetState { format: GB_PARAMS_FORMAT, blend: None, write_mask: params };
+            gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(PASSES[2].entry),
+                layout: Some(&layout(2)),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some(PASSES[2].entry),
+                    compilation_options: options(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(PASSES[2].also[0]),
+                    compilation_options: options(),
+                    targets: &[Some(colour), Some(params)],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
         });
         Self { layouts, pick, draw, cover }
     }
@@ -379,10 +390,12 @@ impl Grass {
             color_attachments: &[&t.gb_color.view, &t.gb_params.view].map(load),
             ..Default::default()
         });
-        pass.set_pipeline(&kit.cover);
         for patch in patches.iter() {
             pass.set_bind_group(0, &patch.cover, &[]);
-            pass.draw(0..3, 0..1);
+            for part in &kit.cover {
+                pass.set_pipeline(part);
+                pass.draw(0..3, 0..1);
+            }
         }
         drop(pass);
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
