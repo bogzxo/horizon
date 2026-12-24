@@ -1562,6 +1562,47 @@ fn a_figure_that_only_trembles_lies_still() {
     assert!(scene.physics.ragdoll_rests(figure));
 }
 
+#[test]
+fn a_figure_that_rocks_on_the_ground_comes_to_rest() {
+    let mut scene = Scene::default();
+    scene.ground();
+    let figure = scene.entity("figure", at(Vec3::ZERO));
+    scene.physics.set_ragdoll(figure, &Ragdoll3DSetup { friction: 0.0, ..pole(None, Vec3::ZERO) });
+    for _ in 0..300 {
+        scene.step();
+    }
+    let bodies: Vec<_> = scene.physics.state().sim.bodies.iter().filter(|(_, body)| body.is_dynamic()).map(|(id, _)| id).collect();
+    assert_eq!(bodies.len(), 3);
+    // Something in it goes on pushing all of it to and fro once in 1.4 seconds, by some centimetres. The ground hardly holds it, and it doesn't roll.
+    for id in &bodies {
+        let body = &mut scene.physics.state_mut().sim.bodies[*id];
+        body.set_gravity_scale(0.1, true);
+        body.lock_rotations(true, true);
+    }
+    let mut run = |ticks: std::ops::Range<i32>| {
+        let mut rested = 0;
+        for tick in ticks {
+            let push = (tick as f32 / 60.0 / 1.4 * std::f32::consts::TAU).cos() * 1.2 / 60.0;
+            for id in &bodies {
+                let body = &mut scene.physics.state_mut().sim.bodies[*id];
+                let speed = crate::convert::vec3(body.linvel()) + Vec3::Z * push;
+                body.set_linvel(crate::convert::vector(speed), true);
+            }
+            scene.step();
+            rested += i32::from(scene.physics.ragdoll_rests(figure));
+        }
+        rested
+    };
+    run(0..180);
+    assert_eq!(run(180..420), 240, "it lies still all the time");
+    // What gets a real push isn't braked any more.
+    let damping = |scene: &Scene| scene.physics.state().sim.bodies[bodies[0]].linear_damping();
+    assert!(damping(&scene) > 5.0);
+    scene.physics.push_ragdoll(figure, Vec3::X * 60.0, None);
+    scene.step();
+    assert!(damping(&scene) < 0.1 && !scene.physics.ragdoll_rests(figure));
+}
+
 /// A pole of three parts that stands on one end, a metre and a half high.
 fn pole(carrier: Option<EntityId>, feet: Vec3) -> Ragdoll3DSetup {
     let part = |number: u8| RagdollPart3D {
