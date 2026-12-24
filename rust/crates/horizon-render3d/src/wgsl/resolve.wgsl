@@ -107,7 +107,8 @@ fn hit_corners(h: Hit, before: bool) -> mat3x3<f32> {
     return mat3x3<f32>(bent(h.cluster, h.data, h.vertices.x, h.instance, before),
         bent(h.cluster, h.data, h.vertices.y, h.instance, before), bent(h.cluster, h.data, h.vertices.z, h.instance, before));
 }
-fn hit_at(visible: vec2<u32>, ndc: vec2<f32>) -> Hit {
+/// Where the triangle is, and nothing about the leaf that a brick shows there.
+fn place_at(visible: vec2<u32>, ndc: vec2<f32>) -> Hit {
     var h: Hit;
     let item = visible_clusters[visible.x - 1u];
     h.instance = item.instance;
@@ -122,6 +123,10 @@ fn hit_at(visible: vec2<u32>, ndc: vec2<f32>) -> Hit {
         to_world(m, h.local[2]) - view.camera_pos);
     h.lambda = barycentrics(view.view_proj * vec4<f32>(h.world[0], 1.0), view.view_proj * vec4<f32>(h.world[1], 1.0),
         view.view_proj * vec4<f32>(h.world[2], 1.0), ndc, view.viewport.zw);
+    return h;
+}
+fn hit_at(visible: vec2<u32>, ndc: vec2<f32>) -> Hit {
+    var h = place_at(visible, ndc);
     if has_bricks(h.cluster) {
         h.look = look_at(h);
         h.material_slot = slot_in(brick_look(h.cluster, h.data, h.look), h.look, h.material_slot);

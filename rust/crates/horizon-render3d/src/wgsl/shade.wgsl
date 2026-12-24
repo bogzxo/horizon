@@ -143,7 +143,8 @@ fn emitted(material: GpuMaterial, m: Mapping, s: Surface) -> vec3<f32> {
 }
 
 /// A pixel that a class has to shade. If it isn't `there`, nothing else counts.
-struct Found { there: bool, pixel: vec2<u32>, visible: vec2<u32>, material: u32 }
+/// `hit` is only known where the pixel shows a brick, because then the material is asked for with it.
+struct Found { there: bool, pixel: vec2<u32>, visible: vec2<u32>, material: u32, has_hit: bool, hit: Hit }
 fn find(group: vec3<u32>, local: vec2<u32>, kind: u32) -> Found {
     var none: Found;
     let list = select(kind, PLAIN_TILES, PLAIN_ONLY);
@@ -157,14 +158,17 @@ fn find(group: vec3<u32>, local: vec2<u32>, kind: u32) -> Found {
     if visible.x == 0u { return none; }
     let item = visible_clusters[visible.x - 1u];
     var slot = 0u;
-    if has_bricks(item.cluster) {
+    var hit: Hit;
+    let bricks = has_bricks(item.cluster);
+    if bricks {
         // Each of its cells can have another one.
-        slot = hit_at(visible, ndc_of(pixel)).material_slot;
+        hit = hit_at(visible, ndc_of(pixel));
+        slot = hit.material_slot;
     } else {
         slot = triangle(item.cluster, cluster_data(item.cluster), visible.y).material_slot;
     }
     let number = material_of(item.instance, slot);
-    return Found((materials[number].shader_class & 15u) == kind, pixel, visible, number);
+    return Found((materials[number].shader_class & 15u) == kind, pixel, visible, number, bricks, hit);
 }
 
 /// Writes the G-buffer.
@@ -182,7 +186,9 @@ fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
     let found = find(group, local, kind);
     if !found.there { return; }
     let material = materials[found.material];
-    let s = surface_at(found.visible, found.pixel);
+    var hit = found.hit;
+    if !found.has_hit { hit = hit_at(found.visible, ndc_of(found.pixel)); }
+    let s = surface_of(hit);
 
     var g: GBuffer;
     g.normal = s.normal;
@@ -275,7 +281,7 @@ fn cs_motion(@builtin(global_invocation_id) id: vec3<u32>) {
         let now = at.xyz / at.w;
         moved = motion_from(vec4<f32>(now + (view.camera_pos - view.prev_camera_pos), 1.0), vec4<f32>(now, 1.0));
     } else {
-        moved = motion_of(hit_at(visible, ndc));
+        moved = motion_of(place_at(visible, ndc));
     }
     textureStore(motion, pixel, vec4<u32>(pack2x16float(moved), 0u, 0u, 0u));
 }
