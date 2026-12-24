@@ -321,8 +321,8 @@ impl Everything {
         scene.block(BlockShape::LinearStairs { steps: 10, open: false }, Vec3::new(2.0, 1.7, 2.8), Vec3::new(0.0, 0.0, -2.6));
         scene.block(BlockShape::Wedge, wedge(30.0, 4.0), Vec3::new(4.0, 0.0, -4.0));
         let mesh = ShapeData::Mesh {
-            positions: vec![[-3.0, 0.0, -3.0], [3.0, 0.0, -3.0], [3.0, 0.8, 3.0], [-3.0, 0.8, 3.0]],
-            indices: vec![[0, 2, 1], [0, 3, 2]],
+            positions: [[-3.0, 0.0, -3.0], [3.0, 0.0, -3.0], [3.0, 0.8, 3.0], [-3.0, 0.8, 3.0]].into(),
+            indices: [[0, 2, 1], [0, 3, 2]].into(),
         };
         let geometry = Some(scene.key(mesh));
         let ramp = scene.entity("ramp", at(Vec3::new(-6.0, 0.0, 0.0)));

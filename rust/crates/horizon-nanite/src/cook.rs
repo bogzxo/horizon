@@ -404,27 +404,27 @@ mod native {
     fn collision(surface: &Surface, dag: &Dag, error: f32) -> CollisionMesh {
         let error = error.max(0.0);
         let mut places = vec![NONE; surface.vertices.len()];
-        let mut out = CollisionMesh::default();
+        let (mut positions, mut indices, mut slots, mut colors) = (vec![], vec![], vec![], vec![]);
         for node in dag.nodes.iter().filter(|n| n.self_error <= error && error < n.parent_error) {
             for face in node.faces.iter() {
                 if surface.masked.len() > 1 {
                     // There are no more slots than a triangle of the source can name, which is 256.
-                    out.slots.push(surface.slot(face) as u8);
+                    slots.push(surface.slot(face) as u8);
                 }
-                out.indices.push(surface.welded(face).map(|p| {
+                indices.push(surface.welded(face).map(|p| {
                     let place = &mut places[p as usize];
                     if *place == NONE {
-                        *place = out.positions.len() as u32;
-                        out.positions.push(surface.decoded(p).into());
+                        *place = positions.len() as u32;
+                        positions.push(surface.decoded(p).into());
                         if surface.colors {
-                            out.colors.push(surface.vertices[p as usize].color);
+                            colors.push(surface.vertices[p as usize].color);
                         }
                     }
                     *place
                 }));
             }
         }
-        out
+        CollisionMesh { positions: positions.into(), indices: indices.into(), slots: slots.into(), colors: colors.into() }
     }
 }
 
@@ -1314,7 +1314,7 @@ mod tests {
             assert_eq!(colors.len(), if bare { 0 } else { mesh.collision.positions.len() }, "{}", shape.name);
             if shape.closed {
                 let mut edges: HashMap<(u32, u32), i32> = HashMap::new();
-                for [a, b, c] in &mesh.collision.indices {
+                for [a, b, c] in mesh.collision.indices.iter() {
                     for (a, b) in [(a, b), (b, c), (c, a)] {
                         *edges.entry((*a.min(b), *a.max(b))).or_default() += if a < b { 1 } else { 1000 };
                     }

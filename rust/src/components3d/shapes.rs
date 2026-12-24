@@ -72,12 +72,9 @@ pub fn provide_collision(world: &mut World, asset: &AssetPath, mesh: &CollisionM
     let mut hash = Hasher::new();
     hash.update(b"horizon collision mesh");
     hash.update(&(mesh.positions.len() as u64).to_le_bytes());
-    for number in mesh.positions.as_flattened() {
-        hash.update(&number.to_le_bytes());
-    }
-    for corner in mesh.indices.as_flattened() {
-        hash.update(&corner.to_le_bytes());
-    }
+    // At once and not number by number, since a scene can have millions of them.
+    hash.update(bytemuck::cast_slice(&mesh.positions));
+    hash.update(bytemuck::cast_slice(&mesh.indices));
     let key = ShapeKey(hash.finalize().into());
     let data = ShapeData::Mesh { positions: mesh.positions.clone(), indices: mesh.indices.clone() };
     let physics = world.resources.get_or_default::<Physics3D>();
@@ -229,7 +226,7 @@ fn recut(
     }
     let shape = tree.mesh().map(|mesh| ShapeData::Mesh {
         positions: mesh.positions.iter().map(|p| p.to_array()).collect(),
-        indices: mesh.indices,
+        indices: mesh.indices.into(),
     });
     let last = old.and_then(|old| old.key).filter(|key| physics.shapes().get(*key).is_some());
     let key = if shape.is_ok() { Some(key) } else { last };

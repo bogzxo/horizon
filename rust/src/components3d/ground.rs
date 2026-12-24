@@ -210,7 +210,7 @@ enum Lies {
 fn shares_of_vertices(mesh: &CollisionMesh, place: Vec3) -> Option<[f32; 4]> {
     let corner = |at: u32| Some((Vec3::from(*mesh.positions.get(at as usize)?), mesh.colors.get(at as usize)?));
     let mut best = (f32::INFINITY, Vec3::ZERO);
-    for [a, b, c] in &mesh.indices {
+    for [a, b, c] in mesh.indices.iter() {
         let [(a, red), (b, green), (c, blue)] = [corner(*a)?, corner(*b)?, corner(*c)?];
         let weights = nearest_in(place, a, b, c);
         let away = (a * weights.x + b * weights.y + c * weights.z).distance_squared(place);
@@ -857,7 +857,7 @@ mod tests {
         let mesh = CollisionMesh {
             positions: columns.iter().flat_map(|(x, _)| [[*x, 0.0, -10.0], [*x, 0.0, 10.0]]).collect(),
             colors: columns.iter().flat_map(|(_, color)| [*color; 2]).collect(),
-            indices: vec![[0, 1, 2], [2, 1, 3], [2, 3, 4], [4, 3, 5]],
+            indices: [[0, 1, 2], [2, 1, 3], [2, 3, 4], [4, 3, 5]].into(),
             ..Default::default()
         };
         crate::components3d::provide_collision(&mut world, &model, &mesh);
@@ -877,7 +877,7 @@ mod tests {
         let (_, paint, share) = asked.under(&GroundMasks3D::default(), Vec3::new(91.0, 0.0, 0.0)).unwrap();
         assert!(paint == "red" && (share - 0.9).abs() < 0.01, "{paint} {share}");
         // Cooked anew without colours it knows nothing any more.
-        crate::components3d::provide_collision(&mut world, &model, &CollisionMesh { colors: Vec::new(), ..mesh });
+        crate::components3d::provide_collision(&mut world, &model, &CollisionMesh { colors: [].into(), ..mesh });
         assert_eq!(Ground3D::shares(&world, floor, Vec3::ZERO), None);
     }
 

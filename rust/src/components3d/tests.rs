@@ -791,8 +791,8 @@ fn no_shape_is_forgotten_when_something_changes() {
     };
     let mut world = World::new();
     let mesh = |size: f32| CollisionMesh {
-        positions: vec![[0.0; 3], [size, 0.0, 0.0], [0.0, 0.0, size]],
-        indices: vec![[0, 1, 2]],
+        positions: [[0.0; 3], [size, 0.0, 0.0], [0.0, 0.0, size]].into(),
+        indices: [[0, 1, 2]].into(),
         ..Default::default()
     };
     let assets = ["tree.glb", "rock.glb"].map(AssetPath::new);
@@ -938,7 +938,7 @@ entity Ramp {
     assert_eq!(below(&world, 1.0, 1.0).map(|hit| hit.entity), world.find("Ground"));
     // Cooked anew, it is another one, and the old one is gone.
     let mut raised = grid(4);
-    raised.positions.iter_mut().for_each(|p| p[1] = 2.0);
+    std::sync::Arc::make_mut(&mut raised.positions).iter_mut().for_each(|p| p[1] = 2.0);
     let shapes = physics(&world).shapes().len();
     provide_collision(&mut world, &asset, &raised);
     world.fixed_update(DT);

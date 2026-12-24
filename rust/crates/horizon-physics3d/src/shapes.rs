@@ -43,8 +43,8 @@ pub enum ShapePiece {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ShapeData {
-    /// Triangles, such as the collision section of a `.hmesh`.
-    Mesh { positions: Vec<[f32; 3]>, indices: Vec<[u32; 3]> },
+    /// Triangles, such as the collision section of a `.hmesh`, which is shared with whoever read it.
+    Mesh { positions: Arc<[[f32; 3]]>, indices: Arc<[[u32; 3]]> },
     /// What a prototype block is made of.
     Pieces(Vec<ShapePiece>),
 }
@@ -129,7 +129,7 @@ impl Built {
             (ShapeData::Mesh { positions, indices }, false) => {
                 let points = positions.iter().map(|p| vector(Vec3::from_array(*p) * self.scale)).collect();
                 // Without the fix a body that slides over a flat floor trips on the edges inside it.
-                SharedShape::trimesh_with_flags(points, indices.clone(), TriMeshFlags::FIX_INTERNAL_EDGES).ok()
+                SharedShape::trimesh_with_flags(points, indices.to_vec(), TriMeshFlags::FIX_INTERNAL_EDGES).ok()
             }
             (ShapeData::Mesh { positions, .. }, true) => {
                 hull(positions.iter().map(|p| Vec3::from_array(*p) * self.scale))
