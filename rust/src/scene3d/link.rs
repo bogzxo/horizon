@@ -180,7 +180,13 @@ impl Link {
         let before = self.whole.load(Ordering::Acquire);
         self.whole.store(if lacks { 0 } else { before.saturating_add(1) }, Ordering::Release);
     }
-    /// `None` until there is a renderer.
+    /// Says what the device reads before its renderer is made, so that the scene's textures are read beside it.
+    fn will_read(&self, device: &GraphicsDevice) {
+        let caps = Caps3D::offered(device.device.features(), &device.device.limits());
+        self.bc7.store(1 + u8::from(caps.bc), Ordering::Release);
+    }
+
+    /// Whether the device reads BC7. `None` until there is one.
     pub(super) fn bc7(&self) -> Option<bool> {
         self.bc7.load(Ordering::Acquire).checked_sub(1).map(|yes| yes != 0)
     }
@@ -450,10 +456,63 @@ impl PageJobs for Counted {
 
 /// A renderer that is made beside the window.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) type Making3D = std::thread::JoinHandle<SceneRenderer3D>;
+pub(crate) struct Making3D {
+    thread: std::thread::JoinHandle<SceneRenderer3D>,
+    /// Takes the first frame. Without it only what every scene needs is made.
+    first: Option<std::sync::mpsc::Sender<WorldFrame3D>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Making3D {
+    /// Can be called before there is a window or a scene. Whoever gives it up lets go of the renderer too.
+    pub fn begin(device: &GraphicsDevice) -> Option<Self> {
+        let (first, frame) = std::sync::mpsc::channel::<WorldFrame3D>();
+        let device = device.clone();
+        let make = move || {
+            let mut made = SceneRenderer3D::on(&device);
+            let started = Stopwatch::start();
+            made.render.begin();
+            let begun = started.elapsed();
+            let Ok(frame) = frame.recv() else { return made };
+            let asked = started.elapsed();
+            // Only an editor's view rests, and there a scene with glass may be opened after one without. A game gets
+            // the pipelines of its glass on another thread when its first pane is there.
+            made.render.make(&frame, frame.link.rests.load(Ordering::Acquire));
+            let pipelines = started.elapsed();
+            // Some drivers go on compiling when something is first drawn.
+            let mut encoder = device.encoder("The first 3D frame");
+            made.draw(&mut encoder, &frame);
+            let recorded = started.elapsed();
+            device.submit(encoder);
+            crate::core::log_info!(
+                "[Startup] the 3D renderer was made beside the window: pipelines of all scenes {:.0} ms, waited {:.0} ms for the scene, its pipelines {:.0} ms, first frame {:.0} ms, submit {:.0} ms.",
+                begun * 1000.0,
+                (asked - begun) * 1000.0,
+                (pipelines - asked) * 1000.0,
+                (recorded - pipelines) * 1000.0,
+                (started.elapsed() - recorded) * 1000.0
+            );
+            made
+        };
+        let thread = std::thread::Builder::new().name("3D renderer".into()).spawn(make).ok()?;
+        Some(Self { thread, first: Some(first) })
+    }
+
+    /// Whether it is being made for a scene that waits for it.
+    pub fn is_awaited(&self) -> bool {
+        self.first.is_none()
+    }
+}
 /// In a browser its pipelines are what is waited for. With them is the frame it is made for, and since when.
 #[cfg(target_arch = "wasm32")]
-pub(crate) type Making3D = (crate::render3d::Rehearsal, WorldFrame3D, Stopwatch);
+pub(crate) struct Making3D(crate::render3d::Rehearsal, WorldFrame3D, Stopwatch);
+
+#[cfg(target_arch = "wasm32")]
+impl Making3D {
+    pub fn is_awaited(&self) -> bool {
+        true
+    }
+}
 
 /// Frames without a change after which every page has arrived.
 const QUIET: u32 = 8;
@@ -517,58 +576,33 @@ impl SceneRenderer3D {
     /// [waits for it](super::Extractor3D::wait_for_renderer). It makes its buffers and compiles its shaders with
     /// the first frame it draws, which can take seconds, so that frame is drawn on the thread as well.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn ready(
-        device: &GraphicsDevice,
-        frame: &WorldFrame3D,
-        making: &mut Option<std::thread::JoinHandle<Self>>,
-    ) -> Option<Self> {
+    pub(crate) fn ready(device: &GraphicsDevice, frame: &WorldFrame3D, making: &mut Option<Making3D>) -> Option<Self> {
         if making.is_none() && frame.link.patient.load(Ordering::Acquire) {
+            *making = Making3D::begin(device);
+        }
+        let Some(mut coming) = making.take() else { return Some(Self::on(device)) };
+        if coming.first.is_some() {
             // Without a view nothing would be made.
             if frame.views.is_empty() {
+                *making = Some(coming);
                 return None;
             }
-            let (device, frame) = (device.clone(), frame.clone());
-            let thread = std::thread::Builder::new().name("3D renderer".into());
-            let make = move || {
-                let mut made = Self::on(&device);
-                let started = Stopwatch::start();
-                // Only an editor's view rests, and there a scene with glass may be opened after one without. A game gets
-                // the pipelines of its glass on another thread when its first pane is there.
-                made.render.make(&frame, frame.link.rests.load(Ordering::Acquire));
-                let pipelines = started.elapsed();
-                // Some drivers go on compiling when something is first drawn.
-                let mut encoder = device.encoder("The first 3D frame");
-                made.draw(&mut encoder, &frame);
-                let recorded = started.elapsed();
-                device.submit(encoder);
-                crate::core::log_info!(
-                    "[Startup] the 3D renderer was made beside the window: pipelines {:.0} ms, first frame {:.0} ms, submit {:.0} ms.",
-                    pipelines * 1000.0,
-                    (recorded - pipelines) * 1000.0,
-                    (started.elapsed() - recorded) * 1000.0
-                );
-                made
-            };
-            *making = thread.spawn(make).ok();
-            if making.is_some() {
-                return None;
-            }
+            frame.link.will_read(device);
+            // If the thread has ended by a fault that is seen below.
+            _ = coming.first.take().map(|first| first.send(frame.clone()));
         }
-        match making.take() {
-            Some(thread) if !thread.is_finished() => {
-                *making = Some(thread);
-                None
-            }
-            Some(thread) => Some(thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))),
-            None => Some(Self::on(device)),
+        if !coming.thread.is_finished() {
+            *making = Some(coming);
+            return None;
         }
+        Some(coming.thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
     }
 
     /// The same in a browser, which has no threads but compiles pipelines beside the page if they are ordered ahead. How
     /// that goes is in `rehearsal.js`.
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn ready(device: &GraphicsDevice, frame: &WorldFrame3D, making: &mut Option<Making3D>) -> Option<Self> {
-        if let Some((rehearsal, first, started)) = making {
+        if let Some(Making3D(rehearsal, first, started)) = making {
             if !rehearsal.is_over() {
                 return None;
             }
@@ -584,9 +618,10 @@ impl SceneRenderer3D {
         }
         // Without a view nothing would be made.
         if !frame.views.is_empty() {
+            frame.link.will_read(device);
             let started = Stopwatch::start();
             let rehearsal = crate::render3d::Rehearsal::of(|| Self::on(device).render.make(frame, false));
-            *making = Some((rehearsal, frame.clone(), started));
+            *making = Some(Making3D(rehearsal, frame.clone(), started));
         }
         None
     }

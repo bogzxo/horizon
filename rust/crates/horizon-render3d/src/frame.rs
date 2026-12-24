@@ -9,7 +9,7 @@ pub use crate::commands::Commands;
 use crate::inputs::Input;
 use crate::pass::PassDesc;
 use crate::resources::{Gpu, SceneResources, ViewResources};
-use crate::{HardwareRaster, RenderWorld3D, SoftwareRaster, View3D};
+use crate::{HardwareRaster, RenderWorld3D, Settings3D, SoftwareRaster, View3D};
 use crate::{cull, debug, fog, gi, glass, grass, light, material, particles, post, probe, raster, shadow, sky, stream};
 
 /// The two occlusion passes.
@@ -267,6 +267,18 @@ impl Passes {
             debug: debug::Debug::new(gpu),
             prints: [light::PASSES, post::PASSES, gi::PASSES, probe::PASSES].map(crate::trial::print),
         }
+    }
+
+    /// Makes what nearly every world draws with on this card, before there is one. The settings of a world can still ask for
+    /// others.
+    pub fn begin(&mut self, gpu: &Gpu) {
+        let choice = self.raster.software.choose(&Settings3D::default(), [1920, 1080]);
+        let (raster, debug) = (&mut self.raster, &mut self.debug);
+        let draw = || {
+            join(|| raster.hardware.make(gpu, choice.hardware), || raster.software.make(gpu, choice.software));
+            raster.merge.make(gpu, choice.software);
+        };
+        join(draw, || debug.make(gpu));
     }
 
     /// Makes now what the passes would else make when they are first used, see

@@ -52,6 +52,8 @@ pub enum RunError {
 mod early;
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 pub use early::prepare_graphics;
+#[cfg(all(feature = "nanite", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
+pub use early::prepare_3d;
 mod gpu_probe;
 #[cfg(all(target_os = "macos", feature = "tools"))]
 mod stock_player;
@@ -537,6 +539,10 @@ impl Presenter {
             }
         }));
         let mut presenter = Self::configure(instance, surface, gpu, window, vsync, lost)?;
+        #[cfg(all(feature = "nanite", not(any(target_arch = "wasm32", target_os = "android", target_os = "ios"))))]
+        {
+            presenter.making3d = early::take_3d(&presenter.gpu);
+        }
         if enabled {
             presenter.probe = Some(gpu_probe::Probe::new(&presenter.gpu, true));
         }
@@ -987,7 +993,7 @@ impl Presenter {
             engine.scenes.commands.request_redraw();
         }
         #[cfg(feature = "nanite")]
-        if self.making3d.is_some() {
+        if self.making3d.as_ref().is_some_and(|making| making.is_awaited()) {
             engine.scenes.commands.request_redraw_after(Duration::from_millis(50));
         }
         if engine.resources.get::<SurfaceRecovery>() != Some(&self.recovery) {
