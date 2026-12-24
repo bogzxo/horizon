@@ -59,7 +59,9 @@ mod page {
             fetch.fetch(PACK).await?;
             Pack::from_bytes(&fetch.source().read_bytes(PACK)?)?
         };
-        let mut game = Game::read(Files::of_pack(&pack, None, false)?)?;
+        let mut files = Files::of_pack(&pack, None, false)?;
+        files.keep_saves();
+        let mut game = Game::read(files)?;
         // Without its name the engine puts a canvas of its own below the page's, and the keys go to the wrong one.
         game.config.window.canvas_id = Some(CANVAS.into());
         if let Some(scripts) = &game.scripts {

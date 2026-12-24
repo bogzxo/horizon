@@ -326,6 +326,9 @@ pub struct ScriptProject {
     pub manifest: String,
     /// Whether it is played as it is given away.
     pub published: bool,
+    /// Where the scripts' `save` keeps things, such as [`save_file`](super::save_file) says. Without it a game forgets
+    /// everything when it ends.
+    pub saves: Option<PathBuf>,
 }
 
 impl ScriptProject {
@@ -387,6 +390,7 @@ impl ScriptProject {
             actions: parse_manifest_actions(&manifest),
             manifest,
             published: files.is_published(),
+            saves: None,
         }
     }
 }

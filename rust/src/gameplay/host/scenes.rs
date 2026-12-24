@@ -36,12 +36,21 @@ pub(super) struct Asked {
     scene: Global,
     /// What `change_scene` gave along, for the behaviours of the next scene.
     values: Global,
+    /// What the game keeps, and whether a script changed it.
+    pub saves: Global,
+    pub saves_changed: Global,
 }
 
 impl Asked {
     pub fn find(names: &BTreeMap<String, Global>) -> Option<Self> {
         let find = |name: &str| names.get(name).copied();
-        Some(Self { quit: find("quit_wanted")?, scene: find("scene_wanted")?, values: find("scene_values")? })
+        Some(Self {
+            quit: find("quit_wanted")?,
+            scene: find("scene_wanted")?,
+            values: find("scene_values")?,
+            saves: find("saves")?,
+            saves_changed: find("saves_changed")?,
+        })
     }
 }
 
@@ -60,6 +69,7 @@ impl GameplayHost {
     /// Takes what the scripts ask for out of them, so that no tick of the history has it in it.
     pub(super) fn hear_wishes(&mut self) -> Result<(), ScriptFault> {
         let tick = self.state.tick;
+        self.hear_saves().map_err(|trap| self.host_fault(tick, trap))?;
         self.hear().map_err(|trap| self.host_fault(tick, trap))?.map_or(Ok(()), |unknown| {
             let mut fault = self.host_fault(tick, Trap::OutOfBounds);
             fault.message = unknown;
@@ -69,7 +79,7 @@ impl GameplayHost {
 
     /// Gives what is wrong with the scene they asked for.
     fn hear(&mut self) -> Result<Option<String>, Trap> {
-        let Asked { quit, scene, values } = self.globals.asked;
+        let Asked { quit, scene, values, .. } = self.globals.asked;
         if self.state.begun && self.state.entered.take().is_some() {
             // Whoever comes into the scene later has nothing from the door.
             self.vm.set_global(values, Value::Null)?;
@@ -237,11 +247,17 @@ impl GameplayHost {
     /// Runs `on quit` of every behaviour that is switched on, once, before the program ends. All of them together get no
     /// more than `limit`: a loop without an end is stopped, and who waits doesn't go on. A game that stands still, because
     /// a debugger or a fault stopped it, ends as it is.
+    ///
+    /// What they and the ticks before them saved is on the disk then, if it takes that long only.
     pub fn end_game(&mut self, world: &mut World, limit: Duration) {
-        if self.is_stopped() || self.fault.is_some() || std::mem::replace(&mut self.has_ended, true) {
-            return;
-        }
         let end = web_time::Instant::now() + limit;
+        if !self.is_stopped() && self.fault.is_none() && !std::mem::replace(&mut self.has_ended, true) {
+            self.say_goodbye(world, limit, end);
+        }
+        self.finish_saves(end);
+    }
+
+    fn say_goodbye(&mut self, world: &mut World, limit: Duration, end: web_time::Instant) {
         self.vm.last_steps((limit.as_secs_f64() * STEPS_A_SECOND) as u64);
         self.quietly(|host| {
             host.with_physics(world, |host, world| {
