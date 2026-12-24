@@ -291,8 +291,11 @@ pub struct ViewResources {
     ///
     /// Bent normal in rgb and occlusion in alpha, 0 for open (3C).
     pub occlusion: wgpu::TextureView,
-    /// Lux of indirect light arriving at a pixel, and in alpha the share of the sky in what is around it (4G).
-    pub indirect: wgpu::TextureView,
+    /// Lux of indirect light arriving at a pixel, and in alpha the share of the sky in what is around it (4G). There are two images
+    /// where one goes on from the other. A bind group for each of them holds as long as they do, and `indirect_now` says which one
+    /// a frame has.
+    pub indirect: [wgpu::TextureView; 2],
+    pub indirect_now: usize,
     /// Group 1 of a pass that asks the light probes, see `gi::probe_bindings`. None while there are none.
     pub probes: Option<wgpu::BindGroup>,
     /// Reflected light in rgb, and in alpha how much of it is known. The sky fills the rest (4B).
@@ -350,7 +353,11 @@ impl ViewResources {
             layer: target("3D layer", LAYER_FORMAT, U::RENDER_ATTACHMENT),
             lined: None,
             occlusion: input("occlusion", flat),
-            indirect: input("indirect light", flat),
+            indirect: {
+                let none = input("indirect light", flat);
+                [none.clone(), none]
+            },
+            indirect_now: 0,
             probes: None,
             reflections: input("reflections", flat),
             nearest: single_texel(gpu, "no nearest depths", HZB_FORMAT, flat),

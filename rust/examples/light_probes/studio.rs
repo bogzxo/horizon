@@ -314,8 +314,8 @@ impl Studio {
     /// Lux of the light that arrives at each pixel from anywhere but the sun and the lamps: four half floats a pixel, the last
     /// of them the share of the sky.
     fn lux(&self) -> Outcome<Vec<u8>> {
-        let light = &self.renderer.render().targets(0).ok_or("nothing was drawn")?.indirect;
-        self.texels(light.texture(), 8)
+        let targets = self.renderer.render().targets(0).ok_or("nothing was drawn")?;
+        self.texels(targets.indirect[targets.indirect_now].texture(), 8)
     }
 
     /// The whole picture before any exposure, in the same form.
