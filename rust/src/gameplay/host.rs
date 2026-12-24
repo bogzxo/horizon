@@ -40,7 +40,7 @@ use super::{
     native::{self, NativeImage, ScriptTier},
     project::ScriptProject,
     ring::{Ring, RingEntry},
-    view3d::{self, View3D},
+    view3d::{self, View3D, Wrote},
 };
 #[cfg(feature = "nanite")]
 use super::{
@@ -277,6 +277,9 @@ struct CompView {
     fields: Rc<Vec<(Text, Option<usize>)>>,
     /// Up to where `shadow` says what the heap object holds.
     seen: Seen,
+    /// Whether one of the properties may be a list. No is right for as long as the object is as it was `seen`, which
+    /// is asked in every tick, so that its fields needn't be looked through for them.
+    lists: bool,
     /// Whether the component alone says what its properties are, as far as is known.
     own_values: bool,
     /// Of a `CharacterBody3D`, where it stood when its view was last refreshed.
@@ -364,6 +367,17 @@ impl View {
             match object {
                 Some(object) if !holds_list(heap, object) => seen.note(heap, object),
                 _ => seen.forget(),
+            }
+        }
+    }
+
+    /// [`Self::note`] of a pose that is known to have no list in it.
+    fn note_plain(&mut self, heap: &mut Heap) {
+        let objects = self.objects();
+        for (seen, object) in self.seen.iter_mut().zip(objects) {
+            match object {
+                Some(object) => seen.note(heap, object),
+                None => seen.forget(),
             }
         }
     }
@@ -1949,6 +1963,7 @@ impl GameplayHost {
                 shadow: props,
                 fields: Rc::default(),
                 seen: Seen::default(),
+                lists: true,
                 own_values: false,
                 #[cfg(feature = "nanite")]
                 character: None,
@@ -2122,12 +2137,18 @@ impl GameplayHost {
         let heap = self.vm.heap_mut();
         for &id in changed {
             let Some(entity) = world.entity(id) else { continue };
-            self.names.note(id, entity);
-            let Some(view) = self.state.views.get_mut(&id) else { continue };
+            let Some(view) = self.state.views.get_mut(&id) else {
+                self.names.note(id, entity);
+                continue;
+            };
             let above = entity.parent().map(|parent| self.above.get(world, parent));
             let now = world.changed(id);
             let same = now.is_some() && now == view.known;
             view.known = now;
+            // What only moves along with its parent has the name it had.
+            if !same {
+                self.names.note(id, entity);
+            }
             let enabled = entity.enabled && above.is_none_or(|above| above.enabled);
             debug_assert_eq!(enabled, world.hierarchy_enabled(id));
             let local3d = entity
@@ -2185,14 +2206,16 @@ impl GameplayHost {
                     shadow.scale = local.scale;
                 }
             }
-            if shadow.enabled != enabled || shadow.tag != entity.tag {
+            debug_assert!(!same || shadow.tag == entity.tag);
+            if shadow.enabled != enabled || !same && shadow.tag != entity.tag {
                 put(heap, handle, &mut slots.enabled, "enabled", Value::Bool(enabled))?;
                 put(heap, handle, &mut slots.tag, "tag", Value::Text(entity.tag.as_str().into()))?;
                 shadow.enabled = enabled;
                 shadow.tag.clone_from(&entity.tag);
             }
             if known {
-                view.note(heap);
+                // It had no list in it, and the host wrote none.
+                view.note_plain(heap);
                 if view.seen.iter().zip(view.objects()).any(|(seen, object)| object.is_some() && seen.0.is_none()) {
                     self.touched.mark(id);
                 }
@@ -2231,7 +2254,7 @@ impl GameplayHost {
                 let (ty, object) = (&comp.ty, comp.handle);
                 let (mut shown, mut known) = (Ok(()), None);
                 let mut show = |name: &str, value: &Doc| {
-                    known.get_or_insert_with(|| is_current(comp.seen, &comp.fields, heap, object));
+                    known.get_or_insert_with(|| is_current(comp.seen, comp.lists, &comp.fields, heap, object));
                     let done = ty.names(name, |names| mirror(heap, object, names, value));
                     if shown.is_ok() {
                         shown = done;
@@ -2283,9 +2306,7 @@ impl GameplayHost {
             }
             let Some(view) = self.state.views.get(&id) else { continue };
             let posed = !view.is_known(self.vm.heap_mut());
-            if posed {
-                self.writeback_3d(world, id);
-            }
+            let plain = posed && self.writeback_3d(world, id);
             #[cfg(feature = "nanite")]
             if self.is_3d {
                 let result = self.animate(world, id);
@@ -2293,7 +2314,8 @@ impl GameplayHost {
             }
             self.writeback_one(world, id, posed);
             if posed && let Some(view) = self.state.views.get_mut(&id) {
-                view.note(self.vm.heap_mut());
+                let heap = self.vm.heap_mut();
+                if plain { view.note_plain(heap) } else { view.note(heap) }
             }
             self.touched.settle(id, &self.state.views, self.vm.heap());
         }
@@ -2327,16 +2349,21 @@ impl GameplayHost {
         Ok(())
     }
 
-    /// Moves an entity in 3D to where the scripts put it.
-    fn writeback_3d(&mut self, world: &mut World, id: EntityId) {
-        let Some(view) = self.state.views.get_mut(&id) else { return };
-        let Some(spatial) = &mut view.spatial else { return };
+    /// Moves an entity in 3D to where the scripts put it. Returns whether its pose is known to have no list in it.
+    fn writeback_3d(&mut self, world: &mut World, id: EntityId) -> bool {
+        let Some(view) = self.state.views.get_mut(&id) else { return false };
+        let Some(spatial) = &mut view.spatial else { return false };
         match spatial.write_back(self.vm.heap_mut(), world, id) {
-            Ok(false) => {}
-            Ok(true) => view.moved = Some((self.state.tick, self.wrote_in)),
+            Ok(Wrote { moved, plain }) => {
+                if moved {
+                    view.moved = Some((self.state.tick, self.wrote_in));
+                }
+                plain
+            }
             Err(problem) => {
                 let name = world.entity(id).map_or("", |entity| entity.name.as_str());
                 self.say(format!("'{name}': {problem}"));
+                false
             }
         }
     }
@@ -4532,30 +4559,41 @@ impl CompView {
 
     /// Remembers that `shadow` is what the object holds.
     fn note(&mut self, heap: &mut Heap) {
+        self.seen.forget();
+        self.lists = true;
+        let Ok(fields) = heap.object(self.handle) else { return };
+        if self.fields.len() != fields.supplied() {
+            return;
+        }
         // What a value refers to changes without a write to the object. Lists tell of it, for what is in them.
-        let refers = |fields: &Fields| {
-            let mut properties = self.fields.iter().zip(fields.iter()).filter(|((_, property), _)| property.is_some());
-            properties.any(|(_, (_, value))| match value {
-                Value::List(list) => heap.list(*list).is_ok_and(|items| items.iter().any(Value::is_reference)),
-                value => value.is_reference(),
-            })
-        };
-        match heap.object(self.handle) {
-            Ok(fields) if self.fields.len() == fields.supplied() && !refers(fields) => {
-                self.seen.note(heap, self.handle);
-                for slot in 0..self.fields.len() {
-                    if let Some(list) = list_in(&self.fields, heap, self.handle, slot) {
-                        let _ = heap.watch_list(list);
-                    }
+        let (mut lists, mut refers) = (false, false);
+        for ((_, property), (_, value)) in self.fields.iter().zip(fields.iter()) {
+            match value {
+                _ if property.is_none() => {}
+                Value::List(list) => {
+                    lists = true;
+                    refers |= heap.list(*list).is_ok_and(|items| items.iter().any(Value::is_reference));
+                }
+                value => refers |= value.is_reference(),
+            }
+        }
+        self.lists = lists;
+        if refers {
+            return;
+        }
+        self.seen.note(heap, self.handle);
+        if lists {
+            for slot in 0..self.fields.len() {
+                if let Some(list) = list_in(&self.fields, heap, self.handle, slot) {
+                    let _ = heap.watch_list(list);
                 }
             }
-            _ => self.seen.forget(),
         }
     }
 
     /// Whether `shadow` is still what the object holds.
     fn is_current(&self, heap: &mut Heap) -> bool {
-        is_current(self.seen, &self.fields, heap, self.handle)
+        is_current(self.seen, self.lists, &self.fields, heap, self.handle)
     }
 
     /// Whether the host hears of the next change to it.
@@ -4563,9 +4601,10 @@ impl CompView {
         heap.is_watched(self.handle) && self.lists(heap).all(|list| heap.is_list_watched(list))
     }
 
-    /// The lists among its properties.
+    /// The lists among its properties, as far as the host has seen the object.
     fn lists(&self, heap: &Heap) -> impl Iterator<Item = Handle<List>> {
-        (0..self.fields.len()).filter_map(|slot| list_in(&self.fields, heap, self.handle, slot))
+        let fields = if self.lists { self.fields.len() } else { 0 };
+        (0..fields).filter_map(|slot| list_in(&self.fields, heap, self.handle, slot))
     }
 
     /// Shows what the component made of the properties a script has `written`, and what else is another value now.
@@ -4652,9 +4691,19 @@ fn list_in(fields: &[(Text, Option<usize>)], heap: &Heap, object: Handle<Object>
     }
 }
 
-fn is_current(seen: Seen, fields: &[(Text, Option<usize>)], heap: &mut Heap, object: Handle<Object>) -> bool {
-    let mut lists = (0..fields.len()).filter_map(|slot| list_in(fields, heap, object, slot));
-    lists.all(|list| heap.is_list_watched(list)) && seen.is_current(heap, object)
+/// `lists` and `fields` are those of a [`CompView`].
+fn is_current(
+    seen: Seen,
+    lists: bool,
+    fields: &[(Text, Option<usize>)],
+    heap: &mut Heap,
+    object: Handle<Object>,
+) -> bool {
+    if !seen.is_current(heap, object) {
+        return false;
+    }
+    let mut slots = 0..if lists { fields.len() } else { 0 };
+    slots.all(|slot| list_in(fields, heap, object, slot).is_none_or(|list| heap.is_list_watched(list)))
 }
 
 /// Writes a component property into its view.

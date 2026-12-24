@@ -40,6 +40,13 @@ struct Changed {
     world_position: bool,
 }
 
+/// What came of [`View3D::write_back`].
+pub(super) struct Wrote {
+    pub moved: bool,
+    /// Whether every name of the pose has a vector now, and none a list, which can change without the object.
+    pub plain: bool,
+}
+
 impl Changed {
     const ALL: Self = Self { position: true, rotation: true, scale: true, world_position: true };
 
@@ -171,13 +178,13 @@ impl View3D {
     }
 
     /// Moves the entity to where a script put it. Of the names of one thing the longest wins: `transform`
-    /// before `pose` before the short ones, and `orientation` before `rotation`. Returns whether it moved, or
-    /// what is wrong with where it was put.
-    pub fn write_back(&mut self, heap: &mut Heap, world: &mut World, id: EntityId) -> Result<bool, String> {
-        let Some(was) = self.shown else { return Ok(false) };
+    /// before `pose` before the short ones, and `orientation` before `rotation`. An error is what is wrong with where
+    /// it was put.
+    pub fn write_back(&mut self, heap: &mut Heap, world: &mut World, id: EntityId) -> Result<Wrote, String> {
+        let Some(was) = self.shown else { return Ok(Wrote { moved: false, plain: false }) };
         let (now, changed, mut parts) = self.read(heap, was);
         if !changed.any() {
-            return Ok(false);
+            return Ok(Wrote { moved: false, plain: !parts.any() });
         }
         let mut shown = now;
         if !(now.local.matrix().is_finite() && now.world_position.is_finite()) {
@@ -205,8 +212,8 @@ impl View3D {
         if changed.rotation {
             shown.axes = axes_of(shown.local.rotation);
         }
-        let _ = self.show(heap, shown, parts);
-        Ok(true)
+        let plain = self.show(heap, shown, parts).is_ok();
+        Ok(Wrote { moved: true, plain })
     }
 
     /// The pose a script left, what it changed of it, and which parts the objects do not hold as they were shown
