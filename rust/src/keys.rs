@@ -110,6 +110,76 @@ impl ControlClick {
     }
 }
 
+/// What keys mean by the layout of the keyboard, for shortcuts. A key is told by its place, which a game wants: W, A, S
+/// and D are in a block on every keyboard. A shortcut goes by the letter on the key. Where Y stands on an English
+/// keyboard a German one has Z, and Undo is what is printed there.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Layout {
+    /// The keys that went down last as another one than their place says. They go up as that one.
+    down: Vec<(Key, Key)>,
+}
+
+impl Layout {
+    /// What the key at `place` stands for, when `printed` is what it types by itself. `shortcut` says that it is held
+    /// with a modifier in a program.
+    fn meant(&mut self, place: Key, pressed: bool, shortcut: bool, printed: Option<char>) -> Key {
+        if !pressed {
+            // Let go, or held and repeating.
+            return self.down.iter().find(|(at, _)| *at == place).map_or(place, |(_, meant)| *meant);
+        }
+        self.down.retain(|(at, _)| *at != place);
+        let meant = printed.filter(|_| shortcut).and_then(|sign| printed_key(place, sign)).unwrap_or(place);
+        if meant != place {
+            self.down.push((place, meant));
+        }
+        meant
+    }
+}
+
+/// The key a sign is on where shortcuts were thought up, if the key at `place` is to be that one.
+fn printed_key(place: Key, sign: char) -> Option<Key> {
+    let letter = |key: Key| (Key::A as i32..=Key::Z as i32).contains(&(key as i32));
+    let sign = sign.to_ascii_lowercase();
+    if sign.is_ascii_lowercase() {
+        const LETTERS: [Key; 26] = [
+            Key::A, Key::B, Key::C, Key::D, Key::E, Key::F, Key::G, Key::H, Key::I, Key::J, Key::K, Key::L, Key::M,
+            Key::N, Key::O, Key::P, Key::Q, Key::R, Key::S, Key::T, Key::U, Key::V, Key::W, Key::X, Key::Y, Key::Z,
+        ];
+        return Some(LETTERS[(sign as u8 - b'a') as usize]);
+    }
+    let signs = [Key::Comma, Key::Period, Key::Semicolon, Key::Apostrophe, Key::LeftBracket, Key::RightBracket,
+        Key::BackSlash, Key::Minus, Key::Equal, Key::GraveAccent];
+    // The slash stays where it is. Many layouts have it over a digit only, and nothing would be left for its shortcuts.
+    if !letter(place) && !signs.contains(&place) {
+        return None;
+    }
+    Some(match sign {
+        ',' => Key::Comma,
+        '.' => Key::Period,
+        ';' => Key::Semicolon,
+        '\'' => Key::Apostrophe,
+        '[' => Key::LeftBracket,
+        ']' => Key::RightBracket,
+        '\\' => Key::BackSlash,
+        '/' => Key::Slash,
+        '-' => Key::Minus,
+        '=' | '+' => Key::Equal,
+        '`' => Key::GraveAccent,
+        _ => return None,
+    })
+}
+
+/// What a key types with nothing held.
+fn printed(event: &winit::event::KeyEvent) -> Option<char> {
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    let named = winit::platform::modifier_supplement::KeyEventExtModifierSupplement::key_without_modifiers(event);
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    let named = event.logical_key.clone();
+    let winit::keyboard::Key::Character(text) = named else { return None };
+    let mut signs = text.chars();
+    signs.next().filter(|_| signs.next().is_none())
+}
+
 fn scroll_phase(unit: ScrollUnit, phase: TouchPhase) -> ScrollPhase {
     if unit == ScrollUnit::Lines {
         return ScrollPhase::None;
@@ -128,11 +198,17 @@ fn scroll_phase(unit: ScrollUnit, phase: TouchPhase) -> ScrollPhase {
 /// Pushes the input carried by `event` into `input`, stamped with `time`.
 /// Lifecycle events (close, resize, focus of the surface, files) are not input and
 /// return `Routed::default()` for the host to handle.
-pub(crate) fn route_input(
+pub(crate) fn route_input(event: &WindowEvent, scale: f32, input: &mut InputState, time: f64) -> Routed {
+    route_with(event, scale, input, time, None)
+}
+
+/// [`route_input`] for a program, whose shortcuts go by what is printed on the keys.
+pub(crate) fn route_with(
     event: &WindowEvent,
     scale: f32,
     input: &mut InputState,
     time: f64,
+    layout: Option<&mut Layout>,
 ) -> Routed {
     let scale = if scale.is_finite() && scale > 0. {
         scale
@@ -157,12 +233,21 @@ pub(crate) fn route_input(
             )
         }
         WindowEvent::KeyboardInput { event, .. } => {
+            let place = match event.physical_key {
+                PhysicalKey::Code(code) => key(code),
+                _ => Key::Unknown,
+            };
+            let mods = input.modifiers;
+            let shortcut = mods.control || mods.super_key || mods.alt;
+            let key = match layout {
+                Some(layout) if place != Key::Unknown => {
+                    layout.meant(place, down(event.state) && !event.repeat, shortcut, printed(event))
+                }
+                _ => place,
+            };
             paste = route_typed(
                 Typed::Key {
-                    key: match event.physical_key {
-                        PhysicalKey::Code(code) => key(code),
-                        _ => Key::Unknown,
-                    },
+                    key,
                     down: down(event.state),
                     repeat: event.repeat,
                     text: event.text.as_deref(),
@@ -484,6 +569,35 @@ mod tests {
         assert!(left.pressed && !right.pressed);
         let (left, right) = send(ElementState::Released, true);
         assert!(left.released && !right.released);
+    }
+    #[test]
+    fn a_shortcut_is_the_letter_on_the_key_and_a_game_has_its_place() {
+        let mut layout = Layout::default();
+        // A German keyboard, whose Z is where an English one has Y.
+        assert_eq!(layout.meant(Key::Y, true, true, Some('z')), Key::Z);
+        // Command goes up first, the key is still the one that went down.
+        assert_eq!(layout.meant(Key::Y, false, false, Some('z')), Key::Z);
+        assert_eq!(layout.meant(Key::Y, true, false, Some('z')), Key::Y);
+        // And one that is down stays itself when Command joins it.
+        assert_eq!(layout.meant(Key::Y, false, true, Some('z')), Key::Y);
+        let mut held = |place, sign| layout.meant(place, true, true, sign);
+        // Its slash is over the 7, so the comment stays on the key beside the right Shift.
+        assert_eq!(held(Key::Slash, Some('-')), Key::Slash);
+        assert_eq!(held(Key::RightBracket, Some('+')), Key::Equal);
+        assert_eq!(held(Key::Semicolon, Some('\u{f6}')), Key::Semicolon);
+        // A French one.
+        assert_eq!(held(Key::Q, Some('a')), Key::A);
+        assert_eq!(held(Key::Semicolon, Some('m')), Key::M);
+        assert_eq!(held(Key::M, Some(',')), Key::Comma);
+        assert_eq!(held(Key::Number1, Some('&')), Key::Number1);
+        // Russian, and keys that type nothing.
+        assert_eq!(held(Key::S, Some('\u{44b}')), Key::S);
+        assert_eq!(held(Key::Left, None), Key::Left);
+        assert_eq!(held(Key::KeypadSubtract, Some('-')), Key::KeypadSubtract);
+        for letter in 'a'..='z' {
+            let own = Key::ALL.iter().find(|key| format!("{key:?}") == letter.to_uppercase().to_string());
+            assert_eq!(held(*own.unwrap(), Some(letter)), *own.unwrap());
+        }
     }
     #[test]
     fn wheel_phase_and_logical_pixels() {

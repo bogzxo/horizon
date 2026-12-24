@@ -56,7 +56,11 @@ impl GameEngine {
         let turned = self.control_click.turn(event, control);
         let event = turned.as_ref().unwrap_or(event);
         // Pointer positions arrive in physical pixels and the scene thinks in its own units.
-        keys::route_input(event, scale * self.interface_scale, &mut self.input, time)
+        if matches!(event, WindowEvent::Focused(false)) {
+            self.layout = Default::default();
+        }
+        let layout = program.then_some(&mut self.layout);
+        keys::route_with(event, scale * self.interface_scale, &mut self.input, time, layout)
     }
 }
 
