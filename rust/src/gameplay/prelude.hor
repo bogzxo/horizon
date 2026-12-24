@@ -1,7 +1,7 @@
 // Horizon gameplay prelude: the host-facing half of every behaviour script.
 // Scripts get `spawn` and `destroy` imported from here, `input` and `world`
 // are ambient bindings backed by the objects below. The host owns the queues.
-loose; struct SpawnRequest { prefab: dynamic, at: dynamic }
+loose; struct SpawnRequest { prefab: dynamic, at: dynamic, values: dynamic }
 var spawn_queue: map<text, SpawnRequest> = {};
 var destroy_queue: map<text, dynamic> = {};
 var queue_seq: int = 0;
@@ -11,8 +11,9 @@ var scene_values: dynamic = null;
 var saves: map<text, text> = __saves();
 var saves_changed = false;
 var anchor = new {};
-func spawn(prefab: dynamic, at: dynamic): dynamic {
-    spawn_queue[$"s{queue_seq}"] = { prefab: prefab, at: at };
+// The compiler puts what goes along into `values`, with the names of the parameters, or `null`.
+func spawn(prefab: dynamic, at: dynamic, values: dynamic): dynamic {
+    spawn_queue[$"s{queue_seq}"] = { prefab: prefab, at: at, values: values };
     queue_seq += 1;
     null
 }

@@ -596,6 +596,74 @@ behaviour Counter(speed: f32 = 60.0) for prefabs.Unit {{
     assert!(matches!(score, horizon::hidl::Value::Number(n) if n == 50.0), "{score:?}");
 }
 
+/// `spawn(prefabs.bolt, at: …, way: …)` gives the values to the copy that it makes and to no other.
+#[test]
+fn a_copy_gets_what_goes_along_with_spawn() {
+    let dir = temp_dir("spawn-values");
+    write_file(&dir, "project.hor", b"project { name: \"Bolts\", namespace: Bolts, version: 1.0.0, typing: strict }");
+    write_file(
+        &dir,
+        "prefabs/bolt.prefab.hor",
+        b"prefab 2d\nentity Bolt {\n    Bolt bolt { speed: 5 },\n    Look look { },\n    entity Tip {\n        Tip tip { },\n    },\n}\n",
+    );
+    write_file(&dir, "scenes/Main.scene.hor", b"scene 2d\nentity Gun {\n    Gun gun { },\n}\n");
+    write_file(
+        &dir,
+        "scripts/All.hor",
+        br#"namespace Bolts;
+enum Mood { calm, angry }
+behaviour Bolt(way: vec2 = vec2(0, 0), speed: float = 1, mood: Mood = Mood.calm) for prefabs.bolt {
+    on ready { println($"bolt {this.way.x} {this.speed} {this.mood == Mood.angry}"); }
+}
+behaviour Tip(way: vec2 = vec2(9, 9)) for prefabs.bolt {
+    on ready { println($"tip {this.way.x}"); }
+}
+behaviour Look(speed: float = 3) {
+    on ready { println($"look {this.speed}"); }
+}
+behaviour Gun() {
+    var ticks: int = 0;
+    on fixed_tick(dt) {
+        this.ticks += 1;
+        if this.ticks == 1 {
+            spawn(prefabs.bolt, at: me.at, way: vec2(1, 0), mood: angry);
+            spawn(prefabs.bolt, at: me.at, way: vec2(2, 0), speed: 7);
+        }
+        if this.ticks == 3 { spawn(prefabs.bolt, at: me.at); }
+    }
+}
+"#,
+    );
+    let project = ScriptProject::scan(&DirFiles(dir.clone()));
+    let assets = Assets2D::new(Arc::new(ContentStore::new(Arc::new(DiskSource::with_root(&dir)))));
+    let scope = SceneAssets::new(&assets, "scenes/Main.scene.hor");
+    let mut host = GameplayHost::for_project(project, Some(scope.clone())).unwrap_or_else(|e| panic!("{e}"));
+    host.record_history(16);
+    let mut world = World::new();
+    world.resources.insert(scope.clone());
+    let scene = scope.scene_spec("scenes/Main.scene.hor").unwrap();
+    let report = scene.apply_with(&mut world, host.registry(), Some(&scope));
+    assert!(report.is_clean(), "{report:?}");
+    world.initialize_all();
+    for _ in 0..5 {
+        host.step(&mut world, DT, &TickInput::default()).unwrap_or_else(|fault| panic!("{}", fault.message));
+    }
+    let said = host.take_output();
+    let lines: Vec<_> = said.lines().collect();
+    let wanted = [
+        ["bolt 1 5 true", "look 3", "tip 1"],
+        ["bolt 2 7 false", "look 3", "tip 2"],
+        ["bolt 0 5 false", "look 3", "tip 9"],
+    ];
+    assert_eq!(lines.len(), 9, "{said}");
+    for (copy, wanted) in lines.chunks(3).zip(wanted) {
+        let mut copy = copy.to_vec();
+        copy.sort_unstable();
+        assert_eq!(copy, wanted, "{said}");
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn cooked_hpak_boots_without_loose_files() {
     let dir = temp_dir("hpak");
