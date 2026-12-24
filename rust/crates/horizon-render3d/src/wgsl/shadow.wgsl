@@ -16,7 +16,7 @@
 // `light` of level 0 is the size of a pixel one metre away, as an f32, and `light` of level 1 is 1 when that
 // size is the same at every distance. `light` of level 2 is how far the drawn geometry may be off, like level 0.
 // `light` of level 3 is 0 while no plant sways. `light` of level 4 is one over the distance from which on that grows once more
-// with the distance, 0 for nowhere.
+// with the distance, 0 for nowhere. With `light` of level 5 bits a page of the atlas is counted along its row.
 const SUN_LEVELS = 10u;
 const SUN_PAGES = 32u;
 const SHADOW_PAGE = 128u;             // texels a side
@@ -38,7 +38,8 @@ const SHADOW_GUSTS = 122243u;
 /// the cells around, seven bits each in steps of 1 / 32 m. sways.wgsl fills them.
 const SHADOW_FIELDS = 123392u;
 const FIELD_CELLS = 16u;
-const SHADOW_LOCAL_PAGES = 67584u;    // where local views start in the table
+const SHADOW_LOCAL_VIEWS = 11u;       // where the views of local lights start
+const SHADOW_LOCAL_STRIDE = 96u;      // answers for each of them
 /// Pages a side of a local view's finest level. Each of the three coarser ones has half as many.
 const LAMP_PAGES = 8u;
 const LAMP_LEVELS = 4u;
@@ -72,9 +73,9 @@ fn shadow_spread(tap: vec2<f32>, along: vec3<f32>, normal: vec3<f32>) -> vec3<f3
     return across - along * dot(normal, across) / min(dot(normal, along), -0.15);
 }
 fn shadow_texel(entry: u32, texel: vec2<u32>) -> vec2<u32> {
-    let columns = textureDimensions(shadow_atlas).x / SHADOW_PAGE;
+    let row = shadow_views[5].light;
     let slot = entry - 1u;
-    return vec2<u32>(slot % columns, slot / columns) * SHADOW_PAGE + (texel & vec2<u32>(SHADOW_PAGE - 1u));
+    return vec2<u32>(slot & ((1u << row) - 1u), slot >> row) * SHADOW_PAGE + (texel & vec2<u32>(SHADOW_PAGE - 1u));
 }
 
 /// How far a point is moved along its normal, so that it isn't in the shadow of its own surface. The map has
@@ -265,7 +266,8 @@ fn sun_gap(first: u32, position: vec3<f32>, normal: vec3<f32>, push: vec4<f32>) 
     }
     return 0.0;
 }
-fn has_sun_shadow() -> bool { return arrayLength(&shadow_views) >= SUN_LEVELS && shadow_views[0].texel_m > 0.0; }
+/// Before anything casts a shadow the buffers hold a single 0, and that is what a place behind their end gives.
+fn has_sun_shadow() -> bool { return shadow_views[0].texel_m > 0.0; }
 /// The coarsest of `level` and the level where a filter of `radius` metres stays within its reach.
 fn sun_filter_level(level: u32, radius: f32) -> u32 {
     let steps = ceil(log2(max(radius / (SHADOW_REACH * shadow_views[0].texel_m), 1.0)));
@@ -317,7 +319,7 @@ fn lamp_level_near(level: f32) -> u32 { return u32(clamp(floor(level + 0.5), 0.0
 /// What answers for a page of a view at a level, 0 for nothing.
 fn lamp_answer(view: u32, level: u32, page: vec2<u32>) -> u32 {
     let start = (0x54504000u >> (level * 8u)) & 255u;
-    return shadow_table[SHADOW_ANSWERS + shadow_views[view].page_table_base - SHADOW_LOCAL_PAGES + start + page.y * (LAMP_PAGES >> level) + page.x];
+    return shadow_table[SHADOW_ANSWERS + (view - SHADOW_LOCAL_VIEWS) * SHADOW_LOCAL_STRIDE + start + page.y * (LAMP_PAGES >> level) + page.x];
 }
 /// `sun_push` for a lamp, as it moves the shadow at the point: the nearer a plant is to the lamp, the farther that is.
 /// `from_light` is the point relative to the lamp.
@@ -420,10 +422,7 @@ fn local_gap(first: u32, position: vec3<f32>, normal: vec3<f32>, push: vec4<f32>
     return vec2<f32>(0.0);
 }
 /// The first shadow view of a light, 0 for none.
-fn first_local_view(light: u32) -> u32 {
-    if arrayLength(&shadow_table) <= SHADOW_LIGHT_BASE + light { return 0u; }
-    return shadow_table[SHADOW_LIGHT_BASE + light];
-}
+fn first_local_view(light: u32) -> u32 { return shadow_table[SHADOW_LIGHT_BASE + light]; }
 /// Whether a light's centre reaches a point, with one read and no filter.
 fn local_lit(light: u32, position: vec3<f32>, normal: vec3<f32>) -> bool {
     let first = first_local_view(light);
@@ -492,17 +491,32 @@ fn shadow_facing(normal: vec3<f32>, along: vec3<f32>) -> vec3<f32> {
     return select(normal, normalize(normal - along * away), away > 0.0);
 }
 
+/// What both reads of a lamp's maps need of its views. `to_clip` stays empty for a cube.
+struct LampMaps { first: u32, is_cube: bool, near: f32, to_clip: mat4x4<f32> }
+fn lamp_maps(first: u32) -> LampMaps {
+    var maps: LampMaps;
+    maps.first = first;
+    maps.is_cube = shadow_views[first].kind == 2u;
+    if maps.is_cube {
+        maps.near = shadow_views[first].view_proj[3].z;
+    } else {
+        maps.to_clip = shadow_views[first].view_proj;
+        maps.near = maps.to_clip[3].z;
+    }
+    return maps;
+}
+
 /// `local_gap` of `from`, a point relative to the light: as the part of the distance to what is nearer than the point, 0 for
 /// nothing.
-fn local_ratio(first: u32, from_light: vec3<f32>, normal: vec3<f32>, texel: f32, far_off: f32, wanted: u32, push: vec4<f32>) -> f32 {
+fn local_ratio(maps: LampMaps, from_light: vec3<f32>, normal: vec3<f32>, texel: f32, far_off: f32, wanted: u32, push: vec4<f32>) -> f32 {
     var level = wanted;
     for (var round = 0u; round < 2u; round++) {
         let wide = texel * f32(1u << level);
         let p = from_light + normal * max(SHADOW_OFFSET * wide, 0.5 * wide + far_off);
-        var view = first;
+        var view = maps.first;
         var across: vec2<f32>;                                       // right and up, as `FACES` in local.rs has them
         var w: f32;
-        if shadow_views[first].kind == 2u {
+        if maps.is_cube {
             let a = abs(p);
             if a.x >= a.y && a.x >= a.z {
                 w = a.x;
@@ -518,18 +532,17 @@ fn local_ratio(first: u32, from_light: vec3<f32>, normal: vec3<f32>, texel: f32,
                 view += select(4u, 5u, p.z < 0.0);
             }
         } else {
-            let clip = shadow_views[first].view_proj * vec4<f32>(p, 1.0);
+            let clip = maps.to_clip * vec4<f32>(p, 1.0);
             w = clip.w;
             across = clip.xy;
         }
-        let near = shadow_views[first].view_proj[3].z;
-        if w <= near || any(abs(across) >= vec2<f32>(w)) { return 0.0; }
+        if w <= maps.near || any(abs(across) >= vec2<f32>(w)) { return 0.0; }
         let place = across / w * vec2<f32>(0.5, -0.5) + 0.5;
         let answer = lamp_answer(view, level, vec2<u32>(place * f32(LAMP_PAGES >> level)));
         if answer == 0u { return 0.0; }
         if answer >> 16u == level || round == 1u {
             // The stored depth is `near` over the distance.
-            return max(lamp_depth(answer, place, view, p, normal, push) * w / near - 1.0, 0.0);
+            return max(lamp_depth(answer, place, view, p, normal, push) * w / maps.near - 1.0, 0.0);
         }
         level = answer >> 16u;
     }

@@ -249,7 +249,7 @@ pub struct Settings3D {
     /// a small `triangle_budget` that happens anyway, and this keeps more for the plants nearby.
     pub coarser_leaves: bool,
     pub render_scale: f32,
-    /// Texels of the shadow atlas.
+    /// Texels of the shadow atlas. Its width counts as the power of two below it.
     pub shadow_pool: [u32; 2],
     /// Pages of the shadow atlas a view may draw in one frame, 0 for no limit. The others show their old shadow for a few
     /// frames, the least important ones longest. The first frame and one after a cut have no limit.

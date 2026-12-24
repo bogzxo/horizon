@@ -73,10 +73,11 @@ fn lamp_read(first: u32, source_radius: f32, from_light: vec3<f32>, distance: f3
     let widest = SHADOW_REACH * texel;
     let search = clamp(source_radius * 2.0, SHADOW_SHARP * texel, widest);
     let push = lamp_push(first, level, from_light, search);
-    let ratio = local_ratio(first, from_light + shadow_spread(taps.search, along, normal) * search, normal, finest, far_off, level, push);
+    let maps = lamp_maps(first);
+    let ratio = local_ratio(maps, from_light + shadow_spread(taps.search, along, normal) * search, normal, finest, far_off, level, push);
     found_near = ratio;
     let radius = clamp(source_radius * ratio, SHADOW_SHARP * texel, widest);
-    return local_ratio(first, from_light + shadow_spread(taps.edge, along, normal) * radius, normal, finest, far_off, level, push) <= 0.0;
+    return local_ratio(maps, from_light + shadow_spread(taps.edge, along, normal) * radius, normal, finest, far_off, level, push) <= 0.0;
 }
 
 /// Whether the sun reaches a point, asked at `SUN_BITS` places of the filter, with a bit for each. They look for what
