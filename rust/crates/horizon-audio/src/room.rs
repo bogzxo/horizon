@@ -112,7 +112,7 @@ impl Room {
     /// Adds what comes back of `send` to `output`. Whether there will be more.
     pub fn ring(&mut self, send: &[f32], output: &mut [f32], rate: u32) -> bool {
         if self.reverb.as_ref().is_none_or(|(of, _)| *of != rate) {
-            self.reverb = Some((rate, Freeverb::new(rate as usize)));
+            self.reverb = Some((rate, Freeverb::new(rate.max(8_000) as usize)));
             self.set = 0.0;
         }
         let Some((_, reverb)) = &mut self.reverb else { return false };
