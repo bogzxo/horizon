@@ -640,7 +640,7 @@ mod tests {
         assert!(knee.z < -0.1, "it bends forwards: {knee}");
         assert!((bone(&world, hero, "Hips").0.y - 0.9).abs() < 1e-3);
         // Nothing has to be drawn anew once it stands.
-        assert!(!world.get::<Animator3D>(hero).unwrap().is_moving());
+        assert!(!world.get::<Animator3D>(hero).unwrap().limbs().is_moving());
 
         // The entity stands on the step now, so its body has to go down for the left foot.
         world.entity_mut(hero).unwrap().transform3d_mut().unwrap().position.y = 0.2;

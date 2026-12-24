@@ -44,9 +44,6 @@ use shared::{Place, SharedPages};
 /// Streaming records copies only.
 pub const PASSES: &[PassDesc] = &[];
 
-/// In the number of a page that is asked for before anybody misses it, as in common.wgsl.
-const REQUEST_AHEAD: u32 = 1 << 31;
-
 /// The geometry heap grows by a multiple of these pages, 8 MiB.
 const HEAP_STEP: u32 = 64;
 

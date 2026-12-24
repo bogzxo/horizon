@@ -151,6 +151,14 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             priority: -3,
         },
         LightProbeVolume3D { size: Vec3::new(24.0, 4.0, 16.0), spacing: 0.5, blend: 0.75, priority: 2 },
+        FootPlacement3D {
+            left: "ankle_l".into(),
+            right: "ankle_r".into(),
+            reach: 0.3,
+            speed: 10.0,
+            tilt: 0.5,
+            layer: 5,
+        },
         GrassField3D {
             size: Vec3::new(30.0, 5.0, 20.0),
             spacing: 0.25,
@@ -172,6 +180,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
         SpringArm3D { length: 3.5, radius: 0.25, layer: 0b1010, return_speed: 6.0, late_look: false },
         {
             let mut animator = Animator3D::new("walk");
+            (animator.blend, animator.blend_share, animator.root_motion) = ("run".into(), 0.4, true);
             (animator.speed, animator.looping, animator.playing) = (-1.5, false, false);
             animator
         },
@@ -256,7 +265,7 @@ fn state(world: &World) -> Vec<(String, String)> {
         };
     }
     for (_id, entity) in world.iter() {
-        add!(_id, entity; NaniteMesh3D, Animator3D, BoneAttachment3D, PrototypeBlock3D, Material3D, Ground3D,
+        add!(_id, entity; NaniteMesh3D, Animator3D, FootPlacement3D, BoneAttachment3D, PrototypeBlock3D, Material3D, Ground3D,
             GroundLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
             WorldEnvironment3D, ReflectionProbe3D, LightProbeVolume3D, GrassField3D, Camera3D, SpringArm3D, RigidBody3D,
             Joint3D, CharacterBody3D, Collider3D,

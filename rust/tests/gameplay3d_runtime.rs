@@ -193,6 +193,8 @@ fn argument(name: &str, ty: &str, values: &[&str]) -> String {
         ("choice", [first, ..]) => (*first).into(),
         ("vec3", _) if name == "at" || name == "from" => "vec3(0.0, 3.0, 0.0)".into(),
         ("vec3", _) => "vec3(0.0, -1.0, 0.0)".into(),
+        ("vec2", _) => "vec2(0.0, 0.0)".into(),
+        ("quat", _) => "quat.axis_angle(vec3(0.0, 1.0, 0.0), 90deg)".into(),
         ("action", _) => "look_x".into(),
         ("text", _) => "\"look_x\"".into(),
         ("float", _) if name == "distance" => "9.0".into(),
@@ -258,6 +260,7 @@ fn whole_table() -> Files {
             "Transform3D" => "me.transform",
             "Pose3D" => "me.pose",
             "Hit3D" => "hit",
+            "Ray3D" => "ray",
             // Only `on_contact` gets one, and only a mask that was read. Both have tests of their own.
             "Contact3D" | "GroundUnder" => continue,
             other => panic!("what is a {other}"),
@@ -286,7 +289,7 @@ fn whole_table() -> Files {
     let script = script.replace(
         "        this.missing = use_everything(me, nodes);\n",
         &format!(
-            "  var missing = \"\";\n  let hit = physics3d.raycast(vec3(0.0, 3.0, 0.0), vec3(0.0, -1.0, 0.0), 9.0, \"world\");\n{body}  if (assets == null) missing = missing + \"assets\";\n  this.missing = missing;\n"
+            "  var missing = \"\";\n  let hit = physics3d.raycast(vec3(0.0, 3.0, 0.0), vec3(0.0, -1.0, 0.0), 9.0, \"world\");\n  let ray = scene.HasCamera3D.part.ray(vec2(0.0, 0.0));\n{body}  if (assets == null) missing = missing + \"assets\";\n  this.missing = missing;\n"
         ),
     );
     let mut files = Files::scene(&script, &scene);
