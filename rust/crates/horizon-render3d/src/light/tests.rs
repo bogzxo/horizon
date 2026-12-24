@@ -924,14 +924,14 @@ fn leaf_and_lamps(rig: &Rig, lamps: Vec<GpuLight>) -> Stage {
 }
 
 /// Tiles that find their own lamps light every pixel as those that go over all lamps of a froxel, with small lamps, narrow cones
-/// and lamps behind what they would shine on.
+/// and lamps behind what they would shine on. Those that share their reads as well differ at edges of shadows only, and read less.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn a_tile_finds_all_lamps_that_light_it() {
-    use crate::trial::{LIGHT_COUNTS, TILE_LIST};
+    use crate::trial::{LIGHT_COUNTS, TILE_LIST, TILE_READS};
     Rig::each(module_path!(), "a_tile_finds_all_lamps_that_light_it", |rig| {
-        let shoot = |list: f32| {
-            TILE_LIST.set(list);
+        let shoot = |(list, readers): (f32, f32)| {
+            (TILE_LIST.set(list), TILE_READS.set(readers));
             let mut lamps = three_lights(400.0);
             // Even steps of the golden ratio and its powers spread points over a room without a pattern.
             let spread = |i: u32, by: f32| (i as f32 * by).fract();
@@ -950,14 +950,19 @@ fn a_tile_finds_all_lamps_that_light_it() {
             let mut counts = vec![];
             stage.passes.light.receive_counts(&mut counts);
             LIGHT_COUNTS.set(0.0);
-            (picture, counts[0].mean)
+            (picture, counts[0].mean, counts[2].mean)
         };
-        let [(plain, all), (listed, few)] = [0.0, 1.0].map(shoot);
+        let [(plain, all, reads), (listed, few, _), (shared, _, fewer)] = [(0.0, 0.0), (1.0, 0.0), (1.0, 16.0)].map(shoot);
         let off = plain.iter().zip(&listed).filter(|(a, b)| (**a - **b).abs().max_element() > 1e-4 * a.max_element() + 1e-5).count();
         println!("{}: {off} of {} px are others, {all} lamps for a pixel in a froxel and {few} in a tile", rig.name, plain.len());
-        TILE_LIST.set(TILE_LIST.usual);
+        [&TILE_LIST, &TILE_READS].into_iter().for_each(|switch| switch.set(switch.usual));
         assert_eq!(off, 0);
         assert!(few < all * 0.7);
+        let sum = |picture: &[Vec3]| picture.iter().map(|p| f64::from(p.element_sum())).sum::<f64>();
+        let apart: f64 = plain.iter().zip(&shared).map(|(a, b)| f64::from((*a - *b).abs().element_sum())).sum();
+        println!("{}: with shared reads {apart} of {} is others, {reads} reads for a pixel and then {fewer}", rig.name, sum(&plain));
+        assert!(apart < sum(&plain) * 0.01);
+        assert!(fewer < reads);
     });
 }
 
