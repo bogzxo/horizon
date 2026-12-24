@@ -408,6 +408,8 @@ impl Render3D {
         let Some((scene, passes)) = &mut self.scene else { return };
         passes.gi.forget();
         passes.probe.forget();
+        passes.shadow.forget();
+        passes.particles.forget();
         if crate::trial::KEEP_SCENE.on() {
             passes.stream.leave(&self.gpu, scene);
         } else {

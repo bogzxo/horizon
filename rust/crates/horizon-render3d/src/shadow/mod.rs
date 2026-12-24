@@ -731,6 +731,12 @@ impl Shadow {
         Some(([&pool.state, &pool.slots, &pool.masks], self.scratch.shadows.view_count))
     }
 
+    /// The next world is another one, so every page is drawn again. Its instances and meshes have the numbers of the last one, and
+    /// one that stands in the same place would else keep the shadow of what stood there.
+    pub fn forget(&mut self) {
+        self.frame = None;
+    }
+
     /// Whether pages may still be waiting to be drawn. So it is while anything moves, and for some frames after that, but
     /// never for more than [`still::LONGEST`].
     pub fn is_waiting(&self) -> bool {

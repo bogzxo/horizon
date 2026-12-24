@@ -512,6 +512,11 @@ impl Particles {
         self.kit.prepare(always || !world.emitters.is_empty(), || Kit::new(gpu, sampler));
     }
 
+    /// The next world is another one, whose emitters may have the same numbers.
+    pub fn forget(&mut self) {
+        self.pool.forget();
+    }
+
     #[cfg(test)]
     pub fn is_made(&self) -> bool {
         self.kit.is_made()
