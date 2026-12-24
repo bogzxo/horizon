@@ -91,7 +91,7 @@ pub static PLANT_SHADOWS: Switch =
     Switch::new("plant_shadows", "Shadows of plants. 0 they stand still, 1 they move in the wind", [0.0, 1.0, 1.0], 1.0, "");
 pub static TILE_LIST: Switch = Switch::new(
     "tile_list",
-    "The lamps of 8 x 8 pixels, without near_things. 0 every pixel goes over all that reach a froxel, 160 pixels wide, 1 the tile finds the few whose light can arrive in it. The picture is the same",
+    "The lamps of 8 x 8 pixels. 0 every pixel goes over all that reach a froxel, 160 pixels wide, 1 the tile finds the few whose light can arrive in it. The picture is the same",
     [0.0, 1.0, 1.0],
     1.0,
     "TRIAL_TILE_LIST",
@@ -311,16 +311,9 @@ pub static LIGHT_COUNTS: Switch = Switch::new(
     "",
 );
 
-pub static NEAR_THINGS: Switch = Switch::new(
-    "near_things",
-    "Shadows of plates and cutlery under lamps. 1 follows the light of the strongest lamp through the depth of the picture for up to 5 cm",
-    [0.0, 1.0, 1.0],
-    0.0,
-    "TRIAL_NEAR_THINGS",
-);
 pub static CONE_SHADOW: Switch = Switch::new(
     "cone_shadow",
-    "The same for next to nothing: how much of a lamp is lost where GTAO says that its way is closed. 0 none, 1 all",
+    "Shadows of plates and cutlery under lamps for next to nothing: how much of a lamp is lost where GTAO says that its way is closed. 0 none, 1 all",
     [0.0, 1.0, 0.05],
     0.0,
     "TRIAL_CONE_SHADOW",
@@ -424,8 +417,8 @@ pub static PARTICLE_PAST: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 59] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_LIST, &TILE_READS, &TILE_CAREFUL, &TILE_AWAY, &LEAF_BITS, &MORE_SLOTS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
-    &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &NEAR_THINGS, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &WALK_FRAMES, &SHARP_PAST, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST];
+pub static ALL: [&Switch; 58] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_LIST, &TILE_READS, &TILE_CAREFUL, &TILE_AWAY, &LEAF_BITS, &MORE_SLOTS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
+    &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &WALK_FRAMES, &SHARP_PAST, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST];
 
 /// Goes up with each change after which shaders have to be compiled again.
 static SHADERS: AtomicU32 = AtomicU32::new(0);
@@ -476,7 +469,7 @@ fn said(switches: impl Iterator<Item = &'static Switch>) -> String {
 /// The same, but only of those that change what light probes see. Their light is kept, and that of one setting is wrong for
 /// another.
 pub(crate) fn now_for_probes() -> String {
-    said([&NEAR_THINGS, &TILE_READS, &TILE_CAREFUL, &TILE_AWAY, &LEAF_BITS, &MORE_SLOTS].into_iter())
+    said([&TILE_READS, &TILE_CAREFUL, &TILE_AWAY, &LEAF_BITS, &MORE_SLOTS].into_iter())
 }
 
 /// Changes when shaders have to be compiled again.

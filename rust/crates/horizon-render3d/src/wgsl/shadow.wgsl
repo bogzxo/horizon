@@ -548,14 +548,3 @@ fn local_ratio(maps: LampMaps, from_light: vec3<f32>, normal: vec3<f32>, texel: 
     }
     return 0.0;
 }
-
-/// The level a light's shadow is asked at for a point this far from it, where a pixel is `pixel` metres large.
-fn local_level(first: u32, distance: f32, pixel: f32) -> u32 {
-    let finest = shadow_views[first].texel_m * distance;
-    return lamp_level_near(log2(max(pixel, 1e-9) / max(finest, 1e-9)) + bitcast<f32>(shadow_table[SHADOW_COARSER]));
-}
-/// How far above the surface `local_ratio` asks there, in metres.
-fn local_lift(first: u32, distance: f32, far_off: f32, pixel: f32) -> f32 {
-    let texel = shadow_views[first].texel_m * distance * f32(1u << local_level(first, distance, pixel));
-    return max(SHADOW_OFFSET * texel, 0.5 * texel + far_off);
-}

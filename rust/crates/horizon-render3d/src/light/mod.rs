@@ -36,7 +36,6 @@ pub const BRDF: &str = include_str!("brdf.wgsl");
 const SHADOW_BITS: &str = include_str!("shadow_bits.wgsl");
 const TILE_BITS_TEXT: &str = include_str!("tile_bits.wgsl");
 const COUNTED: &str = include_str!("counted.wgsl");
-const NEAR: &str = include_str!("near.wgsl");
 const BRDF_TABLE: &str = include_str!("brdf_table.wgsl");
 
 const C: ShaderStages = ShaderStages::COMPUTE;
@@ -62,10 +61,9 @@ const BITS: usize = 3;
 /// In place of `BITS`, with [`crate::trial::TILE_LIST`].
 const TILE_BITS: usize = 4;
 
-/// Whether each tile finds its own lamps in tile_bits.wgsl, which has no way to look for things too small for a shadow map.
+/// Whether each tile finds its own lamps in tile_bits.wgsl.
 fn lists_tiles() -> bool {
-    use crate::trial::{NEAR_THINGS, TILE_LIST};
-    TILE_LIST.on() && !NEAR_THINGS.on()
+    crate::trial::TILE_LIST.on()
 }
 
 /// The slots that lamps may have, as [`assign_slots`] takes them.
@@ -142,7 +140,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 7,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, COUNTED, NEAR, SHADOW_BITS],
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, COUNTED, SHADOW_BITS],
         groups: BITS_GROUPS,
     },
     PassDesc {
@@ -150,7 +148,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 7,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, COUNTED, NEAR, SHADOW_BITS, TILE_BITS_TEXT],
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, COUNTED, SHADOW_BITS, TILE_BITS_TEXT],
         groups: BITS_GROUPS,
     },
 ];
