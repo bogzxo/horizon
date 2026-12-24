@@ -759,7 +759,7 @@ impl Extractor3D {
     }
 
     /// Tells every texture how many texels it needs for the pictures of these views. What is hidden or behind the camera
-    /// counts too, so that nothing has to come when the camera turns.
+    /// counts too, so that nothing has to come when the camera turns, but what is before it is loaded first.
     fn look_at_textures(&mut self, views: &[ViewRequest3D], own: Option<Camera>, cut: bool) {
         if views.is_empty() {
             self.looks = (0, 0);
@@ -779,6 +779,8 @@ impl Extractor3D {
                 Projection3D::Perspective { fov } => (height * 0.5 / (fov.to_radians() * 0.5).tan(), Some(camera.near)),
                 Projection3D::Orthographic { height: metres } => (height / metres, None),
             };
+            let forward = camera.rotation * Vec3::NEG_Z;
+            let farthest = forward.cmpge(Vec3::ZERO);
             // One that is new may be in a part that was looked at already, and what nobody has seen is made small.
             let anew = self.seen_anew.iter().filter_map(|at| self.sights[*at as usize].as_ref());
             for sight in self.sights[start.min(end)..end].iter().flatten().chain(anew) {
@@ -786,7 +788,9 @@ impl Extractor3D {
                     let from = |eye: Vec3| eye.clamp(sight.low, sight.high).distance(eye);
                     from(camera.position).min(from(soon)).max(near)
                 });
-                self.uses.see(sight.textures, sight.scale * pixels / away);
+                let corner = Vec3::select(farthest, sight.high, sight.low);
+                let is_before = forward.dot(corner - camera.position) > 0.0;
+                self.uses.see(sight.textures, sight.scale * pixels / away, is_before);
             }
         }
         self.seen_anew.clear();

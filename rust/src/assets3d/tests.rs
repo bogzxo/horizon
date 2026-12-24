@@ -1363,8 +1363,8 @@ fn a_texture_nobody_needs_as_large_gives_its_room_to_another() {
     set.set_budget(Some(50 << 20));
     let mut sent = vec![];
     let mut look = |set: &mut TextureSet, texels: [f32; 2]| {
-        set.see(old.id, texels[0]);
-        set.see(new.id, texels[1]);
+        set.see(old.id, texels[0], true);
+        set.see(new.id, texels[1], true);
         set.settle();
         wait("loading", || {
             set.collect(&mut sent);
@@ -1417,9 +1417,9 @@ fn textures_grow_and_shrink_with_what_is_seen() {
     assert_eq!(sizes(&mut sent), [(0xA000, 512, 10, 1), (0xA001, 512, 10, 2)]);
     let before = set.version();
     let see = |set: &mut TextureSet, texels: [f32; 2]| {
-        set.see(near.id, 3.0);
-        set.see(near.id, texels[0]);
-        set.see(far.id, texels[1]);
+        set.see(near.id, 3.0, true);
+        set.see(near.id, texels[0], true);
+        set.see(far.id, texels[1], true);
         set.settle();
     };
     see(&mut set, [1500.0, 400.0]);

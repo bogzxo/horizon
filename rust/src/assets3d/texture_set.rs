@@ -80,6 +80,9 @@ struct Entry {
     /// Texels each way that were asked for since the last [`TextureSet::settle`], and up to that one.
     seen: f32,
     saw: f32,
+    /// Whether that was before the camera, in the same two steps.
+    seen_before: bool,
+    saw_before: bool,
     /// When it last needed the size it has.
     needed: Instant,
     /// The [`TextureSet::version`] since which it has a handle, or none. Another size is another handle and changes nothing here.
@@ -280,6 +283,8 @@ impl TextureSet {
             painted: None,
             seen: 0.0,
             saw: 0.0,
+            seen_before: false,
+            saw_before: false,
             needed: Instant::now(),
             version: self.version,
         };
@@ -338,6 +343,8 @@ impl TextureSet {
             painted: None,
             seen: 0.0,
             saw: 0.0,
+            seen_before: false,
+            saw_before: false,
             needed: Instant::now(),
             version: self.version,
         })
@@ -383,6 +390,8 @@ impl TextureSet {
                 painted: None,
                 seen: 0.0,
                 saw: 0.0,
+                seen_before: false,
+                saw_before: false,
                 needed: Instant::now(),
                 version: self.version,
             };
@@ -609,10 +618,11 @@ impl TextureSet {
     }
 
     /// Somebody sees the texture, and there it has room for this many texels each way. Say it for every place, and
-    /// the largest counts. Then call [`settle`](Self::settle).
-    pub fn see(&mut self, id: CookId, texels: f32) {
+    /// the largest counts. What is before the camera somewhere is loaded first. Then call [`settle`](Self::settle).
+    pub fn see(&mut self, id: CookId, texels: f32, is_before: bool) {
         if let Some(entry) = self.entries.get_mut(&id) {
             entry.seen = entry.seen.max(texels);
+            entry.seen_before |= is_before;
         }
     }
 
@@ -649,6 +659,7 @@ impl TextureSet {
         let mut on_the_way = 0;
         for (id, entry) in &mut self.entries {
             entry.saw = std::mem::take(&mut entry.seen);
+            entry.saw_before = std::mem::take(&mut entry.seen_before);
             let wanted = fits(entry.saw / coarser, entry.most);
             on_the_way += usize::from(entry.coming.is_some());
             let Some(place) = entry.place.filter(|_| entry.painted.is_none()) else { continue };
@@ -659,16 +670,20 @@ impl TextureSet {
                 continue;
             }
             if wanted > place.size() {
-                changes.push((SIZES[wanted] / SIZES[place.size()], *id, wanted));
+                let first = if entry.saw_before { 2 } else { 1 };
+                changes.push((first, SIZES[wanted] / SIZES[place.size()], entry.saw, *id, wanted));
             } else if wanted < place.size() && (full || now.duration_since(entry.needed) > PATIENCE) {
                 // Down first, because that makes room.
-                changes.push((u32::MAX, *id, wanted));
+                changes.push((3, 0, entry.saw, *id, wanted));
             } else if self.arrays[place.array()].is_loose(place.layer(), place.size(), self.most_layers) {
-                changes.push((0, *id, place.size()));
+                changes.push((0, 0, entry.saw, *id, place.size()));
             }
         }
-        changes.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        for (_, id, size) in changes.into_iter().take((CHANGES * self.haste).saturating_sub(on_the_way)) {
+        // Then what is before the camera, and of that what is the most levels away from what it has to be.
+        changes.sort_unstable_by(|a, b| {
+            (b.0, b.1).cmp(&(a.0, a.1)).then(b.2.total_cmp(&a.2)).then(a.3.cmp(&b.3))
+        });
+        for (.., id, size) in changes.into_iter().take((CHANGES * self.haste).saturating_sub(on_the_way)) {
             let Some((kind, old)) =
                 self.entries.get(&id).and_then(|entry| Some((entry.file.kind, entry.place?.size())))
             else {
@@ -690,8 +705,11 @@ impl TextureSet {
                 self.waiting.push_back(id);
             }
         }
-        // What isn't there at all comes first, and of that what is seen largest.
-        let rank = |id: &CookId| self.entries.get(id).map_or((false, 0.0), |entry| (entry.is_awaited(), entry.saw));
+        // What isn't there at all comes first, of that what is before the camera, and of that what is seen largest.
+        let rank = |id: &CookId| {
+            let first = |entry: &Entry| ((entry.is_awaited(), entry.saw_before), entry.saw);
+            self.entries.get(id).map_or(((false, false), 0.0), first)
+        };
         self.waiting.make_contiguous().sort_by(|a, b| {
             let (a, b) = (rank(a), rank(b));
             b.0.cmp(&a.0).then(b.1.total_cmp(&a.1))

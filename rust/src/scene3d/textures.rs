@@ -394,14 +394,15 @@ impl TextureTable {
         }
     }
 
-    /// Somebody sees it with this many texels each way, if it had them. After all of them comes [`settle`](Self::settle).
-    pub fn see(&mut self, texture: TextureUse, texels: f32) {
+    /// Somebody sees it with this many texels each way, if it had them, before the camera or only near it. After all of
+    /// them comes [`settle`](Self::settle).
+    pub fn see(&mut self, texture: TextureUse, texels: f32, is_before: bool) {
         let Some(set) = &mut self.set else { return };
         match texture {
-            TextureUse::File(id) => set.see(id, texels),
+            TextureUse::File(id) => set.see(id, texels, is_before),
             TextureUse::Named(at) => {
                 let named = &self.named[at as usize];
-                [named.current, named.next].into_iter().flatten().for_each(|id| set.see(id, texels));
+                [named.current, named.next].into_iter().flatten().for_each(|id| set.see(id, texels, is_before));
             }
         }
     }
