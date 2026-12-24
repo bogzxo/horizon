@@ -21,7 +21,7 @@ use crate::capture::{both_sides, view_slots};
 use crate::frame::{ArgsStep, FrameContext, Occlusion};
 use crate::pass::*;
 use crate::resources::{Gpu, HZB_FORMAT, SceneResources, Target, ViewResources, storage_buffer, uniform_buffer};
-use crate::shaders::{ARGS, COMMON, CULL, HZB};
+use crate::shaders::{ARGS, COMMON, CULL, DETAIL, HZB};
 use crate::view::{JITTER_FRAMES, is_jittered};
 use crate::{HardwareRaster, View3D};
 
@@ -48,7 +48,7 @@ pub const PASSES: &[PassDesc] = &[
         // The second pass is dispatched by `GpuFrameArgs::occluded_instances`.
         kind: PassKind::Compute,
         max_storage: 5,
-        shader: &[COMMON, CAMERA, CULL],
+        shader: &[COMMON, CAMERA, DETAIL, CULL],
         groups: &[VIEW, &[storage(0, C), storage(1, C)], &[storage_mut(0, C), storage_mut(2, C), storage_mut(3, C)]],
     },
     PassDesc {
@@ -56,7 +56,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::IndirectCompute,
         max_storage: 7,
-        shader: &[COMMON, CAMERA, CULL],
+        shader: &[COMMON, CAMERA, DETAIL, CULL],
         groups: &[
             VIEW,
             &[storage(0, C), storage(1, C), storage(2, C)],
@@ -68,7 +68,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::IndirectCompute,
         max_storage: 8,
-        shader: &[COMMON, CAMERA, CULL],
+        shader: &[COMMON, CAMERA, DETAIL, CULL],
         groups: &[
             VIEW,
             &[storage(0, C), storage(3, C), storage_mut(4, C)],

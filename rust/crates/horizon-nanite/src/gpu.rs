@@ -12,8 +12,9 @@ pub struct GpuView {
     pub viewport: [f32; 4], pub jitter: [f32; 4],
     pub hzb_size: [u32; 2], pub hzb_mips: u32, pub flags: u32,
     pub frame: u32, pub instance_count: u32, pub page_capacity: u32, pub sw_max_px: f32,
-    /// Beyond the distance 1 / x the allowed error grows with the distance. 0 for the same error everywhere. y is 1
-    /// where `instance_coarser` counts. z and w say how strong the wind of `wind` and of `wind_before` can get, 0 for none.
+    /// Beyond the distance 1 / x the allowed error grows with the distance. 0 for the same error everywhere. y is
+    /// 0 where `instance_coarser` doesn't count, and otherwise 1 and the part of the error over which two levels of bricks
+    /// are mixed. z and w say how strong the wind of `wind` and of `wind_before` can get, 0 for none.
     pub detail: [f32; 4],
     /// The wind of this frame and of the last one, as `horizon-render3d` makes and `wind.wgsl` reads it.
     pub wind: [[i32; 4]; 64], pub wind_before: [[i32; 4]; 64],
@@ -246,6 +247,8 @@ pub const BIN_SOFTWARE: u32 = 2;
 pub const CLUSTER_MASKED: u32 = 1 << 8;
 /// Bit 9 of `GpuClusterHeader::layout_bits`: the triangles stand for bricks, see [`brick`](crate::brick).
 pub const CLUSTER_BRICKS: u32 = 1 << 9;
+/// Bit 13 of `GpuClusterHeader::layout_bits`: the level below this one is made of bricks too, so the two can be mixed.
+pub const CLUSTER_FADES: u32 = 1 << 13;
 /// Bit 31 of `GpuBvhChild::child`: the child is a group of clusters and not a node.
 pub const BVH_LEAF: u32 = 1 << 31;
 

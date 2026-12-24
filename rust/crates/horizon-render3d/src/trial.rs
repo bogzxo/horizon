@@ -105,9 +105,16 @@ pub static LAMP_CONTACT: Switch = Switch::new(
     1.0,
     "TRIAL_LAMP_CONTACT",
 );
+pub static FADE: Switch = Switch::new(
+    "fade",
+    "Far plants go over from one level of detail to the next while its error grows by this part. 0 changes at once",
+    [0.0, 0.5, 0.05],
+    0.25,
+    "",
+);
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 10] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT];
+pub static ALL: [&Switch; 11] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &FADE];
 
 /// Goes up with each change after which shaders have to be compiled again.
 static SHADERS: AtomicU32 = AtomicU32::new(0);

@@ -10,7 +10,7 @@ use crate::pass::*;
 use crate::raster::geometry_bindings;
 use crate::raster::hardware::{MASKED_MAPS, MASKED_MATERIALS, depth_state};
 use crate::resources::{Gpu, SceneResources, ViewResources};
-use crate::shaders::{COMMON, CULL, GEOMETRY, RASTER, RESOLVE, SHADOW, TYPES, WIND};
+use crate::shaders::{COMMON, CULL, DETAIL, GEOMETRY, RASTER, RESOLVE, SHADOW, TYPES, WIND};
 
 const C: ShaderStages = ShaderStages::COMPUTE;
 const V: ShaderStages = ShaderStages::VERTEX;
@@ -23,7 +23,7 @@ const CASTERS: &[&str] = &[COMMON, VIEWS, STORE, include_str!("casters.wgsl")];
 const GROUPED: &[&str] = &[COMMON, VIEWS, STORE, include_str!("groups.wgsl")];
 const SWAYS: &[&str] = &[COMMON, GEOMETRY, VIEWS, STORE, include_str!("sways.wgsl")];
 /// The culling shader with the views of the lights where the camera would be.
-const CULLING: &[&str] = &[COMMON, VIEWS, include_str!("lights.wgsl"), CULL, STORE, include_str!("instances.wgsl")];
+const CULLING: &[&str] = &[COMMON, VIEWS, include_str!("lights.wgsl"), DETAIL, CULL, STORE, include_str!("instances.wgsl")];
 const DRAWING: &[&str] = &[COMMON, TYPES, GEOMETRY, WIND, RASTER, RESOLVE, VIEWS, STORE, include_str!("draw.wgsl")];
 
 const fn page_views(stages: ShaderStages) -> BindGroupLayoutEntry {

@@ -960,6 +960,7 @@ fn a_rectangle_is_occluded_only_if_every_pixel_is_nearer() {
         shader: &[
             COMMON,
             CAMERA,
+            DETAIL,
             CULL,
             "@group(3) @binding(0) var<storage, read> boxes: array<array<vec4<f32>, 2>>;
              @group(3) @binding(1) var<storage, read_write> answers: array<u32>;

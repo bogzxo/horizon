@@ -16,6 +16,8 @@ pub fn compose(modules: &[&str]) -> String {
 
 pub const COMMON: &str = include_str!("wgsl/common.wgsl");
 pub const TYPES: &str = include_str!("wgsl/types.wgsl");
+/// Goes in front of `CULL` and of `BRICK`.
+pub const DETAIL: &str = include_str!("wgsl/detail.wgsl");
 pub const CULL: &str = include_str!("wgsl/cull.wgsl");
 pub const ARGS: &str = include_str!("wgsl/args.wgsl");
 pub const HZB: &str = include_str!("wgsl/hzb.wgsl");

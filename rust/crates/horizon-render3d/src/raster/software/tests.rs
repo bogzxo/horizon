@@ -430,11 +430,8 @@ fn software_equals_hardware_except_at_edges() {
     });
 }
 
-/// A bush of loose leaves whose far levels are bricks, from the distance where a cell is as large as a pixel. It has to
-/// cover about as much as its leaves do, whatever way it is turned, and stretched or mirrored too.
-#[test]
-#[ignore = "needs a GPU with mesh shaders"]
-fn bricks_cover_what_the_leaves_cover() {
+/// A ball of loose leaves whose far levels are bricks.
+fn bush() -> NaniteMesh {
     use horizon_nanite::mesh3d::{MaterialSlot, RasterClass, TriMesh};
     let mut random = Random(12);
     let slots = vec![MaterialSlot { name: "Leaves".into(), raster: RasterClass::Masked }];
@@ -452,7 +449,15 @@ fn bricks_cover_what_the_leaves_cover() {
         mesh.triangle_slots.extend([0, 0]);
     }
     let cooked = horizon_nanite::cook(&mesh, &Default::default(), &horizon_nanite::SerialJobs).unwrap();
-    let cooked = horizon_nanite::brick::far(&mesh, cooked, &|_, _| true).unwrap();
+    horizon_nanite::brick::far(&mesh, cooked, &|_, _| true).unwrap()
+}
+
+/// The bush from the distance where a cell is as large as a pixel. It has to cover about as much as its leaves do, whatever
+/// way it is turned, and stretched or mirrored too.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn bricks_cover_what_the_leaves_cover() {
+    let cooked = bush();
     let leaves: Vec<u32> = (0u32..).zip(&cooked.clusters).filter(|(_, c)| c.self_error <= 0.0).map(|(i, _)| i).collect();
     let mut cells: Vec<f32> = (cooked.clusters.iter())
         .filter(|c| c.layout_bits & CLUSTER_BRICKS != 0 && c.self_error < 0.1)
@@ -460,6 +465,8 @@ fn bricks_cover_what_the_leaves_cover() {
         .collect();
     cells.dedup();
     assert!(!cells.is_empty(), "the bush has bricks");
+    // The clusters shown here are those of one level, also where a frame would mix two.
+    crate::trial::FADE.set(0.0);
     Bench::each("bricks_cover_what_the_leaves_cover", |mut bench| {
         let turned = |x, y| Quat::from_rotation_y(x) * Quat::from_rotation_x(y);
         let places = [
@@ -498,6 +505,47 @@ fn bricks_cover_what_the_leaves_cover() {
             }
         }
     });
+}
+
+/// Two levels of bricks that share the pixels between them leave no more holes than one of them alone, and near the ends
+/// of the change nearly all pixels are of the level that goes on alone.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn two_levels_of_bricks_share_the_pixels() {
+    let cooked = bush();
+    let bricks = |cell: f32| (0u32..).zip(&cooked.clusters).filter(move |(_, c)| c.layout_bits & CLUSTER_BRICKS != 0 && c.self_error == cell);
+    let coarse = cooked.clusters.iter().filter(|c| c.layout_bits & CLUSTER_FADES != 0).map(|c| c.self_error).fold(f32::MAX, f32::min);
+    let fine = cooked.clusters.iter().filter(|c| c.layout_bits & CLUSTER_BRICKS != 0).map(|c| c.self_error).fold(f32::MAX, f32::min);
+    assert!(fine < coarse && coarse < f32::MAX, "the bush has two levels of bricks");
+    let sphere = bricks(coarse).next().unwrap().1.lod_sphere;
+    let fade = crate::trial::FADE.usual;
+    Bench::each("two_levels_of_bricks_share_the_pixels", |mut bench| {
+        let view = View3D { extent: [640, 360], ..Default::default() };
+        // How far through the change it is, from the coarser level to the finer one.
+        for through in [0.0, 0.1, 0.5, 0.9, 1.0] {
+            let away = coarse * uniform_of(&view).lod_scale / (1.0 + fade * through) + sphere[3];
+            let place = Vec3::NEG_Z * away - Vec3::new(sphere[0], sphere[1], sphere[2]);
+            let mut draw = |(cells, fade): (&[f32], f32)| {
+                crate::trial::FADE.set(fade);
+                let mut scene = Scene::of(&cooked);
+                let bush = scene.place(place, Quat::IDENTITY, Vec3::ONE);
+                cells.iter().flat_map(|cell| bricks(*cell)).for_each(|(cluster, _)| _ = scene.show(BIN_OPAQUE, bush, cluster));
+                let lists = Lists::hardware(scene).pick(|_, _| true);
+                let mut loaded = bench.load(&lists, HardwareRaster::VertexPulling);
+                bench.tiers().map(|tier| bench.draw(&mut loaded, &view, tier).covered() as f32).collect::<Vec<_>>()
+            };
+            let [both, other, coarser, finer] =
+                [(&[coarse, fine][..], fade), (&[fine], fade), (&[coarse], 0.0), (&[fine], 0.0)].map(&mut draw);
+            for tier in 0..both.len() {
+                let [both, other, coarser, finer] = [&both, &other, &coarser, &finer].map(|of| of[tier]);
+                println!("{through}: {both} px, {other} of the finer level, alone they have {coarser} and {finer}");
+                let whole = coarser + (finer - coarser) * through;
+                assert!((0.95..1.05).contains(&(both / whole)), "{both} of {whole}");
+                assert!((other / finer - through).abs() < 0.05, "{other} of {finer} at {through}");
+            }
+        }
+    });
+    crate::trial::FADE.set(fade);
 }
 
 /// A wavy ground in clusters that share their borders. Every pixel sees it, and neighbours are in different

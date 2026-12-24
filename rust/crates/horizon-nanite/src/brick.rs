@@ -26,7 +26,7 @@ use crate::bvh::{self, Item, enclose_boxes};
 use crate::cluster::morton;
 use crate::dag::enclose;
 use crate::format::parents_of;
-use crate::gpu::{CLUSTER_BRICKS, GpuBvhChild, GpuClusterHeader, HMeshPage, NONE, PAGE_WORDS, bvh_leaf};
+use crate::gpu::{CLUSTER_BRICKS, CLUSTER_FADES, GpuBvhChild, GpuClusterHeader, HMeshPage, NONE, PAGE_WORDS, bvh_leaf};
 pub use crate::payload::BRICK_TRIANGLES;
 use crate::payload::{GRID_MAX, PayloadTriangle, PayloadVertex, brick_cluster_words, vertex_layout, write_cluster};
 use crate::{CookError, NaniteMesh, ROOT_ERROR};
@@ -124,7 +124,7 @@ struct Level {
 }
 
 /// Raise it when other bricks are made of the same mesh, so that caches make theirs anew.
-pub const BRICK_VERSION: u32 = 8;
+pub const BRICK_VERSION: u32 = 9;
 
 /// Says whether a material slot covers a place of its UV, or has a hole there.
 pub type Covers<'a> = &'a dyn Fn(u8, Vec2) -> bool;
@@ -862,6 +862,7 @@ fn join(cooked: NaniteMesh, levels: &[Level], finest: f32, colors: bool) -> Resu
     for (number, level) in levels.iter().enumerate() {
         let start = clusters.len();
         let parent_error = if number == 0 { ROOT_ERROR } else { levels[number - 1].cell };
+        let fades = if number + 1 < levels.len() { CLUSTER_FADES } else { 0 };
         for bricks in level.bricks.chunks(BRICKS * SET) {
             let made: Vec<Made> = bricks.chunks(BRICKS).map(|b| make(&cooked, level.cell, b, colors)).collect();
             let size: usize = made.iter().map(|m| m.words.len()).sum();
@@ -881,6 +882,7 @@ fn join(cooked: NaniteMesh, levels: &[Level], finest: f32, colors: bool) -> Resu
                     data_offset: used[page] as u32,
                     counts: [header.counts[0], header.counts[1], 255 - number as u8, 0],
                     group: sets.len() as u32 - 1,
+                    layout_bits: header.layout_bits | fades,
                     ..header
                 });
                 used[page] += words.len();
