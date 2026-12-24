@@ -430,7 +430,14 @@ impl Kitchen {
 
     /// A mask of ground, as it is in its file.
     pub fn mask(&self, path: &AssetPath, live: &Live) -> Result<GroundPaint, CookFailure> {
-        let (_, name, bytes) = self.main_file(path, live)?;
+        let (name, bytes) = match self.main_file(path, live) {
+            Ok((_, name, bytes)) => (name, bytes),
+            // A finished game has it among the cooked files.
+            Err(why) => {
+                let shipped = shipped::read(&self.root.join(CACHE_DIRECTORY).join(shipped_mask(path)));
+                (path.as_str().to_owned(), shipped.map_err(|_| why)?)
+            }
+        };
         GroundPaint::read(&bytes, glam::Vec2::ONE).map_err(|why| cache::file_failure(Path::new(&name), why))
     }
 
@@ -891,6 +898,11 @@ fn shared_cache() -> Option<(PathBuf, &'static str)> {
         }
         None => Some((PlatformPaths::cache("Horizon").ok()?, "nanite")),
     }
+}
+
+/// What the mask of a ground is called among the cooked files of a finished game, which reads it as it is.
+pub(crate) fn shipped_mask(path: &AssetPath) -> String {
+    format!("mask-{}.png", Key::new("mask").part(path.as_str().as_bytes()).finish())
 }
 
 /// What a mesh is called when it is cooked with these options.

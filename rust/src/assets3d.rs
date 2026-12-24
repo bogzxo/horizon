@@ -43,6 +43,8 @@ mod shipped;
 mod texture;
 mod texture_set;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use kitchen::shipped_mask;
 pub use mend::Mender;
 pub use service::{CookService, CookStats};
 #[cfg(not(target_arch = "wasm32"))]

@@ -43,7 +43,7 @@ struct Wanted {
     models: BTreeSet<(AssetPath, Option<PlantSway>)>,
     blocks: Vec<MeshSource>,
     textures: Vec<(TextureSource, TextureKind)>,
-    /// Masks of ground, whose files the game reads itself.
+    /// Masks of ground, which the game also reads as they are, to know what somebody stands on.
     masks: BTreeSet<AssetPath>,
     /// What the light of the scenes' light probes is kept under.
     light: Vec<Vec<u8>>,
@@ -198,9 +198,11 @@ pub fn cook_game(
             Ok(texture) => {
                 keep(&texture);
                 index.add_texture(&source, kind, &texture);
-                if let TextureSource::File(path) = &source
-                    && !wanted.masks.contains(path)
-                {
+                if let TextureSource::File(path) = &source {
+                    if wanted.masks.contains(path) {
+                        let file = format!("{CACHE_DIRECTORY}/{}", crate::assets3d::shipped_mask(path));
+                        game.files.insert(file, root.join(path.as_str()));
+                    }
                     game.replaced.insert(path.as_str().to_owned());
                 }
             }
@@ -302,6 +304,7 @@ fn read_documents(root: &Path, documents: &[String], problems: &mut Vec<String>)
 mod tests {
     use super::*;
     use crate::assets3d::MeshSource;
+    use crate::components3d::GroundPart3D;
     use crate::core::threading::WorkScheduler;
     use crate::render3d::nanite::PlantKind;
     use crate::render3d::nanite::gpu::CLUSTER_SWAYS;
@@ -321,6 +324,12 @@ entity Hall {
   },
   entity Bush { NaniteMesh3D mesh { asset: "models/chair.obj", wind: bush, sway: 1.5 } },
   entity Lamp { at: (1, 2, 1), OmniLight3D light { range: 5 } },
+  entity Yard {
+    PrototypeBlock3D block { shape: box, size: (9, 1, 9) },
+    Ground3D ground { mask: "models/mask.png", size: (9, 9) },
+    GroundLayer3D earth { height_map: "models/wood.png" },
+    GroundLayer3D grass { paint: green, base_color_map: "models/wood.png" }
+  },
   entity Light { LightProbeVolume3D probes { size: (9, 3, 9) } },
   entity Dark { at: (40, 0, 0), LightProbeVolume3D probes { size: (9, 3, 9) } }
 }
@@ -358,6 +367,7 @@ entity Hall {
         std::fs::write(place("scenes/Hall.scene.hor"), SCENE).unwrap();
         std::fs::write(place("models/chair.obj"), CHAIR).unwrap();
         image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 90, 30, 255])).save(place("models/wood.png")).unwrap();
+        image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 255, 0, 255])).save(place("models/mask.png")).unwrap();
         let mut service = CookService::new(project.path(), WorkScheduler::new(2));
         let documents = ["scenes/Hall.scene.hor".to_owned()];
         assert!(cook_game(&documents, &mut service, &mut |_, _| false).is_none(), "it can be stopped");
@@ -367,7 +377,7 @@ entity Hall {
         service.light().unwrap().save(&light[0], vec![7]);
         let game = cook_game(&documents, &mut service, &mut |_, _| true).unwrap();
         assert_eq!(game.problems, Vec::<String>::new());
-        assert_eq!(game.replaced.iter().collect::<Vec<_>>(), ["models/chair.obj", "models/wood.png"]);
+        assert_eq!(game.replaced.iter().collect::<Vec<_>>(), ["models/chair.obj", "models/mask.png", "models/wood.png"]);
 
         // The computer of a player has only what the game brought.
         let player = Folder::new("player");
@@ -402,10 +412,28 @@ entity Hall {
         let wood = service.request_texture(wood, TextureKind::Color);
         let wood = wait(|| service.texture_state(wood), &mut || true).unwrap().unwrap();
         assert!(!wood.load_bc7().unwrap().mips.is_empty());
+        let heights = GroundLayer3D { height_map: AssetPath::new("models/wood.png"), ..Default::default() }.surface_map();
+        let heights = service.request_texture(heights.unwrap(), TextureKind::Data);
+        assert!(wait(|| service.texture_state(heights), &mut || true).unwrap().is_ok());
+        // Who stands on the ground learns on what, though the picture itself didn't come along.
+        let mut world = World::new();
+        let yard = world.spawn("Yard");
+        world.add(yard, Ground3D { mask: AssetPath::new("models/mask.png"), ..Default::default() });
+        world.add(yard, GroundLayer3D { paint: GroundPart3D::Green, ..Default::default() });
+        let started = std::time::Instant::now();
+        let under = loop {
+            service.provide_collisions(&mut world);
+            if let Some(under) = Ground3D::under(&world, yard, glam::Vec3::X) {
+                break under;
+            }
+            assert!(started.elapsed() < Duration::from_secs(20), "the mask isn't there");
+            std::thread::sleep(Duration::from_millis(2));
+        };
+        assert_eq!(under.part, GroundPart3D::Green);
         let mut floor = Wanted::default();
         let text = &documents[..];
         floor.blocks.extend(read_documents(project.path(), text, &mut vec![]).blocks);
-        assert_eq!(floor.blocks.len(), 2);
+        assert_eq!(floor.blocks.len(), 3);
         for mut block in floor.blocks {
             if let MeshSource::Cut(wall) = &mut block {
                 // As another processor may work it out. It is another mesh, and only the list knows that it is as good.
