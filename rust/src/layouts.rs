@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use horizon_scene::{ComponentId, EntityId, Holders, World};
-use horizon_ui::layout_script::{LayoutDocument, LayoutScope, LayoutTree, Reading};
+use horizon_ui::layout_script::{LayoutDocument, LayoutScope, LayoutTree, Reading, Said};
 
 use crate::assets2d::SceneAssets;
 use crate::components2d::CanvasLayer;
@@ -30,6 +30,8 @@ pub struct SceneLayouts {
     played: bool,
     /// Whether there may be other layers than those known.
     look: bool,
+    /// What was pressed and changed in them since the scripts were told.
+    said: Vec<Said>,
 }
 
 struct Layer {
@@ -71,6 +73,20 @@ impl SceneLayouts {
             let tree = layer.tree.as_ref()?;
             Some(ShownLayout { layer: layer.id, path: &layer.path, tree, revision: layer.revision })
         })
+    }
+
+    /// Somebody pressed or changed something in a layout. The scripts hear of it in their next tick.
+    pub(crate) fn hear(world: &mut World, said: Vec<Said>) {
+        let layouts = world.resources.get_or_default::<Self>();
+        // Without scripts nobody ever asks.
+        if layouts.played {
+            layouts.said.extend(said);
+        }
+    }
+
+    /// What was pressed and changed since this was asked last, for the input of a tick.
+    pub fn take_said(world: &mut World) -> Vec<Said> {
+        world.resources.get_mut::<Self>().map(|layouts| std::mem::take(&mut layouts.said)).unwrap_or_default()
     }
 
     /// Says that scripts run in this world. Until the first of them did, a layout that reads the game isn't shown.

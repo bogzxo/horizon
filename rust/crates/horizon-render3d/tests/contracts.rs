@@ -251,9 +251,21 @@ fn check_bindings(pass: &PassDesc, module: &naga::Module, info: &naga::valid::Fu
 /// of the plan has the reasons.
 #[test]
 fn every_loop_of_our_own_shaders_is_known_to_end() {
-    const MAKERS: [&str; 6] =
-        ["cull/mod.rs", "gi/mod.rs", "light/mod.rs", "raster/hardware.rs", "raster/merge.rs", "raster/software.rs"];
-    const LOOPS: [&str; 35] = [
+    const MAKERS: [&str; 12] = [
+        "cull/mod.rs",
+        "gi/mod.rs",
+        "glass/mod.rs",
+        "light/mod.rs",
+        "material/mod.rs",
+        "post/mod.rs",
+        "probe/mod.rs",
+        "raster/hardware.rs",
+        "raster/merge.rs",
+        "raster/software.rs",
+        "shadow/passes.rs",
+        "trial.rs",
+    ];
+    const LOOPS: [&str; 88] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -302,6 +314,72 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var at = index; at < count; at += 64u) {",
         "for (var i = 1u; i < 64u; i++) {",
         "for (var word = 0u; word < 24u; word++) {",
+        // Taps, neighbours, layers and digits, in a fixed number.
+        "for (var i = 0; i < 4; i++) {",
+        "for (var i = 0u; i < 4u && z <= 0.0; i++) {",
+        "for (var i = 1u; i < 4u; i++) {",
+        "for (var i = 0u; i < 2u; i++) {",
+        "for (var i = 0; i < 9; i++) {",
+        "for (var k = 0u; k < 5u; k++) {",
+        "for (var x = 0u; x < 3u; x++) {",
+        "for (var y = 0u; y < 3u; y++) {",
+        "for (var part = 0u; part < 4u; part++) {",
+        "for (var i = 0u; i < min(power, 9u); i++) {",
+        "while digits < 9u && value >= ten_to(digits) {",
+        // Bins, slices, steps of a ray and rows of cells, which are constants.
+        "for (var i = 0u; i < BINS; i++) {",
+        "for (var slice = 0u; slice < SLICES; slice++) {",
+        "for (var i = 0u; i < STEPS; i++) {",
+        "for (var i = 0u; i < TRACE_STEPS; i++) {",
+        "for (var word = 0u; word < CELL_WORDS; word++) {",
+        "for (var round = 0u; round < CELLS; round++) {",
+        // The 64 invocations of a group share a fixed number of texels.
+        "for (var i = index; i < 100u; i += 64u) {",
+        "for (var i = index; i < 144u; i += 64u) {",
+        "for (var i = index; i < 96u; i += 64u) {",
+        // The loop cuts the count to the length of the array itself.
+        "for (var i = 0u; i < min(probe_volumes.count, 16u) && rest > 0.001; i++) {",
+        "for (var i = 0u; i < min(reflection_boxes.count, 16u) && rest > 0.001; i++) {",
+        "for (; count < min(textureNumLayers(glass_depth), 4u); count++) {",
+        // Down from the count of the line above.
+        "for (var i = count; i > 0u; i--) {",
+        // From here on those of the shadow pages. `touched`, `all_of` and `pages_around` cut both ends to the view, and a
+        // key has 5 bits for each.
+        "for (var row = found.lo.y; row <= found.hi.y; row++) {",
+        "for (var column = found.lo.x; column <= found.hi.x; column++) {",
+        "for (var row = around.y; row <= around.w; row++) {",
+        "for (var row = (key >> 10u) & 31u; row <= (key & 31u); row++) {",
+        // Two rows, and one more at each end where the levels were drawn for different directions.
+        "for (var below = 2 * i32(row) - inside.y - reach; below <= 2 * i32(row) - inside.y + 1 + reach; below++) {",
+        // Goes up by one in each round, and stops at the room there is.
+        "while rest != 0u && at < MOST_SLOTS {",
+        // Halves the ranges until one is left.
+        "while hi - lo > 1u {",
+        // The renderer writes these counts: the lights of a frame, and one or six views for each.
+        "for (var i = local; i < shadows.light_count; i += 64u) {",
+        "for (var i = 0u; i < light.count; i++) {",
+        // The corners of a triangle that is cut to a page, at most eight.
+        "for (var i = 0u; i < count; i++) {",
+        // Constants.
+        "for (var i = 0u; i < 3u; i++) {",
+        "for (var e = 0u; e < 4u; e++) {",
+        "for (var row = 0u; row < 3u; row++) {",
+        "for (var column = 0u; column < 4u; column++) {",
+        "for (var i = 0u; i < 18u; i++) {",
+        "for (var i = 1u; i < GROUP; i++) {",
+        "for (var i = 0u; i < PRIORITIES; i++) {",
+        "for (var i = 0u; i < BUCKETS; i++) {",
+        "for (var i = 0u; i < RANKS; i++) {",
+        "for (var i = 0u; i < MOST_SLOTS / 32u; i++) {",
+        "for (var word = 0u; word < AIM_WORDS; word++) {",
+        "for (var word = 0u; word < 8u",
+        "for (var bin = 0u; bin < 4u; bin++) {",
+        "for (var bin = 2u; bin < 4u; bin++) {",
+        "for (var list = 0u; list < 4u; list++) {",
+        "for (var level = 0u; level < levels; level++) {",
+        "for (var level = 1u; level < LEVELS; level++) {",
+        "for (var level = first; level < LOCAL_LEVELS; level++) {",
+        "for (var round = 0u; round < select(1u, 2u, shadows.spare_level != NO_LEVEL); round++) {",
     ];
     fn callers(folder: &std::path::Path, root: &std::path::Path, found: &mut Vec<String>) {
         for entry in std::fs::read_dir(folder).unwrap() {
@@ -309,7 +387,8 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
             if path.is_dir() {
                 callers(&path, root, found);
             } else if path.extension().is_some_and(|e| e == "rs")
-                && std::fs::read_to_string(&path).unwrap().contains("own_shader(")
+                && let text = std::fs::read_to_string(&path).unwrap()
+                && (text.contains("own_shader(") || text.contains("our_module("))
             {
                 found.push(path.strip_prefix(root).unwrap().to_string_lossy().replace('\\', "/"));
             }
@@ -321,9 +400,11 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
     found.sort();
     assert_eq!(found, MAKERS);
 
-    use horizon_render3d::{cull, gi, light, raster};
+    use horizon_render3d::{cull, gi, glass, light, material, post, probe, raster, shadow};
     let of_raster = [raster::mesh::PASSES, raster::vertex::PASSES, raster::software::PASSES, raster::merge::PASSES];
-    let passes = [cull::PASSES, gi::PASSES, light::PASSES].into_iter().chain(of_raster);
+    // Those of the reflections that come after the first four fill the boxes, and they keep their counters.
+    let of_the_rest = [glass::PASSES, material::PASSES, post::PASSES, probe::PASSES.split_at(4).0, shadow::PASSES];
+    let passes = [cull::PASSES, gi::PASSES, light::PASSES].into_iter().chain(of_raster).chain(of_the_rest);
     let mut seen = [false; LOOPS.len()];
     for pass in passes.flatten() {
         let lines: Vec<_> = pass.shader.iter().flat_map(|part| part.lines()).collect();

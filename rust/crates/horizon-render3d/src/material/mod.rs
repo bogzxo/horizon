@@ -253,7 +253,7 @@ impl Material {
     fn with_sun(gpu: &Gpu, sun: bool) -> Self {
         let module = |label, pass: usize| {
             let source = wgpu::ShaderSource::Wgsl(PASSES[pass].source().into());
-            gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(label), source })
+            crate::trial::our_module(&gpu.device, wgpu::ShaderModuleDescriptor { label: Some(label), source })
         };
         let (classify, shade) = (module("classify.wgsl", CLASSIFY_PASS), module("shade.wgsl", SHADE_PASS));
         let ground = module("ground.wgsl", GROUND_PASS);

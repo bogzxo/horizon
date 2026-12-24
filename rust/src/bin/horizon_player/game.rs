@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use horizon::EngineConfig;
 #[cfg(feature = "scripting")]
-use horizon::{SceneTransition, input::{Key, MouseButton}};
+use horizon::{SceneTransition, input::{Key, MouseButton}, layouts::SceneLayouts};
 use horizon::assets2d::{Assets2D, Registry, SceneAssets, SceneSpec, project_layers};
 use horizon::content::{ContentSource, ContentStore};
 use horizon::core::Color;
@@ -411,13 +411,16 @@ impl Scene2DApp for Player {
             if host.is_stopped() && !self.go_on(&mut host, ctx) {
                 return;
             }
+            // What is pressed while the game stands still is lost, as it is with keys.
+            let said = SceneLayouts::take_said(ctx.world);
             if host.time_travel_status().paused || host.fault().is_some() {
                 return;
             }
-            let input = match &mut self.input_binder {
+            let mut input = match &mut self.input_binder {
                 Some(binder) => binder.take_tick_input_for(ctx.input, dt),
                 None => TickInput::default(),
             };
+            input.said = said;
             if let Err(fault) = host.begin_tick(ctx.world, &input) {
                 return self.fault(fault);
             }

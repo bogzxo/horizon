@@ -54,6 +54,13 @@ impl CanvasLayers {
         }
         for layer in &mut self.0 {
             ctx.update_ui(&mut layer.ui, dt);
+            let actions: Vec<_> = layer.ui.drain_actions().collect();
+            let Some(view) = &layer.view else { continue };
+            let said: Vec<_> =
+                actions.iter().flat_map(|(widget, action)| view.said(&layer.ui, *widget, action)).collect();
+            if !said.is_empty() {
+                SceneLayouts::hear(ctx.world, said);
+            }
         }
     }
 

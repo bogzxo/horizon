@@ -96,7 +96,8 @@ fn pane_direct(p: Point, least: f32) -> vec3<f32> {
             sum += light;
         }
     }
-    let words = (froxel.light_count + 31u) / 32u;
+    // A froxel has 32 words, one bit for each light there can be.
+    let words = min((froxel.light_count + 31u) / 32u, 32u);
     if words == 0u { return sum; }
     let clear = all(p.lit.diffuse <= vec3<f32>(0.0));
     let first = froxel_of(p.position) * 32u;

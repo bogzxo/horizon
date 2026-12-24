@@ -53,7 +53,7 @@ pub use scripted::{
     Callback, HostKinds, KeyChord, KindRequest, LayoutOptions, RuntimeOwner, ScriptOwner,
     ScriptedLayout, SharedOwner, read,
 };
-pub use view::LayoutView;
+pub use view::{LayoutView, Said};
 pub use widgets::{Breadcrumbs, Ink as LayoutInk, RegionImage, Styled as LayoutStyled};
 
 const MAX_INCLUDE_DEPTH: usize = 32;

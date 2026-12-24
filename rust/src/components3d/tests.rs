@@ -305,6 +305,7 @@ fn grid(n: u32) -> CollisionMesh {
                 [[a, c, b], [b, c, d]]
             })
             .collect(),
+        ..Default::default()
     }
 }
 
@@ -720,6 +721,7 @@ fn no_shape_is_forgotten_when_something_changes() {
     let mesh = |size: f32| CollisionMesh {
         positions: vec![[0.0; 3], [size, 0.0, 0.0], [0.0, 0.0, size]],
         indices: vec![[0, 1, 2]],
+        ..Default::default()
     };
     let assets = ["tree.glb", "rock.glb"].map(AssetPath::new);
     provide_collision(&mut world, &assets[0], &mesh(1.0));

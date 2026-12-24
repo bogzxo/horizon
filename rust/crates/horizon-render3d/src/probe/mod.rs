@@ -140,10 +140,8 @@ impl Kit {
     fn new(gpu: &Gpu) -> Self {
         let stage = |pass: &PassDesc| {
             let layouts = pass.bind_group_layouts(&gpu.device);
-            let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(pass.entry),
-                source: wgpu::ShaderSource::Wgsl(pass.source().into()),
-            });
+            let source = wgpu::ShaderSource::Wgsl(pass.source().into());
+            let module = crate::trial::our_module(&gpu.device, wgpu::ShaderModuleDescriptor { label: Some(pass.entry), source });
             let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(pass.entry),
                 layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),

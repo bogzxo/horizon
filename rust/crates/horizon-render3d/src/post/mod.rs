@@ -142,10 +142,8 @@ impl Post {
     pub fn new(gpu: &Gpu) -> Self {
         let device = &gpu.device;
         let module = |at: usize| {
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some(PASSES[at].entry),
-                source: wgpu::ShaderSource::Wgsl(PASSES[at].source().into()),
-            })
+            let source = wgpu::ShaderSource::Wgsl(PASSES[at].source().into());
+            crate::trial::our_module(device, wgpu::ShaderModuleDescriptor { label: Some(PASSES[at].entry), source })
         };
         let stage = |at: usize| {
             let pass = &PASSES[at];

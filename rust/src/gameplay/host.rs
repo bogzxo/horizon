@@ -32,6 +32,7 @@ use hidl_runtime::{
 };
 use horizon_hidl::{Unit, Value as Doc};
 use horizon_scene::{EntityId, SnapshotCodecs, Transform3D, World};
+use horizon_ui::layout_script::Said;
 
 use super::{
     binding::{ScriptBinding, register_script_types},
@@ -115,6 +116,8 @@ impl ScriptSource {
 pub struct TickInput {
     /// `(action, axis value, held, pressed this tick)`.
     pub actions: Vec<(String, f32, bool, bool)>,
+    /// What was pressed and changed in the layouts over the scene.
+    pub said: Vec<Said>,
 }
 
 impl TickInput {
@@ -1372,7 +1375,7 @@ impl GameplayHost {
         Some(from_vm(heap, heap.object(object).ok()?.get(field)?))
     }
 
-    /// The ticks after `after` in the recording on which an action was pressed, oldest first.
+    /// The ticks after `after` in the recording on which an action or a button of a layout was pressed, oldest first.
     pub fn pressed_ticks(&self, after: u64) -> Vec<u64> {
         let Some((oldest, newest)) = self.ring.range() else {
             return Vec::new();
@@ -1381,7 +1384,9 @@ impl GameplayHost {
             .filter(|&tick| {
                 self.ring
                     .get(tick)
-                    .is_some_and(|entry| entry.input.actions.iter().any(|action| action.3))
+                    .is_some_and(|entry| {
+                        !entry.input.said.is_empty() || entry.input.actions.iter().any(|action| action.3)
+                    })
             })
             .collect()
     }
@@ -1504,7 +1509,11 @@ impl GameplayHost {
         for part in from..8 {
             let ran = match part {
                 0 => self.bind_new(world),
-                1 => self.deliver_hits(world, 0, None),
+                1 => {
+                    let hits = self.deliver_hits(world, 0, None);
+                    self.or_later(hits, || Todo::Said(0, 0))?;
+                    self.tell_said(world, 0, 0)
+                }
                 #[cfg(feature = "nanite")]
                 2 => self.deliver_contacts(world),
                 #[cfg(feature = "nanite")]
@@ -3243,6 +3252,33 @@ impl GameplayHost {
         Ok(())
     }
 
+    /// Tells every behaviour of the scene what was pressed and changed in its layouts, in their `on_pressed` and
+    /// `on_changed`. It goes on with the one at `at`, and there with the instance `from`.
+    fn tell_said(&mut self, world: &World, at: usize, mut from: usize) -> Result<(), Halt> {
+        for at in at..self.last_input.said.len() {
+            let said = self.last_input.said[at].clone();
+            let function = if said.value.is_some() { "on_changed" } else { "on_pressed" };
+            for index in std::mem::take(&mut from)..self.state.instances.len() {
+                let instance = &self.state.instances[index];
+                if instance.kind != Kind::Behaviour || !instance.ready || !self.is_on(world, instance.entity) {
+                    continue;
+                }
+                let Value::Object(object) = instance.object else { continue };
+                let callable = self.vm.heap().object(object).ok().and_then(|f| f.get(function).cloned());
+                let Some(Value::Closure(closure)) = callable else { continue };
+                let owner = (instance.id, instance.entity);
+                let mut args = vec![Value::Text(said.name.as_str().into())];
+                if let Some(value) = &said.value {
+                    let value = to_vm(self.vm.heap_mut(), value, None);
+                    args.push(self.trap(value, function, self.state.instances.get(index))?);
+                }
+                let ran = self.enter(function, Some(owner), |vm| vm.call_closure(closure, &args));
+                self.or_later(ran.map(drop), || Todo::Said(at, index + 1))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Tells the behaviours of both entities of each contact of the last physics step, in their `on_contact`.
     #[cfg(feature = "nanite")]
     fn deliver_contacts(&mut self, world: &World) -> Result<(), Halt> {
@@ -4538,6 +4574,7 @@ fn remember_input(kept: &mut TickInput, input: &TickInput) {
         (kept.1, kept.2, kept.3) = (*axis, *held, *pressed);
     }
     actions.extend_from_slice(&input.actions[known..]);
+    kept.said.clone_from(&input.said);
 }
 
 /// An angle as the script has it. `0.1` stays `0.1deg` there.

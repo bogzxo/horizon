@@ -5,7 +5,7 @@
 //! 144      GpuClusterHeader[]
 //!          GpuBvhNode[]
 //!          HMeshPage[], and right behind it the u32[] of page parents
-//!          collision    u32 positions, u32 triangles, 2 × 0, f32x3[], u32x3[]
+//!          collision    u32 positions, u32 triangles, u32 slots, u32 colours, f32x3[], u32x3[], u8[], u8x4[]
 //!          sdf          u32x3 size, f32 voxel, f32x3 origin, f32 range, i8[]
 //!          strings      a slot: u32 raster class, f32 metres of a texture, u32 length, UTF-8 padded to 4 bytes
 //!                       the source: u32 length, UTF-8 padded to 4 bytes
@@ -96,9 +96,13 @@ pub(crate) fn write(mesh: &NaniteMesh, out: &mut impl io::Write) -> io::Result<(
     push(&mut file, &mesh.page_parents);
 
     header.collision_offset = start_section(&mut file);
-    push(&mut file, &[mesh.collision.positions.len() as u32, mesh.collision.indices.len() as u32, 0, 0]);
-    push(&mut file, &mesh.collision.positions);
-    push(&mut file, &mesh.collision.indices);
+    let collision = &mesh.collision;
+    let counts = [collision.positions.len(), collision.indices.len(), collision.slots.len(), collision.colors.len()];
+    push(&mut file, &counts.map(|count| count as u32));
+    push(&mut file, &collision.positions);
+    push(&mut file, &collision.indices);
+    push(&mut file, &collision.slots);
+    push(&mut file, &collision.colors);
 
     header.sdf_offset = start_section(&mut file);
     push(&mut file, &mesh.sdf.size);
@@ -309,9 +313,16 @@ fn read_rig(from: &mut Sections, bones: u32) -> Result<Arc<Rig>, HMeshError> {
 
 fn read_collision(from: &mut Sections) -> Result<CollisionMesh, HMeshError> {
     const SECTION: &str = "collision mesh";
-    let [positions, triangles] = [from.word(SECTION)?, from.word(SECTION)?];
-    from.take(8, SECTION)?;
-    let mesh = CollisionMesh { positions: from.array(positions, SECTION)?, indices: from.array(triangles, SECTION)? };
+    let [positions, triangles, slots, colors]: [u32; 4] = from.one(SECTION)?;
+    if ![0, triangles].contains(&slots) || ![0, positions].contains(&colors) {
+        return Err(damaged(SECTION, "its materials or colours don't fit its triangles"));
+    }
+    let mesh = CollisionMesh {
+        positions: from.array(positions, SECTION)?,
+        indices: from.array(triangles, SECTION)?,
+        slots: from.array(slots, SECTION)?,
+        colors: from.array(colors, SECTION)?,
+    };
     if !mesh.positions.iter().flatten().all(|v| v.is_finite()) {
         return Err(damaged(SECTION, "a position is not a finite number"));
     }

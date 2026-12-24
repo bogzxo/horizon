@@ -2,6 +2,7 @@
 
 use glam::Vec3;
 
+use crate::LightProbeVolume;
 use crate::capture::FACES;
 
 /// Pieces of a face along each side.
@@ -105,6 +106,17 @@ fn axes(face: usize) -> (Vec3, Vec3) {
 fn way(face: usize, x: f32, y: f32) -> Vec3 {
     let (ahead, up) = axes(face);
     (ahead + ahead.cross(up) * x - up * y).normalize()
+}
+
+/// Balls in a volume that a probe outside sees when it sees into it. None of them reaches out of it, where a wall may be.
+pub fn balls_in(volume: &LightProbeVolume) -> Vec<Ball> {
+    let size = volume.half_extent * 2.0;
+    let counts = (size / size.min_element().max(0.1)).ceil().clamp(Vec3::ONE, Vec3::splat(4.0));
+    let step = size / counts;
+    let [x, y, z] = counts.to_array().map(|count| count as u32);
+    let at = |cell: u32| Vec3::new((cell % x) as f32, (cell / x % y) as f32, (cell / (x * y)) as f32);
+    let place = |cell| volume.position + volume.rotation * ((at(cell) + 0.5) * step - volume.half_extent);
+    (0..x * y * z).map(|cell| Ball { center: place(cell), radius: step.min_element() * 0.5 }).collect()
 }
 
 #[cfg(test)]

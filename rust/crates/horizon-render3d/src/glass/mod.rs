@@ -26,6 +26,7 @@ use crate::resources::*;
 use crate::shaders::{COMMON, FOG_LOOK, GEOMETRY, GI, GLASS, LIGHTING, PROTOTYPE, RESOLVE, SHADE, SHADOW, TYPES, VOLUMES, WIND};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::atmosphere::linear_sampler;
+use crate::trial::our_module;
 use crate::sky::{GpuSkyLight, SKY_LIGHT, TABLE_FORMAT, bind, filtering, texture_smooth};
 
 /// The most layers a view can have, as `glass.wgsl` has room for.
@@ -329,7 +330,7 @@ fn over(gpu: &Gpu, layouts: &[wgpu::BindGroupLayout], constants: &[(&str, f64)])
     gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
         label: Some(pass.entry),
         layout: Some(&pass.pipeline_layout(&gpu.device, layouts)),
-        module: &gpu.device.create_shader_module(pass.module()),
+        module: &our_module(&gpu.device, pass.module()),
         entry_point: Some(pass.entry),
         compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
         cache: None,
@@ -341,7 +342,7 @@ impl Kit {
         let layouts: Vec<_> = PASSES.iter().map(|pass| pass.bind_group_layouts(&gpu.device)).collect();
         let module = |pass: &PassDesc| {
             let source = wgpu::ShaderSource::Wgsl(pass.source().into());
-            gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(pass.entry), source })
+            our_module(&gpu.device, wgpu::ShaderModuleDescriptor { label: Some(pass.entry), source })
         };
         let compute = |stage: usize| {
             let pass = &PASSES[stage];
