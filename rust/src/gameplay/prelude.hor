@@ -8,6 +8,8 @@ var queue_seq: int = 0;
 var quit_wanted = false;
 var scene_wanted: dynamic = null;
 var scene_values: dynamic = null;
+var saves: map<text, text> = __saves();
+var saves_changed = false;
 var anchor = new {};
 func spawn(prefab: dynamic, at: dynamic): dynamic {
     spawn_queue[$"s{queue_seq}"] = { prefab: prefab, at: at };
@@ -22,6 +24,19 @@ func quit() { quit_wanted = true; }
 // The compiler puts what goes along into `values`, with the names of the parameters.
 func change_scene(scene: dynamic, values: dynamic, fade: dynamic) {
     scene_wanted = new { scene: scene, values: values, fade: fade };
+}
+// What the game keeps, as JSON by name. The host writes it down when `saves_changed` says so.
+func save(name: text, value: dynamic) {
+    if value == null { saves = core.map.without(saves, name); } else {
+        __check_saved(value);
+        saves[name] = json.stringify(value);
+    }
+    saves_changed = true;
+}
+func load(name: text): dynamic {
+    let kept = saves[name];
+    if kept == null { return null; }
+    return json.parse(kept);
 }
 class InputFrame { public:
     var axes: map<text,

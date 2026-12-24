@@ -53,6 +53,9 @@ use crate::assets2d::{
 };
 
 mod hud;
+mod saves;
+pub use saves::save_file;
+use saves::Saves;
 mod scenes;
 pub use scenes::SceneChange;
 pub(super) use scenes::Wishes;
@@ -83,9 +86,9 @@ pub(super) fn prelude(is_3d: bool) -> &'static str {
 pub(super) fn host_names(is_3d: bool) -> Vec<&'static str> {
     #[cfg(feature = "nanite")]
     if is_3d {
-        return [schema::host_names(true), &physics3d::QUERIES].concat();
+        return [schema::host_names(true), &physics3d::QUERIES, &saves::NAMES].concat();
     }
-    schema::host_names(is_3d).to_vec()
+    [schema::host_names(is_3d), &saves::NAMES].concat()
 }
 
 /// One script file of a project: its project-relative path and text.
@@ -516,6 +519,7 @@ pub struct GameplayHost {
     output: String,
     /// What the scripts asked for of the program and it has not taken yet.
     wishes: Wishes,
+    saves: Saves,
     /// The name of the scene that was taken last to go to.
     destination: Option<String>,
     /// Whether `on quit` has run.
@@ -791,10 +795,12 @@ fn transform(source: &ScriptSource, rules: &Rules) -> String {
         let pipeline3d =
             if is_3d && mentions(&source.text, "pipeline3d", '.') { ", pipeline3d" } else { "" };
         let quit = if mentions(&source.text, "quit", '(') { ", quit" } else { "" };
+        let save = if mentions(&source.text, "save", '(') { ", save" } else { "" };
+        let load = if mentions(&source.text, "load", '(') { ", load" } else { "" };
         let change_scene = if mentions(&source.text, "change_scene", '(') { ", change_scene" } else { "" };
         let scenes = if mentions(&source.text, "scenes", '.') { ", scenes" } else { "" };
         format!(
-            "{namespace}import {{ spawn, destroy{quit}{change_scene}{scenes}{pipeline}{pipeline3d} }} from \"{up}horizon.hor\"; "
+            "{namespace}import {{ spawn, destroy{quit}{save}{load}{change_scene}{scenes}{pipeline}{pipeline3d} }} from \"{up}horizon.hor\"; "
         )
     } else {
         namespace
@@ -1070,7 +1076,7 @@ impl GameplayHost {
         tier: ScriptTier,
     ) -> Result<Self, GameplayError> {
         let rules = Rules::of(&project);
-        let ScriptProject { scripts: sources, prefabs, is_3d, layers, tags, actions, .. } = project;
+        let ScriptProject { scripts: sources, prefabs, is_3d, layers, tags, actions, saves, .. } = project;
         if is_3d && cfg!(not(feature = "nanite")) {
             return Err(GameplayError::Script("a 3D project needs an engine with its `nanite` feature".into()));
         }
@@ -1097,6 +1103,8 @@ impl GameplayHost {
             space.hands.borrow_mut().set_layers(layers.as_slice().into());
             physics3d::install(&mut vm)?;
         }
+        let (saves, kept, problem) = Saves::open(saves);
+        saves::install(&mut vm, kept)?;
         vm.initialize()?;
         if let Some(fault) = vm.fault() {
             return Err(GameplayError::Script(format!(
@@ -1138,7 +1146,8 @@ impl GameplayHost {
             uses_pipeline,
             pipeline: None,
             tier,
-            output: String::new(),
+            output: problem.map_or_else(String::new, |problem| problem + "\n"),
+            saves,
             wishes: Wishes::default(),
             destination: None,
             has_ended: false,
