@@ -12,11 +12,15 @@ use std::mem::size_of_val;
 use std::sync::Arc;
 
 use blake3::Hasher;
+use glam::Vec3;
 
-use super::{AssetPath, BlockCollider3D, BlockCsg3D, Collider3D, ColliderShape3D, NaniteMesh3D, PrototypeBlock3D};
+use super::{
+    AssetPath, BlockCollider3D, BlockCsg3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, NaniteMesh3D,
+    PrototypeBlock3D, RigidBody3D,
+};
 use crate::blockout3d::csg::{BlockPart, BlockTree, CsgError, CsgOperation};
 use crate::blockout3d::{self, ColliderPiece};
-use crate::physics3d::{Physics3D, ShapeData, ShapeKey, ShapePiece};
+use crate::physics3d::{Physics3D, ShapeData, ShapeKey, ShapePiece, SharedData, pose::world_pose};
 use crate::render3d::nanite::CollisionMesh;
 use crate::scene::{Component, ComponentId, ComponentInfo, Context, Entity, EntityId, SeenChanges, Transform3D, World};
 
@@ -79,6 +83,31 @@ impl MeshShapes3D {
 /// Lets every `Collider3D` with `shape: mesh` or `convex` beside a `NaniteMesh3D` of `asset` collide, from the
 /// next tick on. Call it once a mesh is cooked, and again when it is cooked anew.
 pub fn provide_collision(world: &mut World, asset: &AssetPath, mesh: &CollisionMesh) {
+    let (key, shape) = shape_of_mesh(mesh);
+    provide_shape(world, asset, mesh, key, shape);
+}
+
+/// The scales at which colliders in `world` want the triangles of each model, or with `true` their hull.
+pub(crate) fn wanted_of_meshes(world: &World) -> HashMap<AssetPath, Vec<(Vec3, bool)>> {
+    let mut wanted = HashMap::<AssetPath, Vec<_>>::new();
+    for (id, entity) in world.iter() {
+        let collider = first::<Collider3D>(world, entity).filter(|collider| takes_shape(collider));
+        let (Some(collider), Some(mesh)) = (collider, first::<NaniteMesh3D>(world, entity)) else { continue };
+        let Some(pose) = world_pose(world, id) else { continue };
+        let falls = first::<RigidBody3D>(world, entity).is_some_and(|body| body.kind == BodyKind3D::Dynamic)
+            && first::<CharacterBody3D>(world, entity).is_none();
+        // Physics gives a body that moves by itself the hull in place of the triangles.
+        let one = (pose.scale, falls || collider.shape == ColliderShape3D::Convex);
+        let of_mesh = wanted.entry(mesh.asset.clone()).or_default();
+        if !of_mesh.contains(&one) {
+            of_mesh.push(one);
+        }
+    }
+    wanted
+}
+
+/// What a model collides with, by the hash of all its triangles.
+pub(crate) fn shape_of_mesh(mesh: &CollisionMesh) -> (ShapeKey, SharedData) {
     let mut hash = Hasher::new();
     hash.update(b"horizon collision mesh");
     hash.update(&(mesh.positions.len() as u64).to_le_bytes());
@@ -86,10 +115,14 @@ pub fn provide_collision(world: &mut World, asset: &AssetPath, mesh: &CollisionM
     hash.update(bytemuck::cast_slice(&mesh.positions));
     hash.update(bytemuck::cast_slice(&mesh.indices));
     let key = ShapeKey(hash.finalize().into());
-    let data = ShapeData::Mesh { positions: mesh.positions.clone(), indices: mesh.indices.clone() };
+    (key, SharedData::new(ShapeData::Mesh { positions: mesh.positions.clone(), indices: mesh.indices.clone() }))
+}
+
+/// [`provide_collision`] with what [`shape_of_mesh`] has made of `mesh`.
+pub(crate) fn provide_shape(world: &mut World, asset: &AssetPath, mesh: &CollisionMesh, key: ShapeKey, shape: SharedData) {
     let physics = world.resources.get_or_default::<Physics3D>();
     physics.prepare_with(update);
-    physics.shapes_mut().insert(key, data);
+    physics.shapes_mut().insert_shared(key, shape);
     let shapes = world.resources.get_or_default::<MeshShapes3D>();
     if mesh.colors.is_empty() {
         shapes.painted.remove(asset);

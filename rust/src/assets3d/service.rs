@@ -6,14 +6,16 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
+use glam::Vec3;
 use web_time::Instant;
 
 use super::kitchen::{Answer, Kitchen, Shelf, ShelfUse};
 use super::{AssetPath, CookFailure, CookId, CookState, CookTicket, CookedMesh, Keep, MeshSource};
 use super::{TextureFile, TextureKind, TextureSource};
-use crate::components3d::{GroundMasks3D, GroundPaint, MeshShapes3D, Rigs3D, provide_collision, provide_rig};
+use crate::components3d::{GroundMasks3D, GroundPaint, MeshShapes3D, Rigs3D, provide_rig, provide_shape};
+use crate::components3d::{shape_of_mesh, wanted_of_meshes};
 use crate::core::threading::{WorkContext, WorkError, WorkScheduler};
-use crate::physics3d::ShapeKey;
+use crate::physics3d::{ShapeKey, SharedData};
 use crate::render3d::LightStore;
 use crate::render3d::nanite::mesh3d::import::ModelOutline;
 use crate::render3d::nanite::mesh3d::rig::Rig;
@@ -62,8 +64,44 @@ struct Collision {
     mesh: Arc<CollisionMesh>,
     /// Its name in the worlds that have it.
     shape: Option<ShapeKey>,
+    solid: Arc<Solid>,
+    /// The scales that workers were asked for since the last start, `true` for a hull.
+    asked: Option<Vec<(Vec3, bool)>>,
     rig: Option<Arc<Rig>>,
 }
+
+/// What physics gets of a model. A worker or the first world makes it, and all worlds share it.
+#[derive(Default)]
+struct Solid {
+    shape: OnceLock<(ShapeKey, SharedData)>,
+    /// How many workers are at it, see [`Making`].
+    workers: AtomicUsize,
+}
+
+/// The work on a [`Solid`]. It ends with this, also when the worker panics or never gets to it, so that no game waits for ever.
+struct Making(Arc<Solid>);
+
+impl Making {
+    fn new(solid: &Arc<Solid>) -> Self {
+        solid.workers.fetch_add(1, Ordering::Relaxed);
+        Self(solid.clone())
+    }
+}
+
+impl Drop for Making {
+    fn drop(&mut self) {
+        self.0.workers.fetch_sub(1, Ordering::Release);
+    }
+}
+
+impl Solid {
+    fn shape(&self, mesh: &CollisionMesh) -> &(ShapeKey, SharedData) {
+        self.shape.get_or_init(|| shape_of_mesh(mesh))
+    }
+}
+
+/// The shape of a model with fewer triangles is made in less than a millisecond or two.
+const SMALL: usize = 2_048;
 
 impl CookService {
     /// `root` is the project's folder. A model may name files anywhere in it, and none outside.
@@ -305,6 +343,56 @@ impl CookService {
     /// several options, the oldest request counts.
     pub fn provide_collisions(&mut self, world: &mut World) {
         self.provide_masks(world);
+        self.collect();
+        for (asset, collision) in &mut self.collisions {
+            let shape = |world: &World| world.resources.get::<MeshShapes3D>().and_then(|shapes| shapes.get(asset));
+            if collision.shape.is_none() || shape(world) != collision.shape {
+                let (key, solid) = collision.solid.shape(&collision.mesh);
+                provide_shape(world, asset, &collision.mesh, *key, solid.clone());
+                collision.shape = shape(world);
+            }
+            let rig = world.resources.get::<Rigs3D>().and_then(|rigs| rigs.get(asset));
+            if rig.map(Arc::as_ptr) != collision.rig.as_ref().map(Arc::as_ptr) {
+                provide_rig(world, asset, collision.rig.as_ref());
+            }
+        }
+    }
+
+    /// Lets workers make the shapes of large models at the sizes that colliders in `world` have, and says how many models
+    /// they are still at. [`provide_collisions`](Self::provide_collisions) makes at once what isn't there. `starts` is for the
+    /// first time that a game asks at a start.
+    pub fn prepare_collisions(&mut self, world: &World, starts: bool) -> usize {
+        self.collect();
+        let large = |collision: &Collision| collision.mesh.indices.len() > SMALL;
+        if !self.collisions.values().any(large) {
+            return 0;
+        }
+        let mut wanted = wanted_of_meshes(world);
+        let mut busy = 0;
+        for (asset, Collision { mesh, solid, asked, .. }) in self.collisions.iter_mut().filter(|(_, collision)| large(collision)) {
+            if starts {
+                // The world before this one has taken what was made for it.
+                *asked = None;
+            }
+            let mut sizes = wanted.remove(asset).unwrap_or_default();
+            sizes.retain(|size| !asked.as_ref().is_some_and(|asked| asked.contains(size)));
+            if asked.is_none() || !sizes.is_empty() {
+                asked.get_or_insert_default().extend(&sizes);
+                let (mesh, making) = (mesh.clone(), Making::new(solid));
+                let make = move |_: WorkContext| {
+                    making.0.shape(&mesh).1.work_out(&sizes);
+                    drop(making);
+                    Ok(())
+                };
+                self.queue.work.start(job_key(), format!("Collision of {}", asset.as_str()), make, None, false);
+            }
+            busy += usize::from(solid.workers.load(Ordering::Acquire) > 0);
+        }
+        busy
+    }
+
+    /// Finds what the models that are ready collide with.
+    fn collect(&mut self) {
         self.meshes.clear();
         self.textures.clear();
         // Read first, so that a job that ends in the meantime is seen the next time.
@@ -317,21 +405,11 @@ impl CookService {
                     continue;
                 }
                 let Some(CookState::Ready(cooked)) = self.meshes.state(CookTicket(*ticket)) else { continue };
-                let shape = before.remove(asset).filter(|old| old.id == cooked.id).and_then(|old| old.shape);
+                let old = before.remove(asset).filter(|old| old.id == cooked.id);
+                let (shape, solid, asked) = old.map_or_else(Default::default, |old| (old.shape, old.solid, old.asked));
                 let rig = cooked.mesh.rig().cloned();
-                let collision = Collision { id: cooked.id, mesh: cooked.collision, shape, rig };
+                let collision = Collision { id: cooked.id, mesh: cooked.collision, shape, solid, asked, rig };
                 self.collisions.insert(asset.clone(), collision);
-            }
-        }
-        for (asset, collision) in &mut self.collisions {
-            let shape = |world: &World| world.resources.get::<MeshShapes3D>().and_then(|shapes| shapes.get(asset));
-            if collision.shape.is_none() || shape(world) != collision.shape {
-                provide_collision(world, asset, &collision.mesh);
-                collision.shape = shape(world);
-            }
-            let rig = world.resources.get::<Rigs3D>().and_then(|rigs| rigs.get(asset));
-            if rig.map(Arc::as_ptr) != collision.rig.as_ref().map(Arc::as_ptr) {
-                provide_rig(world, asset, collision.rig.as_ref());
             }
         }
     }

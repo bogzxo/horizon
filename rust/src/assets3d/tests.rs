@@ -14,7 +14,7 @@ use super::service::Live;
 use super::*;
 use crate::blockout3d::BlockShape;
 use crate::blockout3d::csg::{BlockPart, CsgOperation};
-use crate::components3d::{Collider3D, ColliderShape3D, NaniteMesh3D};
+use crate::components3d::{Collider3D, ColliderShape3D, NaniteMesh3D, RigidBody3D};
 use crate::core::threading::WorkScheduler;
 use crate::physics3d::{Filter, Physics3D};
 use crate::render3d::{KeptLight, LightStore};
@@ -26,7 +26,7 @@ use crate::render3d::nanite::mesh3d::rig::{Between, Clip, Influence, Keys, Track
 use crate::render3d::nanite::mesh3d::{TriMesh, primitives};
 use crate::render3d::nanite::page::root_pages;
 use crate::render3d::nanite::{BUILDER_VERSION, CookOptions, MeshAsset, NaniteMesh};
-use crate::scene::World;
+use crate::scene::{Spatial, Transform3D, World};
 
 /// A project of its own for each test.
 struct Project(PathBuf);
@@ -923,6 +923,55 @@ fn textures_are_cooked_on_their_own_too() {
     assert_eq!(heights(&AssetPath::new(""), &metal), [255, 255, 0, 80], "nothing says that it is metal");
     // The other kind of ticket is not mixed up with it.
     assert!(service.state(ticket).is_none());
+}
+
+/// Workers make the shapes of a large model while the game waits, at the sizes its colliders have, and the first tick has them.
+#[test]
+fn large_shapes_are_made_beside_a_game_that_waits() {
+    let project = Project::new();
+    let mut text = String::new();
+    for i in 0..41 * 41 {
+        text += &format!("v {} {} {}\n", i % 41, (i % 7) as f32 * 0.01, i / 41);
+    }
+    for at in (0..40 * 40).map(|i| i / 40 * 41 + i % 40 + 1) {
+        text += &format!("f {} {} {} {}\n", at, at + 41, at + 42, at + 1);
+    }
+    project.write("land.obj", text);
+    let asset = AssetPath::new("land.obj");
+    let mut world = World::new();
+    for (x, scale) in [(0.0, 1.0), (100.0, 2.0)] {
+        let id = world.spawn("Land");
+        world.add(id, NaniteMesh3D { asset: asset.clone(), ..Default::default() });
+        world.add(id, Collider3D { shape: ColliderShape3D::Mesh, ..Default::default() });
+        let place = Transform3D { position: Vec3::X * x, scale: Vec3::splat(scale), ..Default::default() };
+        world.set_spatial(id, Spatial::D3(place));
+    }
+    // One that falls gets the hull.
+    let mut other = World::new();
+    let id = other.spawn("Raft");
+    other.add(id, NaniteMesh3D { asset: asset.clone(), ..Default::default() });
+    other.add(id, Collider3D { shape: ColliderShape3D::Mesh, ..Default::default() });
+    other.add(id, RigidBody3D::default());
+    let wanted = |world: &World| crate::components3d::wanted_of_meshes(world).remove(&asset).unwrap();
+    assert_eq!(wanted(&world), [(Vec3::ONE, false), (Vec3::splat(2.0), false)]);
+    assert_eq!(wanted(&other), [(Vec3::ONE, true)]);
+    let mut service = project.service();
+    assert_eq!(service.prepare_collisions(&world, true), 0, "nothing is there yet");
+    let options = CookOptions { collision_error: 0.0, ..Default::default() };
+    let ticket = service.request(MeshSource::File(asset.clone()), options);
+    assert!(cooked(&service, ticket).unwrap().collision.indices.len() > 2_048);
+    let started = std::time::Instant::now();
+    while service.prepare_collisions(&world, false) > 0 {
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "it is never done");
+        std::thread::yield_now();
+    }
+    service.provide_collisions(&mut world);
+    world.fixed_update(1.0 / 60.0);
+    let physics = world.resources.get::<Physics3D>().unwrap();
+    for x in [20.4, 160.4] {
+        let hit = physics.raycast(Vec3::new(x, 50.0, 20.7), -Vec3::Y, 100.0, Filter::default()).unwrap();
+        assert!(hit.point.y.abs() < 0.2, "{x}: {hit:?}");
+    }
 }
 
 #[test]

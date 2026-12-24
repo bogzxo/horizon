@@ -1,5 +1,5 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use glam::{Quat, Vec3};
@@ -52,16 +52,90 @@ pub enum ShapeData {
 /// Every static shape a world may use. It is filled from cooked meshes and blocks, never from a snapshot.
 #[derive(Clone, Debug)]
 pub struct ShapeRegistry {
-    shapes: BTreeMap<ShapeKey, (Arc<ShapeData>, Arc<Unscaled>)>,
+    shapes: BTreeMap<ShapeKey, SharedData>,
     losses: u64,
+}
+
+/// A static shape and what was worked out from it, for a [`ShapeRegistry`]. Its copies share both, so one thread can work out
+/// what the world of another one will ask for.
+#[derive(Clone, Debug)]
+pub struct SharedData {
+    data: Arc<ShapeData>,
+    worked_out: Arc<WorkedOut>,
 }
 
 /// What was worked out from the triangles of a shape at their own size. Things that stand around are of all sizes, and
 /// working it out for each took seconds in a level with a few hundred boulders. Worlds that share a shape share this too.
-#[derive(Debug, Default)]
-struct Unscaled {
-    mesh: OnceLock<Option<TriMesh>>,
+#[derive(Default)]
+struct WorkedOut {
+    mesh: OnceLock<Option<Arc<TriMesh>>>,
     hull: OnceLock<Option<ConvexPolyhedron>>,
+    /// Those of [`SharedData::work_out`] until somebody takes them, by scale and whether it is the hull.
+    ahead: Mutex<Vec<(Vec3, bool, Option<SharedShape>)>>,
+}
+
+impl std::fmt::Debug for WorkedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let has = |is_there: bool| if is_there { "worked out" } else { "not yet" };
+        write!(f, "mesh {}, hull {}", has(self.mesh.get().is_some()), has(self.hull.get().is_some()))
+    }
+}
+
+impl SharedData {
+    pub fn new(data: impl Into<Arc<ShapeData>>) -> Self {
+        Self { data: data.into(), worked_out: Arc::default() }
+    }
+
+    /// Works out the triangles, or with `true` the hull, at each of these scales. The first world that asks for one of them
+    /// has it at once.
+    pub fn work_out(&self, wanted: &[(Vec3, bool)]) {
+        for (scale, hull) in wanted {
+            if self.ahead().iter().any(|(of, is_hull, _)| of == scale && is_hull == hull) {
+                continue;
+            }
+            let shape = self.triangles(*scale, *hull);
+            self.ahead().push((*scale, *hull, shape));
+        }
+    }
+
+    fn ahead(&self) -> std::sync::MutexGuard<'_, Vec<(Vec3, bool, Option<SharedShape>)>> {
+        self.worked_out.ahead.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn take_ahead(&self, scale: Vec3, hull: bool) -> Option<Option<SharedShape>> {
+        let mut ahead = self.ahead();
+        let at = ahead.iter().position(|(of, is_hull, _)| *of == scale && *is_hull == hull)?;
+        Some(ahead.swap_remove(at).2)
+    }
+
+    /// The triangles or their hull at a scale. `None` without a volume and triangles, and for a shape of another kind.
+    fn triangles(&self, scale: Vec3, hull: bool) -> Option<SharedShape> {
+        let ShapeData::Mesh { positions, indices } = &*self.data else { return None };
+        let points = |scale| positions.iter().map(|p| vector(Vec3::from_array(*p) * scale)).collect::<Vec<_>>();
+        // `scaled` of a mesh and of a hull turns their normals the wrong way when the sides grow by different amounts.
+        let evenly = scale.x > 0.0 && scale == Vec3::splat(scale.x);
+        if hull {
+            let whole = self.worked_out.hull.get_or_init(|| {
+                if positions.len() < 4 { None } else { ConvexPolyhedron::from_convex_hull(&points(Vec3::ONE)) }
+            });
+            let whole = whole.as_ref()?;
+            if evenly {
+                return whole.clone().scaled(vector(scale)).map(SharedShape::new);
+            }
+            // The corners of the hull are those of the scaled one too, and few.
+            return SharedShape::convex_hull(&whole.points().iter().map(|p| *p * vector(scale)).collect::<Vec<_>>());
+        }
+        // Without the fix a body that slides over a flat floor trips on the edges inside it.
+        let mesh = |scale| TriMesh::with_flags(points(scale), indices.to_vec(), TriMeshFlags::FIX_INTERNAL_EDGES).ok();
+        if !evenly {
+            return mesh(scale).map(SharedShape::new);
+        }
+        let whole = self.worked_out.mesh.get_or_init(|| mesh(Vec3::ONE).map(Arc::new)).as_ref()?;
+        if scale == Vec3::ONE {
+            return Some(SharedShape(whole.clone()));
+        }
+        Some(SharedShape::new(TriMesh::clone(whole).scaled(vector(scale))))
+    }
 }
 
 impl Default for ShapeRegistry {
@@ -78,10 +152,14 @@ fn next() -> u64 {
 
 impl ShapeRegistry {
     pub fn insert(&mut self, key: ShapeKey, shape: impl Into<Arc<ShapeData>>) {
-        self.shapes.insert(key, (shape.into(), Arc::default()));
+        self.insert_shared(key, SharedData::new(shape));
+    }
+    /// The same with what is worked out from the shape already.
+    pub fn insert_shared(&mut self, key: ShapeKey, shape: SharedData) {
+        self.shapes.insert(key, shape);
     }
     pub fn get(&self, key: ShapeKey) -> Option<&Arc<ShapeData>> {
-        self.shapes.get(&key).map(|(shape, _)| shape)
+        self.shapes.get(&key).map(|shape| &shape.data)
     }
     pub fn remove(&mut self, key: ShapeKey) -> bool {
         let was = self.shapes.remove(&key).is_some();
@@ -133,33 +211,10 @@ impl Built {
 
     /// `None` when the registry lacks the shape or it has no volume and no triangles.
     pub fn build(&self, registry: &ShapeRegistry) -> Option<SharedShape> {
-        let (shape, unscaled) = registry.shapes.get(&self.key)?;
-        let points = |positions: &[[f32; 3]], scale| positions.iter().map(|p| vector(Vec3::from_array(*p) * scale)).collect::<Vec<_>>();
-        // `scaled` of a mesh and of a hull turns their normals the wrong way when the sides grow by different amounts.
-        let evenly = self.scale.x > 0.0 && self.scale == Vec3::splat(self.scale.x);
-        match (&**shape, self.hull) {
-            (ShapeData::Mesh { positions, indices }, false) => {
-                // Without the fix a body that slides over a flat floor trips on the edges inside it.
-                let mesh = |scale| {
-                    TriMesh::with_flags(points(positions, scale), indices.to_vec(), TriMeshFlags::FIX_INTERNAL_EDGES).ok()
-                };
-                let mesh = if evenly {
-                    unscaled.mesh.get_or_init(|| mesh(Vec3::ONE)).clone()?.scaled(vector(self.scale))
-                } else {
-                    mesh(self.scale)?
-                };
-                Some(SharedShape::new(mesh))
-            }
-            (ShapeData::Mesh { positions, .. }, true) => {
-                let whole = unscaled.hull.get_or_init(|| {
-                    if positions.len() < 4 { None } else { ConvexPolyhedron::from_convex_hull(&points(positions, Vec3::ONE)) }
-                });
-                let whole = whole.as_ref()?;
-                if evenly {
-                    return whole.clone().scaled(vector(self.scale)).map(SharedShape::new);
-                }
-                // The corners of the hull are those of the scaled one too, and few.
-                SharedShape::convex_hull(&whole.points().iter().map(|p| *p * vector(self.scale)).collect::<Vec<_>>())
+        let shape = registry.shapes.get(&self.key)?;
+        match (&*shape.data, self.hull) {
+            (ShapeData::Mesh { .. }, hull) => {
+                shape.take_ahead(self.scale, hull).unwrap_or_else(|| shape.triangles(self.scale, hull))
             }
             (ShapeData::Pieces(pieces), false) => {
                 let mut parts: Vec<_> = pieces.iter().filter_map(|piece| part(piece, self.scale)).collect();
@@ -232,6 +287,28 @@ mod tests {
     use super::*;
     use rapier3d::parry::query::Ray;
 
+    /// What was worked out ahead is what the first world gets, and nothing of it stays behind.
+    #[test]
+    fn a_shape_worked_out_ahead_is_taken_once() {
+        let ball = horizon_mesh3d::primitives::sphere(1.0, 12);
+        let shape = SharedData::new(ShapeData::Mesh {
+            positions: ball.positions.iter().map(|p| p.to_array()).collect(),
+            indices: ball.indices.into(),
+        });
+        let wanted = [(Vec3::splat(2.0), true), (Vec3::ONE, false), (Vec3::splat(3.0), false)];
+        std::thread::scope(|scope| _ = scope.spawn(|| shape.work_out(&wanted)));
+        let mut registry = ShapeRegistry::default();
+        registry.insert_shared(ShapeKey([9; 32]), shape.clone());
+        for (left, (scale, hull)) in wanted.into_iter().enumerate().map(|(at, wanted)| (2 - at, wanted)) {
+            for carried in [false, true] {
+                let built = Built { key: ShapeKey([9; 32]), scale, hull, carried }.build(&registry).unwrap();
+                assert!((built.compute_local_aabb().maxs.x - scale.x).abs() < 0.05, "{scale}");
+                assert_eq!(built.as_trimesh().is_none(), hull);
+                assert_eq!(shape.ahead().len(), left);
+            }
+        }
+    }
+
     /// Things of many sizes share what is worked out at one size, and it is the shape that each would get by itself.
     #[test]
     fn a_scaled_shape_is_the_one_made_of_scaled_corners() {
@@ -266,7 +343,7 @@ mod tests {
                 }
             }
         }
-        let known = &beside.shapes[&key].1;
+        let known = &beside.shapes[&key].worked_out;
         assert!(known.mesh.get().is_some() && known.hull.get().is_some(), "another world works it out again");
     }
 }

@@ -50,6 +50,8 @@ pub use particles::{ParticleBlend3D, ParticleEmitter3D, ParticleLands3D, Particl
 pub use ragdoll::{Ragdoll3D, Ragdolls3D};
 pub(crate) use registry::register;
 pub use shapes::{MeshShapes3D, block_tree, provide_collision};
+#[cfg(feature = "nanite")]
+pub(crate) use shapes::{provide_shape, shape_of_mesh, wanted_of_meshes};
 pub use snapshot::register_snapshot_codecs;
 pub use steps::{Footsteps3D, StepSound3D, Steps3D};
 

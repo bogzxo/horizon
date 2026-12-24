@@ -2338,9 +2338,11 @@ impl GameEngine {
             return false;
         };
         let scene = &self.scenes.layers[i].scene3d;
-        let (drawn, left, whole) = (scene.was_drawn(), scene.left_to_load(), scene.is_whole());
+        let (drawn, mut left, whole) = (scene.was_drawn(), scene.left_to_load(), scene.is_whole());
         let [pages, missing] = scene.pages();
         let start = self.resources.get_or_default::<StartWithRenderer3D>();
+        // Without its collision shapes a model isn't there yet, and each that is made is a reason to wait on.
+        left.0 += start.shapes.unwrap_or(0);
         let waits = start.waits(drawn, left, pages, whole, elapsed);
         if !waits {
             // Who sees half a scene, or a loading picture for a minute, finds here what was missing.
@@ -2415,7 +2417,17 @@ impl GameEngine {
         ) {
             layer.sounds3d.update(&mut layer.world, layer.scene3d.sounds(), ears, mixer, self.runtime);
         }
-        if starts && (!layer.scene3d.grass().is_empty() || layer.scene3d.needs_ground()) {
+        // The collision shapes of a large level take seconds, which the window would stand still for.
+        let asked = self.resources.get::<crate::scene3d::StartWithRenderer3D>().map(|start| start.shapes);
+        let meshes = self.resources.get::<crate::scene3d::Meshes3D>();
+        let shapes = asked.zip(meshes).map(|(asked, meshes)| meshes.prepare_collisions(&layer.world, asked.is_none()));
+        if let Some(start) = self.resources.get_mut::<crate::scene3d::StartWithRenderer3D>() {
+            start.shapes = shapes;
+        }
+        if shapes.is_some_and(|models| models > 0) {
+            layer.scene3d.lacks_some();
+            self.scenes.commands.request_redraw_after(Duration::from_millis(10));
+        } else if starts && (!layer.scene3d.grass().is_empty() || layer.scene3d.needs_ground()) {
             // Physics rests until the game goes on, and without it no field has a ground.
             if let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>() {
                 meshes.provide_collisions(&mut layer.world);
