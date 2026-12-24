@@ -59,7 +59,7 @@ pub static SHARE: Switch = Switch::new(
     "share",
     "Light of the probes. 0 every pixel asks in every frame, 1 the pixels take turns",
     [0.0, 1.0, 1.0],
-    0.0,
+    1.0,
     "",
 );
 pub static SHARE_PART: Switch =
