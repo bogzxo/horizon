@@ -41,6 +41,19 @@ fn grass_grows_where_the_map_says() {
         assert!(left > 0.6 && right < 0.01);
         let draws: Vec<u32> = stage.buffer(&rig, &stage.passes.grass.views[0][0].as_ref().unwrap().draws);
         println!("{}: bundles by detail {:?}", rig.name, [draws[1], draws[6], draws[11]]);
+        // Each square is there once, and on the whole the near ones come first.
+        let patch = stage.passes.grass.views[0][0].as_ref().unwrap();
+        let (from, to) = (patch.rooms[2] as usize, (patch.rooms[2] + draws[11]) as usize);
+        let bundles: Vec<[u32; 2]> = stage.buffer(&rig, &patch.bundles);
+        let far = &bundles[from..to];
+        assert_eq!(far.iter().collect::<std::collections::HashSet<_>>().len(), far.len(), "{}: a bundle is there twice", rig.name);
+        let away = |bundles: &[[u32; 2]]| {
+            let of = |[square, _]: &[u32; 2]| Vec2::new(f32::from(*square as u16 as i16), f32::from((square >> 16) as u16 as i16)).length();
+            bundles.iter().map(of).sum::<f32>() / bundles.len() as f32
+        };
+        let (first, second) = far.split_at(far.len() / 2);
+        println!("{}: far bundles are {:.1} m away and then {:.1} m", rig.name, away(first), away(second));
+        assert!(away(first) < away(second), "{}", rig.name);
         assert!([1, 6, 11].iter().all(|i| draws[*i] > 0 && draws[*i] < ROOM));
         // Painted shorter, and then down to nothing.
         let full = stage.world.grass[0].samples.clone();
@@ -478,6 +491,28 @@ fn a_small_field_costs_less_and_looks_the_same() {
         // Two blades at the very same depth may be drawn the other way round.
         assert!(other * 10_000 < shots[0].hdr.len(), "{}", rig.name);
     });
+}
+
+/// The order of `outwards` in grass.wgsl has every number once, and no near one after both of its sides.
+#[test]
+fn squares_go_outwards() {
+    let outwards = |at: i32, middle: i32, many: i32| {
+        let m = middle.clamp(0, many - 1);
+        let both = m.min(many - 1 - m);
+        match at {
+            at if at <= 2 * both => m + if at & 1 == 1 { (at + 1) / 2 } else { -(at / 2) },
+            at if m == both => at,
+            at => many - 1 - at,
+        }
+    };
+    for many in 1..12 {
+        for middle in -3..many + 3 {
+            let order: Vec<_> = (0..many).map(|at| outwards(at, middle, many)).collect();
+            let away: Vec<_> = order.iter().map(|at| (at - middle.clamp(0, many - 1)).abs()).collect();
+            assert!((0..many).all(|at| order.contains(&at)), "{many} around {middle}: {order:?}");
+            assert!(away.is_sorted(), "{many} around {middle}: {order:?}");
+        }
+    }
 }
 
 /// Each corner of a blade is there once, and its triangles are those of a strip.

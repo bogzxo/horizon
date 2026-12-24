@@ -463,6 +463,8 @@ struct Patch {
     uniform: Input,
     /// Arguments of the three draws.
     draws: wgpu::Buffer,
+    #[cfg(test)]
+    bundles: wgpu::Buffer,
     pick: wgpu::BindGroup,
     draw: wgpu::BindGroup,
     cover: wgpu::BindGroup,
@@ -617,6 +619,8 @@ impl Kit {
             cover: group(COVER, &cover),
             uniform,
             draws,
+            #[cfg(test)]
+            bundles,
         }
     }
 }

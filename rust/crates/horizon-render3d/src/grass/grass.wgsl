@@ -209,10 +209,20 @@ fn light_under(blade: f32, shade: vec4<f32>) -> vec3<f32> {
 fn leaf_with(sun: f32) -> f32 { return f32(FOLIAGE | (u32((1.0 - sun) * 15.0 + 0.5) << 4u)) / 255.0; }
 fn blades_of(share: f32) -> u32 { return u32(ceil(share * field.blades)); }
 
+/// The numbers from 0 to `many`, those next to `middle` first and then to both sides of it.
+fn outwards(at: i32, middle: i32, many: i32) -> i32 {
+    let m = clamp(middle, 0, many - 1);
+    let both = min(m, many - 1 - m);
+    if at <= 2 * both { return m + select(-(at / 2), (at + 1) / 2, (at & 1) == 1); }
+    return select(many - 1 - at, at, m == both);
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_grass(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= field.squares) { return; }
-    let square = field.start + vec2<i32>(id.xy);
+    let eye = vec2<i32>(floor(view.camera_pos.xz)) - field.start;
+    let many = vec2<i32>(field.squares);
+    let square = field.start + vec2<i32>(outwards(i32(id.x), eye.x, many.x), outwards(i32(id.y), eye.y, many.y));
     let corner = vec2<f32>(square);
     let first = (corner - field.origin) / field.spacing;
     let last = (corner + 1.0 - field.origin) / field.spacing;
@@ -238,7 +248,10 @@ fn cs_grass(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let nearest = length(max(abs(middle) - extent, vec3<f32>(0.0)));
     if nearest >= field.reach { return; }
-    let count = (blades_of(kept(nearest)) + BUNDLE - 1u) / BUNDLE;
+    // Its roots are all in the square and on the ground, however far the blades lean out of it.
+    let below = vec3<f32>(middle.x, 0.5 * (low + high) - view.camera_pos.y, middle.z);
+    let root = length(max(abs(below) - vec3<f32>(0.5, 0.5 * (high - low), 0.5), vec3<f32>(0.0)));
+    let count = (blades_of(kept(root)) + BUNDLE - 1u) / BUNDLE;
     if count == 0u { return; }
     let detail = select(select(2u, 1u, nearest < BENDS.y), 0u, nearest < BENDS.x);
     let place = atomicAdd(&draws[detail * 5u + 1u], count);
