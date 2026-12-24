@@ -100,6 +100,21 @@ pub struct GraphicsDevice {
     canvas: Arc<OnceLock<crate::renderer::CanvasShared>>,
 }
 
+/// Holds the adapters of a new instance until one of them is chosen, and lets go of those before.
+///
+/// wgpu opens a device on every adapter to see what it can do, once when the instance is looked into and again when an
+/// adapter is asked for, and each time that takes a quarter of a second. DX12 has one device for each adapter in a program and
+/// gives it out again as long as somebody holds it. Nobody may hold one longer than that: after a card was lost its device
+/// would be given out again, and there would never be a new one.
+#[cfg(target_os = "windows")]
+fn keep_open(adapters: Vec<wgpu::Adapter>) {
+    static OPEN: std::sync::Mutex<Vec<wgpu::Adapter>> = std::sync::Mutex::new(Vec::new());
+    let mut open = OPEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let before = std::mem::replace(&mut *open, adapters);
+    drop(open);
+    drop(before);
+}
+
 impl GraphicsDevice {
     pub(crate) fn canvas_shared(&self) -> &crate::renderer::CanvasShared {
         self.canvas
@@ -186,13 +201,18 @@ impl GraphicsDevice {
         // synchronously on the first poll.
         // Asked once, because it opens a device on every adapter.
         let no_dx12 = wanted.contains(wgpu::Backends::DX12) && {
+            keep_open(vec![]);
             let waker = std::task::Waker::noop();
             let mut cx = std::task::Context::from_waker(waker);
             let mut fut = std::pin::pin!(instance.enumerate_adapters(wgpu::Backends::DX12));
-            matches!(
-                std::future::Future::poll(fut.as_mut(), &mut cx),
-                std::task::Poll::Ready(adapters) if adapters.is_empty()
-            )
+            match std::future::Future::poll(fut.as_mut(), &mut cx) {
+                std::task::Poll::Ready(adapters) => {
+                    let none = adapters.is_empty();
+                    keep_open(adapters);
+                    none
+                }
+                std::task::Poll::Pending => false,
+            }
         };
         if let Some(path) = dxc
             && no_dx12
@@ -322,7 +342,10 @@ impl GraphicsDevice {
                 surface,
                 wgpu::PowerPreference::HighPerformance,
             ))
-            .await?;
+            .await;
+        #[cfg(target_os = "windows")]
+        keep_open(vec![]);
+        let adapter = adapter?;
         #[cfg(not(target_arch = "wasm32"))]
         announce_adapter(&adapter);
         Ok(adapter)
