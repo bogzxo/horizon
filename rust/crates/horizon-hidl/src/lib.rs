@@ -108,6 +108,7 @@ mod library;
 mod parser;
 mod preprocess;
 mod release;
+mod rings;
 mod source_map;
 mod stack;
 mod suggest;

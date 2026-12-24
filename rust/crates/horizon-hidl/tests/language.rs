@@ -612,6 +612,16 @@ fn a_function_made_in_a_call_goes_with_it() {
     ] {
         assert_eq!(held(source, 5), 0, "{source}");
     }
+    // Several that hold each other go together, a while later.
+    for source in [
+        "func turn() { let out = []; for (i in [1, 2, 3]) { let kept = held(); out.push({ n: i, action: func() { return kept } }) } return out[0].n }",
+        "func turn() { let kept = held(); let f = null; func outer() { let more = kept; f = func() { return more } } outer(); return f() == kept }",
+        "func turn() { let kept = [held()]; let add = kept.push; kept.push(func() { return add }); return 1 }",
+    ] {
+        let still = held(source, 1000);
+        assert!(still < 500, "{still} {source}");
+        assert_eq!(held(&format!("let all = []; func inner() {{ {} }} func turn() {{ all.push(inner()); return 1 }}", "let mine = held(); for (i in [1]) { let deep = func() { return mine }; return deep }"), 200), 200);
+    }
     // One that is still needed stays, and goes a while after it isn't.
     let last = "let last = null; func turn() { let kept = held(); func inner() { return kept } last = inner }";
     assert_eq!(held(last, 1), 1);

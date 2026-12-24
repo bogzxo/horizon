@@ -70,7 +70,7 @@ pub(crate) struct Core {
     registry: RefCell<Registry>,
     /// The scopes that functions held on to when they had run.
     kept: Vec<std::rc::Weak<Scope>>,
-    /// How many there are when it is time to look for those that only their own functions hold.
+    /// How many there are when it is time to look for those that nothing outside holds.
     kept_full: usize,
     pub rng: u64,
     pub cancel: Option<Arc<AtomicBool>>,
@@ -137,7 +137,9 @@ impl Core {
         }
         self.kept.push(Rc::downgrade(scope));
         if self.kept.len() >= self.kept_full {
-            self.kept.retain(|kept| kept.upgrade().is_some_and(|kept| let_go(&kept)));
+            // They may hold each other
+            crate::rings::let_go_together(self.kept.iter().filter_map(std::rc::Weak::upgrade).collect());
+            self.kept.retain(|kept| kept.strong_count() > 0);
             self.kept_full = (self.kept.len() * 2).max(FEW);
         }
     }
