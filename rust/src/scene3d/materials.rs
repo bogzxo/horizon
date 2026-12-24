@@ -302,7 +302,12 @@ pub(super) fn ground(from: &GroundLook, textures: &mut TextureTable, uses: &mut 
             normal_scale: from.normal_strength,
             uv_scale: [1.0 / from.metres.abs().max(1e-3); 2],
             flags: MATERIAL_TRIPLANAR,
-            reserved: [if from.height_map.is_empty() { 0.0 } else { from.height }, 0.0, 0.0, 0.0],
+            reserved: [
+                if from.height_map.is_empty() { 0.0 } else { from.height },
+                0.0,
+                from.variation,
+                f32::from(from.scatter),
+            ],
             ..Default::default()
         };
         let maps = [

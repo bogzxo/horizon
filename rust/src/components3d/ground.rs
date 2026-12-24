@@ -76,6 +76,11 @@ pub struct GroundLayer3D {
     pub metres: f32,
     /// How much its height counts where it meets another layer. At 0 it is flat.
     pub height: f32,
+    /// How much its brightness and hue change over many metres, so that nobody sees the pictures repeat. 0 for not at all.
+    pub variation: f32,
+    /// Whether the pictures are moved about in patches, so that nobody sees them repeat. Not for what lies in rows, such as
+    /// cobbles or planks.
+    pub scatter: bool,
     /// Picture with the colour of the surface.
     pub base_color_map: AssetPath,
     /// Picture with the bumps of the surface.
@@ -95,6 +100,8 @@ impl Default for GroundLayer3D {
             normal_strength: 1.0,
             metres: 2.0,
             height: 1.0,
+            variation: 1.0,
+            scatter: true,
             base_color_map: AssetPath::default(),
             normal_map: AssetPath::default(),
             orm_map: AssetPath::default(),
@@ -173,32 +180,48 @@ impl Ground3D {
     /// Which layer lies under a foot that stands on an entity with a `Ground3D`, at `place` in the world. It is the one
     /// that the mask has most of there. `None` without a ground, or until its mask is read.
     pub fn under(world: &World, entity: EntityId, place: Vec3) -> Option<GroundUnder> {
-        let it = world.entity(entity)?;
-        let ground = it.components::<Self>().next()?;
+        let shares = Self::shares(world, entity, place)?;
+        let layers = Self::layer_ids(world, entity)?;
+        const PARTS: [GroundPart3D; 4] =
+            [GroundPart3D::Base, GroundPart3D::Red, GroundPart3D::Green, GroundPart3D::Blue];
+        let there = (0..4).filter(|at| *at == 0 || layers[*at].is_some());
+        let most = there.max_by(|a, b| shares[*a].total_cmp(&shares[*b]))?;
+        Some(GroundUnder { part: PARTS[most], layer: layers[most], share: shares[most] })
+    }
+
+    /// How much there is of the base, red, green and blue at `place` in the world, 1 all together, of an entity with a
+    /// `Ground3D`. What is painted with a layer that isn't there counts as base, as it is drawn. `None` in the same cases
+    /// as for [`under`](Self::under).
+    pub fn shares(world: &World, entity: EntityId, place: Vec3) -> Option<[f32; 4]> {
+        let ground = world.entity(entity)?.components::<Self>().next()?;
         if ground.vertex_colors {
             return None;
         }
-        let shares = if ground.mask.is_empty() {
+        let mut shares = if ground.mask.is_empty() {
             [1.0, 0.0, 0.0, 0.0]
         } else {
             let mask = world.resources.get::<GroundMasks3D>()?.get(&ground.mask)?;
             let place = ground.frame(&world.world_matrix(entity)?).place(place);
             mask.at(place / ground.size.abs().max(Vec2::splat(1e-3)) * mask.metres())
         };
+        let layers = Self::layer_ids(world, entity)?;
+        for at in 1..4 {
+            if layers[at].is_none() {
+                shares[0] += std::mem::take(&mut shares[at]);
+            }
+        }
+        Some(shares)
+    }
+
+    /// The components of [`layers`](Self::layers).
+    fn layer_ids(world: &World, entity: EntityId) -> Option<[Option<ComponentId>; 4]> {
         let mut layers = [None; 4];
-        for id in it.component_ids() {
+        for id in world.entity(entity)?.component_ids() {
             if let Some(layer) = world.component::<GroundLayer3D>(id) {
                 layers[layer.paint as usize].get_or_insert(id);
             }
         }
-        // As it is drawn: where a layer is missing lies the base.
-        let missing: f32 = (1..4).filter(|at| layers[*at].is_none()).map(|at| shares[at]).sum();
-        let share = |at: usize| if at == 0 { shares[0] + missing } else { shares[at] };
-        const PARTS: [GroundPart3D; 4] =
-            [GroundPart3D::Base, GroundPart3D::Red, GroundPart3D::Green, GroundPart3D::Blue];
-        let there = (0..4).filter(|at| *at == 0 || layers[*at].is_some());
-        let most = there.max_by(|a, b| share(*a).total_cmp(&share(*b)))?;
-        Some(GroundUnder { part: PARTS[most], layer: layers[most], share: share(most) })
+        Some(layers)
     }
 
     /// What is wrong with the layers of an entity that has a `Ground3D`, for an editor to show. `None` if nothing is.
@@ -625,6 +648,8 @@ mod tests {
         assert_eq!((under(3.0).part, under(3.0).layer), (GroundPart3D::Green, green));
         assert_eq!((under(0.0).part, under(0.0).layer, under(0.0).share), (GroundPart3D::Base, base, 1.0));
         assert_eq!(under(-3.0).part, GroundPart3D::Base, "there is no blue layer");
+        assert_eq!(Ground3D::shares(&world, floor, Vec3::new(-3.0, 0.0, 0.0)), Some([1.0, 0.0, 0.0, 0.0]));
+        assert!(Ground3D::shares(&world, floor, Vec3::new(3.0, 0.0, 0.0)).unwrap()[2] > 0.5);
     }
 
     #[test]

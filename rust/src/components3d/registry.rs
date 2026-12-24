@@ -234,7 +234,7 @@ fn ground_layer() -> ComponentType<GroundLayer3D> {
     });
     let layer =
         layer.color("base_color", |c| color4(c.base_color), |c, v| c.base_color = Vec4::new(v.r, v.g, v.b, v.a));
-    let layer = fields!(layer; float: roughness, normal_strength, metres, height;);
+    let layer = fields!(layer; float: roughness, normal_strength, metres, height, variation; bool: scatter;);
     texts!(layer; Asset:
         base_color_map = AssetPath::new, normal_map = AssetPath::new,
         orm_map = AssetPath::new, height_map = AssetPath::new)

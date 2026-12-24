@@ -9,11 +9,14 @@
 //   metallic                          how hard the edges are, from 0 to 1
 //   reserved                          the numbers of the layers in `materials`, and -1 for one that isn't there
 // A layer is a material as others are, with 1 / metres of a repeat in `uv_scale`, its height in the alpha of the
-// ORM map, and in `reserved.x` how much that counts.
+// ORM map, and in `reserved.x` how much that counts. `reserved.z` is how much its colour changes over many metres, and
+// `reserved.w` is 1 if its pictures are moved about.
 const GROUND = 6u;
 const MATERIAL_VERTEX_MASK = 8u;
 /// A layer with less of the mask than this isn't there.
 const TRACE = 0.004;
+/// A layer without an ORM map: no occlusion, nothing but its own roughness, no metal, and as high as the middle.
+const PLAIN = vec4<f32>(1.0, 1.0, 0.0, 0.5);
 
 /// Metres from the middle of the mask, for a direction or a place relative to the instance.
 fn on_mask(way: vec2<f32>, along: vec2<f32>) -> vec2<f32> {
@@ -53,6 +56,65 @@ fn mask_at(material: GpuMaterial, s: Surface, tint: vec3<f32>) -> vec4<f32> {
     return shares(painted);
 }
 
+/// A number from 0 to 1 for each corner of a grid.
+fn corner(at: vec2<i32>) -> f32 {
+    var h = (u32(at.x) * 0x8da6b343u) ^ (u32(at.y) * 0xd8163841u);
+    h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
+    h = (h ^ (h >> 12u)) * 0x297a2d39u;
+    return f32((h ^ (h >> 15u)) >> 8u) / 16777215.0;
+}
+
+/// Hills from 0 to 1, one unit apart.
+fn hills(at: vec2<f32>) -> f32 {
+    let cell = floor(at);
+    let t = at - cell;
+    let w = t * t * (3.0 - 2.0 * t);
+    let i = vec2<i32>(cell);
+    let low = mix(corner(i), corner(i + vec2<i32>(1, 0)), w.x);
+    let high = mix(corner(i + vec2<i32>(0, 1)), corner(i + vec2<i32>(1, 1)), w.x);
+    return mix(low, high, w.y);
+}
+
+/// The way to `at` on a grid that lies aslant, so that it never runs along the pictures.
+fn aslant(at: vec2<f32>) -> vec2<f32> {
+    return vec2<f32>(0.8 * at.x + 0.6 * at.y, 0.8 * at.y - 0.6 * at.x);
+}
+
+/// Brightness and hue that change over many metres, around 0, so that one repeat doesn't look like the next.
+fn drift(at: vec2<f32>, covers: f32) -> vec3<f32> {
+    let way = aslant(at);
+    let wide = (hills(way / 9.0) - 0.5) * (1.0 - smoothstep(2.0, 6.0, covers));
+    let close = (hills(way / 2.3 + 17.0) - 0.5) * (1.0 - smoothstep(0.5, 1.5, covers));
+    let hue = hills(way / 15.0 + 41.0) - 0.5;
+    return vec3<f32>(0.5 * wide + 0.25 * close) + hue * vec3<f32>(0.22, 0.0, -0.22);
+}
+
+/// Where the pictures of a layer are read: moved by `first`, and by `second` as much as `much` says. In metres.
+struct Moves { first: vec3<f32>, second: vec3<f32>, much: f32 }
+
+fn move_of(number: f32, metres: f32) -> vec3<f32> {
+    let i = i32(number);
+    return vec3<f32>(corner(vec2<i32>(i, 101)), corner(vec2<i32>(i, 211)), corner(vec2<i32>(i, 307))) * metres;
+}
+
+/// Patches about as large as a repeat, each with its own move. `much` is 0 where only one of them can be seen.
+fn moves_of(layer: GpuMaterial, at: vec2<f32>) -> Moves {
+    if layer.reserved.w == 0.0 { return Moves(vec3<f32>(0.0), vec3<f32>(0.0), 0.0); }
+    let metres = 1.0 / layer.uv_scale.x;
+    let level = hills(aslant(at) * layer.uv_scale.x * 0.3) * 7.0;
+    let number = floor(level);
+    let much = level - number;
+    if much <= 0.15 { return Moves(move_of(number, metres), vec3<f32>(0.0), 0.0); }
+    if much >= 0.85 { return Moves(move_of(number + 1.0, metres), vec3<f32>(0.0), 0.0); }
+    return Moves(move_of(number, metres), move_of(number + 1.0, metres), much);
+}
+
+fn moved(s: Surface, by: vec3<f32>) -> Surface {
+    var other = s;
+    other.position += by;
+    return other;
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
     let found = find(group, local.xy, GROUND);
@@ -68,21 +130,37 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     share.x += dot(select(vec3<f32>(0.0), share.yzw, missing.yzw), vec3<f32>(1.0));
     share = select(share, vec4<f32>(0.0), vec4<bool>(false, missing.yzw));
 
+    // Walls get other numbers than the floor below them.
+    let here = s.position + view.camera_pos;
+    let at = here.xz + here.y * vec2<f32>(0.6, 0.8);
+    let covers = max(length(s.position_dx), length(s.position_dy));
+
     var orm: array<vec4<f32>, 4>;
+    var moves: array<Moves, 4>;
     var score = vec4<f32>(-8.0);
     for (var i = 0u; i < 4u; i++) {
         if share[i] <= TRACE { continue; }
         if numbers[i] < 0.0 {
-            orm[i] = vec4<f32>(1.0, 1.0, 0.0, 0.5);
+            orm[i] = PLAIN;
             score[i] = share[i] + 0.5;
             continue;
         }
         let layer = materials[u32(numbers[i])];
-        orm[i] = sample_surface(layer.orm_map, mapping_of(layer, s), s, vec4<f32>(1.0, 1.0, 0.0, 0.5));
+        let m = mapping_of(layer, s);
+        var way = moves_of(layer, at);
+        var found_orm = sample_surface(layer.orm_map, m, moved(s, way.first), PLAIN);
+        if way.much > 0.0 {
+            // Between two patches the higher one wins, as between two layers.
+            let other = sample_surface(layer.orm_map, m, moved(s, way.second), PLAIN);
+            let higher = 0.25 * min(layer.reserved.x, 1.0) * (other.a - found_orm.a);
+            way.much = smoothstep(-0.1, 0.1, way.much - 0.5 + higher);
+            found_orm = mix(found_orm, other, way.much);
+        }
+        orm[i] = found_orm;
+        moves[i] = way;
         score[i] = share[i] + 0.5 + (orm[i].a - 0.5) * layer.reserved.x;
     }
     // Close by, one ends where the other begins. From afar a pixel has a bit of both, and a hard edge would flicker.
-    let covers = max(length(s.position_dx), length(s.position_dy));
     let band = mix(mix(0.6, 0.04, saturate(material.metallic)), 0.6, smoothstep(0.02, 0.25, covers));
     let top = max(max(score.x, score.y), max(score.z, score.w));
     var part = max(score - (top - band), vec4<f32>(0.0)) * share;
@@ -96,26 +174,38 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     var order = array<u32, 2>(first, second);
     var amount = array<f32, 2>(1.0 - much, much);
 
+    let change = drift(at, covers);
     var g: GBuffer;
     var normal = vec3<f32>(0.0);
     for (var i = 0u; i < 2u; i++) {
         let a = amount[i];
         if a <= 0.01 { continue; }
-        let at = order[i];
-        if numbers[at] < 0.0 {
+        let part_of = order[i];
+        if numbers[part_of] < 0.0 {
             g.color += a * vec3<f32>(0.5);
             g.roughness += a;
             g.occlusion += a;
             normal += a * s.normal;
             continue;
         }
-        let layer = materials[u32(numbers[at])];
+        let layer = materials[u32(numbers[part_of])];
         let m = mapping_of(layer, s);
-        g.color += a * layer.base_color.rgb * sample_surface(layer.base_color_map, m, s, vec4<f32>(1.0)).rgb;
-        g.occlusion += a * orm[at].r;
-        g.roughness += a * layer.roughness * orm[at].g;
-        g.metallic += a * layer.metallic * orm[at].b;
-        normal += a * mapped_normal(layer, m, s);
+        let way = moves[part_of];
+        var painted = vec3<f32>(0.0);
+        if way.much < 0.99 {
+            let there = moved(s, way.first);
+            painted = (1.0 - way.much) * sample_surface(layer.base_color_map, m, there, vec4<f32>(1.0)).rgb;
+            normal += a * (1.0 - way.much) * mapped_normal(layer, m, there);
+        }
+        if way.much > 0.01 {
+            let there = moved(s, way.second);
+            painted += way.much * sample_surface(layer.base_color_map, m, there, vec4<f32>(1.0)).rgb;
+            normal += a * way.much * mapped_normal(layer, m, there);
+        }
+        g.color += a * layer.base_color.rgb * painted * max(1.0 + layer.reserved.z * change, vec3<f32>(0.0));
+        g.occlusion += a * orm[part_of].r;
+        g.roughness += a * layer.roughness * orm[part_of].g;
+        g.metallic += a * layer.metallic * orm[part_of].b;
     }
     g.color *= select(s.color.rgb, tint, (material.flags & MATERIAL_VERTEX_MASK) != 0u);
     g.normal = normalize(normal);
