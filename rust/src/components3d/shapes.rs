@@ -7,7 +7,7 @@
 //! acts on collides with what is left.
 
 use std::any::TypeId;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::mem::size_of_val;
 use std::sync::Arc;
 
@@ -36,7 +36,17 @@ pub struct MeshShapes3D {
     losses: u64,
     /// The entities to look at.
     ids: Vec<EntityId>,
+    /// How many were destroyed since the last time that their blocks were taken out of the lists here.
+    gone: usize,
+    /// The shapes of blocks that are gone, those first that went first. Others may have the same.
+    left: VecDeque<ShapeKey>,
 }
+
+/// So many destroyed entities are seen to together.
+const GONE: usize = 64;
+/// The shapes of so many blocks stay after the blocks, because a snapshot from before needs them. When there are twice as many
+/// the older half goes. Looking for who else has them goes through the whole world, so that has to be rare.
+const LEFT: usize = 1024;
 
 /// A block with parts, as it was last seen.
 struct Cut {
@@ -264,11 +274,16 @@ impl MeshShapes3D {
             (self.seen, self.losses) = (SeenChanges::default(), losses);
         }
         let Some(changes) = world.changes_since(&mut self.seen) else {
+            self.gone = GONE;
             self.ids.extend(world.iter().map(|(id, _)| id));
             self.ids.sort_unstable();
             return;
         };
-        for (id, entity) in changes.filter_map(|slot| world.entity_in(slot)) {
+        for slot in changes {
+            let Some((id, entity)) = world.entity_in(slot) else {
+                self.gone += 1;
+                continue;
+            };
             self.ids.push(id);
             // A block is a part of the one above it or one of its own, and that one is cut by what is below it. When one
             // below it comes or goes, that is a change of the one above, too.
@@ -385,10 +400,19 @@ pub(super) fn left_to_do(world: &mut World) -> usize {
 }
 
 fn carry_out(world: &mut World, mut known: MeshShapes3D, Found { changes, missing, recuts }: Found) {
-    if !changes.is_empty() || !missing.is_empty() || !recuts.is_empty() {
-        known.blocks.retain(|id, _| world.contains(*id));
-        known.cuts.retain(|id, _| world.contains(*id));
+    if !changes.is_empty() || !missing.is_empty() || !recuts.is_empty() || known.gone >= GONE {
+        let MeshShapes3D { blocks, cuts, left, gone, .. } = &mut known;
+        *gone = 0;
+        let mut stays = |id: EntityId, key: Option<ShapeKey>| {
+            let stays = world.contains(id);
+            left.extend(key.filter(|_| !stays));
+            stays
+        };
+        blocks.retain(|id, (_, key)| stays(*id, Some(*key)));
+        cuts.retain(|id, cut| stays(*id, cut.key));
     }
+    let too_many = if known.left.len() > 2 * LEFT { known.left.len() - LEFT } else { 0 };
+    let unused: Vec<ShapeKey> = known.left.drain(..too_many).collect();
     for Recut { id, cut, shape } in recuts {
         let name = |id| world.entity(id).map_or("", |entity| entity.name.as_str());
         let message = match &shape {
@@ -412,6 +436,7 @@ fn carry_out(world: &mut World, mut known: MeshShapes3D, Found { changes, missin
     if !changes.is_empty() || !missing.is_empty() {
         apply(world, changes, missing);
     }
+    forget_unused(world, &unused);
 }
 
 fn takes_shape(collider: &Collider3D) -> bool {
