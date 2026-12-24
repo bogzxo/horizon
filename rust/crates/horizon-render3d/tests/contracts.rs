@@ -269,7 +269,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "shadow/passes.rs",
         "trial.rs",
     ];
-    const LOOPS: [&str; 99] = [
+    const LOOPS: [&str; 100] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -291,7 +291,8 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var word = 0u; word < words; word++) {",
         "for (var i = word * 32u; i < count; i++) {",
         "for (var i = index; i < froxel.light_count; i += 64u) {",
-        // Sixteen pixels for each of the 32 slots of a tile.
+        // Sixteen pixels for each of the 64 slots of a tile.
+        "for (var half = 0u; half < SLOT_WORDS; half++) {",
         "for (var job = index; job < jobs; job += 64u) {",
         // The bits of a word. Each round takes one away, which is looked for below.
         "while bits != 0u {",

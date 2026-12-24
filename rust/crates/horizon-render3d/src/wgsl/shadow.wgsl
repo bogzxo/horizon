@@ -441,6 +441,11 @@ const LAMP_SUN = 31u;
 const LAMP_READS = 3u;
 const LAMP_OPEN = 32u;
 const LAMP_ALONE = 33u;
+/// The slots from here on are the bits of the second word, `more_slots` in trial.rs. The two bits after them say something of the
+/// tile, see tile_bits.wgsl.
+const LAMP_MORE = 64u;
+/// The tile has a lamp with a slot in the second word.
+const TILE_HAS_MORE = 0x40000000u;
 /// The narrowest filter here, in texels. The pixels it is shared with make it wider.
 const SHADOW_SHARP = 1.5;
 

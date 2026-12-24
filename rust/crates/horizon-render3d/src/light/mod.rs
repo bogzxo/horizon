@@ -11,7 +11,7 @@ pub(crate) mod tests;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec2};
 use horizon_graphics::own_shader;
-use horizon_nanite::gpu::{GpuEnvironment, GpuFroxelView, GpuLight, GpuView, INSTANCE_SWAYS, SUN_SHADOWS};
+use horizon_nanite::gpu::{GpuEnvironment, GpuFroxelView, GpuLight, GpuView, INSTANCE_SWAYS, LIGHT_SPOT, SUN_SHADOWS};
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess, TextureViewDimension};
 
 use crate::capture::view_slots;
@@ -77,6 +77,13 @@ fn takes_turns() -> bool {
 fn lists_tiles() -> bool {
     use crate::trial::{NEAR_THINGS, ONE_READ, TILE_LIST};
     TILE_LIST.on() && ONE_READ.on() && !NEAR_THINGS.on()
+}
+
+/// The slots that lamps may have, as [`assign_slots`] takes them.
+fn free_slots() -> u64 {
+    let first = if crate::trial::ONE_READ.on() { ONE_READ_SUN } else { LAMP_SUN };
+    let more = lists_tiles() && crate::trial::MORE_SLOTS.on();
+    ((1 << first) - 1) | if more { ((1 << MORE_SLOTS) - 1) << 32 } else { 0 }
 }
 
 /// Which of the passes writes the bits.
@@ -343,6 +350,9 @@ const LEFT_LAMP_SHADOWS: u32 = 2 + 4;
 const ONE_READ_SUN: u32 = 28;
 const LAMP_OPEN: u32 = 32;
 const LAMP_ALONE: u32 = 33;
+const LAMP_MORE: u32 = 64;
+/// How many there are from `LAMP_MORE` on. The last two bits of the word say something else.
+const MORE_SLOTS: u32 = 30;
 
 /// The slot of each light with shadows in the image of `cs_shadow_bits`. Two lights that can reach the same point never have
 /// the same one.
@@ -350,7 +360,7 @@ struct LampSlots {
     /// One word a light.
     buffer: wgpu::Buffer,
     slots: Vec<u32>,
-    /// Position and range of the lights they were made for, with a negative range for one without shadows.
+    /// The balls that the lights they were made for shine in, with a negative range for one without shadows.
     made_for: Vec<[f32; 4]>,
     /// There is a light with shadows.
     any: bool,
@@ -368,9 +378,10 @@ impl LampSlots {
     /// Lights that stay where they are keep their slots, and cost nothing.
     fn update(&mut self, gpu: &Gpu, lights: &[GpuLight]) {
         let lights = lights.iter().take(MAX_LIGHTS as usize);
+        let cones = lists_tiles() && crate::trial::MORE_SLOTS.on();
         let shape = |l: &GpuLight| {
-            let [x, y, z] = l.position;
-            [x, y, z, if l.shadow != 0 { l.range } else { -1.0 }]
+            let [x, y, z, reach] = if cones { ball_of(l) } else { [l.position[0], l.position[1], l.position[2], l.range] };
+            [x, y, z, if l.shadow != 0 { reach } else { -1.0 }]
         };
         if lights.clone().map(shape).eq(self.made_for.iter().copied()) {
             return;
@@ -378,15 +389,34 @@ impl LampSlots {
         self.made_for.clear();
         self.made_for.extend(lights.map(shape));
         let before = self.slots.clone();
-        assign_slots(&self.made_for, if crate::trial::ONE_READ.on() { ONE_READ_SUN } else { LAMP_SUN }, &mut self.slots);
+        assign_slots(&self.made_for, free_slots(), &mut self.slots);
         self.changes += u32::from(before != self.slots);
         self.any = self.slots.iter().any(|slot| *slot != LAMP_OPEN);
         gpu.queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&self.slots));
     }
 }
 
-/// Gives each sphere the first of so many slots that none before it has which it touches.
-fn assign_slots(spheres: &[[f32; 4]], many: u32, slots: &mut Vec<u32>) {
+/// The smallest ball around all that a light reaches, `reach` in lights.wgsl: its middle and its radius.
+fn ball_of(light: &GpuLight) -> [f32; 4] {
+    let ([x, y, z], cos) = (light.position, light.cos_outer);
+    if light.kind != LIGHT_SPOT || cos <= 0.0 {
+        return [x, y, z, light.range];
+    }
+    // Past 45 degrees it is the one around the cone's cap.
+    let half = 0.5 * light.range / cos;
+    let (along, radius) = if cos > std::f32::consts::FRAC_1_SQRT_2 { (half, half) } else { (light.range * cos, light.range * (1.0 - cos * cos).sqrt()) };
+    let [dx, dy, dz] = light.direction;
+    [x + dx * along, y + dy * along, z + dz * along, radius]
+}
+
+/// Gives each sphere the first of the free slots that none before it has which it touches. `free` has a bit for each: the lower half
+/// for those from 0 on and the upper one for those from `LAMP_MORE` on.
+fn assign_slots(spheres: &[[f32; 4]], free: u64, slots: &mut Vec<u32>) {
+    let bit_of = |slot: u32| match slot {
+        LAMP_OPEN | LAMP_ALONE => 0,
+        LAMP_MORE.. => 1u64 << (slot - LAMP_MORE + 32),
+        _ => 1 << slot,
+    };
     // Where a level is the longest, the fewest of them lie side by side.
     let extent = |axis: usize| {
         let along = spheres.iter().map(|sphere| sphere[axis]).filter(|at| at.is_finite());
@@ -404,21 +434,25 @@ fn assign_slots(spheres: &[[f32; 4]], many: u32, slots: &mut Vec<u32>) {
             slots.push(LAMP_OPEN);
             continue;
         }
-        let mut taken = u32::MAX << many;
+        let mut taken = !free;
         // A little more than what can touch it, for what adding rounds off.
         let far = (range + longest) * 1.001 + sphere[axis].abs() * 1e-6;
         let first = sorted.partition_point(|at| spheres[*at as usize][axis] < sphere[axis] - far);
         let beside = sorted[first..].iter().take_while(|at| spheres[**at as usize][axis] <= sphere[axis] + far);
         for at in beside {
             // Those behind it in the list have none yet.
-            let (other, Some(slot)) = (&spheres[*at as usize], slots.get(*at as usize).filter(|slot| **slot < many)) else {
-                continue;
-            };
+            let (other, Some(slot)) = (&spheres[*at as usize], slots.get(*at as usize)) else { continue };
             let [dx, dy, dz] = [other[0] - x, other[1] - y, other[2] - z];
             let reach = other[3] + range;
-            taken |= u32::from(dx * dx + dy * dy + dz * dz < reach * reach) << slot;
+            if dx * dx + dy * dy + dz * dz < reach * reach {
+                taken |= bit_of(*slot);
+            }
         }
-        slots.push(if taken == u32::MAX { LAMP_ALONE } else { taken.trailing_ones() });
+        slots.push(match taken.trailing_ones() {
+            64 => LAMP_ALONE,
+            slot @ 32.. => slot - 32 + LAMP_MORE,
+            slot => slot,
+        });
     }
 }
 

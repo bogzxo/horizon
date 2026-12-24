@@ -966,6 +966,35 @@ fn a_tile_finds_all_lamps_that_light_it() {
     });
 }
 
+/// Where more lamps with shadows meet than one word has slots for, those in the second word give the light that they gave when lighting
+/// asked for their shadows by itself, and it asks no more.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn forty_lamps_in_one_place_have_slots() {
+    use crate::trial::{LIGHT_COUNTS, MORE_SLOTS, TILE_LIST, TILE_READS};
+    Rig::each(module_path!(), "forty_lamps_in_one_place_have_slots", |rig| {
+        let shoot = |(more, readers): (f32, f32)| {
+            (TILE_LIST.set(1.0), MORE_SLOTS.set(more), TILE_READS.set(readers));
+            let at = |i: u32| Vec3::new((i % 8) as f32 * 1.1 - 4.0, 2.5 + (i % 3) as f32 * 0.4, (i / 8) as f32 * 1.2 - 4.0);
+            let mut stage = leaf_and_lamps(&rig, (0..40).map(|i| lamp(at(i), Vec3::splat(20.0), 12.0)).collect());
+            let picture = stage.shoot(&rig).hdr;
+            LIGHT_COUNTS.set(1.0);
+            (0..4).for_each(|_| drop(stage.shoot(&rig)));
+            let mut counts = vec![];
+            stage.passes.light.receive_counts(&mut counts);
+            LIGHT_COUNTS.set(0.0);
+            (picture, counts[3].mean)
+        };
+        let [(alone, reads), (each, few), (shared, _)] = [(0.0, 0.0), (1.0, 0.0), (1.0, 16.0)].map(shoot);
+        [&TILE_LIST, &MORE_SLOTS, &TILE_READS].into_iter().for_each(|switch| switch.set(switch.usual));
+        let sum = |picture: &[Vec3]| picture.iter().map(|p| f64::from(p.element_sum())).sum::<f64>();
+        let apart = |other: &[Vec3]| alone.iter().zip(other).map(|(a, b)| f64::from((*a - *b).abs().element_sum())).sum::<f64>() / sum(&alone);
+        println!("{}: {} and {} of the light is others, {reads} reads while shading and then {few}", rig.name, apart(&each), apart(&shared));
+        assert!(apart(&each) < 0.02 && apart(&shared) < 0.02);
+        assert!(few < reads * 0.5);
+    });
+}
+
 /// Shorter shaders for tiles that need less give the same picture as the long ones.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
@@ -1489,7 +1518,7 @@ fn slots_are_the_same_as_without_sorting() {
             plain.push(if a[3] < 0.0 { LAMP_OPEN } else { free });
         }
         let mut slots = vec![];
-        assign_slots(&spheres, LAMP_SUN, &mut slots);
+        assign_slots(&spheres, (1 << LAMP_SUN) - 1, &mut slots);
         assert_eq!(slots, plain, "{extent:?}");
     }
 }
@@ -1501,7 +1530,7 @@ fn lights_that_meet_have_different_bits() {
     let mut spheres: Vec<[f32; 4]> = (0..400).map(|_| [random.unit() * 90.0, random.unit() * 4.0, random.unit() * 90.0, 6.0]).collect();
     spheres[7][3] = -1.0;
     let mut slots = vec![];
-    assign_slots(&spheres, LAMP_SUN, &mut slots);
+    assign_slots(&spheres, (1 << LAMP_SUN) - 1, &mut slots);
     assert_eq!(slots[7], LAMP_OPEN);
     for (i, a) in spheres.iter().enumerate() {
         for (j, b) in spheres.iter().enumerate().take(i).filter(|(j, _)| slots[*j] < LAMP_SUN && slots[i] < LAMP_SUN) {
@@ -1510,7 +1539,32 @@ fn lights_that_meet_have_different_bits() {
         }
     }
     assert!(slots.iter().filter(|s| **s == LAMP_ALONE).count() < 40, "{slots:?}");
-    assign_slots(&[[0.0, 0.0, 0.0, 1.0]; 40], LAMP_SUN, &mut slots);
+    assign_slots(&[[0.0, 0.0, 0.0, 1.0]; 40], (1 << LAMP_SUN) - 1, &mut slots);
     assert_eq!(slots[..31], (0..31).collect::<Vec<_>>()[..]);
     assert_eq!(slots[31..], [LAMP_ALONE; 9]);
+    // With slots in the second word too, and the last ones without any again.
+    let free = ((1 << ONE_READ_SUN) - 1) | (((1 << MORE_SLOTS) - 1) << 32);
+    assign_slots(&[[0.0, 0.0, 0.0, 1.0]; 60], free, &mut slots);
+    let expected: Vec<_> = (0..ONE_READ_SUN).chain(LAMP_MORE..LAMP_MORE + MORE_SLOTS).chain([LAMP_ALONE; 2]).collect();
+    assert_eq!(slots, expected);
+}
+
+/// The ball around a cone holds all of it and touches its ends.
+#[test]
+fn a_ball_holds_the_cone_of_a_lamp() {
+    for outer in [5.0f32, 30.0, 44.0, 46.0, 70.0, 89.0, 120.0] {
+        let light = spot(Vec3::new(1.0, 2.0, 3.0), Vec3::new(4.0, 1.0, 5.0), Vec3::ONE, 8.0, [outer * 0.5, outer]);
+        let [x, y, z, radius] = ball_of(&light);
+        let (from, along) = (Vec3::from(light.position), Vec3::from(light.direction));
+        let aside = along.any_orthonormal_vector();
+        let mut widest = 0.0f32;
+        for step in 0..=100 {
+            let angle = (outer * step as f32 / 100.0).to_radians();
+            for far in [0.0, 8.0] {
+                let at = from + (along * angle.cos() + aside * angle.sin()) * far;
+                widest = widest.max(at.distance(Vec3::new(x, y, z)));
+            }
+        }
+        assert!(widest <= radius * 1.0001 && widest >= radius * 0.999, "{outer} degrees: {widest} of {radius}");
+    }
 }

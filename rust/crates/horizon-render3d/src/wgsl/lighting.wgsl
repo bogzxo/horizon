@@ -38,6 +38,8 @@ const TRIAL_TILE_LAMPS = 0u;
 const TRIAL_TILE_LIST = 0u;
 /// Whether one_read.wgsl wrote the bits, `one_read` there: one bit a lamp, and the last four for the sun.
 const TRIAL_ONE_READ = 1u;
+/// Whether lamps have slots in the second word too, `more_slots` there.
+const TRIAL_MORE_SLOTS = 0u;
 /// Whether the shadow on the other side of a leaf has three reads of its edge in place of sixteen, `leaf_light` there.
 const TRIAL_LEAF_LIGHT = 0u;
 /// How much of a lamp is lost where it lies outside of the cone that GTAO has found open, `cone_shadow` there.
@@ -131,14 +133,14 @@ struct Four { first: vec4<u32>, second: vec4<u32>, pixels: f32 }
 
 /// Of 2 x 2 pixels, `corner` away from one, those that lie on its surface. The depth is linear across a plane on the screen, so
 /// where the surface goes on is known from the pixels beside it.
-fn four_at(at: vec2<i32>, corner: vec2<i32>, middle: f32, slope: vec2<f32>, off: f32) -> Four {
+fn four_at(at: vec2<i32>, corner: vec2<i32>, middle: f32, slope: vec2<f32>, off: f32, both: bool) -> Four {
     let place = vec2<f32>(at + corner + 1) * view.viewport.zw;
     let steps = vec2<f32>(corner);
     let expected = middle + slope.x * (steps.x + vec4<f32>(0.0, 1.0, 1.0, 0.0)) + slope.y * (steps.y + vec4<f32>(1.0, 1.0, 0.0, 0.0));
     let same = abs(textureGather(depth, nearest, place) - expected) < vec4<f32>(off);
     let first = select(vec4<u32>(0u), textureGather(0, shadow_bits, nearest, place), same);
     var second = first;
-    if TRIAL_ONE_READ == 0u { second = select(vec4<u32>(0u), textureGather(1, shadow_bits, nearest, place), same); }
+    if both { second = select(vec4<u32>(0u), textureGather(1, shadow_bits, nearest, place), same); }
     return Four(first, second, dot(vec4<f32>(same), vec4<f32>(1.0)));
 }
 /// The bits of the 4 x 4 pixels around one that lie on the same surface.
@@ -150,13 +152,15 @@ fn seen_around(pixel: vec2<u32>, middle: f32) -> Seen {
     let off = 0.003 * middle + 0.5 * (abs(slope.x) + abs(slope.y));
     // The middle of an even number of pixels is half a pixel off, and it stays there. If it changed sides from frame to frame,
     // the edges of shadows would swing wherever no TAA takes the mean.
-    let a = four_at(at, vec2<i32>(-1, -1), middle, slope, off);
-    let b = four_at(at, vec2<i32>(1, -1), middle, slope, off);
-    let c = four_at(at, vec2<i32>(-1, 1), middle, slope, off);
-    let d = four_at(at, vec2<i32>(1, 1), middle, slope, off);
+    let more = TRIAL_ONE_READ != 0u && TRIAL_MORE_SLOTS != 0u && (textureLoad(shadow_bits, pixel, 0).y & TILE_HAS_MORE) != 0u;
+    let both = TRIAL_ONE_READ == 0u || more;
+    let a = four_at(at, vec2<i32>(-1, -1), middle, slope, off, both);
+    let b = four_at(at, vec2<i32>(1, -1), middle, slope, off, both);
+    let c = four_at(at, vec2<i32>(-1, 1), middle, slope, off, both);
+    let d = four_at(at, vec2<i32>(1, 1), middle, slope, off, both);
     let count = count_bits(a.first, b.first, c.first, d.first);
     var seen = Seen(count, count, a.pixels + b.pixels + c.pixels + d.pixels);
-    if TRIAL_ONE_READ != 0u { return seen; }
+    if TRIAL_ONE_READ != 0u && !more { return seen; }
     // The words differ only where a light passes some of the reads of a pixel, which is at the edges of a few lights.
     if any(((a.first ^ a.second) | (b.first ^ b.second) | (c.first ^ c.second) | (d.first ^ d.second)) != vec4<u32>(0u)) {
         seen.second = count_bits(a.second, b.second, c.second, d.second);
@@ -173,7 +177,10 @@ fn count_of(count: Count, slot: u32) -> u32 {
 }
 /// The part of a light that arrives, 0 to 1.
 fn open_to(seen: Seen, slot: u32) -> f32 {
-    if TRIAL_ONE_READ != 0u { return f32(count_of(seen.first, slot)) / max(seen.pixels, 1.0); }
+    if TRIAL_ONE_READ != 0u {
+        if TRIAL_MORE_SLOTS != 0u && slot >= LAMP_MORE { return f32(count_of(seen.second, slot - LAMP_MORE)) / max(seen.pixels, 1.0); }
+        return f32(count_of(seen.first, slot)) / max(seen.pixels, 1.0);
+    }
     return f32(count_of(seen.first, slot) + 2u * count_of(seen.second, slot)) / (max(seen.pixels, 1.0) * f32(LAMP_READS));
 }
 
@@ -271,7 +278,7 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
                 continue;
             }
             var open = 1.0;
-            if slot < LAMP_SUN && !is_left_out(LEFT_LAMP_SHADOWS) { open = open_to(seen, slot); }
+            if (slot < LAMP_SUN || (TRIAL_MORE_SLOTS != 0u && slot >= LAMP_MORE)) && !is_left_out(LEFT_LAMP_SHADOWS) { open = open_to(seen, slot); }
             if open <= 0.0 { continue; }
             let part = arriving(lights[i], to_light);
             if part <= 0.0 { continue; }

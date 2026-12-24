@@ -18,6 +18,9 @@
 const TRIAL_TILE_READS = 0u;
 /// Whether a lamp is asked for by all pixels also where a reader found something close to the edge of the shadow, `tile_careful` there.
 const TRIAL_TILE_CAREFUL = 1u;
+/// Whether lamps have slots in the second word too, `more_slots` there.
+const TRIAL_MORE_SLOTS = 0u;
+const SLOT_WORDS = 1u + TRIAL_MORE_SLOTS;
 const READERS = max(TRIAL_TILE_READS, 1u);
 /// How much the normal of a pixel may differ from that of the reader beside it, as a cosine, and how far it may be from its plane, as
 /// a part of the way to the eye.
@@ -35,14 +38,21 @@ var<workgroup> froxel_lamps: array<atomic<u32>, 32>;
 var<workgroup> near_lamps: array<atomic<u32>, 32>;
 var<workgroup> asked_lamps: array<atomic<u32>, 32>;
 var<workgroup> some_leaf: atomic<u32>;
+var<workgroup> some_more: atomic<u32>;
 /// For readers: the lamps to ask for, that of each slot, the slots with a lamp, those with several, and what was found for each.
 var<workgroup> many_asked: atomic<u32>;
-var<workgroup> asked_list: array<u32, 32>;
-var<workgroup> lamp_of: array<u32, 32>;
-var<workgroup> taken: atomic<u32>;
-var<workgroup> twice: atomic<u32>;
-var<workgroup> some_lit: atomic<u32>;
-var<workgroup> some_dark: atomic<u32>;
+var<workgroup> asked_list: array<u32, 64>;
+var<workgroup> lamp_of: array<u32, 64>;
+var<workgroup> taken: array<atomic<u32>, 2>;
+var<workgroup> twice: array<atomic<u32>, 2>;
+var<workgroup> some_lit: array<atomic<u32>, 2>;
+var<workgroup> some_dark: array<atomic<u32>, 2>;
+
+/// The word and the bit of a slot, and a pixel's two words with nothing but that.
+fn has_slot(slot: u32) -> bool { return slot < ONE_READ_SUN || (TRIAL_MORE_SLOTS != 0u && slot >= LAMP_MORE); }
+fn word_of(slot: u32) -> u32 { return select(0u, 1u, TRIAL_MORE_SLOTS != 0u && slot >= LAMP_MORE); }
+fn bit_of(slot: u32) -> u32 { return 1u << (slot & 31u); }
+fn bits_of(slot: u32) -> vec2<u32> { return select(vec2<u32>(bit_of(slot), 0u), vec2<u32>(0u, bit_of(slot)), word_of(slot) != 0u); }
 
 fn normal_at(pixel: vec2<u32>) -> vec3<f32> {
     let folded = unpack2x16snorm(textureLoad(gb_normal, pixel, 0).x);
@@ -151,44 +161,52 @@ fn read_for_all(index: u32) {
         let place = places[at];
         if place.w == 0.0 { continue; }
         let answer = ask(i, asking_at(place.xyz, normals[at], (at & 3u) | (((at >> 3u) & 3u) << 2u)));
-        let bit = 1u << lamp_slots[i];
-        if answer == LIT { atomicOr(&some_lit, bit); }
+        let slot = lamp_slots[i];
+        if answer == LIT { atomicOr(&some_lit[word_of(slot)], bit_of(slot)); }
         // Something that a reader found on its way to the edge is close to the shadow, even if the reader itself is lit.
-        if answer == DARK || (answer == LIT && TRIAL_TILE_CAREFUL != 0u && found_near > 0.0) { atomicOr(&some_dark, bit); }
+        if answer == DARK || (answer == LIT && TRIAL_TILE_CAREFUL != 0u && found_near > 0.0) {
+            atomicOr(&some_dark[word_of(slot)], bit_of(slot));
+        }
     }
 }
 
 /// The bits of the lamps for a pixel, once the readers are done.
-fn bits_after_readers(index: u32, mine: Asking, words: u32) -> u32 {
-    let lit = atomicLoad(&some_lit);
-    let several = atomicLoad(&twice);
-    var here = atomicLoad(&taken) & ~several;
-    var bits = 0u;
-    if is_beside(reader_of(index), mine) {
-        let known = here & (lit ^ atomicLoad(&some_dark));
-        bits = known & lit;
-        here &= ~known;
-    }
-    while here != 0u {
-        let slot = firstTrailingBit(here);
-        here &= here - 1u;
-        if ask(lamp_of[slot], mine) == LIT { bits |= 1u << slot; }
+fn bits_after_readers(index: u32, mine: Asking, words: u32) -> vec2<u32> {
+    let beside = is_beside(reader_of(index), mine);
+    var bits = vec2<u32>(0u);
+    var several = vec2<u32>(0u);
+    for (var half = 0u; half < SLOT_WORDS; half++) {
+        let lit = atomicLoad(&some_lit[half]);
+        let shared_slots = atomicLoad(&twice[half]);
+        var here = atomicLoad(&taken[half]) & ~shared_slots;
+        var found = 0u;
+        if beside {
+            let known = here & (lit ^ atomicLoad(&some_dark[half]));
+            found = known & lit;
+            here &= ~known;
+        }
+        while here != 0u {
+            let slot = firstTrailingBit(here);
+            here &= here - 1u;
+            if ask(lamp_of[half * 32u + slot], mine) == LIT { found |= 1u << slot; }
+        }
+        if half == 0u { bits.x = found; several.x = shared_slots; } else { bits.y = found; several.y = shared_slots; }
     }
     // Two lamps with the same slot never reach the same point, but both may reach into the tile.
-    if several != 0u { bits |= bits_of_list(mine, words, several); }
+    if any(several != vec2<u32>(0u)) { bits |= bits_of_list(mine, words, several); }
     return bits;
 }
 
 /// The bits of all lamps in the list of the tile whose slot is one of these.
-fn bits_of_list(mine: Asking, words: u32, slots: u32) -> u32 {
-    var bits = 0u;
+fn bits_of_list(mine: Asking, words: u32, slots: vec2<u32>) -> vec2<u32> {
+    var bits = vec2<u32>(0u);
     for (var word = 0u; word < words; word++) {
         var here = atomicLoad(&asked_lamps[word]);
         while here != 0u {
             let i = word * 32u + firstTrailingBit(here);
             here &= here - 1u;
-            let bit = 1u << lamp_slots[i];
-            if (slots & bit) != 0u && ask(i, mine) == LIT { bits |= bit; }
+            let bit = bits_of(lamp_slots[i]);
+            if any((slots & bit) != vec2<u32>(0u)) && ask(i, mine) == LIT { bits |= bit; }
         }
     }
     return bits;
@@ -208,17 +226,20 @@ fn cs_tile_bits(
     if index == 0u {
         atomicStore(&some_leaf, 0u);
         atomicStore(&many_asked, 0u);
-        atomicStore(&taken, 0u);
-        atomicStore(&twice, 0u);
-        atomicStore(&some_lit, 0u);
-        atomicStore(&some_dark, 0u);
+        atomicStore(&some_more, 0u);
+    }
+    if index < 2u {
+        atomicStore(&taken[index], 0u);
+        atomicStore(&twice[index], 0u);
+        atomicStore(&some_lit[index], 0u);
+        atomicStore(&some_dark[index], 0u);
     }
 
     var seen = 0.0;
     if all(vec2<f32>(pixel) < view.viewport.xy) { seen = textureLoad(depth, pixel, 0); }
     let is_there = seen != 0.0;                                      // or the sky, which nobody counts
     var mine: Asking;
-    var bits = 0u;
+    var bits = vec2<u32>(0u);
     if is_there {
         let ndc = (vec2<f32>(pixel) + 0.5) * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
         let at = view.inv_view_proj * vec4<f32>(ndc, seen, 1.0);
@@ -227,7 +248,7 @@ fn cs_tile_bits(
         if (environment.flags & SUN_SHADOWS) != 0u && any(environment.sun_color > vec3<f32>(0.0))
             && dot(mine.normal, environment.sun_direction) < TURNED_AWAY && !is_left_out(LEFT_SUN_SHADOW) {
             var sun_places = SUN_TILE;
-            bits = sun_reads(mine.position, mine.normal, environment.sun_direction, environment.sun_cos_radius, sun_places[place]) << ONE_READ_SUN;
+            bits.x = sun_reads(mine.position, mine.normal, environment.sun_direction, environment.sun_cos_radius, sun_places[place]) << ONE_READ_SUN;
         }
     }
     places[index] = vec4<f32>(mine.position, select(0.0, 1.0, is_there));
@@ -255,14 +276,16 @@ fn cs_tile_bits(
             let found = reaches(lights[i], tile, leaf);
             if found.x { atomicOr(&near_lamps[i / 32u], 1u << (i & 31u)); }
             let slot = lamp_slots[i];
-            if !found.y || slot >= ONE_READ_SUN { continue; }
+            if TRIAL_MORE_SLOTS != 0u && found.x && slot >= LAMP_MORE { atomicStore(&some_more, TILE_HAS_MORE); }
+            if !found.y || !has_slot(slot) { continue; }
             atomicOr(&asked_lamps[i / 32u], 1u << (i & 31u));
             if TRIAL_TILE_READS == 0u { continue; }
-            if (atomicOr(&taken, 1u << slot) & (1u << slot)) == 0u {
-                lamp_of[slot] = i;
-                asked_list[atomicAdd(&many_asked, 1u) & 31u] = i;
+            let half = word_of(slot);
+            if (atomicOr(&taken[half], bit_of(slot)) & bit_of(slot)) == 0u {
+                lamp_of[half * 32u + (slot & 31u)] = i;
+                asked_list[atomicAdd(&many_asked, 1u) & 63u] = i;
             } else {
-                atomicOr(&twice, 1u << slot);
+                atomicOr(&twice[half], bit_of(slot));
             }
         }
     }
@@ -278,9 +301,10 @@ fn cs_tile_bits(
     }
     if !is_there { return; }
     if !is_left_out(LEFT_LAMP_SHADOWS) {
-        if TRIAL_TILE_READS != 0u { bits |= bits_after_readers(index, mine, words); } else { bits |= bits_of_list(mine, words, 0xffffffffu); }
+        if TRIAL_TILE_READS != 0u { bits |= bits_after_readers(index, mine, words); } else { bits |= bits_of_list(mine, words, vec2<u32>(0xffffffffu)); }
     }
-    textureStore(bits_out, pixel, vec4<u32>(bits, 0u, 0u, 0u));
+    bits.y |= atomicLoad(&some_more);
+    textureStore(bits_out, pixel, vec4<u32>(bits, 0u, 0u));
     if COUNTS_READS {
         tile_listed = 0u;
         for (var word = 0u; word < words; word++) { tile_listed += countOneBits(atomicLoad(&near_lamps[word])); }
