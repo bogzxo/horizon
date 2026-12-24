@@ -721,6 +721,9 @@ impl Player {
         if !printed.is_empty() {
             print!("{printed}");
         }
+        if host.take_quit() {
+            ctx.commands.exit();
+        }
         #[cfg(feature = "nanite")]
         {
             if let Some(on) = host.take_mouse_capture() {
@@ -740,8 +743,6 @@ impl Player {
                 }
             }
         }
-        #[cfg(not(feature = "nanite"))]
-        let _ = ctx;
     }
 }
 
