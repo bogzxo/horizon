@@ -58,22 +58,35 @@ fn light_of(pixel: vec2<u32>, s: Surface) -> vec4<f32> {
     // where it mirrors, as lighting asks the sky for it. With the light on its own side it would look like painted clay. The
     // rougher it is the more it sends on from the sides as well, which a probe doesn't have in the mirrored direction. The
     // light on its own side in its place comes close to GGX for each roughness from 0.4 on.
-    var light = light_at(p, n, bent);
     let metal = textureLoad(gb_color, pixel, 0).a;
-    if metal > 0.0 {
-        let along = vec3<f32>(view.view_proj[0].z, view.view_proj[1].z, view.view_proj[2].z);
-        let to_eye = normalize(select(-p, along, (view.flags & VIEW_ORTHO) != 0u));
-        let mirrored = normalize(mix(reflect(-to_eye, n), n, params.x * params.x * 0.5));
-        let sharp = 1.0 - params.x * params.x * params.x;
-        light = mix(light, light_at(p, n, mirrored), metal * metal * sharp);
-    }
-    if (u32(params.a * 255.0 + 0.5) & 15u) == CLASS_FOLIAGE {
-        // Lighting has one light for both sides of a leaf. It gets the mean, each side with its part in what the eye sees.
-        let roots = textureLoad(gb_color, pixel, 0).rgb;
-        let color = roots * roots;
-        let through = min(color * params.z, 1.0 - color);
-        let behind = light_at(p, -n, -bent).rgb;
-        light = vec4<f32>((light.rgb * color + behind * through) / max(color + through, vec3<f32>(1.0e-5)), light.a);
+    let leaf = (u32(params.a * 255.0 + 0.5) & 15u) == CLASS_FOLIAGE;
+    var light = vec4<f32>(0.0);
+    // The surface itself, what metal mirrors, and the other side of a leaf. All three ask from one place in this shader, because
+    // DirectX's compiler puts all of `light_at` where it is called, and with three calls it took more than twice as long.
+    for (var turn = 0u; turn < 3u; turn++) {
+        if (turn == 1u && metal <= 0.0) || (turn == 2u && !leaf) { continue; }
+        var normal = n;
+        var towards = bent;
+        if turn == 1u {
+            let along = vec3<f32>(view.view_proj[0].z, view.view_proj[1].z, view.view_proj[2].z);
+            let to_eye = normalize(select(-p, along, (view.flags & VIEW_ORTHO) != 0u));
+            towards = normalize(mix(reflect(-to_eye, n), n, params.x * params.x * 0.5));
+        } else if turn == 2u {
+            normal = -n;
+            towards = -bent;
+        }
+        let found = light_at(p, normal, towards);
+        if turn == 0u {
+            light = found;
+        } else if turn == 1u {
+            light = mix(light, found, metal * metal * (1.0 - params.x * params.x * params.x));
+        } else {
+            // Lighting has one light for both sides of a leaf. It gets the mean, each side with its part in what the eye sees.
+            let roots = textureLoad(gb_color, pixel, 0).rgb;
+            let color = roots * roots;
+            let through = min(color * params.z, 1.0 - color);
+            light = vec4<f32>((light.rgb * color + found.rgb * through) / max(color + through, vec3<f32>(1.0e-5)), light.a);
+        }
     }
     return vec4<f32>(min(light.rgb, vec3<f32>(60000.0)), light.a);
 }
