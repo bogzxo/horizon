@@ -308,9 +308,19 @@ pub(crate) fn our_module(device: &wgpu::Device, shader: wgpu::ShaderModuleDescri
     }
 }
 
+pub static PARTICLE_SORT: Switch =
+    Switch::new("particle_sort", "Particles in 3D. 1 draws the furthest first, 0 in the order in which they lie", [0.0, 1.0, 1.0], 1.0, "");
+pub static PARTICLE_PAST: Switch = Switch::new(
+    "particle_past",
+    "Where particles cover a pixel, the share of the last pictures that stays in it. 1 as everywhere else, 0 only this one",
+    [0.0, 1.0, 0.05],
+    0.25,
+    "TRIAL_PARTICLE_PAST",
+);
+
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 43] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &TILE_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &LIGHT_KINDS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
-    &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED];
+pub static ALL: [&Switch; 45] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &TILE_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &LIGHT_KINDS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
+    &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &PARTICLE_SORT, &PARTICLE_PAST];
 
 /// Goes up with each change after which shaders have to be compiled again.
 static SHADERS: AtomicU32 = AtomicU32::new(0);

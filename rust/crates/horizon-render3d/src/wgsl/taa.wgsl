@@ -13,6 +13,8 @@
 @group(0) @binding(6) var history: texture_2d<f32>;
 @group(0) @binding(7) var linear: sampler;
 @group(0) @binding(8) var resolved: texture_storage_2d<rgba16float, write>;
+/// How much of a pixel are particles, one texel without any.
+@group(0) @binding(9) var fresh: texture_2d<f32>;
 
 const BRIGHTEST = 60000.0;
 /// Frames that count, for what stands still, and for what creeps by an eighth of a pixel. Every reading between two pixels
@@ -35,6 +37,9 @@ const LARGE = 0.01;
 /// only a short history bears.
 const SHARP = 0.5;
 const SHARP_MOVING = 0.75;
+/// The share of the history that stays where a particle covers the whole pixel. They have no motion of their own, and a drop of
+/// rain is there for one frame, which a long mean would swallow.
+const TRIAL_PARTICLE_PAST = 0.25;
 
 const ROW = 10u;
 /// Luma and two chromas, and the depth. Half floats would take everything far brighter than white for the brightest.
@@ -188,7 +193,8 @@ fn cs_taa(
     let apart = length((largest - least) * view.viewport.xy) / APART;
     let moving = 1.0 + WAY / max(speed, 1.0);
     let most = mix(mix(mix(STILL, CREEPING, clamp(speed * 8.0, 0.0, 1.0)), moving, clamp(speed, 0.0, 1.0)), 1.0, clamp(apart, 0.0, 1.0));
-    let count = min(state.frames / farthest, most - 1.0);
+    let covered = textureLoad(fresh, min(vec2<u32>(pixel), textureDimensions(fresh) - 1u), 0).r;
+    let count = min(state.frames / farthest, most - 1.0) * mix(1.0, TRIAL_PARTICLE_PAST, covered);
 
     // The frame's samples lie off the middle of the pixels by the jitter. In a long mean that evens out, and in a short one
     // the samples around are put together to one at the middle.

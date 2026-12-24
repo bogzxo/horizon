@@ -110,6 +110,7 @@ pub const PASSES: &[PassDesc] = &[
             smooth(6, C),
             filtering(7, C),
             written(8, HDR_FORMAT),
+            texture_load(9, C),
         ]],
     ),
     compute("cs_bloom_first", 4, &[COMMON, STATE, BLOOM], &[BLOOM_LEVEL]),

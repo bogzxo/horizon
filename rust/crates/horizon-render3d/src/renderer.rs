@@ -1615,15 +1615,15 @@ mod tests {
             rig.world.environment.fog_density = 0.0;
             let made = |rig: &Rig| {
                 let passes = &rig.render.scene.as_ref().unwrap().1;
-                [passes.glass.is_made(), passes.probe.is_made(), passes.fog.is_made(), passes.grass.is_made()]
+                [passes.glass.is_made(), passes.probe.is_made(), passes.fog.is_made(), passes.grass.is_made(), passes.particles.is_made()]
             };
             rig.render.make(&rig.world, false);
-            assert_eq!(made(&rig), [false; 4], "a game doesn't wait for what it hasn't got");
+            assert_eq!(made(&rig), [false; 5], "a game doesn't wait for what it hasn't got");
             rig.world.environment.fog_density = 0.1;
             rig.render.make(&rig.world, false);
-            assert_eq!(made(&rig), [false, false, true, false]);
+            assert_eq!(made(&rig), [false, false, true, false, false]);
             rig.render.make(&rig.world, true);
-            assert_eq!(made(&rig), [true; 4]);
+            assert_eq!(made(&rig), [true; 5]);
         }
 
         /// The published street stood still for a second when its first window pane arrived.

@@ -291,6 +291,8 @@ pub struct ViewResources {
     /// Volume of scattered light in rgb and opacity in alpha (4C). Even frames have the first of them and odd ones the other,
     /// and in between each holds the light that the next frame goes on from.
     pub fog: [wgpu::TextureView; 2],
+    /// How much of each pixel are particles, which TAA then takes from this frame. One texel without any.
+    pub fresh: wgpu::TextureView,
     /// The scene has only begun and the light around the camera isn't there yet, so nobody is used to how bright it is.
     pub begins: bool,
     /// This is a face of a cube, which shows the backs of surfaces too.
@@ -302,6 +304,10 @@ pub struct ViewResources {
 fn no_fog(gpu: &Gpu) -> [wgpu::TextureView; 2] {
     let texel = single_texel(gpu, "fog", wgpu::TextureFormat::Rgba16Float, wgpu::TextureDimension::D3);
     [texel.clone(), texel]
+}
+
+fn no_fresh(gpu: &Gpu) -> wgpu::TextureView {
+    single_texel(gpu, "no particles", wgpu::TextureFormat::R8Unorm, wgpu::TextureDimension::D2)
 }
 
 impl ViewResources {
@@ -335,6 +341,7 @@ impl ViewResources {
             boxes: crate::probe::Shown::new(gpu),
             last: None,
             fog: no_fog(gpu),
+            fresh: no_fresh(gpu),
             begins: false,
             capture: false,
             belt: None,
@@ -350,6 +357,11 @@ impl ViewResources {
     /// The fog is one neutral texel again.
     pub(crate) fn no_fog(&mut self, gpu: &Gpu) {
         self.fog = no_fog(gpu);
+        self.changed();
+    }
+    /// No particles any more.
+    pub(crate) fn no_fresh(&mut self, gpu: &Gpu) {
+        self.fresh = no_fresh(gpu);
         self.changed();
     }
 }

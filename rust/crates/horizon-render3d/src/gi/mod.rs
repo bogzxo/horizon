@@ -66,6 +66,21 @@ pub const fn probe_bindings(stages: ShaderStages) -> [BindGroupLayoutEntry; 5] {
     ]
 }
 
+/// Stands in for that group where a world has no probes.
+pub(crate) fn nobody(gpu: &Gpu, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler) -> wgpu::BindGroup {
+    let volumes = uniform_buffer(gpu, "no probe volumes", size_of::<GpuVolumes>() as u64);
+    let [places, sight] = ["no places", "no sight"].map(|label| storage_buffer(gpu, label, 16));
+    let light = Target::new(gpu, "no probes", [1; 2], 1, HDR_FORMAT, wgpu::TextureUsages::empty());
+    let entries = [
+        (0, volumes.as_entire_binding()),
+        (1, BindingResource::TextureView(&light.view)),
+        (2, BindingResource::Sampler(sampler)),
+        (3, places.as_entire_binding()),
+        (4, sight.as_entire_binding()),
+    ];
+    bind(gpu, "no probes", layout, &entries)
+}
+
 const GATHER_PASS: PassDesc = PassDesc {
     entry: "cs_probe_light",
     also: &[],

@@ -13,11 +13,11 @@ use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureViewDimen
 use crate::api::RenderWorld3D;
 use crate::capture::view_slots;
 use crate::frame::FrameContext;
-use crate::gi::{Gi, GpuVolumes, probe_bindings};
+use crate::gi::{Gi, probe_bindings};
 use crate::late::Late;
 use crate::light::{ARRIVING, FROXEL_GRID, froxel_view};
 use crate::pass::*;
-use crate::resources::{Gpu, HDR_FORMAT, storage_buffer, uniform_buffer};
+use crate::resources::{Gpu, HDR_FORMAT, uniform_buffer};
 use crate::shaders::{COMMON, FOG, FOG_LOOK, GI, SHADOW, TYPES, VOLUMES};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::{GpuSkyLight, SKY_LIGHT, begin_over_hdr, bind, filtering, over_hdr, texture_smooth};
@@ -144,23 +144,10 @@ impl Tools {
                 cache: None,
             })
         };
-        let (volumes, places, sight) = (
-            uniform_buffer(gpu, "no probe volumes", size_of::<GpuVolumes>() as u64),
-            storage_buffer(gpu, "no places", 16),
-            storage_buffer(gpu, "no sight", 16),
-        );
-        let light = crate::resources::Target::new(gpu, "no probes", [1; 2], 1, HDR_FORMAT, wgpu::TextureUsages::empty());
-        let entries = [
-            (0, volumes.as_entire_binding()),
-            (1, BindingResource::TextureView(&light.view)),
-            (2, BindingResource::Sampler(sampler)),
-            (3, places.as_entire_binding()),
-            (4, sight.as_entire_binding()),
-        ];
         let (everywhere, lost) = (wgpu::CompareFunction::Always, wgpu::BlendFactor::OneMinusSrcAlpha);
         let module = gpu.device.create_shader_module(PASSES[DRAW].module());
         Self {
-            no_probes: bind(gpu, "no probes", &layouts[LIGHT][1], &entries),
+            no_probes: crate::gi::nobody(gpu, &layouts[LIGHT][1], sampler),
             light: compute(LIGHT),
             sum: compute(SUM),
             draw: over_hdr(gpu, &PASSES[DRAW], &module, &layouts[DRAW], everywhere, lost, &[]),

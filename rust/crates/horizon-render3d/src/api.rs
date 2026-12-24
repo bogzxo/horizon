@@ -10,6 +10,7 @@ use horizon_nanite::MeshAsset;
 use horizon_nanite::gpu::{GpuEnvironment, GpuInstance, GpuLight, GpuMaterial};
 
 use crate::grass::GrassField;
+use crate::particles::Emitter;
 use crate::wind::Wind;
 use crate::{GpuLayer, HardwareRaster, SoftwareRaster};
 
@@ -37,6 +38,8 @@ pub struct RenderWorld3D {
     pub probes: Vec<ReflectionProbe>,
     pub light_probes: Vec<LightProbeVolume>,
     pub grass: Vec<GrassField>,
+    /// Where smoke, sparks and rain come from.
+    pub emitters: Vec<Emitter>,
     pub environment: GpuEnvironment,
     /// What plants sway in.
     pub wind: Wind,
@@ -68,6 +71,7 @@ impl RenderWorld3D {
         self.probes.clear();
         self.light_probes.clear();
         self.grass.clear();
+        self.emitters.clear();
         self.meshes.clear();
         self.textures.clear();
         self.sharper.clear();
