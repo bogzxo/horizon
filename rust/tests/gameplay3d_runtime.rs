@@ -256,6 +256,8 @@ fn whole_table() -> Files {
             "Transform3D" => "me.transform",
             "Pose3D" => "me.pose",
             "Hit3D" => "hit",
+            // Only `on_contact` gets one, see the tests of contacts.
+            "Contact3D" => continue,
             other => panic!("what is a {other}"),
         };
         use_members(&mut body, on, shape.members, shape.name);

@@ -51,7 +51,8 @@ use crate::components3d::{AnimationEnds3D, Animator3D};
 #[cfg(feature = "nanite")]
 use crate::physics3d::{CharacterState3D, Contact3D, ContactPhase3D, Physics3D};
 use crate::assets2d::{
-    ComponentNames, PrefabOverrides, PropertyKind, RawFields, Registry, SceneAssets, project_layers, standard_snapshot_codecs,
+    ComponentNames, PrefabOverrides, PropertyKind, RawFields, Registry, SceneAssets, SpawnReport, project_layers,
+    standard_snapshot_codecs,
 };
 
 mod hud;
@@ -171,11 +172,12 @@ pub struct ScriptFault {
 
 impl fmt::Display for ScriptFault {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "tick {}: {}.{} faulted at {}:{}: {}",
-            self.tick, self.type_name, self.hook, self.path, self.line, self.message
-        )
+        let Self { tick, type_name, hook, path, line, message, .. } = self;
+        // What the engine refuses has no line of its own.
+        if path.is_empty() {
+            return write!(f, "tick {tick}: {type_name}.{hook} faulted: {message}");
+        }
+        write!(f, "tick {tick}: {type_name}.{hook} faulted at {path}:{line}: {message}")
     }
 }
 
@@ -883,6 +885,15 @@ fn transform(source: &ScriptSource, rules: &Rules) -> String {
         text.push('\n');
     }
     text
+}
+
+/// What didn't come out of a scene or prefab as it is written, a sentence for each.
+pub fn scene_problems(report: &SpawnReport) -> Vec<String> {
+    let failures = report.failures.iter().map(|(entity, _, why)| format!("{entity}: {}", why.trim_end_matches('.')));
+    let components = report.unknown_components.iter().map(|name| format!("There is no component '{name}'"));
+    let fields = report.unknown_properties.iter().map(|field| format!("Nothing has the field '{field}'"));
+    let mut said = std::collections::HashSet::new();
+    failures.chain(components).chain(fields).filter(|problem| said.insert(problem.clone())).collect()
 }
 
 /// Lets scenes and prefabs name what the scripts declare.
@@ -1604,23 +1615,14 @@ impl GameplayHost {
     /// The fault the VM is holding, attributed to `instance`'s `hook`.
     fn fault_of(&self, hook: &'static str, instance: Option<&Instance>) -> ScriptFault {
         let tick = self.state.tick;
-        let (path, line, message) = match self.vm.fault() {
-            Some(f) => (
-                self.vm
-                    .program()
-                    .mir()
-                    .files
-                    .values()
-                    .nth(f.site.file)
-                    .map(|file| file.path.clone())
-                    .unwrap_or_default(),
-                f.line,
-                {
-                    let several = self.several(&f.reason, instance);
-                    format!("{} {}", f.reason.code(), several.unwrap_or_else(|| hidl_debug::describe_reason(&f.reason)))
-                },
-            ),
-            None => (String::new(), 0, "script trapped".into()),
+        let (path, line) = self.vm.fault_place(PRELUDE_PATH).unwrap_or_default();
+        let path = path.to_owned();
+        let message = match self.vm.fault() {
+            Some(f) => {
+                let several = self.several(&f.reason, instance);
+                format!("{} {}", f.reason.code(), several.unwrap_or_else(|| hidl_debug::describe_reason(&f.reason)))
+            }
+            None => "script trapped".into(),
         };
         ScriptFault {
             tick,
@@ -3202,7 +3204,7 @@ impl GameplayHost {
                     heap.set_field(event, "knockback", vec2(hit.knockback))?;
                     let source = self.state.views.get(&hit.source).map(|view| Value::Object(view.handle));
                     heap.set_field(event, "source", source.unwrap_or(Value::Null))?;
-                    close(heap, event, "")?;
+                    close(heap, event, "Hit2D")?;
                     Ok::<_, Trap>(Value::Object(event))
                 })();
                 let event = self.trap(event, "on_hit", self.state.instances.get(index))?;
@@ -3272,7 +3274,7 @@ impl GameplayHost {
             heap.set_field(event, "sensor", Value::Bool(contact.sensor))?;
             heap.set_field(event, "point", view3d::vec3(contact.point))?;
             heap.set_field(event, "normal", view3d::vec3(contact.normal * -side))?;
-            close(heap, event, "")?;
+            close(heap, event, "Contact3D")?;
             Ok::<_, Trap>(Value::Object(event))
         })();
         let event = self.trap(event, "on_contact", self.state.instances.get(index))?;
@@ -3466,7 +3468,7 @@ impl GameplayHost {
             let (_, report) = spec.instantiate_with(world, None, &self.registry, &overrides, Some(&assets));
             if !report.is_clean() {
                 let mut fault = self.host_fault(self.state.tick, Trap::OutOfBounds);
-                fault.message = format!("spawn {path}: {report:?}");
+                fault.message = format!("spawn {path}: {}", scene_problems(&report).join("; "));
                 self.failed(fault)?;
             }
         }

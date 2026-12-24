@@ -256,9 +256,9 @@ fn the_3d_game_can_be_won() {
         let way = Vec2::new(x - at(game).x, at(game).z - z).clamp_length_max(1.0);
         TickInput::default().with("move_x", way.x, true, false).with("move_y", way.y, true, false)
     };
-    let number = |game: &Game, field: &str| match game.field("Door", "door", field) {
+    let lamps = |game: &Game| match game.field("Hero", "hero", "lamps") {
         Value::Number(n) => n,
-        other => panic!("{field} is {other:?}"),
+        other => panic!("lamps are {other:?}"),
     };
     // It says what is missing.
     let near = |game: &Game| at(game).z < -8.0;
@@ -266,7 +266,7 @@ fn the_3d_game_can_be_won() {
     game.step(&TickInput::default().with("interact", 0.0, true, true));
     assert_eq!(game.field("Door", "door", "news"), Value::String("3 more, please.".into()));
     for (count, x, z) in [(1.0, -5.0, -6.0), (2.0, 6.0, 0.0), (3.0, -6.0, 4.0)] {
-        game.until(&format!("lamp {count}"), 8.0, |game| to(game, x, z), |game| number(game, "found") == count);
+        game.until(&format!("lamp {count}"), 8.0, |game| to(game, x, z), |game| lamps(game) == count);
     }
     game.until("the door again", 8.0, |game| to(game, 0.0, -9.0), near);
     game.step(&TickInput::default().with("interact", 0.0, true, true));
