@@ -765,6 +765,11 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
             if let Ok(cache) = horizon::desktop::PlatformPaths::cache("Horizon") {
                 models = models_of(&pack, pack_path, &cache.join("games"))?;
             }
+            // Without them the first start on a computer compiles for seconds, but only with DX12.
+            #[cfg(target_os = "windows")]
+            if let Some(shaders) = pack.get(horizon::graphics::shader_store::IN_A_PACK) {
+                horizon::graphics::shader_store::ship(shaders);
+            }
         }
         files
     } else {

@@ -133,6 +133,10 @@ impl GraphicsDevice {
         #[cfg(target_os = "windows")]
         {
             let dxc = crate::dxc::find();
+            // For tests, which make a device of their own in every process.
+            if let Some(folder) = std::env::var_os("HORIZON_SHADERS").filter(|folder| !folder.is_empty()) {
+                crate::shader_store::keep_in(folder.into());
+            }
             if dxc.is_none() {
                 horizon_core::log_info!(
                     "no dxcompiler.dll beside the program or at HORIZON_DXC: on DX12, 3D runs \
