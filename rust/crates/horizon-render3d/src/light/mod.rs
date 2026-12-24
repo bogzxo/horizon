@@ -263,7 +263,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 7,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, COUNTED, NEAR, ONE_READ, TILE_BITS_TEXT],
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, COUNTED, NEAR, ONE_READ, TILE_BITS_TEXT],
         groups: BITS_GROUPS,
     },
 ];
