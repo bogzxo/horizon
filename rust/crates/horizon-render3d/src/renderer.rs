@@ -639,7 +639,7 @@ impl Uploads {
             write(0, room);
             scene.glass_seen.follow(world, room, None);
         } else if world.epoch != self.epoch {
-            for range in &world.moved {
+            for range in joined(&world.moved, (NEAR / size_of::<GpuInstance>()) as u32) {
                 write(range.start.min(room), range.end.min(room));
             }
             scene.glass_seen.follow(world, room, Some(&world.moved));
@@ -768,6 +768,22 @@ impl<T: Pod> Mirror<T> {
 /// So many items are compared at a time, and uploaded if one of them is another. An upload of its own costs more than those
 /// around it.
 const PIECE: usize = 64;
+
+/// Bytes between two pieces of a list that are sent along with them. Every write makes a buffer on the card, and costs the
+/// processor as much as copying some ten thousand bytes.
+const NEAR: usize = 16 << 10;
+
+/// Sorted ranges without the gaps between them that are at most so long.
+fn joined(ranges: &[std::ops::Range<u32>], near: u32) -> impl Iterator<Item = std::ops::Range<u32>> {
+    let mut rest = ranges.iter().peekable();
+    std::iter::from_fn(move || {
+        let mut one = rest.next()?.clone();
+        while let Some(next) = rest.next_if(|next| (one.start..=one.end.saturating_add(near)).contains(&next.start)) {
+            one.end = one.end.max(next.end);
+        }
+        Some(one)
+    })
+}
 
 /// The items of `new` that aren't in the same place in `old`, with some around them. Pieces that lie side by side are one.
 fn differences<T: Pod>(old: &[T], new: &[T]) -> Vec<std::ops::Range<usize>> {
@@ -1394,6 +1410,16 @@ mod tests {
         assert_eq!(differences(&[], &long), std::iter::once(0..1000).collect::<Vec<_>>());
         assert_eq!(differences(&long, &long[..10]), []);
         assert_eq!(differences(&long[..70], &long), std::iter::once(70..1000).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn what_moved_side_by_side_is_sent_together() {
+        let moved = [0..1, 3..4, 10..12, 40..41];
+        assert_eq!(joined(&moved, 6).collect::<Vec<_>>(), [0..12, 40..41]);
+        assert_eq!(joined(&moved, 0).collect::<Vec<_>>(), moved);
+        // Those who don't sort them get each of them.
+        assert_eq!(joined(&[5..6, 0..1], 100).collect::<Vec<_>>(), [5..6, 0..1]);
+        assert_eq!(joined(&[], 6).count(), 0);
     }
 
     #[test]
