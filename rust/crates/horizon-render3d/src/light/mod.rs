@@ -22,7 +22,7 @@ use crate::frame::FrameContext;
 use crate::late::Late;
 use crate::pass::*;
 use crate::inputs::Input;
-use crate::resources::{FROXELS, Gpu, MAX_LIGHTS, SceneResources, storage_buffer};
+use crate::resources::{FROXELS, Gpu, MAX_LIGHTS, SceneResources, storage_buffer, uniform_buffer};
 use crate::shaders::{COMMON, LIGHTING, LIGHTS, SHADOW, TYPES};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::atmosphere::{Atmosphere, linear_sampler};
@@ -66,6 +66,7 @@ const BITS_GROUPS: &[&[BindGroupLayoutEntry]] = &[
         uniform::<GpuView>(0, C),
         uniform::<GpuEnvironment>(1, C),
         uniform::<GpuFroxelView>(2, C),
+        uniform::<[[f32; 4]; 40]>(3, C),
         texture_depth(4, C),
         texture_uint(6, C),
         texture_load(7, C),
@@ -303,6 +304,19 @@ fn assign_slots(spheres: &[[f32; 4]], free: u64, slots: &mut Vec<u32>) {
     }
 }
 
+/// `TILE` and `SUN_TILE` as shadow_bits.wgsl has them, so that they stand in one place only.
+fn filter_places() -> Vec<[f32; 2]> {
+    let table = |name: &str| {
+        let text = SHADOW_BITS.split_once(name).map_or("", |(_, rest)| rest.split(';').next().unwrap_or(""));
+        let place = |text: &str| {
+            let (x, rest) = text.split_once(", ")?;
+            Some([x.parse().ok()?, rest.split_once(')')?.0.parse().ok()?])
+        };
+        text.split("vec2<f32>(").filter_map(place).collect::<Vec<_>>()
+    };
+    ["const TILE = ", "const SUN_TILE = "].into_iter().flat_map(table).collect()
+}
+
 fn compute(gpu: &Gpu, at: usize, layouts: &[wgpu::BindGroupLayout], constants: &[(&str, f64)]) -> wgpu::ComputePipeline {
     let pass = &PASSES[at];
     gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -361,6 +375,8 @@ pub struct Light {
     make_table: Option<(wgpu::ComputePipeline, wgpu::BindGroup)>,
     sampler: wgpu::Sampler,
     nearest: wgpu::Sampler,
+    /// See [`filter_places`].
+    places: wgpu::Buffer,
     atmosphere: Atmosphere,
     views: Vec<Option<ViewGroup>>,
     scene: Option<SceneGroups>,
@@ -387,6 +403,8 @@ impl Light {
         let table = table.create_view(&Default::default());
         let into_table = bind(gpu, "BRDF table", &layouts[TABLE][0], &[(0, BindingResource::TextureView(&table))]);
         let list = |at: usize| compute(gpu, at, &layouts[at], &[]);
+        let places = uniform_buffer(gpu, "places of the filter", 40 * 16);
+        gpu.queue.write_buffer(&places, 0, bytemuck::cast_slice(&filter_places()));
         // The longest of all to compile.
         let light = || join(|| lit(gpu, &layouts, PLAIN), || Shadowed::new(gpu, &layouts, &[]));
         let lists = || array_at_once(|at| list([MASKS, TABLE][at]));
@@ -403,6 +421,7 @@ impl Light {
             table,
             sampler: linear_sampler(gpu),
             nearest: gpu.device.create_sampler(&wgpu::SamplerDescriptor { label: Some("nearest"), ..Default::default() }),
+            places,
             atmosphere,
             views: vec![],
             scene: None,
@@ -434,6 +453,7 @@ impl Light {
             (0, targets.uniform.as_entire_binding()),
             (1, scene.environment.as_entire_binding()),
             (2, scene.froxel_view.as_entire_binding()),
+            (3, self.places.as_entire_binding()),
             (4, TextureView(&targets.depth.view)),
             (6, TextureView(&targets.gb_normal.view)),
             (7, TextureView(&targets.gb_params.view)),

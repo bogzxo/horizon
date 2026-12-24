@@ -966,6 +966,15 @@ fn others(of: &[Vec3], than: &[Vec3]) -> usize {
     found.len()
 }
 
+/// The buffer has the places that the shader has, in its order, and all of them lie in the unit disk.
+#[test]
+fn places_of_the_filter_are_those_of_the_shader() {
+    let places = filter_places();
+    assert_eq!(places.len(), 80);
+    assert_eq!((places[0], places[15], places[16], places[79]), ([-0.3926, -0.3614], [-0.4207, 0.6166], [-0.4289, -0.6815], [0.3423, 0.1250]));
+    assert!(places.iter().all(|[x, y]| x * x + y * y < 1.0));
+}
+
 /// More lamps than a froxel has pixels in a row, round ones and cones, some of them behind what they would shine on.
 fn many_lamps() -> Vec<GpuLight> {
     let mut lamps = three_lights(400.0);
@@ -998,9 +1007,10 @@ fn other_ways_to_read_shadows_draw_the_same() {
             ("", 0),
             ("uniform_views=1", 0),
             ("uniform_views=2", 0),
+            ("filter_places=1", 0),
             ("left_room=256", 0),
             ("sun_once=1", few),
-            ("uniform_views=2,left_room=256,sun_once=1", few),
+            ("uniform_views=2,filter_places=1,left_room=256,sun_once=1", few),
         ];
         let found = ways.map(|(way, most)| (way, others(&usual, &shoot(way)), most));
         crate::trial::set("").unwrap();

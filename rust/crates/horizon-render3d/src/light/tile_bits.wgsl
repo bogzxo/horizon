@@ -130,9 +130,7 @@ fn reaches(light: GpuLight, tile: Extent, leaf: bool) -> vec2<bool> {
 struct Asking { position: vec3<f32>, normal: vec3<f32>, far_off: f32, across: f32, taps: ShadowTaps }
 
 fn asking_at(position: vec3<f32>, normal: vec3<f32>, place: u32) -> Asking {
-    var tile = TILE;
-    let taps = ShadowTaps(tile[(place + 1u) & 15u], tile[place]);
-    return Asking(position, normal, shadow_level_of_detail(position), sun_pixel(position), taps);
+    return Asking(position, normal, shadow_level_of_detail(position), sun_pixel(position), lamp_places(place));
 }
 
 /// Whether the light of a lamp arrives at a pixel if nothing is in the way.
@@ -348,7 +346,7 @@ fn cs_tile_bits(
     let tile = around_tile();
     let sunny = sunny_side(pixel, mine.normal);
     let sun = environment.sun_direction;
-    var sun_places: array<vec2<f32>, 4>;
+    var own_places: array<vec2<f32>, 4>;
     var look: SunLook;
     let sun_alone = EACH_ASKS || TRIAL_SUN_TILES == 0u;
     if is_there && (environment.flags & SUN_SHADOWS) != 0u && any(environment.sun_color > vec3<f32>(0.0))
@@ -356,11 +354,10 @@ fn cs_tile_bits(
         let least = dot(min(tile.normal_lo * sun, tile.normal_hi * sun), vec3<f32>(1.0));
         // The box around the normals doesn't know the other side of a leaf.
         if least < TRIAL_TILE_AWAY + 1.0e-3 || dot(sunny, mine.normal) < 0.0 {
-            var all_places = SUN_TILE;
-            sun_places = all_places[(pixel.x & 3u) | ((pixel.y & 3u) << 2u)];
-            look = sun_look(mine.position, sunny, sun, environment.sun_cos_radius, sun_places);
+            own_places = sun_places((pixel.x & 3u) | ((pixel.y & 3u) << 2u));
+            look = sun_look(mine.position, sunny, sun, environment.sun_cos_radius, own_places);
             if sun_alone {
-                bits.x = sun_reads(mine.position, look, sun, sun_places) << LAMP_SUN;
+                bits.x = sun_reads(mine.position, look, sun, own_places) << LAMP_SUN;
             } else if (atomicLoad(&sun_can_be) & look.can_be) != look.can_be {
                 atomicOr(&sun_can_be, look.can_be);
             }
@@ -392,7 +389,7 @@ fn cs_tile_bits(
     if !sun_alone && look.can_be != 0u {
         let can_be = atomicLoad(&sun_can_be);
         if can_be == (SUN_OPEN | SUN_CLOSED) {
-            bits.x = sun_reads(mine.position, look, sun, sun_places) << LAMP_SUN;
+            bits.x = sun_reads(mine.position, look, sun, own_places) << LAMP_SUN;
         } else if can_be == SUN_OPEN {
             bits.x = ALL_SUN << LAMP_SUN;
         }

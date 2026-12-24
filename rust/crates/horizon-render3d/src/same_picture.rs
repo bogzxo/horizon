@@ -113,7 +113,7 @@ fn apart(a: &[[i32; 3]], b: &[[i32; 3]]) -> [f32; 2] {
 const SAME: [f32; 2] = [0.02, 0.05];
 /// Those with [`SAME`] only do less for the same picture. The others leave something out, and the limits are how much of it nobody
 /// sees.
-const WAYS: [(&str, [f32; 2]); 22] = [
+const WAYS: [(&str, [f32; 2]); 23] = [
     ("", SAME),
     ("few_passes=1", SAME),
     ("known_lists=0", SAME),
@@ -123,6 +123,7 @@ const WAYS: [(&str, [f32; 2]); 22] = [
     ("near_marks=1", SAME),
     ("plain_tiles=1", SAME),
     ("counted=1", SAME),
+    ("filter_places=1", SAME),
     ("left_room=256", SAME),
     ("uniform_views=1", SAME),
     ("uniform_views=2", SAME),

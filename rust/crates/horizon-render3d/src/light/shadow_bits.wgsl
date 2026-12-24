@@ -12,6 +12,8 @@
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> environment: GpuEnvironment;
 @group(0) @binding(2) var<uniform> froxel: GpuFroxelView;
+/// The places of `TILE` and then those of `SUN_TILE`, two in each.
+@group(0) @binding(3) var<uniform> filter_places: array<vec4<f32>, 40>;
 @group(0) @binding(4) var depth: texture_depth_2d;
 @group(0) @binding(6) var gb_normal: texture_2d<u32>;
 @group(0) @binding(7) var gb_params: texture_2d<f32>;
@@ -59,6 +61,29 @@ const SUN_TILE = array<array<vec2<f32>, 4>, 16>(
     array<vec2<f32>, 4>(vec2<f32>(-0.4101, -0.8991), vec2<f32>(0.8459, -0.4793), vec2<f32>(0.5422, 0.7874), vec2<f32>(-0.1846, -0.8599)),
     array<vec2<f32>, 4>(vec2<f32>(-0.2611, -0.0462), vec2<f32>(-0.3025, 0.9324), vec2<f32>(0.5841, -0.2699), vec2<f32>(-0.7243, 0.5985)),
     array<vec2<f32>, 4>(vec2<f32>(0.5143, 0.5669), vec2<f32>(-0.3626, -0.4345), vec2<f32>(-0.7703, -0.3650), vec2<f32>(0.3423, 0.1250)));
+
+/// Whether both come from `filter_places`, the switch of that name in trial.rs. On DX12 a table in a shader is no constant: each pixel
+/// fills a copy of its own, number by number, before it takes one place out of it.
+const TRIAL_FILTER_PLACES = 0u;
+fn lamp_places(place: u32) -> ShadowTaps {
+    let search = (place + 1u) & 15u;
+    if TRIAL_FILTER_PLACES != 0u {
+        let a = filter_places[search >> 1u];
+        let b = filter_places[place >> 1u];
+        return ShadowTaps(select(a.xy, a.zw, (search & 1u) != 0u), select(b.xy, b.zw, (place & 1u) != 0u));
+    }
+    var tile = TILE;
+    return ShadowTaps(tile[search], tile[place]);
+}
+fn sun_places(place: u32) -> array<vec2<f32>, 4> {
+    if TRIAL_FILTER_PLACES != 0u {
+        let a = filter_places[8u + place * 2u];
+        let b = filter_places[9u + place * 2u];
+        return array<vec2<f32>, 4>(a.xy, a.zw, b.xy, b.zw);
+    }
+    var all_places = SUN_TILE;
+    return all_places[place];
+}
 
 /// Whether a light with its shadow views from `first` on reaches a point. `now` is the way its light travels to there, and
 /// `pixel` the size of a pixel there, in metres.
