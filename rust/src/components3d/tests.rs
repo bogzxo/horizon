@@ -242,6 +242,17 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             echo: 0.2,
         },
         AudioListener3D { active: false },
+        Footsteps3D {
+            audio: AssetPath::new("assets/audio/step.wav"),
+            volume: 0.5,
+            full_speed: 7.0,
+            variation: 0.1,
+            stride: 1.2,
+            landing: 0.0,
+            max_distance: 30.0,
+            layer: 0b11,
+        },
+        StepSound3D { ground: "gravel".into(), audio: AssetPath::new("assets/audio/gravel.wav") },
     );
 }
 
@@ -260,7 +271,7 @@ fn state(world: &World) -> Vec<(String, String)> {
             GroundLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
             WorldEnvironment3D, ReflectionProbe3D, LightProbeVolume3D, GrassField3D, Camera3D, SpringArm3D, RigidBody3D,
             Joint3D, CharacterBody3D, Collider3D,
-            BlockCollider3D, AudioSource3D, AudioListener3D);
+            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, StepSound3D);
     }
     out
 }

@@ -33,6 +33,7 @@ mod limbs;
 mod registry;
 mod shapes;
 mod snapshot;
+mod steps;
 #[cfg(test)]
 mod tests;
 
@@ -46,6 +47,7 @@ pub use limbs::{FootPlacement3D, Limbs3D};
 pub(crate) use registry::register;
 pub use shapes::{MeshShapes3D, block_tree, provide_collision};
 pub use snapshot::register_snapshot_codecs;
+pub use steps::{Footsteps3D, StepSound3D, Steps3D};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NaniteMesh3D {
