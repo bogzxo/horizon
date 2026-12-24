@@ -284,12 +284,13 @@ fn times(stage: &mut Stage, name: &str, shot: &scene::Shot, light: &Light, optio
     println!("{name}: {frames} frames, the middle one and the one that 1 % are slower than, in ms");
     show("whole frame", whole);
     let count = steps.iter().map(|(_, times)| times.len()).max().unwrap_or(0);
-    let every = steps.iter().filter(|(_, times)| times.len() == count);
+    let every = steps.iter().filter(|(step, times)| times.len() == count && !stage::is_piece(step));
     let sum = |frame: usize| every.clone().map(|(_, times)| f64::from(times[frame])).sum();
     show("all steps on the GPU", (0..count).map(sum).collect());
     for (step, times) in steps {
         show(step, times.into_iter().map(f64::from).collect());
     }
+    print!("{}", stage.light_counts());
     Ok(())
 }
 

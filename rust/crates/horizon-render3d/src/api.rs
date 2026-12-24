@@ -462,6 +462,10 @@ pub struct Stats3D {
     pub software: SoftwareRaster,
     /// Milliseconds a step, by [`frame::Step::name`](crate::frame::Step::name). Empty without timestamps.
     pub gpu_ms: Vec<(&'static str, f32)>,
+    /// What some of the steps consist of, such as `lighting: drawing`. It is in `gpu_ms` as well, so it isn't to be added to that.
+    pub gpu_parts: Vec<(&'static str, f32)>,
+    /// How much work the light of a pixel is, while `light_counts` of [`trial`](crate::trial) is on.
+    pub light_counts: Vec<LightCount>,
     pub light_probes: u32,
     /// How many of them are still to be drawn, and how many reflection probes. 0 too while nothing can be drawn, because
     /// there are four views.
@@ -491,6 +495,8 @@ impl Default for Stats3D {
             hardware: HardwareRaster::VertexPulling,
             software: SoftwareRaster::Off,
             gpu_ms: vec![],
+            gpu_parts: vec![],
+            light_counts: vec![],
             light_probes: 0,
             light_probes_left: 0,
             light_probe_steps: 0,
@@ -498,6 +504,17 @@ impl Default for Stats3D {
             shadows_waiting: false,
         }
     }
+}
+
+/// Something that is counted for each pixel that light falls on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LightCount {
+    pub name: &'static str,
+    pub mean: f32,
+    /// 95 % of the pixels have this many or fewer.
+    pub nearly_all: u32,
+    /// No pixel has more, up to 511.
+    pub most: u32,
 }
 
 /// Asks [`Render3D::picked`](crate::Render3D::picked) for the answer of one pick.

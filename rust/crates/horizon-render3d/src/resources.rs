@@ -298,6 +298,8 @@ pub struct ViewResources {
     pub capture: bool,
     /// Where the faces of a cube get their data from, see [`FrameContext::write`](crate::frame::FrameContext::write).
     pub belt: Option<wgpu::util::StagingBelt>,
+    /// While the steps are timed, what they consist of.
+    pub(crate) parts: Option<crate::parts::Parts>,
 }
 
 fn no_fog(gpu: &Gpu) -> [wgpu::TextureView; 2] {
@@ -343,6 +345,7 @@ impl ViewResources {
             begins: false,
             capture: false,
             belt: None,
+            parts: None,
         }
     }
 

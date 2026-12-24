@@ -160,6 +160,7 @@ fn lamp_at(i: u32, position: vec3<f32>, normal: vec3<f32>, to_eye: vec3<f32>, ro
 fn ask(p: ptr<function, Asked>, to_eye: vec3<f32>, roughness: f32, places: array<vec2<f32>, 3>, wanted: u32, share_below: f32,
     odd: u32) -> f32 {
     var arrived = 0.0;
+    if is_left_out(LEFT_LAMP_SHADOWS) { return arrived; }
     let words = (froxel.light_count + 31u) / 32u;
     for (var word = 0u; word < words; word++) {
         var here = light_masks[(*p).first + word];
@@ -215,7 +216,7 @@ fn first_round(pixel: vec2<u32>, place: u32, places: array<vec2<f32>, 3>) -> Ask
     var worth = 0.0;
     var by_sun = 0.0;
     if (environment.flags & SUN_SHADOWS) != 0u && any(environment.sun_color > vec3<f32>(0.0))
-        && dot(normal, environment.sun_direction) < TURNED_AWAY {
+        && dot(normal, environment.sun_direction) < TURNED_AWAY && !is_left_out(LEFT_SUN_SHADOW) {
         let lit = sun_taps(position, normal, environment.sun_direction, environment.sun_cos_radius, places);
         bits = number_at(LAMP_SUN, lit);
         let sun = environment.sun_color;
@@ -228,7 +229,7 @@ fn first_round(pixel: vec2<u32>, place: u32, places: array<vec2<f32>, 3>) -> Ask
     var second = strong;
     var dark = 0u;
     var first = 0u;
-    let words = (froxel.light_count + 31u) / 32u;
+    let words = select((froxel.light_count + 31u) / 32u, 0u, is_left_out(LEFT_LAMPS));
     if words != 0u {
         far_off = shadow_level_of_detail(position);
         across = sun_pixel(position);
@@ -283,6 +284,7 @@ fn first_round(pixel: vec2<u32>, place: u32, places: array<vec2<f32>, 3>) -> Ask
                     if leaf || dot(normal, along) < 0.0 { note_in_tile(i); }
                     if slot >= LAMP_SUN || dot(normal, along) >= TURNED_AWAY { continue; }
                 }
+                if is_left_out(LEFT_LAMP_SHADOWS) { continue; }
                 let maps = first_local_view(i);
                 if maps == 0u { bits |= number_at(slot, LAMP_READS); continue; }
                 let share = d2 / (range * range);
@@ -301,6 +303,7 @@ fn first_round(pixel: vec2<u32>, place: u32, places: array<vec2<f32>, 3>) -> Ask
                 } else if lux > second.lux {
                     second = Strong(i, lux, along, distance);
                 }
+                if is_left_out(LEFT_OTHER_LAMPS) { word = words; here = 0u; }
             }
         }
     }
@@ -432,9 +435,11 @@ fn cs_shadow_bits(
         if !is_first && atomicLoad(&some_covered) != 0u { covered = is_near_covered(asked, place); }
         let soft = soft_round(asked, atomicLoad(&some_lit) & atomicLoad(&some_dark), covered, places);
         textureStore(bits_out, id.xy, vec4<u32>(soft, 0u, 0u));
+        if COUNTS_READS { count_pixel(id.xy, asked.position, asked.normal); }
         return;
     }
     if !asked.is_there { return; }
     let edges = atomicLoad(&some_lit) & atomicLoad(&some_dark);
     textureStore(bits_out, id.xy, vec4<u32>(second_round(asked, edges, place, places), 0u, 0u));
+    if COUNTS_READS { count_pixel(id.xy, asked.position, asked.normal); }
 }

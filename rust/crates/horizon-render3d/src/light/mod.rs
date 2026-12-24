@@ -3,6 +3,7 @@
 //! Units are physical: lux for the sun, candela for omni and spot lights, and candela a square metre in the HDR
 //! image. Every colour is linear.
 
+mod counts;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod tests;
 
@@ -30,6 +31,7 @@ pub const ARRIVING: &str = include_str!("arriving.wgsl");
 pub const BRDF: &str = include_str!("brdf.wgsl");
 const SHADOW_BITS: &str = include_str!("shadow_bits.wgsl");
 const ONE_READ: &str = include_str!("one_read.wgsl");
+const COUNTED: &str = include_str!("counted.wgsl");
 const BRDF_TABLE: &str = include_str!("brdf_table.wgsl");
 pub const KIND: &str = include_str!("kind.wgsl");
 const KINDS: &str = include_str!("kinds.wgsl");
@@ -80,6 +82,7 @@ const BITS_GROUPS: &[&[BindGroupLayoutEntry]] = &[
         texture_uint(6, C),
         texture_load(7, C),
         storage_texture(12, C, StorageTextureAccess::WriteOnly, BITS_FORMAT),
+        storage_mut(14, C),
         storage_mut(15, C),
     ],
     &[storage(0, C), storage(1, C), storage(4, C)],
@@ -136,8 +139,8 @@ pub const PASSES: &[PassDesc] = &[
         entry: "cs_shadow_bits",
         also: &[],
         kind: PassKind::Compute,
-        max_storage: 6,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, SHADOW_BITS],
+        max_storage: 7,
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, COUNTED, SHADOW_BITS],
         groups: BITS_GROUPS,
     },
     PassDesc {
@@ -158,8 +161,8 @@ pub const PASSES: &[PassDesc] = &[
         entry: "cs_bits_turns",
         also: &[],
         kind: PassKind::Compute,
-        max_storage: 6,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, SHADOW_BITS, KEPT, KIND, TURNS_TEXT, include_str!("bits_turns.wgsl")],
+        max_storage: 7,
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, COUNTED, SHADOW_BITS, KEPT, KIND, TURNS_TEXT, include_str!("bits_turns.wgsl")],
         groups: &[
             &[
                 uniform::<GpuView>(0, C),
@@ -170,6 +173,7 @@ pub const PASSES: &[PassDesc] = &[
                 texture_uint(6, C),
                 texture_load(7, C),
                 storage_texture(12, C, StorageTextureAccess::WriteOnly, BITS_FORMAT),
+                storage_mut(14, C),
                 storage_mut(15, C),
                 texture_uint(16, C),
                 texture_uint(17, C),
@@ -223,8 +227,8 @@ pub const PASSES: &[PassDesc] = &[
         entry: "cs_shadow_bits",
         also: &[],
         kind: PassKind::Compute,
-        max_storage: 6,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ONE_READ],
+        max_storage: 7,
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, COUNTED, ONE_READ],
         groups: BITS_GROUPS,
     },
 ];
@@ -304,6 +308,9 @@ struct SceneGroups {
 
 /// `LAMP_*` in shadow.wgsl.
 const LAMP_SUN: u32 = 31;
+/// `LEFT_SUN_SHADOW` in shadow.wgsl, and `LEFT_LAMP_SHADOWS` with `LEFT_LAMPS`. Without either of them there are no bits to find.
+const LEFT_SUN_SHADOW: u32 = 1;
+const LEFT_LAMP_SHADOWS: u32 = 2 + 4;
 /// `ONE_READ_SUN` in one_read.wgsl.
 const ONE_READ_SUN: u32 = 28;
 const LAMP_OPEN: u32 = 32;
@@ -427,6 +434,9 @@ pub struct Light {
     swaying: Late<Shadowed>,
     /// With [`crate::trial::LIGHT_KINDS`], without and with the shadows of plants that sway.
     kinds: [Late<Kinds>; 2],
+    /// With [`crate::trial::LEAVE_OUT`] and [`crate::trial::LIGHT_COUNTS`], and what they were at.
+    tried: Option<([u32; 3], Shadowed)>,
+    counts: counts::Counts,
     slots: LampSlots,
     table: wgpu::TextureView,
     /// Fills the table, once.
@@ -469,6 +479,8 @@ impl Light {
             still: Shadowed::new(gpu, &layouts, &[]),
             swaying: Late::default(),
             kinds: Default::default(),
+            tried: None,
+            counts: counts::Counts::new(gpu),
             slots: LampSlots::new(gpu),
             make_table: Some((compute(gpu, TABLE, &layouts[TABLE], &[]), into_table)),
             table,
@@ -535,6 +547,7 @@ impl Light {
             (6, TextureView(&targets.gb_normal.view)),
             (7, TextureView(&targets.gb_params.view)),
             (12, TextureView(&bits.view)),
+            (14, self.counts.buffer.as_entire_binding()),
             (15, list.as_entire_binding()),
         ];
         // The bits and the light that a frame of either kind has made.
@@ -582,6 +595,7 @@ impl Light {
                 ];
                 let to_bits = [
                     (12, TextureView(&bits.view)),
+                    (14, self.counts.buffer.as_entire_binding()),
                     (17, TextureView(&bits_before.view)),
                     (18, TextureView(&surface_before.view)),
                     (19, TextureView(&surface.view)),
@@ -659,6 +673,14 @@ impl Light {
         }
     }
 
+    /// What was counted some frames ago, or nothing while nobody counts.
+    pub fn receive_counts(&self, found: &mut Vec<crate::api::LightCount>) {
+        self.counts.receive(found);
+        if !crate::trial::LIGHT_COUNTS.on() {
+            found.clear();
+        }
+    }
+
     /// Fills `SceneResources::sky` for the view, and then marks for each froxel the lights that may reach it.
     pub fn masks(&mut self, ctx: &mut FrameContext<'_>) {
         self.atmosphere.update(ctx);
@@ -713,8 +735,23 @@ impl Light {
                 ctx.scene.finds_plants = true;
             }
         }
+        // Not for the faces of a cube, or the probes would have another light and begin again.
+        let counting = crate::trial::LIGHT_COUNTS.on() && capture == 0 && ctx.view_index == 0;
+        let left = if capture == 0 { crate::trial::LEAVE_OUT.get() as u32 } else { 0 };
+        if counting || left != 0 {
+            let wanted = [left, counting.into(), ctx.scene.finds_plants.into()];
+            if self.tried.as_ref().is_none_or(|(made, _)| *made != wanted) {
+                let [left, counts, plants] = wanted.map(f64::from);
+                let constants = [("LEAVE_OUT", left), ("COUNTS_READS", counts), ("SHADOW_PLANTS", plants)];
+                self.tried = Some((wanted, Shadowed::new(ctx.gpu, &self.layouts, &constants)));
+            }
+            shadowed = self.tried.as_ref().map_or(shadowed, |(_, made)| made);
+        }
+        if counting {
+            self.counts.begin(ctx.encoder);
+        }
         let mut kinds = None;
-        if crate::trial::LIGHT_KINDS.on() && capture == 0 {
+        if crate::trial::LIGHT_KINDS.on() && capture == 0 && left == 0 {
             let (layouts, plants) = (self.layouts.clone(), ctx.scene.finds_plants);
             kinds = self.kinds[usize::from(plants)].get(ctx.gpu, move |gpu| Kinds::new(gpu, &layouts, plants)).map(|made| &*made);
         }
@@ -730,6 +767,7 @@ impl Light {
             pass.set_bind_group(3, &scene.bits_shadows, &[]);
             pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
             drop(pass);
+            ctx.part("lighting: shadow bits");
             let mut pass = begin(ctx.encoder, "direct light");
             pass.set_pipeline(lit);
             pass.set_bind_group(0, &turns.lit[now], &[]);
@@ -737,7 +775,9 @@ impl Light {
             pass.set_bind_group(2, &sky[1], &[]);
             pass.set_bind_group(3, shadows, &[]);
             pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
-        } else if sun || self.slots.any || list {
+            drop(pass);
+            ctx.part("lighting: light in turns");
+        } else if (sun && left & LEFT_SUN_SHADOW == 0) || (self.slots.any && left & LEFT_LAMP_SHADOWS == 0) || list || counting {
             let mut pass = ctx
                 .encoder
                 .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("shadow bits"), timestamp_writes: None });
@@ -746,6 +786,11 @@ impl Light {
             pass.set_bind_group(1, &scene.bits_lights, &[]);
             pass.set_bind_group(3, &scene.bits_shadows, &[]);
             pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+            drop(pass);
+            ctx.part("lighting: shadow bits");
+        }
+        if counting {
+            self.counts.end(ctx.gpu, ctx.encoder);
         }
         if let Some(kinds) = kinds {
             let mut pass = ctx
@@ -754,6 +799,8 @@ impl Light {
             pass.set_pipeline(&kinds.sort);
             pass.set_bind_group(0, &view.sort[now], &[]);
             pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+            drop(pass);
+            ctx.part("lighting: kinds");
         }
         let mut pass = begin_over_hdr(ctx.encoder, ctx.targets, "lighting");
         pass.set_bind_group(0, &view.group[now], &[]);
@@ -765,5 +812,7 @@ impl Light {
             pass.set_pipeline(lit);
             pass.draw(0..3, 0..1);
         }
+        drop(pass);
+        ctx.part("lighting: drawing");
     }
 }

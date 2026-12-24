@@ -7,7 +7,7 @@
 use horizon::render3d::trial;
 
 use crate::scene::{Light, Shot};
-use crate::stage::Stage;
+use crate::stage::{Stage, is_piece};
 use crate::{Options, Outcome, save, still};
 
 /// Passes that take less aren't in the table.
@@ -53,6 +53,7 @@ pub fn trials(stage: &mut Stage, name: &str, shot: &Shot, light: &Light, options
     let ending = stage.name.to_lowercase();
     let mut first: Option<Vec<[u8; 4]>> = None;
     let mut rows: Vec<(String, f32, Vec<(&'static str, f32)>)> = vec![];
+    let mut counts = vec![];
     for (number, one) in list.iter().chain(&list[..1]).enumerate() {
         trial::set(&one.settings)?;
         let mut picture = stage.shown()?;
@@ -70,6 +71,7 @@ pub fn trials(stage: &mut Stage, name: &str, shot: &Shot, light: &Light, options
         }
         first.get_or_insert(picture);
         let (whole, steps) = stage.frames_and_steps(frames)?;
+        counts.push((name.clone(), stage.light_counts()));
         let mut whole: Vec<f32> = whole.into_iter().map(|ms| ms as f32).collect();
         rows.push((name, middle(&mut whole), steps.into_iter().map(|(step, mut times)| (step, middle(&mut times))).collect()));
     }
@@ -84,9 +86,12 @@ pub fn trials(stage: &mut Stage, name: &str, shot: &Shot, light: &Light, options
     println!("| {ending} {name} | frame | GPU | {} |", head.join(" | "));
     println!("|---{}|", "|---".repeat(head.len() + 2));
     for (name, whole, steps) in rows {
-        let gpu: f32 = steps.iter().map(|(_, ms)| ms).sum();
+        let gpu: f32 = steps.iter().filter(|(step, _)| !is_piece(step)).map(|(_, ms)| ms).sum();
         let of = |step: &&str| steps.iter().find(|(name, _)| name == step).map_or("".into(), |(_, ms)| format!("{ms:.2}"));
         println!("| {name} | {whole:.2} | {gpu:.2} | {} |", head.iter().map(of).collect::<Vec<_>>().join(" | "));
+    }
+    for (name, counts) in counts.iter().filter(|(_, counts)| !counts.is_empty()) {
+        print!("{name}, for each pixel\n{counts}");
     }
     Ok(())
 }

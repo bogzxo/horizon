@@ -74,7 +74,7 @@ fn point_at(pixel: vec2<u32>) -> Point {
     let n_v = clamp(dot(n, p.to_eye), 1.0e-3, 1.0);
     let table = textureSampleLevel(brdf_table, linear, table_place(n_v, p.roughness), 0.0).xy;
     var coat_table = vec2<f32>(1.0, 0.0);
-    let layers = LIGHT_KIND >= KIND_LAYERS;
+    let layers = LIGHT_KIND >= KIND_LAYERS && !is_left_out(LEFT_LAYERS);
     if layers { coat_table = textureSampleLevel(brdf_table, linear, table_place(n_v, p.coat_roughness), 0.0).xy; }
     let leaf = layers && (packed & 15u) == CLASS_FOLIAGE;
     p.lit = lit_of(n, p.to_eye, color.rgb, color.a, p.roughness, select(params.z, 0.0, leaf || !layers), p.coat_roughness, table, coat_table);
@@ -177,10 +177,6 @@ fn sun_open(seen: Seen) -> f32 {
     return (open_to(seen, 28u) + open_to(seen, 29u) + open_to(seen, 30u) + open_to(seen, 31u)) * 0.25;
 }
 
-/// Three places of the filter for the other side of a leaf, turned by the noise of the pixel.
-fn leaf_places(noise: vec2<f32>) -> array<vec2<f32>, 3> {
-    return array<vec2<f32>, 3>(shadow_tap(1u, noise), shadow_tap(6u, noise), shadow_tap(12u, noise));
-}
 /// How much of the sun reaches the other side of a leaf.
 fn sun_behind(p: Point, noise: vec2<f32>) -> f32 {
     if TRIAL_LEAF_LIGHT != 0u {
@@ -205,28 +201,34 @@ var<private> keeps_lux: bool = false;
 var<private> lux_front: vec3<f32>;
 var<private> lux_behind: vec3<f32>;
 
+/// `answer`, or without what a surface mirrors if that is left out.
+fn answer_to(s: Lit, l: vec3<f32>, spread: f32) -> vec3<f32> {
+    if is_left_out(LEFT_GLOSS) { return s.diffuse / PI * clamp(dot(s.normal, l), 0.0, 1.0); }
+    return answer(s, l, spread);
+}
+
 fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     let to_sun = -environment.sun_direction;
     if any(sky_light.sun > vec3<f32>(0.0)) {
         let spread = sqrt(max(1.0 - environment.sun_cos_radius * environment.sun_cos_radius, 0.0));
-        let open = select(1.0, sun_open(seen), (environment.flags & SUN_SHADOWS) != 0u);
+        let open = select(1.0, sun_open(seen), (environment.flags & SUN_SHADOWS) != 0u && !is_left_out(LEFT_SUN_SHADOW));
         if open > 0.0 {
-            sum += answer(p.lit, to_sun, spread) * sky_light.sun * open;
+            sum += answer_to(p.lit, to_sun, spread) * sky_light.sun * open;
             if keeps_lux { lux_front += clamp(dot(p.lit.normal, to_sun), 0.0, 1.0) * sky_light.sun * open; }
         }
         // The other side of a leaf has a shadow of its own, and no pixel holds its bit.
         let behind = -dot(p.lit.normal, to_sun);
         if LIGHT_KIND >= KIND_LAYERS && behind > 0.0 && any(p.through > vec3<f32>(0.0)) {
             var lit = 1.0;
-            if (environment.flags & SUN_SHADOWS) != 0u {
+            if (environment.flags & SUN_SHADOWS) != 0u && !is_left_out(LEFT_SUN_SHADOW) {
                 lit = sun_behind(p, noise);
             }
             if keeps_lux { lux_behind += behind * sky_light.sun * lit; } else { sum += p.through / PI * behind * sky_light.sun * lit; }
         }
     }
     let words = (froxel.light_count + 31u) / 32u;
-    if words == 0u || LIGHT_KIND == KIND_SUN { return sum; }
+    if words == 0u || LIGHT_KIND == KIND_SUN || is_left_out(LEFT_LAMPS) { return sum; }
     let by_tile = TRIAL_TILE_LAMPS != 0u && inputs.tile_lamps != 0u;
     var first = 0u;
     if by_tile {
@@ -246,26 +248,28 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
                 let part = arriving(lights[i], to_light);
                 if part <= 0.0 { continue; }
                 var lit = 1.0;
-                if slot != LAMP_OPEN {
+                if slot != LAMP_OPEN && !is_left_out(LEFT_LAMP_SHADOWS) {
                     lit = lamp_behind(i, p, noise);
                 }
                 let behind = -dot(p.lit.normal, normalize(to_light));
                 if keeps_lux { lux_behind += behind * lights[i].color * part * lit; } else { sum += p.through / PI * behind * lights[i].color * part * lit; }
+                if is_left_out(LEFT_OTHER_LAMPS) { return sum; }
                 continue;
             }
             var open = 1.0;
-            if slot < LAMP_SUN { open = open_to(seen, slot); }
+            if slot < LAMP_SUN && !is_left_out(LEFT_LAMP_SHADOWS) { open = open_to(seen, slot); }
             if open <= 0.0 { continue; }
             let part = arriving(lights[i], to_light);
             if part <= 0.0 { continue; }
             let distance = max(length(to_light), 1.0e-6);
             let spread = min(lights[i].source_radius / distance, 1.0);
-            let light = answer(p.lit, to_light / distance, spread) * lights[i].color * part;
-            if slot == LAMP_ALONE && any(light > vec3<f32>(0.0)) {
+            let light = answer_to(p.lit, to_light / distance, spread) * lights[i].color * part;
+            if slot == LAMP_ALONE && !is_left_out(LEFT_LAMP_SHADOWS) && any(light > vec3<f32>(0.0)) {
                 open = local_shadow(i, lights[i].position, lights[i].source_radius, p.position, p.lit.normal, noise);
             }
             sum += light * open;
             if keeps_lux { lux_front += clamp(dot(p.lit.normal, to_light / distance), 0.0, 1.0) * lights[i].color * part * open; }
+            if is_left_out(LEFT_OTHER_LAMPS) { return sum; }
         }
     }
     return sum;
@@ -285,7 +289,8 @@ fn kept_light(p: Point, pixel: vec2<u32>) -> vec3<f32> {
 fn ambient(p: Point, place: vec2<f32>) -> vec3<f32> {
     let n = p.lit.normal;
     // GTAO gives how much is closed, and the way that is most open.
-    let closed = textureSampleLevel(occlusion_map, linear, place, 0.0);
+    var closed = vec4<f32>(0.0);
+    if !is_left_out(LEFT_OCCLUSION) { closed = textureSampleLevel(occlusion_map, linear, place, 0.0); }
     let bent = select(normalize(n + closed.xyz), n, closed.a == 0.0);
     let open = p.occlusion * (1.0 - closed.a);
     var arriving = environment.ambient * PI;
@@ -298,7 +303,7 @@ fn ambient(p: Point, place: vec2<f32>) -> vec3<f32> {
         var sky_share = 1.0;
         // Without probes nothing knows the light that streets and walls send back, and the ambient stands for it.
         var unknown = environment.ambient;
-        if inputs.gi >= GI_PROBES && textureDimensions(indirect_map).x > 1u {
+        if inputs.gi >= GI_PROBES && textureDimensions(indirect_map).x > 1u && !is_left_out(LEFT_PROBES) {
             // They know it, and where no volume is it's in what they give.
             unknown = vec3<f32>(0.0);
             // Of the pixel's own size, so this is the pixel. Alpha is how much of what is around it is sky.
@@ -355,6 +360,7 @@ fn is_shade_of_lamp(position: vec3<f32>) -> bool {
 @fragment
 fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let pixel = vec2<u32>(at.xy);
+    if is_left_out(LEFT_ALL) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
     if LIGHT_KIND != KIND_ANY {
         let tiles = (textureDimensions(depth) + 7u) / 8u;
         let tile = pixel.y / 8u * tiles.x + pixel.x / 8u;
@@ -363,11 +369,13 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let p = point_at(pixel);
     let kept = select(1.0, 0.0, inputs.capture == 2u && is_shade_of_lamp(p.position));
     if p.unlit { return vec4<f32>(0.0, 0.0, 0.0, kept); }
+    var around = vec3<f32>(0.0);
+    if !is_left_out(LEFT_AMBIENT) { around = ambient(p, at.xy * view.viewport.zw); }
     if TRIAL_LIGHT_TURNS != 0u && textureDimensions(direct_light).x > 1u {
-        return vec4<f32>(min(kept_light(p, pixel) + ambient(p, at.xy * view.viewport.zw), vec3<f32>(BRIGHTEST)), kept);
+        return vec4<f32>(min(kept_light(p, pixel) + around, vec3<f32>(BRIGHTEST)), kept);
     }
     var seen: Seen;
-    if LIGHT_KIND < KIND_EDGES { seen = seen_alone(pixel); } else { seen = seen_around(pixel, textureLoad(depth, pixel, 0)); }
-    let light = direct(p, pixel, shadow_noise(pixel, 0u), seen) + ambient(p, at.xy * view.viewport.zw);
+    if LIGHT_KIND < KIND_EDGES || is_left_out(LEFT_NEIGHBOURS) { seen = seen_alone(pixel); } else { seen = seen_around(pixel, textureLoad(depth, pixel, 0)); }
+    let light = direct(p, pixel, shadow_noise(pixel, 0u), seen) + around;
     return vec4<f32>(min(light, vec3<f32>(BRIGHTEST)), kept);
 }

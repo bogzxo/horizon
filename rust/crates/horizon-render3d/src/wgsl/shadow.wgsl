@@ -109,6 +109,16 @@ fn sun_level(position: vec3<f32>) -> u32 {
 /// Whether to look for the shadows of plants that sway. The code for them alone makes lighting a tenth slower, so where none sways
 /// there is none of it.
 override SHADOW_PLANTS: bool = false;
+/// Parts of the light that are missing, for whoever wants to know what each of them costs: the sum of some `LEFT_*`. `leave_out`
+/// in trial.rs.
+override LEAVE_OUT: u32 = 0u;
+const LEFT_SUN_SHADOW = 1u; const LEFT_LAMP_SHADOWS = 2u; const LEFT_LAMPS = 4u; const LEFT_PROBES = 8u; const LEFT_OCCLUSION = 16u;
+const LEFT_OTHER_LAMPS = 32u; const LEFT_NEIGHBOURS = 64u; const LEFT_GLOSS = 128u; const LEFT_AMBIENT = 256u; const LEFT_LAYERS = 512u;
+const LEFT_ALL = 1024u;
+fn is_left_out(part: u32) -> bool { return (LEAVE_OUT & part) != 0u; }
+/// Whether `shadow_reads` counts what is read of the shadow maps, see counted.wgsl.
+override COUNTS_READS: bool = false;
+var<private> shadow_reads: u32 = 0u;
 fn shadow_wind(at: u32) -> f32 { return bitcast<f32>(shadow_table[SHADOW_WIND + at]); }
 /// The gust in a cell, from 0 to 1, and the sine of how far it turns aside.
 fn shadow_gust_in(cell: vec2<u32>, slow: bool) -> vec2<f32> {
@@ -209,6 +219,7 @@ fn sun_plants(level: u32, clip: vec3<f32>, push: vec3<f32>) -> f32 {
     let place = sun_moved(level, clip, push);
     let sways = sun_sways(level, place);
     if sways == 0u { return 0.0; }
+    if COUNTS_READS { shadow_reads += 1u; }
     let depth = textureLoad(shadow_atlas, shadow_texel(sways & 0xffffu, vec2<u32>(sun_texel(place))), 0);
     return select(depth + clip.z - place.z, 0.0, depth == 0.0);
 }
@@ -224,6 +235,7 @@ fn sun_gap(first: u32, position: vec3<f32>, normal: vec3<f32>, push: vec4<f32>) 
         let texel = vec2<u32>(sun_texel(clip));
         let entry = shadow_table[sun_entry(level, texel / SHADOW_PAGE)];
         if entry == 0u { continue; }
+        if COUNTS_READS { shadow_reads += 1u; }
         var depth = textureLoad(shadow_atlas, shadow_texel(entry, texel), 0);
         if SHADOW_PLANTS && push.w != 0.0 { depth = max(depth, sun_plants(level, clip, push.xyz)); }
         return (depth - clip.z) * SUN_DEPTH_RANGE;
@@ -335,9 +347,11 @@ fn lamp_moved(view: u32, level: u32, from_light: vec3<f32>, push: vec3<f32>) -> 
 fn lamp_depth(answer: u32, place: vec2<f32>, view: u32, from_light: vec3<f32>, push: vec4<f32>) -> f32 {
     let texels = f32((LAMP_PAGES >> (answer >> 16u)) * SHADOW_PAGE);
     let depth = textureLoad(shadow_atlas, shadow_texel(answer & 0xffffu, vec2<u32>(min(place * texels, vec2<f32>(texels - 1.0)))), 0);
+    if COUNTS_READS { shadow_reads += 1u; }
     if !SHADOW_PLANTS || push.w == 0.0 { return depth; }
     let plants = lamp_moved(view, answer >> 16u, from_light, push.xyz);
     if plants.sways == 0u { return depth; }
+    if COUNTS_READS { shadow_reads += 1u; }
     return max(depth, textureLoad(shadow_atlas, shadow_texel(plants.sways & 0xffffu, vec2<u32>(plants.texel)), 0));
 }
 
@@ -493,6 +507,11 @@ fn local_level(first: u32, distance: f32, pixel: f32) -> u32 {
 fn local_lift(first: u32, distance: f32, far_off: f32, pixel: f32) -> f32 {
     let texel = shadow_views[first].texel_m * distance * f32(1u << local_level(first, distance, pixel));
     return max(SHADOW_OFFSET * texel, 0.5 * texel + far_off);
+}
+
+/// Three places of the filter for the other side of a leaf, turned by the noise of the pixel.
+fn leaf_places(noise: vec2<f32>) -> array<vec2<f32>, 3> {
+    return array<vec2<f32>, 3>(shadow_tap(1u, noise), shadow_tap(6u, noise), shadow_tap(12u, noise));
 }
 
 /// Whether a light with its shadow views from `first` on reaches a point, with one read of the filter. `pixel` is the size of

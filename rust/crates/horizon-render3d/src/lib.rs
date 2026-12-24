@@ -32,6 +32,7 @@ mod late;
 pub mod light;
 pub mod material;
 pub mod memory;
+mod parts;
 pub mod pass;
 pub mod post;
 pub mod probe;

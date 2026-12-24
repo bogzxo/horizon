@@ -115,6 +115,7 @@ fn cs_bits_turns(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocat
                     bits = second_round(asked, edges, place, places);
                 }
                 textureStore(bits_out, pixel, vec4<u32>(bits, 0u, 0u));
+                if COUNTS_READS { count_pixel(pixel, asked.position, asked.normal); }
                 let was = places_before[at];
                 if part == 0u && was != NOWHERE {
                     atomicAdd(&known, 1u);
@@ -133,6 +134,7 @@ fn cs_bits_turns(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocat
             let pixel = corner + place_of(at);
             textureStore(bits_out, pixel, vec4<u32>(textureLoad(bits_before, pixel_before(places_before[at]), 0).xy, 0u, 0u));
             textureStore(surface_now, pixel, vec4<u32>(words[at], 0u, 0u, 0u));
+            if COUNTS_READS { count_one(COUNTED_WORKING, 0u); }
         }
     }
     if TRIAL_TILE_LAMPS != 0u {

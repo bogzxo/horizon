@@ -940,6 +940,55 @@ fn tiles_that_need_less_look_the_same() {
     });
 }
 
+/// What is left out for measuring is what its name says and nothing else, and a frame that counts has the usual picture.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn parts_of_the_light_can_be_left_out_and_counted() {
+    use crate::trial::{LEAVE_OUT, LIGHT_COUNTS};
+    Rig::each(module_path!(), "parts_of_the_light_can_be_left_out_and_counted", |rig| {
+        let eye = looking(Vec3::new(1.0, 2.4, 6.5), Vec3::new(0.0, 1.0, -2.0));
+        let mut stage = Stage::new(&rig, gi_view([640, 360], eye, GiMode::Off));
+        stage.world.views[0].settings.taa = false;
+        set_scene(&mut stage);
+        stage.world.lights = three_lights(400.0);
+        stage.world.lights.iter_mut().for_each(|light| light.shadow = LIGHT_CASTS_SHADOWS);
+        stage.world.environment = GpuEnvironment {
+            sun_direction: sun_from(35.0, 60.0),
+            sun_cos_radius: 0.265f32.to_radians().cos(),
+            sun_color: [100.0, 90.0, 70.0],
+            ambient: [2.0, 3.0, 5.0],
+            flags: SUN_SHADOWS,
+            ..Default::default()
+        };
+        stage.settle(&rig);
+        for _ in 0..40 {
+            stage.shoot(&rig);
+        }
+        let mut shoot = |left: f32, counts: f32| {
+            LEAVE_OUT.set(left);
+            LIGHT_COUNTS.set(counts);
+            // The numbers come some frames later.
+            let pictures: Vec<_> = (0..4).map(|_| stage.shoot(&rig).hdr).collect();
+            let mut found = vec![];
+            stage.passes.light.receive_counts(&mut found);
+            (pictures.into_iter().next_back().unwrap(), found)
+        };
+        let sum = |picture: &[Vec3]| picture.iter().map(|p| f64::from(p.element_sum())).sum::<f64>();
+        let (whole, none) = shoot(0.0, 0.0);
+        assert!(none.is_empty());
+        let (counted, counts) = shoot(0.0, 1.0);
+        println!("{}: {counts:?}", rig.name);
+        assert_eq!(whole, counted);
+        let mean = |at: usize| counts[at].mean;
+        assert!(mean(0) >= mean(1) && mean(1) > 0.0 && mean(2) > 1.0 && mean(4) == 1.0, "{counts:?}");
+        let [sun, shadows, lamps, first, all] = [1.0, 2.0, 4.0, 32.0, 1024.0].map(|left| sum(&shoot(left, 0.0).0));
+        let whole_sum = sum(&whole);
+        println!("{}: {whole_sum} and {sun} {shadows} {lamps} {first} {all}", rig.name);
+        assert!(sun > whole_sum && shadows > whole_sum && lamps < first && first < whole_sum && all < lamps);
+        assert_eq!(shoot(0.0, 0.0).0, whole);
+    });
+}
+
 /// Pixels that take turns with the light of the sun and the lamps have the picture of those that all work in each frame: at rest,
 /// in the frame after a lamp has moved, and while the camera walks. The cheaper soft edges change no more than a few pixels.
 #[test]

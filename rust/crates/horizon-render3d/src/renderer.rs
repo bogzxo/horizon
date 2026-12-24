@@ -22,6 +22,7 @@ use crate::budget::Budget;
 use crate::debug::Debug;
 use crate::forecast::Forecast;
 use crate::frame::{self, FRAME, FrameContext, Passes, Step};
+use crate::parts::{self, Parts, mark};
 use crate::pass::{self, PassDesc, PassKind};
 use crate::raster::software::Choice;
 use crate::resources::{
@@ -162,8 +163,9 @@ impl Render3D {
         drop(slow);
         self.picks.receive();
         if let Some(timing) = &mut self.timing {
-            timing.receive(&gpu.queue, &mut self.stats.gpu_ms);
+            timing.receive(&gpu.queue, &mut self.stats);
         }
+        passes.light.receive_counts(&mut self.stats.light_counts);
 
         // Every view uses the shared lists from the start, so the fullest view counts.
         let stream = passes.stream.stats();
@@ -442,6 +444,7 @@ impl Render3D {
         if !on || !self.gpu.caps.timestamps {
             self.timing = None;
             self.stats.gpu_ms.clear();
+            self.stats.gpu_parts.clear();
         } else if self.timing.is_none() {
             self.timing = Some(Timing::default());
         }
@@ -727,31 +730,31 @@ fn difference<T: PartialEq>(old: &[T], new: &[T]) -> Option<std::ops::Range<usiz
 }
 
 /// A buffer the GPU fills and the CPU reads when it is ready.
-struct Late {
-    buffer: wgpu::Buffer,
-    state: Arc<AtomicU8>,
+pub(crate) struct Late {
+    pub(crate) buffer: wgpu::Buffer,
+    pub(crate) state: Arc<AtomicU8>,
 }
 
 impl Late {
-    const FREE: u8 = 0;
-    const RECORDED: u8 = 1;
+    pub(crate) const FREE: u8 = 0;
+    pub(crate) const RECORDED: u8 = 1;
     const MAPPING: u8 = 2;
     const READY: u8 = 3;
     const FAILED: u8 = 4;
 
-    fn new(gpu: &Gpu, label: &str, size: u64) -> Self {
+    pub(crate) fn new(gpu: &Gpu, label: &str, size: u64) -> Self {
         let usage = wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST;
         let desc = wgpu::BufferDescriptor { label: Some(label), size, usage, mapped_at_creation: false };
         Self { buffer: gpu.device.create_buffer(&desc), state: Arc::new(AtomicU8::new(Self::FREE)) }
     }
 
-    fn state(&self) -> u8 {
+    pub(crate) fn state(&self) -> u8 {
         self.state.load(Ordering::Acquire)
     }
 
     /// Call it when the commands that fill the buffer are submitted: a buffer that is being mapped can't be
     /// part of a submission.
-    fn map(&self) {
+    pub(crate) fn map(&self) {
         if self.state() == Self::RECORDED {
             self.state.store(Self::MAPPING, Ordering::Release);
             let state = self.state.clone();
@@ -762,7 +765,7 @@ impl Late {
     }
 
     /// Reads it once. `None` while it isn't there, and when it never will be `Some(None)`.
-    fn take<T>(&self, read: impl FnOnce(&[u8]) -> T) -> Option<Option<T>> {
+    pub(crate) fn take<T>(&self, read: impl FnOnce(&[u8]) -> T) -> Option<Option<T>> {
         let answer = match self.state() {
             Self::READY => {
                 let answer = self.buffer.get_mapped_range(..).ok().map(|bytes| read(&bytes));
@@ -782,16 +785,28 @@ impl Late {
 #[derive(Default)]
 struct Timing {
     queries: Option<(wgpu::QuerySet, wgpu::Buffer)>,
-    copies: Vec<Late>,
+    copies: Vec<Times>,
     recording: Option<usize>,
     views: usize,
+}
+
+/// The times of one frame on their way.
+struct Times {
+    late: Late,
+    /// What the steps of each view consisted of, see [`Parts`].
+    parts: Vec<Vec<(usize, &'static str)>>,
 }
 
 impl Timing {
     /// Views after these are not measured.
     const VIEWS: usize = 4;
-    const MARKS: usize = FRAME.len() + 1;
-    const BYTES: u64 = (Self::VIEWS * Self::MARKS * 8) as u64;
+    const STEPS: usize = FRAME.len() + 1;
+    /// How many pieces of steps are timed in a view.
+    const PARTS: usize = 16;
+    const MARKS: usize = Self::STEPS + Self::PARTS;
+    /// Of each view in the buffer.
+    const BYTES_A_VIEW: u64 = ((Self::MARKS * 8) as u64).next_multiple_of(wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT);
+    const BYTES: u64 = Self::VIEWS as u64 * Self::BYTES_A_VIEW;
 
     fn begin(&mut self, gpu: &Gpu, views: usize) {
         self.views = views.min(Self::VIEWS);
@@ -806,10 +821,13 @@ impl Timing {
             let desc = wgpu::BufferDescriptor { label, size: Self::BYTES, usage, mapped_at_creation: false };
             (queries, gpu.device.create_buffer(&desc))
         });
-        self.recording = self.copies.iter().position(|copy| copy.state() == Late::FREE);
+        self.recording = self.copies.iter().position(|copy| copy.late.state() == Late::FREE);
         if self.recording.is_none() && self.copies.len() < 4 {
-            self.copies.push(Late::new(gpu, "3D step times read-back", Self::BYTES));
+            self.copies.push(Times { late: Late::new(gpu, "3D step times read-back", Self::BYTES), parts: vec![] });
             self.recording = Some(self.copies.len() - 1);
+        }
+        if let Some(at) = self.recording {
+            self.copies[at].parts.clear();
         }
     }
 
@@ -819,51 +837,57 @@ impl Timing {
         ctx: &mut FrameContext<'_>,
         before: &mut dyn FnMut(Step, &mut FrameContext<'_>),
     ) {
-        let (Some((queries, _)), true) = (&self.queries, self.recording.is_some() && ctx.view_index < self.views)
-        else {
+        let recording = self.recording.filter(|_| ctx.view_index < self.views);
+        let (Some((queries, _)), Some(recording)) = (&self.queries, recording) else {
             return frame::record(passes, ctx, before);
         };
-        let first = ctx.view_index * Self::MARKS;
-        let mark = |encoder: &mut wgpu::CommandEncoder, at: usize| {
-            encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: None,
-                timestamp_writes: Some(wgpu::ComputePassTimestampWrites {
-                    query_set: queries,
-                    beginning_of_pass_write_index: Some((first + at) as u32),
-                    end_of_pass_write_index: None,
-                }),
-            });
-        };
-        mark(ctx.encoder, 0);
+        let first = (ctx.view_index * Self::MARKS) as u32;
+        let parts = Parts { queries: queries.clone(), first: first + Self::STEPS as u32, most: Self::PARTS, step: 0, found: vec![] };
+        ctx.targets.parts = Some(parts);
+        mark(ctx.encoder, queries, first);
         for (at, step) in FRAME.iter().enumerate() {
+            if let Some(parts) = &mut ctx.targets.parts {
+                parts.step = at;
+            }
             before(*step, ctx);
             ctx.encoder.push_debug_group(step.name());
             passes.step(*step, ctx);
             ctx.encoder.pop_debug_group();
-            mark(ctx.encoder, at + 1);
+            mark(ctx.encoder, queries, first + at as u32 + 1);
         }
+        self.copies[recording].parts.push(ctx.targets.parts.take().map(|parts| parts.found).unwrap_or_default());
     }
 
     fn end(&mut self, encoder: &mut wgpu::CommandEncoder) {
         let (Some((queries, times)), Some(copy)) = (&self.queries, self.recording.take()) else { return };
-        let marks = (self.views * Self::MARKS) as u32;
-        encoder.resolve_query_set(queries, 0..marks, times, 0);
-        encoder.copy_buffer_to_buffer(times, 0, &self.copies[copy].buffer, 0, u64::from(marks) * 8);
-        self.copies[copy].state.store(Late::RECORDED, Ordering::Release);
+        let copy = &self.copies[copy];
+        for (view, parts) in copy.parts.iter().enumerate() {
+            // Only what was written. A device may wait for the others for ever.
+            let first = (view * Self::MARKS) as u32;
+            let marks = first..first + (Self::STEPS + parts.len()) as u32;
+            encoder.resolve_query_set(queries, marks, times, view as u64 * Self::BYTES_A_VIEW);
+        }
+        encoder.copy_buffer_to_buffer(times, 0, &copy.late.buffer, 0, Self::BYTES);
+        copy.late.state.store(Late::RECORDED, Ordering::Release);
     }
 
-    fn receive(&mut self, queue: &wgpu::Queue, times: &mut Vec<(&'static str, f32)>) {
-        let (period, views) = (queue.get_timestamp_period(), self.views);
+    fn receive(&mut self, queue: &wgpu::Queue, stats: &mut Stats3D) {
+        let ms = queue.get_timestamp_period() / 1e6;
         for copy in &self.copies {
-            copy.map();
-            copy.take(|bytes| {
+            copy.late.map();
+            copy.late.take(|bytes| {
                 let ticks: &[u64] = bytemuck::cast_slice(bytes);
-                times.clear();
-                times.extend(FRAME.iter().enumerate().map(|(at, step): (usize, &Step)| {
-                    let views = ticks.chunks_exact(Self::MARKS).take(views);
-                    let sum: u64 = views.map(|t| t[at + 1].saturating_sub(t[at])).sum();
-                    (step.name(), sum as f32 * period / 1e6)
+                let views = ticks.chunks_exact(Self::BYTES_A_VIEW as usize / 8).zip(&copy.parts);
+                stats.gpu_ms.clear();
+                stats.gpu_ms.extend(FRAME.iter().enumerate().map(|(at, step): (usize, &Step)| {
+                    let sum: u64 = views.clone().map(|(t, _)| t[at + 1].saturating_sub(t[at])).sum();
+                    (step.name(), sum as f32 * ms)
                 }));
+                stats.gpu_parts.clear();
+                for (t, parts) in views {
+                    let (steps, ends) = t.split_at(Self::STEPS);
+                    parts::ticks(parts, steps, ends).for_each(|(name, ticks)| parts::add(&mut stats.gpu_parts, name, ticks as f32 * ms));
+                }
             });
         }
     }

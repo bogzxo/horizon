@@ -20,7 +20,7 @@ use horizon::render3d::resources::{SceneResources, ViewResources};
 use horizon::render3d::view::jitter;
 use horizon::render3d::wind::{Wind, phase};
 use horizon::render3d::{
-    GpuLayers, HeldStill, InlineJobs, LightStore, MeshHandle, Render3D, RenderWorld3D, SoftwareRaster, Stats3D, View3D,
+    GpuLayers, HeldStill, InlineJobs, LightCount, LightStore, MeshHandle, Render3D, RenderWorld3D, SoftwareRaster, Stats3D, View3D,
 };
 
 use crate::Outcome;
@@ -649,9 +649,15 @@ impl Stage {
         self.render.time_steps(on);
     }
 
-    /// Milliseconds of each pass, as they were some frames ago.
-    pub fn pass_times(&self) -> &[(&'static str, f32)] {
-        &self.stats().gpu_ms
+    /// Milliseconds of each pass and of the pieces of some of them, as they were some frames ago.
+    pub fn pass_times(&self) -> impl Iterator<Item = &(&'static str, f32)> {
+        self.stats().gpu_ms.iter().chain(&self.stats().gpu_parts)
+    }
+
+    /// How much work the light of a pixel was, a line for each thing that is counted. Empty without `light_counts`.
+    pub fn light_counts(&self) -> String {
+        let line = |count: &LightCount| format!("  {}: {:.2} in the mean, 95 % up to {}, {} at most\n", count.name, count.mean, count.nearly_all, count.most);
+        self.stats().light_counts.iter().map(line).collect()
     }
 
     /// Changes when a page of a shadow map gets another place or loses it.
@@ -697,7 +703,7 @@ impl Stage {
     }
 
     /// Milliseconds of so many frames in a row, from the start to the end of each, and then of each step on the GPU in as
-    /// many more. The timestamps cost a little, so the frames come without them.
+    /// many more, see `is_piece` too. The timestamps cost a little, so the frames come without them.
     pub fn frames_and_steps(&mut self, frames: usize) -> Outcome<(Vec<f64>, Vec<(&'static str, Vec<f32>)>)> {
         // The first ones only raise the GPU's clock, and the numbers of a step are some frames old.
         const FIRST: usize = 30;
@@ -706,7 +712,7 @@ impl Stage {
         let mut steps: Vec<(&'static str, Vec<f32>)> = vec![];
         for frame in 0..frames + FIRST {
             self.frame_ms()?;
-            for &(step, ms) in self.stats().gpu_ms.iter().filter(|_| frame >= FIRST) {
+            for &(step, ms) in self.pass_times().filter(|_| frame >= FIRST) {
                 match steps.iter_mut().find(|(name, _)| *name == step) {
                     Some((_, times)) => times.push(ms),
                     None => steps.push((step, vec![ms])),
@@ -794,6 +800,11 @@ impl Stage {
         let bytes: Vec<u8> = self.buffer(&staging, 0, staging.size())?;
         Ok(bytes.chunks_exact(row as usize).flat_map(|r| bytemuck::pod_collect_to_vec::<u8, T>(&r[..used])).collect())
     }
+}
+
+/// Whether a name in `pass_times` is one of a piece, whose time is in that of its pass as well.
+pub fn is_piece(name: &str) -> bool {
+    name.contains(':')
 }
 
 /// An octahedral normal as the G-buffer has it.

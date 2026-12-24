@@ -193,6 +193,14 @@ impl FrameContext<'_> {
         &self.world.environment
     }
 
+    /// Ends a piece of the step that is being recorded, which began where the last one ended. `name` begins with that of the step
+    /// and a colon.
+    pub fn part(&mut self, name: &'static str) {
+        if let Some(parts) = &mut self.targets.parts {
+            parts.end(self.encoder, name);
+        }
+    }
+
     /// Fills the beginning of a buffer that is another one in each view. The faces of a cube share a submission, and all that
     /// `Queue::write_buffer` writes is there before the first of them. So they get it from a belt, in the order of the commands.
     pub fn write(&mut self, buffer: &wgpu::Buffer, bytes: &[u8]) {

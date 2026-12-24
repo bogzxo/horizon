@@ -15,6 +15,7 @@
 @group(0) @binding(2) var<uniform> froxel: GpuFroxelView;
 @group(0) @binding(4) var depth: texture_depth_2d;
 @group(0) @binding(6) var gb_normal: texture_2d<u32>;
+@group(0) @binding(7) var gb_params: texture_2d<f32>;
 @group(0) @binding(12) var bits_out: texture_storage_2d<rg32uint, write>;
 @group(1) @binding(0) var<storage, read> lights: array<GpuLight>;
 @group(1) @binding(1) var<storage, read> light_masks: array<u32>;
@@ -126,11 +127,11 @@ fn cs_shadow_bits(@builtin(global_invocation_id) id: vec3<u32>) {
 
     var bits = 0u;
     if (environment.flags & SUN_SHADOWS) != 0u && any(environment.sun_color > vec3<f32>(0.0))
-        && dot(normal, environment.sun_direction) < TURNED_AWAY {
+        && dot(normal, environment.sun_direction) < TURNED_AWAY && !is_left_out(LEFT_SUN_SHADOW) {
         var places = SUN_TILE;
         bits = sun_reads(position, normal, environment.sun_direction, environment.sun_cos_radius, places[place]) << ONE_READ_SUN;
     }
-    let words = (froxel.light_count + 31u) / 32u;
+    let words = select((froxel.light_count + 31u) / 32u, 0u, is_left_out(LEFT_LAMPS | LEFT_LAMP_SHADOWS));
     if words != 0u {
         let far_off = shadow_level_of_detail(position);
         let across = sun_pixel(position);
@@ -153,8 +154,10 @@ fn cs_shadow_bits(@builtin(global_invocation_id) id: vec3<u32>) {
                 if lamp_read(first_local_view(i), lights[i].source_radius, from_light, distance, along, normal, far_off, across, taps) {
                     bits |= 1u << slot;
                 }
+                if is_left_out(LEFT_OTHER_LAMPS) { word = words; here = 0u; }
             }
         }
     }
     textureStore(bits_out, pixel, vec4<u32>(bits, 0u, 0u, 0u));
+    if COUNTS_READS { count_pixel(pixel, position, normal); }
 }
