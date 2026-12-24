@@ -422,7 +422,7 @@ impl Boxes {
             let at = STRIDE * u64::from(step) + std::mem::offset_of!(GpuFill, lamps) as u64;
             gpu.queue.write_buffer(&kit.fills, at, bytemuck::bytes_of(&lamps));
             let lights = scene.lights.clone();
-            let mut studio = Studio { gpu, scene, passes, world, frame };
+            let mut studio = Studio { gpu, scene, passes, world, lamps: &world.lights, frame };
             let capture = self.capture.get_or_insert_with(|| Capture::plain(gpu, SIDE, 1));
             capture.draw(&mut studio, from, step, true, |encoder, _, targets| {
                 let to = part(&kit.sharp, step, 0);

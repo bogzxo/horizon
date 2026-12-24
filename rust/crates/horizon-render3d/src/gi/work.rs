@@ -36,13 +36,15 @@ const ANSWERS: usize = 64;
 const FADE: f32 = 30.0;
 /// Frames without a new mesh before probes are drawn. While a scene loads, each new mesh would have all of them drawn again.
 const CALM: u32 = 8;
+/// Frames that a lamp stays as it is before a small difference counts as another light. A flame never does.
+const STEADY: u32 = 30;
+/// How much brighter or darker a flame gets than it was when the probes saw it, and how many metres it sways.
+const FLICKER: (f32, f32) = (2.0, 0.15);
 /// Metres from its place in the grid where a probe begins to look for one. Walls and floors are at round places as grids are,
 /// and exactly on a surface rounding would decide on which side of it a probe stands.
 const BESIDE: Vec3 = Vec3::new(0.0031, 0.0047, 0.0023);
 /// Pages a face may ask for. If it misses more it asks again.
 const PAGES: u64 = 128;
-/// `Gi::piece` of a game.
-pub const PIECE: u32 = 4096;
 /// Bytes of how many pages a face misses, and which.
 const ASKED: u64 = 8 + PAGES * 8;
 /// Times a probe looks around at most while pages are missing. The show's room takes four. Where a camera moves pages may come
@@ -139,7 +141,7 @@ struct Probe {
     grid: u16,
     /// It has no place yet, or what stands around it isn't what it was.
     looks: bool,
-    /// Times it looked while pages were missing.
+    /// Times it looked, or was drawn for the last time, while pages were missing.
     waited: u8,
     /// Times it will be drawn again.
     left: u8,
@@ -238,7 +240,11 @@ struct Copy {
 #[derive(Default)]
 struct Seen {
     environment: GpuEnvironment,
+    /// The lamps as the faces are lit by them. One that flickers stays here as it was at first.
     lights: Vec<GpuLight>,
+    /// The lamps of the last frame, and how long all of them have been as they are.
+    last: Vec<GpuLight>,
+    steady: u32,
     /// Meshes that were loaded.
     meshes: u32,
 }
@@ -250,8 +256,11 @@ struct Book {
     name: Vec<u8>,
     /// Its light is another one than that of the file.
     new: bool,
-    /// The light came from a file, and this stood in the scene then. Nobody knows yet whether it still does.
+    /// The light came from a file, or a model came to the scene since, and this stood there before. Nobody knows yet whether it
+    /// still does.
     before: Option<Vec<Known>>,
+    /// All of its probes had found their places. Some of them may look for another one since, because of something new.
+    stood: bool,
 }
 
 /// What may have changed for a probe.
@@ -277,6 +286,10 @@ pub struct Work {
     far: Vec<Far>,
     tiles: Tiles,
     stood: Stood,
+    /// All that stood in the world at a time since which every change was told to the probes that see it.
+    told: Option<Vec<Known>>,
+    /// A probe was drawn after that.
+    drew: bool,
     /// Something moved, and light that changes with it goes on from probe to probe.
     spreads: bool,
     made_for: Vec<LightProbeVolume>,
@@ -302,8 +315,6 @@ pub struct Work {
     calm: u32,
     /// By volume, as in `Field::grids`.
     books: Vec<Book>,
-    /// Faces drawn since the last file, or since something changed.
-    unsaved: u32,
     /// The light in the scene changed, and there may be a file for what it is now.
     look: bool,
     saving: Option<Saving>,
@@ -344,6 +355,8 @@ impl Work {
             far: vec![],
             tiles: Tiles::new(),
             stood: Stood::default(),
+            told: None,
+            drew: false,
             spreads: false,
             made_for: vec![],
             groups: None,
@@ -357,14 +370,16 @@ impl Work {
             rests: false,
             calm: 0,
             books: vec![],
-            unsaved: 0,
             look: false,
             saving: None,
         }
     }
 
+    /// Probes that have to be drawn at least once more. It is one as long as light from a file hasn't been compared with what
+    /// stands in the scene, because nobody knows yet.
     pub fn left(&self) -> usize {
-        self.probes.iter().filter(|probe| probe.looks || probe.left > 0).count()
+        let left = self.probes.iter().filter(|probe| probe.looks || probe.left > 0).count();
+        left.max(self.books.iter().any(|book| book.before.is_some()).into())
     }
 
     /// All probes, those that have to be drawn at least once more, the faces of this frame, and [`Self::steps`].
@@ -409,11 +424,11 @@ impl Work {
             return;
         }
         self.compare(passes, world);
-        self.save(passes, gpu, world);
-        // The answers that are on their way belong into the next file, which waits for them. Whatever is drawn now would too.
-        if self.is_due(passes) {
-            return;
+        // Things look as they will stay once their textures are there, so what stands here is written down again when all rests.
+        if self.told.is_none() || self.drew && self.left() == 0 {
+            (self.told, self.drew) = (Some(stood::all(world, &passes.gi.meshes)), false);
         }
+        self.save(passes, gpu, world);
         let Some(copy) = self.free_copy(gpu) else { return };
         self.copies[copy].spans = self.current.is_some();
         for _ in 0..faces.min((ANSWERS as u32) * FACES) {
@@ -424,8 +439,8 @@ impl Work {
             self.face(passes, gpu, scene, world, frame, (index, face), copy);
             self.current = (face + 1 < FACES).then_some((index, face + 1));
             self.faces += 1;
+            self.drew = true;
             self.books[self.probes[index as usize].grid as usize].new = true;
-            self.unsaved += 1;
         }
         // The faces of a probe that goes on in the next frame.
         self.capture.submit(gpu);
@@ -499,7 +514,6 @@ impl Work {
             keep::carry(gpu, old, &field, &carried);
         }
         if carried.is_empty() {
-            self.unsaved = 0;
             self.seen.environment = light_of(&world.environment);
             self.seen.lights.clone_from(&world.lights);
         }
@@ -514,7 +528,7 @@ impl Work {
         let mut added = kept.contains(&true).then_some(self.added);
         for number in (0..kept.len()).filter(|&number| !kept[number]) {
             self.books[number].name = self.name(passes, world, number);
-            let kept = self.load(passes, gpu, number, false).unwrap_or(0);
+            let kept = self.load(passes, gpu, number).unwrap_or(0);
             added = Some(added.map_or(kept, |added| added.min(kept)));
         }
         self.added = added.unwrap_or(0);
@@ -528,15 +542,16 @@ impl Work {
     /// What the file of a volume is found by in the light of now.
     fn name(&self, passes: &Passes, world: &RenderWorld3D, number: usize) -> Vec<u8> {
         let volume = passes.gi.field.as_ref().map(|field| field.grids[number].volume);
-        volume.map_or(vec![], |volume| keep::name(&volume, &light_of(&world.environment), &world.lights))
+        volume.map_or(vec![], |volume| keep::name(&volume, &light_of(&world.environment), &self.seen.lights))
     }
 
-    /// All probes look for their places again. Until they have found them the light stays as it is. A volume that came from a
-    /// file is left out, because it is still to be compared with what stands here.
+    /// All probes look for their places again. Until they have found them the light stays as it is. A volume that is still to be
+    /// compared with what stands here is left out.
     fn look_again(&mut self) {
         for probe in self.probes.iter_mut().filter(|probe| self.books[probe.grid as usize].before.is_none()) {
             probe.look();
         }
+        self.books.iter_mut().filter(|book| book.before.is_none()).for_each(|book| book.stood = false);
         let (probes, books) = (&self.probes, &self.books);
         let looks = |index: u32| index != NOBODY && books[probes[index as usize].grid as usize].before.is_none();
         // Answers about where they stood before mean nothing.
@@ -546,17 +561,16 @@ impl Work {
             }
         }
         self.current = self.current.filter(|(index, _)| !looks(*index));
-        (self.next, self.added, self.unsaved) = (0, 0, 0);
+        (self.next, self.added) = (0, 0);
         self.looking = self.probes.iter().any(|probe| probe.looks);
     }
 
-    /// Takes the light of a volume from its file, if there is one for what shines now. Unfinished light only helps where there
-    /// is none at all, so whoever has some asks for one that is `finished`. Gives the rounds that were added to it.
-    fn load(&mut self, passes: &mut Passes, gpu: &Gpu, number: usize, finished: bool) -> Option<u32> {
+    /// Takes the light of a volume from its file, if there is one for what shines now. Gives the rounds that were added to it.
+    fn load(&mut self, passes: &mut Passes, gpu: &Gpu, number: usize) -> Option<u32> {
         let (Some((store, _)), Some(field)) = (&passes.gi.store, &mut passes.gi.field) else { return None };
         let [first, count] = [field.grids[number].first, field.grids[number].len()];
         let book = &mut self.books[number];
-        let kept = store.load(&book.name).and_then(|file| keep::load(gpu, field, [first, count], &file, finished))?;
+        let kept = store.load(&book.name).and_then(|file| keep::load(gpu, field, [first, count], &file))?;
         let own = first as usize..(first + count) as usize;
         for (index, progress) in own.clone().zip(&kept.probes) {
             self.probes[index] = Probe::at_progress(number as u16, progress);
@@ -573,11 +587,24 @@ impl Work {
         // Nobody has seen anything of a volume that isn't there yet.
         field.behind.new_light(!passes.gi.eases || field.grids.iter().all(|grid| grid.share <= 0.0));
         field.grids[number].share = if self.probes[own].iter().all(Probe::has_light) { 1.0 } else { 0.0 };
-        (book.new, book.before) = (!kept.finished, Some(kept.things));
+        (book.new, book.before, book.stood) = (false, Some(kept.things), true);
         Some(kept.added)
     }
 
-    /// Has the probes drawn again that see something that wasn't there when their light went into its file.
+    /// A model came to the scene. The volumes whose probes stand in their places keep them, and only those that see something new
+    /// are drawn again once it is all there. The others begin from the beginning.
+    fn new_model(&mut self, passes: &Passes) {
+        let Some(field) = &passes.gi.field else { return };
+        for (grid, book) in field.grids.iter().zip(&mut self.books).filter(|(_, book)| book.before.is_none() && book.stood) {
+            book.before = self.told.as_ref().map(|told| stood::seen_from(&grid.volume, told));
+        }
+        if self.books.iter().any(|book| book.before.is_none()) {
+            self.look_again();
+        }
+    }
+
+    /// Has the probes drawn again that see something that wasn't there when their light went into its file, or before a model
+    /// came.
     fn compare(&mut self, passes: &Passes, world: &RenderWorld3D) {
         let Some(field) = passes.gi.field.as_ref().filter(|_| self.books.iter().any(|book| book.before.is_some())) else {
             return;
@@ -594,12 +621,7 @@ impl Work {
         }
     }
 
-    /// Whether unfinished light has to be written now.
-    fn is_due(&self, passes: &Passes) -> bool {
-        self.unsaved >= passes.gi.piece && self.saving.is_none() && passes.gi.store.is_some()
-    }
-
-    /// Keeps the light when all of it is finished and new, and from time to time before.
+    /// Keeps the light when all of it is finished and new. A program that ends before finds none and begins anew.
     fn save(&mut self, passes: &Passes, gpu: &Gpu, world: &RenderWorld3D) {
         let (Some((store, jobs)), Some(field)) = (&passes.gi.store, &passes.gi.field) else { return };
         if let Some(saving) = &mut self.saving {
@@ -610,11 +632,9 @@ impl Work {
         }
         // Light may still go from one volume to another, so none is finished before all are.
         let finished = self.probes.iter().all(|probe| !probe.looks && probe.left == 0 && !probe.asked);
-        let due = self.is_due(passes) && self.copies.iter().all(|copy| copy.state.load(Ordering::Acquire) == FREE);
-        if !(finished || due) || self.books.iter().all(|book| !book.new) {
+        if !finished || self.books.iter().all(|book| !book.new) {
             return;
         }
-        self.unsaved = 0;
         let things = stood::all(world, &passes.gi.meshes);
         let mut parts = vec![];
         for (number, grid) in field.grids.iter().enumerate().filter(|(number, _)| self.books[*number].new) {
@@ -622,13 +642,12 @@ impl Work {
             parts.push(Part {
                 name: self.name(passes, world, number),
                 first: grid.first,
-                finished,
                 added: self.added,
                 probes: self.probes[own.clone()].iter().zip(&self.far[own]).map(|(probe, far)| probe.progress(*far)).collect(),
                 things: stood::seen_from(&grid.volume, &things),
             });
         }
-        self.books.iter_mut().for_each(|book| book.new &= !finished);
+        self.books.iter_mut().for_each(|book| book.new = false);
         self.saving = Some(Saving::start(gpu, field, parts));
     }
 
@@ -696,7 +715,7 @@ impl Work {
         }
         let (at, places) = (probe.at, field.places.clone());
         let (stages, groups, [asked, all_asked]) = (&self.stages, &self.groups, &self.asked);
-        let mut studio = Studio { gpu, scene, passes, world, frame };
+        let mut studio = Studio { gpu, scene, passes, world, lamps: &self.seen.lights, frame };
         self.capture.draw(&mut studio, place, face, lit, |encoder, scene, _| {
             let to = u64::from(face) * ASKED;
             encoder.copy_buffer_to_buffer(&scene.counters, u64::from(C_REQUESTS) * 4, asked, to, 4);
@@ -834,9 +853,16 @@ impl Work {
             let spacing = field.grids[probe.grid as usize].step.min_element();
             let verdict = judge(&answer.around, probe.at, spacing, probe.moves > 0);
             match verdict {
-                Verdict::Stays if looking => (probe.looks, probe.counts) = (false, true),
+                Verdict::Stays if looking => (probe.looks, probe.counts, probe.waited) = (false, true, 0),
                 Verdict::Stays => {
-                    (probe.left, probe.lit) = (probe.left.saturating_sub(1), true);
+                    // Its last light stays for good. Right after a start pages are missing, and what is seen without them can
+                    // be far off, so it is drawn once more.
+                    if probe.left == 1 && answer.looks_again(false, missed) && probe.waited < PATIENCE {
+                        probe.waited += 1;
+                    } else {
+                        (probe.left, probe.waited) = (probe.left.saturating_sub(1), 0);
+                    }
+                    probe.lit = true;
                     (probe.light, probe.change) = (answer.around.light, (answer.around.light - probe.light).abs());
                 }
                 Verdict::Moves(to) => {
@@ -851,11 +877,19 @@ impl Work {
                 gpu.queue.write_buffer(&field.places, index * 16, bytemuck::bytes_of(&probe.at.extend(0.0)));
             }
         }
+        for (grid, book) in field.grids.iter().zip(&mut self.books) {
+            book.stood |= self.probes[grid.first as usize..][..grid.len() as usize].iter().all(|probe| !probe.looks);
+        }
         (self.next, self.looking) = (0, self.probes.iter().any(|probe| probe.looks));
         if self.spreads && !looking && self.added < MORE_ROUNDS {
             self.spread(&field.grids, &drawn);
         }
         self.go_on();
+        // What is left of its changes once all of them rest is of no concern later. When the brightest light of a level goes
+        // out, that would be much beside the new brightest one, and would have rooms drawn again that nobody touched.
+        if self.probes.iter().all(|probe| !probe.looks && probe.left == 0) {
+            self.probes.iter_mut().for_each(|probe| probe.change = 0.0);
+        }
     }
 
     /// When something moves only the probes that see it are drawn again. Where their light changes, those beside them see
@@ -924,16 +958,19 @@ impl Work {
             self.stood.learn(world, &passes.gi.meshes);
         }
         let environment = light_of(&world.environment);
+        self.seen.steady = if self.seen.last == world.lights { self.seen.steady.saturating_add(1) } else { 0 };
+        self.seen.last.clone_from(&world.lights);
+        // With a flame in it the light would never be finished, and no file would ever be found again.
+        let same_lamps = self.seen.lights == world.lights
+            || self.seen.steady < STEADY
+                && self.seen.environment == environment
+                && only_flickers(&self.seen.lights, &world.lights);
         let changes = Changes {
             sun: self.seen.environment != environment,
-            lamps: if self.seen.lights == world.lights {
-                Some(vec![])
-            } else {
-                keep::other_lamps(&self.seen.lights, &world.lights)
-            },
+            lamps: if same_lamps { Some(vec![]) } else { keep::other_lamps(&self.seen.lights, &world.lights) },
             things: movers,
         };
-        let other_light = changes.sun || self.seen.lights != world.lights;
+        let other_light = changes.sun || !same_lamps;
         let new_meshes = self.seen.meshes != meshes;
         if !other_light && !new_meshes && changes.things.as_ref().is_some_and(Vec::is_empty) {
             // Only once the light rests, or a sun that moves would ask for a file in every frame.
@@ -943,10 +980,12 @@ impl Work {
             return;
         }
         (self.seen.environment, self.seen.meshes) = (environment, meshes);
-        self.seen.lights.clone_from(&world.lights);
+        if !same_lamps {
+            self.seen.lights.clone_from(&world.lights);
+        }
         self.look |= other_light;
         if new_meshes {
-            return self.look_again();
+            self.new_model(passes);
         }
         self.mark(passes, &changes, |_| true);
     }
@@ -958,7 +997,7 @@ impl Work {
             let name = self.name(passes, world, number);
             if self.books[number].name != name {
                 (self.books[number].name, self.books[number].new) = (name, true);
-                self.load(passes, gpu, number, true);
+                self.load(passes, gpu, number);
             }
         }
         self.looking = self.probes.iter().any(|probe| probe.looks);
@@ -974,7 +1013,7 @@ impl Work {
             any |= self.mark_in(grid, if self.books[number].before.is_some() { &still } else { changes });
         }
         if any {
-            (self.added, self.unsaved) = (0, 0);
+            self.added = 0;
             // Another sun has all of them drawn anyway.
             self.spreads |= !changes.sun;
         }
@@ -996,8 +1035,9 @@ impl Work {
             // One that is looking goes on with it, or it would never be done while something moves in every frame.
             if other_place && !probe.looks {
                 probe.moves = MOVES;
+                // One that is switched off first has to find a place. Drawn with light it would be switched on wherever it is.
                 if !probe.counts {
-                    probe.at = BESIDE;
+                    (probe.at, probe.looks, probe.waited) = (BESIDE, true, 0);
                 }
             }
             (probe.left, any) = (ROUNDS, true);
@@ -1020,6 +1060,17 @@ impl Work {
         }
         starting
     }
+}
+
+/// Whether lamps are only as different as a flame is from one moment to the next.
+fn only_flickers(before: &[GpuLight], now: &[GpuLight]) -> bool {
+    let (most, sway) = FLICKER;
+    let near = |(a, b): (&GpuLight, &GpuLight)| {
+        GpuLight { position: a.position, color: a.color, ..*b } == *a
+            && Vec3::from(a.position).distance(b.position.into()) <= sway
+            && a.color.iter().zip(b.color).all(|(a, b)| b <= a * most && *a <= b * most)
+    };
+    before.len() == now.len() && before.iter().zip(now).all(near)
 }
 
 /// Whether the probes of two volumes stand in the same places.
@@ -1080,6 +1131,17 @@ mod tests {
         assert!(spans.looks_again(false, true) && !spans.looks_again(false, false) && !spans.looks_again(true, true));
         let coarse = Answer { coarse: true, ..clean };
         assert!(coarse.looks_again(false, true) && coarse.looks_again(true, true));
+    }
+
+    #[test]
+    fn a_flame_is_no_other_light() {
+        let lamp = GpuLight { position: [1.0, 2.0, 3.0], range: 8.0, color: [900.0, 500.0, 200.0], ..Zeroable::zeroed() };
+        let like = |color: f32, x: f32| GpuLight { color: lamp.color.map(|c| c * color), position: [1.0 + x, 2.0, 3.0], ..lamp };
+        assert!(only_flickers(&[lamp, lamp], &[like(1.3, 0.05), like(0.7, -0.05)]));
+        for other in [like(0.0, 0.0), like(2.5, 0.0), like(1.0, 0.3), GpuLight { range: 9.0, ..lamp }] {
+            assert!(!only_flickers(&[lamp, lamp], &[lamp, other]), "{other:?}");
+        }
+        assert!(!only_flickers(&[lamp], &[lamp, lamp]));
     }
 
     #[test]
