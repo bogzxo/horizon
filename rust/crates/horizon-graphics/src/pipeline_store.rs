@@ -171,27 +171,23 @@ impl Kept {
         if !work.is_due(Instant::now()) {
             return;
         }
-        work.written = work.made;
+        // The thread says itself what is written, so that nobody who ends the program meanwhile takes it for done. Until it
+        // has, the next picture isn't to start another one.
+        work.last = Instant::now();
         drop(work);
         let kept = self.clone();
-        _ = std::thread::Builder::new().name("Keep pipelines".into()).spawn(move || kept.write());
+        _ = std::thread::Builder::new().name("Keep pipelines".into()).spawn(move || kept.finish());
     }
 
     /// Writes what is new, and waits for a thread that does so already.
     pub(crate) fn finish(&self) {
+        let _one_at_a_time = locked(&self.writes);
         let mut work = locked(&self.work);
-        let new = work.made != work.written;
+        if work.made == work.written {
+            return;
+        }
         work.written = work.made;
         drop(work);
-        if new {
-            self.write();
-        } else {
-            drop(locked(&self.writes));
-        }
-    }
-
-    fn write(&self) {
-        let _one_at_a_time = locked(&self.writes);
         if let Some(data) = self.cache.get_data() {
             self.file.write(&data);
         }
@@ -238,11 +234,13 @@ impl Kind {
         blake3::Hasher::new().update(self.stamp.as_bytes()).update(data).finalize()
     }
 
-    /// The data, when it is whole and belongs here. A file with anything else in it goes.
+    /// The data, when it is whole and belongs here. A file with anything else in it goes. One that can't be read just now,
+    /// since another program holds it, stays for the next start.
     fn read(&self) -> Option<Vec<u8>> {
         let about = fs::metadata(&self.path).ok()?;
         let fits = about.len() <= (HASH + MOST) as u64;
-        let whole = fits.then(|| fs::read(&self.path).ok()).flatten().and_then(|mut file| {
+        let file = if fits { fs::read(&self.path).ok()? } else { vec![] };
+        let whole = Some(file).and_then(|mut file| {
             let (hash, data) = file.split_first_chunk::<HASH>()?;
             (self.checksum(data).as_bytes() == hash).then(|| file.split_off(HASH))
         });
