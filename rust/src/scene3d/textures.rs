@@ -240,9 +240,8 @@ impl TextureTable {
             let seen = named.painted.as_ref().map(|painted| painted.seen);
             let Some((paint, version, changed)) = masks.and_then(|masks| masks.since(path, seen)) else {
                 if let Some(painted) = named.painted.as_mut().filter(|painted| painted.leaving.is_none()) {
-                    // Asked for anew, so that the file is read as it is now.
-                    let mut library = library.lock();
-                    named.ticket.take().into_iter().for_each(|ticket| library.release(ticket));
+                    // The file is read as it is now. Asked for anew it would be the one from before, which is kept for a while.
+                    library.lock().changed(path);
                     (painted.leaving, named.failed) = (Some(named.next.or(named.current)), false);
                     self.seen = None;
                 }
