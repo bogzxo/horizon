@@ -2,7 +2,7 @@
 //!
 //! Run them with `HORIZON_GPU_TEST=1 cargo test -p horizon-render3d shadow -- --ignored --test-threads=1`.
 
-mod plant;
+pub(crate) mod plant;
 mod rig;
 mod room;
 mod yard;

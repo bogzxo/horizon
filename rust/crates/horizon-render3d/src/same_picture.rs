@@ -164,6 +164,39 @@ fn every_way_draws_the_picture_of_the_usual_one() {
     });
 }
 
+/// A world with more lamps than there is room for, and with more shadows of them. The renderer picks the lamps before it fills the
+/// buffer, and lamps for whose shadows no view is left have none. So a uniform buffer, which can't be larger, has the same in it as the
+/// storage buffer.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn more_lamps_than_fit_are_the_same_in_both_kinds_of_buffers() {
+    Rig::each(module_path!(), "more_lamps_than_fit_are_the_same_in_both_kinds_of_buffers", |rig| {
+        let shoot = |way: &str| {
+            crate::trial::set(way).unwrap();
+            let mut world = room(&rig, false, false);
+            // Weak ones in front of the others, or the room would only be white.
+            let weak = |i: u32| {
+                let spread = |by: f32| (i as f32 * by).fract();
+                let at = Vec3::new(spread(0.819) * 12.0 - 6.0, spread(0.671) * 3.0 + 0.4, spread(0.549) * 9.0 - 6.0);
+                GpuLight { shadow: 1, ..lamp(at, Vec3::new(1.0, 0.8, 0.6), 1.0 + spread(0.23)) }
+            };
+            world.lights = (0..1_100).map(weak).chain(world.lights).collect();
+            assert!(world.lights.len() > crate::resources::MAX_LIGHTS as usize);
+            world.light_ids = (1..=world.lights.len() as u64).collect();
+            let mut shown = Shown::new(&rig, world);
+            shown.draw(&rig, FRAMES);
+            shown.picture(&rig)
+        };
+        let [stored, again, uniform] = ["", "", "uniform_views=2"].map(shoot);
+        crate::trial::set("").unwrap();
+        let bright = stored.iter().filter(|pixel| pixel[1] > 100 && pixel[1] < 1_000).count();
+        assert!(bright > stored.len() / 4, "only {bright} pixels of {} are neither dark nor white", stored.len());
+        let [twice, other] = [&again, &uniform].map(|picture| apart(&stored, picture));
+        println!("{}: {twice:?} between two pictures of the usual way, {other:?} with uniform buffers", rig.name);
+        assert!(other[0] <= SAME[0] && other[1] <= SAME[1]);
+    });
+}
+
 /// A hundred bushes, each with pages of its own, are drawn with half the room that they and their shadows take when there is
 /// plenty. Then everything is a little coarser, and nothing that is asked for stays away. What stays away leaves a bush as a
 /// heap of cubes.

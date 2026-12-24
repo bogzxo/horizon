@@ -27,7 +27,7 @@ mod local;
 mod passes;
 mod still;
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests;
+pub(crate) mod tests;
 
 use std::mem::offset_of;
 use std::sync::{Arc, Mutex};
@@ -63,6 +63,9 @@ pub const fn sample_bindings(stages: ShaderStages) -> [BindGroupLayoutEntry; 4] 
 const fn uniform_views(stages: ShaderStages) -> BindGroupLayoutEntry {
     uniform::<[GpuShadowView; VIEWS]>(3, stages)
 }
+
+/// Where lamps would need more views than these, some have no shadow, and the buffer doesn't grow. So it always fits as a uniform.
+const _: () = assert!(VIEWS * size_of::<GpuShadowView>() <= crate::resources::MOST_UNIFORM);
 
 /// Room for the views of the sun and of all lamps, with nothing in it. Shaders read it as storage or as a uniform.
 pub(crate) fn views_buffer(gpu: &Gpu) -> wgpu::Buffer {

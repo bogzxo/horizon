@@ -966,6 +966,83 @@ fn others(of: &[Vec3], than: &[Vec3]) -> usize {
     found.len()
 }
 
+/// More lamps than a froxel has pixels in a row, round ones and cones, some of them behind what they would shine on.
+fn many_lamps() -> Vec<GpuLight> {
+    let mut lamps = three_lights(400.0);
+    // Even steps of the golden ratio and its powers spread points over a room without a pattern.
+    let spread = |i: u32, by: f32| (i as f32 * by).fract();
+    for i in 0..60 {
+        let at = Vec3::new(spread(i, 0.819) * 12.0 - 6.0, spread(i, 0.671) * 4.0 - 0.3, spread(i, 0.549) * 12.0 - 8.0);
+        let color = Vec3::new(1.0, 0.7, 0.3 + spread(i, 0.31) * 0.7) * 60.0;
+        let range = 1.0 + spread(i, 0.23) * 4.0;
+        let aim = at + Vec3::new(spread(i, 0.41) - 0.5, spread(i, 0.77) - 0.7, spread(i, 0.13) - 0.5);
+        let wide = 12.0 + spread(i, 0.93) * 90.0;
+        lamps.push(if i % 2 == 0 { lamp(at, color, range) } else { spot(at, aim, color, range * 1.5, [wide * 0.6, wide]) });
+    }
+    lamps
+}
+
+/// The ways that only change where shadows are read from, or how much memory a tile has for its questions, draw the same picture,
+/// pixel by pixel. With `sun_once` single pixels at the edges of the sun's shadow may be others, one in a thousand at the most.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn other_ways_to_read_shadows_draw_the_same() {
+    Rig::each(module_path!(), "other_ways_to_read_shadows_draw_the_same", |rig| {
+        let shoot = |way: &str| {
+            crate::trial::set(way).unwrap();
+            leaf_and_lamps(&rig, many_lamps()).shoot(&rig).hdr
+        };
+        let usual = shoot("");
+        let few = usual.len() / 1_000;
+        let ways = [
+            ("", 0),
+            ("uniform_views=1", 0),
+            ("uniform_views=2", 0),
+            ("left_room=256", 0),
+            ("sun_once=1", few),
+            ("uniform_views=2,left_room=256,sun_once=1", few),
+        ];
+        let found = ways.map(|(way, most)| (way, others(&usual, &shoot(way)), most));
+        crate::trial::set("").unwrap();
+        for (way, off, most) in found {
+            println!("{}: `{way}` has {off} other pixels of {}, {most} at most", rig.name, usual.len());
+        }
+        assert!(found.iter().all(|(_, off, most)| off <= most), "{found:?}");
+    });
+}
+
+/// The same under a small fir in a storm, whose shadow lies where the wind has it. Each read of the sun then looks for the plant too.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn other_ways_to_read_shadows_draw_the_same_under_a_plant() {
+    Rig::each(module_path!(), "other_ways_to_read_shadows_draw_the_same_under_a_plant", |rig| {
+        let fir = Arc::new(crate::shadow::tests::plant::fir());
+        let shoot = |way: &str| {
+            crate::trial::set(way).unwrap();
+            let mut stage = leaf_and_lamps(&rig, three_lights(400.0));
+            let handle = stage.world.meshes.len() as u32;
+            stage.world.meshes.push((MeshHandle(handle), fir.clone()));
+            let green = GpuMaterial { base_color: [0.2, 0.5, 0.1, 1.0], roughness: 1.0, ..Default::default() };
+            stage.place(handle, Vec3::new(-0.6, 0.0, 0.6), Quat::IDENTITY, Vec3::splat(0.5), green);
+            stage.world.instances.last_mut().unwrap().flags |= crate::wind::tests::swaying(9, 0);
+            stage.world.wind = Wind { direction: Vec2::new(0.8, -0.6), strength: 1.0, time: 5.0, ..Default::default() };
+            stage.settle(&rig);
+            for _ in 0..40 {
+                stage.shoot(&rig);
+            }
+            stage.shoot(&rig).hdr
+        };
+        let usual = shoot("");
+        let few = usual.len() / 1_000;
+        // With an upright shadow it is another picture, so there is something to find.
+        let [upright, again, uniform, once] = ["plant_shadows=0", "", "uniform_views=2", "sun_once=1"].map(|way| others(&usual, &shoot(way)));
+        crate::trial::set("").unwrap();
+        println!("{}: others are {upright} pixels with an upright shadow, {again} in the same picture, {uniform} with uniform buffers and {once} with places projected together, of {}", rig.name, usual.len());
+        assert!(upright > few * 5);
+        assert!(again == 0 && uniform == 0 && once <= few);
+    });
+}
+
 /// Tiles that find their own lamps light every pixel as those that go over all lamps of their froxels, with small lamps, narrow
 /// cones and lamps behind what they would shine on. Those that share their reads as well differ at edges of shadows only, and read less.
 #[test]
@@ -973,18 +1050,7 @@ fn others(of: &[Vec3], than: &[Vec3]) -> usize {
 fn a_tile_finds_all_lamps_that_light_it() {
     Rig::each(module_path!(), "a_tile_finds_all_lamps_that_light_it", |rig| {
         let shoot = |(all, each): (bool, bool)| {
-            let mut lamps = three_lights(400.0);
-            // Even steps of the golden ratio and its powers spread points over a room without a pattern.
-            let spread = |i: u32, by: f32| (i as f32 * by).fract();
-            for i in 0..60 {
-                let at = Vec3::new(spread(i, 0.819) * 12.0 - 6.0, spread(i, 0.671) * 4.0 - 0.3, spread(i, 0.549) * 12.0 - 8.0);
-                let color = Vec3::new(1.0, 0.7, 0.3 + spread(i, 0.31) * 0.7) * 60.0;
-                let range = 1.0 + spread(i, 0.23) * 4.0;
-                let aim = at + Vec3::new(spread(i, 0.41) - 0.5, spread(i, 0.77) - 0.7, spread(i, 0.13) - 0.5);
-                let wide = 12.0 + spread(i, 0.93) * 90.0;
-                lamps.push(if i % 2 == 0 { lamp(at, color, range) } else { spot(at, aim, color, range * 1.5, [wide * 0.6, wide]) });
-            }
-            let mut stage = leaf_and_lamps(&rig, lamps);
+            let mut stage = leaf_and_lamps(&rig, many_lamps());
             if each {
                 stage.ask_alone(&rig, all);
             }

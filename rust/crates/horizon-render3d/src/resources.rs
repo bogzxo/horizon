@@ -79,9 +79,15 @@ pub fn storage_buffer(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
     buffer(gpu, label, bytes, U::STORAGE | U::COPY_DST | U::COPY_SRC)
 }
 
-/// One that shaders read as storage or as a uniform, so of 64 KB at the most.
+/// The most that every card and every browser takes for a uniform buffer.
+pub const MOST_UNIFORM: usize = 64 << 10;
+/// A world may have more lamps, but the renderer only hands over the nearest that fit, whichever way they are read.
+const _: () = assert!(MAX_LIGHTS as usize * size_of::<GpuLight>() <= MOST_UNIFORM);
+
+/// One that shaders read as storage or as a uniform, so of [`MOST_UNIFORM`] at the most.
 pub fn read_both_ways(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
     use wgpu::BufferUsages as U;
+    debug_assert!(bytes <= MOST_UNIFORM as u64);
     buffer(gpu, label, bytes, U::STORAGE | U::UNIFORM | U::COPY_DST | U::COPY_SRC)
 }
 
