@@ -400,6 +400,14 @@ pub fn pass_table() -> Vec<&'static PassDesc> {
 mod tests {
     use super::*;
 
+    /// wgpu doesn't look at indirect calls in 3D, see `GraphicsDevice::instance_3d_on`, and DX12 would give 0 here.
+    #[test]
+    fn no_shader_asks_how_many_groups_there_are() {
+        for pass in pass_table() {
+            assert!(!pass.source().contains("num_workgroups"), "{}", pass.entry);
+        }
+    }
+
     #[test]
     fn frame_follows_the_plan() {
         let names: Vec<_> = FRAME.iter().map(|s| s.name()).collect();

@@ -120,10 +120,25 @@ impl GraphicsDevice {
     pub fn instance() -> wgpu::Instance {
         #[cfg(target_os = "windows")]
         {
-            Self::windows_instance(None)
+            Self::windows_instance(None, wgpu::InstanceFlags::default())
         }
         #[cfg(not(target_os = "windows"))]
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env())
+    }
+    /// What wgpu checks for a program that shows 3D. By itself it puts a dispatch and two barriers of its own before every
+    /// indirect call, and a frame has some thirty of them. It wants to know that no size is above the limit, and the
+    /// renderer's shaders keep theirs below it. On DX12 a shader that is called this way can't ask for `num_workgroups`,
+    /// and a draw has to begin at vertex 0 and instance 0. `WGPU_VALIDATION_INDIRECT_CALL=1` brings the check back.
+    fn flags_3d() -> wgpu::InstanceFlags {
+        wgpu::InstanceFlags::default() - wgpu::InstanceFlags::VALIDATION_INDIRECT_CALL
+    }
+    /// [`instance_3d`](Self::instance_3d) on these APIs and no other, for a program that lets one choose.
+    pub fn instance_3d_on(backends: wgpu::Backends) -> wgpu::Instance {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.flags = Self::flags_3d();
+        let mut desc = desc.with_env();
+        desc.backends = backends;
+        wgpu::Instance::new(desc)
     }
     /// [`instance`](Self::instance) for a program that shows 3D: on Windows, DX12 compiles its shaders
     /// with `dxcompiler.dll` where that is found, which mesh shaders and 64-bit atomics need. Without
@@ -143,20 +158,21 @@ impl GraphicsDevice {
                      without mesh shaders and 64-bit atomics"
                 );
             }
-            Self::windows_instance(dxc.as_deref())
+            Self::windows_instance(dxc.as_deref(), Self::flags_3d())
         }
         #[cfg(not(target_os = "windows"))]
-        Self::instance()
+        Self::instance_3d_on(wgpu::Backends::all().with_env())
     }
     /// `dxc` is a compiler library for DX12, or none to leave the choice to wgpu.
     #[cfg(target_os = "windows")]
-    fn windows_instance(dxc: Option<&std::path::Path>) -> wgpu::Instance {
+    fn windows_instance(dxc: Option<&std::path::Path>, flags: wgpu::InstanceFlags) -> wgpu::Instance {
         // DirectComposition (`DxgiFromVisual`) unlocks `CompositeAlphaMode::PreMultiplied`
         // on Windows so native DWM Acrylic/Mica backdrops work cleanly without breaking opaque mode.
         // Default to DX12 so OpenGL's nvoglv64.dll ICD (~41 MB) is never loaded; fall back to
         // Vulkan only when no DX12 adapter is enumerated.
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::DX12;
+        desc.flags = flags;
         desc.backend_options.dx12.presentation_system = wgpu::Dx12SwapchainKind::DxgiFromVisual;
         if let Some(path) = dxc.and_then(std::path::Path::to_str) {
             desc.backend_options.dx12.shader_compiler = wgpu::Dx12Compiler::DynamicDxc {
@@ -183,11 +199,13 @@ impl GraphicsDevice {
         {
             // wgpu drops the whole backend when the library does not load.
             horizon_core::log_warning!("DX12 did not start with {}, trying without it", path.display());
-            return Self::windows_instance(None);
+            return Self::windows_instance(None, flags);
         }
         // Fall back to Vulkan only if no DX12 adapter exists.
         if wanted == wgpu::Backends::DX12 && no_dx12 {
             let mut vk_desc = wgpu::InstanceDescriptor::new_without_display_handle();
+            vk_desc.flags = flags;
+            let mut vk_desc = vk_desc.with_env();
             vk_desc.backends = wgpu::Backends::VULKAN;
             return wgpu::Instance::new(vk_desc);
         }
