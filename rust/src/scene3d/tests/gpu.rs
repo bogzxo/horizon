@@ -22,6 +22,7 @@ use super::*;
 use crate::blockout3d::shape::canonical_spec;
 use crate::core::Rect;
 use crate::render3d::PickAnswer;
+use crate::render3d::memory::CardMemory;
 use crate::render3d::nanite::{CookOptions, NaniteMesh, SerialJobs, cook};
 use crate::{Capture, Presenter, RunError};
 
@@ -368,16 +369,32 @@ impl Show {
         use Quality3D::*;
         let presets = [Performance, Balanced, Quality, Cinematic];
         let mut choose = |quality| {
+            let mut darkness = vec![brightness(&frame(engine, presenter, 0.0))];
             engine.resources.insert(Pipeline3D { settings: plain(), quality, ..Default::default() });
+            darkness.extend((0..40).map(|_| brightness(&frame(engine, presenter, 1.0 / 60.0))));
             let picture = settle(engine, presenter);
+            // Nothing is dark for a moment, because something that a preset turns on isn't there yet.
+            let ends = darkness[0].min(brightness(&picture));
+            let darkest = darkness.iter().copied().fold(f64::MAX, f64::min);
+            println!("{quality:?}: the darkest frame has {darkest:.1}, both ends at least {ends:.1}, {darkness:.0?}");
+            assert!(darkest > ends * 0.95, "{quality:?} is dark for a moment");
             let stats = presenter.render3d().unwrap().stats();
             assert_eq!((stats.overflow, stats.pages_missing), (0, 0), "{quality:?}");
-            picture
+            // Settled frames gave back what the preset before had. DX12 and Vulkan both say what they hold.
+            let memory = CardMemory::of(&presenter.gpu.device).unwrap();
+            (picture, memory)
         };
         let first = presets.map(&mut choose);
         // The other way round, so that each comes after another one than before.
         let mut again = [Cinematic, Quality, Balanced, Performance].map(&mut choose);
         again.reverse();
+        for (quality, ((_, first), (_, again))) in presets.iter().zip(first.iter().zip(&again)) {
+            let [used, more] = [first, again].map(|memory| memory.used() >> 20);
+            println!("{quality:?}: {used} MiB of {} in use, the second time {more} of {}", first.reserved >> 20, again.reserved >> 20);
+            assert!(more <= used + 24, "{quality:?} leaves memory behind\n{first}\n{again}");
+        }
+        assert!(again[0].1.used() < again[3].1.used(), "less quality takes less memory");
+        let [first, again] = [first, again].map(|all| all.map(|(picture, _)| picture));
         for ((quality, first), again) in presets.iter().zip(&first).zip(&again) {
             self.keep(first, &format!("{quality:?}").to_lowercase());
             let changed = far_apart(first, again);
@@ -449,6 +466,21 @@ fn far_apart(a: &Capture, b: &Capture) -> usize {
     pixels.filter(|(a, b)| a.iter().zip(*b).any(|(a, b)| a.abs_diff(*b) > 24)).count()
 }
 
+/// The mean of all pixels, from 0 to 255.
+fn brightness(picture: &Capture) -> f64 {
+    let sum: u64 = picture.rgba.chunks(4).map(|p| p[..3].iter().map(|c| u64::from(*c)).sum::<u64>()).sum();
+    sum as f64 / (picture.rgba.len() / 4 * 3) as f64
+}
+
+/// Draws one frame and gives it back.
+fn frame(engine: &mut GameEngine, presenter: &mut Presenter, seconds: f32) -> Capture {
+    let (send, receive) = mpsc::channel();
+    let shown = presenter.present_with_readback(engine.tick(seconds), move |picture| send.send(picture).unwrap());
+    assert!(shown.unwrap());
+    presenter.finish_captures();
+    receive.recv_timeout(Duration::from_secs(10)).unwrap().unwrap()
+}
+
 /// Frames that are drawn at least, which is more than the scene needs.
 const FRAMES: u32 = 100;
 
@@ -467,11 +499,7 @@ fn settle(engine: &mut GameEngine, presenter: &mut Presenter) -> Capture {
         (still, resident) = (if quiet { still + 1 } else { 0 }, stats.pages_resident);
     }
     println!("at rest after {frames} frames");
-    let (send, receive) = mpsc::channel();
-    let shown = presenter.present_with_readback(engine.tick(0.0), move |picture| send.send(picture).unwrap());
-    assert!(shown.unwrap());
-    presenter.finish_captures();
-    receive.recv_timeout(Duration::from_secs(10)).unwrap().unwrap()
+    frame(engine, presenter, 0.0)
 }
 
 impl ApplicationHandler for Show {

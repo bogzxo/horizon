@@ -326,7 +326,9 @@ impl GraphicsDevice {
                 required_features,
                 required_limits,
                 experimental_features,
-                memory_hints: wgpu::MemoryHints::MemoryUsage,
+                // A block goes back to the driver once nothing is in it. On Vulkan buffers and textures share them, and the
+                // blocks of up to 64 MB that `MemoryUsage` takes hardly ever get empty when a game needs less than before.
+                memory_hints: wgpu::MemoryHints::Manual { suballocated_device_memory_block_size: (8 << 20)..(16 << 20) },
                 ..Default::default()
             })
             .await?;

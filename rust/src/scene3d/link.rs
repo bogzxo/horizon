@@ -276,7 +276,8 @@ impl CardLog {
         self.asked = Stopwatch::start();
         let Some(report) = self.device.generate_allocator_report() else { return };
         if std::mem::replace(&mut self.held, report.total_reserved_bytes) != report.total_reserved_bytes {
-            crate::core::log_info!("[Memory] the graphics card holds {} MiB.", report.total_reserved_bytes >> 20);
+            let used = report.total_allocated_bytes >> 20;
+            crate::core::log_info!("[Memory] the graphics card holds {} MiB, {used} of them in use.", report.total_reserved_bytes >> 20);
         }
     }
 }

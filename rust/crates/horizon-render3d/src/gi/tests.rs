@@ -1536,6 +1536,53 @@ fn far_lamps_shine_through_the_probes() {
     });
 }
 
+/// A player chooses a quality with light probes in a scene that had none. The shade keeps the light of the sky until all probes
+/// have theirs, and is never black. A scene that begins is dark until then, or not, by `first_light` in trial.rs.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn shade_is_never_black_when_probes_are_turned_on() {
+    use crate::trial::FIRST_LIGHT;
+    Rig::each(module_path!(), "shade_is_never_black_when_probes_are_turned_on", |rig| {
+        let (paper, camera) = street();
+        let start = |gi: GiMode| {
+            let mut stage = paper.stage(&rig, camera);
+            let settings = &mut stage.world.views[0].settings;
+            (settings.gi, settings.light_probe_faces, settings.taa, settings.auto_exposure) = (gi, 6, false, false);
+            stage
+        };
+        // The darkest tenth of the picture is the shade.
+        let shade = |stage: &Stage| {
+            let mut all: Vec<f32> = texels(&rig, &stage.targets.hdr.view).iter().map(|l| l.dot(LUMA)).collect();
+            all.sort_by(f32::total_cmp);
+            let tenth = all.len() / 10;
+            all[..tenth].iter().sum::<f32>() / tenth as f32
+        };
+        let darkest = |stage: &mut Stage, frames: u32| {
+            let one = |_| {
+                run(&rig, stage, 1);
+                shade(stage)
+            };
+            (0..frames).map(one).fold(f32::INFINITY, f32::min)
+        };
+        let mut stage = start(GiMode::Sky);
+        run(&rig, &mut stage, 10);
+        let before = shade(&stage);
+        stage.world.views[0].settings.gi = GiMode::Probes;
+        let least = darkest(&mut stage, 60);
+        bake(&rig, &mut stage);
+        let least = least.min(darkest(&mut stage, 60));
+        let after = shade(&stage);
+        println!("{:6} the shade has {before:.3} without probes, {after:.3} with them, and {least:.3} at least on the way", rig.name);
+        assert!(least > before.min(after) * 0.9, "{least}");
+
+        FIRST_LIGHT.set(1.0);
+        let least = darkest(&mut start(GiMode::Probes), 30);
+        FIRST_LIGHT.set(FIRST_LIGHT.usual);
+        println!("{:6} a scene that begins has {least:.3} at least", rig.name);
+        assert!(least > before.min(after) * 0.5, "{least}");
+    });
+}
+
 /// Two rooms with a volume and a lamp in each. Whatever is done to one of them, nothing is drawn again in the other one, neither
 /// now nor at the next start.
 #[test]

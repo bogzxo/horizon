@@ -397,6 +397,8 @@ pub fn draw_probes(passes: &mut Passes, gpu: &Gpu, scene: &mut SceneResources, w
     if !is_wanted(world) {
         // Probes that come to such a scene later find eyes that are used to it.
         (passes.gi.field, passes.gi.work, passes.gi.begins) = (None, None, 0);
+        // Most of a scene comes in one frame, and nobody has seen it while there is nothing in it.
+        passes.gi.seen_without |= !world.instances.is_empty() && world.views.iter().any(|view| !view.covered);
         return;
     }
     let mut work = passes.gi.work.take().unwrap_or_else(|| Work::new(gpu));
@@ -700,9 +702,10 @@ impl Work {
         self.added = added.unwrap_or(0);
         self.looking = self.probes.iter().any(|probe| probe.looks && !probe.waits);
         self.starting = self.probes.iter().any(Probe::is_dark);
-        if let Some(field) = passes.gi.field.as_mut().filter(|_| carried.is_empty()) {
-            // Nobody has seen this scene without probes. Where a volume is new in a scene the light of before stays until there
-            // is other light.
+        // Nobody has seen this scene without probes. Where a volume is new in a scene, or all of them in one that was drawn
+        // without any, the light of before stays until there is other light. Without it every shadow would be black for a while.
+        let is_new = !std::mem::take(&mut passes.gi.seen_without) && !waits_for_light(world);
+        if let Some(field) = passes.gi.field.as_mut().filter(|_| carried.is_empty() && is_new) {
             field.grids.iter_mut().for_each(|grid| grid.share = 1.0);
         }
         if !carried.is_empty() && !others.is_empty() {
@@ -1479,15 +1482,22 @@ impl Work {
     /// Lets the volumes in whose probes all have light.
     fn fade(&mut self, passes: &mut Passes) {
         let Some(field) = &mut passes.gi.field else { return };
+        let near = crate::trial::FIRST_LIGHT.on() && self.first_group;
         for (number, grid) in field.grids.iter_mut().enumerate() {
             let own = &self.probes[grid.first as usize..][..grid.len() as usize];
             debug_assert!(own.iter().all(|p| p.grid as usize == number));
-            if grid.share > 0.0 || own.iter().all(Probe::has_light) {
+            if near || grid.share > 0.0 || own.iter().all(Probe::has_light) {
                 grid.share = (grid.share + 1.0 / FADE).min(1.0);
             }
         }
         self.starting &= self.probes.iter().any(Probe::is_dark);
     }
+}
+
+/// Whether a scene that begins has the light of the sky until the probes around the camera have theirs. Behind a cover nobody sees
+/// what it has.
+fn waits_for_light(world: &RenderWorld3D) -> bool {
+    crate::trial::FIRST_LIGHT.on() && !world.views.iter().any(|view| view.covered)
 }
 
 /// Whether lamps are only as different as a flame is from one moment to the next.

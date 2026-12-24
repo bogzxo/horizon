@@ -82,9 +82,16 @@ pub static LAMPS_FAR: Switch = Switch::new(
 );
 pub static LAMPS_FADE: Switch =
     Switch::new("lamps_fade", "With lamps_far, all of it does this many times as far away", [1.1, 2.0, 0.1], 1.3, "");
+pub static FIRST_LIGHT: Switch = Switch::new(
+    "first_light",
+    "While a scene begins and the probes have no light, shadows are 0 black, 1 as bright as without probes",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 6] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE];
+pub static ALL: [&Switch; 7] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT];
 
 /// Goes up with each change after which shaders have to be compiled again.
 static SHADERS: AtomicU32 = AtomicU32::new(0);

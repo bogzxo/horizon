@@ -262,6 +262,8 @@ pub struct Gi {
     views: Vec<Option<ViewState>>,
     /// Frames for which the scene still begins, at most. It is over when the probes around the camera have their first light.
     begins: u32,
+    /// The world has been seen without light from probes, as a lower quality shows it.
+    seen_without: bool,
 }
 
 /// Frames after which a scene has begun, whatever its probes do. A view may leave them without light for good.
@@ -310,6 +312,7 @@ impl Gi {
             meshes: vec![],
             views: vec![],
             begins: LONGEST_BEGIN,
+            seen_without: false,
         }
     }
 
@@ -352,7 +355,7 @@ impl Gi {
 
     /// The next world is another one.
     pub fn forget(&mut self) {
-        (self.field, self.work, self.begins) = (None, None, LONGEST_BEGIN);
+        (self.field, self.work, self.begins, self.seen_without) = (None, None, LONGEST_BEGIN, false);
         self.meshes.clear();
     }
 
