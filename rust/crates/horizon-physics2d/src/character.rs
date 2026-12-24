@@ -192,7 +192,8 @@ impl CharacterController2D {
             self.acceleration
         };
         let mut change = wanted - body.velocity;
-        let most = rate * dt;
+        // Below zero it would run away from where it is steered.
+        let most = rate.max(0.0) * dt;
         let asked = change.length();
         if asked > most {
             change *= most / asked;
