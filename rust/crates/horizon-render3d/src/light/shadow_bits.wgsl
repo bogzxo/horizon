@@ -92,7 +92,7 @@ fn sun_places(place: u32) -> array<vec2<f32>, 4> {
 /// Measured from where the lamp is by now, a wall it moves away from lies behind itself and is dark.
 fn lamp_read(first: u32, source_radius: f32, position: vec3<f32>, now: vec3<f32>, shading: vec3<f32>, far_off: f32, pixel: f32,
     taps: ShadowTaps) -> bool {
-    if first == 0u { return true; }
+    if first == 0u || TRIAL_LAMP_ASKS == 1u { return true; }
     let from_light = position - shadow_views[first].origin;
     let distance = max(length(from_light), 1.0e-6);
     let along = from_light / distance;

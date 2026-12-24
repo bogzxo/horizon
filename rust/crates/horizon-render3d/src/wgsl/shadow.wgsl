@@ -550,6 +550,8 @@ fn lamp_maps(first: u32) -> LampMaps {
     return maps;
 }
 
+/// What asking a lamp costs, `lamp_asks` in trial.rs. Only to measure, the shadows of lamps are gone with 1 and 2.
+const TRIAL_LAMP_ASKS = 0u;
 /// `local_gap` of `from`, a point relative to the light: as the part of the distance to what is nearer than the point, 0 for
 /// nothing.
 fn local_ratio(maps: LampMaps, from_light: vec3<f32>, normal: vec3<f32>, texel: f32, far_off: f32, wanted: u32, push: vec4<f32>) -> f32 {
@@ -585,6 +587,8 @@ fn local_ratio(maps: LampMaps, from_light: vec3<f32>, normal: vec3<f32>, texel: 
         let answer = lamp_answer(view, level, vec2<u32>(place * f32(LAMP_PAGES >> level)));
         if answer == 0u { return 0.0; }
         if answer >> 16u == level || round == 1u {
+            // Nothing is as far away as this, and the compiler can't leave out the place.
+            if TRIAL_LAMP_ASKS == 2u { return max((place.x + place.y) * 1.0e-9 * w / maps.near - 1.0, 0.0); }
             // The stored depth is `near` over the distance.
             return max(lamp_depth(answer, place, view, p, normal, push) * w / maps.near - 1.0, 0.0);
         }
