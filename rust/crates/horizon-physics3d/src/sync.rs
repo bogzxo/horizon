@@ -379,7 +379,7 @@ impl State {
         record.seen = self.syncs;
         self.sync_ancestors(world, id, &mut record);
         let scaled = scaled(record.place.scale, place.scale);
-        let moved = moved(record.kind, &record.place, &place);
+        let moved = moved(record.kind, record.ancestors.is_empty(), &record.place, &place);
         if moved {
             record.place = Place { scale: record.place.scale, ..place };
         }
@@ -639,14 +639,17 @@ fn set(ids: &mut BTreeSet<EntityId>, id: EntityId, is_in: bool) {
     }
 }
 
-/// Whether someone other than physics has moved the entity. What physics wrote may come back a little
-/// rounded, by way of a parent's transform.
-fn moved(kind: Kind, old: &Place, new: &Place) -> bool {
-    if matches!(kind, Kind::Static | Kind::Kinematic) {
+/// Whether someone other than physics has moved the entity. What physics wrote comes back to the last bit, but a little
+/// rounded where it went by way of a parent's transform. Only that much is forgiven, or somebody who turns slowly would
+/// never get anywhere.
+fn moved(kind: Kind, is_root: bool, old: &Place, new: &Place) -> bool {
+    if is_root || matches!(kind, Kind::Static | Kind::Kinematic) {
         return old.position != new.position || old.rotation != new.rotation;
     }
     let far = 1e-5 * (1.0 + new.position.abs().max_element());
-    !old.position.abs_diff_eq(new.position, far) || old.rotation.dot(new.rotation).abs() < 1.0 - 1e-6
+    // The same turn can be written with both signs.
+    let turned = |sign: f32| !(old.rotation * sign).abs_diff_eq(new.rotation, 2e-5);
+    !old.position.abs_diff_eq(new.position, far) || turned(1.0) && turned(-1.0)
 }
 
 /// Whether what is turned below this entity gets sheared.

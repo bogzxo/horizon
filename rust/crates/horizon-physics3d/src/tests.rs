@@ -845,6 +845,34 @@ fn contacts_begin_and_end_once() {
     assert!(end.len() == 1 && end[0].phase == ContactPhase3D::Ended, "{end:?}");
 }
 
+/// A thousandth of a radian and a millimetre in each tick, far from the middle of the world.
+#[test]
+fn what_a_script_turns_and_moves_slowly_gets_there() {
+    let mut scene = Scene::default();
+    let still = RigidBody3D { gravity_scale: 0.0, ..Default::default() };
+    let body = scene.body(at(Vec3::X * 900.0), still.clone(), Collider3D::default());
+    let cart = scene.entity("cart", Pose3D { scale: Vec3::splat(0.7), ..at(Vec3::X * 20.0) });
+    let child = scene.child(cart, "child", at(Vec3::Y * 3.0));
+    scene.world.add(child, still);
+    scene.world.add(child, Collider3D::default());
+    let ground = scene.ground();
+    let walker = scene.character(Vec3::ZERO);
+    for _ in 0..200 {
+        for id in [body, child, walker] {
+            let pose = scene.world.entity_mut(id).unwrap().transform3d_mut().unwrap();
+            pose.rotation = (Quat::from_rotation_y(0.001) * pose.rotation).normalize();
+        }
+        scene.world.entity_mut(body).unwrap().transform3d_mut().unwrap().position.x += 0.001;
+        scene.step();
+    }
+    for id in [body, child, walker] {
+        let turned = world_pose(&scene.world, id).unwrap().rotation.to_scaled_axis().y;
+        assert!((turned - 0.2).abs() < 0.002, "it has turned by {turned}");
+    }
+    assert!((scene.position(body).x - 900.2).abs() < 0.02, "{}", scene.position(body));
+    assert!(scene.state(walker).on_floor && scene.world.contains(ground));
+}
+
 #[test]
 fn bodies_fall_rest_and_take_pushes() {
     let mut scene = Scene::default();
