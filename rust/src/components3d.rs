@@ -35,7 +35,7 @@ mod tests;
 
 pub use animator::{AnimationEnds3D, Animator3D, Rigs3D, provide_rig};
 pub use attachment::{BoneAttachment3D, attach_to_bone, bone_place};
-pub use grass::{Grass3D, GrassField3D, GrassPaint};
+pub use grass::{Grass3D, GrassField3D, GrassGround3D, GrassPaint};
 pub use ground::{Ground3D, GroundFrame, GroundLayer3D, GroundMasks3D, GroundPaint, GroundPart3D, GroundUnder, PixelRect};
 pub use help::field_help;
 pub(crate) use registry::register;
