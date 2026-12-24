@@ -89,6 +89,8 @@ pub struct CanvasLayer {
     pub layout_path: String,
     pub order: i32,
     pub visible: bool,
+    /// Whether it has the arrows, Enter, Space and the gamepad while it is visible, and the game doesn't.
+    pub menu: bool,
 }
 
 impl Default for CanvasLayer {
@@ -97,6 +99,7 @@ impl Default for CanvasLayer {
             layout_path: String::new(),
             order: 0,
             visible: true,
+            menu: false,
         }
     }
 }

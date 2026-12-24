@@ -12,8 +12,8 @@ use horizon::{
     gameplay::{DirFiles, GameplayHost, ScriptProject, TickInput},
     hidl::Value,
     graphics::{Canvas, Color, GraphicsDevice, Renderer2D},
-    input::{InputEvent, InputState, MouseButton, Phase, Pointer},
-    layouts::SceneLayouts,
+    input::{GamepadInput, InputEvent, InputState, Key, MouseButton, Phase, Pointer},
+    layouts::{SceneLayouts, Used},
     scene::World,
     scene2d::{EditorCamera2D, Scene2D, Scene2DApp, Scene2DContext},
     ui::{
@@ -144,6 +144,8 @@ struct Player {
     project: Rc<Project>,
     host: Rc<RefCell<GameplayHost>>,
     paused: Rc<RefCell<bool>>,
+    /// What the last frame kept from the actions.
+    used: Rc<RefCell<Used>>,
     edited: bool,
 }
 
@@ -153,6 +155,9 @@ impl Scene2DApp for Player {
         if self.edited {
             ctx.world.resources.insert(EditorCamera2D { position: Vec2::ZERO, zoom: 1.0 });
         }
+    }
+    fn update(&mut self, ctx: &mut Scene2DContext<'_>, _dt: f32) {
+        self.used.replace(SceneLayouts::take_used(ctx.world));
     }
     fn fixed_update(&mut self, ctx: &mut Scene2DContext<'_>, dt: f32) {
         if !*self.paused.borrow() {
@@ -174,6 +179,7 @@ struct Run {
     project: Rc<Project>,
     host: Rc<RefCell<GameplayHost>>,
     paused: Rc<RefCell<bool>>,
+    used: Rc<RefCell<Used>>,
 }
 
 impl Run {
@@ -190,12 +196,14 @@ impl Run {
         let project = Rc::new(project);
         let host = Rc::new(RefCell::new(project.boot().0));
         let paused = Rc::new(RefCell::new(paused));
-        let player = Player { project: project.clone(), host: host.clone(), paused: paused.clone(), edited };
+        let used = Rc::new(RefCell::new(Used::default()));
+        let player =
+            Player { project: project.clone(), host: host.clone(), paused: paused.clone(), used: used.clone(), edited };
         let config = EngineConfig::new("HUD", 1280, 720).application();
         let scene = Scene2D::new(player, &config);
         let mut engine = GameEngine::new(config);
         engine.start(scene);
-        Self { engine, project, host, paused }
+        Self { engine, project, host, paused, used }
     }
 
     /// Runs until the scripts did `ticks` ticks, and gives what was drawn over the last frame.
@@ -400,6 +408,59 @@ fn a_script_hears_what_is_pressed_in_a_layout() {
         let (count, last) = heard(&run);
         assert_eq!((count.as_deref(), last.as_deref()), (Some(wanted.0), Some(wanted.1)), "{part}");
     }
+}
+
+#[test]
+fn the_keys_belong_to_the_highest_menu_and_go_back_to_the_one_below() {
+    let page = |names: [&str; 2]| {
+        let of = |name| format!("button {name} {{ label: \"{name}\", size: 200x40, on_pressed: \"{name}\" }}");
+        format!("layout\nstack page {{ anchor: top_left, spacing: 10, {}, {} }}\n", of(names[0]), of(names[1]))
+    };
+    let project = Project::new("menus", "2d", &page(["map", "bag"]));
+    fs::write(project.0.join("layouts/main.layout.hor"), page(["play", "leave"])).unwrap();
+    fs::write(project.0.join("layouts/sure.layout.hor"), page(["no", "yes"])).unwrap();
+    let ears = r#"
+    var said: text = "";
+    func on_pressed(name) {
+        this.said = $"{this.said} {name}";
+        if name == "leave" { scene.Menus.sure.visible = true; }
+        if name == "no" { scene.Menus.sure.visible = false; }
+        if name == "play" { scene.Menus.main.visible = false; }
+    }
+"#;
+    let script = SCRIPT.replace("    var keys: int = 0;", &format!("    var keys: int = 0;{ears}"));
+    fs::write(project.0.join("scripts/hero.hor"), script).unwrap();
+    let scene = project.0.join("scenes/main.scene.hor");
+    // The HUD lies over both.
+    let menus = r#"entity Menus {
+    CanvasLayer main { layout: "layouts/main.layout.hor", order: 1, menu: true },
+    CanvasLayer sure { layout: "layouts/sure.layout.hor", order: 2, visible: false, menu: true },
+}
+"#;
+    fs::write(&scene, fs::read_to_string(&scene).unwrap() + menus).unwrap();
+    let mut run = Run::of(project, false, false);
+    run.until(5);
+    let mut tap = |keys: &[Key], wanted: &str| {
+        for &key in keys {
+            for down in [true, false] {
+                run.engine.push_input(InputEvent::key(key, down));
+                run.engine.tick(DT);
+            }
+            let tick = run.host.borrow().tick();
+            run.until(tick + 3);
+        }
+        assert_eq!(run.host.borrow().named_value("control.said").as_deref(), Some(wanted), "after {keys:?}");
+        let used = run.used.borrow();
+        (used.keys.contains(&Key::Left), used.pads.contains(&GamepadInput::A))
+    };
+    assert_eq!(tap(&[Key::Down, Key::Enter], " leave"), (true, true));
+    // The first entry of the other one, which lies over it now, and then on where it was.
+    assert_eq!(tap(&[Key::Enter], " leave no"), (true, true));
+    assert_eq!(tap(&[Key::Enter], " leave no leave"), (true, true));
+    assert_eq!(tap(&[Key::Down, Key::Space], " leave no leave yes"), (true, true));
+    assert_eq!(tap(&[Key::Up, Key::Space, Key::Up, Key::Space], " leave no leave yes no play"), (false, false));
+    // The game has them again.
+    tap(&[Key::Enter, Key::Space, Key::Down], " leave no leave yes no play");
 }
 
 #[test]

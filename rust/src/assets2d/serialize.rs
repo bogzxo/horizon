@@ -453,6 +453,7 @@ entity Root {
                 layout: "layouts/hud.layout.hor",
                 order: 10,
                 visible: true,
+                menu: false,
             },
         },
     },

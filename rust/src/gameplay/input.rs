@@ -153,12 +153,13 @@ impl InputBinder {
         self.latched.extend(self.actions.iter().flat_map(Bound::all).filter(|held| held.went_down(input)));
     }
 
-    /// Leaves out these keys and mouse buttons until they are let go, also the press that [`observe`](Self::observe)
-    /// just saw. For whoever did something with them, such as a layout with a button that Space pressed, so that the
-    /// same press doesn't do something else as well.
-    pub fn leave_out(&mut self, keys: &[Key], buttons: &[MouseButton]) {
+    /// Leaves out these keys, mouse buttons and buttons of a gamepad until they are let go, also the press that
+    /// [`observe`](Self::observe) just saw. For whoever did something with them, such as a layout with a button that Space
+    /// pressed, so that the same press doesn't do something else as well.
+    pub fn leave_out(&mut self, keys: &[Key], buttons: &[MouseButton], pads: &[GamepadInput]) {
         let keys = keys.iter().copied().map(Held::Key);
-        for held in keys.chain(buttons.iter().copied().map(Held::Mouse)) {
+        let pads = pads.iter().copied().map(Held::Pad);
+        for held in keys.chain(buttons.iter().copied().map(Held::Mouse)).chain(pads) {
             self.latched.remove(&held);
             self.left_out.insert(held);
         }
@@ -276,6 +277,27 @@ mod tests {
     }
 
     #[test]
+    fn a_gamepad_that_works_a_menu_does_not_walk_as_well() {
+        let mut binder = InputBinder::default();
+        let mut input = InputState::default();
+        input.push(InputEvent::GamepadConnected { id: 1, name: "pad".into() });
+        let mut tick = |held: &[GamepadInput], left_out: &[GamepadInput]| {
+            input.end_frame();
+            input.push(InputEvent::GamepadState { id: 1, state: GamepadSnapshot::holding(held) });
+            binder.observe(&input);
+            binder.leave_out(&[], &[], left_out);
+            let tick = binder.take_tick_input(&input);
+            (action(&tick, "move_x").0, action(&tick, "jump").2)
+        };
+        use GamepadInput::{A, LeftStickRight};
+        let both = [A, LeftStickRight];
+        assert_eq!(tick(&both, &both), (0.0, false));
+        assert_eq!(tick(&both, &[]), (0.0, false), "still held as the menu goes");
+        assert_eq!(tick(&[], &[]), (0.0, false));
+        assert_eq!(tick(&both, &[]), (1.0, true));
+    }
+
+    #[test]
     fn an_escape_that_gave_the_mouse_back_does_nothing_else() {
         let mut binder = InputBinder::new(vec!["quit: [Escape]".into()]);
         let mut input = InputState::default();
@@ -285,7 +307,7 @@ mod tests {
         };
         press(&mut input, true);
         binder.observe(&input);
-        binder.leave_out(&[Key::Escape], &[]);
+        binder.leave_out(&[Key::Escape], &[], &[]);
         assert_eq!(action(&binder.take_tick_input(&input), "quit"), (0.0, false, false));
         // Still down some frames later.
         input.end_frame();

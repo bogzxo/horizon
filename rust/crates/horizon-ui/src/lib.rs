@@ -79,7 +79,7 @@ pub use motion::{
 pub use navigation::{FocusNavigator, NavAction, NavDirection};
 pub use panels::{EmptyState, PaneHeader, PaneHeaderAction, SidebarHeader};
 pub use rich_text::{MarkdownBlock, MarkdownDoc, MarkdownView};
-pub use runtime::{RESIZE_ENDED, RESIZED, Ui, WidgetId};
+pub use runtime::{Keys, RESIZE_ENDED, RESIZED, Ui, WidgetId};
 pub use theme::{Elevation, QuietChrome, Theme, TypeScale, TypeStyle, paint_elevation};
 pub use visual::{
     HoverEffect, Intro, ResizeEdges, SlideDirection, Visual, VisualValue, easing_from_name,
