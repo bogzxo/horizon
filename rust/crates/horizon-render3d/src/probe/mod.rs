@@ -107,6 +107,7 @@ struct Near {
 }
 
 struct Mirrored {
+    /// Its view has the first level only. The others are for the picture behind the glass, which comes here later in the frame.
     target: Target,
     /// The first level of the pyramid as it was in the last frame.
     near: Target,
@@ -273,17 +274,22 @@ impl Probe {
             return;
         }
         let Some(kit) = self.kit.get(ctx.gpu, Kit::new) else { return };
+        let behind = crate::glass::levels_behind(ctx);
+        let lacks_levels = state.mirrored.as_ref().is_some_and(|mirrored| mirrored.target.texture.mip_level_count() < behind);
         // What this makes itself changes the generation too, so it is looked at first and noted last.
-        if state.rays != rays || state.near.as_ref().is_none_or(|near| near.made_for != ctx.targets.generation()) {
+        if state.rays != rays || lacks_levels || state.near.as_ref().is_none_or(|near| near.made_for != ctx.targets.generation()) {
             *state = ViewState { rays, ..Default::default() };
             let mut near = kit.near(ctx, 0);
             let size = ctx.targets.size;
             let half = size.map(|v| v.div_ceil(2));
             let levels = LEVELS.min(half[0].max(half[1]).ilog2() + 1);
             let near_size = if rays { size.map(|v| v.div_ceil(2)) } else { [1; 2] };
+            let usage = TextureUsages::STORAGE_BINDING | TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_DST;
+            let mut target = Target::new(ctx.gpu, "reflections", size, behind, HDR_FORMAT, usage);
+            target.view = level(&target.texture, 0);
             let mirrored = Mirrored {
                 near: Target::new(ctx.gpu, "nearest depths of the last frame", near_size, 1, HZB_FORMAT, TextureUsages::COPY_DST),
-                target: Target::new(ctx.gpu, "reflections", size, 1, HDR_FORMAT, TextureUsages::STORAGE_BINDING | TextureUsages::RENDER_ATTACHMENT),
+                target,
                 smaller: Target::new(ctx.gpu, "last picture, smaller", half, levels, HDR_FORMAT, TextureUsages::STORAGE_BINDING),
             };
             // Glass follows rays of its own wherever this has more than a texel.

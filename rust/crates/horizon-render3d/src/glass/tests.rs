@@ -271,6 +271,40 @@ fn a_pane_mirrors_no_sky_where_something_hides_the_view() {
     });
 }
 
+/// What glass is made of and the picture behind it lie where the colours and the reflections of everything opaque were. With more
+/// layers than those have it takes images of its own, and the picture is the same.
+#[test]
+#[ignore = "needs a GPU"]
+fn glass_takes_the_place_of_what_is_lit() {
+    Rig::each(module_path!(), "glass_takes_the_place_of_what_is_lit", |rig| {
+        let film = |layers: u32, reflections: bool, roughness: f32| {
+            let (mut stage, cube) = stage(&rig, layers);
+            stage.world.views[0].settings = Settings3D { glass_layers: layers, reflections, taa: false, gtao: false, ..Default::default() };
+            let painted = |color, roughness| GpuMaterial { base_color: color, roughness, ..Default::default() };
+            put(&mut stage, cube, [-4.0, -3.0, -3.0], [4.0, 3.0, -2.0], painted([0.7, 0.3, 0.1, 1.0], 0.1));
+            put(&mut stage, cube, [-0.2, -3.0, -1.5], [0.2, 3.0, -1.0], painted([0.1, 0.4, 0.8, 1.0], 0.9));
+            for z in [0.0, 0.5] {
+                put(&mut stage, cube, [-0.8, -0.8, z], [0.8, 0.8, z + 0.05], GpuMaterial { roughness, ..glass([0.9, 0.8, 0.7], 0.2) });
+            }
+            stage.settle(&rig);
+            let last = stage.shoot(&rig).hdr;
+            let state = stage.passes.glass.views[0].as_ref().unwrap();
+            let shares = state.behind == *stage.targets.reflections.texture();
+            (last, shares, state.levels)
+        };
+        for roughness in [0.0, 0.4] {
+            let (two, shares, levels) = film(2, true, roughness);
+            assert!(shares, "{}: the picture behind the glass has an image of its own", rig.name);
+            assert_eq!(levels > 1, roughness > 0.0);
+            let (four, ..) = film(4, true, roughness);
+            let most = two.iter().zip(&four).map(|(a, b)| (*a - *b).abs().max_element()).fold(0.0, f32::max);
+            assert!(most < 1.0e-3, "{}: {most} between two layers in the old place and four in a new one", rig.name);
+        }
+        let (_, shares, _) = film(2, false, 0.4);
+        assert!(!shares, "{}: without reflections there is nothing to share", rig.name);
+    });
+}
+
 /// Things that pass in front of a pane or behind it, and a camera that moves, leave nothing on the glass. Without TAA the
 /// next frame is that of a scene where nothing has ever moved. TAA forgets an edge over some frames, with a pane or without
 /// one, so there the same scene without the pane is the measure, drawn in the same run.

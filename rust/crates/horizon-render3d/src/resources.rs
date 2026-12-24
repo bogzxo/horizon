@@ -248,9 +248,22 @@ pub struct Target {
 
 impl Target {
     pub fn new(gpu: &Gpu, label: &str, [width, height]: [u32; 2], mips: u32, format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> Self {
+        let [target] = Self::layers(gpu, label, [width, height], mips, format, usage);
+        target
+    }
+
+    /// Each is a layer of the same texture, so that something else can have all of them as an array.
+    pub fn layers<const N: usize>(
+        gpu: &Gpu,
+        label: &str,
+        [width, height]: [u32; 2],
+        mips: u32,
+        format: wgpu::TextureFormat,
+        usage: wgpu::TextureUsages,
+    ) -> [Self; N] {
         let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
-            size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d { width, height, depth_or_array_layers: N as u32 },
             mip_level_count: mips,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -259,8 +272,15 @@ impl Target {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
-        let view = texture.create_view(&Default::default());
-        Self { texture, view }
+        std::array::from_fn(|layer| {
+            let view = texture.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D2),
+                base_array_layer: layer as u32,
+                array_layer_count: Some(1),
+                ..Default::default()
+            });
+            Self { texture: texture.clone(), view }
+        })
     }
 }
 
@@ -279,6 +299,7 @@ pub struct ViewResources {
     pub reaching: Target,
     pub depth: Target,
     pub hzb: Target,
+    /// A layer of one texture with `gb_params`. Once a pixel is lit, both hold what the first two layers of glass are made of.
     pub gb_color: Target,
     pub gb_normal: Target,
     pub gb_params: Target,
@@ -301,7 +322,8 @@ pub struct ViewResources {
     pub indirect_now: usize,
     /// Group 1 of a pass that asks the light probes, see `gi::probe_bindings`. None while there are none.
     pub probes: Option<wgpu::BindGroup>,
-    /// Reflected light in rgb, and in alpha how much of it is known. The sky fills the rest (4B).
+    /// Reflected light in rgb, and in alpha how much of it is known. The sky fills the rest (4B). After the lighting the glass keeps the
+    /// picture behind it there.
     pub reflections: wgpu::TextureView,
     /// The nearest depth below each texel, with the layout of the HZB, for rays over the screen. One texel without reflections.
     pub nearest: wgpu::TextureView,
@@ -341,6 +363,9 @@ impl ViewResources {
         let (hzb_size, hzb_mips) = view::hzb_size(size);
         let input = |label: &str, dimension| single_texel(gpu, label, wgpu::TextureFormat::Rgba16Float, dimension);
         let flat = wgpu::TextureDimension::D2;
+        const { assert!(matches!((GB_COLOR_FORMAT, GB_PARAMS_FORMAT), (wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureFormat::Rgba8Unorm))) };
+        let surface = U::STORAGE_BINDING | U::RENDER_ATTACHMENT;
+        let [gb_color, gb_params] = Target::layers(gpu, "G-buffer colour and parameters", size, 1, GB_COLOR_FORMAT, surface);
         Self {
             generation,
             size,
@@ -349,9 +374,9 @@ impl ViewResources {
             reaching: target("lights that reach a pixel", VISIBILITY_FORMAT, U::STORAGE_BINDING | U::RENDER_ATTACHMENT),
             depth: target("depth", DEPTH_FORMAT, U::RENDER_ATTACHMENT),
             hzb: Target::new(gpu, "HZB", hzb_size, hzb_mips, HZB_FORMAT, U::STORAGE_BINDING),
-            gb_color: target("G-buffer colour", GB_COLOR_FORMAT, U::STORAGE_BINDING | U::RENDER_ATTACHMENT),
-            gb_normal: target("G-buffer normal", GB_NORMAL_FORMAT, U::STORAGE_BINDING | U::RENDER_ATTACHMENT),
-            gb_params: target("G-buffer parameters", GB_PARAMS_FORMAT, U::STORAGE_BINDING | U::RENDER_ATTACHMENT),
+            gb_color,
+            gb_normal: target("G-buffer normal", GB_NORMAL_FORMAT, surface),
+            gb_params,
             hdr: target("HDR colour", HDR_FORMAT, U::STORAGE_BINDING | U::RENDER_ATTACHMENT),
             motion: target("motion", MOTION_FORMAT, U::STORAGE_BINDING | U::RENDER_ATTACHMENT),
             layer: target("3D layer", LAYER_FORMAT, U::RENDER_ATTACHMENT),

@@ -815,20 +815,20 @@ pub(crate) mod rig {
             encoder
         }
 
-        /// Submits, and gives the words of each texture, row by row. The last number is the words of a texel.
+        /// Submits, and gives the words of each texture, row by row and layer by layer. The last number is the words of a texel.
         pub fn read(&self, mut encoder: wgpu::CommandEncoder, textures: &[(&wgpu::Texture, wgpu::TextureAspect, u32)]) -> Vec<Vec<u32>> {
             let mut copies = vec![];
             for (texture, aspect, words) in textures {
                 let size = texture.size();
                 let used = size.width * words * 4;
                 let row = used.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-                let bytes = u64::from(row) * u64::from(size.height);
+                let bytes = u64::from(row) * u64::from(size.height) * u64::from(size.depth_or_array_layers);
                 let buffer = crate::resources::storage_buffer(&self.gpu, "read back", bytes);
                 encoder.copy_texture_to_buffer(
                     wgpu::TexelCopyTextureInfo { aspect: *aspect, ..texture.as_image_copy() },
                     wgpu::TexelCopyBufferInfo {
                         buffer: &buffer,
-                        layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
+                        layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(size.height) },
                     },
                     size,
                 );
