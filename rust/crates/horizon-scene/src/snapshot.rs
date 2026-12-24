@@ -68,6 +68,7 @@ struct ComponentCodec {
 struct ResourceCodec {
     tag: String,
     type_id: TypeId,
+    type_name: &'static str,
     encode: ResourceEncode,
     decode: ResourceDecode,
 }
@@ -99,7 +100,7 @@ pub enum SnapshotError {
         type_name: &'static str,
     },
     UnknownResource {
-        type_id: String,
+        type_name: &'static str,
     },
     MissingCodec {
         kind: &'static str,
@@ -150,8 +151,8 @@ impl fmt::Display for SnapshotError {
                 f,
                 "no snapshot codec registered for component '{type_name}' ({component:?} on {entity:?})"
             ),
-            Self::UnknownResource { type_id } => {
-                write!(f, "no snapshot codec registered for resource {type_id}")
+            Self::UnknownResource { type_name } => {
+                write!(f, "no snapshot codec registered for resource '{type_name}'")
             }
             Self::MissingCodec { kind, tag } => {
                 write!(f, "missing {kind} codec for tag '{tag}'")
@@ -183,7 +184,8 @@ pub struct SnapshotCodecs {
     resources: Vec<ResourceCodec>,
     resource_by_type: HashMap<TypeId, usize>,
     resource_by_tag: HashMap<String, usize>,
-    host_resources: HashSet<TypeId>,
+    /// With their names.
+    host_resources: HashMap<TypeId, &'static str>,
 }
 
 impl SnapshotCodecs {
@@ -195,8 +197,14 @@ impl SnapshotCodecs {
     /// simulation, as an audio device or an asset cache does. A restore keeps the one the world
     /// has at that moment.
     pub fn host_resource<T: Any>(&mut self) -> &mut Self {
-        self.host_resources.insert(TypeId::of::<T>());
+        self.host_resources.insert(TypeId::of::<T>(), std::any::type_name::<T>());
         self
+    }
+
+    /// The names of all types of resources that a snapshot can be taken with, for a test that looks whether one was
+    /// forgotten.
+    pub fn resource_names(&self) -> impl Iterator<Item = &'static str> {
+        self.resources.iter().map(|codec| codec.type_name).chain(self.host_resources.values().copied())
     }
 
     /// Registers a codec for concrete component type `T` under a stable unique `tag`.
@@ -288,6 +296,7 @@ impl SnapshotCodecs {
         self.resources.push(ResourceCodec {
             tag: tag.clone(),
             type_id,
+            type_name,
             encode: Box::new(move |resource, out| {
                 let value = resource
                     .downcast_ref::<T>()
@@ -469,16 +478,16 @@ impl World {
         // Resources sorted strictly by codec tag for deterministic bytes.
         let mut res_entries: Vec<(&ResourceCodec, &dyn Any)> =
             Vec::with_capacity(self.resources.0.len());
-        for (&type_id, value) in &self.resources.0 {
-            if codecs.host_resources.contains(&type_id) {
+        for (&type_id, kept) in &self.resources.0 {
+            if codecs.host_resources.contains_key(&type_id) {
                 continue;
             }
             let Some(&codec_idx) = codecs.resource_by_type.get(&type_id) else {
                 return Err(SnapshotError::UnknownResource {
-                    type_id: format!("{type_id:?}"),
+                    type_name: kept.name,
                 });
             };
-            res_entries.push((&codecs.resources[codec_idx], &**value));
+            res_entries.push((&codecs.resources[codec_idx], &*kept.value));
         }
         res_entries.sort_by(|(a, _), (b, _)| a.tag.cmp(&b.tag));
         let res_count = check_len(res_entries.len(), "resources")?;
@@ -535,7 +544,7 @@ impl World {
         self.rounds.start_again(self.slots.len());
         self.population += 1;
         let mut old_resources = std::mem::replace(&mut self.resources, decoded.resources);
-        for type_id in &codecs.host_resources {
+        for type_id in codecs.host_resources.keys() {
             if let Some(value) = old_resources.0.remove(type_id) {
                 self.resources.0.insert(*type_id, value);
             }
@@ -859,7 +868,7 @@ fn decode_and_validate(
             tag: tag.clone(),
             message,
         })?;
-        resources.0.insert(codec.type_id, value);
+        resources.0.insert(codec.type_id, crate::Kept { name: codec.type_name, value });
         prev_tag = Some(tag);
     }
 

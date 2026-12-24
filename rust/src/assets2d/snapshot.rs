@@ -134,6 +134,12 @@ pub fn standard_snapshot_codecs(
     codecs.host_resource::<crate::components2d::DebugDraw2D>();
     codecs.host_resource::<std::sync::Arc<crate::content::ContentStore>>();
     codecs.host_resource::<crate::layouts::SceneLayouts>();
+    codecs.host_resource::<crate::components2d::Render2D>();
+    #[cfg(feature = "tools")]
+    codecs.host_resource::<crate::engine::AddedToScene>();
+    // The scripts' machine has it in its own snapshot, and the player copies it from there in each frame.
+    #[cfg(all(feature = "nanite", feature = "scripting"))]
+    codecs.host_resource::<crate::gameplay::Pipeline3D>();
     #[cfg(feature = "audio")]
     codecs
         .host_resource::<std::sync::Arc<horizon_audio::AudioMixer>>()
@@ -432,6 +438,61 @@ mod tests {
         world.fixed_update(1.0 / 60.0);
         world.restore(&snapshot, &codecs).unwrap();
         assert_eq!(world.snapshot(&codecs).unwrap(), snapshot);
+    }
+
+    /// Each tick of a game that Hex plays takes a snapshot, so a resource of the world that no codec knows stops every
+    /// script. This finds all of them in the text of the program, because most come only with a frame or a script.
+    #[test]
+    #[cfg(all(feature = "nanite", feature = "scripting", feature = "audio", feature = "tools"))]
+    fn every_resource_of_a_world_is_known_to_snapshots() {
+        /// The type of each `world.resources.get::<T>()` and the like in the program itself, without its path.
+        fn named(folder: &std::path::Path, found: &mut std::collections::BTreeMap<String, String>) {
+            for path in std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().path()) {
+                if path.is_dir() {
+                    named(&path, found);
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                let text: String = text.split("#[cfg(test)]\nmod ").next().unwrap().split_whitespace().collect();
+                for rest in text.split("world.resources.").skip(1) {
+                    let Some((call, rest)) = rest.split_once("::<") else { continue };
+                    if !call.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
+                        continue;
+                    }
+                    let Some((name, _)) = rest.split_once(">(") else { continue };
+                    let name = name.trim_end_matches('>').rsplit([':', '<']).next().unwrap();
+                    found.entry(name.to_string()).or_insert_with(|| path.display().to_string());
+                }
+            }
+        }
+        let mut found = Default::default();
+        named(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut found);
+        assert!(found.contains_key("Grass3D") && found.contains_key("Physics3D") && found.len() > 15, "{found:?}");
+        let scope = SceneAssets::new(&crate::assets2d::Assets2D::default(), "a scene");
+        let codecs = standard_snapshot_codecs(Some(scope)).unwrap();
+        let known: Vec<_> = codecs.resource_names().map(|name| name.trim_end_matches('>').rsplit([':', '<']).next().unwrap()).collect();
+        // `Self` has its type's name somewhere else, and the camera is there only while a world is drawn.
+        let others = found.iter().filter(|(name, _)| !["Self", "DrawCamera"].contains(&name.as_str()));
+        let forgotten: Vec<_> = others.filter(|(name, _)| !known.contains(&name.as_str())).collect();
+        assert!(forgotten.is_empty(), "snapshots know nothing of {forgotten:?}. A codec keeps one, and `host_resource` leaves it out");
+    }
+
+    /// What a frame, a script and Hex put into a world in 3D doesn't stop its snapshots, and is still there after one.
+    #[test]
+    #[cfg(all(feature = "nanite", feature = "scripting", feature = "tools"))]
+    fn a_world_with_grass_and_sounds_takes_a_snapshot() {
+        use crate::{components3d::Grass3D, engine::AddedToScene, gameplay::Pipeline3D, sound3d::SoundRequests3D};
+        let mut world = World::new();
+        let codecs = standard_snapshot_codecs(None).unwrap();
+        let plain = world.snapshot(&codecs).unwrap();
+        world.resources.insert(Grass3D::default());
+        world.resources.insert(SoundRequests3D::default());
+        world.resources.insert(Pipeline3D::default());
+        world.resources.insert(AddedToScene::default());
+        let snapshot = world.snapshot(&codecs).unwrap();
+        assert_eq!(snapshot, plain);
+        world.restore(&snapshot, &codecs).unwrap();
+        assert!(world.resources.contains::<Grass3D>() && world.resources.contains::<Pipeline3D>());
     }
 
     #[test]
