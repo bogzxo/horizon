@@ -18,7 +18,7 @@ use crate::sky::atmosphere::linear_sampler;
 use crate::sky::{bind, filtering, texture_smooth};
 use crate::{ReflectionProbe, RenderWorld3D};
 
-/// Boxes that count, as `boxes.wgsl` knows it. The ones of the highest priority stay.
+/// Boxes that count, as `boxes.wgsl` knows it. In a scene with more they are those around the cameras.
 pub const MOST: usize = 16;
 /// Texels a side of a face.
 const SIDE: u32 = 256;
@@ -295,7 +295,8 @@ impl Boxes {
             *self = Self::default();
             return;
         }
-        self.meet(&world.probes);
+        let eyes: Vec<_> = world.views.iter().map(|view| view.camera.position).collect();
+        self.meet(&world.probes, &eyes);
         self.look(passes, world);
         // The settings of the light probes say whether anything may be drawn ahead of a frame.
         let allowed = world.views.iter().any(|view| view.settings.light_probe_faces > 0 || view.settings.gi != crate::GiMode::Probes);
@@ -313,15 +314,27 @@ impl Boxes {
         }
     }
 
-    /// Takes over what is known of the boxes that are still there.
-    fn meet(&mut self, probes: &[ReflectionProbe]) {
-        let same = self.known.len() == probes.len().min(MOST)
-            && probes.iter().all(|probe| self.known.iter().any(|known| known.probe == *probe));
+    /// Takes over what is known of the boxes that are still there. A box that got too far away gives its place to another,
+    /// and is captured anew when somebody comes back.
+    fn meet(&mut self, probes: &[ReflectionProbe], eyes: &[Vec3]) {
+        let away = |at: usize| {
+            let probe = &probes[at];
+            let metres = crate::nearest::to_nearest(eyes, |eye| {
+                let inside = probe.rotation.inverse() * (eye - probe.position);
+                (inside.abs() - probe.half_extent).max(Vec3::ZERO).length()
+            });
+            (metres, self.known.iter().any(|known| known.probe.entity == probe.entity))
+        };
+        let mut chosen = crate::nearest::first(probes.len(), MOST, away);
+        chosen.truncate(MOST);
+        let probes = || chosen.iter().map(|at| &probes[*at]);
+        let same = self.known.len() == chosen.len()
+            && probes().all(|probe| self.known.iter().any(|known| known.probe == *probe));
         if same {
             return;
         }
         let mut old = std::mem::take(&mut self.known);
-        self.known.extend(probes.iter().map(|probe| {
+        self.known.extend(probes().map(|probe| {
             let Some(at) = old.iter().position(|known| known.probe.entity == probe.entity) else {
                 return Known { probe: *probe, picture: None, share: 0.0, old: Some(0) };
             };
@@ -335,7 +348,6 @@ impl Boxes {
         // A small box inside of a large one knows more of its place.
         let size = |known: &Known| known.probe.half_extent.element_product();
         self.known.sort_by(|a, b| b.probe.priority.cmp(&a.probe.priority).then(size(a).total_cmp(&size(b))));
-        self.known.truncate(MOST);
         if let Some((entity, ..)) = self.current
             && !self.known.iter().any(|known| known.probe.entity == entity)
         {
@@ -513,18 +525,28 @@ mod tests {
             always: false,
         };
         let mut boxes = Boxes::default();
-        boxes.meet(&[probe(1, 9.0, 0), probe(2, 1.0, 0), probe(3, 20.0, 5)]);
+        boxes.meet(&[probe(1, 9.0, 0), probe(2, 1.0, 0), probe(3, 20.0, 5)], &[]);
         assert_eq!(boxes.known.iter().map(|k| k.probe.entity).collect::<Vec<_>>(), [3, 2, 1]);
         boxes.known[1].picture = Some((4, Vec3::ZERO));
         boxes.known[1].old = None;
         // It keeps its picture while others go, and wants a new one when it moves.
-        boxes.meet(&[probe(2, 1.0, 0)]);
+        boxes.meet(&[probe(2, 1.0, 0)], &[]);
         assert_eq!((boxes.known.len(), boxes.known[0].picture, boxes.known[0].old), (1, Some((4, Vec3::ZERO)), None));
-        boxes.meet(&[ReflectionProbe { position: Vec3::X, ..probe(2, 1.0, 0) }]);
+        boxes.meet(&[ReflectionProbe { position: Vec3::X, ..probe(2, 1.0, 0) }], &[]);
         assert!(boxes.known[0].picture.is_some() && boxes.known[0].old.is_some());
-        let many: Vec<_> = (0..40).map(|i| probe(i, 1.0, i as i32)).collect();
-        boxes.meet(&many);
-        assert_eq!((boxes.known.len(), boxes.known[0].probe.entity), (MOST, 39));
+        // Forty rooms in a row: whoever walks through them has the ones around.
+        let many: Vec<_> = (0..40).map(|i| ReflectionProbe { position: Vec3::X * (i * 10) as f32, ..probe(i, 5.0, 0) }).collect();
+        let mut rooms = |x: f32| {
+            boxes.meet(&many, &[Vec3::X * x]);
+            let mut all: Vec<_> = boxes.known.iter().map(|k| k.probe.entity).collect();
+            all.sort_unstable();
+            all
+        };
+        assert_eq!(rooms(0.0), (0..16).collect::<Vec<_>>());
+        assert_eq!(rooms(390.0), (24..40).collect::<Vec<_>>());
+        // Between two rooms nothing comes and goes.
+        let there = rooms(204.0);
+        assert!(there.contains(&20) && (0..20).all(|step| rooms(204.0 + (step % 2) as f32) == there));
     }
 
     #[test]

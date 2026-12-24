@@ -1208,7 +1208,7 @@ fn levels_of_detail_change_unseen_on_a_walk() {
         let back = start.rotation * Vec3::Z;
         // From 14 m to 2 m before where the picture is usually taken.
         let camera_at = |frame: u32| Camera { position: start.position + back * (14.0 - 16.0 * frame as f32 / FRAMES as f32), ..start };
-        let mut walk = |threshold_px: f32| -> Vec<Vec<Vec3>> {
+        let walk = |threshold_px: f32| -> Vec<Vec<Vec3>> {
             let mut stage = Stage::new(&rig, gi_view(size, camera_at(0), GiMode::Sky));
             set_scene(&mut stage);
             light_up(&mut stage, SCENES[0]);

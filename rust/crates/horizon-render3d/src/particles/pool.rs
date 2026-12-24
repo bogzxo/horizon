@@ -11,7 +11,7 @@ use super::{Emitter, Lands};
 
 /// Particles of a chunk, as `cs_particles_move` has invocations.
 pub const CHUNK: u32 = 64;
-/// Emitters in a frame, `MOST_EMITTERS` in shared.wgsl. The first ones win.
+/// Emitters in a frame, `MOST_EMITTERS` in shared.wgsl. With more the nearest ones win.
 pub const MOST_EMITTERS: usize = 128;
 /// Particles of all emitters together, 12 MB.
 pub const MOST_PLACES: u32 = 262_144;
@@ -203,16 +203,23 @@ fn wanted(from: &Emitter, born: u32) -> u32 {
 }
 
 impl Pool {
-    /// Goes on by a frame.
-    pub fn plan(&mut self, emitters: &[Emitter]) -> Plan {
+    /// Goes on by a frame. `eyes` are where the cameras are.
+    pub fn plan(&mut self, emitters: &[Emitter], eyes: &[Vec3]) -> Plan {
         let mut plan = Plan::default();
         // Those that are gone make room first.
         let there: HashSet<_> = emitters.iter().map(|from| from.id).collect();
         self.kept.retain(|id, _| there.contains(id));
+        let order = crate::nearest::first(emitters.len(), MOST_EMITTERS, |at| {
+            let from = &emitters[at];
+            let far = crate::nearest::to_nearest(eyes, |eye| eye.distance(from.place.translation.into()));
+            let has = self.kept.get(&from.id).is_some_and(|kept| !kept.room.is_empty());
+            (if from.follows { 0.0 } else { far - from.size.max_element() }, has)
+        });
         for kept in self.kept.values_mut() {
             kept.seen = false;
         }
-        for (number, from) in emitters.iter().enumerate() {
+        for number in order {
+            let from = &emitters[number];
             if plan.emitters.len() == MOST_EMITTERS {
                 break;
             }
@@ -284,6 +291,10 @@ impl Pool {
             kept.serial = kept.serial.wrapping_add(born);
             (kept.born, kept.time, kept.place) = (from.born, from.time, from.place);
         }
+        // Those that got too far away give their places to others. What they have thrown is remembered, so no burst comes twice.
+        for kept in self.kept.values_mut().filter(|kept| !kept.seen) {
+            (kept.room, kept.next) = (0..0, 0);
+        }
         plan
     }
 
@@ -342,7 +353,7 @@ mod tests {
             let mut pool = Pool::default();
             let mut born = 0;
             for frame in 0..=(3.0 * frames) as u32 {
-                let plan = pool.plan(&[emitter(1, 50.0, f64::from(frame) / frames)]);
+                let plan = pool.plan(&[emitter(1, 50.0, f64::from(frame) / frames)], &[]);
                 born += plan.emitters.iter().map(|e| e.born).sum::<u32>();
                 if let [e] = plan.emitters[..] {
                     assert!(e.start < e.count && e.count >= 50);
@@ -357,12 +368,12 @@ mod tests {
     fn one_that_is_seen_late_has_its_particles_already() {
         let mut pool = Pool::default();
         let warm = |time: f64| Emitter { since: f32::INFINITY, ..emitter(1, 40.0, time) };
-        let first = pool.plan(&[warm(100.0)]);
+        let first = pool.plan(&[warm(100.0)], &[]);
         assert_eq!((first.emitters[0].born, first.emitters[0].span), (40, 1.0));
-        let paused = pool.plan(&[warm(100.0)]);
+        let paused = pool.plan(&[warm(100.0)], &[]);
         assert_eq!((paused.emitters[0].born, paused.emitters[0].seconds), (0, 0.0));
         // Somebody went back to an earlier moment.
-        let back = pool.plan(&[warm(50.0)]);
+        let back = pool.plan(&[warm(50.0)], &[]);
         assert_eq!(back.emitters[0].born, 40);
         assert!(matches!(back.tasks[..], [Task::Clear(_)]));
     }
@@ -371,11 +382,11 @@ mod tests {
     fn a_burst_is_over_when_the_last_of_it_is_gone() {
         let mut pool = Pool::default();
         let burst = |time: f64, thrown: u32| Emitter { born: thrown.into(), thrown, rate: 0.0, ..emitter(1, 0.0, time) };
-        assert_eq!(pool.plan(&[burst(0.0, 30)]).emitters[0].born, 30);
-        assert!(!pool.plan(&[burst(0.9, 30)]).chunks.is_empty());
-        assert!(pool.plan(&[burst(1.1, 30)]).chunks.is_empty());
-        assert_eq!(pool.plan(&[burst(1.2, 45)]).emitters[0].born, 15);
-        assert!(pool.plan(&[]).emitters.is_empty() && pool.kept.is_empty());
+        assert_eq!(pool.plan(&[burst(0.0, 30)], &[]).emitters[0].born, 30);
+        assert!(!pool.plan(&[burst(0.9, 30)], &[]).chunks.is_empty());
+        assert!(pool.plan(&[burst(1.1, 30)], &[]).chunks.is_empty());
+        assert_eq!(pool.plan(&[burst(1.2, 45)], &[]).emitters[0].born, 15);
+        assert!(pool.plan(&[], &[]).emitters.is_empty() && pool.kept.is_empty());
     }
 
     /// Nobody gets places that somebody else has, whatever comes and goes.
@@ -392,7 +403,7 @@ mod tests {
             }
             let all: Vec<_> = there.iter().map(|id| emitter(*id, (*id * 37 % 900) as f32 + round as f32, round as f64 / 60.0)).collect();
             let places = pool.places;
-            let plan = pool.plan(&all);
+            let plan = pool.plan(&all, &[]);
             for task in &plan.tasks {
                 if let Task::Grow(now, moves) = task {
                     assert!(*now >= places);
@@ -411,10 +422,30 @@ mod tests {
     fn there_is_an_end_to_how_many_there_can_be() {
         let mut pool = Pool::default();
         let many: Vec<_> = (0..200).map(|id| Emitter { since: f32::INFINITY, ..emitter(id, 90_000.0, 1.0) }).collect();
-        let plan = pool.plan(&many);
+        let plan = pool.plan(&many, &[]);
         assert!(pool.places <= MOST_PLACES && plan.emitters.len() <= MOST_EMITTERS);
         assert!(plan.chunks.len() as u32 * CHUNK <= MOST_PLACES);
-        let one = pool.plan(&[Emitter { maximum: 100, since: f32::INFINITY, ..emitter(900, 90_000.0, 1.0) }]);
+        let one = pool.plan(&[Emitter { maximum: 100, since: f32::INFINITY, ..emitter(900, 90_000.0, 1.0) }], &[]);
         assert!(one.emitters[0].count <= 128);
+    }
+
+    /// Two hundred torches along a road, and whoever walks along it sees those around.
+    #[test]
+    fn of_too_many_the_nearest_are_there() {
+        let mut pool = Pool::default();
+        let torches = |time: f64| -> Vec<_> {
+            let place = |id: u64| Affine3::from_translation((Vec3::X * id as f32 * 3.0).into());
+            (0..200).map(|id| Emitter { place: place(id), ..emitter(id, 10.0, time) }).collect()
+        };
+        let mut seen = |time: f64, x: f32| {
+            let mut from = pool.plan(&torches(time), &[Vec3::X * x]).from;
+            from.sort_unstable();
+            from
+        };
+        assert_eq!(seen(1.0, 0.0), (0..128).collect::<Vec<_>>());
+        assert_eq!(seen(1.1, 600.0), (72..200).collect::<Vec<_>>());
+        assert_eq!(seen(1.2, 600.0).len(), MOST_EMITTERS);
+        assert_eq!(seen(1.3, 0.0), (0..128).collect::<Vec<_>>());
+        assert_eq!(pool.kept.values().filter(|kept| !kept.room.is_empty()).count(), MOST_EMITTERS);
     }
 }

@@ -563,7 +563,8 @@ impl Particles {
         let sampler = ctx.scene.sky.sampler.clone();
         let Some(kit) = self.kit.get(ctx.gpu, move |gpu| Kit::new(gpu, &sampler)) else { return false };
         if ctx.view_index == 0 {
-            self.plan = self.pool.plan(&ctx.world.emitters);
+            let eyes: Vec<_> = ctx.world.views.iter().map(|view| view.camera.position).collect();
+            self.plan = self.pool.plan(&ctx.world.emitters, &eyes);
             let shared = self.shared.get_or_insert_with(|| Shared::new(ctx.gpu));
             shared.go_on(ctx, kit, &mut self.plan);
         }
