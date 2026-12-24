@@ -601,15 +601,20 @@ fn what_stood_behind_a_thing_is_never_black() {
             let mean = lux.iter().sum::<f32>() / lux.len() as f32;
             lux.iter().filter(|l| **l < mean * 0.05).count()
         };
+        // Pixels with less than half or more than twice the light of the one to the right.
+        let hard = |stage: &Stage| {
+            let lux: Vec<f32> = lux(&rig, stage, "hard").iter().map(|l| l.dot(LUMA)).collect();
+            lux.windows(2).filter(|pair| pair[0].min(pair[1]) < 0.5 * pair[0].max(pair[1])).count()
+        };
         stage.settle(&rig);
         // Far away for a start, so that it is known how many pixels are dark without it.
         lift(&mut stage, 40.0);
         bake(&rig, &mut stage);
-        let before = black(&stage, "never_hidden");
+        let (before, hard_before) = (black(&stage, "never_hidden"), hard(&stage));
         lift(&mut stage, 0.0);
         bake(&rig, &mut stage);
         lift(&mut stage, 40.0);
-        let first = black(&stage, "just_gone");
+        let (first, hard_first) = (black(&stage, "just_gone"), hard(&stage));
         bake(&rig, &mut stage);
         run(&rig, &mut stage, 60);
         let later = black(&stage, "long_gone");
@@ -622,6 +627,8 @@ fn what_stood_behind_a_thing_is_never_black() {
             }
         }
         println!("{:6} {before} black pixels, {first} behind what went, {later} later, {most} behind what never rests", rig.name);
+        println!("{:6} {hard_before} hard steps from pixel to pixel, {hard_first} behind what went", rig.name);
+        assert!(hard_first <= hard_before + 40, "{hard_before}, {hard_first}");
         assert!(first <= before + 5 && later <= before + 5 && most <= before + 40, "{before}, {first}, {later}, {most}");
     });
 }

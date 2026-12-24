@@ -153,6 +153,8 @@ fn sight_row(first: u32, x: u32) -> vec2<u32> {
     return vec2<u32>(low >> ((x & 3u) * 8u), high >> (((x + 1u) & 3u) * 8u)) & vec2<u32>(255u);
 }
 
+/// How much of the point that `sight_around` was last asked for lies in places that some probe sees.
+var<private> seen_share: f32 = 1.0;
 /// How well each of the 8 probes of a cell sees a point, from the 8 places around it. Places behind a wall don't count: those
 /// that no probe sees, and those that share no probe with the place that matters most. With `dark` some of the probes have not
 /// said yet what they see. A place that nobody sees is then no wall, and gets nothing from those behind one.
@@ -166,6 +168,7 @@ fn sight_around(v: ProbeVolume, cell: vec3<i32>, in_cell: vec3<f32>, through: u3
     let i = vec3<i32>(first);
     let slab = vec4<f32>(1.0 - part.x, part.x, 1.0 - part.x, part.x) * vec4<f32>(vec2<f32>(1.0 - part.y), vec2<f32>(part.y));
     var weights = Eight(slab * (1.0 - part.z), slab * part.z);
+    seen_share = 1.0;
     var near: vec4<u32>;
     var far: vec4<u32>;
     var sure_near = vec4<u32>(255u);
@@ -197,7 +200,10 @@ fn sight_around(v: ProbeVolume, cell: vec3<i32>, in_cell: vec3<f32>, through: u3
         sure_far = vec4<u32>(e.y, f.y, g.y, h.y);
     }
     let none = vec4<u32>(0u);
-    if !dark { weights = Eight(select(vec4<f32>(0.0), weights.near, near != none), select(vec4<f32>(0.0), weights.far, far != none)); }
+    if !dark {
+        weights = Eight(select(vec4<f32>(0.0), weights.near, near != none), select(vec4<f32>(0.0), weights.far, far != none));
+        seen_share = dot(weights.near + weights.far, vec4<f32>(1.0));
+    }
     let longest = max(weights.near, weights.far);
     let most = max(max(longest.x, longest.y), max(longest.z, longest.w));
     if most <= 0.0 { return Eight(vec4<f32>(0.0), vec4<f32>(0.0)); }
@@ -302,6 +308,10 @@ fn light_in_doubt(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, towards: vec3
     return sum;
 }
 
+/// Below this share of places that a probe sees the light of those in doubt comes in, so that no line shows where the last one ends.
+/// Along a wall half of the places lie in it, and there nothing from behind the wall may come in.
+const HARDLY_SEEN = 0.25;
+
 /// The light of a volume's probes at a point of a surface: lux in rgb, and the share of the sky. 0 where no probe sees it.
 /// Those in the street see into a room through its window. They count only where nobody else sees a place, as on the back of a
 /// curtain, for they don't know what the wall around the window keeps out. `outside` is what the point would have outside of all
@@ -316,11 +326,21 @@ fn volume_light(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, towards: vec3<f
     let dark = is_dark_in(v, cell);
     let found = from_cell(v, cell, grid, sight_around(v, vec3<i32>(cell), before - cell, 0u, dark), p, normal, towards, outside);
     // Nearly every pixel ends here.
-    if found.weight > 0.0 && !dark { return found.light / found.weight; }
+    if found.weight > 0.0 && !dark && seen_share >= HARDLY_SEEN { return found.light / found.weight; }
     var thought: Thought;
     if dark {
         thought = thought_at(v, cell, grid, p, normal, towards, outside);
         if found.weight > 0.0 { return with_thought(found.light / found.weight, thought); }
+    }
+    let doubted = light_in_doubt(v, p, normal, towards, outside);
+    let in_doubt = doubted.light / max(doubted.weight, 1.0e-9);
+    if !dark {
+        if found.weight > 0.0 {
+            let light = found.light / found.weight;
+            if doubted.weight <= 0.0 { return light; }
+            return mix(in_doubt, light, smoothstep(0.0, HARDLY_SEEN, seen_share));
+        }
+        if doubted.weight > 0.0 { return in_doubt; }
     }
     for (var attempt = 1u; attempt < 6u; attempt++) {
         let through = attempt / 3u;
@@ -342,8 +362,7 @@ fn volume_light(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, towards: vec3<f
             return other.light / other.weight;
         }
     }
-    let doubted = light_in_doubt(v, p, normal, towards, outside);
-    if doubted.weight > 0.0 { return doubted.light / doubted.weight; }
+    if doubted.weight > 0.0 { return in_doubt; }
     if dark { return at_most(thought.light, thought.least); }
     return vec4<f32>(0.0);
 }
