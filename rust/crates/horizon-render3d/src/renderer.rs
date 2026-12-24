@@ -632,12 +632,14 @@ impl Uploads {
             materials,
             &mut scene.capacity.instance_materials,
             &world.instance_materials,
+            world.material_versions[0],
         ) | self.materials.upload(
             gpu,
             "materials",
             &mut scene.materials,
             &mut scene.capacity.materials,
             &world.materials,
+            world.material_versions[1],
         );
         if grew {
             scene.changed();
@@ -703,17 +705,24 @@ fn larger<T>(gpu: &Gpu, capacity: u32, needed: u32) -> Option<u32> {
 /// A buffer whose content the CPU keeps too, to upload only what differs. For lists that rarely change.
 struct Mirror<T> {
     held: Vec<T>,
+    /// Which list that is, or 0 if nobody said.
+    version: u64,
 }
 
 impl<T> Default for Mirror<T> {
     fn default() -> Self {
-        Self { held: vec![] }
+        Self { held: vec![], version: 0 }
     }
 }
 
-impl<T: Pod + PartialEq> Mirror<T> {
-    /// Returns whether the buffer is another one now.
-    fn upload(&mut self, gpu: &Gpu, label: &str, buffer: &mut wgpu::Buffer, capacity: &mut u32, items: &[T]) -> bool {
+impl<T: Pod> Mirror<T> {
+    /// Returns whether the buffer is another one now. A list of the same `version` as the last is the same, unless that is 0.
+    fn upload(&mut self, gpu: &Gpu, label: &str, buffer: &mut wgpu::Buffer, capacity: &mut u32, items: &[T], version: u64) -> bool {
+        let known = version != 0 && version == self.version && crate::trial::KNOWN_LISTS.on();
+        self.version = version;
+        if known {
+            return false;
+        }
         let grown = larger::<T>(gpu, *capacity, items.len() as u32);
         if let Some(count) = grown {
             *buffer = storage_buffer(gpu, label, u64::from(count) * size_of::<T>() as u64);
@@ -721,27 +730,43 @@ impl<T: Pod + PartialEq> Mirror<T> {
             self.held.clear();
         }
         let items = &items[..items.len().min(*capacity as usize)];
-        if let Some(range) = difference(&self.held, items) {
+        for range in differences(&self.held, items) {
             let at = (range.start * size_of::<T>()) as u64;
-            gpu.queue.write_buffer(buffer, at, bytemuck::cast_slice(&items[range]));
-            self.held.clear();
-            self.held.extend_from_slice(items);
+            gpu.queue.write_buffer(buffer, at, bytemuck::cast_slice(&items[range.clone()]));
+            // They come one behind the other, so what is new at the end only ever adds to the list.
+            let old = self.held.len().min(range.end);
+            self.held[range.start.min(old)..old].copy_from_slice(&items[range.start.min(old)..old]);
+            self.held.extend_from_slice(&items[old.max(range.start)..range.end]);
         }
         grown.is_some()
     }
 }
 
-/// From the first to the last item of `new` that isn't in the same place in `old`.
-fn difference<T: PartialEq>(old: &[T], new: &[T]) -> Option<std::ops::Range<usize>> {
-    let first = old.iter().zip(new).position(|(a, b)| a != b).unwrap_or(old.len().min(new.len()));
-    if first == new.len() {
-        return None;
+/// So many items are compared at a time, and uploaded if one of them is another. An upload of its own costs more than those
+/// around it.
+const PIECE: usize = 64;
+
+/// The items of `new` that aren't in the same place in `old`, with some around them. Pieces that lie side by side are one.
+fn differences<T: Pod>(old: &[T], new: &[T]) -> Vec<std::ops::Range<usize>> {
+    let mut found: Vec<std::ops::Range<usize>> = vec![];
+    let shared = old.len().min(new.len());
+    for start in (0..shared).step_by(PIECE) {
+        let range = start..(start + PIECE).min(shared);
+        if bytemuck::cast_slice::<T, u8>(&old[range.clone()]) != bytemuck::cast_slice::<T, u8>(&new[range.clone()]) {
+            put(&mut found, range);
+        }
     }
-    if new.len() > old.len() {
-        return Some(first..new.len());
+    if shared < new.len() {
+        put(&mut found, shared..new.len());
     }
-    let last = old[..new.len()].iter().zip(new).rposition(|(a, b)| a != b)?;
-    Some(first..last + 1)
+    found
+}
+
+fn put(found: &mut Vec<std::ops::Range<usize>>, range: std::ops::Range<usize>) {
+    match found.last_mut().filter(|last| last.end == range.start) {
+        Some(last) => last.end = range.end,
+        None => found.push(range),
+    }
 }
 
 /// A buffer the GPU fills and the CPU reads when it is ready.
@@ -1333,13 +1358,19 @@ mod tests {
 
     #[test]
     fn only_what_differs_is_written() {
-        assert_eq!(difference::<u32>(&[], &[]), None);
-        assert_eq!(difference(&[], &[1, 2]), Some(0..2));
-        assert_eq!(difference(&[1, 2, 3, 4], &[1, 5, 6, 4]), Some(1..3));
-        assert_eq!(difference(&[1, 2, 3, 4], &[1, 2, 3, 4]), None);
-        assert_eq!(difference(&[1, 2], &[1, 2, 3]), Some(2..3));
-        assert_eq!(difference(&[1, 2, 3], &[1, 2]), None);
-        assert_eq!(difference(&[1, 2, 3], &[4, 2]), Some(0..1));
+        let long: Vec<u32> = (0..1000).collect();
+        let with = |changes: &[usize]| {
+            let mut other = long.clone();
+            changes.iter().for_each(|at| other[*at] += 1);
+            differences(&long, &other)
+        };
+        assert_eq!(with(&[]), []);
+        assert_eq!(with(&[3, 5, 999]), [0..64, 960..1000]);
+        assert_eq!(with(&[63, 64]), std::iter::once(0..128).collect::<Vec<_>>());
+        assert_eq!(differences::<u32>(&[], &[]), []);
+        assert_eq!(differences(&[], &long), std::iter::once(0..1000).collect::<Vec<_>>());
+        assert_eq!(differences(&long, &long[..10]), []);
+        assert_eq!(differences(&long[..70], &long), std::iter::once(70..1000).collect::<Vec<_>>());
     }
 
     #[test]

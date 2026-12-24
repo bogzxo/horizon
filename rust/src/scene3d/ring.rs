@@ -18,8 +18,6 @@ const REMEMBERED: usize = 4;
 #[derive(Default)]
 struct Place {
     world: Arc<RenderWorld3D>,
-    /// [`MaterialTable::version`] of the lists in it. 0 for none.
-    materials: u64,
 }
 
 #[derive(Default)]
@@ -86,13 +84,17 @@ impl Ring {
             }
             world.moved.clear();
             world.moved.extend_from_slice(&self.moved[self.epoch as usize % REMEMBERED]);
-            if place.materials != materials.version {
-                place.materials = materials.version;
+            // A material that glows in and out is another one in each frame, and which instance wears it is not.
+            let [worn, all] = materials.versions;
+            if world.material_versions[0] != worn {
                 world.instance_materials.clear();
                 world.instance_materials.extend_from_slice(&materials.instance_materials);
+            }
+            if world.material_versions[1] != all {
                 world.materials.clear();
                 world.materials.extend_from_slice(&materials.materials);
             }
+            world.material_versions = materials.versions;
             world.views.clear();
             world.lights.clear();
             world.light_ids.clear();

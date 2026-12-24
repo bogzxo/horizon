@@ -332,6 +332,8 @@ struct Shine {
     materials: Vec<GpuMaterial>,
     /// Which of them the instances wear.
     worn: Vec<u32>,
+    /// [`RenderWorld3D::material_versions`] of the two.
+    versions: [u64; 2],
     environment: GpuEnvironment,
     grass: Vec<GrassField>,
     emitters: Vec<Emitter>,
@@ -359,9 +361,11 @@ impl Shine {
         if particles {
             self.emitters.clone_from(&world.emitters);
         }
+        let versions = std::mem::replace(&mut self.versions, world.material_versions);
+        let is_new = |list: usize| versions[list] == 0 || versions[list] != world.material_versions[list];
         differ(&mut self.lights, &world.lights)
-            | differ(&mut self.materials, &world.materials)
-            | differ(&mut self.worn, &world.instance_materials)
+            | (is_new(0) && differ(&mut self.worn, &world.instance_materials))
+            | (is_new(1) && differ(&mut self.materials, &world.materials))
             | environment
             | grass
             | particles

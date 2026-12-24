@@ -33,6 +33,9 @@ pub struct RenderWorld3D {
     /// Material numbers. An instance's slots start at its `material_base`.
     pub instance_materials: Vec<u32>,
     pub materials: Vec<GpuMaterial>,
+    /// Numbers of what is in `instance_materials` and in `materials`. A list with the same number as in another world is the
+    /// same, and nobody has to compare it. 0 for one that nobody numbers.
+    pub material_versions: [u64; 2],
     /// Positions are in world space here. The renderer makes them relative to each view's camera.
     pub lights: Vec<GpuLight>,
     /// Who each of them is, from frame to frame, so that its shadow stays its own when others come and go. Without them a
@@ -70,6 +73,7 @@ impl RenderWorld3D {
         self.only_marks = false;
         self.instance_materials.clear();
         self.materials.clear();
+        self.material_versions = [0; 2];
         self.lights.clear();
         self.light_ids.clear();
         self.probes.clear();

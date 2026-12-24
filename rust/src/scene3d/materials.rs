@@ -8,6 +8,7 @@
 //! an instance only counts as changed, for shadows and light, when it really looks like something else.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytemuck::cast;
 
@@ -68,8 +69,8 @@ struct Run {
 pub(super) struct MaterialTable {
     pub materials: Vec<GpuMaterial>,
     pub instance_materials: Vec<u32>,
-    /// Goes up when one of the two lists changes.
-    pub version: u64,
+    /// Of `instance_materials` and of `materials`, another number each time that the list changes.
+    pub versions: [u64; 2],
     users: Vec<u32>,
     /// What each place is found by.
     keys: Vec<Key>,
@@ -83,12 +84,18 @@ pub(super) struct MaterialTable {
     scratch: Vec<u32>,
 }
 
+/// One that no list of any scene had before, so two scenes never mean different lists by the same number.
+fn new_version() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
+}
+
 impl Default for MaterialTable {
     fn default() -> Self {
         Self {
             materials: vec![],
             instance_materials: vec![],
-            version: 1,
+            versions: [new_version(), new_version()],
             users: vec![],
             keys: vec![],
             places: HashMap::new(),
@@ -193,7 +200,7 @@ impl MaterialTable {
             start as u32
         });
         self.instance_materials[start as usize..][..materials.len()].copy_from_slice(materials);
-        self.version += 1;
+        self.versions[0] = new_version();
         let run = Run { materials: materials.into(), start, users: 1 };
         let id = match self.free_runs.pop() {
             Some(id) => {
@@ -223,13 +230,13 @@ impl MaterialTable {
             if *here != material {
                 // A picture has another size and so another handle.
                 *here = material;
-                self.version += 1;
+                self.versions[1] = new_version();
             }
             // The entry holds its layers already.
             layers.into_iter().flatten().flatten().for_each(|layer| self.give_back(layer));
             return place;
         }
-        self.version += 1;
+        self.versions[1] = new_version();
         let place = match self.free_places.pop() {
             Some(place) => {
                 self.materials[place as usize] = material;
@@ -467,9 +474,9 @@ mod tests {
     fn equal_materials_share_a_place_and_equal_slots_a_run() {
         let mut table = MaterialTable::default();
         let a = table.acquire([colored(0.1), colored(0.2)].into_iter());
-        let version = table.version;
+        let versions = table.versions;
         let b = table.acquire([colored(0.1), colored(0.2)].into_iter());
-        assert_eq!((a, table.version), (b, version));
+        assert_eq!((a, table.versions), (b, versions));
         let c = table.acquire([colored(0.2), colored(0.1)].into_iter());
         assert_eq!((table.base(a), table.base(c)), (0, 2));
         assert_eq!(table.instance_materials, [0, 1, 1, 0]);
@@ -503,11 +510,11 @@ mod tests {
         let mut run = table.acquire([with(1, 1, 0.5)].into_iter());
         assert_ne!(table.base(run), table.base(bare), "the picture's arrival is a change");
         for handle in [2, 3, 4] {
-            let version = table.version;
+            let versions = table.versions;
             let next = table.acquire([with(handle, 1, 0.5)].into_iter());
             table.release(run);
             assert_eq!(next, run);
-            assert!(table.version > version, "the renderer copies it");
+            assert!(table.versions[1] > versions[1] && table.versions[0] == versions[0], "the renderer copies it");
             run = next;
             let entry = table.instance_materials[table.base(run) as usize] as usize;
             assert_eq!(table.materials[entry], with(handle, 1, 0.5).material);
