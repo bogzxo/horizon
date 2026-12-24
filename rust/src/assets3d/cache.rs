@@ -24,17 +24,10 @@ pub fn digest(bytes: &[u8]) -> CookId {
     CookId(blake3::hash(bytes).into())
 }
 
-/// Puts the checksum behind the content of a file.
+/// Puts the checksum behind the content of a file. [`opened`](super::key::opened) takes it away again.
 pub fn sealed(mut bytes: Vec<u8>) -> Vec<u8> {
     bytes.extend(checksum(&bytes));
     bytes
-}
-
-/// The content of a [`sealed`] file, `None` if it is another one now.
-pub fn opened(mut bytes: Vec<u8>) -> Option<Vec<u8>> {
-    let end = bytes.len().checked_sub(8)?;
-    let seal = bytes.split_off(end);
-    (checksum(&bytes)[..] == seal).then_some(bytes)
 }
 
 /// The content of source files, each read once for as long as its size and its time stay the same. Hundreds of

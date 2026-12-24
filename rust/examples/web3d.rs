@@ -257,7 +257,6 @@ fn place(
         flags: INSTANCE_VISIBLE | instance_flags([&material]),
         entity: slot + 1,
         max_scale,
-        prev_max_scale: max_scale,
         ..bytemuck::Zeroable::zeroed()
     });
 }

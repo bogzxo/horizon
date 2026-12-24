@@ -1,7 +1,7 @@
 //! Stands in for the cook in a browser, where there is no disk and no time to cook. Everything comes over the network, from
 //! the files a finished game was published with, and only what is needed of each.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -12,15 +12,19 @@ use std::sync::{Arc, Mutex};
 use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 
-use super::packed::{PackedIndex, PackedTexture, tell_of_wind};
+use super::key::opened;
+use super::packed::{PackedIndex, PackedLight, PackedTexture, tell_of_wind};
 use super::service::{CookStats, Lanes, Live, locked};
 use super::{
     AssetPath, CookFailure, CookedMesh, Keep, Mender, MeshSource, PACKED_INDEX, TextureFile, TextureKind, TextureSource,
 };
 use crate::content::fetch::{Part, fetch_part};
+use crate::core::log_warning;
+use crate::render3d::gi::nearest_light;
 use crate::render3d::nanite::mesh3d::import::ModelOutline;
 use crate::render3d::nanite::page::{ByteRange, StreamedMesh};
 use crate::render3d::nanite::{CookOptions, HMeshError, Landing};
+use crate::render3d::{KeptLight, LightStore};
 
 /// What comes with the first request for a mesh. The tables of most are in it.
 const FIRST: usize = 32 << 10;
@@ -36,6 +40,72 @@ pub(super) struct Kitchen {
     root: PathBuf,
     packed: PackedIndex,
     hits: AtomicUsize,
+    light: Arc<Light>,
+}
+
+/// The finished light that the game was published with.
+#[derive(Default)]
+struct Light {
+    root: PathBuf,
+    all: Vec<PackedLight>,
+    /// By place in `all`, those that were asked for. `None` for one that is on its way.
+    asked: Mutex<HashMap<usize, Option<KeptLight>>>,
+}
+
+impl LightStore for LightOfPage {
+    /// The answer that has come is given away, because the card has the light then. Whoever asks again has it fetched again,
+    /// which is quick from the cache of the browser.
+    fn load(&self, name: &[u8]) -> KeptLight {
+        let Some(at) = nearest_light(name, self.0.all.iter().map(|light| &light.name[..])) else {
+            return KeptLight::Missing;
+        };
+        let mut asked = locked(&self.0.asked);
+        match asked.get(&at) {
+            Some(None) => return KeptLight::OnItsWay,
+            Some(Some(_)) => return asked.remove(&at).flatten().unwrap_or(KeptLight::Missing),
+            None => _ = asked.insert(at, None),
+        }
+        drop(asked);
+        let light = self.0.clone();
+        spawn_local(async move {
+            let answer = light.fetch(at).await;
+            locked(&light.asked).insert(at, Some(answer));
+        });
+        KeptLight::OnItsWay
+    }
+
+    fn save(&self, _: &[u8], _: Vec<u8>) {}
+
+    fn saves(&self) -> bool {
+        false
+    }
+}
+
+struct LightOfPage(Arc<Light>);
+
+impl Light {
+    /// Without it the probes make the light themselves, which takes longer and looks the same in the end.
+    async fn fetch(&self, at: usize) -> KeptLight {
+        let PackedLight { file, size, .. } = &self.all[at];
+        let file = self.root.join(file);
+        let size = usize::try_from(*size).unwrap_or(0);
+        // It may have been damaged on its way.
+        for anew in [false, true] {
+            match fetch(&file, 0, size, anew).await {
+                Ok(part) => {
+                    if let Some(light) = opened(part.bytes) {
+                        return KeptLight::There(light);
+                    }
+                }
+                Err(why) => {
+                    log_warning!("The finished light of the probes didn't come: {why}.");
+                    return KeptLight::Missing;
+                }
+            }
+        }
+        log_warning!("The finished light in {} is damaged.", file.display());
+        KeptLight::Missing
+    }
 }
 
 /// Holds nothing, because no model is opened here.
@@ -51,7 +121,7 @@ impl ShelfUse {
 impl Kitchen {
     /// Has nothing. See [`fetch`](Self::fetch).
     pub fn new(root: PathBuf) -> Self {
-        Self { root, packed: PackedIndex::default(), hits: AtomicUsize::new(0) }
+        Self { root, packed: PackedIndex::default(), hits: AtomicUsize::new(0), light: Arc::default() }
     }
 
     /// `root` is an address, relative to the page, of the folder with the cooked files.
@@ -63,7 +133,9 @@ impl Kitchen {
             let rest = usize::try_from(part.whole).unwrap_or(usize::MAX) - part.bytes.len();
             part.bytes.extend(fetch(&file, part.bytes.len() as u64, rest, false).await?.bytes);
         }
-        Ok(Self { packed: PackedIndex::parse(&part.bytes), ..Self::new(root) })
+        let packed = PackedIndex::parse(&part.bytes);
+        let light = Light { root: root.clone(), all: packed.light().to_vec(), asked: Mutex::default() };
+        Ok(Self { packed, light: Arc::new(light), ..Self::new(root) })
     }
 
     pub fn root(&self) -> &Path {
@@ -71,6 +143,10 @@ impl Kitchen {
     }
 
     pub fn changed(&self) {}
+
+    pub fn light(&self) -> Option<Arc<dyn LightStore>> {
+        (!self.light.all.is_empty()).then(|| Arc::new(LightOfPage(self.light.clone())) as Arc<dyn LightStore>)
+    }
 
     pub fn shelf(&self, _: &str) -> Arc<Shelf> {
         Arc::new(Shelf)

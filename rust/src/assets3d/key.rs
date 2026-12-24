@@ -52,3 +52,10 @@ impl Key {
 pub fn checksum(bytes: &[u8]) -> [u8; 8] {
     XxHash3_64::oneshot(bytes).to_le_bytes()
 }
+
+/// The content of a file with its checksum behind it, `None` if it is another one now.
+pub fn opened(mut bytes: Vec<u8>) -> Option<Vec<u8>> {
+    let end = bytes.len().checked_sub(8)?;
+    let seal = bytes.split_off(end);
+    (checksum(&bytes)[..] == seal).then_some(bytes)
+}

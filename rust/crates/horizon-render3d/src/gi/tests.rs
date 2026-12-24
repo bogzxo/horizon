@@ -14,7 +14,7 @@ use super::*;
 use crate::frame::FRAME;
 use crate::light::tests::{Stage, looking, sun_from, texels};
 use crate::raster::hardware::rig::{Random, Rig};
-use crate::{Camera, LightProbeVolume, Projection3D, Settings3D, View3D};
+use crate::{Camera, KeptLight, LightProbeVolume, Projection3D, Settings3D, View3D};
 
 const LUMA: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
 
@@ -1030,11 +1030,37 @@ fn a_leaf_gets_light_from_its_other_side() {
 struct Files(std::sync::Mutex<std::collections::HashMap<Vec<u8>, Vec<u8>>>);
 
 impl crate::LightStore for Files {
-    fn load(&self, name: &[u8]) -> Option<Vec<u8>> {
-        self.0.lock().unwrap().get(name).cloned()
+    fn load(&self, name: &[u8]) -> KeptLight {
+        self.0.lock().unwrap().get(name).cloned().map_or(KeptLight::Missing, KeptLight::There)
     }
     fn save(&self, name: &[u8], light: Vec<u8>) {
         self.0.lock().unwrap().insert(name.to_vec(), light);
+    }
+}
+
+/// The same files on a network, for a page that can't save any.
+#[derive(Default)]
+struct Network {
+    files: std::sync::Arc<Files>,
+    /// Whether anything has arrived yet, and whether it is only the news that there is nothing.
+    arrived: std::sync::atomic::AtomicBool,
+    fails: std::sync::atomic::AtomicBool,
+}
+
+impl crate::LightStore for Network {
+    fn load(&self, name: &[u8]) -> KeptLight {
+        use std::sync::atomic::Ordering::Relaxed;
+        match self.files.load(name) {
+            KeptLight::There(_) if !self.arrived.load(Relaxed) => KeptLight::OnItsWay,
+            KeptLight::There(_) if self.fails.load(Relaxed) => KeptLight::Missing,
+            answer => answer,
+        }
+    }
+    fn save(&self, _: &[u8], _: Vec<u8>) {
+        panic!("nobody keeps it");
+    }
+    fn saves(&self) -> bool {
+        false
     }
 }
 struct AtOnce;
@@ -1100,6 +1126,79 @@ fn stopped_light_goes_on_at_the_next_start() {
         let mut stage = paper.stage(&rig, camera);
         stage.passes.gi.keep_in(Some(&files), &jobs);
         assert_eq!(go(&mut stage, u32::MAX), 0, "finished light is drawn again");
+    });
+}
+
+/// A page gets the finished light a while after it has begun to draw. It draws no probes until then, and none after it. If the
+/// light has changed meanwhile or nothing comes, it makes the light itself.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn light_on_its_way_is_waited_for() {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering::Relaxed;
+    Rig::each(module_path!(), "light_on_its_way_is_waited_for", |rig| {
+        let (low, high) = (Vec3::new(-2.5, 0.0, -2.0), Vec3::new(2.5, 2.6, 2.0));
+        let mut paper = Paper { blocks: walls(low, high, 0.2), volumes: vec![volume(low, high)], ..Default::default() };
+        paper.lamps.push((Vec3::new(0.5, 2.0, 0.5), Vec3::new(900.0, 700.0, 400.0)));
+        let camera = looking(Vec3::new(1.5, 1.5, 1.5), Vec3::new(-2.0, 0.6, -1.5));
+        let jobs: Arc<dyn crate::PageJobs> = Arc::new(AtOnce);
+        let start = |store: Arc<dyn crate::LightStore>| {
+            let mut stage = paper.stage(&rig, camera);
+            stage.passes.gi.keep_in(Some(&store), &jobs);
+            stage.passes.gi.piece = 600;
+            stage.world.views[0].settings.light_probe_faces = 0;
+            stage.settle(&rig);
+            stage.world.views[0].settings.light_probe_faces = 384;
+            stage
+        };
+        // Draws until no probe is left or for so many frames. Gives the faces.
+        let go = |stage: &mut Stage, frames: u32| {
+            let mut faces = 0;
+            for _ in 0..frames {
+                run(&rig, stage, 1);
+                faces += stage.passes.gi.counts()[2];
+                if stage.passes.gi.probes_left() == 0 {
+                    break;
+                }
+            }
+            faces
+        };
+        let light = |stage: &Stage| found(&rig, stage, stage.passes.gi.field.as_ref().unwrap());
+
+        let files = Arc::new(Files::default());
+        let mut published = start(files.clone());
+        let all = go(&mut published, 5_000);
+        run(&rig, &mut published, 10);
+        assert!(all > 0 && files.0.lock().unwrap().len() == 1);
+        let network = || Arc::new(Network { files: files.clone(), ..Default::default() });
+
+        let net = network();
+        let mut page = start(net.clone());
+        assert_eq!(go(&mut page, 40), 0, "probes are drawn for nothing");
+        assert!(page.passes.gi.probes_left() > 0, "the page says that its light is finished");
+        net.arrived.store(true, Relaxed);
+        assert_eq!(go(&mut page, 5_000), 0, "finished light is drawn again");
+        assert!(page.passes.gi.probes_left() == 0 && light(&page) == light(&published));
+
+        // Another light while the file is still on its way. It arrives, and is of no use any more.
+        let net = network();
+        let mut page = start(net.clone());
+        go(&mut page, 5);
+        page.world.lights[0].color = [100.0, 200.0, 900.0];
+        go(&mut page, 1);
+        net.arrived.store(true, Relaxed);
+        let other = go(&mut page, 5_000);
+        let blue = |stage: &Stage| light(stage).1.iter().map(|l| l.z - l.x).sum::<f32>();
+        assert!(other > 0 && page.passes.gi.probes_left() == 0 && blue(&page) > 0.0 && blue(&published) < 0.0);
+
+        let net = network();
+        net.fails.store(true, Relaxed);
+        let mut page = start(net.clone());
+        assert_eq!(go(&mut page, 5), 0);
+        net.arrived.store(true, Relaxed);
+        let alone = go(&mut page, 5_000);
+        println!("{:6} {all} faces for the file, {other} for another light, {alone} without a file", rig.name);
+        assert!(alone == all && page.passes.gi.probes_left() == 0, "{alone} faces, and the publisher drew {all}");
     });
 }
 

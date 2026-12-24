@@ -33,6 +33,33 @@ pub struct PackedIndex {
     cuts: Vec<(BlockTree, PackedMesh)>,
     textures: BTreeMap<String, PackedTexture>,
     outlines: BTreeMap<AssetPath, PackedOutline>,
+    light: Vec<PackedLight>,
+}
+
+/// The finished light of a volume of light probes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct PackedLight {
+    /// All that decides about the light, as the renderer writes it.
+    #[serde(with = "bytes")]
+    pub name: Vec<u8>,
+    pub file: String,
+    /// Bytes of the file.
+    pub size: u64,
+}
+
+/// Bytes as Base64, because a list of numbers would be three times as long.
+mod bytes {
+    use base64::Engine;
+    use base64::engine::general_purpose::STANDARD_NO_PAD;
+    use serde::{Deserialize, Deserializer, Serializer, de::Error};
+
+    pub fn serialize<S: Serializer>(bytes: &[u8], to: S) -> Result<S::Ok, S::Error> {
+        to.serialize_str(&STANDARD_NO_PAD.encode(bytes))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<u8>, D::Error> {
+        STANDARD_NO_PAD.decode(String::deserialize(from)?).map_err(D::Error::custom)
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -66,7 +93,7 @@ struct PackedNode {
 }
 
 fn cooker() -> CookId {
-    Key::new("packed 5").cooker(&CookOptions::default()).finish()
+    Key::new("packed 6").cooker(&CookOptions::default()).finish()
 }
 
 /// A name for what a material asks for.
@@ -100,7 +127,7 @@ impl PackedIndex {
     }
 
     /// Empty if another cooker made the files.
-    pub(super) fn parse(text: &[u8]) -> Self {
+    pub(crate) fn parse(text: &[u8]) -> Self {
         match serde_json::from_slice(text) {
             Ok::<Self, _>(read) if read.cooker == Some(cooker()) => read,
             _ => {
@@ -131,6 +158,14 @@ impl PackedIndex {
 
     pub fn add_texture(&mut self, source: &TextureSource, kind: TextureKind, texture: &TextureFile) {
         self.textures.insert(texture_key(source, kind), texture.into());
+    }
+
+    pub fn add_light(&mut self, light: PackedLight) {
+        self.light.push(light);
+    }
+
+    pub(crate) fn light(&self) -> &[PackedLight] {
+        &self.light
     }
 
     pub fn add_outline(&mut self, path: &AssetPath, outline: &ModelOutline) {

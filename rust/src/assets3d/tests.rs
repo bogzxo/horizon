@@ -17,7 +17,7 @@ use crate::blockout3d::csg::{BlockPart, CsgOperation};
 use crate::components3d::{Collider3D, ColliderShape3D, NaniteMesh3D};
 use crate::core::threading::WorkScheduler;
 use crate::physics3d::{Filter, Physics3D};
-use crate::render3d::LightStore;
+use crate::render3d::{KeptLight, LightStore};
 use crate::render3d::api::{CookedTexture, TextureFormat3D};
 use crate::render3d::nanite::format::hash_matches;
 use crate::render3d::nanite::gpu::PAGE_BYTES;
@@ -445,7 +445,7 @@ fn files_in_another_form_are_left_alone() {
     others.iter().for_each(|file| std::fs::write(file, "another form").unwrap());
 
     let cache = LightCache::new(&project.0);
-    assert_eq!(cache.load(b"noon"), None);
+    assert_eq!(cache.load(b"noon"), KeptLight::Missing);
     cache.save(b"noon", vec![1, 2, 3]);
     let (first, _) = cook();
     assert_eq!((first.hits, first.imported), (0, 1));
@@ -453,7 +453,7 @@ fn files_in_another_form_are_left_alone() {
     // Each finds its own the next time.
     let (second, _) = cook();
     assert_eq!((second.hits, second.imported, second.meshes_cooked, second.textures_cooked), (1, 0, 0, 0));
-    assert_eq!(cache.load(b"noon"), Some(vec![1, 2, 3]));
+    assert_eq!(cache.load(b"noon"), KeptLight::There(vec![1, 2, 3]));
     assert!(of_others());
 
     // When nobody uses the other version any more its files go, and ours stay.
