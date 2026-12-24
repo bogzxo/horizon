@@ -505,6 +505,54 @@ fn what_moves_is_drawn_again_by_those_who_see_it() {
     });
 }
 
+/// A closed box stands in a lit room for a while and is taken away again, as a block in Hex that somebody deletes. The room has
+/// the light of before again, however little time the probes had for the box, and also if the world without it is the first one
+/// that is drawn after another that said that it goes. A window behind others drops such a world.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn what_was_taken_away_leaves_no_shadow() {
+    Rig::each(module_path!(), "what_was_taken_away_leaves_no_shadow", |rig| {
+        let mut paper = Paper { blocks: walls(Vec3::new(-3.0, 0.0, -2.5), Vec3::new(3.0, 2.8, 2.5), 0.2), ..Default::default() };
+        let room = paper.blocks.len();
+        paper.lamps.push((Vec3::new(-1.8, 2.3, 0.0), Vec3::new(900.0, 700.0, 400.0)));
+        paper.blocks.extend(walls(Vec3::new(0.7, 0.2, -1.8), Vec3::new(2.6, 1.8, 0.6), 0.2));
+        paper.volumes = vec![volume(Vec3::new(-3.1, 0.0, -2.6), Vec3::new(3.1, 2.8, 2.6))];
+        let camera = looking(Vec3::new(-2.6, 1.9, 2.1), Vec3::new(1.8, 0.2, -1.0));
+        let mut stage = paper.stage(&rig, camera);
+        let boxed = stage.world.instances[room..].to_vec();
+        let moved = room as u32..stage.world.instances.len() as u32;
+        // `tells` is false for one that comes after another that was never drawn.
+        let next = |stage: &mut Stage, there: bool, tells: bool| {
+            let show = |thing: &GpuInstance| if there { *thing } else { Zeroable::zeroed() };
+            stage.world.instances.splice(room.., boxed.iter().map(show)).for_each(drop);
+            stage.world.moved = if tells { vec![moved.clone()] } else { vec![] };
+            stage.world.epoch += if tells { 1 } else { 2 };
+            run(&rig, stage, 1);
+            stage.world.epoch += 1;
+            stage.world.moved.clear();
+        };
+        next(&mut stage, false, true);
+        stage.settle(&rig);
+        bake(&rig, &mut stage);
+        let wanted = lux(&rig, &stage, "never_boxed");
+        let mean = wanted.iter().map(|l| l.dot(LUMA)).sum::<f32>() / wanted.len() as f32;
+        // `None` stands for all the time that the probes need.
+        for (frames, tells) in [(None, true), (None, false), (Some(1), true), (Some(2), true), (Some(3), true), (Some(5), false)] {
+            next(&mut stage, true, true);
+            match frames {
+                Some(frames) => run(&rig, &mut stage, frames),
+                None => bake(&rig, &mut stage),
+            }
+            next(&mut stage, false, tells);
+            bake(&rig, &mut stage);
+            let after = lux(&rig, &stage, "no_longer_boxed");
+            let off = after.iter().zip(&wanted).map(|(a, b)| (*a - *b).abs().dot(LUMA)).sum::<f32>() / wanted.len() as f32;
+            println!("{:6} box for {frames:?} frames, told {tells}: {:.2} % off in the mean", rig.name, off / mean * 100.0);
+            assert!(off / mean < 0.02, "{}", off / mean);
+        }
+    });
+}
+
 /// Whoever puts a model into a room that is lit already doesn't wait for the light of the whole level.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]

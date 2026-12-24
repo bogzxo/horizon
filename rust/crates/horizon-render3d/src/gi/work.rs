@@ -156,6 +156,8 @@ struct Probe {
     counts: bool,
     /// It has been drawn in this round.
     asked: bool,
+    /// Something around it changed since, or while its faces were drawn, so the answer is about what isn't there anymore.
+    outdated: bool,
     answer: Option<Answer>,
     /// It has been drawn with light since the volume is there.
     lit: bool,
@@ -170,11 +172,11 @@ impl Probe {
     /// Looks for its place from the beginning, whatever it knew. So the place depends on nothing but what stands around it.
     fn look(&mut self) {
         (self.looks, self.waited, self.moves, self.at) = (true, 0, MOVES, BESIDE);
-        (self.left, self.asked, self.answer) = (ROUNDS, false, None);
+        (self.left, self.asked, self.outdated, self.answer) = (ROUNDS, false, false, None);
     }
     /// `far` is what is known of its sight, which it may have although it has no answer.
     fn progress(&self, far: Far) -> Progress {
-        let answer = self.answer;
+        let answer = self.answer.filter(|_| !self.outdated);
         let is = [
             self.looks,
             self.counts,
@@ -207,6 +209,7 @@ impl Probe {
             moves: moves.min(MOVES),
             counts: is(1),
             asked: is(2),
+            outdated: false,
             answer: is(4).then_some(Answer { around: from.around, coarse: is(5), unsure: is(6), spans: is(7) }),
             lit: is(3),
             at: from.at.into(),
@@ -316,6 +319,8 @@ pub struct Work {
     /// Rounds that were added because light still changed.
     added: u32,
     seen: Seen,
+    /// Of the world that was looked at last.
+    epoch: u64,
     /// Faces drawn ahead of this frame.
     faces: u32,
     /// There are too many views to draw any, or the settings allow none.
@@ -387,6 +392,7 @@ impl Work {
             came: 0,
             added: 0,
             seen: Seen::default(),
+            epoch: 0,
             faces: 0,
             rests: false,
             calm: 0,
@@ -503,6 +509,7 @@ impl Work {
             moves: MOVES,
             counts: false,
             asked: false,
+            outdated: false,
             answer: None,
             lit: false,
             at: BESIDE,
@@ -951,6 +958,7 @@ impl Work {
                 continue;
             }
             let Some(answer) = probe.answer.take() else { continue };
+            let outdated = std::mem::take(&mut probe.outdated);
             probe.asked = false;
             drawn.push(index as u32);
             if looking && answer.looks_again(probe.lit, missed) && probe.waited < PATIENCE {
@@ -959,6 +967,10 @@ impl Work {
             }
             let spacing = field.grids[probe.grid as usize].step.min_element();
             let verdict = judge(&answer.around, probe.at, spacing, probe.moves > 0);
+            if outdated && verdict != Verdict::Stays {
+                probe.look();
+                continue;
+            }
             match verdict {
                 Verdict::Stays if looking => (probe.looks, probe.counts, probe.waited) = (false, true, 0),
                 Verdict::Stays => {
@@ -1046,11 +1058,14 @@ impl Work {
     /// The things that aren't what they were. `None` means that nobody knows, and that it may be any of them.
     fn movers(&mut self, world: &RenderWorld3D, shapes: &[Shape]) -> Option<Vec<Ball>> {
         let known = self.stood.is_known();
-        let same = world.moved.is_empty() && (!known || world.instances.len() == self.stood.len());
-        if (world.only_marks || same) && !self.stood.has_movers() {
+        // A world that was never drawn may have moved something, or taken it away, that this one doesn't tell of.
+        let tells = world.epoch <= self.epoch.saturating_add(1);
+        self.epoch = world.epoch;
+        let same = tells && world.moved.is_empty() && (!known || world.instances.len() == self.stood.len());
+        if (tells && world.only_marks || same) && !self.stood.has_movers() {
             return Some(vec![]);
         }
-        known.then(|| self.stood.changes(world, shapes))
+        known.then(|| self.stood.changes(world, shapes, tells))
     }
 
     /// Draws probes again when the light or what stands around them is no longer what they saw. Other light is seen by all of
@@ -1143,6 +1158,7 @@ impl Work {
                 balls.as_ref().is_none_or(|balls| balls.iter().any(|ball| self.tiles.see(far, place, *ball)))
             };
             let other_place = sees(&changes.things);
+            probe.outdated |= other_place && (probe.asked || self.current.is_some_and(|(current, _)| current == index));
             if !other_place && !(probe.counts && (changes.sun || sees(&changes.lamps))) {
                 continue;
             }
@@ -1273,6 +1289,7 @@ mod tests {
             moves: 1,
             counts: false,
             asked: true,
+            outdated: false,
             answer: Some(answer),
             lit: true,
             at: Vec3::new(0.1, 0.2, 0.3),
@@ -1289,6 +1306,9 @@ mod tests {
         // Nobody will ever get an answer that was on its way when the program ended, so it is drawn again.
         let waits = Probe { answer: None, ..probe };
         assert_eq!(again(&waits), format!("{:?}", Probe { asked: false, ..waits }));
+        // And so is one whose answer is about things that have gone since.
+        let outdated = Probe { outdated: true, ..probe };
+        assert_eq!(again(&outdated), format!("{:?}", Probe { asked: false, answer: None, ..probe }));
     }
 
     #[test]

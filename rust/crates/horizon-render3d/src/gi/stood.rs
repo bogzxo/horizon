@@ -196,17 +196,18 @@ impl Stood {
         }
     }
 
-    /// Where things are, and where they were, that aren't what they were. Only those are looked at that the world says moved. One
-    /// that goes on moving is left out until it stands still.
-    pub fn changes(&mut self, world: &RenderWorld3D, shapes: &[Shape]) -> Vec<Ball> {
+    /// Where things are, and where they were, that aren't what they were. Only those are looked at that the world says moved,
+    /// unless it doesn't tell of all of them. One that goes on moving is left out until it stands still.
+    pub fn changes(&mut self, world: &RenderWorld3D, shapes: &[Shape], tells: bool) -> Vec<Ball> {
         let count = world.instances.len();
+        let whole = [0..count as u32];
         let mut balls = vec![];
         // Those that are gone, and those that are new.
         balls.extend(self.things.drain(count.min(self.things.len())..).filter_map(|thing| thing.ball));
         balls.extend(self.movers.split_off(&count).into_values().filter_map(|mover| mover.told));
         self.movers.values_mut().for_each(|mover| mover.still += 1);
         self.things.resize(count, Thing { ball: None, look: 0 });
-        for at in world.moved.iter().flat_map(|range| range.start as usize..(range.end as usize).min(count)) {
+        for at in if tells { &world.moved[..] } else { &whole[..] }.iter().flat_map(|range| range.start as usize..(range.end as usize).min(count)) {
             let now = Thing::of(&world.instances[at], world, shapes);
             let before = std::mem::replace(&mut self.things[at], now);
             if before == now {
@@ -383,11 +384,16 @@ mod tests {
         // The world joins ranges, so still things are in them as well.
         world.instances[1] = thing(12.0);
         world.moved = vec![0..3];
-        assert_eq!(stood.changes(&world, &shapes), [ball(10.0), ball(12.0)]);
-        assert_eq!(stood.changes(&world, &shapes), []);
+        assert_eq!(stood.changes(&world, &shapes, true), [ball(10.0), ball(12.0)]);
+        assert_eq!(stood.changes(&world, &shapes, true), []);
         world.materials[0].base_color = [0.5; 4];
         world.moved = vec![2..3];
-        assert_eq!(stood.changes(&world, &shapes), [ball(20.0), ball(20.0)]);
+        assert_eq!(stood.changes(&world, &shapes, true), [ball(20.0), ball(20.0)]);
+        // What went in a world that nobody drew isn't named by the next one.
+        world.instances[0] = bytemuck::Zeroable::zeroed();
+        world.moved.clear();
+        assert_eq!(stood.changes(&world, &shapes, false), [ball(0.0)]);
+        assert_eq!(stood.changes(&world, &shapes, false), []);
     }
 
     #[test]
@@ -397,11 +403,11 @@ mod tests {
         let mut told = 0;
         for frame in 0..1000u16 {
             world.instances[1] = thing(10.0 + f32::from(frame % 7 + 1));
-            told += u32::from(!stood.changes(&world, &shapes).is_empty());
+            told += u32::from(!stood.changes(&world, &shapes, true).is_empty());
         }
         assert_eq!(told, RESTLESS);
         world.moved.clear();
-        let after: Vec<_> = (0..100).map(|_| stood.changes(&world, &shapes)).filter(|balls| !balls.is_empty()).collect();
+        let after: Vec<_> = (0..100).map(|_| stood.changes(&world, &shapes, true)).filter(|balls| !balls.is_empty()).collect();
         // It was at 11 m when they last heard of it, and stands at 16 m.
         assert_eq!(after, [[ball(11.0 + ((RESTLESS - 1) % 7) as f32), ball(10.0 + (999 % 7 + 1) as f32)]]);
         assert!(!stood.has_movers());
@@ -410,19 +416,19 @@ mod tests {
         stood.learn(&world, &shapes);
         world.instances[1].world[0][3] = 40.0;
         world.moved = vec![1..2];
-        assert_eq!((stood.changes(&world, &shapes), all(&world, &shapes).len()), (vec![], 2));
+        assert_eq!((stood.changes(&world, &shapes, true), all(&world, &shapes).len()), (vec![], 2));
     }
 
     #[test]
     fn what_comes_and_goes_counts_once() {
         let (mut world, shapes, mut stood) = stage();
         world.instances.truncate(2);
-        assert_eq!(stood.changes(&world, &shapes), [ball(20.0)]);
+        assert_eq!(stood.changes(&world, &shapes, true), [ball(20.0)]);
         world.instances[0] = bytemuck::Zeroable::zeroed();
         world.instances.push(thing(30.0));
         world.moved = vec![0..1, 2..3];
-        assert_eq!(stood.changes(&world, &shapes), [ball(0.0), ball(30.0)]);
-        assert_eq!(stood.changes(&world, &shapes), []);
+        assert_eq!(stood.changes(&world, &shapes, true), [ball(0.0), ball(30.0)]);
+        assert_eq!(stood.changes(&world, &shapes, true), []);
     }
 
     #[test]
@@ -431,12 +437,12 @@ mod tests {
         let count = |world: &RenderWorld3D, shapes: &[Shape]| all(world, shapes).len();
         world.moved = vec![0..3];
         world.materials[0].shader_class = horizon_nanite::gpu::CLASS_GLASS;
-        assert_eq!((count(&world, &shapes), stood.changes(&world, &shapes).len()), (3, 6));
+        assert_eq!((count(&world, &shapes), stood.changes(&world, &shapes, true).len()), (3, 6));
         // They are drawn twice as wide.
         shapes[0].ball.radius = 0.1;
         stood.learn(&world, &shapes);
         world.instances[1] = thing(12.0);
-        assert_eq!((count(&world, &shapes), stood.changes(&world, &shapes).len()), (0, 0));
+        assert_eq!((count(&world, &shapes), stood.changes(&world, &shapes, true).len()), (0, 0));
         world.materials[0].shader_class = 0;
         assert_eq!(count(&world, &shapes), 3);
         // Of a pane only the shape counts.
@@ -505,7 +511,7 @@ mod tests {
         let last = RESTLESS + 1;
         for frame in 1..=last {
             world.instances[1] = thing(10.0 + (frame % 5) as f32 * 0.5);
-            stood.changes(&world, &shapes);
+            stood.changes(&world, &shapes, true);
         }
         let before = stood.all(&world, &shapes);
         assert_eq!(before.iter().map(|thing| thing.restless).collect::<Vec<_>>(), [0, 1, 0]);
@@ -518,10 +524,10 @@ mod tests {
         assert_eq!(differences(&before, &now), []);
         world.moved = vec![2..3];
         world.instances[2] = thing(11.5);
-        assert_eq!(next.changes(&world, &shapes), []);
+        assert_eq!(next.changes(&world, &shapes, true), []);
         // Once it stands still it is looked at.
         world.moved.clear();
-        let after: Vec<_> = (0..100).map(|_| next.changes(&world, &shapes)).filter(|balls| !balls.is_empty()).collect();
+        let after: Vec<_> = (0..100).map(|_| next.changes(&world, &shapes, true)).filter(|balls| !balls.is_empty()).collect();
         assert_eq!(after, [[ball(10.0 + (last % 5) as f32 * 0.5), ball(11.5)]]);
     }
 
