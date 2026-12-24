@@ -1237,6 +1237,13 @@ impl SecondaryWindowRegistry {
             .map(SecondaryWindow::id)
     }
 
+    /// The window that shows the view at this address.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn window_with_view(&self, view: usize) -> Option<WindowId> {
+        let mut windows = self.windows.iter().map(|open| &open.window);
+        windows.find(|window| crate::desktop::mac_frame::shows(window, view)).map(|window| window.id())
+    }
+
     pub fn get(&self, id: SecondaryWindowId) -> Option<&SecondaryWindow> {
         self.windows.iter().find(|w| w.id == id && !w.closing)
     }

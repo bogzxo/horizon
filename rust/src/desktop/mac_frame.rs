@@ -21,6 +21,12 @@ fn native(window: &Window) -> Option<Retained<NSWindow>> {
     })
 }
 
+/// Whether `view` is the address of what the window shows, as [`horizon_macos::Asked::Type`] has it.
+pub(crate) fn shows(window: &Window, view: usize) -> bool {
+    let handle = window.window_handle().map(|handle| handle.as_raw());
+    matches!(handle, Ok(RawWindowHandle::AppKit(handle)) if handle.ns_view.addr().get() == view)
+}
+
 /// The phase of the scroll that is being handled, as the system says it. `winit` calls the glide after the fingers
 /// are up a touch like the one before it. None when the event on its way is another one.
 pub(crate) fn scroll_phase() -> Option<ScrollPhase> {

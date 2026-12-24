@@ -3063,6 +3063,13 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
         {
             Ok(window) => {
                 self.desktop.dress_window(&window);
+                #[cfg(target_os = "macos")]
+                {
+                    horizon_macos::text::listen();
+                    if self.engine.config.mode == crate::engine::RunMode::Application {
+                        horizon_macos::text::offer_emoji();
+                    }
+                }
                 window
             }
             Err(e) => {
@@ -3190,6 +3197,15 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
                     self.engine.files_opened(files);
                     self.note_input();
                     self.pacer.request_frame();
+                }
+            }
+            // Typed without a key, which is an input method's word for the rest of the program.
+            #[cfg(target_os = "macos")]
+            HostEvent::Asked(horizon_macos::Asked::Type { view, text }) => {
+                let own = self.window.as_ref().filter(|window| crate::desktop::mac_frame::shows(window, view));
+                let own = own.map(|window| window.id());
+                if let Some(window) = own.or_else(|| self.secondary.window_with_view(view)) {
+                    self.window_event(_events, window, WindowEvent::Ime(winit::event::Ime::Commit(text)));
                 }
             }
             HostEvent::Nudge => {

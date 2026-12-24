@@ -4,8 +4,12 @@
 //! the program on the spot, with no question about unsaved work, and a file opened with the program or dropped on its
 //! icon goes nowhere. `winit` insists on its own delegate, so what is missing is added to that one.
 //!
+//! And [`text`] is for what is typed without a key, such as an emoji out of the system's window for them.
+//!
 //! Elsewhere the crate is empty.
 #![cfg(target_os = "macos")]
+
+pub mod text;
 
 use objc2::{
     MainThreadMarker,
@@ -25,6 +29,8 @@ pub enum Asked {
     Quit,
     /// Files and folders to open, from "Open With", the Dock or `open`.
     Open(Vec<PathBuf>),
+    /// Text for the view at this address, and no key was pressed for it.
+    Type { view: usize, text: String },
 }
 
 type Tell = Box<dyn Fn(Asked) + Send>;
