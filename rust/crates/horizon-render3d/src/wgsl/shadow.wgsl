@@ -10,6 +10,9 @@
 @group(3) @binding(0) var<storage, read> shadow_views: array<GpuShadowView>;
 @group(3) @binding(1) var<storage, read> shadow_table: array<u32>;   // slot + 1 a page, then more, see below
 @group(3) @binding(2) var shadow_atlas: texture_depth_2d;
+/// With 1 the views come from binding 3, the same buffer as a uniform one. `uniform_views` in trial.rs, which then also changes the
+/// line of `shadow_views`.
+const TRIAL_UNIFORM_VIEWS = 0u;
 
 // The views are the sun's levels, then the views of local lights. In a sun level `pages_x` also holds where the
 // table wraps round: bits 0..8 pages a side, 8..16 and 16..24 the column and row of the window's first page.

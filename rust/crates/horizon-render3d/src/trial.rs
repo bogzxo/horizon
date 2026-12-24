@@ -110,6 +110,18 @@ pub static SUN_TILES: Switch = Switch::new(
     0.0,
     "TRIAL_SUN_TILES",
 );
+pub static UNIFORM_VIEWS: Switch = Switch::new(
+    "uniform_views",
+    "How shaders read the views that shadows are drawn from. 0 out of a storage buffer, 1 out of a uniform one, which cards read faster, above all on DX12",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_UNIFORM_VIEWS",
+);
+/// The line of shadow.wgsl for each way, see [`UNIFORM_VIEWS`].
+const VIEW_LINES: [&str; 2] = [
+    "@group(3) @binding(0) var<storage, read> shadow_views: array<GpuShadowView>;",
+    "@group(3) @binding(3) var<uniform> shadow_views: array<GpuShadowView, 267>;",
+];
 pub static PLAIN_TILES: Switch = Switch::new(
     "plain_tiles",
     "1 fills the surfaces of tiles without bricks, wind, bones, painted vertices and materials from three sides by a shorter shader",
@@ -410,7 +422,7 @@ pub static PARTICLE_PAST: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 57] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &WIND_STRENGTH,
+pub static ALL: [&Switch; 58] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &UNIFORM_VIEWS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &WIND_STRENGTH,
     &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &WALK_FRAMES, &SHARP_PAST, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST];
 
 /// Goes up with each change after which shaders have to be compiled again.
@@ -585,6 +597,10 @@ pub(crate) fn text(own: &str) -> Cow<'_, str> {
             text.to_mut().replace_range(from..to, &new);
         }
     }
+    let [stored, uniform] = VIEW_LINES;
+    if UNIFORM_VIEWS.on() && text.contains(stored) {
+        text = Cow::Owned(text.replacen(stored, uniform, 1));
+    }
     text
 }
 
@@ -621,6 +637,21 @@ mod tests {
                 }
             }
             assert!(count > 0, "no shader has {}", switch.constant);
+        }
+    }
+
+    /// Each pass that asks for shadows can do so with both lines, and the uniform buffer has room for all views.
+    #[test]
+    fn views_can_be_read_in_both_ways() {
+        let [stored, uniform] = VIEW_LINES;
+        assert!(uniform.contains(&format!(", {}>", crate::shadow::VIEWS)));
+        let passes: Vec<_> = crate::frame::pass_table().into_iter().filter(|pass| pass.shader.contains(&crate::shaders::SHADOW)).collect();
+        assert!(passes.len() > 5);
+        for pass in passes {
+            let text = pass.shader.join("\n");
+            assert!(text.contains(stored), "{}", pass.entry);
+            check(&text.replacen(stored, uniform, 1)).unwrap_or_else(|why| panic!("{}: {why}", pass.entry));
+            assert!(pass.groups[3].iter().any(|entry| entry.binding == 3), "{} has no place for them", pass.entry);
         }
     }
 

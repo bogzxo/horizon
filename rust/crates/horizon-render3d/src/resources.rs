@@ -194,7 +194,7 @@ impl SceneResources {
             args_template: sized("args template", NODE_ARGS, 16),
             light_masks: sized("light masks", FROXELS.iter().product::<u32>() * (MAX_LIGHTS / 32), 4),
             froxel_view: uniform_buffer(gpu, "froxel view", size_of::<GpuFroxelView>() as u64),
-            shadow_views: sized("shadow views", 1, size_of::<GpuShadowView>()),
+            shadow_views: crate::shadow::views_buffer(gpu),
             shadow_table: sized("shadow page table", 1, 4),
             plants_sway: false,
             finds_plants: false,

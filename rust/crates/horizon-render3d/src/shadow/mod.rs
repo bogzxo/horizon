@@ -55,23 +55,40 @@ pub use self::passes::PASSES;
 
 /// Group 3 of a pass that samples shadows, for the stages it samples them in. Its shader has
 /// [`SHADOW`](crate::shaders::SHADOW) after `COMMON` and `TYPES`.
-pub const fn sample_bindings(stages: ShaderStages) -> [BindGroupLayoutEntry; 3] {
-    [storage(0, stages), storage(1, stages), texture_depth(2, stages)]
+pub const fn sample_bindings(stages: ShaderStages) -> [BindGroupLayoutEntry; 4] {
+    [storage(0, stages), storage(1, stages), texture_depth(2, stages), uniform_views(stages)]
+}
+
+/// The views once more, for the switch `uniform_views`.
+const fn uniform_views(stages: ShaderStages) -> BindGroupLayoutEntry {
+    uniform::<[GpuShadowView; VIEWS]>(3, stages)
+}
+
+/// Room for the views of the sun and of all lamps, with nothing in it. Shaders read it as storage or as a uniform.
+pub(crate) fn views_buffer(gpu: &Gpu) -> wgpu::Buffer {
+    use wgpu::BufferUsages as U;
+    gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("shadow views"),
+        size: (VIEWS * size_of::<GpuShadowView>()) as u64,
+        usage: U::STORAGE | U::UNIFORM | U::COPY_DST | U::COPY_SRC,
+        mapped_at_creation: false,
+    })
 }
 
 /// What belongs into that group. Make it again when `SceneResources::generation` changes.
-pub fn sample_entries(scene: &SceneResources) -> [BindGroupEntry<'_>; 3] {
+pub fn sample_entries(scene: &SceneResources) -> [BindGroupEntry<'_>; 4] {
     [
         BindGroupEntry { binding: 0, resource: scene.shadow_views.as_entire_binding() },
         BindGroupEntry { binding: 1, resource: scene.shadow_table.as_entire_binding() },
         BindGroupEntry { binding: 2, resource: BindingResource::TextureView(&scene.shadow_atlas) },
+        BindGroupEntry { binding: 3, resource: scene.shadow_views.as_entire_binding() },
     ]
 }
 
 /// The sun's levels of one camera, then the views of local lights.
 /// Of the sun: its levels, and the spare table.
 const SUN_VIEWS: usize = LEVELS + 1;
-const VIEWS: usize = SUN_VIEWS + LOCAL_VIEWS;
+pub(crate) const VIEWS: usize = SUN_VIEWS + LOCAL_VIEWS;
 /// Cameras whose sun levels have a place in the page table: four players, and behind them the faces of the light probes and
 /// those of the reflection probes. A view past these has no shadows of the sun.
 pub(crate) const CAMERAS: usize = 6;
@@ -318,7 +335,7 @@ impl Pool {
         let hides = crate::trial::HIDDEN_CASTERS.on();
         let depths = if hides { u64::from(size[0] * size[1]) * HIDE_WORDS } else { 0 };
         scene.shadow_table = words("shadow page table", FIELDS_AT + u64::from(2 * FIELD * plants) + depths);
-        scene.shadow_views = storage_buffer(gpu, "shadow views", (VIEWS * size_of::<GpuShadowView>()) as u64);
+        scene.shadow_views = views_buffer(gpu);
         scene.changed();
         let capacity = scene.capacity.instances;
         let [casters, groups, moves] = caster_lists(gpu, capacity);
