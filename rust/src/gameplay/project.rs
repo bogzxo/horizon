@@ -14,7 +14,7 @@ use std::{
 };
 
 use hidl_compiler::{gameplay::schema, packages::files};
-use horizon_content::{ContentSource, MemorySource};
+use horizon_content::{ContentSource, ContentStore, MemorySource};
 use sha2::{Digest, Sha256};
 
 use super::host::ScriptSource;
@@ -345,30 +345,7 @@ impl ScriptProject {
                     .then(|| ScriptSource::new(name, text))
             })
             .collect();
-        // Those a script can write behind `scenes.`.
-        let is_word = |name: &str| {
-            !name.starts_with(|c: char| c.is_ascii_digit()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
-        };
-        let mut scenes: Vec<(String, String)> = Vec::new();
-        for path in names.iter().filter(|path| !left_out(path)) {
-            let file = path.rsplit('/').next().unwrap_or(path);
-            if let Some(name) = file.strip_suffix(".scene.hor").filter(|name| !name.is_empty() && is_word(name))
-                && !scenes.iter().any(|(existing, _)| existing == name)
-            {
-                scenes.push((name.to_owned(), path.clone()));
-            }
-        }
-        let mut prefabs: Vec<(String, String)> = Vec::new();
-        for name in names.iter().filter(|n| n.ends_with(".prefab.hor")) {
-            let stem = name
-                .rsplit('/')
-                .next()
-                .and_then(|file| file.strip_suffix(".prefab.hor"))
-                .unwrap_or(name);
-            if !prefabs.iter().any(|(existing, _)| existing == stem) {
-                prefabs.push((stem.to_owned(), name.clone()));
-            }
-        }
+        let (scenes, prefabs) = documents(&names);
         let read = |name: &str| String::from_utf8(files.read(name).ok()?).ok();
         let is_document = |name: &&String| name.ends_with(".scene.hor") || name.ends_with(".prefab.hor");
         let documents = names.iter().filter(|name| !left_out(name)).filter(is_document);
@@ -387,6 +364,50 @@ impl ScriptProject {
             saves: None,
         }
     }
+}
+
+/// Name and file of a document of the project.
+pub(super) type Named = (String, String);
+
+/// The scenes a script can write behind `scenes.` and the prefabs it finds behind `prefabs.`.
+fn documents(names: &[String]) -> (Vec<Named>, Vec<Named>) {
+    let left_out = |path: &str| path.split('/').any(files::is_left_out);
+    let is_word = |name: &str| {
+        !name.starts_with(|c: char| c.is_ascii_digit()) && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    };
+    let mut scenes: Vec<(String, String)> = Vec::new();
+    for path in names.iter().filter(|path| !left_out(path)) {
+        let file = path.rsplit('/').next().unwrap_or(path);
+        if let Some(name) = file.strip_suffix(".scene.hor").filter(|name| !name.is_empty() && is_word(name))
+            && !scenes.iter().any(|(existing, _)| existing == name)
+        {
+            scenes.push((name.to_owned(), path.clone()));
+        }
+    }
+    let mut prefabs: Vec<(String, String)> = Vec::new();
+    for name in names.iter().filter(|n| n.ends_with(".prefab.hor")) {
+        let stem = name
+            .rsplit('/')
+            .next()
+            .and_then(|file| file.strip_suffix(".prefab.hor"))
+            .unwrap_or(name);
+        if !prefabs.iter().any(|(existing, _)| existing == stem) {
+            prefabs.push((stem.to_owned(), name.clone()));
+        }
+    }
+    (scenes, prefabs)
+}
+
+/// The scenes and prefabs that a store has now, which a game that is being worked on can get while it runs.
+pub(super) fn documents_in(store: &ContentStore) -> (Vec<Named>, Vec<Named>) {
+    let (mut names, mut folders) = (Vec::new(), vec![String::new()]);
+    while let Some(folder) = folders.pop() {
+        names.extend(store.enumerate_files(&folder, "*.hor", false).into_iter().map(|path| path.replace('\\', "/")));
+        let inner = store.enumerate_dirs(&folder).into_iter().map(|path| path.replace('\\', "/"));
+        folders.extend(inner.filter(|path| !files::is_left_out(path.rsplit('/').next().unwrap_or(path))));
+    }
+    names.sort();
+    documents(&names)
 }
 
 #[cfg(test)]

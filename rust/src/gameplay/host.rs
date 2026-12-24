@@ -769,6 +769,27 @@ pub(super) struct Rules {
     scenes: Vec<(String, String)>,
 }
 
+/// Adds the documents that aren't known yet. One that was deleted keeps its name until the game starts again, as the
+/// scripts that run may still use it.
+fn add_named(known: &mut Vec<(String, String)>, found: Vec<(String, String)>) {
+    for (name, path) in found {
+        if known.iter().all(|(known, _)| *known != name) {
+            known.push((name, path));
+        }
+    }
+}
+
+/// `prefabs.guest` is the file of the prefab. A name with capitals has a second one without.
+fn name_prefabs(heap: &mut Heap, table: Handle<Object>, prefabs: &[(String, String)]) -> Result<(), Trap> {
+    let small = prefabs.iter().map(|(name, path)| (name.to_ascii_lowercase(), path));
+    for (name, path) in prefabs.iter().map(|(name, path)| (name.clone(), path)).chain(small) {
+        if heap.object(table)?.get(&name).is_none() {
+            heap.set_field(table, &name, Value::Text(path.as_str().into()))?;
+        }
+    }
+    Ok(())
+}
+
 impl Rules {
     pub fn of(project: &ScriptProject) -> Self {
         let manifest = Module { path: "project.hor", source: &project.manifest };
@@ -1225,13 +1246,7 @@ impl GameplayHost {
         #[cfg(not(feature = "effects"))]
         let _ = presets;
         let table = heap.alloc_object()?;
-        for (name, path) in prefabs {
-            heap.set_field(table, name, Value::Text(path.as_str().into()))?;
-            let lower = name.to_ascii_lowercase();
-            if lower != *name && heap.object(table)?.get(&lower).is_none() {
-                heap.set_field(table, &lower, Value::Text(path.as_str().into()))?;
-            }
-        }
+        name_prefabs(heap, table, prefabs)?;
         close(heap, table, "prefabs")?;
         close(heap, scenes, "scenes")?;
         heap.set_field(anchor, "prefabs", Value::Object(table))?;
@@ -4040,6 +4055,7 @@ impl GameplayHost {
             self.reload_later(edits);
             return Ok(ReloadReport::default());
         }
+        let new_prefabs = self.look_for_documents();
         let mut sources = self.sources.clone();
         for edit in edits {
             match sources.iter_mut().find(|s| s.path == edit.path) {
@@ -4095,6 +4111,10 @@ impl GameplayHost {
         let nothing = Catalog { behaviours: Vec::new(), components: Vec::new() };
         let catalog = std::mem::replace(&mut self.catalog, nothing);
         self.take_sources(sources);
+        let heap = self.vm.heap_mut();
+        if let Some(Value::Object(table)) = heap.object(self.globals.anchor)?.get("prefabs").cloned() {
+            name_prefabs(heap, table, &new_prefabs)?;
+        }
         self.refresh_hooks();
         for missed in self.stops.aside(&mut self.vm).catch_up_all(&before)? {
             let said = hidl_debug::describe_missed(self.vm.program(), &missed);
@@ -4126,6 +4146,14 @@ impl GameplayHost {
         self.touched.forget();
         self.vm.finish_tick()?;
         Ok(report)
+    }
+
+    /// Finds the scenes and prefabs that were made since the game started. Gives the prefabs there are.
+    fn look_for_documents(&mut self) -> Vec<(String, String)> {
+        let Some(assets) = &self.assets else { return Vec::new() };
+        let (scenes, prefabs) = super::project::documents_in(assets.assets().store());
+        add_named(&mut self.rules.scenes, scenes);
+        prefabs
     }
 
     fn forget_olds(&mut self) {

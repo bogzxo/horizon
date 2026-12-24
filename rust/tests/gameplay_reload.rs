@@ -1,8 +1,12 @@
 //! Scripts that are saved while their game runs. What the game holds stays, and what the new text adds is there.
 #![cfg(feature = "scripting")]
 
+use std::{fs, sync::Arc};
+
 use horizon::{
-    gameplay::{GameplayHost, ScriptBinding, ScriptSource, TickInput},
+    assets2d::{Assets2D, SceneAssets},
+    content::{ContentStore, DiskSource},
+    gameplay::{DirFiles, GameplayHost, ScriptBinding, ScriptProject, ScriptSource, TickInput},
     hidl::Value,
     scene::{EntityId, World},
 };
@@ -344,4 +348,56 @@ fn every_game_throws_its_dice_differently_and_a_rewound_one_the_same_way() {
     assert_ne!(throws(&mut dice("")), first, "in a new game");
     let known = throws(&mut dice("random.seed(7);"));
     assert_eq!(throws(&mut dice("random.seed(7);")), known, "with a seed of its own");
+}
+
+/// A scene and a prefab that somebody makes while the game runs are there for the scripts that are saved after that.
+#[test]
+fn documents_made_while_the_game_runs_are_known() {
+    let root = std::env::temp_dir().join(format!("horizon-new-documents-{}", std::process::id()));
+    let write = |path: &str, text: &str| {
+        fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
+        fs::write(root.join(path), text).unwrap();
+    };
+    let script = |tick: &str| format!("behaviour Guide {{ var n = 0; on fixed_tick(dt) {{ n += 1; {tick} }} }}");
+    write("project.hor", "project { name: \"New\", namespace: New, version: 1.0.0, typing: strict }");
+    write("scenes/first.scene.hor", "scene 2d\nentity Hero { Guide guide { } }\n");
+    write("prefabs/Guest.prefab.hor", "prefab 2d\nentity Guest { }\n");
+    write("scripts/Guide.hor", &script("if n == 1 { spawn(prefabs.guest, at: vec2(1, 2)); }"));
+
+    let store = ContentStore::new(Arc::new(DiskSource::with_root(&root)));
+    let assets = SceneAssets::new(&Assets2D::new(Arc::new(store)), "new documents");
+    let mut host = GameplayHost::for_project(ScriptProject::scan(&DirFiles(root.clone())), Some(assets.clone())).unwrap();
+    host.record_history(64);
+    let mut world = World::new();
+    assets.scene_spec("scenes/first.scene.hor").unwrap().apply(&mut world, host.registry());
+    world.initialize_all();
+    let step = |host: &mut GameplayHost, world: &mut World| host.step(world, DT, &TickInput::default()).map_err(|e| e.to_string());
+    let save = |host: &mut GameplayHost, world: &mut World, text: &str| {
+        host.reload_scripts(world, &[ScriptSource::new("scripts/Guide.hor", text)]).map(drop).map_err(|e| e.to_string())
+    };
+    for _ in 0..3 {
+        step(&mut host, &mut world).unwrap();
+    }
+    assert!(world.find("Guest").is_some());
+
+    write("scenes/deep/cave.scene.hor", "scene 2d\nentity Rock { }\n");
+    write("prefabs/Bat.prefab.hor", "prefab 2d\nentity Bat { }\n");
+    write("build/old.scene.hor", "scene 2d\n");
+    let new = script("if n == 6 { spawn(prefabs.bat, at: vec2(1, 2)); change_scene(scenes.cave); }");
+    save(&mut host, &mut world, &new).unwrap();
+    for round in 0..2 {
+        while host.tick() < 6 {
+            step(&mut host, &mut world).unwrap();
+        }
+        assert!(world.find("Bat").is_some(), "round {round}");
+        assert_eq!(host.take_scene().map(|change| change.path).as_deref(), Some("scenes/deep/cave.scene.hor"));
+        // The scripts of that moment are the ones before, and saving them makes all of it known again.
+        host.rewind_to_tick(&mut world, 2).unwrap();
+        save(&mut host, &mut world, &format!("{new} // {round}")).unwrap();
+    }
+    // What a build made is none of the project.
+    save(&mut host, &mut world, &script("if n == 3 { change_scene(scenes.old); }")).unwrap();
+    let fault = step(&mut host, &mut world).unwrap_err();
+    assert!(fault.contains("scenes has no member 'old'"), "{fault}");
+    fs::remove_dir_all(&root).unwrap();
 }
