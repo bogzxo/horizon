@@ -83,6 +83,8 @@ pub const PASSES: &[PassDesc] = &[
         shader: SHADE_SHADER,
         groups: &[&[uniform::<GpuView>(0, C), texture_uint(1, C), written(6, MOTION_FORMAT), texture_depth(9, C)], GEOMETRY_GROUP],
     },
+    // Only made with `trial::PLAIN_TILES`.
+    shade_pass("cs_shade_plain", SHADE_SHADER),
 ];
 
 /// Where [`PASSES`] holds each entry point.
@@ -90,6 +92,9 @@ const CLASSIFY_PASS: usize = 0;
 const SHADE_PASS: usize = 1;
 const GROUND_PASS: usize = 6;
 const MOTION_PASS: usize = 7;
+const PLAIN_PASS: usize = 8;
+/// `PLAIN_TILES` in classify.wgsl, a list beside those of the classes.
+const PLAIN_TILES: u32 = 8;
 /// Classes that have a shader here.
 const SHADED: [u32; MOTION_PASS - SHADE_PASS] =
     [CLASS_STANDARD, CLASS_PROTOTYPE, CLASS_CLEARCOAT, CLASS_UNLIT, CLASS_FOLIAGE, CLASS_GROUND];
@@ -257,8 +262,11 @@ impl Material {
         };
         let (classify, shade) = (module("classify.wgsl", CLASSIFY_PASS), module("shade.wgsl", SHADE_PASS));
         let ground = module("ground.wgsl", GROUND_PASS);
-        let stages = at_once(PASSES.len(), |at| match at {
+        let plain = ("PLAIN", 1.0);
+        let count = if crate::trial::PLAIN_TILES.on() { PASSES.len() } else { PLAIN_PASS };
+        let stages = at_once(count, |at| match at {
             CLASSIFY_PASS => Stage::new(gpu, &PASSES[at], &classify, &[]),
+            PLAIN_PASS => Stage::new(gpu, &PASSES[at], &shade, &[("FIXED_SUN", f64::from(u8::from(sun))), plain]),
             _ => Stage::new(gpu, &PASSES[at], if at == GROUND_PASS { &ground } else { &shade }, &[("FIXED_SUN", f64::from(u8::from(sun)))]),
         });
         Self {
@@ -396,6 +404,10 @@ impl Material {
         for (at, class) in SHADED.into_iter().enumerate() {
             pass.set_pipeline(&self.stages[SHADE_PASS + at].pipeline);
             pass.dispatch_workgroups_indirect(&self.tiles.buffer, u64::from(class) * 16);
+        }
+        if let Some(plain) = self.stages.get(PLAIN_PASS) {
+            pass.set_pipeline(&plain.pipeline);
+            pass.dispatch_workgroups_indirect(&self.tiles.buffer, u64::from(PLAIN_TILES) * 16);
         }
     }
 

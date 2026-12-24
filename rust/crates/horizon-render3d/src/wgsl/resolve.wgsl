@@ -205,7 +205,7 @@ fn surface_of(h: Hit) -> Surface {
     s.color = select(unpack4x8unorm(tint), vec4<f32>(1.0), tint == 0u);
     let words = attribute_words(h.cluster);
     let bits = headers[h.cluster].layout_bits;
-    if words - ((bits / CLUSTER_SWAYS) & 1u) - ((bits / CLUSTER_BONES) & 1u) * 2u > 2u {
+    if !PLAIN && words - ((bits / CLUSTER_SWAYS) & 1u) - ((bits / CLUSTER_BONES) & 1u) * 2u > 2u {
         let at = attributes_at(h.cluster, h.data) + 2u;
         let corners = select(v, vec3<u32>(look), bricks);
         s.color *= unpack4x8unorm(geometry_heap[at + corners.x * words]) * l.value.x + unpack4x8unorm(geometry_heap[at + corners.y * words]) * l.value.y

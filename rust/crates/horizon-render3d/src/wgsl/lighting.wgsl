@@ -1,7 +1,7 @@
 // lighting.wgsl: deferred lighting (plan section 7.1). One triangle covers the view and adds to the emissive light that
 // is in the HDR image already, so nothing has to read and write that image at once. The depth test leaves out the sky.
-// Put it after common.wgsl, types.wgsl, volumes.wgsl, shadow.wgsl, froxels.wgsl, brdf.wgsl and the sky's light.wgsl.
-struct LightingInputs { gi: u32, capture: u32, tile_lamps: u32, pad: u32 }   // capture is 1 for a face of a cube, 2 for one of a light probe
+// Put it after common.wgsl, types.wgsl, volumes.wgsl, shadow.wgsl, froxels.wgsl, brdf.wgsl and the sky's light.wgsl and kind.wgsl.
+struct LightingInputs { gi: u32, capture: u32, tile_lamps: u32, lights: u32 }   // capture is 1 for a face of a cube, 2 for one of a light probe
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> environment: GpuEnvironment;
 @group(0) @binding(2) var<uniform> froxel: GpuFroxelView;
@@ -15,7 +15,7 @@ struct LightingInputs { gi: u32, capture: u32, tile_lamps: u32, pad: u32 }   // 
 @group(0) @binding(10) var reflection_map: texture_2d<f32>;
 @group(0) @binding(13) var shadow_bits: texture_2d<u32>;             // see shadow_bits.wgsl
 @group(0) @binding(14) var<uniform> probe_volumes: ProbeVolumes;
-@group(0) @binding(15) var<storage, read> tile_lamps: array<u32>;    // the same, for 8 x 8 pixels each
+@group(0) @binding(15) var<storage, read> tile_lamps: array<u32>;    // the same, for 8 x 8 pixels each, and what kind.wgsl says of them
 @group(1) @binding(0) var<storage, read> lights: array<GpuLight>;
 @group(1) @binding(1) var<storage, read> light_masks: array<u32>;
 @group(1) @binding(2) var brdf_table: texture_2d<f32>;
@@ -33,6 +33,8 @@ const BRIGHTEST = 60000.0;
 const TRIAL_TILE_LAMPS = 0u;
 /// Whether the shadow on the other side of a leaf has three reads of its edge in place of sixteen, `leaf_light` there.
 const TRIAL_LEAF_LIGHT = 0u;
+/// The tiles that this pipeline lights, with `light_kinds` there.
+override LIGHT_KIND: u32 = 4u;
 
 @vertex
 fn vs_lighting(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
@@ -66,9 +68,11 @@ fn point_at(pixel: vec2<u32>) -> Point {
     let color = roots * roots;
     let n_v = clamp(dot(n, p.to_eye), 1.0e-3, 1.0);
     let table = textureSampleLevel(brdf_table, linear, table_place(n_v, p.roughness), 0.0).xy;
-    let coat_table = textureSampleLevel(brdf_table, linear, table_place(n_v, p.coat_roughness), 0.0).xy;
-    let leaf = (packed & 15u) == CLASS_FOLIAGE;
-    p.lit = lit_of(n, p.to_eye, color.rgb, color.a, p.roughness, select(params.z, 0.0, leaf), p.coat_roughness, table, coat_table);
+    var coat_table = vec2<f32>(1.0, 0.0);
+    let layers = LIGHT_KIND >= KIND_LAYERS;
+    if layers { coat_table = textureSampleLevel(brdf_table, linear, table_place(n_v, p.coat_roughness), 0.0).xy; }
+    let leaf = layers && (packed & 15u) == CLASS_FOLIAGE;
+    p.lit = lit_of(n, p.to_eye, color.rgb, color.a, p.roughness, select(params.z, 0.0, leaf || !layers), p.coat_roughness, table, coat_table);
     // A leaf gives no more than it gets, so what comes through is at most what it doesn't send back.
     if leaf {
         p.through = min(color.rgb * params.z, 1.0 - color.rgb) * (1.0 - color.a);
@@ -146,6 +150,11 @@ fn seen_around(pixel: vec2<u32>, middle: f32) -> Seen {
     }
     return seen;
 }
+/// What a pixel says of itself. That is the same as around it where no shadow has an edge.
+fn seen_alone(pixel: vec2<u32>) -> Seen {
+    let bits = textureLoad(shadow_bits, pixel, 0);
+    return Seen(Count(vec4<u32>(bits.x, 0u, 0u, 0u), 0u), Count(vec4<u32>(bits.y, 0u, 0u, 0u), 0u), 1.0);
+}
 fn count_of(count: Count, slot: u32) -> u32 {
     return dot((count.low >> vec4<u32>(slot)) & vec4<u32>(1u), vec4<u32>(1u, 2u, 4u, 8u)) + (((count.all >> slot) & 1u) << 4u);
 }
@@ -186,7 +195,7 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
         if open > 0.0 { sum += answer(p.lit, to_sun, spread) * sky_light.sun * open; }
         // The other side of a leaf has a shadow of its own, and no pixel holds its bit.
         let behind = -dot(p.lit.normal, to_sun);
-        if behind > 0.0 && any(p.through > vec3<f32>(0.0)) {
+        if LIGHT_KIND >= KIND_LAYERS && behind > 0.0 && any(p.through > vec3<f32>(0.0)) {
             var lit = 1.0;
             if (environment.flags & SUN_SHADOWS) != 0u {
                 lit = sun_behind(p, noise);
@@ -195,7 +204,7 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
         }
     }
     let words = (froxel.light_count + 31u) / 32u;
-    if words == 0u { return sum; }
+    if words == 0u || LIGHT_KIND == KIND_SUN { return sum; }
     let by_tile = TRIAL_TILE_LAMPS != 0u && inputs.tile_lamps != 0u;
     var first = 0u;
     if by_tile {
@@ -219,7 +228,7 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
             let own = select(1.0, 1.0 - far, ((given >> (i & 31u)) & 1u) != 0u);
             let slot = lamp_slots[i];
             let to_light = lights[i].position - p.position;
-            if any(p.through > vec3<f32>(0.0)) && dot(p.lit.normal, to_light) < 0.0 {
+            if LIGHT_KIND >= KIND_LAYERS && any(p.through > vec3<f32>(0.0)) && dot(p.lit.normal, to_light) < 0.0 {
                 let part = arriving(lights[i], to_light) * own;
                 if part <= 0.0 { continue; }
                 var lit = 1.0;
@@ -320,9 +329,16 @@ fn is_shade_of_lamp(position: vec3<f32>) -> bool {
 @fragment
 fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let pixel = vec2<u32>(at.xy);
+    if LIGHT_KIND != KIND_ANY {
+        let tiles = (textureDimensions(depth) + 7u) / 8u;
+        let tile = pixel.y / 8u * tiles.x + pixel.x / 8u;
+        if tile_lamps[arrayLength(&tile_lamps) - tiles.x * tiles.y + tile] != LIGHT_KIND { discard; }
+    }
     let p = point_at(pixel);
     let kept = select(1.0, 0.0, inputs.capture == 2u && is_shade_of_lamp(p.position));
     if p.unlit { return vec4<f32>(0.0, 0.0, 0.0, kept); }
-    let light = direct(p, pixel, shadow_noise(pixel, 0u), seen_around(pixel, textureLoad(depth, pixel, 0))) + ambient(p, at.xy * view.viewport.zw);
+    var seen: Seen;
+    if LIGHT_KIND < KIND_EDGES { seen = seen_alone(pixel); } else { seen = seen_around(pixel, textureLoad(depth, pixel, 0)); }
+    let light = direct(p, pixel, shadow_noise(pixel, 0u), seen) + ambient(p, at.xy * view.viewport.zw);
     return vec4<f32>(min(light, vec3<f32>(BRIGHTEST)), kept);
 }
