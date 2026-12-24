@@ -510,7 +510,9 @@ impl Presenter {
                 && let Ok(mut slot) = report.lock()
                 && slot.is_none()
             {
-                *slot = Some(format!("{reason:?}: {message}"));
+                let reason = format!("{reason:?}: {message}");
+                crate::core::log_warning!("The graphics device was lost, a new one is made. {reason}");
+                *slot = Some(reason);
                 drop(slot);
                 // A shared secondary may detect the loss while the primary
                 // application is idle. Recovery runs on the host event loop.
@@ -519,6 +521,13 @@ impl Presenter {
                 }
             }
         });
+        let (errors, gone) = (ReportedErrors::default(), Arc::downgrade(&lost));
+        gpu.device.on_uncaptured_error(Arc::new(move |error| {
+            let gone = gone.upgrade().is_none_or(|lost| lost.lock().is_ok_and(|reason| reason.is_some()));
+            if let Some(line) = errors.line(gone, &error) {
+                crate::core::log_error!("{line}");
+            }
+        }));
         let mut presenter = Self::configure(instance, surface, gpu, window, vsync, lost)?;
         if enabled {
             presenter.probe = Some(gpu_probe::Probe::new(&presenter.gpu, true));
@@ -698,6 +707,16 @@ impl Presenter {
     /// Why the device was lost, once it has been. Nothing can be drawn after.
     pub fn device_lost(&self) -> Option<String> {
         self.lost.lock().ok()?.clone()
+    }
+    /// Why the surface gave no picture. wgpu calls every error at this place one of validation, so also a device that the
+    /// driver has just taken away. A device that was destroyed says so once its last work is done.
+    fn refused(&self) -> RunError {
+        let wait = wgpu::PollType::Wait { submission_index: None, timeout: Some(Duration::from_secs(2)) };
+        let lost = self.device_lost().or_else(|| {
+            crate::graphics::poll(&self.gpu.device, wait);
+            self.device_lost()
+        });
+        lost.map_or(RunError::Validation, RunError::DeviceLost)
     }
     /// Waits for pictures being read back, so a file is on disk before leaving.
     /// Drain native readbacks with a bounded wait. Browser callbacks complete asynchronously.
@@ -1043,7 +1062,7 @@ impl Presenter {
                     self.recovery.lose(self.detached);
                     return Ok(false);
                 }
-                Status::Validation => return Err(RunError::Validation),
+                Status::Validation => return Err(self.refused()),
             };
             (Some(surface_frame), suboptimal)
         } else {
@@ -2113,6 +2132,98 @@ impl HostEvent {
     }
 }
 
+/// What a program with a window says about errors of its graphics device. wgpu's own answer is a panic, which takes
+/// everything unsaved with it, and a device that goes away causes such errors by itself: what is still made from it is
+/// invalid.
+#[derive(Default)]
+struct ReportedErrors(std::sync::atomic::AtomicU32);
+
+impl ReportedErrors {
+    /// An error of one frame mostly comes back in every other.
+    const MOST: u32 = 8;
+
+    /// What to log, if anything. `gone` is a device that is known to be lost or replaced.
+    fn line(&self, gone: bool, error: &dyn std::fmt::Display) -> Option<String> {
+        if gone {
+            return None;
+        }
+        let before = self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let more = if before + 1 == Self::MOST { " More of them are not logged." } else { "" };
+        (before < Self::MOST).then(|| format!("The graphics device refused something: {error}{more}"))
+    }
+}
+
+/// Asks again for a graphics device after the last one was lost. While a driver restarts, or a computer wakes up, there
+/// may be no card for some seconds, and a program that ended then would take everything unsaved with it.
+#[derive(Default)]
+struct NextDevice {
+    tries: u32,
+    at: Option<Instant>,
+    /// The card of the lost device and the way to it.
+    before: Option<Card>,
+    trial: LostDeviceTrial,
+}
+
+/// A graphics card by its numbers, and the way to it.
+type Card = (wgpu::Backend, u32, u32);
+
+fn card_of(gpu: &GraphicsDevice) -> Card {
+    let info = gpu.adapter.get_info();
+    (info.backend, info.vendor, info.device)
+}
+
+/// `HORIZON_LOSE_DEVICE=8x3` destroys the graphics device after eight seconds and lets the first three tries to get
+/// another fail, as while a driver restarts. For trying out any program, a game or Hex.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct LostDeviceTrial {
+    after: Option<f64>,
+    failing: u32,
+}
+
+impl LostDeviceTrial {
+    fn parse(text: &str) -> Option<Self> {
+        let (after, failing) = text.split_once('x').unwrap_or((text, "0"));
+        let after = after.parse().ok().filter(|after: &f64| *after >= 0.0)?;
+        Some(Self { after: Some(after), failing: failing.parse().ok()? })
+    }
+
+    /// Whether the device has to go now. That happens once.
+    fn is_due(&mut self, seconds: f64) -> bool {
+        self.after.take_if(|after| *after <= seconds).is_some()
+    }
+}
+
+impl NextDevice {
+    fn from_env() -> Self {
+        let trial = std::env::var("HORIZON_LOSE_DEVICE").ok().and_then(|text| LostDeviceTrial::parse(&text));
+        Self { trial: trial.unwrap_or_default(), ..Self::default() }
+    }
+
+    /// Whether a device on this card will do. While the driver of the old one restarts there may be only another card or
+    /// none but the processor, and whoever took that would stay on it. After 16 seconds the old one is gone for good.
+    fn accepts(&self, card: Card) -> bool {
+        self.tries >= 10 || self.before.is_none_or(|before| before == card)
+    }
+
+    /// There is a device again. Returns how many tries came to nothing.
+    fn found(&mut self) -> u32 {
+        (self.at, self.before) = (None, None);
+        std::mem::take(&mut self.tries)
+    }
+
+    /// The first tries come soon, later ones every two seconds, for as long as the window is open.
+    fn failed(&mut self, now: Instant) {
+        let wait = Duration::from_millis(250) * 2u32.pow(self.tries.min(3));
+        self.tries = self.tries.saturating_add(1);
+        self.at = Some(now + wait);
+    }
+
+    /// Whether it is time for the next try, which then counts as made.
+    fn is_due(&mut self, now: Instant) -> bool {
+        self.at.take_if(|at| *at <= now).is_some()
+    }
+}
+
 /// Native host resource for requesting a controlled graphics restart. A clone
 /// refers only to the device that was current when the resource was obtained.
 /// No driver reset or device destruction is requested.
@@ -2252,6 +2363,7 @@ struct Host<S> {
     scene: Option<S>,
     window: Option<Arc<Window>>,
     presenter: Option<Presenter>,
+    next_device: NextDevice,
     last: Option<Instant>,
     error: Option<RunError>,
     occluded: bool,
@@ -2328,6 +2440,7 @@ impl GameEngine {
             scene: Some(scene),
             window: None,
             presenter: None,
+            next_device: NextDevice::from_env(),
             last: None,
             error: None,
             occluded: false,
@@ -2401,9 +2514,19 @@ impl<S: Scene> Host<S> {
         event_loop.exit();
     }
     fn ready(&mut self, event_loop: &ActiveEventLoop, result: Result<Presenter, RunError>) {
+        let result = result.and_then(|presenter| {
+            if self.next_device.accepts(card_of(&presenter.gpu)) {
+                return Ok(presenter);
+            }
+            Err(RunError::DeviceLost("its card isn't back yet".into()))
+        });
         match result {
             Ok(mut presenter) => {
                 StartupTrace::mark("graphics ready");
+                let tries = self.next_device.found();
+                if tries > 0 {
+                    crate::core::log_info!("The graphics device is back after {} tries.", tries + 1);
+                }
                 presenter.set_diagnostics(Some(Arc::clone(&self.engine.diagnostics)));
                 if let Some(window) = self.window.clone() {
                     // Once per window: a presenter made after a lost device is the same window.
@@ -2458,6 +2581,13 @@ impl<S: Scene> Host<S> {
                     .secondary
                     .drain_queue(event_loop, &self.secondary_queue);
                 self.redraw();
+            }
+            // Without a scene to start the program was running already, and goes on as soon as there is a device.
+            Err(error) if self.scene.is_none() => {
+                if self.next_device.tries == 0 {
+                    crate::core::log_warning!("There is no graphics device for now, asking again: {error}");
+                }
+                self.next_device.failed(Instant::now());
             }
             Err(error) => self.fail(event_loop, error),
         }
@@ -2539,8 +2669,15 @@ impl<S: Scene> Host<S> {
     /// The device was lost. Its surface and pipeline went with it, the scenes and
     /// their worlds did not, so they carry on over a new presenter.
     fn recover(&mut self, events: &ActiveEventLoop) {
-        self.presenter = None;
+        if let Some(lost) = self.presenter.take() {
+            self.next_device.before = Some(card_of(&lost.gpu));
+        }
         self.last = None;
+        if self.next_device.trial.failing > 0 {
+            self.next_device.trial.failing -= 1;
+            self.ready(events, Err(RunError::DeviceLost("HORIZON_LOSE_DEVICE wants it so".into())));
+            return;
+        }
         if let Some(window) = self.window.clone() {
             self.create_presenter(events, window);
         }
@@ -2653,6 +2790,10 @@ impl<S: Scene> Host<S> {
         }
         self.drain_desktop_commands();
         let p = self.presenter.as_mut().unwrap();
+        if self.next_device.trial.is_due(event_clock()) {
+            crate::core::log_warning!("HORIZON_LOSE_DEVICE destroys the graphics device");
+            p.gpu.device.destroy();
+        }
         p.publish_color(&mut self.engine, &self.pacer);
         // A translucent backdrop clears to transparent, an opaque window to the scene's colour.
         self.engine.clear_override =
@@ -3103,6 +3244,10 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
             }
         }
         let now = Instant::now();
+        if self.next_device.is_due(now) {
+            self.recover(events);
+        }
+        due = due.into_iter().chain(self.next_device.at).min();
         self.pacer.sync_policy(&self.engine);
         let hidden = self.hidden();
         if let Some(p) = &mut self.presenter {
@@ -3428,6 +3573,58 @@ mod pacing_tests {
             engine.resources.remove::<TitleBarDragArea>();
             assert_eq!(click(&mut engine, 400., 12.), None);
         }
+    }
+
+    #[test]
+    fn errors_of_a_lost_device_are_not_logged_and_others_not_forever() {
+        let errors = ReportedErrors::default();
+        assert_eq!(errors.line(true, &"invalid texture"), None);
+        let lines: Vec<_> = (0..20).filter_map(|_| errors.line(false, &"out of memory")).collect();
+        assert_eq!(lines.len(), 8);
+        assert!(lines[0].ends_with("out of memory") && lines[7].ends_with("not logged."));
+    }
+
+    #[test]
+    fn a_device_is_asked_for_until_there_is_one() {
+        let start = Instant::now();
+        let mut next = NextDevice::default();
+        assert!(!next.is_due(start + Duration::from_secs(9)), "nothing was lost");
+        let mut now = start;
+        for wait in [250, 500, 1000, 2000, 2000, 2000] {
+            next.failed(now);
+            now += Duration::from_millis(wait);
+            assert!(!next.is_due(now - Duration::from_millis(1)));
+            assert!(next.is_due(now) && !next.is_due(now), "one try each time");
+        }
+        assert_eq!((next.found(), next.tries, next.at), (6, 0, None));
+        next.failed(now);
+        assert!(next.is_due(now + Duration::from_millis(250)), "the next loss begins from the start");
+    }
+
+    #[test]
+    fn the_card_of_before_is_waited_for_but_not_forever() {
+        let (card, other_way) = ((wgpu::Backend::Dx12, 0x10de, 1), (wgpu::Backend::Vulkan, 0x10de, 1));
+        let mut next = NextDevice::default();
+        assert!(next.accepts(card), "a start takes what there is");
+        next.before = Some(card);
+        assert!(next.accepts(card) && !next.accepts(other_way) && !next.accepts((wgpu::Backend::Dx12, 0x1414, 0x8c)));
+        for _ in 0..10 {
+            assert!(!next.accepts(other_way));
+            next.failed(Instant::now());
+        }
+        assert!(next.accepts(other_way));
+        next.found();
+        assert_eq!(next.before, None);
+    }
+
+    #[test]
+    fn a_device_can_be_lost_on_purpose() {
+        let trial = |after, failing| Some(LostDeviceTrial { after: Some(after), failing });
+        assert_eq!(LostDeviceTrial::parse("8"), trial(8.0, 0));
+        assert_eq!(LostDeviceTrial::parse("0.5x3"), trial(0.5, 3));
+        assert_eq!([LostDeviceTrial::parse("x3"), LostDeviceTrial::parse("-1"), LostDeviceTrial::parse("8x")], [None; 3]);
+        let mut trial = trial(8.0, 0).unwrap();
+        assert!(!trial.is_due(7.9) && trial.is_due(8.1) && !trial.is_due(9.0));
     }
 
     #[test]

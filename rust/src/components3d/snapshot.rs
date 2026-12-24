@@ -23,6 +23,8 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     }
     components!(
         "nanite-mesh-3d": NaniteMesh3D,
+        "animator-3d": Animator3D,
+        "bone-attachment-3d": BoneAttachment3D,
         "prototype-block-3d": PrototypeBlock3D,
         "material-3d": Material3D,
         "directional-light-3d": DirectionalLight3D,
@@ -43,6 +45,8 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "audio-listener-3d": AudioListener3D,
     );
     codecs.host_resource::<MeshShapes3D>();
+    codecs.host_resource::<Rigs3D>();
+    codecs.host_resource::<AnimationEnds3D>();
     let seen = Rc::new(RefCell::new(ShapeRegistry::default()));
     let known = seen.clone();
     codecs.resource(

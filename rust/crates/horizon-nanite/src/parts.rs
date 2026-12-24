@@ -67,7 +67,7 @@ pub fn place(whole: &mut GpuInstance, at: u32, error: f32, parts: &[Part], out: 
             flags: whole.flags & kept | part.flags | mirrored | INSTANCE_PART,
             // A finer whole asks for finer parts too: its scale is larger than what the matrix stretches by.
             max_scale: whole.max_scale * largest_scale(&part.place),
-            prev_max_scale: whole.prev_max_scale * largest_scale(&part.place),
+            pose: 0,
             user: at,
             ..*whole
         }
@@ -112,7 +112,7 @@ mod tests {
             flags: INSTANCE_VISIBLE | INSTANCE_NO_HOLES,
             entity: 9,
             max_scale: 2.0,
-            prev_max_scale: 2.0,
+            pose: 0,
             ..Zeroable::zeroed()
         };
         let twig = Affine3A::from_scale_rotation_translation(

@@ -12,9 +12,11 @@
 #![forbid(unsafe_code)]
 
 use std::io;
+use std::sync::Arc;
 
 use glam::Vec3;
 pub use horizon_mesh3d as mesh3d;
+use horizon_mesh3d::rig::Rig;
 use horizon_mesh3d::{MeshError, RasterClass, TriMesh};
 
 pub mod brick;
@@ -36,7 +38,6 @@ pub mod reference;
 mod same;
 pub mod sdf;
 pub mod simplify;
-pub mod skin;
 mod wind;
 
 pub use jobs::{Jobs, SerialJobs};
@@ -62,11 +63,11 @@ pub struct CookOptions {
     pub sdf_resolution: u8,
     pub min_grid_step: f32,
     /// The wind moves it. Its Y axis has to point up from the ground.
-    pub plant: Option<PlantKind>,
+    pub plant: Option<PlantSway>,
 }
 
 /// What a plant bends like.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub enum PlantKind {
     /// Blades that bend from the ground up.
     Grass,
@@ -74,6 +75,41 @@ pub enum PlantKind {
     Bush,
     /// A trunk that hardly moves, with branches.
     Tree,
+}
+
+/// How the wind moves a plant, and how far. Each is a cook of its own, so the distance goes in steps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+pub struct PlantSway {
+    pub kind: PlantKind,
+    /// In twentieths of what is usual for its kind.
+    twentieths: u8,
+}
+
+impl PlantSway {
+    /// The farthest a plant can sway, in times of what is usual for its kind.
+    pub const MOST: f32 = 4.0;
+
+    /// `sway` is 1 for what is usual for this kind. `None` if that leaves it standing still.
+    pub fn new(kind: PlantKind, sway: f32) -> Option<Self> {
+        // What is no number becomes 0.
+        let twentieths = (sway.clamp(0.0, Self::MOST) * 20.0).round() as u8;
+        (twentieths > 0).then_some(Self { kind, twentieths })
+    }
+
+    pub fn sway(self) -> f32 {
+        f32::from(self.twentieths) / 20.0
+    }
+
+    /// Different for each kind and distance, and never 0.
+    pub fn number(self) -> u32 {
+        (self.kind as u32 + 1) << 8 | u32::from(self.twentieths)
+    }
+}
+
+impl From<PlantKind> for PlantSway {
+    fn from(kind: PlantKind) -> Self {
+        Self { kind, twentieths: 20 }
+    }
 }
 
 impl Default for CookOptions {
@@ -163,6 +199,8 @@ pub struct NaniteMesh {
     pub slots: Vec<CookedSlot>,
     /// File name of the source, for messages.
     pub source: String,
+    /// There if the vertices have bones.
+    pub rig: Option<Arc<Rig>>,
 }
 
 /// Turns a triangle mesh into clusters. The same input gives the same bytes, whatever `jobs` does.
@@ -252,7 +290,7 @@ pub fn gpu_mesh(header: &HMeshHeader, cluster_base: u32, bvh_base: u32) -> GpuMe
         cluster_base,
         cluster_count: header.cluster_count,
         material_slots: header.material_slot_count,
-        flags: header.flags & (gpu::CLUSTER_SWAYS | 31 << gpu::SWAY_SHIFT | 31 << gpu::ROOM_SHIFT),
+        flags: header.flags & (gpu::CLUSTER_SWAYS | gpu::CLUSTER_BONES | 31 << gpu::SWAY_SHIFT | 31 << gpu::ROOM_SHIFT),
     }
 }
 
@@ -283,6 +321,10 @@ pub trait MeshAsset: PageSource {
     fn bvh(&self) -> &[GpuBvhNode];
     fn pages(&self) -> &[HMeshPage];
     fn page_parents(&self) -> &[u32];
+    /// The bones and clips of a mesh whose vertices have some.
+    fn rig(&self) -> Option<&Arc<Rig>> {
+        None
+    }
     /// The coarsest level, if all of it lies in one page. It is in memory, so this never waits.
     fn coarsest(&self) -> Option<Coarsest<'_>>;
 }
@@ -323,6 +365,9 @@ impl MeshAsset for NaniteMesh {
     }
     fn page_parents(&self) -> &[u32] {
         &self.page_parents
+    }
+    fn rig(&self) -> Option<&Arc<Rig>> {
+        self.rig.as_ref()
     }
     fn coarsest(&self) -> Option<Coarsest<'_>> {
         let (page, span) = page::coarsest_span(&self.clusters)?;

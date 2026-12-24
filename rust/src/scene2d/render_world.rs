@@ -36,7 +36,7 @@ impl RenderWorld {
         #[cfg(feature = "assets")]
         let prior_camera = world.resources.insert(super::DrawCamera(camera));
 
-        let held = world.hold_frame();
+        let held = world.hold_drawn();
 
         #[cfg(feature = "assets")]
         if let Some(prior) = prior_camera {

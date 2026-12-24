@@ -63,15 +63,15 @@ pub fn run() -> Outcome<()> {
     };
     let (mut light, mut cameras, mut size, mut faces, mut only) =
         ("day".to_owned(), "street,overview".to_owned(), [1600, 900], 96, None);
-    let (mut fog, mut lux) = (0.0, false);
+    let (mut lux, mut parts) = (false, false);
     for arg in rest {
         match arg.split_once('=') {
             Some(("light", name)) => light = name.into(),
             Some(("cameras", names)) => cameras = names.into(),
             Some(("faces", count)) => faces = count.parse()?,
             Some(("only", name)) => only = Some(name.to_owned()),
-            Some(("fog", density)) => fog = density.parse()?,
             Some(("lux", answer)) => lux = answer == "yes",
+            Some(("parts", answer)) => parts = answer == "yes",
             Some(("size", text)) => {
                 let (width, height) = text.split_once('x').ok_or("size=<width>x<height>")?;
                 size = [width.parse()?, height.parse()?];
@@ -167,7 +167,6 @@ pub fn run() -> Outcome<()> {
                 // What the show has in the place of light that bounces is another one in the room, and there the probes know it.
                 let ambient = if probes { hour.fill(show.room.as_ref(), Vec3::splat(1.0e4)).ambient } else { fill.ambient };
                 *environment = look(hour, Fill { ev: fill.ev + shot.ev, ambient, ..fill }, probes);
-                environment.fog_density = fog;
             }
             studio.extractor.cut();
             studio.settle()?;
@@ -175,6 +174,17 @@ pub fn run() -> Outcome<()> {
             studio.save(&picture)?;
             if lux && probes {
                 std::fs::write(picture.with_extension("lux"), studio.lux()?)?;
+                std::fs::write(picture.with_extension("light"), studio.light()?)?;
+            }
+            if parts {
+                let beside = |part: &str| Path::new(pictures).join(format!("{light}_{camera}_{name}_{part}.png"));
+                studio.settings.gtao = false;
+                studio.settle()?;
+                studio.save(&beside("no_gtao"))?;
+                (studio.settings.gtao, studio.settings.bloom) = (true, false);
+                studio.settle()?;
+                studio.save(&beside("no_bloom"))?;
+                studio.settings.bloom = true;
             }
         }
     }
@@ -193,12 +203,15 @@ fn look(light: &Light, fill: Fill, probes: bool) -> WorldEnvironment3D {
             false => Gi3D::Off,
         },
         gi_intensity: if probes { 1.0 } else { fill.sky },
+        fog_density: light.fog[0],
+        fog_height: light.fog[1],
+        fog_falloff: light.fog[2],
+        fog_anisotropy: 0.6,
         white_temperature: light.white,
         tonemap: ToneMap3D::Agx,
         exposure: if fill.ev.is_nan() { Exposure3D::Auto } else { Exposure3D::Manual },
         // As in show_viewer.
         exposure_ev100: if fill.ev.is_nan() { 15.0 } else { fill.ev + (1.2f32 * 0.18 / 0.125).log2() },
-        bloom_intensity: 0.05,
         ..Default::default()
     }
 }
@@ -253,7 +266,8 @@ impl Studio {
             if busy || !stats.shadows_waiting {
                 dim = Instant::now();
             } else if dim.elapsed() > PATIENCE {
-                return Err(format!("shadows are still missing after {} s", PATIENCE.as_secs()).into());
+                println!("shadows are still missing after {} s, the picture is without them", PATIENCE.as_secs());
+                break;
             }
             quiet = if busy || stats.shadows_waiting { 0 } else { quiet + 1 };
             if self.extractor.is_loading() {
@@ -290,6 +304,12 @@ impl Studio {
     fn lux(&self) -> Outcome<Vec<u8>> {
         let light = &self.renderer.render().targets(0).ok_or("nothing was drawn")?.indirect;
         self.texels(light.texture(), 8)
+    }
+
+    /// The whole picture before any exposure, in the same form.
+    fn light(&self) -> Outcome<Vec<u8>> {
+        let light = &self.renderer.render().targets(0).ok_or("nothing was drawn")?.hdr;
+        self.texels(&light.texture, 8)
     }
 
     fn save(&mut self, path: &Path) -> Outcome<()> {

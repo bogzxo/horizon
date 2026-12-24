@@ -62,7 +62,7 @@ fn gpu_layouts_match_wgsl() {
         detail, wind, wind_before,
     });
     same_layout!(m, GpuInstance {
-        world, prev_world, mesh, material_base, flags, entity, max_scale, prev_max_scale, tint, user,
+        world, prev_world, mesh, material_base, flags, entity, max_scale, pose, tint, user,
     });
     same_layout!(m, GpuMesh {
         bounds_center, bounds_radius, half_extent, grid_step, grid_origin, bvh_base, cluster_base, cluster_count,
@@ -124,7 +124,7 @@ fn gpu_constants_match_wgsl() {
     macro_rules! constants { ($($name:ident),* $(,)?) => { [$((stringify!($name), gpu::$name)),*] } }
     let rust = constants![
         NONE, VIEW_ORTHO, VIEW_HZB_VALID, VIEW_NO_OCCLUSION, VIEW_COARSER_LEAVES, INSTANCE_VISIBLE, INSTANCE_MIRRORED, INSTANCE_NO_CONE,
-        INSTANCE_FORCE_MASKED, INSTANCE_NO_SHADOW, INSTANCE_NO_HOLES, INSTANCE_GLASS, INSTANCE_LEAVES, INSTANCE_SWAYS, INSTANCE_PHASE_SHIFT, INSTANCE_TURN_SHIFT, CLUSTER_SWAYS, SWAY_SHIFT, ROOM_SHIFT, INSTANCE_COARSER_SHIFT, INSTANCE_PART,
+        INSTANCE_FORCE_MASKED, INSTANCE_NO_SHADOW, INSTANCE_NO_HOLES, INSTANCE_GLASS, INSTANCE_LEAVES, INSTANCE_SWAYS, INSTANCE_PHASE_SHIFT, INSTANCE_TURN_SHIFT, CLUSTER_SWAYS, CLUSTER_BONES, SWAY_SHIFT, ROOM_SHIFT, INSTANCE_COARSER_SHIFT, INSTANCE_PART,
         INSTANCE_WHOLE, CLUSTER_MASKED, CLUSTER_BRICKS, PAGE_WORDS, MAX_TRIANGLES, QUEUE_CAP, CLUSTER_CAP, VISIBLE_CAP, REQUEST_CAP,
         C_NODES_P1, C_NODES_P2, C_OCCLUDED_INSTANCES, C_CLUSTERS, C_VISIBLE, C_RASTER, C_RASTER_P1, C_OVERFLOW,
         C_REQUESTS, C_TRIANGLES, BIN_OPAQUE, BIN_MASKED, BIN_SOFTWARE,
@@ -245,7 +245,7 @@ fn check_bindings(pass: &PassDesc, module: &naga::Module, info: &naga::valid::Fu
 fn every_loop_of_our_own_shaders_is_known_to_end() {
     const MAKERS: [&str; 6] =
         ["cull/mod.rs", "gi/mod.rs", "light/mod.rs", "raster/hardware.rs", "raster/merge.rs", "raster/software.rs"];
-    const LOOPS: [&str; 29] = [
+    const LOOPS: [&str; 31] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -277,6 +277,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = 0u; i < 16u; i++) {",
         "for (var round = 0u; round < 2u; round++) {",
         "for (var i = 0u; i < SAMPLES; i++) {",
+        "for (var i = 0u; i < LAMP_SUN_BITS; i++) {",
         "for (var probe = 0u; probe < 8u; probe++) {",
         "for (var way = 0u; way < 4u; way++) {",
         "for (var out = 1.0; out < 3.5 && weight <= 0.0; out += 1.0) {",
@@ -286,6 +287,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var block = 0u; block < 1536u; block++) {",
         "for (var pixel = local; pixel < BLOCKS; pixel += 64u) {",
         "for (var i = 1u; i < 64u; i++) {",
+        "for (var word = 0u; word < 24u; word++) {",
     ];
     fn callers(folder: &std::path::Path, root: &std::path::Path, found: &mut Vec<String>) {
         for entry in std::fs::read_dir(folder).unwrap() {

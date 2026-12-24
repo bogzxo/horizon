@@ -21,17 +21,20 @@
 
 use std::io;
 use std::ops::Range;
+use std::sync::Arc;
 
+use bincode::Options;
 use bytemuck::{AnyBitPattern, NoUninit, Pod, Zeroable};
 
 use crate::gpu::{
     BVH_LEAF, CLUSTER_BRICKS, GpuBvhNode, GpuClusterHeader, HMeshHeader, HMeshPage, MAX_TRIANGLES, MAX_VERTICES, NONE,
     PAGE_BYTES,
 };
-use crate::gpu::{CLUSTER_COLORS, CLUSTER_SWAYS};
+use crate::gpu::{CLUSTER_BONES, CLUSTER_COLORS, CLUSTER_SWAYS};
 use crate::mesh3d::RasterClass;
+use crate::mesh3d::rig::Rig;
 use crate::page::is_root;
-use crate::payload::{BRICK_TRIANGLES, ClusterReader, vertex_layout, words_of};
+use crate::payload::{BRICK_TRIANGLES, ClusterReader, bone_layout, bones_of, vertex_layout, words_of};
 use crate::{
     Coarsest, CollisionMesh, CookedSlot, HMESH_MAGIC, HMESH_VERSION, HMeshError, MAX_BVH_LEVELS, MeshAsset, NaniteMesh,
     ROOT_ERROR, SdfVolume,
@@ -60,6 +63,7 @@ pub(crate) struct Tables {
     pub sdf: SdfVolume,
     pub slots: Vec<CookedSlot>,
     pub source: String,
+    pub rig: Option<Arc<Rig>>,
 }
 
 pub(crate) fn write(mesh: &NaniteMesh, out: &mut impl io::Write) -> io::Result<()> {
@@ -109,6 +113,15 @@ pub(crate) fn write(mesh: &NaniteMesh, out: &mut impl io::Write) -> io::Result<(
         push_text(&mut file, &slot.name);
     }
     push_text(&mut file, &mesh.source);
+    if bones_of(mesh.header.flags) as usize != mesh.rig.as_ref().map_or(0, |rig| rig.bones.len()) {
+        return Err(refuse(damaged("bones", "the header names other bones than there are")));
+    }
+    if let Some(rig) = &mesh.rig {
+        let bytes = bincode::serialize(rig.as_ref()).map_err(io::Error::other)?;
+        push(&mut file, &[bytes.len() as u32]);
+        file.extend(&bytes);
+        file.resize(file.len().next_multiple_of(4), 0);
+    }
 
     let tables_end = (file.len() + DIGEST_BYTES) as u64;
     header.pages_offset = tables_end.next_multiple_of(PAGE_ALIGNMENT);
@@ -130,7 +143,7 @@ pub(crate) fn write(mesh: &NaniteMesh, out: &mut impl io::Write) -> io::Result<(
 
 pub(crate) fn read(bytes: &[u8]) -> Result<NaniteMesh, HMeshError> {
     let tables = read_tables(bytes, bytes.len() as u64)?;
-    let Tables { header, clusters, bvh, pages, page_parents, collision, sdf, slots, source } = tables;
+    let Tables { header, clusters, bvh, pages, page_parents, collision, sdf, slots, source, rig } = tables;
     let data = &bytes[header.pages_offset as usize..];
     for (page, (record, bytes)) in pages.iter().zip(data.as_chunks::<PAGE_BYTES>().0).enumerate() {
         if !hash_matches(record, bytes) {
@@ -148,6 +161,7 @@ pub(crate) fn read(bytes: &[u8]) -> Result<NaniteMesh, HMeshError> {
         sdf,
         slots,
         source,
+        rig,
     };
     for (id, header) in mesh.clusters.iter().enumerate() {
         check_payload(mesh.cluster_words(id as u32), header, mesh.header.material_slot_count)
@@ -263,6 +277,10 @@ pub(crate) fn read_tables(bytes: &[u8], file_bytes: u64) -> Result<Tables, HMesh
         slots.push(CookedSlot { name: from.text("names")?, raster, texture_metres });
     }
     let source = from.text("names")?;
+    let rig = match bones_of(header.flags) {
+        0 => None,
+        bones => Some(read_rig(&mut from, bones)?),
+    };
 
     let written = &from.bytes[..from.at];
     if from.take(DIGEST_BYTES, "names")? != blake3::hash(written).as_bytes() {
@@ -272,7 +290,21 @@ pub(crate) fn read_tables(bytes: &[u8], file_bytes: u64) -> Result<Tables, HMesh
         return Err(damaged("header", "there is something between the tables and the pages"));
     }
     check(&header, &clusters, &bvh, &pages, &page_parents)?;
-    Ok(Tables { header, clusters, bvh, pages, page_parents, collision, sdf, slots, source })
+    Ok(Tables { header, clusters, bvh, pages, page_parents, collision, sdf, slots, source, rig })
+}
+
+fn read_rig(from: &mut Sections, bones: u32) -> Result<Arc<Rig>, HMeshError> {
+    const SECTION: &str = "bones";
+    let length = from.word(SECTION)? as usize;
+    let bytes = from.take(length, SECTION)?;
+    // Without a limit a damaged length inside would ask for more memory than there is.
+    let options = bincode::DefaultOptions::new().with_fixint_encoding().with_limit(length as u64);
+    let rig: Rig = options.deserialize(bytes).map_err(|e| damaged(SECTION, e.to_string()))?;
+    from.take(length.next_multiple_of(4) - length, SECTION)?;
+    if rig.bones.len() != bones as usize || !rig.is_sound() {
+        return Err(damaged(SECTION, "they do not fit together"));
+    }
+    Ok(Arc::new(rig))
 }
 
 fn read_collision(from: &mut Sections) -> Result<CollisionMesh, HMeshError> {
@@ -375,10 +407,14 @@ fn check_clusters(clusters: &[GpuClusterHeader], pages: &[HMeshPage], page_paren
                 return wrong("is not in the page that lists it");
             }
             let [vertices, triangles, ..] = c.counts;
-            let known = vertex_layout(c.layout_bits & CLUSTER_COLORS != 0, c.layout_bits & CLUSTER_SWAYS != 0);
+            let colors = c.layout_bits & CLUSTER_COLORS != 0;
+            let known = match bones_of(c.layout_bits) {
+                0 => vertex_layout(colors, c.layout_bits & CLUSTER_SWAYS != 0),
+                bones => bone_layout(colors, bones) & (255 | CLUSTER_COLORS | CLUSTER_BONES),
+            };
             if u32::from(vertices) > MAX_VERTICES
                 || u32::from(triangles) > MAX_TRIANGLES
-                || c.layout_bits & (255 | CLUSTER_COLORS | CLUSTER_SWAYS) != known
+                || c.layout_bits & (255 | CLUSTER_COLORS | CLUSTER_SWAYS | CLUSTER_BONES) != known
             {
                 return wrong("has a layout this version does not know");
             }
@@ -453,6 +489,11 @@ fn check_bvh(bvh: &[GpuBvhNode], clusters: usize) -> Result<(), HMeshError> {
 /// The indices inside a cluster. The header has been checked already.
 fn check_payload(words: &[u32], header: &GpuClusterHeader, slots: u32) -> Result<(), &'static str> {
     let cluster = ClusterReader::new(words, header).ok_or("runs past the end of its page")?;
+    let bones = bones_of(header.layout_bits);
+    let wrong = |vertex| cluster.influence(vertex).is_some_and(|i| i.bones.iter().any(|b| u32::from(*b) >= bones));
+    if (0..cluster.vertex_count()).any(wrong) {
+        return Err("has a vertex with a bone that is not there");
+    }
     for triangle in (0..cluster.triangle_count()).map(|t| cluster.triangle(t)) {
         if triangle.vertices.iter().any(|v| usize::from(*v) >= cluster.vertex_count()) {
             return Err("has a triangle with a vertex that is not there");

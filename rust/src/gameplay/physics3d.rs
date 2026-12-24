@@ -17,10 +17,11 @@ use horizon_scene::{EntityId, World};
 
 use super::{
     convert::as_f64,
-    host::GameplayError,
+    host::{GameplayError, read_f32},
     view3d::{read_vec3, vec3},
 };
 use crate::{
+    components3d::Animator3D,
     assets2d::{SceneSpec, layers},
     hidl::Value as Doc,
     physics3d::{ALL_LAYERS, CharacterState3D, Filter, Hit3D, Physics3D},
@@ -217,6 +218,7 @@ pub(super) enum Kind3D {
     Character,
     Rigid,
     Audio,
+    Animator,
     Environment,
 }
 
@@ -226,6 +228,7 @@ impl Kind3D {
             "Horizon.Physics.CharacterBody3D" => Self::Character,
             "Horizon.Physics.RigidBody3D" => Self::Rigid,
             "Horizon.Audio.AudioSource3D" => Self::Audio,
+            "Horizon.Rendering.Animator3D" => Self::Animator,
             "Horizon.Rendering.WorldEnvironment3D" => Self::Environment,
             _ => return None,
         })
@@ -237,6 +240,7 @@ impl Kind3D {
             Self::Character => "make_character_view3d",
             Self::Rigid => "make_rigid_view3d",
             Self::Audio => "make_audio_view3d",
+            Self::Animator => "make_animator_view3d",
             Self::Environment => return None,
         })
     }
@@ -274,6 +278,60 @@ pub(super) fn show_character(
     Ok(())
 }
 
+/// Shows a script how far the animation of an entity is. `shown` is what it saw last.
+pub(super) fn show_animation(
+    heap: &mut Heap,
+    view: Handle<Object>,
+    shown: &mut Option<f32>,
+    now: f32,
+) -> Result<(), Trap> {
+    if shown.replace(now) != Some(now) {
+        heap.set_field(view, "time", Value::F32(now))?;
+    }
+    Ok(())
+}
+
+/// Starts the clip a script asked for with `play`, and moves to the time it set. Gives the clip. It comes before the
+/// fields of the component are written, so that one written after `play` wins, as in the script.
+pub(super) fn animate(
+    heap: &mut Heap,
+    view: Handle<Object>,
+    shown: &mut Option<f32>,
+    world: &mut World,
+    entity: EntityId,
+) -> Result<Option<String>, Trap> {
+    let fields = heap.object(view)?;
+    let asked = match fields.get("_asked") {
+        Some(Value::Object(asked)) => {
+            let asked = heap.object(*asked)?;
+            let clip = match asked.get("clip") {
+                Some(Value::Text(clip)) => clip.as_str().to_owned(),
+                _ => return Err(Trap::ExpectedReference),
+            };
+            Some((clip, asked.get("fade").and_then(read_f32).filter(|fade| *fade > 0.0).unwrap_or(0.0)))
+        }
+        _ => None,
+    };
+    let time = fields.get("time").and_then(read_f32).filter(|time| time.is_finite());
+    let was = if asked.is_some() { Some(0.0) } else { *shown };
+    if asked.is_none() && (time == was || time.is_none()) {
+        return Ok(None);
+    }
+    if let Some(animator) = world.get_mut::<Animator3D>(entity) {
+        if let Some((clip, fade)) = &asked {
+            animator.play(clip, *fade);
+        }
+        if let Some(time) = time.filter(|_| time != was) {
+            animator.set_time(time);
+        }
+    }
+    *shown = time;
+    if asked.is_some() {
+        heap.set_field(view, "_asked", Value::Null)?;
+    }
+    Ok(asked.map(|(clip, _)| clip))
+}
+
 /// Whether a sound should start or stop, for the engine to carry out.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SoundRequest3D {
@@ -296,7 +354,7 @@ pub(super) fn carry_out(
         Kind3D::Character => ("_leave", Value::Bool(false)),
         Kind3D::Rigid => ("_pushes", Value::Null),
         Kind3D::Audio => ("_sound", Value::Null),
-        Kind3D::Environment => return Ok(()),
+        Kind3D::Animator | Kind3D::Environment => return Ok(()),
     };
     let asked = match heap.object(view)?.get(field) {
         None | Some(Value::Null | Value::Bool(false)) if kind != Kind3D::Audio => return Ok(()),

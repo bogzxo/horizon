@@ -6,9 +6,11 @@
 
 use glam::{Affine3A, Vec2, Vec3, Vec4};
 
+use crate::rig::Clip;
 use crate::{MaterialSlot, RasterClass, TriMesh};
 
 mod files;
+mod gltf_motion;
 mod gltf_reader;
 mod images;
 mod obj_reader;
@@ -62,6 +64,9 @@ pub struct ImportedModel {
     pub meshes: Vec<ImportedMesh>,
     pub materials: Vec<ImportedMaterial>,
     pub images: Vec<ImportedImage>,
+    pub skins: Vec<ImportedSkin>,
+    /// Their tracks name nodes by their places in `nodes`.
+    pub clips: Vec<Clip>,
     /// What was read but is worth telling the artist, such as non-manifold edges or a skin.
     pub warnings: Vec<String>,
 }
@@ -73,6 +78,15 @@ pub struct ImportedNode {
     /// Relative to the parent.
     pub transform: Affine3A,
     pub mesh: Option<usize>,
+    /// For a mesh whose vertices go with other nodes. Then the place of this one doesn't count.
+    pub skin: Option<usize>,
+}
+
+/// The nodes that vertices go with. [`TriMesh::influences`] of an [`ImportedMesh`] are places in this list.
+#[derive(Clone, Debug, Default)]
+pub struct ImportedSkin {
+    /// Each a place in [`ImportedModel::nodes`], and the way from the mesh to that node.
+    pub joints: Vec<(usize, Affine3A)>,
 }
 
 /// What a model is put together from, without its triangles and pictures.

@@ -1,5 +1,5 @@
 // fog.wgsl: volumetric fog (plan section 7.5). Put it after common.wgsl, types.wgsl, the sky's light.wgsl, shadow.wgsl,
-// froxels.wgsl and gi.wgsl.
+// froxels.wgsl, gi.wgsl and fog_look.wgsl.
 //
 // cs_fog_light finds the light that the air sends to the camera at 160 x 90 x 64 places, one new place in each froxel a frame,
 // and mixes it with what the frames before found. cs_fog_sum adds it up away from the camera. fs_fog lays it over the
@@ -22,44 +22,10 @@ struct FogView {                      // 112 bytes, uniform
 @group(2) @binding(0) var<storage, read> lights: array<GpuLight>;
 @group(2) @binding(1) var<storage, read> light_masks: array<u32>;
 
-const FOG_SIZE = vec3<u32>(160u, 90u, 64u);
-const FOG_FAR = 200.0;                // metres. Behind it the fog keeps its mean colour
-const FOG_CURVE = 5.0;                // how much thinner the first slices are than the last
 const FOG_LONGEST = 32000.0;
-const FOG_BRIGHTEST = 60000.0;
 const GI_OFF = 0u;
 const SUN_SHADOWS = 4u;
 
-/// Metres in front of the camera at a place from 0 to 1, and back.
-fn fog_depth(w: f32) -> f32 { return FOG_FAR * (exp(FOG_CURVE * w) - 1.0) / (exp(FOG_CURVE) - 1.0); }
-fn fog_slice(depth: f32) -> f32 { return log(1.0 + max(depth, 0.0) / FOG_FAR * (exp(FOG_CURVE) - 1.0)) / FOG_CURVE; }
-/// The camera-relative point at a place of the volume.
-fn fog_point(place: vec3<f32>) -> vec3<f32> {
-    let far = fog_depth(place.z);
-    let across = (place.xy * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0)) * froxel_extent(far);
-    return (vec4<f32>(across, -far, 0.0) * froxel.view).xyz;
-}
-/// The place of a point in a volume.
-fn fog_place(to_view: mat4x4<f32>, tan_half: vec2<f32>, position: vec3<f32>) -> vec3<f32> {
-    let p = (to_view * vec4<f32>(position, 1.0)).xyz;
-    let extent = select(tan_half * max(-p.z, 1.0e-4), -tan_half, tan_half.x < 0.0);
-    return vec3<f32>(p.xy / extent * vec2<f32>(0.5, -0.5) + 0.5, select(fog_slice(-p.z), -1.0, p.z > 0.0));
-}
-
-/// The density below a height, in metres of full density.
-fn fog_below(height: f32) -> f32 {
-    let over = height - environment.fog_height;
-    if over <= 0.0 || environment.fog_falloff < 1.0e-5 { return over; }
-    return (1.0 - exp(-environment.fog_falloff * over)) / environment.fog_falloff;
-}
-/// The share of light that is lost between two camera-relative points.
-fn fog_between(a: vec3<f32>, b: vec3<f32>) -> f32 {
-    let rise = b.y - a.y;
-    let low = view.camera_pos.y + a.y;
-    var mean = exp(-max(environment.fog_falloff, 0.0) * max(low + rise * 0.5 - environment.fog_height, 0.0));
-    if abs(rise) > 0.05 { mean = clamp((fog_below(low + rise) - fog_below(low)) / rise, 0.0, 1.0); }
-    return 1.0 - exp(-environment.fog_density * mean * distance(a, b));
-}
 /// The share of light that turns by an angle, a steradian (Henyey and Greenstein 1941).
 fn fog_turned(cosine: f32) -> f32 {
     let g = clamp(environment.fog_anisotropy, -0.95, 0.95);
@@ -160,12 +126,5 @@ fn fs_fog(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let far = view.inv_view_proj * vec4<f32>(ndc, max(textureLoad(depth, vec2<u32>(at.xy), 0), 1.0e-7), 1.0);
     var p = far.xyz / far.w;
     p *= min(FOG_LONGEST / max(length(p), 1.0e-4), 1.0);
-    let ortho = (view.flags & VIEW_ORTHO) != 0u;
-    var place = fog_place(froxel.view, froxel.tan_half, p);
-    let start = select(vec3<f32>(0.0), fog_point(vec3<f32>(place.xy, 0.0)), ortho);
-    let lost = fog_between(start, p);
-    // A texel of the sum holds what lies in front of the far end of its slice.
-    place.z = min(place.z, 1.0) - 0.5 / f32(FOG_SIZE.z);
-    let held = textureSampleLevel(fog_map, linear, place, 0.0);
-    return vec4<f32>(min(held.rgb / max(held.a, 1.0e-6) * lost, vec3<f32>(FOG_BRIGHTEST)), lost);
+    return fog_seen(p);
 }

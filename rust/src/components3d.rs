@@ -18,8 +18,11 @@ pub use crate::physics3d::{
 pub use crate::render3d::{GiMode, Projection3D};
 use crate::physics3d::{Physics3D, place};
 use crate::render3d::Settings3D;
+use crate::render3d::nanite::{PlantKind, PlantSway};
 use crate::scene::{Component, Context, EntityId, World};
 
+mod animator;
+mod attachment;
 mod grass;
 mod help;
 mod registry;
@@ -28,6 +31,8 @@ mod snapshot;
 #[cfg(test)]
 mod tests;
 
+pub use animator::{AnimationEnds3D, Animator3D, Rigs3D, provide_rig};
+pub use attachment::{BoneAttachment3D, attach_to_bone, bone_place};
 pub use grass::{Grass3D, GrassField3D, GrassPaint};
 pub use help::field_help;
 pub(crate) use registry::register;
@@ -46,11 +51,55 @@ pub struct NaniteMesh3D {
     pub lod_bias: f32,
     /// Multiplies the colour of all its materials.
     pub tint: Color,
+    /// How it moves in the wind: as grass, as a bush or as a tree. Without one it stands still.
+    pub wind: WindKind3D,
+    /// How far `wind` moves it, from 0 for not at all to 4. 1 is usual, 2 twice as far.
+    pub sway: f32,
+}
+
+impl NaniteMesh3D {
+    /// How the wind moves it, if it does.
+    pub fn plant(&self) -> Option<PlantSway> {
+        PlantSway::new(self.wind.kind()?, self.sway)
+    }
 }
 
 impl Default for NaniteMesh3D {
     fn default() -> Self {
-        Self { asset: AssetPath::default(), cast_shadows: true, visible: true, lod_bias: 0.0, tint: Color::WHITE }
+        Self {
+            asset: AssetPath::default(),
+            cast_shadows: true,
+            visible: true,
+            lod_bias: 0.0,
+            tint: Color::WHITE,
+            wind: WindKind3D::None,
+            sway: 1.0,
+        }
+    }
+}
+
+/// How a mesh moves in the wind of [`WorldEnvironment3D::wind_strength`]. Each kind is a cook of its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WindKind3D {
+    /// It stands still.
+    #[default]
+    None,
+    /// Blades that bend from the ground up.
+    Grass,
+    /// Branches from the ground on.
+    Bush,
+    /// A trunk that hardly moves, with branches.
+    Tree,
+}
+
+impl WindKind3D {
+    fn kind(self) -> Option<PlantKind> {
+        match self {
+            Self::None => None,
+            Self::Grass => Some(PlantKind::Grass),
+            Self::Bush => Some(PlantKind::Bush),
+            Self::Tree => Some(PlantKind::Tree),
+        }
     }
 }
 
@@ -470,9 +519,9 @@ pub struct WorldEnvironment3D {
     pub tonemap: ToneMap3D,
     /// Bright spots shine over their edges.
     pub bloom: bool,
-    /// How strong that glow is.
+    /// How much of the light over `bloom_threshold` lies around what glows. Most of that is close by.
     pub bloom_intensity: f32,
-    /// How bright something has to be to glow, where 1 is white on the screen.
+    /// In whites, after the exposure.
     pub bloom_threshold: f32,
     /// How far, in pixels, the drawn meshes may be from the finest ones. 0 leaves it to the renderer's settings.
     #[serde(default)]
@@ -530,7 +579,7 @@ impl Default for WorldEnvironment3D {
             white_tint: 0.0,
             tonemap: ToneMap3D::Aces,
             bloom: true,
-            bloom_intensity: 0.25,
+            bloom_intensity: 0.3,
             bloom_threshold: 1.0,
             detail_error: 0.0,
             triangle_budget: 0,
@@ -760,8 +809,8 @@ impl Component for PrototypeBlock3D {
         place(ctx);
         shapes::attach(ctx);
     }
-    fn fixed_update(&mut self, ctx: &mut Context<'_>, dt: f32) {
-        Physics3D::request(ctx, dt);
+    fn fixed_update(&mut self, ctx: &mut Context<'_>, _: f32) {
+        Physics3D::request(ctx);
     }
     fn stays_as_it_is(&self) -> bool {
         true

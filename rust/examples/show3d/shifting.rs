@@ -1,5 +1,5 @@
-//! What a picture looks like while the sun or some things move. Shadows are drawn little by little then, so this compares with
-//! the picture of the same moment after everything has come to rest.
+//! What a picture looks like while the sun, some lamps or some things move. Shadows are drawn little by little then, so this
+//! compares with the picture of the same moment after everything has come to rest.
 
 use glam::{Quat, Vec3};
 use horizon::render3d::nanite::gpu::INSTANCE_VISIBLE;
@@ -16,6 +16,8 @@ const REST: usize = 200;
 /// Things that move, no farther from the camera than this and no larger.
 const THINGS: usize = 10;
 const NEAR: f32 = 8.0;
+/// Lamps that move, no farther away than the things.
+const LAMPS: usize = 4;
 /// Metres a frame.
 const STEP: f32 = 0.004;
 
@@ -41,7 +43,7 @@ pub fn shifting(
     }
     let place = |world: &[[f32; 4]; 3]| Vec3::from([0, 1, 2].map(|row| world[row][3]));
     let mut things: Vec<(f32, usize)> = vec![];
-    if what != "sun" {
+    if matches!(what, "things" | "both") {
         for (number, instance) in stage.world.instances.iter().enumerate() {
             let way = place(&instance.world) - eye;
             if instance.flags & INSTANCE_VISIBLE != 0 && way.length() < NEAR && way.dot(ahead) > 0.7 * way.length() {
@@ -55,8 +57,13 @@ pub fn shifting(
     }
     let things: Vec<usize> = things.into_iter().map(|(_, number)| number).collect();
     let names: Vec<&str> = things.iter().map(|number| stage.name_of(*number as u32)).collect();
-    println!("{name}, moving {what}: {} things {names:?}, sun {} degrees a frame", things.len(), options.pace);
-    let turn = if what == "things" { 0.0 } else { options.pace.to_radians() };
+    let lamps = if what == "lamps" { stage.lamps_near(eye + ahead * NEAR * 0.5, NEAR, LAMPS) } else { vec![] };
+    let turn = if matches!(what, "sun" | "both") { options.pace.to_radians() } else { 0.0 };
+    println!(
+        "{name}, moving {what}: {} things {names:?}, lamps {lamps:?}, sun {} degrees a frame",
+        things.len(),
+        turn.to_degrees()
+    );
     let mut tables = vec![];
     for picture in 0..PICTURES {
         let mut last = vec![];
@@ -64,6 +71,7 @@ pub fn shifting(
             // To and fro, so that nothing leaves its place for good.
             let side = if (picture * EVERY + frame) / 45 % 2 == 0 { STEP } else { -STEP };
             stage.shift(&things, Vec3::new(side, 0.0, side * 0.5));
+            stage.shift_lamps(&lamps, Vec3::new(side, 0.0, side * 0.5));
             let sun = Vec3::from(stage.world.environment.sun_direction);
             stage.world.environment.sun_direction = (Quat::from_rotation_y(turn) * sun).normalize().to_array();
             last = stage.shown()?;

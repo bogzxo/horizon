@@ -29,18 +29,22 @@ mod flatten;
 #[cfg_attr(target_arch = "wasm32", path = "assets3d/kitchen_web.rs")]
 mod kitchen;
 #[cfg(not(target_arch = "wasm32"))]
-mod light;
+pub(crate) mod light;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod packed;
 #[cfg(not(target_arch = "wasm32"))]
 pub use packed::PACKED_INDEX;
 mod mend;
 mod service;
+#[cfg(not(target_arch = "wasm32"))]
+mod shipped;
 mod texture;
 mod texture_set;
 
 pub use mend::Mender;
 pub use service::{CookService, CookStats};
+#[cfg(not(target_arch = "wasm32"))]
+pub use shipped::ship;
 pub use texture::{HAS_BC7, TextureFile, TextureKind, TextureSource};
 pub use texture_set::TextureSet;
 

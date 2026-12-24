@@ -152,6 +152,10 @@ pub struct Light {
     pub sun_shadows: bool,
     #[serde(default)]
     pub lamp_shadows: bool,
+    /// Density of the fog, a part a metre, the height in metres up to which it is that dense, and how fast it thins out above.
+    /// Without it there is none.
+    #[serde(default)]
+    pub fog: [f32; 3],
     /// The colour of light, in kelvin, that the picture shows as white.
     #[serde(default = "daylight")]
     pub white: f32,
@@ -250,6 +254,11 @@ impl Light {
             gi_mode: if fill.sky > 0.0 { GiMode::Probes } else { GiMode::Off } as u32,
             flags: SKY_ATMOSPHERE | if self.sun_shadows { SUN_SHADOWS } else { 0 },
             tone_map: TONE_AGX,
+            fog_density: self.fog[0],
+            fog_height: self.fog[1],
+            fog_falloff: self.fog[2],
+            fog_anisotropy: 0.6,
+            fog_color: [1.0; 3],
             ..Default::default()
         }
     }

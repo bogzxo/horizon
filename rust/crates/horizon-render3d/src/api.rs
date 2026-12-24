@@ -261,7 +261,9 @@ pub struct Settings3D {
     /// Then what vanishes leaves no ghost, also when nobody says `cut`. Without it a faint one can stay for seconds.
     pub taa_memory: bool,
     pub bloom: bool,
+    /// How much of the light over `bloom_threshold` lies around what glows, 0.3 of it. Most of that is close by.
     pub bloom_intensity: f32,
+    /// In whites, after the exposure.
     pub bloom_threshold: f32,
     /// Measures how bright the image is and gets used to it. Off takes `exposure_ev100`. The environment's
     /// `exposure_bias` comes on top of both, in stops, and above 0 it makes the image brighter.
@@ -304,7 +306,7 @@ impl Default for Settings3D {
             taa: true,
             taa_memory: true,
             bloom: true,
-            bloom_intensity: 0.25,
+            bloom_intensity: 0.3,
             bloom_threshold: 1.0,
             auto_exposure: true,
             exposure_ev100: 15.0,
@@ -489,7 +491,8 @@ pub trait PageJobs: Send + Sync {
     fn start(&self, job: Box<dyn FnOnce() + Send>);
 }
 
-/// Keeps the finished light of light probes between two runs. A game keeps it on the disk.
+/// Keeps the light of light probes between two runs, also while it isn't finished. Each volume has a name of its own, which
+/// changes with the volume and with the light that reaches it. A game keeps it on the disk.
 pub trait LightStore: Send + Sync {
     /// What was saved under this name, if anything was. Called on the render thread.
     fn load(&self, name: &[u8]) -> Option<Vec<u8>>;

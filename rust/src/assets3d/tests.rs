@@ -20,8 +20,9 @@ use crate::render3d::LightStore;
 use crate::render3d::api::{CookedTexture, TextureFormat3D};
 use crate::render3d::nanite::format::hash_matches;
 use crate::render3d::nanite::gpu::PAGE_BYTES;
-use crate::render3d::nanite::mesh3d::import::{ImportedImage, ImportedMesh, ImportedModel, ImportedNode};
-use crate::render3d::nanite::mesh3d::primitives;
+use crate::render3d::nanite::mesh3d::import::{ImportedImage, ImportedMesh, ImportedModel, ImportedNode, ImportedSkin};
+use crate::render3d::nanite::mesh3d::rig::{Between, Clip, Influence, Keys, Track};
+use crate::render3d::nanite::mesh3d::{TriMesh, primitives};
 use crate::render3d::nanite::page::root_pages;
 use crate::render3d::nanite::{BUILDER_VERSION, CookOptions, MeshAsset, NaniteMesh};
 use crate::scene::World;
@@ -294,7 +295,7 @@ fn a_game_brings_its_damaged_files_again() {
     let blocks = texture.load_bc7().unwrap().mips;
     let picture = texture.finished_blocks().unwrap_or_else(|| texture.file.clone());
     let mut index = packed::PackedIndex::new();
-    index.add_mesh(&path, &cooked_here);
+    index.add_mesh(&MeshSource::File(path.clone()), None, &cooked_here);
     game.write(&format!("{CACHE_DIRECTORY}/{PACKED_INDEX}"), index.to_json());
     let files = [cooked_here.file.clone(), picture];
     let of_game = |file: &Path| game.0.join(CACHE_DIRECTORY).join(file.file_name().unwrap());
@@ -1203,7 +1204,7 @@ fn the_nodes_of_a_model_become_one_mesh() {
         mesh: primitives::cuboid(Vec3::ONE),
         slot_materials,
     };
-    let node = |parent, transform, mesh| ImportedNode { name: "node".into(), parent, transform, mesh };
+    let node = |parent, transform, mesh| ImportedNode { name: "node".into(), parent, transform, mesh, skin: None };
     let mut model = ImportedModel {
         meshes: vec![mesh(vec![Some(1)]), mesh(vec![None])],
         nodes: vec![
@@ -1245,6 +1246,73 @@ fn the_nodes_of_a_model_become_one_mesh() {
     assert!(flatten(&model).unwrap_err().contains("60000000 triangles"));
 }
 
+/// A skin and stiff parts under moving nodes all go with the bones of one mesh, to where the nodes would put them.
+#[test]
+fn a_model_that_moves_becomes_one_mesh_with_bones() {
+    let mesh = |influences: Vec<Influence>| ImportedMesh {
+        name: "box".into(),
+        mesh: TriMesh { influences, ..primitives::cuboid(Vec3::ONE) },
+        slot_materials: vec![None],
+    };
+    let count = primitives::cuboid(Vec3::ONE).positions.len();
+    // Every corner between both joints, by other weights.
+    let shared = (0..count).map(|i| Influence::of([(0, 1.0 + i as f32), (1, 5.0)]).unwrap()).collect();
+    let node = |parent, transform, mesh, skin| ImportedNode { name: "node".into(), parent, transform, mesh, skin };
+    let turned = Affine3A::from_rotation_translation(Quat::from_rotation_x(0.7), Vec3::new(0.5, 1.0, 0.0));
+    let keys = Keys {
+        between: Between::Linear,
+        times: vec![0.0, 1.0],
+        values: vec![Quat::IDENTITY, Quat::from_rotation_z(2.0)],
+    };
+    let binds = [Affine3A::from_translation(Vec3::NEG_Y), Affine3A::from_scale(Vec3::splat(0.5))];
+    let model = ImportedModel {
+        meshes: vec![mesh(shared), mesh(vec![])],
+        nodes: vec![
+            node(None, turned, None, None),
+            node(Some(0), Affine3A::from_scale(Vec3::new(1.0, 2.0, -1.0)), Some(1), None),
+            node(Some(1), Affine3A::from_translation(Vec3::X * 2.0), Some(1), None),
+            // Its own place says nothing.
+            node(None, Affine3A::from_translation(Vec3::splat(99.0)), Some(0), Some(0)),
+        ],
+        skins: vec![ImportedSkin { joints: vec![(0, binds[0]), (2, binds[1])] }],
+        clips: vec![Clip { name: "Turn".into(), seconds: 1.0, tracks: vec![(0, Track::Rotation(keys))] }],
+        ..ImportedModel::default()
+    };
+    let (all, _) = flatten(&model).unwrap();
+    all.validate().unwrap();
+    let rig = all.rig.as_ref().unwrap();
+    assert!(rig.is_sound());
+    let pose_at = |time: f32| {
+        let mut pose = vec![];
+        rig.sample(&rig.clips[0], time, &mut pose);
+        rig.joints_of(&pose)
+    };
+    for time in [0.0, 0.3, 1.0] {
+        let joints = pose_at(time);
+        let bones = rig.bones_of(&joints);
+        let shape = primitives::cuboid(Vec3::ONE).positions;
+        let mut wanted: Vec<Vec3> = vec![];
+        for at in [1, 2] {
+            wanted.extend(shape.iter().map(|p| joints[at].transform_point3(*p)));
+        }
+        let skinned = shape.iter().zip(&model.meshes[0].mesh.influences).map(|(p, influence)| {
+            let [a, b] = [influence.weights[0], influence.weights[1]].map(|w| f32::from(w) / 255.0);
+            let [one, other] = [influence.bones[0], influence.bones[1]]
+                .map(|bone| joints[[0, 2][bone as usize]] * binds[bone as usize]);
+            one.transform_point3(*p) * a + other.transform_point3(*p) * b
+        });
+        wanted.extend(skinned);
+        assert_eq!(all.positions.len(), wanted.len());
+        for (at, wanted) in wanted.iter().enumerate() {
+            let influence = all.influences[at];
+            let parts = influence.bones.iter().zip(influence.weights);
+            let point = all.positions[at];
+            let is: Vec3 = parts.map(|(b, w)| bones[*b as usize].transform_point3(point) * (f32::from(w) / 255.0)).sum();
+            assert!(is.distance(*wanted) < 1e-4, "vertex {at} at {time} s is {is} and not {wanted}");
+        }
+    }
+}
+
 /// If this fails, the cooker makes other bytes than before, and the caches of all projects still have the old
 /// ones. Raise `BUILDER_VERSION` in `horizon-nanite/src/lib.rs`, then write the new pair here.
 #[test]
@@ -1256,6 +1324,47 @@ fn other_cooked_bytes_need_another_builder_version() {
     let cooked = cook(&mut service, MeshSource::Block(sphere)).unwrap();
     let bytes = digest(&std::fs::read(&cooked.file).unwrap()).to_string();
     assert_eq!((BUILDER_VERSION, &bytes[..16]), (5, "0fe9ca2c6082c675"));
+}
+
+/// If this fails, something else is read from a model than before, and the caches of all projects still have what was
+/// read then. Figures stood stiff in every game whose cache was older than the bones. Raise `RECORD` in `cache.rs`, then
+/// write the new pair here.
+#[test]
+#[cfg(target_arch = "x86_64")]
+fn another_record_of_a_model_needs_another_number() {
+    let project = Project::new();
+    let numbers: [f32; 17] = [0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 1., 0., 0., 0., 0., 2., 0.];
+    project.write("mover.bin", bytemuck::bytes_of(&numbers));
+    let json = serde_json::json!({
+        "asset": {"version": "2.0"},
+        "buffers": [{"uri": "mover.bin", "byteLength": 68}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": 0, "byteLength": 36},
+            {"buffer": 0, "byteOffset": 36, "byteLength": 8},
+            {"buffer": 0, "byteOffset": 44, "byteLength": 24},
+        ],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0, 0, 0], "max": [1, 1, 0]},
+            {"bufferView": 1, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1]},
+            {"bufferView": 2, "componentType": 5126, "count": 2, "type": "VEC3"},
+        ],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+        "nodes": [{"name": "Lid", "mesh": 0}],
+        "scenes": [{"nodes": [0]}],
+        "scene": 0,
+        "animations": [{
+            "name": "open",
+            "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}],
+            "samplers": [{"input": 1, "output": 2}],
+        }],
+    });
+    project.write("mover.gltf", json.to_string());
+    let cooked = cook(&mut project.service(), file("mover.gltf")).unwrap();
+    assert_eq!(cooked.mesh.rig().map(|rig| rig.clips.len()), Some(1));
+    let records = project.cached("json");
+    assert_eq!(records.len(), 1);
+    let record = digest(&std::fs::read(&records[0]).unwrap()).to_string();
+    assert_eq!((super::cache::RECORD, &record[..16]), ("record 3", "66f56fdac5b66afa"));
 }
 
 /// A wall of 20 by 3 m with windows of half a metre, the first of them `up` metres over the middle.

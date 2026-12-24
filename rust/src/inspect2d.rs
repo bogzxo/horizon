@@ -1,6 +1,5 @@
-//! Looking into a running 2D game: the scene tree, the inspector and the editor bridge
-//! (`Horizon.UI/Engine/Debugging`: `Inspectable`, `SceneTreeView`, `InspectorView`, and the
-//! `Horizon.Engine.Bridge` agent that lets Hex do the same from outside).
+//! Looking into a running 2D game: the scene tree and the inspector
+//! (`Horizon.UI/Engine/Debugging`: `Inspectable`, `SceneTreeView`, `InspectorView`).
 //!
 //! Rust has no reflection, so what the C# `Inspectable.MembersOf` finds by looking at a
 //! type, a Rust type says about itself with an [`InspectType`]: its fields, how each is read
@@ -17,7 +16,6 @@
 //!   described component types, with the numbers the bridge protocol names things by.
 //! - [`scene_tree`]: [`SceneTree`], the world as the `TreeView` of `horizon_ui`.
 //! - [`panel`]: [`InspectorPanel`], the selected thing as a `FormPanel`, edited in place.
-//! - `bridge` (feature `tools`): [`EngineBridge2D`], the opt-in connection to an editor.
 //!
 //! [`Inspect2D`] puts a tree widget and a form widget in a [`Ui`](horizon_ui::Ui) and keeps
 //! them going: call [`attach`](Inspect2D::attach) once, [`update`](Inspect2D::update) every
@@ -45,9 +43,6 @@ pub mod panel;
 pub mod scene_tree;
 pub mod value;
 
-#[cfg(feature = "tools")]
-pub mod bridge;
-
 use horizon_scene::{Component, World};
 use horizon_ui::forms::FormPanel;
 use horizon_ui::tree_widget::TreeWidget;
@@ -58,9 +53,6 @@ pub use inspector::{Description, Inspector, Target, TargetKind};
 pub use panel::{InspectorPanel, Status};
 pub use scene_tree::SceneTree;
 pub use value::{Hint, InspectValue, Number, NumberKind, Value, ValueKind};
-
-#[cfg(feature = "tools")]
-pub use bridge::{Activity, EngineBridge2D, reload_failed, reloaded};
 
 /// The scene tree and the inspector of a 2D game, as two widgets of its UI.
 pub struct Inspect2D {
@@ -218,17 +210,5 @@ impl Inspect2D {
             return name.starts_with("cleared:");
         }
         false
-    }
-
-    /// Follows what a bridge frame did: what the tool selected, and that the scene was
-    /// written to.
-    #[cfg(feature = "tools")]
-    pub fn follow(&mut self, ui: &mut Ui, activity: &Activity) {
-        if let Some(target) = activity.selected {
-            self.select(ui, Some(target));
-        }
-        if activity.wrote {
-            self.panel.invalidate();
-        }
     }
 }

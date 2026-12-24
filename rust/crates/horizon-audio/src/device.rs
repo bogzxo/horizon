@@ -60,7 +60,7 @@ pub struct AudioDevice {
 
 enum DeviceInner {
     #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
-    Native(native::NativeDevice),
+    Native(crate::keeper::Keeper),
     #[cfg(all(feature = "device", target_arch = "wasm32"))]
     Web(web::WebDevice),
     Disabled,
@@ -90,11 +90,10 @@ impl AudioDevice {
             let state = Arc::new(AudioDeviceState::default());
             #[cfg(not(target_arch = "wasm32"))]
             {
+                let (keeper, first) = native::start(mixer.clone(), state.clone());
+                first?;
                 Ok(Self {
-                    inner: DeviceInner::Native(native::NativeDevice::new(
-                        mixer.clone(),
-                        state.clone(),
-                    )?),
+                    inner: DeviceInner::Native(keeper),
                     mixer,
                     state,
                 })
@@ -124,10 +123,22 @@ impl AudioDevice {
 
     /// Opens the default audio output when `open` is true and `HORIZON_AUDIO` is not `"off"`,
     /// falling back gracefully to a disabled offline device on failure (matching C# `AudioDevice.For`).
+    /// Without an output it waits for one instead, except in a browser, and sounds go on unheard until then.
     pub fn open_or_disabled(mixer: Arc<AudioMixer>, open: bool) -> Self {
         if !open || Self::env_says_off() {
             return Self::disabled(mixer);
         }
+        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+        {
+            let state = Arc::new(AudioDeviceState::default());
+            let (keeper, _) = native::start(mixer.clone(), state.clone());
+            Self {
+                inner: DeviceInner::Native(keeper),
+                mixer,
+                state,
+            }
+        }
+        #[cfg(not(all(feature = "device", not(target_arch = "wasm32"))))]
         Self::with_mixer(mixer.clone()).unwrap_or_else(|_| Self::disabled(mixer))
     }
 
@@ -152,8 +163,18 @@ impl AudioDevice {
         &self.mixer
     }
 
-    /// Whether a real-time OS or browser output device is currently open.
+    /// Whether a real-time OS or browser output device is currently open. It isn't for a moment while the
+    /// output is unplugged or the system goes over to another one.
     pub fn is_open(&self) -> bool {
+        #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+        if let DeviceInner::Native(d) = &self.inner {
+            return d.facts.is_open() && !self.is_stopped();
+        }
+        self.is_wanted()
+    }
+
+    /// Whether it plays, or will as soon as there is an output.
+    pub fn is_wanted(&self) -> bool {
         !matches!(self.inner, DeviceInner::Disabled) && !self.is_stopped()
     }
 
@@ -194,7 +215,10 @@ impl AudioDevice {
         }
         match &self.inner {
             #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
-            DeviceInner::Native(d) => d.pause(),
+            DeviceInner::Native(d) => {
+                d.play(false);
+                Ok(())
+            }
             #[cfg(all(feature = "device", target_arch = "wasm32"))]
             DeviceInner::Web(d) => d.pause(),
             DeviceInner::Disabled => Ok(()),
@@ -207,7 +231,10 @@ impl AudioDevice {
         }
         match &self.inner {
             #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
-            DeviceInner::Native(d) => d.resume(),
+            DeviceInner::Native(d) => {
+                d.play(true);
+                Ok(())
+            }
             #[cfg(all(feature = "device", target_arch = "wasm32"))]
             DeviceInner::Web(d) => d.resume(),
             DeviceInner::Disabled => Ok(()),
@@ -220,7 +247,10 @@ impl AudioDevice {
         }
         let result = match &mut self.inner {
             #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
-            DeviceInner::Native(d) => d.stop(),
+            DeviceInner::Native(d) => {
+                d.stop();
+                Ok(())
+            }
             #[cfg(all(feature = "device", target_arch = "wasm32"))]
             DeviceInner::Web(d) => d.stop(),
             DeviceInner::Disabled => Ok(()),
@@ -236,7 +266,7 @@ impl AudioDevice {
         }
         match &self.inner {
             #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
-            DeviceInner::Native(d) => Some(d.sample_rate),
+            DeviceInner::Native(d) => d.facts.rate(),
             #[cfg(all(feature = "device", target_arch = "wasm32"))]
             DeviceInner::Web(d) => Some(d.sample_rate),
             DeviceInner::Disabled => None,
@@ -249,7 +279,7 @@ impl AudioDevice {
         }
         match &self.inner {
             #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
-            DeviceInner::Native(d) => Some(d.channels),
+            DeviceInner::Native(d) => d.facts.channels(),
             #[cfg(all(feature = "device", target_arch = "wasm32"))]
             DeviceInner::Web(d) => Some(d.channels),
             DeviceInner::Disabled => None,
@@ -357,21 +387,28 @@ mod native {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 
     use super::{AudioDeviceState, SampleFromF32, write_output};
+    use crate::keeper::{Facts, Keeper, Lost, Outputs, Pace};
     use crate::{AudioError, AudioMixer};
 
-    pub struct NativeDevice {
-        stream: Option<cpal::Stream>,
-        pub sample_rate: u32,
-        pub channels: u16,
+    /// Opens the output the system plays on. The first answer says how that went, and it's tried again either way.
+    pub fn start(mixer: Arc<AudioMixer>, state: Arc<AudioDeviceState>) -> (Keeper, Result<(), AudioError>) {
+        Keeper::start(System { mixer: mixer.clone(), state }, mixer, Pace::USUAL)
     }
 
-    impl NativeDevice {
-        pub fn new(
-            mixer: Arc<AudioMixer>,
-            state: Arc<AudioDeviceState>,
-        ) -> Result<Self, AudioError> {
-            let host = cpal::default_host();
-            let device = host
+    struct System {
+        mixer: Arc<AudioMixer>,
+        state: Arc<AudioDeviceState>,
+    }
+
+    impl Outputs for System {
+        type Stream = cpal::Stream;
+
+        fn chosen(&mut self) -> Option<String> {
+            cpal::default_host().default_output_device()?.name().ok()
+        }
+
+        fn open(&mut self, lost: Lost, facts: &Arc<Facts>) -> Result<(cpal::Stream, u32, u16), AudioError> {
+            let device = cpal::default_host()
                 .default_output_device()
                 .ok_or_else(|| AudioError::Unsupported("no default audio output device".into()))?;
             let supported = device
@@ -385,96 +422,60 @@ mod native {
                     "audio output device reported 0 channels".into(),
                 ));
             }
-            mixer.set_sample_rate(sample_rate);
-            let err_fn = |_err: cpal::StreamError| {};
-
+            self.mixer.set_sample_rate(sample_rate);
             let stream = match supported.sample_format() {
-                cpal::SampleFormat::F32 => build_stream::<f32>(
-                    &device,
-                    &config,
-                    mixer.clone(),
-                    state,
-                    channels as usize,
-                    err_fn,
-                )?,
-                cpal::SampleFormat::I16 => build_stream::<i16>(
-                    &device,
-                    &config,
-                    mixer.clone(),
-                    state,
-                    channels as usize,
-                    err_fn,
-                )?,
-                cpal::SampleFormat::U16 => build_stream::<u16>(
-                    &device,
-                    &config,
-                    mixer.clone(),
-                    state,
-                    channels as usize,
-                    err_fn,
-                )?,
-                _ => {
-                    return Err(AudioError::Unsupported(
-                        "unsupported output sample format".into(),
-                    ));
-                }
-            };
-            stream
-                .play()
-                .map_err(|e| AudioError::Device(format!("play: {e}")))?;
-            Ok(Self {
-                stream: Some(stream),
-                sample_rate,
-                channels,
-            })
+                cpal::SampleFormat::F32 => self.stream::<f32>(&device, &config, lost, facts),
+                cpal::SampleFormat::I16 => self.stream::<i16>(&device, &config, lost, facts),
+                cpal::SampleFormat::U16 => self.stream::<u16>(&device, &config, lost, facts),
+                _ => Err(AudioError::Unsupported(
+                    "unsupported output sample format".into(),
+                )),
+            }?;
+            Ok((stream, sample_rate, channels))
         }
 
-        pub fn pause(&self) -> Result<(), AudioError> {
-            if let Some(stream) = &self.stream {
-                stream
-                    .pause()
-                    .map_err(|e| AudioError::Device(format!("pause: {e}")))?;
+        fn play(&mut self, stream: &cpal::Stream, plays: bool) -> Result<(), AudioError> {
+            if plays {
+                stream.play().map_err(|e| AudioError::Device(format!("play: {e}")))
+            } else {
+                // Not every system can. The stream writes silence while the device is paused.
+                _ = stream.pause();
+                Ok(())
             }
-            Ok(())
-        }
-
-        pub fn resume(&self) -> Result<(), AudioError> {
-            if let Some(stream) = &self.stream {
-                stream
-                    .play()
-                    .map_err(|e| AudioError::Device(format!("resume: {e}")))?;
-            }
-            Ok(())
-        }
-
-        pub fn stop(&mut self) -> Result<(), AudioError> {
-            self.stream = None;
-            Ok(())
         }
     }
 
-    fn build_stream<T>(
-        device: &cpal::Device,
-        config: &cpal::StreamConfig,
-        mixer: Arc<AudioMixer>,
-        state: Arc<AudioDeviceState>,
-        channels: usize,
-        err_fn: impl FnMut(cpal::StreamError) + Send + 'static,
-    ) -> Result<cpal::Stream, AudioError>
-    where
-        T: cpal::SizedSample + SampleFromF32 + Send + 'static,
-    {
-        let mut scratch = Vec::<f32>::with_capacity(4096 * 2);
-        device
-            .build_output_stream(
-                config,
-                move |data: &mut [T], _| {
-                    let _ = write_output(data, channels, &mixer, &state, &mut scratch);
-                },
-                err_fn,
-                None,
-            )
-            .map_err(|e| AudioError::Device(format!("build stream: {e}")))
+    impl System {
+        fn stream<T>(
+            &self,
+            device: &cpal::Device,
+            config: &cpal::StreamConfig,
+            lost: Lost,
+            facts: &Arc<Facts>,
+        ) -> Result<cpal::Stream, AudioError>
+        where
+            T: cpal::SizedSample + SampleFromF32 + Send + 'static,
+        {
+            let mut scratch = Vec::<f32>::with_capacity(4096 * 2);
+            let (mixer, state, facts) = (self.mixer.clone(), self.state.clone(), facts.clone());
+            let channels = config.channels as usize;
+            device
+                .build_output_stream(
+                    config,
+                    move |data: &mut [T], _| {
+                        facts.note_asked();
+                        let _ = write_output(data, channels, &mixer, &state, &mut scratch);
+                    },
+                    move |error| {
+                        // On Windows a stream ends after any error, elsewhere it may only have missed a moment.
+                        if cfg!(windows) || matches!(error, cpal::StreamError::DeviceNotAvailable) {
+                            lost.tell();
+                        }
+                    },
+                    None,
+                )
+                .map_err(|e| AudioError::Device(format!("build stream: {e}")))
+        }
     }
 }
 

@@ -10,7 +10,7 @@ use horizon_mesh3d::{RasterClass, TriMesh};
 use meshopt::{SimplifyVertex, VertexDataAdapter};
 
 use crate::gpu::{MAX_TRIANGLES, MAX_VERTICES};
-use crate::payload::{GRID_MAX, from_octahedral, octahedral};
+use crate::payload::{GRID_MAX, bone_words, from_octahedral, octahedral};
 use crate::{CookError, CookOptions, Jobs, MIN_GRID_STEP, leaves, same};
 
 /// Positions further out than this, in metres, leave no room between real errors and
@@ -32,6 +32,8 @@ pub(crate) struct Vertex {
     /// A vertex belongs to one material slot. So a border between materials is a seam like any other,
     /// and a face's slot is that of its vertices.
     pub slot: u32,
+    /// From [`bone_words`](crate::payload::bone_words), or zeros.
+    pub bones: [u32; 2],
 }
 
 const VERTEX_WORDS: usize = size_of::<Vertex>() / 4;
@@ -269,6 +271,7 @@ pub(crate) fn weld(mesh: &TriMesh, options: &CookOptions, jobs: &dyn Jobs) -> Re
                 uv: usable_uv(mesh.uvs[v]).into(),
                 color: mesh.colors.as_ref().map_or([255; 4], |c| c[v]),
                 slot,
+                bones: mesh.influences.get(v).map_or([0; 2], |influence| bone_words(*influence)),
             };
             if known == UNUSED {
                 vertices[v] = vertex;

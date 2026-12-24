@@ -168,7 +168,7 @@ pub fn instance(mesh: u32, position: Vec3, rotation: Quat, scale: Vec3) -> GpuIn
     let (world, max_scale) = instance_rows(position, rotation, scale);
     let mirrored = scale.x * scale.y * scale.z < 0.0;
     let flags = INSTANCE_VISIBLE | if mirrored { INSTANCE_MIRRORED } else { 0 };
-    GpuInstance { world, prev_world: world, mesh, flags, max_scale, prev_max_scale: max_scale, ..Zeroable::zeroed() }
+    GpuInstance { world, prev_world: world, mesh, flags, max_scale, pose: 0, ..Zeroable::zeroed() }
 }
 
 impl Rig {
@@ -377,6 +377,13 @@ impl Rig {
         let state = self.state();
         [S_PAIRS, S_UNDER_PAIRS].iter().map(|at| state[*at..at + 4].iter().sum::<u32>()).sum()
     }
+    /// What the last camera's pages took of the work limit: `WORK_PAGE` for each and `WORK_FAR` for a pair that reaches far.
+    pub fn work(&self) -> u32 {
+        let state = self.state();
+        let weights = [1, 1, 3, 3];
+        let pairs = |at: &usize| state[*at..at + 4].iter().zip(weights).map(|(count, weight)| count * weight).sum::<u32>();
+        [S_PAIRS, S_UNDER_PAIRS].iter().map(pairs).sum::<u32>() + 4 * self.drawn()
+    }
     /// Takes the time of this many frames from now on, with one camera.
     pub fn measure(&mut self, frames: u32) {
         let desc = wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count: frames * MARKS };
@@ -507,6 +514,14 @@ impl Rig {
             let reach = 2.0 * 3.0 * clip.view(middle).texel as f32;
             ring.iter().map(|way| level_at(position + *way * reach)).fold(middle, usize::max)
         }
+    }
+
+    /// The first view of a lamp's shadow that pixels read, and where the lamp was for it.
+    pub fn lamp_on_show(&self, light: usize) -> (u32, Vec3) {
+        let first: u32 = read(&self.gpu, &self.scene.shadow_table, u64::from(VIRTUAL_PAGES) + light as u64, 1)[0];
+        let mut views = self.shadow.locals.all().filter(|(number, ..)| *number == light);
+        let held = views.find(|(_, held, _)| SUN_VIEWS as u32 + held.first == first);
+        (first, held.unwrap_or_else(|| panic!("{}: view {first} isn't one of light {light}", self.name)).1.position())
     }
 
     /// What the atlas holds for every page that was wanted in the last frame.

@@ -23,7 +23,12 @@ pub struct GpuInstance {
     /// Rows of the affine matrix, so `p' = (dot(row0, p1), dot(row1, p1), dot(row2, p1))`.
     pub world: [[f32; 4]; 3], pub prev_world: [[f32; 4]; 3],
     pub mesh: u32, pub material_base: u32, pub flags: u32, pub entity: u32,
-    pub max_scale: f32, pub prev_max_scale: f32, pub tint: u32, pub user: u32,
+    pub max_scale: f32,
+    /// Where the bones of an instance that is posed are in the list of instances, 0 for none. The place itself holds a
+    /// [`pose_header`], and the bones of the mesh follow in their order, each a [`pose_bone`]. None of them is an instance
+    /// that is drawn, because their flags are 0.
+    pub pose: u32,
+    pub tint: u32, pub user: u32,
 }
 #[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct GpuMesh {
@@ -151,6 +156,11 @@ pub const SWAY_SHIFT: u32 = 16;
 pub const ROOM_SHIFT: u32 = 21;
 /// Bit 11 of `GpuClusterHeader::layout_bits`: the third attribute word of a vertex is its colour.
 pub const CLUSTER_COLORS: u32 = 1 << 11;
+/// Bit 12 of `GpuClusterHeader::layout_bits`: the last two attribute words of a vertex are the four bones it goes with and
+/// how much with each, see [`rig`](horizon_mesh3d::rig). From [`BONES_SHIFT`] on eight bits hold how many bones the mesh
+/// has, less one. Then it doesn't sway. `HMeshHeader::flags` and `GpuMesh::flags` have the same bits.
+pub const CLUSTER_BONES: u32 = 1 << 12;
+pub const BONES_SHIFT: u32 = 16;
 
 /// No page, no cluster, no child.
 pub const NONE: u32 = u32::MAX;

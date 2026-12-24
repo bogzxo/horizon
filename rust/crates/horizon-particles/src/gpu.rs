@@ -420,7 +420,7 @@ impl GpuParticleSimulator {
             .get()
             .is_some_and(|p| p.busy.load(Ordering::Acquire))
         {
-            let _ = self.device.device.poll(wgpu::PollType::Poll);
+            let _ = horizon_graphics::poll(&self.device.device, wgpu::PollType::Poll);
         }
     }
 

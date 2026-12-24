@@ -1,8 +1,9 @@
 //! What can be seen from a point, in the six faces of a cube (plan sections 7.3 and 7.4). Each face goes through the same
 //! passes as a view of the world.
 //!
-//! A face is a submission of its own, in front of the frame. So it may use the lists that all views share, and the frame
-//! that is being recorded finds them as if nothing had happened.
+//! Faces are submitted in front of the frame. So they may use the lists that all views share, and the frame that is being
+//! recorded finds them as if nothing had happened. Those of one place share a submission: it costs the processor as much as
+//! some passes, and other programs come between two of them.
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Quat, Vec2, Vec3};
@@ -25,6 +26,8 @@ pub const FACES: u32 = 6;
 const FACE_WORDS: u64 = (SIDE * SIDE * FACES) as u64 * 3 / 2;
 /// Metres. A probe has to stand farther than this from everything.
 pub const NEAR: f32 = 0.02;
+/// Bytes for the data of a few faces, most of it the views of the shadows.
+const BELT: u64 = 512 << 10;
 
 /// How many texels of a sun's shadow go into a pixel of a face, along each side. A larger face needs no finer shadows.
 pub fn finer_shadows(side: u32) -> f32 {
@@ -114,6 +117,8 @@ pub struct Studio<'a> {
     pub scene: &'a mut SceneResources,
     pub passes: &'a mut Passes,
     pub world: &'a RenderWorld3D,
+    /// The lamps of the world as they light the faces.
+    pub lamps: &'a [GpuLight],
     pub frame: u32,
 }
 
@@ -123,8 +128,8 @@ pub struct Capture {
     /// Only the light probes want to know what `cs_face` finds.
     gather: Option<(Vec<wgpu::BindGroupLayout>, wgpu::ComputePipeline)>,
     targets: ViewResources,
-    /// The same view with a frame number that stays, so that the noise of the shadows is the same in every face.
-    still: wgpu::Buffer,
+    /// The faces that are not submitted yet.
+    encoder: Option<wgpu::CommandEncoder>,
     face: wgpu::Buffer,
     /// What `cs_face` leaves of all six faces.
     pub faces: wgpu::Buffer,
@@ -158,16 +163,12 @@ impl Capture {
         // No view of the world ever has this generation.
         let mut targets = ViewResources::new(gpu, [side; 2], (1 << 63) + ((slot as u64) << 32));
         targets.capture = true;
+        targets.belt = Some(wgpu::util::StagingBelt::new(gpu.device.clone(), BELT));
         Self {
             slot,
             gather: None,
             targets,
-            still: gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("still view"),
-                size: size_of::<GpuView>() as u64,
-                usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
+            encoder: None,
             face: uniform_buffer(gpu, "cube face", size_of::<GpuFace>() as u64),
             faces: storage_buffer(gpu, "no cube faces", 4),
             lights: Vec::with_capacity(MAX_LIGHTS as usize),
@@ -176,7 +177,8 @@ impl Capture {
     }
 
     /// Draws one face from a place in the world and leaves what it shows in `faces`, without its light if `lit` is false.
-    /// `finish` may add commands that read it, what the passes left in the scene, or the images of the face.
+    /// `finish` may add commands that read it, what the passes left in the scene, or the images of the face. All of it waits
+    /// for [`submit`](Self::submit). Until then every face has to be drawn from the same place.
     pub fn draw(
         &mut self,
         studio: &mut Studio<'_>,
@@ -186,7 +188,7 @@ impl Capture {
         finish: impl FnOnce(&mut wgpu::CommandEncoder, &SceneResources, &ViewResources),
     ) {
         let side = self.targets.size[0];
-        let Studio { gpu, scene, passes, world, frame } = studio;
+        let Studio { gpu, scene, passes, world, lamps, frame } = studio;
         let camera = Camera {
             position: place,
             rotation: face_rotation(face),
@@ -216,39 +218,40 @@ impl Capture {
             sw_max_px: 0.0,
         };
         let uniform = gpu_view(&view, &inputs);
+        // With a frame number that stays, the noise of the shadows is the same in every face.
         let still = GpuView { frame: 0, ..uniform };
-        let write = |buffer: &wgpu::Buffer, bytes: &[u8]| gpu.queue.write_buffer(buffer, 0, bytes);
-        write(&self.targets.uniform, bytemuck::bytes_of(&uniform));
-        write(&self.still, bytemuck::bytes_of(&still));
-        write(&self.face, bytemuck::bytes_of(&GpuFace { number: face, pad: [0; 3] }));
+        let label = Some("cube faces");
+        let new = || gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label });
+        let mut encoder = self.encoder.take().unwrap_or_else(new);
         self.lights.clear();
-        self.lights.extend(world.lights.iter().take(MAX_LIGHTS as usize).map(|light| GpuLight {
+        self.lights.extend(lamps.iter().take(MAX_LIGHTS as usize).map(|light| GpuLight {
             position: (Vec3::from(light.position) - place).into(),
             ..*light
         }));
         if !self.lights.is_empty() {
-            write(&scene.lights, bytemuck::cast_slice(&self.lights));
+            gpu.queue.write_buffer(&scene.lights, 0, bytemuck::cast_slice(&self.lights));
         }
 
-        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("cube face") });
-        let bvh_levels = passes.stream.bvh_levels();
+        let view_uniform = self.targets.uniform.clone();
+        let mut ctx = FrameContext {
+            gpu,
+            encoder: &mut encoder,
+            scene,
+            targets: &mut self.targets,
+            world,
+            view: &view,
+            view_index: world.views.len() + self.slot,
+            frame: *frame,
+            bvh_levels: passes.stream.bvh_levels(),
+            hardware: HardwareRaster::VertexPulling,
+            software: SoftwareRaster::Off,
+        };
+        ctx.write(&view_uniform, bytemuck::bytes_of(&uniform));
+        ctx.write(&self.face, bytemuck::bytes_of(&GpuFace { number: face, pad: [0; 3] }));
         for step in if lit { STEPS } else { &STEPS[..SHAPE] } {
             if *step == Step::ShadowPages {
-                encoder.copy_buffer_to_buffer(&self.still, 0, &self.targets.uniform, 0, size_of::<GpuView>() as u64);
+                ctx.write(&view_uniform, bytemuck::bytes_of(&still));
             }
-            let mut ctx = FrameContext {
-                gpu,
-                encoder: &mut encoder,
-                scene,
-                targets: &mut self.targets,
-                world,
-                view: &view,
-                view_index: world.views.len() + self.slot,
-                frame: *frame,
-                bvh_levels,
-                hardware: HardwareRaster::VertexPulling,
-                software: SoftwareRaster::Off,
-            };
             passes.step(*step, &mut ctx);
         }
         self.refresh(gpu, scene);
@@ -262,6 +265,15 @@ impl Capture {
             pass.dispatch_workgroups(SIDE / 8, SIDE / 8, 1);
         }
         finish(&mut encoder, scene, &self.targets);
+        self.encoder = Some(encoder);
+    }
+
+    /// Hands the faces to the card. What was written to the queue until now is there before the first of them.
+    pub fn submit(&mut self, gpu: &Gpu) {
+        let Some(encoder) = self.encoder.take() else { return };
+        if let Some(belt) = &mut self.targets.belt {
+            belt.finish_and_recall_on_submit(&encoder);
+        }
         gpu.queue.submit([encoder.finish()]);
     }
 

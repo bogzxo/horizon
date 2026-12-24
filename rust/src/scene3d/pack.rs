@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use super::cuts::{Role, role};
-use super::extract::component;
+use super::extract::{Extractor3D, component};
 use crate::assets2d::{Assets2D, PrefabOverrides, Registry, SceneAssets, project_layers};
+use crate::assets3d::light::LightCache;
 use crate::assets3d::packed::{PACKED_INDEX, PackedIndex};
 use crate::assets3d::{
     AssetPath, CACHE_DIRECTORY, CookService, CookState, CookTicket, HAS_BC7, MeshSource, TextureFile, TextureKind,
@@ -17,9 +18,10 @@ use crate::assets3d::{
 };
 use crate::components3d::{Material3D, NaniteMesh3D, PrototypeBlock3D, block_tree};
 use crate::content::{ContentStore, DiskSource};
+use crate::render3d::gi::light_names;
 use crate::render3d::nanite::format::hash_matches;
 use crate::render3d::nanite::gpu::PAGE_BYTES;
-use crate::render3d::nanite::{CookOptions, MeshAsset};
+use crate::render3d::nanite::{CookOptions, MeshAsset, PlantSway};
 use crate::scene::World;
 
 /// What a finished game brings.
@@ -38,16 +40,18 @@ pub struct CookedGame {
 /// What the scenes and prefabs of a project ask for.
 #[derive(Default)]
 struct Wanted {
-    models: BTreeSet<AssetPath>,
+    models: BTreeSet<(AssetPath, Option<PlantSway>)>,
     blocks: Vec<MeshSource>,
     textures: Vec<(TextureSource, TextureKind)>,
+    /// What the light of the scenes' light probes is kept under.
+    light: Vec<Vec<u8>>,
 }
 
 impl Wanted {
     fn read(&mut self, world: &World) {
         for (id, entity) in world.iter() {
             for mesh in entity.components::<NaniteMesh3D>().filter(|mesh| !mesh.asset.is_empty()) {
-                self.models.insert(mesh.asset.clone());
+                self.models.insert((mesh.asset.clone(), mesh.plant()));
             }
             if let Some((component, block)) = component::<PrototypeBlock3D>(world, entity) {
                 let source = match role(world, entity, component, block) {
@@ -112,13 +116,18 @@ pub fn cook_game(
     let mut game = CookedGame::default();
     let root = service.root().to_owned();
     let wanted = read_documents(&root, documents, &mut game.problems);
-    let options = CookOptions::default();
-    let meshes: Vec<(MeshSource, CookTicket)> = wanted
-        .models
-        .iter()
-        .map(|path| MeshSource::File(path.clone()))
-        .chain(wanted.blocks)
-        .map(|source| (source.clone(), service.request(source, options.clone())))
+    // Without it every player would wait some minutes for the light. A volume whose light nobody has seen yet has no file.
+    for file in wanted.light.iter().filter_map(|name| LightCache::new(&root).found(name)) {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        game.files.insert(format!("{CACHE_DIRECTORY}/{name}"), file.clone());
+    }
+    let models = wanted.models.into_iter().map(|(path, plant)| (MeshSource::File(path), plant));
+    let meshes: Vec<(MeshSource, Option<PlantSway>, CookTicket)> = models
+        .chain(wanted.blocks.into_iter().map(|block| (block, None)))
+        .map(|(source, plant)| {
+            let ticket = service.request(source.clone(), CookOptions { plant, ..CookOptions::default() });
+            (source, plant, ticket)
+        })
         .collect();
     let named: Vec<_> = wanted
         .textures
@@ -132,7 +141,7 @@ pub fn cook_game(
     // The pictures get their last form at the end, which counts as one more for each step here.
     let all = meshes.len() + named.len();
     let mut done = 0;
-    for (source, ticket) in meshes {
+    for (source, plant, ticket) in meshes {
         let mut ticket = ticket;
         let mut answer = wait(|| service.state(ticket), &mut || progress(done, all))?;
         if let Ok(cooked) = &answer
@@ -140,7 +149,7 @@ pub fn cook_game(
         {
             // It is cooked again by now, or can't be. The new one may be in another cache.
             service.release(ticket);
-            ticket = service.request(source.clone(), options.clone());
+            ticket = service.request(source.clone(), CookOptions { plant, ..CookOptions::default() });
             answer = wait(|| service.state(ticket), &mut || progress(done, all))?;
         }
         match answer {
@@ -148,8 +157,8 @@ pub fn cook_game(
                 let name = cooked.file.file_name().unwrap_or_default().to_string_lossy();
                 game.files.insert(format!("{CACHE_DIRECTORY}/{name}"), cooked.file.clone());
                 cooked.textures.iter().for_each(&mut keep);
+                index.add_mesh(&source, plant, &cooked);
                 if let MeshSource::File(path) = &source {
-                    index.add_mesh(path, &cooked);
                     if path.split().1.is_none()
                         && let Ok(outline) = service.outline(path)
                     {
@@ -253,7 +262,10 @@ fn read_documents(root: &Path, documents: &[String], problems: &mut Vec<String>)
                 _ = prefab.instantiate_with(&mut world, None, &registry, &PrefabOverrides::default(), Some(&scope));
             })
         } else {
-            scope.scene_spec(path).map(|scene| _ = scene.apply_with(&mut world, &registry, Some(&scope)))
+            scope.scene_spec(path).map(|scene| {
+                _ = scene.apply_with(&mut world, &registry, Some(&scope));
+                wanted.light.extend(light_names(&Extractor3D::default().extract(&world, 1.0, &[])));
+            })
         };
         match read {
             Ok(()) => wanted.read(&world),
@@ -268,15 +280,26 @@ mod tests {
     use super::*;
     use crate::assets3d::MeshSource;
     use crate::core::threading::WorkScheduler;
+    use crate::render3d::nanite::PlantKind;
+    use crate::render3d::nanite::gpu::CLUSTER_SWAYS;
+    use crate::render3d::LightStore;
 
     const SCENE: &str = r#"scene 3d
 entity Hall {
   entity Floor { PrototypeBlock3D block { shape: box, size: (9, 1, 9) } },
+  entity Wall {
+    PrototypeBlock3D block { shape: box, size: (4, 3, 0.2) },
+    entity Door { at: (0.5, -0.5, 0), PrototypeBlock3D block { size: (1, 2, 1), csg: subtract } }
+  },
   entity Chair {
     enabled: false,
     NaniteMesh3D mesh { asset: "models/chair.obj" },
     Material3D wood { base_color_map: "models/wood.png" }
-  }
+  },
+  entity Bush { NaniteMesh3D mesh { asset: "models/chair.obj", wind: bush, sway: 1.5 } },
+  entity Lamp { at: (1, 2, 1), OmniLight3D light { range: 5 } },
+  entity Light { LightProbeVolume3D probes { size: (9, 3, 9) } },
+  entity Dark { at: (40, 0, 0), LightProbeVolume3D probes { size: (9, 3, 9) } }
 }
 "#;
     const CHAIR: &str = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 0 0 1\nv 1 0 1\nv 1 1 1\nv 0 1 1\n\
@@ -315,22 +338,43 @@ entity Hall {
         let mut service = CookService::new(project.path(), WorkScheduler::new(2));
         let documents = ["scenes/Hall.scene.hor".to_owned()];
         assert!(cook_game(&documents, &mut service, &mut |_, _| false).is_none(), "it can be stopped");
+        // Somebody has seen the light of one volume, and nobody that of the other.
+        let light = read_documents(project.path(), &documents, &mut vec![]).light;
+        assert_eq!(light.len(), 2);
+        service.light().unwrap().save(&light[0], vec![7]);
         let game = cook_game(&documents, &mut service, &mut |_, _| true).unwrap();
         assert_eq!(game.problems, Vec::<String>::new());
         assert_eq!(game.replaced.iter().collect::<Vec<_>>(), ["models/chair.obj", "models/wood.png"]);
 
         // The computer of a player has only what the game brought.
         let player = Folder::new("player");
-        std::fs::create_dir_all(player.path().join(CACHE_DIRECTORY)).unwrap();
-        for (place, file) in &game.files {
-            std::fs::copy(file, player.path().join(place)).unwrap();
+        let (mut pack, mut places) = (b"all of it is one file".to_vec(), vec![]);
+        let files = game.files.iter().map(|(place, file)| (place.as_str(), std::fs::read(file).unwrap()));
+        for (place, bytes) in files.chain([(game.index.0.as_str(), game.index.1.clone())]) {
+            places.push((place, pack.len() as u64, bytes.len() as u64));
+            pack.extend(bytes);
         }
-        std::fs::write(player.path().join(&game.index.0), &game.index.1).unwrap();
+        let file = player.path().join("game.hpak");
+        std::fs::write(&file, pack).unwrap();
+        crate::assets3d::ship(player.path(), &file, places);
         let mut service = CookService::new(player.path(), WorkScheduler::new(2));
+        let kept = service.light().unwrap();
+        assert_eq!([0, 1].map(|at| kept.load(&light[at])), [Some(vec![7]), None]);
         let chair = AssetPath::new("models/chair.obj");
         let mesh = service.request(MeshSource::File(chair.clone()), CookOptions::default());
         let mesh = wait(|| service.state(mesh), &mut || true).unwrap().unwrap();
         assert!(!mesh.collision.indices.is_empty());
+        // The same model for the wind is another mesh, and a wind that no scene has gets what there is.
+        let mut windy = |kind, sway| {
+            let options = CookOptions { plant: PlantSway::new(kind, sway), ..CookOptions::default() };
+            let ticket = service.request(MeshSource::File(chair.clone()), options);
+            let cooked = wait(|| service.state(ticket), &mut || true).unwrap().unwrap();
+            (cooked.id, cooked.mesh.header().flags & CLUSTER_SWAYS != 0)
+        };
+        let bush = windy(PlantKind::Bush, 1.5);
+        assert!(bush.1 && bush.0 != mesh.id);
+        assert_eq!(windy(PlantKind::Bush, 1.0), bush, "rather too far than not at all");
+        assert_eq!(windy(PlantKind::Tree, 1.0), (mesh.id, false));
         let wood = TextureSource::File(AssetPath::new("models/wood.png"));
         let wood = service.request_texture(wood, TextureKind::Color);
         let wood = wait(|| service.texture_state(wood), &mut || true).unwrap().unwrap();
@@ -338,9 +382,18 @@ entity Hall {
         let mut floor = Wanted::default();
         let text = &documents[..];
         floor.blocks.extend(read_documents(project.path(), text, &mut vec![]).blocks);
-        let floor = service.request(floor.blocks.remove(0), CookOptions::default());
-        assert!(wait(|| service.state(floor), &mut || true).unwrap().is_ok());
+        assert_eq!(floor.blocks.len(), 2);
+        for mut block in floor.blocks {
+            if let MeshSource::Cut(wall) = &mut block {
+                // As another processor may work it out. It is another mesh, and only the list knows that it is as good.
+                wall.parts[0].transform.translation.x += 5e-5;
+            }
+            let block = service.request(block, CookOptions::default());
+            assert!(wait(|| service.state(block), &mut || true).unwrap().is_ok());
+        }
         let stats = service.stats();
         assert_eq!((stats.imported, stats.meshes_cooked, stats.textures_cooked), (0, 0, 0), "nothing was cooked again");
+        let there: Vec<_> = std::fs::read_dir(player.path()).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(there, ["game.hpak"], "and nothing was copied out of it");
     }
 }

@@ -35,6 +35,7 @@ use super::textures::{TextureTable, Used};
 use super::uses::{UseTable, UsesId};
 use visits::{Passed, Visits, is_listed, put};
 
+mod bones;
 mod plants;
 mod visits;
 
@@ -121,6 +122,8 @@ struct Slot {
     seen: u32,
     shape: Shape,
     mesh: Option<MeshHandle>,
+    /// The same model for another wind. `mesh` is drawn until this one is ready.
+    coming: Option<MeshHandle>,
     /// Of the mesh the materials were chosen for.
     version: u32,
     /// Of a block, from its canonical mesh.
@@ -142,6 +145,8 @@ struct Slot {
     /// The pose the instance was last made for and whether it was shown. `None` when something else about it
     /// has changed since.
     made_for: Option<(Affine3, bool)>,
+    /// Its bones, if it is animated.
+    run: Option<bones::Run>,
     /// Its shared parts. Never there unless [`Extractor3D::share_parts`] is on.
     plant: Option<Box<plants::Plant>>,
 }
@@ -208,6 +213,7 @@ pub struct Extractor3D {
     /// Places whose component is gone.
     gone: Vec<u32>,
     free: Vec<u32>,
+    bones: bones::Bones,
     /// The first slot of each entity, by its index.
     heads: Vec<u32>,
     /// One bit an instance that differs from the last frame's.
@@ -237,6 +243,10 @@ pub struct Extractor3D {
     made_parts: Vec<GpuInstance>,
     /// See [`set_time`](Self::set_time).
     time: f64,
+    /// Instances that the wind moves.
+    swaying: usize,
+    /// See [`sways`](Self::sways).
+    windy: bool,
 }
 
 impl Extractor3D {
@@ -264,9 +274,20 @@ impl Extractor3D {
         self.time = seconds;
     }
 
+    /// Whether the last frame had wind and something that moves in it. An editor that rests as long as nothing happens
+    /// goes on drawing then, and counts the seconds for [`set_time`](Self::set_time) itself.
+    pub fn sways(&self) -> bool {
+        self.windy
+    }
+
     /// Whether something isn't drawn yet as it should be, because a mesh or texture isn't ready.
     pub fn is_loading(&self) -> bool {
         self.meshes.is_loading() || self.textures.is_loading()
+    }
+
+    /// Whether a model is still on its way. Nothing collides with one before it is there.
+    pub fn is_loading_models(&self) -> bool {
+        self.meshes.is_loading()
     }
 
     /// Whether a texture is still on its way, also one that only gets the size it is seen with. A picture that is
@@ -541,7 +562,10 @@ impl Extractor3D {
                 });
             }
             out.environment = environment;
-            out.wind = look.map(|look| wind_of(look, self.time)).unwrap_or_default();
+            // Without anything to move, a wind that is somewhere else in every frame would only keep the renderer awake.
+            let moves = self.swaying > 0 || !out.grass.is_empty();
+            out.wind = look.filter(|_| moves).map(|look| wind_of(look, self.time)).unwrap_or_default();
+            self.windy = out.wind.blows();
         });
         self.views.truncate(world.views.len());
         WorldFrame3D { world, since: taken, link: self.link.clone(), light: self.light.clone() }
@@ -887,7 +911,15 @@ impl Extractor3D {
                     let shape = shape();
                     // The new mesh first, so that one they share isn't given up in between.
                     let (mesh, scale) = mesh_of(&mut self.meshes, id, &shape);
-                    if let Some(old) = std::mem::replace(&mut slot.mesh, mesh) {
+                    if let Some(old) = slot.coming.take() {
+                        self.meshes.release(old);
+                    }
+                    let same_model =
+                        matches!((&slot.shape, &shape), (Shape::Mesh(old), Shape::Mesh(new)) if old.asset == new.asset);
+                    let there = |mesh: MeshHandle| self.meshes.get(mesh).1.is_some();
+                    if same_model && slot.mesh.is_some_and(there) && !mesh.is_some_and(there) {
+                        slot.coming = mesh;
+                    } else if let Some(old) = std::mem::replace(&mut slot.mesh, mesh) {
                         self.meshes.release(old);
                     }
                     (slot.look, slot.made_for) = (look_of(&shape), None);
@@ -910,6 +942,7 @@ impl Extractor3D {
             made_for: None,
             shape,
             mesh,
+            coming: None,
             version: 0,
             scale,
             overrides: vec![],
@@ -919,6 +952,7 @@ impl Extractor3D {
             raster: 0,
             sways: false,
             glass: false,
+            run: None,
             plant: None,
         };
         let at = self.vacant();
@@ -940,10 +974,30 @@ impl Extractor3D {
         at
     }
 
+    /// Draws a slot with the mesh it waits for, once that is there.
+    fn take_over(&mut self, at: usize) {
+        let Some(slot) = &mut self.slots[at] else { return };
+        let Some(next) = slot.coming else { return };
+        if self.meshes.get(next).1.is_none() {
+            self.visits.next_time(slot.component.owner);
+            return;
+        }
+        slot.coming = None;
+        if let Some(old) = slot.mesh.replace(next) {
+            self.meshes.release(old);
+        }
+        (slot.version, slot.made_for) = (0, None);
+        if let Some(plant) = slot.plant.take() {
+            self.uproot(*plant);
+        }
+    }
+
     fn instance(&mut self, walk: &Walk, entity: &Entity, at: usize, matrix: Affine3, shown: bool) {
+        self.take_over(at);
         if self.shares {
             self.grow(at);
         }
+        let posed = self.pose(walk, entity, at);
         let Some(slot) = &mut self.slots[at] else { return };
         slot.seen = self.walks;
         let (version, ready) = slot.mesh.map_or((NONE, None), |mesh| self.meshes.get(mesh));
@@ -1011,7 +1065,10 @@ impl Extractor3D {
         let old = &self.instances[at];
         // Most things stand still, and what stood still in the last frame too has nothing to upload.
         let settled = is_settled(old);
-        if slot.made_for.replace((matrix, shown)) == Some((matrix, shown)) && settled {
+        if slot.made_for.replace((matrix, shown)) == Some((matrix, shown)) && settled && !posed.changed {
+            if posed.moving {
+                self.visits.next_time(slot.component.owner);
+            }
             return;
         }
         let mut now = GpuInstance::zeroed();
@@ -1026,6 +1083,7 @@ impl Extractor3D {
             let t = matrix.translation;
             now.world = [rows.x_axis.extend(t.x), rows.y_axis.extend(t.y), rows.z_axis.extend(t.z)].map(Into::into);
             now.max_scale = largest_scale(&matrix) * finer;
+            now.pose = posed.start;
             now.mesh = mesh.0;
             now.material_base = self.materials.base(run);
             now.entity = slot.component.owner.index() as u32;
@@ -1051,13 +1109,13 @@ impl Extractor3D {
                 let phase = if was { old.flags >> INSTANCE_PHASE_SHIFT & 63 } else { phase(t.into()) };
                 now.flags |= INSTANCE_SWAYS | phase << INSTANCE_PHASE_SHIFT | turn(&matrix) << INSTANCE_TURN_SHIFT;
             }
-            (now.prev_world, now.prev_max_scale) = match (was, walk.drawn) {
-                (false, _) => (now.world, now.max_scale),
-                (true, true) => (old.world, old.max_scale),
-                (true, false) => (old.prev_world, old.prev_max_scale),
+            now.prev_world = match (was, walk.drawn) {
+                (false, _) => now.world,
+                (true, true) => old.world,
+                (true, false) => old.prev_world,
             };
         }
-        if !is_settled(&now) {
+        if !is_settled(&now) || posed.moving {
             // The next frame has to say that it hasn't moved since this one.
             self.visits.next_time(slot.component.owner);
         }
@@ -1068,12 +1126,18 @@ impl Extractor3D {
         self.sights[at] = sight;
         self.place_parts(at, &mut now);
         self.write(at, now);
+        if posed.changed {
+            // Whoever looks for what has moved looks at the instance and not at its bones.
+            self.dirty[at / 64] |= 1 << (at % 64);
+        }
     }
 
     fn write(&mut self, at: usize, now: GpuInstance) {
         let old = &mut self.instances[at];
         if bytemuck::bytes_of(old) != bytemuck::bytes_of(&now) {
             self.differs |= GpuInstance { user: now.user, ..*old } != now;
+            self.swaying -= usize::from(old.flags & INSTANCE_SWAYS != 0);
+            self.swaying += usize::from(now.flags & INSTANCE_SWAYS != 0);
             *old = now;
             self.dirty[at / 64] |= 1 << (at % 64);
         }
@@ -1110,7 +1174,7 @@ impl Extractor3D {
                     before = other.next;
                 }
             }
-            if let Some(mesh) = slot.mesh {
+            for mesh in [slot.mesh, slot.coming].into_iter().flatten() {
                 self.meshes.release(mesh);
             }
             if let Some(run) = slot.materials {
@@ -1122,6 +1186,9 @@ impl Extractor3D {
             if let Some(plant) = slot.plant {
                 self.uproot(*plant);
             }
+            if let Some(run) = slot.run {
+                self.drop_run(run);
+            }
             self.write(at, GpuInstance::zeroed());
             self.free.push(at as u32);
         }
@@ -1130,7 +1197,7 @@ impl Extractor3D {
 
 /// Whether it stood still in the last frame too.
 fn is_settled(instance: &GpuInstance) -> bool {
-    instance.world == instance.prev_world && instance.max_scale == instance.prev_max_scale
+    instance.world == instance.prev_world
 }
 
 fn sight_of(slot: &Slot, meshes: &MeshTable) -> Option<Sight> {
@@ -1145,7 +1212,10 @@ fn sight_of(slot: &Slot, meshes: &MeshTable) -> Option<Sight> {
 fn box_of(slot: &Slot, meshes: &MeshTable) -> Option<(Vec3, Vec3)> {
     let (matrix, true) = slot.made_for? else { return None };
     let header = meshes.get(slot.mesh?).1?.mesh.header();
-    let (low, high) = (Vec3::from(header.bounds_min) * slot.scale, Vec3::from(header.bounds_max) * slot.scale);
+    let (low, high) = match &slot.run {
+        Some(run) => run.room,
+        None => (Vec3::from(header.bounds_min) * slot.scale, Vec3::from(header.bounds_max) * slot.scale),
+    };
     let centre = matrix.transform_point3((low + high) * 0.5);
     let half = (high - low).abs() * 0.5;
     let half = matrix.matrix3.x_axis.abs() * half.x
@@ -1191,7 +1261,7 @@ fn is_shown(world: &World, id: EntityId) -> bool {
 
 fn mesh_of(meshes: &mut MeshTable, id: ComponentId, shape: &Shape) -> (Option<MeshHandle>, Vec3) {
     match shape {
-        Shape::Mesh(mesh) => (meshes.file(&mesh.asset), Vec3::ONE),
+        Shape::Mesh(mesh) => (meshes.file(&mesh.asset, mesh.plant()), Vec3::ONE),
         Shape::Block(block) => meshes.block(&block.spec()).map_or((None, Vec3::ONE), |(mesh, scale)| (Some(mesh), scale)),
         Shape::Cut(cut) => (meshes.cut(id, &cut.tree), Vec3::ONE),
     }

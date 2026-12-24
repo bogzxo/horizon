@@ -913,7 +913,9 @@ fn a_code_action_can_be_built_and_is_stale_after_a_reconnect() {
             {"newText":"X","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":0}}}]}})),
         ..action.clone()
     });
-    assert_eq!(elsewhere.closed_files(), ["/w/z.x"]);
+    // Windows writes the path its way, which is the right way there
+    let closed: Vec<_> = elsewhere.closed_files().iter().map(std::path::PathBuf::from).collect();
+    assert_eq!(closed, [std::path::PathBuf::from("/w/z.x")]);
     assert!(!elsewhere.is_local());
 
     ui.reconnect(started_language(), &mut editors);
@@ -1362,7 +1364,7 @@ fn workspace_edit_versions_distinguish_closed_policy_from_stale_open_and_roll_ba
         .unwrap();
     assert_eq!(applied.documents, vec![open]);
     assert_eq!(applied.elsewhere.len(), 1);
-    assert_eq!(applied.elsewhere[0].0, "/w/closed.x");
+    assert_eq!(std::path::Path::new(&applied.elsewhere[0].0), std::path::Path::new("/w/closed.x"));
     assert_eq!(editors[&open].document().line_at(0), "HELLO");
 
     // Same shape but reject policy: closed file makes the whole edit fail, no mutation.

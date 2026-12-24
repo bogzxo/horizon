@@ -232,17 +232,23 @@ impl Forecast {
             if instance.flags & INSTANCE_VISIBLE == 0 {
                 continue;
             }
-            let middle = Vec3::from(mesh.bounds_center).extend(1.0);
+            // With bones, the sphere round the pose stands for all of it, and the errors grow with the bones.
+            let pose = (instance.pose != 0).then(|| world.instances.get(instance.pose as usize)).flatten();
+            let (middle, radius, reach, stretch) = match pose.map(|pose| pose.world) {
+                Some([[x, y, z, radius], [.., stretch], _]) => (Vec3::new(x, y, z), radius, radius, stretch),
+                None => (mesh.bounds_center.into(), mesh.bounds_radius, cuts.reach, 1.0),
+            };
+            let middle = middle.extend(1.0);
             let middle = Vec3::from(instance.world.map(|row| Vec4::from(row).dot(middle))) - camera.position;
-            let radius = mesh.bounds_radius * instance.max_scale;
+            let radius = radius * instance.max_scale;
             if planes.iter().any(|plane| plane.dot(middle.extend(1.0)) < -radius * 1.001 - 1e-3) {
                 continue;
             }
-            let nearest = (middle.length() - cuts.reach * instance.max_scale).max(camera.near) * 0.999;
+            let nearest = (middle.length() - reach * instance.max_scale).max(camera.near) * 0.999;
             let leaves = instance.flags & INSTANCE_LEAVES != 0 && !view.settings.coarser_leaves;
             let grows = if leaves { 0.0 } else { grows };
             let limit = if ortho { 1.0 } else { nearest * (nearest * grows).max(1.0) };
-            let error = limit * instance_coarser(instance.flags) / (instance.max_scale * lod_scale);
+            let error = limit * instance_coarser(instance.flags) / (instance.max_scale * stretch.max(1e-6) * lod_scale);
             self.seen[at * BINS + bin(error)] += 1;
         }
     }

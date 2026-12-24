@@ -142,6 +142,7 @@ pub fn one_level(clusters: &[Vec<Triangle>], group: usize, fan: usize, masked: b
         collision: Default::default(),
         sdf: Default::default(),
         slots: vec![],
+        rig: None,
         source: String::new(),
     }
 }
@@ -309,7 +310,7 @@ pub fn instance(mesh: u32, position: Vec3, rotation: Quat, scale: Vec3) -> GpuIn
         flags: INSTANCE_VISIBLE | mirrored,
         entity: 0,
         max_scale,
-        prev_max_scale: max_scale,
+        pose: 0,
         tint: 0,
         user: 0,
     }

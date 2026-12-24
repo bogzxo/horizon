@@ -8,10 +8,12 @@ use hidl_compiler::gameplay::schema::{self, Component, D2, D3, Member, MemberKin
 use horizon::{
     assets2d::{Assets2D, PropertyKind, Registry, SceneAssets, SceneSpec, SpawnReport},
     components2d::SceneLight2D,
-    components3d::{Camera3D, Collider3D, RigidBody3D, WorldEnvironment3D},
+    assets3d::AssetPath,
+    components3d::{Animator3D, Camera3D, Collider3D, RigidBody3D, WorldEnvironment3D, provide_rig},
     content::{ContentStore, MemorySource},
     gameplay::{GameplayHost, Preset3D, ProjectFiles, ScriptProject, ScriptSource, ScriptTier, TickInput, set_scene_gravity},
     glam::Vec3,
+    render3d::nanite::mesh3d::rig::{Clip, Rig},
     hidl::Value,
     physics3d::Physics3D,
     render3d::DebugView,
@@ -855,6 +857,110 @@ fn a_script_pushes_bodies_plays_sounds_and_takes_the_mouse() {
     game.step();
     let velocity = game.world.get::<RigidBody3D>(game.entity("Ball")).unwrap().velocity;
     assert!(velocity.distance(Vec3::new(3.0, 0.0, 1.0)) < 1e-4, "{velocity}");
+}
+
+/// The model of a character is an entity of its own below the one with the script.
+const ACTOR: &str = "entity Probe {
+    Probe probe {},
+    entity Model { Animator3D animator { clip: \"Idle\" } },
+}";
+
+/// The clips of a model, a second each.
+fn clips() -> Rig {
+    let clip = |name: &str| Clip { name: name.into(), seconds: 1.0, tracks: vec![] };
+    Rig { joints: vec![], bones: vec![], clips: ["Attack", "Idle"].map(clip).into() }
+}
+
+fn animator(game: &Game) -> Animator3D {
+    game.world.get::<Animator3D>(game.entity("Model")).unwrap().clone()
+}
+
+#[test]
+fn a_script_plays_animations() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var seen: text = "";
+    on fixed_tick(dt) {
+        this.tick += 1;
+        let animator = nodes.Model.animator;
+        if this.tick == 3 {
+            animator.play("Run", 0.25);
+            this.seen = $"{animator.clip} {animator.time} {animator.playing}";
+        }
+        if this.tick == 6 { animator.play("Jump"); animator.speed = 2.0; }
+        if this.tick == 8 { animator.time = 0.5; }
+        if this.tick == 9 { animator.stop(); }
+        if this.tick == 10 { animator.playing = true; animator.clip = "Wave"; }
+        if this.tick == 11 { this.seen = $"{animator.clip} {animator.playing}"; }
+    }
+}"#,
+        ACTOR,
+    );
+    let steps = |game: &mut Game, n: usize| (0..n).for_each(|_| game.step());
+    let near = |a: f32, b: f32| assert!((a - b).abs() < 1e-4, "{a} and not {b}");
+    steps(&mut game, 2);
+    let now = animator(&game);
+    assert_eq!(now.clip, "Idle");
+    near(now.time(), 2.0 * DT);
+    steps(&mut game, 1);
+    let now = animator(&game);
+    assert_eq!(now.clip, "Run");
+    near(now.time(), DT);
+    assert_eq!(game.text("seen"), "Run 0 true");
+    // It is started once, and the script sees how it goes on.
+    steps(&mut game, 2);
+    near(animator(&game).time(), 3.0 * DT);
+    steps(&mut game, 1);
+    let now = animator(&game);
+    assert_eq!((now.clip.as_str(), now.speed), ("Jump", 2.0));
+    steps(&mut game, 2);
+    near(animator(&game).time(), 0.5 + 2.0 * DT);
+    steps(&mut game, 1);
+    assert!(!animator(&game).playing);
+    near(animator(&game).time(), 0.5 + 2.0 * DT);
+    steps(&mut game, 2);
+    let now = animator(&game);
+    assert_eq!((now.clip.as_str(), now.playing), ("Wave", true));
+    assert_eq!(game.text("seen"), "Wave true");
+    assert_eq!(game.host.take_output(), "");
+}
+
+#[test]
+fn the_end_of_an_animation_is_told_once_and_again_after_going_back() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var log: text = "";
+    on ready { nodes.Model.animator.loop = false; nodes.Model.animator.play("Attack"); }
+    on fixed_tick(dt) { this.tick += 1; }
+    func on_finished(clip: text) {
+        this.log += $"{clip}@{this.tick} ";
+        nodes.Model.animator.play("Idle", 0.1);
+    }
+}
+behaviour Other { var log: text = ""; func on_finished(clip: text) { this.log += clip; } }"#,
+        "entity Probe {
+            Probe probe {},
+            entity Model { Animator3D animator {}, NaniteMesh3D mesh { asset: \"assets/models/hero.glb\" } },
+         }
+         entity Far { Other probe {} }",
+    );
+    provide_rig(&mut game.world, &AssetPath::new("assets/models/hero.glb"), Some(&Arc::new(clips())));
+    game.host.record_history(200);
+    let run = |game: &mut Game, n: usize| (0..n).for_each(|_| game.step());
+    run(&mut game, 90);
+    let first = game.text("log");
+    assert_eq!(first.matches("Attack@").count(), 1, "{first}");
+    assert!(!first.contains("Idle"), "{first}");
+    run(&mut game, 60);
+    assert_eq!(game.text("log").matches("Idle@").count(), 1);
+    let log = game.text("log");
+    game.host.rewind_to_tick(&mut game.world, 30).unwrap();
+    assert_eq!(game.text("log"), "");
+    run(&mut game, 120);
+    assert_eq!(game.text("log"), log);
+    assert_eq!(game.host.script_field(game.entity("Far"), "probe", "log"), Some(Value::String(String::new())));
 }
 
 #[test]

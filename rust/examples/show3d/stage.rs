@@ -274,7 +274,6 @@ impl Stage {
                     material_base: base,
                     flags: INSTANCE_VISIBLE | if model.backdrop { INSTANCE_NO_SHADOW } else { 0 } | glass,
                     max_scale,
-                    prev_max_scale: max_scale,
                     ..bytemuck::Zeroable::zeroed()
                 });
             }
@@ -513,6 +512,23 @@ impl Stage {
             self.world.moved.push(*number as u32..*number as u32 + 1);
         }
         self.world.epoch += 1;
+    }
+
+    /// The lamps with a shadow that are nearest to a place, by their numbers, at most `count` and no farther away than `near`.
+    pub fn lamps_near(&self, place: Vec3, near: f32, count: usize) -> Vec<usize> {
+        let lights = self.world.lights.iter().enumerate().filter(|(_, light)| light.shadow != 0);
+        let mut lamps: Vec<_> = lights.map(|(at, light)| (Vec3::from(light.position).distance(place), at)).collect();
+        lamps.retain(|(way, _)| *way < near);
+        lamps.sort_by(|a, b| a.0.total_cmp(&b.0));
+        lamps.into_iter().take(count).map(|(_, at)| at).collect()
+    }
+
+    /// Moves some lamps, until the next [`Self::look`]. What they hang on stays where it is.
+    pub fn shift_lamps(&mut self, numbers: &[usize], way: Vec3) {
+        for number in numbers {
+            let light = &mut self.world.lights[*number];
+            light.position = (Vec3::from(light.position) + way).to_array();
+        }
     }
 
     /// The next frame as the window shows it.

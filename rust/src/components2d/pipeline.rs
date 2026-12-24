@@ -5,7 +5,7 @@
 use horizon_core::Color;
 use horizon_graphics::ToneMap;
 use horizon_lighting::{Lighting2D, LightingMode, PathTracing2D};
-use horizon_scene::{Component, World};
+use horizon_scene::{Component, Entity, EntityId, World};
 use serde::{Deserialize, Serialize};
 
 use crate::pipeline2d::ExposureParams;
@@ -165,8 +165,15 @@ impl PipelineSettings2D {
 
     /// The settings that count in `world`.
     pub fn active(world: &World) -> Option<&Self> {
-        world
-            .iter()
+        Self::active_among(world, world.iter())
+    }
+
+    /// The same for who already knows which entities may have some.
+    pub(crate) fn active_among<'w>(
+        world: &'w World,
+        mut entities: impl Iterator<Item = (EntityId, &'w Entity)>,
+    ) -> Option<&'w Self> {
+        entities
             .filter(|(id, _)| world.hierarchy_enabled(*id))
             .find_map(|(_, entity)| {
                 entity

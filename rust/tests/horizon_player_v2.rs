@@ -103,3 +103,52 @@ behaviour Quitter {
     assert!(stdout.contains("ran 5 headless ticks"), "{stdout}");
     let _ = fs::remove_dir_all(root);
 }
+
+/// With an empty cache the ground is cooked first, which takes longer than all of these ticks.
+#[cfg(all(feature = "nanite", feature = "scripting"))]
+#[test]
+fn a_headless_game_waits_for_the_ground_to_stand_on() {
+    use std::fmt::Write;
+
+    let root = std::env::temp_dir().join(format!("horizon-player-v2-{}-ground", std::process::id()));
+    let _ = fs::remove_dir_all(&root);
+    let cells = 150;
+    let mut ground = String::new();
+    for i in 0..(cells + 1) * (cells + 1) {
+        let (x, z) = ((i % (cells + 1)) as f32, (i / (cells + 1)) as f32);
+        writeln!(ground, "v {} {} {}", x - 75.0, (x * 0.7).sin() * (z * 0.5).cos() * 0.1, z - 75.0).unwrap();
+    }
+    for i in (0..cells * (cells + 1)).filter(|i| i % (cells + 1) != cells) {
+        let (a, b) = (i + 1, i + cells + 2);
+        writeln!(ground, "f {a} {b} {} {}", b + 1, a + 1).unwrap();
+    }
+    let scene = "scene 3d
+        entity Ground { NaniteMesh3D mesh { asset: \"models/ground.obj\" }, Collider3D hull { shape: mesh } }
+        entity Ball { at: (0, 2, 0), RigidBody3D body {}, Collider3D hull { shape: sphere }, Says says {} }
+        entity Eye { at: (0, 3, 9), Camera3D camera {} }";
+    let script = "namespace Test;
+        behaviour Says() {
+            var ticks: int = 0;
+            on fixed_tick(dt) {
+                this.ticks += 1;
+                if (this.ticks == 200) print($\"stands: {me.at.y > 0.0}\");
+            }
+        }";
+    for (file, text) in [("models/ground.obj", &*ground), ("scenes/Main.scene.hor", scene), ("scripts/Says.hor", script)] {
+        let file = root.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+    let output = Command::new(env!("CARGO_BIN_EXE_horizon-player"))
+        .env("HORIZON_COOK_CACHE", root.join("cache"))
+        .arg("--project")
+        .arg(&root)
+        .args(["--scene", "scenes/Main.scene.hor", "--headless-ticks", "200"])
+        .output()
+        .unwrap();
+    let (said, errors) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "{said}\n{errors}");
+    assert!(format!("{said}{errors}").contains("stands: true"), "{said}\n{errors}");
+    assert!(said.contains("ran 200 headless ticks"), "{said}");
+    let _ = fs::remove_dir_all(root);
+}

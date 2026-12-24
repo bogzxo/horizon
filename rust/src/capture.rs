@@ -14,6 +14,7 @@
 //! | `HORIZON_QUIT_AFTER=10`          | `--quit-after 10`               | leave at 10 seconds                           |
 //! | `HORIZON_VSYNC=off`              | `--vsync off`                   | vsync on or off whatever the program said     |
 //! | `HORIZON_LOG_LOOPS=5`            | `--log-loops 5`                 | per-loop statistics every 5 seconds           |
+//! | `HORIZON_FRAME_TIME=0.0333`      |                                 | every frame counts as that long, for films    |
 //!
 //! `--shot` with no `HORIZON_SCREENSHOT` leaves the program once its last
 //! picture is written, as a picture taken unattended is the whole run. The
@@ -185,10 +186,13 @@ pub struct CaptureOptions {
     pub vsync: Option<bool>,
     /// Seconds between loop statistics in the log.
     pub log_loops_every: Option<f64>,
+    /// Every frame counts as this many seconds, however long it took. A film of
+    /// single pictures moves evenly then, though saving them holds the game up.
+    pub frame_time: Option<f64>,
 }
 impl CaptureOptions {
-    /// Reads `HORIZON_SCREENSHOT`, `HORIZON_QUIT_AFTER`, `HORIZON_VSYNC` and
-    /// `HORIZON_LOG_LOOPS`. Nothing is read in a browser.
+    /// Reads `HORIZON_SCREENSHOT`, `HORIZON_QUIT_AFTER`, `HORIZON_VSYNC`,
+    /// `HORIZON_LOG_LOOPS` and `HORIZON_FRAME_TIME`. Nothing is read in a browser.
     pub fn from_env() -> Self {
         let var = |name: &str| {
             std::env::var(name)
@@ -202,6 +206,7 @@ impl CaptureOptions {
             quit_after: var("HORIZON_QUIT_AFTER").and_then(|v| positive(&v)),
             vsync: var("HORIZON_VSYNC").and_then(|v| parse_switch(&v)),
             log_loops_every: var("HORIZON_LOG_LOOPS").and_then(|v| positive(&v)),
+            frame_time: var("HORIZON_FRAME_TIME").and_then(|v| positive(&v)),
         }
     }
     /// Takes the options a command line carries over the ones already set:
@@ -475,7 +480,7 @@ impl Readbacks {
     pub(crate) fn poll(&self, gpu: &GraphicsDevice) {
         #[cfg(not(target_arch = "wasm32"))]
         if self.in_flight.load(Ordering::SeqCst) > 0 {
-            let _ = gpu.device.poll(wgpu::PollType::Poll);
+            let _ = crate::graphics::poll(&gpu.device, wgpu::PollType::Poll);
         }
         #[cfg(target_arch = "wasm32")]
         let _ = gpu;
@@ -487,7 +492,7 @@ impl Readbacks {
         {
             let give_up = Instant::now() + Duration::from_secs(30);
             while self.in_flight.load(Ordering::SeqCst) > 0 && Instant::now() < give_up {
-                let _ = gpu.device.poll(wgpu::PollType::Poll);
+                let _ = crate::graphics::poll(&gpu.device, wgpu::PollType::Poll);
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
@@ -682,6 +687,18 @@ mod tests {
             assert_eq!(e.scenes.commands.captures.len(), usize::from(shot == 4.));
             assert_eq!(e.capture_deadline(), None);
         }
+    }
+
+    #[test]
+    fn a_set_frame_time_counts_whatever_the_frame_took() {
+        let mut e = crate::GameEngine::new(Default::default()).with_capture(CaptureOptions {
+            frame_time: Some(0.5),
+            ..CaptureOptions::default().screenshot("a.png", 1.)
+        });
+        e.tick(9.);
+        assert!(e.scenes.commands.captures.is_empty());
+        e.tick(0.);
+        assert_eq!(e.scenes.commands.captures.len(), 1);
     }
 
     #[test]

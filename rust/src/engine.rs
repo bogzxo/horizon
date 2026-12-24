@@ -2027,10 +2027,10 @@ impl GameEngine {
         self.apply_interface_scale();
         let diagnostics = std::sync::Arc::clone(&self.diagnostics);
         let stages = &diagnostics.frames;
-        let elapsed = if elapsed.is_finite() {
-            elapsed.max(0.)
-        } else {
-            0.
+        let elapsed = match self.capture.options().frame_time {
+            Some(fixed) => fixed as f32,
+            None if elapsed.is_finite() => elapsed.max(0.),
+            None => 0.,
         };
         self.runtime += elapsed as f64;
         let dt = elapsed.min(self.config.max_delta.max(0.));
@@ -2321,6 +2321,12 @@ impl GameEngine {
             // Nobody else notices when a mesh is ready.
             self.scenes.commands.request_redraw_after(Duration::from_millis(50));
         }
+    }
+
+    /// Whether a model in one of the scenes is still being read or cooked, as far as the last frame has asked for it.
+    #[cfg(feature = "nanite")]
+    pub fn is_loading_models(&self) -> bool {
+        self.scenes.layers.iter().any(|layer| layer.scene3d.is_loading_models())
     }
 
     /// The entity a pick in the engine's own view hit, unless it is gone.

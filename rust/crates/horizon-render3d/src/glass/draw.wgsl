@@ -30,7 +30,7 @@ fn vs_glass(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
     if (materials[material].shader_class & 15u) != CLASS_GLASS { return nowhere; }
     var corner = vertex % 3u;
     if (instances[item.instance].flags & INSTANCE_MIRRORED) != 0u { corner = (3u - corner) % 3u; }
-    let world = to_world(instances[item.instance].world, position(data, t.vertices[corner])) - view.camera_pos;
+    let world = to_world(instances[item.instance].world, placed(item.cluster, data, t.vertices[corner], item.instance)) - view.camera_pos;
     return GlassOut(view.view_proj * vec4<f32>(world, 1.0), vec2<u32>(visible + 1u, index), materials[material].flags & MATERIAL_TWO_SIDED);
 }
 

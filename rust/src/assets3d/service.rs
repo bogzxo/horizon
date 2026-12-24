@@ -8,11 +8,12 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use super::kitchen::{Kitchen, Shelf, ShelfUse};
 use super::{AssetPath, CookFailure, CookId, CookState, CookTicket, CookedMesh, Keep, MeshSource};
 use super::{TextureFile, TextureKind, TextureSource};
-use crate::components3d::{MeshShapes3D, provide_collision};
+use crate::components3d::{MeshShapes3D, Rigs3D, provide_collision, provide_rig};
 use crate::core::threading::{WorkContext, WorkError, WorkScheduler};
 use crate::physics3d::ShapeKey;
 use crate::render3d::LightStore;
 use crate::render3d::nanite::mesh3d::import::ModelOutline;
+use crate::render3d::nanite::mesh3d::rig::Rig;
 use crate::render3d::nanite::{CollisionMesh, CookOptions, Jobs};
 use crate::scene::World;
 
@@ -54,6 +55,7 @@ struct Collision {
     mesh: Arc<CollisionMesh>,
     /// Its name in the worlds that have it.
     shape: Option<ShapeKey>,
+    rig: Option<Arc<Rig>>,
 }
 
 impl CookService {
@@ -255,8 +257,9 @@ impl CookService {
     }
 
     /// Lets the colliders in `world` that take their shape from a [`NaniteMesh3D`](crate::components3d::NaniteMesh3D)
-    /// use what is cooked, also after a recook. Call it before each tick, for every world. It allocates nothing
-    /// while there is nothing new. If a model was requested with several options, the oldest request counts.
+    /// use what is cooked, also after a recook, and lets the animators know how long their clips are. Call it before
+    /// each tick, for every world. It allocates nothing while there is nothing new. If a model was requested with
+    /// several options, the oldest request counts.
     pub fn provide_collisions(&mut self, world: &mut World) {
         // Read first, so that a job that ends in the meantime is seen the next time.
         let ended = self.queue.ended.load(Ordering::Acquire);
@@ -269,7 +272,8 @@ impl CookService {
                 }
                 let Some(CookState::Ready(cooked)) = self.meshes.state(CookTicket(*ticket)) else { continue };
                 let shape = before.remove(asset).filter(|old| old.id == cooked.id).and_then(|old| old.shape);
-                let collision = Collision { id: cooked.id, mesh: cooked.collision, shape };
+                let rig = cooked.mesh.rig().cloned();
+                let collision = Collision { id: cooked.id, mesh: cooked.collision, shape, rig };
                 self.collisions.insert(asset.clone(), collision);
             }
         }
@@ -278,6 +282,10 @@ impl CookService {
             if collision.shape.is_none() || shape(world) != collision.shape {
                 provide_collision(world, asset, &collision.mesh);
                 collision.shape = shape(world);
+            }
+            let rig = world.resources.get::<Rigs3D>().and_then(|rigs| rigs.get(asset));
+            if rig.map(Arc::as_ptr) != collision.rig.as_ref().map(Arc::as_ptr) {
+                provide_rig(world, asset, collision.rig.as_ref());
             }
         }
     }

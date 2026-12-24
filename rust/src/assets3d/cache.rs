@@ -22,7 +22,9 @@ const SERVICE_VERSION: u32 = 3;
 /// number here. Programs of several versions share a cache. Each finds its own files there and leaves those of the others
 /// alone, which [`remove_unused`] takes away when nobody has used them for long. With one name for both forms each would
 /// take the files of the other for damaged and write them again.
-pub const RECORD: &str = "record 2";
+///
+/// The record of a model also gets another number when more is read from the same file, as with the bones since 3.
+pub const RECORD: &str = "record 3";
 pub const LIGHT: &str = "light 2";
 /// See [`RECORD`]. A texture in blocks lies beside its picture, with its number in the extension.
 pub const BC7: &str = "2.bc7";
@@ -54,7 +56,7 @@ impl Key {
             .number(HMESH_VERSION)
             .number(collision_error.to_bits())
             .number(min_grid_step.to_bits())
-            .number(plant.map_or(0, |kind| kind as u32 + 1))
+            .number(plant.map_or(0, |plant| plant.number()))
     }
 
     pub fn finish(self) -> CookId {
@@ -169,7 +171,7 @@ fn age(modified: io::Result<SystemTime>) -> Duration {
 /// Whether the file is there. The time of its last change stands for its last use, because systems often don't
 /// keep the time of the last read. Once a day is enough.
 pub fn mark_used(file: &Path) -> bool {
-    let Ok(about) = fs::metadata(file) else { return false };
+    let Ok(about) = fs::metadata(file) else { return super::shipped::has(file) };
     if age(about.modified()) > DAY {
         // A folder that can't be written to can't be cleaned either.
         _ = OpenOptions::new().write(true).open(file).and_then(|file: File| file.set_modified(SystemTime::now()));

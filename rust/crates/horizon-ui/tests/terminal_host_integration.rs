@@ -378,10 +378,11 @@ fn broadcast_turns_what_the_application_types_into_every_pane_of_the_tab() {
     let mut h = host("broadcast");
     h.start();
     h.ok("split", &[]);
-    h.host.tabs_mut().type_text("one");
+    h.host.type_text("one");
     assert_eq!(h.pane().take_input(), b"one");
     assert_eq!(h.ok("broadcast", &[]), Value::Bool(true));
-    h.host.tabs_mut().type_text("all");
+    // Through the host, which also passes on what the pane with the keyboard reports
+    h.host.type_text("all");
     let tab = h.host.tabs_mut().current_mut().unwrap();
     let panes = tab.splits().panes();
     assert_eq!(panes.len(), 2);

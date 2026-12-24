@@ -187,7 +187,8 @@ impl Render3D {
         self.scene.as_ref().is_some_and(|(_, passes)| passes.is_making())
     }
 
-    /// Where the finished light of light probes is kept, so that the scene has it at once the next time.
+    /// Where the light of light probes is kept, so that the scene has it at once the next time. Only finished light goes
+    /// there. If a program ends before that, the next one finds it anew.
     pub fn keep_light(&mut self, store: Option<Arc<dyn LightStore>>) {
         self.light = store;
     }
@@ -404,7 +405,7 @@ impl Render3D {
     /// The answer to a pick. Once it is not `Pending` the ticket is used up.
     pub fn picked(&mut self, ticket: PickTicket) -> PickAnswer {
         // Lets the callback run even when no more frames are drawn.
-        let _ = self.gpu.device.poll(wgpu::PollType::Poll);
+        let _ = horizon_graphics::poll(&self.gpu.device, wgpu::PollType::Poll);
         self.picks.answer(ticket)
     }
 }
@@ -1510,7 +1511,7 @@ mod tests {
                 flags: INSTANCE_VISIBLE,
                 entity: 100 + i,
                 max_scale: 1.0,
-                prev_max_scale: 1.0,
+                pose: 0,
                 ..Zeroable::zeroed()
             }
         }

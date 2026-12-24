@@ -35,7 +35,7 @@ mod image;
 pub use device::{
     GraphicsDevice, GraphicsError, RenderTarget, TargetFormat, convert_rgb10a2_to_float32,
     convert_rgb10a2_to_rgba8, convert_rgba8_to_float32, convert_rgba16f_to_float32,
-    convert_rgba16f_to_srgb8, half_to_f32, linear_to_srgb_byte, srgb_byte_to_linear,
+    convert_rgba16f_to_srgb8, half_to_f32, linear_to_srgb_byte, poll, srgb_byte_to_linear,
 };
 pub use image::{
     Filter, FloatImage, Image, ImageError, MAX_DECODED_BYTES, MAX_ENCODED_BYTES, MAX_IMAGE_EDGE,

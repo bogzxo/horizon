@@ -551,6 +551,8 @@ impl World {
         self.captured = false;
         self.restructured = false;
         self.commands_flushed_in_advance = false;
+        // Whoever wants something in every tick has its turns again and says so.
+        self.commands.2.clear();
         // Drop replaced storage without invoking World::clear() lifecycle callbacks.
         drop(old_slots);
         drop(old_resources);

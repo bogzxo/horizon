@@ -28,6 +28,7 @@ struct Caster { center: vec3<f32>, key: u32, extent: vec3<f32>, key2: u32 }   //
 @group(3) @binding(19) var<storage, read_write> orders: array<u32>;
 /// `shadow_table` of shadow.wgsl. A page is in it only while what the atlas holds is right.
 @group(3) @binding(20) var<storage, read_write> pages: array<u32>;
+const LIGHT_BASE = 69632u;            // in `pages`, `SHADOW_LIGHT_BASE` of shadow.wgsl
 const ANSWERS = 70657u;               // in `pages`, `SHADOW_ANSWERS` of shadow.wgsl
 @group(3) @binding(21) var<storage, read_write> pairs: array<u32>;
 @group(3) @binding(22) var<storage, read_write> boxes: array<CasterBox>;
@@ -37,7 +38,7 @@ const ANSWERS = 70657u;               // in `pages`, `SHADOW_ANSWERS` of shadow.
 /// For each instance the frame in which it last moved, + 1, or 0 for one that belongs to the still part of pages.
 @group(3) @binding(26) var<storage, read_write> moves: array<u32>;
 
-// Words of `state`. The first two, S_COARSER, S_ROUGH, S_MIXED, S_CALM, S_HURRY and the last three last from frame to frame, S_BOXES and S_JOINED are cleared once
+// Words of `state`. The first two, S_COARSER, S_ROUGH, S_MIXED, S_CALM, S_HURRY, S_SHOWN and the last three last from frame to frame, S_BOXES and S_JOINED are cleared once
 // a frame, and the rest is cleared for each camera.
 const S_BUDGET = 0u; const S_OVERFLOW = 1u; const S_BOXES = 2u;
 const S_DRAWN = 3u; const S_BUSY = 4u; const S_REQUESTS = 5u; const S_USED = 6u;
@@ -63,6 +64,7 @@ const S_UNDER_FREE = 652u; const S_UNDER_TAKEN = 653u;       // places under the
 const S_UNDER_SHORT = 654u;           // not 0 when there were too few
 const S_KIND_WORK = 656u; const S_KIND_PAGES = 672u;         // + kind, of what is still in pages known by now
 const S_RANK_WORK = 688u; const S_RANK_WORK_NEXT = 720u;     // + rank
+const S_SHOWN = 760u;                 // a bit for the first view of a lamp's next views once they are on show
 const S_LATE = 752u;                  // a bit for each view of a lamp with a page that has nothing to show and has to wait, once a frame
 /// Two words for each slot: the work of what is still + 1, 0 when it isn't known, and that of the movers.
 const S_WORK = 1024u;

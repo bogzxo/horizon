@@ -30,10 +30,13 @@ mod native {
     use crate::cluster::{Face, Surface, morton, weld};
     use crate::dag::{self, Dag, collect, grid_place};
     use crate::gpu::{
-        CLUSTER_MASKED, GpuBvhChild, GpuClusterHeader, HMeshHeader, HMeshPage, NONE, PAGE_WORDS, bvh_leaf,
+        CLUSTER_COLORS, CLUSTER_MASKED, GpuBvhChild, GpuClusterHeader, HMeshHeader, HMeshPage, NONE, PAGE_WORDS, bvh_leaf,
     };
     use crate::group::MAX_GROUP;
-    use crate::payload::{PayloadTriangle, PayloadVertex, cluster_words, read_sway_word, vertex_layout, write_cluster};
+    use crate::payload::{
+        PayloadTriangle, PayloadVertex, bone_layout, cluster_words, read_sway_word, vertex_layout, write_cluster,
+    };
+    use horizon_mesh3d::rig::Rig;
     use crate::{CollisionMesh, CookError, CookOptions, CookedSlot, HMESH_MAGIC, HMESH_VERSION, Jobs, NaniteMesh, sdf};
 
     /// The hierarchy has 26 bits for a cluster's number.
@@ -43,15 +46,36 @@ mod native {
         mesh.validate()?;
         let (mut surface, faces) = weld(mesh, options, jobs)?;
         let mut sway = 0;
-        if let Some(kind) = options.plant {
-            let (whole, words) = crate::wind::weigh(surface, &faces, kind, jobs)?;
+        let bones = mesh.rig.as_ref().filter(|_| !mesh.influences.is_empty()).map(|rig| measured(rig, &surface));
+        // What has bones is no plant.
+        let plant = options.plant.filter(|_| bones.is_none());
+        if let Some(plant) = plant {
+            let (whole, words, leaf) = crate::wind::weigh(surface, &faces, plant.kind, jobs)?;
             surface = whole;
-            surface.sways = words;
-            // A twentieth of the height, rounded down to a power of two.
             let height = (surface.room[1].y - surface.room[0].y).max(20.0);
-            sway = crate::sway_bits(((height / 20.0) as u32).ilog2(), surface.step);
+            // How far the strongest gust of a storm carries the top, the end of a branch and the tip of a large leaf.
+            let far = match plant.kind {
+                crate::PlantKind::Grass => [0.6 * height, 0.0, 0.06 * height],
+                crate::PlantKind::Bush => [0.25 * height, 0.1 * height, 0.35 * leaf],
+                crate::PlantKind::Tree => [0.08 * height, 0.05 * height, 0.35 * leaf],
+            }
+            .map(|far| far * f64::from(plant.sway()));
+            let steps = far.into_iter().fold(1.0, f64::max).log2().ceil();
+            let [stem, branch, leaf] = far.map(|far| far / steps.exp2());
+            let part = |weight: u32, share: f64| (f64::from(weight) * share).round() as u32;
+            let scaled = |word: u32| {
+                let of = read_sway_word(word);
+                let (stem, branch, leaf) = (part(of.stem, stem), part(of.branch, branch), part(of.leaf, leaf));
+                crate::payload::sway_word(crate::payload::SwayWord { stem, branch, leaf, ..of })
+            };
+            surface.sways = words.into_iter().map(scaled).collect();
+            sway = crate::sway_bits(steps as u32, surface.step);
         }
-        let words = vertex_layout(mesh.colors.is_some(), options.plant.is_some());
+        let words = vertex_layout(mesh.colors.is_some(), plant.is_some());
+        let (words, moves) = match &bones {
+            Some(rig) => (bone_layout(mesh.colors.is_some(), rig.bones.len() as u32), 0),
+            None => (words, sway),
+        };
         jobs.reached(0.05);
         let (surface, dag) = dag::build(surface, &faces, jobs)?;
         if dag.nodes.len() >= MAX_CLUSTERS {
@@ -62,8 +86,8 @@ mod native {
         let sdf = sdf::build(mesh, options.sdf_resolution, jobs);
         let layout = lay_out(&dag, words & 255);
         let bvh = bvh::build(items(&surface, &dag, &layout))?;
-        let (clusters, mut pages, page_parents) = tables(&surface, &dag, &layout, words | sway);
-        let page_data = write_pages(surface.clone(), dag, layout, mesh.colors.is_some(), &mut pages, jobs)?;
+        let (clusters, mut pages, page_parents) = tables(&surface, &dag, &layout, words | moves);
+        let page_data = write_pages(surface.clone(), dag, layout, [mesh.colors.is_some(), bones.is_some()], &mut pages, jobs)?;
 
         let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
         for vertex in faces.iter().flatten() {
@@ -82,7 +106,7 @@ mod native {
                 bvh_node_count: bvh.len() as u32,
                 page_count: pages.len() as u32,
                 material_slot_count: mesh.slots.len() as u32,
-                flags: sway,
+                flags: if bones.is_some() { words & !(255 | CLUSTER_COLORS) } else { sway },
                 source_triangles: mesh.indices.len() as u64,
                 ..Zeroable::zeroed()
             },
@@ -95,7 +119,29 @@ mod native {
             sdf,
             slots: cooked_slots(mesh),
             source: String::new(),
+            rig: bones,
         })
+    }
+
+    /// The rig with the box round the vertices of each bone.
+    fn measured(rig: &Rig, surface: &Surface) -> Arc<Rig> {
+        let mut rig = rig.clone();
+        for bone in &mut rig.bones {
+            (bone.low, bone.high) = (Vec3::MAX, Vec3::MIN);
+        }
+        for (vertex, words) in (0..).zip(surface.vertices.iter().map(|v| v.bones.map(u32::to_le_bytes))) {
+            let at = surface.decoded(vertex);
+            for (bone, _) in words[0].iter().zip(words[1]).filter(|(_, weight)| *weight > 0) {
+                if let Some(bone) = rig.bones.get_mut(usize::from(*bone)) {
+                    (bone.low, bone.high) = (bone.low.min(at), bone.high.max(at));
+                }
+            }
+        }
+        // JSON and most other formats have no infinity.
+        for bone in rig.bones.iter_mut().filter(|bone| !bone.low.cmple(bone.high).all()) {
+            (bone.low, bone.high) = (Vec3::ONE, Vec3::ZERO);
+        }
+        Arc::new(rig)
     }
 
     fn cooked_slots(mesh: &TriMesh) -> Vec<CookedSlot> {
@@ -289,12 +335,13 @@ mod native {
         (clusters, pages, page_parents)
     }
 
-    /// Writes the words of every page and fills in the hashes. Pages are independent of each other.
+    /// Writes the words of every page and fills in the hashes. Pages are independent of each other. `has` says whether
+    /// vertices have colours and bones.
     fn write_pages(
         surface: Arc<Surface>,
         dag: Dag,
         layout: Layout,
-        colors: bool,
+        has: [bool; 2],
         pages: &mut [HMeshPage],
         jobs: &dyn Jobs,
     ) -> Result<Vec<u32>, CookError> {
@@ -305,7 +352,7 @@ mod native {
         let written = collect(jobs, pages.len(), move |page| {
             let mut words = Vec::with_capacity(PAGE_WORDS as usize);
             for node in &contents[page] {
-                write_node(&surface, &dag.nodes[*node as usize].faces, colors, &mut words);
+                write_node(&surface, &dag.nodes[*node as usize].faces, has, &mut words);
             }
             words.resize(PAGE_WORDS as usize, 0);
             let mut bytes = Vec::with_capacity(words.len() * 4);
@@ -321,7 +368,7 @@ mod native {
         Ok(data)
     }
 
-    fn write_node(surface: &Surface, faces: &[Face], colors: bool, words: &mut Vec<u32>) {
+    fn write_node(surface: &Surface, faces: &[Face], [colors, bones]: [bool; 2], words: &mut Vec<u32>) {
         let corners = vertices_of(faces);
         let entry = |v: &u32| &surface.vertices[*v as usize];
         let vertices: Vec<PayloadVertex> = corners
@@ -329,14 +376,18 @@ mod native {
             .map(entry)
             .map(|v| PayloadVertex { grid: v.grid, normal: v.normal(), uv: v.uv(), color: v.color })
             .collect();
-        let sways: Vec<u32> = corners.iter().filter_map(|v| surface.sways.get(*v as usize)).copied().collect();
+        let last: Vec<u32> = if bones {
+            corners.iter().map(entry).flat_map(|v| v.bones).collect()
+        } else {
+            corners.iter().filter_map(|v| surface.sways.get(*v as usize)).copied().collect()
+        };
         let place = |corner: u32| corners.iter().position(|v| *v == corner).unwrap_or(0) as u8;
         let triangles: Vec<PayloadTriangle> = faces
             .iter()
             // There are no more slots than a triangle of the source can name, which is 256.
             .map(|f| PayloadTriangle { vertices: f.map(place), material_slot: entry(&f[0]).slot as u8 })
             .collect();
-        write_cluster(surface.origin.into(), surface.step, &vertices, &triangles, colors, &sways, words);
+        write_cluster(surface.origin.into(), surface.step, &vertices, &triangles, colors, &last, words);
     }
 
     /// The surface at one fixed error everywhere. It is a cut like any other, so it has no cracks.
@@ -662,8 +713,9 @@ mod tests {
     use std::collections::{BTreeMap, HashMap};
     use std::sync::{Arc, OnceLock};
 
-    use glam::{DVec3, Vec2, Vec3};
+    use glam::{Affine3A, DVec3, Quat, Vec2, Vec3};
     use horizon_core::threading::WorkScheduler;
+    use horizon_mesh3d::rig::{Between, Bone, Clip, Influence, Joint, Keys, Placement, Rig, Track};
     use horizon_mesh3d::{RasterClass, TriMesh};
 
     use super::shapes::{Random, Shape, broken, bumps, torus, twelve};
@@ -843,7 +895,7 @@ mod tests {
     /// Coarser levels take leaves away and let others grow, and still no seam may open in the wind.
     #[test]
     fn all_levels_of_a_plant_sway_alike() {
-        let options = CookOptions { plant: Some(PlantKind::Tree), ..CookOptions::default() };
+        let options = CookOptions { plant: Some(PlantKind::Tree.into()), ..CookOptions::default() };
         let mesh = cook(&plant(), &options, &WorkScheduler::new(4)).unwrap();
         let mut words = HashMap::new();
         for (id, header) in mesh.clusters.iter().enumerate() {
@@ -860,7 +912,8 @@ mod tests {
         let (steps, room) = (mesh.header.flags >> SWAY_SHIFT & 31, mesh.header.flags >> ROOM_SHIFT & 31);
         let metres = mesh.header.grid_step * (1u32 << steps) as f32;
         let height = mesh.header.bounds_max[1] - mesh.header.bounds_min[1];
-        assert!((height / 41.0..=height / 19.0).contains(&metres), "{metres} m of {height}");
+        // The top of a tree goes the farthest, a twelfth of the height, and that is rounded up to a power of two.
+        assert!((height * 0.079..height * 0.161).contains(&metres), "{metres} m of {height}");
         assert!(metres <= 2f32.powi(room as i32 - 16) && metres > 2f32.powi(room as i32 - 18));
     }
 
@@ -1249,5 +1302,107 @@ mod tests {
                 at_one_pixel("million", &mesh, &cooked);
             }
         }
+    }
+
+    /// A column 4 m high whose four bones lie in a row, each vertex between two of them.
+    fn column() -> TriMesh {
+        let mut mesh = horizon_mesh3d::primitives::sphere(1.0, 96);
+        mesh.positions.iter_mut().for_each(|p| p.y *= 2.0);
+        horizon_mesh3d::weld::fill_normals(&mut mesh);
+        let influence = |p: &Vec3| {
+            let along = (p.y + 1.5).clamp(0.0, 3.0);
+            let bone = along.floor().min(2.0);
+            Influence::of([(bone as u8, 1.0 - (along - bone)), (bone as u8 + 1, along - bone)]).unwrap()
+        };
+        mesh.influences = mesh.positions.iter().map(influence).collect();
+        let at = |bone: u32| Vec3::Y * if bone == 0 { -1.5 } else { 1.0 };
+        let joint = |bone: u32| Joint {
+            name: format!("{bone}"),
+            parent: bone.checked_sub(1),
+            rest: Placement { translation: at(bone), ..Placement::IDENTITY },
+        };
+        let bone = |bone: u32| Bone {
+            joint: bone,
+            bind: Affine3A::from_translation(Vec3::Y * (1.5 - bone as f32)),
+            low: Vec3::ZERO,
+            high: Vec3::ZERO,
+        };
+        let (joints, bones) = ((0..4).map(joint).collect(), (0..4).map(bone).collect());
+        mesh.rig = Some(Arc::new(Rig { joints, bones, clips: vec![] }));
+        mesh
+    }
+
+    /// Every vertex of every level is in the box that a pose gets, however its bones turn, stretch and move.
+    #[test]
+    fn grown_bounds_hold_every_pose() {
+        let mesh = cook(&column(), &CookOptions::default(), &SerialJobs).unwrap();
+        let rig = mesh.rig.as_ref().unwrap();
+        let mut random = crate::format::tests::Random(77);
+        let mut number = |from: f32, to: f32| from + (to - from) * random.below(1 << 20) as f32 / (1 << 20) as f32;
+        let mut tightest = f32::MAX;
+        for _ in 0..200 {
+            let mut pose = rig.rest();
+            for joint in &mut pose {
+                let axis = Vec3::new(number(-1.0, 1.0), number(-1.0, 1.0), number(-1.0, 1.0)).normalize_or(Vec3::X);
+                joint.rotation = Quat::from_axis_angle(axis, number(-3.0, 3.0));
+                joint.scale = Vec3::new(number(-0.5, 1.5), number(0.2, 1.5), number(0.2, 1.5));
+                joint.translation += Vec3::new(number(-1.0, 1.0), number(-1.0, 1.0), number(-1.0, 1.0));
+            }
+            let bones = rig.bones_of(&rig.joints_of(&pose));
+            let (low, high) = rig.bounds_of(&bones);
+            let mut seen = (Vec3::MAX, Vec3::MIN);
+            for (at, header) in (0u32..).zip(&mesh.clusters) {
+                let cluster = ClusterReader::new(mesh.cluster_words(at), header).unwrap();
+                for vertex in 0..cluster.vertex_count() {
+                    let (point, influence) = (cluster.position(vertex), cluster.influence(vertex).unwrap());
+                    assert_eq!(influence.weights.iter().map(|w| u32::from(*w)).sum::<u32>(), 255);
+                    let parts = influence.bones.iter().zip(influence.weights);
+                    let place: Vec3 = parts
+                        .map(|(bone, weight)| bones[*bone as usize].transform_point3(point) * (f32::from(weight) / 255.0))
+                        .sum();
+                    assert!((low - 1e-4).cmple(place).all() && place.cmple(high + 1e-4).all(), "{place} {low} {high}");
+                    seen = (seen.0.min(place), seen.1.max(place));
+                }
+            }
+            tightest = tightest.min(((high - low) / (seen.1 - seen.0)).max_element());
+        }
+        println!("the tightest box is {tightest:.2} times as long as what is in it");
+        assert!(tightest < 1.5);
+    }
+
+    /// Coarser levels keep the weights of the vertices they keep, or a joint would open or jump when the level changes.
+    #[test]
+    fn every_level_goes_with_the_bones_of_the_finest() {
+        let mesh = cook(&column(), &CookOptions::default(), &SerialJobs).unwrap();
+        assert!(mesh.clusters.iter().map(|c| c.counts[2]).max() >= Some(2));
+        for (at, header) in (0u32..).zip(&mesh.clusters) {
+            let cluster = ClusterReader::new(mesh.cluster_words(at), header).unwrap();
+            for vertex in 0..cluster.vertex_count() {
+                let influence = cluster.influence(vertex).unwrap();
+                let seen: f32 =
+                    influence.bones.iter().zip(influence.weights).map(|(b, w)| f32::from(*b) * f32::from(w) / 255.0).sum();
+                let wanted = (cluster.position(vertex).y + 1.5).clamp(0.0, 3.0);
+                assert!((seen - wanted).abs() < 0.02, "level {}: {seen} and not {wanted}", header.counts[2]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_mesh_with_bones_reads_back_from_its_file() {
+        let mut source = column();
+        let rig = Arc::make_mut(source.rig.as_mut().unwrap());
+        let keys = Keys { between: Between::Step, times: vec![0.0, 0.5], values: vec![Vec3::ZERO, Vec3::X] };
+        rig.clips = vec![Clip { name: "Walk".into(), seconds: 0.5, tracks: vec![(2, Track::Translation(keys))] }];
+        let mesh = cook(&source, &CookOptions::default(), &SerialJobs).unwrap();
+        let mut bytes = vec![];
+        mesh.write(&mut bytes).unwrap();
+        let read = NaniteMesh::read(&bytes).unwrap();
+        assert_eq!(read.rig, mesh.rig);
+        assert_eq!(read.rig.unwrap().clips[0].name, "Walk");
+        assert_eq!(read.page_data, mesh.page_data);
+        // Cooked twice, it is the same file.
+        let mut again = vec![];
+        cook(&source, &CookOptions::default(), &SerialJobs).unwrap().write(&mut again).unwrap();
+        assert!(bytes == again);
     }
 }

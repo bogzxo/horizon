@@ -39,6 +39,6 @@ fn cs_glass_around(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         light += volume_light(probe_volumes.volumes[i], p, n, way) * share;
         rest -= share;
     }
-    if rest > 0.001 { light += vec4<f32>(sky_irradiance(sky_light, way), 1.0) * rest; }
+    if rest > 0.001 { light += light_outside(sky_irradiance(sky_light, way)) * rest; }
     textureStore(glass_around, corner / 2u, vec4<f32>(min(light.rgb, vec3<f32>(60000.0)), light.a));
 }

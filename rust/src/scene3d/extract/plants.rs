@@ -102,9 +102,14 @@ impl Extractor3D {
         let Some(slot) = &mut self.slots[at] else {
             return;
         };
-        let (Shape::Mesh(NaniteMesh3D { asset, .. }), Some(mesh)) = (&slot.shape, slot.mesh) else {
+        // The wind moves a mesh by where its own ground is, and a part doesn't know where that of the whole is.
+        let (Shape::Mesh(model), Some(mesh)) = (&slot.shape, slot.mesh) else {
             return;
         };
+        if model.plant().is_some() {
+            return;
+        }
+        let asset = &model.asset;
         let (version, ready) = self.meshes.get(mesh);
         if slot.plant.as_ref().is_none_or(|plant| plant.version != version) {
             let Some(ready) = ready else { return };
@@ -117,7 +122,7 @@ impl Extractor3D {
             });
             let old = slot.plant.take();
             // The new ones first, so that a mesh in both isn't given up in between.
-            let shared = outline.meshes.iter().filter_map(|part| self.meshes.file(part)).map(|mesh| Shared {
+            let shared = outline.meshes.iter().filter_map(|part| self.meshes.file(part, None)).map(|mesh| Shared {
                 mesh,
                 version: 0,
                 materials: None,

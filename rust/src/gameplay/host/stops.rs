@@ -45,6 +45,8 @@ pub(super) enum Todo {
     Hits(usize, VecDeque<Hit>),
     #[cfg(feature = "nanite")]
     Contacts(usize, usize),
+    #[cfg(feature = "nanite")]
+    Finished(usize, usize),
     Tasks,
     Timers(Vec<Waiting>),
     EnableChanges(usize),
@@ -264,6 +266,8 @@ impl GameplayHost {
             Todo::Hits(index, hits) => host.deliver_hits(world, index, Some(hits)),
             #[cfg(feature = "nanite")]
             Todo::Contacts(at, from) => host.tell_contacts(world, at, from),
+            #[cfg(feature = "nanite")]
+            Todo::Finished(at, from) => host.tell_finished(world, at, from),
             Todo::Tasks => host.resume_tasks(),
             Todo::Timers(ready) => host.resume_timers(world, &ready),
             Todo::EnableChanges(from) => host.run_enable_changes(world, from),

@@ -1,9 +1,11 @@
 //! Which entities have changed, for somebody who comes by once a frame and would have to look at all of them.
 
+use std::any::TypeId;
 use std::cell::Cell;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
+use std::marker::PhantomData;
 
-use crate::{Entity, EntityId, World};
+use crate::{Component, Entity, EntityId, World};
 
 /// How far somebody has read the list of changes of a [`World`]. A new one has read nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -11,6 +13,41 @@ pub struct SeenChanges {
     world: u64,
     /// Changes up to this one are read.
     at: u64,
+}
+
+/// The entities of a world that have a component of type `T`, for somebody who asks for them once a frame. Only the first
+/// time it goes over the whole world, and after that over what has changed.
+pub struct Holders<T> {
+    seen: SeenChanges,
+    slots: BTreeSet<usize>,
+    of: PhantomData<fn() -> T>,
+}
+
+impl<T> Default for Holders<T> {
+    fn default() -> Self {
+        Self { seen: SeenChanges::default(), slots: BTreeSet::new(), of: PhantomData }
+    }
+}
+
+impl<T: Component> Holders<T> {
+    /// All of them as they are now, also those that are switched off, in the order of [`World::iter`].
+    pub fn find<'a>(&'a mut self, world: &'a World) -> impl Iterator<Item = (EntityId, &'a Entity)> + use<'a, T> {
+        let holds = |slot: &usize| {
+            let parts = world.entity_in(*slot).map(|(_, entity)| entity.components.iter());
+            parts.is_some_and(|mut parts| parts.any(|part| part.type_id == TypeId::of::<T>()))
+        };
+        match world.changes_since(&mut self.seen) {
+            Some(changes) => changes.for_each(|slot| {
+                if holds(&slot) {
+                    self.slots.insert(slot);
+                } else {
+                    self.slots.remove(&slot);
+                }
+            }),
+            None => self.slots = (0..world.slots.len()).filter(holds).collect(),
+        }
+        self.slots.iter().filter_map(|slot| world.entity_in(*slot))
+    }
 }
 
 /// The slots of a world in the order they were changed in. The changes are counted from 1.

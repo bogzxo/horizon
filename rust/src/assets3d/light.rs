@@ -1,11 +1,11 @@
-//! The finished light of light probes, as files in the cache of a project.
+//! The light of light probes, finished or on its way, as files in the cache of a project.
 
-use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use super::CACHE_DIRECTORY;
 use super::cache::{Key, LIGHT, mark_used, opened, sealed};
+use super::shipped;
 use crate::core::log_warning;
 use crate::desktop::{DiskStorage, StorageBackend};
 use crate::render3d::LightStore;
@@ -20,6 +20,11 @@ impl LightCache {
     fn file(&self, name: &[u8]) -> PathBuf {
         self.0.join(format!("{}.hlight", Key::new(LIGHT).part(name).finish()))
     }
+
+    /// The file of this name if there is one, for a game that takes it along.
+    pub fn found(&self, name: &[u8]) -> Option<PathBuf> {
+        Some(self.file(name)).filter(|file| file.is_file())
+    }
 }
 
 impl LightStore for LightCache {
@@ -29,7 +34,7 @@ impl LightStore for LightCache {
             return None;
         }
         // Damaged light is made again like missing light.
-        opened(fs::read(file).ok()?)
+        opened(shipped::read(&file).ok()?)
     }
 
     fn save(&self, name: &[u8], light: Vec<u8>) {
@@ -48,6 +53,8 @@ impl LightStore for LightCache {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
     use super::*;
 
     #[test]

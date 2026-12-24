@@ -23,6 +23,12 @@ fn caster(index: u32) -> Caster {
             key = vec2<u32>(mix_in(key.x, bits, 0x9e3779b1u), mix_in(key.y, bits, 0x85ebca77u));
         }
     }
+    let pose = instances[index].pose;
+    if pose != 0u {
+        // The number of the pose, which is another one whenever a bone has moved.
+        key = vec2<u32>(mix_in(key.x, instances[pose].entity, 0x9e3779b1u), mix_in(key.y, instances[pose].entity, 0x85ebca77u));
+        return Caster(to_world(world, instances[pose].world[0].xyz), key.x | 1u, to_world_extent(world, instances[pose].world[1].xyz), key.y);
+    }
     return Caster(to_world(world, meshes[mesh].bounds_center), key.x | 1u, to_world_extent(world, meshes[mesh].half_extent), key.y);
 }
 
@@ -49,7 +55,7 @@ fn cs_casters(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation
     let moving = now.key != 0u && (!comes || (shadows.flags & FLAG_NEW_MOVE) != 0u);
     let is = select(BOX_STILL, BOX_MOVER, moving);
     moves[index] = select(0u, shadows.frame + 1u, moving);
-    atomicOr(&groups[index / GROUP].changed, 1u | (select(was, 0u, comes) | select(is, 0u, now.key == 0u)) << 1u);
+    atomicOr(&groups[index / GROUP].changed, 1u | ((select(was, 0u, comes) | select(is, 0u, now.key == 0u)) << 1u));
     let count = u32(now.key != 0u) + u32(before.key != 0u);
     // The counter goes on past the end, and then the boxes of groups take the place of these.
     var place = atomicAdd(&state[S_BOXES], count);

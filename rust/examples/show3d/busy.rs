@@ -1,5 +1,5 @@
-//! What the frames of a walk cost while the sun and some things move, as a player gets them: drawn as in a window, with
-//! the limits on how much is drawn into shadow maps in a frame, and nothing waits for anything.
+//! What the frames of a walk cost while the sun, some things or some lamps move, as a player gets them: drawn as in a window,
+//! with the limits on how much is drawn into shadow maps in a frame, and nothing waits for anything.
 
 use glam::{Mat4, Quat, Vec3, Vec4};
 use horizon::render3d::View3D;
@@ -16,6 +16,8 @@ const PLACES: usize = 21;
 const EACH: usize = 3;
 const NEAR: f32 = 8.0;
 const RADIUS: [f32; 2] = [0.05, 1.0];
+/// Lamps that move, the nearest ones to the middle of the way.
+const LAMPS: usize = 8;
 /// Metres a frame, and the frames until they turn back.
 const STEP: f32 = 0.004;
 const TURN: u32 = 45;
@@ -40,14 +42,17 @@ pub fn busy(stage: &mut Stage, show: &Show, light: &Light, options: &Options, wh
     let sun = if matches!(what, "sun" | "both") { options.pace.to_radians() } else { 0.0 };
     stage.look(look(0)?, light);
     let things = if matches!(what, "things" | "both") { things(stage, &way) } else { vec![] };
+    let middle = eye(walk.steps / 2)?.at;
+    let lamps = if what == "lamps" { stage.lamps_near(middle, f32::MAX, LAMPS) } else { vec![] };
     let mut names: Vec<&str> = things.iter().map(|number| stage.name_of(*number as u32)).collect();
     names.sort_unstable();
     names.dedup();
     println!(
-        "walk_{}, moving {what}: {} things of {} kinds, sun {} degrees a frame",
+        "walk_{}, moving {what}: {} things of {} kinds, {} lamps, sun {} degrees a frame",
         light.name,
         things.len(),
         names.len(),
+        lamps.len(),
         sun.to_degrees()
     );
     println!("  {names:?}");
@@ -71,11 +76,12 @@ pub fn busy(stage: &mut Stage, show: &Show, light: &Light, options: &Options, wh
             // This gives the sun its first place back.
             stage.go(look(step)?, light);
             turn_sun(stage, sun * step as f32);
+            // To and fro, so that nothing leaves its place for good.
+            let side = if step / TURN % 2 == 0 { STEP } else { -STEP };
             if !things.is_empty() {
-                // To and fro, so that nothing leaves its place for good.
-                let side = if step / TURN % 2 == 0 { STEP } else { -STEP };
                 stage.shift(&things, Vec3::new(side, 0.0, side * 0.5));
             }
+            stage.shift_lamps(&lamps, Vec3::new(side, 0.0, side * 0.5));
             let ms = stage.frame_ms()?;
             if timed {
                 for (_, times) in &mut passes {

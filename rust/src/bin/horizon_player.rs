@@ -149,7 +149,7 @@ fn options() -> Result<Option<Options>, String> {
     }))
 }
 
-/// The cooked models of a 3D game stay in the file until they are unpacked.
+/// The cooked models of a 3D game stay in the file and are read from there.
 #[cfg(feature = "scripting")]
 fn open_pack(path: &std::path::Path) -> std::io::Result<Pack> {
     #[cfg(feature = "nanite")]
@@ -159,13 +159,12 @@ fn open_pack(path: &std::path::Path) -> std::io::Result<Pack> {
     Pack::open_leaving(path, stays)
 }
 
-/// Where the meshes and maps of a pack with 3D scenes are cooked from: a folder in the user's cache that gets the
-/// models the pack holds. Its name says what is in them, so a new version of the game has another one, and a
-/// second start finds everything cooked. Nothing for a pack without 3D.
+/// The folder in the user's cache that stands for the project of a pack with 3D scenes. The cooked files seem to be in
+/// it and stay in the pack, so a game with gigabytes of them starts at once. Models that come as they are get copied,
+/// and what is cooked from them is kept there, as is a file of the pack that had to be mended. The name says what is
+/// in the pack, so a new version of the game has another folder. Nothing for a pack without 3D.
 #[cfg(all(feature = "nanite", feature = "scripting"))]
-fn unpack_models(pack: &Pack, games: &std::path::Path) -> std::io::Result<Option<PathBuf>> {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
+fn models_of(pack: &Pack, file: &std::path::Path, games: &std::path::Path) -> std::io::Result<Option<PathBuf>> {
     use horizon::assets3d::{CACHE_DIRECTORY, PACKED_INDEX};
     const KINDS: [&str; 11] = ["glb", "gltf", "bin", "obj", "mtl", "hmesh", "png", "jpg", "jpeg", "webp", "hlight"];
     let starts_3d = |path: &String| {
@@ -181,53 +180,39 @@ fn unpack_models(pack: &Pack, games: &std::path::Path) -> std::io::Result<Option
     let is_model = |path: &str| path.rsplit_once('.').is_some_and(|(_, kind)| KINDS.contains(&&*kind.to_ascii_lowercase()));
     files.retain(|path| is_cooked(path) || is_model(path));
     let mut name = blake3::Hasher::new();
-    let mut index = None;
     for path in &files {
         // A cooked file is called by what is in it, and reading gigabytes at every start takes seconds.
         let named = is_cooked(path) && !path.ends_with(PACKED_INDEX);
         let bytes = if named { Vec::new() } else { pack.read(path)? };
         name.update(&(path.len() as u64).to_le_bytes()).update(path.as_bytes());
         name.update(&(bytes.len() as u64).to_le_bytes()).update(&bytes);
-        if path.ends_with(PACKED_INDEX) {
-            index = Some((path, bytes));
-        }
     }
     let folder = games.join(&*name.finalize().to_hex());
     let whole = folder.join(".whole");
     if !whole.exists() {
-        // Checking what is read is the most work, so several files are done at once.
-        let (next, workers) = (AtomicUsize::new(0), std::thread::available_parallelism().map_or(4, |n| n.get().min(8)));
-        let unpack = || {
-            while let Some(path) = files.get(next.fetch_add(1, Ordering::Relaxed)) {
-                let file = folder.join(path);
-                std::fs::create_dir_all(file.parent().unwrap_or(&folder))?;
-                pack.unpack(path, &file)?;
-            }
-            Ok::<_, std::io::Error>(())
-        };
-        std::thread::scope(|scope| {
-            let running: Vec<_> = (0..workers).map(|_| scope.spawn(unpack)).collect();
-            running.into_iter().try_for_each(|thread| thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
-        })?;
-        // Written last, so that a start that was cut short is made again.
         std::fs::create_dir_all(&folder)?;
+        for path in files.iter().filter(|path| !is_cooked(path)) {
+            let to = folder.join(path);
+            std::fs::create_dir_all(to.parent().unwrap_or(&folder))?;
+            pack.unpack(path, &to)?;
+        }
+        // Written last, so that a start that was cut short is made again.
         std::fs::write(whole, "")?;
     }
-    // The other cooked files say themselves when they are damaged. Without this one nobody would know of them.
-    if let Some((path, bytes)) = index
-        && std::fs::read(folder.join(path)).ok().as_ref() != Some(&bytes)
-    {
-        std::fs::write(folder.join(path), bytes)?;
-    }
+    horizon::assets3d::ship(&folder, file, pack.left());
     Ok(Some(folder))
 }
 
-/// Writes one of the files again that [`unpack_models`] has put into `folder`. Whoever still reads the old one can.
+/// Puts one of the files of the pack into `folder`, where it counts before the one in the pack. For one that could not be
+/// read. Whoever still reads the old one can.
 #[cfg(all(feature = "nanite", feature = "scripting"))]
 fn unpack_again(pack: &std::path::Path, folder: &std::path::Path, file: &std::path::Path) -> bool {
     let Ok(name) = file.strip_prefix(folder) else { return false };
     let name = name.to_string_lossy().replace('\\', "/");
     let new = file.with_extension("tmp");
+    if file.parent().is_none_or(|folder| std::fs::create_dir_all(folder).is_err()) {
+        return false;
+    }
     let done = open_pack(pack).and_then(|pack| pack.unpack(&name, &new)).and_then(|()| std::fs::rename(&new, file));
     if done.is_err() {
         _ = std::fs::remove_file(&new);
@@ -843,6 +828,30 @@ fn setting<'a>(scene: &'a SceneSpec, name: &str) -> Option<&'a Value> {
         .map(|(_, value)| value)
 }
 
+/// Holds the game at its first moment until its models are there. Nothing collides with a model before that, and ticks
+/// without a window go by so quickly that a character would fall through the ground.
+#[cfg(feature = "nanite")]
+fn wait_for_models(engine: &mut GameEngine) {
+    use std::time::{Duration, Instant};
+    // For a large level that is cooked for the first time.
+    const LONGEST: Duration = Duration::from_secs(900);
+    let began = Instant::now();
+    let paused = std::mem::replace(&mut engine.scenes.paused, true);
+    loop {
+        // A frame asks for the models it would show.
+        engine.tick(0.0);
+        if !engine.is_loading_models() || engine.exiting() {
+            break;
+        }
+        if began.elapsed() > LONGEST {
+            eprintln!("horizon-player: after {} s models are still missing, the game starts without them", LONGEST.as_secs());
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    engine.scenes.paused = paused;
+}
+
 fn replay(
     world: &mut World,
     scope: SceneAssets,
@@ -979,7 +988,7 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         {
             // Without a folder of the user's the game still starts, with its sky and lights.
             if let Ok(cache) = horizon::desktop::PlatformPaths::cache("Horizon") {
-                models = unpack_models(&pack, &cache.join("games"))?;
+                models = models_of(&pack, pack_path, &cache.join("games"))?;
             }
         }
         let source = pack.source().content();
@@ -1078,6 +1087,9 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         if options.bridge.is_some() {
             host.record_history(256);
             host.await_debugger(options.wait_for_debugger);
+        } else if options.headless_ticks.is_none() {
+            // Nobody is there who could mend a script, so a player goes on playing.
+            host.go_on_after_faults();
         }
         Some(Rc::new(RefCell::new(host)))
     } else {
@@ -1311,6 +1323,8 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     if let Some(ticks) = options.headless_ticks {
         engine.start(game);
         result.borrow().clone()?;
+        #[cfg(feature = "nanite")]
+        wait_for_models(&mut engine);
         for _ in 0..ticks {
             if engine.exiting() {
                 break;
