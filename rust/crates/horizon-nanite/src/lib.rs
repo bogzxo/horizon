@@ -9,7 +9,7 @@
 //! Inside a [`NaniteMesh`] every number is the mesh's own. When a mesh is registered with the renderer
 //! only `GpuClusterHeader::page` and `child_page` are rebased. BVH node and cluster numbers stay local,
 //! because the shaders add `GpuMesh::bvh_base` and `cluster_base` themselves.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use std::io;
 use std::sync::Arc;
@@ -39,6 +39,7 @@ pub mod reference;
 mod same;
 pub mod sdf;
 pub mod simplify;
+mod stack;
 mod wind;
 
 pub use jobs::{Jobs, SerialJobs};

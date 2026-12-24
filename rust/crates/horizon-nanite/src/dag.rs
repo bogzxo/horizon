@@ -15,9 +15,13 @@ use meshopt::{PositionDataAdapter, RadiusDataAdapter};
 
 use crate::cluster::{self, Face, Surface, adapter, edge_keys};
 use crate::gpu::NONE;
+use crate::jobs::Kept;
 use crate::leaves::{self, Mean, Moved};
 use crate::near::{Pieces, Share, middle};
-use crate::simplify::{Banned, CHANNELS, Coarse, Edges, Locks, Sample, Source, channels, drop_shells, simplify};
+use crate::simplify::{
+    Banned, CHANNELS, Coarse, EdgeLists, Edges, Locks, Rules, Sample, Scratch, Source, channels, drop_shells, simplify,
+};
+use crate::stack::{lend, ready};
 use crate::{CookError, Jobs, ROOT_ERROR, group};
 
 /// A group is stuck when it keeps more than this share of its triangles.
@@ -175,7 +179,8 @@ pub(crate) fn build(surface: Surface, faces: Vec<Face>, jobs: &dyn Jobs) -> Resu
         Source(Share),
         Clusters(Vec<Vec<Face>>),
     }
-    let (shared, own, all) = (surface.clone(), pieces.clone(), Arc::new(faces));
+    let kept = Arc::<Kept<Scratch>>::default();
+    let (shared, own, all, scratch) = (surface.clone(), pieces.clone(), Arc::new(faces), kept.clone());
     let count = pieces.lists.len();
     let start = collect(jobs, count + count.div_ceil(PIECES_TOGETHER), move |job| {
         let face = |face: u32| all[face as usize];
@@ -185,7 +190,8 @@ pub(crate) fn build(surface: Surface, faces: Vec<Face>, jobs: &dyn Jobs) -> Resu
         // In the order of the file, which the splitting follows where it has a choice.
         let some = own.lists.iter().skip((job - count) * PIECES_TOGETHER).take(PIECES_TOGETHER);
         let numbers = in_order(some.flatten().map(|(_, face)| *face).collect());
-        Start::Clusters(cluster::split(&shared, &numbers.into_iter().map(face).collect::<Vec<_>>()))
+        let some: Vec<Face> = numbers.into_iter().map(face).collect();
+        Start::Clusters(scratch.with(|scratch| lend(&mut scratch.block, || cluster::split(&shared, &some))))
     })?;
     let (mut shares, mut clusters) = (vec![], vec![]);
     for start in start {
@@ -223,7 +229,7 @@ pub(crate) fn build(surface: Surface, faces: Vec<Face>, jobs: &dyn Jobs) -> Resu
         own.into_iter().map(leaf).collect::<Vec<_>>()
     })?;
     let channels = Arc::new(channels(&surface));
-    let mut input = Input { surface, source: Arc::new(source), channels };
+    let mut input = Input { surface, source: Arc::new(source), channels, kept };
     let mut dag = Dag { nodes: vec![], groups: vec![], roots: vec![] };
     for ((made, middles), samples) in leaves.into_iter().flatten().zip(&mut samples) {
         samples.reserve_exact(middles.len());
@@ -412,9 +418,10 @@ impl Work {
     }
 
     /// The samples of all clusters, with the faces of the group. They are most of what a large mesh needs, so only the
-    /// jobs at work have them twice.
-    fn samples(&self) -> Vec<Sample> {
-        let mut all = Vec::with_capacity(self.samples.iter().map(|(_, samples)| samples.len()).sum());
+    /// jobs at work have them twice. `all` is a list from before, for its memory.
+    fn samples(&self, mut all: Vec<Sample>) -> Vec<Sample> {
+        all.clear();
+        all.reserve(self.samples.iter().map(|(_, samples)| samples.len()).sum());
         for (first, samples) in &self.samples {
             let own = samples.iter().filter(|s| self.middles || !s.middle);
             all.extend(own.map(|s| Sample { face: first + s.face, ..*s }));
@@ -451,6 +458,7 @@ struct Input {
     surface: Arc<Surface>,
     source: Arc<Source>,
     channels: Arc<Vec<f32>>,
+    kept: Arc<Kept<Scratch>>,
 }
 
 impl Input {
@@ -471,9 +479,13 @@ impl Input {
         let mut open: Vec<usize> = (0..ways.len()).collect();
         for again in 0.. {
             let work: Vec<_> = open.iter().map(|i| (ways[*i], banned[*i].clone())).collect();
-            let (surface, channels, own) = (surface.clone(), channels.clone(), round.clone());
-            let made =
-                collect(jobs, open.len(), move |i| self::fewer(&surface, &channels, &own, work[i].0, &work[i].1))?;
+            let (surface, channels, own, kept) = (surface.clone(), channels.clone(), round.clone(), self.kept.clone());
+            let made = collect(jobs, open.len(), move |i| {
+                let (way, banned) = &work[i];
+                kept.with(|Scratch { block, edges, .. }| {
+                    lend(block, || self::fewer(&surface, &channels, &own, *way, banned, edges))
+                })
+            })?;
             open.iter().zip(made).for_each(|(i, made)| fewer[*i] = made);
             open = repeated(ways, &fewer, &mut banned, again >= RETRIES);
             if open.is_empty() {
@@ -493,22 +505,25 @@ impl Input {
             moved.clear();
         }
         let (surface, own, work) = (self.surface.clone(), round.clone(), ways.to_vec());
-        let source = self.source.clone();
-        let reduced = collect(jobs, ways.len(), move |i| {
+        let (source, kept) = (self.source.clone(), self.kept.clone());
+        let reduce = move |i: usize, scratch: &mut Scratch| {
             let work = &own.work[work[i].0];
             let (Fewer { faces: left, .. }, before) = (fewer[i].as_ref()?, work.whole.as_ref()?);
-            let clusters = cluster::split(&surface, left);
-            let coarse = Coarse::new(&surface, before, work.samples(), &clusters)?;
+            let clusters = lend(&mut scratch.block, || cluster::split(&surface, left));
+            let samples = work.samples(std::mem::take(&mut scratch.samples));
+            let coarse = Coarse::new(&surface, before, samples, &clusters)?;
             let parents = clusters.into_iter().map(|faces| make(&surface, faces)).collect();
             let parts = parts(&coarse);
             if parts.len() > PARTS_TOGETHER + 1 {
                 return Some(Reduced::Open(parents, coarse));
             }
             let mut measured = Measured::new(parents);
-            parts.into_iter().for_each(|part| measured.join(measure_part(&source, &coarse, part)));
+            parts.into_iter().for_each(|part| measured.join(measure_part(&source, &coarse, part, scratch)));
+            scratch.samples = coarse.samples;
             Some(Reduced::Done(measured))
-        })?;
-        measure(&self.source, reduced, jobs)
+        };
+        let reduced = collect(jobs, ways.len(), move |i| kept.with(|scratch| reduce(i, scratch)))?;
+        measure(&self.source, reduced, &self.kept, jobs)
     }
 }
 
@@ -554,12 +569,16 @@ fn fewer(
     round: &Round,
     (group, way): (usize, Way),
     banned: &Banned,
+    lists: &mut EdgeLists,
 ) -> Option<Fewer> {
     let faces = round.work[group].whole.as_ref()?;
     let target = faces.len() / 2;
     let (left, edges) = match way {
         Way::Thin => (faces.clone(), vec![]),
-        Way::Half => simplify(surface, channels, faces, &round.locks, banned, target, round.attributes)?,
+        Way::Half => {
+            let rules = Rules { locks: &round.locks, banned, target, attributes: round.attributes };
+            simplify(surface, channels, faces, rules, lists)?
+        }
     };
     let (left, moved) = if surface.leaves.is_some() && faces.iter().any(|f| surface.is_leaf(f)) {
         leaves::thin(surface, faces, left, &round.locks, target)
@@ -596,13 +615,15 @@ fn parts(coarse: &Coarse) -> Vec<Range<usize>> {
     std::iter::once(0..0).chain(split).collect()
 }
 
-fn measure_part(source: &Source, coarse: &Coarse, part: Range<usize>) -> Measure {
+fn measure_part(source: &Source, coarse: &Coarse, part: Range<usize>, scratch: &mut Scratch) -> Measure {
     let mut leaves = [Mean::default(); 2];
     if part.is_empty() {
         leaves[0] = source.mean(&coarse.leaves);
-        return Measure { farthest: source.farthest(&coarse.triangles), leaves, samples: vec![] };
+        return Measure { farthest: source.farthest(&coarse.triangles, scratch), leaves, samples: vec![] };
     }
-    let (mut farthest, mut next, mut before) = (0.0f64, vec![vec![]; coarse.clusters], None);
+    let (mut farthest, mut before) = (0.0f64, None);
+    let (all, mut counts) = (&mut scratch.onto, vec![0; coarse.clusters]);
+    all.clear();
     for sample in &coarse.samples[part] {
         let (away, onto) = coarse.follow(sample, &mut before);
         if coarse.is_leaf(sample) {
@@ -611,11 +632,14 @@ fn measure_part(source: &Source, coarse: &Coarse, part: Range<usize>) -> Measure
             farthest = farthest.max(away)
         }
         if let Some((cluster, sample)) = onto {
-            next[cluster as usize].push(sample);
+            counts[cluster as usize] += 1;
+            all.push((cluster, sample));
         }
     }
-    next.iter_mut().for_each(Vec::shrink_to_fit);
-    Measure { farthest, leaves, samples: next }
+    // They stay until the next round, and most of the cooker's memory is samples.
+    let mut samples: Vec<Vec<Sample>> = counts.into_iter().map(Vec::with_capacity).collect();
+    all.iter().for_each(|(cluster, sample)| samples[*cluster as usize].push(*sample));
+    Measure { farthest, leaves, samples }
 }
 
 impl Measured {
@@ -646,6 +670,7 @@ impl Measured {
 fn measure(
     source: &Arc<Source>,
     reduced: Vec<Option<Reduced>>,
+    kept: &Arc<Kept<Scratch>>,
     jobs: &dyn Jobs,
 ) -> Result<Vec<Option<Measured>>, CookError> {
     let mut measured: Vec<Option<Measured>> = vec![];
@@ -662,11 +687,11 @@ fn measure(
             }
         }));
     }
-    let source = source.clone();
+    let (source, kept) = (source.clone(), kept.clone());
     let results = collect(jobs, open.len(), move |i| {
         let (shape, part) = &open[i];
         let (group, coarse) = &shapes[*shape];
-        (*group, measure_part(&source, coarse, part.clone()))
+        (*group, kept.with(|scratch| measure_part(&source, coarse, part.clone(), scratch)))
     })?;
     for (group, part) in results {
         if let Some(measured) = &mut measured[group] {
@@ -686,6 +711,7 @@ pub(crate) fn grid_place(surface: &Surface, at: [f32; 3]) -> DVec3 {
 }
 
 fn bounds(surface: &Surface, faces: &[Face]) -> Bounds {
+    ready();
     let round = meshopt::compute_cluster_bounds(faces.as_flattened(), &adapter(&surface.places));
     let at: Vec<DVec3> = faces.iter().flatten().map(|v| surface.decoded(*v).as_dvec3()).collect();
     let lo = at.iter().copied().fold(DVec3::MAX, DVec3::min);
@@ -723,6 +749,7 @@ pub(crate) fn enclose(spheres: &[[f32; 4]]) -> [f32; 4] {
     let count = spheres.len();
     let positions = PositionDataAdapter { data, position_count: count, position_stride: stride, position_offset: 0 };
     let radii = RadiusDataAdapter { data, radius_count: count, radius_stride: stride, radius_offset: 12 };
+    ready();
     let center = Vec3::from(meshopt::compute_sphere_bounds(positions, Some(radii)).center);
     let reach = |s: &[f32; 4]| Vec3::new(s[0], s[1], s[2]).as_dvec3().distance(center.as_dvec3()) + f64::from(s[3]);
     center.extend(above(spheres.iter().map(reach).fold(0.0, f64::max) * GROW)).into()

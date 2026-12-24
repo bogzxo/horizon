@@ -16,6 +16,7 @@ use meshopt::{SimplifyOptions, SimplifyVertex, simplify_with_attributes_and_lock
 use crate::cluster::{Face, Surface, Vertex, adapter, edge_key, edge_keys, own_numbers};
 use crate::leaves::{Mean, probes};
 use crate::near::{Found, Near};
+use crate::stack::{Block, ready};
 
 /// Weights against a position error of the group's size.
 const NORMAL_WEIGHT: f32 = 0.5;
@@ -123,36 +124,57 @@ pub(crate) enum Banned {
     Shared,
 }
 
-/// Collapses edges until `target` faces are left or nothing more can go. `attributes` scales the weights
-/// of normals, UVs and colours. The second list has the new edges between locked vertices, by [`edge_key`]. No other
-/// group may have made one of them. `None` if no result was found that keeps the surface whole.
+/// What [`simplify`] has to keep to.
+#[derive(Clone, Copy)]
+pub(crate) struct Rules<'a> {
+    pub locks: &'a Locks,
+    pub banned: &'a Banned,
+    /// So many faces are enough.
+    pub target: usize,
+    /// Scales the weights of normals, UVs and colours.
+    pub attributes: f32,
+}
+
+/// Room for the edges of a group, which are counted again after each run of the simplifier.
+#[derive(Default)]
+pub(crate) struct EdgeLists {
+    keys: Vec<u64>,
+    before: Vec<(u64, u32)>,
+    after: Vec<(u64, u32)>,
+}
+
+/// Collapses edges until as few faces are left as `rules` want or nothing more can go. The second list has the new edges
+/// between locked vertices, by [`edge_key`]. No other group may have made one of them. `None` if no result was found that
+/// keeps the surface whole.
 pub(crate) fn simplify(
     surface: &Surface,
     channels: &[f32],
     faces: &[Face],
-    locks: &Locks,
-    banned: &Banned,
-    target: usize,
-    attributes: f32,
+    rules: Rules,
+    lists: &mut EdgeLists,
 ) -> Option<(Vec<Face>, Vec<u64>)> {
+    let Rules { locks, banned, target, attributes } = rules;
+    let EdgeLists { keys, before, after } = lists;
     let mut patch = Patch::new(surface, channels, faces, locks, attributes);
-    let before = patch.edges(&patch.faces);
+    patch.edges(&patch.faces, keys, before);
     let mut near = None;
     for attempt in 0..ATTEMPTS {
         let mut best = patch.collapse(0, target);
-        if best.len() > target {
+        if best.len() > target * 3 {
             // The seams of the UVs are in the way.
             let freer = patch.collapse(1, target);
             if freer.len() < best.len() {
                 best = freer;
             }
         }
-        let (torn, new) = patch.torn(&before, &patch.edges(&best), locks, banned);
+        let best = best.as_chunks::<3>().0;
+        patch.edges(best, keys, after);
+        let (torn, new) = patch.torn(before, after, locks, banned);
         if torn.is_empty() {
-            let whole = |face: Face| face.map(|v| patch.vertices[v as usize]);
-            return Some((best.into_iter().map(whole).collect(), new));
+            let whole = |face: &Face| face.map(|v| patch.vertices[v as usize]);
+            return Some((best.iter().map(whole).collect(), new));
         }
-        let near: &Neighbours = near.get_or_insert_with(|| Neighbours::new(&before));
+        let near: &Neighbours = near.get_or_insert_with(|| Neighbours::new(before));
         let mut more: Vec<u32> = vec![];
         for [a, b] in torn {
             // A vertex next to both ends moved onto one of them, and took its edge to the other along.
@@ -223,11 +245,12 @@ impl Patch {
         }
     }
 
-    /// One run of the simplifier. Its own estimate of the error isn't used, because it mixes attributes with
+    /// One run of the simplifier, three numbers for each face that is left. Its own estimate of the error isn't used, because it mixes attributes with
     /// distances and is a mean over planes, so it can be more or less than the distance.
     /// [`Source`] and [`Coarse`] say what the result really is.
-    fn collapse(&self, seams: usize, target: usize) -> Vec<Face> {
-        let out = simplify_with_attributes_and_locks(
+    fn collapse(&self, seams: usize, target: usize) -> Vec<u32> {
+        ready();
+        simplify_with_attributes_and_locks(
             self.faces.as_flattened(),
             &adapter(&self.places),
             &self.channels,
@@ -238,16 +261,19 @@ impl Patch {
             f32::MAX,
             SimplifyOptions::ErrorAbsolute | SimplifyOptions::ErrorClamped | SimplifyOptions::Permissive,
             None,
-        );
-        out.as_chunks::<3>().0.to_vec()
+        )
     }
 
     /// All edges with how often they are there, in order. Vertices at one place count as the first of them.
-    fn edges(&self, faces: &[Face]) -> Vec<(u64, u32)> {
+    fn edges(&self, faces: &[Face], keys: &mut Vec<u64>, into: &mut Vec<(u64, u32)>) {
         let welded = |f: &Face| f.map(|v| self.first[v as usize]);
-        let mut edges: Vec<u64> = faces.iter().flat_map(|f| edge_keys(welded(f))).collect();
-        edges.sort_unstable();
-        edges.chunk_by(|a, b| a == b).map(|same| (same[0], same.len() as u32)).collect()
+        keys.clear();
+        keys.reserve(faces.len() * 3);
+        keys.extend(faces.iter().flat_map(|f| edge_keys(welded(f))));
+        keys.sort_unstable();
+        into.clear();
+        into.reserve(keys.len());
+        into.extend(keys.chunk_by(|a, b| a == b).map(|same| (same[0], same.len() as u32)));
     }
 
     /// The edges at which `after` no longer fits together, or no longer fits its neighbours, and the new ones
@@ -358,13 +384,15 @@ impl Source {
 
     /// The farthest that any place on some triangles is from the source, in grid steps. The effort goes
     /// where the distance is large already, or where a triangle is so large that it can be larger still.
-    pub fn farthest(&self, triangles: &[[Vec3; 3]]) -> f64 {
+    pub fn farthest(&self, triangles: &[[Vec3; 3]], scratch: &mut Scratch) -> f64 {
         let mut effort = triangles.len() * EFFORT;
         let mut farthest: f64 = 0.0;
-        let mut open = BinaryHeap::with_capacity(effort);
-        // Each triangle with a place near it, and how far the source is from there. The first ones have none and
-        // take a corner, because the simplifier leaves vertices where they are.
-        let mut next: Vec<([Vec3; 3], Option<(Vec3, f64)>)> = triangles.iter().map(|t| (*t, None)).collect();
+        let Scratch { open, parts: next, .. } = scratch;
+        open.clear();
+        open.reserve(effort);
+        // The first ones have no place near them and take a corner, because the simplifier leaves vertices where they are.
+        next.clear();
+        next.extend(triangles.iter().map(|t| (*t, None)));
         loop {
             for (corners, near) in next.drain(..) {
                 let middle = (corners[0] + corners[1] + corners[2]) / 3.0;
@@ -394,6 +422,23 @@ impl Source {
         }
     }
 }
+
+/// What a job needs only while it runs, and the next one uses again. Their lists are so large that each new one would
+/// have to wait for the other threads.
+#[derive(Default)]
+pub(crate) struct Scratch {
+    pub block: Block,
+    pub edges: EdgeLists,
+    /// For [`Coarse::samples`].
+    pub samples: Vec<Sample>,
+    /// Samples with the clusters they go on to.
+    pub onto: Vec<(u32, Sample)>,
+    open: BinaryHeap<Open>,
+    parts: Vec<Part>,
+}
+
+/// A triangle with a place near it, and how far the source is from there.
+type Part = ([Vec3; 3], Option<(Vec3, f64)>);
 
 /// A triangle that [`Source::farthest`] may still look into.
 struct Open {
