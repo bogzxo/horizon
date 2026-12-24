@@ -178,23 +178,37 @@ impl IdStack {
 
 /// Typed resources owned by a world or application, including non-Send web handles.
 #[derive(Default)]
-pub struct Resources(HashMap<TypeId, Box<dyn Any>>);
+pub struct Resources(HashMap<TypeId, Kept>);
+
+/// A resource with the name of its type, for messages about it.
+struct Kept {
+    name: &'static str,
+    value: Box<dyn Any>,
+}
+
+impl Kept {
+    fn new<T: Any>(value: T) -> Self {
+        Self { name: std::any::type_name::<T>(), value: Box::new(value) }
+    }
+}
+
 impl Resources {
     pub fn insert<T: Any>(&mut self, value: T) -> Option<T> {
         self.0
-            .insert(TypeId::of::<T>(), Box::new(value))
-            .and_then(|v| v.downcast().ok().map(|v| *v))
+            .insert(TypeId::of::<T>(), Kept::new(value))
+            .and_then(|v| v.value.downcast().ok().map(|v| *v))
     }
     pub fn get<T: Any>(&self) -> Option<&T> {
-        self.0.get(&TypeId::of::<T>())?.downcast_ref()
+        self.0.get(&TypeId::of::<T>())?.value.downcast_ref()
     }
     pub fn get_mut<T: Any>(&mut self) -> Option<&mut T> {
-        self.0.get_mut(&TypeId::of::<T>())?.downcast_mut()
+        self.0.get_mut(&TypeId::of::<T>())?.value.downcast_mut()
     }
     pub fn get_or_default<T: Any + Default>(&mut self) -> &mut T {
         self.0
             .entry(TypeId::of::<T>())
-            .or_insert_with(|| Box::new(T::default()))
+            .or_insert_with(|| Kept::new(T::default()))
+            .value
             .downcast_mut()
             .expect("type id agrees with resource")
     }
@@ -204,6 +218,7 @@ impl Resources {
     pub fn remove<T: Any>(&mut self) -> Option<T> {
         self.0
             .remove(&TypeId::of::<T>())?
+            .value
             .downcast()
             .ok()
             .map(|v| *v)

@@ -50,6 +50,10 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     codecs.host_resource::<Rigs3D>();
     codecs.host_resource::<AnimationEnds3D>();
     codecs.host_resource::<super::GroundMasks3D>();
+    // It grows from the fields and the ground, and nothing in a tick asks for it.
+    codecs.host_resource::<super::Grass3D>();
+    // The engine carries them out with the next frame.
+    codecs.host_resource::<crate::sound3d::SoundRequests3D>();
     let seen = Rc::new(RefCell::new(ShapeRegistry::default()));
     let known = seen.clone();
     codecs.resource(
