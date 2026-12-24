@@ -129,6 +129,7 @@ pub fn gpu_view(view: &View3D, inputs: &ViewInputs) -> GpuView {
     if view.settings.coarser_leaves {
         flags |= VIEW_COARSER_LEAVES;
     }
+    flags |= travel(view) << VIEW_TRAVEL_SHIFT;
     // Only the compute rasteriser can mix two levels.
     let fade = if inputs.sw_max_px > 0.0 { crate::trial::FADE.get() } else { 0.0 };
     GpuView {
@@ -153,6 +154,21 @@ pub fn gpu_view(view: &View3D, inputs: &ViewInputs) -> GpuView {
         wind: GpuWind::zeroed(),
         wind_before: GpuWind::zeroed(),
     }
+}
+
+/// As in common.wgsl.
+const VIEW_TRAVEL_SHIFT: u32 = 24;
+/// Frames times metres a frame that a camera is taken to go on as it went, see [`LOOK_AHEAD`](crate::trial::LOOK_AHEAD). A
+/// camera that is suddenly somewhere else and doesn't say `cut` only looks this many metres ahead.
+const MOST_TRAVEL: f32 = 30.0;
+
+/// Quarters of a metre that the camera covers until a page that is asked for now is there.
+fn travel(view: &View3D) -> u32 {
+    let step = view.camera.position.distance(view.previous.position);
+    if view.cut || !step.is_finite() || matches!(view.camera.projection, Projection3D::Orthographic { .. }) {
+        return 0;
+    }
+    ((step * crate::trial::LOOK_AHEAD.get()).min(MOST_TRAVEL) * 4.0).ceil() as u32
 }
 
 /// `GpuView::detail` for a [`Settings3D::detail_distance`](crate::Settings3D::detail_distance).
@@ -189,6 +205,19 @@ mod tests {
             assert!((depth(camera.near) - 1.0).abs() < 1e-5);
             assert!(depth(1.0) > depth(5.0) && depth(5.0) > depth(500.0) && depth(500.0) > 0.0);
         }
+    }
+
+    #[test]
+    fn only_a_camera_that_moves_looks_ahead() {
+        let camera = cameras()[0];
+        let looks = |by: f32, cut: bool| {
+            let previous = Camera { position: camera.position - Vec3::X * by, ..camera };
+            travel(&View3D { camera, previous, cut, ..Default::default() })
+        };
+        let ahead = crate::trial::LOOK_AHEAD.get();
+        assert_eq!((looks(0.0, false), looks(0.1, true)), (0, 0));
+        assert_eq!(looks(0.1, false), (0.1 * ahead * 4.0).ceil() as u32);
+        assert_eq!(looks(500.0, false), 120);
     }
 
     #[test]

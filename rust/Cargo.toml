@@ -181,6 +181,8 @@ allocation-counter = { version = "0.8.1", optional = true }
 # Makes the mips of textures, ten times as fast as image does.
 fast_image_resize = { version = "6.2", features = ["bytemuck"], optional = true }
 image = { version = "0.25", default-features = false, features = ["png"] }
+# What the program holds in main memory, for the log.
+memory-stats = "1.2"
 pollster = "1"
 
 [target.'cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))'.dependencies]

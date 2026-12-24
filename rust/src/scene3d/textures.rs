@@ -83,6 +83,8 @@ pub(super) struct TextureTable {
     pub version: u32,
     /// Handed over in an epoch that the renderer hasn't taken yet.
     sent: Vec<(u64, u16, Arc<CookedTexture>)>,
+    /// Those of them that are sharper than what was there, by how many levels.
+    sharper: Vec<(u64, u16, u8)>,
     scratch: Vec<(u16, Arc<CookedTexture>)>,
     taken: u64,
     seen: Option<u64>,
@@ -134,6 +136,7 @@ impl TextureTable {
         }
         self.taken = taken;
         self.sent.retain(|(sent, ..)| *sent > taken);
+        self.sharper.retain(|(sent, ..)| *sent > taken);
         self.paint(masks);
         let Some(library) = &self.library else { return };
 
@@ -176,6 +179,7 @@ impl TextureTable {
         let Some(set) = &mut self.set else { return };
         set.collect(&mut self.scratch);
         self.sent.extend(self.scratch.drain(..).map(|(handle, texture)| (epoch, handle, texture)));
+        self.sharper.extend(set.sharper().iter().map(|(handle, levels)| (epoch, *handle, *levels)));
         for named in self.named.iter_mut().filter(|named| named.next.is_some()) {
             if let (Some(why), Some(next)) = (named.next.and_then(|next| set.failure(next)), named.next) {
                 let why = why.to_string();
@@ -408,6 +412,12 @@ impl TextureTable {
         files + self.named.iter().filter(cooking).count()
     }
 
+    /// Bytes of the textures in main memory.
+    pub fn held(&self) -> u64 {
+        let sent = self.sent.iter().map(|(.., texture)| super::held::texels(texture)).sum::<u64>();
+        self.set.as_ref().map_or(0, TextureSet::on_the_way) + sent
+    }
+
     /// Layers that each of the renderer's arrays has to have.
     pub fn layers(&self) -> [u16; TEXTURE_ARRAYS] {
         self.set.as_ref().map(TextureSet::layers).unwrap_or_default()
@@ -416,6 +426,11 @@ impl TextureTable {
     /// Everything the renderer has not said it took.
     pub fn send(&self, into: &mut Vec<(u16, Arc<CookedTexture>)>) {
         into.extend(self.sent.iter().map(|(_, handle, texture)| (*handle, texture.clone())));
+    }
+
+    /// Which of them are sharper than what is there, and by how many levels.
+    pub fn sharper(&self) -> impl Iterator<Item = (u16, u8)> + '_ {
+        self.sharper.iter().map(|(_, handle, levels)| (*handle, *levels))
     }
 }
 

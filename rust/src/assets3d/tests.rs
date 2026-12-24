@@ -1246,6 +1246,7 @@ fn textures_grow_and_shrink_with_what_is_seen() {
     assert_eq!(set.handle(near.id), 0xA000);
     settled(&mut set, &mut sent);
     assert_eq!(sizes(&mut sent), [(0xB000, 2048, 12, 1)]);
+    assert_eq!(set.sharper(), [(0xB000, 2)], "two levels more than before");
     assert_eq!((set.handle(near.id), set.handle(far.id)), (0xB000, 0xA001));
     assert!(set.changed_since(near.id, before) && !set.changed_since(far.id, before));
     // Its old layer is free two frames later. The array of the large ones has room for one.
@@ -1308,6 +1309,40 @@ fn textures_grow_and_shrink_with_what_is_seen() {
     assert_eq!(near.finished_blocks(), None, "a game with this file alone would miss the largest level");
     near.load_bc7().unwrap();
     assert_eq!(near.finished_blocks(), Some(kept));
+}
+
+/// While an array is copied the card holds it twice, so two large ones never are at the same time.
+#[test]
+fn large_arrays_change_one_after_the_other() {
+    let project = Project::new();
+    let mut service = project.service();
+    let mut set = TextureSet::new(WorkScheduler::new(2), 256);
+    let mut layers = vec![];
+    for round in 0..2u8 {
+        for (at, kind) in [TextureKind::Color, TextureKind::Data, TextureKind::Normal].into_iter().enumerate() {
+            let name = format!("{round}{at}.png");
+            let value = image::Rgba([round * 3 + at as u8 + 1; 4]);
+            image::RgbaImage::from_pixel(2048, 2048, value).save(project.0.join(&name)).unwrap();
+            let ticket = service.request_texture(TextureSource::File(AssetPath::new(&name)), kind);
+            set.acquire(&wait("the texture", || ended(service.texture_state(ticket))).unwrap()).unwrap();
+        }
+        wait("loading", || {
+            set.collect(&mut vec![]);
+            layers.push(set.layers());
+            (!set.is_busy()).then_some(())
+        });
+    }
+    let large = |layers: &[u16; 12]| [layers[2], layers[6], layers[10]];
+    assert_eq!(large(layers.last().unwrap()), [2, 2, 2]);
+    // The first ones have nothing to copy.
+    let copies = layers.windows(2).enumerate().filter_map(|(at, pair)| {
+        let changed = large(&pair[0]).into_iter().zip(large(&pair[1])).filter(|(old, new)| *old > 0 && old != new).count();
+        (changed > 0).then_some((at, changed))
+    });
+    let copies: Vec<_> = copies.collect();
+    assert_eq!(copies.len(), 3);
+    assert!(copies.iter().all(|(_, changed)| *changed == 1));
+    assert!(copies.windows(2).all(|pair| pair[1].0 - pair[0].0 >= 4), "{copies:?}");
 }
 
 /// The renderer hears of all of them before the first has arrived, so its arrays grow once.

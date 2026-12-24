@@ -155,6 +155,7 @@ impl Render3D {
         for error in passes.material.upload(gpu, scene, &world.textures) {
             log_warning!("A texture is left out: {error}.");
         }
+        passes.material.ease(gpu, &world.sharper);
         drop(slow);
         let slow = SlowRender::scope("3D instances", "take in");
         self.uploads.world(gpu, scene, world);
@@ -202,6 +203,11 @@ impl Render3D {
     /// Whether a part of the picture is missing because its pipelines are still being made. See [`make`](Self::make).
     pub fn is_making(&self) -> bool {
         self.scene.as_ref().is_some_and(|(_, passes)| passes.is_making())
+    }
+
+    /// Whether a texture that came in is still getting sharp, so that the next picture is another one.
+    pub fn is_easing(&self) -> bool {
+        self.scene.as_ref().is_some_and(|(_, passes)| passes.material.is_easing())
     }
 
     /// Where the light of light probes is kept, so that the scene has it at once the next time. If a program ends before it is
@@ -403,6 +409,11 @@ impl Render3D {
     /// Two or three frames old. Never waits for the GPU.
     pub fn stats(&self) -> &Stats3D {
         &self.stats
+    }
+
+    /// What it holds in main memory, by kind and in bytes. For a log, not for every frame.
+    pub fn holds(&self) -> Vec<(&'static str, u64)> {
+        self.scene.as_ref().map(|(_, passes)| passes.stream.held()).unwrap_or_default()
     }
 
     /// For a tool that compares pictures. A game never calls it.

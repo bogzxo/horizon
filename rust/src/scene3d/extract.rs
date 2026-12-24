@@ -29,6 +29,7 @@ use crate::render3d::{
 use crate::scene::{Component, ComponentId, Entity, EntityId, SeenChanges, World};
 
 use super::cuts::{Role, first, is_as_it_was, role};
+use super::held::{Held, room};
 use super::link::{Link, WorldFrame3D};
 use super::materials::{GroundLook, MaterialTable, RunId, block_material, ground, imported, textured};
 use super::meshes::{MeshTable, Meshes3D};
@@ -46,6 +47,14 @@ const MOST_RANGES: usize = 256;
 
 /// A cut block that has stood still for so many frames is no longer being dragged, and its mesh is worth keeping.
 const CALM: u32 = 30;
+
+/// Metres that a camera looks ahead at most, see [`LOOK_AHEAD`](crate::render3d::trial::LOOK_AHEAD). One that jumped went further.
+const MOST_AHEAD: f32 = 30.0;
+
+/// Where a camera that went from `last` to `now` in a frame is when a texture that is asked for now has come.
+fn ahead(last: Vec3, now: Vec3) -> Vec3 {
+    now + ((now - last) * crate::render3d::trial::LOOK_AHEAD.get()).clamp_length_max(MOST_AHEAD)
+}
 
 /// Frames in which all instances have said once how large they are seen. The eye sees nothing of it if a texture comes a few
 /// frames later, and there are many thousands of them.
@@ -549,7 +558,7 @@ impl Extractor3D {
 
         let own = self.own_camera(world, interpolation);
 
-        self.look_at_textures(views, own.map(|(_, camera)| camera));
+        self.look_at_textures(views, own.map(|(_, camera)| camera), cut);
 
         self.find_earths(world);
 
@@ -574,6 +583,7 @@ impl Extractor3D {
             }
             self.meshes.send(taken, &mut out.meshes);
             self.textures.send(&mut out.textures);
+            out.sharper.extend(self.textures.sharper());
             out.texture_layers = self.textures.layers();
             for request in views {
                 let (from, camera) = match (request.camera, own) {
@@ -621,7 +631,18 @@ impl Extractor3D {
             self.windy = out.wind.blows();
         });
         self.views.truncate(world.views.len());
+        self.link.tell_held(|| self.held());
         WorldFrame3D { world, since: taken, link: self.link.clone(), light: self.light.clone() }
+    }
+
+    /// What it holds in main memory, by kind.
+    fn held(&self) -> Held {
+        let entities = room(&self.instances) + room(&self.slots) + room(&self.has) + room(&self.sights) + room(&self.heads);
+        vec![
+            ("shapes, lights and materials of the scene", entities + room(&self.lights) + room(&self.dirty)),
+            ("the same on its way to the renderer", self.ring.held()),
+            ("textures on their way", self.textures.held()),
+        ]
     }
 
     /// Which materials the grass stands on, by their places in this frame.
@@ -674,7 +695,7 @@ impl Extractor3D {
 
     /// Tells every texture how many texels it needs for the pictures of these views. What is hidden or behind the camera
     /// counts too, so that nothing has to come when the camera turns.
-    fn look_at_textures(&mut self, views: &[ViewRequest3D], own: Option<Camera>) {
+    fn look_at_textures(&mut self, views: &[ViewRequest3D], own: Option<Camera>, cut: bool) {
         if views.is_empty() {
             self.looks = (0, 0);
             self.uses.look_away();
@@ -683,8 +704,9 @@ impl Extractor3D {
         }
         let (look, start) = self.looks;
         let end = self.sights.len() * (look + 1) / LOOKS;
-        for request in views {
+        for (request, last) in views.iter().zip(self.views.iter().map(Some).chain(std::iter::repeat(None))) {
             let Some(camera) = request.camera.or(own) else { continue };
+            let soon = last.filter(|_| !cut).map_or(camera.position, |last| ahead(last.camera.position, camera.position));
             let height = request.extent[1] as f32 * request.settings.render_scale;
             // Pixels that a metre has, which in perspective is one that is a metre away.
             let (pixels, near) = match camera.projection {
@@ -695,7 +717,8 @@ impl Extractor3D {
             let anew = self.seen_anew.iter().filter_map(|at| self.sights[*at as usize].as_ref());
             for sight in self.sights[start.min(end)..end].iter().flatten().chain(anew) {
                 let away = near.map_or(1.0, |near| {
-                    camera.position.clamp(sight.low, sight.high).distance(camera.position).max(near)
+                    let from = |eye: Vec3| eye.clamp(sight.low, sight.high).distance(eye);
+                    from(camera.position).min(from(soon)).max(near)
                 });
                 self.uses.see(sight.textures, sight.scale * pixels / away);
             }

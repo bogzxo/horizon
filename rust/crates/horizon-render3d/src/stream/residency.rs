@@ -294,6 +294,11 @@ impl<B> Residency<B> {
         Some(shrunk)
     }
 
+    /// Bytes of its own lists. The lists of parents are the meshes' own, once more.
+    pub fn held(&self) -> u64 {
+        (self.pages.capacity() * size_of::<Option<Page>>() + self.slots.capacity() * size_of::<Slot>()) as u64
+    }
+
     /// Slots with something in them that can still be drawn in the next frame.
     fn used_slots(&self) -> usize {
         let used = |slot: &&Slot| **slot == Slot::Claimed || slot.pages().next().is_some();

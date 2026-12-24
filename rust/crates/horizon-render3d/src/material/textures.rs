@@ -78,11 +78,15 @@ pub const fn map_bindings(stages: ShaderStages) -> [BindGroupLayoutEntry; ARRAYS
             ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
             count: None,
         },
-        uniform::<[u32; READY_WORDS]>(ARRAYS as u32 + 1, stages),
+        uniform::<[u32; WORDS]>(ARRAYS as u32 + 1, stages),
     ]
 }
 
 const READY_WORDS: usize = ARRAYS * MAX_LAYERS as usize / 32;
+/// Four bits a layer in fifths of a level, and four words of which the first says whether any of them isn't 0.
+const EASE_WORDS: usize = ARRAYS * MAX_LAYERS as usize / 8;
+const WORDS: usize = READY_WORDS + EASE_WORDS + 4;
+const FIFTHS: f32 = 5.0;
 
 /// What a pass needs to read maps. Cheap to clone.
 #[derive(Clone)]
@@ -113,7 +117,7 @@ impl Maps {
                 anisotropy_clamp: 8,
                 ..Default::default()
             }),
-            ready: uniform_buffer(gpu, "maps that have arrived", READY_WORDS as u64 * 4),
+            ready: uniform_buffer(gpu, "maps that have arrived", WORDS as u64 * 4),
         }
     }
 
@@ -226,19 +230,25 @@ pub fn grown(size: usize, have: u32, needed: u32, most: u32) -> u32 {
     layers.min(most)
 }
 
+/// Frames in which the same texture may come once more because nobody knew yet that it had arrived.
+const SENT_AGAIN: u32 = 4;
+
 /// The textures behind [`Maps`].
 pub struct MapArrays {
     maps: Maps,
     /// None is made before its first texture arrives.
     arrays: [Option<(wgpu::Texture, TextureFormat3D)>; ARRAYS],
-    ready: [u32; READY_WORDS],
+    /// What the uniform buffer holds, as `maps_ready` in `resolve.wgsl` says.
+    ready: [u32; WORDS],
+    /// Handles of maps that took the place of a blurrier one, by how many levels, and the frames since.
+    eases: Vec<(Place, u8, u32)>,
     /// How many layers each array has to have, see [`expect`](Self::expect).
     expected: Option<[u16; ARRAYS]>,
 }
 
 impl MapArrays {
     pub fn new(gpu: &Gpu) -> Self {
-        Self { maps: Maps::empty(gpu), arrays: Default::default(), ready: [0; READY_WORDS], expected: None }
+        Self { maps: Maps::empty(gpu), arrays: Default::default(), ready: [0; WORDS], eases: vec![], expected: None }
     }
 
     pub fn maps(&self) -> &Maps {
@@ -249,6 +259,40 @@ impl MapArrays {
     /// everywhere if nobody knows: then an array grows with the textures that arrive.
     pub fn expect(&mut self, layers: [u16; ARRAYS]) {
         self.expected = Some(layers).filter(|layers| *layers != [0; ARRAYS]);
+    }
+
+    /// Once a frame, after [`upload`](Self::upload). `sharper` names the maps that came in this frame for ones with so many
+    /// levels less. They get sharp over some frames.
+    pub fn ease(&mut self, gpu: &Gpu, sharper: &[(u16, u8)]) {
+        if self.eases.is_empty() && sharper.is_empty() {
+            return;
+        }
+        let frames = crate::trial::EASE_MAPS.get() as u32;
+        self.eases.retain_mut(|(_, _, age)| {
+            *age += 1;
+            *age < frames
+        });
+        for (handle, levels) in sharper {
+            let Ok(place) = Place::of(*handle) else { continue };
+            // A frame that wasn't drawn brings the same ones again.
+            if frames > 0 && !self.eases.iter().any(|(known, ..)| known.handle == *handle) {
+                self.eases.push((place, *levels, 0));
+            }
+        }
+        let words = &mut self.ready[READY_WORDS..];
+        words.fill(0);
+        for (place, levels, age) in &self.eases {
+            let fifths = f32::from(*levels) * FIFTHS * (1.0 - *age as f32 / frames as f32);
+            let at = place.array * MAX_LAYERS as usize + place.layer as usize;
+            words[at / 8] |= (fifths.ceil() as u32).min(15) << (at % 8 * 4);
+        }
+        words[EASE_WORDS] = u32::from(!self.eases.is_empty());
+        gpu.queue.write_buffer(&self.maps.ready, 0, bytemuck::cast_slice(&self.ready));
+    }
+
+    /// Whether a map is still getting sharp.
+    pub fn is_easing(&self) -> bool {
+        !self.eases.is_empty()
     }
 
     /// Layers of each array now.
@@ -310,6 +354,11 @@ impl MapArrays {
             let bit = place.array * MAX_LAYERS as usize + place.layer as usize;
             self.ready[bit / 32] |= 1 << (bit % 32);
         }
+        // Something else may lie there now. Whoever knows better says so with [`ease`](Self::ease).
+        self.eases.retain(|(place, _, age)| {
+            let came = textures.iter().any(|(handle, _)| *handle == place.handle);
+            !came || *age < SENT_AGAIN
+        });
         gpu.queue.write_buffer(&self.maps.ready, 0, bytemuck::cast_slice(&self.ready));
         errors
     }

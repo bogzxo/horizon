@@ -15,8 +15,9 @@
 @group(3) @binding(10) var normal_maps_2048: texture_2d_array<f32>;
 @group(3) @binding(11) var normal_maps_4096: texture_2d_array<f32>;
 @group(3) @binding(12) var map_sampler: sampler;
-/// A bit for each layer of each array: whether its texture has arrived.
-@group(3) @binding(13) var<uniform> maps_ready: array<vec4<u32>, 24>;
+/// A bit for each layer of each array: whether its texture has arrived. After that four bits for each: how many fifths of a
+/// level it is still blurrier than it could be, see `eased`. The last one is 0 if all of these are.
+@group(3) @binding(13) var<uniform> maps_ready: array<vec4<u32>, 121>;
 
 const MATERIAL_SLOPE_ACCENT = 1u; const MATERIAL_TRIPLANAR = 2u; const MATERIAL_TWO_SIDED = 4u;
 const MATERIAL_OWN_GRID = 16u;
@@ -28,11 +29,28 @@ fn has_map(handle: u32) -> bool {
     let bit = ((handle >> 11u) & 15u) * MAP_LAYERS + layer;
     return ((maps_ready[bit >> 7u][(bit >> 5u) & 3u] >> (bit & 31u)) & 1u) != 0u;
 }
+/// A sharper texture that takes the place of another one begins with the level that was seen before, so that nothing jumps.
+/// This is by how much the steps of a pixel have to be longer for that. Where a coarser level is seen anyway it is 1.
+fn eased(handle: u32, right: vec2<f32>, down: vec2<f32>) -> f32 {
+    if maps_ready[120].x == 0u { return 1.0; }
+    let array = (handle >> 11u) & 15u;
+    let place = array * MAP_LAYERS + (handle & 2047u);
+    let word = maps_ready[24u + (place >> 5u)][(place >> 3u) & 3u];
+    let levels = f32((word >> ((place & 7u) * 4u)) & 15u) / 5.0;
+    if levels == 0.0 { return 1.0; }
+    // The sampler takes up to eight places along the longer side, so the shorter one picks the level.
+    let long = max(length(right), length(down));
+    let texels = max(min(length(right), length(down)), long / 8.0) * f32(512u << (array & 3u));
+    return max(exp2(levels) / max(texels, 1e-6), 1.0);
+}
 /// `neutral` stands for a map that a material lacks or that hasn't arrived. With bindless textures only this
 /// function would differ.
-fn sample_map(handle: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>, neutral: vec4<f32>) -> vec4<f32> {
+fn sample_map(handle: u32, uv: vec2<f32>, right: vec2<f32>, down: vec2<f32>, neutral: vec4<f32>) -> vec4<f32> {
     if !has_map(handle) { return neutral; }
     let layer = handle & 2047u;
+    let wider = eased(handle, right, down);
+    let dx = right * wider;
+    let dy = down * wider;
     switch (handle >> 11u) & 15u {
         case 0u: { return textureSampleGrad(color_maps_512, map_sampler, uv, layer, dx, dy); }
         case 1u: { return textureSampleGrad(color_maps_1024, map_sampler, uv, layer, dx, dy); }

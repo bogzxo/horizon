@@ -131,11 +131,14 @@ fn cs_field_sums(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocat
 /// Stem, branch and 1 of a cell, or 0 for one without plants, and its phases and where it stands.
 var<workgroup> cells: array<vec3<f32>, 256>;
 var<workgroup> phases: array<vec2<u32>, 256>;
+var<workgroup> goes: bool;
 
 /// The means, spread over the cells around, because a plant also throws its shadow where it only is when it leans.
 @compute @workgroup_size(256)
 fn cs_field_spread(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
-    if !is_new(group.x) { return; }
+    // All of them read the same slot, but a browser only believes it from one that tells the others.
+    if local == 0u { goes = is_new(group.x); }
+    if !workgroupUniformLoad(&goes) { return; }
     let at = (group.x * FIELD + local) * CELL_WORDS;
     let count = atomicLoad(&fields[at + 3u]);
     var mine = vec3<f32>(0.0);

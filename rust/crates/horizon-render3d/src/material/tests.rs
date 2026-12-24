@@ -94,6 +94,9 @@ fn give(rig: &mut Rig, textures: Vec<(u16, CookedTexture)>) {
     let textures: Vec<_> = textures.into_iter().map(|(handle, t)| (handle, Arc::new(t))).collect();
     let mut material = rig.material.take().unwrap_or_else(|| Material::with_sun(&rig.gpu, false));
     assert_eq!(material.arrays.upload(&rig.gpu, &textures), []);
+    // One that isn't sharper than another leaves nothing to wait for.
+    material.arrays.ease(&rig.gpu, &[]);
+    assert!(!material.arrays.is_easing());
     rig.material = Some(material);
 }
 
@@ -267,6 +270,57 @@ fn barycentrics_and_gradients_match_reference() {
         }
         println!("{}: largest relative error {:.2e} in barycentrics, {:.2e} in gradients", rig.name, worst[0], worst[1]);
         assert!(worst[0] < 1e-3 && worst[1] < 1e-3, "{}: {worst:?}", rig.name);
+    });
+}
+
+/// A map that takes the place of one with a level less shows that level first, and what is coarser anyway stays as it is.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_sharper_map_begins_where_the_last_one_was() {
+    let code = "
+        @group(0) @binding(7) var<storage, read_write> out: array<f32>;
+        @compute @workgroup_size(1) fn cs_probe(@builtin(global_invocation_id) id: vec3<u32>) {
+            // Steps of half a texel, one, two and four.
+            let along = exp2(f32(id.x) - 1.0) / 1024.0;
+            out[id.x] = sample_map(0xa800u, vec2<f32>(0.5), vec2<f32>(along, 0.0), vec2<f32>(0.0, along), vec4<f32>(9.0)).r * 255.0 / 20.0;
+        }";
+    Rig::each(module_path!(), "a_sharper_map_begins_where_the_last_one_was", |mut rig| {
+        give(&mut rig, vec![(0xa800, painted(1024, |level, _, _| [level as u8 * 20; 4]))]);
+        let levels = |rig: &Rig| {
+            let maps = rig.material.as_ref().unwrap().arrays.maps().clone();
+            run_probe(
+                rig,
+                code,
+                "cs_probe",
+                &|pipeline, pass, out| {
+                    let first = rig.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: None,
+                        layout: &pipeline.get_bind_group_layout(0),
+                        entries: &[wgpu::BindGroupEntry { binding: 7, resource: out.as_entire_binding() }],
+                    });
+                    pass.set_bind_group(0, &first, &[]);
+                    pass.set_bind_group(3, &maps.bind_group(&rig.gpu, &pipeline.get_bind_group_layout(3)), &[]);
+                },
+                [4, 1],
+                16,
+            )
+        };
+        let near = |found: Vec<f32>, wanted: [f32; 4]| {
+            assert!(found.iter().zip(wanted).all(|(a, b)| (a - b).abs() < 0.1), "{found:?}, not {wanted:?}");
+        };
+        near(levels(&rig), [0.0, 0.0, 1.0, 2.0]);
+        let mut material = rig.material.take().unwrap();
+        material.arrays.ease(&rig.gpu, &[(0xa800, 1)]);
+        assert!(material.arrays.is_easing());
+        rig.material = Some(material);
+        near(levels(&rig), [1.0, 1.0, 1.0, 2.0]);
+        let mut material = rig.material.take().unwrap();
+        for _ in 0..crate::trial::EASE_MAPS.get() as u32 {
+            material.arrays.ease(&rig.gpu, &[]);
+        }
+        assert!(!material.arrays.is_easing());
+        rig.material = Some(material);
+        near(levels(&rig), [0.0, 0.0, 1.0, 2.0]);
     });
 }
 
