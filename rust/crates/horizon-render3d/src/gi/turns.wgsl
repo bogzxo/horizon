@@ -77,7 +77,7 @@ fn go_on(pixel: vec2<u32>) -> bool {
 fn has_turn(pixel: vec2<u32>) -> bool {
     if TRIAL_SHARE_PART == 2u { return ((pixel.x + pixel.y + view.frame) & 1u) == 0u; }
     let block = pixel >> vec2<u32>(1u);
-    let turn = (view.frame + block.x * 3u + block.y * 2u + (block.x * block.y & 1u)) & 3u;
+    let turn = (view.frame + block.x * 3u + block.y * 2u + ((block.x * block.y) & 1u)) & 3u;
     return ((pixel.x & 1u) | ((pixel.y & 1u) << 1u)) == turn;
 }
 

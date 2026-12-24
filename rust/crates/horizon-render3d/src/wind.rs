@@ -360,15 +360,18 @@ pub mod tests {
             let shift = if slow { 22 } else { 0 };
             table.gusts.iter().flatten().map(|word| (word >> shift & if slow { 1023 } else { 2047 }) as i32).collect()
         };
-        let mut veers = 0;
+        let (mut veers, mut calms) = (0, 0.0);
         for minute in 0..30 {
             let now = table(f64::from(minute) * 60.0);
             let map = strong(&now, false);
             let part = |found: &dyn Fn(i32) -> bool| map.iter().filter(|gust| found(**gust)).count() as f32 / 1024.0;
-            assert!(part(&|gust| gust < 700) > 0.15, "minute {minute} has no calm");
-            assert!(part(&|gust| gust > 1000) > 0.03, "minute {minute} has no gust");
+            let (calm, gust) = (part(&|gust| gust < 700), part(&|gust| gust > 1000));
+            assert!(calm > 0.02, "minute {minute} has no calm: {calm}");
+            assert!(gust > 0.03, "minute {minute} has no gust: {gust}");
+            calms += calm / 30.0;
             veers += now.gusts.iter().flatten().filter(|word| ((**word >> 11 & 2047) as i32 - 1023).abs() > 250).count();
         }
+        assert!(calms > 0.3, "so much of the land is calm: {calms}");
         assert!(veers > 1024, "it goes the same way everywhere: {veers}");
 
         // A quarter of a second later the map fits best when it is pushed along x, by something like 12 m a second.
