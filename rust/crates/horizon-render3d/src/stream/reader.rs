@@ -97,11 +97,13 @@ impl Landing for Remote {
         &mut self.running.block
     }
 
-    fn landed(mut self: Box<Self>, read: io::Result<()>) {
+    fn landed(mut self: Box<Self>, read: io::Result<()>) -> bool {
         // The file is whole where it came from, so a page that was damaged on its way is worth another try later.
-        if read.is_ok() && page_is_sound(&*self.asset, self.running.read.local, &self.running.block) {
+        let sound = read.is_ok() && page_is_sound(&*self.asset, self.running.read.local, &self.running.block);
+        if sound {
             self.running.fault = None;
         }
+        sound
     }
 }
 
@@ -237,11 +239,11 @@ mod tests {
             far.0.read_page(page, into.block()).unwrap();
             into
         };
-        next().landed(Ok(()));
+        assert!(next().landed(Ok(())));
         let mut damaged = next();
         damaged.block()[100] ^= 1;
-        damaged.landed(Ok(()));
-        next().landed(Err(io::ErrorKind::ConnectionReset.into()));
+        assert!(!damaged.landed(Ok(())), "whoever fetched it has to know that it was no good");
+        assert!(!next().landed(Err(io::ErrorKind::ConnectionReset.into())));
         // Nobody will answer this one.
         drop(next());
         reader.arrived(&mut arrived);

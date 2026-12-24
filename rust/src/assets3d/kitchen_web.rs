@@ -1,6 +1,7 @@
 //! Stands in for the cook in a browser, where there is no disk and no time to cook. Everything comes over the network, from
 //! the files a finished game was published with, and only what is needed of each.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -57,10 +58,10 @@ impl Kitchen {
     pub async fn fetch(root: PathBuf) -> Result<Self, CookFailure> {
         // Nobody knows how long the list is before the first answer.
         let file = root.join(PACKED_INDEX);
-        let mut part = fetch(&file, 0, 1 << 20).await?;
+        let mut part = fetch(&file, 0, 1 << 20, false).await?;
         if part.whole > part.bytes.len() as u64 {
             let rest = usize::try_from(part.whole).unwrap_or(usize::MAX) - part.bytes.len();
-            part.bytes.extend(fetch(&file, part.bytes.len() as u64, rest).await?.bytes);
+            part.bytes.extend(fetch(&file, part.bytes.len() as u64, rest, false).await?.bytes);
         }
         Ok(Self { packed: PackedIndex::parse(&part.bytes), ..Self::new(root) })
     }
@@ -144,9 +145,10 @@ async fn pause(milliseconds: i32) {
     _ = JsFuture::from(wait).await;
 }
 
-/// One request, whose answer has everything up to the end of the file.
-async fn ask(file: &Path, from: u64, size: usize) -> Result<Part, String> {
-    let part = fetch_part(&file.to_string_lossy(), from, size).await?;
+/// One request, whose answer has everything up to the end of the file. `anew` is for bytes that were damaged when they came
+/// before, which the browser would bring from its cache again.
+async fn ask(file: &Path, from: u64, size: usize, anew: bool) -> Result<Part, String> {
+    let part = fetch_part(&file.to_string_lossy(), from, size, anew).await?;
     let expected = part.whole.saturating_sub(from).min(size as u64);
     if part.bytes.len() as u64 != expected {
         return Err(format!("only {} of {expected} bytes came", part.bytes.len()));
@@ -154,11 +156,11 @@ async fn ask(file: &Path, from: u64, size: usize) -> Result<Part, String> {
     Ok(part)
 }
 
-/// Asks a few times, because a connection may fail for a moment.
-pub(super) async fn fetch(file: &Path, from: u64, size: usize) -> Result<Part, CookFailure> {
+/// Asks a few times, because a connection may fail for a moment. See [`ask`] for `anew`.
+pub(super) async fn fetch(file: &Path, from: u64, size: usize, anew: bool) -> Result<Part, CookFailure> {
     let mut tries = 0;
     loop {
-        match ask(file, from, size).await {
+        match ask(file, from, size, anew || tries > 0).await {
             Ok(part) => return Ok(part),
             Err(why) if tries + 1 == TRIES => return Err(failure(file, why)),
             Err(_) => pause(PAUSE << tries).await,
@@ -170,9 +172,9 @@ pub(super) async fn fetch(file: &Path, from: u64, size: usize) -> Result<Part, C
 /// Opens a mesh, for which its tables and its coarsest level have to be here. [`StreamedMesh::new`] says itself what it has
 /// to read next, and starts again when that has come.
 async fn open(file: &Path) -> Result<StreamedMesh, CookFailure> {
-    let mut damaged = false;
+    let mut damaged = 0;
     'again: loop {
-        let remote = Remote(Arc::new(RemoteFile::new(file)));
+        let remote = Remote(Arc::new(RemoteFile::new(file, damaged > 0)));
         loop {
             remote.0.fill().await?;
             let source = match StreamedMesh::new(Box::new(remote.clone())) {
@@ -184,8 +186,9 @@ async fn open(file: &Path) -> Result<StreamedMesh, CookFailure> {
                 Err(HMeshError::Io(why)) if why.kind() == io::ErrorKind::WouldBlock => continue,
                 Err(source) => source,
             };
-            // It may have been damaged on its way.
-            if std::mem::replace(&mut damaged, true) {
+            // Each of its parts may have been damaged on its way.
+            damaged += 1;
+            if damaged == TRIES {
                 return Err(CookFailure::HMesh { path: file.into(), source: Arc::new(source) });
             }
             continue 'again;
@@ -200,11 +203,22 @@ struct RemoteFile {
     pieces: Mutex<Vec<(u64, Vec<u8>)>>,
     /// What somebody wanted to read that wasn't there.
     wanted: Mutex<(u64, usize)>,
+    /// Whether its tables were damaged when they came before.
+    anew: bool,
+    /// Where the pages begin that were damaged when they came last.
+    damaged: Mutex<HashSet<u64>>,
 }
 
 impl RemoteFile {
-    fn new(file: &Path) -> Self {
-        Self { file: file.into(), size: AtomicU64::new(0), pieces: Mutex::default(), wanted: Mutex::new((0, FIRST)) }
+    fn new(file: &Path, anew: bool) -> Self {
+        Self {
+            file: file.into(),
+            size: AtomicU64::new(0),
+            pieces: Mutex::default(),
+            wanted: Mutex::new((0, FIRST)),
+            anew,
+            damaged: Mutex::default(),
+        }
     }
 
     /// Brings what was wanted last.
@@ -213,7 +227,8 @@ impl RemoteFile {
         // The tables begin with the header, which is here already.
         let before = locked(&self.pieces).extract_if(.., |(start, _)| *start == at).next();
         let mut bytes = before.map_or(vec![], |(_, bytes)| bytes);
-        let part = fetch(&self.file, at + bytes.len() as u64, size.saturating_sub(bytes.len())).await?;
+        let rest = size.saturating_sub(bytes.len());
+        let part = fetch(&self.file, at + bytes.len() as u64, rest, self.anew).await?;
         self.size.store(part.whole, Ordering::Relaxed);
         bytes.extend(part.bytes);
         locked(&self.pieces).push((at, bytes));
@@ -255,7 +270,8 @@ impl ByteRange for Remote {
         let file = self.0.clone();
         spawn_local(async move {
             let block = into.block();
-            let read = match ask(&file.file, at, block.len()).await {
+            let anew = locked(&file.damaged).remove(&at);
+            let read = match ask(&file.file, at, block.len(), anew).await {
                 Ok(part) if part.bytes.len() == block.len() => {
                     block.copy_from_slice(&part.bytes);
                     Ok(())
@@ -263,7 +279,9 @@ impl ByteRange for Remote {
                 Ok(_) => Err(io::ErrorKind::UnexpectedEof.into()),
                 Err(why) => Err(io::Error::other(why)),
             };
-            into.landed(read);
+            if !into.landed(read) {
+                locked(&file.damaged).insert(at);
+            }
         });
     }
 }

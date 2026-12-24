@@ -107,8 +107,8 @@ impl TextureFile {
         let wanted = whole_from(size) + checksums(self.size);
         let failure = |why: &str| CookFailure::File { path: file.clone(), source: Arc::new(std::io::Error::other(why)) };
         // Bytes that were damaged on their way are worth another try.
-        for _ in 0..2 {
-            let part = super::kitchen::fetch(&file, (whole - wanted) as u64, wanted).await?;
+        for anew in [false, true] {
+            let part = super::kitchen::fetch(&file, (whole - wanted) as u64, wanted, anew).await?;
             if part.whole != whole as u64 {
                 return Err(failure("it doesn't have all of its levels"));
             }
