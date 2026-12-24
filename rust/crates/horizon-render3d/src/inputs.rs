@@ -159,9 +159,8 @@ impl Input {
 
     /// Writes all of it at this place of the commands, for views that share a submission.
     pub fn write_now(&self, belt: &mut wgpu::util::StagingBelt, encoder: &mut wgpu::CommandEncoder, new: &[u8]) {
-        let Some(size) = wgpu::BufferSize::new(new.len() as u64) else { return };
-        assert!(size.get() <= self.size());
-        belt.write_buffer(encoder, &self.buffer, self.at.start, size).copy_from_slice(new);
+        assert!(new.len() as u64 <= self.size());
+        put(belt, encoder, &self.buffer, self.at.start, new);
         // The next one may be the same as the last that was sent, and still has to be sent.
         let start = self.at.start as usize;
         let mut blocks = self.all.blocks();
@@ -172,6 +171,23 @@ impl Input {
     /// Records a copy of all of it to the beginning of another buffer.
     pub fn copy_to(&self, encoder: &mut wgpu::CommandEncoder, other: &wgpu::Buffer) {
         encoder.copy_buffer_to_buffer(&self.buffer, self.at.start, other, 0, self.size());
+    }
+}
+
+/// Writes at this place of the commands. `StagingBelt::write_buffer` does the same, but it panics when the card was lost since the
+/// last frame. Then nothing of this is drawn, and the next card makes everything anew.
+pub(crate) fn put(
+    belt: &mut wgpu::util::StagingBelt,
+    encoder: &mut wgpu::CommandEncoder,
+    buffer: &wgpu::Buffer,
+    at: u64,
+    new: &[u8],
+) {
+    let Some(size) = wgpu::BufferSize::new(new.len() as u64) else { return };
+    let from = belt.allocate(size, wgpu::BufferSize::MIN);
+    if let Ok(mut bytes) = from.get_mapped_range_mut() {
+        bytes.copy_from_slice(new);
+        encoder.copy_buffer_to_buffer(from.buffer(), from.offset(), buffer, at, size.get());
     }
 }
 

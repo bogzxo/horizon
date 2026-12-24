@@ -1696,6 +1696,24 @@ mod tests {
             }
         }
 
+        /// The card may go while the faces of a probe are drawn, and the game goes on with another.
+        #[test]
+        #[ignore = "needs a GPU"]
+        fn a_card_that_goes_leaves_the_belt_alone() {
+            let rig = Rig::new(1);
+            let device = &rig.device.device;
+            let to = storage_buffer(&rig.render.gpu, "test", 64);
+            let mut belt = wgpu::util::StagingBelt::new(device.clone(), 256);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            crate::inputs::put(&mut belt, &mut encoder, &to, 0, &[1; 64]);
+            device.on_uncaptured_error(Arc::new(|_| {}));
+            device.destroy();
+            // The belt has room for some of them, and then it asks for more.
+            for _ in 0..8 {
+                crate::inputs::put(&mut belt, &mut encoder, &to, 0, &[2; 64]);
+            }
+        }
+
         /// Whatever isn't named as moved is spoilt on the GPU first, and has to stay so.
         #[test]
         #[ignore = "needs a GPU"]
