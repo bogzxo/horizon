@@ -1770,6 +1770,7 @@ dependencies = [
  "hidl-runtime",
  "hidl-syntax",
  "memmap2",
+ "wasmtime-internal-jit-icache-coherence",
 ]
 
 [[package]]
