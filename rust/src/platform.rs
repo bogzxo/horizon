@@ -469,6 +469,11 @@ impl Presenter {
         if let Ok(cache) = crate::desktop::PlatformPaths::cache("Horizon") {
             crate::graphics::shader_store::keep_in(cache.join("shaders"));
         }
+        // The same for Vulkan, where each program has a file of its own.
+        #[cfg(any(target_os = "windows", target_os = "linux"))]
+        crate::graphics::pipeline_store::keep_in(|| {
+            crate::desktop::PlatformPaths::cache("Horizon").ok().map(|cache| cache.join("pipelines"))
+        });
         #[cfg(feature = "nanite")]
         return GraphicsDevice::instance_3d();
         #[cfg(not(feature = "nanite"))]
@@ -3019,6 +3024,7 @@ impl<S: Scene> Host<S> {
         match p.present_engine(&mut self.engine, &mut self.captures) {
             Ok(false) => self.pacer.retry(now),
             Ok(true) => {
+                p.gpu.picture_shown();
                 if SHOWN_LATE && self.start.opened.is_none() {
                     // The start ends when the window is on the screen with it.
                     StartupTrace::mark("first submitted frame");
@@ -3222,6 +3228,7 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
         if let Some(presenter) = &mut self.presenter {
             presenter.finish_captures();
             presenter.write_light();
+            presenter.gpu.keep_pipelines();
         }
         self.secondary.close_all();
         self.engine.finish_scenes();

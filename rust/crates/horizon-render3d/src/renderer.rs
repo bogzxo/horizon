@@ -1156,7 +1156,7 @@ impl PickPipeline {
             module: &module,
             entry_point: Some(PICK.entry),
             compilation_options: Default::default(),
-            cache: None,
+            cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
         });
         let asks = uniform_buffer(gpu, "picks asked", (PICKS * size_of::<GpuPickAsk>()) as u64);
         let answers = storage_buffer(gpu, "picks", (PICKS * size_of::<GpuPick>()) as u64);
@@ -1380,7 +1380,7 @@ impl Painter {
                 targets: &[Some(LAYER_FORMAT.into())],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
         });
         Self { pipeline, layouts }
     }

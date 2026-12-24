@@ -71,7 +71,7 @@ impl Over {
                 })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
         });
         Self { layouts, pipeline }
     }

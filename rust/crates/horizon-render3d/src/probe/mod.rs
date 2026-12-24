@@ -159,7 +159,7 @@ impl Kit {
                 entry_point: Some(pass.entry),
                 // A tile writes its shared memory before it reads it.
                 compilation_options: wgpu::PipelineCompilationOptions { zero_initialize_workgroup_memory: false, ..Default::default() },
-                cache: None,
+                cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             });
             let [layout] = layouts.try_into().expect("each pass has one group");
             Stage { layout, pipeline }

@@ -188,7 +188,7 @@ impl Variant {
                     constants: &constants,
                     zero_initialize_workgroup_memory: false,
                 },
-                cache: None,
+                cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             })
         };
         Self {

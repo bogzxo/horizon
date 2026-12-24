@@ -384,7 +384,7 @@ impl Kit {
                 module: &module,
                 entry_point: Some(pass.entry),
                 compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
-                cache: None,
+                cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             })
         };
         let pass = &PASSES[DRAW];
@@ -423,7 +423,7 @@ impl Kit {
                 targets: &[target(HDR_FORMAT, wgpu::ColorWrites::COLOR), target(FRESH_FORMAT, wgpu::ColorWrites::ALL)],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
         });
         Self {
             compute: (0..DRAW).map(compute).collect(),

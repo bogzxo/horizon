@@ -159,7 +159,7 @@ impl Post {
                     zero_initialize_workgroup_memory: at == COUNT,
                     ..Default::default()
                 },
-                cache: None,
+                cache: horizon_graphics::pipeline_store::of(device).cache(),
             });
             let [layout] = layouts.try_into().expect("each pass has one group");
             Stage { layout, pipeline }
@@ -185,7 +185,7 @@ impl Post {
             depth_stencil: None,
             multisample: Default::default(),
             multiview_mask: None,
-            cache: None,
+            cache: horizon_graphics::pipeline_store::of(device).cache(),
         });
         let [draw_layout] = layouts.try_into().expect("each pass has one group");
         Self {

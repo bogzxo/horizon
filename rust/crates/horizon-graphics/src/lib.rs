@@ -15,6 +15,21 @@ mod dxc;
 #[cfg(target_os = "windows")]
 pub mod shader_store;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod pipeline_store;
+/// A browser keeps compiled pipelines by itself.
+#[cfg(target_arch = "wasm32")]
+pub mod pipeline_store {
+    pub struct Making;
+    pub fn of(_: &wgpu::Device) -> Making {
+        Making
+    }
+    impl Making {
+        pub fn cache(&self) -> Option<&wgpu::PipelineCache> {
+            None
+        }
+    }
+}
+#[cfg(not(target_arch = "wasm32"))]
 mod experimental;
 mod gpu_layer;
 mod trusted;

@@ -92,7 +92,7 @@ impl Easing {
                 })],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
         });
         Self { layout: layouts.into_iter().next().expect("the pass has a group"), pipeline, groups: None }
     }

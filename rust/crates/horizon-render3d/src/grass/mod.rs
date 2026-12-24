@@ -496,7 +496,7 @@ impl Kit {
                 module: &module,
                 entry_point: Some(PASSES[at].entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             })
         };
         let (pick, earths) = (compute(PICK), compute(EARTHS));
@@ -523,7 +523,7 @@ impl Kit {
                     targets: &targets.map(|format| Some(format.into())),
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             })
         });
         let cover = [0.0, 1.0].map(|part| {
@@ -555,7 +555,7 @@ impl Kit {
                     targets: &[Some(colour), Some(params)],
                 }),
                 multiview_mask: None,
-                cache: None,
+                cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             })
         });
         let (corners, parts) = corners();

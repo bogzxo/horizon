@@ -46,7 +46,7 @@ impl Panes {
                 module: &module(pass, pass.source().to_string()),
                 entry_point: Some(pass.entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             })
         };
         let pass = &PASSES[DRAW_STAGE];

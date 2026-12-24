@@ -158,7 +158,7 @@ impl Stage {
             module,
             entry_point: Some(pass.entry),
             compilation_options: Default::default(),
-            cache: None,
+            cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
         });
         Self { pipeline, layouts }
     }

@@ -433,7 +433,7 @@ impl ParticleRenderer2D {
                     depth_stencil: None,
                     multisample: wgpu::MultisampleState::default(),
                     multiview_mask: None,
-                    cache: None,
+                    cache: horizon_graphics::pipeline_store::of(&self.device).cache(),
                 });
             self.pipelines[idx] = Some(pipeline);
         }

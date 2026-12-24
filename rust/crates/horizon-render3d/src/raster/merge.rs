@@ -88,7 +88,7 @@ impl Variant {
                 targets: &[Some(VISIBILITY_FORMAT.into())],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
         });
         Self { layout: layouts.remove(0), pipeline, views: vec![] }
     }

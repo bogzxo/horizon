@@ -171,7 +171,7 @@ impl Kit {
                 module: &gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(pass.entry), source }),
                 entry_point: Some(pass.entry),
                 compilation_options: Default::default(),
-                cache: None,
+                cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             })
         });
         let fills = uniform_buffer(gpu, "faces of a reflection probe", STRIDE * u64::from(LEVELS * FACES));

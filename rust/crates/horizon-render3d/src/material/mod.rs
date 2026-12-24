@@ -197,7 +197,7 @@ impl Stage {
             module,
             entry_point: Some(pass.entry),
             compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
-            cache: None,
+            cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
         });
         Self { pipeline, layouts }
     }

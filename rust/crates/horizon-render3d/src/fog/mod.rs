@@ -142,7 +142,7 @@ impl Tools {
                 module: &module,
                 entry_point: Some(pass.entry),
                 compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
-                cache: None,
+                cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             })
         };
         let (everywhere, lost) = (wgpu::CompareFunction::Always, wgpu::BlendFactor::OneMinusSrcAlpha);

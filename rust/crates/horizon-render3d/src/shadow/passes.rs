@@ -324,7 +324,7 @@ fn stage(gpu: &Gpu, desc: &PassDesc, module: &wgpu::ShaderModule) -> Stage {
                 targets: &[],
             }),
             multiview_mask: None,
-            cache: None,
+            cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
         }))
     } else {
         Pipeline::Compute(gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
@@ -333,7 +333,7 @@ fn stage(gpu: &Gpu, desc: &PassDesc, module: &wgpu::ShaderModule) -> Stage {
             module,
             entry_point: Some(desc.entry),
             compilation_options: options(),
-            cache: None,
+            cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
         }))
     };
     Stage { pipeline, layouts }

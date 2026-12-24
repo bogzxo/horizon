@@ -98,6 +98,9 @@ pub struct GraphicsDevice {
     pub queue: wgpu::Queue,
     /// What the canvas renderers of the device share, made by the first of them.
     canvas: Arc<OnceLock<crate::renderer::CanvasShared>>,
+    /// Its compiled pipelines, where we keep them ourselves. Written once more with the last of the device's handles.
+    #[cfg(not(target_arch = "wasm32"))]
+    pipelines: Option<Arc<crate::pipeline_store::Kept>>,
 }
 
 /// Holds the adapters of a new instance until one of them is chosen, and lets go of those before.
@@ -126,6 +129,20 @@ impl GraphicsDevice {
     pub fn warm_canvas(&self, format: wgpu::TextureFormat) {
         self.canvas_shared()
             .pipeline(&self.device, format, false, crate::BlendMode::Alpha);
+    }
+    /// To be called with every picture that was shown, so that what was compiled since is kept for the next start.
+    pub fn picture_shown(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(pipelines) = &self.pipelines {
+            pipelines.picture_shown();
+        }
+    }
+    /// Keeps what was compiled right now, for the end of a program, which doesn't always drop everything.
+    pub fn keep_pipelines(&self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(pipelines) = &self.pipelines {
+            pipelines.finish();
+        }
     }
     /// How many canvas pipelines the device has compiled so far, for measuring a start.
     #[doc(hidden)]
@@ -360,7 +377,10 @@ impl GraphicsDevice {
         // from the desktop adapter when developing a portable shader. The WebGPU default limits
         // are clamped to what the adapter has, so a weak adapter still gets a device, and the
         // texture size follows the adapter so a swapchain above 8192 pixels still fits. Only
-        // `request_3d_with` asks for more, and only for what `Caps3D` names.
+        // `request_3d_with` asks for more, and only for what `Caps3D` names. Keeping compiled pipelines
+        // is an addition that no shader sees, and a device without it only starts more slowly.
+        #[cfg(not(target_arch = "wasm32"))]
+        let required_features = required_features | crate::pipeline_store::feature(&adapter);
         let (device, queue) = adapter
             .request_device(&wgpu::DeviceDescriptor {
                 label: Some("Horizon"),
@@ -373,11 +393,15 @@ impl GraphicsDevice {
                 ..Default::default()
             })
             .await?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let pipelines = crate::pipeline_store::Kept::open(&adapter, &device).await;
         Ok(Self {
             adapter,
             device,
             queue,
             canvas: Arc::default(),
+            #[cfg(not(target_arch = "wasm32"))]
+            pipelines,
         })
     }
     pub fn encoder(&self, label: &str) -> wgpu::CommandEncoder {

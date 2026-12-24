@@ -313,7 +313,7 @@ fn compute(gpu: &Gpu, at: usize, layouts: &[wgpu::BindGroupLayout], constants: &
             // It clears what it adds to by itself, all at once in place of one after the other.
             zero_initialize_workgroup_memory: at != BITS,
         },
-        cache: None,
+        cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
     })
 }
 

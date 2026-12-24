@@ -358,7 +358,7 @@ fn brdf_table(gpu: &Gpu) -> wgpu::TextureView {
         module: &gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some(pass.entry), source }),
         entry_point: Some(pass.entry),
         compilation_options: Default::default(),
-        cache: None,
+        cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
     });
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     let mut compute = encoder.begin_compute_pass(&Default::default());
@@ -383,7 +383,7 @@ fn over(gpu: &Gpu, layouts: &[wgpu::BindGroupLayout], constants: &[(&str, f64)])
         module: &our_module(&gpu.device, pass.module()),
         entry_point: Some(pass.entry),
         compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
-        cache: None,
+        cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
     })
 }
 
@@ -406,7 +406,7 @@ impl Kit {
                     module: &module(pass),
                     entry_point: Some(pass.entry),
                     compilation_options: Default::default(),
-                    cache: None,
+                    cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
                 })
             })
         };
