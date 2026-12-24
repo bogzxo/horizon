@@ -170,6 +170,13 @@ pub static PACKED_MESHES: Switch = Switch::new(
     0.0,
     "",
 );
+pub static SMALL_PAGES: Switch = Switch::new(
+    "small_pages",
+    "From the next start on. 1 lets pages of geometry that are less than half full share a place in memory, 0 each has its own",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
 pub static FADE: Switch = Switch::new(
     "fade",
     "Far plants go over from one level of detail to the next while its error grows by this part. 0 changes at once",
@@ -219,7 +226,7 @@ pub(crate) fn our_module(device: &wgpu::Device, shader: wgpu::ShaderModuleDescri
 }
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 29] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &TILE_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &WHOLE_WALK, &PACKED_MESHES, &FADE, &FOLLOW, &WIND_STRENGTH,
+pub static ALL: [&Switch; 30] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &TILE_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &WHOLE_WALK, &PACKED_MESHES, &SMALL_PAGES, &FADE, &FOLLOW, &WIND_STRENGTH,
     &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &COUNTED];
 
 /// Goes up with each change after which shaders have to be compiled again.

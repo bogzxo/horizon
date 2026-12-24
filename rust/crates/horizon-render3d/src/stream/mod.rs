@@ -38,7 +38,7 @@ mod shared;
 use ranges::RangePool;
 use readback::ReadBack;
 use reader::{Arrival, Block, Reader};
-use residency::{Change, Fault, Residency};
+use residency::{Change, EIGHTHS, Fault, Residency, Shrunk};
 use shared::{Place, SharedPages};
 
 /// Streaming records copies only.
@@ -170,7 +170,9 @@ impl Stream {
     /// starts reads through `jobs`. Never waits.
     pub fn prepare(&mut self, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D, jobs: &Arc<dyn PageJobs>) {
         if self.residency.is_none() {
-            self.residency = Some(Residency::new(scene.capacity.heap_pages));
+            let mut residency = Residency::new(scene.capacity.heap_pages);
+            residency.shares = crate::trial::SMALL_PAGES.on();
+            self.residency = Some(residency);
             self.preset = scene.most_heap_pages;
             // An instance whose mesh has no record yet has a record of zeros, which leads to node 0. That
             // node is nobody's and has no children.
@@ -191,7 +193,7 @@ impl Stream {
         self.stats.pages_free = scene.most_heap_pages.saturating_sub(scene.capacity.heap_pages);
         // Counting takes a moment, and as long as the heap can grow nobody has to know.
         if let Some(residency) = self.residency.as_mut().filter(|_| self.stats.pages_free == 0) {
-            self.stats.pages_free = (residency.room(self.frame) as u32).saturating_sub(over);
+            self.stats.pages_free = (residency.room(self.frame).slots as u32).saturating_sub(over);
         }
     }
 
@@ -220,20 +222,20 @@ impl Stream {
             return;
         }
         let clear = |change| apply(gpu, scene, reader, change);
-        let Some((pages, moved)) = residency.shrink(scene.most_heap_pages, *frame, clear) else { return };
-        let smaller = storage_buffer(gpu, "geometry heap", u64::from(pages) * PAGE_BYTES as u64);
+        let Some(Shrunk { slots, moved, pages }) = residency.shrink(scene.most_heap_pages, *frame, clear) else { return };
+        let smaller = storage_buffer(gpu, "geometry heap", u64::from(slots) * PAGE_BYTES as u64);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
         let at = |page: u32| u64::from(page) * PAGE_BYTES as u64;
-        encoder.copy_buffer_to_buffer(&scene.geometry_heap, 0, &smaller, 0, at(pages));
-        for [_, old, new] in &moved {
+        encoder.copy_buffer_to_buffer(&scene.geometry_heap, 0, &smaller, 0, at(slots));
+        for [old, new] in &moved {
             encoder.copy_buffer_to_buffer(&scene.geometry_heap, at(*old), &smaller, at(*new), at(1));
         }
         gpu.queue.submit([encoder.finish()]);
-        for [page, _, new] in &moved {
-            write_items(gpu, &scene.page_table, *page, &[new * PAGE_WORDS]);
+        for [page, at] in &pages {
+            write_items(gpu, &scene.page_table, *page, &[at * (PAGE_WORDS / EIGHTHS)]);
         }
         scene.geometry_heap = smaller;
-        scene.capacity.heap_pages = pages;
+        scene.capacity.heap_pages = slots;
         scene.changed();
     }
 
@@ -444,7 +446,7 @@ impl Stream {
         if self.pending.is_empty() && self.requests.is_empty() {
             return;
         }
-        let mut room = residency.room(self.frame).saturating_sub(over as usize);
+        let mut room = residency.room(self.frame).without(over as usize);
         let mut read = |read: residency::Read| {
             if let Some(mesh) = &meshes[read.mesh as usize] {
                 reader.start(&**jobs, &mesh.asset, read);
@@ -571,9 +573,11 @@ impl Stream {
 fn apply(gpu: &Gpu, scene: &SceneResources, reader: &mut Reader, change: Change<Block>) {
     match change {
         Change::Clear { page } => write_items(gpu, &scene.page_table, page, &[NONE]),
-        Change::Fill { page, slot, block } => {
-            gpu.queue.write_buffer(&scene.geometry_heap, u64::from(slot) * PAGE_BYTES as u64, &block);
-            write_items(gpu, &scene.page_table, page, &[slot * PAGE_WORDS]);
+        Change::Fill { page, at, bytes, block } => {
+            // The rest of the block is zeros that no cluster names.
+            let used = &block[..(bytes as usize).next_multiple_of(4).min(block.len())];
+            gpu.queue.write_buffer(&scene.geometry_heap, u64::from(at) * (PAGE_BYTES as u64 / u64::from(EIGHTHS)), used);
+            write_items(gpu, &scene.page_table, page, &[at * (PAGE_WORDS / EIGHTHS)]);
             reader.recycle(block);
         }
         Change::Drop { block } => reader.recycle(block),
