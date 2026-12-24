@@ -40,7 +40,7 @@ struct Shadows {
     finish_in: u32,                   // frames until all pages have to be drawn, whatever the limits say, 0 for no hurry
     next_view: u32, next_count: u32,  // the views of a lamp that has moved and comes first
     plants: u32,                      // places for plants behind the slots
-    pad0: u32,
+    gust_cells: f32,                  // how many 64ths of a cell of the gusts a metre has
     later: array<vec4<u32>, 2>,       // a bit for each view of a lamp that has moved and whose turn has not come
     levels: array<SunLevel, 11>,      // of the spare one `inside` is where the window of the next finer level begins in it
     view_of_table: array<vec4<u32>, 3>,

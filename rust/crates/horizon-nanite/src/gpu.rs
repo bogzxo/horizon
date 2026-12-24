@@ -16,8 +16,21 @@ pub struct GpuView {
     /// 0 where `instance_coarser` doesn't count, and otherwise 1 and the part of the error over which two levels of bricks
     /// are mixed. z and w say how strong the wind of `wind` and of `wind_before` can get, 0 for none.
     pub detail: [f32; 4],
-    /// The wind of this frame and of the last one, as `horizon-render3d` makes and `wind.wgsl` reads it.
-    pub wind: [[i32; 4]; 64], pub wind_before: [[i32; 4]; 64],
+    /// The wind of this frame and of the last one.
+    pub wind: GpuWind, pub wind_before: GpuWind,
+}
+/// The wind at one moment, as `wind.rs` of `horizon-render3d` makes and `wind.wgsl` reads it.
+#[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub struct GpuWind {
+    /// x is how many 64ths of a cell of `gusts` a metre has. The rest is 0.
+    pub about: [f32; 4],
+    /// By phase, and from 64 on for large plants, which are slower. Two numbers of 16 bits in each: how far a full gust leans a
+    /// stem, and how a branch swings in a breeze. How it swings in a full gust, and how a leaf flutters in a breeze. How it does
+    /// in a full gust. The last number is by turn, the way of the wind as a plant with that turn sees it.
+    pub phases: [[i32; 4]; 128],
+    /// Gusts over the land, 32 x 32 cells that repeat. From the lowest bit on: how strong it is, 11 bits. By how much it turns
+    /// aside there, 11 bits. How strong it is for large plants, 10 bits.
+    pub gusts: [[u32; 4]; 256],
 }
 #[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct GpuInstance {
@@ -142,7 +155,7 @@ pub struct HMeshPage {
 
 macro_rules! layout { ($($t:ty = $size:literal),* $(,)?) => { $(const _: () = assert!(size_of::<$t>() == $size);)* } }
 layout! {
-    GpuView = 2432, GpuInstance = 128, GpuMesh = 64, GpuClusterHeader = 96, GpuBvhChild = 48, GpuBvhNode = 384,
+    GpuView = 12704, GpuWind = 6160, GpuInstance = 128, GpuMesh = 64, GpuClusterHeader = 96, GpuBvhChild = 48, GpuBvhNode = 384,
     GpuWorkItem = 8, GpuVisibleCluster = 8, GpuCullParams = 16, GpuRasterParams = 16, GpuFrameArgs = 128,
     GpuMaterial = 128, GpuLight = 64, GpuFroxelView = 96, GpuShadowView = 96, GpuEnvironment = 96,
     HMeshHeader = 144, HMeshPage = 64,
@@ -197,6 +210,8 @@ pub const INSTANCE_PHASE_SHIFT: u32 = 10;
 pub const INSTANCE_TURN_SHIFT: u32 = 16;
 /// It has leaves, whose error doesn't grow with the distance.
 pub const INSTANCE_LEAVES: u32 = 1 << 22;
+/// It is a large plant, which a gust moves later and more slowly than a small one.
+pub const INSTANCE_SLOW: u32 = 1 << 23;
 /// From this bit on, [`instance_coarser`].
 pub const INSTANCE_COARSER_SHIFT: u32 = 24;
 

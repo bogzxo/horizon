@@ -26,12 +26,15 @@ const SHADOW_COARSER = 70656u;
 const SHADOW_ANSWERS = 70657u;
 /// In the table, for each slot: where its plants are, slot + 1, and from bit 16 on the number of their field, 0 for none.
 const SHADOW_SWAYS = 95233u;
-/// In the table, the wind of this frame as floats: how far stems lean and branches swing in each of the 64 phases, from -1
-/// to 1, then the way it blows along x and z.
+/// In the table, the wind of this frame as floats from -1 to 1, in 128 phases each as `GpuWind` has them: how far a full gust
+/// leans stems, how branches swing in a breeze and how they do in a full gust. Then the way it blows along x and z.
 const SHADOW_WIND = 99329u;
-/// In the table: fields of 16 x 16 cells, each with how far the strongest wind moves the stem and the branch there, ten
-/// bits each in steps of 1 / 256 m, and the phases of both. sways.wgsl fills them.
-const SHADOW_FIELDS = 99584u;
+/// In the table: the gusts of `GpuWind`.
+const SHADOW_GUSTS = 99715u;
+/// In the table: fields of 16 x 16 cells with two words each. The first has how far the strongest wind moves the stem and the
+/// branch there, ten bits each in steps of 1 / 256 m, and the phases of both. The second has where in the gusts the plant
+/// stands, in eighths of a cell along x and z, and whether it is a large one. sways.wgsl fills them.
+const SHADOW_FIELDS = 100864u;
 const FIELD_CELLS = 16u;
 const SHADOW_LOCAL_PAGES = 45056u;    // where local views start in the table
 /// Pages a side of a local view's finest level. Each of the three coarser ones has half as many.
@@ -107,27 +110,49 @@ fn sun_level(position: vec3<f32>) -> u32 {
 /// there is none of it.
 override SHADOW_PLANTS: bool = false;
 fn shadow_wind(at: u32) -> f32 { return bitcast<f32>(shadow_table[SHADOW_WIND + at]); }
+/// The gust in a cell, from 0 to 1, and the sine of how far it turns aside.
+fn shadow_gust_in(cell: vec2<u32>, slow: bool) -> vec2<f32> {
+    let word = shadow_table[SHADOW_GUSTS + (cell.y & 31u) * 32u + (cell.x & 31u)];
+    return vec2<f32>(f32(select(word & 2047u, (word >> 22u) * 2u, slow)) / 2047.0, (f32((word >> 11u) & 2047u) - 1023.0) / 1023.0);
+}
+/// What `gust_at` of wind.wgsl gives the plant that a word of a field is about.
+fn shadow_gust(word: u32) -> vec2<f32> {
+    let at = vec2<u32>(word, word >> 8u) & vec2<u32>(255u);
+    if (word >> 16u) != 0u { return shadow_gust_in((at + 4u) >> vec2<u32>(3u), true); }
+    let cell = at >> vec2<u32>(3u);
+    let f = vec2<f32>(at & vec2<u32>(7u)) / 8.0;
+    return mix(mix(shadow_gust_in(cell, false), shadow_gust_in(cell + vec2<u32>(1u, 0u), false), f.x),
+               mix(shadow_gust_in(cell + vec2<u32>(0u, 1u), false), shadow_gust_in(cell + vec2<u32>(1u), false), f.x), f.y);
+}
 /// How far the wind has moved the plants around a texel of a page, in metres. The mean of four cells, or neighbouring cells
 /// would tear a shadow apart. 0 where no plant is near.
 fn sway_push(sways: u32, texel: vec2<f32>) -> vec3<f32> {
     let inside = texel - floor(texel / f32(SHADOW_PAGE)) * f32(SHADOW_PAGE);
     let at = inside * (f32(FIELD_CELLS) / f32(SHADOW_PAGE)) - 0.5;
     let part = fract(at);
-    var along = 0.0;
-    var across = 0.0;
+    var sum = vec3<f32>(0.0);
     for (var i = 0u; i < 4u; i++) {
         let side = vec2<u32>(i & 1u, i >> 1u);
         let cell = vec2<u32>(clamp(vec2<i32>(floor(at)) + vec2<i32>(side), vec2<i32>(0), vec2<i32>(i32(FIELD_CELLS) - 1)));
-        let has = shadow_table[SHADOW_FIELDS + ((sways >> 16u) * FIELD_CELLS + cell.y) * FIELD_CELLS + cell.x];
+        let word = SHADOW_FIELDS + (((sways >> 16u) * FIELD_CELLS + cell.y) * FIELD_CELLS + cell.x) * 2u;
+        let has = shadow_table[word];
+        if (has & 0xfffffu) == 0u { continue; }
+        let stands = shadow_table[word + 1u];
+        let gust = shadow_gust(stands);
+        let kind = (stands >> 16u) * 64u;
         let shares = select(1.0 - part, part, side == vec2<u32>(1u));
         let stem = f32(has & 1023u) / 256.0;
         let branch = f32((has >> 10u) & 1023u) / 256.0;
-        let phase = has >> 26u;
-        along += shares.x * shares.y * (stem * shadow_wind((has >> 20u) & 63u) + branch * shadow_wind(64u + phase));
-        across += shares.x * shares.y * branch * shadow_wind(64u + ((phase + 16u) & 63u)) * 0.5;
+        let phase = kind + (has >> 26u);
+        let later = kind + (((has >> 26u) + 16u) & 63u);
+        let along = stem * gust.x * shadow_wind(kind + ((has >> 20u) & 63u))
+            + branch * mix(shadow_wind(128u + phase), shadow_wind(256u + phase), gust.x);
+        let across = branch * mix(shadow_wind(128u + later), shadow_wind(256u + later), gust.x) * 0.5;
+        let ahead = sqrt(max(1.0 - gust.y * gust.y, 0.0));
+        sum += shares.x * shares.y * vec3<f32>(along * ahead - across * gust.y, across, along * gust.y + across * ahead);
     }
-    let way = vec2<f32>(shadow_wind(128u), shadow_wind(129u));
-    return vec3<f32>(along * way.x - across * way.y, across, along * way.y + across * way.x);
+    let way = vec2<f32>(shadow_wind(384u), shadow_wind(385u));
+    return vec3<f32>(sum.x * way.x - sum.z * way.y, sum.y, sum.x * way.y + sum.z * way.x);
 }
 /// Where the plants of the page at a place of a level are, as `SHADOW_SWAYS` has it.
 fn sun_sways(level: u32, clip: vec3<f32>) -> u32 {

@@ -5,7 +5,7 @@
 //
 // A field is made from the corners of the clusters in its page, in cells that hold those nearest to the light.
 @group(3) @binding(27) var<storage, read_write> fields: array<atomic<u32>>;
-const CELLS = 16u; const CELL_WORDS = 5u;          // the nearest, sums of stem and branch, how many, and phases
+const CELLS = 16u; const CELL_WORDS = 6u;          // the nearest, sums of stem and branch, how many, phases, and where it stands
 const FIELD = CELLS * CELLS;
 /// Corners up to a metre behind the nearest one count, in steps of 1 / 256 m.
 const BEHIND = 256u;
@@ -72,9 +72,9 @@ fn cs_field_clear(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoca
 }
 
 /// A corner of a cluster in the field of a page.
-struct Leaning { cell: u32, near: u32, stem: u32, branch: u32, phases: u32 }
+struct Leaning { cell: u32, near: u32, stem: u32, branch: u32, phases: u32, stands: u32 }
 fn leaning(at: u32, vertex: u32) -> Leaning {
-    let nothing = Leaning(NONE, 0u, 0u, 0u, 0u);
+    let nothing = Leaning(NONE, 0u, 0u, 0u, 0u, 0u);
     if at >= slots[SWAY_COUNT].page { return nothing; }
     let pair = pairs[SWAY_PAIRS + at];
     let slot = pair >> PAIR_SLOT;
@@ -100,10 +100,14 @@ fn leaning(at: u32, vertex: u32) -> Leaning {
     let step = bitcast<f32>(geometry_heap[data + 3u]) * instances[instance].max_scale;
     let full = step * f32(1u << ((headers[item.cluster].layout_bits >> SWAY_SHIFT) & 31u)) * select(1024.0 / clip.w, 256.0, sun) / 127.0;
     let phase = instances[instance].flags >> INSTANCE_PHASE_SHIFT;
+    // As `gust_at` of wind.wgsl counts, in eighths of a cell.
+    let foot = vec2<f32>(instances[instance].world[0].w, instances[instance].world[2].w);
+    let eighths = vec2<u32>(vec2<i32>(floor(foot * shadows.gust_cells * 0.125))) & vec2<u32>(255u);
+    let stands = eighths.x | (eighths.y << 8u) | select(0u, 1u << 16u, (instances[instance].flags & INSTANCE_SLOW) != 0u);
     return Leaning((place - 1u - shadows.slots) * FIELD + u32(cell.y) * CELLS + u32(cell.x),
         u32(clamp(metres, 0.0, 16383.0) * 256.0) + select(1u, INSIDE, inside),
         u32(min(f32(word & 127u) * full, MOST_PUSH)), u32(min(f32((word >> 7u) & 127u) * full, MOST_PUSH)),
-        (phase & 63u) | (((phase + (word >> 20u)) & 63u) << 6u));
+        (phase & 63u) | (((phase + (word >> 20u)) & 63u) << 6u), stands);
 }
 
 @compute @workgroup_size(64)
@@ -121,11 +125,12 @@ fn cs_field_sums(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocat
     atomicAdd(&fields[at + 2u], found.branch);
     atomicAdd(&fields[at + 3u], 1u);
     atomicMax(&fields[at + 4u], (found.branch << 12u) | found.phases);
+    atomicMax(&fields[at + 5u], (found.branch << 17u) | found.stands);
 }
 
-/// Stem, branch and 1 of a cell, or 0 for one without plants, and its phases.
+/// Stem, branch and 1 of a cell, or 0 for one without plants, and its phases and where it stands.
 var<workgroup> cells: array<vec3<f32>, 256>;
-var<workgroup> phases: array<u32, 256>;
+var<workgroup> phases: array<vec2<u32>, 256>;
 
 /// The means, spread over the cells around, because a plant also throws its shadow where it only is when it leans.
 @compute @workgroup_size(256)
@@ -134,7 +139,7 @@ fn cs_field_spread(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     let at = (group.x * FIELD + local) * CELL_WORDS;
     let count = atomicLoad(&fields[at + 3u]);
     var mine = vec3<f32>(0.0);
-    var phase = atomicLoad(&fields[at + 4u]) & 0xfffu;
+    var phase = vec2<u32>(atomicLoad(&fields[at + 4u]) & 0xfffu, atomicLoad(&fields[at + 5u]) & 0x1ffffu);
     if count != 0u { mine = vec3<f32>(f32(atomicLoad(&fields[at + 1u])) / f32(count), f32(atomicLoad(&fields[at + 2u])) / f32(count), 1.0); }
     cells[local] = mine;
     phases[local] = phase;
@@ -157,5 +162,7 @@ fn cs_field_spread(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         cells[local] = mine;
         phases[local] = phase;
     }
-    pages[SWAY_FIELDS + group.x * FIELD + local] = u32(mine.x + 0.5) | (u32(mine.y + 0.5) << 10u) | (phase << 20u);
+    let word = SWAY_FIELDS + (group.x * FIELD + local) * 2u;
+    pages[word] = u32(mine.x + 0.5) | (u32(mine.y + 0.5) << 10u) | (phase.x << 20u);
+    pages[word + 1u] = phase.y;
 }

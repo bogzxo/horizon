@@ -1430,9 +1430,9 @@ fn motion_leads_back_to_the_last_frame() {
                     moved += usize::from(instance.world != instance.prev_world);
                     let cluster = scene.cluster(item.cluster);
                     let vertices = cluster.triangle(id[1] as usize).vertices;
-                    let corners_in = |table: &crate::wind::Table| {
+                    let corners_in = |table: &GpuWind| {
                         vertices.map(|v| {
-                            let steps = |word| crate::wind::tests::steps(word, instance.flags, POWER, table);
+                            let steps = |word| crate::wind::tests::steps(word, instance, POWER, table);
                             let gone = if windy { steps(cluster.last_word(v as usize)) } else { [0; 3] };
                             cluster.position(v as usize).as_dvec3() + DVec3::from(gone.map(f64::from)) / 16_384.0
                         })

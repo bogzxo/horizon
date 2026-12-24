@@ -5,13 +5,21 @@ use std::f64::consts::TAU;
 
 use glam::Vec2;
 
-/// Phases a table has. A plant, a branch and a leaf each have one of them.
+use horizon_nanite::gpu::GpuWind;
+
+use crate::trial;
+
+/// Phases that plants of one size have. A plant, a branch and a leaf each have one of them.
 pub const PHASES: usize = 64;
 /// What the strongest wind has in a table.
 const FULL: f64 = 2047.0;
 const TURN: f64 = 1023.0;
+/// Cells a side of the gusts, which repeat after that many.
+const CELLS: usize = 32;
+/// How much of a full swing branches and leaves keep in a breeze.
+const CALM: f64 = 0.22;
 
-/// The same wind blows everywhere, and its gusts reach plants one after the other by their phases.
+/// It comes in gusts that travel over the land, each with a speed of its own.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Wind {
     /// Where it blows to, along x and z. Its length does not count.
@@ -28,60 +36,185 @@ impl Default for Wind {
     }
 }
 
-/// What `wind.wgsl` reads for one moment. By phase: how far a stem leans with the wind, a branch swings and a leaf
-/// flutters. The last number is by turn, the way of the wind as a plant with that turn sees it.
-pub type Table = [[i32; 4]; PHASES];
+/// How plants go to and fro, in swings a second: a slow wave and a quicker one that is less strong.
+struct Tempo {
+    stem: [f64; 2],
+    branch: [f64; 2],
+    leaf: [f64; 2],
+}
+
+/// Grass and bushes, and then large plants. The first of each is that of a breeze and the second that of a storm.
+const TEMPI: [[Tempo; 2]; 2] = [
+    [
+        Tempo { stem: [0.0; 2], branch: [0.31, 0.53], leaf: [0.57, 0.93] },
+        Tempo { stem: [0.47, 0.83], branch: [0.97, 1.61], leaf: [1.9, 3.1] },
+    ],
+    [
+        Tempo { stem: [0.0; 2], branch: [0.17, 0.29], leaf: [0.47, 0.79] },
+        Tempo { stem: [0.16, 0.27], branch: [0.49, 0.81], leaf: [1.5, 2.5] },
+    ],
+];
+
+/// A layer of gusts: how long a wave is in cells, how fast it travels and how many seconds a gust lives.
+struct Layer {
+    cells: usize,
+    speed: f64,
+    life: f64,
+}
+const LAYERS: [Layer; 3] = [
+    Layer { cells: 16, speed: 0.7, life: 14.0 },
+    Layer { cells: 8, speed: 1.0, life: 8.0 },
+    Layer { cells: 4, speed: 1.5, life: 5.0 },
+];
+/// How much of each layer grass and bushes feel, and then large plants.
+const FELT: [[f64; 3]; 2] = [[0.45, 0.35, 0.2], [0.6, 0.4, 0.0]];
 
 impl Wind {
     pub fn blows(&self) -> bool {
-        self.strength > 0.0
+        self.strength() > 0.0
     }
 
     /// How far off its place the farthest vertex can be, in units of what a full weight and the strongest wind do, and
     /// for any time.
     pub fn reach(&self) -> f32 {
         // Along, across and up, each at its most, with all three weights full.
-        let [stem, branch, leaf] = [1.0f32, 1.0, 1.0].map(|most| most * self.strength());
+        let stem = self.strength();
+        let [branch, leaf] = [(stem + self.breeze() * CALM as f32).min(1.0); 2];
         let along = stem + branch + leaf;
         let aside = (branch + leaf) * 0.5;
-        along.hypot(aside).max(aside)
+        // The whole numbers of a way that is turned aside are up to a hundredth too long.
+        along.hypot(aside).max(aside) * 1.01
     }
 
     fn strength(&self) -> f32 {
-        if self.strength.is_finite() { self.strength.clamp(0.0, 1.0) } else { 0.0 }
+        let strength = self.strength * trial::WIND_STRENGTH.get();
+        if strength.is_finite() { strength.clamp(0.0, 1.0) } else { 0.0 }
     }
 
-    pub fn table(&self) -> Table {
-        let strength = f64::from(self.strength());
+    /// How much of the swaying in a breeze there is. Only the weakest wind has less than all of it.
+    fn breeze(&self) -> f32 {
+        (self.strength() * 4.0).min(1.0)
+    }
+
+    /// What the shaders read for one moment.
+    pub fn table(&self) -> GpuWind {
+        let breeze = f64::from(self.breeze()) * CALM;
         let way = self.direction.try_normalize().unwrap_or(Vec2::X);
         let way = f64::from(way.y).atan2(f64::from(way.x));
-        std::array::from_fn(|at| {
-            let phase = at as f64 / PHASES as f64;
+        let time = self.time * f64::from(trial::WIND_TREMBLE.get());
+        let phases = std::array::from_fn(|at| {
+            let phase = (at % PHASES) as f64 / PHASES as f64;
             // Whole waves round the phases, so that the last phase goes over into the first.
-            let wave = |hertz: f64, waves: f64| (TAU * (hertz * self.time + waves * phase).fract()).sin();
-            // It leans with the wind, more in a gust, and swings about that.
-            let gust = 0.5 + 0.3 * wave(0.11, 1.0) + 0.2 * wave(0.23, 2.0);
-            let stem = gust * (0.75 + 0.25 * wave(0.45, 1.0));
-            let branch = (0.4 + 0.6 * gust) * (0.7 * wave(0.8, 1.0) + 0.3 * wave(1.9, 3.0));
-            let leaf = (0.3 + 0.7 * gust) * (0.6 * wave(3.1, 1.0) + 0.4 * wave(5.3, 2.0));
-            let part = |share: f64| (share * strength * FULL).round() as i32;
+            let wave = |[slow, quick]: [f64; 2]| {
+                let part = |hertz: f64, waves: f64| (TAU * (hertz * time + waves * phase).fract()).sin();
+                0.65 * part(slow, 1.0) + 0.35 * part(quick, 3.0)
+            };
+            let [calm, storm] = &TEMPI[at / PHASES];
+            let part = |share: f64| (share * FULL).round() as i32;
+            let pair = |low: i32, high: i32| low & 0xffff | high << 16;
             // A plant that is turned by an angle sees the wind turned back by it.
             let seen = way - TAU * phase;
             let [cos, sin] = [seen.cos(), seen.sin()].map(|part| (part * TURN).round() as i32);
-            [part(stem), part(branch), part(leaf), cos & 0xffff | sin << 16]
-        })
+            [
+                // It leans with the wind and swings about that.
+                pair(part(0.72 + 0.28 * wave(storm.stem)), part(breeze * wave(calm.branch))),
+                pair(part(wave(storm.branch)), part(breeze * wave(calm.leaf))),
+                part(wave(storm.leaf)) & 0xffff,
+                pair(cos, sin),
+            ]
+        });
+        GpuWind { about: [grain(), 0.0, 0.0, 0.0], phases, gusts: self.gusts(way) }
+    }
+
+    fn gusts(&self, way: f64) -> [[u32; 4]; CELLS * CELLS / 4] {
+        let strength = f64::from(self.strength());
+        // A breeze walks and a storm runs.
+        let speed = (3.0 + 9.0 * strength) * f64::from(trial::GUST_SPEED.get()) * f64::from(grain()) / 64.0;
+        let layers = [0, 1, 2].map(|at| Field::new(&LAYERS[at], at as u64, self.time, speed, way));
+        // The way it goes changes over long stretches of land and more slowly.
+        let turns = [0, 1].map(|at| Field::new(&LAYERS[at], 8 + at as u64, self.time * 0.6, speed, way));
+        let contrast = f64::from(trial::GUST_CONTRAST.get());
+        let most = f64::from(trial::GUST_TURN.get()).to_radians();
+        let gust = |parts: [f64; 3], felt: [f64; 3]| {
+            let sum: f64 = parts.iter().zip(felt).map(|(part, felt)| part * felt).sum();
+            // Most of the land is calm, and a gust has an edge at which it begins.
+            let step = ((sum - 0.4) / 0.32).clamp(0.0, 1.0);
+            let own = 0.12 + 0.88 * step * step * (3.0 - 2.0 * step);
+            strength * (0.45 + (own - 0.45) * contrast)
+        };
+        let word = |number: usize| {
+            let place = [number % CELLS, number / CELLS];
+            let parts = layers.each_ref().map(|layer| layer.at(place));
+            let [small, large] = FELT.map(|felt| gust(parts, felt));
+            let [far, near] = turns.each_ref().map(|layer| layer.at(place) - 0.5);
+            let aside = ((3.2 * far + 1.6 * near).clamp(-1.0, 1.0) * most).sin();
+            let part = |share: f64, full: f64| (share * full).round() as u32;
+            part(small, FULL) | (((aside * TURN).round() as i32 + 1023) as u32) << 11 | part(large, 1023.0) << 22
+        };
+        std::array::from_fn(|at| std::array::from_fn(|part| word(at * 4 + part)))
     }
 }
 
-/// The phase of a plant by its place: gusts go over the land, and neighbours don't sway as one.
+/// How many 64ths of a cell of the gusts a metre has. From a gust to the calm beside it are four cells in the middle layer.
+pub fn grain() -> f32 {
+    256.0 / trial::GUST_SIZE.get().max(1.0)
+}
+
+/// Even noise from 0 to 1 that travels over the cells and repeats with them.
+struct Field {
+    corners: Vec<f64>,
+    side: usize,
+    cells: f64,
+    gone: [f64; 2],
+}
+
+impl Field {
+    fn new(layer: &Layer, seed: u64, time: f64, speed: f64, way: f64) -> Self {
+        let side = CELLS / layer.cells;
+        // It hurries and dawdles, but never goes back.
+        let own = 23.0 + 7.0 * seed as f64;
+        let gone = speed * layer.speed * (time + 0.09 * own * (TAU * (time / own + 0.37 * seed as f64)).sin());
+        // Each life of a corner goes over into the next.
+        let lives = time / layer.life;
+        let (life, part) = (lives.floor() as i64 as u64, smooth(lives - lives.floor()));
+        let corners = (0..(side * side) as u64)
+            .map(|at| {
+                let [old, new] = [life, life.wrapping_add(1)].map(|life| chance(at ^ seed << 16 ^ life << 24));
+                old + (new - old) * part
+            })
+            .collect();
+        Self { corners, side, cells: layer.cells as f64, gone: [way.cos() * gone, way.sin() * gone] }
+    }
+
+    fn at(&self, place: [usize; 2]) -> f64 {
+        let [x, y] = [0, 1].map(|axis| (place[axis] as f64 - self.gone[axis]).rem_euclid(CELLS as f64) / self.cells);
+        let corner = |right: usize, down: usize| {
+            self.corners[(y as usize + down) % self.side * self.side + (x as usize + right) % self.side]
+        };
+        let [right, down] = [smooth(x.fract()), smooth(y.fract())];
+        let row = |down: usize| corner(0, down) + (corner(1, down) - corner(0, down)) * right;
+        row(0) + (row(1) - row(0)) * down
+    }
+}
+
+fn smooth(part: f64) -> f64 {
+    part * part * (3.0 - 2.0 * part)
+}
+
+/// A random number from 0 to 1 that belongs to `of`.
+fn chance(of: u64) -> f64 {
+    let mut bits = of.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    bits = (bits ^ bits >> 30).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    bits = (bits ^ bits >> 27).wrapping_mul(0x94d0_49bb_1331_11eb);
+    ((bits ^ bits >> 31) >> 32) as f64 / f64::from(u32::MAX)
+}
+
+/// The phase of a plant by its place. No two plants beside each other sway as one, and gusts don't need it, because they
+/// have places of their own.
 pub fn phase(place: [f32; 3]) -> u32 {
     let [x, _, z] = place.map(f64::from);
-    // One wave of gusts is some 40 m long.
-    let wave = (x * 0.8 + z * 0.6) / 40.0;
-    let bits =
-        ((x * 128.0).round() as i64 as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ ((z * 128.0).round() as i64 as u64);
-    let own = (bits.wrapping_mul(0xd6e8_feb8_6659_fd93) >> 32) as u32 as f64 / f64::from(u32::MAX);
-    ((wave - 0.2 * own).rem_euclid(1.0) * PHASES as f64) as u32 % PHASES as u32
+    let steps = |at: f64| (at * 128.0).round() as i64 as u64;
+    (chance(steps(x).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ steps(z)) * PHASES as f64) as u32 % PHASES as u32
 }
 
 #[cfg(test)]
@@ -125,62 +258,159 @@ pub mod tests {
         made
     }
 
+    /// What `gust_at` of `wind.wgsl` gives.
+    pub fn gust(place: [f32; 2], slow: bool, table: &GpuWind) -> [i32; 2] {
+        let cell = |x: i32, y: i32| {
+            let number = ((y & 31) * 32 + (x & 31)) as usize;
+            let word = table.gusts[number / 4][number % 4];
+            let strong = if slow { (word >> 22) * 2 } else { word & 2047 };
+            [strong as i32, (word >> 11 & 2047) as i32 - 1023]
+        };
+        let [x, y] = place.map(|at| (at * table.about[0]).floor() as i32);
+        if slow {
+            return cell(x + 32 >> 6, y + 32 >> 6);
+        }
+        let row = |y: i32| {
+            let [left, right] = [cell(x >> 6, y), cell((x >> 6) + 1, y)];
+            [0, 1].map(|part| left[part] * (64 - (x & 63)) + right[part] * (x & 63))
+        };
+        let [low, high] = [row(y >> 6), row((y >> 6) + 1)];
+        [0, 1].map(|part| low[part] * (64 - (y & 63)) + high[part] * (y & 63) >> 12)
+    }
+
     /// What `sway_steps` of `wind.wgsl` gives.
-    pub fn steps(word: u32, flags: u32, power: u32, table: &Table) -> [i32; 3] {
-        let at = |phase: u32| table[(phase & 63) as usize];
+    pub fn steps(word: u32, instance: &GpuInstance, power: u32, table: &GpuWind) -> [i32; 3] {
+        let flags = instance.flags;
+        let slow = flags & INSTANCE_SLOW != 0;
+        let [gust, aside] = gust([instance.world[0][3], instance.world[2][3]], slow, table);
+        let low = |word: i32| i32::from(word as u16 as i16);
+        let at = |phase: u32| {
+            let words = &table.phases[(phase & 63) as usize + if slow { 64 } else { 0 }];
+            [
+                low(words[0]) * gust,
+                (words[0] >> 16) * (2047 - gust) + low(words[1]) * gust,
+                (words[1] >> 16) * (2047 - gust) + low(words[2]) * gust,
+            ]
+            .map(|part| part >> 11)
+        };
         let phase = flags >> INSTANCE_PHASE_SHIFT;
         let [stem, branch, leaf] = [word & 127, word >> 7 & 127, (word >> 14 & 63) * 2].map(|weight| weight as i32);
         let (on_branch, on_leaf) = (phase + (word >> 20), phase + (word >> 26));
         let across = (branch * at(on_branch + 16)[1] + leaf * at(on_leaf + 16)[2]) / 2;
         let along = stem * at(phase)[0] + branch * at(on_branch)[1] + leaf * at(on_leaf)[2];
-        let way = at(flags >> INSTANCE_TURN_SHIFT)[3];
-        let (cos, sin) = (i32::from(way as u16 as i16), way >> 16);
+        let way = table.phases[(flags >> INSTANCE_TURN_SHIFT & 63) as usize][3];
+        let (cos, sin) = (low(way), way >> 16);
+        let square = aside * aside >> 10;
+        let ahead = 1023 - (square >> 1) - (square * square >> 13);
+        let (cos, sin) = (cos * ahead - sin * aside >> 10, cos * aside + sin * ahead >> 10);
         [along * cos - across * sin, across * 1023, along * sin + across * cos]
             .map(|moved| moved + (1 << (27 - power)) >> (28 - power))
     }
 
+    fn standing(at: [f32; 2], flags: u32) -> GpuInstance {
+        let world = [[1.0, 0.0, 0.0, at[0]], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, at[1]]];
+        GpuInstance { world, flags, ..Zeroable::zeroed() }
+    }
+
     #[test]
     fn nothing_goes_farther_than_the_reach() {
-        let mut most = 0f32;
-        for step in 0..500u32 {
-            let wind = Wind { strength: 1.0, time: f64::from(step) * 0.37, ..Default::default() };
-            let table = wind.table();
-            for turn in 0..64 {
-                let word = 127 | 127 << 7 | 63 << 14 | step.wrapping_mul(0x9e37_79b9) << 20;
-                let gone = steps(word, swaying(step * 7, turn), 12, &table).map(|steps| steps as f32 / 4096.0);
-                most = most.max(gone.into_iter().fold(0.0, |most, by| most.max(by.abs())));
-                assert!(gone.into_iter().all(|by| by.abs() <= wind.reach()), "{gone:?}");
+        for strength in [0.05, 0.3, 1.0] {
+            let mut most = 0f32;
+            for step in 0..300u32 {
+                let wind = Wind { strength, time: f64::from(step) * 0.37, ..Default::default() };
+                let table = wind.table();
+                for turn in 0..64 {
+                    let word = 127 | 127 << 7 | 63 << 14 | step.wrapping_mul(0x9e37_79b9) << 20;
+                    let slow = if turn % 2 == 0 { INSTANCE_SLOW } else { 0 };
+                    let plant = standing([turn as f32 * 7.3, step as f32 * 3.1], swaying(step * 7, turn) | slow);
+                    let gone = steps(word, &plant, 12, &table).map(|steps| steps as f32 / 4096.0);
+                    most = most.max(gone.into_iter().fold(0.0, |most, by| most.max(by.abs())));
+                    assert!(gone.into_iter().all(|by| by.abs() <= wind.reach()), "{gone:?}");
+                }
             }
+            println!("{most} of {} at {strength}", Wind { strength, ..Default::default() }.reach());
         }
-        println!("{most} of {}", Wind { strength: 1.0, ..Default::default() }.reach());
-        let _ = GpuView::zeroed();
     }
 
     #[test]
     fn a_table_stays_within_what_the_shader_can_hold() {
-        for step in 0..4000 {
-            let wind = Wind { strength: 1.0, time: f64::from(step) * 0.37, direction: Vec2::new(0.3, -2.0) };
-            for [stem, branch, leaf, way] in wind.table() {
-                assert!(
-                    (0..=2047).contains(&stem) && branch.abs() <= 2047 && leaf.abs() <= 2047,
-                    "{stem} {branch} {leaf}"
-                );
-                let (cos, sin) = (i32::from(way as u16 as i16), way >> 16);
+        let low = |word: i32| i32::from(word as u16 as i16);
+        for step in 0..1000 {
+            let wind = Wind { strength: 1.0, time: f64::from(step) * 1.37, direction: Vec2::new(0.3, -2.0) };
+            let table = wind.table();
+            for [a, b, c, way] in table.phases {
+                assert!((0..=2047).contains(&low(a)));
+                assert!([a >> 16, low(b), b >> 16, low(c)].iter().all(|part| part.abs() <= 2047), "{a:x} {b:x} {c:x}");
+                let (cos, sin) = (low(way), way >> 16);
                 assert!((f64::from(cos * cos + sin * sin).sqrt() - TURN).abs() < 1.5, "{cos} {sin}");
             }
+            assert!(table.gusts.iter().flatten().all(|word| (word >> 11 & 2047) <= 2046));
         }
         // All weights full: along the wind, and turned.
         let along = 127i64 * 2047 * 2 + 126 * 2047;
         let across = (127 * 2047 + 126 * 2047) / 2;
-        assert!((along + across) * 1023 < i64::from(i32::MAX));
+        assert!((along + across) * 1034 < i64::from(i32::MAX));
+    }
+
+    /// Gusts and calm patches at the same time, which travel with the wind and are never the same twice.
+    #[test]
+    fn gusts_travel_over_the_land() {
+        let table = |time: f64| Wind { strength: 1.0, time, ..Default::default() }.table();
+        let strong = |table: &GpuWind, slow: bool| -> Vec<i32> {
+            let shift = if slow { 22 } else { 0 };
+            table.gusts.iter().flatten().map(|word| (word >> shift & if slow { 1023 } else { 2047 }) as i32).collect()
+        };
+        let mut veers = 0;
+        for minute in 0..30 {
+            let now = table(f64::from(minute) * 60.0);
+            let map = strong(&now, false);
+            let part = |found: &dyn Fn(i32) -> bool| map.iter().filter(|gust| found(**gust)).count() as f32 / 1024.0;
+            assert!(part(&|gust| gust < 700) > 0.15, "minute {minute} has no calm");
+            assert!(part(&|gust| gust > 1000) > 0.03, "minute {minute} has no gust");
+            veers += now.gusts.iter().flatten().filter(|word| ((**word >> 11 & 2047) as i32 - 1023).abs() > 250).count();
+        }
+        assert!(veers > 1024, "it goes the same way everywhere: {veers}");
+
+        // A quarter of a second later the map fits best when it is pushed along x, by something like 12 m a second.
+        let [before, after] = [table(50.0), table(50.5)].map(|table| strong(&table, false));
+        let off = |by: usize| -> i64 {
+            (0..1024).map(|at| i64::from(after[at] - before[at / 32 * 32 + (at + 32 - by) % 32]).pow(2)).sum()
+        };
+        let best = (0..32).min_by_key(|by| off(*by)).unwrap();
+        assert!((1..=2).contains(&best), "{best} cells");
+    }
+
+    /// Between two frames nothing jumps, also when a gust ends or the map begins again.
+    #[test]
+    fn the_wind_is_smooth() {
+        let table = |step: u32| Wind { strength: 1.0, time: 7.0 + f64::from(step) / 60.0, ..Default::default() }.table();
+        let plants: Vec<_> = (0..40)
+            .map(|at| standing([at as f32 * 11.7 - 200.0, at as f32 * 5.3], swaying(at * 5, at) | [0, INSTANCE_SLOW][at as usize % 2]))
+            .collect();
+        let mut before = table(0);
+        for step in 1..600 {
+            let now = table(step);
+            for plant in &plants {
+                // The stem alone, which leans by a full weight.
+                let [from, to] = [&before, &now].map(|table| steps(127, plant, 12, table));
+                let moved = [0, 2].map(|axis| (to[axis] - from[axis]) as f32 / 4096.0);
+                assert!(moved.iter().all(|by| by.abs() < 0.06), "{moved:?} at {step}");
+            }
+            before = now;
+        }
     }
 
     #[test]
     fn no_wind_moves_nothing() {
-        assert!(Wind::default().table().iter().all(|[stem, branch, leaf, _]| [*stem, *branch, *leaf] == [0; 3]));
+        let moves = |wind: &Wind| {
+            let table = wind.table();
+            let word = 127 | 127 << 7 | 63 << 14;
+            (0..64).any(|at| steps(word, &standing([at as f32 * 3.0, 0.0], swaying(at, at)), 12, &table) != [0; 3])
+        };
+        assert!(!moves(&Wind::default()));
         assert_eq!(Wind::default().reach(), 0.0);
-        let broken = Wind { strength: f32::NAN, direction: Vec2::ZERO, ..Wind::default() };
-        assert!(broken.table().iter().all(|entry| entry[..3] == [0; 3]));
+        assert!(!moves(&Wind { strength: f32::NAN, direction: Vec2::ZERO, ..Wind::default() }));
+        assert!(moves(&Wind { strength: 0.2, time: 3.0, ..Wind::default() }));
     }
 
     #[test]
