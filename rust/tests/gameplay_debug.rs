@@ -293,6 +293,42 @@ fn a_game_that_stops_anywhere_ends_up_in_the_same_place() {
     }
 }
 
+/// Everything about an entity is known once a script's write to its component is in the world, but not what somebody
+/// else changed in the meantime.
+#[test]
+fn a_tag_that_is_set_during_a_stop_is_seen_afterwards() {
+    const SOURCE: &str = r#"component Marks { count: int = 2, next: int = 5 }
+behaviour Walker(stride: int = 1) {
+    on fixed_tick(dt) {
+        if (this.stride == 2) {
+            me.marks.count += 1;
+            println("here");
+            println($"{world.query(drone).length} {me.tag}");
+        }
+    }
+}
+behaviour Patrol(pace: int = 3) { on ready { } }
+"#;
+    for in_space in [false, true] {
+        let mut game = Game::of(in_space, SOURCE);
+        (0..3).for_each(|_| game.step());
+        assert!(game.host.take_output().ends_with("here\n0 \n"));
+        game.attach();
+        game.breakpoints(&[game.line("here")]);
+        game.step();
+        assert!(game.host.is_stopped());
+        let hero = game.world.find("Hero").unwrap();
+        game.world.entity_mut(hero).unwrap().tag = "drone".into();
+        game.breakpoints(&[]);
+        game.ask("continue", json!({"threadId":1}));
+        game.step();
+        assert!(!game.host.is_stopped());
+        game.host.take_output();
+        game.step();
+        assert_eq!(game.host.take_output(), "here\n1 drone\n");
+    }
+}
+
 #[test]
 fn the_world_waits_and_the_editor_is_heard() {
     for in_space in [false, true] {

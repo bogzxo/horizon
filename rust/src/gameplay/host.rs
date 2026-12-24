@@ -2637,8 +2637,13 @@ impl GameplayHost {
             }
             comp.set_shadow(props);
         }
-        if all_shown {
-            *known = world.changed(id);
+        if all_shown && let Some(entity) = world.entity(id) {
+            // Whoever changed the world while the scripts were stopped may have given it another name or tag, and
+            // nobody looks at those again once this is known.
+            self.names.note(id, entity);
+            if shadow.tag == entity.tag {
+                *known = world.changed(id);
+            }
         }
     }
 
