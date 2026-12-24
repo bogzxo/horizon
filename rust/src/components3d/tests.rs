@@ -83,7 +83,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
         },
         GroundLayer3D {
             paint: GroundPart3D::Green,
-            base_color: color(0.15).extend(1.0),
+            base_color: Vec4::new(0.4, 0.3, 0.2, 1.0),
             roughness: 0.7,
             normal_strength: 0.8,
             metres: 3.5,
