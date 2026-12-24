@@ -358,7 +358,8 @@ impl Settings3D {
             gi: GiMode::Sky,
             glass_layers: 1,
             reflections: false,
-            gtao: false,
+            // Without light probes nothing else puts any shade into the crown of a tree or under a table.
+            gtao: true,
             grass: 0.6,
             fog_size: [96, 54, 48],
             geometry_heap_bytes: 128 << 20,
