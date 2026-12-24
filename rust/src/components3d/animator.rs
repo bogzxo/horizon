@@ -213,7 +213,7 @@ impl Animator3D {
     /// Ends what [`play_on`](Self::play_on) began on a bone, within so many seconds.
     pub fn stop_on(&mut self, bone: &str, fade: f32) {
         for part in self.parts.iter_mut().filter(|part| part.bone == bone && !part.leaves) {
-            (part.leaves, part.fade) = (true, fade.max(0.0));
+            (part.leaves, part.fade) = (true, if fade.is_finite() { fade.max(0.0) } else { 0.0 });
         }
     }
 
