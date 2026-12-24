@@ -764,9 +764,9 @@ pub(crate) mod rig {
         ) -> wgpu::CommandEncoder {
             self.with_frame(loaded, view, &uniform_of(view), hardware, |rig, ctx| {
                 for pass in passes {
-                    around(ctx.encoder);
+                    around(&mut ctx.encoder);
                     rig.hardware.record(ctx, *pass);
-                    around(ctx.encoder);
+                    around(&mut ctx.encoder);
                 }
             })
         }
@@ -798,7 +798,7 @@ pub(crate) mod rig {
             let mut encoder = self.device.encoder("raster test");
             let mut ctx = FrameContext {
                 gpu: &gpu,
-                encoder: &mut encoder,
+                encoder: crate::frame::Commands::new(&mut encoder),
                 scene: resources,
                 targets: &mut targets,
                 world: &world,

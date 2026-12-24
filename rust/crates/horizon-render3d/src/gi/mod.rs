@@ -494,9 +494,7 @@ impl Gi {
         let goes_on = |last: u32| !ctx.view.cut && ctx.frame.wrapping_sub(last) == 1;
         volumes.goes_on = f32::from(view.turns.as_mut().and_then(|turns| turns.last.replace(ctx.frame)).is_some_and(goes_on));
         ctx.write(&view.volumes, bytemuck::bytes_of(&volumes));
-        let mut pass = ctx
-            .encoder
-            .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("light probes"), timestamp_writes: None });
+        let pass = ctx.encoder.compute("light probes");
         let [width, height] = ctx.targets.size;
         pass.set_bind_group(1, &view.groups[1], &[]);
         if let (Some(turns), Some(stage)) = (&view.turns, &self.turns) {

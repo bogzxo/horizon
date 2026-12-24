@@ -10,7 +10,7 @@ use glam::{Mat3, Quat, Vec2, Vec3};
 use horizon_nanite::gpu::{GpuLight, GpuView};
 use wgpu::{BindingResource, ShaderStages, TextureViewDimension};
 
-use crate::frame::{ArgsStep, FrameContext, Occlusion, Passes, Step};
+use crate::frame::{ArgsStep, Commands, FrameContext, Occlusion, Passes, Step};
 use crate::glass::panes::{Panes, no_depth};
 use crate::pass::*;
 use crate::resources::{Gpu, MAX_LIGHTS, SceneResources, ViewResources, storage_buffer, uniform_buffer};
@@ -243,7 +243,7 @@ impl Capture {
         let view_uniform = self.targets.uniform.clone();
         let mut ctx = FrameContext {
             gpu,
-            encoder: &mut encoder,
+            encoder: Commands::new(&mut encoder),
             scene,
             targets: &mut self.targets,
             world,
@@ -269,6 +269,8 @@ impl Capture {
                 self.panes.get_or_insert_with(|| Panes::new(gpu, side)).record(&mut ctx);
             }
         }
+        // Closes the last pass.
+        drop(ctx);
         self.refresh(gpu, scene);
         if let (Some((_, groups)), Some((_, pipeline))) = (&self.groups, &self.gather) {
             let mut pass = encoder

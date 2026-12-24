@@ -215,7 +215,7 @@ mod on_the_gpu {
             let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
             let mut ctx = FrameContext {
                 gpu: &self.gpu,
-                encoder: &mut encoder,
+                encoder: crate::frame::Commands::new(&mut encoder),
                 scene: &mut self.scene,
                 targets: &mut self.targets,
                 world: &self.world,

@@ -367,7 +367,7 @@ impl Atmosphere {
             let wanted = Held::Plain(sky, environment.sun_color);
             if self.held != wanted {
                 self.held = wanted;
-                self.plain.fill(ctx.encoder, sky);
+                self.plain.fill(&mut ctx.encoder, sky);
                 let light = GpuSkyLight { mode: environment.flags & 3, ..plain_light(sky, environment.sun_color) };
                 write(ctx, &self.plain.light, bytemuck::bytes_of(&light));
             }
@@ -391,7 +391,7 @@ impl Atmosphere {
         }
         ctx.write(&view.inputs, bytemuck::bytes_of(&inputs));
 
-        let mut pass = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("sky"), timestamp_writes: None });
+        let pass = ctx.encoder.compute("sky");
         let mut run = |stage: usize, output: usize, [x, y]: [u32; 2]| {
             pass.set_pipeline(&tables.pipelines[stage]);
             pass.set_bind_group(0, &view.groups[stage], &[]);
@@ -416,7 +416,6 @@ impl Atmosphere {
         if matches!(ctx.view.camera.projection, Projection3D::Perspective { .. }) && !ctx.targets.capture {
             run(AIR, 0, groups([AIR_SIZE; 2]));
         }
-        drop(pass);
         hand_over(ctx, &tables.maps);
     }
 }

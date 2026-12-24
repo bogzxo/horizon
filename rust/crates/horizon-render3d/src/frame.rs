@@ -5,6 +5,7 @@ use horizon_core::diagnostics::SlowRender;
 use horizon_nanite::gpu::GpuEnvironment;
 
 use crate::at_once::join;
+pub use crate::commands::Commands;
 use crate::pass::PassDesc;
 use crate::resources::{Gpu, SceneResources, ViewResources};
 use crate::{HardwareRaster, RenderWorld3D, SoftwareRaster, View3D};
@@ -172,7 +173,7 @@ impl Step {
 /// All a step may use.
 pub struct FrameContext<'a> {
     pub gpu: &'a Gpu,
-    pub encoder: &'a mut wgpu::CommandEncoder,
+    pub encoder: Commands<'a>,
     pub scene: &'a mut SceneResources,
     /// The resources of the view being drawn.
     pub targets: &'a mut ViewResources,
@@ -197,7 +198,7 @@ impl FrameContext<'_> {
     /// and a colon.
     pub fn part(&mut self, name: &'static str) {
         if let Some(parts) = &mut self.targets.parts {
-            parts.end(self.encoder, name);
+            parts.end(&mut self.encoder, name);
         }
     }
 
@@ -205,7 +206,7 @@ impl FrameContext<'_> {
     /// `Queue::write_buffer` writes is there before the first of them. So they get it from a belt, in the order of the commands.
     pub fn write(&mut self, buffer: &wgpu::Buffer, bytes: &[u8]) {
         match (&mut self.targets.belt, wgpu::BufferSize::new(bytes.len() as u64)) {
-            (Some(belt), Some(size)) => belt.write_buffer(self.encoder, buffer, 0, size).copy_from_slice(bytes),
+            (Some(belt), Some(size)) => belt.write_buffer(&mut self.encoder, buffer, 0, size).copy_from_slice(bytes),
             _ => self.gpu.queue.write_buffer(buffer, 0, bytes),
         }
     }
@@ -362,9 +363,15 @@ pub fn record(
 ) {
     for step in FRAME {
         before(*step, ctx);
-        ctx.encoder.push_debug_group(step.name());
+        // A group ends with the step, and so would the pass that the next one goes on with.
+        let named = !crate::trial::FEW_PASSES.on();
+        if named {
+            ctx.encoder.push_debug_group(step.name());
+        }
         passes.step(*step, ctx);
-        ctx.encoder.pop_debug_group();
+        if named {
+            ctx.encoder.pop_debug_group();
+        }
     }
 }
 

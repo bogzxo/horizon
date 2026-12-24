@@ -396,12 +396,11 @@ impl Post {
         let keep = (goes_on && ctx.view.settings.taa).into();
         let inputs = GtaoInputs { keep, ..occlusion_inputs(ctx, OCCLUSION_RADIUS) };
         ctx.gpu.queue.write_buffer(&view.occlusion_inputs, 0, bytemuck::bytes_of(&inputs));
-        let mut pass = begin(ctx.encoder, "GTAO");
+        let pass = ctx.encoder.compute("GTAO");
         let half = [occlusion.raw.texture.width(), occlusion.raw.texture.height()];
-        self.run(&mut pass, OCCLUSION, first, half);
-        self.run(&mut pass, OCCLUSION_SMOOTH, smooth, half);
-        self.run(&mut pass, OCCLUSION_SPREAD, spread, half);
-        drop(pass);
+        self.run(pass, OCCLUSION, first, half);
+        self.run(pass, OCCLUSION_SMOOTH, smooth, half);
+        self.run(pass, OCCLUSION_SPREAD, spread, half);
         let view = &mut self.views[ctx.view_index];
         (view.newest_closed, view.closed) = (written, Some(ctx.frame));
     }
@@ -411,7 +410,7 @@ impl Post {
         let Some((view, images, groups)) = self.ready(ctx) else { return };
         let written = 1 - view.newest;
         let Some(group) = groups.resolve.get(written) else { return self.keep(ctx) };
-        self.run(&mut begin(ctx.encoder, "TAA"), RESOLVE, group, ctx.targets.size);
+        self.run(ctx.encoder.compute("TAA"), RESOLVE, group, ctx.targets.size);
         ctx.targets.last = images.history.as_ref().map(|h| (ctx.frame, h[written].view.clone()));
         let view = &mut self.views[ctx.view_index];
         (view.newest, view.resolved) = (written, Some(ctx.frame));
@@ -443,13 +442,13 @@ impl Post {
         let Some((view, images, groups)) = self.ready(ctx) else { return };
         let Some(first) = &groups.bloom_first[Self::picture(view, ctx.frame)] else { return };
         let size = |level: usize| [0, 1].map(|axis| (ctx.targets.size[axis] >> (level + 1)).max(1));
-        let mut pass = begin(ctx.encoder, "bloom");
-        self.run(&mut pass, BLOOM_FIRST, first, size(0));
+        let pass = ctx.encoder.compute("bloom");
+        self.run(pass, BLOOM_FIRST, first, size(0));
         for (level, group) in groups.bloom_down.iter().enumerate() {
-            self.run(&mut pass, BLOOM_DOWN, group, size(level + 1));
+            self.run(pass, BLOOM_DOWN, group, size(level + 1));
         }
         for (group, level) in groups.bloom_up.iter().zip((0..images.up.len()).rev()) {
-            self.run(&mut pass, BLOOM_UP, group, size(level));
+            self.run(pass, BLOOM_UP, group, size(level));
         }
     }
 
@@ -460,14 +459,13 @@ impl Post {
             return;
         }
         let Some(count) = &groups.count[Self::picture(view, ctx.frame)] else { return };
-        let mut pass = begin(ctx.encoder, "exposure");
+        let pass = ctx.encoder.compute("exposure");
         if ctx.view.settings.auto_exposure {
             let [width, height] = ctx.targets.size;
             let stride = stride(width.min(height));
-            self.run(&mut pass, COUNT, count, [width.div_ceil(stride), height.div_ceil(stride)]);
+            self.run(pass, COUNT, count, [width.div_ceil(stride), height.div_ceil(stride)]);
         }
-        self.run(&mut pass, ADAPT, &groups.adapt, [1, 1]);
-        drop(pass);
+        self.run(pass, ADAPT, &groups.adapt, [1, 1]);
         self.views[ctx.view_index].measured = Some(ctx.frame);
     }
 
@@ -529,10 +527,6 @@ impl Images {
         let (down, up) = (pyramid("bloom down", levels), pyramid("bloom up", levels.saturating_sub(1)));
         Self { size, settings, occlusion, history, kept: None, down, up }
     }
-}
-
-fn begin<'e>(encoder: &'e mut wgpu::CommandEncoder, label: &str) -> wgpu::ComputePass<'e> {
-    encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(label), timestamp_writes: None })
 }
 
 /// Whether a view was where this frame says it was. If not, the camera jumped and nobody said so: the motion leads to

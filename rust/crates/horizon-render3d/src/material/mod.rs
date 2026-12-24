@@ -378,24 +378,12 @@ impl Material {
         }
     }
 
-    /// Lists for each class the tiles that show it.
+    /// Lists for each class the tiles that show it, and makes the HDR image 0, which stays so where there is only sky.
     pub fn classify(&mut self, ctx: &mut FrameContext<'_>) {
         self.refresh(ctx);
         let (Some(scene), Some(view)) = (&self.scene, &self.views[ctx.view_index]) else { return };
         ctx.encoder.copy_buffer_to_buffer(&self.tiles.template, 0, &self.tiles.buffer, 0, ARGS_BYTES);
-        let mut pass = begin(ctx.encoder, "cs_classify");
-        pass.set_pipeline(&self.stages[CLASSIFY_PASS].pipeline);
-        pass.set_bind_group(0, &view.classify, &[]);
-        pass.set_bind_group(1, &scene.geometry, &[]);
-        pass.set_bind_group(2, &scene.classify, &[]);
-        let [columns, rows] = tiles_of(ctx.targets.size);
-        pass.dispatch_workgroups(columns, rows, 1);
-    }
-
-    /// Fills the G-buffer, and makes the HDR image 0 where there is only sky.
-    pub fn shade(&mut self, ctx: &mut FrameContext<'_>) {
-        self.refresh(ctx);
-        let (Some(scene), Some(view), Some((_, maps))) = (&self.scene, &self.views[ctx.view_index], &self.maps) else { return };
+        // Here and not in `shade`, where it would stand between two compute passes.
         ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("clear HDR"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -406,7 +394,20 @@ impl Material {
             })],
             ..Default::default()
         });
-        let mut pass = begin(ctx.encoder, "cs_shade");
+        let pass = ctx.encoder.compute("cs_classify");
+        pass.set_pipeline(&self.stages[CLASSIFY_PASS].pipeline);
+        pass.set_bind_group(0, &view.classify, &[]);
+        pass.set_bind_group(1, &scene.geometry, &[]);
+        pass.set_bind_group(2, &scene.classify, &[]);
+        let [columns, rows] = tiles_of(ctx.targets.size);
+        pass.dispatch_workgroups(columns, rows, 1);
+    }
+
+    /// Fills the G-buffer, and the HDR image with what shines by itself.
+    pub fn shade(&mut self, ctx: &mut FrameContext<'_>) {
+        self.refresh(ctx);
+        let (Some(scene), Some(view), Some((_, maps))) = (&self.scene, &self.views[ctx.view_index], &self.maps) else { return };
+        let pass = ctx.encoder.compute("cs_shade");
         pass.set_bind_group(0, &view.shade, &[]);
         pass.set_bind_group(1, &scene.geometry, &[]);
         pass.set_bind_group(2, &scene.shade, &[]);
@@ -424,15 +425,11 @@ impl Material {
     pub fn motion(&mut self, ctx: &mut FrameContext<'_>) {
         self.refresh(ctx);
         let (Some(scene), Some(view)) = (&self.scene, &self.views[ctx.view_index]) else { return };
-        let mut pass = begin(ctx.encoder, "cs_motion");
+        let pass = ctx.encoder.compute("cs_motion");
         pass.set_pipeline(&self.stages[MOTION_PASS].pipeline);
         pass.set_bind_group(0, &view.motion, &[]);
         pass.set_bind_group(1, &scene.geometry, &[]);
         let [columns, rows] = tiles_of(ctx.targets.size);
         pass.dispatch_workgroups(columns, rows, 1);
     }
-}
-
-fn begin<'e>(encoder: &'e mut wgpu::CommandEncoder, label: &str) -> wgpu::ComputePass<'e> {
-    encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(label), timestamp_writes: None })
 }

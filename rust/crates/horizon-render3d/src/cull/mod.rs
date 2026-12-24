@@ -419,10 +419,9 @@ impl Cull {
         }
     }
 
-    /// Starts a compute pass for one stage.
-    fn begin<'e>(&self, ctx: &'e mut FrameContext<'_>, stage: usize) -> wgpu::ComputePass<'e> {
-        let label = Some(PASSES[stage].entry);
-        let mut pass = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label, timestamp_writes: None });
+    /// A compute pass for one stage.
+    fn begin<'e>(&self, ctx: &'e mut FrameContext<'_>, stage: usize) -> &'e mut wgpu::ComputePass<'static> {
+        let pass = ctx.encoder.compute(PASSES[stage].entry);
         pass.set_pipeline(&self.stages[stage].pipeline);
         pass
     }
@@ -452,7 +451,7 @@ impl Cull {
         let (scene, view) = self.groups(ctx.view_index);
         let count = ctx.scene.instances_of(ctx.world);
         let frame_args = ctx.scene.frame_args.clone();
-        let mut compute = self.begin(ctx, INSTANCES);
+        let compute = self.begin(ctx, INSTANCES);
         compute.set_bind_group(0, &view.view, &[instance_slot(pass) * self.stride]);
         compute.set_bind_group(1, &scene.instances[0], &[]);
         compute.set_bind_group(2, &scene.instances[1], &[]);
@@ -471,7 +470,7 @@ impl Cull {
         // Each dispatch does two.
         let levels = ctx.bvh_levels.min(MAX_BVH_LEVELS).div_ceil(2);
         let node_args = ctx.scene.node_args.clone();
-        let mut compute = self.begin(ctx, NODES);
+        let compute = self.begin(ctx, NODES);
         compute.set_bind_group(1, &scene.nodes.0, &[]);
         for level in 0..levels {
             let odd = level as usize & 1;
@@ -486,7 +485,7 @@ impl Cull {
         self.refresh(ctx);
         let (scene, _) = self.groups(ctx.view_index);
         let mesh_shaders = u32::from(ctx.hardware == HardwareRaster::MeshShaders);
-        let mut compute = self.begin(ctx, MAKE_ARGS);
+        let compute = self.begin(ctx, MAKE_ARGS);
         compute.set_bind_group(0, &scene.args, &[(step as u32 + mesh_shaders * STEPS) * self.stride]);
         compute.dispatch_workgroups(1, 1, 1);
     }
@@ -502,7 +501,7 @@ impl Cull {
         let (scene, view) = self.groups(ctx.view_index);
         let frame_args = ctx.scene.frame_args.clone();
         let both_sides = self.both_sides.as_ref().filter(|_| ctx.targets.capture);
-        let mut compute = self.begin(ctx, CLUSTERS);
+        let compute = self.begin(ctx, CLUSTERS);
         if let Some(stage) = both_sides {
             compute.set_pipeline(&stage.pipeline);
         }
@@ -557,7 +556,7 @@ impl Cull {
     /// Every level of the HZB, the first one from the depth or by a step of the still camera.
     fn pyramid(&mut self, ctx: &mut FrameContext<'_>, still: Option<StillStep>) {
         let (_, view) = self.groups(ctx.view_index);
-        let mut compute = self.begin(ctx, if still.is_some() { HZB_STILL } else { HZB_FIRST });
+        let compute = self.begin(ctx, if still.is_some() { HZB_STILL } else { HZB_FIRST });
         for (at, step) in view.hzb.iter().enumerate() {
             if at == 1 {
                 compute.set_pipeline(&self.stages[HZB_NEXT].pipeline);
@@ -569,7 +568,6 @@ impl Cull {
             let [width, height] = if view.hzb_whole { step.screen } else { step.whole };
             compute.dispatch_workgroups(width, height, 1);
         }
-        drop(compute);
         if let Some(Some(view)) = self.views.get_mut(ctx.view_index) {
             view.hzb_whole = true;
         }

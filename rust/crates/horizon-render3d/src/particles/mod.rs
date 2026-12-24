@@ -620,9 +620,7 @@ impl Particles {
         }
         let groups = state.groups.as_ref().filter(|_| chunks > 0);
         if let Some(groups) = groups {
-            let mut pass = ctx
-                .encoder
-                .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("particles in view"), timestamp_writes: None });
+            let pass = ctx.encoder.compute("particles in view");
             pass.set_pipeline(&kit.compute[SEE]);
             pass.set_bind_group(0, &groups.see, &[]);
             pass.dispatch_workgroups(places.div_ceil(CHUNK), 1, 1);
@@ -749,9 +747,7 @@ impl Shared {
             self.group = Some((self.version, bind(ctx.gpu, PASSES[MOVE].entry, &kit.layouts[MOVE][0], &entries)));
         }
         let Some((_, group)) = &self.group else { return };
-        let mut pass = ctx
-            .encoder
-            .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("particles"), timestamp_writes: None });
+        let pass = ctx.encoder.compute("particles");
         pass.set_pipeline(&kit.compute[MOVE]);
         pass.set_bind_group(0, group, &[]);
         pass.dispatch_workgroups(plan.chunks.len() as u32, 1, 1);

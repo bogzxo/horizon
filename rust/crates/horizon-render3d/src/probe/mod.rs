@@ -318,18 +318,16 @@ impl Probe {
                 ..Default::default()
             });
         }
-        let mut pass =
-            ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("reflections"), timestamp_writes: None });
+        let pass = ctx.encoder.compute("reflections");
         for (mip, (group, size)) in near.levels.iter().enumerate().filter(|_| rays) {
-            kit.run(&mut pass, if mip == 0 { FIRST } else { NEXT }, group, *size);
+            kit.run(pass, if mip == 0 { FIRST } else { NEXT }, group, *size);
         }
         if let Some(last) = last {
             for (group, size) in &last.blurs {
-                kit.run(&mut pass, BLUR, group, *size);
+                kit.run(pass, BLUR, group, *size);
             }
-            kit.run(&mut pass, REFLECTED, &last.reflect, ctx.targets.size);
+            kit.run(pass, REFLECTED, &last.reflect, ctx.targets.size);
         }
-        drop(pass);
         if rays {
             let size = mirrored.near.texture.size();
             ctx.encoder.copy_texture_to_texture(near.texture.as_image_copy(), mirrored.near.texture.as_image_copy(), size);

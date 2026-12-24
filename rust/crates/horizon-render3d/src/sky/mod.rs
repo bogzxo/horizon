@@ -187,7 +187,7 @@ impl Sky {
             *view = Some((made_for, bind(ctx.gpu, "sky view", &self.layouts[0], &entries)));
         }
         let (Some((_, view)), Some((_, maps))) = (view, &self.maps) else { return };
-        let mut pass = begin_over_hdr(ctx.encoder, ctx.targets, "sky");
+        let pass = ctx.encoder.over_hdr(ctx.targets, "sky");
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &*view, &[]);
         pass.set_bind_group(1, maps, &[]);

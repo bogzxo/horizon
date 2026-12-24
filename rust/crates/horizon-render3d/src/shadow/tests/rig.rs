@@ -320,7 +320,7 @@ impl Rig {
             self.gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(&uniform));
             let mut ctx = FrameContext {
                 gpu: &self.gpu,
-                encoder: &mut encoder,
+                encoder: crate::frame::Commands::new(&mut encoder),
                 scene: &mut self.scene,
                 targets,
                 world: &self.world,

@@ -122,7 +122,7 @@ impl Stage {
         for (number, step) in steps.iter().enumerate() {
             let mut ctx = FrameContext {
                 gpu,
-                encoder: &mut encoder,
+                encoder: crate::frame::Commands::new(&mut encoder),
                 scene: &mut self.scene,
                 targets: &mut self.targets,
                 world,
