@@ -1785,8 +1785,8 @@ fn the_far_end_of_a_closed_hall_does_not_shine() {
             run(&rig, &mut stage, 1);
             frames += 1;
             lit += u32::from(stage.passes.gi.has_first_light());
-            // By then the first light of the first group has come in.
-            if lit > 30 && stage.passes.gi.probes_dark() > 0 {
+            // By then the volume has come in over 30 frames, and no pixel goes on with light from before that, which may be 8 old.
+            if lit > 40 && stage.passes.gi.probes_dark() > 0 {
                 let now = texels(&rig, &stage.targets.indirect[stage.targets.indirect_now]);
                 let most = now.iter().map(|l| l.dot(LUMA)).fold(0.0, f32::max);
                 seen += 1;
