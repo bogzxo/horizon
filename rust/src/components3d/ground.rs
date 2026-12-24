@@ -5,6 +5,8 @@
 //! one layer. A picture says where they lie, see [`Ground3D::mask`]. [`GroundPaint`] is that picture while an editor
 //! paints it.
 
+use std::collections::{HashMap, VecDeque};
+
 use glam::{Affine3, Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
@@ -321,6 +323,76 @@ impl GroundPaint {
     }
 }
 
+/// The masks of a world's ground in memory, by the path that a [`Ground3D`] names. An editor puts the one here that
+/// somebody paints, and every ground with this path shows it at once.
+#[derive(Default)]
+pub struct GroundMasks3D {
+    masks: HashMap<AssetPath, Painted>,
+    /// Goes up with every stroke in any of them.
+    version: u64,
+}
+
+struct Painted {
+    paint: GroundPaint,
+    version: u64,
+    /// All changes after this version are in `changes`.
+    complete: u64,
+    /// The last changes with the version they made, the oldest first.
+    changes: VecDeque<(u64, PixelRect)>,
+}
+
+/// Changes that a mask remembers. Who has missed more takes all of it.
+const CHANGES: usize = 64;
+
+impl GroundMasks3D {
+    /// Shows this mask in place of the file at `path`, which needn't be there yet. `changed` is what is different since
+    /// the last call for this path, and with `None` it is all of it.
+    pub fn paint(&mut self, path: &AssetPath, paint: &GroundPaint, changed: Option<PixelRect>) {
+        self.version += 1;
+        let known = self.masks.get_mut(path).filter(|mask| mask.paint.size == paint.size);
+        let Some((mask, changed)) = known.zip(changed) else {
+            let changes = VecDeque::new();
+            let new = Painted { paint: paint.clone(), version: self.version, complete: self.version, changes };
+            self.masks.insert(path.clone(), new);
+            return;
+        };
+        let changed = paint.inside(changed);
+        mask.paint.metres = paint.metres;
+        mask.paint.put(changed, &paint.copy(changed));
+        mask.version = self.version;
+        if mask.changes.len() == CHANGES
+            && let Some((version, _)) = mask.changes.pop_front()
+        {
+            mask.complete = version;
+        }
+        mask.changes.push_back((self.version, changed));
+    }
+
+    /// Goes back to the file, once it is ready. Call it after the file is written, and until then the painted one stays.
+    pub fn let_go(&mut self, path: &AssetPath) {
+        self.masks.remove(path);
+    }
+
+    /// The mask of a path that is painted now.
+    pub fn painted(&self, path: &AssetPath) -> Option<&GroundPaint> {
+        self.masks.get(path).map(|mask| &mask.paint)
+    }
+
+    /// The painted mask and its version, and what is different in it since `seen`. That is all of it if nobody knows.
+    pub(crate) fn since(&self, path: &AssetPath, seen: Option<u64>) -> Option<(&GroundPaint, u64, PixelRect)> {
+        let mask = self.masks.get(path)?;
+        let [x1, y1] = mask.paint.size;
+        let all = PixelRect { x0: 0, y0: 0, x1, y1 };
+        let nothing = PixelRect { x0: 0, y0: 0, x1: 0, y1: 0 };
+        let seen = seen.filter(|seen| *seen >= mask.complete);
+        let changed = seen.map_or(all, |seen| {
+            let missed = mask.changes.iter().filter(|(version, _)| *version > seen).map(|(_, rect)| *rect);
+            missed.filter(|rect| rect.width() > 0).reduce(PixelRect::union).unwrap_or(nothing)
+        });
+        Some((&mask.paint, mask.version, changed))
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 impl GroundPaint {
     /// The mask in the bytes of a `.png` or `.jpg`, also one from a paint program.
@@ -424,6 +496,32 @@ mod tests {
         }
         let white = GroundPaint::from_pixels([1, 1], Vec2::ONE, vec![[255; 4]]).unwrap();
         assert_eq!(white.data(), [[85, 85, 85, 255]]);
+    }
+
+    #[test]
+    fn who_looks_later_gets_all_that_was_painted_since() {
+        let (path, mut paint) = (AssetPath::new("paint/mask.png"), GroundPaint::new([64, 64], Vec2::splat(64.0)));
+        let mut masks = GroundMasks3D::default();
+        assert!(masks.since(&path, None).is_none());
+        masks.paint(&path, &paint, None);
+        let first = masks.since(&path, None).map(|(_, version, all)| (version, all)).unwrap();
+        assert_eq!(first.1, PixelRect { x0: 0, y0: 0, x1: 64, y1: 64 });
+        let mut rects = vec![];
+        for x in [-20.0, 0.0, 20.0] {
+            rects.push(paint.dab(Vec2::new(x, 0.0), 2.0, GroundPart3D::Red, 1.0, 1.0).unwrap());
+            masks.paint(&path, &paint, rects.last().copied());
+        }
+        let (shown, version, changed) = masks.since(&path, Some(first.0)).unwrap();
+        assert_eq!((shown, changed), (&paint, rects[0].union(rects[2])));
+        assert_eq!(masks.since(&path, Some(version)).unwrap().2.width(), 0);
+        (0..CHANGES).for_each(|_| masks.paint(&path, &paint, Some(rects[0])));
+        assert_eq!(masks.since(&path, Some(version)).unwrap().2, rects[0]);
+        assert_eq!(masks.since(&path, Some(first.0)).unwrap().2.width(), 64, "too much was missed");
+        // Another size is another picture.
+        masks.paint(&path, &GroundPaint::new([32, 32], Vec2::ONE), Some(rects[0]));
+        assert_eq!(masks.since(&path, Some(version)).unwrap().2.width(), 32);
+        masks.let_go(&path);
+        assert!(masks.painted(&path).is_none());
     }
 
     #[test]

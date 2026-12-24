@@ -12,7 +12,7 @@ use crate::assets3d::{AssetPath, Keep};
 use crate::blockout3d::csg::BlockTree;
 use crate::components3d::{
     AudioListener3D, AudioSource3D, BlockCsg3D, Camera3D, DirectionalLight3D, Exposure3D, Grass3D, GrassField3D,
-    Ground3D, LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
+    Ground3D, GroundMasks3D, LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
     ReflectionProbe3D, Sky3D, SpotLight3D, ToneMap3D, WorldEnvironment3D, behind_the_pivot, block_tree,
 };
 use crate::core::Color;
@@ -459,7 +459,7 @@ impl Extractor3D {
         }
         // Read once: what is sent has to fit what the renderer is told the frame needs.
         let taken = self.link.taken();
-        self.textures.update(taken, self.ring.epoch() + 1, self.link.bc7());
+        self.textures.update(taken, self.ring.epoch() + 1, self.link.bc7(), world.resources.get::<GroundMasks3D>());
         let mut environment = GpuEnvironment::default();
         let mut look = None;
         let changes = world.changes_since(&mut self.visits.seen);
@@ -1020,7 +1020,7 @@ impl Extractor3D {
                 if slot.ground.is_some()
                     && let Some(fault) = Ground3D::fault(entity)
                 {
-                    crate::core::log_warning!("{}: {fault}.", entity.name());
+                    crate::core::log_warning!("{}: {fault}.", entity.name);
                 }
                 if let Some(plant) = &mut slot.plant {
                     // It has chosen its materials for this frame already.

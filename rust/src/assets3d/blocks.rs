@@ -151,6 +151,35 @@ fn two_channels(texture: &CookedTexture) -> Vec<Vec<u8>> {
     mips.collect()
 }
 
+/// Makes the blocks of a part of one level again, `[x0, y0, x1, y1]` in pixels, with all four channels and an alpha
+/// of 255. `data` is the whole level, and `out` are its blocks.
+pub fn pack_opaque_part(size: u32, data: &[u8], [x0, y0, x1, y1]: [u32; 4], out: &mut [u8]) {
+    let settings = if size > SMALL { bc7::opaque_ultra_fast_settings() } else { bc7::opaque_fast_settings() };
+    if size < 4 {
+        let (side, data) = whole::<4>(size, data);
+        out.copy_from_slice(&bc7::compress_blocks(
+            &settings,
+            &RgbaSurface { data: &data, width: side, height: side, stride: side * 4 },
+        ));
+        return;
+    }
+    let (x0, y0, x1, y1) = (x0 / 4, y0 / 4, x1.div_ceil(4), y1.div_ceil(4));
+    if x0 >= x1 || y0 >= y1 {
+        return;
+    }
+    let (across, stride) = ((x1 - x0) as usize, size as usize * 4);
+    let mut part = Vec::with_capacity(across * 16 * ((y1 - y0) * 4) as usize);
+    for row in data.chunks_exact(stride).take(y1 as usize * 4).skip(y0 as usize * 4) {
+        part.extend_from_slice(&row[x0 as usize * 16..x1 as usize * 16]);
+    }
+    let surface = RgbaSurface { data: &part, width: (x1 - x0) * 4, height: (y1 - y0) * 4, stride: (x1 - x0) * 16 };
+    let made = bc7::compress_blocks(&settings, &surface);
+    let rows = out.chunks_exact_mut(size as usize / 4 * 16).skip(y0 as usize);
+    for (to, from) in rows.zip(made.chunks_exact(across * 16)) {
+        to[x0 as usize * 16..x1 as usize * 16].copy_from_slice(from);
+    }
+}
+
 fn four_channels(texture: &CookedTexture) -> Vec<Vec<u8>> {
     let opaque = texture.mips.first().is_none_or(|mip| mip.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
     // The first start waits for this, and a street has hundreds of textures. The next better settings take 4 to 20

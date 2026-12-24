@@ -21,6 +21,8 @@ use crate::render3d::nanite::{CollisionMesh, CookError, HMeshError, MeshAsset, S
 
 #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
 mod blocks;
+#[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
+pub(crate) use blocks::pack_opaque_part;
 pub mod builtin;
 #[cfg(not(target_arch = "wasm32"))]
 mod cache;
@@ -45,6 +47,7 @@ pub use mend::Mender;
 pub use service::{CookService, CookStats};
 #[cfg(not(target_arch = "wasm32"))]
 pub use shipped::ship;
+pub(crate) use texture::size_for;
 pub use texture::{HAS_BC7, TextureFile, TextureKind, TextureSource};
 pub use texture_set::TextureSet;
 

@@ -60,7 +60,7 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
             continue;
         }
         let layer = materials[u32(numbers[i])];
-        orm[i] = sample_surface(layer.orm_map, mapping_of(layer, s), s, vec4<f32>(1.0, 1.0, 1.0, 0.5));
+        orm[i] = sample_surface(layer.orm_map, mapping_of(layer, s), s, vec4<f32>(1.0, 1.0, 0.0, 0.5));
         score[i] = share[i] + 0.5 + (orm[i].a - 0.5) * layer.reserved.x;
     }
     // Close by, one ends where the other begins. From afar a pixel has a bit of both, and a hard edge would flicker.

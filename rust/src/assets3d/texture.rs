@@ -30,7 +30,7 @@ pub enum TextureSource {
     /// blue. An empty path stands for white, so that the material's own number counts.
     Orm { occlusion: AssetPath, roughness: AssetPath, metallic: AssetPath },
     /// A picture with occlusion, roughness and metallic, and the red channel of a second one as its alpha: how high each
-    /// spot of a layer of ground is. Without the first it is white, and without the second everything is as high.
+    /// spot of a layer of ground is. Without the first nothing is metal or in the shade, and without the second all is as high.
     Heights { orm: AssetPath, height: AssetPath },
 }
 
@@ -98,6 +98,12 @@ impl TextureFile {
     }
 }
 
+/// The size nearest to the picture's longer side, counted in doublings.
+pub(crate) fn size_for(width: u32, height: u32) -> u32 {
+    let doublings = (width.max(height).max(1) as f32 / SIZES[0] as f32).log2().round();
+    SIZES[(doublings.max(0.0) as usize).min(SIZES.len() - 1)]
+}
+
 #[cfg(target_arch = "wasm32")]
 impl TextureFile {
     /// Reads all mips. Slow, so call it on a worker.
@@ -107,7 +113,7 @@ impl TextureFile {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) use native::{is_whole, mips, size_for, with_heights, write};
+pub(super) use native::{is_whole, mips, with_heights, write};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -141,12 +147,6 @@ mod native {
         LazyLock::new(|| std::array::from_fn(|i| (to_linear(i as f32 / 255.0) * 65535.0).round() as u16));
     static SRGB: LazyLock<Vec<u8>> =
         LazyLock::new(|| (0..=65535).map(|i| (to_srgb(i as f32 / 65535.0) * 255.0).round() as u8).collect());
-
-    /// The size nearest to the picture's longer side, counted in doublings.
-    pub fn size_for(width: u32, height: u32) -> u32 {
-        let doublings = (width.max(height).max(1) as f32 / SIZES[0] as f32).log2().round();
-        SIZES[(doublings.max(0.0) as usize).min(SIZES.len() - 1)]
-    }
 
     /// Every level down to one pixel, largest first. `check` can stop it between two.
     pub fn mips(
@@ -230,9 +230,13 @@ mod native {
             let from = from.ok_or_else(|| failure(&"its size is wrong"))?;
             Ok(image::imageops::resize(&from, width, high, image::imageops::FilterType::Triangle).into_raw())
         };
+        let bare = orm.is_none();
         let (mut pixels, height) = (fitted(orm)?, fitted(height)?);
         for (to, from) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(height.as_chunks::<4>().0) {
             to[3] = from[0];
+            if bare {
+                to[2] = 0;
+            }
         }
         Ok(ImportedImage { name, width, height: high, pixels })
     }
