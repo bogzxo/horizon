@@ -14,6 +14,8 @@ use horizon_nanite::gpu::{HMeshPage, PAGE_WORDS};
 
 /// Pages on their way at once, from the start of the read until they are in the heap.
 pub const MAX_READS: usize = 64;
+/// The same while something covers the picture, where a frame that takes longer disturbs nobody.
+pub const MAX_READS_COVERED: usize = 256;
 /// Frames a page counts as in use after it was last seen. Its stamps come back a few frames late.
 const KEEP_FRAMES: u32 = 8;
 /// Frames after which a page that is still waiting for a slot is no longer wanted.
@@ -201,6 +203,8 @@ pub struct Residency<B> {
     coming: [usize; KINDS],
     /// Whether small pages share slots.
     pub shares: bool,
+    /// [`MAX_READS`] or [`MAX_READS_COVERED`].
+    pub most_reads: usize,
     /// The resident pages that no other depends on, by kind, those first that were last seen longest ago. The frame in
     /// an entry is brought up to date only when the entry is looked at, so a page may have been seen since, but never
     /// earlier. An entry may also be of a page that has gone or that others depend on again.
@@ -227,6 +231,7 @@ impl<B> Residency<B> {
             cooling: VecDeque::with_capacity(slots as usize),
             coming: [0; KINDS],
             shares: false,
+            most_reads: MAX_READS,
             leaves: Default::default(),
             leaving: vec![],
             arrived: Vec::with_capacity(MAX_READS),
@@ -534,7 +539,7 @@ impl<B> Residency<B> {
 
     /// Whether there is an empty slot for every read that could start now, so that nobody has to count the [room](Self::room).
     pub fn has_plenty(&self) -> Option<Room> {
-        (self.free.len() >= MAX_READS).then(|| Room { slots: self.free.len(), ..Default::default() })
+        (self.free.len() >= self.most_reads).then(|| Room { slots: self.free.len(), ..Default::default() })
     }
 
     /// Places that are free, or could be made so without taking anything from the picture, and that no page
@@ -625,7 +630,7 @@ impl<B> Residency<B> {
         missing.sort_unstable();
         for &page in missing.iter().filter(|_| possible) {
             let Some((pinned, parts)) = self.page(page).map(|p| (p.pinned, p.parts)) else { break };
-            if self.reads >= MAX_READS || !room.take(parts) && !pinned {
+            if self.reads >= self.most_reads || !room.take(parts) && !pinned {
                 break;
             }
             self.reads += 1;
@@ -1034,6 +1039,26 @@ mod tests {
         let mut changes = vec![];
         residency.upload(frame, 32, |change| changes.push(change));
         changes
+    }
+
+    #[test]
+    fn more_is_read_at_once_behind_a_cover() {
+        const PAGES: usize = 300;
+        let (pages, parents) = records(&[&[] as &[u32]; PAGES]);
+        let mut residency = Residency::<u32>::new(PAGES as u32);
+        residency.register(0, 0, &pages, &parents, &[]);
+        let read = |residency: &mut Residency<u32>| {
+            let mut reads = 0;
+            for page in 0..PAGES as u32 {
+                residency.request(page, 1, &mut slots(PAGES), |_| reads += 1);
+            }
+            reads
+        };
+        assert_eq!(read(&mut residency), MAX_READS);
+        residency.most_reads = MAX_READS_COVERED;
+        assert_eq!(read(&mut residency), MAX_READS_COVERED - MAX_READS);
+        residency.most_reads = MAX_READS;
+        assert_eq!(read(&mut residency), 0, "what is on its way is waited for");
     }
 
     #[test]

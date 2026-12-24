@@ -529,11 +529,12 @@ impl Extractor3D {
         self.listener = None;
         {
             let _slow = SlowRender::scope("3D scene", "take in meshes");
-            self.meshes.update(self.ring.epoch() + 1);
+            self.meshes.update(self.ring.epoch() + 1, self.covered);
         }
         if let Some(budget) = views.iter().map(|view| view.settings.texture_budget_bytes).max() {
             self.textures.set_budget(budget);
         }
+        self.textures.cover(self.covered);
         // Read once: what is sent has to fit what the renderer is told the frame needs.
         let taken = self.link.taken();
         let bc7 = self.link.bc7();

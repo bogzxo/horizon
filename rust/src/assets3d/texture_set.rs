@@ -27,6 +27,8 @@ const MOST_AT_ONCE: usize = 8;
 const BYTES_AT_ONCE: u64 = 64 << 20;
 /// What goes to the renderer in one frame. The first texture goes whatever it takes.
 const BYTES_A_FRAME: u64 = 16 << 20;
+/// As many times as much of all this while something covers the picture, where a frame that takes longer disturbs nobody.
+const COVERED: usize = 4;
 /// A texture that is seen smaller now keeps its size for this long, so that turning around loads nothing again.
 const PATIENCE: Duration = Duration::from_secs(2);
 /// A texture gets this many times the texels it is seen with, so that the next size is there before anybody could tell.
@@ -193,6 +195,8 @@ pub struct TextureSet {
     version: u32,
     bc7: bool,
     budget: Option<u64>,
+    /// 1, or [`COVERED`].
+    haste: usize,
 }
 
 impl TextureSet {
@@ -216,6 +220,7 @@ impl TextureSet {
             version: 0,
             bc7: false,
             budget: None,
+            haste: 1,
         }
     }
 
@@ -237,6 +242,11 @@ impl TextureSet {
     /// large the textures are seen, and [`settle`](Self::settle) after that.
     pub fn set_budget(&mut self, bytes: Option<u64>) {
         self.budget = bytes;
+    }
+
+    /// Whether something covers the picture. More is loaded at once then.
+    pub fn cover(&mut self, on: bool) {
+        self.haste = if on { COVERED } else { 1 };
     }
 
     /// Adds a user of the texture. The first one reserves a layer and starts to load it. When a material changes,
@@ -469,9 +479,10 @@ impl TextureSet {
         let lacks_room = |place: Place| u32::from(place.layer()) >= rooms[place.array()];
         let mut copying: Option<usize> = None;
         let mut repainted = [false; TEXTURE_ARRAYS];
+        let most = BYTES_A_FRAME * self.haste as u64;
         let (entries, freed, sharper, frame) = (&mut self.entries, &mut self.freed, &mut self.sharper, self.frame);
         self.loading.retain(|Loading { id, size, item, result, bytes }| {
-            if sent > 0 && sent + bytes > BYTES_A_FRAME {
+            if sent > 0 && sent + bytes > most {
                 return true;
             }
             let coming = entries.get(id).and_then(|entry| entry.coming).filter(|place| place.size() == *size);
@@ -653,7 +664,7 @@ impl TextureSet {
             }
         }
         changes.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
-        for (_, id, size) in changes.into_iter().take(CHANGES.saturating_sub(on_the_way)) {
+        for (_, id, size) in changes.into_iter().take((CHANGES * self.haste).saturating_sub(on_the_way)) {
             let Some((kind, old)) =
                 self.entries.get(&id).and_then(|entry| Some((entry.file.kind, entry.place?.size())))
             else {
@@ -711,7 +722,8 @@ impl TextureSet {
             let size = place.size();
             let bytes = bytes(SIZES[size], self.bc7);
             let coming: u64 = self.loading.iter().map(|loading| loading.bytes).sum();
-            let room = self.loading.len() < MOST_AT_ONCE && coming + bytes <= BYTES_AT_ONCE;
+            let most = (MOST_AT_ONCE * self.haste, BYTES_AT_ONCE * self.haste as u64);
+            let room = self.loading.len() < most.0 && coming + bytes <= most.1;
             if self.loading.len() >= AT_ONCE && !room {
                 return;
             }

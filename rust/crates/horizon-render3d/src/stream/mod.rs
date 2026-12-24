@@ -54,8 +54,9 @@ const RESERVE: u32 = 128;
 const LEFT_FOR: u32 = 600;
 const LEAVING: usize = 64;
 
-/// Pages that go to the GPU in one frame, 4 MiB.
+/// Pages that go to the GPU in one frame, 4 MiB, and 16 MiB while something covers the picture.
 const UPLOADS: usize = 32;
+const UPLOADS_COVERED: usize = 128;
 
 /// Of the last frames, for `Stats3D`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -130,6 +131,8 @@ pub struct Stream {
     preset: u32,
     /// [`RESERVE`], and less in tests of a heap that is too small.
     pub(crate) reserve: u32,
+    /// Pages that may go to the GPU in this frame.
+    uploads: usize,
     /// Made with the first frame, when the size of the heap is known.
     residency: Option<Residency<Block>>,
     reader: Reader,
@@ -162,6 +165,7 @@ impl Stream {
             pinned: 0,
             preset: 0,
             reserve: RESERVE,
+            uploads: UPLOADS,
             residency: None,
             reader: Reader::default(),
             readback: ReadBack::default(),
@@ -200,6 +204,11 @@ impl Stream {
             let empty = GpuBvhNode { children: [GpuBvhChild { child: NONE, ..Zeroable::zeroed() }; 8] };
             gpu.queue.write_buffer(&scene.bvh_nodes, 0, bytemuck::bytes_of(&empty));
         }
+        let covered = !world.views.is_empty() && world.views.iter().all(|view| view.covered);
+        if let Some(residency) = &mut self.residency {
+            residency.most_reads = if covered { residency::MAX_READS_COVERED } else { residency::MAX_READS };
+        }
+        self.uploads = if covered { UPLOADS_COVERED } else { UPLOADS };
         self.left_for = if world.meshes.is_empty() { self.left_for.saturating_add(1) } else { 0 };
         for (handle, asset) in &world.meshes {
             self.register(gpu, scene, handle.0, asset);
@@ -586,7 +595,7 @@ impl Stream {
         self.place(ctx.gpu, ctx.scene);
         let Some(residency) = &mut self.residency else { return };
         let (reader, scene) = (&mut self.reader, &*ctx.scene);
-        residency.upload(ctx.frame, UPLOADS, |change| apply(ctx.gpu, scene, reader, change));
+        residency.upload(ctx.frame, self.uploads, |change| apply(ctx.gpu, scene, reader, change));
         self.stats.pages_resident = residency.resident_pages() + self.shared.count();
 
         let mut at = 0;

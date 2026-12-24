@@ -76,6 +76,7 @@ pub(super) struct TextureTable {
     bc7: bool,
     /// What the renderer's arrays may take.
     budget: Option<u64>,
+    covered: bool,
     /// By model, whether `set` has them or not.
     files: HashMap<CookId, Model>,
     named: Vec<Named>,
@@ -112,6 +113,7 @@ impl TextureTable {
         let version = self.version.wrapping_add(1);
         let mut set = TextureSet::new(work, LAYERS).with_bc7(bc7).with_version(version);
         set.set_budget(self.budget);
+        set.cover(self.covered);
         if let Some(Heritage { maps, layers }) = heritage {
             set.inherit(&maps, layers);
         }
@@ -126,6 +128,14 @@ impl TextureTable {
         (self.set, self.bc7, self.version, self.named_at) = (Some(set), bc7, version, None);
         // The set is as new as the renderer's last word.
         self.taken = 0;
+    }
+
+    /// Whether something covers the picture of this frame.
+    pub fn cover(&mut self, on: bool) {
+        self.covered = on;
+        if let Some(set) = &mut self.set {
+            set.cover(on);
+        }
     }
 
     /// Before the materials of a frame are looked at. The renderer has all textures up to epoch `taken`, and
