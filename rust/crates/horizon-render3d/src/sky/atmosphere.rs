@@ -46,7 +46,7 @@ pub struct GpuSkyLight {
 /// `SkyInputs` in atmosphere.wgsl.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
-struct SkyInputs {
+pub(super) struct SkyInputs {
     to_sun: [f32; 3],
     altitude: f32,
     sun_color: [f32; 3],
@@ -57,7 +57,7 @@ struct SkyInputs {
 
 impl SkyInputs {
     /// The ground is at y = 0. Steps of 1% in height can't be seen, and a camera that walks keeps the tables.
-    fn new(environment: &GpuEnvironment, camera_y: f32) -> Self {
+    pub(super) fn new(environment: &GpuEnvironment, camera_y: f32) -> Self {
         let height = (camera_y * 0.001).clamp(0.005, 99.0);
         let cos = environment.sun_cos_radius.clamp(0.0, 1.0);
         Self {
@@ -69,7 +69,18 @@ impl SkyInputs {
             pad: [0.0; 3],
         }
     }
+
+    /// Whether what was made for `held` also does for this view. The faces of a cube take the sky as the last view had it,
+    /// or both would make it anew in every frame. The later views of a split screen can take that of the first.
+    pub(super) fn takes(&self, held: &Self, is_capture: bool, view_index: usize) -> bool {
+        let is_near = (held.altitude - self.altitude).abs() < ONE_SKY_REACH;
+        let may = is_capture || view_index > 0 && is_near && crate::trial::ONE_SKY.on();
+        may && *held == Self { altitude: held.altitude, ..*self }
+    }
 }
+
+/// Kilometres between the heights of two cameras that see the same sky.
+const ONE_SKY_REACH: f32 = 0.05;
 
 /// The maps of the sky, for every pass that wants to know its light. `light.wgsl` has the functions that read them.
 /// Cheap to clone.
@@ -382,10 +393,8 @@ impl Atmosphere {
         }
         let Some(view) = &tables.views[ctx.view_index] else { return };
         let mut inputs = SkyInputs::new(&environment, ctx.view.camera.position.y);
-        // The faces of a cube take the sky as the last view had it, or both would make it anew in every frame.
         if let Held::Atmosphere(held) = self.held
-            && ctx.targets.capture
-            && held == (SkyInputs { altitude: held.altitude, ..inputs })
+            && inputs.takes(&held, ctx.targets.capture, ctx.view_index)
         {
             inputs = held;
         }
