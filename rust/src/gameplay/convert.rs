@@ -71,7 +71,7 @@ fn number(n: f64, ty: Option<&str>) -> Vm {
         Some("pt") => Vm::Pt(n),
         Some("em") => Vm::Em(n),
         Some("%" | "percent") => Vm::Percent(n),
-        Some("deg" | "degrees") => Vm::Degrees(n),
+        Some("angle" | "deg") => Vm::Degrees(n),
         Some("ms") => Vm::Milliseconds(n),
         Some("s" | "seconds") => Vm::Seconds(n),
         Some("fr" | "frames") => Vm::Frames(n.round_ties_even() as i64),

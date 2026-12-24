@@ -732,7 +732,7 @@ fn transforms_read_and_write_under_all_their_names() {
         nodes.A.at = vec3(0.0, 2.0, 0.0);
         nodes.A.rotation = vec3(0.0, 370.0, 0.0);
         nodes.B.pose.at = vec3(0.0, 3.0, 0.0);
-        nodes.B.transform.orientation = quat.from_euler(vec3(0.0, 90.0, 0.0));
+        nodes.B.transform.orientation = quat.from_euler(0deg, 90deg, 0deg);
         nodes.C.world_position = vec3(5.0, 5.0, 5.0);
         nodes.C.scale = vec3(2.0, 2.0, 2.0);
     }
