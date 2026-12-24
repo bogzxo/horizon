@@ -50,6 +50,7 @@ pub fn shell_kind_of(profile: &TerminalProfile) -> ShellKind {
     }
     let id = profile.id.as_str();
     let command = profile.command.to_lowercase();
+    let command = command.strip_suffix(" -l").unwrap_or(&command);
     if matches!(id, "pwsh" | "powershell")
         || command.contains("pwsh")
         || command.contains("powershell")
@@ -65,7 +66,7 @@ pub fn shell_kind_of(profile: &TerminalProfile) -> ShellKind {
         return ShellKind::Bash;
     }
     if id == "cmd"
-        || matches!(command.as_str(), "cmd" | "cmd.exe")
+        || matches!(command, "cmd" | "cmd.exe")
         || command.ends_with("\\cmd.exe")
     {
         return ShellKind::Cmd;
@@ -353,6 +354,7 @@ pub fn launch_command(profile: &TerminalProfile, scripts: &Scripts<'_>) -> Strin
             }
             // Git Bash's own login is read by the script, a second --login would skip it
             let shell = command.replace(" --login", "").replace(" -i", "");
+            let shell = shell.strip_suffix(" -l").unwrap_or(&shell);
             let script = if scripts.windows {
                 msys_path(&script)
             } else {

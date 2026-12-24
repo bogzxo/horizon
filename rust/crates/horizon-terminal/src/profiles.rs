@@ -290,6 +290,18 @@ pub fn discover_unix(
     found
 }
 
+/// The profiles as a Mac's terminals start them, as login shells. What Homebrew and others put on the `PATH` stands in
+/// the files that only those read.
+fn as_login(found: Vec<TerminalProfile>) -> Vec<TerminalProfile> {
+    let login = |mut profile: TerminalProfile| {
+        if matches!(profile.id.as_str(), "zsh" | "bash" | "fish") {
+            profile.command.push_str(" -l");
+        }
+        profile
+    };
+    found.into_iter().map(login).collect()
+}
+
 fn is_distribution_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')
 }
@@ -412,6 +424,9 @@ impl ProfileCache {
                 Platform::Windows => discover_windows(probes.exists, probes.environment, || {
                     answered.clone().flatten()
                 }),
+                Platform::Unix if cfg!(target_os = "macos") => {
+                    as_login(discover_unix(probes.exists, probes.environment))
+                }
                 Platform::Unix => discover_unix(probes.exists, probes.environment),
             });
             self.environment_key = Some(key);
