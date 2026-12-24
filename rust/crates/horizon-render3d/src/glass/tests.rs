@@ -364,6 +364,39 @@ fn what_passes_a_pane_leaves_nothing_on_it() {
     });
 }
 
+/// The antialiasing follows a dark pane that moves, and what is behind a clear one.
+#[test]
+#[ignore = "needs a GPU"]
+fn dark_glass_has_a_motion_of_its_own() {
+    use crate::trial::GLASS_MOTION;
+    Rig::each(module_path!(), "dark_glass_has_a_motion_of_its_own", |rig| {
+        GLASS_MOTION.set(1.0);
+        let full = GpuMaterial { reserved: [1.0, 0.0, 0.0, 0.0], ..glass([0.1, 0.01, 0.01], 0.0) };
+        let all = [("clear", glass([0.9; 3], 0.05), false), ("painted", glass([0.5; 3], 0.9), true), ("dark wine", full, true)];
+        for (name, material, own) in all {
+            let (mut stage, cube) = stage(&rig, 2);
+            put(&mut stage, cube, [-9.0, -9.0, -3.2], [9.0, 9.0, -3.0], unlit([0.5; 3]));
+            // A further layer mustn't say anything.
+            put(&mut stage, cube, [-4.0, -4.0, -1.0], [4.0, 4.0, -0.9], material);
+            put(&mut stage, cube, [-4.0, -4.0, 0.0], [4.0, 4.0, 0.02], material);
+            stage.settle(&rig);
+            // The nearest came 0.1 m to the right.
+            stage.world.instances[2].prev_world[0][3] -= 0.1;
+            stage.shoot(&rig);
+            let encoder = rig.device.encoder("motion of glass");
+            let motion = rig.read(encoder, &[(&stage.targets.motion.texture, wgpu::TextureAspect::All, 1)]).remove(0);
+            let middle = motion[(SIZE[1] / 2 * SIZE[0] + SIZE[0] / 2) as usize];
+            let [x, y] = [crate::light::tests::half(middle & 0xffff), crate::light::tests::half(middle >> 16)];
+            let crate::Projection3D::Perspective { fov } = stage.world.views[0].camera.projection else { panic!("only perspective") };
+            let wide = 2.0 * (4.0 - 0.02) * (fov.to_radians() * 0.5).tan() * SIZE[0] as f32 / SIZE[1] as f32;
+            let right = if own { 0.1 / wide } else { 0.0 };
+            println!("{}, {name}: {x:.5} {y:.5}, right is {right:.5}", rig.name);
+            assert!((x - right).abs() < 0.001 && y.abs() < 0.001, "{}, {name}", rig.name);
+        }
+        GLASS_MOTION.set(GLASS_MOTION.usual);
+    });
+}
+
 /// Smoke behind a red pane is seen through it, and smoke before it isn't.
 #[test]
 #[ignore = "needs a GPU"]

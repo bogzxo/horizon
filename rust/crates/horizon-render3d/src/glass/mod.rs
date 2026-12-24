@@ -120,6 +120,7 @@ pub const PASSES: &[PassDesc] = &[
             &[
                 uniform::<GpuView>(0, C),
                 texture_uint(1, C),
+                written(6, MOTION_FORMAT),
                 written(7, COLOR_FORMAT),
                 written(8, DATA_FORMAT),
                 storage(10, C),
@@ -436,11 +437,15 @@ impl Kit {
             group(BEHIND_STAGE, 0, &entries)
         });
         let finds: Vec<_> = finds.collect();
+        // The picture has one motion for each pixel, and that of the nearest layer counts.
+        let no_motion = make_texture(gpu, "motion of further glass", [1; 2], [1; 2], MOTION_FORMAT, U::STORAGE_BINDING);
+        let no_motion = no_motion.create_view(&Default::default());
         let surfaces = (0..layers).map(|layer| {
             let (color, data) = (part(&color, layer, 0), part(&data, layer, 0));
             let entries = [
                 uniform(),
                 (1, TextureView(&visibility)),
+                (6, TextureView(if layer == 0 { &targets.motion.view } else { &no_motion })),
                 (7, TextureView(&color)),
                 (8, TextureView(&data)),
                 (10, tiles[layer as usize].as_entire_binding()),
