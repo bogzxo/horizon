@@ -344,8 +344,15 @@ fn volume_light(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, towards: vec3<f
     return vec4<f32>(0.0);
 }
 
-/// What one of the 8 probes of a cell adds to a point in the air, the mean over all ways a surface could face there. The four
-/// corners of a tetrahedron give the mean of everything a probe's tile can hold but its finest detail.
+/// The mean of `probe_lux_now` over all ways a surface could face. The four corners of a tetrahedron give the mean of everything
+/// a probe's tile can hold but its finest detail.
+fn probe_air_now(index: u32, is: f32, outside: vec4<f32>) -> vec4<f32> {
+    let light = (probe_lux(index, vec3<f32>(0.57735)) + probe_lux(index, vec3<f32>(0.57735, -0.57735, -0.57735))
+        + probe_lux(index, vec3<f32>(-0.57735, 0.57735, -0.57735)) + probe_lux(index, vec3<f32>(-0.57735, -0.57735, 0.57735))) * 0.25;
+    if is == 1.0 || is >= IN_DOUBT || probe_volumes.guesses != 1u { return light; }
+    return mix(light_until_then(floor(is), outside), light, fract(is));
+}
+/// What one of the 8 probes of a cell adds to a point in the air.
 fn air_from(v: ProbeVolume, cell: vec3<u32>, corner: vec3<u32>, open: f32, part: vec3<f32>, outside: vec4<f32>) -> Counted {
     if open <= 0.0 { return Counted(vec4<f32>(0.0), 0.0); }
     let c = cell + corner;
@@ -354,9 +361,7 @@ fn air_from(v: ProbeVolume, cell: vec3<u32>, corner: vec3<u32>, open: f32, part:
     if is <= 0.0 { return Counted(vec4<f32>(0.0), 0.0); }
     let shares = mix(1.0 - part, part, vec3<f32>(corner));
     let counts = (shares.x * shares.y * shares.z + 1.0e-4) * open;
-    let light = probe_lux_now(index, vec3<f32>(0.57735), is, outside) + probe_lux_now(index, vec3<f32>(0.57735, -0.57735, -0.57735), is, outside)
-        + probe_lux_now(index, vec3<f32>(-0.57735, 0.57735, -0.57735), is, outside) + probe_lux_now(index, vec3<f32>(-0.57735, -0.57735, 0.57735), is, outside);
-    return Counted(light * counts * 0.25, counts);
+    return Counted(probe_air_now(index, is, outside) * counts, counts);
 }
 /// The same for all 8.
 fn air_in(v: ProbeVolume, cell: vec3<u32>, seen: Eight, part: vec3<f32>, outside: vec4<f32>) -> Counted {
@@ -379,10 +384,12 @@ fn volume_air(v: ProbeVolume, p: vec3<f32>, outside: vec4<f32>) -> vec4<f32> {
     let cell = clamp(floor(grid), vec3<f32>(0.0), last - 1.0);
     let part = grid - cell;
     let dark = is_dark_in(v, cell);
-    var found = air_in(v, vec3<u32>(cell), sight_around(v, vec3<i32>(cell), part, 0u, dark), part, outside);
-    if found.weight <= 0.0 && !dark {
-        // Nobody has seen it without looking through a window.
-        found = air_in(v, vec3<u32>(cell), sight_around(v, vec3<i32>(cell), part, 1u, false), part, outside);
+    var found: Counted;
+    // The second time through windows too, if nobody sees it otherwise. Written once, as the compiled shader has all of it
+    // for each place where it is asked for.
+    for (var through = 0u; through < 2u; through++) {
+        found = air_in(v, vec3<u32>(cell), sight_around(v, vec3<i32>(cell), part, through, dark), part, outside);
+        if found.weight > 0.0 || dark { break; }
     }
     if found.weight <= 0.0 {
         for (var i = 0u; i < 8u; i++) {
