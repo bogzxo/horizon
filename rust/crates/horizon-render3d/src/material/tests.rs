@@ -1098,10 +1098,16 @@ fn the_higher_layer_of_ground_wins() {
         let stripes = |level: u32, _, y: u32| [255, 128, 0, if y < (256 >> level).max(1) { 255 } else { 0 }];
         give(&mut rig, vec![(mask, painted(512, ramp)), (orm, painted(512, stripes))]);
         let down = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
-        for (yaw, center, layers) in [(0.0, 0.0, 2), (0.0, 1.0, 2), (0.6, 0.0, 2), (0.0, 0.0, 1)] {
+        // The last one has the ramp in its vertices, and a tint that must not count for it.
+        for (yaw, center, layers, vertices) in
+            [(0.0, 0.0, 2, false), (0.0, 1.0, 2, false), (0.6, 0.0, 2, false), (0.0, 0.0, 1, false), (0.0, 0.0, 2, true)]
+        {
             let turn = Quat::from_rotation_y(yaw);
             let mut shape = upright_square();
             shape.normals = vec![Vec3::Z; 4];
+            if vertices {
+                shape.colors = [0, 255, 255, 0].map(|red| [red, 0, 0, 255]).into();
+            }
             let mut scene = Scene::new(&[shape]);
             let layer = |red: f32, green: f32| GpuMaterial {
                 base_color: [red, green, 0.0, 1.0],
@@ -1113,7 +1119,8 @@ fn the_higher_layer_of_ground_wins() {
             };
             scene.materials = vec![
                 GpuMaterial {
-                    base_color_map: mask.into(),
+                    base_color_map: if vertices { 0 } else { mask.into() },
+                    flags: if vertices { MATERIAL_VERTEX_MASK } else { 0 },
                     uv_scale: [0.125; 2],
                     clearcoat: center,
                     metallic: 1.0,
@@ -1125,7 +1132,12 @@ fn the_higher_layer_of_ground_wins() {
                 layer(1.0, 0.0),
             ];
             scene.instance_materials = vec![0];
-            scene.add(BIN_OPAQUE, 0, Vec3::NEG_Y * 2.0, turn * down, Vec3::new(20.0, 20.0, 1.0));
+            let half = if vertices { 4.0 } else { 20.0 };
+            scene.add(BIN_OPAQUE, 0, Vec3::NEG_Y * 2.0, turn * down, Vec3::new(half, half, 1.0));
+            let half_as_bright = u32::from_le_bytes([128, 128, 128, 255]);
+            if vertices {
+                scene.instances[0].tint = half_as_bright;
+            }
             everything_first(&mut scene);
             let mut loaded = rig.load(&scene);
             let mut view = flat_view(6.0, [600, 600]);
@@ -1148,7 +1160,7 @@ fn the_higher_layer_of_ground_wins() {
                     seen[usize::from(is_red)] += 1;
                     let pixel = image.at(x, y);
                     assert_eq!(image.class[pixel], CLASS_GROUND, "{}", rig.name);
-                    let expected = if is_red { Vec3::X } else { Vec3::Y };
+                    let expected = if is_red { Vec3::X } else { Vec3::Y } * if vertices { 128.0 / 255.0 } else { 1.0 };
                     let found = image.color[pixel].truncate();
                     assert!((found - expected).abs().max_element() < 0.01, "{} {yaw} {center} at {at}, {red}: {found}", rig.name);
                     let rough = if is_red { 1.0 } else { 0.5 };

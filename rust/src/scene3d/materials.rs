@@ -288,6 +288,7 @@ pub(super) fn ground(from: &GroundLook, textures: &mut TextureTable, uses: &mut 
         clearcoat_roughness: center.y,
         uv_scale: size.recip().into(),
         shader_class: CLASS_GROUND,
+        flags: if from.ground.vertex_colors { MATERIAL_VERTEX_MASK } else { 0 },
         ..Default::default()
     };
     // `with_maps` takes a scale of the UVs for repeats, and here a repeat is the whole mask.

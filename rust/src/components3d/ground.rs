@@ -30,6 +30,9 @@ pub struct Ground3D {
     pub center: Vec2,
     /// How hard the edge between two layers is, from 0 for soft to 1.
     pub sharpness: f32,
+    /// Takes the colours of the vertices in place of the mask, for a model that was painted in another program. A game
+    /// can't ask then which layer lies under a foot.
+    pub vertex_colors: bool,
 }
 
 impl Default for Ground3D {
@@ -40,6 +43,7 @@ impl Default for Ground3D {
             size: Vec2::splat(20.0),
             center: Vec2::ZERO,
             sharpness: 0.7,
+            vertex_colors: false,
         }
     }
 }
@@ -170,6 +174,9 @@ impl Ground3D {
     pub fn under(world: &World, entity: EntityId, place: Vec3) -> Option<GroundUnder> {
         let it = world.entity(entity)?;
         let ground = it.components::<Self>().next()?;
+        if ground.vertex_colors {
+            return None;
+        }
         let shares = if ground.mask.is_empty() {
             [1.0, 0.0, 0.0, 0.0]
         } else {

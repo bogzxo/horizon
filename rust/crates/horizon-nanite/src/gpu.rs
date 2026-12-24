@@ -265,6 +265,8 @@ pub const CLASSES: u32 = 16;
 pub const MATERIAL_SLOPE_ACCENT: u32 = 1;
 pub const MATERIAL_TRIPLANAR: u32 = 2;
 pub const MATERIAL_TWO_SIDED: u32 = 4;
+/// The colours of the vertices are the mask of a ground.
+pub const MATERIAL_VERTEX_MASK: u32 = 8;
 
 /// `GpuLight::kind`.
 pub const LIGHT_OMNI: u32 = 0;
