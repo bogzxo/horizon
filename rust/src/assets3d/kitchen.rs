@@ -31,7 +31,7 @@ use crate::render3d::nanite::mesh3d::import::{
 use crate::render3d::nanite::mesh3d::rig::MAX_BONES;
 use crate::render3d::nanite::mesh3d::{RasterClass, TriMesh};
 use crate::render3d::nanite::outline::{OUTLINE_VERSION, Picture};
-use crate::render3d::nanite::page::{ByteRange, StreamedMesh};
+use crate::render3d::nanite::page::StreamedMesh;
 use crate::render3d::nanite::{self, CookOptions, HMeshError, MeshAsset};
 
 /// Shares of the progress. Clusters take by far the longest.
@@ -918,8 +918,7 @@ impl Kitchen {
     ) -> CookedMesh {
         let (at, mender) = (file.clone(), mender.clone());
         let mesh = mesh.with_mender(move || {
-            let again = shipped::open(&mender.mend(&at)?).ok()?;
-            Some(Box::new(again) as Box<dyn ByteRange>)
+            shipped::open(&mender.mend(&at)?).ok()
         });
         CookedMesh::new(id, file, mesh, materials, textures, warnings)
     }

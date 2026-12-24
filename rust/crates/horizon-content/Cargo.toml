@@ -14,5 +14,8 @@ wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["AbortSignal", "Headers", "Request", "RequestCache", "RequestInit", "Response", "Window", "WorkerGlobalScope"] }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+zstd = { version = "0.13", default-features = false }
+
 [lints]
 workspace = true

@@ -3,18 +3,22 @@
 //! A pack is the 8 byte magic `HZPAK001`, a little-endian `u32` entry count, then one index
 //! entry per file in sorted name order (`u16` name length, `u64` absolute offset, `u64` byte
 //! length, 32 byte SHA-256, the UTF-8 name), then the payloads back to back. Names beginning
-//! `__hpak__/` are the cook's own: `manifest.json` names the entry scene.
+//! `__hpak__/` are the cook's own: `manifest.json` names the entry scene. A file that gets
+//! smaller by it is [squeezed](horizon_content::squeezed), and the length and the sum are those of
+//! what is in the pack then.
 
 use std::{
     collections::BTreeMap,
     fs,
-    io::{self, Read, Seek, Write},
+    io::{self, Read, Seek},
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use hidl_compiler::{gameplay::schema, packages::files};
 use horizon_content::{ContentSource, ContentStore, MemorySource};
+#[cfg(not(target_arch = "wasm32"))]
+use horizon_content::squeezed::{Squeezed, expand};
 use sha2::{Digest, Sha256};
 
 use super::host::ScriptSource;
@@ -153,6 +157,24 @@ fn read_index(mut input: impl Read, size: u64) -> io::Result<Vec<(String, Entry)
     Ok(rows)
 }
 
+/// Goes over `length` bytes in parts as long as `room`.
+#[cfg(not(target_arch = "wasm32"))]
+fn in_parts(length: u64, room: &mut [u8], mut part: impl FnMut(u64, &mut [u8]) -> io::Result<()>) -> io::Result<()> {
+    let mut at = 0;
+    while at < length {
+        let now = (length - at).min(room.len() as u64);
+        part(at, &mut room[..now as usize])?;
+        at += now;
+    }
+    Ok(())
+}
+
+/// Nothing is squeezed for a browser, whose server packs what it sends.
+#[cfg(target_arch = "wasm32")]
+fn expand(data: Vec<u8>) -> io::Result<Vec<u8>> {
+    Ok(data)
+}
+
 impl Pack {
     /// What the message about a pack that can't be used starts with.
     pub const DAMAGED: &str = "the game's files are damaged or incomplete";
@@ -180,7 +202,7 @@ impl Pack {
             let mut data = vec![0; entry.length as usize];
             file.read_exact(&mut data)?;
             entry.check(&name, Sha256::digest(&data))?;
-            pack.entries.insert(name, data);
+            pack.entries.insert(name, expand(data)?);
         }
         Ok(pack)
     }
@@ -190,36 +212,55 @@ impl Pack {
         for (name, entry) in read_index(bytes, bytes.len() as u64)? {
             let data = &bytes[entry.offset as usize..][..entry.length as usize];
             entry.check(&name, Sha256::digest(data))?;
-            pack.entries.insert(name, data.to_vec());
+            pack.entries.insert(name, expand(data.to_vec())?);
         }
         Ok(pack)
     }
 
-    /// The files that were left in the pack, each with the place where it begins and its size. Who reads there has to
+    /// The files that were left in the pack, each with the place where it begins and how long it is there. Who reads there has to
     /// notice damaged bytes itself: only [`unpack`](Self::unpack) compares a file with its sum.
     pub fn left(&self) -> impl Iterator<Item = (&str, u64, u64)> {
         self.left.iter().map(|(name, entry)| (name.as_str(), entry.offset, entry.length))
     }
 
     /// Writes one of its files to the disk, without holding all of it if it was left in the pack.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn unpack(&self, name: &str, to: &Path) -> io::Result<()> {
+        use std::io::Write;
         let missing = || io::Error::new(io::ErrorKind::NotFound, name.to_owned());
         let Some(entry) = self.left.get(name) else {
             return fs::write(to, self.get(name).ok_or_else(missing)?);
         };
         let mut from = fs::File::open(&self.file)?;
         from.seek(io::SeekFrom::Start(entry.offset))?;
-        let (mut to, mut hash) = (fs::File::create(to)?, Sha256::new());
-        let mut part = vec![0; entry.length.min(1 << 20) as usize];
-        let mut left = entry.length;
-        while left > 0 {
-            let part = &mut part[..left.min(1 << 20) as usize];
+        let mut hash = Sha256::new();
+        let mut part = vec![0; 1 << 20];
+        in_parts(entry.length, &mut part, |_, part| {
             from.read_exact(part)?;
             hash.update(&*part);
-            to.write_all(part)?;
-            left -= part.len() as u64;
-        }
-        entry.check(name, hash.finalize())
+            Ok(())
+        })?;
+        entry.check(name, hash.finalize())?;
+        let from = std::cell::RefCell::new(from);
+        let read = |at: u64, into: &mut [u8]| {
+            let mut from = from.borrow_mut();
+            from.seek(io::SeekFrom::Start(entry.offset + at))?;
+            from.read_exact(into)
+        };
+        let mut to = fs::File::create(to)?;
+        let squeezed = match Squeezed::open(entry.length, read)? {
+            Ok(squeezed) => squeezed,
+            Err(read) => {
+                return in_parts(entry.length, &mut part, |at, part| {
+                    read(at, part)?;
+                    to.write_all(part)
+                });
+            }
+        };
+        in_parts(squeezed.size(), &mut part, |at, part| {
+            squeezed.read_at(at, part)?;
+            to.write_all(part)
+        })
     }
 
     pub fn get(&self, path: &str) -> Option<&[u8]> {
@@ -288,7 +329,7 @@ impl ProjectFiles for Pack {
             let mut data = vec![0; entry.length as usize];
             file.read_exact(&mut data)?;
             entry.check(path, Sha256::digest(&data))?;
-            return Ok(data);
+            return expand(data);
         }
         self.get(path)
             .map(<[u8]>::to_vec)
@@ -482,6 +523,26 @@ mod tests {
         for size in [4, 40, bytes.len() - 1] {
             fs::write(&file, &bytes[..size]).unwrap();
             assert!(Pack::open_leaving(&file, |_| true).is_err() && Pack::from_bytes(&bytes[..size]).is_err());
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_squeezed_file_comes_out_as_it_was() {
+        let folder = std::env::temp_dir().join(format!("horizon-squeezed-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let large: Vec<u8> = (0..3_000_000u32).map(|at| (at % 251) as u8).collect();
+        let mut small = Vec::new();
+        horizon_content::squeezed::squeeze(&mut &large[..], &mut small).unwrap().unwrap();
+        let bytes = packed(&[("a.hor", &small), ("cooked/one", &small)]);
+        assert!(bytes.len() < large.len() / 10);
+        let file = folder.join("game.hpak");
+        fs::write(&file, &bytes).unwrap();
+        for pack in [Pack::open_leaving(&file, |name| name.starts_with("cooked/")).unwrap(), Pack::from_bytes(&bytes).unwrap()] {
+            for name in ["a.hor", "cooked/one"] {
+                pack.unpack(name, &folder.join("unpacked")).unwrap();
+                assert!(pack.read(name).unwrap() == large && fs::read(folder.join("unpacked")).unwrap() == large, "{name}");
+            }
         }
         fs::remove_dir_all(folder).unwrap();
     }
