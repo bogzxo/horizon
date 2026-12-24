@@ -59,6 +59,11 @@ impl Reader {
         into.append(&mut self.inbox.lock().unwrap_or_else(PoisonError::into_inner));
     }
 
+    /// Bytes of the blocks nobody reads into now.
+    pub fn held(&self) -> u64 {
+        (self.blocks.len() * PAGE_BYTES) as u64
+    }
+
     /// Takes a block back.
     pub fn recycle(&mut self, block: Block) {
         self.blocks.push(block);

@@ -41,6 +41,11 @@ impl Ring {
         Arc::strong_count(&self.places[self.last].world) > 1
     }
 
+    /// Bytes of all worlds that nobody else holds, and of the last one.
+    pub fn held(&self) -> u64 {
+        self.places.iter().map(|place| super::held::world(&place.world)).sum()
+    }
+
     /// Starts the next epoch. Write into the vector which instances moved in it, sorted and apart.
     pub fn advance(&mut self) -> &mut Vec<Range<u32>> {
         self.epoch += 1;
@@ -95,6 +100,7 @@ impl Ring {
             world.grass.clear();
             world.meshes.clear();
             world.textures.clear();
+            world.sharper.clear();
             world.environment = Default::default();
             world.epoch = self.epoch;
             fill(world);

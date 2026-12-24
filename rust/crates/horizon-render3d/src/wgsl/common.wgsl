@@ -62,6 +62,10 @@ const PAGE_WORDS = 32768u;            // 128 KiB
 const MAX_TRIANGLES = 124u;
 const QUEUE_CAP = 262144u; const CLUSTER_CAP = 1048576u;
 const VISIBLE_CAP = 524288u; const REQUEST_CAP = 1024u;
+/// In the number of a page that is asked for before anybody misses it.
+const REQUEST_AHEAD = 0x80000000u;
+/// Quarters of a metre in the highest byte of `GpuView::flags`, see `travel` in cull.wgsl.
+const VIEW_TRAVEL_SHIFT = 24u;
 
 // Slots of the `counters` buffer (64 words, 256 bytes).
 const C_NODES_P1 = 0u; const C_NODES_P2 = 16u;                 // + BVH level

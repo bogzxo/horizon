@@ -48,6 +48,8 @@ pub struct RenderWorld3D {
     /// ORM maps and 2 for normal maps, which are linear. Layers count from 0 and none is reserved. A handle of 0 in a material means no map. All textures of one
     /// array have the same format.
     pub textures: Vec<(u16, Arc<CookedTexture>)>,
+    /// Handles in `textures` that take the place of a smaller one of the same picture, and by how many levels it was smaller.
+    pub sharper: Vec<(u16, u8)>,
     /// Layers that each texture array has to have, whether their textures have arrived or not. So it grows once and
     /// not again and again while a scene loads, and gives back what it no longer needs. All 0 if nobody knows.
     pub texture_layers: [u16; TEXTURE_ARRAYS],
@@ -68,6 +70,7 @@ impl RenderWorld3D {
         self.grass.clear();
         self.meshes.clear();
         self.textures.clear();
+        self.sharper.clear();
         self.texture_layers = [0; TEXTURE_ARRAYS];
         self.environment = GpuEnvironment::default();
         self.wind = Wind::default();

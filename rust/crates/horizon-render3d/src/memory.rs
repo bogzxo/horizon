@@ -5,18 +5,29 @@ use std::fmt;
 
 /// The owners, with words that the labels of their buffers and textures start with. The first that fits counts.
 /// A label that is on no list shows up under "other" with its name.
-const OWNERS: [(&str, &[&str]); 9] = [
+const OWNERS: [(&str, &[&str]); 11] = [
     ("textures", &["sRGB maps", "linear maps", "normal maps", "no maps", "maps that"]),
     ("geometry", &["geometry heap", "stream", "meshes", "cluster headers", "BVH nodes", "page table", "page requests"]),
     (
         "culling",
         &["work queue", "cluster queue", "visible clusters", "raster list", "counters", "node args", "HZB", "nearest depths"],
     ),
-    ("instances", &["instance", "materials", "lights", "light slots"]),
-    ("shadows", &["shadow"]),
-    ("light probes", &["light of the probes", "places of the probes", "what the probes see", "gather", "answers"]),
+    (
+        "picture",
+        &[
+            "visibility", "depth", "G-buffer", "HDR", "motion", "occlusion", "bloom", "last picture", "3D layer", "TAA", "GTAO",
+            "indirect light", "reflections", "software", "lights that reach a pixel", "light kinds", "light masks", "lamps in a tile",
+        ],
+    ),
+    ("instances", &["instance", "materials", "lights", "light slots", "fixed lamps"]),
+    (
+        "shadows",
+        &["shadow", "lists of clusters in shadow", "clusters in shadow", "moved boxes", "groups of casters", "frames of the last moves", "sway fields"],
+    ),
+    ("light probes", &["light of the probes", "light probe", "reflection", "cube face", "places of the probes", "what the probes see", "gather", "answers"]),
     ("sky and fog", &["sky", "fog", "froxel", "atmosphere", "BRDF"]),
-    ("picture", &["visibility", "depth", "G-buffer", "HDR", "motion", "occlusion", "bloom", "last picture", "3D layer"]),
+    ("grass", &["grass", "land with grass", "colours under grass", "bundles of grass", "ground under grass", "what grass stands on"]),
+    ("glass", &["glass", "pane", "no glass", "behind the glass", "around the glass", "nearest pane"]),
     ("on its way", &["(wgpu internal)", "read back", "picks"]),
 ];
 
@@ -103,5 +114,12 @@ mod tests {
         assert_eq!(owners, [("geometry", 1000), ("shadows", 85), ("other", 7), ("picture", 1)]);
         assert_eq!((memory.used(), &memory.owners[0].parts[0]), (1093, &("geometry heap".into(), 2, 1000)));
         assert!(memory.to_string().contains("new thing"));
+        let owner = |label: &str| CardMemory::new(0, [(label, 1)].into_iter()).owners[0].name;
+        assert_eq!(owner("TAA history"), "picture");
+        assert_eq!(owner("lights that reach a pixel"), "picture");
+        assert_eq!(owner("reflections"), "picture");
+        assert_eq!(owner("reflection boxes"), "light probes");
+        assert_eq!(owner("lights of all views"), "instances");
+        assert_eq!(owner("clusters in shadow pages"), "shadows");
     }
 }

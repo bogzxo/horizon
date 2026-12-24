@@ -261,6 +261,29 @@ pub static GUST_CONTRAST: Switch = Switch::new(
 pub static GUST_TURN: Switch =
     Switch::new("gust_turn", "Degrees by which the wind goes another way in some places, at most", [0.0, 45.0, 1.0], 28.0, "");
 
+pub static LOOK_AHEAD: Switch = Switch::new(
+    "look_ahead",
+    "Frames that a moving camera is ahead of itself when it asks for finer meshes and textures. 0 asks only for what is missing now",
+    [0.0, 120.0, 5.0],
+    45.0,
+    "",
+);
+pub static MAPS_ALONE: Switch = Switch::new(
+    "maps_alone",
+    "1 lets only one large array of textures at a time change its size, as each is there twice until it is copied. 0 lets all",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "",
+);
+pub static EASE_MAPS: Switch = Switch::new(
+    "ease_maps",
+    "Frames in which a sharper texture takes the place of the one before. 0 changes at once",
+    [0.0, 60.0, 2.0],
+    20.0,
+    "",
+);
+
+
 pub static COUNTED: Switch = Switch::new(
     "counted",
     "From the next start on. 1 puts wgpu's counters into the loops of glass, shading, soft shading, reflections and shadow pages, as it was",
@@ -279,8 +302,8 @@ pub(crate) fn our_module(device: &wgpu::Device, shader: wgpu::ShaderModuleDescri
 }
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 39] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &TILE_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &LIGHT_KINDS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
-    &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &COUNTED];
+pub static ALL: [&Switch; 42] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &TILE_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &LIGHT_KINDS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
+    &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &COUNTED];
 
 /// Goes up with each change after which shaders have to be compiled again.
 static SHADERS: AtomicU32 = AtomicU32::new(0);

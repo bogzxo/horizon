@@ -44,6 +44,9 @@ use shared::{Place, SharedPages};
 /// Streaming records copies only.
 pub const PASSES: &[PassDesc] = &[];
 
+/// In the number of a page that is asked for before anybody misses it, as in common.wgsl.
+const REQUEST_AHEAD: u32 = 1 << 31;
+
 /// The geometry heap grows by a multiple of these pages, 8 MiB.
 const HEAP_STEP: u32 = 64;
 
@@ -164,6 +167,16 @@ impl Stream {
             loaded: 0,
             frame: 0,
         }
+    }
+
+    /// What it holds in main memory, by kind and in bytes.
+    pub fn held(&self) -> Vec<(&'static str, u64)> {
+        let tables = self.meshes.iter().flatten().map(|mesh| {
+            let asset = &mesh.asset;
+            size_of_val(asset.clusters()) + size_of_val(asset.bvh()) + size_of_val(asset.pages()) + size_of_val(asset.page_parents())
+        });
+        let pages = self.residency.as_ref().map_or(0, Residency::held);
+        vec![("tables of the meshes", tables.sum::<usize>() as u64 + pages), ("pages of meshes on their way", self.reader.held())]
     }
 
     /// Registers the meshes that are new in `world`, answers the page requests of an earlier frame and
@@ -432,11 +445,13 @@ impl Stream {
             let asked = report.counters[C_REQUESTS as usize].min(REQUEST_CAP) as usize;
             requests.extend_from_slice(&report.requests[..asked]);
             stats.pages_missing =
-                report.requests[..asked].iter().filter(|[page, _]| !residency.is_resident(*page)).count() as u32;
+                report.requests[..asked].iter().filter(|[page, _]| *page < REQUEST_AHEAD && !residency.is_resident(*page)).count() as u32;
         });
         requests.append(&mut self.wanted);
-        // The largest error first. All errors are positive, so their bits are in the same order.
-        requests.sort_unstable_by_key(|[page, error]| (std::cmp::Reverse(*error), *page));
+        // What is missing now, and after it what a moving camera will miss soon. The largest error of each first. All errors are
+        // positive, so their bits are in the same order.
+        requests.sort_unstable_by_key(|[page, error]| (*page >= REQUEST_AHEAD, std::cmp::Reverse(*error), *page));
+        requests.iter_mut().for_each(|[page, _]| *page &= !REQUEST_AHEAD);
     }
 
     /// Starts reads: coarsest levels first, then what the shaders asked for.

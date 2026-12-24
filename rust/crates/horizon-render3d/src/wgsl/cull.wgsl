@@ -382,6 +382,22 @@ const SOLID_LEAVES = 4.0; const MOST_SOFTWARE_PX = 128.0;
 const CLUSTER_LATER = 3u; const VISIBLE = 4u; const TRIANGLES = 5u;
 var<workgroup> crowded: bool;
 
+/// Metres that a moving camera covers until a page that is asked for now is there. 0 while it stands.
+fn travel() -> f32 { return f32(view.flags >> VIEW_TRAVEL_SHIFT) * 0.25; }
+
+/// Asks for the finer clusters that this one will be too coarse for once the camera has come closer. They are drawn later, so
+/// what is missing now goes first, and half of the list is kept for it.
+fn look_ahead(c: GpuClusterHeader, instance: u32, world: mat3x4<f32>, scale: f32) {
+    var sphere = sphere_of(instance, c.lod_sphere);
+    sphere.w += travel() / max(scale, 1e-6);
+    let error = vec2<f32>(c.self_error * stretch_of(instance));
+    if !refine(sphere, sphere, error, world, scale, error_scale(instance), falloff(instance)).y { return; }
+    if is_resident(c.child_page) { use_page(c.child_page); return; }
+    if atomicLoad(&counters[C_REQUESTS]) >= REQUEST_CAP / 2u || !stamp(c.child_page) { return; }
+    let at = atomicAdd(&counters[C_REQUESTS], 1u);
+    if at < REQUEST_CAP { requests[at] = vec2<u32>(c.child_page | REQUEST_AHEAD, bitcast<u32>(c.self_error)); }
+}
+
 /// The bin of a cluster that is drawn, `CLUSTER_LATER` for one the next pass decides about, or `DROP`.
 fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
     if BOTH_SIDES && instances[instance].pose != 0u { return DROP; }
@@ -406,6 +422,7 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
             if at < REQUEST_CAP { requests[at] = vec2<u32>(c.child_page, bitcast<u32>(c.self_error)); }
         }
     }
+    if !refined.y && c.child_page != NONE && travel() > 0.0 { look_ahead(c, instance, world, scale); }
     use_page(c.page);
     if shares { use_page(c.child_page); }
 

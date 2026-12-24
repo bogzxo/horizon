@@ -14,6 +14,7 @@ use super::{CookFailure, CookId, Mender, TextureFile, TextureKind};
 use crate::core::threading::{WorkItem, WorkScheduler};
 use crate::render3d::api::{CookedTexture, TEXTURE_ARRAYS};
 use crate::render3d::material::textures::grown;
+use crate::render3d::trial::MAPS_ALONE;
 
 /// Bits of a handle, from the top: it is one at all, the kind, the size, the layer. 0 is no texture.
 const PRESENT: u16 = 1 << 15;
@@ -32,6 +33,11 @@ const PATIENCE: Duration = Duration::from_secs(2);
 const EARLY: f32 = 1.1;
 /// Changes of size that are on their way at once. The others wait, and those that are needed most go first.
 const CHANGES: usize = 16;
+
+/// Bytes from which on an array changes its size alone, see [`MAPS_ALONE`]. Until its content is copied the card holds it twice.
+const HEAVY: u64 = 16 << 20;
+/// Frames after which the card has given an array back that was copied.
+const COPYING: u64 = 4;
 
 type Loaded = Arc<Mutex<Option<Result<CookedTexture, CookFailure>>>>;
 
@@ -67,8 +73,9 @@ struct Entry {
     failure: Option<CookFailure>,
     /// One that is painted has no file, and this is how it looks now.
     painted: Option<Arc<CookedTexture>>,
-    /// Texels each way that were asked for since the last [`TextureSet::settle`].
+    /// Texels each way that were asked for since the last [`TextureSet::settle`], and up to that one.
     seen: f32,
+    saw: f32,
     /// When it last needed the size it has.
     needed: Instant,
     /// The [`TextureSet::version`] since which it has its handle.
@@ -171,6 +178,10 @@ pub struct TextureSet {
     loading: Vec<Loading>,
     /// Freed layers, and the frame in which they were.
     freed: VecDeque<(u64, Place)>,
+    /// See [`sharper`](Self::sharper).
+    sharper: Vec<(u16, u8)>,
+    /// The frame in which a [`HEAVY`] array last changed its size.
+    copied: Option<u64>,
     frame: u64,
     version: u32,
     bc7: bool,
@@ -189,6 +200,8 @@ impl TextureSet {
             repainted: vec![],
             loading: vec![],
             freed: VecDeque::new(),
+            sharper: vec![],
+            copied: None,
             frame: 0,
             version: 0,
             bc7: false,
@@ -238,6 +251,7 @@ impl TextureSet {
             failure: None,
             painted: None,
             seen: 0.0,
+            saw: 0.0,
             needed: Instant::now(),
             version: self.version,
         };
@@ -266,6 +280,7 @@ impl TextureSet {
                 failure: None,
                 painted: None,
                 seen: 0.0,
+                saw: 0.0,
                 needed: Instant::now(),
                 version: self.version,
             };
@@ -345,14 +360,29 @@ impl TextureSet {
     /// changed, so that materials have to be written again.
     pub fn collect(&mut self, into: &mut Vec<(u16, Arc<CookedTexture>)>) -> bool {
         self.frame += 1;
+        self.sharper.clear();
         while let Some((_, place)) = self.freed.pop_front_if(|(frame, _)| *frame + 2 <= self.frame) {
             self.arrays[place.array()].give_back(place.layer());
         }
         let version = self.version.wrapping_add(1);
         let (mut changed, mut sent) = (false, 0);
-        let (entries, freed, frame) = (&mut self.entries, &mut self.freed, self.frame);
+        // Large arrays wait for each other, and textures that have no layer yet wait with them.
+        let alone = MAPS_ALONE.on();
+        let rests = self.copied.is_none_or(|copied| copied + COPYING <= self.frame);
+        let rooms = self.arrays.each_ref().map(|array| array.room);
+        let is_heavy = |array: usize| alone && u64::from(rooms[array]) * bytes(SIZES[array % SIZES.len()], self.bc7) > HEAVY;
+        let is_heavy: [bool; TEXTURE_ARRAYS] = std::array::from_fn(is_heavy);
+        let lacks_room = |place: Place| u32::from(place.layer()) >= rooms[place.array()];
+        let mut copying: Option<usize> = None;
+        let mut repainted = [false; TEXTURE_ARRAYS];
+        let (entries, freed, sharper, frame) = (&mut self.entries, &mut self.freed, &mut self.sharper, self.frame);
         self.loading.retain(|Loading { id, size, item, result, bytes }| {
             if sent > 0 && sent + bytes > BYTES_A_FRAME {
+                return true;
+            }
+            let coming = entries.get(id).and_then(|entry| entry.coming).filter(|place| place.size() == *size);
+            let grows = coming.filter(|place| is_heavy[place.array()] && lacks_room(*place)).map(Place::array);
+            if grows.is_some_and(|array| !rests || copying.is_some_and(|other| other != array)) {
                 return true;
             }
             // In this order: a job that has ended has left its result, unless it panicked.
@@ -367,9 +397,15 @@ impl TextureSet {
             let Some(place) = entry.coming.take_if(|place| place.size() == *size) else { return false };
             match result {
                 Ok(texture) => {
-                    sent += bytes;
+                    sent += *bytes;
+                    copying = copying.or(grows);
                     into.push((place.0, Arc::new(texture)));
-                    freed.extend(entry.place.replace(place).map(|old| (frame, old)));
+                    let old = entry.place.replace(place);
+                    let levels = old.map_or(0, |old| place.size().saturating_sub(old.size()));
+                    if levels > 0 {
+                        sharper.push((place.0, levels as u8));
+                    }
+                    freed.extend(old.map(|old| (frame, old)));
                     (entry.failure, entry.version, changed) = (None, version, true);
                 }
                 Err(failure) => {
@@ -386,6 +422,7 @@ impl TextureSet {
             }
             if let (Some(place), Some(picture)) = (entry.place, &entry.painted) {
                 into.push((place.0, picture.clone()));
+                repainted[place.array()] |= lacks_room(place);
             }
         }
         if changed {
@@ -393,9 +430,33 @@ impl TextureSet {
         }
         self.load_next();
         for (number, array) in self.arrays.iter_mut().enumerate() {
-            array.room = array.wanted(number % SIZES.len(), self.most_layers);
+            let wanted = array.wanted(number % SIZES.len(), self.most_layers);
+            // Nothing is copied into an array that goes. What is painted is on its way already.
+            if is_heavy[number] && wanted > 0 && wanted != array.room && !repainted[number] {
+                let may_shrink = || wanted < array.room && rests && copying.is_none();
+                if copying != Some(number) && !may_shrink() {
+                    continue;
+                }
+                copying = Some(number);
+            }
+            array.room = wanted;
+        }
+        if copying.is_some() {
+            self.copied = Some(self.frame);
         }
         changed
+    }
+
+    /// Handles that the last [`collect`](Self::collect) handed over in place of a smaller size, and by how many levels.
+    pub fn sharper(&self) -> &[(u16, u8)] {
+        &self.sharper
+    }
+
+    /// Bytes in main memory that are on their way to the renderer, and those of painted pictures.
+    pub fn on_the_way(&self) -> u64 {
+        let painted = self.entries.values().filter_map(|entry| entry.painted.as_ref());
+        let painted = painted.flat_map(|picture| &picture.mips).map(|mip| mip.len() as u64).sum::<u64>();
+        self.loading.iter().map(|loading| loading.bytes).sum::<u64>() + painted
     }
 
     /// Loads everything again, for a renderer that lost its textures together with its device. Handles are 0 in
@@ -470,7 +531,8 @@ impl TextureSet {
         let mut changes = vec![];
         let mut on_the_way = 0;
         for (id, entry) in &mut self.entries {
-            let wanted = fits(std::mem::take(&mut entry.seen) / coarser, entry.most);
+            entry.saw = std::mem::take(&mut entry.seen);
+            let wanted = fits(entry.saw / coarser, entry.most);
             on_the_way += usize::from(entry.coming.is_some());
             let Some(place) = entry.place.filter(|_| entry.painted.is_none()) else { continue };
             if wanted >= place.size() {
@@ -510,6 +572,12 @@ impl TextureSet {
                 self.waiting.push_back(id);
             }
         }
+        // What isn't there at all comes first, and of that what is seen largest.
+        let rank = |id: &CookId| self.entries.get(id).map_or((false, 0.0), |entry| (entry.is_awaited(), entry.saw));
+        self.waiting.make_contiguous().sort_by(|a, b| {
+            let (a, b) = (rank(a), rank(b));
+            b.0.cmp(&a.0).then(b.1.total_cmp(&a.1))
+        });
         self.load_next();
     }
 

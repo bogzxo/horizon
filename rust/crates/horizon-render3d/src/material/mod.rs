@@ -289,6 +289,16 @@ impl Material {
         errors
     }
 
+    /// Takes in `RenderWorld3D::sharper` once a frame, after [`upload`](Self::upload).
+    pub fn ease(&mut self, gpu: &Gpu, sharper: &[(u16, u8)]) {
+        self.arrays.ease(gpu, sharper);
+    }
+
+    /// Whether a texture is still getting sharp.
+    pub fn is_easing(&self) -> bool {
+        self.arrays.is_easing()
+    }
+
     /// Takes in `RenderWorld3D::texture_layers`, before [`upload`](Self::upload).
     pub fn expect(&mut self, layers: [u16; TEXTURE_ARRAYS]) {
         self.arrays.expect(layers);

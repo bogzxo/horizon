@@ -14,12 +14,15 @@ use crate::core::threading::WorkScheduler;
 use crate::core::Stopwatch;
 use crate::graphics::GraphicsDevice;
 use crate::render3d::grass::GrassField;
+use crate::render3d::memory::CardMemory;
 use crate::render3d::nanite::gpu::{GpuEnvironment, GpuLight, GpuMaterial};
 use crate::render3d::wind::Wind;
 use crate::render3d::{
     Caps3D, DebugView, GpuLayers, LightStore, PageJobs, PickAnswer, PickTicket, Render3D, RenderWorld3D, Settings3D,
     Stats3D, View3D,
 };
+
+use super::held::{Held, Listed};
 
 /// What the renderer tells the extraction.
 #[derive(Default)]
@@ -39,6 +42,18 @@ pub(super) struct Link {
     /// Whether the scene goes without a picture until the renderer is made.
     patient: AtomicBool,
     talk: Mutex<Talk>,
+    /// Whether the renderer wants to log what the extraction holds, and the answer.
+    asks_held: AtomicBool,
+    held: Mutex<Held>,
+}
+
+impl Link {
+    /// Calls `held` only if somebody asked since the last time.
+    pub fn tell_held(&self, held: impl FnOnce() -> Held) {
+        if self.asks_held.swap(false, Ordering::AcqRel) {
+            *self.held.lock().unwrap_or_else(PoisonError::into_inner) = held();
+        }
+    }
 }
 
 /// What a scene without a renderer of its own asks for, and is told. Locked for moments only.
@@ -256,20 +271,34 @@ pub struct SceneRenderer3D {
 
 /// Logs what the graphics card holds for the program whenever it changes, with `HORIZON_LOG_MEMORY=1`. Windows
 /// counts it as private memory of the program too, so whoever looks for main memory has to take it off.
+/// `HORIZON_LOG_MEMORY=2` also lists what it is made of, on the card and in main memory.
 struct CardLog {
     device: wgpu::Device,
     asked: Stopwatch,
     held: u64,
+    lists: bool,
+    /// When the last list was written, and what was in use then.
+    listed: Option<(Stopwatch, u64)>,
 }
+
+/// Seconds between two lists at least. One is written when what is in use is another by a twentieth.
+const LIST_EVERY: f32 = 5.0;
 
 impl CardLog {
     fn on(device: &GraphicsDevice) -> Option<Self> {
-        let wanted = std::env::var("HORIZON_LOG_MEMORY").is_ok_and(|value| !value.is_empty() && value != "0");
-        wanted.then(|| Self { device: device.device.clone(), asked: Stopwatch::start(), held: 0 })
+        let value = std::env::var("HORIZON_LOG_MEMORY").unwrap_or_default();
+        let wanted = !value.is_empty() && value != "0";
+        wanted.then(|| Self {
+            device: device.device.clone(),
+            asked: Stopwatch::start(),
+            held: 0,
+            lists: value == "2",
+            listed: None,
+        })
     }
 
     /// At most five times a second, because the answer lists every buffer and texture.
-    fn frame(&mut self) {
+    fn frame(&mut self, link: &Link, render: &Render3D) {
         if self.held != 0 && self.asked.elapsed() < 0.2 {
             return;
         }
@@ -278,6 +307,19 @@ impl CardLog {
         if std::mem::replace(&mut self.held, report.total_reserved_bytes) != report.total_reserved_bytes {
             let used = report.total_allocated_bytes >> 20;
             crate::core::log_info!("[Memory] the graphics card holds {} MiB, {used} of them in use.", report.total_reserved_bytes >> 20);
+        }
+        if self.lists {
+            // The answer comes with the next frame, so the first list may have nothing of the scene yet.
+            link.asks_held.store(true, Ordering::Release);
+        }
+        let differs = |last: u64| report.total_allocated_bytes.abs_diff(last) > last / 20;
+        if self.lists && self.listed.as_ref().is_none_or(|(since, last)| since.elapsed() > LIST_EVERY && differs(*last)) {
+            let mut kinds = link.held.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            kinds.extend(render.holds());
+            if let Some(card) = CardMemory::of(&self.device) {
+                self.listed = Some((Stopwatch::start(), card.used()));
+                crate::core::log_info!("[Memory] what the program holds:\n{}", Listed { kinds, card });
+            }
         }
     }
 }
@@ -500,7 +542,7 @@ impl SceneRenderer3D {
     /// [`layers`](Self::layers) is drawn.
     pub fn draw(&mut self, encoder: &mut wgpu::CommandEncoder, frame: &WorldFrame3D) {
         if let Some(card) = &mut self.card {
-            card.frame();
+            card.frame(&frame.link, &self.render);
         }
         if frame.views.is_empty() {
             return self.rest();
@@ -535,7 +577,7 @@ impl SceneRenderer3D {
         let stats = self.render.stats();
         // Pages on their way over the network aren't among the reads.
         let coming = cfg!(target_arch = "wasm32") && stats.pages_missing > 0;
-        let unfinished = coming || stats.light_probes_left > 0 || self.render.is_making();
+        let unfinished = coming || stats.light_probes_left > 0 || self.render.is_making() || self.render.is_easing();
         if changed || !same || unfinished || self.reads.load(Ordering::Acquire) > 0 {
             (self.quiet, self.since) = (0, Stopwatch::start());
         } else {
