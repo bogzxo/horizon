@@ -41,6 +41,7 @@ const WATCHED_KEYS: &[Key] = &[
     Key::Enter,
     Key::C,
     Key::V,
+    Key::Escape,
 ];
 
 /// Parses `actions: [move_x, jump, ...]` from a `project.hor` manifest.
@@ -235,6 +236,10 @@ impl InputBinder {
                     let h = any_held(&[Key::Tab, Key::T], &[]);
                     let p = any_pressed(&[Key::Tab, Key::T], &[]);
                     (f32::from(u8::from(h)), h, p)
+                }
+                "quit" => {
+                    let h = any_held(&[Key::Escape], &[]);
+                    (f32::from(u8::from(h)), h, any_pressed(&[Key::Escape], &[]))
                 }
                 "render_toggle" | "pipeline_toggle" => {
                     let h = any_held(&[Key::P], &[]);
