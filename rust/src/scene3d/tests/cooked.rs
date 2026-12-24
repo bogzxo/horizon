@@ -390,10 +390,13 @@ fn the_next_scene_goes_on_with_what_is_on_the_card() {
             let frame = stage.frame();
             *sent += frame.textures.len();
             renderer.draw(&frame);
+            // What isn't there yet has no materials either.
+            if frame.instances.iter().any(|i| i.flags & INSTANCE_VISIBLE == 0) {
+                return false;
+            }
             let material = |i: &GpuInstance| frame.instance_materials[i.material_base as usize] as usize;
             maps = frame.instances.iter().map(|i| frame.materials[material(i)].base_color_map as u16).collect();
-            let visible = frame.instances.iter().all(|i| i.flags & INSTANCE_VISIBLE != 0);
-            visible && !stage.extractor.is_loading() && maps.iter().all(|map| *map != 0)
+            !stage.extractor.is_loading() && maps.iter().all(|map| *map != 0)
         });
         let looks = maps.iter().map(|map| renderer.textures[map].mips.last().unwrap().clone()).collect::<Vec<_>>();
         (looks, renderer.meshes.values().next().unwrap().clone())
