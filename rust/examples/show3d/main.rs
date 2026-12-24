@@ -1,6 +1,6 @@
 //! Draws fixed views of a 3D project to PNG files and says what they cost.
 //!
-//! `show3d <project folder> <folder for the pictures> [vulkan] [show=show.json] [only=<camera, light or light_camera>] [size=2560x1440] [samples=16]`
+//! `show3d <project folder> <folder for the pictures> [vulkan] [show=show.json] [only=<camera, light or light_camera, several with commas>] [size=2560x1440] [samples=16]`
 //!
 //! The light of the light probes is kept in the project's cache, as in a game, and a start that is stopped or doesn't get to the
 //! end of it leaves what it has for the next one. `anew` finds it from nothing and keeps none, to see how long it takes.
@@ -188,7 +188,7 @@ fn main() -> Outcome<()> {
     let mut stage = Stage::new(options.vulkan, &options.project, &show, options.anew)?;
     println!("{}: ready after {:.1} s", stage.name, start.elapsed().as_secs_f32());
     println!("{} triangles in all shapes, {} lamps", stage.shape_triangles(), show.lamps.len());
-    let wanted = |name: &str| options.only.as_ref().is_none_or(|only| only == name);
+    let wanted = |name: &str| options.only.as_ref().is_none_or(|only| only.split(',').any(|one| one == name));
     if options.walk {
         for light in show.lights.iter().filter(|light| wanted(&light.name)) {
             match (&options.shifting, &trials) {
