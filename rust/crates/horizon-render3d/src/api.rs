@@ -506,10 +506,23 @@ pub trait PageJobs: Send + Sync {
 /// Keeps the light of light probes between two runs, also while it isn't finished. Each volume has a name of its own, which
 /// changes with the volume and with the light that reaches it. A game keeps it on the disk.
 pub trait LightStore: Send + Sync {
-    /// What was saved under this name, if anything was. Called on the render thread.
-    fn load(&self, name: &[u8]) -> Option<Vec<u8>>;
+    /// What was saved under this name. Called on the render thread, and in every frame again while the light is on its way.
+    fn load(&self, name: &[u8]) -> KeptLight;
     /// Takes the place of what had this name. Called on any thread.
     fn save(&self, name: &[u8], light: Vec<u8>);
+    /// Whether it keeps what is saved. If not, nothing is read back from the card for it.
+    fn saves(&self) -> bool {
+        true
+    }
+}
+
+/// The answer of a [`LightStore`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum KeptLight {
+    There(Vec<u8>),
+    /// A browser is still fetching it.
+    OnItsWay,
+    Missing,
 }
 
 impl PageJobs for Arc<WorkScheduler> {

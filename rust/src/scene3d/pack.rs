@@ -11,7 +11,7 @@ use super::cuts::{Role, role};
 use super::extract::{Extractor3D, component};
 use crate::assets2d::{Assets2D, PrefabOverrides, Registry, SceneAssets, project_layers};
 use crate::assets3d::light::LightCache;
-use crate::assets3d::packed::{PACKED_INDEX, PackedIndex};
+use crate::assets3d::packed::{PACKED_INDEX, PackedIndex, PackedLight};
 use crate::assets3d::{
     AssetPath, CACHE_DIRECTORY, CookService, CookState, CookTicket, HAS_BC7, MeshSource, TextureFile, TextureKind,
     TextureSource,
@@ -117,9 +117,15 @@ pub fn cook_game(
     let root = service.root().to_owned();
     let wanted = read_documents(&root, documents, &mut game.problems);
     // Without it every player would wait some minutes for the light. A volume whose light nobody has seen yet has no file.
-    for file in wanted.light.iter().filter_map(|name| LightCache::new(&root).found(name)) {
-        let name = file.file_name().unwrap_or_default().to_string_lossy();
-        game.files.insert(format!("{CACHE_DIRECTORY}/{name}"), file.clone());
+    let mut index = PackedIndex::new();
+    for name in &wanted.light {
+        let Some(path) = LightCache::new(&root).found(name) else { continue };
+        let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        // Two scenes may have the same room.
+        if game.files.insert(format!("{CACHE_DIRECTORY}/{file}"), path.clone()).is_none() {
+            let size = path.metadata().map_or(0, |about| about.len());
+            index.add_light(PackedLight { name: name.clone(), file, size });
+        }
     }
     let models = wanted.models.into_iter().map(|(path, plant)| (MeshSource::File(path), plant));
     let meshes: Vec<(MeshSource, Option<PlantSway>, CookTicket)> = models
@@ -135,7 +141,6 @@ pub fn cook_game(
         .map(|(source, kind)| (service.request_texture(source.clone(), kind), source, kind))
         .collect();
 
-    let mut index = PackedIndex::new();
     let mut pictures: BTreeMap<String, TextureFile> = BTreeMap::new();
     let mut keep = |texture: &TextureFile| _ = pictures.insert(texture.id.to_string(), texture.clone());
     // The pictures get their last form at the end, which counts as one more for each step here.
@@ -282,7 +287,7 @@ mod tests {
     use crate::core::threading::WorkScheduler;
     use crate::render3d::nanite::PlantKind;
     use crate::render3d::nanite::gpu::CLUSTER_SWAYS;
-    use crate::render3d::LightStore;
+    use crate::render3d::{KeptLight, LightStore};
 
     const SCENE: &str = r#"scene 3d
 entity Hall {
@@ -359,7 +364,11 @@ entity Hall {
         crate::assets3d::ship(player.path(), &file, places);
         let mut service = CookService::new(player.path(), WorkScheduler::new(2));
         let kept = service.light().unwrap();
-        assert_eq!([0, 1].map(|at| kept.load(&light[at])), [Some(vec![7]), None]);
+        assert_eq!([0, 1].map(|at| kept.load(&light[at])), [KeptLight::There(vec![7]), KeptLight::Missing]);
+        let list = PackedIndex::parse(&game.index.1);
+        let [there] = list.light() else { panic!("one light, not {}", list.light().len()) };
+        let path = &game.files[&format!("{CACHE_DIRECTORY}/{}", there.file)];
+        assert_eq!((&there.name, there.size), (&light[0], path.metadata().unwrap().len()));
         let chair = AssetPath::new("models/chair.obj");
         let mesh = service.request(MeshSource::File(chair.clone()), CookOptions::default());
         let mesh = wait(|| service.state(mesh), &mut || true).unwrap().unwrap();

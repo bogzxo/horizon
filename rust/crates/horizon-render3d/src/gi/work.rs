@@ -18,7 +18,7 @@ use crate::capture::{Capture, FACES, NEAR, Studio};
 use crate::frame::Passes;
 use crate::resources::{Gpu, SceneResources, storage_buffer, uniform_buffer};
 use crate::sky::bind;
-use crate::{LightProbeVolume, RenderWorld3D};
+use crate::{KeptLight, LightProbeVolume, RenderWorld3D};
 
 /// Times a probe is drawn at least after something changed. Each one takes the light one bounce further.
 const ROUNDS: u8 = 4;
@@ -263,6 +263,8 @@ struct Book {
     before: Option<Vec<Known>>,
     /// All of its probes had found their places. Some of them may look for another one since, because of something new.
     stood: bool,
+    /// The file is on its way. Holds whether only finished light helps.
+    comes: Option<bool>,
 }
 
 /// What may have changed for a probe.
@@ -419,6 +421,7 @@ impl Work {
             self.end_round(gpu, passes);
         }
         self.look_for_changes(passes, gpu, world);
+        let is_coming = self.take_files(passes, gpu);
         let starting = self.fade(passes);
 
         let faces = world.views.iter().map(|view| view.settings.light_probe_faces).max().unwrap_or(0);
@@ -426,6 +429,10 @@ impl Work {
         (self.faces, self.rests) = (0, faces == 0 || world.views.len() >= SUN_CAMERAS);
         // A mesh that isn't there yet would let the sky in.
         if passes.stream.is_waiting() || self.rests || self.calm < CALM {
+            return;
+        }
+        // Whatever is drawn now would be thrown away. What is lit already stays as it is.
+        if is_coming {
             return;
         }
         self.compare(passes, world);
@@ -539,7 +546,9 @@ impl Work {
         let mut added = kept.contains(&true).then_some(self.added);
         for number in (0..kept.len()).filter(|&number| !kept[number]) {
             self.books[number].name = self.name(passes, world, number);
-            let kept = self.load(passes, gpu, number, false).unwrap_or(0);
+            let kept = self.load(passes, gpu, number, false);
+            // One that is on its way says it when it comes.
+            let kept = if self.books[number].comes.is_some() { u32::MAX } else { kept.unwrap_or(0) };
             added = Some(added.map_or(kept, |added| added.min(kept)));
         }
         self.added = added.unwrap_or(0);
@@ -582,7 +591,15 @@ impl Work {
         let (Some((store, _)), Some(field)) = (&passes.gi.store, &mut passes.gi.field) else { return None };
         let [first, count] = [field.grids[number].first, field.grids[number].len()];
         let book = &mut self.books[number];
-        let kept = store.load(&book.name).and_then(|file| keep::load(gpu, field, [first, count], &file, finished))?;
+        book.comes = None;
+        let kept = match store.load(&book.name) {
+            KeptLight::There(file) => keep::load(gpu, field, [first, count], &file, finished)?,
+            KeptLight::OnItsWay => {
+                book.comes = Some(finished);
+                return None;
+            }
+            KeptLight::Missing => return None,
+        };
         let own = first as usize..(first + count) as usize;
         for (index, progress) in own.clone().zip(&kept.probes) {
             self.probes[index] = Probe::at_progress(number as u16, progress);
@@ -602,6 +619,22 @@ impl Work {
         (book.new, book.before) = (!kept.finished, Some(kept.things));
         book.stood = self.probes[own].iter().all(|probe| !probe.looks);
         Some(kept.added)
+    }
+
+    /// Asks again for the files that are on their way, and takes those that have come. Says whether there are others left.
+    fn take_files(&mut self, passes: &mut Passes, gpu: &Gpu) -> bool {
+        let mut is_coming = false;
+        for number in 0..self.books.len() {
+            let Some(finished) = self.books[number].comes else { continue };
+            let kept = self.load(passes, gpu, number, finished);
+            if self.books[number].comes.is_some() {
+                is_coming = true;
+            } else {
+                self.added = self.added.min(kept.unwrap_or(0));
+                self.looking = self.probes.iter().any(|probe| probe.looks);
+            }
+        }
+        is_coming
     }
 
     /// A model came to the scene. The volumes whose probes stand in their places keep them, and only those that see something new
@@ -636,12 +669,16 @@ impl Work {
 
     /// Whether unfinished light has to be written now.
     fn is_due(&self, passes: &Passes) -> bool {
-        self.unsaved >= passes.gi.piece && self.saving.is_none() && passes.gi.store.is_some()
+        let saves = passes.gi.store.as_ref().is_some_and(|(store, _)| store.saves());
+        self.unsaved >= passes.gi.piece && self.saving.is_none() && saves
     }
 
     /// Keeps the light when all of it is finished and new, and from time to time before.
     fn save(&mut self, passes: &Passes, gpu: &Gpu, world: &RenderWorld3D) {
         let (Some((store, jobs)), Some(field)) = (&passes.gi.store, &passes.gi.field) else { return };
+        if !store.saves() {
+            return;
+        }
         if let Some(saving) = &mut self.saving {
             if saving.finish(store, jobs) {
                 self.saving = None;
@@ -1005,6 +1042,12 @@ impl Work {
             self.seen.lights.clone_from(&world.lights);
         }
         self.look |= other_light;
+        if other_light {
+            // A file that is on its way is about the light of before.
+            for book in self.books.iter_mut().filter(|book| book.comes.is_some()) {
+                (book.comes, self.added) = (None, 0);
+            }
+        }
         if new_meshes {
             self.new_model(passes);
         }

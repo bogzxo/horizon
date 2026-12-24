@@ -115,12 +115,10 @@ impl CookService {
         &self.queue.work
     }
 
-    /// Keeps the finished light of light probes beside the cooked meshes. There is no such place in the browser.
+    /// Keeps the finished light of light probes beside the cooked meshes. In a browser it only has what the game was
+    /// published with.
     pub fn light(&self) -> Option<Arc<dyn LightStore>> {
-        #[cfg(target_arch = "wasm32")]
-        return None;
-        #[cfg(not(target_arch = "wasm32"))]
-        Some(Arc::new(super::light::LightCache::new(self.root())))
+        self.kitchen.light()
     }
 
     pub fn stats(&self) -> CookStats {

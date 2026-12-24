@@ -15,7 +15,7 @@ const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'applic
 
 /// What the page has fetched, and how much of that in parts of files.
 const asked = { requests: 0, parts: 0, bytes: 0 };
-/// With HORIZON_DAMAGE the first answer for each part of a mesh or a texture has a wrong bit. These have been sent.
+/// With HORIZON_DAMAGE the first answer for each part of a mesh, a texture or finished light has a wrong bit. These have been sent.
 const damaged = new Set();
 const server = http.createServer((request, response) => {
     const file = path.join(root, decodeURIComponent(new URL(request.url, 'http://localhost').pathname));
@@ -44,7 +44,7 @@ const server = http.createServer((request, response) => {
     asked.bytes += end + 1 - start;
     response.writeHead(206, { ...type, 'Content-Range': `bytes ${start}-${end}/${size}`, 'Content-Length': end + 1 - start });
     const part = `${file} ${start}`;
-    if (process.env.HORIZON_DAMAGE && /\.(hmesh|bc7|bc5|bc6h|bc4)$/.test(file) && !damaged.has(part)) {
+    if (process.env.HORIZON_DAMAGE && /\.(hmesh|hlight|bc7|bc5|bc6h|bc4)$/.test(file) && !damaged.has(part)) {
         damaged.add(part);
         const bytes = Buffer.alloc(end + 1 - start);
         const open = fs.openSync(file);

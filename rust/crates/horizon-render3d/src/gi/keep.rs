@@ -124,6 +124,34 @@ pub fn name(volume: &LightProbeVolume, environment: &GpuEnvironment, lights: &[G
     name
 }
 
+/// How far apart the light of two names is, 0 for the same. `None` if it is other light. Not every system has the same sine, so
+/// the last bits of a sun's direction may be others in a browser than on the PC that published the game.
+pub fn distance(a: &[u8], b: &[u8]) -> Option<f32> {
+    /// Of 1, and of a larger number of itself.
+    const NEAR: f32 = 1e-4;
+    let mut largest = 0.0f32;
+    if a.len() != b.len() {
+        return None;
+    }
+    let words = |name: &[u8]| name.chunks_exact(4).map(|word| f32::from_le_bytes([word[0], word[1], word[2], word[3]])).collect::<Vec<_>>();
+    for (a, b) in words(a).into_iter().zip(words(b)) {
+        if a.to_bits() == b.to_bits() {
+            continue;
+        }
+        // The version, the kinds and the flags are whole numbers. As floats they would be so small that no length or colour is.
+        if a.is_subnormal() || b.is_subnormal() {
+            return None;
+        }
+        let apart = (a - b).abs() / a.abs().max(1.0);
+        // Also if one is no number.
+        if !(apart <= NEAR) {
+            return None;
+        }
+        largest = largest.max(apart);
+    }
+    Some(largest)
+}
+
 /// Mixes bytes into a number. Two of them with other starts are enough to tell scenes apart, nobody forges any.
 pub fn mixed(start: u64, bytes: &[u8]) -> u64 {
     let mut sum = start;
@@ -332,6 +360,37 @@ mod tests {
         assert_ne!(first, name(&volume, &noon, &[lamp(6.9)]));
         assert_eq!(first, name(&volume, &noon, &[lamp(7.1)]));
         assert_ne!(name(&volume, &noon, &[lamp(3.0)]), name(&volume, &noon, &[lamp(3.5)]));
+    }
+
+    #[test]
+    fn a_name_from_another_system_is_the_same_light() {
+        let volume = LightProbeVolume {
+            entity: 3,
+            position: Vec3::ONE,
+            rotation: glam::Quat::from_rotation_y(0.3),
+            half_extent: Vec3::ONE,
+            spacing: 1.0,
+            blend: 0.5,
+            priority: 0,
+        };
+        let lamp = GpuLight { position: [1.0; 3], range: 4.0, color: [5e4, 100.0, 0.0], ..Zeroable::zeroed() };
+        let sun = GpuEnvironment { sun_direction: [0.6, -0.8, 0.0], ..Default::default() };
+        let of = |sun: &GpuEnvironment, lamps: &[GpuLight]| name(&volume, sun, lamps);
+        let first = of(&sun, &[lamp]);
+        assert_eq!(distance(&first, &first), Some(0.0));
+        let near = |apart: f32| of(&GpuEnvironment { sun_direction: [0.6 + apart, -0.8, 0.0], ..sun }, &[lamp]);
+        let bit = distance(&first, &near(1e-7)).unwrap();
+        assert!(bit > 0.0 && bit < 1e-6);
+        // Large numbers have larger last bits.
+        assert!(distance(&first, &of(&sun, &[GpuLight { color: [5e4 + 0.5, 100.0, -0.0], ..lamp }])).is_some());
+        assert_eq!(distance(&first, &near(1e-3)), None);
+        assert_eq!(distance(&first, &near(f32::NAN)), None);
+        assert_eq!(distance(&first, &of(&sun, &[])), None);
+        assert_eq!(distance(&first, &of(&sun, &[GpuLight { kind: lamp.kind + 1, ..lamp }])), None);
+        assert_eq!(distance(&first, &of(&GpuEnvironment { flags: sun.flags ^ 1, ..sun }, &[lamp])), None);
+        let all = [near(1e-3), near(5e-6), near(-1e-7), first[4..].to_vec()];
+        assert_eq!(super::super::nearest_light(&first, all.iter().map(Vec::as_slice)), Some(2));
+        assert_eq!(super::super::nearest_light(&first, [&all[0][..]]), None);
     }
 
     #[test]

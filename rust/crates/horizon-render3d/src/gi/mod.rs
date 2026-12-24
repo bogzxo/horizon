@@ -216,6 +216,12 @@ pub fn light_names(world: &RenderWorld3D) -> Vec<Vec<u8>> {
     grids.iter().map(|grid| keep::name(&grid.volume, &environment, &world.lights)).collect()
 }
 
+/// The one of `names` whose light is the same as that of `wanted`, or so near that nobody sees the difference.
+pub fn nearest_light<'a>(wanted: &[u8], names: impl IntoIterator<Item = &'a [u8]>) -> Option<usize> {
+    let near = names.into_iter().enumerate().filter_map(|(at, name)| Some((at, keep::distance(wanted, name)?)));
+    near.min_by(|(_, a), (_, b)| a.total_cmp(b)).map(|(at, _)| at)
+}
+
 /// Whether any view of a world wants light from probes.
 fn is_wanted(world: &RenderWorld3D) -> bool {
     !world.light_probes.is_empty()

@@ -9,9 +9,10 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use serde::{Deserialize, Serialize};
 
-use super::cache::{self, Digests, RECORD, digest, file_failure, mark_used, opened, remove_unused, sealed};
+use super::cache::{self, Digests, RECORD, digest, file_failure, mark_used, remove_unused, sealed};
 use super::flatten::flatten;
-use super::key::{BC5, BC7, Key};
+use super::key::{BC5, BC7, Key, opened};
+use super::light::LightCache;
 use super::packed::{PackedIndex, PackedTexture, tell_of_wind};
 use super::service::{CookStats, Lanes, Live, locked};
 use super::texture::{self, TextureFile, TextureKind, TextureSource};
@@ -19,6 +20,7 @@ use super::shipped::{self, open_mesh};
 use super::{AssetPath, CACHE_DIRECTORY, CookFailure, CookId, CookedMesh, Keep, Mender, MeshSource, SHARED_CACHE};
 use crate::blockout3d::shape;
 use crate::desktop::PlatformPaths;
+use crate::render3d::LightStore;
 use crate::render3d::nanite::mesh3d::TriMesh;
 use crate::render3d::nanite::mesh3d::import::{
     self, FolderFiles, ImportError, ImportFiles, ImportedImage, ImportedMaterial, ModelOutline, OpenModel,
@@ -241,6 +243,10 @@ impl Kitchen {
     pub fn changed(&self) {
         self.changes.fetch_add(1, Ordering::AcqRel);
         self.digests.forget();
+    }
+
+    pub fn light(&self) -> Option<Arc<dyn LightStore>> {
+        Some(Arc::new(LightCache::with(self.root(), self.packed.light().to_vec())))
     }
 
     /// Removes what nobody has used for a long time. Returns how many files that were.

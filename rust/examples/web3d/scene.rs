@@ -41,6 +41,8 @@ pub struct SceneStage {
     work: Arc<WorkScheduler>,
     frame: u32,
     quiet: u32,
+    /// Images of the room around a light probe that were drawn. None if the game came with finished light.
+    probe_faces: u32,
     #[cfg(feature = "scripting")]
     game: Option<play::Game>,
 }
@@ -186,6 +188,7 @@ impl SceneStage {
             work,
             frame: 0,
             quiet: 0,
+            probe_faces: 0,
             #[cfg(feature = "scripting")]
             game,
         })
@@ -218,6 +221,7 @@ impl Shown for SceneStage {
         }
         self.gpu.submit(encoder);
         self.frame += 1;
+        self.probe_faces += self.renderer.render().stats().light_probe_faces;
         #[cfg(feature = "scripting")]
         let moves = self.game.as_ref().is_some_and(|game| !game.is_over());
         #[cfg(not(feature = "scripting"))]
@@ -240,9 +244,10 @@ impl Shown for SceneStage {
         #[cfg(not(feature = "scripting"))]
         let game = None::<String>;
         format!(
-            "{} frame {}, loading {}, sharpening {}, another frame {}, {:?}",
+            "{} frame {}, probe faces {}, loading {}, sharpening {}, another frame {}, {:?}",
             game.unwrap_or_default(),
             self.frame,
+            self.probe_faces,
             self.extractor.is_loading(),
             self.extractor.is_sharpening(),
             self.renderer.wants_frame(),
@@ -293,6 +298,36 @@ entity Ball {
 entity Step { at: (1.9, 0.25, 0.6), PrototypeBlock3D block { shape: box, size: (1.6, 0.5, 1.2) } }
 "#;
 
+    /// A room with a window and a lamp, whose light goes from wall to wall. Everything is turned, because a browser has another
+    /// sine and has to find the finished light all the same.
+    const ROOM: &str = r#"scene 3d
+
+entity World {
+    WorldEnvironment3D environment { sky: atmosphere, gi: probes, exposure: manual, exposure_ev100: 9 },
+}
+entity Sun {
+    rotation: (-33.7, 152.3, 0),
+    DirectionalLight3D light { illuminance: 90000 },
+}
+entity House {
+    rotation: (0, 17.3, 0),
+    entity Eye { at: (1.7, 1.5, 1.6), rotation: (-8, 43, 0), Camera3D camera { fov: 70 } },
+    entity Floor { at: (0, -0.1, 0), PrototypeBlock3D block { shape: box, size: (5.4, 0.2, 4.4) } },
+    entity Ceiling { at: (0, 2.7, 0), PrototypeBlock3D block { shape: box, size: (5.4, 0.2, 4.4) } },
+    entity Left { at: (-2.6, 1.3, 0), PrototypeBlock3D block { shape: box, size: (0.2, 2.6, 4), material: "orange" } },
+    entity Right { at: (2.6, 1.3, 0), PrototypeBlock3D block { shape: box, size: (0.2, 2.6, 4) } },
+    entity Front { at: (0, 1.3, 2.1), PrototypeBlock3D block { shape: box, size: (5.4, 2.6, 0.2) } },
+    entity Back {
+        at: (0, 1.3, -2.1),
+        PrototypeBlock3D block { shape: box, size: (5.4, 2.6, 0.2) },
+        entity Window { at: (0.6, 0.2, 0), PrototypeBlock3D block { size: (1.6, 1.2, 1), csg: subtract } },
+    },
+    entity Box { at: (-1.2, 0.4, -0.7), rotation: (0, 28.4, 0), PrototypeBlock3D block { shape: box, size: (0.8, 0.8, 0.8) } },
+    entity Lamp { at: (-1.6, 2, 1.1), OmniLight3D light { range: 8, intensity: 300 } },
+    entity Probes { at: (0, 1.3, 0), LightProbeVolume3D probes { size: (5, 2.6, 4) } },
+}
+"#;
+
     /// Six crates and a ball that fall into a yard, where a beam turns that a script moves. It also pushes the ball.
     const YARD: &str = r#"scene 3d
 
@@ -333,6 +368,7 @@ entity F { at: (1.7, 4.4, -1.6), RigidBody3D body {}, PrototypeBlock3D block { s
         fs::create_dir_all(project.join("scenes"))?;
         fs::create_dir_all(project.join("models"))?;
         fs::write(project.join("scenes/Hall.scene.hor"), HALL)?;
+        fs::write(project.join("scenes/Room.scene.hor"), ROOM)?;
         fs::create_dir_all(project.join("scripts"))?;
         fs::write(project.join("scenes/Yard.scene.hor"), YARD)?;
         fs::write(project.join("scripts/Beam.hor"), BEAM)?;
