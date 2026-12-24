@@ -7,7 +7,7 @@ use crate::LightProbeVolume;
 
 /// Volumes a view can ask, as gi.wgsl knows it.
 pub const MOST_VOLUMES: usize = 16;
-/// Probes of all volumes together. Each takes 4 kB, of which three quarters are its light.
+/// Probes of all volumes together. They take 33 MB.
 pub const MOST_PROBES: u32 = 32_768;
 
 /// `ProbeVolume` in gi.wgsl.
@@ -38,10 +38,6 @@ pub struct GpuVolumes {
     pub ambient: [f32; 3],
     /// 1 for a frame that follows the one before it and may use its light.
     pub goes_on: f32,
-    /// See `far` in volumes.wgsl.
-    pub far: [f32; 4],
-    /// A bit for each lamp that the probes have.
-    pub given: [[u32; 4]; 8],
     volumes: [GpuVolume; MOST_VOLUMES],
 }
 

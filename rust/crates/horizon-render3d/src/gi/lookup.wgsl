@@ -47,8 +47,6 @@ fn surface_at(pixel: vec2<u32>) -> Surface {
 fn light_of(pixel: vec2<u32>, s: Surface) -> vec4<f32> {
     let p = s.p;
     let n = s.n;
-    // Lighting multiplies all that is found here with the strength of the probes' light.
-    lamps_part = far_part(p) * probe_volumes.far.w;
     // The way that is most open, as lighting takes it for the sky.
     let closed = textureSampleLevel(occlusion_map, probe_sampler, (vec2<f32>(pixel) + 0.5) * view.viewport.zw, 0.0);
     let bent = select(normalize(n + closed.xyz), n, closed.a == 0.0);

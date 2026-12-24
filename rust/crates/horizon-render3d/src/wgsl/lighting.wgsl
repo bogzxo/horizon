@@ -1,6 +1,6 @@
 // lighting.wgsl: deferred lighting (plan section 7.1). One triangle covers the view and adds to the emissive light that
 // is in the HDR image already, so nothing has to read and write that image at once. The depth test leaves out the sky.
-// Put it after common.wgsl, types.wgsl, volumes.wgsl, shadow.wgsl, froxels.wgsl, brdf.wgsl and the sky's light.wgsl and kind.wgsl.
+// Put it after common.wgsl, types.wgsl, shadow.wgsl, froxels.wgsl, brdf.wgsl and the sky's light.wgsl and kind.wgsl.
 /// `capture` is 1 for a face of a cube, 2 for one of a light probe.
 struct LightingInputs { gi: u32, capture: u32, tile_lamps: u32, lights: u32, goes_on: u32, unused_0: u32, unused_1: u32, unused_2: u32 }
 @group(0) @binding(0) var<uniform> view: GpuView;
@@ -15,7 +15,6 @@ struct LightingInputs { gi: u32, capture: u32, tile_lamps: u32, lights: u32, goe
 @group(0) @binding(9) var indirect_map: texture_2d<f32>;
 @group(0) @binding(10) var reflection_map: texture_2d<f32>;
 @group(0) @binding(13) var shadow_bits: texture_2d<u32>;             // see shadow_bits.wgsl
-@group(0) @binding(14) var<uniform> probe_volumes: ProbeVolumes;
 @group(0) @binding(15) var<storage, read> tile_lamps: array<u32>;    // the same, for 8 x 8 pixels each, and what kind.wgsl says of them
 /// What direct_turns.wgsl has found, or a single texel.
 @group(0) @binding(23) var direct_light: texture_2d<f32>;
@@ -235,24 +234,16 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
     } else {
         first = froxel_of(p.position) * 32u;
     }
-    let far = far_inside(p.position);
     for (var word = 0u; word < words; word++) {
         var bits = 0u;
         if by_tile { bits = tile_lamps[first + word]; } else { bits = light_masks[first + word]; }
-        var given = 0u;
-        if far > 0.0 {
-            given = probe_volumes.given[word >> 2u][word & 3u];
-            if far >= ALL_FAR { bits &= ~given; }
-        }
         while bits != 0u {
             let i = word * 32u + firstTrailingBit(bits);
             bits &= bits - 1u;
-            // The rest of it comes through the probes.
-            let own = select(1.0, 1.0 - far, ((given >> (i & 31u)) & 1u) != 0u);
             let slot = lamp_slots[i];
             let to_light = lights[i].position - p.position;
             if LIGHT_KIND >= KIND_LAYERS && any(p.through > vec3<f32>(0.0)) && dot(p.lit.normal, to_light) < 0.0 {
-                let part = arriving(lights[i], to_light) * own;
+                let part = arriving(lights[i], to_light);
                 if part <= 0.0 { continue; }
                 var lit = 1.0;
                 if slot != LAMP_OPEN {
@@ -265,7 +256,7 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
             var open = 1.0;
             if slot < LAMP_SUN { open = open_to(seen, slot); }
             if open <= 0.0 { continue; }
-            let part = arriving(lights[i], to_light) * own;
+            let part = arriving(lights[i], to_light);
             if part <= 0.0 { continue; }
             let distance = max(length(to_light), 1.0e-6);
             let spread = min(lights[i].source_radius / distance, 1.0);

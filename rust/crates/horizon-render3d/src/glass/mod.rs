@@ -153,7 +153,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::IndirectCompute,
         max_storage: 5,
-        shader: &[COMMON, TYPES, VOLUMES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, KIND, LIGHTING, FOG_LOOK, TRACE, LOOKUP, TILES, ON_TILES, GLASS],
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, KIND, LIGHTING, FOG_LOOK, TRACE, LOOKUP, TILES, ON_TILES, GLASS],
         groups: &[
             &[
                 uniform::<GpuView>(0, C),

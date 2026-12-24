@@ -23,7 +23,7 @@ use crate::resources::Gpu;
 use crate::{LightProbeVolume, LightStore, PageJobs};
 
 /// Goes up when the same scene gives other light than before, or the file has another layout.
-const VERSION: u32 = 9;
+const VERSION: u32 = 10;
 const MAGIC: [u8; 8] = *b"HLIGHT\0\0";
 const LAMPS_MAGIC: [u8; 8] = *b"HLAMPS\0\0";
 
@@ -39,8 +39,7 @@ struct Header {
     finished: u32,
     /// Rounds that were added because light still changed.
     added: u32,
-    /// How many lamps are behind those.
-    lamps: u32,
+    pad: u32,
 }
 
 /// How far a probe is, everything that `Probe` knows but its volume.
@@ -59,9 +58,8 @@ pub struct Progress {
     pub around: Around,
 }
 
-/// The light of one probe as it is in the image, without what lies between its rows there. First its tile in the left half and then
-/// the one in the right half.
-const LIGHT: usize = 2 * (TILE * TILE) as usize * 8;
+/// The light of one probe as it is in the image, without what lies between its rows there.
+const LIGHT: usize = (TILE * TILE) as usize * 8;
 const LINE: usize = TILE as usize * 8;
 const SIGHT: usize = SIGHT_WORDS as usize * 4;
 
@@ -72,15 +70,13 @@ fn parts(probes: u32) -> [u64; 3] {
     [probes * 16, probes * SIGHT_WORDS * 4, rows * u64::from(TILE) * ROW]
 }
 /// Bytes of a row of the image with the light, which is a multiple of what copies need.
-const ROW: u64 = 2 * (COLUMNS * TILE) as u64 * 8;
+const ROW: u64 = (COLUMNS * TILE) as u64 * 8;
 const _: () = assert!(ROW.is_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT as u64));
 
 /// Where each line of a probe's light begins in the image.
 fn lines(index: u32) -> impl Iterator<Item = usize> {
     let (column, row) = ((index % COLUMNS) as usize, (index / COLUMNS * TILE) as usize);
-    [0, ROW as usize / 2].into_iter().flat_map(move |half| {
-        (0..TILE as usize).map(move |line| (row + line) * ROW as usize + half + column * LINE)
-    })
+    (0..TILE as usize).map(move |line| (row + line) * ROW as usize + column * LINE)
 }
 
 /// Pieces of `count` probes that stand in one row of the image both from `from` and from `to` on, as offset and length.
@@ -95,9 +91,9 @@ fn runs(from: u32, to: u32, count: u32) -> impl Iterator<Item = (u32, u32)> {
     })
 }
 
-/// Where a probe's light begins in each half of the image, in texels.
-fn corner(index: u32, half: u32) -> wgpu::Origin3d {
-    wgpu::Origin3d { x: (index % COLUMNS + half * COLUMNS) * TILE, y: index / COLUMNS * TILE, z: 0 }
+/// Where a probe's light begins in the image, in texels.
+fn corner(index: u32) -> wgpu::Origin3d {
+    wgpu::Origin3d { x: index % COLUMNS * TILE, y: index / COLUMNS * TILE, z: 0 }
 }
 
 /// The balls that lamps reach which only one of the lists has. `None` when one of them reaches everything.
@@ -225,8 +221,6 @@ pub struct Part {
     pub added: u32,
     pub probes: Vec<Progress>,
     pub things: Vec<Known>,
-    /// The lamps whose light the probes have besides that of everything else.
-    pub given: Vec<GpuLight>,
 }
 
 /// The light of a field that is being read back, for the files of some of its volumes.
@@ -305,10 +299,10 @@ fn file_of(part: Part, all: u32, bytes: &[u8]) -> (Vec<u8>, Vec<u8>) {
         things: part.things.len() as u32,
         finished: part.finished.into(),
         added: part.added,
-        lamps: part.given.len() as u32,
+        pad: 0,
     };
-    let (things, lamps): (&[u8], &[u8]) = (bytemuck::cast_slice(&part.things), bytemuck::cast_slice(&part.given));
-    let mut file = Vec::with_capacity(size_of::<Header>() + count * EACH + things.len() + lamps.len());
+    let things: &[u8] = bytemuck::cast_slice(&part.things);
+    let mut file = Vec::with_capacity(size_of::<Header>() + count * EACH + things.len());
     file.extend_from_slice(bytemuck::bytes_of(&header));
     file.extend_from_slice(bytemuck::cast_slice(&part.probes));
     file.extend_from_slice(&bytes[first * 16..][..count * 16]);
@@ -317,7 +311,6 @@ fn file_of(part: Part, all: u32, bytes: &[u8]) -> (Vec<u8>, Vec<u8>) {
         lines(index).for_each(|at| file.extend_from_slice(&light[at..][..LINE]));
     }
     file.extend_from_slice(things);
-    file.extend_from_slice(lamps);
     (part.name, file)
 }
 /// Bytes of a probe in a file.
@@ -329,7 +322,6 @@ pub struct Kept {
     pub added: u32,
     pub probes: Vec<Progress>,
     pub things: Vec<Known>,
-    pub given: Vec<GpuLight>,
 }
 
 /// Puts the light of a file into the part of a field that begins with probe `first`. Nothing if the file isn't one of so many
@@ -338,9 +330,8 @@ pub fn load(gpu: &Gpu, field: &Field, [first, count]: [u32; 2], file: &[u8], fin
     let (header, rest) = file.split_at_checked(size_of::<Header>())?;
     let header: Header = bytemuck::pod_read_unaligned(header);
     let fits = Header { magic: MAGIC, version: VERSION, probes: count, ..header } == header;
-    let [things, lamps] = [header.things as usize * size_of::<Known>(), header.lamps as usize * size_of::<GpuLight>()];
     if !fits
-        || rest.len() != count as usize * EACH + things + lamps
+        || rest.len() != count as usize * EACH + header.things as usize * size_of::<Known>()
         || finished && header.finished == 0
     {
         return None;
@@ -348,8 +339,7 @@ pub fn load(gpu: &Gpu, field: &Field, [first, count]: [u32; 2], file: &[u8], fin
     let (probes, rest) = rest.split_at(count as usize * size_of::<Progress>());
     let (places, rest) = rest.split_at(count as usize * 16);
     let (sight, rest) = rest.split_at(count as usize * SIGHT);
-    let (light, rest) = rest.split_at(count as usize * LIGHT);
-    let (things, lamps) = rest.split_at(things);
+    let (light, things) = rest.split_at(count as usize * LIGHT);
     // Light that was still coming in is all there now.
     let mut places: Vec<[f32; 4]> = bytemuck::pod_collect_to_vec(places);
     places.iter_mut().filter(|place| place[3] > 0.0).for_each(|place| place[3] = 1.0);
@@ -359,20 +349,17 @@ pub fn load(gpu: &Gpu, field: &Field, [first, count]: [u32; 2], file: &[u8], fin
         // Side by side in the image, one behind the other in the file.
         let tiles = &light[at as usize * LIGHT..][..long as usize * LIGHT];
         let line = |line: usize| tiles.chunks_exact(LIGHT).flat_map(move |tile| tile[line * LINE..][..LINE].iter().copied());
-        for half in 0..2 {
-            let image: Vec<u8> = (0..TILE as usize).flat_map(|at| line(half * TILE as usize + at)).collect();
-            let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(long * LINE as u32), rows_per_image: None };
-            let to = wgpu::TexelCopyTextureInfo { origin: corner(first + at, half as u32), ..field.light.texture.as_image_copy() };
-            let size = wgpu::Extent3d { width: long * TILE, height: TILE, depth_or_array_layers: 1 };
-            gpu.queue.write_texture(to, &image, layout, size);
-        }
+        let image: Vec<u8> = (0..TILE as usize).flat_map(line).collect();
+        let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(long * LINE as u32), rows_per_image: None };
+        let to = wgpu::TexelCopyTextureInfo { origin: corner(first + at), ..field.light.texture.as_image_copy() };
+        let size = wgpu::Extent3d { width: long * TILE, height: TILE, depth_or_array_layers: 1 };
+        gpu.queue.write_texture(to, &image, layout, size);
     }
     Some(Kept {
         finished: header.finished != 0,
         added: header.added,
         probes: bytemuck::pod_collect_to_vec(probes),
         things: bytemuck::pod_collect_to_vec(things),
-        given: bytemuck::pod_collect_to_vec(lamps),
     })
 }
 
@@ -385,10 +372,10 @@ pub fn carry(gpu: &Gpu, from: &Field, to: &Field, volumes: &[[u32; 3]]) {
             let [there, here, bytes] = [there, here, count].map(|probes| u64::from(probes) * each);
             encoder.copy_buffer_to_buffer(old, there, new, here, bytes);
         }
-        for ((at, long), half) in runs(there, here, count).flat_map(|run| [(run, 0), (run, 1)]) {
+        for (at, long) in runs(there, here, count) {
             encoder.copy_texture_to_texture(
-                wgpu::TexelCopyTextureInfo { origin: corner(there + at, half), ..from.light.texture.as_image_copy() },
-                wgpu::TexelCopyTextureInfo { origin: corner(here + at, half), ..to.light.texture.as_image_copy() },
+                wgpu::TexelCopyTextureInfo { origin: corner(there + at), ..from.light.texture.as_image_copy() },
+                wgpu::TexelCopyTextureInfo { origin: corner(here + at), ..to.light.texture.as_image_copy() },
                 wgpu::Extent3d { width: long * TILE, height: TILE, depth_or_array_layers: 1 },
             );
         }
@@ -492,16 +479,16 @@ mod tests {
         let (first, count) = (60, 80);
         let probes = vec![Progress::zeroed(); count];
         let things = vec![Known::zeroed(); 5];
-        let part = Part { name: vec![7], lamps: Default::default(), first, finished: true, added: 3, probes, things, given: vec![GpuLight::zeroed(); 2] };
+        let part = Part { name: vec![7], lamps: Default::default(), first, finished: true, added: 3, probes, things };
         let (name, file) = file_of(part, all, &field);
         assert!(is_finished(&file) && !is_finished(&file[1..]) && !is_finished(&[]));
-        assert_eq!((name, file.len()), (vec![7], size_of::<Header>() + count * EACH + 5 * size_of::<Known>() + 2 * size_of::<GpuLight>()));
+        assert_eq!((name, file.len()), (vec![7], size_of::<Header>() + count * EACH + 5 * size_of::<Known>()));
         let rest = &file[size_of::<Header>() + count * size_of::<Progress>()..];
         for at in 0..count {
             let index = first as u8 + at as u8;
             assert_eq!([rest[at * 16], rest[count * 16 + at * SIGHT]], [index; 2]);
             let tile = &rest[count * (16 + SIGHT) + at * LIGHT..][..LIGHT];
-            assert!((0..2 * TILE as usize).all(|line| tile[line * LINE] == index ^ line as u8), "{at}");
+            assert!((0..TILE as usize).all(|line| tile[line * LINE] == index ^ line as u8), "{at}");
         }
     }
 
