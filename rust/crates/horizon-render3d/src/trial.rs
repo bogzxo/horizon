@@ -4,7 +4,7 @@
 //! A [`Switch`] has a name and a number. Rust reads the number with [`Switch::get`]. A shader has a line such as
 //! `const TRIAL_SIGHT = 0u;`, whose number is put in when the shader is compiled, so a way that isn't chosen costs nothing.
 //!
-//! `HORIZON_TRIAL` sets them at the start, as `sight=1`, or names a file with such lines, which is read again
+//! `HORIZON_TRIAL` sets them at the start, as `sight=1,share=2`, or names a file with such lines, which is read again
 //! whenever it is saved. `HORIZON_TRIAL_SHADERS` names the folder `src` of this crate, and its shaders then take the place of
 //! those in the program as soon as they are saved. One with a mistake is named in the log, and the last good one stays.
 //!
@@ -62,9 +62,20 @@ pub static SIGHT: Switch = Switch::new(
     0.0,
     "TRIAL_SIGHT",
 );
+pub static SHARE: Switch = Switch::new(
+    "share",
+    "Light of the probes. 0 every pixel asks in every frame, 1 the pixels take turns",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
+pub static SHARE_PART: Switch =
+    Switch::new("share_part", "With share, one of how many pixels asks in a frame", [2.0, 4.0, 2.0], 4.0, "TRIAL_SHARE_PART");
+pub static SHARE_AGE: Switch =
+    Switch::new("share_age", "With share, frames after which light is too old", [4.0, 15.0, 1.0], 8.0, "TRIAL_SHARE_AGE");
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 1] = [&SIGHT];
+pub static ALL: [&Switch; 4] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE];
 
 /// Goes up with each change after which shaders have to be compiled again.
 static SHADERS: AtomicU32 = AtomicU32::new(0);
@@ -83,7 +94,7 @@ struct Files {
     refused: Option<HashMap<String, String>>,
 }
 
-/// Sets the switches in `text`, such as `sight=1`, and all others to what is usual. Lines are fine too, and
+/// Sets the switches in `text`, such as `sight=1, share=2`, and all others to what is usual. Lines are fine too, and
 /// whatever follows a `#` is left out.
 pub fn set(text: &str) -> Result<(), String> {
     let mut wanted: Vec<f32> = ALL.iter().map(|switch| switch.usual).collect();

@@ -26,30 +26,38 @@ fn light_at(p: vec3<f32>, normal: vec3<f32>, towards: vec3<f32>) -> vec4<f32> {
     return light;
 }
 
-@compute @workgroup_size(8, 8)
-fn cs_light_probes(@builtin(global_invocation_id) id: vec3<u32>) {
-    if any(vec2<f32>(id.xy) >= view.viewport.xy) { return; }
-    let z = textureLoad(depth, id.xy, 0);
-    if z <= 0.0 { textureStore(indirect, id.xy, vec4<f32>(0.0)); return; }
-    let place = (vec2<f32>(id.xy) + 0.5) * view.viewport.zw;
-    let ndc = place * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
-    let at = view.inv_view_proj * vec4<f32>(ndc, z, 1.0);
-    let p = at.xyz / at.w;
-    let folded = unpack2x16snorm(textureLoad(gb_normal, id.xy, 0).x);
+struct Surface { seen: bool, z: f32, p: vec3<f32>, n: vec3<f32> }
+
+fn surface_at(pixel: vec2<u32>) -> Surface {
+    var s: Surface;
+    s.z = textureLoad(depth, pixel, 0);
+    s.seen = s.z > 0.0;
+    if !s.seen { return s; }
+    let ndc = (vec2<f32>(pixel) + 0.5) * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    let at = view.inv_view_proj * vec4<f32>(ndc, s.z, 1.0);
+    s.p = at.xyz / at.w;
+    let folded = unpack2x16snorm(textureLoad(gb_normal, pixel, 0).x);
     var n = vec3<f32>(folded, 1.0 - abs(folded.x) - abs(folded.y));
     n -= vec3<f32>(select(vec2<f32>(-1.0), vec2<f32>(1.0), n.xy >= vec2<f32>(0.0)) * max(-n.z, 0.0), 0.0);
-    n = normalize(n);
+    s.n = normalize(n);
+    return s;
+}
+
+/// What a pixel with this surface gets.
+fn light_of(pixel: vec2<u32>, s: Surface) -> vec4<f32> {
+    let p = s.p;
+    let n = s.n;
     // The way that is most open, as lighting takes it for the sky.
-    let closed = textureSampleLevel(occlusion_map, probe_sampler, place, 0.0);
+    let closed = textureSampleLevel(occlusion_map, probe_sampler, (vec2<f32>(pixel) + 0.5) * view.viewport.zw, 0.0);
     let bent = select(normalize(n + closed.xyz), n, closed.a == 0.0);
 
-    let params = textureLoad(gb_params, id.xy, 0);
+    let params = textureLoad(gb_params, pixel, 0);
     // Metal scatters nothing, and lighting takes what is found here for its mirror image. So metal gets the light from
     // where it mirrors, as lighting asks the sky for it. With the light on its own side it would look like painted clay. The
     // rougher it is the more it sends on from the sides as well, which a probe doesn't have in the mirrored direction. The
     // light on its own side in its place comes close to GGX for each roughness from 0.4 on.
     var light = light_at(p, n, bent);
-    let metal = textureLoad(gb_color, id.xy, 0).a;
+    let metal = textureLoad(gb_color, pixel, 0).a;
     if metal > 0.0 {
         let along = vec3<f32>(view.view_proj[0].z, view.view_proj[1].z, view.view_proj[2].z);
         let to_eye = normalize(select(-p, along, (view.flags & VIEW_ORTHO) != 0u));
@@ -59,11 +67,20 @@ fn cs_light_probes(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     if (u32(params.a * 255.0 + 0.5) & 15u) == CLASS_FOLIAGE {
         // Lighting has one light for both sides of a leaf. It gets the mean, each side with its part in what the eye sees.
-        let roots = textureLoad(gb_color, id.xy, 0).rgb;
+        let roots = textureLoad(gb_color, pixel, 0).rgb;
         let color = roots * roots;
         let through = min(color * params.z, 1.0 - color);
         let behind = light_at(p, -n, -bent).rgb;
         light = vec4<f32>((light.rgb * color + behind * through) / max(color + through, vec3<f32>(1.0e-5)), light.a);
     }
-    textureStore(indirect, id.xy, vec4<f32>(min(light.rgb, vec3<f32>(60000.0)), light.a));
+    return vec4<f32>(min(light.rgb, vec3<f32>(60000.0)), light.a);
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_light_probes(@builtin(global_invocation_id) id: vec3<u32>) {
+    if any(vec2<f32>(id.xy) >= view.viewport.xy) { return; }
+    let s = surface_at(id.xy);
+    var light = vec4<f32>(0.0);
+    if s.seen { light = light_of(id.xy, s); }
+    textureStore(indirect, id.xy, light);
 }

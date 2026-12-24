@@ -40,6 +40,9 @@ use crate::{GiMode, LightStore, PageJobs, RenderWorld3D};
 const C: ShaderStages = ShaderStages::COMPUTE;
 const FLAT: TextureViewDimension = TextureViewDimension::D2;
 const GATHER: &str = include_str!("gather.wgsl");
+const LOOKUP_TEXT: &str = include_str!("lookup.wgsl");
+/// What a view keeps of its surfaces for the next frame, see turns.wgsl.
+const SURFACE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 
 /// Tiles in a row of the image with the light, `COLUMNS` in gather.wgsl.
 const COLUMNS: u32 = 64;
@@ -79,7 +82,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 6,
-        shader: &[COMMON, TYPES, SKY_LIGHT, GI, include_str!("lookup.wgsl")],
+        shader: &[COMMON, TYPES, SKY_LIGHT, GI, LOOKUP_TEXT],
         groups: &[
             &[
                 uniform::<GpuView>(0, C),
@@ -116,12 +119,38 @@ pub const PASSES: &[PassDesc] = &[
         shader: &[include_str!("ease.wgsl")],
         groups: &[&[texture_load(0, ShaderStages::FRAGMENT)]],
     },
+    PassDesc {
+        entry: "cs_light_turns",
+        also: &[],
+        kind: PassKind::Compute,
+        max_storage: 6,
+        shader: &[COMMON, TYPES, SKY_LIGHT, GI, LOOKUP_TEXT, include_str!("turns.wgsl")],
+        groups: &[
+            &[
+                uniform::<GpuView>(0, C),
+                texture_depth(1, C),
+                texture_uint(2, C),
+                texture_smooth(3, C, FLAT),
+                uniform::<GpuSkyLight>(4, C),
+                storage_texture(5, C, StorageTextureAccess::WriteOnly, HDR_FORMAT),
+                texture_smooth(6, C, FLAT),
+                texture_smooth(7, C, FLAT),
+                texture_uint(8, C),
+                texture_smooth(9, C, FLAT),
+                texture_uint(10, C),
+                storage_texture(11, C, StorageTextureAccess::WriteOnly, HDR_FORMAT),
+                storage_texture(12, C, StorageTextureAccess::WriteOnly, SURFACE_FORMAT),
+            ],
+            &probe_bindings(C),
+        ],
+    },
 ];
 const LOOKUP: usize = 0;
 const LIGHT: usize = 1;
 const SIGHT: usize = 2;
 const PLACE: usize = 3;
 const EASE: usize = 5;
+const TURNS: usize = 6;
 
 struct Stage {
     pipeline: wgpu::ComputePipeline,
@@ -194,10 +223,22 @@ struct ViewState {
     volumes: wgpu::Buffer,
     target: Target,
     groups: [wgpu::BindGroup; 2],
+    turns: Option<Turns>,
+}
+
+/// What a view goes on from when its pixels take turns, see turns.wgsl.
+struct Turns {
+    /// Light and surfaces of two frames. An even frame writes the first and reads the second.
+    frames: [[Target; 2]; 2],
+    /// Group 0 for even and odd frames.
+    groups: [wgpu::BindGroup; 2],
+    /// The last frame that wrote one.
+    last: Option<u32>,
 }
 
 pub struct Gi {
     lookup: Option<Stage>,
+    turns: Option<Stage>,
     sampler: Option<wgpu::Sampler>,
     field: Option<Field>,
     generations: u64,
@@ -253,6 +294,7 @@ impl Gi {
     pub fn new(_gpu: &Gpu) -> Self {
         Self {
             lookup: None,
+            turns: None,
             sampler: None,
             field: None,
             generations: 0,
@@ -278,7 +320,7 @@ impl Gi {
 
     /// Makes the pipelines that ask the probes again, because their shaders are others now.
     pub(crate) fn renew(&mut self) {
-        self.lookup = None;
+        (self.lookup, self.turns) = (None, None);
         self.views.clear();
     }
 
@@ -412,9 +454,19 @@ impl Gi {
             if ctx.targets.probes.replace(groups[1].clone()).is_none() {
                 ctx.targets.changed();
             }
-            *slot = Some(ViewState { made_for: made_for(ctx), volumes, target, groups });
+            *slot = Some(ViewState { made_for: made_for(ctx), volumes, target, groups, turns: None });
         }
         let Some(view) = slot else { return };
+        // A face of a cube has no frame before it, and an orthographic view is one of an editor.
+        let shares = crate::trial::SHARE.on()
+            && !ctx.targets.capture
+            && matches!(ctx.view.camera.projection, crate::Projection3D::Perspective { .. });
+        if !shares {
+            view.turns = None;
+        } else if view.turns.is_none() {
+            let stage = self.turns.get_or_insert_with(|| Stage::new(ctx.gpu, &PASSES[TURNS]));
+            view.turns = Some(Turns::new(ctx, stage, &view.target));
+        }
 
         let mut volumes = GpuVolumes::zeroed();
         // A face sees no light at all where the probes have none yet. The sky would come through the walls.
@@ -423,14 +475,50 @@ impl Gi {
         volumes.ambient = environment.ambient.map(|a| a * std::f32::consts::PI / environment.gi_intensity.max(1.0e-3));
         volumes.tiles = [COLUMNS, field.light.texture.height() / TILE];
         volumes.guesses = u32::from(field.guesses) * if ctx.targets.capture { 2 } else { 1 };
+        let goes_on = |last: u32| !ctx.view.cut && ctx.frame.wrapping_sub(last) == 1;
+        volumes.goes_on = f32::from(view.turns.as_mut().and_then(|turns| turns.last.replace(ctx.frame)).is_some_and(goes_on));
         ctx.write(&view.volumes, bytemuck::bytes_of(&volumes));
         let mut pass = ctx
             .encoder
             .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("light probes"), timestamp_writes: None });
+        let [width, height] = ctx.targets.size;
+        pass.set_bind_group(1, &view.groups[1], &[]);
+        if let (Some(turns), Some(stage)) = (&view.turns, &self.turns) {
+            pass.set_pipeline(&stage.pipeline);
+            pass.set_bind_group(0, &turns.groups[(ctx.frame & 1) as usize], &[]);
+            pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);
+            return;
+        }
         pass.set_pipeline(&lookup.pipeline);
         pass.set_bind_group(0, &view.groups[0], &[]);
-        pass.set_bind_group(1, &view.groups[1], &[]);
-        let [width, height] = ctx.targets.size;
         pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+    }
+}
+
+impl Turns {
+    fn new(ctx: &FrameContext<'_>, stage: &Stage, target: &Target) -> Self {
+        use BindingResource::TextureView;
+        let made = |label, format| Target::new(ctx.gpu, label, ctx.targets.size, 1, format, wgpu::TextureUsages::STORAGE_BINDING);
+        let frames = [0, 1].map(|_| [made("indirect light of a frame", HDR_FORMAT), made("surfaces of a frame", SURFACE_FORMAT)]);
+        let groups = [0, 1].map(|now: usize| {
+            let (now, before) = (&frames[now], &frames[1 - now]);
+            let entries = [
+                (0, ctx.targets.uniform.as_entire_binding()),
+                (1, TextureView(&ctx.targets.depth.view)),
+                (2, TextureView(&ctx.targets.gb_normal.view)),
+                (3, TextureView(&ctx.targets.occlusion)),
+                (4, ctx.scene.sky.light.as_entire_binding()),
+                (5, TextureView(&target.view)),
+                (6, TextureView(&ctx.targets.gb_color.view)),
+                (7, TextureView(&ctx.targets.gb_params.view)),
+                (8, TextureView(&ctx.targets.motion.view)),
+                (9, TextureView(&before[0].view)),
+                (10, TextureView(&before[1].view)),
+                (11, TextureView(&now[0].view)),
+                (12, TextureView(&now[1].view)),
+            ];
+            bind(ctx.gpu, "indirect light in turns", &stage.layouts[0], &entries)
+        });
+        Self { frames, groups, last: None }
     }
 }

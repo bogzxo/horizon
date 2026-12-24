@@ -17,7 +17,7 @@ struct ProbeVolumes {                 // 32 + 16 * 144 bytes, uniform. The first
     guesses: u32,
     // Lux that stand for what surfaces send back wherever no volume is. Inside of them the probes know it.
     ambient: vec3<f32>,
-    pad1: f32,
+    goes_on: f32,                                    // 1 for a frame that follows the one before it, see turns.wgsl
     volumes: array<ProbeVolume, 16>,
 }
 @group(1) @binding(0) var<uniform> probe_volumes: ProbeVolumes;
