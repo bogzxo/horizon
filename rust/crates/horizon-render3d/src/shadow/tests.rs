@@ -1420,7 +1420,13 @@ fn pages_wait_for_geometry() {
 fn shadows_ask_for_less_when_the_heap_is_full() {
     each("shadows_ask_for_less_when_the_heap_is_full", |name, gpu| {
         let mut meshes = meshes();
-        meshes[BALL as usize] = cook(&primitives::sphere(1.0, 300));
+        // A smooth ball is as good as round to the texels with two pages. One with bumps needs its fine levels.
+        let mut bumpy = primitives::sphere(1.0, 300);
+        for at in &mut bumpy.positions {
+            let bump = (at.x * 41.0).sin() * (at.y * 37.0).sin() * (at.z * 43.0).sin();
+            *at *= 1.0 + 0.05 * bump;
+        }
+        meshes[BALL as usize] = cook(&bumpy);
         let ball = meshes[BALL as usize].clone();
         let mut world = yard([1280, 720], POOL);
         world.instances.truncate(1);
@@ -1443,7 +1449,8 @@ fn shadows_ask_for_less_when_the_heap_is_full() {
             there.iter().filter(|there| **there).count()
         };
         let (fine, coarse) = (asked_for(1.0), asked_for(16.0));
-        println!("{name}: {fine} pages of geometry for a fine shadow and {coarse} for a coarse one");
+        let all = ball.pages.len();
+        println!("{name}: of {all} pages of geometry a fine shadow takes {fine} and a coarse one {coarse}");
         assert!(fine > 4 && coarse * 2 < fine, "{name}: {fine} and {coarse}");
     });
 }
