@@ -1095,6 +1095,12 @@ pub trait Scene: Any {
     }
     fn file_hovered(&mut self, _ctx: &mut SceneContext<'_>, _path: Option<std::path::PathBuf>) {}
     fn file_dropped(&mut self, _ctx: &mut SceneContext<'_>, _path: std::path::PathBuf) {}
+    /// Files and folders the system opens with the program, from "Open With" or its icon in the Dock.
+    fn files_opened(&mut self, ctx: &mut SceneContext<'_>, paths: Vec<std::path::PathBuf>) {
+        for path in paths {
+            self.file_dropped(ctx, path);
+        }
+    }
     /// A dropped file whose contents the host read, as a browser has no paths.
     fn file_dropped_data(&mut self, _ctx: &mut SceneContext<'_>, _name: String, _data: Vec<u8>) {}
     /// The world's transforms were captured after a fixed step, for a scene that
@@ -1542,6 +1548,14 @@ impl GameEngine {
         }
         let (scene, mut ctx) = self.context_at(index, false);
         scene.file_hovered(&mut ctx, path);
+    }
+    pub fn files_opened(&mut self, paths: Vec<std::path::PathBuf>) {
+        let index = self.scenes.depth();
+        if paths.is_empty() || self.scenes.layers.is_empty() {
+            return;
+        }
+        let (scene, mut ctx) = self.context_at(index, false);
+        scene.files_opened(&mut ctx, paths);
     }
     pub fn file_dropped(&mut self, path: std::path::PathBuf) {
         let index = self.scenes.depth();

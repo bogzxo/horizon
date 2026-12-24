@@ -1892,6 +1892,7 @@ dependencies = [
  "horizon-input",
  "horizon-layout",
  "horizon-lighting",
+ "horizon-macos",
  "horizon-particles",
  "horizon-physics2d",
  "horizon-physics3d",
@@ -2081,6 +2082,15 @@ dependencies = [
  "horizon-graphics",
  "pollster 0.4.0",
  "wgpu",
+]
+
+[[package]]
+name = "horizon-macos"
+version = "0.1.0"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]

@@ -2201,6 +2201,9 @@ enum HostEvent {
     Nudge,
     #[cfg(not(target_arch = "wasm32"))]
     WorkReady,
+    /// The system wants something of the program and not of a window.
+    #[cfg(target_os = "macos")]
+    Asked(horizon_macos::Asked),
     #[cfg(target_arch = "wasm32")]
     Ready(u64, Box<Result<Presenter, RunError>>),
     #[cfg(target_arch = "wasm32")]
@@ -2483,6 +2486,8 @@ struct Host<S> {
     desktop: DesktopServices,
     mobile: crate::mobile::MobileServices,
     desktop_started: bool,
+    /// Files the system gave the program before there was a scene to take them.
+    to_open: Vec<std::path::PathBuf>,
     last_monitor_key: Option<(Option<String>, [i32; 2])>,
     seen_display: SeenDisplay,
     #[cfg(feature = "gamepad")]
@@ -2522,6 +2527,11 @@ impl GameEngine {
         crate::mobile::prepare_event_loop(&mut builder)?;
         let loop_ = builder.build()?;
         let wake = WakeHandle(loop_.create_proxy());
+        #[cfg(target_os = "macos")]
+        {
+            let asked = loop_.create_proxy();
+            horizon_macos::listen(move |what| drop(asked.send_event(HostEvent::Asked(what))));
+        }
         let secondary_queue = SecondaryWindowQueue::with_wake(wake.clone());
         // Editor links request a redraw directly. Scheduler wakes are scoped to resume.
         #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]
@@ -2557,6 +2567,7 @@ impl GameEngine {
             desktop,
             mobile,
             desktop_started: false,
+            to_open: Vec::new(),
             last_monitor_key: None,
             seen_display: SeenDisplay::default(),
             #[cfg(feature = "gamepad")]
@@ -2686,6 +2697,7 @@ impl<S: Scene> Host<S> {
                     crate::sound::activate_host(&mut self.engine);
                     StartupTrace::mark("sound ready");
                     self.engine.start(scene);
+                    self.engine.files_opened(std::mem::take(&mut self.to_open));
                     #[cfg(all(feature = "tools", not(target_arch = "wasm32")))]
                     self.engine.connect_environment_bridge();
                     StartupTrace::set_scene_ready(true);
@@ -3164,6 +3176,22 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
             // must not force a frame after detach, suspend or an intervening tick.
             #[cfg(not(target_arch = "wasm32"))]
             HostEvent::WorkReady => {}
+            // Unlike a window that closes, and the scene may still say no.
+            #[cfg(target_os = "macos")]
+            HostEvent::Asked(horizon_macos::Asked::Quit) => {
+                self.desktop.note_quit_requested();
+                self.close(_events);
+            }
+            #[cfg(target_os = "macos")]
+            HostEvent::Asked(horizon_macos::Asked::Open(files)) => {
+                if self.scene.is_some() {
+                    self.to_open.extend(files);
+                } else {
+                    self.engine.files_opened(files);
+                    self.note_input();
+                    self.pacer.request_frame();
+                }
+            }
             HostEvent::Nudge => {
                 // Hidden windows do not draw. A queued restore must still reach
                 // the window or no future frame can drain the command queue.

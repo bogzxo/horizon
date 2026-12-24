@@ -169,6 +169,7 @@ hidl-native = { workspace = true }
 
 # The title bar of a window whose content runs under it. Both are there already through winit's neighbours.
 [target.'cfg(target_os = "macos")'.dependencies]
+horizon-macos = { path = "crates/horizon-macos" }
 objc2 = { version = "0.6", default-features = false, features = ["std"] }
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSEvent", "NSResponder", "NSToolbar", "NSView", "NSWindow"] }
 
