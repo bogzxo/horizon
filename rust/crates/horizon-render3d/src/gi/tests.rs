@@ -1715,6 +1715,9 @@ fn what_has_no_light_yet_is_not_black() {
                 }
             }
             assert!(!stage.passes.gi.is_starting(), "{} are dark after {frames} frames with {name}", stage.passes.gi.probes_dark());
+            // Once the lift stands still all that see it are drawn once more.
+            stage.world.views[0].settings.light_probe_faces = 384;
+            run(&rig, &mut stage, 100);
             bake(&rig, &mut stage);
             let after = shade(&stage);
             println!(
