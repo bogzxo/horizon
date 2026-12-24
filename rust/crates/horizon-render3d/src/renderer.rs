@@ -296,6 +296,8 @@ impl Render3D {
         if let Some(timing) = &mut self.timing {
             timing.begin(&self.gpu, world.views.len());
         }
+        // Shadows go by their texels and not by the error of the view, and what they draw stays in the heap like the rest.
+        scene.coarser_shadows = self.pressure.heap;
         let mut error_px: f32 = 0.0;
         let wind = (world.wind.table(), world.wind.reach());
         let wind_before = self.wind.replace(wind).unwrap_or(wind);

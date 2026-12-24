@@ -1035,7 +1035,7 @@ impl Shadow {
                 page_views[level] = PageView {
                     view_proj: view.view_proj.to_cols_array_2d(),
                     origin: view.origin.as_vec3().into(),
-                    lod_scale: view.lod_scale,
+                    lod_scale: view.lod_scale / ctx.scene.coarser_shadows,
                     base,
                     side: PAGES as u32,
                     wrap: view.wrap,
@@ -1086,7 +1086,7 @@ impl Shadow {
                 page_views[place] = PageView {
                     view_proj: view.view_proj.to_cols_array_2d(),
                     origin: view.position.into(),
-                    lod_scale: view.lod_scale,
+                    lod_scale: view.lod_scale / ctx.scene.coarser_shadows,
                     base,
                     side: view.side,
                     wrap: [0; 2],

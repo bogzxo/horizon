@@ -139,6 +139,9 @@ pub struct SceneResources {
     pub plants_sway: bool,
     /// Lighting has that. Until then plants stand upright among all other shadows.
     pub finds_plants: bool,
+    /// How much coarser than a texel shadows are drawn, because the heap has no room for the pages of geometry they want. 1
+    /// for as fine as they show.
+    pub coarser_shadows: f32,
     /// Where the glass of the world is, which [`Glass`](crate::glass::Glass) asks before it draws any.
     pub glass_seen: crate::glass::seen::Seen,
     /// The lights of the world that `lights` has, in the same order.
@@ -195,6 +198,7 @@ impl SceneResources {
             shadow_table: sized("shadow page table", 1, 4),
             plants_sway: false,
             finds_plants: false,
+            coarser_shadows: 1.0,
             glass_seen: Default::default(),
             lamps: Default::default(),
             shadow_atlas: single_texel(gpu, "shadow atlas", DEPTH_FORMAT, wgpu::TextureDimension::D2),

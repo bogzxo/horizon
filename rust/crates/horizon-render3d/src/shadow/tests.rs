@@ -1277,6 +1277,41 @@ fn pages_wait_for_geometry() {
     });
 }
 
+/// Shadows ask for geometry by their texels. When the heap is full they have to do with less, or they fill it by themselves
+/// and nothing is left for what the camera sees.
+#[test]
+#[ignore = "needs a GPU"]
+fn shadows_ask_for_less_when_the_heap_is_full() {
+    each("shadows_ask_for_less_when_the_heap_is_full", |name, gpu| {
+        let mut meshes = meshes();
+        meshes[BALL as usize] = cook(&primitives::sphere(1.0, 300));
+        let ball = meshes[BALL as usize].clone();
+        let mut world = yard([1280, 720], POOL);
+        world.instances.truncate(1);
+        world.instances.push(instance(BALL, Vec3::new(-1.0, 3.0, 7.0), Quat::IDENTITY, Vec3::splat(2.0)));
+        // The camera asks for next to nothing itself.
+        world.views[0].settings.threshold_px = 1000.0;
+        let mut rig = Rig::new(name, gpu, &meshes, world);
+        let mut asked_for = |coarser: f32| {
+            rig.start_again();
+            rig.scene.coarser_shadows = coarser;
+            let mut there: Vec<bool> = (0..ball.pages.len()).map(|page| page == 0).collect();
+            rig.stream(BALL as usize, there.len() as u32, |page| page == 0);
+            for frame in 0.. {
+                rig.draw();
+                if rig.bring(BALL as usize, &ball, &mut there) == 0 && frame > 2 {
+                    break;
+                }
+                assert!(frame < 100, "{name}: it still asks");
+            }
+            there.iter().filter(|there| **there).count()
+        };
+        let (fine, coarse) = (asked_for(1.0), asked_for(16.0));
+        println!("{name}: {fine} pages of geometry for a fine shadow and {coarse} for a coarse one");
+        assert!(fine > 4 && coarse * 2 < fine, "{name}: {fine} and {coarse}");
+    });
+}
+
 /// A page that is wanted in some of the frames only, as the jitter has it, is drawn again as well once the fine geometry is
 /// there, whichever frames these are.
 #[test]
