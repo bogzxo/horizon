@@ -287,6 +287,8 @@ pub struct Extractor3D {
     swaying: usize,
     /// See [`sways`](Self::sways).
     windy: bool,
+    /// The wind that the last frame was to have, and the one that it had.
+    wind: [Wind; 2],
 }
 
 impl Extractor3D {
@@ -661,7 +663,16 @@ impl Extractor3D {
             out.environment = environment;
             // Without anything to move, a wind that is somewhere else in every frame would only keep the renderer awake.
             let moves = self.swaying > 0 || !out.grass.is_empty();
-            out.wind = look.filter(|_| moves).map(|look| wind_of(look, self.time)).unwrap_or_default();
+            let wind = look.filter(|_| moves).map(|look| wind_of(look, self.time)).unwrap_or_default();
+            let [asked, blowing] = &mut self.wind;
+            // A frame of the same moment has the same wind, also while that is still turning.
+            if cut {
+                *blowing = wind;
+            } else if wind != *asked {
+                *blowing = wind.after(blowing);
+            }
+            *asked = wind;
+            out.wind = *blowing;
             self.windy = out.wind.blows();
         });
         self.views.truncate(world.views.len());
@@ -1520,7 +1531,7 @@ fn tint_of(color: Color) -> u32 {
 
 fn wind_of(from: &WorldEnvironment3D, time: f64) -> Wind {
     let direction = glam::Vec2::from_angle(from.wind_direction.to_radians());
-    Wind { direction, strength: from.wind_strength, time }
+    Wind { direction, strength: from.wind_strength, time, ..Wind::default() }
 }
 
 /// Where the x axis of an instance points to on the ground, in 64ths of a turn.

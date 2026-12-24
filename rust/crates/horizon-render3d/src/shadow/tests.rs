@@ -1477,7 +1477,7 @@ fn a_fir_in_the_wind_has_no_patches_of_its_own() {
         // Places that nothing keeps the sun from, and how many of them are dark.
         let [mut lit, mut dark] = [0; 2];
         for moment in 0..30 {
-            rig.world.wind = crate::wind::Wind { direction: glam::Vec2::new(0.8, -0.6), strength: 1.0, time: 5.0 + 0.37 * f64::from(moment) };
+            rig.world.wind = crate::wind::Wind { direction: glam::Vec2::new(0.8, -0.6), strength: 1.0, time: 5.0 + 0.37 * f64::from(moment), ..Default::default() };
             rig.draw();
             assert_eq!(rig.drawn(), 0, "{name}: pages were drawn because of the wind");
             let bent = plant::triangles(&fir, &stands, Some(&rig.world.wind.table()));
@@ -1586,6 +1586,7 @@ fn shadows_follow_plants_in_the_wind() {
                 direction: glam::Vec2::new(0.8, -0.6),
                 strength: if at == 0 { 0.0 } else { 1.0 },
                 time: 3.7 * f64::from(at),
+                ..Default::default()
             })
             .collect();
         for (what, light) in [("sun", NONE), ("lamp", 0)] {

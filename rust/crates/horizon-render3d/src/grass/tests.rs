@@ -299,7 +299,7 @@ fn grass_in_the_wind_knows_where_it_came_from() {
         let field = GrassField { origin: Vec2::splat(-10.0), spacing: 0.5, size: [40; 2], samples, blades: 60.0, blade_width: 0.04, ..Default::default() };
         stage.world.grass.push(field);
         let mut shoot = |time: f64| {
-            stage.world.wind = Wind { direction: Vec2::new(1.0, 0.3), strength: 1.0, time };
+            stage.world.wind = Wind { direction: Vec2::new(1.0, 0.3), strength: 1.0, time, ..Wind::default() };
             let shot = stage.shoot(&rig);
             let encoder = rig.device.encoder("read back");
             let motion = rig.read(encoder, &[(&stage.targets.motion.texture, wgpu::TextureAspect::All, 1)]).remove(0);

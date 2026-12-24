@@ -1,7 +1,7 @@
 //! The wind that plants sway in. Everything follows from the time, so the place of a leaf at any moment can be worked out
 //! ahead, and two runs with the same times draw the same pictures.
 
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 
 use bytemuck::Zeroable;
 use glam::Vec2;
@@ -29,11 +29,14 @@ pub struct Wind {
     pub strength: f32,
     /// Seconds. What sways has the place that belongs to this moment.
     pub time: f64,
+    /// How far each field of the gusts is from where this wind alone would have brought it, in cells along x and z. A wind
+    /// that has always been the same has none of it, see [`Wind::after`].
+    pub carried: [[f64; 2]; FIELDS.len()],
 }
 
 impl Default for Wind {
     fn default() -> Self {
-        Self { direction: Vec2::X, strength: 0.0, time: 0.0 }
+        Self { direction: Vec2::X, strength: 0.0, time: 0.0, carried: Default::default() }
     }
 }
 
@@ -67,10 +70,61 @@ const LAYERS: [Layer; 3] = [
     Layer { cells: 8, speed: 1.0, life: 8.0 },
     Layer { cells: 4, speed: 1.5, life: 5.0 },
 ];
+/// Every field of the gusts: its layer, a number that its chances come from, and how fast time goes in it. The first three say
+/// how strong they are. The last two turn them aside, over long stretches of land and more slowly.
+const FIELDS: [(usize, u64, f64); 5] = [(0, 0, 1.0), (1, 1, 1.0), (2, 2, 1.0), (0, 8, 0.6), (1, 9, 0.6)];
+/// Seconds in which a wind that turns or gets stronger has come most of the way.
+const TURNS: f64 = 0.4;
 /// How much of each layer grass and bushes feel, and then large plants.
 const FELT: [[f64; 3]; 2] = [[0.45, 0.35, 0.2], [0.6, 0.4, 0.0]];
 
 impl Wind {
+    /// This wind, where `before` blew until now. The gusts go on from where they are, although their way so far would have been
+    /// another in this one, and plants get a moment to lean over to the other side.
+    pub fn after(mut self, before: &Self) -> Self {
+        if !before.blows() {
+            return self;
+        }
+        let passed = self.time - before.time;
+        // A world that stands still, as in an editor, has the new wind at once, and so has one that was somewhere else in time.
+        if passed > 0.0 && passed < 1.0 {
+            let part = 1.0 - (-passed / TURNS).exp();
+            let more = f64::from(self.strength - before.strength);
+            if more.abs() > 0.002 {
+                self.strength = before.strength + (more * part) as f32;
+            }
+            let from = before.way();
+            let turn = (self.way() - from + PI).rem_euclid(TAU) - PI;
+            if turn.abs() > 0.001 {
+                self.direction = Vec2::from_angle((from + turn * part) as f32);
+            }
+        }
+        self.carried = std::array::from_fn(|at| {
+            // What the time alone would have made of both.
+            let [was, is] = [before, &self].map(|wind| wind.gone(at, self.time));
+            [0, 1].map(|axis| before.carried[at][axis] + was[axis] - is[axis])
+        });
+        self
+    }
+
+    /// The angle it blows to.
+    fn way(&self) -> f64 {
+        let way = self.direction.try_normalize().unwrap_or(Vec2::X);
+        f64::from(way.y).atan2(f64::from(way.x))
+    }
+
+    /// How far it has brought a field until `time`, in cells along x and z.
+    fn gone(&self, field: usize, time: f64) -> [f64; 2] {
+        let (layer, seed, pace) = FIELDS[field];
+        // A breeze walks and a storm runs.
+        let speed = (3.0 + 9.0 * f64::from(self.strength())) * f64::from(trial::GUST_SPEED.get()) * f64::from(grain()) / 64.0;
+        // It hurries and dawdles, but never goes back.
+        let (time, own) = (time * pace, 23.0 + 7.0 * seed as f64);
+        let gone = speed * LAYERS[layer].speed * (time + 0.09 * own * (TAU * (time / own + 0.37 * seed as f64)).sin());
+        let way = self.way();
+        [way.cos() * gone, way.sin() * gone]
+    }
+
     pub fn blows(&self) -> bool {
         self.strength() > 0.0
     }
@@ -105,8 +159,7 @@ impl Wind {
             return GpuWind { about, ..Zeroable::zeroed() };
         }
         let breeze = f64::from(self.breeze()) * CALM;
-        let way = self.direction.try_normalize().unwrap_or(Vec2::X);
-        let way = f64::from(way.y).atan2(f64::from(way.x));
+        let way = self.way();
         let time = self.time * f64::from(trial::WIND_TREMBLE.get());
         let phases = std::array::from_fn(|at| {
             let phase = (at % PHASES) as f64 / PHASES as f64;
@@ -129,16 +182,17 @@ impl Wind {
                 pair(cos, sin),
             ]
         });
-        GpuWind { about, phases, gusts: self.gusts(way) }
+        GpuWind { about, phases, gusts: self.gusts() }
     }
 
-    fn gusts(&self, way: f64) -> [[u32; 4]; CELLS * CELLS / 4] {
+    fn gusts(&self) -> [[u32; 4]; CELLS * CELLS / 4] {
         let strength = f64::from(self.strength());
-        // A breeze walks and a storm runs.
-        let speed = (3.0 + 9.0 * strength) * f64::from(trial::GUST_SPEED.get()) * f64::from(grain()) / 64.0;
-        let layers = [0, 1, 2].map(|at| Field::new(&LAYERS[at], at as u64, self.time, speed, way));
-        // The way it goes changes over long stretches of land and more slowly.
-        let turns = [0, 1].map(|at| Field::new(&LAYERS[at], 8 + at as u64, self.time * 0.6, speed, way));
+        let field = |at: usize| {
+            let (own, carried) = (self.gone(at, self.time), self.carried[at]);
+            let (layer, seed, pace) = FIELDS[at];
+            Field::new(&LAYERS[layer], seed, self.time * pace, [own[0] + carried[0], own[1] + carried[1]])
+        };
+        let (layers, turns) = ([0, 1, 2].map(field), [3, 4].map(field));
         let contrast = f64::from(trial::GUST_CONTRAST.get());
         let most = f64::from(trial::GUST_TURN.get()).to_radians();
         let gust = |parts: [f64; 3], felt: [f64; 3]| {
@@ -175,11 +229,8 @@ struct Field {
 }
 
 impl Field {
-    fn new(layer: &Layer, seed: u64, time: f64, speed: f64, way: f64) -> Self {
+    fn new(layer: &Layer, seed: u64, time: f64, gone: [f64; 2]) -> Self {
         let side = CELLS / layer.cells;
-        // It hurries and dawdles, but never goes back.
-        let own = 23.0 + 7.0 * seed as f64;
-        let gone = speed * layer.speed * (time + 0.09 * own * (TAU * (time / own + 0.37 * seed as f64)).sin());
         // Each life of a corner goes over into the next.
         let lives = time / layer.life;
         let (life, part) = (lives.floor() as i64 as u64, smooth(lives - lives.floor()));
@@ -189,7 +240,7 @@ impl Field {
                 old + (new - old) * part
             })
             .collect();
-        Self { corners, side, cells: layer.cells as f64, gone: [way.cos() * gone, way.sin() * gone] }
+        Self { corners, side, cells: layer.cells as f64, gone }
     }
 
     fn at(&self, place: [usize; 2]) -> f64 {
@@ -232,7 +283,7 @@ pub mod tests {
 
     /// A storm at a moment, and at the one before it.
     pub fn blow(view: &mut GpuView, time: f64) {
-        let wind = |time| Wind { direction: Vec2::new(0.8, -0.6), strength: 1.0, time };
+        let wind = |time| Wind { direction: Vec2::new(0.8, -0.6), strength: 1.0, time, ..Wind::default() };
         (view.wind, view.wind_before) = (wind(time).table(), wind(time - 0.05).table());
         (view.detail[2], view.detail[3]) = (wind(time).reach(), wind(time).reach());
     }
@@ -341,7 +392,7 @@ pub mod tests {
     fn a_table_stays_within_what_the_shader_can_hold() {
         let low = |word: i32| i32::from(word as u16 as i16);
         for step in 0..1000 {
-            let wind = Wind { strength: 1.0, time: f64::from(step) * 1.37, direction: Vec2::new(0.3, -2.0) };
+            let wind = Wind { strength: 1.0, time: f64::from(step) * 1.37, direction: Vec2::new(0.3, -2.0), ..Default::default() };
             let table = wind.table();
             for [a, b, c, way] in table.phases {
                 assert!((0..=2047).contains(&low(a)));
@@ -406,6 +457,37 @@ pub mod tests {
             }
             before = now;
         }
+    }
+
+    /// After ten minutes a gust has gone for miles, and would be somewhere else if the whole way were turned with the wind.
+    #[test]
+    fn gusts_stay_when_the_wind_turns_or_gets_stronger() {
+        let strong = |wind: &Wind| -> Vec<i64> {
+            wind.table().gusts.iter().flatten().map(|word| i64::from(word & 2047)).collect()
+        };
+        let off = |a: &Wind, b: &Wind| -> i64 { strong(a).iter().zip(strong(b)).map(|(a, b)| (a - b).abs()).sum() };
+        let before = Wind { strength: 0.8, time: 600.0, ..Default::default() };
+        let same = Wind { time: 600.0 + 1.0 / 60.0, ..before };
+        assert_eq!(same.after(&before), same, "nothing is carried while it stays the same");
+        let usual = off(&before, &same);
+        for changed in [Wind { direction: Vec2::from_angle(0.02), ..same }, Wind { strength: 0.79, ..same }] {
+            assert!(off(&before, &changed) > usual * 4, "{} by itself, {usual} usually", off(&before, &changed));
+            let after = off(&before, &changed.after(&before));
+            assert!(after < usual * 3, "{after}, and {usual} usually");
+        }
+
+        // It turns round in a moment, not in a frame, and is the wind that was asked for then.
+        let behind = |frame: u32| Wind { direction: -Vec2::X, time: 600.0 + f64::from(frame) / 60.0, ..before };
+        let mut wind = before;
+        for frame in 1..300 {
+            let next = behind(frame).after(&wind);
+            assert!(next.direction.normalize().dot(wind.direction.normalize()) > 0.98, "frame {frame}");
+            assert!(off(&wind, &next) < usual * 4, "frame {frame}");
+            wind = next;
+        }
+        assert_eq!(wind.direction, -Vec2::X);
+        // A world that stands still has it at once.
+        assert_eq!(Wind { direction: Vec2::Y, ..wind }.after(&wind).direction, Vec2::Y);
     }
 
     #[test]
