@@ -17,6 +17,7 @@ use super::key::{BC5, BC7, Key, opened, shipped_mask};
 use super::light::LightCache;
 use super::packed::{PackedIndex, PackedTexture, tell_of_wind};
 use super::service::{CookStats, Lanes, Live, locked};
+use super::spent::{self, Work};
 use super::texture::{self, Lost, TextureFile, TextureKind, TextureSource};
 use super::shipped::{self, open_mesh};
 use super::{AssetPath, CACHE_DIRECTORY, CookFailure, CookId, CookedMesh, Keep, Mender, MeshSource, SHARED_CACHE};
@@ -472,7 +473,7 @@ impl Kitchen {
         let read = |path: &AssetPath| -> Result<ImportedImage, CookFailure> {
             let (_, name, bytes) = self.main_file(path, live)?;
             contents.borrow_mut().insert(path.clone(), digest(&bytes));
-            import::read_image(&name, &bytes).map_err(import_failure)
+            spent::on(Work::Sources, || import::read_image(&name, &bytes)).map_err(import_failure)
         };
         let image = match source {
             TextureSource::File(path) => read(path)?,
@@ -617,7 +618,7 @@ impl Kitchen {
             count(&self.counts.imported);
             record_file = record_file_of(opened.content);
             let packed: Vec<_> = cooked.iter().map(|(number, material)| (*number, &material.packed)).collect();
-            model = opened.model.part(part, &packed).map_err(import_failure)?;
+            model = spent::on(Work::Sources, || opened.model.part(part, &packed)).map_err(import_failure)?;
             live.check()?;
             (mesh, slots) = flatten(&model).map_err(refuse)?;
             let mut all: Vec<RecordedTexture> = vec![];
@@ -643,7 +644,7 @@ impl Kitchen {
             // The file may be another one by now.
             record_file = record_file_of(digest(&bytes));
             count(&self.counts.imported);
-            model = import::import(&name, &bytes, &reader).map_err(import_failure)?;
+            model = spent::on(Work::Sources, || import::import(&name, &bytes, &reader)).map_err(import_failure)?;
             drop(bytes);
             live.check()?;
             live.report(IMPORTED);
@@ -725,7 +726,7 @@ impl Kitchen {
         }
         *open = None;
         let (reader, _, bytes) = self.main_file(file, live)?;
-        let model = OpenModel::open(name, &bytes, &reader).map_err(import_failure)?;
+        let model = spent::on(Work::Sources, || OpenModel::open(name, &bytes, &reader)).map_err(import_failure)?;
         let (content, files) = (digest(&bytes), reader.read.take());
         let opened = Arc::new(Opened { content, changes, model, files, materials: Mutex::default() });
         *open = Some(opened.clone());
@@ -747,7 +748,7 @@ impl Kitchen {
         }
         live.check()?;
         let reader = self.reader(file, live)?;
-        let mut packed = opened.model.material(number, &reader).map_err(import_failure)?;
+        let mut packed = spent::on(Work::Sources, || opened.model.material(number, &reader)).map_err(import_failure)?;
         let images = std::mem::take(&mut packed.images);
         // If this job is cancelled the next one that needs the material makes it.
         let textures = self.material_textures(vec![&mut packed.material], images, live, jobs)?;
@@ -829,16 +830,22 @@ impl Kitchen {
         if self.has(&file) && texture::is_whole(&file, size) {
             count(&self.counts.hits);
         } else {
-            let mut mips = texture::mips(image, size, kind, &|| live.check())?;
-            if let Some((normals, lost)) = normals {
-                texture::keep_lost(&mut mips, size, normals, lost, &|| live.check())?;
-            }
-            self.save(&file, live, |out| texture::write(size, &mips, out).map_err(|e| file_failure(&file, e)))?;
+            let mips = spent::on(Work::Levels, || {
+                let mut mips = texture::mips(image, size, kind, &|| live.check())?;
+                if let Some((normals, lost)) = normals {
+                    texture::keep_lost(&mut mips, size, normals, lost, &|| live.check())?;
+                }
+                Ok::<_, CookFailure>(mips)
+            })?;
+            spent::on(Work::WritePng, || {
+                self.save(&file, live, |out| texture::write(size, &mips, out).map_err(|e| file_failure(&file, e)))
+            })?;
             count(&self.counts.textures);
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             if size > texture::SIZES[0] {
                 let name = image.name.as_str().into();
-                super::blocks::begin(&TextureFile { id, name, file, size, kind, mender: Mender::default() }, &mips)?;
+                let texture = TextureFile { id, name, file, size, kind, mender: Mender::default() };
+                spent::on(Work::Blocks, || super::blocks::begin(&texture, &mips))?;
             }
         }
         Ok(RecordedTexture { id, name: image.name.clone(), size, kind })

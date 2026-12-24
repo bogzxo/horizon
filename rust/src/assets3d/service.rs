@@ -10,6 +10,8 @@ use glam::Vec3;
 use web_time::Instant;
 
 use super::kitchen::{Answer, Kitchen, Shelf, ShelfUse};
+#[cfg(not(target_arch = "wasm32"))]
+use super::spent;
 use super::{AssetPath, CookFailure, CookId, CookState, CookTicket, CookedMesh, Keep, MeshSource};
 use super::{TextureFile, TextureKind, TextureSource};
 use crate::components3d::{GroundMasks3D, GroundPaint, MeshShapes3D, Rigs3D, provide_rig, provide_shape};
@@ -56,6 +58,10 @@ pub struct CookService {
     mask_tickets: BTreeMap<AssetPath, CookTicket>,
     queue: Arc<Queue>,
     kitchen: Arc<Kitchen>,
+    /// The workers it was given.
+    #[cfg(not(target_arch = "wasm32"))]
+    workers: usize,
+    hurries: AtomicBool,
 }
 
 /// What a model collides with.
@@ -130,6 +136,8 @@ impl CookService {
     }
 
     pub(super) fn with_kitchen(kitchen: Kitchen, work: Arc<WorkScheduler>) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        work.set_thread_start(step_back);
         let kitchen = Arc::new(kitchen);
         let cleaned = kitchen.clone();
         let clean = move |context: WorkContext| {
@@ -141,6 +149,9 @@ impl CookService {
         };
         work.start(job_key(), "Cleaning the cache of cooked meshes", clean, None, false);
         Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            workers: work.most_at_once(),
+            hurries: AtomicBool::new(false),
             tickets: 0,
             models: BTreeMap::new(),
             collisions: BTreeMap::new(),
@@ -156,6 +167,26 @@ impl CookService {
 
     pub fn root(&self) -> &Path {
         self.kitchen.root()
+    }
+
+    /// With `on` the workers are as many as the machine has threads, and otherwise as many as they were at the start. For
+    /// the time in which everybody waits for them, and nothing else on the screen has to be smooth.
+    pub fn hurry(&self, on: bool) {
+        if self.hurries.swap(on, Ordering::Relaxed) == on {
+            return;
+        }
+        // In a browser nothing works at the same time as something else.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let all = || std::thread::available_parallelism().map_or(0, |count| count.get().min(MOST_WORKERS));
+            self.queue.work.set_most_at_once(if on { self.workers.max(all()) } else { self.workers });
+            self.queue.start_next();
+            if on {
+                spent::begin();
+            } else if let Some(told) = spent::told() {
+                crate::core::log_info!("{told}");
+            }
+        }
     }
 
     pub fn work(&self) -> &Arc<WorkScheduler> {
@@ -706,6 +737,21 @@ impl<T> Drop for Desk<T> {
     }
 }
 
+/// Lets the threads that draw, play sound and answer the user go first, for a thread that cooks. It works as fast as before
+/// where a core has nothing else to do. Only on Windows, the others stay as they are until somebody has measured it there.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn step_back() {
+    #[cfg(windows)]
+    {
+        use thread_priority::{ThreadPriority, WinAPIThreadPriority, set_current_thread_priority};
+        _ = set_current_thread_priority(ThreadPriority::Os(WinAPIThreadPriority::BelowNormal.into()));
+    }
+}
+
+/// Workers in a [hurry](CookService::hurry). Each has a picture or a mesh in memory.
+#[cfg(not(target_arch = "wasm32"))]
+const MOST_WORKERS: usize = 16;
+
 /// Whole models that are cooked at the same time, because of the memory they take.
 const MOST_WHOLE: usize = 2;
 
@@ -914,11 +960,12 @@ impl Lanes {
             if left == 0 {
                 return;
             }
-            // Other cooks may end while this one goes on. Then all lanes stop, to go on as twice as many.
+            // Other cooks may end while this one goes on. Then all lanes stop, to go on as twice as many. The same if there
+            // are fewer workers than lanes by now.
             let lanes = self.queue.lanes().min(left);
             let (queue, next, job) = (self.queue.clone(), next.clone(), job.clone());
             self.spread(lanes, move |_| {
-                while queue.lanes() < lanes * 2 || left < lanes * 2 {
+                while lanes <= queue.workers() && (queue.lanes() < lanes * 2 || left < lanes * 2) {
                     let index = next.fetch_add(1, Ordering::Relaxed);
                     if index >= count {
                         return;
@@ -933,7 +980,7 @@ impl Lanes {
 impl Jobs for Lanes {
     fn run(&self, count: usize, job: Arc<dyn Fn(usize) + Send + Sync>) {
         let (live, next) = (self.live.clone(), AtomicUsize::new(0));
-        let lane = move |_| {
+        let work = move || {
             // What is skipped here makes the cooker stop as well.
             while !live.is_cancelled() {
                 let index = next.fetch_add(1, Ordering::Relaxed);
@@ -943,6 +990,10 @@ impl Jobs for Lanes {
                 job(index);
             }
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let lane = move |_| spent::on(spent::Work::Meshes, &work);
+        #[cfg(target_arch = "wasm32")]
+        let lane = move |_| work();
         self.spread(count, lane);
     }
 
@@ -1010,6 +1061,44 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert_eq!(queue.lanes(), 4, "the last one has all of them");
+    }
+
+    #[test]
+    fn in_a_hurry_it_has_all_threads_and_gives_them_back() {
+        let work = WorkScheduler::new(1);
+        let service = CookService::new(std::env::temp_dir().join("horizon-hurry"), work.clone());
+        assert_eq!(service.queue.lanes(), 1);
+        service.hurry(true);
+        let threads = std::thread::available_parallelism().unwrap().get();
+        assert_eq!(work.most_at_once(), threads.min(MOST_WORKERS));
+        assert_eq!(service.queue.lanes(), (threads.min(MOST_WORKERS) - 1).max(1));
+        // Lanes that began with all of them end, and what is left is done all the same.
+        let (own, done) = (work.clone(), Arc::new(AtomicUsize::new(0)));
+        let count = done.clone();
+        Lanes::new(service.queue.clone(), Arc::default()).each(100, move |_| {
+            own.set_most_at_once(1);
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        assert_eq!(done.load(Ordering::Relaxed), 100);
+        assert_eq!((work.most_at_once(), service.queue.lanes()), (1, 1));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn its_threads_come_after_those_that_draw() {
+        use thread_priority::{ThreadPriority, WinAPIThreadPriority, get_current_thread_priority};
+        let work = WorkScheduler::new(2);
+        let service = CookService::new(std::env::temp_dir().join("horizon-behind"), work.clone());
+        service.hurry(true);
+        let (said, hears) = std::sync::mpsc::channel();
+        let ask = move |_| {
+            said.send(get_current_thread_priority().unwrap()).unwrap();
+            Ok(())
+        };
+        work.start("ask", "ask", ask, None, false);
+        let wanted = ThreadPriority::Os(WinAPIThreadPriority::BelowNormal.into());
+        assert_eq!(hears.recv_timeout(Duration::from_secs(60)).unwrap(), wanted);
+        assert_ne!(get_current_thread_priority().unwrap(), wanted);
     }
 
     #[test]

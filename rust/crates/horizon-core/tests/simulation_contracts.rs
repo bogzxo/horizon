@@ -471,6 +471,47 @@ mod native {
         assert!(item.started().is_some() && item.ended().is_some());
     }
     #[test]
+    fn more_workers_take_what_waits_and_fewer_leave_it() {
+        let scheduler = WorkScheduler::new(1);
+        let (began, begins) = std::sync::mpsc::channel();
+        let mut start = |number: usize| {
+            let (go, goes) = std::sync::mpsc::channel::<()>();
+            let began = began.clone();
+            let work = move |_: WorkContext| {
+                began.send(number).unwrap();
+                goes.recv_timeout(LIMIT).unwrap();
+                Ok(())
+            };
+            scheduler.start(format!("work {number}"), "Work", work, None, false);
+            go
+        };
+        let go: Vec<_> = (0..5).map(&mut start).collect();
+        assert_eq!(begins.recv_timeout(LIMIT).unwrap(), 0);
+        assert_eq!((scheduler.stats().running, scheduler.stats().waiting), (1, 4));
+
+        scheduler.set_most_at_once(3);
+        let mut two = [begins.recv_timeout(LIMIT).unwrap(), begins.recv_timeout(LIMIT).unwrap()];
+        two.sort_unstable();
+        assert_eq!(two, [1, 2]);
+        assert_eq!((scheduler.stats().running, scheduler.stats().waiting), (3, 2));
+
+        // None of the three takes the next one until only one of them is left.
+        scheduler.set_most_at_once(0);
+        assert_eq!(scheduler.most_at_once(), 1);
+        for number in 0..2 {
+            let item = scheduler.find(&format!("work {number}")).unwrap();
+            go[number].send(()).unwrap();
+            assert!(item.wait_timeout(LIMIT));
+        }
+        assert_eq!((scheduler.stats().running, scheduler.stats().waiting), (1, 2));
+        go[2].send(()).unwrap();
+        assert_eq!(begins.recv_timeout(LIMIT).unwrap(), 3);
+        go[3].send(()).unwrap();
+        assert_eq!(begins.recv_timeout(LIMIT).unwrap(), 4);
+        go[4].send(()).unwrap();
+    }
+
+    #[test]
     fn a_key_that_is_going_is_not_started_again_and_callbacks_pump() {
         // C#: A_key_that_is_going_is_not_started_again_and_whoever_asked_hears_when_it_ends
         let scheduler = WorkScheduler::new(2);
