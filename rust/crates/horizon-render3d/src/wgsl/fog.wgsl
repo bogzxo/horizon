@@ -1,7 +1,7 @@
 // fog.wgsl: volumetric fog (plan section 7.5). Put it after common.wgsl, types.wgsl, the sky's light.wgsl, shadow.wgsl,
 // froxels.wgsl, gi.wgsl and fog_look.wgsl.
 //
-// cs_fog_light finds the light that the air sends to the camera at 160 x 90 x 64 places, one new place in each froxel a frame,
+// cs_fog_light finds the light that the air sends to the camera at as many places as the volume has texels, one new place in each froxel a frame,
 // and mixes it with what the frames before found. cs_fog_sum adds it up away from the camera. fs_fog lays it over the
 // image. How much the fog hides is known exactly along any line, so the volume only says which light it has.
 struct FogView {                      // 112 bytes, uniform
@@ -83,8 +83,9 @@ fn fog_light(p: vec3<f32>, wide: f32) -> vec3<f32> {
 
 @compute @workgroup_size(4, 4, 4)
 fn cs_fog_light(@builtin(global_invocation_id) id: vec3<u32>) {
-    if any(id >= FOG_SIZE) { return; }
-    let size = vec3<f32>(FOG_SIZE);
+    let texels = textureDimensions(fog_out);
+    if any(id >= texels) { return; }
+    let size = vec3<f32>(texels);
     let middle = (vec3<f32>(id) + 0.5) / size;
     let p = fog_point(middle + fog.jitter / size);
     let wide = 0.5 * distance(fog_point(vec3<f32>(middle.xy, f32(id.z) / size.z)), fog_point(vec3<f32>(middle.xy, f32(id.z + 1u) / size.z)));
@@ -98,13 +99,14 @@ fn cs_fog_light(@builtin(global_invocation_id) id: vec3<u32>) {
 
 @compute @workgroup_size(8, 8)
 fn cs_fog_sum(@builtin(global_invocation_id) id: vec3<u32>) {
-    if any(id.xy >= FOG_SIZE.xy) { return; }
-    let size = vec3<f32>(FOG_SIZE);
+    let texels = textureDimensions(fog_out);
+    if any(id.xy >= texels.xy) { return; }
+    let size = vec3<f32>(texels);
     let across = (vec2<f32>(id.xy) + 0.5) / size.xy;
     var from_here = fog_point(vec3<f32>(across, 0.0));
     var sum = vec3<f32>(0.0);
     var left = 1.0;
-    for (var slice = 0u; slice < FOG_SIZE.z; slice++) {
+    for (var slice = 0u; slice < texels.z; slice++) {
         let there = fog_point(vec3<f32>(across, f32(slice + 1u) / size.z));
         let lost = fog_between(from_here, there);
         sum += textureLoad(fog_map, vec3<u32>(id.xy, slice), 0).rgb * lost * left;

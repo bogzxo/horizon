@@ -968,7 +968,7 @@ behaviour Other { var log: text = ""; func on_finished(clip: text) { this.log +=
 #[test]
 fn pipeline3d_changes_the_environment_and_the_renderer() {
     const SCRIPT: &str = "behaviour Probe { var ok: text = \"\"; on ready {
-        pipeline3d.gi = \"radiance_cache\";
+        pipeline3d.gi = \"sky\";
         pipeline3d.exposure_bias = -1.0;
         pipeline3d.debug_view = \"clusters\";
         pipeline3d.set_fog(0.25, 3.0, 0.5);
@@ -988,7 +988,7 @@ fn pipeline3d_changes_the_environment_and_the_renderer() {
         let found: Vec<_> =
             game.world.iter().filter_map(|(id, _)| game.world.get::<WorldEnvironment3D>(id)).collect();
         let [environment] = found[..] else { panic!("{} environments", found.len()) };
-        assert_eq!(environment.gi, horizon::components3d::Gi3D::RadianceCache);
+        assert_eq!(environment.gi, horizon::components3d::Gi3D::Sky);
         assert_eq!((environment.exposure_bias, environment.fog_density), (-1.0, 0.25));
         assert_eq!((environment.fog_height, environment.fog_falloff), (3.0, 0.5));
         assert_eq!((environment.bloom, environment.bloom_intensity, environment.bloom_threshold), (false, 0.75, 2.0));

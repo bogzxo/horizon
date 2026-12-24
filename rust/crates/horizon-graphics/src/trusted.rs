@@ -1,4 +1,4 @@
-//! Shaders of our own without the counter that wgpu puts into every loop. With src/experimental.rs this is all the
+//! Shaders of our own without the counter that wgpu puts into every loop. With src/experimental.rs and src/card.rs this is all the
 //! unsafe code there is in this crate, and `unsafe_is_only_where_it_is_allowed` fails for any other.
 //!
 //! wgpu can't know whether a loop ends, so it counts the rounds of each one. In the loop that fills the pixels of a

@@ -1,7 +1,6 @@
 // fog_look.wgsl: how much fog lies in front of a point, and the light it sends. For fog.wgsl, which lays it over the image,
 // and glass.wgsl, where each pane has its own fog in front of it. Goes after common.wgsl, types.wgsl and froxels.wgsl, into
 // shaders that have `view`, `environment`, `froxel`, the sampler `linear` and the volume `fog_map`.
-const FOG_SIZE = vec3<u32>(160u, 90u, 64u);
 const FOG_FAR = 200.0;                // metres. Behind it the fog keeps its mean colour
 const FOG_CURVE = 5.0;                // how much thinner the first slices are than the last
 const FOG_BRIGHTEST = 60000.0;
@@ -42,7 +41,7 @@ fn fog_seen(p: vec3<f32>) -> vec4<f32> {
     let start = select(vec3<f32>(0.0), fog_point(vec3<f32>(place.xy, 0.0)), (view.flags & VIEW_ORTHO) != 0u);
     let lost = fog_between(start, p);
     // A texel of the sum holds what lies in front of the far end of its slice.
-    let slice = 1.0 / f32(FOG_SIZE.z);
+    let slice = 1.0 / f32(textureDimensions(fog_map).z);
     let deep = place.z;
     place.z = min(place.z, 1.0) - 0.5 * slice;
     let held = textureSampleLevel(fog_map, linear, place, 0.0);
@@ -52,7 +51,7 @@ fn fog_seen(p: vec3<f32>) -> vec4<f32> {
     // whole volume would make the haze over sunlit hills dark.
     let distance = -(froxel.view * vec4<f32>(p, 1.0)).z;
     let near = min(fog_between(start, mix(start, p, FOG_FAR / distance)), lost);
-    let front = textureSampleLevel(fog_map, linear, place - vec3<f32>(0.0, 0.0, 8.0 * slice), 0.0);
+    let front = textureSampleLevel(fog_map, linear, place - vec3<f32>(0.0, 0.0, 0.125), 0.0);
     // Where nearly all of the fog lies in front of those metres, their own light is lost in the rounding.
     let share = (held.a - front.a) / max(held.a, 1.0e-6);
     let last = max(held.rgb - front.rgb, vec3<f32>(0.0)) / max(held.a - front.a, 1.0e-6);

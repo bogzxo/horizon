@@ -417,4 +417,36 @@ mod on_the_gpu {
         assert_eq!(bench.present(0, &mesh), [true; 4], "growing loses no page");
         bench.coarsest(0, &mesh);
     }
+
+    /// As when a player chooses a lower preset, and then the first one again.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn the_heap_gets_smaller_with_the_preset_and_larger_again() {
+        let mut bench = Bench::new(|c| c.heap_pages = 100);
+        bench.stream.reserve = 0;
+        let mesh = three_levels();
+        bench.world.meshes.push((MeshHandle(0), Arc::new(mesh.clone())));
+        for _ in 0..5 {
+            bench.frame(&[2, 3]);
+        }
+        assert_eq!(bench.present(0, &mesh), [true; 4]);
+        bench.stream.allow(&bench.gpu, &mut bench.scene, 5);
+        bench.frame(&[2, 3]);
+        assert_eq!(bench.scene.capacity.heap_pages, 5);
+        assert_eq!(bench.present(0, &mesh), [true; 4], "all of them fit, so none goes");
+        bench.stream.allow(&bench.gpu, &mut bench.scene, 2);
+        for _ in 0..30 {
+            bench.frame(&[]);
+        }
+        assert!(bench.scene.capacity.heap_pages < 5);
+        let left = bench.present(0, &mesh);
+        assert!(left[0] && left.contains(&false), "the finest go, and the coarsest stays: {left:?}");
+        bench.coarsest(0, &mesh);
+        bench.stream.allow(&bench.gpu, &mut bench.scene, 100);
+        for _ in 0..5 {
+            bench.frame(&[2, 3]);
+        }
+        assert_eq!(bench.present(0, &mesh), [true; 4]);
+        bench.coarsest(0, &mesh);
+    }
 }

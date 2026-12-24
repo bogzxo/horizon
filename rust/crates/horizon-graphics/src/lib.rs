@@ -9,6 +9,7 @@ pub use tone_map::{TONE_MAP_WGSL, ToneMap};
 pub use ui_hdr::UiHdr;
 mod canvas;
 mod caps3d;
+mod card;
 #[cfg(windows)]
 mod dxc;
 #[cfg(target_os = "windows")]
@@ -19,6 +20,7 @@ mod gpu_layer;
 mod trusted;
 #[doc(hidden)]
 pub use trusted::own_shader;
+pub use card::Card;
 pub use caps3d::{Caps3D, HardwareRaster, SoftwareRaster};
 pub use gpu_layer::{GpuLayer, GpuLayers};
 mod devicons;

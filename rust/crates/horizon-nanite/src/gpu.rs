@@ -288,7 +288,6 @@ pub const SUN_SHADOWS: u32 = 4;
 pub const GI_OFF: u32 = 0;
 pub const GI_SKY: u32 = 1;
 pub const GI_PROBES: u32 = 2;
-pub const GI_RADIANCE_CACHE: u32 = 3;
 
 /// `GpuEnvironment::tone_map`.
 pub const TONE_NONE: u32 = 0;

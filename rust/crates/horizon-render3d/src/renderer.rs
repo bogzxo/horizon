@@ -147,6 +147,8 @@ impl Render3D {
             (SceneResources::growing(gpu, Capacity::new(&first.settings, &gpu.caps)), Passes::new(gpu))
         });
         let slow = SlowRender::scope("3D meshes", "take in");
+        let pages = Capacity::new(&first.settings, &gpu.caps).heap_pages;
+        passes.stream.allow(gpu, scene, pages);
         passes.stream.prepare(gpu, scene, world, &self.jobs);
         passes.material.expect(world.texture_layers);
         drop(slow);

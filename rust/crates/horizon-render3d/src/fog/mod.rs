@@ -30,8 +30,8 @@ const F: ShaderStages = ShaderStages::FRAGMENT;
 const DEEP: TextureViewDimension = TextureViewDimension::D3;
 const SHADER: &[&str] = &[COMMON, TYPES, SKY_LIGHT, SHADOW, FROXEL_GRID, ARRIVING, VOLUMES, GI, FOG_LOOK, FOG];
 
-/// `FOG_SIZE` in fog_look.wgsl.
-const SIZE: [u32; 3] = [160, 90, 64];
+/// The fewest and the most places that [`Settings3D::fog_size`](crate::Settings3D::fog_size) may ask for each way.
+const SIZES: [u32; 2] = [16, 256];
 /// The share of a new frame once the history is long enough. The places in a froxel come again after 16 frames, and the
 /// history is longer than that.
 const FRESH: f32 = 0.05;
@@ -182,6 +182,7 @@ struct Groups {
 struct ViewState {
     inputs: wgpu::Buffer,
     /// One gets the light of this frame. The other has that of the frame before, and once that was read it gets the sum.
+    size: [u32; 3],
     volumes: [wgpu::TextureView; 2],
     groups: Option<Groups>,
     /// The last frame with fog, its froxels and its camera.
@@ -191,9 +192,9 @@ struct ViewState {
 }
 
 impl ViewState {
-    fn new(gpu: &Gpu) -> Self {
+    fn new(gpu: &Gpu, size: [u32; 3]) -> Self {
         let volume = |label| {
-            let [width, height, depth_or_array_layers] = SIZE;
+            let [width, height, depth_or_array_layers] = size;
             let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d { width, height, depth_or_array_layers },
@@ -209,6 +210,7 @@ impl ViewState {
         };
         Self {
             inputs: uniform_buffer(gpu, "fog view", size_of::<GpuFogView>() as u64),
+            size,
             volumes: [volume("fog 0"), volume("fog 1")],
             groups: None,
             last: None,
@@ -316,7 +318,11 @@ impl Fog {
         }
         let sampler = ctx.scene.sky.sampler.clone();
         let Some(tools) = self.tools.get(ctx.gpu, move |gpu| Tools::new(gpu, &sampler)) else { return };
-        let state = slot.get_or_insert_with(|| ViewState::new(ctx.gpu));
+        let size = ctx.view.settings.fog_size.map(|side| side.clamp(SIZES[0], SIZES[1]));
+        if slot.as_ref().is_some_and(|state| state.size != size) {
+            *slot = None;
+        }
+        let state = slot.get_or_insert_with(|| ViewState::new(ctx.gpu, size));
         let [even, odd] = &state.volumes;
         if ctx.targets.fog != [odd.clone(), even.clone()] {
             ctx.targets.fog = [odd.clone(), even.clone()];
@@ -348,7 +354,6 @@ impl Fog {
         ctx.gpu.queue.write_buffer(&state.inputs, 0, bytemuck::bytes_of(&inputs));
 
         let to = (ctx.frame & 1) as usize;
-        let [width, height, depth] = SIZE;
         let mut pass =
             ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("fog"), timestamp_writes: None });
         pass.set_pipeline(&tools.light);
@@ -356,6 +361,7 @@ impl Fog {
         pass.set_bind_group(1, groups.probes.as_ref().unwrap_or(&tools.no_probes), &[]);
         pass.set_bind_group(2, &groups.lamps, &[]);
         pass.set_bind_group(3, &groups.shadows, &[]);
+        let [width, height, depth] = size;
         pass.dispatch_workgroups(width.div_ceil(4), height.div_ceil(4), depth.div_ceil(4));
         pass.set_pipeline(&tools.sum);
         pass.set_bind_group(0, &groups.sum[to], &[]);

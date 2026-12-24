@@ -12,6 +12,8 @@ pub use crate::assets3d::AssetPath;
 use crate::assets3d::TextureSource;
 use crate::blockout3d::{BlockShape, BlockSpec, RoomOpening, RoomSide};
 use crate::core::Color;
+use crate::graphics::Card;
+use crate::graphics::wgpu::{Backend, DeviceType};
 pub use crate::physics3d::{
     BlockCollider3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, Joint3D, JointKind3D, RigidBody3D,
     SpringArm3D,
@@ -409,23 +411,45 @@ pub enum Sky3D {
     None,
 }
 
-/// The `gi` of a [`WorldEnvironment3D`]. The renderer's settings may allow less.
+/// Light that comes back from surfaces.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Gi3D {
+    /// As the quality says.
+    #[default]
+    Auto,
     Off,
     Sky,
-    #[default]
     Probes,
-    RadianceCache,
 }
 
-impl From<Gi3D> for GiMode {
-    fn from(gi: Gi3D) -> Self {
-        match gi {
-            Gi3D::Off => Self::Off,
-            Gi3D::Sky => Self::Sky,
-            Gi3D::Probes => Self::Probes,
-            Gi3D::RadianceCache => Self::RadianceCache,
+impl Gi3D {
+    /// `None` for [`Auto`](Self::Auto).
+    pub fn mode(self) -> Option<GiMode> {
+        match self {
+            Self::Auto => None,
+            Self::Off => Some(GiMode::Off),
+            Self::Sky => Some(GiMode::Sky),
+            Self::Probes => Some(GiMode::Probes),
+        }
+    }
+}
+
+/// Something that the quality turns on or off, unless somebody says it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Switch3D {
+    /// As the quality says.
+    #[default]
+    Auto,
+    On,
+    Off,
+}
+
+impl Switch3D {
+    pub fn or(self, otherwise: bool) -> bool {
+        match self {
+            Self::Auto => otherwise,
+            Self::On => true,
+            Self::Off => false,
         }
     }
 }
@@ -438,9 +462,9 @@ pub enum Exposure3D {
 }
 
 /// How much of the graphics card a scene is meant to use.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum Quality3D {
-    /// Whoever draws the scene decides.
+    /// What suits the graphics card, see [`for_card`](Self::for_card).
     #[default]
     Auto,
     Performance,
@@ -455,6 +479,24 @@ impl Quality3D {
     /// doesn't fit is streamed. The renderer's highest settings ask for 2 GB, which is all a whole scene should need.
     const MESH_ROOM: u64 = 512 << 20;
 
+    /// What a game begins with on this card. Never `Cinematic`, which is not made for playing.
+    ///
+    /// The memory says best what a card is for: one with less than 4 GB is small or old, and one with 16 GB is among the
+    /// fastest. A graphics unit inside a processor gets `Performance`, except in a Mac, where it is as fast as a card.
+    pub fn for_card(card: &Card) -> Self {
+        // Drivers keep a little of the memory for themselves.
+        const GB: u64 = 950 << 20;
+        match (card.kind, card.memory) {
+            _ if card.backend == Backend::Metal => Self::Balanced,
+            (DeviceType::DiscreteGpu, Some(memory)) if memory < 4 * GB => Self::Performance,
+            (DeviceType::DiscreteGpu, Some(memory)) if memory >= 16 * GB => Self::Quality,
+            (DeviceType::DiscreteGpu, _) => Self::Balanced,
+            // Browsers don't say what they draw with.
+            (DeviceType::Other, _) if card.backend == Backend::BrowserWebGpu => Self::Balanced,
+            _ => Self::Performance,
+        }
+    }
+
     /// `None` for [`Auto`](Self::Auto).
     pub fn settings(self) -> Option<Settings3D> {
         Some(match self {
@@ -468,26 +510,87 @@ impl Quality3D {
         })
     }
 
-    /// Puts what the quality is about into `settings`. How the card draws, what is looked at and what an exposure is
-    /// stay as they are. The room for meshes on the card is only read when a renderer is made.
+    /// Puts everything that costs time or memory into `settings`. How the card draws, what is looked at and what an
+    /// exposure is stay as they are, and what is off in `settings` stays off.
     pub(crate) fn apply(self, settings: &mut Settings3D) {
         let Some(own) = self.settings() else { return };
-        *settings = Settings3D {
-            threshold_px: own.threshold_px,
-            triangle_budget: own.triangle_budget,
-            detail_distance: own.detail_distance,
-            render_scale: own.render_scale,
-            shadow_pool: own.shadow_pool,
-            shadow_page_limit: own.shadow_page_limit,
-            gi: own.gi,
-            glass_layers: own.glass_layers,
-            reflections: own.reflections && settings.reflections,
-            geometry_heap_bytes: own.geometry_heap_bytes.min(Self::MESH_ROOM),
-            coarser_leaves: own.coarser_leaves,
-            shadow_work_limit: own.shadow_work_limit,
-            texture_budget_bytes: own.texture_budget_bytes,
-            ..settings.clone()
-        };
+        self.detail(settings);
+        self.shadows(settings);
+        self.textures(settings);
+        self.grass(settings);
+        self.fog(settings);
+        settings.render_scale = own.render_scale;
+        settings.gi = own.gi;
+        settings.glass_layers = own.glass_layers;
+        settings.light_probe_faces = own.light_probe_faces;
+        settings.reflections &= own.reflections;
+        settings.gtao &= own.gtao;
+        settings.taa &= own.taa;
+        settings.bloom &= own.bloom;
+    }
+
+    /// How finely meshes are drawn, and what they may take on the card.
+    fn detail(self, settings: &mut Settings3D) {
+        let Some(own) = self.settings() else { return };
+        settings.threshold_px = own.threshold_px;
+        settings.triangle_budget = own.triangle_budget;
+        settings.detail_distance = own.detail_distance;
+        settings.coarser_leaves = own.coarser_leaves;
+        settings.geometry_heap_bytes = own.geometry_heap_bytes.min(Self::MESH_ROOM);
+    }
+
+    fn shadows(self, settings: &mut Settings3D) {
+        let Some(own) = self.settings() else { return };
+        settings.shadow_pool = own.shadow_pool;
+        settings.shadow_page_limit = own.shadow_page_limit;
+        settings.shadow_work_limit = own.shadow_work_limit;
+    }
+
+    fn textures(self, settings: &mut Settings3D) {
+        settings.texture_budget_bytes = self.settings().map_or(settings.texture_budget_bytes, |own| own.texture_budget_bytes);
+    }
+
+    fn grass(self, settings: &mut Settings3D) {
+        settings.grass = self.settings().map_or(settings.grass, |own| own.grass);
+    }
+
+    fn fog(self, settings: &mut Settings3D) {
+        settings.fog_size = self.settings().map_or(settings.fog_size, |own| own.fog_size);
+    }
+}
+
+/// Single values that go before the quality, for a menu in which a player sets them one by one. Everything is `Auto` or
+/// `None` at first, which leaves it to the quality.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ByHand3D {
+    /// How finely meshes are drawn: as finely as this quality does.
+    pub detail: Quality3D,
+    pub shadows: Quality3D,
+    pub textures: Quality3D,
+    pub grass: Quality3D,
+    pub fog: Quality3D,
+    /// Pixels that are drawn for each one that is shown, along a side. From 0.25 to 1.
+    pub render_scale: Option<f32>,
+    pub gi: Gi3D,
+    pub reflections: Switch3D,
+    pub ambient_occlusion: Switch3D,
+    pub antialiasing: Switch3D,
+    pub bloom: Switch3D,
+}
+
+impl ByHand3D {
+    pub(crate) fn apply(&self, settings: &mut Settings3D) {
+        self.detail.detail(settings);
+        self.shadows.shadows(settings);
+        self.textures.textures(settings);
+        self.grass.grass(settings);
+        self.fog.fog(settings);
+        settings.render_scale = self.render_scale.map_or(settings.render_scale, |scale| scale.clamp(0.25, 1.0));
+        settings.gi = self.gi.mode().unwrap_or(settings.gi);
+        settings.reflections = self.reflections.or(settings.reflections);
+        settings.gtao = self.ambient_occlusion.or(settings.gtao);
+        settings.taa = self.antialiasing.or(settings.taa);
+        settings.bloom = self.bloom.or(settings.bloom);
     }
 }
 
@@ -511,7 +614,7 @@ pub struct WorldEnvironment3D {
     pub ambient: Color,
     /// In lux, what a surface gets of white `ambient`. The sun has 90,000.
     pub ambient_intensity: f32,
-    /// Light that comes back from surfaces: none, only from the sky, or from light probes.
+    /// Light that comes back from surfaces: none, only from the sky, or from light probes. `Auto` leaves it to the quality.
     pub gi: Gi3D,
     /// Makes that light stronger or weaker. 1 is what it is in nature.
     pub gi_intensity: f32,
@@ -544,13 +647,13 @@ pub struct WorldEnvironment3D {
     pub bloom_intensity: f32,
     /// In whites, after the exposure.
     pub bloom_threshold: f32,
-    /// How far, in pixels, the drawn meshes may be from the finest ones. 0 leaves it to the renderer's settings.
+    /// How far, in pixels, the drawn meshes may be from the finest ones. 0 leaves it to the quality.
     #[serde(default)]
     pub detail_error: f32,
-    /// The triangles to draw at most. 0 leaves it to the renderer's settings.
+    /// The triangles to draw at most. 0 leaves it to the quality.
     #[serde(default)]
     pub triangle_budget: u32,
-    /// Metres from which on meshes get coarser with the distance. 0 leaves it to the renderer's settings.
+    /// Metres from which on meshes get coarser with the distance. 0 leaves it to the quality.
     #[serde(default)]
     pub detail_distance: f32,
     /// How strong the wind is that plants sway in, from 0 for none to 1 for a storm.
@@ -559,18 +662,28 @@ pub struct WorldEnvironment3D {
     /// Where it blows to, in degrees around the y axis. 0 is along x, 90 along z.
     #[serde(default)]
     pub wind_direction: f32,
-    /// How much of the graphics card the scene is meant to use. A script's `pipeline3d.set_preset` goes before it.
+    /// How much of the graphics card the scene is meant to use. Other fields that say something about it go before it, and
+    /// a script's `pipeline3d.set_preset` before all of them.
     #[serde(default)]
     pub quality: Quality3D,
+    /// Shadows as this quality has them. `Auto` for the quality of the scene.
+    #[serde(default)]
+    pub shadows: Quality3D,
+    /// How sharp textures are, in the same way.
+    #[serde(default)]
+    pub textures: Quality3D,
+    /// How much grass is drawn, in the same way.
+    #[serde(default)]
+    pub grass: Quality3D,
     /// Darkens corners and gaps where little light gets.
-    #[serde(default = "on")]
-    pub ambient_occlusion: bool,
+    #[serde(default)]
+    pub ambient_occlusion: Switch3D,
     #[serde(default = "on")]
     /// Smooths edges with the help of earlier frames.
     pub antialiasing: bool,
     /// Smooth surfaces mirror what the screen shows. Without it only probes and the sky.
-    #[serde(default = "on")]
-    pub reflections: bool,
+    #[serde(default)]
+    pub reflections: Switch3D,
 }
 
 fn on() -> bool {
@@ -586,7 +699,7 @@ impl Default for WorldEnvironment3D {
             ambient: Color::BLACK,
             // Open shade on a sunny day.
             ambient_intensity: 10_000.0,
-            gi: Gi3D::Probes,
+            gi: Gi3D::Auto,
             gi_intensity: 1.0,
             fog_density: 0.0,
             fog_height: 0.0,
@@ -608,9 +721,12 @@ impl Default for WorldEnvironment3D {
             wind_strength: 0.0,
             wind_direction: 0.0,
             quality: Quality3D::Auto,
-            ambient_occlusion: true,
+            shadows: Quality3D::Auto,
+            textures: Quality3D::Auto,
+            grass: Quality3D::Auto,
+            ambient_occlusion: Switch3D::Auto,
             antialiasing: true,
-            reflections: true,
+            reflections: Switch3D::Auto,
         }
     }
 }

@@ -258,12 +258,23 @@ fn environment() -> ComponentType<WorldEnvironment3D> {
     let world = component::<WorldEnvironment3D>("Rendering", "WorldEnvironment3D", "Rendering");
     let world = choice!(world, sky: Sky3D { "atmosphere" = Atmosphere, "color" = Color, "none" = None });
     let world = choice!(world, gi: Gi3D {
-        "off" = Off, "sky" = Sky, "probes" = Probes, "radiance_cache" = RadianceCache,
+        "auto" = Auto, "off" = Off, "sky" = Sky, "probes" = Probes,
     });
     let world = choice!(world, exposure: Exposure3D { "auto" = Auto, "manual" = Manual });
     let world = choice!(world, quality: Quality3D {
         "auto" = Auto, "performance" = Performance, "balanced" = Balanced, "quality" = Quality, "cinematic" = Cinematic,
     });
+    let world = choice!(world, shadows: Quality3D {
+        "auto" = Auto, "performance" = Performance, "balanced" = Balanced, "quality" = Quality, "cinematic" = Cinematic,
+    });
+    let world = choice!(world, textures: Quality3D {
+        "auto" = Auto, "performance" = Performance, "balanced" = Balanced, "quality" = Quality, "cinematic" = Cinematic,
+    });
+    let world = choice!(world, grass: Quality3D {
+        "auto" = Auto, "performance" = Performance, "balanced" = Balanced, "quality" = Quality, "cinematic" = Cinematic,
+    });
+    let world = choice!(world, ambient_occlusion: Switch3D { "auto" = Auto, "on" = On, "off" = Off });
+    let world = choice!(world, reflections: Switch3D { "auto" = Auto, "on" = On, "off" = Off });
     let world = choice!(world, tonemap: ToneMap3D { "none" = None, "aces" = Aces, "agx" = Agx });
     fields!(world;
         color: sky_color, ambient, fog_color;
@@ -271,7 +282,7 @@ fn environment() -> ComponentType<WorldEnvironment3D> {
             exposure_ev100, exposure_bias, white_temperature, white_tint, bloom_intensity, bloom_threshold,
             detail_error, detail_distance, wind_strength;
         angle: wind_direction;
-        bool: bloom, ambient_occlusion, antialiasing, reflections;
+        bool: bloom, antialiasing;
     )
     .uint("triangle_budget", |c| c.triangle_budget, |c, v| c.triangle_budget = v)
 }

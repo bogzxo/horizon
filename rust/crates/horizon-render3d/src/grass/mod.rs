@@ -226,7 +226,8 @@ struct GpuField {
 }
 
 impl GpuField {
-    fn new(field: &GrassField, soft: [f32; 4], sun_direction: [f32; 3]) -> Self {
+    /// `amount` is [`Settings3D::grass`](crate::Settings3D::grass).
+    fn new(field: &GrassField, amount: f32, soft: [f32; 4], sun_direction: [f32; 3]) -> Self {
         let [r, g, b] = field.tip;
         Self {
             origin: field.origin.into(),
@@ -237,8 +238,8 @@ impl GpuField {
             blade_width: field.blade_width,
             blades: field.blades,
             size: field.size,
-            reach: field.reach.min(MOST_REACH),
-            full: field.full,
+            reach: field.reach.min(MOST_REACH) * amount,
+            full: field.full * amount,
             root: field.root,
             slant: 1.0 / (-sun_direction[1]).max(0.1),
             tip: [r, g, b, 1.0],
@@ -462,6 +463,7 @@ impl Grass {
             return;
         }
         let Some(kit) = self.kit.get(ctx.gpu, Kit::new) else { return };
+        let amount = ctx.view.settings.grass.clamp(0.05, 1.0);
         for (at, field) in fields.iter().enumerate() {
             let fits = |p: &Patch| {
                 let lengths = |samples: &[u32], under: &[u8], earths: &[Earth]| [samples.len(), under.len(), earths.len()];
@@ -485,7 +487,7 @@ impl Grass {
                 None => patches.push(kit.patch(ctx, field)),
             }
             let patch = &patches[at];
-            let given = GpuField::new(field, field.soft(&fields), ctx.world.environment.sun_direction);
+            let given = GpuField::new(field, amount, field.soft(&fields), ctx.world.environment.sun_direction);
             ctx.gpu.queue.write_buffer(&patch.uniform, 0, bytemuck::bytes_of(&given));
             let args = BENDS.map(|bends| [BUNDLE * (bends * 2 + 1) * 3, 0, 0, 0]);
             ctx.gpu.queue.write_buffer(&patch.draws, 0, bytemuck::cast_slice(&args));
@@ -514,7 +516,7 @@ impl Grass {
         }
         pass.set_pipeline(&kit.pick);
         for (patch, field) in patches.iter().zip(&fields) {
-            let tiles = (2 * field.reach.min(MOST_REACH).ceil() as u32 + 1).div_ceil(8);
+            let tiles = (2 * (field.reach.min(MOST_REACH) * amount).ceil() as u32 + 1).div_ceil(8);
             pass.set_bind_group(0, &patch.pick, &[]);
             pass.dispatch_workgroups(tiles, tiles, 1);
         }
