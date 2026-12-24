@@ -31,7 +31,7 @@ pub(super) struct Shelf {
 
 pub(super) fn ready(mesh: Arc<dyn MeshAsset>) -> ReadyMesh3D {
     let slots = ["left".to_string(), "right".to_string()];
-    ReadyMesh3D { mesh, slots: slots.into(), texture_metres: [].into(), materials: [None].into(), textures: [].into() }
+    ReadyMesh3D { mesh, slots: slots.into(), texture_metres: [].into(), outlined: [].into(), materials: [None].into(), textures: [].into() }
 }
 
 impl MeshLibrary3D for Shelf {

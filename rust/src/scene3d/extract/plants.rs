@@ -170,8 +170,8 @@ impl Extractor3D {
                 }));
                 shared.materials = Some(run);
                 shared.textures = self.uses.acquire(&mut self.used, &mut self.textures);
-                shared.raster =
-                    self.materials.raster_flags(run, |i| own(i).is_some_and(|m| m.two_sided || m.alpha_cutout > 0.0));
+                let cooked = |i: usize| own(i).is_some_and(|m| m.two_sided || m.alpha_cutout > 0.0);
+                shared.raster = self.materials.raster_flags(run, cooked, |i| ready.outlined.get(i) == Some(&true));
             }
             if let Some(run) = old.0 {
                 self.materials.release(run);

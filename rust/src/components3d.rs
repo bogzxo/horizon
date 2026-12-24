@@ -859,6 +859,10 @@ pub struct AudioSource3D {
     pub fade_in: f32,
     /// Whole angle of the cone along -Z it is heard in. 360 for every direction.
     pub cone_angle: f32,
+    /// How much walls between it and whoever listens muffle it, from 0 to 1.
+    pub walls: f32,
+    /// How much the room around whoever listens sends it back, from 0 to 1.
+    pub echo: f32,
 }
 
 impl Default for AudioSource3D {
@@ -876,6 +880,8 @@ impl Default for AudioSource3D {
             rolloff: AudioRolloff3D::Linear,
             fade_in: 0.0,
             cone_angle: 360.0,
+            walls: 1.0,
+            echo: 1.0,
         }
     }
 }

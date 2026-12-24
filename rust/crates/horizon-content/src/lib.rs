@@ -15,6 +15,8 @@ pub mod paths;
 pub mod primed;
 pub mod scripts;
 pub mod source;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod squeezed;
 pub mod state;
 pub mod watch;
 

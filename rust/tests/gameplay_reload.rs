@@ -4,7 +4,7 @@
 use std::{fs, sync::Arc};
 
 use horizon::{
-    assets2d::{Assets2D, SceneAssets},
+    assets2d::{Assets2D, SceneAssets, SpawnContext, SpawnReport},
     content::{ContentStore, DiskSource},
     gameplay::{DirFiles, GameplayHost, ScriptBinding, ScriptProject, ScriptSource, TickInput},
     hidl::Value,
@@ -400,4 +400,49 @@ fn documents_made_while_the_game_runs_are_known() {
     let fault = step(&mut host, &mut world).unwrap_err();
     assert!(fault.contains("scenes has no member 'old'"), "{fault}");
     fs::remove_dir_all(&root).unwrap();
+}
+
+/// Sets fields of a script on the hero as an editor does.
+fn set(game: &mut Game, script: &str, fields: &str) -> Vec<String> {
+    let (mut ctx, mut report) = (SpawnContext::new(None), SpawnReport::default());
+    let fields = horizon::assets2d::parse_fields(fields).unwrap();
+    let registry = game.host.registry();
+    registry.update_or_add_component(&mut game.world, game.hero, &mut ctx, script, &fields, &mut report);
+    report.unknown_properties
+}
+
+#[test]
+fn a_script_that_runs_takes_the_values_of_an_editor() {
+    let mut game = Game::new(&[("Game.hor", GAME)]);
+    game.steps(3);
+    assert!(set(&mut game, "Walker", "speed: 9").is_empty());
+    assert!(set(&mut game, "Health", "current: 40").is_empty());
+    game.steps(3);
+    // It is the same script as before and not another one beside it.
+    assert_eq!((game.walker("speed"), game.walker("count")), (9.0, 6.0));
+    assert_eq!((game.number("health", "current"), game.number("health", "max")), (40.0, 120.0));
+    assert_eq!(game.world.query::<ScriptBinding>().count(), 2);
+    // What it can't take is told, and it goes on.
+    assert_eq!(set(&mut game, "Walker", "sped: 9").len(), 1);
+    game.host.take_output();
+    set(&mut game, "Walker", "speed: \"fast\"");
+    game.steps(1);
+    assert_eq!(game.walker("count"), 7.0);
+    assert!(game.host.take_output().contains("Walker.speed"));
+}
+
+#[test]
+fn a_script_that_an_editor_takes_away_ends() {
+    let mut game = Game::new(&[("Game.hor", GAME)]);
+    game.steps(3);
+    let entity = game.world.entity(game.hero).unwrap();
+    let of_walker = |id: &_| game.world.component::<ScriptBinding>(*id).is_some_and(|b| b.type_name == "Walker");
+    let walker = entity.component_ids().find(of_walker).unwrap();
+    game.world.remove(walker);
+    game.steps(3);
+    assert_eq!(game.walker("count"), 3.0, "it counts no more");
+    // One that comes back begins anew.
+    assert!(set(&mut game, "Walker", "speed: 4").is_empty());
+    game.steps(2);
+    assert_eq!((game.walker("count"), game.walker("speed")), (2.0, 4.0));
 }

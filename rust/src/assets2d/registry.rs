@@ -846,11 +846,31 @@ pub struct RawFields {
     pub named: Vec<String>,
 }
 
+/// How a component that a factory adds takes new values later.
+pub struct RawUpdate {
+    /// Whether the component is of this type.
+    pub is: Box<dyn Fn(&World, ComponentId) -> bool>,
+    pub set: Box<dyn Fn(&mut World, ComponentId, &Props) -> Result<(), String>>,
+}
+
 /// A type registered by name with a factory that does the adding itself.
 struct RawComponent {
     name: String,
     fields: RawFields,
     factory: Factory,
+    update: Option<RawUpdate>,
+}
+
+impl RawComponent {
+    /// The names in `authored` that no field has.
+    fn unknown<'a>(&'a self, authored: &'a Props) -> impl Iterator<Item = &'a String> {
+        let unknown = |name: &&String| self.fields.all.as_ref().is_some_and(|all| !all.contains(name));
+        authored.iter().map(|(name, _)| name).filter(unknown)
+    }
+
+    fn is(&self, world: &World, id: ComponentId) -> bool {
+        self.update.as_ref().is_some_and(|update| (update.is)(world, id))
+    }
 }
 
 impl Registered for RawComponent {
@@ -884,8 +904,7 @@ impl Registered for RawComponent {
         _: bool,
         report: &mut SpawnReport,
     ) {
-        let unknown = |name: &&String| self.fields.all.as_ref().is_some_and(|all| !all.contains(name));
-        for name in authored.iter().map(|(name, _)| name).filter(unknown) {
+        for name in self.unknown(authored) {
             report.unknown_properties.push(format!("{entity}: {}.{name}", self.name));
         }
         if let Err(message) = (self.factory)(world, id, authored) {
@@ -897,23 +916,32 @@ impl Registered for RawComponent {
 
     fn update(
         &self,
-        _world: &mut World,
-        _id: EntityId,
-        _ctx: &mut SpawnContext<'_>,
-        _authored: &Props,
-        _entity: &str,
-        _strict: bool,
-        _report: &mut SpawnReport,
+        world: &mut World,
+        id: EntityId,
+        _: &mut SpawnContext<'_>,
+        authored: &Props,
+        entity: &str,
+        _: bool,
+        report: &mut SpawnReport,
     ) -> bool {
-        false
+        let first = world.entity(id).and_then(|e| e.component_ids().find(|&cid| self.is(world, cid)));
+        let (Some(cid), Some(update)) = (first, &self.update) else { return false };
+        for name in self.unknown(authored) {
+            report.unknown_properties.push(format!("{entity}: {}.{name}", self.name));
+        }
+        if let Err(message) = (update.set)(world, cid, authored) {
+            report.failures.push((entity.to_owned(), self.name.clone(), message));
+        }
+        true
     }
 
     fn read(&self, _: &World, _: EntityId, _: ComponentId) -> Option<Vec<(String, Value)>> {
         None
     }
 
-    fn unchanged(&self, _: &World, _: EntityId, _: ComponentId, _: &Props) -> Option<bool> {
-        None
+    // Nobody reads its values, so none of them can be another one.
+    fn unchanged(&self, world: &World, _: EntityId, id: ComponentId, _: &Props) -> Option<bool> {
+        self.is(world, id).then_some(true)
     }
 
     fn reread(&self, _: &World, _: ComponentId, _: &mut Props, _: &mut dyn FnMut(&str, &Value)) -> bool {
@@ -922,13 +950,18 @@ impl Registered for RawComponent {
 
     fn set(
         &self,
-        _: &mut World,
-        _: ComponentId,
-        _: &str,
-        _: &Value,
+        world: &mut World,
+        id: ComponentId,
+        property: &str,
+        value: &Value,
         _: Option<&[String]>,
     ) -> Option<Result<(), String>> {
-        None
+        let update = self.update.as_ref().filter(|update| (update.is)(world, id))?;
+        let field = [(property.to_owned(), value.clone())];
+        Some(match self.unknown(&field).next() {
+            Some(name) => Err(format!("{} has no field {name}", self.name)),
+            None => (update.set)(world, id, &field),
+        })
     }
 }
 
@@ -1065,7 +1098,28 @@ impl Registry {
         fields: RawFields,
         factory: impl Fn(&mut World, EntityId, &Props) -> Result<(), String> + 'static,
     ) -> &mut Self {
-        self.insert(Box::new(RawComponent { name: type_name.into(), fields, factory: Box::new(factory) }))
+        self.insert(Box::new(RawComponent {
+            name: type_name.into(),
+            fields,
+            factory: Box::new(factory),
+            update: None,
+        }))
+    }
+
+    /// The same for a component that takes new values while the game runs, as an editor sends them.
+    pub fn component_with_update(
+        &mut self,
+        type_name: impl Into<String>,
+        fields: RawFields,
+        factory: impl Fn(&mut World, EntityId, &Props) -> Result<(), String> + 'static,
+        update: RawUpdate,
+    ) -> &mut Self {
+        self.insert(Box::new(RawComponent {
+            name: type_name.into(),
+            fields,
+            factory: Box::new(factory),
+            update: Some(update),
+        }))
     }
 
     /// Adds a short spelling for a registered component type.

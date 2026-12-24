@@ -205,6 +205,13 @@ pub static MIXED_BRICKS: Switch = Switch::new(
     0.0,
     "",
 );
+pub static CUT_LEAVES: Switch = Switch::new(
+    "cut_leaves",
+    "From the next cook on. 1 cuts leaves on cards out along their outline, so that small ones need no pixel shader, 0 leaves the cards",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
 pub static SMALL_PAGES: Switch = Switch::new(
     "small_pages",
     "From the next start on. 1 lets pages of geometry that are less than half full share a place in memory, 0 each has its own",
@@ -226,6 +233,10 @@ pub static FADE_NEAR: Switch = Switch::new(
     0.0,
     "TRIAL_FADE_NEAR",
 );
+pub static SOUND_WALLS: Switch =
+    Switch::new("sound_walls", "Sounds in 3D. 1 muffles what is behind a wall, 0 hears through walls", [0.0, 1.0, 1.0], 1.0, "");
+pub static SOUND_ROOMS: Switch =
+    Switch::new("sound_rooms", "Sounds in 3D. 1 gives them the echo of the room around the listener", [0.0, 1.0, 1.0], 1.0, "");
 pub static FOLLOW: Switch = Switch::new(
     "follow",
     "Light that never rests, as the sun of a day that passes. 1 draws the probes by the camera more often and lets it in evenly",
@@ -268,7 +279,7 @@ pub(crate) fn our_module(device: &wgpu::Device, shader: wgpu::ShaderModuleDescri
 }
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 36] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &TILE_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &LIGHT_KINDS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &WIND_STRENGTH,
+pub static ALL: [&Switch; 39] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &TILE_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &LIGHT_KINDS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
     &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &COUNTED];
 
 /// Goes up with each change after which shaders have to be compiled again.

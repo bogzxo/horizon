@@ -1,5 +1,6 @@
 //! Sounds that have a place in a 3D scene. In every frame distance, side and cone become the volume and the balance of
-//! a voice of the mixer.
+//! a voice of the mixer. Walls in between muffle it, and the room around the listener sends it back. Rays through the
+//! colliders of the scene say where walls are, a few in each frame.
 //!
 //! An engine does this by itself for the scene it draws in 3D. It is heard from the first active
 //! [`AudioListener3D`](crate::components3d::AudioListener3D), and without one from the camera.
@@ -45,7 +46,7 @@ mod play {
 
     use glam::{Affine3, Vec2, Vec3};
     use horizon_audio::{
-        AudioBus, AudioMixer, AudioRolloffMode, PlayOptions, Sound, SoundHandle, compute_spatial,
+        AudioBus, AudioMixer, AudioRolloffMode, PlayOptions, Sound, SoundHandle, VoiceSpace, compute_spatial,
     };
 
     use super::SoundRequests3D;
@@ -53,8 +54,10 @@ mod play {
     use crate::assets3d::AssetPath;
     use crate::components3d::{AudioBus3D, AudioRolloff3D, AudioSource3D};
     use crate::content::ContentStore;
+    use crate::physics3d::{BodyKind3D, CharacterBody3D, Filter, Physics3D, RigidBody3D};
     use crate::render3d::PageJobs;
-    use crate::scene::{ComponentId, World};
+    use crate::render3d::trial::{SOUND_ROOMS, SOUND_WALLS};
+    use crate::scene::{ComponentId, EntityId, World};
 
     /// How much of a sound that is right beside the head is left out of the ear on the other side.
     const SIDE: f32 = 0.8;
@@ -65,6 +68,103 @@ mod play {
     const RIM: f32 = 0.25;
     /// Seconds over which a sound ends whose entity is gone or switched off. At once would click.
     const LET_GO: f32 = 0.05;
+
+    /// Metres before a source where a wall counts no more. A radio has a collider of its own, and stands on something.
+    const AROUND: f32 = 0.4;
+    /// Where a source is looked for, in metres to the right and up from the line to it. Somebody at the edge of a door hears half.
+    const LOOKS: [(f32, f32); 5] = [(0.0, 0.0), (0.7, 0.0), (-0.7, 0.0), (0.0, 0.7), (0.0, -0.7)];
+    /// The part of its volume that a thick wall takes from a sound, beside the high tones.
+    const TAKEN: f32 = 0.6;
+    /// How far the walls of a room can be away, in metres, and how many ways are looked for them.
+    const ROOM: f32 = 60.0;
+    const WAYS: usize = 13;
+    /// How loud a closed room sends a sound back, against the sound right beside the listener.
+    const SENT_BACK: f32 = 0.35;
+    /// Seconds over which a listener comes into another room.
+    const ENTER: f32 = 0.4;
+
+    /// What stands still and is no part of whoever listens.
+    struct Walls<'a> {
+        world: &'a World,
+        physics: &'a Physics3D,
+        listener: Option<EntityId>,
+    }
+
+    impl<'a> Walls<'a> {
+        /// `None` without physics, as in an editor.
+        fn new(world: &'a World, ears: EntityId) -> Option<Self> {
+            let physics = world.resources.get::<Physics3D>()?;
+            let up = std::iter::successors(Some(ears), |id| world.parent_of(*id).flatten());
+            let is_body = |id: &EntityId| world.get::<CharacterBody3D>(*id).is_some() || world.get::<RigidBody3D>(*id).is_some();
+            // The camera may hang behind the player, whose back is no wall.
+            let listener = up.take(32).find(is_body);
+            Some(Self { world, physics, listener })
+        }
+
+        /// Metres to the first wall.
+        fn away(&self, from: Vec3, direction: Vec3, distance: f32) -> Option<f32> {
+            let filter = Filter { exclude: self.listener, ..Default::default() };
+            let hit = self.physics.raycast(from, direction, distance, filter)?;
+            // A crate that rolls by or somebody who walks past would make a sound flutter.
+            let falls = |body: &RigidBody3D| body.kind == BodyKind3D::Dynamic;
+            let moves = self.world.get::<CharacterBody3D>(hit.entity).is_some()
+                || self.world.get::<RigidBody3D>(hit.entity).is_some_and(falls);
+            (!moves).then_some(hit.distance)
+        }
+
+        /// Whether a wall is between somebody and one of [`LOOKS`].
+        fn hide(&self, ears: Vec3, source: Vec3, look: usize) -> bool {
+            let ahead = (source - ears).normalize_or_zero();
+            let right = ahead.any_orthonormal_vector();
+            let (x, y) = LOOKS[look % LOOKS.len()];
+            let to = source + right * x + ahead.cross(right) * y - ears;
+            let reach = to.length() - AROUND;
+            reach > 0.0 && ahead != Vec3::ZERO && self.away(ears, to.normalize(), reach).is_some()
+        }
+    }
+
+    /// The room around the listener, found bit by bit.
+    #[derive(Default)]
+    struct Around {
+        /// Metres to the wall on each way. More than [`ROOM`] where there is none.
+        walls: [f32; WAYS],
+        next: usize,
+        known: bool,
+        metres: f32,
+        /// From 0 outside to 1 in a closed room.
+        closed: f32,
+    }
+
+    impl Around {
+        /// Eight ways around, four halfway up, and up. The ground says nothing, because it is outside as well.
+        fn way(number: usize) -> Vec3 {
+            let turn = |share: f32| Vec3::new((share * std::f32::consts::TAU).cos(), 0.0, (share * std::f32::consts::TAU).sin());
+            match number % WAYS {
+                around @ 0..8 => turn(around as f32 / 8.0),
+                up @ 8..12 => (turn((up as f32 + 0.5) / 4.0) + Vec3::Y).normalize(),
+                _ => Vec3::Y,
+            }
+        }
+
+        fn look(&mut self, walls: &Walls, ears: Vec3, seconds: f32) {
+            let looks = if self.known { 2 } else { WAYS };
+            for _ in 0..looks {
+                let found = walls.away(ears, Self::way(self.next), ROOM);
+                self.walls[self.next] = found.unwrap_or(ROOM * 2.0);
+                self.next = (self.next + 1) % WAYS;
+            }
+            let there = || self.walls.iter().filter(|wall| **wall <= ROOM);
+            let count = there().count() as f32;
+            // A street between houses has most of its walls, but no roof.
+            let share = ((count / WAYS as f32 - 0.5) / 0.4).clamp(0.0, 1.0);
+            let closed = share * share * (3.0 - 2.0 * share);
+            let metres = if count > 0.0 { there().sum::<f32>() / count } else { self.metres };
+            let step = if self.known { (seconds / ENTER).clamp(0.0, 1.0) } else { 1.0 };
+            self.closed += (closed - self.closed) * step;
+            self.metres += (metres - self.metres) * step;
+            self.known = true;
+        }
+    }
 
     /// The volume and the balance of a source at `place`, as somebody at `ears` hears it.
     fn heard(source: &AudioSource3D, place: &Affine3, ears: &Affine3) -> (f32, f32) {
@@ -134,7 +234,37 @@ mod play {
         at: f64,
         when: f64,
         /// What the mixer was told last.
-        told: (f32, f32, f32, bool),
+        told: Told,
+    }
+
+    #[derive(Clone, Copy, Default, PartialEq)]
+    struct Told {
+        volume: f32,
+        side: f32,
+        pitch: f32,
+        looping: bool,
+        space: VoiceSpace,
+    }
+
+    /// Which of [`LOOKS`] end at a wall.
+    #[derive(Default)]
+    struct Hidden {
+        looks: [bool; LOOKS.len()],
+        next: usize,
+        known: bool,
+    }
+
+    impl Hidden {
+        /// The part of a source that is behind walls.
+        fn look(&mut self, walls: &Walls, ears: Vec3, source: Vec3) -> f32 {
+            let looks = if self.known { 1 } else { LOOKS.len() };
+            for _ in 0..looks {
+                self.looks[self.next] = walls.hide(ears, source, self.next);
+                self.next = (self.next + 1) % LOOKS.len();
+            }
+            self.known = true;
+            self.looks.iter().filter(|hidden| **hidden).count() as f32 / LOOKS.len() as f32
+        }
     }
 
     /// Belongs to one component.
@@ -144,6 +274,7 @@ mod play {
         /// It should start, and does as soon as its clip is there.
         wanted: bool,
         voice: Option<Voice>,
+        hidden: Hidden,
         /// The frame that last came by.
         seen: u32,
     }
@@ -164,6 +295,9 @@ mod play {
         clips: HashMap<AssetPath, Clip>,
         jobs: Option<Arc<dyn PageJobs>>,
         mixer: Option<Arc<AudioMixer>>,
+        around: Around,
+        /// When the last frame was, in seconds.
+        last: f64,
         frames: u32,
     }
 
@@ -181,7 +315,7 @@ mod play {
             &mut self,
             world: &mut World,
             places: &[(ComponentId, Affine3)],
-            ears: Affine3,
+            (listener, ears): (EntityId, Affine3),
             mixer: &Arc<AudioMixer>,
             now: f64,
         ) {
@@ -199,7 +333,7 @@ mod play {
             self.sources.retain(|id, source| {
                 if source.seen != frames {
                     // A loop that is only switched off goes on when it is switched on again.
-                    let loops = source.wanted || source.voice.as_ref().is_some_and(|voice| voice.told.3);
+                    let loops = source.wanted || source.voice.as_ref().is_some_and(|voice| voice.told.looping);
                     source.stop(mixer, LET_GO);
                     source.wanted = loops;
                 }
@@ -213,11 +347,34 @@ mod play {
                     source.wanted = play;
                 }
             }
+            let seconds = (now - std::mem::replace(&mut self.last, now)).clamp(0.0, 1.0) as f32;
+            let walls = Walls::new(world, listener);
+            let head = Vec3::from(ears.translation);
+            let mut closed = 0.0;
+            if let Some(walls) = walls.as_ref().filter(|_| SOUND_ROOMS.on()) {
+                self.around.look(walls, head, seconds);
+                closed = self.around.closed * SENT_BACK;
+                mixer.set_room(self.around.metres);
+            }
             for (id, place) in places {
                 let (Some(from), Some(source)) = (world.component::<AudioSource3D>(*id), self.sources.get_mut(id)) else {
                     continue;
                 };
-                let (volume, side) = heard(from, place, &ears);
+                let (mut volume, side) = heard(from, place, &ears);
+                let mut space = VoiceSpace::default();
+                if from.spatialize && volume > 0.0 && (source.wanted || source.voice.is_some()) {
+                    if let Some(walls) = walls.as_ref().filter(|_| from.walls > 0.0 && SOUND_WALLS.on()) {
+                        let hidden = source.hidden.look(walls, head, place.translation.into());
+                        space.muffled = hidden * from.walls.min(1.0);
+                    }
+                    // A room is full of a sound also where its source is far or behind a corner, so the echo goes down with the
+                    // root of the distance only.
+                    space.echo = closed * from.echo.clamp(0.0, 1.0) * (from.volume / volume).clamp(1.0, 16.0).sqrt();
+                    volume *= 1.0 - TAKEN * space.muffled;
+                } else {
+                    // By the time it is heard again it may be somewhere else.
+                    source.hidden.known = false;
+                }
                 if source.wanted
                     && let Some(sound) = source.clip.get()
                 {
@@ -225,11 +382,21 @@ mod play {
                     source.voice = sound.clone().map(|sound| Voice::new(sound, now));
                 }
                 if let Some(voice) = &mut source.voice
-                    && !voice.go_on(mixer, from, (volume, side), now)
+                    && !voice.go_on(mixer, from, (volume, side, space), now)
                 {
                     source.voice = None;
                 }
             }
+        }
+
+        /// The file of a clip was written. Whoever has it takes the new one, and what plays begins again with it.
+        pub fn changed(&mut self, file: &AssetPath) -> bool {
+            let known = self.clips.remove(file).is_some();
+            // The next frame meets a source with another file, and takes its clip anew.
+            for source in self.sources.values_mut().filter(|source| source.path == *file) {
+                source.path = AssetPath::default();
+            }
+            known
         }
 
         /// Makes sure that a source is known, and that its clip is on its way.
@@ -247,6 +414,7 @@ mod play {
                 clip: clip.clone(),
                 wanted: from.autoplay,
                 voice: None,
+                hidden: Hidden::default(),
                 seen: 0,
             });
             source.seen = self.frames;
@@ -289,32 +457,35 @@ mod play {
 
     impl Voice {
         fn new(sound: Sound, now: f64) -> Self {
-            Self { sound, handle: None, at: 0.0, when: now, told: (0.0, 0.0, 1.0, false) }
+            Self { sound, handle: None, at: 0.0, when: now, told: Told::default() }
         }
 
         /// Tells the mixer what is new. Whether it isn't over yet.
-        fn go_on(&mut self, mixer: &AudioMixer, from: &AudioSource3D, (volume, side): (f32, f32), now: f64) -> bool {
+        fn go_on(&mut self, mixer: &AudioMixer, from: &AudioSource3D, (volume, side, space): (f32, f32, VoiceSpace), now: f64) -> bool {
             let (audible, pitch, looping) = (volume > 0.0, from.pitch, from.looping);
             if let Some(handle) = self.handle {
                 let Some(at) = mixer.position(handle) else { return false };
                 if !audible {
                     mixer.stop(handle, 0.0);
                     (self.handle, self.at, self.when) = (None, at, now);
-                    self.told.3 = looping;
+                    self.told.looping = looping;
                     return true;
                 }
-                let told = std::mem::replace(&mut self.told, (volume, side, pitch, looping));
-                if told.0 != volume {
+                let told = std::mem::replace(&mut self.told, Told { volume, side, pitch, looping, space });
+                if told.volume != volume {
                     mixer.set_volume(handle, volume);
                 }
-                if told.1 != side {
+                if told.side != side {
                     mixer.set_pan(handle, side);
                 }
-                if told.2 != pitch {
+                if told.pitch != pitch {
                     mixer.set_pitch(handle, pitch);
                 }
-                if told.3 != looping {
+                if told.looping != looping {
                     mixer.set_loop(handle, looping);
+                }
+                if told.space != space {
+                    mixer.set_space(handle, space);
                 }
                 return true;
             }
@@ -327,7 +498,7 @@ mod play {
                 at %= length;
             }
             (self.at, self.when) = (at, now);
-            self.told = (volume, side, pitch, looping);
+            self.told = Told { volume, side, pitch, looping, space };
             if audible {
                 let bus = match from.bus {
                     AudioBus3D::Music => AudioBus::Music,
@@ -337,7 +508,11 @@ mod play {
                 let fade_in = if at == 0.0 { from.fade_in } else { 0.0 };
                 let start_seconds = at as f32;
                 let options = PlayOptions { bus, volume, pitch, pan: side, looping, fade_in, start_seconds };
-                self.handle = Some(mixer.play_with(Some(&self.sound), options));
+                let handle = mixer.play_with(Some(&self.sound), options);
+                if space != VoiceSpace::default() {
+                    mixer.set_space(handle, space);
+                }
+                self.handle = Some(handle);
             }
             true
         }
@@ -347,8 +522,8 @@ mod play {
     mod tests {
         use super::*;
         use crate::components3d::{AudioListener3D, Camera3D};
-        use crate::physics3d::SpringArm3D;
-        use crate::scene::{EntityId, Transform3D};
+        use crate::physics3d::{Collider3D, SpringArm3D};
+        use crate::scene::Transform3D;
         use crate::scene3d::{Extractor3D, ViewRequest3D};
 
         const RATE: u32 = 48_000;
@@ -454,6 +629,21 @@ mod play {
         }
 
         #[test]
+        fn a_file_that_is_saved_is_heard_at_once() {
+            let mut stage = Stage::new(AudioSource3D { min_distance: 9.0, looping: true, autoplay: true, ..Default::default() });
+            stage.frame();
+            let before = stage.frame()[0];
+            assert!(!stage.sounds.changed(&AssetPath::new("drum.ogg")));
+            assert!(stage.sounds.changed(&AssetPath::new("horn.ogg")));
+            stage.sounds.give("horn.ogg", Sound::from_levels(&vec![0.25; RATE as usize * 2], RATE, "horn").unwrap());
+            // The old one fades out meanwhile.
+            stage.frame();
+            stage.frame();
+            let now = stage.frame()[0];
+            assert!((now - before * 0.5).abs() < 1e-2, "{now} after {before}");
+        }
+
+        #[test]
         fn what_comes_out_of_the_mixer_on_the_way_past_a_sound() {
             let horn = AudioSource3D { min_distance: 1.0, max_distance: 20.0, looping: true, autoplay: true, ..Default::default() };
             let mut stage = Stage::new(horn);
@@ -502,6 +692,87 @@ mod play {
             stage.world.destroy(stage.horn);
             stage.frame();
             assert!(stage.sounds.sources.is_empty() && stage.mixer.playing() == 0);
+        }
+
+        /// A box in the world, as physics knows it. `extents` are its whole sides.
+        fn wall(world: &mut World, at: Vec3, extents: Vec3) -> EntityId {
+            let id = world.spawn("");
+            world.set_spatial(id, crate::scene::Spatial::D3(Transform3D { position: at, ..Default::default() }));
+            world.add(id, Collider3D { size: extents, ..Default::default() });
+            id
+        }
+
+        fn settle(world: &mut World) {
+            let mut physics = world.resources.remove::<Physics3D>().unwrap_or_default();
+            physics.sync(world);
+            world.resources.insert(physics);
+        }
+
+        #[test]
+        fn a_wall_muffles_and_a_gap_lets_half_through() {
+            let mut world = World::new();
+            let ears = world.spawn("");
+            // It ends right at the line between the two.
+            let id = wall(&mut world, Vec3::new(-5.0, 0.0, -5.0), Vec3::new(10.0, 10.0, 0.2));
+            settle(&mut world);
+            let hidden = |world: &World, source: Vec3| {
+                let walls = Walls::new(world, ears).unwrap();
+                Hidden::default().look(&walls, Vec3::ZERO, source)
+            };
+            assert_eq!(hidden(&world, Vec3::new(-4.0, 0.0, -10.0)), 1.0);
+            assert_eq!(hidden(&world, Vec3::new(4.0, 0.0, -10.0)), 0.0);
+            let edge = hidden(&world, Vec3::new(0.05, 0.0, -10.0));
+            assert!(edge > 0.0 && edge < 1.0, "{edge}");
+            // What stands right behind the source is no wall before it.
+            assert_eq!(hidden(&world, Vec3::new(-4.0, 0.0, -4.95)), 0.0);
+            // Somebody who runs past.
+            world.add(id, CharacterBody3D::default());
+            settle(&mut world);
+            assert_eq!(hidden(&world, Vec3::new(-4.0, 0.0, -10.0)), 0.0);
+        }
+
+        #[test]
+        fn a_room_is_closed_and_a_field_is_not() {
+            let mut world = World::new();
+            let ears = world.spawn("");
+            wall(&mut world, Vec3::new(0.0, -1.1, 0.0), Vec3::new(100.0, 0.2, 100.0));
+            settle(&mut world);
+            let around = |world: &World| {
+                let mut around = Around::default();
+                around.look(&Walls::new(world, ears).unwrap(), Vec3::ZERO, 0.1);
+                (around.closed, around.metres)
+            };
+            assert_eq!(around(&world).0, 0.0);
+            for (at, extents) in [
+                (Vec3::new(3.1, 0.0, 0.0), Vec3::new(0.2, 6.0, 6.4)),
+                (Vec3::new(-3.1, 0.0, 0.0), Vec3::new(0.2, 6.0, 6.4)),
+                (Vec3::new(0.0, 0.0, 3.1), Vec3::new(6.4, 6.0, 0.2)),
+                (Vec3::new(0.0, 0.0, -3.1), Vec3::new(6.4, 6.0, 0.2)),
+            ] {
+                wall(&mut world, at, extents);
+            }
+            settle(&mut world);
+            let court = around(&world);
+            wall(&mut world, Vec3::new(0.0, 2.1, 0.0), Vec3::new(6.4, 0.2, 6.4));
+            settle(&mut world);
+            let room = around(&world);
+            assert!(room.0 > 0.99 && court.0 < 1.0, "{court:?} {room:?}");
+            assert!((2.0..5.0).contains(&room.1), "{room:?}");
+        }
+
+        #[test]
+        fn a_sound_behind_a_wall_is_quieter_and_comes_back_when_the_wall_is_gone() {
+            let horn = AudioSource3D { min_distance: 9.0, looping: true, autoplay: true, echo: 0.0, ..Default::default() };
+            let mut stage = Stage::new(horn);
+            let door = wall(&mut stage.world, Vec3::new(-1.5, 0.0, 4.0), Vec3::new(0.2, 8.0, 8.0));
+            settle(&mut stage.world);
+            stage.frame();
+            let behind = stage.frame()[0];
+            stage.world.destroy(door);
+            settle(&mut stage.world);
+            (0..8).for_each(|_| _ = stage.frame());
+            let open = stage.frame()[0];
+            assert!(behind > 0.01 && behind < open * 0.6, "{behind} behind the door, {open} without it");
         }
 
         #[test]

@@ -22,6 +22,8 @@ meshopt = "=0.7.0"
 wide = "=1.8.0"
 rustc-hash = "2"
 half = "2.7"
+contour = "0.13.1"
+earcut = "0.4.12"
 
 # The tests check the cooker's search against it. The release that rapier3d brings.
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]

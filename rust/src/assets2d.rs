@@ -69,7 +69,7 @@ pub(crate) use builtins::load_sprite_maps;
 #[cfg(feature = "tools")]
 pub(crate) use documents::set_pose;
 #[cfg(feature = "tools")]
-pub(crate) use documents_v2::parse_fields;
+pub use documents_v2::parse_fields;
 pub use catalog::{CatalogError, GameSceneCatalog, GameSceneEntry};
 pub use documents::{
     ComponentSpec, EntityLayer, EntitySpec, PrefabOverrides, PrefabSpec, SceneSpec, SpawnReport,
@@ -82,7 +82,7 @@ pub use preload::{LoadProgress, Preload};
 pub use props::{PropertyInfo, PropertyKind};
 pub(crate) use registry::Remembered;
 pub use registry::{
-    ComponentInfo, ComponentType, Factory, Props, RawFields, Registry, ResolveError,
+    ComponentInfo, ComponentType, Factory, Props, RawFields, RawUpdate, Registry, ResolveError,
     SpawnContext,
 };
 pub use scope::SceneAssets;

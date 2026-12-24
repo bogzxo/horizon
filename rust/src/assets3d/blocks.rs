@@ -16,7 +16,6 @@ use super::service::Live;
 use super::texture::SIZES;
 use super::{CookFailure, TextureFile, TextureKind};
 use crate::render3d::api::{CookedTexture, TextureFormat3D};
-use crate::render3d::nanite::page::ByteRange;
 
 /// Up to this many pixels a level is small.
 const SMALL: u32 = 128;

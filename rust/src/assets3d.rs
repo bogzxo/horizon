@@ -18,6 +18,7 @@ use crate::blockout3d::BlockSpec;
 use crate::blockout3d::csg::{BlockTree, CsgError};
 use crate::blockout3d::shape::ShapeError;
 use crate::render3d::nanite::mesh3d::import::{ImportError, ImportedMaterial, ModelFormat};
+use crate::render3d::nanite::mesh3d::RasterClass;
 use crate::render3d::nanite::page::StreamedMesh;
 use crate::render3d::nanite::{CollisionMesh, CookError, HMeshError, MeshAsset, SdfVolume};
 
@@ -183,6 +184,8 @@ pub struct CookedMesh {
     pub slots: Arc<[String]>,
     /// By slot: metres that a texture covers with one repeat, see [`CookedSlot::texture_metres`].
     pub texture_metres: Arc<[f32]>,
+    /// By slot: whether its triangles end where the holes of its own material begin.
+    pub outlined: Arc<[bool]>,
     /// By slot: the material the model came with. Its maps are places in `textures`. Blocks, `.hmesh` files and
     /// slots without a material have none.
     pub materials: Arc<[Option<ImportedMaterial>]>,
@@ -207,6 +210,7 @@ impl CookedMesh {
             sdf: Arc::new(mesh.sdf().clone()),
             slots: mesh.slots().iter().map(|slot| slot.name.clone()).collect(),
             texture_metres: mesh.slots().iter().map(|slot| slot.texture_metres).collect(),
+            outlined: mesh.slots().iter().map(|slot| slot.raster == RasterClass::Outlined).collect(),
             mesh: Arc::new(mesh),
             materials: materials.into(),
             textures: textures.into(),

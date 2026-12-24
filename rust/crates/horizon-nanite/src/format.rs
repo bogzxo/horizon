@@ -113,7 +113,7 @@ pub(crate) fn write(mesh: &NaniteMesh, out: &mut impl io::Write) -> io::Result<(
 
     header.strings_offset = start_section(&mut file);
     for slot in &mesh.slots {
-        push(&mut file, &[u32::from(slot.raster == RasterClass::Masked), slot.texture_metres.to_bits()]);
+        push(&mut file, &[slot.raster as u32, slot.texture_metres.to_bits()]);
         push_text(&mut file, &slot.name);
     }
     push_text(&mut file, &mesh.source);
@@ -272,6 +272,7 @@ pub(crate) fn read_tables(bytes: &[u8], file_bytes: u64) -> Result<Tables, HMesh
         let raster = match from.word("names")? {
             0 => RasterClass::Opaque,
             1 => RasterClass::Masked,
+            2 => RasterClass::Outlined,
             other => return Err(damaged("names", format!("no raster class {other}"))),
         };
         let texture_metres = f32::from_bits(from.word("names")?);

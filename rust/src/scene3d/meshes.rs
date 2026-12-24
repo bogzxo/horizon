@@ -22,6 +22,8 @@ pub struct ReadyMesh3D {
     pub slots: Arc<[String]>,
     /// By slot: metres that a texture covers with one repeat.
     pub texture_metres: Arc<[f32]>,
+    /// By slot: whether its triangles end where the holes of its own material begin.
+    pub outlined: Arc<[bool]>,
     /// What each slot looks like unless a `Material3D` replaces it. A slot without one is plain white.
     pub materials: Arc<[Option<ImportedMaterial>]>,
     /// What the maps of `materials` count in.
@@ -69,6 +71,8 @@ pub trait MeshLibrary3D: Send {
     fn outline(&self, _model: &AssetPath) -> Option<ModelOutline> {
         None
     }
+    /// A file of the project was written, came or went, so what is made of it is made again.
+    fn changed(&mut self, _file: &AssetPath) {}
     /// Gives the colliders of a world the shapes of the meshes they stand beside. Called before every tick.
     fn provide_collisions(&mut self, _world: &mut World) {}
 }
@@ -93,6 +97,7 @@ impl MeshLibrary3D for CookService {
                     mesh: cooked.mesh,
                     slots: cooked.slots,
                     texture_metres: cooked.texture_metres,
+                    outlined: cooked.outlined,
                     materials: cooked.materials,
                     textures: cooked.textures,
                 })
@@ -133,6 +138,10 @@ impl MeshLibrary3D for CookService {
         CookService::outline(self, model).ok()
     }
 
+    fn changed(&mut self, file: &AssetPath) {
+        CookService::changed(self, file);
+    }
+
     fn provide_collisions(&mut self, world: &mut World) {
         CookService::provide_collisions(self, world);
     }
@@ -161,6 +170,10 @@ impl Meshes3D {
     /// See [`MeshLibrary3D::provide_collisions`].
     pub fn provide_collisions(&self, world: &mut World) {
         self.lock().provide_collisions(world);
+    }
+    /// See [`MeshLibrary3D::changed`].
+    pub fn changed(&self, file: &AssetPath) {
+        self.lock().changed(file);
     }
     pub(super) fn light(&self) -> Option<Arc<dyn LightStore>> {
         self.lock().light()

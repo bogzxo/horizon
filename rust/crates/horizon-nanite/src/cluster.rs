@@ -327,7 +327,7 @@ pub(crate) fn weld(mesh: &TriMesh, options: &CookOptions, jobs: &dyn Jobs) -> Re
         }
         protect
     });
-    let masked = mesh.slots.iter().map(|s| s.raster == RasterClass::Masked).collect();
+    let masked = mesh.slots.iter().map(|s| s.raster != RasterClass::Opaque).collect();
     let colors = mesh.colors.is_some();
     let (shells, shell_sizes) = (vec![], vec![]);
     let mut surface = Surface {

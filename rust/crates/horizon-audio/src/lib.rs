@@ -6,6 +6,7 @@ mod error;
 #[cfg(any(test, all(feature = "device", not(target_arch = "wasm32"))))]
 mod keeper;
 mod mixer;
+mod room;
 #[cfg(feature = "scene")]
 mod scene;
 #[cfg(feature = "scene")]
@@ -23,6 +24,7 @@ pub use error::AudioError;
 pub use mixer::{AudioBus, AudioMixer, MAX_VOICES, PlayOptions, SoundHandle, clamp_output};
 #[cfg(feature = "scene")]
 pub use scene::{ActiveAudioListener2D, SceneAudioListener2D, SceneAudioSource2D};
+pub use room::VoiceSpace;
 pub use sound::Sound;
 pub use spatial::{AudioListener2D, AudioRolloffMode, AudioSource2D, compute_spatial};
 pub use stream::{AudioStream, OggStream, decode_ogg};

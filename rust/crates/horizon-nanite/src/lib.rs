@@ -31,6 +31,7 @@ pub mod group;
 mod jobs;
 mod leaves;
 mod near;
+pub mod outline;
 pub mod page;
 pub mod parts;
 pub mod payload;
@@ -68,6 +69,8 @@ pub struct CookOptions {
     pub packed: bool,
     /// The cells of a brick can be of different materials, such as bark and needles. Without it each brick has one.
     pub mixed_bricks: bool,
+    /// Leaves that are pictures on cards are cut out along their outline, see [`outline`]. More triangles, but the holes cost nothing.
+    pub cut_leaves: bool,
 }
 
 /// What a plant bends like.
@@ -118,7 +121,7 @@ impl From<PlantKind> for PlantSway {
 
 impl Default for CookOptions {
     fn default() -> Self {
-        Self { collision_error: 0.02, sdf_resolution: 32, min_grid_step: MIN_GRID_STEP, plant: None, packed: false, mixed_bricks: false }
+        Self { collision_error: 0.02, sdf_resolution: 32, min_grid_step: MIN_GRID_STEP, plant: None, packed: false, mixed_bricks: false, cut_leaves: false }
     }
 }
 
