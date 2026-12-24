@@ -505,6 +505,57 @@ fn what_moves_is_drawn_again_by_those_who_see_it() {
     });
 }
 
+/// Whoever puts a model into a room that is lit already doesn't wait for the light of the whole level.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_model_that_arrives_is_seen_by_few() {
+    Rig::each(module_path!(), "a_model_that_arrives_is_seen_by_few", |rig| {
+        let mut paper = Paper::default();
+        for (entity, x) in [(1, -12.0), (2, 12.0)] {
+            let (low, high) = (Vec3::new(x - 2.5, 0.0, -2.0), Vec3::new(x + 2.5, 2.6, 2.0));
+            paper.blocks.extend(walls(low, high, 0.2));
+            paper.lamps.push((Vec3::new(x + 0.5, 2.0, 0.5), Vec3::new(900.0, 700.0, 400.0)));
+            paper.volumes.push(LightProbeVolume { entity, ..volume(low, high) });
+        }
+        let camera = looking(Vec3::new(-10.5, 1.5, 1.5), Vec3::new(-14.0, 0.6, -1.5));
+        let mut stage = paper.stage(&rig, camera);
+        stage.settle(&rig);
+        bake(&rig, &mut stage);
+        let all = stage.passes.gi.counts()[0];
+
+        // A mesh that nothing in the scene had before.
+        let new = block(Vec3::new(-14.0, 0.0, -1.5), Vec3::new(-13.0, 1.2, -0.7), Vec3::new(0.7, 0.1, 0.1));
+        let mesh = stage.cook(&primitives::cuboid(Vec3::splat(1.0)));
+        stage.place(mesh, new.center, new.turn, new.half * 2.0, painted(new.color, new.glow));
+        let number = stage.world.instances.len() as u32 - 1;
+        stage.world.moved = vec![number..number + 1];
+        let mut most = 0;
+        for _ in 0..5_000 {
+            run(&rig, &mut stage, 1);
+            stage.world.moved.clear();
+            most = most.max(stage.passes.gi.probes_left() as u32);
+            if most > 0 && stage.passes.gi.probes_left() == 0 {
+                break;
+            }
+        }
+        run(&rig, &mut stage, 10);
+        let after = lux(&rig, &stage, "arrived");
+
+        paper.blocks.push(new);
+        let mut fresh = paper.stage(&rig, camera);
+        fresh.settle(&rig);
+        bake(&rig, &mut fresh);
+        let wanted = lux(&rig, &fresh, "arrived_fresh");
+        let sum = |lux: &mut dyn Iterator<Item = f32>| lux.sum::<f32>() / wanted.len() as f32;
+        let mean = sum(&mut wanted.iter().map(|l| l.dot(LUMA)));
+        let error = sum(&mut after.iter().zip(&wanted).map(|(a, b)| (*a - *b).abs().dot(LUMA))) / mean;
+        println!("{:6} {most} of {all} probes drawn again, the light is {:.2} % off in the mean", rig.name, error * 100.0);
+        // Half of them are in the other room.
+        assert!(most > all / 10 && most <= all * 7 / 10, "{most} of {all}");
+        assert!(stage.passes.gi.probes_left() == 0 && error < 0.02, "{error}");
+    });
+}
+
 /// A lamp goes to three times its strength, and no pixel gets there in steps that show.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
@@ -772,16 +823,16 @@ impl crate::PageJobs for AtOnce {
     }
 }
 
-/// A program that ends before the light is finished goes on at the next start, and draws hardly anything twice. In the end the
-/// light is that of a program that ran through.
+/// A program that ends before the light is finished leaves nothing behind. The next one begins anew, and in the end its light is
+/// that of a program that ran through. Nobody takes a file that isn't finished.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
-fn stopped_light_goes_on_at_the_next_start() {
-    const PIECE: u32 = 600;
-    Rig::each(module_path!(), "stopped_light_goes_on_at_the_next_start", |rig| {
+fn stopped_light_begins_anew_and_ends_the_same() {
+    Rig::each(module_path!(), "stopped_light_begins_anew_and_ends_the_same", |rig| {
         let (mut paper, camera) = window_room();
         paper.lamps.push((Vec3::new(1.0, 2.2, 1.0), Vec3::new(900.0, 700.0, 400.0)));
-        let files: std::sync::Arc<dyn crate::LightStore> = std::sync::Arc::new(Files::default());
+        let kept = std::sync::Arc::new(Files::default());
+        let files: std::sync::Arc<dyn crate::LightStore> = kept.clone();
         let jobs: std::sync::Arc<dyn crate::PageJobs> = std::sync::Arc::new(AtOnce);
         // Draws until the light is finished or so many faces are drawn. Gives how many it were.
         let go = |stage: &mut Stage, most: u32| {
@@ -793,6 +844,7 @@ fn stopped_light_goes_on_at_the_next_start() {
                 run(&rig, stage, 1);
                 faces += stage.passes.gi.counts()[2];
                 if faces >= most || stage.passes.gi.probes_left() == 0 {
+                    run(&rig, stage, if faces >= most { 1 } else { 10 });
                     return faces;
                 }
             }
@@ -802,39 +854,86 @@ fn stopped_light_goes_on_at_the_next_start() {
         let all = go(&mut whole, u32::MAX);
         let (old_places, old_light) = found(&rig, &whole, whole.passes.gi.field.as_ref().unwrap());
 
-        let (mut starts, mut sum) = (0, 0);
-        let last = loop {
+        let start = || {
             let mut stage = paper.stage(&rig, camera);
             stage.passes.gi.keep_in(Some(&files), &jobs);
-            stage.passes.gi.piece = PIECE;
-            sum += go(&mut stage, PIECE * 5 / 2);
-            starts += 1;
-            assert!(starts < 100, "{sum} faces were drawn and {all} are enough");
-            if stage.passes.gi.probes_left() == 0 {
-                run(&rig, &mut stage, 10);
-                break stage;
-            }
+            stage
         };
+        for part in [4, 2] {
+            let mut stage = start();
+            go(&mut stage, all / part);
+            assert!(stage.passes.gi.probes_left() > 0);
+            assert!(kept.0.lock().unwrap().is_empty(), "there is a file after 1/{part} of the light");
+        }
+        let mut last = start();
+        let again = go(&mut last, u32::MAX);
         let (places, light) = found(&rig, &last, last.passes.gi.field.as_ref().unwrap());
         let [farthest, most, worst] = apart([&places, &old_places], [&light, &old_light]);
         println!(
-            "{:6} {sum} faces in {starts} starts, {all} in one; places up to {farthest:.6} m apart, light {most:.3} % apart for 99 of 100 texels, {worst:.3} % at most",
+            "{:6} {again} faces after two programs that were stopped, {all} in one; places up to {farthest:.6} m apart, light {most:.3} % apart for 99 of 100 texels, {worst:.3} % at most",
             rig.name
         );
-        for (at, [new, old]) in light.iter().zip(&old_light).map(|(new, old)| [new.dot(LUMA), old.dot(LUMA)]).enumerate() {
-            let (x, y) = (at as u32 % (COLUMNS * TILE), at as u32 / (COLUMNS * TILE));
-            if (new - old).abs() > old * 0.05 && (x % TILE, y % TILE) == (3, 3) {
-                let probe = (y / TILE * COLUMNS + x / TILE) as usize;
-                println!("probe {probe} at {:?} has {new} instead of {old}", places.get(probe));
-            }
-        }
-        assert!(starts > 3 && farthest == 0.0 && most < 1.0 && worst < 5.0);
-        // What was drawn behind the last file is lost, and that is a piece and what a few frames draw.
-        assert!(sum <= all + (starts - 1) * (PIECE + 4 * 384), "{sum} faces in {starts} starts, {all} in one");
+        assert!(farthest == 0.0 && most < 1.0 && worst < 5.0);
+        assert_eq!(kept.0.lock().unwrap().len(), 1);
 
-        let mut stage = paper.stage(&rig, camera);
-        stage.passes.gi.keep_in(Some(&files), &jobs);
+        let mut stage = start();
         assert_eq!(go(&mut stage, u32::MAX), 0, "finished light is drawn again");
+        assert!(found(&rig, &stage, stage.passes.gi.field.as_ref().unwrap()) == (places, light));
+
+        // The number behind the name of the format, its version, and the numbers of probes and things.
+        kept.0.lock().unwrap().values_mut().for_each(|file| file[20..24].fill(0));
+        assert!(go(&mut start(), 1) > 0, "a file that isn't finished is taken");
+    });
+}
+
+/// A flame changes in every frame. The light of the probes gets finished all the same, and the next start finds it. A lamp that is
+/// turned down for good is another light.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_flame_lets_the_probes_rest() {
+    Rig::each(module_path!(), "a_flame_lets_the_probes_rest", |rig| {
+        let (low, high) = (Vec3::new(-2.5, 0.0, -2.0), Vec3::new(2.5, 2.6, 2.0));
+        let mut paper = Paper { blocks: walls(low, high, 0.2), volumes: vec![volume(low, high)], ..Default::default() };
+        paper.lamps.push((Vec3::new(0.5, 2.0, 0.5), Vec3::new(900.0, 700.0, 400.0)));
+        let camera = looking(Vec3::new(1.5, 1.5, 1.5), Vec3::new(-2.0, 0.6, -1.5));
+        let files: std::sync::Arc<dyn crate::LightStore> = std::sync::Arc::new(Files::default());
+        let jobs: std::sync::Arc<dyn crate::PageJobs> = std::sync::Arc::new(AtOnce);
+        // Draws until no probe is left, with a flame or without. Gives the faces.
+        let go = |stage: &mut Stage, flame: bool| {
+            let lamp = stage.world.lights[0];
+            let mut faces = 0;
+            for frame in 0..1_000 {
+                run(&rig, stage, 1);
+                faces += stage.passes.gi.counts()[2];
+                if frame > 60 && stage.passes.gi.probes_left() == 0 {
+                    stage.world.lights[0] = lamp;
+                    return faces;
+                }
+                if flame {
+                    let wave = (frame as f32 * 0.7).sin();
+                    stage.world.lights[0].color = lamp.color.map(|c| c * (1.0 + 0.25 * wave));
+                    stage.world.lights[0].position[0] = lamp.position[0] + 0.05 * wave;
+                }
+            }
+            panic!("{} probes are left", stage.passes.gi.probes_left());
+        };
+        let start = || {
+            let mut stage = paper.stage(&rig, camera);
+            stage.passes.gi.keep_in(Some(&files), &jobs);
+            stage.world.views[0].settings.light_probe_faces = 0;
+            stage.settle(&rig);
+            stage.world.views[0].settings.light_probe_faces = 384;
+            stage
+        };
+        let mut stage = start();
+        let first = go(&mut stage, true);
+        assert!(first > 0);
+        assert_eq!(go(&mut stage, true), 0, "the flame has probes drawn again");
+        assert_eq!(go(&mut start(), true), 0, "finished light is drawn again");
+        stage.world.lights[0].color = stage.world.lights[0].color.map(|c| c * 0.7);
+        let down = go(&mut stage, false);
+        println!("{:6} {first} faces beside a flame, {down} for a lamp that was turned down", rig.name);
+        assert!(down > 0);
     });
 }
 
@@ -880,18 +979,31 @@ fn each_volume_keeps_its_own_light() {
             }
             panic!("{} probes are left", stage.passes.gi.probes_left());
         };
-        // The light and the places of a volume's probes.
+        // The places of a volume's probes, and their light with the number that each has in the volume.
         let light = |stage: &Stage, volume: usize| {
             let field = stage.passes.gi.field.as_ref().unwrap();
             let own = field.grids[volume].first..field.grids[volume].first + field.grids[volume].len();
             let (places, light) = found(&rig, stage, field);
             let probe = |at: usize| (at as u32 / (COLUMNS * TILE) / TILE) * COLUMNS + at as u32 % (COLUMNS * TILE) / TILE;
-            let light: Vec<_> =
-                light.into_iter().enumerate().filter(|(at, _)| own.contains(&probe(*at))).map(|(_, l)| l).collect();
+            let light = light.into_iter().enumerate().map(|(at, l)| (probe(at), l));
+            let light: Vec<_> = light.filter(|(at, _)| own.contains(at)).map(|(at, l)| (at - own.start, l)).collect();
             (places[own.start as usize..own.end as usize].to_vec(), light)
         };
         let count = |stage: &Stage| stage.passes.gi.field.as_ref().unwrap().grids.iter().map(Grid::len).collect::<Vec<_>>();
         let files_now = || kept.0.lock().unwrap().len();
+        // Probes of a volume that stand outside of its room, where they had to go to get out of the wall. Nobody knows that the
+        // walls of the other room end the light of its lamp, so they are drawn again with it.
+        let outside = |stage: &Stage, volume: usize| {
+            let field = stage.passes.gi.field.as_ref().unwrap();
+            let grid = &field.grids[volume];
+            let (at, half) = (grid.volume.position, grid.volume.half_extent + 0.1);
+            let places: Vec<[f32; 4]> = stage.buffer(&rig, &field.places);
+            let is_out = |index: &u32| {
+                let moved = places[*index as usize];
+                moved[3] > 0.0 && (grid.home(*index) + Vec3::from_slice(&moved) - at).abs().cmpgt(half).any()
+            };
+            (grid.first..grid.first + grid.len()).filter(is_out).map(|index| index - grid.first).collect::<Vec<_>>()
+        };
 
         let mut stage = start(&paper, &|_| ());
         let (all, _) = go(&mut stage);
@@ -902,7 +1014,8 @@ fn each_volume_keeps_its_own_light() {
         stage.world.lights[0].position[0] -= 1.0;
         let (lamp, most) = go(&mut stage);
         println!("{:6} {all} faces for both rooms, {lamp} for a lamp in one of them, {most} probes at once", rig.name);
-        assert!(lamp > 0 && most <= count(&stage)[0], "{most} probes");
+        let out = outside(&stage, 1).len() as u32;
+        assert!(lamp > 0 && most <= count(&stage)[0] + out, "{most} probes, {out} of the other room are outside");
         assert!(light(&stage, 1) == right && light(&stage, 0) != left);
         assert_eq!(files_now(), 3);
 
@@ -912,26 +1025,44 @@ fn each_volume_keeps_its_own_light() {
         finer(&mut stage);
         let (volume, most) = go(&mut stage);
         println!("{:6} {volume} faces for another volume in the other one, {most} probes at once", rig.name);
-        assert!(volume > 0 && most <= count(&stage)[1], "{most} probes");
+        let out = outside(&stage, 0).len() as u32;
+        assert!(volume > 0 && most <= count(&stage)[1] + out, "{most} probes, {out} of the other room are outside");
         assert!(light(&stage, 0) == left_moved);
         assert_eq!(files_now(), 4);
 
         // The lamp goes back to where there is light for it.
         stage.world.lights[0].position[0] += 1.0;
         let (back, _) = go(&mut stage);
-        println!("{:6} {back} faces for the lamp back at its place", rig.name);
-        assert!(back <= 2 * 384 && light(&stage, 0) == left, "{back} faces");
+        let out = outside(&stage, 1).len() as u32;
+        println!("{:6} {back} faces for the lamp back at its place, {out} probes of the other room are outside", rig.name);
+        assert!(back <= 2 * 384 + out * crate::capture::FACES * 4 && light(&stage, 0) == left, "{back} faces, {out} probes outside");
 
         // The next program begins with all of it, and one in which the right room has a box more draws only what sees it.
         let mut stage = start(&paper, &finer);
         assert_eq!(go(&mut stage).0, 0, "finished light is drawn again");
         assert!(light(&stage, 0) == left);
+        let mut out_before = outside(&stage, 0);
         paper.blocks.push(block(Vec3::new(11.0, 0.0, -1.0), Vec3::new(11.8, 1.0, -0.2), Vec3::new(0.7, 0.1, 0.1)));
         let mut stage = start(&paper, &finer);
         let (thing, most) = go(&mut stage);
         println!("{:6} {thing} faces for a box that is new at the next start, {most} probes at once", rig.name);
-        assert!(thing > 0 && most <= count(&stage)[1], "{most} probes");
-        assert!(light(&stage, 0) == left);
+        let out = outside(&stage, 0).len() as u32;
+        assert!(thing > 0 && most <= count(&stage)[1] + out, "{most} probes, {out} of the other room are outside");
+        // Those outside may see the wall behind which the box stands. They are drawn again, and may look for another place.
+        // In the room not a bit is different. One that is switched off, because it found no place outside of the walls, gives no
+        // light wherever it is.
+        let (places, light) = light(&stage, 0);
+        let moved = (0..).zip(places.iter().zip(&left.0)).filter(|(_, (new, old))| new != old);
+        let mut others: Vec<u32> = moved.map(|(at, _)| at).collect();
+        others.extend(light.iter().zip(&left.1).filter(|(new, old)| new != old).map(|((probe, _), _)| *probe));
+        others.sort_unstable();
+        others.dedup();
+        others.retain(|probe| [&places, &left.0].iter().any(|places| places[*probe as usize][3] > 0.0));
+        out_before.extend(outside(&stage, 0));
+        println!("{:6} {} probes outside of the other room have other light or another place", rig.name, others.len());
+        let inside: Vec<_> = others.iter().filter(|probe| !out_before.contains(probe)).collect();
+        let both: Vec<_> = inside.iter().map(|probe| [&left.0, &places].map(|places| places[**probe as usize])).collect();
+        assert!(inside.is_empty(), "{inside:?} of {} stand in the room, {both:?}", places.len());
     });
 }
 
