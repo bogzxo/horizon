@@ -7,7 +7,8 @@ use horizon_scene::ComponentId;
 use horizon_ui::layout_script::LayoutView;
 use horizon_ui::skin::AssetResolver;
 
-use crate::{Frame, SceneContext, assets2d::SceneAssets, layouts::SceneLayouts, ui::Ui};
+use crate::ui::{Keys, Ui};
+use crate::{Frame, SceneContext, assets2d::SceneAssets, layouts::SceneLayouts};
 
 struct Layer {
     id: ComponentId,
@@ -16,13 +17,15 @@ struct Layer {
     /// What is shown, and which tree of [`SceneLayouts`] it came from.
     view: Option<LayoutView>,
     revision: u64,
+    menu: bool,
 }
 
 #[derive(Default)]
 pub(super) struct CanvasLayers(Vec<Layer>);
 
 impl CanvasLayers {
-    pub(super) fn update(&mut self, ctx: &mut SceneContext<'_>, dt: f32) {
+    /// `stands_still` says that the game under the layouts isn't played now, so that its keys are theirs.
+    pub(super) fn update(&mut self, ctx: &mut SceneContext<'_>, dt: f32, stands_still: bool) {
         for problem in SceneLayouts::follow(ctx.world) {
             eprintln!("{problem}");
         }
@@ -36,7 +39,9 @@ impl CanvasLayers {
                 ui: Ui::new(),
                 view: None,
                 revision: 0,
+                menu: false,
             });
+            layer.menu = now.menu;
             if layer.revision != now.revision {
                 layer.revision = now.revision;
                 let shown = match &mut layer.view {
@@ -52,7 +57,15 @@ impl CanvasLayers {
             }
             self.0.push(layer);
         }
-        for layer in &mut self.0 {
+        // The highest menu has the keys, and nothing else gets any while there is one.
+        let menu = self.0.iter().rposition(|layer| layer.menu);
+        for (at, layer) in self.0.iter_mut().enumerate() {
+            layer.ui.set_keys(match menu {
+                Some(menu) if menu == at => Keys::Menu,
+                Some(_) => Keys::None,
+                None if stands_still => Keys::All,
+                None => Keys::OverAGame,
+            });
             ctx.update_ui(&mut layer.ui, dt);
             SceneLayouts::note_used(ctx.world, &layer.ui);
             let actions: Vec<_> = layer.ui.drain_actions().collect();

@@ -8,9 +8,9 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use horizon_input::{Key, MouseButton};
+use horizon_input::{GamepadInput, Key, MouseButton};
 use horizon_scene::{ComponentId, EntityId, Holders, World};
-use horizon_ui::Ui;
+use horizon_ui::{Keys, Ui};
 use horizon_ui::layout_script::{LayoutDocument, LayoutScope, LayoutTree, Reading, Said};
 
 use crate::assets2d::SceneAssets;
@@ -38,11 +38,12 @@ pub struct SceneLayouts {
     used: Used,
 }
 
-/// The presses that did something in a layout.
+/// The presses that did something in a layout, and all that a menu has to itself while it can be seen.
 #[derive(Debug, Default)]
 pub struct Used {
     pub keys: Vec<Key>,
     pub buttons: Vec<MouseButton>,
+    pub pads: Vec<GamepadInput>,
 }
 
 struct Layer {
@@ -51,6 +52,7 @@ struct Layer {
     path: String,
     order: i32,
     visible: bool,
+    menu: bool,
     /// The document as it was last read without a mistake, and how often files had changed by then.
     document: Option<Arc<LayoutDocument>>,
     looked: Option<u64>,
@@ -74,6 +76,8 @@ pub struct ShownLayout<'a> {
     pub tree: &'a LayoutTree,
     /// Another number whenever the tree is another one.
     pub revision: u64,
+    /// Whether it has the keys, unless there is another menu over it.
+    pub menu: bool,
 }
 
 impl SceneLayouts {
@@ -82,7 +86,7 @@ impl SceneLayouts {
         let shown = self.layers.iter().filter(|layer| layer.visible);
         shown.filter_map(|layer| {
             let tree = layer.tree.as_ref()?;
-            Some(ShownLayout { layer: layer.id, path: &layer.path, tree, revision: layer.revision })
+            Some(ShownLayout { layer: layer.id, path: &layer.path, tree, revision: layer.revision, menu: layer.menu })
         })
     }
 
@@ -112,10 +116,16 @@ impl SceneLayouts {
         }
     }
 
-    /// The presses that did something in a layout since this was asked last. They are over with that:
-    /// a program gives them to `InputBinder::leave_out`, so that they don't reach the actions of the game.
+    /// The presses that did something in a layout since this was asked last, and what a menu has to itself now. They are
+    /// over with that: a program gives them to `InputBinder::leave_out`, so that they don't reach the actions of the game.
     pub fn take_used(world: &mut World) -> Used {
-        world.resources.get_mut::<Self>().map(|layouts| std::mem::take(&mut layouts.used)).unwrap_or_default()
+        let Some(layouts) = world.resources.get_mut::<Self>() else { return Used::default() };
+        let mut used = std::mem::take(&mut layouts.used);
+        if layouts.shown().any(|shown| shown.menu) {
+            used.keys.extend(Keys::OF_A_MENU);
+            used.pads.extend(Keys::PAD_OF_A_MENU);
+        }
+        used
     }
 
     /// Says that scripts run in this world. Until the first of them did, a layout that reads the game isn't shown.
@@ -205,6 +215,7 @@ impl SceneLayouts {
                 .is_some_and(|entity| entity.component_infos().any(|info| info.id == layer.id && info.enabled));
             layer.visible = known.is_some() && on && world.hierarchy_enabled(layer.entity);
             layer.order = known.map_or(layer.order, |known| known.order);
+            layer.menu = known.is_some_and(|known| known.menu);
         }
         if !self.layers.is_sorted_by_key(|layer| layer.order) {
             self.layers.sort_by_key(|layer| layer.order);
@@ -220,6 +231,7 @@ impl Layer {
             path: path.to_owned(),
             order: 0,
             visible: false,
+            menu: false,
             document: None,
             looked: None,
             tree: None,

@@ -7,7 +7,7 @@
 use glam::{Vec2, vec2};
 use horizon_core::Rect;
 use horizon_graphics::Font;
-use horizon_input::{InputEvent, InputState, Key, Modifiers, MouseButton};
+use horizon_input::{InputEvent, InputState, Key, Modifiers, MouseButton, Scroll, ScrollPhase, ScrollUnit};
 use horizon_layout::Style;
 use horizon_ui::choices::{Column, SortDirection, TabItem, TabStrip, Table};
 use horizon_ui::forms::{FormField, FormKind, FormPanel, FormValue};
@@ -515,6 +515,31 @@ fn dragging_a_tab_to_the_edge_scrolls_the_strip_and_the_drop_counts_where_it_wen
             .any(|e| matches!(e, horizon_ui::panels::TabEvent::Moved { from: 0, to } if *to > 0)),
         "the tab was dropped further along than it was: {moves:?}"
     );
+}
+
+/// A trackpad sends a swipe in dozens of small events, and each of them went on by a tab.
+#[test]
+fn a_swipe_takes_whole_tabs_as_far_as_the_fingers_go() {
+    let mut view = TabStripView::new(strip(10)).with_hide_clipped_tabs(true);
+    view.strip.set_active(0);
+    let mut rig = Rig::new(view, vec2(220.0, 32.0));
+    let b = rig.bounds();
+    rig.step(InputEvent::moved(vec2(b.x + 20.0, b.y + 12.0)));
+    let tab = rig.ui.get::<TabStripView>(rig.id).unwrap().strip.tab_bounds(&Font::mono(), b, 0).width;
+    let mut swipe = |x: f32, y: f32, phase| {
+        rig.step(InputEvent::Scroll(Scroll { delta: vec2(x, y), unit: ScrollUnit::Pixels, phase }));
+        rig.ui.get::<TabStripView>(rig.id).unwrap().strip.scroll_x()
+    };
+    assert_eq!(swipe(0.0, 0.0, ScrollPhase::MayBegin), 0.0);
+    // Half a tab, in ten events that sway a little.
+    for _ in 0..10 {
+        assert_eq!(swipe(-tab / 20.0, 0.5, ScrollPhase::Touching), 0.0);
+    }
+    let mut at = 0.0;
+    for _ in 0..12 {
+        at = swipe(-tab / 20.0, -0.5, ScrollPhase::Touching);
+    }
+    assert!(at > 0.0 && at < tab * 1.5, "one tab went by, not a dozen: {at} of {tab}");
 }
 
 #[test]

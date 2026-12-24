@@ -65,11 +65,12 @@ fn shade_with(rig: &mut Rig, loaded: &mut Loaded, view: &View3D, uniform: &GpuVi
         (&t.visibility.texture, all, 2),
         (&t.gb_color.texture, all, 1),
         (&t.gb_normal.texture, all, 1),
-        (&t.gb_params.texture, all, 1),
         (&t.hdr.texture, all, 2),
         (&t.motion.texture, all, 1),
     ];
-    let [ids, color, normal, params, hdr, motion] = rig.read(encoder, &textures).try_into().unwrap();
+    let [ids, mut color, normal, hdr, motion] = rig.read(encoder, &textures).try_into().unwrap();
+    // One layer after the other.
+    let params = color.split_off(color.len() / 2);
     let halves = |word: u32| Vec2::new(half(word & 0xffff), half(word >> 16));
     let square = |c: Vec4| c * c;
     Shaded {

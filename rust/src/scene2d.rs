@@ -443,7 +443,7 @@ impl<A: Scene2DApp> Scene for Scene2D<A> {
         self.follow_active_camera(ctx.world);
         self.sync_camera(ctx.viewport);
         #[cfg(feature = "assets")]
-        self.canvas_layers.update(ctx, dt);
+        self.canvas_layers.update(ctx, dt, self.paused);
         ctx.update_ui(&mut self.ui, dt);
         let mut sctx = ctx!(self, ctx, dt, 1.0);
         self.app.update(&mut sctx, dt);

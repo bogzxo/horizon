@@ -106,7 +106,8 @@ pub(super) fn register(registry: &mut Registry) {
                     |c, v| c.layout_path = v.to_owned(),
                 )
                 .int("Order", |c| c.order, |c, v| c.order = v)
-                .bool("Visible", |c| c.visible, |c, v| c.visible = v),
+                .bool("Visible", |c| c.visible, |c, v| c.visible = v)
+                .bool("Menu", |c| c.menu, |c, v| c.menu = v),
         );
     #[cfg(feature = "gameplay")]
     {

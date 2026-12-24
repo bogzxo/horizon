@@ -33,7 +33,7 @@ use crate::sky::{GpuSkyLight, SKY_LIGHT, TABLE_FORMAT, bind, filtering, texture_
 
 /// The most layers a view can have, as `glass.wgsl` has room for.
 pub const MAX_LAYERS: u32 = 4;
-const COLOR_FORMAT: TextureFormat = TextureFormat::Rgba8Unorm;
+const COLOR_FORMAT: TextureFormat = GB_COLOR_FORMAT;
 const DATA_FORMAT: TextureFormat = TextureFormat::Rg32Uint;
 /// Levels of the image behind the glass.
 const BLUR_LEVELS: u32 = 6;
@@ -211,6 +211,17 @@ pub fn is_glass(material: &GpuMaterial) -> bool {
     material.shader_class & (CLASSES - 1) == CLASS_GLASS
 }
 
+fn is_rough(material: &GpuMaterial) -> bool {
+    is_glass(material) && material.roughness >= 0.05
+}
+/// How many levels of the picture behind the glass there are. Smooth glass shows it as sharp as it is, and without glass there is
+/// none.
+pub fn levels_behind(ctx: &FrameContext<'_>) -> u32 {
+    let [width, height] = ctx.targets.size;
+    let rough = ctx.view.settings.glass_layers > 0 && ctx.world.materials.iter().any(is_rough);
+    if rough { BLUR_LEVELS.min(width.max(height).ilog2() + 1) } else { 1 }
+}
+
 /// What has to be made again when a buffer or texture behind it was replaced.
 struct ViewState {
     /// Of the scene, the view, the maps and the sky.
@@ -218,8 +229,8 @@ struct ViewState {
     /// `Glass::made` when these were made.
     number: u64,
     layers: u32,
-    /// Some of it blurs what is behind it, so `behind` has all of its levels.
-    rough: bool,
+    /// Of `behind`, see [`levels_behind`].
+    levels: u32,
     /// Whether there was glass in view, so that the layers are those of this frame.
     is_drawn: bool,
     inputs: Input,
@@ -403,7 +414,7 @@ impl Kit {
         }
     }
 
-    fn view_state(&self, ctx: &FrameContext<'_>, made_for: [u64; 4], layers: u32, rough: bool) -> ViewState {
+    fn view_state(&self, ctx: &FrameContext<'_>, made_for: [u64; 4], layers: u32, levels: u32) -> ViewState {
         use BindingResource::{Sampler, TextureView};
         use wgpu::TextureUsages as U;
         let (gpu, scene, targets) = (ctx.gpu, &*ctx.scene, &*ctx.targets);
@@ -416,12 +427,20 @@ impl Kit {
         };
 
         let size = targets.size;
-        // Smooth glass shows the picture as sharp as it is.
-        let levels = if rough { BLUR_LEVELS.min(size[0].max(size[1]).ilog2() + 1) } else { 1 };
         let depth = make_texture(gpu, "glass depth", size, [layers, 1], DEPTH_FORMAT, U::RENDER_ATTACHMENT);
-        let color = make_texture(gpu, "glass colour", size, [layers, 1], COLOR_FORMAT, U::STORAGE_BINDING);
+        // Everything opaque is lit, so what it is made of and what it mirrors isn't needed any more.
+        let color = &targets.gb_color.texture;
+        let color = match color.depth_or_array_layers() >= layers {
+            true => color.clone(),
+            false => make_texture(gpu, "glass colour", size, [layers, 1], COLOR_FORMAT, U::STORAGE_BINDING),
+        };
         let data = make_texture(gpu, "glass data", size, [layers, 1], DATA_FORMAT, U::STORAGE_BINDING);
-        let behind = make_texture(gpu, "behind the glass", size, [1, levels], HDR_FORMAT, U::STORAGE_BINDING | U::COPY_DST);
+        let mirrored = targets.reflections.texture();
+        // Without reflections it is a single texel.
+        let behind = match [mirrored.width(), mirrored.height()] == size && mirrored.mip_level_count() >= levels {
+            true => mirrored.clone(),
+            false => make_texture(gpu, "behind the glass", size, [1, levels], HDR_FORMAT, U::STORAGE_BINDING | U::COPY_DST),
+        };
         // The lamps in it are done with.
         let visibility = targets.reaching.view.clone();
         let uniform = || (0, targets.uniform.as_entire_binding());
@@ -490,7 +509,7 @@ impl Kit {
         let inputs = Input::of::<LightingInputs>(gpu);
         let (all_depths, all_colors, all_data) = (whole(&depth), whole(&color), whole(&data));
         let all_around = whole(&around_image);
-        let whole_behind = behind.create_view(&Default::default());
+        let whole_behind = behind.create_view(&wgpu::TextureViewDescriptor { mip_level_count: Some(levels), ..Default::default() });
         let [boxes, box_images] = crate::probe::entries(&targets.boxes);
         let over = [0, 1].map(|frame: usize| {
             group(
@@ -550,7 +569,7 @@ impl Kit {
             number: 0,
             is_drawn: false,
             layers,
-            rough,
+            levels,
             draws: draws.collect(),
             surfaces: surfaces.collect(),
             around: around.collect(),
@@ -612,19 +631,19 @@ impl Glass {
             return false;
         }
         let Some(kit) = self.kit.get(ctx.gpu, Kit::new) else { return false };
-        let rough = ctx.world.materials.iter().any(|m| is_glass(m) && m.roughness >= 0.05);
+        let levels = levels_behind(ctx);
         let scene = &*ctx.scene;
         let made_for =
             [scene.generation(), ctx.targets.generation(), scene.material_maps.generation(), scene.sky.generation()];
         let state = &mut self.views[ctx.view_index];
-        if state.as_ref().is_none_or(|s| s.made_for != made_for || s.layers != layers || s.rough != rough) {
+        if state.as_ref().is_none_or(|s| s.made_for != made_for || s.layers != layers || s.levels != levels) {
             // The old textures go first, so that two sets of them never exist at once.
             *state = None;
         }
         let made = &mut self.made;
         let state = state.get_or_insert_with(|| {
             *made += 1;
-            ViewState { number: *made, ..kit.view_state(ctx, made_for, layers, rough) }
+            ViewState { number: *made, ..kit.view_state(ctx, made_for, layers, levels) }
         });
         // The textures stay, so that a pane that comes into view has nothing to wait for.
         state.is_drawn = !crate::trial::GLASS_SEEN.on() || ctx.scene.glass_seen.is_in(ctx.world, ctx.view, ctx.targets.size);
@@ -721,7 +740,7 @@ impl Glass {
             state.behind.as_image_copy(),
             wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         );
-        if state.rough {
+        if !state.blurs.is_empty() {
             compute(encoder, &|pass| {
                 kit.compute[BLUR_STAGE].iter().for_each(|blur| pass.set_pipeline(blur));
                 for (group, [columns, rows]) in &state.blurs {

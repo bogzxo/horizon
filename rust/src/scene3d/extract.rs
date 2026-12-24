@@ -1676,6 +1676,17 @@ mod look_tests {
         assert_eq!(settings, expected);
     }
 
+    /// In the street of the Bistro `Performance` drew the rods of an awning through its cloth, and trees without any shade.
+    #[test]
+    fn a_lower_quality_is_plainer_and_not_broken() {
+        for quality in [Quality3D::Performance, Quality3D::Balanced, Quality3D::Quality, Quality3D::Cinematic] {
+            let settings = quality.settings().unwrap();
+            let shown = settings.threshold_px / settings.render_scale;
+            assert!(shown <= 1.5, "{quality:?} is {shown} shown pixels off");
+            assert!(settings.gtao, "{quality:?} has no shade in the crown of a tree");
+        }
+    }
+
     #[test]
     fn the_card_decides_when_nobody_else_does() {
         use crate::graphics::Card;

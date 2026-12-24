@@ -1786,12 +1786,12 @@ fn frame_metrics(window: &Window) -> Option<crate::desktop::bounds::FrameMetrics
     })
 }
 
-/// Says where the pointer is before files are held over the window or dropped on it. macOS moves no pointer meanwhile, and
-/// they would land where it was before they were picked up.
-#[cfg(target_os = "macos")]
+/// Says where the pointer is before files are held over the window or dropped on it. While they are dragged no
+/// pointer moves on macOS and Windows, and they would land where it was before they were picked up.
+#[cfg(any(target_os = "macos", windows))]
 pub(crate) fn point_at_files(window: &Window, engine: &mut GameEngine, event: &WindowEvent, time: f64) {
     if matches!(event, WindowEvent::HoveredFile(_) | WindowEvent::DroppedFile(_))
-        && let Some(position) = crate::desktop::mac_frame::pointer(window)
+        && let Some(position) = crate::desktop::bounds::pointer(window)
     {
         let moved = WindowEvent::CursorMoved { device_id: winit::event::DeviceId::dummy(), position };
         engine.route_window_input(&moved, window.scale_factor() as f32, time);
@@ -3335,7 +3335,7 @@ impl<S: Scene> ApplicationHandler<HostEvent> for Host<S> {
             p.display_changed();
         }
         let scale = window.scale_factor() as f32;
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         {
             let (window, time) = (Arc::clone(window), self.event_time());
             point_at_files(&window, &mut self.engine, &event, time);

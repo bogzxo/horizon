@@ -164,9 +164,10 @@ impl Stage {
             (&t.depth.texture, wgpu::TextureAspect::DepthOnly, 1),
             (&t.gb_color.texture, all, 1),
             (&t.gb_normal.texture, all, 1),
-            (&t.gb_params.texture, all, 1),
         ];
-        let [hdr, depth, color, normal, params] = rig.read(encoder, &textures).try_into().unwrap();
+        let [hdr, depth, mut color, normal] = rig.read(encoder, &textures).try_into().unwrap();
+        // One layer after the other.
+        let params = color.split_off(color.len() / 2);
         Shot { size: t.size, hdr: halves(&hdr), depth: depth.into_iter().map(f32::from_bits).collect(), color, normal, params }
     }
 

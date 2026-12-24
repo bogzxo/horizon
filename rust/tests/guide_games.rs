@@ -18,6 +18,7 @@ use horizon::{
     hidl::Value,
     physics2d::PhysicsWorld2D,
     scene::{EntityId, World},
+    ui::layout_script::Said,
 };
 
 const DT: f32 = 1.0 / 60.0;
@@ -180,6 +181,11 @@ fn walk(x: f32, jump: bool) -> TickInput {
     TickInput::default().with("move_x", x, x != 0.0, false).with("jump", 0.0, jump, jump)
 }
 
+/// The first button of the menu.
+fn play() -> TickInput {
+    TickInput { said: vec![Said { name: "play".into(), value: None }], ..Default::default() }
+}
+
 fn purse(game: &Game, field: &str) -> f64 {
     let Value::Number(n) = game.field("Hero", "purse", field) else { panic!("{field} is no number") };
     n
@@ -196,7 +202,7 @@ fn the_2d_game_can_be_won() {
     game.step(&TickInput::default());
     assert_eq!(game.scene, "scenes/Menu.scene.hor");
     assert_eq!(news(&game), "0 coins in 0 seconds");
-    game.step(&walk(0.0, true));
+    game.step(&play());
     assert_eq!(game.scene, SCENE);
     game.step(&TickInput::default());
     let x = |game: &Game| game.world.world_position(game.find("Hero")).unwrap().x;
@@ -228,7 +234,7 @@ fn the_2d_game_can_be_won() {
     game.step(&TickInput::default());
     let before = news(&game);
     assert!(before.starts_with("3 coins in ") && !before.contains(" in 0 "), "{before}");
-    game.step(&walk(0.0, true));
+    game.step(&play());
     assert!(in_cave(&game), "it goes on where it was");
     game.step(&TickInput::default());
     for (at, wanted) in [(-100.0_f32, 1.0), (100.0, 2.0)] {

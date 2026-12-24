@@ -200,17 +200,19 @@ pub fn standard_snapshot_codecs(
     )?;
     component(
         &mut codecs,
-        "horizon.canvas-layer/1",
+        "horizon.canvas-layer/2",
         |value: &CanvasLayer, state| {
             state.text(&value.layout_path);
             state.i32(value.order);
             state.bool(value.visible);
+            state.bool(value.menu);
         },
         |state| {
             Ok(CanvasLayer {
                 layout_path: state.text()?,
                 order: state.i32()?,
                 visible: state.bool()?,
+                menu: state.bool()?,
             })
         },
     )?;

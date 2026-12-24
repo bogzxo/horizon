@@ -72,6 +72,14 @@ pub fn listen(heard: impl Fn(Asked) + Send + 'static) -> bool {
     true
 }
 
+/// Gives the program and all it starts another `PATH`. To be called first in `main`.
+#[allow(unsafe_code)]
+pub fn set_path(path: &std::ffi::OsStr) {
+    // SAFETY: Nobody else reads or changes the environment meanwhile: it is the start of the program, where the only
+    // thread besides this one can be one that waits for what the shell prints.
+    unsafe { std::env::set_var("PATH", path) };
+}
+
 #[allow(unsafe_code)]
 fn add_methods(delegate: &AnyClass) {
     let class = std::ptr::from_ref(delegate).cast_mut();

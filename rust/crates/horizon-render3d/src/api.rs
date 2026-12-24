@@ -346,7 +346,8 @@ impl Default for Settings3D {
 impl Settings3D {
     pub fn low() -> Self {
         Self {
-            threshold_px: 2.0,
+            // One and a half of the pixels that are shown. With twice that, cloth sank below the rods that hold it up.
+            threshold_px: 1.0,
             triangle_budget: 2_000_000,
             detail_distance: 60.0,
             coarser_leaves: true,
@@ -357,7 +358,8 @@ impl Settings3D {
             gi: GiMode::Sky,
             glass_layers: 1,
             reflections: false,
-            gtao: false,
+            // Without light probes nothing else puts any shade into the crown of a tree or under a table.
+            gtao: true,
             grass: 0.6,
             fog_size: [96, 54, 48],
             geometry_heap_bytes: 128 << 20,

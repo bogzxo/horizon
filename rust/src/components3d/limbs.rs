@@ -1,7 +1,7 @@
 //! What a pose gets after its clips: feet that stand on the ground that is there, a head that looks at something, a hand
 //! that reaches for it. All of it is worked out once a tick, after physics, and a frame goes from one tick to the next.
 
-use glam::{Affine3A, Quat, Vec3};
+use glam::{Affine3A, BVec3, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::physics3d::{ALL_LAYERS, CharacterBody3D, Collider3D, Filter, Physics3D, RigidBody3D, place};
@@ -26,9 +26,17 @@ const MOST_TILT: f32 = 0.7;
 const IN_THE_AIR: f32 = 0.15;
 /// Metres that the toes are higher than the slope under the heel says, for it to be an edge.
 const EDGE: f32 = 0.03;
+/// The part of a foot in front of the ankle that may be over a step for the foot to be put back. With more of it there, it
+/// goes up.
+const MOST_BACK: f32 = 0.6;
+/// How much of it stays free in front of a step.
+const FREE: f32 = 0.05;
+/// A foot this much of [`IN_THE_AIR`] above the ground is on its way, and goes up.
+const SWINGS: f32 = 0.3;
 
 /// Puts the feet of the [`Animator3D`] beside it on the ground that is there: both feet on their own step of a stair, and
-/// laid flat on a slope. The body goes down as far as the lower foot needs. It also takes the jerk out of the steps that a
+/// laid flat on a slope. A foot whose toes would be inside of the next step stands a little further back, or on that step if
+/// most of it is over it. The body goes down as far as the lower foot needs. It also takes the jerk out of the steps that a
 /// [`CharacterBody3D`] above it goes up and down.
 ///
 /// The clips are made for flat ground at the height of the entity. In the air the feet are as in the clip.
@@ -113,10 +121,14 @@ struct Foot {
     joint: u32,
     /// Height of the joint at rest.
     rest: f32,
+    /// The tip of the toes seen from the joint, at rest as high as the joint is. Zero if nobody can tell.
+    tip: Vec3,
     /// Of the ground under it, from where the body would be without the jerk of a step.
     ground: f32,
     /// How far it is above the place in the clip. Now, and one tick before.
     lift: [f32; 2],
+    /// How far it is put back before a step, in the same two moments.
+    shift: [Vec3; 2],
     tilt: [Quat; 2],
 }
 
@@ -146,7 +158,9 @@ impl Limbs {
         let differs = |two: &[f32; 2]| two[0] != two[1];
         self.holds.iter().any(|h| differs(&h.share) || h.turn[0] != h.turn[1] || h.place[0] != h.place[1])
             || self.feet.is_some_and(|feet| {
-                differs(&feet.sink) || feet.each.iter().any(|foot| differs(&foot.lift) || foot.tilt[0] != foot.tilt[1])
+                differs(&feet.sink) || feet.each.iter().any(|foot| {
+                    differs(&foot.lift) || foot.shift[0] != foot.shift[1] || foot.tilt[0] != foot.tilt[1]
+                })
             })
     }
 
@@ -196,7 +210,8 @@ impl Limbs {
             for (foot, was) in feet.each.iter().zip(was) {
                 let joint = foot.joint as usize;
                 // A knee bends forwards, so the axis is to the left.
-                body.reach(joint, Vec3::from(was.translation) + Vec3::Y * between(&foot.lift), Vec3::NEG_X);
+                let moved = foot.shift[1].lerp(foot.shift[0], alpha) + Vec3::Y * between(&foot.lift);
+                body.reach(joint, Vec3::from(was.translation) + moved, Vec3::NEG_X);
                 // The shin has taken the foot along.
                 let wanted = foot.tilt[1].slerp(foot.tilt[0], alpha) * turn_of(&was);
                 body.turn(joint, wanted * body.turn_at(joint).inverse());
@@ -415,6 +430,24 @@ impl<'a> Ground<'a> {
         (hit.normal.y > 0.5 && hit.distance > 0.0).then(|| (reach - hit.distance, hit.normal))
     }
 
+    /// What a foot does about an edge before it: how far it goes back, or how high it goes up. `heel` is below the ankle and
+    /// `tip` below the toes, `height` and `normal` are those of the ground at the heel. `None` where nothing is in its way.
+    fn before_an_edge(&self, heel: Vec3, tip: Vec3, (height, normal): (f32, Vec3), swings: bool) -> Option<Edge> {
+        let slope = |to: Vec3| height - ((to.x - heel.x) * normal.x + (to.z - heel.z) * normal.z) / normal.y;
+        let over = |to: Vec3| self.at(to).map(|found| found.0).filter(|over| *over > slope(to) + EDGE);
+        let up = over(tip)?;
+        // The edge is between the two. Six looks find it to within some millimetres.
+        let (mut free, mut inside) = (0.0, 1.0);
+        for _ in 0..6 {
+            let middle = (free + inside) * 0.5;
+            if over(heel.lerp(tip, middle)).is_some() { inside = middle } else { free = middle }
+        }
+        let back = (heel - tip).with_y(0.0) * (1.0 - free + FREE);
+        // Behind it there may be the edge of its own step.
+        let has_room = || self.at(heel + back).is_some_and(|found| (found.0 - slope(heel + back)).abs() < EDGE);
+        Some(if !swings && 1.0 - free <= MOST_BACK && has_room() { Edge::Back(back) } else { Edge::Up(up) })
+    }
+
     fn feet(&self, rig: &Rig, places: &[Affine3A], was: Option<Feet>, dt: f32) -> Option<Feet> {
         let mut feet = match (self.component, was) {
             (Some(component), was) => {
@@ -438,42 +471,76 @@ impl<'a> Ground<'a> {
             let is = Vec3::from(places.get(joint)?.translation);
             let heel = self.matrix.transform_point3(is);
             let found = if self.stands { self.at(heel) } else { None };
-            let (mut goal, mut lies) = (0.0, Quat::IDENTITY);
+            let lifted = ((is.y - foot.rest) / (IN_THE_AIR * up.abs()).max(1e-6)).clamp(0.0, 1.0);
+            let (mut goal, mut back, mut lies) = (0.0, Vec3::ZERO, Quat::IDENTITY);
             if let Some((height, normal)) = found {
                 goal = height;
-                let toes = rig.joints.iter().position(|other| other.parent == Some(foot.joint));
-                let toes = toes.and_then(|toes| places.get(toes)).map(|place| self.matrix.transform_point3a(place.translation));
-                let toes = toes.map(Vec3::from).and_then(|toes| Some((toes, self.at(toes)?.0)));
-                let slope = |to: Vec3| height - ((to.x - heel.x) * normal.x + (to.z - heel.z) * normal.z) / normal.y;
-                match toes {
-                    // Half on a step, it stands on the edge.
-                    Some((toes, over)) if over > slope(toes) + EDGE => goal = over,
-                    _ => {
+                let tip = self.matrix.transform_point3(places.get(joint)?.transform_point3(foot.tip));
+                let edge = if foot.tip == Vec3::ZERO {
+                    None
+                } else {
+                    self.before_an_edge(heel, tip, (height, normal), lifted > SWINGS)
+                };
+                match edge {
+                    // Most of it over a step, it stands on the edge.
+                    Some(Edge::Up(over)) => goal = over,
+                    edge => {
+                        if let Some(Edge::Back(way)) = edge {
+                            back = self.inverse.transform_vector3(way);
+                        }
                         let normal = self.inverse.transform_vector3(normal).normalize_or(Vec3::Y);
                         lies = Quat::from_rotation_arc(Vec3::Y, normal);
                         lies = Quat::IDENTITY.rotate_towards(lies, MOST_TILT);
                     }
                 }
                 goal -= self.lag;
-                lowest = Some(lowest.map_or(goal, |low| low.min(goal)));
+                let room = if back == Vec3::ZERO { None } else { room_for(rig, places, joint, back) };
+                // A leg that stands further back needs the hip lower.
+                let low = goal + room.map_or(0.0, |room| (room / up).min(0.0));
+                lowest = Some(lowest.map_or(low, |other| other.min(low)));
             }
-            let lifted = ((is.y - foot.rest) / (IN_THE_AIR * up.abs()).max(1e-6)).clamp(0.0, 1.0);
             lies = Quat::IDENTITY.slerp(lies, tilt * (1.0 - lifted));
             foot.ground += (goal * up - foot.ground) * near;
             foot.lift = [foot.ground + self.lag * up, foot.lift[0]];
+            foot.shift = [foot.shift[0].lerp(back, near), foot.shift[0]];
             foot.tilt = [foot.tilt[0].slerp(lies, near).normalize(), foot.tilt[0]];
         }
         feet.low += (lowest.unwrap_or(0.0) * up - feet.low) * near;
         feet.sink = [feet.low + self.lag * up, feet.sink[0]];
         if is_new {
             feet.sink[1] = feet.sink[0];
-            feet.each.iter_mut().for_each(|foot| (foot.lift[1], foot.tilt[1]) = (foot.lift[0], foot.tilt[0]));
+            for foot in &mut feet.each {
+                (foot.lift[1], foot.shift[1], foot.tilt[1]) = (foot.lift[0], foot.shift[0], foot.tilt[0]);
+            }
         }
         feet.calm(1e-4 * up.abs());
-        let is_level = |foot: &Foot| foot.lift == [0.0; 2] && foot.tilt == [Quat::IDENTITY; 2];
+        let is_level =
+            |foot: &Foot| foot.lift == [0.0; 2] && foot.shift == [Vec3::ZERO; 2] && foot.tilt == [Quat::IDENTITY; 2];
         let is_over = self.component.is_none() && feet.sink == [0.0; 2] && feet.each.iter().all(is_level);
         (!is_over).then_some(feet)
     }
+}
+
+/// How far the top of a leg can go up, or has to go down if it is negative, for the foot to come to a place `by` beside the one
+/// in the clip.
+fn room_for(rig: &Rig, places: &[Affine3A], foot: usize, by: Vec3) -> Option<f32> {
+    let above = |joint: usize| Some(rig.joints.get(joint)?.parent? as usize);
+    let shin = above(foot)?;
+    let place = |joint: usize| Some(Vec3::from(places.get(joint)?.translation));
+    let (top, knee, ankle) = (place(above(shin)?)?, place(shin)?, place(foot)?);
+    let long = (top.distance(knee) + knee.distance(ankle)) * 0.9995;
+    let goal = ankle + by;
+    let across = (goal - top).with_y(0.0).length_squared();
+    Some(goal.y + (long * long - across).max(0.0).sqrt() - top.y)
+}
+
+/// What a foot does about an edge before it, in the world.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Edge {
+    /// It stands this much further back.
+    Back(Vec3),
+    /// It stands on it, this high.
+    Up(f32),
 }
 
 /// The feet of a model, for the sounds of its steps.
@@ -526,8 +593,15 @@ impl Feet {
         let find = |(name, side): (&String, Side)| {
             let joint = rig.joints.iter().position(|joint| is_foot(&joint.name, name, side))?;
             above(above(joint)?)?;
-            let still = [Quat::IDENTITY; 2];
-            Some(Foot { joint: joint as u32, rest: rest[joint].translation.y, ground: 0.0, lift: [0.0; 2], tilt: still })
+            Some(Foot {
+                joint: joint as u32,
+                rest: rest[joint].translation.y,
+                tip: tip_of(rig, &rest, joint),
+                ground: 0.0,
+                lift: [0.0; 2],
+                shift: [Vec3::ZERO; 2],
+                tilt: [Quat::IDENTITY; 2],
+            })
         };
         let each = [find(names[0])?, find(names[1])?];
         let path = |foot: Foot| std::iter::successors(above(foot.joint as usize), |joint| above(*joint));
@@ -547,6 +621,11 @@ impl Feet {
         rest(&mut self.sink);
         for foot in &mut self.each {
             rest(&mut foot.lift);
+            if foot.shift[0].length() < least {
+                foot.shift[0] = Vec3::ZERO;
+            } else if foot.shift[0].distance(foot.shift[1]) < least * 0.1 {
+                foot.shift[0] = foot.shift[1];
+            }
             let is_near = |other: Quat| foot.tilt[0].dot(other).abs() > 1.0 - 1e-7;
             if is_near(Quat::IDENTITY) {
                 foot.tilt[0] = Quat::IDENTITY;
@@ -561,6 +640,41 @@ impl Foot {
     fn is(&self, rig: &Rig, name: &str, side: Side) -> bool {
         rig.joints.get(self.joint as usize).is_some_and(|joint| is_foot(&joint.name, name, side))
     }
+}
+
+/// The tip of the toes of a foot, seen from its joint and as high as that. What is drawn with the foot says where it is, also in
+/// a model whose feet have no toes to move. Without that the joint of the toes does, which lies where they begin.
+fn tip_of(rig: &Rig, rest: &[Affine3A], foot: usize) -> Vec3 {
+    let is_of = |mut joint: usize| loop {
+        if joint == foot {
+            return true;
+        }
+        match rig.joints[joint].parent {
+            Some(parent) => joint = parent as usize,
+            None => return false,
+        }
+    };
+    let ankle = Vec3::from(rest[foot].translation);
+    let mut corners = vec![];
+    for bone in rig.bones.iter().filter(|bone| bone.low.cmple(bone.high).all() && is_of(bone.joint as usize)) {
+        let place = rest[bone.joint as usize] * bone.bind;
+        corners.extend((0..8).map(|corner| {
+            let at = Vec3::select(BVec3::from_array([1, 2, 4].map(|bit| corner & bit != 0)), bone.high, bone.low);
+            (place.transform_point3(at) - ankle).with_y(0.0)
+        }));
+    }
+    let way = if corners.is_empty() {
+        let toes = rig.joints.iter().position(|joint| joint.parent == Some(foot as u32));
+        // They go on for about half of the way that it is to where they begin.
+        toes.map_or(Vec3::ZERO, |toes| (Vec3::from(rest[toes].translation) - ankle).with_y(0.0) * 1.5)
+    } else {
+        let front = (corners.iter().sum::<Vec3>() / corners.len() as f32).normalize_or(Vec3::NEG_Z);
+        front * corners.iter().map(|corner| corner.dot(front)).fold(0.0, f32::max)
+    };
+    if rest[foot].matrix3.determinant().abs() < 1e-12 {
+        return Vec3::ZERO;
+    }
+    rest[foot].inverse().transform_vector3(way)
 }
 
 /// Whether a bone is the ankle of a side, by the name that is asked for or else by the usual ones: `LeftFoot`, `foot_l`,
@@ -692,6 +806,54 @@ mod tests {
         go_on(&mut world, 120);
         assert!(world.get::<Animator3D>(hero).unwrap().limbs().is_empty());
         assert!((bone(&world, hero, "LeftFoot").0.y - 0.1).abs() < 1e-4);
+    }
+
+    /// A step of 0.2 m whose edge is at `edge` metres before the ankles.
+    fn at_a_step(edge: f32) -> (World, EntityId) {
+        let ground = [
+            (Vec3::new(0.0, -0.5, 0.0), Vec3::new(4.0, 1.0, 4.0), Quat::IDENTITY),
+            (Vec3::new(0.0, 0.1, -edge - 1.0), Vec3::new(4.0, 0.2, 2.0), Quat::IDENTITY),
+        ];
+        let (mut world, hero) = world(&ground);
+        go_on(&mut world, 60);
+        (world, hero)
+    }
+
+    #[test]
+    fn toes_never_stick_into_the_next_step() {
+        // The toes begin at 0.15 m and end at 0.225 m.
+        for side in ["LeftFoot", "RightFoot"] {
+            for edge in [0.3, 0.23] {
+                let (world, hero) = at_a_step(edge);
+                let at = bone(&world, hero, side).0;
+                assert!((at.y - 0.1).abs() < 2e-3 && at.z.abs() < 2e-3, "{edge} m is far enough: {at}");
+            }
+            for edge in [0.2, 0.15, 0.1] {
+                let (world, hero) = at_a_step(edge);
+                let at = bone(&world, hero, side).0;
+                assert!((at.y - 0.1).abs() < 2e-3, "{edge}: {at}");
+                assert!((0.0..0.025).contains(&(edge + at.z - 0.225)), "{edge}: the toes are just before it, {at}");
+                assert!(!world.get::<Animator3D>(hero).unwrap().limbs().is_moving());
+            }
+            let (world, hero) = at_a_step(0.05);
+            let at = bone(&world, hero, side).0;
+            assert!((at.y - 0.3).abs() < 2e-3 && at.z.abs() < 2e-3, "most of it is over the step: {at}");
+        }
+    }
+
+    #[test]
+    fn a_foot_without_toes_to_move_ends_where_it_is_drawn() {
+        use crate::render3d::nanite::mesh3d::rig::Bone;
+        let mut rig = Rig::clone(&rig());
+        let rest = rig.joints_of(&rig.rest());
+        let foot = rig.joints.iter().position(|joint| joint.name == "mixamorig:LeftFoot").unwrap();
+        let tip = |rig: &Rig| rest[foot].transform_vector3(tip_of(rig, &rest, foot));
+        assert!(tip(&rig).distance(Vec3::NEG_Z * 0.225) < 1e-5, "{}", tip(&rig));
+        rig.joints.iter_mut().for_each(|joint| joint.name = joint.name.replace("ToeBase", "Buckle"));
+        let bind = rest[foot].inverse();
+        let bone = Bone { joint: foot as u32, bind, low: Vec3::new(-0.15, 0.0, -0.18), high: Vec3::new(-0.05, 0.1, 0.09) };
+        rig.bones.push(bone);
+        assert!(tip(&rig).distance(Vec3::NEG_Z * 0.18) < 1e-5, "{}", tip(&rig));
     }
 
     #[test]

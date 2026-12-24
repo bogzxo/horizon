@@ -32,7 +32,7 @@ use glam::Vec2;
 use horizon_core::{Color, Insets, Rect};
 use horizon_graphics::effects::GlassParams;
 use horizon_graphics::{Canvas, Font};
-use horizon_input::{Event, InputEvent, InputState, Key, Phase, Pointer, PointerKind, Scroll};
+use horizon_input::{Event, Gamepad, GamepadInput, InputEvent, InputState, Key, Phase, Pointer, PointerKind, Scroll};
 use horizon_layout::{self, Dirty, Invalidation, Item, Style, is_relayout_boundary};
 use std::any::Any;
 use std::borrow::Cow;
@@ -55,6 +55,44 @@ impl WidgetId {
         Self(((generation as u64) << 32) | index as u64)
     }
 }
+
+/// Which keys a [`Ui`] gets, see [`Ui::set_keys`]. A pointer works in all of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Keys {
+    #[default]
+    All,
+    /// Those that a game under it leaves. Its arrows and Space are for walking and jumping, so they choose nothing until
+    /// something is chosen, which Tab does, and Escape lets go of it again. A press of the pointer chooses nothing either,
+    /// or the next Space would press the same button, but a box to type in still gets the keyboard.
+    OverAGame,
+    /// All, with something always chosen, at first what comes first. A gamepad chooses with its arrows and its left stick
+    /// and presses with A.
+    Menu,
+    /// None, because something over it has them. What was chosen stays so for when they come back.
+    None,
+}
+
+impl Keys {
+    /// What a menu has a use for at any time, and the game under it none.
+    pub const OF_A_MENU: [Key; 7] =
+        [Key::Up, Key::Down, Key::Left, Key::Right, Key::Enter, Key::KeypadEnter, Key::Space];
+    /// The same on a gamepad.
+    pub const PAD_OF_A_MENU: [GamepadInput; 9] = [
+        GamepadInput::A,
+        GamepadInput::DPadUp,
+        GamepadInput::DPadDown,
+        GamepadInput::DPadLeft,
+        GamepadInput::DPadRight,
+        GamepadInput::LeftStickUp,
+        GamepadInput::LeftStickDown,
+        GamepadInput::LeftStickLeft,
+        GamepadInput::LeftStickRight,
+    ];
+}
+
+/// The seconds a gamepad's arrow is held in a menu until it steps again, and from then on from step to step.
+const PAD_WAITS: f32 = 0.4;
+const PAD_REPEATS: f32 = 0.12;
 
 struct Node {
     queued_for_measure: bool,
@@ -217,6 +255,13 @@ pub struct Ui {
     navigator: FocusNavigator,
     /// An arrow key that nobody consumed is down, so the navigator repeats it while it is held.
     arrow_held: bool,
+    /// See [`set_keys`](Self::set_keys).
+    keys: Keys,
+    /// `keys` became [`Keys::Menu`] since the last update.
+    opened: bool,
+    /// What a gamepad holds down in a menu, as the key it stands for, and the seconds until that comes again.
+    pad_way: Option<(Key, f32)>,
+    pad_enter: bool,
     /// See [`escape_unused`](Self::escape_unused).
     escape_unused: bool,
     /// See [`used_keys`](Self::used_keys) and [`used_buttons`](Self::used_buttons).
@@ -342,6 +387,10 @@ impl Ui {
             swipe: None,
             navigator: FocusNavigator::new(),
             arrow_held: false,
+            keys: Keys::All,
+            opened: false,
+            pad_way: None,
+            pad_enter: false,
             escape_unused: false,
             used_keys: Vec::new(),
             used_buttons: Vec::new(),
@@ -865,6 +914,7 @@ impl Ui {
     /// Whether the widget with the keyboard takes text, so the host turns the system's input method on.
     pub fn ime_enabled(&self) -> bool {
         self.focused
+            .filter(|_| self.keys != Keys::None)
             .and_then(|id| self.node(id))
             .is_some_and(|n| n.widget.accepts_text())
     }
@@ -1260,6 +1310,10 @@ impl Ui {
         // Let scrolling targets cancel pending programmatic reveals before `tick_all` consumes them,
         // without reordering `tick_all` vs `route_event` for other widgets.
         self.prepare_scroll_inputs(input);
+        let opened = std::mem::take(&mut self.opened);
+        if self.keys == Keys::Menu {
+            self.keep_a_choice(input, opened);
+        }
         self.tick_all(dt, &mut out);
         self.step_visuals(dt);
         if let Some(state) = self.autoscroll.as_mut().filter(|state| !state.latched) {
@@ -1267,7 +1321,15 @@ impl Ui {
         }
         let mut taken = false;
         for e in input.events() {
-            if self.is_taken(&e.event, &mut taken) {
+            // Letting go is still heard, or a button that a key pressed would stay down.
+            let typed = matches!(
+                e.event,
+                InputEvent::Key { down: true, .. }
+                    | InputEvent::Text(_)
+                    | InputEvent::Composition { .. }
+                    | InputEvent::Paste(_)
+            );
+            if self.is_taken(&e.event, &mut taken) || (typed && self.keys == Keys::None) {
                 continue;
             }
             let old_focus = self.focused;
@@ -1276,6 +1338,9 @@ impl Ui {
             if old_focus == self.focused && out.ime_area.is_none() {
                 out.ime_area = previous;
             }
+        }
+        if self.keys == Keys::Menu {
+            self.route_pads(input, dt, opened, &mut out);
         }
         self.step_autoscroll(dt);
         if self.arrow_held {
@@ -1323,7 +1388,7 @@ impl Ui {
         self.layout(self.viewport);
         let _ = crate::widget::take_paint_wake();
         let _skin = SkinGuard::enter(self.skin_scope());
-        let _focus_visible = crate::widget::enter_focus_visible(self.focus_visible);
+        let _focus_visible = crate::widget::enter_focus_visible(self.focus_visible && self.keys != Keys::None);
         let _root_surface = crate::SurfaceContext::enter(None);
         let mut prev_z = i32::MIN;
         let mut roots_sorted = true;
@@ -2618,6 +2683,88 @@ impl Ui {
         moves_focus(key) && !self.tab_stops().is_empty()
     }
 
+    /// Which keys this gets while others want some too, such as a game under it or a menu over it.
+    pub fn set_keys(&mut self, keys: Keys) {
+        if std::mem::replace(&mut self.keys, keys) == keys {
+            return;
+        }
+        self.navigator.clear_repeat();
+        self.arrow_held = false;
+        self.pad_way = None;
+        self.pad_enter = false;
+        self.opened = keys == Keys::Menu;
+        self.invalidate();
+        // What a pointer chose before.
+        if keys == Keys::OverAGame && !self.focus_visible && self.focused.is_some_and(|id| !self.accepts_text(id)) {
+            self.leave_to_the_game();
+        }
+    }
+
+    /// Something is always chosen in a menu, at first what comes first.
+    fn keep_a_choice(&mut self, input: &InputState, opened: bool) {
+        if opened {
+            // What was pressed before it was there isn't meant for it, such as the Enter that opened it.
+            for key in Keys::OF_A_MENU.into_iter().chain([Key::Tab]) {
+                let state = input.key(key);
+                if state.down || state.pressed {
+                    self.take_key(key);
+                }
+            }
+        }
+        if self.navigation_selection().is_none() && self.focused.is_none() {
+            let action = self.navigate(|nav, host| nav.select_first(host));
+            let _ = self.note_navigation(action);
+        }
+    }
+
+    /// The arrows, the left stick and A of a gamepad do in a menu what the arrows and Enter do.
+    fn route_pads(&mut self, input: &InputState, dt: f32, opened: bool, out: &mut FrameOutput) {
+        let way = input.gamepads.connected().find_map(pad_way);
+        let enter = input.gamepads.connected().any(|pad| pad.is_down(GamepadInput::A));
+        if opened {
+            // As with the keys, what is held already has to be let go first.
+            self.pad_way = way.map(|key| (key, f32::INFINITY));
+            self.pad_enter = enter;
+            return;
+        }
+        let mut send = |ui: &mut Self, key, down, repeat| {
+            let event = Event {
+                time: 0.,
+                event: InputEvent::Key { key, down, repeat },
+                modifiers: Default::default(),
+                mouse: ui.last_pointer,
+            };
+            ui.route_event(&event, out);
+        };
+        let before = self.pad_way.map(|(key, _)| key);
+        if before != way {
+            self.pad_way = way.map(|key| (key, PAD_WAITS));
+            if let Some(key) = before {
+                send(self, key, false, false);
+            }
+            if let Some(key) = way {
+                send(self, key, true, false);
+            }
+        } else if let Some((key, wait)) = &mut self.pad_way {
+            *wait -= dt.max(0.);
+            if *wait <= 0. {
+                *wait = PAD_REPEATS;
+                let key = *key;
+                send(self, key, true, true);
+            }
+        }
+        if std::mem::replace(&mut self.pad_enter, enter) != enter {
+            send(self, Key::Enter, enter, false);
+        }
+    }
+
+    /// Nothing is chosen any more, and an arrow that is still down chooses nothing either.
+    fn leave_to_the_game(&mut self) {
+        self.set_focus(None);
+        self.navigator.clear_repeat();
+        self.arrow_held = false;
+    }
+
     /// Whether Escape was pressed in the last [`update`](Self::update) and nothing here had a use for it, so a
     /// host can take it as the way out.
     pub fn escape_unused(&self) -> bool {
@@ -2932,10 +3079,25 @@ impl Ui {
         let mut cur = hit;
         while let Some(id) = cur {
             if self.is_focusable(id) && self.in_modal_scope(id) {
+                if self.keys == Keys::OverAGame && !self.accepts_text(id) {
+                    break;
+                }
                 self.change_focus(Some(id));
+                if self.keys == Keys::Menu {
+                    // The arrows go on from here.
+                    self.navigation_selection = Some(id);
+                }
                 return;
             }
             cur = self.node(id).and_then(|n| n.parent);
+        }
+        if self.keys == Keys::OverAGame && self.topmost_modal().is_none() {
+            self.leave_to_the_game();
+            return;
+        }
+        // Beside its entries a press changes nothing in a menu.
+        if self.keys == Keys::Menu {
+            return;
         }
         if self.topmost_modal().is_none() {
             self.change_focus(None);
@@ -3059,7 +3221,8 @@ impl Ui {
             self.actions.push_back((id, action));
         }
         let blur = ctx.wants_blur() && ctx.focused && self.focused == Some(id);
-        if ctx.wants_focus() && !self.preserves_focus(id) && self.can_take_focus(id) {
+        let is_left = self.keys == Keys::OverAGame && !self.focus_visible && !self.accepts_text(id);
+        if ctx.wants_focus() && !is_left && !self.preserves_focus(id) && self.can_take_focus(id) {
             self.change_focus(Some(id));
         }
         match ctx.capture_request() {
@@ -3975,6 +4138,11 @@ impl Ui {
         if down && self.dispatch_shortcut(event, out) {
             return true;
         }
+        // Not even a button that the mouse holds down, which elsewhere would get the key.
+        if self.keys == Keys::OverAGame && self.focused.is_none() && key != Key::Tab {
+            self.escape_unused |= down && key == Key::Escape;
+            return false;
+        }
         if down && (moves_focus(key) || event.modifiers.primary() || event.modifiers.alt) {
             self.focus_visible = true;
             self.invalidate();
@@ -4014,6 +4182,10 @@ impl Ui {
             && let Some(bounds) = self.bounds(id)
         {
             return self.open_context_menu(id, bounds.center(), true);
+        }
+        if self.keys == Keys::OverAGame && down && key == Key::Escape && self.topmost_modal().is_none() {
+            self.leave_to_the_game();
+            return true;
         }
         self.escape_unused |= down && key == Key::Escape;
         // Nobody wanted the key: it goes where the widget that has the keyboard says, else about the UI.
@@ -5248,6 +5420,18 @@ impl Default for Ui {
     }
 }
 
+/// The arrow that a gamepad holds down, with its own arrows or its left stick.
+fn pad_way(pad: &Gamepad) -> Option<Key> {
+    use GamepadInput::*;
+    let of = |ways: [(GamepadInput, Key); 4]| ways.into_iter().find(|(way, _)| pad.is_down(*way)).map(|(_, key)| key);
+    let stick = pad.state.left_stick;
+    let [up, down] = [(LeftStickUp, Key::Up), (LeftStickDown, Key::Down)];
+    let [left, right] = [(LeftStickLeft, Key::Left), (LeftStickRight, Key::Right)];
+    // Held between two ways, a stick goes the one it leans to more.
+    let leans = if stick.x.abs() > stick.y.abs() { [left, right, up, down] } else { [up, down, left, right] };
+    of([(DPadUp, Key::Up), (DPadDown, Key::Down), (DPadLeft, Key::Left), (DPadRight, Key::Right)]).or_else(|| of(leans))
+}
+
 fn is_arrow(key: Key) -> bool {
     matches!(key, Key::Left | Key::Right | Key::Up | Key::Down)
 }
@@ -6232,6 +6416,148 @@ mod tests {
         };
         assert_eq!(click(Vec2::new(400., 240.)), [horizon_input::MouseButton::Left]);
         assert!(click(Vec2::new(10., 10.)).is_empty());
+    }
+
+    /// Two buttons and a text box, one under the other.
+    fn hud() -> (Ui, [WidgetId; 3]) {
+        use crate::controls::{Button, TextBox};
+        let mut ui = Ui::new();
+        let ids = [ui.add(Button::new("Map")), ui.add(Button::new("Leave")), ui.add(TextBox::new("say"))];
+        for (at, id) in ids.into_iter().enumerate() {
+            let style = ui.style_mut(id).unwrap();
+            style.size = Vec2::new(200., 30.);
+            style.position.y = at as f32 * 60. - 60.;
+        }
+        ui.set_keys(Keys::OverAGame);
+        update(&mut ui, &[]);
+        (ui, ids)
+    }
+
+    /// Says what was pressed in this update.
+    fn update(ui: &mut Ui, events: &[InputEvent]) -> Vec<WidgetId> {
+        let mut input = InputState::default();
+        events.iter().for_each(|event| input.push(event.clone()));
+        ui.update(&input, Rect::new(0., 0., 800., 600.), 0.);
+        ui.drain_actions().filter(|(_, action)| matches!(action, Action::Pressed)).map(|(id, _)| id).collect()
+    }
+
+    fn tap(key: Key) -> [InputEvent; 2] {
+        [InputEvent::key(key, true), InputEvent::key(key, false)]
+    }
+
+    fn click(at: Vec2) -> [InputEvent; 2] {
+        [true, false].map(|down| InputEvent::mouse(horizon_input::MouseButton::Left, down, at))
+    }
+
+    #[test]
+    fn over_a_running_game_the_arrows_choose_nothing_until_something_is_chosen() {
+        let (mut ui, [map, leave, _]) = hud();
+        for key in [Key::Down, Key::Up, Key::Left, Key::Right, Key::Space, Key::Enter] {
+            assert!(update(&mut ui, &tap(key)).is_empty());
+            assert_eq!((ui.focused(), ui.used_keys()), (None, &[][..]), "{key:?} is for the game");
+        }
+        update(&mut ui, &tap(Key::Tab));
+        assert_eq!((ui.focused(), ui.used_keys()), (Some(map), &[Key::Tab][..]));
+        update(&mut ui, &tap(Key::Down));
+        assert_eq!((ui.focused(), ui.used_keys()), (Some(leave), &[Key::Down][..]));
+        assert_eq!(update(&mut ui, &tap(Key::Space)), [leave]);
+        // And back to the game.
+        update(&mut ui, &tap(Key::Escape));
+        assert_eq!((ui.focused(), ui.used_keys(), ui.escape_unused()), (None, &[Key::Escape][..], false));
+        update(&mut ui, &tap(Key::Down));
+        assert_eq!((ui.focused(), ui.used_keys()), (None, &[][..]));
+        update(&mut ui, &tap(Key::Escape));
+        assert!(ui.escape_unused());
+    }
+
+    #[test]
+    fn a_menu_over_a_game_that_stands_still_has_the_arrows_from_the_start() {
+        let (mut ui, [map, leave, _]) = hud();
+        ui.set_keys(Keys::All);
+        update(&mut ui, &tap(Key::Down));
+        assert_eq!((ui.focused(), ui.used_keys()), (Some(map), &[Key::Down][..]));
+        assert_eq!(update(&mut ui, &tap(Key::Space)), [map]);
+        assert_eq!(update(&mut ui, &click(Vec2::new(400., 300.))), [leave]);
+        assert_eq!(ui.focused(), Some(leave));
+        // The game goes on, and what the mouse had chosen isn't chosen any more.
+        ui.set_keys(Keys::OverAGame);
+        assert!(update(&mut ui, &tap(Key::Space)).is_empty());
+        assert_eq!((ui.focused(), ui.used_keys()), (None, &[][..]));
+    }
+
+    #[test]
+    fn a_menu_has_its_first_entry_chosen_and_the_keys_and_the_gamepad() {
+        use horizon_input::GamepadSnapshot;
+        let (mut ui, [map, leave, _]) = hud();
+        // The Enter that opened it isn't for it.
+        ui.set_keys(Keys::Menu);
+        let enter = [InputEvent::key(Key::Enter, true), InputEvent::Key { key: Key::Enter, down: true, repeat: true }];
+        assert!(update(&mut ui, &enter).is_empty());
+        assert_eq!((ui.focused(), ui.focus_visible()), (Some(map), true));
+        assert!(update(&mut ui, &enter[1..]).is_empty());
+        assert!(update(&mut ui, &[InputEvent::key(Key::Enter, false)]).is_empty());
+        assert_eq!(update(&mut ui, &tap(Key::Enter)), [map]);
+        update(&mut ui, &tap(Key::Down));
+        assert_eq!(update(&mut ui, &tap(Key::Space)), [leave]);
+        // Escape and a press beside its entries let go of nothing.
+        update(&mut ui, &tap(Key::Escape));
+        assert!(ui.escape_unused());
+        update(&mut ui, &click(Vec2::new(10., 10.)));
+        assert_eq!(ui.focused(), Some(leave));
+        // The arrows go on from where the mouse was.
+        assert_eq!(update(&mut ui, &click(Vec2::new(400., 240.))), [map]);
+        update(&mut ui, &tap(Key::Down));
+        assert_eq!(ui.focused(), Some(leave));
+
+        let mut input = InputState::default();
+        input.push(InputEvent::GamepadConnected { id: 1, name: "pad".into() });
+        let mut hold = |ui: &mut Ui, held: &[GamepadInput], dt| {
+            input.push(InputEvent::GamepadState { id: 1, state: GamepadSnapshot::holding(held) });
+            ui.update(&input, Rect::new(0., 0., 800., 600.), dt);
+            input.end_frame();
+            let pressed = ui.drain_actions().filter(|(_, action)| matches!(action, Action::Pressed)).count();
+            (ui.focused(), pressed)
+        };
+        assert_eq!(hold(&mut ui, &[GamepadInput::DPadUp], 0.1), (Some(map), 0));
+        assert_eq!(hold(&mut ui, &[GamepadInput::A], 0.1), (Some(map), 1));
+        assert_eq!(hold(&mut ui, &[GamepadInput::A], 0.1), (Some(map), 0), "once for a press");
+        assert_eq!(hold(&mut ui, &[GamepadInput::LeftStickDown], 0.1), (Some(leave), 0));
+        ui.set_focus(Some(map));
+        assert_eq!(hold(&mut ui, &[GamepadInput::LeftStickDown], 0.1).0, Some(map));
+        assert_eq!(hold(&mut ui, &[GamepadInput::LeftStickDown], 0.4).0, Some(leave), "it is held");
+        // While another menu lies over it nothing gets here, and then it goes on where it was.
+        ui.set_keys(Keys::None);
+        assert_eq!(hold(&mut ui, &[GamepadInput::A], 0.1), (Some(leave), 0));
+        assert!(update(&mut ui, &tap(Key::Enter)).is_empty());
+        update(&mut ui, &tap(Key::Up));
+        assert_eq!((ui.focused(), ui.used_keys()), (Some(leave), &[][..]));
+        ui.set_keys(Keys::Menu);
+        assert_eq!(hold(&mut ui, &[GamepadInput::A], 0.1), (Some(leave), 0), "it was down before");
+        hold(&mut ui, &[], 0.1);
+        assert_eq!(hold(&mut ui, &[GamepadInput::A], 0.1), (Some(leave), 1));
+    }
+
+    #[test]
+    fn a_click_on_a_button_over_a_game_leaves_it_unchosen() {
+        let (mut ui, [map, _, say]) = hud();
+        let at = Vec2::new(400., 240.);
+        assert_eq!(update(&mut ui, &click(at)), [map]);
+        assert_eq!(ui.used_buttons(), [horizon_input::MouseButton::Left]);
+        for key in [Key::Space, Key::Enter, Key::Down] {
+            assert!(update(&mut ui, &tap(key)).is_empty(), "{key:?} presses nothing");
+            assert_eq!((ui.focused(), ui.used_keys()), (None, &[][..]));
+        }
+        // Also while the mouse is still down, and after something was chosen with Tab.
+        update(&mut ui, &tap(Key::Tab));
+        update(&mut ui, &click(at)[..1]);
+        assert!(update(&mut ui, &tap(Key::Space)).is_empty());
+        assert_eq!(update(&mut ui, &click(at)[1..]), [map]);
+        assert!(update(&mut ui, &tap(Key::Space)).is_empty());
+        // A box to type in is for typing.
+        update(&mut ui, &click(Vec2::new(400., 360.)));
+        assert_eq!(ui.focused(), Some(say));
+        update(&mut ui, &tap(Key::Space));
+        assert_eq!(ui.used_keys(), [Key::Space]);
     }
 
     #[test]

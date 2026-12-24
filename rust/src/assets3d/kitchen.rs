@@ -382,7 +382,7 @@ impl Kitchen {
         if keep == Keep::Passing {
             return self.passing(&mesh, options, live, jobs, mender);
         }
-        let (id, mesh) = self.geometry(mesh, "", options, &[], live, jobs)?;
+        let (id, mesh) = self.geometry(mesh, "", options, &SeenThrough::default(), live, jobs)?;
         let slots = mesh.slots().len();
         Ok(self.serve(id, self.mesh_file(id), mesh, vec![None; slots], vec![], vec![], mender))
     }
@@ -606,8 +606,8 @@ impl Kitchen {
         live.report(TEXTURES);
 
         let source = name.rsplit('/').next().unwrap_or_default();
-        let holes = holes(&materials, &textures);
-        let (id, cooked) = self.geometry(mesh, source, options, &holes, live, jobs)?;
+        let seen_through = SeenThrough::of(&materials, &textures);
+        let (id, cooked) = self.geometry(mesh, source, options, &seen_through, live, jobs)?;
         let record = Record { files, mesh: id, materials, textures, warnings };
         let json = sealed(serde_json::to_vec(&record).map_err(|e| file_failure(&record_file, e))?);
         self.save(&record_file, live, |out| out.write_all(&json).map_err(|e| file_failure(&record_file, e)))?;
@@ -796,26 +796,29 @@ impl Kitchen {
         mesh: TriMesh,
         source: &str,
         options: &CookOptions,
-        holes: &[HolesOf],
+        seen_through: &SeenThrough,
         live: &Live,
         jobs: &Lanes,
     ) -> Result<(CookId, StreamedMesh), CookFailure> {
-        let id = geometry_id(&mesh, source, options, holes);
+        let id = geometry_id(&mesh, source, options, seen_through);
         if let Some(cooked) = self.cached_geometry(id) {
             return Ok((id, cooked));
         }
         live.check()?;
         let started = Instant::now();
-        let outlined = if options.cut_leaves { self.cut_leaves(&mesh, holes)? } else { None };
+        let outlined = if options.cut_leaves { self.cut_leaves(&mesh, &seen_through.holes)? } else { None };
         let mesh = Arc::new(outlined.unwrap_or(mesh));
         let leaves = started.elapsed();
         live.check()?;
         let mut cooked = nanite::cook(&mesh, options, jobs)?;
         let clusters = started.elapsed();
         live.check()?;
-        if has_bricks(&mesh, options) {
+        if has_bricks(&mesh, options, seen_through) {
             let mut filled = Holes::default();
-            for HolesOf { slot, texture, cutout, uv_scale } in holes {
+            for slot in &seen_through.empty {
+                filled.cut(*slot, &[0; 4], [1; 2], 1.0, Vec2::ONE);
+            }
+            for HolesOf { slot, texture, cutout, uv_scale } in &seen_through.holes {
                 // A small level has every hole that can be seen from where there are bricks.
                 let leaf = self.texture_file(texture.clone(), &Mender::default()).load_from(HOLES_SIZE)?;
                 filled.cut(*slot, &leaf.mips[0], [leaf.size; 2], *cutout, *uv_scale);
@@ -879,7 +882,7 @@ impl Kitchen {
         jobs: &Lanes,
         mender: &Mender,
     ) -> Result<CookedMesh, CookFailure> {
-        let id = geometry_id(mesh, "", options, &[]);
+        let id = geometry_id(mesh, "", options, &SeenThrough::default());
         if let Some(cooked) = self.cached_geometry(id) {
             let slots = cooked.slots().len();
             return Ok(self.serve(id, self.mesh_file(id), cooked, vec![None; slots], vec![], vec![], mender));
@@ -985,25 +988,47 @@ struct HolesOf {
     uv_scale: Vec2,
 }
 
-fn holes(materials: &[Option<ImportedMaterial>], textures: &[RecordedTexture]) -> Vec<HolesOf> {
-    let cut = |(slot, material): (usize, &Option<ImportedMaterial>)| {
-        let material = material.as_ref().filter(|material| material.alpha_cutout > 0.0)?;
-        let texture = textures.get(material.base_color_map?)?.clone();
-        // The colour of the material makes the whole leaf more transparent.
-        let cutout = material.alpha_cutout / material.base_color.w.max(1e-3);
-        Some(HolesOf { slot: slot.try_into().ok()?, texture, cutout, uv_scale: material.uv_scale })
-    };
-    materials.iter().enumerate().filter_map(cut).collect()
+/// Where what is behind a mesh shows through it, by its materials.
+#[derive(Default)]
+struct SeenThrough {
+    holes: Vec<HolesOf>,
+    /// Slots that nothing is seen of. Their colour alone is more transparent than their cutout allows, and no picture is needed
+    /// for that.
+    empty: Vec<u8>,
+    /// Whether any of it is glass.
+    glass: bool,
+}
+
+impl SeenThrough {
+    fn of(materials: &[Option<ImportedMaterial>], textures: &[RecordedTexture]) -> Self {
+        let mut all = Self::default();
+        for (slot, material) in (0..=u8::MAX).zip(materials) {
+            let Some(material) = material else { continue };
+            all.glass |= material.opacity < 1.0 && !material.unlit;
+            if material.alpha_cutout <= 0.0 {
+                continue;
+            }
+            if material.base_color.w < material.alpha_cutout {
+                all.empty.push(slot);
+            } else if let Some(texture) = material.base_color_map.and_then(|map| textures.get(map)) {
+                // The colour of the material makes the whole leaf more transparent.
+                let cutout = material.alpha_cutout / material.base_color.w;
+                all.holes.push(HolesOf { slot, texture: texture.clone(), cutout, uv_scale: material.uv_scale });
+            }
+        }
+        all
+    }
 }
 
 /// Whether bricks stand for the mesh from far away. Triangles can't be made fewer where every leaf is one of its own.
-fn has_bricks(mesh: &TriMesh, options: &CookOptions) -> bool {
+/// Never for one with glass: bricks go to the compute rasteriser, and what is glass in them would be black.
+fn has_bricks(mesh: &TriMesh, options: &CookOptions, seen_through: &SeenThrough) -> bool {
     let leaves = options.plant.is_some() || mesh.slots.iter().any(|slot| slot.raster != RasterClass::Opaque);
-    leaves && mesh.rig.is_none()
+    leaves && mesh.rig.is_none() && !seen_through.glass
 }
 
 /// What a mesh is called when it is cooked with these options.
-fn geometry_id(mesh: &TriMesh, source: &str, options: &CookOptions, holes: &[HolesOf]) -> CookId {
+fn geometry_id(mesh: &TriMesh, source: &str, options: &CookOptions, seen_through: &SeenThrough) -> CookId {
     let key = Key::new("mesh")
         .cooker(options)
         .part(source.as_bytes())
@@ -1022,11 +1047,14 @@ fn geometry_id(mesh: &TriMesh, source: &str, options: &CookOptions, holes: &[Hol
             key.part(&influences).part(&serde_json::to_vec(rig.as_ref()).unwrap_or_default())
         }
     };
-    let key = if has_bricks(mesh, options) {
-        holes.iter().fold(key.number(BRICK_VERSION), |key, HolesOf { slot, texture, cutout, uv_scale }| {
+    let key = if has_bricks(mesh, options, seen_through) {
+        let SeenThrough { holes, empty, glass: _ } = seen_through;
+        let key = holes.iter().fold(key.number(BRICK_VERSION), |key, HolesOf { slot, texture, cutout, uv_scale }| {
             let numbers = [*cutout, uv_scale.x, uv_scale.y].map(f32::to_bits);
             numbers.into_iter().fold(key.number((*slot).into()).part(&texture.id.0), Key::number)
-        })
+        });
+        // Most meshes have none, and keep the names they had.
+        if empty.is_empty() { key } else { key.part(empty) }
     } else {
         key
     };
@@ -1049,4 +1077,31 @@ fn maps(material: &mut ImportedMaterial) -> [(&mut Option<usize>, TextureKind); 
 
 fn is_cooked(path: &str) -> bool {
     path.rsplit_once('.').is_some_and(|(_, extension)| extension.eq_ignore_ascii_case("hmesh"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render3d::nanite::mesh3d::MaterialSlot;
+
+    /// The bottles on the tables of the Bistro have a label whose colour is fully transparent and that has no picture. From far away
+    /// they were black bricks.
+    #[test]
+    fn a_bottle_never_becomes_bricks_and_a_label_that_nobody_sees_is_empty() {
+        let label = ImportedMaterial { base_color: glam::Vec4::ZERO, alpha_cutout: 0.5, ..Default::default() };
+        let glass = ImportedMaterial { opacity: 0.05, ..Default::default() };
+        let paper = ImportedMaterial { alpha_cutout: 0.5, ..Default::default() };
+        let of = |materials: &[&ImportedMaterial]| {
+            let materials: Vec<_> = materials.iter().map(|material| Some((*material).clone())).collect();
+            SeenThrough::of(&materials, &[])
+        };
+        let slot = |raster| MaterialSlot { name: "Slot".into(), raster };
+        let mesh = TriMesh { slots: vec![slot(RasterClass::Opaque), slot(RasterClass::Masked)], ..Default::default() };
+        let bricks = |materials: &[&ImportedMaterial]| has_bricks(&mesh, &CookOptions::default(), &of(materials));
+        assert!(!bricks(&[&glass, &label]));
+        assert!(bricks(&[&paper, &label]));
+        assert!(bricks(&[&ImportedMaterial { unlit: true, ..glass.clone() }, &label]), "what glows is no glass");
+        assert_eq!(of(&[&paper, &label]).empty, [1]);
+        assert!(of(&[&paper, &label]).holes.is_empty());
+    }
 }

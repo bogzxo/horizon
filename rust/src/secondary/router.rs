@@ -42,7 +42,7 @@ pub(crate) fn route_window_event(
     flags: WindowFlags<'_>,
     event: &WindowEvent,
 ) -> RoutedEvent {
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", windows))]
     crate::platform::point_at_files(window, engine, event, crate::platform::event_clock());
     match event {
         WindowEvent::CloseRequested => {
