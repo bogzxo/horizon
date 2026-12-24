@@ -278,7 +278,7 @@ mod tests {
 
     #[test]
     fn a_gamepad_that_works_a_menu_does_not_walk_as_well() {
-        let mut binder = InputBinder::default();
+        let mut binder = InputBinder::new(Vec::new());
         let mut input = InputState::default();
         input.push(InputEvent::GamepadConnected { id: 1, name: "pad".into() });
         let mut tick = |held: &[GamepadInput], left_out: &[GamepadInput]| {
