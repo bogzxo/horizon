@@ -3,12 +3,14 @@
 use crate::resources::Gpu;
 
 /// Pipelines and what goes with them. Compiling them takes up to a second, so while a window goes on they are made on a
-/// thread of their own, and what they draw is missing from the picture until then. A tool or a test, which nobody
-/// watches, waits for them and has everything in its first frame.
+/// thread of their own, in a browser with a [`Rehearsal`](crate::Rehearsal), and what they draw is missing from the
+/// picture until then. A tool or a test, which nobody watches, waits for them and has everything in its first frame.
 pub struct Late<T> {
     made: Option<T>,
     #[cfg(not(target_arch = "wasm32"))]
     making: Option<std::thread::JoinHandle<T>>,
+    #[cfg(target_arch = "wasm32")]
+    making: Option<crate::Rehearsal>,
     /// Whether a window goes on meanwhile.
     beside: bool,
 }
@@ -17,7 +19,6 @@ impl<T> Default for Late<T> {
     fn default() -> Self {
         Self {
             made: None,
-            #[cfg(not(target_arch = "wasm32"))]
             making: None,
             beside: false,
         }
@@ -29,7 +30,7 @@ impl<T> Late<T> {
     /// that needs it later.
     pub fn prepare(&mut self, needed: bool, new: impl FnOnce() -> T) {
         self.beside = true;
-        if needed && !self.is_making() {
+        if needed && self.making.is_none() {
             self.made.get_or_insert_with(new);
         }
     }
@@ -39,19 +40,27 @@ impl<T> Late<T> {
         self.made.is_some()
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    /// Not anymore once it is finished, even if nothing has asked for it since.
     pub fn is_making(&self) -> bool {
-        self.making.is_some()
-    }
-    #[cfg(target_arch = "wasm32")]
-    pub fn is_making(&self) -> bool {
-        false
+        #[cfg(not(target_arch = "wasm32"))]
+        let is_over = std::thread::JoinHandle::is_finished;
+        #[cfg(target_arch = "wasm32")]
+        let is_over = crate::Rehearsal::is_over;
+        self.making.as_ref().is_some_and(|making| !is_over(making))
     }
 
-    /// There are no threads in the browser.
+    /// `None` while its pipelines are compiled beside the page. Ask again in the next frame.
     #[cfg(target_arch = "wasm32")]
     pub fn get(&mut self, gpu: &Gpu, new: impl FnOnce(&Gpu) -> T) -> Option<&mut T> {
-        Some(self.made.get_or_insert_with(|| new(gpu)))
+        if self.made.is_none() {
+            match self.making.take() {
+                Some(rehearsal) if !rehearsal.is_over() => self.making = Some(rehearsal),
+                None if self.beside => self.making = Some(crate::Rehearsal::of(|| new(gpu))),
+                // Until it is made the pipelines are kept, for the browser to find them.
+                _rehearsal => self.made = Some(new(gpu)),
+            }
+        }
+        self.made.as_mut()
     }
 }
 
@@ -104,10 +113,12 @@ mod tests {
             assert_eq!((window.made, window.is_making()), (None, true));
         }
         go.send(()).unwrap();
-        while window.made.is_none() {
-            window.start(|| unreachable!("it is being made already"));
+        // It ends by itself, also if the scene that needed it is gone.
+        while window.is_making() {
             std::thread::yield_now();
         }
+        assert_eq!(window.made, None);
+        window.start(|| unreachable!("it is made already"));
         assert_eq!((window.made, window.is_making()), (Some(2), false));
     }
 

@@ -199,6 +199,12 @@ name = "horizon-player"
 path = "src/bin/horizon_player.rs"
 required-features = ["assets", "tools", "nanite"]
 
+# A published game in a browser.
+[[bin]]
+name = "horizon-page"
+path = "src/bin/horizon_page.rs"
+required-features = ["nanite", "scripting", "effects"]
+
 # These tests start the player, which is only built with the 3D renderer.
 [[test]]
 name = "gameplay_runtime"

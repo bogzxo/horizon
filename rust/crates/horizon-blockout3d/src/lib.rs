@@ -20,9 +20,10 @@ pub enum BlockShape {
     Cylinder { sides: u16 },
     Capsule { sides: u16 },
     Wedge,
-    LinearStairs { steps: u16 },
-    /// `angle` in degrees.
-    CurvedStairs { steps: u16, angle: f32, inner_radius: f32 },
+    /// With `open` there is room below: each step is a slab of two steps' height instead of reaching the ground.
+    LinearStairs { steps: u16, open: bool },
+    /// `angle` in degrees, `open` as for straight stairs.
+    CurvedStairs { steps: u16, angle: f32, inner_radius: f32, open: bool },
     Archway { thickness: f32, sides: u16 },
     /// `opening` is x, y, width and height in metres, from the middle of the wall's bottom edge.
     DoorwayWall { opening: Vec4 },

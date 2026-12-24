@@ -240,6 +240,79 @@ fn a_texture_in_another_size_moves_nothing() {
 }
 
 #[test]
+fn painted_ground_shows_at_once_and_goes_over_to_its_file() {
+    use crate::components3d::{Ground3D, GroundLayer3D, GroundMasks3D, GroundPaint, GroundPart3D};
+    use crate::render3d::nanite::gpu::CLASS_GROUND;
+    let project = Project::new();
+    let library = project.library();
+    let mut stage = Stage::new();
+    stage.extractor.set_library(Some(&library));
+    let floor = stage.mesh(Vec3::ZERO);
+    stage.world.get_mut::<NaniteMesh3D>(floor).unwrap().asset = AssetPath::new("floor.obj");
+    let path = AssetPath::new("mask.png");
+    stage.world.add(floor, Ground3D { mask: path.clone(), size: glam::Vec2::splat(10.0), ..Default::default() });
+    stage.world.add(floor, GroundLayer3D { base_color_map: AssetPath::new("other.png"), ..Default::default() });
+    stage.world.add(floor, GroundLayer3D { paint: GroundPart3D::Green, ..Default::default() });
+    let mut renderer = FakeRenderer::default();
+    // The handle of the mask, the pixel in its middle and one at a side, and whether something counts as moved.
+    let look = |stage: &mut Stage, renderer: &mut FakeRenderer| {
+        let frame = stage.frame();
+        renderer.draw(&frame);
+        let instance = frame.instances[0];
+        if instance.flags & INSTANCE_VISIBLE == 0 {
+            return (0, [0; 3], [0; 3], true);
+        }
+        let ground = frame.materials[frame.instance_materials[instance.material_base as usize] as usize];
+        assert_eq!(ground.shader_class, CLASS_GROUND);
+        assert!(ground.reserved[0] >= 0.0 && ground.reserved[1] < 0.0 && ground.reserved[2] >= 0.0);
+        let map = ground.base_color_map as u16;
+        let pixel = |x: usize| {
+            let Some(texture) = renderer.textures.get(&map) else { return [0; 3] };
+            let at = (texture.size as usize / 2 * texture.size as usize + x * texture.size as usize / 8) * 4;
+            [0, 1, 2].map(|channel| texture.mips[0][at + channel])
+        };
+        (map, pixel(4), pixel(1), !frame.moved.is_empty())
+    };
+    until("the floor", || look(&mut stage, &mut renderer).0 == 0 && !stage.extractor.is_loading());
+
+    // The file isn't there yet, and what is painted shows all the same.
+    let mut paint = GroundPaint::new([512, 512], glam::Vec2::splat(10.0));
+    paint.dab(glam::Vec2::ZERO, 1.0, GroundPart3D::Green, 1.0, 1.0);
+    let (green, black) = ([0, 254, 0], [0; 3]);
+    stage.world.resources.get_or_default::<GroundMasks3D>().paint(&path, &paint, None);
+    until("the painted mask", || look(&mut stage, &mut renderer).0 != 0);
+    let (map, middle, side, _) = look(&mut stage, &mut renderer);
+    assert!(middle[1] >= green[1] && side == black, "{middle:?} {side:?}");
+    until("rest", || !look(&mut stage, &mut renderer).3);
+    let stroke = paint.dab(glam::Vec2::new(-3.75, 0.0), 0.5, GroundPart3D::Red, 1.0, 1.0);
+    stage.world.resources.get_or_default::<GroundMasks3D>().paint(&path, &paint, stroke);
+    let (now, middle, side, moved) = look(&mut stage, &mut renderer);
+    assert!(now == map && !moved && middle[1] >= green[1] && side[0] >= 254, "{middle:?} {side:?}");
+
+    // Until the file is ready the painted one stays, and nothing else is seen in between.
+    std::fs::write(project.0.join("mask.png"), paint.png()).unwrap();
+    stage.world.resources.get_or_default::<GroundMasks3D>().let_go(&path);
+    until("the file", || {
+        let (now, middle, side, _) = look(&mut stage, &mut renderer);
+        assert!(middle[1] >= green[1] && side[0] >= 254, "{now} {middle:?} {side:?}");
+        now != map
+    });
+    // Another stroke, and the file changes as a watcher would say it.
+    let stroke = paint.dab(glam::Vec2::new(-3.75, 0.0), 0.5, GroundPart3D::Base, 1.0, 1.0);
+    stage.world.resources.get_or_default::<GroundMasks3D>().paint(&path, &paint, stroke);
+    let (painted, _, side, _) = look(&mut stage, &mut renderer);
+    let (painted, side) = if side == black { (painted, side) } else { let next = look(&mut stage, &mut renderer); (next.0, next.2) };
+    assert_eq!(side, black);
+    std::fs::write(project.0.join("mask.png"), paint.png()).unwrap();
+    stage.world.resources.get_or_default::<GroundMasks3D>().let_go(&path);
+    until("the new file", || {
+        let (now, middle, side, _) = look(&mut stage, &mut renderer);
+        assert!(middle[1] >= green[1] && side == black, "the old file shows: {now} {middle:?} {side:?}");
+        now != painted
+    });
+}
+
+#[test]
 fn textures_come_in_the_format_that_the_device_reads() {
     use crate::render3d::TextureFormat3D::{self, Bc7, Rgba8};
     let project = Project::new();

@@ -487,16 +487,17 @@ fn forget_unused(world: &mut World, old: &[ShapeKey]) {
 
 /// Names the collider of a block. Equal blocks have equal names.
 pub(super) fn block_key(block: &PrototypeBlock3D) -> ShapeKey {
-    let PrototypeBlock3D { shape, size, steps, sides, thickness, angle, radius, .. } = block;
-    let mut bytes = [0; 25 * 4];
-    let mut numbers = [0.0; 22];
+    let PrototypeBlock3D { shape, size, steps, open_below, sides, thickness, angle, radius, .. } = block;
+    let mut bytes = [0; 34 * 4];
+    let mut numbers = [0.0; 30];
     numbers[..6].copy_from_slice(&[size.x, size.y, size.z, *thickness, *angle, *radius]);
-    let openings = [block.opening, block.opening_back, block.opening_left, block.opening_right];
+    let walls = [block.opening, block.opening_back, block.opening_left, block.opening_right];
+    let openings = walls.into_iter().chain([block.opening_floor, block.opening_ceiling]);
     for (place, opening) in numbers[6..].as_chunks_mut::<4>().0.iter_mut().zip(openings) {
         *place = opening.to_array();
     }
-    let words = [*shape as u32, (*steps).into(), (*sides).into()].into_iter().chain(numbers.map(f32::to_bits));
-    debug_assert_eq!(size_of_val(&numbers) + 3 * 4, bytes.len());
+    let words = [*shape as u32, (*steps).into(), (*sides).into(), (*open_below).into()].into_iter().chain(numbers.map(f32::to_bits));
+    debug_assert_eq!(size_of_val(&numbers) + 4 * 4, bytes.len());
     for (place, word) in bytes.as_chunks_mut::<4>().0.iter_mut().zip(words) {
         *place = word.to_le_bytes();
     }

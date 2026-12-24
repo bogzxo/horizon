@@ -103,6 +103,7 @@ fn texture_key(source: &TextureSource, kind: TextureKind) -> String {
         TextureSource::Orm { occlusion, roughness, metallic } => {
             format!("{kind:?} {}|{}|{}", occlusion.as_str(), roughness.as_str(), metallic.as_str())
         }
+        TextureSource::Heights { orm, height } => format!("{kind:?} {}|{}", orm.as_str(), height.as_str()),
     }
 }
 

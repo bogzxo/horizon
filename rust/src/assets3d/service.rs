@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use super::kitchen::{Answer, Kitchen, Shelf, ShelfUse};
 use super::{AssetPath, CookFailure, CookId, CookState, CookTicket, CookedMesh, Keep, MeshSource};
 use super::{TextureFile, TextureKind, TextureSource};
-use crate::components3d::{MeshShapes3D, Rigs3D, provide_collision, provide_rig};
+use crate::components3d::{GroundMasks3D, GroundPaint, MeshShapes3D, Rigs3D, provide_collision, provide_rig};
 use crate::core::threading::{WorkContext, WorkError, WorkScheduler};
 use crate::physics3d::ShapeKey;
 use crate::render3d::LightStore;
@@ -45,6 +45,9 @@ pub struct CookService {
     collected: Option<u64>,
     meshes: Desk<CookedMesh>,
     textures: Desk<TextureFile>,
+    /// Masks of ground as the game asks about them, by the file. They stay as long as the service.
+    masks: Desk<Arc<GroundPaint>>,
+    mask_tickets: BTreeMap<AssetPath, CookTicket>,
     queue: Arc<Queue>,
     kitchen: Arc<Kitchen>,
 }
@@ -102,6 +105,8 @@ impl CookService {
             collected: None,
             meshes: Desk::default(),
             textures: Desk::default(),
+            masks: Desk::default(),
+            mask_tickets: BTreeMap::new(),
             queue: Arc::new(Queue::new(work)),
             kitchen,
         }
@@ -259,6 +264,34 @@ impl CookService {
         self.kitchen.changed();
         self.meshes.changed(path, &self.queue);
         self.textures.changed(path, &self.queue);
+        self.masks.changed(path, &self.queue);
+    }
+
+    /// Reads the masks of the ground in `world`, so that [`Ground3D::under`](crate::components3d::Ground3D::under) knows
+    /// them, also after a file has changed.
+    fn provide_masks(&mut self, world: &mut World) {
+        let mut masks = std::mem::take(world.resources.get_or_default::<GroundMasks3D>());
+        for (path, file) in masks.wanted(world) {
+            let ticket = match self.mask_tickets.get(path) {
+                Some(ticket) => *ticket,
+                None => {
+                    let (kitchen, from) = (self.kitchen.clone(), path.clone());
+                    let run = move |live: &Arc<Live>, _: &Arc<Queue>| kitchen.mask(&from, live);
+                    let order = Order { run: Arc::new(run), shelf: None, whole: false };
+                    self.tickets += 1;
+                    let (key, title) = (path.as_str().to_owned(), path.as_str().to_owned());
+                    let ticket = self.masks.request(self.tickets, key, title, order, &self.queue);
+                    self.mask_tickets.insert(path.clone(), ticket);
+                    ticket
+                }
+            };
+            if let Some(CookState::Ready(paint)) = self.masks.state(ticket)
+                && file.as_ref().is_none_or(|file| !Arc::ptr_eq(file, &paint))
+            {
+                *file = Some(paint);
+            }
+        }
+        world.resources.insert(masks);
     }
 
     /// Lets the colliders in `world` that take their shape from a [`NaniteMesh3D`](crate::components3d::NaniteMesh3D)
@@ -266,6 +299,7 @@ impl CookService {
     /// each tick, for every world. It allocates nothing while there is nothing new. If a model was requested with
     /// several options, the oldest request counts.
     pub fn provide_collisions(&mut self, world: &mut World) {
+        self.provide_masks(world);
         // Read first, so that a job that ends in the meantime is seen the next time.
         let ended = self.queue.ended.load(Ordering::Acquire);
         if self.collected != Some(ended) {

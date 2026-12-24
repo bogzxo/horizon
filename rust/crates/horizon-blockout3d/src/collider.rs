@@ -81,18 +81,16 @@ fn pieces(spec: &BlockSpec) -> Vec<ColliderPiece> {
         }
         BlockShape::LinearStairs { .. } | BlockShape::CurvedStairs { .. } => {
             let flight = Flight::new(spec);
+            if flight.is_straight() {
+                let boxed = |(from, to, low, high)| cuboid(flight.point(to, false, low), flight.point(from, true, high));
+                return flight.boxes().into_iter().map(boxed).collect();
+            }
             (0..flight.len())
                 .map(|i| {
-                    let top = flight.top(i);
-                    if flight.is_straight() {
-                        // Back to the end of the stairs, so that no step ends under the next one.
-                        let (a, b) = (flight.point(flight.len(), false, 0.0), flight.point(i, true, top));
-                        return cuboid(a, b);
-                    }
                     let points = [i, i + 1]
                         .into_iter()
                         .flat_map(|line| [false, true].map(|right| (line, right)))
-                        .flat_map(|(line, right)| [0.0, top].map(|y| flight.point(line, right, y).as_vec3()))
+                        .flat_map(|(line, right)| [flight.bottom(i), flight.top(i)].map(|y| flight.point(line, right, y).as_vec3()))
                         .collect();
                     ColliderPiece::Convex { points }
                 })
@@ -119,19 +117,19 @@ fn pieces(spec: &BlockSpec) -> Vec<ColliderPiece> {
         BlockShape::Pillar { sides, base, capital } => {
             let radius = half.x.min(half.z) * SHAFT as f64;
             let mut out = Vec::new();
-            for (low, high) in [(0.0, *base as f64), (size.y as f64 - *capital as f64, size.y as f64)] {
+            for (low, high) in [(-half.y, *base as f64 - half.y), (half.y - *capital as f64, half.y)] {
                 if high > low {
                     out.push(cuboid(DVec3::new(-half.x, low, -half.z), DVec3::new(half.x, high, half.z)));
                 }
             }
             out.push(if *sides > CORNERED {
                 ColliderPiece::Cylinder {
-                    center: Vec3::Y * size.y * 0.5,
+                    center: Vec3::ZERO,
                     half_height: size.y * 0.5,
                     radius: radius as f32,
                 }
             } else {
-                prism(*sides, DVec2::splat(radius), 0.0, size.y as f64)
+                prism(*sides, DVec2::splat(radius), -half.y, half.y)
             });
             out
         }
@@ -163,8 +161,8 @@ mod tests {
         assert!(matches!(one(BlockShape::Cylinder { sides: 6 }, [2.0; 3]), ColliderPiece::Convex { .. }));
         let capsule = one(BlockShape::Capsule { sides: 32 }, [1.0, 3.0, 1.0]);
         assert_eq!(capsule, ColliderPiece::Capsule { center: Vec3::ZERO, half_height: 1.0, radius: 0.5 });
-        assert_eq!(count(BlockShape::LinearStairs { steps: 12 }, [2.0, 2.0, 3.0]), 12);
-        let turn = |angle| BlockShape::CurvedStairs { steps: 12, angle, inner_radius: 1.0 };
+        assert_eq!(count(BlockShape::LinearStairs { steps: 12, open: false }, [2.0, 2.0, 3.0]), 12);
+        let turn = |angle| BlockShape::CurvedStairs { steps: 12, angle, inner_radius: 1.0, open: false };
         assert_eq!(count(turn(90.0), [2.0, 2.0, 0.0]), 12);
         assert_eq!(count(turn(-90.0), [2.0, 2.0, 0.0]), 12);
         let opening = |y| Vec4::new(0.0, y, 1.0, 2.0);

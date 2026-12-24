@@ -29,15 +29,22 @@ pub enum TextureSource {
     /// The red channels of three pictures become one with occlusion in red, roughness in green and metallic in
     /// blue. An empty path stands for white, so that the material's own number counts.
     Orm { occlusion: AssetPath, roughness: AssetPath, metallic: AssetPath },
+    /// A picture with occlusion, roughness and metallic, and the red channel of a second one as its alpha: how high each
+    /// spot of a layer of ground is. Without the first nothing is metal or in the shade, and without the second all is as high.
+    Heights { orm: AssetPath, height: AssetPath },
 }
 
 impl TextureSource {
-    pub(super) fn title(&self) -> String {
+    pub(crate) fn title(&self) -> String {
         match self {
             Self::File(path) => path.as_str().into(),
             Self::Orm { occlusion, roughness, metallic } => {
                 let named = [roughness, occlusion, metallic].into_iter().find(|path| !path.is_empty());
                 format!("{} (occlusion, roughness, metallic)", named.map_or("white", AssetPath::as_str))
+            }
+            Self::Heights { orm, height } => {
+                let named = [orm, height].into_iter().find(|path| !path.is_empty());
+                format!("{} (with heights)", named.map_or("white", AssetPath::as_str))
             }
         }
     }
@@ -91,6 +98,12 @@ impl TextureFile {
     }
 }
 
+/// The size nearest to the picture's longer side, counted in doublings.
+pub(crate) fn size_for(width: u32, height: u32) -> u32 {
+    let doublings = (width.max(height).max(1) as f32 / SIZES[0] as f32).log2().round();
+    SIZES[(doublings.max(0.0) as usize).min(SIZES.len() - 1)]
+}
+
 #[cfg(target_arch = "wasm32")]
 impl TextureFile {
     /// Nobody can wait for a file here, see [`fetch`](Self::fetch).
@@ -121,7 +134,7 @@ impl TextureFile {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) use native::{is_whole, mips, size_for, write};
+pub(super) use native::{is_whole, mips, with_heights, write};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
@@ -155,12 +168,6 @@ mod native {
         LazyLock::new(|| std::array::from_fn(|i| (to_linear(i as f32 / 255.0) * 65535.0).round() as u16));
     static SRGB: LazyLock<Vec<u8>> =
         LazyLock::new(|| (0..=65535).map(|i| (to_srgb(i as f32 / 65535.0) * 255.0).round() as u8).collect());
-
-    /// The size nearest to the picture's longer side, counted in doublings.
-    pub fn size_for(width: u32, height: u32) -> u32 {
-        let doublings = (width.max(height).max(1) as f32 / SIZES[0] as f32).log2().round();
-        SIZES[(doublings.max(0.0) as usize).min(SIZES.len() - 1)]
-    }
 
     /// Every level down to one pixel, largest first. `check` can stop it between two.
     pub fn mips(
@@ -223,6 +230,36 @@ mod native {
             }),
         }
         bytes
+    }
+
+    /// One picture of the size of the larger, with occlusion, roughness and metallic of the one and the red of the other.
+    pub fn with_heights(
+        name: String,
+        orm: Option<ImportedImage>,
+        height: Option<ImportedImage>,
+    ) -> Result<ImportedImage, CookFailure> {
+        let failure = |e: &dyn std::fmt::Display| file_failure(Path::new(&name), e.to_string());
+        let size = |image: &Option<ImportedImage>| image.as_ref().map_or((1, 1), |image| (image.width, image.height));
+        let (a, b) = (size(&orm), size(&height));
+        let (width, high) = if u64::from(a.0) * u64::from(a.1) >= u64::from(b.0) * u64::from(b.1) { a } else { b };
+        let fitted = |image: Option<ImportedImage>| -> Result<Vec<u8>, CookFailure> {
+            let Some(image) = image else { return Ok(vec![255; width as usize * high as usize * 4]) };
+            if (image.width, image.height) == (width, high) {
+                return Ok(image.pixels);
+            }
+            let from = image::RgbaImage::from_raw(image.width, image.height, image.pixels);
+            let from = from.ok_or_else(|| failure(&"its size is wrong"))?;
+            Ok(image::imageops::resize(&from, width, high, image::imageops::FilterType::Triangle).into_raw())
+        };
+        let bare = orm.is_none();
+        let (mut pixels, height) = (fitted(orm)?, fitted(height)?);
+        for (to, from) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(height.as_chunks::<4>().0) {
+            to[3] = from[0];
+            if bare {
+                to[2] = 0;
+            }
+        }
+        Ok(ImportedImage { name, width, height: high, pixels })
     }
 
     /// Rows of all mips below each other.

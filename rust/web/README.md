@@ -59,6 +59,10 @@ Wait for `document.documentElement.dataset.horizonState`. Terminal states are `p
 
 `?scene=scenes/Hall.scene.hor` shows a scene of a project the way a game does. `web3d pack <project> <folder>` cooks a project for it: the scenes, a list of them in `files.txt`, and in `cooked` the meshes and textures with their list `packed.json`. The page fetches the coarsest level of a mesh and the sizes of a texture that are seen, and the rest in parts of files when it is needed. So the web server has to answer requests with a `Range`. One that doesn't sends each file whole again and again.
 
+`.\web\build.ps1 horizon-page -Release` builds the page that plays a published game. Hex takes it from `targets/web` beside itself when a game is published for the browser, and puts `game.hpak` and the folder `cooked` beside it. The page takes the scenes, scripts and 2D pictures at once and fetches of the cooked meshes and textures what the picture needs. Its server has to answer requests with a `Range` as well.
+
+Two checks play in Edge with that page, and both need `playwright-core`. `node web/play-keys.cjs <folder of the page>` packs the little game in `web/key-game` by itself and checks that the keys reach it: right after loading, while something else on the page has the focus, but not while somebody types into a field of the page, without scrolling the page, and let go when the page loses the focus. It also checks that the picture follows the size of the window. `node web/play-game.cjs <folder of a published game> <pictures> "KeyW:8000"` plays any game that Hex published and fails on every error of the page and every missing file. Both draw with a software adapter unless `HORIZON_ADAPTER=card`.
+
 These are packaging targets. Type checking alone does not verify WebGPU, storage, input, or launch behavior.
 
 ## Optional browser verification

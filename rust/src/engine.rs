@@ -529,6 +529,9 @@ pub struct SceneCommands {
     /// `cursor` (see `route_caption`).
     pub(crate) edge_cursor: Option<winit::window::CursorIcon>,
     pub(crate) grab: Option<bool>,
+    /// Whether the window has the mouse locked, as far as the platform said.
+    pub(crate) has_pointer: bool,
+    tick_rate: Option<u32>,
     pub(crate) copy: Option<String>,
     pub(crate) last_copied: Option<String>,
     pub(crate) ime: Option<bool>,
@@ -763,6 +766,11 @@ impl SceneCommands {
     pub fn hold_step(&mut self) {
         self.hold = true;
     }
+    /// How many fixed steps a second has from the next frame on. A scene that brings its own asks for it in
+    /// `initialize`.
+    pub fn set_tick_rate(&mut self, hz: u32) {
+        self.tick_rate = Some(hz.max(1));
+    }
     /// Asks to close the window. The scene's `close_requested` can veto it,
     /// unlike `exit`.
     pub fn close(&mut self) {
@@ -855,6 +863,11 @@ impl SceneCommands {
     }
     pub fn grab_pointer(&mut self, yes: bool) {
         self.grab = Some(yes)
+    }
+    /// Whether the window has the mouse locked now. Asking for it with [`grab_pointer`](Self::grab_pointer) is not
+    /// always enough. A browser gives it only after a click, and takes it back when Escape is pressed.
+    pub fn has_pointer(&self) -> bool {
+        self.has_pointer
     }
     pub fn copy_text(&mut self, text: impl Into<String>) {
         let text = text.into();
@@ -1065,6 +1078,9 @@ pub trait Scene: Any {
     }
     fn initialize(&mut self, _ctx: &mut SceneContext<'_>) {}
     fn on_shown(&mut self, _ctx: &mut SceneContext<'_>) {}
+    /// Another scene takes this one's place next. Nothing of the other one exists yet, and this one has already
+    /// been drawn for the last time.
+    fn on_replacing(&mut self, _ctx: &mut SceneContext<'_>) {}
     fn on_suspended(&mut self, _ctx: &mut SceneContext<'_>) {}
     fn on_resumed(&mut self, _ctx: &mut SceneContext<'_>) {}
     fn on_left(&mut self, _ctx: &mut SceneContext<'_>) {}
@@ -1131,6 +1147,10 @@ impl Layer {
 pub struct SceneManager {
     layers: Vec<Layer>,
     persistent: HashMap<TypeId, Layer>,
+    /// Whether the program lets a scene wait for its first 3D picture, see
+    /// [`StartWithRenderer3D`](crate::scene3d::StartWithRenderer3D).
+    #[cfg(feature = "nanite")]
+    starts_with_3d: bool,
     fade: Option<Fade>,
     /// The scene [`SceneCommands::preload`] set up ahead.
     preloaded: Option<Layer>,
@@ -1253,6 +1273,10 @@ impl Default for GameEngine {
         Self::new(EngineConfig::default())
     }
 }
+fn steps_of(config: &EngineConfig) -> FixedStepAccumulator {
+    FixedStepAccumulator::new(1. / config.physics_hz.max(1) as f64).with_max_steps(config.max_catch_up.max(1))
+}
+
 impl GameEngine {
     pub fn new(config: EngineConfig) -> Self {
         Self::new_with_render_scale(config, None)
@@ -1272,8 +1296,7 @@ impl GameEngine {
             |message| crate::capture::log(&message),
         );
         let [w, h] = config.window.size;
-        let physics = FixedStepAccumulator::new(1. / config.physics_hz.max(1) as f64)
-            .with_max_steps(config.max_catch_up.max(1));
+        let physics = steps_of(&config);
         let mut inactive = InputState::default();
         inactive.focused = false;
         let mut resources = Resources::default();
@@ -1587,7 +1610,8 @@ impl GameEngine {
             },
         )
     }
-    pub(crate) fn finish_scenes(&mut self) {
+    /// Lets go of all scenes, as at the end of the program. Only whoever ticks the engine himself calls it.
+    pub fn finish_scenes(&mut self) {
         while let Some(layer) = self.scenes.layers.pop() {
             self.retire(layer);
         }
@@ -1753,6 +1777,12 @@ impl GameEngine {
             Some(layer)
         }
     }
+    fn say_replacing(&mut self) {
+        if !self.scenes.layers.is_empty() {
+            let (scene, mut ctx) = self.context_at(self.scenes.depth(), false);
+            scene.on_replacing(&mut ctx);
+        }
+    }
     fn apply(&mut self, change: Change) {
         self.apply_timed(change, 0.);
     }
@@ -1800,12 +1830,14 @@ impl GameEngine {
                 returned = true;
             }
             Change::Reset(scene) => {
+                self.say_replacing();
                 // Keep assets shared with the new scene alive until it has finished setup.
                 reset_layers = std::mem::take(&mut self.scenes.layers);
                 let layer = self.new_layer(scene);
                 self.scenes.layers.push(layer);
             }
             Change::Replace(scene) => {
+                self.say_replacing();
                 previous = self.scenes.layers.pop();
                 let layer = self.new_layer(scene);
                 self.scenes.layers.push(layer);
@@ -1827,6 +1859,11 @@ impl GameEngine {
             }
         }
         self.scenes.generation += 1;
+        // The next scene waits for its picture as the first one did.
+        #[cfg(feature = "nanite")]
+        if self.scenes.starts_with_3d {
+            self.resources.insert(crate::scene3d::StartWithRenderer3D::default());
+        }
         self.physics.reset();
         // Before the scene initializes, so it finds the mixer and listener in its world.
         crate::sound::sync_scene_audio(self);
@@ -1911,13 +1948,15 @@ impl GameEngine {
     }
     /// After the scenes were drawn: the old scene's last frame is out, or the new one
     /// has been drawn whole and the cover can come off.
-    fn after_draw(&mut self, dt: f32) {
+    fn after_draw(&mut self, dt: f32, waits: bool) {
         let unfinished = std::mem::take(&mut self.scenes.commands.unfinished);
         let Some(fade) = &mut self.scenes.fade else {
             return;
         };
         match fade.step {
             Step::LastFrame => fade.step = Step::Swap,
+            // Its first 3D picture isn't there yet, and that has a limit of its own.
+            Step::Holding if waits => {}
             Step::Holding => {
                 if unfinished {
                     fade.elapsed += dt;
@@ -2047,6 +2086,12 @@ impl GameEngine {
             crate::loading::pump_engine(self);
         });
         self.changes(dt);
+        if let Some(hz) = self.scenes.commands.tick_rate.take()
+            && hz != self.config.physics_hz
+        {
+            self.config.physics_hz = hz;
+            self.physics = steps_of(&self.config);
+        }
         if let Some(paused) = self.scenes.commands.pause_request.take() {
             self.scenes.paused = paused;
         }
@@ -2197,13 +2242,17 @@ impl GameEngine {
         });
         #[cfg(feature = "nanite")]
         if waits {
-            // A scene that still lacks something is drawn already, and nobody should see it so.
-            frame.ui_canvas.fill_rect(frame.viewport, self.config.clear_color);
-            let progress = crate::loading::ScreenProgress { fraction: 0.0, indeterminate: true };
-            crate::loading::screen::draw_bar(&mut frame.ui_canvas, frame.viewport, progress, self.runtime);
+            // A scene that still lacks something is drawn already, and nobody should see it so. A fade covers it itself.
+            if self.scenes.fade.is_none() {
+                frame.ui_canvas.fill_rect(frame.viewport, self.config.clear_color);
+            }
+            if self.waits_noticeably() {
+                let progress = crate::loading::ScreenProgress { fraction: 0.0, indeterminate: true };
+                crate::loading::screen::draw_bar(&mut frame.ui_canvas, frame.viewport, progress, self.runtime);
+            }
             self.scenes.commands.request_redraw_after(Duration::from_millis(16));
         }
-        self.after_draw(dt);
+        self.after_draw(dt, waits);
         if let Some(after) = frame.wake_after {
             self.scenes
                 .commands
@@ -2282,8 +2331,17 @@ impl GameEngine {
                 );
             }
             self.resources.remove::<StartWithRenderer3D>();
+            self.scenes.starts_with_3d = true;
         }
         waits
+    }
+
+    /// Going to another scene is mostly over before a bar would mean anything.
+    #[cfg(feature = "nanite")]
+    fn waits_noticeably(&self) -> bool {
+        const NOTICED: f32 = 0.3;
+        let held = self.resources.get::<crate::scene3d::StartWithRenderer3D>().map_or(0.0, |start| start.held);
+        self.scenes.fade.is_none() || held > NOTICED
     }
 
     #[cfg(feature = "nanite")]

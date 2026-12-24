@@ -62,6 +62,8 @@ pub struct InputBinder {
     is_3d: bool,
     /// How far the mouse went since the last tick, in pixels.
     look: Vec2,
+    /// See [`ignore_escape`](Self::ignore_escape).
+    ignores_escape: bool,
 }
 
 impl InputBinder {
@@ -84,6 +86,7 @@ impl InputBinder {
             looked: [false; 2],
             is_3d: false,
             look: Vec2::ZERO,
+            ignores_escape: false,
         }
     }
 
@@ -102,8 +105,11 @@ impl InputBinder {
     /// frame, before the frame's ticks, also in a frame without one.
     pub fn observe(&mut self, input: &InputState) {
         self.look += input.relative_motion;
+        if self.ignores_escape && !input.key(Key::Escape).down {
+            self.ignores_escape = false;
+        }
         for &key in WATCHED_KEYS {
-            if input.key(key).pressed {
+            if input.key(key).pressed && !(self.ignores_escape && key == Key::Escape) {
                 self.latched_keys.insert(key);
             }
         }
@@ -112,6 +118,18 @@ impl InputBinder {
                 self.latched_buttons.insert(button);
             }
         }
+    }
+
+    /// Leaves out Escape until it is let go, also the press that [`observe`](Self::observe) just saw. For whoever
+    /// gave the mouse back with it, so that the same press doesn't do something else as well.
+    pub fn ignore_escape(&mut self) {
+        self.latched_keys.remove(&Key::Escape);
+        self.ignores_escape = true;
+    }
+
+    /// Leaves out the way of the mouse since the last tick, while it moves about freely and not for the game.
+    pub fn ignore_look(&mut self) {
+        self.look = Vec2::ZERO;
     }
 
     /// The input of the next tick: what is held now, and what [`observe`](Self::observe) saw go down since the
@@ -128,7 +146,7 @@ impl InputBinder {
             // Up is up on a stick, and down the screen for a mouse.
             look += pad.state.right_stick * Vec2::new(1.0, -1.0) * STICK_LOOK * dt;
         }
-        let held_key = |k: Key| input.key(k).down;
+        let held_key = |k: Key| input.key(k).down && !(self.ignores_escape && k == Key::Escape);
         let pressed_key = |k: Key| self.latched_keys.contains(&k);
         let held_btn = |b: MouseButton| input.button(b).down;
         let pressed_btn = |b: MouseButton| self.latched_buttons.contains(&b);
@@ -289,6 +307,39 @@ mod tests {
         assert!(!action(&tick, "jump").1, "W walks in 3D");
         let tick = binder.take_tick_input(&input);
         assert_eq!((action(&tick, "look_x").0, action(&tick, "sprint").2), (0.0, false));
+    }
+
+    #[test]
+    fn an_escape_that_gave_the_mouse_back_does_nothing_else() {
+        let mut binder = InputBinder::new(vec!["quit".into()]);
+        let mut input = InputState::default();
+        let press = |input: &mut InputState, down| {
+            input.end_frame();
+            input.push(InputEvent::key(Key::Escape, down));
+        };
+        press(&mut input, true);
+        binder.observe(&input);
+        binder.ignore_escape();
+        assert_eq!(action(&binder.take_tick_input(&input), "quit"), (0.0, false, false));
+        // Still down some frames later.
+        input.end_frame();
+        binder.observe(&input);
+        assert_eq!(action(&binder.take_tick_input(&input), "quit"), (0.0, false, false));
+        press(&mut input, false);
+        binder.observe(&input);
+        press(&mut input, true);
+        binder.observe(&input);
+        assert_eq!(action(&binder.take_tick_input(&input), "quit"), (1.0, true, true));
+    }
+
+    #[test]
+    fn a_free_mouse_does_not_look_around() {
+        let mut binder = InputBinder::new(Vec::new()).in_3d();
+        let mut input = InputState::default();
+        input.relative_motion = Vec2::new(5.0, 2.0);
+        binder.observe(&input);
+        binder.ignore_look();
+        assert_eq!(action(&binder.take_tick_input(&input), "look_x"), (0.0, false, false));
     }
 
     #[test]

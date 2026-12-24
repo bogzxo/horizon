@@ -819,6 +819,24 @@ fn a_game_that_starts_with_its_renderer_is_held_until_the_time_is_up_without_one
     assert!(engine.total_time > 0.0);
     assert!(!engine.resources.contains::<StartWithRenderer3D>());
 
+    // The scene after it is held as well, and stays covered as long.
+    let before = engine.total_time;
+    engine.scenes.commands.replace(Hall { in_3d: true }, Some(crate::SceneTransition::fade(0.1)));
+    for _ in 0..10 {
+        engine.tick(1.0 / 60.0);
+    }
+    let covered = engine.total_time;
+    assert!(covered > before && covered < before + 0.15);
+    for _ in 0..60 {
+        engine.tick(1.0 / 60.0);
+    }
+    assert!(engine.scenes.is_transitioning() && engine.total_time == covered);
+    engine.tick(StartWithRenderer3D::LONGEST);
+    for _ in 0..10 {
+        engine.tick(1.0 / 60.0);
+    }
+    assert!(!engine.scenes.is_transitioning() && engine.total_time > covered);
+
     // With a picture it goes on once nothing is lacking in it, or some seconds after the last thing was loaded.
     let mut start = StartWithRenderer3D::default();
     let (some, none) = ((3, 5), (0, 0));

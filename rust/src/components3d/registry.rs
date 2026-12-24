@@ -123,6 +123,8 @@ pub fn register(registry: &mut Registry) {
         .register(attachment())
         .register(block())
         .register(material())
+        .register(ground())
+        .register(ground_layer())
         .register(fields!(component::<DirectionalLight3D>("Rendering", "DirectionalLight3D", "Lighting");
             color: color;
             float: illuminance, angular_size;
@@ -194,13 +196,15 @@ fn block() -> ComponentType<PrototypeBlock3D> {
         "corridor" = Corridor, "pillar" = Pillar,
     });
     let block = texts!(fields!(block; vec3: size;); Text: material = str::to_owned);
-    let block = fields!(block; bool: collide; float: thickness, angle, radius;)
+    let block = fields!(block; bool: collide, open_below; float: thickness, angle, radius;)
         .uint("steps", |c| c.steps.into(), |c, v| c.steps = count(v))
         .uint("sides", |c| c.sides.into(), |c, v| c.sides = count(v))
         .vec4("opening", |c| c.opening.to_array(), |c, v| c.opening = v.into())
         .vec4("opening_back", |c| c.opening_back.to_array(), |c, v| c.opening_back = v.into())
         .vec4("opening_left", |c| c.opening_left.to_array(), |c, v| c.opening_left = v.into())
-        .vec4("opening_right", |c| c.opening_right.to_array(), |c, v| c.opening_right = v.into());
+        .vec4("opening_right", |c| c.opening_right.to_array(), |c, v| c.opening_right = v.into())
+        .vec4("opening_floor", |c| c.opening_floor.to_array(), |c, v| c.opening_floor = v.into())
+        .vec4("opening_ceiling", |c| c.opening_ceiling.to_array(), |c, v| c.opening_ceiling = v.into());
     choice!(block, csg: BlockCsg3D { "none" = None, "subtract" = Subtract, "union" = Union })
 }
 
@@ -217,6 +221,23 @@ fn material() -> ComponentType<Material3D> {
     texts!(material; Asset:
         base_color_map = AssetPath::new, normal_map = AssetPath::new,
         orm_map = AssetPath::new, emissive_map = AssetPath::new)
+}
+
+fn ground() -> ComponentType<Ground3D> {
+    let ground = texts!(component::<Ground3D>("Rendering", "Ground3D", "Rendering"); Text: slot = str::to_owned);
+    fields!(texts!(ground; Asset: mask = AssetPath::new); vec2: size, center; float: sharpness; bool: vertex_colors;)
+}
+
+fn ground_layer() -> ComponentType<GroundLayer3D> {
+    let layer = choice!(component::<GroundLayer3D>("Rendering", "GroundLayer3D", "Rendering"), paint: GroundPart3D {
+        "base" = Base, "red" = Red, "green" = Green, "blue" = Blue,
+    });
+    let layer =
+        layer.color("base_color", |c| color4(c.base_color), |c, v| c.base_color = Vec4::new(v.r, v.g, v.b, v.a));
+    let layer = fields!(layer; float: roughness, normal_strength, metres, height, variation; bool: scatter;);
+    texts!(layer; Asset:
+        base_color_map = AssetPath::new, normal_map = AssetPath::new,
+        orm_map = AssetPath::new, height_map = AssetPath::new)
 }
 
 fn grass() -> ComponentType<GrassField3D> {

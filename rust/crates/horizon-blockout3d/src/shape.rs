@@ -10,6 +10,8 @@
 //!   above the opening, and `sides` counts the segments of the arch, rounded up to an even number.
 //! - Curved stairs are `size.x` wide and `size.y` high, and `size.z` means nothing. A positive angle
 //!   turns left on the way up.
+//! - Stairs begin at their origin, with the lower edge of the first step. Open ones have room below, so a flight
+//!   can stand over another one.
 //! - A pillar has square plates of `size` at its ends, and a round shaft of [`SHAFT`] times their smaller
 //!   side. A plate with a height of 0 is left out.
 //!
@@ -87,11 +89,11 @@ pub fn check(spec: &BlockSpec) -> Result<(), ShapeError> {
         BlockShape::Sphere { sides } | BlockShape::Cylinder { sides } | BlockShape::Capsule { sides } => {
             check_sides(*sides)
         }
-        BlockShape::LinearStairs { steps } => {
+        BlockShape::LinearStairs { steps, .. } => {
             check_steps(*steps, size.y)?;
             length("the depth of a step", size.z / *steps as f32, SMALLEST)
         }
-        BlockShape::CurvedStairs { steps, angle, inner_radius } => {
+        BlockShape::CurvedStairs { steps, angle, inner_radius, .. } => {
             check_steps(*steps, size.y)?;
             if !(1.0..=LARGEST_ANGLE).contains(&angle.abs()) {
                 return Err(ShapeError::Angle { angle: *angle });
@@ -283,13 +285,15 @@ pub(crate) fn canonical(spec: &BlockSpec) -> (BlockKey, Vec3) {
             3
         }
         BlockShape::Wedge => 4,
-        BlockShape::LinearStairs { steps } => {
+        BlockShape::LinearStairs { steps, open } => {
             parameters.push(*steps as i32);
+            parameters.extend(open.then_some(1));
             5
         }
-        BlockShape::CurvedStairs { steps, angle, inner_radius } => {
+        BlockShape::CurvedStairs { steps, angle, inner_radius, open } => {
             lengths(&[*angle, *inner_radius]);
             parameters.insert(0, *steps as i32);
+            parameters.extend(open.then_some(1));
             6
         }
         BlockShape::Archway { thickness, sides } => {
@@ -384,9 +388,10 @@ fn build(spec: &BlockSpec) -> TriMesh {
         BlockShape::Pillar { sides, base, capital } => {
             let shaft = (half.x.min(half.z)) * SHAFT as f64;
             let plate = |height: f32| (height > 0.0).then_some(DVec2::new(half.x, half.z));
-            let (low, high) = (*base as f64, size.y - *capital as f64);
+            let (foot, head) = (-half.y, half.y);
+            let (low, high) = (foot + *base as f64, head - *capital as f64);
             cylinder(&mut out, *sides, shaft, low, high, [plate(*base), plate(*capital)]);
-            for (from, to, open) in [(0.0, low, 1.0), (high, size.y, -1.0)] {
+            for (from, to, open) in [(foot, low, 1.0), (high, head, -1.0)] {
                 if to - from > SNAP {
                     slab(&mut out, half, from, to, open);
                 }
@@ -591,12 +596,13 @@ fn slab(out: &mut Surface, half: DVec3, low: f64, high: f64, open: f64) {
     grid.surface_without(out, Some(open));
 }
 
-/// Stairs as a strip of segments that are solid down to the ground.
+/// Stairs as a strip of segments that are solid down to the ground, or open below.
 pub(crate) struct Flight {
     pub steps: usize,
     /// Pieces of the arc in each step.
     pub segments: usize,
     pub rise: f64,
+    open: bool,
     half_width: f64,
     path: Path,
 }
@@ -611,19 +617,21 @@ impl Flight {
     pub fn new(spec: &BlockSpec) -> Self {
         let size = spec.size.as_dvec3();
         match spec.shape {
-            BlockShape::LinearStairs { steps } => Self {
+            BlockShape::LinearStairs { steps, open } => Self {
                 steps: steps as usize,
                 segments: 1,
                 rise: size.y / steps as f64,
+                open,
                 half_width: size.x * 0.5,
                 path: Path::Straight { depth: size.z },
             },
-            BlockShape::CurvedStairs { steps, angle, inner_radius } => {
+            BlockShape::CurvedStairs { steps, angle, inner_radius, open } => {
                 let angle = angle as f64;
                 Self {
                     steps: steps as usize,
                     segments: (angle.abs() / steps as f64 / 10.0).ceil().max(1.0) as usize,
                     rise: size.y / steps as f64,
+                    open,
                     half_width: size.x * 0.5,
                     path: Path::Curved {
                         angle: angle.to_radians(),
@@ -642,6 +650,32 @@ impl Flight {
     /// The height of the tread over segment `i`.
     pub fn top(&self, i: usize) -> f64 {
         self.rise * (i / self.segments + 1) as f64
+    }
+
+    /// The height of the underside of segment `i`. Two steps' height below its tread, so that each step holds on to
+    /// the ones beside it.
+    pub fn bottom(&self, i: usize) -> f64 {
+        if self.open { self.rise * (i / self.segments).saturating_sub(1) as f64 } else { 0.0 }
+    }
+
+    /// Boxes whose union are straight stairs, as segments from and to, and heights from and to. They overlap, so that
+    /// none ends inside of the stairs.
+    pub fn boxes(&self) -> Vec<(usize, usize, f64, f64)> {
+        let count = self.len();
+        if !self.open {
+            return (0..count).map(|i| (i, count, 0.0, self.top(i))).collect();
+        }
+        let mut out = Vec::new();
+        for i in 0..count {
+            let last = i + 1 == count;
+            if !last {
+                out.push((i, i + 2, self.bottom(i + 1), self.top(i)));
+            }
+            if last || self.bottom(i + 1) > self.bottom(i) {
+                out.push((i, i + 1, self.bottom(i), self.top(i)));
+            }
+        }
+        out
     }
 
     /// Seen from the way up, the left or right end of line `i` across the stairs.
@@ -684,20 +718,36 @@ fn stairs(out: &mut Surface, flight: &Flight) {
         let top = flight.top(i);
         let below = if i == 0 { 0.0 } else { flight.top(i - 1) };
         let rises = top - below > SNAP;
+        let bottom = flight.bottom(i);
         let p = |line: usize, right: bool, y: f64| flight.point(line, right, y);
         out.face(&[p(i, false, top), p(i, true, top), p(i + 1, true, top), p(i + 1, false, top)], DVec3::Y);
-        out.face(&[p(i, true, 0.0), p(i, false, 0.0), p(i + 1, false, 0.0), p(i + 1, true, 0.0)], DVec3::NEG_Y);
+        let under = [p(i, true, bottom), p(i, false, bottom), p(i + 1, false, bottom), p(i + 1, true, bottom)];
+        out.face(&under, DVec3::NEG_Y);
+        let before = flight.bottom(i.saturating_sub(1));
+        if bottom - before > SNAP {
+            let back = [p(i, true, before), p(i, false, before), p(i, false, bottom), p(i, true, bottom)];
+            out.face(&back, flight.forward(i));
+        }
         if rises {
             let front = [p(i, false, below), p(i, true, below), p(i, true, top), p(i, false, top)];
             out.face(&front, -flight.forward(i));
         }
         for right in [false, true] {
             // The wall has a corner where the step before it ends, or the riser would meet it halfway.
-            let mut wall = vec![(i + 1, 0.0), (i + 1, top), (i, top)];
+            let mut wall = vec![(i + 1, top), (i, top)];
             if rises && i > 0 {
                 wall.push((i, below));
             }
-            wall.push((i, 0.0));
+            wall.push((i, bottom));
+            // So has the underside, where the next step begins. The fan starts there, or it would begin with a
+            // triangle without any area.
+            let next = if i + 1 < count { flight.bottom(i + 1) } else { bottom };
+            if next - bottom > SNAP {
+                wall.push((i + 1, bottom));
+                wall.insert(0, (i + 1, next));
+            } else {
+                wall.insert(0, (i + 1, bottom));
+            }
             if !right {
                 wall[1..].reverse();
             }
@@ -715,8 +765,8 @@ fn stairs(out: &mut Surface, flight: &Flight) {
         }
     }
     let p = |right: bool, y: f64| flight.point(count, right, y);
-    let top = flight.top(count - 1);
-    out.face(&[p(true, 0.0), p(false, 0.0), p(false, top), p(true, top)], flight.forward(count));
+    let (bottom, top) = (flight.bottom(count - 1), flight.top(count - 1));
+    out.face(&[p(true, bottom), p(false, bottom), p(false, top), p(true, top)], flight.forward(count));
 }
 
 /// The outline of an archway in XY, with its middle at the origin.
@@ -1133,6 +1183,7 @@ pub(crate) mod tests {
             4 => BlockShape::Wedge,
             5 => BlockShape::LinearStairs {
                 steps: random.whole(1, ((size.y.min(size.z) / 0.011) as u16).clamp(1, 60)),
+                open: random.unit() < 0.5,
             },
             6 => {
                 let steps = random.whole(1, ((size.y / 0.011) as u16).clamp(1, 40));
@@ -1141,6 +1192,7 @@ pub(crate) mod tests {
                     steps,
                     angle: sign * random.from(5.0, LARGEST_ANGLE),
                     inner_radius: random.from(0.6, 3.0),
+                    open: random.unit() < 0.5,
                 }
             }
             7 => BlockShape::Archway { thickness: size.x.min(size.y) * random.from(0.17, 0.4), sides },
@@ -1267,11 +1319,14 @@ pub(crate) mod tests {
             // As wide as it is high, and flatter than wide.
             spec(BlockShape::Capsule { sides: 16 }, [1.0, 1.0, 1.0]),
             spec(BlockShape::Capsule { sides: 3 }, [4.0, 0.2, 1.0]),
-            spec(BlockShape::LinearStairs { steps: 1 }, [1.0, 0.2, 0.3]),
-            spec(BlockShape::LinearStairs { steps: 512 }, [1.0, 5.12, 5.12]),
-            spec(BlockShape::CurvedStairs { steps: 1, angle: 350.0, inner_radius: small }, [1.0, 0.2, 0.0]),
-            spec(BlockShape::CurvedStairs { steps: 1, angle: -1.0, inner_radius: 1.0 }, [1.0, 0.2, 0.0]),
-            spec(BlockShape::CurvedStairs { steps: 200, angle: 350.0, inner_radius: 0.1 }, [5.0, 30.0, 0.0]),
+            spec(BlockShape::LinearStairs { steps: 1, open: false }, [1.0, 0.2, 0.3]),
+            spec(BlockShape::LinearStairs { steps: 1, open: true }, [1.0, 0.2, 0.3]),
+            spec(BlockShape::LinearStairs { steps: 2, open: true }, [1.0, 0.4, 0.6]),
+            spec(BlockShape::CurvedStairs { steps: 1, angle: 350.0, inner_radius: small, open: true }, [1.0, 0.2, 0.0]),
+            spec(BlockShape::LinearStairs { steps: 512, open: false }, [1.0, 5.12, 5.12]),
+            spec(BlockShape::CurvedStairs { steps: 1, angle: 350.0, inner_radius: small, open: false }, [1.0, 0.2, 0.0]),
+            spec(BlockShape::CurvedStairs { steps: 1, angle: -1.0, inner_radius: 1.0, open: false }, [1.0, 0.2, 0.0]),
+            spec(BlockShape::CurvedStairs { steps: 200, angle: 350.0, inner_radius: 0.1, open: false }, [5.0, 30.0, 0.0]),
             spec(BlockShape::Archway { thickness: small, sides: 3 }, [0.03, 0.02, 0.5]),
             spec(BlockShape::Archway { thickness: 0.3, sides: 256 }, [8.0, 1.0, 0.5]),
             // Exactly a half circle down to the ground.
@@ -1328,10 +1383,10 @@ pub(crate) mod tests {
             (BlockShape::Box, [1.0, -1.0, 1.0], "the height is -1 m"),
             (BlockShape::Box, [1.0, 1.0, f32::INFINITY], "the depth is not a finite number"),
             (BlockShape::Sphere { sides: 2 }, [1.0; 3], "2 sides"),
-            (BlockShape::LinearStairs { steps: 0 }, [1.0; 3], "0 steps"),
-            (BlockShape::LinearStairs { steps: 200 }, [1.0; 3], "the height of a step"),
-            (BlockShape::CurvedStairs { steps: 3, angle: 360.0, inner_radius: 1.0 }, [1.0; 3], "the angle is 360"),
-            (BlockShape::CurvedStairs { steps: 3, angle: 90.0, inner_radius: 0.0 }, [1.0; 3], "the inner radius"),
+            (BlockShape::LinearStairs { steps: 0, open: false }, [1.0; 3], "0 steps"),
+            (BlockShape::LinearStairs { steps: 200, open: false }, [1.0; 3], "the height of a step"),
+            (BlockShape::CurvedStairs { steps: 3, angle: 360.0, inner_radius: 1.0, open: false }, [1.0; 3], "the angle is 360"),
+            (BlockShape::CurvedStairs { steps: 3, angle: 90.0, inner_radius: 0.0, open: false }, [1.0; 3], "the inner radius"),
             (BlockShape::Pillar { sides: 8, base: 0.5, capital: 0.5 }, [1.0; 3], "leave no shaft"),
         ] {
             let spec = spec(shape, size);
@@ -1389,15 +1444,20 @@ pub(crate) mod tests {
         let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-3 * b.abs().max(1.0), "{a} is not {b}");
         let bounds = |s: &BlockSpec| s.mesh().bounds().unwrap();
         // Stairs start at the first step's lower edge and climb towards -Z.
-        let stairs = spec(BlockShape::LinearStairs { steps: 10 }, [2.0, 1.7, 3.0]);
+        let stairs = spec(BlockShape::LinearStairs { steps: 10, open: false }, [2.0, 1.7, 3.0]);
         assert_eq!(bounds(&stairs), (Vec3::new(-1.0, 0.0, -3.0), Vec3::new(1.0, 1.7, 0.0)));
         near(assert_closed(&stairs), 2.0 * 1.7 * 3.0 * 0.55);
+        // Each step of open ones is two rises thick, but for the first, which stands on the ground.
+        let open = spec(BlockShape::LinearStairs { steps: 10, open: true }, [2.0, 1.7, 3.0]);
+        assert_eq!(bounds(&open), bounds(&stairs));
+        near(assert_closed(&open), 2.0 * 0.3 * 0.17 * 19.0);
+        assert_ne!(open.canonical().0, stairs.canonical().0);
         // A quarter turn to the left ends with its middle at (-r, h, -r).
-        let left = spec(BlockShape::CurvedStairs { steps: 9, angle: 90.0, inner_radius: 1.0 }, [2.0, 1.8, 0.0]);
+        let left = spec(BlockShape::CurvedStairs { steps: 9, angle: 90.0, inner_radius: 1.0, open: false }, [2.0, 1.8, 0.0]);
         let (low, high) = bounds(&left);
         assert!(low.abs_diff_eq(Vec3::new(-2.0, 0.0, -3.0), 1e-5), "{low}");
         assert!(high.abs_diff_eq(Vec3::new(1.0, 1.8, 0.0), 1e-5), "{high}");
-        let right = spec(BlockShape::CurvedStairs { steps: 9, angle: -90.0, inner_radius: 1.0 }, [2.0, 1.8, 0.0]);
+        let right = spec(BlockShape::CurvedStairs { steps: 9, angle: -90.0, inner_radius: 1.0, open: false }, [2.0, 1.8, 0.0]);
         near(assert_closed(&left), assert_closed(&right));
         near(bounds(&right).1.x as f64, 2.0);
         near(assert_closed(&spec(BlockShape::Wedge, [2.0, 1.0, 4.0])), 4.0);
@@ -1407,7 +1467,7 @@ pub(crate) mod tests {
         let room = spec(BlockShape::HollowRoom { thickness: 0.5, openings: vec![] }, [3.0, 3.0, 3.0]);
         near(assert_closed(&room), 19.0);
         let pillar = spec(BlockShape::Pillar { sides: 32, base: 0.2, capital: 0.3 }, [1.0, 3.0, 1.0]);
-        assert_eq!(bounds(&pillar), (Vec3::new(-0.5, 0.0, -0.5), Vec3::new(0.5, 3.0, 0.5)));
+        assert_eq!(bounds(&pillar), (Vec3::new(-0.5, -1.5, -0.5), Vec3::new(0.5, 1.5, 0.5)));
         // A prism of 32 sides fills this much of its circle.
         let shaft = 16.0 * (TAU / 32.0).sin() * (0.5 * SHAFT as f64).powi(2);
         near(assert_closed(&pillar), 0.5 + 2.5 * shaft);
@@ -1417,8 +1477,8 @@ pub(crate) mod tests {
     fn common_blocks_stay_under_a_thousand_triangles() {
         for shape in [
             BlockShape::Cylinder { sides: 32 },
-            BlockShape::LinearStairs { steps: 64 },
-            BlockShape::CurvedStairs { steps: 24, angle: 180.0, inner_radius: 1.0 },
+            BlockShape::LinearStairs { steps: 64, open: false },
+            BlockShape::CurvedStairs { steps: 24, angle: 180.0, inner_radius: 1.0, open: false },
             BlockShape::Archway { thickness: 0.3, sides: 32 },
             BlockShape::HollowRoom {
                 thickness: 0.2,

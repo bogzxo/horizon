@@ -99,8 +99,8 @@ fn solid(spec: &BlockSpec) -> Vec<DistancePiece> {
         }
         BlockShape::LinearStairs { .. } => {
             let flight = Flight::new(spec);
-            let end = flight.point(flight.len(), false, 0.0);
-            (0..flight.len()).map(|i| cuboid(end, flight.point(i, true, flight.top(i)))).collect()
+            let boxed = |(from, to, low, high)| cuboid(flight.point(to, false, low), flight.point(from, true, high));
+            flight.boxes().into_iter().map(boxed).collect()
         }
         BlockShape::CurvedStairs { .. } => curved_stairs(&Flight::new(spec)),
         BlockShape::Archway { .. } => {
@@ -125,22 +125,21 @@ fn solid(spec: &BlockSpec) -> Vec<DistancePiece> {
         }
         BlockShape::Pillar { sides, base, capital } => {
             let radius = half.x.min(half.z) * SHAFT as f64;
-            let height = size.y as f64;
             let mut out = Vec::new();
-            for (low, high) in [(0.0, *base as f64), (height - *capital as f64, height)] {
+            for (low, high) in [(-half.y, *base as f64 - half.y), (half.y - *capital as f64, half.y)] {
                 if high > low {
                     out.push(cuboid(DVec3::new(-half.x, low, -half.z), DVec3::new(half.x, high, half.z)));
                 }
             }
             out.push(if *sides > CORNERED {
                 DistancePiece::Cylinder {
-                    center: Vec3::Y * size.y * 0.5,
+                    center: Vec3::ZERO,
                     half_height: size.y * 0.5,
                     radius_x: radius as f32,
                     radius_z: radius as f32,
                 }
             } else {
-                prism(*sides, radius, radius, 0.0, height)
+                prism(*sides, radius, radius, -half.y, half.y)
             });
             out
         }
@@ -157,11 +156,11 @@ fn curved_stairs(flight: &Flight) -> Vec<DistancePiece> {
     let at = |line: usize, right: bool| flight.point(line, right, 0.0);
     let chord = |right: bool| (at(1, right) - at(0, right)).length();
     let outer = chord(true) > chord(false);
-    // Between the lines `from` and `to`, and under the lower of their steps.
+    // Between the lines `from` and `to`, under the lower of their steps and over the higher underside.
     let ends = |from: usize, to: usize| {
         vec![
             plane(DVec3::Y, DVec3::Y * flight.top(from)),
-            plane(DVec3::NEG_Y, DVec3::ZERO),
+            plane(DVec3::NEG_Y, DVec3::Y * flight.bottom(to - 1)),
             plane(-flight.forward(from), at(from, outer)),
             plane(flight.forward(to), at(to, outer)),
         ]
@@ -377,10 +376,12 @@ mod tests {
             spec(BlockShape::Capsule { sides: 32 }, [0.44, 0.7, 0.28]),
             spec(BlockShape::Wedge, [2.0, 1.0, 3.0]),
             spec(BlockShape::Wedge, [1.0, 3.0, 0.5]),
-            spec(BlockShape::LinearStairs { steps: 12 }, [2.0, 2.04, 3.6]),
-            spec(BlockShape::LinearStairs { steps: 1 }, [1.0, 0.17, 0.3]),
-            spec(BlockShape::CurvedStairs { steps: 12, angle: 120.0, inner_radius: 0.8 }, [1.5, 2.04, 0.0]),
-            spec(BlockShape::CurvedStairs { steps: 3, angle: -300.0, inner_radius: 0.3 }, [1.0, 0.9, 0.0]),
+            spec(BlockShape::LinearStairs { steps: 12, open: false }, [2.0, 2.04, 3.6]),
+            spec(BlockShape::LinearStairs { steps: 1, open: false }, [1.0, 0.17, 0.3]),
+            spec(BlockShape::LinearStairs { steps: 12, open: true }, [2.0, 2.04, 3.6]),
+            spec(BlockShape::CurvedStairs { steps: 12, angle: 120.0, inner_radius: 0.8, open: true }, [1.5, 2.04, 0.0]),
+            spec(BlockShape::CurvedStairs { steps: 12, angle: 120.0, inner_radius: 0.8, open: false }, [1.5, 2.04, 0.0]),
+            spec(BlockShape::CurvedStairs { steps: 3, angle: -300.0, inner_radius: 0.3, open: false }, [1.0, 0.9, 0.0]),
             spec(BlockShape::Archway { thickness: 0.4, sides: 16 }, [3.0, 3.0, 0.6]),
             spec(BlockShape::Archway { thickness: 0.3, sides: 9 }, [4.0, 1.5, 1.0]),
             spec(BlockShape::DoorwayWall { opening: Vec4::new(0.5, 0.0, 1.0, 2.1) }, [4.0, 3.0, 0.3]),

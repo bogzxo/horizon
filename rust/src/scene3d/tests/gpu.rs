@@ -100,7 +100,7 @@ impl Scene for Gallery {
         block(Sphere, Vec3::new(5.3, 0.9, 1.8), Vec3::splat(1.8), "blue");
         block(Cylinder, Vec3::new(3.0, 1.0, -2.5), Vec3::new(1.4, 2.0, 1.4), "red");
         block(LinearStairs, Vec3::new(-3.2, 0.0, -2.8), Vec3::new(2.0, 2.0, 3.0), "putty");
-        block(Pillar, Vec3::new(6.6, 0.0, -2.5), Vec3::new(1.0, 3.5, 1.0), "putty");
+        block(Pillar, Vec3::new(6.6, 1.75, -2.5), Vec3::new(1.0, 3.5, 1.0), "putty");
         block(Wedge, Vec3::new(-6.8, 0.6, -2.0), Vec3::new(1.6, 1.2, 2.4), "blue");
         let wall = block(Box, Vec3::new(0.0, 2.5, -6.3), Vec3::new(10.0, 5.0, 0.3), "slate");
         let window = block(Box, Vec3::new(0.0, 1.2, 0.0), Vec3::new(2.0, 1.6, 1.0), "orange");

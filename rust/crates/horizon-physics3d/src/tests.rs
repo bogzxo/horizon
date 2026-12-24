@@ -154,12 +154,12 @@ fn wedge(angle: f32, run: f32) -> Vec3 {
 
 #[test]
 fn stairs_17cm_climb_and_descend_without_leaving_floor() {
-    for speed in [1.5, 3.0, 5.0] {
+    for (speed, open) in [(1.5, false), (3.0, false), (5.0, false), (3.0, true)] {
         let mut scene = Scene::default();
         scene.ground();
         // Ten steps of 17 cm, 28 cm deep, and a landing behind them.
         let stairs = Vec3::new(2.0, 1.7, 2.8);
-        scene.block(BlockShape::LinearStairs { steps: 10 }, stairs, Vec3::ZERO);
+        scene.block(BlockShape::LinearStairs { steps: 10, open }, stairs, Vec3::ZERO);
         scene.block(BlockShape::Box, Vec3::new(4.0, 1.7, 6.0), Vec3::new(0.0, 0.0, -5.8));
         let id = scene.character(Vec3::new(0.0, 0.05, 2.0));
         for _ in 0..30 {
@@ -284,6 +284,29 @@ fn platform_velocity_is_inherited_once() {
     assert!((scene.position(id) - before).length() < 1e-3);
 }
 
+#[test]
+fn open_stairs_leave_room_for_the_flight_below() {
+    for open in [true, false] {
+        let mut scene = Scene::default();
+        scene.ground();
+        // Two storeys of 3 m, with one flight right above the other.
+        let size = Vec3::new(2.0, 3.0, 5.4);
+        for storey in 0..2 {
+            scene.block(BlockShape::LinearStairs { steps: 18, open }, size, Vec3::Y * 3.0 * storey as f32);
+        }
+        scene.block(BlockShape::Box, Vec3::new(4.0, 0.3, 3.0), Vec3::new(0.0, 2.7, -6.9));
+        let id = scene.character(Vec3::new(0.0, 0.05, 1.0));
+        for _ in 0..400 {
+            scene.walk(id, Vec3::Z * -3.0);
+            if scene.position(id).z < -6.5 {
+                break;
+            }
+        }
+        let feet = scene.feet(id);
+        assert_eq!(feet.z < -6.4 && (feet.y - 3.0).abs() < 0.03, open, "open {open} ended at {feet}");
+    }
+}
+
 /// A bit of everything, and a script for it that depends on nothing but the tick.
 struct Everything {
     scene: Scene,
@@ -295,7 +318,7 @@ impl Everything {
     fn new() -> Self {
         let mut scene = Scene::default();
         scene.ground();
-        scene.block(BlockShape::LinearStairs { steps: 10 }, Vec3::new(2.0, 1.7, 2.8), Vec3::new(0.0, 0.0, -2.6));
+        scene.block(BlockShape::LinearStairs { steps: 10, open: false }, Vec3::new(2.0, 1.7, 2.8), Vec3::new(0.0, 0.0, -2.6));
         scene.block(BlockShape::Wedge, wedge(30.0, 4.0), Vec3::new(4.0, 0.0, -4.0));
         let mesh = ShapeData::Mesh {
             positions: vec![[-3.0, 0.0, -3.0], [3.0, 0.0, -3.0], [3.0, 0.8, 3.0], [-3.0, 0.8, 3.0]],
@@ -476,7 +499,7 @@ fn curved_stairs_climb_and_descend() {
     let mut scene = Scene::default();
     scene.ground();
     // A quarter turn to the left around a pillar of one metre.
-    let shape = BlockShape::CurvedStairs { steps: 12, angle: 90.0, inner_radius: 1.0 };
+    let shape = BlockShape::CurvedStairs { steps: 12, angle: 90.0, inner_radius: 1.0, open: false };
     let spec = BlockSpec { shape, size: Vec3::new(2.0, 2.04, 1.0) };
     let id = scene.block(spec.shape.clone(), spec.size, Vec3::ZERO);
     // Where the treads are, from the shape itself.
@@ -1064,7 +1087,7 @@ impl Crowd {
         scene.block(BlockShape::Box, Vec3::new(160.0, 1.0, 160.0), -Vec3::Y);
         scene.block(BlockShape::Box, Vec3::new(6.0, 0.3, 6.0), Vec3::new(0.0, 0.0, -5.0));
         scene.block(BlockShape::Box, Vec3::new(6.0, 4.0, 1.0), Vec3::new(0.0, 0.0, -6.5));
-        scene.block(BlockShape::LinearStairs { steps: 10 }, Vec3::new(4.0, 1.7, 2.8), Vec3::new(-6.0, 0.0, -2.6));
+        scene.block(BlockShape::LinearStairs { steps: 10, open: false }, Vec3::new(4.0, 1.7, 2.8), Vec3::new(-6.0, 0.0, -2.6));
         scene.block(BlockShape::Wedge, wedge(30.0, 4.0), Vec3::new(7.0, 0.0, -4.0));
         let platform = scene.platform(Vec3::new(3.0, 0.2, 3.0), Vec3::new(3.0, 0.1, 3.0));
         let barrel = scene.crate_at(Vec3::new(1.0, 0.5, 0.0), 10.0);

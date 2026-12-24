@@ -129,7 +129,9 @@ foreach ($ex in $examplesToBuild) {
         throw "Invalid example name '$ex'. Use letters, digits, '-' or '_'."
     }
 
-    $exampleSource = Join-Path $rustRoot "examples\$ex.rs"
+    # The page of a published game is a program of the engine and no example.
+    $isGame = $ex -eq "horizon-page"
+    $exampleSource = Join-Path $rustRoot $(if ($isGame) { "src\bin\horizon_page.rs" } else { "examples\$ex.rs" })
     if (-not (Test-Path $exampleSource)) {
         throw "Example source not found: $exampleSource"
     }
@@ -138,6 +140,7 @@ foreach ($ex in $examplesToBuild) {
     if (-not $WithDefaultFeatures -and [string]::IsNullOrWhiteSpace($effectiveFeatures)) {
         $entry = $matrix | Where-Object { $_.example -eq $ex }
         if ($entry) { $effectiveFeatures = $entry.features.Replace('+', ',') }
+        elseif ($isGame) { $effectiveFeatures = "nanite,scripting,effects,audio,gamepad" }
         elseif ($ex -eq 'web3d') { $effectiveFeatures = "nanite,scripting" }
         else { $effectiveFeatures = "gameplay,assets,tools,audio,editor,effects" }
     }
@@ -146,7 +149,7 @@ foreach ($ex in $examplesToBuild) {
         "build", "--locked",
         "--manifest-path", $cargoManifest,
         "--target", "wasm32-unknown-unknown",
-        "--example", $ex
+        $(if ($isGame) { "--bin" } else { "--example" }), $ex
     )
     if (-not $WithDefaultFeatures) {
         $cargoArgs += "--no-default-features"
@@ -163,7 +166,7 @@ foreach ($ex in $examplesToBuild) {
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
     $profile = if ($Release) { "release" } else { "debug" }
-    $wasmInput = Join-Path $targetRoot "wasm32-unknown-unknown\$profile\examples\$ex.wasm"
+    $wasmInput = Join-Path $targetRoot "wasm32-unknown-unknown\$profile\$(if (-not $isGame) { "examples\" })$ex.wasm"
     if (-not (Test-Path $wasmInput)) {
         throw "Expected compiled wasm at $wasmInput"
     }
@@ -171,6 +174,7 @@ foreach ($ex in $examplesToBuild) {
     $outDir = Join-Path $webOutRoot $ex
     New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
+    if ($isGame) { Copy-Item -LiteralPath (Join-Path $webDir "game.html") -Destination $outDir -Force }
     if ($ex -eq 'web_canvas') {
         Copy-Item -LiteralPath (Join-Path $webDir "brush.txt") -Destination $outDir -Force
         Copy-Item -LiteralPath (Join-Path $webDir "canvas") -Destination $outDir -Recurse -Force

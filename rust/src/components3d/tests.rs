@@ -39,12 +39,15 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             material: "orange".into(),
             collide: false,
             steps: 14,
+            open_below: true,
             sides: 48,
             thickness: 0.15,
             opening: Vec4::new(0.5, 0.1, 1.2, 2.1),
             opening_back: Vec4::new(0.0, 1.0, 1.5, 1.0),
             opening_left: Vec4::new(0.25, 0.0, 1.0, 2.0),
             opening_right: Vec4::new(-0.25, 0.5, 0.75, 1.5),
+            opening_floor: Vec4::new(0.5, 0.0, 1.0, 1.0),
+            opening_ceiling: Vec4::new(-0.5, 0.25, 1.0, 1.5),
             angle: 180.0,
             radius: 0.7,
             csg: BlockCsg3D::Union,
@@ -72,6 +75,28 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             normal_map: AssetPath::new("b.png"),
             orm_map: AssetPath::new("c.png"),
             emissive_map: AssetPath::new("d.png"),
+        },
+        Ground3D {
+            slot: "earth".into(),
+            mask: AssetPath::new("mask.png"),
+            size: Vec2::new(30.0, 40.0),
+            center: Vec2::new(-2.0, 3.0),
+            sharpness: 0.4,
+            vertex_colors: true,
+        },
+        GroundLayer3D {
+            paint: GroundPart3D::Green,
+            base_color: Vec4::new(0.4, 0.3, 0.2, 1.0),
+            roughness: 0.7,
+            normal_strength: 0.8,
+            metres: 3.5,
+            height: 0.5,
+            variation: 0.6,
+            scatter: false,
+            base_color_map: AssetPath::new("a.png"),
+            normal_map: AssetPath::new("b.png"),
+            orm_map: AssetPath::new("c.png"),
+            height_map: AssetPath::new("d.png"),
         },
         DirectionalLight3D { color: color(0.2), illuminance: 12_000.0, angular_size: 1.5, cast_shadows: false },
         OmniLight3D { color: color(0.3), intensity: 90.0, range: 7.0, source_radius: 0.3, cast_shadows: true },
@@ -224,7 +249,8 @@ fn state(world: &World) -> Vec<(String, String)> {
         };
     }
     for (_id, entity) in world.iter() {
-        add!(_id, entity; NaniteMesh3D, Animator3D, BoneAttachment3D, PrototypeBlock3D, Material3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
+        add!(_id, entity; NaniteMesh3D, Animator3D, BoneAttachment3D, PrototypeBlock3D, Material3D, Ground3D,
+            GroundLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
             WorldEnvironment3D, ReflectionProbe3D, LightProbeVolume3D, GrassField3D, Camera3D, SpringArm3D, RigidBody3D,
             Joint3D, CharacterBody3D, Collider3D,
             BlockCollider3D, AudioSource3D, AudioListener3D);
@@ -998,6 +1024,15 @@ fn a_room_has_a_door_only_where_its_opening_has_an_area() {
     let before = super::shapes::block_key(&block);
     (block.opening_back, block.opening_right) = (Vec4::new(0.0, 0.0, 1.0, 2.0), Vec4::new(0.0, 1.0, 1.0, 0.5));
     assert_eq!(openings(&block), 2);
+    assert_ne!(super::shapes::block_key(&block), before);
+    // So have the floor and the ceiling.
+    let before = super::shapes::block_key(&block);
+    block.opening_ceiling = Vec4::new(0.0, 0.2, 0.5, 0.5);
+    assert_eq!(openings(&block), 3);
+    assert_ne!(super::shapes::block_key(&block), before);
+    // And stairs with room below collide in another way than solid ones.
+    let before = super::shapes::block_key(&block);
+    block.open_below = true;
     assert_ne!(super::shapes::block_key(&block), before);
 }
 

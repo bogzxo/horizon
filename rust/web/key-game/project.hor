@@ -1,0 +1,9 @@
+// What play-keys.cjs plays in a browser. It says which keys the game hears, and at which tick.
+project {
+    name: "Keys",
+    namespace: Keys,
+    version: 0.1.0,
+    typing: checked,
+    entry_scene: "scenes/Main.scene.hor",
+    actions: [move_x, move_y, jump],
+}

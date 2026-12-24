@@ -787,6 +787,16 @@ fn textures_are_cooked_on_their_own_too() {
     let white = TextureSource::Orm { occlusion: none.clone(), roughness: none.clone(), metallic: none };
     let ticket = service.request_texture(white, TextureKind::Data);
     assert_eq!(wait("white", || ended(service.texture_state(ticket))).unwrap().load().unwrap().mips[9], [255; 4]);
+    let mut heights = |orm: &AssetPath, height: &AssetPath| {
+        let ticket = service.request_texture(
+            TextureSource::Heights { orm: orm.clone(), height: height.clone() },
+            TextureKind::Data,
+        );
+        wait("the heights", || ended(service.texture_state(ticket))).unwrap().load().unwrap().mips[0][..4].to_vec()
+    };
+    let metal = AssetPath::new("metal.png");
+    assert_eq!(heights(&rough, &metal), [50, 0, 0, 80], "the red of the second is the alpha");
+    assert_eq!(heights(&AssetPath::new(""), &metal), [255, 255, 0, 80], "nothing says that it is metal");
     // The other kind of ticket is not mixed up with it.
     assert!(service.state(ticket).is_none());
 }

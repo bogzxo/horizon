@@ -35,6 +35,8 @@ pub mod pass;
 pub mod post;
 pub mod probe;
 pub mod raster;
+#[cfg(target_arch = "wasm32")]
+mod rehearsal;
 mod renderer;
 pub mod resources;
 mod seam;
@@ -46,5 +48,7 @@ pub mod view;
 pub mod wind;
 
 pub use api::*;
+#[cfg(target_arch = "wasm32")]
+pub use rehearsal::Rehearsal;
 pub use renderer::{BeforeStep, HeldStill, Render3D};
 pub use seam::{Caps3D, GpuLayer, GpuLayers, HardwareRaster, SoftwareRaster};

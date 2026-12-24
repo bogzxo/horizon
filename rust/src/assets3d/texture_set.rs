@@ -10,7 +10,7 @@ use web_time::Instant;
 
 use super::service::locked;
 use super::texture::SIZES;
-use super::{CookFailure, CookId, TextureFile, TextureKind};
+use super::{CookFailure, CookId, Mender, TextureFile, TextureKind};
 use crate::core::threading::{WorkItem, WorkScheduler};
 use crate::render3d::api::{CookedTexture, TEXTURE_ARRAYS};
 use crate::render3d::material::textures::grown;
@@ -65,6 +65,8 @@ struct Entry {
     /// Where it is going to be.
     coming: Option<Place>,
     failure: Option<CookFailure>,
+    /// One that is painted has no file, and this is how it looks now.
+    painted: Option<Arc<CookedTexture>>,
     /// Texels each way that were asked for since the last [`TextureSet::settle`].
     seen: f32,
     /// When it last needed the size it has.
@@ -164,6 +166,8 @@ pub struct TextureSet {
     /// Four sizes of colours, then the same four of plain numbers and of normals.
     arrays: [Layers; TEXTURE_ARRAYS],
     waiting: VecDeque<CookId>,
+    /// Those from [`paint`](Self::paint) that have to go to the renderer.
+    repainted: Vec<CookId>,
     loading: Vec<Loading>,
     /// Freed layers, and the frame in which they were.
     freed: VecDeque<(u64, Place)>,
@@ -182,6 +186,7 @@ impl TextureSet {
             entries: HashMap::new(),
             arrays: Default::default(),
             waiting: VecDeque::new(),
+            repainted: vec![],
             loading: vec![],
             freed: VecDeque::new(),
             frame: 0,
@@ -231,6 +236,7 @@ impl TextureSet {
             place: None,
             coming: Some(place),
             failure: None,
+            painted: None,
             seen: 0.0,
             needed: Instant::now(),
             version: self.version,
@@ -239,6 +245,39 @@ impl TextureSet {
         self.waiting.push_back(texture.id);
         self.load_next();
         Ok(())
+    }
+
+    /// Shows a picture that lies in memory, in the format of this set. The first time it takes a layer and counts as
+    /// one user. After that it goes to the same layer again, so that the materials stay as they are. `false` without room.
+    pub fn paint(&mut self, id: CookId, kind: TextureKind, picture: CookedTexture) -> bool {
+        if !self.entries.contains_key(&id) {
+            let size = SIZES.iter().position(|size| *size == picture.size);
+            let Some((size, place)) = size.and_then(|size| Some((size, self.reserve(kind, size)?))) else {
+                return false;
+            };
+            let name = "a painted picture".into();
+            let file = TextureFile { id, name, file: Default::default(), size: picture.size, kind, mender: Mender::default() };
+            let entry = Entry {
+                file,
+                most: size,
+                users: 1,
+                place: None,
+                coming: Some(place),
+                failure: None,
+                painted: None,
+                seen: 0.0,
+                needed: Instant::now(),
+                version: self.version,
+            };
+            self.entries.insert(id, entry);
+        }
+        if let Some(entry) = self.entries.get_mut(&id) {
+            entry.painted = Some(Arc::new(picture));
+        }
+        if !self.repainted.contains(&id) {
+            self.repainted.push(id);
+        }
+        true
     }
 
     /// Takes one user away. The layer of a texture without users is free after one whole frame, because the
@@ -340,6 +379,15 @@ impl TextureSet {
             }
             false
         });
+        for id in self.repainted.drain(..) {
+            let Some(entry) = entries.get_mut(&id) else { continue };
+            if let Some(place) = entry.coming.take() {
+                (entry.place, entry.version, changed) = (Some(place), version, true);
+            }
+            if let (Some(place), Some(picture)) = (entry.place, &entry.painted) {
+                into.push((place.0, picture.clone()));
+            }
+        }
         if changed {
             self.version = version;
         }
@@ -358,6 +406,13 @@ impl TextureSet {
         for id in ids {
             let Some(entry) = self.entries.get_mut(&id) else { continue };
             (entry.failure, entry.version) = (None, self.version);
+            if entry.painted.is_some() {
+                entry.coming = entry.coming.or(entry.place.take());
+                if !self.repainted.contains(&id) {
+                    self.repainted.push(id);
+                }
+                continue;
+            }
             match (entry.place.take(), entry.coming) {
                 // What is on its way arrives all the same.
                 (old, Some(_)) => self.freed.extend(old.map(|place| (self.frame, place))),
@@ -417,7 +472,7 @@ impl TextureSet {
         for (id, entry) in &mut self.entries {
             let wanted = fits(std::mem::take(&mut entry.seen) / coarser, entry.most);
             on_the_way += usize::from(entry.coming.is_some());
-            let Some(place) = entry.place else { continue };
+            let Some(place) = entry.place.filter(|_| entry.painted.is_none()) else { continue };
             if wanted >= place.size() {
                 entry.needed = now;
             }

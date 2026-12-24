@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <link rel="icon" href="data:,">
+  <title>Horizon Game</title>
+  <style>
+    html, body { margin: 0; width: 100%; height: 100%; overflow: hidden; background: #0d1118; color: #e6eefc; font-family: system-ui, sans-serif; }
+    /* The engine writes the size the canvas has at the start into its style, but it has to go on following the window. */
+    canvas { display: block; width: 100% !important; height: 100% !important; outline: none; touch-action: none; user-select: none; }
+    #message { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; padding: 24px; text-align: center; }
+    #message p { margin: 0; max-width: 60ch; line-height: 1.5; }
+    #detail { color: #adc0dc; }
+    #detail:empty { display: none; }
+    #again { padding: 10px 22px; border: 1px solid #3a4a66; border-radius: 6px; background: #1a2333; color: inherit; font: inherit; cursor: pointer; }
+    #again:hover { background: #243149; }
+    #again:focus-visible { outline: 2px solid #7fb2ff; outline-offset: 2px; }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <canvas id="horizon-canvas" tabindex="0"></canvas>
+  <main id="message" role="status">
+    <p id="title">Loading…</p>
+    <p id="detail"></p>
+    <button id="again" type="button" hidden>Play again</button>
+  </main>
+  <script type="module">
+    const canvas = document.getElementById("horizon-canvas");
+    const message = document.getElementById("message");
+    const page = document.documentElement;
+    page.dataset.game = "loading";
+
+    const again = document.getElementById("again");
+    again.addEventListener("click", () => location.reload());
+
+    function stop(title, detail, state = "failed") {
+      if (page.dataset.game === "failed" || page.dataset.game === "ended") return;
+      page.dataset.game = state;
+      document.exitPointerLock?.();
+      canvas.hidden = true;
+      message.hidden = false;
+      message.setAttribute("role", "alert");
+      document.getElementById("title").textContent = title;
+      document.getElementById("detail").textContent = detail;
+    }
+    const why = (error) => String(error?.message ?? error);
+    const broke = (error) => { console.error(error); stop("The game had to stop.", why(error)); };
+    window.addEventListener("error", (event) => { if (event.error) broke(event.error); });
+    window.addEventListener("unhandledrejection", (event) => broke(event.reason));
+    canvas.addEventListener("contextmenu", (event) => event.preventDefault());
+
+    // Whoever plays doesn't have to know which part of the page has the focus. A key that lands beside the canvas goes to
+    // the game all the same, and the canvas has the focus from then on. Only what is typed into a field of the page stays
+    // there. The engine keeps the keys from scrolling the page, and lets go of all of them when the canvas loses the
+    // focus, as it does when the window loses it.
+    const running = () => page.dataset.game === "running";
+    const isField = (element) => element instanceof HTMLElement && (element.isContentEditable || element.matches("input, textarea, select"));
+    function focused() {
+      let element = document.activeElement;
+      while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
+      return element;
+    }
+    function play(event) {
+      if (running() && (event?.target === canvas || !isField(focused()))) canvas.focus({ preventScroll: true });
+    }
+    function toTheGame(event) {
+      if (!running() || event.target === canvas || isField(event.composedPath()[0])) return;
+      play();
+      if (!canvas.dispatchEvent(new KeyboardEvent(event.type, event))) event.preventDefault();
+    }
+    window.addEventListener("keydown", toTheGame);
+    window.addEventListener("keyup", toTheGame);
+    window.addEventListener("click", play);
+    window.addEventListener("focus", play);
+    canvas.addEventListener("pointerdown", play);
+
+    async function begin() {
+      if (location.protocol === "file:") {
+        return stop("This game has to come from a web server.", "A browser doesn't let a page opened from a folder load the rest of its files.");
+      }
+      if (!window.isSecureContext) {
+        return stop("This game has to come over HTTPS.", "Browsers draw with the graphics card only on pages with a secure address, or on localhost.");
+      }
+      if (!navigator.gpu || !(await navigator.gpu.requestAdapter())) {
+        return stop("This browser can't show the game.", "It needs WebGPU, which newer versions of Edge, Chrome, Safari and Firefox have. The driver of the graphics card may be too old for it as well.");
+      }
+      let game;
+      try {
+        game = await import("./horizon-page.js");
+        await game.default();
+        await game.start();
+      } catch (error) {
+        console.error(error);
+        return stop("The game can't start.", why(error));
+      }
+      message.hidden = true;
+      page.dataset.game = "running";
+      play();
+      const watch = setInterval(() => {
+        if (!running()) return clearInterval(watch);
+        const why = game.ended();
+        if (why === undefined) return;
+        if (why) stop("The game had to stop.", why);
+        else stop("The game is over.", "", "ended");
+        again.hidden = false;
+        again.focus();
+      }, 500);
+    }
+    begin();
+  </script>
+</body>
+</html>

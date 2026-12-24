@@ -1,0 +1,22 @@
+namespace Keys;
+
+/// Work for another thread. A page has none and does it all the same.
+thread func double(value: int): int => value * 2;
+
+/// Prints a line whenever the game hears something else than the tick before, and now and then that it goes on.
+behaviour Listener() {
+    var ticks: int = 0;
+    var before: text = "";
+
+    on ready {
+        print($"task {await double(21)}\n");
+    }
+
+    on fixed_tick(dt) {
+        this.ticks += 1;
+        let now = $"x {input.axis(move_x)} y {input.axis(move_y)} jump {input.held(jump)}";
+        if (now != this.before) print($"tick {this.ticks} {now}\n");
+        this.before = now;
+        if (this.ticks % 20 == 0) print($"at {this.ticks}\n");
+    }
+}

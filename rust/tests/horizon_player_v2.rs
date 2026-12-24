@@ -152,3 +152,53 @@ fn a_headless_game_waits_for_the_ground_to_stand_on() {
     assert!(said.contains("ran 200 headless ticks"), "{said}");
     let _ = fs::remove_dir_all(root);
 }
+
+/// A menu goes to a level and the level goes back, each with its own world, ticks and gravity.
+#[cfg(feature = "scripting")]
+#[test]
+fn a_script_goes_from_scene_to_scene() {
+    let root = project("scenes");
+    fs::create_dir_all(root.join("scripts")).unwrap();
+    fs::write(root.join("project.hor"), "project { name: \"Scenes\" }").unwrap();
+    fs::write(root.join("scenes/menu.scene.hor"), "scene 2d\nentity Menu { Menu menu {} }\n").unwrap();
+    let level = "scene 2d\nsettings { tick_rate: 120 }\nentity Hero { Level level {} }\nentity Rock {}\n";
+    fs::write(root.join("scenes/level.scene.hor"), level).unwrap();
+    let script = r#"
+var visits = 0;
+behaviour Menu {
+    var ticks: int = 0;
+    on ready { visits += 1; println($"menu {visits}"); }
+    on fixed_tick(dt) {
+        this.ticks += 1;
+        if visits == 2 { quit(); }
+        else if this.ticks == 3 { change_scene(scenes.level); println("asked"); }
+        else if this.ticks > 3 { println("one tick too many"); }
+    }
+    on destroy { println("menu gone"); }
+    on quit { println($"bye after {visits}"); }
+}
+behaviour Level {
+    var ticks: int = 0;
+    on fixed_tick(dt) {
+        this.ticks += 1;
+        if this.ticks == 1 { println($"level in steps of {dt < 0.01}"); }
+        if this.ticks == 2 { change_scene(scenes.menu, fade: 0s); }
+    }
+    on destroy { println("level gone"); }
+    on quit { println("the level has nothing to say"); }
+}
+"#;
+    fs::write(root.join("scripts/Game.hor"), script).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_horizon-player"))
+        .arg("--project")
+        .arg(&root)
+        .args(["--scene", "scenes/menu.scene.hor", "--headless-ticks", "400"])
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}\n{}", String::from_utf8_lossy(&output.stderr));
+    let said: Vec<&str> = stdout.lines().filter(|line| !line.starts_with("scripts:") && !line.starts_with("loaded")).collect();
+    let wanted = ["menu 1", "asked", "menu gone", "level in steps of true", "level gone", "menu 2", "bye after 2"];
+    assert_eq!(said, wanted, "{stdout}");
+    let _ = fs::remove_dir_all(root);
+}

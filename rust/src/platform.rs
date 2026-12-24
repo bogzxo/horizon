@@ -363,8 +363,8 @@ pub struct Presenter {
     #[cfg(feature = "nanite")]
     scene3d: Option<crate::scene3d::SceneRenderer3D>,
     /// On its way, for a scene that waits for it.
-    #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
-    making3d: Option<std::thread::JoinHandle<crate::scene3d::SceneRenderer3D>>,
+    #[cfg(feature = "nanite")]
+    making3d: Option<crate::scene3d::Making3D>,
 }
 // Same extent and format as the surface. Sampling and writing an sRGB pair
 // decodes and encodes once each. No alpha blending or second UI/effects pass.
@@ -593,7 +593,7 @@ impl Presenter {
             pipeline,
             #[cfg(feature = "nanite")]
             scene3d: None,
-            #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+            #[cfg(feature = "nanite")]
             making3d: None,
         };
         presenter.reconfigure();
@@ -967,7 +967,7 @@ impl Presenter {
         if self.scene3d.as_ref().is_some_and(|scene| scene.wants_frame()) {
             engine.scenes.commands.request_redraw();
         }
-        #[cfg(all(feature = "nanite", not(target_arch = "wasm32")))]
+        #[cfg(feature = "nanite")]
         if self.making3d.is_some() {
             engine.scenes.commands.request_redraw_after(Duration::from_millis(50));
         }
@@ -1158,14 +1158,7 @@ impl Presenter {
         if let Some(world) = &frame.world3d {
             let gpu = &self.gpu;
             if self.scene3d.is_none() {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    self.scene3d = crate::scene3d::SceneRenderer3D::ready(gpu, world, &mut self.making3d);
-                }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    self.scene3d = Some(crate::scene3d::SceneRenderer3D::on(gpu));
-                }
+                self.scene3d = crate::scene3d::SceneRenderer3D::ready(gpu, world, &mut self.making3d);
             }
             if let Some(scene) = &mut self.scene3d {
                 let mut encoder = gpu.encoder("Horizon 3D");
@@ -1534,6 +1527,16 @@ pub(crate) fn apply_window_commands(
         window.set_ime_cursor_area(at, size);
     }
     if let Some(grab) = c.grab.take() {
+        #[cfg(target_arch = "wasm32")]
+        let grabbed = {
+            if grab {
+                web::lock_pointer(window);
+            } else {
+                let _ = window.set_cursor_grab(CursorGrabMode::None);
+            }
+            false
+        };
+        #[cfg(not(target_arch = "wasm32"))]
         let grabbed = if grab {
             window
                 .set_cursor_grab(CursorGrabMode::Locked)
@@ -1543,7 +1546,21 @@ pub(crate) fn apply_window_commands(
             let _ = window.set_cursor_grab(CursorGrabMode::None);
             false
         };
-        window.set_cursor_visible(!grabbed);
+        if cfg!(not(target_arch = "wasm32")) {
+            window.set_cursor_visible(!grabbed);
+            c.has_pointer = grabbed;
+        }
+    }
+    // A browser gives the mouse later or not at all, and takes it back without asking.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let locked = web_sys::window()
+            .and_then(|page| page.document())
+            .is_some_and(|document| document.pointer_lock_element().is_some());
+        if locked != c.has_pointer {
+            window.set_cursor_visible(!locked);
+            c.has_pointer = locked;
+        }
     }
     if let Some(text) = c.copy.take() {
         clipboard.set_text(text);
@@ -3312,6 +3329,20 @@ mod web {
         fn write_text(text: &str) -> Result<js_sys::Promise, JsValue>;
         #[wasm_bindgen(js_namespace = ["navigator", "clipboard"], js_name = readText, catch)]
         fn read_text() -> Result<js_sys::Promise, JsValue>;
+    }
+
+    /// Asks the browser for the mouse. It says no without a click or a key just before, for example when a level begins by
+    /// itself. The next click asks again, so that isn't an error of the page, as it would be with winit's own way.
+    pub(super) fn lock_pointer(window: &Window) {
+        let Some(canvas) = window.canvas() else { return };
+        let ask = js_sys::Reflect::get(&canvas, &"requestPointerLock".into());
+        let Some(ask) = ask.ok().and_then(|ask| ask.dyn_into::<js_sys::Function>().ok()) else { return };
+        // Older browsers give no promise.
+        if let Ok(answer) = ask.call0(&canvas).and_then(|answer| answer.dyn_into::<js_sys::Promise>()) {
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ = wasm_bindgen_futures::JsFuture::from(answer).await;
+            });
+        }
     }
 
     /// Writes text to the clipboard. Unavailable outside a secure context or

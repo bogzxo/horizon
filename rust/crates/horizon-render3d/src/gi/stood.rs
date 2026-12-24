@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use horizon_nanite::MeshAsset;
-use horizon_nanite::gpu::{GpuInstance, INSTANCE_VISIBLE};
+use horizon_nanite::gpu::{CLASS_GROUND, GpuInstance, GpuMaterial, INSTANCE_VISIBLE};
 
 use super::keep::{mesh_name, mixed};
 use super::sight::{Ball, SMALLEST};
@@ -67,9 +67,9 @@ impl Thing {
         let first = instance.material_base as usize;
         let mut clear = true;
         for at in world.instance_materials.iter().skip(first).take(shape.materials.max(1) as usize) {
-            if let Some(material) = world.materials.get(*at as usize) {
-                look = mixed(look, bytemuck::bytes_of(material));
-                clear &= is_glass(material);
+            for material in with_layers(world, *at) {
+                look = mixed(look, bytemuck::bytes_of(&material));
+                clear &= is_glass(&material);
             }
         }
         let radius = shape.ball.radius * largest(&rows, scale);
@@ -82,6 +82,17 @@ impl Thing {
         }
         Self { ball: Some(Ball { center: place(shape.ball.center), radius }), look }
     }
+}
+
+/// A material, and those of its layers if it is ground. That one has their numbers, which are taken out.
+fn with_layers(world: &RenderWorld3D, at: u32) -> impl Iterator<Item = GpuMaterial> + '_ {
+    let mut material = world.materials.get(at as usize).copied();
+    let mut layers = [-1.0; 4];
+    if let Some(ground) = material.as_mut().filter(|material| material.shader_class == CLASS_GROUND) {
+        layers = std::mem::replace(&mut ground.reserved, [0.0; 4]);
+    }
+    let layers = layers.into_iter().filter(|layer| *layer >= 0.0);
+    material.into_iter().chain(layers.filter_map(|layer| world.materials.get(layer as usize).copied()))
 }
 
 /// No vector gets longer than this in a matrix, also in one that shears. For one without shear it is its largest scale.
@@ -140,15 +151,22 @@ impl Stood {
             let shape = &shapes[instance.mesh as usize];
             let first = instance.material_base as usize;
             let slots = world.instance_materials.iter().skip(first).take(shape.materials.max(1) as usize);
-            let materials: Vec<_> = slots.filter_map(|at| world.materials.get(*at as usize)).collect();
-            let clear = materials.iter().all(|material| is_glass(material));
+            let materials: Vec<_> = slots.flat_map(|at| with_layers(world, *at)).collect();
+            let clear = materials.iter().all(is_glass);
             let mut colors = [0.0; 2];
             if !clear {
                 let sum = |numbers: &mut dyn Iterator<Item = f32>| {
                     (1..).zip(numbers).map(|(at, number)| number * (0.5 + (at as f32 * 0.618_034).fract())).sum::<f32>()
                 };
+                // Where the mask of a ground lies, and how hard its edges are.
+                let mask = |material: &GpuMaterial| {
+                    let [across, along] = material.uv_scale;
+                    let mask = [material.clearcoat, material.clearcoat_roughness, material.metallic, across, along];
+                    (material.shader_class == CLASS_GROUND).then_some(mask).into_iter().flatten()
+                };
                 colors = [
-                    sum(&mut materials.iter().flat_map(|material| material.base_color.into_iter().chain(material.reserved))),
+                    sum(&mut (materials.iter())
+                        .flat_map(|material| material.base_color.into_iter().chain(material.reserved).chain(mask(material)))),
                     sum(&mut materials.iter().flat_map(|material| material.emissive)),
                 ];
             }
@@ -308,8 +326,6 @@ fn together(balls: Vec<Ball>, most: usize) -> Vec<Ball> {
 
 #[cfg(test)]
 mod tests {
-    use horizon_nanite::gpu::GpuMaterial;
-
     use super::*;
 
     fn thing(x: f32) -> GpuInstance {
@@ -319,6 +335,33 @@ mod tests {
     fn ball(x: f32) -> Ball {
         Ball { center: Vec3::new(x + 2.0, 0.0, 0.0), radius: 1.0 }
     }
+    #[test]
+    fn ground_is_the_same_whatever_numbers_its_layers_have() {
+        let (mut world, shapes, _) = stage();
+        let colored = |red: f32| GpuMaterial { base_color: [red, 0.0, 0.0, 1.0], ..Default::default() };
+        let ground = |base: f32, red: f32, size: f32| GpuMaterial {
+            shader_class: CLASS_GROUND,
+            uv_scale: [size; 2],
+            reserved: [base, red, -1.0, -1.0],
+            ..Default::default()
+        };
+        let mut looks = |ground: GpuMaterial, others: [GpuMaterial; 3]| {
+            world.materials = vec![ground];
+            world.materials.extend(others);
+            let whole = Thing::of(&world.instances[0], &world, &shapes).look;
+            (all(&world, &shapes)[0].colors, whole)
+        };
+        let first = looks(ground(1.0, 2.0, 0.1), [colored(0.1), colored(0.2), colored(0.3)]);
+        assert_eq!(first, looks(ground(3.0, 1.0, 0.1), [colored(0.2), colored(0.7), colored(0.1)]));
+        for other in [
+            looks(ground(1.0, 2.0, 0.2), [colored(0.1), colored(0.2), colored(0.3)]),
+            looks(ground(1.0, 2.0, 0.1), [colored(0.1), colored(0.4), colored(0.3)]),
+            looks(ground(2.0, 1.0, 0.1), [colored(0.1), colored(0.2), colored(0.3)]),
+        ] {
+            assert!(other.0 != first.0 && other.1 != first.1, "another mask, another colour, another order");
+        }
+    }
+
     fn stage() -> (RenderWorld3D, [Shape; 1], Stood) {
         let mut world = RenderWorld3D::default();
         world.instances = [0.0, 10.0, 20.0].map(thing).to_vec();

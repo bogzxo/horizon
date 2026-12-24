@@ -21,6 +21,8 @@ pub struct LocalBridge {
     time_travel: Option<TimeTravelHandler>,
     debugger: Option<Debugger>,
     authoring: Option<authoring::Authoring>,
+    /// The scene the editor knows the game is in.
+    scene: Option<String>,
     #[cfg(feature = "audio")]
     unmute: Option<(Arc<horizon_audio::AudioMixer>, f32)>,
 }
@@ -32,6 +34,7 @@ impl LocalBridge {
             time_travel: None,
             debugger: None,
             authoring: None,
+            scene: None,
             #[cfg(feature = "audio")]
             unmute: None,
         }
@@ -83,12 +86,7 @@ impl LocalBridge {
         StateMessage {
             paused: engine.scenes.paused,
             time_scale: engine.time_scale,
-            scene_name: engine
-                .scenes
-                .layers
-                .last()
-                .map_or("", |l| l.scene.name())
-                .to_owned(),
+            scene_name: scene_name(engine).to_owned(),
             muted,
             scene_generation: Some(engine.scenes.generation as i64),
             agent_command_count: None,
@@ -97,6 +95,13 @@ impl LocalBridge {
     fn pump(&mut self, engine: &mut GameEngine) -> Result<(), bridge::BridgeMessageError> {
         if let Some(authoring) = &mut self.authoring {
             authoring.observe(engine);
+        }
+        // Going to another scene is the game's own doing, so nobody asks for it.
+        if !engine.scenes.layers.is_empty()
+            && self.scene.as_deref() != Some(scene_name(engine))
+            && self.scene.replace(scene_name(engine).to_owned()).is_some()
+        {
+            self.link.send(&Msg::State(self.state(engine)))?;
         }
         self.answer(engine)?;
         self.debug(engine, None)
@@ -169,7 +174,12 @@ impl LocalBridge {
                             engine.time_scale = scale;
                         }
                     }
-                    Control::Stop => engine.exit(),
+                    // Like the button of the window, so a game that has something left to do may do it first.
+                    Control::Stop => {
+                        if engine.close_requested() {
+                            engine.exit();
+                        }
+                    }
                     #[cfg(feature = "audio")]
                     Control::Mute => {
                         let mute = value
@@ -250,6 +260,17 @@ impl LocalBridge {
             m.set_master_volume(volume);
         }
     }
+}
+/// The path of the scene on screen where it is from a file.
+fn scene_name(engine: &GameEngine) -> &str {
+    let Some(layer) = engine.scenes.layers.last() else {
+        return "";
+    };
+    #[cfg(feature = "assets")]
+    if let Some(assets) = crate::assets2d::SceneAssets::of(&layer.world) {
+        return assets.name();
+    }
+    layer.scene.name()
 }
 impl Drop for LocalBridge {
     fn drop(&mut self) {

@@ -1,6 +1,8 @@
 #[cfg(windows)]
 #[path = "horizon_player/output.rs"]
 mod output;
+#[path = "horizon_player/game.rs"]
+mod game;
 
 use std::{
     cell::{Cell, RefCell},
@@ -13,13 +15,11 @@ use std::{
 
 use horizon::{
     EngineConfig, GameEngine, LocalBridge,
-    assets2d::{Assets2D, Registry, SceneAssets, SceneSpec, project_layers, standard_snapshot_codecs},
+    assets2d::{SceneAssets, standard_snapshot_codecs},
     bridge::{self, BridgeMessage, HelloMessage},
-    content::{ContentStore, DiskSource},
-    core::Color,
-    hidl::Value,
+    content::DiskSource,
     scene::{World, WorldSnapshot},
-    scene2d::{Scene2D, Scene2DApp, Scene2DContext},
+    scene2d::Scene2D,
 };
 
 #[cfg(feature = "scripting")]
@@ -27,14 +27,19 @@ use horizon::{
     camera::{ActiveCamera2D, Camera2D},
     core::Rect,
     gameplay::{
-        DirFiles, FieldOverride, GameplayHost, InputBinder, Pack, ProjectFiles, ReplayChange,
-        ScriptFault, ScriptProject, ScriptSource, ScriptTier, TickInput, TimeTravelStatus,
-        TrailPose, Went, build_native_image_for, native_entry, native_image, parse_manifest_actions,
+        DirFiles, FieldOverride, GameplayHost, Pack, ProjectFiles, ReplayChange, ScriptProject, ScriptSource,
+        ScriptTier, TickInput, TimeTravelStatus, TrailPose, build_native_image_for, native_entry, native_image,
+        parse_manifest_actions,
     },
     glam::{Affine2, Vec2},
+    hidl::Value,
     scene::EntityId,
     scene2d::{EditorCamera2D, Pick, Pick2D},
 };
+
+#[cfg(feature = "scripting")]
+use game::entry_scene_from_manifest;
+use game::{Files, Game, Player, Progress};
 
 const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--pack FILE.hpak] [--bridge ENDPOINT] [--headless-ticks N] [--verify-replay N] [--vm | --no-aot] [--wait-for-debugger] [--emit-hni FILE]\n  --vm, --no-aot  run the scripts on the bytecode VM, not from the game's NativeAOT image\n  --wait-for-debugger  with --bridge, let no tick begin before a debugger said where to stop, for up to 10 s\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni";
 
@@ -220,27 +225,28 @@ fn unpack_again(pack: &std::path::Path, folder: &std::path::Path, file: &std::pa
     done.is_ok()
 }
 
-/// Extracts `entry_scene: "..."` from a `project.hor` manifest if present.
 #[cfg(feature = "scripting")]
-fn entry_scene_from_manifest(files: &dyn ProjectFiles) -> Option<String> {
-    let bytes = files.read("project.hor").ok()?;
-    let text = String::from_utf8(bytes).ok()?;
-    for line in text.lines() {
+fn manifest_name(source: &str) -> Option<String> {
+    for line in source.lines() {
         let trimmed = line.trim();
-        let Some(rest) = trimmed.strip_prefix("entry_scene") else {
-            continue;
-        };
-        let Some(rest) = rest.trim_start().strip_prefix(':') else {
-            continue;
-        };
-        let value = rest.trim().trim_end_matches(',').trim();
-        let unquoted = value.strip_prefix('"').and_then(|s| s.strip_suffix('"'))?;
-        if !unquoted.is_empty() {
-            return Some(unquoted.to_owned());
+        if let Some(rest) = trimmed.strip_prefix("name:") {
+            let val = rest.trim().trim_end_matches(',').trim();
+            let unquoted = val
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or(val)
+                .trim();
+            if !unquoted.is_empty() {
+                return Some(unquoted.to_owned());
+            }
         }
     }
     None
 }
+
+/// How long a game waits for the debugger it was started for.
+#[cfg(feature = "scripting")]
+const DEBUGGER_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
 
 #[cfg(feature = "scripting")]
 fn status_json(status: &TimeTravelStatus) -> bridge::json::Value {
@@ -607,229 +613,8 @@ fn handle_time_travel(
     }
 }
 
-fn manifest_name(source: &str) -> Option<String> {
-    for line in source.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("name:") {
-            let val = rest.trim().trim_end_matches(',').trim();
-            let unquoted = val
-                .strip_prefix('"')
-                .and_then(|s| s.strip_suffix('"'))
-                .unwrap_or(val)
-                .trim();
-            if !unquoted.is_empty() {
-                return Some(unquoted.to_owned());
-            }
-        }
-    }
-    None
-}
-
-fn clean_window_title(project_name: Option<&str>, scene_name: &str) -> String {
-    fn strip_verbatim(s: &str) -> &str {
-        s.strip_prefix(r"\\?\").unwrap_or(s).trim()
-    }
-    if let Some(name) = project_name.map(strip_verbatim).filter(|s| !s.is_empty()) {
-        return name.to_owned();
-    }
-    let scene = strip_verbatim(scene_name);
-    if !scene.is_empty() {
-        return scene.to_owned();
-    }
-    "Horizon Player".to_owned()
-}
-
-/// How long a game waits for the debugger it was started for.
-#[cfg(feature = "scripting")]
-const DEBUGGER_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
-
-struct Player {
-    title: String,
-    assets: SceneAssets,
-    scene: Arc<SceneSpec>,
-    /// For a game without scripts, whose host has one of its own.
-    registry: Registry,
-    #[cfg(feature = "scripting")]
-    gameplay: Option<Rc<RefCell<GameplayHost>>>,
-    #[cfg(feature = "scripting")]
-    input_binder: Option<InputBinder>,
-    #[cfg(feature = "scripting")]
-    last_fault: Rc<RefCell<Option<ScriptFault>>>,
-    /// Whether the scripts have the mouse locked. It is free while one of them is stopped.
-    #[cfg(feature = "scripting")]
-    has_mouse: bool,
-    /// Whether the scripts did the half of a tick that comes before the world's step.
-    #[cfg(feature = "scripting")]
-    mid_tick: bool,
-    result: Rc<RefCell<Result<(), String>>>,
-    fixed_ticks: Rc<Cell<u32>>,
-}
-
-#[cfg(feature = "scripting")]
-impl Player {
-    fn fault(&self, fault: ScriptFault) {
-        eprintln!("horizon-player: script fault: {fault}");
-        *self.last_fault.borrow_mut() = Some(fault);
-    }
-
-    /// Goes on with the tick a debugger stopped in. Returns whether a new one may begin.
-    fn go_on(&mut self, host: &mut GameplayHost, ctx: &mut Scene2DContext<'_>) -> bool {
-        let went = host.go_on(ctx.world);
-        if self.has_mouse && !host.is_stopped() {
-            ctx.commands.grab_pointer(true);
-        }
-        match went {
-            Ok(Went::Stopped) => self.hold(ctx),
-            Ok(Went::ToWorld) => {
-                self.mid_tick = true;
-                self.fixed_ticks.set(self.fixed_ticks.get().saturating_add(1));
-            }
-            Ok(Went::ToEnd) => {
-                self.tick_done(host, ctx);
-                return true;
-            }
-            Err(fault) => self.fault(fault),
-        }
-        false
-    }
-
-    /// A debugger stopped a script. The player draws on and answers it, and nothing in the game moves.
-    fn hold(&self, ctx: &mut Scene2DContext<'_>) {
-        ctx.commands.hold_step();
-        if self.has_mouse {
-            ctx.commands.grab_pointer(false);
-        }
-    }
-
-    fn tick_done(&mut self, host: &mut GameplayHost, ctx: &mut Scene2DContext<'_>) {
-        let printed = host.take_output();
-        if !printed.is_empty() {
-            print!("{printed}");
-        }
-        if host.take_quit() {
-            ctx.commands.exit();
-        }
-        #[cfg(feature = "nanite")]
-        {
-            if let Some(on) = host.take_mouse_capture() {
-                self.has_mouse = on;
-                ctx.commands.grab_pointer(on);
-            }
-            let look = host.pipeline3d();
-            let resources = &mut ctx.world.resources;
-            if resources.get::<horizon::gameplay::Pipeline3D>().copied().unwrap_or_default() != look {
-                resources.insert(look);
-            }
-            let sounds = host.take_sounds();
-            if !sounds.is_empty() {
-                let requests = ctx.world.resources.get_or_default::<horizon::sound3d::SoundRequests3D>();
-                for sound in sounds {
-                    if sound.play { requests.play(sound.entity) } else { requests.stop(sound.entity) }
-                }
-            }
-        }
-    }
-}
-
-impl Scene2DApp for Player {
-    fn init(&mut self, ctx: &mut Scene2DContext<'_>) {
-        if !self.title.is_empty() {
-            ctx.commands.set_title(self.title.clone());
-        }
-        ctx.world.resources.insert(self.assets.clone());
-        #[cfg(feature = "scripting")]
-        let host = self.gameplay.as_ref().map(|host| host.borrow());
-        #[cfg(feature = "scripting")]
-        let registry = host.as_ref().map_or(&self.registry, |host| host.registry());
-        #[cfg(not(feature = "scripting"))]
-        let registry = &self.registry;
-        let report = self.scene.apply_with(ctx.world, registry, Some(&self.assets));
-        #[cfg(feature = "gameplay")]
-        if let Some(Value::Vector(xy)) = setting(&self.scene, "gravity")
-            && let [x, y] = xy.as_slice()
-        {
-            ctx.world
-                .resources
-                .get_or_default::<horizon::physics2d::PhysicsWorld2D>()
-                .world
-                .set_gravity(horizon::glam::Vec2::new(*x, *y));
-        }
-        #[cfg(all(feature = "nanite", feature = "scripting"))]
-        horizon::gameplay::set_scene_gravity(ctx.world, &self.scene);
-        if !report.is_clean() {
-            let error = format!("scene application failed: {report:?}");
-            eprintln!("horizon-player: {error}");
-            *self.result.borrow_mut() = Err(error);
-            ctx.commands.exit();
-        }
-    }
-
-    fn update(&mut self, ctx: &mut Scene2DContext<'_>, _dt: f32) {
-        #[cfg(feature = "scripting")]
-        if let Some(binder) = &mut self.input_binder {
-            binder.observe(ctx.input);
-        }
-    }
-
-    fn fixed_update(&mut self, ctx: &mut Scene2DContext<'_>, dt: f32) {
-        #[cfg(feature = "scripting")]
-        if let Some(gameplay) = self.gameplay.clone() {
-            let mut host = gameplay.borrow_mut();
-            if host.awaits_debugger() {
-                return ctx.commands.hold_step();
-            }
-            if host.is_stopped() && !self.go_on(&mut host, ctx) {
-                return;
-            }
-            if host.time_travel_status().paused || host.fault().is_some() {
-                return;
-            }
-            let input = match &mut self.input_binder {
-                Some(binder) => binder.take_tick_input_for(ctx.input, dt),
-                None => TickInput::default(),
-            };
-            if let Err(fault) = host.begin_tick(ctx.world, &input) {
-                return self.fault(fault);
-            }
-            if let Err(fault) = host.fixed_tick(ctx.world, dt, &input) {
-                return self.fault(fault);
-            }
-            if host.is_stopped() {
-                return self.hold(ctx);
-            }
-            self.mid_tick = true;
-        }
-        self.fixed_ticks
-            .set(self.fixed_ticks.get().saturating_add(1));
-    }
-
-    fn fixed_step_done(&mut self, ctx: &mut Scene2DContext<'_>, dt: f32) {
-        #[cfg(feature = "scripting")]
-        if let Some(gameplay) = self.gameplay.clone()
-            && std::mem::take(&mut self.mid_tick)
-        {
-            let mut host = gameplay.borrow_mut();
-            if let Err(fault) = host.end_tick(ctx.world, dt) {
-                self.fault(fault);
-            }
-            if host.is_stopped() {
-                return self.hold(ctx);
-            }
-            self.tick_done(&mut host, ctx);
-        }
-    }
-}
-
-fn setting<'a>(scene: &'a SceneSpec, name: &str) -> Option<&'a Value> {
-    scene
-        .properties
-        .iter()
-        .find(|(key, _)| key == name)
-        .map(|(_, value)| value)
-}
-
-/// Holds the game at its first moment until its models are there. Nothing collides with a model before that, and ticks
-/// without a window go by so quickly that a character would fall through the ground.
+/// Holds the game at the first moment of a scene until its models are there. Nothing collides with a model before that,
+/// and ticks without a window go by so quickly that a character would fall through the ground.
 #[cfg(feature = "nanite")]
 fn wait_for_models(engine: &mut GameEngine) {
     use std::time::{Duration, Instant};
@@ -949,9 +734,15 @@ struct Loaded {
     scope: SceneAssets,
     #[cfg(feature = "scripting")]
     gameplay: Option<Rc<RefCell<GameplayHost>>>,
-    result: Rc<RefCell<Result<(), String>>>,
-    fixed_ticks: Rc<Cell<u32>>,
+    progress: Progress,
     dt: f32,
+}
+
+/// The scene of a project folder, as a path in it.
+fn scene_in(project: &std::path::Path, scene: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let path = project.join(scene).canonicalize()?;
+    let relative = path.strip_prefix(project).map_err(|_| "scene path must be inside the project")?;
+    Ok(relative.to_str().ok_or("scene path must be UTF-8")?.replace('\\', "/"))
 }
 
 fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
@@ -962,28 +753,12 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
     #[cfg(feature = "scripting")]
     let wants_native = !options.vm && options.bridge.is_none();
     #[cfg(feature = "scripting")]
-    let (content_source, path, script_project, manifest_actions, pack_name, image): (
-        Arc<dyn horizon::content::ContentSource>,
-        String,
-        ScriptProject,
-        Vec<String>,
-        Option<String>,
-        Option<Vec<u8>>,
-    ) = if let Some(pack_path) = &options.pack {
+    let files = if let Some(pack_path) = &options.pack {
         let pack = open_pack(pack_path)?;
-        let path = options
-            .scene
-            .clone()
-            .or_else(|| pack.entry_scene())
-            .or_else(|| entry_scene_from_manifest(&pack))
-            .ok_or("pack does not specify an entry_scene (pass --scene)")?;
-        let actions = pack
-            .read("project.hor")
-            .ok()
-            .and_then(|b| String::from_utf8(b).ok())
-            .map(|t| parse_manifest_actions(&t))
-            .unwrap_or_default();
-        let scripts = ScriptProject::scan(&pack);
+        let mut files = Files::of_pack(&pack, options.scene.clone(), wants_native)?;
+        if options.headless_ticks.is_none() {
+            files.keep_saves();
+        }
         #[cfg(feature = "nanite")]
         {
             // Without a folder of the user's the game still starts, with its sky and lights.
@@ -991,86 +766,39 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
                 models = models_of(&pack, pack_path, &cache.join("games"))?;
             }
         }
-        let source = pack.source().content();
-        let name = pack.name();
-        let image = wants_native.then(|| native_image(&pack)).flatten();
-        (source, path, scripts, actions, name, image)
+        files
     } else {
-        let project = options
-            .project
-            .as_ref()
-            .ok_or("missing --project")?
-            .canonicalize()?;
+        let project = options.project.as_ref().ok_or("missing --project")?.canonicalize()?;
         let files = DirFiles(project.clone());
-        let path = if let Some(scene) = &options.scene {
-            let scene_path = project.join(scene).canonicalize()?;
-            let relative = scene_path
-                .strip_prefix(&project)
-                .map_err(|_| "scene path must be inside the project")?;
-            relative
-                .to_str()
-                .ok_or("scene path must be UTF-8")?
-                .replace('\\', "/")
-        } else {
-            entry_scene_from_manifest(&files)
-                .ok_or("missing --scene (and project.hor has no entry_scene)")?
+        let scene = match &options.scene {
+            Some(scene) => scene_in(&project, scene)?,
+            None => entry_scene_from_manifest(&files).ok_or("missing --scene (and project.hor has no entry_scene)")?,
         };
-        let manifest_text = files
-            .read("project.hor")
-            .ok()
-            .and_then(|b| String::from_utf8(b).ok());
-        let actions = manifest_text
-            .as_deref()
-            .map(parse_manifest_actions)
-            .unwrap_or_default();
-        let project_name = manifest_text.as_deref().and_then(manifest_name);
-        let scripts = ScriptProject::scan(&files);
-        let image = wants_native.then(|| native_image(&files)).flatten();
-        let source: Arc<dyn horizon::content::ContentSource> =
-            Arc::new(DiskSource::with_root(project));
-        (source, path, scripts, actions, project_name, image)
+        let manifest = files.read("project.hor").ok().and_then(|bytes| String::from_utf8(bytes).ok());
+        let mut scripts = ScriptProject::scan(&files);
+        // Trying a game doesn't write over what the published one has saved.
+        scripts.saves = options.headless_ticks.is_none().then(|| project.join(".hex/save.json"));
+        Files {
+            scene,
+            name: manifest.as_deref().and_then(manifest_name),
+            scripts,
+            actions: manifest.as_deref().map(parse_manifest_actions).unwrap_or_default(),
+            image: wants_native.then(|| native_image(&files)).flatten(),
+            source: Arc::new(DiskSource::with_root(project)),
+        }
     };
     #[cfg(not(feature = "scripting"))]
-    let (content_source, path, pack_name): (
-        Arc<dyn horizon::content::ContentSource>,
-        String,
-        Option<String>,
-    ) = {
-        let project = options
-            .project
-            .as_ref()
-            .ok_or("missing --project")?
-            .canonicalize()?;
-        let scene = options.scene.as_ref().ok_or("missing --scene")?;
-        let scene_path = project.join(scene).canonicalize()?;
-        let relative = scene_path
-            .strip_prefix(&project)
-            .map_err(|_| "scene path must be inside the project")?;
-        let path = relative
-            .to_str()
-            .ok_or("scene path must be UTF-8")?
-            .replace('\\', "/");
-        (Arc::new(DiskSource::with_root(project)), path, None)
+    let files = {
+        let project = options.project.as_ref().ok_or("missing --project")?.canonicalize()?;
+        let scene = scene_in(&project, options.scene.as_ref().ok_or("missing --scene")?)?;
+        Files { source: Arc::new(DiskSource::with_root(project)), scene, name: None }
     };
-
-    let mut registry = Registry::standard();
-    if let Ok(mut manifest) = content_source.open_read("project.hor") {
-        let mut text = String::new();
-        std::io::Read::read_to_string(&mut manifest, &mut text)?;
-        registry.set_layers(project_layers(&text));
-    }
-    let assets = Assets2D::new(Arc::new(ContentStore::new(content_source)));
-    let scope = SceneAssets::new(&assets, &path);
-    let scene = scope.scene_spec(&path)?;
+    let mut read = Game::read(files)?;
     #[cfg(feature = "scripting")]
-    let is_3d = script_project.is_3d;
+    let gameplay = read.scripts.clone();
     #[cfg(feature = "scripting")]
-    let gameplay = if !script_project.scripts.is_empty() {
-        let scripts_scope = Some(scope.clone());
-        let mut host = match &image {
-            Some(image) => GameplayHost::for_project_with_image(script_project, scripts_scope, image)?,
-            None => GameplayHost::for_project(script_project, scripts_scope)?,
-        };
+    if let Some(host) = &gameplay {
+        let mut host = host.borrow_mut();
         if let Some((why, image)) = host.rebuilt_image() {
             eprintln!("horizon-player: NativeAOT image made again: {why}");
             // A pack is as it was cooked, a project folder keeps the new one for the next start.
@@ -1091,31 +819,13 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
             // Nobody is there who could mend a script, so a player goes on playing.
             host.go_on_after_faults();
         }
-        Some(Rc::new(RefCell::new(host)))
-    } else {
-        None
-    };
-
-    let title = clean_window_title(pack_name.as_deref(), scene.name.as_str());
-    let mut config = EngineConfig::new(&title, 1280, 720);
-    if let Some(tick_rate) = setting(&scene, "tick_rate").and_then(Value::as_f64) {
-        if !(1.0..=1000.0).contains(&tick_rate) || tick_rate.fract() != 0.0 {
-            return Err("tick_rate must be an integer between 1 and 1000".into());
-        }
-        config.physics_hz = tick_rate as u32;
     }
-    if let Some(clear) = setting(&scene, "clear").and_then(Value::as_f64) {
-        if !(0.0..=16_777_215.0).contains(&clear) || clear.fract() != 0.0 {
-            return Err("clear must be an RGB color from 0x000000 to 0xffffff".into());
-        }
-        let clear = clear as u32;
-        config.clear_color = Color::rgb8((clear >> 16) as u8, (clear >> 8) as u8, clear as u8);
-    }
-    let dt = 1.0 / config.physics_hz as f32;
     if options.headless_ticks.is_some() {
-        config.max_catch_up = 1;
-        config.max_delta = dt.next_up();
+        read.config.max_catch_up = 1;
+        read.config.max_delta = (1.0 / read.config.physics_hz as f32).next_up();
     }
+    let (title, scope, config) = (read.title.clone(), read.assets.clone(), read.config.clone());
+    let dt = 1.0 / config.physics_hz as f32;
     let mut engine = GameEngine::new(config.clone());
     // Without it a 3D scene has its sky and lights and nothing else.
     #[cfg(feature = "nanite")]
@@ -1195,6 +905,7 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
             });
             local.with_time_travel(move |engine, op, args| {
                 let viewport = engine.viewport();
+                let dt = 1.0 / engine.config.physics_hz as f32;
                 let world = engine.scenes.world_mut().ok_or("no active scene")?;
                 let mut host = host_rc.borrow_mut();
                 let reply = handle_time_travel(&mut host, world, dt, viewport, op, args);
@@ -1206,44 +917,14 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         };
         engine.resources.insert(local);
     }
-    let result = Rc::new(RefCell::new(Ok(())));
-    let fixed_ticks = Rc::new(Cell::new(0));
-    #[cfg(feature = "scripting")]
-    let last_fault = Rc::new(RefCell::new(None));
-    let game = Scene2D::new(
-        Player {
-            title: title.clone(),
-            assets: scope.clone(),
-            scene: scene.clone(),
-            registry,
-            #[cfg(feature = "scripting")]
-            gameplay: gameplay.clone(),
-            #[cfg(feature = "scripting")]
-            input_binder: options
-                .headless_ticks
-                .is_none()
-                .then(|| InputBinder::new(manifest_actions))
-                .map(|binder| if is_3d { binder.in_3d() } else { binder }),
-            #[cfg(feature = "scripting")]
-            last_fault,
-            #[cfg(feature = "scripting")]
-            has_mouse: false,
-            #[cfg(feature = "scripting")]
-            mid_tick: false,
-            result: result.clone(),
-            fixed_ticks: fixed_ticks.clone(),
-        },
-        &config,
-    )
-    .with_render_extraction();
+    let (game, progress) = read.begin(options.headless_ticks.is_none());
     Ok(Loaded {
         engine,
         game,
         scope,
         #[cfg(feature = "scripting")]
         gameplay,
-        result,
-        fixed_ticks,
+        progress,
         dt,
     })
 }
@@ -1300,12 +981,12 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             let Loaded {
                 mut engine,
                 game,
-                result,
+                progress,
                 ..
             } = load(&options).map_err(|error| error.to_string())?;
             engine.resize(extent, scale);
             engine.start(game);
-            result.borrow().clone()?;
+            progress.result.borrow().clone()?;
             Ok(engine)
         })?;
         return Ok(());
@@ -1316,23 +997,31 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         scope,
         #[cfg(feature = "scripting")]
         gameplay,
-        result,
-        fixed_ticks,
+        progress,
         dt,
     } = load(&options)?;
     if let Some(ticks) = options.headless_ticks {
         engine.start(game);
-        result.borrow().clone()?;
+        progress.result.borrow().clone()?;
         #[cfg(feature = "nanite")]
         wait_for_models(&mut engine);
         for _ in 0..ticks {
             if engine.exiting() {
                 break;
             }
-            engine.tick(dt.next_up());
+            // Another scene may have ticks of another length.
+            let step = (1.0 / engine.config.physics_hz as f32).next_up();
+            engine.config.max_delta = step;
+            let scene = engine.scenes.generation;
+            engine.tick(step);
+            #[cfg(feature = "nanite")]
+            if engine.scenes.generation != scene {
+                wait_for_models(&mut engine);
+            }
         }
+        let ended = engine.exiting();
         let world = engine.scenes.world_mut().ok_or("scene did not start")?;
-        let completed = fixed_ticks.get();
+        let completed = progress.ticks.get();
         #[cfg(feature = "scripting")]
         let script_summary = gameplay
             .as_ref()
@@ -1363,9 +1052,12 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                 dt,
             )?;
         }
+        if ended {
+            engine.finish_scenes();
+        }
     } else {
         engine.run(game)?;
-        result.borrow().clone()?;
+        progress.result.borrow().clone()?;
     }
     Ok(())
 }
