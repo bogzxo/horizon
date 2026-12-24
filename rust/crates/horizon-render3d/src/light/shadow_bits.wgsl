@@ -58,10 +58,19 @@ const SUN_TILE = array<array<vec2<f32>, 4>, 16>(
     array<vec2<f32>, 4>(vec2<f32>(-0.2611, -0.0462), vec2<f32>(-0.3025, 0.9324), vec2<f32>(0.5841, -0.2699), vec2<f32>(-0.7243, 0.5985)),
     array<vec2<f32>, 4>(vec2<f32>(0.5143, 0.5669), vec2<f32>(-0.3626, -0.4345), vec2<f32>(-0.7703, -0.3650), vec2<f32>(0.3423, 0.1250)));
 
-/// Whether a light with its shadow views from `first` on reaches a point. `pixel` is the size of a pixel there, in metres.
-fn lamp_read(first: u32, source_radius: f32, from_light: vec3<f32>, distance: f32, along: vec3<f32>, shading: vec3<f32>,
-    far_off: f32, pixel: f32, taps: ShadowTaps) -> bool {
+/// Whether a light with its shadow views from `first` on reaches a point. `now` is the way its light travels to there, and
+/// `pixel` the size of a pixel there, in metres.
+///
+/// The views of a lamp that moves are from where it was some frames ago, so all that is asked of them is measured from there.
+/// Measured from where the lamp is by now, a wall it moves away from lies behind itself and is dark.
+fn lamp_read(first: u32, source_radius: f32, position: vec3<f32>, now: vec3<f32>, shading: vec3<f32>, far_off: f32, pixel: f32,
+    taps: ShadowTaps) -> bool {
     if first == 0u { return true; }
+    let from_light = position - shadow_views[first].origin;
+    let distance = max(length(from_light), 1.0e-6);
+    let along = from_light / distance;
+    // The lamp has come round to this side since then, of which the views know nothing.
+    if dot(shading, now) < 0.0 && dot(shading, along) > 0.0 { return true; }
     let normal = shadow_facing(shading, along);
     let finest = shadow_views[first].texel_m * distance;
     let level = lamp_level_near(log2(max(pixel, 1e-9) / max(finest, 1e-9)) + bitcast<f32>(shadow_table[SHADOW_COARSER]));

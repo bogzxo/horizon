@@ -146,9 +146,8 @@ const NO_LIGHT = 0u; const DARK = 1u; const LIT = 2u;
 fn ask(i: u32, from_here: Asking) -> u32 {
     if !shines_on(i, from_here.position, from_here.normal) { return NO_LIGHT; }
     let from_light = from_here.position - lights[i].position;
-    let distance = max(length(from_light), 1.0e-6);
-    let along = from_light / distance;
-    let lit = lamp_read(first_local_view(i), lights[i].source_radius, from_light, distance, along, from_here.normal, from_here.far_off,
+    let now = from_light / max(length(from_light), 1.0e-6);
+    let lit = lamp_read(first_local_view(i), lights[i].source_radius, from_here.position, now, from_here.normal, from_here.far_off,
         from_here.across, from_here.taps);
     return select(DARK, LIT, lit);
 }

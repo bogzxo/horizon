@@ -438,6 +438,8 @@ fn local_shadow(light: u32, light_position: vec3<f32>, source_radius: f32, posit
     let distance = length(from_light);
     let along = from_light / max(distance, 1e-6);
     if dot(normal, along) >= 0.0 { return 0.0; }
+    // A lamp that moves has come round to this side since its views were drawn, and they know nothing of it.
+    if dot(normal, position - shadow_views[first].origin) > 0.0 { return 1.0; }
     let finest = shadow_views[first].texel_m * distance;
     let level = lamp_level_near(lamp_level(position, finest));
     let texel = finest * f32(1u << level);

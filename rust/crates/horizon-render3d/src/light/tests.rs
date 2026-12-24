@@ -1066,6 +1066,58 @@ fn forty_lamps_in_one_place_have_slots() {
     });
 }
 
+/// Fifteen lamps with shadows go round in an empty room, of whose shadows a frame may draw 16 pages. So each of them is on show
+/// from where its lamp was many frames ago. Nothing in the room can throw a shadow on it, and it stays as bright as with all
+/// shadows drawn in each frame.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn lamps_that_move_leave_no_dark_places() {
+    Rig::each(module_path!(), "lamps_that_move_leave_no_dark_places", |rig| {
+        let at = |i: u32, frame: u32| {
+            let middle = Vec3::new((i % 5) as f32 * 1.8 - 3.6, 2.0, (i / 5) as f32 * 3.0 - 3.0);
+            let (s, c) = (frame as f32 * 0.03 + i as f32).sin_cos();
+            middle + Vec3::new(c * 1.6, s * 1.2, s * 1.6)
+        };
+        let made = |limit: u32| {
+            let eye = looking(Vec3::new(4.5, 2.6, 5.5), Vec3::new(-1.0, 1.6, -3.0));
+            let mut stage = Stage::new(&rig, gi_view([640, 360], eye, GiMode::Off));
+            let settings = &mut stage.world.views[0].settings;
+            (settings.taa, settings.shadow_page_limit, settings.shadow_work_limit) = (false, limit, 0);
+            let block = stage.cook(&primitives::cuboid(Vec3::ONE));
+            for (at, size) in [
+                ([0.0, -0.25, 0.0], [12.0, 0.5, 12.0]),
+                ([0.0, 4.25, 0.0], [12.0, 0.5, 12.0]),
+                ([-6.0, 2.0, 0.0], [0.5, 4.0, 12.0]),
+                ([6.0, 2.0, 0.0], [0.5, 4.0, 12.0]),
+                ([0.0, 2.0, -6.0], [12.0, 4.0, 0.5]),
+                ([0.0, 2.0, 6.0], [12.0, 4.0, 0.5]),
+            ] {
+                stage.place(block, at.into(), Quat::IDENTITY, size.into(), PrototypePreset::Putty.material());
+            }
+            stage.world.lights = (0..15).map(|i| lamp(at(i, 0), Vec3::splat(20.0), 9.0)).collect();
+            stage.world.lights.iter_mut().for_each(|light| light.shadow = LIGHT_CASTS_SHADOWS);
+            stage.settle(&rig);
+            (0..40).for_each(|_| drop(stage.shoot(&rig)));
+            stage
+        };
+        let (mut few, mut all) = (made(16), made(0));
+        let mut worst = 0.0_f32;
+        for frame in 1..=240 {
+            for stage in [&mut few, &mut all] {
+                (0..15).for_each(|i| stage.world.lights[i as usize].position = at(i, frame).into());
+            }
+            let shown = few.shoot(&rig).hdr;
+            if frame % 12 == 0 {
+                let right = all.shoot(&rig).hdr;
+                let darker = shown.iter().zip(&right).filter(|(a, b)| a.element_sum() < b.element_sum() * 0.8).count();
+                worst = worst.max(darker as f32 / right.len() as f32);
+            }
+        }
+        println!("{}: at most {:.2} % of a picture are darker than with all shadows drawn", rig.name, worst * 100.0);
+        assert!(worst < 0.01, "{}: {:.1} % of a picture are too dark", rig.name, worst * 100.0);
+    });
+}
+
 /// Plain pixels have a shader of their own. With a leaf, a coat, and at one end of the room more lamps than there are slots, each
 /// pixel is lit once and as by the one shader that can do everything.
 #[test]
