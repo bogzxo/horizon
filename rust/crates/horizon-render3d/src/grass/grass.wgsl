@@ -392,7 +392,8 @@ fn left_beside(at: vec3<f32>, fine: f32) -> f32 {
     }
     if blade <= 0.0 { return 1.0; }
     let across = normalize(vec2<f32>(-to_sun.z, to_sun.x) + vec2<f32>(1.0e-6, 0.0));
-    let streaks = noise(vec2<f32>(dot(at.xz, across) * 45.0, dot(at.xz, vec2<f32>(across.y, -across.x)) * 4.0 + at.y * 4.0), 96u);
+    var streaks = 0.5;
+    if fine > 0.0 { streaks = noise(vec2<f32>(dot(at.xz, across) * 45.0, dot(at.xz, vec2<f32>(across.y, -across.x)) * 4.0 + at.y * 4.0), 96u); }
     let left = exp(-TAKEN.x * blade * mix(1.0, 2.0 * streaks, 0.8 * fine));
     // The sky is still there, so it never gets darker than this.
     return mix(1.0, max(left, 0.35), field.sun.w);
@@ -407,7 +408,7 @@ fn fs_grass_ground(@builtin(position) at: vec4<f32>) -> Fallen {
     // The side of a step or of a wall has the right height somewhere, but nothing lies on it.
     let faces = cross(dpdx(p), dpdy(p));
     let level = grows(abs(faces.y) / max(length(faces), 1.0e-12));
-    if z <= 0.0 || (level <= 0.0 && field.sun.w <= 0.0) { discard; }
+    if z <= 0.0 || (level <= 0.0 && (PART == 1u || field.sun.w <= 0.0)) { discard; }
     let distance = length(p);
     let far = distance / field.reach;
     if far >= 1.0 { discard; }
@@ -416,58 +417,53 @@ fn fs_grass_ground(@builtin(position) at: vec4<f32>) -> Fallen {
     // Strands that are smaller than a pixel would flicker.
     let pixel = 2.0 * distance / (view.viewport.y * length(vec3<f32>(view.view_proj[0].y, view.view_proj[1].y, view.view_proj[2].y)));
     let fine = 1.0 - smoothstep(0.002, 0.006, pixel);
+    // How much of it lies here: between the blades, and not on a stone or a table that stands among them.
+    var there_is = 0.0; var much = 0.0; var lying = 0.5;
+    let above = abs(p.y + view.camera_pos.y - here.height) / (0.4 * field.blade_height);
+    if level > 0.0 && here.density > 0.0 && above < 1.0 {
+        much = level * cover(here) * (1.0 - smoothstep(0.8, 1.0, far)) * (1.0 - smoothstep(0.5, 1.0, above));
+        let hidden = (1.0 - exp(-2.5 * much) - 0.12) / 0.88;
+        // With less than an eighth there is never the half that the second part asks for.
+        if hidden > select(0.0, 0.125, PART == 1u) {
+            if fine > 0.0 {
+                // None of them is straight. Those on top hide the darker ones under them, or the two would look woven.
+                let bent = place + 0.09 * vec2<f32>(noise(place * 4.0, 94u), noise(place * 4.0, 95u));
+                let top = strands(bent, vec2<f32>(0.9, 0.436), 92u);
+                let below = strands(bent, vec2<f32>(0.42, 0.907), 93u);
+                lying = mix(0.5, mix(0.65 * below, top, smoothstep(0.4, 0.55, top)), fine);
+            }
+            // Where the grass ends the strands end one by one. From further away there are only patches of them, which have no edge.
+            let limit = 0.02 + 0.96 * mix(noise(place * 11.0, 91u), 1.0 - lying, 0.5);
+            let soft = mix(0.35, 0.08, fine);
+            there_is = smoothstep(limit - soft, limit + soft, hidden) * smoothstep(0.0, 0.25, hidden);
+        }
+    }
+    let steep = abs(dot(p / distance, here.normal));
+    if PART == 1u {
+        if there_is <= 0.5 { discard; }
+        // The alpha of the colour is how much of a metal it is.
+        let light = light_under(much, shade_in(cover(here), steep, softened(distance)));
+        return Fallen(vec4<f32>(0.0), vec4<f32>(1.0, light.y, 0.0, leaf_with(light.z)));
+    }
+    // The strands have their shade already. What is seen of the ground between them gets it here.
     var beside = 1.0;
     let near = 1.0 - settled(distance);
-    if field.sun.w > 0.0 && PART == 0u && near > 0.0 {
+    if there_is < 1.0 && field.sun.w > 0.0 && near > 0.0 {
         // The side that is turned away from the sun is dark by itself.
         let out = faces / max(length(faces), 1.0e-12) * select(1.0, -1.0, dot(faces, p) > 0.0);
         let turned = smoothstep(0.0, 0.2, dot(out, field.sun.xyz));
         if turned > 0.0 { beside = mix(1.0, left_beside(p + view.camera_pos, fine), turned * near); }
     }
-    let only_shade = Fallen(vec4<f32>(0.0, 0.0, 0.0, 1.0 - sqrt(beside)), vec4<f32>(0.0));
-    if level <= 0.0 || here.density <= 0.0 {
-        if beside >= 1.0 { discard; }
-        return only_shade;
-    }
-    // Between the blades, and not on a stone or a table that stands among them.
-    let above = abs(p.y + view.camera_pos.y - here.height) / (0.4 * field.blade_height);
-    if above >= 1.0 {
-        if beside >= 1.0 { discard; }
-        return only_shade;
-    }
-    let much = level * cover(here) * (1.0 - smoothstep(0.8, 1.0, far)) * (1.0 - smoothstep(0.5, 1.0, above));
-    let hidden = (1.0 - exp(-2.5 * much) - 0.12) / 0.88;
-    if hidden <= 0.0 {
-        if beside >= 1.0 { discard; }
-        return only_shade;
-    }
-    // None of them is straight. Those on top hide the darker ones under them, or the two would look woven.
-    let bent = place + 0.09 * vec2<f32>(noise(place * 4.0, 94u), noise(place * 4.0, 95u));
-    let top = strands(bent, vec2<f32>(0.9, 0.436), 92u);
-    let below = strands(bent, vec2<f32>(0.42, 0.907), 93u);
-    let lying = mix(0.5, mix(0.65 * below, top, smoothstep(0.4, 0.55, top)), fine);
-    // Where the grass ends the strands end one by one. From further away there are only patches of them, which have no edge.
-    let limit = 0.02 + 0.96 * mix(noise(place * 11.0, 91u), 1.0 - lying, 0.5);
-    let soft = mix(0.35, 0.08, fine);
-    let there_is = smoothstep(limit - soft, limit + soft, hidden) * smoothstep(0.0, 0.25, hidden);
-    if there_is <= select(0.0, 0.5, PART == 1u) {
-        if beside >= 1.0 { discard; }
-        return only_shade;
-    }
+    let whole = 1.0 - (1.0 - there_is) * sqrt(beside);
+    if whole <= 0.0 { discard; }
+    if there_is <= 0.0 { return Fallen(vec4<f32>(0.0, 0.0, 0.0, whole), vec4<f32>(0.0)); }
     let bright = 0.55 + 0.8 * lying;
     let gone = settled(distance);
-    let steep = abs(dot(p / distance, here.normal));
     let light = light_under(much, shade_in(cover(here), steep, softened(distance)));
     let earth = earth_at(p + view.camera_pos, pixel / max(steep, 0.05));
     let colors = colors_on(earth, 1.0 / DRY);
     let color = mix(mix(colors.low, colors.high, 0.3) * DRY * bright, colors.bare, gone) * light.x;
-    if beside < 1.0 {
-        // The strands have their shade already. What is seen of the ground between them gets it here.
-        let whole = 1.0 - (1.0 - there_is) * sqrt(beside);
-        return Fallen(vec4<f32>(sqrt(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0))) * (there_is / whole), whole), vec4<f32>(0.0));
-    }
-    // The alpha of the colour mixes it with the ground, and is how much of a metal it is once that has been done.
-    return Fallen(vec4<f32>(sqrt(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0))), select(there_is, 0.0, PART == 1u)), vec4<f32>(1.0, light.y, 0.0, leaf_with(light.z)));
+    return Fallen(vec4<f32>(sqrt(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0))) * (there_is / whole), whole), vec4<f32>(0.0));
 }
 
 /// The class of leaves in shade.wgsl, and how much of the light behind a blade comes out in front.
