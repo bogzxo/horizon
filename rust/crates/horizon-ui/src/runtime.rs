@@ -4053,7 +4053,7 @@ impl Ui {
         // A deferred finger has no mouse hover. The scroll carries the original
         // hit point even when the moving finger leaves the module or lifts.
         let from = self.scroll_from(scroll);
-        if from.is_none() && scroll.glides() && self.swipe.is_some() {
+        if from.is_none() && (self.pan_from.is_some() || scroll.glides() && self.swipe.is_some()) {
             // What it began over is gone, and the rest of it is for nothing else.
             return;
         }
