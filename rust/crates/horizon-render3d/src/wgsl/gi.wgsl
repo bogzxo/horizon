@@ -33,7 +33,8 @@ fn probe_lux(index: u32, normal: vec3<f32>) -> vec4<f32> {
 }
 /// The light of a place whose probe has none yet, from the lux that were guessed for it and from what it would have `outside` of
 /// all volumes. It keeps the light of the sky, as if there were no probes, so nothing gets darker before its own light is there.
-/// Only where the probes around it have next to nothing of the sky's light it is a room, and has what was guessed.
+/// Only where the probes around it have next to nothing of the sky's light it is a room, and has what was guessed. Nor does it
+/// get brighter than what the probes around the camera found, or the far end of a closed room would shine.
 fn light_until_then(guess: f32, outside: vec4<f32>) -> vec4<f32> {
     // Probes that are drawn themselves must not take a guess for light, for it would stay among them.
     if probe_volumes.guesses != 1u { return vec4<f32>(0.0); }
@@ -43,7 +44,8 @@ fn light_until_then(guess: f32, outside: vec4<f32>) -> vec4<f32> {
     // Nobody knows a colour, and no part of it is the sky's.
     let grey = vec4<f32>(vec3<f32>(lux), 0.0);
     if lux >= open { return grey; }
-    return mix(grey, outside, select(smoothstep(0.02, 0.1, lux / open), 1.0, untold));
+    let sky = mix(outside, at_most(outside, max(probe_volumes.most, lux)), probe_volumes.most_known);
+    return mix(grey, sky, select(smoothstep(0.02, 0.1, lux / open), 1.0, untold));
 }
 
 /// The same while its first light comes in, from what its place had before. `is` is the last number of its place, above 0.
