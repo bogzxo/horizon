@@ -20,7 +20,7 @@ use crate::core::Color;
 use crate::core::diagnostics::SlowRender;
 use crate::physics3d::{CharacterBody3D, RigidBody3D};
 use crate::render3d::debug::MARKED;
-use crate::render3d::grass::{Earth, GrassField};
+use crate::render3d::grass::{Earth, GrassField, gives};
 use crate::render3d::nanite::gpu::*;
 use crate::render3d::wind::{Wind, phase};
 use crate::render3d::{
@@ -684,7 +684,12 @@ impl Extractor3D {
         all.resize_with(self.grass.len(), || Arc::new([]));
         if let Some(grown) = world.resources.get::<Grass3D>() {
             for ((field, _), earths) in self.grass.iter().zip(&mut all) {
-                let found = grown.stands_on(field.owner).iter().map(|(ground, part)| self.earth(world, *ground, *part));
+                // Somebody who has set how much of the colour the blades take gets it everywhere.
+                let is_set = world.get::<GrassField3D>(field.owner).is_some_and(|own| own.ground_color != GrassField3D::default().ground_color);
+                let found = grown.stands_on(field.owner).iter().map(|(ground, part)| {
+                    let earth = self.earth(world, *ground, *part);
+                    if is_set { Earth { gives: gives::ANY_COLOR, ..earth } } else { earth }
+                });
                 if !found.clone().eq(earths.iter().copied()) {
                     *earths = found.collect();
                 }
@@ -697,11 +702,13 @@ impl Extractor3D {
     fn earth(&self, world: &World, ground: EntityId, part: u8) -> Earth {
         let of = |id: EntityId| {
             let slot = self.slots.get(*self.heads.get(id.index())? as usize)?.as_ref()?;
-            let material = self.materials.earth(slot.materials.filter(|_| slot.component.owner == id)?, part)?;
-            Some(Earth { material, tint: slot.look.0 })
+            let run = slot.materials.filter(|_| slot.component.owner == id)?;
+            let material = self.materials.earth(run, part)?;
+            let gives = if self.materials.is_real_ground(run, material) { gives::COLOR } else { gives::NOTHING };
+            Some(Earth { material, tint: slot.look.0, gives })
         };
         let children = || world.entity(ground)?.children().iter().find_map(|child| of(*child));
-        of(ground).or_else(children).unwrap_or(Earth { material: u32::MAX, tint: 0 })
+        of(ground).or_else(children).unwrap_or(Earth { material: u32::MAX, tint: 0, gives: gives::NOTHING })
     }
 
     /// The entity a pick hit, unless it is gone.

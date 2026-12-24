@@ -1390,6 +1390,43 @@ fn a_little_light_is_kept_when_a_program_ends() {
     });
 }
 
+/// A lamp goes to another place and back. In the frame in which it comes back some probes are drawn, and in the next one there is
+/// the file for it. Nothing is left to be written then, and what changes later is drawn.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn light_from_a_file_leaves_nothing_to_write() {
+    Rig::each(module_path!(), "light_from_a_file_leaves_nothing_to_write", |rig| {
+        let (mut paper, camera) = window_room();
+        paper.lamps.push((Vec3::new(1.0, 2.2, 1.0), Vec3::new(900.0, 700.0, 400.0)));
+        let files: std::sync::Arc<dyn crate::LightStore> = std::sync::Arc::new(Files::default());
+        let mut stage = paper.stage(&rig, camera);
+        keep_in(&mut stage, &files);
+        // As after a second of drawing, with any light that isn't written.
+        stage.passes.gi.while_running = std::time::Duration::ZERO;
+        stage.settle(&rig);
+        stage.world.views[0].settings.light_probe_faces = 384;
+        let go = |stage: &mut Stage, x: f32| {
+            stage.world.lights[0].position[0] = x;
+            run(&rig, stage, 1);
+            let first = stage.passes.gi.counts()[2];
+            for frame in 1..5_000 {
+                if stage.passes.gi.probes_left() == 0 && !stage.passes.gi.has_unsaved() {
+                    return [first, frame];
+                }
+                run(&rig, stage, 1);
+            }
+            panic!("{} probes are left, light to write: {}", stage.passes.gi.probes_left(), stage.passes.gi.has_unsaved());
+        };
+        let there = go(&mut stage, 1.0);
+        let away = go(&mut stage, -1.0);
+        let [first, back] = go(&mut stage, 1.0);
+        let other = go(&mut stage, 0.0);
+        println!("{:6} faces of the first frame and frames: {there:?}, {away:?}, back {:?}, other {other:?}", rig.name, [first, back]);
+        assert!(first > 0, "nothing was drawn before the file came, so this tells nothing");
+        assert!(back < 60 && other[1] > back, "{back} {other:?}");
+    });
+}
+
 /// A page gets the finished light a while after it has begun to draw. It draws no probes until then, and none after it. If the
 /// light has changed meanwhile or nothing comes, it makes the light itself.
 #[test]
@@ -1677,8 +1714,8 @@ fn each_volume_keeps_its_own_light() {
             let field = stage.passes.gi.field.as_ref().unwrap();
             let own = field.grids[volume].first..field.grids[volume].first + field.grids[volume].len();
             let (places, light) = found(&rig, stage, field);
-            let row = 2 * COLUMNS * TILE;
-            let probe = |at: usize| (at as u32 / row / TILE) * COLUMNS + at as u32 % row / TILE % COLUMNS;
+            let row = COLUMNS * TILE;
+            let probe = |at: usize| (at as u32 / row / TILE) * COLUMNS + at as u32 % row / TILE;
             let light = light.into_iter().enumerate().map(|(at, l)| (probe(at), l));
             let light: Vec<_> = light.filter(|(at, _)| own.contains(at)).map(|(at, l)| (at - own.start, l)).collect();
             (places[own.start as usize..own.end as usize].to_vec(), light)
@@ -1722,7 +1759,12 @@ fn each_volume_keeps_its_own_light() {
         println!("{:6} {volume} faces for another volume in the other one, {most} probes at once", rig.name);
         let out = outside(&stage, 0).len() as u32;
         assert!(volume > 0 && most <= count(&stage)[1] + out, "{most} probes, {out} of the other room are outside");
-        assert!(light(&stage, 0) == left_moved);
+        // The probes outside of the left room see the other volume too. In the room not a bit is different.
+        let out_left = outside(&stage, 0);
+        let now = light(&stage, 0);
+        let others = now.1.iter().zip(&left_moved.1).filter(|(new, old)| new != old && !out_left.contains(&new.0)).count();
+        assert_eq!(others, 0, "of {} in the room have other light, {} probes are outside", now.1.len(), out_left.len());
+        assert!(now.0 == left_moved.0, "they stand where they stood");
         assert_eq!(files_now(), 4);
 
         // The lamp goes back to where there is light for it. That was kept when the volume in the right room was another one, which

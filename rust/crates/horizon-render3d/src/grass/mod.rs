@@ -94,6 +94,16 @@ pub struct Earth {
     pub material: u32,
     /// `GpuInstance::tint` of what wears it.
     pub tint: u32,
+    /// What grass on it does with its colour, one of [`gives`].
+    pub gives: u32,
+}
+
+/// Whether grass takes the colour of what it stands on. Otherwise it has its own there.
+pub mod gives {
+    pub const NOTHING: u32 = 0;
+    /// Only a colour that isn't about grey.
+    pub const COLOR: u32 = 1;
+    pub const ANY_COLOR: u32 = 2;
 }
 
 /// Stands in [`GrassField::under`] where nobody knows what is there.
@@ -549,7 +559,7 @@ impl Kit {
         let known = field.known();
         let buffer = storage_buffer(gpu, "land with grass", field.samples.len() as u64 * 4 + field.under.len().next_multiple_of(4) as u64);
         write_land(gpu, &buffer, field);
-        let list = storage_buffer(gpu, "what grass stands on", known.len().max(1) as u64 * 8);
+        let list = storage_buffer(gpu, "what grass stands on", (known.len().max(1) * size_of::<Earth>()) as u64);
         gpu.queue.write_buffer(&list, 0, bytemuck::cast_slice(known));
         let colors = storage_buffer(gpu, "colours under grass", known.len().max(1) as u64 * 16);
         let uniform = uniform_buffer(gpu, "grass", size_of::<GpuField>() as u64);

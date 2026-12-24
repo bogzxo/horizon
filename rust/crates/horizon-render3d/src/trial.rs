@@ -292,12 +292,12 @@ pub static FOLLOW: Switch = Switch::new(
     "",
 );
 pub static WIND_STRENGTH: Switch =
-    Switch::new("wind_strength", "The wind is this many times as strong as the scene says", [0.0, 3.0, 0.05], 1.0, "");
+    Switch::new("wind_strength", "The wind is this many times as strong as the scene says", [0.0, 3.0, 0.05], 1.4, "");
 pub static WIND_TREMBLE: Switch =
-    Switch::new("wind_tremble", "Stems, branches and leaves go to and fro this many times as fast", [0.0, 3.0, 0.05], 1.0, "");
+    Switch::new("wind_tremble", "Stems, branches and leaves go to and fro this many times as fast", [0.0, 3.0, 0.05], 0.6, "");
 pub static GUST_SPEED: Switch =
-    Switch::new("gust_speed", "Gusts travel over the land this many times as fast", [0.0, 3.0, 0.05], 1.0, "");
-pub static GUST_SIZE: Switch = Switch::new("gust_size", "Metres from a gust to the calm beside it", [4.0, 100.0, 1.0], 24.0, "");
+    Switch::new("gust_speed", "Gusts travel over the land this many times as fast", [0.0, 3.0, 0.05], 0.8, "");
+pub static GUST_SIZE: Switch = Switch::new("gust_size", "Metres from a gust to the calm beside it", [4.0, 100.0, 1.0], 12.0, "");
 pub static GUST_CONTRAST: Switch = Switch::new(
     "gust_contrast",
     "How much a gust differs from the calm between two of them. 0 is the same wind everywhere",
