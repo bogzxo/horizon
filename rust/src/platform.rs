@@ -2568,6 +2568,8 @@ impl GameEngine {
     pub fn run<S: Scene>(mut self, scene: S) -> Result<(), RunError> {
         StartupTrace::begin();
         StartupTrace::mark("window host");
+        // What a driver answered when it failed is only said there. Somebody who has a logger of their own keeps it.
+        let _ = crate::core::logging::install_log_facade(crate::core::logging::LevelFilter::Error);
         #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
         prepare_graphics();
         event_clock();
