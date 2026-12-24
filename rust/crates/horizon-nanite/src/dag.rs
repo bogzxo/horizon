@@ -573,20 +573,23 @@ fn fewer(
 ) -> Option<Fewer> {
     let faces = round.work[group].whole.as_ref()?;
     let target = faces.len() / 2;
+    let leafy = surface.leaves.is_some() && faces.iter().any(|f| surface.is_leaf(f));
+    let most = (faces.len() as f64 * STUCK) as usize;
     let (left, edges) = match way {
         Way::Thin => (faces.clone(), vec![]),
         Way::Half => {
-            let rules = Rules { locks: &round.locks, banned, target, attributes: round.attributes };
+            // How many leaves stay is only known in the end.
+            let most = if leafy { usize::MAX } else { most };
+            let rules = Rules { locks: &round.locks, banned, target, most, attributes: round.attributes };
             simplify(surface, channels, faces, rules, lists)?
         }
     };
-    let (left, moved) = if surface.leaves.is_some() && faces.iter().any(|f| surface.is_leaf(f)) {
+    let (left, moved) = if leafy {
         leaves::thin(surface, faces, left, &round.locks, target)
     } else {
         (drop_shells(surface, left, &round.locks, target), vec![])
     };
-    let stuck = left.is_empty() || left.len() as f64 > faces.len() as f64 * STUCK;
-    (!stuck).then_some(Fewer { faces: left, moved, edges })
+    (!left.is_empty() && left.len() <= most).then_some(Fewer { faces: left, moved, edges })
 }
 
 /// What a group became.

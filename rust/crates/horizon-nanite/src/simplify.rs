@@ -131,6 +131,8 @@ pub(crate) struct Rules<'a> {
     pub banned: &'a Banned,
     /// So many faces are enough.
     pub target: usize,
+    /// More faces than this are of no use, not even without the shells that [`drop_shells`] takes away.
+    pub most: usize,
     /// Scales the weights of normals, UVs and colours.
     pub attributes: f32,
 }
@@ -153,26 +155,33 @@ pub(crate) fn simplify(
     rules: Rules,
     lists: &mut EdgeLists,
 ) -> Option<(Vec<Face>, Vec<u64>)> {
-    let Rules { locks, banned, target, attributes } = rules;
+    let Rules { locks, banned, target, most, attributes } = rules;
     let EdgeLists { keys, before, after } = lists;
     let mut patch = Patch::new(surface, channels, faces, locks, attributes);
     patch.edges(&patch.faces, keys, before);
     let mut near = None;
+    // Whether the seams of the UVs may go, once a run has shown it. A later one has more locks and nothing else that is new.
+    let mut seams = None;
     for attempt in 0..ATTEMPTS {
-        let mut best = patch.collapse(0, target);
-        if best.len() > target * 3 {
-            // The seams of the UVs are in the way.
+        let mut best = patch.collapse(seams.unwrap_or(0), target);
+        if best.len() > target * 3 && seams.is_none() {
+            // The seams may be in the way.
             let freer = patch.collapse(1, target);
-            if freer.len() < best.len() {
+            seams = Some(usize::from(freer.len() < best.len()));
+            if seams == Some(1) {
                 best = freer;
             }
         }
         let best = best.as_chunks::<3>().0;
         patch.edges(best, keys, after);
         let (torn, new) = patch.torn(before, after, locks, banned);
+        let whole = || best.iter().map(|face| face.map(|v| patch.vertices[v as usize])).collect::<Vec<Face>>();
         if torn.is_empty() {
-            let whole = |face: &Face| face.map(|v| patch.vertices[v as usize]);
-            return Some((best.iter().map(whole).collect(), new));
+            return Some((whole(), new));
+        }
+        // More locks never leave fewer faces, so all that is left to try is of no use either.
+        if best.len() > most && drop_shells(surface, whole(), locks, target).len() > most {
+            return None;
         }
         let near: &Neighbours = near.get_or_insert_with(|| Neighbours::new(before));
         let mut more: Vec<u32> = vec![];
