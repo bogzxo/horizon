@@ -938,17 +938,30 @@ fn leaf_and_lamps(rig: &Rig, lamps: Vec<GpuLight>) -> Stage {
     stage
 }
 
-/// Tiles that find their own lamps light every pixel as those that go over all lamps of a froxel, with small lamps, narrow cones
-/// and lamps behind what they would shine on. Those that share their reads as well differ at edges of shadows only, and read less.
+impl Stage {
+    /// From here on tiles keep every lamp of their froxels, also those whose light can't arrive.
+    fn keep_all_lamps(&mut self, rig: &Rig) {
+        let light = &mut self.passes.light;
+        let made = |counts: bool| {
+            let counts = ("COUNTS_READS", f64::from(u8::from(counts)));
+            let bits = compute(&rig.gpu, BITS, &light.layouts[BITS], &[("ALL_LAMPS", 1.0), counts]);
+            Shadowed { lit: lit(&rig.gpu, &light.layouts, &[counts]), bits }
+        };
+        let (still, counting) = (made(false), made(true));
+        light.still = still;
+        light.tried = Some(([0, 1, 0], counting, lit(&rig.gpu, &light.layouts, PLAIN)));
+    }
+}
+
+/// Tiles that find their own lamps light every pixel as those that go over all lamps of their froxels, with small lamps, narrow
+/// cones and lamps behind what they would shine on. Those that share their reads as well differ at edges of shadows only, and read less.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn a_tile_finds_all_lamps_that_light_it() {
-    use crate::trial::{MORE_SLOTS, TILE_LIST, TILE_READS};
+    use crate::trial::TILE_READS;
     Rig::each(module_path!(), "a_tile_finds_all_lamps_that_light_it", |rig| {
-        // Both ways have the same slots, or some shadows would have another filter.
-        MORE_SLOTS.set(0.0);
-        let shoot = |(list, readers): (f32, f32)| {
-            (TILE_LIST.set(list), TILE_READS.set(readers));
+        let shoot = |(finds, readers): (bool, f32)| {
+            TILE_READS.set(readers);
             let mut lamps = three_lights(400.0);
             // Even steps of the golden ratio and its powers spread points over a room without a pattern.
             let spread = |i: u32, by: f32| (i as f32 * by).fract();
@@ -961,17 +974,20 @@ fn a_tile_finds_all_lamps_that_light_it() {
                 lamps.push(if i % 2 == 0 { lamp(at, color, range) } else { spot(at, aim, color, range * 1.5, [wide * 0.6, wide]) });
             }
             let mut stage = leaf_and_lamps(&rig, lamps);
+            if !finds {
+                stage.keep_all_lamps(&rig);
+            }
             let picture = stage.shoot(&rig).hdr;
             let counts = stage.light_counts(&rig);
             (picture, counts[0].mean, counts[2].mean)
         };
-        let [(plain, all, reads), (listed, few, _), (shared, _, fewer)] = [(0.0, 0.0), (1.0, 0.0), (1.0, 16.0)].map(shoot);
+        let [(plain, all, reads), (listed, few, _), (shared, _, fewer)] = [(false, 0.0), (true, 0.0), (true, 16.0)].map(shoot);
         let others = |of: &[Vec3], than: &[Vec3]| {
             of.iter().zip(than).filter(|(a, b)| (**a - **b).abs().max_element() > 1e-4 * a.max_element() + 1e-5).count()
         };
         let off = others(&plain, &listed);
         println!("{}: {off} of {} px are others, {all} lamps for a pixel in a froxel and {few} in a tile", rig.name, plain.len());
-        [&TILE_LIST, &TILE_READS, &MORE_SLOTS].into_iter().for_each(|switch| switch.set(switch.usual));
+        TILE_READS.set(TILE_READS.usual);
         assert_eq!(off, 0);
         assert!(few < all * 0.7);
         let sum = |picture: &[Vec3]| picture.iter().map(|p| f64::from(p.element_sum())).sum::<f64>();
@@ -982,23 +998,30 @@ fn a_tile_finds_all_lamps_that_light_it() {
     });
 }
 
-/// Where more lamps with shadows meet than one word has slots for, those in the second word give the light that they gave when lighting
-/// asked for their shadows by itself, and it asks no more.
+/// Where more lamps with shadows meet than one word has slots for, those in the second word give the light that they give without a
+/// slot, when lighting asks for their shadows by itself, and it asks no more.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn forty_lamps_in_one_place_have_slots() {
-    use crate::trial::{MORE_SLOTS, TILE_LIST, TILE_READS};
+    use crate::trial::TILE_READS;
     Rig::each(module_path!(), "forty_lamps_in_one_place_have_slots", |rig| {
-        let shoot = |(more, readers): (f32, f32)| {
-            (TILE_LIST.set(1.0), MORE_SLOTS.set(more), TILE_READS.set(readers));
+        let shoot = |(more, readers): (bool, f32)| {
+            TILE_READS.set(readers);
             let at = |i: u32| Vec3::new((i % 8) as f32 * 1.1 - 4.0, 2.5 + (i % 3) as f32 * 0.4, (i / 8) as f32 * 1.2 - 4.0);
             let mut stage = leaf_and_lamps(&rig, (0..40).map(|i| lamp(at(i), Vec3::splat(20.0), 12.0)).collect());
+            let given = &mut stage.passes.light.slots;
+            assert!(given.slots.iter().any(|slot| (LAMP_MORE..LAMP_ALONE).contains(slot)), "{:?}", given.slots);
+            if !more {
+                // They stay so, because the lamps don't move.
+                given.slots.iter_mut().filter(|slot| **slot >= LAMP_MORE).for_each(|slot| *slot = LAMP_ALONE);
+                rig.gpu.queue.write_buffer(&given.buffer, 0, bytemuck::cast_slice(&given.slots));
+            }
             let picture = stage.shoot(&rig).hdr;
             let counts = stage.light_counts(&rig);
             (picture, counts[3].mean)
         };
-        let [(alone, reads), (each, few), (shared, _)] = [(0.0, 0.0), (1.0, 0.0), (1.0, 16.0)].map(shoot);
-        [&TILE_LIST, &MORE_SLOTS, &TILE_READS].into_iter().for_each(|switch| switch.set(switch.usual));
+        let [(alone, reads), (each, few), (shared, _)] = [(false, 0.0), (true, 0.0), (true, 16.0)].map(shoot);
+        TILE_READS.set(TILE_READS.usual);
         let sum = |picture: &[Vec3]| picture.iter().map(|p| f64::from(p.element_sum())).sum::<f64>();
         let apart = |other: &[Vec3]| alone.iter().zip(other).map(|(a, b)| f64::from((*a - *b).abs().element_sum())).sum::<f64>() / sum(&alone);
         println!("{}: {} and {} of the light is others, {reads} reads while shading and then {few}", rig.name, apart(&each), apart(&shared));
@@ -1408,7 +1431,7 @@ pub fn time(rig: &Rig, stage: &mut Stage, moving: bool) -> Vec<f64> {
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn a_leaf_lit_from_behind_shines() {
-    use crate::trial::{LEAF_BITS, TILE_LIST};
+    use crate::trial::LEAF_BITS;
     Rig::each(module_path!(), "a_leaf_lit_from_behind_shines", |rig| {
         let color = Vec3::new(0.2, 0.5, 0.1);
         let shoot = |shader_class, lamps: bool| {
@@ -1435,12 +1458,12 @@ fn a_leaf_lit_from_behind_shines() {
             let hdr = stage.shoot(&rig).hdr;
             [hdr[45 * 160 + 45], hdr[45 * 160 + 115]]
         };
-        // Lamps, whether the bits of a pixel tell of the other side, and whether tiles or pixels write them.
-        for (lamps, bits, tiles) in [(false, 0.0, 1.0), (false, 1.0, 1.0), (false, 1.0, 0.0), (true, 0.0, 1.0)] {
-            (LEAF_BITS.set(bits), TILE_LIST.set(tiles));
+        // Lamps, and whether the bits of a pixel tell of the other side.
+        for (lamps, bits) in [(false, 0.0), (false, 1.0), (true, 0.0)] {
+            LEAF_BITS.set(bits);
             let (open, roofed) = (shoot(CLASS_FOLIAGE, lamps), shoot(CLASS_STANDARD, lamps));
-            [&LEAF_BITS, &TILE_LIST].into_iter().for_each(|switch| switch.set(switch.usual));
-            println!("{:6} lamps {lamps}, bits {bits}, tiles {tiles}: a leaf {open:?}, anything else {roofed:?}", rig.name);
+            LEAF_BITS.set(LEAF_BITS.usual);
+            println!("{:6} lamps {lamps}, bits {bits}: a leaf {open:?}, anything else {roofed:?}", rig.name);
             let [a, b] = [open[0], open[1]].map(|c| c.max_element());
             assert!(a > 1.0 && b < a * 0.01, "{open:?}: light on the left, the shadow of the roof on the right");
             assert!((open[0] / open[0].y - color / color.y).abs().max_element() < 0.02, "it has the colour of the leaf");
@@ -1500,8 +1523,7 @@ fn lights_that_meet_have_different_bits() {
     assert_eq!(slots[..28], (0..28).collect::<Vec<_>>()[..]);
     assert_eq!(slots[28..], [LAMP_ALONE; 12]);
     // With slots in the second word too, and the last ones without any again.
-    let free = ((1 << LAMP_SUN) - 1) | (((1 << MORE_SLOTS) - 1) << 32);
-    assign_slots(&[[0.0, 0.0, 0.0, 1.0]; 60], free, &mut slots);
+    assign_slots(&[[0.0, 0.0, 0.0, 1.0]; 60], SLOTS, &mut slots);
     let expected: Vec<_> = (0..LAMP_SUN).chain(LAMP_MORE..LAMP_MORE + MORE_SLOTS).chain([LAMP_ALONE; 2]).collect();
     assert_eq!(slots, expected);
 }

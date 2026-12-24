@@ -3,7 +3,7 @@
 // Put it after common.wgsl, types.wgsl, shadow.wgsl, froxels.wgsl, brdf.wgsl and the sky's light.wgsl.
 /// `capture` is 1 for a face of a cube, 2 for one of a light probe.
 /// With `split` a shader with `PLAIN` lights all pixels that have no other layer and no lamp without a slot, and one without it the rest.
-struct LightingInputs { gi: u32, capture: u32, tile_lamps: u32, split: u32 }
+struct LightingInputs { gi: u32, capture: u32, split: u32, pad: u32 }
 override PLAIN: bool = false;
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> environment: GpuEnvironment;
@@ -17,7 +17,7 @@ override PLAIN: bool = false;
 @group(0) @binding(9) var indirect_map: texture_2d<f32>;
 @group(0) @binding(10) var reflection_map: texture_2d<f32>;
 @group(0) @binding(13) var shadow_bits: texture_2d<u32>;             // see shadow_bits.wgsl
-@group(0) @binding(15) var<storage, read> tile_lamps: array<u32>;    // the same, for 8 x 8 pixels each, see tile_bits.wgsl
+@group(0) @binding(15) var<storage, read> tile_lamps: array<u32>;    // a bit for each lamp of 8 x 8 pixels, see tile_bits.wgsl
 @group(1) @binding(0) var<storage, read> lights: array<GpuLight>;
 @group(1) @binding(1) var<storage, read> light_masks: array<u32>;
 @group(1) @binding(2) var brdf_table: texture_2d<f32>;
@@ -32,10 +32,6 @@ const CLASS_UNLIT = 3u; const CLASS_FOLIAGE = 5u;
 const SUN_SHADOWS = 4u;
 const BRIGHTEST = 60000.0;
 const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
-/// Whether tile_bits.wgsl lists the lamps of each tile, `tile_list` in trial.rs.
-const TRIAL_TILE_LIST = 1u;
-/// Whether lamps have slots in the second word too, `more_slots` there.
-const TRIAL_MORE_SLOTS = 1u;
 /// Whether the bits of a leaf that turns away from the sun are those of its other side, `leaf_bits` there.
 const TRIAL_LEAF_BITS = 0u;
 /// How much of a lamp is lost where it lies outside of the cone that GTAO has found open, `cone_shadow` there.
@@ -93,7 +89,7 @@ fn point_at(pixel: vec2<u32>) -> Point {
 /// How many of the pixels around one have a bit, for each of the 32 bits: bit `i` of the numbers together counts bit `i`, those
 /// of `low` for 1, 2, 4 and 8 pixels and that of `all` for 16.
 struct Count { low: vec4<u32>, all: u32 }
-/// The two words of `cs_shadow_bits`, counted, and how many pixels that was.
+/// The two words of `cs_tile_bits`, counted, and how many pixels that was.
 struct Seen { first: Count, second: Count, pixels: f32 }
 
 /// Adds three numbers of one bit for each of the 32 lights: the sums, and what is carried.
@@ -146,7 +142,7 @@ fn seen_around(pixel: vec2<u32>, middle: f32) -> Seen {
     let off = 0.003 * middle + 0.5 * (abs(slope.x) + abs(slope.y));
     // The middle of an even number of pixels is half a pixel off, and it stays there. If it changed sides from frame to frame,
     // the edges of shadows would swing wherever no TAA takes the mean.
-    let more = TRIAL_MORE_SLOTS != 0u && (textureLoad(shadow_bits, pixel, 0).y & TILE_HAS_MORE) != 0u;
+    let more = (textureLoad(shadow_bits, pixel, 0).y & TILE_HAS_MORE) != 0u;
     let a = four_at(at, vec2<i32>(-1, -1), middle, slope, off, more);
     let b = four_at(at, vec2<i32>(1, -1), middle, slope, off, more);
     let c = four_at(at, vec2<i32>(-1, 1), middle, slope, off, more);
@@ -161,7 +157,7 @@ fn count_of(count: Count, slot: u32) -> u32 {
 }
 /// The part of a light that arrives, 0 to 1.
 fn open_to(seen: Seen, slot: u32) -> f32 {
-    if TRIAL_MORE_SLOTS != 0u && slot >= LAMP_MORE { return f32(count_of(seen.second, slot - LAMP_MORE)) / max(seen.pixels, 1.0); }
+    if slot >= LAMP_MORE { return f32(count_of(seen.second, slot - LAMP_MORE)) / max(seen.pixels, 1.0); }
     return f32(count_of(seen.first, slot)) / max(seen.pixels, 1.0);
 }
 
@@ -215,16 +211,9 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
     }
     let words = (froxel.light_count + 31u) / 32u;
     if words == 0u || is_left_out(LEFT_LAMPS) { return sum; }
-    let by_tile = PLAIN || (TRIAL_TILE_LIST != 0u && inputs.tile_lamps != 0u);
-    var first = 0u;
-    if by_tile {
-        first = (pixel.y / 8u * ((textureDimensions(shadow_bits).x + 7u) / 8u) + pixel.x / 8u) * words;
-    } else {
-        first = froxel_of(p.position) * 32u;
-    }
+    let first = (pixel.y / 8u * ((textureDimensions(shadow_bits).x + 7u) / 8u) + pixel.x / 8u) * words;
     for (var word = 0u; word < words; word++) {
-        var bits = 0u;
-        if by_tile { bits = tile_lamps[first + word]; } else { bits = light_masks[first + word]; }
+        var bits = tile_lamps[first + word];
         while bits != 0u {
             let i = word * 32u + firstTrailingBit(bits);
             bits &= bits - 1u;
@@ -243,7 +232,7 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
                 continue;
             }
             var open = 1.0;
-            if (slot < LAMP_SUN || (TRIAL_MORE_SLOTS != 0u && slot >= LAMP_MORE)) && !is_left_out(LEFT_LAMP_SHADOWS) { open = open_to(seen, slot); }
+            if (slot < LAMP_SUN || slot >= LAMP_MORE) && !is_left_out(LEFT_LAMP_SHADOWS) { open = open_to(seen, slot); }
             if open <= 0.0 { continue; }
             let part = arriving(lights[i], to_light);
             if part <= 0.0 { continue; }

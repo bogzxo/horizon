@@ -1869,7 +1869,7 @@ fn the_lit_image_has_the_shadows() {
         stage.world.instance_materials = vec![0];
         let scene = Rays::new(&world);
         let dark_sun = GpuEnvironment { sun_color: [0.0; 3], ..world.environment };
-        // The last time there are so many tiny lamps around the lamp that it gets no bit of its own in `cs_shadow_bits`.
+        // The last time there are so many tiny lamps around the lamp that it gets no bit of its own in `cs_tile_bits`.
         for (light, around) in [(NONE, 0), (0, 0), (1, 0), (2, 0), (0, 31)] {
             let lamp = world.lights.get(light as usize);
             let tiny = lamp.map(|l| GpuLight { color: [0.0; 3], range: 0.05, ..*l });

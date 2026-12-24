@@ -1,5 +1,5 @@
-// tile_bits.wgsl: cs_tile_bits writes what cs_shadow_bits writes, and works on 8 x 8 pixels together. For
-// `tile_list` in trial.rs. Goes after shadow_bits.wgsl, whose bindings and reads it uses.
+// tile_bits.wgsl: cs_tile_bits, which works on 8 x 8 pixels together. Goes after shadow_bits.wgsl, which says what it writes and
+// whose bindings and reads it uses.
 //
 // A froxel is 160 pixels wide and reaches far into the picture, so half of its lamps give a pixel nothing. Here the pixels of a
 // tile find the box around their places and that around their normals, and share the lamps out among them to see which of them
@@ -18,12 +18,13 @@
 const TRIAL_TILE_READS = 0u;
 /// Whether a lamp is asked for by all pixels also where a reader found something close to the edge of the shadow, `tile_careful` there.
 const TRIAL_TILE_CAREFUL = 1u;
-/// Whether lamps have slots in the second word too, `more_slots` there.
-const TRIAL_MORE_SLOTS = 1u;
 /// A tile asks for a light if one of its normals is turned away from it by no more than this, `tile_away` there. The pixels of other
 /// tiles count these bits too, and theirs may look another way.
 const TRIAL_TILE_AWAY = 0.35;
-const SLOT_WORDS = 1u + TRIAL_MORE_SLOTS;
+/// Of a pixel, with the slots of lamps in both.
+const SLOT_WORDS = 2u;
+/// For a test: every lamp of the froxels counts as one whose light can arrive.
+override ALL_LAMPS: bool = false;
 const READERS = max(TRIAL_TILE_READS, 1u);
 /// How much the normal of a pixel may differ from that of the reader beside it, as a cosine, and how far it may be from its plane, as
 /// a part of the way to the eye.
@@ -51,8 +52,8 @@ var<workgroup> twice: array<atomic<u32>, 2>;
 var<workgroup> some_lit: array<atomic<u32>, 2>;
 var<workgroup> some_dark: array<atomic<u32>, 2>;
 /// The word and the bit of a slot, and a pixel's two words with nothing but that.
-fn has_slot(slot: u32) -> bool { return slot < LAMP_SUN || (TRIAL_MORE_SLOTS != 0u && slot >= LAMP_MORE); }
-fn word_of(slot: u32) -> u32 { return select(0u, 1u, TRIAL_MORE_SLOTS != 0u && slot >= LAMP_MORE); }
+fn has_slot(slot: u32) -> bool { return slot < LAMP_SUN || slot >= LAMP_MORE; }
+fn word_of(slot: u32) -> u32 { return select(0u, 1u, slot >= LAMP_MORE); }
 fn bit_of(slot: u32) -> u32 { return 1u << (slot & 31u); }
 fn bits_of(slot: u32) -> vec2<u32> { return select(vec2<u32>(bit_of(slot), 0u), vec2<u32>(0u, bit_of(slot)), word_of(slot) != 0u); }
 
@@ -85,6 +86,7 @@ fn around_tile() -> Extent {
 /// Whether the light of a lamp may arrive at a pixel of the tile, and whether one of them asks for its shadow. All of it leaves a
 /// little over for rounding.
 fn reaches(light: GpuLight, tile: Extent, leaf: bool) -> vec2<bool> {
+    if ALL_LAMPS { return vec2<bool>(true); }
     let lo = tile.lo - light.position;
     let hi = tile.hi - light.position;
     let nearest = clamp(vec3<f32>(0.0), lo, hi);

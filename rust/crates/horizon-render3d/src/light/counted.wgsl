@@ -1,5 +1,5 @@
-// counted.wgsl: how much work the light of a pixel is, for `light_counts` in trial.rs. Goes in front of shadow_bits.wgsl and
-// tile_bits.wgsl, which call `count_pixel` once they know a pixel. What lighting.wgsl reads of the shadow maps by itself is read
+// counted.wgsl: how much work the light of a pixel is, for `light_counts` in trial.rs. Goes in front of
+// tile_bits.wgsl, which calls `count_pixel` once it knows a pixel. What lighting.wgsl reads of the shadow maps by itself is read
 // here once more and thrown away, so a frame that counts takes longer than others.
 /// For each `COUNTED_*` how many pixels had 0, 1, 2 and so on, and in the last place all with that many or more.
 @group(0) @binding(14) var<storage, read_write> counted: array<atomic<u32>>;
@@ -8,9 +8,8 @@ const COUNTED_PLACES = 512u;
 /// the same while lighting shades.
 const COUNTED_LISTED = 0u; const COUNTED_REACHING = 1u; const COUNTED_READS = 2u; const COUNTED_READS_LATER = 3u;
 
-/// How many lamps the list of the tile has that the pixel goes over, if it doesn't go over that of its froxel.
-const NO_TILE = 0xffffffffu;
-var<private> tile_listed: u32 = NO_TILE;
+/// How many lamps the list of the tile has that the pixel goes over.
+var<private> tile_listed: u32 = 0u;
 
 fn count_one(what: u32, many: u32) { atomicAdd(&counted[what * COUNTED_PLACES + min(many, COUNTED_PLACES - 1u)], 1u); }
 
@@ -26,7 +25,6 @@ fn count_pixel(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>) {
         && !is_left_out(LEFT_SUN_SHADOW) {
         _ = sun_shadow(position, -normal, sun, environment.sun_cos_radius, noise);
     }
-    var listed = 0u;
     var reaching = 0u;
     let words = select((froxel.light_count + 31u) / 32u, 0u, is_left_out(LEFT_LAMPS));
     let first = froxel_of(position) * 32u;
@@ -35,7 +33,6 @@ fn count_pixel(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>) {
         while here != 0u {
             let i = word * 32u + firstTrailingBit(here);
             here &= here - 1u;
-            listed += 1u;
             let from_light = position - lights[i].position;
             let distance = max(length(from_light), 1.0e-6);
             let along = from_light / distance;
@@ -48,7 +45,7 @@ fn count_pixel(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>) {
             _ = local_shadow(i, lights[i].position, lights[i].source_radius, position, select(normal, -normal, behind), noise);
         }
     }
-    count_one(COUNTED_LISTED, select(tile_listed, listed, tile_listed == NO_TILE));
+    count_one(COUNTED_LISTED, tile_listed);
     count_one(COUNTED_REACHING, reaching);
     count_one(COUNTED_READS_LATER, shadow_reads);
 }
