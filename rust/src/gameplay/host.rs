@@ -37,7 +37,7 @@ use horizon_ui::layout_script::Said;
 use super::{
     binding::{ScriptBinding, register_script_types},
     convert::{from_vm, has_unit_of, shortest, to_vm},
-    native::{self, NativeImage, ScriptTier},
+    native::{self, NativeImage, ScriptTier, fetch},
     project::ScriptProject,
     ring::{Ring, RingEntry},
     view3d::{self, View3D, Wrote},
@@ -389,6 +389,13 @@ fn holds_list(heap: &Heap, object: Handle<Object>) -> bool {
     heap.object(object).is_ok_and(|fields| fields.iter().any(|(_, value)| is_list(value)))
 }
 
+/// Asks for the lines that these values are in, a few hundred bytes at most.
+fn fetch_all<T>(values: &[T]) {
+    let bytes = std::mem::size_of_val(values).min(512);
+    for at in (0..bytes).step_by(64) {
+        fetch(values.as_ptr().cast::<u8>().wrapping_add(at));
+    }
+}
 /// The views by the slot of their entity, which finds one without hashing.
 #[derive(Clone, Default)]
 struct Views(Vec<Option<(EntityId, View)>>);
@@ -398,6 +405,22 @@ impl Views {
         match self.0.get(id.index()) {
             Some(Some((owner, view))) if owner == id => Some(view),
             _ => None,
+        }
+    }
+
+    /// Asks for the memory of the views behind the `n`th of `ids`, before their turn comes. Each says where more of it
+    /// is, so the one that is four further gets its own lines, and the next but one what it refers to.
+    fn fetch_ahead(&self, ids: &[EntityId], n: usize, heap: &Heap) {
+        if let Some(slot) = ids.get(n + 4).and_then(|id| self.0.get(id.index())) {
+            fetch_all(std::slice::from_ref(slot));
+        }
+        let Some(view) = ids.get(n + 2).and_then(|id| self.get(id)) else { return };
+        fetch_all(&view.comps);
+        if let Some(spatial) = &view.spatial {
+            fetch_all(std::slice::from_ref(&**spatial));
+        }
+        for object in [view.handle, view.pose] {
+            heap.write_mark(object).into_iter().for_each(|mark| fetch(mark));
         }
     }
 
@@ -2135,7 +2158,8 @@ impl GameplayHost {
 
     fn refresh_inner(&mut self, world: &World, changed: &[EntityId]) -> Result<(), Trap> {
         let heap = self.vm.heap_mut();
-        for &id in changed {
+        for (n, &id) in changed.iter().enumerate() {
+            self.state.views.fetch_ahead(changed, n, heap);
             let Some(entity) = world.entity(id) else { continue };
             let Some(view) = self.state.views.get_mut(&id) else {
                 self.names.note(id, entity);
@@ -2300,7 +2324,8 @@ impl GameplayHost {
             self.forget_what_is_known();
         }
         let changed = self.find_touched();
-        for &id in &changed {
+        for (n, &id) in changed.iter().enumerate() {
+            self.state.views.fetch_ahead(&changed, n, self.vm.heap());
             if !world.contains(id) {
                 continue;
             }
