@@ -702,7 +702,7 @@ impl Kitchen {
         let shelf = self.shelf(file.as_str());
         loop {
             live.check()?;
-            let opened = self.open(&shelf, file, name, live)?;
+            let opened = self.open(&shelf, file, name, live, jobs)?;
             live.report(IMPORTED);
             let numbers = opened.model.materials_of(part).map_err(import_failure)?;
             let cook = |number| Ok((number, self.open_material(&opened, number, file, live, jobs)?));
@@ -717,8 +717,15 @@ impl Kitchen {
         }
     }
 
-    fn open(&self, shelf: &Shelf, file: &AssetPath, name: &str, live: &Live) -> Result<Arc<Opened>, CookFailure> {
-        let mut open = locked(&shelf.open);
+    fn open(
+        &self,
+        shelf: &Shelf,
+        file: &AssetPath,
+        name: &str,
+        live: &Live,
+        jobs: &Lanes,
+    ) -> Result<Arc<Opened>, CookFailure> {
+        let mut open = jobs.lock(&shelf.open);
         let changes = self.changes.load(Ordering::Acquire);
         let content = self.reader(file, live)?.content(name);
         if let Some(open) = open.as_ref().filter(|open| open.changes == changes && Some(open.content) == content) {
@@ -742,7 +749,7 @@ impl Kitchen {
         jobs: &Lanes,
     ) -> Result<Arc<CookedMaterial>, CookFailure> {
         let place = locked(&opened.materials).entry(number).or_default().clone();
-        let mut place = locked(&place);
+        let mut place = jobs.lock(&place);
         if let Some(material) = &*place {
             return Ok(material.clone());
         }

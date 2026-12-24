@@ -1854,6 +1854,28 @@ impl WorkScheduler {
         *locked(&self.thread_start) = Some(start);
     }
 
+    /// For work of this scheduler that has to wait for other work of it: does the waiting while something else runs in its
+    /// place. For a moment afterwards there can be one more at work than allowed.
+    pub fn step_aside<T>(self: &Arc<Self>, wait: impl FnOnce() -> T) -> T {
+        /// Comes back also when the waiting panics.
+        struct Back<'a>(&'a WorkScheduler);
+        impl Drop for Back<'_> {
+            fn drop(&mut self) {
+                locked(&self.0.inner).running += 1;
+            }
+        }
+        let next = {
+            let mut inner = locked(&self.inner);
+            inner.running -= 1;
+            self.next(&mut inner)
+        };
+        let _back = Back(self);
+        if let Some(next) = next {
+            self.launch(next);
+        }
+        wait()
+    }
+
     /// Observe future additions and completions. Already queued events retain their listener.
     pub fn set_listener(&self, listener: Option<WorkListener>) {
         locked(&self.inner).listener = listener;

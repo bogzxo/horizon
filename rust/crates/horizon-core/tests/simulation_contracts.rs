@@ -512,6 +512,30 @@ mod native {
     }
 
     #[test]
+    fn work_that_waits_for_other_work_lets_it_run() {
+        let scheduler = WorkScheduler::new(1);
+        let (own, (said, hears)) = (Arc::downgrade(&scheduler), std::sync::mpsc::channel::<u32>());
+        let (open, gate) = std::sync::mpsc::channel::<()>();
+        let first = move |_: WorkContext| {
+            gate.recv_timeout(LIMIT).unwrap();
+            // The only worker waits for what waits for a worker.
+            let heard = own.upgrade().unwrap().step_aside(|| hears.recv_timeout(LIMIT));
+            assert_eq!(heard, Ok(7));
+            Ok(())
+        };
+        let first = scheduler.start("first", "First", first, None, false);
+        let second = move |_: WorkContext| {
+            said.send(7).unwrap();
+            Ok(())
+        };
+        let second = scheduler.start("second", "Second", second, None, false);
+        open.send(()).unwrap();
+        assert!(first.wait_timeout(LIMIT) && second.wait_timeout(LIMIT));
+        assert_eq!((first.state(), second.state()), (WorkState::Succeeded, WorkState::Succeeded));
+        assert_eq!((scheduler.stats().running, scheduler.stats().waiting), (0, 0));
+    }
+
+    #[test]
     fn a_key_that_is_going_is_not_started_again_and_callbacks_pump() {
         // C#: A_key_that_is_going_is_not_started_again_and_whoever_asked_hears_when_it_ends
         let scheduler = WorkScheduler::new(2);
