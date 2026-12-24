@@ -393,7 +393,8 @@ fn cs_tile_bits(
         let across = (textureDimensions(bits_out).x + 7u) / 8u;
         tile_lamps[(group.y * across + group.x) * words + index] = atomicLoad(&near_lamps[index & 31u]);
     }
-    if !EACH_ASKS && !is_left_out(LEFT_LAMP_SHADOWS) {
+    // Without a lamp in the world nobody has to wait for the others.
+    if words != 0u && !EACH_ASKS && !is_left_out(LEFT_LAMP_SHADOWS) {
         read_for_all(index);
         workgroupBarrier();
         var rest = Rest(vec2<u32>(0u), vec2<u32>(0u));
