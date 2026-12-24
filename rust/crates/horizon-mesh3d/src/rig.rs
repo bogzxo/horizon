@@ -4,7 +4,7 @@
 //! the same as a skin with one bone. A [`Bone`] is a joint together with the way from the mesh to it. Vertices name
 //! bones, and a vertex goes to the mean of the places its bones would put it.
 
-use glam::{Affine3A, Quat, Vec3};
+use glam::{Affine3A, Mat3, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// A vertex names its bones with 8 bits.
@@ -160,6 +160,13 @@ impl<T: Copy> Keys<T> {
     }
 }
 
+impl Keys<Vec3> {
+    fn at_time(&self, time: f32) -> Option<Vec3> {
+        let curved = |v: [Vec3; 4], s: [f32; 4]| v[0] * s[0] + v[1] * s[1] + v[2] * s[2] + v[3] * s[3];
+        self.at(time, |a, b, share| a.lerp(b, share), curved)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Track {
     Translation(Keys<Vec3>),
@@ -219,15 +226,13 @@ impl Rig {
     pub fn sample(&self, clip: &Clip, time: f32, into: &mut Pose) {
         into.clear();
         into.extend(self.joints.iter().map(|joint| joint.rest));
-        let straight = |a: Vec3, b: Vec3, share: f32| a.lerp(b, share);
-        let curved = |v: [Vec3; 4], s: [f32; 4]| v[0] * s[0] + v[1] * s[1] + v[2] * s[2] + v[3] * s[3];
         for (joint, track) in &clip.tracks {
             let Some(place) = into.get_mut(*joint as usize) else { continue };
             match track {
                 Track::Translation(keys) => {
-                    place.translation = keys.at(time, straight, curved).unwrap_or(place.translation);
+                    place.translation = keys.at_time(time).unwrap_or(place.translation);
                 }
-                Track::Scale(keys) => place.scale = keys.at(time, straight, curved).unwrap_or(place.scale),
+                Track::Scale(keys) => place.scale = keys.at_time(time).unwrap_or(place.scale),
                 Track::Rotation(keys) => {
                     let curved = |v: [Quat; 4], s: [f32; 4]| v[0] * s[0] + v[1] * s[1] + v[2] * s[2] + v[3] * s[3];
                     let turned = keys.at(time, |a, b, share| a.normalize().slerp(b.normalize(), share), curved);
@@ -236,6 +241,54 @@ impl Rig {
                         .unwrap_or(place.rotation);
                 }
             }
+        }
+    }
+
+    /// The joint that carries the whole model along in a clip, with its way over the ground in the space of the model: the
+    /// first one that goes anywhere. `None` for a clip on the spot.
+    fn carrier<'a>(&self, clip: &'a Clip) -> Option<(usize, &'a Keys<Vec3>, Affine3A)> {
+        let goes = |keys: &Keys<Vec3>| match (keys.at_time(0.0), keys.at_time(clip.seconds)) {
+            (Some(first), Some(last)) => first.distance_squared(last) > 1e-10,
+            _ => false,
+        };
+        let moved = clip.tracks.iter().filter_map(|(joint, track)| match track {
+            Track::Translation(keys) if goes(keys) => Some((*joint as usize, keys)),
+            _ => None,
+        });
+        let (joint, keys) = moved.min_by_key(|(joint, _)| *joint)?;
+        let (mut above, mut next) = (Affine3A::IDENTITY, self.joints.get(joint)?.parent);
+        while let Some(parent) = next.and_then(|parent| self.joints.get(parent as usize)) {
+            above = parent.rest.matrix() * above;
+            next = parent.parent;
+        }
+        let there = above.transform_vector3(keys.at_time(clip.seconds)? - keys.at_time(0.0)?);
+        (above.matrix3.determinant().abs() > 1e-12 && Vec3::new(there.x, 0.0, there.z).length_squared() > 1e-6)
+            .then_some((joint, keys, above))
+    }
+
+    /// How far a clip has carried the model over its ground, so many seconds after its start. Those may be many rounds of
+    /// one that loops.
+    pub fn travel(&self, clip: &Clip, seconds: f64, looping: bool) -> Vec3 {
+        let Some((_, keys, above)) = self.carrier(clip) else { return Vec3::ZERO };
+        let length = f64::from(clip.seconds);
+        let (rounds, inside) = if looping && length > 0.0 {
+            ((seconds / length).floor(), seconds.rem_euclid(length))
+        } else {
+            (0.0, seconds.clamp(0.0, length))
+        };
+        let first = keys.at_time(0.0).unwrap_or_default();
+        let way = |time: f32| keys.at_time(time).unwrap_or(first) - first;
+        let way = above.transform_vector3(way(inside as f32) + way(clip.seconds) * rounds as f32);
+        Vec3::new(way.x, 0.0, way.z)
+    }
+
+    /// Takes the way over the ground out of a pose of [`sample`](Self::sample), so that the model stays where it is.
+    pub fn stay(&self, clip: &Clip, time: f32, pose: &mut Pose) {
+        let Some((joint, keys, above)) = self.carrier(clip) else { return };
+        let (Some(first), Some(now)) = (keys.at_time(0.0), keys.at_time(time)) else { return };
+        let way = above.transform_vector3(now - first);
+        if let Some(place) = pose.get_mut(joint) {
+            place.translation -= above.inverse().transform_vector3(Vec3::new(way.x, 0.0, way.z));
         }
     }
 
@@ -270,6 +323,14 @@ impl Rig {
     }
 }
 
+/// How a place is turned. Models have joints of any size, which may be uneven or mirrored, and only the turn counts here.
+pub fn turn_of(place: &Affine3A) -> Quat {
+    let m = place.matrix3;
+    let x = Vec3::from(m.x_axis).normalize_or(Vec3::X);
+    let y = Vec3::from(m.y_axis).reject_from_normalized(x).normalize_or(x.any_orthonormal_vector());
+    Quat::from_mat3(&Mat3::from_cols(x, y, x.cross(y))).normalize()
+}
+
 /// Mixes a pose into another: 0 leaves it, 1 takes its place.
 pub fn mix(into: &mut Pose, other: &Pose, share: f32) {
     into.iter_mut().zip(other).for_each(|(into, other)| *into = into.toward(other, share));
@@ -299,10 +360,7 @@ mod tests {
             times: vec![1.0, 3.0],
             values: values.iter().map(|v| Vec3::splat(*v)).collect(),
         };
-        let at = |keys: &Keys<Vec3>, time| {
-            let curved = |v: [Vec3; 4], s: [f32; 4]| v[0] * s[0] + v[1] * s[1] + v[2] * s[2] + v[3] * s[3];
-            keys.at(time, |a, b, s| a.lerp(b, s), curved).unwrap().x
-        };
+        let at = |keys: &Keys<Vec3>, time| keys.at_time(time).unwrap().x;
         let linear = keys(Between::Linear, &[2.0, 6.0]);
         assert_eq!([0.0, 1.0, 2.0, 3.0, 9.0].map(|time| at(&linear, time)), [2.0, 2.0, 4.0, 6.0, 6.0]);
         let step = keys(Between::Step, &[2.0, 6.0]);
@@ -313,5 +371,40 @@ mod tests {
             assert!((at(&cubic, time) - (2.0 + (time - 1.0) * 2.0)).abs() < 1e-5, "{time}");
         }
         assert!(!Keys { times: vec![1.0, 1.0], ..linear }.is_whole());
+    }
+
+    /// The hips go forwards by two metres a round and bob, below a root that is turned and in centimetres.
+    #[test]
+    fn a_clip_that_walks_away_is_kept_on_the_spot() {
+        let root = Placement {
+            rotation: Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+            scale: Vec3::splat(0.01),
+            ..Placement::IDENTITY
+        };
+        let joint = |name: &str, parent, rest| Joint { name: name.into(), parent, rest };
+        let keys = Keys {
+            between: Between::Linear,
+            times: vec![0.0, 1.0, 2.0],
+            // Y of the file goes forwards, along -Z of the model, and Z up.
+            values: vec![Vec3::new(0.0, 0.0, 90.0), Vec3::new(0.0, 100.0, 95.0), Vec3::new(0.0, 200.0, 90.0)],
+        };
+        let clip = Clip { name: "Walk".into(), seconds: 2.0, tracks: vec![(1, Track::Translation(keys))] };
+        let rig = Rig {
+            joints: vec![joint("Root", None, root), joint("Hips", Some(0), Placement::IDENTITY)],
+            bones: vec![],
+            clips: vec![clip.clone()],
+        };
+        for (time, wanted) in [(0.0, 0.0), (0.5, -0.5), (2.0, -2.0), (7.0, -7.0), (-0.5, 0.5)] {
+            let is = rig.travel(&clip, time, true);
+            assert!(is.distance(Vec3::Z * wanted) < 1e-4, "{time}: {is}");
+        }
+        assert!(rig.travel(&clip, 9.0, false).distance(Vec3::NEG_Z * 2.0) < 1e-4);
+        let mut pose = vec![];
+        rig.sample(&clip, 1.0, &mut pose);
+        rig.stay(&clip, 1.0, &mut pose);
+        let hips = Vec3::from(rig.joints_of(&pose)[1].translation);
+        assert!(hips.distance(Vec3::Y * 0.95) < 1e-4, "it still bobs: {hips}");
+        let still = Clip { tracks: vec![], ..clip };
+        assert_eq!(rig.travel(&still, 1.0, true), Vec3::ZERO);
     }
 }

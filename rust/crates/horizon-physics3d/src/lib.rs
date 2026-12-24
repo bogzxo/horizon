@@ -86,6 +86,8 @@ pub struct CharacterState3D {
     pub platform_velocity: Vec3,
     /// Height of the feet after smoothing out steps, for the camera.
     pub smooth_height: f32,
+    /// How far that is above the feet. It is below 0 for a moment after a step up.
+    pub step_lag: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

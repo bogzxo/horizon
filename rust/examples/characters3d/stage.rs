@@ -124,12 +124,12 @@ fn points(project: &Path, model: &AssetPath, clip: &str, time: f32, file: &Path)
         }
     };
     let rig = mesh.rig().ok_or("it has no bones")?;
-    let (mut pose, mut other) = (vec![], vec![]);
+    let mut poses = Poses::default();
     let mut animator = Animator3D::default();
     (animator.clip, animator.looping) = (clip.into(), false);
     animator.set_time(time);
-    animator.pose(rig, 1.0, &mut pose, &mut other);
-    let bones = rig.bones_of(&rig.joints_of(&pose));
+    animator.pose(rig, 1.0, &mut poses);
+    let bones = rig.bones_of(&rig.joints_of(&poses.pose));
     let (low, high) = rig.bounds_of(&bones);
     println!("{} joints, {} bones, {} clips, box {low} to {high}", rig.joints.len(), bones.len(), rig.clips.len());
     let mut out = std::io::BufWriter::new(std::fs::File::create(file)?);

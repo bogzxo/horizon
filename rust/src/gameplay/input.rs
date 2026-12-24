@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use glam::Vec2;
 use hidl_compiler::packages::{self, Action, Button};
+use horizon_core::Rect;
 use horizon_input::{Gamepad, GamepadInput, InputState, Key, MouseButton};
 
 use super::TickInput;
@@ -119,6 +120,8 @@ pub struct InputBinder {
     look: Vec2,
     /// See [`ignore_escape`](Self::ignore_escape).
     ignores_escape: bool,
+    /// Where the pointer is in the picture, see [`point_in`](Self::point_in).
+    pointer: Vec2,
 }
 
 impl InputBinder {
@@ -167,6 +170,20 @@ impl InputBinder {
         self.look = Vec2::ZERO;
     }
 
+    /// Notes where the pointer is in the picture, for `pointer_x` and `pointer_y`: 0 is the middle, up is 1 at the upper
+    /// edge, and to the right counts in the same unit. So whoever looks through a camera needs no size of a window, and a
+    /// replay sees the same. `None` while the game holds the mouse, when it points to the middle.
+    pub fn point_in(&mut self, view: Option<Rect>, input: &InputState) {
+        let half = view.map_or(0.0, |view| view.height * 0.5);
+        self.pointer = match view {
+            Some(view) if half > 0.0 => {
+                let off = input.mouse - Vec2::new(view.x + view.width * 0.5, view.y + half);
+                Vec2::new(off.x, -off.y) / half
+            }
+            _ => Vec2::ZERO,
+        };
+    }
+
     /// The input of the next tick: what is held now, and what [`observe`](Self::observe) saw go down since the
     /// last tick.
     pub fn take_tick_input(&mut self, input: &InputState) -> TickInput {
@@ -188,6 +205,8 @@ impl InputBinder {
             let (axis, held, pressed) = match action.name.as_str() {
                 "look_x" => (look.x, looks[0], looks[0] && !self.looked[0]),
                 "look_y" => (look.y, looks[1], looks[1] && !self.looked[1]),
+                "pointer_x" => (self.pointer.x, false, false),
+                "pointer_y" => (self.pointer.y, false, false),
                 _ => {
                     let far = |all: &[Held]| all.iter().map(|&held| state(held).1).fold(0.0, f32::max);
                     let axis = far(&action.plus) - far(&action.minus);
@@ -237,6 +256,24 @@ mod tests {
         assert!(!action(&tick, "jump").1, "W walks in 3D");
         let tick = binder.take_tick_input(&input);
         assert_eq!((action(&tick, "look_x").0, action(&tick, "sprint").2), (0.0, false));
+    }
+
+    #[test]
+    fn the_pointer_counts_from_the_middle_of_the_picture() {
+        let mut binder = InputBinder::default().in_3d();
+        let mut input = InputState::default();
+        input.mouse = Vec2::new(1100.0, 100.0);
+        // A picture of 1600 by 800 that begins at 100, 100.
+        let view = Rect::new(100.0, 100.0, 1600.0, 800.0);
+        binder.point_in(Some(view), &input);
+        let tick = binder.take_tick_input(&input);
+        assert_eq!([action(&tick, "pointer_x").0, action(&tick, "pointer_y").0], [0.5, 1.0]);
+        input.mouse = Vec2::new(100.0, 900.0);
+        binder.point_in(Some(view), &input);
+        let tick = binder.take_tick_input(&input);
+        assert_eq!([action(&tick, "pointer_x").0, action(&tick, "pointer_y").0], [-2.0, -1.0]);
+        binder.point_in(None, &input);
+        assert_eq!(action(&binder.take_tick_input(&input), "pointer_x"), (0.0, false, false));
     }
 
     #[test]

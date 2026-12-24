@@ -3,16 +3,20 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use glam::{Affine3A, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::assets3d::AssetPath;
-use crate::render3d::nanite::mesh3d::rig::{Pose, Rig, mix};
+use crate::render3d::nanite::mesh3d::rig::{Clip, Pose, Rig, mix};
 use crate::scene::{Component, Context, EntityId, Resources, World};
 
+use super::limbs::{self, Aim, Limbs, smooth};
 use super::{NaniteMesh3D, place};
 
 /// More clips than this are never mixed. The oldest go first.
 const MOST_LAYERS: usize = 4;
+/// The same for clips that only move a part of the model.
+const MOST_PARTS: usize = 4;
 
 /// The bones and clips of the models that are there, for whatever has to know of them in a tick.
 #[derive(Default)]
@@ -61,8 +65,22 @@ pub struct Animator3D {
     pub looping: bool,
     /// Otherwise it holds the pose it has.
     pub playing: bool,
+    /// A second clip that is mixed into the first and keeps step with it, such as a run into a walk. Both should begin with
+    /// the same foot.
+    pub blend: String,
+    /// How much of `blend` there is, from 0 for `clip` alone to 1 for `blend` alone.
+    pub blend_share: f32,
+    /// For clips that walk away from where they began: keeps the model where its entity is, and `travel` says how far the
+    /// clip went, for a script to move the entity by.
+    pub root_motion: bool,
     /// What is played, the newest last. Each covers those before it more and more.
     layers: Vec<Layer>,
+    /// Clips that move a part of the model only, over all that.
+    parts: Vec<Part>,
+    /// Since the tick before.
+    travel: Vec3,
+    /// What is done to the pose after the clips.
+    limbs: Limbs,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -77,6 +95,35 @@ struct Layer {
     /// Seconds it takes to cover all.
     fade: f32,
     end: End,
+    blend: String,
+    /// How much of `blend` there is. Now, and one tick before.
+    blend_share: [f32; 2],
+    /// The clip it takes over from with its time, until its first tick, when it shall go on at the same moment of its round.
+    after: Option<(String, f64)>,
+}
+
+/// A clip for one bone and everything that hangs on it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+struct Part {
+    bone: String,
+    clip: String,
+    looping: bool,
+    /// Now, and one tick before.
+    time: [f64; 2],
+    share: [f32; 2],
+    fade: f32,
+    leaves: bool,
+    end: End,
+}
+
+/// Room to work out a pose in, to be used again. `pose` is what came out.
+#[derive(Default)]
+pub struct Poses {
+    pub pose: Pose,
+    other: Pose,
+    third: Pose,
+    places: Vec<Affine3A>,
+    covered: Vec<bool>,
 }
 
 /// Whether a clip that doesn't loop has come to its end.
@@ -91,7 +138,19 @@ enum End {
 
 impl Default for Animator3D {
     fn default() -> Self {
-        Self { clip: String::new(), speed: 1.0, looping: true, playing: true, layers: vec![] }
+        Self {
+            clip: String::new(),
+            speed: 1.0,
+            looping: true,
+            playing: true,
+            blend: String::new(),
+            blend_share: 0.0,
+            root_motion: false,
+            layers: vec![],
+            parts: vec![],
+            travel: Vec3::ZERO,
+            limbs: Limbs::default(),
+        }
     }
 }
 
@@ -101,7 +160,8 @@ impl Animator3D {
         Self { clip: clip.into(), ..Self::default() }
     }
 
-    /// Starts a clip from its beginning and lets it take over from what was played, within so many seconds.
+    /// Starts a clip from its beginning and lets it take over from what was played, within so many seconds. It is alone at
+    /// first, without a `blend`.
     pub fn play(&mut self, clip: &str, fade: f32) {
         self.follow();
         let fade = if fade.is_finite() { fade.max(0.0) } else { 0.0 };
@@ -111,6 +171,8 @@ impl Animator3D {
         self.clip.clear();
         self.clip.push_str(clip);
         self.playing = true;
+        self.blend.clear();
+        self.blend_share = 0.0;
         let share = if self.layers.is_empty() { 1.0 } else { 0.0 };
         self.layers.push(self.layer(share, fade));
         if self.layers.len() > MOST_LAYERS {
@@ -118,9 +180,75 @@ impl Animator3D {
         }
     }
 
+    /// Like [`play`](Self::play), but the clip goes on at that moment of its round at which the one before was. So a walk
+    /// goes over into a run without a wrong step.
+    pub fn play_in_step(&mut self, clip: &str, fade: f32) {
+        self.follow();
+        let after = self.top().map(|layer| (layer.clip.clone(), layer.time[0]));
+        self.play(clip, fade);
+        if let Some(layer) = self.layers.last_mut() {
+            layer.after = after;
+        }
+    }
+
     /// Holds the pose it has.
     pub fn stop(&mut self) {
         self.playing = false;
+    }
+
+    /// Plays a clip on a bone and everything that hangs on it, over what the rest of the model does, such as a wave while
+    /// walking. One that doesn't loop goes away by itself at its end.
+    pub fn play_on(&mut self, bone: &str, clip: &str, fade: f32, looping: bool) {
+        let fade = if fade.is_finite() { fade.max(0.0) } else { 0.0 };
+        self.stop_on(bone, fade);
+        self.playing = true;
+        let (bone, clip) = (bone.to_owned(), clip.to_owned());
+        let share = if fade > 0.0 { [0.0; 2] } else { [1.0; 2] };
+        self.parts.push(Part { bone, clip, looping, time: [0.0; 2], share, fade, leaves: false, end: End::Ahead });
+        if self.parts.len() > MOST_PARTS {
+            self.parts.remove(0);
+        }
+    }
+
+    /// Ends what [`play_on`](Self::play_on) began on a bone, within so many seconds.
+    pub fn stop_on(&mut self, bone: &str, fade: f32) {
+        for part in self.parts.iter_mut().filter(|part| part.bone == bone && !part.leaves) {
+            (part.leaves, part.fade) = (true, fade.max(0.0));
+        }
+    }
+
+    /// Turns a bone beside what the clips do, about the axes of the model: X to its right, Y up. It stays like that until
+    /// another turn, or [`release`](Self::release).
+    pub fn turn(&mut self, bone: &str, by: Quat) {
+        self.limbs.hold(bone, Aim::Turn(by), 1.0);
+    }
+
+    /// Turns a bone, such as a head, to a place in the world, as far as a neck can.
+    pub fn look_at(&mut self, bone: &str, place: Vec3, share: f32) {
+        self.limbs.hold(bone, Aim::Look(place), share);
+    }
+
+    /// Holds a bone, such as a hand, at a place in the world. The two bones above it bend for that, as far as they reach.
+    pub fn reach(&mut self, bone: &str, place: Vec3, share: f32) {
+        self.limbs.hold(bone, Aim::Reach(place), share);
+    }
+
+    /// Ends a turn, a look and a reach of a bone.
+    pub fn release(&mut self, bone: &str) {
+        self.limbs.release(bone);
+    }
+
+    /// How far the clips went over the ground in the last tick, in the space of the model. Only with `root_motion`.
+    pub fn travel(&self) -> Vec3 {
+        self.travel
+    }
+
+    pub(super) fn limbs(&self) -> &Limbs {
+        &self.limbs
+    }
+
+    pub(super) fn limbs_mut(&mut self) -> &mut Limbs {
+        &mut self.limbs
     }
 
     /// Seconds since the clip began.
@@ -131,17 +259,26 @@ impl Animator3D {
     pub fn set_time(&mut self, seconds: f32) {
         self.follow();
         if let (Some(layer), true) = (self.layers.last_mut(), seconds.is_finite()) {
-            (layer.time, layer.end) = ([f64::from(seconds); 2], End::Ahead);
+            (layer.time, layer.end, layer.after) = ([f64::from(seconds); 2], End::Ahead, None);
         }
     }
 
-    fn has_finished(&self) -> bool {
-        self.top().is_some_and(|layer| layer.end == End::Now)
+    /// The clips that came to their end in the last tick.
+    fn finished(&self) -> impl Iterator<Item = &String> {
+        let whole = self.top().filter(|layer| layer.end == End::Now).map(|layer| &layer.clip);
+        whole.into_iter().chain(self.parts.iter().filter(|part| part.end == End::Now).map(|part| &part.clip))
+    }
+
+    /// `blend_share`, whatever a script wrote into it.
+    fn wanted_blend(&self) -> f32 {
+        if self.blend_share.is_finite() && !self.blend.is_empty() { self.blend_share.clamp(0.0, 1.0) } else { 0.0 }
     }
 
     fn layer(&self, share: f32, fade: f32) -> Layer {
         let (clip, speed, looping) = (self.clip.clone(), self.speed, self.looping);
-        Layer { clip, speed, looping, time: [0.0; 2], share: [share; 2], fade, end: End::Ahead }
+        let (blend, blend_share) = (self.blend.clone(), [self.wanted_blend(); 2]);
+        let (time, share, end) = ([0.0; 2], [share; 2], End::Ahead);
+        Layer { clip, speed, looping, time, share, fade, end, blend, blend_share, after: None }
     }
 
     /// The layer of the clip that is set.
@@ -155,8 +292,13 @@ impl Animator3D {
             self.layers.clear();
             self.layers.push(self.layer(1.0, 0.0));
         }
+        let blended = self.wanted_blend();
         if let Some(top) = self.layers.last_mut() {
             (top.speed, top.looping) = (self.speed, self.looping);
+            if top.blend != self.blend {
+                top.blend.clone_from(&self.blend);
+                top.blend_share = [blended; 2];
+            }
         }
     }
 
@@ -164,12 +306,28 @@ impl Animator3D {
     fn go_on(&mut self, seconds: f32, length: impl Fn(&str) -> Option<f32>) {
         let looped = self.top().is_some_and(|layer| layer.looping);
         self.follow();
-        for layer in &mut self.layers {
+        let (blended, last) = (self.wanted_blend(), self.layers.len() - 1);
+        if let Some((before, time)) = self.layers[last].after.take()
+            && let (Some(old), Some(new)) = (length(&before), length(&self.layers[last].clip))
+            && old > 0.0
+        {
+            self.layers[last].time[0] = (time / f64::from(old)).rem_euclid(1.0) * f64::from(new);
+        }
+        for (number, layer) in self.layers.iter_mut().enumerate() {
             (layer.time[1], layer.share[1]) = (layer.time[0], layer.share[0]);
+            layer.blend_share[1] = layer.blend_share[0];
+            if number == last {
+                layer.blend_share[0] = blended;
+            }
             if self.playing {
-                layer.time[0] += f64::from(seconds) * f64::from(layer.speed);
+                layer.time[0] += f64::from(seconds) * f64::from(layer.speed) * layer.pace(&length);
                 layer.share[0] = if layer.fade > 0.0 { (layer.share[0] + seconds / layer.fade).min(1.0) } else { 1.0 };
             }
+        }
+        if self.playing {
+            self.parts.retain_mut(|part| part.go_on(seconds, length(&part.clip)));
+        } else {
+            self.parts.iter_mut().for_each(Part::hold);
         }
         if let Some(top) = self.layers.last_mut() {
             top.end = if top.end == End::Ahead { End::Ahead } else { End::Behind };
@@ -199,37 +357,148 @@ impl Animator3D {
 
     /// Whether the next frame may show another pose than this one.
     pub fn is_moving(&self) -> bool {
-        self.layers.iter().any(|layer| layer.time[0] != layer.time[1] || layer.share[0] != layer.share[1])
+        let differs = |two: &[f32; 2]| two[0] != two[1];
+        self.layers.iter().any(|l| l.time[0] != l.time[1] || differs(&l.share) || differs(&l.blend_share))
+            || self.parts.iter().any(|part| part.time[0] != part.time[1] || differs(&part.share))
+            || self.limbs.is_moving()
     }
 
-    /// The pose, so far from the last tick to the next. `other` is there to be used again.
-    pub fn pose(&self, rig: &Rig, alpha: f32, into: &mut Pose, other: &mut Pose) {
+    /// The pose, so far from the last tick to the next.
+    pub fn pose(&self, rig: &Rig, alpha: f32, made: &mut Poses) {
+        self.clips(rig, alpha, made);
+        self.limbs.apply(rig, alpha, &mut made.pose, &mut made.places);
+    }
+
+    /// The pose of the clips alone.
+    pub(super) fn clips(&self, rig: &Rig, alpha: f32, made: &mut Poses) {
         let first = self.layer(1.0, 0.0);
         let layers = if self.top().is_some() { &self.layers[..] } else { std::slice::from_ref(&first) };
+        let Poses { pose, other, third, covered, .. } = made;
         for (number, layer) in layers.iter().enumerate() {
-            let target = if number == 0 { &mut *into } else { &mut *other };
-            match rig.clip(&layer.clip) {
-                Some(clip) => {
-                    let [now, before] = layer.time;
-                    rig.sample(
-                        clip,
-                        inside(before + (now - before) * f64::from(alpha), clip.seconds, layer.looping),
-                        target,
-                    );
-                }
-                None => {
-                    target.clear();
-                    target.extend(rig.joints.iter().map(|joint| joint.rest));
-                }
-            }
+            let target = if number == 0 { &mut *pose } else { &mut *other };
+            layer.sample(rig, alpha, self.root_motion, target, third);
             if number > 0 {
-                let [now, before] = layer.share;
-                let share = (before + (now - before) * alpha).clamp(0.0, 1.0);
-                // Slow at both ends, so that nothing jerks.
-                mix(into, other, share * share * (3.0 - 2.0 * share));
+                mix(pose, other, smooth(between(layer.share, alpha)));
+            }
+        }
+        for part in &self.parts {
+            let Some(top) = rig.joints.iter().position(|joint| joint.name == part.bone) else { continue };
+            let Some(clip) = rig.clip(&part.clip) else { continue };
+            rig.sample(clip, inside(between64(part.time, alpha), clip.seconds, part.looping), other);
+            let share = smooth(between(part.share, alpha));
+            covered.clear();
+            for (at, joint) in rig.joints.iter().enumerate() {
+                let is_covered = at == top || joint.parent.is_some_and(|parent| covered[parent as usize]);
+                covered.push(is_covered);
+                if is_covered {
+                    pose[at] = pose[at].toward(&other[at], share);
+                }
             }
         }
     }
+
+    /// How far the clips went in this tick, mixed as their poses are.
+    fn way(&self, rig: &Rig) -> Vec3 {
+        let mut all = Vec3::ZERO;
+        for (number, layer) in self.layers.iter().enumerate() {
+            let way = layer.way(rig);
+            all = if number == 0 { way } else { all.lerp(way, smooth(layer.share[0])) };
+        }
+        all
+    }
+}
+
+impl Layer {
+    /// How much faster or slower the clip goes so that `blend` keeps step with it: a mix of the two takes as long as a mix
+    /// of their lengths.
+    fn pace(&self, length: impl Fn(&str) -> Option<f32>) -> f64 {
+        if self.blend_share[0] <= 0.0 {
+            return 1.0;
+        }
+        match (length(&self.clip), length(&self.blend)) {
+            (Some(own), Some(other)) if own > 0.0 && other > 0.0 => {
+                f64::from(own) / f64::from(own + (other - own) * self.blend_share[0])
+            }
+            _ => 1.0,
+        }
+    }
+
+    /// `blend` with its time, at a time of the clip.
+    fn other<'a>(&self, rig: &'a Rig, clip: Option<&Clip>, time: f64) -> Option<(&'a Clip, f64)> {
+        let other = rig.clip(&self.blend).filter(|_| self.blend_share != [0.0; 2])?;
+        let length = clip.map_or(other.seconds, |clip| clip.seconds);
+        let rounds = if length > 0.0 { time / f64::from(length) } else { 0.0 };
+        Some((other, rounds * f64::from(other.seconds)))
+    }
+
+    fn sample(&self, rig: &Rig, alpha: f32, stays: bool, into: &mut Pose, other: &mut Pose) {
+        let time = between64(self.time, alpha);
+        let one = |clip: &Clip, time: f64, into: &mut Pose| {
+            let time = inside(time, clip.seconds, self.looping);
+            rig.sample(clip, time, into);
+            if stays {
+                rig.stay(clip, time, into);
+            }
+        };
+        let clip = rig.clip(&self.clip);
+        match clip {
+            Some(clip) => one(clip, time, into),
+            None => {
+                into.clear();
+                into.extend(rig.joints.iter().map(|joint| joint.rest));
+            }
+        }
+        if let Some((blend, time)) = self.other(rig, clip, time) {
+            one(blend, time, other);
+            mix(into, other, between(self.blend_share, alpha));
+        }
+    }
+
+    fn way(&self, rig: &Rig) -> Vec3 {
+        let went = |clip: &Clip, [now, before]: [f64; 2]| {
+            rig.travel(clip, now, self.looping) - rig.travel(clip, before, self.looping)
+        };
+        let clip = rig.clip(&self.clip);
+        let own = clip.map_or(Vec3::ZERO, |clip| went(clip, self.time));
+        let [now, before] = self.time.map(|time| self.other(rig, clip, time));
+        match (now, before) {
+            (Some((other, now)), Some((_, before))) => own.lerp(went(other, [now, before]), self.blend_share[0]),
+            _ => own,
+        }
+    }
+}
+
+impl Part {
+    fn hold(&mut self) {
+        (self.time[1], self.share[1]) = (self.time[0], self.share[0]);
+        self.end = if self.end == End::Ahead { End::Ahead } else { End::Behind };
+    }
+
+    /// One tick. `false` once nothing of it is left.
+    fn go_on(&mut self, seconds: f32, length: Option<f32>) -> bool {
+        self.hold();
+        self.time[0] += f64::from(seconds);
+        if let Some(length) = length.filter(|_| !self.looping) {
+            let left = f64::from(length) - self.time[0];
+            // It goes while its last moments are played, so that nothing stands still in between.
+            self.leaves |= left <= f64::from(self.fade);
+            if left <= 0.0 {
+                self.time[0] = f64::from(length);
+                self.end = if self.end == End::Ahead { End::Now } else { End::Behind };
+            }
+        }
+        let step = if self.fade > 0.0 { seconds / self.fade } else { 1.0 };
+        self.share[0] = (self.share[0] + if self.leaves { -step } else { step }).clamp(0.0, 1.0);
+        self.end == End::Now || !self.leaves || self.share != [0.0; 2]
+    }
+}
+
+fn between([now, before]: [f32; 2], alpha: f32) -> f32 {
+    before + (now - before) * alpha
+}
+
+fn between64([now, before]: [f64; 2], alpha: f32) -> f64 {
+    before + (now - before) * f64::from(alpha)
 }
 
 /// The time in a clip after so many seconds of playing.
@@ -246,9 +515,13 @@ impl Component for Animator3D {
         let mesh = ctx.get::<NaniteMesh3D>();
         let rig = mesh.and_then(|mesh| ctx.resources.get::<Rigs3D>()?.get(&mesh.asset));
         self.go_on(dt, |clip| Some(rig?.clip(clip)?.seconds));
+        self.travel = rig.filter(|_| self.root_motion).map_or(Vec3::ZERO, |rig| self.way(rig));
         AnimationEnds3D::forget(ctx.resources, ctx.entity);
-        if self.has_finished() {
-            ctx.resources.get_or_default::<AnimationEnds3D>().0.push((ctx.entity, self.clip.clone()));
+        for clip in self.finished() {
+            ctx.resources.get_or_default::<AnimationEnds3D>().0.push((ctx.entity, clip.clone()));
+        }
+        if !self.limbs.is_empty() {
+            limbs::ask(ctx, dt, false);
         }
     }
     fn active_changed(&mut self, owner: EntityId, resources: &mut Resources, active: bool) {
@@ -261,17 +534,18 @@ impl Component for Animator3D {
         self.top().is_some_and(|top| {
             let is_over = top.end == End::Behind && !self.looping && self.layers.len() == 1;
             let holds = !self.playing || self.speed == 0.0 && self.layers.len() == 1 || is_over;
-            let is_told = (top.speed, top.looping) == (self.speed, self.looping) && top.end != End::Now;
-            holds && is_told && !self.is_moving()
+            let is_told = (top.speed, top.looping) == (self.speed, self.looping)
+                && (&top.blend, top.blend_share[0]) == (&self.blend, self.wanted_blend())
+                && top.end != End::Now;
+            let is_alone = self.parts.is_empty() && self.limbs.is_empty() && self.travel == Vec3::ZERO;
+            holds && is_told && is_alone && !self.is_moving()
         })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use glam::{Affine3A, Vec3};
-
-    use crate::render3d::nanite::mesh3d::rig::{Between, Bone, Clip, Joint, Keys, Placement, Track};
+    use crate::render3d::nanite::mesh3d::rig::{Between, Bone, Joint, Keys, Placement, Track};
 
     use super::*;
 
@@ -297,9 +571,9 @@ mod tests {
     }
 
     fn x(animator: &Animator3D, alpha: f32) -> f32 {
-        let (mut pose, mut other) = (vec![], vec![]);
-        animator.pose(&rig(), alpha, &mut pose, &mut other);
-        pose[0].translation.x
+        let mut made = Poses::default();
+        animator.pose(&rig(), alpha, &mut made);
+        made.pose[0].translation.x
     }
 
     fn go_on(animator: &mut Animator3D, seconds: f32) {
@@ -358,13 +632,107 @@ mod tests {
         assert_eq!((animator.layers.len(), x(&animator, 1.0)), (1, 2.5));
     }
 
+    /// `run` takes a second here, and `walk` two.
+    #[test]
+    fn a_blend_keeps_step() {
+        let mut rig = rig();
+        rig.clips[1].seconds = 1.0;
+        let Track::Translation(keys) = &mut rig.clips[1].tracks[0].1 else { unreachable!() };
+        keys.times[1] = 1.0;
+        let go_on = |animator: &mut Animator3D, seconds| {
+            animator.go_on(seconds, |clip| Some(rig.clip(clip)?.seconds));
+        };
+        let x = |animator: &Animator3D| {
+            let mut made = Poses::default();
+            animator.pose(&rig, 1.0, &mut made);
+            made.pose[0].translation.x
+        };
+        let mut animator = Animator3D { blend: "run".into(), blend_share: 0.5, ..Animator3D::new("walk") };
+        // Half of each takes one and a half seconds, so this is a third of the way through both.
+        go_on(&mut animator, 0.5);
+        assert!((animator.time() - 2.0 / 3.0).abs() < 1e-5, "{}", animator.time());
+        assert!((x(&animator) - (2.0 / 3.0 + 20.0 / 3.0) / 2.0).abs() < 1e-4, "{}", x(&animator));
+        // Its share alone is a new pose.
+        animator.speed = 0.0;
+        go_on(&mut animator, 0.5);
+        assert!(!animator.is_moving() && animator.stays_as_it_is());
+        animator.blend_share = 1.0;
+        assert!(!animator.stays_as_it_is());
+        go_on(&mut animator, 0.5);
+        assert!(animator.is_moving() && (x(&animator) - 20.0 / 3.0).abs() < 1e-4);
+        // From a third of the walk to a third of the run.
+        let mut other = Animator3D::new("walk");
+        other.set_time(2.0 / 3.0);
+        for fade in [0.0, 0.25] {
+            let mut other = other.clone();
+            other.play_in_step("run", fade);
+            go_on(&mut other, 0.25);
+            assert!((other.time() - 1.0 / 3.0 - 0.25).abs() < 1e-5, "{}", other.time());
+        }
+        // Another clip begins alone.
+        animator.play("run", 0.0);
+        assert_eq!((animator.blend.as_str(), animator.blend_share), ("", 0.0));
+        // One that isn't in the file does nothing.
+        let mut animator = Animator3D { blend: "swim".into(), blend_share: 0.5, ..Animator3D::new("walk") };
+        go_on(&mut animator, 0.5);
+        assert_eq!((animator.time(), x(&animator)), (0.5, 0.5));
+    }
+
+    #[test]
+    fn a_part_moves_alone_and_goes_at_its_end() {
+        let mut rig = rig();
+        let rest = Placement { translation: Vec3::Y, ..Placement::IDENTITY };
+        rig.joints.push(Joint { name: "arm".into(), parent: Some(0), rest });
+        rig.joints.push(Joint { name: "leg".into(), parent: Some(0), rest });
+        let mut wave = rig.clips[0].clone();
+        wave.name = "wave".into();
+        wave.tracks = (0..3).map(|joint| (joint, wave.tracks[0].1.clone())).collect();
+        rig.clips.push(wave);
+        let mut animator = Animator3D::new("walk");
+        let mut made = Poses::default();
+        let mut tick = |animator: &mut Animator3D| {
+            animator.go_on(0.25, |clip| Some(rig.clip(clip)?.seconds));
+            animator.pose(&rig, 1.0, &mut made);
+            [0, 1, 2].map(|joint| made.pose[joint].translation)
+        };
+        tick(&mut animator);
+        animator.play_on("arm", "wave", 0.25, false);
+        assert_eq!(tick(&mut animator), [Vec3::X * 0.5, Vec3::X * 0.25, Vec3::Y]);
+        assert_eq!(tick(&mut animator), [Vec3::X * 0.75, Vec3::X * 0.5, Vec3::Y], "it began later than the walk");
+        let mut ends = vec![];
+        for number in 0..8 {
+            tick(&mut animator);
+            ends.extend(animator.finished().map(|clip| (number, clip.clone())));
+        }
+        assert_eq!(ends, [(5, "wave".to_owned())]);
+        assert!(animator.parts.is_empty());
+        assert_eq!(tick(&mut animator)[1], Vec3::Y);
+        // One that loops stays until it is told.
+        animator.play_on("arm", "wave", 0.0, true);
+        (0..20).for_each(|_| drop(tick(&mut animator)));
+        assert_eq!(animator.parts.len(), 1);
+        animator.stop_on("arm", 0.5);
+        (0..4).for_each(|_| drop(tick(&mut animator)));
+        assert!(animator.parts.is_empty());
+    }
+
+    #[test]
+    fn a_clip_that_walks_away_says_how_far() {
+        let mut animator = Animator3D { root_motion: true, ..Animator3D::new("walk") };
+        for _ in 0..9 {
+            go_on(&mut animator, 0.25);
+            assert!(animator.way(&rig()).distance(Vec3::X * 0.25) < 1e-5);
+            assert_eq!(x(&animator, 1.0), 0.0);
+        }
+    }
+
     #[test]
     fn a_clip_that_does_not_loop_finishes_once() {
         let mut animator = Animator3D::default();
         let ends = |animator: &mut Animator3D, ticks: usize| -> Vec<bool> {
             let tick = |_| {
                 go_on(animator, 0.75);
-                animator.has_finished()
+                animator.finished().next().is_some()
             };
             (0..ticks).map(tick).collect()
         };
@@ -391,7 +759,7 @@ mod tests {
         // Nobody knows how long a clip is before the model is there.
         animator.play("walk", 0.0);
         (0..5).for_each(|_| animator.go_on(1.0, |_| None));
-        assert!(!animator.has_finished());
+        assert!(animator.finished().next().is_none());
         assert_eq!(ends(&mut animator, 2), [true, false]);
     }
 

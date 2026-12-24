@@ -345,6 +345,8 @@ impl Scene2DApp for Player {
                 binder.ignore_escape();
                 ctx.commands.grab_pointer(false);
             }
+            let is_held = self.has_mouse && ctx.commands.has_pointer();
+            binder.point_in((!is_held).then_some(ctx.viewport), ctx.input);
         }
         #[cfg(feature = "scripting")]
         self.go_to_next_scene(ctx);

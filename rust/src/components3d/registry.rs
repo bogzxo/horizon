@@ -121,6 +121,7 @@ pub fn register(registry: &mut Registry) {
         .register(nanite_mesh())
         .register(animator())
         .register(attachment())
+        .register(feet())
         .register(block())
         .register(material())
         .register(ground())
@@ -184,7 +185,14 @@ fn attachment() -> ComponentType<BoneAttachment3D> {
 fn animator() -> ComponentType<Animator3D> {
     let animator = component::<Animator3D>("Rendering", "Animator3D", "Rendering");
     let animator = texts!(animator; Text: clip = str::to_owned).bool("loop", |c| c.looping, |c, v| c.looping = v);
-    fields!(animator; float: speed; bool: playing;)
+    let animator = texts!(fields!(animator; float: speed; bool: playing;); Text: blend = str::to_owned);
+    fields!(animator; float: blend_share; bool: root_motion;)
+}
+
+fn feet() -> ComponentType<FootPlacement3D> {
+    let feet = component::<FootPlacement3D>("Rendering", "FootPlacement3D", "Rendering");
+    let feet = texts!(feet; Text: left = str::to_owned, right = str::to_owned);
+    layers(fields!(feet; float: reach, speed, tilt;), "layer", |c| c.layer, |c, v| c.layer = v)
 }
 
 fn block() -> ComponentType<PrototypeBlock3D> {
