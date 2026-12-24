@@ -50,6 +50,11 @@ impl GameEngine {
         ) {
             self.haptics.synthetic_keys.push(self.input.events().len());
         }
+        // A game may well be crouching with Control, and what holds the pointer is a game too.
+        let program = self.config.mode == super::RunMode::Application && !self.scenes.commands.has_pointer;
+        let control = cfg!(target_os = "macos") && program && self.input.modifiers.control;
+        let turned = self.control_click.turn(event, control);
+        let event = turned.as_ref().unwrap_or(event);
         // Pointer positions arrive in physical pixels and the scene thinks in its own units.
         keys::route_input(event, scale * self.interface_scale, &mut self.input, time)
     }

@@ -83,6 +83,33 @@ pub(crate) fn route_typed(typed: Typed<'_>, input: &mut InputState, time: f64) -
     false
 }
 
+/// A Mac's mouse and trackpad have one button for most people, and the right one is Control with it.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct ControlClick {
+    held: bool,
+}
+
+impl ControlClick {
+    /// The press or release of the right button that one of the left button stands for while `control` is held.
+    /// A press that began as the right button's ends as its, whether or not Control is still held.
+    pub(crate) fn turn(&mut self, event: &WindowEvent, control: bool) -> Option<WindowEvent> {
+        use winit::event::MouseButton::{Left, Right};
+        match event {
+            WindowEvent::MouseInput { device_id, state, button: Left } => {
+                let pressed = *state == ElementState::Pressed;
+                let turns = if pressed { control } else { self.held };
+                self.held = pressed && turns;
+                turns.then_some(WindowEvent::MouseInput { device_id: *device_id, state: *state, button: Right })
+            }
+            WindowEvent::Focused(false) => {
+                self.held = false;
+                None
+            }
+            _ => None,
+        }
+    }
+}
+
 fn scroll_phase(unit: ScrollUnit, phase: TouchPhase) -> ScrollPhase {
     if unit == ScrollUnit::Lines {
         return ScrollPhase::None;
@@ -435,6 +462,28 @@ mod tests {
         e.resize([900, 600], 2.);
         route_input(&cursor(206.), 2., &mut e.input, 2.);
         assert_eq!(e.input.mouse_delta, Vec2::new(3., 0.));
+    }
+    #[test]
+    fn control_and_a_click_are_the_right_button_from_the_press_to_the_release() {
+        use winit::event::MouseButton as M;
+        let (mut turn, mut input) = (ControlClick::default(), InputState::default());
+        let mut send = |state, control: bool| {
+            input.end_frame();
+            let event = WindowEvent::MouseInput { device_id: DeviceId::dummy(), state, button: M::Left };
+            let turned = turn.turn(&event, control);
+            route_input(turned.as_ref().unwrap_or(&event), 1., &mut input, 0.);
+            (input.button(MouseButton::Left), input.button(MouseButton::Right))
+        };
+        let (left, right) = send(ElementState::Pressed, true);
+        assert!(right.pressed && !left.pressed);
+        // Control was let go of first.
+        let (left, right) = send(ElementState::Released, false);
+        assert!(right.released && !left.released);
+        // And a press without it stays the left button's when Control comes down before the release.
+        let (left, right) = send(ElementState::Pressed, false);
+        assert!(left.pressed && !right.pressed);
+        let (left, right) = send(ElementState::Released, true);
+        assert!(left.released && !right.released);
     }
     #[test]
     fn wheel_phase_and_logical_pixels() {
