@@ -21,7 +21,7 @@ use horizon::{
 };
 
 const DT: f32 = 1.0 / 60.0;
-const MANIFEST: &str = "project { layers: [world, actors, camera_blockers], tags: [player, crate], actions: [jump, look_x] }";
+const MANIFEST: &str = "project { layers: [world, actors, camera_blockers], tags: [player, crate] }";
 
 /// A project in memory.
 #[derive(Clone, Default)]
@@ -256,6 +256,8 @@ fn whole_table() -> Files {
             "Transform3D" => "me.transform",
             "Pose3D" => "me.pose",
             "Hit3D" => "hit",
+            // Only `on_contact` gets one, see the tests of contacts.
+            "Contact3D" => continue,
             other => panic!("what is a {other}"),
         };
         use_members(&mut body, on, shape.members, shape.name);
@@ -463,7 +465,7 @@ fn the_table_and_the_registry_have_the_same_components() {
             };
             let fits = match (field.ty, kind) {
                 ("choice", PropertyKind::Choice(values)) => values == field.values,
-                ("float", PropertyKind::Float) | ("int", PropertyKind::Int) | ("bool", PropertyKind::Bool) => true,
+                ("float", PropertyKind::Float) | ("angle", PropertyKind::Angle) | ("int", PropertyKind::Int) | ("bool", PropertyKind::Bool) => true,
                 ("text", PropertyKind::Text) | ("asset", PropertyKind::Asset) | ("color", PropertyKind::Color) => true,
                 ("vec2", PropertyKind::Vec2) | ("vec3", PropertyKind::Vec3) | ("vec4", PropertyKind::Vec4) => true,
                 ("layers", PropertyKind::Array) => true,
@@ -710,7 +712,7 @@ fn a_prefab_is_spawned_at_a_point_and_moves_with_its_parent() {
         } }",
         "entity Probe { at: (1, 2, 3), rotation: (0, 90, 0), Probe probe {}, entity Muzzle { at: (0, 0, -2) } }",
     );
-    files.0.insert("prefabs/shot.prefab.hor".into(), b"prefab 3d\nentity Shot { Camera3D eye { fov: 33 } }".to_vec());
+    files.0.insert("prefabs/shot.prefab.hor".into(), b"prefab 3d\nentity Shot { Camera3D eye { fov: 33deg } }".to_vec());
     let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
     game.step();
     let shot = game.entity("Shot");
@@ -730,7 +732,7 @@ fn transforms_read_and_write_under_all_their_names() {
         nodes.A.at = vec3(0.0, 2.0, 0.0);
         nodes.A.rotation = vec3(0.0, 370.0, 0.0);
         nodes.B.pose.at = vec3(0.0, 3.0, 0.0);
-        nodes.B.transform.orientation = quat.from_euler(vec3(0.0, 90.0, 0.0));
+        nodes.B.transform.orientation = quat.from_euler(0deg, 90deg, 0deg);
         nodes.C.world_position = vec3(5.0, 5.0, 5.0);
         nodes.C.scale = vec3(2.0, 2.0, 2.0);
     }
@@ -766,21 +768,21 @@ fn scripts_and_the_world_see_what_the_other_changed() {
     var at: vec3 = vec3(0.0, 0.0, 0.0);
     on fixed_tick(dt) {
         this.tick += 1;
-        this.fov = scene.Eye.eye.fov;
+        this.fov = scene.Eye.eye.fov / 1deg;
         this.at = scene.Other.at;
         if (this.tick == 2) { this.place = [1.0, 2.0, 3.0]; scene.Eye.at = this.place; }
         // The view has a vector of its own since.
         if (this.tick == 4) this.place[0] = 7.0;
-        if (this.tick == 5) scene.Eye.eye.fov = 50.0;
+        if (this.tick == 5) scene.Eye.eye.fov = 50deg;
         if (this.tick == 7) scene.Eye.eye.fov = scene.Eye.eye.fov;
-        if (this.tick == 9) { scene.Eye.eye.fov = 10.0; scene.Eye.eye.fov = 30.0; }
+        if (this.tick == 9) { scene.Eye.eye.fov = 10deg; scene.Eye.eye.fov = 30deg; }
         if (this.tick == 9) { scene.Other.at = vec3(0.0, 0.0, 0.0); scene.Other.at = this.at; }
         if (this.tick == 10) scene.Other.at = this.at + vec3(1.0, 0.0, 0.0);
         if (this.tick == 12) scene.Other.enabled = false;
     }
 }"#,
         "entity Probe { Probe probe {} }
-        entity Eye { Camera3D eye { fov: 40 } } entity Other { at: (0, 1, 0) }",
+        entity Eye { Camera3D eye { fov: 40deg } } entity Other { at: (0, 1, 0) }",
     );
     let (eye, other) = (game.entity("Eye"), game.entity("Other"));
     let mut seen = Vec::new();
@@ -1119,7 +1121,7 @@ impl Busy {
         if (t % 5 == 0) scene.Top.transform.rotation = vec3(0.0, t as f32, 0.0);
         if (t % 7 == 0) scene.Flag.world_position = vec3(1.0, t as f32, 2.0);
         if (t % 11 == 0) scene.Tower.enabled = !scene.Tower.enabled;
-        if (t % 4 == 1) scene.Eye.eye.fov = scene.Eye.eye.fov + this.step;
+        if (t % 4 == 1) scene.Eye.eye.fov = scene.Eye.eye.fov + this.step * 1deg;
         // The same vector in a view, in a field, and changed in place.
         if (t % 13 == 2) { this.kept = [1.0, t as f32, 3.0]; scene.Eye.at = this.kept; }
         if (t % 13 == 6) this.kept[0] = t as f32;
@@ -1138,18 +1140,21 @@ impl Busy {
         ("scene.Still.hull.layer = [1]", "scene.Still.at = (3.0, 2.0)"),
         ("scene.Still.hull.layer", "scene.Still.at"),
         ("vec3(this.step, 0.0, 0.0)", "(this.step, 0.0)"),
-        ("transform.rotation = vec3(0.0, t as f32, 0.0)", "rotation = t as f32"),
+        ("transform.rotation = vec3(0.0, t as f32, 0.0)", "rotation = (t as f32) * 1deg"),
         ("rotation.y", "rotation"),
         ("vec3(1.0, t as f32, 2.0)", "(1.0, t as f32)"),
         ("[1.0, t as f32, 3.0]", "[1.0, t as f32]"),
         ("vec3(9.0, 9.0, 9.0)", "(9.0, 9.0)"),
         ("vec3(0.0, 0.5, 0.0)", "(0.0, 0.5)"),
+        ("this.step * 1deg", "this.step"),
+        ("eye.fov + 1deg", "eye.radius + 1.0"),
         ("eye.fov", "eye.radius"),
-        ("Camera3D eye { fov:", "Light2D eye { radius:"),
+        ("Camera3D eye { fov: 40deg }", "Light2D eye { radius: 40 }"),
+        ("Camera3D eye { fov: 33deg }", "Light2D eye { radius: 33 }"),
         ("PrototypeBlock3D block { size: (1, 1, 1) }", "Hurtbox2D block { size: (1, 1) }"),
         ("Collider3D hull { shape: box }", "Collider2D hull { size: (1, 1) }"),
         ("RigidBody3D", "RigidBody2D"),
-        ("rotation: (0, 30, 0)", "rotation: 30"),
+        ("rotation: (0, 30, 0)", "rotation: 30deg"),
         ("scale: (2, 2, 2)", "scale: (2, 2)"),
         ("(3, 2, 1)", "(3, 2)"),
         ("(0, 1, 0)", "(0, 1)"),
@@ -1162,7 +1167,7 @@ impl Busy {
     on fixed_tick(dt) {
         this.life -= 1;
         me.at = me.at + vec3(0.0, 0.5, 0.0);
-        me.eye.fov = me.eye.fov + 1.0;
+        me.eye.fov = me.eye.fov + 1deg;
         if (this.life <= 0) destroy(me);
     }
 }"#;
@@ -1171,14 +1176,14 @@ impl Busy {
         let mut files = Files::scene(
             Self::SCRIPT,
             "entity Probe { Probe probe {} }
-            entity Eye { tag: busy, Camera3D eye { fov: 40 } }
+            entity Eye { tag: busy, Camera3D eye { fov: 40deg } }
             entity Still { tag: busy, at: (3, 2, 1), Collider3D hull { shape: box } }
             entity Tower { tag: busy, at: (0, 1, 0), entity Top { tag: busy, at: (0, 2, 0), rotation: (0, 30, 0),
                 entity Flag { tag: busy, at: (1, 0, 0), scale: (2, 2, 2), PrototypeBlock3D block { size: (1, 1, 1) } } } }
             entity Crate { tag: busy, at: (20, 6, 0), RigidBody3D body { mass: 10 }, Collider3D hull { shape: box } }",
         );
         files.0.insert("scripts/Shot.hor".into(), Self::SHOT.into());
-        let shot = "prefab 3d\nentity Shot { tag: busy, Camera3D eye { fov: 33 }, Shot shot {} }";
+        let shot = "prefab 3d\nentity Shot { tag: busy, Camera3D eye { fov: 33deg }, Shot shot {} }";
         files.0.insert("prefabs/shot.prefab.hor".into(), shot.into());
         if !in_space {
             for text in files.0.values_mut() {
@@ -1419,26 +1424,26 @@ fn a_script_finds_what_is_below_its_entity_by_name_and_by_its_way() {
         SCRIPT,
         "entity Probe { Probe probe {},
             entity Left { entity Hat { at: (1, 0, 0) } },
-            entity Right { Camera3D eye { fov: 40 }, entity Hat { at: (2, 0, 0) }, entity eye { at: (3, 0, 0) } } }",
+            entity Right { Camera3D eye { fov: 40deg }, entity Hat { at: (2, 0, 0) }, entity eye { at: (3, 0, 0) } } }",
     );
     game.step();
-    assert_eq!(game.text("seen"), "1 2 0 40 1", "a name that is there twice is none, and a component wins");
+    assert_eq!(game.text("seen"), "1 2 0 40deg 1", "a name that is there twice is none, and a component wins");
     let [left, right, probe] = ["Left", "Right", "Probe"].map(|name| game.entity(name));
     let hats = [left, right].map(|hand| game.world.children_of(hand).unwrap()[0]);
 
     game.world.entity_mut(hats[0]).unwrap().name = "Cap".into();
     game.step();
-    assert_eq!(game.text("seen"), "0 2 2 40 0", "after a new name");
+    assert_eq!(game.text("seen"), "0 2 2 40deg 0", "after a new name");
     game.world.entity_mut(hats[0]).unwrap().name = "Hat".into();
     game.world.set_parent(hats[1], Some(left)).unwrap();
     game.step();
-    assert_eq!(game.text("seen"), "0 0 0 40 0", "two in one place");
+    assert_eq!(game.text("seen"), "0 0 0 40deg 0", "two in one place");
     game.world.destroy(hats[0]);
     game.step();
-    assert_eq!(game.text("seen"), "2 0 2 40 2", "after one of them is gone");
+    assert_eq!(game.text("seen"), "2 0 2 40deg 2", "after one of them is gone");
     game.world.set_parent(left, None).unwrap();
     game.step();
-    assert_eq!(game.text("seen"), "0 0 0 40 0", "after it left with its hand");
+    assert_eq!(game.text("seen"), "0 0 0 40deg 0", "after it left with its hand");
 
     // What a script gets that asks for one of several.
     game.world.set_parent(left, Some(probe)).unwrap();
@@ -1468,6 +1473,7 @@ fn a_component_that_says_it_stays_as_it_is_does() {
                 for (property, value) in read(&world).unwrap_or_default() {
                     let value = match value {
                         Value::Number(n) => Value::Number(n + 1.0),
+                        Value::Measure(n, unit) => Value::Measure(n + 1.0, unit),
                         Value::Vector(v) => Value::Vector(v.iter().map(|n| n + 1.0).collect()),
                         Value::Bool(b) if property != "enabled" => Value::Bool(!b),
                         _ => continue,

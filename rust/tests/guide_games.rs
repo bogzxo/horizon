@@ -1,4 +1,4 @@
-//! The two games of HIDL's guide, `docs/guide` in `hidl`. After each section of a chapter the project has to load
+//! The two games of HIDL's guide, `docs/guide` in `hidl`, and the one of its page for agents. After each section of a chapter the project has to load
 //! and run without a word, and at the end the game is played.
 #![cfg(all(feature = "scripting", feature = "nanite"))]
 
@@ -9,13 +9,13 @@ use std::{
     sync::Arc,
 };
 
+use hidl_compiler::packages;
 use horizon::{
     assets2d::{Assets2D, SceneAssets},
     content::{ContentStore, DiskSource},
-    gameplay::{DirFiles, GameplayHost, InputBinder, ScriptProject, TickInput, set_scene_gravity},
+    gameplay::{DirFiles, GameplayHost, ScriptProject, TickInput, set_scene_gravity},
     glam::Vec2,
     hidl::Value,
-    input::{InputEvent, InputState, Key},
     physics2d::PhysicsWorld2D,
     scene::{EntityId, World},
 };
@@ -241,6 +241,12 @@ fn the_2d_game_can_be_won() {
     game.step(&TickInput::default());
     assert_eq!(game.field("Menu", "menu", "title"), Value::String("YOU MADE IT!".into()));
     assert!(news(&game).starts_with("5 coins in "), "{}", news(&game));
+    game.step(&TickInput::default().with("forget", 1.0, true, true));
+    assert_eq!(news(&game), "All is forgotten");
+    game.end();
+    let mut game = Game::open(std::mem::take(&mut game.root), "2d-forgotten");
+    game.step(&TickInput::default());
+    assert_eq!(news(&game), "0 coins in 0 seconds");
     assert_eq!(game.said, "");
 }
 
@@ -256,9 +262,9 @@ fn the_3d_game_can_be_won() {
         let way = Vec2::new(x - at(game).x, at(game).z - z).clamp_length_max(1.0);
         TickInput::default().with("move_x", way.x, true, false).with("move_y", way.y, true, false)
     };
-    let number = |game: &Game, field: &str| match game.field("Door", "door", field) {
+    let lamps = |game: &Game| match game.field("Hero", "hero", "lamps") {
         Value::Number(n) => n,
-        other => panic!("{field} is {other:?}"),
+        other => panic!("lamps are {other:?}"),
     };
     // It says what is missing.
     let near = |game: &Game| at(game).z < -8.0;
@@ -266,7 +272,7 @@ fn the_3d_game_can_be_won() {
     game.step(&TickInput::default().with("interact", 0.0, true, true));
     assert_eq!(game.field("Door", "door", "news"), Value::String("3 more, please.".into()));
     for (count, x, z) in [(1.0, -5.0, -6.0), (2.0, 6.0, 0.0), (3.0, -6.0, 4.0)] {
-        game.until(&format!("lamp {count}"), 8.0, |game| to(game, x, z), |game| number(game, "found") == count);
+        game.until(&format!("lamp {count}"), 8.0, |game| to(game, x, z), |game| lamps(game) == count);
     }
     game.until("the door again", 8.0, |game| to(game, 0.0, -9.0), near);
     game.step(&TickInput::default().with("interact", 0.0, true, true));
@@ -275,57 +281,72 @@ fn the_3d_game_can_be_won() {
     assert_eq!(game.said, "");
 }
 
-/// Each key of the table of actions in the reference presses its action, and no other key does.
-/// The rules of the specification. Each of its projects prints what stands below it.
+/// The game that the skill page shows to agents, played until it is lost and once more.
 #[test]
-fn the_specification_of_games() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../hidl/docs/spec/v1/games.md");
-    let text = fs::read_to_string(path).unwrap();
-    let sections = sections("../spec/v1/games.md");
-    assert_eq!(sections.len(), 4);
-    for (title, files) in &sections {
-        let section = text.split("\n## ").find(|section| section.starts_with(title.as_str())).unwrap();
-        let wanted = section.split_once("```text\n").unwrap().1.split_once("```").unwrap().0;
-        let mut game = Game::new("rules", files);
-        for _ in 0..60 {
-            game.step(&TickInput::default());
-            if game.host.take_quit() {
-                game.end();
-                break;
-            }
-        }
-        assert_eq!(game.said, wanted, "{title}");
+fn the_game_of_the_skill_can_be_played() {
+    let sections = sections("../../.agents/skills/hidl/SKILL.md");
+    let (_, files) = sections.iter().find(|(title, _)| title == "A game").unwrap();
+    let files = files.iter().filter_map(|(file, text)| Some((file.strip_prefix("stars/")?.to_owned(), text.clone())));
+    let mut game = Game::new("skill", &files.collect());
+    let number = |game: &Game, field: &str| match game.field("Game", "sky", field) {
+        Value::Number(n) => n,
+        other => panic!("{field} is {other:?}"),
+    };
+    let lowest = |game: &Game| {
+        let stars = game.world.entities_with_tag("star").map(|id| game.world.world_position(id).unwrap());
+        stars.min_by(|a, b| a.y.total_cmp(&b.y)).map(|star| star.x)
+    };
+    let after = |game: &Game| {
+        let x = game.world.world_position(game.find("Basket")).unwrap().x;
+        walk(lowest(game).map_or(0.0, |star| (star - x).signum()), false)
+    };
+    game.step(&TickInput::default());
+    while number(&game, "caught") < 5.0 {
+        game.step(&after(&game));
+        assert!(game.host.tick() < 3600 && number(&game, "lost") < 3.0, "{} caught", number(&game, "caught"));
     }
+    while number(&game, "lost") < 3.0 {
+        let away = if lowest(&game).unwrap_or(1.0) > 0.0 { -1.0 } else { 1.0 };
+        game.step(&walk(away, false));
+        assert!(game.host.tick() < 7200, "nothing is lost");
+    }
+    for _ in 0..120 {
+        game.step(&TickInput::default());
+    }
+    game.step(&walk(0.0, true));
+    game.step(&TickInput::default());
+    assert_eq!((number(&game, "caught"), number(&game, "lost")), (0.0, 0.0), "Space begins it again");
+    game.end();
+    let saved = fs::read_to_string(game.root.join("saves/save.json")).unwrap();
+    assert!(saved.contains("best") && saved.contains("caught"), "{saved}");
+    assert_eq!(game.said, "");
 }
 
+/// The table of actions in the reference has the keys that the engine has.
 #[test]
 fn the_reference_has_the_keys_of_every_action() {
     let guide = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../hidl/docs/guide/reference.md");
     let text = fs::read_to_string(guide).unwrap();
     let table = text.split("## Actions").nth(1).unwrap().split("\n## ").next().unwrap();
-    let mut rows = 0;
+    let mut written = [false, true].map(packages::engine_actions);
     for row in table.lines().filter(|line| line.starts_with("| `")) {
         let cells: Vec<_> = row.split('|').map(str::trim).collect();
-        let (flat, spatial) = cells[2].split_once(". In 3D only ").unwrap_or((cells[2], cells[2]));
-        for name in cells[1].split(", ").map(|name| name.trim_matches('`').to_owned()) {
-            if name.starts_with("look") {
-                continue;
+        for name in cells[1].split(", ").map(|name| name.trim_matches('`')) {
+            let keys = |cell: &str| packages::action(&format!("{name}: {}", cell.trim_matches('`')));
+            for (known, is_3d) in written.iter_mut().zip([false, true]) {
+                let cell = match cells[2].split_once(", in 3D") {
+                    _ if name.starts_with("look") => continue,
+                    Some((_, "")) if !is_3d => continue,
+                    Some((_, own)) if is_3d && !own.is_empty() => own.trim(),
+                    Some((all, _)) => all,
+                    None => cells[2],
+                };
+                let at = known.iter().position(|action| action.name == name);
+                assert_eq!(keys(cell).as_ref(), at.map(|at| &known[at]), "{name}, 3D {is_3d}");
+                known.remove(at.unwrap());
             }
-            for (keys, is_3d) in [(flat, false), (spatial, true)] {
-                let keys: Vec<_> = keys.split(',').map(str::trim).filter(|key| !key.starts_with("and the")).collect();
-                for &key in Key::ALL {
-                    let binder = InputBinder::new(vec![name.clone()]);
-                    let mut binder = if is_3d { binder.in_3d() } else { binder };
-                    let mut input = InputState::default();
-                    input.push(InputEvent::key(key, true));
-                    binder.observe(&input);
-                    let pressed = binder.take_tick_input(&input).actions.iter().any(|action| action.0 == name && action.3);
-                    let written = keys.contains(&format!("{key:?}").as_str());
-                    assert_eq!(pressed, written, "{name}, {key:?}, 3D {is_3d}");
-                }
-            }
-            rows += 1;
         }
     }
-    assert!(rows >= 20, "{rows}");
+    let missing: Vec<_> = written.iter().flatten().map(|action| &action.name[..]).collect();
+    assert_eq!(missing, ["look_x", "look_y"]);
 }

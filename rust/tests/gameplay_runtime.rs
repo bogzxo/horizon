@@ -105,7 +105,6 @@ project {
     entry_scene: "scenes/Main.scene.hor",
     layers: [ground, actors, pickups],
     tags: [player, pickup, hazard],
-    actions: [move_x, jump, fire],
 }
 "#,
     );
@@ -1163,7 +1162,7 @@ behaviour Mover for prefabs.Unit {
     on fixed_tick(dt) {
         me.pose.at = (me.pose.at.x + 120.0 * dt, 42.0);
         me.pose.scale = (2.5, 1.5);
-        me.pose.rotation = 15.0;
+        me.pose.rotation = 15deg;
     }
 }
 "#,
@@ -1515,7 +1514,7 @@ behaviour Rider for prefabs.Unit {
     var seen_y: f64 = 0.0;
     on fixed_tick(dt) {
         me.at = me.at + (1.0, 0.0);
-        me.rotation = me.rotation + 1.0;
+        me.rotation = me.rotation + 1deg;
         me.scale = me.scale + (0.5, 0.0);
     }
     on tick(dt) {
@@ -1567,7 +1566,7 @@ behaviour Trig(one: f64 = 1.0, half: f64 = 0.5, zero: f64 = 0.0) for prefabs.Uni
     var s: f64 = 0.0;
     var c: f64 = 0.0;
     var t: f64 = 0.0;
-    var a: f64 = 0.0;
+    var a: angle = 0deg;
     var n: f64 = 0.0;
     on ready {
         this.s = sin(this.one);
@@ -1581,7 +1580,7 @@ behaviour Narrow(one: f32 = 1.0, half: f32 = 0.5, zero: f32 = 0.0) for prefabs.U
     var s: f32 = 0.0;
     var c: f32 = 0.0;
     var t: f32 = 0.0;
-    var a: f32 = 0.0;
+    var a: angle = 0deg;
     var n: f32 = 0.0;
     on ready {
         this.s = sin(this.one);
@@ -1602,19 +1601,20 @@ behaviour Narrow(one: f32 = 1.0, half: f32 = 0.5, zero: f32 = 0.0) for prefabs.U
     world.initialize_all();
     host.step(&mut world, DT, &TickInput::default()).unwrap();
     let read = |id, instance, field| match host.script_field(id, instance, field) {
-        Some(horizon::hidl::Value::Number(n)) => n,
+        Some(horizon::hidl::Value::Number(n) | horizon::hidl::Value::Measure(n, _)) => n,
         other => panic!("{instance}.{field}: {other:?}"),
     };
     for (field, wide, single) in [
         ("s", 0x3fea_ed54_8f09_0cee_u64, 0x3f57_6aa4_u32),
         ("c", 0x3fe1_4a28_0fb5_068c, 0x3f0a_5140),
         ("t", 0x3fe1_7b4f_5bf3_474a, 0x3f0b_da7b),
-        ("a", 0x4002_d97c_7f33_21d2, 0x4016_cbe4),
         ("n", 0x7ff8_0000_0000_0000, 0x7fc0_0000),
     ] {
         assert_eq!(read(id, "trig", field).to_bits(), wide, "f64 {field}");
         assert_eq!((read(narrow, "narrow", field) as f32).to_bits(), single, "f32 {field}");
     }
+    // An angle has all its digits, whatever it was made of.
+    assert_eq!([read(id, "trig", "a"), read(narrow, "narrow", "a")], [135.0; 2]);
 }
 
 /// Entities that nothing touched cost a comparison a tick, not an allocation.

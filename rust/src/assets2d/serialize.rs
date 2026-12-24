@@ -13,7 +13,7 @@ use super::documents::{
     ComponentSpec, EntityLayer, EntitySpec, MAX_DEPTH, MAX_ENTITIES, PrefabSpec, SceneSpec,
     Transform3DSpec, TransformSpec,
 };
-use super::props::{number_value, vec2_value, vec3_value};
+use super::props::{angle_value, number_value, vec2_value, vec3_value};
 use super::registry::Registry;
 
 /// What was written out and what could not be.
@@ -56,7 +56,7 @@ impl TransformSpec {
     fn to_object(&self) -> HidlObject {
         let mut object = HidlObject::new()
             .add("pos", vec2_value(self.position))
-            .add("rotation", number_value(self.rotation))
+            .add("rotation", angle_value(self.rotation))
             .add("size", vec2_value(self.size))
             .add("z_offset", number_value(self.z_offset));
         if let Some(scale) = self.scale {
@@ -416,7 +416,7 @@ mod saved_text_tests {
     const SCENE: &str = r#"scene 2d
 entity Root {
     at: (10.5, -20.25),
-    rotation: 33,
+    rotation: 33deg,
     scale: (2, 0.5),
     size: (64, 32),
     origin: bottom_left,
@@ -437,7 +437,7 @@ entity Root {
     tag: hero,
     layer: 3,
     at: (10.5, -20.25),
-    rotation: 33,
+    rotation: 33deg,
     size: (64, 32),
     z_offset: 0.125,
     scale: (2, 0.5),
@@ -446,7 +446,7 @@ entity Root {
         spatial: none,
         entity Hand {
             at: (3, 5),
-            rotation: 0,
+            rotation: 0deg,
             size: (1, 1),
             z_offset: 0,
             CanvasLayer component_0 {
@@ -460,7 +460,7 @@ entity Root {
 entity Plain {
     enabled: false,
     at: (0, 0),
-    rotation: 0,
+    rotation: 0deg,
     size: (1, 1),
     z_offset: 0,
 }

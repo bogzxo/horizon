@@ -94,10 +94,10 @@ behaviour Sums(x: f32 = 0.5, two: f32 = 2.0) {
         println("hello");
         print("there ");
         let x = this.x;
-        let a = math.sin(x) + math.cos(x) + math.atan2(x, this.two) + math.sqrt(this.two);
-        let b = math.abs(x) + min(x, this.two) + max(x, this.two) + clamp(this.two, x, x);
-        let c = math.floor(x) + math.ceil(x) + math.round(this.two) + lerp(x, this.two, x);
-        let d = sin(x) + cos(x) + atan2(x, this.two) + sqrt(this.two);
+        let a = sin(x) + cos(x) + atan2(x, this.two) / 1deg + sqrt(this.two);
+        let b = abs(x) + min(x, this.two) + max(x, this.two) + clamp(this.two, x, x);
+        let c = floor(x) + ceil(x) + round(this.two) + lerp(x, this.two, x);
+        let d = sin(x) + cos(x) + atan2(x, this.two) / 1deg + sqrt(this.two);
         let e = abs(x) + min(x, this.two) + max(x, this.two) + clamp(this.two, x, x);
         let f = floor(x) + ceil(x) + round(this.two) + lerp(x, this.two, x);
         this.total = (a + b + c) - (d + e + f);
@@ -300,7 +300,7 @@ fn lines_are_counted_while_somebody_asks() {
 #[test]
 fn a_behaviour_names_its_prefab_however_its_header_is_laid_out() {
     let (mut host, mut world, ids) = boot(
-        "behaviour Follow(\n    speed: f32 = 1.0,\n) for prefabs.coin {\n    on fixed_tick(dt) { me.rotation = 1.0; }\n}\n",
+        "behaviour Follow(\n    speed: f32 = 1.0,\n) for prefabs.coin {\n    on fixed_tick(dt) { me.rotation = 1deg; }\n}\n",
         &[("a", "Follow")],
     );
     tick(&mut host, &mut world);

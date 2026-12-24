@@ -6,5 +6,4 @@ project {
     entry_scene: "scenes/Course.scene.hor",
     layers: [world, actors, camera_blockers],
     tags: [player],
-    actions: [move_x, move_y, look_x, look_y, sprint, jump, crouch, toggle_view],
 }

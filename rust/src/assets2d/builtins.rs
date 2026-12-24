@@ -612,7 +612,7 @@ fn camera_controller() -> ComponentType<horizon_camera::Camera2DControllerCompon
         |s, v| s.camera.pixel_snap_anchor = v,
     )
     .float("Zoom", |s| s.camera.zoom, |s, v| s.camera.zoom = v)
-    .float(
+    .angle(
         "Rotation",
         |s| s.camera.rotation,
         |s, v| s.camera.rotation = v,
@@ -1010,9 +1010,9 @@ fn particle_emitter(name: &'static str) -> ComponentType<crate::components2d::Pa
             |s, v| s.emitter.rate = v.max(0.),
         )
         .float("Speed", |s| s.emitter.speed, |s, v| s.emitter.speed = v)
-        .float(
+        .angle(
             "Spread",
-            |s| s.emitter.spread.to_degrees(),
+            |s| props::degrees_of(s.emitter.spread),
             |s, v| s.emitter.spread = v.to_radians(),
         )
         .vec2(

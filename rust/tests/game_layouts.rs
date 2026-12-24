@@ -25,7 +25,7 @@ const DT: f32 = 1.0 / 60.0;
 const HUD: &str = "layouts/hud.layout.hor";
 
 const PROJECT: &str = "project { name: \"HUD\", namespace: Hud, version: 0.1.0, typing: checked, \
-                       layers: [actors], tags: [coin], actions: [jump] }\n";
+                       layers: [actors], tags: [coin] }\n";
 const SCRIPT: &str = r#"namespace Hud;
 
 enum Mood { calm, angry }

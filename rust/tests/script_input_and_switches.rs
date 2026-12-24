@@ -5,9 +5,9 @@ use std::{collections::BTreeMap, io};
 
 use horizon::{
     assets2d::{Registry, SceneSpec, SpawnReport},
-    components2d::{Hitbox2D, Hurtbox2D},
-    gameplay::{GameplayHost, InputBinder, ProjectFiles, ReplayChange, ScriptProject},
-    hidl::Value,
+    components2d::{Hitbox2D, Hurtbox2D, SceneLight2D},
+    gameplay::{GameplayHost, InputBinder, ProjectFiles, ReplayChange, ScriptBinding, ScriptProject, TickInput},
+    hidl::{Unit, Value},
     input::{InputEvent, InputState, Key},
     scene::{EntityId, World},
 };
@@ -34,7 +34,7 @@ fn boot(script: &str, scene: &str) -> (GameplayHost, World) {
 
 fn boot_with(script: &str, scene: &str) -> (GameplayHost, World, SpawnReport) {
     let files = [
-        ("project.hor", "project { actions: [jump, toggle_view, quit] }"),
+        ("project.hor", "project { }"),
         ("scripts/Probe.hor", script),
         ("scenes/Main.scene.hor", scene),
     ];
@@ -135,7 +135,7 @@ behaviour Probe {
 #[test]
 fn a_script_ends_the_game_once() {
     let (mut host, mut world) = boot(QUITTER, "scene 2d\nentity Probe { Probe probe {} }\n");
-    let mut binder = InputBinder::new(vec!["quit".into()]);
+    let mut binder = InputBinder::new(Vec::new());
     let mut input = InputState::default();
     let probe = world.find("Probe").unwrap();
     for tick in 1..=6 {
@@ -253,4 +253,65 @@ behaviour Probe {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// A scene gives an angle and a time with their unit, scripts read and write them so, and a number alone is refused.
+#[test]
+fn angles_and_times_have_their_unit_in_scenes_and_scripts() {
+    const SCRIPT: &str = r#"
+behaviour Probe(turn: angle = 1deg, wait: duration = 1s, breath: frames = 1fr, wrong: bool = false) {
+    var seen: text = "";
+    on fixed_tick(dt) {
+        if (this.wrong) {
+            let bare: dynamic = 90;
+            me.rotation = bare;
+            return;
+        }
+        me.rotation = (me.rotation + this.turn) % 360deg;
+        me.lamp.aperture = lerp(me.lamp.aperture, 90deg, 0.5);
+        me.lamp.direction = move_toward(me.lamp.direction, 0deg, this.turn);
+        this.seen = $"{me.rotation} {this.wait} {this.breath} {me.lamp.aperture}";
+    }
+}
+"#;
+    let scene = "scene 2d
+entity Hero { rotation: 340deg, Light2D lamp { direction: -90deg, aperture: 30deg }, Probe probe { turn: 40deg, wait: 0.5s, breath: 4fr } }";
+    let (mut host, mut world) = boot(SCRIPT, scene);
+    let hero = world.find("Hero").unwrap();
+    let step = |host: &mut GameplayHost, world: &mut World| host.step(world, DT, &TickInput::default()).unwrap();
+    let lamp = |world: &World| {
+        let lamp = &world.get::<SceneLight2D>(hero).unwrap().0;
+        (lamp.direction.to_degrees().round(), lamp.aperture.to_degrees().round())
+    };
+    let seen = |host: &GameplayHost| host.script_field(hero, "probe", "seen");
+    step(&mut host, &mut world);
+    assert_eq!(world.transform(hero).unwrap().rotation, 20.0);
+    assert_eq!(lamp(&world), (-50.0, 60.0));
+    let first = Some(Value::String("20deg 500ms 4fr 60deg".into()));
+    assert_eq!(seen(&host), first);
+    // What a scene said is kept with its unit.
+    step(&mut host, &mut world);
+    assert_eq!(world.transform(hero).unwrap().rotation, 60.0);
+    host.rewind_to_tick(&mut world, 1).unwrap();
+    assert_eq!((world.transform(hero).unwrap().rotation, seen(&host)), (20.0, first));
+    let authored = &world.get::<ScriptBinding>(hero).unwrap().authored;
+    assert_eq!(authored[0], ("turn".into(), Value::Measure(40.0, Unit::Degrees)));
+    assert_eq!(authored[2], ("breath".into(), Value::Measure(4.0, Unit::Frames)));
+
+    // No angle, so the entity stays as it is, and the console says why.
+    let (mut host, mut world) = boot(SCRIPT, "scene 2d\nentity Hero { rotation: 5deg, Light2D lamp {}, Probe probe { wrong: true } }");
+    step(&mut host, &mut world);
+    let hero = world.find("Hero").unwrap();
+    assert_eq!(world.transform(hero).unwrap().rotation, 5.0);
+    let said = host.take_output();
+    assert!(said.contains("'Hero' keeps its rotation") && said.contains("90deg"), "{said}");
+
+    // A scene with a number alone.
+    let old = SceneSpec::parse("scene 2d\nentity Hero { rotation: 90 }").unwrap_err().to_string();
+    assert!(old.contains("as 90deg"), "{old}");
+    let (_, _, report) = boot_with(SCRIPT, "scene 2d\nentity Hero { Light2D lamp { aperture: 45 } }");
+    assert!(format!("{report:?}").contains("as 45deg"), "{report:?}");
+    let (mut host, mut world) = boot(SCRIPT, "scene 2d\nentity Hero { Light2D lamp {}, Probe probe { turn: 45 } }");
+    let failed = host.step(&mut world, DT, &TickInput::default()).unwrap_err().to_string();
+    assert!(failed.contains("turn: this is an angle, so write 45deg"), "{failed}");
 }

@@ -5,12 +5,14 @@
 
 use glam::{Vec2, Vec3};
 use horizon_core::Color;
-use horizon_hidl::Value;
+use horizon_hidl::{Unit, Value};
 
 /// What a property holds, for tools that list or edit a component.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PropertyKind {
     Float,
+    /// Written with its unit, as in `90deg`. The value of a property is in degrees.
+    Angle,
     Int,
     Bool,
     Text,
@@ -43,6 +45,17 @@ pub(crate) fn number_value(n: f32) -> Value {
     Value::Number(shortest(n))
 }
 
+/// The degrees a component keeps in radians, `60` and not `60.000004` if that is what was set.
+pub(crate) fn degrees_of(radians: f32) -> f32 {
+    let degrees = radians.to_degrees();
+    let tidy = (degrees * 1000.0).round() / 1000.0;
+    if tidy.to_radians() == radians { tidy } else { degrees }
+}
+
+pub(crate) fn angle_value(degrees: f32) -> Value {
+    Value::Measure(shortest(degrees), Unit::Degrees)
+}
+
 pub(crate) fn vec2_value(v: Vec2) -> Value {
     Value::Vector(vec![v.x, v.y])
 }
@@ -64,11 +77,26 @@ pub(crate) fn read_float(value: &Value) -> Result<f32, String> {
     }
 }
 
+/// An angle in degrees.
+pub(crate) fn read_angle(value: &Value) -> Result<f32, String> {
+    match value {
+        Value::Measure(n, Unit::Degrees) => read_float(&Value::Number(*n)),
+        Value::Number(_) => {
+            Err(format!("an angle is written with its unit, as {}deg", horizon_hidl::write_value(value)))
+        }
+        other => Err(format!("expected an angle such as 90deg, found {}", describe(other))),
+    }
+}
+
 // Keep all 32 collision bits and signed layer indices through HIDL capture.
 fn read_number(value: &Value) -> Result<f64, String> {
     match value {
         Value::Number(n) if n.is_finite() => Ok(*n),
         Value::Number(_) => Err("the number is not finite".to_owned()),
+        Value::Measure(n, unit) => {
+            let n = horizon_hidl::write_value(&Value::Number(*n));
+            Err(format!("this is a number without a unit, so {n} and not {n}{}", unit.ending()))
+        }
         other => Err(format!("expected a number, found {}", describe(other))),
     }
 }
@@ -178,6 +206,7 @@ pub(crate) fn describe(value: &Value) -> &'static str {
         Value::Array(_) => "a list",
         Value::Object(_) => "an object",
         Value::Vector(_) => "a vector",
+        Value::Measure(..) => "a number with a unit",
         _ => "a value",
     }
 }

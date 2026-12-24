@@ -2,7 +2,7 @@
 
 use std::{any::Any, cell::{Cell, RefCell}};
 
-use horizon_hidl::Value;
+use horizon_hidl::{Unit, Value};
 use horizon_scene::{Component, Context, SnapshotCodecs, SnapshotError};
 
 use crate::assets2d::{RawFields, Registry};
@@ -68,7 +68,7 @@ pub(crate) fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<()
             put_text(&mut out, &value.type_name);
             put_text(
                 &mut out,
-                &horizon_hidl::write_value(&Value::Object(value.authored.clone())),
+                &horizon_hidl::write_value(&packed(&Value::Object(value.authored.clone()))),
             );
             out.extend(value.instance.get().to_le_bytes());
             Ok(out)
@@ -77,7 +77,7 @@ pub(crate) fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<()
             let mut cursor = bytes;
             let type_name = take_text(&mut cursor)?;
             let authored = match horizon_hidl::parse_value(&take_text(&mut cursor)?) {
-                Ok(Value::Object(fields)) => fields,
+                Ok(Value::Object(fields)) => fields.into_iter().map(|(key, value)| (key, unpacked(value))).collect(),
                 _ => return Err("script binding values are malformed".into()),
             };
             let instance = u32::from_le_bytes(
@@ -99,6 +99,39 @@ pub(crate) fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<()
         },
     )?;
     Ok(())
+}
+
+/// The unit of a number packed in an object, and the number. No name in a document starts like this.
+const UNIT: &str = "\0unit";
+const NUMBER: &str = "\0number";
+
+/// `value` without units, because what reads the text of a snapshot has none.
+fn packed(value: &Value) -> Value {
+    match value {
+        Value::Measure(n, unit) => Value::Object(vec![
+            (UNIT.into(), Value::String(unit.ending().into())),
+            (NUMBER.into(), Value::Number(*n)),
+        ]),
+        Value::Array(items) => Value::Array(items.iter().map(packed).collect()),
+        Value::Object(fields) => {
+            Value::Object(fields.iter().map(|(key, value)| (key.clone(), packed(value))).collect())
+        }
+        other => other.clone(),
+    }
+}
+
+fn unpacked(value: Value) -> Value {
+    match value {
+        Value::Array(items) => Value::Array(items.into_iter().map(unpacked).collect()),
+        Value::Object(fields) => match &fields[..] {
+            [(key, Value::String(unit)), (_, Value::Number(n))] if key == UNIT => match Unit::of(unit) {
+                Some(unit) => Value::Measure(*n, unit),
+                None => Value::Null,
+            },
+            _ => Value::Object(fields.into_iter().map(|(key, value)| (key, unpacked(value))).collect()),
+        },
+        other => other,
+    }
 }
 
 fn put_text(out: &mut Vec<u8>, text: &str) {

@@ -1979,7 +1979,7 @@ entity Sun {
   DirectionalLight3D light {
     color: 0xfff1dc
     illuminance: 90000
-    angular_size: 0.53
+    angular_size: 0.53deg
     cast_shadows: true
   }
 }
@@ -2009,7 +2009,7 @@ entity Hall {
   entity Spot {
     at: (-4, 3.6, 0)
     rotation: (-90, 0, 0)
-    SpotLight3D light { color: 0xdfe9ff intensity: 2400 range: 12 inner_angle: 18 outer_angle: 32 }
+    SpotLight3D light { color: 0xdfe9ff intensity: 2400 range: 12 inner_angle: 18deg outer_angle: 32deg }
   }
   entity Reflections {
     at: (0, 2, 0)
@@ -2061,7 +2061,7 @@ entity Fountain {
 entity Overview {
   at: (0, 14, 30)
   rotation: (-28, 0, 0)
-  Camera3D camera { fov: 55 near: 0.05 active: false }
+  Camera3D camera { fov: 55deg near: 0.05 active: false }
 }
 
 entity Hero : prefabs.character_controller_3d {
@@ -2424,7 +2424,7 @@ entity Character {
   tag: player
   layer: actors
   CharacterBody3D body {
-    slope_limit: 46
+    slope_limit: 46deg
     step_height: 0.35
     snap_distance: 0.25
     push_force: 40
@@ -2482,7 +2482,7 @@ entity Character {
     }
     entity Eye {
       Camera3D camera {
-        fov: 70
+        fov: 70deg
         near: 0.05
         active: true
       }

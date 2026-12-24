@@ -1,7 +1,7 @@
 //! Comment-preserving source documents and prefab expansion for declarative scenes.
 use std::collections::HashSet;
 
-use horizon_hidl::{SyntaxToken, TokenKind, Value, lex_lenient};
+use horizon_hidl::{SyntaxToken, TokenKind, Unit, Value, lex_lenient};
 
 use super::registry::Registry;
 use super::documents::{EntitySpec, MAX_DEPTH, MAX_ENTITIES, PrefabSpec, SCENE_3D, SceneSpec};
@@ -301,6 +301,11 @@ impl<'a> Parser<'a> {
         Ok(fields)
     }
 
+    /// The unit that stands right behind a number which ends at `end`.
+    fn unit_at(&self, end: usize) -> Option<Unit> {
+        (self.token().index == end).then(|| Unit::of(self.raw())).flatten()
+    }
+
     fn value(&mut self, depth: usize) -> Result<Value, String> {
         if depth > MAX_DEPTH {
             return Err(self.error("value nesting limit reached"));
@@ -366,7 +371,9 @@ impl<'a> Parser<'a> {
                     f64::from(n)
                 }));
             }
-            if self.token().index == end && self.raw().starts_with(['e', 'E']) {
+            // Without a space between, as in `90deg`.
+            let mut unit = self.unit_at(end);
+            if unit.is_none() && self.token().index == end && self.raw().starts_with(['e', 'E']) {
                 end += self.token().length;
                 self.at += 1;
                 if self
@@ -384,13 +391,21 @@ impl<'a> Parser<'a> {
                     end += self.token().length;
                     self.at += 1;
                 }
+                unit = self.unit_at(end);
             }
             let n = self.source[start..end]
                 .parse::<f64>()
                 .ok()
                 .filter(|n| n.is_finite())
                 .ok_or_else(|| self.error("invalid numeric literal"))?;
-            return Ok(Value::Number(if negative { -n } else { n }));
+            let n = if negative { -n } else { n };
+            return Ok(match unit {
+                Some(unit) => {
+                    self.at += 1;
+                    Value::Measure(n, unit)
+                }
+                None => Value::Number(n),
+            });
         }
         if negative {
             return Err(self.error("expected a number"));
@@ -1192,7 +1207,7 @@ entity Sun {
   DirectionalLight3D light {
     color: 0xfff1dc,
     illuminance: 90000,
-    angular_size: 0.53,
+    angular_size: 0.53deg,
     cast_shadows: true,
   },
 }
@@ -1222,7 +1237,7 @@ entity Hall {
   entity Spot {
     at: (-4, 3.6, 0),
     rotation: (-90, 0, 0),
-    SpotLight3D light { color: 0xdfe9ff, intensity: 2400, range: 12, inner_angle: 18, outer_angle: 32 },
+    SpotLight3D light { color: 0xdfe9ff, intensity: 2400, range: 12, inner_angle: 18deg, outer_angle: 32deg },
   },
   entity Reflections {
     at: (0, 2, 0),
@@ -1270,7 +1285,7 @@ entity Fountain {
 entity Overview {
   at: (0, 14, 30),
   rotation: (-28, 0, 0),
-  Camera3D camera { fov: 55, near: 0.05, active: false },
+  Camera3D camera { fov: 55deg, near: 0.05, active: false },
 }
 
 entity Hero : prefabs.character_controller_3d {
@@ -1288,7 +1303,7 @@ entity Character {
   scale: (1, 1, 1),
   CharacterBody3D body { step_height: 0.35 },
   Script controller { sprint_speed: 6 },
-  entity Head { at: (0, 1.6, 0), Camera3D camera { fov: 70 } },
+  entity Head { at: (0, 1.6, 0), Camera3D camera { fov: 70deg } },
 }";
 
     fn loads(source: &'static str) -> impl Fn(&str, &str) -> Result<(String, DocumentV2), String> {

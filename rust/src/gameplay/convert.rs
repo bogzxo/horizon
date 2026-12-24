@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use hidl_runtime::{Heap, Trap, Value as Vm};
-use horizon_hidl::Value as Doc;
+use horizon_hidl::{Unit, Value as Doc, write_value};
 
 use crate::assets2d::props;
 
@@ -27,6 +27,19 @@ fn to_vm_at(heap: &mut Heap, value: &Doc, ty: Option<&str>, depth: usize) -> Res
         Doc::Number(_) if matches!(ty, Some("vec3" | "vec4")) => color(value, ty)?,
         Doc::Vector(v) if matches!((ty, v.len()), (Some("vec3"), 4) | (Some("vec4"), 3)) => color(value, ty)?,
         Doc::Number(n) => number(*n, ty),
+        Doc::Measure(n, unit) => match unit {
+            // A `duration` is held in milliseconds, whatever it was written in.
+            Unit::Seconds if matches!(ty, Some("duration" | "ms")) => Vm::Milliseconds(n * 1000.0),
+            Unit::Milliseconds if ty == Some("s") => Vm::Seconds(n / 1000.0),
+            Unit::Degrees => Vm::Degrees(*n),
+            Unit::Seconds => Vm::Seconds(*n),
+            Unit::Milliseconds => Vm::Milliseconds(*n),
+            Unit::Pixels => Vm::Px(*n),
+            Unit::Points => Vm::Pt(*n),
+            Unit::Ems => Vm::Em(*n),
+            Unit::Percent => Vm::Percent(*n),
+            Unit::Frames => Vm::Frames(n.round_ties_even() as i64),
+        },
         Doc::String(s) => Vm::Text(s.as_str().into()),
         Doc::Vector(v) => match v.as_slice() {
             [x, y] => Vm::Vec2([*x, *y]),
@@ -62,19 +75,34 @@ fn color(value: &Doc, ty: Option<&str>) -> Result<Vm, Trap> {
     })
 }
 
+/// Whether a field of type `ty` can be this value, as far as units go: `90deg` for an angle, and no `90`.
+pub(crate) fn has_unit_of(value: &Doc, ty: Option<&str>) -> Result<(), String> {
+    use Unit::*;
+    let Some(ty) = ty.map(|ty| ty.trim().trim_end_matches('?')) else { return Ok(()) };
+    let (what, units): (_, &[Unit]) = match ty {
+        "angle" | "deg" => ("an angle", &[Degrees]),
+        "duration" | "ms" | "s" => ("a duration", &[Seconds, Milliseconds]),
+        "frames" | "fr" => ("a number of frames", &[Frames]),
+        "length" => ("a length", &[Pixels, Points, Ems, Percent]),
+        "float" | "f32" | "f64" | "number" | "int" | "i64" | "u8" | "byte" => ("a number", &[]),
+        _ => return Ok(()),
+    };
+    match value {
+        Doc::Measure(_, unit) if units.contains(unit) => Ok(()),
+        Doc::Number(_) if matches!(ty, "length") || units.is_empty() => Ok(()),
+        Doc::Number(_) => Err(format!("this is {what}, so write {}{}", write_value(value), units[0].ending())),
+        Doc::Measure(..) => Err(format!("this is {what}, and {} is not", write_value(value))),
+        _ => Ok(()),
+    }
+}
+
 fn number(n: f64, ty: Option<&str>) -> Vm {
     match ty {
         Some("f32") => Vm::F32(n as f32),
         Some("f64" | "float" | "double") => Vm::F64(n),
         Some("int" | "i64" | "i32") => Vm::Int(n.round_ties_even() as i64),
-        Some("px") => Vm::Px(n),
-        Some("pt") => Vm::Pt(n),
-        Some("em") => Vm::Em(n),
-        Some("%" | "percent") => Vm::Percent(n),
-        Some("deg" | "degrees") => Vm::Degrees(n),
-        Some("ms") => Vm::Milliseconds(n),
-        Some("s" | "seconds") => Vm::Seconds(n),
-        Some("fr" | "frames") => Vm::Frames(n.round_ties_even() as i64),
+        // As in a script, where `length` takes a plain number too.
+        Some("px" | "length") => Vm::Px(n),
         _ if n.fract() == 0.0 && n.abs() < 9.0e15 => Vm::Int(n as i64),
         _ => Vm::F64(n),
     }
@@ -94,9 +122,15 @@ fn from_vm_at(heap: &Heap, value: &Vm, depth: usize) -> Doc {
         Vm::Bool(b) => Doc::Bool(*b),
         Vm::Int(n) => Doc::Number(*n as f64),
         Vm::F32(n) => Doc::Number(shortest(*n)),
-        Vm::F64(n) | Vm::Px(n) | Vm::Pt(n) | Vm::Em(n) | Vm::Percent(n) | Vm::Degrees(n)
-        | Vm::Milliseconds(n) | Vm::Seconds(n) => Doc::Number(*n),
-        Vm::Frames(n) => Doc::Number(*n as f64),
+        Vm::F64(n) => Doc::Number(*n),
+        Vm::Px(n) => Doc::Measure(*n, Unit::Pixels),
+        Vm::Pt(n) => Doc::Measure(*n, Unit::Points),
+        Vm::Em(n) => Doc::Measure(*n, Unit::Ems),
+        Vm::Percent(n) => Doc::Measure(*n, Unit::Percent),
+        Vm::Degrees(n) => Doc::Measure(*n, Unit::Degrees),
+        Vm::Milliseconds(n) => Doc::Measure(*n, Unit::Milliseconds),
+        Vm::Seconds(n) => Doc::Measure(*n, Unit::Seconds),
+        Vm::Frames(n) => Doc::Measure(*n as f64, Unit::Frames),
         Vm::Text(t) | Vm::Motion(t) => Doc::String(t.as_str().to_owned()),
         Vm::Vec2(v) => Doc::Vector(v.to_vec()),
         Vm::Vec3(v) => Doc::Vector(v.to_vec()),
@@ -131,7 +165,7 @@ fn from_vm_at(heap: &Heap, value: &Vm, depth: usize) -> Doc {
 }
 
 /// A float as the double that prints the way the float does.
-fn shortest(n: f32) -> f64 {
+pub(crate) fn shortest(n: f32) -> f64 {
     format!("{n}").parse().unwrap_or_else(|_| f64::from(n))
 }
 

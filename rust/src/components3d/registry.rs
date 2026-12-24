@@ -127,7 +127,7 @@ pub fn register(registry: &mut Registry) {
         .register(ground_layer())
         .register(fields!(component::<DirectionalLight3D>("Rendering", "DirectionalLight3D", "Lighting");
             color: color;
-            float: illuminance, angular_size;
+            float: illuminance; angle: angular_size;
             bool: cast_shadows;
         ))
         .register(fields!(component::<OmniLight3D>("Rendering", "OmniLight3D", "Lighting");
@@ -137,7 +137,7 @@ pub fn register(registry: &mut Registry) {
         ))
         .register(fields!(component::<SpotLight3D>("Rendering", "SpotLight3D", "Lighting");
             color: color;
-            float: intensity, range, source_radius, inner_angle, outer_angle;
+            float: intensity, range, source_radius; angle: inner_angle, outer_angle;
             bool: cast_shadows;
         ))
         .register(environment())
@@ -152,7 +152,7 @@ pub fn register(registry: &mut Registry) {
         .register(rigid_body())
         .register(joint())
         .register(fields!(component::<CharacterBody3D>("Physics", "CharacterBody3D", "Physics");
-            float: slope_limit, step_height, snap_distance, skin, push_force;
+            angle: slope_limit; float: step_height, snap_distance, skin, push_force;
             bool: inherit_platform;
             vec3: velocity;
         ))
@@ -196,7 +196,7 @@ fn block() -> ComponentType<PrototypeBlock3D> {
         "corridor" = Corridor, "pillar" = Pillar,
     });
     let block = texts!(fields!(block; vec3: size;); Text: material = str::to_owned);
-    let block = fields!(block; bool: collide, open_below; float: thickness, angle, radius;)
+    let block = fields!(block; bool: collide, open_below; float: thickness, radius; angle: angle;)
         .uint("steps", |c| c.steps.into(), |c, v| c.steps = count(v))
         .uint("sides", |c| c.sides.into(), |c, v| c.sides = count(v))
         .vec4("opening", |c| c.opening.to_array(), |c, v| c.opening = v.into())
@@ -243,7 +243,8 @@ fn ground_layer() -> ComponentType<GroundLayer3D> {
 fn grass() -> ComponentType<GrassField3D> {
     let grass = fields!(component::<GrassField3D>("Rendering", "GrassField3D", "Rendering");
         vec3: size;
-        float: spacing, slope_limit, density, blades, blade_height, blade_width, full, reach;
+        float: spacing, density, blades, blade_height, blade_width, full, reach;
+        angle: slope_limit;
         color: root, tip;
     );
     let grass = layers(grass, "layer", |c| c.layer, |c, v| c.layer = v);
@@ -268,8 +269,9 @@ fn environment() -> ComponentType<WorldEnvironment3D> {
         color: sky_color, ambient, fog_color;
         float: sky_intensity, ambient_intensity, gi_intensity, fog_density, fog_height, fog_falloff, fog_anisotropy,
             exposure_ev100, exposure_bias, white_temperature, white_tint, bloom_intensity, bloom_threshold,
-            detail_error, detail_distance, wind_strength, wind_direction;
-                bool: bloom, ambient_occlusion, antialiasing, reflections;
+            detail_error, detail_distance, wind_strength;
+        angle: wind_direction;
+        bool: bloom, ambient_occlusion, antialiasing, reflections;
     )
     .uint("triangle_budget", |c| c.triangle_budget, |c, v| c.triangle_budget = v)
 }
@@ -284,7 +286,7 @@ fn camera() -> ComponentType<Camera3D> {
     let camera = choice!(component::<Camera3D>("Rendering", "Camera3D", "Rendering"), projection: CameraProjection3D {
         "perspective" = Perspective, "orthographic" = Orthographic,
     });
-    fields!(camera; float: fov, near, height; bool: active;)
+    fields!(camera; angle: fov; float: near, height; bool: active;)
 }
 
 fn rigid_body() -> ComponentType<RigidBody3D> {
@@ -326,5 +328,5 @@ fn audio_source() -> ComponentType<AudioSource3D> {
         .bool("loop", |c| c.looping, |c, v| c.looping = v);
     let source = choice!(source, bus: AudioBus3D { "music" = Music, "effects" = Effects, "interface" = Interface });
     let source = choice!(source, rolloff: AudioRolloff3D { "linear" = Linear, "logarithmic" = Logarithmic });
-    fields!(source; float: volume, pitch, min_distance, max_distance, fade_in, cone_angle; bool: spatialize, autoplay;)
+    fields!(source; float: volume, pitch, min_distance, max_distance, fade_in; angle: cone_angle; bool: spatialize, autoplay;)
 }

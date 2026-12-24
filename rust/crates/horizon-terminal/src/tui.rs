@@ -681,6 +681,7 @@ fn describe(value: &Value) -> &'static str {
         Value::Array(_) => "a list",
         Value::Object(_) => "an object",
         Value::Vector(_) => "a vector",
+        Value::Measure(..) => "a number with a unit",
         Value::Function(_) => "a function",
     }
 }
