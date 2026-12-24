@@ -2305,7 +2305,7 @@ fn what_lies_under_a_roof_is_not_drawn() {
 /// Only the part of the picture that a lamp can reach is asked for its shadow at once.
 #[test]
 fn a_lamp_that_moves_is_looked_for_where_it_shines() {
-    let camera = Camera { position: Vec3::new(3.0, 1.0, 5.0), projection: Projection3D::Perspective { fov: 60.0 }, near: 0.1, ..Default::default() };
+    let camera = crate::Camera { position: Vec3::new(3.0, 1.0, 5.0), projection: crate::Projection3D::Perspective { fov: 60.0 }, near: 0.1, ..Default::default() };
     let groups = |lamps: &[(Vec3, f32)]| near_groups(&camera, [1920, 1080], lamps);
     let ahead = |right: f32, far: f32| camera.position + camera.rotation * Vec3::new(right, 0.0, -far);
     assert_eq!(groups(&[]), [[0; 2]; 2]);

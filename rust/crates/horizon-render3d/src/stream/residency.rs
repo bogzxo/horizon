@@ -1038,7 +1038,7 @@ mod tests {
 
     #[test]
     fn small_pages_share_a_slot_and_a_large_one_gets_it_when_all_of_them_go() {
-        let (mut pages, parents) = records(&[&[]; 12]);
+        let (mut pages, parents) = records(&[&[] as &[u32]; 12]);
         // Nine quarters, one page just too large for a half, an eighth and a whole one.
         for (page, eighths) in pages.iter_mut().zip([2, 2, 2, 2, 2, 2, 2, 2, 2, 5, 1, 8]) {
             page.bytes = eighths * PAGE_BYTES as u32 / EIGHTHS;

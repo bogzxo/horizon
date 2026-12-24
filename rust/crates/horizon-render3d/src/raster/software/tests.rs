@@ -583,7 +583,7 @@ fn bricks_and_triangles_share_the_pixels() {
                 let lists = Lists::hardware(scene).pick(|_, _| true);
                 let lists = if compute { lists.split_leaves(&view, f32::MAX) } else { lists };
                 let mut loaded = bench.load(&lists, HardwareRaster::VertexPulling);
-                bench.tiers().map(|tier| bench.draw(&mut loaded, &view, tier).covered() as f32).collect::<Vec<_>>()
+                bench.tiers().into_iter().map(|tier| bench.draw(&mut loaded, &view, tier).covered() as f32).collect::<Vec<_>>()
             };
             let [both, near, far, finer] =
                 [(true, true, fade), (false, true, fade), (true, false, 0.0), (false, true, 0.0)].map(&mut draw);
