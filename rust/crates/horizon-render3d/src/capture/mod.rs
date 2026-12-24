@@ -117,6 +117,8 @@ pub struct Studio<'a> {
     pub scene: &'a mut SceneResources,
     pub passes: &'a mut Passes,
     pub world: &'a RenderWorld3D,
+    /// The lamps of the world as they light the faces.
+    pub lamps: &'a [GpuLight],
     pub frame: u32,
 }
 
@@ -186,7 +188,7 @@ impl Capture {
         finish: impl FnOnce(&mut wgpu::CommandEncoder, &SceneResources, &ViewResources),
     ) {
         let side = self.targets.size[0];
-        let Studio { gpu, scene, passes, world, frame } = studio;
+        let Studio { gpu, scene, passes, world, lamps, frame } = studio;
         let camera = Camera {
             position: place,
             rotation: face_rotation(face),
@@ -222,7 +224,7 @@ impl Capture {
         let new = || gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label });
         let mut encoder = self.encoder.take().unwrap_or_else(new);
         self.lights.clear();
-        self.lights.extend(world.lights.iter().take(MAX_LIGHTS as usize).map(|light| GpuLight {
+        self.lights.extend(lamps.iter().take(MAX_LIGHTS as usize).map(|light| GpuLight {
             position: (Vec3::from(light.position) - place).into(),
             ..*light
         }));

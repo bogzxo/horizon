@@ -200,8 +200,6 @@ pub struct Gi {
     /// New light comes in over some frames. Without it, it is there at once, one probe after the other. It is off until
     /// `other_light_comes_in_without_steps` has shown that it does what it is for.
     pub eases: bool,
-    /// Faces after which unfinished light is written to its file, so that a program that ends doesn't lose more than them.
-    pub piece: u32,
     /// Where finished light is kept, and what writes it.
     store: Option<(Arc<dyn LightStore>, Arc<dyn PageJobs>)>,
     /// By handle.
@@ -233,7 +231,6 @@ impl Gi {
             work: None,
             easing: None,
             eases: false,
-            piece: work::PIECE,
             store: None,
             meshes: vec![],
             views: vec![],
