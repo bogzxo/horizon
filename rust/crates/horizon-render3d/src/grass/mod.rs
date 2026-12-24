@@ -75,6 +75,8 @@ const EARTHS: usize = 3;
 /// `BUNDLE` in grass.wgsl, the most bundles that a field has room for of each detail, and the bends of a blade by its detail.
 const BUNDLE: u32 = 32;
 const ROOM: u32 = 32_768;
+/// Bytes of the arguments of a draw with corners that are shared.
+const DRAW_SIZE: u64 = 20;
 const BENDS: [u32; 3] = [4, 2, 0];
 /// `BENDS` in grass.wgsl: metres from which on blades have fewer bends.
 const NEAR: [f32; 2] = [4.0, 20.0];
@@ -439,6 +441,7 @@ struct Kit {
     cover: [wgpu::RenderPipeline; 2],
     /// By detail.
     draw: [wgpu::RenderPipeline; 3],
+    corners: wgpu::Buffer,
     /// Arguments of draws of nothing, copied before the bundles are counted.
     nothing: wgpu::Buffer,
 }
@@ -553,10 +556,18 @@ impl Kit {
                 cache: None,
             })
         });
-        let args = BENDS.map(|bends| [BUNDLE * (bends * 2 + 1) * 3, 0, 0, 0]);
+        let (corners, parts) = corners();
+        let args = parts.map(|part| [part.len() as u32, 0, part.start as u32, 0, 0]);
         let nothing = storage_buffer(gpu, "no grass", size_of_val(&args) as u64);
         gpu.queue.write_buffer(&nothing, 0, bytemuck::cast_slice(&args));
-        Self { layouts, pick, earths, draw, cover, nothing }
+        let indices = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("corners of grass"),
+            size: size_of_val(&corners[..]) as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        gpu.queue.write_buffer(&indices, 0, bytemuck::cast_slice(&corners));
+        Self { layouts, pick, earths, draw, cover, corners: indices, nothing }
     }
 
     fn patch(&self, ctx: &FrameContext<'_>, field: &GrassField, reach: f32) -> Patch {
@@ -571,7 +582,7 @@ impl Kit {
         let uniform = Input::of::<GpuField>(gpu);
         let draws = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("grass draws"),
-            size: 48,
+            size: DRAW_SIZE * 3,
             usage: U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC,
             mapped_at_creation: false,
         });
@@ -608,6 +619,22 @@ impl Kit {
             draws,
         }
     }
+}
+
+/// The corners of the triangles of a bundle, and which of them belong to each detail. A blade is a strip, so most of its corners
+/// are in three triangles, and with these each is worked out once.
+fn corners() -> (Vec<u16>, [std::ops::Range<usize>; 3]) {
+    let mut corners = vec![];
+    let parts = BENDS.map(|bends| {
+        let from = corners.len();
+        let triangles = bends * 2 + 1;
+        for blade in 0..BUNDLE {
+            let first = blade * (triangles + 2);
+            corners.extend((0..triangles).flat_map(|at| [0, 1, 2].map(|corner| (first + at + corner) as u16)));
+        }
+        from..corners.len()
+    });
+    (corners, parts)
 }
 
 /// The samples of a field, and behind them what is under them.
@@ -767,11 +794,12 @@ impl Grass {
             }),
             ..Default::default()
         });
+        pass.set_index_buffer(kit.corners.slice(..), wgpu::IndexFormat::Uint16);
         for (patch, _) in &drawn {
             pass.set_bind_group(0, &patch.draw, &[]);
             for (detail, pipeline) in (0u64..).zip(&kit.draw) {
                 pass.set_pipeline(pipeline);
-                pass.draw_indirect(&patch.draws, detail * 16);
+                pass.draw_indexed_indirect(&patch.draws, detail * DRAW_SIZE);
             }
         }
     }

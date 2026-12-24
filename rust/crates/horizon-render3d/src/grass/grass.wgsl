@@ -35,7 +35,7 @@ struct Field {
 /// Height in the low 16 bits, density in the 8 above them, and in the last 8 what is taken off the height of the blades. If the
 /// field knows what it stands on, a byte for each sample follows: which of the `earths` that is.
 @group(0) @binding(2) var<storage, read> samples: array<u32>;
-@group(0) @binding(3) var<storage, read_write> draws: array<atomic<u32>, 12>;
+@group(0) @binding(3) var<storage, read_write> draws: array<atomic<u32>, 15>;
 @group(0) @binding(4) var<storage, read_write> bundles_out: array<vec2<u32>>;
 @group(0) @binding(5) var<storage, read> bundles: array<vec2<u32>>;
 @group(0) @binding(6) var depth: texture_depth_2d;
@@ -241,9 +241,9 @@ fn cs_grass(@builtin(global_invocation_id) id: vec3<u32>) {
     let count = (blades_of(kept(nearest)) + BUNDLE - 1u) / BUNDLE;
     if count == 0u { return; }
     let detail = select(select(2u, 1u, nearest < BENDS.y), 0u, nearest < BENDS.x);
-    let place = atomicAdd(&draws[detail * 4u + 1u], count);
+    let place = atomicAdd(&draws[detail * 5u + 1u], count);
     if place + count > field.rooms[detail + 1u] - field.rooms[detail] {
-        atomicSub(&draws[detail * 4u + 1u], count);
+        atomicSub(&draws[detail * 5u + 1u], count);
         return;
     }
     let packed = (u32(square.x) & 0xffffu) | (u32(square.y) << 16u);
@@ -272,7 +272,7 @@ fn tip_in_wind(root: vec2<f32>, phase: u32, height: f32, before: bool) -> vec3<f
 fn vs_grass(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> Blade {
     let nothing = Blade(vec4<f32>(2.0, 2.0, 0.0, 1.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), 0.0, 0.0, 0.0, vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec4<f32>(0.0));
     let bends = select(select(0u, 2u, DETAIL == 1u), 4u, DETAIL == 0u);
-    let corners = (bends * 2u + 1u) * 3u;
+    let corners = bends * 2u + 3u;
     let bundle = bundles[field.rooms[DETAIL] + instance];
     let square = vec2<i32>(bitcast<i32>(bundle.x << 16u) >> 16u, bitcast<i32>(bundle.x) >> 16u);
     let number = bundle.y * BUNDLE + vertex / corners;
@@ -302,9 +302,8 @@ fn vs_grass(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
     let blown = tip_in_wind(root, phase, height, false);
     let tip = vec3<f32>(0.0, height - lean * 0.25, 0.0) + facing * lean + blown;
 
-    // Two corners a bend, and one at the tip: the strip as separate triangles.
-    let index = (vertex % corners) / 3u;
-    var step = index + (vertex % corners) % 3u;
+    // Two corners a bend, and one at the tip. `corners` of mod.rs makes triangles of them.
+    let step = vertex % corners;
     let last = bends * 2u + 2u;
     let level = step / 2u;
     var t = f32(level) / f32(bends + 1u);

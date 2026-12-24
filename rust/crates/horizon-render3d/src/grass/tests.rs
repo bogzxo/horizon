@@ -40,8 +40,8 @@ fn grass_grows_where_the_map_says() {
         println!("{}: {:.1} % of the left and {:.1} % of the right are grass", rig.name, left * 100.0, right * 100.0);
         assert!(left > 0.6 && right < 0.01);
         let draws: Vec<u32> = stage.buffer(&rig, &stage.passes.grass.views[0][0].as_ref().unwrap().draws);
-        println!("{}: bundles by detail {:?}", rig.name, [draws[1], draws[5], draws[9]]);
-        assert!([1, 5, 9].iter().all(|i| draws[*i] > 0 && draws[*i] < ROOM));
+        println!("{}: bundles by detail {:?}", rig.name, [draws[1], draws[6], draws[11]]);
+        assert!([1, 6, 11].iter().all(|i| draws[*i] > 0 && draws[*i] < ROOM));
         // Painted shorter, and then down to nothing.
         let full = stage.world.grass[0].samples.clone();
         let rows = [0.5, 1.0].map(|by| {
@@ -110,7 +110,7 @@ fn a_field_that_asks_for_too_much_stands_still() {
                 (stage.world.views[0].camera, stage.world.views[0].previous) = (camera, camera);
                 let shots = [(); 2].map(|_| stage.shoot(&rig));
                 let draws: Vec<u32> = stage.buffer(&rig, &stage.passes.grass.views[0][0].as_ref().unwrap().draws);
-                let bundles = [draws[1], draws[5], draws[9]];
+                let bundles = [draws[1], draws[6], draws[11]];
                 println!("{}: {blades} blades from {from:?}: {bundles:?} bundles", rig.name);
                 // The last square that finds no room takes its bundles off again, so a full list looks as if it had fitted.
                 assert!(bundles.iter().all(|count| *count + 64 < ROOM), "{}", rig.name);
@@ -478,6 +478,22 @@ fn a_small_field_costs_less_and_looks_the_same() {
         // Two blades at the very same depth may be drawn the other way round.
         assert!(other * 10_000 < shots[0].hdr.len(), "{}", rig.name);
     });
+}
+
+/// Each corner of a blade is there once, and its triangles are those of a strip.
+#[test]
+fn a_blade_shares_its_corners() {
+    let (corners, parts) = corners();
+    for (bends, part) in BENDS.into_iter().zip(parts) {
+        let each = bends * 2 + 3;
+        let own = &corners[part];
+        assert_eq!(own.len() as u32, BUNDLE * (bends * 2 + 1) * 3);
+        for (at, triangle) in own.chunks(3).enumerate() {
+            let (blade, step) = (at as u32 / (each - 2), at as u32 % (each - 2));
+            assert_eq!(triangle, [0, 1, 2].map(|corner| (blade * each + step + corner) as u16));
+        }
+        assert_eq!(own.iter().max(), Some(&((BUNDLE * each - 1) as u16)));
+    }
 }
 
 #[test]
