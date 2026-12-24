@@ -181,8 +181,8 @@ pub const PASSES: &[PassDesc] = &[
         &[COMMON, GEOMETRY, VIEWS, STORE, include_str!("expand.wgsl")],
         &[
             &[page_views(C), shadows(C), draw_mask(C)],
-            &[storage(0, C), storage(1, C), storage(2, C), storage(4, C)],
-            &[storage(2, C)],
+            &[storage(0, C), storage(1, C), storage(2, C), storage(3, C), storage(4, C)],
+            &[],
             &[STATE, TABLE, PAIRS],
         ],
     ),

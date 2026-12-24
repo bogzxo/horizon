@@ -62,6 +62,7 @@ const S_RANK_COUNT = 300u; const S_RANK_NEXT = 332u;         // + rank
 const S_JOINED = 505u;                // boxes around groups, instead of S_BOXES when those were too many
 const S_CALM = 504u;                  // times in a row that a camera had nothing to draw and nothing to wait for
 const S_HURRY = 506u;                 // the even part of a frame when the last hurry began
+const S_SEEN = 507u;                  // clusters that the culling run has listed
 const S_MIXED = 512u;                 // a bit for each slot with a mover in what the atlas holds
 const S_SETTLED = 640u;               // movers that came to rest in this frame
 const S_UNDER_PAIRS = 644u;           // + bin, from the end of the same lists on

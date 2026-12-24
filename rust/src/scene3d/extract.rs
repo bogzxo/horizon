@@ -976,7 +976,9 @@ impl Extractor3D {
                     environment.sun_direction = forward(&matrix).into();
                     environment.sun_cos_radius = (sun.angular_size * 0.5).to_radians().cos();
                     environment.sun_color = rgb(sun.color, sun.illuminance);
-                    environment.flags |= if sun.cast_shadows { SUN_SHADOWS } else { 0 };
+                    // A game may turn it down to nothing at night, and nobody would see its shadows then.
+                    let shines = environment.sun_color != [0.0; 3];
+                    environment.flags |= if sun.cast_shadows && shines { SUN_SHADOWS } else { 0 };
                 }
             } else if kind == TypeId::of::<ReflectionProbe3D>() {
                 let (Some(probe), (true, Some(matrix))) = (walk.world.component::<ReflectionProbe3D>(info.id), place())

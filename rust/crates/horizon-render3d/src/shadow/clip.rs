@@ -199,6 +199,11 @@ impl SunClip {
         self.turn
     }
 
+    /// Whether it has no levels yet.
+    pub fn is_new(&self) -> bool {
+        self.axis.is_none()
+    }
+
     /// Whether every level is drawn for the sun of the last frame.
     pub fn is_settled(&self) -> bool {
         self.turn.is_none() && self.levels[..LEVELS].iter().all(|level| level.direction == self.direction)
