@@ -20,6 +20,7 @@
 
 use std::collections::BTreeMap;
 use std::io::{self, Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::process::{Child, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Sender};
@@ -41,7 +42,96 @@ use crate::framing::{ContentLengthReader, ContentLengthWriter};
 /// How many answers wait to be taken. Past it the oldest answer that nobody took is let go.
 pub const MAILBOX_LIMIT: usize = 4096;
 
+/// Stands in an argument of an adapter for the port it is to connect to.
+pub const PORT: &str = "{port}";
+
+/// How long an adapter may take to connect.
+const CONNECTS_WITHIN: Duration = Duration::from_secs(20);
+
 type Woken = Box<dyn Fn() + Send + Sync>;
+
+/// The connection of an adapter that hasn't connected yet. Whoever reads or writes first waits for it.
+struct Awaited {
+    connected: Arc<(Mutex<Option<Result<TcpStream, String>>>, Condvar)>,
+    stream: Option<TcpStream>,
+}
+
+impl Awaited {
+    /// Waits for whoever connects to `listener`, until `ended` says that the adapter is gone.
+    fn on(listener: TcpListener, ended: Arc<AtomicBool>) -> io::Result<Self> {
+        listener.set_nonblocking(true)?;
+        let connected = Arc::new((Mutex::new(None), Condvar::new()));
+        let answer = Arc::clone(&connected);
+        thread::Builder::new().name("debug-adapter-connects".into()).spawn(move || {
+            let until = Instant::now() + CONNECTS_WITHIN;
+            let stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream.set_nonblocking(false).map(|()| stream),
+                    Err(error)
+                        if error.kind() == io::ErrorKind::WouldBlock
+                            && Instant::now() < until
+                            && !ended.load(Ordering::SeqCst) =>
+                    {
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => break Err(error),
+                }
+            };
+            let stream = stream.map_err(|_| "the debugger ended or never got in touch".to_owned());
+            *answer.0.lock().unwrap_or_else(|p| p.into_inner()) = Some(stream);
+            answer.1.notify_all();
+        })?;
+        Ok(Self { connected, stream: None })
+    }
+
+    /// The other direction of the same connection.
+    fn other(&self) -> Self {
+        Self { connected: Arc::clone(&self.connected), stream: None }
+    }
+
+    fn stream(&mut self) -> io::Result<&mut TcpStream> {
+        if self.stream.is_none() {
+            let mut answer = self.connected.0.lock().unwrap_or_else(|p| p.into_inner());
+            while answer.is_none() {
+                answer = self.connected.1.wait(answer).unwrap_or_else(|p| p.into_inner());
+            }
+            match answer.as_ref() {
+                Some(Ok(stream)) => self.stream = Some(stream.try_clone()?),
+                Some(Err(why)) => return Err(io::Error::other(why.clone())),
+                None => {}
+            }
+        }
+        self.stream.as_mut().ok_or_else(|| io::Error::other("not connected"))
+    }
+}
+
+impl Read for Awaited {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        self.stream()?.read(bytes)
+    }
+}
+
+impl Write for Awaited {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.stream()?.write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream()?.flush()
+    }
+}
+
+/// Takes the text out of `held`, all but a letter at its end whose last bytes haven't come yet.
+fn whole_letters(held: &mut Vec<u8>) -> String {
+    let end = match std::str::from_utf8(held) {
+        // Without a length it ends in the middle of one. Bytes that are no text are shown as such.
+        Err(error) if error.error_len().is_none() => error.valid_up_to(),
+        _ => held.len(),
+    };
+    let text = String::from_utf8_lossy(&held[..end]).into_owned();
+    held.drain(..end);
+    text
+}
 
 struct Shared {
     client: Mutex<DebugClient>,
@@ -165,12 +255,16 @@ pub struct DebugSession {
 impl DebugSession {
     /// Starts a debug adapter. An error when it cannot be started (not there, not a program).
     /// `terminate_debuggee_on_stop` is false for an externally started process that is left running
-    /// when debugging ends.
+    /// when debugging ends. With [`PORT`] in an argument the adapter connects to that port of this machine and talks
+    /// over it. What comes out of its pipes is what the program writes, which has them from the adapter.
     pub fn start(
         command: &str,
         arguments: &[String],
         terminate_debuggee_on_stop: bool,
     ) -> io::Result<Self> {
+        if arguments.iter().any(|argument| argument.contains(PORT)) {
+            return Self::start_connecting(command, arguments, terminate_debuggee_on_stop);
+        }
         let mut process = crate::process::hidden(command);
         process
             .args(arguments)
@@ -201,6 +295,55 @@ impl DebugSession {
             Some(child),
             terminate_debuggee_on_stop,
         ))
+    }
+
+    fn start_connecting(command: &str, arguments: &[String], terminate: bool) -> io::Result<Self> {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let port = listener.local_addr()?.port().to_string();
+        let mut process = crate::process::hidden(command);
+        process
+            .args(arguments.iter().map(|argument| argument.replace(PORT, &port)))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = process.spawn()?;
+        let pipes = (child.stdout.take(), child.stderr.take());
+        // An adapter takes about a second until it connects, which the threads of the session wait for.
+        let ended = Arc::new(AtomicBool::new(false));
+        let input = Awaited::on(listener, Arc::clone(&ended))?;
+        let output = input.other();
+        let session = Self::over(input, output, Some(child), terminate);
+        if let Some(pipe) = pipes.0 {
+            session.hand_on("stdout", pipe, Some(ended));
+        }
+        if let Some(pipe) = pipes.1 {
+            session.hand_on("stderr", pipe, None);
+        }
+        Ok(session)
+    }
+
+    /// Hands on what a program writes into `pipe` as output of the session, and says in `ended` when it closed it.
+    fn hand_on(
+        &self,
+        category: &'static str,
+        mut pipe: impl Read + Send + 'static,
+        ended: Option<Arc<AtomicBool>>,
+    ) {
+        let shared = Arc::clone(&self.shared);
+        let _ = thread::Builder::new().name(format!("debuggee-{category}")).spawn(move || {
+            let (mut bytes, mut held) = ([0u8; 4096], Vec::new());
+            while let Ok(read) = pipe.read(&mut bytes)
+                && read > 0
+            {
+                held.extend_from_slice(&bytes[..read]);
+                let text = whole_letters(&mut held);
+                shared.with(|client, _| client.program_wrote(category, &text));
+                shared.wake();
+            }
+            if let Some(ended) = ended {
+                ended.store(true, Ordering::SeqCst);
+            }
+        });
     }
 
     /// A session over streams an adapter is on the other end of, or one a test provides.
@@ -799,5 +942,48 @@ impl DebugSession {
 impl Drop for DebugSession {
     fn drop(&mut self) {
         self.dispose();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_adapter_that_connects_late_is_waited_for() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let place = listener.local_addr().unwrap();
+        let mut input = Awaited::on(listener, Arc::new(AtomicBool::new(false))).unwrap();
+        let mut output = input.other();
+        let adapter = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(50));
+            let mut stream = TcpStream::connect(place).unwrap();
+            let mut asked = [0; 3];
+            stream.read_exact(&mut asked).unwrap();
+            stream.write_all(b"yes").unwrap();
+            asked
+        });
+        output.write_all(b"ok?").unwrap();
+        let mut answer = [0; 3];
+        input.read_exact(&mut answer).unwrap();
+        assert_eq!((&answer, &adapter.join().unwrap()), (b"yes", b"ok?"));
+    }
+
+    #[test]
+    fn an_adapter_that_ended_is_not_waited_for() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let mut input = Awaited::on(listener, Arc::new(AtomicBool::new(true))).unwrap();
+        assert!(input.read(&mut [0; 3]).is_err());
+    }
+
+    #[test]
+    fn a_letter_that_came_in_two_parts_is_whole() {
+        let mut held = "aé".as_bytes()[..2].to_vec();
+        assert_eq!(whole_letters(&mut held), "a");
+        held.push("é".as_bytes()[1]);
+        assert_eq!(whole_letters(&mut held), "é");
+        held.extend([b'b', 0xFF, b'c']);
+        assert_eq!(whole_letters(&mut held), "b\u{FFFD}c");
+        assert!(held.is_empty());
     }
 }

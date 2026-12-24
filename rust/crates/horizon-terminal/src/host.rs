@@ -424,7 +424,8 @@ impl PtyTerminalProcess {
     pub fn poll(&self) -> std::io::Result<()> {
         // Forward bridge input/resizes to PTY.
         let input = self.bridge.drain_input();
-        if !input.is_empty() {
+        // Keys pressed in the window of a program that has ended have nowhere to go, which is no fault.
+        if !input.is_empty() && self.is_running() {
             self.send_input(&input)?;
         }
         for (cols, rows) in self.bridge.drain_resizes() {

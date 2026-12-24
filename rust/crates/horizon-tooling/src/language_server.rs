@@ -443,6 +443,17 @@ impl LanguageServer {
             .with(|client, now| client.change_lines(path, lines, now));
     }
 
+    /// How many lines the server's copy of a file has, when it takes edits of single lines.
+    pub fn held_lines(&self, path: &str) -> Option<usize> {
+        self.shared.with(|client, _| client.held_lines(path))
+    }
+
+    /// Sends edits of single lines. `false` when they don't fit what the server has, then it needs the whole text.
+    pub fn splice_lines(&self, path: &str, splices: Vec<crate::LineSplice>) -> bool {
+        self.shared
+            .with(|client, now| client.splice_lines(path, splices, now))
+    }
+
     /// Tells the server a file was closed, it says nothing more about it.
     pub fn close(&self, path: &str) {
         self.shared.with(|client, _| client.close(path));

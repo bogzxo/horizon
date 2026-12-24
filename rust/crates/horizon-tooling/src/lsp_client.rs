@@ -50,7 +50,7 @@ use crate::lsp_semantic::{
     parse_tokens, parse_update, range_params,
 };
 use crate::lsp_session::{ClientOptions, LanguageSession, Refresh, RequestOutcome};
-use crate::lsp_sync::{Notification, file_uri};
+use crate::lsp_sync::{LineSplice, Notification, file_uri};
 
 /// What a request was, so its answer is read the right way.
 pub type RequestId = i64;
@@ -876,6 +876,23 @@ impl LanguageClient {
             self.notify(notification);
             self.pull_soon(&uri);
         }
+    }
+
+    /// How many lines the server's copy of a file has, when it takes edits of single lines.
+    pub fn held_lines(&self, path: &str) -> Option<usize> {
+        self.session.documents().held_lines(&file_uri(path))
+    }
+
+    /// Sends edits of single lines. `false` when they don't fit what the server has, then it needs the whole text.
+    pub fn splice_lines(&mut self, path: &str, splices: Vec<LineSplice>, now_ms: u64) -> bool {
+        self.typing(now_ms);
+        let uri = file_uri(path);
+        let Some(notification) = self.session.documents_mut().splice_lines(&uri, splices) else {
+            return false;
+        };
+        self.notify(notification);
+        self.pull_soon(&uri);
+        true
     }
 
     /// Tells the server a file was closed, it says nothing more about it.

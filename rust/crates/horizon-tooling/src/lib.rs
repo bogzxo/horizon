@@ -103,12 +103,12 @@ pub use lsp_session::{
     ClientOptions, EditRequest, FileChange, LanguageSession, PublishedDiagnostics, Question,
     Refresh, RequestOutcome, Said, ServerCapabilities,
 };
-pub use lsp_sync::{DocumentSync, file_uri, path_from_uri};
+pub use lsp_sync::{DocumentSync, LineSplice, file_uri, path_from_uri};
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use dap::DapConnection;
 #[cfg(not(target_arch = "wasm32"))]
-pub use debug_session::{DebugSession, PendingDebugRequest};
+pub use debug_session::{DebugSession, PORT as ADAPTER_PORT, PendingDebugRequest};
 #[cfg(not(target_arch = "wasm32"))]
 pub use jsonrpc::JsonRpcConnection;
 #[cfg(not(target_arch = "wasm32"))]
