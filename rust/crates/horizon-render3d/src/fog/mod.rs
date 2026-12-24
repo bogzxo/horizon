@@ -20,7 +20,7 @@ use crate::pass::*;
 use crate::resources::{Gpu, HDR_FORMAT, uniform_buffer};
 use crate::shaders::{COMMON, FOG, FOG_LOOK, GI, SHADOW, TYPES, VOLUMES};
 use crate::shadow::{sample_bindings, sample_entries};
-use crate::sky::{GpuSkyLight, SKY_LIGHT, begin_over_hdr, bind, filtering, over_hdr, texture_smooth};
+use crate::sky::{GpuSkyLight, SKY_LIGHT, bind, filtering, over_hdr, texture_smooth};
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
@@ -343,8 +343,7 @@ impl Fog {
         ctx.gpu.queue.write_buffer(&state.inputs, 0, bytemuck::bytes_of(&inputs));
 
         let to = (ctx.frame & 1) as usize;
-        let mut pass =
-            ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("fog"), timestamp_writes: None });
+        let pass = ctx.encoder.compute("fog");
         pass.set_pipeline(&tools.light);
         pass.set_bind_group(0, &groups.light[to], &[]);
         pass.set_bind_group(1, groups.probes.as_ref().unwrap_or(&tools.no_probes), &[]);
@@ -355,8 +354,7 @@ impl Fog {
         pass.set_pipeline(&tools.sum);
         pass.set_bind_group(0, &groups.sum[to], &[]);
         pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
-        drop(pass);
-        let mut pass = begin_over_hdr(ctx.encoder, ctx.targets, "fog");
+        let pass = ctx.encoder.over_hdr(ctx.targets, "fog");
         pass.set_pipeline(&tools.draw);
         pass.set_bind_group(0, &groups.draw[to], &[]);
         pass.draw(0..3, 0..1);

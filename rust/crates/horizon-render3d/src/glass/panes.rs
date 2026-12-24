@@ -87,20 +87,15 @@ impl Panes {
             self.groups = Some((made_for, self.bind(ctx)));
         }
         let Some((_, [args, list, layer, geometry, materials])) = &self.groups else { return };
-        let encoder = &mut *ctx.encoder;
-        let what = wgpu::ComputePassDescriptor { label: Some("panes"), timestamp_writes: None };
-        // Two passes, because the arguments of the second are written in the first.
-        let mut pass = encoder.begin_compute_pass(&what);
+        let pass = ctx.encoder.compute("panes");
         pass.set_pipeline(&self.args);
         pass.set_bind_group(0, args, &[]);
         pass.dispatch_workgroups(1, 1, 1);
-        drop(pass);
-        let mut pass = encoder.begin_compute_pass(&what);
+        let pass = ctx.encoder.compute("panes");
         pass.set_pipeline(&self.list);
         pass.set_bind_group(0, list, &[]);
         pass.dispatch_workgroups_indirect(&self.buffers[1], 0);
-        drop(pass);
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("nearest pane"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &self.visibility,

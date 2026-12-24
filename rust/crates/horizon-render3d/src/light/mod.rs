@@ -22,7 +22,7 @@ use crate::resources::{FROXELS, Gpu, MAX_LIGHTS, SceneResources, Target, storage
 use crate::shaders::{COMMON, LIGHTING, LIGHTS, SHADOW, TYPES};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::atmosphere::{Atmosphere, linear_sampler};
-use crate::sky::{GpuSkyLight, SKY_LIGHT, TABLE_FORMAT, begin_over_hdr, bind, filtering, over_hdr, texture_smooth};
+use crate::sky::{GpuSkyLight, SKY_LIGHT, TABLE_FORMAT, bind, filtering, over_hdr, texture_smooth};
 use crate::{Projection3D, RenderWorld3D, View3D};
 
 /// The grid of the light masks. A pass that reads them declares `froxel` and calls `froxel_of`.
@@ -559,8 +559,7 @@ impl Light {
         ctx.write(&view.froxel, bytemuck::bytes_of(&froxel));
         let size = size_of::<GpuFroxelView>() as u64;
         ctx.encoder.copy_buffer_to_buffer(&view.froxel, 0, &ctx.scene.froxel_view, 0, size);
-        let mut pass =
-            ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("light masks"), timestamp_writes: None });
+        let pass = ctx.encoder.compute("light masks");
         if let Some((pipeline, group)) = self.make_table.take() {
             pass.set_pipeline(&pipeline);
             pass.set_bind_group(0, &group, &[]);
@@ -609,32 +608,28 @@ impl Light {
             shadowed = self.tried.as_ref().map_or(shadowed, |(_, made)| made);
         }
         if counting {
-            self.counts.begin(ctx.encoder);
+            self.counts.begin(&mut ctx.encoder);
         }
         let [width, height] = ctx.targets.size;
         if (sun && left & LEFT_SUN_SHADOW == 0) || (self.slots.any && left & LEFT_LAMP_SHADOWS == 0) || list || counting {
-            let mut pass = ctx
-                .encoder
-                .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("shadow bits"), timestamp_writes: None });
+            let pass = ctx.encoder.compute("shadow bits");
             pass.set_pipeline(&shadowed.bits);
             pass.set_bind_group(0, &view.bits, &[]);
             pass.set_bind_group(1, &scene.bits_lights, &[]);
             pass.set_bind_group(3, &scene.bits_shadows, &[]);
             pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
-            drop(pass);
             ctx.part("lighting: shadow bits");
         }
         if counting {
-            self.counts.end(ctx.gpu, ctx.encoder);
+            self.counts.end(ctx.gpu, &mut ctx.encoder);
         }
-        let mut pass = begin_over_hdr(ctx.encoder, ctx.targets, "lighting");
+        let pass = ctx.encoder.over_hdr(ctx.targets, "lighting");
         pass.set_bind_group(0, &view.group, &[]);
         pass.set_bind_group(1, &scene.lights, &[]);
         pass.set_bind_group(2, sky, &[]);
         pass.set_bind_group(3, &scene.shadows, &[]);
         pass.set_pipeline(&shadowed.lit);
         pass.draw(0..3, 0..1);
-        drop(pass);
         ctx.part("lighting: drawing");
     }
 }

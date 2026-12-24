@@ -519,7 +519,7 @@ impl Kit {
 
 /// Records dispatches of one camera.
 struct Recorder<'a, 'e> {
-    pass: wgpu::ComputePass<'e>,
+    pass: &'e mut wgpu::ComputePass<'static>,
     kit: &'a Kit,
     groups: &'a [Vec<wgpu::BindGroup>],
 }
@@ -1160,7 +1160,7 @@ impl Shadow {
         let (Some(kit), Some(state)) = (&self.kit, self.cameras.get(ctx.view_index)) else { return };
         let Some((_, groups)) = &state.groups else { return };
         let Kit { pool, .. } = kit;
-        let encoder = &mut *ctx.encoder;
+        let encoder = &mut ctx.encoder;
         let scene = &*ctx.scene;
         let shadows = &self.scratch.shadows;
 
@@ -1180,14 +1180,9 @@ impl Shadow {
         }
         encoder.clear_buffer(&pool.masks, 0, None);
         encoder.clear_buffer(&pool.counters, 0, None);
-        let begin = |encoder: &'_ mut wgpu::CommandEncoder, label| {
-            encoder
-                .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(label), timestamp_writes: None })
-                .forget_lifetime()
-        };
 
         // Which pages are wanted, where they go, and which of them are drawn.
-        let mut run = Recorder { pass: begin(encoder, "shadow pages"), kit, groups };
+        let mut run = Recorder { pass: encoder.compute("shadow pages"), kit, groups };
         let movers = self.may_have_movers();
         if movers {
             if first {
@@ -1232,7 +1227,6 @@ impl Shadow {
             run.run(passes::ANSWERS, [LOCAL_VIEWS as u32 * 2, 1]);
         }
         run.size(1);
-        drop(run);
 
         self.mark(encoder, 1);
 
@@ -1244,7 +1238,7 @@ impl Shadow {
         for args in &scene.node_args {
             encoder.copy_buffer_to_buffer(&scene.args_template, 0, args, 0, args.size());
         }
-        let mut run = Recorder { pass: begin(encoder, "clusters in shadow pages"), kit, groups };
+        let mut run = Recorder { pass: encoder.compute("clusters in shadow pages"), kit, groups };
         run.indirect(passes::GROUPS_SEEN, None, 5);
         run.size(6);
         run.indirect(passes::INSTANCES, Some(MAX_BVH_LEVELS), 1);
@@ -1271,7 +1265,6 @@ impl Shadow {
         run.size(4);
         run.indirect(passes::TRIANGLES, None, 4);
         run.size(5);
-        drop(run);
         encoder.copy_buffer_to_buffer(&pool.counters, requests, &scene.counters, requests, 4);
         self.mark(encoder, 2);
 
@@ -1309,7 +1302,7 @@ impl Shadow {
             }
         }
         if pool.hides {
-            let mut run = Recorder { pass: begin(encoder, "what hides behind shadow pages"), kit, groups };
+            let mut run = Recorder { pass: encoder.compute("what hides behind shadow pages"), kit, groups };
             run.indirect(passes::HIDE, None, A_HIDES);
         }
         self.mark(encoder, 3);

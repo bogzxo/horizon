@@ -1203,7 +1203,7 @@ mod device_3d {
         std::fs::write(&broken, &whole[..64 << 10]).unwrap();
         assert_eq!(crate::dxc::first_usable([broken.clone()]), Some(broken.clone()));
         for dxc in [None, Some(broken.as_path())] {
-            let instance = GraphicsDevice::windows_instance(dxc);
+            let instance = GraphicsDevice::windows_instance(dxc, GraphicsDevice::flags_3d());
             pollster::block_on(async {
                 let (gpu, caps) = GraphicsDevice::request_3d(&instance, None).await.unwrap();
                 assert_eq!(gpu.adapter.get_info().backend, wgpu::Backend::Dx12);

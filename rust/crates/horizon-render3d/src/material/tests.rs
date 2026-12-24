@@ -165,7 +165,7 @@ fn run_probe(rig: &Rig, code: &str, entry: &str, groups: &dyn Fn(&wgpu::ComputeP
     let out = storage_buffer(&rig.gpu, "out", bytes);
     let mut encoder = rig.device.encoder(entry);
     {
-        let mut pass = begin(&mut encoder, entry);
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some(entry), timestamp_writes: None });
         pass.set_pipeline(&pipeline);
         groups(&pipeline, &mut pass, &out);
         pass.dispatch_workgroups(dispatch[0], dispatch[1], 1);
@@ -1598,13 +1598,13 @@ fn time(rig: &mut Rig, loaded: &mut Loaded, view: &View3D, runs: usize) -> [f64;
             rig.hardware.record(ctx, Occlusion::First);
             rig.hardware.record(ctx, Occlusion::Second);
             let material = rig.material.as_mut().unwrap();
-            mark(ctx.encoder, 0);
+            mark(&mut ctx.encoder, 0);
             material.classify(ctx);
-            mark(ctx.encoder, 1);
+            mark(&mut ctx.encoder, 1);
             material.shade(ctx);
-            mark(ctx.encoder, 2);
+            mark(&mut ctx.encoder, 2);
             material.motion(ctx);
-            mark(ctx.encoder, 3);
+            mark(&mut ctx.encoder, 3);
         });
         encoder.resolve_query_set(&queries, 0..4, &answer, 0);
         rig.device.submit(encoder);

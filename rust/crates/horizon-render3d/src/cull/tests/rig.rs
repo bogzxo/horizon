@@ -538,7 +538,7 @@ impl Rig {
         for (at, step) in (1u32..).zip(steps) {
             let mut ctx = FrameContext {
                 gpu: &self.gpu,
-                encoder: &mut encoder,
+                encoder: crate::frame::Commands::new(&mut encoder),
                 scene: &mut self.scene,
                 targets: &mut state.targets,
                 world: &self.world,
@@ -561,7 +561,7 @@ impl Rig {
                 Step::HardwareRaster(pass) if self.real.is_some() => self.real.as_mut().unwrap().record(&mut ctx, pass),
                 Step::HardwareRaster(pass) => {
                     let first = pass == Occlusion::First;
-                    let mut render = render_pass(ctx.encoder, ctx.targets, first);
+                    let mut render = render_pass(&mut ctx.encoder, ctx.targets, first);
                     if self.hardware == HardwareRaster::VertexPulling {
                         for bin in 0..2 {
                             let draw = pass as u32 * 2 + bin;
@@ -689,7 +689,7 @@ impl Rig {
         for pass in [Occlusion::First, Occlusion::Second] {
             let mut ctx = FrameContext {
                 gpu: &self.gpu,
-                encoder: &mut encoder,
+                encoder: crate::frame::Commands::new(&mut encoder),
                 scene: &mut self.scene,
                 targets,
                 world: &self.world,
@@ -739,7 +739,7 @@ impl Rig {
         let mut encoder = self.gpu.device.create_command_encoder(&Default::default());
         let mut ctx = FrameContext {
             gpu: &self.gpu,
-            encoder: &mut encoder,
+            encoder: crate::frame::Commands::new(&mut encoder),
             scene: &mut self.scene,
             targets: &mut self.views.get_mut(&0).expect("a view was drawn").targets,
             world: &self.world,

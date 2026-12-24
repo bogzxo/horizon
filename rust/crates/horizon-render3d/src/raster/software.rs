@@ -319,10 +319,7 @@ impl Software {
         if forget && let Kept::Buffer(buffer) = &pixels.kept {
             ctx.encoder.clear_buffer(buffer, 0, None);
         }
-        let mut compute = ctx.encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some("software raster"),
-            timestamp_writes: None,
-        });
+        let compute = ctx.encoder.compute("software raster");
         compute.set_bind_group(0, view, &[self.params.offset(pixels.epoch, pass, 0)]);
         compute.set_bind_group(1, geometry, &[]);
         compute.set_bind_group(2, &*group, &[]);

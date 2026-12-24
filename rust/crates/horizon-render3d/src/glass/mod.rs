@@ -17,7 +17,7 @@ use horizon_nanite::gpu::*;
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureFormat, TextureViewDimension};
 
 use crate::api::RenderWorld3D;
-use crate::frame::FrameContext;
+use crate::frame::{Commands, FrameContext};
 use crate::late::Late;
 use crate::light::{ARRIVING, BRDF, FROXEL_GRID, LightingInputs};
 use crate::material::textures::map_bindings;
@@ -332,8 +332,8 @@ fn brdf_table(gpu: &Gpu) -> wgpu::TextureView {
     table
 }
 
-fn compute(encoder: &mut wgpu::CommandEncoder, record: &dyn Fn(&mut wgpu::ComputePass<'_>)) {
-    record(&mut encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("glass"), timestamp_writes: None }));
+fn compute(encoder: &mut Commands<'_>, record: &dyn Fn(&mut wgpu::ComputePass<'_>)) {
+    record(encoder.compute("glass"));
 }
 
 /// Puts the glass over the picture, with its light.
@@ -627,8 +627,7 @@ impl Glass {
         }
 
         let [columns, rows] = ctx.targets.size.map(|v| v.div_ceil(TILE));
-        let encoder = &mut *ctx.encoder;
-        // Two passes, because the arguments of the second are written in the first.
+        let encoder = &mut ctx.encoder;
         let pipeline = |pass: &mut wgpu::ComputePass<'_>, stage: usize| {
             if let Some(pipeline) = &kit.compute[stage] {
                 pass.set_pipeline(pipeline);
@@ -704,7 +703,7 @@ impl Glass {
             last = self.swaying.get(ctx.gpu, move |gpu| over(gpu, &layouts, WITH_PLANTS)).map(|made| &*made).or(last);
         }
         let rough = ctx.world.materials.iter().any(|m| is_glass(m) && m.roughness >= 0.05);
-        let encoder = &mut *ctx.encoder;
+        let encoder = &mut ctx.encoder;
         let [width, height] = ctx.targets.size;
         encoder.copy_texture_to_texture(
             ctx.targets.hdr.texture.as_image_copy(),

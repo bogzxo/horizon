@@ -21,7 +21,7 @@ use wgpu::ShaderStages;
 use crate::budget::Budget;
 use crate::debug::Debug;
 use crate::forecast::Forecast;
-use crate::frame::{self, FRAME, FrameContext, Passes, Step};
+use crate::frame::{self, Commands, FRAME, FrameContext, Passes, Step};
 use crate::parts::{self, Parts, mark};
 use crate::pass::{self, PassDesc, PassKind};
 use crate::raster::software::Choice;
@@ -309,7 +309,7 @@ impl Render3D {
             let bvh_levels = passes.stream.bvh_levels();
             let mut ctx = FrameContext {
                 gpu: &self.gpu,
-                encoder: &mut *encoder,
+                encoder: Commands::new(encoder),
                 scene: &mut *scene,
                 targets: &mut *targets,
                 world,
@@ -322,7 +322,7 @@ impl Render3D {
             };
             let mut before = |step: Step, ctx: &mut FrameContext<'_>| {
                 if let Some(before) = &mut self.before {
-                    before(step, ctx.encoder, ctx.scene);
+                    before(step, &mut ctx.encoder, ctx.scene);
                 }
             };
             match &mut self.timing {
@@ -368,7 +368,7 @@ impl Render3D {
         let bvh_levels = passes.stream.bvh_levels();
         let mut ctx = FrameContext {
             gpu: &self.gpu,
-            encoder: &mut *encoder,
+            encoder: Commands::new(encoder),
             scene,
             targets: &mut state.resources,
             world,
@@ -382,6 +382,7 @@ impl Render3D {
         let picture = passes.debug.outline(&mut ctx);
         self.picks.record(&mut ctx);
         layers.set(view.layer, picture);
+        drop(ctx);
         self.picks.end(encoder);
         true
     }
@@ -904,7 +905,7 @@ impl Timing {
         let first = (ctx.view_index * Self::MARKS) as u32;
         let parts = Parts { queries: queries.clone(), first: first + Self::STEPS as u32, most: Self::PARTS, step: 0, found: vec![] };
         ctx.targets.parts = Some(parts);
-        mark(ctx.encoder, queries, first);
+        mark(&mut ctx.encoder, queries, first);
         for (at, step) in FRAME.iter().enumerate() {
             if let Some(parts) = &mut ctx.targets.parts {
                 parts.step = at;
@@ -913,7 +914,7 @@ impl Timing {
             ctx.encoder.push_debug_group(step.name());
             passes.step(*step, ctx);
             ctx.encoder.pop_debug_group();
-            mark(ctx.encoder, queries, first + at as u32 + 1);
+            mark(&mut ctx.encoder, queries, first + at as u32 + 1);
         }
         self.copies[recording].parts.push(ctx.targets.parts.take().map(|parts| parts.found).unwrap_or_default());
     }
@@ -1188,7 +1189,7 @@ impl Picks {
             layout: &pipeline.layouts[1],
             entries: &geometry_entries(ctx.scene),
         });
-        let mut pass = ctx.encoder.begin_compute_pass(&Default::default());
+        let pass = ctx.encoder.compute("picks");
         pass.set_pipeline(&pipeline.pipeline);
         pass.set_bind_group(1, &geometry, &[]);
         for at in (0..self.slots.len()).filter(|at| here(&self.slots[*at])) {
@@ -1780,6 +1781,38 @@ mod tests {
             assert_eq!((again.instance, again.entity), (hit.instance, hit.entity));
             // Every frame looks a part of a pixel past the last one.
             assert!(again.position.distance(hit.position) < 0.1, "{again:?}");
+        }
+
+        /// A step that forgets to set something would go on with what the step before it has left in the pass.
+        #[test]
+        #[ignore = "needs a GPU"]
+        fn steps_that_share_a_pass_draw_the_same_picture() {
+            let pictures = [0.0, 1.0].map(|few| {
+                crate::trial::FEW_PASSES.set(few);
+                let mut rig = Rig::new(2);
+                let world = &mut rig.world;
+                world.instances[1] = instance_at(0, 2.0);
+                world.instances[1].world[0][3] = 3.0;
+                world.instances[1].prev_world = world.instances[1].world;
+                world.instances[1].material_base = 4;
+                let glass = GpuMaterial { shader_class: horizon_nanite::gpu::CLASS_GLASS, opacity: 0.3, roughness: 0.2, ior: 1.5, ..Default::default() };
+                world.instances[1].flags |= crate::glass::instance_flags([&glass]);
+                world.materials.push(glass);
+                world.instance_materials[4..].fill(1);
+                world.lights = vec![GpuLight { position: [1.0, 4.0, 1.0], range: 20.0, color: [900.0, 700.0, 500.0], shadow: 1, source_radius: 0.1, ..Zeroable::zeroed() }];
+                world.environment.fog_density = 0.02;
+                world.views[0].settings.auto_exposure = false;
+                rig.render.make(&rig.world, true);
+                for epoch in 1..24 {
+                    rig.world.epoch = epoch;
+                    rig.draw();
+                }
+                rig.picture()
+            });
+            crate::trial::FEW_PASSES.set(crate::trial::FEW_PASSES.usual);
+            assert!(pictures[0].chunks(4).any(|pixel| pixel != &pictures[0][..4]), "nothing was drawn");
+            let other = pictures[0].iter().zip(&pictures[1]).filter(|(one, two)| one != two).count();
+            assert_eq!(other, 0, "bytes of {}", pictures[0].len());
         }
 
         /// The line is the same whether the scene was drawn for it or not, and it goes without a trace.

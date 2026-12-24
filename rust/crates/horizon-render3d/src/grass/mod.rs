@@ -699,9 +699,7 @@ impl Grass {
             ctx.gpu.queue.write_buffer(&patch.draws, 0, bytemuck::cast_slice(&args));
         }
         let drawn: Vec<_> = near.iter().filter_map(|(at, field)| Some((patches[*at].as_ref()?, *field))).collect();
-        let mut pass = ctx
-            .encoder
-            .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("grass in view"), timestamp_writes: None });
+        let pass = ctx.encoder.compute("grass in view");
         if drawn.iter().any(|(_, field)| !field.known().is_empty()) {
             // Every frame, because a picture may have come and a colour may be another one, and it is next to nothing.
             let scene = &*ctx.scene;
@@ -728,7 +726,6 @@ impl Grass {
             pass.set_bind_group(0, &patch.pick, &[]);
             pass.dispatch_workgroups(wide, long, 1);
         }
-        drop(pass);
 
         let t = &*ctx.targets;
         let load = |view| {
