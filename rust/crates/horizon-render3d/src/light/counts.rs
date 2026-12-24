@@ -7,12 +7,11 @@ use crate::renderer::Late;
 use crate::resources::{Gpu, storage_buffer};
 
 /// `COUNTED_*` in counted.wgsl, in their order.
-const NAMES: [&str; 5] = [
+const NAMES: [&str; 4] = [
     "lamps in the list of a pixel",
     "lamps whose light can arrive",
     "shadow reads for the bits",
     "shadow reads while shading",
-    "pixels that work in a frame",
 ];
 /// `COUNTED_PLACES` there.
 const PLACES: usize = 512;
@@ -92,5 +91,5 @@ fn counts_say_the_mean_and_where_nearly_all_pixels_are() {
 fn counted_wgsl_has_the_same_places() {
     let text = include_str!("counted.wgsl");
     assert!(text.contains(&format!("const COUNTED_PLACES = {PLACES}u;")));
-    assert!(text.contains(&format!("const COUNTED_WORKING = {}u;", NAMES.len() - 1)));
+    assert!(text.contains(&format!("const COUNTED_READS_LATER = {}u;", NAMES.len() - 1)));
 }

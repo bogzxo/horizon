@@ -2,9 +2,9 @@
 //! program and are chosen while it runs.
 //!
 //! A [`Switch`] has a name and a number. Rust reads the number with [`Switch::get`]. A shader has a line such as
-//! `const TRIAL_TILE_LAMPS = 0u;`, whose number is put in when the shader is compiled, so a way that isn't chosen costs nothing.
+//! `const TRIAL_TILE_READS = 0u;`, whose number is put in when the shader is compiled, so a way that isn't chosen costs nothing.
 //!
-//! `HORIZON_TRIAL` sets them at the start, as `tile_lamps=1,share=2`, or names a file with such lines, which is read again
+//! `HORIZON_TRIAL` sets them at the start, as `tile_list=1,share=2`, or names a file with such lines, which is read again
 //! whenever it is saved. `HORIZON_TRIAL_SHADERS` names the folder `src` of this crate, and its shaders then take the place of
 //! those in the program as soon as they are saved. One with a mistake is named in the log, and the last good one stays.
 //!
@@ -105,31 +105,10 @@ pub static LAMP_CONTACT: Switch = Switch::new(
 );
 pub static ONE_READ: Switch = Switch::new(
     "one_read",
-    "1 is one read of the shadows for each lamp and four for the sun, which is the fastest. soft_lamps, lamp_contact, soft_tiles, light_turns, tile_lamps and shared_lamps need 0, and a list with one of them gives 0 by itself",
+    "1 is one read of the shadows for each lamp and four for the sun, which is the fastest. soft_lamps, lamp_contact and shared_lamps need 0, and a list with one of them gives 0 by itself",
     [0.0, 1.0, 1.0],
     1.0,
     "TRIAL_ONE_READ",
-);
-pub static SOFT_TILES: Switch = Switch::new(
-    "soft_tiles",
-    "Soft edges of lamps for less. 1 looks for highlights and small things only in the 8 x 8 pixels where there are some, in fewer steps far away",
-    [0.0, 1.0, 1.0],
-    0.0,
-    "TRIAL_SOFT_TILES",
-);
-pub static LIGHT_TURNS: Switch = Switch::new(
-    "light_turns",
-    "Light of the sun and the lamps with their shadows. 0 every pixel asks in every frame, else one of 2, 4 or 8, and all of them where something changes",
-    [0.0, 8.0, 2.0],
-    0.0,
-    "TRIAL_LIGHT_TURNS",
-);
-pub static TILE_LAMPS: Switch = Switch::new(
-    "tile_lamps",
-    "Lamps that lighting goes over. 0 all that reach a froxel, 160 pixels wide, 1 those whose light can arrive in 8 x 8 pixels",
-    [0.0, 1.0, 1.0],
-    0.0,
-    "TRIAL_TILE_LAMPS",
 );
 pub static TILE_LIST: Switch = Switch::new(
     "tile_list",
@@ -186,13 +165,6 @@ pub static LEAF_LIGHT: Switch = Switch::new(
     [0.0, 1.0, 1.0],
     0.0,
     "TRIAL_LEAF_LIGHT",
-);
-pub static LIGHT_KINDS: Switch = Switch::new(
-    "light_kinds",
-    "1 sorts the picture into tiles without lamps, without edges of shadows, without leaves and coats, and lights each kind by a shorter shader. Best with tile_lamps",
-    [0.0, 1.0, 1.0],
-    0.0,
-    "",
 );
 pub static PLAIN_TILES: Switch = Switch::new(
     "plain_tiles",
@@ -480,7 +452,7 @@ pub static PARTICLE_PAST: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 67] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &FIRST_LIGHT, &PLANT_SHADOWS, &PLANT_SELF, &SOFT_LAMPS, &LAMP_CONTACT, &ONE_READ, &SOFT_TILES, &LIGHT_TURNS, &TILE_LAMPS, &TILE_LIST, &TILE_READS, &TILE_CAREFUL, &MORE_SLOTS, &TILE_EDGES, &WEAK_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &LIGHT_KINDS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
+pub static ALL: [&Switch; 63] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &FIRST_LIGHT, &PLANT_SHADOWS, &PLANT_SELF, &SOFT_LAMPS, &LAMP_CONTACT, &ONE_READ, &TILE_LIST, &TILE_READS, &TILE_CAREFUL, &MORE_SLOTS, &TILE_EDGES, &WEAK_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
     &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &NEAR_THINGS, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &WALK_FRAMES, &SHARP_PAST, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST];
 
 /// Goes up with each change after which shaders have to be compiled again.
@@ -501,9 +473,9 @@ struct Files {
 }
 
 /// Those that do something only without [`ONE_READ`].
-static MORE_READS: [&Switch; 5] = [&SOFT_LAMPS, &SOFT_TILES, &LIGHT_TURNS, &TILE_LAMPS, &SHARED_LAMPS];
+static MORE_READS: [&Switch; 2] = [&SOFT_LAMPS, &SHARED_LAMPS];
 
-/// Sets the switches in `text`, such as `tile_lamps=1, share=2`, and all others to what is usual. Lines are fine too, and
+/// Sets the switches in `text`, such as `tile_list=1, share=2`, and all others to what is usual. Lines are fine too, and
 /// whatever follows a `#` is left out. [`ONE_READ`] goes off with any of [`MORE_READS`], unless `text` names it, because
 /// whoever tries one of them would otherwise see and measure nothing of it.
 pub fn set(text: &str) -> Result<(), String> {
@@ -541,7 +513,7 @@ fn said(switches: impl Iterator<Item = &'static Switch>) -> String {
 /// The same, but only of those that change what light probes see. Their light is kept, and that of one setting is wrong for
 /// another.
 pub(crate) fn now_for_probes() -> String {
-    said([&SOFT_LAMPS, &LAMP_CONTACT, &ONE_READ, &NEAR_THINGS, &SOFT_TILES, &LEAF_LIGHT, &TILE_READS, &TILE_CAREFUL, &MORE_SLOTS, &WEAK_LAMPS].into_iter())
+    said([&SOFT_LAMPS, &LAMP_CONTACT, &ONE_READ, &NEAR_THINGS, &LEAF_LIGHT, &TILE_READS, &TILE_CAREFUL, &MORE_SLOTS, &WEAK_LAMPS].into_iter())
 }
 
 /// Changes when shaders have to be compiled again.
@@ -715,7 +687,7 @@ mod tests {
     /// Whoever tries soft edges gets the shader that can do them.
     #[test]
     fn soft_edges_take_the_fast_way_back() {
-        for (text, reads) in [("light_turns=4", 0.0), ("soft_lamps=2, one_read=1", 1.0), ("soft_lamps=0", 1.0), ("one_read=0", 0.0), ("", 1.0)] {
+        for (text, reads) in [("shared_lamps=1", 0.0), ("soft_lamps=2, one_read=1", 1.0), ("soft_lamps=0", 1.0), ("one_read=0", 0.0), ("", 1.0)] {
             set(text).unwrap();
             assert_eq!(ONE_READ.get(), reads, "{text}");
         }

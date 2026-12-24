@@ -1,5 +1,5 @@
 // kept.wgsl: what a view keeps of its surfaces for the next frame, for passes in which only a part of the pixels works in a
-// frame and the others go on with what the same place had before (gi/turns.wgsl, light/bits_turns.wgsl). Goes after
+// frame and the others go on with what the same place had before (gi/turns.wgsl). Goes after
 // common.wgsl, and the module declares `view: GpuView`.
 
 /// How far from a surface a place may be to lie on it, in parts of its distance, and in metres.

@@ -1008,30 +1008,6 @@ fn forty_lamps_in_one_place_have_slots() {
     });
 }
 
-/// Shorter shaders for tiles that need less give the same picture as the long ones.
-#[test]
-#[ignore = "needs a GPU with mesh shaders"]
-fn tiles_that_need_less_look_the_same() {
-    use crate::trial::{LIGHT_KINDS, ONE_READ, PLAIN_TILES, TILE_LAMPS};
-    Rig::each(module_path!(), "tiles_that_need_less_look_the_same", |rig| {
-        let shoot = |kinds: f32, lamps: f32| {
-            LIGHT_KINDS.set(kinds);
-            PLAIN_TILES.set(kinds);
-            TILE_LAMPS.set(lamps);
-            ONE_READ.set(1.0 - lamps);
-            let mut stage = leaf_and_lamps(&rig, three_lights(400.0));
-            stage.shoot(&rig).hdr
-        };
-        for lamps in [0.0, 1.0] {
-            let [long, short] = [0.0, 1.0].map(|kinds| shoot(kinds, lamps));
-            let off = long.iter().zip(&short).filter(|(a, b)| (**a - **b).abs().max_element() > 0.004 * a.max_element() + 0.001).count();
-            println!("{} tile_lamps {lamps}: {off} of {} px are others", rig.name, long.len());
-            assert_eq!(off, 0);
-        }
-        [&LIGHT_KINDS, &PLAIN_TILES, &TILE_LAMPS, &ONE_READ].into_iter().for_each(|switch| switch.set(switch.usual));
-    });
-}
-
 /// A hill far behind the detail distance is drawn much coarser than its shadow maps are fine. What faces the sun there is lit.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
@@ -1118,72 +1094,12 @@ fn parts_of_the_light_can_be_left_out_and_counted() {
         println!("{}: {counts:?}", rig.name);
         assert_eq!(whole, counted);
         let mean = |at: usize| counts[at].mean;
-        assert!(mean(0) >= mean(1) && mean(1) > 0.0 && mean(2) > 1.0 && mean(4) == 1.0, "{counts:?}");
+        assert!(mean(0) >= mean(1) && mean(1) > 0.0 && mean(2) > 1.0, "{counts:?}");
         let [sun, shadows, lamps, first, all] = [1.0, 2.0, 4.0, 32.0, 1024.0].map(|left| sum(&shoot(left, 0.0).0));
         let whole_sum = sum(&whole);
         println!("{}: {whole_sum} and {sun} {shadows} {lamps} {first} {all}", rig.name);
         assert!(sun > whole_sum && shadows > whole_sum && lamps < first && first < whole_sum && all < lamps);
         assert_eq!(shoot(0.0, 0.0).0, whole);
-    });
-}
-
-/// Pixels that take turns with the light of the sun and the lamps have the picture of those that all work in each frame: at rest,
-/// in the frame after a lamp has moved, and while the camera walks. The cheaper soft edges change no more than a few pixels.
-#[test]
-#[ignore = "needs a GPU with mesh shaders"]
-fn light_in_turns_looks_the_same() {
-    use crate::trial::{LIGHT_TURNS, ONE_READ, SOFT_LAMPS, SOFT_TILES, TILE_LAMPS};
-    const LUMA: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
-    Rig::each(module_path!(), "light_in_turns_looks_the_same", |rig| {
-        // The picture at rest, that after a lamp has moved, and the last one of a walk.
-        let shoot = |turns: f32, soft: f32, tiles: f32| {
-            (LIGHT_TURNS.set(turns), SOFT_TILES.set(soft), TILE_LAMPS.set(tiles));
-            let from = Vec3::new(1.0, 2.4, 6.5);
-            let mut stage = Stage::new(&rig, gi_view([640, 360], looking(from, Vec3::new(0.0, 1.0, -2.0)), GiMode::Off));
-            stage.world.views[0].settings.taa = false;
-            set_scene(&mut stage);
-            stage.world.lights = three_lights(400.0);
-            stage.world.lights.iter_mut().for_each(|light| light.shadow = LIGHT_CASTS_SHADOWS);
-            stage.world.environment = GpuEnvironment {
-                sun_direction: sun_from(35.0, 60.0),
-                sun_cos_radius: 0.265f32.to_radians().cos(),
-                sun_color: [100.0, 90.0, 70.0],
-                ambient: [2.0, 3.0, 5.0],
-                flags: SUN_SHADOWS,
-                ..Default::default()
-            };
-            stage.settle(&rig);
-            for _ in 0..40 {
-                stage.shoot(&rig);
-            }
-            let rest = stage.shoot(&rig).hdr;
-            stage.world.lights[2].color = stage.world.lights[2].color.map(|c| c * 3.0);
-            let brighter = stage.shoot(&rig).hdr;
-            for step in 1..=24 {
-                let view = &mut stage.world.views[0];
-                view.previous = view.camera;
-                view.camera = looking(from + Vec3::X * 0.03 * step as f32, Vec3::new(0.0, 1.0, -2.0));
-                stage.shoot(&rig);
-            }
-            [rest, brighter, stage.shoot(&rig).hdr]
-        };
-        // Soft edges have the most to go wrong.
-        SOFT_LAMPS.set(2.0);
-        ONE_READ.set(0.0);
-        let all = shoot(0.0, 0.0, 0.0);
-        for (turns, soft, tiles) in [(0.0, 1.0, 0.0), (2.0, 0.0, 0.0), (4.0, 0.0, 0.0), (8.0, 0.0, 0.0), (4.0, 1.0, 1.0)] {
-            let some = shoot(turns, soft, tiles);
-            for ((what, all), some) in ["at rest", "a brighter lamp", "a walk"].iter().zip(&all).zip(&some) {
-                let mean = all.iter().map(|l| l.dot(LUMA)).sum::<f32>() / all.len() as f32;
-                let mut off: Vec<_> =
-                    all.iter().zip(some).map(|(a, b)| (*a - *b).dot(LUMA).abs() / (a.dot(LUMA) + 0.1 * mean)).collect();
-                off.sort_by(f32::total_cmp);
-                let [most, whole] = [off[off.len() * 97 / 100], off.iter().sum::<f32>() / off.len() as f32];
-                println!("{} {what}, light_turns {turns}, soft_tiles {soft}: {:.2} % off for 97 of 100 pixels, {:.2} % in the mean", rig.name, most * 100.0, whole * 100.0);
-                assert!(most < 0.08 && whole < 0.02, "{what}: {most} {whole}");
-            }
-        }
-        [&LIGHT_TURNS, &SOFT_LAMPS, &SOFT_TILES, &TILE_LAMPS, &ONE_READ].into_iter().for_each(|switch| switch.set(switch.usual));
     });
 }
 

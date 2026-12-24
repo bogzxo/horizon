@@ -1,7 +1,7 @@
 //! Goes through a list of settings of the engine's switches, see `horizon::render3d::trial`. For each it draws the same picture,
 //! says how far that is from the first one, and how long the passes take.
 //!
-//! The list is a file with a line for each, such as `quarter: tile_lamps=1, share=1`. The first is what all others are held against,
+//! The list is a file with a line for each, such as `quarter: tile_list=1, share=1`. The first is what all others are held against,
 //! and it comes once more at the end, so that a computer that got slower meanwhile shows.
 
 use horizon::render3d::trial;

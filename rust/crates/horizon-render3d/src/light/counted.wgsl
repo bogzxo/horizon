@@ -4,9 +4,9 @@
 /// For each `COUNTED_*` how many pixels had 0, 1, 2 and so on, and in the last place all with that many or more.
 @group(0) @binding(14) var<storage, read_write> counted: array<atomic<u32>>;
 const COUNTED_PLACES = 512u;
-/// Lamps in the list of the pixel, lamps whose light arrives if nothing is in the way, reads of the shadow maps for the bits, the
-/// same while lighting shades, and whether the pixel works in this frame, with `light_turns`.
-const COUNTED_LISTED = 0u; const COUNTED_REACHING = 1u; const COUNTED_READS = 2u; const COUNTED_READS_LATER = 3u; const COUNTED_WORKING = 4u;
+/// Lamps in the list of the pixel, lamps whose light arrives if nothing is in the way, reads of the shadow maps for the bits, and
+/// the same while lighting shades.
+const COUNTED_LISTED = 0u; const COUNTED_REACHING = 1u; const COUNTED_READS = 2u; const COUNTED_READS_LATER = 3u;
 /// Whether the shadow on the other side of a leaf has three reads of its edge in place of sixteen, `leaf_light` there.
 const TRIAL_LEAF_LIGHT = 0u;
 
@@ -18,7 +18,6 @@ fn count_one(what: u32, many: u32) { atomicAdd(&counted[what * COUNTED_PLACES + 
 
 /// Call it where all reads for the bits of the pixel are done.
 fn count_pixel(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>) {
-    count_one(COUNTED_WORKING, 1u);
     count_one(COUNTED_READS, shadow_reads);
     shadow_reads = 0u;
     let params = textureLoad(gb_params, pixel, 0);

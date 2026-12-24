@@ -19,7 +19,7 @@ use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureFormat, T
 use crate::api::RenderWorld3D;
 use crate::frame::FrameContext;
 use crate::late::Late;
-use crate::light::{ARRIVING, BRDF, FROXEL_GRID, KIND, LightingInputs};
+use crate::light::{ARRIVING, BRDF, FROXEL_GRID, LightingInputs};
 use crate::material::textures::map_bindings;
 use crate::pass::*;
 use crate::probe::{LOOKUP, TRACE};
@@ -155,7 +155,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::IndirectCompute,
         max_storage: 5,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, KIND, LIGHTING, FOG_LOOK, TRACE, LOOKUP, TILES, ON_TILES, GLASS],
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, LIGHTING, FOG_LOOK, TRACE, LOOKUP, TILES, ON_TILES, GLASS],
         groups: &[
             &[
                 uniform::<GpuView>(0, C),

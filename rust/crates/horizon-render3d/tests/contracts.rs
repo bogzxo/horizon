@@ -269,7 +269,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "shadow/passes.rs",
         "trial.rs",
     ];
-    const LOOPS: [&str; 101] = [
+    const LOOPS: [&str; 95] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -377,17 +377,9 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = 0u; i < BUCKETS; i++) {",
         "for (var i = 0u; i < RANKS; i++) {",
         "for (var i = 0u; i < ONE_READ_SUN_BITS; i++) {",
-        "for (var i = index; i < RING * RING; i += 64u) {",
-        "for (var part = 0u; part < 2u; part++) {",
         "for (var top = 1u; top <= 9u; top++) {",
         // Down to 1 from there, so it never goes below 0.
         "for (var step = top; step >= 1u; step--) {",
-        // Counted in the group itself, which has 256 pixels.
-        "for (var from_here = 0u; from_here < many; from_here += 64u) {",
-        "for (var nth = index; nth < count.y; nth += 64u) {",
-        "for (var at = index; at < count.x; at += 64u) {",
-        // The words that a frame's lights take, for four tiles.
-        "for (var i = index; i < long * 4u; i += 64u) {",
         // Cut to a constant in the lines above.
         "for (var i = 0u; i < looks; i++) {",
         "for (var i = 0u; i < steps; i++) {",
