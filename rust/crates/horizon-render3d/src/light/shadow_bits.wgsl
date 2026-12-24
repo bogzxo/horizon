@@ -21,6 +21,8 @@
 @group(1) @binding(4) var<storage, read> lamp_slots: array<u32>;
 
 const SUN_SHADOWS = 4u;
+/// All bits of the sun, in the lowest places.
+const ALL_SUN = (1u << SUN_BITS) - 1u;
 /// Whether a leaf that the sun shines on from behind asks for the shadow on its other side here, `leaf_bits` in trial.rs.
 const TRIAL_LEAF_BITS = 0u;
 /// Places in the unit disk: of the search for what throws the shadow, and of the filter.
@@ -73,13 +75,16 @@ fn lamp_read(first: u32, source_radius: f32, from_light: vec3<f32>, distance: f3
     return local_ratio(maps, from_light + shadow_spread(taps.edge, along, normal) * radius, normal, finest, far_off, level, push) <= 0.0;
 }
 
-/// Whether the sun reaches a point, asked at `SUN_BITS` places of the filter, with a bit for each. They look for what
-/// throws the shadow together and all take the width it gives. With a search each, those that found nothing drew a hard
-/// edge into the middle of a soft one.
-fn sun_reads(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_radius: f32, places: array<vec2<f32>, 4>) -> u32 {
-    if !has_sun_shadow() { return (1u << SUN_BITS) - 1u; }
-    var taps = places;
+/// What a pixel knows about the sun before it asks for its edge: how wide that is, and which answers it still can get.
+struct SunLook { normal: vec3<f32>, push: vec4<f32>, radius: f32, can_be: u32 }
+const SUN_OPEN = 1u; const SUN_CLOSED = 2u;
+
+/// Looks for what throws the shadow of the sun on a point, at its middle and at `SUN_BITS` places. They look together and all take
+/// the width they find. With a search each, those that found nothing drew a hard edge into the middle of a soft one.
+fn sun_look(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_radius: f32, places: array<vec2<f32>, 4>) -> SunLook {
     let normal = shadow_facing(shading, direction);
+    if !has_sun_shadow() { return SunLook(normal, vec4<f32>(0.0), 0.0, SUN_OPEN); }
+    var taps = places;
     let level = sun_level(position);
     let sharp = SHADOW_SHARP * shadow_views[level].texel_m;
     let slope = sqrt(max(1.0 - cos_radius * cos_radius, 0.0)) / max(cos_radius, 0.1);
@@ -89,19 +94,27 @@ fn sun_reads(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_
     let push = sun_push(level, position, search);
     let middle = max(sun_gap(level, position, normal, push), 0.0);
     var gaps = middle;
-    var found = select(0.0, 1.0, middle > 0.0);
+    var found = select(0u, 1u, middle > 0.0);
     for (var i = 0u; i < SUN_BITS; i++) {
         let gap = max(sun_gap(search_level, position + shadow_spread(taps[i], direction, normal) * search, normal, push), 0.0);
         gaps += gap;
-        found += select(0.0, 1.0, gap > 0.0);
+        found += select(0u, 1u, gap > 0.0);
     }
     let axis = max(max(abs(direction.x), abs(direction.y)), abs(direction.z));
-    let radius = clamp(slope * gaps / max(found, 1.0) / axis, sharp, search);
-    let edge_level = sun_filter_level(level, radius);
+    let radius = clamp(slope * gaps / max(f32(found), 1.0) / axis, sharp, search);
+    // In a wide shadow small holes give a little light that only the reads of the edge find, so nobody takes it for dark.
+    let dark = found == SUN_BITS + 1u && radius <= 2.0 * sharp;
+    return SunLook(normal, push, radius, select(select(SUN_OPEN | SUN_CLOSED, SUN_CLOSED, dark), SUN_OPEN, found == 0u));
+}
+/// Whether the sun reaches a point, with a bit for each of the `SUN_BITS` places of the filter.
+fn sun_reads(position: vec3<f32>, look: SunLook, direction: vec3<f32>, places: array<vec2<f32>, 4>) -> u32 {
+    if !has_sun_shadow() { return ALL_SUN; }
+    var taps = places;
+    let edge_level = sun_filter_level(sun_level(position), look.radius);
     var lit = 0u;
     for (var i = 0u; i < SUN_BITS; i++) {
-        let at = position + shadow_spread(taps[i], direction, normal) * radius;
-        lit |= select(0u, 1u << i, sun_gap(edge_level, at, normal, push) <= 0.0);
+        let at = position + shadow_spread(taps[i], direction, look.normal) * look.radius;
+        lit |= select(0u, 1u << i, sun_gap(edge_level, at, look.normal, look.push) <= 0.0);
     }
     return lit;
 }

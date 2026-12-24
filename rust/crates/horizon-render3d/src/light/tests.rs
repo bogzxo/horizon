@@ -1001,6 +1001,29 @@ fn a_tile_finds_all_lamps_that_light_it() {
     });
 }
 
+/// Tiles without an edge of the sun's shadow don't look for one, and the picture stays the same but for a few pixels at the ends of
+/// such edges.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn tiles_without_an_edge_ask_less_for_the_sun() {
+    Rig::each(module_path!(), "tiles_without_an_edge_ask_less_for_the_sun", |rig| {
+        let shoot = |each: bool| {
+            // The lamp is out of reach of everything.
+            let mut stage = leaf_and_lamps(&rig, vec![lamp(Vec3::new(0.0, 90.0, 0.0), Vec3::ONE, 1.0)]);
+            if each {
+                stage.ask_alone(&rig, false);
+            }
+            (stage.shoot(&rig).hdr, stage.light_counts(&rig)[2].mean)
+        };
+        let [(alone, reads), (tiles, fewer)] = [true, false].map(shoot);
+        let brightest = alone.iter().map(|p| p.max_element()).fold(0.0, f32::max);
+        let off = |by: f32| alone.iter().zip(&tiles).filter(|(a, b)| (**a - **b).abs().max_element() > by * brightest).count();
+        println!("{}: {} of {} px are others and {} clearly, {reads} reads for a pixel and then {fewer}", rig.name, off(1e-3), alone.len(), off(0.1));
+        assert!(off(1e-3) < alone.len() / 200 && off(0.1) < alone.len() / 5_000);
+        assert!(fewer < reads * 0.9);
+    });
+}
+
 /// Where more lamps with shadows meet than one word has slots for, those in the second word give the light that they give without a
 /// slot, when lighting asks for their shadows by itself, and it asks no more.
 #[test]
