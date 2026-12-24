@@ -12,7 +12,7 @@ use std::{collections::HashMap, rc::Rc};
 use glam::{Vec2, Vec3};
 use horizon_core::Color;
 use horizon_graphics::{Filter, Image};
-use horizon_hidl::Value;
+use horizon_hidl::{Unit, Value};
 use horizon_scene::{Component, ComponentId, EntityId, World};
 
 use super::documents::{ComponentSpec, SpawnReport};
@@ -279,6 +279,24 @@ impl<T: Component> ComponentType<T> {
             // `number_value` prints and parses the float, which gives the same float back.
             move |t, v| matches!(v, Value::Number(n) if *n as f32 == read(t)),
             move |t, v| props::read_float(v).map(|n| set(t, n)),
+        )
+    }
+
+    /// An angle, which `get` and `set` have in degrees.
+    pub fn angle(
+        self,
+        name: &'static str,
+        get: impl Fn(&T) -> f32 + 'static,
+        set: impl Fn(&mut T, f32) + 'static,
+    ) -> Self {
+        let get = Rc::new(get);
+        let read = get.clone();
+        self.property(
+            name,
+            PropertyKind::Angle,
+            move |t| props::angle_value(get(t)),
+            move |t, v| matches!(v, Value::Measure(n, Unit::Degrees) if *n as f32 == read(t)),
+            move |t, v| props::read_angle(v).map(|n| set(t, n)),
         )
     }
 
@@ -1382,6 +1400,24 @@ mod tests {
     }
 
     impl Component for Lamp {}
+
+    #[test]
+    fn an_angle_is_written_with_its_unit() {
+        let mut registry = Registry::new();
+        registry.register(ComponentType::new("Test.Lamp", Lamp::default).angle("Open", |l| l.turn.x, |l, v| l.turn.x = v));
+        let mut world = World::new();
+        let id = world.spawn("lamp");
+        world.add(id, Lamp::default()).unwrap();
+        let mut set = |value| registry.set_property(&mut world, id, "Lamp", "open", &value);
+        set(Value::Measure(0.1, Unit::Degrees)).unwrap();
+        assert!(set(Value::Number(60.0)).unwrap_err().contains("as 60deg"));
+        assert!(set(Value::Measure(60.0, Unit::Seconds)).unwrap_err().contains("such as 90deg"));
+        assert_eq!(world.get::<Lamp>(id).unwrap().turn.x, 0.1);
+        let written = registry.read_component(&world, id, "Lamp").unwrap();
+        assert_eq!(horizon_hidl::write_value(&written[0].1), "0.1deg");
+        let slot = registry.component_index("Lamp").unwrap();
+        assert_eq!(registry.component_unchanged(&world, id, slot, &written), Some(true));
+    }
 
     #[test]
     fn a_component_has_vec3_euler_and_asset_properties() {

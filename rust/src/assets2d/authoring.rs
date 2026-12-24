@@ -68,7 +68,7 @@ pub(super) fn register(registry: &mut Registry) {
             for (key, value) in fields {
                 match key.to_ascii_lowercase().as_str() {
                     "at" => transform.position = props::read_vec2(value)?,
-                    "rotation" => transform.rotation = props::read_float(value)?,
+                    "rotation" => transform.rotation = props::read_angle(value)?,
                     "scale" => transform.scale = props::read_vec2(value)?,
                     "size" => transform.size = props::read_vec2(value)?,
                     "z_offset" => transform.z_offset = props::read_float(value)?,
@@ -182,8 +182,8 @@ pub(super) fn register(registry: &mut Registry) {
                 .vec2("Offset", |c| c.0.position, |c, v| c.0.position = v)
                 .float("Radius", |c| c.0.radius, |c, v| c.0.radius = v)
                 .float("Intensity", |c| c.0.intensity, |c, v| c.0.intensity = v)
-                .float("Direction", |c| c.0.direction.to_degrees(), |c, v| c.0.direction = v.to_radians())
-                .float("Aperture", |c| c.0.aperture.to_degrees(), |c, v| c.0.aperture = v.to_radians())
+                .angle("Direction", |c| props::degrees_of(c.0.direction), |c, v| c.0.direction = v.to_radians())
+                .angle("Aperture", |c| props::degrees_of(c.0.aperture), |c, v| c.0.aperture = v.to_radians())
                 .float("ConeSoftness", |c| c.0.cone_softness, |c, v| c.0.cone_softness = v)
                 .float("Reach", |c| c.0.reach, |c, v| c.0.reach = v)
                 .float("Height", |c| c.0.height, |c, v| c.0.height = v)

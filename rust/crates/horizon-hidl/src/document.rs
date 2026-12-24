@@ -47,6 +47,11 @@ fn append(out: &mut String, value: &Value, depth: usize, trailing: bool) -> Opti
         Value::Null => out.push_str("null"),
         Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
         Value::Number(n) => out.push_str(&format_number(*n)),
+        Value::Measure(n, _) if !n.is_finite() => out.push_str("null"),
+        Value::Measure(n, unit) => {
+            out.push_str(&format_number(*n));
+            out.push_str(unit.ending());
+        }
         Value::String(s) => append_text(out, s),
         Value::Vector(v) => append_vector(out, v),
         Value::Object(entries) => {

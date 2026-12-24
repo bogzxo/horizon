@@ -300,7 +300,7 @@ fn lines_are_counted_while_somebody_asks() {
 #[test]
 fn a_behaviour_names_its_prefab_however_its_header_is_laid_out() {
     let (mut host, mut world, ids) = boot(
-        "behaviour Follow(\n    speed: f32 = 1.0,\n) for prefabs.coin {\n    on fixed_tick(dt) { me.rotation = 1.0; }\n}\n",
+        "behaviour Follow(\n    speed: f32 = 1.0,\n) for prefabs.coin {\n    on fixed_tick(dt) { me.rotation = 1deg; }\n}\n",
         &[("a", "Follow")],
     );
     tick(&mut host, &mut world);

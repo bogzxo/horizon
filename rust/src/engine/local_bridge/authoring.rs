@@ -198,7 +198,7 @@ fn property_json(value: &horizon_hidl::Value) -> Value {
     match value {
         Hidl::Null | Hidl::Function(_) => Value::Null,
         Hidl::Bool(value) => json!(value),
-        Hidl::Number(value) => json!(value),
+        Hidl::Number(value) | Hidl::Measure(value, _) => json!(value),
         Hidl::Vector(value) => json!(value),
         Hidl::String(value) => json!(value),
         Hidl::Array(values) => Value::Array(values.iter().map(property_json).collect()),

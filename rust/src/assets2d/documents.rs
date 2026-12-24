@@ -146,11 +146,11 @@ pub(crate) fn set_pose(pose: Spatial, component: &str, fields: &[(String, Value)
 
 #[cfg(feature = "tools")]
 fn set_pose_2d(pose: &mut Transform2D, fields: &[(String, Value)]) -> Result<(), String> {
-    use super::props::{read_float, read_vec2};
+    use super::props::{read_angle, read_float, read_vec2};
     for (name, value) in fields {
         match name.as_str() {
             "at" => pose.position = read_vec2(value)?,
-            "rotation" => pose.rotation = read_float(value)?,
+            "rotation" => pose.rotation = read_angle(value)?,
             "scale" => pose.scale = read_vec2(value)?,
             "size" => pose.size = read_vec2(value)?,
             "z_offset" => pose.z_offset = read_float(value)?,
@@ -302,12 +302,12 @@ fn properties(object: &[(String, Value)], key: &str) -> Vec<(String, Value)> {
 }
 
 fn parse_transform(object: &[(String, Value)]) -> Result<TransformSpec, String> {
-    use super::props::{read_float, read_text, read_vec2};
+    use super::props::{read_angle, read_float, read_text, read_vec2};
     let mut spec = TransformSpec::default();
     for (name, value) in object {
         let read = match name.as_str() {
             "pos" => read_vec2(value).map(|v| spec.position = v),
-            "rotation" => read_float(value).map(|v| spec.rotation = v),
+            "rotation" => read_angle(value).map(|v| spec.rotation = v),
             "size" => read_vec2(value).map(|v| spec.size = v),
             "z_offset" => read_float(value).map(|v| spec.z_offset = v),
             "scale" => read_vec2(value).map(|v| spec.scale = Some(v)),

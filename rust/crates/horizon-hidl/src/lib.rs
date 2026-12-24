@@ -150,8 +150,46 @@ pub enum Value {
     Object(Vec<(String, Value)>),
     /// Numeric vector (`vec(x, y)` to `vec(x, y, z, w)`).
     Vector(Vec<f32>),
+    /// A number with its unit, as scenes and prefabs have it (`90deg`). Programs run here have no units.
+    Measure(f64, Unit),
     /// A function of the script, or of the library. See [`FunctionValue`].
     Function(FunctionValue),
+}
+
+/// What a [`Value::Measure`] is counted in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unit {
+    Degrees,
+    Seconds,
+    Milliseconds,
+    Pixels,
+    Points,
+    Ems,
+    Frames,
+    Percent,
+}
+
+impl Unit {
+    const ALL: [(Unit, &'static str); 8] = [
+        (Unit::Degrees, "deg"),
+        (Unit::Seconds, "s"),
+        (Unit::Milliseconds, "ms"),
+        (Unit::Pixels, "px"),
+        (Unit::Points, "pt"),
+        (Unit::Ems, "em"),
+        (Unit::Frames, "fr"),
+        (Unit::Percent, "%"),
+    ];
+
+    /// The unit with this ending.
+    pub fn of(ending: &str) -> Option<Unit> {
+        Self::ALL.iter().find(|(_, e)| *e == ending).map(|(unit, _)| *unit)
+    }
+
+    /// How it is written behind the number.
+    pub fn ending(self) -> &'static str {
+        Self::ALL.iter().find(|(unit, _)| *unit == self).map_or("", |(_, ending)| ending)
+    }
 }
 
 impl Value {
@@ -688,6 +726,7 @@ fn writer_type(value: &Value) -> &'static str {
         Value::Array(_) => "a list",
         Value::Object(_) => "an object",
         Value::Vector(_) => "a vector",
+        Value::Measure(..) => "a number with a unit",
         Value::Function(_) => "a function",
     }
 }

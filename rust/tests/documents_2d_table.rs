@@ -19,7 +19,8 @@ fn plain(name: &str) -> String {
 /// The word of the language for what the engine reads.
 fn type_name(kind: PropertyKind) -> &'static [&'static str] {
     match kind {
-        PropertyKind::Float => &["float", "angle"],
+        PropertyKind::Float => &["float"],
+        PropertyKind::Angle => &["angle"],
         PropertyKind::Int => &["int", "layer", "layers"],
         PropertyKind::Bool => &["bool"],
         PropertyKind::Text | PropertyKind::Asset => &["text", "asset"],

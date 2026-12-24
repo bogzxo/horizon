@@ -701,6 +701,7 @@ fn import(value: &Value, env: &Env, depth: usize) -> V {
         Value::Bool(b) => V::Bool(*b),
         Value::Number(n) => V::Num(*n),
         Value::String(s) => V::text(s),
+        Value::Measure(..) => V::text(&crate::write_value(value)),
         Value::Array(items) => V::list(items.iter().map(|i| import(i, env, depth + 1)).collect()),
         Value::Object(entries) => {
             let mut map = Map::new();

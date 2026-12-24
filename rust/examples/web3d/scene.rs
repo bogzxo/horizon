@@ -282,7 +282,7 @@ entity Sun {
 entity Eye {
     at: (0, 1.7, 7),
     rotation: (-6, 0, 0),
-    Camera3D camera { fov: 55 },
+    Camera3D camera { fov: 55deg },
 }
 entity Floor { at: (0, -0.5, 0), PrototypeBlock3D block { shape: box, size: (14, 1, 14) } }
 entity Wall {
@@ -311,7 +311,7 @@ entity Sun {
 }
 entity House {
     rotation: (0, 17.3, 0),
-    entity Eye { at: (1.7, 1.5, 1.6), rotation: (-8, 43, 0), Camera3D camera { fov: 70 } },
+    entity Eye { at: (1.7, 1.5, 1.6), rotation: (-8, 43, 0), Camera3D camera { fov: 70deg } },
     entity Floor { at: (0, -0.1, 0), PrototypeBlock3D block { shape: box, size: (5.4, 0.2, 4.4) } },
     entity Ceiling { at: (0, 2.7, 0), PrototypeBlock3D block { shape: box, size: (5.4, 0.2, 4.4) } },
     entity Left { at: (-2.6, 1.3, 0), PrototypeBlock3D block { shape: box, size: (0.2, 2.6, 4), material: "orange" } },
@@ -341,7 +341,7 @@ entity Sun {
 entity Eye {
     at: (0, 4, 9),
     rotation: (-20, 0, 0),
-    Camera3D camera { fov: 55 },
+    Camera3D camera { fov: 55deg },
 }
 entity Floor { at: (0, -0.5, 0), PrototypeBlock3D block { shape: box, size: (14, 1, 14) } }
 entity Beam { at: (0, 0.4, 0), Beam beam {}, PrototypeBlock3D block { size: (5, 0.4, 0.4), material: "orange" } }
