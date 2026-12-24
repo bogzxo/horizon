@@ -163,7 +163,7 @@ impl Tile {
             let uv = card.map(|v| (mesh.uvs[v as usize] * uv_scale).as_dvec2());
             let area = (uv[1] - uv[0]).perp_dot(uv[2] - uv[0]);
             let (lo, hi) = (low(&uv).floor().as_ivec2(), high(&uv).ceil().as_ivec2());
-            let repeats = (hi - lo).max(glam::IVec2::ONE);
+            let repeats = hi.saturating_sub(lo).max(glam::IVec2::ONE);
             if !area.is_finite() || repeats.x.saturating_mul(repeats.y) > REPEATS {
                 return None;
             }
