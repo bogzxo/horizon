@@ -451,6 +451,10 @@ impl Kitchen {
                     pixels: vec![255; 4],
                 })
             }
+            TextureSource::Heights { orm, height } => {
+                let of = |path: &AssetPath| (!path.is_empty()).then(|| read(path)).transpose();
+                texture::with_heights(source.title(), of(orm)?, of(height)?)?
+            }
         };
         live.report(0.3);
         let made = self.cook_texture(&image, kind, live)?;

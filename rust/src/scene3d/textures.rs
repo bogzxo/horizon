@@ -31,7 +31,7 @@ pub(super) struct Used {
 
 /// A picture that a component names. It is cooked first.
 struct Named {
-    key: (AssetPath, TextureKind),
+    key: (TextureSource, TextureKind),
     ticket: Option<CookTicket>,
     /// What the materials have now.
     current: Option<CookId>,
@@ -63,7 +63,7 @@ pub(super) struct TextureTable {
     /// By model, whether `set` has them or not.
     files: HashMap<CookId, Model>,
     named: Vec<Named>,
-    by_key: HashMap<(AssetPath, TextureKind), u32>,
+    by_key: HashMap<(TextureSource, TextureKind), u32>,
     free: Vec<u32>,
     /// Goes up when a handle changes, see [`changed_since`](Self::changed_since).
     pub version: u32,
@@ -127,9 +127,9 @@ impl TextureTable {
                 if !changed && !is_new {
                     continue;
                 }
-                let (path, kind) = &named.key;
+                let (source, kind) = &named.key;
                 if named.ticket.is_none() {
-                    named.ticket = library.request_texture(TextureSource::File(path.clone()), *kind);
+                    named.ticket = library.request_texture(source.clone(), *kind);
                 }
                 match named.ticket.and_then(|ticket| library.texture_state(ticket)) {
                     Some(CookState::Ready(file)) => {
@@ -179,10 +179,16 @@ impl TextureTable {
 
     /// A picture that a component names. `None` for an empty path.
     pub fn named(&mut self, path: &AssetPath, kind: TextureKind) -> Option<TextureUse> {
-        if path.is_empty() || self.library.is_none() {
+        if path.is_empty() {
             return None;
         }
-        let key = (path.clone(), kind);
+        self.source(TextureSource::File(path.clone()), kind)
+    }
+
+    /// One that is put together from several first.
+    pub fn source(&mut self, source: TextureSource, kind: TextureKind) -> Option<TextureUse> {
+        self.library.as_ref()?;
+        let key = (source, kind);
         if let Some(at) = self.by_key.get(&key) {
             self.named[*at as usize].users += 1;
             return Some(TextureUse::Named(*at));
@@ -344,6 +350,6 @@ fn acquire(set: &mut TextureSet, file: &TextureFile) {
 
 fn tell(named: &mut Named, why: &str) {
     if !std::mem::replace(&mut named.failed, true) {
-        log_warning!("The texture {} is not drawn: {why}.", named.key.0.as_str());
+        log_warning!("The texture {} is not drawn: {why}.", named.key.0.title());
     }
 }

@@ -257,6 +257,8 @@ pub const CLASS_UNLIT: u32 = 3;
 pub const CLASS_GLASS: u32 = 4;
 /// Leaves and other thin things that light comes through. The first number of [`GpuMaterial::reserved`] says how much.
 pub const CLASS_FOLIAGE: u32 = 5;
+/// Several other materials with a mask, see `ground.wgsl` in horizon-render3d.
+pub const CLASS_GROUND: u32 = 6;
 pub const CLASSES: u32 = 16;
 
 /// `GpuMaterial::flags`.

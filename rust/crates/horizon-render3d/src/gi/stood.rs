@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use horizon_nanite::MeshAsset;
-use horizon_nanite::gpu::{GpuInstance, INSTANCE_VISIBLE};
+use horizon_nanite::gpu::{CLASS_GROUND, GpuInstance, GpuMaterial, INSTANCE_VISIBLE};
 
 use super::keep::{mesh_name, mixed};
 use super::sight::{Ball, SMALLEST};
@@ -54,12 +54,23 @@ impl Thing {
         let mut look = mixed(shape.name ^ u64::from(instance.flags), bytemuck::bytes_of(&rows));
         let first = instance.material_base as usize;
         for at in world.instance_materials.iter().skip(first).take(shape.materials.max(1) as usize) {
-            if let Some(material) = world.materials.get(*at as usize) {
-                look = mixed(look, bytemuck::bytes_of(material));
+            for material in with_layers(world, *at) {
+                look = mixed(look, bytemuck::bytes_of(&material));
             }
         }
         Self { ball: Some(Ball { center: place(shape.ball.center), radius: shape.ball.radius * largest(&rows, scale) }), look }
     }
+}
+
+/// A material, and those of its layers if it is ground. That one has their numbers, which are taken out.
+fn with_layers(world: &RenderWorld3D, at: u32) -> impl Iterator<Item = GpuMaterial> + '_ {
+    let mut material = world.materials.get(at as usize).copied();
+    let mut layers = [-1.0; 4];
+    if let Some(ground) = material.as_mut().filter(|material| material.shader_class == CLASS_GROUND) {
+        layers = std::mem::replace(&mut ground.reserved, [0.0; 4]);
+    }
+    let layers = layers.into_iter().filter(|layer| *layer >= 0.0);
+    material.into_iter().chain(layers.filter_map(|layer| world.materials.get(layer as usize).copied()))
 }
 
 /// No vector gets longer than this in a matrix, also in one that shears. For one without shear it is its largest scale.
@@ -135,7 +146,7 @@ pub fn all(world: &RenderWorld3D, shapes: &[Shape]) -> Vec<Known> {
         let mut look = mixed(shape.name, bytemuck::bytes_of(&instance.world));
         let first = instance.material_base as usize;
         for at in world.instance_materials.iter().skip(first).take(shape.materials.max(1) as usize) {
-            if let Some(material) = world.materials.get(*at as usize) {
+            for material in with_layers(world, *at) {
                 look = mixed(look, bytemuck::bytes_of(&material.base_color));
                 look = mixed(look, bytemuck::bytes_of(&material.emissive));
                 look = mixed(look, bytemuck::bytes_of(&material.reserved));
@@ -184,8 +195,6 @@ fn together(balls: Vec<Ball>) -> Vec<Ball> {
 
 #[cfg(test)]
 mod tests {
-    use horizon_nanite::gpu::GpuMaterial;
-
     use super::*;
 
     fn thing(x: f32) -> GpuInstance {

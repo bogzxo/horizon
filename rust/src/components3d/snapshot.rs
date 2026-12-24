@@ -27,6 +27,8 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "bone-attachment-3d": BoneAttachment3D,
         "prototype-block-3d": PrototypeBlock3D,
         "material-3d": Material3D,
+        "ground-3d": Ground3D,
+        "ground-layer-3d": GroundLayer3D,
         "directional-light-3d": DirectionalLight3D,
         "omni-light-3d": OmniLight3D,
         "spot-light-3d": SpotLight3D,

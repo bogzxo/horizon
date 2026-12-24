@@ -16,7 +16,7 @@ use crate::assets3d::{
     AssetPath, CACHE_DIRECTORY, CookService, CookState, CookTicket, HAS_BC7, MeshSource, TextureFile, TextureKind,
     TextureSource,
 };
-use crate::components3d::{Material3D, NaniteMesh3D, PrototypeBlock3D, block_tree};
+use crate::components3d::{Ground3D, GroundLayer3D, Material3D, NaniteMesh3D, PrototypeBlock3D, block_tree};
 use crate::content::{ContentStore, DiskSource};
 use crate::render3d::gi::light_names;
 use crate::render3d::nanite::format::hash_matches;
@@ -48,6 +48,19 @@ struct Wanted {
 }
 
 impl Wanted {
+    fn want(&mut self, path: &AssetPath, kind: TextureKind) {
+        if !path.is_empty() {
+            self.want_source(TextureSource::File(path.clone()), kind);
+        }
+    }
+
+    fn want_source(&mut self, source: TextureSource, kind: TextureKind) {
+        let wanted = (source, kind);
+        if !self.textures.contains(&wanted) {
+            self.textures.push(wanted);
+        }
+    }
+
     fn read(&mut self, world: &World) {
         for (id, entity) in world.iter() {
             for mesh in entity.components::<NaniteMesh3D>().filter(|mesh| !mesh.asset.is_empty()) {
@@ -68,11 +81,16 @@ impl Wanted {
                     (&material.orm_map, TextureKind::Data),
                     (&material.emissive_map, TextureKind::Color),
                 ];
-                for (path, kind) in maps.into_iter().filter(|(path, _)| !path.is_empty()) {
-                    let wanted = (TextureSource::File(path.clone()), kind);
-                    if !self.textures.contains(&wanted) {
-                        self.textures.push(wanted);
-                    }
+                maps.into_iter().for_each(|(path, kind)| self.want(path, kind));
+            }
+            for ground in entity.components::<Ground3D>() {
+                self.want(&ground.mask, TextureKind::Data);
+            }
+            for layer in entity.components::<GroundLayer3D>() {
+                self.want(&layer.base_color_map, TextureKind::Color);
+                self.want(&layer.normal_map, TextureKind::Normal);
+                if let Some(source) = layer.surface_map() {
+                    self.want_source(source, TextureKind::Data);
                 }
             }
         }

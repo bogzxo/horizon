@@ -24,6 +24,7 @@ use crate::scene::{Component, Context, EntityId, World};
 mod animator;
 mod attachment;
 mod grass;
+mod ground;
 mod help;
 mod registry;
 mod shapes;
@@ -34,6 +35,7 @@ mod tests;
 pub use animator::{AnimationEnds3D, Animator3D, Rigs3D, provide_rig};
 pub use attachment::{BoneAttachment3D, attach_to_bone, bone_place};
 pub use grass::{Grass3D, GrassField3D, GrassPaint};
+pub use ground::{Ground3D, GroundFrame, GroundLayer3D, GroundPaint, GroundPart3D, PixelRect};
 pub use help::field_help;
 pub(crate) use registry::register;
 pub use shapes::{MeshShapes3D, block_tree, provide_collision};
@@ -790,7 +792,7 @@ macro_rules! placed {
     };
 }
 placed!(
-    Material3D, DirectionalLight3D, OmniLight3D, SpotLight3D, WorldEnvironment3D, ReflectionProbe3D,
+    Material3D, Ground3D, GroundLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D, WorldEnvironment3D, ReflectionProbe3D,
     LightProbeVolume3D, GrassField3D, Camera3D, AudioSource3D, AudioListener3D
 );
 

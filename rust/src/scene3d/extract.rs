@@ -12,7 +12,7 @@ use crate::assets3d::{AssetPath, Keep};
 use crate::blockout3d::csg::BlockTree;
 use crate::components3d::{
     AudioListener3D, AudioSource3D, BlockCsg3D, Camera3D, DirectionalLight3D, Exposure3D, Grass3D, GrassField3D,
-    LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
+    Ground3D, LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
     ReflectionProbe3D, Sky3D, SpotLight3D, ToneMap3D, WorldEnvironment3D, behind_the_pivot, block_tree,
 };
 use crate::core::Color;
@@ -28,7 +28,7 @@ use crate::scene::{Component, ComponentId, Entity, EntityId, SeenChanges, World}
 
 use super::cuts::{Role, first, is_as_it_was, role};
 use super::link::{Link, WorldFrame3D};
-use super::materials::{MaterialTable, RunId, block_material, imported, textured};
+use super::materials::{GroundLook, MaterialTable, RunId, block_material, ground, imported, textured};
 use super::meshes::{MeshTable, Meshes3D};
 use super::ring::Ring;
 use super::textures::{TextureTable, Used};
@@ -129,6 +129,7 @@ struct Slot {
     /// Of a block, from its canonical mesh.
     scale: Vec3,
     overrides: Vec<Material3D>,
+    ground: Option<Box<GroundLook>>,
     materials: Option<RunId>,
     /// What the materials took from the texture table, and its version then.
     textures: Option<UsesId>,
@@ -946,6 +947,7 @@ impl Extractor3D {
             version: 0,
             scale,
             overrides: vec![],
+            ground: None,
             materials: None,
             textures: None,
             texture_version: 0,
@@ -1001,7 +1003,8 @@ impl Extractor3D {
         let Some(slot) = &mut self.slots[at] else { return };
         slot.seen = self.walks;
         let (version, ready) = slot.mesh.map_or((NONE, None), |mesh| self.meshes.get(mesh));
-        let same = slot.overrides.iter().eq(entity.components::<Material3D>());
+        let same = slot.overrides.iter().eq(entity.components::<Material3D>())
+            && GroundLook::is_of(slot.ground.as_deref(), entity);
         let since = std::mem::replace(&mut slot.texture_version, self.textures.version);
         let retouched = since != self.textures.version
             && slot.textures.is_some_and(|set| self.uses.changed_since(set, &self.textures, since));
@@ -1013,6 +1016,12 @@ impl Extractor3D {
             if !same {
                 slot.overrides.clear();
                 slot.overrides.extend(entity.components::<Material3D>().cloned());
+                slot.ground = GroundLook::of(entity).map(Box::new);
+                if slot.ground.is_some()
+                    && let Some(fault) = Ground3D::fault(entity)
+                {
+                    crate::core::log_warning!("{}: {fault}.", entity.name());
+                }
                 if let Some(plant) = &mut slot.plant {
                     // It has chosen its materials for this frame already.
                     plant.repaint();
@@ -1032,7 +1041,10 @@ impl Extractor3D {
                     let metres = ready.texture_metres.get(i).copied().unwrap_or(f32::INFINITY);
                     let named = |m: &&Material3D| if m.slot.is_empty() { i == 0 } else { m.slot == name };
                     let own = ready.materials.get(i).and_then(Option::as_ref);
-                    if let Some(from) = slot.overrides.iter().rfind(named) {
+                    let on = |look: &&Box<GroundLook>| if look.ground.slot.is_empty() { i == 0 } else { look.ground.slot == name };
+                    if let Some(look) = slot.ground.as_ref().filter(on) {
+                        ground(look, &mut self.textures, &mut self.used)
+                    } else if let Some(from) = slot.overrides.iter().rfind(named) {
                         textured(from, metres, &mut self.textures, &mut self.used)
                     } else if let Some(block) = block(name) {
                         block.into()

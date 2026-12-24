@@ -1,0 +1,441 @@
+//! Ground of up to four layers, such as earth, gravel, cobbles and grass, on one mesh. Where two of them meet the higher
+//! one wins, so grass and sand fill the joints between stones first.
+//!
+//! A [`Ground3D`] takes the place of a material of the mesh beside it, and each [`GroundLayer3D`] on the same entity is
+//! one layer. A picture says where they lie, see [`Ground3D::mask`]. [`GroundPaint`] is that picture while an editor
+//! paints it.
+
+use glam::{Affine3, Vec2, Vec3, Vec4};
+use serde::{Deserialize, Serialize};
+
+use super::AssetPath;
+use crate::assets3d::TextureSource;
+use crate::scene::Entity;
+
+/// Lays up to four materials over the mesh beside it, each a `GroundLayer3D` of the same entity.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Ground3D {
+    /// Name of the slot of the model that gets the ground. Empty for the first one.
+    pub slot: String,
+    /// Picture that says where each layer lies: red, green and blue for the layers of these names, and black for the
+    /// base. To the right is along x, and down is along z.
+    pub mask: AssetPath,
+    /// Metres that the mask covers along x and z of the entity. It turns with the entity, but doesn't grow with its
+    /// scale.
+    pub size: Vec2,
+    /// Where the middle of the mask is, in metres from the entity along its x and z. So several pieces can share one mask.
+    pub center: Vec2,
+    /// How hard the edge between two layers is, from 0 for soft to 1.
+    pub sharpness: f32,
+}
+
+impl Default for Ground3D {
+    fn default() -> Self {
+        Self {
+            slot: String::new(),
+            mask: AssetPath::default(),
+            size: Vec2::splat(20.0),
+            center: Vec2::ZERO,
+            sharpness: 0.7,
+        }
+    }
+}
+
+/// Where a layer lies.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum GroundPart3D {
+    /// Wherever no other layer does.
+    #[default]
+    Base,
+    Red,
+    Green,
+    Blue,
+}
+
+/// One layer of the `Ground3D` beside it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GroundLayer3D {
+    /// Where it lies: the base wherever nothing is painted, the others where the mask has their colour. Of two layers
+    /// with the same one the first counts.
+    pub paint: GroundPart3D,
+    /// Colour of the surface, multiplied with its map.
+    pub base_color: Vec4,
+    /// 0 mirrors, 1 is dull.
+    pub roughness: f32,
+    /// How deep the bumps of the normal map look. 0 for a flat surface.
+    pub normal_strength: f32,
+    /// Metres that one repeat of the pictures covers.
+    pub metres: f32,
+    /// How much its height counts where it meets another layer. At 0 it is flat.
+    pub height: f32,
+    /// Picture with the colour of the surface.
+    pub base_color_map: AssetPath,
+    /// Picture with the bumps of the surface.
+    pub normal_map: AssetPath,
+    /// Picture with occlusion in red, roughness in green and metallic in blue.
+    pub orm_map: AssetPath,
+    /// Grey picture of how high each spot is, white for the highest. Without one the layer is flat.
+    pub height_map: AssetPath,
+}
+
+impl Default for GroundLayer3D {
+    fn default() -> Self {
+        Self {
+            paint: GroundPart3D::Base,
+            base_color: Vec4::ONE,
+            roughness: 1.0,
+            normal_strength: 1.0,
+            metres: 2.0,
+            height: 1.0,
+            base_color_map: AssetPath::default(),
+            normal_map: AssetPath::default(),
+            orm_map: AssetPath::default(),
+            height_map: AssetPath::default(),
+        }
+    }
+}
+
+impl GroundLayer3D {
+    /// The ORM map with the heights in its alpha, as the renderer wants it. Without heights it is the file as it is.
+    pub(crate) fn surface_map(&self) -> Option<TextureSource> {
+        let (orm, height) = (&self.orm_map, &self.height_map);
+        match (orm.is_empty(), height.is_empty()) {
+            (true, true) => None,
+            (false, true) => Some(TextureSource::File(orm.clone())),
+            _ => Some(TextureSource::Heights { orm: orm.clone(), height: height.clone() }),
+        }
+    }
+}
+
+/// Where a mask lies in the world, seen from above.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroundFrame {
+    /// The middle of the mask, as x and z of the world.
+    pub middle: Vec2,
+    /// Where the mask's x goes. Its z is a quarter turn from there.
+    pub along: Vec2,
+}
+
+impl GroundFrame {
+    /// Metres from the middle of the mask along its x and z, of a place in the world.
+    pub fn place(&self, at: Vec3) -> Vec2 {
+        let away = Vec2::new(at.x, at.z) - self.middle;
+        Vec2::new(away.dot(self.along), away.dot(self.across()))
+    }
+
+    /// The other way round: x and z of the world.
+    pub fn world(&self, place: Vec2) -> Vec2 {
+        self.middle + self.along * place.x + self.across() * place.y
+    }
+
+    pub fn across(&self) -> Vec2 {
+        Vec2::new(-self.along.y, self.along.x)
+    }
+}
+
+impl Ground3D {
+    /// Where the mask lies, for an entity with this place in the world. The renderer and an editor's brush both ask here.
+    pub fn frame(&self, entity: &Affine3) -> GroundFrame {
+        let (_, turn, at) = entity.to_scale_rotation_translation();
+        let along = turn * Vec3::X;
+        let along = Vec2::new(along.x, along.z).try_normalize().unwrap_or(Vec2::X);
+        let frame = GroundFrame { middle: Vec2::new(at.x, at.z), along };
+        GroundFrame { middle: frame.world(self.center), along }
+    }
+
+    /// The layers of an entity: base, red, green and blue. Of two with the same `paint` the first counts.
+    pub fn layers(entity: &Entity) -> [Option<&GroundLayer3D>; 4] {
+        let mut layers = [None; 4];
+        for layer in entity.components::<GroundLayer3D>() {
+            layers[layer.paint as usize].get_or_insert(layer);
+        }
+        layers
+    }
+
+    /// What is wrong with the layers of an entity that has a `Ground3D`, for an editor to show. `None` if nothing is.
+    pub fn fault(entity: &Entity) -> Option<String> {
+        let mut there = [0; 4];
+        entity.components::<GroundLayer3D>().for_each(|layer| there[layer.paint as usize] += 1);
+        const NAMES: [&str; 4] = ["base", "red", "green", "blue"];
+        if let Some(at) = there.iter().position(|count| *count > 1) {
+            return Some(format!("{} layers of the ground lie on {}. Only the first is drawn", there[at], NAMES[at]));
+        }
+        (there[0] == 0).then(|| "The ground has no layer on base, so it is grey where nothing is painted".into())
+    }
+}
+
+/// Pixels of a mask, `x0 <= x < x1` and the same for y.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PixelRect {
+    pub x0: u32,
+    pub y0: u32,
+    pub x1: u32,
+    pub y1: u32,
+}
+
+impl PixelRect {
+    pub fn width(&self) -> usize {
+        (self.x1 - self.x0) as usize
+    }
+    pub fn height(&self) -> usize {
+        (self.y1 - self.y0) as usize
+    }
+    /// The smallest one with both.
+    pub fn union(self, other: Self) -> Self {
+        Self {
+            x0: self.x0.min(other.x0),
+            y0: self.y0.min(other.y0),
+            x1: self.x1.max(other.x1),
+            y1: self.y1.max(other.y1),
+        }
+    }
+}
+
+/// The mask of a ground while somebody paints it. Red, green and blue of a pixel are never more than 255 together, and
+/// what they leave belongs to the base.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GroundPaint {
+    size: [u32; 2],
+    metres: Vec2,
+    pixels: Vec<[u8; 4]>,
+}
+
+/// The largest mask that is read or made, in pixels each way.
+pub const LARGEST_MASK: u32 = 8192;
+
+impl GroundPaint {
+    /// Base everywhere. `metres` is [`Ground3D::size`].
+    pub fn new(pixels: [u32; 2], metres: Vec2) -> Self {
+        let size = pixels.map(|side| side.clamp(1, LARGEST_MASK));
+        Self { size, metres: metres.max(Vec2::splat(1e-3)), pixels: vec![[0, 0, 0, 255]; (size[0] * size[1]) as usize] }
+    }
+
+    /// From red, green, blue and an alpha that doesn't count. `None` if there are more or fewer pixels than `size` says.
+    pub fn from_pixels(size: [u32; 2], metres: Vec2, pixels: Vec<[u8; 4]>) -> Option<Self> {
+        let whole = size.iter().all(|side| (1..=LARGEST_MASK).contains(side))
+            && pixels.len() == size[0] as usize * size[1] as usize;
+        whole.then(|| Self {
+            size,
+            metres: metres.max(Vec2::splat(1e-3)),
+            pixels: pixels.into_iter().map(|pixel| tamed([pixel[0], pixel[1], pixel[2]])).collect(),
+        })
+    }
+
+    pub fn pixels(&self) -> [u32; 2] {
+        self.size
+    }
+
+    /// All pixels, row by row.
+    pub fn data(&self) -> &[[u8; 4]] {
+        &self.pixels
+    }
+
+    pub fn metres(&self) -> Vec2 {
+        self.metres
+    }
+
+    /// For a mask that covers more or less ground than before. The picture is stretched with it.
+    pub fn set_metres(&mut self, metres: Vec2) {
+        self.metres = metres.max(Vec2::splat(1e-3));
+    }
+
+    /// Pixels in a metre along x and z.
+    fn scale(&self) -> Vec2 {
+        Vec2::new(self.size[0] as f32, self.size[1] as f32) / self.metres
+    }
+
+    /// Paints a round spot. `middle` and `radius` are metres as [`GroundFrame::place`] gives them. `amount` is how much of
+    /// `layer` there shall be, from 0 to 1, and `flow` how much of the way it goes at once in the middle of the spot, at
+    /// its edge it goes none. The other layers make room. Returns what has changed.
+    pub fn dab(&mut self, middle: Vec2, radius: f32, layer: GroundPart3D, amount: f32, flow: f32) -> Option<PixelRect> {
+        let scale = self.scale();
+        let (middle, reach) = ((middle / self.metres + 0.5) * scale * self.metres, radius.max(1e-4) * scale);
+        let (amount, flow) = (amount.clamp(0.0, 1.0), flow.clamp(0.0, 1.0));
+        if !(middle.is_finite() && reach.is_finite()) {
+            return None;
+        }
+        let from = |at: f32| at.floor().max(0.0) as u32;
+        let to = |at: f32, side: u32| (at.ceil().max(0.0) as u32).min(side);
+        let (low, high) = (middle - reach, middle + reach);
+        let mut changed: Option<PixelRect> = None;
+        for y in from(low.y)..to(high.y, self.size[1]) {
+            for x in from(low.x)..to(high.x, self.size[0]) {
+                let away = (Vec2::new(x as f32, y as f32) + 0.5 - middle) / reach;
+                let part = (1.0 - away.length_squared()).max(0.0) * flow;
+                if part <= 0.0 {
+                    continue;
+                }
+                let pixel = &mut self.pixels[(y * self.size[0] + x) as usize];
+                let new = painted(*pixel, layer, amount, part);
+                if new != *pixel {
+                    *pixel = new;
+                    let here = PixelRect { x0: x, y0: y, x1: x + 1, y1: y + 1 };
+                    changed = Some(changed.map_or(here, |all| all.union(here)));
+                }
+            }
+        }
+        changed
+    }
+
+    fn inside(&self, rect: PixelRect) -> PixelRect {
+        let (x1, y1) = (rect.x1.min(self.size[0]), rect.y1.min(self.size[1]));
+        PixelRect { x0: rect.x0.min(x1), y0: rect.y0.min(y1), x1, y1 }
+    }
+
+    /// The pixels of a part, row by row, to put them back later.
+    pub fn copy(&self, rect: PixelRect) -> Vec<[u8; 4]> {
+        let rect = self.inside(rect);
+        let row = |y: u32| (y * self.size[0]) as usize;
+        let rows = (rect.y0..rect.y1).map(|y| &self.pixels[row(y) + rect.x0 as usize..row(y) + rect.x1 as usize]);
+        rows.flatten().copied().collect()
+    }
+
+    /// Puts back what [`copy`](Self::copy) gave for the same part. Does nothing with too few or too many pixels.
+    pub fn put(&mut self, rect: PixelRect, pixels: &[[u8; 4]]) {
+        let rect = self.inside(rect);
+        if rect.width() == 0 || pixels.len() != rect.width() * rect.height() {
+            return;
+        }
+        for (y, from) in (rect.y0..rect.y1).zip(pixels.chunks_exact(rect.width())) {
+            let start = (y * self.size[0] + rect.x0) as usize;
+            for (to, from) in self.pixels[start..].iter_mut().zip(from) {
+                *to = tamed([from[0], from[1], from[2]]);
+            }
+        }
+    }
+
+    /// How much of base, red, green and blue there is at a place in metres from the middle, 1 in all. Between the middles
+    /// of the pixels it is mixed, as the renderer does it, and past the edge the last ones go on.
+    pub fn at(&self, place: Vec2) -> [f32; 4] {
+        let at = (place / self.metres + 0.5) * Vec2::new(self.size[0] as f32, self.size[1] as f32) - 0.5;
+        let at = at.clamp(Vec2::ZERO, Vec2::new((self.size[0] - 1) as f32, (self.size[1] - 1) as f32));
+        let (low, part) = (at.floor(), at - at.floor());
+        let pixel = |x: f32, y: f32| {
+            let (x, y) = ((x as u32).min(self.size[0] - 1), (y as u32).min(self.size[1] - 1));
+            let [r, g, b, _] = self.pixels[(y * self.size[0] + x) as usize];
+            Vec3::new(r.into(), g.into(), b.into()) / 255.0
+        };
+        let row = |y: f32| pixel(low.x, y).lerp(pixel(low.x + 1.0, y), part.x);
+        let [r, g, b] = row(low.y).lerp(row(low.y + 1.0), part.y).to_array();
+        [(1.0 - r - g - b).max(0.0), r, g, b]
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl GroundPaint {
+    /// The mask in the bytes of a `.png` or `.jpg`, also one from a paint program.
+    pub fn read(bytes: &[u8], metres: Vec2) -> Result<Self, String> {
+        let picture = image::load_from_memory(bytes).map_err(|why| why.to_string())?.into_rgba8();
+        let size = [picture.width(), picture.height()];
+        let pixels = picture.into_raw().as_chunks::<4>().0.to_vec();
+        Self::from_pixels(size, metres, pixels).ok_or_else(|| {
+            format!("a mask has at most {LARGEST_MASK} pixels each way, and this one {} x {}", size[0], size[1])
+        })
+    }
+
+    /// As a file.
+    pub fn png(&self) -> Vec<u8> {
+        use image::ImageEncoder;
+        let rgb: Vec<u8> = self.pixels.iter().flat_map(|[r, g, b, _]| [*r, *g, *b]).collect();
+        let mut out = vec![];
+        let encoder = image::codecs::png::PngEncoder::new(&mut out);
+        // Writing to memory doesn't fail.
+        _ = encoder.write_image(&rgb, self.size[0], self.size[1], image::ExtendedColorType::Rgb8);
+        out
+    }
+}
+
+/// Paint programs also write yellow and white. Then each has its share.
+fn tamed(color: [u8; 3]) -> [u8; 4] {
+    let sum: u32 = color.iter().map(|part| u32::from(*part)).sum();
+    let [r, g, b] = color.map(|part| if sum > 255 { (u32::from(part) * 255 / sum) as u8 } else { part });
+    [r, g, b, 255]
+}
+
+/// A pixel that goes `part` of the way to having `amount` of a layer.
+fn painted(old: [u8; 4], layer: GroundPart3D, amount: f32, part: f32) -> [u8; 4] {
+    let now = [old[0], old[1], old[2]].map(f32::from);
+    let own = (layer as usize).checked_sub(1);
+    let wanted = (amount * 255.0).round();
+    let others: f32 = (0..3).filter(|at| Some(*at) != own).map(|at| now[at]).sum();
+    // The others keep what they have as long as there is room for it.
+    let share = if others > 255.0 - wanted { (255.0 - wanted) / others } else { 1.0 };
+    let mut new = [0, 0, 0, 255];
+    for at in 0..3 {
+        let goal = if Some(at) == own { wanted } else { (now[at] * share).floor() };
+        let exact = now[at] + (goal - now[at]) * part;
+        // A soft brush would otherwise stop before it is there. Rounded this way the three stay below 255 together.
+        new[at] = if goal > now[at] { exact.ceil().min(goal) } else { exact.floor().max(goal) } as u8;
+    }
+    new
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sum(pixel: &[u8; 4]) -> u32 {
+        pixel[..3].iter().map(|part| u32::from(*part)).sum()
+    }
+
+    #[test]
+    fn a_soft_brush_arrives_and_the_others_make_room() {
+        let mut paint = GroundPaint::new([64, 32], Vec2::new(16.0, 8.0));
+        let middle = Vec2::new(2.0, -1.0);
+        assert_eq!(paint.at(middle), [1.0, 0.0, 0.0, 0.0]);
+        for layer in [GroundPart3D::Red, GroundPart3D::Blue, GroundPart3D::Green] {
+            let rect = paint.dab(middle, 1.5, layer, 1.0, 0.2).unwrap();
+            // Four pixels to a metre: 1.5 m around (40, 12).
+            assert!(rect.x0 >= 34 && rect.x1 <= 46 && rect.y0 >= 6 && rect.y1 <= 18, "{rect:?}");
+            for _ in 0..400 {
+                paint.dab(middle, 1.5, layer, 1.0, 0.2);
+                assert!(paint.data().iter().all(|pixel| sum(pixel) <= 255));
+            }
+            let there = paint.at(middle);
+            assert_eq!((there[layer as usize], there[0]), (1.0, 0.0), "{layer:?}");
+            assert_eq!(paint.dab(middle, 0.5, layer, 1.0, 1.0), None, "nothing is left to paint");
+        }
+        // Half of one leaves what fits of the others.
+        while paint.dab(middle, 1.5, GroundPart3D::Red, 0.5, 0.6).is_some() {}
+        let [base, red, green, blue] = paint.at(middle);
+        assert!((red - 0.5).abs() < 0.005 && (green - 0.5).abs() < 0.01 && base < 0.01 && blue == 0.0);
+        while paint.dab(middle, 3.0, GroundPart3D::Base, 1.0, 0.1).is_some() {}
+        assert!(paint.at(middle) == [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(paint.dab(Vec2::new(100.0, 0.0), 1.0, GroundPart3D::Red, 1.0, 1.0), None);
+    }
+
+    #[test]
+    fn a_stroke_is_taken_back_and_a_file_says_the_same() {
+        let mut paint = GroundPaint::new([40, 40], Vec2::splat(4.0));
+        paint.dab(Vec2::ZERO, 1.0, GroundPart3D::Green, 0.8, 0.7);
+        let (before, all) = (paint.clone(), PixelRect { x0: 0, y0: 0, x1: 40, y1: 40 });
+        let copy = paint.copy(all);
+        let rect = paint.dab(Vec2::splat(0.4), 1.2, GroundPart3D::Red, 1.0, 1.0).unwrap();
+        assert_ne!(paint, before);
+        let part: Vec<_> = before.copy(rect);
+        paint.put(rect, &part);
+        assert_eq!(paint, before, "nothing outside of the rectangle had changed");
+        paint.put(all, &copy[1..]);
+        assert_eq!(paint, before);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            assert_eq!(GroundPaint::read(&paint.png(), paint.metres()).unwrap(), before);
+            assert!(GroundPaint::read(b"no picture", Vec2::ONE).is_err());
+        }
+        let white = GroundPaint::from_pixels([1, 1], Vec2::ONE, vec![[255; 4]]).unwrap();
+        assert_eq!(white.data(), [[85, 85, 85, 255]]);
+    }
+
+    #[test]
+    fn a_mask_turns_with_its_entity_and_keeps_its_metres() {
+        let ground = Ground3D { center: Vec2::new(3.0, 1.0), ..Default::default() };
+        let turn = glam::Quat::from_rotation_y(0.7);
+        for scale in [Vec3::ONE, Vec3::new(4.0, 0.5, 2.0), Vec3::new(-1.0, 1.0, 1.0)] {
+            let entity = Affine3::from_scale_rotation_translation(scale, turn, Vec3::new(10.0, 5.0, -7.0));
+            let frame = ground.frame(&entity);
+            let at = Vec3::new(10.0, 5.0, -7.0) + turn * Vec3::new(3.0 + 2.0, 9.0, 1.0 - 4.0);
+            assert!((frame.place(at) - Vec2::new(2.0, -4.0)).length() < 1e-4, "{scale}");
+            assert!((frame.world(Vec2::new(2.0, -4.0)) - Vec2::new(at.x, at.z)).length() < 1e-4);
+        }
+    }
+}
