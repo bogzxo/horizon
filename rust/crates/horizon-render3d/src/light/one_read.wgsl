@@ -25,6 +25,10 @@ const SUN_SHADOWS = 4u;
 /// The sun has the last bits, from here on, and lamps those before.
 const ONE_READ_SUN = 28u;
 const ONE_READ_SUN_BITS = 4u;
+/// Whether the lamp that lights a pixel most is also kept from it by things too small for its shadow map, `near_things` in trial.rs.
+const TRIAL_NEAR_THINGS = 0u;
+/// Beside the sun a lamp with a smaller part of its light needs no such shadow.
+const BESIDE_SUN = 0.05;
 /// Places in the unit disk: of the search for what throws the shadow, and of the filter.
 struct ShadowTaps { search: vec2<f32>, edge: vec2<f32> }
 /// A normal map may turn a surface away from a light that its neighbours still see. They count this pixel's bit, so it is
@@ -136,6 +140,13 @@ fn cs_shadow_bits(@builtin(global_invocation_id) id: vec3<u32>) {
         let far_off = shadow_level_of_detail(position);
         let across = sun_pixel(position);
         let first = froxel_of(position) * 32u;
+        // The lamp that lights the pixel most, once `TRIAL_NEAR_THINGS` asks for it.
+        var most = 0.0;
+        if TRIAL_NEAR_THINGS != 0u && (bits >> ONE_READ_SUN) != 0u {
+            let sun = environment.sun_color;
+            most = BESIDE_SUN * max(sun.x, max(sun.y, sun.z)) * max(-dot(normal, environment.sun_direction), 0.0);
+        }
+        var strongest = 0xffffffffu;
         for (var word = 0u; word < words; word++) {
             var here = light_masks[first + word];
             while here != 0u {
@@ -153,8 +164,24 @@ fn cs_shadow_bits(@builtin(global_invocation_id) id: vec3<u32>) {
                 if lights[i].kind == 1u && dot(lights[i].direction, along) <= lights[i].cos_outer { continue; }
                 if lamp_read(first_local_view(i), lights[i].source_radius, from_light, distance, along, normal, far_off, across, taps) {
                     bits |= 1u << slot;
+                    if TRIAL_NEAR_THINGS != 0u {
+                        let share = d2 / (range * range);
+                        let window = max(1.0 - share * share, 0.0);
+                        let color = lights[i].color;
+                        let lux = max(color.x, max(color.y, color.z)) * window * window * max(-dot(normal, along), 0.0) / max(d2, 1.0e-4);
+                        if lux > most { most = lux; strongest = i; }
+                    }
                 }
                 if is_left_out(LEFT_OTHER_LAMPS) { word = words; here = 0u; }
+            }
+        }
+        if TRIAL_NEAR_THINGS != 0u && strongest != 0xffffffffu {
+            let maps = first_local_view(strongest);
+            let from_light = position - lights[strongest].position;
+            let distance = max(length(from_light), 1.0e-6);
+            // Without maps nothing was asked, and nothing missed.
+            if maps != 0u && is_covered(position, normal, from_light / distance, local_lift(maps, distance, far_off, across), across, place, true) {
+                bits &= ~(1u << lamp_slots[strongest]);
             }
         }
     }

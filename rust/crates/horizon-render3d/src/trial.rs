@@ -318,6 +318,20 @@ pub static LIGHT_COUNTS: Switch = Switch::new(
     "",
 );
 
+pub static NEAR_THINGS: Switch = Switch::new(
+    "near_things",
+    "Shadows of plates and cutlery under lamps, with one_read. 1 follows the light of the strongest lamp through the depth of the picture for up to 5 cm",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_NEAR_THINGS",
+);
+pub static CONE_SHADOW: Switch = Switch::new(
+    "cone_shadow",
+    "The same for next to nothing: how much of a lamp is lost where GTAO says that its way is closed. 0 none, 1 all",
+    [0.0, 1.0, 0.05],
+    0.0,
+    "TRIAL_CONE_SHADOW",
+);
 pub static WALK_FRAMES: Switch = Switch::new(
     "walk_frames",
     "Antialiasing while the camera walks. For how many pixels of way the history counts: 2 follows light the fastest, 8 flickers less. Best together with sharp_past",
@@ -361,8 +375,8 @@ pub static PARTICLE_PAST: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 50] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &ONE_READ, &SOFT_TILES, &LIGHT_TURNS, &TILE_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &LIGHT_KINDS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
-    &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &WALK_FRAMES, &SHARP_PAST, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST];
+pub static ALL: [&Switch; 52] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &ONE_READ, &SOFT_TILES, &LIGHT_TURNS, &TILE_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &LIGHT_KINDS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &WIND_STRENGTH,
+    &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &NEAR_THINGS, &CONE_SHADOW, &WALK_FRAMES, &SHARP_PAST, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST];
 
 /// Goes up with each change after which shaders have to be compiled again.
 static SHADERS: AtomicU32 = AtomicU32::new(0);
@@ -422,7 +436,7 @@ fn said(switches: impl Iterator<Item = &'static Switch>) -> String {
 /// The same, but only of those that change what light probes see. Their light is kept, and that of one setting is wrong for
 /// another.
 pub(crate) fn now_for_probes() -> String {
-    said([&SOFT_LAMPS, &LAMP_CONTACT, &ONE_READ, &SOFT_TILES, &LEAF_LIGHT].into_iter())
+    said([&SOFT_LAMPS, &LAMP_CONTACT, &ONE_READ, &NEAR_THINGS, &SOFT_TILES, &LEAF_LIGHT].into_iter())
 }
 
 /// Changes when shaders have to be compiled again.

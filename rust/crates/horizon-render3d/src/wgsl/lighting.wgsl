@@ -38,6 +38,10 @@ const TRIAL_TILE_LAMPS = 0u;
 const TRIAL_ONE_READ = 1u;
 /// Whether the shadow on the other side of a leaf has three reads of its edge in place of sixteen, `leaf_light` there.
 const TRIAL_LEAF_LIGHT = 0u;
+/// How much of a lamp is lost where it lies outside of the cone that GTAO has found open, `cone_shadow` there.
+const TRIAL_CONE_SHADOW = 0.0;
+/// Over how much of the cosine that begins, so that the shade of small things has no hard end.
+const CONE_EDGE = 0.3;
 /// The tiles that this pipeline lights, with `light_kinds` there.
 override LIGHT_KIND: u32 = 4u;
 
@@ -201,6 +205,14 @@ var<private> keeps_lux: bool = false;
 var<private> lux_front: vec3<f32>;
 var<private> lux_behind: vec3<f32>;
 
+/// What GTAO says of the pixel: the way that is most open, and the cosine at which the open cone around it ends.
+var<private> cone: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, -1.0);
+/// The part of a lamp in this direction that nothing small close by keeps away. An open surface has all of it at every angle.
+fn cone_open(to_light: vec3<f32>) -> f32 {
+    if TRIAL_CONE_SHADOW <= 0.0 { return 1.0; }
+    return 1.0 - TRIAL_CONE_SHADOW * (1.0 - smoothstep(cone.w - CONE_EDGE, cone.w, dot(cone.xyz, to_light)));
+}
+
 /// `answer`, or without what a surface mirrors if that is left out.
 fn answer_to(s: Lit, l: vec3<f32>, spread: f32) -> vec3<f32> {
     if is_left_out(LEFT_GLOSS) { return s.diffuse / PI * clamp(dot(s.normal, l), 0.0, 1.0); }
@@ -267,6 +279,7 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
             if slot == LAMP_ALONE && !is_left_out(LEFT_LAMP_SHADOWS) && any(light > vec3<f32>(0.0)) {
                 open = local_shadow(i, lights[i].position, lights[i].source_radius, p.position, p.lit.normal, noise);
             }
+            open *= cone_open(to_light / distance);
             sum += light * open;
             if keeps_lux { lux_front += clamp(dot(p.lit.normal, to_light / distance), 0.0, 1.0) * lights[i].color * part * open; }
             if is_left_out(LEFT_OTHER_LAMPS) { return sum; }
@@ -376,6 +389,11 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     }
     var seen: Seen;
     if LIGHT_KIND < KIND_EDGES || is_left_out(LEFT_NEIGHBOURS) { seen = seen_alone(pixel); } else { seen = seen_around(pixel, textureLoad(depth, pixel, 0)); }
+    if TRIAL_CONE_SHADOW > 0.0 {
+        let closed = textureSampleLevel(occlusion_map, linear, at.xy * view.viewport.zw, 0.0);
+        // The part of a hemisphere that a cone leaves open, weighted by the cosine, is the square of the sine of its angle.
+        if closed.a > 0.0 { cone = vec4<f32>(normalize(p.lit.normal + closed.xyz), sqrt(min(closed.a, 1.0))); }
+    }
     let light = direct(p, pixel, shadow_noise(pixel, 0u), seen) + around;
     return vec4<f32>(min(light, vec3<f32>(BRIGHTEST)), kept);
 }

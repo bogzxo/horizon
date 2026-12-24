@@ -32,6 +32,7 @@ pub const BRDF: &str = include_str!("brdf.wgsl");
 const SHADOW_BITS: &str = include_str!("shadow_bits.wgsl");
 const ONE_READ: &str = include_str!("one_read.wgsl");
 const COUNTED: &str = include_str!("counted.wgsl");
+const NEAR: &str = include_str!("near.wgsl");
 const BRDF_TABLE: &str = include_str!("brdf_table.wgsl");
 pub const KIND: &str = include_str!("kind.wgsl");
 const KINDS: &str = include_str!("kinds.wgsl");
@@ -140,7 +141,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 7,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, COUNTED, SHADOW_BITS],
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, COUNTED, NEAR, SHADOW_BITS],
         groups: BITS_GROUPS,
     },
     PassDesc {
@@ -162,7 +163,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 7,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, COUNTED, SHADOW_BITS, KEPT, KIND, TURNS_TEXT, include_str!("bits_turns.wgsl")],
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, COUNTED, NEAR, SHADOW_BITS, KEPT, KIND, TURNS_TEXT, include_str!("bits_turns.wgsl")],
         groups: &[
             &[
                 uniform::<GpuView>(0, C),
@@ -228,7 +229,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 7,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, COUNTED, ONE_READ],
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, COUNTED, NEAR, ONE_READ],
         groups: BITS_GROUPS,
     },
 ];
