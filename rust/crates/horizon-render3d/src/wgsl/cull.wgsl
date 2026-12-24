@@ -385,6 +385,15 @@ var<workgroup> crowded: bool;
 /// Metres that a moving camera covers until a page that is asked for now is there. 0 while it stands.
 fn travel() -> f32 { return f32(view.flags >> VIEW_TRAVEL_SHIFT) * 0.25; }
 
+/// Which of the pages that aren't there comes first, the largest number before the others: by how much what is drawn in its place
+/// is too coarse where it is seen. So what is near and large comes before what is far and small. Cubes that are too large fall
+/// apart, which triangles that are too large don't, so they count more. Shadows and light probes can wait for the picture.
+fn urgency(c: GpuClusterHeader, instance: u32) -> u32 {
+    let loose = select(1.0, 4.0, (c.layout_bits & CLUSTER_BRICKS) != 0u);
+    let looks = select(0.25, 1.0, view.detail.y != 0.0);
+    return bitcast<u32>(c.self_error * too_much(c.lod_sphere, instance) * loose * looks);
+}
+
 /// Asks for the finer clusters that this one will be too coarse for once the camera has come closer. They are drawn later, so
 /// what is missing now goes first, and half of the list is kept for it.
 fn look_ahead(c: GpuClusterHeader, instance: u32, world: mat3x4<f32>, scale: f32) {
@@ -395,7 +404,7 @@ fn look_ahead(c: GpuClusterHeader, instance: u32, world: mat3x4<f32>, scale: f32
     if is_resident(c.child_page) { use_page(c.child_page); return; }
     if atomicLoad(&counters[C_REQUESTS]) >= REQUEST_CAP / 2u || !stamp(c.child_page) { return; }
     let at = atomicAdd(&counters[C_REQUESTS], 1u);
-    if at < REQUEST_CAP { requests[at] = vec2<u32>(c.child_page | REQUEST_AHEAD, bitcast<u32>(c.self_error)); }
+    if at < REQUEST_CAP { requests[at] = vec2<u32>(c.child_page | REQUEST_AHEAD, urgency(c, instance)); }
 }
 
 /// The bin of a cluster that is drawn, `CLUSTER_LATER` for one the next pass decides about, or `DROP`.
@@ -419,7 +428,7 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
         if is_resident(c.child_page) { use_page(c.child_page); return DROP; }
         if stamp(c.child_page) {
             let at = atomicAdd(&counters[C_REQUESTS], 1u);
-            if at < REQUEST_CAP { requests[at] = vec2<u32>(c.child_page, bitcast<u32>(c.self_error)); }
+            if at < REQUEST_CAP { requests[at] = vec2<u32>(c.child_page, urgency(c, instance)); }
         }
     }
     if !refined.y && c.child_page != NONE && travel() > 0.0 { look_ahead(c, instance, world, scale); }

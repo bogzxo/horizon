@@ -2371,10 +2371,9 @@ impl GameEngine {
     fn extract_3d(&mut self, i: usize, frame: &mut Frame) {
         use crate::components3d::Quality3D;
         let pipeline = self.resources.get::<crate::scene3d::Pipeline3D>().cloned();
-        let for_card = match self.resources.get::<crate::graphics::Card>() {
-            Some(card) if pipeline.is_none() => Quality3D::for_card(card),
-            _ => Quality3D::Auto,
-        };
+        let card = self.resources.get::<crate::graphics::Card>();
+        let mesh_room = card.map_or(0, Quality3D::mesh_room);
+        let for_card = card.filter(|_| pipeline.is_none()).map_or(Quality3D::Auto, Quality3D::for_card);
         let pipeline = pipeline.unwrap_or_default();
         let layer = &mut self.scenes.layers[i];
         layer.scene3d.set_library(self.resources.get::<crate::scene3d::Meshes3D>());
@@ -2402,6 +2401,7 @@ impl GameEngine {
             quality,
             by_hand: pipeline.by_hand,
             for_card,
+            mesh_room,
             detail: None,
             debug,
             freeze_culling: pipeline.freeze_culling,

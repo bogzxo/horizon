@@ -155,6 +155,68 @@ fn every_way_draws_the_picture_of_the_usual_one() {
     });
 }
 
+/// A hundred bushes, each with pages of its own, are drawn with half the room that they and their shadows take when there is
+/// plenty. Then everything is a little coarser, and nothing that is asked for stays away. What stays away leaves a bush as a
+/// heap of cubes.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn with_half_the_room_for_shapes_nothing_is_missing() {
+    Rig::each(module_path!(), "with_half_the_room_for_shapes_nothing_is_missing", |rig| {
+        let bush = crate::raster::software::tests::bush();
+        let shown = |pages: u32| {
+            let eye = looking(Vec3::new(0.0, 4.0, 14.0), Vec3::new(0.0, 0.5, 0.0));
+            let mut stage = Stage::new(&rig, gi_view(SIZE, eye, GiMode::Off));
+            let ground = stage.cook(&primitives::cuboid(Vec3::ONE));
+            stage.place(ground, Vec3::new(0.0, -0.5, 0.0), Quat::IDENTITY, Vec3::new(60.0, 1.0, 60.0), GpuMaterial::default());
+            let mut world = stage.world;
+            for i in 0..100 {
+                let handle = world.meshes.len() as u32;
+                world.meshes.push((crate::MeshHandle(handle), Arc::new(bush.clone())));
+                let at = Vec3::new((i % 10) as f32 * 2.2 - 9.9, 1.0, (i / 10) as f32 * 2.2 - 11.0);
+                let (place, max_scale) = crate::view::instance_rows(at, Quat::from_rotation_y(i as f32), Vec3::ONE);
+                let first = world.instances[0];
+                world.instances.push(GpuInstance { world: place, prev_world: place, mesh: handle, max_scale, ..first });
+            }
+            world.environment = GpuEnvironment {
+                sun_direction: sun_from(35.0, 60.0),
+                sun_cos_radius: 0.265f32.to_radians().cos(),
+                sun_color: [100.0, 90.0, 70.0],
+                ambient: [20.0, 25.0, 35.0],
+                flags: SUN_SHADOWS,
+                ..Default::default()
+            };
+            world.material_versions = [1; 2];
+            let settings = &mut world.views[0].settings;
+            (settings.auto_exposure, settings.geometry_heap_bytes) = (false, u64::from(pages) * PAGE_BYTES as u64);
+            Shown::new(&rig, world)
+        };
+        let mut plenty = shown(4_096);
+        plenty.draw(&rig, 200);
+        let all = plenty.render.stats().clone();
+        assert_eq!(all.pages_missing, 0);
+        // With less than this the renderer takes more than it is given, see `RESERVE` in stream/mod.rs.
+        assert!(all.pages_resident > 400, "{} pages are too few for this", all.pages_resident);
+
+        let half = all.pages_resident / 2;
+        let mut short = shown(half);
+        let mut quiet = 0;
+        let mut frames = 0;
+        while quiet < 120 {
+            short.draw(&rig, 1);
+            frames += 1;
+            quiet = if short.render.stats().pages_missing == 0 && frames > 60 { quiet + 1 } else { 0 };
+            assert!(frames < 2_000, "{}: {} pages of {half} are still missing", rig.name, short.render.stats().pages_missing);
+        }
+        let now = short.render.stats();
+        println!(
+            "{}: {} pages with {} pixels, and with room for {half} there are {} with {} after {frames} frames",
+            rig.name, all.pages_resident, all.error_px, now.pages_resident, now.error_px
+        );
+        // Not coarser than it has to be.
+        assert!(now.pages_resident * 2 > half && now.error_px < all.error_px * 8.0);
+    });
+}
+
 /// Glass, leaves and other materials that come while a scene goes on, against a scene that had them from the start: passes and
 /// images that were left out are there then, and the lists of the materials are the new ones.
 #[test]

@@ -105,6 +105,8 @@ pub struct ViewRequest3D {
     pub by_hand: ByHand3D,
     /// For a scene for which nobody has chosen one, see [`Quality3D::for_card`]. With `Auto` it has the `settings`.
     pub for_card: Quality3D,
+    /// Bytes that meshes may take on this card, where the quality leaves them less.
+    pub mesh_room: u64,
     /// Goes before all of them, for whoever tries it out in an editor.
     pub detail: Option<Detail3D>,
     pub debug: DebugView,
@@ -123,6 +125,7 @@ impl Default for ViewRequest3D {
             quality: Quality3D::Auto,
             by_hand: ByHand3D::default(),
             for_card: Quality3D::Auto,
+            mesh_room: 0,
             detail: None,
             debug: DebugView::default(),
             freeze_culling: false,
@@ -1591,6 +1594,10 @@ fn settings_of(request: &ViewRequest3D, look: Option<&WorldEnvironment3D>) -> Se
     let scene = look.map_or(Quality3D::Auto, |look| look.quality);
     let chosen = [request.quality, scene, request.for_card].into_iter().find(|quality| *quality != Quality3D::Auto);
     chosen.unwrap_or_default().apply(&mut settings);
+    // Without a quality the host has said itself how much it is.
+    if chosen.is_some() {
+        settings.geometry_heap_bytes = settings.geometry_heap_bytes.max(request.mesh_room);
+    }
     if let Some(look) = look {
         apply_look(look, request.quality, &mut settings);
     }
@@ -1733,6 +1740,14 @@ mod look_tests {
             let request = ViewRequest3D { quality, for_card: Quality3D::Performance, ..Default::default() };
             settings_of(&request, Some(&WorldEnvironment3D { quality: scene, ..Default::default() }))
         };
+        let room = |mesh_room, quality| settings_of(&ViewRequest3D { mesh_room, quality, ..Default::default() }, None).geometry_heap_bytes;
+        assert_eq!([0, 512 << 20].map(|more| room(more, Quality3D::Balanced)), [256 << 20, 512 << 20]);
+        assert_eq!(room(512 << 20, Quality3D::Auto), Settings3D::default().geometry_heap_bytes);
+        let large = |memory| {
+            let card = Card { name: String::new(), kind: DiscreteGpu, backend: Backend::Vulkan, memory };
+            Quality3D::mesh_room(&card)
+        };
+        assert_eq!([Some(4_200_000_000), Some(12_700_000_000), None].map(large), [0, 512 << 20, 0]);
         assert_eq!(of(Quality3D::Auto, Quality3D::Auto), Settings3D::low());
         assert_eq!(of(Quality3D::Auto, Quality3D::Balanced), Settings3D::balanced());
         assert_eq!(of(Quality3D::Balanced, Quality3D::Quality), Settings3D::balanced());

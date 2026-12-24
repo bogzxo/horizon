@@ -506,6 +506,16 @@ impl Quality3D {
         }
     }
 
+    /// What meshes may take on this card if a scene needs it, whatever its quality leaves them. 0 where that is all.
+    ///
+    /// A card with 6 GB has room for as much as `Quality` takes beside everything else of a scene. Nothing of it is taken before
+    /// a scene has filled the rest, and without it such a scene is drawn coarser.
+    pub(crate) fn mesh_room(card: &Card) -> u64 {
+        const LARGE: u64 = 6 * (950 << 20);
+        let is_large = card.kind == DeviceType::DiscreteGpu && card.memory.is_some_and(|memory| memory >= LARGE);
+        if is_large { Self::MESH_ROOM } else { 0 }
+    }
+
     /// `None` for [`Auto`](Self::Auto).
     pub fn settings(self) -> Option<Settings3D> {
         Some(match self {

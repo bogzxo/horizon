@@ -432,7 +432,7 @@ fn software_equals_hardware_except_at_edges() {
 }
 
 /// A ball of loose leaves whose far levels are bricks.
-fn bush() -> NaniteMesh {
+pub fn bush() -> NaniteMesh {
     use horizon_nanite::mesh3d::{MaterialSlot, RasterClass, TriMesh};
     let mut random = Random(12);
     let slots = vec![MaterialSlot { name: "Leaves".into(), raster: RasterClass::Masked }];
