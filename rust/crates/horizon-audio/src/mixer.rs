@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
 
 use crate::effects::{Effects, peak_of};
+use crate::room::{Room, Space, VoiceSpace};
 use crate::{
     AudioError, AudioPeaks, AudioStream, BiquadFilter, EchoEffect, LimiterEffect, Sound,
 };
@@ -103,6 +104,8 @@ struct Voice {
     id: u32,
     started: u64,
 
+    space: Space,
+
     fade: f32,
     fade_target: f32,
     fade_step: f32, // per frame
@@ -133,6 +136,8 @@ struct State {
     started: u64,
     music: SoundHandle,
     sample_rate: u32,
+    /// One voice alone, while its space changes it.
+    alone: Vec<f32>,
 }
 
 /// Mixes playing sounds and streams into interleaved stereo `f32` output.
@@ -155,6 +160,9 @@ pub struct AudioMixer {
     // Whether a block has to go through the buses one by one: something is done to one, or the peaks are asked for
     effects_active: AtomicBool,
     echo_tail: AtomicBool,
+    room: Mutex<Room>,
+    // Whether a voice sends something to the room, or something still comes back from it
+    room_rings: AtomicBool,
     metering: AtomicBool,
     peak_bits: [AtomicU32; 4],
 }
@@ -172,6 +180,7 @@ impl AudioMixer {
                 started: 0,
                 music: SoundHandle::NONE,
                 sample_rate: sample_rate.max(1),
+                alone: Vec::new(),
             }),
             master_volume_bits: AtomicU32::new(1.0f32.to_bits()),
             bus_volume_bits: [
@@ -189,6 +198,8 @@ impl AudioMixer {
             effects: Mutex::new(Effects::default()),
             effects_active: AtomicBool::new(false),
             echo_tail: AtomicBool::new(false),
+            room: Mutex::new(Room::default()),
+            room_rings: AtomicBool::new(false),
             metering: AtomicBool::new(false),
             peak_bits: Default::default(),
         }
@@ -376,6 +387,7 @@ impl AudioMixer {
             pending_seek: None,
             pass_start: 0.0,
             wraps: Vec::new(),
+            space: Space::default(),
         };
         self.active_voices.fetch_add(1, Ordering::Relaxed);
         let handle = SoundHandle {
@@ -409,6 +421,23 @@ impl AudioMixer {
         if let Some(voice) = current_voice_mut(&mut state, handle) {
             voice.pan = sanitize_pan(pan);
         }
+    }
+
+    /// What walls and the room do to a voice that was started with a [`Sound`]. It goes there over a moment, and a voice of
+    /// which nothing has been heard yet begins there.
+    pub fn set_space(&self, handle: SoundHandle, space: VoiceSpace) {
+        let mut state = self.lock();
+        if let Some(voice) = current_voice_mut(&mut state, handle) {
+            voice.space.set(space);
+            if space.echo > 0.0 {
+                self.room_rings.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// How far the walls around the listener are away on average, in metres. Voices with an echo ring longer in a larger room.
+    pub fn set_room(&self, metres: f32) {
+        self.room.lock().unwrap_or_else(|e| e.into_inner()).set_metres(metres);
     }
 
     pub fn set_pitch(&self, handle: SoundHandle, pitch: f32) {
@@ -887,7 +916,8 @@ impl AudioMixer {
         let voices_playing = self.active_voices.load(Ordering::Relaxed) != 0;
         let effects_on = self.effects_active.load(Ordering::Relaxed);
         // An echo goes on ringing after the last sound has gone
-        let ringing = effects_on && self.echo_tail.load(Ordering::Relaxed);
+        let in_room = self.room_rings.load(Ordering::Relaxed);
+        let ringing = in_room || (effects_on && self.echo_tail.load(Ordering::Relaxed));
         if !voices_playing && !ringing {
             if self.metering.load(Ordering::Relaxed) {
                 self.store_peaks([0.0; 4]);
@@ -903,7 +933,27 @@ impl AudioMixer {
         } else {
             Vec::new()
         };
-        let active_any = voices_playing && self.mix_voices(output, &mut scratch, effects_on, frames);
+        let mut send = if in_room {
+            let mut send = std::mem::take(&mut self.room.lock().unwrap_or_else(|e| e.into_inner()).send);
+            send.clear();
+            send.resize(output.len(), 0.0);
+            send
+        } else {
+            Vec::new()
+        };
+        let active_any = voices_playing && self.mix_voices(output, &mut scratch, &mut send, effects_on, frames);
+        if in_room {
+            let rate = self.sample_rate();
+            // What comes back is an effect as well, whatever bus it came from.
+            let target = if effects_on { &mut scratch[AudioBus::Effects.index()][..] } else { &mut *output };
+            let mut room = self.room.lock().unwrap_or_else(|e| e.into_inner());
+            let more = room.ring(&send, target, rate);
+            room.send = send;
+            // A voice that is quiet for a while still has its echo to come.
+            if !more && !self.lock().voices.iter().any(|voice| voice.is_active_source() && !voice.space.is_plain()) {
+                self.room_rings.store(false, Ordering::Relaxed);
+            }
+        }
 
         let mut bus_peaks = [0.0f32; 4];
         if effects_on {
@@ -942,6 +992,7 @@ impl AudioMixer {
         &self,
         output: &mut [f32],
         scratch: &mut [Vec<f32>],
+        send: &mut [f32],
         effects_on: bool,
         frames: usize,
     ) -> bool {
@@ -974,7 +1025,18 @@ impl AudioMixer {
 
             if state.voices[i].sound.is_some() {
                 let rate = state.sample_rate;
-                let keep = mix_sound_voice(self, rate, &mut state.voices[i], target, frames);
+                let keep = if state.voices[i].space.is_plain() {
+                    mix_sound_voice(self, rate, &mut state.voices[i], target, frames)
+                } else {
+                    let mut alone = std::mem::take(&mut state.alone);
+                    alone.clear();
+                    alone.resize(frames * 2, 0.0);
+                    let keep = mix_sound_voice(self, rate, &mut state.voices[i], &mut alone, frames);
+                    state.voices[i].space.go(&mut alone, send, rate);
+                    target.iter_mut().zip(&alone).for_each(|(into, add)| *into += *add);
+                    state.alone = alone;
+                    keep
+                };
                 if !keep {
                     release_voice(&mut state.voices[i], &self.active_voices);
                 }

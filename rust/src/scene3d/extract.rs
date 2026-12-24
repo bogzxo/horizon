@@ -470,11 +470,11 @@ impl Extractor3D {
     /// Where the last frame is heard from: the first active [`AudioListener3D`], or else the camera. One below a
     /// [`SpringArm3D`] is at its end, as the camera is.
     #[cfg(feature = "audio")]
-    pub(crate) fn ears(&mut self, world: &World, interpolation: f32) -> Option<Affine3> {
+    pub(crate) fn ears(&mut self, world: &World, interpolation: f32) -> Option<(EntityId, Affine3)> {
         let id = self.listener.or_else(|| self.active_camera(world))?;
         let mut place = world.interpolated_matrix(id, interpolation)?;
         place.translation += behind_the_pivot(world, id, interpolation);
-        Some(place)
+        Some((id, place))
     }
 
     /// `interpolation` is `Frame::interpolation`: how far the frame is from the last tick to the next.

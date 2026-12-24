@@ -238,6 +238,8 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             rolloff: AudioRolloff3D::Logarithmic,
             fade_in: 0.5,
             cone_angle: 90.0,
+            walls: 0.4,
+            echo: 0.2,
         },
         AudioListener3D { active: false },
     );
