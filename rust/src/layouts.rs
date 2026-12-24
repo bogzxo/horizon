@@ -8,7 +8,9 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
+use horizon_input::{Key, MouseButton};
 use horizon_scene::{ComponentId, EntityId, Holders, World};
+use horizon_ui::Ui;
 use horizon_ui::layout_script::{LayoutDocument, LayoutScope, LayoutTree, Reading, Said};
 
 use crate::assets2d::SceneAssets;
@@ -32,6 +34,15 @@ pub struct SceneLayouts {
     look: bool,
     /// What was pressed and changed in them since the scripts were told.
     said: Vec<Said>,
+    /// See [`take_used`](Self::take_used).
+    used: Used,
+}
+
+/// The presses that did something in a layout.
+#[derive(Debug, Default)]
+pub struct Used {
+    pub keys: Vec<Key>,
+    pub buttons: Vec<MouseButton>,
 }
 
 struct Layer {
@@ -87,6 +98,24 @@ impl SceneLayouts {
     /// What was pressed and changed since this was asked last, for the input of a tick.
     pub fn take_said(world: &mut World) -> Vec<Said> {
         world.resources.get_mut::<Self>().map(|layouts| std::mem::take(&mut layouts.said)).unwrap_or_default()
+    }
+
+    /// Notes which presses of this frame did something in `ui`.
+    pub(crate) fn note_used(world: &mut World, ui: &Ui) {
+        if ui.used_keys().is_empty() && ui.used_buttons().is_empty() {
+            return;
+        }
+        let layouts = world.resources.get_or_default::<Self>();
+        if layouts.played {
+            layouts.used.keys.extend(ui.used_keys());
+            layouts.used.buttons.extend(ui.used_buttons());
+        }
+    }
+
+    /// The presses that did something in a layout since this was asked last. They are over with that:
+    /// a program gives them to `InputBinder::leave_out`, so that they don't reach the actions of the game.
+    pub fn take_used(world: &mut World) -> Used {
+        world.resources.get_mut::<Self>().map(|layouts| std::mem::take(&mut layouts.used)).unwrap_or_default()
     }
 
     /// Says that scripts run in this world. Until the first of them did, a layout that reads the game isn't shown.

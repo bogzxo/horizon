@@ -335,6 +335,8 @@ impl Scene2DApp for Player {
         #[cfg(feature = "scripting")]
         if let Some(binder) = &mut self.input_binder {
             binder.observe(ctx.input);
+            let used = SceneLayouts::take_used(ctx.world);
+            binder.leave_out(&used.keys, &used.buttons);
             if self.has_mouse && !ctx.commands.has_pointer() {
                 binder.ignore_look();
                 // A browser locks the mouse only right after a click.
@@ -342,7 +344,7 @@ impl Scene2DApp for Player {
                     ctx.commands.grab_pointer(true);
                 }
             } else if self.has_mouse && ctx.input.key(Key::Escape).pressed {
-                binder.ignore_escape();
+                binder.leave_out(&[Key::Escape], &[]);
                 ctx.commands.grab_pointer(false);
             }
             let is_held = self.has_mouse && ctx.commands.has_pointer();

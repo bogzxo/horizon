@@ -54,6 +54,7 @@ impl CanvasLayers {
         }
         for layer in &mut self.0 {
             ctx.update_ui(&mut layer.ui, dt);
+            SceneLayouts::note_used(ctx.world, &layer.ui);
             let actions: Vec<_> = layer.ui.drain_actions().collect();
             let Some(view) = &layer.view else { continue };
             let said: Vec<_> =

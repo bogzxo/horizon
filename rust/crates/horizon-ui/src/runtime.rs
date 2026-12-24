@@ -209,6 +209,9 @@ pub struct Ui {
     arrow_held: bool,
     /// See [`escape_unused`](Self::escape_unused).
     escape_unused: bool,
+    /// See [`used_keys`](Self::used_keys) and [`used_buttons`](Self::used_buttons).
+    used_keys: Vec<Key>,
+    used_buttons: Vec<horizon_input::MouseButton>,
     /// Keys the host used for itself, and whether that press is still to come. See [`take_key`](Self::take_key).
     taken_keys: Vec<(Key, bool)>,
     /// The keyboard moved about the UI last, which is when a ring round what has it is drawn.
@@ -329,6 +332,8 @@ impl Ui {
             navigator: FocusNavigator::new(),
             arrow_held: false,
             escape_unused: false,
+            used_keys: Vec::new(),
+            used_buttons: Vec::new(),
             taken_keys: Vec::new(),
             focus_visible: false,
             surface_consumers: Vec::new(),
@@ -1215,6 +1220,8 @@ impl Ui {
         }
         self.redraw_after = None;
         self.escape_unused = false;
+        self.used_keys.clear();
+        self.used_buttons.clear();
         if !self.leaving.is_empty() {
             let mut gone = Vec::new();
             self.leaving.retain_mut(|(id, left)| {
@@ -2606,6 +2613,26 @@ impl Ui {
         self.escape_unused
     }
 
+    /// The keys that went down in the last update and did something here: pressed a button, moved the focus or were
+    /// typed. For a program that has its own use for them, so that one press doesn't do two things.
+    pub fn used_keys(&self) -> &[Key] {
+        &self.used_keys
+    }
+
+    /// The mouse buttons that went down in the last update on something that took the press.
+    pub fn used_buttons(&self) -> &[horizon_input::MouseButton] {
+        &self.used_buttons
+    }
+
+    /// Notes that a press did something here.
+    fn note_used(&mut self, event: &InputEvent) {
+        match event {
+            InputEvent::Key { key, down: true, repeat: false } => self.used_keys.push(*key),
+            InputEvent::Pointer(p) if p.phase == Phase::Down => self.used_buttons.push(p.button),
+            _ => {}
+        }
+    }
+
     /// Whether the keyboard is on a widget, or a widget holds the pointer and so gets the keys.
     pub fn has_keyboard_owner(&self) -> bool {
         self.keyboard_target().is_some()
@@ -3173,6 +3200,7 @@ impl Ui {
             return;
         }
         if self.route_context_menu(event, out) || self.route_autoscroll(event) {
+            self.note_used(&event.event);
             return;
         }
         match &event.event {
@@ -3181,6 +3209,7 @@ impl Ui {
                     if p.phase == Phase::Down {
                         self.blocked_releases.push((p.kind, p.id, p.button));
                     }
+                    self.note_used(&event.event);
                     self.hovered = None;
                     return;
                 }
@@ -3195,7 +3224,11 @@ impl Ui {
                 }
             }
             InputEvent::Scroll(scroll) => self.route_scroll(event, scroll, out),
-            InputEvent::Key { key, down, .. } => self.route_key(event, *key, *down, out),
+            InputEvent::Key { key, down, .. } => {
+                if self.route_key(event, *key, *down, out) {
+                    self.note_used(&event.event);
+                }
+            }
             InputEvent::Text(_)
             | InputEvent::Composition { .. }
             | InputEvent::Paste(_)
@@ -3251,6 +3284,7 @@ impl Ui {
                         if self.notify_outside_overlays(event, pointer.position, hit, out) {
                             self.blocked_releases
                                 .push((pointer.kind, pointer.id, pointer.button));
+                            self.note_used(&event.event);
                             self.hovered = None;
                             return;
                         }
@@ -3260,6 +3294,7 @@ impl Ui {
                             && let Some(root) = self.topmost_modal()
                         {
                             self.dispatch_one(root, event, out);
+                            self.note_used(&event.event);
                             if !self.is_visible_enabled(root) {
                                 self.blocked_releases.push((
                                     pointer.kind,
@@ -3288,6 +3323,9 @@ impl Ui {
                     .map(|above| (pointer.kind, pointer.id, pointer.button, above));
                 if let Some(id) = target {
                     let consumed = self.dispatch_chain(id, event, out, held.is_none());
+                    if consumed {
+                        self.note_used(&event.event);
+                    }
                     if !self.is_visible_enabled(id) {
                         self.blocked_releases
                             .push((pointer.kind, pointer.id, pointer.button));
@@ -3873,14 +3911,15 @@ impl Ui {
         }
     }
 
-    fn route_key(&mut self, event: &Event, key: Key, down: bool, out: &mut FrameOutput) {
+    /// Returns whether the key did something.
+    fn route_key(&mut self, event: &Event, key: Key, down: bool, out: &mut FrameOutput) -> bool {
         if down && key == Key::Escape && self.captured().is_some() {
             self.cancel_capture();
-            return;
+            return true;
         }
         // Shortcuts come before the keyboard, once for a press, so they work with a text box focused.
         if down && self.dispatch_shortcut(event, out) {
-            return;
+            return true;
         }
         if down && (moves_focus(key) || event.modifiers.primary() || event.modifiers.alt) {
             self.focus_visible = true;
@@ -3898,7 +3937,7 @@ impl Ui {
         {
             self.set_keyboard_focus(Some(id));
             if self.node(id).is_some_and(|n| n.widget.accepts_text()) {
-                return;
+                return true;
             }
         }
         let target = self.keyboard_target();
@@ -3913,15 +3952,14 @@ impl Ui {
             self.arrow_held = false;
         }
         if consumed {
-            return;
+            return true;
         }
         if down
             && (key == Key::Menu || (key == Key::F10 && event.modifiers.shift))
             && let Some(id) = target.or_else(|| self.navigation_selection())
             && let Some(bounds) = self.bounds(id)
         {
-            self.open_context_menu(id, bounds.center(), true);
-            return;
+            return self.open_context_menu(id, bounds.center(), true);
         }
         self.escape_unused |= down && key == Key::Escape;
         // Nobody wanted the key: it goes where the widget that has the keyboard says, else about the UI.
@@ -3931,7 +3969,7 @@ impl Ui {
                 from: None,
                 to: self.focused,
             }));
-            return;
+            return true;
         }
         if plain_tab {
             self.set_navigation_selection(self.focused);
@@ -3954,6 +3992,9 @@ impl Ui {
             }
         }
         let _ = self.note_navigation(action);
+        // A letter comes a second time, as text, and it is then that a text box takes it.
+        let typed = key != Key::Escape && target.is_some_and(|id| self.accepts_text(id));
+        self.focused != before_nav || typed
     }
 
     // ---- results ------------------------------------------------------------------------------------------------
@@ -6044,6 +6085,43 @@ mod tests {
         // The next click is the button's again.
         let said = click(&mut ui, entry);
         assert!(said.iter().any(|(id, what)| *id == button && matches!(what, Action::Pressed)), "{said:?}");
+    }
+
+    #[test]
+    fn a_ui_says_which_presses_did_something_in_it() {
+        use crate::controls::{Button, TextBox};
+        let mut ui = Ui::new();
+        let ids = [ui.add(Button::new("Play")), ui.add(Button::new("Forget"))];
+        let name = ui.add(TextBox::new("name"));
+        for (at, id) in ids.into_iter().chain([name]).enumerate() {
+            let style = ui.style_mut(id).unwrap();
+            style.size = Vec2::new(200., 30.);
+            style.position.y = at as f32 * 60. - 60.;
+        }
+        let screen = Rect::new(0., 0., 800., 600.);
+        ui.update(&InputState::default(), screen, 0.);
+        let press = |ui: &mut Ui, key| {
+            let mut input = InputState::default();
+            input.push(InputEvent::key(key, true));
+            input.push(InputEvent::key(key, false));
+            ui.update(&input, screen, 0.);
+            ui.used_keys().to_vec()
+        };
+        assert!(press(&mut ui, Key::Space).is_empty(), "nothing has the keyboard");
+        assert_eq!(press(&mut ui, Key::Down), [Key::Down]);
+        assert_eq!(press(&mut ui, Key::Space), [Key::Space]);
+        assert!(press(&mut ui, Key::W).is_empty());
+        ui.set_keyboard_focus(Some(name));
+        assert_eq!(press(&mut ui, Key::W), [Key::W], "it is typed");
+        let mut click = |at| {
+            let mut input = InputState::default();
+            input.push(InputEvent::mouse(horizon_input::MouseButton::Left, true, at));
+            input.push(InputEvent::mouse(horizon_input::MouseButton::Left, false, at));
+            ui.update(&input, screen, 0.);
+            ui.used_buttons().to_vec()
+        };
+        assert_eq!(click(Vec2::new(400., 240.)), [horizon_input::MouseButton::Left]);
+        assert!(click(Vec2::new(10., 10.)).is_empty());
     }
 
     #[test]

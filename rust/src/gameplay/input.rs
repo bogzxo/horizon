@@ -118,8 +118,8 @@ pub struct InputBinder {
     looked: [bool; 2],
     /// How far the mouse went since the last tick, in pixels.
     look: Vec2,
-    /// See [`ignore_escape`](Self::ignore_escape).
-    ignores_escape: bool,
+    /// See [`leave_out`](Self::leave_out).
+    left_out: HashSet<Held>,
     /// Where the pointer is in the picture, see [`point_in`](Self::point_in).
     pointer: Vec2,
 }
@@ -148,21 +148,20 @@ impl InputBinder {
     /// frame, before the frame's ticks, also in a frame without one.
     pub fn observe(&mut self, input: &InputState) {
         self.look += input.relative_motion;
-        self.ignores_escape &= input.key(Key::Escape).down;
-        let ignored = self.ignores_escape.then_some(Held::Key(Key::Escape));
-        let went_down = |held: &Held| held.went_down(input) && Some(*held) != ignored;
-        self.latched.extend(self.actions.iter().flat_map(Bound::all).filter(went_down));
+        // One that was let go and pressed again in the same frame counts again.
+        self.left_out.retain(|held| held.state(input).0 && !held.went_down(input));
+        self.latched.extend(self.actions.iter().flat_map(Bound::all).filter(|held| held.went_down(input)));
     }
 
-    /// Leaves out Escape until it is let go, also the press that [`observe`](Self::observe) just saw. For whoever
-    /// gave the mouse back with it, so that the same press doesn't do something else as well.
-    pub fn ignore_escape(&mut self) {
-        self.latched.remove(&Held::Key(Key::Escape));
-        self.ignores_escape = true;
-    }
-
-    fn ignores(&self, held: Held) -> bool {
-        self.ignores_escape && held == Held::Key(Key::Escape)
+    /// Leaves out these keys and mouse buttons until they are let go, also the press that [`observe`](Self::observe)
+    /// just saw. For whoever did something with them, such as a layout with a button that Space pressed, so that the
+    /// same press doesn't do something else as well.
+    pub fn leave_out(&mut self, keys: &[Key], buttons: &[MouseButton]) {
+        let keys = keys.iter().copied().map(Held::Key);
+        for held in keys.chain(buttons.iter().copied().map(Held::Mouse)) {
+            self.latched.remove(&held);
+            self.left_out.insert(held);
+        }
     }
 
     /// Leaves out the way of the mouse since the last tick, while it moves about freely and not for the game.
@@ -199,7 +198,7 @@ impl InputBinder {
             look += pad.state.right_stick * Vec2::new(1.0, -1.0) * STICK_LOOK * dt;
         }
         let looks = [look.x != 0.0, look.y != 0.0];
-        let state = |held: Held| if self.ignores(held) { (false, 0.0) } else { held.state(input) };
+        let state = |held: Held| if self.left_out.contains(&held) { (false, 0.0) } else { held.state(input) };
         let mut tick = TickInput::default();
         for action in &self.actions {
             let (axis, held, pressed) = match action.name.as_str() {
@@ -286,7 +285,7 @@ mod tests {
         };
         press(&mut input, true);
         binder.observe(&input);
-        binder.ignore_escape();
+        binder.leave_out(&[Key::Escape], &[]);
         assert_eq!(action(&binder.take_tick_input(&input), "quit"), (0.0, false, false));
         // Still down some frames later.
         input.end_frame();
