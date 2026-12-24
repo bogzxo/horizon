@@ -42,9 +42,26 @@ mod native {
 
     /// The hierarchy has 26 bits for a cluster's number.
     const MAX_CLUSTERS: usize = 1 << 26;
+    /// From so many triangles on a thread by itself looks at the materials.
+    const LARGE: usize = 1 << 16;
+    const CLUSTERS_PER_JOB: usize = 512;
 
     pub(crate) fn cook(mesh: &TriMesh, options: &CookOptions, jobs: &dyn Jobs) -> Result<NaniteMesh, CookError> {
         mesh.validate()?;
+        if mesh.indices.len() < LARGE {
+            return Ok(NaniteMesh { slots: cooked_slots(mesh), ..cook_shape(mesh, options, jobs)? });
+        }
+        std::thread::scope(|scope| {
+            // It has to sort all triangles, and nothing else needs it.
+            let slots = scope.spawn(|| cooked_slots(mesh));
+            let cooked = cook_shape(mesh, options, jobs)?;
+            let slots = slots.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            Ok(NaniteMesh { slots, ..cooked })
+        })
+    }
+
+    /// All but the slots.
+    fn cook_shape(mesh: &TriMesh, options: &CookOptions, jobs: &dyn Jobs) -> Result<NaniteMesh, CookError> {
         let (mut surface, faces) = weld(mesh, options, jobs)?;
         let mut sway = 0;
         let bones = mesh.rig.as_ref().filter(|_| !mesh.influences.is_empty()).map(|rig| measured(rig, &surface));
@@ -78,23 +95,21 @@ mod native {
             None => (words, sway),
         };
         jobs.reached(0.05);
-        let (surface, dag) = dag::build(surface, &faces, jobs)?;
+        let (surface, dag) = dag::build(surface, faces, jobs)?;
         if dag.nodes.len() >= MAX_CLUSTERS {
             return Err(CookError::TooLarge { what: format!("{} clusters", dag.nodes.len()) });
         }
         jobs.reached(0.9);
-        let collision = collision(&surface, &dag, options.collision_error);
+        let dag = Arc::new(dag);
+        let (collision, packed) = beside(&surface, &dag, options, jobs)?;
         let sdf = sdf::build(mesh, options.sdf_resolution, jobs);
-        let layout = lay_out(&surface, &dag, words & 255, options.packed);
+        let layout = lay_out(&dag, words & 255, packed);
         let bvh = bvh::build(items(&surface, &dag, &layout))?;
         let (clusters, mut pages, page_parents) = tables(&surface, &dag, &layout, words | moves);
         let page_data = write_pages(surface.clone(), dag, layout, words, &mut pages, jobs)?;
 
-        let (mut lo, mut hi) = (Vec3::MAX, Vec3::MIN);
-        for vertex in faces.iter().flatten() {
-            let at = surface.decoded(*vertex);
-            (lo, hi) = (lo.min(at), hi.max(at));
-        }
+        // As `Surface::decoded`, which never puts a place that is further along an axis before one that is less far.
+        let [lo, hi] = surface.room.map(|corner| surface.origin + corner.as_vec3() * surface.step);
         Ok(NaniteMesh {
             header: HMeshHeader {
                 magic: HMESH_MAGIC,
@@ -118,7 +133,7 @@ mod native {
             page_data,
             collision,
             sdf,
-            slots: cooked_slots(mesh),
+            slots: vec![],
             source: String::new(),
             rig: bones,
         })
@@ -195,9 +210,45 @@ mod native {
         page_words: Vec<u32>,
     }
 
+    /// What can be made of a finished mesh side by side: the triangles for physics, and by node what [`packed_layout`]
+    /// says.
+    fn beside(
+        surface: &Arc<Surface>,
+        dag: &Arc<Dag>,
+        options: &CookOptions,
+        jobs: &dyn Jobs,
+    ) -> Result<(CollisionMesh, Vec<u32>), CookError> {
+        enum Part {
+            Collision(CollisionMesh),
+            Packed(Vec<u32>),
+        }
+        let (own, nodes, error) = (surface.clone(), dag.clone(), options.collision_error);
+        let count = if options.packed { dag.nodes.len().div_ceil(CLUSTERS_PER_JOB) } else { 0 };
+        let parts = collect(jobs, 1 + count, move |job| {
+            let Some(job) = job.checked_sub(1) else { return Part::Collision(self::collision(&own, &nodes, error)) };
+            let entry = |v: u32| &own.vertices[v as usize];
+            let packed = |faces: &[Face]| {
+                let grids = vertices_of(faces).into_iter().map(|v| entry(v).grid);
+                // There are no more slots than a triangle of the source can name, which is 256.
+                packed_layout(grids, faces.iter().map(|f| entry(f[0]).slot as u8))
+            };
+            let some = nodes.nodes.iter().skip(job * CLUSTERS_PER_JOB).take(CLUSTERS_PER_JOB);
+            Part::Packed(some.map(|n| packed(&n.faces)).collect())
+        })?;
+        let (mut collision, mut packed) = (CollisionMesh::default(), Vec::with_capacity(dag.nodes.len()));
+        for part in parts {
+            match part {
+                Part::Collision(mesh) => collision = mesh,
+                Part::Packed(some) => packed.extend(some),
+            }
+        }
+        packed.resize(dag.nodes.len(), 0);
+        Ok((collision, packed))
+    }
+
     /// Puts the sets in order, coarsest first, and fills page after page with them. A set is never split,
-    /// because a group is refined as a whole, and for that all of it has to be there.
-    fn lay_out(surface: &Surface, dag: &Dag, attributes: u32, packed: bool) -> Layout {
+    /// because a group is refined as a whole, and for that all of it has to be there. `packed` goes by node.
+    fn lay_out(dag: &Dag, attributes: u32, packed: Vec<u32>) -> Layout {
         let mut by_origin: BTreeMap<(bool, u32), Vec<u32>> = BTreeMap::new();
         for root in &dag.roots {
             let from = dag.nodes[*root as usize].from;
@@ -213,13 +264,6 @@ mod native {
         groups.sort_by_key(|g| std::cmp::Reverse(g.round));
         sets.extend(groups.into_iter().map(|g| set(g.children.clone(), g.round)));
 
-        let packed = |faces: &[Face]| {
-            let entry = |v: u32| &surface.vertices[v as usize];
-            let grids = vertices_of(faces).into_iter().map(|v| entry(v).grid);
-            // There are no more slots than a triangle of the source can name, which is 256.
-            if packed { packed_layout(grids, faces.iter().map(|f| entry(f[0]).slot as u8)) } else { 0 }
-        };
-        let packed: Vec<u32> = dag.nodes.iter().map(|n| packed(&n.faces)).collect();
         let nothing = vec![0; dag.nodes.len()];
         let mut layout = Layout { sets, set_of: nothing.clone(), offset: nothing, packed, page_words: vec![0] };
         let mut clusters = 0;
@@ -349,7 +393,7 @@ mod native {
     /// vertices have.
     fn write_pages(
         surface: Arc<Surface>,
-        dag: Dag,
+        dag: Arc<Dag>,
         layout: Layout,
         bits: u32,
         pages: &mut [HMeshPage],
@@ -1049,6 +1093,19 @@ mod tests {
                 assert_eq!(bytemuck::cast_slice::<_, u8>(&serial.pages), bytemuck::cast_slice::<_, u8>(&other.pages));
                 assert!(serial == other, "{} with {workers} workers", shape.name);
             }
+        }
+    }
+
+    /// The box comes from the grid. This is what it stands for.
+    #[test]
+    fn the_box_is_the_one_round_every_vertex() {
+        for (shape, mesh) in cooked() {
+            let (surface, faces) = crate::cluster::weld(&shape.mesh, &CookOptions::default(), &SerialJobs).unwrap();
+            let all = || faces.iter().flatten().map(|v| surface.decoded(*v));
+            let (lo, hi) = all().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), at| (lo.min(at), hi.max(at)));
+            let bits = |v: [f32; 3]| v.map(f32::to_bits);
+            assert_eq!(bits(mesh.header.bounds_min), bits(lo.into()), "{}", shape.name);
+            assert_eq!(bits(mesh.header.bounds_max), bits(hi.into()), "{}", shape.name);
         }
     }
 

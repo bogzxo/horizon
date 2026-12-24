@@ -165,8 +165,9 @@ enum Reduced {
 }
 
 /// The surface comes back with the vertices that coarser levels needed besides those of the source.
-pub(crate) fn build(surface: Surface, faces: &[Face], jobs: &dyn Jobs) -> Result<(Arc<Surface>, Dag), CookError> {
+pub(crate) fn build(surface: Surface, faces: Vec<Face>, jobs: &dyn Jobs) -> Result<(Arc<Surface>, Dag), CookError> {
     let surface = Arc::new(surface);
+    let triangles = faces.len();
     let corners = |surface: &Surface, face: &Face| face.map(|v| Vec3::from(surface.places[v as usize]));
     let order = faces.iter().map(|f| middle(corners(&surface, f))).zip(0..).collect();
     let pieces = Arc::new(Pieces::new(order, PIECE, jobs)?);
@@ -174,7 +175,7 @@ pub(crate) fn build(surface: Surface, faces: &[Face], jobs: &dyn Jobs) -> Result
         Source(Share),
         Clusters(Vec<Vec<Face>>),
     }
-    let (shared, own, all) = (surface.clone(), pieces.clone(), Arc::new(faces.to_vec()));
+    let (shared, own, all) = (surface.clone(), pieces.clone(), Arc::new(faces));
     let count = pieces.lists.len();
     let start = collect(jobs, count + count.div_ceil(PIECES_TOGETHER), move |job| {
         let face = |face: u32| all[face as usize];
@@ -207,10 +208,19 @@ pub(crate) fn build(surface: Surface, faces: &[Face], jobs: &dyn Jobs) -> Result
         })
         .collect();
     let shared = surface.clone();
-    let count = clusters.len().div_ceil(CLUSTERS_PER_JOB);
-    let leaves = collect(jobs, count, move |job| {
-        let own = clusters.iter().skip(job * CLUSTERS_PER_JOB).take(CLUSTERS_PER_JOB);
-        own.map(|faces| (make(&shared, faces.clone()), middles(&shared, faces))).collect::<Vec<_>>()
+    let mut left = clusters.into_iter();
+    let shares: Vec<_> = std::iter::from_fn(|| {
+        let share: Vec<Vec<Face>> = left.by_ref().take(CLUSTERS_PER_JOB).collect();
+        (!share.is_empty()).then(|| Mutex::new(share))
+    })
+    .collect();
+    let leaves = collect(jobs, shares.len(), move |job| {
+        let own = std::mem::take(&mut *shares[job].lock().unwrap_or_else(PoisonError::into_inner));
+        let leaf = |faces: Vec<Face>| {
+            let middles = middles(&shared, &faces);
+            (make(&shared, faces), middles)
+        };
+        own.into_iter().map(leaf).collect::<Vec<_>>()
     })?;
     let channels = Arc::new(channels(&surface));
     let mut input = Input { surface, source: Arc::new(source), channels };
@@ -228,7 +238,7 @@ pub(crate) fn build(surface: Surface, faces: &[Face], jobs: &dyn Jobs) -> Result
     while pool.len() > 1 {
         // What a round takes goes by its triangles, and all rounds together have about twice those of the source.
         let left: usize = pool.iter().map(|n| dag.nodes[*n as usize].faces.len()).sum();
-        jobs.reached(0.9 - 0.7 * left as f32 / faces.len() as f32);
+        jobs.reached(0.9 - 0.7 * left as f32 / triangles as f32);
         pool = dag.reduce(&mut input, &mut edges, &pool, round, jobs)?;
         round += 1;
     }
