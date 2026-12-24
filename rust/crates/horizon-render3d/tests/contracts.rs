@@ -269,10 +269,12 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "shadow/passes.rs",
         "trial.rs",
     ];
-    const LOOPS: [&str; 95] = [
+    const LOOPS: [&str; 97] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
+        // From where an edge crosses the row to where the next one does, neither further out than the row.
+        "for (var x = lo.x + skipped; x <= lo.x + last; x++) {",
         // A fixed number of planes, corners, lists and bins, and the bits of a byte.
         "for (var i = 0u; i < 5u; i++) {",
         "for (var i = 0u; i < 8u; i++) {",
@@ -294,6 +296,9 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         // Sixteen pixels for each of the 64 slots of a tile.
         "for (var half = 0u; half < SLOT_WORDS; half++) {",
         "for (var job = index; job < jobs; job += 64u) {",
+        // What didn't fit into the list isn't counted. The other goes over the eight words of the four blocks.
+        "for (var job = index; job < count; job += 64u) {",
+        "for (var other = half; other < 8u; other += SLOT_WORDS) {",
         // The bits of a word. Each round takes one away, which is looked for below.
         "while bits != 0u {",
         "while here != 0u {",
@@ -381,7 +386,6 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         // Down to 1 from there, so it never goes below 0.
         "for (var step = top; step >= 1u; step--) {",
         // Cut to a constant in the lines above.
-        "for (var i = 0u; i < looks; i++) {",
         "for (var i = 0u; i < steps; i++) {",
         "for (var i = 0u; i < MOST_SLOTS / 32u; i++) {",
         "for (var word = 0u; word < AIM_WORDS; word++) {",
