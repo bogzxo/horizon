@@ -210,7 +210,7 @@ fn a_missing_picture_in_the_first_scene_does_not_end_the_game() {
     let root = project("missing");
     fs::create_dir_all(root.join("scripts")).unwrap();
     fs::write(root.join("project.hor"), "project { name: \"Missing\" }").unwrap();
-    let scene = "scene 2d\nentity Tree { Sprite2D look { asset_path: \"art/no_tree.png\" } }\nentity One { Counter counter {} }\n";
+    let scene = "scene 2d\nentity Tree { Sprite2D look { asset: \"art/no_tree.png\" } }\nentity One { Counter counter {} }\n";
     fs::write(root.join("scenes/missing.scene.hor"), scene).unwrap();
     let script = "behaviour Counter {\n    var ticks: int = 0;\n    on fixed_tick(dt) {\n        this.ticks += 1;\n        if this.ticks == 5 { println(\"still here\"); }\n    }\n}\n";
     fs::write(root.join("scripts/Counter.hor"), script).unwrap();

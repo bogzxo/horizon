@@ -174,7 +174,7 @@ fn numbers_are_what_they_are_in_a_script() {
 fn mistakes_are_named_with_their_place() {
     let game = Game::with(&[("hp", Reading::Int(5))]);
     for (part, says) in [
-        ("lable a { }", "2:1: A layout has no part 'lable'. Did you mean 'label'?"),
+        ("labl a { }", "2:1: A layout has no part 'labl'. Did you mean 'label'?"),
         ("label a { txt: \"a\" }", "2:11: 'label' has no property 'txt'. Did you mean 'text'?"),
         ("label a { anchor: \"top\" }", "2:19: Write top without the quotes"),
         ("label a { anchor: topp }", "Did you mean 'top'?"),
