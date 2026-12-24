@@ -11,20 +11,24 @@ fn gives_way(bits: u32) -> bool {
     return (bits & CLUSTER_FADES) != 0u
         || (TRIAL_FADE_NEAR != 0u && (bits & (CLUSTER_NEAR_FADES | CLUSTER_BRICKS)) == (CLUSTER_NEAR_FADES | CLUSTER_BRICKS));
 }
-/// How much of the pixels a level of bricks with this error has already. All of a mesh have the same sphere, and so have the
-/// coarsest triangles that come after them, as the one of their parents.
-fn taken_over(sphere: vec4<f32>, instance: u32, error: f32) -> f32 {
+/// By how much an error in the space of the mesh is more than what is allowed there. A level of bricks and the one after it have
+/// the same sphere, so they ask once.
+fn too_much(sphere: vec4<f32>, instance: u32) -> f32 {
     let ball = sphere_of(instance, sphere);
     let away = length(to_world(instances[instance].world, ball.xyz) - view.camera_pos);
     let nearest = max(away - ball.w * instances[instance].max_scale, view.near);
     let allowed = select(nearest * max(nearest * falloff(instance), 1.0), 1.0, (view.flags & VIEW_ORTHO) != 0u);
-    let over = error * stretch_of(instance) * error_scale(instance) / allowed;
-    return clamp((1.0 + fade() - over) / fade(), 0.0, 1.0);
+    return stretch_of(instance) * error_scale(instance) / allowed;
+}
+/// How much of the pixels a level of bricks with this error has already, `each` from `too_much`. All of a mesh have the same
+/// sphere, and so have the coarsest triangles that come after them, as the one of their parents.
+fn taken_over(each: f32, error: f32) -> f32 {
+    return clamp((1.0 + fade() - error * each) / fade(), 0.0, 1.0);
 }
 /// How much of its pixels a cluster of triangles still leaves to the bricks it comes after.
 fn left_to_bricks(cluster: u32, instance: u32) -> f32 {
     if TRIAL_FADE_NEAR == 0u || fade() <= 0.0 || (headers[cluster].layout_bits & CLUSTER_NEAR_FADES) == 0u { return 0.0; }
-    return taken_over(headers[cluster].parent_sphere, instance, headers[cluster].parent_error);
+    return taken_over(too_much(headers[cluster].parent_sphere, instance), headers[cluster].parent_error);
 }
 /// A number from 0 to 1 for each pixel, spread so that a few pixels next to each other have all kinds. It stays the same
 /// from frame to frame, or a camera that stands still would see the mixture boil.
