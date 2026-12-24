@@ -1,5 +1,5 @@
-// tile_bits.wgsl: cs_tile_bits writes what cs_shadow_bits of one_read.wgsl writes, and works on 8 x 8 pixels together. For
-// `tile_list` in trial.rs. Goes after one_read.wgsl, whose bindings and reads it uses.
+// tile_bits.wgsl: cs_tile_bits writes what cs_shadow_bits writes, and works on 8 x 8 pixels together. For
+// `tile_list` in trial.rs. Goes after shadow_bits.wgsl, whose bindings and reads it uses.
 //
 // A froxel is 160 pixels wide and reaches far into the picture, so half of its lamps give a pixel nothing. Here the pixels of a
 // tile find the box around their places and that around their normals, and share the lamps out among them to see which of them
@@ -51,7 +51,7 @@ var<workgroup> twice: array<atomic<u32>, 2>;
 var<workgroup> some_lit: array<atomic<u32>, 2>;
 var<workgroup> some_dark: array<atomic<u32>, 2>;
 /// The word and the bit of a slot, and a pixel's two words with nothing but that.
-fn has_slot(slot: u32) -> bool { return slot < ONE_READ_SUN || (TRIAL_MORE_SLOTS != 0u && slot >= LAMP_MORE); }
+fn has_slot(slot: u32) -> bool { return slot < LAMP_SUN || (TRIAL_MORE_SLOTS != 0u && slot >= LAMP_MORE); }
 fn word_of(slot: u32) -> u32 { return select(0u, 1u, TRIAL_MORE_SLOTS != 0u && slot >= LAMP_MORE); }
 fn bit_of(slot: u32) -> u32 { return 1u << (slot & 31u); }
 fn bits_of(slot: u32) -> vec2<u32> { return select(vec2<u32>(bit_of(slot), 0u), vec2<u32>(0u, bit_of(slot)), word_of(slot) != 0u); }
@@ -275,7 +275,7 @@ fn cs_tile_bits(
         if least < TRIAL_TILE_AWAY + 1.0e-3 {
             var sun_places = SUN_TILE;
             let place = (pixel.x & 3u) | ((pixel.y & 3u) << 2u);
-            bits.x = sun_reads(mine.position, mine.normal, sun, environment.sun_cos_radius, sun_places[place]) << ONE_READ_SUN;
+            bits.x = sun_reads(mine.position, mine.normal, sun, environment.sun_cos_radius, sun_places[place]) << LAMP_SUN;
         }
     }
     if words != 0u {

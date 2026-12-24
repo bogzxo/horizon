@@ -2303,7 +2303,7 @@ fn time_of_shadow_pages() {
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn what_lies_on_a_table_has_a_shadow() {
-    use crate::trial::{NEAR_THINGS, ONE_READ, SOFT_LAMPS};
+    use crate::trial::NEAR_THINGS;
     crate::raster::hardware::rig::Rig::each(module_path!(), "what_lies_on_a_table_has_a_shadow", |rig| {
         const SIZE: [u32; 2] = [1600, 900];
         let mut world = yard(SIZE, [8192, 8192]);
@@ -2324,9 +2324,8 @@ fn what_lies_on_a_table_has_a_shadow() {
         stage.world.environment = world.environment;
         let scene = Rays::new(&world);
         let mut found = vec![];
-        // With soft edges, and with one read for each lamp.
-        for (one_read, (turn, slant)) in [0.0, 1.0].into_iter().flat_map(|way| [(way, (200.0f32, 51.0f32)), (way, (290.0, 55.0))]) {
-            (ONE_READ.set(one_read), NEAR_THINGS.set(one_read), SOFT_LAMPS.set(2.0));
+        NEAR_THINGS.set(1.0);
+        for (turn, slant) in [(200.0f32, 51.0f32), (290.0, 55.0)] {
             stage.passes.light = crate::light::Light::new(&rig.gpu);
             let ((sine, cosine), (away, up)) = (turn.to_radians().sin_cos(), slant.to_radians().sin_cos());
             let at = Vec3::new(away * cosine, up, away * sine) * 3.4;
@@ -2360,11 +2359,11 @@ fn what_lies_on_a_table_has_a_shadow() {
                 counts[3] += usize::from(right == 32 && !lit);
             }
             let [dark, missed, bright, wrong] = counts;
-            let which = format!("{}, lamp at {turn} degrees, one_read {one_read}", rig.name);
+            let which = format!("{}, lamp at {turn} degrees", rig.name);
             println!("{which}: {missed} of {dark} dark points are lit, {wrong} of {bright} lit ones dark");
             found.push(counts);
         }
-        [&ONE_READ, &NEAR_THINGS, &SOFT_LAMPS].into_iter().for_each(|switch| switch.set(switch.usual));
+        NEAR_THINGS.set(NEAR_THINGS.usual);
         // With the maps alone all of the dark points are lit. A simulation with exact maps leaves a tenth of them, at the edges.
         assert!(found.iter().all(|[dark, missed, ..]| *dark > 1_000 && missed * 4 < *dark), "{}: {found:?}", rig.name);
         assert!(found.iter().all(|[.., bright, wrong]| wrong * 50 < *bright), "{}: {found:?}", rig.name);

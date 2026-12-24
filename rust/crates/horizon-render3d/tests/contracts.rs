@@ -269,7 +269,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "shadow/passes.rs",
         "trial.rs",
     ];
-    const LOOPS: [&str; 95] = [
+    const LOOPS: [&str; 93] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -304,9 +304,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = 0u; i < 4u; i++) {",
         "for (var i = 0u; i < 16u; i++) {",
         "for (var round = 0u; round < 2u; round++) {",
-        "for (var round = 0u; round < TRIAL_SOFT_LAMPS; round++) {",
         "for (var i = 0u; i < SAMPLES; i++) {",
-        "for (var i = 0u; i < LAMP_READS; i++) {",
         "for (var attempt = 1u; attempt < 6u; attempt++) {",
         "for (var i = 0u; i < 8u && least > 0.0; i++) {",
         "for (var corner = 0u; corner < 4u; corner++) {",
@@ -376,7 +374,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = 0u; i < PRIORITIES; i++) {",
         "for (var i = 0u; i < BUCKETS; i++) {",
         "for (var i = 0u; i < RANKS; i++) {",
-        "for (var i = 0u; i < ONE_READ_SUN_BITS; i++) {",
+        "for (var i = 0u; i < SUN_BITS; i++) {",
         "for (var top = 1u; top <= 9u; top++) {",
         // Down to 1 from there, so it never goes below 0.
         "for (var step = top; step >= 1u; step--) {",
