@@ -27,6 +27,13 @@ pub(crate) fn shows(window: &Window, view: usize) -> bool {
     matches!(handle, Ok(RawWindowHandle::AppKit(handle)) if handle.ns_view.addr().get() == view)
 }
 
+/// Where the pointer is over the window, in its pixels. `winit` is silent about it while files are dragged there.
+pub(crate) fn pointer(window: &Window) -> Option<winit::dpi::PhysicalPosition<f64>> {
+    let native = native(window)?;
+    let at = native.contentView()?.convertPoint_fromView(native.mouseLocationOutsideOfEventStream(), None);
+    Some(winit::dpi::LogicalPosition::new(at.x, at.y).to_physical(window.scale_factor()))
+}
+
 /// The phase of the scroll that is being handled, as the system says it. `winit` calls the glide after the fingers
 /// are up a touch like the one before it. None when the event on its way is another one.
 pub(crate) fn scroll_phase() -> Option<ScrollPhase> {
