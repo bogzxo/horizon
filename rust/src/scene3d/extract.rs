@@ -332,6 +332,12 @@ impl Extractor3D {
         self.was_drawn() && self.link.is_whole() && !self.is_loading()
     }
 
+    /// Says that something is missing in the last picture that only the next one has, as grass that has just grown.
+    /// [`is_whole`](Self::is_whole) counts anew from there.
+    pub(crate) fn lacks_some(&self) {
+        self.link.drew(true);
+    }
+
     /// How many pages of geometry the renderer holds, and how many the last picture lacked.
     pub fn pages(&self) -> [u32; 2] {
         self.link.pages()

@@ -136,7 +136,7 @@ impl Link {
     pub(super) fn pages(&self) -> [u32; 2] {
         self.pages.each_ref().map(|pages| pages.load(Ordering::Acquire))
     }
-    fn drew(&self, lacks: bool) {
+    pub(super) fn drew(&self, lacks: bool) {
         let before = self.whole.load(Ordering::Acquire);
         self.whole.store(if lacks { 0 } else { before.saturating_add(1) }, Ordering::Release);
     }

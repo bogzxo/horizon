@@ -2349,7 +2349,8 @@ impl GameEngine {
         let pipeline = self.resources.get::<crate::scene3d::Pipeline3D>().cloned().unwrap_or_default();
         let layer = &mut self.scenes.layers[i];
         layer.scene3d.set_library(self.resources.get::<crate::scene3d::Meshes3D>());
-        if self.resources.contains::<crate::scene3d::StartWithRenderer3D>() {
+        let starts = self.resources.contains::<crate::scene3d::StartWithRenderer3D>();
+        if starts {
             layer.scene3d.wait_for_renderer(true);
         }
         #[cfg(feature = "scripting")]
@@ -2382,10 +2383,18 @@ impl GameEngine {
         ) {
             layer.sounds3d.update(&mut layer.world, layer.scene3d.sounds(), ears, mixer, self.runtime);
         }
+        if starts && !layer.scene3d.grass().is_empty() {
+            // Physics rests until the game goes on, and without it no field has a ground.
+            if let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>() {
+                meshes.provide_collisions(&mut layer.world);
+            }
+            crate::components3d::Grass3D::find_ground(&mut layer.world);
+        }
         // The next frame shows what has grown.
         let grows = crate::components3d::Grass3D::grow(&mut layer.world, layer.scene3d.grass())
             || layer.world.resources.get::<crate::components3d::Grass3D>().is_some_and(|grass| grass.is_growing());
         if grows {
+            layer.scene3d.lacks_some();
             self.scenes.commands.request_redraw_after(Duration::ZERO);
         }
         if layer.scene3d.is_loading() {

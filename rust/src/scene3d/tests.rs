@@ -805,6 +805,41 @@ fn a_tree_is_drawn_in_parts_near_by() {
     assert!(frame.instances.iter().all(|i| i.flags & INSTANCE_VISIBLE == 0));
 }
 
+/// A floor with grass on it.
+struct Lawn;
+
+impl Scene for Lawn {
+    fn on_shown(&mut self, ctx: &mut SceneContext<'_>) {
+        let camera = place(ctx.world, Vec3::new(0.0, 1.0, 5.0));
+        ctx.world.add(camera, Camera3D::default());
+        let floor = place(ctx.world, Vec3::ZERO);
+        ctx.world.add(floor, PrototypeBlock3D { size: Vec3::new(8.0, 1.0, 8.0), ..Default::default() });
+        let grass = place(ctx.world, Vec3::ZERO);
+        ctx.world.add(grass, GrassField3D { size: Vec3::splat(100.0), spacing: 0.25, ..Default::default() });
+    }
+    fn draw(&mut self, _: &mut SceneContext<'_>, _: &mut Frame) {}
+}
+
+#[test]
+fn grass_has_grown_before_a_game_that_starts_with_its_renderer_goes_on() {
+    let mut engine = GameEngine::new(EngineConfig::default());
+    engine.resources.insert(Meshes3D::shared(Arc::new(Mutex::new(Shelf::default()))));
+    engine.resources.insert(StartWithRenderer3D::default());
+    engine.resize([800, 600], 1.0);
+    engine.start(Lawn);
+    let mut had_grass = |_| {
+        let frame = engine.tick(1.0 / 60.0);
+        let world = frame.world3d.as_ref().unwrap();
+        let grown = !world.grass.is_empty();
+        // However often the picture without grass was drawn, it doesn't count as whole.
+        assert!(!world.link.is_whole());
+        world.link.drew(false);
+        grown
+    };
+    assert!((0..60).position(&mut had_grass).is_some_and(|frames| frames > 10));
+    assert_eq!(engine.total_time, 0.0);
+}
+
 #[test]
 fn a_game_that_starts_with_its_renderer_is_held_until_the_time_is_up_without_one() {
     let mut engine = engine_with(Hall { in_3d: true });
