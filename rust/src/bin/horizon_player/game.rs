@@ -568,7 +568,13 @@ impl Player {
             Ok(opened) => opened,
             Err(error) => return complain(&format!("{} can't be shown, the game stays where it is: {error}", change.path)),
         };
-        let fade = Some(change.fade.unwrap_or(FADE)).filter(|&seconds| seconds > 0.0 && seconds.is_finite());
+        let seconds = change.fade.unwrap_or(FADE);
+        let transition = if seconds > 0.0 && seconds.is_finite() {
+            Some(SceneTransition::fade(seconds))
+        } else {
+            // At once, and the last picture stays until there is one of the new scene.
+            self.way.hears.then(|| SceneTransition::crossfade(0.0))
+        };
         let has_mouse = self.has_mouse;
         let binder = InputBinder::new(self.way.actions.clone());
         let player = Self {
@@ -596,7 +602,7 @@ impl Player {
         };
         let config = player.way.config.clone();
         let scene = Scene2D::new(player, &config).with_render_extraction();
-        ctx.commands.replace(scene, fade.map(SceneTransition::fade));
+        ctx.commands.replace(scene, transition);
         self.way.replaced = true;
     }
 }

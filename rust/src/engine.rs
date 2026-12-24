@@ -1147,6 +1147,10 @@ impl Layer {
 pub struct SceneManager {
     layers: Vec<Layer>,
     persistent: HashMap<TypeId, Layer>,
+    /// Whether the program lets a scene wait for its first 3D picture, see
+    /// [`StartWithRenderer3D`](crate::scene3d::StartWithRenderer3D).
+    #[cfg(feature = "nanite")]
+    starts_with_3d: bool,
     fade: Option<Fade>,
     /// The scene [`SceneCommands::preload`] set up ahead.
     preloaded: Option<Layer>,
@@ -1855,6 +1859,11 @@ impl GameEngine {
             }
         }
         self.scenes.generation += 1;
+        // The next scene waits for its picture as the first one did.
+        #[cfg(feature = "nanite")]
+        if self.scenes.starts_with_3d {
+            self.resources.insert(crate::scene3d::StartWithRenderer3D::default());
+        }
         self.physics.reset();
         // Before the scene initializes, so it finds the mixer and listener in its world.
         crate::sound::sync_scene_audio(self);
@@ -1939,13 +1948,15 @@ impl GameEngine {
     }
     /// After the scenes were drawn: the old scene's last frame is out, or the new one
     /// has been drawn whole and the cover can come off.
-    fn after_draw(&mut self, dt: f32) {
+    fn after_draw(&mut self, dt: f32, waits: bool) {
         let unfinished = std::mem::take(&mut self.scenes.commands.unfinished);
         let Some(fade) = &mut self.scenes.fade else {
             return;
         };
         match fade.step {
             Step::LastFrame => fade.step = Step::Swap,
+            // Its first 3D picture isn't there yet, and that has a limit of its own.
+            Step::Holding if waits => {}
             Step::Holding => {
                 if unfinished {
                     fade.elapsed += dt;
@@ -2231,11 +2242,14 @@ impl GameEngine {
         });
         #[cfg(feature = "nanite")]
         if waits {
-            let progress = crate::loading::ScreenProgress { fraction: 0.0, indeterminate: true };
-            crate::loading::screen::draw_bar(&mut frame.ui_canvas, frame.viewport, progress, self.runtime);
             self.scenes.commands.request_redraw_after(Duration::from_millis(16));
         }
-        self.after_draw(dt);
+        #[cfg(feature = "nanite")]
+        if waits && self.waits_noticeably() {
+            let progress = crate::loading::ScreenProgress { fraction: 0.0, indeterminate: true };
+            crate::loading::screen::draw_bar(&mut frame.ui_canvas, frame.viewport, progress, self.runtime);
+        }
+        self.after_draw(dt, waits);
         if let Some(after) = frame.wake_after {
             self.scenes
                 .commands
@@ -2303,9 +2317,18 @@ impl GameEngine {
         start.held += elapsed;
         if drawn || start.held > StartWithRenderer3D::LONGEST {
             self.resources.remove::<StartWithRenderer3D>();
+            self.scenes.starts_with_3d = true;
             return false;
         }
         true
+    }
+
+    /// Going to another scene is mostly over before a bar would mean anything.
+    #[cfg(feature = "nanite")]
+    fn waits_noticeably(&self) -> bool {
+        const NOTICED: f32 = 0.3;
+        let held = self.resources.get::<crate::scene3d::StartWithRenderer3D>().map_or(0.0, |start| start.held);
+        self.scenes.fade.is_none() || held > NOTICED
     }
 
     #[cfg(feature = "nanite")]
