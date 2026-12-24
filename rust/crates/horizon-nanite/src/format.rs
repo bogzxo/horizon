@@ -30,7 +30,7 @@ use crate::gpu::{
     BVH_LEAF, CLUSTER_BRICKS, GpuBvhNode, GpuClusterHeader, HMeshHeader, HMeshPage, MAX_TRIANGLES, MAX_VERTICES, NONE,
     PAGE_BYTES,
 };
-use crate::gpu::{CLUSTER_BONES, CLUSTER_COLORS, CLUSTER_SWAYS};
+use crate::gpu::{CLUSTER_BONES, CLUSTER_COLORS, CLUSTER_ONE_SLOT, CLUSTER_SWAYS, PLACE_SHIFT};
 use crate::mesh3d::RasterClass;
 use crate::mesh3d::rig::Rig;
 use crate::page::is_root;
@@ -429,6 +429,10 @@ fn check_clusters(clusters: &[GpuClusterHeader], pages: &[HMeshPage], page_paren
             {
                 return wrong("has a layout this version does not know");
             }
+            let place_bits = c.layout_bits >> PLACE_SHIFT;
+            if place_bits != 0 && c.layout_bits & CLUSTER_BRICKS != 0 || place_bits == 0 && c.layout_bits & CLUSTER_ONE_SLOT != 0 {
+                return wrong("has a layout this version does not know");
+            }
             let bricks = usize::from(vertices) / 4;
             let whole = usize::from(vertices) == bricks * 4 && usize::from(triangles) == bricks * BRICK_TRIANGLES;
             if c.layout_bits & CLUSTER_BRICKS != 0 && !whole {
@@ -500,6 +504,9 @@ fn check_bvh(bvh: &[GpuBvhNode], clusters: usize) -> Result<(), HMeshError> {
 /// The indices inside a cluster. The header has been checked already.
 fn check_payload(words: &[u32], header: &GpuClusterHeader, slots: u32) -> Result<(), &'static str> {
     let cluster = ClusterReader::new(words, header).ok_or("runs past the end of its page")?;
+    if !cluster.has_places() {
+        return Err("has a vertex that is off its mesh's grid");
+    }
     let bones = bones_of(header.layout_bits);
     let wrong = |vertex| cluster.influence(vertex).is_some_and(|i| i.bones.iter().any(|b| u32::from(*b) >= bones));
     if (0..cluster.vertex_count()).any(wrong) {
@@ -511,6 +518,15 @@ fn check_payload(words: &[u32], header: &GpuClusterHeader, slots: u32) -> Result
         }
         if u32::from(triangle.material_slot) >= slots {
             return Err("has a triangle with a material slot that is not there");
+        }
+    }
+    if header.layout_bits & CLUSTER_BRICKS != 0 {
+        let end = words_of(header);
+        let bricks = words.get(end - cluster.triangle_count() / BRICK_TRIANGLES * 4..end).unwrap_or_default();
+        let is_there = |brick: &[u32; 4]| (0..4).all(|at| brick[3] >> (16 + at * 4) & 15 < slots);
+        let limit = |at: usize| u32::from(cluster.triangle(at * BRICK_TRIANGLES).material_slot) < 16;
+        if (0..).zip(bricks.as_chunks::<4>().0).any(|(at, brick)| limit(at) && !is_there(brick)) {
+            return Err("has a brick with a material slot that is not there");
         }
     }
     Ok(())

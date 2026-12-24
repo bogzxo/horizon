@@ -507,7 +507,7 @@ impl Extractor3D {
         let mut environment = GpuEnvironment::default();
         let mut look = None;
         let changes = world.changes_since(&mut self.visits.seen);
-        let changes = changes.filter(|_| !std::mem::take(&mut self.visits.all));
+        let changes = changes.filter(|_| !std::mem::take(&mut self.visits.all) && !horizon_render3d::trial::WHOLE_WALK.on());
         self.visits.all = false;
         let walk = Walk { world, alpha: interpolation, fresh: cut, drawn, all: changes.is_none() };
         self.visits.start(walk.all);

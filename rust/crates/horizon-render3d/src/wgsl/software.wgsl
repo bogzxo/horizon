@@ -151,10 +151,11 @@ fn cs_software(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocatio
     let farthest = min(pa.z, min(pb.z, pc.z));
     let slope = divide(vec2<f32>(pb.z - pa.z, pc.z - pa.z), f32(max(area, 1)));
     let payload = ((visible + 1u) << 7u) | local;
+    let left = left_to_bricks(item.cluster, item.instance);
     for (var y = lo.y; y <= hi.y; y++) {
         var inside = row;
         for (var x = lo.x; x <= hi.x; x++) {
-            if (inside.x | inside.y | inside.z) >= 0 {
+            if (inside.x | inside.y | inside.z) >= 0 && (left <= 0.0 || turn_of(vec2<i32>(x, y)) >= left) {
                 let from_edge = inside - margin;
                 let steps = exact(vec4<f32>(vec2<f32>(from_edge.yz) * slope, 0.0, 0.0));
                 var depth = clamp(pa.z + (steps.x + steps.y), farthest, nearest);

@@ -9,6 +9,12 @@
 @group(2) @binding(2) var<storage, read_write> class_tiles: array<atomic<u32>>;
 const CLASSES = 16u;
 const TILE_ROW = 64u;
+/// Whether tiles in which nothing standard has bricks, wind, bones, colours at its vertices or a material from three sides
+/// go to a list and a shorter shader of their own, see trial.rs.
+const TRIAL_PLAIN_TILES = 0u;
+const PLAIN_TILES = 8u;
+/// In `tile_classes`, a standard pixel that has one of these.
+const NOT_PLAIN = 0x10000u;
 var<workgroup> tile_classes: atomic<u32>;
 
 @compute @workgroup_size(8, 8)
@@ -18,13 +24,32 @@ fn cs_classify(@builtin(workgroup_id) tile: vec3<u32>, @builtin(global_invocatio
         let v = textureLoad(visibility, id.xy, 0).xy;
         if v.x != 0u {
             let item = visible_clusters[v.x - 1u];
-            let slot = triangle(item.cluster, cluster_data(item.cluster), v.y).material_slot;
-            let material = instance_materials[instances[item.instance].material_base + slot];
-            atomicOr(&tile_classes, 1u << (materials[material].shader_class & 15u));
+            let data = cluster_data(item.cluster);
+            let own = triangle(item.cluster, data, v.y);
+            let base = instances[item.instance].material_base;
+            let material = instance_materials[base + own.material_slot];
+            let shader = materials[material].shader_class & 15u;
+            var bits = 1u << shader;
+            if TRIAL_PLAIN_TILES != 0u && shader == 0u {
+                let has = headers[item.cluster].layout_bits;
+                let plain = (has & (CLUSTER_BRICKS | CLUSTER_SWAYS | CLUSTER_BONES)) == 0u && (has & 255u) == 2u
+                    && (materials[material].flags & 2u) == 0u;                          // MATERIAL_TRIPLANAR
+                bits |= select(NOT_PLAIN, 0u, plain);
+            }
+            if has_bricks(item.cluster) {
+                // Which of them the pixel shows is found out where it is shaded.
+                let look = brick_look(item.cluster, data, own.vertices.x);
+                for (var i = 0u; i < 4u; i++) {
+                    bits |= 1u << (materials[instance_materials[base + slot_in(look, i, own.material_slot)]].shader_class & 15u);
+                }
+            }
+            atomicOr(&tile_classes, bits);
         }
     }
     workgroupBarrier();
-    if local < CLASSES && ((atomicLoad(&tile_classes) >> local) & 1u) != 0u {
+    var classes = atomicLoad(&tile_classes);
+    if TRIAL_PLAIN_TILES != 0u && (classes & (NOT_PLAIN | 1u)) == 1u { classes ^= 1u | (1u << PLAIN_TILES); }
+    if local < CLASSES && ((classes >> local) & 1u) != 0u {
         let capacity = (arrayLength(&class_tiles) - CLASSES * 4u) / CLASSES;
         let at = atomicAdd(&class_tiles[local * 4u + 3u], 1u);
         if at % TILE_ROW == 0u { atomicAdd(&class_tiles[local * 4u + 1u], 1u); }

@@ -89,7 +89,7 @@ pub fn one_level(clusters: &[Vec<Triangle>], group: usize, fan: usize, masked: b
         }
         let page_left = PAGE_WORDS as usize - words.len() % PAGE_WORDS as usize;
         let start = words.len();
-        write_cluster(lo.into(), STEP, &vertices, &faces, false, &[], &mut words);
+        write_cluster(lo.into(), STEP, &vertices, &faces, vertex_layout(false, false), &[], &mut words);
         if words.len() - start > page_left {
             // Doesn't fit any more, so it starts the next page.
             let cluster = words.split_off(start);

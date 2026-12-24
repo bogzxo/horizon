@@ -167,6 +167,7 @@ fn cs_slots(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocat
             pages[page] = 0u;
         }
         if (is & SLOT_FRESH) != 0u { is &= ~SLOT_KEPT; }
+        if (is & SLOT_STALE) != 0u && (shadows.flags & FLAG_HIDES) != 0u { pages[hides_at(id.x)] = 0u; }
         slot.state = (slot.state & 0xffff0000u) | is;
     }
     let bucket = bucket_of(slot);
@@ -274,6 +275,7 @@ fn cs_assign(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invoca
     let slot = slots[at];
     if bucket_in(slot.state) >= 8u && priority_in(slot) <= (page >> 20u) { return; }
     if slot.page != 0u { pages[slot.page - 1u] = 0u; }
+    if (shadows.flags & FLAG_HIDES) != 0u { pages[hides_at(at)] = 0u; }
     slots[at] = Slot((page & 0xfffffu) + 1u, shadows.frame, (page >> 20u) | (shadows.frame << 20u), SLOT_STALE | SLOT_FRESH);
     atomicStore(&state[S_WORK + at * 2u], 0u);
     atomicStore(&state[S_WORK + at * 2u + 1u], 0u);

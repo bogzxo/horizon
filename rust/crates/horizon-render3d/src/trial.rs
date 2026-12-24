@@ -105,12 +105,126 @@ pub static LAMP_CONTACT: Switch = Switch::new(
     1.0,
     "TRIAL_LAMP_CONTACT",
 );
+pub static TILE_LAMPS: Switch = Switch::new(
+    "tile_lamps",
+    "Lamps that lighting goes over. 0 all that reach a froxel, 160 pixels wide, 1 those whose light can arrive in 8 x 8 pixels",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_TILE_LAMPS",
+);
+pub static SHARED_LAMPS: Switch = Switch::new(
+    "shared_lamps",
+    "1 lets two neighbouring pixels share the shadows of the lamps with less than a tenth of the light. 0 each asks for all",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_SHARED_LAMPS",
+);
+pub static LEAF_LIGHT: Switch = Switch::new(
+    "leaf_light",
+    "Shadow on the far side of a leaf that light comes through. 0 up to 25 reads, 1 up to 7",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_LEAF_LIGHT",
+);
+pub static LIGHT_KINDS: Switch = Switch::new(
+    "light_kinds",
+    "1 sorts the picture into tiles without lamps, without edges of shadows, without leaves and coats, and lights each kind by a shorter shader. Best with tile_lamps",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
+pub static PLAIN_TILES: Switch = Switch::new(
+    "plain_tiles",
+    "1 fills the surfaces of tiles without bricks, wind, bones, painted vertices and materials from three sides by a shorter shader",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_PLAIN_TILES",
+);
+pub static GTAO_ONCE: Switch = Switch::new(
+    "gtao_once",
+    "Soft shading. 1 reads the normals of the half-size texels from one image that its first pass leaves, 0 finds them anew each time",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_GTAO_ONCE",
+);
+pub static GTAO_OPEN: Switch = Switch::new(
+    "gtao_open",
+    "Soft shading. 1 looks only half as far around where nothing closes off a whole tile of 16 x 16 pixels, 0 looks everywhere",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_GTAO_OPEN",
+);
+pub static ROUGH_HALF: Switch = Switch::new(
+    "rough_half",
+    "Reflections. 1 lets every other pixel of a surface that isn't smooth take what those beside it have found, 0 each pixel asks",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_ROUGH_HALF",
+);
+pub static NEAR_MARKS: Switch = Switch::new(
+    "near_marks",
+    "In a frame in which a lamp moves, 0 all pixels say which pages of shadow they want, 1 only those the lamp can reach do",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
+pub static MOVING_COARSER: Switch =
+    Switch::new("moving_coarser", "Levels that the shadow of a lamp is drawn coarser while it moves", [0.0, 2.0, 1.0], 0.0, "");
+pub static HIDDEN_CASTERS: Switch = Switch::new(
+    "hidden_casters",
+    "Pages of shadow. 1 leaves out what lies behind something else as the light sees it, by the next coarser page, 0 draws all",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
+pub static FRAMES_AHEAD: Switch = Switch::new(
+    "frames_ahead",
+    "Frames that wait for the display at most. 1 begins to record one when the last is shown, 2 while the card still draws it, for a frame more of delay",
+    [1.0, 3.0, 1.0],
+    1.0,
+    "",
+);
+pub static WHOLE_WALK: Switch = Switch::new(
+    "whole_walk",
+    "1 looks at everything in the world in every frame, as it was before frames only looked at what has changed",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
+pub static PACKED_MESHES: Switch = Switch::new(
+    "packed_meshes",
+    "From the next cook on. 1 gives meshes about a fifth less data, for more work at each vertex. Each way has files of its own",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
+pub static MIXED_BRICKS: Switch = Switch::new(
+    "mixed_bricks",
+    "From the next cook on. 1 lets each cell of a far plant have its own material, 0 one material for 64 cells",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
+pub static SMALL_PAGES: Switch = Switch::new(
+    "small_pages",
+    "From the next start on. 1 lets pages of geometry that are less than half full share a place in memory, 0 each has its own",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
 pub static FADE: Switch = Switch::new(
     "fade",
     "Far plants go over from one level of detail to the next while its error grows by this part. 0 changes at once",
     [0.0, 0.5, 0.05],
     0.25,
     "",
+);
+pub static FADE_NEAR: Switch = Switch::new(
+    "fade_near",
+    "With fade, plants also go over from bricks to triangles bit by bit. 0 changes at once",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_FADE_NEAR",
 );
 pub static FOLLOW: Switch = Switch::new(
     "follow",
@@ -154,7 +268,7 @@ pub(crate) fn our_module(device: &wgpu::Device, shader: wgpu::ShaderModuleDescri
 }
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 19] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &FADE, &FOLLOW, &WIND_STRENGTH,
+pub static ALL: [&Switch; 36] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &TILE_LAMPS, &SHARED_LAMPS, &LEAF_LIGHT, &LIGHT_KINDS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FRAMES_AHEAD, &WHOLE_WALK, &PACKED_MESHES, &MIXED_BRICKS, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &WIND_STRENGTH,
     &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &COUNTED];
 
 /// Goes up with each change after which shaders have to be compiled again.

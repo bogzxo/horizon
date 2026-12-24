@@ -32,6 +32,10 @@ const LIGHT_BASE = 69632u;            // in `pages`, `SHADOW_LIGHT_BASE` of shad
 const ANSWERS = 70657u;               // in `pages`, `SHADOW_ANSWERS` of shadow.wgsl
 const SWAY_TABLE = 95233u;            // in `pages`, `SHADOW_SWAYS` of shadow.wgsl
 const SWAY_FIELDS = 100864u;           // in `pages`, `SHADOW_FIELDS` of shadow.wgsl
+/// Behind the fields, with FLAG_HIDES: for each slot the page + 1 for which the rest holds, or 0, and then the farthest depth
+/// in each of 16 x 16 cells.
+const HIDE_CELLS = 16u; const HIDE_WORDS = 257u;
+fn hides_at(slot: u32) -> u32 { return SWAY_FIELDS + 512u * shadows.plants + slot * HIDE_WORDS; }
 @group(3) @binding(21) var<storage, read_write> pairs: array<u32>;
 @group(3) @binding(22) var<storage, read_write> boxes: array<CasterBox>;
 @group(3) @binding(23) var<storage, read_write> casters: array<Caster>;
@@ -161,4 +165,4 @@ const A_TOUCH = 0u; const A_INSTANCES = 1u; const A_CLUSTERS = 2u; const A_EXPAN
 const A_TRIANGLES = 4u; const A_GROUPS = 5u; const A_CLEAR = 6u;
 const A_DRAWS = 7u;                   // the first two bins, then the lists of triangles
 const A_UNDER_DRAWS = 13u;            // the same under the movers
-const A_SWAYS = 19u;
+const A_SWAYS = 19u; const A_HIDES = 20u;

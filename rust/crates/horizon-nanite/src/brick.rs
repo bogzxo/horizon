@@ -14,6 +14,9 @@
 //! surface in the brick, each standing for a quarter of its area, and shading takes one of the four for each cell. A mean
 //! would not do: leaves that face every way reflect about as much from all sides, while their mean normal makes one
 //! side of a crown bright and the other dark.
+//!
+//! Each of the four can also have a material of its own. With one material for a brick, bark and needles lie in spots of
+//! four cells beside each other, and a crown looks browner than its source.
 #![cfg(not(target_arch = "wasm32"))]
 
 use std::collections::{BTreeMap, HashMap};
@@ -26,7 +29,7 @@ use crate::bvh::{self, Item, enclose_boxes};
 use crate::cluster::morton;
 use crate::dag::enclose;
 use crate::format::parents_of;
-use crate::gpu::{CLUSTER_BRICKS, CLUSTER_FADES, GpuBvhChild, GpuClusterHeader, HMeshPage, NONE, PAGE_WORDS, bvh_leaf};
+use crate::gpu::{CLUSTER_BRICKS, CLUSTER_FADES, CLUSTER_NEAR_FADES, GpuBvhChild, GpuClusterHeader, HMeshPage, NONE, PAGE_WORDS, bvh_leaf};
 pub use crate::payload::BRICK_TRIANGLES;
 use crate::payload::{GRID_MAX, PayloadTriangle, PayloadVertex, brick_cluster_words, vertex_layout, write_cluster};
 use crate::{CookError, NaniteMesh, ROOT_ERROR};
@@ -112,8 +115,10 @@ struct Brick {
     at: IVec3,
     cells: u64,
     sum: Sum,
+    /// Most of `look_slots`.
     slot: u8,
     looks: [Look; LOOKS],
+    look_slots: [u8; LOOKS],
     /// UV a metre.
     density: f32,
 }
@@ -124,7 +129,9 @@ struct Level {
 }
 
 /// Raise it when other bricks are made of the same mesh, so that caches make theirs anew.
-pub const BRICK_VERSION: u32 = 9;
+pub const BRICK_VERSION: u32 = 10;
+/// Slots from this one on don't fit beside others in a brick, so it has a single one then.
+const MIXED_SLOTS: u8 = 16;
 
 /// Says whether a material slot covers a place of its UV, or has a hole there.
 pub type Covers<'a> = &'a dyn Fn(u8, Vec2) -> bool;
@@ -352,6 +359,8 @@ struct Source<'a> {
     parts: Parts,
     /// `None` without leaves.
     outline: Option<Outline>,
+    /// A brick can have more than one material.
+    mixed: bool,
 }
 
 impl<'a> Source<'a> {
@@ -359,7 +368,7 @@ impl<'a> Source<'a> {
         let solid = solid(mesh, covers);
         let parts = Parts::of(mesh, &solid);
         let outline = Outline::of(mesh, &parts, covers);
-        Self { mesh, covers, solid, parts, outline }
+        Self { mesh, covers, solid, parts, outline, mixed: false }
     }
 }
 
@@ -468,11 +477,11 @@ impl Picture {
 
 /// Puts bricks in place of the coarse levels of `cooked`, which was made from `mesh`. A mesh for which triangles stay
 /// cheaper at every distance comes back as it was, and so does one with bones, which cells don't follow.
-pub fn far(mesh: &TriMesh, cooked: NaniteMesh, covers: Covers) -> Result<NaniteMesh, CookError> {
+pub fn far(mesh: &TriMesh, cooked: NaniteMesh, covers: Covers, mixed: bool) -> Result<NaniteMesh, CookError> {
     if cooked.rig.is_some() {
         return Ok(cooked);
     }
-    let levels = levels(mesh, &cooked, covers);
+    let levels = levels(&Source { mixed, ..Source::of(mesh, covers) }, &cooked);
     let Some(finest) = levels.last().map(|l| l.cell) else {
         return Ok(cooked);
     };
@@ -480,11 +489,10 @@ pub fn far(mesh: &TriMesh, cooked: NaniteMesh, covers: Covers) -> Result<NaniteM
 }
 
 /// Coarsest first.
-fn levels(mesh: &TriMesh, cooked: &NaniteMesh, covers: Covers) -> Vec<Level> {
+fn levels(source: &Source, cooked: &NaniteMesh) -> Vec<Level> {
     let (lo, hi) = (Vec3::from(cooked.header.bounds_min), Vec3::from(cooked.header.bounds_max));
     let longest = (hi - lo).max_element();
     let finest = cooked.clusters.iter().filter(|c| c.self_error <= 0.0).count();
-    let source = Source::of(mesh, covers);
     let mut levels: Vec<Level> = vec![];
     // Up to the finest level that is worth it. Very far away a few triangles cost as little, but once a mesh is made of
     // bricks it stays so.
@@ -492,7 +500,7 @@ fn levels(mesh: &TriMesh, cooked: &NaniteMesh, covers: Covers) -> Vec<Level> {
     let mut cell = longest / 4.0;
     while cell > longest / FINEST && cell > 0.0 {
         let cut = cooked.clusters.iter().filter(|c| c.self_error <= cell && cell < c.parent_error).count();
-        let bricks = voxelise(&source, lo, cell);
+        let bricks = voxelise(source, lo, cell);
         let count = bricks.len().div_ceil(BRICKS);
         if count > finest {
             break;
@@ -518,20 +526,20 @@ fn covered(slot: u8, uv: [Vec2; 3], at: Vec2, covers: Covers) -> Vec2 {
     tries.into_iter().find(|uv| covers(slot, *uv)).unwrap_or(at)
 }
 
-/// The pieces in the middle of each quarter of the area, and the mean of the UV a metre.
-fn looks<'a>(pieces: impl Iterator<Item = &'a Piece>, area: f32) -> ([Look; LOOKS], f32) {
-    let mut looks = [Look::NONE; LOOKS];
+/// Fills `looks` with the pieces in the middle of each of as many equal parts of the area. Gives the mean of the UV a metre.
+fn choose_looks<'a>(looks: &mut [Look], pieces: impl Iterator<Item = &'a Piece> + Clone) -> f32 {
+    let area: f32 = pieces.clone().map(|piece| piece.area).sum();
     let (mut so_far, mut density, mut found) = (0.0, 0.0, 0);
     for piece in pieces {
         so_far += piece.area;
         density += piece.density * piece.area;
         // Up to the last one, which rounding could leave out otherwise.
         looks[found..].fill(piece.look);
-        while found < LOOKS && so_far >= area * (found as f32 + 0.5) / LOOKS as f32 {
+        while found < looks.len() && so_far >= area * (found as f32 + 0.5) / looks.len() as f32 {
             found += 1;
         }
     }
-    (looks, density / area)
+    density / area
 }
 
 /// How much larger than its cell the shader draws a full one, see `brick.wgsl`.
@@ -602,7 +610,7 @@ fn choose(found: &HashMap<IVec3, Building>, places: &[IVec3], walls: &[f32], ful
 /// A trunk or a branch is different: it has to be as thick as it is, without holes and with a straight outline. So the cells
 /// are full whose middle is inside. A branch may be too thin to have any of those, and is treated like leaves then.
 fn voxelise(source: &Source, origin: Vec3, cell: f32) -> Vec<Brick> {
-    let Source { mesh, covers, solid, parts, outline } = source;
+    let Source { mesh, covers, solid, parts, outline, mixed } = source;
     let mut found: HashMap<IVec3, Building> = HashMap::new();
     let mut trunk = Trunk::default();
     let mut last = None;
@@ -728,19 +736,37 @@ fn voxelise(source: &Source, origin: Vec3, cell: f32) -> Vec<Brick> {
             *slots.entry(piece.slot).or_default() += piece.area * if piece.has_inside { 0.5 } else { 1.0 };
         }
         let sum: f32 = slots.values().sum();
-        // A brick has one material. Each gets its share of the bricks, or needles on their twigs would all look like bark.
+        // Each material gets its share of the cells, or needles on their twigs would all look like bark. If a brick can't
+        // have the right one of its own, the next ones make up for it.
         let count = cells.count_ones() as f32;
         for (slot, area) in &slots {
             owed_slots[usize::from(*slot)] += area / sum * count;
         }
-        let owed = |slot: u8| owed_slots[usize::from(slot)];
-        let Some((slot, _)) = slots.into_iter().max_by(|a, b| owed(a.0).total_cmp(&owed(b.0))) else {
-            continue;
+        let mut owe = |cells: f32| {
+            let owed = |slot: &u8| owed_slots[usize::from(*slot)];
+            let slot = slots.keys().copied().max_by(|a, b| owed(a).total_cmp(&owed(b)))?;
+            owed_slots[usize::from(slot)] -= cells;
+            Some(slot)
         };
-        owed_slots[usize::from(slot)] -= count;
-        let area = brick.pieces.iter().filter(|piece| piece.slot == slot).map(|piece| piece.area).sum();
-        let (looks, density) = looks(brick.pieces.iter().filter(|piece| piece.slot == slot), area);
-        bricks.push(Brick { at, cells, sum: brick.sum, slot, looks, density });
+        let mut look_slots = [0; LOOKS];
+        if *mixed && slots.keys().all(|slot| *slot < MIXED_SLOTS) {
+            look_slots.fill_with(|| owe(count / LOOKS as f32).unwrap_or(0));
+            look_slots.sort_unstable();
+        } else {
+            let Some(slot) = owe(count) else { continue };
+            look_slots.fill(slot);
+        }
+        let mut looks = [Look::NONE; LOOKS];
+        let (mut density, mut from, mut slot, mut most) = (0.0, 0, 0, 0);
+        for own in look_slots.chunk_by(|a, b| a == b) {
+            let pieces = brick.pieces.iter().filter(|piece| piece.slot == own[0]);
+            density += choose_looks(&mut looks[from..from + own.len()], pieces) * own.len() as f32 / LOOKS as f32;
+            if own.len() > most {
+                (slot, most) = (own[0], own.len());
+            }
+            from += own.len();
+        }
+        bricks.push(Brick { at, cells, sum: brick.sum, slot, looks, look_slots, density });
     }
     bricks
 }
@@ -776,12 +802,15 @@ fn make(cooked: &NaniteMesh, cell: f32, bricks: &[Brick], colors: bool) -> Made 
         }
     }
     let mut words = vec![];
-    write_cluster(header.grid_origin, step, &vertices, &triangles, colors, &[], &mut words);
+    write_cluster(header.grid_origin, step, &vertices, &triangles, vertex_layout(colors, false), &[], &mut words);
     words.extend(lo.extend(cell).to_array().map(f32::to_bits));
     for brick in bricks {
         let at = brick.at.as_uvec3();
         let place = at.x | at.y << 11 | at.z << 22;
-        words.extend([brick.cells as u32, (brick.cells >> 32) as u32, place, brick.density.to_bits()]);
+        // Slots that are too large for this are those of the triangles, which the shader takes then.
+        let slots = (0..).zip(brick.look_slots).map(|(at, slot)| u32::from(slot & 15) << (16 + at * 4)).sum::<u32>();
+        let density = u32::from(half::f16::from_f32(brick.density).to_bits());
+        words.extend([brick.cells as u32, (brick.cells >> 32) as u32, place, density | slots]);
     }
     debug_assert_eq!(words.len(), brick_cluster_words(bricks.len(), vertex_layout(colors, false) & 255));
 
@@ -862,7 +891,7 @@ fn join(cooked: NaniteMesh, levels: &[Level], finest: f32, colors: bool) -> Resu
     for (number, level) in levels.iter().enumerate() {
         let start = clusters.len();
         let parent_error = if number == 0 { ROOT_ERROR } else { levels[number - 1].cell };
-        let fades = if number + 1 < levels.len() { CLUSTER_FADES } else { 0 };
+        let fades = if number + 1 < levels.len() { CLUSTER_FADES } else { CLUSTER_NEAR_FADES };
         for bricks in level.bricks.chunks(BRICKS * SET) {
             let made: Vec<Made> = bricks.chunks(BRICKS).map(|b| make(&cooked, level.cell, b, colors)).collect();
             let size: usize = made.iter().map(|m| m.words.len()).sum();
@@ -922,6 +951,7 @@ fn join(cooked: NaniteMesh, levels: &[Level], finest: f32, colors: bool) -> Resu
         }
         if cluster.parent_error >= finest {
             (cluster.parent_error, cluster.parent_sphere) = (finest, sphere);
+            cluster.layout_bits |= CLUSTER_NEAR_FADES;
             cut.push((Vec3::from(cluster.cull_center), cluster.page));
         }
         clusters.push(cluster);
@@ -1035,7 +1065,7 @@ mod tests {
     fn far_levels_of_a_bush_become_bricks() {
         let source = bush(20_000);
         let plain = cook(&source, &CookOptions::default(), &SerialJobs).unwrap();
-        let mesh = far(&source, plain.clone(), &|_, _| true).unwrap();
+        let mesh = far(&source, plain.clone(), &|_, _| true, false).unwrap();
         let mut file = vec![];
         mesh.write(&mut file).unwrap();
         assert_eq!(NaniteMesh::read(&file).unwrap().clusters, mesh.clusters);
@@ -1287,6 +1317,18 @@ mod tests {
             let share = cells(1) as f32 / (cells(0) + cells(1)) as f32;
             println!("{share} of the cells are bark at {cell} m");
             assert!((0.27..0.33).contains(&share));
+
+            // The same if each cell of a brick has its own.
+            let mixed = Source { mixed: true, ..Source::of(&source, &none) };
+            let bricks = voxelise(&mixed, Vec3::splat(-1.1), cell);
+            let bark = |b: &Brick| b.look_slots.iter().filter(|slot| **slot == 1).count() as u32;
+            let sum = |of: &dyn Fn(&Brick) -> u32| bricks.iter().map(|b| b.cells.count_ones() * of(b)).sum::<u32>() as f32;
+            let share = sum(&bark) / sum(&|_| LOOKS as u32);
+            let both = bricks.iter().filter(|b| (1..LOOKS as u32).contains(&bark(b))).count();
+            println!("{share} of the mixed cells are bark, and {both} of {} bricks have both", bricks.len());
+            assert!((0.27..0.33).contains(&share));
+            // With cells so large that a brick holds many leaves.
+            assert!(cell < 0.04 || both * 2 > bricks.len());
         }
     }
 

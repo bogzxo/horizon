@@ -21,10 +21,11 @@ const STORE: &str = include_str!("store.wgsl");
 const PAGES: &[&str] = &[COMMON, VIEWS, STORE, include_str!("pages.wgsl")];
 const CASTERS: &[&str] = &[COMMON, VIEWS, STORE, include_str!("casters.wgsl")];
 const GROUPED: &[&str] = &[COMMON, VIEWS, STORE, include_str!("groups.wgsl")];
+const HIDES: &[&str] = &[COMMON, VIEWS, STORE, include_str!("hides.wgsl")];
 const SWAYS: &[&str] = &[COMMON, GEOMETRY, VIEWS, STORE, include_str!("sways.wgsl")];
 /// The culling shader with the views of the lights where the camera would be.
 const CULLING: &[&str] = &[COMMON, VIEWS, include_str!("lights.wgsl"), DETAIL, CULL, STORE, include_str!("instances.wgsl")];
-const DRAWING: &[&str] = &[COMMON, TYPES, GEOMETRY, WIND, RASTER, RESOLVE, VIEWS, STORE, include_str!("draw.wgsl")];
+const DRAWING: &[&str] = &[COMMON, TYPES, GEOMETRY, WIND, DETAIL, RASTER, RESOLVE, VIEWS, STORE, include_str!("draw.wgsl")];
 
 const fn page_views(stages: ShaderStages) -> BindGroupLayoutEntry {
     uniform::<[PageView; super::VIEWS]>(0, stages)
@@ -91,6 +92,17 @@ const PAIR_GEOMETRY: &[BindGroupLayoutEntry] = &geometry_bindings(V, V);
 const TILES: &[BindGroupLayoutEntry] = &[storage(6, V), storage(7, V)];
 const TILES_FROM: &[BindGroupLayoutEntry] = &[storage(6, V), storage(7, V), texture_depth(8, ShaderStages::FRAGMENT)];
 
+const MARKING: &[&str] = &[COMMON, TYPES, SHADOW, VIEWS, STORE, include_str!("mark.wgsl")];
+const fn marking(entry: &'static str) -> PassDesc {
+    const GROUPS: &[&[BindGroupLayoutEntry]] = &[
+        &[page_views(C), shadows(C), uniform::<GpuView>(2, C)],
+        &[texture_depth(0, C)],
+        &[],
+        &[storage(0, C), storage(1, C), MASKS],
+    ];
+    compute(entry, 3, MARKING, GROUPS)
+}
+
 pub const PASSES: &[PassDesc] = &[
     compute(
         "cs_casters",
@@ -100,17 +112,7 @@ pub const PASSES: &[PassDesc] = &[
     ),
     compute("cs_groups", 5, GROUPED, &[PLAIN, &[], &[], &[STATE, BOXES, CASTER_LIST, GROUPS, MOVES]]),
     indirect("cs_touch", 3, CASTERS, &[PLAIN, &[], &[], &[STATE, MASKS, BOXES]]),
-    compute(
-        "cs_mark",
-        3,
-        &[COMMON, TYPES, SHADOW, VIEWS, STORE, include_str!("mark.wgsl")],
-        &[
-            &[page_views(C), shadows(C), uniform::<GpuView>(2, C)],
-            &[texture_depth(0, C)],
-            &[],
-            &[storage(0, C), storage(1, C), MASKS],
-        ],
-    ),
+    marking("cs_mark"),
     compute("cs_above", 1, PAGES, &[PLAIN, &[], &[], &[MASKS]]),
     compute("cs_whole", 1, PAGES, &[PLAIN, &[], &[], &[MASKS]]),
     compute("cs_slots", 4, PAGES, &[PLAIN, &[], &[], &[STATE, MASKS, SLOTS, TABLE]]),
@@ -211,6 +213,8 @@ pub const PASSES: &[PassDesc] = &[
     draw("vs_page_one_masked", &["fs_page_masked"], &[DRAW_VIEW, PAIR_GEOMETRY, MASKED_MATERIALS, MASKED_MAPS]),
     draw("vs_page_cut", &["fs_page"], &[DRAW_VIEW, PAIR_GEOMETRY]),
     draw("vs_page_cut_masked", &["fs_page_masked"], &[DRAW_VIEW, PAIR_GEOMETRY, MASKED_MATERIALS, MASKED_MAPS]),
+    marking("cs_mark_near"),
+    indirect("cs_hides", 4, HIDES, &[PLAIN, &[texture_depth(8, C)], &[], &[STATE, SLOTS, ORDERS, TABLE]]),
 ];
 
 // Where `PASSES` holds each of them.
@@ -256,6 +260,9 @@ pub const CLEAR_PLANTS: usize = 34;
 /// Whole clusters, then triangles of clusters that reach far, then triangles that are cut. Of each the opaque ones
 /// and the masked ones. For both atlases.
 pub const DRAWS: usize = 35;
+pub const MARK_NEAR: usize = PASSES.len() - 2;
+/// How far the pages that were drawn let light through.
+pub const HIDE: usize = PASSES.len() - 1;
 
 pub enum Pipeline {
     Compute(wgpu::ComputePipeline),
@@ -351,7 +358,7 @@ impl<'a> Resources<'a> {
         let buffer = match (group, binding) {
             (0, 0) => self.page_views,
             (0, 1) => self.shadows,
-            (0, 2) if stage == MARK => &self.targets.uniform,
+            (0, 2) if stage == MARK || stage == MARK_NEAR => &self.targets.uniform,
             (0, 2) => {
                 let buffer = if culls {
                     self.cull_params
@@ -364,7 +371,7 @@ impl<'a> Resources<'a> {
                 return BindingResource::Buffer(wgpu::BufferBinding { buffer, offset: 0, size });
             }
             (0, 3) => &pool.draw_mask,
-            (1, 0) if stage == MARK => return BindingResource::TextureView(&self.targets.depth.view),
+            (1, 0) if stage == MARK || stage == MARK_NEAR => return BindingResource::TextureView(&self.targets.depth.view),
             (1, 0) => &scene.instances,
             (1, 1) if culls || stage == FIND_CASTERS => &scene.meshes,
             (1, 2) if culls => &scene.bvh_nodes,
@@ -378,7 +385,7 @@ impl<'a> Resources<'a> {
             (1, 5) => &pool.pairs,
             (1, 6) => &pool.slots,
             (1, 7) => &pool.orders,
-            (1, 8) => return BindingResource::TextureView(if stage == FILL { &pool.atlas } else { &pool.under }),
+            (1, 8) => return BindingResource::TextureView(if stage == FILL || stage == HIDE { &pool.atlas } else { &pool.under }),
             (2, 0) if culls => &scene.work_queue,
             (2, 1) if culls => &scene.cluster_queue,
             (2, 2) => &pool.counters,

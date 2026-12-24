@@ -394,7 +394,7 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
     if !refined.x || !is_resident(c.page) { return DROP; }
     // Close to the change both levels are drawn, each on its share of the pixels, see brick.wgsl.
     var shares = false;
-    if refined.y && fade() > 0.0 && (c.layout_bits & CLUSTER_FADES) != 0u && is_resident(c.child_page) {
+    if refined.y && fade() > 0.0 && gives_way(c.layout_bits) && is_resident(c.child_page) {
         let sphere = sphere_of(instance, c.lod_sphere);
         let error = c.self_error * stretch_of(instance) / (1.0 + fade());
         shares = !refine(sphere, sphere, vec2<f32>(error), world, scale, error_scale(instance), falloff(instance)).y;

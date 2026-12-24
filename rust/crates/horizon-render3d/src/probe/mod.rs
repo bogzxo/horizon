@@ -147,7 +147,8 @@ impl Kit {
                 layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
                 module: &module,
                 entry_point: Some(pass.entry),
-                compilation_options: Default::default(),
+                // A tile writes its shared memory before it reads it.
+                compilation_options: wgpu::PipelineCompilationOptions { zero_initialize_workgroup_memory: false, ..Default::default() },
                 cache: None,
             });
             let [layout] = layouts.try_into().expect("each pass has one group");
@@ -228,6 +229,12 @@ impl Probe {
     /// The pipelines, ahead of the first frame, if it has reflections or `always`.
     pub fn make(&mut self, gpu: &Gpu, view: &View3D, always: bool) {
         self.kit.prepare(always || view.settings.reflections, || Kit::new(gpu));
+    }
+
+    /// Makes the pipelines again from new shaders. The pictures of the boxes stay.
+    pub(crate) fn renew(&mut self) {
+        self.kit = Late::default();
+        self.views.clear();
     }
 
     #[cfg(test)]

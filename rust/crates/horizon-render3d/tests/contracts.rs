@@ -126,7 +126,7 @@ fn gpu_constants_match_wgsl() {
     let rust = constants![
         NONE, VIEW_ORTHO, VIEW_HZB_VALID, VIEW_NO_OCCLUSION, VIEW_COARSER_LEAVES, INSTANCE_VISIBLE, INSTANCE_MIRRORED, INSTANCE_NO_CONE,
         INSTANCE_FORCE_MASKED, INSTANCE_NO_SHADOW, INSTANCE_NO_HOLES, INSTANCE_GLASS, INSTANCE_LEAVES, INSTANCE_SWAYS, INSTANCE_SLOW, INSTANCE_PHASE_SHIFT, INSTANCE_TURN_SHIFT, CLUSTER_SWAYS, CLUSTER_BONES, SWAY_SHIFT, ROOM_SHIFT, INSTANCE_COARSER_SHIFT, INSTANCE_PART,
-        INSTANCE_WHOLE, CLUSTER_MASKED, CLUSTER_BRICKS, CLUSTER_FADES, PAGE_WORDS, MAX_TRIANGLES, QUEUE_CAP, CLUSTER_CAP, VISIBLE_CAP, REQUEST_CAP,
+        INSTANCE_WHOLE, CLUSTER_MASKED, CLUSTER_BRICKS, CLUSTER_FADES, CLUSTER_NEAR_FADES, CLUSTER_ONE_SLOT, PLACE_SHIFT, PAGE_WORDS, MAX_TRIANGLES, QUEUE_CAP, CLUSTER_CAP, VISIBLE_CAP, REQUEST_CAP,
         C_NODES_P1, C_NODES_P2, C_OCCLUDED_INSTANCES, C_CLUSTERS, C_VISIBLE, C_RASTER, C_RASTER_P1, C_OVERFLOW,
         C_REQUESTS, C_TRIANGLES, BIN_OPAQUE, BIN_MASKED, BIN_SOFTWARE,
     ];
@@ -312,6 +312,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = 0u; i < gather.lamp_count; i++) {",
         // The pixels of a block of 16 x 16.
         "for (var at = index; at < count; at += 64u) {",
+        "for (var i = 0u; i < 64u; i++) {",
         "for (var i = 1u; i < 64u; i++) {",
         "for (var word = 0u; word < 24u; word++) {",
         // Taps, neighbours, layers and digits, in a fixed number.
@@ -328,7 +329,6 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "while digits < 9u && value >= ten_to(digits) {",
         // Bins, slices, steps of a ray and rows of cells, which are constants.
         "for (var i = 0u; i < BINS; i++) {",
-        "for (var slice = 0u; slice < SLICES; slice++) {",
         "for (var i = 0u; i < STEPS; i++) {",
         "for (var i = 0u; i < TRACE_STEPS; i++) {",
         "for (var word = 0u; word < CELL_WORDS; word++) {",

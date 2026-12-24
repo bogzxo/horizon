@@ -26,9 +26,11 @@ struct GtaoInputs {
 @group(0) @binding(2) var gb_normal: texture_2d<u32>;
 @group(0) @binding(3) var hzb: texture_2d<f32>;
 @group(0) @binding(4) var raw_out: texture_storage_2d<rgba8snorm, write>;
-@group(0) @binding(5) var distance_out: texture_storage_2d<r32float, write>;
+@group(0) @binding(5) var surface_out: texture_storage_2d<rg32uint, write>;
 @group(0) @binding(6) var closed_map: texture_2d<f32>;
-@group(0) @binding(7) var distance_map: texture_2d<f32>;
+/// What `cs_gtao` found out about the surface of each texel, so that the passes after it don't: the bits of its distance along
+/// the view, 0 for the sky, and its normal in world space with 8 bits an axis.
+@group(0) @binding(7) var surface_map: texture_2d<u32>;
 @group(0) @binding(8) var closed_out: texture_storage_2d<rgba8snorm, write>;
 @group(0) @binding(10) var kept_map: texture_2d<u32>;
 @group(0) @binding(11) var kept_out: texture_storage_2d<rg32uint, write>;
@@ -39,6 +41,9 @@ const SLICES = 2u;
 const STEPS = 6u;
 /// Of the radius, over which an occluder fades out.
 const FADE = 0.6;
+/// `gtao_once` and `gtao_open` in trial.rs.
+const TRIAL_GTAO_ONCE = 0u;
+const TRIAL_GTAO_OPEN = 0u;
 
 fn is_ortho() -> bool { return (view.flags & VIEW_ORTHO) != 0u; }
 fn distance_of(d: f32) -> f32 {
@@ -54,8 +59,10 @@ fn place(uv: vec2<f32>, distance: f32) -> vec3<f32> {
 fn pixels_at(distance: f32) -> f32 {
     return inputs.pixels / select(distance, 1.0, is_ortho());
 }
-fn normal_at(pixel: vec2<u32>) -> vec3<f32> {
-    return (inputs.to_view * vec4<f32>(world_normal_at(pixel), 0.0)).xyz;
+/// The normal of a half-size texel, whose own pixel is its upper left one.
+fn face_of(texel: vec2<u32>, surface: vec2<u32>) -> vec3<f32> {
+    if TRIAL_GTAO_ONCE != 0u { return normalize(unpack4x8snorm(surface.y).xyz); }
+    return world_normal_at(texel * 2u);
 }
 fn world_normal_at(pixel: vec2<u32>) -> vec3<f32> {
     let folded = unpack2x16snorm(textureLoad(gb_normal, pixel, 0).x);
@@ -79,23 +86,54 @@ fn horizon(at: vec2<f32>, mip: u32, size: vec2<f32>, p: vec3<f32>, n: vec3<f32>,
     return mix(least, dot(way, to_eye) / max(far, 1.0e-6), counts);
 }
 
+/// Whether the first slice of any of the 8 x 8 texels found something. They look 16 ways, so what stands around a tile is in one.
+var<workgroup> around: atomic<u32>;
+/// Less than this closes off nothing that anybody sees.
+const OPEN = 0.01;
+
 @compute @workgroup_size(8, 8)
-fn cs_gtao(@builtin(global_invocation_id) id: vec3<u32>) {
+fn cs_gtao(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) index: u32) {
+    if TRIAL_GTAO_OPEN != 0u {
+        if index == 0u { atomicStore(&around, 0u); }
+        workgroupBarrier();
+    }
     let texels = textureDimensions(raw_out);
-    if any(id.xy >= texels) { return; }
+    let inside = all(id.xy < texels);
     let pixel = id.xy * 2u;
-    let d = textureLoad(depth, pixel, 0);
+    var d = 0.0;
+    if inside { d = textureLoad(depth, pixel, 0); }
     var closed = vec4<f32>(0.0);
     var distance = 0.0;
+    var faces = vec3<f32>(0.0);
+    var p = vec3<f32>(0.0);
+    var n = vec3<f32>(0.0);
+    var long = 0.0;
+    var reach = 0.0;
     if d > 0.0 {
         distance = distance_of(d);
-        let p = place((vec2<f32>(pixel) + 0.5) * view.viewport.zw, distance);
+        faces = world_normal_at(pixel);
+        p = place((vec2<f32>(pixel) + 0.5) * view.viewport.zw, distance);
+        n = (inputs.to_view * vec4<f32>(faces, 0.0)).xyz;
         let wanted = inputs.radius * pixels_at(distance);
-        let long = min(wanted, inputs.most);
-        if long > 1.5 { closed = closed_around(id.xy, p, normal_at(pixel), long, inputs.radius * long / wanted, vec2<f32>(texels)); }
+        long = min(wanted, inputs.most);
+        reach = inputs.radius * long / wanted;
     }
-    textureStore(raw_out, id.xy, closed);
-    textureStore(distance_out, id.xy, vec4<f32>(distance, 0.0, 0.0, 0.0));
+    // Every other texel begins with the other slice, so that the first ones of a tile look all around.
+    let first = (id.x + id.y) & 1u;
+    if long > 1.5 { closed = closed_in(id.xy, p, n, long, reach, vec2<f32>(texels), first); }
+    if TRIAL_GTAO_OPEN != 0u {
+        if closed.w > OPEN { atomicStore(&around, 1u); }
+        workgroupBarrier();
+    }
+    if long > 1.5 && (TRIAL_GTAO_OPEN == 0u || atomicLoad(&around) != 0u) {
+        closed += closed_in(id.xy, p, n, long, reach, vec2<f32>(texels), 1u - first);
+    }
+    if !inside { return; }
+    // The open way is as long as much is open, so that means of several texels lean to those that see the most.
+    // It is taken a little shorter than it is, or nothing at all would be left of the normal where everything is closed.
+    let way = closed.xyz * -1.48 / f32(SLICES) * mat3x3<f32>(inputs.to_view[0].xyz, inputs.to_view[1].xyz, inputs.to_view[2].xyz);
+    textureStore(raw_out, id.xy, vec4<f32>(way, clamp(closed.w / f32(SLICES), 0.0, 1.0)));
+    textureStore(surface_out, id.xy, vec4<u32>(bitcast<u32>(distance), pack4x8snorm(vec4<f32>(faces, 0.0)), 0u, 0u));
 }
 
 /// acos to within 0.0001 (Abramowitz and Stegun, 4.4.45).
@@ -105,7 +143,8 @@ fn angle_of(cosine: f32) -> f32 {
     return select(angle, PI - angle, cosine < 0.0);
 }
 
-fn closed_around(at: vec2<u32>, p: vec3<f32>, n: vec3<f32>, long: f32, reach: f32, size: vec2<f32>) -> vec4<f32> {
+/// What one slice loses: in view space the way it leans, and the closed share.
+fn closed_in(at: vec2<u32>, p: vec3<f32>, n: vec3<f32>, long: f32, reach: f32, size: vec2<f32>, slice: u32) -> vec4<f32> {
     let to_eye = select(normalize(-p), vec3<f32>(0.0, 0.0, 1.0), is_ortho());
     // Sixteen directions and four offsets in every 4 x 4 texels, which the next pass averages. They are the same in
     // each frame, as TAA doesn't take all of a pattern that turns out of a picture that stands still.
@@ -115,45 +154,38 @@ fn closed_around(at: vec2<u32>, p: vec3<f32>, n: vec3<f32>, long: f32, reach: f3
     // Around the way to the eye, as directions spread evenly over the image are not even towards its corners.
     let right = normalize(vec3<f32>(1.0, 0.0, 0.0) - to_eye * to_eye.x);
     let above = cross(to_eye, right);
-    var closed = 0.0;
-    var lost = vec3<f32>(0.0);
-    for (var slice = 0u; slice < SLICES; slice++) {
-        let angle = (f32(slice) + turn) * PI / f32(SLICES);
-        let side = right * cos(angle) + above * sin(angle);
-        let way = normalize(side.xy * to_eye.z - to_eye.xy * side.z);
-        let axis = cross(side, to_eye);
-        let in_slice = n - axis * dot(n, axis);
-        let share = max(length(in_slice), 1.0e-5);
-        let cos_n = clamp(dot(in_slice, to_eye) / share, -1.0, 1.0);
-        let sign = select(-1.0, 1.0, dot(side, in_slice) >= 0.0);
-        let sin_n = sign * sqrt(1.0 - cos_n * cos_n);
-        // Below the surface itself nothing is lost.
-        let least = vec2<f32>(-sin_n, sin_n);
-        var most = least;
-        for (var i = 0u; i < STEPS; i++) {
-            let part = (f32(i) + shift) / f32(STEPS);
-            let out = part * part * long + 1.0;
-            let mip = u32(clamp(log2(out) - 3.0, 0.0, 5.0));
-            let off = vec2<f32>(way.x, -way.y) * out;
-            most.x = max(most.x, horizon(middle + off, mip, size, p, n, to_eye, reach, least.x));
-            most.y = max(most.y, horizon(middle - off, mip, size, p, n, to_eye, reach, least.y));
-        }
-        // What is lost against the open slice, so that two slices are exact where nothing is lost. With c and s for the
-        // cosines and sines of the two horizons, whose angles are h1 and -h0, the integrals of the paper come down to this.
-        let c = clamp(most, vec2<f32>(-1.0), vec2<f32>(1.0));
-        let s = vec2<f32>(1.0, -1.0) * sqrt(1.0 - c * c);
-        let g = sign * angle_of(cos_n);
-        let width = angle_of(c.x) - angle_of(c.y);
-        closed += share * (0.5 * cos_n + g * sin_n - 0.5 * width * sin_n
-            + 0.5 * ((dot(c, c) - 1.0) * cos_n + dot(s, c) * sin_n));
-        let c3 = dot(c * c, c);
-        let s3 = dot(s * s, s);
-        lost += share / 3.0 * (side * ((3.0 * (c.x + c.y) - c3) * sin_n - s3 * cos_n) + to_eye * (c3 * cos_n - s3 * sin_n));
+    let angle = (f32(slice) + turn) * PI / f32(SLICES);
+    let side = right * cos(angle) + above * sin(angle);
+    let way = normalize(side.xy * to_eye.z - to_eye.xy * side.z);
+    let axis = cross(side, to_eye);
+    let in_slice = n - axis * dot(n, axis);
+    let share = max(length(in_slice), 1.0e-5);
+    let cos_n = clamp(dot(in_slice, to_eye) / share, -1.0, 1.0);
+    let sign = select(-1.0, 1.0, dot(side, in_slice) >= 0.0);
+    let sin_n = sign * sqrt(1.0 - cos_n * cos_n);
+    // Below the surface itself nothing is lost.
+    let least = vec2<f32>(-sin_n, sin_n);
+    var most = least;
+    for (var i = 0u; i < STEPS; i++) {
+        let part = (f32(i) + shift) / f32(STEPS);
+        let out = part * part * long + 1.0;
+        let mip = u32(clamp(log2(out) - 3.0, 0.0, 5.0));
+        let off = vec2<f32>(way.x, -way.y) * out;
+        most.x = max(most.x, horizon(middle + off, mip, size, p, n, to_eye, reach, least.x));
+        most.y = max(most.y, horizon(middle - off, mip, size, p, n, to_eye, reach, least.y));
     }
-    // The open way is as long as much is open, so that means of several texels lean to those that see the most.
-    // It is taken a little shorter than it is, or nothing at all would be left of the normal where everything is closed.
-    return vec4<f32>(lost * -1.48 / f32(SLICES) * mat3x3<f32>(inputs.to_view[0].xyz, inputs.to_view[1].xyz, inputs.to_view[2].xyz),
-        clamp(closed / f32(SLICES), 0.0, 1.0));
+    // What is lost against the open slice, so that two slices are exact where nothing is lost. With c and s for the
+    // cosines and sines of the two horizons, whose angles are h1 and -h0, the integrals of the paper come down to this.
+    let c = clamp(most, vec2<f32>(-1.0), vec2<f32>(1.0));
+    let s = vec2<f32>(1.0, -1.0) * sqrt(1.0 - c * c);
+    let g = sign * angle_of(cos_n);
+    let width = angle_of(c.x) - angle_of(c.y);
+    let closed = share * (0.5 * cos_n + g * sin_n - 0.5 * width * sin_n
+        + 0.5 * ((dot(c, c) - 1.0) * cos_n + dot(s, c) * sin_n));
+    let c3 = dot(c * c, c);
+    let s3 = dot(s * s, s);
+    let lost = share / 3.0 * (side * ((3.0 * (c.x + c.y) - c3) * sin_n - s3 * cos_n) + to_eye * (c3 * cos_n - s3 * sin_n));
+    return vec4<f32>(lost, closed);
 }
 
 /// The plane through a point, for telling what else lies on it. `n` is its normal in view space, `faces` the same in world
@@ -332,8 +364,13 @@ fn cs_gtao_smooth(
         let closed = pack4x8snorm(textureLoad(closed_map, at, 0));
         near_closed[i] = closed;
         if closed != 0u { atomicStore(&some, 1u); }
-        near_faces[i] = pack4x8snorm(vec4<f32>(world_normal_at(vec2<u32>(at) * 2u), 0.0));
-        near_distance[i] = textureLoad(distance_map, at, 0).x;
+        let surface = textureLoad(surface_map, at, 0).xy;
+        near_distance[i] = bitcast<f32>(surface.x);
+        if TRIAL_GTAO_ONCE != 0u {
+            near_faces[i] = surface.y;
+        } else {
+            near_faces[i] = pack4x8snorm(vec4<f32>(world_normal_at(vec2<u32>(at) * 2u), 0.0));
+        }
     }
     workgroupBarrier();
     if index == 0u { closes = atomicLoad(&some) != 0u; }
@@ -398,7 +435,8 @@ fn cs_gtao_spread(@builtin(global_invocation_id) id: vec3<u32>) {
     if !open {
         for (var i = 0u; i < 4u; i++) {
             let at = min(id.xy + vec2<u32>(i & 1u, i >> 1u), last);
-            surface[i] = vec4<f32>(world_normal_at(at * 2u), textureLoad(distance_map, at, 0).x);
+            let bits = textureLoad(surface_map, at, 0).xy;
+            surface[i] = vec4<f32>(face_of(at, bits), bitcast<f32>(bits.x));
         }
     }
     for (var part = 0u; part < 4u; part++) {

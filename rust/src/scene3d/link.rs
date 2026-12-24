@@ -705,7 +705,7 @@ mod tests {
     #[test]
     fn a_picture_is_whole_once_nothing_was_lacking_for_some_frames() {
         let link = Link::default();
-        let mut draw = |lacks: &[bool]| {
+        let draw = |lacks: &[bool]| {
             lacks.iter().for_each(|lacks| link.drew(*lacks));
             link.is_whole()
         };

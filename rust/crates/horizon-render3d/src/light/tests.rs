@@ -887,6 +887,59 @@ fn a_still_picture_without_taa_stays_as_it_is() {
     });
 }
 
+/// Shorter shaders for tiles that need less give the same picture as the long ones.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn tiles_that_need_less_look_the_same() {
+    use crate::trial::{LIGHT_KINDS, PLAIN_TILES, TILE_LAMPS};
+    Rig::each(module_path!(), "tiles_that_need_less_look_the_same", |rig| {
+        let shoot = |kinds: f32, lamps: f32| {
+            LIGHT_KINDS.set(kinds);
+            PLAIN_TILES.set(kinds);
+            TILE_LAMPS.set(lamps);
+            let eye = looking(Vec3::new(1.0, 2.4, 6.5), Vec3::new(0.0, 1.0, -2.0));
+            let mut stage = Stage::new(&rig, gi_view([640, 360], eye, GiMode::Off));
+            stage.world.views[0].settings.taa = false;
+            set_scene(&mut stage);
+            let mut leaf = primitives::plane(1.5, 4);
+            leaf.slots[0].raster = horizon_nanite::mesh3d::RasterClass::Masked;
+            let leaf = stage.cook(&leaf);
+            let green = GpuMaterial {
+                base_color: [0.2, 0.5, 0.1, 1.0],
+                roughness: 1.0,
+                shader_class: CLASS_FOLIAGE,
+                flags: MATERIAL_TWO_SIDED,
+                reserved: [0.6, 0.0, 0.0, 0.0],
+                ..Default::default()
+            };
+            stage.place(leaf, Vec3::new(2.6, 1.6, 0.0), Quat::from_rotation_x(0.6), Vec3::ONE, green);
+            stage.world.lights = three_lights(400.0);
+            stage.world.lights.iter_mut().for_each(|light| light.shadow = LIGHT_CASTS_SHADOWS);
+            stage.world.environment = GpuEnvironment {
+                sun_direction: sun_from(35.0, 60.0),
+                sun_cos_radius: 0.265f32.to_radians().cos(),
+                sun_color: [100.0, 90.0, 70.0],
+                ambient: [2.0, 3.0, 5.0],
+                flags: SUN_SHADOWS,
+                ..Default::default()
+            };
+            stage.settle(&rig);
+            // Until every page of the shadows is drawn.
+            for _ in 0..40 {
+                stage.shoot(&rig);
+            }
+            stage.shoot(&rig).hdr
+        };
+        for lamps in [0.0, 1.0] {
+            let [long, short] = [0.0, 1.0].map(|kinds| shoot(kinds, lamps));
+            let off = long.iter().zip(&short).filter(|(a, b)| (**a - **b).abs().max_element() > 0.004 * a.max_element() + 0.001).count();
+            println!("{} tile_lamps {lamps}: {off} of {} px are others", rig.name, long.len());
+            assert_eq!(off, 0);
+        }
+        [&LIGHT_KINDS, &PLAIN_TILES, &TILE_LAMPS].map(|switch| switch.set(switch.usual));
+    });
+}
+
 /// Without an atmosphere and without GI.
 fn expected_light(stage: &Stage, shot: &Shot, table: &[Vec3]) -> Vec<DVec3> {
     let view = &stage.world.views[0];

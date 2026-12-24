@@ -353,6 +353,39 @@ fn what_is_posed_is_culled_where_it_is() {
     });
 }
 
+/// The shaders read a packed mesh as the one it was made from, to the last bit, with bones and without.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_packed_mesh_looks_the_same() {
+    RasterRig::each(module_path!(), "a_packed_mesh_looks_the_same", |raster| {
+        let cook = |packed| {
+            let options = horizon_nanite::CookOptions { packed, ..Default::default() };
+            horizon_nanite::cook(&column(), &options, &horizon_nanite::SerialJobs).unwrap()
+        };
+        let meshes = vec![cook(false), cook(true)];
+        assert!(meshes[1].clusters.iter().any(|c| c.layout_bits >> PLACE_SHIFT != 0), "it has packed clusters");
+        let bones = meshes[0].rig.clone().unwrap();
+        let mut instances = vec![instance(0, Vec3::new(0.0, 0.0, -7.0), Quat::from_rotation_y(0.4), Vec3::ONE)];
+        instances.extend(records(&bones, &bent(&bones, Quat::from_rotation_z(0.35), 1.2), 1));
+        let mut rig = with_real_raster(&raster, meshes, instances);
+        rig.steady = true;
+        for (path, pose, threshold_px) in PATHS.into_iter().flat_map(|path| [(path, 0, 1e-6), (path, 1, 1e-6), (path, 1, 4.0)]) {
+            rig.hardware = path;
+            let mut look = |mesh: u32| {
+                (rig.world.instances[0].mesh, rig.world.instances[0].pose) = (mesh, pose);
+                let mut shot = View3D { extent: [1280, 720], cut: true, ..view(camera(Vec3::ZERO, 0.0, 0.0)) };
+                shot.settings.threshold_px = threshold_px;
+                rig.draw(0, shot);
+                rig.image(0)
+            };
+            let (plain, packed) = (look(0), look(1));
+            assert!(plain.depth.iter().filter(|depth| **depth != 0).count() > 40_000);
+            let wrong = plain.depth.iter().zip(&packed.depth).filter(|(a, b)| a != b).count();
+            assert_eq!(wrong, 0, "{} {path:?}, pose {pose}, {threshold_px} px", rig.name);
+        }
+    });
+}
+
 /// The card puts every vertex where the rig says: the column bent by its bones looks like one that was made bent.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]

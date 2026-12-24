@@ -442,7 +442,7 @@ pub(crate) mod rig {
                 let colors = number % 2 == 1 || !shape.colors.is_empty();
                 // Something in front of the cluster, so that `data_offset` counts.
                 let mut words = vec![0xdead_beef; number * 3];
-                write_cluster([ORIGIN; 3], STEP, &vertices, &triangles, colors, &[], &mut words);
+                write_cluster([ORIGIN; 3], STEP, &vertices, &triangles, vertex_layout(colors, false), &[], &mut words);
                 scene.pages.push(words);
                 scene.headers.push(GpuClusterHeader {
                     counts: [vertices.len() as u8, triangles.len() as u8, 0, 0],

@@ -64,6 +64,10 @@ pub struct CookOptions {
     pub min_grid_step: f32,
     /// The wind moves it. Its Y axis has to point up from the ground.
     pub plant: Option<PlantSway>,
+    /// Clusters take about a fifth less room, and a shader has a little more to do for each vertex. Nothing is lost.
+    pub packed: bool,
+    /// The cells of a brick can be of different materials, such as bark and needles. Without it each brick has one.
+    pub mixed_bricks: bool,
 }
 
 /// What a plant bends like.
@@ -114,7 +118,7 @@ impl From<PlantKind> for PlantSway {
 
 impl Default for CookOptions {
     fn default() -> Self {
-        Self { collision_error: 0.02, sdf_resolution: 32, min_grid_step: MIN_GRID_STEP, plant: None }
+        Self { collision_error: 0.02, sdf_resolution: 32, min_grid_step: MIN_GRID_STEP, plant: None, packed: false, mixed_bricks: false }
     }
 }
 

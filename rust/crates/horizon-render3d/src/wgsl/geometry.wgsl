@@ -8,7 +8,13 @@
 @group(1) @binding(3) var<storage, read> geometry_heap: array<u32>;
 @group(1) @binding(4) var<storage, read> visible_clusters: array<GpuVisibleCluster>;
 
+/// For a shader that only gets clusters without bricks, wind, bones and colours, see classify.wgsl.
+override PLAIN_ONLY: bool = false;
+
 const PREFIX_WORDS = 8u;   // grid_origin.xyz, grid_step, uv_min.xy, uv_extent.xy
+/// Only in a packed cluster: the least place of its vertices, and how many bits x and y take, 5 for each, and from bit 16
+/// on the material slot of all triangles.
+const PACKED_WORDS = 3u;
 struct Triangle { vertices: vec3<u32>, material_slot: u32 }
 
 fn cluster_data(cluster: u32) -> u32 {
@@ -17,34 +23,76 @@ fn cluster_data(cluster: u32) -> u32 {
 fn vertex_count(cluster: u32) -> u32 { return headers[cluster].counts & 255u; }
 fn triangle_count(cluster: u32) -> u32 { return (headers[cluster].counts >> 8u) & 255u; }
 fn attribute_words(cluster: u32) -> u32 { return headers[cluster].layout_bits & 255u; }
+/// Bits that the place of a vertex takes in a packed cluster, or 0 for one that isn't.
+fn place_bits(cluster: u32) -> u32 { return headers[cluster].layout_bits >> PLACE_SHIFT; }
+/// Where the attributes of the vertices start.
+fn attributes_at(cluster: u32, data: u32) -> u32 {
+    let bits = place_bits(cluster);
+    let count = vertex_count(cluster);
+    return data + PREFIX_WORDS + select(PACKED_WORDS + ((count * bits + 31u) >> 5u), count * 2u, bits == 0u);
+}
+fn triangles_at(cluster: u32, data: u32) -> u32 { return attributes_at(cluster, data) + vertex_count(cluster) * attribute_words(cluster); }
 fn heap_vec4(at: u32) -> vec4<f32> {
     return bitcast<vec4<f32>>(vec4<u32>(geometry_heap[at], geometry_heap[at + 1u], geometry_heap[at + 2u], geometry_heap[at + 3u]));
 }
 /// 21 bits an axis on the mesh's own grid: a vertex decodes to the same bits in every cluster and LOD.
 /// Clusters of bricks stand for far plants, see horizon-nanite/src/brick.rs. Behind the triangles of such a cluster are
 /// the start of the lattice and the size of a cell, and then 4 words for each brick: 64 cells, full or empty, its place
-/// in the lattice, and its UV a metre.
-fn has_bricks(cluster: u32) -> bool { return (headers[cluster].layout_bits & CLUSTER_BRICKS) != 0u; }
+/// in the lattice, and its UV a metre as half a float with the material slots of its four vertices, 4 bits each.
+fn has_bricks(cluster: u32) -> bool { return !PLAIN_ONLY && (headers[cluster].layout_bits & CLUSTER_BRICKS) != 0u; }
 fn lattice_of(cluster: u32, data: u32) -> u32 {
-    return data + PREFIX_WORDS + vertex_count(cluster) * (2u + attribute_words(cluster)) + triangle_count(cluster);
+    return triangles_at(cluster, data) + triangle_count(cluster);
 }
-fn position(data: u32, vertex: u32) -> vec3<f32> { return on_grid(data, vec3<f32>(grid_place(data, vertex))); }
+/// Of the brick with this vertex. The last of its words.
+fn brick_look(cluster: u32, data: u32, vertex: u32) -> u32 { return geometry_heap[lattice_of(cluster, data) + 4u + (vertex >> 2u) * 4u + 3u]; }
+/// The material slot of one of a brick's vertices. Large ones have no room there, and then all four have that of the triangles.
+fn slot_in(look: u32, vertex: u32, of_triangles: u32) -> u32 {
+    return select((look >> (16u + (vertex & 3u) * 4u)) & 15u, of_triangles, of_triangles >= 16u);
+}
+fn position(cluster: u32, data: u32, vertex: u32) -> vec3<f32> { return on_grid(data, vec3<f32>(grid_place(cluster, data, vertex))); }
 fn on_grid(data: u32, place: vec3<f32>) -> vec3<f32> {
     let grid = heap_vec4(data);
     return grid.xyz + place * grid.w;
 }
-fn grid_place(data: u32, vertex: u32) -> vec3<u32> {
-    let a = geometry_heap[data + PREFIX_WORDS + vertex * 2u];
-    let b = geometry_heap[data + PREFIX_WORDS + vertex * 2u + 1u];
+fn two_words(at: u32) -> vec3<u32> {
+    let a = geometry_heap[at];
+    let b = geometry_heap[at + 1u];
     return vec3<u32>(a & 0x1fffffu, (a >> 21u) | ((b & 0x3ffu) << 11u), (b >> 10u) & 0x1fffffu);
 }
+fn grid_place(cluster: u32, data: u32, vertex: u32) -> vec3<u32> {
+    let bits = place_bits(cluster);
+    if bits == 0u { return two_words(data + PREFIX_WORDS + vertex * 2u); }
+    let about = geometry_heap[data + PREFIX_WORDS + 2u];
+    let x = about & 31u;
+    let y = (about >> 5u) & 31u;
+    let first = vertex * bits;
+    let at = data + PREFIX_WORDS + PACKED_WORDS + (first >> 5u);
+    // The attributes come behind the places, so there always are three words. A shift by 32 is none in WGSL, so it goes in two.
+    let words = vec3<u32>(geometry_heap[at], geometry_heap[at + 1u], geometry_heap[at + 2u]);
+    let shift = first & 31u;
+    let low = (words.x >> shift) | ((words.y << 1u) << (31u - shift));
+    let high = (words.y >> shift) | ((words.z << 1u) << (31u - shift));
+    let behind_x = (low >> x) | ((high << 1u) << (31u - x));
+    // x and y have 42 bits at most.
+    let z = x + y;
+    let behind_y = select((low >> (z & 31u)) | ((high << 1u) << (31u - (z & 31u))), high >> (z & 31u), z > 31u);
+    let last = bits - z;
+    return two_words(data + PREFIX_WORDS) + (vec3<u32>(low, behind_x, behind_y) & ((vec3<u32>(1u) << vec3<u32>(x, y, last)) - 1u));
+}
 fn triangle(cluster: u32, data: u32, index: u32) -> Triangle {
-    let words = vertex_count(cluster) * (2u + attribute_words(cluster));
-    let t = geometry_heap[data + PREFIX_WORDS + words + index];
+    let start = triangles_at(cluster, data);
+    if (headers[cluster].layout_bits & CLUSTER_ONE_SLOT) != 0u {
+        // 18 bits each, which lie in the next word too when they start behind bit 14.
+        let shift = (index * 18u) & 31u;
+        let at = start + ((index * 18u) >> 5u);
+        let t = (geometry_heap[at] >> shift) | ((geometry_heap[at + u32(shift > 14u)] << 1u) << (31u - shift));
+        return Triangle(vec3<u32>(t & 63u, (t >> 6u) & 63u, (t >> 12u) & 63u), (geometry_heap[data + PREFIX_WORDS + 2u] >> 16u) & 255u);
+    }
+    let t = geometry_heap[start + index];
     return Triangle(vec3<u32>(t & 63u, (t >> 6u) & 63u, (t >> 12u) & 63u), (t >> 18u) & 255u);
 }
 fn normal_of(cluster: u32, data: u32, vertex: u32) -> vec3<f32> {
-    let at = data + PREFIX_WORDS + vertex_count(cluster) * 2u + vertex * attribute_words(cluster);
+    let at = attributes_at(cluster, data) + vertex * attribute_words(cluster);
     let e = unpack2x16snorm(geometry_heap[at]);
     var n = vec3<f32>(e, 1.0 - abs(e.x) - abs(e.y));
     let fold = max(-n.z, 0.0);
@@ -59,14 +107,14 @@ fn normal_of(cluster: u32, data: u32, vertex: u32) -> vec3<f32> {
 struct Influence { bones: vec4<u32>, weights: vec4<f32> }
 fn influence_of(cluster: u32, data: u32, vertex: u32, pose: u32) -> Influence {
     // The last two words a vertex has.
-    let at = data + PREFIX_WORDS + vertex_count(cluster) * 2u + (vertex + 1u) * attribute_words(cluster) - 2u;
+    let at = attributes_at(cluster, data) + (vertex + 1u) * attribute_words(cluster) - 2u;
     let bytes = vec4<u32>(0u, 8u, 16u, 24u);
     let bones = (vec4<u32>(geometry_heap[at]) >> bytes) & vec4<u32>(255u);
     // A mesh that has just come in place of another one may have more bones than the pose.
     return Influence(min(bones, vec4<u32>(instances[pose].user)) + pose + 1u, vec4<f32>((vec4<u32>(geometry_heap[at + 1u]) >> bytes) & vec4<u32>(255u)));
 }
 fn is_posed(cluster: u32, instance: u32) -> bool {
-    return instances[instance].pose != 0u && (headers[cluster].layout_bits & CLUSTER_BONES) != 0u;
+    return !PLAIN_ONLY && instances[instance].pose != 0u && (headers[cluster].layout_bits & CLUSTER_BONES) != 0u;
 }
 /// A sum of products that comes out the same in every shader. A compiler may turn `a * b + c` into one operation that rounds
 /// once, and it decides that anew at every place. That the flags of a bone are 0 is something it can't know.
@@ -87,7 +135,7 @@ fn on_bone(bone: u32, p: vec4<f32>, before: bool) -> vec3<f32> {
 /// Where the bones of an instance put a vertex, in the space of its mesh, now or in the last frame.
 fn posed(cluster: u32, data: u32, vertex: u32, instance: u32, before: bool) -> vec3<f32> {
     let by = influence_of(cluster, data, vertex, instances[instance].pose);
-    let p = vec4<f32>(position(data, vertex), 1.0);
+    let p = vec4<f32>(position(cluster, data, vertex), 1.0);
     let places = transpose(mat4x3<f32>(on_bone(by.bones.x, p, before), on_bone(by.bones.y, p, before),
         on_bone(by.bones.z, p, before), on_bone(by.bones.w, p, before)));
     let shares = by.weights / 255.0;
@@ -97,7 +145,7 @@ fn posed(cluster: u32, data: u32, vertex: u32, instance: u32, before: bool) -> v
 /// Where a vertex is without the wind, for whoever has no use for that.
 fn placed(cluster: u32, data: u32, vertex: u32, instance: u32) -> vec3<f32> {
     if is_posed(cluster, instance) { return posed(cluster, data, vertex, instance, false); }
-    return position(data, vertex);
+    return position(cluster, data, vertex);
 }
 /// The normal of a vertex as the bones turn it, in the space of its mesh.
 fn posed_normal(cluster: u32, data: u32, vertex: u32, instance: u32) -> vec3<f32> {
@@ -115,7 +163,7 @@ fn posed_normal(cluster: u32, data: u32, vertex: u32, instance: u32) -> vec3<f32
     return turned * (select(1.0, -1.0, dot(r0, across) < 0.0) / size);
 }
 fn uv_of(cluster: u32, data: u32, vertex: u32) -> vec2<f32> {
-    let at = data + PREFIX_WORDS + vertex_count(cluster) * 2u + vertex * attribute_words(cluster) + 1u;
+    let at = attributes_at(cluster, data) + vertex * attribute_words(cluster) + 1u;
     let range = heap_vec4(data + 4u);
     return range.xy + unpack2x16unorm(geometry_heap[at]) * range.zw;
 }

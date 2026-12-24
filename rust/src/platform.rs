@@ -1046,6 +1046,14 @@ impl Presenter {
                 Err(e) => return Err(e),
             }
         }
+        #[cfg(feature = "nanite")]
+        {
+            let ahead = crate::render3d::trial::FRAMES_AHEAD.get() as u32;
+            if !self.detached && self.config.desired_maximum_frame_latency != ahead {
+                self.config.desired_maximum_frame_latency = ahead;
+                self.reconfigure();
+            }
+        }
         // Browser surfaces often only advertise RENDER_ATTACHMENT. Leave the
         // ordinary frame path alone and acquire before allocating a mirror.
         let mirror = !self.detached && !captures.is_empty() && !self.allow_capture();

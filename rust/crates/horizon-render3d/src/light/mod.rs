@@ -31,6 +31,8 @@ pub const ARRIVING: &str = include_str!("arriving.wgsl");
 pub const BRDF: &str = include_str!("brdf.wgsl");
 const SHADOW_BITS: &str = include_str!("shadow_bits.wgsl");
 const BRDF_TABLE: &str = include_str!("brdf_table.wgsl");
+pub const KIND: &str = include_str!("kind.wgsl");
+const KINDS: &str = include_str!("kinds.wgsl");
 
 const C: ShaderStages = ShaderStages::COMPUTE;
 const F: ShaderStages = ShaderStages::FRAGMENT;
@@ -50,6 +52,9 @@ const MASKS: usize = 0;
 const TABLE: usize = 1;
 const LIT: usize = 2;
 const BITS: usize = 3;
+const SORT: usize = 4;
+/// `KIND_*` in kind.wgsl that something is drawn for, from 0 on.
+const DRAWN_KINDS: u32 = 4;
 
 /// Two bits a light, of the lights that reach a pixel.
 const BITS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg32Uint;
@@ -75,8 +80,8 @@ pub const PASSES: &[PassDesc] = &[
         entry: "vs_lighting",
         also: &["fs_lighting"],
         kind: PassKind::Draw,
-        max_storage: 6,
-        shader: &[COMMON, TYPES, VOLUMES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, LIGHTING],
+        max_storage: 7,
+        shader: &[COMMON, TYPES, VOLUMES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, KIND, LIGHTING],
         groups: &[
             &[
                 uniform::<GpuView>(0, F),
@@ -92,6 +97,7 @@ pub const PASSES: &[PassDesc] = &[
                 texture_smooth(10, F, FLAT),
                 texture_uint(13, F),
                 uniform::<GpuVolumes>(14, F),
+                storage(15, F),
             ],
             &[storage(0, F), storage(1, F), texture_smooth(2, F, FLAT), filtering(3, F), storage(4, F), NEAREST],
             &[uniform::<GpuSkyLight>(0, F), texture_smooth(1, F, FLAT)],
@@ -102,7 +108,7 @@ pub const PASSES: &[PassDesc] = &[
         entry: "cs_shadow_bits",
         also: &[],
         kind: PassKind::Compute,
-        max_storage: 5,
+        max_storage: 6,
         shader: &[COMMON, TYPES, VOLUMES, SHADOW, FROXEL_GRID, SHADOW_BITS],
         groups: &[
             &[
@@ -114,11 +120,26 @@ pub const PASSES: &[PassDesc] = &[
                 texture_load(7, C),
                 storage_texture(12, C, StorageTextureAccess::WriteOnly, BITS_FORMAT),
                 uniform::<GpuVolumes>(14, C),
+                storage_mut(15, C),
             ],
             &[storage(0, C), storage(1, C), storage(4, C)],
             &[],
             &sample_bindings(C),
         ],
+    },
+    PassDesc {
+        entry: "cs_light_kinds",
+        also: &[],
+        kind: PassKind::Compute,
+        max_storage: 1,
+        shader: &[COMMON, KIND, KINDS],
+        groups: &[&[
+            uniform::<LightingInputs>(3, C),
+            texture_depth(4, C),
+            texture_load(7, C),
+            texture_uint(13, C),
+            storage_mut(15, C),
+        ]],
     },
 ];
 
@@ -130,7 +151,9 @@ struct LightingInputs {
     gi: u32,
     /// 1 for a face of a cube, 2 for one of a light probe.
     capture: u32,
-    pad: [u32; 2],
+    /// 1 if `cs_shadow_bits` has listed the lamps of each tile.
+    tile_lamps: u32,
+    lights: u32,
 }
 
 /// The froxel grid of a view with `lights` lights.
@@ -163,6 +186,8 @@ struct ViewGroup {
     group: wgpu::BindGroup,
     /// Writes the bits that `group` reads.
     bits: wgpu::BindGroup,
+    /// Sorts the tiles by what they need.
+    sort: wgpu::BindGroup,
 }
 
 /// Bind groups that hold as long as `SceneResources::generation` does.
@@ -265,12 +290,32 @@ impl Shadowed {
     }
 }
 
+/// Lighting once more, compiled for each kind of tile.
+struct Kinds {
+    sort: wgpu::ComputePipeline,
+    lit: Vec<wgpu::RenderPipeline>,
+}
+
+impl Kinds {
+    fn new(gpu: &Gpu, layouts: &[Vec<wgpu::BindGroupLayout>], plants: bool) -> Self {
+        let module = own_shader(&gpu.device, PASSES[LIT].module());
+        let lit = |kind: u32| {
+            let constants = [("SHADOW_PLANTS", f64::from(u8::from(plants))), ("LIGHT_KIND", f64::from(kind))];
+            let (behind, kept) = (wgpu::CompareFunction::Less, wgpu::BlendFactor::SrcAlpha);
+            over_hdr(gpu, &PASSES[LIT], &module, &layouts[LIT], behind, kept, &constants)
+        };
+        Self { sort: compute(gpu, SORT, &layouts[SORT], &[]), lit: (0..DRAWN_KINDS).map(lit).collect() }
+    }
+}
+
 pub struct Light {
     layouts: Vec<Vec<wgpu::BindGroupLayout>>,
     masks: wgpu::ComputePipeline,
     still: Shadowed,
     /// The same with the shadows of plants that sway.
     swaying: Late<Shadowed>,
+    /// With [`crate::trial::LIGHT_KINDS`], without and with the shadows of plants that sway.
+    kinds: [Late<Kinds>; 2],
     slots: LampSlots,
     table: wgpu::TextureView,
     /// Fills the table, once.
@@ -279,6 +324,8 @@ pub struct Light {
     nearest: wgpu::Sampler,
     /// For a view without light probes.
     no_volumes: wgpu::Buffer,
+    /// The shaders were made with [`crate::trial::TILE_LAMPS`].
+    tile_lamps: bool,
     atmosphere: Atmosphere,
     views: Vec<Option<ViewGroup>>,
     scene: Option<SceneGroups>,
@@ -308,12 +355,14 @@ impl Light {
             masks: compute(gpu, MASKS, &layouts[MASKS], &[]),
             still: Shadowed::new(gpu, &layouts, &[]),
             swaying: Late::default(),
+            kinds: Default::default(),
             slots: LampSlots::new(gpu),
             make_table: Some((compute(gpu, TABLE, &layouts[TABLE], &[]), into_table)),
             table,
             sampler: linear_sampler(gpu),
             nearest: gpu.device.create_sampler(&wgpu::SamplerDescriptor { label: Some("nearest"), ..Default::default() }),
             no_volumes: uniform_buffer(gpu, "no probe volumes", size_of::<GpuVolumes>() as u64),
+            tile_lamps: crate::trial::TILE_LAMPS.on(),
             atmosphere: Atmosphere::new(gpu),
             views: vec![],
             scene: None,
@@ -327,10 +376,14 @@ impl Light {
         self.atmosphere.make(gpu);
         let sways = world.instances.iter().any(|instance| instance.flags & INSTANCE_SWAYS != 0);
         self.swaying.prepare(always || sways, || Shadowed::new(gpu, &self.layouts, WITH_PLANTS));
+        for (kinds, plants) in self.kinds.iter_mut().zip([false, true]) {
+            let needed = crate::trial::LIGHT_KINDS.on() && (always || plants == sways);
+            kinds.prepare(needed, || Kinds::new(gpu, &self.layouts, plants));
+        }
     }
 
     pub fn is_making(&self) -> bool {
-        self.swaying.is_making()
+        self.swaying.is_making() || self.kinds.iter().any(Late::is_making)
     }
 
     fn view_group(&self, ctx: &FrameContext<'_>) -> ViewGroup {
@@ -345,6 +398,10 @@ impl Light {
         let inputs = uniform_buffer(gpu, "lighting inputs", size_of::<LightingInputs>() as u64);
         let bits = Target::new(gpu, "lights that reach a pixel", targets.size, 1, BITS_FORMAT, wgpu::TextureUsages::STORAGE_BINDING);
         let volumes = targets.volumes.as_ref().unwrap_or(&self.no_volumes);
+        // A bit for each lamp there may be, for every 8 x 8 pixels, and behind them a word for the kind of each.
+        let tiles = u64::from(targets.size[0].div_ceil(8)) * u64::from(targets.size[1].div_ceil(8));
+        let list = tiles * (4 + if self.tile_lamps { u64::from(MAX_LIGHTS / 8) } else { 0 });
+        let list = storage_buffer(gpu, "lamps in a tile", list);
         let to_bits = [
             (0, targets.uniform.as_entire_binding()),
             (1, scene.environment.as_entire_binding()),
@@ -354,7 +411,16 @@ impl Light {
             (7, TextureView(&targets.gb_params.view)),
             (12, TextureView(&bits.view)),
             (14, volumes.as_entire_binding()),
+            (15, list.as_entire_binding()),
         ];
+        let to_sort = [
+            (3, inputs.as_entire_binding()),
+            (4, TextureView(&targets.depth.view)),
+            (7, TextureView(&targets.gb_params.view)),
+            (13, TextureView(&bits.view)),
+            (15, list.as_entire_binding()),
+        ];
+        let sort = bind(gpu, "kinds of light", &self.layouts[SORT][0], &to_sort);
         let entries = [
             (0, targets.uniform.as_entire_binding()),
             (1, scene.environment.as_entire_binding()),
@@ -369,10 +435,11 @@ impl Light {
             (10, TextureView(&targets.reflections)),
             (13, TextureView(&bits.view)),
             (14, volumes.as_entire_binding()),
+            (15, list.as_entire_binding()),
         ];
         let group = bind(gpu, "lighting view", &self.layouts[LIT][0], &entries);
         let bits = bind(gpu, "lights that reach a pixel", &self.layouts[BITS][0], &to_bits);
-        ViewGroup { made_for: [scene.generation(), targets.generation()], froxel, inputs, group, bits }
+        ViewGroup { made_for: [scene.generation(), targets.generation()], froxel, inputs, group, bits, sort }
     }
 
     fn scene_groups(&self, gpu: &Gpu, scene: &SceneResources) -> SceneGroups {
@@ -455,7 +522,10 @@ impl Light {
         // The faces of the light probes come right behind the views of the world.
         let for_probe = ctx.view_index == ctx.world.views.len();
         let capture = if ctx.targets.capture { 1 + u32::from(for_probe) } else { 0 };
-        ctx.write(&view.inputs, bytemuck::bytes_of(&LightingInputs { gi, capture, pad: [0; 2] }));
+        let sun = ctx.environment().flags & SUN_SHADOWS != 0;
+        let lights = (ctx.world.lights.len() as u32).min(MAX_LIGHTS);
+        let list = self.tile_lamps && lights != 0;
+        ctx.write(&view.inputs, bytemuck::bytes_of(&LightingInputs { gi, capture, tile_lamps: list.into(), lights }));
         let mut shadowed = &self.still;
         ctx.scene.finds_plants &= crate::trial::PLANT_SHADOWS.on();
         if ctx.scene.plants_sway && crate::trial::PLANT_SHADOWS.on() {
@@ -465,8 +535,12 @@ impl Light {
                 ctx.scene.finds_plants = true;
             }
         }
-        let sun = ctx.environment().flags & SUN_SHADOWS != 0;
-        if sun || self.slots.any {
+        let mut kinds = None;
+        if crate::trial::LIGHT_KINDS.on() && capture == 0 {
+            let (layouts, plants) = (self.layouts.clone(), ctx.scene.finds_plants);
+            kinds = self.kinds[usize::from(plants)].get(ctx.gpu, move |gpu| Kinds::new(gpu, &layouts, plants)).map(|made| &*made);
+        }
+        if sun || self.slots.any || list {
             let mut pass = ctx
                 .encoder
                 .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("shadow bits"), timestamp_writes: None });
@@ -477,12 +551,24 @@ impl Light {
             let [width, height] = ctx.targets.size;
             pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
         }
+        if let Some(kinds) = kinds {
+            let mut pass = ctx
+                .encoder
+                .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("light kinds"), timestamp_writes: None });
+            pass.set_pipeline(&kinds.sort);
+            pass.set_bind_group(0, &view.sort, &[]);
+            let [width, height] = ctx.targets.size;
+            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+        }
         let mut pass = begin_over_hdr(ctx.encoder, ctx.targets, "lighting");
-        pass.set_pipeline(&shadowed.lit);
         pass.set_bind_group(0, &view.group, &[]);
         pass.set_bind_group(1, &scene.lights, &[]);
         pass.set_bind_group(2, sky, &[]);
         pass.set_bind_group(3, &scene.shadows, &[]);
-        pass.draw(0..3, 0..1);
+        // Each of them leaves out the tiles of the others.
+        for lit in kinds.map_or(std::slice::from_ref(&shadowed.lit), |kinds| &kinds.lit) {
+            pass.set_pipeline(lit);
+            pass.draw(0..3, 0..1);
+        }
     }
 }
