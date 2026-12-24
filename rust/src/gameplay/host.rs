@@ -31,7 +31,7 @@ use hidl_runtime::{
     vm::{Limits, LineCount, closed::close},
 };
 use horizon_hidl::{Unit, Value as Doc};
-use horizon_scene::{EntityId, SnapshotCodecs, Transform3D, World};
+use horizon_scene::{EntityId, Holders, SnapshotCodecs, Transform3D, World};
 use horizon_ui::layout_script::Said;
 
 use super::{
@@ -513,6 +513,8 @@ pub struct GameplayHost {
     codecs: Option<SnapshotCodecs>,
     globals: Globals,
     state: State,
+    /// Who has a script, so that a tick needn't look for new ones in the whole world.
+    scripted: Holders<ScriptBinding>,
     fault: Option<ScriptFault>,
     goes_on: bool,
     ring: Ring,
@@ -1180,6 +1182,7 @@ impl GameplayHost {
             codecs: Some(codecs),
             globals,
             state: State::default(),
+            scripted: Holders::default(),
             fault: None,
             goes_on: false,
             ring: Ring::default(),
@@ -2778,7 +2781,8 @@ impl GameplayHost {
     fn bind_new(&mut self, world: &mut World) -> Result<(), Halt> {
         let mut pending: Vec<(EntityId, String, Vec<(String, Doc)>, u32)> = Vec::new();
         let mut ordinal = 0u32;
-        for (entity, binding) in world.query::<ScriptBinding>() {
+        let holders = self.scripted.find(world);
+        for (entity, binding) in holders.flat_map(|(id, entity)| entity.components::<ScriptBinding>().map(move |one| (id, one))) {
             ordinal += 1;
             if binding.instance.get() == 0 {
                 pending.push((entity, binding.type_name.clone(), binding.authored.clone(), ordinal));
