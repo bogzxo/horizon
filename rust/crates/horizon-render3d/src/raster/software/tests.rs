@@ -293,6 +293,8 @@ impl Bench {
         for (view_index, view) in views.iter().enumerate() {
             let targets = &mut self.targets[view_index];
             let mut uniform = uniform_of(view);
+            // As in a view that has a compute rasteriser.
+            uniform.detail[1] = 1.0 + crate::trial::FADE.get();
             if let Some(time) = self.wind {
                 crate::wind::tests::blow(&mut uniform, time);
             }

@@ -1739,7 +1739,12 @@ fn each_volume_keeps_its_own_light() {
         println!("{:6} {volume} faces for another volume in the other one, {most} probes at once", rig.name);
         let out = outside(&stage, 0).len() as u32;
         assert!(volume > 0 && most <= count(&stage)[1] + out, "{most} probes, {out} of the other room are outside");
-        assert!(light(&stage, 0) == left_moved);
+        // The probes outside of the left room see the other volume too. In the room not a bit is different.
+        let out_left = outside(&stage, 0);
+        let now = light(&stage, 0);
+        let others = now.1.iter().zip(&left_moved.1).filter(|(new, old)| new != old && !out_left.contains(&new.0)).count();
+        assert_eq!(others, 0, "of {} in the room have other light, {} probes are outside", now.1.len(), out_left.len());
+        assert!(now.0 == left_moved.0, "they stand where they stood");
         assert_eq!(files_now(), 4);
 
         // The lamp goes back to where there is light for it. That was kept when the volume in the right room was another one, which
