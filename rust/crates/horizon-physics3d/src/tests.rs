@@ -926,6 +926,21 @@ fn a_character_walks_in_its_solid_collider_and_not_in_a_sensor_before_it() {
 }
 
 #[test]
+fn something_that_grows_leaves_no_shapes_behind() {
+    let mut scene = Scene::default();
+    scene.ground();
+    let block = scene.block(BlockShape::Box, Vec3::ONE, Vec3::X * 3.0);
+    let built = |scene: &Scene| scene.physics.state().built.len();
+    scene.step();
+    let before = built(&scene);
+    for _ in 0..50 {
+        scene.world.entity_mut(block).unwrap().transform3d_mut().unwrap().scale *= 1.01;
+        scene.step();
+    }
+    assert_eq!(built(&scene), before);
+}
+
+#[test]
 fn bodies_fall_rest_and_take_pushes() {
     let mut scene = Scene::default();
     scene.ground();

@@ -155,6 +155,8 @@ pub struct State {
     pub reading: crate::sync::Reading,
     /// Shapes that are in use, so that equal colliders share one.
     pub built: BTreeMap<Order, SharedShape>,
+    /// Whether a collider has let go of one since they were last looked through.
+    pub outgrown: bool,
     pub problems: Vec<crate::Problem3D>,
     /// Bodies whose parent's scale has been reported.
     pub uneven: BTreeSet<EntityId>,

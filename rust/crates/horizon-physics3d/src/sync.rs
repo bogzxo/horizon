@@ -152,14 +152,13 @@ impl State {
             }
             self.sync_entity(world, *id, entity, place, wanted, shapes);
         }
-        let mut any = false;
         for id in &ids {
             if self.records.get(id).is_some_and(|record| record.seen != self.syncs) {
                 self.remove(*id);
-                any = true;
+                self.outgrown = true;
             }
         }
-        if any {
+        if std::mem::take(&mut self.outgrown) {
             self.built.retain(|_, shape| std::sync::Arc::strong_count(&shape.0) > 1);
         }
         // An arm finds what carries it once every record is up to date.
@@ -513,6 +512,8 @@ impl State {
             }
             return;
         }
+        // Something that grows asks for another shape in every tick, and nobody else may want the last one.
+        self.outgrown |= old.is_some_and(|old| old.built.is_some());
         let (source, handle) = (asked.source(), old.and_then(|old| old.handle));
         let shape =
             if on { self.shape(&source, record.place.scale, record.kind, record.carried, shapes) } else { None };
