@@ -12,12 +12,13 @@ use horizon_nanite::gpu::{C_REQUESTS, GpuEnvironment, GpuLight};
 use super::ease::ease;
 use super::grid::{Grid, rows};
 use super::keep::{self, Part, Progress, Saving};
+use super::lamps::{self, Lamps};
 use super::sight::{Ball, Far, Tiles, UNKNOWN};
 use super::stood::{self, Known, Shape, Stood};
 use super::{Field, GATHER_PASS, LIGHT, PASSES, PLACE, SIGHT, Stage, is_wanted};
 use crate::capture::{Capture, FACES, NEAR, Studio};
 use crate::frame::Passes;
-use crate::resources::{Gpu, SceneResources, storage_buffer, uniform_buffer};
+use crate::resources::{Gpu, MAX_LIGHTS, SceneResources, storage_buffer, uniform_buffer};
 use crate::sky::bind;
 use crate::{KeptLight, LightProbeVolume, LightStore, RenderWorld3D};
 
@@ -82,6 +83,8 @@ pub struct GpuGather {
     index: u32,
     cell: [u32; 3],
     slot: u32,
+    lamp_count: u32,
+    pad: [u32; 3],
 }
 
 /// `Answer` in gather.wgsl: what a probe has around it.
@@ -181,6 +184,8 @@ struct Probe {
     guess: f32,
     /// Somebody has told it that.
     told: bool,
+    /// It has no light of the fixed lamps, or that of one that is another one now.
+    old_lamps: bool,
 }
 
 impl Probe {
@@ -202,6 +207,7 @@ impl Probe {
             answer.is_some_and(|a| a.unsure),
             answer.is_some_and(|a| a.spans),
             self.waits,
+            self.old_lamps,
         ];
         Progress {
             at: self.at.into(),
@@ -233,6 +239,7 @@ impl Probe {
             change: from.change,
             guess: from.guess.max(0.0),
             told: from.guess >= 0.0,
+            old_lamps: is(9),
         }
     }
     /// Whether it gives all the light it can for now, or none for good.
@@ -296,6 +303,8 @@ struct Book {
     stood: bool,
     /// The file is on its way. Holds whether only finished light helps.
     comes: Option<bool>,
+    /// The fixed lamps whose light its probes have or get next.
+    lamps: Vec<GpuLight>,
 }
 
 /// What may have changed for a probe.
@@ -369,6 +378,10 @@ pub struct Work {
     /// The list of the lamps that the light in the files was found with is still on its way.
     lamps_come: bool,
     saving: Option<Saving>,
+    lamps: Lamps,
+    /// The lamps for `cs_probe_light`, and what is in there.
+    lamp_buffer: wgpu::Buffer,
+    sent: Vec<GpuLight>,
 }
 
 /// Draws the next faces of the light probes, `Settings3D::light_probe_faces` of them, and more until every probe has light
@@ -441,7 +454,15 @@ impl Work {
             look: false,
             lamps_come: false,
             saving: None,
+            lamps: Lamps::default(),
+            lamp_buffer: storage_buffer(gpu, "fixed lamps", u64::from(MAX_LIGHTS) * size_of::<GpuLight>() as u64),
+            sent: vec![],
         }
+    }
+
+    /// Which lamps all probes have, and how much of that may be used, see [`Lamps`].
+    pub fn given(&self) -> ([[u32; 4]; 8], f32) {
+        self.lamps.given()
     }
 
     /// Probes that have to be drawn at least once more. It is one as long as light from a file hasn't been compared with what
@@ -522,6 +543,7 @@ impl Work {
         }
         self.look_for_changes(passes, gpu, world);
         let is_coming = self.take_files(passes, gpu, world);
+        self.keep_lamps(passes, world);
         self.fade(passes);
         self.come_in(passes, gpu);
 
@@ -581,6 +603,7 @@ impl Work {
             log_warning!("{left_out} light probe volumes are left out, because all of them together have too many probes.");
         }
         self.made_for.clone_from(&world.light_probes);
+        self.lamps.look();
         let fresh = Probe {
             grid: 0,
             waits: true,
@@ -597,6 +620,7 @@ impl Work {
             change: 0.0,
             guess: 0.0,
             told: false,
+            old_lamps: true,
         };
         // Nobody goes on with what was coming in, because all of them get other numbers.
         for (index, _) in std::mem::take(&mut self.coming) {
@@ -744,7 +768,8 @@ impl Work {
         // Nobody has seen anything of a volume that isn't there yet.
         field.behind.new_light(!passes.gi.eases || field.grids.iter().all(|grid| grid.share <= 0.0));
         field.grids[number].share = if self.probes[own.clone()].iter().all(Probe::has_light) { 1.0 } else { 0.0 };
-        (book.new, book.before) = (!kept.finished, Some(kept.things));
+        (book.new, book.before, book.lamps) = (!kept.finished, Some(kept.things), kept.given);
+        self.lamps.look();
         book.stood = self.probes[own].iter().all(|probe| !probe.looks);
         Some(kept.added)
     }
@@ -875,10 +900,65 @@ impl Work {
                 added: self.added,
                 probes: self.probes[own.clone()].iter().zip(&self.far[own]).map(|(probe, far)| probe.progress(*far)).collect(),
                 things: stood::seen_from(&grid.volume, &things),
+                given: self.books[number].lamps.clone(),
             });
         }
         self.books.iter_mut().for_each(|book| book.new &= !finished);
         self.saving = Some(Saving::start(gpu, field, parts));
+    }
+
+    /// Sees to it that the probes have the light of the lamps that stay as they are, for the surfaces far from the camera.
+    fn keep_lamps(&mut self, passes: &Passes, world: &RenderWorld3D) {
+        let Some(field) = &passes.gi.field else { return };
+        if self.lamps.watch(&world.lights) {
+            for (number, grid) in field.grids.iter().enumerate() {
+                self.keep_lamps_in(number, grid, &world.lights);
+            }
+            let books = &self.books;
+            self.lamps.give(&world.lights, |lamp| {
+                let mut reached = field.grids.iter().zip(books).filter(|(grid, _)| keep::reaches(lamp, &grid.volume)).peekable();
+                reached.peek().is_some() && reached.all(|(_, book)| book.lamps.contains(lamp))
+            });
+        }
+        self.lamps.go_on(self.probes.iter().any(|probe| probe.old_lamps && (probe.looks || probe.counts)));
+    }
+
+    /// The same for one volume. Has the probes drawn again that see a lamp which went, or one that rests again.
+    fn keep_lamps_in(&mut self, number: usize, grid: &Grid, now: &[GpuLight]) {
+        let own = grid.first as usize..(grid.first + grid.len()) as usize;
+        let reaches = |lamp: &GpuLight| lamp.range.is_finite() && keep::reaches(lamp, &grid.volume);
+        let book = &mut self.books[number];
+        if self.probes[own].iter().all(|probe| !probe.lit && !probe.asked) {
+            // Nothing has been drawn yet. Whichever of them is a flame shows it soon.
+            book.lamps = now.iter().filter(|lamp| reaches(lamp)).take(MAX_LIGHTS as usize).copied().collect();
+            return;
+        }
+        lamps::as_now(&mut book.lamps, now);
+        let is_new = |(at, lamp): &(usize, &GpuLight)| self.lamps.is_settled(*at) && reaches(lamp) && !book.lamps.contains(lamp);
+        let new: Vec<_> = now.iter().enumerate().filter(is_new).map(|(_, lamp)| *lamp).collect();
+        let (stay, gone): (Vec<_>, Vec<_>) = book.lamps.iter().partition(|lamp| now.contains(lamp));
+        if new.is_empty() && gone.is_empty() {
+            return;
+        }
+        let balls: Vec<Ball> = new.iter().chain(&gone).filter_map(lamps::ball).collect();
+        book.lamps = stay;
+        book.lamps.extend(new);
+        book.lamps.truncate(MAX_LIGHTS as usize);
+        book.new = true;
+        let mut any = false;
+        for index in grid.first..grid.first + grid.len() {
+            let (probe, far) = (&mut self.probes[index as usize], &self.far[index as usize]);
+            let place = grid.home(index) + probe.at;
+            if balls.iter().any(|ball| self.tiles.see(far, place, *ball)) {
+                probe.old_lamps = true;
+                if probe.counts && !probe.looks {
+                    (probe.left, any) = (probe.left.max(1), true);
+                }
+            }
+        }
+        if any {
+            self.unsaved = 0;
+        }
     }
 
     /// The next probe that has to be drawn. It stands beside the last one, because the pages of the sun's shadow are then
@@ -917,6 +997,12 @@ impl Work {
         let copy = &mut self.copies[copy];
         let slot = copy.probes.len() as u32;
         if last {
+            let lamps = &self.books[probe.grid as usize].lamps;
+            if lit && self.sent != *lamps {
+                gpu.queue.write_buffer(&self.lamp_buffer, 0, bytemuck::cast_slice(lamps));
+                self.sent.clone_from(lamps);
+            }
+            probe.old_lamps &= !lit;
             let gather = GpuGather {
                 to_world: rows(&grid.to_world()),
                 moved: probe.at.into(),
@@ -925,6 +1011,8 @@ impl Work {
                 index,
                 cell: grid.cell(index),
                 slot,
+                lamp_count: lamps.len() as u32,
+                pad: [0; 3],
             };
             gpu.queue.write_buffer(&self.gather, 0, bytemuck::bytes_of(&gather));
             probe.asked = true;
@@ -937,8 +1025,11 @@ impl Work {
                 (4, self.answers.as_entire_binding()),
             ];
             let groups = [0, 1, 2].map(|at| {
-                let entries =
-                    [(0, self.gather.as_entire_binding()), (1, self.capture.faces.as_entire_binding()), own[at].clone()];
+                let mut entries =
+                    vec![(0, self.gather.as_entire_binding()), (1, self.capture.faces.as_entire_binding()), own[at].clone()];
+                if at == 0 {
+                    entries.push((5, self.lamp_buffer.as_entire_binding()));
+                }
                 bind(gpu, "gather", &self.stages[at].layouts[0], &entries)
             });
             self.groups = Some((field.generation, groups));
@@ -1531,6 +1622,7 @@ mod tests {
             change: 0.5,
             guess: 40.0,
             told: true,
+            old_lamps: true,
         };
         let again = |probe: &Probe| {
             format!("{:?}", Probe::at_progress(2, &probe.progress(probe.answer.map_or(UNKNOWN, |answer| answer.around.far))))

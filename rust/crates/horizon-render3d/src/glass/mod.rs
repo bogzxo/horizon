@@ -18,12 +18,12 @@ use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureFormat, T
 use crate::api::RenderWorld3D;
 use crate::frame::FrameContext;
 use crate::late::Late;
-use crate::light::{BRDF, FROXEL_GRID};
+use crate::light::{ARRIVING, BRDF, FROXEL_GRID};
 use crate::material::textures::map_bindings;
 use crate::pass::*;
 use crate::probe::{LOOKUP, TRACE};
 use crate::resources::*;
-use crate::shaders::{COMMON, FOG_LOOK, GEOMETRY, GI, GLASS, LIGHTING, PROTOTYPE, RESOLVE, SHADE, SHADOW, TYPES, WIND};
+use crate::shaders::{COMMON, FOG_LOOK, GEOMETRY, GI, GLASS, LIGHTING, PROTOTYPE, RESOLVE, SHADE, SHADOW, TYPES, VOLUMES, WIND};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::atmosphere::linear_sampler;
 use crate::sky::{GpuSkyLight, SKY_LIGHT, TABLE_FORMAT, bind, filtering, texture_smooth};
@@ -134,7 +134,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::IndirectCompute,
         max_storage: 3,
-        shader: &[COMMON, TYPES, SKY_LIGHT, GI, TILES, ON_TILES, AROUND],
+        shader: &[COMMON, TYPES, SKY_LIGHT, VOLUMES, GI, TILES, ON_TILES, AROUND],
         groups: &[
             &[
                 uniform::<GpuView>(0, C),
@@ -152,7 +152,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::IndirectCompute,
         max_storage: 5,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, BRDF, SKY_LIGHT, LIGHTING, FOG_LOOK, TRACE, LOOKUP, TILES, ON_TILES, GLASS],
+        shader: &[COMMON, TYPES, VOLUMES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, LIGHTING, FOG_LOOK, TRACE, LOOKUP, TILES, ON_TILES, GLASS],
         groups: &[
             &[
                 uniform::<GpuView>(0, C),

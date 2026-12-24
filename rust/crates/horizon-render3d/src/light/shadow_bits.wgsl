@@ -15,6 +15,7 @@
 @group(0) @binding(4) var depth: texture_depth_2d;
 @group(0) @binding(6) var gb_normal: texture_2d<u32>;
 @group(0) @binding(12) var bits_out: texture_storage_2d<r32uint, write>;
+@group(0) @binding(14) var<uniform> probe_volumes: ProbeVolumes;
 @group(1) @binding(0) var<storage, read> lights: array<GpuLight>;
 @group(1) @binding(1) var<storage, read> light_masks: array<u32>;
 @group(1) @binding(4) var<storage, read> lamp_slots: array<u32>;
@@ -76,12 +77,14 @@ fn cs_shadow_bits(@builtin(global_invocation_id) id: vec3<u32>) {
         bits = sun_taps(position, normal, environment.sun_direction, environment.sun_cos_radius, places[place]) << LAMP_SUN;
     }
     let words = (froxel.light_count + 31u) / 32u;
-    if words != 0u && !without_lamps(position) {
+    if words != 0u {
+        let far = far_inside(position);
         let far_off = shadow_level_of_detail(position);
         let across = sun_pixel(position);
         let first = froxel_of(position) * 32u;
         for (var word = 0u; word < words; word++) {
             var here = light_masks[first + word];
+            if far >= ALL_FAR { here &= ~probe_volumes.given[word >> 2u][word & 3u]; }
             while here != 0u {
                 let i = word * 32u + firstTrailingBit(here);
                 here &= here - 1u;

@@ -245,7 +245,7 @@ fn check_bindings(pass: &PassDesc, module: &naga::Module, info: &naga::valid::Fu
 fn every_loop_of_our_own_shaders_is_known_to_end() {
     const MAKERS: [&str; 6] =
         ["cull/mod.rs", "gi/mod.rs", "light/mod.rs", "raster/hardware.rs", "raster/merge.rs", "raster/software.rs"];
-    const LOOPS: [&str; 33] = [
+    const LOOPS: [&str; 34] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -287,6 +287,8 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         // The faces of a probe have a fixed size.
         "for (var block = 0u; block < 1536u; block++) {",
         "for (var pixel = local; pixel < BLOCKS; pixel += 64u) {",
+        // The renderer cuts the number of these to `MAX_LIGHTS` as well.
+        "for (var i = 0u; i < gather.lamp_count; i++) {",
         // The pixels of a block of 16 x 16.
         "for (var at = index; at < count; at += 64u) {",
         "for (var i = 1u; i < 64u; i++) {",

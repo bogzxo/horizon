@@ -8,6 +8,7 @@
 mod ease;
 mod grid;
 mod keep;
+mod lamps;
 mod sight;
 mod stood;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -31,9 +32,10 @@ use self::stood::Shape;
 use self::work::Work;
 use crate::capture::{self, view_slots};
 use crate::frame::FrameContext;
+use crate::light::ARRIVING;
 use crate::pass::*;
 use crate::resources::{Gpu, HDR_FORMAT, Target, storage_buffer, uniform_buffer};
-use crate::shaders::{COMMON, GI, TYPES};
+use crate::shaders::{COMMON, GI, TYPES, VOLUMES};
 use crate::sky::{GpuSkyLight, SKY_LIGHT, bind, filtering, texture_smooth};
 use crate::{GiMode, LightStore, PageJobs, RenderWorld3D};
 
@@ -44,7 +46,8 @@ const LOOKUP_TEXT: &str = include_str!("lookup.wgsl");
 /// What a view keeps of its surfaces for the next frame, see turns.wgsl.
 const SURFACE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R32Uint;
 
-/// Tiles in a row of the image with the light, `COLUMNS` in gather.wgsl.
+/// Tiles in a row of each half of the image with the light, `COLUMNS` in gather.wgsl. The left half has what comes from everywhere
+/// but the lamps, and the right one what fixed lamps give, see [`lamps`].
 const COLUMNS: u32 = 64;
 /// Texels a side of a probe's tile.
 const TILE: u32 = 8;
@@ -67,12 +70,13 @@ const GATHER_PASS: PassDesc = PassDesc {
     entry: "cs_probe_light",
     also: &[],
     kind: PassKind::Compute,
-    max_storage: 1,
-    shader: &[COMMON, GATHER],
+    max_storage: 2,
+    shader: &[COMMON, TYPES, ARRIVING, GATHER],
     groups: &[&[
         uniform::<work::GpuGather>(0, C),
         storage(1, C),
         storage_texture(2, C, StorageTextureAccess::WriteOnly, HDR_FORMAT),
+        storage(5, C),
     ]],
 };
 
@@ -82,7 +86,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 6,
-        shader: &[COMMON, TYPES, SKY_LIGHT, GI, LOOKUP_TEXT],
+        shader: &[COMMON, TYPES, SKY_LIGHT, VOLUMES, GI, LOOKUP_TEXT],
         groups: &[
             &[
                 uniform::<GpuView>(0, C),
@@ -124,7 +128,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 6,
-        shader: &[COMMON, TYPES, SKY_LIGHT, GI, LOOKUP_TEXT, include_str!("turns.wgsl")],
+        shader: &[COMMON, TYPES, SKY_LIGHT, VOLUMES, GI, LOOKUP_TEXT, include_str!("turns.wgsl")],
         groups: &[
             &[
                 uniform::<GpuView>(0, C),
@@ -198,7 +202,7 @@ impl Field {
         let probes: u32 = grids.iter().map(Grid::len).sum();
         let rows = probes.div_ceil(COLUMNS).max(1);
         let usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_DST;
-        let size = [COLUMNS * TILE, rows * TILE];
+        let size = [2 * COLUMNS * TILE, rows * TILE];
         let places = storage_buffer(gpu, "places of the probes", u64::from(probes.max(1)) * 16);
         gpu.queue.write_buffer(&places, 0, bytemuck::cast_slice(&vec![[0.0f32, 0.0, 0.0, -1.0]; probes as usize]));
         let eased = |label| Target::new(gpu, label, size, 1, HDR_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
@@ -228,9 +232,8 @@ struct ViewState {
 
 /// What a view goes on from when its pixels take turns, see turns.wgsl.
 struct Turns {
-    /// Light and surfaces of two frames. An even frame writes the first and reads the second.
-    frames: [[Target; 2]; 2],
-    /// Group 0 for even and odd frames.
+    /// Group 0 for even and odd frames, with the light and the surfaces of two frames. An even frame writes the first and reads
+    /// the second.
     groups: [wgpu::BindGroup; 2],
     /// The last frame that wrote one.
     last: Option<u32>,
@@ -404,7 +407,7 @@ impl Gi {
             if self.views[ctx.view_index].take().is_some() {
                 let usage = wgpu::TextureUsages::empty();
                 ctx.targets.indirect = Target::new(ctx.gpu, "no indirect light", [1; 2], 1, HDR_FORMAT, usage).view;
-                ctx.targets.probes = None;
+                (ctx.targets.probes, ctx.targets.volumes) = (None, None);
                 ctx.targets.changed();
             }
             return;
@@ -451,7 +454,9 @@ impl Gi {
                 bind(ctx.gpu, "indirect light", &lookup.layouts[0], &view),
                 bind(ctx.gpu, "light probes", &lookup.layouts[1], &probes),
             ];
-            if ctx.targets.probes.replace(groups[1].clone()).is_none() {
+            let other = ctx.targets.volumes.as_ref() != Some(&volumes);
+            if ctx.targets.probes.replace(groups[1].clone()).is_none() || other {
+                ctx.targets.volumes = Some(volumes.clone());
                 ctx.targets.changed();
             }
             *slot = Some(ViewState { made_for: made_for(ctx), volumes, target, groups, turns: None });
@@ -475,6 +480,15 @@ impl Gi {
         volumes.ambient = environment.ambient.map(|a| a * std::f32::consts::PI / environment.gi_intensity.max(1.0e-3));
         volumes.tiles = [COLUMNS, field.light.texture.height() / TILE];
         volumes.guesses = u32::from(field.guesses) * if ctx.targets.capture { 2 } else { 1 };
+        // A cube sees all lamps as they are, and an orthographic view has no place to be far from.
+        let far = crate::trial::LAMPS_FAR.get();
+        if far > 0.0 && !ctx.targets.capture && matches!(ctx.view.camera.projection, crate::Projection3D::Perspective { .. })
+            && let Some(work) = &self.work
+        {
+            let (given, share) = work.given();
+            let over = 1.0 / (far * (crate::trial::LAMPS_FADE.get() - 1.0)).max(0.1);
+            (volumes.given, volumes.far) = (given, [far, over, share, 1.0 / environment.gi_intensity.max(1.0e-3)]);
+        }
         let goes_on = |last: u32| !ctx.view.cut && ctx.frame.wrapping_sub(last) == 1;
         volumes.goes_on = f32::from(view.turns.as_mut().and_then(|turns| turns.last.replace(ctx.frame)).is_some_and(goes_on));
         ctx.write(&view.volumes, bytemuck::bytes_of(&volumes));
@@ -519,6 +533,6 @@ impl Turns {
             ];
             bind(ctx.gpu, "indirect light in turns", &stage.layouts[0], &entries)
         });
-        Self { frames, groups, last: None }
+        Self { groups, last: None }
     }
 }

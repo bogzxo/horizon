@@ -44,6 +44,7 @@ pub const TAA: &str = include_str!("wgsl/taa.wgsl");
 pub const BLOOM: &str = include_str!("wgsl/bloom.wgsl");
 pub const EXPOSURE: &str = include_str!("wgsl/exposure.wgsl");
 pub const TONE_MAP: &str = include_str!("wgsl/tone_map.wgsl");
+pub const VOLUMES: &str = include_str!("wgsl/volumes.wgsl");
 pub const GI: &str = include_str!("wgsl/gi.wgsl");
 pub const GI_SCREEN: &str = include_str!("wgsl/gi_screen.wgsl");
 pub const PROBE: &str = include_str!("wgsl/probe.wgsl");

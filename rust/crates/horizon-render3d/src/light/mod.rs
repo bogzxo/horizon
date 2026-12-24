@@ -14,9 +14,10 @@ use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAc
 
 use crate::capture::view_slots;
 use crate::frame::FrameContext;
+use crate::gi::GpuVolumes;
 use crate::pass::*;
 use crate::resources::{FROXELS, Gpu, MAX_LIGHTS, SceneResources, Target, storage_buffer, uniform_buffer};
-use crate::shaders::{COMMON, LIGHTING, LIGHTS, SHADOW, TYPES};
+use crate::shaders::{COMMON, LIGHTING, LIGHTS, SHADOW, TYPES, VOLUMES};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::atmosphere::{Atmosphere, linear_sampler};
 use crate::sky::{GpuSkyLight, SKY_LIGHT, TABLE_FORMAT, begin_over_hdr, bind, filtering, over_hdr, texture_smooth};
@@ -24,6 +25,7 @@ use crate::{Projection3D, View3D};
 
 /// The grid of the light masks. A pass that reads them declares `froxel` and calls `froxel_of`.
 pub const FROXEL_GRID: &str = include_str!("froxels.wgsl");
+pub const ARRIVING: &str = include_str!("arriving.wgsl");
 /// The answer of a surface to light, without bindings.
 pub const BRDF: &str = include_str!("brdf.wgsl");
 const SHADOW_BITS: &str = include_str!("shadow_bits.wgsl");
@@ -73,7 +75,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &["fs_lighting"],
         kind: PassKind::Draw,
         max_storage: 6,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, BRDF, SKY_LIGHT, LIGHTING],
+        shader: &[COMMON, TYPES, VOLUMES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, LIGHTING],
         groups: &[
             &[
                 uniform::<GpuView>(0, F),
@@ -88,6 +90,7 @@ pub const PASSES: &[PassDesc] = &[
                 texture_smooth(9, F, FLAT),
                 texture_smooth(10, F, FLAT),
                 texture_uint(13, F),
+                uniform::<GpuVolumes>(14, F),
             ],
             &[storage(0, F), storage(1, F), texture_smooth(2, F, FLAT), filtering(3, F), storage(4, F), NEAREST],
             &[uniform::<GpuSkyLight>(0, F), texture_smooth(1, F, FLAT)],
@@ -99,7 +102,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 5,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, SHADOW_BITS],
+        shader: &[COMMON, TYPES, VOLUMES, SHADOW, FROXEL_GRID, SHADOW_BITS],
         groups: &[
             &[
                 uniform::<GpuView>(0, C),
@@ -108,6 +111,7 @@ pub const PASSES: &[PassDesc] = &[
                 texture_depth(4, C),
                 texture_uint(6, C),
                 storage_texture(12, C, StorageTextureAccess::WriteOnly, BITS_FORMAT),
+                uniform::<GpuVolumes>(14, C),
             ],
             &[storage(0, C), storage(1, C), storage(4, C)],
             &[],
@@ -240,6 +244,8 @@ pub struct Light {
     make_table: Option<(wgpu::ComputePipeline, wgpu::BindGroup)>,
     sampler: wgpu::Sampler,
     nearest: wgpu::Sampler,
+    /// For a view without light probes.
+    no_volumes: wgpu::Buffer,
     atmosphere: Atmosphere,
     views: Vec<Option<ViewGroup>>,
     scene: Option<SceneGroups>,
@@ -288,6 +294,7 @@ impl Light {
             table,
             sampler: linear_sampler(gpu),
             nearest: gpu.device.create_sampler(&wgpu::SamplerDescriptor { label: Some("nearest"), ..Default::default() }),
+            no_volumes: uniform_buffer(gpu, "no probe volumes", size_of::<GpuVolumes>() as u64),
             atmosphere: Atmosphere::new(gpu),
             views: vec![],
             scene: None,
@@ -312,6 +319,7 @@ impl Light {
         });
         let inputs = uniform_buffer(gpu, "lighting inputs", size_of::<LightingInputs>() as u64);
         let bits = Target::new(gpu, "lights that reach a pixel", targets.size, 1, BITS_FORMAT, wgpu::TextureUsages::STORAGE_BINDING);
+        let volumes = targets.volumes.as_ref().unwrap_or(&self.no_volumes);
         let to_bits = [
             (0, targets.uniform.as_entire_binding()),
             (1, scene.environment.as_entire_binding()),
@@ -319,6 +327,7 @@ impl Light {
             (4, TextureView(&targets.depth.view)),
             (6, TextureView(&targets.gb_normal.view)),
             (12, TextureView(&bits.view)),
+            (14, volumes.as_entire_binding()),
         ];
         let entries = [
             (0, targets.uniform.as_entire_binding()),
@@ -333,6 +342,7 @@ impl Light {
             (9, TextureView(&targets.indirect)),
             (10, TextureView(&targets.reflections)),
             (13, TextureView(&bits.view)),
+            (14, volumes.as_entire_binding()),
         ];
         let group = bind(gpu, "lighting view", &self.layouts[LIT][0], &entries);
         let bits = bind(gpu, "lights that reach a pixel", &self.layouts[BITS][0], &to_bits);

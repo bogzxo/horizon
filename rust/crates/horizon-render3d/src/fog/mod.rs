@@ -15,10 +15,10 @@ use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::gi::{Gi, GpuVolumes, probe_bindings};
 use crate::late::Late;
-use crate::light::{FROXEL_GRID, froxel_view};
+use crate::light::{ARRIVING, FROXEL_GRID, froxel_view};
 use crate::pass::*;
 use crate::resources::{Gpu, HDR_FORMAT, storage_buffer, uniform_buffer};
-use crate::shaders::{COMMON, FOG, FOG_LOOK, GI, SHADOW, TYPES};
+use crate::shaders::{COMMON, FOG, FOG_LOOK, GI, SHADOW, TYPES, VOLUMES};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::{GpuSkyLight, SKY_LIGHT, begin_over_hdr, bind, filtering, over_hdr, texture_smooth};
 
@@ -28,7 +28,7 @@ mod tests;
 const C: ShaderStages = ShaderStages::COMPUTE;
 const F: ShaderStages = ShaderStages::FRAGMENT;
 const DEEP: TextureViewDimension = TextureViewDimension::D3;
-const SHADER: &[&str] = &[COMMON, TYPES, SKY_LIGHT, SHADOW, FROXEL_GRID, GI, FOG_LOOK, FOG];
+const SHADER: &[&str] = &[COMMON, TYPES, SKY_LIGHT, SHADOW, FROXEL_GRID, ARRIVING, VOLUMES, GI, FOG_LOOK, FOG];
 
 /// `FOG_SIZE` in fog_look.wgsl.
 const SIZE: [u32; 3] = [160, 90, 64];
