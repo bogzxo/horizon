@@ -365,6 +365,9 @@ pub struct Presenter {
     /// On its way, for a scene that waits for it.
     #[cfg(feature = "nanite")]
     making3d: Option<crate::scene3d::Making3D>,
+    /// Whether the last frame came to the display.
+    #[cfg(feature = "nanite")]
+    showed: bool,
 }
 // Same extent and format as the surface. Sampling and writing an sRGB pair
 // decodes and encodes once each. No alpha blending or second UI/effects pass.
@@ -600,6 +603,8 @@ impl Presenter {
             scene3d: None,
             #[cfg(feature = "nanite")]
             making3d: None,
+            #[cfg(feature = "nanite")]
+            showed: false,
         };
         presenter.reconfigure();
         Ok(presenter)
@@ -1059,6 +1064,21 @@ impl Presenter {
         let mirror = !self.detached && !captures.is_empty() && !self.allow_capture();
         let profiler = self.diagnostics.clone();
         let stage = |stage| profiler.as_ref().map(|d| d.frames.stage(stage));
+        // The display gives a frame back when it has shown the last one, so until then the card may still draw. A scene that is
+        // recorded meanwhile begins right behind it, and the card has nothing to wait for. The world of the frame is made
+        // already, so nobody sees it later. A window that shows nothing has no wait, and would have the card draw without end.
+        // Who measures the card would measure the wait with it.
+        #[cfg(feature = "nanite")]
+        let ahead = std::mem::take(&mut self.showed)
+            && frame.world3d.is_some()
+            && self.probe.is_none()
+            && frame.presentation.render_scale.policy
+                != crate::presentation::RenderScalePolicy2D::Adaptive;
+        #[cfg(feature = "nanite")]
+        if ahead {
+            let _submitting = stage(FrameStage::Submit);
+            Self::draw_scene(&self.gpu, &mut self.scene3d, &mut self.making3d, frame);
+        }
         // Waiting for the display to give a frame back is the program waiting, not working.
         let acquiring = stage(FrameStage::Present);
         let acquired = self
@@ -1174,27 +1194,15 @@ impl Presenter {
             .probe
             .as_mut()
             .and_then(|probe| probe.begin(&self.gpu, profiler.as_deref(), sample_adaptive));
-        let size = self.size();
-        // Submitted before the canvas, which shows its picture.
         #[cfg(feature = "nanite")]
-        if let Some(world) = &frame.world3d {
-            let gpu = &self.gpu;
-            if self.scene3d.is_none() {
-                self.scene3d = crate::scene3d::SceneRenderer3D::ready(gpu, world, &mut self.making3d);
-            }
-            if let Some(scene) = &mut self.scene3d {
-                let mut encoder = gpu.encoder("Horizon 3D");
-                {
-                    let _slow = crate::core::diagnostics::SlowRender::scope("3D scene", "record");
-                    scene.draw(&mut encoder, world);
-                }
-                let _slow = crate::core::diagnostics::SlowRender::scope("3D scene", "submit");
-                gpu.submit(encoder);
-                input = input.with_layers(scene.layers());
-            }
-        } else if let Some(scene) = &mut self.scene3d {
-            scene.rest();
+        if !ahead {
+            Self::draw_scene(&self.gpu, &mut self.scene3d, &mut self.making3d, frame);
         }
+        #[cfg(feature = "nanite")]
+        if let (Some(_), Some(scene)) = (&frame.world3d, &self.scene3d) {
+            input = input.with_layers(scene.layers());
+        }
+        let size = self.size();
         self.stats = self.pipeline.render_frame(
             &view,
             size,
@@ -1235,12 +1243,42 @@ impl Presenter {
             self.window.pre_present_notify();
             let _presenting = stage(FrameStage::Present);
             self.gpu.queue.present(texture);
+            #[cfg(feature = "nanite")]
+            {
+                self.showed = true;
+            }
         }
         if suboptimal {
             self.resize(self.size())
         }
         self.readbacks.poll(&self.gpu);
         Ok(true)
+    }
+    /// Records and submits the 3D scene. That has to come before the canvas, which shows its picture.
+    #[cfg(feature = "nanite")]
+    fn draw_scene(
+        gpu: &GraphicsDevice,
+        renderer: &mut Option<crate::scene3d::SceneRenderer3D>,
+        making: &mut Option<crate::scene3d::Making3D>,
+        frame: &Frame,
+    ) {
+        let Some(world) = &frame.world3d else {
+            if let Some(scene) = renderer {
+                scene.rest();
+            }
+            return;
+        };
+        if renderer.is_none() {
+            *renderer = crate::scene3d::SceneRenderer3D::ready(gpu, world, making);
+        }
+        let Some(scene) = renderer else { return };
+        let mut encoder = gpu.encoder("Horizon 3D");
+        {
+            let _slow = crate::core::diagnostics::SlowRender::scope("3D scene", "record");
+            scene.draw(&mut encoder, world);
+        }
+        let _slow = crate::core::diagnostics::SlowRender::scope("3D scene", "submit");
+        gpu.submit(encoder);
     }
     /// Gives the surface the copy usage a capture needs, when it can have it.
     fn allow_capture(&mut self) -> bool {
