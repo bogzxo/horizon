@@ -274,7 +274,6 @@ impl Stage {
                     material_base: base,
                     flags: INSTANCE_VISIBLE | if model.backdrop { INSTANCE_NO_SHADOW } else { 0 } | glass,
                     max_scale,
-                    prev_max_scale: max_scale,
                     ..bytemuck::Zeroable::zeroed()
                 });
             }
