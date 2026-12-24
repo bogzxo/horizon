@@ -5,6 +5,12 @@
 // the size of the image at every distance. The image is taken one pixel larger each way, because the jitter
 // moves it. The last slice has no end.
 
+/// Metres from which on a pixel leaves the lamps out, or 0. `lamps_far` in trial.rs.
+const TRIAL_LAMPS_FAR = 0.0;
+fn without_lamps(position: vec3<f32>) -> bool {
+    return TRIAL_LAMPS_FAR > 0.0 && dot(position, position) > TRIAL_LAMPS_FAR * TRIAL_LAMPS_FAR;
+}
+
 /// Half the image's size at a distance.
 fn froxel_extent(distance: f32) -> vec2<f32> {
     return select(froxel.tan_half * distance, -froxel.tan_half, froxel.tan_half.x < 0.0);

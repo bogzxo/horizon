@@ -73,9 +73,16 @@ pub static SHARE_PART: Switch =
     Switch::new("share_part", "With share, one of how many pixels asks in a frame", [2.0, 4.0, 2.0], 4.0, "TRIAL_SHARE_PART");
 pub static SHARE_AGE: Switch =
     Switch::new("share_age", "With share, frames after which light is too old", [4.0, 15.0, 1.0], 8.0, "TRIAL_SHARE_AGE");
+pub static LAMPS_FAR: Switch = Switch::new(
+    "lamps_far",
+    "Metres from which on a pixel leaves the lamps out. 0 never does. Only shows what far lamps cost",
+    [0.0, 100.0, 1.0],
+    0.0,
+    "TRIAL_LAMPS_FAR",
+);
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 4] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE];
+pub static ALL: [&Switch; 5] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR];
 
 /// Goes up with each change after which shaders have to be compiled again.
 static SHADERS: AtomicU32 = AtomicU32::new(0);

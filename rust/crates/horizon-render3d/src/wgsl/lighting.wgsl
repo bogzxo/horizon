@@ -143,7 +143,7 @@ fn direct(p: Point, noise: vec2<f32>, seen_here: Seen) -> vec3<f32> {
         }
     }
     let words = (froxel.light_count + 31u) / 32u;
-    if words == 0u { return sum; }
+    if words == 0u || without_lamps(p.position) { return sum; }
     let first = froxel_of(p.position) * 32u;
     for (var word = 0u; word < words; word++) {
         var bits = light_masks[first + word];

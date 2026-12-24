@@ -76,7 +76,7 @@ fn cs_shadow_bits(@builtin(global_invocation_id) id: vec3<u32>) {
         bits = sun_taps(position, normal, environment.sun_direction, environment.sun_cos_radius, places[place]) << LAMP_SUN;
     }
     let words = (froxel.light_count + 31u) / 32u;
-    if words != 0u {
+    if words != 0u && !without_lamps(position) {
         let far_off = shadow_level_of_detail(position);
         let across = sun_pixel(position);
         let first = froxel_of(position) * 32u;
