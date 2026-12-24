@@ -71,19 +71,42 @@ fn was_covered(there: vec2<u32>, before: vec2<f32>) -> bool {
     return nearest > 0.0 && distance - metres_of(nearest) > THICK + THICK_FAR * distance;
 }
 
-/// What a ray over the screen finds, times how sure it is, which is in alpha.
-fn on_screen(p: vec3<f32>, n: vec3<f32>, way: vec3<f32>, roughness: f32) -> vec4<f32> {
+/// How far a place has gone over the screen since the last frame, in shares of its size.
+fn moved_at(there: vec2<u32>) -> vec2<f32> { return unpack2x16float(textureLoad(motion, there, 0).x); }
+
+/// The nearest place that the last frame shows of what is `there` now, where that was behind the thing which mirrors it. It
+/// lies on the side from which that thing came, as far as it has moved, and a little further, as `last_near` is coarse.
+/// Negative if it isn't the same surface or was hidden as well.
+fn beside_cover(found: vec2<f32>, there: vec2<u32>, own: vec2<f32>) -> vec2<f32> {
+    let across = (own - moved_at(there)) * view.viewport.xy;
+    let far = length(across);
+    if far < 0.5 { return vec2<f32>(-1.0); }
+    let next = found - across * (1.0 + 3.0 / far);
+    if any(next < vec2<f32>(0.0)) || any(next >= view.viewport.xy) { return vec2<f32>(-1.0); }
+    let place = vec2<u32>(next);
+    let distance = metres_of(textureLoad(depth, there, 0));
+    if abs(metres_of(textureLoad(depth, place, 0)) - distance) > THICK + 0.1 * distance { return vec2<f32>(-1.0); }
+    let before = next * view.viewport.zw - moved_at(place);
+    if any(before <= vec2<f32>(0.0)) || any(before >= vec2<f32>(1.0)) || was_covered(place, before) { return vec2<f32>(-1.0); }
+    return before;
+}
+
+/// What a ray over the screen finds, times how sure it is, which is in alpha. `own` is how far the mirror has moved.
+fn on_screen(p: vec3<f32>, n: vec3<f32>, way: vec3<f32>, roughness: f32, own: vec2<f32>) -> vec4<f32> {
     if roughness >= ROUGH_TO || textureDimensions(last).x == 1u { return vec4<f32>(0.0); }
     let found = trace(p + n * (0.002 + 0.002 * length(p)), way);
     if found.share <= 0.0 { return vec4<f32>(0.0); }
     let there = min(vec2<u32>(found.pixel), textureDimensions(depth) - 1u);
     // The back of something, of which the screen shows the front.
     if dot(normal_at(there), way) > 0.1 { return vec4<f32>(0.0); }
-    let before = found.pixel * view.viewport.zw - unpack2x16float(textureLoad(motion, there, 0).x);
+    var before = found.pixel * view.viewport.zw - moved_at(there);
     if any(before <= vec2<f32>(0.0)) || any(before >= vec2<f32>(1.0)) { return vec4<f32>(0.0); }
 
-    // Lighting fills in what a box or the light probes know.
-    if was_covered(there, before) { return vec4<f32>(0.0); }
+    if was_covered(there, before) {
+        before = beside_cover(found.pixel, there, own);
+        // Lighting fills in what a box or the light probes know.
+        if before.x < 0.0 { return vec4<f32>(0.0); }
+    }
     let level = log2(max(lobe_pixels(roughness, found.way, metres_of(textureLoad(depth, there, 0))), 1.0));
     var light = textureSampleLevel(last, linear, before, 0.0).rgb;
     if level > 0.0 { light = mix(light, textureSampleLevel(last_smaller, linear, before, max(level - 1.0, 0.0)).rgb, min(level, 1.0)); }
@@ -106,7 +129,7 @@ fn mirrored_at(pixel: vec2<u32>) -> vec4<f32> {
     let n = normal_at(pixel);
     // As lighting leans it.
     let way = normalize(mix(reflect(-to_eye, n), n, roughness * roughness * 0.5));
-    var light = on_screen(p, n, way, roughness);
+    var light = on_screen(p, n, way, roughness, moved_at(pixel));
     if boxed && light.a < 1.0 {
         // A picture from the middle of the room knows nothing of the dark below a cupboard, so it is dimmed there, as lighting
         // dims the sky.

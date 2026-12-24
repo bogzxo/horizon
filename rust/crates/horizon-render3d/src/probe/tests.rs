@@ -109,6 +109,57 @@ fn a_mirror_forgets_what_has_gone_from_in_front_of_things() {
     });
 }
 
+/// A mirror stands at a flat angle in front of a green wall and goes sideways. Beside its far edge it mirrors the part of the
+/// wall that it hid itself a frame ago, and has to show green there as well, or things lose their sheen on one side while
+/// they or the camera move.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_moving_mirror_keeps_the_wall_beside_its_edge() {
+    Rig::each(module_path!(), "a_moving_mirror_keeps_the_wall_beside_its_edge", |rig| {
+        // To the right it uncovers what it mirrors, to the left it doesn't.
+        for step in [0.3, 0.15, -0.15] {
+            let camera = looking(Vec3::new(0.0, 1.0, 6.0), Vec3::new(0.0, 1.0, 0.0));
+            let settings = Settings3D { gtao: false, bloom: false, taa: false, ..Default::default() };
+            let mut stage = Stage::new(&rig, View3D { extent: SIZE, camera, previous: camera, cut: false, settings, ..Default::default() });
+            stage.world.environment = GpuEnvironment { sun_direction: [0.0, -1.0, 0.0], ..Zeroable::zeroed() };
+            let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+            let wall = GpuMaterial { base_color: [0.0, 0.8, 0.0, 1.0], shader_class: CLASS_UNLIT, ..Default::default() };
+            let mirror = GpuMaterial { base_color: [1.0; 4], metallic: 1.0, roughness: 0.0, ..Default::default() };
+            stage.place(cube, Vec3::new(0.0, 1.0, 0.0), Quat::IDENTITY, Vec3::new(20.0, 12.0, 0.2), wall);
+            let plate = stage.world.instances.len();
+            stage.place(cube, Vec3::new(0.6, 1.0, 2.5), Quat::IDENTITY, Vec3::new(0.02, 2.0, 3.6), mirror);
+            stage.settle(&rig);
+            stage.shoot(&rig);
+            let mut go = |by: f32| {
+                let instance = &mut stage.world.instances[plate];
+                instance.prev_world = instance.world;
+                instance.world[0][3] += by;
+                stage.world.moved = vec![plate as u32..plate as u32 + 1];
+                stage.world.epoch += 1;
+                stage.shoot(&rig)
+            };
+            let moving = go(step);
+            go(0.0);
+            let still = go(0.0);
+            let back = crate::view::view_projection(&camera, 1.6, glam::Vec2::ZERO).inverse();
+            let (mut green, mut lost) = (0, 0);
+            for (i, (moving, still)) in moving.hdr.iter().zip(&still.hdr).enumerate() {
+                let ndc = Vec3::new((i % 640) as f32 + 0.5, (i / 640) as f32 + 0.5, 0.0) / Vec3::new(320.0, -200.0, 1.0) + Vec3::new(-1.0, 1.0, 0.5);
+                let way = back.project_point3(ndc).normalize();
+                // Where the pixel looks at the side of the mirror that faces the middle, without those on its edges.
+                let at = camera.position + way * ((0.59 + step) / way.x);
+                if way.x > 0.0 && (0.75..4.25).contains(&at.z) && (at.y - 1.0).abs() < 0.95 && still.y > 0.3 {
+                    green += 1;
+                    lost += u32::from(moving.y < 0.5 * still.y);
+                }
+            }
+            println!("{}, {step} m: {lost} of {green} pixels of the mirror lost the wall", rig.name);
+            assert!(green > 300, "{}: {green}", rig.name);
+            assert!((lost as f32) < 0.03 * green as f32, "{}, {step} m: {lost} of {green}", rig.name);
+        }
+    });
+}
+
 /// Without reflections the image is that of the sky alone, and no memory is held for them.
 #[test]
 #[ignore = "needs a GPU"]
