@@ -28,7 +28,7 @@ fn glyph_texel(glyph: u32, at: vec2<i32>) -> f32 {
 }
 fn ten_to(power: u32) -> u32 {
     var value = 1u;
-    for (var i = 0u; i < power; i++) { value *= 10u; }
+    for (var i = 0u; i < min(power, 9u); i++) { value *= 10u; }
     return value;
 }
 /// The share of a pixel that a number covers. `at` is in texels from the left end of its middle line, or from

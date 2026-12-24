@@ -136,9 +136,26 @@ pub static GUST_CONTRAST: Switch = Switch::new(
 pub static GUST_TURN: Switch =
     Switch::new("gust_turn", "Degrees by which the wind goes another way in some places, at most", [0.0, 45.0, 1.0], 28.0, "");
 
+pub static COUNTED: Switch = Switch::new(
+    "counted",
+    "From the next start on. 1 puts wgpu's counters into the loops of glass, shading, soft shading, reflections and shadow pages, as it was",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
+
+/// A module of one of our own shaders whose loops are known to end, see `own_shader`. The counters cost 28 % of the raster in
+/// a forest on DX12. What they cost in the passes that come here is still to be measured, with [`COUNTED`].
+pub(crate) fn our_module(device: &wgpu::Device, shader: wgpu::ShaderModuleDescriptor<'_>) -> wgpu::ShaderModule {
+    match COUNTED.get() > 0.0 {
+        true => device.create_shader_module(shader),
+        false => horizon_graphics::own_shader(device, shader),
+    }
+}
+
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 18] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &FADE, &FOLLOW, &WIND_STRENGTH,
-    &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN];
+pub static ALL: [&Switch; 19] = [&SIGHT, &SHARE, &SHARE_PART, &SHARE_AGE, &LAMPS_FAR, &LAMPS_FADE, &FIRST_LIGHT, &PLANT_SHADOWS, &SOFT_LAMPS, &LAMP_CONTACT, &FADE, &FOLLOW, &WIND_STRENGTH,
+    &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &COUNTED];
 
 /// Goes up with each change after which shaders have to be compiled again.
 static SHADERS: AtomicU32 = AtomicU32::new(0);

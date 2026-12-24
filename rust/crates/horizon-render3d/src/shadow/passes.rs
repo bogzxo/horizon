@@ -277,7 +277,7 @@ pub fn stages(gpu: &Gpu) -> Vec<Stage> {
             known.unwrap_or_else(|| {
                 let source = wgpu::ShaderSource::Wgsl(desc.source().into());
                 let module = wgpu::ShaderModuleDescriptor { label: Some(desc.entry), source };
-                modules.push((desc.shader, gpu.device.create_shader_module(module)));
+                modules.push((desc.shader, crate::trial::our_module(&gpu.device, module)));
                 modules.len() - 1
             })
         })
