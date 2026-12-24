@@ -286,17 +286,27 @@ impl Passes {
     pub fn make(&mut self, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D, view: &View3D, all: bool) {
         let sampler = scene.sky.sampler.clone();
         let choice = self.raster.software.choose(&view.settings, crate::view::render_size(view));
-        let raster = &mut self.raster;
+        let (raster, cull) = (&mut self.raster, &mut self.cull);
+        let captures = gi::is_wanted(world) || !world.probes.is_empty();
         let one = || {
             join(|| raster.hardware.make(gpu, choice.hardware), || raster.software.make(gpu, choice.software));
             raster.merge.make(gpu, choice.software);
+            // Light probes and reflection probes draw with pipelines of their own, already in the first frame.
+            if captures {
+                raster.hardware.make_captures(gpu);
+            }
         };
         let two = || join(|| self.light.make(gpu, world, all), || self.debug.make(gpu));
         let three = || join(|| self.shadow.make(gpu, scene, view.settings.shadow_pool), || self.gi.make(gpu, world, all));
-        let four = || join(|| self.glass.make(gpu, world, all), || self.probe.make(gpu, view, all));
+        let four = || join(|| self.glass.make(gpu, world, all), || self.probe.make(gpu, world, view, all));
         let five = || join(|| self.fog.make(gpu, &sampler, world, all), || self.grass.make(gpu, world, all));
         let six = || self.particles.make(gpu, &sampler, world, all);
-        join(one, || join(two, || join(three, || join(four, || join(five, six)))));
+        let seven = || {
+            if captures {
+                cull.make_captures(gpu);
+            }
+        };
+        join(one, || join(two, || join(three, || join(four, || join(five, || join(six, seven))))));
     }
 
     /// Makes the passes again whose shaders are others than they were, see [`trial`](crate::trial). The other passes take new

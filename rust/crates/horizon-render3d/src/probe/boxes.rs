@@ -9,6 +9,7 @@ use glam::{Mat4, Quat, Vec3};
 use horizon_nanite::gpu::{GpuEnvironment, GpuLight, GpuView};
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureUsages, TextureViewDimension};
 
+use crate::at_once::at_once;
 use crate::capture::{Capture, FACES, Studio};
 use crate::frame::Passes;
 use crate::pass::*;
@@ -163,7 +164,8 @@ struct Kit {
 impl Kit {
     fn new(gpu: &Gpu) -> Self {
         let layouts: Vec<_> = PASSES.iter().map(|pass| pass.bind_group_layouts(&gpu.device)).collect();
-        let pipelines = PASSES.iter().zip(&layouts).map(|(pass, layouts)| {
+        let pipelines = at_once(PASSES.len(), |at| {
+            let (pass, layouts) = (&PASSES[at], &layouts[at]);
             let source = wgpu::ShaderSource::Wgsl(pass.source().into());
             gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(pass.entry),
@@ -183,7 +185,7 @@ impl Kit {
             }
         }
         Self {
-            pipelines: pipelines.collect(),
+            pipelines,
             layouts,
             sampler: linear_sampler(gpu),
             sharp: cubes(gpu, "reflection probe in the making", SIDE, LEVELS, 1),
@@ -301,6 +303,13 @@ impl Boxes {
     pub fn forget(&mut self) {
         self.known.clear();
         (self.current, self.turn, self.seen, self.calm) = (None, 0, Seen::default(), 0);
+    }
+
+    /// The pipelines, ahead of the first box, if there are any.
+    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D) {
+        if !world.probes.is_empty() {
+            self.kit.get_or_insert_with(|| Kit::new(gpu));
+        }
     }
 
     /// Boxes that wait for a picture.

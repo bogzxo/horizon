@@ -23,6 +23,7 @@ use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureFormat, T
 
 use self::pool::{CHUNK, GpuEmitter, MOST_EMITTERS, Plan, Pool, Task};
 use crate::api::{Projection3D, RenderWorld3D};
+use crate::at_once::{array_at_once, at_once, join};
 use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::gi::{Gi, probe_bindings};
@@ -398,7 +399,7 @@ impl Kit {
             Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState { color: over, alpha: over }), write_mask })
         };
         let layout = pass.pipeline_layout(&gpu.device, &layouts[DRAW]);
-        let draw = |side: f64| gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let draw = |side: usize| gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(pass.entry),
             layout: Some(&layout),
             vertex: wgpu::VertexState {
@@ -419,15 +420,16 @@ impl Kit {
             fragment: Some(wgpu::FragmentState {
                 module: &module,
                 entry_point: Some(pass.also[0]),
-                compilation_options: wgpu::PipelineCompilationOptions { constants: &[("SIDE", side)], ..Default::default() },
+                compilation_options: wgpu::PipelineCompilationOptions { constants: &[("SIDE", side as f64)], ..Default::default() },
                 targets: &[target(HDR_FORMAT, wgpu::ColorWrites::COLOR), target(FRESH_FORMAT, wgpu::ColorWrites::ALL)],
             }),
             multiview_mask: None,
             cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
         });
+        let (compute, draw) = join(|| at_once(DRAW, compute), || array_at_once(draw));
         Self {
-            compute: (0..DRAW).map(compute).collect(),
-            draw: [0.0, 1.0, 2.0].map(draw),
+            compute,
+            draw,
             no_glass: Target::new(gpu, "no glass before particles", [1; 2], 1, DEPTH_FORMAT, wgpu::TextureUsages::empty()).view,
             puffs: puffs::texture(gpu),
             no_probes: crate::gi::nobody(gpu, &layouts[LIGHT][1], sampler),

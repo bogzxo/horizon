@@ -28,6 +28,7 @@ use self::ease::{Behind, Easing};
 use self::grid::{GpuVolumes, Grid};
 use self::stood::Shape;
 use self::work::Work;
+use crate::at_once::join;
 use crate::capture::{self, view_slots};
 use crate::frame::FrameContext;
 use crate::late::Late;
@@ -316,7 +317,7 @@ pub fn nearest_light<'a>(wanted: &[u8], names: impl IntoIterator<Item = &'a [u8]
 pub use keep::is_finished;
 
 /// Whether any view of a world wants light from probes.
-fn is_wanted(world: &RenderWorld3D) -> bool {
+pub(crate) fn is_wanted(world: &RenderWorld3D) -> bool {
     !world.light_probes.is_empty()
         && world.environment.gi_mode >= GiMode::Probes as u32
         && world.views.iter().any(|view| view.settings.gi >= GiMode::Probes)
@@ -346,14 +347,18 @@ impl Gi {
 
     /// The pipelines, ahead of the first frame. Those that draw the probes only for a world that has some.
     pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, always: bool) {
-        if is_wanted(world) {
-            self.lookup.get_or_insert_with(|| Stage::new(gpu, &PASSES[LOOKUP]));
-            self.work.get_or_insert_with(|| Work::new(gpu));
-            if crate::trial::SHARE.on() {
-                let layouts = self.turns.get_or_insert_with(|| Stage::new(gpu, &PASSES[TURNS])).layouts.clone();
-                self.settled.prepare(always, || Stage::with(gpu, &PASSES[TURNS], layouts, SETTLED));
-            }
+        if !is_wanted(world) {
+            return;
         }
+        let Self { lookup, work, turns, settled, .. } = self;
+        let every = || _ = lookup.get_or_insert_with(|| Stage::new(gpu, &PASSES[LOOKUP]));
+        let some = || {
+            if crate::trial::SHARE.on() {
+                let layouts = turns.get_or_insert_with(|| Stage::new(gpu, &PASSES[TURNS])).layouts.clone();
+                settled.prepare(always, || Stage::with(gpu, &PASSES[TURNS], layouts, SETTLED));
+            }
+        };
+        join(every, || join(some, || _ = work.get_or_insert_with(|| Work::new(gpu))));
     }
 
     /// Makes the pipelines that ask the probes again, because their shaders are others now.

@@ -14,7 +14,8 @@ pub use self::boxes::{Shown, draw_boxes};
 use horizon_nanite::gpu::GpuView;
 use wgpu::{BindingResource, ShaderStages, StorageTextureAccess, TextureUsages, TextureViewDimension};
 
-use crate::api::View3D;
+use crate::api::{RenderWorld3D, View3D};
+use crate::at_once::{at_once, join};
 use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::late::Late;
@@ -165,7 +166,7 @@ impl Kit {
             Stage { layout, pipeline }
         };
         let black = Target::new(gpu, "no last picture", [1; 2], 1, HDR_FORMAT, TextureUsages::empty()).view;
-        Self { stages: PASSES[..=REFLECTED].iter().map(stage).collect(), sampler: linear_sampler(gpu), black }
+        Self { stages: at_once(REFLECTED + 1, |at| stage(&PASSES[at])), sampler: linear_sampler(gpu), black }
     }
 
     fn group(&self, gpu: &Gpu, stage: usize, entries: &[(u32, BindingResource<'_>)]) -> wgpu::BindGroup {
@@ -242,9 +243,11 @@ impl Probe {
         Self::default()
     }
 
-    /// The pipelines, ahead of the first frame, if it has reflections or `always`.
-    pub fn make(&mut self, gpu: &Gpu, view: &View3D, always: bool) {
-        self.kit.prepare(always || view.settings.reflections, || Kit::new(gpu));
+    /// The pipelines, ahead of the first frame, if it has reflections or `always`, and those of the boxes if there are any.
+    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, view: &View3D, always: bool) {
+        let Self { boxes, kit, .. } = self;
+        let rays = || kit.prepare(always || view.settings.reflections, || Kit::new(gpu));
+        join(rays, || boxes.make(gpu, world));
     }
 
     /// Makes the pipelines again from new shaders. The pictures of the boxes stay.

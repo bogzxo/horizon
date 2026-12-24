@@ -16,6 +16,7 @@ use horizon_graphics::own_shader;
 use horizon_nanite::gpu::{GpuEnvironment, GpuFroxelView, GpuLight, GpuView, INSTANCE_SWAYS, LIGHT_SPOT, SUN_SHADOWS};
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess, TextureViewDimension};
 
+use crate::at_once::{array_at_once, join};
 use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::late::Late;
@@ -337,10 +338,8 @@ struct Shadowed {
 
 impl Shadowed {
     fn new(gpu: &Gpu, layouts: &[Vec<wgpu::BindGroupLayout>], constants: &[(&str, f64)]) -> Self {
-        Self {
-            lit: lit(gpu, layouts, constants),
-            bits: compute(gpu, BITS, &layouts[BITS], constants),
-        }
+        let (lit, bits) = join(|| lit(gpu, layouts, constants), || compute(gpu, BITS, &layouts[BITS], constants));
+        Self { lit, bits }
     }
 }
 
@@ -386,19 +385,24 @@ impl Light {
         });
         let table = table.create_view(&Default::default());
         let into_table = bind(gpu, "BRDF table", &layouts[TABLE][0], &[(0, BindingResource::TextureView(&table))]);
+        let list = |at: usize| compute(gpu, at, &layouts[at], &[]);
+        // The longest of all to compile.
+        let light = || join(|| lit(gpu, &layouts, PLAIN), || Shadowed::new(gpu, &layouts, &[]));
+        let lists = || array_at_once(|at| list([MASKS, TABLE][at]));
+        let ((plain, still), ([masks, make_table], atmosphere)) = join(light, || join(lists, || Atmosphere::new(gpu)));
         Self {
-            masks: compute(gpu, MASKS, &layouts[MASKS], &[]),
-            plain: lit(gpu, &layouts, PLAIN),
-            still: Shadowed::new(gpu, &layouts, &[]),
+            masks,
+            plain,
+            still,
             swaying: Late::default(),
             tried: None,
             counts: counts::Counts::new(gpu),
             slots: LampSlots::new(gpu),
-            make_table: Some((compute(gpu, TABLE, &layouts[TABLE], &[]), into_table)),
+            make_table: Some((make_table, into_table)),
             table,
             sampler: linear_sampler(gpu),
             nearest: gpu.device.create_sampler(&wgpu::SamplerDescriptor { label: Some("nearest"), ..Default::default() }),
-            atmosphere: Atmosphere::new(gpu),
+            atmosphere,
             views: vec![],
             scene: None,
             sky: None,
@@ -408,9 +412,10 @@ impl Light {
 
     /// What the sky needs, ahead of the first frame with one, and what plants need if there are some or `always`.
     pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, always: bool) {
-        self.atmosphere.make(gpu);
         let sways = world.instances.iter().any(|instance| instance.flags & INSTANCE_SWAYS != 0);
-        self.swaying.prepare(always || sways, || Shadowed::new(gpu, &self.layouts, WITH_PLANTS));
+        let Self { atmosphere, swaying, layouts, .. } = self;
+        let plants = || swaying.prepare(always || sways, || Shadowed::new(gpu, layouts, WITH_PLANTS));
+        join(plants, || atmosphere.make(gpu));
     }
 
     pub fn is_making(&self) -> bool {

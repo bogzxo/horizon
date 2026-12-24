@@ -17,6 +17,7 @@ use horizon_nanite::gpu::*;
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureFormat, TextureViewDimension};
 
 use crate::api::RenderWorld3D;
+use crate::at_once::{array_at_once, join};
 use crate::frame::{Commands, FrameContext};
 use crate::late::Late;
 use crate::light::{ARRIVING, BRDF, FROXEL_GRID, LightingInputs};
@@ -413,7 +414,8 @@ impl Kit {
         let pass = &PASSES[DRAW_STAGE];
         let both_sides = wgpu::PrimitiveState::default();
         let layout = pass.pipeline_layout(&gpu.device, &layouts[DRAW_STAGE]);
-        let draw = crate::raster::vertex::pipeline(gpu, pass, &layout, &module(pass), both_sides);
+        let draw = || crate::raster::vertex::pipeline(gpu, pass, &layout, &module(pass), both_sides);
+        let (compute, (draw, table)) = join(|| array_at_once(compute), || join(draw, || brdf_table(gpu)));
         let args = |label| {
             use wgpu::BufferUsages as U;
             let usage = U::STORAGE | U::INDIRECT;
@@ -424,10 +426,10 @@ impl Kit {
         let no_layer = make_texture(gpu, "no glass", [1; 2], [1; 2], DEPTH_FORMAT, wgpu::TextureUsages::empty());
         let no_smaller = make_texture(gpu, "no rough glass", [1; 2], [1; 2], HDR_FORMAT, wgpu::TextureUsages::empty());
         Self {
-            compute: std::array::from_fn(compute),
+            compute,
             draw,
             sampler: linear_sampler(gpu),
-            table: brdf_table(gpu),
+            table,
             no_layer: no_layer.create_view(&Default::default()),
             no_smaller: no_smaller.create_view(&Default::default()),
             list: storage_buffer(gpu, "glass clusters", u64::from(VISIBLE_CAP) * 4),
@@ -641,10 +643,11 @@ impl Glass {
     /// The pipelines, ahead of the first frame, if it has glass or `always`.
     pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, always: bool) {
         let glass = always || world.materials.iter().any(is_glass);
-        self.kit.prepare(glass, || Kit::new(gpu));
+        let Self { kit, swaying, .. } = self;
         let sways = always || world.instances.iter().any(|instance| instance.flags & INSTANCE_SWAYS != 0);
         let layouts = || PASSES[OVER_STAGE].bind_group_layouts(&gpu.device);
-        self.swaying.prepare(glass && sways, || over(gpu, &layouts(), WITH_PLANTS));
+        let plants = || swaying.prepare(glass && sways, || over(gpu, &layouts(), WITH_PLANTS));
+        join(plants, || kit.prepare(glass, || Kit::new(gpu)));
     }
 
     #[cfg(test)]

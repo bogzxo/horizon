@@ -11,6 +11,7 @@ use horizon_nanite::gpu::{GpuEnvironment, GpuFroxelView, GpuView};
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureViewDimension};
 
 use crate::api::RenderWorld3D;
+use crate::at_once::{array_at_once, join};
 use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::gi::{Gi, probe_bindings};
@@ -147,11 +148,13 @@ impl Tools {
         };
         let (everywhere, lost) = (wgpu::CompareFunction::Always, wgpu::BlendFactor::OneMinusSrcAlpha);
         let module = gpu.device.create_shader_module(PASSES[DRAW].module());
+        let draw = || over_hdr(gpu, &PASSES[DRAW], &module, &layouts[DRAW], everywhere, lost, &[]);
+        let ([light, sum], draw) = join(|| array_at_once(|at| compute([LIGHT, SUM][at])), draw);
         Self {
             no_probes: crate::gi::nobody(gpu, &layouts[LIGHT][1], sampler),
-            light: compute(LIGHT),
-            sum: compute(SUM),
-            draw: over_hdr(gpu, &PASSES[DRAW], &module, &layouts[DRAW], everywhere, lost, &[]),
+            light,
+            sum,
+            draw,
             layouts,
         }
     }

@@ -82,7 +82,13 @@ impl<T: Send + 'static> Late<T> {
             }
             Some(thread) => self.making = Some(thread),
             // Without a thread to be had, the next frame asks for one again.
-            None if self.beside => self.making = std::thread::Builder::new().name("3D pipelines".into()).spawn(new).ok(),
+            None if self.beside => {
+                let new = || {
+                    crate::at_once::one_by_one();
+                    new()
+                };
+                self.making = std::thread::Builder::new().name("3D pipelines".into()).spawn(new).ok();
+            }
             None => self.made = Some(new()),
         }
     }

@@ -7,6 +7,7 @@ use horizon_graphics::own_shader;
 use horizon_nanite::gpu::{BIN_SOFTWARE, GpuFrameArgs, GpuRasterParams, GpuView};
 use wgpu::{BindGroupLayoutEntry, ShaderStages, StorageTextureAccess, TextureFormat};
 
+use crate::at_once::join;
 use crate::frame::{FrameContext, Occlusion};
 use crate::pass::*;
 use crate::raster::geometry_bindings;
@@ -191,9 +192,10 @@ impl Variant {
                 cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             })
         };
+        let (pipeline, forget) = join(|| pipeline(desc.entry), || desc.also.first().map(|entry| pipeline(entry)));
         Self {
-            pipeline: pipeline(desc.entry),
-            forget: desc.also.first().map(|entry| pipeline(entry)),
+            pipeline,
+            forget,
             layouts,
             geometry: None,
             views: vec![],

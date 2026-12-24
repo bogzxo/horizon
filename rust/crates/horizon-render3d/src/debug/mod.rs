@@ -5,6 +5,7 @@ use wgpu::ShaderStages;
 
 use horizon_nanite::gpu::GpuView;
 
+use crate::at_once::join;
 use crate::frame::FrameContext;
 use crate::pass::{self, PassDesc, PassKind};
 use crate::resources::{Gpu, LAYER_FORMAT, Target};
@@ -141,8 +142,9 @@ impl Debug {
 
     /// The pipelines, ahead of the first frame.
     pub fn make(&mut self, gpu: &Gpu) {
-        self.wire.get_or_insert_with(|| Over::new(gpu, &PASSES[WIRE], None));
-        self.outline.get_or_insert_with(|| Over::new(gpu, &PASSES[OUTLINE], Some(OVER)));
+        let Self { outline, wire } = self;
+        let wire = || _ = wire.get_or_insert_with(|| Over::new(gpu, &PASSES[WIRE], None));
+        join(wire, || _ = outline.get_or_insert_with(|| Over::new(gpu, &PASSES[OUTLINE], Some(OVER))));
     }
 
     /// Whether [`record`](Self::record) draws this view, so that nothing else has to.
