@@ -53,6 +53,10 @@ use crate::assets2d::{
 };
 
 mod hud;
+mod scenes;
+pub use scenes::SceneChange;
+pub(super) use scenes::Wishes;
+use scenes::{Asked, scenes_of};
 mod stops;
 pub use stops::Went;
 use stops::{Halt, Stops, Todo};
@@ -410,6 +414,10 @@ impl std::ops::Index<&EntityId> for Views {
 #[derive(Clone, Default)]
 pub(crate) struct State {
     pub tick: u64,
+    /// Whether a tick of this scene has begun.
+    begun: bool,
+    /// The scene that `change_scene` led to, until its first scripts have what it gave along.
+    entered: Option<String>,
     next_instance: u32,
     instances: Vec<Instance>,
     suspended: Vec<(Handle<hidl_runtime::Coroutine>, u32)>,
@@ -448,7 +456,7 @@ struct Globals {
     anchor: Handle<Object>,
     spawn_queue: Global,
     destroy_queue: Global,
-    quit_wanted: Global,
+    asked: Asked,
     input: Handle<Object>,
     world_view: Handle<Object>,
     /// `pipeline`, the view of the scene's `RenderPipeline2D`.
@@ -468,6 +476,7 @@ pub(super) fn hook_name(hook: Lifecycle) -> &'static str {
         Lifecycle::Disable => "on disable",
         Lifecycle::Destroy => "on destroy",
         Lifecycle::Reload => "on reload",
+        Lifecycle::Quit => "on quit",
     }
 }
 
@@ -505,8 +514,12 @@ pub struct GameplayHost {
     tier: ScriptTier,
     /// What `print` and `println` wrote and the host has not taken yet.
     output: String,
-    /// Whether a script called `quit()` and the program has not asked yet.
-    quit: bool,
+    /// What the scripts asked for of the program and it has not taken yet.
+    wishes: Wishes,
+    /// The name of the scene that was taken last to go to.
+    destination: Option<String>,
+    /// Whether `on quit` has run.
+    has_ended: bool,
     /// The hook whose changes the next writeback copies to the world.
     wrote_in: Lifecycle,
     /// How long scripts ran since somebody asked.
@@ -580,7 +593,9 @@ fn mentions(text: &str, name: &str, then: char) -> bool {
             }
             let declares = ["let", "var", "for", "func"];
             let last = before.split_whitespace().next_back();
-            if last.is_some_and(|last| declares.contains(&last)) || then == '.' && after.trim_start().starts_with(':') {
+            // `for scenes.cave` behind the head of a behaviour declares nothing.
+            let declared = last.is_some_and(|last| declares.contains(&last)) && !after.starts_with('.');
+            if declared || then == '.' && after.trim_start().starts_with(':') {
                 return false;
             }
             named |= after.trim_start().starts_with(then);
@@ -737,6 +752,8 @@ pub(super) struct Rules {
     typing: TypingMode,
     /// What `@if(…)` asks about.
     target: Target,
+    /// Name and file of the scenes a script can go to.
+    scenes: Vec<(String, String)>,
 }
 
 impl Rules {
@@ -752,6 +769,7 @@ impl Rules {
             typing: manifest.as_ref().and_then(|m| m.typing).unwrap_or(TypingMode::Loose),
             namespace: manifest.map(|m| m.namespace),
             target,
+            scenes: project.scenes.clone(),
         }
     }
 }
@@ -773,7 +791,11 @@ fn transform(source: &ScriptSource, rules: &Rules) -> String {
         let pipeline3d =
             if is_3d && mentions(&source.text, "pipeline3d", '.') { ", pipeline3d" } else { "" };
         let quit = if mentions(&source.text, "quit", '(') { ", quit" } else { "" };
-        format!("{namespace}import {{ spawn, destroy{quit}{pipeline}{pipeline3d} }} from \"{up}horizon.hor\"; ")
+        let change_scene = if mentions(&source.text, "change_scene", '(') { ", change_scene" } else { "" };
+        let scenes = if mentions(&source.text, "scenes", '.') { ", scenes" } else { "" };
+        format!(
+            "{namespace}import {{ spawn, destroy{quit}{change_scene}{scenes}{pipeline}{pipeline3d} }} from \"{up}horizon.hor\"; "
+        )
     } else {
         namespace
     };
@@ -852,7 +874,8 @@ pub(super) fn transform_sources(
     sources: &[ScriptSource],
     rules: &Rules,
 ) -> Result<Vec<(String, String)>, GameplayError> {
-    let mut texts = vec![(PRELUDE_PATH.to_owned(), prelude(rules.is_3d).to_owned())];
+    let own = prelude(rules.is_3d).to_owned() + &scenes_of(&rules.scenes);
+    let mut texts = vec![(PRELUDE_PATH.to_owned(), own)];
     let mut problems = Vec::new();
     for source in sources {
         // What stands behind an `@if(…)` that isn't so becomes blank, and nothing else moves.
@@ -1116,7 +1139,9 @@ impl GameplayHost {
             pipeline: None,
             tier,
             output: String::new(),
-            quit: false,
+            wishes: Wishes::default(),
+            destination: None,
+            has_ended: false,
             wrote_in: Lifecycle::Ready,
             script_time: Duration::ZERO,
             scene_paths: HashMap::new(),
@@ -1164,7 +1189,8 @@ impl GameplayHost {
         let presets = object(vm, "pipeline_presets")?;
         let spawn_queue = find("spawn_queue")?;
         let destroy_queue = find("destroy_queue")?;
-        let quit_wanted = find("quit_wanted")?;
+        let asked = Asked::find(names).ok_or_else(|| GameplayError::Script("prelude lacks change_scene".into()))?;
+        let scenes = object(vm, "scenes")?;
         let heap = vm.heap_mut();
         heap.set_field(anchor, "pipeline", Value::Object(pipeline))?;
         #[cfg(feature = "nanite")]
@@ -1188,6 +1214,7 @@ impl GameplayHost {
             }
         }
         close(heap, table, "prefabs")?;
+        close(heap, scenes, "scenes")?;
         heap.set_field(anchor, "prefabs", Value::Object(table))?;
         // The tag index is a real map whatever its declared element type compiles to.
         let by_tag = heap.alloc_map()?;
@@ -1216,7 +1243,7 @@ impl GameplayHost {
             anchor,
             spawn_queue,
             destroy_queue,
-            quit_wanted,
+            asked,
             input,
             world_view,
             pipeline,
@@ -1509,27 +1536,8 @@ impl GameplayHost {
         self.collect_output();
         let tick = self.state.tick;
         self.stops.finish_tick(&mut self.vm, tick);
-        let ended = self.hear_quit().and_then(|()| self.vm.finish_tick());
-        ended.map_err(|trap| self.host_fault(tick, trap))
-    }
-
-    /// Takes the wish to end out of the scripts, so that no tick of the history has it in it.
-    fn hear_quit(&mut self) -> Result<(), Trap> {
-        if *self.vm.global(self.globals.quit_wanted)? == Value::Bool(true) {
-            self.vm.set_global(self.globals.quit_wanted, Value::Bool(false))?;
-            self.quit = true;
-        }
-        Ok(())
-    }
-
-    /// Whether a script called `quit()` since the last call. Whoever runs the game asks after a tick and ends the
-    /// program then.
-    pub fn take_quit(&mut self) -> bool {
-        std::mem::take(&mut self.quit)
-    }
-
-    pub(super) fn set_quit(&mut self, quit: bool) {
-        self.quit = quit;
+        self.hear_wishes()?;
+        self.vm.finish_tick().map_err(|trap| self.host_fault(tick, trap))
     }
 
     fn host_fault(&self, tick: u64, trap: Trap) -> ScriptFault {
@@ -2837,10 +2845,16 @@ impl GameplayHost {
                 })
                 .collect::<Result<_, _>>()
                 .map_err(&fail)?;
+            let brought = self.brought(&behaviour);
             let heap = self.vm.heap_mut();
             let mut params = Vec::new();
             let mut supplied = Vec::new();
             for (parameter, case) in behaviour.parameters.iter().zip(cases) {
+                if let Some((_, value)) = brought.iter().find(|(name, _)| *name == parameter.name) {
+                    params.push(value.clone());
+                    supplied.push(true);
+                    continue;
+                }
                 let given = authored.iter().find(|(k, _)| *k == parameter.name);
                 match given {
                     Some(_) if let Some(case) = case => {
@@ -3564,7 +3578,7 @@ impl GameplayHost {
         self.forget_lines();
         self.catch_up_with_editor(world);
         self.reap(world);
-        if self.state.tick == 0 && self.scene_paths.is_empty() {
+        if !std::mem::replace(&mut self.state.begun, true) {
             self.note_scene_paths(world);
             SceneLayouts::play(world);
             // The first scripts can ask about the world as it was loaded.
@@ -3742,7 +3756,7 @@ impl GameplayHost {
         }
         self.refresh_hooks();
         self.fault = None;
-        self.quit = false;
+        self.wishes = Wishes::default();
         #[cfg(feature = "nanite")]
         {
             self.note_entities();
@@ -3792,7 +3806,10 @@ impl GameplayHost {
         let globals = prelude_globals(self.vm.program());
         self.globals.spawn_queue = globals["spawn_queue"];
         self.globals.destroy_queue = globals["destroy_queue"];
-        self.globals.quit_wanted = globals["quit_wanted"];
+        self.globals.asked = Asked::find(&globals).expect("the prelude has them");
+        if let Some(Ok(Value::Object(scenes))) = globals.get("scenes").map(|&scenes| self.vm.global(scenes).cloned()) {
+            let _ = close(self.vm.heap_mut(), scenes, "scenes");
+        }
     }
 
     /// Replaces what has been printed and not taken yet.
