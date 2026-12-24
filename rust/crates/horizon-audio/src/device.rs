@@ -392,6 +392,7 @@ mod native {
 
     /// Opens the output the system plays on. The first answer says how that went, and it's tried again either way.
     pub fn start(mixer: Arc<AudioMixer>, state: Arc<AudioDeviceState>) -> (Keeper, Result<(), AudioError>) {
+        mixer.begin_reading_ahead();
         Keeper::start(System { mixer: mixer.clone(), state }, mixer, Pace::USUAL)
     }
 

@@ -13,6 +13,14 @@ pub(crate) fn first() {
     }
 }
 
+/// For a thread that has the next samples ready long before they are needed. It comes before ordinary ones.
+pub(crate) fn early() {
+    #[cfg(windows)]
+    {
+        _ = thread_priority::set_current_thread_priority(thread_priority::ThreadPriority::Max);
+    }
+}
+
 #[cfg(all(test, windows))]
 mod tests {
     use thread_priority::{ThreadPriority, WinAPIThreadPriority, get_current_thread_priority};

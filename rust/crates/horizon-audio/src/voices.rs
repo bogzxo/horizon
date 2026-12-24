@@ -1,19 +1,17 @@
 //! What plays: the voices, the room, the effects and the volumes that are fading. Only the thread that mixes has it. What the
 //! game wants of it comes through [`AudioMixer`](crate::AudioMixer) between two blocks, so nothing in here waits for the game.
 
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use crate::effects::{Effects, peak_of};
 use crate::mixer::{AudioBus, MAX_VOICES, clamp_output};
+use crate::reader::{Ahead, STREAM_FRAMES, WRAPS};
 use crate::room::{Room, Space, VoiceSpace};
-use crate::{AudioStream, Sound};
+use crate::Sound;
 
-/// How much of a stream is read at once.
-pub(crate) const STREAM_FRAMES: usize = 8192;
 /// Frames of a block that there is room for from the start. An output asks for far less.
 const USUAL_FRAMES: usize = 4096;
-/// How many starts of a looping stream are remembered.
-const WRAPS: usize = 64;
 
 /// What both sides read and write in one step, without waiting.
 pub(crate) struct Switches {
@@ -109,64 +107,11 @@ impl Level {
     }
 }
 
-/// A stream and the last that was read of it. The first frame of a block is the last one of the block before, so that a
-/// voice at another pitch goes from one to the next without a step.
-struct Reader {
-    stream: Box<dyn AudioStream + Send>,
-    samples: Vec<f32>,
-    frames: usize,
-    /// Where in the block the stream begins again.
-    starts: Vec<usize>,
-    ended: bool,
-    /// It couldn't go where it was to, and went back to its start.
-    from_start: bool,
-    seek: Option<f64>,
-}
-
-impl Reader {
-    fn new(stream: Box<dyn AudioStream + Send>) -> Self {
-        Self {
-            stream,
-            samples: vec![0.0; (STREAM_FRAMES + 1) * 2],
-            frames: 1,
-            starts: Vec::with_capacity(WRAPS),
-            ended: false,
-            from_start: false,
-            seek: None,
-        }
-    }
-
-    fn read(&mut self, looping: bool) {
-        (self.frames, self.ended, self.from_start) = (1, false, false);
-        self.starts.clear();
-        if let Some(seconds) = self.seek.take()
-            && self.stream.seek(seconds).is_err()
-        {
-            self.ended = self.stream.rewind().is_err();
-            self.from_start = !self.ended;
-        }
-        let mut rewound_empty = false;
-        while self.frames <= STREAM_FRAMES && !self.ended {
-            let got = self.stream.read(&mut self.samples[self.frames * 2..]).min(STREAM_FRAMES + 1 - self.frames);
-            if got > 0 {
-                self.frames += got;
-                rewound_empty = false;
-            } else if looping && !rewound_empty {
-                self.ended = self.stream.rewind().is_err();
-                if !self.ended {
-                    rewound_empty = true;
-                    self.starts.push(self.frames);
-                }
-            } else {
-                self.ended = true;
-            }
-        }
-    }
-}
-
 /// The part of a stream that is being played. Places in it count in frames of the stream.
 struct Playing {
-    reader: Reader,
+    ahead: Arc<Ahead>,
+    /// Where it is to go with the next block, in seconds.
+    seek: Option<f64>,
     rate: u32,
     samples: Vec<f32>,
     frames: usize,
@@ -179,28 +124,29 @@ struct Playing {
 }
 
 impl Playing {
-    /// Makes the next block of the stream the one that is played. Gives how many frames the place in the block goes back.
-    fn next(&mut self, looping: bool) -> f64 {
-        self.reader.read(looping);
+    /// Makes the next block of the stream the one that is played. Gives how many frames the place in the block goes back, or
+    /// none when that block is only just being read.
+    fn next(&mut self) -> Option<f64> {
+        let mut reader = self.ahead.next(&mut self.seek)?;
         let back = self.frames - 1;
         let last = [self.samples[back * 2], self.samples[back * 2 + 1]];
-        std::mem::swap(&mut self.samples, &mut self.reader.samples);
+        std::mem::swap(&mut self.samples, &mut reader.samples);
         self.samples[..2].copy_from_slice(&last);
-        (self.frames, self.ended) = (self.reader.frames, self.reader.ended);
+        (self.frames, self.ended) = (reader.frames, reader.ended);
         self.origin += back as f64;
-        if self.reader.from_start {
+        if reader.from_start {
             self.origin = -1.0;
             self.pass_start = 0.0;
             self.wraps.clear();
         }
-        for start in self.reader.starts.drain(..) {
+        for start in reader.starts.drain(..) {
             // Only the latest are kept, the older ones have gone by.
             if self.wraps.len() == WRAPS {
                 self.pass_start = self.wraps.remove(0);
             }
             self.wraps.push(self.origin + start as f64);
         }
-        back as f64
+        Some(back as f64)
     }
 }
 
@@ -229,10 +175,11 @@ impl Voice {
         Self { id, source: Some(Source::Sound(sound)), position: frame, level: Level::at(level), ..Self::default() }
     }
 
-    pub fn of_stream(id: u32, stream: Box<dyn AudioStream + Send>, level: f32) -> Self {
+    pub fn of_stream(rate: u32, ahead: Arc<Ahead>, level: f32) -> Self {
         let playing = Playing {
-            rate: stream.sample_rate().max(1),
-            reader: Reader::new(stream),
+            rate: rate.max(1),
+            ahead,
+            seek: None,
             samples: vec![0.0; (STREAM_FRAMES + 1) * 2],
             frames: 1,
             ended: false,
@@ -241,7 +188,6 @@ impl Voice {
             wraps: Vec::with_capacity(WRAPS),
         };
         Self {
-            id,
             source: Some(Source::Stream(Box::new(playing))),
             position: 1.0,
             level: Level::at(level),
@@ -279,12 +225,11 @@ impl Voice {
                 wrap_position(&mut self.position, sound.frames());
             }
             Some(Source::Stream(playing)) => {
-                // What was read ahead is from before the move.
                 (playing.frames, playing.ended) = (1, false);
                 playing.origin = seconds * f64::from(playing.rate) - 1.0;
                 playing.pass_start = 0.0;
                 playing.wraps.clear();
-                playing.reader.seek = Some(seconds);
+                playing.seek = Some(seconds);
                 self.position = 1.0;
             }
         }
@@ -382,7 +327,8 @@ impl Voice {
             let at = *position as usize;
             let between = position.fract() != 0.0;
             if (at >= playing.frames || (between && at + 1 >= playing.frames)) && !playing.ended {
-                *position -= playing.next(self.is.looping);
+                let Some(back) = playing.next() else { return true };
+                *position -= back;
                 continue;
             }
             if at >= playing.frames {
@@ -481,6 +427,9 @@ impl Voices {
     pub fn set_voice(&mut self, slot: usize, settings: Settings) {
         let voice = &mut self.voices[slot];
         voice.is = settings;
+        if let Some(Source::Stream(playing)) = &voice.source {
+            playing.ahead.set_looping(settings.looping);
+        }
         voice.space.set(settings.space);
         self.room_rings |= voice.space.echoes();
     }

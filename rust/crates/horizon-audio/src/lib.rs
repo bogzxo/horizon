@@ -8,6 +8,7 @@ mod keeper;
 mod mixer;
 #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
 mod priority;
+mod reader;
 mod room;
 #[cfg(feature = "scene")]
 mod scene;

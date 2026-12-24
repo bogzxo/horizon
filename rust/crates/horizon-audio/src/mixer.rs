@@ -1,7 +1,9 @@
 use std::sync::atomic::Ordering;
-use std::sync::{Mutex, MutexGuard, TryLockError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, TryLockError, Weak};
+use std::thread::Thread;
 
 use crate::effects::Wanted;
+use crate::reader::Ahead;
 use crate::room::{Reverb, Room, VoiceSpace};
 use crate::voices::{Fade, Settings, Switches, Voice, Voices};
 use crate::{
@@ -155,6 +157,9 @@ pub struct AudioMixer {
     /// Only who mixes takes it, for as long as a block takes.
     voices: Mutex<Voices>,
     switches: Switches,
+    /// The streams that play, for the thread that reads them ahead.
+    streams: Mutex<Vec<Weak<Ahead>>>,
+    ahead: OnceLock<Thread>,
 }
 
 impl AudioMixer {
@@ -175,6 +180,8 @@ impl AudioMixer {
             }),
             voices: Mutex::new(Voices::new(sample_rate)),
             switches: Switches::new(sample_rate),
+            streams: Mutex::default(),
+            ahead: OnceLock::new(),
         }
     }
 
@@ -273,8 +280,15 @@ impl AudioMixer {
     ) -> SoundHandle {
         let fades = takes_time(fade_seconds);
         let can_seek = stream.can_seek();
-        // Its buffers are made before anybody can wait for them.
-        let mut voice = Voice::of_stream(0, stream, if fades { 0.0 } else { 1.0 });
+        // Its buffers are made before the notes are taken.
+        let rate = stream.sample_rate();
+        let ahead = Arc::new(Ahead::new(stream));
+        ahead.set_looping(looping);
+        self.streams.lock().unwrap_or_else(|e| e.into_inner()).push(Arc::downgrade(&ahead));
+        if let Some(thread) = self.ahead.get() {
+            thread.unpark();
+        }
+        let mut voice = Voice::of_stream(rate, ahead, if fades { 0.0 } else { 1.0 });
         let mut notes = self.notes();
         let old_music = notes.music;
         notes.stop(&self.switches, old_music, fade_seconds);
@@ -698,6 +712,40 @@ impl AudioMixer {
         }
     }
 
+    /// Has the next block of every stream ready. Whether there is any.
+    #[cfg(any(test, all(feature = "device", not(target_arch = "wasm32"))))]
+    pub(crate) fn read_ahead(&self) -> bool {
+        let streams: Vec<_> = {
+            let mut streams = self.streams.lock().unwrap_or_else(|e| e.into_inner());
+            streams.retain(|stream| stream.strong_count() > 0);
+            streams.iter().filter_map(Weak::upgrade).collect()
+        };
+        streams.iter().for_each(|stream| stream.read());
+        !streams.is_empty()
+    }
+
+    /// Reads the streams ahead on a thread of its own from now on, as long as there is this mixer.
+    #[cfg(all(feature = "device", not(target_arch = "wasm32")))]
+    pub(crate) fn begin_reading_ahead(self: &Arc<Self>) {
+        use std::time::Duration;
+
+        // A block lasts about 170 ms, and the next one is read as soon as it begins.
+        const PACE: Duration = Duration::from_millis(40);
+        const IDLE: Duration = Duration::from_secs(1);
+        self.ahead.get_or_init(|| {
+            let mixer = Arc::downgrade(self);
+            let reads = move || {
+                crate::priority::early();
+                while let Some(reads) = mixer.upgrade().map(|mixer| mixer.read_ahead()) {
+                    std::thread::park_timeout(if reads { PACE } else { IDLE });
+                }
+            };
+            // Without it, each block is read when it is needed.
+            let begun = std::thread::Builder::new().name("music".into()).spawn(reads);
+            begun.map_or_else(|_| std::thread::current(), |handle| handle.thread().clone())
+        });
+    }
+
     /// The notes, for the game.
     fn notes(&self) -> MutexGuard<'_, Notes> {
         let lock = || self.notes.lock().unwrap_or_else(|e| e.into_inner());
@@ -856,7 +904,7 @@ pub fn clamp_output(output: &mut [f32]) {
 #[cfg(test)]
 mod refill_tests {
     use super::*;
-    use crate::voices::STREAM_FRAMES;
+    use crate::reader::STREAM_FRAMES;
     struct Pattern(usize);
     impl AudioStream for Pattern {
         fn sample_rate(&self) -> u32 {
