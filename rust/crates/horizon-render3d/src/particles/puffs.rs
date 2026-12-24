@@ -59,7 +59,8 @@ fn density(puff: u32, at: Vec2) -> f32 {
     // The noise pushes the edge in and out, so none of them is a disc.
     let radius = at.length() + (cloud - 0.5) * 0.9;
     let body = (1.0 - radius.max(0.0) / 0.92).clamp(0.0, 1.0);
-    let end = ((1.0 - at.length()) / 0.12).clamp(0.0, 1.0);
+    // The outermost pixels lie half a pixel within the edge.
+    let end = ((1.0 - 1.0 / EACH as f32 - at.length()) / 0.12).clamp(0.0, 1.0);
     (body.sqrt() * (0.45 + cloud * 0.9)).min(1.0) * end
 }
 
