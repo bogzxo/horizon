@@ -101,6 +101,9 @@ behaviour Quitter {
     // Nothing is destroyed when the window is closed either.
     assert!(!stdout.contains("destroyed"), "{stdout}");
     assert!(stdout.contains("ran 5 headless ticks"), "{stdout}");
+    let _ = fs::remove_dir_all(root);
+}
+
 /// With an empty cache the ground is cooked first, which takes longer than all of these ticks.
 #[cfg(all(feature = "nanite", feature = "scripting"))]
 #[test]
