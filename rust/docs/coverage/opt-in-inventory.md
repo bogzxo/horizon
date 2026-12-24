@@ -25,7 +25,6 @@ Scope: read-only reconciliation for Horizon phase 1 (2D-relevant) on 2026-12-20 
 | Script | What it does | Overlap with ordinary tests |
 | --- | --- | --- |
 | `scripts/verify.ps1` | Default `-Static`: compile/check only (native default & all-features, root minimal, wasm libs/examples matrix, `wgsl-check`, `gpu-inventory`). Optional `-Test` = `cargo test --workspace` (default features; ignored skipped). Optional `-Gpu` = 66-case native GPU allowlist only (`HORIZON_GPU_TEST=1`, one backend per run, `--ignored --exact --test-threads=1`, no software adapter). | `-Gpu` covers only its 66-case allowlist. |
-| `scripts/verify-bridge.ps1` | Builds disposable C# BridgePeer on C:, then runs `cargo test -p horizon-bridge --test csharp_interop -- --ignored --test-threads=1`. | Covers only the 8 `csharp_interop` ignored tests; requires local .NET SDK. |
 | `scripts/verify-host.ps1` | Builds `host_lifecycle` and surface probe, runs isolated Surface / Lifecycle / Recovery matrix across requested backends under `Local\HorizonPhase1LiveDesktop`. | Drives custom `harness = false` `host_lifecycle` binary (not libtest). |
 | `scripts/verify-desktop.ps1` | Runs 19 desktop app workflows against owned HWNDs in isolated profiles. | Separate from `cargo test`; DX12 19/19 passed. |
 | `scripts/verify-document-tabs.ps1` | Runs bounded live `document_tabs` probe (incl. `WM_CLOSE`, two live children, rollback). | Separate from `cargo test`; Dx12 `RESULT PASS`. |
@@ -58,7 +57,7 @@ Authoritative ledger: [`gpu-verification.md`](gpu-verification.md). Script allow
 
 | Package / file | Count | Exact test name(s) / gate | Evidence / status |
 | --- | ---: | --- | --- |
-| `horizon-bridge` / `crates/horizon-bridge/tests/csharp_interop.rs` | 8 | `session`, `reconnect`, `bounds`, `a_stalled_editor_does_not_hold_the_game_back` x sync+async (needs C# BridgePeer via `scripts/verify-bridge.ps1`) | **PASS (real):** `manual-next/owner11/verify-bridge-csharp-interop.log` (**8 passed; 0 failed**, 4.47s). |
+| `horizon-bridge` / `crates/horizon-bridge/tests/csharp_interop.rs` | 8 | `session`, `reconnect`, `bounds`, `a_stalled_editor_does_not_hold_the_game_back` x sync+async (needed the C# BridgePeer, removed since) | **PASS (real):** `manual-next/owner11/verify-bridge-csharp-interop.log` (**8 passed; 0 failed**, 4.47s). |
 | `horizon-ui` / `crates/horizon-ui/tests/tooling_transport.rs` | 2 | `native_language_server_lifecycle` (`HORIZON_LSP`, `HORIZON_LSP_FILE`), `native_debug_adapter_lifecycle` (`HORIZON_DAP`, `HORIZON_DEBUGGEE`) | **PASS (real, opt-in):** `target/transport-verification/lsp-out2.log` (8.38s, `csharp-ls`) & `native_debug_adapter_lifecycle.log` (0.28s, `netcoredbg`). DAP asserts launch/stop/dispose only (no breakpoints/stepping/vars). |
 | `horizon-ui` / `crates/horizon-ui/tests/terminal_transport.rs` | 2 | `native_shell_reports_last_output_and_exit`, `profile_lifecycle_is_explicit_and_reports_the_exit` (real local Windows shell) | **PASS (real, 2/2):** `gallery-evidence/editor-terminal-shell1.log` (**2 passed; 0 failed; 6 filtered out**, 0.35s). No Unix PTY. |
 | `horizon-audio` / `crates/horizon-audio/tests/audio_workflows.rs` | 1 | `device_opens_pauses_and_stops_with_nothing_to_hear` (`--features device`, silence only) | **PASS (real, silent):** [`audio-verification.md`](audio-verification.md) (48 kHz / 2 ch, zero PCM). |

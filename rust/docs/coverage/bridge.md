@@ -114,16 +114,11 @@ Regression tests: `tests/windows_pipe.rs` (18 passed) and unit tests inside `src
 | `tests/waker.rs` | `set_waker`: wake on send, raw bytes, close, work that arrived before the waker, replaced and removed wakers, clones, reentrant read, answer, replace, remove and close from inside the waker, several sending threads, a waker set during a send. |
 | `tests/game_agent.rs` | Every check of `Dispatch` in order with the C# texts, limits, schema subset, a session answering over a link, state re-sent on scene change, stop requests. |
 | `tests/input_modifiers.rs` | `InputManager.Events.cs` 161: a key with `hasModifierSnapshot` sets the receiver's modifiers, one without leaves them to the held keys, a game's key events carry a snapshot. |
-| `tests/csharp_interop.rs` | The Rust client against a real .NET `NamedPipeServerStream` using the engine's own protocol, ring reader, game agent and input sources (section "Interop against the C# protocol"). `#[ignore]`, run by `scripts/verify-bridge.ps1`. |
 | `tests/shared_ring.rs`, `tests/csharp_layout.rs` | `PreviewFrameRingTests`, header and file layout built from the C# source, the C# reader's header checks and `TryReadSlot` rule applied to a hand-built file, the Rust file checked against the C# reader's rules. These cross-read from source text only. |
 
 ## Interop against the C# protocol
 
-`crates/horizon-bridge/tests/csharp_interop.rs` and `scripts/verify-bridge.ps1` run the Rust client against a disposable .NET 11 peer, `scripts/verify-bridge/BridgePeer`. The peer is the editor side of the pipe: `NamedPipeServerStream`, created synchronous or with `PipeOptions.Asynchronous` (`--mode sync|async`). It links, unchanged and by path (`<Compile Include ... Link>`), the engine's `HorizonBridgeProtocol.cs`, `PreviewFrameRing.cs`, `GameAgent.cs`, `Input/InputEvent.cs`, `Key.cs`, `MouseButton.cs` and `Logging/LogLevel.cs`. The few types those files name from heavy engine files (`PixelFormat`, `ExternalTextureHandle`, `ScrollPhase`, `GamepadDevice`, `GamepadSnapshot`, `IBridgeTarget`) are small stubs in `Stubs.cs`. No engine or Hex file was changed. The peer and its build output are on C: (`%LOCALAPPDATA%\HorizonBridgeVerify`), none in the repository.
-
-Each test starts one peer process on a pipe name of its own (process id, test, counter, time), local only. Every peer step waits at most 20 s, the peer has a 120 s watchdog, the test kills a peer still alive at its end, and a test passes only when the peer printed `PEER DONE`, exited 0, printed no `PEER FAIL` and printed `PEER OK` for each named check. The tests are `#[ignore]` (they need the built peer) and `HORIZON_BRIDGE_PEER` names it.
-
-Reproduce, from `horizon/rust`: `powershell -File scripts/verify-bridge.ps1` (builds the peer, sets `CARGO_TARGET_DIR` to the shared C: target, `CARGO_BUILD_JOBS=3`, `CARGO_INCREMENTAL=0`, debug 0, runs `cargo test -p horizon-bridge --test csharp_interop -- --ignored --test-threads=1`, and fails when no test ran). `-Filter session|reconnect|bounds|stalled_editor` and `-SkipBuild` narrow it.
+A small .NET program once played the editor's side of the pipe with the C# engine's own sources, and the Rust client ran against it. The program and its tests were removed with that engine, this is the record of what they found.
 
 What was checked, each against the real C# code, in both server modes (8 tests, all passed on 2026-12-20):
 
