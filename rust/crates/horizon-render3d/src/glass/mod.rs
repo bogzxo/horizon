@@ -225,6 +225,10 @@ pub fn is_glass(material: &GpuMaterial) -> bool {
 fn is_rough(material: &GpuMaterial) -> bool {
     is_glass(material) && material.roughness >= 0.05
 }
+/// Whether pixels of this glass may be rough. The bumps of a normal map that are smaller than a pixel make it so as well.
+fn may_blur(material: &GpuMaterial) -> bool {
+    is_rough(material) || is_glass(material) && material.normal_map & 0x8000 != 0
+}
 /// How many levels of the picture behind the glass there are. Smooth glass shows it as sharp as it is, and without glass there is
 /// none.
 pub fn levels_behind(ctx: &FrameContext<'_>) -> u32 {
@@ -244,6 +248,8 @@ struct ViewState {
     levels: u32,
     /// Whether there was glass in view, so that the layers are those of this frame.
     is_drawn: bool,
+    /// Whether any of it needs the smaller levels of what is behind it.
+    blurs_it: bool,
     inputs: Input,
     visibility: wgpu::TextureView,
     /// In its first level come the pixels with glass, and in the others is what is behind them, smaller and smaller.
@@ -599,6 +605,7 @@ impl Kit {
             made_for,
             number: 0,
             is_drawn: false,
+            blurs_it: false,
             layers,
             levels,
             draws: draws.collect(),
@@ -683,6 +690,7 @@ impl Glass {
         if !state.is_drawn {
             return false;
         }
+        state.blurs_it = !crate::trial::GLASS_SEEN.on() || ctx.scene.glass_seen.has(ctx.world, ctx.view, ctx.targets.size, may_blur);
         let gi = ctx.environment().gi_mode.min(ctx.view.settings.gi as u32);
         state.inputs.write(0, bytemuck::bytes_of(&LightingInputs { gi, ..Default::default() }));
         for tiles in &state.tiles {
@@ -766,7 +774,7 @@ impl Glass {
             // Until it is there plants throw no shadow on glass.
             last = self.swaying.get(ctx.gpu, move |gpu| over(gpu, &layouts, WITH_PLANTS)).map(|made| &*made).or(last);
         }
-        if !state.blurs.is_empty() {
+        if state.blurs_it && !state.blurs.is_empty() {
             compute(&mut ctx.encoder, &|pass| {
                 kit.compute[BLUR_STAGE].iter().for_each(|blur| pass.set_pipeline(blur));
                 for (group, [columns, rows]) in &state.blurs {
