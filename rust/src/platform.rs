@@ -1652,6 +1652,32 @@ impl Demand {
 /// C# `FramePacer` takes 120 when neither the display nor the configuration has one.
 const FALLBACK_REFRESH_HZ: f64 = 120.;
 
+/// The monitor a window was on when it was last asked. Windows tells a window that its monitor has another rate or
+/// resolution in a message that winit keeps to itself, so a running program asks every other second.
+#[derive(Default)]
+struct SeenDisplay {
+    size: Option<[u32; 2]>,
+    next: Option<Instant>,
+}
+
+impl SeenDisplay {
+    const EVERY: Duration = Duration::from_secs(2);
+
+    fn is_due(&mut self, now: Instant) -> bool {
+        let due = self.next.is_none_or(|next| now >= next);
+        if due {
+            self.next = Some(now + Self::EVERY);
+        }
+        due
+    }
+
+    /// Takes the resolution as it is now. True if a window of the size `window` that filled the monitor doesn't fill
+    /// it any more. Said once for each change: on some monitors a window that fills them is a little smaller.
+    fn outgrown(&mut self, monitor: [u32; 2], window: [u32; 2]) -> bool {
+        self.size.replace(monitor).is_some_and(|before| before != monitor) && window != monitor
+    }
+}
+
 /// The refresh rate of the display a window is on, in hertz. `HORIZON_DISPLAY_HZ`
 /// overrides what the monitor reports, as in C#. None where the platform has no answer.
 pub(crate) fn display_refresh_hz(window: &Window) -> Option<f64> {
@@ -2415,6 +2441,7 @@ struct Host<S> {
     mobile: crate::mobile::MobileServices,
     desktop_started: bool,
     last_monitor_key: Option<(Option<String>, [i32; 2])>,
+    seen_display: SeenDisplay,
     #[cfg(feature = "gamepad")]
     gamepad: GamepadHost,
     #[cfg(target_arch = "wasm32")]
@@ -2487,6 +2514,7 @@ impl GameEngine {
             mobile,
             desktop_started: false,
             last_monitor_key: None,
+            seen_display: SeenDisplay::default(),
             #[cfg(feature = "gamepad")]
             gamepad: GamepadHost::new(),
             #[cfg(target_arch = "wasm32")]
@@ -2654,6 +2682,26 @@ impl<S: Scene> Host<S> {
             self.pacer.set_refresh_hz(display_refresh_hz(w));
         }
     }
+    /// Notices a monitor that got another rate or resolution under a window that stayed where it was.
+    fn look_at_display(&mut self, now: Instant) {
+        if !self.seen_display.is_due(now) {
+            return;
+        }
+        self.sync_refresh();
+        let Some(window) = &self.window else { return };
+        let Some(monitor) = window.current_monitor() else { return };
+        let (whole, size) = (monitor.size(), window.inner_size());
+        if self.seen_display.outgrown([whole.width, whole.height], [size.width, size.height])
+            && let Some(Fullscreen::Borderless(_)) = window.fullscreen()
+        {
+            // To fill the same monitor again is no change for winit, unless the window was a plain one in between.
+            window.set_fullscreen(None);
+            window.set_fullscreen(Some(Fullscreen::Borderless(Some(monitor))));
+            if let Some(p) = &mut self.presenter {
+                p.display_changed();
+            }
+        }
+    }
     /// Tells audio when the window is hidden, minimized, covered or suspended, and when it isn't.
     fn sync_audio_pause(&mut self) {
         let pause = self.page_hidden || self.occluded || self.minimized || self.suspended;
@@ -2792,6 +2840,7 @@ impl<S: Scene> Host<S> {
             return;
         }
         let now = Instant::now();
+        self.look_at_display(now);
         let raw_elapsed = self
             .last
             .replace(now)
@@ -4291,6 +4340,24 @@ mod rest_tests {
         assert!(told(250, |_| false).is_empty());
         // Every tenth turn draws a frame or takes a key.
         assert!(told(2, |n| n % 10 == 0).is_empty());
+    }
+}
+#[cfg(test)]
+mod display_tests {
+    use super::SeenDisplay;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn another_resolution_under_a_window_is_noticed_once() {
+        let (began, mut seen) = (Instant::now(), SeenDisplay::default());
+        assert!(seen.is_due(began) && !seen.is_due(began + Duration::from_secs(1)));
+        assert!(seen.is_due(began + Duration::from_secs(3)));
+
+        let (wide, small) = ([2560, 1440], [1920, 1080]);
+        assert!(!seen.outgrown(wide, wide));
+        assert!(seen.outgrown(small, wide), "the monitor got smaller under the window");
+        assert!(!seen.outgrown(small, wide), "it has been said");
+        assert!(!seen.outgrown(wide, wide), "the window came along by itself");
     }
 }
 #[cfg(test)]
