@@ -8,7 +8,7 @@ use horizon_nanite::MeshAsset;
 use horizon_nanite::gpu::{CLASS_GROUND, GpuInstance, GpuMaterial, INSTANCE_VISIBLE};
 
 use super::keep::{mesh_name, mixed};
-use super::sight::{Ball, SMALLEST};
+use super::sight::{Ball, SMALLEST, balls_in};
 use crate::glass::is_glass;
 use crate::glass::panes::LEAST;
 use crate::{LightProbeVolume, RenderWorld3D};
@@ -143,7 +143,7 @@ impl Stood {
         self.things.extend(world.instances.iter().map(|instance| Thing::of(instance, world, shapes)));
     }
 
-    /// All that can be seen in a world. The numbers of meshes and materials are none of it, because they depend on what was loaded
+    /// All that can be seen in a world, and its volumes of probes. The numbers of meshes and materials are none of it, because they depend on what was loaded
     /// first.
     pub fn all(&self, world: &RenderWorld3D, shapes: &[Shape]) -> Vec<Known> {
         let known = |(at, instance): (usize, &GpuInstance)| {
@@ -180,7 +180,23 @@ impl Stood {
                 instance: at as u32,
             })
         };
-        world.instances.iter().enumerate().filter_map(known).collect()
+        // Light goes from one volume to another too, so one that came or went is something that others see.
+        let volumes = world.light_probes.iter().flat_map(|volume| {
+            (0..).zip(balls_in(volume)).map(|(number, ball): (u64, Ball)| Known {
+                center: ball.center.into(),
+                radius: ball.radius,
+                world: [
+                    ball.center.extend(volume.spacing).into(),
+                    volume.rotation.into(),
+                    volume.half_extent.extend(0.0).into(),
+                ],
+                colors: [0.0; 2],
+                mesh: mixed(number, b"light probes"),
+                restless: 0,
+                instance: u32::MAX,
+            })
+        });
+        world.instances.iter().enumerate().filter_map(known).chain(volumes).collect()
     }
 
     /// Finds what never rested when a list was written, wherever it is `now`, and leaves it alone again until it rests.
@@ -476,6 +492,16 @@ mod tests {
         };
         world.instances = [thing(60.0), thing(70.0)].to_vec();
         assert_eq!(seen_from(&volume, &all(&world, &shapes)).len(), 1);
+        // A volume that came beside it since then, moved a little, and one that is still what it was.
+        world.light_probes = vec![volume];
+        let alone = seen_from(&volume, &all(&world, &shapes));
+        let beside = LightProbeVolume { entity: 1, position: Vec3::X * 2.0, ..volume };
+        world.light_probes.push(beside);
+        let two = seen_from(&volume, &all(&world, &shapes));
+        assert_eq!(differences(&two, &two), []);
+        assert_eq!(differences(&alone, &two), [Ball { center: beside.position, radius: 1.0 }]);
+        world.light_probes[1].spacing = 0.5;
+        assert_eq!(differences(&two, &seen_from(&volume, &all(&world, &shapes))).len(), 1);
     }
 
     /// A browser gives the last bits of a turned thing's matrix and of a color otherwise than Windows.
