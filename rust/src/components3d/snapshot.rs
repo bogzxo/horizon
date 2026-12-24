@@ -49,6 +49,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     codecs.host_resource::<MeshShapes3D>();
     codecs.host_resource::<Rigs3D>();
     codecs.host_resource::<AnimationEnds3D>();
+    codecs.host_resource::<super::GroundMasks3D>();
     let seen = Rc::new(RefCell::new(ShapeRegistry::default()));
     let known = seen.clone();
     codecs.resource(
