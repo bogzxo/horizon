@@ -24,6 +24,9 @@ struct Field {
     own: vec2<f32>,                   // how much of these colours there is at the root and at the tip. The rest is the ground's
     earths: u32,                      // materials that it stands on, 0 if nobody knows
     pad: u32,
+    start: vec2<i32>,                 // the first square metre that is looked at, and how many each way
+    squares: vec2<u32>,
+    rooms: vec4<u32>,                 // where the bundles of each detail begin in the list, and where the last ones end
     soft: vec4<f32>,                  // metres in which it ends at its low and high x and its low and high z
     sun: vec4<f32>,                   // the way to the sun, and how much of their shade the blades throw on what stands beside them
 }
@@ -48,8 +51,6 @@ const BUNDLE = 32u;
 /// What of the ground under grass is drawn: 0 mixes its colour in, and 1 says what it is made of, which is either the one
 /// or the other.
 override PART: u32 = 0u;
-/// Bundles that the list holds of each detail.
-const ROOM = 32768u;
 /// Metres from which on blades have fewer bends.
 const BENDS = vec2<f32>(4.0, 20.0);
 
@@ -196,9 +197,8 @@ fn blades_of(share: f32) -> u32 { return u32(ceil(share * field.blades)); }
 
 @compute @workgroup_size(8, 8)
 fn cs_grass(@builtin(global_invocation_id) id: vec3<u32>) {
-    let half = i32(ceil(field.reach));
-    let square = vec2<i32>(floor(view.camera_pos.xz)) - half + vec2<i32>(id.xy);
-    if any(vec2<i32>(id.xy) > vec2<i32>(2 * half)) { return; }
+    if any(id.xy >= field.squares) { return; }
+    let square = field.start + vec2<i32>(id.xy);
     let corner = vec2<f32>(square);
     let first = (corner - field.origin) / field.spacing;
     let last = (corner + 1.0 - field.origin) / field.spacing;
@@ -228,12 +228,12 @@ fn cs_grass(@builtin(global_invocation_id) id: vec3<u32>) {
     if count == 0u { return; }
     let detail = select(select(2u, 1u, nearest < BENDS.y), 0u, nearest < BENDS.x);
     let place = atomicAdd(&draws[detail * 4u + 1u], count);
-    if place + count > ROOM {
+    if place + count > field.rooms[detail + 1u] - field.rooms[detail] {
         atomicSub(&draws[detail * 4u + 1u], count);
         return;
     }
     let packed = (u32(square.x) & 0xffffu) | (u32(square.y) << 16u);
-    for (var i = 0u; i < count; i++) { bundles_out[detail * ROOM + place + i] = vec2<u32>(packed, i); }
+    for (var i = 0u; i < count; i++) { bundles_out[field.rooms[detail] + place + i] = vec2<u32>(packed, i); }
 }
 
 struct Blade {
@@ -259,7 +259,7 @@ fn vs_grass(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
     let nothing = Blade(vec4<f32>(2.0, 2.0, 0.0, 1.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), 0.0, 0.0, 0.0, vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec4<f32>(0.0));
     let bends = select(select(0u, 2u, DETAIL == 1u), 4u, DETAIL == 0u);
     let corners = (bends * 2u + 1u) * 3u;
-    let bundle = bundles[DETAIL * ROOM + instance];
+    let bundle = bundles[field.rooms[DETAIL] + instance];
     let square = vec2<i32>(bitcast<i32>(bundle.x << 16u) >> 16u, bitcast<i32>(bundle.x) >> 16u);
     let number = bundle.y * BUNDLE + vertex / corners;
     let seed = vec2<u32>(square);

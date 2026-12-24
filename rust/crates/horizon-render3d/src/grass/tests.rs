@@ -41,7 +41,7 @@ fn grass_grows_where_the_map_says() {
         assert!(left > 0.6 && right < 0.01);
         let draws: Vec<u32> = stage.buffer(&rig, &stage.passes.grass.views[0][0].as_ref().unwrap().draws);
         println!("{}: bundles by detail {:?}", rig.name, [draws[1], draws[5], draws[9]]);
-        assert!([1, 5, 9].iter().all(|i| draws[*i] > 0 && u64::from(draws[*i]) < ROOM));
+        assert!([1, 5, 9].iter().all(|i| draws[*i] > 0 && draws[*i] < ROOM));
         // Painted shorter, and then down to nothing.
         let full = stage.world.grass[0].samples.clone();
         let rows = [0.5, 1.0].map(|by| {
@@ -113,7 +113,7 @@ fn a_field_that_asks_for_too_much_stands_still() {
                 let bundles = [draws[1], draws[5], draws[9]];
                 println!("{}: {blades} blades from {from:?}: {bundles:?} bundles", rig.name);
                 // The last square that finds no room takes its bundles off again, so a full list looks as if it had fitted.
-                assert!(bundles.iter().all(|count| u64::from(*count) + 64 < ROOM), "{}", rig.name);
+                assert!(bundles.iter().all(|count| *count + 64 < ROOM), "{}", rig.name);
                 assert!(shots[0].hdr == shots[1].hdr, "{}: it isn't the same twice", rig.name);
             }
         }
@@ -418,6 +418,65 @@ fn strips(bare: &[Vec3], shot: &[Vec3], depth: &[f32], bands: usize, across: boo
         sums[band][1] += bare[at].element_sum();
     }
     sums.into_iter().filter(|sum| sum[1] > 0.0).map(|[shot, bare]| shot / bare).collect()
+}
+
+/// A small field gets less memory and fewer places are looked at for it, and nobody sees a difference.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_small_field_costs_less_and_looks_the_same() {
+    use crate::trial::GRASS_ROOM;
+    Rig::each(module_path!(), "a_small_field_costs_less_and_looks_the_same", |rig| {
+        let camera = looking(Vec3::new(3.3, 1.7, 9.0), Vec3::new(0.0, 0.0, -4.0));
+        let (mut stage, material) = plain(&rig, camera, earth(Vec3::new(0.125, 0.159, 0.033)));
+        stage.world.environment = day(20.0, 60.0);
+        // Beside the camera, under it, on both edges of the picture and one behind it.
+        for (x, z, long) in [(0.0, 0.0, 9), (-9.0, -12.0, 13), (4.0, 7.0, 7), (9.5, -3.0, 11), (0.0, 25.0, 9), (-30.0, -40.0, 41)] {
+            let field = GrassField { origin: Vec2::new(x, z), earths: Arc::new([Earth { material, tint: 0 }]), ..meadow(long, Some([0.5; 2])) };
+            stage.world.grass.push(field);
+        }
+        stage.settle(&rig);
+        let shots = [0.0, 1.0].map(|on| {
+            GRASS_ROOM.set(on);
+            stage.shoot(&rig)
+        });
+        GRASS_ROOM.set(GRASS_ROOM.usual);
+        let other = shots[0].hdr.iter().zip(&shots[1].hdr).filter(|(a, b)| a != b).count();
+        println!("{}: {other} pixels of {} differ", rig.name, shots[0].hdr.len());
+        // Two blades at the very same depth may be drawn the other way round.
+        assert!(other * 10_000 < shots[0].hdr.len(), "{}", rig.name);
+    });
+}
+
+#[test]
+fn a_field_takes_as_much_room_as_it_can_fill() {
+    let field = |long: u32| GrassField { origin: Vec2::splat(-5.5), size: [long; 2], blades: 400.0, ..Default::default() };
+    let small = field(12);
+    let rooms = small.rooms(80.0);
+    assert!(rooms.windows(2).all(|pair| pair[0] < pair[1]), "{rooms:?}");
+    // 15 square metres each way, with 13 bundles each.
+    assert_eq!(rooms[3] - rooms[2], 15 * 15 * 13);
+    let large = field(1001).rooms(80.0);
+    assert_eq!(large[3] - large[2], ROOM);
+    assert!(large[1] < ROOM / 2, "near blades stand in a few square metres: {large:?}");
+    assert_eq!(small.squares(Vec3::ZERO, 80.0), ([-7, -7], [14, 14]));
+    assert_eq!(small.squares(Vec3::new(-80.0, 0.0, 0.5), 80.0), ([-7, -7], [8, 14]));
+    assert_eq!(small.squares(Vec3::new(500.0, 0.0, 0.0), 80.0).1[0], 0);
+    let last = |field: &GrassField| {
+        let (from, many) = field.squares(Vec3::ZERO, 80.0);
+        (from[0], many[0])
+    };
+    assert_eq!(last(&field(1001)), (-7, 88));
+}
+
+#[test]
+fn a_field_covers_the_part_of_the_picture_where_it_is() {
+    let camera = looking(Vec3::new(0.0, 2.0, 20.0), Vec3::new(0.0, 0.0, 0.0));
+    let at = |x: f32, z: f32| GrassField { origin: Vec2::new(x, z), size: [5; 2], ..Default::default() }.on_screen(&camera, SIZE, false);
+    let [x, y, width, height] = at(-2.0, -2.0);
+    assert!(x > 200 && x + width < 440 && y > 100 && y + height < 300, "{:?}", [x, y, width, height]);
+    let whole = [0, 0, SIZE[0], SIZE[1]];
+    assert_eq!(at(-2.0, 18.0), whole, "the camera stands in it");
+    assert_eq!(at(200.0, -2.0)[2], 0, "it is beside the picture");
 }
 
 /// Neither where a field ends nor where the blades do can an edge be found.

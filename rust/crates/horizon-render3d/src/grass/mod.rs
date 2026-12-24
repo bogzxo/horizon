@@ -71,9 +71,9 @@ const DRAW: usize = 1;
 const COVER: usize = 2;
 const EARTHS: usize = 3;
 
-/// `BUNDLE` and `ROOM` in grass.wgsl, and the bends of a blade by its detail.
+/// `BUNDLE` in grass.wgsl, the most bundles that a field has room for of each detail, and the bends of a blade by its detail.
 const BUNDLE: u32 = 32;
-const ROOM: u64 = 32_768;
+const ROOM: u32 = 32_768;
 const BENDS: [u32; 3] = [4, 2, 0];
 /// `BENDS` in grass.wgsl: metres from which on blades have fewer bends.
 const NEAR: [f32; 2] = [4.0, 20.0];
@@ -263,6 +263,73 @@ impl GrassField {
         few
     }
 
+    /// The square metres on which its blades can stand and be seen by a camera there: the first one, and how many each way.
+    fn squares(&self, eye: Vec3, reach: f32) -> ([i32; 2], [u32; 2]) {
+        let half = reach.ceil() as i32;
+        let around = [eye.x.floor() as i32, eye.z.floor() as i32];
+        let [low, high] = self.corners();
+        let own = [(low.x, high.x), (low.y, high.y)].map(|(low, high)| (low.floor() as i32 - 1, high.floor() as i32 + 1));
+        let mut squares = [(0, 0); 2];
+        for (squares, (at, (low, high))) in squares.iter_mut().zip(around.into_iter().zip(own)) {
+            let (first, last) = (at.saturating_sub(half), at.saturating_add(half));
+            let (first, last) = if crate::trial::GRASS_ROOM.on() { (first.max(low), last.min(high)) } else { (first, last) };
+            *squares = (first, last.saturating_sub(first).saturating_add(1).max(0) as u32);
+        }
+        (squares.map(|(first, _)| first), squares.map(|(_, many)| many))
+    }
+
+    /// Where the bundles of each detail begin in the field's list, and where the last ones end. A small field never has as many
+    /// as a meadow, wherever the camera is, so it gets less room.
+    fn rooms(&self, reach: f32) -> [u32; 4] {
+        if !crate::trial::GRASS_ROOM.on() {
+            return [0, ROOM, 2 * ROOM, 3 * ROOM];
+        }
+        let [low, high] = self.corners();
+        let own = (high - low).to_array().map(|long| long as u64 + 4);
+        let each = u64::from((self.blades.ceil() as u32).div_ceil(BUNDLE));
+        // How far a square can be when it still counts as so near, with what its blades lean over.
+        let over = 0.5 + self.blade_height * 1.5 * 1.5;
+        let mut end = 0;
+        let mut rooms = [0; 4];
+        for (room, near) in rooms[1..].iter_mut().zip([NEAR[0], NEAR[1], reach.ceil()]) {
+            let wide = (2.0 * (near.min(reach.ceil()) + over)).ceil() as u64 + 2;
+            let squares = own.map(|long| long.min(wide));
+            end += (squares[0] * squares[1]).saturating_mul(each).min(u64::from(ROOM)) as u32;
+            *room = end;
+        }
+        rooms
+    }
+
+    /// The part of an image of `size` in which its ground and the shade beside it can be, as a corner and a size. Everything
+    /// if the camera is in it.
+    fn on_screen(&self, camera: &Camera, size: [u32; 2], shade: bool) -> [u32; 4] {
+        let whole = [0, 0, size[0], size[1]];
+        if !crate::trial::GRASS_ROOM.on() {
+            return whole;
+        }
+        // `left_beside` goes so far towards the sun.
+        let beside = 0.1 + if shade { 6.0 * 1.2 * self.blade_height } else { 0.0 };
+        let [first, last] = self.corners();
+        let low = Vec3::new(first.x - beside, self.low - 2.0 * self.blade_height, first.y - beside) - camera.position;
+        let high = Vec3::new(last.x + beside, self.low + self.range + 2.0 * self.blade_height, last.y + beside) - camera.position;
+        let [width, height] = size.map(|side| side as f32);
+        let to_clip = crate::view::view_projection(camera, width / height, Vec2::ZERO);
+        let (mut from, mut to) = (Vec2::MAX, Vec2::MIN);
+        for corner in 0..8 {
+            let part = |axis: usize| if corner >> axis & 1 == 0 { low[axis] } else { high[axis] };
+            let clip = to_clip * Vec3::new(part(0), part(1), part(2)).extend(1.0);
+            if !(clip.w > 0.01) {
+                return whole;
+            }
+            let at = Vec2::new(0.5 + 0.5 * clip.x / clip.w, 0.5 - 0.5 * clip.y / clip.w) * Vec2::new(width, height);
+            (from, to) = (from.min(at), to.max(at));
+        }
+        // The jitter moves it by less than a pixel.
+        let most = Vec2::new(width, height);
+        let (from, to) = ((from.floor() - 2.0).clamp(Vec2::ZERO, most), (to.ceil() + 2.0).clamp(Vec2::ZERO, most));
+        [from.x as u32, from.y as u32, (to.x - from.x) as u32, (to.y - from.y) as u32]
+    }
+
     /// Metres in which it ends at its low and high x and its low and high z. Where another one goes on it doesn't end, so a
     /// large meadow can be made of several.
     fn soft(&self, all: &[&GrassField]) -> [f32; 4] {
@@ -314,14 +381,18 @@ struct GpuField {
     own: [f32; 2],
     earths: u32,
     pad: u32,
+    start: [i32; 2],
+    squares: [u32; 2],
+    rooms: [u32; 4],
     soft: [f32; 4],
     /// The way to the sun, and how much of the shade beside the blades there is.
     sun: [f32; 4],
 }
 
 impl GpuField {
-    fn new(field: &GrassField, reach: f32, full: f32, soft: [f32; 4], sun_direction: [f32; 3]) -> Self {
+    fn new(field: &GrassField, eye: Vec3, reach: f32, full: f32, soft: [f32; 4], sun_direction: [f32; 3]) -> Self {
         let [r, g, b] = field.tip;
+        let (start, squares) = field.squares(eye, reach);
         Self {
             origin: field.origin.into(),
             spacing: field.spacing,
@@ -339,6 +410,9 @@ impl GpuField {
             own: field.own,
             earths: field.known().len() as u32,
             pad: 0,
+            start,
+            squares,
+            rooms: field.rooms(reach),
             soft,
             sun: [-sun_direction[0], -sun_direction[1], -sun_direction[2], crate::trial::GRASS_SHADE.get()],
         }
@@ -367,6 +441,8 @@ struct Patch {
     land: wgpu::Buffer,
     earths: Arc<[Earth]>,
     list: wgpu::Buffer,
+    /// [`GrassField::rooms`] of its bundles.
+    rooms: [u32; 4],
     look: wgpu::BindGroup,
     uniform: wgpu::Buffer,
     /// Arguments of the three draws.
@@ -467,7 +543,7 @@ impl Kit {
         Self { layouts, pick, earths, draw, cover }
     }
 
-    fn patch(&self, ctx: &FrameContext<'_>, field: &GrassField) -> Patch {
+    fn patch(&self, ctx: &FrameContext<'_>, field: &GrassField, reach: f32) -> Patch {
         use wgpu::BufferUsages as U;
         let gpu = ctx.gpu;
         let known = field.known();
@@ -483,7 +559,8 @@ impl Kit {
             usage: U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC,
             mapped_at_creation: false,
         });
-        let bundles = storage_buffer(gpu, "bundles of grass", ROOM * 3 * 8);
+        let rooms = field.rooms(reach);
+        let bundles = storage_buffer(gpu, "bundles of grass", u64::from(rooms[3]).max(1) * 8);
         let view = ctx.targets.uniform.as_entire_binding();
         let (given, land) = (uniform.as_entire_binding(), buffer.as_entire_binding());
         let pick = [
@@ -506,6 +583,7 @@ impl Kit {
             land: buffer.clone(),
             earths: field.earths.clone(),
             list: list.clone(),
+            rooms,
             look: group(EARTHS, &look),
             pick: group(PICK, &pick),
             draw: group(DRAW, &draw),
@@ -574,9 +652,11 @@ impl Grass {
         }
         let Some(kit) = self.kit.get(ctx.gpu, Kit::new) else { return };
         for (at, field) in near.iter().copied() {
+            let (reach, wanted) = (field.reach.min(MOST_REACH) * amount, field.full * amount);
             let fits = |p: &Patch| {
                 let lengths = |samples: &[u32], under: &[u8], earths: &[Earth]| [samples.len(), under.len(), earths.len()];
                 p.made_for == ctx.targets.generation()
+                    && p.rooms == field.rooms(reach)
                     && lengths(&p.samples, &p.under, &p.earths) == lengths(&field.samples, &field.under, &field.earths)
             };
             let patch = match &mut patches[at] {
@@ -593,9 +673,8 @@ impl Grass {
                     }
                     patch
                 }
-                other => other.insert(kit.patch(ctx, field)),
+                other => other.insert(kit.patch(ctx, field, reach)),
             };
-            let (reach, wanted) = (field.reach.min(MOST_REACH) * amount, field.full * amount);
             let full = field.fitting(&ctx.view.camera, ctx.view.extent, reach, wanted);
             if full < wanted && !self.told {
                 self.told = true;
@@ -604,7 +683,7 @@ impl Grass {
                     field.blades
                 );
             }
-            let given = GpuField::new(field, reach, full, field.soft(&fields), ctx.world.environment.sun_direction);
+            let given = GpuField::new(field, ctx.view.camera.position, reach, full, field.soft(&fields), ctx.world.environment.sun_direction);
             ctx.gpu.queue.write_buffer(&patch.uniform, 0, bytemuck::bytes_of(&given));
             let args = BENDS.map(|bends| [BUNDLE * (bends * 2 + 1) * 3, 0, 0, 0]);
             ctx.gpu.queue.write_buffer(&patch.draws, 0, bytemuck::cast_slice(&args));
@@ -634,9 +713,10 @@ impl Grass {
         }
         pass.set_pipeline(&kit.pick);
         for (patch, field) in &drawn {
-            let tiles = (2 * (field.reach.min(MOST_REACH) * amount).ceil() as u32 + 1).div_ceil(8);
+            let (_, squares) = field.squares(ctx.view.camera.position, field.reach.min(MOST_REACH) * amount);
+            let [wide, long] = squares.map(|many| many.div_ceil(8));
             pass.set_bind_group(0, &patch.pick, &[]);
-            pass.dispatch_workgroups(tiles, tiles, 1);
+            pass.dispatch_workgroups(wide, long, 1);
         }
         drop(pass);
 
@@ -651,7 +731,13 @@ impl Grass {
             color_attachments: &[&t.gb_color.view, &t.gb_params.view].map(load),
             ..Default::default()
         });
-        for (patch, _) in &drawn {
+        let shade = crate::trial::GRASS_SHADE.get() > 0.0;
+        for (patch, field) in &drawn {
+            let [x, y, width, height] = field.on_screen(&ctx.view.camera, t.size, shade);
+            if width == 0 || height == 0 {
+                continue;
+            }
+            pass.set_scissor_rect(x, y, width, height);
             pass.set_bind_group(0, &patch.cover, &[]);
             for part in &kit.cover {
                 pass.set_pipeline(part);
