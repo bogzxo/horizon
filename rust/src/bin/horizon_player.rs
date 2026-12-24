@@ -1006,7 +1006,12 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             // Another scene may have ticks of another length.
             let step = (1.0 / engine.config.physics_hz as f32).next_up();
             engine.config.max_delta = step;
+            let scene = engine.scenes.generation;
             engine.tick(step);
+            #[cfg(feature = "nanite")]
+            if engine.scenes.generation != scene {
+                wait_for_models(&mut engine);
+            }
         }
         let ended = engine.exiting();
         let world = engine.scenes.world_mut().ok_or("scene did not start")?;

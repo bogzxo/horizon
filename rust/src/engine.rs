@@ -2297,7 +2297,8 @@ impl GameEngine {
         let Some(i) = self.layer_in_3d() else {
             return false;
         };
-        let drawn = self.scenes.layers[i].scene3d.was_drawn();
+        let scene3d = &self.scenes.layers[i].scene3d;
+        let drawn = scene3d.was_drawn() && !scene3d.is_loading_models();
         let start = self.resources.get_or_default::<StartWithRenderer3D>();
         start.held += elapsed;
         if drawn || start.held > StartWithRenderer3D::LONGEST {
