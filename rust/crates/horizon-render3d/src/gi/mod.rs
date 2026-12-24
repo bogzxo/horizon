@@ -375,6 +375,11 @@ impl Gi {
         self.work.as_ref().is_some_and(Work::is_starting)
     }
 
+    /// Whether the probes around the camera have light.
+    pub fn has_first_light(&self) -> bool {
+        self.work.as_ref().is_some_and(Work::has_first_light)
+    }
+
     /// Whether some light isn't in a file yet and will be written once it is time.
     pub fn has_unsaved(&self) -> bool {
         let saves = self.store.as_ref().is_some_and(|(store, _)| store.saves());

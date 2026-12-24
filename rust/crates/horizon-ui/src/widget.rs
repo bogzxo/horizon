@@ -320,6 +320,7 @@ pub struct EventCtx {
     clipboard: Option<String>,
     pub(crate) context_menu_clipboard: Option<String>,
     ime_area: Option<Rect>,
+    context_menu: Option<Vec2>,
 }
 
 impl EventCtx {
@@ -352,6 +353,7 @@ impl EventCtx {
             clipboard: None,
             context_menu_clipboard: None,
             ime_area: None,
+            context_menu: None,
         }
     }
 
@@ -400,6 +402,17 @@ impl EventCtx {
     /// Ask the host for the next display-paced frame. Renew while motion is active.
     pub fn request_smooth(&mut self) {
         self.smooth = true;
+    }
+
+    /// Opens what [`Widget::context_menu_at`] has for a point, for a widget that only knows after the press that a menu
+    /// is wanted.
+    pub fn open_context_menu(&mut self, point: Vec2) {
+        self.context_menu = Some(point);
+    }
+
+    /// Where a menu was asked for, once.
+    pub fn take_context_menu(&mut self) -> Option<Vec2> {
+        self.context_menu.take()
     }
 
     pub(crate) fn smooth_requested(&self) -> bool {
@@ -482,6 +495,7 @@ impl EventCtx {
         if child.ime_area.is_some() {
             self.ime_area = child.ime_area.take();
         }
+        self.context_menu = child.context_menu.or(self.context_menu);
         child.consumed
     }
 

@@ -1668,6 +1668,74 @@ fn shade_is_never_black_when_probes_are_turned_on() {
     });
 }
 
+/// A game begins behind its cover in a long street, once with no light at all and once with what an editor had found around a camera
+/// at the other end. The cover comes off far too early, as on a slow computer. Nothing may be black then, and the probes around
+/// the camera of the game are the next ones that get light.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn what_has_no_light_yet_is_not_black() {
+    Rig::each(module_path!(), "what_has_no_light_yet_is_not_black", |rig| {
+        let (mut paper, _) = street();
+        let ends = [-22.0, 22.0].map(Vec3::splat).map(|v| v * Vec3::X);
+        paper.blocks = vec![block(Vec3::new(-24.0, -1.0, -5.0), Vec3::new(24.0, 0.0, 5.0), WHITE)];
+        // It keeps the sun off what the cameras look at.
+        paper.blocks.extend([-1.0f32, 1.0].map(|side| block(Vec3::new(-24.0, 0.0, side * 4.5 - 0.5), Vec3::new(24.0, 6.0, side * 4.5 + 0.5), WHITE)));
+        paper.volumes = vec![LightProbeVolume { spacing: 1.5, ..volume(Vec3::new(-24.0, -0.5, -4.5), Vec3::new(24.0, 6.0, 4.5)) }];
+        let at = |end: Vec3| looking(end + Vec3::Y * 1.7, Vec3::Y * 1.5);
+        let shade = |stage: &Stage| {
+            let mut all: Vec<f32> = texels(&rig, &stage.targets.hdr.view).iter().map(|l| l.dot(LUMA)).collect();
+            all.sort_by(f32::total_cmp);
+            let tenth = all.len() / 10;
+            all[..tenth].iter().sum::<f32>() / tenth as f32
+        };
+        let start = |files: &std::sync::Arc<dyn crate::LightStore>, end: Vec3| {
+            let mut stage = paper.stage(&rig, at(end));
+            keep_in(&mut stage, files);
+            let settings = &mut stage.world.views[0].settings;
+            (settings.light_probe_faces, settings.taa, settings.auto_exposure) = (6, false, false);
+            stage
+        };
+        let files = || -> std::sync::Arc<dyn crate::LightStore> { std::sync::Arc::new(Files::default()) };
+        let editor = files();
+        let mut first = start(&editor, ends[0]);
+        for _ in 0..2_000 {
+            run(&rig, &mut first, 1);
+            if first.passes.gi.has_first_light() {
+                break;
+            }
+        }
+        let dark = first.passes.gi.probes_dark();
+        super::save_now(&mut first.passes, &rig.gpu, &first.world);
+        drop(first);
+        for (name, files, begun) in [("nothing", files(), 0), ("half of it", editor, dark)] {
+            let mut stage = start(&files, ends[1]);
+            stage.world.views[0].covered = true;
+            run(&rig, &mut stage, 12);
+            let light = stage.passes.gi.has_first_light();
+            stage.world.views[0].covered = false;
+            let mut least = (f32::INFINITY, 0);
+            let mut frames = 0;
+            while frames < 6_000 && stage.passes.gi.is_starting() {
+                run(&rig, &mut stage, 1);
+                frames += 1;
+                let now = shade(&stage);
+                if now < least.0 {
+                    least = (now, frames);
+                }
+            }
+            bake(&rig, &mut stage);
+            let after = shade(&stage);
+            println!(
+                "{:6} with {name}: {begun} dark at first, the shade has {after:.3} in the end and at least {:.3}, in frame {} of {frames}",
+                rig.name, least.0, least.1
+            );
+            assert!(!light && frames > 60, "the cover was there until the first light, so this tells nothing");
+            assert!(least.0 > after * 0.1, "{least:?} of {after}");
+        }
+        assert!(dark > 0, "the editor was through with all of it");
+    });
+}
+
 /// Two rooms with a volume and a lamp in each. Whatever is done to one of them, nothing is drawn again in the other one, neither
 /// now nor at the next start.
 #[test]

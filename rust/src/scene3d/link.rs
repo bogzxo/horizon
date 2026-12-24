@@ -462,8 +462,10 @@ const SMOOTH: u32 = QUIET + 40;
 /// Seconds after which it is over in any case. The exposure is then within a hundredth of where it goes: it gets
 /// used to the dark at a rate of 1 a second.
 const LONGEST: f32 = 5.0;
-/// Seconds that a cover stays for nothing but light.
+/// Seconds that a cover stays for nothing but light, and while not even the probes around the camera have any. That takes a
+/// busy computer far longer than others.
 const LONGEST_DARK: f32 = 5.0;
+const LONGEST_FIRST: f32 = 20.0;
 /// Seconds that a program which ends waits at most until its light is written.
 const LONGEST_JOBS: f32 = 5.0;
 
@@ -668,15 +670,16 @@ impl SceneRenderer3D {
         }
     }
 
-    /// Whether the cover of a scene stays because the light probes have no light yet, which would leave black walls. In a large
-    /// scene that takes minutes, so only a while. Then those around the camera have some.
+    /// Whether the cover of a scene stays because the light probes have no light yet. What they would light has only an estimate
+    /// then. In a large scene that takes minutes, so it only waits a while once those around the camera have some.
     fn waits_for_light(&mut self, frame: &WorldFrame3D, lacks: bool) -> bool {
         if !(self.render.is_dark() && frame.views.iter().any(|view| view.covered)) {
             self.dark = None;
         } else if self.dark.is_none() && !lacks {
             self.dark = Some(Stopwatch::start());
         }
-        self.dark.as_ref().is_some_and(|dark| dark.elapsed() < LONGEST_DARK)
+        let longest = if self.render.has_first_light() { LONGEST_DARK } else { LONGEST_FIRST };
+        self.dark.as_ref().is_some_and(|dark| dark.elapsed() < longest)
     }
 
     /// Writes the light that the probes have found and that no file has yet, so that the next start goes on from there. Call it

@@ -3023,6 +3023,9 @@ impl Ui {
             self.change_focus(None);
             out.ime_area = None;
         }
+        if let Some(point) = ctx.take_context_menu() {
+            self.open_context_menu(id, point, false);
+        }
         consumed
     }
 
@@ -3129,6 +3132,16 @@ impl Ui {
     }
 
     fn route_event(&mut self, event: &Event, out: &mut FrameOutput) {
+        // The system says how far the mouse went. Taken for a place that is the corner of the window, and a drag
+        // would jump there and back with every move.
+        let placed;
+        let event = match &event.event {
+            InputEvent::MouseMotion(_) => {
+                placed = Event { event: InputEvent::MouseMotion(event.mouse), ..event.clone() };
+                &placed
+            }
+            _ => event,
+        };
         out.captured = false;
         if Self::dismisses_tooltip(event) {
             self.dismiss_hover_tip();
@@ -6334,6 +6347,35 @@ mod tests {
         ui.route_event_for_test(&key_event(Key::Down, true, false));
         ui.route_event_for_test(&key_event(Key::Enter, true, false));
         assert_eq!(ui.get_mut::<TextBox>(id).unwrap().text(), "pasted");
+    }
+
+    #[test]
+    fn a_widget_is_told_where_the_pointer_is_and_not_how_far_the_mouse_went() {
+        #[derive(Default)]
+        struct Places(Vec<Vec2>);
+        impl Widget for Places {
+            fn event(&mut self, _: &mut EventCtx, event: &Event) {
+                match &event.event {
+                    InputEvent::MouseMotion(at) => self.0.push(*at),
+                    InputEvent::Pointer(p) => self.0.push(p.position),
+                    _ => {}
+                }
+            }
+            fn measure(&self, _: &Font, available: Vec2) -> Vec2 {
+                available
+            }
+            fn paint(&self, _: &mut Paint<'_>) {}
+        }
+        let mut ui = Ui::new();
+        let id = ui.add(Places::default());
+        let mut input = InputState::default();
+        let area = Rect::new(0.0, 0.0, 400.0, 300.0);
+        let (from, to) = (Vec2::new(200.0, 150.0), Vec2::new(196.0, 143.0));
+        input.push_at(0.0, InputEvent::moved(from));
+        input.push_at(0.0, InputEvent::MouseMotion(to - from));
+        input.push_at(0.0, InputEvent::moved(to));
+        ui.update(&input, area, 0.016);
+        assert_eq!(ui.get::<Places>(id).unwrap().0, [from, from, to]);
     }
 
     impl Ui {

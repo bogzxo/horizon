@@ -57,6 +57,8 @@ const FIRST_ROUNDS: u8 = 3;
 /// The part of a finished probe's light that one without light is thought to get, if they may see each other. Too dark is
 /// better than a closed room that shines.
 const GUESS: f32 = 0.3;
+/// The part of all probes with light that are darker than what the others are thought to get at least.
+const DARKER: usize = 10;
 /// How far a finished probe tells others of its light, in probes along each axis.
 const TELLS: u32 = 3;
 /// Frames in which the first light of a probe comes in.
@@ -380,8 +382,15 @@ pub struct Work {
     first_group: bool,
     /// The probes around the camera have had the rounds that they begin with.
     near_ones: bool,
+    /// Some light comes from a file that wasn't finished, and may be that of probes around another camera.
+    elsewhere: bool,
+    /// The lux that probes are thought to get which nobody has told anything. Below 0 as long as no probe has light.
+    rest: f32,
     /// Something covers the picture.
     covered: bool,
+    /// The volumes came while something covered the picture. Until a probe has light, shadows are as bright as without probes, so
+    /// nothing is black if the cover comes off before.
+    unseen: bool,
     /// Those whose first light comes in, and how much of it is there.
     coming: Vec<(u32, f32)>,
     /// Probes whose doubts are others than the card knows, and the next one that is asked for its doubts.
@@ -481,7 +490,10 @@ impl Work {
             is_listed: false,
             first_group: false,
             near_ones: false,
+            elsewhere: false,
+            rest: -1.0,
             covered: false,
+            unseen: false,
             coming: vec![],
             doubting: vec![],
             asked_for_doubts: 0,
@@ -548,7 +560,7 @@ impl Work {
     }
 
     /// Whether the scene is there and the probes around the camera have light.
-    fn has_first_light(&self) -> bool {
+    pub fn has_first_light(&self) -> bool {
         self.calm >= CALM && (self.first_group || !self.starting)
     }
 
@@ -633,7 +645,7 @@ impl Work {
             return;
         }
         self.compare(passes, world);
-        self.next_group(passes, world, faces);
+        self.next_group(gpu, passes, world, faces);
         // Things look as they will stay once their textures are there, so what stands here is written down again when all rests.
         if self.told.is_none() || self.drew && self.left() == 0 {
             (self.told, self.drew) = (Some(self.stood.all(world, &passes.gi.meshes)), false);
@@ -758,6 +770,7 @@ impl Work {
         }
         if carried.is_empty() {
             (self.unsaved, self.first_group, self.near_ones, self.lamps_come) = (0, false, false, false);
+            self.elsewhere = false;
             self.seen.environment = light_of(&world.environment);
             self.seen.lights.clone_from(&world.lights);
             // A flame is never twice as bright as it was, and the light was found when it had some other brightness.
@@ -773,6 +786,7 @@ impl Work {
         // Nobody has seen what isn't there yet, and the light that was there stays as it is.
         field.behind.new_light(true);
         passes.gi.field = Some(field);
+        self.rest = -1.0;
         let mut added = kept.contains(&true).then_some(self.added);
         for number in (0..kept.len()).filter(|&number| !kept[number]) {
             self.books[number].name = self.name(passes, world, number);
@@ -792,7 +806,8 @@ impl Work {
         // Nobody has seen this scene without probes. Where a volume is new in a scene, or all of them in one that was drawn
         // without any, the light of before stays until there is other light. Without it every shadow would be black for a while.
         let is_new = !std::mem::take(&mut passes.gi.seen_without) && !waits_for_light(world);
-        if let Some(field) = passes.gi.field.as_mut().filter(|_| carried.is_empty() && is_new) {
+        self.unseen = carried.is_empty() && is_new && world.views.iter().any(|view| view.covered);
+        if let Some(field) = passes.gi.field.as_mut().filter(|_| carried.is_empty() && is_new && !self.unseen) {
             field.grids.iter_mut().for_each(|grid| grid.share = 1.0);
         }
         if !carried.is_empty() && !others.is_empty() {
@@ -861,6 +876,7 @@ impl Work {
         field.behind.new_light(!passes.gi.eases || field.grids.iter().all(|grid| grid.share <= 0.0));
         field.grids[number].share = if self.probes[own.clone()].iter().all(Probe::has_light) { 1.0 } else { 0.0 };
         (book.new, book.before) = (!kept.finished, Some(kept.things));
+        self.elsewhere |= !kept.finished;
         book.stood = self.probes[own].iter().all(|probe| !probe.looks);
         Some(kept.added)
     }
@@ -1281,13 +1297,15 @@ impl Work {
 
     /// Lets the next group begin once the last one has light, the probes nearest to the camera first. Those in a volume that
     /// another one covers there are asked last, because no surface takes any light from them.
-    fn next_group(&mut self, passes: &Passes, world: &RenderWorld3D, faces: u32) {
+    fn next_group(&mut self, gpu: &Gpu, passes: &Passes, world: &RenderWorld3D, faces: u32) {
         let enough = self.begins();
         if !self.starting || self.probes.iter().any(|probe| !probe.waits && (probe.is_dark() || probe.is_next(false, enough))) {
             return;
         }
-        self.first_group |= self.probes.iter().any(|probe| !probe.waits);
+        // After a file that wasn't finished the next group is the first one that is chosen by this camera.
+        self.first_group |= self.probes.iter().any(|probe| !probe.waits) && !std::mem::take(&mut self.elsewhere);
         self.near_ones |= self.first_group && !self.covered;
+        self.think_of_the_rest(gpu, passes);
         let (Some(field), Some(view)) = (&passes.gi.field, world.views.first()) else { return };
         let eye = view.camera.position;
         let mut waiting: Vec<(bool, f32, u32)> = vec![];
@@ -1330,12 +1348,45 @@ impl Work {
                 }
             }
         }
-        // Those that stand in a row go to the card together.
-        let mut rows: Vec<(u32, Vec<[f32; 4]>)> = vec![];
-        for (index, light) in told {
-            let probe = &mut self.probes[index as usize];
-            let guess = (light * std::f32::consts::PI * GUESS).clamp(0.0, 60_000.0);
+        for (index, light) in &told {
+            let (probe, guess) = (&mut self.probes[*index as usize], guess_of(*light));
             (probe.guess, probe.told) = (if probe.told { probe.guess.min(guess) } else { guess }, true);
+        }
+        self.show_guesses(gpu, field, told.into_keys());
+    }
+
+    /// The probes with light may see none of the others, and what stands between those would be black until they have been drawn,
+    /// for half a minute on a slow computer. So they are thought to get a part of what the darkest of the others have.
+    fn think_of_the_rest(&mut self, gpu: &Gpu, passes: &Passes) {
+        let Some(field) = &passes.gi.field else { return };
+        let mut light: Vec<f32> = self.probes.iter().filter(|probe| probe.lit && probe.counts).map(|probe| probe.light).collect();
+        if light.is_empty() {
+            return;
+        }
+        let at = light.len() / DARKER;
+        let rest = guess_of(*light.select_nth_unstable_by(at, f32::total_cmp).1);
+        // In a large scene writing all of them for every group would take longer than the group.
+        if self.rest >= 0.0 && (rest - self.rest).abs() <= self.rest * 0.25 {
+            return;
+        }
+        self.rest = rest;
+        let untold = |(index, probe): (u32, &mut Probe)| {
+            let is = probe.is_dark() && !probe.told;
+            if is {
+                probe.guess = rest;
+            }
+            is.then_some(index)
+        };
+        let untold: Vec<u32> = (0..).zip(&mut self.probes).filter_map(untold).collect();
+        self.show_guesses(gpu, field, untold.into_iter());
+    }
+
+    /// Says to the card what these probes are thought to get, in the order of their numbers.
+    fn show_guesses(&self, gpu: &Gpu, field: &Field, those: impl Iterator<Item = u32>) {
+        // Those that stand in a row go there together.
+        let mut rows: Vec<(u32, Vec<[f32; 4]>)> = vec![];
+        for index in those {
+            let probe = &self.probes[index as usize];
             let place = probe.at.extend(-1.0 - probe.guess).to_array();
             match rows.last_mut() {
                 Some((first, row)) if *first + row.len() as u32 == index => row.push(place),
@@ -1580,12 +1631,18 @@ impl Work {
         for (number, grid) in field.grids.iter_mut().enumerate() {
             let own = &self.probes[grid.first as usize..][..grid.len() as usize];
             debug_assert!(own.iter().all(|p| p.grid as usize == number));
-            if near || grid.share > 0.0 || own.iter().all(Probe::has_light) {
-                grid.share = (grid.share + 1.0 / FADE).min(1.0);
+            if near || grid.share > 0.0 || self.unseen && self.rest >= 0.0 || own.iter().all(Probe::has_light) {
+                let step = if self.unseen && self.covered { 1.0 } else { 1.0 / FADE };
+                grid.share = (grid.share + step).min(1.0);
             }
         }
         self.starting = self.starting && self.probes.iter().any(Probe::is_dark);
     }
+}
+
+/// The lux that a probe without light is thought to get from one with so much.
+fn guess_of(light: f32) -> f32 {
+    (light * std::f32::consts::PI * GUESS).clamp(0.0, 60_000.0)
 }
 
 /// Whether light goes on changing that was another one so many frames ago, and for the first time so many.
