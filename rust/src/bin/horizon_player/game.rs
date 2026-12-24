@@ -7,6 +7,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use horizon::EngineConfig;
+#[cfg(feature = "scripting")]
+use horizon::{SceneTransition, input::{Key, MouseButton}};
 use horizon::assets2d::{Assets2D, Registry, SceneAssets, SceneSpec, project_layers};
 use horizon::content::{ContentSource, ContentStore};
 use horizon::core::Color;
@@ -14,7 +16,7 @@ use horizon::hidl::Value;
 use horizon::scene2d::{Scene2D, Scene2DApp, Scene2DContext};
 #[cfg(feature = "scripting")]
 use horizon::gameplay::{
-    GameplayHost, InputBinder, Pack, ProjectFiles, ScriptFault, ScriptProject, TickInput, Went, native_image,
+    GameplayHost, InputBinder, Pack, ProjectFiles, SceneChange, ScriptFault, ScriptProject, TickInput, Went, native_image,
     parse_manifest_actions,
 };
 
@@ -60,6 +62,7 @@ pub struct Game {
     pub assets: SceneAssets,
     #[cfg(feature = "scripting")]
     pub scripts: Option<Rc<RefCell<GameplayHost>>>,
+    name: Option<String>,
     scene: Arc<SceneSpec>,
     registry: Registry,
     #[cfg(feature = "scripting")]
@@ -86,8 +89,8 @@ impl Game {
             registry.set_layers(project_layers(&text));
         }
         let store = Assets2D::new(Arc::new(ContentStore::new(files.source)));
-        let assets = SceneAssets::new(&store, &files.scene);
-        let scene = assets.scene_spec(&files.scene)?;
+        let Opened { title, config, assets, scene } =
+            Opened::read(&store, &files.scene, files.name.as_deref(), EngineConfig::default())?;
         #[cfg(feature = "scripting")]
         let is_3d = files.scripts.is_3d;
         #[cfg(feature = "scripting")]
@@ -101,27 +104,13 @@ impl Game {
             };
             Some(Rc::new(RefCell::new(host)))
         };
-        let title = clean_window_title(files.name.as_deref(), scene.name.as_str());
-        let mut config = EngineConfig::new(&title, 1280, 720);
-        if let Some(tick_rate) = setting(&scene, "tick_rate").and_then(Value::as_f64) {
-            if !(1.0..=1000.0).contains(&tick_rate) || tick_rate.fract() != 0.0 {
-                return Err("tick_rate must be an integer between 1 and 1000".into());
-            }
-            config.physics_hz = tick_rate as u32;
-        }
-        if let Some(clear) = setting(&scene, "clear").and_then(Value::as_f64) {
-            if !(0.0..=16_777_215.0).contains(&clear) || clear.fract() != 0.0 {
-                return Err("clear must be an RGB color from 0x000000 to 0xffffff".into());
-            }
-            let clear = clear as u32;
-            config.clear_color = Color::rgb8((clear >> 16) as u8, (clear >> 8) as u8, clear as u8);
-        }
         Ok(Self {
             title,
             config,
             assets,
             #[cfg(feature = "scripting")]
             scripts,
+            name: files.name,
             scene,
             registry,
             #[cfg(feature = "scripting")]
@@ -136,6 +125,8 @@ impl Game {
         #[cfg(not(feature = "scripting"))]
         let _ = hears;
         let progress = Progress { result: Rc::new(RefCell::new(Ok(()))), ticks: Rc::new(Cell::new(0)), leave: Rc::default() };
+        #[cfg(feature = "scripting")]
+        let actions = self.actions.clone();
         let player = Player {
             title: self.title,
             assets: self.assets,
@@ -151,6 +142,8 @@ impl Game {
             has_mouse: false,
             #[cfg(feature = "scripting")]
             mid_tick: false,
+            #[cfg(feature = "scripting")]
+            way: Way { name: self.name, config: self.config.clone(), actions, is_3d: self.is_3d, hears, ..Way::default() },
             result: progress.result.clone(),
             leave: progress.leave.clone(),
             fixed_ticks: progress.ticks.clone(),
@@ -193,6 +186,8 @@ pub struct Player {
     /// Whether the scripts did the half of a tick that comes before the world's step.
     #[cfg(feature = "scripting")]
     mid_tick: bool,
+    #[cfg(feature = "scripting")]
+    way: Way,
     result: Rc<RefCell<Result<(), String>>>,
     leave: Rc<Cell<bool>>,
     fixed_ticks: Rc<Cell<u32>>,
@@ -240,10 +235,15 @@ impl Player {
         }
         if host.take_quit() {
             ctx.commands.exit();
+        } else if let Some(change) = host.take_scene() {
+            self.way.next = Some(Next::begin(change, &self.assets, &self.way));
+            ctx.commands.request_frame();
         }
         #[cfg(feature = "nanite")]
         {
-            if let Some(on) = host.take_mouse_capture() {
+            // The scene before may have left it locked. Letting go of it first would let it show for a moment.
+            let left = std::mem::take(&mut self.way.brought_mouse).then_some(false);
+            if let Some(on) = host.take_mouse_capture().or(left) {
                 self.has_mouse = on;
                 ctx.commands.grab_pointer(on);
             }
@@ -270,6 +270,19 @@ impl Scene2DApp for Player {
         }
         ctx.world.resources.insert(self.assets.clone());
         #[cfg(feature = "scripting")]
+        if self.way.followed {
+            ctx.commands.set_tick_rate(self.way.config.physics_hz);
+            if let Some(host) = &self.gameplay {
+                let begun = host.borrow_mut().begin_scene(Some(self.assets.clone()));
+                if let Err(error) = begun {
+                    let error = format!("the scripts can't go on: {error}");
+                    complain(&error);
+                    *self.result.borrow_mut() = Err(error);
+                    return ctx.commands.exit();
+                }
+            }
+        }
+        #[cfg(feature = "scripting")]
         let host = self.gameplay.as_ref().map(|host| host.borrow());
         #[cfg(feature = "scripting")]
         let registry = host.as_ref().map_or(&self.registry, |host| host.registry());
@@ -291,6 +304,11 @@ impl Scene2DApp for Player {
         if !report.is_clean() {
             let error = format!("scene application failed: {report:?}");
             complain(&error);
+            // A game that is under way goes on with what there is of the scene.
+            #[cfg(feature = "scripting")]
+            if self.way.followed {
+                return;
+            }
             *self.result.borrow_mut() = Err(error);
             ctx.commands.exit();
         }
@@ -303,12 +321,51 @@ impl Scene2DApp for Player {
         #[cfg(feature = "scripting")]
         if let Some(binder) = &mut self.input_binder {
             binder.observe(ctx.input);
+            if self.has_mouse && !ctx.commands.has_pointer() {
+                binder.ignore_look();
+                // A browser locks the mouse only right after a click.
+                if ctx.input.button(MouseButton::Left).pressed {
+                    ctx.commands.grab_pointer(true);
+                }
+            } else if self.has_mouse && ctx.input.key(Key::Escape).pressed {
+                binder.ignore_escape();
+                ctx.commands.grab_pointer(false);
+            }
+        }
+        #[cfg(feature = "scripting")]
+        self.go_to_next_scene(ctx);
+    }
+
+    #[cfg(feature = "scripting")]
+    fn on_replacing(&mut self, ctx: &mut Scene2DContext<'_>) {
+        self.way.gone = true;
+        if let Some(host) = &self.gameplay {
+            let mut host = host.borrow_mut();
+            host.leave_scene(ctx.world);
+            say(&host.take_output());
+        }
+    }
+
+    #[cfg(feature = "scripting")]
+    fn on_exit(&mut self, ctx: &mut Scene2DContext<'_>) {
+        // The scene that took this one's place has the scripts by now.
+        if self.way.gone {
+            return;
+        }
+        if let Some(host) = &self.gameplay
+            && let Ok(mut host) = host.try_borrow_mut()
+        {
+            host.end_game(ctx.world, LAST_WORDS);
+            say(&host.take_output());
         }
     }
 
     fn fixed_update(&mut self, ctx: &mut Scene2DContext<'_>, dt: f32) {
         #[cfg(feature = "scripting")]
-        if let Some(gameplay) = self.gameplay.clone() {
+        if let Some(gameplay) = self.gameplay.clone()
+            && self.way.next.is_none()
+            && !self.way.replaced
+        {
             let mut host = gameplay.borrow_mut();
             if host.awaits_debugger() {
                 return ctx.commands.hold_step();
@@ -375,6 +432,173 @@ pub fn entry_scene_from_manifest(files: &dyn ProjectFiles) -> Option<String> {
         }
     }
     None
+}
+
+/// A scene that is read and not yet in a world.
+struct Opened {
+    title: String,
+    config: EngineConfig,
+    assets: SceneAssets,
+    scene: Arc<SceneSpec>,
+}
+
+impl Opened {
+    /// `config` is what stays from scene to scene.
+    fn read(store: &Assets2D, path: &str, name: Option<&str>, config: EngineConfig) -> Result<Self, Box<dyn Error>> {
+        let assets = SceneAssets::new(store, path);
+        let scene = assets.scene_spec(path)?;
+        let title = clean_window_title(name, scene.name.as_str());
+        let new = EngineConfig::new(&title, 1280, 720);
+        let mut config = EngineConfig { window: new.window, physics_hz: new.physics_hz, clear_color: new.clear_color, ..config };
+        if let Some(tick_rate) = setting(&scene, "tick_rate").and_then(Value::as_f64) {
+            if !(1.0..=1000.0).contains(&tick_rate) || tick_rate.fract() != 0.0 {
+                return Err("tick_rate must be an integer between 1 and 1000".into());
+            }
+            config.physics_hz = tick_rate as u32;
+        }
+        if let Some(clear) = setting(&scene, "clear").and_then(Value::as_f64) {
+            if !(0.0..=16_777_215.0).contains(&clear) || clear.fract() != 0.0 {
+                return Err("clear must be an RGB color from 0x000000 to 0xffffff".into());
+            }
+            let clear = clear as u32;
+            config.clear_color = Color::rgb8((clear >> 16) as u8, (clear >> 8) as u8, clear as u8);
+        }
+        Ok(Self { title, config, assets, scene })
+    }
+}
+
+/// How long the scripts have for what they do when the game ends.
+#[cfg(feature = "scripting")]
+const LAST_WORDS: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// How long the change to another scene takes in all, unless the script says.
+#[cfg(feature = "scripting")]
+const FADE: f32 = 0.4;
+
+/// What a game takes along from scene to scene, and where it is on its way to the next.
+#[cfg(feature = "scripting")]
+#[derive(Default)]
+struct Way {
+    name: Option<String>,
+    config: EngineConfig,
+    actions: Vec<String>,
+    is_3d: bool,
+    /// Whether somebody plays. Otherwise a scene is read at once, so that every run has the same ticks.
+    hears: bool,
+    /// Whether there was a scene before this one.
+    followed: bool,
+    /// Whether that one had the mouse locked, and this one hasn't said yet what it wants.
+    brought_mouse: bool,
+    next: Option<Next>,
+    /// Whether another scene has been given to the engine to take this one's place.
+    replaced: bool,
+    /// Whether that has happened.
+    gone: bool,
+}
+
+/// A scene that a script asked for. The one before stays in the picture while this one is read, without its scripts.
+#[cfg(feature = "scripting")]
+struct Next {
+    change: SceneChange,
+    coming: Coming,
+}
+
+#[cfg(feature = "scripting")]
+enum Coming {
+    Read(Result<Opened, String>),
+    #[cfg(not(target_arch = "wasm32"))]
+    Reading(std::thread::JoinHandle<Result<Opened, String>>),
+}
+
+#[cfg(feature = "scripting")]
+impl Next {
+    fn begin(change: SceneChange, assets: &SceneAssets, way: &Way) -> Self {
+        let (store, path) = (assets.assets().clone(), change.path.clone());
+        let (name, config) = (way.name.clone(), way.config.clone());
+        let read = move || Opened::read(&store, &path, name.as_deref(), config).map_err(|error| error.to_string());
+        #[cfg(not(target_arch = "wasm32"))]
+        if way.hears {
+            let read = move || {
+                let opened = read()?;
+                // Its pictures and sounds stay in its assets, so making the scene has no file to wait for. What only
+                // the scripts know is missing here, which nobody has to hear of.
+                let mut world = horizon::scene::World::new();
+                opened.scene.apply_with(&mut world, &Registry::standard(), Some(&opened.assets));
+                Ok(opened)
+            };
+            let thread = std::thread::Builder::new().name("next-scene".into()).spawn(read);
+            let coming = match thread {
+                Ok(thread) => Coming::Reading(thread),
+                Err(error) => Coming::Read(Err(error.to_string())),
+            };
+            return Self { change, coming };
+        }
+        Self { change, coming: Coming::Read(read()) }
+    }
+
+    fn is_read(&self) -> bool {
+        match &self.coming {
+            Coming::Read(_) => true,
+            #[cfg(not(target_arch = "wasm32"))]
+            Coming::Reading(thread) => thread.is_finished(),
+        }
+    }
+
+    fn take(self) -> (SceneChange, Result<Opened, String>) {
+        let opened = match self.coming {
+            Coming::Read(opened) => opened,
+            #[cfg(not(target_arch = "wasm32"))]
+            Coming::Reading(thread) => thread.join().unwrap_or_else(|_| Err("reading it went wrong".into())),
+        };
+        (self.change, opened)
+    }
+}
+
+#[cfg(feature = "scripting")]
+impl Player {
+    fn go_to_next_scene(&mut self, ctx: &mut Scene2DContext<'_>) {
+        if self.way.next.is_none() {
+            return;
+        }
+        let Some(next) = self.way.next.take_if(|next| next.is_read()) else {
+            return ctx.commands.request_frame();
+        };
+        let (change, opened) = next.take();
+        let opened = match opened {
+            Ok(opened) => opened,
+            Err(error) => return complain(&format!("{} can't be shown, the game stays where it is: {error}", change.path)),
+        };
+        let fade = Some(change.fade.unwrap_or(FADE)).filter(|&seconds| seconds > 0.0 && seconds.is_finite());
+        let has_mouse = self.has_mouse;
+        let binder = InputBinder::new(self.way.actions.clone());
+        let player = Self {
+            title: opened.title,
+            assets: opened.assets,
+            scene: opened.scene,
+            registry: Registry::standard(),
+            gameplay: self.gameplay.clone(),
+            input_binder: self.way.hears.then(|| if self.way.is_3d { binder.in_3d() } else { binder }),
+            has_mouse,
+            mid_tick: false,
+            result: self.result.clone(),
+            leave: self.leave.clone(),
+            fixed_ticks: self.fixed_ticks.clone(),
+            way: Way {
+                name: self.way.name.clone(),
+                config: opened.config,
+                actions: self.way.actions.clone(),
+                is_3d: self.way.is_3d,
+                hears: self.way.hears,
+                followed: true,
+                brought_mouse: has_mouse,
+                ..Way::default()
+            },
+        };
+        let config = player.way.config.clone();
+        let scene = Scene2D::new(player, &config).with_render_extraction();
+        ctx.commands.replace(scene, fade.map(SceneTransition::fade));
+        self.way.replaced = true;
+    }
 }
 
 fn clean_window_title(project_name: Option<&str>, scene_name: &str) -> String {

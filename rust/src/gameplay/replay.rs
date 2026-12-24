@@ -205,7 +205,7 @@ impl GameplayHost {
         let sources = self.sources().to_vec();
         let fault = self.fault().cloned();
         let output = self.take_output();
-        let quit = self.take_quit();
+        let wishes = self.take_wishes();
         #[cfg(feature = "nanite")]
         let asked = (self.take_sounds(), self.take_mouse_capture());
         let recording = std::mem::replace(&mut self.recording, false);
@@ -217,7 +217,7 @@ impl GameplayHost {
         });
         self.set_fault(fault);
         self.set_output(output);
-        self.set_quit(quit);
+        self.set_wishes(wishes);
         #[cfg(feature = "nanite")]
         self.set_requests(asked);
         restored?;
@@ -282,8 +282,8 @@ impl GameplayHost {
             after.extend(pose_of(world, entity, from_tick));
             Ok::<_, GameplayError>(host.run_inputs(world, dt, entity, &inputs, &mut after))
         })?;
-        // Whoever looks at what was doesn't want the game to end over it.
-        self.set_quit(false);
+        // Whoever looks at what was doesn't want the game to end or go elsewhere over it.
+        self.take_wishes();
         let excess = after.len().saturating_sub(TRAIL_LIMIT);
         after.drain(..excess);
         Ok(Counterfactual {
@@ -367,6 +367,7 @@ impl GameplayHost {
                     Lifecycle::Disable => "disable",
                     Lifecycle::Destroy => "destroy",
                     Lifecycle::Reload => "reload",
+                    Lifecycle::Quit => "quit",
                 };
                 let body = block_at(&lines, behaviour.clone(), |line| declares(line, "on", keyword))
                     .unwrap_or_else(|| behaviour.clone());

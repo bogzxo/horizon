@@ -119,6 +119,7 @@ struct DeclaredBehaviour {
     constructor: u32,
     hooks: [Option<u32>; Lifecycle::COUNT],
     parameters: Vec<DeclaredField>,
+    target: Option<String>,
     expects: Vec<DeclaredField>,
 }
 
@@ -167,6 +168,7 @@ impl Declarations {
                     constructor: b.def.constructor.0,
                     hooks: b.def.hooks.map(|hook| hook.map(|id| id.0)),
                     parameters: b.def.parameters.iter().map(DeclaredField::of).collect(),
+                    target: b.def.target.clone(),
                     expects: b.def.expects.iter().map(DeclaredField::of).collect(),
                 })
                 .collect(),
@@ -205,7 +207,7 @@ impl Declarations {
                     name: b.name,
                     site: Site { file: 0, span: Default::default() },
                     parameters: b.parameters.into_iter().map(DeclaredField::restore).collect(),
-                    target: None,
+                    target: b.target,
                     expects: b.expects.into_iter().map(DeclaredField::restore).collect(),
                     constructor: function(b.constructor)?,
                     hooks,
@@ -299,13 +301,13 @@ impl NativeImage {
             .values()
             .find(|file| file.path == PRELUDE_PATH)
             .ok_or("it lacks the gameplay prelude (make it with horizon-player --emit-hni)")?;
-        let declarations = own
-            .text
-            .strip_prefix(prelude(project.is_3d))
-            .and_then(|rest| rest.strip_prefix(DECLARATIONS))
-            .ok_or("it was built by another version of the engine")?;
+        if !own.text.starts_with(prelude(project.is_3d)) {
+            return Err("it was built by another version of the engine".into());
+        }
         // The sources are what the game is and what the VM would run. An image of others is stale.
         let texts = transform_sources(&project.scripts, &Rules::of(project)).map_err(|e| e.to_string())?;
+        let declarations = own.text.strip_prefix(&texts[0].1).and_then(|rest| rest.strip_prefix(DECLARATIONS));
+        let declarations = declarations.ok_or("it was built from other scenes")?;
         let same = files.len() == texts.len()
             && texts[1..]
                 .iter()

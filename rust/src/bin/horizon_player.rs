@@ -899,6 +899,7 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
             });
             local.with_time_travel(move |engine, op, args| {
                 let viewport = engine.viewport();
+                let dt = 1.0 / engine.config.physics_hz as f32;
                 let world = engine.scenes.world_mut().ok_or("no active scene")?;
                 let mut host = host_rc.borrow_mut();
                 let reply = handle_time_travel(&mut host, world, dt, viewport, op, args);
@@ -1002,8 +1003,12 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             if engine.exiting() {
                 break;
             }
-            engine.tick(dt.next_up());
+            // Another scene may have ticks of another length.
+            let step = (1.0 / engine.config.physics_hz as f32).next_up();
+            engine.config.max_delta = step;
+            engine.tick(step);
         }
+        let ended = engine.exiting();
         let world = engine.scenes.world_mut().ok_or("scene did not start")?;
         let completed = progress.ticks.get();
         #[cfg(feature = "scripting")]
@@ -1035,6 +1040,9 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
                 ticks,
                 dt,
             )?;
+        }
+        if ended {
+            engine.finish_scenes();
         }
     } else {
         engine.run(game)?;
