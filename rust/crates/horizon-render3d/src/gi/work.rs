@@ -910,10 +910,16 @@ impl Work {
             }
             return;
         }
+        // The light of a file took the place of what was drawn before it came. If that still counted, it would be due for ever,
+        // and no probe would be drawn any more.
+        if self.books.iter().all(|book| !book.new) {
+            (self.unsaved, self.since) = (0, None);
+            return;
+        }
         // Light may still go from one volume to another, so none is finished before all are.
         let finished = self.probes.iter().all(|probe| !probe.looks && probe.left == 0 && !probe.asked);
         let due = self.is_due(passes) && self.copies.iter().all(|copy| copy.state.load(Ordering::Acquire) == FREE);
-        if !(finished || due) || self.books.iter().all(|book| !book.new) {
+        if !(finished || due) {
             return;
         }
         (self.unsaved, self.since) = (0, None);
