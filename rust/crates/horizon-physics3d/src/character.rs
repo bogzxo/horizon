@@ -394,8 +394,10 @@ impl State {
         let Some([radius, height, x, y, z]) = c.hull else {
             // Nothing to run into things with.
             place.position += velocity * dt;
-            c.floor = None;
-            c.feet = place.position.y;
+            (c.floor, c.on_wall, c.on_ceiling) = (None, false, false);
+            c.platform_velocity = Vec3::ZERO;
+            (c.feet, c.lag, c.lag_speed) = (place.position.y, 0.0, 0.0);
+            self.touch(id, &mut c.touching, &mut Vec::new(), place.position);
             return self.finish_character(id, c, place, body, collider);
         };
 

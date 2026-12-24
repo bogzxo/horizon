@@ -843,6 +843,36 @@ fn contacts_begin_and_end_once() {
     scene.step();
     let end = of(scene.physics.contacts(), ground, body);
     assert!(end.len() == 1 && end[0].phase == ContactPhase3D::Ended, "{end:?}");
+
+    // So does a character that falls limp, loses its collider or is gone, and each of them says so in the next step.
+    let phases = |scene: &Scene, id| of(scene.physics.contacts(), ground, id).iter().map(|c| c.phase).collect::<Vec<_>>();
+    let settle = |scene: &mut Scene| {
+        for _ in 0..30 {
+            scene.walk(walker, Vec3::ZERO);
+        }
+    };
+    settle(&mut scene);
+    let figure = scene.child(walker, "figure", at(Vec3::ZERO));
+    let feet = scene.feet(walker);
+    scene.physics.set_ragdoll(figure, &pole(Some(walker), feet));
+    scene.walk(walker, Vec3::ZERO);
+    assert_eq!(phases(&scene, walker), [ContactPhase3D::Ended]);
+    scene.physics.remove_ragdoll(figure);
+    settle(&mut scene);
+    let collider = scene.world.get_mut::<Collider3D>(walker).unwrap();
+    collider.enabled = false;
+    scene.walk(walker, Vec3::ZERO);
+    assert_eq!(phases(&scene, walker), [ContactPhase3D::Ended]);
+    assert!(!scene.state(walker).on_floor);
+    scene.world.get_mut::<Collider3D>(walker).unwrap().enabled = true;
+    scene.move_to(walker, Vec3::Y * (HEIGHT * 0.5 + 0.05));
+    settle(&mut scene);
+    assert!(scene.state(walker).on_floor);
+    scene.world.destroy(walker);
+    // Asked for between two steps, as an editor does it.
+    scene.physics.sync(&scene.world);
+    scene.step();
+    assert_eq!(phases(&scene, walker), [ContactPhase3D::Ended]);
 }
 
 /// A thousandth of a radian and a millimetre in each tick, far from the middle of the world.

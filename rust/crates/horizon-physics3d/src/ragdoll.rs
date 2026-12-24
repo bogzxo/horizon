@@ -331,6 +331,10 @@ impl State {
                 if let Some(walk) = &mut record.character {
                     walk.lie_down(feet);
                     from = walk.feet_from(record.place.rotation);
+                    // It touches nothing any more. Its parts do.
+                    for other in walk.touching.drain(..) {
+                        self.contacts.end(id, other, false, record.place.position);
+                    }
                 }
                 record.place.position = Vec3::new(hips.x, feet, hips.z) - from;
                 let (place, body) = (record.place.pose(), record.body);

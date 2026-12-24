@@ -211,7 +211,7 @@ impl State {
     pub fn step(&mut self, dt: f32, gravity: Vec3) {
         self.sim.params.dt = dt;
         self.moved.clear();
-        self.contacts.changes.clear();
+        self.contacts.start();
         for (entity, impulse, at) in self.pushes.drain(..) {
             let Some(record) = self.records.get(&entity).filter(|r| r.kind == Kind::Dynamic) else {
                 continue;
@@ -423,7 +423,7 @@ impl State {
     }
 
     pub fn contacts(&self) -> &[Contact3D] {
-        &self.contacts.changes
+        self.contacts.reported()
     }
 }
 

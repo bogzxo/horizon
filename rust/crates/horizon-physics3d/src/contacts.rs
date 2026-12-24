@@ -23,6 +23,9 @@ pub type Pair = (EntityId, EntityId, bool);
 pub struct Contacts {
     pub counts: BTreeMap<Pair, u32>,
     pub changes: Vec<Contact3D>,
+    /// How many of the changes the last step has reported. Those after them came since then, because somebody is gone, and are
+    /// part of the next one.
+    pub told: usize,
 }
 
 impl Contacts {
@@ -47,8 +50,20 @@ impl Contacts {
         }
     }
 
+    /// Forgets what the last step has reported.
+    pub fn start(&mut self) {
+        self.changes.drain(..self.told);
+        self.told = 0;
+    }
+
     pub fn finish(&mut self) {
         self.changes.sort_by_key(|c| (c.a, c.b, c.sensor));
+        self.told = self.changes.len();
+    }
+
+    /// What the last step has reported.
+    pub fn reported(&self) -> &[Contact3D] {
+        &self.changes[..self.told]
     }
 }
 
