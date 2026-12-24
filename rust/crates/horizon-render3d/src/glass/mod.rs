@@ -212,6 +212,8 @@ pub fn is_glass(material: &GpuMaterial) -> bool {
 struct ViewState {
     /// Of the scene, the view, the maps and the sky.
     made_for: [u64; 4],
+    /// `Glass::made` when these were made.
+    number: u64,
     layers: u32,
     inputs: wgpu::Buffer,
     visibility: wgpu::TextureView,
@@ -261,6 +263,8 @@ pub struct Glass {
     /// The last stage with the shadows of plants that sway.
     swaying: Late<wgpu::ComputePipeline>,
     views: Vec<Option<ViewState>>,
+    /// How often a view got new textures.
+    made: u64,
 }
 
 fn make_texture(
@@ -322,6 +326,10 @@ fn brdf_table(gpu: &Gpu) -> wgpu::TextureView {
     drop(compute);
     gpu.queue.submit([encoder.finish()]);
     table
+}
+
+fn compute(encoder: &mut wgpu::CommandEncoder, record: &dyn Fn(&mut wgpu::ComputePass<'_>)) {
+    record(&mut encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("glass"), timestamp_writes: None }));
 }
 
 /// Puts the glass over the picture, with its light.
@@ -522,6 +530,7 @@ impl Kit {
         ];
         ViewState {
             made_for,
+            number: 0,
             layers,
             draws: draws.collect(),
             surfaces: surfaces.collect(),
@@ -569,22 +578,21 @@ impl Glass {
         self.kit.is_making() || self.swaying.is_making()
     }
 
-    pub fn record(&mut self, ctx: &mut FrameContext<'_>) {
+    /// The depth of the nearest layer of a view after [`Self::layers`], and a number that is another one when the texture is.
+    pub fn nearest(&self, view_index: usize) -> Option<(u64, &wgpu::TextureView)> {
+        let state = self.views.get(view_index)?.as_ref()?;
+        Some((state.number, &state.depths[0]))
+    }
+
+    /// Finds the layers and what they are made of. Says whether there is any glass for [`Self::over`].
+    pub fn layers(&mut self, ctx: &mut FrameContext<'_>) -> bool {
         let layers = ctx.view.settings.glass_layers.min(MAX_LAYERS);
         self.views.resize_with(ctx.world.views.len().max(ctx.view_index + 1), || None);
-        let mut glass = ctx.world.materials.iter().filter(|m| is_glass(m)).peekable();
-        if layers == 0 || glass.peek().is_none() {
+        if layers == 0 || !ctx.world.materials.iter().any(is_glass) {
             self.views[ctx.view_index] = None;
-            return;
+            return false;
         }
-        let rough = glass.any(|m| m.roughness >= 0.05);
-        let Some(kit) = self.kit.get(ctx.gpu, Kit::new) else { return };
-        let mut last = kit.compute[OVER_STAGE].as_ref();
-        if ctx.scene.finds_plants {
-            let layouts = kit.layouts[OVER_STAGE].clone();
-            // Until it is there plants throw no shadow on glass.
-            last = self.swaying.get(ctx.gpu, move |gpu| over(gpu, &layouts, WITH_PLANTS)).map(|made| &*made).or(last);
-        }
+        let Some(kit) = self.kit.get(ctx.gpu, Kit::new) else { return false };
         let scene = &*ctx.scene;
         let made_for =
             [scene.generation(), ctx.targets.generation(), scene.material_maps.generation(), scene.sky.generation()];
@@ -593,7 +601,11 @@ impl Glass {
             // The old textures go first, so that two sets of them never exist at once.
             *state = None;
         }
-        let state = state.get_or_insert_with(|| kit.view_state(ctx, made_for, layers));
+        let made = &mut self.made;
+        let state = state.get_or_insert_with(|| {
+            *made += 1;
+            ViewState { number: *made, ..kit.view_state(ctx, made_for, layers) }
+        });
         let gi = ctx.environment().gi_mode.min(ctx.view.settings.gi as u32);
         ctx.gpu.queue.write_buffer(&state.inputs, 0, bytemuck::bytes_of(&LightingInputs { gi, ..Default::default() }));
         for tiles in &state.tiles {
@@ -603,9 +615,6 @@ impl Glass {
         let [columns, rows] = ctx.targets.size.map(|v| v.div_ceil(TILE));
         let encoder = &mut *ctx.encoder;
         // Two passes, because the arguments of the second are written in the first.
-        let compute = |encoder: &mut wgpu::CommandEncoder, record: &dyn Fn(&mut wgpu::ComputePass<'_>)| {
-            record(&mut encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("glass"), timestamp_writes: None }));
-        };
         let pipeline = |pass: &mut wgpu::ComputePass<'_>, stage: usize| {
             if let Some(pipeline) = &kit.compute[stage] {
                 pass.set_pipeline(pipeline);
@@ -667,7 +676,21 @@ impl Glass {
                 }
             });
         }
+        true
+    }
 
+    /// Lights the layers and lays them over the picture as it is now.
+    pub fn over(&mut self, ctx: &mut FrameContext<'_>) {
+        let Some(kit) = self.kit.get(ctx.gpu, Kit::new) else { return };
+        let Some(state) = self.views.get(ctx.view_index).and_then(Option::as_ref) else { return };
+        let mut last = kit.compute[OVER_STAGE].as_ref();
+        if ctx.scene.finds_plants {
+            let layouts = kit.layouts[OVER_STAGE].clone();
+            // Until it is there plants throw no shadow on glass.
+            last = self.swaying.get(ctx.gpu, move |gpu| over(gpu, &layouts, WITH_PLANTS)).map(|made| &*made).or(last);
+        }
+        let rough = ctx.world.materials.iter().any(|m| is_glass(m) && m.roughness >= 0.05);
+        let encoder = &mut *ctx.encoder;
         let [width, height] = ctx.targets.size;
         encoder.copy_texture_to_texture(
             ctx.targets.hdr.texture.as_image_copy(),
@@ -676,7 +699,7 @@ impl Glass {
         );
         if rough {
             compute(encoder, &|pass| {
-                pipeline(pass, BLUR_STAGE);
+                kit.compute[BLUR_STAGE].iter().for_each(|blur| pass.set_pipeline(blur));
                 for (group, [columns, rows]) in &state.blurs {
                     pass.set_bind_group(0, group, &[]);
                     pass.dispatch_workgroups(*columns, *rows, 1);

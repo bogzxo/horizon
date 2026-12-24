@@ -7,6 +7,11 @@
 /// 16 puffs: how dense each is, and which way its surface looks.
 @group(0) @binding(4) var puffs: texture_2d<f32>;
 @group(0) @binding(5) var smooth_sampler: sampler;
+/// Of the nearest layer of glass, 0 where there is none. One texel for `SIDE` 0.
+@group(0) @binding(6) var glass_depth: texture_depth_2d;
+/// Which of them are drawn: 0 all, 1 what is behind the nearest glass, before that is laid over the picture, and 2 the others,
+/// after it. What is between two layers counts as behind both.
+override SIDE: u32 = 0u;
 
 struct Corner {
     @builtin(position) at: vec4<f32>,
@@ -66,6 +71,8 @@ fn metres(z: f32) -> f32 { return view.near / max(z, 1.0e-9); }
 fn fs_particles(in: Corner) -> Drawn {
     let which = in.which;
     var out: Drawn;
+    let pane = select(0.0, textureLoad(glass_depth, vec2<u32>(in.at.xy), 0), SIDE != 0u);
+    if SIDE != 0u && (pane > 0.0 && in.at.z < pane) != (SIDE == 1u) { discard; }
     let more = shown[which].more;
     let across = dpdx(in.uv) * 0.5;
     let down = dpdy(in.uv) * 0.5;
@@ -108,7 +115,12 @@ fn fs_particles(in: Corner) -> Drawn {
     if shown[which].soft > 0.0 {
         let there = textureLoad(depth, vec2<u32>(in.at.xy), 0);
         var gap = metres(there) - metres(in.at.z);
-        if (view.flags & VIEW_ORTHO) != 0u { gap = (in.at.z - there) / abs(length(vec3<f32>(view.view_proj[0].z, view.view_proj[1].z, view.view_proj[2].z))); }
+        let deep = abs(length(vec3<f32>(view.view_proj[0].z, view.view_proj[1].z, view.view_proj[2].z)));
+        if (view.flags & VIEW_ORTHO) != 0u { gap = (in.at.z - there) / deep; }
+        // On both sides of a pane too.
+        if pane > 0.0 {
+            gap = min(gap, abs(select(metres(pane) - metres(in.at.z), (in.at.z - pane) / deep, (view.flags & VIEW_ORTHO) != 0u)));
+        }
         share *= smoothstep(0.0, 1.0, gap / shown[which].soft);
     }
     let opacity = color.a * share;

@@ -301,6 +301,7 @@ pub const PASSES: &[PassDesc] = &[
                 texture_depth(3, F),
                 texture_smooth(4, F, TextureViewDimension::D2),
                 filtering(5, F),
+                texture_depth(6, F),
             ],
             &[],
             &[storage(0, F)],
@@ -358,7 +359,10 @@ struct Kit {
     layouts: Vec<Vec<wgpu::BindGroupLayout>>,
     /// By [`PASSES`], without the last.
     compute: Vec<wgpu::ComputePipeline>,
-    draw: wgpu::RenderPipeline,
+    /// By `SIDE` in draw.wgsl.
+    draw: [wgpu::RenderPipeline; 3],
+    /// Stands for the glass where all are drawn at once.
+    no_glass: wgpu::TextureView,
     puffs: wgpu::TextureView,
     no_probes: wgpu::BindGroup,
     emitters: wgpu::Buffer,
@@ -392,9 +396,10 @@ impl Kit {
         let target = |format, write_mask| {
             Some(wgpu::ColorTargetState { format, blend: Some(wgpu::BlendState { color: over, alpha: over }), write_mask })
         };
-        let draw = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let layout = pass.pipeline_layout(&gpu.device, &layouts[DRAW]);
+        let draw = |side: f64| gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(pass.entry),
-            layout: Some(&pass.pipeline_layout(&gpu.device, &layouts[DRAW])),
+            layout: Some(&layout),
             vertex: wgpu::VertexState {
                 module: &module,
                 entry_point: Some(pass.entry),
@@ -413,7 +418,7 @@ impl Kit {
             fragment: Some(wgpu::FragmentState {
                 module: &module,
                 entry_point: Some(pass.also[0]),
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions { constants: &[("SIDE", side)], ..Default::default() },
                 targets: &[target(HDR_FORMAT, wgpu::ColorWrites::COLOR), target(FRESH_FORMAT, wgpu::ColorWrites::ALL)],
             }),
             multiview_mask: None,
@@ -421,7 +426,8 @@ impl Kit {
         });
         Self {
             compute: (0..DRAW).map(compute).collect(),
-            draw,
+            draw: [0.0, 1.0, 2.0].map(draw),
+            no_glass: Target::new(gpu, "no glass before particles", [1; 2], 1, DEPTH_FORMAT, wgpu::TextureUsages::empty()).view,
             puffs: puffs::texture(gpu),
             no_probes: crate::gi::nobody(gpu, &layouts[LIGHT][1], sampler),
             emitters: uniform_buffer(gpu, "emitters of particles", size_of::<[GpuEmitter; MOST_EMITTERS]>() as u64),
@@ -474,6 +480,8 @@ struct Groups {
     lamps: wgpu::BindGroup,
     shadows: wgpu::BindGroup,
     draw: wgpu::BindGroup,
+    /// The same with the glass of the view, and the number of that.
+    beside_glass: Option<(u64, wgpu::BindGroup)>,
     nothing: wgpu::BindGroup,
     materials: wgpu::BindGroup,
     maps: wgpu::BindGroup,
@@ -487,6 +495,10 @@ pub struct Particles {
     /// Of the frame that is drawn now.
     plan: Plan,
     views: Vec<Option<ViewState>>,
+    /// Whether there is anything to draw in this view, once that is known.
+    prepared: Option<bool>,
+    /// Those behind the glass are in the picture already.
+    halved: bool,
 }
 
 impl Particles {
@@ -508,12 +520,36 @@ impl Particles {
         self.kit.is_making()
     }
 
-    /// Moves them, once for all views, and lays them over the HDR colour.
-    pub fn record(&mut self, ctx: &mut FrameContext<'_>, gi: &Gi) {
+    /// Draws them over the HDR colour, all or those that [`Self::behind`] has left.
+    pub fn record(&mut self, ctx: &mut FrameContext<'_>, gi: &Gi, glass: Option<(u64, &wgpu::TextureView)>) {
+        // The step before may have done that, and they mustn't move twice in a frame.
+        let ready = self.prepared.take();
+        if std::mem::take(&mut self.halved) {
+            self.draw(ctx, 2, glass);
+        } else if ready.unwrap_or_else(|| self.prepare(ctx, gi)) {
+            self.draw(ctx, 0, None);
+        }
+        self.prepared = None;
+    }
+
+    /// After [`Self::prepare`], draws those behind the nearest glass.
+    pub fn behind(&mut self, ctx: &mut FrameContext<'_>, glass: (u64, &wgpu::TextureView)) {
+        self.draw(ctx, 1, Some(glass));
+        self.halved = true;
+    }
+
+    /// Moves them, once for all views, and finds out how they look. Says whether there is anything to draw.
+    pub fn prepare(&mut self, ctx: &mut FrameContext<'_>, gi: &Gi) -> bool {
+        let ready = self.look(ctx, gi);
+        self.prepared = Some(ready);
+        ready
+    }
+
+    fn look(&mut self, ctx: &mut FrameContext<'_>, gi: &Gi) -> bool {
         self.views.resize_with(view_slots(ctx), || None);
         // The faces of probes come in between, and what flies about has no place in light that is kept.
         if ctx.targets.capture {
-            return;
+            return false;
         }
         if ctx.world.emitters.is_empty() {
             if self.views[ctx.view_index].take().is_some() {
@@ -522,16 +558,16 @@ impl Particles {
             if ctx.view_index == 0 {
                 (self.pool, self.shared, self.plan) = Default::default();
             }
-            return;
+            return false;
         }
         let sampler = ctx.scene.sky.sampler.clone();
-        let Some(kit) = self.kit.get(ctx.gpu, move |gpu| Kit::new(gpu, &sampler)) else { return };
+        let Some(kit) = self.kit.get(ctx.gpu, move |gpu| Kit::new(gpu, &sampler)) else { return false };
         if ctx.view_index == 0 {
             self.plan = self.pool.plan(&ctx.world.emitters);
             let shared = self.shared.get_or_insert_with(|| Shared::new(ctx.gpu));
             shared.go_on(ctx, kit, &mut self.plan);
         }
-        let Some(shared) = &self.shared else { return };
+        let Some(shared) = &self.shared else { return false };
         let slot = &mut self.views[ctx.view_index];
         let chunks = self.plan.chunks.len() as u32;
         let size = [ctx.targets.size[0], ctx.targets.size[1]];
@@ -602,6 +638,22 @@ impl Particles {
             pass.set_bind_group(3, &groups.shadows, &[]);
             pass.dispatch_workgroups(chunks, 1, 1);
         }
+        true
+    }
+
+    /// `side` is `SIDE` in draw.wgsl.
+    fn draw(&mut self, ctx: &mut FrameContext<'_>, side: usize, glass: Option<(u64, &wgpu::TextureView)>) {
+        let sampler = ctx.scene.sky.sampler.clone();
+        let Some(kit) = self.kit.get(ctx.gpu, move |gpu| Kit::new(gpu, &sampler)) else { return };
+        let Some(state) = self.views.get_mut(ctx.view_index).and_then(Option::as_mut) else { return };
+        let chunks = self.plan.chunks.len() as u32;
+        if let (Some(groups), Some((number, depth))) = (&mut state.groups, glass)
+            && groups.beside_glass.as_ref().is_none_or(|(made_for, _)| *made_for != number)
+        {
+            let entries = draw_entries(ctx, kit, &state.shown, &state.order, depth);
+            groups.beside_glass = Some((number, bind(ctx.gpu, PASSES[DRAW].entry, &kit.layouts[DRAW][0], &entries)));
+        }
+        let groups = state.groups.as_ref().filter(|_| chunks > 0);
         // Also without any, or the ones of the last frame would stay in it.
         let onto = |view, load| {
             let ops = wgpu::Operations { load, store: wgpu::StoreOp::Store };
@@ -611,7 +663,7 @@ impl Particles {
             label: Some("particles"),
             color_attachments: &[
                 onto(&ctx.targets.hdr.view, wgpu::LoadOp::Load),
-                onto(&state.fresh.view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)),
+                onto(&state.fresh.view, if side == 2 { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) }),
             ],
             // Without operations the depth is read only, so the shader may load it as well.
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -622,8 +674,9 @@ impl Particles {
             ..Default::default()
         });
         if let Some(groups) = groups {
-            pass.set_pipeline(&kit.draw);
-            pass.set_bind_group(0, &groups.draw, &[]);
+            let first = groups.beside_glass.as_ref().filter(|_| side != 0).map_or(&groups.draw, |(_, group)| group);
+            pass.set_pipeline(&kit.draw[side]);
+            pass.set_bind_group(0, first, &[]);
             pass.set_bind_group(1, &groups.nothing, &[]);
             pass.set_bind_group(2, &groups.materials, &[]);
             pass.set_bind_group(3, &groups.maps, &[]);
@@ -738,6 +791,24 @@ impl Shared {
     }
 }
 
+fn draw_entries<'a>(
+    ctx: &'a FrameContext<'_>,
+    kit: &'a Kit,
+    shown: &'a wgpu::Buffer,
+    order: &'a wgpu::Buffer,
+    glass: &'a wgpu::TextureView,
+) -> [(u32, BindingResource<'a>); 7] {
+    [
+        (0, ctx.targets.uniform.as_entire_binding()),
+        (1, shown.as_entire_binding()),
+        (2, order.as_entire_binding()),
+        (3, BindingResource::TextureView(&ctx.targets.depth.view)),
+        (4, BindingResource::TextureView(&kit.puffs)),
+        (5, BindingResource::Sampler(&kit.sampler)),
+        (6, BindingResource::TextureView(glass)),
+    ]
+}
+
 /// Bytes of `Particle` and of `Shown` in shared.wgsl.
 const PARTICLE: u64 = 48;
 const SHOWN: u64 = 112;
@@ -820,14 +891,6 @@ impl ViewState {
                 (7, self.shown.as_entire_binding()),
             ])
         });
-        let draw = [
-            (0, targets.uniform.as_entire_binding()),
-            (1, self.shown.as_entire_binding()),
-            (2, self.order.as_entire_binding()),
-            (3, TextureView(&targets.depth.view)),
-            (4, TextureView(&kit.puffs)),
-            (5, Sampler(&kit.sampler)),
-        ];
         Groups {
             made_for,
             see: group(SEE, 0, &see),
@@ -840,7 +903,8 @@ impl ViewState {
                 layout: &kit.layouts[LIGHT][3],
                 entries: &sample_entries(scene),
             }),
-            draw: group(DRAW, 0, &draw),
+            draw: group(DRAW, 0, &draw_entries(ctx, kit, &self.shown, &self.order, &kit.no_glass)),
+            beside_glass: None,
             nothing: group(DRAW, 1, &[]),
             materials: group(DRAW, 2, &[(0, scene.materials.as_entire_binding())]),
             maps: scene.material_maps.bind_group(gpu, &kit.layouts[DRAW][3]),

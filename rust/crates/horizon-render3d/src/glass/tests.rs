@@ -364,6 +364,56 @@ fn what_passes_a_pane_leaves_nothing_on_it() {
     });
 }
 
+/// Smoke behind a red pane is seen through it, and smoke before it isn't.
+#[test]
+#[ignore = "needs a GPU"]
+fn smoke_behind_a_pane_takes_its_colour() {
+    use crate::particles::{Emitter, Look};
+    use crate::trial::SMOKE_BEHIND;
+    Rig::each(module_path!(), "smoke_behind_a_pane_takes_its_colour", |rig| {
+        SMOKE_BEHIND.set(1.0);
+        let red = glass([0.9, 0.2, 0.1], 0.0);
+        // What smoke at this depth adds to the picture, all pixels together.
+        let adds = |pane: bool, z: f32| {
+            let (mut stage, cube) = stage(&rig, 2);
+            stage.world.views[0].settings = Settings3D { taa: false, gtao: false, bloom: false, ..Default::default() };
+            put(&mut stage, cube, [-9.0, -9.0, -3.2], [9.0, 9.0, -3.0], unlit([0.0; 3]));
+            if pane {
+                put(&mut stage, cube, [-4.0, -4.0, 0.0], [4.0, 4.0, 0.02], red);
+            }
+            stage.settle(&rig);
+            let bare = stage.shoot(&rig);
+            for frame in 0..60 {
+                let time = f64::from(frame) / 60.0;
+                stage.world.emitters = vec![Emitter {
+                    id: 1,
+                    place: glam::Affine3::from_translation(Vec3::new(0.0, 0.0, z)),
+                    time,
+                    born: time * 40.0,
+                    since: time as f32,
+                    rate: 40.0,
+                    lifetime: 3.0,
+                    speed: 0.2,
+                    look: Look::Smoke,
+                    start_size: 0.2,
+                    end_size: 0.3,
+                    softness: 0.0,
+                    ..Default::default()
+                }];
+                stage.shoot(&rig);
+            }
+            stage.shoot(&rig).hdr.iter().zip(&bare.hdr).map(|(with, without)| *with - *without).sum::<Vec3>()
+        };
+        let [behind, before] = [-1.5, 1.5].map(|z| adds(true, z) / adds(false, z));
+        SMOKE_BEHIND.set(SMOKE_BEHIND.usual);
+        let through = pane(&red).0;
+        println!("{}: of smoke behind the pane there is {behind:.3} of {through:.3}, and of smoke before it {before:.3}", rig.name);
+        assert!((behind - through).abs().max_element() < 0.05, "{}", rig.name);
+        // It hides a little of what the pane mirrors.
+        assert!((before - Vec3::ONE).abs().max_element() < 0.15, "{}", rig.name);
+    });
+}
+
 /// A ball full of a red liquid: in its middle the light that passes has the tint, and further out it has gone a shorter way
 /// and keeps more of its colours. The same ball as a pane is dyed the same everywhere.
 #[test]

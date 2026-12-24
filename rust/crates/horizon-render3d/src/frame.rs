@@ -332,8 +332,18 @@ impl Passes {
             Lighting => self.light.lighting(ctx),
             Sky => self.sky.record(ctx),
             Fog => self.fog.record(ctx, &self.gi),
-            Glass => self.glass.record(ctx),
-            Particles => self.particles.record(ctx, &self.gi),
+            Glass => {
+                // Smoke behind a pane has to be in the picture that the pane is laid over, and then it takes its colour.
+                let both = crate::trial::SMOKE_BEHIND.on() && ctx.world.materials.iter().any(glass::is_glass);
+                let flies = both && self.particles.prepare(ctx, &self.gi);
+                if self.glass.layers(ctx) {
+                    if let Some(nearest) = self.glass.nearest(ctx.view_index).filter(|_| flies) {
+                        self.particles.behind(ctx, nearest);
+                    }
+                    self.glass.over(ctx);
+                }
+            }
+            Particles => self.particles.record(ctx, &self.gi, self.glass.nearest(ctx.view_index)),
             Taa => self.post.taa(ctx),
             Bloom => self.post.bloom(ctx),
             Exposure => self.post.exposure(ctx),
