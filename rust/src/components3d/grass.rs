@@ -14,7 +14,7 @@ use glam::IVec2;
 
 use super::ground::GroundStamp;
 use super::*;
-use crate::render3d::grass::GrassField;
+use crate::render3d::grass::{GrassField, NO_EARTH};
 use crate::scene::{ComponentId, EntityId};
 
 /// Blades of grass on the ground inside a box around the entity. It lies along the world's axes, however the
@@ -44,10 +44,12 @@ pub struct GrassField3D {
     pub full: f32,
     /// Metres after which no blade is left.
     pub reach: f32,
-    /// The colour of a blade at the ground.
+    /// The colour of a blade at the ground. With the one it has from the start, a blade has the colour of the ground there.
     pub root: Color,
-    /// The colour of a blade at its tip.
+    /// The colour of a blade at its tip. As long as it is the one it has from the start, `ground_color` mixes the ground's into it.
     pub tip: Color,
+    /// How much of the ground's colour goes up to the tips, from 0 to 1. The colours that somebody has chosen are left alone.
+    pub ground_color: f32,
     /// What was painted in the view. It is not meant to be written by hand.
     pub painted: String,
 }
@@ -68,6 +70,7 @@ impl Default for GrassField3D {
             reach: 80.0,
             root: Color { r: 48.0 / 255.0, g: 66.0 / 255.0, b: 31.0 / 255.0, a: 1.0 },
             tip: Color { r: 89.0 / 255.0, g: 115.0 / 255.0, b: 53.0 / 255.0, a: 1.0 },
+            ground_color: 0.7,
             painted: String::new(),
         }
     }
@@ -257,10 +260,14 @@ const NONE: Ground = [f32::NAN; 2];
 struct Grown {
     grid: Grid,
     ground: Vec<Ground>,
-    /// Whose collider that is, for a field that grows on one layer.
+    /// Whose collider that is.
     under: Vec<Option<EntityId>>,
-    /// All of `under`, and what decided about their layers when `shares` were found. `None` once there are others.
+    /// All of `under`, and what decided about their layers when `shares` and `made_of` were found. `None` once there are others.
     grounds: Option<Vec<(EntityId, Option<GroundStamp>)>>,
+    /// For each place a number in `stands_on`, or [`NO_EARTH`].
+    made_of: Arc<[u8]>,
+    /// The ground and its layer, as [`GroundPart3D`] counts them. 0 for ground that has no layers.
+    stands_on: Vec<(EntityId, u8)>,
     /// How much of the grass the layers leave at each place. Empty if it grows on any.
     shares: Vec<f32>,
     /// What still has to be looked at, as columns and rows from and up to, and how far the last of them has come.
@@ -288,6 +295,11 @@ const FIRST_RAYS: u32 = 8_192;
 impl Grass3D {
     pub(crate) fn of(&self, id: EntityId) -> Option<&GrassField> {
         self.fields.get(&id)?.shown.as_ref()
+    }
+
+    /// What [`GrassField::under`] counts: whose ground it is, and which of its layers.
+    pub(crate) fn stands_on(&self, id: EntityId) -> &[(EntityId, u8)] {
+        self.fields.get(&id).map_or(&[], |field| &field.stands_on)
     }
 
     /// Whether some of it is still on its way.
@@ -324,7 +336,7 @@ impl Grass3D {
             if let Some(physics) = physics {
                 field.look_down(grid, physics, &mut budget);
             }
-            field.find_shares(world, look.grows_on);
+            field.find_layers(world, look.grows_on);
             changed |= field.show(look);
         }
         let before = all.fields.len();
@@ -342,6 +354,8 @@ impl Grown {
             ground: Vec::new(),
             under: Vec::new(),
             grounds: None,
+            made_of: Arc::new([]),
+            stands_on: Vec::new(),
             shares: Vec::new(),
             left: Vec::new(),
             done: 0,
@@ -405,31 +419,52 @@ impl Grown {
         }
     }
 
-    /// Asks the layers of the ground how much there is of the one that the field grows on, after somebody has painted them, when
-    /// their mask has been read, and when they or the places are others. The rays needn't be cast again for it.
-    fn find_shares(&mut self, world: &World, on: GrassGround3D) {
-        let Some(part) = on.part() else {
-            self.shares.clear();
-            return;
-        };
+    /// Asks the layers of the ground which of them lies at each place and how much there is of the one that the field grows on,
+    /// after somebody has painted them, when their mask has been read, and when they or the places are others. The rays needn't be
+    /// cast again for it.
+    fn find_layers(&mut self, world: &World, on: GrassGround3D) {
         if !self.left.is_empty() {
             return;
         }
         let stamp = |id: EntityId| (id, Ground3D::reader(world, id).map(|reader| reader.stamp));
         if self.look.grows_on == on
-            && self.shares.len() == self.ground.len()
             && self.grounds.as_ref().is_some_and(|all| all.iter().all(|known| *known == stamp(known.0)))
         {
             return;
         }
         let mut readers = BTreeMap::new();
-        let share = |(index, id): (usize, &Option<EntityId>)| {
-            let id = (*id)?;
-            let reader = readers.entry(id).or_insert_with(|| Ground3D::reader(world, id)).as_ref()?;
-            Some(shown(reader.shares(self.grid.place(index))?, part))
-        };
-        let shares = self.under.iter().enumerate().map(share);
-        self.shares = shares.map(|share| share.unwrap_or(0.0)).collect();
+        let mut numbers = BTreeMap::new();
+        self.shares.clear();
+        self.stands_on.clear();
+        let mut made_of = Vec::with_capacity(self.under.len());
+        for (index, id) in self.under.iter().enumerate() {
+            let reader = id.map(|id| readers.entry(id).or_insert_with(|| Ground3D::reader(world, id)));
+            // Ground without layers is known as a whole, and one whose mask nobody has read isn't yet.
+            let shares = match reader {
+                Some(Some(reader)) => reader.shares(self.grid.place(index)),
+                _ => None,
+            };
+            let most = |shares: [f32; 4]| (0..4).max_by(|a, b| shares[*a].total_cmp(&shares[*b])).unwrap_or(0);
+            let layer = match (id, &shares) {
+                (None, _) => None,
+                (Some(id), Some(shares)) => Some((*id, on.part().unwrap_or_else(|| most(*shares)) as u8)),
+                (Some(id), None) => readers[id].is_none().then_some((*id, 0)),
+            };
+            made_of.push(layer.map_or(NO_EARTH, |layer| {
+                *numbers.entry(layer).or_insert_with(|| {
+                    // The last ones of more than a byte can count have the colours of the field.
+                    let number = self.stands_on.len().min(NO_EARTH as usize) as u8;
+                    if number != NO_EARTH {
+                        self.stands_on.push(layer);
+                    }
+                    number
+                })
+            }));
+            if let Some(part) = on.part() {
+                self.shares.push(shares.map_or(0.0, |shares| shown(shares, part)));
+            }
+        }
+        self.made_of = made_of.into();
         self.grounds = Some(readers.into_iter().map(|(id, reader)| (id, reader.map(|reader| reader.stamp))).collect());
         self.look.spacing = f32::NAN;
     }
@@ -451,6 +486,7 @@ impl Grown {
             reach: look.reach,
             root: look.root,
             tip: look.tip,
+            ground_color: look.ground_color,
             ..self.look.clone()
         };
         let old = self.shown.take().filter(|_| same_ground == *look);
@@ -462,11 +498,21 @@ impl Grown {
             let colour = colour.linear();
             [colour.r, colour.g, colour.b]
         };
+        // Nobody has chosen a colour that is still the one from the start.
+        let start = GrassField3D::default();
+        let same = |a: Color, b: Color| (a.r - b.r).abs().max((a.g - b.g).abs()).max((a.b - b.b).abs()) < 0.5 / 255.0;
+        let own = [
+            if same(look.root, start.root) { 0.0 } else { 1.0 },
+            if same(look.tip, start.tip) { 1.0 - look.ground_color.clamp(0.0, 1.0) } else { 1.0 },
+        ];
         self.shown = Some(GrassField {
             origin: Vec2::new(self.grid.corner.x, self.grid.corner.z),
             spacing: self.grid.spacing,
             size: self.grid.size,
             samples,
+            under: self.made_of.clone(),
+            // They have other numbers in every scene and change their places there, so whoever draws it fills them in.
+            earths: Arc::new([]),
             low,
             range,
             blade_height: look.blade_height.max(0.0),
@@ -476,6 +522,7 @@ impl Grown {
             reach: look.reach,
             root: colour(look.root),
             tip: colour(look.tip),
+            own,
         });
         self.look = look.clone();
         true
@@ -652,6 +699,26 @@ mod tests {
     }
 
     #[test]
+    fn a_chosen_colour_goes_before_that_of_the_ground() {
+        let mut world = World::new();
+        block(&mut world, Vec3::new(0.0, -0.5, 0.0), Vec3::new(20.0, 1.0, 20.0), Vec3::ZERO);
+        let id = field(&mut world, GrassField3D::default());
+        settle(&mut world);
+        let own = |world: &World| world.resources.get::<Grass3D>().unwrap().of(id).unwrap().own;
+        let near = |a: [f32; 2], b: [f32; 2]| assert!((a[0] - b[0]).abs() + (a[1] - b[1]).abs() < 1e-5, "{a:?} {b:?}");
+        near(own(&world), [0.0, 0.3]);
+        world.get_mut::<GrassField3D>(id).unwrap().ground_color = 1.0;
+        assert!(grow(&mut world));
+        near(own(&world), [0.0, 0.0]);
+        world.get_mut::<GrassField3D>(id).unwrap().tip = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+        assert!(grow(&mut world));
+        near(own(&world), [0.0, 1.0]);
+        world.get_mut::<GrassField3D>(id).unwrap().root = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+        assert!(grow(&mut world));
+        near(own(&world), [1.0, 1.0]);
+    }
+
+    #[test]
     fn grass_grows_on_one_layer_of_the_ground() {
         let mut world = World::new();
         let path = AssetPath::new("paint/meadow.png");
@@ -673,6 +740,17 @@ mod tests {
         while mask.dab(Vec2::new(5.0, 0.0), 12.0, GroundPart3D::Red, 1.0, 1.0).is_some() {}
         world.resources.get_or_default::<GroundMasks3D>().paint(&path, &mask, None);
         assert!(grow(&mut world) && !grow(&mut world), "it follows the mask once");
+        // Each place knows what it stands on, for its colour.
+        let layer_at = |world: &World, id, x: f32, z: f32| {
+            let all = world.resources.get::<Grass3D>().unwrap();
+            let field = all.of(id).unwrap();
+            let place = ((Vec2::new(x, z) - field.origin) / field.spacing).round().as_uvec2();
+            let number = field.under[(place.y * field.size[0] + place.x) as usize];
+            all.stands_on(id).get(number as usize).copied()
+        };
+        assert_eq!([5.0, -9.5].map(|x| layer_at(&world, any, x, 0.0)), [Some((floor, 1)), Some((floor, 0))]);
+        assert_eq!(layer_at(&world, red, 5.0, 0.0), Some((floor, 1)));
+        assert!(layer_at(&world, any, -6.0, 6.0).is_some_and(|(stone, layer)| stone != floor && layer == 0));
         assert_eq!([5.0, 9.0].map(|x| at(&world, red, x, 0.0).1), [1.0; 2]);
         assert_eq!(at(&world, red, 4.0, -6.0).1, 0.0, "somebody took it away there");
         assert_eq!(at(&world, red, -9.5, 9.5).1, 0.0, "only the base lies there");

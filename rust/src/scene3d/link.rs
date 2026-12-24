@@ -296,13 +296,14 @@ impl Shine {
     }
 }
 
-/// The samples of a field are never written to, so another `Arc` is another field.
+/// The samples of a field and what is under them are never written to, so another `Arc` is another field.
 fn same_grass(a: &GrassField, b: &GrassField) -> bool {
     let look = |field: &GrassField| {
+        let colors = (field.root, field.tip, field.own);
         let lengths = [field.blade_height, field.blade_width, field.blades, field.full, field.reach];
-        (field.origin, field.spacing, field.size, field.low, field.range, lengths, field.root, field.tip)
+        (field.origin, field.spacing, field.size, field.low, field.range, lengths, colors)
     };
-    Arc::ptr_eq(&a.samples, &b.samples) && look(a) == look(b)
+    Arc::ptr_eq(&a.samples, &b.samples) && Arc::ptr_eq(&a.under, &b.under) && a.earths == b.earths && look(a) == look(b)
 }
 
 /// Counts the reads while they run on the workers.

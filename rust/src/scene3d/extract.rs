@@ -18,6 +18,7 @@ use crate::components3d::{
 use crate::core::Color;
 use crate::core::diagnostics::SlowRender;
 use crate::render3d::debug::MARKED;
+use crate::render3d::grass::{Earth, GrassField};
 use crate::render3d::nanite::gpu::*;
 use crate::render3d::wind::{Wind, phase};
 use crate::render3d::{
@@ -224,6 +225,8 @@ pub struct Extractor3D {
     light_probes: Vec<LightProbeVolume>,
     /// The fields of grass that are switched on, and where they are.
     grass: Vec<(ComponentId, Vec3)>,
+    /// What each of them stands on. A list stays the same one as long as it says the same.
+    earths: Vec<Arc<[Earth]>>,
     /// The sources of sound that are switched on, and where they are. The first entity that listens, too.
     sounds: Vec<(ComponentId, Affine3)>,
     listener: Option<EntityId>,
@@ -507,6 +510,8 @@ impl Extractor3D {
 
         self.look_at_textures(views, own.map(|(_, camera)| camera));
 
+        self.find_earths(world);
+
         let moved = self.ring.advance();
         for gap in [0, 8, 64, u32::MAX] {
             ranges(&self.dirty, gap, moved);
@@ -521,7 +526,10 @@ impl Extractor3D {
             out.probes.extend_from_slice(&self.probes);
             out.light_probes.extend_from_slice(&self.light_probes);
             if let Some(grown) = world.resources.get::<Grass3D>() {
-                out.grass.extend(self.grass.iter().filter_map(|(field, _)| grown.of(field.owner)).cloned());
+                let fields = self.grass.iter().zip(&self.earths);
+                out.grass.extend(fields.filter_map(|((field, _), earths)| {
+                    Some(GrassField { earths: earths.clone(), ..grown.of(field.owner)?.clone() })
+                }));
             }
             self.meshes.send(taken, &mut out.meshes);
             self.textures.send(&mut out.textures);
@@ -570,6 +578,32 @@ impl Extractor3D {
         });
         self.views.truncate(world.views.len());
         WorldFrame3D { world, since: taken, link: self.link.clone(), light: self.light.clone() }
+    }
+
+    /// Which materials the grass stands on, by their places in this frame.
+    fn find_earths(&mut self, world: &World) {
+        let mut all = std::mem::take(&mut self.earths);
+        all.resize_with(self.grass.len(), || Arc::new([]));
+        if let Some(grown) = world.resources.get::<Grass3D>() {
+            for ((field, _), earths) in self.grass.iter().zip(&mut all) {
+                let found = grown.stands_on(field.owner).iter().map(|(ground, part)| self.earth(world, *ground, *part));
+                if !found.clone().eq(earths.iter().copied()) {
+                    *earths = found.collect();
+                }
+            }
+        }
+        self.earths = all;
+    }
+
+    /// The material of an entity's ground. One that has only the collider may have a child that is seen.
+    fn earth(&self, world: &World, ground: EntityId, part: u8) -> Earth {
+        let of = |id: EntityId| {
+            let slot = self.slots.get(*self.heads.get(id.index())? as usize)?.as_ref()?;
+            let material = self.materials.earth(slot.materials.filter(|_| slot.component.owner == id)?, part)?;
+            Some(Earth { material, tint: slot.look.0 })
+        };
+        let children = || world.entity(ground)?.children().iter().find_map(|child| of(*child));
+        of(ground).or_else(children).unwrap_or(Earth { material: u32::MAX, tint: 0 })
     }
 
     /// The entity a pick hit, unless it is gone.
