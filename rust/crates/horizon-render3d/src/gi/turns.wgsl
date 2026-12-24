@@ -16,8 +16,8 @@
 const TRIAL_SHARE_PART = 4u;
 /// Frames after which light is too old, at most 15. `share_age` in trial.rs.
 const TRIAL_SHARE_AGE = 8u;
-/// Whether pixels beside the edge of something always ask, and turns go past the places of the jitter. `share_edges` in trial.rs.
-/// A pixel there has one surface with one place of the jitter and another one with the next, and with the light of one of them for
+/// Whether pixels beside the edge of something always ask, and turns go past the places of the jitter. With 2 they go on with light
+/// that is one frame old, so they ask in every second frame. `share_edges` in trial.rs. A pixel there has one surface with one place of the jitter and another one with the next, and with the light of one of them for
 /// eight frames there were dark dots along edges.
 const TRIAL_SHARE_EDGES = 1u;
 
@@ -62,8 +62,9 @@ fn go_on(pixel: vec2<u32>) -> bool {
         word = textureLoad(surface_before, was, 0).x;
     }
     let asked = word >> 28u;
-    if ((view.frame - asked) & 15u) >= TRIAL_SHARE_AGE { return false; }
-    if !was_here(word, s.p, s.n) || (TRIAL_SHARE_EDGES != 0u && at_edge(pixel, s)) { return false; }
+    let age = (view.frame - asked) & 15u;
+    if age >= TRIAL_SHARE_AGE || !was_here(word, s.p, s.n) { return false; }
+    if TRIAL_SHARE_EDGES != 0u && age >= TRIAL_SHARE_EDGES && at_edge(pixel, s) { return false; }
     if !still { store(pixel, s, textureLoad(light_before, was, 0), asked); }
     return true;
 }
