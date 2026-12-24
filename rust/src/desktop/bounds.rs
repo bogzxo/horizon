@@ -66,6 +66,25 @@ fn place(window: &Window) -> Place {
     (window.outer_position().ok(), window.outer_size())
 }
 
+/// Where the pointer is over the window, in its pixels. `winit` is silent about it while files are dragged there.
+#[cfg(target_os = "macos")]
+pub(crate) fn pointer(window: &Window) -> Option<PhysicalPosition<f64>> {
+    super::mac_frame::pointer(window)
+}
+
+/// Where the pointer is over the window, in its pixels. `winit` is silent about it while files are dragged there.
+#[cfg(windows)]
+pub(crate) fn pointer(window: &Window) -> Option<PhysicalPosition<f64>> {
+    let at = winsafe::GetCursorPos().ok()?;
+    Some(over(window.inner_position().ok()?, PhysicalPosition::new(at.x, at.y)))
+}
+
+/// A place on the screen as a window has it whose content starts at `corner`.
+#[cfg(any(windows, test))]
+fn over(corner: PhysicalPosition<i32>, screen: PhysicalPosition<i32>) -> PhysicalPosition<f64> {
+    PhysicalPosition::new(f64::from(screen.x) - f64::from(corner.x), f64::from(screen.y) - f64::from(corner.y))
+}
+
 /// Whether the window is maximised. Everything asks here and not winit, see [`Filled`].
 pub(crate) fn is_maximized(window: &Window) -> bool {
     #[cfg(target_os = "macos")]
@@ -819,5 +838,20 @@ mod filled_tests {
             &mut found,
         );
         assert!(found.is_empty(), "{found:#?}");
+    }
+}
+
+#[cfg(test)]
+mod pointer_tests {
+    use super::*;
+
+    #[test]
+    fn the_pointer_counts_from_the_corner_of_the_content() {
+        let at = |corner: (i32, i32), screen: (i32, i32)| over(corner.into(), screen.into()).into();
+        assert_eq!((100.0, 50.0), at((300, 200), (400, 250)));
+        // On a screen left of the first one everything counts below zero.
+        assert_eq!((120.0, 30.0), at((-1920, 40), (-1800, 70)));
+        // Files can be held over the title, above the content.
+        assert_eq!((10.0, -12.0), at((0, 31), (10, 19)));
     }
 }
