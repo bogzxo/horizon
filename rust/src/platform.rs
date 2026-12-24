@@ -1534,6 +1534,16 @@ pub(crate) fn apply_window_commands(
         window.set_ime_cursor_area(at, size);
     }
     if let Some(grab) = c.grab.take() {
+        #[cfg(target_arch = "wasm32")]
+        let grabbed = {
+            if grab {
+                web::lock_pointer(window);
+            } else {
+                let _ = window.set_cursor_grab(CursorGrabMode::None);
+            }
+            false
+        };
+        #[cfg(not(target_arch = "wasm32"))]
         let grabbed = if grab {
             window
                 .set_cursor_grab(CursorGrabMode::Locked)
@@ -3326,6 +3336,20 @@ mod web {
         fn write_text(text: &str) -> Result<js_sys::Promise, JsValue>;
         #[wasm_bindgen(js_namespace = ["navigator", "clipboard"], js_name = readText, catch)]
         fn read_text() -> Result<js_sys::Promise, JsValue>;
+    }
+
+    /// Asks the browser for the mouse. It says no without a click or a key just before, for example when a level begins by
+    /// itself. The next click asks again, so that isn't an error of the page, as it would be with winit's own way.
+    pub(super) fn lock_pointer(window: &Window) {
+        let Some(canvas) = window.canvas() else { return };
+        let ask = js_sys::Reflect::get(&canvas, &"requestPointerLock".into());
+        let Some(ask) = ask.ok().and_then(|ask| ask.dyn_into::<js_sys::Function>().ok()) else { return };
+        // Older browsers give no promise.
+        if let Ok(answer) = ask.call0(&canvas).and_then(|answer| answer.dyn_into::<js_sys::Promise>()) {
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ = wasm_bindgen_futures::JsFuture::from(answer).await;
+            });
+        }
     }
 
     /// Writes text to the clipboard. Unavailable outside a secure context or
