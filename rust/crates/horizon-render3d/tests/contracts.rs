@@ -269,7 +269,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "shadow/passes.rs",
         "trial.rs",
     ];
-    const LOOPS: [&str; 99] = [
+    const LOOPS: [&str; 96] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -302,9 +302,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var round = 0u; round < TRIAL_SOFT_LAMPS; round++) {",
         "for (var i = 0u; i < SAMPLES; i++) {",
         "for (var i = 0u; i < LAMP_READS; i++) {",
-        "for (var probe = 0u; probe < 8u; probe++) {",
-        "for (var way = 0u; way < 4u; way++) {",
-        "for (var attempt = 0u; attempt < 6u && weight <= 0.0; attempt++) {",
+        "for (var attempt = 1u; attempt < 6u; attempt++) {",
         "for (var i = 0u; i < 8u && least > 0.0; i++) {",
         "for (var corner = 0u; corner < 4u; corner++) {",
         // The renderer cuts the number of volumes to `MOST_VOLUMES`.
@@ -312,8 +310,6 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         // The faces of a probe have a fixed size.
         "for (var block = 0u; block < 1536u; block++) {",
         "for (var pixel = local; pixel < BLOCKS; pixel += 64u) {",
-        // The renderer cuts the number of these to `MAX_LIGHTS` as well.
-        "for (var i = 0u; i < gather.lamp_count; i++) {",
         // The pixels of a block of 16 x 16.
         "for (var at = index; at < count; at += 64u) {",
         "for (var i = 0u; i < 64u; i++) {",
