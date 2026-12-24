@@ -101,15 +101,19 @@ mod play {
             Some(Self { world, physics, listener })
         }
 
-        /// Metres to the first wall.
-        fn away(&self, from: Vec3, direction: Vec3, distance: f32) -> Option<f32> {
+        /// Metres to the first wall, and the way it faces.
+        fn first(&self, from: Vec3, direction: Vec3, distance: f32) -> Option<(f32, Vec3)> {
             let filter = Filter { exclude: self.listener, ..Default::default() };
             let hit = self.physics.raycast(from, direction, distance, filter)?;
             // A crate that rolls by or somebody who walks past would make a sound flutter.
             let falls = |body: &RigidBody3D| body.kind == BodyKind3D::Dynamic;
             let moves = self.world.get::<CharacterBody3D>(hit.entity).is_some()
                 || self.world.get::<RigidBody3D>(hit.entity).is_some_and(falls);
-            (!moves).then_some(hit.distance)
+            (!moves).then_some((hit.distance, hit.normal))
+        }
+
+        fn away(&self, from: Vec3, direction: Vec3, distance: f32) -> Option<f32> {
+            self.first(from, direction, distance).map(|(away, _)| away)
         }
 
         /// Whether a wall is between somebody and one of [`LOOKS`].
@@ -118,8 +122,13 @@ mod play {
             let right = ahead.any_orthonormal_vector();
             let (x, y) = LOOKS[look % LOOKS.len()];
             let to = source + right * x + ahead.cross(right) * y - ears;
-            let reach = to.length() - AROUND;
-            reach > 0.0 && ahead != Vec3::ZERO && self.away(ears, to.normalize(), reach).is_some()
+            let (way, reach) = (to.normalize_or_zero(), to.length() - AROUND);
+            if reach <= 0.0 || ahead == Vec3::ZERO {
+                return false;
+            }
+            // A look beside a radio at a wall ends in that wall, which stands behind the radio and not before it.
+            let is_behind = |(away, faces): (f32, Vec3)| (ears + way * away - source).dot(faces) > AROUND;
+            self.first(ears, way, reach).is_some_and(is_behind)
         }
     }
 
