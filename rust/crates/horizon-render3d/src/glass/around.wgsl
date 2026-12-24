@@ -33,10 +33,12 @@ fn cs_glass_around(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     let way = reflect(-to_eye, n);
     var light = vec4<f32>(0.0);
     var rest = 1.0;
+    var outside = vec4<f32>(0.0);
+    if probe_volumes.guesses != 0u { outside = light_outside(sky_irradiance(sky_light, way)); }
     for (var i = 0u; i < min(probe_volumes.count, 16u) && rest > 0.001; i++) {
         let share = volume_share(probe_volumes.volumes[i], p) * rest;
         if share <= 0.0 { continue; }
-        light += volume_light(probe_volumes.volumes[i], p, n, way) * share;
+        light += volume_light(probe_volumes.volumes[i], p, n, way, outside) * share;
         rest -= share;
     }
     if rest > 0.001 { light += light_outside(sky_irradiance(sky_light, way)) * rest; }
