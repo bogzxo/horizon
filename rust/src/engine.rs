@@ -2397,7 +2397,7 @@ impl GameEngine {
         ) {
             layer.sounds3d.update(&mut layer.world, layer.scene3d.sounds(), ears, mixer, self.runtime);
         }
-        if starts && !layer.scene3d.grass().is_empty() {
+        if starts && (!layer.scene3d.grass().is_empty() || layer.scene3d.needs_ground()) {
             // Physics rests until the game goes on, and without it no field has a ground.
             if let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>() {
                 meshes.provide_collisions(&mut layer.world);

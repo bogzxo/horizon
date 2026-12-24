@@ -17,7 +17,7 @@ use crate::assets3d::{
     AssetPath, CACHE_DIRECTORY, CookService, CookState, CookTicket, HAS_BC7, MeshSource, TextureFile, TextureKind,
     TextureSource,
 };
-use crate::components3d::{Ground3D, GroundLayer3D, Material3D, NaniteMesh3D, PrototypeBlock3D, block_tree};
+use crate::components3d::{Ground3D, GroundLayer3D, Material3D, NaniteMesh3D, ParticleEmitter3D, PrototypeBlock3D, block_tree};
 use crate::content::{ContentStore, DiskSource};
 use crate::render3d::gi::light_names;
 use crate::render3d::nanite::format::hash_matches;
@@ -87,6 +87,9 @@ impl Wanted {
                 if let Some(source) = material.surface_map() {
                     self.want_source(source, TextureKind::Data);
                 }
+            }
+            for emitter in entity.components::<ParticleEmitter3D>() {
+                self.want(&emitter.asset, TextureKind::Color);
             }
             for ground in entity.components::<Ground3D>() {
                 self.want(&ground.mask, TextureKind::Data);

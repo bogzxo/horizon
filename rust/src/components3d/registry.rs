@@ -6,6 +6,7 @@ use super::*;
 use crate::assets2d::layers::{ALL, LayerUse};
 use crate::assets2d::props::read_text;
 use crate::assets2d::{ComponentType, PropertyKind, Registry};
+use crate::components2d::ParticleSpace;
 use crate::hidl::Value;
 use crate::physics3d::pose;
 
@@ -149,6 +150,7 @@ pub fn register(registry: &mut Registry) {
             int: priority;
         ))
         .register(grass())
+        .register(particles())
         .register(camera())
         .register(rigid_body())
         .register(joint())
@@ -262,6 +264,28 @@ fn grass() -> ComponentType<GrassField3D> {
         "any" = Any, "base" = Base, "red" = Red, "green" = Green, "blue" = Blue,
     });
     texts!(grass; Text: painted = str::to_owned)
+}
+
+fn particles() -> ComponentType<ParticleEmitter3D> {
+    let emitter = choice!(component::<ParticleEmitter3D>("Rendering", "ParticleEmitter3D", "Rendering"), shape: ParticleShape3D {
+        "point" = Point, "box" = Box, "ball" = Ball, "disc" = Disc,
+    });
+    let emitter = choice!(emitter, look: ParticleLook3D { "dot" = Dot, "smoke" = Smoke, "spark" = Spark, "drop" = Drop });
+    let emitter = choice!(emitter, lands: ParticleLands3D {
+        "passes" = Passes, "ends" = Ends, "bounces" = Bounces, "stays" = Stays, "splashes" = Splashes,
+    });
+    let emitter = choice!(emitter, blend_mode: ParticleBlend3D { "alpha" = Alpha, "additive" = Additive });
+    let emitter = choice!(emitter, space: ParticleSpace { "world" = World, "local" = Local });
+    let emitter = fields!(emitter;
+        bool: emitting, warm, follows_camera;
+        float: rate, duration, lifetime, lifetime_spread, speed, speed_spread, drag, wind, turbulence, turbulence_size, start_size,
+            end_size, size_spread, stretch, start_emissive_strength, end_emissive_strength, fade_in, fade_out, lit, softness, bounce;
+        angle: spread, turn;
+        vec3: size, direction, gravity;
+        color: start_color, end_color;
+        uint: thrown, maximum, seed;
+    );
+    texts!(layers(emitter, "layer", |c| c.layer, |c, v| c.layer = v); Asset: asset = AssetPath::new)
 }
 
 fn environment() -> ComponentType<WorldEnvironment3D> {
