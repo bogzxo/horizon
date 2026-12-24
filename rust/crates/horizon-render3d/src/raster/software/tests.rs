@@ -448,7 +448,8 @@ fn bush() -> NaniteMesh {
         mesh.triangle_slots.extend([0, 0]);
     }
     let cooked = horizon_nanite::cook(&mesh, &Default::default(), &horizon_nanite::SerialJobs).unwrap();
-    horizon_nanite::brick::far(&mesh, cooked, &|_, _| true, false).unwrap()
+    let covers = std::sync::Arc::new(|_, _| true);
+    horizon_nanite::brick::far(&mesh.into(), cooked, covers, false, &horizon_nanite::SerialJobs).unwrap()
 }
 
 /// The bush from the distance where a cell is as large as a pixel. It has to cover about as much as its leaves do, whatever
