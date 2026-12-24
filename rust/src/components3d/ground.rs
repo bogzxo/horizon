@@ -11,10 +11,11 @@ use std::sync::Arc;
 use glam::{Affine3, Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
-use super::AssetPath;
+use super::{AssetPath, MeshShapes3D, NaniteMesh3D};
 use crate::assets2d::ComponentNames;
 use crate::assets3d::TextureSource;
 use crate::graphics::{Filter, Image};
+use crate::render3d::nanite::CollisionMesh;
 use crate::scene::{ComponentId, Entity, EntityId, SeenChanges, World};
 
 /// Lays up to four materials over the mesh beside it, each a `GroundLayer3D` of the same entity.
@@ -32,8 +33,7 @@ pub struct Ground3D {
     pub center: Vec2,
     /// How hard the edge between two layers is, from 0 for soft to 1.
     pub sharpness: f32,
-    /// Takes the colours of the vertices in place of the mask, for a model that was painted in another program. A game
-    /// can't ask then which layer lies under a foot.
+    /// Takes the colours of the vertices in place of the mask, for a model that was painted in another program.
     pub vertex_colors: bool,
 }
 
@@ -193,18 +193,81 @@ pub(crate) struct GroundReader<'w> {
 /// What a game asks a ground while its world is in other hands: everything about it but the mask.
 #[derive(Clone)]
 pub(crate) struct GroundAsked {
-    mask: AssetPath,
-    stamp: GroundStamp,
+    lies: Lies,
+    there: [bool; 4],
     /// The names that the layers have in their document, empty where a layer has none or isn't there.
     names: [String; 4],
+}
+
+#[derive(Clone)]
+enum Lies {
+    Mask(AssetPath, GroundStamp),
+    /// Its vertices know, and from the world into the space of the mesh.
+    Vertices(Arc<CollisionMesh>, Affine3),
+}
+
+/// How much of base, red, green and blue the vertices nearest to a place have. `None` for a mesh without colours.
+fn shares_of_vertices(mesh: &CollisionMesh, place: Vec3) -> Option<[f32; 4]> {
+    let corner = |at: u32| Some((Vec3::from(*mesh.positions.get(at as usize)?), mesh.colors.get(at as usize)?));
+    let mut best = (f32::INFINITY, Vec3::ZERO);
+    for [a, b, c] in &mesh.indices {
+        let [(a, red), (b, green), (c, blue)] = [corner(*a)?, corner(*b)?, corner(*c)?];
+        let weights = nearest_in(place, a, b, c);
+        let away = (a * weights.x + b * weights.y + c * weights.z).distance_squared(place);
+        if away < best.0 {
+            let mix = |part: usize| {
+                Vec3::new(red[part].into(), green[part].into(), blue[part].into()).dot(weights) / 255.0
+            };
+            best = (away, Vec3::new(mix(0), mix(1), mix(2)));
+        }
+    }
+    let painted = best.1.max(Vec3::ZERO);
+    let sum = painted.element_sum();
+    let [r, g, b] = (painted / sum.max(1.0)).to_array();
+    best.0.is_finite().then_some([(1.0 - sum).max(0.0), r, g, b])
+}
+
+/// The place of a triangle that is nearest to `p`, as the shares of its corners.
+fn nearest_in(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
+    let (ab, ac, normal) = (b - a, c - a, (b - a).cross(c - a));
+    let area = normal.length_squared();
+    if area > 0.0 {
+        let (v, w) = ((p - a).cross(ac).dot(normal) / area, ab.cross(p - a).dot(normal) / area);
+        if v >= 0.0 && w >= 0.0 && v + w <= 1.0 {
+            return Vec3::new(1.0 - v - w, v, w);
+        }
+    }
+    let on = |from: Vec3, to: Vec3| {
+        let way = to - from;
+        ((p - from).dot(way) / way.length_squared().max(1e-12)).clamp(0.0, 1.0)
+    };
+    let (x, y, z) = (on(a, b), on(b, c), on(c, a));
+    let sides = [Vec3::new(1.0 - x, x, 0.0), Vec3::new(0.0, 1.0 - y, y), Vec3::new(z, 0.0, 1.0 - z)];
+    let away = |s: &Vec3| (a * s.x + b * s.y + c * s.z).distance_squared(p);
+    sides.into_iter().min_by(|s, t| away(s).total_cmp(&away(t))).unwrap_or(Vec3::X)
+}
+
+/// What is painted with a layer that isn't there counts as base.
+fn only_there(mut shares: [f32; 4], there: &[bool; 4]) -> [f32; 4] {
+    for at in 1..4 {
+        if !there[at] {
+            shares[0] += std::mem::take(&mut shares[at]);
+        }
+    }
+    shares
 }
 
 impl GroundAsked {
     /// The name of the layer that there is most of at `place` in the world, where it lies and how much of it there is.
     /// `None` until the mask is read.
     pub fn under(&self, masks: &GroundMasks3D, place: Vec3) -> Option<(&str, &'static str, f32)> {
-        let shares = GroundReader { mask: masks.get(&self.mask), stamp: self.stamp.clone() }.shares(place)?;
-        let there = (0..4).filter(|&at| at == 0 || self.stamp.there[at]);
+        let shares = match &self.lies {
+            Lies::Mask(mask, stamp) => GroundReader { mask: masks.get(mask), stamp: stamp.clone() }.shares(place)?,
+            Lies::Vertices(mesh, into) => {
+                only_there(shares_of_vertices(mesh, into.transform_point3(place))?, &self.there)
+            }
+        };
+        let there = (0..4).filter(|&at| at == 0 || self.there[at]);
         let most = there.max_by(|&a, &b| shares[a].total_cmp(&shares[b]))?;
         Some((&self.names[most], ["base", "red", "green", "blue"][most], shares[most]))
     }
@@ -214,19 +277,14 @@ impl GroundReader<'_> {
     /// See [`Ground3D::shares`].
     pub fn shares(&self, place: Vec3) -> Option<[f32; 4]> {
         let GroundStamp { frame, size, there, version } = &self.stamp;
-        let mut shares = match (self.mask, version) {
+        let shares = match (self.mask, version) {
             (_, MaskVersion::BaseOnly) => [1.0, 0.0, 0.0, 0.0],
             (mask, _) => {
                 let mask = mask?;
                 mask.at(frame.place(place) / *size * mask.metres())
             }
         };
-        for at in 1..4 {
-            if !there[at] {
-                shares[0] += std::mem::take(&mut shares[at]);
-            }
-        }
-        Some(shares)
+        Some(only_there(shares, there))
     }
 }
 
@@ -265,7 +323,12 @@ impl Ground3D {
     /// `Ground3D`. What is painted with a layer that isn't there counts as base, as it is drawn. `None` in the same cases
     /// as for [`under`](Self::under).
     pub fn shares(world: &World, entity: EntityId, place: Vec3) -> Option<[f32; 4]> {
-        Self::reader(world, entity)?.shares(place)
+        if let Some(reader) = Self::reader(world, entity) {
+            return reader.shares(place);
+        }
+        let (mesh, into) = Self::vertices(world, entity)?;
+        let there = Self::layer_ids(world, entity)?.map(|layer| layer.is_some());
+        Some(only_there(shares_of_vertices(&mesh, into.transform_point3(place))?, &there))
     }
 
     /// The same for many places of one ground. `None` without a ground, or if only its vertices know.
@@ -290,10 +353,26 @@ impl Ground3D {
         Some(GroundReader { mask, stamp })
     }
 
-    /// See [`GroundAsked`]. `None` in the same cases as for [`reader`](Self::reader).
+    /// The mesh whose vertices say where the layers of a ground lie, with the way from the world into its space. `None` if
+    /// they don't, or until the mesh is cooked.
+    fn vertices(world: &World, entity: EntityId) -> Option<(Arc<CollisionMesh>, Affine3)> {
+        let held = world.entity(entity)?;
+        if !held.components::<Self>().next()?.vertex_colors {
+            return None;
+        }
+        let asset = &held.components::<NaniteMesh3D>().next()?.asset;
+        let mesh = world.resources.get::<MeshShapes3D>()?.painted(asset)?;
+        Some((mesh.clone(), world.world_matrix(entity)?.inverse()))
+    }
+
+    /// See [`GroundAsked`]. `None` without a ground, or if its vertices say where the layers lie and aren't known yet.
     pub(crate) fn asked(world: &World, entity: EntityId) -> Option<GroundAsked> {
-        let stamp = Self::reader(world, entity)?.stamp;
-        let mask = world.entity(entity)?.components::<Self>().next()?.mask.clone();
+        let lies = match Self::reader(world, entity) {
+            Some(reader) => {
+                Lies::Mask(world.entity(entity)?.components::<Self>().next()?.mask.clone(), reader.stamp)
+            }
+            None => Self::vertices(world, entity).map(|(mesh, into)| Lies::Vertices(mesh, into))?,
+        };
         let layers = Self::layer_ids(world, entity)?;
         // The names stand in the order of the components.
         let named = world.get::<ComponentNames>(entity);
@@ -309,7 +388,7 @@ impl Ground3D {
                 names[at].clone_from(name);
             }
         }
-        Some(GroundAsked { mask, stamp, names })
+        Some(GroundAsked { lies, there: layers.map(|layer| layer.is_some()), names })
     }
 
     /// The components of [`layers`](Self::layers).
@@ -651,6 +730,7 @@ fn painted(old: [u8; 4], layer: GroundPart3D, amount: f32, part: f32) -> [u8; 4]
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::scene::{Spatial, Transform3D};
 
     fn sum(pixel: &[u8; 4]) -> u32 {
         pixel[..3].iter().map(|part| u32::from(*part)).sum()
@@ -757,6 +837,48 @@ mod tests {
         assert_eq!(under(-3.0).part, GroundPart3D::Base, "there is no blue layer");
         assert_eq!(Ground3D::shares(&world, floor, Vec3::new(-3.0, 0.0, 0.0)), Some([1.0, 0.0, 0.0, 0.0]));
         assert!(Ground3D::shares(&world, floor, Vec3::new(3.0, 0.0, 0.0)).unwrap()[2] > 0.5);
+    }
+
+    #[test]
+    fn a_foot_finds_the_layer_in_the_colours_of_the_vertices() {
+        let model = AssetPath::new("ground.glb");
+        let mut world = World::new();
+        let floor = world.spawn("Floor");
+        world.set_spatial(floor, Spatial::D3(Transform3D::at(Vec3::X * 100.0)));
+        world.add(floor, NaniteMesh3D { asset: model.clone(), ..Default::default() });
+        world.add(floor, Ground3D { vertex_colors: true, ..Default::default() });
+        for paint in [GroundPart3D::Base, GroundPart3D::Red, GroundPart3D::Green] {
+            world.add(floor, GroundLayer3D { paint, ..Default::default() });
+        }
+        assert_eq!(Ground3D::shares(&world, floor, Vec3::ZERO), None, "it isn't cooked yet");
+        assert!(Ground3D::asked(&world, floor).is_none());
+        // Red at the left, nothing in the middle, and at the right half green and half blue.
+        let columns = [(-10.0, [255, 0, 0, 255]), (0.0, [0, 0, 0, 255]), (10.0, [0, 128, 127, 255])];
+        let mesh = CollisionMesh {
+            positions: columns.iter().flat_map(|(x, _)| [[*x, 0.0, -10.0], [*x, 0.0, 10.0]]).collect(),
+            colors: columns.iter().flat_map(|(_, color)| [*color; 2]).collect(),
+            indices: vec![[0, 1, 2], [2, 1, 3], [2, 3, 4], [4, 3, 5]],
+            ..Default::default()
+        };
+        crate::components3d::provide_collision(&mut world, &model, &mesh);
+        let near = |x: f32, wanted: [f32; 4]| {
+            // From above and from beside the ground too.
+            for z in [0.0, 5.0, 14.0] {
+                let shares = Ground3D::shares(&world, floor, Vec3::new(100.0 + x, 0.4, z)).unwrap();
+                assert!(shares.iter().zip(wanted).all(|(a, b)| (a - b).abs() < 0.01), "{x} {z}: {shares:?}");
+            }
+        };
+        near(-10.0, [0.0, 1.0, 0.0, 0.0]);
+        near(-5.0, [0.5, 0.5, 0.0, 0.0]);
+        near(0.0, [1.0, 0.0, 0.0, 0.0]);
+        // There is no blue layer.
+        near(12.0, [0.5, 0.0, 0.5, 0.0]);
+        let asked = Ground3D::asked(&world, floor).unwrap();
+        let (_, paint, share) = asked.under(&GroundMasks3D::default(), Vec3::new(91.0, 0.0, 0.0)).unwrap();
+        assert!(paint == "red" && (share - 0.9).abs() < 0.01, "{paint} {share}");
+        // Cooked anew without colours it knows nothing any more.
+        crate::components3d::provide_collision(&mut world, &model, &CollisionMesh { colors: Vec::new(), ..mesh });
+        assert_eq!(Ground3D::shares(&world, floor, Vec3::ZERO), None);
     }
 
     #[test]

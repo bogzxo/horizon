@@ -155,6 +155,10 @@ pub enum HMeshError {
 pub struct CollisionMesh {
     pub positions: Vec<[f32; 3]>,
     pub indices: Vec<[u32; 3]>,
+    /// By triangle: its material slot. Empty for a mesh that has only one.
+    pub slots: Vec<u8>,
+    /// By position: the colour of a vertex there. Empty for a mesh without colours.
+    pub colors: Vec<[u8; 4]>,
 }
 
 /// Distances to the surface on a regular grid, for the GI cascades. Empty when it was left out.

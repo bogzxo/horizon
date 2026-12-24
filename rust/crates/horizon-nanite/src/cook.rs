@@ -397,11 +397,18 @@ mod native {
         let mut out = CollisionMesh::default();
         for node in dag.nodes.iter().filter(|n| n.self_error <= error && error < n.parent_error) {
             for face in node.faces.iter() {
+                if surface.masked.len() > 1 {
+                    // There are no more slots than a triangle of the source can name, which is 256.
+                    out.slots.push(surface.slot(face) as u8);
+                }
                 out.indices.push(surface.welded(face).map(|p| {
                     let place = &mut places[p as usize];
                     if *place == NONE {
                         *place = out.positions.len() as u32;
                         out.positions.push(surface.decoded(p).into());
+                        if surface.colors {
+                            out.colors.push(surface.vertices[p as usize].color);
+                        }
                     }
                     *place
                 }));
@@ -1253,6 +1260,12 @@ mod tests {
             assert!(!mesh.collision.indices.is_empty(), "{}", shape.name);
             assert!(mesh.collision.indices.len() as u64 <= mesh.header.source_triangles);
             assert!(mesh.collision.indices.iter().flatten().all(|v| (*v as usize) < mesh.collision.positions.len()));
+            let (slots, colors) = (&mesh.collision.slots, &mesh.collision.colors);
+            let one = shape.mesh.slots.len() < 2;
+            assert_eq!(slots.len(), if one { 0 } else { mesh.collision.indices.len() }, "{}", shape.name);
+            assert!(slots.iter().all(|slot| usize::from(*slot) < shape.mesh.slots.len()), "{}", shape.name);
+            let bare = shape.mesh.colors.is_none();
+            assert_eq!(colors.len(), if bare { 0 } else { mesh.collision.positions.len() }, "{}", shape.name);
             if shape.closed {
                 let mut edges: HashMap<(u32, u32), i32> = HashMap::new();
                 for [a, b, c] in &mesh.collision.indices {

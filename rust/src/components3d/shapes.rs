@@ -9,6 +9,7 @@
 use std::any::TypeId;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::mem::size_of_val;
+use std::sync::Arc;
 
 use blake3::Hasher;
 
@@ -23,6 +24,8 @@ use crate::scene::{Component, ComponentId, ComponentInfo, Context, Entity, Entit
 #[derive(Default)]
 pub struct MeshShapes3D {
     meshes: BTreeMap<AssetPath, ShapeKey>,
+    /// Those whose vertices have colours, which a ground can ask for its layers.
+    painted: BTreeMap<AssetPath, Arc<CollisionMesh>>,
     /// The keys of the blocks as they were last seen, which saves hashing each one in every tick.
     blocks: HashMap<EntityId, (PrototypeBlock3D, ShapeKey)>,
     /// The same for blocks that have parts.
@@ -47,6 +50,10 @@ impl MeshShapes3D {
     /// `None` as long as nobody has provided the collision mesh of `asset`.
     pub fn get(&self, asset: &AssetPath) -> Option<ShapeKey> {
         self.meshes.get(asset).copied()
+    }
+
+    pub(super) fn painted(&self, asset: &AssetPath) -> Option<&Arc<CollisionMesh>> {
+        self.painted.get(asset)
     }
 
     fn block(&mut self, id: EntityId, block: &PrototypeBlock3D) -> ShapeKey {
@@ -76,7 +83,13 @@ pub fn provide_collision(world: &mut World, asset: &AssetPath, mesh: &CollisionM
     let physics = world.resources.get_or_default::<Physics3D>();
     physics.prepare_with(update);
     physics.shapes_mut().insert(key, data);
-    let old = world.resources.get_or_default::<MeshShapes3D>().meshes.insert(asset.clone(), key);
+    let shapes = world.resources.get_or_default::<MeshShapes3D>();
+    if mesh.colors.is_empty() {
+        shapes.painted.remove(asset);
+    } else {
+        shapes.painted.insert(asset.clone(), Arc::new(mesh.clone()));
+    }
+    let old = shapes.meshes.insert(asset.clone(), key);
     look_at_everything(world);
     if let Some(old) = old.filter(|old| *old != key) {
         // Colliders move on to the new one now, so that the old one can go.
