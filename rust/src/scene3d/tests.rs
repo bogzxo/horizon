@@ -120,7 +120,7 @@ fn another_library_is_asked_for_everything() {
     stage.extractor.set_library(Some(&Meshes3D::shared(shelf.clone())));
     // What is drawn stays until there is something better.
     let waiting = stage.frame();
-    things.iter().for_each(|id| drop(instance(&waiting, *id)));
+    things.iter().for_each(|id| _ = instance(&waiting, *id));
     assert!(stage.extractor.is_loading());
 
     shelf.lock().unwrap().slow = false;
