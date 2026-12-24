@@ -368,7 +368,7 @@ fn said(switches: impl Iterator<Item = &'static Switch>) -> String {
 /// The same, but only of those that change what light probes see. Their light is kept, and that of one setting is wrong for
 /// another.
 pub(crate) fn now_for_probes() -> String {
-    said([&SOFT_LAMPS, &LAMP_CONTACT, &LEAF_LIGHT].into_iter())
+    said([&SOFT_LAMPS, &LAMP_CONTACT, &ONE_READ, &LEAF_LIGHT].into_iter())
 }
 
 /// Changes when shaders have to be compiled again.
