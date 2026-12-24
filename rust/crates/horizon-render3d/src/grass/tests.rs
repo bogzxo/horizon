@@ -4,10 +4,10 @@ use horizon_nanite::gpu::*;
 use horizon_nanite::mesh3d::primitives;
 
 use super::*;
-use crate::light::tests::{Stage, half, looking};
+use crate::light::tests::{NOON_LUX, Stage, half, looking, sun_from};
 use crate::raster::hardware::rig::Rig;
 use crate::wind::Wind;
-use crate::{Settings3D, View3D};
+use crate::{Camera, GiMode, Settings3D, View3D};
 
 const SIZE: [u32; 2] = [640, 400];
 
@@ -182,4 +182,141 @@ fn grass_in_the_wind_knows_where_it_came_from() {
         println!("{}: {count} pixels moved, {moved} by more than 3; depth off by {there:.4} where they came from and {here:.4} where they are", rig.name);
         assert!(count > 10_000 && there < 0.5 * here, "{}", rig.name);
     });
+}
+
+/// Sun and sky of a clear day. The light goes along -Z where `turn` is 0.
+fn day(height: f32, turn: f32) -> GpuEnvironment {
+    GpuEnvironment {
+        sun_direction: sun_from(height, turn),
+        sun_cos_radius: 0.265f32.to_radians().cos(),
+        sun_color: [NOON_LUX; 3],
+        sky_intensity: 1.0,
+        gi_intensity: 1.0,
+        gi_mode: GiMode::Sky as u32,
+        flags: SKY_ATMOSPHERE,
+        ..Default::default()
+    }
+}
+
+/// A plain of one colour or picture, and the number of its material.
+fn plain(rig: &Rig, camera: Camera, earth: GpuMaterial) -> (Stage, u32) {
+    let settings = Settings3D { gtao: false, bloom: false, taa: false, reflections: false, gi: GiMode::Sky, ..Default::default() };
+    let mut stage = Stage::new(rig, View3D { extent: SIZE, camera, previous: camera, settings, ..Default::default() });
+    let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+    stage.place(cube, Vec3::new(0.0, -0.5, 0.0), Quat::IDENTITY, Vec3::new(400.0, 1.0, 400.0), earth);
+    let number = stage.world.materials.iter().position(|material| *material == earth).unwrap() as u32;
+    (stage, number)
+}
+
+fn earth(color: Vec3) -> GpuMaterial {
+    GpuMaterial { base_color: color.extend(1.0).into(), roughness: 0.9, ..Default::default() }
+}
+
+/// What the light of a meadow is to that of the bare ground under it, for one colour of ground and grass: seen from above and at
+/// eye level, with a high and a low sun, behind the camera and in front of it.
+fn against_the_ground(rig: &Rig, ground: Vec3, field: &GrassField, show: &str) -> Vec<Vec3> {
+    let mut found = Vec::new();
+    for (place, from, at) in [
+        ("from above", Vec3::new(0.0, 25.0, 0.0), Vec3::new(0.0, 0.0, -25.0)),
+        ("at eye level", Vec3::new(0.0, 1.6, 0.0), Vec3::new(0.0, 0.0, -12.0)),
+    ] {
+        let (mut stage, material) = plain(rig, looking(from, at), earth(ground));
+        stage.world.environment = day(45.0, 0.0);
+        stage.settle(rig);
+        for (height, turn, sun) in [(50.0, 0.0, "high behind"), (50.0, 180.0, "high in front"), (15.0, 0.0, "low behind"), (15.0, 180.0, "low in front")] {
+            stage.world.environment = day(height, turn);
+            stage.world.grass.clear();
+            let bare = stage.shoot(rig);
+            stage.world.grass = vec![GrassField { earths: Arc::new([Earth { material, tint: 0 }]), ..field.clone() }];
+            let shot = stage.shoot(rig);
+            // The middle of the picture, without the horizon.
+            let pixels: Vec<_> = (0..bare.hdr.len())
+                .filter(|i| bare.depth[*i] > 0.0 && (SIZE[1] as usize / 3..SIZE[1] as usize * 5 / 6).contains(&(i / SIZE[0] as usize)))
+                .collect();
+            let mean = |hdr: &[Vec3]| pixels.iter().map(|i| hdr[*i]).sum::<Vec3>() / pixels.len() as f32;
+            let part = mean(&shot.hdr) / mean(&bare.hdr);
+            println!("{}: {show}, {place}, sun {sun}: {part:.2} of the ground", rig.name);
+            found.push(part);
+        }
+    }
+    found
+}
+
+/// With colours of its own, or with those of the ground as far as `own` leaves them.
+fn meadow(size: u32, own: Option<[f32; 2]>) -> GrassField {
+    let count = size as usize * size as usize;
+    GrassField {
+        origin: Vec2::splat(size as f32 * -0.25),
+        spacing: 0.5,
+        size: [size; 2],
+        samples: vec![GrassField::sample(0.0, 1.0); count].into(),
+        under: vec![0; if own.is_some() { count } else { 0 }].into(),
+        reach: 160.0,
+        own: own.unwrap_or([1.0; 2]),
+        ..Default::default()
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU, only prints"]
+fn how_light_grass_is() {
+    Rig::each(module_path!(), "how_light_grass_is", |rig| {
+        let ground = Vec3::new(0.125, 0.159, 0.033);
+        let mud = Vec3::new(0.187, 0.115, 0.054);
+        against_the_ground(&rig, ground, &meadow(400, Some([0.0; 2])), "colour of the ground");
+        against_the_ground(&rig, ground, &meadow(400, Some([0.0, 0.3])), "tips a third their own");
+        against_the_ground(&rig, mud, &meadow(400, Some([0.0, 0.3])), "on mud, tips a third their own");
+    });
+}
+
+/// What the light with grass is to that without, for each of `bands` strips of the picture. Up and down, or across.
+fn strips(bare: &[Vec3], shot: &[Vec3], depth: &[f32], bands: usize, across: bool) -> Vec<f32> {
+    let [wide, high] = SIZE.map(|side| side as usize);
+    let mut sums = vec![[0.0f32; 2]; bands];
+    for at in (0..bare.len()).filter(|at| depth[*at] > 0.0) {
+        let band = if across { at % wide * bands / wide } else { at / wide * bands / high };
+        sums[band][0] += shot[at].element_sum();
+        sums[band][1] += bare[at].element_sum();
+    }
+    sums.into_iter().filter(|sum| sum[1] > 0.0).map(|[shot, bare]| shot / bare).collect()
+}
+
+/// Neither where a field ends nor where the blades do can an edge be found.
+#[test]
+#[ignore = "needs a GPU"]
+fn grass_goes_over_into_the_ground() {
+    Rig::each(module_path!(), "grass_goes_over_into_the_ground", |rig| {
+        let ground = Vec3::new(0.125, 0.159, 0.033);
+        let views = [
+            // The field ends to the left and to the right.
+            ("its edge", Vec3::new(0.0, 40.0, 0.0), Vec3::new(0.0, 0.0, -0.1), meadow(60, Some([0.0; 2])), true),
+            ("its reach", Vec3::new(0.0, 6.0, 0.0), Vec3::new(0.0, 0.0, -25.0), GrassField { reach: 60.0, ..meadow(400, Some([0.0; 2])) }, false),
+        ];
+        for (name, from, at, field, across) in views {
+            let (mut stage, material) = plain(&rig, looking(from, at), earth(ground));
+            stage.world.environment = day(40.0, 60.0);
+            stage.settle(&rig);
+            let bare = stage.shoot(&rig);
+            stage.world.grass = vec![GrassField { earths: Arc::new([Earth { material, tint: 0 }]), ..field }];
+            let shot = stage.shoot(&rig);
+            let parts = strips(&bare.hdr, &shot.hdr, &bare.depth, 80, across);
+            let step = parts.windows(2).map(|pair| (pair[1] - pair[0]).abs()).fold(0.0, f32::max);
+            println!("{}: {name}: the largest step is {step:.3}, {parts:.2?}", rig.name);
+            assert!(step < 0.08, "{}: {name}", rig.name);
+        }
+    });
+}
+
+/// A large meadow of several fields has no gap where they meet.
+#[test]
+fn a_field_ends_softly_only_where_no_other_goes_on() {
+    let at = |x: f32, z: f32| GrassField { origin: Vec2::new(x, z), ..meadow(41, None) };
+    let [middle, right, half] = [at(0.0, 0.0), at(20.0, 0.0), at(0.0, 20.0)];
+    let half = GrassField { size: [21, 41], ..half };
+    let all = [&middle, &right, &half];
+    assert_eq!(middle.soft(&all), [SOFT, 0.0, SOFT, SOFT], "half of the last side is open");
+    assert_eq!(right.soft(&all), [0.0, SOFT, SOFT, SOFT]);
+    assert_eq!(middle.soft(&[&middle]), [SOFT; 4]);
+    let strip = GrassField { size: [5, 41], ..middle.clone() };
+    assert!((strip.soft(&[&strip])[0] - 0.3).abs() < 1e-5, "a narrow strip keeps its middle");
 }

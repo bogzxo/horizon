@@ -243,7 +243,7 @@ fn ground_layer() -> ComponentType<GroundLayer3D> {
 fn grass() -> ComponentType<GrassField3D> {
     let grass = fields!(component::<GrassField3D>("Rendering", "GrassField3D", "Rendering");
         vec3: size;
-        float: spacing, density, blades, blade_height, blade_width, full, reach;
+        float: spacing, density, blades, blade_height, blade_width, full, reach, ground_color;
         angle: slope_limit;
         color: root, tip;
     );

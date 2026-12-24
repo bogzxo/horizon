@@ -1,5 +1,5 @@
 // ground.wgsl: up to four layers of ground on one mesh. Where two of them meet the higher one wins, so that sand and
-// grass fill the joints between stones first. Goes after shade.wgsl, in a module of its own.
+// grass fill the joints between stones first. Goes after drift.wgsl and shade.wgsl, in a module of its own.
 //
 // Its GpuMaterial says something else than the others do:
 //   base_color_map                    the mask: red, green and blue for layers 1 to 3, and what they leave for layer 0.
@@ -57,39 +57,6 @@ fn mask_at(material: GpuMaterial, s: Surface, tint: vec3<f32>) -> vec4<f32> {
     return shares(painted);
 }
 
-/// A number from 0 to 1 for each corner of a grid.
-fn corner(at: vec2<i32>) -> f32 {
-    var h = (u32(at.x) * 0x8da6b343u) ^ (u32(at.y) * 0xd8163841u);
-    h = (h ^ (h >> 15u)) * 0x2c1b3c6du;
-    h = (h ^ (h >> 12u)) * 0x297a2d39u;
-    return f32((h ^ (h >> 15u)) >> 8u) / 16777215.0;
-}
-
-/// Hills from 0 to 1, one unit apart.
-fn hills(at: vec2<f32>) -> f32 {
-    let cell = floor(at);
-    let t = at - cell;
-    let w = t * t * (3.0 - 2.0 * t);
-    let i = vec2<i32>(cell);
-    let low = mix(corner(i), corner(i + vec2<i32>(1, 0)), w.x);
-    let high = mix(corner(i + vec2<i32>(0, 1)), corner(i + vec2<i32>(1, 1)), w.x);
-    return mix(low, high, w.y);
-}
-
-/// The way to `at` on a grid that lies aslant, so that it never runs along the pictures.
-fn aslant(at: vec2<f32>) -> vec2<f32> {
-    return vec2<f32>(0.8 * at.x + 0.6 * at.y, 0.8 * at.y - 0.6 * at.x);
-}
-
-/// Brightness and hue that change over many metres, around 0, so that one repeat doesn't look like the next.
-fn drift(at: vec2<f32>, covers: f32) -> vec3<f32> {
-    let way = aslant(at);
-    let wide = (hills(way / 9.0) - 0.5) * (1.0 - smoothstep(2.0, 6.0, covers));
-    let close = (hills(way / 2.3 + 17.0) - 0.5) * (1.0 - smoothstep(0.5, 1.5, covers));
-    let hue = hills(way / 15.0 + 41.0) - 0.5;
-    return vec3<f32>(0.5 * wide + 0.25 * close) + hue * vec3<f32>(0.22, 0.0, -0.22);
-}
-
 /// Where the pictures of a layer are read: moved by `first`, and by `second` as much as `much` says. In metres.
 struct Moves { first: vec3<f32>, second: vec3<f32>, much: f32 }
 
@@ -131,9 +98,7 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     share.x += dot(select(vec3<f32>(0.0), share.yzw, missing.yzw), vec3<f32>(1.0));
     share = select(share, vec4<f32>(0.0), vec4<bool>(false, missing.yzw));
 
-    // Walls get other numbers than the floor below them.
-    let here = s.position + view.camera_pos;
-    let at = here.xz + here.y * vec2<f32>(0.6, 0.8);
+    let at = drift_at(s.position + view.camera_pos);
     let covers = max(length(s.position_dx), length(s.position_dy));
 
     var orm: array<vec4<f32>, 4>;

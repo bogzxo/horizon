@@ -28,6 +28,7 @@ pub const RESOLVE: &str = include_str!("wgsl/resolve.wgsl");
 pub const CLASSIFY: &str = include_str!("wgsl/classify.wgsl");
 pub const PROTOTYPE: &str = include_str!("wgsl/prototype.wgsl");
 pub const SHADE: &str = include_str!("wgsl/shade.wgsl");
+pub const DRIFT: &str = include_str!("wgsl/drift.wgsl");
 pub const GROUND: &str = include_str!("wgsl/ground.wgsl");
 pub const SOFTWARE: &str = include_str!("wgsl/software.wgsl");
 pub const BRICK: &str = include_str!("wgsl/brick.wgsl");
