@@ -41,9 +41,9 @@ fn mask_at(material: GpuMaterial, s: Surface, tint: vec3<f32>) -> vec4<f32> {
     let mirrored = select(1.0, -1.0, (instances[s.instance].flags & INSTANCE_MIRRORED) != 0u);
     let x = vec2<f32>(m[0].x, m[2].x) * mirrored;
     let along = select(vec2<f32>(1.0, 0.0), normalize(x), dot(x, x) > 0.0);
-    let from = s.position.xz + (view.camera_pos.xz - vec2<f32>(m[0].w, m[2].w));
+    let away = s.position.xz + (view.camera_pos.xz - vec2<f32>(m[0].w, m[2].w));
     let scale = material.uv_scale;
-    let uv = (on_mask(from, along) - vec2<f32>(material.clearcoat, material.clearcoat_roughness)) * scale + 0.5;
+    let uv = (on_mask(away, along) - vec2<f32>(material.clearcoat, material.clearcoat_roughness)) * scale + 0.5;
     let dx = on_mask(s.position_dx.xz, along) * scale;
     let dy = on_mask(s.position_dy.xz, along) * scale;
     // The sampler starts again at the edge, and the other side must not show there.
