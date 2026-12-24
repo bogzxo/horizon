@@ -1007,10 +1007,11 @@ fn other_ways_to_read_shadows_draw_the_same() {
             ("", 0),
             ("uniform_views=1", 0),
             ("uniform_views=2", 0),
+            ("bits_apart=2", 0),
             ("filter_places=1", 0),
             ("left_room=256", 0),
             ("sun_once=1", few),
-            ("uniform_views=2,filter_places=1,left_room=256,sun_once=1", few),
+            ("bits_apart=2,uniform_views=2,filter_places=1,left_room=256,sun_once=1", few),
         ];
         let found = ways.map(|(way, most)| (way, others(&usual, &shoot(way)), most));
         crate::trial::set("").unwrap();
@@ -1018,6 +1019,36 @@ fn other_ways_to_read_shadows_draw_the_same() {
             println!("{}: `{way}` has {off} other pixels of {}, {most} at most", rig.name, usual.len());
         }
         assert!(found.iter().all(|(_, off, most)| off <= most), "{found:?}");
+    });
+}
+
+/// Where a view has only the sun or only lamps, the shader that doesn't know of the other draws the same, and so it does right after
+/// the sun has gone down and when it comes up again.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_shader_for_the_sun_or_for_lamps_alone_draws_the_same() {
+    Rig::each(module_path!(), "a_shader_for_the_sun_or_for_lamps_alone_draws_the_same", |rig| {
+        let shoot = |apart: f32| {
+            crate::trial::BITS_APART.set(apart);
+            let mut stage = leaf_and_lamps(&rig, many_lamps());
+            let (lamps, both) = (std::mem::take(&mut stage.world.lights), stage.world.environment);
+            let night = GpuEnvironment { flags: both.flags & !SUN_SHADOWS, sun_color: [0.0; 3], ..both };
+            [(false, both), (true, night), (true, both)].map(|(lit, environment)| {
+                stage.world.lights = if lit { lamps.clone() } else { vec![] };
+                stage.world.environment = environment;
+                for _ in 0..40 {
+                    stage.shoot(&rig);
+                }
+                stage.shoot(&rig).hdr
+            })
+        };
+        let [together, one, two] = [0.0, 1.0, 2.0].map(shoot);
+        crate::trial::BITS_APART.set(crate::trial::BITS_APART.usual);
+        for (at, name) in ["the sun alone", "lamps alone", "both"].iter().enumerate() {
+            let off = [&one, &two].map(|other| others(&together[at], &other[at]));
+            println!("{}: {name}: {off:?} other pixels of {}", rig.name, together[at].len());
+            assert_eq!(off, [0; 2], "{name}");
+        }
     });
 }
 
@@ -1045,11 +1076,11 @@ fn other_ways_to_read_shadows_draw_the_same_under_a_plant() {
         let usual = shoot("");
         let few = usual.len() / 1_000;
         // With an upright shadow it is another picture, so there is something to find.
-        let [upright, again, uniform, once] = ["plant_shadows=0", "", "uniform_views=2", "sun_once=1"].map(|way| others(&usual, &shoot(way)));
+        let [upright, again, uniform, apart, once] = ["plant_shadows=0", "", "uniform_views=2", "bits_apart=2", "sun_once=1"].map(|way| others(&usual, &shoot(way)));
         crate::trial::set("").unwrap();
-        println!("{}: others are {upright} pixels with an upright shadow, {again} in the same picture, {uniform} with uniform buffers and {once} with places projected together, of {}", rig.name, usual.len());
+        println!("{}: others are {upright} pixels with an upright shadow, {again} in the same picture, {uniform} with uniform buffers, {apart} with a shader each and {once} with places projected together, of {}", rig.name, usual.len());
         assert!(upright > few * 5);
-        assert!(again == 0 && uniform == 0 && once <= few);
+        assert!(again == 0 && uniform == 0 && apart == 0 && once <= few);
     });
 }
 

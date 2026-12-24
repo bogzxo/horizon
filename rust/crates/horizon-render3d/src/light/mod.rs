@@ -195,6 +195,7 @@ const LAMP_SUN: u32 = 28;
 /// `LEFT_SUN_SHADOW` in shadow.wgsl, and `LEFT_LAMP_SHADOWS` with `LEFT_LAMPS`. Without either of them there are no bits to find.
 const LEFT_SUN_SHADOW: u32 = 1;
 const LEFT_LAMP_SHADOWS: u32 = 2 + 4;
+const LEFT_LAMPS: u32 = 4;
 const LAMP_OPEN: u32 = 32;
 const LAMP_ALONE: u32 = 33;
 const LAMP_MORE: u32 = 64;
@@ -368,6 +369,8 @@ pub struct Light {
     swaying: Late<Shadowed>,
     /// With [`crate::trial::LEAVE_OUT`] and [`crate::trial::LIGHT_COUNTS`], what they were at, and `plain` with the first.
     tried: Option<([u32; 3], Shadowed, wgpu::RenderPipeline)>,
+    /// With [`crate::trial::BITS_APART`], each with what it leaves out, whether it is one of two, and whether it knows of plants.
+    apart: Vec<([u32; 3], wgpu::ComputePipeline)>,
     counts: counts::Counts,
     slots: LampSlots,
     table: wgpu::TextureView,
@@ -415,6 +418,7 @@ impl Light {
             still,
             swaying: Late::default(),
             tried: None,
+            apart: vec![],
             counts: counts::Counts::new(gpu),
             slots: LampSlots::new(gpu),
             make_table: Some((make_table, into_table)),
@@ -448,7 +452,8 @@ impl Light {
         let (froxel, inputs) = (Input::of::<GpuFroxelView>(gpu), Input::of::<LightingInputs>(gpu));
         // A bit for each lamp there may be, for every 8 x 8 pixels.
         let tiles = u64::from(targets.size[0].div_ceil(8)) * u64::from(targets.size[1].div_ceil(8));
-        let list = storage_buffer(gpu, "lamps in a tile", tiles * u64::from(MAX_LIGHTS / 8));
+        // And a word for the sun in each row of a tile, see `SUN_APART` in tile_bits.wgsl.
+        let list = storage_buffer(gpu, "lamps in a tile", tiles * (u64::from(MAX_LIGHTS / 8) + 32));
         let to_bits = [
             (0, targets.uniform.as_entire_binding()),
             (1, scene.environment.as_entire_binding()),
@@ -596,17 +601,45 @@ impl Light {
             }
             (shadowed, plain) = self.tried.as_ref().map_or((shadowed, plain), |(_, made, plain)| (made, plain));
         }
+        let has_sun = sun && left & LEFT_SUN_SHADOW == 0 && ctx.environment().sun_color.iter().any(|part| *part > 0.0);
+        let has_lamps = list && left & LEFT_LAMPS == 0;
+        // What each of the shaders leaves out, and whether it is one of two.
+        let shaders: &[[u32; 2]] = match crate::trial::BITS_APART.get() as u32 {
+            0 => &[],
+            _ if counting => &[],
+            _ if !has_sun => &[[LEFT_SUN_SHADOW, 0]],
+            _ if !has_lamps => &[[LEFT_LAMPS, 0]],
+            1 => &[],
+            _ => &[[LEFT_LAMPS, 1], [LEFT_SUN_SHADOW, 1]],
+        };
+        let mut bits = vec![];
+        for [leaves, apart] in shaders {
+            let wanted = [left | leaves, *apart, ctx.scene.finds_plants.into()];
+            let at = self.apart.iter().position(|(made, _)| *made == wanted).unwrap_or_else(|| {
+                let [left, apart, plants] = wanted.map(f64::from);
+                let constants = [("LEAVE_OUT", left), ("SUN_APART", apart), ("SHADOW_PLANTS", plants)];
+                self.apart.push((wanted, compute(ctx.gpu, BITS, &self.layouts[BITS], &constants)));
+                self.apart.len() - 1
+            });
+            bits.push(at);
+        }
+        let mut bits: Vec<_> = bits.into_iter().map(|at| &self.apart[at].1).collect();
+        if bits.is_empty() {
+            bits.push(&shadowed.bits);
+        }
         if counting {
             self.counts.begin(&mut ctx.encoder);
         }
         let [width, height] = ctx.targets.size;
         if (sun && left & LEFT_SUN_SHADOW == 0) || (self.slots.any && left & LEFT_LAMP_SHADOWS == 0) || list || counting {
             let pass = ctx.encoder.compute("shadow bits");
-            pass.set_pipeline(&shadowed.bits);
             pass.set_bind_group(0, &view.bits, &[]);
             pass.set_bind_group(1, &scene.bits_lights, &[]);
             pass.set_bind_group(3, &scene.bits_shadows, &[]);
-            pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+            for pipeline in bits {
+                pass.set_pipeline(pipeline);
+                pass.dispatch_workgroups(width.div_ceil(8), height.div_ceil(8), 1);
+            }
             ctx.part("lighting: shadow bits");
         }
         if counting {

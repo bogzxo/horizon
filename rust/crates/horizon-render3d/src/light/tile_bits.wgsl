@@ -28,6 +28,9 @@ const SLOT_WORDS = 2u;
 /// For tests: every lamp of the froxels counts as one whose light can arrive, and each pixel asks for all of them and for the sun by itself.
 override ALL_LAMPS: bool = false;
 override EACH_ASKS: bool = false;
+/// The sun and the lamps have a shader each, `bits_apart` in trial.rs. The one without lamps runs first and leaves four bits for each
+/// pixel behind the lists of `tile_lamps`, a word for each row of a tile, and the one without the sun takes them in.
+override SUN_APART: bool = false;
 /// Whether the pixels of a tile tell each other what they found of the sun, `sun_tiles` in trial.rs.
 const TRIAL_SUN_TILES = 0u;
 /// How much the normal of a pixel may differ from that of the reader beside it, as a cosine, and how far it may be from its plane, as
@@ -47,6 +50,8 @@ var<workgroup> near_lamps: array<atomic<u32>, 32>;
 var<workgroup> asked_lamps: array<atomic<u32>, 32>;
 var<workgroup> some_leaf: atomic<u32>;
 var<workgroup> about_tile: atomic<u32>;
+/// The bits of the sun in each row, for `SUN_APART`.
+var<workgroup> sun_rows: array<atomic<u32>, 8>;
 /// `can_be` of all pixels that ask for the sun.
 var<workgroup> sun_can_be: atomic<u32>;
 /// For readers: the lamps to ask for, that of each slot, the slots with a lamp, those with several, and what was found for each.
@@ -72,6 +77,12 @@ fn has_slot(slot: u32) -> bool { return slot < LAMP_SUN || slot >= LAMP_MORE; }
 fn word_of(slot: u32) -> u32 { return select(0u, 1u, slot >= LAMP_MORE); }
 fn bit_of(slot: u32) -> u32 { return 1u << (slot & 31u); }
 fn bits_of(slot: u32) -> vec2<u32> { return select(vec2<u32>(bit_of(slot), 0u), vec2<u32>(0u, bit_of(slot)), word_of(slot) != 0u); }
+
+/// Where `tile_lamps` has the first row of the sun's bits of a tile. In front of them are 32 words for each tile.
+fn sun_rows_at(group: vec2<u32>) -> u32 {
+    let tiles = (textureDimensions(bits_out) + 7u) / 8u;
+    return tiles.x * tiles.y * 32u + (group.y * tiles.x + group.x) * 8u;
+}
 
 fn normal_at(pixel: vec2<u32>) -> vec3<f32> {
     let folded = unpack2x16snorm(textureLoad(gb_normal, pixel, 0).x);
@@ -310,6 +321,7 @@ fn cs_tile_bits(
         atomicStore(&some_dark[index], 0u);
     }
 
+    if SUN_APART && index < 8u { atomicStore(&sun_rows[index], 0u); }
     if COUNTS_READS && index < 8u {
         atomicStore(&block_lit[index], 0u);
         atomicStore(&block_dark[index], 0u);
@@ -393,6 +405,17 @@ fn cs_tile_bits(
         } else if can_be == SUN_OPEN {
             bits.x = ALL_SUN << LAMP_SUN;
         }
+    }
+    if SUN_APART {
+        let row = sun_rows_at(group.xy) + (index >> 3u);
+        let shift = (index & 7u) * 4u;
+        if is_left_out(LEFT_LAMPS) {
+            atomicOr(&sun_rows[index >> 3u], (bits.x >> LAMP_SUN) << shift);
+            workgroupBarrier();
+            if (index & 7u) == 0u { tile_lamps[row] = atomicLoad(&sun_rows[index >> 3u]); }
+            return;
+        }
+        bits.x = ((tile_lamps[row] >> shift) & ALL_SUN) << LAMP_SUN;
     }
     if index < words {
         let across = (textureDimensions(bits_out).x + 7u) / 8u;
