@@ -537,6 +537,7 @@ impl Extractor3D {
         let bc7 = self.link.bc7();
         let heritage = bc7.and_then(|_| self.link.take_heritage());
         self.textures.update(taken, self.ring.epoch() + 1, bc7, heritage, world.resources.get::<GroundMasks3D>());
+        self.materials.follow(&self.textures);
         if let Some(names) = self.textures.names() {
             self.link.name_maps(names);
         }
@@ -778,7 +779,10 @@ impl Extractor3D {
         if known == self.known {
             return;
         }
-        self.uses.compare(&self.textures, known.1);
+        // A texture in another size is nobody's concern here.
+        if !self.uses.compare(&self.textures, known.1) && known.0 == self.known.0 {
+            return;
+        }
         for (at, has) in self.has.iter().enumerate() {
             let is_new = has.mesh.is_some_and(|(mesh, version)| self.meshes.get(mesh).0 != version)
                 || has.textures.is_some_and(|set| self.uses.is_new(set));

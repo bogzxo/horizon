@@ -45,6 +45,10 @@ wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["Document", "Element", "EventTarget", "MediaQueryList", "MediaQueryListEvent", "Navigator", "Window"] }
 
+# The tests of the code editor read more than the languages of Horizon.
+[dev-dependencies]
+horizon-syntax = { workspace = true, features = ["bundled-grammars"] }
+
 [features]
 # The host of the terminal plugins over the terminal panes (`terminal_widget::plugin_host`), which needs the terminal's HIDL parts.
 terminal-hidl = ["horizon-terminal/hidl"]

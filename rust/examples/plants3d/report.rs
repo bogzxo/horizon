@@ -97,7 +97,8 @@ pub fn write(stage: &Stage, scene: &World, size: [u32; 2], wind: f32, frames: &[
     for (row, steps) in ROWS {
         let _ = writeln!(out, "  {row}: {}", time(frames, steps));
         if !steps.is_empty() {
-            let _ = writeln!(out, "      renderer steps: {}", steps.join(", "));
+            let each: Vec<_> = steps.iter().map(|step| format!("{step} {}", time(frames, &[*step]))).collect();
+            let _ = writeln!(out, "      renderer steps: {}", each.join(", "));
         }
     }
 

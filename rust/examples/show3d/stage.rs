@@ -13,6 +13,7 @@ use horizon::graphics::GraphicsDevice;
 use horizon::render3d::frame::Step;
 use horizon::render3d::glass::instance_flags;
 use horizon::render3d::grass::GrassField;
+use horizon::render3d::memory::CardMemory;
 use horizon::render3d::nanite::CookOptions;
 use horizon::render3d::nanite::gpu::*;
 use horizon::render3d::nanite::mesh3d::import::ImportedMaterial;
@@ -754,20 +755,18 @@ impl Stage {
         Ok(format!("{:.2} ms on the GPU: {}", quartiles.iter().map(|(_, ms)| ms).sum::<f32>(), shown.join(", ")))
     }
 
+    /// What the card holds, by owner.
     pub fn memory(&self) -> String {
         const MB: f64 = 1e6;
         let heap = self.render.scene().map_or(0, |scene| scene.capacity.heap_pages);
         let heap = f64::from(heap) * PAGE_BYTES as f64 / MB;
         let used = f64::from(self.stats().pages_resident) * PAGE_BYTES as f64 / MB;
         let textures = self.texture_bytes as f64 / MB;
-        let all = self.device.device.generate_allocator_report().map_or("unknown".into(), |report| {
-            format!(
-                "{:.0} MB in use of {:.0} MB taken",
-                report.total_allocated_bytes as f64 / MB,
-                report.total_reserved_bytes as f64 / MB
-            )
-        });
-        format!("GPU memory: {all}. Geometry {used:.0} MB of a heap of {heap:.0} MB, textures {textures:.0} MB.")
+        let all = CardMemory::of(&self.device.device).map_or("Card memory: unknown\n".into(), |all| all.to_string());
+        format!(
+            "{all}Geometry {used:.0} MB of a heap of {heap:.0} MB. Textures {textures:.0} MB, all of them as large as their files, \
+             where a game keeps to the limit of its preset."
+        )
     }
 
     fn buffer<T: Pod>(&self, buffer: &wgpu::Buffer, from: u64, bytes: u64) -> Outcome<Vec<T>> {

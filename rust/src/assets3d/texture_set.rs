@@ -80,7 +80,7 @@ struct Entry {
     saw: f32,
     /// When it last needed the size it has.
     needed: Instant,
-    /// The [`TextureSet::version`] since which it has its handle.
+    /// The [`TextureSet::version`] since which it has a handle, or none. Another size is another handle and changes nothing here.
     version: u32,
 }
 
@@ -403,8 +403,9 @@ impl TextureSet {
         self.entries.get(&id).and_then(|entry| entry.place).map_or(0, |place| place.0)
     }
 
-    /// Whether [`handle`](Self::handle) says something else since `version` was the [`version`](Self::version).
-    pub fn changed_since(&self, id: CookId, version: u32) -> bool {
+    /// Whether the texture has come or gone since `version` was the [`version`](Self::version). When it only comes in another
+    /// size this is `false`, and [`handle`](Self::handle) says something else all the same.
+    pub fn came_or_went_since(&self, id: CookId, version: u32) -> bool {
         self.entries.get(&id).is_some_and(|entry| entry.version.wrapping_sub(version) as i32 > 0)
     }
 
@@ -494,12 +495,15 @@ impl TextureSet {
                     copying = copying.or(grows);
                     into.push((place.0, Arc::new(texture)));
                     let old = entry.place.replace(place);
+                    if old.is_none() {
+                        entry.version = version;
+                    }
                     let levels = old.map_or(0, |old| place.size().saturating_sub(old.size()));
                     if levels > 0 {
                         sharper.push((place.0, levels as u8));
                     }
                     freed.extend(old.map(|old| (frame, old)));
-                    (entry.failure, entry.version, changed) = (None, version, true);
+                    (entry.failure, changed) = (None, true);
                 }
                 Err(failure) => {
                     freed.push_back((frame, place));

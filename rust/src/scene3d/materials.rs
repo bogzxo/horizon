@@ -4,8 +4,9 @@
 //! of `instance_materials`. A place that is given back may be used again in the same frame: the lists and the
 //! instances that point into them are uploaded together.
 //!
-//! A material keeps its place while its textures come in other sizes: the entry is written again where it is. So
-//! an instance only counts as changed, for shadows and light, when it really looks like something else.
+//! A material keeps its place while its textures come in other sizes: [`MaterialTable::follow`] writes the entry again where
+//! it is. So nobody has to look at the thousands of trees that have it, and an instance only counts as changed, for shadows
+//! and light, when it really looks like something else.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -71,6 +72,8 @@ pub(super) struct MaterialTable {
     pub instance_materials: Vec<u32>,
     /// Of `instance_materials` and of `materials`, another number each time that the list changes.
     pub versions: [u64; 2],
+    /// The version of the textures whose handles are in `materials`.
+    followed: Option<u32>,
     users: Vec<u32>,
     /// What each place is found by.
     keys: Vec<Key>,
@@ -96,6 +99,7 @@ impl Default for MaterialTable {
             materials: vec![],
             instance_materials: vec![],
             versions: [new_version(), new_version()],
+            followed: None,
             users: vec![],
             keys: vec![],
             places: HashMap::new(),
@@ -150,6 +154,30 @@ impl MaterialTable {
         self.free_runs.push(id);
         self.by_materials.remove(&materials);
         materials.iter().for_each(|place| self.give_back(*place));
+    }
+
+    /// Writes the new handles of pictures that came in another size, before anybody is looked at. Whoever has a picture that
+    /// came or went is told apart from that, see [`TextureTable::changed_since`].
+    pub fn follow(&mut self, textures: &TextureTable) {
+        if self.followed.replace(textures.version) == Some(textures.version) {
+            return;
+        }
+        let mut differs = false;
+        for ((material, (_, pictures)), users) in self.materials.iter_mut().zip(&self.keys).zip(&self.users) {
+            if *users == 0 {
+                continue;
+            }
+            let maps = [&mut material.base_color_map, &mut material.normal_map, &mut material.orm_map, &mut material.emissive_map];
+            for (map, picture) in maps.into_iter().zip(pictures) {
+                let handle = picture.map_or(0, |picture| textures.handle_of(picture));
+                if handle != 0 && *map != handle {
+                    (*map, differs) = (handle, true);
+                }
+            }
+        }
+        if differs {
+            self.versions[1] = new_version();
+        }
     }
 
     /// `GpuInstance::material_base`.

@@ -212,7 +212,10 @@ fn a_texture_in_another_size_moves_nothing() {
                 // Put there and not on its way, or textures would come for the place where it seems to go.
                 stage.extractor.cut();
             }
+            // Of thousands with the same texture none is looked at. The camera is, when it has moved.
+            let still = stage.extractor.is_sharpening();
             let (at, size, moved) = look(&mut stage, &mut renderer);
+            assert!(!still || stage.extractor.visited() <= 1, "{} are looked at", stage.extractor.visited());
             assert!(!moved && at == base, "{size} at {away} m moves the floor to {at} from {base}");
             assert!(size <= wanted);
             size == wanted

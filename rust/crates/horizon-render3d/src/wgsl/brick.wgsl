@@ -10,9 +10,8 @@ fn own_pixels(cluster: u32, instance: u32) -> vec2<f32> {
     if fade() <= 0.0 { return vec2<f32>(0.0, 1.0); }
     let finer = headers[cluster].child_page;
     let alone = !gives_way(headers[cluster].layout_bits) || finer == NONE || page_slots[finer] == NONE;
-    let sphere = headers[cluster].lod_sphere;
-    return vec2<f32>(taken_over(sphere, instance, headers[cluster].parent_error),
-                     select(taken_over(sphere, instance, headers[cluster].self_error), 1.0, alone));
+    let each = too_much(headers[cluster].lod_sphere, instance);
+    return vec2<f32>(taken_over(each, headers[cluster].parent_error), select(taken_over(each, headers[cluster].self_error), 1.0, alone));
 }
 
 /// 8 invocations a brick, each with 8 of its cells.
@@ -46,11 +45,15 @@ fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
     let last = vec2<i32>(view.viewport.xy) - 1;
     let own = own_pixels(item.cluster, item.instance);
     if own.x >= own.y { return; }
+    // The middle of the first cell on the screen, and the steps to the next one along each axis of the lattice. The cells of a
+    // brick lie on a grid, and the projection keeps that until the division.
+    let first = view.view_proj * vec4<f32>(to_world(world, start.xyz + (place + vec3<f32>(vec3<u32>(0u, (layer & 1u) << 1u, layer >> 1u)) + 0.5) * start.w)
+        - view.camera_pos, 1.0);
+    let step_x = (view.view_proj * vec4<f32>(world[0].x, world[1].x, world[2].x, 0.0)) * start.w;
+    let step_y = (view.view_proj * vec4<f32>(world[0].y, world[1].y, world[2].y, 0.0)) * start.w;
     for (var bit = 0u; bit < 8u; bit++) {
         if ((cells >> bit) & 1u) == 0u { continue; }
-        let index = layer * 8u + bit;
-        let cell = place + vec3<f32>(vec3<u32>(index, index >> 2u, index >> 4u) & vec3<u32>(3u)) + 0.5;
-        let clip = view.view_proj * vec4<f32>(to_world(world, start.xyz + cell * start.w) - view.camera_pos, 1.0);
+        let clip = first + step_x * f32(bit & 3u) + step_y * f32(bit >> 2u);
         if clip.w <= 0.0 || clip.z >= clip.w || clip.z <= 0.0 { continue; }
         let at = (clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5) * view.viewport.xy;
         let reach = min(half_cell / clip.w, MOST_CELL_PX);

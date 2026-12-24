@@ -81,7 +81,7 @@ pub(super) struct TextureTable {
     named: Vec<Named>,
     by_key: HashMap<(TextureSource, TextureKind), u32>,
     free: Vec<u32>,
-    /// Goes up when a handle changes, see [`changed_since`](Self::changed_since).
+    /// Goes up when a handle changes, see [`MaterialTable::follow`](super::materials::MaterialTable::follow).
     pub version: u32,
     /// Handed over in an epoch that the renderer hasn't taken yet.
     sent: Vec<(u64, u16, Arc<CookedTexture>)>,
@@ -343,10 +343,15 @@ impl TextureTable {
         }
     }
 
-    /// Whether [`handle`](Self::handle) says something else since [`version`](Self::version) was that.
+    /// The handle of a picture that [`shown`](Self::shown) named, 0 if it is gone.
+    pub fn handle_of(&self, picture: CookId) -> u32 {
+        self.set.as_ref().map_or(0, |set| set.handle(picture).into())
+    }
+
+    /// Whether [`shown`](Self::shown) says something else since [`version`](Self::version) was that.
     pub fn changed_since(&self, texture: TextureUse, version: u32) -> bool {
         let of = |id: CookId| match &self.set {
-            Some(set) => set.changed_since(id, version),
+            Some(set) => set.came_or_went_since(id, version),
             None => self.version.wrapping_sub(version) as i32 > 0,
         };
         match texture {

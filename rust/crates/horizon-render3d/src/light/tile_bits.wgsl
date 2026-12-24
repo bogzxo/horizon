@@ -268,14 +268,16 @@ fn cs_tile_bits(
     workgroupBarrier();
 
     let tile = around_tile();
+    let sunny = sunny_side(pixel, mine.normal);
     if is_there && (environment.flags & SUN_SHADOWS) != 0u && any(environment.sun_color > vec3<f32>(0.0))
-        && dot(mine.normal, environment.sun_direction) < TURNED_AWAY && !is_left_out(LEFT_SUN_SHADOW) {
+        && dot(sunny, environment.sun_direction) < TURNED_AWAY && !is_left_out(LEFT_SUN_SHADOW) {
         let sun = environment.sun_direction;
         let least = dot(min(tile.normal_lo * sun, tile.normal_hi * sun), vec3<f32>(1.0));
-        if least < TRIAL_TILE_AWAY + 1.0e-3 {
+        // The box around the normals doesn't know the other side of a leaf.
+        if least < TRIAL_TILE_AWAY + 1.0e-3 || dot(sunny, mine.normal) < 0.0 {
             var sun_places = SUN_TILE;
             let place = (pixel.x & 3u) | ((pixel.y & 3u) << 2u);
-            bits.x = sun_reads(mine.position, mine.normal, sun, environment.sun_cos_radius, sun_places[place]) << LAMP_SUN;
+            bits.x = sun_reads(mine.position, sunny, sun, environment.sun_cos_radius, sun_places[place]) << LAMP_SUN;
         }
     }
     if words != 0u {
