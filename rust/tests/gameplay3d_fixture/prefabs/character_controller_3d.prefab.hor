@@ -4,7 +4,7 @@ entity Character {
     tag: player,
     layer: actors,
     CharacterBody3D body {
-        slope_limit: 46,
+        slope_limit: 46deg,
         step_height: 0.35,
         snap_distance: 0.25,
         push_force: 40,
@@ -102,7 +102,7 @@ entity Character {
         },
         entity Eye {
             Camera3D camera {
-                fov: 70,
+                fov: 70deg,
                 near: 0.05,
                 active: true,
             },

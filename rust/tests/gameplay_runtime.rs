@@ -1162,7 +1162,7 @@ behaviour Mover for prefabs.Unit {
     on fixed_tick(dt) {
         me.pose.at = (me.pose.at.x + 120.0 * dt, 42.0);
         me.pose.scale = (2.5, 1.5);
-        me.pose.rotation = 15.0;
+        me.pose.rotation = 15deg;
     }
 }
 "#,
@@ -1514,7 +1514,7 @@ behaviour Rider for prefabs.Unit {
     var seen_y: f64 = 0.0;
     on fixed_tick(dt) {
         me.at = me.at + (1.0, 0.0);
-        me.rotation = me.rotation + 1.0;
+        me.rotation = me.rotation + 1deg;
         me.scale = me.scale + (0.5, 0.0);
     }
     on tick(dt) {
@@ -1601,7 +1601,7 @@ behaviour Narrow(one: f32 = 1.0, half: f32 = 0.5, zero: f32 = 0.0) for prefabs.U
     world.initialize_all();
     host.step(&mut world, DT, &TickInput::default()).unwrap();
     let read = |id, instance, field| match host.script_field(id, instance, field) {
-        Some(horizon::hidl::Value::Number(n)) => n,
+        Some(horizon::hidl::Value::Number(n) | horizon::hidl::Value::Measure(n, _)) => n,
         other => panic!("{instance}.{field}: {other:?}"),
     };
     for (field, wide, single) in [

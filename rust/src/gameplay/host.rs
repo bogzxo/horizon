@@ -30,12 +30,12 @@ use hidl_runtime::{
     Closure, Fields, Handle, Heap, List, Object, Text, Trap, Value, Vm,
     vm::{Limits, LineCount, closed::close},
 };
-use horizon_hidl::Value as Doc;
+use horizon_hidl::{Unit, Value as Doc};
 use horizon_scene::{EntityId, SnapshotCodecs, Transform3D, World};
 
 use super::{
     binding::{ScriptBinding, register_script_types},
-    convert::{from_vm, to_vm},
+    convert::{from_vm, has_unit_of, shortest, to_vm},
     native::{self, NativeImage, ScriptTier},
     project::ScriptProject,
     ring::{Ring, RingEntry},
@@ -1408,6 +1408,7 @@ impl GameplayHost {
                 match doc {
                     Doc::Bool(value) => Some(value.to_string()),
                     Doc::Number(value) => Some(value.to_string()),
+                    Doc::Measure(..) => Some(horizon_hidl::write_value(&doc)),
                     Doc::String(value) => Some(value),
                     _ => None,
                 }
@@ -2136,7 +2137,7 @@ impl GameplayHost {
                     shadow.world_position = world_position;
                 }
                 if shadow.rotation != local.rotation {
-                    let r = Value::F32(local.rotation);
+                    let r = degrees(local.rotation);
                     put(heap, handle, &mut slots.rotation, "rotation", r.clone())?;
                     put(heap, pose, &mut slots.pose_rotation, "rotation", r)?;
                     shadow.rotation = local.rotation;
@@ -2347,14 +2348,21 @@ impl GameplayHost {
         let next_world_position = peek(fields, &mut slots.world_position, "world_position")
             .and_then(|v| read_vec2(heap, v))
             .unwrap_or(shadow.world_position);
-        let changed_f32 = |value: Option<&Value>| {
-            value.and_then(read_f32).filter(|r| *r != shadow.rotation)
+        let turned = |value: Option<&Value>| match value {
+            Some(Value::Degrees(n)) => Some(*n as f32).filter(|r| *r != shadow.rotation),
+            _ => None,
         };
         let pose_rotation = pose.and_then(|p| peek(p, &mut slots.pose_rotation, "rotation"));
         let rotation = peek(fields, &mut slots.rotation, "rotation");
-        if let Some(r) = changed_f32(pose_rotation).or_else(|| changed_f32(rotation)) {
+        if let Some(r) = turned(pose_rotation).or_else(|| turned(rotation)) {
             next_rotation = r;
         }
+        // What is no angle comes to nothing, but not without a word.
+        let no_angle = [pose_rotation, rotation]
+            .into_iter()
+            .flatten()
+            .find(|value| !matches!(value, Value::Degrees(_)))
+            .map(|value| crate::assets2d::props::read_angle(&from_vm(heap, value)).err().unwrap_or_default());
         let pose_scale = pose.and_then(|p| peek(p, &mut slots.pose_scale, "scale"));
         let scale = peek(fields, &mut slots.scale, "scale");
         if let Some(v) =
@@ -2413,6 +2421,7 @@ impl GameplayHost {
         }
         if !(pos_changed || wpos_changed || rot_changed || scale_changed || enabled_changed)
             && comp_writes.is_empty()
+            && no_angle.is_none()
         {
             return;
         }
@@ -2474,6 +2483,11 @@ impl GameplayHost {
         }
         let mut assets: [Option<String>; 4] = Default::default();
         let mut refused = Vec::new();
+        let turn_again = rot_changed || no_angle.is_some();
+        if let Some(why) = no_angle {
+            let name = world.entity(id).map_or("", |entity| entity.name.as_str());
+            refused.push(format!("'{name}' keeps its rotation: {why}"));
+        }
         for (index, property, doc) in &comp_writes {
             let comp = &self.state.views[&id].comps[*index];
             let property = &comp.shadow[*property].0;
@@ -2520,8 +2534,8 @@ impl GameplayHost {
             shadow.enabled = world.hierarchy_enabled(id);
             let _ = put(heap, handle, &mut slots.enabled, "enabled", Value::Bool(shadow.enabled));
         }
-        if rot_changed {
-            let r = Value::F32(next_rotation);
+        if turn_again {
+            let r = degrees(next_rotation);
             let _ = put(heap, handle, &mut slots.rotation, "rotation", r.clone());
             let _ = put(heap, pose, &mut slots.pose_rotation, "rotation", r);
         }
@@ -2935,6 +2949,8 @@ impl GameplayHost {
                         supplied.push(true);
                     }
                     Some((_, value)) => {
+                        has_unit_of(value, parameter.ty.as_deref())
+                            .map_err(|t| fail(format!("{}: {t}", parameter.name)))?;
                         params.push(
                             to_vm(heap, value, parameter.ty.as_deref())
                                 .map_err(|t| fail(format!("{}: {t}", parameter.name)))?,
@@ -3009,6 +3025,7 @@ impl GameplayHost {
                     .iter()
                     .find(|(k, _)| k == name)
                     .and_then(|(_, ty)| ty.as_deref());
+                has_unit_of(value, ty).map_err(|t| fail(format!("{name}: {t}")))?;
                 let converted =
                     to_vm(heap, value, ty).map_err(|t| fail(format!("{name}: {t}")))?;
                 heap.set_field(object_handle, name, converted)
@@ -3997,6 +4014,8 @@ impl GameplayHost {
             (Value::F32(_), Doc::Number(n)) => Value::F32(*n as f32),
             (Value::F64(_), Doc::Number(n)) => Value::F64(*n),
             (Value::Int(_), Doc::Number(n)) => Value::Int(n.round_ties_even() as i64),
+            // Hex sends the number alone.
+            (Value::Degrees(_), Doc::Number(n)) => Value::Degrees(*n),
             _ => to_vm(self.vm.heap_mut(), value, None)?,
         };
         self.vm.heap_mut().set_field(object, field, value)?;
@@ -4457,6 +4476,7 @@ fn changed_doc(heap: &Heap, value: &Value, was: &Doc) -> Option<Doc> {
         (Value::Int(b), Doc::Number(a)) => *a == *b as f64,
         (Value::F32(b), Doc::Number(a)) => *a as f32 == *b,
         (Value::F64(b), Doc::Number(a)) => a == b,
+        (Value::Degrees(b), Doc::Measure(a, Unit::Degrees)) => *a as f32 == *b as f32,
         (Value::Text(b), Doc::String(a)) => a == b.as_str(),
         (Value::Vec2(b), Doc::Vector(a)) => a[..] == b[..],
         (Value::Vec3(b), Doc::Vector(a)) => a[..] == b[..],
@@ -4483,6 +4503,11 @@ fn remember_input(kept: &mut TickInput, input: &TickInput) {
         (kept.1, kept.2, kept.3) = (*axis, *held, *pressed);
     }
     actions.extend_from_slice(&input.actions[known..]);
+}
+
+/// An angle as the script has it. `0.1` stays `0.1deg` there.
+fn degrees(n: f32) -> Value {
+    Value::Degrees(shortest(n))
 }
 
 fn vec2(v: Vec2) -> Value {
@@ -4519,6 +4544,7 @@ fn same_vec(a: Vec2, b: Vec2) -> bool {
 fn doc_close(a: &Doc, b: &Doc) -> bool {
     match (a, b) {
         (Doc::Number(x), Doc::Number(y)) => (x - y).abs() <= 1e-6 * x.abs().max(1.0),
+        (Doc::Measure(x, of), Doc::Measure(y, unit)) => of == unit && (x - y).abs() <= 1e-6 * x.abs().max(1.0),
         (Doc::Vector(x), Doc::Vector(y)) => {
             x.len() == y.len() && x.iter().zip(y).all(|(p, q)| (p - q).abs() <= 1e-6 * p.abs().max(1.0))
         }
