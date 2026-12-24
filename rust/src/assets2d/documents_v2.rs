@@ -570,21 +570,7 @@ impl DocumentV2 {
     where
         F: FnMut(&str, &str) -> Result<(String, DocumentV2), String>,
     {
-        let mut resolver = Resolver {
-            in_3d: self.in_3d,
-            stack: vec![path.to_owned()],
-            budget: MAX_ENTITIES,
-            load,
-        };
-        let mut entity_budget = MAX_ENTITIES;
-        let roots = self
-            .roots
-            .iter()
-            .map(|node| {
-                let resolved = resolver.node(node, path, None, 0)?;
-                EntitySpec::parse(&resolved.into_value(self.in_3d), 0, &mut entity_budget)
-            })
-            .collect::<Result<Vec<_>, String>>()?;
+        let roots = self.entities(path, load, &mut None)?;
         let name = if !self.namespace.is_empty() {
             self.namespace.clone()
         } else if path.is_empty() {
@@ -601,6 +587,27 @@ impl DocumentV2 {
                 .to_owned()
         };
         Ok((name, self.settings.clone(), roots))
+    }
+
+    /// All entities with what their prefabs give them. With a list in `without` a prefab that can't be read is no error:
+    /// what uses it stands there with what it has itself, and the list says why.
+    pub(super) fn entities<F>(
+        &self,
+        path: &str,
+        load: F,
+        without: &mut Option<Vec<String>>,
+    ) -> Result<Vec<EntitySpec>, String>
+    where
+        F: FnMut(&str, &str) -> Result<(String, DocumentV2), String>,
+    {
+        let (in_3d, stack) = (self.in_3d, vec![path.to_owned()]);
+        let mut resolver = Resolver { in_3d, stack, budget: MAX_ENTITIES, load, without };
+        let mut entity_budget = MAX_ENTITIES;
+        let entity = |node| {
+            let resolved = resolver.node(node, path, None, 0)?;
+            EntitySpec::parse(&resolved.into_value(self.in_3d), 0, &mut entity_budget)
+        };
+        self.roots.iter().map(entity).collect()
     }
 
     pub(super) fn scene<F>(&self, path: &str, load: F) -> Result<SceneSpec, String>
@@ -782,14 +789,16 @@ impl Resolved {
     }
 }
 
-struct Resolver<F> {
+struct Resolver<'a, F> {
     in_3d: bool,
     stack: Vec<String>,
     budget: usize,
     load: F,
+    /// See [`DocumentV2::entities`].
+    without: &'a mut Option<Vec<String>>,
 }
 
-impl<F> Resolver<F>
+impl<F> Resolver<'_, F>
 where
     F: FnMut(&str, &str) -> Result<(String, DocumentV2), String>,
 {
@@ -804,33 +813,21 @@ where
             return Err("expanded prefab depth or entity count limit reached".into());
         }
         self.budget -= 1;
-        let mut result = if let Some(base) = &node.base {
-            let owner = path;
-            let (path, prefab) = (self.load)(owner, base)?;
-            if self.stack.contains(&path) {
-                return Err(format!(
-                    "prefab cycle: {} -> {path}",
-                    self.stack.join(" -> ")
-                ));
-            }
-            if prefab.kind != DocumentKind::Prefab {
-                return Err(format!("'{path}' is not a prefab"));
-            }
-            if prefab.in_3d != self.in_3d {
-                let kind = |in_3d| if in_3d { "3D" } else { "2D" };
-                let owner = if owner.is_empty() { "this document" } else { owner };
-                return Err(format!(
-                    "'{owner}' is {} and its prefab '{path}' is {}. They have to be the same",
-                    kind(self.in_3d),
-                    kind(prefab.in_3d)
-                ));
-            }
-            self.stack.push(path.clone());
-            let result = self.node(&prefab.roots[0], &path, None, depth + 1);
-            self.stack.pop();
-            result?
-        } else {
-            inherited.unwrap_or_default()
+        // What is written for the parts of a prefab has no place without it.
+        let mut is_whole = true;
+        let mut result = match &node.base {
+            Some(base) => match (self.prefab(base, path, depth), &mut *self.without) {
+                (Ok(prefab), _) => prefab,
+                (Err(why), Some(without)) => {
+                    is_whole = false;
+                    if !without.contains(&why) {
+                        without.push(why);
+                    }
+                    Resolved::default()
+                }
+                (Err(why), None) => return Err(why),
+            },
+            None => inherited.unwrap_or_default(),
         };
         result.name.clone_from(&node.name);
         for edit in &node.edits {
@@ -838,9 +835,16 @@ where
                 Edit::Field(key, value, Written { place, quoted }) => {
                     let path = key.split('.').collect::<Vec<_>>();
                     let set = result.set(&path, value.clone(), quoted.as_deref(), self.in_3d);
-                    set.map_err(|error| format!("{place}: {error}"))?
+                    if is_whole {
+                        set.map_err(|error| format!("{place}: {error}"))?;
+                    }
                 }
-                Edit::Remove(key) => result.remove(&key.split('.').collect::<Vec<_>>())?,
+                Edit::Remove(key) => {
+                    let removed = result.remove(&key.split('.').collect::<Vec<_>>());
+                    if is_whole {
+                        removed?;
+                    }
+                }
                 Edit::Component { kind, name, fields, quoted } => {
                     let given = |field: &String| fields.iter().any(|(key, _)| key == field);
                     result.quoted.retain(|(component, field, _)| component != name || !given(field));
@@ -882,6 +886,30 @@ where
             }
         }
         Ok(result)
+    }
+
+    /// What the prefab `base` gives an entity of the document `owner`.
+    fn prefab(&mut self, base: &str, owner: &str, depth: usize) -> Result<Resolved, String> {
+        let (path, prefab) = (self.load)(owner, base)?;
+        if self.stack.contains(&path) {
+            return Err(format!("prefab cycle: {} -> {path}", self.stack.join(" -> ")));
+        }
+        if prefab.kind != DocumentKind::Prefab {
+            return Err(format!("'{path}' is not a prefab"));
+        }
+        if prefab.in_3d != self.in_3d {
+            let kind = |in_3d| if in_3d { "3D" } else { "2D" };
+            let owner = if owner.is_empty() { "this document" } else { owner };
+            return Err(format!(
+                "'{owner}' is {} and its prefab '{path}' is {}. They have to be the same",
+                kind(self.in_3d),
+                kind(prefab.in_3d)
+            ));
+        }
+        self.stack.push(path.clone());
+        let result = self.node(&prefab.roots[0], &path, None, depth + 1);
+        self.stack.pop();
+        result
     }
 }
 
@@ -1358,6 +1386,20 @@ entity Character {
         spec.apply(&mut world, &registry);
         let pose = |name: &str| *world.entity(world.find(name).unwrap()).unwrap().transform3d().unwrap();
         assert_eq!((pose("Crate").position, pose("Hall")), (Vec3::new(3.0, 1.0, 2.0), moved));
+    }
+
+    #[test]
+    fn a_scene_can_be_shown_without_a_prefab_that_is_broken() {
+        let source = "scene 3d entity Floor { PrototypeBlock3D block {} } \
+                      entity Player : prefabs.player { at: (1, 2, 3), nodes.Pivot.at: (0, 1, 0), Sprite2D hat {} }";
+        let doc = DocumentV2::parse(source).unwrap();
+        let broken = |_: &str, _: &str| Err::<(String, DocumentV2), _>("the prefab is broken".to_owned());
+        assert_eq!(doc.scene("a", broken).unwrap_err(), "the prefab is broken");
+        let mut without = Some(vec![]);
+        let entities = doc.entities("a", broken, &mut without).unwrap();
+        assert_eq!(without.unwrap(), ["the prefab is broken"]);
+        let names: Vec<_> = entities.iter().map(|entity| (&*entity.name, entity.components.len(), entity.children.len())).collect();
+        assert_eq!(names, [("Floor", 1, 0), ("Player", 1, 0)]);
     }
 
     #[test]

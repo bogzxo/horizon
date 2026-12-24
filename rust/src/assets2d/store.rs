@@ -12,7 +12,7 @@ use horizon_graphics::{Filter, FloatImage, Font, Image};
 use horizon_ui::layout_script::LayoutDocument;
 
 use super::catalog::{CatalogError, GameSceneCatalog};
-use super::documents::{PrefabSpec, SceneSpec};
+use super::documents::{EntitySpec, PrefabSpec, SceneSpec};
 use super::error::{AssetError, AssetKind};
 use super::sheets::SpriteSheet2D;
 
@@ -534,6 +534,16 @@ impl Assets2D {
         self.inner.changes.load(Ordering::Relaxed)
     }
 
+    /// The entities of a scene or prefab, with everything that can be read of it. A prefab in it that is broken or missing
+    /// is only left out, and the second list says why. An editor shows the rest, while a game refuses to start.
+    pub fn entities_there_are(&self, path: &str) -> Result<(Vec<EntitySpec>, Vec<String>), AssetError> {
+        let found = self.store().find(path);
+        let text = self.read_text(&found)?;
+        let mut without = Some(Vec::new());
+        let entities = self.read_v2(&found, &text, AssetKind::Scene, |document, path, load| document.entities(path, load, &mut without));
+        Ok((entities?, without.unwrap_or_default()))
+    }
+
     fn read_v2<T>(
         &self,
         found: &FoundContent,
@@ -578,9 +588,11 @@ impl Assets2D {
                 if found.exists() { found.path } else { relative }
             };
             let found = self.store().find(&path);
-            let text = self.read_text(&found).map_err(|error| error.to_string())?;
-            let doc = super::DocumentV2::parse(&text)?;
+            let text = self.read_text(&found).map_err(|error| format!("its prefab can't be read: {error}"))?;
+            // Also of a broken one it has to be known when it is another one.
             dependencies.push(found.path.clone());
+            let doc = super::DocumentV2::parse(&text);
+            let doc = doc.map_err(|error| format!("its prefab '{}' can't be read, {error}", found.path))?;
             Ok((found.path, doc))
         };
         let output = super::DocumentV2::parse(text)
