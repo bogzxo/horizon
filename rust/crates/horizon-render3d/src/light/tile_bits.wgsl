@@ -96,11 +96,7 @@ fn around_tile() -> Extent {
 /// Whether a lamp lights a pixel, as `NO_LIGHT`, `DARK` or `LIT`.
 fn ask(i: u32, from_here: Asking) -> u32 {
     if !shines_on(i, from_here.position, from_here.normal) { return NO_LIGHT; }
-    let from_light = from_here.position - lights[i].position;
-    let now = from_light / max(length(from_light), 1.0e-6);
-    let lit = lamp_read(first_local_view(i), lights[i].source_radius, from_here.position, now, from_here.normal, from_here.far_off,
-        from_here.across, from_here.taps);
-    return select(DARK, LIT, lit);
+    return select(DARK, LIT, comes_through(i, from_here));
 }
 
 fn is_beside(reader: u32, mine: Asking) -> bool {
@@ -171,7 +167,7 @@ fn read_what_is_left(index: u32) {
     for (var job = index; job < count; job += 64u) {
         let at = left_over[job] & 63u;
         let place = left_over[job] >> 6u;
-        if ask(lamp_of[place], asking_in(at)) == LIT { atomicOr(&found_later[at * 2u + (place >> 5u)], 1u << (place & 31u)); }
+        if is_lit_there(lamp_of[place], asking_in(at)) { atomicOr(&found_later[at * 2u + (place >> 5u)], 1u << (place & 31u)); }
     }
 }
 
