@@ -46,8 +46,11 @@ impl Project {
         std::fs::write(path, bytes).unwrap();
     }
 
+    /// Its threads don't go behind all others, as those of a game do. Beside a build they would hardly get on.
     fn service(&self) -> CookService {
-        CookService::new(&self.0, WorkScheduler::new(3))
+        let work = WorkScheduler::new(3);
+        work.set_thread_start(|| ());
+        CookService::new(&self.0, work)
     }
 
     fn cached(&self, extension: &str) -> Vec<PathBuf> {
