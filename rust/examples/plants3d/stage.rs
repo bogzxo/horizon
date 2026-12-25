@@ -37,6 +37,8 @@ pub struct Options {
     pub software: Option<f32>,
     /// Strength of the wind, 0 for none.
     pub wind: f32,
+    /// The plants are cooked so that the wind can bend them.
+    pub sways: bool,
 }
 
 /// What one frame of the path gave.
@@ -88,6 +90,17 @@ pub struct Stage {
     camera: Camera,
     frames: u32,
     table: Vec<u32>,
+}
+
+/// What a plant bends like, by the name of its file.
+fn bends(file: &str) -> WindKind3D {
+    let has = |names: &[&str]| names.iter().any(|name| file.contains(name));
+    match () {
+        _ if has(&["grass", "celandine", "dandelion", "fern"]) => WindKind3D::Grass,
+        _ if has(&["shrub", "searsia"]) => WindKind3D::Bush,
+        _ if has(&["fir_sapling"]) => WindKind3D::Tree,
+        _ => WindKind3D::None,
+    }
 }
 
 fn spawn(entities: &mut Entities, name: &str, transform: Transform3D) -> EntityId {
@@ -158,7 +171,9 @@ impl Stage {
         let mut wanted = vec![];
         for source in &scene.sources {
             // The same request as the engine's own, so nothing is cooked twice.
-            let ticket = service.request(MeshSource::File(source.file.clone()), CookOptions::default());
+            let wind = if options.sways { bends(source.file.as_str()) } else { WindKind3D::None };
+            let plant = NaniteMesh3D { wind, ..Default::default() }.plant();
+            let ticket = service.request(MeshSource::File(source.file.clone()), CookOptions { plant, ..CookOptions::default() });
             wanted.push((source.file.as_str(), ticket));
         }
         let triangles =
@@ -169,7 +184,8 @@ impl Stage {
         for item in &scene.items {
             let asset = scene.sources[item.source].file.clone();
             let id = spawn(&mut entities, "item", transform(item.place));
-            entities.add(id, NaniteMesh3D { asset, cast_shadows: item.casts_shadow, ..Default::default() });
+            let wind = if options.sways { bends(asset.as_str()) } else { WindKind3D::None };
+            entities.add(id, NaniteMesh3D { asset, wind, cast_shadows: item.casts_shadow, ..Default::default() });
             items.push(id);
         }
         for lamp in &scene.lamps {
@@ -218,6 +234,7 @@ impl Stage {
             settings.sw_max_px = options.software;
             settings_name += &format!(", compute raster up to {} px", options.software.unwrap_or(0.0));
         }
+        settings_name += if options.sways { ", plants that sway" } else { ", stiff plants" };
         Ok(Self {
             backend: format!("{:?}", info.backend),
             device_name: info.name.clone(),

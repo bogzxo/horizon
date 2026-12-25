@@ -12,7 +12,8 @@
 //! with the first one of the list, and how far the picture of the first view is from that one's, see [`turns`].
 //!
 //! Settings: `bare` for a report without pictures, `scene=meadow|forest|street|all`, `project=<the Bistro show folder>` for the street,
-//! `size=2560x1440`, `frames=1200`, `wind=0.4` from 0 to 1, `gi=sky|probes` (without it, probes if the show has boxes of them),
+//! `size=2560x1440`, `frames=1200`, `wind=0.4` from 0 to 1, `sways` for plants that can bend in it (without it they are stiff,
+//! and the shadow pages have nothing to do for the wind), `gi=sky|probes` (without it, probes if the show has boxes of them),
 //! `preset=low|balanced|high` (also as `HORIZON_PRESET`), `parts` for the parts of a tree near by, `vulkan`,
 //! `software=24` for the pixels up to which the compute raster draws a cluster, and the sizes `grass=`, `flowers=`, `trees=`, `forest_grass=`, `ferns=`. The
 //! folders can also be `PLANTS3D_PLANTS` and `PLANTS3D_PROJECT`.
@@ -117,12 +118,14 @@ mod run {
                 parts: false,
                 software: None,
                 wind: 0.0,
+                sways: false,
             },
             sizes: Sizes::default(),
         };
         for arg in args {
             match arg.split_once('=') {
                 None if arg == "vulkan" => settings.options.vulkan = true,
+                None if arg == "sways" => settings.options.sways = true,
                 None if arg == "bare" => settings.bare = true,
                 None if arg == "parts" => settings.options.parts = true,
                 Some(("trials", file)) => settings.trials = Some(file.into()),
