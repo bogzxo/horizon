@@ -1064,16 +1064,30 @@ mod tests {
     /// A program that nobody tries anything with has to do what the switches call usual.
     #[test]
     fn shaders_hold_what_is_usual() {
+        let table = crate::frame::pass_table();
+        let shaders = || table.iter().flat_map(|pass| pass.shader);
+        let mut wrong = std::collections::BTreeSet::new();
         for switch in ALL.iter().filter(|switch| !switch.constant.is_empty()) {
             let mut count = 0;
-            for own in crate::frame::pass_table().iter().flat_map(|pass| pass.shader) {
-                if let Some((.., number)) = number_of(own, switch.constant) {
-                    assert_eq!(number, written(number, switch.usual), "{}", switch.constant);
-                    count += 1;
+            for (.., number) in shaders().filter_map(|own| number_of(own, switch.constant)) {
+                let usual = written(number, switch.usual);
+                if number != usual {
+                    wrong.insert(format!("{} is {number} in a shader and {usual} is usual", switch.constant));
                 }
+                count += 1;
             }
-            assert!(count > 0, "no shader has {}", switch.constant);
+            if count == 0 {
+                wrong.insert(format!("no shader has {}", switch.constant));
+            }
         }
+        // One that no switch names keeps its number whatever anybody tries.
+        for line in shaders().flat_map(|own| own.lines()).filter_map(|line| line.strip_prefix("const TRIAL_")) {
+            let name = line.split([' ', ':']).next().unwrap();
+            if !ALL.iter().any(|switch| switch.constant.strip_prefix("TRIAL_") == Some(name)) {
+                wrong.insert(format!("no switch has TRIAL_{name}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// Each pass that asks for shadows can do so with both lines, and the uniform buffer has room for all views.

@@ -152,8 +152,24 @@ impl Editor {
 fn debugged(root: &Path) -> (Child, Editor) {
     let server = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("tcp:{}", server.local_addr().unwrap());
-    let child = player(root, &["--bridge", &endpoint, "--headless-ticks", "4000000000", "--wait-for-debugger"]);
-    let stream = server.accept().unwrap().0;
+    let mut child = player(root, &["--bridge", &endpoint, "--headless-ticks", "4000000000", "--wait-for-debugger"]);
+    // A player that ends before it calls, as on a computer without memory left, would be waited for without an end.
+    server.set_nonblocking(true).unwrap();
+    let begun = Instant::now();
+    let stream = loop {
+        match server.accept() {
+            Ok((stream, _)) => break stream,
+            Err(e) => assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock, "{e}"),
+        }
+        let ended = child.try_wait().unwrap();
+        if ended.is_some() || begun.elapsed() > Duration::from_secs(60) {
+            // Nobody ends it otherwise, and it would keep its file from the next build.
+            let _ = child.kill();
+            panic!("the player doesn't call, {ended:?}");
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    stream.set_nonblocking(false).unwrap();
     let end = stream.try_clone().unwrap();
     let connection = BridgeConnection::from_halves(stream.try_clone().unwrap(), stream)
         .with_closer(move || end.shutdown(Shutdown::Both).unwrap_or_default());
