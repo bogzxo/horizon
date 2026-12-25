@@ -7,7 +7,7 @@ use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
 use horizon::{
     assets2d::{Assets2D, SceneAssets, SpawnContext, SpawnReport},
     content::{ContentStore, MemorySource},
-    gameplay::{GameplayHost, ProjectFiles, ScriptProject, ScriptSource, TickInput, Went, set_scene_gravity},
+    gameplay::{GameplayHost, ProjectFiles, ReplayChange, ScriptProject, ScriptSource, TickInput, Went, set_scene_gravity},
     scene::World,
 };
 use serde_json::{Value as Json, json};
@@ -573,6 +573,36 @@ fn a_value_that_was_put_right_after_a_fault_stays() {
     set_stride(&mut game, 7);
     game.host.fix_and_resume(&mut game.world, DT, &source).unwrap();
     assert_eq!(stride(&game), Some(horizon::hidl::Value::Number(7.0)));
+}
+
+/// Looking at how it would have been doesn't make the game forget that somebody changed it.
+#[test]
+fn a_preview_leaves_what_an_editor_changed() {
+    let mut game = game_that_shares("this.count += 1;", true);
+    let hero = game.world.find("Hero").unwrap();
+    let from = game.host.tick() - 2;
+    set_stride(&mut game, 0);
+    game.host.preview_replay(&mut game.world, DT, hero, from, &ReplayChange::default()).unwrap();
+    game.step();
+    assert!(game.host.is_stopped());
+    assert_eq!(game.value("this.stride"), "0");
+}
+
+/// A tick that is kept once more, as something was changed after going back to it, still has its own input.
+#[test]
+fn a_tick_of_the_history_keeps_its_input() {
+    let mut game = Game::new(false);
+    let input = |pressed| TickInput::default().with("jump", 0.0, pressed, pressed);
+    for pressed in [false, true, false, true] {
+        game.host.step(&mut game.world, DT, &input(pressed)).unwrap();
+    }
+    let last = game.host.tick();
+    assert_eq!(game.host.pressed_ticks(0), [last - 2, last]);
+    game.host.rewind_to_tick(&mut game.world, last - 1).unwrap();
+    set_stride(&mut game, 3);
+    game.host.step(&mut game.world, DT, &input(false)).unwrap();
+    let pressed = game.host.pressed_ticks(0);
+    assert!(pressed.contains(&(last - 2)) && !pressed.contains(&(last - 1)), "{pressed:?}");
 }
 
 /// A value from the editor that makes the next tick fail is still there when that tick has run again.

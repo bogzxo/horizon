@@ -548,8 +548,11 @@ impl GameplayHost {
 
     /// Where a tick begins, so that it can run once more. What an editor changed since the last one belongs to that.
     pub(super) fn note_tick(&mut self, world: &mut World) -> Result<(), ScriptFault> {
-        if world.resources.remove::<EditedByHand>().is_some() && self.recording {
-            let input = self.last_input().clone();
+        // While nothing is recorded, as in a preview, the mark stays for the tick that is.
+        if self.recording && world.resources.remove::<EditedByHand>().is_some() {
+            // After going back, the last input is that of another tick.
+            let kept = self.ring().get(self.tick()).map(|entry| entry.input.clone());
+            let input = kept.unwrap_or_else(|| self.last_input().clone());
             self.record(world, &input).map_err(|e| self.host_error(e))?;
         }
         if self.recording && self.stops.guest.is_some() {
