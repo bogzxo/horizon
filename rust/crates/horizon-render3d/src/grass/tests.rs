@@ -547,7 +547,7 @@ fn strips(bare: &[Vec3], shot: &[Vec3], depth: &[f32], bands: usize, across: boo
     sums.into_iter().filter(|sum| sum[1] > 0.0).map(|[shot, bare]| shot / bare).collect()
 }
 
-/// Behind the last blade the ground is as light as its mean and has tufts. Without that it is as it would be without any grass.
+/// Behind the last blade the ground is as dark as the meadow before it and has tufts. Without that it is as it would be without any grass.
 #[test]
 #[ignore = "needs a GPU"]
 fn a_meadow_goes_on_behind_its_last_blade() {
@@ -573,7 +573,8 @@ fn a_meadow_goes_on_behind_its_last_blade() {
         });
         FAR_GROUND.set(FAR_GROUND.usual);
         assert!((before[0] - 1.0).abs() < 0.01 && before[1] < 0.01, "{}: {before:?}", rig.name);
-        assert!((now[0] - 1.0).abs() < 0.06 && (0.02..0.2).contains(&now[1]), "{}: {now:?}", rig.name);
+        // `deep` in grass.wgsl for all the blades of `high`, over the colour of this earth.
+        assert!((now[0] - 0.82).abs() < 0.06 && (0.02..0.2).contains(&now[1]), "{}: {now:?}", rig.name);
     });
 }
 
