@@ -316,21 +316,8 @@ fn unpack_again(pack: &std::path::Path, folder: &std::path::Path, file: &std::pa
 
 #[cfg(feature = "scripting")]
 fn manifest_name(source: &str) -> Option<String> {
-    for line in source.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("name:") {
-            let val = rest.trim().trim_end_matches(',').trim();
-            let unquoted = val
-                .strip_prefix('"')
-                .and_then(|s| s.strip_suffix('"'))
-                .unwrap_or(val)
-                .trim();
-            if !unquoted.is_empty() {
-                return Some(unquoted.to_owned());
-            }
-        }
-    }
-    None
+    let module = hidl_compiler::Module { path: "project.hor", source };
+    hidl_compiler::packages::parse_manifest(module).ok().map(|manifest| manifest.name).filter(|name| !name.is_empty())
 }
 
 /// How long a game waits for the debugger it was started for.
@@ -1428,6 +1415,11 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         }
         if ended {
             engine.finish_scenes();
+        }
+        // Who runs a game without a window goes by the number it ends with. The fault itself was printed in its tick.
+        #[cfg(feature = "scripting")]
+        if gameplay.as_ref().is_some_and(|host| host.borrow().fault().is_some()) {
+            return Err("the game stopped at a script fault".into());
         }
     } else {
         engine.run(game)?;

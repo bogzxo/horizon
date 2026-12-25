@@ -503,26 +503,12 @@ impl Scene2DApp for Player {
     }
 }
 
-/// Extracts `entry_scene: "..."` from a `project.hor` manifest if present.
+/// The scene that `project.hor` names as the first, if it names one.
 #[cfg(feature = "scripting")]
 pub fn entry_scene_from_manifest(files: &dyn ProjectFiles) -> Option<String> {
-    let bytes = files.read("project.hor").ok()?;
-    let text = String::from_utf8(bytes).ok()?;
-    for line in text.lines() {
-        let trimmed = line.trim();
-        let Some(rest) = trimmed.strip_prefix("entry_scene") else {
-            continue;
-        };
-        let Some(rest) = rest.trim_start().strip_prefix(':') else {
-            continue;
-        };
-        let value = rest.trim().trim_end_matches(',').trim();
-        let unquoted = value.strip_prefix('"').and_then(|s| s.strip_suffix('"'))?;
-        if !unquoted.is_empty() {
-            return Some(unquoted.to_owned());
-        }
-    }
-    None
+    let source = String::from_utf8(files.read("project.hor").ok()?).ok()?;
+    let module = hidl_compiler::Module { path: "project.hor", source: &source };
+    hidl_compiler::packages::parse_manifest(module).ok()?.entry_scene.filter(|scene| !scene.is_empty())
 }
 
 /// A scene that is read and not yet in a world.

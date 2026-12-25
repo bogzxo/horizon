@@ -113,7 +113,9 @@ fn what_a_script_prints_before_a_fault_is_shown() {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(root.join("scenes")).unwrap();
         fs::create_dir_all(root.join("scripts")).unwrap();
-        fs::write(root.join("project.hor"), "project { name: \"Fault\" }").unwrap();
+        // On one line, as it may stand there too.
+        let project = "project { name: \"Fault\", entry_scene: \"scenes/fault.scene.hor\" }";
+        fs::write(root.join("project.hor"), project).unwrap();
         fs::write(root.join("scenes/fault.scene.hor"), "scene 2d\nentity One { Faulty faulty {} }\n").unwrap();
         let script = format!(
             r#"
@@ -135,12 +137,14 @@ behaviour Faulty {{
         let output = Command::new(env!("CARGO_BIN_EXE_horizon-player"))
             .arg("--project")
             .arg(&root)
-            .args(["--scene", "scenes/fault.scene.hor", "--headless-ticks", "10"])
+            .args(["--headless-ticks", "10"])
             .output()
             .unwrap();
         let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
         assert!(stderr.contains("script fault: tick 3"), "{hook}: {stdout}\n{stderr}");
         assert!(stdout.contains("tick 1\ntick 2\ntick 3\njust before\n"), "{hook}: {stdout}\n{stderr}");
+        // A server that builds a game sees by the number that something went wrong.
+        assert_eq!(output.status.code(), Some(1), "{hook}: {stdout}\n{stderr}");
         let _ = fs::remove_dir_all(root);
     }
 }
