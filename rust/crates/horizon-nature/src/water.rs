@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use glam::{Affine3, DVec2, Vec2, Vec3};
 use horizon_core::Color;
-use horizon_scene::{Component, Context, EntityId, SnapshotCodecs, World};
+use horizon_scene::{Component, Context, EntityId, SnapshotCodecs, Spatial, Transform3D, World};
 use serde::{Deserialize, Serialize};
 
 use crate::river::River;
@@ -17,6 +17,7 @@ use crate::{Happenings, River3D, WeatherNow, turns};
 pub struct Water3D {
     /// Metres along x, down and along z.
     pub size: Vec3,
+    /// A box as it stands, or round.
     pub shape: WaterShape3D,
     /// How high the waves are, 1 as the wind makes them on a water of this size.
     pub waves: f32,
@@ -59,6 +60,18 @@ pub fn leave_alone(codecs: &mut SnapshotCodecs) {
     codecs.host_resource::<Happenings>();
 }
 
+/// For whoever has water and got it from code. Without a place in 3D it would be nowhere.
+pub(crate) fn place(ctx: &mut Context<'_>) {
+    if ctx.transform3d.is_none() {
+        let id = ctx.entity;
+        ctx.commands.defer(move |world| {
+            if world.entity(id).is_some_and(|entity| entity.transform3d().is_none()) {
+                world.set_spatial(id, Spatial::D3(Transform3D::default()));
+            }
+        });
+    }
+}
+
 /// In the tick of whoever has water.
 pub(crate) fn ask(ctx: &mut Context<'_>) {
     ctx.resources.get_or_default::<Asked>().0.push(ctx.entity);
@@ -68,6 +81,9 @@ pub(crate) fn ask(ctx: &mut Context<'_>) {
 }
 
 impl Component for Water3D {
+    fn initialize(&mut self, ctx: &mut Context<'_>) {
+        place(ctx);
+    }
     fn fixed_update(&mut self, ctx: &mut Context<'_>, _: f32) {
         ask(ctx);
     }

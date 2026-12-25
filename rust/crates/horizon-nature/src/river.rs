@@ -7,7 +7,7 @@ use horizon_core::Color;
 use horizon_scene::{Component, Context};
 use serde::{Deserialize, Serialize};
 
-use crate::water::ask;
+use crate::water::{ask, place};
 
 /// A river or a brook. It flows from its first point to its last one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -49,6 +49,9 @@ impl Default for River3D {
 }
 
 impl Component for River3D {
+    fn initialize(&mut self, ctx: &mut Context<'_>) {
+        place(ctx);
+    }
     fn fixed_update(&mut self, ctx: &mut Context<'_>, _: f32) {
         ask(ctx);
     }
