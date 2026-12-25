@@ -88,6 +88,10 @@ pub(super) use touched::Shelter;
 use touched::{Above, Changes, Touched};
 mod names;
 use names::Names;
+#[cfg(feature = "nanite")]
+mod weather;
+#[cfg(feature = "nanite")]
+pub(super) use weather::has_weather;
 use crate::components2d::Hit2DEvent as Hit;
 use crate::layouts::SceneLayouts;
 
@@ -501,6 +505,8 @@ pub(crate) struct State {
     suspended: Vec<(Handle<hidl_runtime::Coroutine>, u32)>,
     views: Views,
     tweens: Vec<Tween>,
+    #[cfg(feature = "nanite")]
+    weather: weather::Weathering,
     order: Vec<EntityId>,
     /// Those of `order` that have a body for scripts to steer.
     #[cfg(feature = "gameplay")]
@@ -543,6 +549,9 @@ struct Globals {
     /// `pipeline3d`, the view of the scene's `WorldEnvironment3D`, in a 3D project.
     #[cfg(feature = "nanite")]
     pipeline3d: Option<Handle<Object>>,
+    /// `weather`, the weather of the scene as it is now, in a 3D project.
+    #[cfg(feature = "nanite")]
+    weather: Option<Handle<Object>>,
 }
 
 /// Hook identity for fault reports.
@@ -653,10 +662,28 @@ struct Space {
     /// Whether any script names `pipeline3d`, and the entity whose environment it is, as last seen.
     uses_pipeline: bool,
     environment: Option<EntityId>,
+    /// The same for `weather`.
+    uses_weather: bool,
+    weather: Option<EntityId>,
+    /// Whether any script asks for the `weight` of a body.
+    uses_weight: bool,
     /// What the scripts asked of the engine and it has not taken yet.
     capture_mouse: Option<bool>,
     cut: bool,
     contacts: Vec<Contact3D>,
+}
+
+#[cfg(feature = "nanite")]
+impl Space {
+    /// Notes what the scripts name, so that what nobody asks for costs nothing.
+    fn take_sources(&mut self, sources: &[ScriptSource]) {
+        let used = |name| sources.iter().any(|source| mentions(&source.text, name, '.'));
+        let named = |name| sources.iter().any(|source| source.text.contains(name));
+        self.uses_pipeline = used("pipeline3d");
+        self.uses_weather = used("weather");
+        self.uses_weight = named("weight");
+        self.hands.borrow_mut().tells_kinds = named("made_of");
+    }
 }
 
 /// Where the header of a script ends, which is what stands before the first `using`, `import` or declaration, and
@@ -910,13 +937,14 @@ fn transform(source: &ScriptSource, rules: &Rules) -> String {
         let pipeline = if mentions(&source.text, "pipeline", '.') { ", pipeline" } else { "" };
         let pipeline3d =
             if is_3d && mentions(&source.text, "pipeline3d", '.') { ", pipeline3d" } else { "" };
+        let weather = if is_3d && mentions(&source.text, "weather", '.') { ", weather" } else { "" };
         let quit = if mentions(&source.text, "quit", '(') { ", quit" } else { "" };
         let save = if mentions(&source.text, "save", '(') { ", save" } else { "" };
         let load = if mentions(&source.text, "load", '(') { ", load" } else { "" };
         let change_scene = if mentions(&source.text, "change_scene", '(') { ", change_scene" } else { "" };
         let scenes = if mentions(&source.text, "scenes", '.') { ", scenes" } else { "" };
         format!(
-            "{namespace}import {{ spawn, destroy{quit}{save}{load}{change_scene}{scenes}{pipeline}{pipeline3d} }} from \"{up}horizon.hor\"; "
+            "{namespace}import {{ spawn, destroy{quit}{save}{load}{change_scene}{scenes}{pipeline}{pipeline3d}{weather} }} from \"{up}horizon.hor\"; "
         )
     } else {
         namespace
@@ -1237,12 +1265,10 @@ impl GameplayHost {
         install_math_effects(&mut vm);
         install_standard_library(&mut vm)?;
         #[cfg(feature = "nanite")]
-        let space = Space {
-            uses_pipeline: is_3d && sources.iter().any(|source| mentions(&source.text, "pipeline3d", '.')),
-            ..Space::default()
-        };
+        let mut space = Space::default();
         #[cfg(feature = "nanite")]
         if is_3d {
+            space.take_sources(&sources);
             space.hands.borrow_mut().set_layers(layers.as_slice().into());
             physics3d::install(&mut vm)?;
         }
@@ -1357,6 +1383,8 @@ impl GameplayHost {
         let input = object(vm, "input_frame")?;
         #[cfg(feature = "nanite")]
         let pipeline3d = is_3d.then(|| object(vm, "pipeline3d")).transpose()?;
+        #[cfg(feature = "nanite")]
+        let weather = is_3d.then(|| object(vm, "weather")).transpose()?;
         let world_view = object(vm, "world_view")?;
         let pipeline = object(vm, "pipeline")?;
         let presets = object(vm, "pipeline_presets")?;
@@ -1367,8 +1395,10 @@ impl GameplayHost {
         let heap = vm.heap_mut();
         heap.set_field(anchor, "pipeline", Value::Object(pipeline))?;
         #[cfg(feature = "nanite")]
-        if let Some(pipeline3d) = pipeline3d {
-            heap.set_field(anchor, "pipeline3d", Value::Object(pipeline3d))?;
+        for (name, object) in [("pipeline3d", pipeline3d), ("weather", weather)] {
+            if let Some(object) = object {
+                heap.set_field(anchor, name, Value::Object(object))?;
+            }
         }
         #[cfg(feature = "effects")]
         {
@@ -1393,8 +1423,10 @@ impl GameplayHost {
         close(heap, input, "input")?;
         close(heap, pipeline, "pipeline")?;
         #[cfg(feature = "nanite")]
-        if let Some(pipeline3d) = pipeline3d {
-            close(heap, pipeline3d, "pipeline3d")?;
+        for (name, object) in [("pipeline3d", pipeline3d), ("weather", weather)] {
+            if let Some(object) = object {
+                close(heap, object, name)?;
+            }
         }
         for (name, entries) in names_of {
             // `layers.actors` is the text "actors", and so on.
@@ -1415,6 +1447,8 @@ impl GameplayHost {
             pipeline,
             #[cfg(feature = "nanite")]
             pipeline3d,
+            #[cfg(feature = "nanite")]
+            weather,
         })
     }
 
@@ -1592,10 +1626,13 @@ impl GameplayHost {
 
     fn run_frame(&mut self, world: &mut World, dt: f32) -> Result<(), Halt> {
         self.stops.in_frame = true;
+        self.end_weather(world)?;
         self.sync_structure(world)?;
         self.refresh_views(world)?;
         let start = web_time::Instant::now();
-        let ran = self.with_physics(world, |host, world| host.run_hook_all(world, Lifecycle::Tick, 0, dt));
+        let ran = self.with_physics(world, |host, world| {
+            host.seeing(world, |host| host.run_hook_all(world, Lifecycle::Tick, 0, dt))
+        });
         self.script_time += start.elapsed();
         self.or_later(ran, || Todo::EndFrame)?;
         self.end_frame(world)
@@ -1604,6 +1641,7 @@ impl GameplayHost {
     fn end_frame(&mut self, world: &mut World) -> Result<(), Halt> {
         self.wrote_in = Lifecycle::Tick;
         self.writeback(world)?;
+        self.end_weather(world)?;
         Ok(self.finish()?)
     }
 
@@ -1618,6 +1656,10 @@ impl GameplayHost {
         self.ensure_pipeline(world);
         self.sync_structure(world)?;
         self.apply_input(input)?;
+        // A script that was made at the end of the last tick may have asked for something.
+        self.end_weather(world)?;
+        #[cfg(feature = "nanite")]
+        self.run_weather(world);
         self.refresh_views(world)?;
         let moved = self.run_tweens(world, dt);
         self.trap(moved, "tween", None)?;
@@ -1633,29 +1675,55 @@ impl GameplayHost {
         for part in from..8 {
             let ran = match part {
                 0 => self.bind_new(world),
-                1 => {
-                    let hits = self.deliver_hits(world, 0, None);
-                    // A stop in here still leaves the parts after this one to do.
-                    let hits = self.or_later(hits, || Todo::Said(0, 0));
-                    hits.and_then(|()| self.tell_said(world, 0, 0))
-                }
-                #[cfg(feature = "nanite")]
-                2 => self.deliver_contacts(world),
-                3 => self.deliver_finished(world),
-                4 => self.deliver_tasks(world),
-                5 => self.resume_ready(world),
-                6 => self.run_enable_changes(world, 0),
-                7 => self.run_hook_all(world, Lifecycle::FixedTick, 0, dt),
-                _ => Ok(()),
+                _ => self.seeing(world, |host| host.run_part(world, part, dt)),
             };
             self.or_later(ran, || Todo::Scripts(part + 1, dt))?;
         }
         Ok(())
     }
 
+    fn run_part(&mut self, world: &World, part: u8, dt: f32) -> Result<(), Halt> {
+        match part {
+            1 => {
+                let hits = self.deliver_hits(world, 0, None);
+                // A stop in here still leaves the parts after this one to do.
+                let hits = self.or_later(hits, || Todo::Said(0, 0));
+                hits.and_then(|()| self.tell_said(world, 0, 0))
+            }
+            #[cfg(feature = "nanite")]
+            2 => self.deliver_contacts(world),
+            3 => self.deliver_finished(world),
+            4 => self.deliver_tasks(world),
+            5 => self.resume_ready(world),
+            6 => self.run_enable_changes(world, 0),
+            7 => self.run_hook_all(world, Lifecycle::FixedTick, 0, dt),
+            _ => Ok(()),
+        }
+    }
+
+    /// Carries out what the scripts asked of the weather.
+    fn end_weather(&mut self, _world: &mut World) -> Result<(), ScriptFault> {
+        #[cfg(feature = "nanite")]
+        {
+            let done = self.carry_out_weather(_world);
+            self.trap(done, "weather", None)?;
+        }
+        Ok(())
+    }
+
+    /// Runs `scripts`, whose questions about the world are answered by this one.
+    fn seeing<R>(&mut self, _world: &World, scripts: impl FnOnce(&mut Self) -> R) -> R {
+        #[cfg(feature = "nanite")]
+        if self.is_3d {
+            return physics3d::see(_world, || scripts(self));
+        }
+        scripts(self)
+    }
+
     fn end_scripts(&mut self, world: &mut World) -> Result<(), Halt> {
         self.wrote_in = Lifecycle::FixedTick;
         self.writeback(world)?;
+        self.end_weather(world)?;
         let ran = self.drain_queues(world);
         self.or_later(ran, || Todo::EndFixed)?;
         self.end_fixed(world)
@@ -2259,6 +2327,8 @@ impl GameplayHost {
         let changed = std::mem::take(&mut self.changes.ids);
         let shown = self.refresh_inner(world, &changed).and_then(|()| self.show_names());
         let result = shown.and_then(|()| self.show_nodes(world));
+        #[cfg(feature = "nanite")]
+        let result = result.and_then(|()| self.show_weather(world));
         self.changes.ids = changed;
         #[cfg(debug_assertions)]
         if result.is_ok() {
@@ -2366,6 +2436,17 @@ impl GameplayHost {
                     restless = true;
                     let now = physics.character(id).unwrap_or_default();
                     physics3d::show_character(heap, comp.handle, &mut comp.character, now)?;
+                }
+                #[cfg(feature = "nanite")]
+                if self.space.uses_weight
+                    && comp.ty.kind3d == Some(Kind3D::Rigid)
+                    && let Some(physics) = world.resources.get::<Physics3D>()
+                {
+                    restless = true;
+                    let now = physics.weight(id).unwrap_or(0.0);
+                    if heap.object(comp.handle)?.get("weight").and_then(read_f32) != Some(now) {
+                        heap.set_field(comp.handle, "weight", Value::F32(now))?;
+                    }
                 }
                 #[cfg(feature = "nanite")]
                 if self.is_3d
@@ -3143,7 +3224,7 @@ impl GameplayHost {
                 fault
             })?;
         let owner = (id, entity);
-        let made = self.enter(CONSTRUCT, Some(owner), |vm| vm.call(constructor, &given));
+        let made = self.seeing(world, |host| host.enter(CONSTRUCT, Some(owner), |vm| vm.call(constructor, &given)));
         let made = self.or_later(made, || Todo::Place(Box::new(instance.clone())))?;
         self.place_instance(world, instance, made)
     }
@@ -3174,7 +3255,7 @@ impl GameplayHost {
             self.state.instances[index].was_enabled = world.hierarchy_enabled(entity);
             self.rebuild_nodes(world, index)
                 .map_err(|t| self.host_fault(self.state.tick, t))?;
-            let ran = self.call_hook(index, Lifecycle::Ready, &[]);
+            let ran = self.seeing(world, |host| host.call_hook(index, Lifecycle::Ready, &[]));
             self.or_later(ran, || Todo::Ready(id))?;
             self.now_ready(id);
         }
@@ -3620,7 +3701,7 @@ impl GameplayHost {
                 if instance.entity != own || instance.kind != Kind::Behaviour || !self.is_on(world, own) {
                     continue;
                 }
-                let told = self.tell_contact(index, &contact, other, side);
+                let told = self.tell_contact(world, index, &contact, other, side);
                 self.or_later(told, || Todo::Contacts(at, index + 1))?;
             }
         }
@@ -3632,6 +3713,7 @@ impl GameplayHost {
     #[cfg(feature = "nanite")]
     fn tell_contact(
         &mut self,
+        world: &World,
         index: usize,
         contact: &Contact3D,
         other: EntityId,
@@ -3643,9 +3725,11 @@ impl GameplayHost {
         let callable = self.vm.heap().object(object).ok().and_then(|f| f.get("on_contact").cloned());
         let Some(Value::Closure(closure)) = callable else { return Ok(()) };
         let entity = self.state.views.get(&other).map_or(Value::Null, |view| Value::Object(view.handle));
+        let made_of = self.space.hands.borrow().made_of(world, other, contact.point);
         let event = (|| {
             let heap = self.vm.heap_mut();
             let event = heap.alloc_object()?;
+            heap.set_field(event, "made_of", made_of)?;
             heap.set_field(event, "entity", entity)?;
             heap.set_field(event, "began", Value::Bool(contact.phase == ContactPhase3D::Began))?;
             heap.set_field(event, "sensor", Value::Bool(contact.sensor))?;
@@ -3717,6 +3801,11 @@ impl GameplayHost {
         }
         let begun = self.begin_tweens();
         self.trap(begun, "tween", None)?;
+        #[cfg(feature = "nanite")]
+        {
+            let held = self.hold_weather();
+            self.trap(held, "weather", None)?;
+        }
         // This also lets tasks nobody awaits time out and finish.
         self.vm.deliver_completed_tasks(self.state.tick);
         for failure in self.vm.unheard_failures(false) {
@@ -4301,8 +4390,8 @@ impl GameplayHost {
         let used = |name| sources.iter().any(|source| mentions(&source.text, name, '.'));
         self.uses_pipeline = used("pipeline");
         #[cfg(feature = "nanite")]
-        {
-            self.space.uses_pipeline = self.is_3d && used("pipeline3d");
+        if self.is_3d {
+            self.space.take_sources(&sources);
         }
         self.uses_plane = !self.is_3d && plane2d::asks(&sources);
         self.note_entities();
@@ -5046,8 +5135,8 @@ fn convert_prop(
     kind: Option<PropertyKind>,
 ) -> Result<Value, Trap> {
     Ok(match (value, kind) {
-        (Doc::Number(n), Some(PropertyKind::Float)) => Value::F32(*n as f32),
-        (Doc::Number(n), Some(PropertyKind::Int)) => Value::Int(n.round_ties_even() as i64),
+        (Doc::Number(n), Some(PropertyKind::Float | PropertyKind::MaybeFloat)) => Value::F32(*n as f32),
+        (Doc::Number(n), Some(PropertyKind::Int | PropertyKind::MaybeInt)) => Value::Int(n.round_ties_even() as i64),
         _ => to_vm(heap, value, None)?,
     })
 }

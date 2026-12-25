@@ -16,6 +16,7 @@ class CharacterView3D { public:
     }
 }
 class RigidView3D { public:
+    var weight: dynamic = 0.0 as f32;
     // The last push first.
     var _pushes: dynamic = null;
     func push(impulse: dynamic, at: dynamic) {
@@ -137,3 +138,38 @@ class Pipeline3DView { public:
     }
 }
 var pipeline3d = Pipeline3DView();
+// The scene's Weather as it is now. What is set and what `change` asks for is carried out after the scripts, in the order
+// they said it. The task has no parts, as the one of `tween`.
+class WeatherView3D { public:
+    var wind: dynamic = 0.0 as f32;
+    var wind_direction: dynamic = 0deg;
+    var gusts: dynamic = 1.0 as f32;
+    var rain: dynamic = 0.0 as f32;
+    var snow: dynamic = 0.0 as f32;
+    var clouds: dynamic = 0.0 as f32;
+    var temperature: dynamic = 15.0 as f32;
+    var dry_time: dynamic = 180.0 as f32;
+    var wetness: dynamic = 0.0 as f32;
+    // The last one first.
+    var _asked: dynamic = null;
+    func change(wind: dynamic, wind_direction: dynamic, gusts: dynamic, rain: dynamic, snow: dynamic, clouds: dynamic, temperature: dynamic, time: dynamic): dynamic {
+        __weather_there();
+        let task = all();
+        let had = new { wind: this.wind, wind_direction: this.wind_direction, gusts: this.gusts, rain: this.rain, snow: this.snow, clouds: this.clouds, temperature: this.temperature, dry_time: this.dry_time };
+        this._asked = new { wind: wind, wind_direction: wind_direction, gusts: gusts, rain: rain, snow: snow, clouds: clouds, temperature: temperature, time: time, had: had, task: task, before: this._asked };
+        if (time == null) {
+            // It is there at once, so who reads it finds it.
+            this.wind = wind ?? this.wind;
+            this.wind_direction = wind_direction ?? this.wind_direction;
+            this.gusts = gusts ?? this.gusts;
+            this.rain = rain ?? this.rain;
+            this.snow = snow ?? this.snow;
+            this.clouds = clouds ?? this.clouds;
+            this.temperature = temperature ?? this.temperature;
+        }
+        return task;
+    }
+    func wind_at(place: dynamic): dynamic => __wind_at(place);
+    func reaches(place: dynamic): dynamic => __open_sky(place);
+}
+var weather = WeatherView3D();

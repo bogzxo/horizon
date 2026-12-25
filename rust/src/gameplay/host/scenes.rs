@@ -316,6 +316,7 @@ impl GameplayHost {
         #[cfg(feature = "nanite")]
         {
             self.space.environment = None;
+            self.space.weather = None;
             self.space.contacts.clear();
             self.space.capture_mouse = None;
             self.space.cut = true;

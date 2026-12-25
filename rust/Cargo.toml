@@ -114,6 +114,8 @@ base64 = { version = "0.22", optional = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
 serde.workspace = true
 glam.workspace = true
+# The world that scripts ask while they run.
+scoped-tls = "1.0.1"
 bytemuck.workspace = true
 web-time = "1"
 # Paths as people write them, without the `\\?\` of Windows.

@@ -17,6 +17,7 @@ use horizon::{
     glam::{Affine3A, Vec2, Vec3},
     render3d::nanite::mesh3d::rig::{Bone, Clip, Joint, Placement, Rig},
     hidl::Value,
+    nature::{Weather, WeatherNow},
     physics3d::Physics3D,
     render3d::DebugView,
     scene::{EntityId, World, WorldSnapshot},
@@ -209,6 +210,7 @@ fn argument(name: &str, ty: &str, values: &[&str]) -> String {
         ("bool", _) => "true".into(),
         ("layer", _) => "world".into(),
         ("tag", _) => "player".into(),
+        ("angle", _) => "30deg".into(),
         other => panic!("what is a {other:?}"),
     }
 }
@@ -283,8 +285,8 @@ fn whole_table() -> Files {
             "Pose3D" => "me.pose",
             "Hit3D" => "hit",
             "Ray3D" => "ray",
-            // Only `on_contact` gets one, and only a mask that was read. Both have tests of their own.
-            "Contact3D" | "GroundUnder" => continue,
+            // Only `on_contact` and `on_water` get one, and it takes water or a mask that was read. All have tests of their own.
+            "Contact3D" | "GroundUnder" | "WaterAt" | "WaterTouch3D" => continue,
             other => panic!("what is a {other}"),
         };
         use_members(&mut body, on, shape.members, shape.name);
@@ -710,6 +712,149 @@ fn a_script_asks_a_ground_which_layer_lies_there() {
     assert_eq!((&*game.text("left"), &*game.text("right")), ("earth base true", "cobbles red true"));
     let masks = game.world.resources.get::<GroundMasks3D>().unwrap();
     assert!(masks.painted(&AssetPath::new("masks/yard.png")).is_some(), "the world has its masks back");
+}
+
+const SKY: &str = "entity Sky { Weather weather { rain: 0.5, clouds: 0.25, wind: 0.5, gusts: 0, temperature: 8 } }\n";
+
+#[test]
+fn a_script_reads_and_sets_the_weather() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var log: text = "";
+    on ready { this.log += $"{weather.rain} {weather.clouds} {weather.temperature} {weather.dry_time} "; }
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if this.tick == 2 { weather.rain = 0; weather.wind_direction = 90deg; weather.dry_time = 20; }
+        if this.tick == 2 { this.log += $"{weather.rain} "; }
+        if this.tick == 3 { this.log += $"{weather.rain} {weather.clouds} {weather.wind_at(me.at).z > 5} "; }
+        if this.tick == 4 { weather.change(rain: 1, clouds: 0); this.log += $"{weather.rain} {weather.clouds} "; }
+    }
+}"#,
+        &format!("{SKY}entity Probe {{ Probe probe {{}} }}"),
+    );
+    (0..6).for_each(|_| game.step());
+    assert_eq!(game.text("log"), "0.5 0.25 8 180 0 0 0.25 true 1 0 ");
+    // The scene says the same from now on, or the next tick would go back.
+    let own = game.world.get::<Weather>(game.entity("Sky")).unwrap();
+    assert_eq!((own.rain, own.clouds, own.wind_direction, own.dry_time), (1.0, 0.0, 90.0, 20.0));
+}
+
+#[test]
+fn a_script_waits_for_the_weather() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var log: text = "";
+    var rain: float = 0;
+    on ready { this.whole(); this.taken(); this.cancelled(); }
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if this.tick == 10 { weather.clouds = 0.5; }
+        this.rain = weather.rain;
+    }
+    func whole() { let there = await weather.change(rain: 1, time: 500ms); this.log += $"rain {there} {this.tick} "; }
+    func taken() { let there = await weather.change(clouds: 1, time: 2s); this.log += $"clouds {there} {this.tick} "; }
+    func cancelled() {
+        let task = weather.change(snow: 1, time: 1s);
+        await 20fr;
+        cancel(task);
+    }
+}"#,
+        &format!("{SKY}entity Probe {{ Probe probe {{}} }}"),
+    );
+    game.host.record_history(200);
+    let mut states = Vec::new();
+    for _ in 0..60 {
+        game.step();
+        states.push(game.state());
+    }
+    let log = game.text("log");
+    assert!(log.starts_with("clouds false 1") && log.contains("rain true 3"), "{log}");
+    let now = game.world.resources.get::<WeatherNow>().unwrap().outside();
+    assert_eq!((now.rain, now.clouds), (1.0, 0.5));
+    assert!(now.snow > 0.05 && now.snow < 0.6, "it stopped on its way, at {}", now.snow);
+    // Into the middle of all three and on from there.
+    game.host.rewind_to_tick(&mut game.world, 5).unwrap();
+    assert!(game.number("rain") > 0.5 && game.number("rain") < 0.7);
+    for state in &states[5..] {
+        game.step();
+        assert!(game.state() == *state, "tick {} went another way", game.host.tick());
+    }
+}
+
+#[test]
+fn a_scene_without_weather_is_calm_and_says_what_is_missing() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var log: text = "";
+    on ready { this.log += $"{weather.rain} {weather.temperature} {weather.wind_at(me.at) == vec3(0, 0, 0)} {weather.reaches(me.at)}"; weather.rain = 1; }
+}"#,
+        "entity Probe { Probe probe {} }",
+    );
+    game.step();
+    game.step();
+    assert_eq!(game.text("log"), "0 15 true true");
+    let said = game.host.take_output();
+    assert!(said.contains("Weather weather { }"), "{said}");
+    let mut game = Game::new(
+        "behaviour Probe { on fixed_tick(dt) { weather.change(rain: 1, time: 2s); } }",
+        "entity Probe { Probe probe {} }",
+    );
+    let fault = game.host.step(&mut game.world, DT, &TickInput::default()).unwrap_err().to_string();
+    assert!(fault.contains("Weather weather { }"), "{fault}");
+}
+
+#[test]
+fn a_script_asks_the_water_and_the_open_sky() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var log: text = "";
+    on fixed_tick(dt) {
+        let deep = water3d.at(vec3(1, -2, 0));
+        let over = water3d.at(vec3(1, 1, 0));
+        this.log = $"{deep?.entity.name} {deep != null && abs(deep.depth - 2) < 0.01} {over == null}";
+        this.log += $" {abs((water3d.surface(vec3(1, 7, 0)) ?? 99) - 0) < 0.01} {water3d.surface(vec3(50, 0, 0)) == null}";
+        this.log += $" {weather.reaches(vec3(1, 1, 0))} {weather.reaches(vec3(30, 1, 0))}";
+    }
+}"#,
+        "entity Probe { Probe probe {} }
+        entity Lake { Water3D water { size: (20, 5, 20), waves: 0 } }
+        entity Roof { at: (30, 4, 0), Collider3D hull { size: (6, 0.4, 6) } }",
+    );
+    (0..3).for_each(|_| game.step());
+    assert_eq!(game.text("log"), "Lake true true true true true false");
+}
+
+#[test]
+fn a_script_is_told_what_things_are_made_of_and_weigh() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var log: text = "";
+    var seen: text = "";
+    var weight: float = 0;
+    func below(x: float): text {
+        let hit = physics3d.raycast(vec3(x, 5, 0), vec3(0, -1, 0), 9);
+        return $"{hit?.made_of} ";
+    }
+    on ready { this.log = this.below(20); }
+    on fixed_tick(dt) {
+        this.seen = this.below(20) + this.below(30) + this.below(40);
+        this.seen += $"{scene.Yard.ground.under(scene.Yard.world_position)?.made_of}";
+        this.weight = me.body.weight;
+    }
+    func on_contact(contact) { if contact.began { this.log += $"{contact.made_of} "; } }
+}"#,
+        "entity Probe { at: (0, 1, 0), Probe probe {}, RigidBody3D body { mass: 12 }, Collider3D hull {} }
+        entity Plate { Collider3D hull { size: (8, 0.2, 8), made_of: metal } }
+        entity Ramp { at: (20, 0, 0), Collider3D hull { size: (4, 0.2, 4), made_of: ice } }
+        entity Yard { at: (30, 0, 0), Collider3D hull { size: (8, 0.2, 8) }, Ground3D ground { }, GroundLayer3D cobbles { paint: base, made_of: gravel } }
+        entity Something { at: (40, 0, 0), Collider3D hull { size: (4, 0.2, 4) } }",
+    );
+    (0..60).for_each(|_| game.step());
+    assert_eq!(game.text("seen"), "ice gravel null gravel");
+    assert!(game.text("log").ends_with("metal "), "{}", game.text("log"));
+    assert_eq!(game.number("weight"), 12.0);
 }
 
 #[test]

@@ -193,7 +193,7 @@ impl GameplayHost {
             && let Some(call) = self.stops.call.take()
         {
             let start = web_time::Instant::now();
-            let returned = self.with_physics(world, |host, _| host.finish_call(call));
+            let returned = self.with_physics(world, |host, world| host.seeing(world, |host| host.finish_call(call)));
             self.script_time += start.elapsed();
             let Some(returned) = returned else { return Ok(Went::Stopped) };
             let ran = returned.and_then(|value| self.do_the_rest(world, value));
@@ -278,16 +278,18 @@ impl GameplayHost {
             }
             Todo::Bind(pending) => host.bind_all(world, pending),
             Todo::Scripts(from, dt) => host.run_scripts(world, from, dt),
-            Todo::Hits(index, hits) => host.deliver_hits(world, index, Some(hits)),
-            Todo::Said(at, from) => host.tell_said(world, at, from),
-            #[cfg(feature = "nanite")]
-            Todo::Contacts(at, from) => host.tell_contacts(world, at, from),
-            Todo::Finished(at, from) => host.tell_finished(world, at, from),
-            Todo::Tasks => host.resume_tasks(),
-            Todo::Timers(ready) => host.resume_timers(world, &ready),
-            Todo::EnableChanges(from) => host.run_enable_changes(world, from),
-            Todo::Hooks(hook, from, dt) => host.run_hook_all(world, hook, from, dt),
-            _ => Ok(()),
+            todo => host.seeing(world, |host| match todo {
+                Todo::Hits(index, hits) => host.deliver_hits(world, index, Some(hits)),
+                Todo::Said(at, from) => host.tell_said(world, at, from),
+                #[cfg(feature = "nanite")]
+                Todo::Contacts(at, from) => host.tell_contacts(world, at, from),
+                Todo::Finished(at, from) => host.tell_finished(world, at, from),
+                Todo::Tasks => host.resume_tasks(),
+                Todo::Timers(ready) => host.resume_timers(world, &ready),
+                Todo::EnableChanges(from) => host.run_enable_changes(world, from),
+                Todo::Hooks(hook, from, dt) => host.run_hook_all(world, hook, from, dt),
+                _ => Ok(()),
+            }),
         });
         self.script_time += start.elapsed();
         ran
