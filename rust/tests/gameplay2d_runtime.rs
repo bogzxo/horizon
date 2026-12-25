@@ -300,6 +300,13 @@ fn the_end_of_a_clip_is_told_once_and_again_after_going_back() {
     assert_eq!(game.text("log"), "");
     game.steps(80);
     assert_eq!(game.text("log"), log);
+    // The end is told in the tick after it, so going back to right there must neither lose it nor tell it twice.
+    let ends: Vec<u64> = log.split_whitespace().map(|told| told.split_once('@').unwrap().1.parse().unwrap()).collect();
+    for back in ends.iter().flat_map(|end| end - 2..=end + 2).filter(|&back| back < 100) {
+        game.host.rewind_to_tick(&mut game.world, back).unwrap();
+        game.steps((100 - back) as usize);
+        assert_eq!(game.text("log"), log, "from tick {back}");
+    }
 }
 
 #[test]

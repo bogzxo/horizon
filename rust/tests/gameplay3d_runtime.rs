@@ -1362,6 +1362,13 @@ behaviour Other { var log: text = ""; func on_finished(clip: text) { this.log +=
     assert_eq!(game.text("log"), "");
     run(&mut game, 120);
     assert_eq!(game.text("log"), log);
+    // The end is told in the tick after it, so going back to right there must neither lose it nor tell it twice.
+    let ends: Vec<u64> = log.split_whitespace().map(|told| told.split_once('@').unwrap().1.parse().unwrap()).collect();
+    for back in ends.iter().flat_map(|end| end - 2..=end + 2).filter(|&back| back < 150) {
+        game.host.rewind_to_tick(&mut game.world, back).unwrap();
+        run(&mut game, (150 - back) as usize);
+        assert_eq!(game.text("log"), log, "from tick {back}");
+    }
     assert_eq!(game.host.script_field(game.entity("Far"), "probe", "log"), Some(Value::String(String::new())));
 }
 
