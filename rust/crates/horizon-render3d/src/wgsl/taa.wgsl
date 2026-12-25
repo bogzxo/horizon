@@ -36,10 +36,11 @@ const KNOWN_FRAMES = 8u;
 /// The share of the mean jump that a pixel has to stand out by to count as the same as before, and what is a large one.
 const SAME = 0.5;
 const LARGE = 0.01;
-/// Of the mean jump: below it a pixel has nothing that `has_left` could forget. By how many mean jumps something that was there in
+/// Of the mean jump: below it a pixel has nothing that `has_left` could forget. It is just above the seventh of the `JUMPS`, where
+/// rounding holds the jump, or every pixel that jumped once would look around in each frame from then on. By how many mean jumps something that was there in
 /// all eight places of the jitter has to differ from what is there now, for the pixel itself and for the one beside it. One
 /// that seven of the eight show differs by seven.
-const SMALL = 0.003;
+const SMALL = 0.008;
 const GONE_HERE = 2.0;
 const GONE_BESIDE = 12.0;
 /// What a change of the light may do without anything having gone.
