@@ -8,7 +8,7 @@ use super::*;
 use crate::assets3d::{PiecesOf, Whole};
 use crate::blockout3d::pieces::INSIDE;
 use crate::components3d::{Breakable3D, Pieces3D, Puff};
-use crate::nature::RisesFrom;
+use crate::nature::{RisesFrom, WeatherNow, Waters};
 use crate::physics3d::{ALL_LAYERS, Physics3D};
 use crate::render3d::particles::{Emitter, Floor, Lands, Look, Shape as From};
 
@@ -136,6 +136,27 @@ fn rises(from: RisesFrom) -> [Option<Rises>; 2] {
     }
 }
 
+/// How much of its dust gets into the air, from 1 for all of it to 0 for what breaks under water. Rain binds most of it, but
+/// not under a roof.
+fn dry(world: &World, puff: &Puff) -> f32 {
+    /// The part that a soaked thing still gives.
+    const LEFT: f32 = 0.15;
+    /// Metres beside a crack from which one looks up, because the place itself lies on a wall.
+    const BESIDE: f32 = 0.6;
+    let surface = world.resources.get::<Waters>().and_then(|waters| waters.surface(puff.place));
+    if surface.is_some_and(|height| puff.place.y < height) {
+        return 0.0;
+    }
+    let wet = world.resources.get::<WeatherNow>().map_or(0.0, |now| now.outside().wetness);
+    if wet <= 0.0 {
+        return 1.0;
+    }
+    let sides = [Vec3::X, Vec3::NEG_X, Vec3::Z, Vec3::NEG_Z].map(|side| puff.place + side * BESIDE);
+    let physics = world.resources.get::<Physics3D>();
+    let is_open = physics.is_none_or(|physics| sides.into_iter().any(|place| physics.reaches(place)));
+    if is_open { 1.0 + (LEFT - 1.0) * wet } else { 1.0 }
+}
+
 /// How high the ground is for some metres around, looked at once.
 fn floor(world: &World, puff: &Puff) -> Option<Arc<Floor>> {
     const CELL: f32 = 0.75;
@@ -178,8 +199,16 @@ impl Dust {
         let seen = self.seen.get_or_insert(0);
         for puff in all.puffs(seen).filter(|_| !is_new) {
             let mut below = None;
-            for rises in rises(puff.kind.facts().rises).into_iter().flatten() {
+            let dry = dry(world, puff);
+            // Water has rings and a spray of its own.
+            if dry <= 0.0 {
+                continue;
+            }
+            for mut rises in rises(puff.kind.facts().rises).into_iter().flatten() {
                 self.ids = (self.ids + 1) % (FIRST_ID / 2);
+                if rises.look == Look::Smoke {
+                    rises.color[3] *= dry;
+                }
                 let floor = (rises.lands != Lands::Passes).then(|| below.get_or_insert_with(|| floor(world, puff)).clone()).flatten();
                 self.flying.push(Flying { puff: *puff, rises, id: FIRST_ID + self.ids, began: time, fresh: true, floor });
             }

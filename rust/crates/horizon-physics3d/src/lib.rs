@@ -26,6 +26,8 @@ mod joints;
 mod near;
 mod pieces;
 #[cfg(test)]
+mod pieces_outside_tests;
+#[cfg(test)]
 mod pieces_tests;
 pub mod pose;
 mod query;

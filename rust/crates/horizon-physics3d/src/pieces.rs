@@ -6,6 +6,9 @@
 //! it brings along. If it met the whole wall first, it would stop there, and the wall would fall apart behind it without
 //! a push.
 //!
+//! What has come loose is no entity, but water carries it and the wind takes it along as it does with any other body. What breaks
+//! off something that stands still says so to whoever looks at the ground, such as the rain and the grass.
+//!
 //! Everything goes by the numbers of the entities, pieces and bonds, and nothing here asks a camera or a clock.
 
 use glam::Vec3;
@@ -17,9 +20,11 @@ use rapier3d::parry::bounding_volume::BoundingVolume;
 use rapier3d::parry::query::{ShapeCastOptions, cast_shapes, distance};
 use rapier3d::pipeline::{ActiveEvents, QueryFilter};
 
+use crate::character::MASS;
 use crate::convert::{quat, vec3, vector};
+use crate::floats::{Afloat, Part};
 use crate::shapes::{Built, Fragments3D, ShapeRegistry, SharedData};
-use crate::solver::{Kind, Source, State, rapier};
+use crate::solver::{Kind, Record, Source, State, rapier};
 use crate::{ALL_LAYERS, Physics3D, ShapeKey};
 
 /// So many metres from where a blow lands, half of it is left.
@@ -35,6 +40,10 @@ const MOST_LYING: usize = 1024;
 const VANISHES: f32 = 1.5;
 /// Metres a second. An explosion or a blow makes nothing faster than this.
 const FASTEST: f32 = 40.0;
+/// The same for the pieces before a figure or a platform, by how fast that comes.
+const AHEAD: f32 = 1.5;
+/// A figure is soft and gives way itself, so only this much of its blow lands at once.
+const SOFT: f32 = 0.35;
 /// Metres below its thing. What has fallen that far never lands.
 const LOST: f32 = 500.0;
 /// Kilograms. rapier has no use for a splinter of a few grams between two heavy stones.
@@ -149,6 +158,8 @@ struct Broken {
     held: Vec<bool>,
     /// Nothing held the thing, and still it stood. Then its largest part goes on doing so.
     hangs: bool,
+    /// How much of its room it fills. A crate is hollow, and its boards sink deeper into water than it did.
+    fills: f32,
     /// Pieces that hold together. The first group is what is left of the thing itself, and goes where that goes.
     groups: Vec<Group>,
 }
@@ -157,6 +168,10 @@ struct Broken {
 struct Group {
     body: Option<RigidBodyHandle>,
     pieces: Vec<u16>,
+    /// Half of the box around it, in the space of the thing at its size.
+    half: Vec3,
+    /// Set while it is in water.
+    afloat: Option<Afloat>,
     /// Seconds for which it has been asleep.
     calm: f32,
     /// Where it was when it began to vanish, and how long ago.
@@ -171,9 +186,21 @@ struct Blow {
     at: Vec3,
     /// Newton seconds.
     impulse: f32,
-    /// What hits it and where it is heading, if it is something that can be slowed down.
-    by: Option<(RigidBodyHandle, Vec3)>,
+    /// What hits it, if that is something that can be slowed down.
+    by: Striker,
+    /// Where it is heading, and how fast it makes the pieces at most that it doesn't push itself.
+    way: Vec3,
+    fastest: f32,
     who: Option<EntityId>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Striker {
+    Nobody,
+    /// It meets the loose pieces in the step that follows and pushes them away.
+    Body(RigidBodyHandle),
+    /// A figure that walks. rapier gives it no weight.
+    Figure(EntityId),
 }
 
 impl Breakable {
@@ -190,6 +217,56 @@ impl Breakable {
 
     fn fragments(&self) -> Option<&Fragments3D> {
         self.known.as_ref()?.fragments()
+    }
+
+    /// The loose parts that have a body, by their numbers.
+    pub fn loose(&self) -> impl Iterator<Item = (usize, RigidBodyHandle)> + '_ {
+        let groups = self.broken.iter().flat_map(|broken| broken.groups.iter().enumerate().skip(1));
+        groups.filter_map(|(number, group)| Some((number, group.body?)))
+    }
+
+    fn group(&self, group: usize) -> Option<&Group> {
+        self.broken.as_ref()?.groups.get(group)
+    }
+
+    pub fn body_of(&self, group: usize) -> Option<RigidBodyHandle> {
+        self.group(group)?.body
+    }
+
+    /// Every part with a body and half of the box around it, for the wind. The first one is what is left of the thing.
+    pub fn sails(&self) -> impl Iterator<Item = (usize, RigidBodyHandle, Vec3)> + '_ {
+        let groups = self.broken.iter().flat_map(|broken| broken.groups.iter().enumerate());
+        groups.filter_map(|(number, group)| Some((number, group.body?, group.half)))
+    }
+
+    pub fn friction(&self) -> f32 {
+        self.setup.friction
+    }
+
+    pub fn afloat(&self, group: usize) -> Option<Afloat> {
+        self.group(group)?.afloat
+    }
+
+    pub fn set_afloat(&mut self, group: usize, afloat: Option<Afloat>) {
+        if let Some(group) = self.broken.as_mut().and_then(|broken| broken.groups.get_mut(group)) {
+            group.afloat = afloat;
+        }
+    }
+
+    /// Adds the colliders of a part, for the water. What comes back is how many cubic metres it has and how much of them it fills.
+    /// `None` for what is whole or gone.
+    pub fn parts_of(&self, group: usize, into: &mut Vec<Part>) -> Option<[f32; 2]> {
+        let (broken, fragments) = (self.broken.as_ref()?, self.fragments()?);
+        let pieces = broken.groups.get(group).map(|group| &group.pieces).filter(|pieces| !pieces.is_empty())?;
+        let longer = fragments.longer(broken.scale);
+        let mut volume = 0.0;
+        for piece in pieces {
+            let (number, own) = (usize::from(*piece), &fragments.pieces[usize::from(*piece)]);
+            volume += own.volume;
+            let part = |collider| Part { collider, middle: own.middle * broken.scale, reach: own.length * longer };
+            into.extend(broken.colliders[number].map(part));
+        }
+        Some([volume * fragments.growth(broken.scale), broken.fills])
     }
 
     /// The colliders of the pieces and what the registry knows about them.
@@ -277,10 +354,17 @@ fn piece_of(collider: &Collider) -> Option<u16> {
     ((collider.user_data >> PIECE) as u32).checked_sub(1).map(|piece| piece as u16)
 }
 
-/// The speed of a body after a push that makes nothing faster than it may be. What is faster already stays so.
-fn faster_by(body: &RigidBody, more: Vec3) -> Vec3 {
+/// The speed of a body after a push that makes nothing faster than `most`. What is faster already stays so.
+fn faster_by(body: &RigidBody, more: Vec3, most: f32) -> Vec3 {
     let was = vec3(body.linvel());
-    (was + more.clamp_length_max(FASTEST)).clamp_length_max(was.length().max(FASTEST))
+    (was + more.clamp_length_max(most)).clamp_length_max(was.length().max(most))
+}
+
+/// Half of the box around some pieces of a thing at a size.
+fn half_of(fragments: &Fragments3D, pieces: &[u16], scale: Vec3) -> Vec3 {
+    let points = pieces.iter().flat_map(|piece| &fragments.pieces[usize::from(*piece)].points).map(|point| *point * scale);
+    let (low, high) = points.fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(low, high), point| (low.min(point), high.max(point)));
+    ((high - low) * 0.5).max(Vec3::ZERO)
 }
 
 impl State {
@@ -339,9 +423,11 @@ impl State {
         let Some(thing) = self.breakables.get_mut(&id) else { return };
         thing.torn.clear();
         let Some(broken) = thing.broken.take() else { return };
-        for collider in broken.colliders.into_iter().flatten() {
-            self.remove_collider(id, Some(collider), false);
-        }
+        self.together(|state| {
+            for collider in broken.colliders.into_iter().flatten() {
+                state.remove_collider(id, Some(collider), false);
+            }
+        });
         // The first group has the body of the thing.
         for body in broken.groups.iter().skip(1).filter_map(|group| group.body) {
             self.remove_loose(body);
@@ -373,7 +459,10 @@ impl State {
                 (Some(entity), at, impulse) => {
                     let Some(at) = at.or_else(|| self.middle(entity)) else { continue };
                     match impulse {
-                        Some(impulse) => self.strike(Blow { entity, piece: None, at, impulse, by: None, who: None }),
+                        Some(impulse) => {
+                            let (by, way) = (Striker::Nobody, Vec3::ZERO);
+                            self.strike(Blow { entity, piece: None, at, impulse, by, way, fastest: FASTEST, who: None });
+                        }
                         None => self.crumble(entity, at),
                     }
                 }
@@ -479,14 +568,19 @@ impl State {
             let handles = broken.groups[0].pieces.iter().filter_map(|piece| broken.colliders[usize::from(*piece)]);
             moved.extend(handles.map(|handle| (handle, at, record.carried)));
         }
-        for (handle, at, carried) in moved {
-            self.note_ground(handle, carried);
-            if let Some(collider) = self.sim.colliders.get_mut(handle) {
-                collider.set_position(at);
-            }
-            self.note_ground(handle, carried);
-            self.sim.refresh(handle);
+        if moved.is_empty() {
+            return;
         }
+        self.together(|state| {
+            for (handle, at, carried) in moved {
+                state.note_ground(handle, carried);
+                if let Some(collider) = state.sim.colliders.get_mut(handle) {
+                    collider.set_position(at);
+                }
+                state.note_ground(handle, carried);
+                state.sim.refresh(handle);
+            }
+        });
     }
 
     /// Looks where each body that moves will be after this step, and what it hits on the way there.
@@ -496,17 +590,14 @@ impl State {
         if !least.is_finite() {
             return blows;
         }
+        self.blows_of_figures(dt, &mut blows);
         let sim = &self.sim;
         let queries = sim.queries(QueryFilter::default().exclude_sensors());
-        let breaks = |handle| {
-            let owner = self.owner(handle)?;
-            let thing = self.breakables.get(&owner)?;
-            thing.fragments().map(|_| (owner, thing.weakest))
-        };
+        let breaks = |handle| self.breaks_at(handle);
         // How fast it is going to be, at its middle.
         let speed = |body: &RigidBody| {
             if body.is_kinematic() {
-                (vec3(body.next_position().translation) - vec3(body.translation())) / dt
+                self.leads(body, dt)
             } else if body.is_dynamic() && !body.is_sleeping() {
                 vec3(body.linvel()) + gravity * body.gravity_scale() * dt
             } else {
@@ -519,6 +610,9 @@ impl State {
         let mut pairs = Vec::new();
         for handle in sim.islands.active_bodies() {
             let Some(body) = sim.bodies.get(handle).filter(|body| body.is_enabled()) else { continue };
+            if body.is_kinematic() && self.record_of(body).is_some_and(|record| record.kind == Kind::Character) {
+                continue;
+            }
             let velocity = speed(body);
             let fast = velocity.length();
             // The other one comes towards it no faster than it goes itself, or that one looks for this one.
@@ -564,12 +658,13 @@ impl State {
                     let give = gives(Some(body), at, way) + gives(target, at, way);
                     let impulse = approach * if give > 0.0 { (1.0 / give).min(1.0e6) } else { HEAVY };
                     let at = at + velocity * cast.time_of_impact;
-                    let on = |whose: Option<(EntityId, f32)>, collider: &Collider, by, striker| {
+                    let on = |whose: Option<(EntityId, f32)>, collider: &Collider, by, striker, way| {
                         let (entity, _) = whose.filter(|(_, weakest)| impulse > *weakest)?;
-                        Some(Blow { entity, piece: piece_of(collider), at, impulse, by, who: self.owner(striker) })
+                        let who = self.owner(striker);
+                        Some(Blow { entity, piece: piece_of(collider), at, impulse, by, way, fastest: approach * AHEAD, who })
                     };
-                    let by = body.is_dynamic().then_some((handle, way));
-                    let mut hits = [on(theirs, hit, by, *own), on(itself, collider, None, other)].into_iter().flatten();
+                    let by = if body.is_dynamic() { Striker::Body(handle) } else { Striker::Nobody };
+                    let mut hits = [on(theirs, hit, by, *own, way), on(itself, collider, Striker::Nobody, other, -way)].into_iter().flatten();
                     let Some(one) = hits.next() else { continue };
                     first = Some((cast.time_of_impact, other, one, hits.next()));
                 }
@@ -591,34 +686,133 @@ impl State {
         blows
     }
 
+    /// The thing that a collider belongs to and the least that it takes to break it.
+    fn breaks_at(&self, handle: ColliderHandle) -> Option<(EntityId, f32)> {
+        let owner = self.owner(handle)?;
+        let thing = self.breakables.get(&owner)?;
+        thing.fragments().map(|_| (owner, thing.weakest))
+    }
+
+    fn record_of(&self, body: &RigidBody) -> Option<&Record> {
+        let slot = (body.user_data as usize).checked_sub(1)?;
+        self.records.get(&self.reading.in_slot(slot)?)
+    }
+
+    /// How fast something goes that a script or its own sweep moves. rapier learns only within the step where it is to be.
+    fn leads(&self, body: &RigidBody, dt: f32) -> Vec3 {
+        let Some(record) = self.record_of(body) else { return Vec3::ZERO };
+        match &record.character {
+            Some(walk) => walk.went,
+            None => (record.place.position - vec3(body.translation())) / dt,
+        }
+    }
+
+    /// Whom a figure runs into, falls on or jumps against. It moves by its own sweep, and rapier knows of no speed and no weight.
+    fn blows_of_figures(&self, dt: f32, blows: &mut Vec<Blow>) {
+        let sim = &self.sim;
+        for (id, record) in self.guided().filter(|(id, record)| record.kind == Kind::Character && !self.lies(*id)) {
+            let (Some(walk), Some(own)) = (&record.character, crate::sync::walks_in(record)) else { continue };
+            let Some(collider) = sim.colliders.get(own).filter(|collider| collider.is_enabled()) else { continue };
+            let led = self.led.iter().rev().find(|(who, _)| *who == id).map(|(_, velocity)| *velocity);
+            // Whoever leans on a wall wants to go on, but has no run-up. So the lesser of the two counts.
+            let (wanted, went) = (led.unwrap_or(walk.component.velocity), walk.went);
+            if !(wanted.length() >= SLOWEST && went.length() >= SLOWEST) {
+                continue;
+            }
+            // It stops so far before a wall, and has never touched one.
+            let gap = walk.component.skin.max(0.0) + TOUCH;
+            let around = collider.compute_aabb();
+            let moved = Aabb::new(around.mins + vector(wanted * dt), around.maxs + vector(wanted * dt));
+            let space = around.merged(&moved).loosened(gap);
+            let queries = sim.queries(QueryFilter::default().exclude_sensors());
+            let position = *collider.position();
+            let mut first: Option<(f32, ColliderHandle, Blow)> = None;
+            for (other, hit) in queries.intersect_aabb_conservative(space) {
+                let Some((entity, weakest)) = self.breaks_at(other) else { continue };
+                // What it carries is a part of it.
+                let is_own = self.records.get(&entity).is_some_and(|record| record.ancestors.contains(&id));
+                if entity == id || is_own || !collider.collision_groups().test(hit.collision_groups()) {
+                    continue;
+                }
+                let target = hit.parent().and_then(|parent| sim.bodies.get(parent));
+                let options = ShapeCastOptions {
+                    max_time_of_impact: dt,
+                    target_distance: gap,
+                    stop_at_penetration: false,
+                    compute_impact_geometry_on_penetration: true,
+                };
+                let still = vector(Vec3::ZERO);
+                let cast = rapier(|| cast_shapes(&position, vector(wanted), collider.shape(), hit.position(), still, hit.shape(), options));
+                let Ok(Some(cast)) = cast else { continue };
+                let way = vec3(position.rotation * cast.normal1);
+                let at = vec3(position * cast.witness1);
+                let goes = |body: &RigidBody| if body.is_dynamic() { vec3(body.velocity_at_point(vector(at))) } else { self.leads(body, dt) };
+                let their = target.map_or(Vec3::ZERO, goes);
+                let approach = wanted.dot(way).min(went.dot(way)) - their.dot(way);
+                let nearer = first.as_ref().is_none_or(|(time, known, _)| {
+                    (cast.time_of_impact, other.into_raw_parts()) < (*time, known.into_raw_parts())
+                });
+                if !nearer || !(approach >= SLOWEST) || !way.is_normalized() {
+                    continue;
+                }
+                let impulse = SOFT * approach / (1.0 / MASS + gives(target, at, way));
+                if impulse <= weakest {
+                    continue;
+                }
+                let (at, by) = (at + wanted * cast.time_of_impact, Striker::Figure(id));
+                let blow = Blow { entity, piece: piece_of(hit), at, impulse, by, way, fastest: approach * AHEAD, who: Some(id) };
+                first = Some((cast.time_of_impact, other, blow));
+            }
+            blows.extend(first.map(|(.., blow)| blow));
+        }
+    }
+
     /// A blow tears the bonds around the place where it lands.
     fn strike(&mut self, blow: Blow) {
-        let Blow { entity, piece, at, impulse, by, who } = blow;
+        let Blow { entity, piece, at, impulse, by, way, fastest, who } = blow;
         if !(impulse > 0.0 && impulse.is_finite() && at.is_finite()) {
             return;
         }
         let load = |distance: f32| impulse / (1.0 + (distance / REACH).powi(2));
         // How much a bond bears grows with its area.
         let Some((spent, loose)) = self.tear(entity, piece, at, impulse, who, |distance, area| (load(distance), area)) else { return };
-        if let Some((body, way)) = by {
-            if let Some(body) = self.sim.bodies.get_mut(body) {
-                body.apply_impulse(vector(way * -spent.min(impulse * SPENT)), true);
+        match by {
+            Striker::Body(body) => {
+                if let Some(body) = self.sim.bodies.get_mut(body) {
+                    body.apply_impulse(vector(way * -spent.min(impulse * SPENT)), true);
+                }
+                return;
             }
-            return;
+            Striker::Figure(id) => self.slow_down(id, way, spent.min(impulse * SPENT) / MASS),
+            Striker::Nobody => {}
         }
-        // Nobody is there who would push the pieces.
+        // Nobody is there who would push the pieces, or only with the little force that figures have for what lies around.
         let mut shares = Vec::new();
         for body in loose {
             let Some(there) = self.sim.bodies.get(body) else { continue };
             let from = vec3(there.center_of_mass()) - at;
-            shares.push((body, from.normalize_or(Vec3::Y), 1.0 / (1.0 + from.length_squared() / (REACH * REACH))));
+            // Away from the blow, and on the whole to where it goes.
+            let away = (from + way * REACH).normalize_or(Vec3::Y);
+            shares.push((body, away, 1.0 / (1.0 + from.length_squared() / (REACH * REACH))));
         }
         let whole: f32 = shares.iter().map(|(.., share)| share).sum();
         for (body, way, share) in shares {
             if let Some(body) = self.sim.bodies.get_mut(body) {
                 let faster = way * (impulse * (1.0 - SPENT) * share / whole / body.mass().max(LIGHTEST));
-                body.set_linvel(vector(faster_by(body, faster)), true);
+                body.set_linvel(vector(faster_by(body, faster, fastest)), true);
             }
+        }
+    }
+
+    /// Takes metres a second from a figure that has run into something and goes on through it.
+    fn slow_down(&mut self, id: EntityId, way: Vec3, by: f32) {
+        // It never goes back for that.
+        let slower = |velocity: Vec3| velocity - way * by.min(velocity.dot(way).max(0.0));
+        for (_, velocity) in self.led.iter_mut().filter(|(who, _)| *who == id) {
+            *velocity = slower(*velocity);
+        }
+        if let Some(walk) = self.records.get_mut(&id).and_then(|record| record.character.as_mut()) {
+            walk.component.velocity = slower(walk.component.velocity);
         }
     }
 
@@ -674,7 +868,7 @@ impl State {
             let Some(body) = self.sim.bodies.get_mut(body).filter(|_| far < radius) else { continue };
             let away = (vec3(body.center_of_mass()) - at).normalize_or(Vec3::Y);
             let faster = away * (impulse * fall(far, radius) * area / body.mass().max(LIGHTEST));
-            body.set_linvel(vector(faster_by(body, faster)), true);
+            body.set_linvel(vector(faster_by(body, faster, FASTEST)), true);
         }
     }
 
@@ -743,7 +937,8 @@ impl State {
             if !any {
                 return None;
             }
-            let (loose, count) = self.let_loose(id, &mut thing, kind, fragments, &known, group, &freed)?;
+            let let_loose = |state: &mut Self| state.let_loose(id, &mut thing, kind, fragments, &known, group, &freed);
+            let (loose, count) = self.together(let_loose)?;
             self.breaks.push(Break3D { entity: id, point: at, impulse, pieces: count, size, by });
             Some((spent, loose))
         })();
@@ -807,6 +1002,8 @@ impl State {
                 hangs: kind == Kind::Static && !held.contains(&true) && freed.len() < shapes.len(),
                 held: held.into_iter().enumerate().map(|(piece, held)| held && !freed.contains(&(piece as u16))).collect(),
                 groups: vec![Group { body: own, pieces: every_piece(fragments), ..Default::default() }],
+                // Set below, where it is known how heavy it is.
+                fills: 1.0,
             });
         }
         if let Some(broken) = &mut thing.broken {
@@ -833,7 +1030,8 @@ impl State {
             Some(mass) => mass.max(1e-3) / whole_volume.max(1e-9),
             None => thing.setup.density * (1.0 - rigid.hollow.clamp(0.0, 1.0)),
         });
-        if let Some(fresh) = fresh {
+        if let Some(mut fresh) = fresh {
+            fresh.fills = (density / thing.setup.density).clamp(0.0, 1.0);
             thing.broken = Some(fresh);
             self.hide(id);
         }
@@ -916,7 +1114,8 @@ impl State {
                 body.set_angvel(vector(before.map_or(Vec3::ZERO, |(_, spin, _)| spin)), true);
             }
             loose.push(body);
-            broken.groups.push(Group { body: Some(body), pieces: part, ..Default::default() });
+            let half = half_of(fragments, &part, broken.scale);
+            broken.groups.push(Group { body: Some(body), pieces: part, half, ..Default::default() });
         }
         kept.sort_unstable();
         for piece in &kept {
@@ -925,14 +1124,18 @@ impl State {
                 *collider = make(self, *piece, old);
             }
         }
-        broken.groups[group].pieces = kept;
-        broken.groups[group].calm = 0.0;
+        let left = &mut broken.groups[group];
+        (left.half, left.calm) = (half_of(fragments, &kept, broken.scale), 0.0);
+        left.pieces = kept;
         if let (Some(old), Some((..))) = (old, before)
             && let Some(body) = self.sim.bodies.get_mut(old)
         {
             if group == 0 {
                 body.set_additional_mass(0.0, true);
             }
+            // What the water did to all of it would throw the rest into the air.
+            body.reset_forces(true);
+            body.reset_torques(true);
             body.recompute_mass_properties_from_colliders(&self.sim.colliders);
             // Its middle is somewhere else now, and that goes as fast as it did.
             let middle = vec3(body.center_of_mass());

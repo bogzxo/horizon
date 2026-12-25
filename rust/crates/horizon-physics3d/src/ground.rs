@@ -27,12 +27,14 @@ pub struct GroundLog {
     since: u64,
     last: u64,
     boxes: VecDeque<(u64, Vec3, Vec3)>,
+    /// Everything that changes at once is one box, from [`together`](State::together) on.
+    all: Option<(Vec3, Vec3)>,
 }
 
 impl Default for GroundLog {
     fn default() -> Self {
         let now = next();
-        Self { since: now, last: now, boxes: VecDeque::new() }
+        Self { since: now, last: now, boxes: VecDeque::new(), all: None }
     }
 }
 
@@ -47,14 +49,41 @@ impl State {
             return;
         }
         let around = collider.compute_aabb();
-        let log = &mut self.ground;
+        let (low, high) = (vec3(around.mins), vec3(around.maxs));
+        match &mut self.ground.all {
+            Some((least, most)) => (*least, *most) = (least.min(low), most.max(high)),
+            None => self.ground.note(low, high),
+        }
+    }
+
+    /// Runs `change`, which may note many colliders of one thing, and notes them as one box. A wall that falls apart would
+    /// make everything else forgotten otherwise.
+    pub fn together<T>(&mut self, change: impl FnOnce(&mut Self) -> T) -> T {
+        let is_outer = self.ground.all.is_none();
+        if is_outer {
+            self.ground.all = Some((Vec3::INFINITY, Vec3::NEG_INFINITY));
+        }
+        let out = change(self);
+        if is_outer
+            && let Some((low, high)) = self.ground.all.take()
+            && low.cmple(high).all()
+        {
+            self.ground.note(low, high);
+        }
+        out
+    }
+}
+
+impl GroundLog {
+    fn note(&mut self, low: Vec3, high: Vec3) {
+        let log = self;
         log.last = next();
         if log.boxes.len() == REMEMBERED
             && let Some((gone, ..)) = log.boxes.pop_front()
         {
             log.since = gone;
         }
-        log.boxes.push_back((log.last, vec3(around.mins), vec3(around.maxs)));
+        log.boxes.push_back((log.last, low, high));
     }
 }
 

@@ -4,9 +4,10 @@ use super::*;
 use crate::assets2d::standard_snapshot_codecs;
 use crate::assets3d::Whole;
 use crate::assets3d::pieces::broken_up;
-use crate::nature::MadeOf;
+use crate::nature::{Happenings, MadeOf, Weather, What};
 use crate::physics3d::{Collider3D, ColliderShape3D, Physics3D, RigidBody3D};
 use crate::render3d::nanite::mesh3d::rig::Rig;
+use crate::render3d::particles::Look;
 
 const DT: f32 = 1.0 / 60.0;
 
@@ -254,4 +255,105 @@ fn somebody_can_look_at_the_pieces_without_a_game() {
     Pieces3D::look_at(&mut stage.world, None);
     provide(&mut stage.world);
     assert!(stage.world.resources.get::<Physics3D>().is_some(), "a game cuts all of them");
+}
+
+/// What the rain does to a wall it does to its pieces, and to the faces of the cracks as well.
+#[test]
+fn pieces_soak_up_the_rain_as_the_wall_did() {
+    for made_of in [MadeOf::Brick, MadeOf::Glass] {
+        let (mut stage, wall, _) = yard(made_of);
+        tick(&mut stage.world);
+        let soaks = |frame: &WorldFrame3D, slots: usize| {
+            let first = shown(frame, wall)[0].material_base as usize;
+            let of = |slot: usize| frame.materials[frame.instance_materials[first + slot] as usize].flags >> MATERIAL_SOAKS_SHIFT;
+            (0..slots).map(of).collect::<Vec<_>>()
+        };
+        let whole = soaks(&stage.frame(), 1)[0];
+        assert_eq!(whole, 1 + (made_of.facts().soaks * 254.0 + 0.5) as u32);
+        stage.world.resources.get_mut::<Physics3D>().unwrap().shatter(wall, None, None);
+        tick(&mut stage.world);
+        stage.frame();
+        assert_eq!(soaks(&stage.frame(), 2), [whole; 2], "{made_of:?}");
+    }
+}
+
+/// Rain binds the dust, and what breaks under water raises none.
+#[test]
+fn there_is_less_dust_in_the_rain_and_none_in_the_water() {
+    let dust = |rain: f32, lake: bool| {
+        let (mut stage, wall, _) = yard(MadeOf::Stone);
+        let sky = place(&mut stage.world, Vec3::ZERO);
+        stage.world.add(sky, Weather { rain, ..Default::default() });
+        if lake {
+            let water = place(&mut stage.world, Vec3::Y * 4.0);
+            stage.world.add(water, Water3D { size: Vec3::new(20.0, 4.0, 20.0), ..Default::default() });
+        }
+        for _ in 0..3 {
+            tick(&mut stage.world);
+            stage.frame();
+        }
+        stage.world.resources.get_mut::<Physics3D>().unwrap().shatter(wall, None, None);
+        tick(&mut stage.world);
+        let frame = stage.frame();
+        let smoke = frame.emitters.iter().filter(|emitter| emitter.look == Look::Smoke);
+        smoke.map(|emitter| emitter.start_color[3]).fold(0.0, f32::max)
+    };
+    let (clear, rain, lake) = (dust(0.0, false), dust(1.0, false), dust(0.0, true));
+    assert!(clear > 0.0 && lake == 0.0, "{clear} {lake}");
+    // Three ticks of rain wet it only a little.
+    assert!(rain < clear && rain > 0.0, "{rain} {clear}");
+}
+
+/// A pier over a pond in a storm. The ball breaks it, the boards fall into the water, and the wind takes them along.
+fn pier() -> (Stage, EntityId) {
+    let mut stage = Stage::new();
+    let world = &mut stage.world;
+    let ground = place(world, Vec3::Y * -4.5);
+    world.add(ground, PrototypeBlock3D { size: Vec3::new(60.0, 1.0, 60.0), ..Default::default() });
+    let pond = place(world, Vec3::ZERO);
+    world.add(pond, Water3D { size: Vec3::new(40.0, 4.0, 40.0), waves: 1.0, ..Default::default() });
+    let sky = place(world, Vec3::ZERO);
+    world.add(sky, Weather { wind: 0.7, rain: 0.8, clouds: 1.0, ..Default::default() });
+    let pier = place(world, Vec3::Y * 0.8);
+    world.add(pier, PrototypeBlock3D { size: Vec3::new(8.0, 0.12, 2.0), made_of: MadeOf::Wood, ..Default::default() });
+    world.add(pier, Breakable3D { pieces: 40, ..Default::default() });
+    let ball = place(world, Vec3::new(0.5, 5.0, 0.0));
+    world.add(ball, RigidBody3D { mass: Some(200.0), ..Default::default() });
+    world.add(ball, Collider3D { shape: ColliderShape3D::Sphere, radius: 0.3, made_of: MadeOf::Stone, ..Default::default() });
+    (stage, pier)
+}
+
+#[test]
+fn a_pier_that_breaks_in_a_storm_goes_the_same_way_every_time() {
+    let codecs = standard_snapshot_codecs(None).unwrap();
+    let (mut stage, pier) = pier();
+    tick(&mut stage.world);
+    let calm = stage.world.snapshot(&codecs).unwrap();
+    let mut seen = 0;
+    let mut told = vec![];
+    for _ in 0..90 {
+        tick(&mut stage.world);
+        let all = stage.world.resources.get::<Happenings>().expect("the pond listens");
+        told.extend(all.since(&mut seen).map(|one| one.what));
+    }
+    assert!(is_broken(&stage, pier));
+    assert!(told.contains(&What::Break) && told.contains(&What::Splash));
+    let middle = stage.world.snapshot(&codecs).unwrap();
+    for _ in 0..240 {
+        tick(&mut stage.world);
+    }
+    let end = stage.world.snapshot(&codecs).unwrap();
+
+    stage.world.restore(&middle, &codecs).unwrap();
+    for _ in 0..240 {
+        tick(&mut stage.world);
+    }
+    assert!(stage.world.snapshot(&codecs).unwrap() == end, "after going back it went another way");
+    // From the start, and this time somebody looks.
+    stage.world.restore(&calm, &codecs).unwrap();
+    for step in 0..330 {
+        tick(&mut stage.world);
+        (0..step % 3).for_each(|part| drop(stage.frame_at(part as f32 * 0.4)));
+    }
+    assert!(stage.world.snapshot(&codecs).unwrap() == end, "it goes another way when somebody looks");
 }

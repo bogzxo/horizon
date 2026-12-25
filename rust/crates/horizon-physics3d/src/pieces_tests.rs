@@ -36,20 +36,9 @@ impl Yard {
 
     /// A box that breaks, with its middle at `position`.
     fn breakable(&mut self, position: Vec3, size: Vec3, scale: Vec3, pieces: u32, pattern: Pattern) -> EntityId {
-        let mesh = BlockSpec { shape: BlockShape::Box, size }.mesh();
-        let cut = cut(&mesh, &Cutting { pieces, seed: 7, pattern, scale }).expect("a box can be cut");
-        let pieces = cut.pieces.iter().map(|piece| Fragment3D {
-            points: piece.hull.points.clone(),
-            triangles: piece.hull.triangles.clone(),
-            middle: piece.middle,
-            volume: piece.volume,
-            length: piece.length,
-        });
-        let bonds = cut.bonds.iter().map(|bond| Bond3D { pieces: bond.pieces, area: bond.area, middle: bond.middle });
-        let shape = Fragments3D { pieces: pieces.collect(), bonds: bonds.collect(), scale };
         self.keys += 1;
         let key = ShapeKey([self.keys; 32]);
-        self.physics.shapes_mut().insert(key, ShapeData::Fragments(shape));
+        self.physics.shapes_mut().insert(key, cut_box(size, scale, pieces, pattern));
         let id = self.put("breakable", position, scale);
         self.world.add(id, Collider3D { size, ..Default::default() });
         self.physics.set_breakable(id, &stone(key));
@@ -109,6 +98,21 @@ impl Yard {
     fn awake(&self) -> usize {
         self.physics.state().sim.bodies.iter().filter(|(_, body)| body.is_dynamic() && !body.is_sleeping()).count()
     }
+}
+
+/// What a box breaks into.
+pub fn cut_box(size: Vec3, scale: Vec3, pieces: u32, pattern: Pattern) -> ShapeData {
+    let mesh = BlockSpec { shape: BlockShape::Box, size }.mesh();
+    let cut = cut(&mesh, &Cutting { pieces, seed: 7, pattern, scale }).expect("a box can be cut");
+    let pieces = cut.pieces.iter().map(|piece| Fragment3D {
+        points: piece.hull.points.clone(),
+        triangles: piece.hull.triangles.clone(),
+        middle: piece.middle,
+        volume: piece.volume,
+        length: piece.length,
+    });
+    let bonds = cut.bonds.iter().map(|bond| Bond3D { pieces: bond.pieces, area: bond.area, middle: bond.middle });
+    ShapeData::Fragments(Fragments3D { pieces: pieces.collect(), bonds: bonds.collect(), scale })
 }
 
 fn stone(pieces: ShapeKey) -> Breakable3DSetup {
