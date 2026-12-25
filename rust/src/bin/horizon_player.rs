@@ -50,7 +50,9 @@ use game::entry_scene_from_manifest;
 use hidl_compiler::packages::Code;
 use game::{Files, Game, Player, Progress};
 
-const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--pack FILE.hpak] [--bridge ENDPOINT] [--headless-ticks N] [--verify-replay N] [--repeat FILE [--sums-every N] [--keep-state TICK]] [--code machine|interpreted] [--history TIME] [--history-memory MB] [--states true|false] [--wait-for-debugger] [--dap] [--emit-hni FILE] [--emit-shaders FILE]\n  The project says the first four of these in its blocks run and build. What is written here counts more.\n  --code          interpreted reads the scripts step by step and makes no machine code at all, which is\n                  many times slower for whatever calculates\n  --history       how far an editor or a debugger can go back, such as 30s. A project that nobody looks into\n                  keeps none unless it is given a time here, and 0s is none in any case\n  --history-memory  the most memory it may take. The oldest goes first\n  --states        whether an editor can keep states of the game and load them again\n  --wait-for-debugger  with --bridge, let no tick begin before a debugger said where to stop, for up to 10 s\n  --dap           speak the Debug Adapter Protocol on standard input and output, and wait for that debugger\n  --repeat        with --headless-ticks, let a made-up player play. The first run writes FILE,\n                  and the next one says whether it goes the same way\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni\n  --emit-shaders  write the shaders that DX12 compiled on this computer in the last days and exit;\n                  as shaders.dxil beside a program they make its first start seconds shorter";
+const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--from ENTITY] [--pack FILE.hpak] [--bridge ENDPOINT] [--headless-ticks N] [--verify-replay N] [--repeat FILE [--sums-every N] [--keep-state TICK]] [--code machine|interpreted] [--history TIME] [--history-memory MB] [--states true|false] [--wait-for-debugger] [--dap] [--emit-hni FILE] [--emit-shaders FILE]\n  The project says the first four of these in its blocks run and build. What is written here counts more.\n  --from          let the entity tagged player begin where this one of the scene stands, such as StartNorth
+                  or Yard.StartNorth
+  --code          interpreted reads the scripts step by step and makes no machine code at all, which is\n                  many times slower for whatever calculates\n  --history       how far an editor or a debugger can go back, such as 30s. A project that nobody looks into\n                  keeps none unless it is given a time here, and 0s is none in any case\n  --history-memory  the most memory it may take. The oldest goes first\n  --states        whether an editor can keep states of the game and load them again\n  --wait-for-debugger  with --bridge, let no tick begin before a debugger said where to stop, for up to 10 s\n  --dap           speak the Debug Adapter Protocol on standard input and output, and wait for that debugger\n  --repeat        with --headless-ticks, let a made-up player play. The first run writes FILE,\n                  and the next one says whether it goes the same way\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni\n  --emit-shaders  write the shaders that DX12 compiled on this computer in the last days and exit;\n                  as shaders.dxil beside a program they make its first start seconds shorter";
 
 #[derive(Clone)]
 struct Options {
@@ -58,6 +60,9 @@ struct Options {
     pack: Option<PathBuf>,
     scene: Option<String>,
     bridge: Option<String>,
+    /// The entity whoever plays begins at.
+    #[cfg(feature = "scripting")]
+    from: Option<String>,
     headless_ticks: Option<u32>,
     verify_replay: Option<u32>,
     // Of these four, what isn't given is as the project says.
@@ -99,6 +104,8 @@ fn options() -> Result<Option<Options>, String> {
     let mut pack = None;
     let mut scene = None;
     let mut bridge = None;
+    #[cfg(feature = "scripting")]
+    let mut from = None;
     let mut headless_ticks = None;
     let mut verify_replay = None;
     #[cfg(feature = "scripting")]
@@ -157,6 +164,8 @@ fn options() -> Result<Option<Options>, String> {
         match key {
             "--scene" => scene = Some(value),
             "--bridge" => bridge = Some(value),
+            #[cfg(feature = "scripting")]
+            "--from" => from = Some(value),
             "--headless-ticks" => {
                 headless_ticks = Some(value.parse().map_err(|_| "invalid headless tick count")?)
             }
@@ -220,6 +229,8 @@ fn options() -> Result<Option<Options>, String> {
         pack,
         scene,
         bridge,
+        #[cfg(feature = "scripting")]
+        from,
         headless_ticks,
         verify_replay,
         #[cfg(feature = "scripting")]
@@ -1052,6 +1063,10 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
     #[cfg(feature = "scripting")]
     let files = Files { image: files.image.filter(|_| !interpreted), ..files };
     let mut read = Game::read(files)?;
+    #[cfg(feature = "scripting")]
+    {
+        read.from = options.from.clone();
+    }
     #[cfg(feature = "scripting")]
     if let Some(repeat) = &repeat {
         let mut player = repeat::Inputs::new(repeat.seed(), &read.actions, read.is_3d);

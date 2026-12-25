@@ -2,6 +2,7 @@
 //! declarations bound to the entities of `.scene.hor` / `.prefab.hor` documents, ticked
 //! deterministically, hot-reloadable, and rewindable together with the world.
 
+mod begin_from;
 mod binding;
 mod convert;
 mod digest;
@@ -18,6 +19,7 @@ mod replay;
 mod ring;
 mod view3d;
 
+pub use begin_from::begin_from;
 pub use binding::{ScriptBinding, register_script_types};
 pub(crate) use binding::register_snapshot_codecs;
 pub use host::{

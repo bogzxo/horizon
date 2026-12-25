@@ -92,7 +92,9 @@ mod touched;
 pub(super) use touched::Shelter;
 use touched::{Above, Changes, Touched};
 mod names;
+mod kinds;
 use names::Names;
+use kinds::Kinds;
 #[cfg(feature = "nanite")]
 mod weather;
 #[cfg(feature = "nanite")]
@@ -730,6 +732,7 @@ pub struct GameplayHost {
     above: Above,
     changes: Changes,
     names: Names,
+    kinds: Kinds,
     /// See [`Self::look_at_everything`].
     everything: bool,
     /// Whether entities came or went since the layouts were last shown.
@@ -1496,6 +1499,7 @@ impl GameplayHost {
             above: Above::default(),
             changes: Changes::default(),
             names: Names::default(),
+            kinds: Kinds::default(),
             everything: false,
             other_entities: true,
             sounds,
@@ -1565,9 +1569,11 @@ impl GameplayHost {
         close(heap, table, "prefabs")?;
         close(heap, scenes, "scenes")?;
         heap.set_field(anchor, "prefabs", Value::Object(table))?;
-        // The tag index is a real map whatever its declared element type compiles to.
-        let by_tag = heap.alloc_map()?;
-        heap.set_field(world_view, "by_tag", Value::Map(by_tag))?;
+        // The indices are real maps whatever their declared element types compile to.
+        for index in ["by_tag", "by_kind"] {
+            let map = heap.alloc_map()?;
+            heap.set_field(world_view, index, Value::Map(map))?;
+        }
         let scene = heap.alloc_object()?;
         close(heap, scene, "scene")?;
         heap.set_field(anchor, "scene", Value::Object(scene))?;
@@ -2393,7 +2399,8 @@ impl GameplayHost {
             Value::Object(object) => Some(object.to_bits()),
             _ => None,
         });
-        self.names.show(heap, &self.state.views, scene, by_tag, scripts)
+        self.names.show(heap, &self.state.views, scene, by_tag, scripts)?;
+        self.show_kinds()
     }
 
     /// Brings the `nodes` of those instances up to date below whose entity something came, went or was renamed.
@@ -3291,6 +3298,8 @@ impl GameplayHost {
         for (id, fields) in given {
             self.take_given(id, &fields);
         }
+        // The components first, so that every `on ready` finds all of them.
+        pending.sort_by_key(|(_, name, ..)| self.catalog.behaviours.iter().any(|behaviour| behaviour.name == *name));
         let pending = pending.into_iter().map(|(entity, name, authored, _)| (entity, name, authored));
         self.bind_all(world, pending.collect())
     }
@@ -3377,6 +3386,10 @@ impl GameplayHost {
             .get::<ComponentNames>(entity)
             .and_then(|names| names.name_of(type_name).map(str::to_owned))
             .unwrap_or_else(|| crate::assets2d::snake(type_name));
+        if self.catalog.behaviours.iter().any(|behaviour| behaviour.name == type_name) {
+            let shown = self.show_kinds();
+            self.trap(shown, "host", None)?;
+        }
         self.state.next_instance += 1;
         let id = self.state.next_instance;
         if let Some(binding) = world
@@ -3418,6 +3431,9 @@ impl GameplayHost {
         })();
         self.trap(set, "host", Some(&instance))?;
         let entity = instance.entity;
+        if instance.kind == Kind::Component {
+            self.kinds.changed(&instance.type_name);
+        }
         self.state.instances.push(instance);
         let index = self.state.instances.len() - 1;
         if self.state.instances[index].kind == Kind::Behaviour {
@@ -3456,6 +3472,12 @@ impl GameplayHost {
             let mutable = heap.alloc_object()?;
             for (k, v) in fields {
                 heap.set_field(mutable, &k, v)?;
+            }
+            // `world.all(SpawnPoint)` gives components alone, and most scripts want to know where one is.
+            if heap.object(mutable)?.get("entity").is_none()
+                && let Some(view) = self.state.views.get(&instance.entity)
+            {
+                heap.set_field(mutable, "entity", Value::Object(view.handle))?;
             }
             close(heap, mutable, "")?;
             Ok(Value::Object(mutable))
@@ -4367,7 +4389,14 @@ impl GameplayHost {
             let _ = heap.remove_field(anchor, &format!("i{id}"));
             let _ = heap.remove_field(anchor, &format!("n{id}"));
         }
-        self.state.instances.retain(|i| !ids.contains(&i.id));
+        let kinds = &mut self.kinds;
+        self.state.instances.retain(|instance| {
+            let stays = !ids.contains(&instance.id);
+            if !stays && instance.kind == Kind::Component {
+                kinds.changed(&instance.type_name);
+            }
+            stays
+        });
         Ok(())
     }
 

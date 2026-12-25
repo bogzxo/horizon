@@ -130,6 +130,7 @@ impl GameplayHost {
         self.touched.forget();
         self.changes.seen = SeenChanges::default();
         self.names.forget_what_is_shown();
+        self.kinds.forget_what_is_shown();
         for view in self.state.views.all_mut() {
             view.known = None;
             view.seen.iter_mut().for_each(Seen::forget);
@@ -194,6 +195,7 @@ impl GameplayHost {
     #[cfg(debug_assertions)]
     pub(super) fn nothing_is_stale(&mut self, world: &World) {
         self.names_are_right(world);
+        self.kinds_are_right();
         for id in &self.state.order {
             let (Some(entity), Some(view)) = (world.entity(*id), self.state.views.get(id)) else { continue };
             let name = &entity.name;

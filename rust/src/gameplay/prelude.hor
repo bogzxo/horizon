@@ -112,8 +112,11 @@ class InputFrame { public:
 class WorldView { public:
     var by_tag: map<text,
     dynamic> = {};
+    var by_kind: map<text,
+    dynamic> = {};
     var count = 0;
     func query(tag: text): dynamic => this.by_tag[tag] ?? [];
+    func all(kind: text): dynamic => this.by_kind[kind] ?? [];
 }
 class BodyView { public:
     var velocity: dynamic = vec2(0.0, 0.0);
