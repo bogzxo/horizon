@@ -47,6 +47,96 @@ pub enum ShapeData {
     Mesh { positions: Arc<[[f32; 3]]>, indices: Arc<[[u32; 3]]> },
     /// What a prototype block is made of.
     Pieces(Vec<ShapePiece>),
+    /// What something breaks into.
+    Fragments(Fragments3D),
+}
+
+/// A piece of something that breaks, in the space of the whole.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Fragment3D {
+    /// The corners of a closed convex body that touches no other piece.
+    pub points: Vec<Vec3>,
+    /// Counter-clockwise from outside.
+    pub triangles: Vec<[u32; 3]>,
+    /// The middle of its volume.
+    pub middle: Vec3,
+    /// Cubic metres.
+    pub volume: f32,
+    /// Metres across, where it is longest.
+    pub length: f32,
+}
+
+/// Where two pieces hold on to each other.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Bond3D {
+    pub pieces: [u16; 2],
+    /// Square metres in which they touch.
+    pub area: f32,
+    /// The middle of that.
+    pub middle: Vec3,
+}
+
+/// All pieces of something that breaks. Volumes, areas and lengths are those in the world for something that is scaled as much
+/// as `scale`.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Fragments3D {
+    pub pieces: Vec<Fragment3D>,
+    pub bonds: Vec<Bond3D>,
+    pub scale: Vec3,
+}
+
+impl Fragments3D {
+    /// For the file of a cooked mesh.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        // Numbers and lists of them always can be written.
+        bincode::serialize(self).unwrap_or_default()
+    }
+
+    /// `None` for bytes that somebody else has written.
+    pub fn from_bytes(bytes: &[u8]) -> Option<Self> {
+        use bincode::Options;
+        // Without a limit a damaged length would ask for more memory than there is.
+        let options = bincode::DefaultOptions::new().with_fixint_encoding().with_limit(bytes.len() as u64);
+        options.deserialize(bytes).ok().filter(Self::is_sound)
+    }
+
+    /// By how much volumes are larger at another scale.
+    pub(crate) fn growth(&self, scale: Vec3) -> f32 {
+        let was = self.scale.abs().element_product();
+        if was > 0.0 { scale.abs().element_product() / was } else { 0.0 }
+    }
+
+    /// Whether every number in it can be used.
+    pub(crate) fn is_sound(&self) -> bool {
+        let count = self.pieces.len();
+        let whole = |piece: &Fragment3D| {
+            let corners = piece.points.len();
+            piece.points.iter().all(|point| point.is_finite())
+                && piece.triangles.iter().flatten().all(|corner| (*corner as usize) < corners)
+                && piece.middle.is_finite()
+                && piece.volume.is_finite()
+                && piece.length.is_finite()
+        };
+        (2..=usize::from(u16::MAX)).contains(&count)
+            && self.pieces.iter().all(whole)
+            && self.bonds.iter().all(|bond| {
+                bond.pieces.iter().all(|piece| usize::from(*piece) < count) && bond.middle.is_finite() && bond.area >= 0.0
+            })
+    }
+}
+
+impl Fragment3D {
+    fn shape(&self, scale: Vec3) -> Option<SharedShape> {
+        let points: Vec<_> = self.points.iter().map(|point| vector(*point * scale)).collect();
+        if points.len() < 4 {
+            return None;
+        }
+        // Seen in a mirror, every side is turned the other way.
+        let mirrored = scale.element_product() < 0.0;
+        let sides: Vec<_> = self.triangles.iter().map(|&[a, b, c]| if mirrored { [a, c, b] } else { [a, b, c] }).collect();
+        let known = ConvexPolyhedron::from_convex_mesh(points.clone(), &sides);
+        known.or_else(|| ConvexPolyhedron::from_convex_hull(&points)).map(SharedShape::new)
+    }
 }
 
 /// Every static shape a world may use. It is filled from cooked meshes and blocks, never from a snapshot.
@@ -72,7 +162,12 @@ struct WorkedOut {
     hull: OnceLock<Option<ConvexPolyhedron>>,
     /// Those of [`SharedData::work_out`] until somebody takes them, by scale and whether it is the hull.
     ahead: Mutex<Vec<(Vec3, bool, Option<SharedShape>)>>,
+    /// The pieces of something that breaks, by scale, the last ones at the end.
+    pieces: Mutex<Vec<(Vec3, Arc<[Option<SharedShape>]>)>>,
 }
+
+/// Things that break are of few sizes at a time.
+const SIZES: usize = 8;
 
 impl std::fmt::Debug for WorkedOut {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -89,12 +184,39 @@ impl SharedData {
     /// Works out the triangles, or with `true` the hull, at each of these scales. The first world that asks for one of them
     /// has it at once.
     pub fn work_out(&self, wanted: &[(Vec3, bool)]) {
+        if let ShapeData::Fragments(_) = &*self.data {
+            wanted.iter().for_each(|(scale, _)| _ = self.pieces(*scale));
+            return;
+        }
         for (scale, hull) in wanted {
             if self.ahead().iter().any(|(of, is_hull, _)| of == scale && is_hull == hull) {
                 continue;
             }
             let shape = self.triangles(*scale, *hull);
             self.ahead().push((*scale, *hull, shape));
+        }
+    }
+
+    /// The shapes of all pieces at a scale. `None` stands for one that is too thin for physics, and none are there for
+    /// another kind of shape.
+    pub(crate) fn pieces(&self, scale: Vec3) -> Arc<[Option<SharedShape>]> {
+        let ShapeData::Fragments(fragments) = &*self.data else { return Arc::default() };
+        let mut known = self.worked_out.pieces.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, shapes)) = known.iter().find(|(of, _)| *of == scale) {
+            return shapes.clone();
+        }
+        let shapes: Arc<[_]> = fragments.pieces.iter().map(|piece| piece.shape(scale)).collect();
+        if known.len() == SIZES {
+            known.remove(0);
+        }
+        known.push((scale, shapes.clone()));
+        shapes
+    }
+
+    pub(crate) fn fragments(&self) -> Option<&Fragments3D> {
+        match &*self.data {
+            ShapeData::Fragments(fragments) => Some(fragments),
+            _ => None,
         }
     }
 
@@ -161,6 +283,9 @@ impl ShapeRegistry {
     pub fn get(&self, key: ShapeKey) -> Option<&Arc<ShapeData>> {
         self.shapes.get(&key).map(|shape| &shape.data)
     }
+    pub(crate) fn shared(&self, key: ShapeKey) -> Option<&SharedData> {
+        self.shapes.get(&key)
+    }
     pub fn remove(&mut self, key: ShapeKey) -> bool {
         let was = self.shapes.remove(&key).is_some();
         if was {
@@ -188,7 +313,7 @@ impl ShapeRegistry {
 }
 
 /// Which registered shape a collider has, in a snapshot and in the cache of built shapes.
-#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Built {
     pub key: ShapeKey,
     pub scale: Vec3,
@@ -196,9 +321,11 @@ pub(crate) struct Built {
     pub hull: bool,
     /// Whether it goes along with a body or a character, and so moves in every tick.
     pub carried: bool,
+    /// One piece of something that breaks.
+    pub piece: Option<u16>,
 }
 
-pub(crate) type Order = (ShapeKey, [u32; 3], [bool; 2]);
+pub(crate) type Order = (ShapeKey, [u32; 3], [bool; 2], Option<u16>);
 
 /// From this many corners on, a hull that is carried gets a list around it.
 const MANY: usize = 32;
@@ -206,7 +333,7 @@ const MANY: usize = 32;
 impl Built {
     /// The same with a total order.
     pub fn order(&self) -> Order {
-        (self.key, self.scale.to_array().map(f32::to_bits), [self.hull, self.carried])
+        (self.key, self.scale.to_array().map(f32::to_bits), [self.hull, self.carried], self.piece)
     }
 
     /// `None` when the registry lacks the shape or it has no volume and no triangles.
@@ -228,6 +355,9 @@ impl Built {
                     }
                     _ => Some(SharedShape::compound(parts)),
                 }
+            }
+            (ShapeData::Fragments(_), _) => {
+                shape.pieces(self.scale).get(usize::from(self.piece?)).cloned().flatten()
             }
             (ShapeData::Pieces(pieces), true) => hull(pieces.iter().flat_map(corners).map(|p| p * self.scale)),
         }
@@ -301,7 +431,7 @@ mod tests {
         registry.insert_shared(ShapeKey([9; 32]), shape.clone());
         for (left, (scale, hull)) in wanted.into_iter().enumerate().map(|(at, wanted)| (2 - at, wanted)) {
             for carried in [false, true] {
-                let built = Built { key: ShapeKey([9; 32]), scale, hull, carried }.build(&registry).unwrap();
+                let built = Built { key: ShapeKey([9; 32]), scale, hull, carried, piece: None }.build(&registry).unwrap();
                 assert!((built.compute_local_aabb().maxs.x - scale.x).abs() < 0.05, "{scale}");
                 assert_eq!(built.as_trimesh().is_none(), hull);
                 assert_eq!(shape.ahead().len(), left);
@@ -324,7 +454,7 @@ mod tests {
         let beside = registry.clone();
         for scale in [Vec3::ONE, Vec3::splat(2.5), Vec3::splat(0.31), Vec3::new(1.0, 3.0, 0.5), Vec3::new(-1.0, 1.0, 1.0)] {
             let points: Vec<_> = positions.iter().map(|p| vector(Vec3::from_array(*p) * scale)).collect();
-            let built = |hull| Built { key, scale, hull, carried: false }.build(&registry).unwrap();
+            let built = |hull| Built { key, scale, hull, ..Default::default() }.build(&registry).unwrap();
             let own = [
                 SharedShape::trimesh_with_flags(points.clone(), indices.to_vec(), TriMeshFlags::FIX_INTERNAL_EDGES).unwrap(),
                 SharedShape::convex_hull(&points).unwrap(),

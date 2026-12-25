@@ -29,7 +29,7 @@ use crate::{Contact3D, ContactPhase3D};
 
 /// The format's name and version, the number of the world, and a checksum of all the rest.
 const HEADER: usize = 24;
-const MAGIC: [u8; 8] = *b"HZPHY3D\x08";
+const MAGIC: [u8; 8] = *b"HZPHY3D\x09";
 
 type Push = (EntityId, Vec3, Option<Vec3>);
 type Change = (bool, EntityId, EntityId, bool, Vec3, Vec3);
@@ -49,6 +49,8 @@ struct Out<'a> {
     pushes: &'a [Push],
     counts: &'a BTreeMap<Pair, u32>,
     ragdolls: &'a BTreeMap<EntityId, crate::ragdoll::Ragdoll>,
+    breakables: &'a BTreeMap<EntityId, crate::pieces::Breakable>,
+    strikes: &'a [crate::pieces::Strike],
     changes: Vec<Change>,
     told: u32,
     syncs: u32,
@@ -72,6 +74,8 @@ struct In {
     pushes: Vec<Push>,
     counts: BTreeMap<Pair, u32>,
     ragdolls: BTreeMap<EntityId, crate::ragdoll::Ragdoll>,
+    breakables: BTreeMap<EntityId, crate::pieces::Breakable>,
+    strikes: Vec<crate::pieces::Strike>,
     changes: Vec<Change>,
     told: u32,
     syncs: u32,
@@ -91,7 +95,9 @@ pub fn encode(state: &State, gravity: Vec3, out: &mut Vec<u8>) {
         .records
         .values()
         .flat_map(|r| &r.colliders)
-        .filter_map(|c| Some((c.handle?.into_raw_parts(), c.built?)))
+        .filter_map(|c| Some((c.handle?, c.built?)))
+        .chain(state.breakables.values().flat_map(|thing| thing.colliders()))
+        .map(|(handle, built)| (handle.into_raw_parts(), built))
         .collect();
     let shapes = state.sim.colliders.iter().map(|(h, _)| registered.get(&h.into_raw_parts()).copied()).collect();
     let mut writer = Writer { shapes, ..Default::default() };
@@ -111,6 +117,8 @@ pub fn encode(state: &State, gravity: Vec3, out: &mut Vec<u8>) {
         pushes: &state.pushes,
         counts: &state.contacts.counts,
         ragdolls: &state.ragdolls,
+        breakables: &state.breakables,
+        strikes: &state.strikes,
         changes: state.contacts.changes.iter().map(change).collect(),
         told: state.contacts.told as u32,
         syncs: state.syncs,
@@ -183,12 +191,13 @@ pub fn decode(bytes: &[u8], shapes: &ShapeRegistry) -> Result<(State, Vec3), Sna
         handles.into_iter().map(move |handle| (handle.into_raw_parts(), id))
     };
     let limp = read.ragdolls.iter().flat_map(|(id, limp)| limp.colliders().map(move |handle| (handle.into_raw_parts(), *id)));
+    let pieces = read.breakables.iter().flat_map(|(id, thing)| thing.colliders().map(move |(handle, _)| (handle.into_raw_parts(), *id)));
     let are = |is: fn(&Record) -> bool| read.records.iter().filter(|(_, r)| is(r)).map(|(id, _)| *id).collect();
     let told = (read.told as usize).min(read.changes.len());
     let state = State {
         lively: are(|r| r.kind != Kind::Static || r.arm.is_some()),
         guided: are(|r| matches!(r.kind, Kind::Kinematic | Kind::Character) || r.arm.is_some()),
-        owners: read.records.iter().flat_map(owner).chain(limp).collect(),
+        owners: read.records.iter().flat_map(owner).chain(limp).chain(pieces).collect(),
         sim: Sim {
             params: read.params,
             islands: read.islands,
@@ -204,6 +213,8 @@ pub fn decode(bytes: &[u8], shapes: &ShapeRegistry) -> Result<(State, Vec3), Sna
         retired: read.retired,
         pushes: read.pushes,
         ragdolls: read.ragdolls,
+        breakables: read.breakables,
+        strikes: read.strikes,
         contacts: Contacts { counts: read.counts, changes: read.changes.into_iter().map(change).collect(), told },
         syncs: read.syncs,
         ..Default::default()

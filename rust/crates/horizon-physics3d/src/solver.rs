@@ -154,6 +154,10 @@ pub struct State {
     pub contacts: Contacts,
     /// The figures that are limp, by the entity with their model.
     pub ragdolls: BTreeMap<EntityId, crate::ragdoll::Ragdoll>,
+    /// What breaks when something hits it, whole or not.
+    pub breakables: BTreeMap<EntityId, crate::pieces::Breakable>,
+    /// Blows and explosions that somebody has asked for since the last step.
+    pub strikes: Vec<crate::pieces::Strike>,
     pub syncs: u32,
     /// What has a [`Record`] that may say something new in every step: whatever has a body, and arms.
     pub lively: BTreeSet<EntityId>,
@@ -189,6 +193,10 @@ pub struct State {
     /// How hard things have hit each other in the last step.
     pub blows: Vec<Blow>,
     pub walk: crate::character::Scratch,
+    /// What the last step has broken.
+    pub breaks: Vec<crate::Break3D>,
+    pub dust: Vec<crate::Dust3D>,
+    pub explosions: Vec<crate::Explosion3D>,
 }
 
 /// Two things that have run into each other.
@@ -258,6 +266,7 @@ impl State {
             }
         }
         self.tense_ragdolls(dt);
+        self.break_things(dt, gravity);
         let params = self.care();
 
         let sim = &mut self.sim;
@@ -294,6 +303,7 @@ impl State {
         }
         self.read_events();
         self.watch_ragdolls(dt);
+        self.watch_pieces(dt);
 
         let mut ids = std::mem::take(&mut self.ids);
         ids.clear();
