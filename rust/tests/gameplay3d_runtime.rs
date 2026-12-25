@@ -10,7 +10,7 @@ use horizon::{
     components2d::SceneLight2D,
     assets3d::AssetPath,
     components3d::{
-        Animator3D, Camera3D, Collider3D, GroundMasks3D, GroundPaint, GroundPart3D, OmniLight3D, ParticleEmitter3D, Poses, RigidBody3D, WorldEnvironment3D, provide_collision,
+        Animator3D, Camera3D, Collider3D, GroundMasks3D, GroundPaint, GroundPart3D, OmniLight3D, ParticleEmitter3D, Poses, Ragdoll3D, RigidBody3D, WorldEnvironment3D, provide_collision,
         provide_rig,
     },
     content::{ContentStore, MemorySource},
@@ -2622,4 +2622,51 @@ fn the_controller_calculates_with_types() {
     // The one calculation asks whether a ray hit anything.
     let calculations = ["Binary", "Unary"].iter().filter_map(|op| left.get(*op)).sum::<usize>();
     assert!(all > 400 && calculations <= 1, "{left:?}");
+}
+
+/// Whoever goes back may play on from the very tick in which a figure falls or gets up, and that is kept as a whole then.
+#[test]
+fn a_figure_that_falls_is_as_it_was_in_every_tick() {
+    const TICKS: u64 = 300;
+    let script = "behaviour Probe {
+    var tick: int = 0;
+    on fixed_tick(dt) {
+        this.tick += 1;
+        let ragdoll = nodes.Model.ragdoll;
+        if this.tick == 5 { ragdoll.limp = true; ragdoll.push(vec3(0.0, 0.0, 40.0)); }
+        if ragdoll.state == lying { ragdoll.limp = false; }
+    }
+}";
+    let scene = "entity Probe { Probe probe {}, entity Model {
+            NaniteMesh3D mesh { asset: \"assets/models/doll.glb\" }, Animator3D animator {}, Ragdoll3D ragdoll { fade: 0.2 },
+         } }
+         entity Crate { at: (0.3, 2.5, 0.5), RigidBody3D body {}, Collider3D hull { shape: box, size: (0.5, 0.5, 0.5) } }
+         entity Floor { at: (0, -0.5, 0), PrototypeBlock3D block { size: (30, 1, 30) } }";
+    let mut game = Game::new(script, scene);
+    provide_rig(&mut game.world, &AssetPath::new("assets/models/doll.glb"), Some(&Arc::new(doll())));
+    game.host.record_history(600);
+    let state = |game: &Game| game.world.get::<Ragdoll3D>(game.entity("Model")).unwrap().state();
+    let (mut was, mut changes) = (vec![game.state()], vec![]);
+    for tick in 1..=TICKS {
+        let before = state(&game);
+        game.step();
+        if state(&game) != before {
+            changes.push(tick);
+        }
+        was.push(game.state());
+    }
+    assert!(changes.len() >= 3, "it falls, lies and gets up: {changes:?}");
+    let around = changes.iter().flat_map(|tick| [tick - 1, *tick, tick + 1]);
+    for from in std::iter::once(TICKS).chain(around) {
+        game.host.rewind_to_tick(&mut game.world, from).unwrap();
+        (from..TICKS).for_each(|_| game.step());
+        for number in 1..=TICKS {
+            let tick = 1 + number * 211 % TICKS;
+            game.host.rewind_to_tick(&mut game.world, tick).unwrap();
+            let status = game.host.time_travel_status();
+            let kept = game.host.whole_ticks();
+            assert_eq!(game.host.tick(), tick, "played on from {from}, differs {:?}, whole {kept:?}: {}", status.differs, game.host.take_output());
+            assert!(game.state() == was[tick as usize], "played on from {from}, tick {tick} is another one, whole {kept:?}");
+        }
+    }
 }

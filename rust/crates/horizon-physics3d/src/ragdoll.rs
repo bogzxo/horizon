@@ -504,6 +504,7 @@ impl State {
                 let muscle = GenericJointBuilder::new(JointAxesMask::empty()).contacts_enabled(false);
                 let muscle = muscle.local_frame1(pose(part.anchor(&setup_parts[above]), held)).build();
                 let mut hold = |mut joint: GenericJoint| {
+                    joint.set_enabled(false);
                     let [natural_frequency, damping_ratio] = HOLDS;
                     joint.softness = SpringCoefficients { natural_frequency, damping_ratio };
                     joints.insert(parts[above].body, body, joint, true)
@@ -530,6 +531,7 @@ impl State {
             cone.set_limits(JointAxis::AngY, [-1.0, lean + over]);
             let [natural_frequency, damping_ratio] = HOLDS;
             cone.softness = SpringCoefficients { natural_frequency, damping_ratio };
+            cone.set_enabled(false);
             Some(Pair { joint: self.sim.joints.insert(parts[one].body, parts[other].body, cone, true), lean, over })
         });
         let ragdoll = Ragdoll { parts, pair, carrier: setup.carrier, height, held: -1.0, ..setup.muscles() };
@@ -541,10 +543,10 @@ impl State {
         let Some(ragdoll) = self.ragdolls.remove(&id) else { return };
         for part in &ragdoll.parts {
             self.owners.remove(&part.collider.into_raw_parts());
-            self.retired.push((part.collider, id, false));
-            let sim = &mut self.sim;
-            let (joints, multibodies) = (&mut sim.joints, &mut sim.multibodies);
-            sim.bodies.remove(part.body, &mut sim.islands, &mut sim.colliders, joints, multibodies, &mut sim.soft, true);
+            if let Some(collider) = self.sim.colliders.get_mut(part.collider) {
+                collider.set_collision_groups(InteractionGroups::new(Group::NONE, Group::NONE, Default::default()));
+            }
+            self.leaving.push((part.body, part.collider, id));
         }
         if let Some(carrier) = ragdoll.carrier.filter(|carrier| !self.is_limp(*carrier)) {
             self.haunt(carrier, false);
@@ -586,6 +588,27 @@ impl State {
             return (params, SHARES);
         }
         (params, 1)
+    }
+
+    /// Before a step: takes out what somebody was made of who isn't limp any more, and switches on the joints of those who fall
+    /// now. rapier only notes what joints come and go until its next step, and a snapshot doesn't have these notes. So
+    /// nothing of that is done between two steps, where somebody may save the game.
+    pub fn change_ragdolls(&mut self) {
+        for (body, collider, id) in std::mem::take(&mut self.leaving) {
+            self.retired.push((collider, id, false));
+            let sim = &mut self.sim;
+            let (joints, multibodies) = (&mut sim.joints, &mut sim.multibodies);
+            sim.bodies.remove(body, &mut sim.islands, &mut sim.colliders, joints, multibodies, &mut sim.soft, true);
+        }
+        for ragdoll in self.ragdolls.values().filter(|ragdoll| ragdoll.held < 0.0) {
+            let of_link = |link: Link| [Some(link.joint), link.cones[0], link.cones[1], Some(link.muscle)];
+            let joints = ragdoll.parts.iter().filter_map(|part| part.link).flat_map(of_link).flatten();
+            for joint in joints.chain(ragdoll.pair.map(|pair| pair.joint)) {
+                if let Some(joint) = self.sim.joints.get_mut(joint, true) {
+                    joint.data.set_enabled(true);
+                }
+            }
+        }
     }
 
     /// Before a step: the joints close in on limbs that are bent too far, and the muscles hold on as hard as they still do.

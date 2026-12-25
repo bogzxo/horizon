@@ -139,6 +139,8 @@ pub struct State {
     pub contacts: Contacts,
     /// The figures that are limp, by the entity with their model.
     pub ragdolls: BTreeMap<EntityId, crate::ragdoll::Ragdoll>,
+    /// The parts of those who aren't limp any more. They touch nothing, and the next step takes them out.
+    pub leaving: Vec<(RigidBodyHandle, ColliderHandle, EntityId)>,
     pub syncs: u32,
     /// What has a [`Record`] that may say something new in every step: whatever has a body, and arms.
     pub lively: BTreeSet<EntityId>,
@@ -228,6 +230,7 @@ impl State {
                 None => body.apply_impulse(vector(impulse), true),
             }
         }
+        self.change_ragdolls();
         self.tense_ragdolls(dt);
         let (params, shares) = self.care();
         for left in (1..=shares).rev() {
