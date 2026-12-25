@@ -11,7 +11,7 @@ mod game;
 mod repeat;
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     env,
     path::PathBuf,
     process::ExitCode,

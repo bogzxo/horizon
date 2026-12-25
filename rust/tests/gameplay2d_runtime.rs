@@ -1275,7 +1275,7 @@ fn ticks_that_are_played_again_lead_to_the_same() {
     let log = game.text("log");
     assert!(log.contains('@') && log.contains('w'), "{log}");
     let heard = game.mixer.playing();
-    let mut there = |game: &mut Game, tick: u64| {
+    let there = |game: &mut Game, tick: u64| {
         game.host.rewind_to_tick(&mut game.world, tick).unwrap();
         assert_eq!(game.host.tick(), tick);
         let is_same = game.host.state_digest(&game.world).unwrap() == states[tick as usize];

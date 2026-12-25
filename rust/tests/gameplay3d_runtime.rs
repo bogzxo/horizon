@@ -2029,7 +2029,7 @@ fn the_character_controller_plays_the_same_on_every_tier() {
     walks_the_course(&from_aot);
 
     // The others play in the same world, one after the other.
-    let mut play_on = |name: &str, host: GameplayHost, world: World| {
+    let play_on = |name: &str, host: GameplayHost, world: World| {
         let mut game = Game { host, world };
         let run = course(name, &mut game, &start);
         same(name, 1, &from_aot, &run);
