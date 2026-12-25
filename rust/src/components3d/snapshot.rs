@@ -51,6 +51,8 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "audio-listener-3d": AudioListener3D,
         "footsteps-3d": Footsteps3D,
         "step-sound-3d": StepSound3D,
+        "walk-area-3d": WalkArea3D,
+        "walker-3d": Walker3D,
     );
     codecs.host_resource::<MeshShapes3D>();
     codecs.host_resource::<Rigs3D>();
@@ -59,7 +61,14 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         encode_snapshot_state::<RagdollChanges3D>,
         decode_snapshot_state::<RagdollChanges3D>,
     )?;
+    codecs.resource("horizon.ways-3d/1", encode_snapshot_state::<Ways3D>, decode_snapshot_state::<Ways3D>)?;
+    codecs.resource(
+        "horizon.walk-changes-3d/1",
+        encode_snapshot_state::<WalkChanges3D>,
+        decode_snapshot_state::<WalkChanges3D>,
+    )?;
     // Empty between two ticks.
+    codecs.host_resource::<Walkers3D>();
     codecs.host_resource::<Limbs3D>();
     codecs.host_resource::<Ragdolls3D>();
     // Nothing but sounds depends on it.

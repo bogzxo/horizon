@@ -145,6 +145,10 @@ impl Area {
         self.ground.as_ref()
     }
 
+    pub fn layer(&self) -> u32 {
+        self.look.layer
+    }
+
     /// Whether something still has to be made.
     pub fn is_behind(&self) -> bool {
         !self.left.is_empty()

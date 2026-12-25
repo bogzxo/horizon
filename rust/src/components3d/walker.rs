@@ -12,6 +12,8 @@ use super::walk_area::{Area, NoGround, Ways3D};
 use super::{Ragdoll3D, RagdollState3D};
 
 mod line;
+#[cfg(test)]
+mod tests;
 
 use line::Line;
 
@@ -115,10 +117,16 @@ impl Walker3D {
         self.walk.begin(Goal::Place { place, within }, goes_on)
     }
 
-    /// Walks along a line, from the point of it that is nearest. A `closed` one goes on from its last point to the first. With
+    /// Walks along a line, from the place of it that is nearest. A `closed` one goes on from its last point to the first. With
     /// `repeat` it never ends: a closed one goes round and round, and at the ends of another one the figure turns back.
     pub fn follow(&mut self, points: Vec<Vec3>, closed: bool, repeat: bool) -> u32 {
-        self.walk.begin(Goal::Along(Line::new(points, closed, repeat)), false)
+        let line = Line::new(points, closed, repeat);
+        let is_empty = line.is_empty();
+        let order = self.walk.begin(Goal::Along(line), false);
+        if is_empty {
+            self.walk.finish(WalkState3D::Stuck, false);
+        }
+        order
     }
 
     /// Stops walking. Whoever waits for the goal gets `false`.
@@ -175,6 +183,8 @@ struct Walk {
     /// Ticks until it may look for a way again, and those it has waited because others came first.
     rests: u8,
     waited: u8,
+    /// Ticks without an area to walk in.
+    lost: u8,
     /// Where it was a while ago, the seconds since then, and how many times it hadn't got on.
     mark: Vec3,
     since: f32,
@@ -182,15 +192,20 @@ struct Walk {
 }
 
 /// What somebody does in this tick.
+#[derive(Clone, Copy)]
 enum Next {
-    /// Nothing.
+    /// Nothing, or they wait for the ground or for their turn.
     Stand,
-    /// Goes in a direction, 1 long or nothing, with a share of their speed that leaves so many metres to stop.
-    Go { to: Vec2, left: f32 },
-    /// Needs a way to a place, and has none until then.
-    Look { from: Spot, to: Spot, wanted: Vec3 },
-    /// Waits for the ground or for their turn.
-    Wait,
+    Go(Go),
+    /// Needs a way to a place, and goes on along the old one until then.
+    Look { from: Spot, to: Spot, wanted: Vec3, meanwhile: Option<Go> },
+}
+
+/// A direction along x and z, 1 long or nothing, and the metres that are left to stop in.
+#[derive(Clone, Copy)]
+struct Go {
+    to: Vec2,
+    left: f32,
 }
 
 /// One who walks, for one tick.
@@ -202,12 +217,19 @@ struct One {
     height: f32,
     speed: f32,
     acceleration: f32,
+    /// Degrees a second.
     turn_speed: f32,
     has_body: bool,
     on_floor: bool,
     gives_way: bool,
+    /// Its figure is limp, and nothing of what the walker wants matters.
+    limp: bool,
     /// Taken out of the component of those who do something.
     walk: Option<Walk>,
+    /// Where it may stand: the layers and the highest step of its area.
+    ground: Option<(u32, f32)>,
+    /// Whether the area still makes its ground for the first time.
+    early: bool,
     wish: Vec2,
 }
 
@@ -254,118 +276,92 @@ impl Walk {
 
     /// What comes next, on the ground of an area.
     fn next(&mut self, me: &One, area: &Area, finder: &mut Finder<'_>) -> Next {
-        let near = |place: Vec3, within: f32| {
-            let away = place - me.feet;
-            flat(away).length() <= within && away.y.abs() < me.height.max(1.0)
-        };
         match &mut self.goal {
             None => Next::Stand,
             Some(Goal::Place { place, within }) => {
                 let (place, within) = (*place, *within);
-                if near(place, within.max(THERE)) {
-                    self.finish(WalkState3D::Standing, true);
-                    return Next::Stand;
+                let away = place - me.feet;
+                let is_there = flat(away).length() <= within.max(THERE) && away.y.abs() < me.height.max(1.0);
+                let leg = if is_there { Leg::There } else { self.walk_to(me, area, finder, place, within, false) };
+                match leg {
+                    Leg::On(next) => return next,
+                    Leg::There => self.finish(WalkState3D::Standing, true),
+                    Leg::Never => self.fail(),
                 }
-                match self.walk_to(me, area, finder, place, within) {
-                    Leg::On(next) => next,
-                    Leg::There => {
-                        self.finish(WalkState3D::Standing, true);
-                        Next::Stand
-                    }
-                    Leg::Never => {
-                        self.fail();
-                        Next::Stand
-                    }
-                }
+                Next::Stand
             }
             Some(Goal::Along(line)) => {
                 if self.state == WalkState3D::Stuck && self.rests > 0 {
-                    return Next::Wait;
+                    return Next::Stand;
                 }
                 let ahead = (me.speed * 0.35).clamp(0.5, 3.0);
                 let Some(target) = line.go_on(me.feet, ahead) else {
                     self.finish(WalkState3D::Standing, true);
                     return Next::Stand;
                 };
-                let reach = me.radius.max(0.2) * 2.0;
                 // Straight along the line as long as the ground lets them.
+                let reach = me.reach();
                 if target.beside < 1.0
                     && let (Some(on), Some(to)) = (finder.stand(me.feet, reach), finder.stand(target.place, reach))
                     && finder.is_straight(on, to.place)
                 {
+                    line.is_on();
                     self.way.clear();
-                    let away = flat(target.place - me.feet);
-                    return Next::Go { to: away.normalize_or_zero(), left: target.left.unwrap_or(f32::MAX) };
+                    let to = flat(target.place - me.feet).normalize_or_zero();
+                    return Next::Go(Go { to, left: target.left.unwrap_or(f32::MAX) });
                 }
                 // Around what is in the way, or first of all to the line.
-                let place = line.detour(me.feet, ahead);
-                let leg = match finder.stand(place, reach) {
-                    Some(_) => self.walk_to(me, area, finder, place, 0.0),
-                    None => Leg::Never,
-                };
+                let place = line.detour(ahead);
+                let leg = self.walk_to(me, area, finder, place, 0.0, true);
                 let Some(Goal::Along(line)) = &mut self.goal else { return Next::Stand };
                 match leg {
-                    Leg::On(next) => next,
-                    Leg::There => {
-                        line.is_back();
-                        Next::Wait
-                    }
+                    Leg::On(next) => return next,
+                    Leg::There => line.is_back(),
                     // The line leads through something here, and goes on behind it.
-                    Leg::Never if line.look_further() => {
-                        self.way.clear();
-                        Next::Wait
-                    }
-                    Leg::Never => {
-                        self.fail();
-                        Next::Stand
-                    }
+                    Leg::Never if line.look_further() => self.way.clear(),
+                    Leg::Never => self.fail(),
                 }
+                Next::Stand
             }
         }
     }
 
-    /// The next step on the way to a place.
-    fn walk_to(&mut self, me: &One, area: &Area, finder: &mut Finder<'_>, place: Vec3, within: f32) -> Leg {
+    /// The next step on the way to a place. With `whole` a way that ends before it is none.
+    fn walk_to(&mut self, me: &One, area: &Area, finder: &mut Finder<'_>, place: Vec3, within: f32, whole: bool) -> Leg {
         let step = finder.go_on(&mut self.way, me.feet);
-        let moved = place.distance(self.leads_to);
-        let another = moved > MOVED[0].max(me.feet.distance(place) * MOVED[1]);
+        let go = step.map(|step| {
+            let away = flat(step.to - me.feet);
+            Go { to: away.normalize_or_zero(), left: if step.is_last { away.length() } else { f32::MAX } }
+        });
+        let another = place.distance(self.leads_to) > MOVED[0].max(me.feet.distance(place) * MOVED[1]);
         // A way that ends too early may go on by now.
         let longer = !self.way.is_whole() && self.version != area.version;
-        if step.is_none() || another || longer {
-            if self.rests == 0 {
-                let reach = me.radius.max(0.2) * 2.0;
-                let Some(from) = finder.stand(me.feet, reach) else { return Leg::On(Next::Wait) };
-                return match finder.stand(place, within.max(reach)) {
-                    Some(to) => Leg::On(Next::Look { from, to, wanted: place }),
-                    None if area.is_behind() => Leg::On(Next::Wait),
-                    None => Leg::Never,
-                };
-            }
-            if step.is_none() {
-                return Leg::On(Next::Wait);
-            }
-        }
-        let Some(step) = step else { return Leg::On(Next::Wait) };
-        let away = flat(step.to - me.feet);
-        if step.is_last && away.length() <= THERE {
-            return match self.way.is_whole() {
-                true if !another => Leg::There,
-                false if !area.is_behind() && !longer => Leg::Never,
-                _ => Leg::On(Next::Wait),
+        if (step.is_none() || another || longer) && self.rests == 0 {
+            // In the air, or on something that isn't ground yet.
+            let Some(from) = finder.stand(me.feet, me.reach()) else { return Leg::On(Next::Stand) };
+            return match finder.stand(place, within.max(me.reach())) {
+                Some(to) => Leg::On(Next::Look { from, to, wanted: place, meanwhile: go }),
+                None if area.is_behind() => Leg::On(Next::Stand),
+                None => Leg::Never,
             };
         }
-        let left = if step.is_last { away.length() } else { f32::MAX };
-        Leg::On(Next::Go { to: away.normalize_or_zero(), left })
-    }
-
-    /// Takes the way that was found.
-    fn take(&mut self, area: &Area, wanted: Vec3) {
-        (self.leads_to, self.version, self.rests, self.waited) = (wanted, area.version, RESTS, 0);
+        let Some(go) = go else { return Leg::On(Next::Stand) };
+        let ends_early = !self.way.is_whole() && !another && !longer && !area.is_behind();
+        if ends_early && (whole || go.left <= THERE) {
+            return Leg::Never;
+        }
+        match go.left > THERE {
+            true => Leg::On(Next::Go(go)),
+            false if self.way.is_whole() && !another => Leg::There,
+            false => Leg::On(Next::Stand),
+        }
     }
 
     /// Notices when somebody who wants to go somewhere doesn't get on.
     fn count(&mut self, me: &One, seconds: f32) {
-        if self.goal.is_none() || self.state == WalkState3D::Stuck && self.rests > 0 {
+        self.rests = self.rests.saturating_sub(1);
+        let tries = self.goal.is_some() && !(self.state == WalkState3D::Stuck && self.rests > 0);
+        if !tries || me.early || !me.on_floor || me.speed < STANDS {
             return;
         }
         if self.since == 0.0 {
@@ -375,9 +371,8 @@ impl Walk {
         if self.since < 1.0 {
             return;
         }
-        let gone = flat(me.feet - self.mark).length();
         self.since = 0.0;
-        if gone > me.speed * CRAWLS {
+        if flat(me.feet - self.mark).length() > me.speed * CRAWLS {
             (self.slow, self.state) = (0, WalkState3D::Walking);
             return;
         }
@@ -398,6 +393,152 @@ enum Leg {
     Never,
 }
 
+fn flat(way: Vec3) -> Vec2 {
+    Vec2::new(way.x, way.z)
+}
+
+/// Whether the figure of an entity lies on the ground.
+fn is_limp(world: &World, id: EntityId) -> bool {
+    world.get::<Ragdoll3D>(id).is_some_and(|ragdoll| ragdoll.limp || ragdoll.state() != RagdollState3D::Up)
+        || world.children_of(id).into_iter().flatten().any(|child| is_limp(world, *child))
+}
+
+/// A number that a script or a scene has given, or 0.
+fn real(number: f32) -> f32 {
+    if number.is_finite() { number.max(0.0) } else { 0.0 }
+}
+
+impl One {
+    fn of(world: &mut World, id: EntityId) -> Option<Self> {
+        let place = pose::world_pose(world, id)?.position;
+        let walker = world.get::<Walker3D>(id)?;
+        let body = world.get::<CharacterBody3D>(id);
+        let physics = world.resources.get::<Physics3D>().filter(|_| body.is_some());
+        let stature = physics.and_then(|physics| physics.stature(id));
+        let on_floor = body.is_none() || physics.and_then(|physics| physics.character(id)).is_some_and(|state| state.on_floor);
+        let rests = walker.walk.rests();
+        let mut one = Self {
+            id,
+            feet: place + stature.map_or(Vec3::ZERO, |stature| stature.feet),
+            velocity: body.map_or(walker.walk.velocity, |body| flat(body.velocity)),
+            radius: stature.map_or(0.0, |stature| stature.radius),
+            height: stature.map_or(0.0, |stature| stature.height),
+            speed: real(walker.speed),
+            acceleration: real(walker.acceleration),
+            turn_speed: real(walker.turn_speed),
+            has_body: body.is_some(),
+            on_floor,
+            gives_way: walker.avoids_walkers,
+            limp: !(rests && on_floor) && is_limp(world, id),
+            walk: None,
+            ground: None,
+            early: false,
+            wish: Vec2::ZERO,
+        };
+        if !rests && !one.limp {
+            one.walk = world.get_mut::<Walker3D>(id).map(|walker| std::mem::take(&mut walker.walk));
+        }
+        Some(one)
+    }
+
+    /// Metres in which the ground below somebody or a goal may be.
+    fn reach(&self) -> f32 {
+        self.radius.max(0.2) * 2.0
+    }
+
+    /// As those see it who make way.
+    fn walker(&self) -> Walker {
+        Walker {
+            at: self.feet,
+            velocity: self.velocity,
+            wish: self.wish,
+            radius: self.radius.max(0.2),
+            height: self.height.max(1.0),
+            speed: self.speed,
+            gives_way: self.gives_way && self.on_floor && self.walk.is_some(),
+        }
+    }
+
+    fn want(&mut self, go: Option<Go>) {
+        self.wish = go.map_or(Vec2::ZERO, |go| go.to * self.speed.min((2.0 * self.acceleration * go.left).sqrt()));
+    }
+
+    /// Writes into the world what somebody does in this tick, and gives what they do now if it is something else.
+    fn carry_out(mut self, world: &mut World, go: Vec2, gravity: Vec3, dt: f32) -> Option<WalkState3D> {
+        if self.limp {
+            return None;
+        }
+        let mut walk = self.walk.take();
+        let moves = self.on_floor && walk.as_ref().is_some_and(|walk| walk.goal.is_some() || walk.brakes);
+        if moves {
+            self.velocity = self.velocity.move_towards(go, self.acceleration * dt);
+            if go == Vec2::ZERO && self.velocity.length() < STANDS {
+                self.velocity = Vec2::ZERO;
+            }
+        }
+        if (moves || !self.on_floor)
+            && let Some(body) = world.get_mut::<CharacterBody3D>(self.id)
+        {
+            if moves {
+                (body.velocity.x, body.velocity.z) = (self.velocity.x, self.velocity.y);
+            } else {
+                body.velocity += gravity * dt;
+            }
+        }
+        if moves {
+            self.turn_and_move(world, go, dt);
+        }
+        let walk = walk.as_mut()?;
+        walk.count(&self, dt);
+        if walk.goal.is_none() && self.velocity == Vec2::ZERO {
+            walk.brakes = false;
+        }
+        walk.velocity = if self.has_body { Vec2::ZERO } else { self.velocity };
+        let changed = walk.told != walk.state;
+        walk.told = walk.state;
+        let state = walk.state;
+        world.get_mut::<Walker3D>(self.id)?.walk = std::mem::take(walk);
+        changed.then_some(state)
+    }
+
+    fn turn_and_move(&self, world: &mut World, go: Vec2, dt: f32) {
+        let Some(mut place) = pose::world_pose(world, self.id) else { return };
+        let before = place;
+        if self.turn_speed > 0.0 && go != Vec2::ZERO && self.velocity.length() > STANDS {
+            let ahead = flat(place.rotation * Vec3::NEG_Z);
+            place.rotation = (turn(ahead, self.velocity, self.turn_speed.to_radians() * dt) * place.rotation).normalize();
+        }
+        if !self.has_body {
+            let gone = Vec3::new(self.velocity.x, 0.0, self.velocity.y) * dt;
+            place.position += gone;
+            let physics = world.resources.get::<Physics3D>();
+            let below = self.ground.zip(physics).and_then(|((layer, step), physics)| {
+                let up = step + REACH;
+                physics.ground_below(self.feet + gone + Vec3::Y * up, up * 2.0, layer)
+            });
+            // Without any it stays as high as it is, as on a platform that stands.
+            place.position.y += below.map_or(0.0, |below| below.point.y - self.feet.y);
+        }
+        if place != before {
+            pose::set_world_pose(world, self.id, place);
+        }
+    }
+}
+
+/// The turn around the vertical from one direction along x and z towards another, by so many radians at most. It takes no sine
+/// of the system, whose last bit may be another one elsewhere.
+fn turn(from: Vec2, to: Vec2, most: f32) -> Quat {
+    let (Some(from), Some(to)) = (from.try_normalize(), to.try_normalize()) else { return Quat::IDENTITY };
+    let (along, side) = (from.dot(to).clamp(-1.0, 1.0), from.y * to.x - from.x * to.y);
+    let half = (most * 0.5).clamp(0.0, 1.5);
+    let square = half * half;
+    let farthest = (half * (1.0 - square / 6.0 * (1.0 - square / 20.0 * (1.0 - square / 42.0)))).min(1.0);
+    // The sine of half the angle, from its cosine.
+    let half = ((1.0 - along) * 0.5).sqrt().min(farthest);
+    let sine = if side < 0.0 { -half } else { half };
+    Quat::from_xyzw(0.0, sine, 0.0, (1.0 - half * half).sqrt())
+}
+
 /// Those who walk in a [`World`]. Among its resources, and empty between two ticks.
 #[derive(Default)]
 pub struct Walkers3D {
@@ -414,9 +555,6 @@ impl Walkers3D {
         if let Some(changes) = world.resources.get_mut::<WalkChanges3D>() {
             changes.0.clear();
         }
-        if !(dt > 0.0 && dt.is_finite()) || !world.resources.contains::<Self>() {
-            return;
-        }
         world.with_resource::<Self, _>(|world, walkers| walkers.go_on(world, dt));
     }
 
@@ -424,17 +562,149 @@ impl Walkers3D {
         self.asked.sort_unstable();
         self.asked.dedup();
         self.all.clear();
-        for id in self.asked.drain(..) {
-            self.all.extend(One::of(world, id));
+        let asked = self.asked.drain(..);
+        if !(dt > 0.0 && dt.is_finite()) {
+            return;
         }
-        self.find_ways(world);
+        self.all.extend(asked.filter_map(|id| One::of(world, id)));
+        for (id, message) in self.find_ways(world) {
+            if let Some(physics) = world.resources.get_mut::<Physics3D>() {
+                physics.report(id, message);
+            }
+        }
         self.make_way(world, dt);
         let gravity = world.resources.get::<Physics3D>().map_or(Vec3::ZERO, Physics3D::gravity);
-        for (mut one, go) in self.all.drain(..).zip(&self.go) {
-            if let Some(walk) = &mut one.walk {
-                walk.count(&one_of(&one.feet, one.speed), dt);
+        for (one, go) in self.all.drain(..).zip(&self.go) {
+            let id = one.id;
+            if let Some(state) = one.carry_out(world, *go, gravity, dt) {
+                world.resources.get_or_default::<WalkChanges3D>().0.push((id, state));
             }
-            one.carry_out(world, *go, gravity, dt);
+        }
+    }
+
+    /// Says for each of them where to go, and looks for the ways that they need. Gives what is to be told to whoever makes the
+    /// game.
+    fn find_ways(&mut self, world: &World) -> Vec<(EntityId, String)> {
+        let mut said = Vec::new();
+        let none = Ways3D::default();
+        let ways = world.resources.get::<Ways3D>().unwrap_or(&none);
+        let mut finders: Vec<(EntityId, Finder<'_>)> = Vec::new();
+        let mut looks: Vec<(u8, usize, Next)> = Vec::new();
+        for (number, one) in self.all.iter_mut().enumerate() {
+            let Some(mut walk) = one.walk.take_if(|walk| walk.goal.is_some()) else { continue };
+            // In the air there is nothing to decide.
+            if one.on_floor {
+                match ways.area_for(one.feet, one.radius, one.height) {
+                    Ok(area) => {
+                        if walk.area != Some(area.entity) {
+                            walk.way.clear();
+                            walk.area = Some(area.entity);
+                        }
+                        walk.lost = 0;
+                        one.stand_in(area);
+                        if let Some(finder) = finder(&mut finders, area) {
+                            match walk.next(one, area, finder) {
+                                Next::Stand => one.want(None),
+                                Next::Go(go) => one.want(Some(go)),
+                                look @ Next::Look { meanwhile, .. } => {
+                                    one.want(meanwhile);
+                                    looks.push((walk.waited, number, look));
+                                    walk.waited = walk.waited.saturating_add(1);
+                                }
+                            }
+                        }
+                    }
+                    // An area has its ground only after its first tick.
+                    Err(_) if walk.lost < RESTS => walk.lost += 1,
+                    Err(why) => {
+                        if walk.lost == RESTS {
+                            walk.lost += 1;
+                            said.push((one.id, no_ground(world, one, why)));
+                        }
+                        walk.finish(WalkState3D::Stuck, false);
+                    }
+                }
+            }
+            one.walk = Some(walk);
+        }
+        // Whoever has waited longest comes first.
+        looks.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        for (_, number, look) in looks.into_iter().take(SEARCHES) {
+            let one = &mut self.all[number];
+            let (Next::Look { from, to, wanted, .. }, Some(mut walk)) = (look, one.walk.take()) else { continue };
+            if let Some(area) = walk.area.and_then(|area| ways.area(area))
+                && let Some(finder) = finder(&mut finders, area)
+            {
+                finder.search(from, to, &mut walk.way);
+                (walk.leads_to, walk.version, walk.rests, walk.waited) = (wanted, area.version, RESTS, 0);
+                // It rests now, so it doesn't ask for another one.
+                match walk.next(one, area, finder) {
+                    Next::Go(go) => one.want(Some(go)),
+                    Next::Stand | Next::Look { .. } => one.want(None),
+                }
+            }
+            one.walk = Some(walk);
+        }
+        said
+    }
+
+    /// Lets them go around each other and around everybody else who stands or walks.
+    fn make_way(&mut self, world: &World, dt: f32) {
+        self.walkers.clear();
+        self.walkers.extend(self.all.iter().map(One::walker));
+        if !self.walkers.iter().any(|walker| walker.gives_way && walker.wish != Vec2::ZERO) {
+            self.go.clear();
+            self.go.extend(self.walkers.iter().map(|walker| walker.wish));
+            return;
+        }
+        if let Some(physics) = world.resources.get::<Physics3D>() {
+            let others = physics.characters().filter(|(id, ..)| self.all.binary_search_by_key(id, |one| one.id).is_err());
+            self.walkers.extend(others.map(|(_, stature, place, velocity)| {
+                let velocity = flat(velocity);
+                Walker {
+                    at: place + stature.feet,
+                    velocity,
+                    wish: velocity,
+                    radius: stature.radius,
+                    height: stature.height,
+                    speed: velocity.length(),
+                    gives_way: false,
+                }
+            }));
+        }
+        self.throng.make_way(&self.walkers, dt, &mut self.go);
+    }
+}
+
+impl One {
+    fn stand_in(&mut self, area: &Area) {
+        self.early = !area.begun;
+        self.ground = area.ground().map(|ground| (area.layer(), ground.figure().step_height));
+        // Whoever has no body is as large as the area is made for.
+        if let Some(figure) = area.ground().map(|ground| ground.figure()).filter(|_| self.radius <= 0.0) {
+            (self.radius, self.height) = (figure.radius, figure.height);
+        }
+    }
+}
+
+fn finder<'a, 'b>(finders: &'b mut Vec<(EntityId, Finder<'a>)>, area: &'a Area) -> Option<&'b mut Finder<'a>> {
+    let at = match finders.iter().position(|(entity, _)| *entity == area.entity) {
+        Some(at) => at,
+        None => {
+            finders.push((area.entity, Finder::new(area.ground()?)?));
+            finders.len() - 1
+        }
+    };
+    Some(&mut finders[at].1)
+}
+
+fn no_ground(world: &World, one: &One, why: NoGround) -> String {
+    let name = world.entity(one.id).map_or("", |entity| entity.name.as_str());
+    match why {
+        NoGround::Outside => format!("'{name}' stands in no `WalkArea3D`, so it finds no way."),
+        NoGround::TooLarge => {
+            let (radius, height) = (one.radius, one.height);
+            format!("No `WalkArea3D` here is wide enough for this figure (radius {radius}, height {height}). '{name}' finds no way.")
         }
     }
 }

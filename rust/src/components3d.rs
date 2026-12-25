@@ -42,6 +42,8 @@ mod snapshot;
 mod steps;
 #[cfg(test)]
 mod tests;
+mod walk_area;
+mod walker;
 
 pub use animator::{AnimationEnds3D, Animator3D, Poses, Rigs3D, provide_rig};
 pub use attachment::{BoneAttachment3D, attach_to_bone, bone_place};
@@ -62,6 +64,8 @@ pub use shapes::{MeshShapes3D, block_tree, provide_collision};
 pub(crate) use shapes::{provide_shape, shape_of_mesh, wanted_of_meshes};
 pub use snapshot::register_snapshot_codecs;
 pub use steps::{Footsteps3D, StepSound3D, Steps3D};
+pub use walk_area::{WalkArea3D, Ways3D};
+pub use walker::{WalkChanges3D, WalkState3D, Walker3D, Walkers3D};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct NaniteMesh3D {
