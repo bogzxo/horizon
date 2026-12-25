@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 horizon-scene.workspace = true
+horizon-nature.workspace = true
 horizon-mesh3d.workspace = true
 glam.workspace = true
 serde.workspace = true

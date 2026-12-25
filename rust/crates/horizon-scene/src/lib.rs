@@ -236,6 +236,7 @@ pub struct Commands(VecDeque<Command>, VecDeque<FixedCommand>, Vec<Standing>);
 #[derive(Clone, Copy)]
 struct Standing {
     key: TypeId,
+    turn: u32,
     run: fn(&mut World, f32),
 }
 
@@ -254,13 +255,15 @@ impl Commands {
     }
 
     /// From now on runs `f` at the end of every fixed tick, before what [`after_fixed`](Self::after_fixed) was asked for.
+    /// Those with a lower `turn` run first, whoever asked first, and of the same one those that asked first.
     /// An explicit driver of the same type takes its place in the ticks it comes in. Nobody has to ask again, so a
     /// component that would do nothing else can [`rest`](Context::rest), until the world is emptied or goes back to a
     /// snapshot. Then every component has its turns again.
-    pub fn every_fixed<T: Any>(&mut self, f: fn(&mut World, f32)) {
+    pub fn every_fixed<T: Any>(&mut self, turn: u32, f: fn(&mut World, f32)) {
         let key = TypeId::of::<T>();
         if !self.2.iter().any(|standing| standing.key == key) {
-            self.2.push(Standing { key, run: f });
+            let place = self.2.partition_point(|standing| standing.turn <= turn);
+            self.2.insert(place, Standing { key, turn, run: f });
         }
     }
 
@@ -1681,12 +1684,13 @@ impl World {
         self.with_pass(|this| {
             this.advance(Phase::Fixed(dt), FIXED);
             let mut next = 0;
-            while let Some(Standing { key, run }) = this.commands.2.get(next).copied() {
-                next += 1;
+            while let Some(Standing { key, run, .. }) = this.commands.2.get(next).copied() {
                 if !this.commands.1.iter().any(|entry| entry.key == key && entry.explicit) {
                     run(this, dt);
                     this.flush();
                 }
+                // It may have woken somebody whose turn is before this one, who then begins with the next tick.
+                next = this.commands.2.iter().position(|standing| standing.key == key).map_or(this.commands.2.len(), |place| place + 1);
             }
             let count = this.commands.1.len();
             for _ in 0..count {
