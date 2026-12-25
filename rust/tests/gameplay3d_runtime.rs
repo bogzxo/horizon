@@ -1328,8 +1328,14 @@ fn a_script_lets_a_figure_fall_and_get_up() {
         this.tick += 1;
         let ragdoll = nodes.Model.ragdoll;
         if this.tick == 5 { ragdoll.limp = true; ragdoll.push(vec3(0.0, 0.0, 40.0)); }
-        if ragdoll.still && this.seen == "" { this.seen = $"{ragdoll.face_up}"; ragdoll.limp = false; }
-        if this.tick == 500 { this.seen += $" {ragdoll.still} {ragdoll.limp}"; }
+        if ragdoll.state == lying && this.seen == "" { this.seen = $"{ragdoll.face_up}"; ragdoll.limp = false; }
+        if this.tick == 500 { this.seen += $" {ragdoll.state != up} {ragdoll.limp}"; }
+    }
+    var told: text = "";
+    var stood: int = 0;
+    func on_limp(state) {
+        this.told += $"{state} {state == nodes.Model.ragdoll.state} ";
+        if state == up { this.stood += 1; }
     }
 }"#,
         "entity Probe { Probe probe {}, entity Model {
@@ -1350,6 +1356,9 @@ fn a_script_lets_a_figure_fall_and_get_up() {
     assert!(head(&game).y < 0.2 && head(&game).z > 0.8, "it lies where it fell: {}", head(&game));
     (0..420).for_each(|_| game.step());
     assert!(game.text("seen").ends_with(" false false"), "{}", game.text("seen"));
+    // Once each, from the entity above the model, and without clips for it nobody is told that it gets up.
+    assert_eq!(game.text("told"), "falling true lying true up true ");
+    assert_eq!(game.number("stood"), 1.0);
     assert!(head(&game).abs_diff_eq(Vec3::Y * 1.5, 1e-4), "{}", head(&game));
     assert_eq!(game.host.take_output(), "");
 }

@@ -23,6 +23,45 @@ use rise::{Rising, Up};
 /// Pushes that wait for the next tick. A script that goes on pushing somebody who stands gets no more.
 const MOST_PUSHES: usize = 16;
 
+/// What a figure with a [`Ragdoll3D`] does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RagdollState3D {
+    /// It moves by its clips.
+    #[default]
+    Up,
+    /// It is limp and something of it still moves.
+    Falling,
+    /// It is limp and has been lying still for a moment.
+    Lying,
+    /// It gets up with one of its two clips, and the character goes along with that clip, whatever its script says.
+    Rising,
+}
+
+impl RagdollState3D {
+    /// As scripts write it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Up => "up",
+            Self::Falling => "falling",
+            Self::Lying => "lying",
+            Self::Rising => "rising",
+        }
+    }
+}
+
+/// The figures that do something else since the last tick, with what they do now.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RagdollChanges3D(pub Vec<(EntityId, RagdollState3D)>);
+
+impl RagdollChanges3D {
+    /// Each figure takes back what it said, so that this holds whoever counts the ticks.
+    fn forget(resources: &mut Resources, owner: EntityId) {
+        if let Some(changes) = resources.get_mut::<Self>().filter(|changes| !changes.0.is_empty()) {
+            changes.0.retain(|(entity, _)| *entity != owner);
+        }
+    }
+}
+
 /// Lets the model beside it go limp and fall. It takes the bones of the [`NaniteMesh3D`] and goes on from the pose and the
 /// speed that the [`Animator3D`] gives them. A [`CharacterBody3D`] on the same entity or above it goes along on the ground
 /// and walks again once the figure isn't limp any more.
@@ -55,7 +94,7 @@ pub struct Ragdoll3D {
     pub layer: u32,
     /// The layers of what its parts touch.
     pub mask: u32,
-    still: bool,
+    state: RagdollState3D,
     face_up: bool,
     pushes: Vec<(Vec3, Option<Vec3>)>,
     lying: Option<Lying>,
@@ -129,7 +168,7 @@ impl Default for Ragdoll3D {
             friction: 0.6,
             layer: 1,
             mask: ALL_LAYERS,
-            still: false,
+            state: RagdollState3D::Up,
             face_up: false,
             pushes: vec![],
             lying: None,
@@ -139,19 +178,13 @@ impl Default for Ragdoll3D {
 }
 
 impl Ragdoll3D {
-    /// Whether it is limp and has been lying still for a moment.
-    pub fn still(&self) -> bool {
-        self.still
+    pub fn state(&self) -> RagdollState3D {
+        self.state
     }
 
     /// Whether it is limp with its front to the sky, for the clip with which it gets up.
     pub fn face_up(&self) -> bool {
         self.face_up
-    }
-
-    /// Whether it gets up with one of its two clips. The character goes along with that clip, whatever its script says.
-    pub fn rising(&self) -> bool {
-        self.rising.is_some()
     }
 
     /// An impulse in newton seconds on the part that is nearest to a place, such as where a shot hit, or on its middle. It
@@ -172,6 +205,7 @@ impl Component for Ragdoll3D {
         if let Some(rising) = &self.rising {
             rising.lead(ctx.resources.get_or_default::<Physics3D>());
         }
+        RagdollChanges3D::forget(ctx.resources, ctx.entity);
         ctx.resources.get_or_default::<Ragdolls3D>().0.push(ctx.entity);
         ctx.commands.observe_fixed::<Ragdolls3D>(move |world| {
             let mut asked = std::mem::take(&mut world.resources.get_or_default::<Ragdolls3D>().0);
@@ -181,10 +215,10 @@ impl Component for Ragdoll3D {
     }
     fn active_changed(&mut self, owner: EntityId, resources: &mut Resources, active: bool) {
         if !active {
-            self.rising = None;
+            (self.rising, self.state, self.face_up) = (None, RagdollState3D::Up, false);
+            RagdollChanges3D::forget(resources, owner);
         }
         if !active && self.lying.take().is_some() {
-            (self.still, self.face_up) = (false, false);
             if let Some(physics) = resources.get_mut::<Physics3D>() {
                 physics.remove_ragdoll(owner);
             }
@@ -242,7 +276,7 @@ fn settle(world: &mut World, id: EntityId, dt: f32) {
     let lay_face_up = ragdoll.face_up;
     let gets_up = ragdoll.lying.take().filter(|_| lying.is_none());
     let rising = ragdoll.rising.take().filter(|_| lying.is_none());
-    (ragdoll.still, ragdoll.face_up, ragdoll.lying) = (still, face_up, lying);
+    (ragdoll.face_up, ragdoll.lying) = (face_up, lying);
     if ragdoll.lying.is_some() {
         let physics = world.resources.get_or_default::<Physics3D>();
         pushes.into_iter().for_each(|(impulse, at)| physics.push_ragdoll(id, impulse, at));
@@ -259,7 +293,16 @@ fn settle(world: &mut World, id: EntityId, dt: f32) {
     };
     let rising = rising.and_then(|rising| rise::go_on(world, id, rising, dt));
     if let Some(ragdoll) = world.get_mut::<Ragdoll3D>(id) {
+        let state = match (&ragdoll.lying, &rising) {
+            (Some(_), _) if still => RagdollState3D::Lying,
+            (Some(_), _) => RagdollState3D::Falling,
+            (None, Some(_)) => RagdollState3D::Rising,
+            (None, None) => RagdollState3D::Up,
+        };
         ragdoll.rising = rising;
+        if std::mem::replace(&mut ragdoll.state, state) != state {
+            world.resources.get_or_default::<RagdollChanges3D>().0.push((id, state));
+        }
     }
     // They took the pose from before.
     for child in world.children_of(id).map(<[_]>::to_vec).unwrap_or_default() {
@@ -595,7 +638,7 @@ mod tests {
             }
             last = now;
         }
-        let lies = |world: &World| world.get::<Ragdoll3D>(figure).unwrap().still();
+        let lies = |world: &World| world.get::<Ragdoll3D>(figure).unwrap().state() == RagdollState3D::Lying;
         assert!(lies(&world), "it doesn't come to rest");
         assert!(world.get::<Ragdoll3D>(figure).unwrap().face_up(), "pushed from the front it lies on its back");
         let rig = rig();
@@ -672,7 +715,7 @@ mod tests {
                     assert!(before.distance(*last) < 0.08, "push {push}, tick {ticks}: {name} at {last} was shown at {before}");
                 }
                 last = now;
-                if !world.get::<Ragdoll3D>(figure).unwrap().rising() {
+                if world.get::<Ragdoll3D>(figure).unwrap().state() != RagdollState3D::Rising {
                     break;
                 }
                 if way == Vec3::ZERO && world.get::<Animator3D>(figure).unwrap().fall().as_ref().is_some_and(|f| f.share == [0.0; 2]) {
@@ -710,15 +753,15 @@ mod tests {
         go_on(&mut world, 300);
         ragdoll(&mut world, figure).limp = false;
         go_on(&mut world, 80);
-        assert!(world.get::<Ragdoll3D>(figure).unwrap().rising());
+        assert_eq!(world.get::<Ragdoll3D>(figure).unwrap().state(), RagdollState3D::Rising);
         let last = joints(&world, figure, 1.0);
         ragdoll(&mut world, figure).limp = true;
         go_on(&mut world, 1);
-        assert!(!world.get::<Ragdoll3D>(figure).unwrap().rising());
+        assert_eq!(world.get::<Ragdoll3D>(figure).unwrap().state(), RagdollState3D::Falling);
         let most = joints(&world, figure, 1.0).iter().zip(&last).map(|(a, b)| a.distance(*b)).fold(0.0, f32::max);
         assert!(most < 0.15, "it jumped by {most} m");
         go_on(&mut world, 300);
-        assert!(world.get::<Ragdoll3D>(figure).unwrap().still());
+        assert_eq!(world.get::<Ragdoll3D>(figure).unwrap().state(), RagdollState3D::Lying);
         // A name that the model has no clip for is as good as none.
         ragdoll(&mut world, figure).up_from_back = "nothing".into();
         ragdoll(&mut world, figure).up_from_front = "nothing".into();

@@ -54,6 +54,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     );
     codecs.host_resource::<MeshShapes3D>();
     codecs.host_resource::<Rigs3D>();
+    codecs.host_resource::<RagdollChanges3D>();
     // Empty between two ticks.
     codecs.host_resource::<Limbs3D>();
     codecs.host_resource::<Ragdolls3D>();

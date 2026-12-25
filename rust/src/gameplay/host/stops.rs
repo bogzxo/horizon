@@ -47,7 +47,7 @@ pub(super) enum Todo {
     Said(usize, usize),
     #[cfg(feature = "nanite")]
     Contacts(usize, usize),
-    Finished(usize, usize),
+    Figures(usize, usize),
     Tasks,
     Timers(Vec<Waiting>),
     EnableChanges(usize),
@@ -282,7 +282,7 @@ impl GameplayHost {
             Todo::Said(at, from) => host.tell_said(world, at, from),
             #[cfg(feature = "nanite")]
             Todo::Contacts(at, from) => host.tell_contacts(world, at, from),
-            Todo::Finished(at, from) => host.tell_finished(world, at, from),
+            Todo::Figures(at, from) => host.tell_figures(world, at, from),
             Todo::Tasks => host.resume_tasks(),
             Todo::Timers(ready) => host.resume_timers(world, &ready),
             Todo::EnableChanges(from) => host.run_enable_changes(world, from),
