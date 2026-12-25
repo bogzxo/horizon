@@ -415,6 +415,8 @@ pub struct TimeTravelStatus {
     pub paused: bool,
     /// The oldest and newest ticks that can be rewound to.
     pub range: Option<(u64, u64)>,
+    /// Whether there is a history at all. Without one the rest says nothing.
+    pub is_kept: bool,
     /// About how much memory the history takes, and how much it may.
     pub bytes: usize,
     pub limit: usize,
@@ -486,6 +488,7 @@ impl GameplayHost {
             tick: self.tick(),
             paused: self.paused,
             range: self.ring().range(),
+            is_kept: self.recording,
             bytes: self.ring().bytes(),
             limit: self.ring().limit,
             window: self.ring().window,

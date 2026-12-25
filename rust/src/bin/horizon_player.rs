@@ -343,7 +343,7 @@ fn status_json(status: &TimeTravelStatus) -> bridge::json::Value {
         "tick": status.tick,
         "paused": status.paused,
         "range": status.range.map(|(lo, hi)| [lo, hi]),
-        "history": {
+        "history": status.is_kept.then(|| bridge::json::json!({
             "seconds": status.window.map(|window| window.as_secs_f64()),
             "heldSeconds": status.held.as_secs_f64(),
             "bytes": status.bytes,
@@ -353,7 +353,7 @@ fn status_json(status: &TimeTravelStatus) -> bridge::json::Value {
             "longestMs": status.pace.longest.as_secs_f64() * 1000.0,
             "differsAt": status.differs,
             "exactFrom": status.exact_from,
-        },
+        })),
         "fault": status.fault.as_ref().map(|f| bridge::json::json!({
             "tick": f.tick,
             "typeName": f.type_name,

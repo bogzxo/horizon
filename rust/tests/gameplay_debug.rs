@@ -1376,6 +1376,7 @@ fn the_history_plays_its_ticks_again_as_they_were() {
 #[test]
 fn a_state_of_a_breakpoint_without_a_history_is_made_when_the_tick_is_over() {
     let mut game = Game::without_history(false, &SHARED.replace("MOVE", "(0.1 * v, 0.0)"), FLAT, &[]);
+    assert!(!game.host.time_travel_status().is_kept, "an editor says that there is none");
     game.host.allow_states(true);
     (0..4).for_each(|_| game.step());
     game.attach();

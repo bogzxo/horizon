@@ -1294,6 +1294,7 @@ fn ticks_that_are_played_again_lead_to_the_same() {
     }
     assert_eq!(game.text("log"), log);
     let status = game.host.time_travel_status();
+    assert!(status.is_kept);
     assert_eq!((status.differs, status.exact_from), (None, 0));
 }
 
