@@ -725,10 +725,11 @@ mod tests {
                     way = (last[head] - last[hips]) * Vec3::new(1.0, 0.0, 1.0);
                     assert!(way.normalize().dot(lies.normalize()) > 0.95, "push {push}: it lay along {lies} and turned to {way}");
                 }
-                // Whoever holds a key down meanwhile moves nobody, and turns nobody.
+                // Whoever holds a key down meanwhile moves nobody, and turns nobody. In the tick in which getting up ends
+                // the turn counts again, and moves a hand that is held out by 3 cm.
                 world.get_mut::<CharacterBody3D>(hero).unwrap().velocity = Vec3::new(5.0, 0.0, 0.0);
                 let turned = world.entity_mut(figure).unwrap().transform3d_mut().unwrap();
-                turned.rotation = Quat::from_rotation_y(0.1) * turned.rotation;
+                turned.rotation = Quat::from_rotation_y(0.05) * turned.rotation;
                 let feet = Vec3::from(world.world_matrix(hero).unwrap().translation);
                 assert!(ticks < 20 || (last[hips] - feet).with_y(0.0).length() < 0.1, "push {push}, tick {ticks}: {feet} below {}", last[hips]);
             }

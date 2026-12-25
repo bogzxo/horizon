@@ -228,9 +228,9 @@ fn use_members(out: &mut String, on: &str, members: &[Member], shape: &str) {
                 let _ = writeln!(out, "  if ({on}.{name} == null) missing = missing + \"{shape}.{name} \";");
                 if member.writable {
                     let _ = writeln!(out, "  {{ let value = {on}.{name}; {on}.{name} = value; }}");
-                }
-                for value in member.values {
-                    let _ = writeln!(out, "  {on}.{name} = {value};");
+                    for value in member.values {
+                        let _ = writeln!(out, "  {on}.{name} = {value};");
+                    }
                 }
             }
             MemberKind::Method => call(out, &format!("{on}.{name}"), member, shape),

@@ -218,9 +218,12 @@ fn a_part_of_a_clip_begins_and_ends_where_it_is_cut() {
     let cut = |part| carry_over(&from, &body, &clip, &to, &own, &Carry { feet: false, part, ..Default::default() });
     let (whole, part) = (cut(None).unwrap(), cut(Some([0.7, 1.6])).unwrap());
     assert!((part.seconds - 0.9).abs() < 1.0e-5, "{}", part.seconds);
+    // Each of the two leaves out other keys, and may be 0.0009 off in every joint from the hips to the fingers. Their
+    // ways to the end of the hand are 3.5 m together.
+    let near = 2.0 * 0.0009 * 3.5;
     for time in [0.0, 0.3, 0.9] {
         for (a, b) in places(&to.rig, &whole, time + 0.7).iter().zip(places(&to.rig, &part, time)) {
-            assert!(a.translation.distance(b.translation) < 0.004, "{} and {} after {time} s", a.translation, b.translation);
+            assert!(a.translation.distance(b.translation) < near, "{} and {} after {time} s", a.translation, b.translation);
         }
     }
     // The other way round it is the same backwards.
@@ -228,7 +231,7 @@ fn a_part_of_a_clip_begins_and_ends_where_it_is_cut() {
     assert!((back.seconds - 0.9).abs() < 1.0e-5, "{}", back.seconds);
     for time in [0.0, 0.3, 0.9] {
         for (a, b) in places(&to.rig, &whole, 1.6 - time).iter().zip(places(&to.rig, &back, time)) {
-            assert!(a.translation.distance(b.translation) < 0.004, "{} and {} after {time} s", a.translation, b.translation);
+            assert!(a.translation.distance(b.translation) < near, "{} and {} after {time} s", a.translation, b.translation);
         }
     }
     // More than there is ends where the clip does, and nothing at all is a message.
