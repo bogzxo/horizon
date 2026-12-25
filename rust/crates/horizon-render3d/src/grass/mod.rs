@@ -385,12 +385,14 @@ impl GrassField {
 fn eye_of(camera: &Camera, fields: &[&GrassField]) -> Vec3 {
     let Projection3D::Orthographic { height } = camera.projection else { return camera.position };
     let ahead = camera.rotation * Vec3::NEG_Z;
-    // The place on the line of sight that is as far ahead as the nearest middle of a field.
+    // The place on the line of sight that is as high as the nearest field, so that it goes along with what the camera looks at. One
+    // that looks along the ground never gets there, and has the place that is as far ahead as the middle of the field.
     let along = |field: &&GrassField| {
         let [low, high] = field.corners();
         let middle = (low + high) * 0.5;
         let to = Vec3::new(middle.x, field.low + 0.5 * field.range, middle.y) - camera.position;
-        (ahead.dot(to), (to - ahead * ahead.dot(to)).length())
+        let away = ahead.dot(to);
+        (if ahead.y.abs() > 0.17 { to.y / ahead.y } else { away }, (to - ahead * away).length())
     };
     let nearest = fields.iter().map(along).min_by(|a, b| a.1.total_cmp(&b.1));
     camera.position + ahead * nearest.map_or(0.0, |(away, _)| away - 0.866 * height)

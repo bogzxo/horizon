@@ -253,6 +253,21 @@ fn the_most_foliage_hides_the_floor() {
     });
 }
 
+/// A game that is seen from above at an angle has no perspective either, and its grass is as dense wherever it looks.
+#[test]
+fn a_slanted_view_without_perspective_asks_from_the_same_distance_everywhere() {
+    let field = meadow(201, None);
+    let ahead = Vec3::new(0.0, -(35.0f32.to_radians()).sin(), -(35.0f32.to_radians()).cos());
+    for seen in [Vec3::ZERO, Vec3::Z * 40.0, Vec3::new(-20.0, 0.0, -45.0)] {
+        for back in [30.0, 1000.0] {
+            let camera = looking(seen - ahead * back, seen);
+            let camera = Camera { projection: crate::Projection3D::Orthographic { height: 20.0 }, ..camera };
+            let away = eye_of(&camera, &[&field]).distance(seen);
+            assert!((away - 17.32).abs() < 0.05, "{seen} from {back} m: {away}");
+        }
+    }
+}
+
 /// The editor looks from above without perspective, and its camera stands a kilometre back.
 #[test]
 #[ignore = "needs a GPU"]
