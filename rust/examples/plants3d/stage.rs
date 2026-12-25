@@ -53,6 +53,7 @@ pub struct Frame {
     pub full: [f32; 3],
     /// The pixel error it was drawn with, which a budget and full lists raise.
     pub error_px: f32,
+    pub over_budget: bool,
     pub pages_resident: u32,
     pub pages_missing: u32,
     pub shadow_resident: usize,
@@ -388,6 +389,7 @@ impl Stage {
             overflow: at(C_OVERFLOW),
             full: [nodes, clusters, share(C_VISIBLE, VISIBLE_CAP)],
             error_px: stats.error_px,
+            over_budget: stats.over_budget,
             pages_resident: stats.pages_resident,
             pages_missing: stats.pages_missing,
             shadow_resident: table.iter().filter(|slot| **slot != 0).count(),

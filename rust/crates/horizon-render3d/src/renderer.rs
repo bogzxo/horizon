@@ -224,13 +224,17 @@ impl Render3D {
         let is_sudden = world.views.iter().any(Forecast::is_sudden);
         self.pressure.update_heap([stream.pages_missing, stream.pages_again], stream.pages_free, scene.most_heap_pages, is_sudden);
         let hold = stream.pages_missing > 0 || self.pressure.coarser() > 1.0;
+        self.forecast.learn(world);
+        let bricks = self.forecast.has_bricks();
+        self.stats.over_budget = false;
         for (number, (state, view)) in self.views.iter_mut().zip(&world.views).enumerate() {
+            state.budget.limit(view.settings.threshold_px, bricks);
             let triangles = passes.stream.counters(number).map_or(0, |counters| counters[C_TRIANGLES as usize]);
             state.budget.update(triangles, view.settings.triangle_budget, hold, self.pressure.coarser());
+            self.stats.over_budget |= state.budget.is_over(view.settings.triangle_budget);
         }
         (self.stats.pages_resident, self.stats.pages_missing) = (stream.pages_resident, stream.pages_missing);
 
-        self.forecast.learn(world);
         self.firsts.clear();
         for (number, view) in world.views.iter().enumerate() {
             let is_first = self.views.len() <= number;
@@ -242,12 +246,14 @@ impl Render3D {
             }
             let known = self.views.get_mut(number).map(|state| &mut state.budget);
             let Some(budget) = known.or_else(|| self.firsts.last_mut().map(|(_, budget)| budget)) else { continue };
+            budget.limit(view.settings.threshold_px, bricks);
             self.forecast.look(world, view, view::render_size(view));
             if view.settings.triangle_budget > 0 {
                 budget.expect(self.forecast.triangles(), view.settings.triangle_budget, view.cut || is_first);
             }
-            // What the lists need beyond what the budget already does for them.
-            let coarser = (self.forecast.lists(Pressure::MOST) / budget.coarser).max(1.0);
+            // What the lists need beyond what the budget already does for them. If that breaks shapes, only lists that really are
+            // full may ask for it, which the counts of this frame say.
+            let coarser = (self.forecast.lists(Pressure::MOST) / budget.coarser).clamp(1.0, budget.left().max(1.0));
             self.pressure.expect(coarser, view.cut && world.views.len() == 1);
         }
     }
@@ -555,13 +561,17 @@ fn read_counters<'a>(stats: &mut Stats3D, views: impl Iterator<Item = &'a [u32; 
     }
 }
 
-/// How full the fullest list of a view was, 1 for one that had no room left.
+/// How full the fullest list of a view was that a larger error can help, 1 for one that had no room left.
 fn fullest(counters: &[u32; COUNTER_WORDS as usize]) -> f32 {
     let share = |slot: u32, capacity: u32| counters[slot as usize] as f32 / capacity as f32;
-    let nodes = (C_NODES_P1..C_OCCLUDED_INSTANCES).map(|level| share(level, QUEUE_CAP)).fold(0.0, f32::max);
+    // The first nodes of all instances in view are there with any error, so everything coarser wouldn't help them.
+    let is_first = |level: u32| level == C_NODES_P1 || level == C_NODES_P2;
+    let nodes = (C_NODES_P1..C_OCCLUDED_INSTANCES).filter(|level| !is_first(*level)).map(|level| share(level, QUEUE_CAP)).fold(0.0, f32::max);
     let clusters = share(C_CLUSTERS, CLUSTER_CAP).max(share(C_CLUSTERS + 1, CLUSTER_CAP));
     let lists = nodes.max(clusters).max(share(C_VISIBLE, VISIBLE_CAP));
-    if counters[C_OVERFLOW as usize] != 0 { lists.max(1.0) } else { lists }
+    let too_many = share(C_NODES_P1, QUEUE_CAP).max(share(C_NODES_P2, QUEUE_CAP)) >= 1.0;
+    let overflow = counters[C_OVERFLOW as usize] & if too_many { !1 } else { !0 };
+    if overflow != 0 { lists.max(1.0) } else { lists }
 }
 
 /// Makes everything coarser while a list or the page heap is about to overflow.
@@ -1823,7 +1833,13 @@ mod tests {
         assert_eq!(fullest(&counters), 0.0);
         counters[C_VISIBLE as usize] = VISIBLE_CAP / 2;
         assert_eq!(fullest(&counters), 0.5);
-        counters[C_NODES_P1 as usize] = QUEUE_CAP;
+        counters[C_NODES_P1 as usize + 1] = QUEUE_CAP;
+        assert_eq!(fullest(&counters), 1.0);
+        // More instances than there is room for don't get fewer.
+        counters = [0; COUNTER_WORDS as usize];
+        (counters[C_NODES_P1 as usize], counters[C_OVERFLOW as usize]) = (QUEUE_CAP, 1);
+        assert_eq!(fullest(&counters), 0.0);
+        counters[C_OVERFLOW as usize] = 3;
         assert_eq!(fullest(&counters), 1.0);
         counters = [0; COUNTER_WORDS as usize];
         counters[C_OVERFLOW as usize] = 4;
