@@ -372,6 +372,64 @@ fn a_script_gives_a_sprite_a_sheet() {
     assert_eq!(game.picture("Hero"), 3.0);
 }
 
+/// An Aseprite file of 4 by 4 pixels with a picture for each of `times`, which are milliseconds, and `tags` of a name with
+/// its first and last picture.
+fn aseprite(times: &[u16], tags: &[(&str, u16, u16)]) -> Vec<u8> {
+    let words = |words: &[u16]| words.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<u8>>();
+    let long = |number: usize| (number as u32).to_le_bytes();
+    let text = |text: &str| [&words(&[text.len() as u16])[..], text.as_bytes()].concat();
+    let chunk = |kind: u16, body: &[u8]| [&long(body.len() + 6)[..], &words(&[kind]), body].concat();
+    // It is visible and has pixels.
+    let layer = chunk(0x2004, &[words(&[1, 0, 0, 0, 0, 0]), vec![255, 0, 0, 0], text("all")].concat());
+    let tags = tags.iter().map(|(name, first, last)| {
+        [words(&[*first, *last]), vec![0], words(&[0]), vec![0; 10], text(name)].concat()
+    });
+    let tags = [words(&[tags.len() as u16]), vec![0; 8], tags.collect::<Vec<_>>().concat()].concat();
+    let mut once = vec![layer, chunk(0x2018, &tags)];
+    let frames = times.iter().map(|time| {
+        // Pixels as they are, at the corner of the first layer.
+        let cel = [words(&[0, 0, 0]), vec![255], words(&[0]), vec![0; 7], words(&[4, 4]), vec![255; 4 * 4 * 4]].concat();
+        once.push(chunk(0x2005, &cel));
+        let chunks = std::mem::take(&mut once);
+        let body = chunks.concat();
+        let count = chunks.len();
+        [&long(body.len() + 16)[..], &words(&[0xF1FA, count as u16, *time, 0]), &long(count), &body].concat()
+    });
+    let frames = frames.collect::<Vec<_>>().concat();
+    let mut out = [&long(frames.len() + 128)[..], &words(&[0xA5E0, times.len() as u16, 4, 4, 32]), &long(1)].concat();
+    out.resize(128, 0);
+    [out, frames].concat()
+}
+
+#[test]
+fn a_script_plays_what_an_aseprite_file_names() {
+    let mut game = Game::with(
+        PROJECT,
+        r#"behaviour Probe {
+    var tick: int = 0;
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if this.tick == 2 { me.animator.play("run"); }
+        if this.tick == 40 { me.animator.play("idle"); }
+    }
+}"#,
+        r#"entity Probe { Probe probe {}, Sprite2D sprite { asset: "assets/hero.aseprite" }, Animator2D animator {} }"#,
+        None,
+        vec![("assets/hero.aseprite", aseprite(&[125, 125, 250, 250], &[("idle", 0, 1), ("run", 2, 3)]))],
+    );
+    game.steps(3);
+    assert_eq!(game.picture("Probe"), 2.0);
+    game.steps(16);
+    assert_eq!(game.picture("Probe"), 3.0);
+    game.steps(16);
+    assert_eq!(game.picture("Probe"), 2.0, "it begins anew");
+    game.steps(6);
+    assert_eq!(game.picture("Probe"), 0.0);
+    // Each picture has its own time in the file.
+    game.steps(8);
+    assert_eq!(game.picture("Probe"), 1.0);
+}
+
 #[test]
 fn a_sound_outlives_the_entity_that_asked_for_it() {
     let mut game = Game::new(

@@ -1308,6 +1308,18 @@ fn an_emitter_throws_what_a_script_says_and_again_after_going_back() {
     assert_eq!(thrown(&game), 32);
 }
 
+#[test]
+fn a_burst_that_is_far_too_large_has_a_limit() {
+    let mut game = Game::new(
+        "behaviour Probe { var tick: int = 0; on fixed_tick(dt) { this.tick += 1; if this.tick <= 2 { me.sparks.burst(1e12); } else { me.sparks.burst(-5); } } }",
+        "entity Probe { Probe probe {}, ParticleEmitter3D sparks { rate: 0 } }",
+    );
+    (0..4).for_each(|_| game.step());
+    // Two of them, and none is taken back.
+    let thrown = game.world.get::<ParticleEmitter3D>(game.entity("Probe")).unwrap().thrown();
+    assert_eq!(thrown, 200_000);
+}
+
 /// A body, a neck and a head, with something to see around each.
 fn doll() -> Rig {
     let mut rig = Rig::default();
