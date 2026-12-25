@@ -1497,7 +1497,22 @@ fn textures_grow_and_shrink_with_what_is_seen() {
     assert_eq!(length(), whole.mips[1..].concat().len() as u64);
     assert_eq!(near.finished_blocks(), None, "a game with this file alone would miss the largest level");
     near.load_bc7().unwrap();
-    assert_eq!(near.finished_blocks(), Some(kept));
+    assert_eq!(near.finished_blocks(), Some(kept.clone()));
+
+    // A larger level leaves the small ones in the file as they are, here to be told by those of another picture.
+    let other: Vec<_> = plain.mips.iter().map(|mip| mip.iter().map(|byte| !byte).collect()).collect();
+    super::blocks::begin(&near, &other).unwrap();
+    let small = near.load_bc7_from(512).unwrap();
+    assert!(small.mips != fresh.mips);
+    let larger = near.load_bc7_from(1024).unwrap();
+    assert_eq!((larger.size, &larger.mips[0]), (1024, &whole.mips[1]));
+    assert_eq!(larger.mips[1..], small.mips[..]);
+    // Not when they are damaged. Then all of them are made again.
+    let mut bytes = std::fs::read(&kept).unwrap();
+    let at = larger.mips[0].len();
+    bytes[at] ^= 1;
+    std::fs::write(&kept, bytes).unwrap();
+    assert_eq!(near.load_bc7().unwrap().mips, whole.mips);
 }
 
 /// While an array is copied the card holds it twice, so two large ones never are at the same time.
