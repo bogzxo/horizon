@@ -329,13 +329,14 @@ fn carrier_of(world: &World, id: EntityId) -> Option<EntityId> {
 /// The parts of a figure in the pose it has now, as fast as it is. `None` while the model isn't there.
 fn begin(world: &World, id: EntityId, dt: f32) -> Option<(Lying, Ragdoll3DSetup, [Pose; 2])> {
     let (ragdoll, animator) = (world.get::<Ragdoll3D>(id)?, world.get::<Animator3D>(id)?);
-    let rig = world.resources.get::<Rigs3D>()?.get(&world.get::<NaniteMesh3D>(id)?.asset)?;
+    let (rigs, asset) = (world.resources.get::<Rigs3D>()?, &world.get::<NaniteMesh3D>(id)?.asset);
+    let (rig, anatomy) = (rigs.get(asset)?, rigs.anatomy(asset)?);
     let matrix = Affine3A::from(world.world_matrix(id)?);
     let size = matrix.matrix3.determinant().abs().cbrt();
     if !(size.is_finite() && size > 1.0e-4) {
         return None;
     }
-    let plan = Plan::of(rig);
+    let plan = Plan::of(rig, anatomy);
     if plan.parts.is_empty() {
         return None;
     }
@@ -429,9 +430,10 @@ mod tests {
     use std::sync::Arc;
 
     use super::plan::{Limb, helps};
+    use super::rise::Palm;
     use super::*;
     use crate::assets3d::AssetPath;
-    use crate::components3d::provide_rig;
+    use crate::components3d::{Anatomy, provide_rig};
     use crate::physics3d::{Bend3D, Collider3D, ColliderShape3D};
     use crate::render3d::nanite::mesh3d::rig::{Between, Bone, Clip, Joint, Keys, Placement, Track};
     use crate::scene::{Spatial, Transform3D};
@@ -538,7 +540,7 @@ mod tests {
     #[test]
     fn a_figure_has_the_parts_that_somebody_has() {
         let rig = rig();
-        let plan = Plan::of(&rig);
+        let plan = Plan::of(&rig, &Anatomy::of(&rig));
         let names: Vec<&str> = plan.parts.iter().map(|part| rig.joints[part.joint as usize].name.as_str()).collect();
         let wanted = ["Hips", "Spine2", "Head"].map(|name| format!("mixamorig:{name}")).to_vec();
         let sides = ["Left", "Right"].iter().flat_map(|side| {
@@ -593,7 +595,7 @@ mod tests {
         let others = ["Left", "Right"].map(|side| (&other, format!("Leg{side}"), format!("Shin{side}")));
         for (rig, thigh, shin) in others.into_iter().chain([(&*mixamo, "LeftUpLeg".to_string(), "LeftLeg".to_string())]) {
             let (thigh, shin) = (thigh.as_str(), shin.as_str());
-            let plan = Plan::of(rig);
+            let plan = Plan::of(rig, &Anatomy::of(rig));
             let bend = |name: &str| {
                 plan.parts.iter().find(|part| rig.joints[part.joint as usize].name.ends_with(name)).unwrap().bend
             };
@@ -605,7 +607,7 @@ mod tests {
     #[test]
     fn the_parts_are_as_heavy_as_those_of_a_person() {
         let rig = rig();
-        let plan = Plan::of(&rig);
+        let plan = Plan::of(&rig, &Anatomy::of(&rig));
         let whole: f32 = plan.parts.iter().map(|part| part.weight).sum();
         let share = |name: &str| {
             let own = plan.parts.iter().filter(|part| rig.joints[part.joint as usize].name.ends_with(name));
@@ -764,9 +766,9 @@ mod tests {
             tracks.push((named(arm) as u32, Track::Rotation(still(turn))));
         }
         rig.clips.push(Clip { name: "leans".into(), seconds: 1.0, tracks });
-        let hands = rise::hands_of(&rig);
-        assert_eq!(hands.each_ref().map(Vec::len), [2, 2]);
-        let shown = |share: f32, hands: [Vec<u32>; 2]| {
+        let hands = rise::hands_of(&rig, &Anatomy::of(&rig));
+        assert_eq!(hands.each_ref().map(|hand| hand.joints.len()), [2, 2]);
+        let shown = |share: f32, hands: [Palm; 2]| {
             let (clip, place) = ("leans".to_string(), [Placement::IDENTITY; 2]);
             let up = Up { clip, time: [0.0; 2], share: [1.0; 2], place, fade: 0.2, holds: true, hands };
             let mut animator = Animator3D::default();
@@ -777,7 +779,7 @@ mod tests {
             assert!(made.places.iter().zip(rig.joints_of(&made.pose)).all(|(is, own)| is.abs_diff_eq(own, 1.0e-4)));
             made.places.iter().map(|place| Vec3::from(place.translation)).collect::<Vec<_>>()
         };
-        let of = |places: &[Vec3]| hands.iter().flatten().map(|joint| places[*joint as usize]).collect::<Vec<_>>();
+        let of = |places: &[Vec3]| hands.iter().flat_map(|hand| &hand.joints).map(|joint| places[*joint as usize]).collect::<Vec<_>>();
         let lowest = |places: &[Vec3]| of(places).iter().map(|place| place.y).fold(f32::MAX, f32::min);
         assert!(lowest(&shown(0.5, Default::default())) < -0.05, "they would go through the ground");
         let mut last = shown(0.0, hands.clone());

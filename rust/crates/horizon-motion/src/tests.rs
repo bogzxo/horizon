@@ -1,11 +1,11 @@
 use std::f32::consts::{FRAC_PI_2, FRAC_PI_4, TAU};
 
 use glam::{Affine3A, Quat, Vec3};
-use horizon_mesh3d::import::NoFiles;
+use horizon_mesh3d::import::{ImportedModel, ImportedNode, ImportedSkin, NoFiles};
 use horizon_mesh3d::rig::{Between, Clip, Joint, Keys, Placement, Rig, Track, turn_of};
 
 use crate::body::{Body, FINGERS, Finger, Role, SIDES, Side};
-use crate::{Carry, Motion, MotionError, Way, at_rest, carry_over, read};
+use crate::{Carry, Motion, MotionError, Way, at_rest, carry_over, hang_together, read};
 
 /// Numbers that look like chance and are the same in every run.
 struct Dice(u64);
@@ -553,7 +553,9 @@ fn who_has_no_arms_is_told_what_is_missing() {
     let clip = clip(&from.rig, &body, 1.0, |_| Vec3::ZERO, swings);
     let chair = |role| if let Role::UpperArm(Side::Left) = role { "Lever".into() } else { unreal(role) };
     let chair = motion(person(USUAL, chair));
-    let own = Body::of(&chair.rig);
+    let (mut own, by_place) = Body::guessed(&chair.rig);
+    assert_eq!(by_place, vec![Role::UpperArm(Side::Left)], "it lies where the other arm is, on the other side");
+    own.joints.remove(&Role::UpperArm(Side::Left));
     let error = carry_over(&from, &body, &clip, &chair, &own, &Carry::default()).unwrap_err();
     assert_eq!(error.to_string(), "these bones are not known: left upper arm");
     // Matched by hand.
@@ -768,6 +770,232 @@ fn roles_are_written_and_read() {
     assert!(Role::NEEDED.iter().all(|role| all.contains(role)));
     assert_eq!(Role::Finger(Side::Right, Finger::Index, 1).id(), "right_index_2");
     assert_eq!(Role::of_id("tail"), None);
+}
+
+/// Every joint has a number for its name.
+fn nameless(mut rig: Rig) -> Rig {
+    rig.joints.iter_mut().enumerate().for_each(|(at, joint)| joint.name = format!("bone_{at}"));
+    rig
+}
+
+#[test]
+fn bones_without_names_are_known_by_where_they_lie() {
+    for build in [
+        USUAL,
+        Build { arms: 0.8, thigh: 0.5, shin: 0.4, spine: 1, seed: 5, ..USUAL },
+        Build { arms: 1.3, thigh: 0.2, shin: 0.2, spine: 5, seed: 11, size: 100.0, ..USUAL },
+    ] {
+        let named = Body::of(&person(build, mixamo));
+        let (found, by_place) = Body::guessed(&nameless(person(build, mixamo)));
+        assert_eq!(found.missing(), vec![]);
+        assert_eq!(by_place.len(), found.joints.len(), "somebody should look at all of it");
+        for (role, joint) in &found.joints {
+            assert_eq!(named.joints.get(role), Some(joint), "{} in {:?}", role.says(), found.joints);
+        }
+        assert!(found.get(Role::Head).is_some() && found.get(Role::Hand(Side::Right)).is_some());
+        assert_eq!(found.front(&person(build, mixamo)), Some(Vec3::Z));
+    }
+}
+
+/// A person as Blender's Rigify exports it: arms, legs, neck and head hang beside the back, and each half of a limb has two
+/// bones.
+fn rigify() -> ImportedModel {
+    let rig = person(USUAL, |role| {
+        let of = |side: Side, what: &str| format!("DEF-{what}.{}", if side == Side::Left { "L" } else { "R" });
+        match role {
+            Role::Hips => "DEF-spine".into(),
+            Role::Spine(number) => format!("DEF-spine.{:03}", number + 1),
+            Role::Neck(_) => "DEF-spine.004".into(),
+            Role::Head => "DEF-spine.005".into(),
+            Role::Clavicle(side) => of(side, "shoulder"),
+            Role::UpperArm(side) => of(side, "upper_arm"),
+            Role::LowerArm(side) => of(side, "forearm"),
+            Role::Hand(side) => of(side, "hand"),
+            Role::Finger(side, finger, number) => of(side, &format!("f_{finger:?}.{:02}", number + 1).to_lowercase()),
+            Role::UpperLeg(side) => of(side, "thigh"),
+            Role::LowerLeg(side) => of(side, "shin"),
+            Role::Foot(side) => of(side, "foot"),
+            Role::Toes(side) => of(side, "toe"),
+        }
+    });
+    let places = at_rest(&rig.joints);
+    let mut nodes = vec![ImportedNode { name: "rig".into(), parent: None, transform: Affine3A::IDENTITY, mesh: None, skin: None }];
+    // Their places in the new list.
+    let mut new = vec![];
+    for (at, joint) in rig.joints.iter().enumerate() {
+        let is_loose = ["upper_arm", "thigh", "shoulder", "spine.004"].iter().any(|word| joint.name.contains(word));
+        let mut above = if is_loose { 0 } else { joint.parent.map_or(0, |parent| new[parent as usize]) };
+        let is_half = |node: &ImportedNode| node.name.ends_with(".001") && node.name.contains(['L', 'R']);
+        // The joint below a half limb hangs on its second half.
+        if let Some(half) = nodes.iter().position(|node| is_half(node) && node.parent == Some(above)) {
+            above = half;
+        }
+        let there = |above: usize, nodes: &[ImportedNode]| {
+            std::iter::successors(Some(above), |at| nodes[*at].parent).fold(Affine3A::IDENTITY, |place, at| nodes[at].transform * place)
+        };
+        let transform = there(above, &nodes).inverse() * places[at];
+        nodes.push(ImportedNode { name: joint.name.clone(), parent: Some(above), transform, mesh: None, skin: None });
+        new.push(nodes.len() - 1);
+        if ["upper_arm", "forearm", "thigh", "shin"].iter().any(|word| joint.name.contains(word)) {
+            let ends = Vec3::from(places[at + 1].translation);
+            let half = places[at].inverse().transform_point3(ends) * 0.5;
+            let transform = Affine3A::from_translation(half);
+            nodes.push(ImportedNode { name: format!("{}.001", joint.name), parent: Some(new[at]), transform, mesh: None, skin: None });
+        }
+    }
+    ImportedModel { nodes, ..Default::default() }
+}
+
+fn rig_of(model: &ImportedModel) -> Rig {
+    let joint = |node: &ImportedNode| Joint {
+        name: node.name.clone(),
+        parent: node.parent.map(|parent| parent as u32),
+        rest: Placement::of(&node.transform),
+    };
+    Rig { joints: model.nodes.iter().map(joint).collect(), bones: vec![], clips: model.clips.clone() }
+}
+
+#[test]
+fn limbs_that_hang_beside_the_body_are_hung_on_it() {
+    let mut model = rigify();
+    let thigh = model.nodes.iter().position(|node| node.name == "DEF-thigh.L").unwrap();
+    let hips = model.nodes.iter().position(|node| node.name == "DEF-spine").unwrap();
+    // Its own clip bends the back and lifts a leg, each for itself.
+    let keys = |values: Vec<Quat>| Keys { between: Between::Linear, times: vec![0.0, 1.0], values };
+    let rest = |at: usize| Placement::of(&model.nodes[at].transform).rotation;
+    let bent = |at: usize, by: Quat| (at as u32, Track::Rotation(keys(vec![rest(at), by * rest(at)])));
+    let tracks = vec![bent(hips, Quat::from_rotation_x(0.5)), bent(thigh, Quat::from_rotation_z(0.4))];
+    model.clips.push(Clip { name: "own".into(), seconds: 1.0, tracks });
+    model.skins.push(ImportedSkin { joints: vec![(thigh, Affine3A::IDENTITY), (hips, Affine3A::IDENTITY)] });
+    let before = rig_of(&model);
+
+    let said = hang_together(&mut model).expect("it says what it did");
+    assert!(said.contains("DEF-thigh.L") && said.contains("DEF-upper_arm.R"), "{said}");
+    let after = rig_of(&model);
+    assert!(after.is_sound(), "parents come first, and keys fit");
+    let at = |rig: &Rig, name: &str| rig.joints.iter().position(|joint| joint.name == name).unwrap();
+    let named = |joint: usize| model.nodes[joint].name.as_str();
+    assert_eq!(model.skins[0].joints.iter().map(|(joint, _)| named(*joint)).collect::<Vec<_>>(), ["DEF-thigh.L", "DEF-spine"]);
+    for time in [None, Some(0.0), Some(0.4), Some(1.0)] {
+        let [was, is] = [&before, &after].map(|rig| time.map_or_else(|| at_rest(&rig.joints), |time| places(rig, &rig.clips[0], time)));
+        for (joint, was) in before.joints.iter().zip(&was) {
+            let is = is[at(&after, &joint.name)];
+            assert!(is.abs_diff_eq(*was, 0.003), "{} at {time:?}: {is} and not {was}", joint.name);
+        }
+    }
+    // Bent at the hips, all of it goes along now.
+    let body = Body::of(&after);
+    assert_eq!(body.missing(), vec![]);
+    assert!(body.is_sound(&after));
+    let mut pose = after.rest();
+    pose[body.get(Role::Hips).unwrap()].translation += Vec3::Y;
+    let (rests, moved) = (at_rest(&after.joints), after.joints_of(&pose));
+    for (role, joint) in &body.joints {
+        let (rests, moved) = (rests[*joint as usize].translation, moved[*joint as usize].translation);
+        assert!((moved - rests).abs_diff_eq(Vec3::Y.into(), 1.0e-4), "{} stays behind", role.says());
+    }
+    assert_eq!(after.joints[body.get(Role::Head).unwrap()].name, "DEF-spine.005");
+    assert_eq!(hang_together(&mut model), None, "there is nothing left to do");
+
+    // A clip for a person goes along the halves as well.
+    let from = motion(person(USUAL, mixamo));
+    let theirs = Body::of(&from.rig);
+    let clip = clip(&from.rig, &theirs, 1.0, |_| Vec3::ZERO, swings);
+    let to = motion(after);
+    let carried = carry_over(&from, &theirs, &clip, &to, &body, &Carry::default()).unwrap();
+    for time in [0.0, 0.3, 0.8] {
+        let (wanted, is) = (places(&from.rig, &clip, time), places(&to.rig, &carried, time));
+        for role in Role::NEEDED.into_iter().chain(SIDES.map(Role::Hand)).chain([Role::Head]) {
+            let (wanted, is) = (wanted[theirs.get(role).unwrap()].translation, is[body.get(role).unwrap()].translation);
+            assert!(is.distance(wanted) < 0.02, "{} is at {is} and not at {wanted}", role.says());
+        }
+    }
+}
+
+#[test]
+fn who_goes_on_four_legs_gets_no_clip_for_two() {
+    let leg = |side: Side, front: bool| {
+        let (x, z) = (if side == Side::Left { 0.12 } else { -0.12 }, if front { 0.4 } else { -0.4 });
+        let at = move |y: f32, by: f32| Vec3::new(x, y, z + by);
+        if front {
+            [(Role::UpperArm(side), at(0.7, 0.0)), (Role::LowerArm(side), at(0.42, -0.05)), (Role::Hand(side), at(0.1, 0.0))]
+        } else {
+            [(Role::UpperLeg(side), at(0.7, 0.0)), (Role::LowerLeg(side), at(0.42, 0.08)), (Role::Foot(side), at(0.1, 0.0))]
+        }
+    };
+    let mut all = vec![(Role::Hips, None, Vec3::new(0.0, 0.8, -0.4)), (Role::Spine(0), Some(0), Vec3::new(0.0, 0.8, 0.0))];
+    all.push((Role::Spine(1), Some(1), Vec3::new(0.0, 0.8, 0.35)));
+    all.push((Role::Neck(0), Some(2), Vec3::new(0.0, 0.9, 0.5)));
+    all.push((Role::Head, Some(3), Vec3::new(0.0, 1.1, 0.7)));
+    for (side, front) in SIDES.into_iter().flat_map(|side| [(side, true), (side, false)]) {
+        for (number, (role, at)) in leg(side, front).into_iter().enumerate() {
+            let above = if number > 0 { all.len() - 1 } else if front { 2 } else { 0 };
+            all.push((role, Some(above), at));
+        }
+    }
+    let joint = |(role, above, at): &(Role, Option<usize>, Vec3)| Joint {
+        name: mixamo(*role),
+        parent: above.map(|above| above as u32),
+        rest: crate::placed(*at - above.map_or(Vec3::ZERO, |above| all[above].2)),
+    };
+    let horse = motion(Rig { joints: all.iter().map(joint).collect(), ..Default::default() });
+    let own = Body::of(&horse.rig);
+    assert_eq!(own.missing(), vec![]);
+    assert!(own.has_four_legs(&horse.rig));
+    let from = motion(person(Build { arms: 1.5, ..USUAL }, mixamo));
+    let body = Body::of(&from.rig);
+    assert!(!body.has_four_legs(&from.rig), "arms that hang down are no legs");
+    let clip = clip(&from.rig, &body, 1.0, |_| Vec3::ZERO, swings);
+    let error = carry_over(&from, &body, &clip, &horse, &own, &Carry::default()).unwrap_err();
+    assert!(matches!(error, MotionError::FourLegs), "{error}");
+    // Another horse is fine.
+    let own_clip = self::clip(&horse.rig, &own, 1.0, |_| Vec3::ZERO, |_, _| Quat::IDENTITY);
+    assert!(carry_over(&horse, &own, &own_clip, &horse, &own, &Carry::default()).is_ok());
+}
+
+/// What is known of real models: `HORIZON_MODELS` is a folder with any number of them, in folders of their own if somebody
+/// likes. Each has to have all that a clip needs, or say that it goes on four legs.
+#[test]
+#[ignore = "needs files that aren't part of the project"]
+fn real_models_are_known() {
+    let mut open = vec![std::path::PathBuf::from(std::env::var("HORIZON_MODELS").expect("HORIZON_MODELS names a folder"))];
+    let mut wrong = vec![];
+    while let Some(at) = open.pop() {
+        if at.is_dir() {
+            // Projects and what runs left behind begin with a line.
+            let is_own = at.file_name().is_some_and(|name| name.to_string_lossy().starts_with('_'));
+            open.extend(std::fs::read_dir(&at).unwrap().filter(|_| !is_own).map(|entry| entry.unwrap().path()));
+            continue;
+        }
+        let name = at.to_string_lossy().replace('\\', "/");
+        let ending = name.rsplit('.').next().unwrap().to_lowercase();
+        if !["glb", "gltf", "vrm"].contains(&ending.as_str()) {
+            continue;
+        }
+        let bytes = std::fs::read(&at).unwrap();
+        let mut model = match horizon_mesh3d::import::import_motion(&format!("{name}.glb"), &bytes, &NoFiles) {
+            Ok(model) => model,
+            Err(error) => {
+                println!("{name}: {error}");
+                continue;
+            }
+        };
+        let said = hang_together(&mut model);
+        let motion = Motion::of_model(model);
+        let (body, by_place) = Body::guessed(&motion.rig);
+        let missing: Vec<_> = body.missing().iter().map(Role::says).collect();
+        let four = body.has_four_legs(&motion.rig);
+        println!("{name}: {} joints, {} known, front {:?}, four legs {four}, missing {missing:?}", motion.rig.joints.len(), body.joints.len(), body.front(&motion.rig));
+        let of = |role: &Role| format!("{} {}", role.says(), motion.rig.joints[body.get(*role).unwrap()].name);
+        println!("  by place: {:?}", by_place.iter().map(of).collect::<Vec<_>>());
+        let main = body.joints.keys().filter(|role| !matches!(role, Role::Finger(..)));
+        println!("  all: {:?}", main.map(of).collect::<Vec<_>>());
+        said.iter().for_each(|said| println!("  {said}"));
+        if !missing.is_empty() {
+            wrong.push(name);
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
 }
 
 /// Reads real files: `HORIZON_CLIPS` is a folder with any number of them, and `HORIZON_FIGURE` the figure they are for.

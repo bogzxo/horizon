@@ -26,6 +26,7 @@ use crate::render3d::Settings3D;
 use crate::render3d::nanite::{PlantKind, PlantSway};
 use crate::scene::{Component, Context, EntityId, World};
 
+mod anatomy;
 mod animator;
 mod attachment;
 mod ground;
@@ -43,6 +44,7 @@ mod steps;
 #[cfg(test)]
 mod tests;
 
+pub use anatomy::Anatomy;
 pub use animator::{AnimationEnds3D, Animator3D, Poses, Rigs3D, provide_rig};
 pub use attachment::{BoneAttachment3D, attach_to_bone, bone_place};
 pub(crate) use ground::GroundAsked;

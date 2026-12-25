@@ -10,6 +10,7 @@ use crate::assets3d::AssetPath;
 use crate::render3d::nanite::mesh3d::rig::{Clip, Placement, Pose, Rig};
 use crate::scene::{Component, Context, EntityId, Resources, World};
 
+use super::anatomy::Anatomy;
 use super::limbs::{self, Aim, Limbs, smooth};
 use super::ragdoll::Fall;
 use super::{NaniteMesh3D, place};
@@ -22,13 +23,18 @@ const MOST_PARTS: usize = 4;
 /// The bones and clips of the models that are there, for whatever has to know of them in a tick.
 #[derive(Default)]
 pub struct Rigs3D {
-    models: HashMap<AssetPath, Arc<Rig>>,
+    models: HashMap<AssetPath, (Arc<Rig>, Arc<Anatomy>)>,
 }
 
 impl Rigs3D {
     /// `None` as long as nobody has provided the model, and for one that has no bones.
     pub fn get(&self, asset: &AssetPath) -> Option<&Arc<Rig>> {
-        self.models.get(asset)
+        self.models.get(asset).map(|(rig, _)| rig)
+    }
+
+    /// What its joints are, in the same cases.
+    pub fn anatomy(&self, asset: &AssetPath) -> Option<&Arc<Anatomy>> {
+        self.models.get(asset).map(|(_, anatomy)| anatomy)
     }
 }
 
@@ -38,7 +44,7 @@ pub fn provide_rig(world: &mut World, asset: &AssetPath, rig: Option<&Arc<Rig>>)
     world.note_given();
     let rigs = world.resources.get_or_default::<Rigs3D>();
     match rig {
-        Some(rig) => drop(rigs.models.insert(asset.clone(), rig.clone())),
+        Some(rig) => drop(rigs.models.insert(asset.clone(), (rig.clone(), Arc::new(Anatomy::of(rig))))),
         None => drop(rigs.models.remove(asset)),
     }
 }
@@ -417,22 +423,22 @@ impl Animator3D {
                 heights.fold(f32::MAX, f32::min)
             };
             let hands = fall.up.as_ref().map(|up| &up.hands).filter(|_| share > 0.0 && share < 1.0);
-            let over = hands.map(|hands| hands.each_ref().map(|hand| lowest(places, hand)));
+            let over = hands.map(|hands| hands.each_ref().map(|hand| lowest(places, &hand.joints)));
             other.clear();
             other.extend(fall.pose[0].iter().zip(&fall.pose[1]).map(|(now, before)| before.toward(now, alpha)));
             pose.iter_mut().zip(&*other).for_each(|(own, lies)| *own = own.toward(lies, share));
             let lies = hands.map(|hands| {
                 rig.joints_into(other, places);
-                hands.each_ref().map(|hand| lowest(places, hand))
+                hands.each_ref().map(|hand| lowest(places, &hand.joints))
             });
             rig.joints_into(pose, places);
             // Shoulders come up before the arms are below them, and hands would go through the ground on the way. So neither
             // goes lower than in the two poses.
             if let (Some(hands), Some(over), Some(lies)) = (hands, over, lies) {
                 for ((hand, over), lies) in hands.iter().zip(over).zip(lies) {
-                    let by = over.min(lies) - lowest(places, hand);
-                    if let Some(hand) = hand.first().filter(|_| by > 0.0) {
-                        limbs::lift(rig, (&mut *pose, &mut *places), covered, *hand as usize, by);
+                    let by = over.min(lies) - lowest(places, &hand.joints);
+                    if let Some(arm) = hand.arm.as_ref().filter(|_| by > 0.0) {
+                        limbs::lift(rig, (&mut *pose, &mut *places), covered, arm, by);
                     }
                 }
             }

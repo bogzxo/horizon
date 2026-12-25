@@ -665,6 +665,8 @@ impl Kitchen {
             count(&self.counts.imported);
             model = spent::on(Work::Sources, || import::import(&name, &bytes, &reader)).map_err(import_failure)?;
             drop(bytes);
+            let hung = horizon_motion::hang_together(&mut model);
+            model.warnings.extend(hung);
             if let Some(list) = &list {
                 clips::add_clips(&mut model, list, &reader);
             }
