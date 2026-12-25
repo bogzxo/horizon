@@ -11,6 +11,11 @@ use crate::{Camera, GiMode, Settings3D, View3D};
 
 const SIZE: [u32; 2] = [640, 400];
 
+#[test]
+fn only_a_meadow_that_goes_on_colours_the_ground_so_far() {
+    assert_eq!([0.0, 0.5, 1.0, 1.5, 2.0].map(tint_reach), [1.0, 3.0, 3.0, 4.5, 6.0]);
+}
+
 /// Grass grows on one half of a plain and not on the other, stands still in a still view, and is gone with its field.
 #[test]
 #[ignore = "needs a GPU"]

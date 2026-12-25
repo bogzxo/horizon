@@ -150,8 +150,11 @@ pub const MOST_AMOUNT: f32 = 4.0;
 const MOST_REACH: f32 = 200.0;
 /// `FALL` in grass.wgsl: how fast blades get fewer from `full` on. With 1 there are half as many at twice the distance.
 const FALL: f32 = 1.25;
-/// Up to how many times its reach the ground of a field has the colour of its grass.
-const TINT_REACH: f32 = 6.0;
+/// Up to how many times its reach the ground of a field has the colour of its grass, for a value of `far_ground` in
+/// [`trial`](crate::trial). Where the meadow goes on as far slopes it has to be far away before it ends.
+fn tint_reach(far_ground: f32) -> f32 {
+    if far_ground > 0.0 { 3.0 + 3.0 * (far_ground - 1.0).clamp(0.0, 1.0) } else { 1.0 }
+}
 /// Metres in which a field ends at its edge, and the largest share of its size that this may take.
 const SOFT: f32 = 1.5;
 const MOST_SOFT: f32 = 0.15;
@@ -537,7 +540,7 @@ impl GpuField {
                 (field.leaves.clamp(0.0, 1.0) * crate::trial::LOW_LEAVES.get() * 8.0).round(),
                 // Fewer blades are wider, but not so much that they cover as much.
                 if amount < 1.0 { amount.max(0.02).powf(0.25) } else { amount },
-                if crate::trial::FAR_GROUND.on() { TINT_REACH } else { 1.0 },
+                tint_reach(crate::trial::FAR_GROUND.get()),
                 0.0,
             ],
             eye: [0.0, 0.0, 0.0, (crate::trial::FAR_GROUND.get() - 1.0).clamp(0.0, 1.0)],
@@ -933,7 +936,7 @@ impl Grass {
         let fields: Vec<_> = ctx.world.grass.iter().filter(|field| field.grows() && !ctx.targets.capture).collect();
         patches.resize_with(fields.len(), || None);
         let amount = ctx.view.settings.foliage.clamp(0.0, MOST_AMOUNT);
-        let tints = if crate::trial::FAR_GROUND.on() { TINT_REACH } else { 1.0 };
+        let tints = tint_reach(crate::trial::FAR_GROUND.get());
         // A large meadow is made of many fields, and each is a picture of its own to go over. What is out of reach has no blade
         // and no shade in the picture. It keeps its buffers for some metres more, so that nobody who walks to and fro makes
         // them again and again.
