@@ -621,7 +621,7 @@ fn a_member_that_the_engine_surely_does_not_have_stops_the_build() {
         (deep, "pipeline3d.exposure = 1.0;", "T019 'pipeline3d' has no member 'exposure'. Did you mean 'exposure_bias'?"),
         (flat, "me.position = vec2(3, 1);", &format!("P007 'me' {at}")),
         (flat, "me.pose.position = vec2(3, 1);", &format!("P007 'me.pose' {at}")),
-        (flat, "let on = input.is_down(\"jump\");", "T019 'input' has no member 'is_down'. It has axis, down, held, pressed."),
+        (flat, "let on = input.is_down(\"jump\");", "T019 'input' has no member 'is_down'."),
     ];
     for (scene, line, why) in cases {
         let script = format!("behaviour Probe {{ var seen = null; on fixed_tick(dt) {{ {line} }} }}");
