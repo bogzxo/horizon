@@ -81,6 +81,9 @@ fn is_hidden_from(i: u32, tile: Extent, leaf: bool) -> bool {
     return true;
 }
 
+/// The way to the sun that a level was drawn for.
+fn sun_depth_row(m: mat4x4<f32>) -> vec3<f32> { return normalize(vec3<f32>(m[0].z, m[1].z, m[2].z)); }
+
 /// The cells of a level of the sun that all of a tile looks through, at most 8 x 8, and the depth of what is nearest to the sun
 /// there. `many` is 0 where nobody can say.
 struct SunCells { level: u32, lo: vec2<u32>, many: vec2<u32>, limit: f32 }
@@ -108,6 +111,8 @@ fn sun_cells(tile: Extent) -> SunCells {
     let steep = sqrt(1.0 - facing * facing) / facing;
 
     let m = shadow_views[cells.level].view_proj;
+    // While the sun turns, the levels are drawn anew one after the other, and a pixel may read a finer one with the new direction.
+    if distance(sun_depth_row(m), sun_depth_row(shadow_views[0].view_proj)) > 1.0e-4 { return cells; }
     let clip = (m * vec4<f32>((tile.lo + tile.hi) * 0.5 - shadow_views[cells.level].origin, 1.0)).xyz;
     let reach = half + search + above;
     let spread = abs(m[0].xyz) * reach.x + abs(m[1].xyz) * reach.y + abs(m[2].xyz) * reach.z;
