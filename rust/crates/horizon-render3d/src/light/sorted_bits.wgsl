@@ -15,7 +15,7 @@ override FOR_LAMPS: bool = true;
 override FOR_PAST: bool = false;
 /// `sort_tiles` in trial.rs. With 1 a pixel leaves what it has to know to all 64 invocations, because a few pixels, on an edge or beside
 /// no reader, ask for many lamps and most for none. With 2 it asks by itself, which takes far less shared memory.
-const TRIAL_SORT_TILES = 1u;
+const TRIAL_SORT_TILES = 0u;
 const EVENLY = TRIAL_SORT_TILES != 2u;
 /// Lamps that a tile can ask for together. With more of them each pixel asks for all by itself.
 const ROOM = 64u;
