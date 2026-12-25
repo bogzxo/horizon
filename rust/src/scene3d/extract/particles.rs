@@ -142,7 +142,7 @@ struct Flow {
     since: f64,
     /// Seconds since it has appeared.
     age: f64,
-    /// `ParticleEmitter3D::thrown` as it was then.
+    /// [`ParticleEmitter3D::thrown`] as it was then.
     thrown: u32,
     /// Those that were thrown since a frame was last drawn.
     fresh: u32,
@@ -205,7 +205,7 @@ impl Flows {
             let flow = self.by_component.entry(*component).or_insert_with(|| {
                 self.ids += 1;
                 // Those of a world that has run for a while were thrown long ago, as after a saved game was loaded.
-                let thrown = if around.cut && around.time > BACK { from.thrown } else { 0 };
+                let thrown = if around.cut && around.time > BACK { from.thrown() } else { 0 };
                 Flow {
                     id: self.ids,
                     time: around.time,
@@ -308,8 +308,8 @@ impl Flow {
         } else {
             self.since = 0.0;
         }
-        let new = from.thrown.saturating_sub(self.thrown);
-        self.thrown = from.thrown;
+        let new = from.thrown().saturating_sub(self.thrown);
+        self.thrown = from.thrown();
         self.fresh = if around.drawn { new } else { self.fresh.saturating_add(new) };
         if new > 0 {
             self.born += f64::from(new);
@@ -476,12 +476,12 @@ mod tests {
 
     #[test]
     fn an_emitter_counts_what_it_throws() {
-        let mut scene = Scene::new(ParticleEmitter3D { rate: 10.0, thrown: 3, lifetime: 1.0, lifetime_spread: 0.0, ..Default::default() });
+        let mut scene = Scene::new(ParticleEmitter3D { rate: 10.0, burst_at_start: 3, lifetime: 1.0, lifetime_spread: 0.0, ..Default::default() });
         let first = scene.frame(4.0, Vec3::ZERO).unwrap();
         assert_eq!((first.born, first.thrown, first.since), (3.0, 3, 0.0));
         let second = scene.frame(4.5, Vec3::ZERO).unwrap();
         assert_eq!((second.born, second.thrown, second.since), (8.0, 0, 0.5));
-        scene.world.get_mut::<ParticleEmitter3D>(scene.id).unwrap().thrown += 7;
+        scene.world.get_mut::<ParticleEmitter3D>(scene.id).unwrap().burst(7);
         assert_eq!(scene.frame(4.5, Vec3::ZERO).unwrap().born, 15.0);
         // The ones in the air fly on after it has stopped, and then there is nothing left to draw.
         scene.world.get_mut::<ParticleEmitter3D>(scene.id).unwrap().emitting = false;
