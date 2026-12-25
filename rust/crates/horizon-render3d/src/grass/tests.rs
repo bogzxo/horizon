@@ -238,14 +238,14 @@ fn the_most_foliage_hides_the_floor() {
             let bare = stage.shoot(&rig);
             let samples = vec![GrassField::sample(0.0, 1.0); 201 * 201].into();
             stage.world.grass = vec![GrassField { origin: Vec2::splat(-50.0), spacing: 0.5, size: [201; 2], samples, blade_height: 0.4, leaves: 0.375, ..Default::default() }];
-            let left = [0.0, 0.35, 0.6, 1.0, 2.0].map(|foliage| {
+            let left = [0.0, 0.35, 0.6, 1.0, 2.5].map(|foliage| {
                 stage.world.views[0].settings.foliage = foliage;
                 let shot = stage.shoot(&rig);
                 assert!(shot.depth == stage.shoot(&rig).depth, "{}: it isn't the same twice", rig.name);
                 let floor = || (0..bare.depth.len()).filter(|i| bare.depth[*i] > 0.0);
                 floor().filter(|i| shot.depth[*i] == bare.depth[*i]).count() as f32 / floor().count() as f32
             });
-            println!("{}: looking {way}, of the floor is seen {left:.3?} with a foliage of 0, 0.35, 0.6, 1 and 2", rig.name);
+            println!("{}: looking {way}, of the floor is seen {left:.3?} with a foliage of 0, 0.35, 0.6, 1 and 2.5", rig.name);
             assert_eq!(left[0], 1.0, "{}: nothing grows with a foliage of 0", rig.name);
             assert!(left.windows(2).all(|two| two[1] < two[0]), "{}", rig.name);
             assert!(left[4] <= least, "{}: looking {way}", rig.name);
@@ -597,6 +597,123 @@ fn a_small_field_costs_less_and_looks_the_same() {
         // Two blades at the very same depth may be drawn the other way round.
         assert!(other * 10_000 < shots[0].hdr.len(), "{}", rig.name);
     });
+}
+
+/// A blade looks the same whether it is worked out once or by each of its corners, and also where the list of all blades is full.
+#[test]
+#[ignore = "needs a GPU"]
+fn blades_that_are_kept_look_the_same() {
+    use crate::trial::GRASS_KEPT;
+    Rig::each(module_path!(), "blades_that_are_kept_look_the_same", |rig| {
+        let camera = looking(Vec3::new(0.0, 1.2, 0.0), Vec3::new(0.0, 0.0, -5.0));
+        let (mut stage, material) = plain(&rig, camera, earth(Vec3::new(0.125, 0.159, 0.033)));
+        stage.world.environment = day(30.0, 60.0);
+        stage.settle(&rig);
+        // Two fields, half of whose blades are leaves in the second. It lies on a slope.
+        let earths: Arc<[Earth]> = Arc::new([Earth { material, tint: 0, gives: gives::COLOR }]);
+        let slope: Arc<[u32]> = (0..60 * 60).map(|at| GrassField::sample((at % 60) as f32 / 59.0, 1.0)).collect();
+        stage.world.grass = vec![
+            GrassField { origin: Vec2::new(-30.0, -50.0), earths: earths.clone(), ..meadow(60, Some([0.5; 2])) },
+            GrassField { origin: Vec2::new(-0.5, -50.0), earths, samples: slope, range: 4.0, leaves: 0.5, ..meadow(60, Some([0.5; 2])) },
+        ];
+        let mut shoot = |kept: f32, most: Option<u32>| {
+            GRASS_KEPT.set(kept);
+            stage.passes.grass.most_kept = most;
+            // The motion of a blade is what the wind has done since the frame before.
+            let [_, shot] = [3.0, 3.05].map(|time| {
+                stage.world.wind = Wind { direction: Vec2::new(1.0, 0.3), strength: 0.7, time, ..Wind::default() };
+                stage.shoot(&rig)
+            });
+            let motion = rig.read(rig.device.encoder("read back"), &[(&stage.targets.motion.texture, wgpu::TextureAspect::All, 1)]).remove(0);
+            let left: u32 = stage.passes.grass.views[0]
+                .iter()
+                .flatten()
+                .filter_map(|patch| patch.keep.as_ref())
+                .map(|keep| stage.buffer::<u32>(&rig, &keep.draws).chunks(5).skip(3).map(|draw| draw[1]).sum::<u32>())
+                .sum();
+            (shot, motion, left)
+        };
+        let (each, each_moves, _) = shoot(0.0, None);
+        // The list only grows, so the short one comes first.
+        let (full, full_moves, without_room) = shoot(1.0, Some(4096));
+        let (kept, kept_moves, left) = shoot(1.0, None);
+        GRASS_KEPT.set(GRASS_KEPT.usual);
+        let count = each.hdr.len();
+        println!("{}: {without_room} bundles had no room in a short list and {left} in a long one", rig.name);
+        assert!(without_room > 0 && left == 0, "{}", rig.name);
+        // To the last bit, but for two blades at the very same depth.
+        let other = (0..count).filter(|at| full.hdr[*at] != kept.hdr[*at] || full_moves[*at] != kept_moves[*at]).count();
+        println!("{}: {other} pixels of {count} are others with a short list", rig.name);
+        assert!(other * 1_000 < count, "{}", rig.name);
+        // What is kept is rounded, so here and there an edge goes to the pixel beside it.
+        let edges = (0..count).filter(|at| (each.depth[*at] - kept.depth[*at]).abs() > 0.01 * each.depth[*at].max(kept.depth[*at])).count();
+        let light = [&each, &kept].map(|shot| shot.hdr.iter().sum::<Vec3>());
+        let speed = [&each_moves, &kept_moves].map(|moves| moves.iter().map(|m| Vec2::new(half(m & 0xffff), half(m >> 16)).length()).sum::<f32>());
+        println!("{}: {edges} edges moved, light {light:?}, motion {speed:?}", rig.name);
+        assert!(edges * 50 < count, "{}", rig.name);
+        assert!(((light[0] - light[1]).abs() / light[0]).max_element() < 0.002, "{}", rig.name);
+        assert!(speed[0] > 1.0 && (speed[0] - speed[1]).abs() < 0.01 * speed[0], "{}", rig.name);
+    });
+}
+
+/// The ground under grass is the same whether one draw or two make it, on metal too, whose shine goes where old blades lie.
+#[test]
+#[ignore = "needs a GPU"]
+fn ground_in_one_draw_looks_the_same() {
+    use crate::trial::GROUND_ONCE;
+    Rig::each(module_path!(), "ground_in_one_draw_looks_the_same", |rig| {
+        if !rig.device.device.features().contains(TWO_COLORS) {
+            println!("{}: can't blend with two colours", rig.name);
+            return;
+        }
+        for metallic in [0.0, 1.0] {
+            let ground = GpuMaterial { metallic, ..earth(Vec3::new(0.3, 0.2, 0.1)) };
+            let (mut stage, _) = plain(&rig, looking(Vec3::new(0.0, 1.5, 0.0), Vec3::new(0.0, 0.0, -3.0)), ground);
+            stage.world.environment = day(30.0, 60.0);
+            stage.settle(&rig);
+            // Thinner from left to right, so there is ground with old blades, some between them and some only in their shade. With half
+            // as many blades hardly any would lie there.
+            let samples = (0..80 * 80).map(|at| GrassField::sample(0.0, 1.0 - (at % 80) as f32 / 60.0)).collect();
+            stage.world.grass = vec![GrassField { samples, blades: 300.0, ..meadow(80, None) }];
+            let [twice, once] = [0.0, 1.0].map(|once| {
+                GROUND_ONCE.set(once);
+                stage.shoot(&rig)
+            });
+            GROUND_ONCE.set(GROUND_ONCE.usual);
+            // Old blades have a roughness of 1.
+            let old = twice.params.iter().filter(|params| *params & 0xff == 0xff).count();
+            let params = twice.params.iter().zip(&once.params).filter(|(a, b)| a != b).count();
+            // Two cards may round what they blend differently, and so may two ways to say it.
+            let step = |a: u32, b: u32| a.to_le_bytes().iter().zip(b.to_le_bytes()).map(|(a, b)| a.abs_diff(b)).max();
+            let colors = twice.color.iter().zip(&once.color).filter(|(a, b)| step(**a, **b) > Some(1)).count();
+            println!("{}: metal {metallic}, {old} pixels of old blades, {params} are made of something else and {colors} have another colour", rig.name);
+            assert!(old > 1_000 && params == 0 && colors == 0, "{}", rig.name);
+        }
+    });
+}
+
+/// One draw for the ground is only for fields of which no two lie over each other. Those of a meadow share their edges.
+#[test]
+fn fields_that_only_touch_do_not_overlap() {
+    let at = |x: f32, z: f32| GrassField { origin: Vec2::new(x, z), ..meadow(41, None) };
+    let (one, beside, over) = (at(0.0, 0.0), at(20.0, 0.0), at(19.0, 19.0));
+    assert!(!overlap(&[&one]) && !overlap(&[&one, &beside]) && !overlap(&[&beside, &one]));
+    assert!(overlap(&[&one, &over]) && overlap(&[&beside, &one, &over]));
+}
+
+/// The words that the card counts in, and the ones beside them.
+#[test]
+fn nothing_is_counted_before_the_first_bundle() {
+    let (_, parts) = corners();
+    let all = nothing(&parts);
+    assert!(all.iter().all(|args| args[1] == 0));
+    assert_eq!(all[..3], all[6..9]);
+    assert_eq!(all[..3], all[9..]);
+    // Of a dispatch the three words from the second on are read.
+    assert!(all[3..6].iter().all(|args| args[2..4] == [1, 1]));
+    assert_eq!(size_of_val(&all) as u64, DRAW_SIZE * 12);
+    let source = include_str!("grass.wgsl");
+    assert!(source.contains("array<vec4<u32>, 4>") && KEPT_SIZE == 64);
 }
 
 /// The order of `outwards` in grass.wgsl has every number once, and no near one after both of its sides.

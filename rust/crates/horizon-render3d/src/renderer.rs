@@ -2175,6 +2175,55 @@ mod tests {
             assert_eq!((rig.render.is_making(), fog(&rig)), (false, true));
         }
 
+        /// The same for the light probes, whose shaders are the longest of all. The next scene with some finds the pipelines.
+        #[test]
+        #[ignore = "needs a GPU"]
+        fn light_probes_that_come_later_do_not_hold_up_the_frame() {
+            let mut rig = Rig::new(1);
+            rig.world.views[0].settings.reflections = false;
+            rig.world.environment.gi_mode = crate::GiMode::Probes as u32;
+            let meshes = rig.world.meshes.clone();
+            rig.render.make(&rig.world, false);
+            rig.draw();
+            assert!(!rig.render.is_making());
+            let probes = |rig: &Rig| rig.render.scene.as_ref().unwrap().1.gi.counts()[0];
+            rig.world.light_probes = vec![crate::LightProbeVolume {
+                entity: 1,
+                position: Vec3::Y,
+                rotation: glam::Quat::IDENTITY,
+                half_extent: Vec3::splat(2.0),
+                spacing: 1.0,
+                blend: 0.25,
+                priority: 0,
+            }];
+            rig.world.epoch += 1;
+            rig.draw();
+            assert_eq!((rig.render.is_making(), rig.render.is_dark(), probes(&rig)), (true, true, 0));
+            for _ in 0..3000 {
+                if probes(&rig) > 0 {
+                    break;
+                }
+                assert!(rig.render.is_making() && rig.render.is_dark(), "a cover would come off before there is light");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                rig.world.epoch += 1;
+                rig.draw();
+            }
+            assert!(probes(&rig) > 0 && !rig.render.is_making());
+            // Another scene, then one without probes, and one with them again.
+            for some in [true, false, true] {
+                rig.render.forget_scene();
+                let volumes = std::mem::take(&mut rig.world.light_probes);
+                rig.world.meshes.clone_from(&meshes);
+                if some {
+                    rig.world.light_probes.clone_from(&volumes);
+                }
+                rig.world.epoch += 1;
+                rig.draw();
+                assert_eq!((rig.render.is_making(), probes(&rig) > 0), (false, some));
+                rig.world.light_probes = volumes;
+            }
+        }
+
         #[test]
         #[ignore = "needs a GPU"]
         fn a_pick_names_what_is_under_the_pixel_and_the_statistics_arrive() {

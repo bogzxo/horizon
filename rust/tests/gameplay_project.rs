@@ -113,6 +113,22 @@ fn files_of_a_namespace_know_each_others_names_in_any_order() {
     }
 }
 
+/// A project that says nothing about types is checked as the editor and `hidl check` do it, and so are scripts without a
+/// project. `loose` has to be asked for.
+#[test]
+fn a_project_without_a_word_about_types_is_checked() {
+    const HALF: &str = "func fill() {\n    let xs = [1, 2];\n    xs.push(0.5);\n}\n";
+    let refused = |project| GameplayHost::for_project(project, None).err().map(|error| error.to_string());
+    let of = |manifest| ScriptProject::scan(&Folder(vec![("project.hor", manifest), ("scripts/Half.hor", HALF)]));
+    let alone = ScriptProject { scripts: vec![ScriptSource::new("scripts/Half.hor", HALF)], ..Default::default() };
+    for project in [of("project { name: \"Game\", namespace: Game, version: 0.1.0 }"), of("project { }"), alone] {
+        let error = refused(project).expect("a list of whole numbers took a half");
+        assert!(error.contains("scripts/Half.hor:3"), "{error}");
+    }
+    let loose = of("project { name: \"Game\", namespace: Game, version: 0.1.0, typing: loose }");
+    assert_eq!(refused(loose), None);
+}
+
 /// An older game that was published into the folder, or what was built there, brings nothing with it.
 #[test]
 fn what_was_published_is_no_part_of_the_game() {

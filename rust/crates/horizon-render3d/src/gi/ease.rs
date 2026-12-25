@@ -65,7 +65,8 @@ pub struct GpuParts {
     pad: [u32; 3],
 }
 
-struct Stage {
+#[derive(Clone)]
+pub struct Stage {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
 }
@@ -131,10 +132,15 @@ pub struct Easing {
     groups: Option<(u64, [wgpu::BindGroup; 2])>,
 }
 
+/// The one that adds the parts up.
+pub fn adding(gpu: &Gpu) -> Stage {
+    Stage::new(gpu, &PASSES[ADD], None)
+}
+
 impl Easing {
-    fn new(gpu: &Gpu) -> Self {
+    fn new(gpu: &Gpu, add: &Stage) -> Self {
         let factors = uniform_buffer(gpu, "parts of the light", size_of::<GpuParts>() as u64);
-        Self { add: Stage::new(gpu, &PASSES[ADD], None), factors, parts: None, ease: None, groups: None }
+        Self { add: add.clone(), factors, parts: None, ease: None, groups: None }
     }
 
     /// Adds the parts up. The queue has the factors before this submission, and the next frame has the next ones.
@@ -176,7 +182,7 @@ impl Easing {
 /// more or less than before.
 pub fn ease(gi: &mut Gi, gpu: &Gpu, factors: Factors) {
     let eases = gi.eases;
-    let Some(field) = &mut gi.field else { return };
+    let (Some(field), Some(tools)) = (&mut gi.field, gi.tools.made()) else { return };
     let changed = field.added != Some(factors);
     field.steps = field.added.is_some_and(|before| factors.is_step(&before));
     if changed {
@@ -190,7 +196,7 @@ pub fn ease(gi: &mut Gi, gpu: &Gpu, factors: Factors) {
         field.eased = Some(["sum of the light of the probes", "light of the probes on its way"].map(target));
     }
     field.added = Some(factors);
-    let easing = gi.easing.get_or_insert_with(|| Easing::new(gpu));
+    let easing = gi.easing.get_or_insert_with(|| Easing::new(gpu, &tools.add));
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
     easing.add(gpu, &mut encoder, field, &factors);
     easing.ease(gpu, &mut encoder, field, step);

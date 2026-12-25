@@ -148,6 +148,12 @@ fn whole_masked(pulled: Pulled, corner: u32) -> MaskedPageOut {
 fn vs_page(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> PageOut {
     return whole(pull_page(page_pairs[listed_at(instance)], vertex / 3u), vertex % 3u);
 }
+/// Of a cluster that lies wholly inside its page. No fragment shader has to throw anything away, so the depth can be written before
+/// one would run.
+@vertex
+fn vs_page_inside(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> @builtin(position) @invariant vec4<f32> {
+    return whole(pull_page(page_pairs[listed_at(instance)], vertex / 3u), vertex % 3u).clip;
+}
 @vertex
 fn vs_page_masked(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> MaskedPageOut {
     return whole_masked(pull_page(page_pairs[listed_at(instance)], vertex / 3u), vertex % 3u);

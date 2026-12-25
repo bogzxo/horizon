@@ -132,7 +132,7 @@ pub use source_map::{Diagnostic, SourceLocation, SourceSpan, Step};
 pub use syntax::{SyntaxToken, TokenKind, is_keyword, lex_lenient};
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fmt,
     sync::{Arc, atomic::AtomicBool},
 };
@@ -305,6 +305,32 @@ pub struct Runtime {
     core: interp::Core,
 }
 
+/// Programs that were parsed ahead, on whichever thread there is time, for a [`Runtime`] to take instead of parsing the
+/// same text once more.
+#[derive(Clone, Default)]
+pub struct Parsed(HashMap<String, Arc<Vec<Stmt>>>);
+
+impl Parsed {
+    /// Parses `source`, a program or a file that one includes. What can't be parsed is left out, so that the runtime
+    /// says what is wrong with it. So is what only counts with defines from elsewhere, as its text is another one then.
+    pub fn add(&mut self, source: &str) {
+        let Ok(processed) = preprocess::process(source, &mut BTreeMap::new()) else {
+            return;
+        };
+        if let Ok(program) = parser::parse_program(&processed, parser::ParseOptions::default()) {
+            self.0.insert(processed, Arc::new(program));
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 impl Default for Runtime {
     fn default() -> Self {
         Self::new()
@@ -358,6 +384,16 @@ impl Runtime {
     /// runtime an editor reads from and not for the one a game runs on.
     pub fn with_source_map(mut self) -> Self {
         self.core.sources = Some(source_map::SourceMap::new());
+        self.core.cache.clear();
+        self
+    }
+
+    /// Programs parsed ahead of their run. Without effect in a runtime with a source map, which needs to know more of a
+    /// text than they do.
+    pub fn with_parsed(mut self, parsed: Parsed) -> Self {
+        if self.core.sources.is_none() {
+            self.core.cache.extend(parsed.0);
+        }
         self
     }
 
@@ -703,13 +739,14 @@ impl Runtime {
     ) -> Result<value::V, Error> {
         let mut defines = self.core.defines.clone();
         let processed = preprocess::process(source, &mut defines)?;
-        let program = parser::parse_program(
-            &processed,
-            parser::ParseOptions {
-                track: self.core.sources.is_some(),
-                stack_budget: self.core.stack_budget,
-            },
-        );
+        let options = parser::ParseOptions {
+            track: self.core.sources.is_some(),
+            stack_budget: self.core.stack_budget,
+        };
+        let program = match self.core.cache.get(&processed) {
+            Some(program) => Ok(program.clone()),
+            None => parser::parse_program(&processed, options).map(Arc::new),
+        };
         *text = processed;
         let program = program?;
         self.core.defines = defines;

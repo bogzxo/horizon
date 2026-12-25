@@ -28,7 +28,7 @@ use self::ease::{Behind, Easing};
 use self::grid::{GpuVolumes, Grid, Jumps};
 use self::shares::{Factors, Held, PARTS};
 use self::stood::Shape;
-use self::work::Work;
+use self::work::{Tools, Work};
 use crate::at_once::join;
 use crate::capture::{self, view_slots};
 use crate::frame::FrameContext;
@@ -194,9 +194,25 @@ const ADD: usize = 7;
 /// shader that every pixel goes through.
 const SETTLED: &[(&str, f64)] = &[("SOME_DARK", 0.0)];
 
+#[derive(Clone)]
 struct Stage {
     pipeline: wgpu::ComputePipeline,
     layouts: Vec<wgpu::BindGroupLayout>,
+}
+
+/// The pipelines by which a pixel asks the probes.
+struct Asks {
+    lookup: Stage,
+    /// Only while pixels take turns.
+    turns: Option<Stage>,
+}
+
+impl Asks {
+    fn new(gpu: &Gpu) -> Self {
+        let turns = || crate::trial::SHARE.on().then(|| Stage::new(gpu, &PASSES[TURNS]));
+        let (lookup, turns) = join(|| Stage::new(gpu, &PASSES[LOOKUP]), turns);
+        Self { lookup, turns }
+    }
 }
 
 impl Stage {
@@ -328,9 +344,12 @@ struct Turns {
 }
 
 pub struct Gi {
-    lookup: Option<Stage>,
-    turns: Option<Stage>,
-    /// `turns` for the time in which all probes have their light, see [`SETTLED`]. Until it is made the other one does the same.
+    asks: Late<Asks>,
+    /// Those that draw the probes. They stay when the scene is another one.
+    tools: Late<Tools>,
+    /// The world wants light from probes, and the pipelines for it are still being made.
+    waits: bool,
+    /// The one for turns, for the time in which all probes have their light, see [`SETTLED`]. Until it is made the other one does the same.
     settled: Late<Stage>,
     sampler: Option<wgpu::Sampler>,
     field: Option<Field>,
@@ -392,8 +411,9 @@ pub(crate) fn is_wanted(world: &RenderWorld3D) -> bool {
 impl Gi {
     pub fn new(_gpu: &Gpu) -> Self {
         Self {
-            lookup: None,
-            turns: None,
+            asks: Late::default(),
+            tools: Late::default(),
+            waits: false,
             settled: Late::default(),
             sampler: None,
             field: None,
@@ -413,25 +433,35 @@ impl Gi {
         }
     }
 
-    /// The pipelines, ahead of the first frame. Those that draw the probes only for a world that has some.
+    /// The pipelines, ahead of the first frame of a world with probes. A later one that is the first with some gets them beside its
+    /// picture, see [`waits`](Self::waits).
     pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, always: bool) {
-        if !is_wanted(world) {
-            return;
-        }
-        let Self { lookup, work, turns, settled, .. } = self;
-        let every = || _ = lookup.get_or_insert_with(|| Stage::new(gpu, &PASSES[LOOKUP]));
-        let some = || {
-            if crate::trial::SHARE.on() {
-                let layouts = turns.get_or_insert_with(|| Stage::new(gpu, &PASSES[TURNS])).layouts.clone();
-                settled.prepare(always, || Stage::with(gpu, &PASSES[TURNS], layouts, SETTLED));
-            }
+        let wanted = is_wanted(world);
+        let Self { asks, tools, settled, .. } = self;
+        let ask = || {
+            asks.prepare(wanted, || Asks::new(gpu));
+            let turns = asks.made().filter(|_| wanted && always).and_then(|asks| asks.turns.as_ref());
+            let layouts = turns.map(|stage| stage.layouts.clone());
+            settled.prepare(layouts.is_some(), || Stage::with(gpu, &PASSES[TURNS], layouts.unwrap_or_default(), SETTLED));
         };
-        join(every, || join(some, || _ = work.get_or_insert_with(|| Work::new(gpu))));
+        join(ask, || tools.prepare(wanted, || Tools::new(gpu)));
+    }
+
+    /// Whether the pipelines of the probes are there. If not, they are made beside the picture.
+    fn is_ready(&mut self, gpu: &Gpu) -> bool {
+        // Both begin to be made in the same frame.
+        [self.asks.get(gpu, Asks::new).is_some(), self.tools.get(gpu, Tools::new).is_some()] == [true; 2]
+    }
+
+    /// Whether light is missing from the picture because its pipelines are still being made. The one for the time in which all
+    /// probes have their light isn't among them, because the others draw the same picture.
+    pub fn is_making(&self) -> bool {
+        self.waits
     }
 
     /// Makes the pipelines that ask the probes again, because their shaders are others now.
     pub(crate) fn renew(&mut self) {
-        (self.lookup, self.turns, self.settled) = (None, None, Late::default());
+        (self.asks, self.settled) = (Late::default(), Late::default());
         self.views.clear();
         self.faces = Default::default();
     }
@@ -462,12 +492,13 @@ impl Gi {
     /// The next world is another one.
     pub fn forget(&mut self) {
         (self.field, self.work, self.begins, self.seen_without) = (None, None, LONGEST_BEGIN, false);
+        self.waits = false;
         self.meshes.clear();
     }
 
     /// Whether some probes have no light at all yet.
     pub fn is_starting(&self) -> bool {
-        self.work.as_ref().is_some_and(Work::is_starting)
+        self.waits || self.work.as_ref().is_some_and(Work::is_starting)
     }
 
     /// Whether the probes around the camera have light.
@@ -494,7 +525,7 @@ impl Gi {
     /// Light probes that have to be drawn at least once more. At least 1 until all of their light is on show.
     pub fn probes_left(&self) -> usize {
         let on_the_way = self.field.as_ref().is_some_and(|field| !field.behind.is_there());
-        self.work.as_ref().map_or(0, Work::left).max(on_the_way.into())
+        self.work.as_ref().map_or(0, Work::left).max((on_the_way || self.waits).into())
     }
 
     /// Group 1 of a pass that asks the probes in this view, as [`probe_bindings`] has it, and generations that are others once
@@ -526,7 +557,7 @@ impl Gi {
             }
             return;
         };
-        let lookup = self.lookup.get_or_insert_with(|| Stage::new(ctx.gpu, &PASSES[LOOKUP]));
+        let Some(Asks { lookup, turns: in_turns }) = self.asks.get(ctx.gpu, Asks::new) else { return };
         let sampler = self.sampler.get_or_insert_with(|| crate::sky::atmosphere::linear_sampler(ctx.gpu));
         let part = ctx.targets.part;
         // All parts of a face write into the same image, or whoever reads it would have to be told of another one each time.
@@ -585,7 +616,7 @@ impl Gi {
         if !shares {
             (view.turns, view.second) = (None, None);
         } else if view.turns.is_none() {
-            let stage = self.turns.get_or_insert_with(|| Stage::new(ctx.gpu, &PASSES[TURNS]));
+            let stage = in_turns.get_or_insert_with(|| Stage::new(ctx.gpu, &PASSES[TURNS]));
             let second = view.second.get_or_insert_with(|| {
                 Target::new(ctx.gpu, "indirect light of a frame", ctx.targets.size, 1, HDR_FORMAT, wgpu::TextureUsages::STORAGE_BINDING)
             });
@@ -616,14 +647,14 @@ impl Gi {
         }
         ctx.targets.indirect_now = view.turns.as_ref().map_or(0, |turns| turns.now);
         ctx.give(&view.volumes, bytemuck::bytes_of(&volumes));
-        let settled = self.turns.as_ref().filter(|_| volumes.guesses == 0 && view.turns.is_some()).and_then(|stage| {
+        let settled = in_turns.as_ref().filter(|_| volumes.guesses == 0 && view.turns.is_some()).and_then(|stage| {
             let layouts = stage.layouts.clone();
             self.settled.get(ctx.gpu, move |gpu| Stage::with(gpu, &PASSES[TURNS], layouts, SETTLED))
         });
         let pass = ctx.encoder.compute("light probes");
         let [width, height] = ctx.targets.size;
         pass.set_bind_group(1, &view.groups[1], &[]);
-        if let (Some(turns), Some(stage)) = (&view.turns, &self.turns) {
+        if let (Some(turns), Some(stage)) = (&view.turns, &*in_turns) {
             pass.set_pipeline(settled.map_or(&stage.pipeline, |settled| &settled.pipeline));
             pass.set_bind_group(0, &turns.groups[turns.now], &[]);
             pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);

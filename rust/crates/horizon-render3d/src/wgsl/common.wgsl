@@ -76,6 +76,11 @@ const C_RASTER_P1 = 39u;                                       // + bin, latched
 const C_OVERFLOW = 42u; const C_REQUESTS = 43u; const C_TRIANGLES = 44u;
 const BIN_OPAQUE = 0u; const BIN_MASKED = 1u; const BIN_SOFTWARE = 2u;
 
+/// One of four words. With `four[index]` the compiler for DX12 copies them to memory first, for each pixel and place.
+fn lane(four: vec4<u32>, index: u32) -> u32 {
+    let odd = (index & 1u) != 0u;
+    return select(select(four.x, four.y, odd), select(four.z, four.w, odd), (index & 2u) != 0u);
+}
 fn to_world(m: mat3x4<f32>, p: vec3<f32>) -> vec3<f32> { return vec4<f32>(p, 1.0) * m; }
 fn to_world_extent(m: mat3x4<f32>, e: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(dot(abs(m[0].xyz), e), dot(abs(m[1].xyz), e), dot(abs(m[2].xyz), e));

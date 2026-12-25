@@ -53,7 +53,7 @@ fn mask_at(material: GpuMaterial, s: Surface, tint: vec3<f32>) -> vec4<f32> {
     // The sampler starts again at the edge, and the other side must not show there.
     let texel = 0.5 / f32(512u << ((material.base_color_map >> 11u) & 3u));
     let edge = min(max(abs(dx), abs(dy)) * 0.5 + texel, vec2<f32>(0.5));
-    let painted = sample_map(material.base_color_map, clamp(uv, edge, 1.0 - edge), dx, dy, vec4<f32>(0.0)).rgb;
+    let painted = sample_map(DATA_MAP, material.base_color_map, clamp(uv, edge, 1.0 - edge), dx, dy, vec4<f32>(0.0)).rgb;
     return shares(painted);
 }
 
@@ -116,10 +116,10 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         // Until its map has arrived nothing is lost of its bumps.
         let plain = vec4<f32>(PLAIN.rgb, select(PLAIN.a, 1.0, layer.reserved.y == 1.0));
         var way = moves_of(layer, at);
-        var found_orm = sample_surface(layer.orm_map, m, moved(s, way.first), plain);
+        var found_orm = sample_surface(DATA_MAP, layer.orm_map, m, moved(s, way.first), plain);
         if way.much > 0.0 {
             // Between two patches the higher one wins, as between two layers.
-            let other = sample_surface(layer.orm_map, m, moved(s, way.second), plain);
+            let other = sample_surface(DATA_MAP, layer.orm_map, m, moved(s, way.second), plain);
             let higher = 0.25 * min(layer.reserved.x, 1.0) * (other.a - found_orm.a);
             way.much = smoothstep(-0.1, 0.1, way.much - 0.5 + higher);
             found_orm = mix(found_orm, other, way.much);
@@ -164,7 +164,7 @@ fn cs_shade_ground(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
             let of_it = select(1.0 - way.much, way.much, k == 1u);
             if of_it <= 0.01 { continue; }
             let there = moved(s, select(way.first, way.second, k == 1u));
-            painted += of_it * sample_surface(layer.base_color_map, m, there, vec4<f32>(1.0)).rgb;
+            painted += of_it * sample_surface(COLOR_MAP, layer.base_color_map, m, there, vec4<f32>(1.0)).rgb;
             normal += a * of_it * mapped_normal(layer, m, there);
         }
         g.color += a * layer.base_color.rgb * painted * max(1.0 + layer.reserved.z * change, vec3<f32>(0.0));

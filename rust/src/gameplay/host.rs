@@ -950,7 +950,7 @@ impl Rules {
         let manifest = hidl_compiler::packages::parse_manifest(manifest).ok();
         Self {
             is_3d: project.is_3d,
-            typing: manifest.as_ref().and_then(|m| m.typing).unwrap_or(TypingMode::Loose),
+            typing: manifest.as_ref().and_then(|m| m.typing).unwrap_or_default(),
             namespace: manifest.map(|m| m.namespace),
             target,
             scenes: project.scenes.clone(),
@@ -2694,18 +2694,23 @@ impl GameplayHost {
         let pose = if flat { heap.object(view.pose).ok() } else { None };
         let (slots, shadow) = (&mut view.slots, &view.shadow);
 
-        // What the script left in the view, a changed `pose` field before the one beside it.
+        // What the script left in the view. Each axis counts that was set in `pose` or beside it, and the one in `pose`
+        // where it was set in both.
         let mut next_position = shadow.position;
         let mut next_rotation = shadow.rotation;
         let mut next_scale = shadow.scale;
-        let changed_vec = |value: Option<&Value>, was: Vec2| {
-            value.and_then(|v| read_vec2(heap, v)).filter(|v| !same_vec(*v, was))
+        let changed_vec = |names: [Option<&Value>; 2], was: Vec2| {
+            let mut now = was;
+            for read in names.into_iter().rev().flatten().filter_map(|v| read_vec2(heap, v)) {
+                now = Vec2::from_array(std::array::from_fn(|axis| {
+                    if read[axis].to_bits() == was[axis].to_bits() { now[axis] } else { read[axis] }
+                }));
+            }
+            Some(now).filter(|now| !same_vec(*now, was))
         };
         let at = pose.and_then(|p| peek(p, &mut slots.at, "at"));
         let position = peek(fields, &mut slots.position, "at");
-        if let Some(v) = changed_vec(at, shadow.position)
-            .or_else(|| changed_vec(position, shadow.position))
-        {
+        if let Some(v) = changed_vec([at, position], shadow.position) {
             next_position = v;
         }
         let next_world_position = peek(fields, &mut slots.world_position, "world_position")
@@ -2728,9 +2733,7 @@ impl GameplayHost {
             .map(|value| crate::assets2d::props::read_angle(&from_vm(heap, value)).err().unwrap_or_default());
         let pose_scale = pose.and_then(|p| peek(p, &mut slots.pose_scale, "scale"));
         let scale = peek(fields, &mut slots.scale, "scale");
-        if let Some(v) =
-            changed_vec(pose_scale, shadow.scale).or_else(|| changed_vec(scale, shadow.scale))
-        {
+        if let Some(v) = changed_vec([pose_scale, scale], shadow.scale) {
             next_scale = v;
         }
         let next_enabled = match enabled {

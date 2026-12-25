@@ -84,6 +84,14 @@ fn print(text: &str) -> bool {
     here
 }
 
+/// Something about the game that whoever looks at the debugger should know.
+pub fn warn(text: &str) {
+    if HERE.get().is_some() {
+        let body = json!({ "category": "stderr", "output": format!("{text}\n") });
+        tell(&json!({ "type": "event", "seq": 0, "event": "output", "body": body }));
+    }
+}
+
 /// The last words of a game that ends, with what went wrong.
 pub fn end(why: Option<&str>) {
     if let Some(here) = HERE.get() {
@@ -94,8 +102,7 @@ pub fn end(why: Option<&str>) {
             let _ = answers.join();
         }
         if let Some(why) = why {
-            let body = json!({ "category": "stderr", "output": format!("{why}\n") });
-            tell(&json!({ "type": "event", "seq": 0, "event": "output", "body": body }));
+            warn(why);
         }
         let code = i32::from(why.is_some());
         tell(

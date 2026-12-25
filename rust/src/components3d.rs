@@ -533,7 +533,7 @@ impl Quality3D {
             Self::Balanced => Settings3D::balanced(),
             Self::Quality => Settings3D::high(),
             Self::Cinematic => {
-                Settings3D { threshold_px: 0.5, triangle_budget: 0, detail_distance: 0.0, foliage: 2.0, ..Settings3D::high() }
+                Settings3D { threshold_px: 0.5, triangle_budget: 0, detail_distance: 0.0, foliage: 2.5, ..Settings3D::high() }
             }
         })
     }

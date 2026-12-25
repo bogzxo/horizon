@@ -386,6 +386,13 @@ pub static SHORT_PAIRS: Switch = Switch::new(
     0.0,
     "TRIAL_SHORT_PAIRS",
 );
+pub static INSIDE_PAIRS: Switch = Switch::new(
+    "inside_pairs",
+    "Shadow pages. 1 draws opaque clusters that lie wholly inside one page without a fragment shader, 0 all with the one that throws away what is outside",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_INSIDE_PAIRS",
+);
 pub static LAST_BRICKS: Switch = Switch::new(
     "last_bricks",
     "From the next cook on. 1 lets the bricks of a far plant get coarser until one or two are left, 0 stops at the first level that fits a cluster",
@@ -543,6 +550,13 @@ pub static GRASS_SHADE: Switch = Switch::new(
     0.0,
     "",
 );
+pub static FOG_BEHIND: Switch = Switch::new(
+    "fog_behind",
+    "1 works out no light for the fog behind walls and the ground, where nobody sees it. 0 does so everywhere",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
 pub static SMOKE_BEHIND: Switch = Switch::new(
     "smoke_behind",
     "1 draws particles behind glass before the glass, so that it dyes them. 0 draws all of them over it",
@@ -585,6 +599,20 @@ pub static GRASS_ROOM: Switch = Switch::new(
     1.0,
     "",
 );
+pub static GRASS_KEPT: Switch = Switch::new(
+    "grass_kept",
+    "1 works out each blade of grass once and keeps it for its corners. 0 does it again for each of its 3 to 11 corners",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
+pub static GROUND_ONCE: Switch = Switch::new(
+    "ground_once",
+    "1 draws the ground under grass once, on cards that can blend with two colours. 0 draws it once for its colour and once for the rest",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
 pub static LOW_LEAVES: Switch = Switch::new(
     "low_leaves",
     "How many of the broad leaves close to the ground that a field of grass asks for are there. Blades stand in the places of the others",
@@ -612,6 +640,13 @@ pub static SHARP_PAST: Switch = Switch::new(
     [0.0, 1.0, 1.0],
     0.0,
     "TRIAL_SHARP_PAST",
+);
+pub static FEW_READS: Switch = Switch::new(
+    "few_reads",
+    "1 doesn't read again what antialiasing knows of a pixel already, and in reflections reads how far a mirror has moved only where that counts. The picture is the same",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_FEW_READS",
 );
 
 pub static COUNTED: Switch = Switch::new(
@@ -700,8 +735,8 @@ pub static LAMP_LEAST: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 94] = [&MOST_PX, &BRICK_PX, &CUBE_PX, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES, &SHARE_WIDTH, &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_LAMPS, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &BY_PLACE, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &LAST_BRICKS, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &WIND_STRENGTH,
-    &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &LOW_LEAVES, &FAR_GROUND, &WALK_FRAMES, &SHARP_PAST, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &DRAW_FIRST, &EVEN_PICTURE, &HEAP_AHEAD, &PROBE_FRONT, &PROBE_FLAT, &LAMP_SPREAD, &LAMP_LEAST];
+pub static ALL: [&Switch; 99] = [&MOST_PX, &BRICK_PX, &CUBE_PX, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES, &SHARE_WIDTH, &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_LAMPS, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &INSIDE_PAIRS, &BY_PLACE, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &LAST_BRICKS, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &WIND_STRENGTH,
+    &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_KEPT, &GROUND_ONCE, &LOW_LEAVES, &FAR_GROUND, &WALK_FRAMES, &SHARP_PAST, &FEW_READS, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &DRAW_FIRST, &EVEN_PICTURE, &HEAP_AHEAD, &PROBE_FRONT, &PROBE_FLAT, &LAMP_SPREAD, &LAMP_LEAST];
 
 /// Goes up with each change after which shaders have to be compiled again.
 static SHADERS: AtomicU32 = AtomicU32::new(0);
