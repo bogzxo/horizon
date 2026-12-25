@@ -378,7 +378,7 @@ fn add(to: &mut TriMesh, b: &Block) {
 #[ignore = "needs a GPU with mesh shaders"]
 fn a_corner_takes_no_light_from_behind_its_walls() {
     Rig::each(module_path!(), "a_corner_takes_no_light_from_behind_its_walls", |rig| {
-        let mut worst = [0.0f32; 3];
+        let mut worst = [0.0f32; 2];
         for shift in [0.0, 0.07, 0.14, 0.21] {
             let mut paper = noon();
             paper.blocks = walls(Vec3::new(-3.0, 0.0, -2.5), Vec3::new(3.0, 2.8, 2.5), 0.02);
@@ -390,7 +390,7 @@ fn a_corner_takes_no_light_from_behind_its_walls() {
             let mut stage = paper.stage(&rig, looking(Vec3::new(1.4, 1.6, 1.0), Vec3::new(-3.0, 1.2, -2.5)));
             stage.settle(&rig);
             bake(&rig, &mut stage);
-            for (way, worst) in ["", "probe_front=1", "probe_front=1,probe_flat=1"].into_iter().zip(&mut worst) {
+            for (way, worst) in ["", "probe_front=1"].into_iter().zip(&mut worst) {
                 crate::trial::set(way).unwrap();
                 run(&rig, &mut stage, 40);
                 let (most, mean) = share_of_outside(&paper, &lux(&rig, &stage, &format!("corner_{:.0}_{}", shift * 100.0, way.len())));
@@ -400,8 +400,8 @@ fn a_corner_takes_no_light_from_behind_its_walls() {
             crate::trial::set("").unwrap();
         }
         println!("{:6} at most {worst:?}", rig.name);
-        assert!(worst[1] <= worst[0] && worst[2] <= worst[0], "{worst:?}");
-        assert!(worst[1] < 0.005 && worst[2] < 0.005, "{worst:?}");
+        assert!(worst[1] <= worst[0], "{worst:?}");
+        assert!(worst[1] < 0.005, "{worst:?}");
     });
 }
 

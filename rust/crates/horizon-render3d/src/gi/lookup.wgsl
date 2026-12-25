@@ -78,7 +78,7 @@ fn light_of(pixel: vec2<u32>, s: Surface) -> vec4<f32> {
     let bent = select(normalize(n + closed.xyz), n, closed.a == 0.0);
 
     var flat_way = n;
-    if TRIAL_PROBE_FRONT != 0u || TRIAL_PROBE_FLAT != 0u { flat_way = flat_way_of(pixel, s); }
+    if TRIAL_PROBE_FRONT != 0u { flat_way = flat_way_of(pixel, s); }
 
     let params = textureLoad(gb_params, pixel, 0);
     // Metal scatters nothing, and lighting takes what is found here for its mirror image. So metal gets the light from

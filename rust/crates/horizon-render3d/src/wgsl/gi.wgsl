@@ -25,9 +25,6 @@ override SOME_DARK: bool = true;
 /// Whether probes behind a surface lose their say in what it gets, `probe_front` in trial.rs. A place in the corner of two walls may be
 /// seen by nobody but probes behind them, and with those in charge of the choice the corner had the light of the other side.
 const TRIAL_PROBE_FRONT = 0u;
-/// Whether the place before a surface is found along the way the surface itself faces, `probe_flat` in trial.rs. Along its normal, bumps
-/// send pixels side by side to two places.
-const TRIAL_PROBE_FLAT = 0u;
 /// Whether a place that nobody is known to see gets what most of the probes around it have, `doubt_middle` in trial.rs. With their mean one
 /// that stands in the sun behind a wall, or in the dark behind the thing that has just gone, decides alone.
 const TRIAL_DOUBT_MIDDLE = 0u;
@@ -390,12 +387,11 @@ const HARDLY_SEEN = 0.25;
 /// volumes, and is only asked for with `probe_volumes.guesses`. `flat_way` is the normal without the bumps of a normal map.
 fn volume_light(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, flat_way: vec3<f32>, towards: vec3<f32>, outside: vec4<f32>) -> vec4<f32> {
     asked = Asked(p, select(vec3<f32>(0.0), flat_way, TRIAL_PROBE_FRONT != 0u));
-    let ahead_way = select(normal, flat_way, TRIAL_PROBE_FLAT != 0u);
     let last = vec3<f32>(v.counts) - 1.0;
     let grid = clamp(to_world(v.to_grid, p), vec3<f32>(0.0), last);
     // One place, in metres. That far before a wall all of the places around a point are on its side of it.
     let place = max(v.spacing.x, max(v.spacing.y, v.spacing.z)) / f32(SIGHT);
-    let before = clamp(to_world(v.to_grid, p + ahead_way * place), vec3<f32>(0.0), last);
+    let before = clamp(to_world(v.to_grid, p + normal * place), vec3<f32>(0.0), last);
     let cell = clamp(floor(before), vec3<f32>(0.0), last - 1.0);
     let dark = is_dark_in(v, cell);
     let found = from_cell(v, cell, grid, sight_around(v, vec3<i32>(cell), before - cell, 0u, dark), p, normal, towards, outside);
@@ -422,7 +418,7 @@ fn volume_light(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, flat_way: vec3<
         if gives_in { asked.way = vec3<f32>(0.0); }
         let through = select(attempt / 3u, 0u, gives_in);
         let out = attempt % 3u;
-        let ahead = clamp(to_world(v.to_grid, p + ahead_way * place * f32(min(out + 1u, 2u))), vec3<f32>(0.0), last);
+        let ahead = clamp(to_world(v.to_grid, p + normal * place * f32(min(out + 1u, 2u))), vec3<f32>(0.0), last);
         let there = clamp(floor(ahead), vec3<f32>(0.0), last - 1.0);
         let dark_there = is_dark_in(v, there);
         // Those that see it without a window may only be dark still.
