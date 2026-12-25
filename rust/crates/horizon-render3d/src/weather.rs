@@ -35,7 +35,8 @@ pub struct Weather3D {
 impl Weather3D {
     /// Whether surfaces have to be drawn as wet ones.
     pub fn is_wet(&self) -> bool {
-        self.wetness > 0.0
+        // Puddles are still there when all around them has dried.
+        self.wetness > 0.0 || self.puddles > 0.0
     }
 
     /// The same, or they soon will be.
@@ -150,5 +151,6 @@ mod tests {
         let first = Weather3D { rain: 0.1, ..Default::default() };
         assert!(first.gets_wet() && !first.is_wet());
         assert!(Weather3D { wetness: 0.1, ..Default::default() }.is_wet());
+        assert!(Weather3D { puddles: 0.1, ..Default::default() }.is_wet());
     }
 }

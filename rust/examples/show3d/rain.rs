@@ -1,4 +1,5 @@
-//! `wet=0.8`: the same views after rain, with how wet the ground is, from 0 to 1.
+//! `wet=0.8`: the same views after rain, with how wet the ground is, from 0 to 1. Behind a comma how full puddles are, and behind
+//! another one how hard it rains. The drops in the air aren't drawn here, only the rings that they leave on puddles.
 //!
 //! A game asks its physics what lies above each place, and here there is none. So the scene is drawn once from high above, and the
 //! depth of each pixel is the height of the highest thing there. Plants and what surrounds the scene are no roofs.
@@ -20,7 +21,10 @@ const SIDE: u32 = 1024;
 const ABOVE: f32 = 5.0;
 
 pub struct Rain {
-    wetness: f32,
+    /// How wet it is, how full puddles are, and how hard it rains.
+    wet: [f32; 3],
+    /// Pictures so far, 60 a second.
+    pictures: u32,
     /// The corner of the picture from above, along X and Z.
     low: Vec2,
     heights: Vec<Option<f32>>,
@@ -30,7 +34,7 @@ pub struct Rain {
 
 impl Rain {
     /// Around `middle`, which should be where the cameras are.
-    pub fn new(stage: &mut Stage, wetness: f32, middle: Vec2) -> Outcome<Self> {
+    pub fn new(stage: &mut Stage, wet: [f32; 3], middle: Vec2) -> Outcome<Self> {
         let is_roof = |instance: &GpuInstance| instance.flags & (INSTANCE_VISIBLE | INSTANCE_NO_SHADOW | INSTANCE_SWAYS) == INSTANCE_VISIBLE;
         let metres = SIDE as f32 * CELLS[0];
         // Pixels lie on cells if this is a whole number.
@@ -54,7 +58,7 @@ impl Rain {
         let depth = stage.depth_of(view, is_roof)?;
         let back = view_projection(&camera, 1.0, Vec2::ZERO).inverse();
         let heights = depth.iter().map(|z| (*z > 0.0).then(|| top + back.project_point3(Vec3::new(0.0, 0.0, *z)).y)).collect();
-        Ok(Self { wetness, low: middle - metres * 0.5, heights, cover: Cover::default(), shared: Arc::default() })
+        Ok(Self { wet, pictures: 0, low: middle - metres * 0.5, heights, cover: Cover::default(), shared: Arc::default() })
     }
 
     /// The weather around a camera. A game takes some frames until it knows what comes in at the edge, and this knows all of it.
@@ -71,6 +75,8 @@ impl Rain {
         if is_new {
             self.shared = Arc::new(self.cover.clone());
         }
-        Weather3D { wetness: self.wetness, cover: Some(self.shared.clone()), ..Default::default() }
+        self.pictures += 1;
+        let [wetness, puddles, rain] = self.wet;
+        Weather3D { rain, wetness, puddles, seconds: f64::from(self.pictures) / 60.0, cover: Some(self.shared.clone()), ..Default::default() }
     }
 }

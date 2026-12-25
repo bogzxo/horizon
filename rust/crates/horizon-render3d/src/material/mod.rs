@@ -16,7 +16,7 @@ use crate::frame::{Commands, FrameContext};
 use crate::pass::*;
 use crate::resources::*;
 use crate::shaders::{
-    CLASSIFY, CLASSIFY_MOVES, COMMON, COVER, DRIFT, DRY, GEOMETRY, GROUND, GUSTS, MATERIALS, MOVES, PROTOTYPE, RESOLVE, SHADE, TYPES, WET,
+    CLASSIFY, CLASSIFY_MOVES, COMMON, COVER, DRIFT, DROPS, DRY, GEOMETRY, GROUND, GUSTS, MATERIALS, MOVES, PROTOTYPE, PUDDLES, RESOLVE, SHADE, TYPES, WET,
     WIND,
 };
 use crate::trial::CLASSIFY_MOVES as BOTH_AT_ONCE;
@@ -71,7 +71,7 @@ const MOTION_GROUP: &[BindGroupLayoutEntry] =
     &[uniform::<GpuView>(0, C), texture_uint(1, C), written(6, MOTION_FORMAT), texture_depth(9, C)];
 
 const SHADE_SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, MOVES, PROTOTYPE, SHADE, DRY];
-const WET_SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, MOVES, PROTOTYPE, SHADE, COVER, WET];
+const WET_SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, MOVES, PROTOTYPE, SHADE, COVER, DROPS, PUDDLES, WET];
 
 const fn shade_pass(entry: &'static str, shader: &'static [&'static str]) -> PassDesc {
     PassDesc {
@@ -127,7 +127,7 @@ pub const PASSES: &[PassDesc] = &[
     wet_pass("cs_shade_prototype", WET_SHADER),
     wet_pass("cs_shade_clearcoat", WET_SHADER),
     wet_pass("cs_shade_foliage", WET_SHADER),
-    wet_pass("cs_shade_ground", &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, MOVES, PROTOTYPE, SHADE, COVER, WET, DRIFT, GROUND]),
+    wet_pass("cs_shade_ground", &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, MOVES, PROTOTYPE, SHADE, COVER, DROPS, PUDDLES, WET, DRIFT, GROUND]),
     wet_pass("cs_shade_plain", WET_SHADER),
 ];
 

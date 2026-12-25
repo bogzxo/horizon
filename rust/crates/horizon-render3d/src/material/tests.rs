@@ -1710,6 +1710,62 @@ fn rain_shows_under_the_open_sky_and_not_under_a_roof() {
     });
 }
 
+/// Water stands on level ground and first in its hollows, not on a slope or under a roof, and it stays when the rest has dried.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn puddles_stand_where_the_ground_is_low() {
+    Rig::each(module_path!(), "puddles_stand_where_the_ground_is_low", |mut rig| {
+        let floor = Vec3::new(40.3, 7.0, -17.9);
+        let down = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+        let mut scene = Scene::new(&[Shape { normals: vec![Vec3::Z; 4], ..upright_square() }]);
+        scene.materials = vec![GpuMaterial { base_color: [0.4, 0.4, 0.4, 1.0], ..Default::default() }];
+        scene.instance_materials = vec![0];
+        let instance = scene.place(floor, down, Vec3::new(12.0, 12.0, 1.0));
+        scene.show(BIN_OPAQUE, instance, 0);
+        everything_first(&mut scene);
+        let mut loaded = rig.load(&scene);
+        let mut view = flat_view(20.0, [800, 800]);
+        (view.camera.position, view.camera.rotation) = (floor + Vec3::Y * 2.0, down);
+        // Hollows on one side and mounds on the other, 4 m from each other and 4 cm deep, and a roof over one end.
+        let mut cover = Cover::default();
+        cover.follow(Vec2::new(floor.x, floor.z));
+        while let Some(cell) = cover.next_cell() {
+            let away = cell.place() - Vec2::new(floor.x, floor.z);
+            let wave = 0.02 * (away.x * std::f32::consts::FRAC_PI_2).cos() * (away.y * std::f32::consts::FRAC_PI_2).cos();
+            cover.tell(cell, Some(floor.y + if away.y > 7.0 { 3.0 } else { wave }));
+        }
+        let cover = Arc::new(cover);
+        let dry = shade(&mut rig, &mut loaded, &view);
+        let mut water = |puddles: f32| {
+            rig.weather = Some(Weather3D { puddles, cover: Some(cover.clone()), ..Default::default() });
+            let shot = shade(&mut rig, &mut loaded, &view);
+            // In hollows, on mounds and under the roof: how many places there are and how many are smooth.
+            let mut found = [[0usize; 2]; 3];
+            for y in 0..800 {
+                for x in 0..800 {
+                    let i = shot.at(x, y);
+                    if shot.ids[i][0] == 0 {
+                        continue;
+                    }
+                    let away = (Vec2::new(x as f32, y as f32) + 0.5) / 40.0 - 10.0;
+                    let wave = (away.x * std::f32::consts::FRAC_PI_2).cos() * (away.y * std::f32::consts::FRAC_PI_2).cos();
+                    let of = if away.y > 7.8 { 2 } else if away.y > 5.5 || wave.abs() < 0.3 { continue } else { usize::from(wave > 0.0) };
+                    found[of][0] += 1;
+                    found[of][1] += usize::from(shot.params[i].x < 0.1);
+                    if of == 2 {
+                        assert_eq!((dry.color[i], dry.params[i]), (shot.color[i], shot.params[i]), "{} under the roof at {x}, {y}", rig.name);
+                    }
+                }
+            }
+            found.map(|[all, smooth]| smooth as f32 / all.max(1) as f32)
+        };
+        let [full, half, none] = [1.0, 0.5, 0.0].map(&mut water);
+        println!("{}: {full:?} full, {half:?} half full, {none:?} empty", rig.name);
+        assert!(full[0] > 1.5 * full[1] && (0.1..0.98).contains(&full[0]), "{}: {full:?}", rig.name);
+        assert!(half[0] < full[0] && half[0] > 0.0 && none == [0.0; 3], "{}: {half:?} {none:?}", rig.name);
+    });
+}
+
 /// The picture has the same roofs as whoever asks the map on the processor, and a slope is no roof for itself.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]

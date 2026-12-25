@@ -404,9 +404,9 @@ impl Stage {
         fill
     }
 
-    /// From now on everything under the open sky is so wet, for cameras around `middle`.
-    pub fn rain(&mut self, wetness: f32, middle: Vec2) -> Outcome<()> {
-        self.rain = Some(Rain::new(self, wetness, middle)?);
+    /// From now on everything under the open sky is so wet, has so much in its puddles and so much rain, for cameras around `middle`.
+    pub fn rain(&mut self, wet: [f32; 3], middle: Vec2) -> Outcome<()> {
+        self.rain = Some(Rain::new(self, wet, middle)?);
         Ok(())
     }
 

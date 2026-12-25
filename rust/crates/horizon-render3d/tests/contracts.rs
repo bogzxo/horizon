@@ -273,7 +273,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "trial.rs",
         "water/mod.rs",
     ];
-    const LOOPS: [&str; 125] = [
+    const LOOPS: [&str; 128] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -321,6 +321,10 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         // The renderer cuts the number of volumes to `MOST_VOLUMES`.
         "for (var i = 0u; i < probe_volumes.count && rest > 0.001; i++) {",
         "for (var i = 0u; i < probe_volumes.count; i++) {",
+        // Rings of rain in a fixed number of layers, and 16 heights around a puddle.
+        "for (var layer = 0u; layer < DROP_LAYERS && shown > 0.0; layer++) {",
+        "for (var row = 0; row < 4; row++) {",
+        "for (var column = 0; column < 4; column++) {",
         // The renderer writes how many parts of the light of the probes there are, four at most.
         "for (var layer = 0u; layer < now.layers; layer++) {",
         // The faces of a probe have a fixed size.
