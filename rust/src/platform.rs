@@ -992,7 +992,7 @@ impl Presenter {
         if let Some(scene) = &mut self.scene3d {
             let time = |pipeline: &crate::scene3d::Pipeline3D| pipeline.time_steps;
             let render = scene.render_mut();
-            render.time_steps(engine.resources.get().is_some_and(time));
+            render.time_steps(engine.capture_options().time_steps || engine.resources.get().is_some_and(time));
             if let Some(stats) = engine.resources.get_mut::<crate::render3d::Stats3D>() {
                 stats.clone_from(render.stats());
             }
@@ -3131,6 +3131,7 @@ impl<S: Scene> Host<S> {
         if let Some(stats) = self.engine.resources.get::<crate::render3d::Stats3D>() {
             happened.pages_resident = stats.pages_resident;
             happened.pages_missing = stats.pages_missing;
+            happened.shadows_waiting = stats.shadows_waiting;
             happened.triangles = stats.triangles;
             happened.probe_faces = stats.light_probe_faces;
             happened.card_ms = stats.gpu_ms.iter().map(|(_, ms)| ms).sum();

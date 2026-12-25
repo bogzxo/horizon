@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 
 use bytemuck::Zeroable;
 use horizon_core::log_warning;
@@ -135,6 +135,10 @@ pub struct Stream {
     preset: u32,
     /// [`RESERVE`], and less in tests of a heap that is too small.
     pub(crate) reserve: u32,
+    /// As if [`HEAP_AHEAD`](crate::trial::HEAP_AHEAD) were on, for tests.
+    pub(crate) ahead: bool,
+    /// The larger geometry heap that another thread makes, and its pages.
+    larger: Option<(u32, mpsc::Receiver<wgpu::Buffer>)>,
     /// Pages that may go to the GPU in this frame.
     uploads: usize,
     /// Made with the first frame, when the size of the heap is known.
@@ -170,6 +174,8 @@ impl Stream {
             pinned: 0,
             preset: 0,
             reserve: RESERVE,
+            ahead: false,
+            larger: None,
             uploads: UPLOADS,
             residency: None,
             reader: Reader::default(),
@@ -224,7 +230,7 @@ impl Stream {
         }
         self.receive();
         self.read_reports(gpu);
-        self.make_room(gpu, scene);
+        self.make_room(gpu, scene, (!covered).then_some(jobs));
         self.give_room_back(gpu, scene);
         self.table.write(gpu, &scene.page_table);
         // What it has too many of is not for new pages.
@@ -321,9 +327,29 @@ impl Stream {
     }
 
     /// Makes the geometry heap larger, by a quarter at least, when what is in use and what is asked for doesn't fit.
-    fn make_room(&mut self, gpu: &Gpu, scene: &mut SceneResources) {
+    ///
+    /// The driver may take several milliseconds to make so large a buffer. With `jobs` and
+    /// [`HEAP_AHEAD`](crate::trial::HEAP_AHEAD) it does so on another thread, and starts while an eighth is still free.
+    fn make_room(&mut self, gpu: &Gpu, scene: &mut SceneResources, jobs: Option<&Arc<dyn PageJobs>>) {
         let Some(residency) = &mut self.residency else { return };
         let (now, most) = (scene.capacity.heap_pages, scene.most_heap_pages);
+        if let Some((pages, made)) = &self.larger {
+            let pages = *pages;
+            match made.try_recv() {
+                Err(mpsc::TryRecvError::Empty) => return,
+                // The preset may have become a lower one in the meantime.
+                Ok(larger) if pages > now && pages <= most => {
+                    exchange(gpu, &mut scene.geometry_heap, larger, u64::from(now) * PAGE_BYTES as u64);
+                    scene.capacity.heap_pages = pages;
+                    scene.changed();
+                    residency.grow(pages);
+                    self.larger = None;
+                    return;
+                }
+                _ => self.larger = None,
+            }
+        }
+        let jobs = jobs.filter(|_| self.ahead || crate::trial::HEAP_AHEAD.on());
         if now >= most || self.pending.is_empty() && self.requests.is_empty() {
             return;
         }
@@ -335,13 +361,24 @@ impl Stream {
         }
         absent += waiting.div_ceil(PAGE_WORDS as usize);
         let needed = {
-            let others = absent + residency::MAX_READS;
+            let spare = if jobs.is_some() { now as usize / 8 } else { 0 };
+            let others = absent + residency::MAX_READS + spare;
             residency.needed(self.frame, (now as usize).saturating_sub(others)) + others
         };
         if needed <= now as usize {
             return;
         }
         let wanted = (needed as u32).max(now + now / 4).next_multiple_of(HEAP_STEP).min(most);
+        if let Some(jobs) = jobs {
+            let (send, made) = mpsc::channel();
+            let gpu = gpu.clone();
+            jobs.start(Box::new(move || {
+                // Nobody waits for it any more if the renderer is gone.
+                let _ = send.send(storage_buffer(&gpu, "geometry heap", u64::from(wanted) * PAGE_BYTES as u64));
+            }));
+            self.larger = Some((wanted, made));
+            return;
+        }
         resize(gpu, &mut scene.geometry_heap, "geometry heap", PAGE_BYTES, now, wanted);
         scene.capacity.heap_pages = wanted;
         scene.changed();
@@ -727,8 +764,13 @@ fn grow(gpu: &Gpu, buffer: &mut wgpu::Buffer, label: &str, size: usize, capacity
 /// Replaces a buffer by a larger one and keeps what is in it.
 fn resize(gpu: &Gpu, buffer: &mut wgpu::Buffer, label: &str, size: usize, old: u32, new: u32) {
     let larger = storage_buffer(gpu, label, u64::from(new) * size as u64);
+    exchange(gpu, buffer, larger, u64::from(old) * size as u64);
+}
+
+/// Puts a larger buffer in the place of one, with the first `bytes` of it.
+fn exchange(gpu: &Gpu, buffer: &mut wgpu::Buffer, larger: wgpu::Buffer, bytes: u64) {
     let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    encoder.copy_buffer_to_buffer(buffer, 0, &larger, 0, u64::from(old) * size as u64);
+    encoder.copy_buffer_to_buffer(buffer, 0, &larger, 0, bytes);
     // Writes to the old buffer that are still in the queue go before this.
     gpu.queue.submit([encoder.finish()]);
     *buffer = larger;
