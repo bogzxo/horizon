@@ -835,13 +835,14 @@ fn a_change_of_the_weather_ends_with_its_scene() {
         (
             "scripts/Probe.hor",
             r#"var kept: dynamic = null;
+var last: dynamic = null;
 behaviour Probe(second: bool = false) {
     var log: text = "";
     on ready {
-        if this.second { let there = await kept; this.log += $"{there}"; }
+        if this.second { let there = await kept; let after = await last; this.log += $"{there} {after}"; }
         else { kept = weather.change(rain: 1, time: 10s); }
     }
-    on destroy { weather.change(snow: 1); }
+    on destroy { last = weather.change(snow: 1); }
 }"#,
         ),
         ("scenes/One.scene.hor", "scene 3d\nentity Sky { Weather weather { } }\nentity Probe { Probe probe { } }"),
@@ -851,18 +852,18 @@ behaviour Probe(second: bool = false) {
     (0..3).for_each(|_| game.step());
     game.go(&files, "scenes/Two.scene.hor");
     (0..4).for_each(|_| game.step());
-    assert_eq!((game.text("log").as_str(), game.host.take_output().as_str()), ("false", ""));
+    assert_eq!((game.text("log").as_str(), game.host.take_output().as_str()), ("false false", ""));
     let own = game.world.get::<Weather>(game.entity("Sky")).unwrap();
     assert_eq!((own.rain, own.snow), (0.0, 0.0), "what the old scene wanted comes to the new one");
 }
 
 #[test]
 fn who_is_destroyed_can_still_ask_the_world_and_change_the_weather() {
-    let mut game = Game::new(
-        r#"var told: text = "";
+    for change in ["rain: 1", "rain: 1, time: 0.1s"] {
+        let script = r#"var told: text = "";
 behaviour Boss {
     on destroy {
-        weather.change(rain: 1);
+        weather.change(CHANGE);
         weather.clouds = 0.75;
         let below = physics3d.raycast(vec3(40, 5, 0), vec3(0, -1, 0), 9);
         told = $"{water3d.surface(vec3(1, 7, 0)) != null} {below?.made_of}";
@@ -876,17 +877,22 @@ behaviour Probe {
         if this.tick == 2 { destroy(scene.Boss); }
         this.log = told;
     }
-}"#,
-        "entity Sky { Weather weather { } }
-        entity Probe { Probe probe {} }
-        entity Boss { Boss boss {} }
-        entity Lake { Water3D water { size: (20, 5, 20), waves: 0 } }
-        entity Plate { at: (40, 0, 0), Collider3D hull { size: (4, 0.2, 4), made_of: metal } }",
-    );
-    (0..4).for_each(|_| game.step());
-    assert_eq!(game.text("log"), "true metal");
-    let own = game.world.get::<Weather>(game.entity("Sky")).unwrap();
-    assert_eq!((own.rain, own.clouds), (1.0, 0.75));
+}"#;
+        let mut game = Game::new(
+            &script.replace("CHANGE", change),
+            "entity Sky { Weather weather { } }
+            entity Probe { Probe probe {} }
+            entity Boss { Boss boss {} }
+            entity Lake { Water3D water { size: (20, 5, 20), waves: 0 } }
+            entity Plate { at: (40, 0, 0), Collider3D hull { size: (4, 0.2, 4), made_of: metal } }",
+        );
+        (0..12).for_each(|_| game.step());
+        assert_eq!(game.text("log"), "true metal", "{change}");
+        let own = game.world.get::<Weather>(game.entity("Sky")).unwrap();
+        assert_eq!((own.rain, own.clouds), (1.0, 0.75), "{change}");
+        let now = game.world.resources.get::<WeatherNow>().unwrap().outside();
+        assert_eq!((now.rain, now.clouds), (1.0, 0.75), "{change}");
+    }
 }
 
 #[test]

@@ -4109,6 +4109,12 @@ impl GameplayHost {
 
     /// Forgets instances: their coroutines are cancelled and their heap anchors dropped.
     fn release_instances(&mut self, ids: &[u32]) -> Result<(), ScriptFault> {
+        // A change of the weather doesn't end with who asked for it, also when that was their last hook.
+        #[cfg(feature = "nanite")]
+        {
+            let held = self.hold_weather();
+            self.trap(held, "weather", None)?;
+        }
         let mut cancelled = Vec::new();
         self.state.suspended.retain(|(handle, owner)| {
             let doomed = ids.contains(owner);

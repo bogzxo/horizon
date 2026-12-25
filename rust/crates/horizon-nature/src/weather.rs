@@ -1,11 +1,10 @@
 //! The weather: what a scene asks for, and what is true in this tick.
 
-use std::any::TypeId;
 use std::cell::OnceCell;
 use std::collections::VecDeque;
 
 use glam::Vec3;
-use horizon_scene::{Component, Context, EntityId, World};
+use horizon_scene::{Component, Context, Entity, EntityId, World};
 use serde::{Deserialize, Serialize};
 
 use crate::gusts::{Gusts, Wind};
@@ -178,12 +177,11 @@ pub enum ChangeState {
 
 /// Who has the weather of the scene. A `Weather` that is switched off is none.
 pub fn weather_owner(world: &World) -> Option<EntityId> {
-    let has = |id: EntityId| {
-        let infos = world.entity(id).map(|entity| entity.component_infos());
-        infos.is_some_and(|mut infos| infos.any(|info| info.enabled && info.type_id == TypeId::of::<Weather>()))
-    };
-    let known = world.resources.get::<WeatherNow>().and_then(|now| now.owner).filter(|id| has(*id));
-    known.or_else(|| world.iter().map(|(id, _)| id).find(|id| has(*id)))
+    let has = |entity: &Entity| entity.enabled_components::<Weather>().next().is_some();
+    // Scripts ask in every tick, and the search goes through all entities.
+    let known = world.resources.get::<WeatherNow>().and_then(|now| now.owner);
+    let known = known.filter(|id| world.entity(*id).is_some_and(has));
+    known.or_else(|| world.iter().find(|(_, entity)| has(entity)).map(|(id, _)| id))
 }
 
 /// A value on its way.

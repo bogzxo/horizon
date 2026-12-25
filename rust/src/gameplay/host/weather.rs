@@ -6,7 +6,7 @@
 use hidl_runtime::{PortableValue, TaskId};
 
 use super::*;
-use crate::nature::{self, Change, ChangeState, Weather, WeatherNow};
+use crate::nature::{self, Change, ChangeState, Weather, WeatherNow, weather_owner};
 use crate::gameplay::{convert::as_f64, plane2d::seconds};
 
 /// What can be set. All but the last can go over slowly, in the order of [`Change`].
@@ -20,13 +20,6 @@ const NO_WEATHER: &str = "This scene has no `Weather` that is switched on. Give 
 /// Whether a scene has a weather that could change, for whoever asks for a change.
 pub(in crate::gameplay) fn has_weather(world: &World) -> Result<(), &'static str> {
     weather_owner(world).map(drop).ok_or(NO_WEATHER)
-}
-
-/// Whose weather it is, the same one that [`nature::change`] takes.
-fn weather_owner(world: &World) -> Option<EntityId> {
-    // To look for one that is switched on goes through all entities. Most scenes without one have none at all.
-    world.query::<Weather>().next()?;
-    nature::weather_owner(world)
 }
 
 /// What the host knows of it. It belongs to the state of a game, so going back leads into the middle of a change.
