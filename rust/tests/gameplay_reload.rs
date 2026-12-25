@@ -145,6 +145,15 @@ fn a_routine_that_waits_goes_on() {
 }
 
 #[test]
+fn a_routine_that_can_not_go_on_leaves_the_game_running() {
+    // The new class takes the number of the first one, which the routine still goes by.
+    let mut game = after(&[("component Health {", "class Extra { var x: int = 1; }\ncomponent Health {")]);
+    assert_eq!(game.walker("late"), 0.0);
+    let said = game.host.take_output();
+    assert!(said.contains("has ended") && said.contains("V009"), "{said}");
+}
+
+#[test]
 fn a_field_of_another_type_keeps_what_fits() {
     let mut game = after(&[(FIELD, "var late: int = 0; var extra: int = 5;")]);
     let with = |field: &str| GAME.replace(FIELD, &format!("var late: int = 0; {field}"));
