@@ -152,11 +152,14 @@ fn sun_look(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_r
     return SunLook(normal, level, push, radius, can_be, middle > 0.0);
 }
 
+/// Whether places behind a wall give no light, `behind_walls` in trial.rs.
+const TRIAL_BEHIND_WALLS = 1u;
 /// Whether a place of the filter around a pixel, `away` from its `position`, lies behind another surface that is seen there. The
 /// places lie in the plane of the pixel's surface, and beside a wall some of them are inside of it or on its other side, where the
 /// sun may shine. A map of the sun has only what is nearest to it, so it can't tell a closed room from a roof on posts, but the
 /// screen can. Far away the texels are so large that places reach through walls of 20 cm, and the edges of a closed hall had
-/// lines of sunlight.
+/// lines of sunlight. Past the edge of the picture nobody knows, and there the few pixels beside it take no light from it: a little
+/// more shade at the end of a shadow is less to see than a line of light in a dark room.
 fn is_behind(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>, away: vec3<f32>) -> bool {
     let clip = view.view_proj * vec4<f32>(position + away, 1.0);
     if clip.w <= 0.0 { return false; }
@@ -165,7 +168,7 @@ fn is_behind(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>, away: vec
     // Within the pixel it is the next one that way that shows the wall.
     way /= clamp(max(abs(way.x), abs(way.y)), 1.0e-6, 1.0);
     let there = floor(middle + way);
-    if any(there < vec2<f32>(0.0)) || any(there >= view.viewport.xy) { return false; }
+    if any(there < vec2<f32>(0.0)) || any(there >= view.viewport.xy) { return max(abs(way.x), abs(way.y)) < 8.0; }
     let other = vec2<u32>(there);
     let seen = textureLoad(depth, other, 0);
     let facing = normal_at(other);
@@ -195,7 +198,8 @@ fn sun_reads(pixel: vec2<u32>, position: vec3<f32>, look: SunLook, direction: ve
             gap = sun_gap(edge_level, position + shadow_spread(taps[i], direction, look.normal) * look.radius, look.normal, look.push);
         }
         if gap > 0.0 { continue; }
-        if look.is_dark && is_behind(pixel, position, look.normal, shadow_spread(taps[i], direction, look.normal) * look.radius) { continue; }
+        if TRIAL_BEHIND_WALLS != 0u && look.is_dark
+            && is_behind(pixel, position, look.normal, shadow_spread(taps[i], direction, look.normal) * look.radius) { continue; }
         lit |= 1u << i;
     }
     return lit;
