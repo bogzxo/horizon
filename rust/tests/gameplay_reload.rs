@@ -656,6 +656,21 @@ fn a_step_forward_goes_on_with_a_saved_script() {
     assert_eq!(game.walker("count"), 14.0);
 }
 
+/// What would have been with other scripts changes nothing in the game, so its history stays.
+#[test]
+fn a_preview_with_other_scripts_leaves_the_history() {
+    let mut game = Game::new(&[("Game.hor", GAME)]);
+    game.host.record_history(16);
+    game.steps(10);
+    game.host.rewind_to_tick(&mut game.world, 5).unwrap();
+    let change = ReplayChange { scripts: vec![ScriptSource::new("Game.hor", counts(10))], ..ReplayChange::default() };
+    game.host.preview_replay(&mut game.world, DT, game.hero, 3, &change).unwrap();
+    game.host.step_forward(&mut game.world, DT, &TickInput::default()).unwrap();
+    assert_eq!(game.walker("count"), 6.0);
+    game.host.rewind_to_tick(&mut game.world, 9).unwrap();
+    assert_eq!(game.walker("count"), 9.0);
+}
+
 #[test]
 fn a_saved_script_repairs_a_game_that_stands_at_a_fault() {
     let fails = GAME.replace(COUNTS, "this.count += 1; this.late = 10 / (4 - this.count);");

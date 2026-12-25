@@ -219,6 +219,8 @@ impl GameplayHost {
             host.recording = recording;
             (done, host.restore_after_preview(world, &saved, sources))
         });
+        // Other scripts that ran in between have left one, and it is no part of what was restored.
+        world.resources.remove::<EditedByHand>();
         if let Some(edited) = edited {
             world.resources.insert(edited);
         }
