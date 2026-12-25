@@ -9,7 +9,7 @@ use horizon::{
     components2d::{Animator2D, DebugDraw2D, ParticleEmitter, SpriteRenderer, TileMapComponent},
     camera::Camera2DControllerComponent,
     content::{ContentStore, MemorySource},
-    gameplay::{GameplayHost, ProjectFiles, ScriptProject, ScriptSource, SoundRequest, TickInput},
+    gameplay::{GameplayHost, ProjectFiles, ReplayChange, ScriptProject, ScriptSource, SoundRequest, TickInput},
     glam::Vec2,
     hidl::Value,
     scene::{EntityId, World},
@@ -1262,6 +1262,7 @@ fn ticks_that_are_played_again_lead_to_the_same() {
     const TICKS: u64 = 200;
     let mut game = busy_game();
     game.host.record_history(500);
+    game.host.keep_whole_every(60);
     let mut states = vec![Vec::new()];
     for tick in 1..=TICKS {
         busy_step(&mut game, tick);
@@ -1269,7 +1270,7 @@ fn ticks_that_are_played_again_lead_to_the_same() {
         // As in the player, after the tick is kept.
         game.host.play_sounds(&mut game.world);
     }
-    assert_eq!(game.host.whole_ticks(), [0, 60, 120, 180], "the ticks are too slow for this test, or something came between");
+    assert_eq!(game.host.whole_ticks(), [0, 60, 120, 180], "something came between");
     let log = game.text("log");
     assert!(log.contains('@') && log.contains('w'), "{log}");
     let heard = game.mixer.playing();
@@ -1291,6 +1292,53 @@ fn ticks_that_are_played_again_lead_to_the_same() {
         game.host.play_sounds(&mut game.world);
     }
     assert_eq!(game.text("log"), log);
+    let status = game.host.time_travel_status();
+    assert_eq!((status.differs, status.exact_from), (None, 0));
+}
+
+/// Something that nobody tells the history of, and that is no part of what the ticks were given.
+#[test]
+fn a_past_that_comes_out_another_way_is_said_and_not_shown() {
+    let mut game = Game::new(
+        "behaviour Probe { var sum: float = 0.0; on fixed_tick(dt) { this.sum += me.at.x; } }",
+        "entity Probe { at: (1, 0), Probe probe {} }",
+    );
+    game.host.record_history(500);
+    game.host.keep_whole_every(60);
+    let probe = game.entity("Probe");
+    let mut states = vec![game.host.state_digest(&game.world).unwrap()];
+    for tick in 1..=130 {
+        if tick == 31 {
+            game.world.transform_mut(probe).unwrap().position.x = 1_000.0;
+        }
+        game.step();
+        states.push(game.host.state_digest(&game.world).unwrap());
+    }
+    let there = |game: &mut Game, tick: u64| {
+        assert_eq!(game.host.tick(), tick);
+        assert!(game.host.state_digest(&game.world).unwrap() == states[tick as usize], "tick {tick} is another one");
+    };
+    // Nobody knows it yet, and the jump finds out.
+    for (tick, shown) in [(45, 0), (45, 0), (100, 60), (59, 0), (130, 130), (125, 120), (60, 60)] {
+        game.host.rewind_to_tick(&mut game.world, tick).unwrap();
+        there(&mut game, shown);
+        assert_eq!(game.host.time_travel_status().differs, Some(60));
+    }
+    for shown in [120, 130] {
+        game.host.step_forward(&mut game.world, DT, &TickInput::default()).unwrap();
+        there(&mut game, shown);
+    }
+    game.host.step_back(&mut game.world, 1).unwrap();
+    there(&mut game, 120);
+    let said = game.host.take_output();
+    assert_eq!(said.matches("tick 60 was another one").count(), 1, "{said}");
+    // No way is made up, and no other script is tried out from a tick that nobody knows.
+    assert!(game.host.entity_trail(&mut game.world, probe).iter().all(|pose| pose.tick >= 120));
+    assert!(game.host.preview_replay(&mut game.world, DT, probe, 100, &ReplayChange::default()).is_err());
+    there(&mut game, 120);
+    // The game goes on from there as ever.
+    game.steps(10);
+    there(&mut game, 130);
 }
 
 #[test]
@@ -1300,6 +1348,7 @@ fn a_change_from_outside_is_not_played_across() {
         "entity Probe { Probe probe {} }",
     );
     game.host.record_history(200);
+    game.host.keep_whole_every(60);
     let probe = game.entity("Probe");
     let sum = |game: &Game| game.host.script_field(game.entity("Probe"), "probe", "sum");
     game.steps(10);
@@ -1323,6 +1372,7 @@ fn a_history_ends_with_its_time_or_its_memory() {
     let game = || Game::new("behaviour Probe { on fixed_tick(dt) { me.at = me.at + vec2(dt, 0.0); } }", &scene);
     let mut timed = game();
     timed.host.record_time(std::time::Duration::from_secs(2));
+    timed.host.keep_whole_every(60);
     timed.steps(1_000);
     let status = timed.host.time_travel_status();
     assert_eq!(status.range, Some((1_000 - 127, 1_000)));
@@ -1332,6 +1382,7 @@ fn a_history_ends_with_its_time_or_its_memory() {
 
     let mut small = game();
     small.host.record_history(100_000);
+    small.host.keep_whole_every(60);
     small.host.limit_history(status.bytes);
     small.steps(1_000);
     let now = small.host.time_travel_status();

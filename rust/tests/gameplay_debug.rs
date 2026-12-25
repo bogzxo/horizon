@@ -1354,6 +1354,7 @@ fn what_a_new_script_costs() {
 fn the_history_plays_its_ticks_again_as_they_were() {
     for in_space in [false, true] {
         let mut game = Game::new(in_space);
+        game.host.keep_whole_every(60);
         let mut states = vec![];
         for _ in 0..55 {
             game.step();

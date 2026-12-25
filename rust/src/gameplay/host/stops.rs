@@ -35,7 +35,7 @@ impl fmt::Display for Halt {
 type Waiting = Handle<hidl_runtime::Coroutine>;
 
 /// So many pictures between two ticks are of a game that stood still.
-const PICTURES: usize = 32;
+pub(in crate::gameplay) const PICTURES: usize = 32;
 /// What a debugger changes in a tick that it holds, so that the tick can't be played again.
 const CHANGES: [&str; 4] = ["setVariable", "setExpression", "hidl/patch", "hidl/patchFault"];
 
@@ -385,7 +385,7 @@ impl GameplayHost {
     }
 
     /// Whether nobody stops at a breakpoint now.
-    pub(super) fn is_quiet(&self) -> bool {
+    pub(in crate::gameplay) fn is_quiet(&self) -> bool {
         self.stops.quiet
     }
 
@@ -559,7 +559,7 @@ impl GameplayHost {
     }
 
     /// The game was changed between two ticks. The one that is over ends with that from now on.
-    fn keep_changed(&mut self, world: &mut World) -> Result<(), GameplayError> {
+    pub(in crate::gameplay) fn keep_changed(&mut self, world: &mut World) -> Result<(), GameplayError> {
         world.take_passes();
         let tick = self.tick();
         self.ring_mut().truncate_after(tick);
@@ -590,6 +590,7 @@ impl GameplayHost {
             // A model that is loaded now was not there for the ticks before.
             let is_odd =
                 world.passes().is_some_and(|passes| passes.is_given || passes.fixed > 0 || passes.updates.len() > PICTURES);
+            self.ring_mut().note_arrivals(world);
             if is_edited || is_odd || self.ring().is_touched {
                 self.keep_changed(world).map_err(|e| self.host_error(e))?;
             }
@@ -640,7 +641,7 @@ impl GameplayHost {
         // Its sounds weren't to be heard yet, and those of the ticks before play on.
         let voices = Voices::take(world);
         let pictures = world.take_passes().updates;
-        let rewound = self.rewind_to_tick(world, before);
+        let rewound = self.go_to(world, before);
         voices.give_back(world);
         rewound.map_err(|e| self.host_error(e))?;
         for dt in pictures {

@@ -6,9 +6,11 @@ use std::{collections::BTreeMap, io};
 use horizon::{
     assets2d::{Registry, SceneSpec, SpawnReport},
     components2d::{Hitbox2D, Hurtbox2D, SceneLight2D},
+    core::Rect,
     gameplay::{GameplayHost, InputBinder, ProjectFiles, ReplayChange, ScriptBinding, ScriptProject, TickInput},
+    glam::Vec2,
     hidl::{Unit, Value},
-    input::{InputEvent, InputState, Key},
+    input::{GamepadInput, GamepadSnapshot, InputEvent, InputState, Key, MouseButton},
     scene::{EntityId, World},
 };
 
@@ -119,6 +121,87 @@ fn a_press_counts_once_in_2d() {
 #[test]
 fn a_press_counts_once_in_3d() {
     a_press_counts_once("scene 3d\nentity Probe { Probe probe {} }\n", true);
+}
+
+const PLAYER: &str = r#"
+behaviour Probe {
+    var log: text = "";
+    var aimed: vec2 = vec2(0.0, 0.0);
+    on ready { this.wait(); }
+    on fixed_tick(dt) {
+        me.at = me.at + vec2(input.axis(move_x), input.axis(move_y)) * 60.0 * dt;
+        if input.pressed(fire) { this.log += "fire "; }
+        if input.pressed(jump) { this.log += "jump "; }
+        if input.held(interact) { me.at = me.at + vec2(0.0, 0.25); }
+        this.aimed = me.view.place(input.pointer()) ?? vec2(0.0, 0.0);
+        if input.held(fire) { me.at = me.at + this.aimed * 0.01; }
+    }
+    func wait() { while true { let button = await input.next_button(); this.log += $"heard {button} "; await 200ms; } }
+}
+"#;
+
+/// Keys, the mouse and a gamepad by turns, in a window that gets another size again and again. Whoever goes back has the
+/// game of each tick as it was, whatever the window and the devices are like now.
+#[test]
+fn whatever_a_player_did_is_done_again_when_time_goes_back() {
+    const TICKS: u64 = 260;
+    let scene = "scene 2d\nentity Probe { Probe probe {}, Camera2D view { viewport: (640, 360), damping: 6 } }\n";
+    let (mut host, mut world) = boot(PLAYER, scene);
+    host.record_history(500);
+    host.keep_whole_every(60);
+    let mut binder = InputBinder::new(Vec::new());
+    let mut input = InputState::default();
+    input.push(InputEvent::GamepadConnected { id: 1, name: "pad".into() });
+    let mut states = vec![host.state_digest(&world).unwrap()];
+    let mut held = [false; 4];
+    let mut frame = 0;
+    while host.tick() < TICKS {
+        frame += 1;
+        let at = Vec2::new(300.0 + 200.0 * (frame as f32 * 0.1).sin(), 100.0 + (frame * 7 % 300) as f32);
+        input.push(InputEvent::moved(at));
+        let now = [frame / 20 % 3 == 0, frame % 17 < 3, frame % 23 < 5, frame % 50 > 40];
+        let before = std::mem::replace(&mut held, now);
+        for (button, is) in now.into_iter().enumerate().filter(|&(button, is)| is != before[button]) {
+            input.push(match button {
+                0 => InputEvent::key(Key::D, is),
+                1 => InputEvent::key(Key::Space, is),
+                2 => InputEvent::mouse(MouseButton::Left, is, at),
+                _ => InputEvent::mouse(MouseButton::Right, is, at),
+            });
+        }
+        let mut pad = GamepadSnapshot::holding(match frame % 40 {
+            10..15 => &[GamepadInput::X],
+            20..24 => &[GamepadInput::Y, GamepadInput::A],
+            _ => &[],
+        });
+        pad.left_stick = Vec2::new(0.0, if frame / 30 % 2 == 0 { 0.8 } else { -0.55 });
+        input.push(InputEvent::GamepadState { id: 1, state: pad });
+        binder.listen(host.wants_button());
+        binder.observe(&input);
+        let (width, height) = [(1280.0, 720.0), (800.0, 900.0), (2560.0, 1080.0)][frame / 35 % 3];
+        binder.point_in(Some(Rect::new(0.0, 0.0, width, height)), &input);
+        world.update(0.004 + 0.003 * (frame % 4) as f32);
+        for _ in 0..[1, 2, 0, 1][frame % 4] {
+            let tick = binder.take_tick_input_for(&input, DT);
+            host.step(&mut world, DT, &tick).unwrap_or_else(|fault| panic!("{fault}"));
+            states.push(host.state_digest(&world).unwrap());
+        }
+        input.end_frame();
+    }
+    let probe = world.find("Probe").unwrap();
+    let Some(Value::String(log)) = host.script_field(probe, "probe", "log") else { panic!("no log") };
+    for part in ["fire ", "jump ", "heard "] {
+        assert!(log.matches(part).count() > 3, "{part:?} is missing: {log}");
+    }
+    let last = host.tick();
+    assert!(states[60] != states[61]);
+    for tick in [last - 1, 200, 199, 121, 120, 61, 59, 30, 1, 2, 3, 180, last, 77] {
+        host.rewind_to_tick(&mut world, tick).unwrap();
+        assert_eq!(host.tick(), tick);
+        assert!(host.state_digest(&world).unwrap() == states[tick as usize], "tick {tick} is another one");
+    }
+    let status = host.time_travel_status();
+    assert_eq!((status.differs, status.exact_from, host.take_output()), (None, 0, String::new()));
 }
 
 const QUITTER: &str = r#"

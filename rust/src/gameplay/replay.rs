@@ -115,13 +115,21 @@ impl GameplayHost {
         let known = |host: &Self, tick: u64| -> Option<Option<TrailPose>> {
             Some(host.ring().get(tick)?.poses.iter().find(|(id, _)| *id == entity)?.1)
         };
-        let mut unknown = (from..=to).filter(|&tick| known(self, tick).is_none());
+        // Only of those that can be played as they were.
+        let mut unknown = (from..=to).filter(|&tick| self.ring().is_exact(tick) && known(self, tick).is_none());
         if let Some(start) = unknown.next() {
             let end = unknown.next_back().unwrap_or(start);
             let mut found = Vec::new();
             let mut see = |tick, world: &World| found.push((tick, pose_of(world, entity, tick)));
             // What was found before something went wrong is right.
-            let _ = self.aside(world, |host, world| host.play(world, start, end, &mut see));
+            let _ = self.aside(world, |host, world| {
+                host.play(world, start, end, &mut see)?;
+                host.check_from(world, end)
+            });
+            // Those of a run that led elsewhere are no way the entity took.
+            if !self.ring().is_exact(end) {
+                found.clear();
+            }
             for (tick, pose) in found {
                 if let Some(entry) = self.ring_mut().get_mut(tick).filter(|entry| entry.poses.iter().all(|(id, _)| *id != entity)) {
                     entry.poses.push((entity, pose));
@@ -196,7 +204,7 @@ impl GameplayHost {
         let before = self.trail_between(world, entity, from_tick, to_tick);
         let mut after = Vec::with_capacity(inputs.len() + 1);
         let new_fault = self.aside(world, |host, world| {
-            host.rewind_to_tick(world, from_tick)?;
+            host.rewind_exactly(world, from_tick)?;
             after.extend(pose_of(world, entity, from_tick));
             host.apply_change(world, entity, change)?;
             Ok(host.run_inputs(world, dt, entity, &inputs, &mut after))
@@ -220,6 +228,8 @@ impl GameplayHost {
         world: &mut World,
         run: impl FnOnce(&mut Self, &mut World) -> Result<T, GameplayError>,
     ) -> Result<T, GameplayError> {
+        self.ring_mut().note_arrivals(world);
+        self.note_end(world);
         let input = self.last_input().clone();
         let saved = self.capture(world)?;
         let sources = self.sources().to_vec();
@@ -282,6 +292,7 @@ impl GameplayHost {
         self.set_output(output);
         self.set_sounds(sounds);
         self.set_rumble(rumble);
+        self.tell_difference();
         #[cfg(feature = "nanite")]
         self.set_mouse_capture(capture);
         #[cfg(feature = "audio")]
@@ -341,7 +352,7 @@ impl GameplayHost {
         let inputs = self.given_after(from_tick)?;
         let to_tick = self.tick();
         let before = self.trail_between(world, entity, from_tick, to_tick);
-        self.rewind_to_tick(world, from_tick)?;
+        self.rewind_exactly(world, from_tick)?;
         let mut after = Vec::with_capacity(inputs.len() + 1);
         let sounds = self.take_sounds();
         let fault = self.quietly(|host| {

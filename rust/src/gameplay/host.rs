@@ -85,6 +85,7 @@ mod tweens;
 use tweens::Tween;
 mod stops;
 pub use stops::Went;
+pub(super) use stops::PICTURES;
 use stops::{Halt, Stops, Todo};
 mod touched;
 pub(super) use touched::Shelter;
@@ -1840,7 +1841,7 @@ impl GameplayHost {
     }
 
     /// Prints what is wrong, once.
-    fn say(&mut self, problem: String) {
+    pub(super) fn say(&mut self, problem: String) {
         say(&mut self.output, &mut self.said, problem);
     }
 

@@ -6,25 +6,28 @@
 //! to one of those gets the whole state before it, and the ticks from there on are played again, unseen and unheard.
 //!
 //! What a tick can't be played again across is kept as a whole, wherever it comes: an editor's change, other scripts, or a
-//! value set in the debugger.
+//! value set in the debugger. A model that is loaded in the middle of the game is there for the ticks before it too when they
+//! are played again, and was not when they ran. So of those only the whole states are shown.
 //!
 //! Whole states share with the one before what didn't change. That goes for the program, for pictures, fonts, maps and
 //! sounds, and for the entities that nothing happened to.
 
-use std::{collections::VecDeque, rc::Rc};
+use std::{collections::VecDeque, rc::Rc, time::Duration};
 
-use std::time::Duration;
-
-use hidl_runtime::TaskId;
-use web_time::Instant;
-use hidl_runtime::vm::{Checkpoint, LineCount};
+use hidl_runtime::{
+    TaskId,
+    vm::{Checkpoint, LineCount},
+};
 use horizon_hidl::Value;
 use horizon_scene::{EntityId, KeptWorld, Passes, World};
+use web_time::Instant;
 
 use crate::{components2d::Hit2DEvent, scene2d::EditedByHand};
 
 use super::binding::ScriptBinding;
-use super::host::{GameplayError, GameplayHost, ScriptFault, ScriptSource, KeptState, SoundRequest, TickInput, ReloadReport};
+use super::host::{
+    GameplayError, GameplayHost, KeptState, PICTURES, ReloadReport, ScriptFault, ScriptSource, SoundRequest, TickInput,
+};
 use super::replay::TrailPose;
 
 /// How long lines are counted after the last [`GameplayHost::heatmap`], and the way of an entity is noted after the last
@@ -37,6 +40,11 @@ const EVERY: u64 = 60;
 const LONGEST: Duration = Duration::from_millis(100);
 /// But so many times longer than it takes to keep one, or a slow game would do little else.
 const WORTH: u32 = 20;
+/// What a tick may take longer when it is kept as a whole. When it takes more, whole states come less often, so that the
+/// game doesn't stumble every second, and going back takes longer.
+const SHORT: Duration = Duration::from_millis(2);
+/// So many times less often at most.
+const SELDOM: f64 = 5.0;
 
 /// The fields that an editor has given other values and the scripts haven't taken yet, by instance.
 pub(super) fn given_to(world: &World) -> Vec<(u32, Vec<(String, Value)>)> {
@@ -82,6 +90,8 @@ pub(crate) struct RingEntry {
     pub whole: Option<Rc<Whole>>,
     /// Whether something came in that no tick was given, so that the ticks before don't lead here.
     pub is_new: bool,
+    /// Of a whole one, whether the ticks after it were played again once and led to the next one.
+    is_checked: bool,
     /// Its memory without what it shares with the whole state before, and with it.
     own: usize,
     all: usize,
@@ -93,7 +103,7 @@ pub(crate) struct RingEntry {
 
 impl RingEntry {
     pub fn new(tick: u64, given: Given, lines: Vec<LineCount>) -> Self {
-        Self { tick, given, whole: None, is_new: false, own: 0, all: 0, lines, poses: Vec::new() }
+        Self { tick, given, whole: None, is_new: false, is_checked: false, own: 0, all: 0, lines, poses: Vec::new() }
     }
 }
 
@@ -106,6 +116,8 @@ pub(crate) struct Ring {
     window: Option<Duration>,
     limit: usize,
     every: u64,
+    /// Whether whole states come at that distance however long anything takes.
+    is_steady: bool,
     /// When the tick began that runs now, how long those since the last whole state took, and how long that took to keep.
     pub began: Option<Instant>,
     played: Duration,
@@ -116,6 +128,12 @@ pub(crate) struct Ring {
     counts: (u32, Duration, Duration),
     /// Something was changed that no tick was given.
     pub is_touched: bool,
+    /// The game as it was when somebody first went back from the last tick, and the pictures since that tick.
+    end: Option<(u64, Vec<f32>, Rc<Whole>)>,
+    /// The first tick that was another one when it was played again. From then on only whole states are shown.
+    differs: Option<u64>,
+    /// Something was loaded after the ticks before this one, so of those only the whole ones are shown.
+    exact_from: u64,
     /// The sounds of the tick that the game went back to, for the case that the one after it is played again.
     asked: Vec<SoundRequest>,
     /// The entities whose way somebody asked for, and when.
@@ -132,6 +150,7 @@ impl Default for Ring {
             window: None,
             limit: usize::MAX,
             every: EVERY,
+            is_steady: false,
             began: None,
             played: Duration::ZERO,
             cost: Duration::ZERO,
@@ -139,6 +158,9 @@ impl Default for Ring {
             counted: None,
             counts: Default::default(),
             is_touched: false,
+            end: None,
+            differs: None,
+            exact_from: 0,
             asked: Vec::new(),
             followed: Vec::new(),
             room: Vec::new(),
@@ -155,6 +177,7 @@ impl Ring {
         self.entries.clear();
         self.followed.clear();
         self.is_touched = false;
+        (self.end, self.differs, self.exact_from) = (None, None, 0);
     }
 
     /// Notes that a tick is over that began at [`began`](Self::began).
@@ -178,10 +201,65 @@ impl Ring {
     pub fn is_due(&self, tick: u64) -> bool {
         let Some(last) = self.last_whole(tick.saturating_sub(1)) else { return true };
         // Ticks that were left out can't be played again.
-        self.get(tick - 1).is_none()
-            || self.is_touched
-            || tick - last.tick >= self.every
-            || (self.played >= LONGEST && self.played >= self.cost * WORTH)
+        if self.get(tick - 1).is_none() || self.is_touched {
+            return true;
+        }
+        let since = tick - last.tick;
+        if self.is_steady {
+            return since >= self.every;
+        }
+        let seldom = seldom(self.cost);
+        since as f64 >= self.every as f64 * seldom
+            || (self.played >= LONGEST.mul_f64(seldom) && self.played >= self.cost * WORTH)
+    }
+
+    /// Whether playing leads to `tick` as it was, as far as anybody knows.
+    pub fn is_exact(&self, tick: u64) -> bool {
+        self.differs.is_none() && tick >= self.exact_from
+    }
+
+    /// The tick that a jump to `tick` leads to.
+    fn shown(&self, tick: u64) -> u64 {
+        if self.is_exact(tick) || self.end_at(tick).is_some() {
+            return tick;
+        }
+        self.last_whole(tick).map_or(tick, |entry| entry.tick)
+    }
+
+    /// The first tick from `tick` on that a jump can lead to.
+    fn next_shown(&self, tick: u64) -> Option<u64> {
+        (tick..=self.entries.back()?.tick).find(|&tick| self.shown(tick) == tick)
+    }
+
+    /// The game as it was left in the last tick, if that is `tick`.
+    fn end_at(&self, tick: u64) -> Option<&Rc<Whole>> {
+        self.end.as_ref().filter(|(at, ..)| *at == tick).map(|(.., whole)| whole)
+    }
+
+    /// Notes what was loaded since the last tick, and is there from now on whichever tick is played again.
+    pub(super) fn note_arrivals(&mut self, world: &World) {
+        if world.passes().is_some_and(|passes| passes.is_given)
+            && let Some(last) = self.entries.back()
+        {
+            self.exact_from = last.tick + 1;
+        }
+    }
+
+    /// Whether the ticks from the last whole state up to `tick` are known to come out the same again.
+    fn is_checked(&self, tick: u64) -> bool {
+        self.last_whole(tick).is_some_and(|entry| entry.is_checked)
+    }
+
+    fn set_checked(&mut self, tick: u64) {
+        let whole = self.last_whole(tick).map(|entry| entry.tick);
+        if let Some(entry) = whole.and_then(|tick| self.get_mut(tick)) {
+            entry.is_checked = true;
+        }
+    }
+
+    /// The first whole state from `tick` on.
+    fn next_whole(&self, tick: u64) -> Option<&RingEntry> {
+        self.entries.range(self.at(tick)?..).find(|entry| entry.whole.is_some())
     }
 
     /// Makes a whole state of the last tick that was pushed.
@@ -207,6 +285,7 @@ impl Ring {
         if self.entries.back().is_some_and(|last| last.tick + 1 != entry.tick) {
             self.entries.clear();
         }
+        self.end = None;
         self.entries.push_back(entry);
     }
 
@@ -260,10 +339,25 @@ impl Ring {
     }
 
     pub fn truncate_after(&mut self, tick: u64) {
+        // What comes next runs with all that is loaded, from a tick that is there.
+        self.exact_from = self.exact_from.min(tick);
+        if self.entries.back().is_none_or(|last| last.tick <= tick) {
+            return;
+        }
         while self.entries.back().is_some_and(|e| e.tick > tick) {
             self.entries.pop_back();
         }
+        self.end = None;
+        // Others come after it now.
+        if let Some(last) = self.entries.iter_mut().rev().find(|entry| entry.whole.is_some()) {
+            last.is_checked = false;
+        }
     }
+}
+
+/// How many times less often whole states come than usual, if one takes `cost`.
+fn seldom(cost: Duration) -> f64 {
+    (cost.as_secs_f64() / SHORT.as_secs_f64()).clamp(1.0, SELDOM)
 }
 
 /// What the history costs, over about a second.
@@ -271,7 +365,7 @@ impl Ring {
 pub struct HistoryPace {
     /// How many ticks were played.
     pub ticks_a_second: u32,
-    /// How long it took to keep a tick. Most take next to nothing, and one in sixty is kept as a whole.
+    /// How long it took to keep a tick. Most take next to nothing, and about one in sixty is kept as a whole.
     pub mean: Duration,
     pub longest: Duration,
 }
@@ -291,6 +385,10 @@ pub struct TimeTravelStatus {
     pub window: Option<Duration>,
     /// Nothing until the first second is over.
     pub pace: HistoryPace,
+    /// The first tick that was another one when it was played again. One can only go to the whole states then.
+    pub differs: Option<u64>,
+    /// The first tick that nothing was loaded after. Of those before it one can only go to the whole states.
+    pub exact_from: u64,
     pub fault: Option<ScriptFault>,
 }
 
@@ -324,10 +422,10 @@ impl GameplayHost {
         self.ring_mut().limit = bytes;
     }
 
-    /// Keeps a whole state every so many ticks at the latest. For tests, which compare what is played again with it.
+    /// Keeps a whole state every so many ticks, however long anything takes. For tests and for whoever compares two runs.
     #[doc(hidden)]
     pub fn keep_whole_every(&mut self, ticks: u64) {
-        self.ring_mut().every = ticks.max(1);
+        (self.ring_mut().every, self.ring_mut().is_steady) = (ticks.max(1), true);
     }
 
     /// The ticks that are kept as a whole. For tests.
@@ -353,6 +451,8 @@ impl GameplayHost {
             limit: self.ring().limit,
             window: self.ring().window,
             pace: self.ring().pace,
+            differs: self.ring().differs,
+            exact_from: self.ring().exact_from,
             fault: self.fault().cloned(),
         }
     }
@@ -399,7 +499,10 @@ impl GameplayHost {
         let next = self.tick() + 1;
         let known = self.ring().get(next).map(|entry| entry.given.input.clone());
         if known.is_some() && !world.resources.contains::<EditedByHand>() {
-            return self.rewind_to_tick(world, next);
+            // Where only whole states are shown, a step goes to the next one. Behind the last the tick runs anew.
+            if let Some(shown) = self.ring().next_shown(next) {
+                return self.rewind_to_tick(world, shown);
+            }
         }
         self.step(world, dt, known.as_deref().unwrap_or(input))
             .map_err(|fault| GameplayError::Script(fault.to_string()))
@@ -407,15 +510,63 @@ impl GameplayHost {
 
     /// Puts the world and the scripts exactly as they were at the end of `tick`, without what an editor has changed since.
     ///
+    /// The first time that ticks are played again for it, they are played on to the next whole state and compared with it.
+    /// If they lead elsewhere, nobody can know what the ticks between really were. The scripts' output says so, and from
+    /// then on this goes to the last whole state up to `tick`. It does the same for the ticks before something was loaded.
+    ///
     /// If playing the ticks up to it again fails, the game is at the last whole state before it, and the error says so.
     pub fn rewind_to_tick(&mut self, world: &mut World, tick: u64) -> Result<(), GameplayError> {
         self.reachable(tick)?;
+        self.ring_mut().note_arrivals(world);
+        let shown = self.ring().shown(tick);
+        if shown != tick {
+            self.tell_coarse(tick);
+        }
+        self.go_to(world, shown)?;
+        // It may have turned out only now that nobody can know what it was.
+        let is_known = shown != tick || self.ring().is_exact(tick);
+        if is_known { Ok(()) } else { self.go_to(world, self.ring().shown(tick)) }
+    }
+
+    /// Says why a jump leads to another tick than the one asked for.
+    fn tell_coarse(&mut self, tick: u64) {
+        let from = self.ring().exact_from;
+        if tick < from && !self.is_quiet() {
+            self.say(format!(
+                "a model was loaded while the game ran, and the ticks before {from} can't be played again without it. Of those only whole states can be shown, about one a second"
+            ));
+        }
+    }
+
+    /// [`rewind_to_tick`](Self::rewind_to_tick) for whoever has no use for another tick.
+    pub(super) fn rewind_exactly(&mut self, world: &mut World, tick: u64) -> Result<(), GameplayError> {
+        self.reachable(tick)?;
+        self.ring_mut().note_arrivals(world);
+        if self.ring().shown(tick) == tick {
+            self.rewind_to_tick(world, tick)?;
+            if self.tick() == tick {
+                return Ok(());
+            }
+        }
+        Err(GameplayError::Snapshot(format!("nobody knows exactly what tick {tick} was, and this is tick {}", self.tick())))
+    }
+
+    /// Goes to `tick`, by playing even if that is known to lead elsewhere. That is good enough to run a tick once more that
+    /// failed.
+    pub(super) fn go_to(&mut self, world: &mut World, tick: u64) -> Result<(), GameplayError> {
+        self.reachable(tick).or_else(|error| match self.ring().get(tick) {
+            Some(entry) if entry.whole.is_some() => Ok(()),
+            _ => Err(error),
+        })?;
+        self.ring_mut().note_arrivals(world);
+        self.note_end(world);
         let is_edited = world.resources.remove::<EditedByHand>().is_some();
         // One step forward in the history needs no way back first.
         let is_next = tick == self.tick() + 1
             && !(is_edited || self.is_stopped() || self.fault().is_some() || self.ring().is_touched)
             && world.passes() == Some(&Passes::default())
-            && self.ring().get(self.tick()).is_some();
+            && self.ring().get(self.tick()).is_some()
+            && (self.ring().is_checked(tick) || !self.ring().is_exact(tick));
         if is_next && let Some(entry) = self.ring().get(tick).filter(|entry| entry.whole.is_none()) {
             let given = entry.given.clone();
             let ran = self.unheard(world, |host, world| {
@@ -430,8 +581,9 @@ impl GameplayHost {
             }
         }
         self.ring_mut().is_touched = false;
-        let Some((from, whole)) = self.ring().last_whole(tick).and_then(|entry| Some((entry.tick, entry.whole.clone()?)))
-        else {
+        let left = self.ring().end_at(tick).filter(|_| !self.ring().is_exact(tick)).map(|whole| (tick, whole.clone()));
+        let last = || self.ring().last_whole(tick).and_then(|entry| Some((entry.tick, entry.whole.clone()?)));
+        let Some((from, whole)) = left.or_else(last) else {
             return Err(GameplayError::Snapshot(format!("nothing leads to tick {tick}")));
         };
         if from == tick {
@@ -440,8 +592,11 @@ impl GameplayHost {
         }
         let ran = self.unheard(world, |host, world| {
             host.play(world, tick, tick, &mut |_, _| ())?;
-            host.ring_mut().asked = host.take_sounds();
-            host.land(world)
+            let asked = host.take_sounds();
+            host.land(world)?;
+            host.check_from(world, tick)?;
+            host.ring_mut().asked = asked;
+            Ok(())
         });
         ran.and_then(|()| self.look_again()).map_err(|error| match self.restore_whole(world, &whole) {
             Ok(()) => GameplayError::Snapshot(format!("tick {tick} can't be played again, this is tick {from}: {error}")),
@@ -468,22 +623,117 @@ impl GameplayHost {
         let missing = || GameplayError::Snapshot(format!("nothing leads to tick {from}"));
         let first = self.ring().last_whole(from).ok_or_else(missing)?.tick;
         for tick in first..=to {
-            let entry = self.ring().get(tick).ok_or_else(missing)?;
-            match entry.whole.clone().filter(|_| tick == first || entry.is_new) {
-                Some(whole) => {
-                    self.restore_whole(world, &whole)?;
-                    self.set_sounds(whole.sounds.clone());
-                }
-                None => {
-                    let given = entry.given.clone();
-                    self.play_tick(world, &given)?;
-                }
+            if tick == first {
+                let whole = self.ring().get(first).and_then(|entry| entry.whole.clone()).ok_or_else(missing)?;
+                self.restore_whole(world, &whole)?;
+                self.set_sounds(whole.sounds.clone());
+            } else {
+                self.play_on(world, tick)?;
             }
             if tick >= from {
                 seen(tick, world);
             }
         }
         Ok(())
+    }
+
+    /// Plays `tick`, which is the next one. If it is kept as a whole the game is that afterwards.
+    fn play_on(&mut self, world: &mut World, tick: u64) -> Result<(), GameplayError> {
+        let missing = || GameplayError::Snapshot(format!("nothing leads to tick {tick}"));
+        let entry = self.ring().get(tick).ok_or_else(missing)?;
+        let (given, whole, is_new) = (entry.given.clone(), entry.whole.clone(), entry.is_new);
+        let Some(whole) = whole else { return self.play_tick(world, &given) };
+        // What came in from outside no tick leads to.
+        if is_new || self.ring().is_checked(tick - 1) || !self.ring().is_exact(tick - 1) {
+            self.restore_whole(world, &whole)?;
+        } else {
+            self.play_tick(world, &given)?;
+            self.compare(world, &whole, tick)?;
+        }
+        self.set_sounds(whole.sounds.clone());
+        Ok(())
+    }
+
+    /// Whether the game is now what it was in `tick`, which it is in any case afterwards.
+    fn compare(&mut self, world: &mut World, was: &Whole, tick: u64) -> Result<(), GameplayError> {
+        self.land(world)?;
+        let played = self.state_digest(world)?;
+        self.restore_whole(world, was)?;
+        if played == self.state_digest(world)? {
+            self.ring_mut().set_checked(tick - 1);
+        } else {
+            self.ring_mut().differs.get_or_insert(tick);
+        }
+        Ok(())
+    }
+
+    /// Plays on from `tick`, where the game is, to the next whole state, unless that was done before, and comes back.
+    /// Only for [`unheard`](Self::unheard).
+    pub(super) fn check_from(&mut self, world: &mut World, tick: u64) -> Result<(), GameplayError> {
+        if self.ring().is_checked(tick) || !self.ring().is_exact(tick) {
+            return Ok(());
+        }
+        let next = self.ring().next_whole(tick + 1).map(|entry| (entry.tick, entry.is_new));
+        let last = self.ring().range().map_or(tick, |(_, last)| last);
+        let end = self.ring().end.clone().filter(|(at, ..)| *at == last && next.is_none());
+        let to = match (next, &end) {
+            (Some((at, false)), _) => at,
+            // There is nothing to compare the ticks before a change from outside with, but they can still fail.
+            (Some((at, true)), _) => at - 1,
+            (None, Some(_)) => last,
+            (None, None) => return Ok(()),
+        };
+        let here = self.capture(world)?;
+        let ran = (tick + 1..=to).try_for_each(|tick| self.play_on(world, tick));
+        if ran.is_err() {
+            // It didn't fail the first time.
+            let failed = self.tick() + 1;
+            self.ring_mut().differs.get_or_insert(failed);
+        } else if let Some((_, pictures, was)) = end {
+            pictures.iter().for_each(|&dt| world.update(dt));
+            self.compare(world, &was, last)?;
+        } else {
+            self.ring_mut().set_checked(tick);
+        }
+        self.restore_whole(world, &here)
+    }
+
+    /// Whoever leaves the last tick keeps the game as it is, to compare the ticks up to it with that. When it is known that
+    /// they lead elsewhere the tick becomes a whole state, or there would be no way back to it.
+    pub(super) fn note_end(&mut self, world: &mut World) {
+        if self.is_quiet() {
+            return;
+        }
+        let tick = self.tick();
+        let ring = self.ring();
+        let is_last = ring.range().is_some_and(|(_, last)| last == tick) && ring.get(tick).is_some_and(|entry| entry.whole.is_none());
+        let is_known = ring.end.as_ref().is_some_and(|(at, ..)| *at == tick);
+        let is_changed = ring.is_touched
+            || self.is_stopped()
+            || self.fault().is_some()
+            || world.resources.contains::<EditedByHand>()
+            || world.passes().is_none_or(|passes| passes.fixed > 0);
+        if !is_last || is_known || is_changed {
+            return;
+        }
+        if !ring.is_exact(tick) || world.passes().is_some_and(|passes| passes.updates.len() > 10 * PICTURES) {
+            // Without it the last whole state has to do, as before.
+            let _ = self.keep_changed(world);
+            return;
+        }
+        let pictures = world.passes().map_or_else(Vec::new, |passes| passes.updates.clone());
+        if let Ok(whole) = self.capture(world) {
+            self.ring_mut().end = Some((tick, pictures, Rc::new(whole)));
+        }
+    }
+
+    /// Says once that the past can't be shown exactly.
+    pub(super) fn tell_difference(&mut self) {
+        if let Some(tick) = self.ring().differs.filter(|_| !self.is_quiet()) {
+            self.say(format!(
+                "tick {tick} was another one when it was played again, so nobody knows what the ticks before it really were. From now on only whole states can be shown, about one a second"
+            ));
+        }
     }
 
     /// Does the tick after the one the game is at, as it was the first time.
@@ -506,7 +756,7 @@ impl GameplayHost {
     pub(super) fn rewind_with_edits(&mut self, world: &mut World, tick: u64) -> Result<(), GameplayError> {
         let given = given_to(world);
         let pictures = world.take_passes().updates;
-        self.rewind_to_tick(world, tick)?;
+        self.go_to(world, tick)?;
         for dt in pictures {
             world.update(dt);
         }
@@ -592,5 +842,16 @@ impl GameplayHost {
         self.step(world, dt, &input)
             .map_err(|fault| GameplayError::Script(fault.to_string()))?;
         Ok(report)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whole_states_that_take_long_come_less_often() {
+        let after = |milliseconds: f64| seldom(Duration::from_secs_f64(milliseconds / 1000.0));
+        assert_eq!([after(0.0), after(2.0), after(4.0), after(500.0)], [1.0, 1.0, 2.0, 5.0]);
     }
 }

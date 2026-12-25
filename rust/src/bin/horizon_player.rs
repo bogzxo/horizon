@@ -346,6 +346,8 @@ fn status_json(status: &TimeTravelStatus) -> bridge::json::Value {
             "ticksPerSecond": status.pace.ticks_a_second,
             "meanMs": status.pace.mean.as_secs_f64() * 1000.0,
             "longestMs": status.pace.longest.as_secs_f64() * 1000.0,
+            "differsAt": status.differs,
+            "exactFrom": status.exact_from,
         },
         "fault": status.fault.as_ref().map(|f| bridge::json::json!({
             "tick": f.tick,
