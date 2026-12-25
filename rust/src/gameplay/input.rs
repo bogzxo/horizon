@@ -141,12 +141,6 @@ impl InputBinder {
         let of_the_engine = packages::engine_actions(is_3d).into_iter();
         let mut all: Vec<_> = of_the_engine.filter(|action| !own.iter().any(|own| own.name == action.name)).collect();
         all.extend(own.iter().cloned());
-        // `input.pointer()` is there in 2D as well, where neither has a name of its own.
-        for name in ["pointer_x", "pointer_y"] {
-            if all.iter().all(|action| action.name != name) {
-                all.push(Action { name: name.into(), minus: vec![], plus: vec![] });
-            }
-        }
         all.sort_by(|a, b| a.name.cmp(&b.name));
         Self { actions: all.into_iter().map(Bound::new).collect(), own, ..Self::default() }
     }
