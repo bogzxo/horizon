@@ -4315,6 +4315,8 @@ impl GameplayHost {
         let catalog = std::mem::replace(&mut self.catalog, nothing);
         self.rules.scenes = scenes;
         self.take_sources(sources);
+        // The history has this tick with the scripts before.
+        world.resources.insert(crate::scene2d::EditedByHand);
         let heap = self.vm.heap_mut();
         if let Some(Value::Object(table)) = heap.object(self.globals.anchor)?.get("prefabs").cloned() {
             name_prefabs(heap, table, &prefabs)?;

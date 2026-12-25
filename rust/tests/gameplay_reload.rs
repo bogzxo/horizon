@@ -615,6 +615,25 @@ fn scripts_that_are_saved_wait_while_the_game_looks_back() {
     assert_eq!(game.walker("count"), 14.0);
 }
 
+/// What the history has after the tick was made by the scripts before.
+#[test]
+fn a_step_forward_goes_on_with_a_saved_script() {
+    let mut game = Game::new(&[("Game.hor", GAME)]);
+    game.host.record_history(16);
+    game.steps(6);
+    game.host.rewind_to_tick(&mut game.world, 4).unwrap();
+    game.save(&[("Game.hor", &counts(10))]).unwrap();
+    let forward = |game: &mut Game| {
+        game.host.step_forward(&mut game.world, DT, &TickInput::default()).unwrap();
+        game.walker("count")
+    };
+    assert_eq!([(); 2].map(|()| forward(&mut game)), [14.0, 24.0]);
+    // And going back to where it was saved doesn't take it away.
+    game.host.rewind_to_tick(&mut game.world, 4).unwrap();
+    game.steps(1);
+    assert_eq!(game.walker("count"), 14.0);
+}
+
 #[test]
 fn a_saved_script_repairs_a_game_that_stands_at_a_fault() {
     let fails = GAME.replace(COUNTS, "this.count += 1; this.late = 10 / (4 - this.count);");
