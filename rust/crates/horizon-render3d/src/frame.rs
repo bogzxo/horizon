@@ -303,20 +303,14 @@ impl Passes {
             join(|| raster.hardware.make(gpu, choice.hardware), || raster.software.make(gpu, choice.software));
             raster.merge.make(gpu, choice.software);
             // Light probes and reflection probes draw with pipelines of their own, already in the first frame.
-            if captures {
-                raster.hardware.make_captures(gpu);
-            }
+            raster.hardware.make_captures(gpu, captures);
         };
         let two = || join(|| self.light.make(gpu, world, all), || self.debug.make(gpu));
         let three = || join(|| self.shadow.make(gpu, scene, view.settings.shadow_pool), || self.gi.make(gpu, world, all));
         let four = || join(|| self.glass.make(gpu, world, all), || self.probe.make(gpu, world, view, all));
         let five = || join(|| self.fog.make(gpu, &sampler, world, all), || self.grass.make(gpu, world, all));
         let six = || self.particles.make(gpu, &sampler, world, all);
-        let seven = || {
-            if captures {
-                cull.make_captures(gpu);
-            }
-        };
+        let seven = || cull.make_captures(gpu, captures);
         join(one, || join(two, || join(three, || join(four, || join(five, || join(six, seven))))));
     }
 
@@ -353,6 +347,15 @@ impl Passes {
             || self.fog.is_making()
             || self.grass.is_making()
             || self.particles.is_making()
+            || self.gi.is_making()
+            || self.cull.is_making()
+            || self.raster.hardware.is_making()
+    }
+
+    /// Whether the faces of a cube can be drawn. If not, what they need is made beside the picture.
+    pub fn draws_faces(&mut self, gpu: &Gpu) -> bool {
+        // Both begin to be made in the same frame.
+        [self.raster.hardware.draws_faces(gpu), self.cull.draws_faces(gpu)] == [true; 2]
     }
 
     /// One step. Tests can record any part of the frame with it.
