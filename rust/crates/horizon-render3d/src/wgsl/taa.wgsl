@@ -199,6 +199,9 @@ fn has_left(pixel: vec2<i32>, size: vec2<i32>, local: vec2<u32>, mean: vec3<f32>
         let change = distance(now, into_curve(its.rgb, exposure));
         // Of two colours, one is at least half their distance from the mean.
         if change < max(GONE_LEAST, max(GONE_HERE * usual, most / 0.45)) { continue; }
+        // Two pixels away something may only have come, such as the next piece of a bar thinner than a pixel. What is gone leaves
+        // what is around this pixel.
+        if i >= 9u && change < distance(now, mean) / 0.45 { continue; }
         let jump = unpack_state(its.a).jump + GONE_ROOT;
         if change > GONE_BESIDE * jump * jump { return true; }
     }
