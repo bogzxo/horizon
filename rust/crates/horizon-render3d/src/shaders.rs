@@ -59,6 +59,8 @@ pub const GI: &str = include_str!("wgsl/gi.wgsl");
 pub const GI_SCREEN: &str = include_str!("wgsl/gi_screen.wgsl");
 pub const PROBE: &str = include_str!("wgsl/probe.wgsl");
 pub const REFLECT: &str = include_str!("wgsl/reflect.wgsl");
+/// Goes after `LIGHTING`.
+pub const CLEAR: &str = include_str!("wgsl/clear.wgsl");
 pub const GLASS: &str = include_str!("wgsl/glass.wgsl");
 pub const FOG: &str = include_str!("wgsl/fog.wgsl");
 pub const FOG_LOOK: &str = include_str!("wgsl/fog_look.wgsl");

@@ -10,6 +10,7 @@ use serde::Deserialize;
 
 use crate::volumes::{Mirrored, Volume};
 use crate::walk::{Fill, Room, Walk};
+use crate::waters::Lake;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -35,6 +36,8 @@ pub struct Show {
     /// Boxes of light probes. With them no light has an `ambient`.
     #[serde(default)]
     pub light_probes: Vec<Volume>,
+    #[serde(default)]
+    pub waters: Vec<Lake>,
 }
 
 /// Land with grass on it.

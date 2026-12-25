@@ -58,6 +58,7 @@ mod turns;
 #[allow(dead_code)]
 mod volumes;
 mod walk;
+mod waters;
 mod ways;
 
 use std::path::{Path, PathBuf};

@@ -10,7 +10,7 @@ use crate::inputs::Input;
 use crate::pass::PassDesc;
 use crate::resources::{Gpu, SceneResources, ViewResources};
 use crate::{HardwareRaster, RenderWorld3D, Settings3D, SoftwareRaster, View3D};
-use crate::{cull, debug, fog, gi, glass, grass, light, material, particles, post, probe, raster, shadow, sky, stream};
+use crate::{cull, debug, fog, gi, glass, grass, light, material, particles, post, probe, raster, shadow, sky, stream, water};
 
 /// The two occlusion passes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -60,6 +60,8 @@ pub enum Step {
     Lighting,
     Sky,
     Fog,
+    /// Lakes and pools, over the picture with everything opaque.
+    Water,
     Glass,
     /// Moves them as well, in the first view.
     Particles,
@@ -112,6 +114,7 @@ pub const FRAME: &[Step] = &[
     Lighting,
     Sky,
     Fog,
+    Water,
     Glass,
     Particles,
     Taa,
@@ -159,6 +162,7 @@ impl Step {
             Lighting => "lighting",
             Sky => "sky",
             Fog => "fog",
+            Water => "water",
             Glass => "glass",
             Particles => "particles",
             Taa => "taa",
@@ -234,6 +238,7 @@ pub struct Passes {
     pub probe: probe::Probe,
     pub sky: sky::Sky,
     pub fog: fog::Fog,
+    pub water: Box<water::Lakes>,
     pub glass: glass::Glass,
     pub grass: grass::Grass,
     pub particles: particles::Particles,
@@ -242,8 +247,8 @@ pub struct Passes {
     prints: [u64; RENEWED.len()],
 }
 /// The passes that take new shaders while the program runs, in the order in which [`Passes::renew`] knows them.
-const RENEWED: [&[crate::pass::PassDesc]; 6] =
-    [light::PASSES, post::PASSES, gi::PASSES, probe::PASSES, glass::PASSES, material::PASSES];
+const RENEWED: [&[crate::pass::PassDesc]; 7] =
+    [light::PASSES, post::PASSES, gi::PASSES, probe::PASSES, glass::PASSES, material::PASSES, water::PASSES];
 
 impl Passes {
     pub fn new(gpu: &Gpu) -> Self {
@@ -264,6 +269,7 @@ impl Passes {
             probe: probe::Probe::new(gpu),
             sky: sky::Sky::new(gpu),
             fog: fog::Fog::new(gpu),
+            water: Box::new(water::Lakes::new(gpu)),
             glass: glass::Glass::new(gpu),
             grass: grass::Grass::new(gpu),
             particles: particles::Particles::new(gpu),
@@ -301,7 +307,9 @@ impl Passes {
         };
         let two = || join(|| self.light.make(gpu, world, all), || self.debug.make(gpu));
         let three = || join(|| self.shadow.make(gpu, scene, view.settings.shadow_pool), || self.gi.make(gpu, world, all));
-        let four = || join(|| self.glass.make(gpu, world, all), || self.probe.make(gpu, world, view, all));
+        let (glass, water) = (&mut self.glass, &mut self.water);
+        let clear = || join(|| glass.make(gpu, world, all), || water.make(gpu, world, all));
+        let four = || join(clear, || self.probe.make(gpu, world, view, all));
         let five = || join(|| self.fog.make(gpu, &sampler, world, all), || self.grass.make(gpu, world, all));
         let six = || self.particles.make(gpu, &sampler, world, all);
         let seven = || {
@@ -335,11 +343,15 @@ impl Passes {
         if now[5] != was[5] {
             self.material.renew(gpu);
         }
+        if now[6] != was[6] {
+            self.water.renew();
+        }
     }
 
     /// Whether a part of the picture is missing because its pipelines are still being made.
     pub fn is_making(&self) -> bool {
         self.light.is_making()
+            || self.water.is_making()
             || self.glass.is_making()
             || self.probe.is_making()
             || self.fog.is_making()
@@ -373,6 +385,19 @@ impl Passes {
             Lighting => self.light.lighting(ctx),
             Sky => self.sky.record(ctx),
             Fog => self.fog.record(ctx, &self.gi),
+            Water => {
+                if self.water.surface(ctx) {
+                    // What flies behind the surface is seen through it. The picture is split only once, so with glass in the world that
+                    // is done at the panes, and then what is under water is missing.
+                    if !ctx.world.materials.iter().any(glass::is_glass)
+                        && self.particles.prepare(ctx, &self.gi)
+                        && let Some(nearest) = self.water.nearest(ctx.view_index)
+                    {
+                        self.particles.behind(ctx, nearest);
+                    }
+                    self.water.light(ctx);
+                }
+            }
             Glass => {
                 // Smoke behind a pane has to be in the picture that the pane is laid over, and then it takes its colour.
                 let both = crate::trial::SMOKE_BEHIND.on() && ctx.world.materials.iter().any(glass::is_glass);
@@ -384,7 +409,10 @@ impl Passes {
                     self.glass.over(ctx);
                 }
             }
-            Particles => self.particles.record(ctx, &self.gi, self.glass.nearest(ctx.view_index)),
+            Particles => {
+                let nearest = self.glass.nearest(ctx.view_index).or(self.water.nearest(ctx.view_index));
+                self.particles.record(ctx, &self.gi, nearest);
+            },
             Taa => self.post.taa(ctx),
             Bloom => self.post.bloom(ctx),
             Exposure => self.post.exposure(ctx),
@@ -432,6 +460,7 @@ pub fn pass_table() -> Vec<&'static PassDesc> {
         probe::PASSES,
         sky::PASSES,
         fog::PASSES,
+        water::PASSES,
         glass::PASSES,
         grass::PASSES,
         particles::PASSES,
@@ -472,8 +501,8 @@ mod tests {
             [Hzb(Second), ShadowPages, LightMasks, Classify, Shade],
             [Shade, Motion, Grass, Gtao, Gi],
             [Grass, Gtao, Gi, Reflections, Lighting],
-            [Sky, Fog, Glass, Particles, Taa],
-            [Gi, Lighting, Sky, Fog, Particles],
+            [Fog, Water, Glass, Particles, Taa],
+            [Gi, Lighting, Sky, Fog, Water],
             [Taa, Bloom, Exposure, ToneMap, ReadBack],
         ] {
             assert!(order.windows(2).all(|pair| at(pair[0]) < at(pair[1])), "{order:?}");

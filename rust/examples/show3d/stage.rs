@@ -28,10 +28,13 @@ use crate::Outcome;
 use crate::scene::{Light, Model, Place, Show};
 use crate::still::Parts;
 use crate::walk::{Fill, Room};
+use crate::waters::Lake;
 
 pub struct Stage {
     pub name: &'static str,
     pub world: RenderWorld3D,
+    /// What `world.waters` is made from.
+    waters: Vec<Lake>,
     device: GraphicsDevice,
     render: Render3D,
     layers: GpuLayers,
@@ -292,6 +295,7 @@ impl Stage {
                 return Err(failure.to_string().into());
             }
         }
+        world.waters = show.waters.iter().map(|lake| lake.drawn(0.0)).collect();
         world.epoch = 1;
         let mut render = Render3D::new(&device, caps, Arc::new(InlineJobs));
         render.keep_light(light.filter(|_| !anew));
@@ -304,6 +308,7 @@ impl Stage {
             },
             lamps: show.lamps.iter().map(|lamp| (lamp.gpu(), lamp.shadows, lamp.light.clone())).collect(),
             room: show.room.clone(),
+            waters: show.waters.clone(),
             probes: !show.light_probes.is_empty(),
             render,
             layers: GpuLayers::default(),
@@ -482,6 +487,9 @@ impl Stage {
         };
         if self.window.is_some() {
             self.world.wind.time += 1.0 / 60.0;
+        }
+        for (water, lake) in self.world.waters.iter_mut().zip(self.waters.iter()).filter(|(_, lake)| lake.moves()) {
+            *water = lake.drawn(self.world.wind.time as f32);
         }
         // As in a game, also for a single picture. Far plants are made of bricks, which nothing else can draw.
         let software = self.window.is_none_or(|parts| parts.software);

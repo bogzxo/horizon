@@ -26,7 +26,7 @@ use crate::pass::*;
 use crate::probe::{LOOKUP, TRACE};
 use crate::inputs::Input;
 use crate::resources::*;
-use crate::shaders::{COMMON, FOG_LOOK, GEOMETRY, GI, GLASS, GUSTS, LIGHTING, MOVES, PROTOTYPE, RESOLVE, SHADE, SHADOW, TYPES, VOLUMES, WIND};
+use crate::shaders::{CLEAR, COMMON, FOG_LOOK, GEOMETRY, GI, GLASS, GUSTS, LIGHTING, MOVES, PROTOTYPE, RESOLVE, SHADE, SHADOW, TYPES, VOLUMES, WIND};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::atmosphere::linear_sampler;
 use crate::trial::our_module;
@@ -49,14 +49,14 @@ const LIST: &str = include_str!("list.wgsl");
 const DRAW: &str = include_str!("draw.wgsl");
 const SURFACE: &str = include_str!("surface.wgsl");
 const AROUND: &str = include_str!("around.wgsl");
-const TILES: &str = include_str!("tiles.wgsl");
+pub(crate) const TILES: &str = include_str!("tiles.wgsl");
 const FIND: &str = include_str!("find.wgsl");
-const ON_TILES: &str = include_str!("on_tiles.wgsl");
+pub(crate) const ON_TILES: &str = include_str!("on_tiles.wgsl");
 const BACK: &str = include_str!("back.wgsl");
 /// Pixels of a tile each way, as the shaders know it.
-const TILE: u32 = 8;
+pub(crate) const TILE: u32 = 8;
 /// Before the places of the tiles.
-const TILES_HEAD: [u32; 4] = [0, 8, 1, 0];
+pub(crate) const TILES_HEAD: [u32; 4] = [0, 8, 1, 0];
 
 const fn geometry(stages: ShaderStages) -> [BindGroupLayoutEntry; 5] {
     [storage(0, stages), storage(1, stages), storage(2, stages), storage(3, stages), storage(4, stages)]
@@ -159,7 +159,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::IndirectCompute,
         max_storage: 5,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, LIGHTING, FOG_LOOK, TRACE, LOOKUP, TILES, ON_TILES, GLASS],
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, LIGHTING, CLEAR, FOG_LOOK, TRACE, LOOKUP, TILES, ON_TILES, GLASS],
         groups: &[
             &[
                 uniform::<GpuView>(0, C),
@@ -310,7 +310,7 @@ pub struct Glass {
     made: u64,
 }
 
-fn make_texture(
+pub(crate) fn make_texture(
     gpu: &Gpu,
     label: &str,
     [width, height]: [u32; 2],
@@ -331,7 +331,7 @@ fn make_texture(
     })
 }
 /// One layer and one level.
-fn part(texture: &wgpu::Texture, layer: u32, level: u32) -> wgpu::TextureView {
+pub(crate) fn part(texture: &wgpu::Texture, layer: u32, level: u32) -> wgpu::TextureView {
     texture.create_view(&wgpu::TextureViewDescriptor {
         dimension: Some(FLAT),
         base_array_layer: layer,
@@ -341,12 +341,12 @@ fn part(texture: &wgpu::Texture, layer: u32, level: u32) -> wgpu::TextureView {
         ..Default::default()
     })
 }
-fn whole(texture: &wgpu::Texture) -> wgpu::TextureView {
+pub(crate) fn whole(texture: &wgpu::Texture) -> wgpu::TextureView {
     texture.create_view(&wgpu::TextureViewDescriptor { dimension: Some(ARRAY), ..Default::default() })
 }
 
 /// Fills a table of its own with the pass of the lighting, as the lighting keeps its table to itself.
-fn brdf_table(gpu: &Gpu) -> wgpu::TextureView {
+pub(crate) fn brdf_table(gpu: &Gpu) -> wgpu::TextureView {
     let pass = crate::light::PASSES.iter().find(|pass| pass.entry == "cs_brdf_table").expect("lighting makes its table");
     let table = make_texture(gpu, "BRDF table of the glass", [32; 2], [1; 2], TABLE_FORMAT, wgpu::TextureUsages::STORAGE_BINDING);
     let table = table.create_view(&Default::default());
