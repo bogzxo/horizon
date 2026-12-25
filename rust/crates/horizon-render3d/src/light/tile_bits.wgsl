@@ -1,5 +1,5 @@
 // tile_bits.wgsl: cs_tile_bits, which works on 8 x 8 pixels together. Goes after shadow_bits.wgsl, which says what it writes and
-// whose bindings and reads it uses, and after tile_reach.wgsl.
+// whose bindings and reads it uses, and after tile_reach.wgsl and hidden.wgsl.
 //
 // A froxel is 160 pixels wide and reaches far into the picture, so half of its lamps give a pixel nothing. Here the pixels of a
 // tile find the box around their places and that around their normals, and share the lamps out among them to see which of them
@@ -25,7 +25,7 @@ override EACH_ASKS: bool = false;
 /// The sun and the lamps have a shader each, `bits_apart` in trial.rs. The one without lamps runs first and leaves four bits for each
 /// pixel behind the lists of `tile_lamps`, a word for each row of a tile, and the one without the sun takes them in.
 override SUN_APART: bool = false;
-/// Whether the pixels of a tile tell each other what they found of the sun, `sun_tiles` in trial.rs.
+/// Whether the pixels of a tile tell each other what they found of the sun, `sun_tiles` in trial.rs. With 2 they do so after two reads.
 const TRIAL_SUN_TILES = 0u;
 /// Of each pixel, with 1 in `w` where there is a surface.
 var<workgroup> places: array<vec4<f32>, 64>;
@@ -42,6 +42,8 @@ var<workgroup> about_tile: atomic<u32>;
 var<workgroup> sun_rows: array<atomic<u32>, 8>;
 /// `can_be` of all pixels that ask for the sun.
 var<workgroup> sun_can_be: atomic<u32>;
+/// Not 0 when the sun may shine somewhere in the tile, for `TRIAL_HIDDEN_SUN`.
+var<workgroup> sun_arrives: atomic<u32>;
 /// For readers: the lamps to ask for, that of each slot, the slots with a lamp, those with several, and what was found for each.
 var<workgroup> many_asked: atomic<u32>;
 var<workgroup> asked_list: array<u32, 64>;
@@ -238,6 +240,7 @@ fn cs_tile_bits(
         atomicStore(&many_left, 0u);
         atomicStore(&about_tile, 0u);
         atomicStore(&sun_can_be, 0u);
+        atomicStore(&sun_arrives, 0u);
     }
     atomicStore(&found_later[index * 2u], 0u);
     atomicStore(&found_later[index * 2u + 1u], 0u);
@@ -288,13 +291,24 @@ fn cs_tile_bits(
     var own_places: array<vec2<f32>, 4>;
     var look: SunLook;
     let sun_alone = EACH_ASKS || TRIAL_SUN_TILES == 0u;
-    if is_there && (environment.flags & SUN_SHADOWS) != 0u && any(environment.sun_color > vec3<f32>(0.0))
-        && dot(sunny, sun) < TURNED_AWAY && !is_left_out(LEFT_SUN_SHADOW) {
+    let sun_shines = (environment.flags & SUN_SHADOWS) != 0u && any(environment.sun_color > vec3<f32>(0.0)) && !is_left_out(LEFT_SUN_SHADOW);
+    var sun_hides = false;
+    if TRIAL_HIDDEN_SUN != 0u && !EACH_ASKS && sun_shines {
+        if sun_comes_through(sun_cells(tile), index) && atomicLoad(&sun_arrives) == 0u { atomicStore(&sun_arrives, 1u); }
+        workgroupBarrier();
+        sun_hides = atomicLoad(&sun_arrives) == 0u;
+    }
+    if is_there && sun_shines && !sun_hides && dot(sunny, sun) < TURNED_AWAY {
         let least = dot(min(tile.normal_lo * sun, tile.normal_hi * sun), vec3<f32>(1.0));
         // The box around the normals doesn't know the other side of a leaf.
         if least < TRIAL_TILE_AWAY + 1.0e-3 || dot(sunny, mine.normal) < 0.0 {
             own_places = sun_places((pixel.x & 3u) | ((pixel.y & 3u) << 2u));
-            look = sun_look(mine.position, sunny, sun, environment.sun_cos_radius, own_places);
+            if !sun_alone && TRIAL_SUN_TILES == 2u {
+                let which = ((pixel.x >> 2u) & 1u) | (((pixel.y >> 2u) & 1u) << 1u);
+                look.can_be = sun_first(mine.position, sunny, sun, environment.sun_cos_radius, own_places[which]);
+            } else {
+                look = sun_look(mine.position, sunny, sun, environment.sun_cos_radius, own_places);
+            }
             if sun_alone {
                 bits.x = sun_reads(pixel, mine.position, look, sun, own_places) << LAMP_SUN;
             } else if (atomicLoad(&sun_can_be) & look.can_be) != look.can_be {
@@ -307,6 +321,7 @@ fn cs_tile_bits(
         for (var i = index; i < froxel.light_count; i += 64u) {
             if ((atomicLoad(&froxel_lamps[i / 32u]) >> (i & 31u)) & 1u) == 0u { continue; }
             let found = reaches(lights[i], tile, leaf);
+            if TRIAL_HIDDEN_LAMPS != 0u && any(found) && is_hidden_from(i, tile, leaf) { continue; }
             if found.x { atomicOr(&near_lamps[i / 32u], 1u << (i & 31u)); }
             let slot = lamp_slots[i];
             if found.x && slot >= LAMP_ALONE {
@@ -328,6 +343,7 @@ fn cs_tile_bits(
     if !sun_alone && look.can_be != 0u {
         let can_be = atomicLoad(&sun_can_be);
         if can_be == (SUN_OPEN | SUN_CLOSED) {
+            if TRIAL_SUN_TILES == 2u { look = sun_look(mine.position, sunny, sun, environment.sun_cos_radius, own_places); }
             bits.x = sun_reads(pixel, mine.position, look, sun, own_places) << LAMP_SUN;
         } else if can_be == SUN_OPEN {
             bits.x = ALL_SUN << LAMP_SUN;
