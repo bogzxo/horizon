@@ -370,12 +370,14 @@ fn environment() -> ComponentType<WorldEnvironment3D> {
     });
     let world = choice!(world, ambient_occlusion: Switch3D { "auto" = Auto, "on" = On, "off" = Off });
     let world = choice!(world, reflections: Switch3D { "auto" = Auto, "on" = On, "off" = Off });
-    let world = choice!(world, tonemap: ToneMap3D { "none" = None, "aces" = Aces, "agx" = Agx });
+    let world = choice!(world, tonemap: ToneMap3D { "none" = None, "aces" = Aces, "agx" = Agx, "reinhard" = Reinhard });
+    let world = texts!(world; Asset: lut = AssetPath::new);
     fields!(world;
         color: sky_color, ambient, fog_color;
         float: sky_intensity, ambient_intensity, gi_intensity, fog_density, fog_height, fog_falloff, fog_anisotropy,
-            exposure_ev100, exposure_bias, white_temperature, white_tint, bloom_intensity, bloom_threshold,
-            foliage_amount;
+            exposure_ev100, exposure_bias, exposure_to_bright, exposure_to_dark, exposure_ignores, white_temperature, white_tint,
+            saturation, contrast, lut_amount, bloom_intensity, bloom_threshold, foliage_amount;
+        vec3: lift, gamma, gain;
         bool: bloom, antialiasing;
     )
     .maybe_float("detail_error", 0.0, |c| c.detail_error, |c, v| c.detail_error = v)
@@ -393,7 +395,13 @@ fn camera() -> ComponentType<Camera3D> {
     let camera = choice!(component::<Camera3D>("Rendering", "Camera3D", "Rendering"), projection: CameraProjection3D {
         "perspective" = Perspective, "orthographic" = Orthographic,
     });
-    fields!(camera; angle: fov; float: near, height; bool: active;)
+    let camera = texts!(camera; Asset: lens_dirt_mask = AssetPath::new);
+    fields!(camera;
+        angle: fov;
+        float: near, height, focal_length, aperture, focus_distance, motion_blur, vignette, chromatic_aberration, lens_dirt;
+        uint: aperture_blades;
+        bool: active;
+    )
 }
 
 fn rigid_body() -> ComponentType<RigidBody3D> {

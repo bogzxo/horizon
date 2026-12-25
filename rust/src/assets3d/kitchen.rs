@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::cache::{self, Digests, PICTURE, RECORD, digest, file_failure, mark_used, remove_unused, sealed};
 use super::clips;
 use super::flatten::flatten;
-use super::key::{BC5, BC7, Key, opened, shipped_mask};
+use super::key::{BC5, BC7, Key, opened, shipped_look, shipped_mask};
 use super::light::LightCache;
 use super::packed::{PackedIndex, PackedTexture, tell_of_wind};
 use super::service::{CookStats, Lanes, Live, locked};
@@ -23,7 +23,7 @@ use super::texture::{self, Lost, TextureFile, TextureKind, TextureSource};
 use super::shipped::{self, open_mesh};
 use super::{AssetPath, CACHE_DIRECTORY, CookFailure, CookId, CookedMesh, Keep, Mender, MeshSource, SHARED_CACHE};
 use crate::blockout3d::shape;
-use crate::components3d::GroundPaint;
+use crate::components3d::{GroundPaint, LookFile, LookKind};
 use crate::desktop::PlatformPaths;
 use crate::render3d::LightStore;
 use crate::render3d::nanite::brick::{BRICK_VERSION, Holes};
@@ -451,16 +451,26 @@ impl Kitchen {
 
     /// A mask of ground, as it is in its file.
     pub fn mask(&self, path: &AssetPath, live: &Live) -> Answer<Arc<GroundPaint>> {
-        let (name, bytes) = match self.main_file(path, live) {
-            Ok((_, name, bytes)) => (name, bytes),
-            // A finished game has it among the cooked files.
-            Err(why) => {
-                let shipped = shipped::read(&self.root.join(CACHE_DIRECTORY).join(shipped_mask(path)));
-                (path.as_str().to_owned(), shipped.map_err(|_| why)?)
-            }
-        };
+        let (name, bytes) = self.as_it_is(path, shipped_mask(path), live)?;
         let paint = GroundPaint::read(&bytes, glam::Vec2::ONE);
         paint.map(Arc::new).map_err(|why| cache::file_failure(Path::new(&name), why))
+    }
+
+    /// A table of colours, or a mask with the dirt on a lens.
+    pub fn look(&self, path: &AssetPath, kind: LookKind, live: &Live) -> Answer<LookFile> {
+        let (name, bytes) = self.as_it_is(path, shipped_look(path), live)?;
+        LookFile::read(&bytes, kind).map_err(|why| cache::file_failure(Path::new(&name), why))
+    }
+
+    /// The name and the content of a file that isn't cooked. A finished game has it among the cooked files, as `shipped`.
+    fn as_it_is(&self, path: &AssetPath, shipped: String, live: &Live) -> Result<(String, Vec<u8>), CookFailure> {
+        match self.main_file(path, live) {
+            Ok((_, name, bytes)) => Ok((name, bytes)),
+            Err(why) => {
+                let bytes = shipped::read(&self.root.join(CACHE_DIRECTORY).join(shipped));
+                Ok((path.as_str().to_owned(), bytes.map_err(|_| why)?))
+            }
+        }
     }
 
     fn cook_picture(

@@ -13,7 +13,7 @@ use crate::assets3d::{AssetPath, Keep};
 use crate::blockout3d::csg::BlockTree;
 use crate::components3d::{
     AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, DirectionalLight3D, Exposure3D,
-    Ground3D, GroundMasks3D, LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ParticleEmitter3D, PlantField3D, PlantKind3D,
+    Ground3D, GroundMasks3D, LightProbeVolume3D, LookFiles3D, Material3D, NaniteMesh3D, OmniLight3D, ParticleEmitter3D, PlantField3D, PlantKind3D,
     Plants3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
     ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WindKind3D, WorldEnvironment3D, behind_the_pivot, block_tree,
     collider_made_of, made_of_painted,
@@ -698,6 +698,7 @@ impl Extractor3D {
             }
         }
         let loading = self.is_loading();
+        let files = world.resources.get::<LookFiles3D>();
         let world = self.ring.fill(&self.instances, &self.materials, |out| {
             out.only_marks = !self.differs;
             out.lights.extend_from_slice(&self.lights);
@@ -739,6 +740,13 @@ impl Extractor3D {
                     None => self.views.push(now),
                 }
                 let mut settings = settings_of(request, look);
+                if let Some(look) = look {
+                    settings.look = look.look(files);
+                }
+                // The lens belongs to the camera of the scene. An editor looks through none.
+                if let Some(own) = from.and_then(|id| component::<Camera3D>(world, world.entity(id)?)) {
+                    settings.lens = own.1.lens(files);
+                }
                 if loading {
                     // What a light probe sees now would be wrong as soon as the next wall is there.
                     settings.light_probe_faces = 0;
@@ -1813,6 +1821,7 @@ fn environment_of(from: &WorldEnvironment3D) -> GpuEnvironment {
             ToneMap3D::None => TONE_NONE,
             ToneMap3D::Aces => TONE_ACES,
             ToneMap3D::Agx => TONE_AGX,
+            ToneMap3D::Reinhard => TONE_REINHARD,
         },
         ..Default::default()
     }
@@ -1860,6 +1869,9 @@ fn apply_look(look: &WorldEnvironment3D, chosen: Quality3D, settings: &mut Setti
     settings.taa &= look.antialiasing;
     settings.auto_exposure &= look.exposure == Exposure3D::Auto;
     settings.exposure_ev100 = look.exposure_ev100;
+    settings.exposure_to_brighter = look.exposure_to_bright.max(0.0);
+    settings.exposure_to_darker = look.exposure_to_dark.max(0.0);
+    settings.exposure_ignored = (look.exposure_ignores / 100.0).clamp(0.0, 0.45);
     settings.white_temperature = look.white_temperature;
     settings.white_tint = look.white_tint;
     // The renderer divides by these, and code can set what a document can't.

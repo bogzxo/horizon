@@ -18,6 +18,11 @@ pub(crate) fn shipped_mask(path: &AssetPath) -> String {
     format!("mask-{}.png", Key::new("mask").part(path.as_str().as_bytes()).finish())
 }
 
+/// What a table of colours or a mask for the lens is called there, which are read as they are too.
+pub(crate) fn shipped_look(path: &AssetPath) -> String {
+    format!("look-{}", Key::new("look").part(path.as_str().as_bytes()).finish())
+}
+
 /// Collects what goes into a cooked file. Every part has its length in front, so parts cannot run together.
 pub struct Key(blake3::Hasher);
 

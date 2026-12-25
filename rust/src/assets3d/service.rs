@@ -16,7 +16,9 @@ use super::kitchen::{Answer, Kitchen, Shelf, ShelfUse};
 use super::spent;
 use super::{AssetPath, CookFailure, CookId, CookState, CookTicket, CookedMesh, Keep, MeshSource};
 use super::{TextureFile, TextureKind, TextureSource};
-use crate::components3d::{GroundMasks3D, GroundPaint, MeshShapes3D, Rigs3D, provide_rig, provide_shape};
+use crate::components3d::{
+    GroundMasks3D, GroundPaint, LookFile, LookFiles3D, LookKind, MeshShapes3D, Rigs3D, provide_rig, provide_shape,
+};
 use crate::components3d::{shape_of_mesh, wanted_of_meshes};
 use crate::core::threading::{WorkContext, WorkError, WorkScheduler};
 use crate::physics3d::{ShapeKey, SharedData};
@@ -58,6 +60,9 @@ pub struct CookService {
     /// Masks of ground as the game asks about them, by the file. They stay as long as the service.
     masks: Desk<Arc<GroundPaint>>,
     mask_tickets: BTreeMap<AssetPath, CookTicket>,
+    /// Tables of colours and masks for the lens, in the same way.
+    looks: Desk<LookFile>,
+    look_tickets: BTreeMap<(LookKind, AssetPath), CookTicket>,
     queue: Arc<Queue>,
     kitchen: Arc<Kitchen>,
     /// The workers it was given.
@@ -162,6 +167,8 @@ impl CookService {
             textures: Desk::default(),
             masks: Desk::default(),
             mask_tickets: BTreeMap::new(),
+            looks: Desk::default(),
+            look_tickets: BTreeMap::new(),
             queue: Arc::new(Queue::new(work)),
             kitchen,
         }
@@ -341,6 +348,7 @@ impl CookService {
         self.meshes.changed(path, &self.queue);
         self.textures.changed(path, &self.queue);
         self.masks.changed(path, &self.queue);
+        self.looks.changed(path, &self.queue);
     }
 
     /// Reads the masks of the ground in `world`, so that [`Ground3D::under`](crate::components3d::Ground3D::under) knows
@@ -375,12 +383,44 @@ impl CookService {
         }
     }
 
+    /// Reads the tables of colours and the masks for the lens that `world` names, also after a file has changed.
+    fn provide_looks(&mut self, world: &mut World) {
+        let mut files = std::mem::take(world.resources.get_or_default::<LookFiles3D>());
+        let mut is_new = false;
+        for (key, file) in files.wanted(world) {
+            let ticket = match self.look_tickets.get(key) {
+                Some(ticket) => *ticket,
+                None => {
+                    let (kitchen, (kind, from)) = (self.kitchen.clone(), key.clone());
+                    let title = from.as_str().to_owned();
+                    let run = move |live: &Arc<Live>, _: &Arc<Queue>| kitchen.look(&from, kind, live);
+                    let order = Order { run: Arc::new(run), shelf: None, whole: false };
+                    self.tickets += 1;
+                    let ticket = self.looks.request(self.tickets, format!("{key:?}"), title, order, &self.queue);
+                    self.look_tickets.insert(key.clone(), ticket);
+                    ticket
+                }
+            };
+            if let Some(CookState::Ready(read)) = self.looks.state(ticket)
+                && file.as_ref().is_none_or(|file| !file.is(&read))
+            {
+                *file = Some(read);
+                is_new = true;
+            }
+        }
+        world.resources.insert(files);
+        if is_new {
+            world.note_given();
+        }
+    }
+
     /// Lets the colliders in `world` that take their shape from a [`NaniteMesh3D`](crate::components3d::NaniteMesh3D)
     /// use what is cooked, also after a recook, and lets the animators know how long their clips are. Call it before
     /// each tick, for every world. It allocates nothing while there is nothing new. If a model was requested with
     /// several options, the oldest request counts.
     pub fn provide_collisions(&mut self, world: &mut World) {
         self.provide_masks(world);
+        self.provide_looks(world);
         self.collect();
         for (asset, collision) in &mut self.collisions {
             let shape = |world: &World| world.resources.get::<MeshShapes3D>().and_then(|shapes| shapes.get(asset));

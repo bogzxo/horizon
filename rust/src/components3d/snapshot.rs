@@ -67,6 +67,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     // Empty between two ticks, but for what a picture still wants to show.
     codecs.host_resource::<crate::nature::Happenings>();
     codecs.host_resource::<super::GroundMasks3D>();
+    codecs.host_resource::<super::LookFiles3D>();
     // It grows from the fields and the ground, and nothing in a tick asks for it.
     codecs.host_resource::<super::Plants3D>();
     // The engine carries them out with the next frame.

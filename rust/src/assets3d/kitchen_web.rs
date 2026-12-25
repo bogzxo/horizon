@@ -12,13 +12,13 @@ use std::sync::{Arc, Mutex};
 use wasm_bindgen::JsValue;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 
-use super::key::{opened, shipped_mask};
+use super::key::{opened, shipped_look, shipped_mask};
 use super::packed::{PackedIndex, PackedLight, PackedTexture, tell_of_wind};
 use super::service::{CookStats, Lanes, Live, locked};
 use super::{
     AssetPath, CookFailure, CookedMesh, Keep, Mender, MeshSource, PACKED_INDEX, TextureFile, TextureKind, TextureSource,
 };
-use crate::components3d::GroundPaint;
+use crate::components3d::{GroundPaint, LookFile, LookKind};
 use crate::content::fetch::{Part, fetch_part};
 use crate::core::log_warning;
 use crate::render3d::gi::nearest_light;
@@ -32,7 +32,7 @@ const FIRST: usize = 32 << 10;
 /// Milliseconds until a request that failed is made again. Each pause is twice as long as the one before.
 const PAUSE: i32 = 250;
 const TRIES: u32 = 4;
-/// More than the largest mask of a ground has as a picture.
+/// More than the largest mask of a ground has as a picture, or the largest table of colours as text.
 const MOST_OF_A_MASK: usize = 256 << 20;
 
 /// What a job promises.
@@ -200,6 +200,15 @@ impl Kitchen {
         Box::pin(async move {
             let part = fetch(&file, 0, MOST_OF_A_MASK, false).await?;
             GroundPaint::read(&part.bytes, glam::Vec2::ONE).map(Arc::new).map_err(|why| failure(&file, why))
+        })
+    }
+
+    /// So do the tables of colours, and the masks with the dirt on a lens.
+    pub fn look(self: &Arc<Self>, path: &AssetPath, kind: LookKind, _: &Live) -> Answer<LookFile> {
+        let file = self.root.join(shipped_look(path));
+        Box::pin(async move {
+            let part = fetch(&file, 0, MOST_OF_A_MASK, false).await?;
+            LookFile::read(&part.bytes, kind).map_err(|why| failure(&file, why))
         })
     }
 

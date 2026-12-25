@@ -23,6 +23,7 @@ pub use crate::physics3d::{
 pub use crate::render3d::{GiMode, Projection3D};
 use crate::physics3d::{Physics3D, place};
 use crate::render3d::Settings3D;
+use crate::render3d::look::fov_of;
 use crate::render3d::nanite::{PlantKind, PlantSway};
 use crate::scene::{Component, Context, EntityId, World};
 
@@ -31,6 +32,7 @@ mod attachment;
 mod ground;
 mod help;
 mod limbs;
+mod look;
 mod made;
 mod particles;
 mod plant_field;
@@ -49,6 +51,8 @@ pub(crate) use ground::GroundAsked;
 pub use ground::{Ground3D, GroundFrame, GroundLayer3D, GroundMasks3D, GroundPaint, GroundPart3D, GroundUnder, PixelRect};
 pub use help::field_help;
 pub use limbs::{FootPlacement3D, Limbs3D};
+pub use look::LookFiles3D;
+pub(crate) use look::{LookFile, LookKind, look_files};
 pub use made::made_of;
 pub(crate) use made::{collider_made_of, made_of_painted};
 pub use particles::{ParticleBlend3D, ParticleEmitter3D, ParticleLands3D, ParticleLook3D, ParticleShape3D};
@@ -647,6 +651,8 @@ pub enum ToneMap3D {
     #[default]
     Aces,
     Agx,
+    /// Only softens the brightest and changes no other colour, for a look that is graded by hand.
+    Reinhard,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -682,12 +688,33 @@ pub struct WorldEnvironment3D {
     pub exposure_ev100: f32,
     /// Makes the picture brighter above 0 and darker below, in stops.
     pub exposure_bias: f32,
+    /// How fast the eye gets used to more light: with 3, most of the way in a second.
+    pub exposure_to_bright: f32,
+    /// How fast it gets used to less light. Eyes take longer for that.
+    pub exposure_to_dark: f32,
+    /// Percent of the picture that don't count for the exposure, of the darkest and as many of the brightest. So neither a lamp
+    /// nor a black corner decides alone.
+    pub exposure_ignores: f32,
     /// The colour of light that looks white, in kelvin.
     pub white_temperature: f32,
     /// How much greener the light that looks white is, from -1 to 1. Above 0 makes the image more magenta.
     pub white_tint: f32,
     /// How bright light is brought into what a screen can show.
     pub tonemap: ToneMap3D,
+    /// What black becomes in red, green and blue. White stays as it is.
+    pub lift: Vec3,
+    /// Makes what lies between black and white brighter above 1, in red, green and blue.
+    pub gamma: Vec3,
+    /// Times the light in red, green and blue, before it is brought into what a screen can show.
+    pub gain: Vec3,
+    /// 0 is grey, and 1 leaves colours as they are.
+    pub saturation: f32,
+    /// How much further apart dark and bright get. 1 leaves them.
+    pub contrast: f32,
+    /// A .cube file with a table for the finished colours, from any program for grading.
+    pub lut: AssetPath,
+    /// How much of that table counts, from 0 to 1.
+    pub lut_amount: f32,
     /// Bright spots shine over their edges.
     pub bloom: bool,
     /// How much of the light over `bloom_threshold` lies around what glows. Most of that is close by.
@@ -760,9 +787,19 @@ impl Default for WorldEnvironment3D {
             exposure: Exposure3D::Auto,
             exposure_ev100: 15.0,
             exposure_bias: 0.0,
+            exposure_to_bright: 3.0,
+            exposure_to_dark: 1.0,
+            exposure_ignores: 5.0,
             white_temperature: 6500.0,
             white_tint: 0.0,
             tonemap: ToneMap3D::Aces,
+            lift: Vec3::ZERO,
+            gamma: Vec3::ONE,
+            gain: Vec3::ONE,
+            saturation: 1.0,
+            contrast: 1.0,
+            lut: AssetPath::default(),
+            lut_amount: 1.0,
             bloom: true,
             bloom_intensity: 0.3,
             bloom_threshold: 1.0,
@@ -847,11 +884,45 @@ pub struct Camera3D {
     pub projection: CameraProjection3D,
     /// Metres from the bottom of the view to its top, for an orthographic camera.
     pub height: f32,
+    /// Millimetres, as on a camera for 35 mm film: 24 for a wide view, 50 as the eye sees, 85 for a face. It goes before `fov`,
+    /// and 0 leaves it to that.
+    pub focal_length: f32,
+    /// The f-number: 1.4 blurs much of what is out of focus and 16 hardly any. 0 has everything sharp.
+    pub aperture: f32,
+    /// Metres to what is sharp, for a camera with an `aperture`.
+    pub focus_distance: f32,
+    /// The blades of the aperture, which give lamps out of focus their shape. Below 5 they are round.
+    pub aperture_blades: u32,
+    /// The part of a frame for which the shutter is open, from 0 to 1. What moves is blurred along its way. Film has 0.5.
+    pub motion_blur: f32,
+    /// How much darker the corners are, from 0 to 1.
+    pub vignette: f32,
+    /// How far red and blue lie apart towards the edge of the picture, from 0 to 1.
+    pub chromatic_aberration: f32,
+    /// How much dirt on the glass catches of what glows, from 0 to 1. It needs `bloom`.
+    pub lens_dirt: f32,
+    /// A picture that is bright where the lens is dirty. Without one there is dust, and spots that dried.
+    pub lens_dirt_mask: AssetPath,
 }
 
 impl Default for Camera3D {
     fn default() -> Self {
-        Self { fov: 70.0, near: 0.05, active: true, projection: CameraProjection3D::Perspective, height: 10.0 }
+        Self {
+            fov: 70.0,
+            near: 0.05,
+            active: true,
+            projection: CameraProjection3D::Perspective,
+            height: 10.0,
+            focal_length: 0.0,
+            aperture: 0.0,
+            focus_distance: 10.0,
+            aperture_blades: 0,
+            motion_blur: 0.0,
+            vignette: 0.15,
+            chromatic_aberration: 0.1,
+            lens_dirt: 0.0,
+            lens_dirt_mask: AssetPath::default(),
+        }
     }
 }
 
@@ -859,6 +930,7 @@ impl Camera3D {
     /// As the renderer takes it.
     pub fn projection(&self) -> Projection3D {
         match self.projection {
+            CameraProjection3D::Perspective if self.focal_length > 0.0 => Projection3D::Perspective { fov: fov_of(self.focal_length) },
             CameraProjection3D::Perspective => Projection3D::Perspective { fov: self.fov },
             CameraProjection3D::Orthographic => Projection3D::Orthographic { height: self.height },
         }

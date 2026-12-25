@@ -17,7 +17,10 @@ use crate::assets3d::{
     AssetPath, CACHE_DIRECTORY, CookService, CookState, CookTicket, HAS_BC7, MeshSource, TextureFile, TextureKind,
     TextureSource,
 };
-use crate::components3d::{Ground3D, GroundLayer3D, Material3D, NaniteMesh3D, ParticleEmitter3D, PlantKind3D, PrototypeBlock3D, block_tree};
+use crate::components3d::{
+    Ground3D, GroundLayer3D, LookFile, LookKind, Material3D, NaniteMesh3D, ParticleEmitter3D, PlantKind3D, PrototypeBlock3D, block_tree,
+    look_files,
+};
 use crate::content::{ContentStore, DiskSource};
 use crate::render3d::gi::light_names;
 use crate::render3d::nanite::format::hash_matches;
@@ -46,6 +49,8 @@ struct Wanted {
     textures: Vec<(TextureSource, TextureKind)>,
     /// Masks of ground, which the game also reads as they are, to know what somebody stands on.
     masks: BTreeSet<AssetPath>,
+    /// Tables of colours and masks for the lens.
+    looks: BTreeSet<(LookKind, AssetPath)>,
     /// What the light of the scenes' light probes is kept under.
     light: Vec<[Vec<u8>; 2]>,
 }
@@ -94,6 +99,7 @@ impl Wanted {
             for emitter in entity.components::<ParticleEmitter3D>() {
                 self.want(&emitter.asset, TextureKind::Color);
             }
+            self.looks.extend(look_files(entity).map(|(kind, path)| (kind, path.clone())));
             for ground in entity.components::<Ground3D>() {
                 self.want(&ground.mask, TextureKind::Data);
                 self.masks.insert(ground.mask.clone());
@@ -178,6 +184,16 @@ pub fn cook_game(
     // Without it every player would wait some minutes for the light. A volume whose light nobody has seen yet has no file.
     let mut index = PackedIndex::new();
     game.add_light(files_of_light(&root, &wanted.light), &mut index);
+    for (kind, path) in &wanted.looks {
+        let file = root.join(path.as_str());
+        match std::fs::read(&file).map_err(|why| why.to_string()).and_then(|bytes| LookFile::read(&bytes, *kind)) {
+            Ok(_) => {
+                game.files.insert(format!("{CACHE_DIRECTORY}/{}", crate::assets3d::shipped_look(path)), file);
+                game.replaced.insert(path.as_str().to_owned());
+            }
+            Err(why) => game.problems.push(format!("{}: {why}", path.as_str())),
+        }
+    }
     let models = wanted.models.into_iter().map(|(path, plant)| (MeshSource::File(path), plant));
     let meshes: Vec<(MeshSource, Option<PlantSway>, CookTicket)> = models
         .chain(wanted.blocks.into_iter().map(|block| (block, None)))
@@ -355,7 +371,7 @@ fn read_documents(root: &Path, documents: &[String], problems: &mut Vec<String>)
 mod tests {
     use super::*;
     use crate::assets3d::MeshSource;
-    use crate::components3d::GroundPart3D;
+    use crate::components3d::{GroundPart3D, LookFiles3D, WorldEnvironment3D};
     use crate::core::threading::WorkScheduler;
     use crate::render3d::nanite::PlantKind;
     use crate::render3d::nanite::gpu::CLUSTER_SWAYS;
@@ -381,6 +397,7 @@ entity Hall {
     GroundLayer3D earth { height_map: "models/wood.png" },
     GroundLayer3D grass { paint: green, base_color_map: "models/wood.png" }
   },
+  entity Sky { WorldEnvironment3D sky { lut: "looks/warm.cube" } },
   entity Light { LightProbeVolume3D probes { size: (9, 3, 9) } },
   entity Dark { at: (40, 0, 0), LightProbeVolume3D probes { size: (9, 3, 9) } }
 }
@@ -412,11 +429,12 @@ entity Hall {
     fn a_finished_game_shows_its_models_without_having_them() {
         let project = Folder::new("project");
         let place = |path: &str| project.path().join(path);
-        for folder in ["scenes", "models"] {
+        for folder in ["scenes", "models", "looks"] {
             std::fs::create_dir(place(folder)).unwrap();
         }
         std::fs::write(place("scenes/Hall.scene.hor"), SCENE).unwrap();
         std::fs::write(place("models/chair.obj"), CHAIR).unwrap();
+        std::fs::write(place("looks/warm.cube"), "LUT_1D_SIZE 2\n0.1 0 0\n1 1 0.8\n").unwrap();
         image::RgbaImage::from_pixel(8, 8, image::Rgba([200, 90, 30, 255])).save(place("models/wood.png")).unwrap();
         image::RgbaImage::from_pixel(8, 8, image::Rgba([0, 255, 0, 255])).save(place("models/mask.png")).unwrap();
         let mut service = CookService::new(project.path(), WorkScheduler::new(2));
@@ -428,7 +446,7 @@ entity Hall {
         service.light().unwrap().save(&light[0][0], vec![7]);
         let game = cook_game(&documents, &mut service, &mut |_, _| true).unwrap();
         assert_eq!(game.problems, Vec::<String>::new());
-        assert_eq!(game.replaced.iter().collect::<Vec<_>>(), ["models/chair.obj", "models/mask.png", "models/wood.png"]);
+        assert_eq!(game.replaced.iter().collect::<Vec<_>>(), ["looks/warm.cube", "models/chair.obj", "models/mask.png", "models/wood.png"]);
 
         // The computer of a player has only what the game brought.
         let player = Folder::new("player");
@@ -484,13 +502,17 @@ entity Hall {
         let yard = world.spawn("Yard");
         world.add(yard, Ground3D { mask: AssetPath::new("models/mask.png"), ..Default::default() });
         world.add(yard, GroundLayer3D { paint: GroundPart3D::Green, ..Default::default() });
+        let warm = AssetPath::new("looks/warm.cube");
+        world.add(yard, WorldEnvironment3D { lut: warm.clone(), ..Default::default() });
         let started = std::time::Instant::now();
         let under = loop {
             service.provide_collisions(&mut world);
-            if let Some(under) = Ground3D::under(&world, yard, glam::Vec3::X) {
+            let table = world.resources.get::<LookFiles3D>().and_then(|files| files.table(&warm));
+            if let (Some(under), Some(table)) = (Ground3D::under(&world, yard, glam::Vec3::X), table) {
+                assert_eq!(table.colors(), [[0.1, 0.0, 0.0], [1.0, 1.0, 0.8]]);
                 break under;
             }
-            assert!(started.elapsed() < Duration::from_secs(20), "the mask isn't there");
+            assert!(started.elapsed() < Duration::from_secs(20), "the mask or the table isn't there");
             std::thread::sleep(Duration::from_millis(2));
         };
         assert_eq!(under.part, GroundPart3D::Green);

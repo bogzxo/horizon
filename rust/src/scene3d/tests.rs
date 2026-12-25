@@ -865,6 +865,23 @@ fn lights_and_surroundings_come_along() {
 }
 
 #[test]
+fn a_view_has_the_look_of_the_scene_and_the_lens_of_its_own_camera() {
+    let mut stage = Stage::new();
+    let sky = place(&mut stage.world, Vec3::ZERO);
+    let environment = WorldEnvironment3D { saturation: 0.5, tonemap: ToneMap3D::Reinhard, exposure_ignores: 10.0, ..Default::default() };
+    stage.world.add(sky, environment);
+    *stage.world.get_mut::<Camera3D>(stage.camera).unwrap() = Camera3D { aperture: 2.0, focal_length: 50.0, ..Default::default() };
+    let editor = Camera { position: Vec3::Y, rotation: Quat::IDENTITY, projection: crate::render3d::Projection3D::Perspective { fov: 60.0 }, near: 0.1 };
+    let views = [ViewRequest3D::default(), ViewRequest3D { camera: Some(editor), ..Default::default() }];
+    let frame = stage.extractor.extract(&stage.world, 1.0, &views);
+    assert_eq!(frame.environment.tone_map, TONE_REINHARD);
+    let [game, editor] = &frame.views[..] else { panic!("two views, not {}", frame.views.len()) };
+    assert_eq!([game, editor].map(|view| (view.settings.look.saturation, view.settings.exposure_ignored)), [(0.5, 0.1); 2]);
+    assert_eq!((game.settings.lens.aperture, game.settings.lens.vignette), (2.0, 0.15));
+    assert_eq!(editor.settings.lens, crate::render3d::Lens3D::default(), "an editor looks through no lens");
+}
+
+#[test]
 fn views_of_the_caller_and_of_the_scene_mix() {
     let mut stage = Stage::new();
     stage.mesh(Vec3::ZERO);

@@ -51,7 +51,7 @@ mod texture;
 mod texture_set;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) use key::shipped_mask;
+pub(crate) use key::{shipped_look, shipped_mask};
 pub use mend::Mender;
 pub use packed::PACKED_INDEX;
 #[cfg(not(target_arch = "wasm32"))]
