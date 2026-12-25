@@ -1011,6 +1011,9 @@ fn other_ways_to_read_shadows_draw_the_same() {
             ("filter_places=1", 0),
             ("left_room=256", 0),
             ("sun_once=1", few),
+            // What is usual on Vulkan, and what is on DX12.
+            ("bits_apart=0,uniform_views=0,filter_places=0", 0),
+            ("bits_apart=2,uniform_views=2,filter_places=1", 0),
             ("bits_apart=2,uniform_views=2,filter_places=1,left_room=256,sun_once=1", few),
         ];
         let found = ways.map(|(way, most)| (way, others(&usual, &shoot(way)), most));
@@ -1043,7 +1046,7 @@ fn a_shader_for_the_sun_or_for_lamps_alone_draws_the_same() {
             })
         };
         let [together, one, two] = [0.0, 1.0, 2.0].map(shoot);
-        crate::trial::BITS_APART.set(crate::trial::BITS_APART.usual);
+        crate::trial::set("").unwrap();
         for (at, name) in ["the sun alone", "lamps alone", "both"].iter().enumerate() {
             let off = [&one, &two].map(|other| others(&together[at], &other[at]));
             println!("{}: {name}: {off:?} other pixels of {}", rig.name, together[at].len());

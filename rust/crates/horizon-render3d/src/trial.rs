@@ -27,8 +27,10 @@ pub struct Switch {
     pub says: &'static str,
     /// The least, the most and the step between two values.
     pub range: [f32; 3],
-    /// What a program does that nobody tries anything with.
+    /// What a program does that nobody tries anything with, and what its shaders say. On DX12 [`now_usual`](Self::now_usual) counts.
     pub usual: f32,
+    /// The same on DX12, where some ways are faster that cost time on Vulkan.
+    on_dx12: f32,
     /// The constant in the shaders, or nothing for one that only Rust reads.
     constant: &'static str,
     now: AtomicU32,
@@ -36,7 +38,21 @@ pub struct Switch {
 
 impl Switch {
     const fn new(name: &'static str, says: &'static str, range: [f32; 3], usual: f32, constant: &'static str) -> Self {
-        Self { name, says, range, usual, constant, now: AtomicU32::new(usual.to_bits()) }
+        Self { name, says, range, usual, on_dx12: usual, constant, now: AtomicU32::new(usual.to_bits()) }
+    }
+
+    const fn on_dx12(mut self, usual: f32) -> Self {
+        self.on_dx12 = usual;
+        self
+    }
+
+    /// What is usual with the card as it is used now.
+    pub fn now_usual(&self) -> f32 {
+        self.usual_on(ON_DX12.load(Relaxed))
+    }
+
+    fn usual_on(&self, dx12: bool) -> f32 {
+        if dx12 { self.on_dx12 } else { self.usual }
     }
 
     pub fn get(&self) -> f32 {
@@ -123,14 +139,16 @@ pub static BITS_APART: Switch = Switch::new(
     [0.0, 2.0, 1.0],
     0.0,
     "",
-);
+)
+.on_dx12(2.0);
 pub static FILTER_PLACES: Switch = Switch::new(
     "filter_places",
     "Shadows. Where pixels have the places of the filter from. 0 from a table in the shader, which each pixel copies on DX12 before it reads from it, 1 from a buffer",
     [0.0, 1.0, 1.0],
     0.0,
     "TRIAL_FILTER_PLACES",
-);
+)
+.on_dx12(1.0);
 pub static LEFT_ROOM: Switch = Switch::new(
     "left_room",
     "Shadows of lamps. How many questions the pixels of a tile can leave to all others. Each takes 4 bytes of the memory that they share, and a card runs fewer tiles at once when they take much",
@@ -151,7 +169,8 @@ pub static UNIFORM_VIEWS: Switch = Switch::new(
     [0.0, 2.0, 1.0],
     0.0,
     "TRIAL_UNIFORM_VIEWS",
-);
+)
+.on_dx12(2.0);
 /// The line of shadow.wgsl for each way, see [`UNIFORM_VIEWS`].
 const VIEW_LINES: [&str; 2] = [
     "@group(3) @binding(0) var<storage, read> shadow_views: array<GpuShadowView>;",
@@ -468,6 +487,8 @@ pub static ALL: [&Switch; 63] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, 
 /// Goes up with each change after which shaders have to be compiled again.
 static SHADERS: AtomicU32 = AtomicU32::new(0);
 static STARTED: AtomicBool = AtomicBool::new(false);
+/// See [`begins_on`].
+static ON_DX12: AtomicBool = AtomicBool::new(false);
 static FRAMES: AtomicU32 = AtomicU32::new(0);
 /// Shaders from the disk, by the first line of the one in the program.
 static TEXTS: RwLock<Option<HashMap<String, String>>> = RwLock::new(None);
@@ -482,10 +503,26 @@ struct Files {
     refused: Option<HashMap<String, String>>,
 }
 
+/// Tells which backend draws, before the first shader is made and before [`look`] reads what is tried. A program has only one.
+pub(crate) fn begins_on(backend: wgpu::Backend) {
+    if backend == wgpu::Backend::Dx12 && !ON_DX12.swap(true, Relaxed) {
+        for switch in ALL.iter().filter(|switch| switch.get() == switch.usual) {
+            switch.set(switch.on_dx12);
+        }
+    }
+}
+
 /// Sets the switches in `text`, such as `tile_away=0, share=0`, and all others to what is usual. Lines are fine too, and
 /// whatever follows a `#` is left out.
 pub fn set(text: &str) -> Result<(), String> {
-    let mut wanted: Vec<f32> = ALL.iter().map(|switch| switch.usual).collect();
+    let wanted = wanted(text, ON_DX12.load(Relaxed))?;
+    ALL.iter().zip(wanted).for_each(|(switch, value)| switch.set(value));
+    Ok(())
+}
+
+/// The number of each switch with `text`, which counts more than what is usual.
+fn wanted(text: &str, dx12: bool) -> Result<Vec<f32>, String> {
+    let mut wanted: Vec<f32> = ALL.iter().map(|switch| switch.usual_on(dx12)).collect();
     let place = |name: &str| ALL.iter().position(|switch| switch.name == name);
     let lines = text.lines().map(|line| line.split('#').next().unwrap_or(""));
     for one in lines.flat_map(|line| line.split(',')).map(str::trim).filter(|one| !one.is_empty()) {
@@ -494,8 +531,7 @@ pub fn set(text: &str) -> Result<(), String> {
         let number = value.trim().parse().ok().filter(|number: &f32| number.is_finite());
         wanted[at] = number.ok_or_else(|| format!("`{}` isn't a number, in `{one}`", value.trim()))?;
     }
-    ALL.iter().zip(wanted).for_each(|(switch, value)| switch.set(value));
-    Ok(())
+    Ok(wanted)
 }
 
 fn names() -> String {
@@ -507,7 +543,7 @@ pub fn now() -> String {
     said(ALL.into_iter())
 }
 fn said(switches: impl Iterator<Item = &'static Switch>) -> String {
-    let other = switches.filter(|switch| switch.get() != switch.usual);
+    let other = switches.filter(|switch| switch.get() != switch.now_usual());
     other.map(|switch| format!("{}={}", switch.name, switch.get())).collect::<Vec<_>>().join(",")
 }
 
@@ -713,6 +749,28 @@ mod tests {
             assert!(set(text).is_err(), "{text}");
         }
         assert_eq!(SHARE.get(), SHARE.usual);
+    }
+
+    /// Only ways to read shadows are others on DX12, all other backends have what the shaders say, and whoever sets a switch gets
+    /// it on both.
+    #[test]
+    fn each_backend_has_its_own_usual_ways() {
+        const OTHERS: [(&str, f32); 3] = [("bits_apart", 2.0), ("filter_places", 1.0), ("uniform_views", 2.0)];
+        let [plain, dx12] = [false, true].map(|dx12| wanted("", dx12).unwrap());
+        for ((switch, plain), dx12) in ALL.iter().zip(&plain).zip(&dx12) {
+            let [least, most, step] = switch.range;
+            let other = OTHERS.iter().find(|(name, _)| *name == switch.name);
+            assert_eq!((*plain, *dx12), (switch.usual, other.map_or(switch.usual, |(_, value)| *value)), "{}", switch.name);
+            assert!((least..=most).contains(dx12) && (other.is_none() || (dx12 - least) % step == 0.0), "{}", switch.name);
+        }
+        for (name, _) in OTHERS {
+            let at = ALL.iter().position(|switch| switch.name == name).unwrap();
+            assert_eq!(plain[at], 0.0, "{name}");
+            for value in [0.0, 1.0] {
+                let given = [false, true].map(|dx12| wanted(&format!("{name}={value}"), dx12).unwrap()[at]);
+                assert_eq!(given, [value; 2], "{name}");
+            }
+        }
     }
 
     #[test]
