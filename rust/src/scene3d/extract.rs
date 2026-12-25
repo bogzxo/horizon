@@ -298,8 +298,10 @@ pub struct Extractor3D {
     /// Slots of a [`PlantKind3D`], and how much of them the last views wanted.
     crops: Vec<u32>,
     foliage: f32,
-    /// Where the last views looked from.
-    eyes: Vec<Vec3>,
+    /// Where the last views looked from, and what room there was for the plants around them.
+    eyes: Vec<crops::Eye>,
+    around: crops::Around,
+    nothing_sown: Arc<crate::components3d::Sown>,
     /// The first places of groups in the list that no plants stand in.
     free_groups: Vec<u32>,
     /// See [`set_time`](Self::set_time).
@@ -628,7 +630,7 @@ impl Extractor3D {
         environment.probe_count = self.probes.len() as u32;
 
         let own = self.own_camera(world, interpolation);
-        self.plant_crops(world, views, own.map(|(_, camera)| camera.position), look);
+        self.plant_crops(world, views, own.map(|(_, camera)| camera), look);
 
         self.look_at_textures(views, own.map(|(_, camera)| camera), cut);
 

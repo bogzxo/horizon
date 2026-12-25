@@ -79,11 +79,6 @@ impl PlantKind3D {
         if self.thins_out { self.reach.max(0.0) * (1.0 - 0.6 * (need * 0.5).clamp(0.0, 1.0)) } else { f32::MAX }
     }
 
-    /// The most of them that stand on a square metre with so much `Settings3D::foliage`.
-    pub(crate) fn on_a_metre(&self, amount: f32) -> f32 {
-        let amount = if self.thins_out { amount } else { 1.0 };
-        (self.share.clamp(0.0, 1.0) * amount).min(1.0) / self.spacing.max(0.05).powi(2)
-    }
 }
 
 /// Where a plant stands.
@@ -99,27 +94,30 @@ pub struct Placed {
 }
 
 /// All plants of a kind in a field, a block after the other.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct Sown {
     pub places: Vec<Placed>,
     pub blocks: Vec<Block>,
+    /// The corners of a box around the feet of all of them.
+    pub low: Vec3,
+    pub high: Vec3,
 }
 
 /// A square piece of a field with some of its plants, which are drawn together.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Block {
     /// The corners of a box around the feet of its plants.
     pub low: Vec3,
     pub high: Vec3,
     /// Which of the places are in it.
     pub places: std::ops::Range<usize>,
+    /// How many of them have a `need` in each [`PART`](Self::PART) from 0 on.
+    pub(crate) needs: [u16; Block::PARTS],
 }
 
 impl Block {
-    /// Metres from a place to the nearest of its feet at least.
-    pub(crate) fn away(&self, eye: Vec3) -> f32 {
-        eye.distance(eye.clamp(self.low, self.high))
-    }
+    pub(crate) const PART: f32 = 0.25;
+    pub(crate) const PARTS: usize = (MOST_AMOUNT / Self::PART) as usize;
 }
 
 /// The plants of one component as they have grown.
@@ -236,9 +234,20 @@ impl Grown {
         for group in found.chunk_by(|a, b| a.0.0 == b.0.0) {
             let from = blocks.last().map_or(0, |last| last.places.end);
             let feet = || group.iter().map(|(_, placed)| placed.at);
-            blocks.push(Block { low: feet().fold(Vec3::MAX, Vec3::min), high: feet().fold(Vec3::MIN, Vec3::max), places: from..from + group.len() });
+            let mut needs = [0u16; Block::PARTS];
+            for (_, placed) in group {
+                let part = &mut needs[((placed.need / Block::PART) as usize).min(Block::PARTS - 1)];
+                *part = part.saturating_add(1);
+            }
+            blocks.push(Block {
+                low: feet().fold(Vec3::MAX, Vec3::min),
+                high: feet().fold(Vec3::MIN, Vec3::max),
+                places: from..from + group.len(),
+                needs,
+            });
         }
-        Sown { places: found.into_iter().map(|(_, placed)| placed).collect(), blocks }
+        let (low, high) = blocks.iter().fold((Vec3::MAX, Vec3::MIN), |(low, high), block| (low.min(block.low), high.max(block.high)));
+        Sown { places: found.into_iter().map(|(_, placed)| placed).collect(), blocks, low, high }
     }
 
     /// The height of the ground at a place, how much it points up there, and how much of its layer lies there. `None` where a place

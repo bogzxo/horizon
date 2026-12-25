@@ -185,13 +185,19 @@ var<private> known: Asked;            // the same, once it has been read
 /// error it is good for. Everybody asks the whole, so all of them give the same answer.
 ///
 /// One of many small plants has both marks and is there up to a distance of its own. In a page of the sun, which knows no
-/// distance, it throws a shadow only where that is more than a few texels large.
+/// distance, it throws a shadow only where that is more than a few texels large. A camera without perspective sees everything as
+/// from so many times the height of its picture, wherever it stands. Pages have no `detail`, and cameras do.
 const LEAST_SHADOW = 3.0;
+const ALIKE = 0.866;
 fn steps_aside(instance: u32) -> bool {
     let kind = instances[instance].flags & (INSTANCE_PART | INSTANCE_WHOLE);
     if kind == 0u { return false; }
     if kind == (INSTANCE_PART | INSTANCE_WHOLE) {
         if (view.flags & VIEW_ORTHO) != 0u {
+            if view.detail.y != 0.0 {
+                let height = 2.0 / length(vec3<f32>(view.view_proj[0].y, view.view_proj[1].y, view.view_proj[2].y));
+                return ALIKE * height > bitcast<f32>(instances[instance].user);
+            }
             return meshes[instances[instance].mesh].bounds_radius * instances[instance].max_scale * view.lod_scale < LEAST_SHADOW;
         }
         let at = vec3<f32>(instances[instance].world[0].w, instances[instance].world[1].w, instances[instance].world[2].w);
