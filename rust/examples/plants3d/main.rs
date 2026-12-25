@@ -18,7 +18,8 @@
 //! Settings: `bare` for a report without pictures, `scene=meadow|forest|meadow_sparse|forest_sparse|street|all`, `project=<the Bistro show folder>` for the street,
 //! `size=2560x1440`, `frames=1200`, `wind=0.4` from 0 to 1, `stiff` for plants that no wind can bend, `gi=sky|probes` (without it, probes if the show has boxes of them),
 //! `preset=low|balanced|high|cinematic|sharp` (also as `HORIZON_PRESET`), `parts` for the parts of a tree near by, `vulkan`,
-//! `software=24` for the pixels up to which the compute raster draws a cluster, and the sizes `grass=`, `flowers=`, `trees=`, `forest_grass=`, `ferns=`. The
+//! `software=24` for the pixels up to which the compute raster draws a cluster, and the sizes `grass=`, `flowers=`, `trees=`, `forest_grass=`, `ferns=`. `paint=0.5` paints the
+//! dense scenes to half everywhere instead of to the most. The
 //! folders can also be `PLANTS3D_PLANTS` and `PLANTS3D_PROJECT`.
 //!
 //! Without a preset `floor` goes through all four, and writes a picture of each place with the time of a frame and the number of plants.
@@ -181,6 +182,7 @@ mod run {
                 Some(("trees", count)) => settings.sizes.trees = count.parse::<usize>()?.max(1),
                 Some(("forest_grass", count)) => settings.sizes.forest_grass = count.parse()?,
                 Some(("ferns", count)) => settings.sizes.ferns = count.parse()?,
+                Some(("paint", amount)) => settings.sizes.paint = amount.parse::<f32>()?.clamp(0.0, 1.0),
                 _ => return Err(format!("what is {arg}?").into()),
             }
         }
