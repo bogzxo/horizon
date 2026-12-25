@@ -38,7 +38,7 @@ use crate::gpu::{
 };
 pub use crate::payload::BRICK_TRIANGLES;
 use crate::payload::{GRID_MAX, PayloadTriangle, PayloadVertex, brick_cluster_words, vertex_layout, write_cluster};
-use crate::{CookError, Jobs, NaniteMesh, ROOT_ERROR};
+use crate::{CookError, CookOptions, Jobs, NaniteMesh, ROOT_ERROR};
 
 /// Bricks of a cluster. Each takes 4 of its 64 vertices.
 pub const BRICKS: usize = 16;
@@ -601,23 +601,24 @@ pub fn far(
     mesh: &Arc<TriMesh>,
     cooked: NaniteMesh,
     covers: Covers,
-    mixed: bool,
+    options: &CookOptions,
     jobs: &dyn Jobs,
 ) -> Result<NaniteMesh, CookError> {
     if cooked.rig.is_some() {
         return Ok(cooked);
     }
     let workers = (mesh.indices.len() >= ALONE).then_some(jobs);
-    let source = Arc::new(Source::of(mesh.clone(), covers, mixed, workers)?);
-    let levels = levels(&source, &cooked, workers)?;
+    let source = Arc::new(Source::of(mesh.clone(), covers, options.mixed_bricks, workers)?);
+    let levels = levels(&source, &cooked, options.last_bricks, workers)?;
     let Some(finest) = levels.last().map(|l| l.cell) else {
         return Ok(cooked);
     };
     join(cooked, &levels, finest, mesh.colors.is_some())
 }
 
-/// Coarsest first.
-fn levels(source: &Arc<Source>, cooked: &NaniteMesh, workers: Workers) -> Result<Vec<Level>, CookError> {
+/// Coarsest first. With `last` they go on below the first that fits a cluster. A meadow has a cluster for each clump of grass
+/// anyway, but one with two bricks in it has far fewer cells to draw than one with sixteen.
+fn levels(source: &Arc<Source>, cooked: &NaniteMesh, last: bool, workers: Workers) -> Result<Vec<Level>, CookError> {
     let (lo, hi) = (Vec3::from(cooked.header.bounds_min), Vec3::from(cooked.header.bounds_max));
     let longest = (hi - lo).max_element();
     let finest = cooked.clusters.iter().filter(|c| c.self_error <= 0.0).count();
@@ -642,8 +643,12 @@ fn levels(source: &Arc<Source>, cooked: &NaniteMesh, workers: Workers) -> Result
         if count > finest {
             break;
         }
-        // Coarser levels than one that fits a cluster save nothing.
-        if count <= 1 {
+        if last && bricks.is_empty() {
+            // Nothing in a cell is enough to fill it, and the plant would be gone.
+            continue;
+        }
+        // Coarser levels than one that fits a cluster save no clusters.
+        if count <= 1 && !last {
             levels.clear();
             wanted = 0;
         }
@@ -653,6 +658,13 @@ fn levels(source: &Arc<Source>, cooked: &NaniteMesh, workers: Workers) -> Result
         }
     }
     levels.truncate(wanted);
+    let small = levels.iter().take_while(|level| level.bricks.len() <= BRICKS).count();
+    for at in (1..small).rev() {
+        // One that has hardly fewer bricks than the next finer one saves nothing.
+        if levels[at - 1].bricks.len() * 3 > levels[at].bricks.len() * 2 {
+            levels.remove(at - 1);
+        }
+    }
     Ok(levels)
 }
 
@@ -1205,7 +1217,7 @@ fn join(cooked: NaniteMesh, levels: &[Level], finest: f32, colors: bool) -> Resu
 mod tests {
     use super::*;
     use crate::cook::shapes::Random;
-    use crate::{CookOptions, SerialJobs, cook};
+    use crate::{SerialJobs, cook};
     use horizon_mesh3d::{MaterialSlot, RasterClass};
 
     /// A crown of loose leaves with the radius 1, each a quad.
@@ -1277,7 +1289,7 @@ mod tests {
     fn far_levels_of_a_bush_become_bricks() {
         let source = bush(20_000);
         let plain = cook(&source, &CookOptions::default(), &SerialJobs).unwrap();
-        let mesh = far(&Arc::new(source), plain.clone(), Arc::new(|_, _| true), false, &SerialJobs).unwrap();
+        let mesh = far(&Arc::new(source), plain.clone(), Arc::new(|_, _| true), &CookOptions::default(), &SerialJobs).unwrap();
         let mut file = vec![];
         mesh.write(&mut file).unwrap();
         assert_eq!(NaniteMesh::read(&file).unwrap().clusters, mesh.clusters);
@@ -1299,6 +1311,40 @@ mod tests {
             assert!(!mesh.cut(camera, near, scale, &|page| page == 0).is_empty());
         }
         assert!(finest < 0.1, "{finest}");
+    }
+
+    /// Close by nothing changes, and from far away a few bricks are left.
+    #[test]
+    fn a_small_plant_ends_in_a_few_bricks() {
+        let source = Arc::new(bush(5_000));
+        let plain = cook(&source, &CookOptions::default(), &SerialJobs).unwrap();
+        let [before, now] = [false, true].map(|last_bricks| {
+            let options = CookOptions { last_bricks, ..CookOptions::default() };
+            let mesh = far(&source, plain.clone(), Arc::new(|_, _| true), &options, &SerialJobs).unwrap();
+            let mut file = vec![];
+            mesh.write(&mut file).unwrap();
+            assert_eq!(NaniteMesh::read(&file).unwrap().clusters, mesh.clusters);
+            mesh
+        });
+        let triangles = |mesh: &NaniteMesh, error: f32| {
+            let cut = mesh.cut_ortho(1.0 / error, &|_| true);
+            assert!(!cut.is_empty(), "nothing is left at an error of {error} m");
+            cut.iter().map(|c| u32::from(mesh.clusters[*c as usize].counts[1])).sum::<u32>()
+        };
+        let roots = before.clusters.iter().filter(|c| c.parent_error == ROOT_ERROR);
+        let first = roots.map(|c| c.self_error).fold(0.0, f32::max);
+        assert!(before.clusters.iter().any(|c| c.layout_bits & CLUSTER_BRICKS != 0), "a bush this small has bricks");
+        let mut last = u32::MAX;
+        for step in -12..=16 {
+            let error = first * (step as f32 / 4.0).exp2();
+            let counts = [&before, &now].map(|mesh| triangles(mesh, error));
+            println!("{error:.4} m: {counts:?} triangles");
+            assert!(counts[1] <= last, "{counts:?} at {error} m, {last} before");
+            assert!(step > 3 || counts[0] == counts[1], "{counts:?} at {error} m");
+            last = counts[1];
+        }
+        let end = triangles(&before, first * 16.0);
+        assert!(last * 4 <= end, "{last} triangles are left of {end}");
     }
 
     fn parts_of(mesh: &TriMesh) -> Parts {

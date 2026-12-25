@@ -1059,6 +1059,8 @@ impl crate::Device for super::Device {
         &self,
         desc: &crate::BufferDescriptor,
     ) -> Result<(super::Buffer, wgt::BufferAddress), crate::DeviceError> {
+        // Horizon: for the log of slow frames.
+        let _made = crate::made::buffer(desc.size);
         let mut usage = conv::map_buffer_usage(desc.usage);
         if desc.usage.contains(wgt::BufferUses::INDIRECT)
             && self
@@ -1167,6 +1169,7 @@ impl crate::Device for super::Device {
         ))
     }
     unsafe fn destroy_buffer(&self, buffer: super::Buffer) {
+        let _made = crate::made::time(); // Horizon
         match buffer.ownership {
             super::BufferOwnership::Managed(allocation) => {
                 unsafe { self.shared.raw.destroy_buffer(buffer.raw, None) };
@@ -1273,6 +1276,8 @@ impl crate::Device for super::Device {
         &self,
         desc: &crate::TextureDescriptor,
     ) -> Result<super::Texture, crate::DeviceError> {
+        // Horizon: for the log of slow frames.
+        let _made = crate::made::texture();
         let image = self.create_image_without_memory(desc, None)?;
 
         self.error_if_would_oom_on_resource_allocation(
@@ -1329,6 +1334,7 @@ impl crate::Device for super::Device {
     }
 
     unsafe fn destroy_texture(&self, texture: super::Texture) {
+        let _made = crate::made::time(); // Horizon
         if texture.drop_guard.is_none() {
             unsafe { self.shared.raw.destroy_image(texture.raw, None) };
         }

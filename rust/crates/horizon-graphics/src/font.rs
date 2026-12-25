@@ -4,6 +4,7 @@
 
 use crate::{Canvas, Color, Filter, Image, Rect};
 use glam::Vec2;
+use horizon_core::shelf;
 use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
@@ -3470,6 +3471,9 @@ struct FontState {
 
 impl serde::Serialize for Font {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if let Some(number) = shelf::put(Arc::as_ptr(&self.0).addr(), || self.0.clone()) {
+            return number.serialize(serializer);
+        }
         FontState {
             faces: self.0.faces.iter().map(|face| (face.index, Arc::from(&*face.bytes))).collect(),
             features: self.0.features.clone(),
@@ -3480,6 +3484,9 @@ impl serde::Serialize for Font {
 
 impl<'de> serde::Deserialize<'de> for Font {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if shelf::is_read() {
+            return shelf::take(deserializer).map(Self);
+        }
         let state = FontState::deserialize(deserializer)?;
         if state.faces.is_empty() {
             return Err(serde::de::Error::custom("a font requires at least one face"));

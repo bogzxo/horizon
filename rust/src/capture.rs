@@ -14,6 +14,8 @@
 //! | `HORIZON_QUIT_AFTER=10`          | `--quit-after 10`               | leave at 10 seconds                           |
 //! | `HORIZON_VSYNC=off`              | `--vsync off`                   | vsync on or off whatever the program said     |
 //! | `HORIZON_LOG_LOOPS=5`            | `--log-loops 5`                 | per-loop statistics every 5 seconds           |
+//! | `HORIZON_WINDOW_SIZE=1920x1080`  |                                 | the window's size whatever the program said   |
+//! | `HORIZON_FRAME_LOG=frames.csv`   |                                 | a table with every frame, written at the end  |
 //! | `HORIZON_FRAME_TIME=0.0333`      |                                 | every frame counts as that long, for films    |
 //!
 //! `--shot` with no `HORIZON_SCREENSHOT` leaves the program once its last
@@ -189,10 +191,14 @@ pub struct CaptureOptions {
     /// Every frame counts as this many seconds, however long it took. A film of
     /// single pictures moves evenly then, though saving them holds the game up.
     pub frame_time: Option<f64>,
+    /// The size of the window whatever its configuration said, in units of the display's scale as there.
+    pub window_size: Option<[u32; 2]>,
+    /// Where a table with the times of every frame goes when the program ends.
+    pub frame_log: Option<PathBuf>,
 }
 impl CaptureOptions {
     /// Reads `HORIZON_SCREENSHOT`, `HORIZON_QUIT_AFTER`, `HORIZON_VSYNC`,
-    /// `HORIZON_LOG_LOOPS` and `HORIZON_FRAME_TIME`. Nothing is read in a browser.
+    /// `HORIZON_LOG_LOOPS`, `HORIZON_FRAME_LOG`, `HORIZON_WINDOW_SIZE` and `HORIZON_FRAME_TIME`. Nothing is read in a browser.
     pub fn from_env() -> Self {
         let var = |name: &str| {
             std::env::var(name)
@@ -207,6 +213,8 @@ impl CaptureOptions {
             vsync: var("HORIZON_VSYNC").and_then(|v| parse_switch(&v)),
             log_loops_every: var("HORIZON_LOG_LOOPS").and_then(|v| positive(&v)),
             frame_time: var("HORIZON_FRAME_TIME").and_then(|v| positive(&v)),
+            window_size: var("HORIZON_WINDOW_SIZE").and_then(|v| parse_size(&v)),
+            frame_log: var("HORIZON_FRAME_LOG").map(PathBuf::from),
         }
     }
     /// Takes the options a command line carries over the ones already set:
@@ -262,6 +270,16 @@ impl CaptureOptions {
 
 fn positive(text: &str) -> Option<f64> {
     text.trim().parse::<f64>().ok().filter(|v| *v > 0.)
+}
+fn parse_size(text: &str) -> Option<[u32; 2]> {
+    let (width, height) = text.split_once('x')?;
+    let size = [width.trim().parse().ok()?, height.trim().parse().ok()?];
+    size.iter().all(|side| (1..=16_384).contains(side)).then_some(size)
+}
+#[test]
+fn a_window_size_is_two_numbers() {
+    assert_eq!(parse_size("1920x1080"), Some([1920, 1080]));
+    assert_eq!([parse_size("1920"), parse_size("0x1080"), parse_size("ax1")], [None; 3]);
 }
 fn parse_switch(text: &str) -> Option<bool> {
     match text.trim().to_ascii_lowercase().as_str() {

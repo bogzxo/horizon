@@ -43,6 +43,8 @@ pub use native::{
 pub const CORECLR: &str = "coreclr";
 pub const PYTHON: &str = "debugpy";
 pub const LLDB_DAP: &str = "lldb-dap";
+/// CodeLLDB, for Rust, C and C++, which knows the types of Rust.
+pub const CODELLDB: &str = "lldb";
 
 /// What an adapter's answer to a request is for.
 pub type DebugRequestId = i64;
@@ -376,6 +378,8 @@ pub struct LaunchOptions {
     pub module: Option<String>,
     /// Native user-code filtering.
     pub just_my_code: bool,
+    /// For [`CODELLDB`], a program written in Rust, whose texts, lists and enums it then shows as such.
+    pub rust: bool,
 }
 
 impl LaunchOptions {
@@ -390,6 +394,7 @@ impl LaunchOptions {
             interpreter: None,
             module: None,
             just_my_code: true,
+            rust: false,
         }
     }
 }
@@ -926,6 +931,13 @@ impl DebugClient {
         self.events.push_back(event);
     }
 
+    /// What the program wrote itself, for a debugger that doesn't report it.
+    pub fn program_wrote(&mut self, category: &str, text: &str) {
+        if !text.is_empty() {
+            self.output(category, text);
+        }
+    }
+
     fn output(&mut self, category: &str, text: &str) {
         self.event(DebugEvent::new(
             DebugEventKind::Output,
@@ -954,7 +966,7 @@ impl DebugClient {
         self.now_ms = self.now_ms.max(now_ms);
         self.configure_deadline = Some(self.now_ms + CONFIGURE_TIMEOUT_MS);
         self.adapter_kind = kind.to_owned();
-        self.pauses_process = kind == LLDB_DAP;
+        self.pauses_process = kind == LLDB_DAP || kind == CODELLDB;
         let mut arguments = json!({
             "clientID": "horizon",
             "clientName": "Horizon",
@@ -987,6 +999,7 @@ impl DebugClient {
     ) {
         let kind = options.kind.clone();
         let args = options.arguments.clone();
+        let in_terminal = self.native.routes("runInTerminal");
         let mut launch = if kind == CORECLR || kind == PYTHON {
             json!({
                 "name": "Horizon", "type": kind, "request": "launch",
@@ -1017,14 +1030,26 @@ impl DebugClient {
                 object.insert("module".into(), json!(module));
             }
             object.insert("stopOnEntry".into(), json!(false));
-            object.insert("redirectOutput".into(), json!(true));
+            // In a terminal it is seen as it is written, and there a program can also ask for something.
+            object.insert("redirectOutput".into(), json!(!in_terminal));
             if let Some(interpreter) = &options.interpreter {
                 object.insert("python".into(), json!([interpreter]));
             }
         }
-        // netcoredbg and debugpy take variables as an object, lldb-dap as NAME=value lines
+        if kind == CODELLDB {
+            // In the console an expression is meant, a command of LLDB begins with "/cmd".
+            launch["_adapterSettings"] = json!({ "consoleMode": "evaluate" });
+            if options.rust {
+                launch["sourceLanguages"] = json!(["rust"]);
+            }
+        }
+        if kind == CODELLDB || kind == PYTHON {
+            // Without a terminal what the program writes comes out of the pipes of the debugger.
+            launch["console"] = json!(if in_terminal { "integratedTerminal" } else { "internalConsole" });
+        }
+        // The others take variables as an object, lldb-dap as NAME=value lines
         if !options.environment.is_empty() {
-            launch["env"] = if kind == CORECLR || kind == PYTHON {
+            launch["env"] = if kind == CORECLR || kind == PYTHON || kind == CODELLDB {
                 Value::Object(
                     options
                         .environment

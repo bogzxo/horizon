@@ -328,6 +328,8 @@ impl TerminalWidget {
         };
         match transport.send_input(bytes) {
             Ok(()) => self.link.error = None,
+            // The program has ended. The window says so already.
+            Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => {}
             Err(error) => self.fail(format!("input: {error}")),
         }
         true

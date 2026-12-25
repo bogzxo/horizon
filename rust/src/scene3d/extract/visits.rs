@@ -72,6 +72,11 @@ impl Visits {
         self.again.push(id);
     }
 
+    /// Those that this frame still has to come by, as far as is known by now.
+    pub fn waiting(&self) -> &[EntityId] {
+        &self.waiting[self.next.min(self.waiting.len())..]
+    }
+
     pub fn next(&mut self) -> Option<EntityId> {
         self.next += 1;
         self.waiting.get(self.next - 1).copied()

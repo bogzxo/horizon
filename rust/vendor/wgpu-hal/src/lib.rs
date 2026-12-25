@@ -262,6 +262,9 @@ pub mod noop;
 /// Vulkan API internals.
 #[cfg(vulkan)]
 pub mod vulkan;
+/// Horizon: what is made while a program draws.
+#[cfg(any(dx12, vulkan))]
+pub mod made;
 
 pub mod auxil;
 pub mod api {

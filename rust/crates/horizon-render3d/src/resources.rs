@@ -100,6 +100,25 @@ fn args_buffer(gpu: &Gpu, label: &str, bytes: u64) -> wgpu::Buffer {
     buffer(gpu, label, bytes, U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC)
 }
 
+/// What the shadow passes tell of the pages they have drawn.
+#[derive(Default)]
+pub struct ShadowNews {
+    /// A bit for each page that the last run has drawn, `M_DRAWN` of shadow/store.wgsl. None before there are pages.
+    pub drawn: Option<wgpu::Buffer>,
+    /// The frame it is from.
+    pub frame: u32,
+    /// Goes up by one with a run whose bits say all that is new, and by two where they don't. A frame in which no page has anything to
+    /// do has no run. So whoever knows the number of an earlier frame knows whether these bits are all that came since.
+    pub runs: u32,
+}
+
+impl ShadowNews {
+    pub(crate) fn tell(&mut self, frame: u32, rests: bool, everything: bool) {
+        self.frame = frame;
+        self.runs = self.runs.wrapping_add(if rests { 0 } else { 1 + u32::from(everything) });
+    }
+}
+
 /// What all views share. Queues, lists and counters are used by one view after the other.
 ///
 /// Whoever replaces a buffer or texture calls [`changed`](Self::changed), and whoever keeps a bind group
@@ -147,6 +166,8 @@ pub struct SceneResources {
     /// Slot + 1 of each virtual shadow page. 0 stands for no page, which is lit.
     pub shadow_table: wgpu::Buffer,
     pub shadow_atlas: wgpu::TextureView,
+    /// Which shadow pages are new, for who keeps something that depends on them.
+    pub shadow_news: ShadowNews,
     /// Something sways in the wind, so lighting makes what finds the shadows of plants (`SHADOW_PLANTS` in shadow.wgsl).
     pub plants_sway: bool,
     /// Lighting has that. Until then plants stand upright among all other shadows.
@@ -214,6 +235,7 @@ impl SceneResources {
             glass_seen: Default::default(),
             lamps: Default::default(),
             shadow_atlas: single_texel(gpu, "shadow atlas", DEPTH_FORMAT, wgpu::TextureDimension::D2),
+            shadow_news: Default::default(),
             material_maps: Maps::empty(gpu),
             sky: SkyMaps::empty(gpu),
         };
@@ -336,6 +358,10 @@ pub struct ViewResources {
     /// a frame has.
     pub indirect: [wgpu::TextureView; 2],
     pub indirect_now: usize,
+    /// What the HDR image was in the last frame when all surfaces were lit, for `trial::LIGHT_TURNS`. One texel without.
+    pub lit_before: wgpu::TextureView,
+    /// What the map of `trial::SHOW_TURNS` is drawn from.
+    pub waits: crate::debug::Waits,
     /// Group 1 of a pass that asks the light probes, see `gi::probe_bindings`. None while there are none.
     pub probes: Option<wgpu::BindGroup>,
     /// Reflected light in rgb, and in alpha how much of it is known. The sky fills the rest (4B). After the lighting the glass keeps the
@@ -403,6 +429,8 @@ impl ViewResources {
                 [none.clone(), none]
             },
             indirect_now: 0,
+            lit_before: input("light of a frame", flat),
+            waits: Default::default(),
             probes: None,
             reflections: input("reflections", flat),
             nearest: single_texel(gpu, "no nearest depths", HZB_FORMAT, flat),

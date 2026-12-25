@@ -29,7 +29,7 @@ fn layouts_match_wgsl() {
         assert_eq!(found, offsets, "{name}: WGSL is on the left");
     };
     check(&PASSES[LOOKUP], "ProbeVolume", size_of::<GpuVolume>(), &[0, 48, 96, 108, 112, 124, 128, 132, 136, 140]);
-    check(&PASSES[LOOKUP], "ProbeVolumes", size_of::<GpuVolumes>(), &[0, 4, 8, 12, 16, 28, 32, 36, 48]);
+    check(&PASSES[LOOKUP], "ProbeVolumes", size_of::<GpuVolumes>(), &[0, 4, 8, 12, 16, 28, 32, 36, 40, 48, 2352]);
     check(&PASSES[LIGHT], "Gather", size_of::<GpuGather>(), &[0, 48, 60, 64, 76, 80, 92]);
     check(&PASSES[LIGHT], "Answer", 144, &[0, 4, 8, 12, 16, 28, 32, 44, 48]);
     assert_eq!(offset_of!(GpuVolumes, tiles), 4);
@@ -579,7 +579,10 @@ fn what_was_taken_away_leaves_no_shadow() {
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn what_stood_behind_a_thing_is_never_black() {
+    use crate::trial::SHARE;
     Rig::each(module_path!(), "what_stood_behind_a_thing_is_never_black", |rig| {
+        // A pixel that waits for its turn still has the light from before for some frames, and one beside it that had its turn has not.
+        SHARE.set(0.0);
         let mut paper = Paper { blocks: walls(Vec3::new(-3.0, 0.0, -2.5), Vec3::new(3.0, 2.8, 2.5), 0.2), ..Default::default() };
         paper.lamps.push((Vec3::new(-1.8, 2.3, 0.0), Vec3::new(900.0, 700.0, 400.0)));
         paper.blocks.push(block(Vec3::new(0.2, 0.0, -2.49), Vec3::new(1.8, 1.7, -1.6), WHITE));
@@ -618,6 +621,14 @@ fn what_stood_behind_a_thing_is_never_black() {
         bake(&rig, &mut stage);
         run(&rig, &mut stage, 60);
         let later = black(&stage, "long_gone");
+        // Once more as games run, where the pixels take turns. Dots may be there until each had its turn, and black ones never.
+        SHARE.set(SHARE.usual);
+        lift(&mut stage, 0.0);
+        bake(&rig, &mut stage);
+        lift(&mut stage, 40.0);
+        let (dotted, dots) = (black(&stage, "just_gone_by_turns"), hard(&stage));
+        run(&rig, &mut stage, 9);
+        let (turned, dots_left) = (black(&stage, "gone_by_turns"), hard(&stage));
         // Up and down for longer than the probes follow it.
         let mut most = 0;
         for frame in 0..320u32 {
@@ -628,8 +639,91 @@ fn what_stood_behind_a_thing_is_never_black() {
         }
         println!("{:6} {before} black pixels, {first} behind what went, {later} later, {most} behind what never rests", rig.name);
         println!("{:6} {hard_before} hard steps from pixel to pixel, {hard_first} behind what went", rig.name);
-        assert!(hard_first <= hard_before + 40, "{hard_before}, {hard_first}");
+        println!("{:6} by turns {dots} hard steps in the first frame and {dots_left} nine later, {dotted} and {turned} black pixels", rig.name);
+        assert!(hard_first <= hard_before + 40 && dots_left <= hard_before + 40, "{hard_before}, {hard_first}, {dots_left}");
+        assert!(dotted <= before + 5 && turned <= before + 5, "{before}, {dotted}, {turned}");
         assert!(first <= before + 5 && later <= before + 5 && most <= before + 40, "{before}, {first}, {later}, {most}");
+    });
+}
+
+/// A room with a lamp and a slab right before its far wall, and the number of the slab.
+fn room_with_a_slab(rig: &Rig) -> (Paper, Stage, usize) {
+    let mut paper = Paper { blocks: walls(Vec3::new(-3.0, 0.0, -2.5), Vec3::new(3.0, 2.8, 2.5), 0.2), ..Default::default() };
+    paper.lamps.push((Vec3::new(-1.8, 2.3, 0.0), Vec3::new(900.0, 700.0, 400.0)));
+    paper.blocks.push(block(Vec3::new(0.2, 0.0, -2.49), Vec3::new(1.8, 1.7, -1.6), WHITE));
+    paper.volumes = vec![volume(Vec3::new(-3.1, 0.0, -2.6), Vec3::new(3.1, 2.8, 2.6))];
+    let stage = paper.stage(rig, looking(Vec3::new(-0.6, 1.5, 2.0), Vec3::new(1.0, 0.8, -2.5)));
+    let slab = stage.world.instances.len() - 1;
+    (paper, stage, slab)
+}
+
+/// Moves one thing to this height and draws a frame.
+fn lift(rig: &Rig, stage: &mut Stage, thing: usize, height: f32) {
+    stage.world.instances[thing].world[1][3] = height;
+    stage.world.moved = vec![thing as u32..thing as u32 + 1];
+    stage.world.epoch += 1;
+    run(rig, stage, 1);
+    stage.world.moved.clear();
+}
+
+/// What stood behind a thing gets light in the frame in which it goes. The pixels that take turns there may not wait for theirs
+/// with the darkness from before, or they stand beside the others as a pattern for some frames. Nor may there be one later, when
+/// the probes are drawn again and know what they see.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn light_that_jumps_waits_for_no_turn() {
+    use crate::trial::SHARE;
+    Rig::each(module_path!(), "light_that_jumps_waits_for_no_turn", |rig| {
+        let [without, with] = [0.0, 1.0].map(|share| {
+            SHARE.set(share);
+            let (_, mut stage, slab) = room_with_a_slab(&rig);
+            let height = stage.world.instances[slab].world[1][3];
+            stage.settle(&rig);
+            bake(&rig, &mut stage);
+            // Pixels with less than half or more than twice the light of the one to the right.
+            let hard = |stage: &Stage, frame: usize| {
+                let lux: Vec<f32> = lux(&rig, stage, &format!("jumps_{share}_{frame}")).iter().map(|l| l.dot(LUMA)).collect();
+                lux.windows(2).filter(|pair| pair[0].min(pair[1]) < 0.5 * pair[0].max(pair[1])).count()
+            };
+            lift(&rig, &mut stage, slab, height + 40.0);
+            let mut each = vec![];
+            while each.len() < 10 || each.len() < 600 && stage.passes.gi.probes_left() > 0 {
+                each.push(hard(&stage, stage.frame as usize));
+                run(&rig, &mut stage, 1);
+            }
+            each
+        });
+        SHARE.set(SHARE.usual);
+        println!("{:6} hard steps in each frame after it went, {without:?} without turns and {with:?} with them", rig.name);
+        assert!(with.iter().zip(&without).take(10).all(|(with, without)| *with <= without + 40), "{without:?}, {with:?}");
+        // The answers of the card need not come in the same frame both times.
+        let most = |each: &[usize]| each.iter().skip(10).max().copied().unwrap_or(0);
+        assert!(most(&with) <= most(&without) + 40, "{} and {} later on", most(&without), most(&with));
+    });
+}
+
+/// Something that moves on the spot must not have the room around it ask in every frame.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn what_never_rests_leaves_the_others_their_turns() {
+    Rig::each(module_path!(), "what_never_rests_leaves_the_others_their_turns", |rig| {
+        let (paper, mut stage, slab) = room_with_a_slab(&rig);
+        let height = stage.world.instances[slab].world[1][3];
+        stage.settle(&rig);
+        bake(&rig, &mut stage);
+        let (camera, size) = (stage.world.views[0].camera, stage.targets.size);
+        let places: Vec<Vec3> = (0..(size[0] * size[1]) as usize).step_by(37).filter_map(|pixel| Some(paper.seen(&camera, size, pixel)?.3)).collect();
+        let mut shares = vec![];
+        for frame in 0..200u32 {
+            lift(&rig, &mut stage, slab, height + (1.0 - (frame as f32 * 0.08).cos()) * 1.2);
+            let jumps = &stage.passes.gi.field.as_ref().unwrap().jumps.0;
+            let in_one = |p: &&Vec3| jumps.iter().any(|[low, high]| p.cmpge(*low).all() && p.cmple(*high).all());
+            shares.push(places.iter().filter(in_one).count() as f32 / places.len() as f32);
+        }
+        let mean = shares.iter().sum::<f32>() / shares.len() as f32;
+        let full = shares.iter().filter(|share| **share > 0.5).count();
+        println!("{:6} {:.1} % of the pixels ask out of turn, and more than half of them in {full} of {} frames", rig.name, mean * 100.0, shares.len());
+        assert!(mean < 0.1, "{shares:?}");
     });
 }
 
@@ -1926,6 +2020,202 @@ fn a_finished_hall_is_dark() {
             }
         }
         assert!(leaks.is_empty(), "{leaks:?}");
+    });
+}
+
+/// The camera turns until the far end of the hall has left the picture. What keeps the sun out at the edges is what the picture shows
+/// of the walls, and at its sides they go out of it.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_finished_hall_stays_dark_while_the_camera_turns() {
+    Rig::each(module_path!(), "a_finished_hall_stays_dark_while_the_camera_turns", |rig| {
+        let size = [1280, 720];
+        let mut leaks = vec![];
+        for [height, turn] in [[50.0, 30.0], [20.0, 0.0]] {
+            let mut paper = noon();
+            paper.sun = Some((-Vec3::from(sun_from(height, turn)), Vec3::splat(NOON)));
+            let (low, high) = (Vec3::new(-20.0, 0.0, -2.5), Vec3::new(20.0, 3.0, 2.5));
+            paper.blocks = walls(low, high, 0.2);
+            paper.blocks.push(block(Vec3::new(-60.0, -1.0, -60.0), Vec3::new(60.0, -0.3, 60.0), WHITE));
+            paper.volumes = vec![LightProbeVolume { spacing: 1.5, ..volume(low - 0.5, high + 0.5) }];
+            let eye = Vec3::new(-19.0, 1.7, 0.0);
+            let camera = |step: u32| {
+                let (side, ahead) = (step as f32 * 3.0).to_radians().sin_cos();
+                // Up and down a little too, so that the floor and the ceiling leave the picture as well.
+                looking(eye, eye + Vec3::new(ahead, (step as f32 * 0.7).sin() * 0.5, side))
+            };
+            let mut stage = paper.stage_of(&rig, camera(0), size);
+            let settings = &mut stage.world.views[0].settings;
+            (settings.taa, settings.auto_exposure) = (false, false);
+            stage.settle(&rig);
+            bake(&rig, &mut stage);
+            let by_day = paper.sky.x * WHITE.x;
+            for step in 0..24 {
+                turn_to(&rig, &mut stage, camera(step));
+                let seen = texels(&rig, &stage.targets.hdr.view);
+                let bright: Vec<_> = (0..seen.len()).filter(|pixel| seen[*pixel].dot(LUMA) > by_day * HARDLY_LIT).collect();
+                let Some(worst) = bright.iter().copied().max_by(|a, b| seen[*a].dot(LUMA).total_cmp(&seen[*b].dot(LUMA))) else { continue };
+                println!(
+                    "{:6} sun {height} {turn}, turned by {}: {} pixels are too bright, the worst at {:?} with {:.2} % of a day",
+                    rig.name,
+                    step * 3,
+                    bright.len(),
+                    [worst % size[0] as usize, worst / size[0] as usize],
+                    seen[worst].dot(LUMA) / by_day * 100.0
+                );
+                picture(&format!("hall_turn_{height}_{turn}_{}_{}", step * 3, rig.name), size, &seen);
+                leaks.push((height, turn, step * 3));
+            }
+        }
+        assert!(leaks.is_empty(), "{leaks:?}");
+    });
+}
+
+/// The next pictures are from here, and the last of them has all of its shadows.
+fn turn_to(rig: &Rig, stage: &mut Stage, camera: Camera) {
+    let view = &mut stage.world.views[0];
+    (view.camera, view.previous) = (camera, camera);
+    run(rig, stage, 20);
+}
+
+/// Railings, walls that end, and leaves in low sun on open ground, near and far. What stands before a place that is lit is no wall of a room, so the
+/// ground has to look as it does when nobody asks what is in front, and the same from wherever the camera looks. It turns, and then
+/// it walks sideways past a post and the railings, which changes what hides what.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn the_sun_behind_a_railing_does_not_depend_on_the_view() {
+    Rig::each(module_path!(), "the_sun_behind_a_railing_does_not_depend_on_the_view", |rig| {
+        const STEPS: u32 = 20;
+        let size = [1280, 720];
+        let mut paper = noon();
+        let post = block(Vec3::new(0.3, 0.0, -2.1), Vec3::new(0.4, 1.5, -2.0), WHITE);
+        // They end in the open, one of them seen along its side, and the ground goes on behind.
+        let wall = |low: Vec3, high: Vec3| block(low, high, WHITE);
+        let ends = [
+            wall(Vec3::new(-1.4, 0.0, -9.0), Vec3::new(-1.2, 1.2, -6.0)),
+            wall(Vec3::new(2.5, 0.0, -20.0), Vec3::new(6.0, 1.2, -19.8)),
+        ];
+        paper.sun = Some((-Vec3::from(sun_from(25.0, 40.0)), Vec3::splat(NOON)));
+        paper.blocks = vec![block(Vec3::new(-80.0, -1.0, -80.0), Vec3::new(80.0, 0.0, 80.0), WHITE), post];
+        paper.blocks.extend(ends);
+        for z in [-4.0f32, -14.0, -34.0] {
+            let wide = z * -0.5;
+            for post in 0..=(wide * 8.0) as u32 {
+                let x = post as f32 * 0.25 - wide;
+                paper.blocks.push(block(Vec3::new(x, 0.0, z), Vec3::new(x + 0.06, 1.0, z + 0.06), WHITE));
+            }
+            paper.blocks.push(block(Vec3::new(-wide, 1.0, z - 0.02), Vec3::new(wide + 0.06, 1.06, z + 0.08), WHITE));
+        }
+        let camera = |step: u32| {
+            if step >= STEPS {
+                // 30 cm to the side with each picture.
+                let eye = Vec3::new((step - STEPS) as f32 * 0.3 - 2.85, 1.7, 0.0);
+                return looking(eye, eye + Vec3::new(0.0, -0.12, -1.0));
+            }
+            let eye = Vec3::new(0.0, 1.7, 0.0);
+            let (side, ahead) = ((step as f32 - 10.0) * 4.0).to_radians().sin_cos();
+            looking(eye, eye + Vec3::new(side, -0.12, -ahead))
+        };
+        let shoot = |way: &str| {
+            crate::trial::set(way).unwrap();
+            let mut stage = paper.stage_of(&rig, camera(0), size);
+            let settings = &mut stage.world.views[0].settings;
+            (settings.taa, settings.auto_exposure, settings.gi) = (false, false, GiMode::Sky);
+            let mut leaf = primitives::plane(0.12, 1);
+            leaf.slots[0].raster = horizon_nanite::mesh3d::RasterClass::Masked;
+            let leaf = stage.cook(&leaf);
+            let green = GpuMaterial {
+                shader_class: CLASS_FOLIAGE,
+                flags: MATERIAL_TWO_SIDED,
+                reserved: [0.5, 0.0, 0.0, 0.0],
+                ..painted(Vec3::new(0.2, 0.5, 0.1), Vec3::ZERO)
+            };
+            // Three plants, whose lowest leaves lie nearly on the ground.
+            let spread = |i: u32, by: f32| (i as f32 * by).fract();
+            for i in 0..240 {
+                let root = [Vec3::new(1.5, 0.0, -5.5), Vec3::new(-2.0, 0.0, -11.0), Vec3::new(3.0, 0.0, -24.0)][i as usize % 3];
+                let at = root + Vec3::new(spread(i, 0.819) - 0.5, spread(i, 0.671) * 0.8 + 0.03, spread(i, 0.549) - 0.5);
+                let turn = Quat::from_rotation_y(spread(i, 0.41) * 6.0) * Quat::from_rotation_x(spread(i, 0.77) * 2.0 - 1.0);
+                stage.place(leaf, at, turn, Vec3::ONE, green);
+            }
+            stage.settle(&rig);
+            let pictures = (0..STEPS * 2).map(|step| {
+                turn_to(&rig, &mut stage, camera(step));
+                texels(&rig, &stage.targets.hdr.view).into_iter().map(|l| l.dot(LUMA)).collect::<Vec<f32>>()
+            });
+            pictures.collect::<Vec<_>>()
+        };
+        let old = shoot("behind_walls=0");
+        let new = shoot("");
+        crate::trial::set("").unwrap();
+
+        let mut sorted = old[0].clone();
+        sorted.sort_by(f32::total_cmp);
+        let lit = sorted[sorted.len() * 9 / 10];
+        let much = 0.05 * lit;
+        let aspect = size[0] as f32 / size[1] as f32;
+        // The pixel that shows a place in a picture.
+        let shown = |step: usize, place: Vec3| {
+            let camera = camera(step as u32);
+            let clip = crate::view::view_projection(&camera, aspect, glam::Vec2::ZERO) * (place - camera.position).extend(1.0);
+            let at = (clip.truncate().truncate() / clip.w * glam::Vec2::new(0.5, -0.5) + 0.5) * glam::Vec2::new(size[0] as f32, size[1] as f32);
+            let inside = clip.w > 0.0 && at.min_element() >= 0.0 && at.x < size[0] as f32 && at.y < size[1] as f32;
+            inside.then(|| at.y as usize * size[0] as usize + at.x as usize)
+        };
+        let mut faults = vec![];
+        for (what, steps) in [("turning", 0..STEPS as usize), ("walking", STEPS as usize..STEPS as usize * 2)] {
+            let (mut most, mut total) = (0, 0.0f32);
+            for step in steps.clone() {
+                let (old, new) = (&old[step], &new[step]);
+                let other = old.iter().zip(new).filter(|(a, b)| (**a - **b).abs() > much).count();
+                let less = old.iter().zip(new).map(|(a, b)| a - b).sum::<f32>() / old.len() as f32 / lit;
+                if other > most {
+                    println!("{:6} {what}, picture {step}: {other} pixels are others, all together {:.4} % darker", rig.name, less * 100.0);
+                    for (way, seen) in [("old", old), ("new", new)] {
+                        let seen: Vec<_> = seen.iter().map(|l| Vec3::splat(*l)).collect();
+                        picture(&format!("railing_{what}_{way}_{}", rig.name), size, &seen);
+                    }
+                }
+                (most, total) = (most.max(other), total.max(less));
+            }
+
+            // The same places on the ground from one picture to the next, as far as both show them.
+            let (mut changes, mut places, mut turning) = ([0.0f64; 2], 0, 0);
+            for i in 0..40_000u32 {
+                let (a, b) = ((i % 200) as f32 / 199.0, (i / 200) as f32 / 199.0);
+                let away = 2.5 + 40.0 * b * b;
+                let place = Vec3::new((a - 0.5) * 1.6 * away, 0.0, -away);
+                // What the repair takes from this place, from all sides.
+                let mut taken = (f32::INFINITY, f32::NEG_INFINITY);
+                let mut before: Option<[f32; 2]> = None;
+                for step in steps.clone() {
+                    let now = shown(step, place).map(|pixel| [old[step][pixel], new[step][pixel]]);
+                    if let Some([old, new]) = now {
+                        taken = (taken.0.min(old - new), taken.1.max(old - new));
+                    }
+                    if let (Some(now), Some(before)) = (now, before) {
+                        (0..2).for_each(|way| changes[way] += f64::from((now[way] - before[way]).abs() / lit));
+                    }
+                    before = now;
+                }
+                places += u32::from(taken.0 <= taken.1);
+                turning += u32::from(taken.1 - taken.0 > much);
+            }
+            println!(
+                "{:6} {what}: at most {most} pixels of {} are others and {:.4} % darker. {turning} of {places} places change with the view \
+                 by what is taken from them, changes in all {:.1} without the repair and {:.1} with it",
+                rig.name,
+                old[0].len(),
+                total * 100.0,
+                changes[0],
+                changes[1]
+            );
+            assert!(places > 20_000, "{places} places are seen while {what}, so this tells nothing");
+            if most > old[0].len() / 1_000 || turning > places / 1_000 || changes[1] > changes[0] * 1.01 {
+                faults.push((what, most, turning, changes));
+            }
+        }
+        assert!(faults.is_empty(), "{faults:?}");
     });
 }
 

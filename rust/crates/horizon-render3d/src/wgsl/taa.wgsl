@@ -36,6 +36,14 @@ const KNOWN_FRAMES = 8u;
 /// The share of the mean jump that a pixel has to stand out by to count as the same as before, and what is a large one.
 const SAME = 0.5;
 const LARGE = 0.01;
+/// Of the mean jump: below it a pixel has nothing that `has_left` could forget. By how many mean jumps something that was there in
+/// all eight places of the jitter has to differ from what is there now, for the pixel itself and for the one beside it. One
+/// that seven of the eight show differs by seven.
+const SMALL = 0.003;
+const GONE_HERE = 2.0;
+const GONE_BESIDE = 12.0;
+/// What a change of the light may do without anything having gone.
+const GONE_LEAST = 0.02;
 /// Of the cubic filter that reads the history. 0.5 is Catmull-Rom, and more makes up for what each reading blurs, which
 /// only a short history bears.
 const SHARP = 0.5;
@@ -66,9 +74,11 @@ fn out_of_curve(t: vec3<f32>, exposure: f32) -> vec3<f32> {
 /// How many frames are in the history of a pixel, the root of how far it has jumped of late in the mean, and for how many
 /// frames it hasn't stood out from the pixels around it.
 struct State { frames: f32, jump: f32, ago: u32 }
-/// As the bits of a half float, past the smallest ones that a card may take for zero.
-fn pack_state(s: State) -> f32 {
-    let jump = u32(clamp(s.jump, 0.0, 1.0) * 31.0 + 0.5);
+/// As the bits of a half float, past the smallest ones that a card may take for zero. The jump is rounded up or down by
+/// `chance`, 0 to 1. Rounded to the nearest step it would never fall below 7 of the 31, as an eighth less is less than half
+/// a step there, and each pixel that has jumped once would take that for a wire from then on.
+fn pack_state(s: State, chance: f32) -> f32 {
+    let jump = min(u32(clamp(s.jump, 0.0, 1.0) * 31.0 + chance), 31u);
     return unpack2x16float(1024u + (u32(s.frames + 0.5) * 32u + jump) * (KNOWN_FRAMES + 1u) + s.ago).x;
 }
 fn unpack_state(alpha: f32) -> State {
@@ -154,6 +164,26 @@ fn tap(x: f32, y: f32, weight: f32) -> vec4<f32> {
     return vec4<f32>(textureSampleLevel(history, linear, vec2<f32>(x, y), 0.0).rgb, 1.0) * weight;
 }
 
+/// Whether something has left this pixel that stood still at its edge. Its edge has made the pixel jump like a wire does, but
+/// beside an edge there is a pixel that the thing has covered in every frame, so its history is steady. If that one shows
+/// something else now, and nothing around differs by as much any more, the thing isn't hidden by the jitter but gone.
+fn has_left(pixel: vec2<i32>, size: vec2<i32>, local: vec2<u32>, mean: vec3<f32>, usual: f32, exposure: f32) -> bool {
+    var most = 0.0;
+    for (var i = 0u; i < 9u; i++) {
+        most = max(most, distance(near[(local.y + i / 3u) * ROW + local.x + i % 3u].xyz, mean));
+    }
+    for (var i = 0u; i < 9u; i++) {
+        let beside = vec2<i32>(vec2<u32>(i % 3u, i / 3u)) - 1;
+        let its = textureLoad(history, clamp(pixel + beside, vec2<i32>(0), size - 1), 0);
+        let change = distance(near[(local.y + i / 3u) * ROW + local.x + i % 3u].xyz, into_curve(its.rgb, exposure));
+        // Of two colours, one is at least half their distance from the mean.
+        if change < max(GONE_LEAST, max(GONE_HERE * usual, most / 0.45)) { continue; }
+        let jump = unpack_state(its.a).jump + 0.5 / 31.0;
+        if change > GONE_BESIDE * jump * jump { return true; }
+    }
+    return false;
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_taa(
     @builtin(workgroup_id) group: vec3<u32>,
@@ -174,7 +204,7 @@ fn cs_taa(
     let middle = (local.y + 1u) * ROW + local.x + 1u;
 
     if inputs.keep_history == 0u {
-        textureStore(resolved, pixel, vec4<f32>(textureLoad(color, pixel, 0).rgb, pack_state(State(1.0, 0.0, 0u))));
+        textureStore(resolved, pixel, vec4<f32>(textureLoad(color, pixel, 0).rgb, pack_state(State(1.0, 0.0, 0u), 0.0)));
         return;
     }
 
@@ -218,6 +248,10 @@ fn cs_taa(
     var state = unpack_state(stored.a);
     // It comes from off the screen.
     if any(before < vec2<f32>(0.0)) || any(before >= vec2<f32>(1.0)) { state = State(0.0, 0.0, 0u); }
+    if inputs.memory != 0u && still && state.jump * state.jump > SMALL
+        && has_left(pixel, size, local.xy, mean, state.jump * state.jump, exposure) {
+        state = State(0.0, 0.0, 0u);
+    }
 
     // A wire thinner than a pixel is missing from whole frames, with everything around it. What the pixel itself has gone
     // through of late tells that from something that has left, as long as it hardly moves. The jitter brings the wire back
@@ -272,6 +306,7 @@ fn cs_taa(
     state = State(floor(count + 1.5), sqrt(mix(usual, far, 1.0 / min(count + 1.0, 8.0))), select(0u, state.ago + 1u, quiet));
     if state.ago >= KNOWN_FRAMES { state = State(1.0, 0.0, 0u); }
     // Half floats would swallow the small steps of a long mean, so the last digit is rounded up or down by chance.
-    let chance = random_bits(vec3<u32>(vec2<u32>(pixel), view.frame)).x >> 19u;
-    textureStore(resolved, pixel, vec4<f32>(into_half(min(mixed, vec3<f32>(BRIGHTEST)), chance), pack_state(state)));
+    let chance = random_bits(vec3<u32>(vec2<u32>(pixel), view.frame));
+    let light_now = into_half(min(mixed, vec3<f32>(BRIGHTEST)), chance.x >> 19u);
+    textureStore(resolved, pixel, vec4<f32>(light_now, pack_state(state, f32(chance.y >> 8u) / 16777216.0)));
 }

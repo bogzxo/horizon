@@ -368,6 +368,12 @@ impl Assets2D {
         })
     }
 
+    /// The sounds that are decoded now.
+    #[cfg(feature = "audio")]
+    pub(crate) fn decoded_sounds(&self) -> Vec<Arc<horizon_audio::Sound>> {
+        self.inner.sounds.values()
+    }
+
     /// A sound, decoded once for everybody who plays it.
     #[cfg(feature = "audio")]
     pub fn sound(&self, path: &str, scope: Option<&AssetScope>) -> Result<horizon_audio::Sound, AssetError> {

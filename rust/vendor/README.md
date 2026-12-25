@@ -13,4 +13,9 @@ in the next frame, where wgpu takes the end of that second for an unknown error 
 result of acquiring or presenting costs only the surface. And each such result is kept with its number and the line that
 called, for `vulkan_refusals` in `horizon-graphics/src/card.rs`, which is why every `map_err` in `src/vulkan` has a closure.
 
+The third change is for even frames. `src/made.rs` counts what is made while a program draws, with a line each in
+`create_buffer`, `create_texture` and their opposites in `src/dx12/device.rs` and `src/vulkan/device.rs`. And
+`src/dx12/suballocation.rs` has an allocator of its own for uploads, as `src/vulkan/memory.rs` has from the start, because the
+memory for them was made and destroyed whenever something loaded.
+
 Each place says "Horizon", except those closures.

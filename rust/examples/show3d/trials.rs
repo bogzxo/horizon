@@ -29,7 +29,7 @@ pub fn trials(stage: &mut Stage, name: &str, shot: &Shot, light: &Light, options
         let steps: Vec<_> = times.steps.into_iter().map(|(step, times)| (step, middle(times))).collect();
         let short = |times: Vec<f64>| middle(times.into_iter().map(|ms| ms as f32).collect());
         let card = steps.iter().filter(|(step, _)| !is_piece(step)).map(|(_, ms)| ms).sum();
-        let turn = Turn { frame: Some(short(times.whole)), card, processor: short(times.processor), steps };
+        let turn = Turn { frame: Some(short(times.whole)), in_a_row: Some(short(times.in_a_row)), card, processor: short(times.processor), steps };
         if !wanted {
             return Ok((turn, None));
         }

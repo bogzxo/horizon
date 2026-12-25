@@ -639,7 +639,8 @@ mod tests {
         };
         let branch = |x: f32| of(&|at| (at.y - 4.0).abs() < 0.05 && at.z.abs() > 0.03 && (at.x - x).abs() < 0.01);
         let (inner, outer) = (branch(0.1), branch(3.1));
-        assert!(mean(&inner, |w| w.branch) <= 1.0 && mean(&outer, |w| w.branch) > 100.0, "{inner:?} {outer:?}");
+        // The end of a branch goes 0.05 heights far, and the whole range is an eighth of one here. So 51 of 127 is all it has.
+        assert!(mean(&inner, |w| w.branch) <= 1.0 && mean(&outer, |w| w.branch) > 48.0, "{inner:?} {outer:?}");
         let twig = |y: f32| of(&|at| (at.x - 1.6).abs() < 0.025 && (at.y - y).abs() < 0.01 && at.z.abs() > 0.015);
         let (top, foot) = (twig(3.96), twig(0.1));
         for weight in [(|w| w.branch) as fn(&SwayWord) -> u32, |w| w.stem] {

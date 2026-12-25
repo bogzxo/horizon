@@ -10,6 +10,7 @@ pub use ui_hdr::UiHdr;
 mod canvas;
 mod caps3d;
 mod card;
+pub mod made;
 #[cfg(windows)]
 mod dxc;
 #[cfg(target_os = "windows")]

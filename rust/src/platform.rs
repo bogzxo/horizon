@@ -361,9 +361,10 @@ pub struct Presenter {
     diagnostics: Option<Arc<EngineDiagnostics>>,
     pub gpu: GraphicsDevice,
     pub pipeline: Pipeline2D,
-    /// Made with the first frame that has a 3D scene, on this presenter's device, and gone with it.
+    /// Made with the first frame that has a 3D scene, on this presenter's device, and gone with it. It is 38 KB, so it isn't kept
+    /// here itself: whoever opens a window has a few presenters on the stack, and Windows gives the main thread 1 MB of that.
     #[cfg(feature = "nanite")]
-    scene3d: Option<crate::scene3d::SceneRenderer3D>,
+    scene3d: Option<Box<crate::scene3d::SceneRenderer3D>>,
     /// On its way, for a scene that waits for it.
     #[cfg(feature = "nanite")]
     making3d: Option<crate::scene3d::Making3D>,
@@ -520,13 +521,17 @@ impl Presenter {
     ) -> Result<Self, RunError> {
         let lost = Arc::new(Mutex::new(None));
         let report = Arc::downgrade(&lost);
+        // A browser has no Vulkan to ask, and its adapter can't go along with the callback.
+        #[cfg(not(target_arch = "wasm32"))]
         let adapter = gpu.adapter.clone();
         gpu.device.set_device_lost_callback(move |reason, message| {
             if let Some(report) = report.upgrade()
                 && let Ok(mut slot) = report.lock()
                 && slot.is_none()
             {
-                let reason = format!("{reason:?}: {message}{}", crate::graphics::vulkan_refusals(&adapter));
+                #[cfg(not(target_arch = "wasm32"))]
+                let message = message + &crate::graphics::vulkan_refusals(&adapter);
+                let reason = format!("{reason:?}: {message}");
                 crate::core::log_warning!("The graphics device was lost, a new one is made. {reason}");
                 *slot = Some(reason);
                 drop(slot);
@@ -1274,7 +1279,7 @@ impl Presenter {
     #[cfg(feature = "nanite")]
     fn draw_scene(
         gpu: &GraphicsDevice,
-        renderer: &mut Option<crate::scene3d::SceneRenderer3D>,
+        renderer: &mut Option<Box<crate::scene3d::SceneRenderer3D>>,
         making: &mut Option<crate::scene3d::Making3D>,
         frame: &Frame,
     ) {
@@ -1285,7 +1290,7 @@ impl Presenter {
             return;
         };
         if renderer.is_none() {
-            *renderer = crate::scene3d::SceneRenderer3D::ready(gpu, world, making);
+            *renderer = crate::scene3d::SceneRenderer3D::ready(gpu, world, making).map(Box::new);
         }
         let Some(scene) = renderer else { return };
         let mut encoder = gpu.encoder("Horizon 3D");
@@ -2027,6 +2032,12 @@ impl Pacer {
         let next = self.began.filter(|_| alone).map(|last| last + self.refresh_period());
         next.filter(|at| *at > now).map_or(Wake::Now, Wake::At)
     }
+    /// Seconds between two pictures of a display that holds the game back, or `None` if nothing does or nobody knows its rate.
+    #[cfg(feature = "nanite")]
+    fn held_every(&self, now: Instant) -> Option<f64> {
+        let alone = self.alone_until.is_some_and(|until| until > now);
+        self.refresh_hz.filter(|_| !alone).map(|hz| 1. / hz)
+    }
     pub(crate) fn mode(&self) -> RunMode {
         self.mode
     }
@@ -2556,6 +2567,7 @@ struct Host<S> {
     to_open: Vec<std::path::PathBuf>,
     last_monitor_key: Option<(Option<String>, [i32; 2])>,
     seen_display: SeenDisplay,
+    frame_log: crate::frame_log::FrameLog,
     #[cfg(feature = "gamepad")]
     gamepad: GamepadHost,
     #[cfg(target_arch = "wasm32")]
@@ -2613,6 +2625,10 @@ impl GameEngine {
         mobile.attach_to_engine(&mut self);
         self.resources.insert(wake);
         self.resources.insert(secondary_queue.clone());
+        let frame_log = crate::frame_log::FrameLog::new(self.capture_options().frame_log.clone());
+        if let Some(hook) = frame_log.hook() {
+            self.diagnostics.frames.add_hook(hook);
+        }
         let host = Host {
             pacer: Pacer::new(self.config.mode),
             engine: self,
@@ -2638,6 +2654,7 @@ impl GameEngine {
             to_open: Vec::new(),
             last_monitor_key: None,
             seen_display: SeenDisplay::default(),
+            frame_log,
             #[cfg(feature = "gamepad")]
             gamepad: GamepadHost::new(),
             #[cfg(target_arch = "wasm32")]
@@ -2687,6 +2704,7 @@ impl<S: Scene> Host<S> {
         if std::mem::replace(&mut self.hidden_for_exit, true) {
             return;
         }
+        self.frame_log.write();
         #[cfg(not(any(target_arch = "wasm32", target_os = "android", target_os = "ios")))]
         {
             if let Some(window) = &self.window {
@@ -2998,6 +3016,12 @@ impl<S: Scene> Host<S> {
         // A page is asked for each frame by its browser, which asks nothing of one that isn't seen.
         let waits = paced && cfg!(not(target_arch = "wasm32")) && self.pacer.mode() == RunMode::Game && self.engine.config.window.vsync;
         self.pacer.note_start(now, waits);
+        #[cfg(feature = "nanite")]
+        {
+            let follows = waits && crate::render3d::trial::EVEN_PICTURE.on();
+            self.engine.refresh = self.pacer.held_every(now).filter(|_| follows);
+        }
+        self.engine.diagnostics.frames.expect_steady(self.pacer.mode() == RunMode::Game);
         let diagnostics = Arc::clone(&self.engine.diagnostics);
         diagnostics.frames.begin_frame();
         let _open = OpenFrame(diagnostics);
@@ -3049,6 +3073,7 @@ impl<S: Scene> Host<S> {
             }
         }
         self.show_first();
+        self.note_frame(elapsed);
         let Some(w) = self.window.as_ref() else {
             return;
         };
@@ -3086,6 +3111,33 @@ impl<S: Scene> Host<S> {
             event_loop.exit();
         } else if resized {
             self.resize();
+        }
+    }
+    /// Says what happened in the frame that is about to end, if anybody wants to know.
+    fn note_frame(&mut self, elapsed: f32) {
+        let frames = &self.engine.diagnostics.frames;
+        let slow = frames.slow_frame_ms();
+        if !self.frame_log.is_on(slow) {
+            return;
+        }
+        #[cfg_attr(not(feature = "nanite"), allow(unused_mut))]
+        let mut happened = crate::frame_log::Happened {
+            step: elapsed.into(),
+            later: self.engine.last_later,
+            ticks: self.engine.last_steps,
+            ..Default::default()
+        };
+        #[cfg(feature = "nanite")]
+        if let Some(stats) = self.engine.resources.get::<crate::render3d::Stats3D>() {
+            happened.pages_resident = stats.pages_resident;
+            happened.pages_missing = stats.pages_missing;
+            happened.triangles = stats.triangles;
+            happened.probe_faces = stats.light_probe_faces;
+            happened.card_ms = stats.gpu_ms.iter().map(|(_, ms)| ms).sum();
+        }
+        let words = self.frame_log.note(happened);
+        if slow > 0. {
+            frames.tell(&words);
         }
     }
     fn note_input(&mut self) {
@@ -4496,6 +4548,17 @@ mod pacing_tests {
         let s = d.snapshot();
         assert_eq!(s.frames, 1);
         assert_eq!(s.counters.unwrap().draw_calls, 8);
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    /// Each window moves its presenter a few times while it opens, and all of these copies lie on the stack at once. With a
+    /// presenter of 47 KB Hex needed more than the 1 MB of its main thread and ended right after its start.
+    #[test]
+    fn a_window_fits_on_the_stack_a_few_times() {
+        assert!(size_of::<super::Presenter>() < 12 << 10, "{}", size_of::<super::Presenter>());
+        assert!(size_of::<crate::secondary::SecondaryWindow>() < 28 << 10, "{}", size_of::<crate::secondary::SecondaryWindow>());
     }
 }
 

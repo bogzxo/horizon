@@ -64,7 +64,8 @@ fn two_glass_layers_composite_in_order() {
         let (red, green, blue) = (glass([0.9, 0.2, 0.1], 0.5), glass([0.1, 0.8, 0.2], 0.3), glass([0.2, 0.3, 0.9], 0.6));
         // From left to right on the screen: red alone, both, green alone. Blue is a third layer at the top, and a post hides
         // part of the green one. Every pane stands across the line of sight.
-        let shots = [[0, 1, 2], [2, 1, 0], [1, 2, 0]].map(|order| {
+        let shoot = |way: &str, order: [u32; 3]| {
+            crate::trial::set(way).unwrap();
             [2, 3].map(|layers| {
                 let (mut stage, cube) = stage(&rig, layers);
                 put(&mut stage, cube, [-9.0, -9.0, -3.2], [9.0, 9.0, -3.0], unlit(wall.into()));
@@ -79,7 +80,15 @@ fn two_glass_layers_composite_in_order() {
                 stage.settle(&rig);
                 stage.shoot(&rig)
             })
-        });
+        };
+        let shots = [[0, 1, 2], [2, 1, 0], [1, 2, 0]].map(|order| shoot("", order));
+        // With room for one pane the ones in front are worked out twice, from the same numbers.
+        let one_pane = shoot("one_pane=1", [0, 1, 2]);
+        crate::trial::set("").unwrap();
+        for (usual, other) in shots[0].iter().zip(&one_pane) {
+            let most = usual.hdr.iter().zip(&other.hdr).map(|(a, b)| (*a - *b).abs().max_element()).fold(0.0, f32::max);
+            assert!(most < 1.0e-3, "{}: one pane at a time is off by {most}", rig.name);
+        }
         let over = |panes: &[&GpuMaterial]| {
             panes.iter().rev().fold(wall, |light, material| {
                 let (through, own) = pane(material);

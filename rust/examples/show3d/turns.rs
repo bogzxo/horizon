@@ -47,6 +47,9 @@ pub fn middle(mut times: Vec<f32>) -> f32 {
 pub struct Turn {
     /// From the first call to the end of the work on the card, where the frame was waited for.
     pub frame: Option<f32>,
+    /// From one frame to the next, as in a game: the processor has begun the next while the card still draws. Where the frames were
+    /// drawn that way too.
+    pub in_a_row: Option<f32>,
     pub card: f32,
     pub processor: f32,
     pub steps: Vec<(&'static str, f32)>,
@@ -108,8 +111,10 @@ impl Table {
     fn new(what: &str, usual: &Turn) -> Self {
         let frame = usual.frame.map_or(String::new(), |ms| format!("frame {ms:.2}, "));
         let steps: Vec<_> = usual.steps.iter().filter(|(_, ms)| *ms >= LEAST).map(|(step, ms)| format!("{step} {ms:.2}")).collect();
-        let mut text = format!("SAVED {what}\nin ms: {frame}card {:.2}, processor {:.2}, {}\n", usual.card, usual.processor, steps.join(", "));
-        text += "| switch | frame | +- | card | +- | processor | +- | picture mean | most | % over 2 | steps |\n|---|---|---|---|---|---|---|---|---|---|---|\n";
+        let in_a_row = usual.in_a_row.map_or(String::new(), |ms| format!(", frame to frame {ms:.2}"));
+        let mut text = format!("SAVED {what}\nin ms: {frame}card {:.2}, processor {:.2}, {}{in_a_row}\n", usual.card, usual.processor, steps.join(", "));
+        // Scripts count the columns, so new ones go to the end.
+        text += "| switch | frame | +- | card | +- | processor | +- | picture mean | most | % over 2 | steps | frame to frame | +- |\n|---|---|---|---|---|---|---|---|---|---|---|---|---|\n";
         Self { text }
     }
 
@@ -119,7 +124,8 @@ impl Table {
             ((a + b) / 2.0 - of(tried), (a - b).abs())
         };
         let both = |(saved, unsure): (f32, f32)| format!("{saved:.2} | {unsure:.2}");
-        let frame = if tried.frame.is_some() { both(saved(&|turn| turn.frame.unwrap_or(f32::NAN))) } else { " | ".into() };
+        let timed = |of: &dyn Fn(&Turn) -> Option<f32>| if of(tried).is_some() { both(saved(&|turn| of(turn).unwrap_or(f32::NAN))) } else { " | ".into() };
+        let (frame, in_a_row) = (timed(&|turn| turn.frame), timed(&|turn| turn.in_a_row));
         let mut names: Vec<&str> = vec![];
         for (step, _) in around.into_iter().chain([tried]).flat_map(|turn| &turn.steps) {
             if !names.contains(step) {
@@ -129,12 +135,12 @@ impl Table {
         let steps = names.iter().map(|step| (step, saved(&|turn| turn.step(step))));
         let steps: Vec<_> = steps.filter(|(_, (ms, unsure))| ms.abs() >= LEAST && ms.abs() > *unsure).map(|(step, (ms, _))| format!("{step} {ms:.2}")).collect();
         let (card, processor) = (both(saved(&|turn| turn.card)), both(saved(&|turn| turn.processor)));
-        _ = writeln!(self.text, "| {name} | {frame} | {card} | {processor} | {} | {} |", Self::picture(off), steps.join(", "));
+        _ = writeln!(self.text, "| {name} | {frame} | {card} | {processor} | {} | {} | {in_a_row} |", Self::picture(off), steps.join(", "));
     }
 
     /// What the first setting itself differs by from the beginning to the end.
     fn end(&mut self, name: &str, off: Option<Apart>) {
-        _ = writeln!(self.text, "| {name} again | | | | | | | {} | |", Self::picture(off));
+        _ = writeln!(self.text, "| {name} again | | | | | | | {} | | | |", Self::picture(off));
     }
 
     fn picture(off: Option<Apart>) -> String {
@@ -157,12 +163,12 @@ mod tests {
             let ms = 10.0 + turn * 0.1 - if one.name == "usual" { 0.0 } else { 1.0 };
             let steps = vec![("shade", ms - 3.0), ("sky", 3.0)];
             let shown = vec![if one.name == "late" { 9 } else { 5 }; 8];
-            Ok((Turn { frame: None, card: ms, processor: 1.0, steps }, picture.then_some(shown)))
+            Ok((Turn { frame: None, in_a_row: Some(ms + 1.0), card: ms, processor: 1.0, steps }, picture.then_some(shown)))
         });
         let table = table.unwrap();
         let rows: Vec<_> = table.lines().skip(4).collect();
-        assert_eq!(rows[0], "| early |  |  | 1.00 | 0.20 | 0.00 | 0.00 | 0.000 | 0 | 0.000 | shade 1.00 |", "{table}");
-        assert_eq!(rows[1], "| late |  |  | 1.00 | 0.20 | 0.00 | 0.00 | 4.000 | 4 | 100.000 | shade 1.00 |");
+        assert_eq!(rows[0], "| early |  |  | 1.00 | 0.20 | 0.00 | 0.00 | 0.000 | 0 | 0.000 | shade 1.00 | 1.00 | 0.20 |", "{table}");
+        assert_eq!(rows[1], "| late |  |  | 1.00 | 0.20 | 0.00 | 0.00 | 4.000 | 4 | 100.000 | shade 1.00 | 1.00 | 0.20 |");
         assert!(rows[2].starts_with("| usual again |") && rows.len() == 3);
     }
 }

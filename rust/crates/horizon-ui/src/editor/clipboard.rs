@@ -66,12 +66,13 @@ impl CodeEditor {
                 self.doc.move_to(to, false);
             }
         } else {
-            self.doc.insert(text);
+            let deep = self.doc.as_deep_as_the_caret(text);
+            self.doc.insert(deep.as_deref().unwrap_or(text));
         }
         self.after_edit();
     }
 
-    fn after_edit(&mut self) {
+    pub(super) fn after_edit(&mut self) {
         self.sync_snippet_after_edit();
         self.reconcile_folds();
     }

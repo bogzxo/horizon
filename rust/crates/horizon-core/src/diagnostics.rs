@@ -425,6 +425,8 @@ pub struct FrameReport {
     pub wait_ms: f64,
     /// Begin to begin, 0 for the first frame.
     pub since_last_ms: f64,
+    /// End to end, 0 for the first frame. The picture before this one was the newest for so long.
+    pub interval_ms: f64,
     /// Time per [`FrameStage`], indexed by [`FrameStage::index`].
     pub stage_ms: [f64; FrameStage::COUNT],
     /// What the host said was allocated during the frame, if it said.
@@ -464,6 +466,10 @@ struct ProfilerState {
     slow_frames: u64,
     slow_logged_at: Option<Instant>,
     slow_suppressed: u64,
+    /// A moving average of [`FrameReport::interval_ms`].
+    usual_ms: f64,
+    /// What [`FrameProfiler::tell`] was given in this frame.
+    told: String,
 }
 
 /// Times the frame and its stages into real, cheap numbers, see the module documentation for the hooks. Safe to share:
@@ -478,6 +484,8 @@ pub struct FrameProfiler {
     frames: AtomicU64,
     slow_threshold_bits: AtomicU64,
     hook_count: AtomicUsize,
+    /// Frames follow each other without a pause, so one that comes late is worth a line.
+    steady: AtomicBool,
     render: Arc<LoopStatistics>,
     state: Mutex<ProfilerState>,
 }
@@ -486,6 +494,8 @@ impl FrameProfiler {
     /// Slow frames are logged at most this often, the rest are counted into the next line.
     pub const SLOW_LOG_INTERVAL: Duration = Duration::from_millis(250);
     const SMOOTHING: f64 = 0.05;
+    /// A frame that takes so many times as long as is usual comes late.
+    const LATE: f64 = 1.5;
 
     /// A profiler whose render loop is named `Render` and aims at `target_fps` (0 for none).
     pub fn new(target_fps: f64) -> Self {
@@ -504,6 +514,7 @@ impl FrameProfiler {
             frames: AtomicU64::new(0),
             slow_threshold_bits: AtomicU64::new(0f64.to_bits()),
             hook_count: AtomicUsize::new(0),
+            steady: AtomicBool::new(false),
             render,
             state: Mutex::new(ProfilerState {
                 hooks: Vec::new(),
@@ -512,6 +523,8 @@ impl FrameProfiler {
                 slow_frames: 0,
                 slow_logged_at: None,
                 slow_suppressed: 0,
+                usual_ms: 0.0,
+                told: String::new(),
             }),
         }
     }
@@ -552,6 +565,23 @@ impl FrameProfiler {
         } else {
             SlowRender::threshold_ms()
         }
+    }
+
+    /// Says whether the program draws all the time. Then a frame also counts as slow that spent its time waiting: one that
+    /// comes at least the threshold after the last one, and half as late again as is usual. A program that only draws when
+    /// something happens waits on purpose.
+    pub fn expect_steady(&self, on: bool) {
+        self.steady.store(on, Ordering::Relaxed);
+    }
+
+    /// Adds what happened in the frame that is open to its line in the log, if it turns out to be slow. Ask
+    /// [`slow_frame_ms`](Self::slow_frame_ms) first, it is 0 when nobody looks for slow frames.
+    pub fn tell(&self, what: &str) {
+        let mut state = locked(&self.state);
+        if !state.told.is_empty() {
+            state.told.push(' ');
+        }
+        state.told.push_str(what);
     }
 
     pub fn add_hook(&self, hook: Arc<dyn FrameHook>) {
@@ -662,6 +692,7 @@ impl FrameProfiler {
             cpu_ms: cpu_ns / 1e6,
             wait_ms: (gap_ns + present_ns) / 1e6,
             since_last_ms: since_ns / 1e6,
+            interval_ms: if last_end == 0 { 0.0 } else { (gap_ns + total_ns) / 1e6 },
             stage_ms,
             allocated_bytes,
         };
@@ -676,7 +707,7 @@ impl FrameProfiler {
         self.render.set_state(LoopState::Sleeping);
 
         let threshold = self.slow_frame_ms();
-        let slow = threshold > 0.0 && report.cpu_ms >= threshold;
+        let mut slow = threshold > 0.0 && report.cpu_ms >= threshold;
         let mut log_line = None;
         let hooks = {
             let mut state = locked(&self.state);
@@ -688,6 +719,17 @@ impl FrameProfiler {
                 };
             }
             state.last = Some(report);
+            let usual = state.usual_ms;
+            slow |= threshold > 0.0
+                && self.steady.load(Ordering::Relaxed)
+                && usual > 0.0
+                && report.interval_ms >= threshold.max(usual * Self::LATE);
+            state.usual_ms = if usual > 0.0 {
+                usual + (report.interval_ms - usual) * Self::SMOOTHING
+            } else {
+                report.interval_ms
+            };
+            let told = std::mem::take(&mut state.told);
             if slow {
                 state.slow_frames += 1;
                 let now = Instant::now();
@@ -695,7 +737,7 @@ impl FrameProfiler {
                     .slow_logged_at
                     .is_none_or(|at| now.saturating_duration_since(at) >= Self::SLOW_LOG_INTERVAL);
                 if due {
-                    log_line = Some(Self::slow_line(&report, state.slow_suppressed));
+                    log_line = Some(Self::slow_line(&report, usual, &told, state.slow_suppressed));
                     state.slow_logged_at = Some(now);
                     state.slow_suppressed = 0;
                 } else {
@@ -720,7 +762,7 @@ impl FrameProfiler {
         Some(report)
     }
 
-    fn slow_line(report: &FrameReport, suppressed: u64) -> String {
+    fn slow_line(report: &FrameReport, usual: f64, told: &str, suppressed: u64) -> String {
         let mut stages: Vec<(FrameStage, f64)> = FrameStage::ALL
             .iter()
             .filter(|s| **s != FrameStage::Present)
@@ -747,6 +789,17 @@ impl FrameProfiler {
             line.push(')');
         }
         line.push('.');
+        if report.interval_ms > 0.0 {
+            let _ = write!(
+                line,
+                " It came {:.1} ms after the last one, where {usual:.1} is usual, and waited for {:.1}.",
+                report.interval_ms, report.wait_ms
+            );
+        }
+        if !told.is_empty() {
+            line.push(' ');
+            line.push_str(told);
+        }
         if suppressed > 0 {
             let _ = write!(line, " {suppressed} more slow frames were not logged.");
         }

@@ -103,7 +103,7 @@ editor = ["dep:horizon-terminal", "horizon-terminal/hidl", "horizon-ui/terminal-
 effects = ["dep:horizon-tween", "dep:horizon-lighting", "horizon-tilemap?/lighting"]
 gamepad = ["horizon-input/hardware"]
 # The 3D renderer. Off by default in the library until the browser build is known. Hex and the player always have it.
-nanite = ["assets", "gameplay", "dep:horizon-render3d", "dep:horizon-physics3d", "dep:horizon-blockout3d", "dep:intel_tex_2", "dep:fast_image_resize", "dep:base64", "dep:flate2", "dep:twox-hash", "dep:bcdec_rs"]
+nanite = ["assets", "gameplay", "dep:horizon-render3d", "dep:horizon-physics3d", "dep:horizon-blockout3d", "dep:intel_tex_2", "dep:fast_image_resize", "dep:base64", "dep:flate2", "dep:twox-hash", "dep:bcdec_rs", "dep:thread-priority"]
 # Builds the window test of the 3D scene as a program, for macOS.
 window-test = ["nanite"]
 
@@ -177,6 +177,8 @@ objc2-app-kit = { version = "0.3", default-features = false, features = ["std", 
 windows = { version = "0.62.2", features = ["System_Power", "System_Diagnostics"] }
 # A published game has no console of its own. It takes the one it was started from, or a file.
 win32console = "0.1.5"
+# The threads of the cooker step back behind those that draw.
+thread-priority = { version = "3.1", optional = true }
 # Where the pointer is while files are dragged over a window.
 winsafe = { version = "0.0.29", features = ["user"] }
 

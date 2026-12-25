@@ -1,7 +1,7 @@
 //! Where the probes of a volume stand.
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3};
+use glam::{Mat3, Mat4, Vec3};
 
 use crate::LightProbeVolume;
 
@@ -9,6 +9,9 @@ use crate::LightProbeVolume;
 pub const MOST_VOLUMES: usize = 16;
 /// Probes of all volumes together. They take 33 MB.
 pub const MOST_PROBES: u32 = 32_768;
+
+/// Boxes in which a view is told that its light jumps, see [`Jumps`].
+const MOST_JUMPS: usize = 8;
 
 /// `ProbeVolume` in gi.wgsl.
 #[repr(C)]
@@ -40,8 +43,11 @@ pub struct GpuVolumes {
     pub goes_on: f32,
     /// The most lux that a place without light is thought to have, and how much that is known, from 0 to 1.
     pub most: [f32; 2],
-    pad: [f32; 2],
+    jumps: u32,
+    pad: u32,
     volumes: [GpuVolume; MOST_VOLUMES],
+    /// The low and the high corner of each.
+    jump_boxes: [[[f32; 4]; 2]; MOST_JUMPS],
 }
 
 impl GpuVolumes {
@@ -61,6 +67,52 @@ impl GpuVolumes {
                 pad: [0.0; 3],
             };
         }
+    }
+
+    /// Says where the light of this frame isn't that of the frames before.
+    pub fn tell(&mut self, jumps: &Jumps, camera: Vec3) {
+        self.jumps = jumps.0.len() as u32;
+        for (to, corners) in self.jump_boxes.iter_mut().zip(&jumps.0) {
+            *to = corners.map(|corner| (corner - camera).extend(0.0).into());
+        }
+    }
+}
+
+/// Boxes in the world around everything that is lit by probes whose word counts in another way from this frame on: something
+/// moved, and what they see of the places around them can't be trusted any more, or can be again. The light there changes in one
+/// frame, so nobody may go on with what was found before. Of many boxes those are joined that become least larger by it.
+#[derive(Clone, Default)]
+pub struct Jumps(pub Vec<[Vec3; 2]>);
+
+impl Jumps {
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    /// Around the places that a probe of this grid lights. They reach to the probes beside it, and as the light of a place is
+    /// looked up somewhat in front of it, a little further.
+    pub fn add(&mut self, grid: &Grid, index: u32) {
+        let reach = grid.step + 0.25 * grid.step.max_element();
+        let turn = Mat3::from_quat(grid.volume.rotation);
+        let half = turn.x_axis.abs() * reach.x + turn.y_axis.abs() * reach.y + turn.z_axis.abs() * reach.z;
+        let home = grid.home(index);
+        let new = [home - half, home + half];
+        let holds = |a: &[Vec3; 2], b: &[Vec3; 2]| a[0].cmple(b[0]).all() && a[1].cmpge(b[1]).all();
+        if self.0.iter().any(|known| holds(known, &new)) {
+            return;
+        }
+        self.0.retain(|known| !holds(&new, known));
+        self.0.push(new);
+        if self.0.len() <= MOST_JUMPS {
+            return;
+        }
+        let both = |a: usize, b: usize| [self.0[a][0].min(self.0[b][0]), self.0[a][1].max(self.0[b][1])];
+        let volume = |corners: [Vec3; 2]| (corners[1] - corners[0]).element_product();
+        let more = |a: usize, b: usize| volume(both(a, b)) - volume(self.0[a]) - volume(self.0[b]);
+        let pairs = (1..self.0.len()).flat_map(|b| (0..b).map(move |a| (a, b)));
+        let Some((a, b)) = pairs.min_by(|x, y| more(x.0, x.1).total_cmp(&more(y.0, y.1))) else { return };
+        self.0[a] = both(a, b);
+        self.0.swap_remove(b);
     }
 }
 
@@ -238,6 +290,27 @@ mod tests {
             way.sort();
             assert!(way.into_iter().eq(7..7 + grid.len()), "each of them once");
         }
+    }
+
+    #[test]
+    fn where_light_jumps_there_is_a_box() {
+        let grid = Grid::new(volume(Vec3::new(20.0, 6.0, 20.0), 1.0), 0);
+        let mut jumps = Jumps::default();
+        let held = |jumps: &Jumps, place: Vec3| jumps.0.iter().any(|[low, high]| place.cmpge(*low).all() && place.cmple(*high).all());
+        jumps.add(&grid, 500);
+        jumps.add(&grid, 500);
+        assert_eq!(jumps.0.len(), 1);
+        for beside in grid.near(500, 1) {
+            assert!(held(&jumps, grid.home(beside)), "{beside}");
+        }
+        assert!(grid.near(500, 3).any(|far| !held(&jumps, grid.home(far))));
+        // Two crowds far from each other.
+        let crowds: Vec<u32> = grid.near(0, 3).chain(grid.near(grid.len() - 1, 3)).collect();
+        jumps.clear();
+        crowds.iter().for_each(|index| jumps.add(&grid, *index));
+        assert!(jumps.0.len() <= MOST_JUMPS);
+        assert!(crowds.iter().all(|index| held(&jumps, grid.home(*index))));
+        assert!(!held(&jumps, grid.volume.position), "nothing between them has jumped");
     }
 
     #[test]

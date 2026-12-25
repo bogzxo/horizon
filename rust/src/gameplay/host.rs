@@ -216,16 +216,17 @@ struct Instance {
     id: u32,
     entity: EntityId,
     kind: Kind,
-    type_name: String,
+    type_name: Rc<str>,
     /// The behaviour object, or the component record.
     object: Value,
-    field: String,
+    field: Rc<str>,
     nodes: Option<Handle<Object>>,
     ready: bool,
     was_enabled: bool,
     /// Bit `Lifecycle as usize` for each hook its behaviour defines, none for a component record.
     hooks: u8,
-    authored: Vec<(String, Doc)>,
+    /// Shared with the history, as the names are.
+    authored: Rc<Vec<(String, Doc)>>,
 }
 
 impl Instance {
@@ -421,9 +422,13 @@ fn fetch_all<T>(values: &[T]) {
         fetch(values.as_ptr().cast::<u8>().wrapping_add(at));
     }
 }
-/// The views by the slot of their entity, which finds one without hashing.
+
+/// The views by the slot of their entity, which finds one without hashing. Behind them is the copy of each that the
+/// history has, as long as the view is as it was then.
 #[derive(Clone, Default)]
-struct Views(Vec<Option<(EntityId, View)>>);
+struct Views(Vec<Option<(EntityId, View)>>, Vec<KeptView>);
+
+type KeptView = Option<Rc<(EntityId, View)>>;
 
 impl Views {
     fn get(&self, id: &EntityId) -> Option<&View> {
@@ -450,6 +455,7 @@ impl Views {
     }
 
     fn get_mut(&mut self, id: &EntityId) -> Option<&mut View> {
+        self.is_new(id.index());
         match self.0.get_mut(id.index()) {
             Some(Some((owner, view))) if owner == id => Some(view),
             _ => None,
@@ -466,16 +472,50 @@ impl Views {
         if self.0.len() <= id.index() {
             self.0.resize_with(id.index() + 1, || None);
         }
+        self.is_new(id.index());
         self.0[id.index()] = Some((id, view));
+    }
+
+    /// Notes that the view in this slot may become another one than the history has. Without a history that is one
+    /// comparison.
+    fn is_new(&mut self, slot: usize) {
+        if let Some(kept) = self.1.get_mut(slot) {
+            *kept = None;
+        }
+    }
+
+    fn all_mut(&mut self) -> impl Iterator<Item = &mut View> {
+        self.1.clear();
+        self.0.iter_mut().flatten().map(|(_, view)| view)
+    }
+
+    /// The views as they are now. Only those that somebody may have written to since the last call are copied.
+    fn keep(&mut self) -> Vec<KeptView> {
+        self.1.resize(self.0.len(), None);
+        for (view, kept) in self.0.iter().zip(&mut self.1) {
+            if kept.is_none() {
+                *kept = view.clone().map(Rc::new);
+            }
+        }
+        self.1.clone()
+    }
+
+    fn from_kept(kept: &[KeptView]) -> Self {
+        Self(kept.iter().map(|view| view.as_deref().cloned()).collect(), kept.to_vec())
     }
 
     /// Takes out the views of entities that are gone.
     fn take_gone(&mut self, world: &World) -> Vec<(EntityId, View)> {
-        self.0
-            .iter_mut()
-            .filter(|slot| slot.as_ref().is_some_and(|(id, _)| !world.contains(*id)))
-            .filter_map(Option::take)
-            .collect()
+        let Self(views, kept) = self;
+        let is_gone = |slot: &Option<(EntityId, View)>| slot.as_ref().is_some_and(|(id, _)| !world.contains(*id));
+        let gone = views.iter_mut().enumerate().filter(|(_, slot)| is_gone(slot));
+        gone.filter_map(|(at, slot)| {
+            if let Some(kept) = kept.get_mut(at) {
+                *kept = None;
+            }
+            slot.take()
+        })
+        .collect()
     }
 }
 
@@ -508,7 +548,29 @@ pub(crate) struct State {
     bodies: Vec<EntityId>,
 }
 
+/// A [`State`] in the history. The views in it are shared from tick to tick, there are more of them than of all else.
+#[derive(Clone)]
+pub(crate) struct KeptState {
+    views: Vec<KeptView>,
+    /// Without views.
+    rest: State,
+}
+
+impl KeptState {
+    pub fn state(&self) -> State {
+        State { views: Views::from_kept(&self.views), ..self.rest.clone() }
+    }
+}
+
 impl State {
+    fn keep(&mut self) -> KeptState {
+        let kept = self.views.keep();
+        let views = std::mem::take(&mut self.views);
+        let rest = self.clone();
+        self.views = views;
+        KeptState { views: kept, rest }
+    }
+
     /// Where the instance `id` is. Ids only grow and instances are added at the end, so the list
     /// is sorted by them.
     fn instance_index(&self, id: u32) -> Option<usize> {
@@ -1842,7 +1904,7 @@ impl GameplayHost {
         ScriptFault {
             tick,
             entity: instance.map(|i| i.entity),
-            type_name: instance.map_or_else(|| "host".into(), |i| i.type_name.clone()),
+            type_name: instance.map_or_else(|| "host".into(), |i| i.type_name.to_string()),
             hook,
             path,
             line,
@@ -3103,7 +3165,7 @@ impl GameplayHost {
         let Some(index) = self.state.instance_index(id) else { return };
         let Value::Object(object) = self.state.instances[index].object else { return };
         for (name, value) in fields {
-            let authored = &mut self.state.instances[index].authored;
+            let authored = Rc::make_mut(&mut self.state.instances[index].authored);
             match authored.iter_mut().find(|(known, _)| known == name) {
                 Some((_, old)) => old.clone_from(value),
                 None => authored.push((name.clone(), value.clone())),
@@ -3117,7 +3179,7 @@ impl GameplayHost {
     }
 
     fn give_field(&mut self, index: usize, object: Handle<Object>, name: &str, value: &Doc) -> Result<(), String> {
-        let type_name = &self.state.instances[index].type_name;
+        let type_name = &*self.state.instances[index].type_name;
         let of_behaviour = self.catalog.behaviours.iter().find(|b| b.name == *type_name).and_then(|behaviour| {
             let mut parameters = behaviour.def.parameters.iter();
             Some(parameters.find(|parameter| parameter.name == name)?.ty.clone())
@@ -3384,14 +3446,14 @@ impl GameplayHost {
                 id,
                 entity,
                 kind: Kind::Behaviour,
-                type_name: type_name.to_owned(),
+                type_name: type_name.into(),
                 object: Value::Null,
-                field: field.to_owned(),
+                field: field.into(),
                 nodes: Some(world_object.1),
                 ready: false,
                 was_enabled: true,
                 hooks: self.hooks_of(type_name),
-                authored: authored.to_vec(),
+                authored: Rc::new(authored.to_vec()),
             };
             return Ok((instance, behaviour.constructor, params));
         }
@@ -3416,14 +3478,14 @@ impl GameplayHost {
                 id,
                 entity,
                 kind: Kind::Component,
-                type_name: type_name.to_owned(),
+                type_name: type_name.into(),
                 object: Value::Null,
-                field: field.to_owned(),
+                field: field.into(),
                 nodes: None,
                 ready: true,
                 was_enabled: true,
                 hooks: self.hooks_of(type_name),
-                authored: authored.to_vec(),
+                authored: Rc::new(authored.to_vec()),
             };
             return Ok((instance, make, vec![arg]));
         }
@@ -3462,7 +3524,7 @@ impl GameplayHost {
 
     /// Looks the hooks up again, for instances that lived under other sources than the current.
     fn refresh_hooks(&mut self) {
-        let mut known: HashMap<String, u8> = HashMap::new();
+        let mut known: HashMap<Rc<str>, u8> = HashMap::new();
         for index in 0..self.state.instances.len() {
             let name = &self.state.instances[index].type_name;
             let hooks = known.get(name).copied().unwrap_or_else(|| {
@@ -4251,13 +4313,14 @@ impl GameplayHost {
         input: &TickInput,
     ) -> Result<RingEntry, GameplayError> {
         self.between_ticks()?;
-        let room = std::mem::take(&mut self.ring.room);
+        let mut room = std::mem::take(&mut self.ring.room);
+        let before = self.ring.entries().next_back();
         let snapshot = world
-            .snapshot_in(self.codecs(), room)
-            .map_err(|e| GameplayError::Snapshot(e.to_string()))?;
+            .keep(self.codecs(), &mut room, before.map(|entry| &entry.world))
+            .map_err(|e| GameplayError::Snapshot(e.to_string()));
         let checkpoint = self.vm.checkpoint()?;
         let lines = self.vm.line_execution_counts();
-        let poses = world
+        let poses: Vec<_> = world
             .iter()
             .filter_map(|(id, _)| {
                 let transform = world.transform(id)?;
@@ -4265,11 +4328,13 @@ impl GameplayHost {
                 Some((id, transform.position, transform.rotation, space))
             })
             .collect();
+        let poses = super::ring::in_pieces(&poses, before.map(|entry| &*entry.poses));
+        self.ring.room = room;
         Ok(RingEntry {
             tick: self.state.tick,
-            world: snapshot,
+            world: snapshot?,
             vm: checkpoint,
-            state: self.state.clone(),
+            state: self.state.keep(),
             input: input.clone(),
             hits: world
                 .query::<ScriptBinding>()
@@ -4290,15 +4355,11 @@ impl GameplayHost {
         &mut self.ring
     }
 
-    pub(crate) fn state_clone(&self) -> State {
-        self.state.clone()
-    }
-
     pub(crate) fn restore_entry(&mut self, world: &mut World, entry: &RingEntry) -> Result<(), GameplayError> {
         self.give_up_tick();
         self.vm.abandon();
         world
-            .restore(&entry.world, self.codecs())
+            .go_back(&entry.world, self.codecs())
             .map_err(|e| GameplayError::Snapshot(e.to_string()))?;
         for (instance, hits) in &entry.hits {
             let mut bindings = world.query::<ScriptBinding>();
@@ -4314,7 +4375,7 @@ impl GameplayHost {
         }
         let program = self.vm.shared_program().clone();
         self.vm.restore(&entry.vm)?;
-        self.state = entry.state.clone();
+        self.state = entry.state.state();
         self.touched.forget();
         self.changes = Changes::default();
         self.names = Names::default();
@@ -4407,7 +4468,7 @@ impl GameplayHost {
             .instances
             .iter()
             .filter(move |i| i.entity == entity && i.kind == Kind::Behaviour)
-            .map(|i| i.type_name.as_str())
+            .map(|i| &*i.type_name)
     }
 
     /// The behaviour types on `entity` that have `hook`.
@@ -4420,7 +4481,7 @@ impl GameplayHost {
             .instances
             .iter()
             .filter(move |i| i.entity == entity && i.kind == Kind::Behaviour && i.has(hook))
-            .map(|i| i.type_name.as_str())
+            .map(|i| &*i.type_name)
     }
 
     /// The names from the root of the scene to `entity`, joined by `/`, for an entity the scene had before
@@ -4550,7 +4611,7 @@ impl GameplayHost {
         let asks: HashSet<&str> = asks.map(|b| b.name.as_str()).collect();
         for (index, instance) in self.state.instances.iter().enumerate() {
             let Value::Object(object) = instance.object else { continue };
-            if !asks.contains(instance.type_name.as_str()) {
+            if !asks.contains(&*instance.type_name) {
                 continue;
             }
             let heap = self.vm.heap();
@@ -4598,7 +4659,7 @@ impl GameplayHost {
             self.output.push('\n');
         }
         step.next("behaviours");
-        let mut news: HashMap<(Kind, String), Rc<News>> = HashMap::new();
+        let mut news: HashMap<(Kind, Rc<str>), Rc<News>> = HashMap::new();
         for index in 0..self.state.instances.len() {
             let Instance { kind, type_name, .. } = &self.state.instances[index];
             let of = (*kind, type_name.clone());
@@ -4761,7 +4822,7 @@ impl GameplayHost {
         had: &[(String, Option<String>)],
         has: &[(String, Option<String>)],
     ) -> Result<Value, ScriptFault> {
-        let (entity, id, name) = (instance.entity, instance.id, &instance.type_name);
+        let (entity, id, name) = (instance.entity, instance.id, &*instance.type_name);
         let (_, mut make, mut given) =
             self.prepare_instance(world, entity, id, name, &instance.field, &instance.authored)?;
         let constructor = make;

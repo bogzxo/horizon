@@ -133,6 +133,7 @@ pub(super) struct TileLighting {
     pub silhouette: bool,
     pub overrides: (Option<bool>, Option<f32>, Option<f32>),
     pub geometry: Option<Arc<Image>>,
+    #[serde(with = "horizon_core::shelf::shared")]
     shape: Arc<Shape>,
 }
 #[derive(Default)]

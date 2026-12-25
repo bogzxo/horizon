@@ -238,9 +238,12 @@ pub struct Passes {
     pub grass: grass::Grass,
     pub particles: particles::Particles,
     pub debug: debug::Debug,
-    /// Of the shaders of light, post, light probes and reflections, for `renew`.
-    prints: [u64; 4],
+    /// Of the shaders of [`RENEWED`], for `renew`.
+    prints: [u64; RENEWED.len()],
 }
+/// The passes that take new shaders while the program runs, in the order in which [`Passes::renew`] knows them.
+const RENEWED: [&[crate::pass::PassDesc]; 6] =
+    [light::PASSES, post::PASSES, gi::PASSES, probe::PASSES, glass::PASSES, material::PASSES];
 
 impl Passes {
     pub fn new(gpu: &Gpu) -> Self {
@@ -265,7 +268,7 @@ impl Passes {
             grass: grass::Grass::new(gpu),
             particles: particles::Particles::new(gpu),
             debug: debug::Debug::new(gpu),
-            prints: [light::PASSES, post::PASSES, gi::PASSES, probe::PASSES].map(crate::trial::print),
+            prints: RENEWED.map(crate::trial::print),
         }
     }
 
@@ -312,7 +315,7 @@ impl Passes {
     /// Makes the passes again whose shaders are others than they were, see [`trial`](crate::trial). The other passes take new
     /// shaders only when the program starts.
     pub(crate) fn renew(&mut self, gpu: &Gpu) {
-        let now = [light::PASSES, post::PASSES, gi::PASSES, probe::PASSES].map(crate::trial::print);
+        let now = RENEWED.map(crate::trial::print);
         let was = std::mem::replace(&mut self.prints, now);
         if now[0] != was[0] {
             self.light = light::Light::new(gpu);
@@ -325,6 +328,12 @@ impl Passes {
         }
         if now[3] != was[3] {
             self.probe.renew();
+        }
+        if now[4] != was[4] {
+            self.glass.renew();
+        }
+        if now[5] != was[5] {
+            self.material.renew(gpu);
         }
     }
 

@@ -188,6 +188,7 @@ impl CodeEditor {
                 match_case: true,
                 regex: true,
                 whole_word: false,
+                ..Default::default()
             };
             let matches = self.doc.find_all(query, options);
             let mut ranges = matches.into_iter().filter_map(|m| {
@@ -211,6 +212,7 @@ impl CodeEditor {
                         regex: true,
                         match_case: true,
                         whole_word: false,
+                        ..Default::default()
                     },
                 );
             }
@@ -521,7 +523,7 @@ impl CodeEditor {
                     }
                 }
                 '%' => {
-                    if let Some((a, b)) = compute_bracket_pair(&self.doc, |l| self.line_spans(l)) {
+                    if let Some((a, b)) = compute_bracket_pair(&self.doc, |l| self.line_spans(l), usize::MAX) {
                         target = if pos == a { b } else { a };
                     }
                 }

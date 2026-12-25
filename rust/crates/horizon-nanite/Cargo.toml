@@ -29,5 +29,6 @@ earcut = "0.4.12"
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
 parry3d = { version = "=0.31.1", features = ["enhanced-determinism"] }
 
-[lints]
-workspace = true
+# `forbid` in the workspace. src/stack.rs is the exception, and a test there sees to it that it stays the only one.
+[lints.rust]
+unsafe_code = "deny"

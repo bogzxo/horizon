@@ -6,6 +6,11 @@ use regex::RegexBuilder;
 use std::cmp::Ordering;
 use unicode_segmentation::UnicodeSegmentation;
 
+mod lines;
+mod typing;
+pub use lines::LetterCase;
+pub use typing::{PairRules, keep_case};
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TextPosition {
     pub line: usize,
@@ -34,6 +39,8 @@ pub struct FindOptions {
     pub match_case: bool,
     pub whole_word: bool,
     pub regex: bool,
+    /// What is put in is written in capitals, small letters or with a capital first like what it replaces.
+    pub keep_case: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,6 +177,21 @@ impl Clone for Identity {
     }
 }
 
+/// One state of the text of one document, see [`TextDocument::stamp`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextStamp {
+    document: u64,
+    version: u64,
+    lines: usize,
+}
+
+impl TextStamp {
+    /// How many lines the text had.
+    pub fn line_count(self) -> usize {
+        self.lines
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct TextDocument {
     identity: Identity,
@@ -190,6 +212,7 @@ pub struct TextDocument {
     line_comment: String,
     block_comment: (String, String),
     close_pairs: bool,
+    pair_rules: PairRules,
     line_ending: LineEnding,
     find_error: Option<String>,
     folds: Vec<FoldRange>,
@@ -401,6 +424,7 @@ impl TextDocument {
             line_comment: "//".to_owned(),
             block_comment: ("/*".to_owned(), "*/".to_owned()),
             close_pairs: true,
+            pair_rules: PairRules::default(),
             line_ending: LineEnding::Lf,
             find_error: None,
             folds: Vec::new(),
@@ -891,6 +915,23 @@ impl TextDocument {
             old_end_line: last(line_count)?,
             new_end_line: last(self.lines.len())?,
         })
+    }
+    /// What this text is now, to ask later what changed since.
+    pub fn stamp(&self) -> TextStamp {
+        TextStamp { document: self.identity.0, version: self.version, lines: self.lines.len() }
+    }
+    /// The first line that changed since `stamp`, how many lines there were in its place, and those that are there
+    /// now. `None` for the stamp of another document, and when the record doesn't go back that far.
+    pub fn lines_since(&self, stamp: TextStamp) -> Option<(usize, usize, &[String])> {
+        if stamp.document != self.identity.0 {
+            return None;
+        }
+        if stamp.version == self.version {
+            return Some((0, 0, &[]));
+        }
+        let edit = self.lines_changed_since(stamp.version, stamp.lines)?;
+        let now = self.lines.get(edit.start_line..=edit.new_end_line)?;
+        Some((edit.start_line, edit.old_end_line - edit.start_line + 1, now))
     }
     /// Makes this text the one of `other`, of which it was a copy at `version`. Carets, selections and folds stay
     /// with the text they were at. Nothing is kept to undo it. `other` has the history.
@@ -1764,7 +1805,7 @@ impl TextDocument {
         // step over closing pair
         if self.close_pairs && !self.has_selection() {
             if let Some(nc) = next {
-                if (character == ')' || character == ']' || character == '}' || character == '"')
+                if (matches!(character, ')' | ']' | '}') || self.is_quote(character))
                     && nc == character
                 {
                     self.move_to(self.step(self.caret, 1), false);
@@ -1775,28 +1816,35 @@ impl TextDocument {
         }
         // auto-close pairs
         if self.close_pairs {
-            if let Some(closing) = pair_for(character) {
-                let next_is_word = next.map(is_word_char).unwrap_or(false);
-                let quote_before_word = character == '"' && self.inside_word_before();
-                if (self.has_selection() || next.is_none() || !next_is_word) && !quote_before_word {
+            let wraps = self.has_selection();
+            let quoted = self.is_quote(character);
+            let closing = match wraps {
+                true => self.wraps_with(character),
+                false if quoted => Some(character),
+                false => pair_for(character),
+            };
+            if let Some(closing) = closing {
+                let count = match self.quote_typed(character) {
+                    _ if wraps || !quoted => 1,
+                    typing::Quote::Closed(count) => count,
+                    typing::Quote::Alone => 0,
+                };
+                if wraps || count > 0 && !next.is_some_and(is_word_char) {
                     self.record(EditKind::Other);
-                    if self.has_selection()
-                        && self.selection_start().line == self.selection_end().line
-                    {
+                    if wraps {
                         let start = self.selection_start();
                         let end = self.selection_end();
                         let _ = self.insert_char_raw(end, closing);
                         let _ = self.insert_char_raw(start, character);
                         let inner_start =
                             TextPosition::new(start.line, start.column + character.len_utf8());
-                        let inner_end =
-                            TextPosition::new(end.line, end.column + character.len_utf8());
+                        // Only the line of the first sign got longer.
+                        let longer = if start.line == end.line { character.len_utf8() } else { 0 };
+                        let inner_end = TextPosition::new(end.line, end.column + longer);
                         self.select(inner_start, inner_end);
                     } else {
-                        self.delete_selection_raw();
-                        let mut pair = String::new();
-                        pair.push(character);
-                        pair.push(closing);
+                        let mut pair = String::from(character);
+                        pair.extend(std::iter::repeat_n(closing, count));
                         let _ = self.insert_raw(self.caret, &pair);
                         self.caret = TextPosition::new(
                             self.caret.line,
@@ -1825,16 +1873,6 @@ impl TextDocument {
             self.outdent_current_line_for_close();
         }
         self.touch();
-    }
-    fn inside_word_before(&self) -> bool {
-        if self.caret.column == 0 {
-            return false;
-        }
-        self.lines[self.caret.line][..self.caret.column]
-            .chars()
-            .last()
-            .map(is_word_char)
-            .unwrap_or(false)
     }
     fn outdent_current_line_for_close(&mut self) {
         let line_idx = self.caret.line;
@@ -1939,7 +1977,8 @@ impl TextDocument {
             if column > 0 && column < line.len() {
                 let prev_ch = line[..column].chars().last().unwrap();
                 let next_ch = line[column..].chars().next().unwrap();
-                if let Some(closing) = pair_for(prev_ch) {
+                let closing = if self.is_quote(prev_ch) { Some(prev_ch) } else { pair_for(prev_ch) };
+                if let Some(closing) = closing {
                     let prev_start = column - prev_ch.len_utf8();
                     let next_end = column + next_ch.len_utf8();
                     if closing == next_ch {
@@ -3106,6 +3145,7 @@ impl TextDocument {
                 } else {
                     with.to_owned()
                 };
+                let text = if options.keep_case { keep_case(m.as_str(), &text) } else { text };
                 edits.push(TextEdit { start, end, text });
             }
         }
@@ -3138,13 +3178,14 @@ impl TextDocument {
                             || Self::is_whole_word_match(line, m.start(), m.end()))
                 })
                 .map(|caps| {
-                    if options.regex {
+                    let text = if options.regex {
                         let mut dst = String::new();
                         caps.expand(with, &mut dst);
                         dst
                     } else {
                         with.to_owned()
-                    }
+                    };
+                    if options.keep_case { keep_case(&caps[0], &text) } else { text }
                 });
             if let Some(replacement) = matched {
                 self.record(EditKind::Other);
@@ -4108,6 +4149,7 @@ mod tests {
                 match_case: true,
                 whole_word: false,
                 regex: false,
+                ..Default::default()
             },
         );
         assert_eq!(
@@ -4132,6 +4174,7 @@ mod tests {
                 match_case: false,
                 whole_word: true,
                 regex: false,
+                ..Default::default()
             },
         );
         assert_eq!(found.len(), 3);
@@ -4147,6 +4190,7 @@ mod tests {
                 match_case: false,
                 whole_word: false,
                 regex: true,
+                ..Default::default()
             },
         );
         assert!(found.contains(&TextMatch {
@@ -4161,6 +4205,7 @@ mod tests {
                 match_case: false,
                 whole_word: false,
                 regex: true,
+                ..Default::default()
             },
         );
         assert!(found.is_empty());
@@ -4174,6 +4219,7 @@ mod tests {
             match_case: false,
             whole_word: false,
             regex: true,
+            ..Default::default()
         };
         assert!(!d.replace_next(r"hit: (\d)", "damage: $1", options));
         assert_eq!(d.selected_text(), "hit: 1");
@@ -4363,6 +4409,7 @@ mod tests {
                 match_case: false,
                 whole_word: false,
                 regex: false,
+                ..Default::default()
             },
         );
         assert_eq!(m.len(), 3);
@@ -4372,6 +4419,7 @@ mod tests {
                 match_case: true,
                 whole_word: false,
                 regex: false,
+                ..Default::default()
             },
         );
         assert_eq!(m.len(), 1);
@@ -4382,6 +4430,7 @@ mod tests {
                 match_case: true,
                 whole_word: false,
                 regex: false,
+                ..Default::default()
             },
         );
         assert_eq!(replaced, 1);

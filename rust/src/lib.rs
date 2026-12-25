@@ -94,6 +94,8 @@ pub mod components2d;
 pub mod components3d;
 pub mod desktop;
 mod engine;
+mod even;
+mod frame_log;
 pub mod graphics_menu;
 pub mod inspect2d;
 mod keys;

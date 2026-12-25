@@ -1803,6 +1803,15 @@ fn parse_status_segments(text: &str) -> Vec<StatusSegment<'_>> {
     out
 }
 
+/// The width of a piece of a status text with the spaces at its end, which `measure` leaves out. An icon stands
+/// behind them.
+fn status_piece_width(font: &Font, text: &str, px: f32) -> f32 {
+    let words = text.trim_end_matches(' ');
+    let spaces = (text.len() - words.len()) as f32;
+    let space = font.measure("a a", px).x - font.measure("aa", px).x;
+    font.measure(words, px).x + spaces * space
+}
+
 fn measure_status_text(font: &Font, text: &str, px: f32) -> f32 {
     if !text.contains("$(") {
         return font.measure(text, px).x;
@@ -1811,7 +1820,7 @@ fn measure_status_text(font: &Font, text: &str, px: f32) -> f32 {
     let mut width = 0.0;
     for seg in parse_status_segments(text) {
         match seg {
-            StatusSegment::Text(s) => width += font.measure(s, px).x,
+            StatusSegment::Text(s) => width += status_piece_width(font, s, px),
             StatusSegment::Icon(_) => width += icon_side,
         }
     }
@@ -1844,7 +1853,7 @@ fn paint_status_text(
     let total_w: f32 = segments
         .iter()
         .map(|seg| match seg {
-            StatusSegment::Text(s) => font.measure(s, px).x,
+            StatusSegment::Text(s) => status_piece_width(font, s, px),
             StatusSegment::Icon(_) => icon_side,
         })
         .sum();
@@ -1856,9 +1865,8 @@ fn paint_status_text(
         for seg in segments {
             match seg {
                 StatusSegment::Text(s) => {
-                    let w = font.measure(s, px).x;
                     let _ = c.text(font, s, Vec2::new(x, text_y), px, color);
-                    x += w;
+                    x += status_piece_width(font, s, px);
                 }
                 StatusSegment::Icon(ch) => {
                     let icon_rect = Rect::new(x.round(), icon_y.round(), icon_side, icon_side);

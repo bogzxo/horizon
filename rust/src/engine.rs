@@ -428,6 +428,8 @@ pub enum ThermalLevel {
 pub struct AllocationCounts {
     pub count: u64,
     pub bytes: u64,
+    /// The bytes that are in use afterwards and weren't before. Negative if more was given back.
+    pub kept: i64,
 }
 
 /// Runs the closure once. Returns None without native `allocation-counts` support.
@@ -442,6 +444,7 @@ pub fn measure_thread_allocations(draw: impl FnOnce()) -> Option<AllocationCount
         Some(AllocationCounts {
             count: stats.count_total,
             bytes: stats.bytes_total,
+            kept: stats.bytes_current,
         })
     }
     #[cfg(not(all(feature = "allocation-counts", not(target_arch = "wasm32"))))]
@@ -1249,6 +1252,9 @@ pub struct GameEngine {
     pub time_scale: f32,
     pub total_time: f64,
     pub runtime: f64,
+    /// When the log heard last what the decoded sounds take, and how many bytes that were.
+    #[cfg(all(feature = "assets", feature = "audio"))]
+    sounds_told: (f64, usize),
     viewport: Rect,
     /// Physical pixels for one unit of the viewport: the display's scale times
     /// `interface_scale`.
@@ -1259,6 +1265,12 @@ pub struct GameEngine {
     frame: Frame,
     inactive: InputState,
     physics: FixedStepAccumulator,
+    /// Seconds between two pictures of the display, while it holds the game back and pictures shall follow it.
+    pub(crate) refresh: Option<f64>,
+    even: crate::even::EvenPicture,
+    /// Seconds that the last picture shows the world later than the game is, and the steps of the physics before it.
+    pub(crate) last_later: f64,
+    pub(crate) last_steps: usize,
     pub(crate) capture: Schedule,
     pub(crate) loops: Option<LoopLog>,
     /// Frame stage timings and the stats the hosts and services supply, for the
@@ -1333,6 +1345,8 @@ impl GameEngine {
             time_scale: 1.,
             total_time: 0.,
             runtime: 0.,
+            #[cfg(all(feature = "assets", feature = "audio"))]
+            sounds_told: (0., 0),
             viewport: Rect::new(0., 0., w as f32, h as f32),
             scale_factor: 1.,
             interface_scale: 1.,
@@ -1343,6 +1357,10 @@ impl GameEngine {
             },
             inactive,
             physics,
+            refresh: None,
+            even: Default::default(),
+            last_later: 0.,
+            last_steps: 0,
             capture: Schedule::new(CaptureOptions::default()),
             loops: None,
             diagnostics,
@@ -1465,6 +1483,9 @@ impl GameEngine {
     pub fn with_capture(mut self, options: CaptureOptions) -> Self {
         if let Some(vsync) = options.vsync {
             self.config.window.vsync = vsync;
+        }
+        if let Some(size) = options.window_size {
+            self.config.window.size = size;
         }
         self.loops = options.log_loops_every.map(LoopLog::new);
         self.capture = Schedule::new(options);
@@ -2047,6 +2068,30 @@ impl GameEngine {
             self.scenes.commands.request_frames(1);
         }
     }
+    /// With `HORIZON_LOG_MEMORY` the log says what the decoded sounds take, whenever that is another number. A minute is 10 to
+    /// 12 MB, however small its file is.
+    #[cfg(all(feature = "assets", feature = "audio"))]
+    fn tell_sounds(&mut self) {
+        static WANTED: std::sync::LazyLock<bool> =
+            std::sync::LazyLock::new(|| std::env::var("HORIZON_LOG_MEMORY").is_ok_and(|value| !value.is_empty() && value != "0"));
+        if !*WANTED || self.runtime < self.sounds_told.0 + 1.0 {
+            return;
+        }
+        let of_2d = self.resources.get::<crate::assets2d::Assets2D>().map(|assets| assets.decoded_sounds()).unwrap_or_default();
+        let sounds = of_2d.iter().map(|sound| &**sound);
+        #[cfg(feature = "nanite")]
+        let sounds = sounds.chain(self.scenes.layers.iter().chain(self.scenes.persistent.values()).flat_map(|layer| layer.sounds3d.decoded()));
+        let mut sizes: Vec<(usize, &str)> = sounds.map(|sound| (size_of_val(sound.samples()), sound.name())).collect();
+        sizes.sort_unstable_by(|a, b| b.cmp(a));
+        let all: usize = sizes.iter().map(|(bytes, _)| bytes).sum();
+        let is_other = all != self.sounds_told.1;
+        self.sounds_told = (self.runtime, all);
+        if let Some((most, name)) = sizes.first().filter(|_| is_other) {
+            let mb = |bytes: usize| bytes as f64 / 1e6;
+            crate::core::log_info!("[Memory] {} decoded sounds take {:.1} MB, the largest is {name} with {:.1} MB.", sizes.len(), mb(all), mb(*most));
+        }
+    }
+
     /// Timers, coroutines and tweens ride on the simulation clock: they stand still
     /// while paused and follow the time scale.
     #[cfg(feature = "effects")]
@@ -2126,6 +2171,8 @@ impl GameEngine {
             self.scenes.paused = paused;
         }
         crate::sound::sync_scene_audio(self);
+        #[cfg(all(feature = "assets", feature = "audio"))]
+        self.tell_sounds();
         let single = std::mem::take(&mut self.scenes.single_step);
         #[cfg(feature = "nanite")]
         let waits = !single && self.waits_for_3d(elapsed);
@@ -2141,6 +2188,10 @@ impl GameEngine {
             if delta.is_finite() { delta } else { 0. }
         };
         self.total_time += scaled as f64;
+        // A film counts every frame as the same time already, and a frame that was too long for the game is no even one.
+        let refresh = self.refresh.filter(|_| dt == elapsed && self.capture.options().frame_time.is_none());
+        self.last_later = self.even.next(elapsed as f64, refresh) * self.time_scale.max(0.) as f64;
+        self.last_steps = 0;
         let updating = stages.stage(FrameStage::Update);
         if !paused || single {
             #[cfg(feature = "effects")]
@@ -2162,6 +2213,7 @@ impl GameEngine {
             } else {
                 self.physics.advance(scaled as f64)
             };
+            self.last_steps = steps;
             let step = self.physics.step_seconds() as f32;
             // A catch-up tick must not replay a click or a text edit.
             let steady = (steps > 1).then(|| {
@@ -2234,7 +2286,7 @@ impl GameEngine {
         frame.interpolation = if paused || single {
             1.
         } else {
-            self.physics.alpha()
+            self.physics.alpha_at(self.last_later)
         };
         frame.dt = dt;
         frame.time = self.runtime;

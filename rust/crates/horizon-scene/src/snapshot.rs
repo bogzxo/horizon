@@ -19,6 +19,7 @@ use glam::{Quat, Vec2, Vec3};
 use horizon_core::Origin;
 
 use crate::{Binding, Component, ComponentId, Entity, EntityId, Resources, Slot, Transform2D, Transform3D, TransformSample, World};
+use crate::history::{ENTITIES, Parts};
 use crate::transform3d::{Pose, Pose3D};
 
 const MAGIC: &[u8; 8] = b"HZWSNAP1";
@@ -349,15 +350,15 @@ impl World {
     /// or resource without a registered codec. Does not mutate the world or invoke lifecycle
     /// callbacks.
     pub fn snapshot(&self, codecs: &SnapshotCodecs) -> Result<WorldSnapshot, SnapshotError> {
-        self.snapshot_in(codecs, Vec::new())
+        let mut writer = Writer { out: Vec::new(), parts: None };
+        self.write(codecs, &mut writer)?;
+        Ok(WorldSnapshot { bytes: writer.out })
     }
 
-    /// Like [`snapshot`](Self::snapshot), in the memory of one that isn't needed any more. New memory for a big
-    /// snapshot takes longer to get than the snapshot to write.
-    pub fn snapshot_in(&self, codecs: &SnapshotCodecs, mut room: Vec<u8>) -> Result<WorldSnapshot, SnapshotError> {
+    /// Writes the world for a snapshot, or for a [`KeptWorld`](crate::KeptWorld) if `w` asks for where its parts begin.
+    pub(crate) fn write(&self, codecs: &SnapshotCodecs, w: &mut Writer) -> Result<(), SnapshotError> {
         self.ensure_quiescent()?;
-        room.clear();
-        let mut w = Writer { out: room };
+        w.begin_part();
         w.bytes(MAGIC);
         let in_3d = self.iter().any(|(_, entity)| entity.transform3d().is_some());
         w.u32(if in_3d { VERSION_3D } else { VERSION_2D });
@@ -370,10 +371,13 @@ impl World {
         let slot_count = check_len(self.slots.len(), "slots")?;
         w.u32(slot_count);
         for (slot_idx, slot) in self.slots.iter().enumerate() {
+            if slot_idx % ENTITIES == 0 {
+                w.begin_part();
+            }
             w.u32(slot.generation);
             // The pass that last came by says as little: it goes to those who have a turn, and after going back that is
-            // everybody.
-            w.u32(if slot.entity.is_some() { self.pass } else { 0 });
+            // everybody. A kept world leaves it out, it alone would make every entity another one in each tick.
+            w.u32(if slot.entity.is_some() && w.parts.is_none() { self.pass } else { 0 });
             w.sample(&slot.prev);
             w.sample(&slot.curr);
             match &slot.entity {
@@ -443,6 +447,10 @@ impl World {
             }
         }
 
+        if let Some(parts) = &mut w.parts {
+            parts.end_entities();
+        }
+        w.begin_part();
         // Free list in exact pop order.
         let free_count = check_len(self.free.len(), "free list")?;
         w.u32(free_count);
@@ -493,6 +501,7 @@ impl World {
         let res_count = check_len(res_entries.len(), "resources")?;
         w.u32(res_count);
         for (codec, value) in res_entries {
+            w.begin_part();
             w.str(&codec.tag)?;
             w.u32(0);
             let start = w.out.len();
@@ -517,7 +526,7 @@ impl World {
                 "snapshot exceeds {MAX_SNAPSHOT_BYTES} bytes"
             )));
         }
-        Ok(WorldSnapshot { bytes: w.out })
+        Ok(())
     }
 
     /// Atomically replaces this world's state from `snapshot`.
@@ -534,8 +543,12 @@ impl World {
         codecs: &SnapshotCodecs,
     ) -> Result<(), SnapshotError> {
         self.ensure_quiescent()?;
-        let decoded = decode_and_validate(&snapshot.bytes, self.identity.0, codecs)?;
+        let decoded = decode_and_validate(&snapshot.bytes, self.identity.0, codecs, false)?;
+        self.replace_with(decoded, codecs);
+        Ok(())
+    }
 
+    pub(crate) fn replace_with(&mut self, decoded: DecodedWorld, codecs: &SnapshotCodecs) {
         let old_slots = std::mem::replace(&mut self.slots, decoded.slots);
         self.changes += 1;
         self.changed.clear();
@@ -565,10 +578,9 @@ impl World {
         // Drop replaced storage without invoking World::clear() lifecycle callbacks.
         drop(old_slots);
         drop(old_resources);
-        Ok(())
     }
 
-    fn ensure_quiescent(&self) -> Result<(), SnapshotError> {
+    pub(crate) fn ensure_quiescent(&self) -> Result<(), SnapshotError> {
         if self.active_depth != 0 {
             return Err(SnapshotError::ActivePass);
         }
@@ -584,7 +596,7 @@ impl World {
     }
 }
 
-struct DecodedWorld {
+pub(crate) struct DecodedWorld {
     identity: u64,
     pass: u32,
     next: u64,
@@ -595,10 +607,12 @@ struct DecodedWorld {
     resources: Resources,
 }
 
-fn decode_and_validate(
+/// `is_kept` for the bytes of a [`KeptWorld`](crate::KeptWorld), with its shelf open.
+pub(crate) fn decode_and_validate(
     bytes: &[u8],
     expected_world: u64,
     codecs: &SnapshotCodecs,
+    is_kept: bool,
 ) -> Result<DecodedWorld, SnapshotError> {
     if bytes.len() > MAX_SNAPSHOT_BYTES {
         return Err(SnapshotError::CorruptData(format!(
@@ -732,7 +746,7 @@ fn decode_and_validate(
         };
         slots.push(Slot {
             generation,
-            visited,
+            visited: if is_kept && entity.is_some() { pass } else { visited },
             entity,
             prev,
             curr,
@@ -955,11 +969,18 @@ fn origin_from_byte(byte: u8) -> Result<Origin, SnapshotError> {
     })
 }
 
-struct Writer {
-    out: Vec<u8>,
+pub(crate) struct Writer {
+    pub out: Vec<u8>,
+    /// Of a kept world.
+    pub parts: Option<Parts>,
 }
 
 impl Writer {
+    fn begin_part(&mut self) {
+        if let Some(parts) = &mut self.parts {
+            parts.begin(self.out.len());
+        }
+    }
     fn bytes(&mut self, data: &[u8]) {
         self.out.extend_from_slice(data);
     }

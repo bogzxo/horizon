@@ -340,8 +340,12 @@ pub(crate) fn paint_todo_highlights(
     }
 }
 
+/// How many bytes to each side of the caret are looked through for the brackets that are marked as it moves. Without an
+/// end a log of 100 MB without a bracket is read whole with every key. A command that goes to a bracket has none.
+pub(crate) const BRACKETS_SEEN: usize = 256 * 1024;
+
 /// Looks a column up in the spans, so ask only about a byte that is a bracket.
-fn is_non_code_span_at(spans: &[SyntaxSpan], col: usize) -> bool {
+pub(super) fn is_non_code_span_at(spans: &[SyntaxSpan], col: usize) -> bool {
     if spans.is_empty() {
         return false;
     }
@@ -374,6 +378,7 @@ fn matching_pair_for(b: u8) -> Option<(u8, bool)> {
 pub(crate) fn compute_bracket_pair<'a>(
     doc: &TextDocument,
     span_at: impl Fn(usize) -> &'a [SyntaxSpan],
+    reach: usize,
 ) -> Option<(TextPosition, TextPosition)> {
     let caret = doc.caret();
     if caret.line >= doc.line_count() {
@@ -400,10 +405,12 @@ pub(crate) fn compute_bracket_pair<'a>(
     let (target, forward) = matching_pair_for(open)?;
     let line_count = doc.line_count();
     let mut depth = 0isize;
+    let mut left = reach;
 
     if forward {
         for l in caret.line..line_count {
             let line = doc.line_at(l);
+            left = left.checked_sub(line.len() + 1)?;
             let sp = span_at(l);
             let start = if l == caret.line { target_col } else { 0 };
             let bytes = line.as_bytes();
@@ -427,6 +434,7 @@ pub(crate) fn compute_bracket_pair<'a>(
     } else {
         for l in (0..=caret.line).rev() {
             let line = doc.line_at(l);
+            left = left.checked_sub(line.len() + 1)?;
             let sp = span_at(l);
             let bytes = line.as_bytes();
             let end_incl = if l == caret.line {
@@ -462,7 +470,7 @@ pub(crate) fn compute_bracket_pair<'a>(
 pub(crate) fn compute_bracket_scope<'a>(
     doc: &TextDocument,
     span_at: impl Fn(usize) -> &'a [SyntaxSpan],
-    _language: Language,
+    reach: usize,
 ) -> Option<BracketScope> {
     let caret = doc.caret();
     let line_count = doc.line_count();
@@ -473,8 +481,10 @@ pub(crate) fn compute_bracket_scope<'a>(
     // Walk backward from caret to find the innermost unmatched opening bracket.
     let mut stack: Vec<u8> = Vec::new();
     let mut open_found: Option<(usize, usize, char, u8)> = None;
+    let mut left = reach;
     'back: for l in (0..=caret.line).rev() {
         let line = doc.line_at(l);
+        left = left.checked_sub(line.len() + 1)?;
         let sp = span_at(l);
         let bytes = line.as_bytes();
         let end = if l == caret.line {
@@ -510,8 +520,10 @@ pub(crate) fn compute_bracket_scope<'a>(
 
     let (open_line, open_col, open_char, target_close) = open_found?;
     let mut depth = 0isize;
+    left = reach;
     for l in open_line..line_count {
         let line = doc.line_at(l);
+        left = left.checked_sub(line.len() + 1)?;
         let sp = span_at(l);
         let bytes = line.as_bytes();
         let start = if l == open_line { open_col } else { 0 };

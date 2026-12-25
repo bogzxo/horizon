@@ -59,10 +59,11 @@ pub type BeforeStep = Box<dyn FnMut(Step, &mut wgpu::CommandEncoder, &SceneResou
 pub struct Render3D {
     gpu: Gpu,
     jobs: Arc<dyn PageJobs>,
-    /// Made with the first frame that has a view, so a 2D game never pays for them.
-    scene: Option<(SceneResources, Passes)>,
+    /// Made with the first frame that has a view, so a 2D game never pays for them. They are large, and whoever opens a window
+    /// moves its renderer over the stack, so they aren't kept here themselves.
+    scene: Option<(Box<SceneResources>, Box<Passes>)>,
     /// See [`begin`](Self::begin).
-    begun: Option<Passes>,
+    begun: Option<Box<Passes>>,
     uploads: Uploads,
     views: Vec<ViewState>,
     /// Of views whose first frame comes now, with their numbers.
@@ -77,15 +78,29 @@ pub struct Render3D {
     light: Option<Arc<dyn LightStore>>,
     stats: Stats3D,
     /// Of the last frame, with its reach.
-    wind: Option<(GpuWind, f32)>,
+    wind: Box<Option<(GpuWind, f32)>>,
     held: HeldStill,
     before: Option<BeforeStep>,
     /// Of the switches that shaders have, see [`trial`](crate::trial).
     trial: u32,
 }
 
+// What is new here and large belongs in a `Box` or a `Vec`. The main thread of a program may have no more than 1 MB of stack.
+const _: () = assert!(size_of::<Render3D>() <= 1024);
+
+// Neither may be a part of a function that goes on afterwards, or it would keep the room on its stack.
+#[inline(never)]
+fn new_scene(gpu: &Gpu, capacity: Capacity) -> Box<SceneResources> {
+    Box::new(SceneResources::growing(gpu, capacity))
+}
+#[inline(never)]
+fn new_passes(gpu: &Gpu) -> Box<Passes> {
+    Box::new(Passes::new(gpu))
+}
+
 impl Render3D {
     pub fn new(device: &GraphicsDevice, caps: Caps3D, jobs: Arc<dyn PageJobs>) -> Self {
+        crate::trial::begins_on(device.adapter.get_info().backend);
         Self {
             gpu: Gpu { device: device.device.clone(), queue: device.queue.clone(), caps, inputs: Default::default() },
             jobs,
@@ -103,7 +118,7 @@ impl Render3D {
             painter: None,
             light: None,
             stats: Stats3D::default(),
-            wind: None,
+            wind: Box::new(None),
             held: HeldStill::default(),
             before: None,
             trial: 0,
@@ -113,6 +128,7 @@ impl Render3D {
     /// Takes in what is tried in this run, before anything is made of it.
     fn try_out(&mut self) {
         crate::trial::look();
+        horizon_graphics::made::keep_uploads(crate::trial::KEEP_UPLOADS.get() as u32);
         let now = crate::trial::shaders();
         if std::mem::replace(&mut self.trial, now) != now
             && let Some(passes) = self.scene.as_mut().map(|(_, passes)| passes).or(self.begun.as_mut())
@@ -135,7 +151,7 @@ impl Render3D {
             picks.get_or_insert_with(|| PickPipeline::new(gpu));
         };
         let passes = || {
-            let mut passes = Passes::new(gpu);
+            let mut passes = new_passes(gpu);
             passes.begin(gpu);
             passes
         };
@@ -153,8 +169,8 @@ impl Render3D {
         let gpu = &self.gpu;
         let begun = &mut self.begun;
         let (scene, passes) = self.scene.get_or_insert_with(|| {
-            let scene = SceneResources::growing(gpu, Capacity::new(&view.settings, &gpu.caps));
-            (scene, begun.take().unwrap_or_else(|| Passes::new(gpu)))
+            let scene = new_scene(gpu, Capacity::new(&view.settings, &gpu.caps));
+            (scene, begun.take().unwrap_or_else(|| new_passes(gpu)))
         });
         let (painter, picks) = (&mut self.painter, &mut self.picks.pipeline);
         let own = || {
@@ -169,11 +185,12 @@ impl Render3D {
     pub fn prepare(&mut self, world: &RenderWorld3D) {
         let Some(first) = world.views.first() else { return };
         self.try_out();
+        crate::priority::follow();
         let gpu = &self.gpu;
         let begun = &mut self.begun;
         let (scene, passes) = self.scene.get_or_insert_with(|| {
-            let scene = SceneResources::growing(gpu, Capacity::new(&first.settings, &gpu.caps));
-            (scene, begun.take().unwrap_or_else(|| Passes::new(gpu)))
+            let scene = new_scene(gpu, Capacity::new(&first.settings, &gpu.caps));
+            (scene, begun.take().unwrap_or_else(|| new_passes(gpu)))
         });
         let slow = SlowRender::scope("3D meshes", "take in");
         let pages = Capacity::new(&first.settings, &gpu.caps).heap_pages;
@@ -204,7 +221,8 @@ impl Render3D {
         let counters = (0..world.views.len()).filter_map(|view| passes.stream.counters(view));
         read_counters(&mut self.stats, counters.clone());
         self.pressure.update(counters.map(fullest).fold(0.0, f32::max));
-        self.pressure.update_heap(stream.pages_missing, stream.pages_free, scene.most_heap_pages);
+        let is_sudden = world.views.iter().any(Forecast::is_sudden);
+        self.pressure.update_heap([stream.pages_missing, stream.pages_again], stream.pages_free, scene.most_heap_pages, is_sudden);
         let hold = stream.pages_missing > 0 || self.pressure.coarser() > 1.0;
         for (number, (state, view)) in self.views.iter_mut().zip(&world.views).enumerate() {
             let triangles = passes.stream.counters(number).map_or(0, |counters| counters[C_TRIANGLES as usize]);
@@ -486,7 +504,7 @@ impl Render3D {
 
     /// The buffers all views share, for tools that measure or check a frame. `None` before the first one.
     pub fn scene(&self) -> Option<&SceneResources> {
-        self.scene.as_ref().map(|(scene, _)| scene)
+        self.scene.as_ref().map(|(scene, _)| &**scene)
     }
 
     /// The textures of a view of the last frame, for the same tools.
@@ -552,8 +570,19 @@ struct Pressure {
     lists: f32,
     /// So that the page heap has.
     heap: f32,
-    /// Frames in a row in which pages were missing and the heap had no room.
+    /// Frames in which pages were missing and the heap had no room, with the pauses of up to [`PAUSE`](Self::PAUSE) between them.
     starved: u32,
+    /// Frames since the last of them.
+    since: u32,
+    /// `heap` and the pages in use when it last began to fall. It is forgotten once that has turned out well.
+    from: Option<(f32, u32)>,
+    /// The same of a time when it turned out badly: with a finer picture than this, pages were missing again.
+    floor: Option<(f32, u32)>,
+    /// Frames at the floor, and after how many of them a finer picture is tried again with two thirds of the heap free.
+    held: u32,
+    wait: u32,
+    /// Frames in a row in which `heap` stayed as it was and nothing was missing.
+    calm: u32,
     /// Frames whose counts still are of something else than what is shown.
     old: u32,
     /// How full the fullest list was the last time.
@@ -562,7 +591,19 @@ struct Pressure {
 
 impl Default for Pressure {
     fn default() -> Self {
-        Self { lists: 1.0, heap: 1.0, starved: 0, old: 0, before: 0.0 }
+        Self {
+            lists: 1.0,
+            heap: 1.0,
+            starved: 0,
+            since: 0,
+            from: None,
+            floor: None,
+            held: 0,
+            wait: Self::HELD,
+            calm: 0,
+            old: 0,
+            before: 0.0,
+        }
     }
 }
 
@@ -570,9 +611,16 @@ impl Pressure {
     /// A camera that turns quickly asks for pages that then replace others. Only a heap that stays short
     /// after this many frames is too small.
     const STARVED: u32 = 30;
+    /// Shadows that were drawn while something was missing look again in every 16th frame. What comes back sooner than this is the
+    /// same shortage.
+    const PAUSE: u32 = 24;
+    /// Frames at the floor until it is known that it belongs to what is seen.
+    const HELD: u32 = 300;
     /// The part of the heap that may be free without anything getting finer. Where the error comes to rest it lies
     /// between none and this, so a still picture asks for nothing.
     const SPARE: f32 = 0.2;
+    /// Frames after which it is sure that everything fits. Shadows are drawn a few at a time, so they ask late.
+    const CALM: u32 = 120;
     /// More would leave nothing but the roots.
     const MOST: f32 = 64.0;
     /// Frames from a picture to its counts.
@@ -596,20 +644,66 @@ impl Pressure {
         missing > 0 || self.heap > 1.0
     }
 
-    /// `missing` pages were asked for and aren't there, and `free` of the `most` that the heap can have are not in use.
-    fn update_heap(&mut self, missing: u32, free: u32, most: u32) {
-        let is_short = missing > 0 && free == 0;
-        self.starved = if is_short { self.starved + 1 } else { 0 };
+    /// `missing` pages were asked for and aren't there, of which `again` had been thrown out just before, and `free` of the `most`
+    /// that the heap can have are not in use. With `is_sudden` a view shows something else than in the frame before.
+    ///
+    /// What a scene needs doesn't fall evenly with the error. Many meshes of a kind change their level at nearly the same one,
+    /// and shadows that are drawn no longer use their pages. So more than [`SPARE`](Self::SPARE) can be free with one error and
+    /// far too little with the next finer one, and a still picture would go to and fro between them for ever. Whoever has
+    /// tried that once stays at the coarser one until less is in use than when it was tried.
+    ///
+    /// The floor may be of another picture, as after a door that opened and closed. So it goes when after a while more is in use
+    /// than when it was found, and where two thirds of the heap are free a finer picture is tried now and then, each time after
+    /// twice as long.
+    fn update_heap(&mut self, [missing, again]: [u32; 2], free: u32, most: u32, is_sudden: bool) {
+        let used = most.saturating_sub(free);
+        let before = self.heap;
+        if is_sudden {
+            (self.from, self.floor, self.wait) = (None, None, Self::HELD);
+        }
+        // Pages that are used by turns throw each other out, and each of them finds room.
+        let is_short = missing > 0 && (free == 0 || again > 0);
+        self.since = if is_short { 0 } else { self.since.saturating_add(1) };
+        self.starved = if is_short || self.starved > 0 && self.since < Self::PAUSE { self.starved + 1 } else { 0 };
         let most = most.max(1) as f32;
         let spare = free as f32 / most - Self::SPARE;
         // An answer comes some frames late, and a page counts as in use for some more, so each step is a small part of
         // the way.
         if self.starved >= Self::STARVED {
-            self.heap *= (1.0 + missing as f32 / most).powf(0.05).max(1.002);
+            if self.starved == Self::STARVED {
+                self.floor = self.from.take().filter(|(error, _)| self.heap < *error);
+                if self.floor.is_some() {
+                    self.wait = self.wait.saturating_mul(2);
+                }
+            }
+            self.held = 0;
+            if is_short {
+                self.heap *= (1.0 + missing as f32 / most).powf(0.05).max(1.002);
+            }
         } else if spare > 0.0 {
-            self.heap /= 1.002 + 0.02 * spare;
+            // At the floor a tenth less in use says that something else is in view. More may only be what hasn't gone yet.
+            let is_less = |a: u32, b: u32| u64::from(a) * 10 < u64::from(b) * 9;
+            if let Some((_, then)) = self.floor.filter(|(error, _)| self.heap <= *error) {
+                self.held += 1;
+                let is_other = is_less(used, then) || self.held >= Self::HELD && is_less(then, used);
+                if is_other || self.held >= self.wait && free as f32 * 1.5 > most {
+                    (self.floor, self.held) = (None, 0);
+                }
+            }
+            let least = self.floor.map_or(1.0, |(error, _)| error);
+            if self.heap > least {
+                self.from.get_or_insert((self.heap, used));
+                self.heap = (self.heap / (1.002 + 0.02 * spare)).max(least);
+            }
         }
         self.heap = self.heap.clamp(1.0, Self::MOST);
+        self.calm = if missing == 0 && self.heap == before { self.calm + 1 } else { 0 };
+        if self.calm >= Self::CALM {
+            if self.floor.is_none() {
+                self.wait = Self::HELD;
+            }
+            self.from = None;
+        }
     }
 
     /// `fullest` is how full the fullest list was.
@@ -1488,9 +1582,9 @@ mod tests {
     #[test]
     fn a_turn_of_the_camera_is_short_of_pages_for_a_moment_and_changes_nothing() {
         let mut pressure = Pressure::default();
-        (1..Pressure::STARVED).for_each(|_| pressure.update_heap(500, 0, 1_000));
+        (1..Pressure::STARVED).for_each(|_| pressure.update_heap([500, 0], 0, 1_000, false));
         // Pages are missing because they are still being read, and there is room for them.
-        (0..1_000).for_each(|_| pressure.update_heap(500, 100, 1_000));
+        (0..1_000).for_each(|_| pressure.update_heap([500, 0], 100, 1_000, false));
         assert_eq!(pressure.coarser(), 1.0);
     }
 
@@ -1513,7 +1607,7 @@ mod tests {
                     used.push_back(there);
                     late = [late[1], late[2], (wanted - there).round() as u32];
                     let free = MOST - used.iter().copied().fold(0.0, f32::max);
-                    pressure.update_heap(late[0], free as u32, MOST as u32);
+                    pressure.update_heap([late[0], 0], free as u32, MOST as u32, false);
                     errors.push(pressure.coarser());
                     missing.push(late[2]);
                 }
@@ -1525,10 +1619,145 @@ mod tests {
                 let ideal = full.powf(1.0 / power);
                 assert!(errors[2_999] < ideal * 1.1, "{what}: {} is much coarser than {ideal}", errors[2_999]);
                 // Then there is room again, as after a turn to a wall.
-                (0..1_500).for_each(|_| pressure.update_heap(0, 900, 1_000));
+                (0..1_500).for_each(|_| pressure.update_heap([0; 2], 900, 1_000, false));
                 assert_eq!(pressure.coarser(), 1.0, "{what}");
             }
         }
+    }
+
+    /// A heap without a card. At most 32 pages come in a frame, what nobody wants makes room, what was in use counts for some more
+    /// frames, and answers come late.
+    struct Heap {
+        pressure: Pressure,
+        used: std::collections::VecDeque<f32>,
+        there: f32,
+        late: [u32; 3],
+        /// For how many frames the error has been the same.
+        same: u32,
+        errors: Vec<f32>,
+        missing: Vec<u32>,
+    }
+
+    impl Heap {
+        const MOST: f32 = 1_000.0;
+
+        fn new() -> Self {
+            let used = [0.0; 11].into();
+            Self { pressure: Pressure::default(), used, there: 0.0, late: [0; 3], same: 0, errors: vec![], missing: vec![] }
+        }
+
+        fn free(&self) -> f32 {
+            Self::MOST - self.used.iter().copied().fold(0.0, f32::max)
+        }
+
+        /// `wanted` is told the error and for how many frames it has been the same, and answers in parts of the heap. With `is_cut`
+        /// the first frame says that it shows something else.
+        fn look(&mut self, frames: u32, is_cut: bool, wanted: impl Fn(f32, u32) -> f32) -> f32 {
+            for frame in 0..frames {
+                let error = self.pressure.coarser();
+                self.same = if self.errors.last() == Some(&error) { self.same + 1 } else { 0 };
+                self.errors.push(error);
+                let wanted = wanted(error, self.same) * Self::MOST;
+                let more = (wanted - self.there).min(self.free()).min(32.0);
+                self.there = if wanted > self.there { self.there + more } else { wanted };
+                self.used.pop_front();
+                self.used.push_back(self.there);
+                self.late = [self.late[1], self.late[2], (wanted - self.there).round() as u32];
+                let free = self.free() as u32;
+                self.pressure.update_heap([self.late[0], 0], free, Self::MOST as u32, is_cut && frame == 0);
+                self.missing.push(self.late[2]);
+            }
+            self.pressure.coarser()
+        }
+    }
+
+    /// Many meshes of a kind change their level with the same error, and shadows use their pages only while they are drawn. With
+    /// one error a lot is free then, and with the next finer one far too little.
+    #[test]
+    fn a_still_picture_comes_to_rest_where_a_little_finer_would_need_far_more() {
+        // What is wanted with an error that has been the same for so many frames, in parts of the heap.
+        let jumps: [(&str, fn(f32, u32) -> f32); 4] = [
+            ("all at once", |error, _| if error < 2.0 { 1.5 } else { 0.7 }),
+            ("a small step to far less", |error, _| if error < 1.3 { 2.0 } else { 0.5 }),
+            ("halves", |error, _| 3.0 / error.log2().floor().exp2()),
+            ("shadows that are drawn once", |error, frames| if frames < 200 { 1.9 / error } else { 0.95 / error }),
+        ];
+        for (what, wanted) in jumps {
+            let mut heap = Heap::new();
+            let end = heap.look(3_000, false, wanted);
+            let there = heap.missing.iter().rposition(|m| *m > 0).unwrap() + 1;
+            println!("{what}: nothing missing after {there} frames, error {end:.2} times");
+            assert!(there < 1_000, "{what}: pages are missing until frame {there}");
+            assert!(heap.errors[1_500..].iter().all(|e| *e == end), "{what}: the error still moves");
+            assert!(end < 4.5, "{what}: {end} is too coarse");
+            // The camera turns to a wall.
+            assert_eq!(heap.look(1_500, false, |_, _| 0.1), 1.0, "{what}");
+        }
+    }
+
+    /// Behind the door is much, in front of it little. The floor that is found while it opens again belongs to the picture
+    /// before, and what comes after has room for all of it.
+    #[test]
+    fn shapes_get_fine_again_after_a_cut_and_after_a_door() {
+        for closed in [60, 170, 600] {
+            for is_cut in [false, true] {
+                let what = format!("closed for {closed} frames, cut {is_cut}");
+                let mut heap = Heap::new();
+                let first = heap.look(1_500, false, |error, _| 3.2 / error);
+                assert!((3.0..3.6).contains(&first), "{what}: {first}");
+                heap.look(closed, is_cut, |_, _| 0.04);
+                let second = heap.look(1_500, is_cut, |error, _| 3.2 / error);
+                assert!((3.0..3.6).contains(&second), "{what}: {second}");
+                let end = heap.look(1_500, false, |error, _| 0.7 / error);
+                assert_eq!(end, 1.0, "{what}: the shapes stay coarse");
+            }
+        }
+    }
+
+    /// Two thirds of the heap are free, and a little finer would need twice what there is. It is tried again, but more and more
+    /// rarely.
+    #[test]
+    fn a_heavy_picture_with_much_room_tries_a_finer_one_more_and_more_rarely() {
+        let mut heap = Heap::new();
+        let wanted = |error: f32, _: u32| if error < 1.3 { 2.0 } else { 0.3 };
+        heap.look(40_000, false, wanted);
+        let short: Vec<usize> = (1..heap.missing.len()).filter(|at| heap.missing[*at] > 0 && heap.missing[at - 1] == 0).collect();
+        let mut tries: Vec<usize> = vec![];
+        for at in short {
+            if tries.last().is_none_or(|last| at - last > 200) {
+                tries.push(at);
+            }
+        }
+        println!("tried in frames {tries:?}");
+        assert!((3..=8).contains(&tries.len()), "{tries:?}");
+        assert!(tries[1..].windows(3).all(|t| (t[2] - t[1]) * 2 > (t[1] - t[0]) * 3), "{tries:?}");
+        // Another picture begins with a short wait again.
+        let waits = heap.pressure.wait;
+        heap.look(1, true, wanted);
+        assert!(waits > Pressure::HELD * 8 && heap.pressure.wait == Pressure::HELD, "{waits}");
+        // What takes its place looks the same to the heap and has room for the finest.
+        let mut heap = Heap::new();
+        assert!(heap.look(3_000, false, wanted) > 1.3);
+        assert_eq!(heap.look(3_000, false, |error, _| 0.33 / error.sqrt()), 1.0);
+    }
+
+    /// Shadows that were drawn while something was missing look again in every 16th frame. Their pages count as free in between,
+    /// so there is room in every frame and still not enough for all.
+    #[test]
+    fn a_shortage_that_comes_by_turns_ends_too() {
+        let mut pressure = Pressure::default();
+        let mut errors = vec![];
+        for frame in 0..4_000 {
+            let missing = if frame % 16 < 3 { (170.0 * (1.12 - pressure.coarser()) / 0.12).max(0.0) as u32 } else { 0 };
+            pressure.update_heap([missing, missing / 2], 100, 471, false);
+            errors.push(pressure.coarser());
+        }
+        assert!((1.1..1.2).contains(&errors[3_999]), "{}", errors[3_999]);
+        assert!(errors[2_500..].iter().all(|error| *error == errors[3_999]), "the error still moves");
+        // Pages that come for the first time are only on their way.
+        let mut pressure = Pressure::default();
+        (0..4_000).for_each(|frame| pressure.update_heap([if frame % 16 < 3 { 100 } else { 0 }, 0], 100, 471, false));
+        assert_eq!(pressure.coarser(), 1.0);
     }
 
     /// Counts come three frames late, and a list grows by up to the square of how much finer it gets.

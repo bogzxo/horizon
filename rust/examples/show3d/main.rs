@@ -39,7 +39,7 @@
 //! says how long the frames and their passes take, see [`busy`]. The same things move in the same way at each start.
 //!
 //! With `times=200` it draws as many frames of each camera as a window would, and says how long they and their steps take:
-//! the middle one, and the one that only 1 % are slower than. It saves no pictures.
+//! the middle one, and the one that only 1 % are slower than. All of them are in `times_*.csv`. It saves no pictures.
 //!
 //! With `trials=list.txt` it goes through settings of the switches that the engine has for what is being tried, in turns with
 //! the first one, and says for each what it saves and how far its picture is from that of the first one, see [`turns`]. Together
@@ -289,7 +289,7 @@ fn times(stage: &mut Stage, name: &str, shot: &scene::Shot, light: &Light, optio
     stage.look(still::view_of(stage, shot, light, options), light);
     stage.settle()?;
     stage.like_a_window(Some(options.parts));
-    let stage::Times { whole, processor, recording, steps } = stage.frames_and_steps(frames)?;
+    let stage::Times { in_a_row, whole, processor, closed, recording, timed, steps } = stage.frames_and_steps(frames)?;
     stage.like_a_window(None);
     let show = |name: &str, mut times: Vec<f64>| {
         times.sort_by(f64::total_cmp);
@@ -297,12 +297,26 @@ fn times(stage: &mut Stage, name: &str, shot: &scene::Shot, light: &Light, optio
         println!("time {name}: {:.3} {:.3}", at(50), at(99));
     };
     println!("{name}: {frames} frames, the middle one and the one that 1 % are slower than, in ms");
-    let rest = |all: &[f64], part: &[f64]| all.iter().zip(part).map(|(all, part)| all - part).collect();
-    let (submitting, waiting) = (rest(&processor, &recording), rest(&whole, &processor));
+    let rest = |all: &[f64], part: &[f64]| all.iter().zip(part).map(|(all, part)| all - part).collect::<Vec<f64>>();
+    let (closing, submitting, waiting) = (rest(&closed, &recording), rest(&processor, &recording), rest(&whole, &processor));
+    // The frames one by one, to see what the slow ones have in common. The steps are of other frames than the first columns, and each
+    // of the three kinds of frames was drawn by itself. "whole frame with steps" is of the frames whose steps follow a few lines below.
+    let mut lines = String::from("frame,frame to frame,whole frame,recording,closing,handing over,waiting for the card,whole frame with steps");
+    steps.iter().for_each(|(step, _)| lines += &format!(",{step}"));
+    for frame in 0..frames {
+        lines += &format!("\n{frame}");
+        for times in [&in_a_row, &whole, &recording, &closing, &submitting, &waiting, &timed] {
+            lines += &format!(",{:.3}", times.get(frame).copied().unwrap_or(f64::NAN));
+        }
+        steps.iter().for_each(|(_, times)| lines += &format!(",{:.4}", times.get(frame).copied().unwrap_or(f32::NAN)));
+    }
+    std::fs::write(options.pictures.join(format!("times_{name}_{}.csv", stage.name.to_lowercase())), lines + "\n")?;
+    show("frame to frame", in_a_row);
     show("whole frame", whole);
     show("processor", processor);
     show("processor: recording", recording);
     show("processor: handing over", submitting);
+    show("processor: handing over, closing the commands", closing);
     show("waiting for the card", waiting);
     let count = steps.iter().map(|(_, times)| times.len()).max().unwrap_or(0);
     let every = steps.iter().filter(|(step, times)| times.len() == count && !stage::is_piece(step));

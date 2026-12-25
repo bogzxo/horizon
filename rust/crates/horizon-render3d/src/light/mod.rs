@@ -4,6 +4,8 @@
 //! image. Every colour is linear.
 
 mod counts;
+mod sorting;
+mod turns;
 pub mod places;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod tests;
@@ -23,7 +25,7 @@ use crate::late::Late;
 use crate::pass::*;
 use crate::inputs::Input;
 use crate::resources::{FROXELS, Gpu, MAX_LIGHTS, SceneResources, storage_buffer, uniform_buffer};
-use crate::shaders::{COMMON, LIGHTING, LIGHTS, SHADOW, TYPES};
+use crate::shaders::{COMMON, KEPT, LIGHTING, LIGHTS, SHADOW, TYPES};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::atmosphere::{Atmosphere, linear_sampler};
 use crate::sky::{GpuSkyLight, SKY_LIGHT, TABLE_FORMAT, bind, filtering, over_hdr, texture_smooth};
@@ -35,7 +37,11 @@ pub const ARRIVING: &str = include_str!("arriving.wgsl");
 /// The answer of a surface to light, without bindings.
 pub const BRDF: &str = include_str!("brdf.wgsl");
 const SHADOW_BITS: &str = include_str!("shadow_bits.wgsl");
+const TILE_REACH: &str = include_str!("tile_reach.wgsl");
 const TILE_BITS: &str = include_str!("tile_bits.wgsl");
+const TILE_WORK: &str = include_str!("tile_work.wgsl");
+const TURNS: &str = include_str!("turns.wgsl");
+const PAST_BITS: &str = include_str!("past_bits.wgsl");
 const COUNTED: &str = include_str!("counted.wgsl");
 const BRDF_TABLE: &str = include_str!("brdf_table.wgsl");
 
@@ -59,6 +65,9 @@ const MASKS: usize = 0;
 const TABLE: usize = 1;
 const LIT: usize = 2;
 const BITS: usize = 3;
+const SORT: usize = 4;
+const SORTED: usize = 5;
+const CHANGED: usize = 6;
 /// A bit for each lamp that reaches a pixel, and four for the sun.
 const BITS_FORMAT: wgpu::TextureFormat = crate::resources::VISIBILITY_FORMAT;
 const BITS_GROUPS: &[&[BindGroupLayoutEntry]] = &[
@@ -117,9 +126,11 @@ pub const PASSES: &[PassDesc] = &[
                 texture_smooth(9, F, FLAT),
                 texture_smooth(10, F, FLAT),
                 texture_uint(13, F),
+                texture_uint(14, F),
                 storage(15, F),
+                texture_load(16, F),
             ],
-            &[storage(0, F), storage(1, F), texture_smooth(2, F, FLAT), filtering(3, F), storage(4, F), NEAREST],
+            &[storage(0, F), storage(1, F), texture_smooth(2, F, FLAT), filtering(3, F), storage(4, F), NEAREST, uniform::<[GpuLight; MAX_LIGHTS as usize]>(8, F)],
             &[uniform::<GpuSkyLight>(0, F), texture_smooth(1, F, FLAT)],
             &sample_bindings(F),
         ],
@@ -129,8 +140,77 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 7,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, COUNTED, SHADOW_BITS, TILE_BITS],
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, COUNTED, SHADOW_BITS, TILE_REACH, TILE_BITS],
         groups: BITS_GROUPS,
+    },
+    // This and the next one only run with `trial::SORT_TILES`.
+    PassDesc {
+        entry: "cs_sort_tiles",
+        also: &[],
+        kind: PassKind::Compute,
+        max_storage: 6,
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, SHADOW_BITS, TILE_REACH, TILE_WORK, KEPT, TURNS, PAST_BITS, include_str!("sort_tiles.wgsl")],
+        groups: &[
+            &[
+                uniform::<GpuView>(0, C),
+                uniform::<GpuEnvironment>(1, C),
+                uniform::<GpuFroxelView>(2, C),
+                texture_depth(4, C),
+                texture_uint(6, C),
+                texture_load(7, C),
+                storage_mut(15, C),
+                storage_mut(16, C),
+                BindGroupLayoutEntry { binding: 17, visibility: C, ..NEAREST },
+                texture_load(5, C),
+                texture_uint(8, C),
+                texture_uint(9, C),
+                texture_uint(10, C),
+                uniform::<turns::GpuTurns>(11, C),
+                storage(18, C),
+            ],
+            &[storage(0, C), storage(1, C), storage(4, C), uniform::<[GpuLight; MAX_LIGHTS as usize]>(8, C)],
+        ],
+    },
+    PassDesc {
+        entry: "cs_sorted_bits",
+        also: &[],
+        kind: PassKind::IndirectCompute,
+        max_storage: 5,
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, SHADOW_BITS, TILE_REACH, TILE_WORK, KEPT, PAST_BITS, include_str!("sorted_bits.wgsl")],
+        groups: &[
+            &[
+                uniform::<GpuView>(0, C),
+                uniform::<GpuEnvironment>(1, C),
+                uniform::<GpuFroxelView>(2, C),
+                uniform::<[[f32; 4]; 40]>(3, C),
+                texture_depth(4, C),
+                texture_uint(6, C),
+                texture_load(7, C),
+                storage_texture(12, C, StorageTextureAccess::WriteOnly, BITS_FORMAT),
+                storage(16, C),
+                texture_uint(8, C),
+                texture_uint(9, C),
+                texture_uint(10, C),
+                storage_texture(13, C, StorageTextureAccess::WriteOnly, turns::SURFACE_FORMAT),
+            ],
+            &[storage(0, C), storage(4, C), uniform::<[GpuLight; MAX_LIGHTS as usize]>(8, C)],
+            &[],
+            &sample_bindings(C),
+        ],
+    },
+    // This one only with `trial::SHADOW_TURNS` or `trial::LIGHT_TURNS`.
+    PassDesc {
+        entry: "cs_changed_lamps",
+        also: &[],
+        kind: PassKind::Compute,
+        max_storage: 4,
+        shader: &[COMMON, TYPES, SHADOW, TURNS, include_str!("changed_lamps.wgsl")],
+        groups: &[
+            &[uniform::<turns::GpuTurns>(0, C), uniform::<[[u32; 4]; 2160]>(1, C), storage_mut(2, C), storage_mut(3, C)],
+            &[],
+            &[],
+            &sample_bindings(C),
+        ],
     },
 ];
 
@@ -178,6 +258,8 @@ struct ViewGroup {
     groups: [wgpu::BindGroup; 2],
     /// Writes the bits that `groups` read.
     bits: wgpu::BindGroup,
+    /// The lights of each tile, which `groups` read too.
+    list: wgpu::Buffer,
 }
 
 /// Bind groups that hold as long as `SceneResources::generation` does.
@@ -188,6 +270,9 @@ struct SceneGroups {
     shadows: wgpu::BindGroup,
     bits_lights: wgpu::BindGroup,
     bits_shadows: wgpu::BindGroup,
+    sort_lights: wgpu::BindGroup,
+    sorted_lights: wgpu::BindGroup,
+    sorted_shadows: wgpu::BindGroup,
 }
 
 /// `LAMP_*` in shadow.wgsl.
@@ -212,6 +297,8 @@ struct LampSlots {
     slots: Vec<u32>,
     /// The balls that the lights they were made for shine in, with a negative range for one without shadows.
     made_for: Vec<[f32; 4]>,
+    /// The slots there are, a bit for each.
+    free: u64,
     /// There is a light with shadows.
     any: bool,
     /// Goes up when a light gets another slot, so bits of a frame before belong to others.
@@ -222,7 +309,7 @@ impl LampSlots {
     fn new(gpu: &Gpu) -> Self {
         let room = MAX_LIGHTS as usize;
         let buffer = storage_buffer(gpu, "light slots", u64::from(MAX_LIGHTS) * 4);
-        Self { buffer, slots: Vec::with_capacity(room), made_for: Vec::with_capacity(room), any: false, changes: 0 }
+        Self { buffer, slots: Vec::with_capacity(room), made_for: Vec::with_capacity(room), any: false, changes: 0, free: SLOTS }
     }
 
     /// Lights that stay where they are keep their slots, and cost nothing.
@@ -232,13 +319,15 @@ impl LampSlots {
             let [x, y, z, reach] = ball_of(l);
             [x, y, z, if l.shadow != 0 { reach } else { -1.0 }]
         };
-        if lights.clone().map(shape).eq(self.made_for.iter().copied()) {
+        // The last bit of the second word says something else of the tile then, `TILE_IS_OLD` in past_bits.wgsl.
+        let free = if crate::trial::LIGHT_TURNS.on() { SLOTS & !(1 << (31 + MORE_SLOTS)) } else { SLOTS };
+        if std::mem::replace(&mut self.free, free) == free && lights.clone().map(shape).eq(self.made_for.iter().copied()) {
             return;
         }
         self.made_for.clear();
         self.made_for.extend(lights.map(shape));
         let before = self.slots.clone();
-        assign_slots(&self.made_for, SLOTS, &mut self.slots);
+        assign_slots(&self.made_for, free, &mut self.slots);
         self.changes += u32::from(before != self.slots);
         self.any = self.slots.iter().any(|slot| *slot != LAMP_OPEN);
         gpu.queue.write_buffer(&self.buffer, 0, bytemuck::cast_slice(&self.slots));
@@ -327,8 +416,8 @@ fn compute(gpu: &Gpu, at: usize, layouts: &[wgpu::BindGroupLayout], constants: &
         entry_point: Some(pass.entry),
         compilation_options: wgpu::PipelineCompilationOptions {
             constants,
-            // It clears what it adds to by itself, all at once in place of one after the other.
-            zero_initialize_workgroup_memory: at != BITS,
+            // These clear what they add to by themselves, all at once in place of one after the other.
+            zero_initialize_workgroup_memory: at != BITS && at != SORTED,
         },
         cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
     })
@@ -371,6 +460,7 @@ pub struct Light {
     tried: Option<([u32; 3], Shadowed, wgpu::RenderPipeline)>,
     /// With [`crate::trial::BITS_APART`], each with what it leaves out, whether it is one of two, and whether it knows of plants.
     apart: Vec<([u32; 3], wgpu::ComputePipeline)>,
+    sorting: sorting::Sorting,
     counts: counts::Counts,
     slots: LampSlots,
     table: wgpu::TextureView,
@@ -419,6 +509,7 @@ impl Light {
             swaying: Late::default(),
             tried: None,
             apart: vec![],
+            sorting: sorting::Sorting::new(gpu),
             counts: counts::Counts::new(gpu),
             slots: LampSlots::new(gpu),
             make_table: Some((make_table, into_table)),
@@ -479,11 +570,13 @@ impl Light {
             (9, TextureView(indirect)),
             (10, TextureView(&targets.reflections)),
             (13, TextureView(&targets.reaching.view)),
+            (14, TextureView(&targets.motion.view)),
             (15, list.as_entire_binding()),
+            (16, TextureView(&targets.lit_before)),
         ]);
         let groups = targets.indirect.each_ref().map(lit);
         let bits = bind(gpu, "lights that reach a pixel", &self.layouts[BITS][0], &to_bits);
-        ViewGroup { made_for: [scene.generation(), targets.generation()], froxel, inputs, groups, bits }
+        ViewGroup { made_for: [scene.generation(), targets.generation()], froxel, inputs, groups, bits, list }
     }
 
     fn scene_groups(&self, gpu: &Gpu, scene: &SceneResources) -> SceneGroups {
@@ -496,8 +589,10 @@ impl Light {
             (3, BindingResource::Sampler(&self.sampler)),
             (4, self.slots.buffer.as_entire_binding()),
             (5, BindingResource::Sampler(&self.nearest)),
+            (8, lights.clone()),
         ];
         let to_bits = [(0, lights.clone()), (1, masks), (4, self.slots.buffer.as_entire_binding()), (8, lights)];
+        let [first, _, slots, uniform] = to_bits.clone();
         let shadows = |pass: usize| {
             gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("shadows"),
@@ -512,6 +607,9 @@ impl Light {
             shadows: shadows(LIT),
             bits_lights: bind(gpu, "lights of a pixel", &self.layouts[BITS][1], &to_bits),
             bits_shadows: shadows(BITS),
+            sort_lights: bind(gpu, "lights of a tile", &self.layouts[SORT][1], &to_bits),
+            sorted_lights: bind(gpu, "lights of a sorted tile", &self.layouts[SORTED][1], &[first, slots, uniform]),
+            sorted_shadows: shadows(SORTED),
         }
     }
 
@@ -551,6 +649,7 @@ impl Light {
         let froxel = froxel_view(ctx.view, ctx.targets.size, count);
         ctx.give(&view.froxel, bytemuck::bytes_of(&froxel));
         view.froxel.copy_to(&mut ctx.encoder, &ctx.scene.froxel_view);
+        self.sorting.begin(ctx, &self.layouts, &view.list, &self.places);
         let pass = ctx.encoder.compute("light masks");
         if let Some((pipeline, group)) = self.make_table.take() {
             pass.set_pipeline(&pipeline);
@@ -612,6 +711,8 @@ impl Light {
             1 => &[],
             _ => &[[LEFT_LAMPS, 1], [LEFT_SUN_SHADOW, 1]],
         };
+        let sorts = crate::trial::SORT_TILES.on() && !counting;
+        let shaders = if sorts { &[] } else { shaders };
         let mut bits = vec![];
         for [leaves, apart] in shaders {
             let wanted = [left | leaves, *apart, ctx.scene.finds_plants.into()];
@@ -631,7 +732,14 @@ impl Light {
             self.counts.begin(&mut ctx.encoder);
         }
         let [width, height] = ctx.targets.size;
-        if (sun && left & LEFT_SUN_SHADOW == 0) || (self.slots.any && left & LEFT_LAMP_SHADOWS == 0) || list || counting {
+        let asks = (sun && left & LEFT_SUN_SHADOW == 0) || (self.slots.any && left & LEFT_LAMP_SHADOWS == 0) || list || counting;
+        if asks && sorts {
+            let shared = sorting::Shared { sort_lights: &scene.sort_lights, lights: &scene.sorted_lights, shadows: &scene.sorted_shadows };
+            // Again, because the steps since the masks may have replaced an image.
+            self.sorting.begin(ctx, &self.layouts, &view.list, &self.places);
+            self.sorting.record(ctx, &self.layouts, &shared, left, [has_sun, has_lamps], self.slots.changes);
+            ctx.part("lighting: shadow bits");
+        } else if asks {
             let pass = ctx.encoder.compute("shadow bits");
             pass.set_bind_group(0, &view.bits, &[]);
             pass.set_bind_group(1, &scene.bits_lights, &[]);
@@ -655,6 +763,9 @@ impl Light {
         for pipeline in split.then_some(plain).into_iter().chain([&shadowed.lit]) {
             pass.set_pipeline(pipeline);
             pass.draw(0..3, 0..1);
+        }
+        if asks && sorts {
+            self.sorting.keep_light(ctx);
         }
         ctx.part("lighting: drawing");
     }

@@ -94,6 +94,9 @@ fn take_pairs(counter: u32, count: u32) -> u32 {
     return atomicAdd(&state[counter], count);
 }
 
+/// 1 draws opaque clusters with few triangles by themselves, see trial.rs.
+const TRIAL_SHORT_PAIRS = 0u;
+
 @compute @workgroup_size(64)
 fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
     let at = number(group, local);
@@ -134,6 +137,8 @@ fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
     var next = vec4<u32>(0u);
     var next_under = vec4<u32>(0u);
     var next_sway = 0u;
+    let is_short = TRIAL_SHORT_PAIRS != 0u && !is_masked && triangle_count(item.cluster) <= SHORT_TRIANGLES;
+    var next_short = 0u;
     // Counts, takes its places, and then fills them.
     for (var round = 0u; round < 2u; round++) {
         for (var row = found.lo.y; row <= found.hi.y; row++) {
@@ -148,6 +153,11 @@ fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
                 }
                 let bin = bin_of(foot, vec2<u32>(column, row), masked);
                 let under = !moves && !sways && is_drawn(DRAWN_UNDER, page);
+                if is_short && bin == BIN_OPAQUE && !under {
+                    if round == 1u { put_short(next_short, at, page, rough, moves); }
+                    next_short++;
+                    continue;
+                }
                 if round == 1u { put_pair(bin, select(next[bin], next_under[bin], under), at, page, rough, under, moves); }
                 if under { next_under += one_in(bin); } else { next += one_in(bin); }
             }
@@ -158,6 +168,7 @@ fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
             next_under = vec4<u32>(take_pairs(S_UNDER_PAIRS, next_under.x), take_pairs(S_UNDER_PAIRS + 1u, next_under.y),
                 take_pairs(S_UNDER_PAIRS + 2u, next_under.z), take_pairs(S_UNDER_PAIRS + 3u, next_under.w));
             next_sway = take_pairs(S_SWAY_PAIRS, next_sway);
+            next_short = take_pairs(S_SHORT, next_short);
         }
     }
 }
@@ -172,7 +183,16 @@ fn put_pair(bin: u32, at: u32, visible: u32, page: u32, rough: bool, under: bool
     if at < cap {
         pairs[pairs_from(bin) + select(at, cap - 1u - at, under)] = visible | (slot << PAIR_SLOT) | select(0u, PAIR_UNDER, under);
     }
-    atomicAdd(&state[S_WORK + slot * 2u + u32(moves)], select(1u, WORK_FAR, bin >= 2u));
+    count_pair(slot, select(1u, WORK_FAR, bin >= 2u), rough, moves);
+}
+fn put_short(at: u32, visible: u32, page: u32, rough: bool, moves: bool) {
+    let slot = pages[page] - 1u;
+    if at < SHORT_PAIRS_CAP { pairs[SHORT_PAIRS + at] = visible | (slot << PAIR_SLOT); }
+    count_pair(slot, 1u, rough, moves);
+}
+/// Notes what a pair says about the page in this slot.
+fn count_pair(slot: u32, work: u32, rough: bool, moves: bool) {
+    atomicAdd(&state[S_WORK + slot * 2u + u32(moves)], work);
     if moves { atomicOr(&state[S_MIXED + slot / 32u], 1u << (slot % 32u)); }
     if rough { atomicOr(&state[S_ROUGH + slot / 32u], 1u << (slot % 32u)); }
 }

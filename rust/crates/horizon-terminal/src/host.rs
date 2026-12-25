@@ -18,7 +18,8 @@ pub struct TerminalProcessConfig {
     pub command: String,
     pub args: Vec<String>,
     pub cwd: Option<std::path::PathBuf>,
-    pub env: Vec<(String, String)>,
+    /// Variables beside those of this program. One without a value is taken away.
+    pub env: Vec<(String, Option<String>)>,
     pub cols: u16,
     pub rows: u16,
 }
@@ -314,7 +315,10 @@ impl PtyTerminalProcess {
             cmd.cwd(cwd);
         }
         for (k, v) in &config.env {
-            cmd.env(k, v);
+            match v {
+                Some(v) => cmd.env(k, v),
+                None => cmd.env_remove(k),
+            }
         }
 
         let reader = pair
@@ -424,7 +428,8 @@ impl PtyTerminalProcess {
     pub fn poll(&self) -> std::io::Result<()> {
         // Forward bridge input/resizes to PTY.
         let input = self.bridge.drain_input();
-        if !input.is_empty() {
+        // Keys pressed in the window of a program that has ended have nowhere to go, which is no fault.
+        if !input.is_empty() && self.is_running() {
             self.send_input(&input)?;
         }
         for (cols, rows) in self.bridge.drain_resizes() {

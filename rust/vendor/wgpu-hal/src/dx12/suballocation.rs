@@ -22,6 +22,8 @@ enum AllocationInner {
     /// This resource is suballocated from a heap.
     Placed {
         inner: gpu_allocator::d3d12::Allocation,
+        /// Horizon: it lies in the memory that is kept for uploads.
+        kept: bool,
     },
     /// This resource is a committed resource and does not belong to a
     /// suballocated heap. We store an approximate size, so we can manage our counters
@@ -41,7 +43,7 @@ pub(crate) struct Allocation {
 impl Allocation {
     pub fn placed(inner: gpu_allocator::d3d12::Allocation, ty: AllocationType) -> Self {
         Self {
-            inner: AllocationInner::Placed { inner },
+            inner: AllocationInner::Placed { inner, kept: false },
             ty,
         }
     }
@@ -55,7 +57,7 @@ impl Allocation {
 
     pub fn size(&self) -> u64 {
         match self.inner {
-            AllocationInner::Placed { ref inner } => inner.size(),
+            AllocationInner::Placed { ref inner, .. } => inner.size(),
             AllocationInner::Committed { size } => size,
         }
     }
@@ -64,6 +66,10 @@ impl Allocation {
 #[derive(Clone)]
 pub(crate) struct Allocator {
     inner: Arc<Mutex<gpu_allocator::d3d12::Allocator>>,
+    /// Horizon: for uploads alone, made with the first one, see [`crate::made::KEEP_UPLOADS`]. `gpu_allocator` never gives back
+    /// the last block of a kind, so a frame that uploads finds one that is there. In `inner` other buffers hold blocks too,
+    /// and the one for uploads is made and destroyed over and over.
+    uploads: Arc<Mutex<Option<gpu_allocator::d3d12::Allocator>>>,
     device_memblock_size: u64,
     host_memblock_size: u64,
     pub memory_budget_thresholds: wgt::MemoryBudgetThresholds,
@@ -91,6 +97,7 @@ impl Allocator {
 
         Ok(Self {
             inner: Arc::new(Mutex::new(allocator)),
+            uploads: Arc::new(Mutex::new(None)),
             device_memblock_size,
             host_memblock_size,
             memory_budget_thresholds,
@@ -99,6 +106,18 @@ impl Allocator {
 
     pub(crate) fn generate_report(&self) -> wgt::AllocatorReport {
         let mut upstream = self.inner.lock().generate_report();
+        // Horizon: the memory for uploads counts too.
+        if let Some(uploads) = &*self.uploads.lock() {
+            let mut more = uploads.generate_report();
+            let first = upstream.allocations.len();
+            for block in &mut more.blocks {
+                block.allocations = block.allocations.start + first..block.allocations.end + first;
+            }
+            upstream.allocations.append(&mut more.allocations);
+            upstream.blocks.append(&mut more.blocks);
+            upstream.total_allocated_bytes += more.total_allocated_bytes;
+            upstream.total_capacity_bytes += more.total_capacity_bytes;
+        }
 
         let allocations = upstream
             .allocations
@@ -267,8 +286,14 @@ impl<'a> DeviceAllocationContext<'a> {
         };
         counter.sub(allocation.size() as isize);
 
-        if let AllocationInner::Placed { inner } = allocation.inner {
-            match self.mem_allocator.inner.lock().free(inner) {
+        if let AllocationInner::Placed { inner, kept } = allocation.inner {
+            let freed = if kept {
+                let mut uploads = self.mem_allocator.uploads.lock();
+                uploads.as_mut().map_or(Ok(()), |uploads| uploads.free(inner))
+            } else {
+                self.mem_allocator.inner.lock().free(inner)
+            };
+            match freed {
                 Ok(_) => (),
                 // TODO: Don't panic here
                 Err(e) => panic!("Failed to destroy dx12 {:?}, {e}", allocation.ty),
@@ -289,8 +314,6 @@ impl<'a> DeviceAllocationContext<'a> {
     ) -> Result<(Direct3D12::ID3D12Resource, Allocation), crate::DeviceError> {
         let name = desc.label.unwrap_or("Unlabeled buffer");
 
-        let mut allocator = self.mem_allocator.inner.lock();
-
         let allocation_desc = AllocationCreateDesc {
             name,
             location,
@@ -299,7 +322,37 @@ impl<'a> DeviceAllocationContext<'a> {
             resource_category: gpu_allocator::d3d12::ResourceCategory::from(&raw_desc),
         };
 
+        // Horizon: see `Allocator::uploads`.
+        let keep = match location {
+            MemoryLocation::CpuToGpu if desc.memory_flags.contains(crate::MemoryFlags::TRANSIENT) => {
+                u64::from(crate::made::KEEP_UPLOADS.load(core::sync::atomic::Ordering::Relaxed)) << 20
+            }
+            _ => 0,
+        };
+        let kept = keep > 0;
+        let (mut general, mut uploads);
+        let allocator = if kept {
+            uploads = self.mem_allocator.uploads.lock();
+            if uploads.is_none() {
+                let made = gpu_allocator::d3d12::Allocator::new(
+                    &gpu_allocator::d3d12::AllocatorCreateDesc {
+                        device: gpu_allocator::d3d12::ID3D12DeviceVersion::Device(self.raw.clone()),
+                        debug_settings: Default::default(),
+                        allocation_sizes: gpu_allocator::AllocationSizes::new(keep, keep),
+                    },
+                )?;
+                *uploads = Some(made);
+            }
+            uploads.as_mut().ok_or(crate::DeviceError::Unexpected)?
+        } else {
+            general = self.mem_allocator.inner.lock();
+            &mut *general
+        };
+        let before = crate::made::is_watched().then(|| allocator.capacity());
         let allocation = allocator.allocate(&allocation_desc)?;
+        if let Some(before) = before {
+            crate::made::heaps((allocator.capacity() > before).into());
+        }
         let mut resource = None;
         unsafe {
             self.raw.CreatePlacedResource(
@@ -314,7 +367,10 @@ impl<'a> DeviceAllocationContext<'a> {
         .into_device_result("Placed buffer creation")?;
 
         let resource = resource.ok_or(crate::DeviceError::Unexpected)?;
-        let wrapped_allocation = Allocation::placed(allocation, AllocationType::Buffer);
+        let mut wrapped_allocation = Allocation::placed(allocation, AllocationType::Buffer);
+        if let AllocationInner::Placed { kept: is, .. } = &mut wrapped_allocation.inner {
+            *is = kept;
+        }
 
         Ok((resource, wrapped_allocation))
     }

@@ -23,11 +23,11 @@ pub(crate) fn find() -> Option<PathBuf> {
     first_usable([beside, named, vendored()].into_iter().flatten())
 }
 
-/// The copy in the source tree. Its path is left out of programs that are built to be shipped.
+/// The copy in the source tree. Its path is left out of programs that are built to be shipped, and tests always have it.
 pub(crate) fn vendored() -> Option<PathBuf> {
-    #[cfg(all(debug_assertions, target_arch = "x86_64"))]
+    #[cfg(all(any(debug_assertions, test), target_arch = "x86_64"))]
     return Some(Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/dxc/x64").join(FILE));
-    #[cfg(not(all(debug_assertions, target_arch = "x86_64")))]
+    #[cfg(not(all(any(debug_assertions, test), target_arch = "x86_64")))]
     return None;
 }
 

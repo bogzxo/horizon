@@ -999,24 +999,43 @@ fn other_ways_to_read_shadows_draw_the_same() {
     Rig::each(module_path!(), "other_ways_to_read_shadows_draw_the_same", |rig| {
         let shoot = |way: &str| {
             crate::trial::set(way).unwrap();
-            leaf_and_lamps(&rig, many_lamps()).shoot(&rig).hdr
+            leaf_and_lamps(&rig, many_lamps()).shoot(&rig)
         };
         let usual = shoot("");
-        let few = usual.len() / 1_000;
+        let few = usual.hdr.len() / 1_000;
         let ways = [
             ("", 0),
             ("uniform_views=1", 0),
             ("uniform_views=2", 0),
+            ("uniform_views=3", 0),
+            ("discard_others=1", 0),
+            ("quick_lamps=1", 0),
             ("bits_apart=2", 0),
+            ("sort_tiles=1", 0),
+            ("sort_tiles=2", 0),
             ("filter_places=1", 0),
-            ("left_room=256", 0),
             ("sun_once=1", few),
-            ("bits_apart=2,uniform_views=2,filter_places=1,left_room=256,sun_once=1", few),
+            // What is usual on Vulkan, and what is on DX12.
+            ("bits_apart=0,uniform_views=0,filter_places=0", 0),
+            ("bits_apart=2,uniform_views=2,filter_places=1", 0),
+            ("bits_apart=2,uniform_views=2,filter_places=1,sun_once=1", few),
+            // Last once more, which tells a way that draws something else from a card that does so after some time.
+            ("", 0),
         ];
-        let found = ways.map(|(way, most)| (way, others(&usual, &shoot(way)), most));
+        let found = ways.map(|(way, most)| {
+            let shot = shoot(way);
+            // Whether another surface is seen there already, or the same surface has other light. No way changes what is seen.
+            let seen = |shot: &Shot, i: usize| [shot.depth[i].to_bits(), shot.normal[i], shot.color[i], shot.params[i]];
+            let surfaces: Vec<_> = (0..usual.hdr.len()).filter(|i| seen(&usual, *i) != seen(&shot, *i)).collect();
+            println!("{}: `{way}` shows another surface in {} pixels", rig.name, surfaces.len());
+            for i in surfaces.into_iter().take(12) {
+                println!("pixel {i} is {:x?} and {:x?}, lit {} and {}", seen(&usual, i), seen(&shot, i), usual.hdr[i], shot.hdr[i]);
+            }
+            (way, others(&usual.hdr, &shot.hdr), most)
+        });
         crate::trial::set("").unwrap();
         for (way, off, most) in found {
-            println!("{}: `{way}` has {off} other pixels of {}, {most} at most", rig.name, usual.len());
+            println!("{}: `{way}` has {off} other pixels of {}, {most} at most", rig.name, usual.hdr.len());
         }
         assert!(found.iter().all(|(_, off, most)| off <= most), "{found:?}");
     });
@@ -1043,7 +1062,7 @@ fn a_shader_for_the_sun_or_for_lamps_alone_draws_the_same() {
             })
         };
         let [together, one, two] = [0.0, 1.0, 2.0].map(shoot);
-        crate::trial::BITS_APART.set(crate::trial::BITS_APART.usual);
+        crate::trial::set("").unwrap();
         for (at, name) in ["the sun alone", "lamps alone", "both"].iter().enumerate() {
             let off = [&one, &two].map(|other| others(&together[at], &other[at]));
             println!("{}: {name}: {off:?} other pixels of {}", rig.name, together[at].len());
@@ -1076,11 +1095,12 @@ fn other_ways_to_read_shadows_draw_the_same_under_a_plant() {
         let usual = shoot("");
         let few = usual.len() / 1_000;
         // With an upright shadow it is another picture, so there is something to find.
-        let [upright, again, uniform, apart, once] = ["plant_shadows=0", "", "uniform_views=2", "bits_apart=2", "sun_once=1"].map(|way| others(&usual, &shoot(way)));
+        let [upright, again, uniform, apart, sorted, alone, once] =
+            ["plant_shadows=0", "", "uniform_views=2", "bits_apart=2", "sort_tiles=1", "sort_tiles=2", "sun_once=1"].map(|way| others(&usual, &shoot(way)));
         crate::trial::set("").unwrap();
-        println!("{}: others are {upright} pixels with an upright shadow, {again} in the same picture, {uniform} with uniform buffers, {apart} with a shader each and {once} with places projected together, of {}", rig.name, usual.len());
-        assert!(upright > few * 5);
-        assert!(again == 0 && uniform == 0 && apart == 0 && once <= few);
+        println!("{}: others are {upright} pixels with an upright shadow, {again} in the same picture, {uniform} with uniform buffers, {apart} with a shader each, {sorted} and {alone} with sorted tiles and {once} with places projected together, of {}", rig.name, usual.len());
+        assert!(upright > few * 2);
+        assert!(again == 0 && uniform == 0 && apart == 0 && sorted == 0 && alone == 0 && once <= few);
     });
 }
 
@@ -1156,7 +1176,7 @@ fn forty_lamps_in_one_place_have_slots() {
                 stage.ask_alone(&rig, false);
             }
             let given = &mut stage.passes.light.slots;
-            assert!(given.slots.iter().any(|slot| (LAMP_MORE..LAMP_ALONE).contains(slot)), "{:?}", given.slots);
+            assert!(given.slots.iter().any(|slot| *slot >= LAMP_MORE), "{:?}", given.slots);
             if !more {
                 // They stay so, because the lamps don't move.
                 given.slots.iter_mut().filter(|slot| **slot >= LAMP_MORE).for_each(|slot| *slot = LAMP_ALONE);

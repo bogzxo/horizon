@@ -398,15 +398,35 @@ impl Stage {
         Ok(self.frame_parts()?[0])
     }
 
-    /// The same, then only what the processor does until the card has the frame, and of that only the recording.
-    pub fn frame_parts(&mut self) -> Outcome<[f64; 3]> {
+    /// The same, then only what the processor does until the card has the frame, of that the recording together with the closing
+    /// of the commands, and the recording alone.
+    pub fn frame_parts(&mut self) -> Outcome<[f64; 4]> {
         let start = Instant::now();
         let encoder = self.record();
         let recorded = start.elapsed();
-        self.device.submit(encoder);
+        let commands = encoder.finish();
+        let closed = start.elapsed();
+        self.device.queue.submit([commands]);
         let handed_over = start.elapsed();
         self.device.device.poll(wgpu::PollType::wait_indefinitely())?;
-        Ok([start.elapsed(), handed_over, recorded].map(|time| time.as_secs_f64() * 1e3))
+        Ok([start.elapsed(), handed_over, closed, recorded].map(|time| time.as_secs_f64() * 1e3))
+    }
+
+    /// Milliseconds from one frame to the next as a game has them: each is recorded and handed over while the card still draws the
+    /// one before. So the longer of the two, processor or card, sets the pace.
+    pub fn frames_in_a_row(&mut self, frames: usize) -> Outcome<Vec<f64>> {
+        let mut before = None;
+        let mut ends = Vec::with_capacity(frames + 1);
+        for _ in 0..=frames {
+            let encoder = self.record();
+            let this = self.device.queue.submit([encoder.finish()]);
+            if let Some(before) = std::mem::replace(&mut before, this) {
+                self.device.device.poll(wgpu::PollType::Wait { submission_index: Some(before), timeout: None })?;
+            }
+            ends.push(Instant::now());
+        }
+        self.device.device.poll(wgpu::PollType::wait_indefinitely())?;
+        Ok(ends.windows(2).map(|pair| (pair[1] - pair[0]).as_secs_f64() * 1e3).collect())
     }
 
     /// The middle and the slowest of 60 frames of a still camera.
@@ -723,8 +743,9 @@ impl Stage {
         let parts = (0..frames + FIRST).map(|_| self.frame_parts()).collect::<Outcome<Vec<_>>>()?.split_off(FIRST);
         self.render.time_steps(true);
         let mut steps: Vec<(&'static str, Vec<f32>)> = vec![];
+        let mut timed = vec![];
         for frame in 0..frames + FIRST {
-            self.frame_ms()?;
+            timed.push(self.frame_ms()?);
             for &(step, ms) in self.pass_times().filter(|_| frame >= FIRST) {
                 match steps.iter_mut().find(|(name, _)| *name == step) {
                     Some((_, times)) => times.push(ms),
@@ -733,8 +754,9 @@ impl Stage {
             }
         }
         self.render.time_steps(false);
+        let in_a_row = self.frames_in_a_row(frames + FIRST)?.split_off(FIRST);
         let part = |at: usize| parts.iter().map(|frame| frame[at]).collect();
-        Ok(Times { whole: part(0), processor: part(1), recording: part(2), steps })
+        Ok(Times { in_a_row, whole: part(0), processor: part(1), closed: part(2), recording: part(3), timed: timed.split_off(FIRST), steps })
     }
 
     /// GPU time of each step, the lower quartile of 40 frames.
@@ -816,12 +838,18 @@ impl Stage {
 
 /// Milliseconds of each of some frames.
 pub struct Times {
-    /// From the start to the end of the frame.
+    /// Of other frames than the rest, see [`Stage::frames_in_a_row`].
+    pub in_a_row: Vec<f64>,
+    /// From the start to the end of the frame, with nothing else on the card.
     pub whole: Vec<f64>,
     pub processor: Vec<f64>,
-    /// The part of `processor` before the frame is handed over.
+    /// The part of `processor` until the commands are closed.
+    pub closed: Vec<f64>,
+    /// The part of that in which they are recorded.
     pub recording: Vec<f64>,
-    /// Of other frames than those above. See `is_piece` too.
+    /// Of other frames than those above, from the start to the end of each while its steps are timed.
+    pub timed: Vec<f64>,
+    /// Of the same frames as `timed`, but a few places later, as the numbers of a step take some frames to come. See `is_piece` too.
     pub steps: Vec<(&'static str, Vec<f32>)>,
 }
 
