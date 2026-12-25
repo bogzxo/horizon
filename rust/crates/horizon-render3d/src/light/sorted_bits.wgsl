@@ -26,9 +26,6 @@ var<workgroup> lamp_list: array<u32, ROOM>;
 var<workgroup> said: array<atomic<u32>, 4>;
 /// For each of them two words, with a bit for every pixel that has to know.
 var<workgroup> open_questions: array<atomic<u32>, 2u + 126u * u32(TRIAL_SORT_TILES != 2u)>;
-/// What the readers found with `lamp_read` for each of the lamps: the sum in the lowest 24 bits and how many found something above them.
-var<workgroup> widths: array<atomic<u32>, 1u + 63u * u32(TRIAL_SHARE_WIDTH != 0u)>;
-const WIDTH_STEPS = 8192.0;
 /// Two words for each pixel, with the slots of the lamps that it found lit in the end.
 var<workgroup> found_later: array<atomic<u32>, 2u + 126u * u32(TRIAL_SORT_TILES != 2u)>;
 
@@ -97,32 +94,16 @@ fn many_lamps(record: u32) -> u32 {
     return many;
 }
 
-/// Leaves what a reader has found for a lamp.
-fn tell_width(lamp: u32) {
-    if TRIAL_SHARE_WIDTH == 0u || found_ratio <= 0.0 { return; }
-    atomicAdd(&widths[lamp], (1u << 24u) + u32(min(found_ratio, 15.0) * WIDTH_STEPS));
-}
-/// Lets `lamp_read` take the mean of that. Where no reader found anything the edge is as sharp as edges get.
-fn take_width(lamp: u32) {
-    if TRIAL_SHARE_WIDTH == 0u { return; }
-    let all = atomicLoad(&widths[lamp]);
-    given_ratio = f32(all & 0xffffffu) / (WIDTH_STEPS * f32(max(all >> 24u, 1u)));
-}
-
 /// Asks for some of the lamps from the places of the readers.
 fn read_for_all(corner: vec2<u32>, index: u32, many: u32) {
-    looks_once = true;
     for (var job = index; job < many * READERS; job += 64u) {
         let at = reader_at(job % READERS);
         let place = place_at(pixel_in(corner, at));
         if place.depth == 0.0 { continue; }
         let lamp = job / READERS;
-        found_ratio = 0.0;
         let answer = ask(lamp_list[lamp], asking_from(place, at));
-        tell_width(lamp);
         if answer != NO_LIGHT { atomicOr(&said[select(2u, 0u, answer == LIT) + (lamp >> 5u)], 1u << (lamp & 31u)); }
     }
-    looks_once = false;
 }
 
 /// Goes over what the pixels left, first all questions for the first lamp and then those for the next one. So invocations that run
@@ -148,7 +129,6 @@ fn read_what_is_left(corner: vec2<u32>, index: u32, many: u32) {
         let is_low = number < low;
         let at = bit_number(select(pixels.y, pixels.x, is_low), select(number - low, number, is_low)) + select(32u, 0u, is_low);
         let i = lamp_list[lamp];
-        take_width(lamp);
         if ask(i, asking_from(place_at(pixel_in(corner, at)), at)) != LIT { continue; }
         let slot = lamp_slots[i];
         atomicOr(&found_later[at * 2u + select(0u, 1u, slot >= LAMP_MORE)], 1u << (slot & 31u));
@@ -173,7 +153,6 @@ fn lamp_bits(corner: vec2<u32>, record: u32, index: u32, there: bool, mine: Aski
     let wanted = many_lamps(record);
     let many = min(wanted, ROOM);
     if index < 4u { atomicStore(&said[index], 0u); }
-    if TRIAL_SHARE_WIDTH != 0u { atomicStore(&widths[index], 0u); }
     if EVENLY {
         atomicStore(&open_questions[index * 2u], 0u);
         atomicStore(&open_questions[index * 2u + 1u], 0u);
@@ -207,9 +186,8 @@ fn lamp_bits(corner: vec2<u32>, record: u32, index: u32, there: bool, mine: Aski
                 if is_lit { bits |= own; }
             } else if EVENLY {
                 if shines_on(i, mine.position, mine.normal) { atomicOr(&open_questions[lamp * 2u + (index >> 5u)], 1u << (index & 31u)); }
-            } else {
-                take_width(lamp);
-                if ask(i, mine) == LIT { bits |= own; }
+            } else if ask(i, mine) == LIT {
+                bits |= own;
             }
         }
     }

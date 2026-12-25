@@ -971,73 +971,9 @@ fn others(of: &[Vec3], than: &[Vec3]) -> usize {
 #[test]
 fn places_of_the_filter_are_those_of_the_shader() {
     let places = filter_places();
-    assert_eq!(places.len(), 96);
+    assert_eq!(places.len(), 80);
     assert_eq!((places[0], places[15], places[16], places[79]), ([-0.3926, -0.3614], [-0.4207, 0.6166], [-0.4289, -0.6815], [0.3423, 0.1250]));
-    assert_eq!((places[80], places[95]), ([-0.3537, -0.6127], [0.0609, -0.7506]));
     assert!(places.iter().all(|[x, y]| x * x + y * y < 1.0));
-}
-
-/// Whichever way an edge crosses the disc, the places of `EVEN_TILE` come out from behind it one after the other. Those of `TILE` come
-/// in clumps, and with a wide filter the edge has a step for each.
-#[test]
-fn even_places_leave_no_wide_gap() {
-    let places = filter_places();
-    let widest = |places: &[[f32; 2]]| {
-        let gap = |degrees: i32| {
-            let (s, c) = (degrees as f32).to_radians().sin_cos();
-            let mut along: Vec<_> = places.iter().map(|[x, y]| x * c + y * s).collect();
-            along.sort_by(f32::total_cmp);
-            along.windows(2).map(|two| two[1] - two[0]).fold(0.0, f32::max)
-        };
-        (0..180).step_by(3).map(gap).fold(0.0, f32::max)
-    };
-    let (clumps, even) = (widest(&places[..16]), widest(&places[80..]));
-    assert!(even < 0.32 && clumps > 0.6, "{even} and {clumps} of the radius");
-}
-
-/// A lamp looked at from so near that a texel of its map covers six pixels, and the edge of a plate's shadow at a slant to the texels.
-/// With its places in clumps the filter leaves steps there, and with even ones a slope.
-#[test]
-#[ignore = "needs a GPU with mesh shaders"]
-fn a_lamp_close_by_has_no_blocks_in_its_edges() {
-    Rig::each(module_path!(), "a_lamp_close_by_has_no_blocks_in_its_edges", |rig| {
-        let size = [640u32, 360];
-        let mut eye = looking(Vec3::new(0.0, 0.9, 0.5), Vec3::ZERO);
-        eye.projection = Projection3D::Perspective { fov: 20.0 };
-        let mut stage = Stage::new(&rig, gi_view(size, eye, GiMode::Off));
-        stage.world.views[0].settings.taa = false;
-        let block = stage.cook(&primitives::cuboid(Vec3::ONE));
-        let grey = GpuMaterial { base_color: [0.6, 0.6, 0.6, 1.0], roughness: 1.0, ..Default::default() };
-        stage.place(block, Vec3::new(0.0, -0.5, 0.0), Quat::IDENTITY, Vec3::new(12.0, 1.0, 12.0), grey);
-        // Right above the edge of the plate, so that it lies in the middle of the picture.
-        let turn = Quat::from_rotation_y(0.3);
-        stage.place(block, turn * Vec3::new(-2.0, 0.0, 0.0) + Vec3::Y * 0.15, turn, Vec3::new(4.0, 0.02, 4.0), grey);
-        stage.world.lights = vec![lamp(Vec3::new(0.0, 3.0, 0.0), Vec3::splat(100.0), 20.0)];
-        let mut shoot = |shadow: u32, way: &str| {
-            crate::trial::set(way).unwrap();
-            stage.world.lights[0].shadow = shadow;
-            stage.settle(&rig);
-            stage.shoot(&rig).hdr
-        };
-        let open = shoot(0, "");
-        let mut found = vec![];
-        for way in ["", "lamp_spread=1", "lamp_spread=1,lamp_least=2.5"] {
-            let shaded = shoot(LIGHT_CASTS_SHADOWS, way);
-            let part = |x: u32, y: u32| {
-                let at = (y * size[0] + x) as usize;
-                shaded[at].x / open[at].x.max(1.0e-6)
-            };
-            // The largest step of each row in the light that arrives.
-            let step = |y: u32| (1..size[0] - 2).map(|x| (part(x + 1, y) - part(x, y)).abs()).fold(0.0, f32::max);
-            let rows: Vec<_> = (60..300).map(step).collect();
-            let mean = rows.iter().sum::<f32>() / rows.len() as f32;
-            println!("{:6} {way:32} {mean:.3} is the largest step of a row in the mean, {:.3} at most", rig.name, rows.iter().copied().fold(0.0, f32::max));
-            found.push(mean);
-        }
-        crate::trial::set("").unwrap();
-        assert!(found[0] > 0.05, "{}: there is no edge to see, {found:?}", rig.name);
-        assert!(found[1] < found[0] * 0.8 && found[2] < found[0] * 0.8, "{}: {found:?}", rig.name);
-    });
 }
 
 /// More lamps than a froxel has pixels in a row, round ones and cones, some of them behind what they would shine on.

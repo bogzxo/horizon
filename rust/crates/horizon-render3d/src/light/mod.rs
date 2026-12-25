@@ -398,7 +398,7 @@ fn assign_slots(spheres: &[[f32; 4]], free: u64, slots: &mut Vec<u32>) {
     }
 }
 
-/// `TILE`, `SUN_TILE` and `EVEN_TILE` as shadow_bits.wgsl has them, so that they stand in one place only.
+/// `TILE` and `SUN_TILE` as shadow_bits.wgsl has them, so that they stand in one place only.
 fn filter_places() -> Vec<[f32; 2]> {
     let table = |name: &str| {
         let text = SHADOW_BITS.split_once(name).map_or("", |(_, rest)| rest.split(';').next().unwrap_or(""));
@@ -408,7 +408,7 @@ fn filter_places() -> Vec<[f32; 2]> {
         };
         text.split("vec2<f32>(").filter_map(place).collect::<Vec<_>>()
     };
-    ["const TILE = ", "const SUN_TILE = ", "const EVEN_TILE = "].into_iter().flat_map(table).collect()
+    ["const TILE = ", "const SUN_TILE = "].into_iter().flat_map(table).collect()
 }
 
 fn compute(gpu: &Gpu, at: usize, layouts: &[wgpu::BindGroupLayout], constants: &[(&str, f64)]) -> wgpu::ComputePipeline {
@@ -503,7 +503,7 @@ impl Light {
         let table = table.create_view(&Default::default());
         let into_table = bind(gpu, "BRDF table", &layouts[TABLE][0], &[(0, BindingResource::TextureView(&table))]);
         let list = |at: usize| compute(gpu, at, &layouts[at], &[]);
-        let places = uniform_buffer(gpu, "places of the filter", 48 * 16);
+        let places = uniform_buffer(gpu, "places of the filter", 40 * 16);
         gpu.queue.write_buffer(&places, 0, bytemuck::cast_slice(&filter_places()));
         // The longest of all to compile.
         let light = || join(|| lit(gpu, &layouts, PLAIN), || Shadowed::new(gpu, &layouts, &[]));

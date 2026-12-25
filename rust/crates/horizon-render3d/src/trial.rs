@@ -148,13 +148,6 @@ pub static SORT_TILES: Switch = Switch::new(
     0.0,
     "TRIAL_SORT_TILES",
 );
-pub static SHARE_WIDTH: Switch = Switch::new(
-    "share_width",
-    "With sort_tiles, how wide the soft edge of a lamp's shadow is. 0 each pixel looks for what throws the shadow, 1 eight pixels of a tile do and the others take the mean of what they found, 2 one of the eight that finds nothing is lit without a second look",
-    [0.0, 2.0, 1.0],
-    0.0,
-    "TRIAL_SHARE_WIDTH",
-);
 pub static SHADOW_TURNS: Switch = Switch::new(
     "shadow_turns",
     "With sort_tiles, shadows of lamps. 0 all tiles of 8 x 8 pixels ask in each frame. 1 one tile of four asks for all its lamps, and the others go on with what the same place had before, if nothing in them moves and no lamp there has another shadow than before. Lamps with an edge of a shadow in the tile are asked for there too. 2 edges of shadows and leaves take turns too while the picture stands still",
@@ -712,20 +705,6 @@ pub static PROBE_FRONT: Switch = Switch::new(
     0.0,
     "TRIAL_PROBE_FRONT",
 );
-pub static LAMP_SPREAD: Switch = Switch::new(
-    "lamp_spread",
-    "Shadows of lamps. The 16 places of the filter lie 0 in four clumps, which is right for a filter as wide as a pixel or two, 1 evenly over the disc where the filter is wider than that, 2 evenly everywhere",
-    [0.0, 2.0, 1.0],
-    0.0,
-    "TRIAL_LAMP_SPREAD",
-);
-pub static LAMP_LEAST: Switch = Switch::new(
-    "lamp_least",
-    "Shadows of lamps. The least radius of the filter, in texels of the map. More makes edges close to the camera smoother and wider, and thin things throw a weaker shadow",
-    [1.0, 4.0, 0.25],
-    1.5,
-    "TRIAL_LAMP_LEAST",
-);
 pub static TURN_READS: Switch = Switch::new(
     "turn_reads",
     "With share, how a pixel reads what lies beside it. 0 each depth and normal by itself, 1 four at once, 2 a whole group of pixels into shared memory first. The picture is the same",
@@ -749,8 +728,8 @@ pub static DOUBT_MIDDLE: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 101] = [&MOST_PX, &BRICK_PX, &CUBE_PX, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES, &SHARE_WIDTH, &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_LAMPS, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &INSIDE_PAIRS, &BY_PLACE, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &LAST_BRICKS, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &WIND_STRENGTH,
-    &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_KEPT, &GROUND_ONCE, &LOW_LEAVES, &FAR_GROUND, &WALK_FRAMES, &SHARP_PAST, &FEW_READS, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &DRAW_FIRST, &EVEN_PICTURE, &HEAP_AHEAD, &PROBE_FRONT, &LAMP_SPREAD, &LAMP_LEAST, &TURN_READS, &PROBE_FIRST, &DOUBT_MIDDLE];
+pub static ALL: [&Switch; 98] = [&MOST_PX, &BRICK_PX, &CUBE_PX, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES, &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_LAMPS, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &INSIDE_PAIRS, &BY_PLACE, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &LAST_BRICKS, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &WIND_STRENGTH,
+    &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_KEPT, &GROUND_ONCE, &LOW_LEAVES, &FAR_GROUND, &WALK_FRAMES, &SHARP_PAST, &FEW_READS, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &DRAW_FIRST, &EVEN_PICTURE, &HEAP_AHEAD, &PROBE_FRONT, &TURN_READS, &PROBE_FIRST, &DOUBT_MIDDLE];
 
 /// Goes up with each change after which shaders have to be compiled again.
 static SHADERS: AtomicU32 = AtomicU32::new(0);
