@@ -13,12 +13,19 @@ use hidl_runtime::vm::{Checkpoint, LineCount};
 use horizon_hidl::Value;
 use horizon_scene::{EntityId, Transform3D, World, WorldSnapshot};
 
-use crate::components2d::Hit2DEvent;
+use crate::{components2d::Hit2DEvent, scene2d::EditedByHand};
 
+use super::binding::ScriptBinding;
 use super::host::{GameplayError, GameplayHost, ScriptFault, ScriptSource, State, TickInput, ReloadReport};
 
 /// How long lines are counted after the last [`GameplayHost::heatmap`].
 pub const WATCH: Duration = Duration::from_secs(5);
+
+/// The fields that an editor has given other values and the scripts haven't taken yet, by instance.
+pub(super) fn given_to(world: &World) -> Vec<(u32, Vec<(String, Value)>)> {
+    let bindings = world.query::<ScriptBinding>().filter(|(_, binding)| !binding.given.borrow().is_empty());
+    bindings.map(|(_, binding)| (binding.instance.get(), binding.given.borrow().clone())).collect()
+}
 
 pub(crate) struct RingEntry {
     pub tick: u64,
@@ -194,6 +201,25 @@ impl GameplayHost {
         self.restore_entry(world, &entry)
     }
 
+    /// Goes back to the end of `tick`, with what an editor has given the scripts since. A tick that failed begins there once
+    /// more, and whoever put a value right that made it fail wants it with that.
+    pub(super) fn rewind_with_edits(&mut self, world: &mut World, tick: u64) -> Result<(), GameplayError> {
+        let given = given_to(world);
+        self.rewind_to_tick(world, tick)?;
+        for (instance, fields) in &given {
+            let ids = || world.iter().flat_map(|(_, entity)| entity.component_ids());
+            let is_it = |id| world.component::<ScriptBinding>(id).is_some_and(|binding| binding.instance.get() == *instance);
+            let id = ids().find(|&id| is_it(id));
+            if let Some(binding) = id.and_then(|id| world.component_mut::<ScriptBinding>(id)) {
+                binding.give(fields);
+            }
+        }
+        if !given.is_empty() {
+            world.resources.insert(EditedByHand);
+        }
+        Ok(())
+    }
+
     /// Steps back `ticks` ticks.
     pub fn step_back(&mut self, world: &mut World, ticks: u64) -> Result<(), GameplayError> {
         let target = self.tick().saturating_sub(ticks);
@@ -259,7 +285,7 @@ impl GameplayHost {
             )));
         }
         let input = self.last_input().clone();
-        self.rewind_to_tick(world, target)?;
+        self.rewind_with_edits(world, target)?;
         self.clear_fault();
         let report = self.reload_scripts(world, fixes)?;
         self.paused = false;

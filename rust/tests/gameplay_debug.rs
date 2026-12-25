@@ -521,24 +521,66 @@ fn a_tick_that_runs_again_for_its_variables_happens_once() {
     }
 }
 
+/// A game after three ticks, which fails as soon as the `stride` of the hero is 0. `hook` is the line it fails behind.
+fn game_that_shares(hook: &str, debugger: bool) -> Game {
+    let mut game = Game::new(false);
+    let source = game.source.replace(hook, &format!("{hook}\nlet share = 10 / this.stride;"));
+    game.source = source.clone();
+    game.host.reload_scripts(&mut game.world, &[ScriptSource::new("scripts/Game.hor", source)]).unwrap();
+    if debugger {
+        game.attach();
+    }
+    for _ in 0..3 {
+        game.step();
+    }
+    assert!(!game.host.is_stopped());
+    game
+}
+
+/// Another `stride` for the hero, as the inspector of Hex sets it.
+fn set_stride(game: &mut Game, stride: u32) {
+    let hero = game.world.find("Hero").unwrap();
+    let fields = horizon::assets2d::parse_fields(&format!("stride: {stride}")).unwrap();
+    let (mut ctx, mut report) = (SpawnContext::new(None), SpawnReport::default());
+    game.host.registry().update_or_add_component(&mut game.world, hero, &mut ctx, "Walker", &fields, &mut report);
+    game.world.resources.insert(horizon::scene2d::EditedByHand);
+}
+
+fn stride(game: &Game) -> Option<horizon::hidl::Value> {
+    game.host.script_field(game.world.find("Hero").unwrap(), "walker", "stride")
+}
+
+/// Without a debugger a fault just ends the tick. Whoever puts the value right that caused it and saves a script then has the
+/// game go on with that value.
+#[test]
+fn a_value_that_was_put_right_after_a_fault_stays() {
+    let mut game = game_that_shares("this.count += 1;", false);
+    set_stride(&mut game, 0);
+    let input = TickInput::default();
+    assert!(game.host.step(&mut game.world, DT, &input).is_err());
+    let source = [ScriptSource::new("scripts/Game.hor", game.source.clone())];
+
+    // Twice, as the tick before has the 0 by now.
+    for right in [5, 6] {
+        set_stride(&mut game, right);
+        game.host.reload_scripts(&mut game.world, &source).unwrap();
+        game.host.step(&mut game.world, DT, &input).unwrap_or_else(|fault| panic!("{right}: {fault}"));
+        assert_eq!(stride(&game), Some(horizon::hidl::Value::Number(right.into())));
+        set_stride(&mut game, 0);
+        assert!(game.host.step(&mut game.world, DT, &input).is_err());
+    }
+
+    set_stride(&mut game, 7);
+    game.host.fix_and_resume(&mut game.world, DT, &source).unwrap();
+    assert_eq!(stride(&game), Some(horizon::hidl::Value::Number(7.0)));
+}
+
 /// A value from the editor that makes the next tick fail is still there when that tick has run again.
 #[test]
 fn a_value_that_an_editor_changed_stays_when_the_tick_runs_again() {
     for hook in ["this.count += 1;", "this.seen += note(this.seen) % 7;"] {
-        let mut game = Game::new(false);
-        let source = game.source.replace(hook, &format!("{hook}\nlet share = 10 / this.stride;"));
-        game.source = source.clone();
-        game.host.reload_scripts(&mut game.world, &[ScriptSource::new("scripts/Game.hor", source)]).unwrap();
-        game.attach();
-        for _ in 0..3 {
-            game.step();
-        }
-        assert!(!game.host.is_stopped());
-        let hero = game.world.find("Hero").unwrap();
-        let fields = horizon::assets2d::parse_fields("stride: 0").unwrap();
-        let (mut ctx, mut report) = (SpawnContext::new(None), SpawnReport::default());
-        game.host.registry().update_or_add_component(&mut game.world, hero, &mut ctx, "Walker", &fields, &mut report);
-        game.world.resources.insert(horizon::scene2d::EditedByHand);
+        let mut game = game_that_shares(hook, true);
+        set_stride(&mut game, 0);
         game.step();
         assert!(game.host.is_stopped(), "{hook}");
         assert_eq!(game.stop(), ("exception".into(), game.line("let share =")));

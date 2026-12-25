@@ -4018,11 +4018,7 @@ impl GameplayHost {
                 .filter(|(_, binding)| !binding.inbox.borrow().is_empty())
                 .map(|(_, binding)| (binding.instance.get(), binding.inbox.borrow().clone()))
                 .collect(),
-            given: world
-                .query::<ScriptBinding>()
-                .filter(|(_, binding)| !binding.given.borrow().is_empty())
-                .map(|(_, binding)| (binding.instance.get(), binding.given.borrow().clone()))
-                .collect(),
+            given: super::ring::given_to(world),
             lines,
             poses,
         })
@@ -4226,7 +4222,7 @@ impl GameplayHost {
     /// runs with a copy of what it held. The world is untouched.
     ///
     /// After a fault the game goes back to where the tick that failed began, and does it once more with the new
-    /// scripts. Without a history it goes on from where it is.
+    /// scripts, and with what an editor has changed since. Without a history it goes on from where it is.
     pub fn reload_scripts(
         &mut self,
         world: &mut World,
@@ -4238,7 +4234,7 @@ impl GameplayHost {
         self.reloadable()?;
         let before = fault.tick.saturating_sub(1);
         if self.ring().get(before).is_some() {
-            self.rewind_to_tick(world, before)?;
+            self.rewind_with_edits(world, before)?;
         }
         self.fault = None;
         let done = self.swap_scripts(world, edits);
