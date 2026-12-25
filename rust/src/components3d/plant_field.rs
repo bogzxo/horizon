@@ -880,8 +880,8 @@ mod tests {
         // Not beside it in `cinematic` either.
         assert!(places.places.iter().all(|placed| Vec2::new(placed.at.x - 4.0, placed.at.z - 4.0).length() < 3.5));
 
-        // What is too steep has none. The block is turned by 23 degrees.
-        block(&mut world, Vec3::new(4.0, 0.0, 4.0), Vec3::new(14.0, 1.0, 14.0), Vec3::new(0.0, 0.0, 0.4));
+        // What is too steep has none. The block is turned by 23 degrees, and so high that no floor looks out below it.
+        block(&mut world, Vec3::new(4.0, 2.0, 4.0), Vec3::new(14.0, 1.0, 14.0), Vec3::new(0.0, 0.0, 0.4));
         assert!(!sown(&mut world, id).places.is_empty());
         world.get_mut::<PlantKind3D>(id).unwrap().slope_limit = 20.0;
         assert_eq!(sown(&mut world, id).places.len(), 0);

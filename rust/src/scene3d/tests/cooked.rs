@@ -510,7 +510,9 @@ fn plants_of_a_field_are_there_around_the_camera() {
     stage.world.add(field, PlantField3D { size: Vec3::new(80.0, 4.0, 80.0), ..Default::default() });
     let plant = PlantKind3D { asset: AssetPath::new("floor.obj"), scale: 0.02, reach: 20.0, ..Default::default() };
     stage.world.add(field, plant.clone());
-    let shown = |stage: &mut Stage, foliage: f32| {
+    // Textures only come once there is a renderer that says what it reads.
+    let mut renderer = FakeRenderer::default();
+    let mut shown = |stage: &mut Stage, foliage: f32| {
         let settings = Settings3D { foliage, ..Default::default() };
         let ask = [ViewRequest3D { settings, ..ViewRequest3D::default() }];
         let mut frame = stage.extractor.extract(&stage.world, 1.0, &ask);
@@ -518,6 +520,7 @@ fn plants_of_a_field_are_there_around_the_camera() {
             Plants3D::find_ground(&mut stage.world);
             let anew = Plants3D::grow(&mut stage.world, stage.extractor.grass());
             frame = stage.extractor.extract(&stage.world, 1.0, &ask);
+            renderer.draw(&frame);
             !anew && !stage.extractor.is_loading() && !stage.world.resources.get::<Plants3D>().unwrap().is_growing()
         });
         let plants = frame.instances.iter().filter(|instance| instance.flags & INSTANCE_VISIBLE != 0 && instance.flags & INSTANCE_PART != 0 && instance.flags & INSTANCE_WHOLE != 0);
