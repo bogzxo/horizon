@@ -1,0 +1,304 @@
+use std::sync::Arc;
+
+use bytemuck::Zeroable;
+use glam::Mat4;
+use horizon_nanite::mesh3d::primitives;
+
+use super::*;
+use crate::light::tests::{Shot, Stage, looking};
+use crate::particles::{Emitter, Look};
+use crate::raster::hardware::rig::Rig;
+use crate::{Camera, Settings3D};
+
+const SIZE: [u32; 2] = [320, 200];
+
+fn lake(size: Vec3, waves: Option<WaveTable>) -> Water {
+    Water { size, waves: waves.map(Arc::new), ..Default::default() }
+}
+
+#[test]
+fn rings_fit_together_and_cover_the_water() {
+    for (size, eye) in [
+        (Vec3::new(400.0, 9.0, 300.0), Vec3::new(13.37, 1.7, -4.2)),
+        (Vec3::new(6.0, 2.0, 4.0), Vec3::new(0.3, 1.7, 5.0)),
+        (Vec3::new(10_000.0, 50.0, 10_000.0), Vec3::new(-4_321.1, 300.0, 77.7)),
+        (Vec3::new(400.0, 9.0, 300.0), Vec3::new(900.0, 40.0, 20.0)),
+    ] {
+        let mut all = vec![];
+        rings(&lake(size, None), 0, eye, &mut all);
+        assert!(!all.is_empty() && all.len() < 16, "{} rings", all.len());
+        let square = |ring: &GpuRing| [Vec2::from(ring.corner), Vec2::from(ring.corner) + SQUARES * ring.side];
+        let half = Vec2::new(size.x, size.z) * 0.5;
+        for pair in all.windows(2) {
+            let ([from, to], [outer_from, outer_to]) = (square(&pair[0]), square(&pair[1]));
+            assert_eq!([Vec2::from(pair[1].hole_from), Vec2::from(pair[1].hole_to)], [from, to]);
+            assert_eq!(pair[1].side, 2.0 * pair[0].side);
+            // Its border lies on lines of the next one, and within it.
+            for border in [from - outer_from, to - outer_from] {
+                assert!((border / pair[1].side).fract().abs().max_element() < 1.0e-3, "{border} between lines");
+            }
+            assert!(from.cmpge(outer_from).all() && to.cmple(outer_to).all());
+        }
+        let [from, to] = square(all.last().unwrap());
+        assert!(from.cmple(-half).all() && to.cmpge(half).all(), "{from} to {to} leaves some of {size} out");
+        // A ring that isn't in the list has no water in it, so the first has a hole only where there is none.
+        if all[0].hole_from[0] < f32::MAX {
+            let [a, b] = [Vec2::from(all[0].hole_from), Vec2::from(all[0].hole_to)];
+            assert!(a.cmpge(half).any() || b.cmple(-half).any(), "a hole at {a} to {b}");
+        }
+    }
+}
+
+#[test]
+fn swell_does_not_fold_and_every_place_has_one_at_rest() {
+    for (metres, highest) in [(24.0, 0.3), (24.0, 1.5), (60.0, 1.0), (6.0, 0.05)] {
+        for seconds in [0.0, 1.3, 77.0] {
+            let table = WaveTable::swell(metres, highest, seconds, 0.02);
+            assert!(table.folds() < 0.7, "{metres} m with {highest} m changes by {} a metre", table.folds());
+            assert!((0.5 * highest..1.6 * highest).contains(&table.highest), "{} for {highest}", table.highest);
+            for i in 0..POINTS * POINTS {
+                let rest = Vec2::new((i % POINTS) as f32, (i / POINTS) as f32) * metres / POINTS as f32;
+                let by = table.now[i];
+                let (q, height) = table.at_rest(rest + Vec2::new(by.x, by.z), 1.0);
+                assert!(q.distance(rest) < 2.0e-3 * metres && (height - by.y).abs() < 2.0e-3 * metres, "point {i}: {q} for {rest}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_table_knows_its_slopes_and_what_is_lost_in_its_levels() {
+    let (metres, height) = (16.0, 0.2);
+    let k = std::f32::consts::TAU / metres * 2.0;
+    let points: Box<[Vec3]> = (0..POINTS * POINTS).map(|i| Vec3::new(0.0, height * (k * (i % POINTS) as f32 * metres / POINTS as f32).sin(), 0.0)).collect();
+    let table = WaveTable::new(1, metres, points.clone(), points);
+    let baked = table.bake(0.5);
+    for (i, [x, z, square, bend]) in baked.slopes[0].iter().enumerate() {
+        let (sin, cos) = (k * (i % POINTS) as f32 * metres / POINTS as f32).sin_cos();
+        assert!((x - height * k * cos).abs() < 2.0e-3 && z.abs() < 1.0e-6, "slope {x} {z} at {i}");
+        assert!((square - x * x).abs() < 1.0e-5 && (bend + height * k * k * sin).abs() < 2.0e-3, "{square}, {bend} at {i}");
+    }
+    // At a single texel no slope is left, and all of it is roughness.
+    let [x, z, square, _] = baked.slopes[LEVELS - 1][0];
+    let mean = height * height * k * k * 0.5;
+    assert!(x.abs() < 1.0e-5 && z.abs() < 1.0e-5 && (square / mean - 1.0).abs() < 0.02, "{square} for {mean}");
+    assert!((table.slope / (mean * 0.5).sqrt() - 1.0).abs() < 0.02);
+    assert_eq!(baked.moved.iter().map(Vec::len).collect::<Vec<_>>(), [4096, 1024, 256, 64, 16, 4, 1]);
+}
+
+/// Under a grey sky of 1, over a ground without light of its own that sends out `ground`.
+fn stage(rig: &Rig, camera: Camera, ground: f32, down: f32) -> Stage {
+    let settings = Settings3D { bloom: false, reflections: false, gtao: false, ..Default::default() };
+    let mut stage = Stage::new(rig, View3D { extent: SIZE, camera, previous: camera, settings, ..Default::default() });
+    stage.world.environment = GpuEnvironment { sun_direction: [0.0, -1.0, 0.0], ambient: [1.0; 3], ..Zeroable::zeroed() };
+    let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+    let material = GpuMaterial { base_color: [ground, ground, ground, 1.0], shader_class: CLASS_UNLIT, ..Default::default() };
+    stage.place(cube, Vec3::new(0.0, -down - 0.5, 0.0), Quat::IDENTITY, Vec3::new(300.0, 1.0, 300.0), material);
+    stage
+}
+
+/// The place that a pixel of the last frame shows at `depth`.
+fn place(stage: &Stage, pixel: usize, depth: f32) -> Vec3 {
+    let view = crate::view::gpu_view(&stage.world.views[0], &crate::view::ViewInputs { size: SIZE, ..Default::default() });
+    let [x, y] = [pixel % SIZE[0] as usize, pixel / SIZE[0] as usize].map(|v| v as f32 + 0.5);
+    let ndc = Vec3::new(x / SIZE[0] as f32 * 2.0 - 1.0, 1.0 - y / SIZE[1] as f32 * 2.0, depth);
+    let to_world = Mat4::from_cols_array_2d(&view.inv_view_proj);
+    to_world.project_point3(ndc) + stage.world.views[0].camera.position
+}
+
+/// The depth of the surface alone.
+fn surface(rig: &Rig, stage: &Stage) -> Vec<f32> {
+    let (_, depth) = stage.passes.water.nearest(0).expect("no water was drawn");
+    let encoder = rig.device.encoder("read back");
+    let words = rig.read(encoder, &[(depth.texture(), wgpu::TextureAspect::DepthOnly, 1)]).remove(0);
+    words.into_iter().map(f32::from_bits).collect()
+}
+
+/// A world without water makes none of it, and one whose water is out of view gives the same picture to the bit.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_world_without_water_pays_nothing_for_it() {
+    Rig::each(module_path!(), "a_world_without_water_pays_nothing_for_it", |rig| {
+        let camera = looking(Vec3::new(0.0, 3.0, 6.0), Vec3::ZERO);
+        let mut shots = vec![];
+        for with in [false, true] {
+            let mut stage = stage(&rig, camera, 0.5, 1.0);
+            if with {
+                let away = Vec3::new(0.0, 0.0, 90.0);
+                stage.world.waters.push(Water { position: away, ..lake(Vec3::new(20.0, 1.0, 20.0), None) });
+            }
+            stage.settle(&rig);
+            assert!(stage.passes.water.is_made() == with, "{}: made without any water", rig.name);
+            shots.push(stage.shoot(&rig).hdr);
+        }
+        assert!(shots[0] == shots[1], "{}: water out of view changes the picture", rig.name);
+    });
+}
+
+/// Calm water shows the ground with what the way takes from it, and mirrors the sky by the law of Fresnel.
+#[test]
+#[ignore = "needs a GPU"]
+fn calm_water_shows_the_ground_and_mirrors_the_sky() {
+    Rig::each(module_path!(), "calm_water_shows_the_ground_and_mirrors_the_sky", |rig| {
+        for (eye, what) in [(Vec3::new(0.0, 6.0, 0.3), "from above"), (Vec3::new(0.0, 2.0, 7.0), "aslant"), (Vec3::new(0.0, 0.5, 8.0), "along it")] {
+            let (ground, down) = (4.0, 0.6);
+            let mut stage = stage(&rig, looking(eye, Vec3::ZERO), ground, down);
+            let water = Water { foam: 0.0, ..lake(Vec3::new(200.0, 0.6, 200.0), None) };
+            let gpu = gpu_water(&water, eye, NO_WAVES);
+            stage.world.waters.push(water);
+            stage.settle(&rig);
+            let shot: Shot = stage.shoot(&rig);
+            let depth = surface(&rig, &stage);
+            let pixel = (SIZE[1] / 2 * SIZE[0] + SIZE[0] / 2) as usize;
+            let p = place(&stage, pixel, depth[pixel]);
+            assert!(p.y.abs() < 5.0e-3, "{}, {what}: the surface at {p}", rig.name);
+            let cos = (eye - p).normalize().y;
+            let bent = (1.0 - (1.0 - cos * cos) / (1.333 * 1.333)).sqrt();
+            let mirrors = {
+                let (s, t) = ((cos - 1.333 * bent) / (cos + 1.333 * bent), (1.333 * cos - bent) / (1.333 * cos + bent));
+                (s * s + t * t) * 0.5
+            };
+            let taken = Vec3::from(gpu.taken);
+            let way = down / bent;
+            let passes = (-taken * (way + down)).map(f32::exp);
+            // Light from everywhere that falls on it is as bright as the sky, so what the water sends back by itself is its colour.
+            let own = Vec3::from(gpu.color) * (Vec3::ONE - (-taken * way * 2.0).map(f32::exp));
+            let want = (passes * ground + own) * (1.0 - mirrors) + mirrors;
+            let is = shot.hdr[pixel];
+            println!("{}, {what}: {is:.3}, expected {want:.3}, mirrors {mirrors:.3}", rig.name);
+            // The engine's Fresnel is Schlick's, which is off by up to 0.04 where one looks along the surface.
+            let limit = 0.03 * want + (want - 1.0).abs() * 0.05;
+            assert!((is - want).abs().cmple(limit + 0.01).all(), "{}, {what}", rig.name);
+        }
+    });
+}
+
+/// The surface that is drawn is the one that whatever floats on it asks for.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_surface_is_where_the_table_has_it() {
+    Rig::each(module_path!(), "the_surface_is_where_the_table_has_it", |rig| {
+        let eye = Vec3::new(3.0, 4.0, 9.0);
+        let mut stage = stage(&rig, looking(eye, Vec3::new(3.0, 0.0, 0.0)), 0.2, 5.0);
+        let table = WaveTable::swell(24.0, 0.4, 3.7, 0.02);
+        let (share, turn) = (0.3, 0.7);
+        stage.world.waters.push(Water { share, turn, ..lake(Vec3::new(120.0, 5.0, 90.0), Some(table.clone())) });
+        stage.settle(&rig);
+        stage.shoot(&rig);
+        let depth = surface(&rig, &stage);
+        let (mut most, mut count, mut heights) = (0.0f32, 0, [f32::MAX, f32::MIN]);
+        for (pixel, depth) in depth.iter().enumerate().filter(|(_, depth)| **depth > 0.0) {
+            let p = place(&stage, pixel, *depth);
+            if p.distance(eye) > 12.0 {
+                continue;
+            }
+            let local = into_water(turn, p);
+            let (_, height) = table.at_rest(Vec2::new(local.x, local.z), share);
+            most = most.max((local.y - height).abs());
+            heights = [heights[0].min(height), heights[1].max(height)];
+            count += 1;
+        }
+        println!("{}: {count} pixels from {heights:?}, off by {most:.4} m at most", rig.name);
+        assert!(count > 5_000 && heights[1] - heights[0] > 0.2, "{}: too little to see", rig.name);
+        // A square is 0.25 m wide at rest, and a triangle leaves out what the table bends within it.
+        assert!(most < 0.02, "{}: off by {most} m", rig.name);
+    });
+}
+
+/// From below the ground gets darker with the way through the water, and from above it no pixel is in it.
+#[test]
+#[ignore = "needs a GPU"]
+fn an_eye_in_the_water_sees_through_it() {
+    Rig::each(module_path!(), "an_eye_in_the_water_sees_through_it", |rig| {
+        let (ground, depth) = (4.0, 3.0);
+        for (height, inside) in [(-1.0, true), (0.2, false)] {
+            let eye = Vec3::new(0.0, height, 0.0);
+            let mut stage = stage(&rig, looking(eye, Vec3::new(0.0, -depth, -2.0)), ground, depth);
+            let water = Water { foam: 0.0, ..lake(Vec3::new(40.0, depth, 40.0), None) };
+            assert!(may_be_in(&water, Vec3::new(0.0, -1.0, 19.0), 0.05) && !may_be_in(&water, Vec3::new(0.0, -1.0, 21.0), 0.05));
+            let gpu = gpu_water(&water, eye, NO_WAVES);
+            stage.world.waters.push(water);
+            stage.settle(&rig);
+            let shot = stage.shoot(&rig);
+            let pixel = (SIZE[1] / 2 * SIZE[0] + SIZE[0] / 2) as usize;
+            let p = place(&stage, pixel, shot.depth[pixel]);
+            let taken = Vec3::from(gpu.taken);
+            let left = |way: f32| (-taken * way).map(f32::exp);
+            let is = shot.hdr[pixel];
+            let way = p.distance(eye);
+            let want = left(depth) * ground * left(way) + Vec3::from(gpu.color) * left(-height) * (Vec3::ONE - left(way));
+            println!("{}, eye at {height} m: {is:.3}, below the surface {want:.3} is expected", rig.name);
+            let agrees = (is - want).abs().cmple(0.03 * want + 0.01).all();
+            assert!(agrees == inside, "{}", rig.name);
+        }
+    });
+}
+
+/// Something that stands in the water is before it above the surface, and seen through it below. Water that throws no shadow and
+/// is not opaque leaves the depth of the picture alone.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_post_stands_in_the_water() {
+    Rig::each(module_path!(), "a_post_stands_in_the_water", |rig| {
+        let shots = [false, true].map(|with| {
+            let mut stage = stage(&rig, looking(Vec3::new(0.0, 2.0, 7.0), Vec3::ZERO), 0.2, 2.0);
+            let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+            let red = GpuMaterial { base_color: [3.0, 0.1, 0.1, 1.0], shader_class: CLASS_UNLIT, ..Default::default() };
+            stage.place(cube, Vec3::new(0.0, -0.5, 0.0), Quat::IDENTITY, Vec3::new(1.0, 3.0, 1.0), red);
+            if with {
+                stage.world.waters.push(Water { foam: 0.0, ..lake(Vec3::new(60.0, 2.0, 60.0), None) });
+            }
+            stage.settle(&rig);
+            stage.shoot(&rig)
+        });
+        assert!(shots[0].depth == shots[1].depth, "{}: the water is in the depth", rig.name);
+        let column = |shot: &Shot, y: f32| shot.hdr[(((1.0 - y) * 0.5 * SIZE[1] as f32) as u32 * SIZE[0] + SIZE[0] / 2) as usize];
+        let [dry, wet] = &shots;
+        assert_eq!(column(dry, 0.15), column(wet, 0.15), "{}: water before the part above it", rig.name);
+        let under = column(wet, -0.15);
+        println!("{}: {:.3} below the surface, {:.3} without water", rig.name, under, column(dry, -0.15));
+        assert!(under.x > 2.0 * under.y && under.x < 0.9 * column(dry, -0.15).x, "{}: {under} isn't the post through water", rig.name);
+    });
+}
+
+fn smoke(height: f32, time: f64) -> Emitter {
+    Emitter {
+        id: 1,
+        place: glam::Affine3::from_translation(Vec3::new(0.0, height, 0.0)),
+        time,
+        born: time * 40.0,
+        since: time as f32,
+        rate: 40.0,
+        lifetime: 3.0,
+        speed: 0.2,
+        look: Look::Smoke,
+        start_size: 0.4,
+        end_size: 0.6,
+        softness: 0.0,
+        ..Default::default()
+    }
+}
+
+/// Smoke before the water covers it, and smoke below the surface doesn't.
+#[test]
+#[ignore = "needs a GPU"]
+fn smoke_before_the_water_lies_over_it() {
+    Rig::each(module_path!(), "smoke_before_the_water_lies_over_it", |rig| {
+        let shoot = |height: Option<f32>| {
+            let mut stage = stage(&rig, looking(Vec3::new(0.0, 2.0, 7.0), Vec3::ZERO), 0.2, 3.0);
+            stage.world.waters.push(Water { clear: 0.5, foam: 0.0, ..lake(Vec3::new(60.0, 3.0, 60.0), None) });
+            stage.settle(&rig);
+            for frame in 0..60 {
+                let time = f64::from(frame) / 60.0;
+                stage.world.emitters = height.into_iter().map(|height| smoke(height, time)).collect();
+                stage.shoot(&rig);
+            }
+            stage.shoot(&rig).hdr
+        };
+        let none = shoot(None);
+        let changed = |hdr: &[Vec3]| hdr.iter().zip(&none).filter(|(a, b)| (**a - **b).abs().max_element() > 0.05).count();
+        let [above, below] = [0.8, -2.0].map(|height| changed(&shoot(Some(height))));
+        println!("{}: smoke above changes {above} pixels, below {below}", rig.name);
+        assert!(above > 500 && below * 20 < above, "{}", rig.name);
+    });
+}

@@ -54,6 +54,7 @@ pub mod sky;
 pub mod stream;
 pub mod trial;
 pub mod view;
+pub mod water;
 pub mod wind;
 
 pub use api::*;

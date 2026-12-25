@@ -195,7 +195,7 @@ mod native {
     use fast_image_resize::images::TypedImage;
     use fast_image_resize::pixels::U16x4;
     use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
-    use image::codecs::png::PngEncoder;
+    use image::codecs::png::{CompressionType, FilterType as Rows, PngEncoder};
     use image::{ExtendedColorType, ImageEncoder, ImageReader};
 
     use super::*;
@@ -377,6 +377,10 @@ mod native {
     }
 
     /// Writes a PNG with the levels below each other, at the left edge. Any picture viewer shows it.
+    ///
+    /// Each row is kept as what it differs from the one above. The encoder's own way is to try all five filters for each row and
+    /// to take the best, for a file that is a little smaller. Nobody but this program reads it, and only once more, for its
+    /// blocks.
     pub fn write(size: u32, mips: &[Vec<u8>], out: &mut dyn Write) -> image::ImageResult<()> {
         let row = size as usize * 4;
         let mut sheet = vec![0; row * height(size) as usize];
@@ -386,7 +390,7 @@ mod native {
                 to[..from.len()].copy_from_slice(from);
             }
         }
-        PngEncoder::new(out).write_image(&sheet, size, height(size), ExtendedColorType::Rgba8)
+        PngEncoder::new_with_quality(out, CompressionType::Fast, Rows::Up).write_image(&sheet, size, height(size), ExtendedColorType::Rgba8)
     }
 
     /// Whether the file is there and looks like a cooked texture, by its first bytes.

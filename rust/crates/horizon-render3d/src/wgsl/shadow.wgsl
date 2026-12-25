@@ -20,6 +20,7 @@ const TRIAL_UNIFORM_VIEWS = 0u;
 // size is the same at every distance. `light` of level 2 is how far the drawn geometry may be off, like level 0.
 // `light` of level 3 is 0 while no plant sways. `light` of level 4 is one over the distance from which on that grows once more
 // with the distance, 0 for nowhere. With `light` of level 5 bits a page of the atlas is counted along its row.
+// `light` of level 6 is where the table says for each slot what hides behind its page, 0 for nowhere. See light/hidden.wgsl.
 const SUN_LEVELS = 10u;
 const SUN_PAGES = 32u;
 const SHADOW_PAGE = 128u;             // texels a side
