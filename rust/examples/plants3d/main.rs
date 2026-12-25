@@ -364,6 +364,7 @@ mod run {
 
     pub fn main() -> Outcome<()> {
         let settings = settings(std::env::args().skip(1))?;
+        horizon::render3d::trial::known()?;
         let list = settings.trials.as_deref().map(crate::turns::read).transpose()?;
         if settings.command == Command::Levels && !settings.models.is_empty() {
             let source = |model: &String| {

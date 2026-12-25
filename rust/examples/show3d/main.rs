@@ -169,6 +169,7 @@ fn options() -> Outcome<Options> {
 
 fn main() -> Outcome<()> {
     let options = options()?;
+    horizon::render3d::trial::known()?;
     let mut show = Show::read(&options.project.join(&options.show))?;
     if let (Some(walk), Some(steps)) = (&mut show.walk, options.steps) {
         walk.steps = steps;

@@ -672,6 +672,18 @@ pub(crate) fn shaders() -> u32 {
     SHADERS.load(Relaxed)
 }
 
+/// Whether this program knows all that `HORIZON_TRIAL` asks for. A renderer only warns of what it doesn't know and goes on, and then
+/// whoever measures would compare the usual way with itself. So a tool that measures asks here first.
+pub fn known() -> Result<(), String> {
+    std::env::var("HORIZON_TRIAL").map_or(Ok(()), |given| is_known(&given))
+}
+
+/// Settings, or the name of a file with some.
+fn is_known(given: &str) -> Result<(), String> {
+    let text = if Path::new(given).is_file() { std::fs::read_to_string(given).map_err(|e| format!("{given}: {e}"))? } else { given.into() };
+    wanted(&text, false).map(drop).map_err(|why| format!("HORIZON_TRIAL: {why}"))
+}
+
 /// Reads the settings if no renderer has done so yet. Meshes may be asked for before there is one.
 pub fn begin() {
     if !STARTED.load(Relaxed) {
@@ -692,7 +704,7 @@ pub(crate) fn look() {
             if Path::new(&given).is_file() {
                 files.settings = Some(given.into());
             } else if let Err(why) = set(&given) {
-                log_warning!("HORIZON_TRIAL: {why}.");
+                log_warning!("HORIZON_TRIAL: {why}. Nothing was changed.");
             }
         }
     }
@@ -871,6 +883,19 @@ mod tests {
             assert!(set(text).is_err(), "{text}");
         }
         assert_eq!(SHARE.get(), SHARE.usual);
+    }
+
+    /// Whoever measures a switch that this program doesn't have hears of it, by its name.
+    #[test]
+    fn a_tool_hears_of_a_switch_that_is_not_there() {
+        assert_eq!([is_known(""), is_known("share=0, heap_ahead=1")], [Ok(()), Ok(())]);
+        let file = std::env::temp_dir().join(format!("horizon_trial_{}.txt", std::process::id()));
+        std::fs::write(&file, "share=0\nheap_abroad=1 # from another program\n").unwrap();
+        for given in ["heap_abroad=1", file.to_str().unwrap()] {
+            assert!(is_known(given).unwrap_err().contains("`heap_abroad`"), "{given}");
+        }
+        std::fs::remove_file(file).unwrap();
+        assert_eq!(SHARE.get(), SHARE.usual, "asking changes nothing");
     }
 
     /// Only ways to read shadows are others on DX12, all other backends have what the shaders say, and whoever sets a switch gets
