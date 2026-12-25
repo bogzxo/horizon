@@ -188,8 +188,12 @@ impl Sky {
         let (bolt, is_there) = &mut self.bolts[ctx.view_index];
         if seen.is_some() || *is_there {
             *is_there = seen.is_some();
-            let now = seen.map_or_else(bytemuck::Zeroable::zeroed, |seen| seen.on_screen(&ctx.view.camera, ctx.targets.size));
-            ctx.write(bolt, bytemuck::bytes_of(&now));
+            let mut now = vec![0u32; size_of::<bolt::GpuBolt>() / 4];
+            if let Some(seen) = seen {
+                let now = bytemuck::from_bytes_mut(bytemuck::cast_slice_mut(&mut now));
+                seen.on_screen(&ctx.view.camera, ctx.targets.size, now);
+            }
+            ctx.write(bolt, bytemuck::cast_slice(&now));
         }
         let made_for = [ctx.scene.generation(), ctx.targets.generation()];
         let view = &mut self.views[ctx.view_index];

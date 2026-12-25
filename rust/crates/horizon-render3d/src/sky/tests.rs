@@ -253,8 +253,10 @@ fn a_bolt_is_seen_in_the_sky_and_gone_in_the_next_frame() {
         let before = look(None);
         let at = |x: f32| crate::Bolt {
             at: Vec3::new(x, 0.0, -1_000.0),
-            pieces: vec![(Vec3::Y * 900.0, Vec3::Y * 400.0, 1.0), (Vec3::Y * 400.0, Vec3::ZERO, 1.0)],
-            light: 60_000.0,
+            pieces: [[900.0, 400.0], [400.0, 0.0]]
+                .map(|[from, to]| horizon_nature::BoltPiece { from: Vec3::Y * from, to: Vec3::Y * to, strong: 1.0, wide: 1.0 })
+                .to_vec(),
+            light: 200_000.0,
             glow: 0.0,
         };
         let seen = look(Some(at(300.0)));

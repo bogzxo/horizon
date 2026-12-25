@@ -3,7 +3,7 @@
 
 use glam::Vec3;
 
-use crate::nature::{Strike, WeatherNow};
+use crate::nature::{BoltPiece, Strike, WeatherNow};
 use crate::render3d::nanite::gpu::GpuEnvironment;
 use crate::render3d::{Bolt, LightShares};
 
@@ -18,7 +18,7 @@ const MOST: f32 = 4.0;
 /// the dark, so a bolt without a limit would be the brightest flash of all.
 const NIGHT: f32 = 2.0;
 /// Candela a square metre of the bolt and of the clouds around it, for a lux below them.
-const BOLT: f32 = 6.0;
+const BOLT: f32 = 20.0;
 const GLOW: f32 = 1.2;
 /// How much brighter the clouds get when all of it stays in them.
 const INSIDE: f32 = 2.5;
@@ -51,10 +51,12 @@ pub(super) fn look(now: &WeatherNow, part: f32, soft: bool, eye: Vec3, environme
     let at = strike.ground.seen_from(eye);
     if strike.stays_up() {
         // A piece without a length and a light only says where the clouds are lit.
-        return Some(Bolt { at, pieces: vec![(Vec3::ZERO, Vec3::ZERO, 0.0)], light: 0.0, glow: its * GLOW * INSIDE });
+        return Some(Bolt { at, pieces: vec![BoltPiece::default()], light: 0.0, glow: its * GLOW * INSIDE });
     }
     let height = if now.outside().clouds > 0.0 { crate::nature::CLOUD_HEIGHT.min(1_200.0) } else { HEIGHT };
-    let pieces = strike.bolt(height).into_iter().map(|piece| (piece.from, piece.to, piece.strong)).collect();
+    // A soft one swells slowly, so all of its channel is there from the start.
+    let passed = if soft { 1.0 } else { (seconds - strike.begun) as f32 };
+    let pieces = strike.bolt(height, passed);
     Some(Bolt { at, pieces, light: its * BOLT, glow: its * GLOW })
 }
 
@@ -120,7 +122,7 @@ mod tests {
         strike(&mut world, Some(Vec3::new(0.0, 0.0, -400.0))).unwrap();
         let (flash, bolt) = seen(&world, false, 1.0);
         let bolt = bolt.unwrap();
-        assert!(flash > 2.0 && bolt.at.z == -400.0 && bolt.pieces.len() == 64 && bolt.light > 1_000.0);
+        assert!(flash > 2.0 && bolt.at.z == -400.0 && bolt.pieces.len() == crate::nature::BOLT_PIECES && bolt.light > 1_000.0);
         // Before its tick there is nothing, also in a frame between two of them.
         assert_eq!(seen(&world, false, 0.0), (1.0, None));
         let mut most: f32 = 1.0;
