@@ -11,6 +11,7 @@
 //! and then it stops no other.
 use super::*;
 use crate::assets2d::Assets2D;
+use hidl_compiler::phases::timed;
 use hidl_runtime::vm::reload::{Prepared, Replacing};
 use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 
@@ -28,6 +29,7 @@ pub(super) struct Order {
 pub(super) struct Made {
     pub prepared: Prepared,
     pub sources: Vec<ScriptSource>,
+    pub noted: Noted,
     /// The scripts that were refused before are not in it.
     without_older: bool,
     /// The scenes there are now, by name and file. Some may be newer than the game.
@@ -50,17 +52,18 @@ impl Order {
                 (prepared, newer, true)
             }
         };
-        Ok(Made { prepared, sources, without_older, scenes: self.rules.scenes, prefabs })
+        let noted = timed("note", || Noted::of(&sources, prepared.program(), self.rules.is_3d));
+        Ok(Made { prepared, sources, noted, without_older, scenes: self.rules.scenes, prefabs })
     }
 
     fn prepare(&self, sources: &[ScriptSource]) -> Result<Prepared, GameplayError> {
-        let texts = transform_sources(sources, &self.rules)?;
+        let texts = timed("texts", || transform_sources(sources, &self.rules))?;
         let modules: Vec<Module<'_>> = texts.iter().map(|(path, source)| Module { path, source }).collect();
-        let resolution = hidl_compiler::resolve_with_effects(&modules, &host_names(self.rules.is_3d));
+        let resolution = timed("resolve", || hidl_compiler::resolve_with_effects(&modules, &host_names(self.rules.is_3d)));
         if !resolution.errors.is_empty() {
             return Err(GameplayError::Compile(CompileError::Type(resolution.errors.clone()).lines(&resolution)));
         }
-        self.replacing.changes(&resolution).map_err(|e| match e {
+        timed("compile", || self.replacing.changes(&resolution)).map_err(|e| match e {
             Refused::Compile(e) => GameplayError::Compile(e.lines(&resolution)),
             e => GameplayError::Reload(hidl_debug::describe_reload_error(&e)),
         })
@@ -77,7 +80,7 @@ impl Order {
             let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get().div_ceil(2));
             let threads = rayon::ThreadPoolBuilder::new().num_threads(cores).stack_size(STACK);
             let done = match threads.thread_name(|at| format!("Scripts {at}")).build() {
-                Ok(threads) => threads.install(|| self.make()),
+                Ok(threads) => threads.install(|| timed("scripts", || self.make())),
                 Err(why) => Err(GameplayError::Reload(format!("no thread to compile on: {why}"))),
             };
             // Nobody listens any more when the game has ended.
@@ -130,6 +133,8 @@ pub(super) struct Reloads {
     refused: Vec<ScriptSource>,
     done: Vec<Reloaded>,
     last: u64,
+    /// The programs that ran before. The history may still have them.
+    pub replaced: Vec<Arc<Program>>,
     /// What the scripts that were saved last were compiled to, and whether the game runs others, because it went back to
     /// when they weren't there yet.
     newest: Option<Arc<Program>>,
@@ -139,6 +144,15 @@ pub(super) struct Reloads {
 impl Reloads {
     pub fn of(program: Arc<Program>) -> Self {
         Self { newest: Some(program), ..Self::default() }
+    }
+
+    /// Gives back the programs that nobody has any more. In a large game that takes a while, so the game doesn't do it.
+    fn give_back(&mut self) {
+        let gone: Vec<_> = self.replaced.extract_if(.., |program| Arc::strong_count(program) == 1).collect();
+        if !gone.is_empty() {
+            #[cfg(not(target_arch = "wasm32"))]
+            drop(std::thread::Builder::new().name("Old scripts".into()).spawn(move || drop(gone)));
+        }
     }
 }
 
@@ -192,6 +206,7 @@ impl GameplayHost {
 
     /// Between two ticks: lets scripts that have been compiled take the place of those that run. Never waits.
     pub fn finish_reloads(&mut self, world: &mut World) {
+        self.reloads.give_back();
         let Some((mut batch, progress)) = self.reloads.runs.take() else { return };
         let made = match progress {
             Progress::Ready(made) => Ok(*made),
@@ -218,7 +233,7 @@ impl GameplayHost {
                     self.reloads.refused = std::mem::take(&mut batch.older);
                 }
                 batch.edits.append(&mut batch.older);
-                self.reload_with(world, &batch.edits, Some(made))
+                timed("exchange", || self.reload_with(world, &batch.edits, Some(made)))
             }
             Err(why) => {
                 batch.edits.append(&mut batch.older);
@@ -301,7 +316,7 @@ impl GameplayHost {
     }
 
     fn compile(&mut self, batch: Batch) {
-        let mut order = self.order(&batch.edits);
+        let mut order = timed("order", || self.order(&batch.edits));
         if !batch.older.is_empty() {
             let newer = order.sources.clone();
             join(&mut order.sources, &batch.older);

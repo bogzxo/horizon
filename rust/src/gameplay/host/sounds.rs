@@ -84,26 +84,32 @@ pub(in crate::gameplay) struct Sounds {
     ready: bool,
 }
 
+/// The files that the scripts can play by name.
+pub(in crate::gameplay) fn files(sources: &[ScriptSource], program: &Program) -> Vec<String> {
+    if !sources.iter().any(|source| mentions(&source.text, "play_sound", '(')) {
+        return vec![];
+    }
+    let is_sound = |text: &str| {
+        let end = text.rsplit_once('.').map(|(_, end)| end);
+        end.is_some_and(|end| ["ogg", "wav", "mp3", "flac"].iter().any(|known| end.eq_ignore_ascii_case(known)))
+    };
+    let mut files: Vec<String> = vec![];
+    for inst in program.mir().functions.values().flat_map(|function| function.insts.values()) {
+        if let Op::Str(text) = &inst.op
+            && is_sound(text)
+            && !files.contains(text)
+        {
+            files.push(text.clone());
+        }
+    }
+    files
+}
+
 impl Sounds {
-    /// Finds what the scripts can play by name. Those files are read ahead, or the first shot would come late.
-    pub fn take_program(&mut self, sources: &[ScriptSource], program: &Program) {
-        self.files.clear();
+    /// Takes what the scripts can play by name. Those files are read ahead, or the first shot would come late.
+    pub fn take_files(&mut self, files: Vec<String>) {
+        self.files = files;
         self.ready = false;
-        if !sources.iter().any(|source| mentions(&source.text, "play_sound", '(')) {
-            return;
-        }
-        let is_sound = |text: &str| {
-            let end = text.rsplit_once('.').map(|(_, end)| end);
-            end.is_some_and(|end| ["ogg", "wav", "mp3", "flac"].iter().any(|known| end.eq_ignore_ascii_case(known)))
-        };
-        for inst in program.mir().functions.values().flat_map(|function| function.insts.values()) {
-            if let Op::Str(text) = &inst.op
-                && is_sound(text)
-                && !self.files.contains(text)
-            {
-                self.files.push(text.clone());
-            }
-        }
     }
 
     /// What was asked for and nobody has taken yet.

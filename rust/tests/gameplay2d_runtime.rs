@@ -1282,6 +1282,18 @@ fn a_steady_tick_does_not_allocate() {
     assert!(counts.count <= 20, "{} allocations in 10 ticks of 200 entities", counts.count);
 }
 
+/// A scene can take back what the behaviour says, and what it doesn't name keeps that.
+#[test]
+fn a_scene_gives_null_to_a_value_that_may_be_null() {
+    let script = r#"behaviour Probe(limit: int? = 5, other: int? = 6) {
+        var seen: text = "";
+        on ready { this.seen = $"{limit == null} {other}"; }
+    }"#;
+    let mut game = Game::new(script, "entity Probe { Probe probe { limit: null } }");
+    game.step();
+    assert_eq!(game.text("seen"), "true 6");
+}
+
 /// A bit of everything that moves on between two whole states: physics, chance, tweens, animations that go on with each
 /// picture, a camera, sounds, things that come and go, waiting and work on another core.
 fn busy_game() -> Game {
