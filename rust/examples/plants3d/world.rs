@@ -655,7 +655,7 @@ pub fn forest(plants: &Path, service: &CookService, sizes: Sizes, sparse: bool) 
         }));
         kinds.iter_mut().for_each(|kind| kind.painted = painted.clone());
         // Grass in the shade of trees is lower and has a green of its own on the brown floor.
-        let (root, tip) = (Color::rgb(0.13, 0.18, 0.075), Color::rgb(0.29, 0.4, 0.16));
+        let (root, tip) = (Color::rgb(0.12, 0.15, 0.09), Color::rgb(0.265, 0.33, 0.195));
         let field = PlantField3D { size, spacing: 1.0, blade_height: 0.26, blades: 500.0, leaf_share: 0.5, root, tip, painted, ..Default::default() };
         make.world.growth = Some(Growth { field, kinds });
     }
