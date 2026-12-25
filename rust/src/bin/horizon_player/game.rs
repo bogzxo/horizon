@@ -175,11 +175,15 @@ impl Game {
     }
 }
 
+/// Gets what the scripts print, and says whether it took it. Without one it goes to standard output.
+#[cfg(all(feature = "scripting", not(target_arch = "wasm32")))]
+pub static LISTENER: std::sync::OnceLock<fn(&str) -> bool> = std::sync::OnceLock::new();
+
 /// What a script printed, as it is.
 #[cfg(feature = "scripting")]
 fn say(text: &str) {
     #[cfg(not(target_arch = "wasm32"))]
-    {
+    if !LISTENER.get().is_some_and(|takes| takes(text)) {
         use std::io::Write;
         print!("{text}");
         // A line that hasn't ended would wait for its end otherwise.

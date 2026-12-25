@@ -1258,6 +1258,37 @@ behaviour Mover for prefabs.Unit {
     assert_eq!(t.rotation, 15.0);
 }
 
+/// The most usual line of a game script. The rest of the place stays, and the entity moves.
+#[test]
+fn one_part_of_a_place_can_be_changed() {
+    let script = ScriptSource::new(
+        "scripts/Mover.hor",
+        r#"
+behaviour Mover for prefabs.Unit {
+    var speed: vec2 = vec2(60, 0);
+    on ready { me.at.y = 7; }
+    on fixed_tick(dt) {
+        this.speed.y += 60;
+        me.at.x += this.speed.x * dt;
+        me.at.y -= this.speed.y * dt;
+        me.scale.y *= 2;
+    }
+}
+"#,
+    );
+    let mut host = GameplayHost::new(vec![script], None, Vec::new()).unwrap();
+    let mut world = World::new();
+    let id = world.spawn("Unit");
+    world.add(id, horizon::gameplay::ScriptBinding::new("Mover", Vec::new())).unwrap();
+    world.initialize_all();
+    for _ in 0..3 {
+        host.step(&mut world, DT, &TickInput::default()).unwrap();
+    }
+    let t = world.transform(id).unwrap();
+    assert!((t.position - glam::Vec2::new(3.0, 1.0)).length() < 0.001, "{:?}", t.position);
+    assert_eq!(t.scale, glam::Vec2::new(1.0, 8.0));
+}
+
 #[test]
 fn character_body_sweeps_floor_and_wall_colliders() {
     let script = ScriptSource::new(

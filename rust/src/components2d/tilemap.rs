@@ -251,17 +251,17 @@ impl TileMapComponent {
     }
 
     /// Takes a file that was changed right away, and not in the next tick, so that a game that is paused shows it. The
-    /// walls follow in the tick. What is wrong with it, if anything.
-    pub(crate) fn catch_up(&mut self) -> Result<(), String> {
+    /// walls follow in the tick. Whether there was a change, or what is wrong with it.
+    pub(crate) fn catch_up(&mut self) -> Result<bool, String> {
         let is_behind = |watch: &&Watch| watch.dirty.load(Ordering::Acquire);
-        let Some(scope) = self.watch.as_ref().filter(is_behind).map(|watch| watch.scope.clone()) else { return Ok(()) };
+        let Some(scope) = self.watch.as_ref().filter(is_behind).map(|watch| watch.scope.clone()) else { return Ok(false) };
         let done = self.resolve(&scope);
         self.error = done.clone().err();
         #[cfg(feature = "effects")]
         if done.is_ok() {
             self.prepare_lighting();
         }
-        done
+        done.map(|()| true)
     }
 
     pub(crate) fn resolve(&mut self, scope: &SceneAssets) -> Result<(), String> {

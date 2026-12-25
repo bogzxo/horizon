@@ -2502,10 +2502,17 @@ impl GameEngine {
         let mut done = Ok(());
         for layer in self.scenes.layers.iter_mut().chain(self.scenes.persistent.values_mut()) {
             let maps: Vec<_> = layer.world.query::<TileMapComponent>().map(|(entity, _)| entity).collect();
+            let mut is_new = false;
             for entity in maps {
                 if let Some(map) = layer.world.get_mut::<TileMapComponent>(entity) {
-                    done = done.and(map.catch_up());
+                    let caught_up = map.catch_up();
+                    is_new |= matches!(caught_up, Ok(true));
+                    done = done.and(caught_up.map(drop));
                 }
+            }
+            if is_new {
+                // A tick that the history has already would show the map as it was.
+                layer.world.resources.insert(crate::scene2d::EditedByHand);
             }
         }
         done

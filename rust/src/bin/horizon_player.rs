@@ -1,6 +1,9 @@
 #[cfg(windows)]
 #[path = "horizon_player/output.rs"]
 mod output;
+#[cfg(feature = "scripting")]
+#[path = "horizon_player/dap.rs"]
+mod dap;
 #[path = "horizon_player/game.rs"]
 mod game;
 #[cfg(feature = "scripting")]
@@ -30,8 +33,8 @@ use horizon::{
     camera::{ActiveCamera2D, Camera2D},
     core::Rect,
     gameplay::{
-        DirFiles, FieldOverride, GameplayHost, Pack, ProjectFiles, ReplayChange, ScriptProject, ScriptSource,
-        ScriptTier, TickInput, TimeTravelStatus, TrailPose, build_native_image_for, native_entry, native_image,
+        DirFiles, FieldOverride, GameplayHost, Pack, ProjectFiles, Reloaded, ReplayChange, ScriptProject,
+        ScriptSource, ScriptTier, TickInput, TimeTravelStatus, TrailPose, build_native_image_for, native_entry, native_image,
         parse_manifest_actions,
     },
     glam::{Affine2, Vec2},
@@ -44,7 +47,7 @@ use horizon::{
 use game::entry_scene_from_manifest;
 use game::{Files, Game, Player, Progress};
 
-const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--pack FILE.hpak] [--bridge ENDPOINT] [--headless-ticks N] [--verify-replay N] [--repeat FILE [--sums-every N] [--keep-state TICK]] [--vm | --no-aot] [--wait-for-debugger] [--emit-hni FILE] [--emit-shaders FILE]\n  --vm, --no-aot  run the scripts on the bytecode VM, not from the game's NativeAOT image\n  --wait-for-debugger  with --bridge, let no tick begin before a debugger said where to stop, for up to 10 s\n  --repeat        with --headless-ticks, let a made-up player play. The first run writes FILE,\n                  and the next one says whether it goes the same way\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni\n  --emit-shaders  write the shaders that DX12 compiled on this computer in the last days and exit;\n                  as shaders.dxil beside a program they make its first start seconds shorter";
+const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--pack FILE.hpak] [--bridge ENDPOINT] [--headless-ticks N] [--verify-replay N] [--repeat FILE [--sums-every N] [--keep-state TICK]] [--vm | --no-aot] [--wait-for-debugger] [--dap] [--emit-hni FILE] [--emit-shaders FILE]\n  --vm, --no-aot  run the scripts on the bytecode VM, not from the game's NativeAOT image\n  --wait-for-debugger  with --bridge, let no tick begin before a debugger said where to stop, for up to 10 s\n  --dap           speak the Debug Adapter Protocol on standard input and output, and wait for that debugger\n  --repeat        with --headless-ticks, let a made-up player play. The first run writes FILE,\n                  and the next one says whether it goes the same way\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni\n  --emit-shaders  write the shaders that DX12 compiled on this computer in the last days and exit;\n                  as shaders.dxil beside a program they make its first start seconds shorter";
 
 #[derive(Clone)]
 struct Options {
@@ -59,6 +62,9 @@ struct Options {
     vm: bool,
     #[cfg(feature = "scripting")]
     wait_for_debugger: bool,
+    /// The debugger is at standard input and output.
+    #[cfg(feature = "scripting")]
+    dap: bool,
     #[cfg(feature = "scripting")]
     emit_hni: Option<PathBuf>,
     /// The file, how many ticks lie between two sums, and the tick whose state is kept.
@@ -66,6 +72,14 @@ struct Options {
     repeat: Option<(PathBuf, u32, Option<u32>)>,
     #[cfg(all(feature = "nanite", target_os = "windows"))]
     emit_shaders: Option<PathBuf>,
+}
+
+impl Options {
+    /// Whether an editor or a debugger is there from the start.
+    #[cfg(feature = "scripting")]
+    fn is_looked_into(&self) -> bool {
+        self.bridge.is_some() || self.dap
+    }
 }
 
 fn options() -> Result<Option<Options>, String> {
@@ -76,7 +90,7 @@ fn options() -> Result<Option<Options>, String> {
     let mut headless_ticks = None;
     let mut verify_replay = None;
     #[cfg(feature = "scripting")]
-    let (mut vm, mut wait_for_debugger, mut emit_hni) = (false, false, None);
+    let (mut vm, mut wait_for_debugger, mut dap, mut emit_hni) = (false, false, false, None);
     #[cfg(feature = "scripting")]
     let (mut repeat, mut sums_every, mut keep_state) = (None, 600, None);
     #[cfg_attr(not(all(feature = "nanite", target_os = "windows")), allow(unused_mut))]
@@ -94,6 +108,11 @@ fn options() -> Result<Option<Options>, String> {
         #[cfg(feature = "scripting")]
         if argument == "--wait-for-debugger" {
             wait_for_debugger = true;
+            continue;
+        }
+        #[cfg(feature = "scripting")]
+        if argument == "--dap" {
+            (dap, wait_for_debugger) = (true, true);
             continue;
         }
         let key = argument.to_str().ok_or("argument name must be UTF-8")?;
@@ -179,6 +198,8 @@ fn options() -> Result<Option<Options>, String> {
         vm,
         #[cfg(feature = "scripting")]
         wait_for_debugger,
+        #[cfg(feature = "scripting")]
+        dap,
         #[cfg(feature = "scripting")]
         emit_hni,
         #[cfg(feature = "scripting")]
@@ -615,18 +636,9 @@ fn handle_time_travel(
         }
         "reload_scripts" => {
             let sources = parse_sources(args)?;
-            let report = host
-                .reload_scripts(world, &sources)
-                .map_err(|e| e.to_string())?;
-            Ok(bridge::json::json!({
-                "status": status_json(&host.time_travel_status()),
-                "report": {
-                    "migrated": report.migrated,
-                    "retained": report.retained,
-                    "reloadHooks": report.reload_hooks,
-                    "behaviours": report.behaviours,
-                }
-            }))
+            // The game goes on while they compile, see `reloaded`.
+            let save = host.save_scripts(&sources).map_err(|e| e.to_string())?;
+            Ok(bridge::json::json!({ "status": status_json(&host.time_travel_status()), "save": save }))
         }
         "fix_and_resume" => {
             let sources = parse_sources(args)?;
@@ -645,6 +657,32 @@ fn handle_time_travel(
         }
         other => Err(format!("unknown time_travel op '{other}'")),
     }
+}
+
+/// Lets saved scripts that have been compiled take the place of those that run, and says how that went. A game that is
+/// paused has no ticks that would do it.
+#[cfg(feature = "scripting")]
+fn reloaded(engine: &mut GameEngine, host: &mut GameplayHost) -> Vec<BridgeMessage> {
+    if host.is_reloading() {
+        if let Some(world) = engine.scenes.world_mut() {
+            host.finish_reloads(world);
+        }
+        // To look again soon, or to show what the new scripts do.
+        engine.scenes.commands.request_redraw_after(std::time::Duration::from_millis(4));
+    }
+    let told = |done: Reloaded| {
+        let report = done.result.as_ref().ok();
+        BridgeMessage::ReloadResult(bridge::ReloadResult {
+            request_id: Some(done.save as i64),
+            paths: done.paths,
+            kind: "scripts".into(),
+            ok: done.is_taken,
+            reloaded_count: report.map_or(0, |report| report.migrated.min(i32::MAX as usize) as i32),
+            error: done.result.err().map(|why| why.to_string()),
+            diagnostics: None,
+        })
+    };
+    host.take_reloaded().into_iter().map(told).collect()
 }
 
 /// Holds the game at the first moment of a scene until its models are there. Nothing collides with a model before that,
@@ -672,6 +710,7 @@ fn wait_for_models(engine: &mut GameEngine) {
 }
 
 fn replay(
+    options: &Options,
     world: &mut World,
     scope: SceneAssets,
     #[cfg(feature = "scripting")] gameplay: Option<&Rc<RefCell<GameplayHost>>>,
@@ -734,10 +773,7 @@ fn replay(
             )
             .into());
         }
-        println!(
-            "replay verified over {ticks} ticks ({} identical world+vm bytes)",
-            actual.len()
-        );
+        say(options, format_args!("replay verified over {ticks} ticks ({} identical world+vm bytes)", actual.len()));
         return Ok(());
     }
     let codecs = standard_snapshot_codecs(Some(scope))?;
@@ -755,10 +791,8 @@ fn replay(
     if expected.as_bytes() != actual.as_bytes() {
         return Err("replay snapshot differs from the first run".into());
     }
-    println!(
-        "replay verified over {ticks} ticks ({} identical snapshot bytes)",
-        actual.as_bytes().len()
-    );
+    let bytes = actual.as_bytes().len();
+    say(options, format_args!("replay verified over {ticks} ticks ({bytes} identical snapshot bytes)"));
     Ok(())
 }
 
@@ -811,12 +845,18 @@ fn begin_graphics(options: &Options) {
 }
 
 fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
+    // Before anything is read, so that it hears what is wrong with the game.
+    #[cfg(feature = "scripting")]
+    let own_debugger = match options.dap && options.bridge.is_none() {
+        true => Some(dap::link()?),
+        false => None,
+    };
     #[cfg(feature = "nanite")]
     #[cfg_attr(not(feature = "scripting"), expect(unused_mut))]
     let mut models = options.project.clone();
     // The IDE behind a bridge reloads scripts and counts their lines, which only the VM can.
     #[cfg(feature = "scripting")]
-    let wants_native = !options.vm && options.bridge.is_none();
+    let wants_native = !options.vm && !options.is_looked_into();
     #[cfg(feature = "scripting")]
     let files = if let Some(pack_path) = &options.pack {
         let pack = open_pack(pack_path)?;
@@ -910,7 +950,7 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         if let ScriptTier::Declined(why) = host.tier() {
             eprintln!("horizon-player: NativeAOT image not used: {why}");
         }
-        if options.bridge.is_some() {
+        if options.is_looked_into() {
             host.record_history(256);
             host.await_debugger(options.wait_for_debugger);
         } else if options.headless_ticks.is_none() {
@@ -950,8 +990,14 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         use horizon::sound::{AudioConfig, GameEngineAudioExt};
         engine.install_audio(AudioConfig::auto());
     }
-    if let Some(endpoint) = &options.bridge {
-        let mut link = bridge::spawn_io_pump(bridge::connect_endpoint(endpoint)?)?;
+    let link = match &options.bridge {
+        Some(endpoint) => Some(bridge::spawn_io_pump(bridge::connect_endpoint(endpoint)?)?),
+        #[cfg(feature = "scripting")]
+        None => own_debugger,
+        #[cfg(not(feature = "scripting"))]
+        None => None,
+    };
+    if let Some(mut link) = link {
         end_with_the_editor(link.clone());
         let hello = link.send(&BridgeMessage::Hello(HelloMessage {
             protocol_version: bridge::PROTOCOL_VERSION,
@@ -1011,6 +1057,8 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
                 }
                 host.take_debug_messages()
             });
+            let saved = host_rc.clone();
+            let local = local.with_news(move |engine| reloaded(engine, &mut saved.borrow_mut()));
             local.with_time_travel(move |engine, op, args| {
                 let viewport = engine.viewport();
                 let dt = 1.0 / engine.config.physics_hz as f32;
@@ -1093,6 +1141,17 @@ fn emit_shaders(output: &std::path::Path) -> Result<(), Box<dyn std::error::Erro
     Ok(())
 }
 
+/// What a run without a window says at its end. Standard output belongs to the debugger if there is one.
+fn say(options: &Options, text: std::fmt::Arguments<'_>) {
+    #[cfg(feature = "scripting")]
+    if options.dap {
+        eprintln!("{text}");
+        return;
+    }
+    let _ = options;
+    println!("{text}");
+}
+
 fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(all(feature = "nanite", target_os = "windows"))]
     if let Some(output) = &options.emit_shaders {
@@ -1167,14 +1226,12 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or_default();
         #[cfg(feature = "scripting")]
         if let Some(host) = &gameplay {
-            println!("scripts: {}", host.borrow().tier());
+            say(&options, format_args!("scripts: {}", host.borrow().tier()));
         }
         #[cfg(not(feature = "scripting"))]
         let script_summary = String::new();
-        println!(
-            "loaded {} entities{script_summary} and ran {completed} headless ticks",
-            world.iter().count()
-        );
+        let count = world.iter().count();
+        say(&options, format_args!("loaded {count} entities{script_summary} and ran {completed} headless ticks"));
         if completed != ticks && options.verify_replay.is_some() {
             return Err(
                 format!("replay needs {ticks} initial ticks, completed {completed}").into(),
@@ -1182,6 +1239,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         }
         if let Some(ticks) = options.verify_replay {
             replay(
+                &options,
                 world,
                 scope,
                 #[cfg(feature = "scripting")]
@@ -1260,6 +1318,8 @@ fn main() -> ExitCode {
                     if by_hand {
                         tell("The game had to stop", "Something in the game went wrong.", log);
                     }
+                    #[cfg(feature = "scripting")]
+                    dap::end(Some("the game had to stop, something in it went wrong"));
                     std::panic::resume_unwind(fault);
                 }
             }
@@ -1277,6 +1337,8 @@ fn main() -> ExitCode {
             Err(format!("{error}\n{USAGE}").into())
         }
     };
+    #[cfg(feature = "scripting")]
+    dap::end(result.as_ref().err().map(ToString::to_string).as_deref());
     match result {
         Ok(()) => {
             if log.is_some() {

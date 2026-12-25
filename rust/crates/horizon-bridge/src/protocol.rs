@@ -183,7 +183,8 @@ pub struct Metrics {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReloadResult {
-    pub path: String,
+    /// What was loaded anew, or was not: one asset, or all scripts that were compiled together, those sent last first.
+    pub paths: Vec<String>,
     pub kind: String,
     pub ok: bool,
     #[serde(default)]
@@ -348,6 +349,10 @@ pub enum BridgeMessage {
     /// A time-travel command for the script debugger: `pause`, `resume`, `step`, `step_back`
     /// (`{"ticks": N}`), `rewind_to_tick` (`{"tick": T}`), `heatmap`, `status`,
     /// `fix_and_resume` (`{"sources": [{"path", "text"}]}`) and `reload_scripts`.
+    ///
+    /// `reload_scripts` answers at once with `{"save": N}`, because the game goes on while the scripts compile. How
+    /// it went comes later as a [`ReloadResult`] of the kind `scripts` with that number as its `request_id`. It is `ok`
+    /// when the game runs all scripts it names, and has an `error` too if an `on reload(old)` of them failed.
     ///
     /// An `entity` argument is a wire id, or a name or scene path (`Level/Hero`). A pose is
     /// `{"tick", "x", "y", "rotation"}` in world space.
@@ -534,6 +539,11 @@ fn read_exact_or_eof<R: Read>(reader: &mut R, buf: &mut [u8]) -> io::Result<Read
 
 fn get_str<'a>(obj: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     obj.get(key).and_then(Value::as_str)
+}
+/// The texts of a list. What is no text in it is left out.
+fn get_strings(obj: &Map<String, Value>, key: &str) -> Vec<String> {
+    let list = obj.get(key).and_then(Value::as_array);
+    list.into_iter().flatten().filter_map(|item| Some(item.as_str()?.to_owned())).collect()
 }
 /// A whole number the way `HorizonBridgeProtocol.TryGetInt64` reads one: an integer as it is,
 /// a number with a fraction cut towards zero, anything else (text, null) is not a number.
@@ -762,7 +772,7 @@ impl BridgeMessage {
                 request_id: get_i64(obj, "requestId"),
             },
             "reload_result" => Self::ReloadResult(ReloadResult {
-                path: get_str(obj, "path").unwrap_or_default().to_owned(),
+                paths: get_strings(obj, "paths"),
                 kind: get_str(obj, "kind").unwrap_or("unknown").to_owned(),
                 ok: get_bool(obj, "ok", false),
                 reloaded_count: get_i32(obj, "reloadedCount").unwrap_or(0),
@@ -994,7 +1004,7 @@ impl BridgeMessage {
             }
             Self::ReloadResult(r) => {
                 let mut o = serde_json::json!({
-                    "type":"reload_result","path":r.path,"kind":r.kind,"ok":r.ok,"reloadedCount":r.reloaded_count
+                    "type":"reload_result","paths":r.paths,"kind":r.kind,"ok":r.ok,"reloadedCount":r.reloaded_count
                 });
                 let obj = o.as_object_mut().unwrap();
                 if let Some(v) = &r.diagnostics {

@@ -7,6 +7,7 @@
 //! Later [`GameplayHost::go_on`] finishes the call and then the rest, in that
 //! order, so the tick does what it would have done.
 use super::*;
+use crate::scene2d::EditedByHand;
 use hidl_debug::dap::Guest;
 use serde_json::{Value as Json, json};
 
@@ -99,6 +100,12 @@ pub(super) struct Stops {
     seq: u64,
     /// No tick runs before a debugger said where to stop.
     waits: bool,
+    /// How much was printed and which sounds were asked for when the tick began.
+    began: (usize, usize),
+    /// A tick runs once more to have its variables, see [`GameplayHost::show_variables`].
+    again: bool,
+    /// The scripts have their symbols only for a fault, not because the debugger looks at lines.
+    for_fault: bool,
 }
 impl Stops {
     /// The machine for calls no debugger looks at.
@@ -377,6 +384,12 @@ impl GameplayHost {
         self.stops.quiet
     }
 
+    /// Whether other scripts may take the place of those that run. Not in the middle of a tick, and not while the game
+    /// only tries out what would have been.
+    pub(super) fn may_swap(&self) -> bool {
+        !self.is_stopped() && !self.stops.quiet && !self.stops.again
+    }
+
     /// Runs scripts that no debugger is to stop in.
     pub(crate) fn quietly<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
         let before = std::mem::replace(&mut self.stops.quiet, true);
@@ -444,7 +457,7 @@ impl GameplayHost {
         }
         let Some(guest) = &mut self.stops.guest else { return };
         if let Some(root) = root
-            && message["command"] == "attach"
+            && matches!(message["command"].as_str(), Some("attach" | "launch"))
             && message["arguments"]["cwd"].is_null()
         {
             message["arguments"]["cwd"] = json!(root);
@@ -537,6 +550,89 @@ impl GameplayHost {
         Ok(())
     }
 
+    /// Where a tick begins, so that it can run once more. What an editor changed since the last one belongs to that.
+    pub(super) fn note_tick(&mut self, world: &mut World) -> Result<(), ScriptFault> {
+        // While nothing is recorded, as in a preview, the mark stays for the tick that is.
+        if self.recording && world.resources.remove::<EditedByHand>().is_some() {
+            // After going back, the last input is that of another tick.
+            let kept = self.ring().get(self.tick()).map(|entry| entry.input.clone());
+            let input = kept.unwrap_or_else(|| self.last_input().clone());
+            self.record(world, &input).map_err(|e| self.host_error(e))?;
+        }
+        if self.recording && self.stops.guest.is_some() {
+            self.stops.began = (self.printed(), self.sounds.count());
+        }
+        Ok(())
+    }
+
+    /// Scripts run without debug symbols as long as nobody wants to stop at a line, so one that fails then has no
+    /// variables to show. The game goes back to before this tick, gives the scripts their symbols and runs the
+    /// tick once more with the same input, which fails in the same place. What the first run printed and wanted to
+    /// play is forgotten. `whole` is for a tick whose world has stepped already.
+    ///
+    /// Without the tick before in the history the stop stays as it is.
+    pub(super) fn show_variables(&mut self, world: &mut World, dt: f32, whole: bool) -> Result<(), ScriptFault> {
+        let before = self.tick().saturating_sub(1);
+        if !self.is_stopped()
+            || self.stops.again
+            || self.vm.program().symbols().is_some()
+            || self.reloadable().is_err()
+            || self.ring().get(before).is_none()
+        {
+            return Ok(());
+        }
+        // Nobody hears of the stop of the first run.
+        let heard = self.stops.said.len();
+        self.stops.hear();
+        let stopped = self.stops.said[heard..].iter().rposition(|message| message["event"] == "stopped");
+        self.stops.said.truncate(heard + stopped.unwrap_or(self.stops.said.len() - heard));
+
+        self.stops.again = true;
+        let ran = self.run_again(world, dt, whole, before);
+        self.stops.again = false;
+        self.stops.for_fault = self.vm.program().symbols().is_some();
+        if ran.is_ok() && !self.is_stopped() {
+            self.say(format!("tick {} failed, but not when it ran once more, so the game goes on", before + 1));
+        }
+        ran
+    }
+
+    fn run_again(&mut self, world: &mut World, dt: f32, whole: bool, before: u64) -> Result<(), ScriptFault> {
+        let input = self.last_input().clone();
+        let program = self.vm.shared_program().clone();
+        let (printed, sounds) = self.stops.began;
+        self.rewind_to_tick(world, before).map_err(|e| self.host_error(e))?;
+        // That it went on belongs to the first run too.
+        if let Some(guest) = &mut self.stops.guest {
+            guest.take_messages();
+        }
+        self.forget_output(printed);
+        self.sounds.keep(sounds);
+        // Scripts that were saved after the tick before.
+        let same = {
+            let (then, now) = (&self.vm.program().mir().files, &program.mir().files);
+            then.len() == now.len() && then.values().zip(now.values()).all(|(a, b)| a.path == b.path && a.text == b.text)
+        };
+        if !same {
+            let sources = self.sources().to_vec();
+            self.reload_scripts(world, &sources).map_err(|e| self.host_error(e))?;
+        }
+        if self.vm.program().symbols().is_none() {
+            self.stops.aside(&mut self.vm);
+            match self.with_symbols(true) {
+                Ok(without) => self.stops.relink(&mut self.vm, Some(without)),
+                Err(why) => self.say(format!("the variables can't be shown: {why}")),
+            }
+        }
+        match whole {
+            true => self.step(world, dt, &input),
+            false => {
+                self.begin_tick(world, &input)?;
+                self.fixed_tick(world, dt, &input)
+            }
+        }
+    }
+
     /// Lets go of a debugger that left, once no script is stopped any more.
     fn end_debugging(&mut self) {
         if self.is_stopped() || !self.stops.guest.as_ref().is_some_and(Guest::is_over) {
@@ -589,6 +685,16 @@ impl GameplayHost {
     /// Before a tick: what the editor asked for while a script was stopped.
     pub(super) fn catch_up_with_editor(&mut self, world: &mut World) {
         self.hear_debugger();
+        if std::mem::take(&mut self.stops.for_fault)
+            && self.stops.guest.as_ref().is_some_and(|guest| !guest.wants_symbols(None))
+            && self.vm.program().symbols().is_some()
+        {
+            self.stops.aside(&mut self.vm);
+            match self.with_symbols(false) {
+                Ok(before) => self.stops.relink(&mut self.vm, Some(before)),
+                Err(why) => self.say(format!("the scripts stay as a debugger needs them: {why}")),
+            }
+        }
         // Breakpoints that came while a script stood still at a fault.
         if let Err(why) = self.give_symbols(None) {
             self.output.push_str(&format!("no script stops at its breakpoints: {why}\n"));
@@ -599,5 +705,6 @@ impl GameplayHost {
         {
             self.output.push_str(&format!("the saved scripts are not used: {why}\n"));
         }
+        self.finish_reloads(world);
     }
 }

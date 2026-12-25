@@ -21,8 +21,8 @@ mod view3d;
 pub use binding::{ScriptBinding, register_script_types};
 pub(crate) use binding::register_snapshot_codecs;
 pub use host::{
-    GameplayError, GameplayHost, PRELUDE_PATH, ReloadReport, SceneChange, ScriptFault, ScriptSource, TickInput, Went,
-    SoundBus, SoundRequest, save_file, scene_problems,
+    GameplayError, GameplayHost, PRELUDE_PATH, ReloadReport, Reloaded, SceneChange, ScriptFault, ScriptSource, SoundBus,
+    SoundRequest, TickInput, Went, save_file, scene_problems,
 };
 pub use input::{InputBinder, parse_manifest_actions};
 pub use native::{

@@ -560,6 +560,12 @@ impl<A: Scene2DApp> Scene for Scene2D<A> {
 pub(crate) struct DrawCamera(pub Camera2D);
 
 
+/// A resource of a world that an editor has changed since the last tick, or whose scripts it has. The history of the
+/// scripts has the tick only as the game left it, so it keeps the tick once more before the next one begins. Then going
+/// back doesn't undo the change.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct EditedByHand;
+
 /// Independent viewport used while a local editor has ejected from the gameplay camera.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EditorCamera2D {

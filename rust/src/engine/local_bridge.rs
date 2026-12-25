@@ -13,6 +13,8 @@ type TimeTravelHandler =
 
 /// Whether what the scripts draw is to be seen.
 type Drawings = Box<dyn FnMut(&mut GameEngine, bool)>;
+type News = Box<dyn FnMut(&mut GameEngine) -> Vec<Msg>>;
+
 type Debugger = Box<dyn FnMut(&mut GameEngine, Option<&bridge::json::Value>) -> Vec<bridge::json::Value>>;
 
 /// Install in engine resources. Native callers may pass the link returned by
@@ -23,6 +25,7 @@ pub struct LocalBridge {
     time_travel: Option<TimeTravelHandler>,
     debugger: Option<Debugger>,
     drawings: Option<Drawings>,
+    news: Option<News>,
     authoring: Option<authoring::Authoring>,
     /// The scene the editor knows the game is in.
     scene: Option<String>,
@@ -37,6 +40,7 @@ impl LocalBridge {
             time_travel: None,
             debugger: None,
             drawings: None,
+            news: None,
             authoring: None,
             scene: None,
             #[cfg(feature = "audio")]
@@ -64,6 +68,11 @@ impl LocalBridge {
     /// Shows or hides what the scripts draw to see what they do ([`Msg::ScriptDrawings`]).
     pub fn with_drawings(mut self, handler: impl FnMut(&mut GameEngine, bool) + 'static) -> Self {
         self.drawings = Some(Box::new(handler));
+        self
+    }
+    /// Asks in every frame what the game has to tell the editor by itself.
+    pub fn with_news(mut self, handler: impl FnMut(&mut GameEngine) -> Vec<Msg> + 'static) -> Self {
+        self.news = Some(Box::new(handler));
         self
     }
     /// Enables live world edits for a trusted local editor.
@@ -113,6 +122,9 @@ impl LocalBridge {
             self.link.send(&Msg::State(self.state(engine)))?;
         }
         self.answer(engine)?;
+        for message in self.news.as_mut().map(|news| news(engine)).unwrap_or_default() {
+            self.link.send(&message)?;
+        }
         self.debug(engine, None)
     }
     fn debug(
@@ -236,7 +248,7 @@ impl LocalBridge {
                 };
                 Msg::ReloadResult(bridge::ReloadResult {
                     request_id,
-                    path,
+                    paths: vec![path],
                     kind: "asset".into(),
                     ok: result.is_ok(),
                     reloaded_count: result.as_ref().copied().unwrap_or(0).min(i32::MAX as usize)
@@ -449,6 +461,21 @@ mod tests {
     }
 
     #[test]
+    fn news_comes_without_a_question() {
+        let (game, mut peer) = MemoryLink::pair();
+        let mut engine = GameEngine::new(Default::default());
+        let mut left = 2;
+        engine.resources.insert(LocalBridge::new(game).with_news(move |_| {
+            left -= 1;
+            (left == 0).then_some(Msg::Pong { id: Some(5) }).into_iter().collect()
+        }));
+        engine.pump_local_bridge().unwrap();
+        assert_eq!(peer.try_read_message().unwrap(), None);
+        engine.pump_local_bridge().unwrap();
+        assert_eq!(peer.try_read_message().unwrap(), Some(Msg::Pong { id: Some(5) }));
+    }
+
+    #[test]
     fn authoring_picks_edits_and_reports_changes() {
         let (game, mut peer) = MemoryLink::pair();
         let mut engine = GameEngine::new(EngineConfig::new("test", 500, 400));
@@ -466,6 +493,8 @@ mod tests {
         peer.send(&Msg::SetEditorCamera { enabled: true, position: [0.0, 0.0], zoom: 1.0 }).unwrap();
         peer.send(&Msg::PickAt { x: center.x, y: center.y }).unwrap();
         engine.pump_local_bridge().unwrap();
+        let edited = |engine: &GameEngine| engine.scenes.world().unwrap().resources.contains::<crate::scene2d::EditedByHand>();
+        assert!(!edited(&engine), "to look is no change");
         let Some(Msg::PickResult { entity_ids }) = peer.try_read_message().unwrap() else {
             panic!("missing pick reply");
         };
@@ -487,6 +516,7 @@ mod tests {
         let Some(Msg::RuntimeChanges { changes }) = peer.try_read_message().unwrap() else {
             panic!("missing changes reply");
         };
+        assert!(edited(&engine));
         assert_eq!(changes[0]["entityId"], id);
         assert_eq!(changes[0]["properties"]["transform2D"]["position"], bridge::json::json!([12.0, 25.0]));
         assert_eq!(changes[1]["kind"], "spawned");

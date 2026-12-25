@@ -74,6 +74,16 @@ impl Sounds {
         self.asked.push(request);
     }
 
+    /// How many wait to be taken.
+    pub fn count(&self) -> usize {
+        self.asked.len()
+    }
+
+    /// Forgets all but the first ones, because the tick that asked for the others runs once more.
+    pub fn keep(&mut self, count: usize) {
+        self.asked.truncate(count);
+    }
+
     /// Another scene begins, which has files of its own.
     pub fn start_again(&mut self) {
         self.asked.clear();

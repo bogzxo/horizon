@@ -9,6 +9,7 @@
 //! a script owns lives in the VM heap, which is what makes a `(World, Vm)` pair checkpointable.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet, VecDeque, hash_map::Entry},
     fmt,
     rc::Rc,
@@ -21,7 +22,7 @@ use hidl_compiler::bytecode::CompileError;
 use hidl_compiler::{
     Module, Profile, Program,
     build::{Recipe, Target, choose},
-    gameplay::{AuthoredField, Behaviour, Lifecycle, WorldSchema, schema},
+    gameplay::{AuthoredField, Behaviour, Lifecycle, WorldSchema, drawings::undrawn, schema},
     mir::{FnId, Global},
     types::TypingMode,
 };
@@ -71,6 +72,9 @@ pub use scenes::SceneChange;
 pub(super) use scenes::Wishes;
 use scenes::{Asked, scenes_of};
 mod drawings;
+mod reloads;
+pub use reloads::Reloaded;
+use reloads::{Made, Reloads};
 mod sounds;
 pub use sounds::{SoundBus, SoundRequest};
 pub(super) use sounds::Sounds;
@@ -141,7 +145,7 @@ impl TickInput {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum GameplayError {
     /// The scripts did not compile: `path:line: code message` per problem.
     Compile(Vec<String>),
@@ -636,6 +640,7 @@ pub struct GameplayHost {
     uses_plane: bool,
     /// What a debugger needs to stop in the middle of a tick.
     stops: Stops,
+    reloads: Reloads,
     #[cfg(feature = "nanite")]
     space: Space,
 }
@@ -1003,22 +1008,36 @@ pub(super) fn transform_sources(
     let own = prelude(rules.is_3d).to_owned() + &scenes_of(&rules.scenes);
     let mut texts = vec![(PRELUDE_PATH.to_owned(), own)];
     let mut problems = Vec::new();
+    let mut chosen: Vec<Cow<'_, str>> = Vec::with_capacity(sources.len());
     for source in sources {
         // What stands behind an `@if(…)` that isn't so becomes blank, and nothing else moves.
-        let text = match choose(&source.text, &rules.target) {
-            Ok(None) => transform(source, rules),
-            Ok(Some(chosen)) => transform(&ScriptSource::new(source.path.as_str(), chosen), rules),
-            Err(wrong) => {
-                problems.extend(wrong.iter().map(|wrong| {
-                    let line = 1 + source.text[..wrong.span.start].matches('\n').count();
-                    format!("{}:{line}: C005 {}", source.path, wrong.message)
-                }));
-                continue;
-            }
-        };
-        texts.push((source.path.clone(), text));
+        match choose(&source.text, &rules.target) {
+            Ok(None) => chosen.push(Cow::Borrowed(&source.text)),
+            Ok(Some(text)) => chosen.push(Cow::Owned(text)),
+            Err(wrong) => problems.extend(wrong.iter().map(|wrong| {
+                let line = 1 + source.text[..wrong.span.start].matches('\n').count();
+                format!("{}:{line}: C005 {}", source.path, wrong.message)
+            })),
+        }
     }
-    if problems.is_empty() { Ok(texts) } else { Err(GameplayError::Compile(problems)) }
+    if !problems.is_empty() {
+        return Err(GameplayError::Compile(problems));
+    }
+    // So does what a script draws for its author, once the game is published.
+    if !rules.target.debug {
+        let files: Vec<_> = chosen.iter().map(|text| (rules.namespace.as_deref(), &**text)).collect();
+        for (at, text) in undrawn(&files).into_iter().enumerate() {
+            if let Some(text) = text {
+                chosen[at] = Cow::Owned(text);
+            }
+        }
+    }
+    let whole = |(source, text): (&ScriptSource, Cow<'_, str>)| {
+        let text = transform(&ScriptSource::new(source.path.as_str(), text), rules);
+        (source.path.clone(), text)
+    };
+    texts.extend(sources.iter().zip(chosen).map(whole));
+    Ok(texts)
 }
 
 fn compile(sources: &[ScriptSource], rules: &Rules) -> Result<Program, GameplayError> {
@@ -1309,6 +1328,7 @@ impl GameplayHost {
             plane,
             uses_plane,
             stops: Stops::default(),
+            reloads: Reloads::default(),
             #[cfg(feature = "nanite")]
             space,
         })
@@ -1376,8 +1396,7 @@ impl GameplayHost {
         if let Some(pipeline3d) = pipeline3d {
             close(heap, pipeline3d, "pipeline3d")?;
         }
-        let empty: (&str, &[String]) = ("assets", &[]);
-        for (name, entries) in std::iter::once(empty).chain(names_of) {
+        for (name, entries) in names_of {
             // `layers.actors` is the text "actors", and so on.
             let object = heap.alloc_object()?;
             for entry in entries {
@@ -1548,10 +1567,12 @@ impl GameplayHost {
         if let Some(fault) = &self.fault {
             return Err(fault.clone());
         }
+        self.note_tick(world)?;
         remember_input(&mut self.last_input, input);
         self.state.tick += 1;
         let result = self.run_tick(world, dt, input);
-        self.concluded(result)
+        self.concluded(result)?;
+        self.show_variables(world, dt, false)
     }
 
     /// How long the scripts ran since this was asked last, without the copying of the world into their views and
@@ -1688,6 +1709,20 @@ impl GameplayHost {
     pub fn take_output(&mut self) -> String {
         self.collect_output();
         std::mem::take(&mut self.output)
+    }
+
+    /// How much the scripts printed that nobody has taken yet.
+    fn printed(&mut self) -> usize {
+        self.collect_output();
+        self.output.len()
+    }
+
+    /// Forgets what was printed since [`Self::printed`] gave this.
+    fn forget_output(&mut self, since: usize) {
+        self.collect_output();
+        if self.output.is_char_boundary(since) {
+            self.output.truncate(since);
+        }
     }
 
     fn collect_output(&mut self) {
@@ -3275,7 +3310,6 @@ impl GameplayHost {
                     ("nodes", Some(Value::Object(nodes))),
                     ("scene", scene),
                     ("world", Some(Value::Object(self.globals.world_view))),
-                    ("assets", get("assets")),
                     ("prefabs", get("prefabs")),
                     ("layers", get("layers")),
                     ("tags", get("tags")),
@@ -4080,7 +4114,7 @@ impl GameplayHost {
         let ran = self.or_later(ran, || Todo::EndTick);
         self.concluded(ran)?;
         if self.is_stopped() {
-            return Ok(());
+            return self.show_variables(world, dt, true);
         }
         self.show_layouts(world);
         self.keep_tick(world)
@@ -4180,6 +4214,7 @@ impl GameplayHost {
                 .filter(|(_, binding)| !binding.inbox.borrow().is_empty())
                 .map(|(_, binding)| (binding.instance.get(), binding.inbox.borrow().clone()))
                 .collect(),
+            given: super::ring::given_to(world),
             lines,
             poses,
         })
@@ -4207,6 +4242,12 @@ impl GameplayHost {
             let mut bindings = world.query::<ScriptBinding>();
             if let Some((_, binding)) = bindings.find(|(_, binding)| binding.instance.get() == *instance) {
                 binding.inbox.replace(hits.clone());
+            }
+        }
+        for (instance, fields) in &entry.given {
+            let mut bindings = world.query::<ScriptBinding>();
+            if let Some((_, binding)) = bindings.find(|(_, binding)| binding.instance.get() == *instance) {
+                binding.given.replace(fields.clone());
             }
         }
         let program = self.vm.shared_program().clone();
@@ -4380,54 +4421,57 @@ impl GameplayHost {
     /// runs with a copy of what it held. The world is untouched.
     ///
     /// After a fault the game goes back to where the tick that failed began, and does it once more with the new
-    /// scripts. Without a history it goes on from where it is.
+    /// scripts, and with what an editor has changed since. Without a history it goes on from where it is.
+    ///
+    /// The game stands still while the scripts compile. [`save_scripts`](Self::save_scripts) lets it go on.
     pub fn reload_scripts(
         &mut self,
         world: &mut World,
         edits: &[ScriptSource],
     ) -> Result<ReloadReport, GameplayError> {
+        self.reload_with(world, edits, None)
+    }
+
+    /// `made` is what `edits` were compiled to, if they are.
+    fn reload_with(
+        &mut self,
+        world: &mut World,
+        edits: &[ScriptSource],
+        made: Option<Made>,
+    ) -> Result<ReloadReport, GameplayError> {
         let Some(fault) = self.fault.clone() else {
-            return self.swap_scripts(world, edits);
+            return self.swap_scripts(world, edits, made);
         };
         self.reloadable()?;
         let before = fault.tick.saturating_sub(1);
         if self.ring().get(before).is_some() {
-            self.rewind_to_tick(world, before)?;
+            self.rewind_with_edits(world, before)?;
         }
         self.fault = None;
-        let done = self.swap_scripts(world, edits);
+        let done = self.swap_scripts(world, edits, made);
         if done.is_err() {
             self.fault = Some(fault);
         }
         done
     }
 
-    fn swap_scripts(&mut self, world: &mut World, edits: &[ScriptSource]) -> Result<ReloadReport, GameplayError> {
+    fn swap_scripts(
+        &mut self,
+        world: &mut World,
+        edits: &[ScriptSource],
+        made: Option<Made>,
+    ) -> Result<ReloadReport, GameplayError> {
         self.reloadable()?;
         if self.is_stopped() {
             self.reload_later(edits);
             return Ok(ReloadReport::default());
         }
-        let new_prefabs = self.look_for_documents();
-        let mut sources = self.sources.clone();
-        for edit in edits {
-            match sources.iter_mut().find(|s| s.path == edit.path) {
-                Some(existing) => existing.text.clone_from(&edit.text),
-                None => sources.push(edit.clone()),
-            }
-        }
-        let prelude_and_users = transform_sources(&sources, &self.rules)?;
-        let modules: Vec<Module<'_>> =
-            prelude_and_users.iter().map(|(path, source)| Module { path, source }).collect();
-        let resolution = hidl_compiler::resolve_with_effects(&modules, &host_names(self.is_3d));
-        if !resolution.errors.is_empty() {
-            return Err(GameplayError::Compile(CompileError::Type(resolution.errors.clone()).lines(&resolution)));
-        }
-        let refused = |e: Refused| match e {
-            Refused::Compile(e) => GameplayError::Compile(e.lines(&resolution)),
-            e => GameplayError::Reload(hidl_debug::describe_reload_error(&e)),
+        // Going back to before a fault may have brought back other scripts than those it was compiled for.
+        let Made { prepared, sources, scenes, prefabs, .. } = match made.filter(|made| made.prepared.follows(&self.vm)) {
+            Some(made) => made,
+            None => self.order(edits).make()?,
         };
-        let prepared = self.vm.prepare_changes(&resolution).map_err(refused)?;
+        let refused = |e: Refused| GameplayError::Reload(hidl_debug::describe_reload_error(&e));
         // Detached copies of what the behaviours with an `on reload(old)` hold.
         let mut olds: Vec<(usize, Value)> = Vec::new();
         for (index, instance) in self.state.instances.iter().enumerate() {
@@ -4463,10 +4507,13 @@ impl GameplayHost {
         self.stops.relink(&mut self.vm, None);
         let nothing = Catalog { behaviours: Vec::new(), components: Vec::new() };
         let catalog = std::mem::replace(&mut self.catalog, nothing);
+        self.rules.scenes = scenes;
         self.take_sources(sources);
+        // The history has this tick with the scripts before.
+        world.resources.insert(crate::scene2d::EditedByHand);
         let heap = self.vm.heap_mut();
         if let Some(Value::Object(table)) = heap.object(self.globals.anchor)?.get("prefabs").cloned() {
-            name_prefabs(heap, table, &new_prefabs)?;
+            name_prefabs(heap, table, &prefabs)?;
         }
         self.refresh_hooks();
         for missed in self.stops.aside(&mut self.vm).catch_up_all(&before)? {
@@ -4500,14 +4547,6 @@ impl GameplayHost {
         self.touched.forget();
         self.vm.finish_tick()?;
         Ok(report)
-    }
-
-    /// Finds the scenes and prefabs that were made since the game started. Gives the prefabs there are.
-    fn look_for_documents(&mut self) -> Vec<(String, String)> {
-        let Some(assets) = &self.assets else { return Vec::new() };
-        let (scenes, prefabs) = super::project::documents_in(assets.assets().store());
-        add_named(&mut self.rules.scenes, scenes);
-        prefabs
     }
 
     fn forget_olds(&mut self) {

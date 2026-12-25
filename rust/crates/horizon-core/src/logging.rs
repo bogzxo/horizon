@@ -972,10 +972,12 @@ impl log::Log for FacadeBridge {
 
 static BRIDGE: FacadeBridge = FacadeBridge;
 
+pub use log::LevelFilter;
+
 /// Routes the `log` crate (wgpu, naga, winit and the rest) into the global logger. `max_level` bounds what the
 /// facade lets through at all, `LevelFilter::Info` keeps a chatty dependency from flooding the ring. Fails if some
 /// other logger was installed first.
-pub fn install_log_facade(max_level: log::LevelFilter) -> Result<(), log::SetLoggerError> {
+pub fn install_log_facade(max_level: LevelFilter) -> Result<(), log::SetLoggerError> {
     log::set_logger(&BRIDGE)?;
     log::set_max_level(max_level);
     Ok(())

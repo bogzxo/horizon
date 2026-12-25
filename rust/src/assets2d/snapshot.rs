@@ -131,6 +131,7 @@ pub fn standard_snapshot_codecs(
     let mut codecs = SnapshotCodecs::new();
     // What the host shares with the scene is no part of its state.
     codecs.host_resource::<crate::scene2d::EditorCamera2D>();
+    codecs.host_resource::<crate::scene2d::EditedByHand>();
     codecs.host_resource::<crate::components2d::DebugDraw2D>();
     codecs.host_resource::<std::sync::Arc<crate::content::ContentStore>>();
     codecs.host_resource::<crate::layouts::SceneLayouts>();
