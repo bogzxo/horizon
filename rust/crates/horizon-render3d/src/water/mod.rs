@@ -142,6 +142,7 @@ const WAVES: &str = include_str!("waves.wgsl");
 const DRAW: &str = include_str!("draw.wgsl");
 const FIND: &str = include_str!("find.wgsl");
 const AROUND: &str = include_str!("around.wgsl");
+const DROPS: &str = include_str!("drops.wgsl");
 const WATER: &str = include_str!("water.wgsl");
 const BACK: &str = include_str!("back.wgsl");
 const RINGS: &str = include_str!("rings.wgsl");
@@ -199,7 +200,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::IndirectCompute,
         max_storage: 5,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, CLOUDS, LIGHTING, CLEAR, FOG_LOOK, TRACE, LOOKUP, TILES, ON_TILES, WAVES, WATER],
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, CLOUDS, LIGHTING, CLEAR, FOG_LOOK, TRACE, LOOKUP, TILES, ON_TILES, WAVES, DROPS, WATER],
         groups: &[
             &[
                 uniform::<GpuView>(0, C),

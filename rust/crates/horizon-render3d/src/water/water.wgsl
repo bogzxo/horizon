@@ -1,6 +1,6 @@
 // water.wgsl: everything about a pixel of water but its depth. It finds the place on the wave, the slope there, what is seen through
 // the surface, what the surface mirrors, the light on it and its foam. Goes after lighting.wgsl, clear.wgsl, fog_look.wgsl, trace.wgsl,
-// boxes.wgsl, waves.wgsl and the glass's tiles.wgsl and on_tiles.wgsl.
+// boxes.wgsl, waves.wgsl, drops.wgsl and the glass's tiles.wgsl and on_tiles.wgsl.
 @group(0) @binding(16) var water_depth: texture_depth_2d;
 /// The picture without water.
 @group(0) @binding(19) var behind: texture_2d<f32>;
@@ -250,7 +250,10 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     // A pixel covers a piece of the surface that gets long where one looks along it.
     let pixel_side = froxel_extent(max(far, view.near)).y * 2.0 * view.viewport.w;
     let wide = pixel_side / sqrt(max(abs(to_eye.y), 0.02));
-    let slope = slope_at(w, q, wide);
+    var slope = slope_at(w, q, wide);
+    let drops = drops_at(view.camera_pos.xz + p.xz, wide);
+    slope.by += into_water(w, vec3<f32>(drops.x, 0.0, drops.y)).xz;
+    slope.spread += drops.z;
     let is_below = to_eye.y < 0.0;
     var n = normalize(out_of_water(w, vec3<f32>(-slope.by.x, 1.0, -slope.by.y)));
     if is_below { n = -n; }
