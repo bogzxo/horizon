@@ -596,14 +596,14 @@ pub static GRASS_KEPT: Switch = Switch::new(
     "grass_kept",
     "1 works out each blade of grass once and keeps it for its corners. 0 does it again for each of its 3 to 11 corners",
     [0.0, 1.0, 1.0],
-    1.0,
+    0.0,
     "",
 );
 pub static GROUND_ONCE: Switch = Switch::new(
     "ground_once",
     "1 draws the ground under grass once, on cards that can blend with two colours. 0 draws it once for its colour and once for the rest",
     [0.0, 1.0, 1.0],
-    1.0,
+    0.0,
     "",
 );
 pub static LOW_LEAVES: Switch = Switch::new(
