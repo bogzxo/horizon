@@ -12,8 +12,8 @@
 
 const CLASS_FOLIAGE = 5u;
 
-/// The light at a point of a surface with this normal, of which `towards` is the most open way.
-fn light_at(p: vec3<f32>, normal: vec3<f32>, towards: vec3<f32>) -> vec4<f32> {
+/// The light at a point of a surface with this normal, of which `towards` is the most open way. `flat_way` is the normal without bumps.
+fn light_at(p: vec3<f32>, normal: vec3<f32>, flat_way: vec3<f32>, towards: vec3<f32>) -> vec4<f32> {
     var light = vec4<f32>(0.0);
     var rest = 1.0;
     var outside = vec4<f32>(0.0);
@@ -21,7 +21,7 @@ fn light_at(p: vec3<f32>, normal: vec3<f32>, towards: vec3<f32>) -> vec4<f32> {
     for (var i = 0u; i < probe_volumes.count && rest > 0.001; i++) {
         let share = volume_share(probe_volumes.volumes[i], p) * rest;
         if share <= 0.0 { continue; }
-        light += volume_light(probe_volumes.volumes[i], p, normal, towards, outside) * share;
+        light += volume_light(probe_volumes.volumes[i], p, normal, flat_way, towards, outside) * share;
         rest -= share;
     }
     if rest > 0.001 { light += light_outside(sky_irradiance(sky_light, towards)) * rest; }
@@ -45,6 +45,22 @@ fn surface_at(pixel: vec2<u32>) -> Surface {
     return s;
 }
 
+/// The way the surface itself faces, without the bumps of its normal map. Across a plane the depth is linear in the picture, so the
+/// pixels beside this one give the plane it lies in, on each axis the one that lies closer to it. Where they lie on something else the
+/// plane is that of nothing, and the normal stands in for it.
+fn flat_way_of(pixel: vec2<u32>, s: Surface) -> vec3<f32> {
+    let at = vec2<i32>(pixel);
+    let sides = vec4<f32>(textureLoad(depth, at + vec2<i32>(1, 0), 0) - s.z, s.z - textureLoad(depth, at - vec2<i32>(1, 0), 0),
+        textureLoad(depth, at + vec2<i32>(0, 1), 0) - s.z, s.z - textureLoad(depth, at - vec2<i32>(0, 1), 0));
+    let slope = select(sides.yw, sides.xz, abs(sides.xz) < abs(sides.yw)) * view.viewport.xy * vec2<f32>(0.5, -0.5);
+    let ndc = (vec2<f32>(pixel) + 0.5) * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    // A plane goes the other way through a matrix than its points do.
+    let plane = vec4<f32>(-slope, 1.0, dot(slope, ndc) - s.z) * view.view_proj;
+    let way = plane.xyz / max(length(plane.xyz), 1.0e-30);
+    let along = dot(way, s.n);
+    return select(s.n, way * sign(along), abs(along) > 0.5);
+}
+
 /// What a pixel with this surface gets.
 fn light_of(pixel: vec2<u32>, s: Surface) -> vec4<f32> {
     let p = s.p;
@@ -52,6 +68,9 @@ fn light_of(pixel: vec2<u32>, s: Surface) -> vec4<f32> {
     // The way that is most open, as lighting takes it for the sky.
     let closed = textureSampleLevel(occlusion_map, probe_sampler, (vec2<f32>(pixel) + 0.5) * view.viewport.zw, 0.0);
     let bent = select(normalize(n + closed.xyz), n, closed.a == 0.0);
+
+    var flat_way = n;
+    if TRIAL_PROBE_FRONT != 0u || TRIAL_PROBE_FLAT != 0u { flat_way = flat_way_of(pixel, s); }
 
     let params = textureLoad(gb_params, pixel, 0);
     // Metal scatters nothing, and lighting takes what is found here for its mirror image. So metal gets the light from
@@ -75,7 +94,7 @@ fn light_of(pixel: vec2<u32>, s: Surface) -> vec4<f32> {
             normal = -n;
             towards = -bent;
         }
-        let found = light_at(p, normal, towards);
+        let found = light_at(p, normal, select(flat_way, -flat_way, turn == 2u), towards);
         if turn == 0u {
             light = found;
         } else if turn == 1u {

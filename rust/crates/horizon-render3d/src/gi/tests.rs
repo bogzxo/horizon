@@ -372,6 +372,39 @@ fn add(to: &mut TriMesh, b: &Block) {
     }
 }
 
+/// Rooms with walls of 2 cm, and probes that stand close behind them in the light of noon. In a corner the place next to a surface may be
+/// one that nobody but those probes sees. With `probe_front` they have no say there.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_corner_takes_no_light_from_behind_its_walls() {
+    Rig::each(module_path!(), "a_corner_takes_no_light_from_behind_its_walls", |rig| {
+        let mut worst = [0.0f32; 3];
+        for shift in [0.0, 0.07, 0.14, 0.21] {
+            let mut paper = noon();
+            paper.blocks = walls(Vec3::new(-3.0, 0.0, -2.5), Vec3::new(3.0, 2.8, 2.5), 0.02);
+            paper.blocks.push(block(Vec3::new(-60.0, -1.0, -60.0), Vec3::new(60.0, -0.3, 60.0), WHITE));
+            let low = Vec3::new(-3.2 - shift, -0.5, -2.7 - shift);
+            // Turned a little against the walls, as in rooms that nobody built along the axes.
+            let around = volume(low, low + Vec3::new(6.4 + 2.0 * shift, 4.0, 5.4 + 2.0 * shift));
+            paper.volumes = vec![LightProbeVolume { rotation: Quat::from_rotation_y(0.05), spacing: 1.8, ..around }];
+            let mut stage = paper.stage(&rig, looking(Vec3::new(1.4, 1.6, 1.0), Vec3::new(-3.0, 1.2, -2.5)));
+            stage.settle(&rig);
+            bake(&rig, &mut stage);
+            for (way, worst) in ["", "probe_front=1", "probe_front=1,probe_flat=1"].into_iter().zip(&mut worst) {
+                crate::trial::set(way).unwrap();
+                run(&rig, &mut stage, 40);
+                let (most, mean) = share_of_outside(&paper, &lux(&rig, &stage, &format!("corner_{:.0}_{}", shift * 100.0, way.len())));
+                println!("{:6} {shift:.2} m off {way:28} {:.5} % of the light outside at most, {:.5} % in the mean", rig.name, most * 100.0, mean * 100.0);
+                *worst = worst.max(most);
+            }
+            crate::trial::set("").unwrap();
+        }
+        println!("{:6} at most {worst:?}", rig.name);
+        assert!(worst[1] <= worst[0] && worst[2] <= worst[0], "{worst:?}");
+        assert!(worst[1] < 0.005 && worst[2] < 0.005, "{worst:?}");
+    });
+}
+
 /// A house of 30 m in one mesh, whose field has voxels wider than its walls of 10 cm.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]

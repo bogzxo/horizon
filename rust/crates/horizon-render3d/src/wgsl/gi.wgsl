@@ -22,6 +22,20 @@ const SIGHT = 8;
 /// Whether some probes may have no light yet, or not all of it. A shader that is only there for the time after that is made without.
 override SOME_DARK: bool = true;
 
+/// Whether probes behind a surface lose their say in what it gets, `probe_front` in trial.rs. A place in the corner of two walls may be
+/// seen by nobody but probes behind them, and with those in charge of the choice the corner had the light of the other side.
+const TRIAL_PROBE_FRONT = 0u;
+/// Whether the place before a surface is found along the way the surface itself faces, `probe_flat` in trial.rs. Along its normal, bumps
+/// send pixels side by side to two places.
+const TRIAL_PROBE_FLAT = 0u;
+/// Where `volume_light` was last asked for light, and the way the surface there faces without its bumps. That is 0 in the air, and
+/// wherever it doesn't matter who stands behind.
+struct Asked { at: vec3<f32>, way: vec3<f32> }
+var<private> asked: Asked;
+/// The cosine from which on a probe counts in full with `TRIAL_PROBE_FRONT`. From there to the plane of the surface it fades, so no line
+/// shows where one goes behind it.
+const IN_FRONT = 0.125;
+
 fn to_square(d: vec3<f32>) -> vec2<f32> {
     let p = d.xy / (abs(d.x) + abs(d.y) + abs(d.z));
     let folded = (1.0 - abs(p.yx)) * select(vec2<f32>(-1.0), vec2<f32>(1.0), p >= vec2<f32>(0.0));
@@ -154,6 +168,19 @@ fn sight_row(first: u32, x: u32) -> vec2<u32> {
     return vec2<u32>(low >> ((x & 3u) * 8u), high >> (((x + 1u) & 3u) * 8u)) & vec2<u32>(255u);
 }
 
+/// The bit of one of the 8 probes of a cell if it stands before the surface.
+fn front_bit(v: ProbeVolume, cell: vec3<i32>, i: u32) -> u32 {
+    let c = vec3<u32>(cell) + (vec3<u32>(i, i >> 1u, i >> 2u) & vec3<u32>(1u));
+    let place = to_world(v.to_world, vec3<f32>(c)) + probe_places[v.first + c.x + v.counts.x * (c.y + v.counts.y * c.z)].xyz;
+    return select(0u, 1u << i, dot(place - asked.at, asked.way) > 0.0);
+}
+/// The same for all of them.
+fn front_bits(v: ProbeVolume, cell: vec3<i32>) -> u32 {
+    if all_zero(asked.way) { return 255u; }
+    return front_bit(v, cell, 0u) | front_bit(v, cell, 1u) | front_bit(v, cell, 2u) | front_bit(v, cell, 3u)
+        | front_bit(v, cell, 4u) | front_bit(v, cell, 5u) | front_bit(v, cell, 6u) | front_bit(v, cell, 7u);
+}
+
 /// How much of the point that `sight_around` was last asked for lies in places that some probe sees.
 var<private> seen_share: f32 = 1.0;
 /// How well each of the 8 probes of a cell sees a point, from the 8 places around it. Places behind a wall don't count: those
@@ -205,17 +232,34 @@ fn sight_around(v: ProbeVolume, cell: vec3<i32>, in_cell: vec3<f32>, through: u3
         weights = Eight(select(vec4<f32>(0.0), weights.near, near != none), select(vec4<f32>(0.0), weights.far, far != none));
         seen_share = dot(weights.near + weights.far, vec4<f32>(1.0));
     }
-    let longest = max(weights.near, weights.far);
-    let most = max(max(longest.x, longest.y), max(longest.z, longest.w));
+    var longest = max(weights.near, weights.far);
+    var most = max(max(longest.x, longest.y), max(longest.z, longest.w));
     if most <= 0.0 { return Eight(vec4<f32>(0.0), vec4<f32>(0.0)); }
+    // Those that may be the one that matters most, and the probes that a place has to share with it. Most pixels never come here, so
+    // only now is it worth it to look on which side the probes stand.
+    var may = weights;
+    var front = 255u;
+    if TRIAL_PROBE_FRONT != 0u {
+        let before = vec4<u32>(front_bits(v, cell));
+        let ahead = Eight(select(vec4<f32>(0.0), weights.near, (near & before) != none), select(vec4<f32>(0.0), weights.far, (far & before) != none));
+        longest = max(ahead.near, ahead.far);
+        let most_ahead = max(max(longest.x, longest.y), max(longest.z, longest.w));
+        // At a kerb all of them may stand behind. Then they choose as if there were no side.
+        if most_ahead > 0.0 {
+            may = ahead;
+            most = most_ahead;
+            front = before.x;
+        }
+    }
     // The first of those that weigh the most.
-    var own = select(far.w, far.z, weights.far.z == most);
-    own = select(own, far.y, weights.far.y == most);
-    own = select(own, far.x, weights.far.x == most);
-    own = select(own, near.w, weights.near.w == most);
-    own = select(own, near.z, weights.near.z == most);
-    own = select(own, near.y, weights.near.y == most);
-    own = select(own, near.x, weights.near.x == most);
+    var own = select(far.w, far.z, may.far.z == most);
+    own = select(own, far.y, may.far.y == most);
+    own = select(own, far.x, may.far.x == most);
+    own = select(own, near.w, may.near.w == most);
+    own = select(own, near.z, may.near.z == most);
+    own = select(own, near.y, may.near.y == most);
+    own = select(own, near.x, may.near.x == most);
+    if TRIAL_PROBE_FRONT != 0u { own &= front; }
     weights.near = select(vec4<f32>(0.0), weights.near, (near & vec4<u32>(own)) != none);
     weights.far = select(vec4<f32>(0.0), weights.far, (far & vec4<u32>(own)) != none);
     let seen = weigh_all(weights, near, far);
@@ -267,7 +311,12 @@ fn from_probe(v: ProbeVolume, cell: vec3<u32>, corner: vec3<u32>, open: f32, par
     let shares = mix(1.0 - part, part, vec3<f32>(corner));
     let way = to_world(v.to_world, vec3<f32>(c)) + moved.xyz - p;
     let facing = dot(way, normal) / max(length(way), 1.0e-4) * 0.5 + 0.5;
-    let counts = (shares.x * shares.y * shares.z + 1.0e-4) * (facing * facing + 0.1) * open;
+    var counts = (shares.x * shares.y * shares.z + 1.0e-4) * (facing * facing + 0.1) * open;
+    if TRIAL_PROBE_FRONT != 0u && !all_zero(asked.way) {
+        let before = dot(way, asked.way) / max(length(way), 1.0e-4);
+        if before <= 0.0 { return Counted(vec4<f32>(0.0), 0.0); }
+        counts *= min(before / IN_FRONT, 1.0);
+    }
     return Counted(probe_lux_now(index, towards, moved.w, outside) * counts, counts);
 }
 
@@ -316,13 +365,15 @@ const HARDLY_SEEN = 0.25;
 /// The light of a volume's probes at a point of a surface: lux in rgb, and the share of the sky. 0 where no probe sees it.
 /// Those in the street see into a room through its window. They count only where nobody else sees a place, as on the back of a
 /// curtain, for they don't know what the wall around the window keeps out. `outside` is what the point would have outside of all
-/// volumes, and is only asked for with `probe_volumes.guesses`.
-fn volume_light(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, towards: vec3<f32>, outside: vec4<f32>) -> vec4<f32> {
+/// volumes, and is only asked for with `probe_volumes.guesses`. `flat_way` is the normal without the bumps of a normal map.
+fn volume_light(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, flat_way: vec3<f32>, towards: vec3<f32>, outside: vec4<f32>) -> vec4<f32> {
+    asked = Asked(p, select(vec3<f32>(0.0), flat_way, TRIAL_PROBE_FRONT != 0u));
+    let ahead_way = select(normal, flat_way, TRIAL_PROBE_FLAT != 0u);
     let last = vec3<f32>(v.counts) - 1.0;
     let grid = clamp(to_world(v.to_grid, p), vec3<f32>(0.0), last);
     // One place, in metres. That far before a wall all of the places around a point are on its side of it.
     let place = max(v.spacing.x, max(v.spacing.y, v.spacing.z)) / f32(SIGHT);
-    let before = clamp(to_world(v.to_grid, p + normal * place), vec3<f32>(0.0), last);
+    let before = clamp(to_world(v.to_grid, p + ahead_way * place), vec3<f32>(0.0), last);
     let cell = clamp(floor(before), vec3<f32>(0.0), last - 1.0);
     let dark = is_dark_in(v, cell);
     let found = from_cell(v, cell, grid, sight_around(v, vec3<i32>(cell), before - cell, 0u, dark), p, normal, towards, outside);
@@ -343,14 +394,20 @@ fn volume_light(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, towards: vec3<f
         }
         if doubted.weight > 0.0 { return in_doubt; }
     }
-    for (var attempt = 1u; attempt < 6u; attempt++) {
-        let through = attempt / 3u;
+    // With `TRIAL_PROBE_FRONT` a last one takes the light of those behind the surface after all, if nobody else has any.
+    for (var attempt = 1u; attempt < select(6u, 7u, TRIAL_PROBE_FRONT != 0u); attempt++) {
+        let gives_in = attempt == 6u;
+        if gives_in { asked.way = vec3<f32>(0.0); }
+        let through = select(attempt / 3u, 0u, gives_in);
         let out = attempt % 3u;
-        let ahead = clamp(to_world(v.to_grid, p + normal * place * f32(min(out + 1u, 2u))), vec3<f32>(0.0), last);
+        let ahead = clamp(to_world(v.to_grid, p + ahead_way * place * f32(min(out + 1u, 2u))), vec3<f32>(0.0), last);
         let there = clamp(floor(ahead), vec3<f32>(0.0), last - 1.0);
         let dark_there = is_dark_in(v, there);
         // Those that see it without a window may only be dark still.
-        if through > 0u && dark_there { break; }
+        if through > 0u && dark_there {
+            if TRIAL_PROBE_FRONT != 0u { continue; }
+            break;
+        }
         var seen: Eight;
         if out < 2u {
             seen = sight_around(v, vec3<i32>(there), ahead - there, through, dark_there);
@@ -408,6 +465,7 @@ fn volume_air(v: ProbeVolume, p: vec3<f32>, outside: vec4<f32>) -> vec4<f32> {
     let cell = clamp(floor(grid), vec3<f32>(0.0), last - 1.0);
     let part = grid - cell;
     let dark = is_dark_in(v, cell);
+    asked.way = vec3<f32>(0.0);
     var found: Counted;
     // The second time through windows too, if nobody sees it otherwise. Written once, as the compiled shader has all of it
     // for each place where it is asked for.
