@@ -339,6 +339,16 @@ impl Passes {
         }
     }
 
+    /// Changes with the shaders of the passes that [`renew`](Self::renew) doesn't know.
+    #[cfg(test)]
+    pub fn fixed() -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let known = |pass: &crate::pass::PassDesc| RENEWED.iter().copied().flatten().any(|other| (other.entry, other.shader) == (pass.entry, pass.shader));
+        let mut print = DefaultHasher::new();
+        pass_table().iter().filter(|pass| !known(pass)).for_each(|pass| pass.source().hash(&mut print));
+        print.finish()
+    }
+
     /// Whether a part of the picture is missing because its pipelines are still being made.
     pub fn is_making(&self) -> bool {
         self.light.is_making()

@@ -599,6 +599,13 @@ pub static GRASS_ROOM: Switch = Switch::new(
     1.0,
     "",
 );
+pub static GRASS_RINGS: Switch = Switch::new(
+    "grass_rings",
+    "1 looks for blades of grass in three rings around the camera, so that near ones are drawn before far ones. 0 looks everywhere at once, and the card says which come first",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
 pub static GRASS_KEPT: Switch = Switch::new(
     "grass_kept",
     "1 works out each blade of grass once and keeps it for its corners. 0 does it again for each of its 3 to 11 corners",
@@ -719,6 +726,13 @@ pub static PROBE_FRONT: Switch = Switch::new(
     0.0,
     "TRIAL_PROBE_FRONT",
 );
+pub static PROBE_OPEN: Switch = Switch::new(
+    "probe_open",
+    "Light of the probes. 1 the place before a surface that decides which probes count is looked for along its most open way, 0 along its normal. Then a thin bright line can run along the edge of two thin walls with the sun behind them. 1 takes that way from GTAO, and in views without it and for the probes themselves from the walls that the picture shows beside a surface. 2 takes it from those walls everywhere",
+    [0.0, 2.0, 1.0],
+    0.0,
+    "TRIAL_PROBE_OPEN",
+);
 pub static TURN_READS: Switch = Switch::new(
     "turn_reads",
     "With share, how a pixel reads what lies beside it. 0 each depth and normal by itself, 1 four at once, 2 a whole group of pixels into shared memory first. The picture is the same",
@@ -742,8 +756,7 @@ pub static DOUBT_MIDDLE: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 100] = [&MOST_PX, &BRICK_PX, &CUBE_PX, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES, &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_LAMPS, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &INSIDE_PAIRS, &BY_PLACE, &FEW_PASSES, &CLOSE_APART, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &LAST_BRICKS, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &WIND_STRENGTH,
-    &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_KEPT, &GROUND_ONCE, &LOW_LEAVES, &FAR_GROUND, &WALK_FRAMES, &SHARP_PAST, &FEW_READS, &LEFT_TILES, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &DRAW_FIRST, &EVEN_PICTURE, &HEAP_AHEAD, &PROBE_FRONT, &TURN_READS, &PROBE_FIRST, &DOUBT_MIDDLE];
+pub static ALL: [&Switch; 102] = [&MOST_PX, &BRICK_PX, &CUBE_PX, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES, &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_LAMPS, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &INSIDE_PAIRS, &BY_PLACE, &FEW_PASSES, &CLOSE_APART, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &LAST_BRICKS, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &WIND_STRENGTH, &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_RINGS, &GRASS_KEPT, &GROUND_ONCE, &LOW_LEAVES, &FAR_GROUND, &WALK_FRAMES, &SHARP_PAST, &FEW_READS, &LEFT_TILES, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &DRAW_FIRST, &EVEN_PICTURE, &HEAP_AHEAD, &PROBE_FRONT, &PROBE_OPEN, &TURN_READS, &PROBE_FIRST, &DOUBT_MIDDLE];
 
 /// Goes up with each change after which shaders have to be compiled again.
 static SHADERS: AtomicU32 = AtomicU32::new(0);
@@ -823,7 +836,7 @@ fn said(switches: impl Iterator<Item = &'static Switch>) -> String {
 /// The same, but only of those that change what light probes see. Their light is kept, and that of one setting is wrong for
 /// another.
 pub(crate) fn now_for_probes() -> String {
-    said([&TILE_AWAY, &LEAF_BITS].into_iter())
+    said([&TILE_AWAY, &LEAF_BITS, &PROBE_FRONT, &PROBE_OPEN, &DOUBT_MIDDLE].into_iter())
 }
 
 /// Changes when shaders have to be compiled again.

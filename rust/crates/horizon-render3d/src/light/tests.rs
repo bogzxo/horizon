@@ -34,6 +34,10 @@ pub struct Stage {
     /// Of the next frame and of the one before it, in NDC.
     pub jitter: [Vec2; 2],
     wind_before: Wind,
+    /// What `trial::shaders` said when the passes were made.
+    trial: u32,
+    /// Of the passes that nobody can make again, see [`Passes::fixed`].
+    fixed: u64,
 }
 
 impl Stage {
@@ -48,6 +52,8 @@ impl Stage {
             frame: 0,
             jitter: [Vec2::ZERO; 2],
             wind_before: Wind::default(),
+            trial: crate::trial::shaders(),
+            fixed: Passes::fixed(),
         }
     }
 
@@ -77,6 +83,16 @@ impl Stage {
         });
     }
 
+    /// Takes in the switches that a test has set since the last frame, as a renderer does. The numbers of some are in the shaders, and
+    /// with those of before a test would compare a way with itself and pass.
+    fn take_switches(&mut self, rig: &Rig) {
+        let now = crate::trial::shaders();
+        if std::mem::replace(&mut self.trial, now) != now {
+            self.passes.renew(&rig.gpu);
+            assert_eq!(self.fixed, Passes::fixed(), "a switch of a pass that is made only once was set after the stage was made");
+        }
+    }
+
     /// Records these steps of a frame, and calls `around` before the first and after each.
     pub fn record(
         &mut self,
@@ -84,6 +100,7 @@ impl Stage {
         steps: &[Step],
         mut around: impl FnMut(usize, &mut wgpu::CommandEncoder),
     ) -> wgpu::CommandEncoder {
+        self.take_switches(rig);
         self.frame += 1;
         let gpu = &rig.gpu;
         self.passes.stream.prepare(gpu, &mut self.scene, &self.world, &self.jobs);

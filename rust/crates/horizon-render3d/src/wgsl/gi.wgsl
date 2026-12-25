@@ -25,6 +25,10 @@ override SOME_DARK: bool = true;
 /// Whether probes behind a surface lose their say in what it gets, `probe_front` in trial.rs. A place in the corner of two walls may be
 /// seen by nobody but probes behind them, and with those in charge of the choice the corner had the light of the other side.
 const TRIAL_PROBE_FRONT = 0u;
+/// Whether the place before a surface is looked for along its most open way, `probe_open` in trial.rs. Along the normal it can lie so close
+/// to a second wall that the places behind that wall weigh the most. Then those behind it choose, and a bright line runs along the edge.
+/// 1 goes by GTAO, and where there is none, as in the faces of probes, by the walls beside a surface. 2 goes by these everywhere.
+const TRIAL_PROBE_OPEN = 0u;
 /// Whether a place that nobody is known to see gets what most of the probes around it have, `doubt_middle` in trial.rs. With their mean one
 /// that stands in the sun behind a wall, or in the dark behind the thing that has just gone, decides alone.
 const TRIAL_DOUBT_MIDDLE = 0u;
@@ -384,14 +388,15 @@ const HARDLY_SEEN = 0.25;
 /// The light of a volume's probes at a point of a surface: lux in rgb, and the share of the sky. 0 where no probe sees it.
 /// Those in the street see into a room through its window. They count only where nobody else sees a place, as on the back of a
 /// curtain, for they don't know what the wall around the window keeps out. `outside` is what the point would have outside of all
-/// volumes, and is only asked for with `probe_volumes.guesses`. `flat_way` is the normal without the bumps of a normal map.
-fn volume_light(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, flat_way: vec3<f32>, towards: vec3<f32>, outside: vec4<f32>) -> vec4<f32> {
+/// volumes, and is only asked for with `probe_volumes.guesses`. `flat_way` is the normal without the bumps of a normal map, and `ahead_way` goes
+/// from the surface to the place before it, in places.
+fn volume_light(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, flat_way: vec3<f32>, ahead_way: vec3<f32>, towards: vec3<f32>, outside: vec4<f32>) -> vec4<f32> {
     asked = Asked(p, select(vec3<f32>(0.0), flat_way, TRIAL_PROBE_FRONT != 0u));
     let last = vec3<f32>(v.counts) - 1.0;
     let grid = clamp(to_world(v.to_grid, p), vec3<f32>(0.0), last);
     // One place, in metres. That far before a wall all of the places around a point are on its side of it.
     let place = max(v.spacing.x, max(v.spacing.y, v.spacing.z)) / f32(SIGHT);
-    let before = clamp(to_world(v.to_grid, p + normal * place), vec3<f32>(0.0), last);
+    let before = clamp(to_world(v.to_grid, p + ahead_way * place), vec3<f32>(0.0), last);
     let cell = clamp(floor(before), vec3<f32>(0.0), last - 1.0);
     let dark = is_dark_in(v, cell);
     let found = from_cell(v, cell, grid, sight_around(v, vec3<i32>(cell), before - cell, 0u, dark), p, normal, towards, outside);

@@ -47,7 +47,14 @@ pub const PASSES: &[PassDesc] = &[
         kind: PassKind::Compute,
         max_storage: 3,
         shader: SHADER,
-        groups: &[&[uniform::<GpuView>(0, C), uniform::<GpuField>(1, C), storage(2, C), storage_mut(3, C), storage_mut(4, C)]],
+        groups: &[&[
+            uniform::<GpuView>(0, C),
+            uniform::<GpuField>(1, C),
+            storage(2, C),
+            storage_mut(3, C),
+            storage_mut(4, C),
+            uniform_offset::<[u32; 4]>(11, C),
+        ]],
     },
     PassDesc {
         entry: "vs_grass",
@@ -141,6 +148,10 @@ const APART: u64 = 256;
 const BENDS: [u32; 3] = [4, 2, 0];
 /// `BENDS` in grass.wgsl: metres from which on blades have fewer bends.
 const NEAR: [f32; 2] = [4.0, 20.0];
+/// Where the rings begin and end in which `cs_grass` looks for bundles, the nearest one first, in groups of 8 squares. The squares
+/// go to both sides of the camera in turn, so a group is 4 m further away than the one before it. The last of them is all rings
+/// at once.
+const RINGS: [[u32; 2]; 4] = [[0, 7], [7, 10], [10, u32::MAX], [0, u32::MAX]];
 /// Directions in which [`GrassField::fitting`] looks, and metres from one of its rings to the next.
 const AROUND: u32 = 48;
 const RING: f32 = 2.0;
@@ -559,7 +570,7 @@ struct Kit {
     corners: wgpu::Buffer,
     /// The arguments of nothing, copied before anything is counted, see `nothing`.
     nothing: wgpu::Buffer,
-    /// The number of each detail, `APART` from each other.
+    /// The number of each detail with one of `RINGS`, `APART` from each other.
     details: wgpu::Buffer,
 }
 
@@ -721,9 +732,9 @@ impl Kit {
         let args = nothing(&parts);
         let nothing = storage_buffer(gpu, "no grass", size_of_val(&args) as u64);
         gpu.queue.write_buffer(&nothing, 0, bytemuck::cast_slice(&args));
-        let details = uniform_buffer(gpu, "details of grass", APART * 3);
-        for detail in 0..3u32 {
-            gpu.queue.write_buffer(&details, u64::from(detail) * APART, bytemuck::bytes_of(&[detail, 0, 0, 0]));
+        let details = uniform_buffer(gpu, "details and rings of grass", APART * RINGS.len() as u64);
+        for (at, [from, to]) in (0u32..).zip(RINGS) {
+            gpu.queue.write_buffer(&details, u64::from(at) * APART, bytemuck::bytes_of(&[at, from, to, 0]));
         }
         let indices = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("corners of grass"),
@@ -755,6 +766,7 @@ impl Kit {
         let view = ctx.targets.uniform.as_entire_binding();
         let (given, land) = (uniform.binding(), buffer.as_entire_binding());
         let pick = [
+            (11, self.detail()),
             (0, view.clone()),
             (1, given.clone()),
             (2, land.clone()),
@@ -790,6 +802,11 @@ impl Kit {
         }
     }
 
+    /// One of `details`, which one is said with the group.
+    fn detail(&self) -> wgpu::BindingResource<'_> {
+        wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &self.details, offset: 0, size: std::num::NonZeroU64::new(16) })
+    }
+
     /// What keeps the blades of a field in a pool.
     fn keep(&self, ctx: &FrameContext<'_>, patch: &Patch, pool: &Pool) -> Keep {
         use wgpu::BufferUsages as U;
@@ -803,14 +820,13 @@ impl Kit {
         let lists = storage_buffer(gpu, "bundles of kept grass", patch.bundles.size());
         let [view, given] = [(0, ctx.targets.uniform.as_entire_binding()), (1, patch.uniform.binding())];
         let [land, colors] = [(2, patch.land.as_entire_binding()), (7, patch.colors.as_entire_binding())];
-        let detail = wgpu::BufferBinding { buffer: &self.details, offset: 0, size: std::num::NonZeroU64::new(16) };
         let find = [
             view.clone(),
             given.clone(),
             land.clone(),
             (5, patch.bundles.as_entire_binding()),
             colors.clone(),
-            (11, wgpu::BindingResource::Buffer(detail)),
+            (11, self.detail()),
             (13, pool.blades.as_entire_binding()),
             (14, draws.as_entire_binding()),
             (15, lists.as_entire_binding()),
@@ -1048,11 +1064,17 @@ impl Grass {
             }
         }
         pass.set_pipeline(&kit.pick);
-        for (patch, field) in drawn.iter().filter(|(_, field)| with_blades(field)) {
-            let (_, squares) = field.squares(eye, field.reach.min(MOST_REACH) * shorter(amount));
-            let [wide, long] = squares.map(|many| many.div_ceil(8));
-            pass.set_bind_group(0, &patch.pick, &[]);
-            pass.dispatch_workgroups(wide, long, 1);
+        // Two dispatches that write to the same list run one after the other. Those of different fields may run at once.
+        let rings = if crate::trial::GRASS_RINGS.on() { 0..3 } else { 3..4 };
+        for (at, [from, to]) in (0u32..).zip(RINGS).skip(rings.start).take(rings.len()) {
+            for (patch, field) in drawn.iter().filter(|(_, field)| with_blades(field)) {
+                let (_, squares) = field.squares(eye, field.reach.min(MOST_REACH) * shorter(amount));
+                let [wide, long] = squares.map(|many| many.div_ceil(8));
+                if wide.max(long) > from {
+                    pass.set_bind_group(0, &patch.pick, &[at * APART as u32]);
+                    pass.dispatch_workgroups(wide.min(to), long.min(to), 1);
+                }
+            }
         }
         let kept = drawn.iter().filter(|(_, field)| with_blades(field));
         let kept: Vec<_> = kept.filter_map(|(patch, _)| Some((*patch, patch.keep.as_ref()?))).collect();
