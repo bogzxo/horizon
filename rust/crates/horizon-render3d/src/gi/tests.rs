@@ -821,7 +821,8 @@ fn room_with_a_board(rig: &Rig) -> (Paper, Stage, usize) {
 }
 
 /// Where a board stood at a wall the light is right half a second after it went, with as many faces a frame as a game draws, and in the
-/// frames before that no place there is black or shines. The same when a board comes. The probes come to an end after it.
+/// frames before that no place there is black or shines, but for the very first. The same when a board comes. The probes come to an end
+/// after it.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn what_stood_at_a_wall_leaves_no_patch() {
@@ -885,7 +886,10 @@ fn what_stood_at_a_wall_leaves_no_patch() {
         PROBE_FIRST.set(PROBE_FIRST.usual);
         DOUBT_MIDDLE.set(DOUBT_MIDDLE.usual);
         assert!(old.0[4][0] > 10.0, "without the repair there is nothing to see, so the test looks at the wrong place: {:?}", old.0);
-        assert!(each.iter().all(|[_, much]| *much < 2.0), "some places are black or shine: {each:?}");
+        // At 60 frames a second the first one has faces for three probes only, and more of them light the wall. All at once would be a jolt.
+        let [[_, first], rest @ ..] = &each;
+        assert!(*first < old.0[0][1] * 0.5, "the first frame is hardly better than without the repair: {each:?}, {:?}", old.0);
+        assert!(rest.iter().all(|[_, much]| *much < 2.0), "some places are black or shine: {each:?}");
         assert!(each[4..].iter().all(|[some, _]| *some < 5.0) && end < 5.0, "it isn't right after half a second: {each:?}, {end}");
     });
 }
@@ -2024,7 +2028,8 @@ fn pixels_that_take_turns_have_the_light_of_their_places() {
     });
 }
 
-/// How a pixel reads what lies beside it changes nothing in the light, at rest and with a camera that moves.
+/// How a pixel reads what lies beside it changes nothing in the light, at rest and with a camera that moves. The light of the probes
+/// isn't the same to the last bit after each start, so the usual way is drawn twice to tell by how much.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn pixels_that_take_turns_find_the_same_however_they_read() {
@@ -2032,7 +2037,7 @@ fn pixels_that_take_turns_find_the_same_however_they_read() {
     Rig::each(module_path!(), "pixels_that_take_turns_find_the_same_however_they_read", |rig| {
         let (paper, camera) = window_room();
         // Which pixels have their turn depends on the number of the frame, so each way begins from nothing.
-        let [apart, four, shared] = [0.0, 1.0, 2.0].map(|way| {
+        let [apart, again, four, shared] = [0.0, 0.0, 1.0, 2.0].map(|way| {
             TURN_READS.set(way);
             let mut stage = paper.stage(&rig, camera);
             bake(&rig, &mut stage);
@@ -2049,13 +2054,16 @@ fn pixels_that_take_turns_find_the_same_however_they_read() {
             (stage.frame, found)
         });
         TURN_READS.set(TURN_READS.usual);
-        for (way, other) in [("four at once", four), ("shared memory", shared)] {
+        for (way, other) in [("the same again", again), ("four at once", four), ("shared memory", shared)] {
             assert_eq!(other.0, apart.0, "{way}: the frames have other numbers, so other pixels have their turn");
             for (at, (found, wanted)) in other.1.iter().zip(&apart.1).enumerate() {
-                let off = found.iter().zip(wanted).filter(|(a, b)| a != b).count();
-                // Three shaders are compiled, and a driver may round the same sums in another way in each. This says if it is that.
-                let most = found.iter().zip(wanted).map(|(a, b)| a.distance(*b) / a.length().max(b.length()).max(1e-6)).fold(0.0, f32::max);
-                assert_eq!(off, 0, "{}, {way}, picture {at}: pixels with another light, off by {most} of it at most", rig.name);
+                let off = || found.iter().zip(wanted).map(|(a, b)| a.distance(*b));
+                let most = off().zip(wanted).map(|(off, light)| off / light.length().max(1e-6)).fold(0.0, f32::max) * 100.0;
+                let mean = off().sum::<f32>() / wanted.iter().map(|light| light.length()).sum::<f32>() * 100.0;
+                let many = off().filter(|off| *off > 0.0).count();
+                println!("{:6} {way}, picture {at}: {many} pixels differ, by {most:.3} % at most and {mean:.4} % in the mean", rig.name);
+                // A neighbour that is taken for another one changes a pixel at an edge by far more.
+                assert!(most < 2.0 && mean < 0.2, "{}, {way}, picture {at}: {most} % at most, {mean} % in the mean", rig.name);
             }
         }
     });
