@@ -2434,13 +2434,15 @@ impl GameEngine {
         if !self.scenes.starts_with_3d {
             return;
         }
-        // One without a camera may still get it from a script.
-        let seen = self.layer_in_3d().is_some_and(|i| self.scenes.layers[i].scene3d.is_in_renderer());
-        if !seen {
-            self.resources.insert(StartWithRenderer3D::default());
-        } else if self.resources.get::<StartWithRenderer3D>().is_some_and(|start| start.held == 0.0) {
-            // That was for the menu, which has nothing in 3D. A scene that is being waited for goes on being so.
-            self.resources.remove::<StartWithRenderer3D>();
+        let has_picture = self.layer_in_3d().map(|i| self.scenes.layers[i].scene3d.is_in_renderer());
+        let held = self.resources.get::<StartWithRenderer3D>().map(|start| start.held);
+        match (has_picture, held) {
+            // A scene without a camera may still get one from a script. If one that still loads lies below it, that one's wait is
+            // there already and goes on when it is seen again.
+            (Some(false), _) | (None, None) => _ = self.resources.insert(StartWithRenderer3D::default()),
+            // It was for a menu, which has nothing in 3D.
+            (Some(true), Some(0.0)) => _ = self.resources.remove::<StartWithRenderer3D>(),
+            _ => {}
         }
     }
 

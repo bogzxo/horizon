@@ -961,6 +961,15 @@ fn a_menu_above_a_scene_in_3d_does_not_hold_the_game() {
     assert!(goes_on(&mut engine, StartWithRenderer3D::LONGEST));
     engine.scenes.commands.pop();
     assert!(!goes_on(&mut engine, frame));
+    assert!(goes_on(&mut engine, StartWithRenderer3D::LONGEST));
+
+    // One that still loads is waited for again when a text that covered it is gone.
+    engine.scenes.commands.replace(Hall { in_3d: true }, None);
+    assert!(!goes_on(&mut engine, frame));
+    engine.scenes.commands.push(Hall { in_3d: false }, SceneBelow::Suspended);
+    assert!(goes_on(&mut engine, frame));
+    engine.scenes.commands.pop();
+    assert!(!goes_on(&mut engine, frame));
 }
 
 /// A floor with grass on it.
