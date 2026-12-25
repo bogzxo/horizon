@@ -14,11 +14,21 @@ const BOLT_COLOR = vec3<f32>(0.86, 0.92, 1.12);
 /// How bright the air right beside the bolt is for the bolt itself.
 const BOLT_HALO = 0.035;
 
+/// How much of a light inside the clouds comes out towards the eye. Their thin parts let it through and the heavy ones stay dark
+/// in front of it, so one sees the shape of them. There is none in a gap.
+fn cloud_lit(direction: vec3<f32>) -> f32 {
+    if view.clouds.cover <= 0.0 || direction.y <= 0.0 { return 0.0; }
+    let steep = direction.y + 0.015;
+    let place = cloud_place(vec3<f32>(0.0), direction.xz, steep);
+    let cover = cloud_cover(place);
+    let field = cloud_field(place, clamp(7.6 - 1.6 * log2(1.0 / steep), 1.5, 5.0));
+    let thick = clamp((field - max(cloud_edge(cover), 0.27)) / CLOUD_THICK, 0.0, 1.0);
+    return cloud_dense(field, cover) * (0.1 + 1.6 * exp(-2.4 * thick)) * smoothstep(0.0, 0.1, direction.y);
+}
+
 fn bolt_light(at: vec2<f32>, direction: vec3<f32>) -> vec3<f32> {
     if bolt.count == 0u { return vec3<f32>(0.0); }
-    // The cloud around its beginning is lit from inside, and what hides more of the sky shows more of it.
-    let apart = 1.0 - dot(direction, bolt.toward);
-    var light = bolt.glow * exp(-24.0 * apart) * smoothstep(-0.02, 0.1, direction.y) * view.clouds.cover;
+    var light = bolt.glow * exp(-24.0 * (1.0 - dot(direction, bolt.toward))) * cloud_lit(direction);
     if all(at > bolt.box.xy) && all(at < bolt.box.zw) {
         var most = 0.0;
         for (var i = 0u; i < min(bolt.count, 64u); i++) {

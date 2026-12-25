@@ -55,7 +55,7 @@ impl Thunder {
         self.heard = Some(now);
         for strike in lightning.strikes() {
             let way = strike.ground.seen_from(ears.translation.into()) - Vec3::from(ears.translation);
-            let away = way.with_y(0.0).length();
+            let away = strike.away(ears.translation.into());
             let at = strike.heard(away);
             if at <= from || at > now {
                 continue;

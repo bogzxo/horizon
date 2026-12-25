@@ -9,6 +9,7 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::chance;
+use crate::clouds::HEIGHT;
 
 /// Metres a second of sound.
 pub const SOUND: f32 = 343.0;
@@ -29,6 +30,8 @@ const OVER: f32 = 0.4;
 const OVER_SOFT: f32 = 1.2;
 /// The most strokes of a strike. More than three flashes in a second are too many.
 const STROKES: u32 = 3;
+/// A strike that is asked for higher up than this share of the way to the clouds stays in them.
+const UP: f32 = 0.7;
 /// How bright a soft one gets.
 const SOFT: f32 = 0.15;
 /// Lux below the open sky from a strike right above, and the metres at which half of that is left.
@@ -64,6 +67,17 @@ pub struct Strike {
 }
 
 impl Strike {
+    /// Whether it goes from cloud to cloud, so that nobody sees a bolt but only the clouds that it lights from inside.
+    pub fn stays_up(&self) -> bool {
+        matches!(self.ground, Ground::At(place) if place.y > HEIGHT * UP)
+    }
+
+    /// Metres to it from an eye or an ear at this place. One that comes down is as near as the ground where it does.
+    pub fn away(&self, from: Vec3) -> f32 {
+        let way = self.ground.seen_from(from) - from;
+        if self.stays_up() { way.length() } else { way.with_y(0.0).length() }
+    }
+
     /// How bright it is so many seconds after it began, from 0 to 1. A `soft` one swells and fades once and stays far below that.
     pub fn bright(&self, passed: f32, soft: bool) -> f32 {
         if passed < 0.0 {
@@ -301,6 +315,16 @@ mod tests {
         }
         let [one, other] = [1, 2].map(|number| Strike { number, ground: Ground::At(Vec3::ZERO), begun: 0.0 }.bolt(900.0));
         assert_ne!(one, other);
+    }
+
+    #[test]
+    fn one_in_the_clouds_is_as_far_away_as_they_are() {
+        let at = |place: Vec3| Strike { number: 1, ground: Ground::At(place), begun: 0.0 };
+        let (up, down) = (at(Vec3::new(800.0, 1_000.0, 0.0)), at(Vec3::new(800.0, 300.0, 0.0)));
+        assert!(up.stays_up() && !down.stays_up());
+        assert!((up.away(Vec3::new(0.0, 400.0, 0.0)) - 1_000.0).abs() < 0.01 && (down.away(Vec3::ZERO) - 800.0).abs() < 0.01);
+        let by_chance = Strike { number: 1, ground: Ground::FromEye(Vec3::new(600.0, 0.0, 0.0)), begun: 0.0 };
+        assert!(!by_chance.stays_up() && by_chance.away(Vec3::Y * 2_000.0) == 600.0, "from a high mountain they still come down");
     }
 
     #[test]

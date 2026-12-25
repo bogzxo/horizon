@@ -16,14 +16,15 @@ const MOST: f32 = 40.0;
 /// Candela a square metre of the bolt and of the clouds around it, for a lux below them.
 const BOLT: f32 = 6.0;
 const GLOW: f32 = 1.2;
+/// How much brighter the clouds get when all of it stays in them.
+const INSIDE: f32 = 2.5;
 
 /// Adds the light of all strikes that are seen at this moment, and gives the brightest of their bolts. `part` says how far the
 /// frame is from the last tick to this one.
 pub(super) fn look(now: &WeatherNow, part: f32, soft: bool, eye: Vec3, environment: &GpuEnvironment, shares: &mut LightShares) -> Option<Bolt> {
     let seconds = now.seconds(part);
     let bright = |strike: &Strike| {
-        let away = (strike.ground.seen_from(eye) - eye).with_y(0.0).length();
-        strike.bright((seconds - strike.begun) as f32, soft) * Strike::lux(away)
+        strike.bright((seconds - strike.begun) as f32, soft) * Strike::lux(strike.away(eye))
     };
     let mut lux = 0.0;
     let mut most: Option<(&Strike, f32)> = None;
@@ -41,9 +42,14 @@ pub(super) fn look(now: &WeatherNow, part: f32, soft: bool, eye: Vec3, environme
         let more = 1.0 + (lux / sky).min(MOST);
         shares.sky = shares.sky.map(|share| share * more);
     }
+    let at = strike.ground.seen_from(eye);
+    if strike.stays_up() {
+        // A piece without a length and a light only says where the clouds are lit.
+        return Some(Bolt { at, pieces: vec![(Vec3::ZERO, Vec3::ZERO, 0.0)], light: 0.0, glow: its * GLOW * INSIDE });
+    }
     let height = if now.outside().clouds > 0.0 { crate::nature::CLOUD_HEIGHT.min(1_200.0) } else { HEIGHT };
     let pieces = strike.bolt(height).into_iter().map(|piece| (piece.from, piece.to, piece.strong)).collect();
-    Some(Bolt { at: strike.ground.seen_from(eye), pieces, light: its * BOLT, glow: its * GLOW })
+    Some(Bolt { at, pieces, light: its * BOLT, glow: its * GLOW })
 }
 
 #[cfg(test)]
@@ -80,5 +86,10 @@ mod tests {
         }
         assert!(most > 1.05 && most - 1.0 < 0.2 * (flash - 1.0), "{most} for a soft one, {flash} for a hard one");
         assert_eq!(seen(&world, true, 1.0), (1.0, None));
+        // One in the clouds lights them and the land, and has no bolt.
+        strike(&mut world, Some(Vec3::new(0.0, 1_000.0, -400.0))).unwrap();
+        let (inside, clouds) = seen(&world, false, 1.0);
+        let clouds = clouds.unwrap();
+        assert!(inside > 1.2 && inside < flash && clouds.light == 0.0 && clouds.glow > 0.0 && clouds.pieces.len() == 1);
     }
 }
