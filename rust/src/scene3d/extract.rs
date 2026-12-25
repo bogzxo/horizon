@@ -46,6 +46,7 @@ mod plants;
 mod places;
 mod rain;
 mod visits;
+mod waters;
 
 /// More ranges than this are joined, because every range is an upload of its own.
 const MOST_RANGES: usize = 256;
@@ -307,6 +308,7 @@ pub struct Extractor3D {
     /// editor.
     wind: [Wind; 2],
     rain: rain::Rain,
+    waters: waters::Seen,
 }
 
 impl Extractor3D {
@@ -340,10 +342,10 @@ impl Extractor3D {
         self.covered = on;
     }
 
-    /// Whether the last frame had particles, or wind and something that moves in it. An editor that rests as long as nothing happens
+    /// Whether the last frame had particles, waves, or wind and something that moves in it. An editor that rests as long as nothing happens
     /// goes on drawing then, and counts the seconds for [`set_time`](Self::set_time) itself.
     pub fn sways(&self) -> bool {
-        self.windy || self.flows.flows()
+        self.windy || self.flows.flows() || self.waters.move_on
     }
 
     /// Whether the last frame had particles that land on something. In a world that nobody plays physics has to be told of its
@@ -623,6 +625,8 @@ impl Extractor3D {
         let around = particles::Around { world, time: self.time, wind: wind.speed(), camera, drawn, cut };
         self.flows.go_on(&around, &mut self.materials, &mut self.textures, &mut self.uses, &mut self.used);
         self.rain_falls(world, wind.speed(), camera, cut);
+        let weather = self.weather.as_ref().map(|weather| (weather, self.time));
+        self.waters.look(world, weather, interpolation);
 
         let moved = self.ring.advance();
         for gap in [0, 8, 64, u32::MAX] {
@@ -639,6 +643,7 @@ impl Extractor3D {
             out.probes.extend_from_slice(&self.probes);
             out.light_probes.extend_from_slice(&self.light_probes);
             out.emitters.extend_from_slice(&self.flows.out);
+            out.waters.extend_from_slice(&self.waters.out);
             if let Some(grown) = world.resources.get::<Grass3D>() {
                 let fields = self.grass.iter().zip(&self.earths);
                 out.grass.extend(fields.filter_map(|((field, _), earths)| {

@@ -42,7 +42,7 @@ impl Default for Water3D {
             shape: WaterShape3D::Box,
             waves: 1.0,
             visibility: 5.0,
-            color: Color::rgba(0.03, 0.16, 0.14, 1.0),
+            color: Color::rgba(0.19, 0.44, 0.41, 1.0),
             foam: 1.0,
         }
     }
@@ -199,12 +199,15 @@ impl Waters {
         }
     }
 
-    /// As they are after this weather has been there for long. An editor shows them, where no time passes.
-    pub fn settle(&mut self, world: &World, weather: &WeatherNow) {
-        let wind = air(Some(weather));
-        let seconds = weather.outside().seconds;
-        self.seas = [Sea { seconds, wind, gone: wind.as_dvec2() * seconds }; 2];
-        self.set(find(world));
+    /// As they are after this weather has been there for long. An editor shows them, where the world has no ticks.
+    pub fn settle(&mut self, world: &World, weather: Option<&WeatherNow>) {
+        let wind = air(weather);
+        let seconds = weather.map_or(0.0, |weather| weather.outside().seconds);
+        let (seas, basins) = ([Sea { seconds, wind, gone: wind.as_dvec2() * seconds }; 2], find(world));
+        if seas != self.seas || basins != self.basins {
+            self.seas = seas;
+            self.set(basins);
+        }
     }
 
     fn set(&mut self, basins: Vec<Basin>) {
@@ -218,6 +221,11 @@ impl Waters {
             self.moving.push(Moving { shape, made: OnceCell::new(), last });
         }
         self.basins = basins;
+    }
+
+    /// Whether anything of their surfaces goes on.
+    pub fn move_on(&self) -> bool {
+        !self.basins.is_empty() && self.seas.iter().any(|sea| sea.wind != Vec2::ZERO)
     }
 
     pub fn basins(&self) -> &[Basin] {
@@ -370,6 +378,23 @@ mod tests {
         world.entity_mut(id).unwrap().enabled = true;
         go_on(&mut world, 1);
         assert_eq!(waters(&world).basins().len(), 1);
+    }
+
+    /// An editor that draws the same moment again must not work it out again, nor send it to the card.
+    #[test]
+    fn the_same_moment_has_the_same_table() {
+        let world = lake(Water3D::default(), Vec3::ZERO, 0.6);
+        let sky = Weather { wind: 0.6, ..Default::default() };
+        let mut waters = Waters::default();
+        let mut look = |weather: Option<&Weather>, seconds: f64| {
+            waters.settle(&world, weather.map(|weather| WeatherNow::settled(weather, seconds)).as_ref());
+            (waters.table(&waters.basins()[0]).map(|table| table.version), waters.move_on())
+        };
+        let first = look(Some(&sky), 3.0);
+        assert!(first.0.is_some() && first.1);
+        assert_eq!(look(Some(&sky), 3.0), first);
+        assert_ne!(look(Some(&sky), 3.1).0, first.0);
+        assert_eq!(look(None, 3.1), (None, false), "it lies still without weather");
     }
 
     /// The wind can do what it likes, no point of the surface goes faster than waves do.

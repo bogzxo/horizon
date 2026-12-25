@@ -19,6 +19,7 @@ use crate::render3d::particles::Emitter;
 use crate::render3d::memory::CardMemory;
 use crate::render3d::nanite::gpu::{GpuEnvironment, GpuLight, GpuMaterial};
 use crate::render3d::trial::KEEP_SCENE;
+use crate::render3d::water::Water;
 use crate::render3d::wind::Wind;
 use crate::render3d::{
     Caps3D, DebugView, GpuLayers, LightStore, PageJobs, PickAnswer, PickTicket, Render3D, RenderWorld3D, Settings3D,
@@ -383,6 +384,7 @@ struct Shine {
     environment: GpuEnvironment,
     grass: Vec<GrassField>,
     emitters: Vec<Emitter>,
+    waters: Vec<Water>,
 }
 
 impl Shine {
@@ -407,6 +409,11 @@ impl Shine {
         if particles {
             self.emitters.clone_from(&world.emitters);
         }
+        let waters = self.waters.len() != world.waters.len()
+            || self.waters.iter().zip(&world.waters).any(|(old, new)| !same_water(old, new));
+        if waters {
+            self.waters.clone_from(&world.waters);
+        }
         let versions = std::mem::replace(&mut self.versions, world.material_versions);
         let is_new = |list: usize| versions[list] == 0 || versions[list] != world.material_versions[list];
         differ(&mut self.lights, &world.lights)
@@ -415,6 +422,7 @@ impl Shine {
             | environment
             | grass
             | particles
+            | waters
     }
 }
 
@@ -426,6 +434,16 @@ fn same_grass(a: &GrassField, b: &GrassField) -> bool {
         (field.origin, field.spacing, field.size, field.low, field.range, lengths, colors)
     };
     Arc::ptr_eq(&a.samples, &b.samples) && Arc::ptr_eq(&a.under, &b.under) && a.earths == b.earths && look(a) == look(b)
+}
+
+/// Waves with the same number are the same.
+fn same_water(a: &Water, b: &Water) -> bool {
+    let look = |water: &Water| {
+        let waves = water.waves.as_ref().map(|waves| (waves.version, water.share));
+        let place = (water.position, water.turn, water.size, water.is_disc);
+        (place, water.color, water.clear, water.foam, waves, water.wind_gone)
+    };
+    look(a) == look(b)
 }
 
 /// Counts the reads while they run on the workers.
