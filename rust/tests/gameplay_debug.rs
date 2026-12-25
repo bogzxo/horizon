@@ -125,6 +125,10 @@ impl Game {
         Self::in_scene(in_space, source, if in_space { SPACE } else { FLAT })
     }
     fn in_scene(in_space: bool, source: &str, scene: &str) -> Self {
+        Self::with(in_space, source, scene, &[])
+    }
+    /// With scripts of its own beside the one all have.
+    fn with(in_space: bool, source: &str, scene: &str, scripts: &[(&str, &str)]) -> Self {
         let source = source.to_owned();
         let drone = if in_space { DRONE.to_owned() } else { DRONE.replace("3d", "2d") };
         let files = [
@@ -133,7 +137,8 @@ impl Game {
             ("scenes/Main.scene.hor", scene),
             ("prefabs/Drone.prefab.hor", drone.as_str()),
         ];
-        let files = Files(files.map(|(path, text)| (path.to_owned(), text.into())).into_iter().collect());
+        let files = files.iter().chain(scripts).map(|(path, text)| ((*path).to_owned(), (*text).into()));
+        let files = Files(files.collect());
         let store = MemorySource::from_entries(files.0.clone()).unwrap();
         let store = Assets2D::new(Arc::new(ContentStore::new(Arc::new(store))));
         let path = "scenes/Main.scene.hor";
@@ -460,10 +465,13 @@ fn a_fault_stops_a_game_that_runs_at_full_speed() {
     assert_eq!(lines, [game.line("return turn /"), game.line("while (turn < 300)")], "{trace}");
     let scopes = game.ask("scopes", json!({"frameId":trace["stackFrames"][0]["id"]}));
     let locals = game.ask("variables", json!({"variablesReference":scopes["scopes"][0]["variablesReference"]}));
-    assert_eq!(locals["variables"], json!([]));
-    assert!(game.said.iter().any(|m| m["body"]["output"].as_str().is_some_and(|said| said.contains("breakpoint in this function"))));
-    assert_eq!(game.answer("evaluate", json!({"expression":"count","frameId":trace["stackFrames"][0]["id"]}))["success"], false);
-    assert_eq!(game.answer("hidl/patch", json!({"expression":"1"}))["success"], false);
+    // The tick ran once more for them.
+    let locals = locals["variables"].as_array().unwrap().iter();
+    let locals: Vec<_> = locals.map(|v| (v["name"].as_str().unwrap(), v["value"].as_str().unwrap())).collect();
+    assert_eq!(locals, [("count", "90"), ("turn", "1")]);
+    assert_eq!(game.value("90 - count"), "0");
+    assert_eq!(game.said.iter().filter(|m| m["event"] == "stopped").count(), 1);
+    assert!(!game.said.iter().any(|m| m["event"] == "continued" || m["event"] == "output"), "{:?}", game.said);
 
     // One that is set now holds from the next tick on, with its variables.
     game.breakpoints(&[game.line("return turn /")]);
@@ -474,6 +482,43 @@ fn a_fault_stops_a_game_that_runs_at_full_speed() {
     }
     assert_eq!(game.stop(), ("breakpoint".into(), game.line("return turn /")));
     assert_eq!(game.value("turn"), "1");
+}
+
+/// The tick of a fault runs a second time to show the variables. What it did the first time is not there twice, and
+/// the scripts are as fast as before once the game goes on.
+#[test]
+fn a_tick_that_runs_again_for_its_variables_happens_once() {
+    for in_space in [false, true] {
+        for hook in ["this.count += 1;", "this.seen += note(this.seen) % 7;"] {
+            let mut game = Game::new(in_space);
+            let fails = format!("{hook}\nlet bad = [1, 2][this.count % 30 == 7 && me.name == \"Hero\" ? 9 : 0];");
+            let source = game.source.replace(hook, &fails);
+            game.source = source.clone();
+            let mut alone = Game::of(in_space, &source);
+            for game in [&mut alone, &mut game] {
+                game.host.go_on_after_faults();
+            }
+            game.attach();
+            let mut faults = 0;
+            for tick in 1..80 {
+                alone.step();
+                game.step();
+                while game.host.is_stopped() {
+                    faults += 1;
+                    assert_eq!(game.stop(), ("exception".into(), game.line("let bad =")));
+                    assert_eq!(game.value("this.count % 30"), "7");
+                    assert!(game.host.vm().program().symbols().is_some());
+                    // The game does as without a debugger then.
+                    game.ask("continue", json!({"threadId":1}));
+                    game.step();
+                }
+                same(tick, &game.state(), &alone.state());
+            }
+            assert!(faults >= 2, "{faults}");
+            assert!(game.host.vm().program().symbols().is_none());
+            assert_eq!(game.said.iter().filter(|m| m["event"] == "stopped").count(), faults);
+        }
+    }
 }
 
 /// Whoever doesn't want to stop at faults has the game go on without the call that failed.
@@ -831,6 +876,105 @@ component Marks {"#,
     }
 }
 
+const GUARD: &str = r#"union Order { idle, go(steps: int), home }
+behaviour Guard {
+    var order: Order = Order.idle;
+    var seen: int = 0;
+    on ready {
+        await wait(3fr);
+        this.order = Order.go(4);
+        await wait(4fr);
+        this.order = Order.home;
+    }
+    on fixed_tick(dt) {
+        match this.order {
+            idle => {},
+            go(steps) => {
+                this.seen += steps;
+            },
+            home => {
+                let heavy = [1, 2, 3].filter(n => {
+                    let own = n * 2;
+                    return own > 2;
+                });
+                this.seen = scene.Post.helper.help(heavy.length);
+            },
+        }
+    }
+}
+"#;
+const HELPER: &str = r#"behaviour Helper {
+    var helped: int = 0;
+    func help(n: int): int {
+        this.helped += n;
+        return this.helped * 100;
+    }
+}
+"#;
+
+/// In an arm, in a function without a name, behind a wait, and from one script into another whose file has the same
+/// name.
+#[test]
+fn a_debugger_finds_every_kind_of_line() {
+    let (near, far) = ("scripts/near/Mind.hor", "scripts/far/Mind.hor");
+    for in_space in [false, true] {
+        let (base, place) = if in_space { (SPACE, "(9, 9, 9)") } else { (FLAT, "(9, 9)") };
+        let scene = format!(
+            "{base}entity Sentry {{ at: {place}, Guard guard {{}} }}\nentity Post {{ at: {place}, Helper helper {{}} }}\n"
+        );
+        let source = Game::new(in_space).source;
+        let mut game = Game::with(in_space, &source, &scene, &[(near, GUARD), (far, HELPER)]);
+        game.attach();
+        let line = |text: &str| 1 + GUARD.lines().position(|l| l.contains(text)).unwrap();
+        let set = |game: &mut Game, lines: &[&str]| {
+            let lines: Vec<_> = lines.iter().map(|text| json!({"line":line(text)})).collect();
+            let source = json!({"path":format!("/games/one/{near}")});
+            let body = game.ask("setBreakpoints", json!({"source":source,"breakpoints":lines}));
+            assert!(body["breakpoints"].as_array().unwrap().iter().all(|b| b["verified"] == true), "{body}");
+        };
+        let on = |game: &mut Game, command: &str| {
+            game.ask(command, json!({"threadId":1}));
+            for _ in 0..12 {
+                game.step();
+                if game.host.is_stopped() {
+                    break;
+                }
+            }
+            assert!(game.host.is_stopped(), "{command}");
+            let trace = game.ask("stackTrace", json!({"threadId":1}))["stackFrames"][0].clone();
+            let path = trace["source"]["path"].as_str().unwrap().replace('\\', "/");
+            let path = path.strip_prefix("/games/one/").unwrap_or(&path).to_owned();
+            (path, trace["line"].as_u64().unwrap() as usize)
+        };
+        let begins = |text: &str| (near.to_owned(), line(text));
+
+        set(&mut game, &["this.order = Order.go(4);", "this.seen += steps;"]);
+        assert_eq!(on(&mut game, "continue"), begins("this.order = Order.go(4);"));
+        assert_eq!(game.value("this.order"), "Order.idle");
+        // The same question at one stop after the other.
+        for seen in ["0", "4", "8"] {
+            assert_eq!(on(&mut game, "continue"), begins("this.seen += steps;"));
+            assert_eq!((game.value("steps"), game.value("this.seen")), ("4".into(), seen.into()));
+        }
+
+        set(&mut game, &["let own = n * 2;"]);
+        for n in ["1", "2", "3"] {
+            assert_eq!(on(&mut game, "continue"), begins("let own = n * 2;"));
+            assert_eq!(game.value("n"), n);
+        }
+        set(&mut game, &["this.seen = scene.Post"]);
+        assert_eq!(on(&mut game, "continue"), begins("this.seen = scene.Post"));
+        assert_eq!(game.value("heavy"), "[2, 3]");
+        let help = 1 + HELPER.lines().position(|l| l.contains("this.helped += n;")).unwrap();
+        assert_eq!(on(&mut game, "stepIn"), (far.to_owned(), help));
+        assert_eq!((game.value("n"), game.value("this.helped")), ("2".into(), "0".into()));
+        assert_eq!(on(&mut game, "next"), (far.to_owned(), help + 1));
+        assert_eq!(game.value("this.helped"), "2");
+        assert_eq!(on(&mut game, "stepOut").0, near);
+        assert_eq!(game.host.stopped_in().expect("an entity").1, "Sentry");
+    }
+}
+
 #[test]
 fn a_breakpoint_asks_whatever_the_script_could() {
     for in_space in [false, true] {
@@ -907,5 +1051,44 @@ behaviour Walker(stride: int = 1) {
         });
         let more = (with.as_secs_f64() / without.as_secs_f64() - 1.0) * 100.0;
         println!("{name}: {without:?} a tick without a debugger, {with:?} with one, {more:+.1} %");
+    }
+}
+
+/// How long a game stands still when one of its scripts is saved, for a small game and larger ones. To be read, in a
+/// release build:
+/// `cargo test --release --features nanite --test gameplay_debug what_a_new_script_costs -- --ignored --nocapture`
+#[test]
+#[ignore = "measures"]
+fn what_a_new_script_costs() {
+    for files in [0, 10, 40] {
+        let more: Vec<_> = (0..files)
+            .map(|n| {
+                let methods: String = (0..20)
+                    .map(|m| {
+                        format!(
+                            "    func act{m}(n: int): int {{\n        var sum = this.count;\n        for i in 0..n {{\n            sum += i * {m} + this.pace;\n        }}\n        return sum;\n    }}\n"
+                        )
+                    })
+                    .collect();
+                let text = format!("behaviour Extra{n}(pace: int = {n}) {{\n    var count: int = 0;\n{methods}}}\n");
+                (format!("scripts/Extra{n}.hor"), text)
+            })
+            .collect();
+        let lines: usize = more.iter().map(|(_, text)| text.lines().count()).sum();
+        let more: Vec<_> = more.iter().map(|(path, text)| (path.as_str(), text.as_str())).collect();
+        let source = Game::new(false).source;
+        let mut game = Game::with(false, &source, FLAT, &more);
+        let mut took: Vec<f64> = (0..15)
+            .map(|round| {
+                game.step();
+                let text = source.replace("total * 31", &format!("total * {}", 33 + round));
+                let edit = [ScriptSource::new("scripts/Game.hor", text)];
+                let begun = std::time::Instant::now();
+                game.host.reload_scripts(&mut game.world, &edit).unwrap_or_else(|e| panic!("{e}"));
+                begun.elapsed().as_secs_f64() * 1e3
+            })
+            .collect();
+        took.sort_by(f64::total_cmp);
+        println!("{} lines: {:.1} ms, at worst {:.1}", lines + source.lines().count(), took[7], took[14]);
     }
 }

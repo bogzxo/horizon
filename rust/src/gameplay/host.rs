@@ -1460,9 +1460,11 @@ impl GameplayHost {
             return Err(fault.clone());
         }
         remember_input(&mut self.last_input, input);
+        self.note_tick();
         self.state.tick += 1;
         let result = self.run_tick(world, dt, input);
-        self.concluded(result)
+        self.concluded(result)?;
+        self.show_variables(world, dt, false)
     }
 
     /// How long the scripts ran since this was asked last, without the copying of the world into their views and
@@ -1584,6 +1586,20 @@ impl GameplayHost {
     pub fn take_output(&mut self) -> String {
         self.collect_output();
         std::mem::take(&mut self.output)
+    }
+
+    /// How much the scripts printed that nobody has taken yet.
+    fn printed(&mut self) -> usize {
+        self.collect_output();
+        self.output.len()
+    }
+
+    /// Forgets what was printed since [`Self::printed`] gave this.
+    fn forget_output(&mut self, since: usize) {
+        self.collect_output();
+        if self.output.is_char_boundary(since) {
+            self.output.truncate(since);
+        }
     }
 
     fn collect_output(&mut self) {
@@ -3895,7 +3911,7 @@ impl GameplayHost {
         let ran = self.or_later(ran, || Todo::EndTick);
         self.concluded(ran)?;
         if self.is_stopped() {
-            return Ok(());
+            return self.show_variables(world, dt, true);
         }
         self.show_layouts(world);
         self.keep_tick(world)
