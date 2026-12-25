@@ -167,9 +167,13 @@ fn options() -> Result<Option<Options>, String> {
             "--sums-every" => sums_every = value.parse().map_err(|_| "invalid tick count")?,
             #[cfg(feature = "scripting")]
             "--history" => {
-                let seconds = value.strip_suffix('s').and_then(|seconds| seconds.parse::<f32>().ok());
-                let time = seconds.filter(|seconds| *seconds <= 600.0).and_then(|seconds| Duration::try_from_secs_f32(seconds).ok());
-                history = Some(time.ok_or("--history is a time such as 30s, up to 600s, and 0s for none")?);
+                let (number, unit) = match value.strip_suffix("ms") {
+                    Some(number) => (number, 0.001),
+                    None => (value.strip_suffix('s').unwrap_or_default(), 1.0),
+                };
+                let seconds = number.parse::<f64>().ok().map(|number| number * unit).filter(|seconds| *seconds <= 600.0);
+                let time = seconds.and_then(|seconds| Duration::try_from_secs_f64(seconds).ok());
+                history = Some(time.ok_or("--history is a time such as 30s or 1500ms, up to 600s, and 0s for none")?);
             }
             #[cfg(feature = "scripting")]
             "--history-memory" => {
