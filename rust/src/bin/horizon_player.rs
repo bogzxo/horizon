@@ -30,8 +30,8 @@ use horizon::{
     camera::{ActiveCamera2D, Camera2D},
     core::Rect,
     gameplay::{
-        DirFiles, FieldOverride, GameplayHost, Pack, ProjectFiles, ReplayChange, ScriptProject, ScriptSource,
-        ScriptTier, TickInput, TimeTravelStatus, TrailPose, build_native_image_for, native_entry, native_image,
+        DirFiles, FieldOverride, GameplayHost, Pack, ProjectFiles, Reloaded, ReplayChange, ScriptProject,
+        ScriptSource, ScriptTier, TickInput, TimeTravelStatus, TrailPose, build_native_image_for, native_entry, native_image,
         parse_manifest_actions,
     },
     glam::{Affine2, Vec2},
@@ -613,18 +613,9 @@ fn handle_time_travel(
         }
         "reload_scripts" => {
             let sources = parse_sources(args)?;
-            let report = host
-                .reload_scripts(world, &sources)
-                .map_err(|e| e.to_string())?;
-            Ok(bridge::json::json!({
-                "status": status_json(&host.time_travel_status()),
-                "report": {
-                    "migrated": report.migrated,
-                    "retained": report.retained,
-                    "reloadHooks": report.reload_hooks,
-                    "behaviours": report.behaviours,
-                }
-            }))
+            // The game goes on while they compile, see `reloaded`.
+            let save = host.save_scripts(&sources).map_err(|e| e.to_string())?;
+            Ok(bridge::json::json!({ "status": status_json(&host.time_travel_status()), "save": save }))
         }
         "fix_and_resume" => {
             let sources = parse_sources(args)?;
@@ -643,6 +634,32 @@ fn handle_time_travel(
         }
         other => Err(format!("unknown time_travel op '{other}'")),
     }
+}
+
+/// Lets saved scripts that have been compiled take the place of those that run, and says how that went. A game that is
+/// paused has no ticks that would do it.
+#[cfg(feature = "scripting")]
+fn reloaded(engine: &mut GameEngine, host: &mut GameplayHost) -> Vec<BridgeMessage> {
+    if host.is_reloading() {
+        if let Some(world) = engine.scenes.world_mut() {
+            host.finish_reloads(world);
+        }
+        // To look again soon, or to show what the new scripts do.
+        engine.scenes.commands.request_redraw_after(std::time::Duration::from_millis(4));
+    }
+    let told = |done: Reloaded| {
+        let report = done.result.as_ref().ok();
+        BridgeMessage::ReloadResult(bridge::ReloadResult {
+            request_id: Some(done.save as i64),
+            path: done.paths.join(", "),
+            kind: "scripts".into(),
+            ok: report.is_some(),
+            reloaded_count: report.map_or(0, |report| report.migrated.min(i32::MAX as usize) as i32),
+            error: done.result.err().map(|why| why.to_string()),
+            diagnostics: None,
+        })
+    };
+    host.take_reloaded().into_iter().map(told).collect()
 }
 
 /// Holds the game at the first moment of a scene until its models are there. Nothing collides with a model before that,
@@ -993,6 +1010,8 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
                 }
                 host.take_debug_messages()
             });
+            let saved = host_rc.clone();
+            let local = local.with_news(move |engine| reloaded(engine, &mut saved.borrow_mut()));
             local.with_time_travel(move |engine, op, args| {
                 let viewport = engine.viewport();
                 let dt = 1.0 / engine.config.physics_hz as f32;

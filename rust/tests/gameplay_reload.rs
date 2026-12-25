@@ -56,6 +56,25 @@ impl Game {
         let edits: Vec<_> = scripts.iter().map(|(path, text)| ScriptSource::new(*path, *text)).collect();
         self.host.reload_scripts(&mut self.world, &edits).map(drop).map_err(|e| e.to_string())
     }
+    /// Saves scripts as an editor does, which compile while the game goes on.
+    fn save_beside(&mut self, scripts: &[(&str, &str)]) -> u64 {
+        let edits: Vec<_> = scripts.iter().map(|(path, text)| ScriptSource::new(*path, *text)).collect();
+        self.host.save_scripts(&edits).unwrap()
+    }
+    /// Lets `n` answers come without a tick, and says for which saves, with what is wrong.
+    fn answers(&mut self, n: usize) -> Vec<(u64, Option<String>)> {
+        let begun = std::time::Instant::now();
+        let mut said = Vec::new();
+        while said.len() < n {
+            assert!(begun.elapsed().as_secs() < 60, "{said:?}");
+            self.host.finish_reloads(&mut self.world);
+            let done = self.host.take_reloaded().into_iter();
+            said.extend(done.map(|done| (done.save, done.result.err().map(|why| why.to_string()))));
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(!self.host.is_reloading());
+        said
+    }
     fn number(&self, script: &str, field: &str) -> f64 {
         match self.host.script_field(self.hero, script, field) {
             Some(Value::Number(n)) => n,
@@ -470,4 +489,103 @@ fn a_script_that_an_editor_takes_away_ends() {
     assert!(set(&mut game, "Walker", "speed: 4").is_empty());
     game.steps(2);
     assert_eq!((game.walker("count"), game.walker("speed")), (2.0, 4.0));
+}
+
+/// The script that counts in steps of `step`.
+fn counts(step: i32) -> String {
+    GAME.replace(COUNTS, &format!("this.count += {step};"))
+}
+
+/// Enough functions that compiling them takes longer than some ticks.
+fn large() -> String {
+    let one = |at: usize| format!("func f{at}(a: int, b: int): int {{ var c = a * {at}; for (var i = 0; i < b; i += 1) {{ c += i * a; }} return c; }}\n");
+    (0..3000).map(one).collect()
+}
+
+#[test]
+fn the_game_goes_on_while_saved_scripts_compile() {
+    let large = large();
+    let mut game = Game::new(&[("Game.hor", GAME), ("Large.hor", &large)]);
+    game.steps(3);
+    let save = game.save_beside(&[("Game.hor", &counts(100)), ("Large.hor", &format!("{large}func last(): int {{ return 1; }}\n"))]);
+    let mut before = 0_i32;
+    let done = loop {
+        if let Some(done) = game.host.take_reloaded().pop() {
+            break done;
+        }
+        assert!(before < 1_000_000, "it never comes");
+        before += 1;
+        game.steps(1);
+    };
+    assert_eq!((done.save, &*done.paths), (save, &["Game.hor".to_owned(), "Large.hor".to_owned()][..]));
+    done.result.unwrap();
+    // The new one ran in the last of these ticks, and the old one in all others.
+    assert!(before > 1, "the first tick has waited for it");
+    assert_eq!(game.walker("count"), f64::from(3 + before - 1 + 100));
+    assert!(!game.host.is_reloading());
+}
+
+#[test]
+fn a_game_that_is_paused_takes_what_is_saved() {
+    let mut game = Game::new(&[("Game.hor", GAME)]);
+    game.steps(3);
+    let save = game.save_beside(&[("Game.hor", &GAME.replace(FIELD, "var late: int = 0; var extra: int = 5;"))]);
+    assert_eq!(game.answers(1), [(save, None)]);
+    assert_eq!((game.walker("count"), game.walker("extra")), (3.0, 5.0));
+}
+
+#[test]
+fn of_scripts_that_are_saved_quickly_the_last_stays_and_all_are_answered() {
+    let mut game = Game::new(&[("Game.hor", GAME)]);
+    game.steps(3);
+    let saves = [10, 20, 30].map(|step| game.save_beside(&[("Game.hor", &counts(step))]));
+    assert_eq!(game.answers(3), saves.map(|save| (save, None)));
+    game.steps(1);
+    assert_eq!(game.walker("count"), 33.0);
+}
+
+#[test]
+fn a_script_that_is_refused_waits_for_what_it_needs() {
+    let mut game = Game::new(&[("Game.hor", GAME), ("Other.hor", "func one(): int { return 1; }\n")]);
+    game.steps(3);
+    let uses = format!("import {{ ten }} from \"./Other.hor\";\n{}", GAME.replace(COUNTS, "this.count += ten();"));
+    let first = game.save_beside(&[("Game.hor", &uses)]);
+    let [(save, Some(why))] = &game.answers(1)[..] else { panic!("it can't compile") };
+    assert_eq!(*save, first);
+    assert!(why.contains("ten"), "{why}");
+    game.steps(1);
+    assert_eq!(game.walker("count"), 4.0, "the old one runs on");
+    let second = game.save_beside(&[("Other.hor", "func ten(): int { return 10; }\n")]);
+    assert_eq!(game.answers(1), [(second, None)]);
+    game.steps(1);
+    assert_eq!(game.walker("count"), 14.0);
+}
+
+#[test]
+fn saved_scripts_arrive_although_others_came_in_between() {
+    let mut game = Game::new(&[("Game.hor", GAME), ("Other.hor", "func one(): int { return 1; }\n")]);
+    game.steps(3);
+    let save = game.save_beside(&[("Game.hor", &counts(10))]);
+    game.save(&[("Other.hor", "func one(): int { return 1; }\nfunc two(): int { return 2; }\n")]).unwrap();
+    assert_eq!(game.answers(1), [(save, None)]);
+    game.steps(1);
+    assert_eq!(game.walker("count"), 13.0);
+    assert!(game.host.sources().iter().any(|source| source.text.contains("func two")));
+}
+
+#[test]
+fn a_saved_script_repairs_a_game_that_stands_at_a_fault() {
+    let fails = GAME.replace(COUNTS, "this.count += 1; this.late = 10 / (4 - this.count);");
+    let mut game = Game::new(&[("Game.hor", &fails)]);
+    game.host.record_history(16);
+    game.steps(3);
+    assert!(game.host.step(&mut game.world, DT, &TickInput::default()).is_err());
+    let wrong = game.save_beside(&[("Game.hor", "behaviour {")]);
+    assert!(matches!(&game.answers(1)[..], [(save, Some(_))] if *save == wrong));
+    assert!(game.host.fault().is_some(), "it still stands there");
+    let save = game.save_beside(&[("Game.hor", GAME)]);
+    assert_eq!(game.answers(1), [(save, None)]);
+    assert!(game.host.fault().is_none());
+    game.steps(1);
+    assert_eq!(game.walker("count"), 4.0);
 }

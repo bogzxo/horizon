@@ -418,6 +418,42 @@ fn a_new_script_leaves_the_breakpoints_and_the_history_alone() {
     }
 }
 
+/// What is compiled while a script stands still waits for the end of the tick, but what is wrong with it is told at once.
+#[test]
+fn a_script_that_stands_still_ends_its_tick_as_it_was() {
+    let mut game = Game::new(false);
+    game.attach();
+    game.breakpoints(&[game.line("this.seen +=")]);
+    game.step();
+    assert!(game.host.is_stopped());
+    let told = |game: &mut Game| {
+        let begun = std::time::Instant::now();
+        while game.host.is_reloading() {
+            assert!(begun.elapsed().as_secs() < 60);
+            game.host.finish_reloads(&mut game.world);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        game.host.take_reloaded()
+    };
+    let save = |game: &mut Game, text: String| game.host.save_scripts(&[ScriptSource::new("scripts/Game.hor", text)]).unwrap();
+    let wrong = save(&mut game, "behaviour {".into());
+    let said = told(&mut game);
+    assert!(matches!(&said[..], [done] if done.save == wrong && done.result.is_err()), "{said:?}");
+
+    let next = game.source.replace("println($\"{total}\");", "println($\"new {total}\");");
+    let right = save(&mut game, next);
+    assert!(told(&mut game).is_empty(), "the tick isn't over");
+    assert!(game.host.is_stopped());
+    game.breakpoints(&[]);
+    game.ask("continue", json!({"threadId":1}));
+    game.step();
+    assert!(!game.host.take_output().contains("new"));
+    game.step();
+    assert!(game.host.take_output().contains("new"));
+    let said = game.host.take_reloaded();
+    assert!(matches!(&said[..], [done] if done.save == right && done.result.is_ok()), "{said:?}");
+}
+
 #[test]
 fn a_fault_shows_where_it_is_and_then_ends_the_scripts() {
     let mut game = Game::new(false);

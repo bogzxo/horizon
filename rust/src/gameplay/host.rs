@@ -64,6 +64,9 @@ mod scenes;
 pub use scenes::SceneChange;
 pub(super) use scenes::Wishes;
 use scenes::{Asked, scenes_of};
+mod reloads;
+pub use reloads::Reloaded;
+use reloads::{Made, Reloads};
 mod stops;
 pub use stops::Went;
 use stops::{Halt, Stops, Todo};
@@ -127,7 +130,7 @@ impl TickInput {
     }
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum GameplayError {
     /// The scripts did not compile: `path:line: code message` per problem.
     Compile(Vec<String>),
@@ -564,6 +567,7 @@ pub struct GameplayHost {
     other_entities: bool,
     /// What a debugger needs to stop in the middle of a tick.
     stops: Stops,
+    reloads: Reloads,
     #[cfg(feature = "nanite")]
     space: Space,
 }
@@ -1222,6 +1226,7 @@ impl GameplayHost {
             everything: false,
             other_entities: true,
             stops: Stops::default(),
+            reloads: Reloads::default(),
             #[cfg(feature = "nanite")]
             space,
         })
@@ -4223,13 +4228,25 @@ impl GameplayHost {
     ///
     /// After a fault the game goes back to where the tick that failed began, and does it once more with the new
     /// scripts, and with what an editor has changed since. Without a history it goes on from where it is.
+    ///
+    /// The game stands still while the scripts compile. [`save_scripts`](Self::save_scripts) lets it go on.
     pub fn reload_scripts(
         &mut self,
         world: &mut World,
         edits: &[ScriptSource],
     ) -> Result<ReloadReport, GameplayError> {
+        self.reload_with(world, edits, None)
+    }
+
+    /// `made` is what `edits` were compiled to, if they are.
+    fn reload_with(
+        &mut self,
+        world: &mut World,
+        edits: &[ScriptSource],
+        made: Option<Made>,
+    ) -> Result<ReloadReport, GameplayError> {
         let Some(fault) = self.fault.clone() else {
-            return self.swap_scripts(world, edits);
+            return self.swap_scripts(world, edits, made);
         };
         self.reloadable()?;
         let before = fault.tick.saturating_sub(1);
@@ -4237,39 +4254,30 @@ impl GameplayHost {
             self.rewind_with_edits(world, before)?;
         }
         self.fault = None;
-        let done = self.swap_scripts(world, edits);
+        let done = self.swap_scripts(world, edits, made);
         if done.is_err() {
             self.fault = Some(fault);
         }
         done
     }
 
-    fn swap_scripts(&mut self, world: &mut World, edits: &[ScriptSource]) -> Result<ReloadReport, GameplayError> {
+    fn swap_scripts(
+        &mut self,
+        world: &mut World,
+        edits: &[ScriptSource],
+        made: Option<Made>,
+    ) -> Result<ReloadReport, GameplayError> {
         self.reloadable()?;
         if self.is_stopped() {
             self.reload_later(edits);
             return Ok(ReloadReport::default());
         }
-        let new_prefabs = self.look_for_documents();
-        let mut sources = self.sources.clone();
-        for edit in edits {
-            match sources.iter_mut().find(|s| s.path == edit.path) {
-                Some(existing) => existing.text.clone_from(&edit.text),
-                None => sources.push(edit.clone()),
-            }
-        }
-        let prelude_and_users = transform_sources(&sources, &self.rules)?;
-        let modules: Vec<Module<'_>> =
-            prelude_and_users.iter().map(|(path, source)| Module { path, source }).collect();
-        let resolution = hidl_compiler::resolve_with_effects(&modules, &host_names(self.is_3d));
-        if !resolution.errors.is_empty() {
-            return Err(GameplayError::Compile(CompileError::Type(resolution.errors.clone()).lines(&resolution)));
-        }
-        let refused = |e: Refused| match e {
-            Refused::Compile(e) => GameplayError::Compile(e.lines(&resolution)),
-            e => GameplayError::Reload(hidl_debug::describe_reload_error(&e)),
+        // Going back to before a fault may have brought back other scripts than those it was compiled for.
+        let Made { prepared, sources, scenes, prefabs } = match made.filter(|made| made.prepared.follows(&self.vm)) {
+            Some(made) => made,
+            None => self.order(edits).make()?,
         };
-        let prepared = self.vm.prepare_changes(&resolution).map_err(refused)?;
+        let refused = |e: Refused| GameplayError::Reload(hidl_debug::describe_reload_error(&e));
         // Detached copies of what the behaviours with an `on reload(old)` hold.
         let mut olds: Vec<(usize, Value)> = Vec::new();
         for (index, instance) in self.state.instances.iter().enumerate() {
@@ -4305,10 +4313,11 @@ impl GameplayHost {
         self.stops.relink(&mut self.vm, None);
         let nothing = Catalog { behaviours: Vec::new(), components: Vec::new() };
         let catalog = std::mem::replace(&mut self.catalog, nothing);
+        self.rules.scenes = scenes;
         self.take_sources(sources);
         let heap = self.vm.heap_mut();
         if let Some(Value::Object(table)) = heap.object(self.globals.anchor)?.get("prefabs").cloned() {
-            name_prefabs(heap, table, &new_prefabs)?;
+            name_prefabs(heap, table, &prefabs)?;
         }
         self.refresh_hooks();
         for missed in self.stops.aside(&mut self.vm).catch_up_all(&before)? {
@@ -4342,14 +4351,6 @@ impl GameplayHost {
         self.touched.forget();
         self.vm.finish_tick()?;
         Ok(report)
-    }
-
-    /// Finds the scenes and prefabs that were made since the game started. Gives the prefabs there are.
-    fn look_for_documents(&mut self) -> Vec<(String, String)> {
-        let Some(assets) = &self.assets else { return Vec::new() };
-        let (scenes, prefabs) = super::project::documents_in(assets.assets().store());
-        add_named(&mut self.rules.scenes, scenes);
-        prefabs
     }
 
     fn forget_olds(&mut self) {

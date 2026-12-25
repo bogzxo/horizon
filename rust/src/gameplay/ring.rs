@@ -292,6 +292,7 @@ impl GameplayHost {
         let input = self.last_input().clone();
         self.rewind_with_edits(world, target)?;
         self.clear_fault();
+        self.forget_saved(fixes);
         let report = self.reload_scripts(world, fixes)?;
         self.paused = false;
         self.step(world, dt, &input)

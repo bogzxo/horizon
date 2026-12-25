@@ -386,6 +386,12 @@ impl GameplayHost {
         self.stops.quiet
     }
 
+    /// Whether other scripts may take the place of those that run. Not in the middle of a tick, and not while the game
+    /// only tries out what would have been.
+    pub(super) fn may_swap(&self) -> bool {
+        !self.is_stopped() && !self.stops.quiet && !self.stops.again
+    }
+
     /// Runs scripts that no debugger is to stop in.
     pub(crate) fn quietly<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
         let before = std::mem::replace(&mut self.stops.quiet, true);
@@ -706,5 +712,6 @@ impl GameplayHost {
         {
             self.output.push_str(&format!("the saved scripts are not used: {why}\n"));
         }
+        self.finish_reloads(world);
     }
 }
