@@ -10,7 +10,7 @@ use crate::Settings3D;
 use crate::frame::FrameContext;
 use crate::inputs::Input;
 use crate::look::{ColorTable, DirtMask, Look3D, Mask, TableShare};
-use crate::resources::{Gpu, HDR_FORMAT, Target};
+use crate::resources::{Gpu, HDR_FORMAT, LAYER_FORMAT, Target};
 use crate::sky::bind;
 
 /// Steps each way of the table that all of a look goes into. See look_steps.wgsl for how near that comes.
@@ -42,7 +42,7 @@ pub(super) struct Graded {
 
 impl Graded {
     pub fn new(gpu: &Gpu) -> Self {
-        let (layout, draw) = draw_stage(gpu, &PASSES[SEEN]);
+        let (layout, draw) = draw_stage(gpu, &PASSES[SEEN], LAYER_FORMAT.into());
         Self {
             bake: Stage::new(gpu, &PASSES[LOOK], false),
             layout,

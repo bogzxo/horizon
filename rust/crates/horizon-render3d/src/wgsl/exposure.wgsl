@@ -1,7 +1,7 @@
 // exposure.wgsl: how bright the picture is, and an eye that gets used to it (plan section 7.6). cs_exposure counts the
 // luminance of every few pixels in 64 bins of the logarithm. cs_exposure_adapt takes the mean of what is between the
 // darkest and the brightest few percent, or more where that would burn out what a lamp lights in the dark, goes a part of the
-// way there, and empties the bins. Put it after common.wgsl and state.wgsl.
+// way there, and empties the bins. Put it after common.wgsl, state.wgsl and a `counts` that says which pixels are looked at.
 struct Counted {
     now: Adapted,
     bins: array<atomic<u32>, 64>,
@@ -30,7 +30,7 @@ var<workgroup> local_bins: array<atomic<u32>, 64>;
 @compute @workgroup_size(8, 8)
 fn cs_exposure(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) index: u32) {
     let pixel = id.xy * inputs.stride + inputs.stride / 2u;
-    if all(pixel < textureDimensions(color)) {
+    if all(pixel < textureDimensions(color)) && counts(pixel) {
         let light = luminance(textureLoad(color, pixel, 0).rgb);
         // Black says nothing about how bright the light is.
         if light > exp2(LOWEST) {

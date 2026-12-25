@@ -36,7 +36,7 @@ const WAY: usize = 4;
 
 /// All five, for [`Late`](crate::late::Late).
 pub(super) fn stages(gpu: &Gpu) -> Vec<Stage> {
-    at_once(PASSES.len() - LENS_FIRST, |at| Stage::new(gpu, &PASSES[LENS_FIRST + at], false))
+    at_once(COUNT_LIT - LENS_FIRST, |at| Stage::new(gpu, &PASSES[LENS_FIRST + at], false))
 }
 
 /// Orthographic views have no lens that could be out of focus.

@@ -15,6 +15,10 @@ use crate::sky::{filtering, texture_smooth};
 /// What the passes after lighting share.
 const STATE: &str = include_str!("state.wgsl");
 const DITHER: &str = include_str!("dither.wgsl");
+/// Which pixels the exposure looks at.
+const ALL_COUNT: &str = "fn counts(pixel: vec2<u32>) -> bool { return true; }\n";
+const LIT_COUNT: &str = "fn counts(pixel: vec2<u32>) -> bool { return !is_shown(pixel); }\n";
+const IS_SHOWN: &str = include_str!("is_shown.wgsl");
 const LOOK_STEPS: &str = include_str!("look_steps.wgsl");
 const LENS: &str = include_str!("lens.wgsl");
 const FOCUS: &[&str] = &[COMMON, STATE, LENS, include_str!("focus.wgsl")];
@@ -77,6 +81,8 @@ pub(super) const LOOK: usize = 10;
 pub(super) const SEEN: usize = 11;
 /// The first of the three for depth of field and then the two for motion blur.
 pub(super) const LENS_FIRST: usize = 12;
+pub(super) const COUNT_LIT: usize = 17;
+pub(super) const SHOWN: usize = 18;
 
 pub const PASSES: &[PassDesc] = &[
     compute(
@@ -150,10 +156,10 @@ pub const PASSES: &[PassDesc] = &[
     compute(
         "cs_exposure",
         4,
-        &[COMMON, STATE, EXPOSURE],
+        &[COMMON, STATE, ALL_COUNT, EXPOSURE],
         &[&[uniform::<PostInputs>(0, C), storage_mut(1, C), texture_load(2, C)]],
     ),
-    compute("cs_exposure_adapt", 4, &[COMMON, STATE, EXPOSURE], &[&[uniform::<PostInputs>(0, C), storage_mut(1, C)]]),
+    compute("cs_exposure_adapt", 4, &[COMMON, STATE, ALL_COUNT, EXPOSURE], &[&[uniform::<PostInputs>(0, C), storage_mut(1, C)]]),
     PassDesc {
         entry: "vs_tone_map",
         also: &["fs_tone_map"],
@@ -249,6 +255,20 @@ pub const PASSES: &[PassDesc] = &[
             written(9, HDR_FORMAT),
         ]],
     ),
+    compute(
+        "cs_exposure",
+        4,
+        &[COMMON, STATE, IS_SHOWN, LIT_COUNT, EXPOSURE],
+        &[&[uniform::<PostInputs>(0, C), storage_mut(1, C), texture_load(2, C), texture_load(3, C), texture_depth(4, C)]],
+    ),
+    PassDesc {
+        entry: "vs_shown",
+        also: &["fs_shown"],
+        kind: PassKind::Draw,
+        max_storage: 1,
+        shader: &[COMMON, STATE, TONE_MAP_WGSL, IS_SHOWN, include_str!("shown.wgsl")],
+        groups: &[&[uniform::<PostInputs>(0, F), storage(1, F), texture_load(2, F), texture_load(3, F), texture_depth(4, F)]],
+    },
 ];
 
 /// `GtaoInputs` in gtao.wgsl.

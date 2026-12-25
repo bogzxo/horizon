@@ -1,6 +1,7 @@
 //! The post chain against references from many samples, in 64 bits, or by its own definition done the slow way.
 
 mod camera;
+mod shown;
 
 use glam::{DVec2, DVec3, Quat, Vec2, Vec3};
 use horizon_nanite::gpu::*;

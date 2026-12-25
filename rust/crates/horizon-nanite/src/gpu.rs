@@ -336,6 +336,8 @@ pub const MATERIAL_TWO_SIDED: u32 = 4;
 pub const MATERIAL_VERTEX_MASK: u32 = 8;
 /// The grid of a prototype block moves and turns with it.
 pub const MATERIAL_OWN_GRID: u32 = 16;
+/// With [`CLASS_UNLIT`]: its colour is what the screen shows, at any exposure. Without it the colour is light in cd/m².
+pub const MATERIAL_SHOWN: u32 = 32;
 /// From this bit on, how much water a material soaks up, see [`GpuMaterial::soaking`].
 pub const MATERIAL_SOAKS_SHIFT: u32 = 24;
 

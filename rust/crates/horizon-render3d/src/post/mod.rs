@@ -10,6 +10,7 @@
 mod graded;
 mod lens;
 mod passes;
+mod shown;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 mod white;
@@ -24,6 +25,7 @@ pub use self::passes::PASSES;
 use self::graded::{Graded, GradedView};
 use self::lens::{LensView, blurs, focuses};
 use self::passes::*;
+use self::shown::{Shown, ShownGroups};
 use crate::at_once::at_once;
 use crate::frame::FrameContext;
 use crate::inputs::Input;
@@ -34,7 +36,7 @@ use crate::sky::atmosphere::linear_sampler;
 use crate::sky::bind;
 use crate::trial::GLOW_KEPT;
 use crate::view::ORTHO_FAR;
-use crate::{Camera, Projection3D, Settings3D, View3D};
+use crate::{Camera, Projection3D, RenderWorld3D, Settings3D, View3D};
 
 /// Seconds. A frame that took longer, because something was loaded, doesn't make the exposure jump.
 const LONGEST: f32 = 0.1;
@@ -118,6 +120,10 @@ struct View {
     lens: Box<LensView>,
     /// Once it has had a look or a lens.
     graded: Option<Box<GradedView>>,
+    /// Once there were materials that no light falls on.
+    shown: Option<ShownGroups>,
+    /// Whether the eye gets used to this frame at once.
+    cuts: bool,
 }
 
 impl View {
@@ -139,6 +145,8 @@ impl View {
             goes_on: false,
             lens: Default::default(),
             graded: None,
+            shown: None,
+            cuts: false,
         }
     }
 }
@@ -176,8 +184,8 @@ impl Stage {
     }
 }
 
-/// A tone map, which draws over the whole layer.
-fn draw_stage(gpu: &Gpu, pass: &PassDesc) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
+/// What draws over all of an image, such as a tone map over the layer.
+fn draw_stage(gpu: &Gpu, pass: &PassDesc, target: wgpu::ColorTargetState) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
     let device = &gpu.device;
     let (module, layouts) = (crate::trial::our_module(device, pass.module()), pass.bind_group_layouts(device));
     let draw = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -193,7 +201,7 @@ fn draw_stage(gpu: &Gpu, pass: &PassDesc) -> (wgpu::BindGroupLayout, wgpu::Rende
             module: &module,
             entry_point: Some(pass.also[0]),
             compilation_options: Default::default(),
-            targets: &[Some(LAYER_FORMAT.into())],
+            targets: &[Some(target)],
         }),
         primitive: Default::default(),
         depth_stencil: None,
@@ -231,13 +239,14 @@ pub struct Post {
     /// In the order of [`PASSES`], from [`LENS_FIRST`] on.
     lens: Late<Vec<Stage>>,
     graded: Late<Box<Graded>>,
+    shown: Late<Box<Shown>>,
     views: Vec<View>,
     clock: MonotonicClock,
 }
 
 impl Post {
     pub fn new(gpu: &Gpu) -> Self {
-        let (draw_layout, draw) = draw_stage(gpu, &PASSES[DRAW]);
+        let (draw_layout, draw) = draw_stage(gpu, &PASSES[DRAW], LAYER_FORMAT.into());
         Self {
             stages: at_once(DRAW, |at| Stage::new(gpu, &PASSES[at], at == COUNT)),
             draw_layout,
@@ -246,19 +255,21 @@ impl Post {
             black: Target::new(gpu, "no bloom", [1, 1], 1, HDR_FORMAT, TextureUsages::empty()),
             lens: Late::default(),
             graded: Late::default(),
+            shown: Late::default(),
             views: vec![],
             clock: MonotonicClock::new(),
         }
     }
 
-    /// Makes ahead of the first frame what the look and the lens of this view need.
-    pub fn make(&mut self, gpu: &Gpu, view: &View3D) {
+    /// Makes ahead of the first frame what the look and the lens of this view need, and the unlit materials of the world.
+    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, view: &View3D) {
+        self.shown.prepare(shown::is_wanted(world), || Box::new(Shown::new(gpu)));
         self.lens.prepare(focuses(view) || blurs(view), || lens::stages(gpu));
         self.graded.prepare(graded::is_wanted(&view.settings), || Box::new(Graded::new(gpu)));
     }
 
     pub fn is_making(&self) -> bool {
-        self.lens.is_making() || self.graded.is_making()
+        self.lens.is_making() || self.graded.is_making() || self.shown.is_making()
     }
 
     /// Every step calls this. The first one in a frame brings the view up to date.
@@ -292,6 +303,7 @@ impl Post {
             let view = &mut self.views[ctx.view_index];
             view.groups = Some(groups);
             view.lens.forget_groups();
+            view.shown = None;
             if let Some(graded) = &mut view.graded {
                 graded.forget_groups();
             }
@@ -306,13 +318,14 @@ impl Post {
         if !view.goes_on {
             ctx.targets.last = None;
         }
+        view.cuts = ctx.view.cut || ctx.view.covered || ctx.targets.begins;
         let environment = ctx.environment();
         let shortest = ctx.targets.size[0].min(ctx.targets.size[1]);
         let inputs = PostInputs {
             seconds: ctx.view.seconds.unwrap_or((now - view.seconds) as f32).clamp(0.0, LONGEST),
             bias: environment.exposure_bias,
             automatic: settings.auto_exposure.into(),
-            cut: (ctx.view.cut || ctx.view.covered || ctx.targets.begins).into(),
+            cut: view.cuts.into(),
             keep_history: (view.goes_on && view.resolved.is_some_and(|f| ctx.frame.wrapping_sub(f) == 1)).into(),
             stride: stride(shortest),
             threshold: settings.bloom_threshold.max(0.0),

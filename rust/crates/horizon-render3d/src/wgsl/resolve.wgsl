@@ -21,6 +21,7 @@
 
 const MATERIAL_SLOPE_ACCENT = 1u; const MATERIAL_TRIPLANAR = 2u; const MATERIAL_TWO_SIDED = 4u;
 const MATERIAL_OWN_GRID = 16u;
+const MATERIAL_SHOWN = 32u;
 const MAP_LAYERS = 256u;
 
 fn has_map(handle: u32) -> bool {

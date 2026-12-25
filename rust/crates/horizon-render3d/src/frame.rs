@@ -61,6 +61,8 @@ pub enum Step {
     Reflections,
     Lighting,
     Sky,
+    /// The light of materials that look the same by day and at night. Only in a world that has some.
+    Unlit,
     Fog,
     /// Lakes and pools, over the picture with everything opaque.
     Water,
@@ -120,6 +122,7 @@ pub const FRAME: &[Step] = &[
     Reflections,
     Lighting,
     Sky,
+    Unlit,
     Fog,
     Water,
     Glass,
@@ -171,6 +174,7 @@ impl Step {
             Reflections => "reflections",
             Lighting => "lighting",
             Sky => "sky",
+            Unlit => "unlit colours",
             Fog => "fog",
             Water => "water",
             Glass => "glass",
@@ -337,7 +341,7 @@ impl Passes {
         let five = || join(|| self.fog.make(gpu, &sampler, world, all), || self.grass.make(gpu, world, all));
         let ground = || join(|| self.tracks.make(gpu, world, all), || self.material.make(gpu, world));
         let six = || join(|| self.particles.make(gpu, &sampler, world, all), ground);
-        let seven = || join(|| cull.make_captures(gpu, captures), || self.post.make(gpu, view));
+        let seven = || join(|| cull.make_captures(gpu, captures), || self.post.make(gpu, world, view));
         join(one, || join(two, || join(three, || join(four, || join(five, || join(six, seven))))));
     }
 
@@ -431,6 +435,7 @@ impl Passes {
             Reflections => self.probe.record(ctx),
             Lighting => self.light.lighting(ctx),
             Sky => self.sky.record(ctx),
+            Unlit => self.post.shown(ctx),
             Fog => self.fog.record(ctx, &self.gi),
             Water => {
                 if self.water.surface(ctx) {
@@ -446,6 +451,7 @@ impl Passes {
                 }
             }
             Glass => {
+                self.post.exposure_without_shown(ctx);
                 // Smoke behind a pane has to be in the picture that the pane is laid over, and then it takes its colour.
                 let both = crate::trial::SMOKE_BEHIND.on() && ctx.world.materials.iter().any(glass::is_glass);
                 let flies = both && self.particles.prepare(ctx, &self.gi);
@@ -556,6 +562,7 @@ mod tests {
             [Grass, Gtao, Gi, Reflections, Lighting],
             [Fog, Water, Glass, Particles, Taa],
             [Gi, Lighting, Sky, Fog, Water],
+            [Lighting, Unlit, Fog, Glass, Exposure],
             [MotionBlur, Bloom, Exposure, ToneMap, ReadBack],
             [Taa, Focus, MotionBlur, Bloom, Exposure],
         ] {

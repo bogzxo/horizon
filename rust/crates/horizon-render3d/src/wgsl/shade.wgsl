@@ -7,6 +7,7 @@
 //   gb_params  roughness, occlusion, clearcoat (of foliage, how much light comes through), and `class | coat roughness << 4` in the 8 bits
 //              of alpha (of foliage, how much of what it mirrors is lost in the shade of other leaves, which only grass sets)
 //   hdr        emissive light, and all of the light of an unlit surface. 0 for the sky
+// An unlit surface with MATERIAL_SHOWN has 1 for its coat roughness, and shown.wgsl adds its light once the exposure is known.
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var visibility: texture_2d<u32>;
 @group(0) @binding(2) var gb_color: texture_storage_2d<rgba8unorm, write>;
@@ -180,8 +181,11 @@ fn find(group: vec3<u32>, local: vec2<u32>, kind: u32) -> Found {
 /// Writes the G-buffer.
 fn fill(pixel: vec2<u32>, kind: u32, g: GBuffer, to_eye: vec3<f32>) {
     var light = g.emissive * view.glow.x;
-    if kind == UNLIT { light += g.color; } else if FIXED_SUN { light += fixed_sun(g, to_eye); }
     let coat = u32(clamp(g.coat_roughness, 0.0, 1.0) * 15.0 + 0.5);
+    if kind == UNLIT {
+        // Probes keep light for another exposure than today's.
+        if coat == 0u || (view.flags & VIEW_OF_PROBE) != 0u { light += g.color; }
+    } else if FIXED_SUN { light += fixed_sun(g, to_eye); }
     textureStore(gb_color, pixel, sqrt(clamp(vec4<f32>(g.color, g.metallic), vec4<f32>(0.0), vec4<f32>(1.0))));
     textureStore(gb_normal, pixel, vec4<u32>(octahedral(g.normal), 0u, 0u, 0u));
     textureStore(gb_params, pixel, vec4<f32>(g.roughness, g.occlusion, g.clearcoat, f32(kind | (coat << 4u)) / 255.0));
@@ -227,7 +231,7 @@ fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
             g.roughness = roughness_of(material, orm);
             g.metallic = material.metallic * orm.b;
             g.normal = mapped_normal(material, m, s);
-        }
+        } else if (material.flags & MATERIAL_SHOWN) != 0u { g.coat_roughness = 1.0 / 15.0; }
         if kind == CLEARCOAT {
             g.clearcoat = material.clearcoat;
             g.coat_roughness = material.clearcoat_roughness;
