@@ -1304,7 +1304,7 @@ behaviour Probe {
     var tick: int = 0;
     var log: text = "";
     var made: list = [];
-    on ready { this.wander(); this.think(); }
+    on ready { while true { await 130ms; this.log += $"w{this.tick} "; } }
     on fixed_tick(dt) {
         this.tick += 1;
         me.at = me.at + vec2(input.axis(move) * dt * 60.0, 0.0);
@@ -1314,12 +1314,13 @@ behaviour Probe {
         if this.tick % 31 == 0 { scene.Horn.sound.play(); tween(scene.Body.at, to: vec2(random.float(0.0, 50.0), 4.0), time: 150ms); }
         if this.tick % 90 == 40 { scene.Song.sound.play(); }
     }
-    func wander() { while true { await 130ms; this.log += $"w{this.tick} "; } }
-    func think() { while true { let sum = await work(this.tick * 50); this.log += $"{sum}@{this.tick} "; await 40ms; } }
     func on_finished(clip: text) { this.log += $"{clip} "; }
+}
+behaviour Thinker {
+    on ready { while true { let sum = await work(me.probe.tick * 50); me.probe.log += $"{sum}@{me.probe.tick} "; await 40ms; } }
 }"#,
         r#"settings { gravity: (0, -300) }
-        entity Probe { Probe probe {}, Animator2D animator {}, Sprite2D sprite { asset: "assets/strip.sheet.hor" } }
+        entity Probe { Probe probe {}, Thinker thinker {}, Animator2D animator {}, Sprite2D sprite { asset: "assets/strip.sheet.hor" } }
         entity Body { Sprite2D sprite { asset: "assets/strip.sheet.hor" }, Animator2D animator { clip: run, loop: true } }
         entity Horn { AudioSource2D sound { audio: "assets/tone.wav" } }
         entity Song { AudioSource2D sound { audio: "assets/song.wav", loop: true } }
@@ -1539,15 +1540,16 @@ fn a_state_comes_back_however_long_ago_it_was() {
         assert_eq!(game.host.load_state(&mut game.world, name).unwrap().tick, tick);
         assert_eq!(game.host.time_travel_status().range, Some((tick, tick)));
         assert!(game.host.state_digest(&game.world).unwrap() == states[tick as usize], "{name} is another tick");
+        // The other one has no place in it, although the history may come to a tick of that number.
+        let other = if name == "early" { "late" } else { "early" };
+        assert!(game.host.state_in_history(name) && !game.host.state_in_history(other));
         game.host.play_sounds(&mut game.world);
         for tick in tick + 1..=tick + 90 {
             busy_step(&mut game, tick);
             assert!(game.host.state_digest(&game.world).unwrap() == states[tick as usize], "tick {tick} after {name} went elsewhere");
             game.host.play_sounds(&mut game.world);
         }
-        // The other one has no place in it, although the history may have a tick of that number.
-        let other = if name == "early" { "late" } else { "early" };
-        assert!(game.host.state_in_history(name) && !game.host.state_in_history(other));
+        assert!(!game.host.state_in_history(name) && !game.host.state_in_history(other), "it has 20 ticks");
         // The history goes on from there.
         game.host.rewind_to_tick(&mut game.world, tick + 77).unwrap();
         assert!(game.host.state_digest(&game.world).unwrap() == states[tick as usize + 77]);
