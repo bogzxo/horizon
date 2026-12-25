@@ -134,8 +134,8 @@ const CLOUD: Rises = Rises {
     count: 14.0,
     lifetime: 1.8,
     speed: 1.4,
-    size: [0.25, 0.9],
-    color: [0.62, 0.6, 0.57, 0.38],
+    size: [0.35, 1.1],
+    color: [0.62, 0.6, 0.57, 0.26],
     pull: 0.25,
     drag: 2.2,
     turbulence: 0.35,
@@ -164,13 +164,13 @@ fn rises(from: RisesFrom) -> [Option<Rises>; 2] {
     let crumbs = |r: f32, g: f32, b: f32| Some(Rises { color: [r, g, b, 1.0], ..CRUMBS });
     match from {
         RisesFrom::Nothing | RisesFrom::Blades | RisesFrom::Threads => [None, None],
-        RisesFrom::Dust => [cloud(0.62, 0.6, 0.57, 0.38), crumbs(0.5, 0.48, 0.45)],
+        RisesFrom::Dust => [cloud(0.62, 0.6, 0.57, 0.26), crumbs(0.5, 0.48, 0.45)],
         RisesFrom::RedDust => [cloud(0.63, 0.45, 0.37, 0.38), crumbs(0.55, 0.28, 0.2)],
         RisesFrom::Stones => [cloud(0.6, 0.58, 0.54, 0.25), crumbs(0.45, 0.43, 0.4)],
         RisesFrom::Sand => [cloud(0.76, 0.66, 0.48, 0.35), crumbs(0.7, 0.6, 0.42)],
         RisesFrom::Crumbs | RisesFrom::Clods => [cloud(0.42, 0.34, 0.26, 0.25), crumbs(0.3, 0.22, 0.15)],
         RisesFrom::Splinters => {
-            [cloud(0.66, 0.56, 0.42, 0.16), Some(Rises { color: [0.66, 0.5, 0.32, 1.0], stretch: 0.02, ..CRUMBS })]
+            [cloud(0.64, 0.59, 0.52, 0.08), Some(Rises { color: [0.66, 0.5, 0.32, 1.0], stretch: 0.02, ..CRUMBS })]
         }
         RisesFrom::Sparks => [
             None,
@@ -270,7 +270,8 @@ impl Flying {
         let Self { puff, rises, id, .. } = self;
         let size = puff.size.clamp(0.1, 6.0);
         // More of it comes from a large hole, and from pieces that became splinters.
-        let count = (rises.count * size.sqrt() + puff.splinters as f32 * 2.0).clamp(4.0, 120.0) as u32;
+        let more = if rises.look == Look::Smoke { 0.2 } else { 2.0 };
+        let count = (rises.count * size.sqrt() + puff.splinters as f32 * more).clamp(4.0, 120.0) as u32;
         let [r, g, b, a] = rises.color;
         let color = Color { r, g, b, a }.linear();
         let color = [color.r, color.g, color.b, color.a];
@@ -310,7 +311,7 @@ impl Flying {
             turn: if rises.look == Look::Smoke { 25.0 } else { 0.0 },
             start_color: color,
             end_color: if rises.look == Look::Smoke { [color[0], color[1], color[2], 0.0] } else { color },
-            fade_in: if rises.look == Look::Smoke { 0.06 } else { 0.0 },
+            fade_in: if rises.look == Look::Smoke { 0.12 } else { 0.0 },
             fade_out: 0.4,
             softness: if rises.look == Look::Smoke { 0.4 } else { 0.02 },
             ..Default::default()

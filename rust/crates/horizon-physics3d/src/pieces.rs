@@ -54,6 +54,12 @@ const SOFT: f32 = 0.35;
 /// Metres a second that legs take when it lands, a fall from about 1.3 m, and the part of that which still gets through.
 const LEGS: f32 = 5.0;
 const FEET: f32 = 0.1;
+/// Of its speed, a figure loses at most so much to what it runs through, and of its momentum it gives at most so much to that.
+const STUMBLES: f32 = 0.3;
+const GIVEN: f32 = 0.5;
+/// Metres before a figure in which nothing may be left that would stop it, and how much faster than the figure that flies.
+const CLEAR: f32 = 0.4;
+const FLIES: f32 = 1.2;
 /// Metres below its thing. What has fallen that far never lands.
 const LOST: f32 = 500.0;
 /// Kilograms. rapier has no use for a splinter of a few grams between two heavy stones.
@@ -876,7 +882,7 @@ impl State {
             Striker::Nobody => impulse * (1.0 - SPENT),
         };
         let mut shares = Vec::new();
-        for body in loose {
+        for body in loose.iter().copied() {
             let Some(there) = self.sim.bodies.get(body) else { continue };
             let from = vec3(there.center_of_mass()) - at;
             // Away from the blow, and on the whole to where it goes.
@@ -890,6 +896,39 @@ impl State {
                 body.set_linvel(vector(faster_by(body, faster, fastest)), true);
             }
         }
+        if let Striker::Figure(id) = by {
+            self.clear_the_way(id, &loose, way, fastest / AHEAD);
+        }
+    }
+
+    /// Chunks right before a figure fly ahead of it. rapier knows of no weight of a figure, so they would stop it like a wall.
+    fn clear_the_way(&mut self, id: EntityId, loose: &[RigidBodyHandle], way: Vec3, speed: f32) {
+        let own = self.records.get(&id).and_then(crate::sync::walks_in).and_then(|own| self.sim.colliders.get(own));
+        let Some(around) = own.map(Collider::compute_aabb) else { return };
+        let ahead = vector(way * CLEAR);
+        let space = around.merged(&Aabb::new(around.mins + ahead, around.maxs + ahead));
+        let mut before = Vec::new();
+        let mut momentum = 0.0;
+        for handle in loose {
+            let Some(body) = self.sim.bodies.get(*handle) else { continue };
+            let colliders = body.colliders().iter().filter_map(|collider| self.sim.colliders.get(*collider));
+            let slower = speed * FLIES - vec3(body.linvel()).dot(way);
+            if slower > 0.0 && colliders.into_iter().any(|collider| collider.compute_aabb().intersects(&space)) {
+                momentum += slower * body.mass();
+                before.push((*handle, slower));
+            }
+        }
+        if momentum <= 0.0 {
+            return;
+        }
+        let part = (MASS * speed * GIVEN / momentum).min(1.0);
+        for (handle, slower) in before {
+            if let Some(body) = self.sim.bodies.get_mut(handle) {
+                let faster = vec3(body.linvel()) + way * slower * part;
+                body.set_linvel(vector(faster), true);
+            }
+        }
+        self.slow_down(id, way, (momentum * part / MASS).min(speed * STUMBLES));
     }
 
     /// Takes metres a second from a figure that has run into something and goes on through it.
