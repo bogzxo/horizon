@@ -339,6 +339,10 @@ struct Fade {
 impl Fade {
     /// The longest a new scene is held covered while it reports itself unfinished.
     const MAX_HOLD: f32 = 0.5;
+    /// The longest the cover stands still for a 3D scene that loads. The loading picture takes its place, until the scene is
+    /// whole.
+    #[cfg(feature = "nanite")]
+    const MAX_STILL: f32 = 1.0;
 
     /// How far the scene is hidden, and whether the new one is the one under the cover.
     fn cover(&self) -> (f32, bool) {
@@ -2321,6 +2325,10 @@ impl GameEngine {
         });
         #[cfg(feature = "nanite")]
         if waits {
+            // A picture that stands still for longer looks as if the game had crashed.
+            if self.held_for_3d() > Fade::MAX_STILL && self.scenes.fade.as_ref().is_some_and(|fade| fade.step == Step::Holding) {
+                self.scenes.fade = None;
+            }
             // A scene that still lacks something is drawn already, and nobody should see it so. A fade covers it itself.
             if self.scenes.fade.is_none() {
                 frame.ui_canvas.fill_rect(frame.viewport, self.config.clear_color);
@@ -2426,8 +2434,13 @@ impl GameEngine {
     #[cfg(feature = "nanite")]
     fn waits_noticeably(&self) -> bool {
         const NOTICED: f32 = 0.3;
-        let held = self.resources.get::<crate::scene3d::StartWithRenderer3D>().map_or(0.0, |start| start.held);
-        self.scenes.fade.is_none() || held > NOTICED
+        self.scenes.fade.is_none() || self.held_for_3d() > NOTICED
+    }
+
+    /// For how many seconds the scene has waited for its first 3D picture.
+    #[cfg(feature = "nanite")]
+    fn held_for_3d(&self) -> f32 {
+        self.resources.get::<crate::scene3d::StartWithRenderer3D>().map_or(0.0, |start| start.held)
     }
 
     #[cfg(feature = "nanite")]
