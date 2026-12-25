@@ -434,6 +434,39 @@ fn exposure_is_the_mean_without_the_ends() {
     });
 }
 
+/// A sky that slowly gets brighter over dark ground dims the image bit by bit, although the light is counted in bins of 0.38
+/// stops. The limit for the brightest once went by whole bins, and a film of a clearing sky got darker in jumps.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn exposure_follows_a_brighter_sky_without_steps() {
+    Rig::each(module_path!(), "exposure_follows_a_brighter_sky_without_steps", |rig| {
+        let mut stage = Stage::new(&rig, gi_view([256, 144], Camera::default(), GiMode::Off));
+        stage.world.views[0].settings.taa = false;
+        stage.world.views[0].cut = true;
+        flood(&rig, &mut stage, 0.0, 1);
+        let (step, mut before) = (0.05f32, None);
+        for top in (0..40).map(|i| 11.0 + step * i as f32) {
+            // Three quarters of the pixels at 64 cd/m², the others evenly over the 1.5 stops below the brightest.
+            let mut image = Counted { exposure: 0.0, mean: 0.0, measured: 0.0, known: 0, bins: [0; 64] };
+            for light in (0..12_000).map(|i| if i < 9_000 { 6.0 } else { top - 1.5 * (i - 9_000) as f32 / 3_000.0 }) {
+                let at = (light + 8.0) * 63.0 / 24.0;
+                let upper = (at.fract() * 16.0 + 0.5) as u32;
+                image.bins[at as usize] += 16 - upper;
+                image.bins[at as usize + 1] += upper;
+            }
+            // The frame itself is black and adds nothing.
+            rig.gpu.queue.write_buffer(&stage.passes.post.views[0].counted, 0, bytemuck::bytes_of(&image));
+            flood(&rig, &mut stage, 0.0, 1);
+            let mean = counted(&rig, &stage).mean;
+            // The brightest 5% don't count, and three stops below the others is what middle grey is made of.
+            assert!((mean - (top - 0.3 - 3.0)).abs() < 0.03, "{mean} for a sky up to {top}");
+            if let Some(before) = before.replace(mean) {
+                assert!((mean - before - step).abs() < 0.02, "from {before} to {mean} for {step} stops");
+            }
+        }
+    });
+}
+
 /// One lamp in the dark: what it lights must not burn out, although most of the image is dark, and the rest must not
 /// look like day.
 #[test]

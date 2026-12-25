@@ -9,14 +9,16 @@ use glam::{Quat, Vec3};
 use super::extract::{Extractor3D, ViewRequest3D};
 use super::link::{FakeRenderer, WorldFrame3D};
 use super::materials::block_material;
-use super::meshes::Meshes3D;
-use super::{GAME_LAYER, Pipeline3D, StartWithRenderer3D};
+use super::meshes::{Meshes3D, ReadyMesh3D};
+use super::{GAME_LAYER, Pipeline3D, StartWithRenderer3D, instance_of, material_of};
 use crate::assets3d::{AssetPath, Keep, MeshSource};
 use crate::components3d::*;
 use crate::core::Color;
 use crate::render3d::nanite::gpu::*;
 use crate::render3d::grass::gives;
-use crate::render3d::nanite::fixtures;
+use crate::render3d::nanite::mesh3d::import::ImportedMaterial;
+use crate::render3d::nanite::mesh3d::primitives;
+use crate::render3d::nanite::{CookOptions, MeshAsset, SerialJobs, cook, fixtures};
 use crate::render3d::{Camera, MeshHandle, Pick3D, Settings3D};
 use crate::scene::{EntityId, World};
 use crate::{EngineConfig, Frame, GameEngine, Scene, SceneContext};
@@ -114,6 +116,55 @@ fn instance(frame: &WorldFrame3D, id: EntityId) -> (usize, GpuInstance) {
     let shown = |i: &(usize, &GpuInstance)| i.1.flags & INSTANCE_VISIBLE != 0 && i.1.entity == id.index() as u32;
     let (at, instance) = frame.instances.iter().enumerate().find(shown).expect("the entity is drawn");
     (at, *instance)
+}
+
+/// Programs that measure and show models without a scene take [`material_of`] and [`instance_of`], and what they draw has to be what a
+/// game draws.
+#[test]
+fn a_model_without_a_scene_is_drawn_as_in_one() {
+    let leaf = ImportedMaterial { two_sided: true, alpha_cutout: 0.5, translucency: 0.6, share: 0.8, ..Default::default() };
+    let looks = [
+        ("stone", ImportedMaterial { base_color: glam::Vec4::new(0.2, 0.3, 0.4, 1.0), roughness: 0.7, metallic: 0.1, ..Default::default() }),
+        ("varnish", ImportedMaterial { clearcoat: 1.0, clearcoat_roughness: 0.1, ..Default::default() }),
+        ("a leaf", leaf.clone()),
+        ("a varnished leaf", ImportedMaterial { clearcoat: 1.0, ..leaf.clone() }),
+        ("a net at a window", ImportedMaterial { share: 0.02, ..leaf.clone() }),
+        ("needles", ImportedMaterial { alpha_cutout: 0.0, ..leaf }),
+        ("a full glass", ImportedMaterial { opacity: 0.2, filled: 1.0, ior: 1.33, ..Default::default() }),
+        ("a pane", ImportedMaterial { opacity: 0.2, two_sided: true, ..Default::default() }),
+        ("a lit sign", ImportedMaterial { unlit: true, emissive: Vec3::ONE, emissive_strength: 3.0, ..Default::default() }),
+    ];
+    let mut seen = HashSet::new();
+    for (name, look) in looks {
+        for wind in [WindKind3D::None, WindKind3D::Bush, WindKind3D::Tree] {
+            for (outlined, scale) in [(false, Vec3::ONE), (true, Vec3::new(-2.0, 1.0, 3.0))] {
+                let shown = NaniteMesh3D { asset: AssetPath::new("sheet.glb"), wind, ..Default::default() };
+                let options = CookOptions { plant: shown.plant(), ..Default::default() };
+                let mesh = cook(&primitives::cuboid(Vec3::new(1.0, 3.0, 1.0)), &options, &SerialJobs).unwrap();
+                assert_eq!(mesh.header().flags & CLUSTER_SWAYS != 0, wind != WindKind3D::None);
+                let mesh = ReadyMesh3D { outlined: [outlined].into(), materials: [Some(look.clone())].into(), slots: ["all".to_string()].into(), ..ready(Arc::new(mesh)) };
+                let mut stage = Stage::new();
+                stage.shelf.lock().unwrap().files.insert(0, mesh.clone());
+                let id = place(&mut stage.world, Vec3::new(3.0, 1.0, -7.0));
+                stage.world.add(id, shown);
+                let transform = stage.world.entity_mut(id).unwrap().transform3d_mut().unwrap();
+                (transform.scale, transform.rotation) = (scale, Quat::from_rotation_y(0.7));
+                let frame = stage.frame();
+                let (_, drawn) = instance(&frame, id);
+
+                let own = [material_of(&look)];
+                let rows = glam::Mat3A::from_cols_array_2d(&drawn.world.map(|[x, y, z, _]| [x, y, z]));
+                let at = glam::Affine3A { matrix3: rows.transpose(), translation: Vec3::from(drawn.world.map(|row| row[3])).into() };
+                let alone = instance_of(&mesh, &own, wind, at);
+                let (mesh, material_base, entity) = (drawn.mesh, drawn.material_base, drawn.entity);
+                assert_eq!(GpuInstance { mesh, material_base, entity, ..alone }, drawn, "{name}, {wind:?}, outlined {outlined}");
+                assert_eq!(own[0], frame.materials[frame.instance_materials[material_base as usize] as usize], "{name}");
+                seen.insert(drawn.flags & (INSTANCE_NO_HOLES | INSTANCE_LEAVES | INSTANCE_GLASS | INSTANCE_MIRRORED | INSTANCE_SLOW));
+            }
+        }
+    }
+    let all = seen.iter().fold(0, |all, flags| all | flags);
+    assert_eq!(all, INSTANCE_NO_HOLES | INSTANCE_LEAVES | INSTANCE_GLASS | INSTANCE_MIRRORED | INSTANCE_SLOW, "the looks are too much alike");
 }
 
 /// Grass that was strewn by chance.

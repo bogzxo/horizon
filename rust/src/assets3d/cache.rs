@@ -19,8 +19,8 @@ use crate::desktop::DiskStorage;
 ///
 /// The record of a model also gets another number when more is read from the same file, as with the bones since 3, or when its
 /// textures are made of others, as with the bumps in the roughness since 4, or when it names another mesh, as with glass that has no
-/// bricks since 5. Leaves have pictures without the colour of their holes since 6.
-pub const RECORD: &str = "record 6";
+/// bricks since 5. Leaves have pictures without the colour of their holes since 6. Light falls on avatars since 7.
+pub const RECORD: &str = "record 7";
 pub const LIGHT: &str = "light 2";
 /// The record of a picture that a material names itself.
 pub const PICTURE: &str = "picture 1";

@@ -3,7 +3,7 @@
 
 use glam::Vec3;
 
-use crate::nature::{Strike, WeatherNow};
+use crate::nature::{BoltPiece, Strike, WeatherNow};
 use crate::render3d::nanite::gpu::GpuEnvironment;
 use crate::render3d::{Bolt, LightShares};
 
@@ -11,10 +11,14 @@ use super::under::sky_lux;
 
 /// Metres above the ground where a bolt begins, if there are no clouds that say it.
 const HEIGHT: f32 = 900.0;
-/// How much more than the light of the sky a flash may add.
-const MOST: f32 = 40.0;
+/// How many times the light of the sky a flash may add at most. In the dusk a real one adds far more, which made the whole frame
+/// white at once and nearly black after it, because the auto exposure follows. That is hard on the eyes and harmful to some.
+const MOST: f32 = 4.0;
+/// Lux that the sky is taken to give at least when the bolt is held back. At night it gives none, and the auto exposure is used to
+/// the dark, so a bolt without a limit would be the brightest flash of all.
+const NIGHT: f32 = 2.0;
 /// Candela a square metre of the bolt and of the clouds around it, for a lux below them.
-const BOLT: f32 = 6.0;
+const BOLT: f32 = 20.0;
 const GLOW: f32 = 1.2;
 /// How much brighter the clouds get when all of it stays in them.
 const INSIDE: f32 = 2.5;
@@ -36,19 +40,23 @@ pub(super) fn look(now: &WeatherNow, part: f32, soft: bool, eye: Vec3, environme
         }
     }
     let (strike, its) = most?;
-    // At night there is no light of the sky that could get more. Then only the bolt and the clouds are bright.
     let sky = sky_lux(environment, shares.sky);
+    // At night there is no light of the sky that could get more. Then only the bolt and the clouds are bright.
     if sky > 0.0 {
         let more = 1.0 + (lux / sky).min(MOST);
         shares.sky = shares.sky.map(|share| share * more);
     }
+    // The bolt and its clouds are held back as much, or they would be too bright for the land below them.
+    let its = its * (sky.max(NIGHT) * MOST / lux).min(1.0);
     let at = strike.ground.seen_from(eye);
     if strike.stays_up() {
         // A piece without a length and a light only says where the clouds are lit.
-        return Some(Bolt { at, pieces: vec![(Vec3::ZERO, Vec3::ZERO, 0.0)], light: 0.0, glow: its * GLOW * INSIDE });
+        return Some(Bolt { at, pieces: vec![BoltPiece::default()], light: 0.0, glow: its * GLOW * INSIDE });
     }
     let height = if now.outside().clouds > 0.0 { crate::nature::CLOUD_HEIGHT.min(1_200.0) } else { HEIGHT };
-    let pieces = strike.bolt(height).into_iter().map(|piece| (piece.from, piece.to, piece.strong)).collect();
+    // A soft one swells slowly, so all of its channel is there from the start.
+    let passed = if soft { 1.0 } else { (seconds - strike.begun) as f32 };
+    let pieces = strike.bolt(height, passed);
     Some(Bolt { at, pieces, light: its * BOLT, glow: its * GLOW })
 }
 
@@ -56,8 +64,46 @@ pub(super) fn look(now: &WeatherNow, part: f32, soft: bool, eye: Vec3, environme
 mod tests {
     use super::*;
     use crate::nature::{Weather, strike};
-    use crate::render3d::nanite::gpu::SKY_ATMOSPHERE;
+    use crate::render3d::nanite::gpu::{SKY_ATMOSPHERE, SKY_NONE};
     use crate::scene::World;
+
+    #[test]
+    fn a_flash_in_the_dusk_is_held_back_with_its_bolt() {
+        let mut world = World::new();
+        let sky = world.spawn("Sky");
+        world.add(sky, Weather::default());
+        world.fixed_update(1.0 / 60.0);
+        strike(&mut world, Some(Vec3::new(0.0, 0.0, -400.0))).unwrap();
+        let seen = |sun: f32| {
+            let light = GpuEnvironment { sun_direction: [0.0, -0.5, 0.5], sun_color: [sun; 3], sky_intensity: 1.0, flags: SKY_ATMOSPHERE, ..Default::default() };
+            let mut shares = LightShares::ALL;
+            let bolt = look(world.resources.get().unwrap(), 1.0, false, Vec3::ZERO, &light, &mut shares).unwrap();
+            (shares.sky[1], bolt.light / sky_lux(&light, LightShares::ALL.sky))
+        };
+        let (dusk, darker) = (seen(400.0), seen(100.0));
+        assert!((dusk.0 - 1.0 - MOST).abs() < 1.0e-3 && (darker.0 - dusk.0).abs() < 1.0e-3, "{dusk:?} {darker:?}");
+        // For the eye, which gets used to the light, the bolt is as bright in both.
+        assert!((dusk.1 / darker.1 - 1.0).abs() < 1.0e-3 && seen(20_000.0).1 < dusk.1, "{dusk:?} {darker:?}");
+    }
+
+    /// Whoever divides by the light of the sky gets nothing or no end of it there.
+    #[test]
+    fn a_flash_at_night_is_held_back_too() {
+        let mut world = World::new();
+        let sky = world.spawn("Sky");
+        world.add(sky, Weather::default());
+        world.fixed_update(1.0 / 60.0);
+        strike(&mut world, Some(Vec3::new(0.0, 0.0, -400.0))).unwrap();
+        // The sun goes from just above the horizon to below it, and then there is no sky at all.
+        for (up, flags) in [(1.0e-3, SKY_ATMOSPHERE), (1.0e-12, SKY_ATMOSPHERE), (0.0, SKY_ATMOSPHERE), (-0.5, SKY_ATMOSPHERE), (-0.5, SKY_NONE)] {
+            let night = GpuEnvironment { sun_direction: [0.0, -up, 1.0], sun_color: [100.0; 3], sky_intensity: 1.0, flags, ..Default::default() };
+            let mut shares = LightShares::ALL;
+            let bolt = look(world.resources.get().unwrap(), 1.0, false, Vec3::ZERO, &night, &mut shares).unwrap();
+            assert!((bolt.light / (NIGHT * MOST * BOLT) - 1.0).abs() < 1.0e-3 && bolt.glow > 0.0, "{up}: {} and {}", bolt.light, bolt.glow);
+            let more = if up > 0.0 { 1.0 + MOST } else { 1.0 };
+            assert!(shares.sky.iter().all(|share| (share - more).abs() < 1.0e-3), "{up}: {:?}", shares.sky);
+        }
+    }
 
     #[test]
     fn a_flash_is_a_short_weight_on_the_sky_and_nothing_else() {
@@ -76,7 +122,7 @@ mod tests {
         strike(&mut world, Some(Vec3::new(0.0, 0.0, -400.0))).unwrap();
         let (flash, bolt) = seen(&world, false, 1.0);
         let bolt = bolt.unwrap();
-        assert!(flash > 2.0 && bolt.at.z == -400.0 && bolt.pieces.len() == 64 && bolt.light > 1_000.0);
+        assert!(flash > 2.0 && bolt.at.z == -400.0 && bolt.pieces.len() == crate::nature::BOLT_PIECES && bolt.light > 1_000.0);
         // Before its tick there is nothing, also in a frame between two of them.
         assert_eq!(seen(&world, false, 0.0), (1.0, None));
         let mut most: f32 = 1.0;

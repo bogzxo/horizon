@@ -68,6 +68,11 @@ const GUST_FIELDS: [(usize, u64, f64); 5] = [(0, 0, 1.0), (1, 1, 1.0), (2, 2, 1.
 const TURNS: f64 = 0.4;
 /// How much of each layer grass and bushes feel, and then large plants.
 const FELT: [[f64; 3]; 2] = [[0.45, 0.35, 0.2], [0.6, 0.4, 0.0]];
+/// What the calm between two gusts has of the strongest one, for grass and bushes and in a breeze.
+const CALM: f64 = 0.12;
+/// The same for large plants in a gale. A tree is so high that there is always wind in its crown, and it stays bent between two
+/// gusts. Grass has to rise again, or no waves would go over it.
+const CALM_IN_A_GALE: f64 = 0.45;
 
 impl Wind {
     /// One that blows to this many degrees from x towards z, and has always done so.
@@ -203,16 +208,17 @@ impl Gusts {
     /// of how far it turns aside, 1023 more than it is, and how strong it is for large plants, 1023 for the strongest.
     pub fn cell(&self, at: [usize; 2]) -> u32 {
         let [a, b, c, far, near] = self.fields.each_ref().map(|field| field.at(at));
-        let gust = |felt: [f64; 3]| {
+        let gust = |felt: [f64; 3], calm: f64| {
             let sum = a * felt[0] + b * felt[1] + c * felt[2];
             // Most of the land is calm, and a gust has an edge at which it begins.
             let step = smooth(((sum - 0.4) / 0.32).clamp(0.0, 1.0));
             let usual = f64::from(USUAL);
-            self.strength * (usual + (0.12 + 0.88 * step - usual) * self.gusty)
+            self.strength * (usual + (calm + (1.0 - calm) * step - usual) * self.gusty)
         };
         let aside = libm::sin((3.2 * (far - 0.5) + 1.6 * (near - 0.5)).clamp(-1.0, 1.0) * self.most);
         let part = |share: f64, full: f64| (share * full).round() as u32;
-        part(gust(FELT[0]), FULL) | (((aside * TURN).round() as i32 + 1023) as u32) << 11 | part(gust(FELT[1]), 1023.0) << 22
+        let large = CALM + (CALM_IN_A_GALE - CALM) * self.strength * self.strength;
+        part(gust(FELT[0], CALM), FULL) | (((aside * TURN).round() as i32 + 1023) as u32) << 11 | part(gust(FELT[1], large), 1023.0) << 22
     }
 
     /// The gust at a place on the ground, in the same whole numbers as `gust_at` of gusts.wgsl: how strong it is, 2047 for the
@@ -329,6 +335,28 @@ mod tests {
         };
         let best = (0..32).min_by_key(|by| off(*by)).unwrap();
         assert!((1..=3).contains(&best), "{best} cells");
+    }
+
+    /// Trees stay bent between two gusts of a gale. In a breeze they rise again, and grass does so in every wind.
+    #[test]
+    fn large_plants_stay_bent_in_a_gale() {
+        let range = |strength: f32| {
+            let (mut grass, mut trees) = ((f64::MAX, 0.0_f64), (f64::MAX, 0.0_f64));
+            for minute in 0..30 {
+                let wind = Wind { strength, time: f64::from(minute) * 60.0, ..Default::default() };
+                for word in map(&wind) {
+                    let full = f64::from(wind.strength());
+                    let [low, high] = [f64::from(word & 2047) / FULL / full, f64::from(word >> 22) / 1023.0 / full];
+                    grass = (grass.0.min(low), grass.1.max(low));
+                    trees = (trees.0.min(high), trees.1.max(high));
+                }
+            }
+            (grass, trees)
+        };
+        let ((grass, _), (trees, most)) = range(1.0);
+        assert!((grass - CALM).abs() < 0.01 && (trees - CALM_IN_A_GALE).abs() < 0.01 && most <= 1.0, "{grass} {trees} {most}");
+        let ((grass, _), (trees, most)) = range(0.15);
+        assert!((grass - CALM).abs() < 0.01 && trees < 0.15 && most <= 1.01, "{grass} {trees} {most}");
     }
 
     /// What is carried in gusts gets as far as in a steady wind, and never farther than those who look ahead believe.

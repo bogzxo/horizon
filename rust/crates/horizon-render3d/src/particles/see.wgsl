@@ -17,6 +17,10 @@ struct Seeing {                       // 32 bytes
 /// Half a pixel. What is smaller is drawn this large and fainter instead, or it would flicker.
 const LEAST = 0.55;
 
+/// The longest and the widest that a drop may be on screen, as shares of the height of the viewport.
+const DROP_MAX_LENGTH = 0.12;
+const DROP_MAX_WIDTH = 0.0009;
+
 @compute @workgroup_size(64)
 fn cs_particles_see(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) index: u32) {
     let at = group.x * 64u + index;
@@ -65,6 +69,11 @@ fn cs_particles_see(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invo
     if look == LOOK_DROP {
         let clear = min(size * 800.0, 3.0);
         color.a *= smoothstep(clear * 0.4, clear, away);
+        // Close to the camera it would be a long streak across the viewport.
+        let metre = select(-seeing.pixels, seeing.pixels / max(away, 1.0e-4), seeing.pixels > 0.0);
+        let across = along - center * (dot(along, center) / max(away * away, 1.0e-6));
+        along *= min(1.0, DROP_MAX_LENGTH * view.viewport.y / max(2.0 * length(across) * metre, 1.0e-4));
+        size = min(size, DROP_MAX_WIDTH * view.viewport.y / max(metre, 1.0e-6));
     }
     let pixels = size * select(-seeing.pixels, seeing.pixels / max(away, 1.0e-4), seeing.pixels > 0.0);
     if pixels < LEAST {
