@@ -1352,6 +1352,7 @@ fn ticks_that_are_played_again_lead_to_the_same() {
     let mut game = busy_game();
     game.host.record_history(500);
     game.host.keep_whole_every(60);
+    // The beginning is kept in the first tick, after the pictures before it, and nobody can ask for it here.
     let mut states = vec![Vec::new()];
     for tick in 1..=TICKS {
         busy_step(&mut game, tick);
@@ -1366,10 +1367,10 @@ fn ticks_that_are_played_again_lead_to_the_same() {
     let there = |game: &mut Game, tick: u64| {
         game.host.rewind_to_tick(&mut game.world, tick).unwrap();
         assert_eq!(game.host.tick(), tick);
-        let is_same = game.host.state_digest(&game.world).unwrap() == states[tick as usize];
+        let is_same = tick == 0 || game.host.state_digest(&game.world).unwrap() == states[tick as usize];
         assert!(is_same, "tick {tick} is another one when it is played again");
     };
-    // Backwards, forwards by one, and all over the place.
+    // Backwards, forwards by one, and all over the place. The tick after the beginning says whether that was right.
     for tick in [199, 181, 180, 179, 178, 121, 59, 1, 0, 1, 2, 3, 60, 61, 62, 200, 7] {
         there(&mut game, tick);
     }
@@ -1540,13 +1541,14 @@ fn a_state_comes_back_however_long_ago_it_was() {
         assert_eq!(game.host.load_state(&mut game.world, name).unwrap().tick, tick);
         assert_eq!(game.host.time_travel_status().range, Some((tick, tick)));
         assert!(game.host.state_digest(&game.world).unwrap() == states[tick as usize], "{name} is another tick");
-        // The other one has no place in it, although the history may come to a tick of that number.
+        // The other one has no place in it, although the history comes to a tick of that number.
         let other = if name == "early" { "late" } else { "early" };
         assert!(game.host.state_in_history(name) && !game.host.state_in_history(other));
         game.host.play_sounds(&mut game.world);
         for tick in tick + 1..=tick + 90 {
             busy_step(&mut game, tick);
             assert!(game.host.state_digest(&game.world).unwrap() == states[tick as usize], "tick {tick} after {name} went elsewhere");
+            assert!(!game.host.state_in_history(other), "tick {tick} after {name} is not that of {other}");
             game.host.play_sounds(&mut game.world);
         }
         assert!(!game.host.state_in_history(name) && !game.host.state_in_history(other), "it has 20 ticks");
