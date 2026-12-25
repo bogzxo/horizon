@@ -7,12 +7,13 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::assets3d::AssetPath;
+use crate::nature::{Happening, Happenings, MadeOf, What};
 use crate::physics3d::{ALL_LAYERS, CharacterBody3D, Filter, Physics3D, place};
 use crate::scene::{Component, Context, Entity, EntityId, World};
 use crate::sound3d::SoundRequests3D;
 
 use super::limbs::{Soles, soles};
-use super::{Animator3D, AudioSource3D, Ground3D, GroundMasks3D, PrototypeBlock3D};
+use super::{Animator3D, AudioSource3D, made_of};
 
 /// Metres a second below which nobody takes a step.
 const STANDS: f32 = 0.25;
@@ -33,6 +34,8 @@ const FALLS: [f32; 2] = [1.5, 9.0];
 const SLOWEST: f32 = 0.25;
 /// How much lower a landing sounds than a step.
 const HEAVY: f32 = 0.85;
+/// Newton seconds of a step at full speed.
+const STEP: f32 = 60.0;
 /// Ticks after which it looks again for a model with feet.
 const LOOKS: u32 = 30;
 
@@ -90,9 +93,10 @@ impl Component for Footsteps3D {
 /// same.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct StepSound3D {
-    /// The ground it is for, such as `gravel`. It fits when the name of the painted layer has this word in it, and where nothing
-    /// is painted the tag, the name or the block material of what is walked on. Empty for wherever nothing else fits.
-    pub ground: String,
+    /// The ground it is for, such as `gravel`. What is walked on says with `made_of` what it is, or with a word in its name or
+    /// that of the painted layer. `auto` is for wherever nothing else fits. Brick sounds like stone where nobody has a sound
+    /// for brick.
+    pub ground: MadeOf,
     /// The sound of a step on it.
     pub audio: AssetPath,
 }
@@ -158,6 +162,11 @@ fn step(world: &mut World, dt: f32) {
             Walk::default()
         });
         let Some(step) = walk.go_on(world, id, &from, dt) else { continue };
+        if world.resources.contains::<Happenings>() {
+            let made_of = made_of(world, step.on, Some(step.at));
+            let one = Happening { what: What::Step, place: step.at, size: 0.15, strength: STEP * step.loud, made_of, on: Some(step.on), by: Some(id) };
+            world.resources.get_or_default::<Happenings>().tell(one);
+        }
         let Some(sound) = walk.sound(world, id, &from, step) else { continue };
         world.resources.get_or_default::<SoundRequests3D>().play_at(sound, step.at);
     }
@@ -168,27 +177,11 @@ fn step(world: &mut World, dt: f32) {
 }
 
 /// All sounds of an entity with the ground they are for. The own one of the component comes first.
-fn sounds<'a>(world: &'a World, id: EntityId, from: &'a Footsteps3D) -> impl Iterator<Item = (&'a str, &'a AssetPath)> {
+fn sounds<'a>(world: &'a World, id: EntityId, from: &'a Footsteps3D) -> impl Iterator<Item = (MadeOf, &'a AssetPath)> {
     let others = world.entity(id).into_iter().flat_map(Entity::enabled_components::<StepSound3D>);
-    std::iter::once(("", &from.audio))
-        .chain(others.map(|sound| (sound.ground.trim(), &sound.audio)))
+    std::iter::once((MadeOf::Auto, &from.audio))
+        .chain(others.map(|sound| (sound.ground, &sound.audio)))
         .filter(|(_, audio)| !audio.as_str().is_empty())
-}
-
-/// What the ground is called at a place, the name that says most first.
-fn names(world: &World, on: EntityId, at: Vec3) -> Vec<String> {
-    let mut names = vec![];
-    if let Some(ground) = Ground3D::asked(world, on) {
-        let none = GroundMasks3D::default();
-        let masks = world.resources.get::<GroundMasks3D>().unwrap_or(&none);
-        names.extend(ground.under(masks, at).map(|(name, ..)| name.to_owned()));
-    }
-    if let Some(entity) = world.entity(on) {
-        names.extend([entity.tag.clone(), entity.name.clone()]);
-        names.extend(entity.components::<PrototypeBlock3D>().next().map(|block| block.material.clone()));
-    }
-    names.iter_mut().for_each(|name| name.make_ascii_lowercase());
-    names
 }
 
 impl Walk {
@@ -270,11 +263,12 @@ impl Walk {
     }
 
     fn sound(&mut self, world: &World, id: EntityId, from: &Footsteps3D, step: Step) -> Option<AudioSource3D> {
-        let all: Vec<_> = sounds(world, id, from).map(|(ground, audio)| (ground.to_ascii_lowercase(), audio)).collect();
-        let named = |name: &String| all.iter().any(|(ground, _)| !ground.is_empty() && name.contains(ground.as_str()));
-        let on = names(world, step.on, step.at).into_iter().find(named);
-        let fits = |ground: &str| on.as_ref().map_or(ground.is_empty(), |on| !ground.is_empty() && on.contains(ground));
-        let fitting: Vec<_> = all.iter().filter(|(ground, _)| fits(ground)).collect();
+        let all: Vec<_> = sounds(world, id, from).collect();
+        let on = made_of(world, step.on, Some(step.at));
+        let like = on.known().map(|on| on.facts().sounds);
+        let has = |kind: &MadeOf| all.iter().any(|(ground, _)| ground == kind);
+        let on = [Some(on), like].into_iter().flatten().find(has).unwrap_or_default();
+        let fitting: Vec<_> = all.iter().filter(|(ground, _)| *ground == on).collect();
         let chance = self.chance();
         // Never the same one twice.
         self.last = match fitting.len() {
@@ -325,7 +319,7 @@ fn model_of(world: &World, id: EntityId) -> Option<Model> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components3d::GroundLayer3D;
+    use crate::components3d::{Ground3D, GroundLayer3D};
     use crate::physics3d::Collider3D;
     use crate::scene::{Spatial, Transform3D};
 
@@ -339,8 +333,8 @@ mod tests {
         let hero = world.spawn("Hero");
         world.set_spatial(hero, Spatial::D3(Transform3D::at(Vec3::new(-19.0, 0.0, 0.0))));
         world.add(hero, Footsteps3D { audio: AssetPath::new("stone.wav"), variation: 0.0, ..Default::default() });
-        for (ground, audio) in [("gravel", "gravel1.wav"), ("gravel", "gravel2.wav"), ("Wood", "wood.wav")] {
-            world.add(hero, StepSound3D { ground: ground.into(), audio: AssetPath::new(audio) });
+        for (ground, audio) in [(MadeOf::Gravel, "gravel1.wav"), (MadeOf::Gravel, "gravel2.wav"), (MadeOf::Wood, "wood.wav")] {
+            world.add(hero, StepSound3D { ground, audio: AssetPath::new(audio) });
         }
         (world, hero)
     }

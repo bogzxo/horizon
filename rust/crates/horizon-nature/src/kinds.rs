@@ -75,8 +75,8 @@ pub struct Facts {
     pub burns: f32,
     pub breaks: Breaks,
     pub rises: RisesFrom,
-    /// The word for the sound of a step on it and of rain.
-    pub sounds: &'static str,
+    /// The kind that a step on it and rain sound like, where it has no sounds of its own.
+    pub sounds: MadeOf,
 }
 
 impl MadeOf {
@@ -174,29 +174,29 @@ const fn facts(
     [density, friction, soaks, wet_color, burns]: [f32; 5],
     breaks: Breaks,
     rises: RisesFrom,
-    sounds: &'static str,
+    sounds: MadeOf,
 ) -> Facts {
     Facts { density, friction, soaks, wet_color, burns, breaks, rises, sounds }
 }
 
 /// Without `Auto`.
 const FACTS: [Facts; 16] = [
-    facts([2_500.0, 0.7, 0.3, 0.6, 0.0], Breaks::Lumps, RisesFrom::Dust, "stone"),
-    facts([1_900.0, 0.7, 0.8, 0.5, 0.0], Breaks::Lumps, RisesFrom::RedDust, "stone"),
-    facts([1_700.0, 0.6, 0.5, 0.55, 0.0], Breaks::Crumbs, RisesFrom::Stones, "gravel"),
-    facts([1_600.0, 0.5, 0.9, 0.5, 0.0], Breaks::Crumbs, RisesFrom::Sand, "sand"),
-    facts([1_400.0, 0.6, 0.9, 0.45, 0.0], Breaks::Crumbs, RisesFrom::Crumbs, "earth"),
-    facts([1_700.0, 0.35, 1.0, 0.6, 0.0], Breaks::Never, RisesFrom::Clods, "mud"),
-    facts([1_200.0, 0.6, 0.5, 0.75, 0.5], Breaks::Never, RisesFrom::Blades, "grass"),
-    facts([600.0, 0.5, 0.6, 0.55, 0.7], Breaks::Splinters, RisesFrom::Splinters, "wood"),
-    facts([7_800.0, 0.4, 0.0, 1.0, 0.0], Breaks::Never, RisesFrom::Sparks, "metal"),
-    facts([2_500.0, 0.3, 0.0, 1.0, 0.0], Breaks::Shards, RisesFrom::Shards, "glass"),
-    facts([1_900.0, 0.6, 0.7, 0.6, 0.0], Breaks::Shards, RisesFrom::Shards, "clay"),
-    facts([300.0, 0.6, 1.0, 0.5, 0.9], Breaks::Never, RisesFrom::Threads, "cloth"),
-    facts([917.0, 0.05, 0.0, 1.0, 0.0], Breaks::Shards, RisesFrom::Chips, "ice"),
-    facts([300.0, 0.3, 1.0, 0.8, 0.0], Breaks::Crumbs, RisesFrom::Snow, "snow"),
-    facts([985.0, 0.6, 0.2, 0.85, 0.0], Breaks::Never, RisesFrom::Nothing, "earth"),
-    facts([950.0, 0.4, 0.0, 1.0, 0.3], Breaks::Lumps, RisesFrom::Nothing, "plastic"),
+    facts([2_500.0, 0.7, 0.3, 0.6, 0.0], Breaks::Lumps, RisesFrom::Dust, MadeOf::Stone),
+    facts([1_900.0, 0.7, 0.8, 0.5, 0.0], Breaks::Lumps, RisesFrom::RedDust, MadeOf::Stone),
+    facts([1_700.0, 0.6, 0.5, 0.55, 0.0], Breaks::Crumbs, RisesFrom::Stones, MadeOf::Gravel),
+    facts([1_600.0, 0.5, 0.9, 0.5, 0.0], Breaks::Crumbs, RisesFrom::Sand, MadeOf::Sand),
+    facts([1_400.0, 0.6, 0.9, 0.45, 0.0], Breaks::Crumbs, RisesFrom::Crumbs, MadeOf::Earth),
+    facts([1_700.0, 0.35, 1.0, 0.6, 0.0], Breaks::Never, RisesFrom::Clods, MadeOf::Mud),
+    facts([1_200.0, 0.6, 0.5, 0.75, 0.5], Breaks::Never, RisesFrom::Blades, MadeOf::Grass),
+    facts([600.0, 0.5, 0.6, 0.55, 0.7], Breaks::Splinters, RisesFrom::Splinters, MadeOf::Wood),
+    facts([7_800.0, 0.4, 0.0, 1.0, 0.0], Breaks::Never, RisesFrom::Sparks, MadeOf::Metal),
+    facts([2_500.0, 0.3, 0.0, 1.0, 0.0], Breaks::Shards, RisesFrom::Shards, MadeOf::Glass),
+    facts([1_900.0, 0.6, 0.7, 0.6, 0.0], Breaks::Shards, RisesFrom::Shards, MadeOf::Clay),
+    facts([300.0, 0.6, 1.0, 0.5, 0.9], Breaks::Never, RisesFrom::Threads, MadeOf::Cloth),
+    facts([917.0, 0.05, 0.0, 1.0, 0.0], Breaks::Shards, RisesFrom::Chips, MadeOf::Ice),
+    facts([300.0, 0.3, 1.0, 0.8, 0.0], Breaks::Crumbs, RisesFrom::Snow, MadeOf::Snow),
+    facts([985.0, 0.6, 0.2, 0.85, 0.0], Breaks::Never, RisesFrom::Nothing, MadeOf::Earth),
+    facts([950.0, 0.4, 0.0, 1.0, 0.3], Breaks::Lumps, RisesFrom::Nothing, MadeOf::Plastic),
 ];
 
 #[cfg(test)]

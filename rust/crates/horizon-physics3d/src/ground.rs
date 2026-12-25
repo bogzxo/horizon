@@ -75,22 +75,28 @@ impl Physics3D {
     /// The first thing straight below that stands still: no body, no character, nothing that goes along with one,
     /// such as its arms, and no sensor.
     pub fn ground_below(&self, from: Vec3, distance: f32, mask: u32) -> Option<Hit3D> {
-        let state = self.state();
+        self.state().still_thing(from, Vec3::NEG_Y, distance, mask)
+    }
+}
+
+impl State {
+    /// The first thing along a direction of length 1 that stands still, as for [`Physics3D::ground_below`].
+    pub fn still_thing(&self, from: Vec3, direction: Vec3, distance: f32, mask: u32) -> Option<Hit3D> {
         let test = |handle: ColliderHandle, collider: &Collider| {
-            let record = || state.records.get(&state.owner(handle)?);
+            let record = || self.records.get(&self.owner(handle)?);
             collider.parent().is_none()
                 && !collider.is_sensor()
                 && collider.collision_groups().memberships.bits() & mask != 0
                 && !record().is_some_and(|record| record.carried)
         };
-        let queries = state.sim.queries(QueryFilter::default().predicate(&test));
-        let ray = Ray::new(vector(from), vector(Vec3::NEG_Y));
+        let queries = self.sim.queries(QueryFilter::default().predicate(&test));
+        let ray = Ray::new(vector(from), vector(direction));
         let (handle, hit) = rapier(|| queries.cast_ray_and_get_normal(&ray, distance, true))?;
         Some(Hit3D {
-            point: from - Vec3::Y * hit.time_of_impact,
-            normal: vec3(hit.normal).try_normalize().unwrap_or(Vec3::Y),
+            point: from + direction * hit.time_of_impact,
+            normal: vec3(hit.normal).try_normalize().unwrap_or(-direction),
             distance: hit.time_of_impact,
-            entity: state.owner(handle)?,
+            entity: self.owner(handle)?,
         })
     }
 }

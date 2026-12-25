@@ -39,7 +39,7 @@ const MOST_EMITTERS = 128u;
 const SHAPE_POINT = 0u; const SHAPE_BOX = 1u; const SHAPE_BALL = 2u; const SHAPE_DISC = 3u;
 const LOOK_DOT = 0u; const LOOK_SMOKE = 1u; const LOOK_SPARK = 2u; const LOOK_DROP = 3u;
 const LANDS_NOT = 0u; const LANDS_ENDS = 1u; const LANDS_BOUNCES = 2u; const LANDS_STAYS = 3u; const LANDS_SPLASHES = 4u;
-const EMITTER_LOCAL = 1u;
+const EMITTER_LOCAL = 1u; const EMITTER_OUTSIDE = 2u;
 /// In `more` of `Shown`.
 const DRAWN_OUT = 0x2000u;
 const FLYING = 0u; const LYING = 1u; const SPLASHING = 2u;

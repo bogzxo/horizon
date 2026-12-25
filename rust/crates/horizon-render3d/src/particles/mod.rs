@@ -113,6 +113,8 @@ pub struct Emitter {
     pub follows: bool,
     /// Its particles go along with it instead of staying behind.
     pub local: bool,
+    /// None begins below what [`floor`](Self::floor) has there, as rain does under a roof.
+    pub outside: bool,
 
     pub shape: Shape,
     /// Metres of the shape.
@@ -179,6 +181,7 @@ impl Default for Emitter {
             seed: 1,
             follows: false,
             local: false,
+            outside: false,
             shape: Shape::Point,
             size: Vec3::ONE,
             direction: Vec3::Y,

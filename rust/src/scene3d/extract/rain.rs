@@ -1,0 +1,221 @@
+//! Rain and snow. The weather makes them around the camera, so nobody puts an emitter for them into a scene. Drops fall with the
+//! wind, and none begins under a roof.
+
+use std::sync::Arc;
+
+use glam::{Affine3, Vec3};
+
+use crate::core::Color;
+use crate::render3d::particles::{Emitter, Floor, Lands, Look, Shape};
+
+/// Nobody else has these numbers, because the emitters of a scene count from 1.
+const FIRST_ID: u64 = u64::MAX - 1;
+/// What pulls everything down, in metres a second in every second.
+const PULL: f32 = 9.81;
+
+/// How one of the two falls.
+struct Falls {
+    /// How many a second at the most.
+    rate: f32,
+    /// Metres a second in calm air.
+    speed: f32,
+    /// How far above the camera they begin, how wide the box is and for how long they are there.
+    above: f32,
+    wide: f32,
+    lifetime: f32,
+    maximum: u32,
+    size: f32,
+    size_spread: f32,
+    stretch: f32,
+    turbulence: f32,
+    color: [f32; 4],
+    lands: Lands,
+    look: Look,
+    seed: u32,
+}
+
+const RAIN: Falls = Falls {
+    rate: 3_000.0,
+    speed: 9.0,
+    above: 9.0,
+    wide: 30.0,
+    lifetime: 1.9,
+    maximum: 6_144,
+    size: 0.012,
+    size_spread: 0.0,
+    stretch: 0.03,
+    turbulence: 0.0,
+    color: [0.75, 0.82, 0.88, 0.5],
+    lands: Lands::Splashes,
+    look: Look::Drop,
+    seed: 11,
+};
+const SNOW: Falls = Falls {
+    rate: 700.0,
+    speed: 1.2,
+    above: 5.0,
+    wide: 26.0,
+    lifetime: 8.0,
+    maximum: 6_144,
+    size: 0.025,
+    size_spread: 0.5,
+    stretch: 0.0,
+    turbulence: 0.35,
+    color: [0.96, 0.97, 1.0, 0.88],
+    lands: Lands::Stays,
+    look: Look::Dot,
+    seed: 12,
+};
+
+/// What of it has come down so far.
+#[derive(Default)]
+pub(super) struct Rain {
+    time: f64,
+    born: [f64; 2],
+    since: [f64; 2],
+}
+
+/// What a frame knows of the weather.
+pub(super) struct Sky {
+    /// From 0 to 1.
+    pub rain: f32,
+    pub snow: f32,
+    /// Metres a second.
+    pub wind: Vec3,
+    pub eye: Vec3,
+    pub time: f64,
+    /// Nothing of the last frame counts any more.
+    pub cut: bool,
+    /// The highest thing at each place around the camera.
+    pub roofs: Option<Arc<Floor>>,
+}
+
+impl Rain {
+    /// Puts the emitters of this frame into `out`.
+    pub fn fall(&mut self, sky: &Sky, out: &mut Vec<Emitter>) {
+        let gap = sky.time - self.time;
+        let step = if sky.cut || !(0.0..=1.0).contains(&gap) { None } else { Some(gap) };
+        self.time = sky.time;
+        for (at, (falls, share)) in [(&RAIN, sky.rain), (&SNOW, sky.snow)].into_iter().enumerate() {
+            let share = share.clamp(0.0, 1.0);
+            // What falls falls on when nothing follows, so the emitter stays until its last one is down.
+            let (since, born) = (&mut self.since[at], &mut self.born[at]);
+            if share <= 0.0 {
+                *since = if step.is_none() { f64::NEG_INFINITY } else { since.min(0.0) - gap.max(0.0) };
+                if *since > -f64::from(falls.lifetime) {
+                    out.push(falls.emitter(at, sky, 0.0, *born, 0.0));
+                }
+                continue;
+            }
+            match step {
+                // A scene that begins in the rain, and one that is seen from somewhere else.
+                None => *since = f64::INFINITY,
+                Some(step) => *since = since.max(0.0) + step,
+            }
+            // The first drops of a shower are far from each other.
+            let rate = falls.rate * share;
+            *born += f64::from(rate) * step.unwrap_or(0.0);
+            out.push(falls.emitter(at, sky, rate, *born, *since as f32));
+        }
+    }
+}
+
+impl Falls {
+    fn emitter(&self, at: usize, sky: &Sky, rate: f32, born: f64, since: f32) -> Emitter {
+        let way = sky.wind.with_y(0.0) - Vec3::Y * self.speed;
+        // They come from where the wind does, so that they are around the camera when they are as low as that.
+        let place = sky.eye + Vec3::Y * self.above - sky.wind.with_y(0.0) * (self.above / self.speed);
+        let [r, g, b, a] = self.color;
+        let color = Color { r, g, b, a }.linear();
+        let color = [color.r, color.g, color.b, color.a];
+        Emitter {
+            id: FIRST_ID + at as u64,
+            place: Affine3::from_translation(place),
+            time: sky.time,
+            born,
+            since,
+            rate,
+            maximum: self.maximum,
+            seed: self.seed,
+            follows: true,
+            outside: true,
+            shape: Shape::Box,
+            size: Vec3::new(self.wide, 2.0, self.wide),
+            direction: way,
+            spread: 3.0,
+            speed: way.length(),
+            speed_spread: 0.1,
+            lifetime: self.lifetime,
+            // At this drag the pull keeps them at their speed, and the gusts take them along.
+            pull: Vec3::NEG_Y * PULL,
+            drag: PULL / self.speed,
+            wind: 1.0,
+            turbulence: self.turbulence,
+            turbulence_size: 2.0,
+            lands: self.lands,
+            floor: sky.roofs.clone(),
+            look: self.look,
+            // The renderer counts from the middle.
+            start_size: self.size * 0.5,
+            end_size: self.size * 0.5,
+            size_spread: self.size_spread,
+            stretch: self.stretch,
+            start_color: color,
+            end_color: color,
+            fade_in: 0.05,
+            fade_out: 0.05,
+            softness: 0.2,
+            ..Default::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sky(rain: f32, time: f64) -> Sky {
+        Sky { rain, snow: 0.0, wind: Vec3::X * 6.0, eye: Vec3::new(3.0, 2.0, 1.0), time, cut: time == 0.0, roofs: None }
+    }
+
+    #[test]
+    fn a_shower_begins_with_its_first_drops_and_ends_with_its_last() {
+        let mut rain = Rain::default();
+        let mut frame = |share: f32, time: f64| {
+            let mut out = vec![];
+            rain.fall(&sky(share, time), &mut out);
+            out
+        };
+        assert!(frame(0.0, 0.0).is_empty());
+        assert!(frame(0.0, 0.5).is_empty());
+        let first = frame(0.5, 0.6);
+        assert_eq!(first.len(), 1);
+        assert!((first[0].born - 150.0).abs() < 0.1 && (first[0].since - 0.1).abs() < 1e-3, "{} {}", first[0].born, first[0].since);
+        // Drops in the air still come down.
+        let after = frame(0.0, 0.7);
+        assert_eq!((after.len(), after[0].rate, after[0].born), (1, 0.0, first[0].born));
+        assert!(!frame(0.0, 1.7).is_empty() && frame(0.0, 2.7).is_empty());
+    }
+
+    /// A drop that begins in the middle of the box is where the camera is when it is as low as that.
+    #[test]
+    fn the_rain_comes_from_where_the_wind_does() {
+        let (mut rain, mut out) = (Rain::default(), vec![]);
+        rain.fall(&sky(1.0, 0.0), &mut out);
+        let drop = &out[0];
+        assert_eq!(drop.since, f32::INFINITY);
+        let way = drop.direction.normalize() * drop.speed;
+        let place = Vec3::from(drop.place.translation) + way * (RAIN.above / RAIN.speed);
+        assert!(place.abs_diff_eq(Vec3::new(3.0, 2.0, 1.0), 1e-3), "{place}");
+    }
+
+    /// The oldest would vanish in the air otherwise.
+    #[test]
+    fn all_that_falls_has_room() {
+        for falls in [&RAIN, &SNOW] {
+            assert!(falls.rate * falls.lifetime <= falls.maximum as f32);
+            // And it gets down to the ground below a camera that stands high.
+            assert!(falls.speed * falls.lifetime > falls.above + 3.0);
+        }
+    }
+}

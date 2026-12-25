@@ -10,10 +10,10 @@ use std::sync::Mutex;
 use glam::Vec3;
 use horizon_scene::EntityId;
 use rapier3d::dynamics::{RigidBodySet, SoftBodySet, SoftBodyTearEvent};
-use rapier3d::geometry::{ColliderSet, CollisionEvent, ContactPair};
+use rapier3d::geometry::{ColliderHandle, ColliderSet, CollisionEvent, ContactPair};
 use rapier3d::pipeline::EventHandler;
 
-use crate::convert::vec3;
+use crate::convert::{vec3, vector};
 use crate::{Contact3D, ContactPhase3D};
 
 /// The smaller id, the larger, and whether one is a sensor.
@@ -71,6 +71,36 @@ impl Contacts {
 pub struct Event {
     pub event: CollisionEvent,
     pub place: Option<(Vec3, Vec3)>,
+    /// Newton seconds with which the two ran into each other. 0 when they only came to touch.
+    pub blow: f32,
+}
+
+/// Metres a second at which one thing hits another. What comes slower is laid down.
+const HITS: f32 = 0.6;
+
+/// Where the two touch deepest in the world, and the normal from the first of the pair to the second.
+pub fn deepest(colliders: &ColliderSet, pair: &ContactPair) -> Option<(Vec3, Vec3)> {
+    let (manifold, contact) = pair.find_deepest_contact()?;
+    let at = colliders.get(pair.collider1)?.position();
+    let first = match manifold.subshape_pos1() {
+        Some(inner) => *at * *inner,
+        None => *at,
+    };
+    Some((vec3(first * contact.local_p1), vec3(manifold.data.normal)))
+}
+
+/// How hard they hit each other. The step hasn't changed their speeds yet when they begin to touch.
+fn blow(bodies: &RigidBodySet, colliders: &ColliderSet, event: &CollisionEvent, (point, normal): (Vec3, Vec3)) -> f32 {
+    let side = |handle: ColliderHandle| {
+        let body = colliders.get(handle).and_then(|c| c.parent()).and_then(|body| bodies.get(body));
+        let moves = body.map_or(Vec3::ZERO, |body| vec3(body.velocity_at_point(vector(point))));
+        // What nothing can push has no end of mass.
+        let light = body.filter(|body| body.is_dynamic() && body.mass() > 0.0).map_or(0.0, |body| 1.0 / body.mass());
+        (moves, light)
+    };
+    let ((first, a), (second, b)) = (side(event.collider1()), side(event.collider2()));
+    let speed = (first - second).dot(normal);
+    if speed > HITS && a + b > 0.0 { speed / (a + b) } else { 0.0 }
 }
 
 /// Rapier's handler has to be `Sync`. Nothing else ever holds the lock.
@@ -86,23 +116,19 @@ impl Collector {
 impl EventHandler for Collector {
     fn handle_collision_event(
         &self,
-        _bodies: &RigidBodySet,
+        bodies: &RigidBodySet,
         colliders: &ColliderSet,
         event: CollisionEvent,
         pair: Option<&ContactPair>,
     ) {
         let place = pair.filter(|_| event.started()).and_then(|pair| {
-            let (manifold, contact) = pair.find_deepest_contact()?;
-            let at = colliders.get(pair.collider1)?.position();
-            let first = match manifold.subshape_pos1() {
-                Some(inner) => *at * *inner,
-                None => *at,
-            };
+            let (point, normal) = deepest(colliders, pair)?;
             // The pair may name the two colliders the other way round.
             let turn = if pair.collider1 == event.collider1() { 1.0 } else { -1.0 };
-            Some((vec3(first * contact.local_p1), vec3(manifold.data.normal) * turn))
+            Some((point, normal * turn))
         });
-        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(Event { event, place });
+        let blow = place.filter(|_| !event.sensor()).map_or(0.0, |place| blow(bodies, colliders, &event, place));
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(Event { event, place, blow });
     }
 
     fn handle_contact_force_event(&self, _: f32, _: &RigidBodySet, _: &ColliderSet, _: &ContactPair, _: f32) {}

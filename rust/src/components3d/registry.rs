@@ -391,8 +391,8 @@ fn footsteps() -> ComponentType<Footsteps3D> {
 }
 
 fn step_sound() -> ComponentType<StepSound3D> {
-    let sound = texts!(component::<StepSound3D>("Audio", "StepSound3D", "Audio"); Text: ground = str::to_owned);
-    texts!(sound; Asset: audio = AssetPath::new)
+    let sound = texts!(component::<StepSound3D>("Audio", "StepSound3D", "Audio"); Asset: audio = AssetPath::new);
+    sound.choice("ground", &MadeOf::NAMES, |c| c.ground as usize, |c, at| c.ground = MadeOf::ALL[at])
 }
 
 fn audio_source() -> ComponentType<AudioSource3D> {
