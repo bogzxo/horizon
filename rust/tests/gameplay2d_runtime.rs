@@ -16,6 +16,7 @@ use horizon::{
 };
 
 const DT: f32 = 1.0 / 64.0;
+const PROJECT: &str = "project { name: \"Test\", namespace: Test, version: 0.1.0, typing: loose }";
 const RATE: u32 = 48_000;
 
 /// Two clips of two pictures, a quarter of a second each.
@@ -76,7 +77,7 @@ struct Game {
 
 impl Game {
     fn new(script: &str, scene: &str) -> Self {
-        Self::of("project {}", script, scene, None)
+        Self::of(PROJECT, script, scene, None)
     }
 
     /// `saves` is where the player's things are kept.
@@ -828,7 +829,7 @@ fn the_history_has_no_copies_of_what_stays_the_same() {
         row.repeat(200)
     );
     let files = vec![("assets/wide.png", png(256, 256)), ("assets/cave.tiles.hor", cave.into_bytes())];
-    let mut game = Game::with("project {}", &script, &scene, None, files);
+    let mut game = Game::with(PROJECT, &script, &scene, None, files);
     const TICKS: usize = 256;
     game.host.record_history(TICKS);
     game.steps(3);
@@ -968,12 +969,12 @@ behaviour Probe {{
     };
     let (project, load) = (IN_A, "func load(what: text): text => \"other\";");
     assert_eq!(run(project, "", &format!("namespace Other;\n{load}")), "engine");
-    assert_eq!(run("project {}", "", load), "engine");
+    assert_eq!(run(PROJECT, "", load), "engine");
     assert_eq!(run(project, "", &format!("private {load}")), "engine");
     assert_eq!(run(project, "", load), "other");
     assert_eq!(run(project, "using Other;", &format!("namespace Other;\n{load}")), "other");
     assert_eq!(run(project, "using Other.{ load };", &format!("namespace Other;\n{load}")), "other");
-    assert_eq!(run("project {}", "import { load } from \"Other.hor\";", &format!("public {load}")), "other");
+    assert_eq!(run(PROJECT, "import { load } from \"Other.hor\";", &format!("public {load}")), "other");
 }
 
 /// A shot in every tick, and music that a script starts.
@@ -1120,7 +1121,7 @@ fn a_player_changes_a_key_and_finds_it_again() {
     let folder = std::env::temp_dir().join(format!("horizon-keys-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let start = |jump: &str| {
-        let manifest = format!("project {{ actions: {{ jump: [{jump}], use: [E], menu: [M] }} }}");
+        let manifest = format!("project {{ name: \"Test\", namespace: Test, version: 0.1.0, typing: loose, actions: {{ jump: [{jump}], use: [E], menu: [M] }} }}");
         Game::of(&manifest, KEYS, "entity Probe { Probe probe {} }", Some(folder.join("save.json")))
     };
     let buttons = |game: &mut Game| {
@@ -1212,7 +1213,7 @@ fn a_steady_tick_does_not_allocate() {
 /// picture, a camera, sounds, things that come and go, waiting and work on another core.
 fn busy_game() -> Game {
     Game::with(
-        "project {}",
+        PROJECT,
         r#"thread func work(n: int): int { var sum = 0; for i in 0..n { sum += i % 7; } return sum; }
 behaviour Probe {
     var tick: int = 0;

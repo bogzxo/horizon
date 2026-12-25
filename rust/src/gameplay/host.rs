@@ -959,21 +959,25 @@ fn name_prefabs(heap: &mut Heap, table: Handle<Object>, prefabs: &[(String, Stri
 }
 
 impl Rules {
-    pub fn of(project: &ScriptProject) -> Self {
-        let manifest = Module { path: "project.hor", source: &project.manifest };
-        let mut target = Target { debug: project.settings().debug, ..Target::default() };
-        let recipe = Recipe::read(manifest);
-        if let Ok(asked) = recipe.and_then(|recipe| recipe.target(project.purpose(), &[], target.clone())) {
-            target = asked;
+    /// What is wrong in `project.hor` is told as a mistake in a script is. Otherwise the game would run without its
+    /// namespace and its typing, and nobody would know why.
+    pub fn of(project: &ScriptProject) -> Result<Self, GameplayError> {
+        let target = Target { debug: project.settings().debug, ..Target::default() };
+        let (is_3d, scenes) = (project.is_3d, project.scenes.clone());
+        // Scripts without a project are loose.
+        if project.manifest.trim().is_empty() {
+            return Ok(Self { is_3d, typing: TypingMode::Loose, namespace: None, target, scenes });
         }
-        let manifest = hidl_compiler::packages::parse_manifest(manifest).ok();
-        Self {
-            is_3d: project.is_3d,
-            typing: manifest.as_ref().and_then(|m| m.typing).unwrap_or_default(),
-            namespace: manifest.map(|m| m.namespace),
-            target,
-            scenes: project.scenes.clone(),
-        }
+        let input = Module { path: "project.hor", source: &project.manifest };
+        let manifest = hidl_compiler::packages::parse_manifest(input).map_err(|wrong| {
+            let before = project.manifest.get(..wrong.start).unwrap_or_default();
+            let line = 1 + before.matches('\n').count();
+            GameplayError::Compile(vec![format!("{}:{line}: {} {}", wrong.path, wrong.code, wrong.message)])
+        })?;
+        let target = Recipe::read(input).and_then(|recipe| recipe.target(project.purpose(), &[], target));
+        let target = target.map_err(|why| GameplayError::Compile(vec![why]))?;
+        let typing = manifest.typing.unwrap_or_default();
+        Ok(Self { is_3d, typing, namespace: Some(manifest.namespace), target, scenes })
     }
 }
 
@@ -1268,7 +1272,7 @@ impl GameplayHost {
             let told = project.unreadable.iter().map(|path| format!("{path}: this is no UTF-8 text"));
             return Err(GameplayError::Compile(told.collect()));
         }
-        let program = compile(&project.scripts, &Rules::of(&project))?;
+        let program = compile(&project.scripts, &Rules::of(&project)?)?;
         let catalog = catalog_of(&program);
         let globals = prelude_globals(&program);
         let vm = Vm::load(program)?;
@@ -1355,7 +1359,7 @@ impl GameplayHost {
         globals: &BTreeMap<String, Global>,
         tier: ScriptTier,
     ) -> Result<Self, GameplayError> {
-        let rules = Rules::of(&project);
+        let rules = Rules::of(&project)?;
         let ScriptProject { scripts: sources, prefabs, is_3d, layers, tags, actions, saves, manifest, seed, .. } = project;
         if is_3d && cfg!(not(feature = "nanite")) {
             return Err(GameplayError::Script("a 3D project needs an engine with its `nanite` feature".into()));

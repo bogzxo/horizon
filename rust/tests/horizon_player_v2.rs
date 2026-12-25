@@ -75,7 +75,7 @@ fn player_replays_snapshot_byte_for_byte() {
 fn a_script_ends_the_program() {
     let root = project("quit");
     fs::create_dir_all(root.join("scripts")).unwrap();
-    fs::write(root.join("project.hor"), "project { name: \"Quit\" }").unwrap();
+    fs::write(root.join("project.hor"), "project { name: \"Quit\", namespace: Quit, version: 0.1.0, typing: loose }").unwrap();
     fs::write(root.join("scenes/quit.scene.hor"), "scene 2d\nentity One { Quitter quitter {} }\n").unwrap();
     let script = r#"
 behaviour Quitter {
@@ -159,7 +159,7 @@ fn a_headless_game_waits_for_the_ground_to_stand_on() {
 fn a_script_goes_from_scene_to_scene() {
     let root = project("scenes");
     fs::create_dir_all(root.join("scripts")).unwrap();
-    fs::write(root.join("project.hor"), "project { name: \"Scenes\" }").unwrap();
+    fs::write(root.join("project.hor"), "project { name: \"Scenes\", namespace: Scenes, version: 0.1.0, typing: loose }").unwrap();
     fs::write(root.join("scenes/menu.scene.hor"), "scene 2d\nentity Menu { Menu menu {} }\n").unwrap();
     let level = "scene 2d\nsettings { tick_rate: 120 }\nentity Hero { Level level {} }\nentity Rock {}\n";
     fs::write(root.join("scenes/level.scene.hor"), level).unwrap();
@@ -209,7 +209,7 @@ behaviour Level {
 fn a_missing_picture_in_the_first_scene_does_not_end_the_game() {
     let root = project("missing");
     fs::create_dir_all(root.join("scripts")).unwrap();
-    fs::write(root.join("project.hor"), "project { name: \"Missing\" }").unwrap();
+    fs::write(root.join("project.hor"), "project { name: \"Missing\", namespace: Missing, version: 0.1.0, typing: loose }").unwrap();
     let scene = "scene 2d\nentity Tree { Sprite2D look { asset: \"art/no_tree.png\" } }\nentity One { Counter counter {} }\n";
     fs::write(root.join("scenes/missing.scene.hor"), scene).unwrap();
     let script = "behaviour Counter {\n    var ticks: int = 0;\n    on fixed_tick(dt) {\n        this.ticks += 1;\n        if this.ticks == 5 { println(\"still here\"); }\n    }\n}\n";

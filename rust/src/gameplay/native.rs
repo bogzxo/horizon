@@ -242,12 +242,12 @@ pub fn build_native_image(sources: &[ScriptSource]) -> Result<NativeBuild, Gamep
 /// [`build_native_image`] of the scripts of `project`, for
 /// [`GameplayHost::for_project_with_image`](super::GameplayHost::for_project_with_image).
 pub fn build_native_image_for(project: &ScriptProject) -> Result<NativeBuild, GameplayError> {
-    platform::build(&image_program(&project.scripts, &Rules::of(project))?)
+    platform::build(&image_program(&project.scripts, &Rules::of(project)?)?)
 }
 
 /// An image of `project` in the place of `bytes`, which could not be used, and its own bytes.
 pub(super) fn rebuild(bytes: &[u8], project: &ScriptProject) -> Result<(NativeImage, Vec<u8>), String> {
-    let program = image_program(&project.scripts, &Rules::of(project)).map_err(|e| e.to_string())?;
+    let program = Rules::of(project).and_then(|rules| image_program(&project.scripts, &rules)).map_err(|e| e.to_string())?;
     let bytes = platform::rebuild(bytes, &program)?;
     Ok((NativeImage::load(&bytes, project)?, bytes))
 }
@@ -305,7 +305,7 @@ impl NativeImage {
             return Err("it was built by another version of the engine".into());
         }
         // The sources are what the game is and what the VM would run. An image of others is stale.
-        let texts = transform_sources(&project.scripts, &Rules::of(project)).map_err(|e| e.to_string())?;
+        let texts = Rules::of(project).and_then(|rules| transform_sources(&project.scripts, &rules)).map_err(|e| e.to_string())?;
         let declarations = own.text.strip_prefix(&texts[0].1).and_then(|rest| rest.strip_prefix(DECLARATIONS));
         let declarations = declarations.ok_or("it was built from other scenes")?;
         let same = files.len() == texts.len()

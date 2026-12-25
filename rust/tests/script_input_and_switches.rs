@@ -36,7 +36,7 @@ fn boot(script: &str, scene: &str) -> (GameplayHost, World) {
 
 fn boot_with(script: &str, scene: &str) -> (GameplayHost, World, SpawnReport) {
     let files = [
-        ("project.hor", "project { }"),
+        ("project.hor", "project { name: \"Test\", namespace: Test, version: 0.1.0, typing: loose }"),
         ("scripts/Probe.hor", script),
         ("scenes/Main.scene.hor", scene),
     ];

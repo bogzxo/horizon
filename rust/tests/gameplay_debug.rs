@@ -13,7 +13,7 @@ use horizon::{
 use serde_json::{Value as Json, json};
 
 const DT: f32 = 1.0 / 60.0;
-const MANIFEST: &str = "project { layers: [world, actors], tags: [drone] }";
+const MANIFEST: &str = "project { name: \"Test\", namespace: Test, version: 0.1.0, typing: loose, layers: [world, actors], tags: [drone] }";
 const SHARED: &str = r#"thread func twice(n: int): int { n * 2 }
 var total: int = 0;
 func note(n: int): int {

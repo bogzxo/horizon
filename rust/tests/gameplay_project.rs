@@ -198,6 +198,28 @@ behaviour Switched() {
 }
 "#;
 
+/// A game isn't played without its namespace and its typing because of a word that is written wrong.
+#[test]
+fn what_is_wrong_in_the_project_is_told_like_a_mistake_in_a_script() {
+    let start = |manifest| {
+        let project = ScriptProject::scan(&Folder(vec![("project.hor", manifest), ("scripts/Switched.hor", SWITCHED)]));
+        GameplayHost::for_project(project, None).map(drop).map_err(|error| error.to_string())
+    };
+    let wrong = [
+        ("project {\n    name: \"Game\",\n    namespace: Game,\n    version: 0.1.0,\n    typng: checked,\n}\n", "project.hor:5: C005 "),
+        ("project { name: \"Game\", namespace: Game }", "project.hor:1: R001 The project has no version"),
+        ("project {\n    name: \"Game\",\n", "project.hor:"),
+    ];
+    for (manifest, said) in wrong {
+        let error = start(manifest).expect_err(manifest);
+        assert!(error.contains(said), "{manifest}: {error}");
+    }
+    start("project { name: \"Game\", namespace: Game, version: 0.1.0, options: { cheats: true } }").unwrap();
+    // Scripts without a project need no name.
+    let bare = "behaviour Bare { var ticks: int = 0; on fixed_tick(dt) { this.ticks += 1; } }";
+    GameplayHost::for_project(ScriptProject::scan(&Folder(vec![("Bare.hor", bare)])), None).unwrap();
+}
+
 /// `@if(…)` leaves out what isn't for this system, for this project or for what is given away, also after a change
 /// and in machine code.
 #[test]

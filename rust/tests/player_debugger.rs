@@ -36,6 +36,7 @@ behaviour Faller(weight: int = 3) {
     }
 }
 "#;
+const PROJECT: &str = "project { name: \"Test\", namespace: Test, version: 0.1.0, typing: loose }";
 const FLAT: &str = r#"scene 2d
 settings { gravity: (0, -980), tick_rate: 60 }
 entity Stone { at: (0, 60), Faller faller {}, RigidBody2D body { kind: dynamic }, Collider2D box { size: (16, 16) } }
@@ -48,7 +49,7 @@ entity Stone { at: (0, 60, 0), Faller faller {}, RigidBody3D body {}, Collider3D
 fn project(name: &str, scene: &str) -> PathBuf {
     let root = std::env::temp_dir().join(format!("horizon-player-debugger-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&root);
-    for (path, text) in [("project.hor", "project { }"), ("scripts/Faller.hor", SCRIPT), ("scenes/Main.scene.hor", scene)] {
+    for (path, text) in [("project.hor", PROJECT), ("scripts/Faller.hor", SCRIPT), ("scenes/Main.scene.hor", scene)] {
         fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
         fs::write(root.join(path), text).unwrap();
     }

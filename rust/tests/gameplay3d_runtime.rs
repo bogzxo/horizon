@@ -27,7 +27,7 @@ use horizon::{
 };
 
 const DT: f32 = 1.0 / 60.0;
-const MANIFEST: &str = "project { layers: [world, actors, camera_blockers], tags: [player, crate] }";
+const MANIFEST: &str = "project { name: \"Test\", namespace: Test, version: 0.1.0, typing: loose, layers: [world, actors, camera_blockers], tags: [player, crate] }";
 
 /// A project in memory.
 #[derive(Clone, Default)]
@@ -602,7 +602,7 @@ fn a_player_changes_a_key() {
     }
 }"#;
     let mut files = Files::scene(script, "entity Probe { Probe probe {} }");
-    let manifest = "project { actions: { jump: [Space, Pad.A], use: [E], menu: [M] } }";
+    let manifest = "project { name: \"Test\", namespace: Test, version: 0.1.0, typing: loose, actions: { jump: [Space, Pad.A], use: [E], menu: [M] } }";
     files.0.insert("project.hor".to_owned(), manifest.as_bytes().to_vec());
     let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
     let jump = |game: &mut Game| {

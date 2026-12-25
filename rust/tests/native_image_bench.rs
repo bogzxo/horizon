@@ -262,7 +262,7 @@ fn write_control(root: &Path) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     };
-    file("project.hor", "project {\n    name: \"Control\",\n    entry_scene: \"scenes/Main.scene.hor\",\n}\n");
+    file("project.hor", "project {\n    name: \"Control\",\n    namespace: Control,\n    version: 0.1.0,\n    typing: loose,\n    entry_scene: \"scenes/Main.scene.hor\",\n}\n");
     file("scenes/Main.scene.hor", "scene 2d\nentity Mixer {\n  Mixer mixer {},\n}\n");
     file(
         "scripts/Mixer.hor",
