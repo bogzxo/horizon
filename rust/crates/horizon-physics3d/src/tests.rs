@@ -1,5 +1,7 @@
 //! Whole scenes, with characters on real prototype blocks.
 
+use std::collections::BTreeMap;
+
 use glam::{Quat, Vec3, Vec4};
 use horizon_blockout3d::{BlockShape, BlockSpec, ColliderPiece};
 use horizon_nature::MadeOf;
@@ -895,7 +897,7 @@ fn the_ground_is_given_as_triangles() {
 
     let all = |physics: &Physics3D, low: Vec3, high: Vec3| {
         let mut found: Vec<(EntityId, [Vec3; 3])> = Vec::new();
-        physics.ground_triangles(low, high, 1, |entity, corners| found.push((entity, corners)));
+        physics.ground_triangles(low, high, 1, 0.0, |entity, corners| found.push((entity, corners)));
         found
     };
     let everything = all(&scene.physics, Vec3::splat(-50.0), Vec3::splat(50.0));
@@ -932,6 +934,47 @@ fn the_ground_is_given_as_triangles() {
     let mut fresh = Physics3D::new();
     fresh.decode(&bytes, scene.physics.shapes()).expect("it decodes");
     assert_eq!(all(&fresh, Vec3::splat(-50.0), Vec3::splat(50.0)), everything);
+}
+
+#[test]
+fn a_solid_can_be_had_with_layers_inside() {
+    let mut scene = Scene::default();
+    let tall = scene.entity("tall", at(Vec3::Y * 2.0));
+    scene.world.add(tall, Collider3D { size: Vec3::new(2.0, 4.0, 3.0), ..Default::default() });
+    scene.physics.sync(&scene.world);
+    let mut levels: BTreeMap<i32, f32> = BTreeMap::new();
+    scene.physics.ground_triangles(Vec3::splat(-9.0), Vec3::splat(9.0), 1, 1.0, |_, [a, b, c]| {
+        let up = (b - a).cross(c - a) * 0.5;
+        if a.y == b.y && b.y == c.y {
+            *levels.entry((a.y * 100.0).round() as i32).or_default() += up.y;
+        }
+    });
+    let levels: Vec<_> = levels.into_iter().map(|(level, up)| (level, (up * 100.0).round() as i32)).collect();
+    assert_eq!(levels, [(0, -600), (100, -600), (200, -600), (300, -600), (400, 600)]);
+}
+
+#[test]
+fn ground_that_changed_after_the_last_tick_is_known_after_going_back() {
+    let mut scene = Scene::default();
+    scene.ground();
+    let wall = scene.entity("wall", at(Vec3::new(3.0, 1.0, 0.0)));
+    scene.world.add(wall, Collider3D::default());
+    scene.step();
+    let seen = scene.physics.ground_version();
+    let changes = |physics: &Physics3D, seen: u64| physics.ground_changes(seen).map(|boxes| boxes.count());
+    assert_eq!(changes(&scene.physics, seen), Some(0));
+
+    // It goes between two ticks, and there the snapshot is taken.
+    scene.world.destroy(wall);
+    scene.physics.sync(&scene.world);
+    assert_eq!(changes(&scene.physics, seen), Some(1));
+    let mut bytes = Vec::new();
+    scene.physics.encode(&mut bytes);
+    let mut again = Physics3D::new();
+    again.decode(&bytes, scene.physics.shapes()).expect("it decodes");
+    assert_eq!(changes(&again, seen), None, "it is another world");
+    assert_eq!(changes(&again, again.ground_began()), Some(1));
+    assert_eq!(changes(&again, again.ground_version()), Some(0));
 }
 
 #[test]

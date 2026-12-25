@@ -25,13 +25,14 @@ use serde::de::DeserializeOwned;
 
 use crate::contacts::{Contacts, Pair};
 use crate::floats::Afloat;
+use crate::ground::GroundLog;
 use crate::shapes::{Built, ShapeKey, ShapeRegistry};
 use crate::solver::{Kind, Record, Sim, State};
 use crate::{Contact3D, ContactPhase3D, WaterTouch3D};
 
 /// The format's name and version, the number of the world, and a checksum of all the rest.
 const HEADER: usize = 24;
-const MAGIC: [u8; 8] = *b"HZPHY3D\x0a";
+const MAGIC: [u8; 8] = *b"HZPHY3D\x0b";
 
 type Push = (EntityId, Vec3, Option<Vec3>);
 type Change = (bool, EntityId, EntityId, bool, Vec3, Vec3);
@@ -58,6 +59,7 @@ struct Out<'a> {
     changes: Vec<Change>,
     told: u32,
     syncs: u32,
+    ground: Option<Vec<(Vec3, Vec3)>>,
     /// The only place with shapes in it.
     colliders: &'a ColliderSet,
 }
@@ -85,6 +87,7 @@ struct In {
     changes: Vec<Change>,
     told: u32,
     syncs: u32,
+    ground: Option<Vec<(Vec3, Vec3)>>,
     colliders: ColliderSet,
 }
 
@@ -128,6 +131,7 @@ pub fn encode(state: &State, gravity: Vec3, out: &mut Vec<u8>) {
         changes: state.contacts.changes.iter().map(change).collect(),
         told: state.contacts.told as u32,
         syncs: state.syncs,
+        ground: state.ground.untold(),
         colliders: &sim.colliders,
     };
     content.serialize(&mut writer).expect("every length in the state is known");
@@ -224,6 +228,7 @@ pub fn decode(bytes: &[u8], shapes: &ShapeRegistry) -> Result<(State, Vec3), Sna
         leaving: read.leaving,
         contacts: Contacts { counts: read.counts, changes: read.changes.into_iter().map(change).collect(), told },
         syncs: read.syncs,
+        ground: GroundLog::again(read.ground),
         ..Default::default()
     };
     Ok((state, read.gravity))

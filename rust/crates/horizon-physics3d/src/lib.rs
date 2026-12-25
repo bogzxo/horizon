@@ -100,6 +100,15 @@ pub struct CharacterState3D {
     pub step_lag: f32,
 }
 
+/// How large a character is, upright.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stature3D {
+    pub radius: f32,
+    pub height: f32,
+    /// Its feet, as seen from the place of the entity.
+    pub feet: Vec3,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ContactPhase3D {
     Began,
@@ -254,6 +263,15 @@ impl Physics3D {
     /// `None` for an entity without a `CharacterBody3D`.
     pub fn character(&self, entity: EntityId) -> Option<CharacterState3D> {
         self.state().character(entity)
+    }
+
+    /// How large a character is and where its feet are. `None` for an entity without a `CharacterBody3D`, and for one that has
+    /// nothing to run into things with.
+    pub fn stature(&self, entity: EntityId) -> Option<Stature3D> {
+        let record = self.state().records.get(&entity)?;
+        let character = record.character.as_ref()?;
+        let [radius, height, ..] = character.hull?;
+        Some(Stature3D { radius, height, feet: character.feet_from(record.place.rotation) })
     }
 
     /// The character jumps: the next step doesn't hold it to the floor.

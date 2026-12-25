@@ -46,6 +46,7 @@ impl Physics3D {
             state.write_back(world);
             state.tell_blows(world, kinds);
             state.tell_splashes(world);
+            state.ground.end_tick();
         }));
         if let Some(physics) = world.resources.get_mut::<Self>() {
             physics.state = Some(state);
