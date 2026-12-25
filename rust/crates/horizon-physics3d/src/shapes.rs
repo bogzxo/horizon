@@ -125,8 +125,14 @@ impl SharedData {
             // The corners of the hull are those of the scaled one too, and few.
             return SharedShape::convex_hull(&whole.points().iter().map(|p| *p * vector(scale)).collect::<Vec<_>>());
         }
+        // Mirrored triangles go round the other way, and their insides would be the side that counts.
+        let is_mirrored = |scale: Vec3| scale.x * scale.y * scale.z < 0.0;
+        let around = |scale| match is_mirrored(scale) {
+            true => indices.iter().map(|[a, b, c]| [*a, *c, *b]).collect(),
+            false => indices.to_vec(),
+        };
         // Without the fix a body that slides over a flat floor trips on the edges inside it.
-        let mesh = |scale| TriMesh::with_flags(points(scale), indices.to_vec(), TriMeshFlags::FIX_INTERNAL_EDGES).ok();
+        let mesh = |scale| TriMesh::with_flags(points(scale), around(scale), TriMeshFlags::FIX_INTERNAL_EDGES).ok();
         if !evenly {
             return mesh(scale).map(SharedShape::new);
         }
@@ -322,11 +328,16 @@ mod tests {
         let mut registry = ShapeRegistry::default();
         registry.insert(key, ShapeData::Mesh { positions: positions.clone(), indices: indices.clone() });
         let beside = registry.clone();
-        for scale in [Vec3::ONE, Vec3::splat(2.5), Vec3::splat(0.31), Vec3::new(1.0, 3.0, 0.5), Vec3::new(-1.0, 1.0, 1.0)] {
+        let mirrored = [Vec3::new(-1.0, 1.0, 1.0), Vec3::new(2.0, -1.0, -1.5), Vec3::splat(-1.0)];
+        let whole = [Vec3::ONE, Vec3::splat(2.5), Vec3::splat(0.31), Vec3::new(1.0, 3.0, 0.5)];
+        for scale in whole.into_iter().chain(mirrored) {
+            // An odd number of mirrors turns the triangles round.
+            let odd = scale.to_array().iter().filter(|side| **side < 0.0).count() % 2 == 1;
+            let indices: Vec<_> = indices.iter().map(|[a, b, c]| if odd { [*a, *c, *b] } else { [*a, *b, *c] }).collect();
             let points: Vec<_> = positions.iter().map(|p| vector(Vec3::from_array(*p) * scale)).collect();
             let built = |hull| Built { key, scale, hull, carried: false }.build(&registry).unwrap();
             let own = [
-                SharedShape::trimesh_with_flags(points.clone(), indices.to_vec(), TriMeshFlags::FIX_INTERNAL_EDGES).unwrap(),
+                SharedShape::trimesh_with_flags(points.clone(), indices, TriMeshFlags::FIX_INTERNAL_EDGES).unwrap(),
                 SharedShape::convex_hull(&points).unwrap(),
             ];
             for (shared, own) in [built(false), built(true)].iter().zip(&own) {
@@ -340,6 +351,13 @@ mod tests {
                     let (a, b) = (hit(shared), hit(own));
                     assert!((a.time_of_impact - b.time_of_impact).abs() < 1e-3, "{scale}: {a:?} and {b:?}");
                     assert!(a.normal.dot(b.normal) > 0.99, "{scale}: {a:?} and {b:?}");
+                }
+            }
+            // Whoever goes by the way the triangles turn finds the outside where it is.
+            let whole = built(false);
+            for triangle in whole.as_trimesh().unwrap().triangles().step_by(7) {
+                if let Some(normal) = triangle.normal() {
+                    assert!(normal.dot(triangle.center()) > 0.0, "{scale}: {triangle:?} shows its inside");
                 }
             }
         }
