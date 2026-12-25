@@ -68,6 +68,8 @@ impl State {
         if let Some(now) = now.filter(|now| now.blowing().blows()) {
             // One that the wind takes along is found by rapier as any other that is woken.
             ids.extend(self.resting.iter());
+            // Which of them sleep is forgotten when a world goes back, and rapier must hear of them in the same order again.
+            ids.sort_unstable();
             for id in &ids {
                 let Some(push) = self.records.get(id).and_then(|record| self.push_on(record, now, gravity.length(), dt)) else { continue };
                 if let Some(body) = self.sim.bodies.get_mut(push.body) {
