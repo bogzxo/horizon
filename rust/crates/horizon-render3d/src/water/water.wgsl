@@ -296,9 +296,11 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
         sent = own * (1.0 - exp(-w.taken * under.way * 2.0));
         // Foam where the ground or something that swims lies close below, torn by the same waves.
         let ground = place_of(vec2<f32>(pixel) + 0.5, max(z_behind, 1.0e-9));
-        let close = 1.0 - clamp(min(under.down, max(p.y - ground.y, 0.0)) / FOAM_DEPTH, 0.0, 1.0);
+        // Small waves only wash over what lies just below them, so debris on a pond isn't white all over.
+        let washed = clamp(w.highest * 0.5, 0.02, FOAM_DEPTH);
+        let close = 1.0 - clamp(min(under.down, max(p.y - ground.y, 0.0)) / washed, 0.0, 1.0);
         let torn = slope.foam * 0.25 * (1.0 - smoothstep(0.05, 0.5, wide));
-        foam = clamp(w.foam, 0.0, 1.0) * smoothstep(0.35, 0.85, close + torn * step(1.0e-3, close)) * 0.9;
+        foam = clamp(w.foam, 0.0, 1.0) * smoothstep(0.2, 1.0, close + torn * smoothstep(0.0, 0.3, close)) * 0.85;
     }
 
     // What it mirrors. Each frame takes another one of the slopes that lie within the pixel, and the antialiasing their mean.

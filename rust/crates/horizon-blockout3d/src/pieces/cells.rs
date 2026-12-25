@@ -11,6 +11,11 @@ const GRAIN: f64 = 4.0;
 const FLAT: f64 = 0.12;
 /// Of so many places the one that is furthest from all others is taken, for each point. More make the pieces more alike.
 const TRIES: usize = 12;
+/// One in so many splinters is a long board, and the others lie close around the places where the wood breaks, one of them for so
+/// many splinters. They are at least this much of the usual distance apart.
+const BOARDS: usize = 3;
+const BREAKS: usize = 24;
+const CLOSEST: f64 = 0.3;
 
 /// Numbers that are the same everywhere, for one seed.
 pub struct Dice(u64);
@@ -199,7 +204,8 @@ fn lumps(
     // Crumbs are strewn without care, so some are large and some small.
     let tries = if pattern == Pattern::Crumbs { 2 } else { TRIES };
     let mut points: Vec<DVec3> = Vec::with_capacity(wanted);
-    while points.len() < wanted {
+    let boards = if pattern == Pattern::Splinters { wanted.div_ceil(BOARDS) } else { wanted };
+    while points.len() < boards {
         let far = |p: DVec3| points.iter().map(|q| ((*q - p) * metric).length_squared()).fold(f64::INFINITY, f64::min);
         let mut best = place();
         let mut distance = far(best);
@@ -213,6 +219,28 @@ fn lumps(
         if distance <= 0.0 {
             break;
         }
+        points.push(best);
+    }
+    if points.len() < 2 || points.len() == wanted {
+        return points;
+    }
+    let (low, high) = places.iter().fold((DVec3::INFINITY, DVec3::NEG_INFINITY), |(low, high), p| (low.min(*p), high.max(*p)));
+    let apart = usual(&points, metric, high - low) * CLOSEST;
+    let away = |from: &[DVec3], p: DVec3| from.iter().map(|q| ((*q - p) * metric).length()).fold(f64::INFINITY, f64::min);
+    // It breaks near its middle first, like a pane.
+    let mut breaks = vec![(low + high) * 0.5];
+    breaks.extend(points.iter().copied().take(wanted / BREAKS));
+    while points.len() < wanted {
+        let tried: [DVec3; TRIES] = std::array::from_fn(|_| place());
+        let mut best: Option<(f64, DVec3)> = None;
+        for p in tried.into_iter().filter(|p| away(&points, *p) > apart) {
+            let is = away(&breaks, p);
+            if best.is_none_or(|(least, _)| is < least) {
+                best = Some((is, p));
+            }
+        }
+        // Where there is no more room, there are fewer.
+        let Some((_, best)) = best else { break };
         points.push(best);
     }
     points

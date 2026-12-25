@@ -116,7 +116,7 @@ pub fn cut_box(size: Vec3, scale: Vec3, pieces: u32, pattern: Pattern) -> ShapeD
 }
 
 fn stone(pieces: ShapeKey) -> Breakable3DSetup {
-    Breakable3DSetup { pieces, toughness: STONE, density: 2400.0, friction: 0.7, restitution: 0.05, stays: 0.0 }
+    Breakable3DSetup { pieces, toughness: STONE, density: 2400.0, friction: 0.7, restitution: 0.05, span: 0.0, stays: 0.0 }
 }
 
 #[test]
@@ -232,6 +232,7 @@ fn equal_blows_give_equal_pieces_and_a_saved_game_goes_on_the_same() {
     let run = |saved: bool| {
         let mut yard = Yard::new();
         let wall = yard.wall();
+        yard.physics.set_breakable(wall, &Breakable3DSetup { span: 0.5, ..stone(ShapeKey([yard.keys; 32])) });
         yard.ball(Vec3::new(0.3, 1.2, 3.0), Vec3::new(0.0, 0.0, -20.0), 80.0);
         yard.steps(40);
         assert!(yard.physics.is_broken(wall));
@@ -250,6 +251,63 @@ fn equal_blows_give_equal_pieces_and_a_saved_game_goes_on_the_same() {
     let once = run(false);
     assert!(once == run(false), "two runs differ");
     assert!(once == run(true), "it goes on in another way after it was saved");
+}
+
+/// A slab that lies on something at both ends, and how many chunks of it come loose in each tick after a blow to its middle.
+fn slab(span: f32) -> (Yard, EntityId, Vec<(u32, f32)>) {
+    let mut yard = Yard::new();
+    for side in [-1.0, 1.0] {
+        let post = yard.put("post", Vec3::new(side * 1.8, 1.0, 0.0), Vec3::ONE);
+        yard.world.add(post, Collider3D { size: Vec3::new(0.4, 2.0, 2.0), ..Default::default() });
+    }
+    let slab = yard.breakable(Vec3::new(0.0, 2.1, 0.0), Vec3::new(4.0, 0.2, 2.0), Vec3::ONE, 96, Pattern::Lumps);
+    let key = ShapeKey([yard.keys; 32]);
+    yard.physics.set_breakable(slab, &Breakable3DSetup { span, ..stone(key) });
+    yard.steps(2);
+    yard.physics.shatter(slab, Some(Vec3::new(0.0, 2.2, 0.0)), Some(700.0));
+    let mut loose = Vec::new();
+    for _ in 0..180 {
+        yard.step();
+        let breaks = yard.physics.breaks().iter().filter(|one| one.entity == slab);
+        loose.push(breaks.fold((0, 0.0), |(chunks, impulse), one| (chunks + one.chunks, impulse + one.impulse)));
+    }
+    (yard, slab, loose)
+}
+
+#[test]
+fn what_has_lost_its_support_gives_way_a_moment_later() {
+    let (yard, id, loose) = slab(0.2);
+    assert!(loose[0].0 > 0 && loose[0].1 > 0.0, "the blow makes a hole at once");
+    let later: Vec<usize> = (1..loose.len()).filter(|tick| loose[*tick].0 > 0).collect();
+    println!("{} chunks at once, then in ticks {later:?}: {:?}", loose[0].0, later.iter().map(|t| loose[*t].0).collect::<Vec<_>>());
+    let first = *later.first().expect("the rest around the hole gives way");
+    assert!((15..30).contains(&first), "in tick {first}");
+    assert!(later.iter().all(|tick| loose[*tick].1 == 0.0), "nothing hit it again");
+    // What lies on the posts stays there.
+    let whole = Vec3::new(0.0, 2.1, 0.0);
+    let stands = yard.places(id).iter().filter(|place| place.position == whole).count();
+    assert!(stands > 4, "{stands} chunks are left on the posts");
+    assert!(yard.deepest() < 0.05);
+    assert_eq!(slab(0.2).0.encoded()[24..], yard.encoded()[24..], "two runs differ");
+}
+
+#[test]
+fn what_holds_itself_does_not_give_way() {
+    let (.., loose) = slab(0.0);
+    assert!(loose[0].0 > 0 && loose[1..].iter().all(|(chunks, _)| *chunks == 0), "{loose:?}");
+}
+
+#[test]
+fn a_chip_off_a_corner_leaves_the_rest_of_a_wall_alone() {
+    let mut yard = Yard::new();
+    let wall = yard.wall();
+    yard.physics.set_breakable(wall, &Breakable3DSetup { span: 0.5, ..stone(ShapeKey([yard.keys; 32])) });
+    yard.steps(2);
+    yard.physics.shatter(wall, Some(Vec3::new(1.5, 2.0, 0.15)), Some(400.0));
+    yard.steps(120);
+    let places = yard.places(wall);
+    let gone = places.iter().filter(|place| place.position != Vec3::new(0.0, 1.0, 0.0)).count();
+    assert!(gone > 0 && gone < places.len() / 4, "{gone} of {} chunks are gone", places.len());
 }
 
 /// The same blast gives a large wall more than a small one, in newton seconds of the whole.

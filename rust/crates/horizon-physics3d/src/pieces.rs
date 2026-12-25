@@ -27,10 +27,17 @@ use crate::shapes::{Built, Fragments3D, ShapeRegistry, SharedData};
 use crate::solver::{Kind, Record, Source, State, rapier};
 use crate::{ALL_LAYERS, Physics3D, ShapeKey};
 
-/// So many metres from where a blow lands, half of it is left.
+/// So many metres from where a blow lands, half of it is left. Beyond that it is soon gone, so a ball goes through a wall and
+/// leaves the rest standing.
 const REACH: f32 = 0.5;
 /// Metres a second. Whatever comes more slowly breaks nothing, however heavy it is.
 const SLOWEST: f32 = 1.0;
+/// A bond that a blow brings to this share of what it bears is cracked. From then on it holds what hangs on it only over so much
+/// less of a distance.
+const CRACKED: f32 = 0.1;
+const WEAKER: f32 = 4.0;
+/// Seconds until what has lost its support gives way.
+const GIVES: f32 = 0.35;
 /// A piece is held by what stands within so many metres of it when the thing breaks.
 const HELD: f32 = 0.03;
 /// Loose bodies in the whole world, those that move and those that lie.
@@ -73,6 +80,9 @@ pub struct Breakable3DSetup {
     pub density: f32,
     pub friction: f32,
     pub restitution: f32,
+    /// Metres. Once it is broken, it holds itself so much further out to the side of what is below it than it did while it was
+    /// whole. What reaches out further than that gives way a moment later. With 0 nothing does.
+    pub span: f32,
     /// Seconds that a loose piece lies there before it goes. With 0 it stays as long as there is room for it.
     pub stays: f32,
 }
@@ -83,7 +93,7 @@ pub struct Break3D {
     pub entity: EntityId,
     pub point: Vec3,
     /// Newton seconds that the whole thing got. Of an explosion that is what came to the sides it turned to it, and of
-    /// [`Physics3D::shatter`] without a number what tearing it took.
+    /// [`Physics3D::shatter`] without a number what tearing it took. 0 for what gives way later because nothing supports it any longer.
     pub impulse: f32,
     /// How many chunks came loose.
     pub chunks: u32,
@@ -139,6 +149,10 @@ pub struct Breakable {
     setup: Breakable3DSetup,
     /// A bit for each bond that is torn.
     torn: Vec<u32>,
+    /// The same for those that are cracked.
+    cracked: Vec<u32>,
+    /// Seconds until it is known what of it has lost its support. 0 if nothing has changed.
+    gives: f32,
     broken: Option<Broken>,
     #[serde(skip)]
     known: Option<SharedData>,
@@ -159,6 +173,8 @@ struct Broken {
     colliders: Vec<Option<ColliderHandle>>,
     /// Whether something that stands still holds it.
     held: Vec<bool>,
+    /// By piece, how far it reached out from what holds it while everything was whole.
+    reached: Vec<f32>,
     /// Nothing held the thing, and still it stood. Then its largest part goes on doing so.
     hangs: bool,
     /// How much of its room it fills. A crate is hollow, and its boards sink deeper into water than it did.
@@ -208,14 +224,21 @@ enum Striker {
 
 impl Breakable {
     fn is_torn(&self, bond: usize) -> bool {
-        self.torn.get(bond / 32).is_some_and(|bits| bits >> (bond % 32) & 1 == 1)
+        has(&self.torn, bond)
     }
 
-    fn tear(&mut self, bond: usize) {
-        if self.torn.len() <= bond / 32 {
-            self.torn.resize(bond / 32 + 1, 0);
-        }
-        self.torn[bond / 32] |= 1 << (bond % 32);
+    /// Which pieces reach out too far from what holds them, by what is left of the bonds.
+    fn reaches_too_far(&self, fragments: &Fragments3D, broken: &Broken) -> Vec<bool> {
+        let bond = |number: usize| match (self.is_torn(number), has(&self.cracked, number)) {
+            (true, _) => None,
+            (_, true) => Some(WEAKER),
+            _ => Some(1.0),
+        };
+        let now = reach(fragments, &broken.held, broken.scale, broken.at, bond);
+        let too_far = |piece: usize| {
+            broken.group[piece] == 0 && now[piece] > broken.reached.get(piece).copied().unwrap_or(0.0) + self.setup.span
+        };
+        (0..now.len()).map(too_far).collect()
     }
 
     fn fragments(&self) -> Option<&Fragments3D> {
@@ -328,6 +351,47 @@ impl Breakable {
     }
 }
 
+/// Whether the bit of a bond is set.
+fn has(bits: &[u32], bond: usize) -> bool {
+    bits.get(bond / 32).is_some_and(|bits| bits >> (bond % 32) & 1 == 1)
+}
+
+fn mark(bits: &mut Vec<u32>, bond: usize) {
+    if bits.len() <= bond / 32 {
+        bits.resize(bond / 32 + 1, 0);
+    }
+    bits[bond / 32] |= 1 << (bond % 32);
+}
+
+/// How far each piece reaches out from what holds it, in metres along the bonds. Straight up costs nothing, because there it stands
+/// on what is below it, and up to 45 degrees to the side doesn't either. What hangs down costs as much as what reaches out. `bond`
+/// says how many times as much a bond costs, `None` if it isn't there any more.
+fn reach(fragments: &Fragments3D, held: &[bool], scale: Vec3, at: Pose, bond: impl Fn(usize) -> Option<f32>) -> Vec<f32> {
+    let turn = quat(at.rotation);
+    let places: Vec<Vec3> = fragments.pieces.iter().map(|piece| turn * (piece.middle * scale)).collect();
+    let mut far: Vec<f32> = held.iter().map(|held| if *held { 0.0 } else { f32::INFINITY }).collect();
+    loop {
+        let mut any = false;
+        for (number, one) in fragments.bonds.iter().enumerate() {
+            let Some(costs) = bond(number) else { continue };
+            let [a, b] = one.pieces.map(usize::from);
+            for (from, to) in [(a, b), (b, a)] {
+                let way = places[to] - places[from];
+                let aside = way.with_y(0.0).length();
+                let out = if way.y > 0.0 { (aside - way.y).max(0.0) } else { aside - way.y };
+                let is = far[from] + out * costs;
+                if is < far[to] {
+                    far[to] = is;
+                    any = true;
+                }
+            }
+        }
+        if !any {
+            return far;
+        }
+    }
+}
+
 impl Broken {
     /// Where a group is.
     fn pose(&self, bodies: &rapier3d::dynamics::RigidBodySet, group: &Group) -> Pose {
@@ -400,6 +464,7 @@ impl State {
             density: sound(setup.density).max(1.0),
             friction: sound(setup.friction),
             restitution: sound(setup.restitution),
+            span: sound(setup.span),
             stays: sound(setup.stays),
         };
         match self.breakables.get_mut(&id) {
@@ -425,6 +490,8 @@ impl State {
     pub fn mend(&mut self, id: EntityId) {
         let Some(thing) = self.breakables.get_mut(&id) else { return };
         thing.torn.clear();
+        thing.cracked.clear();
+        thing.gives = 0.0;
         let Some(broken) = thing.broken.take() else { return };
         self.together(|state| {
             for collider in broken.colliders.into_iter().flatten() {
@@ -479,6 +546,16 @@ impl State {
         }
         for blow in self.blows(dt, gravity) {
             self.strike(blow);
+        }
+        let mut late = Vec::new();
+        for (id, thing) in self.breakables.iter_mut().filter(|(_, thing)| thing.gives > 0.0) {
+            thing.gives -= dt;
+            if thing.gives <= 0.0 {
+                late.push(*id);
+            }
+        }
+        for id in late {
+            self.give_way(id);
         }
     }
 
@@ -779,7 +856,7 @@ impl State {
         if !(impulse > 0.0 && impulse.is_finite() && at.is_finite()) {
             return;
         }
-        let load = |distance: f32| impulse / (1.0 + (distance / REACH).powi(2));
+        let load = |distance: f32| impulse / (1.0 + (distance / REACH).powi(4));
         // How much a bond bears grows with its area.
         let Some((spent, loose)) = self.tear(entity, piece, at, impulse, who, |distance, area| (load(distance), area)) else { return };
         let taken = spent.min(impulse * SPENT);
@@ -923,8 +1000,11 @@ impl State {
                 let away = (bond.middle * scale).distance(here);
                 let (load, bears) = load(away, area);
                 let bears = thing.setup.toughness * bears;
+                if load > bears * CRACKED {
+                    mark(&mut thing.cracked, number);
+                }
                 if load > bears {
-                    thing.tear(number);
+                    mark(&mut thing.torn, number);
                     spent += thing.setup.toughness * area;
                     size = size.max(away);
                     any = true;
@@ -950,6 +1030,9 @@ impl State {
             }
             let let_loose = |state: &mut Self| state.let_loose(id, &mut thing, kind, fragments, &known, group, &freed);
             let (loose, count) = self.together(let_loose)?;
+            if group == 0 && kind == Kind::Static && thing.setup.span > 0.0 && thing.gives <= 0.0 {
+                thing.gives = GIVES;
+            }
             self.breaks.push(Break3D { entity: id, point: at, impulse, chunks: count, size, by });
             Some((spent, loose))
         })();
@@ -957,6 +1040,37 @@ impl State {
             *back = thing;
         }
         out
+    }
+
+    /// Lets go what a break has left without support, a moment after it. Whatever goes on without support then gives way later still.
+    fn give_way(&mut self, id: EntityId) {
+        let Some(kind) = self.records.get(&id).map(|record| record.kind).filter(|kind| *kind == Kind::Static) else { return };
+        let Some(mut thing) = self.breakables.get_mut(&id).map(std::mem::take) else { return };
+        let gives = (|| {
+            let known = thing.known.clone()?;
+            let fragments = known.fragments()?;
+            let broken = thing.broken.as_ref().filter(|broken| !broken.hangs)?;
+            let goes = thing.reaches_too_far(fragments, broken);
+            let (at, scale) = (broken.at, broken.scale);
+            for (number, bond) in fragments.bonds.iter().enumerate() {
+                let [a, b] = bond.pieces.map(|piece| goes[usize::from(piece)]);
+                if a != b || a && has(&thing.cracked, number) {
+                    mark(&mut thing.torn, number);
+                }
+            }
+            let (_, count) = self.together(|state| state.let_loose(id, &mut thing, kind, fragments, &known, 0, &[]))?;
+            let gone = || fragments.pieces.iter().zip(&goes).filter(|(_, goes)| **goes).map(|(piece, _)| piece);
+            let volume: f32 = gone().map(|piece| piece.volume).sum();
+            let middle = gone().map(|piece| piece.middle * piece.volume).sum::<Vec3>() / volume.max(f32::MIN_POSITIVE);
+            let size = gone().map(|piece| ((piece.middle - middle) * scale).length()).fold(0.0, f32::max);
+            let point = vec3(at.transform_point(vector(middle * scale)));
+            self.breaks.push(Break3D { entity: id, point, impulse: 0.0, chunks: count, size, by: None });
+            Some(())
+        })();
+        thing.gives = if gives.is_some() { GIVES } else { 0.0 };
+        if let Some(back) = self.breakables.get_mut(&id) {
+            *back = thing;
+        }
     }
 
     /// Makes bodies of the parts of a group that nothing holds any more. `None` if there are none. What it stands on doesn't hold
@@ -1002,7 +1116,9 @@ impl State {
             });
             let shapes = known.pieces(place.scale);
             let held = if kind == Kind::Static { self.held(id, &shapes, place.pose()) } else { vec![false; shapes.len()] };
+            let reached = reach(fragments, &held, place.scale, place.pose(), |_| Some(1.0));
             fresh = Some(Broken {
+                reached,
                 scale: place.scale,
                 // Nobody can break what isn't there.
                 layers: solid?,

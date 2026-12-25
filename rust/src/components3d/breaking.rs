@@ -123,6 +123,19 @@ fn toughness(kind: MadeOf) -> f32 {
     }
 }
 
+/// Metres that it still holds itself out to the side of what supports it, once it is broken. 0 for what bends and doesn't fall.
+fn span(kind: MadeOf) -> f32 {
+    match kind {
+        MadeOf::Snow | MadeOf::Sand | MadeOf::Earth | MadeOf::Mud | MadeOf::Grass | MadeOf::Gravel => 0.2,
+        MadeOf::Glass | MadeOf::Clay | MadeOf::Brick => 0.4,
+        MadeOf::Stone => 0.5,
+        MadeOf::Ice => 1.0,
+        MadeOf::Auto | MadeOf::Wood => 1.2,
+        MadeOf::Plastic => 1.5,
+        MadeOf::Cloth | MadeOf::Flesh | MadeOf::Metal => 0.0,
+    }
+}
+
 fn pattern(kind: MadeOf) -> Pattern {
     match kind.facts().breaks {
         // Somebody wants it to break all the same.
@@ -378,6 +391,7 @@ impl Pieces3D {
                 density: thing.kind.known().unwrap_or(MadeOf::Wood).facts().density,
                 friction: facts.friction,
                 restitution: 0.05,
+                span: span(thing.kind) * thing.strength,
                 stays: 0.0,
             };
             // It does nothing where it is the same.

@@ -17,7 +17,7 @@ use crate::render3d::nanite::mesh3d::TriMesh;
 use crate::render3d::nanite::mesh3d::rig::{Bone, Influence, Joint, Placement, Rig};
 
 /// Goes up when the same thing falls into other pieces than before.
-pub(super) const PIECES_VERSION: u32 = 2;
+pub(super) const PIECES_VERSION: u32 = 3;
 
 /// What is cut into pieces.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
