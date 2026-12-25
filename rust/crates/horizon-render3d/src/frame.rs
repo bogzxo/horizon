@@ -260,8 +260,8 @@ pub struct Passes {
     prints: [u64; RENEWED.len()],
 }
 /// The passes that take new shaders while the program runs, in the order in which [`Passes::renew`] knows them.
-const RENEWED: [&[crate::pass::PassDesc]; 7] =
-    [light::PASSES, post::PASSES, gi::PASSES, probe::PASSES, glass::PASSES, material::PASSES, water::PASSES];
+const RENEWED: [&[crate::pass::PassDesc]; 8] =
+    [light::PASSES, post::PASSES, gi::PASSES, probe::PASSES, glass::PASSES, material::PASSES, water::PASSES, grass::WET_PASSES];
 
 impl Passes {
     pub fn new(gpu: &Gpu) -> Self {
@@ -354,6 +354,9 @@ impl Passes {
         }
         if now[6] != was[6] {
             self.water.renew();
+        }
+        if now[7] != was[7] {
+            self.grass.renew();
         }
     }
 

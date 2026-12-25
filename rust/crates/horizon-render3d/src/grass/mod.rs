@@ -204,6 +204,9 @@ const GROUND: usize = 6;
 const DRY: [usize; 5] = [DRAW, COVER, KEEP, KEPT, GROUND];
 const WET: [usize; 5] = [7, 8, 9, 10, 11];
 
+/// Those of `WET`, whose shaders can be others while the program runs.
+pub(crate) const WET_PASSES: &[PassDesc] = PASSES.split_at(WET[0]).1;
+
 /// `BUNDLE` in grass.wgsl, the most bundles that a field has room for of each detail, and the bends of a blade by its detail.
 const BUNDLE: u32 = 32;
 /// The same for tools that count.
@@ -1075,6 +1078,12 @@ impl Grass {
         let grows = world.grass.iter().any(|field| field.grows());
         self.kit.prepare(always || grows, || Kit::new(gpu));
         self.wet.prepare(grows && world.weather.as_ref().is_some_and(Weather3D::gets_wet), || Brushes::wet(gpu));
+    }
+
+    /// Has what draws wet grass made again from new shaders.
+    pub(crate) fn renew(&mut self) {
+        self.wet = Late::default();
+        self.views.iter_mut().flatten().flatten().for_each(|patch| patch.groups = None);
     }
 
     #[cfg(test)]

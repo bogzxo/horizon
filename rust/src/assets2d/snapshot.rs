@@ -1,7 +1,7 @@
 //! Snapshot codecs for the stock 2D scene components and resources implemented here.
 
 use glam::Vec2;
-use horizon_nature::{Happenings, River3D, Water3D, Waters, Weather, WeatherNow};
+use horizon_nature::{River3D, Water3D, Waters, Weather, WeatherNow};
 use horizon_scene::{Component, SnapshotCodecs, SnapshotError, decode_snapshot_state, encode_snapshot_state};
 
 use crate::components2d::{
@@ -275,7 +275,7 @@ pub fn standard_snapshot_codecs(
     codecs.component("horizon.river3d/1", encode_snapshot_state::<River3D>, decode_snapshot_state::<River3D>)?;
     codecs.resource("horizon.waters/1", encode_snapshot_state::<Waters>, decode_snapshot_state::<Waters>)?;
     // Nothing in the next tick depends on it.
-    codecs.host_resource::<Happenings>();
+    horizon_nature::leave_alone(&mut codecs);
     #[cfg(feature = "nanite")]
     crate::components3d::register_snapshot_codecs(&mut codecs)?;
     #[cfg(feature = "scripting")]
