@@ -374,6 +374,7 @@ pub const GI_PROBES: u32 = 2;
 pub const TONE_NONE: u32 = 0;
 pub const TONE_ACES: u32 = 1;
 pub const TONE_AGX: u32 = 2;
+pub const TONE_REINHARD: u32 = 3;
 
 /// The leaf form of [`GpuBvhChild::child`]: `count` clusters from `first`, both of the mesh's own.
 pub const fn bvh_leaf(first: u32, count: u32) -> u32 {

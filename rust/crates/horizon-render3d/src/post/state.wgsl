@@ -1,5 +1,5 @@
 // state.wgsl: what the passes after lighting share. Put it after common.wgsl.
-struct PostInputs {                   // 96 bytes, uniform
+struct PostInputs {                   // 112 bytes, uniform
     seconds: f32,                     // since the last frame
     bias: f32,                        // stops
     automatic: u32,
@@ -11,8 +11,12 @@ struct PostInputs {                   // 96 bytes, uniform
     curve: u32,                       // for tone_map_linear
     ev100: f32,                       // where the exposure isn't automatic
     memory: u32,                      // whether TAA knows the jumps of each pixel for eight frames
-    pad: u32,
+    ignored: f32,                     // the share of the picture at each end that says nothing about how bright it is
     white: mat3x3<f32>,               // the white balance, for light
+    to_brighter: f32,                 // how fast the eye gets used to more light, of the way that is left, as a rate a second
+    to_darker: f32,
+    glow_taken: f32,                  // the share of what glows that is missing where it came from, so that no light is added
+    pad: f32,
 }
 /// The start of the buffer that cs_exposure_adapt leaves for the next frame.
 struct Adapted {
@@ -22,6 +26,18 @@ struct Adapted {
     known: u32,
 }
 fn luminance(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)); }
+/// How much of what is over the threshold a pixel can give at most, in whites. In the evening the shade of a lamp is five
+/// hundred times as bright as white, and even a thousandth of that would lie over the whole room as a haze.
+const MOST_GLOW: f32 = 16.0;
+/// The part of a light that glows, with a soft threshold. The light is one times the exposure.
+fn over_threshold(light: vec3<f32>, threshold: f32) -> vec3<f32> {
+    let brightness = max(light.r, max(light.g, light.b));
+    let knee = threshold * 0.5;
+    var soft = clamp(brightness - threshold + knee, 0.0, 2.0 * knee);
+    soft = soft * soft / (4.0 * knee + 1.0e-4);
+    let over = max(soft, brightness - threshold);
+    return light * (over / (1.0 + over / MOST_GLOW) / max(brightness, 1.0e-4));
+}
 /// pcg3d (Jarzynski and Olano 2020).
 fn random_bits(seed: vec3<u32>) -> vec3<u32> {
     var v = seed * 1664525u + 1013904223u;

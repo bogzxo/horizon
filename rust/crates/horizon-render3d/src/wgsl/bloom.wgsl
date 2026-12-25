@@ -2,9 +2,6 @@
 // halving (Jimenez 2014), a soft threshold in the first, and a tent on the way back up that adds every size in. All levels
 // hold light times the exposure, so the threshold is a brightness on the screen. Put it after common.wgsl and state.wgsl.
 
-/// How much of what is over the threshold a pixel can give at most, in whites. In the evening the shade of a lamp is five
-/// hundred times as bright as white, and even a thousandth of that would lie over the whole room as a haze.
-const MOST_GLOW: f32 = 16.0;
 /// What each size counts against the one that is half as wide, so that a glow stays close to what glows.
 /// `GLOW_IN_ALL` makes up for the sum.
 const WIDER: f32 = 0.6;
@@ -49,12 +46,7 @@ fn down(id: vec2<u32>, first: bool) {
         light = group_of(k * e1, l * e1, m * e1, n * e1) * 0.5
             + group_of(a * e1, b * e1, d * e1, e * e1) * 0.125 + group_of(b * e1, c * e1, e * e1, g * e1) * 0.125
             + group_of(d * e1, e * e1, h * e1, i * e1) * 0.125 + group_of(e * e1, g * e1, i * e1, j * e1) * 0.125;
-        let brightness = max(light.r, max(light.g, light.b));
-        let knee = inputs.threshold * 0.5;
-        var soft = clamp(brightness - inputs.threshold + knee, 0.0, 2.0 * knee);
-        soft = soft * soft / (4.0 * knee + 1.0e-4);
-        let over = max(soft, brightness - inputs.threshold);
-        light *= over / (1.0 + over / MOST_GLOW) / max(brightness, 1.0e-4);
+        light = over_threshold(light, inputs.threshold);
     } else {
         light = (k + l + m + n) * 0.125 + (a + c + h + j) * 0.03125 + (b + d + g + i) * 0.0625 + e * 0.125;
     }

@@ -3,7 +3,9 @@
 use bytemuck::{Pod, Zeroable};
 use horizon_graphics::TONE_MAP_WGSL;
 use horizon_nanite::gpu::GpuView;
-use wgpu::{BindGroupLayoutEntry, ShaderStages, StorageTextureAccess, TextureFormat, TextureViewDimension};
+use wgpu::{
+    BindGroupLayoutEntry, BindingType, ShaderStages, StorageTextureAccess, TextureFormat, TextureSampleType, TextureViewDimension,
+};
 
 use crate::pass::*;
 use crate::resources::HDR_FORMAT;
@@ -12,12 +14,19 @@ use crate::sky::{filtering, texture_smooth};
 
 /// What the passes after lighting share.
 const STATE: &str = include_str!("state.wgsl");
+const DITHER: &str = include_str!("dither.wgsl");
+const LOOK_STEPS: &str = include_str!("look_steps.wgsl");
+const LENS: &str = include_str!("lens.wgsl");
+const FOCUS: &[&str] = &[COMMON, STATE, LENS, include_str!("focus.wgsl")];
+const BLUR: &[&str] = &[COMMON, STATE, LENS, include_str!("blur.wgsl")];
 
 pub(super) const CLOSED_FORMAT: TextureFormat = TextureFormat::Rgba8Snorm;
 /// `surface_map` in gtao.wgsl.
 pub(super) const SURFACE_FORMAT: TextureFormat = TextureFormat::Rg32Uint;
 /// `Kept` in gtao.wgsl.
 pub(super) const KEPT_FORMAT: TextureFormat = TextureFormat::Rg32Uint;
+/// Two halves, as in `pack2x16float`.
+pub(super) const PAIR_FORMAT: TextureFormat = TextureFormat::R32Uint;
 
 const C: ShaderStages = ShaderStages::COMPUTE;
 const F: ShaderStages = ShaderStages::FRAGMENT;
@@ -27,6 +36,18 @@ const fn smooth(binding: u32, stages: ShaderStages) -> BindGroupLayoutEntry {
 }
 const fn written(binding: u32, format: TextureFormat) -> BindGroupLayoutEntry {
     storage_texture(binding, C, StorageTextureAccess::WriteOnly, format)
+}
+/// `texture_3d<f32>` that is only loaded.
+const fn cube(binding: u32, stages: ShaderStages) -> BindGroupLayoutEntry {
+    texture(binding, stages, TextureSampleType::Float { filterable: false }, TextureViewDimension::D3)
+}
+const fn written_cube(binding: u32) -> BindGroupLayoutEntry {
+    let ty = BindingType::StorageTexture {
+        access: StorageTextureAccess::WriteOnly,
+        format: HDR_FORMAT,
+        view_dimension: TextureViewDimension::D3,
+    };
+    BindGroupLayoutEntry { binding, visibility: C, ty, count: None }
 }
 const fn compute(
     entry: &'static str,
@@ -40,7 +61,8 @@ const fn compute(
 const BLOOM_LEVEL: &[BindGroupLayoutEntry] =
     &[uniform::<PostInputs>(0, C), storage(1, C), smooth(2, C), filtering(3, C), written(5, HDR_FORMAT)];
 
-/// The compute passes by their place in [`PASSES`]. The tone map comes last.
+/// By their place in [`PASSES`]. Those up to the tone map are made with [`Post`](super::Post), and the ones after it when a view
+/// first has a look or a lens.
 pub(super) const OCCLUSION: usize = 0;
 pub(super) const OCCLUSION_SMOOTH: usize = 1;
 pub(super) const OCCLUSION_SPREAD: usize = 2;
@@ -51,6 +73,10 @@ pub(super) const BLOOM_UP: usize = 6;
 pub(super) const COUNT: usize = 7;
 pub(super) const ADAPT: usize = 8;
 pub(super) const DRAW: usize = 9;
+pub(super) const LOOK: usize = 10;
+pub(super) const SEEN: usize = 11;
+/// The first of the three for depth of field and then the two for motion blur.
+pub(super) const LENS_FIRST: usize = 12;
 
 pub const PASSES: &[PassDesc] = &[
     compute(
@@ -133,9 +159,96 @@ pub const PASSES: &[PassDesc] = &[
         also: &["fs_tone_map"],
         kind: PassKind::Draw,
         max_storage: 1,
-        shader: &[COMMON, STATE, TONE_MAP_WGSL, TONE_MAP],
+        shader: &[COMMON, STATE, TONE_MAP_WGSL, DITHER, TONE_MAP],
         groups: &[&[uniform::<PostInputs>(0, F), storage(1, F), texture_load(2, F), smooth(3, F), filtering(4, F)]],
     },
+    compute(
+        "cs_look",
+        0,
+        &[COMMON, STATE, TONE_MAP_WGSL, LOOK_STEPS, include_str!("look.wgsl")],
+        &[&[uniform::<Look>(0, C), cube(1, C), cube(2, C), written_cube(3)]],
+    ),
+    PassDesc {
+        entry: "vs_seen",
+        also: &["fs_seen"],
+        kind: PassKind::Draw,
+        max_storage: 1,
+        shader: &[COMMON, STATE, TONE_MAP_WGSL, LOOK_STEPS, DITHER, include_str!("seen.wgsl")],
+        groups: &[&[
+            uniform::<PostInputs>(0, F),
+            storage(1, F),
+            smooth(2, F),
+            smooth(3, F),
+            filtering(4, F),
+            uniform::<Seen>(5, F),
+            texture_smooth(6, F, TextureViewDimension::D3),
+            smooth(7, F),
+        ]],
+    },
+    compute(
+        "cs_focus_half",
+        1,
+        FOCUS,
+        &[&[
+            uniform::<GpuView>(0, C),
+            uniform::<LensInputs>(1, C),
+            texture_load(2, C),
+            texture_depth(3, C),
+            written(9, HDR_FORMAT),
+            written(11, PAIR_FORMAT),
+            storage(12, C),
+            written(13, HDR_FORMAT),
+            written(14, HDR_FORMAT),
+        ]],
+    ),
+    compute(
+        "cs_focus_gather",
+        0,
+        FOCUS,
+        &[&[
+            uniform::<LensInputs>(1, C),
+            filtering(4, C),
+            smooth(5, C),
+            texture_uint(6, C),
+            written(9, HDR_FORMAT),
+            written(10, HDR_FORMAT),
+        ]],
+    ),
+    compute(
+        "cs_focus_lay",
+        0,
+        FOCUS,
+        &[&[
+            uniform::<GpuView>(0, C),
+            uniform::<LensInputs>(1, C),
+            texture_load(2, C),
+            texture_depth(3, C),
+            filtering(4, C),
+            smooth(7, C),
+            smooth(8, C),
+            written(9, HDR_FORMAT),
+        ]],
+    ),
+    compute(
+        "cs_blur_tiles",
+        0,
+        BLUR,
+        &[&[uniform::<GpuView>(0, C), uniform::<LensInputs>(1, C), texture_uint(5, C), written(11, PAIR_FORMAT)]],
+    ),
+    compute(
+        "cs_blur",
+        0,
+        BLUR,
+        &[&[
+            uniform::<GpuView>(0, C),
+            uniform::<LensInputs>(1, C),
+            texture_load(2, C),
+            texture_depth(3, C),
+            texture_uint(5, C),
+            texture_uint(6, C),
+            written(9, HDR_FORMAT),
+        ]],
+    ),
 ];
 
 /// `GtaoInputs` in gtao.wgsl.
@@ -167,10 +280,70 @@ pub(super) struct PostInputs {
     pub curve: u32,
     pub ev100: f32,
     pub memory: u32,
-    pub pad: u32,
+    pub ignored: f32,
     /// The columns of the white balance.
     pub white: [[f32; 4]; 3],
+    pub to_brighter: f32,
+    pub to_darker: f32,
+    pub glow_taken: f32,
+    pub pad: f32,
 }
+
+/// `Look` in look.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub(super) struct Look {
+    pub white: [[f32; 4]; 3],
+    pub gain: [f32; 3],
+    pub saturation: f32,
+    pub lift: [f32; 3],
+    pub contrast: f32,
+    pub power: [f32; 3],
+    pub curve: u32,
+    pub tables: [LookTable; 2],
+}
+
+/// The four numbers in `Look` for each table.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub(super) struct LookTable {
+    pub from: [f32; 3],
+    pub share: f32,
+    pub over: [f32; 3],
+    pub pad: f32,
+}
+
+/// `Seen` in seen.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub(super) struct Seen {
+    pub vignette: f32,
+    pub aberration: f32,
+    pub dirt: f32,
+    pub graded: u32,
+    pub corner: [f32; 2],
+    pub pad: [f32; 2],
+}
+
+/// `LensInputs` in lens.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
+pub(super) struct LensInputs {
+    pub spread: f32,
+    pub widest: f32,
+    pub focus: f32,
+    pub blades: f32,
+    pub shutter: f32,
+    pub longest: f32,
+    pub reach: u32,
+    pub frame: u32,
+    pub far: f32,
+    pub pad: [f32; 3],
+}
+
+// By the shaders.
+const _: () = assert!(size_of::<PostInputs>() == 112 && size_of::<Look>() == 160);
+const _: () = assert!(size_of::<Seen>() == 32 && size_of::<LensInputs>() == 48);
 
 /// `Counted` in exposure.wgsl.
 #[repr(C)]

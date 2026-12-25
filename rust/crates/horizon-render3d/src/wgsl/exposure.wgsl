@@ -1,6 +1,6 @@
 // exposure.wgsl: how bright the picture is, and an eye that gets used to it (plan section 7.6). cs_exposure counts the
 // luminance of every few pixels in 64 bins of the logarithm. cs_exposure_adapt takes the mean of what is between the
-// darkest 5% and the brightest 5%, or more where that would burn out what a lamp lights in the dark, goes a part of the
+// darkest and the brightest few percent, or more where that would burn out what a lamp lights in the dark, goes a part of the
 // way there, and empties the bins. Put it after common.wgsl and state.wgsl.
 struct Counted {
     now: Adapted,
@@ -17,11 +17,6 @@ const HIGHEST = 16.0;
 const A_BIN = (HIGHEST - LOWEST) / f32(BINS - 1u);
 /// A pixel counts this much, shared by the two bins beside it, so that the mean doesn't go in steps.
 const PARTS = 16.0;
-const DARK_SHARE = 0.05;
-const BRIGHT_SHARE = 0.95;
-/// Of the way that is left, as a rate a second. Eyes get used to the light much faster than to the dark.
-const TO_BRIGHTER = 3.0;
-const TO_DARKER = 1.0;
 /// What a surface of middle grey in the mean light comes out as.
 const GREY = 0.18;
 /// Stops from there up to the brightest that counts. More of them would come out white.
@@ -72,7 +67,7 @@ fn cs_exposure_adapt() {
         var weights = 0.0;
         var brightest = LOWEST;
         for (var i = 0u; i < BINS; i++) {
-            let weight = max(min(before + bins[i], BRIGHT_SHARE * total) - max(before, DARK_SHARE * total), 0.0);
+            let weight = max(min(before + bins[i], (1.0 - inputs.ignored) * total) - max(before, inputs.ignored * total), 0.0);
             sum += weight * (LOWEST + f32(i) * A_BIN);
             weights += weight;
             if weight > 0.0 { brightest = LOWEST + f32(i) * A_BIN; }
@@ -80,7 +75,7 @@ fn cs_exposure_adapt() {
         }
         now.measured = sum / weights;
         let right = max(now.measured, brightest - HEADROOM);
-        let rate = select(TO_DARKER, TO_BRIGHTER, right > now.mean);
+        let rate = select(inputs.to_darker, inputs.to_brighter, right > now.mean);
         let left = select(exp(-rate * inputs.seconds), 0.0, now.known == 0u || inputs.cut != 0u);
         now.mean = mix(right, now.mean, left);
         now.known = 1u;

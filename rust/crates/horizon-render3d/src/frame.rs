@@ -68,6 +68,10 @@ pub enum Step {
     /// Moves them as well, in the first view.
     Particles,
     Taa,
+    /// Depth of field, over what TAA has made calm. Only in views whose lens has it.
+    Focus,
+    /// The same for what moves.
+    MotionBlur,
     Bloom,
     Exposure,
     ToneMap,
@@ -121,6 +125,8 @@ pub const FRAME: &[Step] = &[
     Glass,
     Particles,
     Taa,
+    Focus,
+    MotionBlur,
     Bloom,
     Exposure,
     ToneMap,
@@ -170,6 +176,8 @@ impl Step {
             Glass => "glass",
             Particles => "particles",
             Taa => "taa",
+            Focus => "depth of field",
+            MotionBlur => "motion blur",
             Bloom => "bloom",
             Exposure => "exposure",
             ToneMap => "tone map",
@@ -329,7 +337,7 @@ impl Passes {
         let five = || join(|| self.fog.make(gpu, &sampler, world, all), || self.grass.make(gpu, world, all));
         let ground = || join(|| self.tracks.make(gpu, world, all), || self.material.make(gpu, world));
         let six = || join(|| self.particles.make(gpu, &sampler, world, all), ground);
-        let seven = || cull.make_captures(gpu, captures);
+        let seven = || join(|| cull.make_captures(gpu, captures), || self.post.make(gpu, view));
         join(one, || join(two, || join(three, || join(four, || join(five, || join(six, seven))))));
     }
 
@@ -385,6 +393,7 @@ impl Passes {
             || self.grass.is_making()
             || self.tracks.is_making()
             || self.particles.is_making()
+            || self.post.is_making()
             || self.gi.is_making()
             || self.cull.is_making()
             || self.raster.hardware.is_making()
@@ -452,6 +461,8 @@ impl Passes {
                 self.particles.record(ctx, &self.gi, nearest);
             },
             Taa => self.post.taa(ctx),
+            Focus => self.post.focus(ctx),
+            MotionBlur => self.post.motion_blur(ctx),
             Bloom => self.post.bloom(ctx),
             Exposure => self.post.exposure(ctx),
             ToneMap => self.post.tone_map(ctx),
@@ -545,7 +556,8 @@ mod tests {
             [Grass, Gtao, Gi, Reflections, Lighting],
             [Fog, Water, Glass, Particles, Taa],
             [Gi, Lighting, Sky, Fog, Water],
-            [Taa, Bloom, Exposure, ToneMap, ReadBack],
+            [MotionBlur, Bloom, Exposure, ToneMap, ReadBack],
+            [Taa, Focus, MotionBlur, Bloom, Exposure],
         ] {
             assert!(order.windows(2).all(|pair| at(pair[0]) < at(pair[1])), "{order:?}");
         }
