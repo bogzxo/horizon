@@ -1249,6 +1249,75 @@ fn a_player_changes_a_key_and_finds_it_again() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// A limit ends the wait for a key, and the next key is for the game again.
+#[test]
+fn a_player_has_so_long_to_press_a_key() {
+    const SCRIPT: &str = r#"behaviour Probe {
+    var shown: text = "";
+    on fixed_tick(dt) { if input.pressed(menu) { this.ask(); } }
+    func ask() {
+        this.shown = "Press a key";
+        let button = try await input.next_button() within 5fr else "none";
+        this.shown = $"{button}";
+    }
+}"#;
+    let manifest = "project { name: \"Test\", namespace: Test, version: 0.1.0, typing: loose, actions: { menu: [M] } }";
+    let mut game = Game::of(manifest, SCRIPT, "entity Probe { Probe probe {} }", None);
+    let tick = |game: &mut Game, menu: bool, button: Option<&str>| {
+        let input = TickInput::default().with("menu", 0.0, menu, menu);
+        let input = TickInput { button: button.map(str::to_owned), ..input };
+        game.host.step(&mut game.world, DT, &input).unwrap();
+        (game.host.wants_button(), game.text("shown"))
+    };
+    let waits = (true, "Press a key".to_owned());
+    assert_eq!(tick(&mut game, true, None), waits);
+    assert_eq!(tick(&mut game, false, None), waits);
+    assert_eq!(tick(&mut game, false, Some("E")), (false, "E".into()));
+    assert_eq!(tick(&mut game, true, None), waits);
+    for _ in 0..4 {
+        assert_eq!(tick(&mut game, false, None), waits);
+    }
+    // The last moment is in time.
+    assert_eq!(tick(&mut game, false, Some("Q")), (false, "Q".into()));
+    assert_eq!(tick(&mut game, true, None), waits);
+    for _ in 0..4 {
+        assert_eq!(tick(&mut game, false, None), waits);
+    }
+    for _ in 0..3 {
+        assert_eq!(tick(&mut game, false, None), (false, "none".into()));
+    }
+}
+
+/// A routine that ends others in the tick in which they were to go on. They are among those whose time has come, and end
+/// without a word all the same.
+#[test]
+fn a_routine_that_is_ended_in_the_middle_of_a_tick_is_no_fault() {
+    const SCRIPT: &str = r#"behaviour Probe {
+    var shown: text = "";
+    on ready {
+        let both = race(this.walk("a", 2), this.walk("b", 2));
+        await 2fr;
+        both.cancel();
+        this.shown += "cancelled ";
+        let first = await race(this.walk("c", 1), this.walk("d", 1), this.walk("e", 9));
+        this.shown += $"won {first}";
+    }
+    func walk(name: text, frames: int): text {
+        this.shown += $"{name}+ ";
+        for (i in 0..frames) { await 1fr; }
+        this.shown += $"{name}- ";
+        name
+    }
+}"#;
+    let mut game = Game::new(SCRIPT, "entity Probe { Probe probe {} }");
+    for _ in 0..20 {
+        game.host.step(&mut game.world, DT, &TickInput::default()).unwrap();
+    }
+    assert_eq!(game.text("shown"), "a+ b+ cancelled c+ d+ e+ c- d- won c");
+    assert!(game.host.fault().is_none());
+    assert_eq!(game.host.take_output(), "");
+}
+
 /// Scripts that say in each tick what is to be played cost no memory for it, and neither does an entity that has a
 /// sound and an animation and no script.
 ///

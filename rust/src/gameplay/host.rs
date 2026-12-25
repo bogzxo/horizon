@@ -1777,7 +1777,11 @@ impl GameplayHost {
                 2 => self.deliver_contacts(world),
                 3 => self.deliver_figures(world),
                 4 => self.deliver_tasks(world),
-                5 => self.resume_ready(world),
+                5 => {
+                    let ready = self.resume_ready(world);
+                    // A stop among the timers still leaves the started calls to do.
+                    self.or_later(ready, || Todo::Started).and_then(|()| self.deliver_started())
+                }
                 6 => self.run_enable_changes(world, 0),
                 7 => self.run_hook_all(world, Lifecycle::FixedTick, 0, dt),
                 _ => Ok(()),
@@ -1960,6 +1964,8 @@ impl GameplayHost {
                 }
                 Ok(Value::Null)
             }
+            // A mistake in a started call is one of its task. Whoever waits for it hears of it.
+            Err(_) if self.vm.fail_started() => Ok(Value::Null),
             Err(trap) => {
                 let mut fault = self.fault_of(hook, owner.map(|i| &self.state.instances[i]));
                 if self.vm.fault().is_none() {
@@ -3886,6 +3892,20 @@ impl GameplayHost {
         self.resume_tasks()
     }
 
+    /// Tells of the calls that `race`, `all` and `within` started and that are through, or late, and goes on with who waits
+    /// for them, until a tick has nothing left for them. This comes behind the timers, so whoever is through in the tick in
+    /// which its time ends was in time.
+    pub(super) fn deliver_started(&mut self) -> Result<(), Halt> {
+        while self.vm.deliver_started() {
+            let ran = self.resume_tasks();
+            self.or_later(ran, || Todo::Started)?;
+            // Those that lost or were late wait for nothing more.
+            let vm = &self.vm;
+            self.state.suspended.retain(|&(handle, _)| vm.waiting_on(handle).is_some());
+        }
+        Ok(())
+    }
+
     /// Resumes what waited for the tasks that were delivered, in the order of the tasks.
     fn resume_tasks(&mut self) -> Result<(), Halt> {
         while let Some(handle) = self.vm.due_task() {
@@ -3918,13 +3938,7 @@ impl GameplayHost {
         // What it goes on with may have changed since, and that is not the fault of the game.
         if let Err(Halt::Fault(fault)) = &ran
             && outdated
-            && self.vm.fault().is_some_and(|fault| {
-                use hidl_runtime::vm::Reason as R;
-                matches!(
-                    fault.reason,
-                    R::Field { .. } | R::Boundary { .. } | R::Member(_) | R::FunctionRemoved | R::Overtaken
-                )
-            })
+            && self.vm.fault().is_some_and(|fault| fault.reason.is_from_a_change())
         {
             let ended = format!("a routine that waited while its script was changed has ended: {fault}\n");
             self.output.push_str(&ended);
@@ -3955,6 +3969,10 @@ impl GameplayHost {
         let mut from = 0;
         let mut result = Ok(());
         for (at, &handle) in ready.iter().enumerate() {
+            // One that ran before it in this tick may have ended it. Its place goes at the end, as the places are counted.
+            if self.vm.waiting_on(handle).is_none() {
+                continue;
+            }
             // What a resumed coroutine waits for next is added behind `taken`.
             let suspended = &self.state.suspended;
             let is = |i: &usize| !taken.get(*i).is_some_and(|t| *t) && suspended[*i].0 == handle;
@@ -3977,10 +3995,10 @@ impl GameplayHost {
                 break;
             }
         }
-        let mut position = 0;
-        self.state.suspended.retain(|_| {
+        let (vm, mut position) = (&self.vm, 0);
+        self.state.suspended.retain(|&(handle, _)| {
             position += 1;
-            !taken.get(position - 1).is_some_and(|t| *t)
+            !taken.get(position - 1).is_some_and(|t| *t) && vm.waiting_on(handle).is_some()
         });
         result
     }

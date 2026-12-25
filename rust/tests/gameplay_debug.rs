@@ -76,19 +76,46 @@ behaviour Patrol(pace: int = 3) {
     on enable { note(30 + this.pace); }
     on disable { note(40 + this.pace); }
 }
+// Starts what it calls beside itself, which wins, loses or runs out of time.
+behaviour Racer(pace: int = 2) {
+    on ready {
+        var round = 0;
+        while (round < 400) {
+            round += 1;
+            let won = await race(this.walk(round % 4, 80), this.nested(round), wait(3fr));
+            note(won == null ? 1 : won as int);
+            let (a, b) = await all(this.walk(1, 90), twice(round));
+            note(a as int + b as int);
+            let late = try await this.nested(round) within 2fr else 7;
+            note(late as int);
+        }
+    }
+    func walk(frames: int, what: int): int {
+        for (i in 0..frames) {
+            await 1fr;
+            note(what + i);
+        }
+        what * this.pace
+    }
+    func nested(n: int): int {
+        let one = await race(this.walk(4, n), this.walk(n % 5, n + 3));
+        note(one as int);
+        one as int
+    }
+}
 "#;
 const FLAT: &str = r#"scene 2d
 entity Hero { at: (100, 50), Walker walker { stride: 2 }, Marks marks {}, Hurtbox2D body { size: (20, 20), layer: 2, mask: 1 } }
 entity Claw { at: (100, 50), Patrol patrol {}, Hitbox2D claw { size: (90, 20), layer: 1, mask: 2 } }
-entity Lamp { Patrol patrol { pace: 5 }, Walker walker {} }
+entity Lamp { Patrol patrol { pace: 5 }, Walker walker {}, Racer racer {} }
 "#;
 const SPACE: &str = r#"scene 3d
 entity Floor { at: (0, -0.5, 0), layer: world, PrototypeBlock3D block { size: (40, 1, 40) } }
 entity Hero { at: (0, 0.6, 0), Walker walker { stride: 2 }, Marks marks {}, RigidBody3D body {}, Collider3D hull {} }
 entity Guard { at: (3, 1, 0), Patrol patrol {}, RigidBody3D body {}, Collider3D hull {} }
-entity Lamp { at: (0, 9, 0), Patrol patrol { pace: 5 }, Walker walker {} }
+entity Lamp { at: (0, 9, 0), Patrol patrol { pace: 5 }, Walker walker {}, Racer racer {} }
 "#;
-const DRONE: &str = "prefab 3d\nentity Drone { tag: drone, Patrol patrol { pace: 7 }, Walker walker { stride: 4 } }\n";
+const DRONE: &str = "prefab 3d\nentity Drone { tag: drone, Patrol patrol { pace: 7 }, Walker walker { stride: 4 }, Racer racer { pace: 3 } }\n";
 
 struct Files(BTreeMap<String, Vec<u8>>);
 impl ProjectFiles for Files {
