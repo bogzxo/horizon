@@ -21,6 +21,7 @@ use crate::capture::{Capture, FACES, Gather, Lit, NEAR, Studio};
 use crate::frame::Passes;
 use crate::resources::{Gpu, SceneResources, storage_buffer, uniform_buffer};
 use crate::sky::bind;
+use crate::trial::NEAR_FIRST;
 use crate::{KeptLight, LightProbeVolume, LightStore, RenderWorld3D};
 
 /// Times a probe is drawn at least after something changed. Each one takes the light one bounce further.
@@ -1388,12 +1389,33 @@ impl Work {
     }
 
     /// Says which probes the next round is for. While the light never rests, a round through all of a large level takes so long
-    /// that the sun is somewhere else by its end.
+    /// that the sun is somewhere else by its end. With `near_first` a round is for a few probes near the camera, until all have had
+    /// all rounds but their last. That one is for all together, because the first ones saw the others with less light than they have by
+    /// then. Whatever still changes in it goes on as ever.
     fn take_turns(&mut self, passes: &Passes, world: &RenderWorld3D) {
         self.round = [0, self.round[0]];
         self.probes.iter_mut().for_each(|probe| probe.skips = false);
         let (Some(field), Some(view)) = (&passes.gi.field, world.views.first()) else { return };
-        if self.starting || !never_rests(self.rested, self.changing) {
+        let changes = never_rests(self.rested, self.changing);
+        if self.starting || !changes && !NEAR_FIRST.on() {
+            return;
+        }
+        if !changes {
+            let (eye, ahead) = (view.camera.position, view.camera.rotation * Vec3::NEG_Z);
+            let mut due = vec![];
+            for (number, grid) in field.grids.iter().enumerate() {
+                for index in grid.first..grid.first + grid.len() {
+                    let probe = &self.probes[index as usize];
+                    if probe.is_next(false, 0) {
+                        let place = grid.home(index);
+                        let covered = field.grids[..number].iter().any(|over| over.holds(place));
+                        due.push(Due { index, last: probe.lit && probe.left == 1, covered, away: away_from(eye, ahead, place) });
+                    }
+                }
+            }
+            for index in others_of_near_ones(&mut due) {
+                self.probes[index as usize].skips = true;
+            }
             return;
         }
         let mut due: Vec<(f32, u32)> = vec![];
@@ -1848,6 +1870,38 @@ fn never_rests(rested: u32, changing: u32) -> bool {
     crate::trial::FOLLOW.on() && rested < GOES_ON[0] && changing >= GOES_ON[1] + rested
 }
 
+/// A probe that has rounds left.
+struct Due {
+    index: u32,
+    /// It has light and only its last round to come.
+    last: bool,
+    /// Another volume covers it, so no surface takes any light from it.
+    covered: bool,
+    /// See [`away_from`].
+    away: f32,
+}
+
+/// The square of how far a place is from the camera. What is behind the camera counts as twice as far, because it isn't seen before the
+/// camera turns.
+fn away_from(eye: Vec3, ahead: Vec3, place: Vec3) -> f32 {
+    let way = place - eye;
+    way.length_squared() * if way.dot(ahead) < 0.0 { 4.0 } else { 1.0 }
+}
+
+/// Those that a round leaves out so that [`GROUP`] probes near the camera get on. None once all have only their last round to come.
+fn others_of_near_ones(due: &mut [Due]) -> Vec<u32> {
+    let key = |due: &Due| (due.last, due.covered);
+    let more = due.iter().filter(|due| !due.last).count();
+    if more == 0 {
+        return vec![];
+    }
+    let group = more.min(GROUP as usize);
+    if due.len() > group {
+        due.select_nth_unstable_by(group, |a, b| key(a).cmp(&key(b)).then(a.away.total_cmp(&b.away)).then(a.index.cmp(&b.index)));
+    }
+    due[group..].iter().map(|due| due.index).collect()
+}
+
 /// Those of `due`, probes with their distances from the camera, that a round leaves out. The nearest ones are never among them.
 fn others_of_a_turn(due: &mut [(f32, u32)], turn: &mut usize) -> Vec<u32> {
     let near = (due.len() / 4).max(NEAR_ONES);
@@ -1992,6 +2046,37 @@ mod tests {
         }
         assert!(drawn[180..420].iter().all(|times| *times == 12) && drawn[430..].iter().all(|times| *times == 4), "{drawn:?}");
         assert!(others_of_a_turn(&mut probes()[..60], &mut turn).is_empty(), "few need no turns");
+    }
+
+    #[test]
+    fn those_near_the_camera_get_on_first_and_the_last_round_is_for_all() {
+        // In a row along the view, with the camera in the middle.
+        let place = |index: u32| Vec3::Z * (index as f32 - 500.0);
+        let (mut left, mut ended, mut rounds) = (vec![3u8; 1000], vec![0; 1000], 0);
+        while left.iter().any(|left| *left > 0) {
+            rounds += 1;
+            let away = |index| away_from(Vec3::ZERO, Vec3::NEG_Z, place(index));
+            let is_due = |index: &u32| left[*index as usize] > 0;
+            let mut due: Vec<_> = (0..1000)
+                .filter(is_due)
+                .map(|index| Due { index, last: left[index as usize] == 1, covered: index == 499, away: away(index) })
+                .collect();
+            let others = others_of_near_ones(&mut due);
+            let drawn: Vec<u32> = (0..1000).filter(is_due).filter(|index| !others.contains(index)).collect();
+            assert!(drawn.len() <= GROUP as usize || drawn.len() == 1000 && left.iter().all(|left| *left == 1), "{}", drawn.len());
+            for index in drawn {
+                left[index as usize] -= 1;
+                if left[index as usize] == 1 {
+                    ended[index as usize] = rounds;
+                }
+            }
+        }
+        // Two rounds for each group, and one for all.
+        assert_eq!(rounds, 1000usize.div_ceil(GROUP as usize) * 2 + 1);
+        assert_eq!((ended[498], ended[440], ended[520]), (2, 2, 2), "near the camera");
+        assert!(ended[400] < ended[600], "what is in front goes first");
+        assert_eq!(ended[499], ended.iter().copied().max().unwrap(), "nobody sees the light of a covered one");
+        assert!(others_of_near_ones(&mut []).is_empty());
     }
 
     #[test]
