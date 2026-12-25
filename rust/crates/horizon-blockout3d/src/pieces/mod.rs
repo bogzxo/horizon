@@ -48,7 +48,7 @@ pub enum Pattern {
     Crumbs,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Cutting {
     /// About how many pieces. Hollow things and those with thin parts give some more.
     pub pieces: u32,
