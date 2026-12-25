@@ -330,6 +330,11 @@ pub enum BridgeMessage {
         keep_world: bool,
     },
     GetRuntimeChanges,
+    /// Whether what scripts draw with `debug` is to be seen, which it is until somebody says so. The game goes on
+    /// collecting it, so that it is there as soon as it is switched on again. It has no answer.
+    ScriptDrawings {
+        on: bool,
+    },
     RuntimeChanges {
         changes: Value,
     },
@@ -613,6 +618,9 @@ impl BridgeMessage {
                 keep_world: read_field(value, "keepWorld")?,
             },
             "get_runtime_changes" => Self::GetRuntimeChanges,
+            "script_drawings" => Self::ScriptDrawings {
+                on: read_field(value, "on")?,
+            },
             "runtime_changes" => Self::RuntimeChanges {
                 changes: read_field(value, "changes")?,
             },
@@ -787,6 +795,7 @@ impl BridgeMessage {
             Self::DestroyEntity { entity_id } => serde_json::json!({"type": "destroy_entity", "entityId": entity_id}),
             Self::ReparentEntity { entity_id, new_parent, keep_world } => serde_json::json!({"type": "reparent_entity", "entityId": entity_id, "newParent": new_parent, "keepWorld": keep_world}),
             Self::GetRuntimeChanges => serde_json::json!({"type": "get_runtime_changes"}),
+            Self::ScriptDrawings { on } => serde_json::json!({"type": "script_drawings", "on": on}),
             Self::RuntimeChanges { changes } => serde_json::json!({"type": "runtime_changes", "changes": changes}),
             Self::TimeTravel { op, args } => serde_json::json!({"type": "time_travel", "op": op, "args": args}),
             Self::TimeTravelState { ok, state, error } => serde_json::json!({"type": "time_travel_state", "ok": ok, "state": state, "error": error}),
@@ -1056,6 +1065,7 @@ impl BridgeMessage {
             Self::DestroyEntity { .. } => "destroy_entity",
             Self::ReparentEntity { .. } => "reparent_entity",
             Self::GetRuntimeChanges => "get_runtime_changes",
+            Self::ScriptDrawings { .. } => "script_drawings",
             Self::RuntimeChanges { .. } => "runtime_changes",
             Self::TimeTravel { .. } => "time_travel",
             Self::TimeTravelState { .. } => "time_travel_state",

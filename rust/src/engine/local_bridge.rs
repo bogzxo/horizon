@@ -11,6 +11,8 @@ type Reload = Box<dyn FnMut(&mut GameEngine, &str) -> Result<usize, String>>;
 type TimeTravelHandler =
     Box<dyn FnMut(&mut GameEngine, &str, &bridge::json::Value) -> Result<bridge::json::Value, String>>;
 
+/// Whether what the scripts draw is to be seen.
+type Drawings = Box<dyn FnMut(&mut GameEngine, bool)>;
 type Debugger = Box<dyn FnMut(&mut GameEngine, Option<&bridge::json::Value>) -> Vec<bridge::json::Value>>;
 
 /// Install in engine resources. Native callers may pass the link returned by
@@ -20,6 +22,7 @@ pub struct LocalBridge {
     reload: Option<Reload>,
     time_travel: Option<TimeTravelHandler>,
     debugger: Option<Debugger>,
+    drawings: Option<Drawings>,
     authoring: Option<authoring::Authoring>,
     /// The scene the editor knows the game is in.
     scene: Option<String>,
@@ -33,6 +36,7 @@ impl LocalBridge {
             reload: None,
             time_travel: None,
             debugger: None,
+            drawings: None,
             authoring: None,
             scene: None,
             #[cfg(feature = "audio")]
@@ -55,6 +59,11 @@ impl LocalBridge {
         handler: impl FnMut(&mut GameEngine, Option<&bridge::json::Value>) -> Vec<bridge::json::Value> + 'static,
     ) -> Self {
         self.debugger = Some(Box::new(handler));
+        self
+    }
+    /// Shows or hides what the scripts draw to see what they do ([`Msg::ScriptDrawings`]).
+    pub fn with_drawings(mut self, handler: impl FnMut(&mut GameEngine, bool) + 'static) -> Self {
+        self.drawings = Some(Box::new(handler));
         self
     }
     /// Enables live world edits for a trusted local editor.
@@ -199,6 +208,14 @@ impl LocalBridge {
                     _ => {}
                 }
                 Msg::State(self.state(engine))
+            }
+            Msg::ScriptDrawings { on } => {
+                if let Some(handler) = &mut self.drawings {
+                    handler(engine, on);
+                    // A game that is paused shows it too.
+                    engine.scenes.commands.request_frame();
+                }
+                return None;
             }
             Msg::GetMetrics {
                 request_id,
@@ -352,6 +369,23 @@ mod tests {
         assert!(
             matches!(peer.try_read_message().unwrap(),Some(Msg::ReloadResult(r)) if !r.ok && r.request_id==Some(2))
         );
+    }
+
+    #[test]
+    fn an_editor_hides_and_shows_what_scripts_draw() {
+        let (game, mut peer) = MemoryLink::pair();
+        let mut engine = GameEngine::new(Default::default());
+        let told = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = told.clone();
+        engine.resources.insert(LocalBridge::new(game).with_drawings(move |_, on| heard.borrow_mut().push(on)));
+        for on in [false, true] {
+            let message = Msg::from_json(&bridge::json::json!({"type": "script_drawings", "on": on})).unwrap();
+            assert_eq!(message, Msg::ScriptDrawings { on });
+            peer.send(&message).unwrap();
+        }
+        engine.pump_local_bridge().unwrap();
+        assert_eq!(*told.borrow(), [false, true]);
+        assert!(peer.try_read_message().unwrap().is_none());
     }
 
     #[test]
