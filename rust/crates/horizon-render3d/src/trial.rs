@@ -821,9 +821,9 @@ fn said(switches: impl Iterator<Item = &'static Switch>) -> String {
 }
 
 /// The same, but only of those that change what light probes see. Their light is kept, and that of one setting is wrong for
-/// another.
+/// another. `probe_open` isn't among them, as faces of probes are drawn without GTAO and don't know the most open way.
 pub(crate) fn now_for_probes() -> String {
-    said([&TILE_AWAY, &LEAF_BITS].into_iter())
+    said([&TILE_AWAY, &LEAF_BITS, &PROBE_FRONT, &DOUBT_MIDDLE].into_iter())
 }
 
 /// Changes when shaders have to be compiled again.
