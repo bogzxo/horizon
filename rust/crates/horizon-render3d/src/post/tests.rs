@@ -758,12 +758,11 @@ fn a_jump_without_a_cut_leaves_no_ghost() {
     });
 }
 
-/// With what `few_reads` leaves out, and where a tile reads for all its pixels with `left_tiles`, the picture is the same to the last
-/// bit, while nothing moves, while the camera walks past mirrors, and after most things have vanished.
+/// Where a tile reads for all its pixels with `left_tiles`, the picture is the same to the last bit, while nothing moves, while the camera walks past mirrors, and after most things have vanished.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn fewer_reads_leave_the_picture_as_it_is() {
-    use crate::trial::{FEW_READS, LEFT_TILES};
+    use crate::trial::LEFT_TILES;
     Rig::each(module_path!(), "fewer_reads_leave_the_picture_as_it_is", |rig| {
         let from = picture_camera();
         let mut stage = Stage::new(&rig, gi_view([960, 540], from, GiMode::Sky));
@@ -773,8 +772,7 @@ fn fewer_reads_leave_the_picture_as_it_is() {
         expose(&mut stage, 0.18 / 4100.0);
         stage.settle(&rig);
         let things = stage.world.instances.clone();
-        let mut run = |few: f32, tiles: f32| {
-            FEW_READS.set(few);
+        let mut run = |tiles: f32| {
             LEFT_TILES.set(tiles);
             stage.passes.renew(&rig.gpu);
             // Nothing of the run before is left.
@@ -801,23 +799,21 @@ fn fewer_reads_leave_the_picture_as_it_is() {
             pictures
         };
         // The first one asks for pages of the shadows, which stay from then on.
-        run(0.0, 0.0);
-        let [plain, again, few] = [0.0, 0.0, 1.0].map(|few| run(few, 0.0));
-        let [every, asking] = [1.0, 2.0].map(|tiles| run(0.0, tiles));
+        run(0.0);
+        let [plain, again, every, asking] = [0.0, 0.0, 1.0, 2.0].map(&mut run);
         // Where no pixel ever finds that something has left, the pictures say nothing about `left_tiles`. So a shader that never
         // finds it has to draw others.
         let blind = crate::shaders::TAA.replace("left = has_left_near(", "left = false && has_left_near(");
         assert_ne!(blind, crate::shaders::TAA);
         crate::trial::try_shader(&blind);
-        let blind = run(0.0, 1.0);
+        let blind = run(1.0);
         crate::trial::try_shader(crate::shaders::TAA);
-        FEW_READS.set(FEW_READS.usual);
         LEFT_TILES.set(LEFT_TILES.usual);
         let others = |than: &[Vec<Vec3>]| -> usize { plain.iter().zip(than).map(|(a, b)| a.iter().zip(b).filter(|(a, b)| a != b).count()).sum() };
-        let [again, few, every, asking, blind] = [again, few, every, asking, blind].map(|than| others(&than));
+        let [again, every, asking, blind] = [again, every, asking, blind].map(|than| others(&than));
         println!("{}: {again} pixels are others when the same is drawn twice", rig.name);
-        println!("{few} with fewer reads, {every} and {asking} with tiles, and {blind} where nothing is found to have left");
-        assert_eq!([again, few, every, asking], [0; 4], "{}", rig.name);
+        println!("{every} and {asking} with tiles, and {blind} where nothing is found to have left");
+        assert_eq!([again, every, asking], [0; 3], "{}", rig.name);
         assert!(blind > 0, "{}: nothing leaves a pixel here", rig.name);
     });
 }

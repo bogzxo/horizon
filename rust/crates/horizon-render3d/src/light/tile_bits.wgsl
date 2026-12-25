@@ -317,7 +317,6 @@ fn cs_tile_bits(
         for (var i = index; i < froxel.light_count; i += 64u) {
             if ((atomicLoad(&froxel_lamps[i / 32u]) >> (i & 31u)) & 1u) == 0u { continue; }
             let found = reaches(lights[i], tile, leaf);
-            if TRIAL_HIDDEN_LAMPS != 0u && any(found) && is_hidden_from(i, tile, leaf) { continue; }
             if found.x { atomicOr(&near_lamps[i / 32u], 1u << (i & 31u)); }
             let slot = lamp_slots[i];
             if found.x && slot >= LAMP_ALONE {

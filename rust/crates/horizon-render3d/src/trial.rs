@@ -177,13 +177,6 @@ pub static FILTER_PLACES: Switch = Switch::new(
     "TRIAL_FILTER_PLACES",
 )
 .on_dx12(1.0);
-pub static HIDDEN_LAMPS: Switch = Switch::new(
-    "hidden_lamps",
-    "Shadows of lamps. 1 a tile of 8 x 8 pixels leaves out a lamp when all of it lies far behind something, as the coarsest page of the lamp's shadow has it, 0 its pixels ask and find that out",
-    [0.0, 1.0, 1.0],
-    0.0,
-    "TRIAL_HIDDEN_LAMPS",
-);
 pub static HIDDEN_SUN: Switch = Switch::new(
     "hidden_sun",
     "Shadow of the sun. 1 a tile of 8 x 8 pixels doesn't ask for the sun when all of it lies far behind something, as the pages of its shadow have it, 0 its pixels ask and find that out",
@@ -655,13 +648,6 @@ pub static SHARP_PAST: Switch = Switch::new(
     0.0,
     "TRIAL_SHARP_PAST",
 );
-pub static FEW_READS: Switch = Switch::new(
-    "few_reads",
-    "1 doesn't read again what antialiasing knows of a pixel already, and in reflections reads how far a mirror has moved only where that counts. The picture is the same",
-    [0.0, 1.0, 1.0],
-    0.0,
-    "TRIAL_FEW_READS",
-);
 pub static LEFT_TILES: Switch = Switch::new(
     "left_tiles",
     "How antialiasing looks at the pixels around for something that has left. 0 reads them for each pixel that asks, 1 once for each tile, 2 only for tiles where a pixel asks. The picture is the same",
@@ -756,8 +742,8 @@ pub static DOUBT_MIDDLE: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 102] = [&MOST_PX, &BRICK_PX, &CUBE_PX, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SHORT_ASK, &SORT_TILES, &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_LAMPS, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &INSIDE_PAIRS, &BY_PLACE, &FEW_PASSES, &CLOSE_APART, &HAND_EARLY, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &LAST_BRICKS, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &WIND_STRENGTH,
-    &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_KEPT, &GROUND_ONCE, &LOW_LEAVES, &FAR_GROUND, &WALK_FRAMES, &SHARP_PAST, &FEW_READS, &LEFT_TILES, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &DRAW_FIRST, &EVEN_PICTURE, &HEAP_AHEAD, &PROBE_FRONT, &TURN_READS, &PROBE_FIRST, &DOUBT_MIDDLE];
+pub static ALL: [&Switch; 100] = [&MOST_PX, &BRICK_PX, &CUBE_PX, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SHORT_ASK, &SORT_TILES, &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &INSIDE_PAIRS, &BY_PLACE, &FEW_PASSES, &CLOSE_APART, &HAND_EARLY, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &LAST_BRICKS, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &WIND_STRENGTH,
+    &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_KEPT, &GROUND_ONCE, &LOW_LEAVES, &FAR_GROUND, &WALK_FRAMES, &SHARP_PAST, &LEFT_TILES, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &DRAW_FIRST, &EVEN_PICTURE, &HEAP_AHEAD, &PROBE_FRONT, &TURN_READS, &PROBE_FIRST, &DOUBT_MIDDLE];
 
 /// Goes up with each change after which shaders have to be compiled again.
 static SHADERS: AtomicU32 = AtomicU32::new(0);
