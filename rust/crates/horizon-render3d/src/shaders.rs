@@ -27,7 +27,11 @@ pub const WIND: &str = include_str!("wgsl/wind.wgsl");
 pub const MESH: &str = include_str!("wgsl/mesh.wgsl");
 pub const RASTER: &str = include_str!("wgsl/raster.wgsl");
 pub const RESOLVE: &str = include_str!("wgsl/resolve.wgsl");
+pub const MATERIALS: &str = include_str!("wgsl/materials.wgsl");
 pub const CLASSIFY: &str = include_str!("wgsl/classify.wgsl");
+/// Goes after `RESOLVE`.
+pub const MOVES: &str = include_str!("wgsl/moves.wgsl");
+pub const CLASSIFY_MOVES: &str = include_str!("wgsl/classify_moves.wgsl");
 pub const PROTOTYPE: &str = include_str!("wgsl/prototype.wgsl");
 pub const SHADE: &str = include_str!("wgsl/shade.wgsl");
 pub const DRIFT: &str = include_str!("wgsl/drift.wgsl");

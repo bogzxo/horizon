@@ -269,7 +269,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "shadow/passes.rs",
         "trial.rs",
     ];
-    const LOOPS: [&str; 117] = [
+    const LOOPS: [&str; 118] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -291,7 +291,8 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var index = local; index < triangles; index += 32u) {",
         // The renderer cuts the number of lights to `MAX_LIGHTS`, and there are 32 in a word.
         "for (var word = 0u; word < words; word++) {",
-        "for (var i = word * 32u; i < count; i++) {",
+        "for (var i = word * 32u; i < min(froxel.light_count, (word + 1u) * 32u); i++) {",
+        "for (var i = word; is_there && i < froxel.light_count; i += 32u) {",
         "for (var i = index; i < froxel.light_count; i += 64u) {",
         // Sixteen pixels for each of the 64 slots of a tile.
         "for (var half = 0u; half < SLOT_WORDS; half++) {",

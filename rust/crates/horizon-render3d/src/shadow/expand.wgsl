@@ -123,7 +123,7 @@ fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
     let flags = instances[instance].flags;
     // What moves by itself is drawn over the page as it stands, plants too.
     let sways = !moves && pose == 0u && (shadows.flags & FLAG_PLANTS) != 0u && (flags & INSTANCE_SWAYS) != 0u && (c.layout_bits & CLUSTER_SWAYS) != 0u;
-    if !sways && (shadows.flags & FLAG_HIDES) != 0u && is_hidden(aim, to_world(world, center), to_world_extent(world, extent) + more) { return; }
+    if !sways && (shadows.flags & FLAG_LEAVES_HIDDEN) != 0u && is_hidden(aim, to_world(world, center), to_world_extent(world, extent) + more) { return; }
     var wide = foot;
     if sways { wide = footprint(aim, to_world(world, center), to_world_extent(world, extent + sway_room_of(c.layout_bits)) + more); }
     var found = all_of(aim);
