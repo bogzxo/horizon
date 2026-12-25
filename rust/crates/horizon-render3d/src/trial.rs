@@ -624,7 +624,7 @@ pub static FAR_GROUND: Switch = Switch::new(
     "far_ground",
     "1 gives the ground beyond the last blade the colour of the grass on it, so that far slopes look like those near by. 2 gives it tufts too, and hides the picture of ground whose colour the grass has",
     [0.0, 2.0, 0.25],
-    2.0,
+    1.0,
     "",
 );
 pub static WALK_FRAMES: Switch = Switch::new(

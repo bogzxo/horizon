@@ -571,7 +571,7 @@ fn a_meadow_goes_on_behind_its_last_blade() {
             println!("{}: with far_ground={way} it is {mean:.3} times as light, and the spread is {spread:.3}", rig.name);
             [mean, spread]
         });
-        FAR_GROUND.set(2.0);
+        FAR_GROUND.set(FAR_GROUND.usual);
         assert!((before[0] - 1.0).abs() < 0.01 && before[1] < 0.01, "{}: {before:?}", rig.name);
         assert!((now[0] - 1.0).abs() < 0.06 && (0.02..0.2).contains(&now[1]), "{}: {now:?}", rig.name);
     });
