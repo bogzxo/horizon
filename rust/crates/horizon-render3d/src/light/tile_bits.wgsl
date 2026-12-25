@@ -1,5 +1,5 @@
 // tile_bits.wgsl: cs_tile_bits, which works on 8 x 8 pixels together. Goes after shadow_bits.wgsl, which says what it writes and
-// whose bindings and reads it uses.
+// whose bindings and reads it uses, and after tile_reach.wgsl.
 //
 // A froxel is 160 pixels wide and reaches far into the picture, so half of its lamps give a pixel nothing. Here the pixels of a
 // tile find the box around their places and that around their normals, and share the lamps out among them to see which of them
@@ -18,30 +18,18 @@
 // The memory of the group isn't cleared for it, so it clears what it adds to.
 @group(0) @binding(15) var<storage, read_write> tile_lamps: array<u32>;
 
-/// How many pixels of a tile ask for a lamp before the others do.
-const READERS = 8u;
-/// A tile asks for a light if one of its normals is turned away from it by no more than this, `tile_away` there. The pixels of other
-/// tiles count these bits too, and theirs may look another way.
-const TRIAL_TILE_AWAY = 0.35;
 /// Of a pixel, with the slots of lamps in both.
 const SLOT_WORDS = 2u;
-/// For tests: every lamp of the froxels counts as one whose light can arrive, and each pixel asks for all of them and for the sun by itself.
-override ALL_LAMPS: bool = false;
+/// For tests: each pixel asks for all lamps and for the sun by itself.
 override EACH_ASKS: bool = false;
 /// The sun and the lamps have a shader each, `bits_apart` in trial.rs. The one without lamps runs first and leaves four bits for each
 /// pixel behind the lists of `tile_lamps`, a word for each row of a tile, and the one without the sun takes them in.
 override SUN_APART: bool = false;
 /// Whether the pixels of a tile tell each other what they found of the sun, `sun_tiles` in trial.rs.
 const TRIAL_SUN_TILES = 0u;
-/// How much the normal of a pixel may differ from that of the reader beside it, as a cosine, and how far it may be from its plane, as
-/// a part of the way to the eye.
-const SAME_WAY = 0.7;
-const SAME_PLANE = 0.003;
-
 /// Of each pixel, with 1 in `w` where there is a surface.
 var<workgroup> places: array<vec4<f32>, 64>;
 var<workgroup> normals: array<vec3<f32>, 64>;
-struct Extent { lo: vec3<f32>, hi: vec3<f32>, normal_lo: vec3<f32>, normal_hi: vec3<f32> }
 /// Of each eight pixels.
 var<workgroup> rows: array<Extent, 8>;
 /// The lamps of all froxels that the tile is in, those whose light can arrive, and those whose shadow is asked for.
@@ -63,10 +51,10 @@ var<workgroup> twice: array<atomic<u32>, 2>;
 var<workgroup> some_lit: array<atomic<u32>, 2>;
 var<workgroup> some_dark: array<atomic<u32>, 2>;
 /// What pixels leave to all others, each with its pixel in the lowest 6 bits and the place of the lamp in `lamp_of` above them. If there
-/// is more than fits, pixels ask by themselves. `left_room` in trial.rs, because this is half of what a tile keeps in shared memory.
-const TRIAL_LEFT_ROOM = 1024u;
+/// is more than fits, pixels ask by themselves.
+const LEFT_ROOM = 1024u;
 var<workgroup> many_left: atomic<u32>;
-var<workgroup> left_over: array<u32, TRIAL_LEFT_ROOM>;
+var<workgroup> left_over: array<u32, LEFT_ROOM>;
 /// Two words for each pixel.
 var<workgroup> found_later: array<atomic<u32>, 128>;
 /// While reads are counted: the slots in whose light one of 4 x 4 pixels lies, and those in whose shadow one does, two words for each.
@@ -82,13 +70,6 @@ fn bits_of(slot: u32) -> vec2<u32> { return select(vec2<u32>(bit_of(slot), 0u), 
 fn sun_rows_at(group: vec2<u32>) -> u32 {
     let tiles = (textureDimensions(bits_out) + 7u) / 8u;
     return tiles.x * tiles.y * 32u + (group.y * tiles.x + group.x) * 8u;
-}
-
-fn normal_at(pixel: vec2<u32>) -> vec3<f32> {
-    let folded = unpack2x16snorm(textureLoad(gb_normal, pixel, 0).x);
-    var normal = vec3<f32>(folded, 1.0 - abs(folded.x) - abs(folded.y));
-    normal -= vec3<f32>(select(vec2<f32>(-1.0), vec2<f32>(1.0), normal.xy >= vec2<f32>(0.0)) * max(-normal.z, 0.0), 0.0);
-    return normalize(normal);
 }
 
 fn around_row(row: u32) -> Extent {
@@ -110,51 +91,7 @@ fn around_tile() -> Extent {
     return all;
 }
 
-/// Whether the light of a lamp may arrive at a pixel of the tile, and whether one of them asks for its shadow. All of it leaves a
-/// little over for rounding.
-fn reaches(light: GpuLight, tile: Extent, leaf: bool) -> vec2<bool> {
-    if ALL_LAMPS { return vec2<bool>(true); }
-    let lo = tile.lo - light.position;
-    let hi = tile.hi - light.position;
-    let nearest = clamp(vec3<f32>(0.0), lo, hi);
-    if dot(nearest, nearest) > light.range * light.range * 1.002 { return vec2<bool>(false); }
-    if light.kind == 1u && light.cos_outer > 0.0 {
-        // How far the ball around the box is from the side of the cone.
-        let middle = (lo + hi) * 0.5;
-        let radius = length(hi - lo) * 0.5;
-        let along = dot(middle, light.direction);
-        let aside = sqrt(max(dot(middle, middle) - along * along, 0.0));
-        let sine = sqrt(max(1.0 - light.cos_outer * light.cos_outer, 0.0));
-        if aside * light.cos_outer - along * sine > radius + 0.002 * (light.range + radius) { return vec2<bool>(false); }
-    }
-    // The least that a normal of the tile and a way from the lamp to it can have in common.
-    let a = tile.normal_lo * lo;
-    let b = tile.normal_lo * hi;
-    let c = tile.normal_hi * lo;
-    let d = tile.normal_hi * hi;
-    let least = dot(min(min(a, b), min(c, d)), vec3<f32>(1.0));
-    let far = length(max(abs(lo), abs(hi)));
-    return vec2<bool>(leaf || least < 1.0e-3 * far, least < (TRIAL_TILE_AWAY + 1.0e-3) * far);
-}
-
-/// What a pixel needs to ask for a lamp.
-struct Asking { position: vec3<f32>, normal: vec3<f32>, far_off: f32, across: f32, taps: ShadowTaps }
-
-fn asking_at(position: vec3<f32>, normal: vec3<f32>, place: u32) -> Asking {
-    return Asking(position, normal, shadow_level_of_detail(position), sun_pixel(position), lamp_places(place));
-}
-
-/// Whether the light of a lamp arrives at a pixel if nothing is in the way.
-fn shines_on(i: u32, position: vec3<f32>, normal: vec3<f32>) -> bool {
-    let from_light = position - lights[i].position;
-    let range = lights[i].range;
-    let d2 = dot(from_light, from_light);
-    if d2 >= range * range { return false; }
-    let along = from_light / sqrt(max(d2, 1.0e-12));
-    return dot(normal, along) < TURNED_AWAY && (lights[i].kind != 1u || dot(lights[i].direction, along) > lights[i].cos_outer);
-}
-/// What `ask` finds: the lamp doesn't light the pixel, something is in the way, or nothing is.
-const NO_LIGHT = 0u; const DARK = 1u; const LIT = 2u;
+/// Whether a lamp lights a pixel, as `NO_LIGHT`, `DARK` or `LIT`.
 fn ask(i: u32, from_here: Asking) -> u32 {
     if !shines_on(i, from_here.position, from_here.normal) { return NO_LIGHT; }
     let from_light = from_here.position - lights[i].position;
@@ -164,16 +101,6 @@ fn ask(i: u32, from_here: Asking) -> u32 {
     return select(DARK, LIT, lit);
 }
 
-/// The pixel of a reader in the tile. There is one in every other 2 x 2 pixels.
-fn reader_at(reader: u32) -> u32 {
-    let cell = vec2<u32>((reader & 1u) * 2u + ((reader >> 1u) & 1u), reader >> 1u);
-    let at = cell * 2u + (cell >> vec2<u32>(1u));
-    return at.y * 8u + at.x;
-}
-/// The reader beside a pixel.
-fn reader_of(index: u32) -> u32 {
-    return (index >> 4u) * 2u + ((index & 7u) >> 2u);
-}
 fn is_beside(reader: u32, mine: Asking) -> bool {
     let place = places[reader_at(reader)];
     let normal = normals[reader_at(reader)];
@@ -225,7 +152,7 @@ fn leave_to_all(index: u32, mine: Asking) -> Rest {
             let i = lamp_of[half * 32u + slot];
             if !shines_on(i, mine.position, mine.normal) { continue; }
             let at = atomicAdd(&many_left, 1u);
-            if at < TRIAL_LEFT_ROOM {
+            if at < LEFT_ROOM {
                 left_over[at] = index | ((half * 32u + slot) << 6u);
             } else if ask(i, mine) == LIT {
                 found |= 1u << slot;
@@ -238,7 +165,7 @@ fn leave_to_all(index: u32, mine: Asking) -> Rest {
 
 /// Asks for some of what the pixels left.
 fn read_what_is_left(index: u32) {
-    let count = min(atomicLoad(&many_left), TRIAL_LEFT_ROOM);
+    let count = min(atomicLoad(&many_left), LEFT_ROOM);
     for (var job = index; job < count; job += 64u) {
         let at = left_over[job] & 63u;
         let place = left_over[job] >> 6u;

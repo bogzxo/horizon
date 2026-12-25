@@ -1936,6 +1936,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 2.0.21",
+ "thread-priority",
  "twox-hash",
  "wasm-bindgen",
  "wasm-bindgen-futures",

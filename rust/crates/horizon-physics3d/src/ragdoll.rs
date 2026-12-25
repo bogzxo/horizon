@@ -36,6 +36,10 @@ const SLOW_TURN: f32 = 2.5;
 const CREEPS: f32 = 1.0;
 const BRAKES: f32 = 1.0;
 const DRAG: f32 = 30.0;
+/// What a figure touches carries it if it pushes up by at least this much of a push. Less is a wall.
+const CARRIES: f32 = 0.5;
+/// Metres a second from which on something loose that carries a figure is on its way.
+const DRIFTS: f32 = 0.05;
 /// The damping of a part that falls, of its way and of its turning.
 const DAMPING: [f32; 2] = [0.05, 0.8];
 /// How often a second, in radians, a part swings about where muscles of full strength hold it. Weaker ones hold it with
@@ -199,30 +203,55 @@ impl Ragdoll {
         self.parts.iter().map(|part| part.collider)
     }
 
-    /// How fast that is on which it lies, at its hips, and how fast that turns. `None` for one that touches nothing but
-    /// itself.
-    fn ground(&self, sim: &crate::solver::Sim) -> Option<(Vec3, Vec3)> {
+    /// What it lies on. `None` for one that nothing carries: it may still touch a wall, a door that slides past or its own
+    /// arm.
+    fn ground(&self, sim: &crate::solver::Sim) -> Option<Ground> {
         let whose = |collider| sim.colliders.get(collider).map_or(0, |collider| collider.user_data as u64);
         let hips = sim.bodies.get(self.parts.first()?.body)?.center_of_mass();
-        let mut found = None;
+        let (mut stands, mut drifts) = (false, false);
         for part in &self.parts {
             for pair in sim.narrow.contact_pairs_with(part.collider) {
-                if !pair.has_any_active_contact() || whose(pair.collider1) == whose(pair.collider2) {
+                // The normal goes from the first one to the second.
+                let first = pair.collider1 == part.collider;
+                let up = if first { -1.0 } else { 1.0 };
+                let mut touching = pair.solver_manifolds().iter().filter(|manifold| !manifold.data.solver_contacts.is_empty());
+                let carries = touching.any(|manifold| manifold.data.normal.y * up > CARRIES);
+                if !carries || whose(pair.collider1) == whose(pair.collider2) {
                     continue;
                 }
-                let other = if pair.collider1 == part.collider { pair.collider2 } else { pair.collider1 };
+                let other = if first { pair.collider2 } else { pair.collider1 };
                 let other = sim.colliders.get(other).and_then(|other| sim.bodies.get(other.parent()?));
                 match other {
                     Some(other) if other.is_kinematic() => {
-                        return Some((vec3(other.velocity_at_point(hips)), vec3(other.angvel())));
+                        let (speed, spin) = (vec3(other.velocity_at_point(hips)), vec3(other.angvel()));
+                        return Some(Ground { speed, spin, drifts: false });
                     }
                     // Something loose gives way itself, and what has no body stands.
-                    _ => found = Some((Vec3::ZERO, Vec3::ZERO)),
+                    _ => {
+                        let speed = other.map_or(Vec3::ZERO, |other| vec3(other.velocity_at_point(hips)));
+                        if speed.length_squared() > DRIFTS * DRIFTS { drifts = true } else { stands = true }
+                    }
                 }
             }
         }
-        found
+        // Who lies on the floor with a foot on something that slides is held by the floor.
+        (stands || drifts).then_some(Ground { drifts: !stands, ..Ground::default() })
     }
+
+    /// Whether it is held where it lies, because it only rocks.
+    #[cfg(test)]
+    pub(crate) fn is_braked(&self) -> bool {
+        self.slow > CREEPS
+    }
+}
+
+/// What a figure lies on: how fast that is at its hips, and how fast it turns.
+#[derive(Clone, Copy, Debug, Default)]
+struct Ground {
+    speed: Vec3,
+    spin: Vec3,
+    /// All of it is loose and on its way, as a raft is. Nobody is held in the world on that, or it would go away below them.
+    drifts: bool,
 }
 
 /// Keeps the parts of one figure from touching where they always do, at their joints.
@@ -539,7 +568,7 @@ impl State {
             let places = bodies.map(|body| (vec3(body.center_of_mass()), quat(*body.rotation())));
             // One that is carried away lies still as well, so it is seen from what carries it.
             let ground = ragdoll.ground(&self.sim);
-            let (speed, spin) = ground.unwrap_or_default();
+            let Ground { speed, spin, .. } = ground.unwrap_or_default();
             let hips = places.clone().next().map_or(Vec3::ZERO, |(at, _)| at);
             let beneath = |at: Vec3| speed + spin.cross(at - hips);
             for (at, turn) in &mut ragdoll.lay {
@@ -558,7 +587,7 @@ impl State {
             }
             // One that floats goes on as slowly as it likes.
             let mut bodies = ragdoll.parts.iter().filter_map(|part| self.sim.bodies.get(part.body));
-            let slow = ground.is_some()
+            let slow = ground.is_some_and(|ground| !ground.drifts)
                 && bodies.all(|body| {
                     let own = vec3(body.linvel()) - beneath(vec3(body.center_of_mass()));
                     own.length_squared() < SLOW * SLOW && (vec3(body.angvel()) - spin).length_squared() < SLOW_TURN * SLOW_TURN

@@ -384,7 +384,7 @@ mod tests {
         // A tag comes before a name.
         let (mut tagged, hero) = world("Gravel", "wood");
         assert!(files(&go(&mut tagged, hero, Vec3::X * 4.0, 60)).iter().all(|file| *file == "wood.wav"));
-        let (mut painted, hero) = world("Floor", "wood");
+        let (mut painted, painter) = world("Floor", "wood");
         let ground = painted.find("Floor").unwrap();
         painted.add(ground, Ground3D::default());
         painted.add(ground, GroundLayer3D::default());
@@ -394,7 +394,7 @@ mod tests {
         tagged.set_enabled(wood, false);
         assert!(files(&go(&mut tagged, hero, Vec3::X * 4.0, 60)).iter().all(|file| *file == "stone.wav"));
         // A layer without a name says nothing.
-        assert!(files(&go(&mut painted, hero, Vec3::X * 4.0, 60)).iter().all(|file| *file == "wood.wav"));
+        assert!(files(&go(&mut painted, painter, Vec3::X * 4.0, 60)).iter().all(|file| *file == "wood.wav"));
     }
 
     #[test]

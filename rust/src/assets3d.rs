@@ -43,6 +43,8 @@ pub(crate) mod packed;
 mod service;
 #[cfg(not(target_arch = "wasm32"))]
 mod shipped;
+#[cfg(not(target_arch = "wasm32"))]
+mod spent;
 mod texture;
 mod texture_set;
 
@@ -50,6 +52,8 @@ mod texture_set;
 pub(crate) use key::shipped_mask;
 pub use mend::Mender;
 pub use packed::PACKED_INDEX;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use service::step_back;
 pub use service::{CookService, CookStats};
 #[cfg(not(target_arch = "wasm32"))]
 pub use shipped::ship;

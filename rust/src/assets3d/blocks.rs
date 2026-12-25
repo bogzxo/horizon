@@ -13,6 +13,7 @@ use super::cache::{file_failure, mark_used, save};
 use super::key::checksum;
 use super::levels::{checksums, ending, format, level_sizes, levels_of, whole_from};
 use super::service::Live;
+use super::spent::{self, Work};
 use super::texture::SIZES;
 use super::{CookFailure, TextureFile, TextureKind};
 use crate::render3d::api::{CookedTexture, TextureFormat3D};
@@ -34,7 +35,7 @@ pub fn load(texture: &TextureFile, largest: u32) -> Result<CookedTexture, CookFa
     {
         return Ok(kept);
     }
-    let sheet = match texture.load() {
+    let sheet = match spent::on(Work::ReadPng, || texture.load()) {
         Ok(sheet) => sheet,
         // A finished game has the blocks and not the PNG.
         Err(why) => {
@@ -42,7 +43,7 @@ pub fn load(texture: &TextureFile, largest: u32) -> Result<CookedTexture, CookFa
             return again.and_then(|file| read(&file, texture, largest)).ok_or(why);
         }
     };
-    let made = encode(&sheet.from(largest), texture.kind);
+    let made = spent::on(Work::Blocks, || encode(&sheet.from(largest), texture.kind));
     if let Err(failure) = keep(&file, texture.size, &made) {
         // The texture is good all the same. The next start has to make it again.
         crate::core::log_warning!("A texture in blocks could not be kept: {failure}");

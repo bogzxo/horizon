@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use web_time::{Duration, Instant};
 
@@ -1817,17 +1817,20 @@ fn default_parallelism() -> usize {
 }
 
 pub struct WorkScheduler {
-    most_at_once: usize,
+    most_at_once: AtomicUsize,
     me: Weak<WorkScheduler>,
     inner: Mutex<SchedulerInner>,
     for_ui: Mutex<VecDeque<PumpTask>>,
     waker: Mutex<Option<PumpWaker>>,
+    /// See [`set_thread_start`](Self::set_thread_start).
+    #[cfg(not(target_arch = "wasm32"))]
+    thread_start: Mutex<Option<fn()>>,
 }
 
 impl std::fmt::Debug for WorkScheduler {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WorkScheduler")
-            .field("most_at_once", &self.most_at_once)
+            .field("most_at_once", &self.most_at_once())
             .finish_non_exhaustive()
     }
 }
@@ -1844,12 +1847,42 @@ impl WorkScheduler {
             default_parallelism()
         };
         Arc::new_cyclic(|me| Self {
-            most_at_once: most,
+            most_at_once: AtomicUsize::new(most),
             me: me.clone(),
             inner: Mutex::new(SchedulerInner::default()),
             for_ui: Mutex::new(VecDeque::new()),
             waker: Mutex::new(None),
+            #[cfg(not(target_arch = "wasm32"))]
+            thread_start: Mutex::new(None),
         })
+    }
+
+    /// Every thread that begins from now on calls this first, for example to change its priority.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn set_thread_start(&self, start: fn()) {
+        *locked(&self.thread_start) = Some(start);
+    }
+
+    /// For work of this scheduler that has to wait for other work of it: does the waiting while something else runs in its
+    /// place. For a moment afterwards there can be one more at work than allowed.
+    pub fn step_aside<T>(self: &Arc<Self>, wait: impl FnOnce() -> T) -> T {
+        /// Comes back also when the waiting panics.
+        struct Back<'a>(&'a WorkScheduler);
+        impl Drop for Back<'_> {
+            fn drop(&mut self) {
+                locked(&self.0.inner).running += 1;
+            }
+        }
+        let next = {
+            let mut inner = locked(&self.inner);
+            inner.running -= 1;
+            self.next(&mut inner)
+        };
+        let _back = Back(self);
+        if let Some(next) = next {
+            self.launch(next);
+        }
+        wait()
     }
 
     /// Observe future additions and completions. Already queued events retain their listener.
@@ -1858,7 +1891,17 @@ impl WorkScheduler {
     }
 
     pub fn most_at_once(&self) -> usize {
-        self.most_at_once
+        self.most_at_once.load(Ordering::Relaxed)
+    }
+
+    /// Lets more or less run at once from now on, one at least. What runs already runs to its end.
+    pub fn set_most_at_once(self: &Arc<Self>, most: usize) {
+        self.most_at_once.store(most.max(1), Ordering::Relaxed);
+        loop {
+            let next = self.next(&mut locked(&self.inner));
+            let Some(next) = next else { return };
+            self.launch(next);
+        }
     }
 
     pub fn active_count(&self) -> usize {
@@ -1870,7 +1913,7 @@ impl WorkScheduler {
         let awaiting_pump = locked(&self.for_ui).len();
         let inner = locked(&self.inner);
         WorkSchedulerStats {
-            most_at_once: self.most_at_once,
+            most_at_once: self.most_at_once(),
             active: inner.by_key.len(),
             running: inner.running,
             waiting: inner.waiting.len(),
@@ -1952,7 +1995,7 @@ impl WorkScheduler {
                     item: item.clone(),
                     work: Box::new(work),
                 };
-                if inner.running < self.most_at_once {
+                if inner.running < self.most_at_once() {
                     inner.running += 1;
                     to_launch = Some(scheduled);
                 } else {
@@ -1971,11 +2014,15 @@ impl WorkScheduler {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let scheduler = self.clone();
+            let start = *locked(&self.thread_start);
             let slot = Arc::new(Mutex::new(Some(scheduled)));
             let worker = slot.clone();
             let spawned = std::thread::Builder::new()
                 .name("horizon-work".into())
                 .spawn(move || {
+                    if let Some(start) = start {
+                        start();
+                    }
                     // What waits goes on here, because a new thread costs more than a small read.
                     let mut next = locked(&worker).take();
                     while let Some(scheduled) = next {
@@ -2016,24 +2063,29 @@ impl WorkScheduler {
             Ok(()) | Err(WorkError::Cancelled) => (WorkState::Cancelled, None),
             Err(WorkError::Message(message)) => (WorkState::Failed, Some(message)),
         };
-        let mut in_its_place = None;
-        {
+        let in_its_place = {
             let mut inner = locked(&self.inner);
             self.finish(&mut inner, item, state, error);
             inner.running -= 1;
-            while let Some(next) = inner.waiting.pop_front() {
-                if next.item.is_cancelled() {
-                    self.finish(&mut inner, next.item, WorkState::Cancelled, None);
-                    continue;
-                }
-                inner.running += 1;
-                in_its_place = Some(next);
-                break;
-            }
-        }
+            self.next(&mut inner)
+        };
         // Item state itself is observable, even without per-item callbacks.
         self.wake();
         in_its_place
+    }
+
+    /// Takes the oldest work that waits, if one more may run, and counts it as running.
+    fn next(&self, inner: &mut SchedulerInner) -> Option<ScheduledWork> {
+        while inner.running < self.most_at_once() {
+            let next = inner.waiting.pop_front()?;
+            if next.item.is_cancelled() {
+                self.finish(inner, next.item, WorkState::Cancelled, None);
+                continue;
+            }
+            inner.running += 1;
+            return Some(next);
+        }
+        None
     }
 
     /// End an item and enqueue completion callbacks before notifying waiters.

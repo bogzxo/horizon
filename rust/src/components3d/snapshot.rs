@@ -53,7 +53,6 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     );
     codecs.host_resource::<MeshShapes3D>();
     codecs.host_resource::<Rigs3D>();
-    codecs.host_resource::<AnimationEnds3D>();
     // Empty between two ticks.
     codecs.host_resource::<Limbs3D>();
     codecs.host_resource::<Ragdolls3D>();
@@ -64,6 +63,12 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     codecs.host_resource::<super::Grass3D>();
     // The engine carries them out with the next frame.
     codecs.host_resource::<crate::sound3d::SoundRequests3D>();
+    // An animator that rests isn't asked in a tick, so nothing would take back an end that was undone.
+    codecs.resource(
+        "horizon.animation-ends-3d/1",
+        encode_snapshot_state::<AnimationEnds3D>,
+        decode_snapshot_state::<AnimationEnds3D>,
+    )?;
     let seen = Rc::new(RefCell::new(ShapeRegistry::default()));
     let known = seen.clone();
     codecs.resource(

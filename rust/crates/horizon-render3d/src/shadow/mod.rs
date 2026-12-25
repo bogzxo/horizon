@@ -159,6 +159,9 @@ const M_DRAWN: u64 = 17_280;
 const S_UNDER: std::ops::Range<u64> = 640..652;
 /// Work by level and by rank.
 const S_WORK_SUMS: std::ops::Range<u64> = 656..752;
+/// Pairs of clusters with few triangles, behind those with plants.
+const S_SHORT: std::ops::Range<u64> = 655..656;
+const SHORT_PAIRS: u32 = 524_288;
 const S_JOINED: u64 = 505;
 /// Places and pairs of plants, then a bit for each slot with some.
 const S_SWAY: [std::ops::Range<u64>; 2] = [768..771, 776..904];
@@ -174,6 +177,7 @@ const A_DRAWS: u64 = A_CLEAR + 1;
 const DRAW_COUNT: usize = 6;
 const A_SWAYS: u64 = A_DRAWS + 2 * DRAW_COUNT as u64;
 const A_HIDES: u64 = A_SWAYS + 1;
+const A_SHORT: u64 = A_HIDES + 1;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -347,7 +351,7 @@ impl Pool {
             masks: words("shadow page masks", u64::from(MASK_WORDS) * 9),
             slots: words("shadow slots", u64::from(2 * MOST_SLOTS + MOST_UNDER + 1) * 4),
             orders: words("shadow orders", u64::from(MOST_SLOTS) * 3 + AIMS as u64 + u64::from(GROUP_CAP + MOST_UNDER + MOST_PLANTS)),
-            pairs: words("shadow pairs", u64::from(PAIR_CAP + 4 * LIST_TRIANGLES + SWAY_PAIRS)),
+            pairs: words("shadow pairs", u64::from(PAIR_CAP + 4 * LIST_TRIANGLES + SWAY_PAIRS + SHORT_PAIRS)),
             boxes: words("moved boxes", u64::from(BOX_CAP) * 8),
             casters,
             groups,
@@ -355,7 +359,7 @@ impl Pool {
             fields: words("sway fields in the making", u64::from((plants * FIELD * CELL_WORDS).max(1))),
             args: gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("shadow arguments"),
-                size: (A_HIDES + 1) * 16,
+                size: (A_SHORT + 1) * 16,
                 usage: U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC,
                 mapped_at_creation: false,
             }),
@@ -555,8 +559,9 @@ impl Kit {
         let starts = [0, 524_288, list(0), list(1), list(2), list(3)];
         // What goes under the movers fills the same lists from their ends.
         let ends = [524_288, 655_360, list(1), list(2), list(3), list(4)];
+        let short = [list(4) + SWAY_PAIRS, 0, 0, 0];
         let first_pairs: Vec<_> =
-            starts.map(|at| [at, 0, 0, 0]).into_iter().chain(ends.map(|end| [end - 1, 1, 0, 0])).collect();
+            starts.map(|at| [at, 0, 0, 0]).into_iter().chain(ends.map(|end| [end - 1, 1, 0, 0])).chain([short]).collect();
         let numbers = |values: &[u32]| values.iter().map(|v| [*v, 0, 0, 0]).collect::<Vec<_>>();
         Self {
             stages: passes::stages(gpu),
@@ -1246,7 +1251,7 @@ impl Shadow {
         encoder.copy_buffer_to_buffer(&pool.state, S_COARSER * 4, &scene.shadow_table, COARSER_AT * 4, 4);
         encoder.clear_buffer(&pool.state, S_SLOT_COUNT * 4, Some((S_CALM - S_SLOT_COUNT) * 4));
         let [counts, bits] = S_SWAY;
-        for words in [S_UNDER, S_WORK_SUMS, counts, bits] {
+        for words in [S_UNDER, S_SHORT, S_WORK_SUMS, counts, bits] {
             encoder.clear_buffer(&pool.state, words.start * 4, Some((words.end - words.start) * 4));
         }
         encoder.clear_buffer(&pool.masks, 0, None);
@@ -1375,6 +1380,9 @@ impl Shadow {
             let first = usize::from(under) * DRAW_COUNT;
             for list in 0..DRAW_COUNT {
                 draw(passes::DRAWS + list, first + list, A_DRAWS + (first + list) as u64);
+            }
+            if !under {
+                draw(passes::DRAWS, 2 * DRAW_COUNT, A_SHORT);
             }
         }
         if pool.hides {

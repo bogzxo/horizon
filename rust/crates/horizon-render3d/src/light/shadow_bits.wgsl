@@ -85,6 +85,17 @@ fn sun_places(place: u32) -> array<vec2<f32>, 4> {
     return all_places[place];
 }
 
+/// How the pixels of a tile find the width of a soft edge, `share_width` in trial.rs. 0 each looks for what throws the shadow, 1 a few
+/// readers do and the others take the mean of what they found, 2 a reader that finds nothing is lit without a second look.
+const TRIAL_SHARE_WIDTH = 0u;
+/// What `lamp_read` takes in place of looking for it, if it isn't negative: how far in front of the point the thing is that throws the
+/// shadow, as a part of the way from there to the lamp.
+var<private> given_ratio: f32 = -1.0;
+/// What it found when it looked, 0 for nothing.
+var<private> found_ratio: f32 = 0.0;
+/// Whether nothing found means lit.
+var<private> looks_once: bool = false;
+
 /// Whether a light with its shadow views from `first` on reaches a point. `now` is the way its light travels to there, and
 /// `pixel` the size of a pixel there, in metres.
 ///
@@ -106,21 +117,27 @@ fn lamp_read(first: u32, source_radius: f32, position: vec3<f32>, now: vec3<f32>
     let search = clamp(source_radius * 2.0, SHADOW_SHARP * texel, widest);
     let push = lamp_push(first, level, from_light, search);
     let maps = lamp_maps(first);
-    let ratio = local_ratio(maps, from_light + shadow_spread(taps.search, along, normal) * search, normal, finest, far_off, level, push);
+    var ratio = given_ratio;
+    if TRIAL_SHARE_WIDTH == 0u || ratio < 0.0 {
+        ratio = local_ratio(maps, from_light + shadow_spread(taps.search, along, normal) * search, normal, finest, far_off, level, push);
+        if TRIAL_SHARE_WIDTH != 0u { found_ratio = ratio; }
+        if TRIAL_SHARE_WIDTH == 2u && looks_once && ratio <= 0.0 { return true; }
+    }
     let radius = clamp(source_radius * ratio, SHADOW_SHARP * texel, widest);
     return local_ratio(maps, from_light + shadow_spread(taps.edge, along, normal) * radius, normal, finest, far_off, level, push) <= 0.0;
 }
 
 /// What a pixel knows about the sun before it asks for its edge: the level it reads, how wide the edge is, and which answers it still
-/// can get. `is_dark` when the sun's centre doesn't reach the pixel itself.
-struct SunLook { normal: vec3<f32>, level: u32, push: vec4<f32>, radius: f32, can_be: u32, is_dark: bool }
+/// can get. `is_dark` when the sun's centre doesn't reach the pixel itself, `is_turned` when its surface seems to face away from
+/// the sun and `normal` is another than its own.
+struct SunLook { normal: vec3<f32>, level: u32, push: vec4<f32>, radius: f32, can_be: u32, is_dark: bool, is_turned: bool }
 const SUN_OPEN = 1u; const SUN_CLOSED = 2u;
 
 /// Looks for what throws the shadow of the sun on a point, at its middle and at `SUN_BITS` places. They look together and all take
 /// the width they find. With a search each, those that found nothing drew a hard edge into the middle of a soft one.
 fn sun_look(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_radius: f32, places: array<vec2<f32>, 4>) -> SunLook {
     let normal = shadow_facing(shading, direction);
-    if !has_sun_shadow() { return SunLook(normal, 0u, vec4<f32>(0.0), 0.0, SUN_OPEN, false); }
+    if !has_sun_shadow() { return SunLook(normal, 0u, vec4<f32>(0.0), 0.0, SUN_OPEN, false, false); }
     var taps = places;
     let level = sun_level(position);
     let sharp = SHADOW_SHARP * shadow_views[level].texel_m;
@@ -149,7 +166,7 @@ fn sun_look(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_r
     // In a wide shadow small holes give a little light that only the reads of the edge find, so nobody takes it for dark.
     let dark = found == SUN_BITS + 1u && radius <= 2.0 * sharp;
     let can_be = select(select(SUN_OPEN | SUN_CLOSED, SUN_CLOSED, dark), SUN_OPEN, found == 0u);
-    return SunLook(normal, level, push, radius, can_be, middle > 0.0);
+    return SunLook(normal, level, push, radius, can_be, middle > 0.0, dot(shading, direction) > -0.05);
 }
 
 /// Whether places behind a wall give no light, `behind_walls` in trial.rs.
@@ -164,8 +181,15 @@ const TRIAL_BEHIND_WALLS = 1u;
 /// What is seen counts as a plane without an end at first. Where the way to the place goes through that plane, a second look tells
 /// whether the wall is there too, or has ended and there is open ground behind.
 fn is_behind(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>, away: vec3<f32>) -> bool {
+    if is_behind_from(pixel, position, normal, away, vec3<f32>(0.0)) { return true; }
+    // On a surface that is seen very flat, a place behind the wall at its end is still shown by a pixel of the surface itself. Two
+    // pixels above it is the wall.
+    return is_behind_from(pixel, position, normal, away, normal * 2.0 * sun_pixel(position));
+}
+/// The same, looked for `above` the surface.
+fn is_behind_from(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>, away: vec3<f32>, above: vec3<f32>) -> bool {
     let middle = vec2<f32>(pixel) + 0.5;
-    let clip = view.view_proj * vec4<f32>(position + away, 1.0);
+    let clip = view.view_proj * vec4<f32>(position + away + above, 1.0);
     if clip.w <= 0.0 { return false; }
     let way = on_screen(clip) - middle;
     let steps = max(abs(way.x), abs(way.y));
@@ -190,7 +214,8 @@ fn is_behind(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>, away: vec
         let through = dot(facing, away);
         if before <= -0.25 * length(away) || before + through >= 0.0 { return false; }
         wall = vec4<f32>(facing, dot(facing, place));
-        there = on_screen(view.view_proj * vec4<f32>(position + away * clamp(-before / through, 0.0, 1.0), 1.0)) + one;
+        there = on_screen(view.view_proj * vec4<f32>(position + away * clamp(-before / through, 0.0, 1.0) + above, 1.0));
+        if all(above == vec3<f32>(0.0)) { there += one; }
     }
     // Two walls that meet, and the place is behind both.
     return true;
@@ -215,8 +240,15 @@ fn sun_reads(pixel: vec2<u32>, position: vec3<f32>, look: SunLook, direction: ve
             gap = sun_gap(edge_level, position + shadow_spread(taps[i], direction, look.normal) * look.radius, look.normal, look.push);
         }
         if gap > 0.0 { continue; }
-        if TRIAL_BEHIND_WALLS != 0u && look.is_dark
-            && is_behind(pixel, position, look.normal, shadow_spread(taps[i], direction, look.normal) * look.radius) { continue; }
+        if TRIAL_BEHIND_WALLS != 0u && look.is_dark {
+            let away = shadow_spread(taps[i], direction, look.normal) * look.radius;
+            // A surface that seems to face away from the sun asks for it because of normal maps. Its places lie in a plane that the
+            // light only grazes, up to seven widths of the filter towards the sun, which far away is more than a metre. A wall that
+            // really faces away had places in front of its other side, and the narrow end of a floor beside it counted their light as
+            // its own. So such a place has to be lit without its way towards the sun too.
+            if look.is_turned && gap + max(-dot(away, direction), 0.0) > 0.0 { continue; }
+            if is_behind(pixel, position, look.normal, away) { continue; }
+        }
         lit |= 1u << i;
     }
     return lit;

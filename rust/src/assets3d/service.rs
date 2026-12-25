@@ -3,13 +3,17 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::TryLockError;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use glam::Vec3;
 use web_time::Instant;
 
 use super::kitchen::{Answer, Kitchen, Shelf, ShelfUse};
+#[cfg(not(target_arch = "wasm32"))]
+use super::spent;
 use super::{AssetPath, CookFailure, CookId, CookState, CookTicket, CookedMesh, Keep, MeshSource};
 use super::{TextureFile, TextureKind, TextureSource};
 use crate::components3d::{GroundMasks3D, GroundPaint, MeshShapes3D, Rigs3D, provide_rig, provide_shape};
@@ -56,6 +60,10 @@ pub struct CookService {
     mask_tickets: BTreeMap<AssetPath, CookTicket>,
     queue: Arc<Queue>,
     kitchen: Arc<Kitchen>,
+    /// The workers it was given.
+    #[cfg(not(target_arch = "wasm32"))]
+    workers: usize,
+    hurries: AtomicBool,
 }
 
 /// What a model collides with.
@@ -130,6 +138,8 @@ impl CookService {
     }
 
     pub(super) fn with_kitchen(kitchen: Kitchen, work: Arc<WorkScheduler>) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        work.set_thread_start(step_back);
         let kitchen = Arc::new(kitchen);
         let cleaned = kitchen.clone();
         let clean = move |context: WorkContext| {
@@ -141,6 +151,9 @@ impl CookService {
         };
         work.start(job_key(), "Cleaning the cache of cooked meshes", clean, None, false);
         Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            workers: work.most_at_once(),
+            hurries: AtomicBool::new(false),
             tickets: 0,
             models: BTreeMap::new(),
             collisions: BTreeMap::new(),
@@ -156,6 +169,26 @@ impl CookService {
 
     pub fn root(&self) -> &Path {
         self.kitchen.root()
+    }
+
+    /// With `on` the workers are as many as the machine has threads, and otherwise as many as they were at the start. For
+    /// the time in which everybody waits for them, and nothing else on the screen has to be smooth.
+    pub fn hurry(&self, on: bool) {
+        if self.hurries.swap(on, Ordering::Relaxed) == on {
+            return;
+        }
+        // In a browser nothing works at the same time as something else.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let all = || std::thread::available_parallelism().map_or(0, |count| count.get().min(MOST_WORKERS));
+            self.queue.work.set_most_at_once(if on { self.workers.max(all()) } else { self.workers });
+            self.queue.start_next();
+            if on {
+                spent::begin();
+            } else if let Some(told) = spent::told() {
+                crate::core::log_info!("{told}");
+            }
+        }
     }
 
     pub fn work(&self) -> &Arc<WorkScheduler> {
@@ -417,16 +450,18 @@ impl CookService {
 
 /// The options with what a trial changes in them.
 fn as_tried(options: CookOptions) -> CookOptions {
-    use crate::render3d::trial::{CUT_LEAVES, MIXED_BRICKS, PACKED_MESHES};
+    use crate::render3d::trial::{CUT_LEAVES, LAST_BRICKS, MIXED_BRICKS, PACKED_MESHES};
+    crate::render3d::trial::begin();
     let mixed_bricks = options.mixed_bricks || MIXED_BRICKS.on();
     let cut_leaves = options.cut_leaves || CUT_LEAVES.on();
-    CookOptions { packed: options.packed || PACKED_MESHES.on(), mixed_bricks, cut_leaves, ..options }
+    let last_bricks = options.last_bricks || LAST_BRICKS.on();
+    CookOptions { packed: options.packed || PACKED_MESHES.on(), mixed_bricks, cut_leaves, last_bricks, ..options }
 }
 
 /// Equal requests have equal keys.
 fn request_key(source: &MeshSource, options: &CookOptions, keep: Keep) -> String {
-    let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant, packed, mixed_bricks, cut_leaves } = options;
-    let options = (collision_error.to_bits(), min_grid_step.to_bits(), plant, packed, mixed_bricks, cut_leaves);
+    let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant, packed, mixed_bricks, cut_leaves, last_bricks } = options;
+    let options = (collision_error.to_bits(), min_grid_step.to_bits(), plant, packed, mixed_bricks, cut_leaves, last_bricks);
     let source = match source {
         MeshSource::File(path) => format!("{path:?}"),
         MeshSource::Block(spec) => match spec.canonical().0 {
@@ -706,6 +741,21 @@ impl<T> Drop for Desk<T> {
     }
 }
 
+/// Lets the threads that draw, play sound and answer the user go first, for a thread that cooks. It works as fast as before
+/// where a core has nothing else to do. Only on Windows, the others stay as they are until somebody has measured it there.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn step_back() {
+    #[cfg(windows)]
+    {
+        use thread_priority::{ThreadPriority, WinAPIThreadPriority, set_current_thread_priority};
+        _ = set_current_thread_priority(ThreadPriority::Os(WinAPIThreadPriority::BelowNormal.into()));
+    }
+}
+
+/// Workers in a [hurry](CookService::hurry). Each has a picture or a mesh in memory.
+#[cfg(not(target_arch = "wasm32"))]
+const MOST_WORKERS: usize = 16;
+
 /// Whole models that are cooked at the same time, because of the memory they take.
 const MOST_WHOLE: usize = 2;
 
@@ -716,6 +766,8 @@ const DOWNLOADS: usize = 8;
 pub(super) struct Queue {
     work: Arc<WorkScheduler>,
     jobs: Mutex<Line>,
+    /// Told when one of those in [`Line::back`] may go on.
+    free: Condvar,
     ended: AtomicU64,
 }
 
@@ -724,6 +776,10 @@ struct Line {
     running: usize,
     /// Those of them that are whole models.
     whole: usize,
+    /// Those that wait for another one and aren't in `running` meanwhile.
+    aside: usize,
+    /// Those of them whose waiting is over and that want a place again. They go before all that haven't begun.
+    back: usize,
     /// In the order of the requests, and whether each is a whole model.
     waiting: VecDeque<(bool, Launch)>,
 }
@@ -732,7 +788,7 @@ type Launch = Box<dyn FnOnce() + Send>;
 
 impl Queue {
     fn new(work: Arc<WorkScheduler>) -> Self {
-        Self { work, jobs: Mutex::default(), ended: AtomicU64::new(0) }
+        Self { work, jobs: Mutex::default(), free: Condvar::new(), ended: AtomicU64::new(0) }
     }
 
     /// Workers for cooks. One is left for the textures of what is on the screen.
@@ -750,11 +806,51 @@ impl Queue {
         (self.workers() / locked(&self.jobs).running.max(1)).max(1)
     }
 
+    /// Locks what several cooks need and one of them makes. Whoever has to wait for it lets another cook go on meanwhile, and goes
+    /// on when a place is free. A street has many meshes with one material, and all at once they would take more memory than
+    /// [`workers`](Self::workers) allows. Nobody holds what others wait for while it waits for a place, so one always gets free.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn lock<'a, T>(&self, shared: &'a Mutex<T>) -> MutexGuard<'a, T> {
+        loop {
+            match shared.try_lock() {
+                Ok(there) => return there,
+                Err(TryLockError::Poisoned(there)) => return there.into_inner(),
+                Err(TryLockError::WouldBlock) => {}
+            }
+            {
+                let mut jobs = locked(&self.jobs);
+                // Those that take their place may have to wait for the same.
+                if jobs.aside >= self.workers() {
+                    drop(jobs);
+                    return locked(shared);
+                }
+                jobs.running -= 1;
+                jobs.aside += 1;
+            }
+            self.start_next();
+            self.work.step_aside(|| {
+                drop(locked(shared));
+                let mut jobs = locked(&self.jobs);
+                jobs.back += 1;
+                while jobs.running >= self.workers() {
+                    jobs = self.free.wait(jobs).unwrap_or_else(PoisonError::into_inner);
+                }
+                jobs.back -= 1;
+                jobs.aside -= 1;
+                jobs.running += 1;
+            });
+        }
+    }
+
     fn start_next(&self) {
         loop {
             let launch = {
                 let mut jobs = locked(&self.jobs);
-                if jobs.running >= self.workers() {
+                let free = self.workers().saturating_sub(jobs.running);
+                if free > 0 && jobs.back > 0 {
+                    self.free.notify_all();
+                }
+                if free <= jobs.back {
                     return;
                 }
                 let full = jobs.whole >= MOST_WHOLE;
@@ -880,11 +976,20 @@ pub(super) struct Lanes {
     live: Arc<Live>,
     /// The progress at which the cooker began.
     from: OnceLock<f32>,
+    /// Whether this is for a cook in the line, and not for a thread that found a file damaged.
+    #[cfg(not(target_arch = "wasm32"))]
+    in_line: bool,
 }
 
 impl Lanes {
     pub fn new(queue: Arc<Queue>, live: Arc<Live>) -> Self {
-        Self { queue, live, from: OnceLock::new() }
+        Self {
+            queue,
+            live,
+            from: OnceLock::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            in_line: true,
+        }
     }
 
     /// Calls `lane` on as many threads as this cook may have now, the caller's among them.
@@ -903,7 +1008,12 @@ impl Lanes {
     /// Lanes for the same cook at another time, `None` if the service is gone by then.
     pub fn later(&self) -> impl Fn(&Arc<Live>) -> Option<Lanes> + Send + Sync + 'static {
         let queue = Arc::downgrade(&self.queue);
-        move |live| Some(Lanes::new(queue.upgrade()?, live.clone()))
+        move |live| Some(Lanes { in_line: false, ..Lanes::new(queue.upgrade()?, live.clone()) })
+    }
+
+    /// Locks what several cooks need and one of them makes, see [`Queue::lock`].
+    pub fn lock<'a, T>(&self, shared: &'a Mutex<T>) -> MutexGuard<'a, T> {
+        if self.in_line { self.queue.lock(shared) } else { locked(shared) }
     }
 
     /// Calls `job` once with each number below `count`, on all lanes, and returns when all are done.
@@ -914,11 +1024,12 @@ impl Lanes {
             if left == 0 {
                 return;
             }
-            // Other cooks may end while this one goes on. Then all lanes stop, to go on as twice as many.
+            // Other cooks may end while this one goes on. Then all lanes stop, to go on as twice as many. The same if there
+            // are fewer workers than lanes by now.
             let lanes = self.queue.lanes().min(left);
             let (queue, next, job) = (self.queue.clone(), next.clone(), job.clone());
             self.spread(lanes, move |_| {
-                while queue.lanes() < lanes * 2 || left < lanes * 2 {
+                while lanes <= queue.workers() && (queue.lanes() < lanes * 2 || left < lanes * 2) {
                     let index = next.fetch_add(1, Ordering::Relaxed);
                     if index >= count {
                         return;
@@ -933,7 +1044,7 @@ impl Lanes {
 impl Jobs for Lanes {
     fn run(&self, count: usize, job: Arc<dyn Fn(usize) + Send + Sync>) {
         let (live, next) = (self.live.clone(), AtomicUsize::new(0));
-        let lane = move |_| {
+        let work = move || {
             // What is skipped here makes the cooker stop as well.
             while !live.is_cancelled() {
                 let index = next.fetch_add(1, Ordering::Relaxed);
@@ -943,6 +1054,10 @@ impl Jobs for Lanes {
                 job(index);
             }
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let lane = move |_| spent::on(spent::Work::Meshes, &work);
+        #[cfg(target_arch = "wasm32")]
+        let lane = move |_| work();
         self.spread(count, lane);
     }
 
@@ -1010,6 +1125,153 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
         assert_eq!(queue.lanes(), 4, "the last one has all of them");
+    }
+
+    #[test]
+    fn in_a_hurry_it_has_all_threads_and_gives_them_back() {
+        let work = WorkScheduler::new(1);
+        let service = CookService::new(std::env::temp_dir().join("horizon-hurry"), work.clone());
+        assert_eq!(service.queue.lanes(), 1);
+        service.hurry(true);
+        let threads = std::thread::available_parallelism().unwrap().get();
+        assert_eq!(work.most_at_once(), threads.min(MOST_WORKERS));
+        assert_eq!(service.queue.lanes(), (threads.min(MOST_WORKERS) - 1).max(1));
+        // Lanes that began with all of them end, and what is left is done all the same.
+        let (own, done) = (work.clone(), Arc::new(AtomicUsize::new(0)));
+        let count = done.clone();
+        Lanes::new(service.queue.clone(), Arc::default()).each(100, move |_| {
+            own.set_most_at_once(1);
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        assert_eq!(done.load(Ordering::Relaxed), 100);
+        assert_eq!((work.most_at_once(), service.queue.lanes()), (1, 1));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn its_threads_come_after_those_that_draw() {
+        use thread_priority::{ThreadPriority, WinAPIThreadPriority, get_current_thread_priority};
+        let work = WorkScheduler::new(2);
+        let service = CookService::new(std::env::temp_dir().join("horizon-behind"), work.clone());
+        service.hurry(true);
+        let (said, hears) = std::sync::mpsc::channel();
+        let ask = move |_| {
+            said.send(get_current_thread_priority().unwrap()).unwrap();
+            Ok(())
+        };
+        work.start("ask", "ask", ask, None, false);
+        let wanted = ThreadPriority::Os(WinAPIThreadPriority::BelowNormal.into());
+        assert_eq!(hears.recv_timeout(Duration::from_secs(60)).unwrap(), wanted);
+        assert_ne!(get_current_thread_priority().unwrap(), wanted);
+    }
+
+    #[test]
+    fn a_cook_that_waits_for_another_one_lets_a_third_go_on() {
+        let queue = Arc::new(Queue::new(WorkScheduler::new(3)));
+        let mut desk = Desk::<u32>::default();
+        let shared = Arc::new(Mutex::new(0));
+        let (made, waits) = std::sync::mpsc::channel::<()>();
+        let (holds, held) = std::sync::mpsc::channel::<()>();
+        let (made, waits) = (Mutex::new(made), Mutex::new(waits));
+        let of = shared.clone();
+        let maker: Run<u32> = Arc::new(move |_, _| {
+            let mut made = locked(&of);
+            holds.send(()).unwrap();
+            // Only the third one lets it go on, and there are two places.
+            locked(&waits).recv_timeout(Duration::from_secs(60)).unwrap();
+            *made = 5;
+            Ok(0)
+        });
+        let of = shared.clone();
+        let user: Run<u32> = Arc::new(move |_, queue| Ok(*queue.lock(&of)));
+        let third: Run<u32> = Arc::new(move |_, _| {
+            locked(&made).send(()).unwrap();
+            Ok(1)
+        });
+        let order = |run: Run<u32>| Order { run, shelf: None, whole: false };
+        desk.request(1, "maker".into(), "a".into(), order(maker), &queue);
+        held.recv_timeout(Duration::from_secs(60)).unwrap();
+        let second = desk.request(2, "user".into(), "b".into(), order(user), &queue);
+        desk.request(3, "third".into(), "c".into(), order(third), &queue);
+        let start = std::time::Instant::now();
+        while !matches!(desk.state(second), Some(CookState::Ready(5))) {
+            assert!(start.elapsed().as_secs() < 60, "the one that waits never went on");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        while locked(&queue.jobs).running > 0 {
+            assert!(start.elapsed().as_secs() < 60, "a cook never leaves the line");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(locked(&queue.jobs).aside, 0);
+    }
+
+    #[test]
+    fn cooks_that_waited_for_the_same_go_on_as_places_get_free() {
+        #[derive(Default)]
+        struct Count(AtomicUsize, AtomicUsize);
+        impl Count {
+            fn enter(&self) {
+                self.1.fetch_max(self.0.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            }
+            fn leave(&self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        // Three places. While the maker has one, three cooks wait for it, and two that need nothing take the others.
+        let queue = Arc::new(Queue::new(WorkScheduler::new(4)));
+        let mut desk = Desk::<u32>::default();
+        let (shared, count) = (Arc::new(Mutex::new(0)), Arc::new(Count::default()));
+        let (holds, held) = std::sync::mpsc::channel::<()>();
+        let (come, came) = std::sync::mpsc::channel::<()>();
+        let (go, goes) = std::sync::mpsc::channel::<()>();
+        let (came, goes) = (Mutex::new(came), Mutex::new(goes));
+        let limit = Duration::from_secs(60);
+        let (of, at) = (shared.clone(), count.clone());
+        let maker: Run<u32> = Arc::new(move |_, _| {
+            at.enter();
+            let mut made = locked(&of);
+            holds.send(()).unwrap();
+            (0..2).for_each(|_| locked(&came).recv_timeout(limit).unwrap());
+            *made = 5;
+            at.leave();
+            Ok(0)
+        });
+        let (of, at) = (shared.clone(), count.clone());
+        let user: Run<u32> = Arc::new(move |_, queue| {
+            let made = *queue.lock(&of);
+            at.enter();
+            std::thread::sleep(Duration::from_millis(20));
+            at.leave();
+            Ok(made)
+        });
+        let at = count.clone();
+        let other: Run<u32> = Arc::new(move |_, _| {
+            at.enter();
+            come.send(()).unwrap();
+            locked(&goes).recv_timeout(limit).unwrap();
+            at.leave();
+            Ok(1)
+        });
+        let order = |run: &Run<u32>| Order { run: run.clone(), shelf: None, whole: false };
+        desk.request(1, "maker".into(), "maker".into(), order(&maker), &queue);
+        held.recv_timeout(limit).unwrap();
+        let mut ask = |entity, name: &str, run| desk.request(entity, name.into(), name.into(), order(run), &queue);
+        let users = [ask(2, "a", &user), ask(3, "b", &user), ask(4, "c", &user)];
+        let others = [ask(5, "d", &other), ask(6, "e", &other)];
+        let start = std::time::Instant::now();
+        let wait_for = |jobs: &[_], made| {
+            while !jobs.iter().all(|job| matches!(desk.state(*job), Some(CookState::Ready(ready)) if ready == made)) {
+                assert!(start.elapsed() < limit, "a cook never went on");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        // The two others keep their places until all three are done.
+        wait_for(&users, 5);
+        (0..2).for_each(|_| go.send(()).unwrap());
+        wait_for(&others, 1);
+        assert_eq!(count.1.load(Ordering::SeqCst), 3, "more at work than places");
+        let jobs = locked(&queue.jobs);
+        assert_eq!((jobs.aside, jobs.back), (0, 0));
     }
 
     #[test]
