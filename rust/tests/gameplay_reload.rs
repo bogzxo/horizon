@@ -589,3 +589,42 @@ fn a_saved_script_repairs_a_game_that_stands_at_a_fault() {
     game.steps(1);
     assert_eq!(game.walker("count"), 4.0);
 }
+
+/// For people: how long the game stands still for a script that is saved, and when the new one runs. With
+/// `cargo test --release --test gameplay_reload -- --ignored --nocapture what_a_save_costs`.
+#[test]
+#[ignore = "it measures, and needs a quiet computer"]
+fn what_a_save_costs() {
+    let large = large();
+    for (what, more) in [("small game", ""), ("3000 functions more", &*large)] {
+        let mut game = Game::new(&[("Game.hor", GAME), ("Large.hor", more)]);
+        game.steps(300);
+        let mut plain = std::time::Duration::ZERO;
+        for _ in 0..200 {
+            let begun = std::time::Instant::now();
+            game.steps(1);
+            plain = plain.max(begun.elapsed());
+        }
+        let (mut arrives, mut longest) = (Vec::new(), Vec::new());
+        for step in 0..12 {
+            let saved = std::time::Instant::now();
+            game.save_beside(&[("Game.hor", &counts(step))]);
+            let mut worst = saved.elapsed();
+            while game.host.take_reloaded().is_empty() {
+                let begun = std::time::Instant::now();
+                game.steps(1);
+                worst = worst.max(begun.elapsed());
+                std::thread::sleep(std::time::Duration::from_micros(500));
+            }
+            arrives.push(saved.elapsed());
+            longest.push(worst);
+        }
+        arrives.sort();
+        longest.sort();
+        let ms = |time: std::time::Duration| time.as_secs_f64() * 1000.0;
+        println!(
+            "{what}: runs after {:.1} ms (at most {:.1}), the longest tick meanwhile {:.2} ms (at most {:.2}), without a save {:.2} ms",
+            ms(arrives[6]), ms(arrives[11]), ms(longest[6]), ms(longest[11]), ms(plain)
+        );
+    }
+}
