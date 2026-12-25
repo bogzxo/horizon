@@ -14,7 +14,7 @@ use super::service::Live;
 use super::*;
 use crate::blockout3d::BlockShape;
 use crate::blockout3d::csg::{BlockPart, CsgOperation};
-use crate::components3d::{Collider3D, ColliderShape3D, NaniteMesh3D, RigidBody3D};
+use crate::components3d::{Breakable3D, Collider3D, ColliderShape3D, NaniteMesh3D, RigidBody3D};
 use crate::core::threading::WorkScheduler;
 use crate::physics3d::{Filter, Physics3D};
 use crate::render3d::{KeptLight, LightStore};
@@ -2006,4 +2006,45 @@ fn speed_of_a_texture() {
     }
     let count = pictures.split(';').count() as f64;
     sums.iter().for_each(|(name, sum)| println!("{:8.1} ms {name}", sum / count));
+}
+
+/// A model that is closed breaks, and one that isn't says so in words that help.
+#[test]
+fn a_closed_model_breaks_and_an_open_one_says_why_not() {
+    let project = Project::new();
+    let corners = "v 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 0 0 1\nv 1 0 1\nv 1 1 1\nv 0 1 1\n";
+    let sides = "f 4 3 2 1\nf 5 6 7 8\nf 1 2 6 5\nf 2 3 7 6\nf 3 4 8 7\n";
+    project.write("crate.obj", format!("{corners}{sides}f 4 1 5 8\n"));
+    project.write("open.obj", format!("{corners}{sides}"));
+    let mut service = project.service();
+    let mut world = World::new();
+    let mut thing = |file: &str, scale: Vec3| {
+        let id = world.spawn(file);
+        world.set_spatial(id, Spatial::D3(Transform3D { scale, ..Default::default() }));
+        world.add(id, NaniteMesh3D { asset: AssetPath::new(file), ..Default::default() });
+        world.add(id, Collider3D { shape: ColliderShape3D::Box, ..Default::default() });
+        world.add(id, Breakable3D::default());
+        id
+    };
+    let things = [thing("crate.obj", Vec3::ONE), thing("crate.obj", Vec3::new(-1.0, 2.0, 0.1)), thing("open.obj", Vec3::ONE)];
+    let started = std::time::Instant::now();
+    let mut problems = vec![];
+    loop {
+        service.provide_collisions(&mut world);
+        world.fixed_update(1.0 / 60.0);
+        let physics = world.resources.get_mut::<Physics3D>().unwrap();
+        problems.extend(physics.take_problems());
+        things.iter().for_each(|id| physics.shatter(*id, None, None));
+        if !problems.is_empty() && things[..2].iter().all(|id| physics.is_broken(*id)) {
+            break;
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(60), "it never breaks: {problems:?}");
+        std::thread::yield_now();
+    }
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].entity, things[2]);
+    assert!(problems[0].message.starts_with("'open.obj' can't break: the model has holes"), "{}", problems[0].message);
+    // Nobody asks for them any more.
+    drop(world);
+    service.provide_collisions(&mut World::new());
 }

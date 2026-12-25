@@ -175,6 +175,7 @@ impl Kitchen {
             MeshSource::File(path) => path.as_str().to_owned(),
             MeshSource::Block(spec) => format!("a block of {:?} metres", spec.size.to_array()),
             MeshSource::Cut(_) => "a block with this cut".into(),
+            MeshSource::Pieces(pieces) => pieces.title(),
         };
         let Some(packed) = self.packed.mesh(source, options.plant).cloned() else {
             return Box::pin(async { Err(CookFailure::NotPacked { what }) });

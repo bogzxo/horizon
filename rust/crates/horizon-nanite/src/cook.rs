@@ -1505,7 +1505,7 @@ mod tests {
             high: Vec3::ZERO,
         };
         let (joints, bones) = ((0..4).map(joint).collect(), (0..4).map(bone).collect());
-        mesh.rig = Some(Arc::new(Rig { joints, bones, clips: vec![] }));
+        mesh.rig = Some(Arc::new(Rig { joints, bones, ..Default::default() }));
         mesh
     }
 
@@ -1570,6 +1570,7 @@ mod tests {
         let rig = Arc::make_mut(source.rig.as_mut().unwrap());
         let keys = Keys { between: Between::Step, times: vec![0.0, 0.5], values: vec![Vec3::ZERO, Vec3::X] };
         rig.clips = vec![Clip { name: "Walk".into(), seconds: 0.5, tracks: vec![(2, Track::Translation(keys))] }];
+        rig.beside = vec![7, 0, 9];
         let mesh = cook(&source, &CookOptions::default(), &SerialJobs).unwrap();
         let mut bytes = vec![];
         mesh.write(&mut bytes).unwrap();

@@ -16,11 +16,14 @@ use super::flatten::flatten;
 use super::key::{BC5, BC7, Key, opened, shipped_mask};
 use super::light::LightCache;
 use super::packed::{PackedIndex, PackedTexture, tell_of_wind};
+use super::pieces::{self, PIECES_VERSION, Whole};
 use super::service::{CookStats, Lanes, Live, locked};
 use super::spent::{self, Work};
 use super::texture::{self, Lost, TextureFile, TextureKind, TextureSource};
 use super::shipped::{self, open_mesh};
 use super::{AssetPath, CACHE_DIRECTORY, CookFailure, CookId, CookedMesh, Keep, Mender, MeshSource, SHARED_CACHE};
+use crate::blockout3d::csg::BlockTree;
+use crate::blockout3d::pieces::{Cutting, PiecesError};
 use crate::blockout3d::shape;
 use crate::components3d::GroundPaint;
 use crate::desktop::PlatformPaths;
@@ -370,8 +373,43 @@ impl Kitchen {
                 self.block(mesh, options, keep, live, jobs, &mender)
             }
             MeshSource::File(path) if is_cooked(path.file()) => self.cooked_file(path, live),
-            MeshSource::File(path) => self.model(path, options, live, jobs, &mender),
+            MeshSource::File(path) => self.model(path, None, options, live, jobs, &mender),
+            MeshSource::Pieces(pieces) => match &pieces.of {
+                Whole::Model(path) if is_cooked(path.file()) => Err(PiecesError::Cooked.into()),
+                Whole::Model(path) => self.model(path, Some(&pieces.cutting), options, live, jobs, &mender),
+                Whole::Block(tree) => self.broken_block(tree, &pieces.cutting, options, live, jobs, &mender),
+            },
         }
+    }
+
+    /// The pieces of a block. To cut it takes longer than to read what came of it, so there is a record of that.
+    fn broken_block(
+        &self,
+        tree: &BlockTree,
+        cutting: &Cutting,
+        options: &CookOptions,
+        live: &Live,
+        jobs: &Lanes,
+        mender: &Mender,
+    ) -> Result<CookedMesh, CookFailure> {
+        let what = Key::new("pieces of a block").cooker(options).part(format!("{tree:?}").as_bytes());
+        let record_file = self.cache_file(&format!("{}.json", of_cutting(what, cutting).finish()));
+        let recorded = || -> Option<(Record, StreamedMesh)> {
+            let record: Record = serde_json::from_slice(&opened(shipped::read(&record_file).ok()?)?).ok()?;
+            let mesh = self.cached_geometry(record.mesh)?;
+            Some((record, mesh))
+        };
+        if let Some((record, mesh)) = self.has(&record_file).then(recorded).flatten() {
+            return Ok(self.serve_record(record, mesh, mender));
+        }
+        let mesh = pieces::broken_up(&tree.mesh()?, cutting)?;
+        live.check()?;
+        let (id, mesh) = self.geometry(mesh, "", options, &SeenThrough::default(), live, jobs)?;
+        let materials = vec![None; mesh.slots().len()];
+        let record = Record { files: vec![], mesh: id, materials, textures: vec![], warnings: vec![] };
+        let json = sealed(serde_json::to_vec(&record).map_err(|e| file_failure(&record_file, e))?);
+        self.save(&record_file, live, |out| out.write_all(&json).map_err(|e| file_failure(&record_file, e)))?;
+        Ok(self.serve_record(record, mesh, mender))
     }
 
     fn block(
@@ -588,9 +626,11 @@ impl Kitchen {
         Ok((reader, name, bytes))
     }
 
+    /// A model, or with `cutting` the pieces that it breaks into.
     fn model(
         self: &Arc<Self>,
         path: &AssetPath,
+        cutting: Option<&Cutting>,
         options: &CookOptions,
         live: &Arc<Live>,
         jobs: &Lanes,
@@ -602,7 +642,8 @@ impl Kitchen {
         let name = reader.folder_path(file.as_str().rsplit('/').next().unwrap_or_default());
         let record_file_of = |content: CookId| {
             let key = Key::new(RECORD).cooker(options).number(BRICK_VERSION).part(name.as_bytes()).part(&content.0);
-            let key = part.iter().fold(key, |key, part| key.part(part.as_bytes())).finish();
+            let key = part.iter().fold(key, |key, part| key.part(part.as_bytes()));
+            let key = cutting.into_iter().fold(key, of_cutting).finish();
             self.cache_file(&format!("{key}.json"))
         };
         let recorded = reader.content(&name).and_then(|content| self.recorded(&record_file_of(content), &reader));
@@ -654,7 +695,7 @@ impl Kitchen {
             textures = self.material_textures(used, std::mem::take(&mut model.images), live, jobs)?;
             files = reader.read.take();
         }
-        let materials: Vec<_> =
+        let mut materials: Vec<_> =
             slots.iter().map(|slot| slot.and_then(|slot| model.materials.get(slot).cloned())).collect();
         let mut warnings = std::mem::take(&mut model.warnings);
         if mesh.rig.is_none() && !model.clips.is_empty() {
@@ -662,6 +703,17 @@ impl Kitchen {
         }
         // The parts are not needed any more, and the cook wants the memory.
         drop(model);
+        let mesh = match cutting {
+            None => mesh,
+            Some(cutting) => {
+                let pieces = pieces::broken_up(&mesh, cutting)?;
+                live.check()?;
+                // Slots that were equal are one now, and that of the cracks has no material of its own.
+                let of = |slot| materials.get(mesh.slots.iter().position(|old| old == slot)?)?.clone();
+                materials = pieces.slots.iter().map(of).collect();
+                pieces
+            }
+        };
         live.report(TEXTURES);
 
         let source = name.rsplit('/').next().unwrap_or_default();
@@ -1088,6 +1140,10 @@ impl SeenThrough {
     }
 }
 
+fn of_cutting(key: Key, cutting: &Cutting) -> Key {
+    key.number(PIECES_VERSION).part(format!("{cutting:?}").as_bytes())
+}
+
 /// Whether bricks stand for the mesh from far away. Triangles can't be made fewer where every leaf is one of its own.
 /// Never for one with glass: bricks go to the compute rasteriser, and what is glass in them would be black.
 fn has_bricks(mesh: &TriMesh, options: &CookOptions, seen_through: &SeenThrough) -> bool {
@@ -1112,7 +1168,8 @@ fn geometry_id(mesh: &TriMesh, source: &str, options: &CookOptions, seen_through
         None => key,
         Some(rig) => {
             let influences: Vec<u8> = mesh.influences.iter().flat_map(|i| [i.bones, i.weights].concat()).collect();
-            key.part(&influences).part(&serde_json::to_vec(rig.as_ref()).unwrap_or_default())
+            let key = key.part(&influences).part(&serde_json::to_vec(rig.as_ref()).unwrap_or_default());
+            if rig.beside.is_empty() { key } else { key.part(&rig.beside) }
         }
     };
     let key = if has_bricks(mesh, options, seen_through) {

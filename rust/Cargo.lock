@@ -1991,6 +1991,7 @@ dependencies = [
  "glam 0.34.3",
  "horizon-mesh3d",
  "horizon-nanite",
+ "libm",
  "rapier3d",
  "serde",
  "thiserror 2.0.21",

@@ -62,7 +62,7 @@ impl Bones<'_> {
             rest: Placement::of(&node.transform),
         };
         let joints = self.model.nodes.iter().map(joint).collect();
-        Rig { joints, bones: self.all, clips: self.model.clips.clone() }
+        Rig { joints, bones: self.all, clips: self.model.clips.clone(), beside: vec![] }
     }
 }
 
