@@ -2,7 +2,7 @@
 //! (`SettingsSections`, `FileSectionSource`), in memory (`MemorySource`) and where a preference file is
 //! (`PreferenceFile`). Port of `ISettingsSource`, `SettingsSections`, `FileSectionSource` and `UIPreferenceFile`.
 use super::model::{UiSetting, values_same};
-use horizon_hidl::{Value, run_with_host};
+use horizon_hidl::{DataError, Value, read_declarations};
 use std::{
     collections::HashMap,
     io,
@@ -260,17 +260,16 @@ impl SettingsSections {
         }
     }
 
-    fn run(text: &str) -> Result<Vec<(String, Value)>, horizon_hidl::Error> {
-        run_with_host(text, |name, _| {
-            Err(format!("a settings file can't call {name}"))
-        })
+    // The file is data, and nothing in it runs
+    fn declared(text: &str) -> Result<Properties, DataError> {
+        read_declarations("settings", text)
     }
 
     /// The settings object of a file's text. A file without the `settings` object round it is read too, one that
     /// declares `let editor = { ... };` (or terminal, or extensions) at the top, or that is only the inside of the
     /// object. It's written back with the object round it.
     pub fn read_text(text: &str) -> Result<Properties, SettingsReadError> {
-        let globals = match Self::run(text) {
+        let globals = match Self::declared(text) {
             Ok(globals) => globals,
             // What it says is about the file as it is, not the one with the object put round it
             Err(error) => {
@@ -308,7 +307,7 @@ impl SettingsSections {
 
     // The text read as the inside of the settings object, None when that doesn't read either or has none of the sections
     fn unwrapped(text: &str) -> Option<Properties> {
-        let globals = Self::run(&format!("let settings = {{\n{text}\n}};")).ok()?;
+        let globals = Self::declared(&format!("let settings = {{\n{text}\n}};")).ok()?;
         match globals.into_iter().find(|(name, _)| name == "settings") {
             Some((_, Value::Object(settings))) if Self::is_sectioned(&settings) => Some(settings),
             _ => None,

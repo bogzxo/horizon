@@ -2082,6 +2082,9 @@ dependencies = [
 [[package]]
 name = "horizon-hidl"
 version = "0.1.0"
+dependencies = [
+ "hidl-syntax",
+]
 
 [[package]]
 name = "horizon-input"

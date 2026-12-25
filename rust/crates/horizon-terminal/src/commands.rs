@@ -801,22 +801,23 @@ impl TerminalCommands {
     }
 
     /// What a keys file says, a command name and its key in the order written, nothing for a value that is not a
-    /// text. An error when the text is not a HIDL program or declares no object called `keys`.
+    /// text.
     ///
-    /// The file is run as the C# runtime runs it (so it may carry `#define dusk`), with nothing of the host in
-    /// reach.
+    /// The file is data, `let keys = { … };`, and nothing in it runs. It may begin with `#define dusk`, as the files do
+    /// that Hex wrote.
+    ///
+    /// # Errors
+    /// The first thing in it that isn't data, with its line, or that it declares no object called `keys`.
     #[cfg(feature = "hidl")]
     pub fn read_keys_text(text: &str) -> Result<Vec<(String, String)>, KeysError> {
-        use horizon_hidl::{Runtime, Value};
+        use horizon_hidl::{Value, read_declarations};
 
-        let mut runtime = Runtime::new();
-        let (success, message) = runtime.evaluate(text, |name, _| {
-            Err(format!("a keys file can't call {name}"))
-        });
-        if !success {
-            return Err(KeysError(message));
-        }
-        let Some(Value::Object(keys)) = runtime.get("keys") else {
+        let declared = read_declarations("keys", text).map_err(|wrong| {
+            KeysError(format!("{} (line {}, column {})", wrong.message, wrong.line, wrong.column))
+        })?;
+        let Some(Value::Object(keys)) =
+            declared.into_iter().find(|(name, _)| name == "keys").map(|(_, value)| value)
+        else {
             return Err(KeysError(
                 "it has to declare an object called 'keys'".to_owned(),
             ));

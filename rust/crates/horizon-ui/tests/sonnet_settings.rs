@@ -1227,6 +1227,9 @@ fn an_old_file_is_read_as_the_terminal_and_written_in_sections() {
     let broken =
         SettingsSections::read_text("let settings = {\n    editor: { tab_size: ").unwrap_err();
     assert!(broken.line > 0, "{broken}");
+    // The file is data and nothing in it runs
+    let called = SettingsSections::read_text("let settings = {\n    editor: { tab_size: size(4) },\n};").unwrap_err();
+    assert_eq!((called.line, called.column), (2, 25), "{called}");
     assert!(SettingsSections::read(&Files::default(), Path::new("nothing.hor")).is_none());
     assert!(matches!(
         SettingsSections::try_read(&Files::default(), Path::new("nothing.hor")),
