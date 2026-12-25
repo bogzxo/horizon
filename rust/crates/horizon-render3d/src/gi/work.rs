@@ -60,9 +60,10 @@ const GROUP: u32 = 96;
 const FIRST_FEW: usize = 32;
 /// Rounds of the first group before the next one begins.
 const FIRST_ROUNDS: u8 = 3;
-/// With `near_first`, the rounds that the probes near the camera get at most on top of their own once nobody is dark. Before the
-/// others begin their light has gone to and fro often enough then that little is missing in most rooms.
-const NEAR_ROUNDS: u8 = 4;
+/// With `near_first`, the rounds that the probes near the camera get at most on top of their own once nobody is dark. Each takes the
+/// light one bounce further, and in a closed room whose walls give back 0.7 of it 2 % are missing after eleven rounds. Those whose light
+/// hardly changes any more get none of them, so in most places it is over sooner.
+const NEAR_ROUNDS: u8 = 10;
 /// Rounds after which the next group begins in any case. Something that moves all the time has probes drawn again without an end.
 const LONGEST_ROUNDS: u8 = 6;
 /// The part of a finished probe's light that one without light is thought to get, if they may see each other. Too dark is

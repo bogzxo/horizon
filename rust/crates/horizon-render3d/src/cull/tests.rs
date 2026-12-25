@@ -405,7 +405,10 @@ fn larger_cubes_are_a_cut_and_begin_no_nearer() {
                 }
             }
             println!("{}, fade {fade}: clusters of cubes drawn {cubes_drawn:?}", rig.name);
-            assert!(cubes_drawn[1] < cubes_drawn[2] && cubes_drawn[2] < cubes_drawn[0] && cubes_drawn[0] < cubes_drawn[3]);
+            assert!(cubes_drawn[1] < cubes_drawn[2] && cubes_drawn[2] < cubes_drawn[0], "larger cubes are fewer");
+            // Every level comes at twice the distance then, the first one too. So the last steps have only a few of the coarsest cubes
+            // less, and up to there each number of cubes is drawn once in both.
+            assert!(cubes_drawn[3] < cubes_drawn[0], "finer cubes begin farther away");
         }
     }
     crate::trial::FADE.set(crate::trial::FADE.usual);
