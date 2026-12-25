@@ -11,6 +11,8 @@ use hidl_runtime::vm::LineCount;
 use horizon_hidl::Value as Doc;
 use horizon_scene::{EntityId, Transform3D, World};
 
+use crate::scene2d::EditedByHand;
+
 use super::{
     host::{GameplayError, GameplayHost, ScriptFault, ScriptSource, TickInput},
     ring::RingEntry,
@@ -209,12 +211,17 @@ impl GameplayHost {
         #[cfg(feature = "nanite")]
         let asked = (self.take_sounds(), self.take_mouse_capture());
         let recording = std::mem::replace(&mut self.recording, false);
+        // Going back takes the mark away with the change. Both are there again afterwards.
+        let edited = world.resources.remove::<EditedByHand>();
 
         let (done, restored) = self.quietly(|host| {
             let done = run(host, world);
             host.recording = recording;
             (done, host.restore_after_preview(world, &saved, sources))
         });
+        if let Some(edited) = edited {
+            world.resources.insert(edited);
+        }
         self.set_fault(fault);
         self.set_output(output);
         self.set_wishes(wishes);

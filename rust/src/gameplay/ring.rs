@@ -163,6 +163,9 @@ impl GameplayHost {
 
     /// Steps exactly one tick forward: into recorded history when the world is rewound, else
     /// by running `input` for real.
+    ///
+    /// Once an editor has changed something the history is that of another game. The tick runs anew then, with the input
+    /// it had, and what came after it is gone.
     pub fn step_forward(
         &mut self,
         world: &mut World,
@@ -171,14 +174,15 @@ impl GameplayHost {
     ) -> Result<(), GameplayError> {
         self.between_ticks()?;
         let next = self.tick() + 1;
-        if self.ring().get(next).is_some() {
+        let known = self.ring().get(next).map(|entry| entry.input.clone());
+        if known.is_some() && !world.resources.contains::<EditedByHand>() {
             return self.rewind_to_tick(world, next);
         }
-        self.step(world, dt, input)
+        self.step(world, dt, known.as_ref().unwrap_or(input))
             .map_err(|fault| GameplayError::Script(fault.to_string()))
     }
 
-    /// Puts the world and the scripts exactly as they were at the end of `tick`.
+    /// Puts the world and the scripts exactly as they were at the end of `tick`, without what an editor has changed since.
     pub fn rewind_to_tick(&mut self, world: &mut World, tick: u64) -> Result<(), GameplayError> {
         let Some(entry) = self.ring().get(tick) else {
             return Err(GameplayError::Snapshot(format!(
@@ -198,6 +202,7 @@ impl GameplayHost {
             lines: entry.lines.clone(),
             poses: Vec::new(),
         };
+        world.resources.remove::<EditedByHand>();
         self.restore_entry(world, &entry)
     }
 

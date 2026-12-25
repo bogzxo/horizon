@@ -599,6 +599,29 @@ fn a_change_of_an_editor_is_no_fault_wherever_the_game_stands() {
     game.host.rewind_to_tick(&mut game.world, tick).unwrap();
 }
 
+/// A step after a change shows what the change does, and not what is in the history from before it.
+#[test]
+fn a_step_forward_goes_on_with_what_an_editor_changed() {
+    let mut game = Game::new(false);
+    for _ in 0..6 {
+        game.step();
+    }
+    let input = TickInput::default();
+    let from = game.host.tick() - 3;
+    // Whoever goes back has taken the change back too, and the history stays.
+    set_stride(&mut game, 5);
+    game.host.rewind_to_tick(&mut game.world, from).unwrap();
+    game.host.step_forward(&mut game.world, DT, &input).unwrap();
+    game.host.rewind_to_tick(&mut game.world, from + 3).unwrap();
+
+    game.host.rewind_to_tick(&mut game.world, from).unwrap();
+    set_stride(&mut game, 5);
+    game.host.step_forward(&mut game.world, DT, &input).unwrap();
+    assert_eq!(game.host.tick(), from + 1);
+    assert_eq!(stride(&game), Some(horizon::hidl::Value::Number(5.into())));
+    assert!(game.host.rewind_to_tick(&mut game.world, from + 2).is_err());
+}
+
 /// Looking at how it would have been doesn't make the game forget that somebody changed it.
 #[test]
 fn a_preview_leaves_what_an_editor_changed() {
