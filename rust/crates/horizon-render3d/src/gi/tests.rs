@@ -792,6 +792,154 @@ fn light_beside_a_thing_that_jumps_again_waits_for_no_turn() {
     });
 }
 
+/// A room with a doorway in the sun and a board of 1.4 x 2.4 m close to the wall beside it, as `Leave` of the test projects has it, and the
+/// number of the board.
+fn room_with_a_board(rig: &Rig) -> (Paper, Stage, usize) {
+    let grey = Vec3::splat(0.5);
+    let mut paper = Paper { sun: Some((-Vec3::from(sun_from(48.0, 38.0)), Vec3::splat(NOON))), ..noon() };
+    paper.blocks = vec![
+        block(Vec3::new(-15.0, -0.4, -15.0), Vec3::new(15.0, 0.0, 15.0), grey),
+        block(Vec3::new(-4.5, 3.0, -4.5), Vec3::new(4.5, 3.4, 4.5), grey),
+        block(Vec3::new(-4.5, 0.0, -4.5), Vec3::new(-3.9, 3.0, 4.5), grey),
+        block(Vec3::new(3.9, 0.0, -4.5), Vec3::new(4.5, 3.0, 4.5), grey),
+        block(Vec3::new(-4.5, 0.0, 3.9), Vec3::new(4.5, 3.0, 4.5), grey),
+        block(Vec3::new(0.6, 0.0, -1.4), Vec3::new(1.8, 0.8, -0.6), grey),
+    ];
+    paper.blocks.extend(pierced(block(Vec3::new(-4.5, 0.0, -4.5), Vec3::new(4.5, 3.0, -3.9), grey), [-1.0, 0.0], [1.0, 2.4]));
+    paper.blocks.push(block(Vec3::new(-3.3, 0.0, -3.65), Vec3::new(-1.9, 2.4, -3.35), grey));
+    paper.volumes = vec![volume(Vec3::new(-6.0, -1.0, -6.0), Vec3::new(6.0, 4.0, 6.0))];
+    let stage = paper.stage(rig, looking(Vec3::new(0.0, 1.6, 3.4), Vec3::new(0.0, 1.6, -3.9)));
+    let board = stage.world.instances.len() - 1;
+    (paper, stage, board)
+}
+
+/// Where a board stood at a wall the light is right half a second after it went, with as many faces a frame as a game draws, and in the
+/// frames before that no place there is black or shines. The same when a board comes. The probes come to an end after it.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn what_stood_at_a_wall_leaves_no_patch() {
+    use crate::trial::{DOUBT_MIDDLE, PROBE_FIRST};
+    const FRAMES: [usize; 8] = [1, 5, 10, 20, 30, 60, 120, 300];
+    Rig::each(module_path!(), "what_stood_at_a_wall_leaves_no_patch", |rig| {
+        let few = Settings3D::default().light_probe_faces;
+        // Pixels of the wall and the floor behind the board that have more than so many times the light they should have, or less than that
+        // part of it, in a hundred of all of them. `wanted` is there once the probes rest without it.
+        let far_off = |stage: &Stage, places: &[usize], wanted: &[f32], times: f32, name: &str| {
+            let now = lux(&rig, stage, name);
+            let is_off = |at: &&usize| {
+                let (is, wanted) = (now[**at].dot(LUMA).max(1.0e-3), wanted[**at].max(1.0e-3));
+                is > wanted * times || is * times < wanted
+            };
+            places.iter().filter(is_off).count() as f32 * 100.0 / places.len() as f32
+        };
+        let after = |first: f32, middle: f32| {
+            PROBE_FIRST.set(first);
+            DOUBT_MIDDLE.set(middle);
+            let (mut paper, mut stage, board) = room_with_a_board(&rig);
+            let height = stage.world.instances[board].world[1][3];
+            stage.settle(&rig);
+            lift(&rig, &mut stage, board, height + 40.0);
+            bake(&rig, &mut stage);
+            let wanted: Vec<f32> = lux(&rig, &stage, "patch_wanted").iter().map(|lux| lux.dot(LUMA)).collect();
+            stage.world.views[0].settings.light_probe_faces = 384;
+            lift(&rig, &mut stage, board, height);
+            bake(&rig, &mut stage);
+            stage.world.views[0].settings.light_probe_faces = few;
+            // The room as it is without the board, and the places in it that lie behind that.
+            paper.blocks.pop();
+            let camera = stage.world.views[0].camera;
+            let is_behind = |at: &usize| {
+                let place = paper.seen(&camera, stage.targets.size, *at).map_or(Vec3::ZERO, |(.., place)| place);
+                place.cmpgt(Vec3::new(-3.3, -0.1, -4.0)).all() && place.cmplt(Vec3::new(-1.9, 2.4, -3.35)).all()
+            };
+            let places: Vec<usize> = (0..wanted.len()).filter(is_behind).collect();
+            assert!(places.len() > 200, "{} pixels are too few to tell anything", places.len());
+            lift(&rig, &mut stage, board, height + 40.0);
+            let mut frames = 1;
+            let each = FRAMES.map(|frame| {
+                run(&rig, &mut stage, frame - frames);
+                frames = frame;
+                let name = format!("patch_{first}_{middle}_{frame}");
+                if frame == 1 {
+                    say_who_lights(&rig, &stage, Vec3::new(-3.0, 0.0, -4.0));
+                }
+                [far_off(&stage, &places, &wanted, 1.5, &name), far_off(&stage, &places, &wanted, 4.0, &name)]
+            });
+            // What is left would take minutes with so few.
+            stage.world.views[0].settings.light_probe_faces = 384;
+            bake(&rig, &mut stage);
+            let end = far_off(&stage, &places, &wanted, 1.5, &format!("patch_{first}_{middle}_end"));
+            println!("{:6} first {first} middle {middle}: in frames {FRAMES:?} {each:.1?} % off by half and by four times, {end:.1} % at the end", rig.name);
+            (each, end)
+        };
+        // As it was before, with one of the two, and with both.
+        let old = after(0.0, 0.0);
+        let [_, _, (each, end)] = [after(0.0, 1.0), after(1.0, 1.0), after(PROBE_FIRST.usual, 1.0)];
+        PROBE_FIRST.set(PROBE_FIRST.usual);
+        DOUBT_MIDDLE.set(DOUBT_MIDDLE.usual);
+        assert!(old.0[4][0] > 10.0, "without the repair there is nothing to see, so the test looks at the wrong place: {:?}", old.0);
+        assert!(each.iter().all(|[_, much]| *much < 2.0), "some places are black or shine: {each:?}");
+        assert!(each[4..].iter().all(|[some, _]| *some < 5.0) && end < 5.0, "it isn't right after half a second: {each:?}, {end}");
+    });
+}
+
+/// Things that come all the time have probes beside them drawn before all others all the time. The rounds of the others still end, and
+/// don't take much longer than when nobody goes first.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn new_things_all_the_time_leave_the_rounds_their_turns() {
+    use crate::trial::PROBE_FIRST;
+    Rig::each(module_path!(), "new_things_all_the_time_leave_the_rounds_their_turns", |rig| {
+        let [without, with] = [0.0, PROBE_FIRST.usual].map(|first| {
+            PROBE_FIRST.set(first);
+            let (_, mut stage, slab) = room_with_a_slab(&rig, [320, 180]);
+            let height = stage.world.instances[slab].world[1][3];
+            stage.settle(&rig);
+            bake(&rig, &mut stage);
+            stage.world.views[0].settings.light_probe_faces = Settings3D::default().light_probe_faces;
+            let mut rounds = vec![];
+            let mut before = 0;
+            for frame in 0..1200u32 {
+                if frame.is_multiple_of(20) {
+                    lift(&rig, &mut stage, slab, height + (frame / 20 % 2) as f32 * 1.0);
+                } else {
+                    run(&rig, &mut stage, 1);
+                }
+                let now = stage.passes.gi.work.as_ref().unwrap().frames_of_round();
+                if now < before {
+                    rounds.push(before);
+                }
+                before = now;
+            }
+            // The one that still runs counts too, or one that never ends would not be seen.
+            rounds.push(before);
+            println!("{:6} first {first}: {} rounds of {rounds:?} frames", rig.name, rounds.len());
+            rounds.into_iter().max().unwrap()
+        });
+        PROBE_FIRST.set(PROBE_FIRST.usual);
+        assert!(without > 40, "the rounds are so short that this tells nothing: {without}");
+        assert!(with <= without * 3, "{without} frames at most without, {with} with");
+    });
+}
+
+/// Prints where the eight probes of a cell stand, whether they count, and how much light they have.
+fn say_who_lights(rig: &Rig, stage: &Stage, low: Vec3) {
+    let field = stage.passes.gi.field.as_ref().unwrap();
+    let (places, light) = found(rig, stage, field);
+    let grid = &field.grids[0];
+    let row = (COLUMNS * TILE) as usize;
+    for index in 0..grid.len() {
+        let home = grid.home(index);
+        if home.cmplt(low - 0.1).any() || home.cmpgt(low + 1.1).any() {
+            continue;
+        }
+        let (across, down) = ((index % COLUMNS * TILE) as usize, (index / COLUMNS * TILE) as usize);
+        let tile = (0..(TILE * TILE) as usize).map(|at| light[(down + at / TILE as usize) * row + across + at % TILE as usize].dot(LUMA));
+        let [x, y, z, is] = places[index as usize];
+        println!("{:6}   {home:.1} moved by {x:.2} {y:.2} {z:.2}, {is}, {:.1}", rig.name, tile.sum::<f32>() / (TILE * TILE) as f32);
+    }
+}
+
 /// The faces of the probes are drawn with the geometry heap that is there then. When it has grown since the last of them, nobody
 /// may keep the smaller one in memory. There is a pane, whose shape is drawn into the faces apart from the rest.
 #[test]

@@ -279,6 +279,103 @@ entity Room {
         faces
     }
 
+    /// A view that only draws when something changes, as an editor's.
+    struct Still {
+        device: GraphicsDevice,
+        extractor: Extractor3D,
+        renderer: SceneRenderer3D,
+        view: ViewRequest3D,
+        world: World,
+    }
+
+    impl Still {
+        /// Draws one frame and gives the faces of light probes in it.
+        fn draw(&mut self) -> u32 {
+            let frame = self.extractor.extract(&self.world, 1.0, std::slice::from_ref(&self.view));
+            assert!(frame.views.iter().all(|view| view.settings.taa == self.view.settings.taa && !view.settings.auto_exposure));
+            let mut encoder = self.device.encoder("an editor");
+            self.renderer.draw(&mut encoder, &frame);
+            self.device.submit(encoder);
+            self.device.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+            self.renderer.render().stats().light_probe_faces
+        }
+
+        /// Draws for as long as the view asks for it. Gives the frames since all of it was loaded, and the faces in them.
+        fn come_to_rest(&mut self, after: &str) -> (u32, u32) {
+            let (mut frames, mut faces, start) = (0, 0, Instant::now());
+            loop {
+                faces += self.draw();
+                if self.extractor.is_loading() {
+                    frames = 0;
+                    std::thread::sleep(Duration::from_millis(5));
+                } else if !self.renderer.wants_frame() {
+                    break;
+                }
+                frames += 1;
+                let left = self.renderer.render().stats().light_probes_left;
+                assert!(frames < MOST && start.elapsed() < Duration::from_secs(120), "it never rests {after}, {left} probes are left");
+            }
+            assert!(!self.renderer.render().is_easing(), "it stopped while light still came in {after}");
+            // A window that is drawn for another reason doesn't wake it.
+            for _ in 0..60 {
+                assert_eq!((self.draw(), self.renderer.wants_frame()), (0, false), "something wakes it {after}");
+            }
+            // And it didn't stop too early: with every frame drawn there is nothing left to do either.
+            self.extractor.rest_when_still(false);
+            let more: u32 = (0..60).map(|_| self.draw()).sum();
+            self.extractor.rest_when_still(true);
+            assert_eq!((more, self.renderer.wants_frame()), (0, false), "it stopped before its light was there {after}");
+            (frames, faces)
+        }
+    }
+
+    /// Frames after which a view of the room must have come to rest, whatever happened in it.
+    const MOST: u32 = 4000;
+
+    /// An editor whose view never stops would keep the card busy for as long as it is open, and one that stops too early shows light that
+    /// is half on its way. Both are looked at in a still scene, after a board at a wall was deleted, and after a cart moved for longer than
+    /// the probes follow it.
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_view_rests_as_soon_as_its_light_is_there() {
+        assert_eq!(std::env::var("HORIZON_GPU_TEST").as_deref(), Ok("1"), "set HORIZON_GPU_TEST=1");
+        let things = "  entity Board { at: (-3.2, 1, 0), PrototypeBlock3D block { shape: box, size: (0.2, 2, 1.4) } },\n  \
+            entity Cart { at: (1, 0.5, -2), PrototypeBlock3D block { shape: box, size: (0.8, 0.8, 0.8) } },\n  entity Flame";
+        let room = ROOM.replace("  entity Flame", things).replace("quality: performance", "");
+        for (kind, instance) in [("DX12", GraphicsDevice::instance_3d()), ("Vulkan", vulkan())] {
+            for taa in [true, false] {
+                let folder = Folder::new("still");
+                std::fs::write(folder.0.join("Still.scene.hor"), &room).unwrap();
+                let device = card(&instance).unwrap();
+                let mut extractor = Extractor3D::default();
+                extractor.set_library(Some(&Meshes3D::new(folder.service())));
+                extractor.rest_when_still(true);
+                let mut world = World::new();
+                each_document(&folder.0, &["Still.scene.hor".into()], |_, read| world = read.unwrap());
+                let (board, cart) = (world.find("Board").unwrap(), world.find("Cart").unwrap());
+                let view = ViewRequest3D {
+                    extent: [320, 180],
+                    camera: Some(Camera { position: glam::Vec3::Y, ..Default::default() }),
+                    settings: Settings3D { gi: GiMode::Probes, taa, auto_exposure: false, light_probe_faces: FACES, ..Default::default() },
+                    ..Default::default()
+                };
+                let mut still = Still { renderer: SceneRenderer3D::on(&device), device, extractor, view, world };
+                let first = still.come_to_rest("at the start");
+                assert!(first.1 > 0, "no probe was drawn, so this tells nothing");
+                still.world.destroy(board);
+                let deleted = still.come_to_rest("after something was deleted");
+                assert!(deleted.1 > 0, "no probe saw that the board went");
+                for step in 0..150u8 {
+                    let place = still.world.entity_mut(cart).unwrap();
+                    place.transform3d_mut().unwrap().position.z = -2.0 + f32::from(step) * 0.01;
+                    still.draw();
+                }
+                let moved = still.come_to_rest("after something moved for long");
+                println!("{kind}, antialiasing {taa}: frames and faces until it rests {first:?}, {deleted:?} after a deletion, {moved:?} after a cart");
+            }
+        }
+    }
+
     #[test]
     #[ignore = "needs a GPU"]
     fn a_game_has_its_light_from_the_start() {
