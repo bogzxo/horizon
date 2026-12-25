@@ -85,8 +85,8 @@ pub struct Break3D {
     /// Newton seconds that the whole thing got. Of an explosion that is what came to the sides it turned to it, and of
     /// [`Physics3D::shatter`] without a number what tearing it took.
     pub impulse: f32,
-    /// How many pieces came loose.
-    pub pieces: u32,
+    /// How many chunks came loose.
+    pub chunks: u32,
     /// Metres from the point to the last crack.
     pub size: f32,
     /// Who hit it. `None` for an explosion and for [`Physics3D::shatter`].
@@ -782,17 +782,22 @@ impl State {
         let load = |distance: f32| impulse / (1.0 + (distance / REACH).powi(2));
         // How much a bond bears grows with its area.
         let Some((spent, loose)) = self.tear(entity, piece, at, impulse, who, |distance, area| (load(distance), area)) else { return };
-        match by {
+        let taken = spent.min(impulse * SPENT);
+        let given = match by {
             Striker::Body(body) => {
                 if let Some(body) = self.sim.bodies.get_mut(body) {
-                    body.apply_impulse(vector(way * -spent.min(impulse * SPENT)), true);
+                    body.apply_impulse(vector(way * -taken), true);
                 }
-                return;
+                // With the rest it pushes them itself.
+                taken
             }
-            Striker::Figure(id) => self.slow_down(id, way, spent.min(impulse * SPENT) / MASS),
-            Striker::Nobody => {}
-        }
-        // Nobody is there who would push the pieces, or only with the little force that figures have for what lies around.
+            Striker::Figure(id) => {
+                self.slow_down(id, way, taken / MASS);
+                impulse * (1.0 - SPENT)
+            }
+            // Nobody is there who would push the pieces.
+            Striker::Nobody => impulse * (1.0 - SPENT),
+        };
         let mut shares = Vec::new();
         for body in loose {
             let Some(there) = self.sim.bodies.get(body) else { continue };
@@ -804,7 +809,7 @@ impl State {
         let whole: f32 = shares.iter().map(|(.., share)| share).sum();
         for (body, way, share) in shares {
             if let Some(body) = self.sim.bodies.get_mut(body) {
-                let faster = way * (impulse * (1.0 - SPENT) * share / whole / body.mass().max(LIGHTEST));
+                let faster = way * (given * share / whole / body.mass().max(LIGHTEST));
                 body.set_linvel(vector(faster_by(body, faster, fastest)), true);
             }
         }
@@ -945,7 +950,7 @@ impl State {
             }
             let let_loose = |state: &mut Self| state.let_loose(id, &mut thing, kind, fragments, &known, group, &freed);
             let (loose, count) = self.together(let_loose)?;
-            self.breaks.push(Break3D { entity: id, point: at, impulse, pieces: count, size, by });
+            self.breaks.push(Break3D { entity: id, point: at, impulse, chunks: count, size, by });
             Some((spent, loose))
         })();
         if let Some(back) = self.breakables.get_mut(&id) {

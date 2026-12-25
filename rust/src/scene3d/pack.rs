@@ -85,7 +85,7 @@ impl Wanted {
             let breaks = pieces_of(world, id).map(|pieces| MeshSource::Pieces(Arc::new(pieces)));
             self.blocks.extend(breaks.filter(|source| !self.blocks.contains(source)));
             for breaks in entity.components::<Breakable3D>() {
-                self.want(&breaks.inside, TextureKind::Color);
+                self.want(&breaks.interior, TextureKind::Color);
             }
             for material in entity.components::<Material3D>() {
                 let maps = [

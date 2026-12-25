@@ -17,7 +17,7 @@ use crate::render3d::nanite::mesh3d::TriMesh;
 use crate::render3d::nanite::mesh3d::rig::{Bone, Influence, Joint, Placement, Rig};
 
 /// Goes up when the same thing falls into other pieces than before.
-pub(super) const PIECES_VERSION: u32 = 1;
+pub(super) const PIECES_VERSION: u32 = 2;
 
 /// What is cut into pieces.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -140,7 +140,7 @@ fn shelf(largest: Vec3, count: u32) -> (Vec3, UVec3) {
 mod tests {
     use super::*;
     use crate::blockout3d::{BlockShape, BlockSpec};
-    use crate::blockout3d::pieces::{INSIDE, Pattern};
+    use crate::blockout3d::pieces::{INTERIOR, Pattern};
     use crate::render3d::nanite::{CookOptions, SerialJobs, cook};
 
     fn wall() -> TriMesh {
@@ -152,7 +152,7 @@ mod tests {
         let cutting = Cutting { pieces: 24, seed: 7, pattern: Pattern::Lumps, scale: Vec3::ONE };
         let mesh = broken_up(&wall(), &cutting).unwrap();
         assert_eq!(mesh.validate(), Ok(()));
-        assert_eq!(mesh.slots.last().unwrap().name, INSIDE);
+        assert_eq!(mesh.slots.last().unwrap().name, INTERIOR);
         let rig = mesh.rig.clone().unwrap();
         let fragments = Fragments3D::from_bytes(&rig.beside).unwrap();
         assert_eq!(fragments.pieces.len(), rig.bones.len());

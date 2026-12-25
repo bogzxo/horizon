@@ -6,7 +6,7 @@ use glam::Vec2;
 
 use super::*;
 use crate::assets3d::{PiecesOf, Whole};
-use crate::blockout3d::pieces::INSIDE;
+use crate::blockout3d::pieces::INTERIOR;
 use crate::components3d::{Breakable3D, Pieces3D, Puff};
 use crate::nature::{RisesFrom, WeatherNow, Waters};
 use crate::physics3d::{ALL_LAYERS, Physics3D};
@@ -18,7 +18,7 @@ pub(super) struct InPieces {
     pub of: Arc<PiecesOf>,
     /// The model that it was.
     pub model: Option<NaniteMesh3D>,
-    pub inside: AssetPath,
+    pub interior: AssetPath,
 }
 
 impl InPieces {
@@ -29,8 +29,8 @@ impl InPieces {
 
     /// The material of the cracks if nobody has chosen another one.
     pub fn picture(&self, slot: &str) -> Option<Material3D> {
-        let has = slot == INSIDE && !self.inside.is_empty();
-        has.then(|| Material3D { base_color_map: self.inside.clone(), roughness: 0.95, ..Default::default() })
+        let has = slot == INTERIOR && !self.interior.is_empty();
+        has.then(|| Material3D { base_color_map: self.interior.clone(), roughness: 0.95, ..Default::default() })
     }
 }
 
@@ -83,9 +83,9 @@ impl Extractor3D {
             Whole::Model(_) => entity.enabled_components::<NaniteMesh3D>().find(|mesh| !mesh.asset.is_empty()),
             Whole::Block(_) => None,
         };
-        let same = |old: &InPieces| (Arc::ptr_eq(&old.of, of) || old.of == *of) && old.model.as_ref() == model && old.inside == breaks.inside;
+        let same = |old: &InPieces| (Arc::ptr_eq(&old.of, of) || old.of == *of) && old.model.as_ref() == model && old.interior == breaks.interior;
         let at = self.slot(info.id, |shape| matches!(shape, Shape::Pieces(old) if same(old)), || {
-            Shape::Pieces(Box::new(InPieces { of: of.clone(), model: model.cloned(), inside: breaks.inside.clone() }))
+            Shape::Pieces(Box::new(InPieces { of: of.clone(), model: model.cloned(), interior: breaks.interior.clone() }))
         });
         let mesh = self.slots[at].as_ref().and_then(|slot| slot.mesh);
         // Without a mesh the thing stands there whole for a moment longer, which is better than a hole.
@@ -109,6 +109,8 @@ impl Extractor3D {
 const FIRST_ID: u64 = u64::MAX / 2;
 /// Clouds and splinters that are in the air at once. The oldest go first.
 const MOST: usize = 24;
+/// Seconds after which nobody wants to see a burst any more that was not rendered in time.
+const LATE: f64 = 0.25;
 /// Metres a second in every second.
 const PULL: f32 = 9.81;
 
@@ -219,8 +221,6 @@ struct Flying {
     rises: Rises,
     id: u64,
     began: f64,
-    /// No frame with it was drawn yet.
-    fresh: bool,
 }
 
 /// What is in the air.
@@ -233,13 +233,12 @@ pub(super) struct Dust {
 }
 
 impl Dust {
-    /// Puts what flies in this frame into `out`. `drawn` says whether the last frame is on the screen.
-    pub fn fly(&mut self, world: &World, time: f64, drawn: bool, out: &mut Vec<Emitter>) {
+    /// Puts what flies in this frame into `out`.
+    pub fn fly(&mut self, world: &World, time: f64, out: &mut Vec<Emitter>) {
         let Some(all) = world.resources.get::<Pieces3D>() else {
             self.flying.clear();
             return;
         };
-        self.flying.iter_mut().for_each(|one| one.fresh &= !drawn);
         // What broke before anybody looked has settled.
         let is_new = self.seen.is_none();
         let seen = self.seen.get_or_insert(0);
@@ -256,7 +255,7 @@ impl Dust {
                     rises.color[3] *= dry;
                 }
                 let floor = (rises.lands != Lands::Passes).then(|| below.get_or_insert_with(|| floor(world, puff)).clone()).flatten();
-                self.flying.push(Flying { puff: *puff, rises, id: FIRST_ID + self.ids, began: time, fresh: true, floor });
+                self.flying.push(Flying { puff: *puff, rises, id: FIRST_ID + self.ids, began: time, floor });
             }
         }
         self.flying.drain(..self.flying.len().saturating_sub(MOST));
@@ -268,7 +267,7 @@ impl Dust {
 
 impl Flying {
     fn emitter(&self, time: f64) -> Emitter {
-        let Self { puff, rises, id, fresh, .. } = self;
+        let Self { puff, rises, id, .. } = self;
         let size = puff.size.clamp(0.1, 6.0);
         // More of it comes from a large hole, and from pieces that became splinters.
         let count = (rises.count * size.sqrt() + puff.splinters as f32 * 2.0).clamp(4.0, 120.0) as u32;
@@ -283,7 +282,8 @@ impl Flying {
             place: Affine3::from_translation(puff.place),
             time,
             born: f64::from(count),
-            thrown: if *fresh { count } else { 0 },
+            // The renderer may see it some frames late, and takes a burst only once.
+            thrown: if time - self.began < LATE { count } else { 0 },
             maximum: count,
             seed: *id as u32,
             shape: From::Ball,

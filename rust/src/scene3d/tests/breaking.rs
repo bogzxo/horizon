@@ -339,7 +339,7 @@ fn pier() -> (Stage, EntityId) {
     world.add(sky, Weather { wind: 0.7, rain: 0.8, clouds: 1.0, ..Default::default() });
     let pier = place(world, Vec3::Y * 0.8);
     world.add(pier, PrototypeBlock3D { size: Vec3::new(8.0, 0.12, 2.0), made_of: MadeOf::Wood, ..Default::default() });
-    world.add(pier, Breakable3D { pieces: 40, ..Default::default() });
+    world.add(pier, Breakable3D { chunks: 40, ..Default::default() });
     let ball = place(world, Vec3::new(0.5, 5.0, 0.0));
     world.add(ball, RigidBody3D { mass: Some(200.0), ..Default::default() });
     world.add(ball, Collider3D { shape: ColliderShape3D::Sphere, radius: 0.3, made_of: MadeOf::Stone, ..Default::default() });

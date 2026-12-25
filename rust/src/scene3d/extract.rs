@@ -11,11 +11,11 @@ use glam::{Affine3, Vec3};
 
 use crate::assets3d::{AssetPath, Keep};
 use crate::blockout3d::csg::BlockTree;
-use crate::blockout3d::pieces::INSIDE;
+use crate::blockout3d::pieces::INTERIOR;
 use crate::components3d::{
     AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, DirectionalLight3D, Exposure3D,
     Ground3D, GroundMasks3D, LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ParticleEmitter3D, PlantField3D, PlantKind3D,
-    Plants3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
+    Pieces3D, Plants3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
     ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WindKind3D, WorldEnvironment3D, behind_the_pivot, block_tree,
     collider_made_of, made_of_painted,
 };
@@ -700,7 +700,7 @@ impl Extractor3D {
         let asked = self.weather.as_ref().map(|weather| (weather, self.time));
         self.waters.look(world, asked, interpolation);
         self.splashes.look(world, self.time, cut, &mut self.flows.out);
-        self.dust.fly(world, self.time, drawn, &mut self.flows.out);
+        self.dust.fly(world, self.time, &mut self.flows.out);
         let sky = self.sky_of_frame(world);
         let clouds = self.clouds_of_frame(world, interpolation);
         let weather_now = world.resources.get::<WeatherNow>();
@@ -729,6 +729,7 @@ impl Extractor3D {
             out.ground.presses.extend_from_slice(&self.tracks.out.presses);
             (out.ground.remembers, out.ground.fills) = (self.tracks.out.remembers, self.tracks.out.fills);
             out.seconds = self.time;
+            out.bursts = world.resources.get::<Pieces3D>().is_some_and(|all| !all.is_empty());
             if let Some(grown) = world.resources.get::<Plants3D>() {
                 let fields = self.grass.iter().zip(&self.earths);
                 out.grass.extend(fields.filter_map(|((field, _), earths)| {
@@ -1458,7 +1459,7 @@ impl Extractor3D {
                 let count = (ready.mesh.header().material_slot_count as usize).max(1);
                 // Of a model with several materials each says by its name what it is, and the collider speaks for the rest.
                 // The faces of the cracks are no material that somebody has given it.
-                let own_slots = count - usize::from(count > 1 && matches!(slot.shape, Shape::Pieces(_)) && ready.slots.last().is_some_and(|name| name == INSIDE));
+                let own_slots = count - usize::from(count > 1 && matches!(slot.shape, Shape::Pieces(_)) && ready.slots.last().is_some_and(|name| name == INTERIOR));
                 let whole = match own_slots {
                     1 => made_of_painted(walk.world, slot.component.owner, || None).known(),
                     _ => slot.made_of,
@@ -1468,10 +1469,10 @@ impl Extractor3D {
                     let name = ready.slots.get(i).map_or("", String::as_str);
                     let metres = ready.texture_metres.get(i).copied().unwrap_or(f32::INFINITY);
                     let (mut i, mut name) = (i, name);
-                    let dry = if matches!(slot.shape, Shape::Pieces(_)) && name == INSIDE { dry } else { 0.0 };
+                    let dry = if matches!(slot.shape, Shape::Pieces(_)) && name == INTERIOR { dry } else { 0.0 };
                     if let Shape::Pieces(pieces) = &slot.shape
-                        && name == INSIDE
-                        && !slot.overrides.iter().any(|m| m.slot == INSIDE)
+                        && name == INTERIOR
+                        && !slot.overrides.iter().any(|m| m.slot == INTERIOR)
                     {
                         if let Some(from) = pieces.picture(name) {
                             // Water gets into the cracks as it does into the thing itself.

@@ -422,8 +422,8 @@ fn ragdoll() -> ComponentType<Ragdoll3D> {
 }
 
 fn breakable() -> ComponentType<Breakable3D> {
-    let breakable = texts!(component::<Breakable3D>("Physics", "Breakable3D", "Physics"); Asset: inside = AssetPath::new);
-    fields!(breakable; uint: pieces, seed; float: strength;)
+    let breakable = texts!(component::<Breakable3D>("Physics", "Breakable3D", "Physics"); Asset: interior = AssetPath::new);
+    fields!(breakable; uint: chunks, seed; float: strength;)
 }
 
 fn joint() -> ComponentType<Joint3D> {

@@ -142,7 +142,7 @@ pub enum MeshSource {
     /// names of the blocks' materials. [`block_tree`](crate::components3d::block_tree) finds it in a scene.
     Cut(BlockTree),
     /// The pieces that something breaks into, as one mesh with a bone for each. The slots are those of the whole, and
-    /// [`INSIDE`](crate::blockout3d::pieces::INSIDE) after them.
+    /// [`INTERIOR`](crate::blockout3d::pieces::INTERIOR) after them.
     Pieces(Arc<PiecesOf>),
 }
 

@@ -90,6 +90,8 @@ pub struct RenderWorld3D {
     pub grass: Vec<GrassField>,
     /// Where smoke, sparks and rain come from.
     pub emitters: Vec<Emitter>,
+    /// An emitter may come at any moment and is over soon, as when something breaks. So the particle pipelines are made ahead.
+    pub bursts: bool,
     pub waters: Vec<Water>,
     /// What has come into them since the last world.
     pub splashes: Vec<Splash>,
@@ -138,6 +140,7 @@ impl RenderWorld3D {
         self.light_probes.clear();
         self.grass.clear();
         self.emitters.clear();
+        self.bursts = false;
         self.waters.clear();
         self.splashes.clear();
         self.ground.clear();

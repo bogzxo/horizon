@@ -519,9 +519,9 @@ impl Particles {
         Self::default()
     }
 
-    /// The pipelines, ahead of the first frame, if it has an emitter or `always`.
+    /// The pipelines, ahead of the first frame, if it has an emitter, may get one at any moment, or `always`.
     pub fn make(&mut self, gpu: &Gpu, sampler: &wgpu::Sampler, world: &RenderWorld3D, always: bool) {
-        self.kit.prepare(always || !world.emitters.is_empty(), || Kit::new(gpu, sampler));
+        self.kit.prepare(always || world.bursts || !world.emitters.is_empty(), || Kit::new(gpu, sampler));
     }
 
     /// The next world is another one, whose emitters may have the same numbers.
@@ -575,6 +575,10 @@ impl Particles {
             }
             if ctx.view_index == 0 {
                 (self.pool, self.shared, self.plan) = Default::default();
+            }
+            if ctx.world.bursts {
+                let sampler = ctx.scene.sky.sampler.clone();
+                self.kit.get(ctx.gpu, move |gpu| Kit::new(gpu, &sampler));
             }
             return false;
         }

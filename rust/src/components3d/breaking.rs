@@ -25,15 +25,15 @@ pub use apart::Look3D;
 /// into lumps, wood into splinters, glass and clay into shards.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Breakable3D {
-    /// About how many pieces it breaks into, from 2 to 256.
-    pub pieces: u32,
+    /// About how many chunks it breaks into, from 2 to 256.
+    pub chunks: u32,
     /// How much it bears, as a multiple of what is usual for what it is made of. With 2 it takes a blow twice as hard.
     pub strength: f32,
     /// Another number gives other pieces.
     pub seed: u32,
-    /// The picture on the faces of the cracks, one repeat to a metre. Without one they look like the thing itself. A Material3D
-    /// with the slot `inside` can say more, and goes before it.
-    pub inside: AssetPath,
+    /// The texture on the fracture surfaces, one repeat to a metre. Without one they look like the thing itself. A Material3D
+    /// with the slot `interior` can say more, and goes before it.
+    pub interior: AssetPath,
     pub(crate) broken: Option<Box<Broken>>,
 }
 
@@ -49,7 +49,7 @@ pub(crate) struct Broken {
 
 impl Default for Breakable3D {
     fn default() -> Self {
-        Self { pieces: 24, strength: 1.0, seed: 0, inside: AssetPath::default(), broken: None }
+        Self { chunks: 24, strength: 1.0, seed: 0, interior: AssetPath::default(), broken: None }
     }
 }
 
@@ -154,7 +154,7 @@ fn plan_of(world: &World, id: EntityId) -> Option<(PiecesOf, MadeOf, f32)> {
     let kind = made_of(world, id, None);
     // Where it hangs on something that is turned, the last digits of its size are noise.
     let scale = world_pose(world, id)?.scale.abs().map(|along| (along * 1e3).round().max(1.0) / 1e3);
-    let pieces = breaks.pieces.clamp(2, MOST_PIECES as u32);
+    let pieces = breaks.chunks.clamp(2, MOST_PIECES as u32);
     let cutting = Cutting { pieces, seed: breaks.seed, pattern: pattern(kind), scale };
     let strength = if breaks.strength.is_finite() { breaks.strength.max(0.0) } else { 1.0 };
     Some((PiecesOf { of, cutting }, kind, strength))
@@ -251,6 +251,11 @@ pub(crate) struct Puff {
 const PUFFS: usize = 64;
 
 impl Pieces3D {
+    /// Whether nothing in the world can break.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.things.is_empty()
+    }
+
     /// What an entity breaks into, once somebody has looked.
     pub(crate) fn of(&self, id: EntityId) -> Option<&Arc<PiecesOf>> {
         self.things.get(&id).map(|thing| &thing.pieces)

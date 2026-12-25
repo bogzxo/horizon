@@ -61,7 +61,7 @@ fn check(name: &str, mesh: &TriMesh, cutting: &Cutting) -> Pieces {
     for (at, piece) in pieces.pieces.iter().enumerate() {
         assert_eq!(piece.mesh.validate(), Ok(()), "{name}, piece {at}");
         assert!(is_closed(&piece.mesh), "{name}, piece {at} isn't closed");
-        assert_eq!(piece.mesh.slots.last().unwrap().name, INSIDE);
+        assert_eq!(piece.mesh.slots.last().unwrap().name, INTERIOR);
         let (low, high) = piece.mesh.bounds().unwrap();
         // The hull goes no further than what is seen, so nothing begins below the ground on which the thing stands.
         let near = Vec3::splat(1e-4) / scale;

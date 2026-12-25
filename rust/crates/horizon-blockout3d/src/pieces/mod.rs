@@ -28,7 +28,7 @@ pub const MOST_PIECES: usize = 256;
 /// Finer models take too long and too much memory to be cut.
 pub const MOST_TRIANGLES: usize = 400_000;
 /// Name of the material slot that the faces of the cracks have.
-pub const INSIDE: &str = "inside";
+pub const INTERIOR: &str = "interior";
 /// Pieces with less than this share of a usual one are left out. Nobody sees them, and physics would only suffer.
 const LEAST: f64 = 0.01;
 /// The volume of the pieces may be this much off that of the whole.
@@ -69,7 +69,7 @@ impl Default for Cutting {
 /// Lengths, areas and volumes are those in the world, at the scale it was cut for. Everything else is in the model's space.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Piece {
-    /// Its slots are those of the model, and [`INSIDE`] after them.
+    /// Its slots are those of the model, and [`INTERIOR`] after them.
     pub mesh: TriMesh,
     /// What physics takes for it.
     pub hull: Hull,
@@ -242,7 +242,7 @@ impl Part {
     fn finish(self, hull: Hull, slots: usize, back: Vec3) -> Piece {
         let mut mesh = self.mesh;
         mesh.slots.truncate(slots);
-        mesh.slots.push(MaterialSlot::opaque(INSIDE));
+        mesh.slots.push(MaterialSlot::opaque(INTERIOR));
         mesh.triangle_slots.iter_mut().for_each(|slot| *slot = (*slot).min(slots as u8));
         mesh.positions.iter_mut().for_each(|p| *p *= back);
         mesh.normals.iter_mut().for_each(|n| *n = (*n / back).try_normalize().unwrap_or(*n));
