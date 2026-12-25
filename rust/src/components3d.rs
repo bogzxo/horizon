@@ -9,7 +9,7 @@ use glam::{Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
 pub use crate::assets3d::AssetPath;
-use crate::assets3d::TextureSource;
+use crate::assets3d::{TextureKind, TextureSource};
 use crate::blockout3d::{BlockShape, BlockSpec, RoomOpening, RoomSide};
 use crate::core::Color;
 use crate::graphics::Card;
@@ -305,6 +305,11 @@ impl Material3D {
     /// The ORM map with what the bumps do from afar, as the renderer wants it. Without a normal map it is the file as it is.
     pub(crate) fn surface_map(&self) -> Option<TextureSource> {
         TextureSource::surface(&self.orm_map, &AssetPath::default(), &self.normal_map)
+    }
+
+    /// What the alpha of the base colour means, which decides how it looks from afar.
+    pub(crate) fn base_color_kind(&self) -> TextureKind {
+        if self.alpha_cutout > 0.0 { TextureKind::Holes } else { TextureKind::Color }
     }
 }
 

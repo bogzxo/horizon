@@ -119,7 +119,7 @@ fn bytes(size: u32, blocks: bool) -> u64 {
 /// The array for a size, which is one of [`SIZES`].
 fn array_of(kind: TextureKind, size: usize) -> usize {
     let kind = match kind {
-        TextureKind::Color => 0,
+        TextureKind::Color | TextureKind::Holes => 0,
         TextureKind::Data => 1,
         TextureKind::Normal => 2,
     };

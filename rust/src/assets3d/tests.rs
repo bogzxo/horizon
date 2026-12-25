@@ -1089,6 +1089,33 @@ fn mips_are_made_for_what_a_picture_means() {
     assert!(matches!(stop, Err(CookFailure::Cancelled)));
 }
 
+/// Leaves on a black background were nearly black from afar, because each smaller level had more of the background in it.
+#[test]
+fn what_lies_in_a_hole_is_never_seen_beside_it() {
+    let make = |image: &ImportedImage, kind| texture::mips(image, 512, kind, &|| Ok(())).unwrap();
+    // Leaves five texels wide with a soft edge, and wide gaps between them.
+    let leaves = picture(512, 512, |x, _| match x % 16 {
+        0..5 => [90, 160, 40, 255],
+        5 => [90, 160, 40, 100],
+        _ => [0, 0, 0, 0],
+    });
+    let mips = make(&leaves, TextureKind::Holes);
+    let plain = make(&leaves, TextureKind::Color);
+    for (level, mip) in mips.iter().enumerate() {
+        for texel in mip.as_chunks::<4>().0 {
+            let off = [90, 160, 40].iter().zip(texel).map(|(wanted, found): (&u8, _)| wanted.abs_diff(*found)).max();
+            assert!(off <= Some(2), "level {level}: {texel:?}");
+        }
+        let alphas = |mip: &[u8]| mip.iter().skip(3).step_by(4).copied().collect::<Vec<_>>();
+        let changed = alphas(mip).iter().zip(alphas(&plain[level])).map(|(a, b)| a.abs_diff(b)).max();
+        assert!(changed <= Some(1), "the holes of level {level} are others");
+    }
+    assert!(plain[6][1] < 110, "this is what it was like, {:?}", &plain[6][..4]);
+    // A picture that says all of it is a hole stays as it is, somebody forgot the alpha.
+    let forgotten = picture(512, 512, |_, _| [90, 160, 40, 0]);
+    assert_eq!(make(&forgotten, TextureKind::Holes), make(&forgotten, TextureKind::Color));
+}
+
 /// A material's bumps are smaller than a texel in the small levels, and the picture for its roughness has what they lose.
 #[test]
 fn bumps_go_into_the_roughness() {
@@ -1722,7 +1749,7 @@ fn another_record_of_a_model_needs_another_number() {
     let records = project.cached("json");
     assert_eq!(records.len(), 1);
     let record = digest(&std::fs::read(&records[0]).unwrap()).to_string();
-    assert_eq!((super::cache::RECORD, &record[..16]), ("record 5", "b8e7c05e664b9d6c"));
+    assert_eq!((super::cache::RECORD, &record[..16]), ("record 6", "b8e7c05e664b9d6c"));
 }
 
 /// A wall of 20 by 3 m with windows of half a metre, the first of them `up` metres over the middle.

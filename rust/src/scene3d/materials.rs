@@ -326,7 +326,7 @@ fn with_maps(
 /// A component's material and its textures.
 pub(super) fn textured(from: &Material3D, metres: f32, textures: &mut TextureTable, uses: &mut Vec<Used>) -> Dressed {
     let maps = [
-        textures.named(&from.base_color_map, Colors),
+        textures.named(&from.base_color_map, from.base_color_kind()),
         textures.named(&from.normal_map, Normal),
         from.surface_map().and_then(|source| textures.source(source, Data)),
         textures.named(&from.emissive_map, Colors),

@@ -82,7 +82,7 @@ impl Wanted {
             }
             for material in entity.components::<Material3D>() {
                 let maps = [
-                    (&material.base_color_map, TextureKind::Color),
+                    (&material.base_color_map, material.base_color_kind()),
                     (&material.normal_map, TextureKind::Normal),
                     (&material.emissive_map, TextureKind::Color),
                 ];

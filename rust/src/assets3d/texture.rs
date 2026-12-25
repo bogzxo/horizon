@@ -20,6 +20,9 @@ pub enum TextureKind {
     Normal,
     /// Plain numbers, for occlusion, roughness and metallic.
     Data,
+    /// sRGB for the base colour of leaves and of whatever else has holes where its alpha is low. What the picture has in the
+    /// holes, which is black in many, never gets into the colour that is seen beside them.
+    Holes,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -230,7 +233,7 @@ mod native {
         let plain = |byte: u8| u16::from(byte) * 257;
         let texels = image.pixels.as_chunks::<4>().0.iter();
         let texels: Vec<U16x4> = match kind {
-            TextureKind::Color => {
+            TextureKind::Color | TextureKind::Holes => {
                 let linear = &*LINEAR;
                 let color = |byte: u8| linear[usize::from(byte)];
                 texels.map(|[r, g, b, a]| U16x4::new([color(*r), color(*g), color(*b), plain(*a)])).collect()
@@ -239,14 +242,24 @@ mod native {
         };
         let mut level = Picture::from_pixels(image.width, image.height, texels).map_err(|e| failure(&e))?;
         let mut resizer = Resizer::new();
-        // Alpha is a number like the others here. Colours that nobody sees still have to be good, next to a hole.
+        // Alpha is a number like the others, unless it says how much of a colour is seen.
+        let holes = kind == TextureKind::Holes && texels_seen(level.pixels());
         let mut resize = |from: &Picture, side: u32, filter: FilterType| {
             let mut to = Picture::new(side, side);
-            let how = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(filter)).use_alpha(false);
+            let how = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(filter)).use_alpha(holes);
             resizer.resize_typed(from, &mut to, &how).map_err(|e| failure(&e)).map(|()| to)
         };
         if (image.width, image.height) != (size, size) {
             level = resize(&level, size, FilterType::CatmullRom)?;
+        }
+        if holes {
+            let mut levels = vec![level];
+            for shift in 1..=size.ilog2() {
+                check()?;
+                levels.push(resize(&levels[levels.len() - 1], size >> shift, FilterType::Bilinear)?);
+            }
+            fill_holes(&mut levels);
+            return Ok(levels.iter().map(|level| narrow(level.pixels(), kind)).collect());
         }
         let mut mips = vec![narrow(level.pixels(), kind)];
         for shift in 1..=size.ilog2() {
@@ -255,6 +268,30 @@ mod native {
             mips.push(narrow(level.pixels(), kind));
         }
         Ok(mips)
+    }
+
+    /// With less alpha than this a texel is a hole. The colour of such a one is only a guess after its numbers were made smaller.
+    const HOLE: u16 = 4 * 257;
+
+    /// Whether a picture shows anything at all.
+    fn texels_seen(texels: &[U16x4]) -> bool {
+        texels.iter().any(|texel| texel.0[3] >= HOLE)
+    }
+
+    /// Gives every hole the colour of what is seen around it, from the coarser levels to the finer ones. A hole is never drawn, but
+    /// a pixel beside it takes some of its colour, and so does a block of BC7.
+    fn fill_holes(levels: &mut [Picture]) {
+        for at in (0..levels.len().saturating_sub(1)).rev() {
+            let (finer, coarser) = levels.split_at_mut(at + 1);
+            let side = finer[at].width() as usize;
+            let around = coarser[0].pixels();
+            for (row, texels) in finer[at].pixels_mut().chunks_exact_mut(side).enumerate() {
+                for (column, texel) in texels.iter_mut().enumerate().filter(|(_, texel)| texel.0[3] < HOLE) {
+                    let [r, g, b, _] = around[row / 2 * (side / 2) + column / 2].0;
+                    texel.0 = [r, g, b, texel.0[3]];
+                }
+            }
+        }
     }
 
     /// Writes how far the normals of each texel point apart into the levels of a picture that has the roughness.
@@ -318,7 +355,7 @@ mod native {
         let mut bytes = vec![0; level.len() * 4];
         let pixels = level.iter().map(|texel| texel.0).zip(bytes.as_chunks_mut::<4>().0);
         match kind {
-            TextureKind::Color => {
+            TextureKind::Color | TextureKind::Holes => {
                 let srgb = &SRGB[..];
                 pixels.for_each(|([r, g, b, a], to)| {
                     let [r, g, b] = [r, g, b].map(|v| srgb[usize::from(v)]);

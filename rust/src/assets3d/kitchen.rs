@@ -1136,7 +1136,7 @@ const DULL: f32 = 0.9;
 
 fn maps(material: &mut ImportedMaterial) -> [(&mut Option<usize>, TextureKind); 4] {
     [
-        (&mut material.base_color_map, TextureKind::Color),
+        (&mut material.base_color_map, if material.alpha_cutout > 0.0 { TextureKind::Holes } else { TextureKind::Color }),
         (&mut material.normal_map, TextureKind::Normal),
         (&mut material.orm_map, TextureKind::Data),
         (&mut material.emissive_map, TextureKind::Color),
