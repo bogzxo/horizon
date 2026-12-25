@@ -191,11 +191,18 @@ fn a_script_sees_the_camera_at_the_end_of_its_arm() {
 fn argument(name: &str, ty: &str, values: &[&str]) -> String {
     match (ty, values) {
         ("choice", [first, ..]) => (*first).into(),
+        ("field" | "dynamic", _) => "me.at".into(),
+        ("duration", _) => "100ms".into(),
+        ("color", _) => "0xff4040".into(),
+        ("asset", _) => "\"assets/tone.wav\"".into(),
+        ("int", _) => "2".into(),
+        ("text?", _) => "\"G\"".into(),
         ("vec3", _) if name == "at" || name == "from" => "vec3(0.0, 3.0, 0.0)".into(),
         ("vec3", _) => "vec3(0.0, -1.0, 0.0)".into(),
         ("vec2", _) => "vec2(0.0, 0.0)".into(),
         ("quat", _) => "quat.axis_angle(vec3(0.0, 1.0, 0.0), 90deg)".into(),
-        ("action", _) => "look_x".into(),
+        // It has two ways, so that each of them can get another key.
+        ("action", _) => "move_x".into(),
         ("text", _) => "\"look_x\"".into(),
         ("float", _) if name == "distance" => "9.0".into(),
         ("float", _) => "0.5".into(),
@@ -222,29 +229,36 @@ fn use_members(out: &mut String, on: &str, members: &[Member], shape: &str) {
                     let _ = writeln!(out, "  {on}.{name} = {value};");
                 }
             }
-            MemberKind::Method => {
-                let given = |count: usize| {
-                    let params = member.params[..count].iter();
-                    params.map(|p| argument(p.name, p.ty, p.values)).collect::<Vec<_>>().join(", ")
-                };
-                // With and without what may be left out.
-                let needed = member.params.iter().filter(|p| !p.optional).count();
-                let mut calls = vec![given(needed), given(member.params.len())];
-                calls.dedup();
-                for value in member.params.first().map_or(&[][..], |p| p.values) {
-                    calls.push(format!("\"{value}\""));
-                }
-                for arguments in calls {
-                    let call = format!("{on}.{name}({arguments})");
-                    let line = match member.ty {
-                        "void" => format!("  {call};"),
-                        ty if ty.ends_with('?') => format!("  {{ let hit = {call}; }}"),
-                        _ => format!("  if ({call} == null) missing = missing + \"{shape}.{name}() \";"),
-                    };
-                    let _ = writeln!(out, "{line}");
-                }
-            }
+            MemberKind::Method => call(out, &format!("{on}.{name}"), member, shape),
         }
+    }
+}
+
+/// Lines that call a function in every way the table allows.
+fn call(out: &mut String, callee: &str, member: &Member, shape: &str) {
+    let given = |count: usize, is_named: bool| {
+        let params = member.params[..count].iter().map(|p| {
+            let value = argument(p.name, p.ty, p.values);
+            if is_named && p.optional { format!("{}: {value}", p.name) } else { value }
+        });
+        params.collect::<Vec<_>>().join(", ")
+    };
+    // With and without what may be left out, which has a name or stands in its place.
+    let (needed, all) = (member.params.iter().filter(|p| !p.optional).count(), member.params.len());
+    let mut calls = vec![given(needed, false), given(all, false), given(all, true)];
+    calls.dedup();
+    for value in member.params.first().map_or(&[][..], |p| p.values).iter().filter(|_| needed == 1) {
+        calls.push(format!("\"{value}\""));
+    }
+    for arguments in calls {
+        let call = format!("{callee}({arguments})");
+        let line = match member.ty {
+            "void" => format!("  {call};"),
+            // What isn't there is a fault here too. There may be nothing to give, and a task can't be compared.
+            ty if ty.ends_with('?') || ty.starts_with("Task") => format!("  {{ let hit = {call}; }}"),
+            _ => format!("  if ({call} == null) missing = missing + \"{shape}.{}() \";", member.name),
+        };
+        let _ = writeln!(out, "{line}");
     }
 }
 
@@ -253,6 +267,9 @@ fn whole_table() -> Files {
     let mut body = String::new();
     for root in D3.roots {
         use_members(&mut body, root.name, root.members, root.name);
+    }
+    for function in D3.functions {
+        call(&mut body, function.name, function, "game");
     }
     for shape in D3.shapes {
         let on = match shape.name {
@@ -294,7 +311,78 @@ fn whole_table() -> Files {
     );
     let mut files = Files::scene(&script, &scene);
     files.0.insert("prefabs/thing.prefab.hor".into(), b"prefab 3d\nentity Thing {}".to_vec());
+    files.0.insert("assets/tone.wav".into(), tone());
     files
+}
+
+/// A short sound without anything to hear.
+fn tone() -> Vec<u8> {
+    let samples = [0; 200];
+    let mut out = b"RIFF".to_vec();
+    out.extend((36 + samples.len() as u32).to_le_bytes());
+    out.extend(b"WAVEfmt ");
+    out.extend(16u32.to_le_bytes());
+    out.extend([1u16, 1].map(u16::to_le_bytes).concat());
+    out.extend([48_000u32, 96_000].map(u32::to_le_bytes).concat());
+    out.extend([2u16, 16].map(u16::to_le_bytes).concat());
+    out.extend(b"data");
+    out.extend((samples.len() as u32).to_le_bytes());
+    out.extend(samples);
+    out
+}
+
+/// The same for a 2D project: everything that stands in the scope of a script, every function and every method of a
+/// component. The fields of the components have a test of their own.
+#[test]
+fn host_binds_every_schema_entry_of_2d() {
+    let mut body = String::new();
+    for root in D2.roots {
+        use_members(&mut body, root.name, root.members, root.name);
+    }
+    for function in D2.functions {
+        call(&mut body, function.name, function, "game");
+    }
+    for shape in D2.shapes {
+        let on = match shape.name {
+            "Pose" => "me.pose",
+            "Hit2D" => "hit",
+            // Only `on_hit` gets one.
+            "Strike2D" => continue,
+            other => panic!("what is a {other}"),
+        };
+        use_members(&mut body, on, shape.members, shape.name);
+    }
+    let mut scene = String::from(
+        "entity Floor { at: (0, -20), layer: world, RigidBody2D body { kind: static }, Collider2D box { size: (400, 8) } }
+        entity Probe { tag: player, Probe probe {} }\n",
+    );
+    for component in D2.components.iter().filter(|c| c.name != "Transform2D") {
+        let name = component.name;
+        let methods = component.members.iter().filter(|m| m.kind == MemberKind::Method);
+        let on = format!("scene.Has{name}.part");
+        methods.for_each(|method| call(&mut body, &format!("{on}.{}", method.name), method, name));
+        // A map is the only one that needs a file.
+        let given = if name == "Tilemap2D" { "asset: \"maps/small.tmx\"" } else { "" };
+        let _ = writeln!(scene, "entity Has{name} {{ at: (900, 0), {name} part {{ {given} }} }}");
+    }
+    let script = format!(
+        "behaviour Probe {{ var missing: text = \"not run\"; on fixed_tick(dt) {{
+        var missing = \"\";
+        let hit = physics2d.raycast(vec2(0.0, 0.0), vec2(0.0, -1.0), 50.0);
+        if (hit == null) {{ this.missing = \"the floor\"; return; }}
+        {body} this.missing = missing; }} }}"
+    );
+    let map = r#"<map version="1.0" orientation="orthogonal" width="1" height="1" tilewidth="8" tileheight="8"></map>"#;
+    let scene = format!("scene 2d\n{scene}");
+    let mut files = Files::new(&[("scripts/Probe.hor", &script), ("scenes/Main.scene.hor", &scene), ("maps/small.tmx", map)]);
+    files.0.insert("assets/tone.wav".into(), tone());
+    let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
+    // The physics doesn't know the floor before the first step.
+    game.world.fixed_update(DT);
+    for _ in 0..3 {
+        game.step();
+        assert_eq!((game.text("missing").as_str(), game.host.take_output().as_str()), ("", ""));
+    }
 }
 
 #[test]
@@ -401,6 +489,41 @@ fn a_member_that_is_not_there_is_a_fault_when_a_script_sets_or_reads_it() {
             assert!(fault.message.contains(why), "{line} {}", fault.message);
         }
     }
+}
+
+/// `input` can do in 3D all that it does in 2D.
+#[test]
+fn a_player_changes_a_key() {
+    let script = r#"behaviour Probe {
+    var shown: text = "";
+    on fixed_tick(dt) {
+        if (input.pressed(menu)) this.change();
+        if (input.pressed(use)) input.reset(jump);
+    }
+    func change() {
+        let button = await input.next_button();
+        input.rebind(jump, button);
+        this.shown = $"{input.buttons_of(jump)[0]} {input.buttons_of(use).length}";
+    }
+}"#;
+    let mut files = Files::scene(script, "entity Probe { Probe probe {} }");
+    let manifest = "project { actions: { jump: [Space, Pad.A], use: [E], menu: [M] } }";
+    files.0.insert("project.hor".to_owned(), manifest.as_bytes().to_vec());
+    let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
+    let jump = |game: &mut Game| {
+        let all = game.host.take_buttons()?;
+        all.into_iter().find(|(name, _)| name == "jump").map(|(_, list)| list)
+    };
+    let mut press = |action: &str, button: Option<&str>| {
+        let input = ["menu", "use"].into_iter().fold(TickInput::default(), |input, name| {
+            input.with(name, 0.0, name == action, name == action)
+        });
+        game.step_with(&TickInput { button: button.map(str::to_owned), ..input });
+        (game.host.wants_button(), jump(&mut game), game.text("shown"))
+    };
+    assert_eq!(press("menu", None), (true, Some("Space, Pad.A".into()), String::new()));
+    assert_eq!(press("", Some("E")), (false, Some("E, Pad.A".into()), "E 0".into()));
+    assert_eq!(press("use", None), (false, Some("Space, Pad.A".into()), "E 0".into()));
 }
 
 #[test]
