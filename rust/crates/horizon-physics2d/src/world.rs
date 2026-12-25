@@ -1146,7 +1146,26 @@ impl PhysicsWorld {
         ignore: Option<BodyHandle>,
     ) -> Option<RaycastHit2D> {
         let mut best: Option<RaycastHit2D> = None;
-        self.cast_ray(origin, direction, max_distance, layer_mask, include_triggers, ignore, |hit| {
+        let skip = |body| Some(body) == ignore;
+        self.cast_ray(origin, direction, max_distance, layer_mask, include_triggers, skip, |hit| {
+            let nearest = hit.distance;
+            best = Some(hit);
+            nearest
+        });
+        best
+    }
+
+    /// The first solid collider on a ray, past every body that `skip` names.
+    pub fn raycast_past(
+        &self,
+        origin: Vec2,
+        direction: Vec2,
+        max_distance: f32,
+        layer_mask: u32,
+        skip: impl Fn(BodyHandle) -> bool,
+    ) -> Option<RaycastHit2D> {
+        let mut best: Option<RaycastHit2D> = None;
+        self.cast_ray(origin, direction, max_distance, layer_mask, false, skip, |hit| {
             let nearest = hit.distance;
             best = Some(hit);
             nearest
@@ -1164,7 +1183,8 @@ impl PhysicsWorld {
         ignore: Option<BodyHandle>,
     ) -> Vec<RaycastHit2D> {
         let mut results = Vec::new();
-        self.cast_ray(origin, direction, max_distance, layer_mask, include_triggers, ignore, |hit| {
+        let skip = |body| Some(body) == ignore;
+        self.cast_ray(origin, direction, max_distance, layer_mask, include_triggers, skip, |hit| {
             results.push(hit);
             max_distance
         });
@@ -1184,7 +1204,7 @@ impl PhysicsWorld {
         max_distance: f32,
         layer_mask: u32,
         include_triggers: bool,
-        ignore: Option<BodyHandle>,
+        skip: impl Fn(BodyHandle) -> bool,
         mut see: impl FnMut(RaycastHit2D) -> f32,
     ) {
         if max_distance <= 0.0 || direction.length_squared() <= 1e-10 {
@@ -1197,8 +1217,8 @@ impl PhysicsWorld {
             // A ray along a side of a box is a matter of rounding.
             aabb.loosened(0.01).intersects_local_ray(&ray, max_distance)
         }) {
-            if Some(body.handle) == ignore
-                || (body.filter.layer & layer_mask) == 0
+            if (body.filter.layer & layer_mask) == 0
+                || skip(body.handle)
                 || (collider.role == ColliderRole::Sensor && !include_triggers)
             {
                 continue;
