@@ -1964,7 +1964,8 @@ impl Work {
             if near <= grid.step.max_element() && !probe.first {
                 probe.first = true;
                 let is_drawn = probe.asked || self.current.is_some_and(|(current, _)| current == index);
-                if is_drawn { &mut self.ahead_asked } else { &mut self.ahead }.push((near, index));
+                let list = if is_drawn { &mut self.ahead_asked } else { &mut self.ahead };
+                list.push((near, index));
             }
         }
         if self.ahead.len() > ahead {
