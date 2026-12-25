@@ -1004,6 +1004,21 @@ fn written(like: &str, value: f32) -> String {
 mod tests {
     use super::*;
 
+    /// A switch that is left out of the list can't be set by anybody, and the compiler says nothing about it. That happens easily when
+    /// two branches with new ones are merged.
+    #[test]
+    fn every_switch_is_in_the_list_once() {
+        let source = include_str!("trial.rs");
+        let list = source.split_once("\npub static ALL: ").unwrap().1.split_once("];").unwrap().0;
+        let listed: Vec<&str> = list.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').collect();
+        let made = source.lines().filter_map(|line| line.strip_prefix("pub static ")?.split_once(": Switch ="));
+        let made: Vec<&str> = made.map(|(name, _)| name).collect();
+        for name in &made {
+            assert_eq!(listed.iter().filter(|other| *other == name).count(), 1, "{name} in ALL");
+        }
+        assert_eq!(made.len(), ALL.len());
+    }
+
     /// A program that nobody tries anything with has to do what the switches call usual.
     #[test]
     fn shaders_hold_what_is_usual() {
