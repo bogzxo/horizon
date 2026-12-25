@@ -270,7 +270,7 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
         let spread = sqrt(max(1.0 - environment.sun_cos_radius * environment.sun_cos_radius, 0.0));
         let open = select(1.0, sun_open(seen), (environment.flags & SUN_SHADOWS) != 0u && !is_left_out(LEFT_SUN_SHADOW));
         if open > 0.0 {
-            sum += answer_to(p.lit, to_sun, spread) * sky_light.sun * open;
+            sum += answer_to(p.lit, to_sun, spread) * sky_light.sun * open * sun_past_clouds(p.position, to_sun);
         }
         // The other side of a leaf has a shadow of its own.
         let behind = -dot(p.lit.normal, to_sun);
@@ -279,7 +279,7 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
             if (environment.flags & SUN_SHADOWS) != 0u && !is_left_out(LEFT_SUN_SHADOW) {
                 if TRIAL_LEAF_BITS != 0u { lit = sun_open(seen); } else { lit = sun_behind(p, noise); }
             }
-            sum += p.through / PI * behind * sky_light.sun * lit;
+            if lit > 0.0 { sum += p.through / PI * behind * sky_light.sun * lit * sun_past_clouds(p.position, to_sun); }
         }
     }
     let words = (froxel.light_count + 31u) / 32u;

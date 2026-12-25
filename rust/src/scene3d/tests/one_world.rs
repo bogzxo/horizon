@@ -119,3 +119,34 @@ fn a_pond_is_drawn_with_the_waves_of_the_game() {
     run(&mut stage.world, 1);
     assert!(stage.frame().waters.is_empty());
 }
+
+/// The light follows the clouds by its shares alone. A change of the surroundings would have every light probe drawn again.
+#[test]
+fn a_storm_darkens_the_land_and_thickens_the_air() {
+    let mut stage = storm();
+    let sun = place(&mut stage.world, Vec3::ZERO);
+    stage.world.add(sun, DirectionalLight3D::default());
+    stage.world.entity_mut(sun).unwrap().transform3d_mut().unwrap().rotation = Quat::from_rotation_x(-0.9);
+    let around = place(&mut stage.world, Vec3::ZERO);
+    stage.world.add(around, WorldEnvironment3D::default());
+    run(&mut stage.world, 1);
+    let dark = stage.frame();
+    let (shares, clouds) = (dark.shares, dark.clouds);
+    assert_eq!((shares.sun, clouds.cover, clouds.heavy), ([0.0; 3], 1.0, 1.0));
+    assert!(shares.sky[1] < 0.35 && shares.lamps == 1.0, "{shares:?}");
+    let dark = dark.environment;
+    assert!(dark.fog_density > 0.002 && dark.exposure_bias < -0.5, "{dark:?}");
+
+    change(&mut stage.world, &Change { rain: Some(0.0), clouds: Some(0.5), ..Default::default() }, 0.0).unwrap();
+    run(&mut stage.world, 1);
+    let frame = stage.frame_at(0.5);
+    let (gone, sun) = (frame.clouds.gone, frame.shares.sun[0]);
+    assert!((0.4..0.7).contains(&sun), "{sun}");
+    assert_eq!((frame.environment.sun_color, frame.environment.sun_direction), (dark.sun_color, dark.sun_direction));
+    assert_ne!(stage.frame_at(1.0).clouds.gone, gone, "they go on between two ticks");
+
+    change(&mut stage.world, &Change { clouds: Some(0.0), ..Default::default() }, 0.0).unwrap();
+    run(&mut stage.world, 1);
+    let clear = stage.frame();
+    assert_eq!((clear.shares, clear.environment.exposure_bias), (Default::default(), 0.0));
+}

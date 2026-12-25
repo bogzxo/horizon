@@ -8,7 +8,7 @@ use horizon_scene::{Component, Context, Entity, EntityId, World};
 use serde::{Deserialize, Serialize};
 
 use crate::gusts::{Gusts, Wind};
-use crate::{Happenings, turns};
+use crate::{Clouds, Happenings, turns};
 
 /// The weather of a scene. One entity has it, and everything outside answers to it: plants, smoke, rain, wet ground, sounds and
 /// light things that the wind pushes.
@@ -26,10 +26,13 @@ pub struct Weather {
     pub rain: f32,
     /// How much it snows, from 0 for not at all to 1.
     pub snow: f32,
-    /// How much of the sky clouds cover, from 0 to 1. Under them everything dries more slowly.
+    /// How much of the sky clouds cover, from 0 to 1. They go with the wind, and their shadows with them. At 1 the sun is gone.
+    /// Rain makes them darker, and under them everything dries more slowly.
     pub clouds: f32,
     /// Degrees Celsius. Warm air dries faster, and snow melts above 0.
     pub temperature: f32,
+    /// Mist over the land, from 0 for none to 1, where nothing is seen beyond 40 metres. It comes on top of the fog of the scene.
+    pub fog: f32,
     /// Seconds after which a soaked ground is dry again at 20 degrees, in the sun and without wind.
     pub dry_time: f32,
     /// How loud wind and rain are heard, from 0 for not at all to 1.
@@ -46,6 +49,7 @@ impl Default for Weather {
             snow: 0.0,
             clouds: 0.0,
             temperature: 15.0,
+            fog: 0.0,
             dry_time: 180.0,
             volume: 1.0,
         }
@@ -53,7 +57,7 @@ impl Default for Weather {
 }
 
 /// How many values go from one weather over into the next, in the order of the fields.
-const VALUES: usize = 7;
+const VALUES: usize = 8;
 const DIRECTION: usize = 1;
 
 impl Weather {
@@ -69,6 +73,7 @@ impl Weather {
             share(self.snow),
             share(self.clouds),
             number(self.temperature, 15.0).clamp(-90.0, 90.0),
+            share(self.fog),
         ]
     }
 
@@ -81,6 +86,7 @@ impl Weather {
             &mut self.snow,
             &mut self.clouds,
             &mut self.temperature,
+            &mut self.fog,
         ]
     }
 }
@@ -120,6 +126,7 @@ pub struct Change {
     pub snow: Option<f32>,
     pub clouds: Option<f32>,
     pub temperature: Option<f32>,
+    pub fog: Option<f32>,
 }
 
 /// There is no [`Weather`] in the scene that is switched on.
@@ -139,7 +146,7 @@ pub fn change(world: &mut World, to: &Change, seconds: f32) -> Result<u64, NoWea
     let entity = weather_owner(world).ok_or(NoWeather)?;
     let Some(own) = world.get_mut::<Weather>(entity) else { return Err(NoWeather) };
     let before = own.clone();
-    let to = [to.wind, to.wind_direction, to.gusts, to.rain, to.snow, to.clouds, to.temperature];
+    let to = [to.wind, to.wind_direction, to.gusts, to.rain, to.snow, to.clouds, to.temperature, to.fog];
     for (field, to) in own.fields().into_iter().zip(to) {
         if let Some(to) = to {
             *field = to;
@@ -207,6 +214,8 @@ pub struct Outside {
     pub clouds: f32,
     /// Degrees Celsius.
     pub temperature: f32,
+    /// From 0 to 1, as in [`Weather`].
+    pub fog: f32,
     /// How wet what lies under the open sky is, from 0 for dry to 1 for soaked.
     pub wetness: f32,
     /// How full the puddles are, from 0 to 1.
@@ -244,6 +253,8 @@ pub struct WeatherNow {
     volume: f32,
     /// Those of the last tick and of this one.
     winds: [Wind; 2],
+    /// How far the clouds had gone in the last tick and in this one, in metres along x and z.
+    drifts: [[f64; 2]; 2],
     #[serde(skip)]
     gusts: OnceCell<Box<Gusts>>,
     /// Who has it, and what is asked for since the last tick.
@@ -270,8 +281,9 @@ impl WeatherNow {
     /// As it is after this weather has been there for long. An editor shows it, where no time passes.
     pub fn settled(weather: &Weather, seconds: f64) -> Self {
         let values = weather.values();
-        let [strength, direction, gusts, rain, snow, _, temperature] = values;
+        let [strength, direction, gusts, rain, snow, _, temperature, _] = values;
         let wind = Wind { gusts, ..Wind::new(strength, direction, seconds) };
+        let drift = drift_of(&wind).map(|speed| speed * seconds);
         Self {
             values,
             // The first drops of a slider already show what it does.
@@ -280,6 +292,7 @@ impl WeatherNow {
             rained: rain,
             snow_depth: if temperature < 1.0 { snow * 0.2 } else { 0.0 },
             winds: [wind; 2],
+            drifts: [drift; 2],
             volume: weather.volume,
             ..Self::default()
         }
@@ -305,6 +318,7 @@ impl WeatherNow {
         let wish = wish.map(|(_, weather)| weather).unwrap_or_default();
         self.volume = wish.volume;
         self.winds[0] = self.winds[1];
+        self.drifts[0] = self.drifts[1];
         if !(dt > 0.0 && dt.is_finite()) {
             return;
         }
@@ -331,9 +345,11 @@ impl WeatherNow {
             }
             self.values[at] = going.from + way * part * part * (3.0 - 2.0 * part);
         }
-        let [strength, direction, gusts, rain, snow, clouds, temperature] = self.values;
+        let [strength, direction, gusts, rain, snow, clouds, temperature, _] = self.values;
         let wind = Wind { gusts, ..Wind::new(strength, direction, self.winds[0].time + f64::from(dt)) };
         self.winds[1] = wind.after(&self.winds[0]);
+        let speed = drift_of(&self.winds[1]);
+        self.drifts[1] = [0, 1].map(|axis| self.drifts[0][axis] + speed[axis] * f64::from(dt));
         self.gusts = OnceCell::new();
 
         // Rivers go after the rain slowly, and get there.
@@ -370,9 +386,9 @@ impl WeatherNow {
     }
 
     pub fn outside(&self) -> Outside {
-        let [_, _, _, rain, snow, clouds, temperature] = self.values;
+        let [_, _, _, rain, snow, clouds, temperature, fog] = self.values;
         let (wetness, puddles, snow_depth) = (self.wetness, self.puddles, self.snow_depth);
-        Outside { rain, snow, clouds, temperature, wetness, puddles, snow_depth, seconds: self.winds[1].time }
+        Outside { rain, snow, clouds, temperature, fog, wetness, puddles, snow_depth, seconds: self.winds[1].time }
     }
 
     /// From 0 to 1, as in [`Weather`].
@@ -405,6 +421,16 @@ impl WeatherNow {
         self.winds[0].until(&self.winds[1], part)
     }
 
+    /// The clouds of a frame, as [`in_frame`](Self::in_frame) has its wind.
+    pub fn clouds(&self, part: f32) -> Clouds {
+        let [_, _, _, rain, snow, cover, ..] = self.values;
+        let part = f64::from(part.clamp(0.0, 1.0));
+        let [from, to] = self.drifts;
+        // The first drops come out of dark clouds already, and snow out of paler ones.
+        let heavy = cover * (rain * 1.5).min(1.0).max(snow * 0.4);
+        Clouds { cover, heavy, gone: [0, 1].map(|axis| from[axis] + (to[axis] - from[axis]) * part) }
+    }
+
     /// Metres a second of the air at a place in this tick, with the gust that is there.
     pub fn wind_at(&self, place: Vec3) -> Vec3 {
         if !self.winds[1].blows() {
@@ -412,6 +438,13 @@ impl WeatherNow {
         }
         self.gusts.get_or_init(|| Box::new(self.winds[1].gusts())).air_at(place)
     }
+}
+
+/// Metres a second of the clouds along x and z. High up there is always a little wind.
+fn drift_of(wind: &Wind) -> [f64; 2] {
+    let speed = f64::from(Clouds::speed(if wind.blows() { wind.strength } else { 0.0 }));
+    let way = wind.way();
+    [libm::cos(way) * speed, libm::sin(way) * speed]
 }
 
 #[cfg(test)]
@@ -505,6 +538,29 @@ mod tests {
         go_on(&mut world, 2_000.0);
         assert!(!world.resources.contains::<WeatherNow>());
         assert_eq!(change(&mut world, &Change::default(), 1.0), Err(NoWeather));
+    }
+
+    #[test]
+    fn clouds_go_with_the_wind_and_never_jump() {
+        let (mut world, _) = sky(Weather { wind: 0.2, clouds: 0.6, ..Default::default() });
+        go_on(&mut world, 1.0);
+        let mut last = now(&world).clouds(1.0).gone;
+        change(&mut world, &Change { wind: Some(1.0), wind_direction: Some(90.0), ..Default::default() }, 2.0).unwrap();
+        for _ in 0..240 {
+            go_on(&mut world, DT);
+            assert_eq!(now(&world).clouds(0.0).gone, last, "a frame between two ticks begins where the last one ended");
+            let there = now(&world).clouds(1.0).gone;
+            let way = (there[0] - last[0]).hypot(there[1] - last[1]);
+            assert!((0.04..0.45).contains(&way), "{way} metres in a tick");
+            last = there;
+        }
+        assert!(last[1] > 30.0, "{last:?}");
+        let dark = |rain: f32| {
+            let (mut world, _) = sky(Weather { rain, clouds: 1.0, ..Default::default() });
+            go_on(&mut world, DT);
+            now(&world).clouds(1.0).heavy
+        };
+        assert_eq!((dark(0.0), dark(1.0)), (0.0, 1.0));
     }
 
     #[test]

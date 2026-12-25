@@ -9,6 +9,7 @@ use horizon_core::threading::WorkScheduler;
 use horizon_nanite::MeshAsset;
 use horizon_nanite::gpu::{GpuEnvironment, GpuInstance, GpuLight, GpuMaterial};
 
+use crate::clouds::Clouds;
 use crate::grass::GrassField;
 use crate::material::textures::level_layout;
 use crate::particles::Emitter;
@@ -96,6 +97,8 @@ pub struct RenderWorld3D {
     pub seconds: f64,
     pub environment: GpuEnvironment,
     pub shares: LightShares,
+    /// What lies between the land and the sun. The light that is left of it on average belongs into `shares`.
+    pub clouds: Clouds,
     /// What plants sway in.
     pub wind: Wind,
     /// New since the last epoch.
@@ -139,6 +142,7 @@ impl RenderWorld3D {
         self.texture_layers = [0; TEXTURE_ARRAYS];
         self.environment = GpuEnvironment::default();
         self.shares = LightShares::default();
+        self.clouds = Clouds::default();
         self.wind = Wind::default();
     }
 }

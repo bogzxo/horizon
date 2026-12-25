@@ -59,8 +59,9 @@ fn gpu_layouts_match_wgsl() {
     same_layout!(m, GpuView {
         view_proj, inv_view_proj, prev_view_proj, camera_pos, near, prev_camera_pos, lod_scale, planes, viewport,
         jitter, hzb_size, hzb_mips, flags, frame, instance_count, page_capacity, sw_max_px,
-        detail, wind, wind_before, glow,
+        detail, wind, wind_before, glow, clouds,
     });
+    same_layout!(m, GpuClouds { gone, cover, heavy, gain, thin, height, per_metre });
     same_layout!(m, GpuWind { about, phases, gusts });
     same_layout!(m, GpuInstance {
         world, prev_world, mesh, material_base, flags, entity, max_scale, pose, tint, user,
@@ -270,7 +271,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "trial.rs",
         "water/mod.rs",
     ];
-    const LOOPS: [&str; 124] = [
+    const LOOPS: [&str; 125] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -282,6 +283,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var n = 0u; n < select(8u, 16u, TRIAL_DOUBT_MIDDLE != 0u); n++) {",
         "for (var i = 1u; i < 8u; i++) {",
         "for (var kind = 0u; kind < 4u; kind++) {",
+        "for (var layer = 0u; layer < 6u; layer++) {",
         "for (var bin = 0u; bin < 3u; bin++) {",
         "for (var bit = 0u; bit < 8u; bit++) {",
         // The clusters of a leaf, whose count has 5 bits.

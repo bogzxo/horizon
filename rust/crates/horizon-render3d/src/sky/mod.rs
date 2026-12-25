@@ -12,7 +12,7 @@ use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::pass::*;
 use crate::resources::{DEPTH_FORMAT, Gpu, HDR_FORMAT, ViewResources};
-use crate::shaders::{COMMON, SKY, TYPES};
+use crate::shaders::{CLOUDS, COMMON, SKY, TYPES};
 
 /// The functions that read [`SkyMaps`], for any pass that binds them.
 pub const SKY_LIGHT: &str = include_str!("light.wgsl");
@@ -46,7 +46,7 @@ const DRAW: PassDesc = PassDesc {
     also: &["fs_sky"],
     kind: PassKind::Draw,
     max_storage: 4,
-    shader: &[COMMON, TYPES, SKY_LIGHT, SKY],
+    shader: &[COMMON, TYPES, SKY_LIGHT, CLOUDS, SKY],
     groups: &[
         &[uniform::<GpuView>(0, VF), uniform::<GpuEnvironment>(1, F), texture_depth(2, F)],
         &[
