@@ -26,6 +26,7 @@ mod cooked;
 #[cfg(windows)]
 mod gpu;
 mod bones;
+mod one_world;
 mod quiet;
 mod shelf;
 use shelf::{Shelf, place, ready};

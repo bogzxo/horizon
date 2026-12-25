@@ -102,6 +102,8 @@ impl Ring {
             world.light_probes.clear();
             world.grass.clear();
             world.emitters.clear();
+            world.waters.clear();
+            world.splashes.clear();
             world.meshes.clear();
             world.textures.clear();
             world.sharper.clear();

@@ -1,4 +1,5 @@
-//! What the whole world shares: the weather with its wind, what things are made of, and what has just happened to them.
+//! What the whole world shares: the weather with its wind, the waters with their waves, what things are made of, and what
+//! has just happened to them.
 //!
 //! Each value has one writer, and everybody else reads it. Physics, sound, scripts and the picture take the wind, the rain
 //! and the wetness from here and have none of their own. Nothing here knows of a graphics card or of physics.
@@ -9,12 +10,16 @@
 mod gusts;
 mod happenings;
 mod kinds;
+mod water;
+mod waves;
 mod weather;
 
 pub use gusts::{CELLS, FULL, GUSTY, Gusts, IN_A_GUST, TURN, USUAL, Wind, chance, grain};
 pub use happenings::{Happening, Happenings, MOST_HAPPENINGS, What};
 pub use kinds::{Breaks, Facts, MadeOf, RisesFrom};
-pub use weather::{Change, NoWeather, Outside, Weather, WeatherNow, change};
+pub use water::{Basin, Water3D, WaterAt, WaterShape3D, Waters};
+pub use waves::{MOST_FOLDED, POINTS, WaveTable};
+pub use weather::{Change, ChangeState, NoWeather, Outside, Weather, WeatherNow, change};
 
 /// The order at the end of a fixed tick, for `Commands::every_fixed`. Whoever comes later sees what those before have done.
 pub mod turns {

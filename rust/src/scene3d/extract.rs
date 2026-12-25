@@ -18,7 +18,7 @@ use crate::components3d::{
 };
 use crate::core::Color;
 use crate::core::diagnostics::SlowRender;
-use crate::nature::{Weather, WeatherNow};
+use crate::nature::{Water3D, Weather, WeatherNow};
 use crate::physics3d::{CharacterBody3D, RigidBody3D};
 use crate::render3d::debug::MARKED;
 use crate::render3d::grass::{Earth, GrassField, gives};
@@ -45,7 +45,9 @@ mod particles;
 mod plants;
 mod places;
 mod rain;
+mod splashes;
 mod visits;
+mod waters;
 
 /// More ranges than this are joined, because every range is an upload of its own.
 const MOST_RANGES: usize = 256;
@@ -307,6 +309,8 @@ pub struct Extractor3D {
     /// editor.
     wind: [Wind; 2],
     rain: rain::Rain,
+    waters: waters::Seen,
+    splashes: splashes::Splashes,
 }
 
 impl Extractor3D {
@@ -340,10 +344,10 @@ impl Extractor3D {
         self.covered = on;
     }
 
-    /// Whether the last frame had particles, or wind and something that moves in it. An editor that rests as long as nothing happens
+    /// Whether the last frame had particles, waves, or wind and something that moves in it. An editor that rests as long as nothing happens
     /// goes on drawing then, and counts the seconds for [`set_time`](Self::set_time) itself.
     pub fn sways(&self) -> bool {
-        self.windy || self.flows.flows()
+        self.windy || self.flows.flows() || self.waters.move_on
     }
 
     /// Whether the last frame had particles that land on something. In a world that nobody plays physics has to be told of its
@@ -544,6 +548,7 @@ impl Extractor3D {
         self.grass.clear();
         self.flows.listed.clear();
         self.weather = None;
+        self.waters.listed.clear();
         self.sounds.clear();
         self.listener = None;
         {
@@ -623,6 +628,9 @@ impl Extractor3D {
         let around = particles::Around { world, time: self.time, wind: wind.speed(), camera, drawn, cut };
         self.flows.go_on(&around, &mut self.materials, &mut self.textures, &mut self.uses, &mut self.used);
         self.rain_falls(world, wind.speed(), camera, cut);
+        let weather = self.weather.as_ref().map(|weather| (weather, self.time));
+        self.waters.look(world, weather, interpolation);
+        self.splashes.look(world, self.time, cut, &mut self.flows.out);
 
         let moved = self.ring.advance();
         for gap in [0, 8, 64, u32::MAX] {
@@ -639,6 +647,9 @@ impl Extractor3D {
             out.probes.extend_from_slice(&self.probes);
             out.light_probes.extend_from_slice(&self.light_probes);
             out.emitters.extend_from_slice(&self.flows.out);
+            out.waters.extend_from_slice(&self.waters.out);
+            out.splashes.extend_from_slice(&self.splashes.out);
+            out.seconds = self.time;
             if let Some(grown) = world.resources.get::<Grass3D>() {
                 let fields = self.grass.iter().zip(&self.earths);
                 out.grass.extend(fields.filter_map(|((field, _), earths)| {
@@ -1100,6 +1111,11 @@ impl Extractor3D {
                 self.listener = Some(id);
             } else if kind == TypeId::of::<Weather>() && self.weather.is_none() && walk.world.hierarchy_enabled(id) {
                 self.weather = walk.world.component::<Weather>(info.id).cloned();
+            } else if kind == TypeId::of::<Water3D>() {
+                // One for each entity.
+                if self.waters.listed.last() != Some(&id) {
+                    self.waters.listed.push(id);
+                }
             } else if kind == TypeId::of::<WorldEnvironment3D>()
                 && look.is_none()
                 && walk.world.hierarchy_enabled(id)
@@ -1697,16 +1713,17 @@ fn apply_look(look: &WorldEnvironment3D, chosen: Quality3D, settings: &mut Setti
     settings.exposure_ev100 = look.exposure_ev100;
     settings.white_temperature = look.white_temperature;
     settings.white_tint = look.white_tint;
-    if look.detail_error > 0.0 && (is_free || look.detail_error > settings.threshold_px) {
-        settings.threshold_px = look.detail_error;
+    // The renderer divides by these, and code can set what a document can't.
+    if let Some(error) = look.detail_error.filter(|error| *error > 0.0 && (is_free || *error > settings.threshold_px)) {
+        settings.threshold_px = error;
     }
-    if look.triangle_budget > 0 && (is_free || settings.triangle_budget == 0 || look.triangle_budget < settings.triangle_budget) {
-        settings.triangle_budget = look.triangle_budget;
+    let fewer = |budget: &u32| *budget > 0 && (is_free || settings.triangle_budget == 0 || *budget < settings.triangle_budget);
+    if let Some(budget) = look.triangle_budget.filter(fewer) {
+        settings.triangle_budget = budget;
     }
-    if look.detail_distance > 0.0
-        && (is_free || settings.detail_distance <= 0.0 || look.detail_distance < settings.detail_distance)
-    {
-        settings.detail_distance = look.detail_distance;
+    let nearer = |metres: &f32| *metres > 0.0 && (is_free || settings.detail_distance <= 0.0 || *metres < settings.detail_distance);
+    if let Some(metres) = look.detail_distance.filter(nearer) {
+        settings.detail_distance = metres;
     }
 }
 
@@ -1724,7 +1741,7 @@ mod look_tests {
             (settings.threshold_px, settings.triangle_budget, settings.detail_distance)
         };
         let of = |threshold_px, triangle_budget, detail_distance| Settings3D { threshold_px, triangle_budget, detail_distance, ..Default::default() };
-        let look = WorldEnvironment3D { detail_error: 2.0, triangle_budget: 500, detail_distance: 40.0, ..Default::default() };
+        let look = WorldEnvironment3D { detail_error: Some(2.0), triangle_budget: Some(500), detail_distance: Some(40.0), ..Default::default() };
         for chosen in [Quality3D::Auto, Quality3D::Balanced] {
             assert_eq!(after(&WorldEnvironment3D::default(), chosen, of(0.5, 700, 30.0)), (0.5, 700, 30.0));
             assert_eq!(after(&look, chosen, of(1.0, 0, 0.0)), (2.0, 500, 40.0));

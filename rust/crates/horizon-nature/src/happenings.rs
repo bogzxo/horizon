@@ -74,6 +74,16 @@ impl Happenings {
         }
     }
 
+    /// What only the end of a tick shows, after all that a game does in it. It is for the picture and the sound alone, and
+    /// [`iter`](Self::iter) never has it.
+    pub fn tell_late(&mut self, one: Happening) {
+        if one.strength > 0.0 && one.place.is_finite() {
+            self.count += 1;
+            self.past.push_back(one);
+            self.past.drain(..self.past.len().saturating_sub(KEPT));
+        }
+    }
+
     /// Those of this tick so far. What a game does goes by them.
     pub fn iter(&self) -> impl Iterator<Item = &Happening> {
         self.now.iter()
@@ -125,5 +135,7 @@ mod tests {
         all.tell(blow(4.0));
         all.pass();
         assert_eq!(all.since(&mut seen).count(), 1);
+        all.tell_late(blow(5.0));
+        assert_eq!((all.iter().count(), all.since(&mut seen).count()), (0, 1), "the tick is over");
     }
 }

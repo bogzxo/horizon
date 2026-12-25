@@ -68,6 +68,8 @@ impl State {
         if let Some(now) = now.filter(|now| now.blowing().blows()) {
             // One that the wind takes along is found by rapier as any other that is woken.
             ids.extend(self.resting.iter());
+            // Which of them sleep is forgotten when a world goes back, and rapier must hear of them in the same order again.
+            ids.sort_unstable();
             for id in &ids {
                 let Some(push) = self.records.get(id).and_then(|record| self.push_on(record, now, gravity.length(), dt)) else { continue };
                 if let Some(body) = self.sim.bodies.get_mut(push.body) {
@@ -91,10 +93,10 @@ impl State {
         let along = air / speed;
         let solid = record.colliders.iter().filter_map(|c| self.sim.colliders.get(c.handle?)).filter(|c| !c.is_sensor());
         let area: f32 = solid.map(|collider| across(collider, along)).sum();
-        let mut force = PRESSURE * area * speed * speed;
+        let mut force = PRESSURE * area * speed * speed * rigid.wind.max(0.0);
 
         let lies = body.is_sleeping() || moves.length() < STILL && vec3(body.angvel()).length() < STILL;
-        let least = if record.joint.is_some() { SWINGS } else { TAKES * record.grip.of(rigid.friction) };
+        let least = if record.joint.is_some() { SWINGS } else { TAKES * record.colliders.first().map_or(0.0, |own| record.friction_of(own)) };
         let hold = least * body.mass() * gravity * rigid.gravity_scale.abs();
         if lies && force <= hold {
             return None;
@@ -113,7 +115,7 @@ impl State {
     fn share_of_wind(&self, at: Vec3, wind: Vec3) -> f32 {
         let Some(from) = (-wind.with_y(0.0)).try_normalize() else { return 1.0 };
         let Some(wall) = self.still_thing(at, from, ROOM, ALL_LAYERS) else { return 1.0 };
-        if self.still_thing(at, Vec3::Y, ROOM, ALL_LAYERS).is_some() {
+        if self.is_below(at, ROOM) {
             return 0.0;
         }
         (wall.distance / LEE).min(1.0).powi(2)
@@ -133,18 +135,19 @@ impl State {
         let Some((floor, owner, place)) = self.lies_on(record) else { return };
         let own = floor.friction();
         let dry = kinds.and_then(|kinds| kinds(world, owner, Some(place)).known()).map_or(own, |kind| kind.facts().friction);
-        let is_wet = wet > 0.0 && self.still_thing(place + Vec3::Y * 0.02, Vec3::Y, SKY, ALL_LAYERS).is_none();
+        let is_wet = wet > 0.0 && !self.is_below(place, SKY);
         let here = if is_wet { dry * (1.0 - SLIPPERY * wet) } else { dry };
         // The two of a contact are multiplied and the root taken, so this makes up for what the floor has.
         let more = if own > 1e-3 && here != own { (here / own).min(16.0) - 1.0 } else { 0.0 };
         let Some(record) = self.records.get_mut(&id) else { return };
         let changed = record.grip.more != more;
         record.grip = Grip { asked: Some((at, wet)), more };
-        let Some(rigid) = record.rigid.as_ref().filter(|_| changed) else { return };
-        let friction = record.grip.of(rigid.friction);
-        for handle in record.colliders.iter().filter_map(|c| c.handle) {
-            if let Some(collider) = self.sim.colliders.get_mut(handle) {
-                collider.set_friction(friction);
+        if !changed {
+            return;
+        }
+        for own in &record.colliders {
+            if let Some(collider) = own.handle.and_then(|handle| self.sim.colliders.get_mut(handle)) {
+                collider.set_friction(record.friction_of(own));
             }
         }
     }
@@ -213,7 +216,7 @@ mod tests {
 
     fn crate_of(world: &mut World, at: Vec3, mass: f32) -> EntityId {
         let id = put(world, "Crate", at + Vec3::Y * 0.5, Collider3D::default());
-        world.add(id, RigidBody3D { mass, ..Default::default() });
+        world.add(id, RigidBody3D { mass: Some(mass), ..Default::default() });
         id
     }
 
@@ -287,6 +290,35 @@ mod tests {
         let (dry, wet, below) = (slides(0.0, false), slides(1.0, false), slides(1.0, true));
         assert!(dry > 1.0 && wet > dry * 1.1, "{dry} {wet}");
         assert_eq!(below.to_bits(), dry.to_bits());
+    }
+
+    #[test]
+    fn a_body_feels_as_much_wind_as_it_says() {
+        let mut world = yard(Some(gale()));
+        let id = crate_of(&mut world, Vec3::ZERO, 5.0);
+        world.get_mut::<RigidBody3D>(id).unwrap().wind = 0.0;
+        go_on(&mut world, 3.0);
+        assert!(place(&world, id).x.abs() < 0.01 && sleeps(&world, id));
+    }
+
+    /// What moves is no roof, and neither is what a place lies in.
+    #[test]
+    fn rain_reaches_what_has_no_roof() {
+        let mut world = yard(None);
+        crate_of(&mut world, Vec3::ZERO, 5.0);
+        put(&mut world, "Roof", Vec3::new(20.0, 4.0, 0.0), Collider3D { size: Vec3::new(6.0, 1.0, 6.0), ..Default::default() });
+        go_on(&mut world, 0.1);
+        let physics = world.resources.get::<Physics3D>().unwrap();
+        for (place, reaches) in [
+            (Vec3::X * 5.0, true),
+            (Vec3::Y * 0.2, true),
+            (Vec3::Y * -0.5, true),
+            (Vec3::new(20.0, 1.0, 0.0), false),
+            (Vec3::new(20.0, 4.0, 0.0), true),
+            (Vec3::new(20.0, 5.0, 0.0), true),
+        ] {
+            assert_eq!(physics.reaches(place), reaches, "{place}");
+        }
     }
 
     /// Weather without wind and rain changes no bit.

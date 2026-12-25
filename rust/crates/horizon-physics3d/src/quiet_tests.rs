@@ -422,7 +422,9 @@ fn a_body_that_sleeps_is_not_looked_at() {
     assert!(settles(&mut world) && height(&world, falls) < 1.6);
 
     for id in [crates[11], crates[41]] {
-        world.resources.get_mut::<Physics3D>().unwrap().push(id, Vec3::Y * 5.0, None);
+        let physics = world.resources.get_mut::<Physics3D>().unwrap();
+        let weight = physics.weight(id).unwrap();
+        physics.push(id, Vec3::Y * 5.0 * weight, None);
         let before = height(&world, id);
         (0..6).for_each(|_| _ = visits(&mut world));
         assert!(height(&world, id) > before + 0.1, "it flies, and the world has seen it");

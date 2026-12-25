@@ -34,6 +34,8 @@ pub struct Wind {
     pub direction: Vec2,
     /// From 0 for none to 1 for a gale.
     pub strength: f32,
+    /// How much it comes and goes, from 0 for a steady one to 1.
+    pub gusts: f32,
     /// Seconds. What sways has the place that belongs to this moment.
     pub time: f64,
     /// How far each field of the gusts is from where this wind alone would have brought it, in cells along x and z. A wind
@@ -43,7 +45,7 @@ pub struct Wind {
 
 impl Default for Wind {
     fn default() -> Self {
-        Self { direction: Vec2::X, strength: 0.0, time: 0.0, carried: Default::default() }
+        Self { direction: Vec2::X, strength: 0.0, gusts: 1.0, time: 0.0, carried: Default::default() }
     }
 }
 
@@ -87,6 +89,10 @@ impl Wind {
             if more.abs() > 0.002 {
                 self.strength = before.strength + (more * part) as f32;
             }
+            let more = f64::from(self.gusts - before.gusts);
+            if more.abs() > 0.002 {
+                self.gusts = before.gusts + (more * part) as f32;
+            }
             let from = before.way();
             let turn = (self.way() - from + PI).rem_euclid(TAU) - PI;
             if turn.abs() > 0.001 {
@@ -112,6 +118,7 @@ impl Wind {
         let mut wind = Self {
             direction: self.direction.lerp(later.direction, part as f32),
             strength: self.strength + (later.strength - self.strength) * part as f32,
+            gusts: self.gusts + (later.gusts - self.gusts) * part as f32,
             time,
             ..Self::default()
         };
@@ -167,8 +174,9 @@ impl Wind {
             let (layer, seed, pace) = FIELDS[at];
             Field::new(&LAYERS[layer], seed, self.time * pace, [own[0] + carried[0], own[1] + carried[1]])
         };
-        let most = ASIDE.to_radians();
-        Gusts { strength: f64::from(self.strength()), speed: self.speed(), most, fields: std::array::from_fn(field) }
+        let gusty = if self.gusts.is_finite() { f64::from(self.gusts.clamp(0.0, 1.0)) } else { 1.0 };
+        let most = ASIDE.to_radians() * gusty;
+        Gusts { strength: f64::from(self.strength()), gusty, speed: self.speed(), most, fields: std::array::from_fn(field) }
     }
 }
 
@@ -181,6 +189,8 @@ pub fn grain() -> f32 {
 #[derive(Clone, Debug)]
 pub struct Gusts {
     strength: f64,
+    /// How much of the difference to the usual wind there is.
+    gusty: f64,
     speed: Vec3,
     /// Radians by which they turn aside at most.
     most: f64,
@@ -196,7 +206,8 @@ impl Gusts {
             let sum = a * felt[0] + b * felt[1] + c * felt[2];
             // Most of the land is calm, and a gust has an edge at which it begins.
             let step = smooth(((sum - 0.4) / 0.32).clamp(0.0, 1.0));
-            self.strength * (0.12 + 0.88 * step)
+            let usual = f64::from(USUAL);
+            self.strength * (usual + (0.12 + 0.88 * step - usual) * self.gusty)
         };
         let aside = libm::sin((3.2 * (far - 0.5) + 1.6 * (near - 0.5)).clamp(-1.0, 1.0) * self.most);
         let part = |share: f64, full: f64| (share * full).round() as u32;
@@ -339,6 +350,16 @@ mod tests {
         let speeds = [0.0, 0.5, 1.0, 3.0, f32::NAN].map(|strength| Wind { strength, direction: Vec2::Y, ..Default::default() }.speed());
         assert!(speeds[0] == Vec3::ZERO && speeds[1].x == 0.0 && speeds[2] == speeds[1] * 2.0 && speeds[3] == speeds[2]);
         assert_eq!(speeds[4], Vec3::ZERO);
+    }
+
+    #[test]
+    fn a_steady_wind_is_the_same_everywhere() {
+        for time in [0.0, 71.0] {
+            let gusts = Wind { gusts: 0.0, ..storm(time) }.gusts();
+            for place in [Vec3::ZERO, Vec3::new(131.0, 4.0, -57.0)] {
+                assert!(gusts.air_at(place).distance(storm(time).speed()) < 0.02, "{}", gusts.air_at(place));
+            }
+        }
     }
 
     /// Frames between two ticks, while the wind turns and gets stronger: nothing goes back or jumps.

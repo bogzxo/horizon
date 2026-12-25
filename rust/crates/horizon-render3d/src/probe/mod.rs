@@ -387,11 +387,16 @@ impl Probe {
             });
         }
         let pass = ctx.encoder.compute("reflections");
-        for (step, (group, size)) in near.steps.iter().enumerate().filter(|_| rays) {
-            kit.run(pass, if step == 0 { FIRST } else { NEXT }, group, *size);
+        // Each step of the two chains waits for the one before it in its own chain, and never for the other chain.
+        let depths = near.steps.iter().enumerate().filter(|_| rays);
+        let depths = depths.map(|(step, made)| (step, if step == 0 { FIRST } else { NEXT }, made));
+        let pictures = last.iter().flat_map(|last| &last.blurs).enumerate().map(|(step, made)| (step, BLUR, made));
+        let mut both: Vec<_> = depths.chain(pictures).collect();
+        if crate::trial::CHAINS_BY_TURNS.on() {
+            both.sort_by_key(|(step, ..)| *step);
         }
-        for (group, size) in last.iter().flat_map(|last| &last.blurs) {
-            kit.run(pass, BLUR, group, *size);
+        for (_, stage, (group, size)) in both {
+            kit.run(pass, stage, group, *size);
         }
         ctx.part("reflections: smaller pictures");
         if !turns::Turns::wanted(ctx) {

@@ -8,7 +8,7 @@ use crate::assets2d::props::read_text;
 use crate::assets2d::{ComponentType, PropertyKind, Registry};
 use crate::components2d::ParticleSpace;
 use crate::hidl::Value;
-use crate::nature::MadeOf;
+use crate::nature::{MadeOf, Water3D, WaterShape3D};
 use crate::physics3d::pose;
 
 macro_rules! fields {
@@ -151,6 +151,7 @@ pub fn register(registry: &mut Registry) {
         ))
         .register(environment())
         .register(probe())
+        .register(water())
         .register(fields!(component::<LightProbeVolume3D>("Rendering", "LightProbeVolume3D", "Lighting");
             vec3: size;
             float: spacing, blend;
@@ -186,6 +187,12 @@ fn nanite_mesh() -> ComponentType<NaniteMesh3D> {
     let mesh = texts!(mesh; Asset: asset = AssetPath::new);
     let mesh = choice!(mesh, wind: WindKind3D { "none" = None, "grass" = Grass, "bush" = Bush, "tree" = Tree });
     fields!(mesh; bool: cast_shadows, visible; float: lod_bias, sway; color: tint;)
+}
+
+fn water() -> ComponentType<Water3D> {
+    let water = component::<Water3D>("World", "Water3D", "World");
+    let water = choice!(water, shape: WaterShape3D { "box" = Box, "disc" = Disc });
+    fields!(water; vec3: size; float: waves, visibility, foam; color: color;)
 }
 
 fn attachment() -> ComponentType<BoneAttachment3D> {
@@ -322,11 +329,12 @@ fn environment() -> ComponentType<WorldEnvironment3D> {
     fields!(world;
         color: sky_color, ambient, fog_color;
         float: sky_intensity, ambient_intensity, gi_intensity, fog_density, fog_height, fog_falloff, fog_anisotropy,
-            exposure_ev100, exposure_bias, white_temperature, white_tint, bloom_intensity, bloom_threshold,
-            detail_error, detail_distance;
+            exposure_ev100, exposure_bias, white_temperature, white_tint, bloom_intensity, bloom_threshold;
         bool: bloom, antialiasing;
     )
-    .uint("triangle_budget", |c| c.triangle_budget, |c, v| c.triangle_budget = v)
+    .maybe_float("detail_error", 0.0, |c| c.detail_error, |c, v| c.detail_error = v)
+    .maybe_uint("triangle_budget", 0, |c| c.triangle_budget, |c, v| c.triangle_budget = v)
+    .maybe_float("detail_distance", 0.0, |c| c.detail_distance, |c, v| c.detail_distance = v)
 }
 
 fn probe() -> ComponentType<ReflectionProbe3D> {
@@ -346,8 +354,11 @@ fn rigid_body() -> ComponentType<RigidBody3D> {
     let body = choice!(component::<RigidBody3D>("Physics", "RigidBody3D", "Physics"), kind: BodyKind3D {
         "dynamic" = Dynamic, "kinematic" = Kinematic,
     });
+    let body = body
+        .maybe_float("mass", 0.0, |c| c.mass, |c, v| c.mass = v)
+        .maybe_float("friction", f32::NEG_INFINITY, |c| c.friction, |c, v| c.friction = v);
     fields!(body;
-        float: mass, friction, restitution, linear_damping, angular_damping, gravity_scale;
+        float: hollow, restitution, linear_damping, angular_damping, gravity_scale, wind;
         vec3: velocity, angular_velocity;
         bool: lock_rotation, continuous;
     )
@@ -392,7 +403,13 @@ fn footsteps() -> ComponentType<Footsteps3D> {
 
 fn step_sound() -> ComponentType<StepSound3D> {
     let sound = texts!(component::<StepSound3D>("Audio", "StepSound3D", "Audio"); Asset: audio = AssetPath::new);
-    sound.choice("ground", &MadeOf::NAMES, |c| c.ground as usize, |c, at| c.ground = MadeOf::ALL[at])
+    /// As for all others, but nothing works it out here.
+    static NAMES: [&str; MadeOf::NAMES.len()] = {
+        let mut names = MadeOf::NAMES;
+        names[0] = "any";
+        names
+    };
+    sound.choice("ground", &NAMES, |c| c.ground as usize, |c, at| c.ground = MadeOf::ALL[at])
 }
 
 fn audio_source() -> ComponentType<AudioSource3D> {

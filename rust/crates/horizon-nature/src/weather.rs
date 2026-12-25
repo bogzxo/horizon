@@ -2,6 +2,7 @@
 
 use std::any::TypeId;
 use std::cell::OnceCell;
+use std::collections::VecDeque;
 
 use glam::Vec3;
 use horizon_scene::{Component, Context, EntityId, World};
@@ -20,14 +21,14 @@ pub struct Weather {
     pub wind: f32,
     /// Where it blows to, in degrees around the y axis. 0 is along x, 90 along z.
     pub wind_direction: f32,
+    /// How much the wind comes and goes, from 0 for a steady one to 1.
+    pub gusts: f32,
     /// How much it rains, from 0 for not at all to 1 for a cloudburst.
     pub rain: f32,
     /// How much it snows, from 0 for not at all to 1.
     pub snow: f32,
     /// How much of the sky clouds cover, from 0 to 1. Under them everything dries more slowly.
     pub clouds: f32,
-    /// How thick the fog is that the weather adds to the one of the scene, from 0 for none to 1.
-    pub fog: f32,
     /// Degrees Celsius. Warm air dries faster, and snow melts above 0.
     pub temperature: f32,
     /// Seconds after which a soaked ground is dry again at 20 degrees, in the sun and without wind.
@@ -36,7 +37,7 @@ pub struct Weather {
 
 impl Default for Weather {
     fn default() -> Self {
-        Self { wind: 0.0, wind_direction: 0.0, rain: 0.0, snow: 0.0, clouds: 0.0, fog: 0.0, temperature: 15.0, dry_time: 180.0 }
+        Self { wind: 0.0, wind_direction: 0.0, gusts: 1.0, rain: 0.0, snow: 0.0, clouds: 0.0, temperature: 15.0, dry_time: 180.0 }
     }
 }
 
@@ -52,10 +53,10 @@ impl Weather {
         [
             share(self.wind),
             number(self.wind_direction, 0.0),
+            if self.gusts.is_finite() { self.gusts.clamp(0.0, 1.0) } else { 1.0 },
             share(self.rain),
             share(self.snow),
             share(self.clouds),
-            share(self.fog),
             number(self.temperature, 15.0).clamp(-90.0, 90.0),
         ]
     }
@@ -64,10 +65,10 @@ impl Weather {
         [
             &mut self.wind,
             &mut self.wind_direction,
+            &mut self.gusts,
             &mut self.rain,
             &mut self.snow,
             &mut self.clouds,
-            &mut self.fog,
             &mut self.temperature,
         ]
     }
@@ -98,10 +99,10 @@ impl Component for Weather {
 pub struct Change {
     pub wind: Option<f32>,
     pub wind_direction: Option<f32>,
+    pub gusts: Option<f32>,
     pub rain: Option<f32>,
     pub snow: Option<f32>,
     pub clouds: Option<f32>,
-    pub fog: Option<f32>,
     pub temperature: Option<f32>,
 }
 
@@ -117,12 +118,12 @@ impl std::fmt::Display for NoWeather {
 impl std::error::Error for NoWeather {}
 
 /// The weather of the scene goes over into another one within so many seconds. With none it is there at once. The component
-/// has the new values from now on.
-pub fn change(world: &mut World, to: &Change, seconds: f32) -> Result<(), NoWeather> {
+/// has the new values from now on. Gives the number of the change, for [`WeatherNow::state`].
+pub fn change(world: &mut World, to: &Change, seconds: f32) -> Result<u64, NoWeather> {
     let entity = find(world).ok_or(NoWeather)?;
     let Some(own) = world.get_mut::<Weather>(entity) else { return Err(NoWeather) };
     let before = own.clone();
-    let to = [to.wind, to.wind_direction, to.rain, to.snow, to.clouds, to.fog, to.temperature];
+    let to = [to.wind, to.wind_direction, to.gusts, to.rain, to.snow, to.clouds, to.temperature];
     for (field, to) in own.fields().into_iter().zip(to) {
         if let Some(to) = to {
             *field = to;
@@ -136,13 +137,26 @@ pub fn change(world: &mut World, to: &Change, seconds: f32) -> Result<(), NoWeat
     let length = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
     // The component may have had its turn in this tick already.
     now.wish = Some((entity, wish.clone()));
+    now.count += 1;
+    let by = now.count;
     for (at, goal) in wish.values().into_iter().enumerate().filter(|(at, _)| to[*at].is_some()) {
-        now.going[at] = (length > 0.0).then(|| Going { from: now.values[at], passed: 0.0, length });
+        now.take_over(at);
+        now.going[at] = (length > 0.0).then(|| Going { from: now.values[at], to: goal, passed: 0.0, length, by });
         if length == 0.0 {
             now.values[at] = goal;
         }
     }
-    Ok(())
+    Ok(by)
+}
+
+/// How far a [`change`] has come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeState {
+    UnderWay,
+    /// All its values are there.
+    Arrived,
+    /// Another change took one of its values before that, or somebody set the field.
+    TakenOver,
 }
 
 /// Who has the weather of the scene.
@@ -159,9 +173,15 @@ fn find(world: &World) -> Option<EntityId> {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 struct Going {
     from: f32,
+    to: f32,
     passed: f32,
     length: f32,
+    /// The number of its change.
+    by: u64,
 }
+
+/// So many changes that others took over are remembered. Whoever waits for one asks in every tick.
+const REMEMBERED: usize = 64;
 
 /// What everything outside sees of the weather.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -170,7 +190,6 @@ pub struct Outside {
     pub rain: f32,
     pub snow: f32,
     pub clouds: f32,
-    pub fog: f32,
     /// Degrees Celsius.
     pub temperature: f32,
     /// How wet what lies under the open sky is, from 0 for dry to 1 for soaked.
@@ -188,6 +207,10 @@ pub struct Outside {
 pub struct WeatherNow {
     values: [f32; VALUES],
     going: [Option<Going>; VALUES],
+    /// How many changes there were.
+    count: u64,
+    /// The last ones that didn't get to their end, the oldest first.
+    taken: VecDeque<u64>,
     wetness: f32,
     puddles: f32,
     snow_depth: f32,
@@ -217,8 +240,8 @@ impl WeatherNow {
     /// As it is after this weather has been there for long. An editor shows it, where no time passes.
     pub fn settled(weather: &Weather, seconds: f64) -> Self {
         let values = weather.values();
-        let [strength, direction, rain, snow, _, _, temperature] = values;
-        let wind = Wind::new(strength, direction, seconds);
+        let [strength, direction, gusts, rain, snow, _, temperature] = values;
+        let wind = Wind { gusts, ..Wind::new(strength, direction, seconds) };
         Self {
             values,
             // The first drops of a slider already show what it does.
@@ -243,12 +266,20 @@ impl WeatherNow {
     fn step(&mut self, dt: f32) {
         let wish = self.wish.take();
         self.owner = wish.as_ref().map(|(owner, _)| *owner);
+        if wish.is_none() {
+            // The weather was taken out of the scene, and its changes end with it.
+            (0..VALUES).for_each(|at| self.take_over(at));
+        }
         let wish = wish.map(|(_, weather)| weather).unwrap_or_default();
         self.winds[0] = self.winds[1];
         if !(dt > 0.0 && dt.is_finite()) {
             return;
         }
         for (at, goal) in wish.values().into_iter().enumerate() {
+            // Somebody set the field while it was on its way, and what is set is there at once.
+            if self.going[at].is_some_and(|going| going.to != goal) {
+                self.take_over(at);
+            }
             let Some(going) = &mut self.going[at] else {
                 self.values[at] = goal;
                 continue;
@@ -267,8 +298,9 @@ impl WeatherNow {
             }
             self.values[at] = going.from + way * part * part * (3.0 - 2.0 * part);
         }
-        let [strength, direction, rain, snow, clouds, _, temperature] = self.values;
-        self.winds[1] = Wind::new(strength, direction, self.winds[0].time + f64::from(dt)).after(&self.winds[0]);
+        let [strength, direction, gusts, rain, snow, clouds, temperature] = self.values;
+        let wind = Wind { gusts, ..Wind::new(strength, direction, self.winds[0].time + f64::from(dt)) };
+        self.winds[1] = wind.after(&self.winds[0]);
         self.gusts = OnceCell::new();
 
         // Twice as fast 15 degrees warmer, three times as fast in a gale, and four times as fast in the sun as under clouds.
@@ -281,10 +313,31 @@ impl WeatherNow {
         self.puddles = (self.puddles + rain * dt / FILLED + melts / 0.1 - dries / DEEPER).clamp(0.0, 1.0);
     }
 
+    /// Ends the way of a value before it is there, if it is on one.
+    fn take_over(&mut self, at: usize) {
+        let Some(going) = self.going[at].take() else { return };
+        if !self.taken.contains(&going.by) {
+            self.taken.push_back(going.by);
+            self.taken.drain(..self.taken.len().saturating_sub(REMEMBERED));
+        }
+    }
+
+    /// How far the [`change`] with this number has come. One of no time has arrived, and so has one that names no value.
+    /// A number that this weather doesn't know belongs to one that is gone, so nothing comes of it any more.
+    pub fn state(&self, change: u64) -> ChangeState {
+        if change > self.count || self.taken.contains(&change) {
+            ChangeState::TakenOver
+        } else if self.going.iter().flatten().any(|going| going.by == change) {
+            ChangeState::UnderWay
+        } else {
+            ChangeState::Arrived
+        }
+    }
+
     pub fn outside(&self) -> Outside {
-        let [_, _, rain, snow, clouds, fog, temperature] = self.values;
+        let [_, _, _, rain, snow, clouds, temperature] = self.values;
         let (wetness, puddles, snow_depth) = (self.wetness, self.puddles, self.snow_depth);
-        Outside { rain, snow, clouds, fog, temperature, wetness, puddles, snow_depth, seconds: self.winds[1].time }
+        Outside { rain, snow, clouds, temperature, wetness, puddles, snow_depth, seconds: self.winds[1].time }
     }
 
     /// From 0 to 1, as in [`Weather`].
@@ -364,6 +417,32 @@ mod tests {
         assert!((0.45..0.55).contains(&half.wetness) && half.puddles > 0.1, "{half:?}");
         go_on(&mut world, 95.0);
         assert_eq!(now(&world).outside().wetness, 0.0);
+    }
+
+    #[test]
+    fn a_change_says_how_it_ended() {
+        use ChangeState::*;
+        let (mut world, id) = sky(Weather::default());
+        let rain = Change { rain: Some(1.0), wind: Some(0.5), ..Default::default() };
+        let first = change(&mut world, &rain, 2.0).unwrap();
+        go_on(&mut world, 1.0);
+        assert_eq!(now(&world).state(first), UnderWay);
+        // Another value goes its own way beside it.
+        let clouds = change(&mut world, &Change { clouds: Some(1.0), ..Default::default() }, 0.0).unwrap();
+        assert_eq!((now(&world).state(first), now(&world).state(clouds)), (UnderWay, Arrived));
+        go_on(&mut world, 1.1);
+        assert_eq!(now(&world).state(first), Arrived);
+        // It was there already when this one took its values.
+        let second = change(&mut world, &Change { rain: Some(0.0), wind: Some(0.0), ..Default::default() }, 2.0).unwrap();
+        go_on(&mut world, 0.5);
+        let third = change(&mut world, &Change { rain: Some(0.7), ..Default::default() }, 2.0).unwrap();
+        assert_eq!([first, second, third].map(|one| now(&world).state(one)), [Arrived, TakenOver, UnderWay]);
+        go_on(&mut world, 1.6);
+        assert_eq!((now(&world).state(second), now(&world).wind()), (TakenOver, 0.0), "the rest of it goes on");
+        // A script sets the field.
+        world.get_mut::<Weather>(id).unwrap().rain = 0.2;
+        go_on(&mut world, DT);
+        assert_eq!((now(&world).state(third), now(&world).outside().rain), (TakenOver, 0.2));
     }
 
     #[test]

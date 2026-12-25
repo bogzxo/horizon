@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
-const SOURCES: [&str; 11] = [
+const SOURCES: [&str; 13] = [
     include_str!("../components3d.rs"),
     include_str!("grass.rs"),
     include_str!("ground.rs"),
@@ -16,6 +16,8 @@ const SOURCES: [&str; 11] = [
     include_str!("steps.rs"),
     include_str!("../../crates/horizon-physics3d/src/components.rs"),
     include_str!("../../crates/horizon-physics3d/src/joints.rs"),
+    include_str!("../../crates/horizon-nature/src/water.rs"),
+    include_str!("../../crates/horizon-nature/src/weather.rs"),
 ];
 
 /// By the component's name, then by the field's.

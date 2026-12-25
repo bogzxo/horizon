@@ -29,7 +29,11 @@ pub const WIND: &str = include_str!("wgsl/wind.wgsl");
 pub const MESH: &str = include_str!("wgsl/mesh.wgsl");
 pub const RASTER: &str = include_str!("wgsl/raster.wgsl");
 pub const RESOLVE: &str = include_str!("wgsl/resolve.wgsl");
+pub const MATERIALS: &str = include_str!("wgsl/materials.wgsl");
 pub const CLASSIFY: &str = include_str!("wgsl/classify.wgsl");
+/// Goes after `RESOLVE`.
+pub const MOVES: &str = include_str!("wgsl/moves.wgsl");
+pub const CLASSIFY_MOVES: &str = include_str!("wgsl/classify_moves.wgsl");
 pub const PROTOTYPE: &str = include_str!("wgsl/prototype.wgsl");
 pub const SHADE: &str = include_str!("wgsl/shade.wgsl");
 pub const DRIFT: &str = include_str!("wgsl/drift.wgsl");
@@ -55,6 +59,8 @@ pub const GI: &str = include_str!("wgsl/gi.wgsl");
 pub const GI_SCREEN: &str = include_str!("wgsl/gi_screen.wgsl");
 pub const PROBE: &str = include_str!("wgsl/probe.wgsl");
 pub const REFLECT: &str = include_str!("wgsl/reflect.wgsl");
+/// Goes after `LIGHTING`.
+pub const CLEAR: &str = include_str!("wgsl/clear.wgsl");
 pub const GLASS: &str = include_str!("wgsl/glass.wgsl");
 pub const FOG: &str = include_str!("wgsl/fog.wgsl");
 pub const FOG_LOOK: &str = include_str!("wgsl/fog_look.wgsl");

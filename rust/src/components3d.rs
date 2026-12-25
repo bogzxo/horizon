@@ -15,6 +15,7 @@ use crate::core::Color;
 use crate::graphics::Card;
 use crate::graphics::wgpu::{Backend, DeviceType};
 use crate::nature::MadeOf;
+pub use crate::nature::{Water3D, WaterShape3D};
 pub use crate::physics3d::{
     BlockCollider3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, Joint3D, JointKind3D, RigidBody3D,
     SpringArm3D,
@@ -681,15 +682,16 @@ pub struct WorldEnvironment3D {
     pub bloom_intensity: f32,
     /// In whites, after the exposure.
     pub bloom_threshold: f32,
-    /// How far, in pixels, the drawn meshes may be from the finest ones. 0 leaves it to the quality.
+    /// How far, in pixels, the drawn meshes may be from the finest ones. Without a number it is that of
+    /// the quality.
     #[serde(default)]
-    pub detail_error: f32,
-    /// The triangles to draw at most. 0 leaves it to the quality.
+    pub detail_error: Option<f32>,
+    /// The triangles to draw at most. Without a number they are those of the quality.
     #[serde(default)]
-    pub triangle_budget: u32,
-    /// Metres from which on meshes get coarser with the distance. 0 leaves it to the quality.
+    pub triangle_budget: Option<u32>,
+    /// Metres from which on meshes get coarser with the distance. Without a number they are those of the quality.
     #[serde(default)]
-    pub detail_distance: f32,
+    pub detail_distance: Option<f32>,
     /// How much of the graphics card the scene is meant to use. Other fields that say something about it go before it, and
     /// a script's `pipeline3d.set_preset` before all of them.
     #[serde(default)]
@@ -743,9 +745,9 @@ impl Default for WorldEnvironment3D {
             bloom: true,
             bloom_intensity: 0.3,
             bloom_threshold: 1.0,
-            detail_error: 0.0,
-            triangle_budget: 0,
-            detail_distance: 0.0,
+            detail_error: None,
+            triangle_budget: None,
+            detail_distance: None,
             quality: Quality3D::Auto,
             shadows: Quality3D::Auto,
             textures: Quality3D::Auto,

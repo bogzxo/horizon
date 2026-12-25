@@ -528,17 +528,20 @@ impl State {
         let (source, handle) = (asked.source(), old.and_then(|old| old.handle));
         let shape =
             if on { self.shape(&source, record.place.scale, record.kind, record.carried, shapes) } else { None };
-        let mut next = ColliderRecord { source, handle: None, built: None };
+        let mut next = ColliderRecord { source, handle: None, built: None, weight: 0.0, friction: USUAL_FRICTION };
         if let Some((shape, built)) = shape {
             next.built = built;
             if let Some(handle) = handle {
                 self.note_ground(handle, record.carried);
             }
             let own = if let Source::Collider(collider) = &next.source { collider.made_of } else { MadeOf::Auto };
-            let friction = match &record.rigid {
-                Some(rigid) => record.grip.of(rigid.friction),
-                None => kind_of(world, kinds, id, own).map_or(USUAL_FRICTION, |kind| kind.facts().friction),
-            };
+            let kind = kind_of(world, kinds, id, own);
+            next.friction = kind.map_or(USUAL_FRICTION, |kind| kind.facts().friction);
+            if record.kind == Kind::Dynamic {
+                // What nobody says the kind of is as light as wood, so that it floats and can be pushed.
+                next.weight = kind.unwrap_or(MadeOf::Wood).facts().density * volume(&shape);
+            }
+            let friction = record.friction_of(&next);
             next.handle = Some(self.put_collider(record, &next.source, handle, shape, friction));
         } else {
             self.remove_collider(id, handle, record.carried);
@@ -609,24 +612,30 @@ impl State {
         }
     }
 
-    /// Shares the mass out between the solid colliders of a dynamic body, and gives them its surface.
+    /// Gives the solid colliders of a dynamic body its mass, each an equal share or what it weighs, and all of them its surface.
     fn sync_mass(&mut self, record: &mut Record) {
         let (Kind::Dynamic | Kind::Kinematic, Some(rigid), Some(body)) = (record.kind, &record.rigid, record.body)
         else {
             return;
         };
         let dynamic = record.kind == Kind::Dynamic;
-        let handles = || record.colliders.iter().filter_map(|c| c.handle);
+        let handles = || record.colliders.iter().filter_map(|c| Some((c.handle?, c)));
         let solid = |state: &Self, h| state.sim.colliders.get(h).is_some_and(|c| !c.is_sensor());
-        let count = handles().filter(|h| solid(self, *h)).count();
-        let whole = rigid.mass.max(1e-3);
+        let count = handles().filter(|(h, _)| solid(self, *h)).count();
+        // Without a mass and without a shape nothing tells what it weighs.
+        let whole = rigid.mass.unwrap_or(1.0).max(1e-3);
+        let filled = 1.0 - rigid.hollow.clamp(0.0, 1.0);
         // Without a solid collider the mass is the body's own, so that it still falls and flies.
         let bare = if dynamic && count == 0 { whole } else { 0.0 };
         let share = if dynamic && count > 0 { whole / count as f32 } else { 0.0 };
-        let friction = record.grip.of(rigid.friction);
         let mut changed = record.bare != bare;
-        for handle in handles() {
-            let mass = if solid(self, handle) { share } else { 0.0 };
+        for (handle, own) in handles() {
+            let friction = record.friction_of(own);
+            let mass = match rigid.mass {
+                _ if !dynamic || !solid(self, handle) => 0.0,
+                Some(_) => share,
+                None => (own.weight * filled).max(1e-3),
+            };
             let Some(collider) = self.sim.colliders.get(handle) else {
                 continue;
             };
@@ -651,6 +660,12 @@ impl State {
             record.bare = bare;
         }
     }
+}
+
+/// Cubic metres. A mesh with holes in it has no inside, so half of the box around it counts.
+fn volume(shape: &SharedShape) -> f32 {
+    let volume = shape.mass_properties(1.0).mass();
+    if volume.is_finite() && volume > 0.0 { volume } else { shape.compute_local_aabb().volume() * 0.5 }
 }
 
 fn set(ids: &mut BTreeSet<EntityId>, id: EntityId, is_in: bool) {

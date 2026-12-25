@@ -169,6 +169,25 @@ fn sun_look(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_r
     return SunLook(normal, level, push, radius, can_be, middle > 0.0, dot(shading, direction) > -0.05);
 }
 
+/// Which answers a pixel can get after two reads, at its middle and at one place of the search. The 64 pixels of a tile look at all 64
+/// places of `SUN_TILE` once, so where all of them say the same nobody has to look any further.
+fn sun_first(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_radius: f32, place: vec2<f32>) -> u32 {
+    if !has_sun_shadow() { return SUN_OPEN; }
+    let normal = shadow_facing(shading, direction);
+    let level = sun_level(position);
+    let sharp = SHADOW_SHARP * shadow_views[level].texel_m;
+    let slope = sqrt(max(1.0 - cos_radius * cos_radius, 0.0)) / max(cos_radius, 0.1);
+    let search = max(slope * 50.0, sharp);
+    let push = sun_push(level, position, search);
+    let middle = sun_gap(level, position, normal, push);
+    let beside = sun_gap(sun_filter_level(level, search), position + shadow_spread(place, direction, normal) * search, normal, push);
+    if middle <= 0.0 && beside <= 0.0 { return SUN_OPEN; }
+    let axis = max(max(abs(direction.x), abs(direction.y)), abs(direction.z));
+    // The same as `dark` in `sun_look`.
+    let dark = middle > 0.0 && beside > 0.0 && slope * max(middle, beside) / axis <= 2.0 * sharp;
+    return select(SUN_OPEN | SUN_CLOSED, SUN_CLOSED, dark);
+}
+
 /// Whether places behind a wall give no light, `behind_walls` in trial.rs.
 const TRIAL_BEHIND_WALLS = 1u;
 /// Whether a place of the filter around a pixel, `away` from its `position`, lies behind another surface that is seen there. The

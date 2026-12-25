@@ -221,7 +221,12 @@ fn use_members(out: &mut String, on: &str, members: &[Member], shape: &str) {
         match member.kind {
             MemberKind::Event => {}
             MemberKind::Field => {
-                let _ = writeln!(out, "  if ({on}.{name} == null) missing = missing + \"{shape}.{name} \";");
+                // A type with a `?` may well say that there is nothing.
+                if member.ty.ends_with('?') {
+                    let _ = writeln!(out, "  {{ let hit = {on}.{name}; }}");
+                } else {
+                    let _ = writeln!(out, "  if ({on}.{name} == null) missing = missing + \"{shape}.{name} \";");
+                }
                 if member.writable {
                     let _ = writeln!(out, "  {{ let value = {on}.{name}; {on}.{name} = value; }}");
                 }
@@ -594,6 +599,7 @@ fn the_table_and_the_registry_have_the_same_components() {
             let fits = match (field.ty, kind) {
                 ("choice", PropertyKind::Choice(values)) => values == field.values,
                 ("float", PropertyKind::Float) | ("angle", PropertyKind::Angle) | ("int", PropertyKind::Int) | ("bool", PropertyKind::Bool) => true,
+                ("float?", PropertyKind::MaybeFloat) | ("int?", PropertyKind::MaybeInt) => true,
                 ("text", PropertyKind::Text) | ("asset", PropertyKind::Asset) | ("color", PropertyKind::Color) => true,
                 ("vec2", PropertyKind::Vec2) | ("vec3", PropertyKind::Vec3) | ("vec4", PropertyKind::Vec4) => true,
                 ("layers", PropertyKind::Array) => true,

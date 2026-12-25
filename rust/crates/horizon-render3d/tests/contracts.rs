@@ -254,7 +254,7 @@ fn check_bindings(pass: &PassDesc, module: &naga::Module, info: &naga::valid::Fu
 /// of the plan has the reasons.
 #[test]
 fn every_loop_of_our_own_shaders_is_known_to_end() {
-    const MAKERS: [&str; 13] = [
+    const MAKERS: [&str; 14] = [
         "cull/mod.rs",
         "gi/mod.rs",
         "glass/mod.rs",
@@ -268,8 +268,9 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "raster/software.rs",
         "shadow/passes.rs",
         "trial.rs",
+        "water/mod.rs",
     ];
-    const LOOPS: [&str; 98] = [
+    const LOOPS: [&str; 101] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -291,7 +292,8 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var index = local; index < triangles; index += 32u) {",
         // The renderer cuts the number of lights to `MAX_LIGHTS`, and there are 32 in a word.
         "for (var word = 0u; word < words; word++) {",
-        "for (var i = word * 32u; i < count; i++) {",
+        "for (var i = word * 32u; i < min(froxel.light_count, (word + 1u) * 32u); i++) {",
+        "for (var i = word; is_there && i < froxel.light_count; i += 32u) {",
         "for (var i = index; i < froxel.light_count; i += 64u) {",
         // Sixteen pixels for each of the 64 slots of a tile.
         "for (var half = 0u; half < SLOT_WORDS; half++) {",
@@ -351,6 +353,8 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         // The loop cuts the count to the length of the array itself.
         "for (var i = 0u; i < min(probe_volumes.count, 16u) && rest > 0.001; i++) {",
         "for (var i = 0u; i < min(reflection_boxes.count, 16u) && rest > 0.001; i++) {",
+        "for (var i = 0u; i < min(waters.count, MOST_WATERS); i++) {",
+        "for (var i = 0u; i < min(now.count, 32u); i++) {",
         "for (; count < min(textureNumLayers(glass_depth), 4u); count++) {",
         // Down from the count of the line above.
         "for (var i = count; i > 0u; i--) {",
@@ -419,10 +423,10 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
     found.sort();
     assert_eq!(found, MAKERS);
 
-    use horizon_render3d::{cull, gi, glass, light, material, particles, post, probe, raster, shadow};
+    use horizon_render3d::{cull, gi, glass, light, material, particles, post, probe, raster, shadow, water};
     let of_raster = [raster::mesh::PASSES, raster::vertex::PASSES, raster::software::PASSES, raster::merge::PASSES];
     // Those of the reflections that come after the first four fill the boxes, and they keep their counters.
-    let of_the_rest = [glass::PASSES, material::PASSES, particles::PASSES, post::PASSES, probe::PASSES.split_at(4).0, shadow::PASSES];
+    let of_the_rest = [glass::PASSES, material::PASSES, particles::PASSES, post::PASSES, probe::PASSES.split_at(4).0, shadow::PASSES, water::PASSES];
     let passes = [cull::PASSES, gi::PASSES, light::PASSES].into_iter().chain(of_raster).chain(of_the_rest);
     let mut seen = [false; LOOPS.len()];
     for pass in passes.flatten() {

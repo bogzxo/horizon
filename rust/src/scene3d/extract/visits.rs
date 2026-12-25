@@ -20,7 +20,7 @@ use crate::components3d::{
     ParticleEmitter3D,
     ReflectionProbe3D, SpotLight3D, WorldEnvironment3D,
 };
-use crate::nature::Weather;
+use crate::nature::{Water3D, Weather};
 use crate::scene::{EntityId, SeenChanges};
 
 /// What the children of an entity go by.
@@ -139,6 +139,7 @@ pub(super) fn is_listed(kind: TypeId) -> bool {
         || kind == TypeId::of::<AudioListener3D>()
         || kind == TypeId::of::<WorldEnvironment3D>()
         || kind == TypeId::of::<Weather>()
+        || kind == TypeId::of::<Water3D>()
 }
 
 #[test]

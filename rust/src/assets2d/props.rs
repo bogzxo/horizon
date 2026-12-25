@@ -14,6 +14,9 @@ pub enum PropertyKind {
     /// Written with its unit, as in `90deg`. The value of a property is in degrees.
     Angle,
     Int,
+    /// The two of them with `null` for a number that the engine works out itself.
+    MaybeFloat,
+    MaybeInt,
     Bool,
     Text,
     Vec2,

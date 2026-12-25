@@ -140,6 +140,10 @@ pub struct ComponentType<T: Component> {
     extra_same: Option<ExtraSame<T>>,
 }
 
+fn too_small(above: impl std::fmt::Display) -> String {
+    format!("the number has to be greater than {above}. Leave the field out or write null, and the engine works it out")
+}
+
 impl<T: Component> ComponentType<T> {
     fn apply_fields(
         &self,
@@ -425,6 +429,66 @@ impl<T: Component> ComponentType<T> {
             move |t, v| props::read_vec3(v).map(|x| set(t, x)),
         )
         .numbers(move |t, last| last.copy_from_slice(&again(t).to_array()))
+    }
+
+    /// A number that may be left out, and then the engine works it out. One that is there has to be greater than `above`.
+    pub fn maybe_float(
+        self,
+        name: &'static str,
+        above: f32,
+        get: impl Fn(&T) -> Option<f32> + 'static,
+        set: impl Fn(&mut T, Option<f32>) + 'static,
+    ) -> Self {
+        let get = Rc::new(get);
+        let read = get.clone();
+        self.property(
+            name,
+            PropertyKind::MaybeFloat,
+            move |t| get(t).map_or(Value::Null, props::number_value),
+            move |t, v| match (v, read(t)) {
+                (Value::Null, None) => true,
+                (Value::Number(n), Some(own)) => *n as f32 == own,
+                _ => false,
+            },
+            move |t, v| {
+                let number = if *v == Value::Null { None } else { Some(props::read_float(v)?) };
+                if number.is_some_and(|number| number <= above) {
+                    return Err(too_small(above));
+                }
+                set(t, number);
+                Ok(())
+            },
+        )
+    }
+
+    /// The same for a whole number.
+    pub fn maybe_uint(
+        self,
+        name: &'static str,
+        above: u32,
+        get: impl Fn(&T) -> Option<u32> + 'static,
+        set: impl Fn(&mut T, Option<u32>) + 'static,
+    ) -> Self {
+        let get = Rc::new(get);
+        let read = get.clone();
+        self.property(
+            name,
+            PropertyKind::MaybeInt,
+            move |t| get(t).map_or(Value::Null, |n| Value::Number(f64::from(n))),
+            move |t, v| match (v, read(t)) {
+                (Value::Null, None) => true,
+                (Value::Number(n), Some(own)) => *n == f64::from(own),
+                _ => false,
+            },
+            move |t, v| {
+                let number = if *v == Value::Null { None } else { Some(props::read_uint(v)?) };
+                if number.is_some_and(|number| number <= above) {
+                    return Err(too_small(above));
+                }
+                set(t, number);
+                Ok(())
+            },
+        )
     }
 
     pub fn uint(
