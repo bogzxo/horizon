@@ -58,12 +58,13 @@ struct SkyInputs {
     /// Of the [`LightShares`].
     sky: [f32; 3],
     sun: [f32; 3],
-    pad: f32,
+    /// How closed clouds have it, from 0 to 1.
+    closed: f32,
 }
 
 impl SkyInputs {
     /// The ground is at y = 0. Steps of 1% in height can't be seen, and a camera that walks keeps the tables.
-    fn new(environment: &GpuEnvironment, shares: &LightShares, camera_y: f32) -> Self {
+    fn new(environment: &GpuEnvironment, shares: &LightShares, closed: f32, camera_y: f32) -> Self {
         let height = (camera_y * 0.001).clamp(0.005, 99.0);
         let cos = environment.sun_cos_radius.clamp(0.0, 1.0);
         Self {
@@ -74,7 +75,8 @@ impl SkyInputs {
             sin_radius: (1.0 - cos * cos).sqrt(),
             sky: shares.sky.map(|share| share.max(0.0)),
             sun: shares.sun.map(|share| share.max(0.0)),
-            pad: 0.0,
+            // As coarse as the shares, so that a sky that hardly changes keeps its tables.
+            closed: (closed * 512.0).round() / 512.0,
         }
     }
 }
@@ -426,7 +428,7 @@ impl Atmosphere {
             tables.views[ctx.view_index] = Some(tables.view_groups(ctx));
         }
         let Some(view) = &tables.views[ctx.view_index] else { return };
-        let mut inputs = SkyInputs::new(&environment, &shares, ctx.view.camera.position.y);
+        let mut inputs = SkyInputs::new(&environment, &shares, ctx.closed(), ctx.view.camera.position.y);
         // The faces of a cube take the sky as the last view had it, or both would make it anew in every frame.
         if let Held::Atmosphere(held) = self.held
             && ctx.targets.capture

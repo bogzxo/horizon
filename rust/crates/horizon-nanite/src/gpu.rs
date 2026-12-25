@@ -34,6 +34,8 @@ pub struct GpuClouds {
     pub gain: f32, pub thin: f32,
     /// Metres above the ground, and cells in a metre.
     pub height: f32, pub per_metre: f32,
+    /// Where the wind brings them from, along x and z.
+    pub from_wind: [f32; 2], pub pad: [f32; 2],
 }
 /// The weather as everything in the picture sees it. All of it is 0 in a world without any.
 #[repr(C)] #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
@@ -184,7 +186,7 @@ pub struct HMeshPage {
 
 macro_rules! layout { ($($t:ty = $size:literal),* $(,)?) => { $(const _: () = assert!(size_of::<$t>() == $size);)* } }
 layout! {
-    GpuView = 12816, GpuWind = 6160, GpuWeather = 64, GpuClouds = 32, GpuInstance = 128, GpuMesh = 64, GpuClusterHeader = 96, GpuBvhChild = 48, GpuBvhNode = 384,
+    GpuView = 12832, GpuWind = 6160, GpuWeather = 64, GpuClouds = 48, GpuInstance = 128, GpuMesh = 64, GpuClusterHeader = 96, GpuBvhChild = 48, GpuBvhNode = 384,
     GpuWorkItem = 8, GpuVisibleCluster = 8, GpuCullParams = 16, GpuRasterParams = 16, GpuFrameArgs = 128,
     GpuMaterial = 128, GpuLight = 64, GpuFroxelView = 96, GpuShadowView = 96, GpuEnvironment = 96,
     HMeshHeader = 144, HMeshPage = 64,

@@ -11,8 +11,6 @@ const CLOUD_PUSH = 0.7;
 const CLOUD_LOWEST = 0.12;
 /// For each cell towards the wind, how much farther into the front.
 const CLOUD_FRONT = 0.186;
-/// Where the wind comes from, along x and z.
-const CLOUD_FROM = vec2<f32>(-0.9063, -0.4226);
 
 /// Two random numbers from 0 to 1 for a corner of the pattern, which repeats after 64 cells of its largest layer.
 fn cloud_corner(corner: vec2<i32>, layer: u32) -> vec2<f32> {
@@ -68,7 +66,7 @@ fn cloud_mass(place: vec2<f32>) -> f32 {
 fn cloud_cover(place: vec2<f32>) -> f32 {
     let cover = view.clouds.cover;
     let here = view.camera_pos.xz * view.clouds.per_metre - view.clouds.gone;
-    let against = dot(place - here, CLOUD_FROM) * CLOUD_FRONT;
+    let against = dot(place - here, view.clouds.from_wind) * CLOUD_FRONT;
     return clamp(cover + 1.8 * cover * (1.0 - cover) * tanh(clamp(against, -8.0, 8.0)), 0.0, 1.0);
 }
 fn cloud_edge(cover: f32) -> f32 { return mix(CLOUD_EDGE.x, CLOUD_EDGE.y, cover); }

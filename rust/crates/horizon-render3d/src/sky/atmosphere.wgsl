@@ -8,7 +8,7 @@ struct SkyInputs {                    // 64 bytes
     to_sun: vec3<f32>, altitude: f32,
     sun_color: vec3<f32>, intensity: f32,
     sin_radius: f32, sky_r: f32, sky_g: f32, sky_b: f32,   // the share of the sky's light that is left, by colour
-    sun_share: vec3<f32>, pad: f32,                        // the same of the sun's own light
+    sun_share: vec3<f32>, closed: f32,                     // the same of the sun's own light, and how closed clouds have the sky
 }
 fn sky_share() -> vec3<f32> { return vec3<f32>(inputs.sky_r, inputs.sky_g, inputs.sky_b); }
 @group(0) @binding(0) var<uniform> inputs: SkyInputs;
@@ -36,8 +36,7 @@ const HAZE_LOSS = vec3<f32>(0.0412, 0.0542, 0.0724);
 /// How closed clouds have the sky, from 0 to 1. The share of its light by colour is made for level ground. Taken of the horizon
 /// or of the ground below, which are warm, it would leave a pink haze.
 fn closed() -> f32 {
-    let sun = max(max(inputs.sun_share.r, inputs.sun_share.g), inputs.sun_share.b);
-    return clamp(1.0 - sun, 0.0, 1.0) * smoothstep(0.0, 0.06, inputs.to_sun.y);
+    return inputs.closed * smoothstep(0.0, 0.06, inputs.to_sun.y);
 }
 /// What a closed sky sends from everywhere on average. Water turns all colours alike, so it hardly has one. Level ground gets as much
 /// as from a clear sky, which is the root of the sun's height to within 8 %.

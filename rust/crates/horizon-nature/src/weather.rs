@@ -423,12 +423,13 @@ impl WeatherNow {
 
     /// The clouds of a frame, as [`in_frame`](Self::in_frame) has its wind.
     pub fn clouds(&self, part: f32) -> Clouds {
-        let [_, _, _, rain, snow, cover, ..] = self.values;
+        let [_, direction, _, rain, snow, cover, ..] = self.values;
+        let (sin, cos) = direction.to_radians().sin_cos();
         let part = f64::from(part.clamp(0.0, 1.0));
         let [from, to] = self.drifts;
         // The first drops come out of dark clouds already, and snow out of paler ones.
         let heavy = cover * (rain * 1.5).min(1.0).max(snow * 0.4);
-        Clouds { cover, heavy, gone: [0, 1].map(|axis| from[axis] + (to[axis] - from[axis]) * part) }
+        Clouds { cover, heavy, gone: [0, 1].map(|axis| from[axis] + (to[axis] - from[axis]) * part), from: [-cos, -sin] }
     }
 
     /// Metres a second of the air at a place in this tick, with the gust that is there.

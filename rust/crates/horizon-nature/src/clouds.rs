@@ -30,6 +30,9 @@ pub struct Clouds {
     pub heavy: f32,
     /// How far the wind has brought them, in metres along x and z.
     pub gone: [f64; 2],
+    /// Where the wind comes from, along x and z and of length 1. While clouds come or go there are more of them that way. All 0
+    /// spreads them evenly.
+    pub from: [f32; 2],
 }
 
 impl Clouds {
@@ -53,6 +56,11 @@ impl Clouds {
     pub fn gaps(&self) -> f32 {
         let part = ((self.cover - CLOSES) / (1.0 - CLOSES)).clamp(0.0, 1.0);
         1.0 - part * part * (3.0 - 2.0 * part)
+    }
+
+    /// How closed the sky is, from 0 to 1 where nothing of the sun arrives.
+    pub fn closed(&self) -> f32 {
+        1.0 - self.sun()
     }
 
     /// The share of the sun that arrives at a place on average, taken over shadows and gaps.

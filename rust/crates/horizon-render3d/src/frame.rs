@@ -206,6 +206,10 @@ impl FrameContext<'_> {
     pub fn shares(&self) -> &LightShares {
         if self.targets.environment.is_some() { &LightShares::ALL } else { &self.world.shares }
     }
+    /// How closed clouds have the sky, from 0 to 1. The light probes know of none.
+    pub fn closed(&self) -> f32 {
+        if self.targets.environment.is_some() { 0.0 } else { self.world.clouds.closed() }
+    }
     /// The surroundings as the shaders see them, with the light that is left of them.
     pub fn seen_environment(&self) -> GpuEnvironment {
         self.shares().on(self.environment())

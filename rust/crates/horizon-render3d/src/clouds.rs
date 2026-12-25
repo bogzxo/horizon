@@ -19,6 +19,8 @@ pub(crate) fn table(clouds: &Clouds) -> GpuClouds {
         thin: CLOUD_THIN,
         height: CLOUD_HEIGHT,
         per_metre: 1.0 / CLOUD,
+        from_wind: clouds.from,
+        pad: [0.0; 2],
     }
 }
 

@@ -9,9 +9,18 @@ use crate::render3d::nanite::gpu::{GpuEnvironment, SKY_ATMOSPHERE, SKY_COLOR, SK
 use crate::render3d::trial::{STORM_DARK, STORM_FOG};
 
 const LUMINANCE: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
-/// What a closed sky sends of each colour for what a clear one does, when the sun is high and when it is low. Water turns all
-/// colours alike, so the blue is gone, and in the evening there was less of it.
-const GREY: [Vec3; 2] = [Vec3::new(1.3, 1.0, 0.8), Vec3::new(1.1, 1.0, 0.95)];
+/// What light probes get of each colour from a closed sky for what they have from a clear one, by the height of the sun as its sine.
+/// Water turns all colours alike, so the light is a grey with a little blue. Most of a clear sky's light comes from above and is
+/// blue, a fifth comes from near the horizon and is warm. The sky itself and the haze have the same grey from atmosphere.wgsl.
+const GREY: [(f32, Vec3); 7] = [
+    (0.07, Vec3::new(0.73, 1.09, 1.16)),
+    (0.14, Vec3::new(0.86, 1.03, 1.04)),
+    (0.21, Vec3::new(0.94, 1.01, 0.96)),
+    (0.31, Vec3::new(1.02, 1.0, 0.89)),
+    (0.42, Vec3::new(1.07, 0.99, 0.84)),
+    (0.57, Vec3::new(1.12, 0.99, 0.8)),
+    (0.97, Vec3::new(1.18, 0.99, 0.75)),
+];
 /// The share of the sky's light that is left under the darkest clouds.
 const DARK: f32 = 0.3;
 /// Steps of the shares, so that a sky that hardly changes isn't worked out anew in every frame.
@@ -42,13 +51,18 @@ pub(super) fn shares(clouds: &Clouds, environment: &GpuEnvironment) -> LightShar
         let color = Vec3::new(f32::from(r), f32::from(g), f32::from(b)).max(Vec3::ONE);
         Vec3::ONE.lerp(color.dot(LUMINANCE) / color, 0.6)
     } else {
-        let high = (-environment.sun_direction[1] / 0.35).clamp(0.0, 1.0);
-        GREY[1].lerp(GREY[0], high)
+        grey_at(-environment.sun_direction[1])
     };
     let dark = 1.0 + (DARK - 1.0) * dense * clouds.heavy;
     let step = |share: f32| (share * STEPS).round() / STEPS;
     let sky = Vec3::ONE.lerp(grey, dense) * dark;
     LightShares { sun: [step(clouds.sun()); 3], sky: sky.to_array().map(step), lamps: 1.0 }
+}
+
+fn grey_at(height: f32) -> Vec3 {
+    let next = GREY.partition_point(|(sine, _)| *sine < height).clamp(1, GREY.len() - 1);
+    let [(low, from), (high, to)] = [GREY[next - 1], GREY[next]];
+    from.lerp(to, ((height - low) / (high - low)).clamp(0.0, 1.0))
 }
 
 /// How many stops darker the picture gets by them. The exposure would take a storm for a clear day otherwise.
