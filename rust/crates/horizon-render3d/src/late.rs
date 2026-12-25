@@ -35,11 +35,6 @@ impl<T> Late<T> {
         }
     }
 
-    /// What [`get`](Self::get) found, without asking for it again.
-    pub fn made(&self) -> Option<&T> {
-        self.made.as_ref()
-    }
-
     #[cfg(test)]
     pub fn is_made(&self) -> bool {
         self.made.is_some()
