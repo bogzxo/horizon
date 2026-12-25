@@ -621,6 +621,14 @@ fn what_stood_behind_a_thing_is_never_black() {
         bake(&rig, &mut stage);
         run(&rig, &mut stage, 60);
         let later = black(&stage, "long_gone");
+        // Once more as games run, where the pixels take turns. Dots may be there until each had its turn, and black ones never.
+        SHARE.set(SHARE.usual);
+        lift(&mut stage, 0.0);
+        bake(&rig, &mut stage);
+        lift(&mut stage, 40.0);
+        let (dotted, dots) = (black(&stage, "just_gone_by_turns"), hard(&stage));
+        run(&rig, &mut stage, 9);
+        let (turned, dots_left) = (black(&stage, "gone_by_turns"), hard(&stage));
         // Up and down for longer than the probes follow it.
         let mut most = 0;
         for frame in 0..320u32 {
@@ -631,8 +639,9 @@ fn what_stood_behind_a_thing_is_never_black() {
         }
         println!("{:6} {before} black pixels, {first} behind what went, {later} later, {most} behind what never rests", rig.name);
         println!("{:6} {hard_before} hard steps from pixel to pixel, {hard_first} behind what went", rig.name);
-        SHARE.set(SHARE.usual);
-        assert!(hard_first <= hard_before + 40, "{hard_before}, {hard_first}");
+        println!("{:6} by turns {dots} hard steps in the first frame and {dots_left} nine later, {dotted} and {turned} black pixels", rig.name);
+        assert!(hard_first <= hard_before + 40 && dots_left <= hard_before + 40, "{hard_before}, {hard_first}, {dots_left}");
+        assert!(dotted <= before + 5 && turned <= before + 5, "{before}, {dotted}, {turned}");
         assert!(first <= before + 5 && later <= before + 5 && most <= before + 40, "{before}, {first}, {later}, {most}");
     });
 }
