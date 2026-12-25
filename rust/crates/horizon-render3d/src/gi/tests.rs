@@ -702,6 +702,35 @@ fn light_that_jumps_waits_for_no_turn() {
     });
 }
 
+/// The same for a thing that goes while the probes around it are still being drawn after it came. They were in doubt already then and
+/// say nothing new, but the way that is open to the pixels beside the thing is another one.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn light_beside_a_thing_that_jumps_again_waits_for_no_turn() {
+    use crate::trial::SHARE;
+    Rig::each(module_path!(), "light_beside_a_thing_that_jumps_again_waits_for_no_turn", |rig| {
+        let [without, with] = [0.0, 1.0].map(|share| {
+            SHARE.set(share);
+            let (_, mut stage, slab) = room_with_a_slab(&rig);
+            let height = stage.world.instances[slab].world[1][3];
+            stage.settle(&rig);
+            bake(&rig, &mut stage);
+            lift(&rig, &mut stage, slab, height + 40.0);
+            run(&rig, &mut stage, 3);
+            lift(&rig, &mut stage, slab, height);
+            run(&rig, &mut stage, 12);
+            assert!(stage.passes.gi.probes_left() > 0, "the probes are done, so none of them is in doubt");
+            lift(&rig, &mut stage, slab, height + 40.0);
+            lux(&rig, &stage, &format!("jumps_again_{share}"))
+        });
+        SHARE.set(SHARE.usual);
+        let off = |(a, b): &(&Vec3, &Vec3)| (**a - **b).abs().dot(LUMA) > 0.1 * a.dot(LUMA);
+        let count = without.iter().zip(&with).filter(off).count();
+        println!("{:6} {count} of {} pixels have other light than without turns", rig.name, with.len());
+        assert!(count * 200 < with.len(), "{count} of {}", with.len());
+    });
+}
+
 /// The faces of the probes are drawn with the geometry heap that is there then. When it has grown since the last of them, nobody
 /// may keep the smaller one in memory. There is a pane, whose shape is drawn into the faces apart from the rest.
 #[test]

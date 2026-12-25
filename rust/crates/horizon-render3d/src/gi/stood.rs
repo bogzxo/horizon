@@ -21,6 +21,8 @@ const BALLS_OF_A_FILE: usize = 4096;
 const RESTLESS: u32 = 120;
 /// Frames that it stands still before they look at it again.
 const REST: u32 = 30;
+/// How often in a row a thing may go far in one frame until the light beside it takes its turns again.
+const FAR: u32 = 8;
 
 /// What is known of a mesh.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -117,9 +119,16 @@ struct Mover {
 pub struct Stood {
     things: Vec<Thing>,
     movers: BTreeMap<usize, Mover>,
+    /// Where something appeared or was gone from one frame to the next, see `jumped`.
+    jumped: Vec<Ball>,
 }
 
 impl Stood {
+    /// Where things are that went farther than their own radius in this frame, and where they were, and those that came or went.
+    pub fn jumped(&mut self) -> Vec<Ball> {
+        together(std::mem::take(&mut self.jumped), BALLS)
+    }
+
     pub fn len(&self) -> usize {
         self.things.len()
     }
@@ -226,6 +235,7 @@ impl Stood {
         let mut balls = vec![];
         // Those that are gone, and those that are new.
         balls.extend(self.things.drain(count.min(self.things.len())..).filter_map(|thing| thing.ball));
+        self.jumped.extend(&balls);
         balls.extend(self.movers.split_off(&count).into_values().filter_map(|mover| mover.told));
         self.movers.values_mut().for_each(|mover| mover.still += 1);
         self.things.resize(count, Thing { ball: None, look: 0 });
@@ -237,6 +247,13 @@ impl Stood {
             }
             let mover = self.movers.entry(at).or_insert(Mover { moved: 0, still: 0, told: before.ball });
             (mover.moved, mover.still) = (mover.moved + 1, 0);
+            let went_far = match (before.ball, now.ball) {
+                (Some(before), Some(now)) => before.center.distance(now.center) > before.radius.min(now.radius),
+                (before, now) => before.is_some() != now.is_some(),
+            };
+            if went_far && mover.moved <= FAR {
+                self.jumped.extend([before.ball, now.ball].into_iter().flatten());
+            }
             if mover.moved <= RESTLESS {
                 mover.told = now.ball;
                 balls.extend([before.ball, now.ball].into_iter().flatten());
@@ -439,6 +456,27 @@ mod tests {
         world.instances[1].world[0][3] = 40.0;
         world.moved = vec![1..2];
         assert_eq!((stood.changes(&world, &shapes, true), all(&world, &shapes).len()), (vec![], 2));
+    }
+
+    #[test]
+    fn what_goes_far_in_a_frame_is_told_apart_from_what_walks() {
+        let (mut world, shapes, mut stood) = stage();
+        world.moved = vec![1..2];
+        let mut go = |stood: &mut Stood, x: f32| {
+            world.instances[1] = thing(x);
+            stood.changes(&world, &shapes, true);
+            stood.jumped()
+        };
+        assert_eq!(go(&mut stood, 10.5), []);
+        assert_eq!(go(&mut stood, 14.0), [ball(10.5), ball(14.0)]);
+        assert_eq!(go(&mut stood, 14.0), []);
+        // One that does nothing else is left alone after a while.
+        let told = (0..100).filter(|turn| !go(&mut stood, 20.0 + 5.0 * (turn % 2) as f32).is_empty()).count();
+        assert_eq!(told as u32, FAR - 2);
+        world.instances.truncate(1);
+        world.moved.clear();
+        stood.changes(&world, &shapes, true);
+        assert_eq!(stood.jumped().len(), 2);
     }
 
     #[test]
