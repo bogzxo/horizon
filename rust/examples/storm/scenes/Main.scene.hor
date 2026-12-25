@@ -1,0 +1,28 @@
+scene 3d
+
+entity Sun {
+    rotation: (-48, 38, 0),
+    DirectionalLight3D light {},
+}
+
+entity Sky {
+    WorldEnvironment3D environment {},
+    // The storm sets all of it but these two and the volume.
+    Weather weather {
+        dry_time: 60,
+    },
+    Storm storm {},
+}
+
+entity Ground {
+    at: (0, -0.1, 0),
+    PrototypeBlock3D block {
+        size: (40, 0.2, 40),
+        material: "slate",
+    },
+}
+
+entity Camera {
+    at: (0, 1.7, 8),
+    Camera3D camera {},
+}
