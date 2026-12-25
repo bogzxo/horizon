@@ -1158,6 +1158,18 @@ impl Layer {
             sounds3d: Default::default(),
         }
     }
+
+    /// Lets the sounds of the scene go out over `seconds`. With `ends` it lets go of them, so they end by themselves when it is
+    /// gone. Without, it goes on until the picture has changed.
+    #[cfg(feature = "audio")]
+    fn fade_sounds_out(&mut self, seconds: f32, ends: bool) {
+        /// At once would click.
+        const LEAST: f32 = 0.05;
+        let seconds = seconds.max(LEAST);
+        horizon_audio::fade_sounds_out(&mut self.world, seconds, ends);
+        #[cfg(feature = "nanite")]
+        self.sounds3d.fade_out(seconds, ends);
+    }
 }
 #[derive(Default)]
 pub struct SceneManager {
@@ -1172,6 +1184,8 @@ pub struct SceneManager {
     preloaded: Option<Layer>,
     /// Whether the frame's transition is the engine's, so it is taken off again.
     transition_owned: bool,
+    /// Seconds over which the sounds of a scene go out that is let go of.
+    sounds_go: f32,
     pub commands: SceneCommands,
     pub paused: bool,
     single_step: bool,
@@ -1658,6 +1672,7 @@ impl GameEngine {
     }
     /// Lets go of all scenes, as at the end of the program. Only whoever ticks the engine himself calls it.
     pub fn finish_scenes(&mut self) {
+        self.scenes.sounds_go = 0.;
         while let Some(layer) = self.scenes.layers.pop() {
             self.retire(layer);
         }
@@ -1683,6 +1698,8 @@ impl GameEngine {
             self.scenes.persistent.insert(key, layer);
         } else {
             layer.scene.on_retired(&mut ctx);
+            #[cfg(feature = "audio")]
+            layer.fade_sounds_out(self.scenes.sounds_go, true);
         }
     }
     /// A layer for a scene, with the assets it loads kept in its world (C# `Scene.Assets`)
@@ -1937,9 +1954,23 @@ impl GameEngine {
         if self.scenes.fade.is_none()
             && let Some((change, transition)) = self.scenes.commands.pending.pop_front()
         {
+            self.scenes.sounds_go = transition.as_ref().map_or(0., |transition| transition.spec.out_time + transition.spec.in_time);
             match transition {
                 Some(transition) if !self.scenes.layers.is_empty() => {
                     let spec = transition.spec;
+                    // They begin to go with the picture, and are gone when the new one is there.
+                    #[cfg(feature = "audio")]
+                    if spec.out_time > 0. {
+                        let last = self.scenes.depth();
+                        let first = match &change {
+                            Change::Reset(_) => 0,
+                            Change::Replace(_) => last,
+                            _ => last + 1,
+                        };
+                        for layer in self.scenes.layers[first..].iter_mut().filter(|layer| !layer.scene.persistent()) {
+                            layer.fade_sounds_out(self.scenes.sounds_go, false);
+                        }
+                    }
                     self.scenes.fade = Some(Fade {
                         change: Some(change),
                         spec,
@@ -2606,6 +2637,72 @@ impl GameEngine {
 #[cfg(test)]
 mod transition_tests {
     use super::*;
+
+    /// The sounds of a scene go out while its picture goes, and take the time that the change takes.
+    #[cfg(feature = "audio")]
+    #[test]
+    fn sounds_go_with_the_picture_of_their_scene() {
+        use horizon_audio::{AudioMixer, AudioSource2D, SceneAudioSource2D, Sound};
+        const RATE: u32 = 48_000;
+        struct Loud(Arc<AudioMixer>);
+        impl Scene for Loud {
+            fn initialize(&mut self, ctx: &mut SceneContext<'_>) {
+                let sound = Sound::from_levels(&vec![0.5; RATE as usize * 9], RATE, "hum").unwrap();
+                let mut source = SceneAudioSource2D::new(AudioSource2D::new(Some(sound)), Some(self.0.clone()));
+                source.autoplay = true;
+                let owner = ctx.world.spawn("hum");
+                ctx.world.add(owner, source).unwrap();
+            }
+        }
+        struct Still;
+        impl Scene for Still {}
+        let begin = || {
+            let mixer = Arc::new(AudioMixer::new(RATE));
+            let mut engine = GameEngine::default();
+            engine.start(Loud(mixer.clone()));
+            engine.tick(0.01);
+            engine.tick(0.01);
+            (engine, mixer)
+        };
+        let heard = |mixer: &AudioMixer, seconds: f32| *mixer.render_frames((RATE as f32 * seconds) as usize).last().unwrap();
+
+        // The old picture turns into the new one: the sound begins to go when the scene does.
+        let (mut engine, mixer) = begin();
+        let full = heard(&mixer, 0.1);
+        assert!(full > 0.1, "{full}");
+        engine.scenes.commands.replace(Still, Some(SceneTransition::crossfade(0.2)));
+        engine.tick(0.01);
+        engine.tick(0.01);
+        let half = heard(&mixer, 0.1) / full;
+        assert!((half - 0.5).abs() < 0.05, "{half}");
+        heard(&mixer, 0.15);
+        assert_eq!(mixer.playing(), 0);
+
+        // Through black: it goes from the start, and the change of the scenes in the middle is not heard.
+        let (mut engine, mixer) = begin();
+        let full = heard(&mixer, 0.1);
+        engine.scenes.commands.replace(Still, Some(SceneTransition::fade(1.0)));
+        engine.tick(0.01);
+        let half = heard(&mixer, 0.5) / full;
+        assert!((half - 0.5).abs() < 0.05, "{half}");
+        for _ in 0..40 {
+            engine.tick(1.0 / 60.0);
+        }
+        let quarter = heard(&mixer, 0.25) / full;
+        assert!((quarter - 0.25).abs() < 0.05, "{quarter}");
+        heard(&mixer, 0.3);
+        assert_eq!(mixer.playing(), 0);
+
+        // At once is not so fast that it clicks.
+        let (mut engine, mixer) = begin();
+        heard(&mixer, 0.1);
+        engine.scenes.commands.replace(Still, None);
+        engine.tick(0.01);
+        assert!(heard(&mixer, 0.01) > 0.0);
+        heard(&mixer, 0.05);
+        assert_eq!(mixer.playing(), 0);
+    }
+
     #[test]
     fn an_interface_size_multiplies_the_display_scale() {
         use winit::{dpi::PhysicalPosition, event::DeviceId, event::WindowEvent};
