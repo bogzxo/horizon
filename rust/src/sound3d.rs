@@ -501,6 +501,11 @@ mod play {
             known
         }
 
+        /// The sounds that are decoded now.
+        pub fn decoded(&self) -> impl Iterator<Item = &Sound> {
+            self.clips.values().filter_map(|clip| clip.get()?.as_ref())
+        }
+
         /// Makes sure that a source is known, and that its clip is on its way.
         fn meet(&mut self, world: &World, id: ComponentId, mixer: &AudioMixer) {
             let Some(from) = world.component::<AudioSource3D>(id) else { return };

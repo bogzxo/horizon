@@ -1249,6 +1249,9 @@ pub struct GameEngine {
     pub time_scale: f32,
     pub total_time: f64,
     pub runtime: f64,
+    /// When the log heard last what the decoded sounds take, and how many bytes that were.
+    #[cfg(all(feature = "assets", feature = "audio"))]
+    sounds_told: (f64, usize),
     viewport: Rect,
     /// Physical pixels for one unit of the viewport: the display's scale times
     /// `interface_scale`.
@@ -1339,6 +1342,8 @@ impl GameEngine {
             time_scale: 1.,
             total_time: 0.,
             runtime: 0.,
+            #[cfg(all(feature = "assets", feature = "audio"))]
+            sounds_told: (0., 0),
             viewport: Rect::new(0., 0., w as f32, h as f32),
             scale_factor: 1.,
             interface_scale: 1.,
@@ -2060,6 +2065,30 @@ impl GameEngine {
             self.scenes.commands.request_frames(1);
         }
     }
+    /// With `HORIZON_LOG_MEMORY` the log says what the decoded sounds take, whenever that is another number. A minute is 10 to
+    /// 12 MB, however small its file is.
+    #[cfg(all(feature = "assets", feature = "audio"))]
+    fn tell_sounds(&mut self) {
+        static WANTED: std::sync::LazyLock<bool> =
+            std::sync::LazyLock::new(|| std::env::var("HORIZON_LOG_MEMORY").is_ok_and(|value| !value.is_empty() && value != "0"));
+        if !*WANTED || self.runtime < self.sounds_told.0 + 1.0 {
+            return;
+        }
+        let of_2d = self.resources.get::<crate::assets2d::Assets2D>().map(|assets| assets.decoded_sounds()).unwrap_or_default();
+        let sounds = of_2d.iter().map(|sound| &**sound);
+        #[cfg(feature = "nanite")]
+        let sounds = sounds.chain(self.scenes.layers.iter().chain(self.scenes.persistent.values()).flat_map(|layer| layer.sounds3d.decoded()));
+        let mut sizes: Vec<(usize, &str)> = sounds.map(|sound| (size_of_val(sound.samples()), sound.name())).collect();
+        sizes.sort_unstable_by(|a, b| b.cmp(a));
+        let all: usize = sizes.iter().map(|(bytes, _)| bytes).sum();
+        let is_other = all != self.sounds_told.1;
+        self.sounds_told = (self.runtime, all);
+        if let Some((most, name)) = sizes.first().filter(|_| is_other) {
+            let mb = |bytes: usize| bytes as f64 / 1e6;
+            crate::core::log_info!("[Memory] {} decoded sounds take {:.1} MB, the largest is {name} with {:.1} MB.", sizes.len(), mb(all), mb(*most));
+        }
+    }
+
     /// Timers, coroutines and tweens ride on the simulation clock: they stand still
     /// while paused and follow the time scale.
     #[cfg(feature = "effects")]
@@ -2139,6 +2168,8 @@ impl GameEngine {
             self.scenes.paused = paused;
         }
         crate::sound::sync_scene_audio(self);
+        #[cfg(all(feature = "assets", feature = "audio"))]
+        self.tell_sounds();
         let single = std::mem::take(&mut self.scenes.single_step);
         #[cfg(feature = "nanite")]
         let waits = !single && self.waits_for_3d(elapsed);

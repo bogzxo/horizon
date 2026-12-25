@@ -273,6 +273,11 @@ impl<T> AssetCache<T> {
         self.map().is_empty()
     }
 
+    /// All that is in it now, in no order.
+    pub fn values(&self) -> Vec<Arc<T>> {
+        self.map().values().map(|entry| Arc::clone(&entry.value)).collect()
+    }
+
     /// Inserts or replaces an asset. With no scope given, the scope entered on this thread owns
     /// it, and with none entered the asset is pinned until removed by hand.
     pub fn insert(
