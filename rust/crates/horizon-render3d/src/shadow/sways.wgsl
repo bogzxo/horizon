@@ -100,7 +100,7 @@ fn leaning(at: u32, vertex: u32) -> Leaning {
     let step = bitcast<f32>(geometry_heap[data + 3u]) * instances[instance].max_scale;
     let full = step * f32(1u << ((headers[item.cluster].layout_bits >> SWAY_SHIFT) & 31u)) * select(1024.0 / clip.w, 256.0, sun) / 127.0;
     let phase = instances[instance].flags >> INSTANCE_PHASE_SHIFT;
-    // As `gust_at` of wind.wgsl counts, in eighths of a cell.
+    // As `gust_at` of gusts.wgsl counts, in eighths of a cell.
     let foot = vec2<f32>(instances[instance].world[0].w, instances[instance].world[2].w);
     let eighths = vec2<u32>(vec2<i32>(floor(foot * shadows.gust_cells * 0.125))) & vec2<u32>(255u);
     let stands = eighths.x | (eighths.y << 8u) | select(0u, 1u << 16u, (instances[instance].flags & INSTANCE_SLOW) != 0u);

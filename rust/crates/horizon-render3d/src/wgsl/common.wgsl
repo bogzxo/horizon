@@ -1,5 +1,5 @@
 // nanite_common.wgsl: prepended to every module below. Mirrors horizon-nanite/src/gpu.rs field for field.
-struct GpuWind {                      // 6160 bytes, see wind.wgsl
+struct GpuWind {                      // 6160 bytes, see gusts.wgsl
     about: vec4<f32>, phases: array<vec4<i32>, 128>, gusts: array<vec4<u32>, 256>,
 }
 struct GpuView {                      // 12704 bytes, uniform

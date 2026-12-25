@@ -33,7 +33,7 @@ use crate::material::textures::map_bindings;
 use crate::pass::*;
 use crate::inputs::Input;
 use crate::resources::*;
-use crate::shaders::{COMMON, FOG_LOOK, GEOMETRY, GI, RESOLVE, SHADOW, TYPES, VOLUMES, WIND};
+use crate::shaders::{COMMON, FOG_LOOK, GEOMETRY, GI, GUSTS, RESOLVE, SHADOW, TYPES, VOLUMES, WIND};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::{GpuSkyLight, SKY_LIGHT, bind, filtering, texture_smooth};
 use crate::trial::{self, our_module};
@@ -294,7 +294,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &["fs_particles"],
         kind: PassKind::Draw,
         max_storage: 2,
-        shader: &[COMMON, TYPES, GEOMETRY, WIND, RESOLVE, SHARED, include_str!("draw.wgsl")],
+        shader: &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, SHARED, include_str!("draw.wgsl")],
         groups: &[
             &[
                 uniform::<GpuView>(0, VF),

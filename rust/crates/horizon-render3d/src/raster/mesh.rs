@@ -7,13 +7,13 @@ use crate::pass::*;
 use crate::raster::geometry_bindings;
 use crate::raster::hardware::{MASKED_MAPS, MASKED_MATERIALS, depth_state};
 use crate::resources::{Gpu, VISIBILITY_FORMAT};
-use crate::shaders::{COMMON, DETAIL, ENABLE_MESH_SHADER, GEOMETRY, MESH, RASTER, RESOLVE, TYPES, WIND};
+use crate::shaders::{COMMON, DETAIL, ENABLE_MESH_SHADER, GEOMETRY, GUSTS, MESH, RASTER, RESOLVE, TYPES, WIND};
 
 const T: ShaderStages = ShaderStages::TASK;
 const M: ShaderStages = ShaderStages::MESH;
 
 const VIEW: &[BindGroupLayoutEntry] = &[uniform::<GpuView>(0, M), uniform_offset::<GpuRasterParams>(1, T.union(M))];
-const SHADER: &[&str] = &[ENABLE_MESH_SHADER, COMMON, TYPES, GEOMETRY, WIND, DETAIL, RASTER, RESOLVE, MESH];
+const SHADER: &[&str] = &[ENABLE_MESH_SHADER, COMMON, TYPES, GEOMETRY, GUSTS, WIND, DETAIL, RASTER, RESOLVE, MESH];
 
 /// By bin.
 pub const PASSES: &[PassDesc] = &[

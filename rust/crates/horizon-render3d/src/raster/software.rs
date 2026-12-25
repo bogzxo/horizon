@@ -12,7 +12,7 @@ use crate::frame::{FrameContext, Occlusion};
 use crate::pass::*;
 use crate::raster::geometry_bindings;
 use crate::resources::{Gpu, uniform_buffer};
-use crate::shaders::{BRICK, COMMON, DETAIL, GEOMETRY, SOFTWARE, SOFTWARE32, SOFTWARE64, SOFTWARE64_TEXTURE, WIND};
+use crate::shaders::{BRICK, COMMON, DETAIL, GEOMETRY, GUSTS, SOFTWARE, SOFTWARE32, SOFTWARE64, SOFTWARE64_TEXTURE, WIND};
 use crate::{Caps3D, HardwareRaster, Settings3D, SoftwareRaster};
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -31,17 +31,17 @@ const fn variant(
 
 /// S64, S64T and S32, in this order.
 pub const PASSES: &[PassDesc] = &[
-    variant(&[], &[COMMON, GEOMETRY, WIND, SOFTWARE, DETAIL, BRICK, SOFTWARE64], &[VIEW, &geometry_bindings(C, C), &[storage_mut(0, C)]]),
+    variant(&[], &[COMMON, GEOMETRY, GUSTS, WIND, SOFTWARE, DETAIL, BRICK, SOFTWARE64], &[VIEW, &geometry_bindings(C, C), &[storage_mut(0, C)]]),
     variant(
         &["cs_forget"],
-        &[COMMON, GEOMETRY, WIND, SOFTWARE, DETAIL, BRICK, SOFTWARE64_TEXTURE],
+        &[COMMON, GEOMETRY, GUSTS, WIND, SOFTWARE, DETAIL, BRICK, SOFTWARE64_TEXTURE],
         &[
             VIEW,
             &geometry_bindings(C, C),
             &[storage_texture(0, C, StorageTextureAccess::Atomic, TextureFormat::R64Uint)],
         ],
     ),
-    variant(&[], &[COMMON, GEOMETRY, WIND, SOFTWARE, DETAIL, BRICK, SOFTWARE32], &[VIEW, &geometry_bindings(C, C), &[storage_mut(0, C)]]),
+    variant(&[], &[COMMON, GEOMETRY, GUSTS, WIND, SOFTWARE, DETAIL, BRICK, SOFTWARE32], &[VIEW, &geometry_bindings(C, C), &[storage_mut(0, C)]]),
 ];
 
 /// Bytes a pixel takes, whichever way it is kept.

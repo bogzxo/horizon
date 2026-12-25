@@ -151,7 +151,7 @@ fn everything_first(scene: &mut Scene) {
 
 /// Runs a compute shader that is joined to `resolve.wgsl`. Its output is `out` at group 0, binding 7.
 fn run_probe(rig: &Rig, code: &str, entry: &str, groups: &dyn Fn(&wgpu::ComputePipeline, &mut wgpu::ComputePass<'_>, &wgpu::Buffer), dispatch: [u32; 2], bytes: u64) -> Vec<f32> {
-    let source = crate::shaders::compose(&[COMMON, TYPES, GEOMETRY, crate::shaders::WIND, RESOLVE, code]);
+    let source = crate::shaders::compose(&[COMMON, TYPES, GEOMETRY, crate::shaders::GUSTS, crate::shaders::WIND, RESOLVE, code]);
     let device = &rig.gpu.device;
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some(entry),

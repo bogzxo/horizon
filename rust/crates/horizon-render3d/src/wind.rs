@@ -314,7 +314,7 @@ pub mod tests {
         made
     }
 
-    /// What `gust_at` of `wind.wgsl` gives.
+    /// What `gust_at` of `gusts.wgsl` gives.
     pub fn gust(place: [f32; 2], slow: bool, table: &GpuWind) -> [i32; 2] {
         let cell = |x: i32, y: i32| {
             let number = ((y & 31) * 32 + (x & 31)) as usize;

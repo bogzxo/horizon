@@ -1,31 +1,12 @@
 // wind.wgsl: plants that sway. A vertex moves by whole steps of its mesh's own grid, before it is decoded, and all of
 // it is whole numbers. So every rasteriser on every card gets the same bits, and no seam opens between two of them.
 //
-// Gusts travel over the land as a map of cells that wind.rs makes anew in each frame. A plant asks for the one at its foot,
-// so all of it goes the same way, and leans, swings and flutters by the phases it has of its own.
+// A plant asks for the gust at its foot, see gusts.wgsl, so all of it goes the same way, and leans, swings and flutters by the
+// phases it has of its own.
 /// Whether the vertices of a cluster move in this frame, or did in the last one.
 fn sways(cluster: u32, instance: u32) -> bool {
     return !PLAIN_ONLY && max(view.detail.z, view.detail.w) > 0.0 && (instances[instance].flags & INSTANCE_SWAYS) != 0u
         && (headers[cluster].layout_bits & CLUSTER_SWAYS) != 0u;
-}
-
-/// A cell of the gusts: how strong, 2047 for a storm, and the sine of how far it turns aside, 1023 for 1.
-fn gust_in(cell: vec2<i32>, slow: bool, before: bool) -> vec2<i32> {
-    let at = vec2<u32>(cell & vec2<i32>(31));
-    let number = at.y * 32u + at.x;
-    var word = 0u;
-    if before { word = view.wind_before.gusts[number >> 2u][number & 3u]; } else { word = view.wind.gusts[number >> 2u][number & 3u]; }
-    return vec2<i32>(i32(select(word & 2047u, (word >> 22u) * 2u, slow)), i32((word >> 11u) & 2047u) - 1023);
-}
-/// The gust at a place on the ground, in whole numbers. Of a large plant a whole cell is enough, small ones would show it.
-fn gust_at(place: vec2<f32>, slow: bool, before: bool) -> vec2<i32> {
-    let at = vec2<i32>(floor(place * view.wind.about.x));
-    if slow { return gust_in((at + 32) >> vec2<u32>(6u), true, before); }
-    let cell = at >> vec2<u32>(6u);
-    let f = at & vec2<i32>(63);
-    let low = gust_in(cell, false, before) * (64 - f.x) + gust_in(cell + vec2<i32>(1, 0), false, before) * f.x;
-    let high = gust_in(cell + vec2<i32>(0, 1), false, before) * (64 - f.x) + gust_in(cell + vec2<i32>(1, 1), false, before) * f.x;
-    return (low * (64 - f.y) + high * f.y) >> vec2<u32>(12u);
 }
 
 /// What the wind does to a plant with a phase, 2047 for the most: its stem, its branches and its leaves.
@@ -38,16 +19,6 @@ fn wind_at(phase: u32, gust: i32, slow: bool, before: bool) -> vec3<i32> {
     // In a breeze it sways a little and slowly, and the stronger the gust the more it has of the quick swaying of a storm.
     return vec3<i32>(low.x * gust, high.x * (2047 - gust) + low.y * gust, high.y * (2047 - gust) + low.z * gust) >> vec3<u32>(11u);
 }
-/// Cosine and sine of the way of the wind as something with this turn sees it, 1023 for 1.
-fn way_at(turn: u32, aside: i32, before: bool) -> vec2<i32> {
-    var word = 0;
-    if before { word = view.wind_before.phases[turn & 63u].w; } else { word = view.wind.phases[turn & 63u].w; }
-    let way = vec2<i32>((word << 16u) >> 16u, word >> 16u);
-    let square = (aside * aside) >> 10u;
-    let ahead = 1023 - (square >> 1u) - ((square * square) >> 13u);
-    return vec2<i32>(way.x * ahead - way.y * aside, way.x * aside + way.y * ahead) >> vec2<u32>(10u);
-}
-
 /// The gust at the foot of a plant.
 fn gust_of(instance: u32, before: bool) -> vec2<i32> {
     let foot = vec2<f32>(instances[instance].world[0].w, instances[instance].world[2].w);
