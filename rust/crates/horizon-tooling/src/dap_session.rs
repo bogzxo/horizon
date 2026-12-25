@@ -999,6 +999,7 @@ impl DebugClient {
     ) {
         let kind = options.kind.clone();
         let args = options.arguments.clone();
+        let in_terminal = self.native.routes("runInTerminal");
         let mut launch = if kind == CORECLR || kind == PYTHON {
             json!({
                 "name": "Horizon", "type": kind, "request": "launch",
@@ -1029,19 +1030,22 @@ impl DebugClient {
                 object.insert("module".into(), json!(module));
             }
             object.insert("stopOnEntry".into(), json!(false));
-            object.insert("redirectOutput".into(), json!(true));
+            // In a terminal it is seen as it is written, and there a program can also ask for something.
+            object.insert("redirectOutput".into(), json!(!in_terminal));
             if let Some(interpreter) = &options.interpreter {
                 object.insert("python".into(), json!([interpreter]));
             }
         }
         if kind == CODELLDB {
-            // What the program writes comes out of the pipes of the debugger. In the console an expression is
-            // meant, a command of LLDB begins with "/cmd".
-            launch["console"] = json!("internalConsole");
+            // In the console an expression is meant, a command of LLDB begins with "/cmd".
             launch["_adapterSettings"] = json!({ "consoleMode": "evaluate" });
             if options.rust {
                 launch["sourceLanguages"] = json!(["rust"]);
             }
+        }
+        if kind == CODELLDB || kind == PYTHON {
+            // Without a terminal what the program writes comes out of the pipes of the debugger.
+            launch["console"] = json!(if in_terminal { "integratedTerminal" } else { "internalConsole" });
         }
         // The others take variables as an object, lldb-dap as NAME=value lines
         if !options.environment.is_empty() {

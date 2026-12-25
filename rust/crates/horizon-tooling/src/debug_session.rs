@@ -66,7 +66,10 @@ impl Awaited {
             let until = Instant::now() + CONNECTS_WITHIN;
             let stream = loop {
                 match listener.accept() {
-                    Ok((stream, _)) => break stream.set_nonblocking(false).map(|()| stream),
+                    Ok((stream, _)) => {
+                        // A message is written in two parts, and the second must not wait until the first is confirmed.
+                        break stream.set_nonblocking(false).and_then(|()| stream.set_nodelay(true)).map(|()| stream);
+                    }
                     Err(error)
                         if error.kind() == io::ErrorKind::WouldBlock
                             && Instant::now() < until

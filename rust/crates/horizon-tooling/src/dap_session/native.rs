@@ -138,6 +138,7 @@ pub struct RunInTerminal {
     /// `integrated` or `external`.
     pub kind: String,
     pub title: Option<String>,
+    /// Empty when the adapter leaves it to the host.
     pub working_directory: String,
     pub arguments: Vec<String>,
     /// The variables to set, a `None` to remove one.
@@ -160,10 +161,10 @@ impl DebugReverseRequest {
             return Err("That is not a runInTerminal request.".to_owned());
         }
         let text = |key: &str| self.arguments.get(key).and_then(Value::as_str);
-        let working_directory = text("cwd")
-            .filter(|cwd| !cwd.is_empty() && !cwd.contains('\0'))
-            .ok_or("The request has no working directory.")?
-            .to_owned();
+        let working_directory = text("cwd").unwrap_or_default().to_owned();
+        if working_directory.contains('\0') {
+            return Err("The working directory is not a path.".to_owned());
+        }
         let arguments = self
             .arguments
             .get("args")
