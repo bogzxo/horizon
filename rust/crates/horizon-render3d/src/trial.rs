@@ -468,9 +468,31 @@ pub static PARTICLE_PAST: Switch = Switch::new(
     "TRIAL_PARTICLE_PAST",
 );
 
+pub static KEEP_UPLOADS: Switch = Switch::new(
+    "keep_uploads",
+    "On DirectX 12, so many MiB of main memory stay there for what goes to the card. 0 makes and destroys that memory whenever something loads",
+    [0.0, 64.0, 16.0],
+    0.0,
+    "",
+);
+pub static DRAW_FIRST: Switch = Switch::new(
+    "draw_first",
+    "On Windows, 1 lets the thread that draws come a little before other ordinary threads, 2 a little more. Sound stays before it",
+    [0.0, 2.0, 1.0],
+    0.0,
+    "",
+);
+pub static EVEN_PICTURE: Switch = Switch::new(
+    "even_picture",
+    "1 draws what lies between two steps of the physics for a clock that goes in whole refreshes of the display. The steps stay as they are",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
+
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 64] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &FILTER_PLACES, &BEHIND_WALLS, &LEFT_ROOM, &SUN_ONCE, &UNIFORM_VIEWS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &WIND_STRENGTH,
-    &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &WALK_FRAMES, &SHARP_PAST, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST];
+pub static ALL: [&Switch; 67] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &FILTER_PLACES, &BEHIND_WALLS, &LEFT_ROOM, &SUN_ONCE, &UNIFORM_VIEWS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &WIND_STRENGTH,
+    &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &WALK_FRAMES, &SHARP_PAST, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &DRAW_FIRST, &EVEN_PICTURE];
 
 /// Goes up with each change after which shaders have to be compiled again.
 static SHADERS: AtomicU32 = AtomicU32::new(0);

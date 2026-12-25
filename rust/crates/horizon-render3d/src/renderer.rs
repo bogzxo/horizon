@@ -113,6 +113,7 @@ impl Render3D {
     /// Takes in what is tried in this run, before anything is made of it.
     fn try_out(&mut self) {
         crate::trial::look();
+        horizon_graphics::made::keep_uploads(crate::trial::KEEP_UPLOADS.get() as u32);
         let now = crate::trial::shaders();
         if std::mem::replace(&mut self.trial, now) != now
             && let Some(passes) = self.scene.as_mut().map(|(_, passes)| passes).or(self.begun.as_mut())
@@ -169,6 +170,7 @@ impl Render3D {
     pub fn prepare(&mut self, world: &RenderWorld3D) {
         let Some(first) = world.views.first() else { return };
         self.try_out();
+        crate::priority::follow();
         let gpu = &self.gpu;
         let begun = &mut self.begun;
         let (scene, passes) = self.scene.get_or_insert_with(|| {

@@ -38,6 +38,7 @@ pub mod memory;
 mod parts;
 pub mod pass;
 pub mod post;
+mod priority;
 pub mod probe;
 pub mod raster;
 #[cfg(target_arch = "wasm32")]
