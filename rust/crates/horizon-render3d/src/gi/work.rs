@@ -1338,8 +1338,10 @@ impl Work {
             if is < 1.0 {
                 self.coming.push((index, is));
             }
-            // The pixels around it that take turns would show it one after the other.
-            if std::mem::take(&mut probe.gone) && let Some(field) = &passes.gi.field {
+            // The pixels around it that take turns would show it one after the other. That goes for one beside something that changed too: it
+            // sees places now that nobody was known to see, and they go over from the light in doubt to its own in this frame.
+            let gone = std::mem::take(&mut probe.gone);
+            if (gone || probe.first) && let Some(field) = &passes.gi.field {
                 self.jumps.add(&field.grids[probe.grid as usize], index);
             }
         }
