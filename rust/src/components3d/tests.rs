@@ -327,6 +327,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
         {
             let mut ragdoll = Ragdoll3D::default();
             (ragdoll.limp, ragdoll.fade, ragdoll.mass) = (true, 0.7, 82.0);
+            (ragdoll.up_from_back, ragdoll.up_from_front) = ("up".into(), "up_too".into());
             (ragdoll.muscles, ragdoll.friction) = (0.25, 0.9);
             (ragdoll.tone, ragdoll.tone_fade, ragdoll.damping, ragdoll.most_spin) = (0.6, 0.9, 1.5, 7.0);
             (ragdoll.layer, ragdoll.mask) = (0b100, 0b1011);

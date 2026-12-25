@@ -418,7 +418,7 @@ pub(super) fn show_animation(
 
 /// Shows a script how a limp figure lies.
 pub(super) fn show_ragdoll(heap: &mut Heap, view: Handle<Object>, ragdoll: &Ragdoll3D) -> Result<(), Trap> {
-    for (field, now) in [("still", ragdoll.still()), ("face_up", ragdoll.face_up())] {
+    for (field, now) in [("still", ragdoll.still()), ("face_up", ragdoll.face_up()), ("rising", ragdoll.rising())] {
         if !matches!(heap.object(view)?.get(field), Some(Value::Bool(was)) if *was == now) {
             heap.set_field(view, field, Value::Bool(now))?;
         }

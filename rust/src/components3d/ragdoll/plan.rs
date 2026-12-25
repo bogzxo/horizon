@@ -46,6 +46,8 @@ pub struct Plan {
     /// Each after the one it hangs on. The first are the hips.
     pub parts: Vec<Planned>,
     pub front: Vec3,
+    /// The joint of the head.
+    pub head: Option<u32>,
 }
 
 /// What a bone is, as far as its name says.
@@ -219,7 +221,7 @@ impl Room {
 
 impl Plan {
     pub fn of(rig: &Rig) -> Self {
-        let none = Self { parts: vec![], front: Vec3::NEG_Z };
+        let none = Self { parts: vec![], front: Vec3::NEG_Z, head: None };
         let places = rig.joints_of(&rig.rest());
         let points: Vec<Vec3> = places.iter().map(|place| place.translation.into()).collect();
         // What goes with each joint, and with all that hangs on it.
@@ -413,7 +415,8 @@ impl Plan {
             // Hair is mostly air.
             part.weight *= if loose { 0.2 } else { 1.0 };
         }
-        Self { parts, front }
+        let head = parts.iter().map(|part| part.joint).find(|joint| limbs[*joint as usize] == Limb::Head);
+        Self { parts, front, head }
     }
 
     /// The parts in the pose they have now, as fast as they are. `poses` are those of now and of one tick before, `speed` is
