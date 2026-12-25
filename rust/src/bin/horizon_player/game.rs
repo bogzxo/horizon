@@ -229,9 +229,17 @@ pub struct Player {
     fixed_ticks: Rc<Cell<u32>>,
 }
 
+impl Player {
+    fn count_tick(&self) {
+        self.fixed_ticks.set(self.fixed_ticks.get().saturating_add(1));
+    }
+}
+
 #[cfg(feature = "scripting")]
 impl Player {
-    fn fault(&self, fault: ScriptFault) {
+    /// What the scripts printed up to there comes first. After a fault no tick ends any more that would print it.
+    fn fault(&self, host: &mut GameplayHost, fault: ScriptFault) {
+        say(&host.take_output());
         complain(&format!("script fault: {fault}"));
     }
 
@@ -245,13 +253,13 @@ impl Player {
             Ok(Went::Stopped) => self.hold(ctx),
             Ok(Went::ToWorld) => {
                 self.mid_tick = true;
-                self.fixed_ticks.set(self.fixed_ticks.get().saturating_add(1));
+                self.count_tick();
             }
             Ok(Went::ToEnd) => {
                 self.tick_done(host, ctx);
                 return true;
             }
-            Err(fault) => self.fault(fault),
+            Err(fault) => self.fault(host, fault),
         }
         false
     }
@@ -441,12 +449,22 @@ impl Scene2DApp for Player {
             if host.awaits_debugger() {
                 return ctx.commands.hold_step();
             }
-            if host.is_stopped() && !self.go_on(&mut host, ctx) {
-                return;
+            if host.is_stopped() {
+                if !self.go_on(&mut host, ctx) {
+                    return;
+                }
+                // The tick that is over now may have been the last one of this scene or of the game.
+                if self.way.ending.is_some() {
+                    drop(host);
+                    return self.go_on_ending(ctx);
+                }
+                if self.way.next.is_some() {
+                    return self.count_tick();
+                }
             }
             // What is pressed while the game stands still is lost, as it is with keys.
             let said = SceneLayouts::take_said(ctx.world);
-            if host.time_travel_status().paused || host.fault().is_some() {
+            if host.is_paused() || host.fault().is_some() {
                 return;
             }
             let mut input = match &mut self.input_binder {
@@ -455,18 +473,17 @@ impl Scene2DApp for Player {
             };
             input.said = said;
             if let Err(fault) = host.begin_tick(ctx.world, &input) {
-                return self.fault(fault);
+                return self.fault(&mut host, fault);
             }
             if let Err(fault) = host.fixed_tick(ctx.world, dt, &input) {
-                return self.fault(fault);
+                return self.fault(&mut host, fault);
             }
             if host.is_stopped() {
                 return self.hold(ctx);
             }
             self.mid_tick = true;
         }
-        self.fixed_ticks
-            .set(self.fixed_ticks.get().saturating_add(1));
+        self.count_tick();
     }
 
     fn fixed_step_done(&mut self, ctx: &mut Scene2DContext<'_>, dt: f32) {
@@ -476,7 +493,7 @@ impl Scene2DApp for Player {
         {
             let mut host = gameplay.borrow_mut();
             if let Err(fault) = host.end_tick(ctx.world, dt) {
-                self.fault(fault);
+                self.fault(&mut host, fault);
             }
             if host.is_stopped() {
                 return self.hold(ctx);
@@ -545,9 +562,10 @@ impl Opened {
 #[cfg(feature = "scripting")]
 const LAST_WORDS: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// How long the change to another scene takes in all, unless the script says.
+/// How long the last picture takes to turn into the first whole one of the next scene, unless the script says how long the
+/// change takes.
 #[cfg(feature = "scripting")]
-const FADE: f32 = 0.4;
+const DISSOLVE: f32 = 0.2;
 
 /// What a game takes along from scene to scene, and where it is on its way to the next.
 #[cfg(feature = "scripting")]
@@ -683,12 +701,11 @@ impl Player {
     }
 
     fn replace(&mut self, ctx: &mut Scene2DContext<'_>, change: SceneChange, opened: Opened) {
-        let seconds = change.fade.unwrap_or(FADE);
-        let transition = if seconds > 0.0 && seconds.is_finite() {
-            Some(SceneTransition::fade(seconds))
-        } else {
-            // At once, and the last picture stays until there is one of the new scene.
-            self.way.hears.then(|| SceneTransition::crossfade(0.0))
+        let transition = match change.fade {
+            Some(seconds) if seconds > 0.0 && seconds.is_finite() => Some(SceneTransition::fade(seconds)),
+            // The last picture stays until there is one of the new scene, which takes as long as that has to load.
+            None => Some(SceneTransition::crossfade(DISSOLVE)),
+            Some(_) => self.way.hears.then(|| SceneTransition::crossfade(0.0)),
         };
         let has_mouse = self.has_mouse;
         let player = Self {

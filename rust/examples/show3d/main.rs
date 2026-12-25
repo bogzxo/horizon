@@ -178,6 +178,7 @@ fn options() -> Outcome<Options> {
 
 fn main() -> Outcome<()> {
     let options = options()?;
+    horizon::render3d::trial::known()?;
     let (preset, _) = scene::preset()?;
     println!("the preset {preset}");
     let mut show = Show::read(&options.project.join(&options.show))?;

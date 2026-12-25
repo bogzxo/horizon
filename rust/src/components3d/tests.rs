@@ -52,6 +52,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             angle: 180.0,
             radius: 0.7,
             csg: BlockCsg3D::Union,
+            made_of: MadeOf::Wood,
         },
         Material3D {
             slot: "Trim".into(),
@@ -72,6 +73,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             unlit: true,
             uv_scale: Vec2::new(2.0, 3.0),
             triplanar: true,
+            model_maps: true,
             base_color_map: AssetPath::new("a.png"),
             normal_map: AssetPath::new("b.png"),
             orm_map: AssetPath::new("c.png"),
@@ -138,7 +140,8 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             quality: Quality3D::Balanced,
             shadows: Quality3D::Performance,
             textures: Quality3D::Cinematic,
-            grass: Quality3D::Quality,
+            foliage: Quality3D::Quality,
+            foliage_amount: 1.5,
             ambient_occlusion: Switch3D::On,
             antialiasing: false,
             reflections: Switch3D::Off,
@@ -160,14 +163,31 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             tilt: 0.5,
             layer: 5,
         },
-        GrassField3D {
+        PlantKind3D {
+            asset: AssetPath::new("assets/plants/fern.glb"),
+            density: 0.25,
+            spacing: 0.4,
+            share: 0.75,
+            scale: 1.5,
+            scale_spread: 0.5,
+            slope_limit: 25.0,
+            lean: 12.0,
+            sink: 0.02,
+            reach: 45.0,
+            wind: WindKind3D::Bush,
+            cast_shadows: false,
+            thins_out: false,
+            painted: "bcEBAAAAgCD".into(),
+        },
+        PlantField3D {
             size: Vec3::new(30.0, 5.0, 20.0),
             spacing: 0.25,
             slope_limit: 25.0,
             layer: 0b101,
-            grows_on: GrassGround3D::Green,
+            grows_on: PlantGround3D::Green,
             density: 0.5,
             blades: 200.0,
+            leaf_share: 0.25,
             blade_height: 0.5,
             blade_width: 0.013,
             full: 6.0,
@@ -313,10 +333,30 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
         {
             let mut ragdoll = Ragdoll3D::default();
             (ragdoll.limp, ragdoll.fade, ragdoll.mass) = (true, 0.7, 82.0);
+            (ragdoll.up_from_back, ragdoll.up_from_front) = ("up".into(), "up_too".into());
             (ragdoll.muscles, ragdoll.friction) = (0.25, 0.9);
             (ragdoll.tone, ragdoll.tone_fade, ragdoll.damping, ragdoll.most_spin) = (0.6, 0.9, 1.5, 7.0);
             (ragdoll.layer, ragdoll.mask) = (0b100, 0b1011);
             ragdoll
+        },
+        Water3D {
+            size: Vec3::new(30.0, 4.0, 20.0),
+            shape: WaterShape3D::Disc,
+            waves: 0.5,
+            visibility: 2.0,
+            color: Color::rgba(0.1, 0.2, 0.3, 0.5),
+            foam: 0.25,
+        },
+        River3D {
+            points: vec![Vec3::new(0.0, 4.0, 0.0), Vec3::new(12.0, 3.6, 5.0), Vec3::new(30.5, 3.0, 2.0)],
+            widths: vec![4.0, 2.5],
+            width: 5.0,
+            depth: 0.8,
+            speed: 1.2,
+            rise: 0.4,
+            visibility: 2.0,
+            color: Color::rgba(0.1, 0.2, 0.3, 0.5),
+            foam: 0.25,
         },
     );
 }
@@ -334,9 +374,9 @@ fn state(world: &World) -> Vec<(String, String)> {
     for (_id, entity) in world.iter() {
         add!(_id, entity; NaniteMesh3D, Animator3D, FootPlacement3D, BoneAttachment3D, PrototypeBlock3D, Material3D, Ground3D,
             GroundLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
-            WorldEnvironment3D, ReflectionProbe3D, LightProbeVolume3D, GrassField3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
+            WorldEnvironment3D, ReflectionProbe3D, LightProbeVolume3D, PlantField3D, PlantKind3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
             Joint3D, CharacterBody3D, Collider3D,
-            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, StepSound3D, Ragdoll3D);
+            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, StepSound3D, Ragdoll3D, Water3D, River3D);
     }
     out
 }

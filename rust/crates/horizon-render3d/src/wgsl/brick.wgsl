@@ -11,7 +11,8 @@ fn own_pixels(cluster: u32, instance: u32) -> vec2<f32> {
     let finer = headers[cluster].child_page;
     let alone = !gives_way(headers[cluster].layout_bits) || finer == NONE || page_slots[finer] == NONE;
     let each = too_much(headers[cluster].lod_sphere, instance);
-    return vec2<f32>(taken_over(each, headers[cluster].parent_error), select(taken_over(each, headers[cluster].self_error), 1.0, alone));
+    let errors = errors_of(headers[cluster]);
+    return vec2<f32>(taken_over(each, errors.x), select(taken_over(each, errors.y), 1.0, alone));
 }
 
 fn takes(own: vec2<f32>, pixel: vec2<i32>) -> bool {

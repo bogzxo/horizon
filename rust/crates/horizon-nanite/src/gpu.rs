@@ -18,6 +18,8 @@ pub struct GpuView {
     pub detail: [f32; 4],
     /// The wind of this frame and of the last one.
     pub wind: GpuWind, pub wind_before: GpuWind,
+    /// x is what the light of everything that glows is multiplied by. The rest is 0.
+    pub glow: [f32; 4],
     pub weather: GpuWeather,
 }
 /// The weather as everything in the picture sees it. All of it is 0 in a world without any.
@@ -25,8 +27,8 @@ pub struct GpuView {
 pub struct GpuWeather {
     /// From 0 to 1: how hard it rains and snows, how wet what lies under the open sky is, and how full puddles are.
     pub rain: f32, pub snow: f32, pub wetness: f32, pub puddles: f32,
-    /// Metres of snow, clouds from 0 to 1, and seconds since the start.
-    pub snow_depth: f32, pub clouds: f32, pub seconds: f32, pub pad: f32,
+    /// Metres of snow, and seconds since the start.
+    pub snow_depth: f32, pub seconds: f32, pub pad: [f32; 2],
     /// The middle of the map of what covers the ground along x and z, cells of its finer level in a metre, and the metres up to
     /// which that one is used, 0 without a map. See `cover.wgsl` of `horizon-render3d`.
     pub cover_at: [f32; 2], pub cover_scale: f32, pub cover_reach: f32,
@@ -169,7 +171,7 @@ pub struct HMeshPage {
 
 macro_rules! layout { ($($t:ty = $size:literal),* $(,)?) => { $(const _: () = assert!(size_of::<$t>() == $size);)* } }
 layout! {
-    GpuView = 12768, GpuWind = 6160, GpuWeather = 64, GpuInstance = 128, GpuMesh = 64, GpuClusterHeader = 96, GpuBvhChild = 48, GpuBvhNode = 384,
+    GpuView = 12784, GpuWind = 6160, GpuWeather = 64, GpuInstance = 128, GpuMesh = 64, GpuClusterHeader = 96, GpuBvhChild = 48, GpuBvhNode = 384,
     GpuWorkItem = 8, GpuVisibleCluster = 8, GpuCullParams = 16, GpuRasterParams = 16, GpuFrameArgs = 128,
     GpuMaterial = 128, GpuLight = 64, GpuFroxelView = 96, GpuShadowView = 96, GpuEnvironment = 96,
     HMeshHeader = 144, HMeshPage = 64,
@@ -199,6 +201,8 @@ pub const VIEW_HZB_VALID: u32 = 2;
 pub const VIEW_NO_OCCLUSION: u32 = 4;
 /// The distance makes instances with [`INSTANCE_LEAVES`] coarser too.
 pub const VIEW_COARSER_LEAVES: u32 = 8;
+/// What a light probe sees. The small plants around the camera, which come and go with it, are left out.
+pub const VIEW_OF_PROBE: u32 = 16;
 /// From this bit on: how far the camera looks ahead, in steps of 0.25 m.
 pub const VIEW_TRAVEL_SHIFT: u32 = 24;
 
@@ -222,6 +226,7 @@ pub const INSTANCE_GLASS: u32 = 256;
 pub const INSTANCE_PART: u32 = 64;
 /// A plant that also has parts. `user` holds the bits of the error down to which it is drawn instead of them.
 pub const INSTANCE_WHOLE: u32 = 128;
+// An instance with both marks is one of many small plants. `user` holds the bits of the distance after which it isn't drawn.
 /// It sways if its mesh has weights for that. The next twelve bits are its phase and its turn, see `wind.rs` of
 /// `horizon-render3d`.
 pub const INSTANCE_SWAYS: u32 = 512;
@@ -273,6 +278,8 @@ pub const C_RASTER_P1: u32 = 39;
 pub const C_OVERFLOW: u32 = 42;
 pub const C_REQUESTS: u32 = 43;
 pub const C_TRIANGLES: u32 = 44;
+/// Those of them that stand for cubes.
+pub const C_CUBES: u32 = 45;
 pub const BIN_OPAQUE: u32 = 0;
 pub const BIN_MASKED: u32 = 1;
 pub const BIN_SOFTWARE: u32 = 2;

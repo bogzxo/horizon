@@ -8,7 +8,8 @@ struct FogView {                      // 112 bytes, uniform
     before: mat4x4<f32>,              // last frame's camera-relative world -> view
     moved: vec3<f32>, fresh: f32,     // metres the camera went since; this frame's share in what is kept
     jitter: vec3<f32>, gi: u32,       // within a froxel, from -0.5 to 0.5; GI_*
-    tan_before: vec2<f32>, pad: vec2<f32>,
+    tan_before: vec2<f32>,
+    skips: u32, pad: u32,             // 1 leaves out what lies behind everything that is seen, `fog_behind` in trial.rs
 }
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> environment: GpuEnvironment;
@@ -19,12 +20,19 @@ struct FogView {                      // 112 bytes, uniform
 @group(0) @binding(6) var fog_map: texture_3d<f32>;                  // what the pass reads: light kept, light found, or the sum
 @group(0) @binding(7) var fog_out: texture_storage_3d<rgba16float, write>;
 @group(0) @binding(8) var depth: texture_depth_2d;
+@group(0) @binding(9) var farthest: texture_2d<f32>;                 // of this frame, see hzb.wgsl
 @group(2) @binding(0) var<storage, read> lights: array<GpuLight>;
 @group(2) @binding(1) var<storage, read> light_masks: array<u32>;
 
 const FOG_LONGEST = 32000.0;
 const GI_OFF = 0u;
 const SUN_SHADOWS = 4u;
+/// Frames that the light of a froxel is the mean of, `FRESH` in fog/mod.rs. With `fog.skips` each froxel counts its own, as one that
+/// was behind a wall has none. Alpha holds their share of this, and the light is stored times it, so what lies between a froxel
+/// with a history and one without is the light of the first.
+const KEPT = 20.0;
+/// Slices that are lit behind the farthest one that a pixel reads, so that the next frames find something there.
+const SPARE = 2.0;
 
 /// The share of light that turns by an angle, a steradian (Henyey and Greenstein 1941).
 fn fog_turned(cosine: f32) -> f32 {
@@ -82,20 +90,55 @@ fn fog_light(p: vec3<f32>, wide: f32) -> vec3<f32> {
     return sum * environment.fog_color;
 }
 
+/// The last slice of a column that a pixel reads. A pixel mixes the four columns around it, so it goes by the farthest surface up to
+/// half a froxel beside the column, and two pixels more for the jitter and the edge that froxels have around the image.
+fn last_slice(column: vec2<u32>, size: vec3<f32>) -> f32 {
+    let most = view.viewport.xy - 1.0;
+    let low = clamp((vec2<f32>(column) - 0.5) / size.xy * view.viewport.xy - 2.0, vec2<f32>(0.0), most);
+    let high = clamp((vec2<f32>(column) + 1.5) / size.xy * view.viewport.xy + 2.0, vec2<f32>(0.0), most);
+    // The level whose texels are as wide as all of that, so that it lies in two of them each way at the most.
+    let wide = max(max(high.x - low.x, high.y - low.y), 2.0);
+    let level = min(u32(ceil(log2(wide) + 0.01)) - 1u, view.hzb_mips - 1u);
+    let a = vec2<u32>(low) >> vec2<u32>(level + 1u);
+    let b = vec2<u32>(high) >> vec2<u32>(level + 1u);
+    let above = min(textureLoad(farthest, a, level).x, textureLoad(farthest, vec2<u32>(b.x, a.y), level).x);
+    let far = min(above, min(textureLoad(farthest, vec2<u32>(a.x, b.y), level).x, textureLoad(farthest, b, level).x));
+    // The sky.
+    if far <= 0.0 { return size.z; }
+    let at = view.inv_view_proj * vec4<f32>(0.0, 0.0, far, 1.0);
+    return fog_slice(-(froxel.view * vec4<f32>(at.xyz / at.w, 1.0)).z) * size.z;
+}
+
 @compute @workgroup_size(4, 4, 4)
 fn cs_fog_light(@builtin(global_invocation_id) id: vec3<u32>) {
     let texels = textureDimensions(fog_out);
     if any(id >= texels) { return; }
     let size = vec3<f32>(texels);
+    let skips = fog.skips != 0u;
+    if skips && f32(id.z) > last_slice(id.xy, size) + SPARE {
+        textureStore(fog_out, id, vec4<f32>(0.0));
+        return;
+    }
     let middle = (vec3<f32>(id) + 0.5) / size;
-    let p = fog_point(middle + fog.jitter / size);
+    let old = fog_place(fog.before, fog.tan_before, fog_point(middle) + fog.moved);
+    var known = vec3<f32>(0.0);
+    var fresh = 1.0;
+    if fog.fresh < 1.0 && all(old >= vec3<f32>(0.0)) && all(old <= vec3<f32>(1.0)) {
+        let held = textureSampleLevel(fog_map, linear, old, 0.0);
+        known = held.rgb;
+        fresh = fog.fresh;
+        if skips {
+            known /= max(held.a, 1.0e-4);
+            fresh = max(fresh, 1.0 / (held.a * KEPT + 1.0));
+        }
+    }
+    // The first look into a froxel that comes into view goes to its middle, which is the least wrong for all of it.
+    let p = fog_point(middle + select(fog.jitter, vec3<f32>(0.0), skips && fresh >= 1.0) / size);
     let wide = 0.5 * distance(fog_point(vec3<f32>(middle.xy, f32(id.z) / size.z)), fog_point(vec3<f32>(middle.xy, f32(id.z + 1u) / size.z)));
     var light = min(fog_light(p, max(wide, 0.05)), vec3<f32>(FOG_BRIGHTEST));
-    let old = fog_place(fog.before, fog.tan_before, fog_point(middle) + fog.moved);
-    if fog.fresh < 1.0 && all(old >= vec3<f32>(0.0)) && all(old <= vec3<f32>(1.0)) {
-        light = mix(textureSampleLevel(fog_map, linear, old, 0.0).rgb, light, fog.fresh);
-    }
-    textureStore(fog_out, id, vec4<f32>(light, 1.0));
+    if fresh < 1.0 { light = mix(known, light, fresh); }
+    let share = select(1.0, min(1.0 / (fresh * KEPT), 1.0), skips);
+    textureStore(fog_out, id, vec4<f32>(light * share, share));
 }
 
 @compute @workgroup_size(8, 8)
@@ -107,10 +150,14 @@ fn cs_fog_sum(@builtin(global_invocation_id) id: vec3<u32>) {
     var from_here = fog_point(vec3<f32>(across, 0.0));
     var sum = vec3<f32>(0.0);
     var left = 1.0;
+    var light = vec3<f32>(0.0);
     for (var slice = 0u; slice < texels.z; slice++) {
         let there = fog_point(vec3<f32>(across, f32(slice + 1u) / size.z));
         let lost = fog_between(from_here, there);
-        sum += textureLoad(fog_map, vec3<u32>(id.xy, slice), 0).rgb * lost * left;
+        // Where nobody looked it stays as in front of there, for a particle that reaches out of a wall.
+        let found = textureLoad(fog_map, vec3<u32>(id.xy, slice), 0);
+        if found.a > 0.0 { light = found.rgb / found.a; }
+        sum += light * lost * left;
         left *= 1.0 - lost;
         textureStore(fog_out, vec3<u32>(id.xy, slice), vec4<f32>(min(sum, vec3<f32>(FOG_BRIGHTEST)), 1.0 - left));
         from_here = there;

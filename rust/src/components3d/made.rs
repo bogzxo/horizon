@@ -14,9 +14,14 @@ use super::{Ground3D, GroundLayer3D, GroundMasks3D, Material3D, NaniteMesh3D, Pr
 /// material and the block, and where all of them say `auto`, a word in a name: of the layer, the tag, the entity, the material
 /// or the file of the model.
 pub fn made_of(world: &World, on: EntityId, at: Option<Vec3>) -> MadeOf {
+    made_of_painted(world, on, || painted(world, on, at?))
+}
+
+/// The same for whoever knows better than the world what is painted there.
+pub(crate) fn made_of_painted(world: &World, on: EntityId, painted: impl FnOnce() -> Option<MadeOf>) -> MadeOf {
     let Some(entity) = world.entity(on) else { return MadeOf::Auto };
     said(entity, |collider: &Collider3D| collider.made_of)
-        .or_else(|| painted(world, on, at?))
+        .or_else(painted)
         .or_else(|| said(entity, |material: &Material3D| material.made_of))
         .or_else(|| said(entity, |block: &PrototypeBlock3D| block.made_of))
         .or_else(|| named(entity))

@@ -16,6 +16,7 @@
 //! | `HORIZON_LOG_LOOPS=5`            | `--log-loops 5`                 | per-loop statistics every 5 seconds           |
 //! | `HORIZON_WINDOW_SIZE=1920x1080`  |                                 | the window's size whatever the program said   |
 //! | `HORIZON_FRAME_LOG=frames.csv`   |                                 | a table with every frame, written at the end  |
+//! | `HORIZON_TIME_STEPS=on`          |                                 | the card's time in that table, frames slower  |
 //! | `HORIZON_FRAME_TIME=0.0333`      |                                 | every frame counts as that long, for films    |
 //!
 //! `--shot` with no `HORIZON_SCREENSHOT` leaves the program once its last
@@ -195,10 +196,12 @@ pub struct CaptureOptions {
     pub window_size: Option<[u32; 2]>,
     /// Where a table with the times of every frame goes when the program ends.
     pub frame_log: Option<PathBuf>,
+    /// Has the steps of a 3D scene timed on the card. Each then ends before the next one starts, so a frame takes longer.
+    pub time_steps: bool,
 }
 impl CaptureOptions {
     /// Reads `HORIZON_SCREENSHOT`, `HORIZON_QUIT_AFTER`, `HORIZON_VSYNC`,
-    /// `HORIZON_LOG_LOOPS`, `HORIZON_FRAME_LOG`, `HORIZON_WINDOW_SIZE` and `HORIZON_FRAME_TIME`. Nothing is read in a browser.
+    /// `HORIZON_LOG_LOOPS`, `HORIZON_FRAME_LOG`, `HORIZON_TIME_STEPS`, `HORIZON_WINDOW_SIZE` and `HORIZON_FRAME_TIME`. Nothing is read in a browser.
     pub fn from_env() -> Self {
         let var = |name: &str| {
             std::env::var(name)
@@ -215,6 +218,7 @@ impl CaptureOptions {
             frame_time: var("HORIZON_FRAME_TIME").and_then(|v| positive(&v)),
             window_size: var("HORIZON_WINDOW_SIZE").and_then(|v| parse_size(&v)),
             frame_log: var("HORIZON_FRAME_LOG").map(PathBuf::from),
+            time_steps: var("HORIZON_TIME_STEPS").and_then(|v| parse_switch(&v)).unwrap_or(false),
         }
     }
     /// Takes the options a command line carries over the ones already set:

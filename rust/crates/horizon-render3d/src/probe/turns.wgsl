@@ -14,7 +14,7 @@
 struct ReflectTurns { goes_on: u32, oldest: u32, pad0: u32, pad1: u32 }
 
 /// One of how many pixels follows its ray in a frame, 2 or 4. `reflect_turns` in trial.rs.
-const TRIAL_REFLECT_TURNS = 2u;
+const TRIAL_REFLECT_TURNS = 0u;
 /// How far a mirrored thing may have moved over a surface since the ray was followed, as a part of how wide the surface blurs it.
 const BLURRED = 0.25;
 

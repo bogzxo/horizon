@@ -93,7 +93,7 @@ struct PackedNode {
 }
 
 fn cooker() -> CookId {
-    Key::new("packed 7").cooker(&CookOptions::default()).finish()
+    Key::new("packed 8").cooker(&CookOptions::default()).finish()
 }
 
 /// A name for what a material asks for.

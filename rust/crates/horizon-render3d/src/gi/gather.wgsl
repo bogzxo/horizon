@@ -1,31 +1,42 @@
 // gather.wgsl: from the six faces around a probe to what is kept of it (plan section 7.3). `faces` is what face.wgsl wrote.
-struct Gather {                       // 96 bytes, uniform
+struct Gather {                       // 112 bytes, uniform
     to_world: mat3x4<f32>,            // from the grid, as in gi.wgsl
     moved: vec3<f32>, first: u32,     // how far the probe is from its place in the grid; the first of its volume
     counts: vec3<u32>, index: u32,    // probes along each axis; its own number
     cell: vec3<u32>, slot: u32,       // where it is in the grid; where its answer goes
+    held: u32, pad0: u32, pad1: u32, pad2: u32,   // a bit for each part of the light that there is, see shares.rs
 }
-struct Answer {                       // 144 bytes
-    // Share of directions with backs; distance of the nearest back and front; the mean light from everywhere, any unit.
-    backs: f32, back: f32, front: f32, light: f32,
+struct Answer {                       // 160 bytes
+    // Share of directions with backs; distance of the nearest back and front.
+    backs: f32, back: f32, front: f32, pad0: f32,
     to_back: vec3<f32>, pad1: f32,
     to_front: vec3<f32>, pad2: f32,
+    light: vec4<f32>,                 // of each part, the mean from everywhere, any unit
     // How far it sees at most in each of 16 pieces of each face, four to a word. See `code_of`.
     far: array<u32, 24>,
 }
 @group(0) @binding(0) var<uniform> gather: Gather;
 @group(0) @binding(1) var<storage, read> faces: array<f32>;
-@group(0) @binding(2) var light: texture_storage_2d<rgba16float, write>;
+@group(0) @binding(2) var light: texture_storage_2d_array<rgba16float, write>;
 @group(0) @binding(3) var<storage, read_write> sight: array<u32>;
 @group(0) @binding(4) var<storage, read_write> answers: array<Answer>;
 
 const SIDE = 64u;
 const BLOCKS = 24576u;
 const PANES = 36864u;
+const MORE = 61440u;                  // see face.wgsl
+const PARTS = 4u;
 const NOWHERE = 1.0e9;
 const HALF_TURN = 3.14159265;
 const PROBE_SCALE = 16.0;
 const COLUMNS = 64u;                  // tiles in a row of `light`
+
+/// The light of a block in one of the parts.
+fn block_light(block: u32, part: u32) -> vec3<f32> {
+    let at = select(MORE + (part - 1u) * 4608u + block * 3u, BLOCKS + block * 8u, part == 0u);
+    return vec3<f32>(faces[at], faces[at + 1u], faces[at + 2u]);
+}
+fn is_held(part: u32) -> bool { return ((gather.held >> part) & 1u) != 0u; }
 
 /// Also for places up to a texel beyond the edge, which are those on the other half of the same edge.
 fn from_square(place: vec2<f32>) -> vec3<f32> {
@@ -66,7 +77,8 @@ fn cs_probe_light(@builtin(local_invocation_id) texel: vec3<u32>) {
     var behind = reach(-normal, 0u);
     // Farther away it is nearer to another probe.
     behind *= 1.0 - smoothstep(1.0, 1.5, behind / apart);
-    var sum = vec4<f32>(0.0);
+    var sums: array<vec3<f32>, PARTS>;
+    var sky = 0.0;
     var all = 0.0;
     for (var block = 0u; block < 1536u; block++) {
         let at = BLOCKS + block * 8u;
@@ -89,12 +101,21 @@ fn cs_probe_light(@builtin(local_invocation_id) texel: vec3<u32>) {
             share = dot(normal, there) / long * length(way) * far * far / (long * long) * slant;
         }
         if share <= 0.0 { continue; }
-        sum += vec4<f32>(faces[at], faces[at + 1u], faces[at + 2u], faces[at + 3u]) * share;
+        for (var part = 0u; part < PARTS; part++) {
+            if is_held(part) { sums[part] += block_light(block, part) * share; }
+        }
+        sky += faces[at + 3u] * share;
         all += share;
     }
-    sum /= all;
     let tile = vec2<u32>(gather.index % COLUMNS, gather.index / COLUMNS) * 8u;
-    textureStore(light, tile + texel.xy, vec4<f32>(min(sum.rgb * (HALF_TURN / PROBE_SCALE), vec3<f32>(60000.0)), sum.a));
+    // Only the parts that are held have a layer.
+    var layer = 0u;
+    for (var part = 0u; part < PARTS; part++) {
+        if !is_held(part) { continue; }
+        let mean = min(sums[part] / all * (HALF_TURN / PROBE_SCALE), vec3<f32>(60000.0));
+        textureStore(light, tile + texel.xy, layer, vec4<f32>(mean, sky / all));
+        layer++;
+    }
 }
 
 /// How far one can see from the probe along a way. Across a plane one over the depth is linear in the picture, so between
@@ -203,12 +224,18 @@ fn cs_probe_place(@builtin(local_invocation_index) local: u32) {
     for (var i = 1u; i < 64u; i++) { at = min(at, pixels[i]); }
     // With nothing on that side there is no way to it either.
     at = min(at, vec2<u32>(BLOCKS - 1u));
-    var light = 0.0;
+    var light = vec4<f32>(0.0);
     var all = 0.0;
     for (var block = 0u; block < 1536u; block++) {
         let at = BLOCKS + block * 8u;
         let share = length(vec3<f32>(faces[at + 4u], faces[at + 5u], faces[at + 6u]));
-        light += dot(vec3<f32>(faces[at], faces[at + 1u], faces[at + 2u]), vec3<f32>(0.2126, 0.7152, 0.0722)) * share;
+        var bright = vec4<f32>(0.0);
+        for (var part = 0u; part < PARTS; part++) {
+            // For FXC again, as in `forward_of`.
+            let only = vec4<f32>(vec4<u32>(part) == vec4<u32>(0u, 1u, 2u, 3u));
+            if is_held(part) { bright += only * dot(block_light(block, part), vec3<f32>(0.2126, 0.7152, 0.0722)); }
+        }
+        light += bright * share;
         all += share;
     }
     let slot = gather.slot;

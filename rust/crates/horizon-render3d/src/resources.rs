@@ -186,6 +186,8 @@ pub struct SceneResources {
     /// so in every step after it they belong to this frame and this view, in `Lighting` too. A step before it
     /// would see those of the view drawn last. Without a sky they are single black texels, and the sun is still right.
     pub sky: SkyMaps,
+    /// What the ground remembers, for grass and snow. It has a generation of its own.
+    pub tracks: crate::tracks::TracksMap,
     /// What lies above each place around the camera. Nothing before there is a weather.
     pub cover: crate::weather::CoverMap,
 }
@@ -240,6 +242,7 @@ impl SceneResources {
             shadow_news: Default::default(),
             material_maps: Maps::empty(gpu),
             sky: SkyMaps::empty(gpu),
+            tracks: crate::tracks::TracksMap::empty(gpu),
             cover: Default::default(),
         };
         let template = [[0u32, 1, 1, 0]; NODE_ARGS as usize];
@@ -385,6 +388,10 @@ pub struct ViewResources {
     pub begins: bool,
     /// This is a face of a cube, which shows the backs of surfaces too.
     pub capture: bool,
+    /// What a face of a light probe is lit by, in place of the surroundings of the world, and which part of the light it is lit for
+    /// now. See gi/shares.rs.
+    pub environment: Option<GpuEnvironment>,
+    pub part: Option<usize>,
     /// Where the faces of a cube get their data from, see [`FrameContext::write`](crate::frame::FrameContext::write).
     pub belt: Option<wgpu::util::StagingBelt>,
     /// While the steps are timed, what they consist of.
@@ -443,6 +450,8 @@ impl ViewResources {
             fresh: no_fresh(gpu),
             begins: false,
             capture: false,
+            environment: None,
+            part: None,
             belt: None,
             parts: None,
         }

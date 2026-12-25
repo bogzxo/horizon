@@ -9,6 +9,7 @@ use wgpu::naga;
 fn needs_more(pass: &PassDesc) -> bool {
     pass.shader.iter().any(|part| {
         part.contains("wgpu_mesh_shader") || part.contains("@mesh(") || part.contains("atomic<u64>") || part.contains("r64uint")
+            || part.contains("dual_source_blending")
     })
 }
 

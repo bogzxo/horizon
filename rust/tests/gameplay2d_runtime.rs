@@ -6,16 +6,17 @@ use std::{collections::BTreeMap, io, path::PathBuf, sync::Arc};
 use horizon::{
     assets2d::{Assets2D, SceneAssets, SpriteSource},
     audio::{AudioMixer, SceneAudioSource2D},
-    components2d::{Animator2D, DebugDraw2D, ParticleEmitter, SpriteRenderer},
+    components2d::{Animator2D, DebugDraw2D, ParticleEmitter, SpriteRenderer, TileMapComponent},
     camera::Camera2DControllerComponent,
     content::{ContentStore, MemorySource},
-    gameplay::{GameplayHost, ProjectFiles, ScriptProject, ScriptSource, SoundRequest, TickInput},
+    gameplay::{GameplayHost, ProjectFiles, ReplayChange, ScriptProject, ScriptSource, SoundRequest, TickInput},
     glam::Vec2,
     hidl::Value,
     scene::{EntityId, World},
 };
 
 const DT: f32 = 1.0 / 64.0;
+const PROJECT: &str = "project { name: \"Test\", namespace: Test, version: 0.1.0, typing: loose }";
 const RATE: u32 = 48_000;
 
 /// Two clips of two pictures, a quarter of a second each.
@@ -76,11 +77,16 @@ struct Game {
 
 impl Game {
     fn new(script: &str, scene: &str) -> Self {
-        Self::of("project {}", script, scene, None)
+        Self::of(PROJECT, script, scene, None)
     }
 
     /// `saves` is where the player's things are kept.
     fn of(manifest: &str, script: &str, scene: &str, saves: Option<PathBuf>) -> Self {
+        Self::with(manifest, script, scene, saves, Vec::new())
+    }
+
+    /// `more` are files beside the usual ones.
+    fn with(manifest: &str, script: &str, scene: &str, saves: Option<PathBuf>, more: Vec<(&str, Vec<u8>)>) -> Self {
         let text = |text: &str| text.as_bytes().to_vec();
         let files = [
             ("project.hor", text(manifest)),
@@ -90,8 +96,9 @@ impl Game {
             ("assets/strip.png", png(16, 4)),
             ("assets/flat.png", png(8, 8)),
             ("assets/tone.wav", wav()),
+            ("assets/song.wav", wav()),
         ];
-        let files: BTreeMap<_, _> = files.into_iter().map(|(path, bytes)| (path.to_owned(), bytes)).collect();
+        let files: BTreeMap<_, _> = files.into_iter().chain(more).map(|(path, bytes)| (path.to_owned(), bytes)).collect();
         let project = ScriptProject { saves, ..ScriptProject::scan(&Files(files.clone())) };
         let source = MemorySource::from_entries(files).unwrap();
         let assets = Assets2D::new(Arc::new(ContentStore::new(Arc::new(source))));
@@ -108,11 +115,25 @@ impl Game {
         Self { host, world, mixer }
     }
 
+    /// The game as it is now, to the bit.
+    fn state(&self) -> Vec<u8> {
+        self.host.state_digest(&self.world).unwrap()
+    }
+
     /// A tick as the player runs it.
     fn step(&mut self) {
         self.host.step(&mut self.world, DT, &TickInput::default()).unwrap_or_else(|error| panic!("{error}"));
         self.host.play_sounds(&mut self.world);
         self.world.update(DT);
+    }
+
+    /// The same, and how the tick ended before the next picture.
+    fn step_told(&mut self) -> Vec<u8> {
+        self.host.step(&mut self.world, DT, &TickInput::default()).unwrap_or_else(|error| panic!("{error}"));
+        let state = self.state();
+        self.host.play_sounds(&mut self.world);
+        self.world.update(DT);
+        state
     }
 
     fn steps(&mut self, count: usize) {
@@ -295,6 +316,13 @@ fn the_end_of_a_clip_is_told_once_and_again_after_going_back() {
     assert_eq!(game.text("log"), "");
     game.steps(80);
     assert_eq!(game.text("log"), log);
+    // The end is told in the tick after it, so going back to right there must neither lose it nor tell it twice.
+    let ends: Vec<u64> = log.split_whitespace().map(|told| told.split_once('@').unwrap().1.parse().unwrap()).collect();
+    for back in ends.iter().flat_map(|end| end - 2..=end + 2).filter(|&back| back < 100) {
+        game.host.rewind_to_tick(&mut game.world, back).unwrap();
+        game.steps((100 - back) as usize);
+        assert_eq!(game.text("log"), log, "from tick {back}");
+    }
 }
 
 #[test]
@@ -342,6 +370,64 @@ fn a_script_gives_a_sprite_a_sheet() {
     assert_eq!(game.picture("Hero"), 2.0);
     game.steps(16);
     assert_eq!(game.picture("Hero"), 3.0);
+}
+
+/// An Aseprite file of 4 by 4 pixels with a picture for each of `times`, which are milliseconds, and `tags` of a name with
+/// its first and last picture.
+fn aseprite(times: &[u16], tags: &[(&str, u16, u16)]) -> Vec<u8> {
+    let words = |words: &[u16]| words.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<u8>>();
+    let long = |number: usize| (number as u32).to_le_bytes();
+    let text = |text: &str| [&words(&[text.len() as u16])[..], text.as_bytes()].concat();
+    let chunk = |kind: u16, body: &[u8]| [&long(body.len() + 6)[..], &words(&[kind]), body].concat();
+    // It is visible and has pixels.
+    let layer = chunk(0x2004, &[words(&[1, 0, 0, 0, 0, 0]), vec![255, 0, 0, 0], text("all")].concat());
+    let tags = tags.iter().map(|(name, first, last)| {
+        [words(&[*first, *last]), vec![0], words(&[0]), vec![0; 10], text(name)].concat()
+    });
+    let tags = [words(&[tags.len() as u16]), vec![0; 8], tags.collect::<Vec<_>>().concat()].concat();
+    let mut once = vec![layer, chunk(0x2018, &tags)];
+    let frames = times.iter().map(|time| {
+        // Pixels as they are, at the corner of the first layer.
+        let cel = [words(&[0, 0, 0]), vec![255], words(&[0]), vec![0; 7], words(&[4, 4]), vec![255; 4 * 4 * 4]].concat();
+        once.push(chunk(0x2005, &cel));
+        let chunks = std::mem::take(&mut once);
+        let body = chunks.concat();
+        let count = chunks.len();
+        [&long(body.len() + 16)[..], &words(&[0xF1FA, count as u16, *time, 0]), &long(count), &body].concat()
+    });
+    let frames = frames.collect::<Vec<_>>().concat();
+    let mut out = [&long(frames.len() + 128)[..], &words(&[0xA5E0, times.len() as u16, 4, 4, 32]), &long(1)].concat();
+    out.resize(128, 0);
+    [out, frames].concat()
+}
+
+#[test]
+fn a_script_plays_what_an_aseprite_file_names() {
+    let mut game = Game::with(
+        PROJECT,
+        r#"behaviour Probe {
+    var tick: int = 0;
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if this.tick == 2 { me.animator.play("run"); }
+        if this.tick == 40 { me.animator.play("idle"); }
+    }
+}"#,
+        r#"entity Probe { Probe probe {}, Sprite2D sprite { asset: "assets/hero.aseprite" }, Animator2D animator {} }"#,
+        None,
+        vec![("assets/hero.aseprite", aseprite(&[125, 125, 250, 250], &[("idle", 0, 1), ("run", 2, 3)]))],
+    );
+    game.steps(3);
+    assert_eq!(game.picture("Probe"), 2.0);
+    game.steps(16);
+    assert_eq!(game.picture("Probe"), 3.0);
+    game.steps(16);
+    assert_eq!(game.picture("Probe"), 2.0, "it begins anew");
+    game.steps(6);
+    assert_eq!(game.picture("Probe"), 0.0);
+    // Each picture has its own time in the file.
+    game.steps(8);
+    assert_eq!(game.picture("Probe"), 1.0);
 }
 
 #[test]
@@ -402,11 +488,12 @@ behaviour Probe {
     on fixed_tick(dt) {
         this.tick += 1;
         if this.tick != 3 { return; }
-        let hit: dynamic = physics2d.raycast(me.at, vec2(1.0, 0.0), 100.0);
-        tween(hit.distance, to: 0.0, time: 1s);
-        let spot: dynamic = Spot { height: 1.0 };
-        tween(spot.height, to: 0.0, time: 1s);
+        this.shorten(physics2d.raycast(me.at, vec2(1.0, 0.0), 100.0));
+        this.sink(Spot { height: 1.0 });
     }
+    // What the compiler can follow it refuses itself.
+    func shorten(hit: dynamic) { tween(hit.distance, to: 0.0, time: 1s); }
+    func sink(spot: dynamic) { tween(spot.height, to: 0.0, time: 1s); }
 }"#,
         ROOM,
     );
@@ -453,6 +540,8 @@ fn a_tween_begins_with_what_the_script_set_just_before() {
     ] {
         let mut game = game(when);
         let mut ticks = 0;
+        // The script is there from the first tick on.
+        game.step();
         while number(&game, "since") < 33.0 {
             game.step();
             ticks += 1;
@@ -671,9 +760,12 @@ fn a_tween_is_a_task() {
     var said: text = "";
     on fixed_tick(dt) {
         this.tick += 1;
-        if this.tick == 1 { this.both(); this.first(); this.gate(); }
         if this.tick == 5 { tween(this.far, to: 0.0, time: 1s); }
         if this.tick == 8 { destroy(scene.Gate); }
+        // Whoever calls a function that waits, waits with it. So each has a tick of its own, which has nothing left to do then.
+        if this.tick == 1 { this.both(); }
+        if this.tick == 2 { this.first(); }
+        if this.tick == 3 { this.gate(); }
     }
     func say(what: text) { this.said += $"{what}{this.tick} "; }
     func both() {
@@ -697,7 +789,7 @@ fn a_tween_is_a_task() {
     game.steps(20);
     let said = game.text("said");
     // What waited goes on before the scripts count the tick.
-    assert!(said.starts_with("on 1 replaced false at 5 "), "{said}");
+    assert!(said.starts_with("on 2 replaced false at 5 "), "{said}");
     assert!(said.contains("gone false at 8 ") && said.contains("both 1 2 at "), "{said}");
     game.host.rewind_to_tick(&mut game.world, 3).unwrap();
     game.steps(17);
@@ -715,7 +807,8 @@ fn a_tween_that_takes_too_long_is_given_up() {
     var said: text = "";
     on fixed_tick(dt) {
         this.tick += 1;
-        if this.tick == 1 { this.wait_for_slow(); this.wait_for_quick(); }
+        if this.tick == 1 { this.wait_for_slow(); }
+        if this.tick == 2 { this.wait_for_quick(); }
     }
     func wait_for_slow() {
         let got_there = try await tween(this.slow, to: 640.0, time: 10s) within 10fr else false;
@@ -765,10 +858,11 @@ fn a_tween_ends_when_a_saved_script_changes_its_field() {
 
 /// A thousand fields on their way cost no memory in a tick.
 #[test]
+#[cfg_attr(not(feature = "allocation-counts"), ignore = "needs the feature allocation-counts")]
 fn a_tick_with_many_tweens_does_not_allocate() {
     let actors: String = (0..1000).map(|n| format!("entity A{n} {{ Probe probe {{}} }}\n")).collect();
     let mut game = Game::new(
-        "behaviour Probe { var way: f32 = 0.0; on start() { tween(this.way, to: 100.0, time: 60s, ease: out_quad); } }",
+        "behaviour Probe { var way: f32 = 0.0; on ready { tween(this.way, to: 100.0, time: 60s, ease: out_quad); } }",
         &actors,
     );
     let input = TickInput::default();
@@ -780,6 +874,55 @@ fn a_tick_with_many_tweens_does_not_allocate() {
     })
     .unwrap();
     assert!(counts.count <= 20, "{} allocations in 10 ticks of 1,000 tweens", counts.count);
+}
+
+/// The pictures, the map and the scripts are there once, however many ticks the history has. This counts memory and copies and
+/// no time. A copy of the pictures alone would be 75 MB a tick, and one of the map 200 KB. What is left is 1.6 MB for these 302
+/// entities and 3,000 functions, and more than that should be possible to share.
+#[test]
+fn the_history_has_no_copies_of_what_stays_the_same() {
+    let still = (0..300).map(|n| {
+        format!("entity S{n} {{ at: ({n}, 9), Sprite2D sprite {{ asset: \"assets/wide.png\" }}, Text2D label {{ text: \"still\" }} }}\n")
+    });
+    let scene = format!(
+        "entity Probe {{ Probe probe {{}}, Sprite2D sprite {{ asset: \"assets/wide.png\" }} }}
+        entity Cave {{ Tilemap2D map {{ asset: \"assets/cave.tiles.hor\" }} }}\n{}",
+        still.collect::<String>()
+    );
+    let unused = (0..3000).map(|n| format!("func f{n}(a: int): int {{ if a > {n} {{ return a * {n}; }} return a + {n}; }}\n"));
+    let script = format!(
+        "{}behaviour Probe {{ on fixed_tick(dt) {{ me.at = me.at + vec2(1.0, 0.0); }} }}",
+        unused.collect::<String>()
+    );
+    let row = format!("\"{}\", ", "#.".repeat(100));
+    let cave = format!(
+        "tiles {{ size: (8, 8), sets: {{ cave: {{ image: \"assets/flat.png\", kinds: {{ \"#\": {{ tile: (0, 0) }} }} }} }},
+        layers: {{ ground: {{ rows: [{}] }} }} }}",
+        row.repeat(200)
+    );
+    let files = vec![("assets/wide.png", png(256, 256)), ("assets/cave.tiles.hor", cave.into_bytes())];
+    let mut game = Game::with(PROJECT, &script, &scene, None, files);
+    const TICKS: usize = 256;
+    game.host.record_history(TICKS);
+    game.steps(3);
+    let texture = |game: &Game, name: &str| {
+        game.world.get::<SpriteRenderer>(game.entity(name)).unwrap().frame.as_ref().unwrap().texture.clone()
+    };
+    let before = texture(&game, "S7");
+    // Without the feature `allocation-counts` the ticks run and nobody counts.
+    if let Some(counts) = horizon::measure_thread_allocations(|| game.steps(TICKS - 3)) {
+        let each = counts.kept / (TICKS as i64 - 3);
+        // Five whole states of about 1.6 MB, and what each tick was given.
+        assert!(each < 64 * 1024, "a tick keeps {each} bytes");
+    }
+    assert_eq!(game.host.programs_in_history(), 1);
+
+    // Nothing has to go to the graphics card again either.
+    game.host.rewind_to_tick(&mut game.world, 5).unwrap();
+    assert_eq!(texture(&game, "S7"), before);
+    assert_eq!(game.world.transform(game.entity("Probe")).unwrap().position.x, 5.0);
+    let map = game.world.get::<TileMapComponent>(game.entity("Cave")).unwrap().map().unwrap();
+    assert_eq!((map.painted_at(0, 0, -1), map.painted_at(0, 1, -1)), (Some('#'), None));
 }
 
 #[test]
@@ -803,8 +946,8 @@ fn what_a_script_draws_is_there_for_its_ticks_and_no_part_of_the_game() {
             count(&game)
         })
         .collect();
-    // 100 ms are six ticks and a bit.
-    assert_eq!(seen, [0, 3, 1, 1, 1, 1, 0, 0, 0, 0]);
+    // 100 ms are six ticks and a bit, with the one that drew it.
+    assert_eq!(seen, [0, 3, 1, 1, 1, 1, 1, 0, 0, 0]);
     // Hidden, they come and go as before, also when the world is another one.
     let is_shown = |game: &Game| game.world.resources.get::<DebugDraw2D>().unwrap().is_shown();
     assert!(is_shown(&game));
@@ -840,6 +983,73 @@ fn what_a_script_draws_is_there_for_its_ticks_and_no_part_of_the_game() {
     assert_eq!(snapshot(&game), before);
 }
 
+/// Its scripts have no namespace, so each is on its own.
+const ALONE: &str = "project { typing: loose }";
+const IN_A: &str = "project { name: \"A\", version: 1.0.0, namespace: A }";
+
+/// Nothing is imported in either script, as in a game that somebody writes.
+#[test]
+fn a_script_calls_the_engine_or_what_the_project_has_by_that_name() {
+    let script = r#"namespace A;
+behaviour Probe {
+    var way: f32 = 0.0;
+    var got: text = "";
+    on ready {
+        play_sound("assets/tone.wav");
+        debug.line(me.at, vec2(9.0, 9.0), 0xff4040);
+        tween(this.way, to: 8.0, time: 100ms);
+        this.got = $"{own_or_not()}";
+    }
+}"#;
+    let game = |more: &str| {
+        let more = vec![("scripts/More.hor", format!("namespace A;\n{more}").into_bytes())];
+        let mut game = Game::with(IN_A, script, "entity Probe { Probe probe {} }", None, more);
+        game.steps(12);
+        game
+    };
+    let usual = game("func own_or_not(): text => \"engine\";");
+    assert_eq!((usual.text("got").as_str(), number(&usual, "way")), ("engine", 8.0));
+    assert!(usual.loudest() > 0.0);
+    // The other file has a `play_sound` of its own, which nobody hears.
+    for public in ["", "public "] {
+        let own = "var told = \"\";\nfunc own_or_not(): text => told;\n";
+        let own = game(&format!("{own}{public}func play_sound(what: text) {{ told = what; }}"));
+        assert_eq!((own.text("got").as_str(), number(&own, "way")), ("assets/tone.wav", 8.0), "{public}");
+        assert_eq!(own.loudest(), 0.0, "{public}");
+    }
+}
+
+/// A name in a file that the script doesn't see takes nothing away from it, and one that it asks for is the one it gets.
+#[test]
+fn only_what_a_script_sees_takes_the_place_of_the_engine() {
+    let run = |manifest: &str, top: &str, other: &str| {
+        let script = format!(
+            r#"{top}
+behaviour Probe {{
+    var got: text = "";
+    on ready {{
+        let shown = new {{ debug: true }};
+        debug.line(me.at, vec2(9.0, 9.0), 0xff4040);
+        save("slot", "engine");
+        this.got = $"{{load("slot")}}";
+    }}
+}}"#
+        );
+        let more = vec![("scripts/Other.hor", other.as_bytes().to_vec())];
+        let mut game = Game::with(manifest, &script, "entity Probe { Probe probe {} }", None, more);
+        game.steps(2);
+        game.text("got")
+    };
+    let (project, load) = (IN_A, "func load(what: text): text => \"other\";");
+    assert_eq!(run(project, "", &format!("namespace Other;\n{load}")), "engine");
+    assert_eq!(run(ALONE, "", load), "engine");
+    assert_eq!(run(project, "", &format!("private {load}")), "engine");
+    assert_eq!(run(project, "", load), "other");
+    assert_eq!(run(project, "using Other;", &format!("namespace Other;\n{load}")), "other");
+    assert_eq!(run(project, "using Other.{ load };", &format!("namespace Other;\n{load}")), "other");
+    assert_eq!(run(ALONE, "import { load } from \"Other.hor\";", &format!("public {load}")), "other");
+}
+
 /// A shot in every tick, and music that a script starts.
 const SHOTS: &str = r#"behaviour Probe {
     var tick: int = 0;
@@ -851,9 +1061,10 @@ const SHOTS: &str = r#"behaviour Probe {
         if this.tick == 7 { input.rumble(0.5, 1s); }
     }
 }"#;
+/// The music has a file of its own, because a fourth voice of one file ends the oldest.
 const BAND: &str = r#"entity Probe { Probe probe {} }
     entity Horn { AudioSource2D sound { audio: "assets/tone.wav", spatialize: false } }
-    entity Music { AudioSource2D sound { audio: "assets/tone.wav", spatialize: false, loop: true } }"#;
+    entity Music { AudioSource2D sound { audio: "assets/song.wav", spatialize: false, loop: true } }"#;
 
 #[test]
 fn the_sounds_of_a_replay_are_not_heard_together() {
@@ -947,7 +1158,7 @@ fn a_camera_follows_the_entity_it_names() {
     );
     let place = |game: &Game| game.world.get::<Camera2DControllerComponent>(game.entity("Camera")).unwrap().camera.position;
     game.steps(8);
-    assert_eq!(place(&game).x, 0.0, "the hero is still within the dead zone");
+    assert_eq!(place(&game).x, 1.0, "it begins at the hero, who is still within the dead zone");
     game.host.record_history(300);
     game.steps(150);
     let there = place(&game);
@@ -983,7 +1194,7 @@ fn a_player_changes_a_key_and_finds_it_again() {
     let folder = std::env::temp_dir().join(format!("horizon-keys-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let start = |jump: &str| {
-        let manifest = format!("project {{ actions: {{ jump: [{jump}], use: [E], menu: [M] }} }}");
+        let manifest = format!("project {{ name: \"Test\", namespace: Test, version: 0.1.0, typing: loose, actions: {{ jump: [{jump}], use: [E], menu: [M] }} }}");
         Game::of(&manifest, KEYS, "entity Probe { Probe probe {} }", Some(folder.join("save.json")))
     };
     let buttons = |game: &mut Game| {
@@ -993,7 +1204,8 @@ fn a_player_changes_a_key_and_finds_it_again() {
     let mut game = start("Space, Pad.A");
     game.host.record_history(60);
     assert_eq!(buttons(&mut game), Some(vec!["Space, Pad.A".into(), "E".into()]));
-    game.step();
+    // Without the update between two ticks, which is for the picture. The state counts it, and a replay has none.
+    game.host.step(&mut game.world, DT, &TickInput::default()).unwrap();
     assert_eq!(buttons(&mut game), None, "nothing changed");
     assert_eq!(game.text("shown"), "Space");
     let press = |game: &mut Game, menu: bool, button: Option<&str>| {
@@ -1039,7 +1251,12 @@ fn a_player_changes_a_key_and_finds_it_again() {
 
 /// Scripts that say in each tick what is to be played cost no memory for it, and neither does an entity that has a
 /// sound and an animation and no script.
+///
+/// This fails since it was first run with the feature that counts, with 5,500 to 7,500 allocations in the ten ticks. In each tick
+/// an entity with a sound takes one, because the name of its file is read to be compared, and a script takes two for the tuple
+/// it adds to its place and three for `play`. All of them are given back, so a long run needs no more memory than a short one.
 #[test]
+#[cfg_attr(not(feature = "allocation-counts"), ignore = "needs the feature allocation-counts")]
 fn a_steady_tick_does_not_allocate() {
     let actors: String = (0..200)
         .map(|n| {
@@ -1063,4 +1280,348 @@ fn a_steady_tick_does_not_allocate() {
     })
     .unwrap();
     assert!(counts.count <= 20, "{} allocations in 10 ticks of 200 entities", counts.count);
+}
+
+/// A scene can take back what the behaviour says, and what it doesn't name keeps that.
+#[test]
+fn a_scene_gives_null_to_a_value_that_may_be_null() {
+    let script = r#"behaviour Probe(limit: int? = 5, other: int? = 6) {
+        var seen: text = "";
+        on ready { this.seen = $"{limit == null} {other}"; }
+    }"#;
+    let mut game = Game::new(script, "entity Probe { Probe probe { limit: null } }");
+    game.step();
+    assert_eq!(game.text("seen"), "true 6");
+}
+
+/// A bit of everything that moves on between two whole states: physics, chance, tweens, animations that go on with each
+/// picture, a camera, sounds, things that come and go, waiting and work on another core.
+fn busy_game() -> Game {
+    Game::with(
+        PROJECT,
+        r#"thread func work(n: int): int { var sum = 0; for i in 0..n { sum += i % 7; } return sum; }
+behaviour Probe {
+    var tick: int = 0;
+    var log: text = "";
+    var made: list = [];
+    on ready { while true { await 130ms; this.log += $"w{this.tick} "; } }
+    on fixed_tick(dt) {
+        this.tick += 1;
+        me.at = me.at + vec2(input.axis(move) * dt * 60.0, 0.0);
+        scene.Body.sprite.visible = random.float(0.0, 1.0) > 0.4;
+        if this.tick % 7 == 0 { this.made.push(spawn(prefabs.ball, at: me.at + vec2(random.float(-9.0, 9.0), 40.0))); }
+        if this.tick % 23 == 0 && this.made.length > 0 { destroy(this.made.remove(0)); }
+        if this.tick % 31 == 0 { scene.Horn.sound.play(); tween(scene.Body.at, to: vec2(random.float(0.0, 50.0), 4.0), time: 150ms); }
+        if this.tick % 90 == 40 { scene.Song.sound.play(); }
+    }
+    func on_finished(clip: text) { this.log += $"{clip} "; }
+}
+behaviour Thinker {
+    on ready { while true { let sum = await work(me.probe.tick * 50); me.probe.log += $"{sum}@{me.probe.tick} "; await 40ms; } }
+}"#,
+        r#"settings { gravity: (0, -300) }
+        entity Probe { Probe probe {}, Thinker thinker {}, Animator2D animator {}, Sprite2D sprite { asset: "assets/strip.sheet.hor" } }
+        entity Body { Sprite2D sprite { asset: "assets/strip.sheet.hor" }, Animator2D animator { clip: run, loop: true } }
+        entity Horn { AudioSource2D sound { audio: "assets/tone.wav" } }
+        entity Song { AudioSource2D sound { audio: "assets/song.wav", loop: true } }
+        entity Eye { Camera2D view { viewport: (640, 360), damping: 6 } }
+        entity Floor { at: (0, -20), RigidBody2D body { kind: static, box_size: (800, 10) } }"#,
+        None,
+        vec![(
+            "prefabs/ball.prefab.hor",
+            b"prefab 2d\nentity Ball { RigidBody2D body { box_size: (6, 6) }, Sprite2D sprite { asset: \"assets/flat.png\" } }".to_vec(),
+        )],
+    )
+}
+
+/// One tick of it, with pictures that come as they like before it.
+fn busy_step(game: &mut Game, tick: u64) {
+    for picture in 0..[1, 2, 0, 3][tick as usize % 4] {
+        game.world.update(0.003 + 0.002 * picture as f32 + 0.0007 * (tick % 5) as f32);
+    }
+    // However busy the computer is, the work of a tick is done in the next one, so that two runs are the same.
+    game.host.vm_mut().settle_worker_telemetry(std::time::Duration::from_secs(20));
+    let axis = [0.0, 1.0, 1.0, -1.0][tick as usize / 9 % 4];
+    let input = TickInput::default().with("move", axis, axis != 0.0, false);
+    game.host.step(&mut game.world, DT, &input).unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[test]
+fn ticks_that_are_played_again_lead_to_the_same() {
+    const TICKS: u64 = 200;
+    let mut game = busy_game();
+    game.host.record_history(500);
+    game.host.keep_whole_every(60);
+    // The beginning is kept in the first tick, after the pictures before it, and nobody can ask for it here.
+    let mut states = vec![Vec::new()];
+    for tick in 1..=TICKS {
+        busy_step(&mut game, tick);
+        states.push(game.host.state_digest(&game.world).unwrap());
+        // As in the player, after the tick is kept.
+        game.host.play_sounds(&mut game.world);
+    }
+    assert_eq!(game.host.whole_ticks(), [0, 60, 120, 180], "something came between");
+    let log = game.text("log");
+    assert!(log.contains('@') && log.contains('w'), "{log}");
+    let heard = game.mixer.playing();
+    let there = |game: &mut Game, tick: u64| {
+        game.host.rewind_to_tick(&mut game.world, tick).unwrap();
+        assert_eq!(game.host.tick(), tick);
+        let is_same = tick == 0 || game.host.state_digest(&game.world).unwrap() == states[tick as usize];
+        assert!(is_same, "tick {tick} is another one when it is played again");
+    };
+    // Backwards, forwards by one, and all over the place. The tick after the beginning says whether that was right.
+    for tick in [199, 181, 180, 179, 178, 121, 59, 1, 0, 1, 2, 3, 60, 61, 62, 200, 7] {
+        there(&mut game, tick);
+    }
+    assert!(game.mixer.playing() <= heard, "nothing begins to play over it");
+    // From there on it is played once more, and goes the same way with the same input.
+    for tick in 8..=TICKS {
+        busy_step(&mut game, tick);
+        assert!(game.host.state_digest(&game.world).unwrap() == states[tick as usize], "tick {tick} went elsewhere");
+        game.host.play_sounds(&mut game.world);
+    }
+    assert_eq!(game.text("log"), log);
+    let status = game.host.time_travel_status();
+    assert!(status.is_kept);
+    assert_eq!((status.differs, status.exact_from), (None, 0));
+}
+
+/// Something that nobody tells the history of, and that is no part of what the ticks were given.
+#[test]
+fn a_past_that_comes_out_another_way_is_said_and_not_shown() {
+    let mut game = Game::new(
+        "behaviour Probe { var sum: float = 0.0; on fixed_tick(dt) { this.sum += me.at.x; } }",
+        "entity Probe { at: (1, 0), Probe probe {} }",
+    );
+    game.host.record_history(500);
+    game.host.keep_whole_every(60);
+    let probe = game.entity("Probe");
+    let mut states = vec![game.host.state_digest(&game.world).unwrap()];
+    for tick in 1..=130 {
+        if tick == 31 {
+            game.world.transform_mut(probe).unwrap().position.x = 1_000.0;
+        }
+        states.push(game.step_told());
+    }
+    // The last one comes back with the picture that followed it.
+    states[130] = game.state();
+    let there = |game: &mut Game, tick: u64| {
+        assert_eq!(game.host.tick(), tick);
+        assert!(game.host.state_digest(&game.world).unwrap() == states[tick as usize], "tick {tick} is another one");
+    };
+    // Nobody knows it yet, and the jump finds out.
+    for (tick, shown) in [(45, 0), (45, 0), (100, 60), (59, 0), (130, 130), (125, 120), (60, 60)] {
+        game.host.rewind_to_tick(&mut game.world, tick).unwrap();
+        there(&mut game, shown);
+        assert_eq!(game.host.time_travel_status().differs, Some(60));
+    }
+    for shown in [120, 130] {
+        game.host.step_forward(&mut game.world, DT, &TickInput::default()).unwrap();
+        there(&mut game, shown);
+    }
+    game.host.step_back(&mut game.world, 1).unwrap();
+    there(&mut game, 120);
+    let said = game.host.take_output();
+    assert_eq!(said.matches("tick 60 was another one").count(), 1, "{said}");
+    // No way is made up, and no other script is tried out from a tick that nobody knows.
+    assert!(game.host.entity_trail(&mut game.world, probe).iter().all(|pose| pose.tick >= 120));
+    assert!(game.host.preview_replay(&mut game.world, DT, probe, 100, &ReplayChange::default()).is_err());
+    there(&mut game, 120);
+    // The game goes on from there as ever.
+    game.world.update(DT);
+    game.steps(10);
+    there(&mut game, 130);
+}
+
+/// Whoever asks for the way of an entity has the ticks up to now compared with the game as it is.
+#[test]
+fn a_comparison_says_nothing_about_the_ticks_after_it() {
+    let mut game = Game::new(
+        "behaviour Probe { var sum: float = 0.0; on fixed_tick(dt) { this.sum += me.at.x; } }",
+        "entity Probe { at: (1, 0), Probe probe {} }",
+    );
+    game.host.record_history(500);
+    game.host.keep_whole_every(60);
+    let probe = game.entity("Probe");
+    game.steps(20);
+    assert_eq!(game.host.entity_trail(&mut game.world, probe).len(), 21);
+    assert_eq!(game.host.time_travel_status().differs, None);
+    game.steps(10);
+    game.world.transform_mut(probe).unwrap().position.x = 1_000.0;
+    game.steps(40);
+    game.host.rewind_to_tick(&mut game.world, 45).unwrap();
+    assert_eq!((game.host.tick(), game.host.time_travel_status().differs), (0, Some(60)));
+}
+
+#[test]
+fn a_change_from_outside_is_not_played_across() {
+    let mut game = Game::new(
+        "behaviour Probe { var sum: int = 0; var step: int = 1; on fixed_tick(dt) { this.sum += this.step; } }",
+        "entity Probe { Probe probe {} }",
+    );
+    game.host.record_history(200);
+    game.host.keep_whole_every(60);
+    let probe = game.entity("Probe");
+    let sum = |game: &Game| game.host.script_field(game.entity("Probe"), "probe", "sum");
+    game.steps(10);
+    game.host.set_script_field(probe, "probe", "step", &Value::Number(100.0)).unwrap();
+    game.steps(10);
+    assert_eq!(sum(&game), Some(Value::Number(1_010.0)));
+    assert_eq!(game.host.whole_ticks(), [0, 10]);
+    for (tick, value) in [(9, 9.0), (11, 110.0), (15, 510.0), (4, 4.0), (20, 1_010.0)] {
+        game.host.rewind_to_tick(&mut game.world, tick).unwrap();
+        assert_eq!(sum(&game), Some(Value::Number(value)), "tick {tick}");
+    }
+    // A step of the world that belongs to no tick of the scripts.
+    game.world.fixed_update(DT);
+    game.steps(5);
+    assert_eq!(game.host.whole_ticks(), [0, 10, 20]);
+}
+
+#[test]
+fn a_history_ends_with_its_time_or_its_memory() {
+    let scene: String = (0..200).map(|n| format!("entity P{n} {{ Probe probe {{}} }}\n")).collect();
+    let game = || Game::new("behaviour Probe { on fixed_tick(dt) { me.at = me.at + vec2(dt, 0.0); } }", &scene);
+    let mut timed = game();
+    timed.host.record_time(std::time::Duration::from_secs(2));
+    timed.host.keep_whole_every(60);
+    timed.steps(1_000);
+    let status = timed.host.time_travel_status();
+    assert_eq!(status.range, Some((1_000 - 127, 1_000)));
+    assert_eq!(status.held.as_secs_f32(), 127.0 * DT);
+    assert!(status.bytes > 100_000, "{}", status.bytes);
+    assert!(timed.host.rewind_to_tick(&mut timed.world, 872).is_err());
+    timed.host.rewind_to_tick(&mut timed.world, 873).unwrap();
+
+    let mut small = game();
+    small.host.record_history(100_000);
+    small.host.keep_whole_every(60);
+    small.host.limit_history(status.bytes);
+    small.steps(1_000);
+    let now = small.host.time_travel_status();
+    assert!(now.bytes <= status.bytes, "{} of {}", now.bytes, status.bytes);
+    let (first, last) = now.range.unwrap();
+    assert!(last == 1_000 && (1..=940).contains(&first), "{first}");
+    // Even with room for nothing the ticks since the last whole state stay, or no script could show its mistake.
+    small.host.limit_history(1);
+    small.steps(130);
+    let (first, last) = small.host.time_travel_status().range.unwrap();
+    assert!(last == 1_130 && last - first <= 60, "{first}");
+}
+
+#[test]
+fn a_state_comes_back_however_long_ago_it_was() {
+    const LATER: u64 = 260;
+    let mut game = busy_game();
+    assert!(game.host.save_state(&mut game.world, "early").is_err(), "nobody allowed it");
+    game.host.allow_states(true);
+    game.host.record_history(20);
+    game.host.keep_whole_every(7);
+    let mut states = vec![Vec::new()];
+    for tick in 1..=LATER {
+        busy_step(&mut game, tick);
+        states.push(game.host.state_digest(&game.world).unwrap());
+        if tick == 50 {
+            let made = game.host.save_state(&mut game.world, " early ").unwrap().expect("it is made at once");
+            assert_eq!((made.name.as_str(), made.tick, made.scene.as_str()), ("early", 50, "scenes/Main.scene.hor"));
+            assert!(made.bytes > 1_000 && game.host.state_in_history("early"), "{}", made.bytes);
+        }
+        if tick == 100 {
+            game.host.save_state(&mut game.world, "late").unwrap();
+            assert!(game.host.state_in_history("late") && !game.host.state_in_history("early"), "it has 20 ticks");
+        }
+        game.host.play_sounds(&mut game.world);
+    }
+    assert!(game.host.time_travel_status().range.unwrap().0 > 200, "the history has long forgotten them");
+    assert!(!game.host.state_in_history("early") && game.host.refuses_state("early").is_none());
+    assert!(game.host.load_state(&mut game.world, "never").is_err());
+    assert_eq!(game.host.tick(), LATER);
+    for (name, tick) in [("early", 50), ("late", 100), ("early", 50)] {
+        assert_eq!(game.host.load_state(&mut game.world, name).unwrap().tick, tick);
+        assert_eq!(game.host.time_travel_status().range, Some((tick, tick)));
+        assert!(game.host.state_digest(&game.world).unwrap() == states[tick as usize], "{name} is another tick");
+        // The other one has no place in it, although the history comes to a tick of that number.
+        let other = if name == "early" { "late" } else { "early" };
+        assert!(game.host.state_in_history(name) && !game.host.state_in_history(other));
+        game.host.play_sounds(&mut game.world);
+        for tick in tick + 1..=tick + 90 {
+            busy_step(&mut game, tick);
+            assert!(game.host.state_digest(&game.world).unwrap() == states[tick as usize], "tick {tick} after {name} went elsewhere");
+            assert!(!game.host.state_in_history(other), "tick {tick} after {name} is not that of {other}");
+            game.host.play_sounds(&mut game.world);
+        }
+        assert!(!game.host.state_in_history(name) && !game.host.state_in_history(other), "it has 20 ticks");
+        // The history goes on from there.
+        game.host.rewind_to_tick(&mut game.world, tick + 77).unwrap();
+        assert!(game.host.state_digest(&game.world).unwrap() == states[tick as usize + 77]);
+    }
+    // Whoever loads one by mistake gets the game back that ran, and that one again.
+    let (tick, now) = (game.host.tick(), game.host.state_digest(&game.world).unwrap());
+    assert!(game.host.exchange_state(&mut game.world, "late", Some(" ")).is_err());
+    game.host.exchange_state(&mut game.world, "late", Some("before")).unwrap();
+    assert_eq!(game.host.tick(), 100);
+    assert!(!game.host.state_in_history("before"));
+    assert_eq!(game.host.exchange_state(&mut game.world, "before", Some("before")).unwrap().tick, tick);
+    assert!(game.host.state_digest(&game.world).unwrap() == now, "the game that ran is another one");
+    assert_eq!(game.host.exchange_state(&mut game.world, "before", None).unwrap().tick, 100);
+    assert!(game.host.delete_state("before"));
+    assert!(game.host.rename_state("early", "late").is_err());
+    assert_eq!(game.host.rename_state("late", "last").unwrap().name, "last");
+    assert!(game.host.delete_state("last") && !game.host.delete_state("late"));
+    assert_eq!(game.host.states().map(|state| state.name.as_str()).collect::<Vec<_>>(), ["early"]);
+}
+
+#[test]
+fn whoever_goes_back_to_before_a_script_was_saved_goes_on_with_the_saved_one() {
+    let script = |step: i32| format!("behaviour Probe {{ var sum: int = 0; on fixed_tick(dt) {{ this.sum += {step}; }} }}");
+    let mut game = Game::new(&script(1), "entity Probe { Probe probe {} }");
+    game.host.allow_states(true);
+    game.host.record_history(200);
+    let sum = |game: &Game| game.host.script_field(game.entity("Probe"), "probe", "sum");
+    game.steps(10);
+    game.host.save_state(&mut game.world, "before").unwrap();
+    game.host.reload_scripts(&mut game.world, &[ScriptSource::new("scripts/Probe.hor", script(100))]).unwrap();
+    game.steps(10);
+    assert_eq!(sum(&game), Some(Value::Number(1_010.0)));
+    // To look at what was, the old ones run.
+    game.host.rewind_to_tick(&mut game.world, 5).unwrap();
+    assert_eq!(sum(&game), Some(Value::Number(5.0)));
+    game.host.step_forward(&mut game.world, DT, &TickInput::default()).unwrap();
+    assert_eq!(sum(&game), Some(Value::Number(6.0)));
+    game.steps(2);
+    assert_eq!(sum(&game), Some(Value::Number(206.0)), "the game goes on with the old script");
+    game.host.load_state(&mut game.world, "before").unwrap();
+    assert_eq!(sum(&game), Some(Value::Number(10.0)));
+    game.steps(2);
+    assert_eq!(sum(&game), Some(Value::Number(210.0)), "the state brought the old script back");
+}
+
+#[test]
+fn a_state_waits_for_the_end_of_the_tick_when_nobody_knows_how_it_began() {
+    let mut game = Game::new(
+        "behaviour Probe {\n    var sum: int = 0;\n    on fixed_tick(dt) {\n        this.sum += 1;\n    }\n}",
+        "entity Probe { Probe probe {} }",
+    );
+    game.host.allow_states(true);
+    let mut seq = 0;
+    let mut ask = |game: &mut Game, command: &str, arguments: serde_json::Value| {
+        seq += 1;
+        let message = serde_json::json!({"type":"request","seq":seq,"command":command,"arguments":arguments});
+        game.host.debug_message(Some("/games/one"), &message);
+    };
+    let at = |lines: serde_json::Value| serde_json::json!({"source":{"path":"/games/one/scripts/Probe.hor"},"breakpoints":lines});
+    ask(&mut game, "initialize", serde_json::json!({}));
+    ask(&mut game, "attach", serde_json::json!({}));
+    ask(&mut game, "configurationDone", serde_json::json!({}));
+    game.steps(3);
+    ask(&mut game, "setBreakpoints", at(serde_json::json!([{"line":4}])));
+    game.steps(1);
+    assert!(game.host.is_stopped());
+    assert!(game.host.save_state(&mut game.world, "held").unwrap().is_none());
+    assert_eq!(game.host.states().count(), 0);
+    ask(&mut game, "setBreakpoints", at(serde_json::json!([])));
+    ask(&mut game, "continue", serde_json::json!({"threadId":1}));
+    game.steps(1);
+    assert_eq!(game.host.states().map(|state| (state.name.as_str(), state.tick)).collect::<Vec<_>>(), [("held", 4)]);
 }

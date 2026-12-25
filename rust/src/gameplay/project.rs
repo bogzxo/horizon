@@ -15,7 +15,10 @@ use std::{
     sync::Arc,
 };
 
-use hidl_compiler::{gameplay::schema, packages::files};
+use hidl_compiler::{
+    gameplay::schema,
+    packages::{Purpose, Settings, files},
+};
 use horizon_content::{ContentSource, ContentStore, MemorySource};
 #[cfg(not(target_arch = "wasm32"))]
 use horizon_content::squeezed::{Squeezed, expand};
@@ -377,6 +380,18 @@ pub struct ScriptProject {
 }
 
 impl ScriptProject {
+    /// Which of the blocks `run` and `build` of `project.hor` counts.
+    pub fn purpose(&self) -> Purpose {
+        if self.published { Purpose::Build } else { Purpose::Run }
+    }
+
+    /// What that block says. A project that can't be read has the usual settings, and whoever compiles it says why.
+    pub fn settings(&self) -> Settings {
+        let manifest = hidl_compiler::Module { path: "project.hor", source: &self.manifest };
+        let manifest = hidl_compiler::packages::parse_manifest(manifest);
+        manifest.map_or_else(|_| Settings::usual(self.purpose()), |manifest| manifest.settings(self.purpose()).clone())
+    }
+
     /// Finds the gameplay scripts, which are the [files](files::scripts) `hidl check` looks at as well, and the
     /// prefabs.
     pub fn scan(files: &dyn ProjectFiles) -> Self {

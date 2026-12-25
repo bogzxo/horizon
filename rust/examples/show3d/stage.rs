@@ -255,6 +255,7 @@ impl Stage {
                 samples: words.as_chunks::<4>().0.iter().map(|word| u32::from_le_bytes(*word)).collect(),
                 low: land.low,
                 range: land.range,
+                leaves: land.leaves,
                 ..GrassField::default()
             });
         }
@@ -726,6 +727,11 @@ impl Stage {
     /// Milliseconds of each pass and of the pieces of some of them, as they were some frames ago.
     pub fn pass_times(&self) -> impl Iterator<Item = &(&'static str, f32)> {
         self.stats().gpu_ms.iter().chain(&self.stats().gpu_parts)
+    }
+
+    /// What culling counted some frames ago, with a name for each.
+    pub fn culled(&self) -> [(&'static str, u32); 8] {
+        self.stats().culled()
     }
 
     /// How much work the light of a pixel was, a line for each thing that is counted. Empty without `light_counts`.

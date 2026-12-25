@@ -3,6 +3,10 @@
 //! Nobody stores a blade: `grass.wgsl` works it out from the number of its square metre. It is drawn after the surfaces have
 //! been shaded, straight into the G-buffer, so lighting, shadows, GTAO and TAA treat it like anything else. It isn't in the
 //! visibility buffer and throws no shadows. In wind the blades sway, and their motion says so.
+//!
+//! A blade has 3 to 11 corners, and most of the work is the same for all of them: what it stands on, the wind and its colours. So
+//! `cs_grass_blades` does that once for each blade in view and keeps it for this frame, in one list for all fields. That list has
+//! an end. The blades of a bundle that finds no room are worked out by each corner, and look the same.
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
@@ -15,7 +19,7 @@ use horizon_core::log_warning;
 use horizon_nanite::gpu::GpuView;
 use wgpu::{BindGroupLayoutEntry, ShaderStages};
 
-use crate::api::{Camera, RenderWorld3D};
+use crate::api::{Camera, Projection3D, RenderWorld3D};
 use crate::at_once::{array_at_once, join};
 use crate::frame::FrameContext;
 use crate::late::Late;
@@ -33,7 +37,15 @@ const F: ShaderStages = ShaderStages::FRAGMENT;
 const VF: ShaderStages = ShaderStages::VERTEX_FRAGMENT;
 const SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, DRIFT, GRASS, include_str!("dry.wgsl")];
 const WET_SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, DRIFT, GRASS, COVER_MAP, include_str!("wet.wgsl")];
+const GROUND_ONCE: &[&str] =
+    &[TWO_COLORS_ON, COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, DRIFT, GRASS, include_str!("dry.wgsl"), GROUND_SHADER];
+const WET_GROUND_ONCE: &[&str] =
+    &[TWO_COLORS_ON, COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, DRIFT, GRASS, COVER_MAP, include_str!("wet.wgsl"), GROUND_SHADER];
 const GRASS: &str = include_str!("grass.wgsl");
+const GROUND_SHADER: &str = include_str!("ground_once.wgsl");
+const TWO_COLORS_ON: &str = "enable dual_source_blending;\n";
+/// What a device needs for `GROUND_ONCE` and `WET_GROUND_ONCE`.
+const TWO_COLORS: wgpu::Features = wgpu::Features::DUAL_SOURCE_BLENDING;
 
 pub const PASSES: &[PassDesc] = &[
     PassDesc {
@@ -42,7 +54,14 @@ pub const PASSES: &[PassDesc] = &[
         kind: PassKind::Compute,
         max_storage: 3,
         shader: SHADER,
-        groups: &[&[uniform::<GpuView>(0, C), uniform::<GpuField>(1, C), storage(2, C), storage_mut(3, C), storage_mut(4, C)]],
+        groups: &[&[
+            uniform::<GpuView>(0, C),
+            uniform::<GpuField>(1, C),
+            storage(2, C),
+            storage_mut(3, C),
+            storage_mut(4, C),
+            uniform_offset::<[u32; 4]>(11, C),
+        ]],
     },
     PassDesc {
         entry: "vs_grass",
@@ -68,7 +87,49 @@ pub const PASSES: &[PassDesc] = &[
         shader: SHADER,
         groups: &[&[uniform::<GpuField>(1, C), storage(8, C), storage_mut(9, C)], &[], &[storage(0, C)], &map_bindings(C)],
     },
-    // Only made once something is wet.
+    PassDesc {
+        entry: "cs_grass_blades",
+        also: &[],
+        kind: PassKind::IndirectCompute,
+        max_storage: 7,
+        shader: SHADER,
+        groups: &[&[
+            uniform::<GpuView>(0, C),
+            uniform::<GpuField>(1, C),
+            storage(2, C),
+            storage(5, C),
+            storage(7, C),
+            uniform_offset::<[u32; 4]>(11, C),
+            storage_mut(13, C),
+            storage_mut(14, C),
+            storage_mut(15, C),
+            storage_mut(16, C),
+        ]],
+    },
+    PassDesc {
+        entry: "vs_grass_kept",
+        also: &["fs_grass"],
+        kind: PassKind::IndirectDraw,
+        max_storage: 2,
+        shader: SHADER,
+        groups: &[&[uniform::<GpuView>(0, VF), uniform::<GpuField>(1, VF), storage(5, V), storage(12, V)]],
+    },
+    PassDesc {
+        entry: "vs_grass_ground",
+        also: &["fs_grass_ground_once"],
+        kind: PassKind::Draw,
+        max_storage: 2,
+        shader: GROUND_ONCE,
+        groups: &[&[
+            uniform::<GpuView>(0, F),
+            uniform::<GpuField>(1, F),
+            storage(2, F),
+            texture_depth(6, F),
+            storage(7, F),
+            storage_texture(17, F, wgpu::StorageTextureAccess::WriteOnly, GB_PARAMS_FORMAT),
+        ]],
+    },
+    // The same for wet grass, only made once something is wet. They read the map of what is under a roof.
     PassDesc {
         entry: "vs_grass",
         also: &["fs_grass"],
@@ -85,6 +146,50 @@ pub const PASSES: &[PassDesc] = &[
         shader: WET_SHADER,
         groups: &[&[uniform::<GpuView>(0, F), uniform::<GpuField>(1, F), storage(2, F), texture_depth(6, F), storage(7, F), texture_load(10, F)]],
     },
+    PassDesc {
+        entry: "cs_grass_blades",
+        also: &[],
+        kind: PassKind::IndirectCompute,
+        max_storage: 7,
+        shader: WET_SHADER,
+        groups: &[&[
+            uniform::<GpuView>(0, C),
+            uniform::<GpuField>(1, C),
+            storage(2, C),
+            storage(5, C),
+            storage(7, C),
+            texture_load(10, C),
+            uniform_offset::<[u32; 4]>(11, C),
+            storage_mut(13, C),
+            storage_mut(14, C),
+            storage_mut(15, C),
+            storage_mut(16, C),
+        ]],
+    },
+    PassDesc {
+        entry: "vs_grass_kept",
+        also: &["fs_grass"],
+        kind: PassKind::IndirectDraw,
+        max_storage: 2,
+        shader: WET_SHADER,
+        groups: &[&[uniform::<GpuView>(0, VF), uniform::<GpuField>(1, VF), storage(5, V), storage(12, V)]],
+    },
+    PassDesc {
+        entry: "vs_grass_ground",
+        also: &["fs_grass_ground_once"],
+        kind: PassKind::Draw,
+        max_storage: 2,
+        shader: WET_GROUND_ONCE,
+        groups: &[&[
+            uniform::<GpuView>(0, F),
+            uniform::<GpuField>(1, F),
+            storage(2, F),
+            texture_depth(6, F),
+            storage(7, F),
+            texture_load(10, F),
+            storage_texture(17, F, wgpu::StorageTextureAccess::WriteOnly, GB_PARAMS_FORMAT),
+        ]],
+    },
 ];
 const DRAW_GROUP: &[BindGroupLayoutEntry] =
     &[uniform::<GpuView>(0, VF), uniform::<GpuField>(1, VF), storage(2, V), storage(5, V), storage(7, V)];
@@ -92,22 +197,46 @@ const PICK: usize = 0;
 const DRAW: usize = 1;
 const COVER: usize = 2;
 const EARTHS: usize = 3;
-const WET_DRAW: usize = 4;
-const WET_COVER: usize = 5;
+const KEEP: usize = 4;
+const KEPT: usize = 5;
+const GROUND: usize = 6;
+/// The passes of [`Brushes`], for dry grass and for wet grass.
+const DRY: [usize; 5] = [DRAW, COVER, KEEP, KEPT, GROUND];
+const WET: [usize; 5] = [7, 8, 9, 10, 11];
 
 /// `BUNDLE` in grass.wgsl, the most bundles that a field has room for of each detail, and the bends of a blade by its detail.
 const BUNDLE: u32 = 32;
+/// The same for tools that count.
+pub const BLADES: u32 = BUNDLE;
 const ROOM: u32 = 32_768;
 /// Bytes of the arguments of a draw with corners that are shared.
 const DRAW_SIZE: u64 = 20;
+/// Bytes of a blade that is kept, `Packed` in grass.wgsl, and how many of them there are at the most. That is 32 MB.
+const KEPT_SIZE: u64 = 64;
+const MOST_KEPT: u32 = 1 << 19;
+/// What lies between two uniforms in a buffer.
+const APART: u64 = 256;
 const BENDS: [u32; 3] = [4, 2, 0];
 /// `BENDS` in grass.wgsl: metres from which on blades have fewer bends.
 const NEAR: [f32; 2] = [4.0, 20.0];
+/// Where the rings begin and end in which `cs_grass` looks for bundles, the nearest one first, in groups of 8 squares. The squares
+/// go to both sides of the camera in turn, so a group is 4 m further away than the one before it. The last of them is all rings
+/// at once.
+const RINGS: [[u32; 2]; 4] = [[0, 7], [7, 10], [10, u32::MAX], [0, u32::MAX]];
 /// Directions in which [`GrassField::fitting`] looks, and metres from one of its rings to the next.
 const AROUND: u32 = 48;
 const RING: f32 = 2.0;
+/// The most of `Settings3D::foliage` that counts.
+pub const MOST_AMOUNT: f32 = 4.0;
 /// The furthest that grass can reach, in metres.
 const MOST_REACH: f32 = 200.0;
+/// `FALL` in grass.wgsl: how fast blades get fewer from `full` on. With 1 there are half as many at twice the distance.
+const FALL: f32 = 1.25;
+/// Up to how many times its reach the ground of a field has the colour of its grass, for a value of `far_ground` in
+/// [`trial`](crate::trial). Where the meadow goes on as far slopes it has to be far away before it ends.
+fn tint_reach(far_ground: f32) -> f32 {
+    if far_ground > 0.0 { 3.0 + 3.0 * (far_ground - 1.0).clamp(0.0, 1.0) } else { 1.0 }
+}
 /// Metres in which a field ends at its edge, and the largest share of its size that this may take.
 const SOFT: f32 = 1.5;
 const MOST_SOFT: f32 = 0.15;
@@ -155,8 +284,10 @@ pub struct GrassField {
     /// Metres. The blades are half to one and a half times as tall.
     pub blade_height: f32,
     pub blade_width: f32,
-    /// On a square metre where the density is full.
+    /// On a square metre where the density is full, with a `Settings3D::foliage` of 1.
     pub blades: f32,
+    /// The share of them that are broad leaves close to the ground, in steps of an eighth.
+    pub leaves: f32,
     /// Metres up to which all of them are there, and where the last one goes.
     pub full: f32,
     pub reach: f32,
@@ -181,6 +312,7 @@ impl Default for GrassField {
             blade_height: 0.35,
             blade_width: 0.01,
             blades: 600.0,
+            leaves: 0.0,
             full: 8.0,
             reach: 80.0,
             root: [0.03, 0.055, 0.014],
@@ -233,7 +365,7 @@ impl GrassField {
     ///
     /// Grass is taken to be everywhere around the camera, up to the size of the field. So the answer depends on how high the
     /// camera is and how steep it looks down, and stays the same while it turns or walks on level ground.
-    fn fitting(&self, camera: &Camera, extent: [u32; 2], reach: f32, full: f32) -> f32 {
+    fn fitting(&self, camera: &Camera, extent: [u32; 2], reach: f32, full: f32, amount: f32) -> f32 {
         let tall = self.blade_height * 1.5;
         // As far as a blade of a square can be from its middle, with what the wind does to it.
         let (over, side) = (tall * 1.5, std::f32::consts::SQRT_2);
@@ -254,7 +386,7 @@ impl GrassField {
             let mut sum = [0.0; 3];
             for (nearest, squares) in rings.iter().filter(|(nearest, _)| *nearest < reach) {
                 let detail = NEAR.iter().filter(|from| *nearest >= **from).count();
-                sum[detail] += squares * (kept(*nearest, full, reach) * self.blades / BUNDLE as f32).ceil();
+                sum[detail] += squares * (kept(*nearest, full, reach, [near_by(amount), amount]) * self.blades / BUNDLE as f32).ceil();
             }
             sum.iter().all(|sum| *sum <= 0.95 * ROOM as f32)
         };
@@ -316,13 +448,13 @@ impl GrassField {
 
     /// Where the bundles of each detail begin in the field's list, and where the last ones end. A small field never has as many
     /// as a meadow, wherever the camera is, so it gets less room.
-    fn rooms(&self, reach: f32) -> [u32; 4] {
+    fn rooms(&self, reach: f32, amount: f32) -> [u32; 4] {
         if !crate::trial::GRASS_ROOM.on() {
             return [0, ROOM, 2 * ROOM, 3 * ROOM];
         }
         let [low, high] = self.corners();
         let own = (high - low).to_array().map(|long| long as u64 + 4);
-        let each = u64::from((self.blades.ceil() as u32).div_ceil(BUNDLE));
+        let each = u64::from(((self.blades * near_by(amount)).ceil() as u32).div_ceil(BUNDLE));
         // How far a square can be when it still counts as so near, with what its blades lean over.
         let over = 0.5 + self.blade_height * 1.5 * 1.5;
         let mut end = 0;
@@ -390,10 +522,49 @@ impl GrassField {
     }
 }
 
-/// `kept` in grass.wgsl: the share of the blades that is there at a distance.
-fn kept(distance: f32, full: f32, reach: f32) -> f32 {
-    let end = ((distance / reach - 0.8) / 0.2).clamp(0.0, 1.0);
-    (full / distance.max(0.01)).min(1.0) * (1.0 - end * end * (3.0 - 2.0 * end))
+/// From where a view asks how far away its grass is. That is its camera, unless it has no perspective. Such a camera may stand a
+/// kilometre back, and shows things as large as one with an angle of 60 degrees does from 0.866 times its height away. So it asks from
+/// there, in front of what it looks at.
+fn eye_of(camera: &Camera, fields: &[&GrassField]) -> Vec3 {
+    let Projection3D::Orthographic { height } = camera.projection else { return camera.position };
+    let ahead = camera.rotation * Vec3::NEG_Z;
+    // The place on the line of sight that is as high as the nearest field, so that it goes along with what the camera looks at. One
+    // that looks along the ground never gets there, and has the place that is as far ahead as the middle of the field.
+    let along = |field: &&GrassField| {
+        let [low, high] = field.corners();
+        let middle = (low + high) * 0.5;
+        let to = Vec3::new(middle.x, field.low + 0.5 * field.range, middle.y) - camera.position;
+        let away = ahead.dot(to);
+        (if ahead.y.abs() > 0.17 { to.y / ahead.y } else { away }, (to - ahead * away).length())
+    };
+    let nearest = fields.iter().map(along).min_by(|a, b| a.1.total_cmp(&b.1));
+    camera.position + ahead * nearest.map_or(0.0, |(away, _)| away - 0.866 * height)
+}
+
+/// `kept` in grass.wgsl: how many of the blades are there at a distance, as a share of `GrassField::blades`. `amount` is what the
+/// settings want, and more than 1 of it is only for the ground near by, since far blades hide each other anyway.
+fn kept(distance: f32, full: f32, reach: f32, [near, amount]: [f32; 2]) -> f32 {
+    let smooth = |from: f32, to: f32| {
+        let t = ((distance - from) / (to - from).max(1.0e-3)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let few = amount.min(1.0);
+    let amount = near + (few - near) * smooth(full, if amount > 1.0 { 4.0 } else { 2.0 } * full);
+    amount * (full / distance.max(0.01)).min(1.0).powf(FALL) * (1.0 - smooth(0.8 * reach, reach))
+}
+
+/// What there is of the blades up to `full`, where one sees each of them. From there on they get fewer until there are as many as
+/// `amount` wants at twice that distance. Few of all blades are so near, so they cost little.
+fn near_by(amount: f32) -> f32 {
+    more_of(amount, crate::trial::GRASS_NEAR.get())
+}
+fn more_of(amount: f32, times: f32) -> f32 {
+    amount.max((amount * times).min(1.0))
+}
+
+/// What a view gets of the distances of a field: `reach` and `full` are shorter where there are few plants.
+fn shorter(amount: f32) -> f32 {
+    (0.5 + 0.5 * amount).min(1.0)
 }
 
 /// `Field` in grass.wgsl.
@@ -416,17 +587,23 @@ struct GpuField {
     tip: [f32; 4],
     own: [f32; 2],
     earths: u32,
-    pad: u32,
+    amount: f32,
     start: [i32; 2],
     squares: [u32; 2],
     rooms: [u32; 4],
     soft: [f32; 4],
     /// The way to the sun, and how much of the shade beside the blades there is.
     sun: [f32; 4],
+    /// How many of eight blades are broad leaves, how much blade there is in relation to an amount of 1, and up to how many
+    /// times its reach the ground has the colour of the grass. The last is 1 in a frame in which blades are kept.
+    made: [f32; 4],
+    /// From where distances count to the camera, see [`eye_of`], and how much of a meadow stays behind the last blade.
+    eye: [f32; 4],
 }
 
 impl GpuField {
-    fn new(field: &GrassField, eye: Vec3, reach: f32, full: f32, soft: [f32; 4], sun_direction: [f32; 3]) -> Self {
+    #[allow(clippy::too_many_arguments)]
+    fn new(field: &GrassField, eye: Vec3, reach: f32, full: f32, amount: f32, soft: [f32; 4], sun_direction: [f32; 3]) -> Self {
         let [r, g, b] = field.tip;
         let (start, squares) = field.squares(eye, reach);
         Self {
@@ -442,38 +619,85 @@ impl GpuField {
             full,
             root: field.root,
             slant: 1.0 / (-sun_direction[1]).max(0.1),
-            tip: [r, g, b, 1.0],
+            tip: [r, g, b, near_by(amount)],
             own: field.own,
             earths: field.known().len() as u32,
-            pad: 0,
+            amount,
             start,
             squares,
-            rooms: field.rooms(reach),
+            rooms: field.rooms(reach, amount),
             soft,
             sun: [-sun_direction[0], -sun_direction[1], -sun_direction[2], crate::trial::GRASS_SHADE.get()],
+            made: [
+                (field.leaves.clamp(0.0, 1.0) * crate::trial::LOW_LEAVES.get() * 8.0).round(),
+                // Fewer blades are wider, but not so much that they cover as much.
+                if amount < 1.0 { amount.max(0.02).powf(0.25) } else { amount },
+                tint_reach(crate::trial::FAR_GROUND.get()),
+                0.0,
+            ],
+            eye: [0.0, 0.0, 0.0, (crate::trial::FAR_GROUND.get() - 1.0).clamp(0.0, 1.0)],
         }
     }
 }
 
 /// What draws grass. There is a second one for wet grass.
 struct Brushes {
-    /// Of the blades and of the ground under them.
-    layouts: [Vec<wgpu::BindGroupLayout>; 2],
+    /// `DRY` or `WET`, and the layouts of the first group of each.
+    passes: [usize; 5],
+    layouts: [Vec<wgpu::BindGroupLayout>; 5],
+    keep: wgpu::ComputePipeline,
+    cover: [wgpu::RenderPipeline; 2],
+    /// Both of `cover` in one, if the card can.
+    ground: Option<wgpu::RenderPipeline>,
     /// By detail.
     draw: [wgpu::RenderPipeline; 3],
-    cover: [wgpu::RenderPipeline; 2],
+    kept: [wgpu::RenderPipeline; 3],
 }
 
 /// Made with the first grass, so a world without any pays nothing.
 struct Kit {
-    /// By pass and group.
-    layouts: [Vec<wgpu::BindGroupLayout>; 4],
+    /// Of `pick` and `earths`, by group.
+    layouts: [Vec<wgpu::BindGroupLayout>; 2],
     pick: wgpu::ComputePipeline,
     earths: wgpu::ComputePipeline,
     dry: Brushes,
     corners: wgpu::Buffer,
-    /// Arguments of draws of nothing, copied before the bundles are counted.
+    /// The arguments of nothing, copied before anything is counted, see `nothing`.
     nothing: wgpu::Buffer,
+    /// The number of each detail with one of `RINGS`, `APART` from each other.
+    details: wgpu::Buffer,
+}
+
+/// The list of all blades that are kept, for one view after the other.
+struct Pool {
+    blades: wgpu::Buffer,
+    /// How many it has room for.
+    room: u32,
+    taken: wgpu::Buffer,
+}
+
+/// What a field needs to have its blades kept.
+struct Keep {
+    /// [`Pool::room`] of the pool it was made for. A pool only ever becomes larger.
+    room: u32,
+    /// Arguments of the draws of three details, and of three for the bundles that found no room.
+    draws: wgpu::Buffer,
+    /// The bundles of these draws.
+    lists: wgpu::Buffer,
+}
+
+/// What a field gives to the [`Brushes`] that draw it.
+struct Groups {
+    draw: wgpu::BindGroup,
+    cover: wgpu::BindGroup,
+    ground: Option<wgpu::BindGroup>,
+    kept: Option<KeptGroups>,
+}
+
+struct KeptGroups {
+    find: wgpu::BindGroup,
+    draw: wgpu::BindGroup,
+    left: wgpu::BindGroup,
 }
 
 /// A field in a view.
@@ -491,22 +715,17 @@ struct Patch {
     rooms: [u32; 4],
     look: wgpu::BindGroup,
     uniform: Input,
-    /// Arguments of the three draws.
+    /// The colours under it.
+    colors: wgpu::Buffer,
+    /// How many bundles each detail has, as the arguments of three draws or of three dispatches.
     draws: wgpu::Buffer,
     bundles: wgpu::Buffer,
-    /// The colours of `earths`.
-    colors: wgpu::Buffer,
     pick: wgpu::BindGroup,
-    /// Of the blades and of the ground under them.
-    dry: [wgpu::BindGroup; 2],
-    /// The same for wet grass, for the generation of the scene, which has the map of what is under a roof.
-    wet: Option<(u64, [wgpu::BindGroup; 2])>,
-}
-
-impl Patch {
-    fn groups(&self, wet: bool) -> &[wgpu::BindGroup; 2] {
-        self.wet.as_ref().filter(|_| wet).map_or(&self.dry, |(_, groups)| groups)
-    }
+    /// None in frames in which no blade is kept.
+    keep: Option<Keep>,
+    /// Those of dry grass have no number. Those of wet grass have the generation of the scene, whose map of what is under a roof
+    /// is in them.
+    groups: Option<(Option<u64>, Groups)>,
 }
 
 #[derive(Default)]
@@ -517,35 +736,53 @@ pub struct Grass {
     materials: Option<([u64; 2], [wgpu::BindGroup; 2])>,
     /// By view, and then by field. A field that is out of reach has none.
     views: Vec<Vec<Option<Patch>>>,
+    pool: Option<Pool>,
+    /// In place of [`MOST_KEPT`].
+    #[cfg(test)]
+    most_kept: Option<u32>,
     /// Whether the log has it that a field asks for too much.
     told: bool,
 }
 
-fn module_of(gpu: &Gpu, pass: &PassDesc) -> wgpu::ShaderModule {
-    let source = wgpu::ShaderSource::Wgsl(pass.source().into());
-    gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("grass"), source })
+impl Grass {
+    /// The arguments of the draws of every field in a view: five words for each, of which the second is how many bundles of at the
+    /// most [`BLADES`] it has in view.
+    pub fn draws(&self, view: usize) -> impl Iterator<Item = &wgpu::Buffer> {
+        self.views.get(view).into_iter().flatten().flatten().map(|patch| patch.keep.as_ref().map_or(&patch.draws, |keep| &keep.draws))
+    }
+}
+
+fn compute_of(gpu: &Gpu, module: &wgpu::ShaderModule, pass: &PassDesc, layouts: &[wgpu::BindGroupLayout]) -> wgpu::ComputePipeline {
+    gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(pass.entry),
+        layout: Some(&pass.pipeline_layout(&gpu.device, layouts)),
+        module,
+        entry_point: Some(pass.entry),
+        compilation_options: Default::default(),
+        cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
+    })
 }
 
 impl Brushes {
     fn wet(gpu: &Gpu) -> Self {
-        Self::new(gpu, &module_of(gpu, &PASSES[WET_DRAW]), [WET_DRAW, WET_COVER])
+        Self::new(gpu, &gpu.device.create_shader_module(PASSES[WET[0]].module()), WET)
     }
 
-    fn new(gpu: &Gpu, module: &wgpu::ShaderModule, passes: [usize; 2]) -> Self {
-        let [blades, below] = passes.map(|at| &PASSES[at]);
-        let layouts = [blades, below].map(|pass| pass.bind_group_layouts(&gpu.device));
-        let [for_blades, for_below] = [(blades, &layouts[0]), (below, &layouts[1])].map(|(pass, own)| pass.pipeline_layout(&gpu.device, own));
-        let draw = |at: usize| {
-            let detail = at as f64;
+    fn new(gpu: &Gpu, module: &wgpu::ShaderModule, passes: [usize; 5]) -> Self {
+        let layouts = passes.map(|at| PASSES[at].bind_group_layouts(&gpu.device));
+        let [blades, below, keep, kept, ground] = std::array::from_fn(|at| (&PASSES[passes[at]], &layouts[at]));
+        let layout = |(pass, own): (&PassDesc, &Vec<wgpu::BindGroupLayout>)| pass.pipeline_layout(&gpu.device, own);
+        let draw = |of: (&PassDesc, &Vec<wgpu::BindGroupLayout>), detail: usize| {
+            let (pass, detail) = (of.0, detail as f64);
             let constants = &[("DETAIL", detail)];
             let options = || wgpu::PipelineCompilationOptions { constants, ..Default::default() };
             let targets = [GB_COLOR_FORMAT, GB_NORMAL_FORMAT, GB_PARAMS_FORMAT, HDR_FORMAT, MOTION_FORMAT];
             gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(blades.entry),
-                layout: Some(&for_blades),
+                label: Some(pass.entry),
+                layout: Some(&layout(of)),
                 vertex: wgpu::VertexState {
                     module,
-                    entry_point: Some(blades.entry),
+                    entry_point: Some(pass.entry),
                     compilation_options: options(),
                     buffers: &[],
                 },
@@ -554,7 +791,7 @@ impl Brushes {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module,
-                    entry_point: Some(blades.also[0]),
+                    entry_point: Some(pass.also[0]),
                     compilation_options: options(),
                     targets: &targets.map(|format| Some(format.into())),
                 }),
@@ -574,11 +811,11 @@ impl Brushes {
             let colour = wgpu::ColorTargetState { format: GB_COLOR_FORMAT, blend, write_mask: colour };
             let params = wgpu::ColorTargetState { format: GB_PARAMS_FORMAT, blend: None, write_mask: params };
             gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(below.entry),
-                layout: Some(&for_below),
+                label: Some(below.0.entry),
+                layout: Some(&layout(below)),
                 vertex: wgpu::VertexState {
                     module,
-                    entry_point: Some(below.entry),
+                    entry_point: Some(below.0.entry),
                     compilation_options: options(),
                     buffers: &[],
                 },
@@ -587,7 +824,7 @@ impl Brushes {
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module,
-                    entry_point: Some(below.also[0]),
+                    entry_point: Some(below.0.also[0]),
                     compilation_options: options(),
                     targets: &[Some(colour), Some(params)],
                 }),
@@ -595,44 +832,84 @@ impl Brushes {
                 cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             })
         };
-        let (draw, cover) = join(|| array_at_once(draw), || array_at_once(cover));
-        Self { layouts, draw, cover }
+        let once = || gpu.device.features().contains(TWO_COLORS).then(|| ground_once(gpu, ground.0, &layout(ground)));
+        let draws = || array_at_once(|at| draw([blades, kept][at / 3], at % 3));
+        let ((keep, draws), (cover, ground)) =
+            join(|| join(|| compute_of(gpu, module, keep.0, keep.1), draws), || join(|| array_at_once(cover), once));
+        let [near, middle, far, kept @ ..]: [wgpu::RenderPipeline; 6] = draws;
+        Self { passes, layouts, keep, cover, ground, draw: [near, middle, far], kept }
     }
 
-    /// The groups of a field, of its blades and of the ground under them.
-    fn groups(&self, ctx: &FrameContext<'_>, patch: [&wgpu::Buffer; 3], given: &Input, map: Option<&wgpu::TextureView>) -> [wgpu::BindGroup; 2] {
-        let [land, bundles, colors] = patch.map(|buffer| buffer.as_entire_binding());
-        let shared = [(0, ctx.targets.uniform.as_entire_binding()), (1, given.binding()), (2, land), (7, colors)];
-        let depth = wgpu::BindingResource::TextureView(&ctx.targets.depth.view);
-        let mut own = [(5, bundles), (6, depth)].into_iter();
-        [0, 1].map(|at| {
-            let map = map.map(|view| (10, wgpu::BindingResource::TextureView(view)));
-            let entries: Vec<_> = shared.iter().cloned().chain(own.next()).chain(map).collect();
-            bind(ctx.gpu, PASSES[[DRAW, COVER][at]].entry, &self.layouts[at][0], &entries)
-        })
+    /// `details` are those of the [`Kit`], and `map` is what wet grass has to know, the map of what is under a roof.
+    fn groups(
+        &self,
+        ctx: &FrameContext<'_>,
+        patch: &Patch,
+        pool: Option<&Pool>,
+        details: wgpu::BindingResource<'_>,
+        map: Option<&wgpu::TextureView>,
+    ) -> Groups {
+        let t = &*ctx.targets;
+        let [view, given] = [(0, t.uniform.as_entire_binding()), (1, patch.uniform.binding())];
+        let [land, colors] = [(2, patch.land.as_entire_binding()), (7, patch.colors.as_entire_binding())];
+        let bundles = (5, patch.bundles.as_entire_binding());
+        let depth = (6, wgpu::BindingResource::TextureView(&t.depth.view));
+        let params = (17, wgpu::BindingResource::TextureView(&t.gb_params.view));
+        let map = map.map(|map| (10, wgpu::BindingResource::TextureView(map)));
+        let plain = |at: usize, entries: &[(u32, wgpu::BindingResource<'_>)]| {
+            bind(ctx.gpu, PASSES[self.passes[at]].entry, &self.layouts[at][0], entries)
+        };
+        let group = |at: usize, entries: &[(u32, wgpu::BindingResource<'_>)]| {
+            let entries: Vec<_> = entries.iter().cloned().chain(map.clone()).collect();
+            plain(at, &entries)
+        };
+        let cover = [view.clone(), given.clone(), land.clone(), depth, colors.clone()];
+        let ground: Vec<_> = cover.iter().cloned().chain([params]).collect();
+        let kept = patch.keep.as_ref().zip(pool).map(|(keep, pool)| {
+            let blades = pool.blades.as_entire_binding();
+            let lists = keep.lists.as_entire_binding();
+            let find = [
+                view.clone(),
+                given.clone(),
+                land.clone(),
+                bundles.clone(),
+                colors.clone(),
+                (11, details),
+                (13, blades.clone()),
+                (14, keep.draws.as_entire_binding()),
+                (15, lists.clone()),
+                (16, pool.taken.as_entire_binding()),
+            ];
+            KeptGroups {
+                find: group(2, &find),
+                // Their colours are worked out by then, so they don't need the map.
+                draw: plain(3, &[view.clone(), given.clone(), (5, lists.clone()), (12, blades)]),
+                left: group(0, &[view.clone(), given.clone(), land.clone(), (5, lists), colors.clone()]),
+            }
+        });
+        Groups {
+            cover: group(1, &cover),
+            ground: self.ground.as_ref().map(|_| group(4, &ground)),
+            draw: group(0, &[view, given, land, bundles, colors]),
+            kept,
+        }
     }
 }
 
 impl Kit {
     fn new(gpu: &Gpu) -> Self {
-        let layouts = [PICK, DRAW, COVER, EARTHS].map(|at| PASSES[at].bind_group_layouts(&gpu.device));
-        let module = module_of(gpu, &PASSES[PICK]);
-        let compute = |at: usize| {
-            gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(PASSES[at].entry),
-                layout: Some(&PASSES[at].pipeline_layout(&gpu.device, &layouts[at])),
-                module: &module,
-                entry_point: Some(PASSES[at].entry),
-                compilation_options: Default::default(),
-                cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
-            })
-        };
-        let computes = || array_at_once(|at| compute([PICK, EARTHS][at]));
-        let ([pick, earths], dry) = join(computes, || Brushes::new(gpu, &module, [DRAW, COVER]));
+        let layouts = [PICK, EARTHS].map(|at| PASSES[at].bind_group_layouts(&gpu.device));
+        let module = gpu.device.create_shader_module(PASSES[PICK].module());
+        let computes = || array_at_once(|at| compute_of(gpu, &module, &PASSES[[PICK, EARTHS][at]], &layouts[at]));
+        let ([pick, earths], dry) = join(computes, || Brushes::new(gpu, &module, DRY));
         let (corners, parts) = corners();
-        let args = parts.map(|part| [part.len() as u32, 0, part.start as u32, 0, 0]);
+        let args = nothing(&parts);
         let nothing = storage_buffer(gpu, "no grass", size_of_val(&args) as u64);
         gpu.queue.write_buffer(&nothing, 0, bytemuck::cast_slice(&args));
+        let details = uniform_buffer(gpu, "details and rings of grass", APART * RINGS.len() as u64);
+        for (at, [from, to]) in (0u32..).zip(RINGS) {
+            gpu.queue.write_buffer(&details, u64::from(at) * APART, bytemuck::bytes_of(&[at, from, to, 0]));
+        }
         let indices = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("corners of grass"),
             size: size_of_val(&corners[..]) as u64,
@@ -640,10 +917,10 @@ impl Kit {
             mapped_at_creation: false,
         });
         gpu.queue.write_buffer(&indices, 0, bytemuck::cast_slice(&corners));
-        Self { layouts, pick, earths, dry, corners: indices, nothing }
+        Self { layouts, pick, earths, dry, corners: indices, nothing, details }
     }
 
-    fn patch(&self, ctx: &FrameContext<'_>, field: &GrassField, reach: f32) -> Patch {
+    fn patch(&self, ctx: &FrameContext<'_>, field: &GrassField, rooms: [u32; 4]) -> Patch {
         use wgpu::BufferUsages as U;
         let gpu = ctx.gpu;
         let known = field.known();
@@ -651,7 +928,7 @@ impl Kit {
         write_land(gpu, &buffer, field);
         let list = storage_buffer(gpu, "what grass stands on", (known.len().max(1) * size_of::<Earth>()) as u64);
         gpu.queue.write_buffer(&list, 0, bytemuck::cast_slice(known));
-        let colors = storage_buffer(gpu, "colours under grass", known.len().max(1) as u64 * 16);
+        let under = storage_buffer(gpu, "colours under grass", known.len().max(1) as u64 * 16);
         let uniform = Input::of::<GpuField>(gpu);
         let draws = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("grass draws"),
@@ -659,19 +936,19 @@ impl Kit {
             usage: U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC,
             mapped_at_creation: false,
         });
-        let rooms = field.rooms(reach);
         let bundles = storage_buffer(gpu, "bundles of grass", u64::from(rooms[3]).max(1) * 8);
         let view = ctx.targets.uniform.as_entire_binding();
         let (given, land) = (uniform.binding(), buffer.as_entire_binding());
         let pick = [
+            (11, self.detail()),
             (0, view),
             (1, given.clone()),
             (2, land),
             (3, draws.as_entire_binding()),
             (4, bundles.as_entire_binding()),
         ];
-        let look = [(1, given), (8, list.as_entire_binding()), (9, colors.as_entire_binding())];
-        let group = |at: usize, entries: &[_]| bind(gpu, PASSES[at].entry, &self.layouts[at][0], entries);
+        let look = [(1, given), (8, list.as_entire_binding()), (9, under.as_entire_binding())];
+        let group = |of: usize, entries: &[_]| bind(gpu, PASSES[[PICK, EARTHS][of]].entry, &self.layouts[of][0], entries);
         Patch {
             made_for: ctx.targets.generation(),
             samples: field.samples.clone(),
@@ -680,16 +957,83 @@ impl Kit {
             earths: field.earths.clone(),
             list: list.clone(),
             rooms,
-            look: group(EARTHS, &look),
-            pick: group(PICK, &pick),
-            dry: self.dry.groups(ctx, [&buffer, &bundles, &colors], &uniform, None),
-            wet: None,
+            look: group(1, &look),
+            pick: group(0, &pick),
+            keep: None,
+            groups: None,
             uniform,
+            colors: under.clone(),
             draws,
             bundles,
-            colors,
         }
     }
+
+    /// One of `details`, which one is said with the group.
+    fn detail(&self) -> wgpu::BindingResource<'_> {
+        wgpu::BindingResource::Buffer(wgpu::BufferBinding { buffer: &self.details, offset: 0, size: std::num::NonZeroU64::new(16) })
+    }
+}
+
+/// What keeps the blades of a field in a pool.
+fn keep(gpu: &Gpu, patch: &Patch, pool: &Pool) -> Keep {
+    use wgpu::BufferUsages as U;
+    let draws = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("draws of kept grass"),
+        size: DRAW_SIZE * 6,
+        usage: U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    Keep { room: pool.room, draws, lists: storage_buffer(gpu, "bundles of kept grass", patch.bundles.size()) }
+}
+
+/// Both parts of the ground in one draw, for a device with [`TWO_COLORS`].
+fn ground_once(gpu: &Gpu, pass: &PassDesc, layout: &wgpu::PipelineLayout) -> wgpu::RenderPipeline {
+    use wgpu::{BlendComponent, BlendFactor, BlendOperation};
+    let module = gpu.device.create_shader_module(pass.module());
+    let constants = &[("PART", 2.0)];
+    let options = || wgpu::PipelineCompilationOptions { constants, ..Default::default() };
+    // What was there is lost by the share that the second colour says, which is another one for the alpha.
+    let part = |src_factor, dst_factor| BlendComponent { src_factor, dst_factor, operation: BlendOperation::Add };
+    let blend = wgpu::BlendState {
+        color: part(BlendFactor::Src1, BlendFactor::OneMinusSrc1),
+        alpha: part(BlendFactor::Zero, BlendFactor::OneMinusSrc1Alpha),
+    };
+    let color = wgpu::ColorTargetState { format: GB_COLOR_FORMAT, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL };
+    gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(pass.also[0]),
+        layout: Some(layout),
+        vertex: wgpu::VertexState { module: &module, entry_point: Some(pass.entry), compilation_options: options(), buffers: &[] },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some(pass.also[0]),
+            compilation_options: options(),
+            targets: &[Some(color)],
+        }),
+        multiview_mask: None,
+        cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
+    })
+}
+
+/// Whether two of the fields lie over each other. Then their ground has to be drawn in two parts, because nobody says which of two
+/// images that one draw writes to a place is the last.
+fn overlap(fields: &[&GrassField]) -> bool {
+    // Those of one meadow share an edge, or miss it by a rounding.
+    const EDGE: f32 = 0.01;
+    let corners: Vec<_> = fields.iter().map(|field| field.corners()).collect();
+    let over = |[low, high]: &[Vec2; 2], [other_low, other_high]: &[Vec2; 2]| {
+        (*low + EDGE).cmplt(*other_high).all() && (*other_low + EDGE).cmplt(*high).all()
+    };
+    corners.iter().enumerate().any(|(at, one)| corners[..at].iter().any(|other| over(one, other)))
+}
+
+/// Arguments of nothing: of the three draws of [`Patch::draws`], of the three dispatches that take their place where blades are
+/// kept, and of the six draws of [`Keep::draws`]. `parts` are the corners of each detail. The second word is what is counted.
+fn nothing(parts: &[std::ops::Range<usize>; 3]) -> [[u32; 5]; 12] {
+    let draws = parts.clone().map(|part| [part.len() as u32, 0, part.start as u32, 0, 0]);
+    std::array::from_fn(|at| if at / 3 == 1 { [0, 0, 1, 1, 0] } else { draws[at % 3] })
 }
 
 /// The corners of the triangles of a bundle, and which of them belong to each detail. A blade is a strip, so most of its corners
@@ -749,34 +1093,65 @@ impl Grass {
         // Light probes don't look at grass. It is no occluder to speak of, and it would be in the way of their faces.
         let fields: Vec<_> = ctx.world.grass.iter().filter(|field| field.grows() && !ctx.targets.capture).collect();
         patches.resize_with(fields.len(), || None);
-        let amount = ctx.view.settings.grass.clamp(0.05, 1.0);
+        let amount = (ctx.view.settings.foliage * crate::trial::GRASS_AMOUNT.get()).clamp(0.0, MOST_AMOUNT);
+        let tints = tint_reach(crate::trial::FAR_GROUND.get());
         // A large meadow is made of many fields, and each is a picture of its own to go over. What is out of reach has no blade
         // and no shade in the picture. It keeps its buffers for some metres more, so that nobody who walks to and fro makes
         // them again and again.
         let mut near = vec![];
+        let camera = &ctx.view.camera;
+        let eye = eye_of(camera, &fields);
         for (at, field) in fields.iter().enumerate() {
-            let reach = field.reach.min(MOST_REACH) * amount;
-            let past = field.away(ctx.view.camera.position) - reach - 8.0 * field.blade_height;
-            if past < 0.0 {
+            let reach = field.reach.min(MOST_REACH) * shorter(amount);
+            let away = field.away(eye) - 8.0 * field.blade_height;
+            if amount <= 0.0 {
+                patches[at] = None;
+            } else if away < tints * reach {
                 near.push((at, *field));
-            } else if past > 0.25 * reach {
+            } else if away > (tints + 0.25) * reach {
                 patches[at] = None;
             }
         }
         if near.is_empty() {
             return;
         }
+        // Of the others only the ground is seen, in the colour of its grass.
+        let with_blades = |field: &GrassField| field.away(eye) < field.reach.min(MOST_REACH) * shorter(amount) + 8.0 * field.blade_height;
         let Some(kit) = self.kit.get(ctx.gpu, Kit::new) else { return };
         // They start to be made with the first drop, and by then nothing is wet yet.
         let weather = ctx.world.weather.as_ref().filter(|weather| weather.gets_wet());
         let wet = weather.and_then(|_| self.wet.get(ctx.gpu, Brushes::wet)).filter(|_| weather.is_some_and(Weather3D::is_wet));
         let wet = wet.and_then(|brushes| Some((&*brushes, ctx.scene.cover.view()?)));
+        let (brushes, map) = wet.map_or((&kit.dry, None), |(brushes, map)| (brushes, Some(map)));
+        let keeps = crate::trial::GRASS_KEPT.on();
+        if keeps {
+            let rooms = near.iter().filter(|(_, field)| with_blades(field)).map(|(_, field)| {
+                let [.., all] = field.rooms(field.reach.min(MOST_REACH) * shorter(amount), amount);
+                all.saturating_mul(BUNDLE)
+            });
+            #[cfg(test)]
+            let most = self.most_kept.unwrap_or(MOST_KEPT);
+            #[cfg(not(test))]
+            let most = MOST_KEPT;
+            let room = rooms.fold(0u32, u32::saturating_add).clamp(BUNDLE, most).next_power_of_two();
+            if self.pool.as_ref().is_none_or(|pool| pool.room < room) {
+                let blades = storage_buffer(ctx.gpu, "blades of grass", u64::from(room) * KEPT_SIZE);
+                self.pool = Some(Pool { blades, room, taken: storage_buffer(ctx.gpu, "how many blades of grass", 4) });
+            }
+        }
+        let pool = self.pool.as_ref().filter(|_| keeps);
+        if let Some(pool) = pool {
+            ctx.encoder.clear_buffer(&pool.taken, 0, None);
+        }
         for (at, field) in near.iter().copied() {
-            let (reach, wanted) = (field.reach.min(MOST_REACH) * amount, field.full * amount);
+            let (reach, wanted) = (field.reach.min(MOST_REACH) * shorter(amount), field.full * shorter(amount));
+            let whole = field.rooms(reach, amount);
+            // What has only the colour of its grass has no list of blades until somebody comes nearer, and then it keeps it.
+            let (rooms, has_blades) = if with_blades(field) { (whole, true) } else { ([0; 4], false) };
             let fits = |p: &Patch| {
                 let lengths = |samples: &[u32], under: &[u8], earths: &[Earth]| [samples.len(), under.len(), earths.len()];
                 p.made_for == ctx.targets.generation()
-                    && p.rooms == field.rooms(reach)
+                    && (p.rooms == rooms || !has_blades && p.rooms == whole)
                     && lengths(&p.samples, &p.under, &p.earths) == lengths(&field.samples, &field.under, &field.earths)
             };
             let patch = match &mut patches[at] {
@@ -793,9 +1168,9 @@ impl Grass {
                     }
                     patch
                 }
-                other => other.insert(kit.patch(ctx, field, reach)),
+                other => other.insert(kit.patch(ctx, field, rooms)),
             };
-            let full = field.fitting(&ctx.view.camera, ctx.view.extent, reach, wanted);
+            let full = field.fitting(&Camera { position: eye, ..*camera }, ctx.view.extent, reach, wanted, amount);
             if full < wanted && !self.told {
                 self.told = true;
                 log_warning!(
@@ -803,25 +1178,36 @@ impl Grass {
                     field.blades
                 );
             }
-            let given = GpuField::new(field, ctx.view.camera.position, reach, full, field.soft(&fields), ctx.world.environment.sun_direction);
+            let mut given = GpuField::new(field, eye, reach, full, amount, field.soft(&fields), ctx.world.environment.sun_direction);
+            given.eye[..3].copy_from_slice(&(camera.position - eye).to_array());
+            given.made[3] = if pool.is_some() { 1.0 } else { 0.0 };
             patch.uniform.write(0, bytemuck::bytes_of(&given));
-            ctx.encoder.copy_buffer_to_buffer(&kit.nothing, 0, &patch.draws, 0, kit.nothing.size());
-            if let Some((brushes, map)) = wet {
-                let made_for = ctx.scene.generation();
-                if patch.wet.as_ref().is_none_or(|(old, _)| *old != made_for) {
-                    let groups = brushes.groups(ctx, [&patch.land, &patch.bundles, &patch.colors], &patch.uniform, Some(map));
-                    patch.wet = Some((made_for, groups));
+            match pool {
+                None if patch.keep.is_some() => (patch.keep, patch.groups) = (None, None),
+                Some(pool) if has_blades && patch.keep.as_ref().is_none_or(|keep| keep.room != pool.room) => {
+                    (patch.keep, patch.groups) = (Some(keep(ctx.gpu, patch, pool)), None);
                 }
+                _ => {}
+            }
+            let made_for = map.map(|_| ctx.scene.generation());
+            if patch.groups.as_ref().is_none_or(|(old, _)| *old != made_for) {
+                patch.groups = Some((made_for, brushes.groups(ctx, patch, pool, kit.detail(), map)));
+            }
+            let from = if pool.is_some() { DRAW_SIZE * 3 } else { 0 };
+            ctx.encoder.copy_buffer_to_buffer(&kit.nothing, from, &patch.draws, 0, DRAW_SIZE * 3);
+            if let Some(keep) = &patch.keep {
+                ctx.encoder.copy_buffer_to_buffer(&kit.nothing, DRAW_SIZE * 6, &keep.draws, 0, DRAW_SIZE * 6);
             }
         }
-        let drawn: Vec<_> = near.iter().filter_map(|(at, field)| Some((patches[*at].as_ref()?, *field))).collect();
+        let of_patch = |at: usize| patches[at].as_ref().and_then(|patch| Some((patch, &patch.groups.as_ref()?.1)));
+        let drawn: Vec<_> = near.iter().filter_map(|(at, field)| of_patch(*at).map(|(patch, groups)| (patch, groups, *field))).collect();
         let pass = ctx.encoder.compute("grass in view");
-        if drawn.iter().any(|(_, field)| !field.known().is_empty()) {
+        if drawn.iter().any(|(.., field)| !field.known().is_empty()) {
             // Every frame, because a picture may have come and a colour may be another one, and it is next to nothing.
             let scene = &*ctx.scene;
             let made_for = [scene.generation(), scene.material_maps.generation()];
             if self.materials.as_ref().is_none_or(|(old, _)| *old != made_for) {
-                let layouts = &kit.layouts[EARTHS];
+                let layouts = &kit.layouts[1];
                 let materials = bind(ctx.gpu, PASSES[EARTHS].entry, &layouts[2], &[(0, scene.materials.as_entire_binding())]);
                 self.materials = Some((made_for, [materials, scene.material_maps.bind_group(ctx.gpu, &layouts[3])]));
             }
@@ -830,39 +1216,65 @@ impl Grass {
                 pass.set_bind_group(2, materials, &[]);
                 pass.set_bind_group(3, maps, &[]);
             }
-            for (patch, field) in drawn.iter().filter(|(_, field)| !field.known().is_empty()) {
+            for (patch, _, field) in drawn.iter().filter(|(.., field)| !field.known().is_empty()) {
                 pass.set_bind_group(0, &patch.look, &[]);
                 pass.dispatch_workgroups((field.known().len() as u32).div_ceil(16), 1, 1);
             }
         }
         pass.set_pipeline(&kit.pick);
-        for (patch, field) in &drawn {
-            let (_, squares) = field.squares(ctx.view.camera.position, field.reach.min(MOST_REACH) * amount);
-            let [wide, long] = squares.map(|many| many.div_ceil(8));
-            pass.set_bind_group(0, &patch.pick, &[]);
-            pass.dispatch_workgroups(wide, long, 1);
+        // Two dispatches that write to the same list run one after the other. Those of different fields may run at once.
+        let rings = if crate::trial::GRASS_RINGS.on() { 0..3 } else { 3..4 };
+        for (at, [from, to]) in (0u32..).zip(RINGS).skip(rings.start).take(rings.len()) {
+            for (patch, _, field) in drawn.iter().filter(|(.., field)| with_blades(field)) {
+                let (_, squares) = field.squares(eye, field.reach.min(MOST_REACH) * shorter(amount));
+                let [wide, long] = squares.map(|many| many.div_ceil(8));
+                if wide.max(long) > from {
+                    pass.set_bind_group(0, &patch.pick, &[at * APART as u32]);
+                    pass.dispatch_workgroups(wide.min(to), long.min(to), 1);
+                }
+            }
+        }
+        let kept = drawn.iter().filter(|(.., field)| with_blades(field));
+        let kept: Vec<_> = kept.filter_map(|(patch, groups, _)| Some((*patch, patch.keep.as_ref()?, groups.kept.as_ref()?))).collect();
+        if !kept.is_empty() {
+            pass.set_pipeline(&brushes.keep);
+        }
+        for (patch, _, groups) in &kept {
+            for detail in 0..3u32 {
+                pass.set_bind_group(0, &groups.find, &[detail * APART as u32]);
+                // How many bundles there are is the second word of each.
+                pass.dispatch_workgroups_indirect(&patch.draws, u64::from(detail) * DRAW_SIZE + 4);
+            }
         }
 
-        let brushes = wet.map_or(&kit.dry, |(brushes, _)| brushes);
         let t = &*ctx.targets;
         let load = |view| {
             let ops = wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store };
             Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops })
         };
+        let fields: Vec<_> = drawn.iter().map(|(.., field)| *field).collect();
+        let ground = brushes.ground.as_ref().filter(|_| crate::trial::GROUND_ONCE.on() && !overlap(&fields));
         // Before the blades, which have a depth of their own.
+        let targets = [&t.gb_color.view, &t.gb_params.view].map(load);
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("ground under grass"),
-            color_attachments: &[&t.gb_color.view, &t.gb_params.view].map(load),
+            color_attachments: &targets[..if ground.is_some() { 1 } else { 2 }],
             ..Default::default()
         });
         let shade = crate::trial::GRASS_SHADE.get() > 0.0;
-        for (patch, field) in &drawn {
+        for (_, groups, field) in &drawn {
             let [x, y, width, height] = field.on_screen(&ctx.view.camera, t.size, shade);
             if width == 0 || height == 0 {
                 continue;
             }
             pass.set_scissor_rect(x, y, width, height);
-            pass.set_bind_group(0, &patch.groups(wet.is_some())[1], &[]);
+            if let (Some(ground), Some(group)) = (ground, &groups.ground) {
+                pass.set_bind_group(0, group, &[]);
+                pass.set_pipeline(ground);
+                pass.draw(0..3, 0..1);
+                continue;
+            }
+            pass.set_bind_group(0, &groups.cover, &[]);
             for part in &brushes.cover {
                 pass.set_pipeline(part);
                 pass.draw(0..3, 0..1);
@@ -880,8 +1292,17 @@ impl Grass {
             ..Default::default()
         });
         pass.set_index_buffer(kit.corners.slice(..), wgpu::IndexFormat::Uint16);
-        for (patch, _) in &drawn {
-            pass.set_bind_group(0, &patch.groups(wet.is_some())[0], &[]);
+        for (_, keep, groups) in &kept {
+            for (group, pipelines, first) in [(&groups.draw, &brushes.kept, 0), (&groups.left, &brushes.draw, 3)] {
+                pass.set_bind_group(0, group, &[]);
+                for (detail, pipeline) in (first..).zip(pipelines) {
+                    pass.set_pipeline(pipeline);
+                    pass.draw_indexed_indirect(&keep.draws, detail * DRAW_SIZE);
+                }
+            }
+        }
+        for (patch, groups, _) in drawn.iter().filter(|(patch, _, field)| with_blades(field) && patch.keep.is_none()) {
+            pass.set_bind_group(0, &groups.draw, &[]);
             for (detail, pipeline) in (0u64..).zip(&brushes.draw) {
                 pass.set_pipeline(pipeline);
                 pass.draw_indexed_indirect(&patch.draws, detail * DRAW_SIZE);

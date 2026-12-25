@@ -7,7 +7,7 @@ use glam::{Affine3A, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 use crate::assets3d::AssetPath;
-use crate::render3d::nanite::mesh3d::rig::{Clip, Pose, Rig};
+use crate::render3d::nanite::mesh3d::rig::{Clip, Placement, Pose, Rig};
 use crate::scene::{Component, Context, EntityId, Resources, World};
 
 use super::limbs::{self, Aim, Limbs, smooth};
@@ -35,6 +35,7 @@ impl Rigs3D {
 /// Lets every [`Animator3D`] beside a [`NaniteMesh3D`] of `asset` know how long its clips are, from the next tick on. Call
 /// it once a mesh is cooked, and again when it is cooked anew.
 pub fn provide_rig(world: &mut World, asset: &AssetPath, rig: Option<&Arc<Rig>>) {
+    world.note_given();
     let rigs = world.resources.get_or_default::<Rigs3D>();
     match rig {
         Some(rig) => drop(rigs.models.insert(asset.clone(), rig.clone())),
@@ -84,6 +85,9 @@ pub struct Animator3D {
     limbs: Limbs,
     /// The pose of a [`Ragdoll3D`](super::Ragdoll3D) over all of it.
     fall: Option<Fall>,
+    /// See [`try_on`](Self::try_on).
+    #[serde(skip)]
+    tries: Option<Arc<Clip>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -155,6 +159,7 @@ impl Default for Animator3D {
             travel: Vec3::ZERO,
             limbs: Limbs::default(),
             fall: None,
+            tries: None,
         }
     }
 }
@@ -256,6 +261,10 @@ impl Animator3D {
         &mut self.limbs
     }
 
+    pub(super) fn fall(&self) -> &Option<Fall> {
+        &self.fall
+    }
+
     pub(super) fn fall_mut(&mut self) -> &mut Option<Fall> {
         &mut self.fall
     }
@@ -270,6 +279,12 @@ impl Animator3D {
         if let (Some(layer), true) = (self.layers.last_mut(), seconds.is_finite()) {
             (layer.time, layer.end, layer.after) = ([f64::from(seconds); 2], End::Ahead, None);
         }
+    }
+
+    /// Shows a clip that the model doesn't have, over and over and instead of all others, until it gets `None`. It is for an
+    /// editor that lets somebody look at a clip before the model takes it. [`set_time`](Self::set_time) says the moment.
+    pub fn try_on(&mut self, clip: Option<Arc<Clip>>) {
+        self.tries = clip;
     }
 
     /// The clips that came to their end in the last tick.
@@ -382,6 +397,18 @@ impl Animator3D {
         self.clips(rig, alpha, made);
         rig.joints_into(&made.pose, &mut made.places);
         self.limbs.apply(rig, alpha, (&mut made.pose, &mut made.places), &mut made.covered);
+        if let Some(up) = self.fall.as_ref().and_then(|fall| fall.up.as_ref())
+            && let Some(clip) = rig.clip(&up.clip)
+        {
+            let Poses { pose, other, places, .. } = &mut *made;
+            rig.sample(clip, inside(between64(up.time, alpha), clip.seconds, false), other);
+            let place = up.place[1].toward(&up.place[0], alpha).matrix();
+            for (_, own) in rig.joints.iter().zip(&mut *other).filter(|(joint, _)| joint.parent.is_none()) {
+                *own = Placement::of(&(place * own.matrix()));
+            }
+            mix(pose, other, smooth(between(up.share, alpha)), |_| true);
+            rig.joints_into(pose, places);
+        }
         if let Some(fall) = self.fall.as_ref().filter(|fall| fall.pose.iter().all(|pose| pose.len() == made.pose.len())) {
             let share = smooth(between(fall.share, alpha));
             for ((own, now), before) in made.pose.iter_mut().zip(&fall.pose[0]).zip(&fall.pose[1]) {
@@ -408,6 +435,10 @@ impl Animator3D {
 
     /// The same for some joints.
     pub(super) fn clips_some(&self, rig: &Rig, alpha: f32, made: &mut Poses, wanted: impl Fn(usize) -> bool + Copy) {
+        if let Some(clip) = &self.tries {
+            let time = self.top().map_or(0.0, |layer| between64(layer.time, alpha));
+            return rig.sample_some(clip, inside(time, clip.seconds, true), &mut made.pose, wanted);
+        }
         let first;
         let layers = if self.top().is_some() {
             &self.layers[..]
@@ -669,6 +700,24 @@ mod tests {
         assert!(!held.stays_as_it_is(), "it goes on in the next tick");
         assert_eq!(Animator3D { clip: "swim".into(), ..Default::default() }.time(), 0.0);
         assert_eq!(x(&Animator3D { clip: "swim".into(), ..Default::default() }, 1.0), 0.0);
+    }
+
+    #[test]
+    fn a_clip_that_is_tried_on_is_seen_instead_of_all_others() {
+        let mut animator = Animator3D::new("walk");
+        animator.set_time(0.5);
+        let mut other = rig().clips[1].clone();
+        other.name = "from another file".into();
+        animator.try_on(Some(Arc::new(other)));
+        assert_eq!(x(&animator, 1.0), 5.0);
+        // It goes round, and it needs no clip of the model.
+        animator.clip.clear();
+        animator.set_time(2.5);
+        assert_eq!(x(&animator, 1.0), 5.0);
+        animator.clip = "walk".into();
+        animator.set_time(0.5);
+        animator.try_on(None);
+        assert_eq!(x(&animator, 1.0), 0.5);
     }
 
     #[test]

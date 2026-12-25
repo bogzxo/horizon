@@ -17,14 +17,15 @@ use horizon_scene::{EntityId, World};
 
 use super::{
     convert::as_f64,
-    host::{GameplayError, Sounds, entity_key, read_f32},
+    host::{GameplayError, Sounds, entity_key, has_weather, read_f32},
     plane2d::{MOST_PARTICLES, layers_of, seconds},
     view3d::{read_vec3, vec3},
 };
 use crate::{
-    components3d::{Animator3D, Camera3D, Ground3D, GroundAsked, GroundMasks3D, ParticleEmitter3D, Ragdoll3D, behind_the_pivot},
+    components3d::{Animator3D, Camera3D, Ground3D, GroundAsked, GroundMasks3D, ParticleEmitter3D, Ragdoll3D, behind_the_pivot, made_of_painted},
     assets2d::SceneSpec,
     hidl::Value as Doc,
+    nature::{MadeOf, Waters, WeatherNow},
     physics3d::{ALL_LAYERS, CharacterState3D, Filter, Hit3D, Physics3D},
     render3d::{Camera, Projection3D},
 };
@@ -45,6 +46,24 @@ pub(super) fn lend<R>(hands: &Hands, scripts: impl FnOnce() -> R) -> R {
     out
 }
 
+scoped_tls::scoped_thread_local! {
+    /// The world of the scripts that run, for the questions that nothing in [`Shared`] answers. Nobody changes it until they
+    /// are through.
+    static SEEN: World
+}
+
+/// Runs `scripts`, whose questions about the world are answered by this one.
+pub(super) fn see<R>(world: &World, scripts: impl FnOnce() -> R) -> R {
+    SEEN.set(world, scripts)
+}
+
+fn ask_world(question: impl FnOnce(&World) -> Result<Value, Error>) -> Result<Value, Error> {
+    if !SEEN.is_set() {
+        return Err(Error::Failed("there is no world to ask outside of a tick".into()));
+    }
+    SEEN.with(question)
+}
+
 fn ask(question: impl FnOnce(&mut Shared) -> Result<Value, Error>) -> Result<Value, Error> {
     let hands = LENT.with_borrow(Clone::clone);
     let hands = hands.ok_or_else(|| Error::Failed("there is no world to ask outside of a tick".into()))?;
@@ -60,6 +79,8 @@ pub(super) struct Shared {
     entities: Vec<Option<(EntityId, Handle<Object>)>>,
     /// The entity whose script is running. Its own colliders are not in its way.
     pub asker: Option<EntityId>,
+    /// Whether any script asks what something is made of.
+    pub tells_kinds: bool,
     layers: Rc<[String]>,
     found: Vec<EntityId>,
     /// The entities with a `Ground3D` that scripts see.
@@ -148,10 +169,27 @@ impl Shared {
         Ok(Filter { mask, exclude: self.asker, sensors: false })
     }
 
+    /// The name of what `entity` is made of at a place, `null` if nobody knows or no script asks.
+    pub fn made_of(&self, world: &World, entity: EntityId, place: Vec3) -> Value {
+        if !self.tells_kinds {
+            return Value::Null;
+        }
+        let painted = || {
+            let (_, ground) = self.asked.iter().find(|(id, _)| *id == entity)?;
+            ground.made_of(&self.masks, place)
+        };
+        kind(made_of_painted(world, entity, painted))
+    }
+
     fn hit(&self, heap: &mut Heap, hit: Option<Hit3D>) -> Result<Value, Error> {
         let Some(hit) = hit else { return Ok(Value::Null) };
+        let made_of = match SEEN.is_set() {
+            true => SEEN.with(|world| self.made_of(world, hit.entity, hit.point)),
+            false => Value::Null,
+        };
         let made = (|| {
             let object = heap.alloc_object()?;
+            heap.set_field(object, "made_of", made_of)?;
             heap.set_field(object, "point", vec3(hit.point))?;
             heap.set_field(object, "normal", vec3(hit.normal))?;
             heap.set_field(object, "distance", Value::F32(hit.distance))?;
@@ -161,6 +199,10 @@ impl Shared {
         })();
         made.map_err(memory)
     }
+}
+
+fn kind(made_of: MadeOf) -> Value {
+    made_of.known().map_or(Value::Null, |kind| Value::Text(kind.name().into()))
 }
 
 fn memory(trap: Trap) -> Error {
@@ -178,6 +220,7 @@ fn length(args: &[Value], at: usize) -> Result<f32, Error> {
     Ok(value.max(0.0))
 }
 
+const PLACE: (&str, &str) = ("place", "vec3");
 const FROM: (&str, &str) = ("from", "vec3");
 const DIRECTION: (&str, &str) = ("direction", "vec3");
 const DISTANCE: (&str, &str) = ("distance", "f32");
@@ -185,7 +228,7 @@ const RADIUS: (&str, &str) = ("radius", "f32");
 const LAYER: (&str, &str) = ("layer", "dynamic");
 
 /// The names scripts call the queries by. The compiler makes a direct call of each.
-pub(super) const QUERIES: [&str; 7] = [
+pub(super) const QUERIES: [&str; 12] = [
     "physics3d.raycast",
     "physics3d.sweep_sphere",
     "physics3d.sweep_capsule",
@@ -194,6 +237,12 @@ pub(super) const QUERIES: [&str; 7] = [
     "__ground_under",
     "__camera_ray",
     "__camera_project",
+    "water3d.at",
+    "water3d.surface",
+    // For `change`, `wind_at` and `reaches` of `weather`.
+    "__weather_there",
+    "__wind_at",
+    "__open_sky",
 ];
 
 /// Installs the functions of `physics3d`. They only read the bodies, and a rewind puts those back exactly, so
@@ -204,7 +253,40 @@ pub(super) fn install(vm: &mut Vm) -> Result<(), GameplayError> {
         let done = vm.bindings_mut().install_query(name, params, "dynamic", call);
         done.map_err(|error| GameplayError::Script(format!("{name}: {error:?}")))
     };
-    let [raycast, sphere, capsule, overlap, under, ray, project] = QUERIES;
+    let [raycast, sphere, capsule, overlap, under, ray, project, water, surface, weather, wind, sky] = QUERIES;
+    add(water, &[PLACE], |heap, args| {
+        let place = vector(heap, args, 0)?;
+        let there = |world: &World| world.resources.get::<Waters>()?.at(place);
+        ask_world(|world| {
+            let Some(water) = there(world) else { return Ok(Value::Null) };
+            let entity = ask(|hands| Ok(hands.view(water.entity)))?;
+            let made = (|| {
+                let object = heap.alloc_object()?;
+                heap.set_field(object, "depth", Value::F32(water.depth))?;
+                heap.set_field(object, "entity", entity)?;
+                close(heap, object, "WaterAt")?;
+                Ok(Value::Object(object))
+            })();
+            made.map_err(memory)
+        })
+    })?;
+    add(surface, &[PLACE], |heap, args| {
+        let place = vector(heap, args, 0)?;
+        let height = |world: &World| world.resources.get::<Waters>()?.surface(place);
+        ask_world(|world| Ok(height(world).map_or(Value::Null, Value::F32)))
+    })?;
+    add(weather, &[], |_, _| {
+        ask_world(|world| has_weather(world).map(|()| Value::Null).map_err(|why| Error::Failed(why.into())))
+    })?;
+    add(wind, &[PLACE], |heap, args| {
+        let place = vector(heap, args, 0)?;
+        let blows = |world: &World| world.resources.get::<WeatherNow>().map(|now| now.wind_at(place));
+        ask_world(|world| Ok(vec3(blows(world).unwrap_or(Vec3::ZERO))))
+    })?;
+    add(sky, &[PLACE], |heap, args| {
+        let place = vector(heap, args, 0)?;
+        ask(|hands| Ok(Value::Bool(hands.physics.reaches(place))))
+    })?;
     add(ray, &[("camera", "dynamic"), ("point", "vec2")], |heap, args| {
         ask(|hands| {
             let Some(Value::Vec2(point)) = args.get(1) else { return Err(Error::Argument(1)) };
@@ -236,8 +318,10 @@ pub(super) fn install(vm: &mut Vm) -> Result<(), GameplayError> {
                 return Ok(Value::Null);
             };
             let Some((name, paint, share)) = ground.under(&hands.masks, place) else { return Ok(Value::Null) };
+            let made_of = ground.made_of(&hands.masks, place).unwrap_or_default();
             let made = (|| {
                 let object = heap.alloc_object()?;
+                heap.set_field(object, "made_of", kind(made_of))?;
                 heap.set_field(object, "name", Value::Text(name.into()))?;
                 heap.set_field(object, "paint", Value::Text(paint.into()))?;
                 heap.set_field(object, "share", Value::F32(share))?;
@@ -418,10 +502,13 @@ pub(super) fn show_animation(
 
 /// Shows a script how a limp figure lies.
 pub(super) fn show_ragdoll(heap: &mut Heap, view: Handle<Object>, ragdoll: &Ragdoll3D) -> Result<(), Trap> {
-    for (field, now) in [("still", ragdoll.still()), ("face_up", ragdoll.face_up())] {
-        if !matches!(heap.object(view)?.get(field), Some(Value::Bool(was)) if *was == now) {
-            heap.set_field(view, field, Value::Bool(now))?;
-        }
+    let state = ragdoll.state().name();
+    if !matches!(heap.object(view)?.get("state"), Some(Value::Text(was)) if was.as_str() == state) {
+        heap.set_field(view, "state", Value::Text(state.into()))?;
+    }
+    let face_up = ragdoll.face_up();
+    if !matches!(heap.object(view)?.get("face_up"), Some(Value::Bool(was)) if *was == face_up) {
+        heap.set_field(view, "face_up", Value::Bool(face_up))?;
     }
     Ok(())
 }

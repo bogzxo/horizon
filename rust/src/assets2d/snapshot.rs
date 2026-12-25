@@ -1,7 +1,7 @@
 //! Snapshot codecs for the stock 2D scene components and resources implemented here.
 
 use glam::Vec2;
-use horizon_nature::{Happenings, Water3D, Waters, Weather, WeatherNow};
+use horizon_nature::{Happenings, River3D, Water3D, Waters, Weather, WeatherNow};
 use horizon_scene::{Component, SnapshotCodecs, SnapshotError, decode_snapshot_state, encode_snapshot_state};
 
 use crate::components2d::{
@@ -272,6 +272,7 @@ pub fn standard_snapshot_codecs(
     codecs.component("horizon.weather/1", encode_snapshot_state::<Weather>, decode_snapshot_state::<Weather>)?;
     codecs.resource("horizon.weather-now/1", encode_snapshot_state::<WeatherNow>, decode_snapshot_state::<WeatherNow>)?;
     codecs.component("horizon.water3d/1", encode_snapshot_state::<Water3D>, decode_snapshot_state::<Water3D>)?;
+    codecs.component("horizon.river3d/1", encode_snapshot_state::<River3D>, decode_snapshot_state::<River3D>)?;
     codecs.resource("horizon.waters/1", encode_snapshot_state::<Waters>, decode_snapshot_state::<Waters>)?;
     // Nothing in the next tick depends on it.
     codecs.host_resource::<Happenings>();
@@ -476,7 +477,7 @@ mod tests {
         }
         let mut found = Default::default();
         named(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut found);
-        assert!(found.contains_key("Grass3D") && found.contains_key("Physics3D") && found.len() > 15, "{found:?}");
+        assert!(found.contains_key("Plants3D") && found.contains_key("Physics3D") && found.len() > 15, "{found:?}");
         let scope = SceneAssets::new(&crate::assets2d::Assets2D::default(), "a scene");
         let codecs = standard_snapshot_codecs(Some(scope)).unwrap();
         let known: Vec<_> = codecs.resource_names().map(|name| name.trim_end_matches('>').rsplit([':', '<']).next().unwrap()).collect();
@@ -490,18 +491,18 @@ mod tests {
     #[test]
     #[cfg(all(feature = "nanite", feature = "scripting", feature = "tools"))]
     fn a_world_with_grass_and_sounds_takes_a_snapshot() {
-        use crate::{components3d::Grass3D, engine::AddedToScene, gameplay::Pipeline3D, sound3d::SoundRequests3D};
+        use crate::{components3d::Plants3D, engine::AddedToScene, gameplay::Pipeline3D, sound3d::SoundRequests3D};
         let mut world = World::new();
         let codecs = standard_snapshot_codecs(None).unwrap();
         let plain = world.snapshot(&codecs).unwrap();
-        world.resources.insert(Grass3D::default());
+        world.resources.insert(Plants3D::default());
         world.resources.insert(SoundRequests3D::default());
         world.resources.insert(Pipeline3D::default());
         world.resources.insert(AddedToScene::default());
         let snapshot = world.snapshot(&codecs).unwrap();
         assert_eq!(snapshot, plain);
         world.restore(&snapshot, &codecs).unwrap();
-        assert!(world.resources.contains::<Grass3D>() && world.resources.contains::<Pipeline3D>());
+        assert!(world.resources.contains::<Plants3D>() && world.resources.contains::<Pipeline3D>());
     }
 
     #[test]

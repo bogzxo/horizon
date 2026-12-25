@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use bytemuck::cast;
 
 use crate::assets3d::TextureKind::{Color as Colors, Data, Normal};
-use crate::assets3d::{CookId, Lost, TextureFile};
+use crate::assets3d::{AssetPath, CookId, Lost, TextureFile};
 use crate::components3d::{Ground3D, GroundLayer3D, Material3D};
 use crate::core::Color;
 use crate::render3d::material::PrototypePreset;
@@ -187,8 +187,15 @@ impl MaterialTable {
 
     /// Which rasteriser an instance with this run needs and whether it has leaves, as bits of `GpuInstance::flags`. `cooked` says of a slot
     /// whether its clusters were cooked for the one for alpha-tested and two-sided materials, and `outlined` whether its triangles
-    /// end where the holes begin. Such leaves need no look at their picture where they are small.
-    pub fn raster_flags(&self, RunId(id): RunId, cooked: impl Fn(usize) -> bool, outlined: impl Fn(usize) -> bool) -> u32 {
+    /// end where the holes begin. Such leaves need no look at their picture where they are small. `share` is the part of the surface
+    /// that a slot has, or 1 where nobody knows.
+    pub fn raster_flags(
+        &self,
+        RunId(id): RunId,
+        cooked: impl Fn(usize) -> bool,
+        outlined: impl Fn(usize) -> bool,
+        share: impl Fn(usize) -> f32,
+    ) -> u32 {
         let materials =
             || self.runs[id as usize].materials.iter().map(|place| &self.materials[*place as usize]).enumerate();
         let two_sided = |material: &GpuMaterial| material.flags & MATERIAL_TWO_SIDED != 0;
@@ -197,8 +204,10 @@ impl MaterialTable {
         let solid = masked.peek().is_some() && masked.all(|(slot, m)| two_sided(m) && (m.alpha_cutoff <= 0.0 || outlined(slot)));
         let mut flags = if force { INSTANCE_NO_CONE | INSTANCE_FORCE_MASKED } else { 0 };
         flags |= if solid { INSTANCE_NO_HOLES } else { 0 };
-        // Until a mesh says itself that it is a plant: what is two-sided without holes was cooked as leaves.
-        let leaves = solid || materials().any(|(_, m)| m.shader_class == CLASS_FOLIAGE);
+        // What is two-sided without holes was cooked as leaves. Anything else is a plant if light comes through at least a third of
+        // its surface, as a big trunk under a thin crown is still a tree. A house with a net at its window isn't one.
+        let through = materials().filter(|(_, m)| m.shader_class == CLASS_FOLIAGE);
+        let leaves = solid || through.map(|(slot, _)| share(slot)).sum::<f32>() >= 1.0 / 3.0;
         flags |= if leaves { INSTANCE_LEAVES } else { 0 };
         flags
     }
@@ -323,13 +332,35 @@ fn with_maps(
     Dressed { material: to, pictures: maps.map(|map| textures.shown(map?)), layers: None }
 }
 
-/// A component's material and its textures.
-pub(super) fn textured(from: &Material3D, metres: f32, textures: &mut TextureTable, uses: &mut Vec<Used>) -> Dressed {
+/// The material that a model came with on a slot, and the pictures that its maps count in.
+pub(super) type FromModel<'a> = Option<(&'a ImportedMaterial, &'a [TextureFile])>;
+
+/// A component's material and its textures. `model` is what it stands in for.
+pub(super) fn textured(from: &Material3D, model: FromModel, metres: f32, textures: &mut TextureTable, uses: &mut Vec<Used>) -> Dressed {
+    let model = model.filter(|_| from.model_maps);
+    let file = |own: &AssetPath, map: fn(&ImportedMaterial) -> Option<usize>| {
+        let (material, files) = model.filter(|_| own.is_empty())?;
+        files.get(map(material)?)
+    };
+    // The surface of a normal map alone has no metal and no roughness, so the model's own comes first.
+    let surface = file(&from.orm_map, |model| model.orm_map);
     let maps = [
-        textures.named(&from.base_color_map, Colors),
-        textures.named(&from.normal_map, Normal),
-        from.surface_map().and_then(|source| textures.source(source, Data)),
-        textures.named(&from.emissive_map, Colors),
+        match file(&from.base_color_map, |model| model.base_color_map) {
+            Some(file) => textures.file(file),
+            None => textures.named(&from.base_color_map, from.base_color_kind()),
+        },
+        match file(&from.normal_map, |model| model.normal_map) {
+            Some(file) => textures.file(file),
+            None => textures.named(&from.normal_map, Normal),
+        },
+        match surface {
+            Some(file) => textures.file(file),
+            None => from.surface_map().and_then(|source| textures.source(source, Data)),
+        },
+        match file(&from.emissive_map, |model| model.emissive_map) {
+            Some(file) => textures.file(file),
+            None => textures.named(&from.emissive_map, Colors),
+        },
     ];
     with_maps(material(from), maps, metres, textures, uses)
 }
@@ -409,6 +440,19 @@ impl GroundLook {
     }
 }
 
+/// Whether the holes of a slot are where its model has them, so that triangles which end at those can do without a picture. A scene
+/// has the alpha of a colour as one of 256 steps, so what is taken over from a model can be half a step off.
+pub(super) fn keeps_holes(from: Option<&Material3D>, model: Option<&ImportedMaterial>) -> bool {
+    let same = |from: &Material3D, model: &ImportedMaterial| {
+        from.model_maps
+            && from.base_color_map.is_empty()
+            && !from.triplanar
+            && (from.alpha_cutout, from.uv_scale) == (model.alpha_cutout, model.uv_scale)
+            && (from.base_color.w - model.base_color.w).abs() < 1.0 / 500.0
+    };
+    from.is_none_or(|from| model.is_some_and(|model| same(from, model)))
+}
+
 /// The material a model came with and its textures. Its colours are linear already.
 pub(super) fn imported(
     from: &ImportedMaterial,
@@ -419,8 +463,7 @@ pub(super) fn imported(
 ) -> Dressed {
     let maps = [from.base_color_map, from.normal_map, from.orm_map, from.emissive_map];
     let maps = maps.map(|map| textures.file(files.get(map?)?));
-    let translucency = if is_leaf(from) { LEAF } else { 0.0 };
-    let class = class(from.unlit, from.opacity, from.clearcoat, translucency);
+    let class = class(from.unlit, from.opacity, from.clearcoat, from.translucency);
     let to = GpuMaterial {
         base_color: from.base_color.into(),
         emissive: (from.emissive * from.emissive_strength).into(),
@@ -437,20 +480,10 @@ pub(super) fn imported(
         opacity: from.opacity,
         ior: from.ior,
         // Glass has something else there.
-        reserved: [if class == CLASS_GLASS { from.filled } else { translucency }, 0.0, 0.0, 0.0],
+        reserved: [if class == CLASS_GLASS { from.filled } else { from.translucency }, 0.0, 0.0, 0.0],
         ..Default::default()
     };
     with_maps(to, maps, metres, textures, uses)
-}
-
-/// How much light comes through the leaves of a model, whose file can't say it.
-const LEAF: f32 = 0.6;
-
-/// Whether an imported material is one of leaves: it has holes and two sides, and its name says so.
-fn is_leaf(from: &ImportedMaterial) -> bool {
-    const NAMES: [&str; 10] = ["leaf", "leaves", "foliage", "hedge", "flower", "ivy", "plant", "grass", "bush", "fern"];
-    let name = from.name.to_lowercase();
-    from.two_sided && from.alpha_cutout > 0.0 && NAMES.iter().any(|part| name.contains(part))
 }
 
 fn class(unlit: bool, opacity: f32, clearcoat: f32, translucency: f32) -> u32 {
@@ -504,6 +537,22 @@ mod tests {
 
     fn colored(red: f32) -> GpuMaterial {
         GpuMaterial { base_color: [red, 0.0, 0.0, 1.0], ..Default::default() }
+    }
+
+    #[test]
+    fn only_the_holes_of_the_model_are_where_its_triangles_end() {
+        let model = ImportedMaterial { alpha_cutout: 0.5, ..Default::default() };
+        let own = Material3D { alpha_cutout: 0.5, model_maps: true, ..Default::default() };
+        let keeps = |from: &Material3D| keeps_holes(Some(from), Some(&model));
+        assert!(keeps_holes(None, Some(&model)) && keeps(&own));
+        assert!(!keeps(&Material3D { model_maps: false, ..own.clone() }));
+        assert!(!keeps(&Material3D { alpha_cutout: 0.3, ..own.clone() }));
+        assert!(!keeps(&Material3D { base_color_map: AssetPath::new("other.png"), ..own.clone() }));
+        assert!(!keeps_holes(Some(&own), None));
+        // As the file of a scene has it, 186 of 255.
+        let thin = ImportedMaterial { base_color: glam::Vec4::new(1.0, 1.0, 1.0, 0.73), ..model.clone() };
+        let written = |alpha: u8| Material3D { base_color: glam::Vec4::new(1.0, 1.0, 1.0, f32::from(alpha) / 255.0), ..own.clone() };
+        assert!(keeps_holes(Some(&written(186)), Some(&thin)) && !keeps_holes(Some(&written(184)), Some(&thin)));
     }
 
     #[test]
@@ -613,7 +662,7 @@ mod tests {
         let leaf = table.acquire([material(&Material3D { alpha_cutout: 0.5, ..Default::default() })].into_iter());
         let both = table.acquire([material(&Material3D { two_sided: true, ..Default::default() })].into_iter());
         let force = INSTANCE_NO_CONE | INSTANCE_FORCE_MASKED;
-        let flags = |run| [false, true].map(|cooked| table.raster_flags(run, |_| cooked, |_| false));
+        let flags = |run| [false, true].map(|cooked| table.raster_flags(run, |_| cooked, |_| false, |_| 1.0));
         let solid = INSTANCE_NO_HOLES | INSTANCE_LEAVES;
         assert_eq!(flags(plain), [0, 0]);
         assert_eq!(flags(leaf), [force, 0]);
@@ -621,13 +670,14 @@ mod tests {
         // A trunk stays out of it when the mesh was cooked with the leaves known.
         let tree = [Material3D::default(), Material3D { two_sided: true, ..Default::default() }];
         let tree = table.acquire(tree.iter().map(material).collect::<Vec<_>>().into_iter());
-        assert_eq!(table.raster_flags(tree, |slot| slot == 1, |_| false), solid);
-        assert_eq!(table.raster_flags(tree, |_| false, |_| false), force);
+        assert_eq!(table.raster_flags(tree, |slot| slot == 1, |_| false, |_| 0.5), solid);
+        assert_eq!(table.raster_flags(tree, |_| false, |_| false, |_| 0.5), force);
         let ivy = table.acquire([material(&Material3D { translucency: 0.5, ..Default::default() })].into_iter());
-        assert_eq!(table.raster_flags(ivy, |_| true, |_| false), INSTANCE_LEAVES);
+        assert_eq!(table.raster_flags(ivy, |_| true, |_| false, |_| 0.9), INSTANCE_LEAVES);
+        assert_eq!(table.raster_flags(ivy, |_| true, |_| false, |_| 0.02), 0, "a net at the window makes no plant of a house");
         let fern = Material3D { alpha_cutout: 0.5, two_sided: true, ..Default::default() };
         let fern = table.acquire([material(&fern)].into_iter());
-        let outlined = [false, true].map(|outlined| table.raster_flags(fern, |_| true, |_| outlined));
+        let outlined = [false, true].map(|outlined| table.raster_flags(fern, |_| true, |_| outlined, |_| 1.0));
         assert_eq!(outlined, [0, solid], "only what is cut out along its outline can do without its picture");
     }
 }

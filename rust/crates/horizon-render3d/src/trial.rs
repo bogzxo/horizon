@@ -148,13 +148,6 @@ pub static SORT_TILES: Switch = Switch::new(
     0.0,
     "TRIAL_SORT_TILES",
 );
-pub static SHARE_WIDTH: Switch = Switch::new(
-    "share_width",
-    "With sort_tiles, how wide the soft edge of a lamp's shadow is. 0 each pixel looks for what throws the shadow, 1 eight pixels of a tile do and the others take the mean of what they found, 2 one of the eight that finds nothing is lit without a second look",
-    [0.0, 2.0, 1.0],
-    0.0,
-    "TRIAL_SHARE_WIDTH",
-);
 pub static SHADOW_TURNS: Switch = Switch::new(
     "shadow_turns",
     "With sort_tiles, shadows of lamps. 0 all tiles of 8 x 8 pixels ask in each frame. 1 one tile of four asks for all its lamps, and the others go on with what the same place had before, if nothing in them moves and no lamp there has another shadow than before. Lamps with an edge of a shadow in the tile are asked for there too. 2 edges of shadows and leaves take turns too while the picture stands still",
@@ -330,6 +323,13 @@ pub static FEW_PASSES: Switch = Switch::new(
     0.0,
     "",
 );
+pub static CLOSE_APART: Switch = Switch::new(
+    "close_apart",
+    "Closing the commands of a frame, which takes the processor longer than recording them. 0 all of them together at the end, otherwise other threads close a part each time the steps have asked for so many passes or copies. The picture is the same",
+    [0.0, 200.0, 10.0],
+    0.0,
+    "",
+);
 pub static FRAMES_AHEAD: Switch = Switch::new(
     "frames_ahead",
     "Frames that wait for the display at most. 1 begins to record one when the last is shown, 2 while the card still draws it, for a frame more of delay",
@@ -386,6 +386,13 @@ pub static SHORT_PAIRS: Switch = Switch::new(
     0.0,
     "TRIAL_SHORT_PAIRS",
 );
+pub static INSIDE_PAIRS: Switch = Switch::new(
+    "inside_pairs",
+    "Shadow pages. 1 draws opaque clusters that lie wholly inside one page without a fragment shader, 0 all with the one that throws away what is outside",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_INSIDE_PAIRS",
+);
 pub static LAST_BRICKS: Switch = Switch::new(
     "last_bricks",
     "From the next cook on. 1 lets the bricks of a far plant get coarser until one or two are left, 0 stops at the first level that fits a cluster",
@@ -398,6 +405,41 @@ pub static SMALL_PAGES: Switch = Switch::new(
     "From the next start on. 1 lets pages of geometry that are less than half full share a place in memory, 0 each has its own",
     [0.0, 1.0, 1.0],
     0.0,
+    "",
+);
+pub static MOST_PX: Switch = Switch::new(
+    "most_px",
+    "Pixels of error up to which the triangle budget may make shapes coarser. What is still too much is drawn over the budget",
+    [1.0, 64.0, 0.5],
+    4.0,
+    "",
+);
+pub static BRICK_PX: Switch = Switch::new(
+    "brick_px",
+    "The same in a scene with plants or other shapes that are made of cubes further away, which are as large as the error",
+    [1.0, 64.0, 0.5],
+    2.0,
+    "",
+);
+pub static CUBE_PX: Switch = Switch::new(
+    "cube_px",
+    "Pixels that the cubes of far plants may be large, however coarse the triangle budget makes everything else. The triangles in front of them go on for so much longer. 0 for cubes as large as the error, 1 for none that can be seen as one. Goes before cube_least",
+    [0.0, 4.0, 0.25],
+    0.0,
+    "",
+);
+pub static CUBE_LEAST: Switch = Switch::new(
+    "cube_least",
+    "Pixels that the cubes of far plants may always be large, where the error allows less, as with cinematic. They get at most twice as large as the error, and begin where they do without it. Never larger than cube_px says. 0 for cubes as large as the error",
+    [0.0, 2.0, 0.25],
+    0.0,
+    "",
+);
+pub static PLANT_REACH: Switch = Switch::new(
+    "plant_reach",
+    "What the reach of small painted plants is multiplied by. Behind them are the blades of their field, which cost less",
+    [0.25, 2.0, 0.05],
+    1.0,
     "",
 );
 pub static FADE: Switch = Switch::new(
@@ -498,6 +540,13 @@ pub static GRASS_SHADE: Switch = Switch::new(
     0.0,
     "",
 );
+pub static FOG_BEHIND: Switch = Switch::new(
+    "fog_behind",
+    "1 works out no light for the fog behind walls and the ground, where nobody sees it. 0 does so everywhere",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
 pub static SMOKE_BEHIND: Switch = Switch::new(
     "smoke_behind",
     "1 draws particles behind glass before the glass, so that it dyes them. 0 draws all of them over it",
@@ -540,6 +589,55 @@ pub static GRASS_ROOM: Switch = Switch::new(
     1.0,
     "",
 );
+pub static GRASS_RINGS: Switch = Switch::new(
+    "grass_rings",
+    "1 looks for blades of grass in three rings around the camera, so that near ones are drawn before far ones. 0 looks everywhere at once, and the card says which come first",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
+pub static GRASS_KEPT: Switch = Switch::new(
+    "grass_kept",
+    "1 works out each blade of grass once and keeps it for its corners. 0 does it again for each of its 3 to 11 corners",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
+pub static GROUND_ONCE: Switch = Switch::new(
+    "ground_once",
+    "1 draws the ground under grass once, on cards that can blend with two colours. 0 draws it once for its colour and once for the rest",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
+pub static GRASS_AMOUNT: Switch = Switch::new(
+    "grass_amount",
+    "How many blades of grass there are, as a share of what the quality wants. Painted plants stay as they are",
+    [0.0, 4.0, 0.05],
+    1.0,
+    "",
+);
+pub static GRASS_NEAR: Switch = Switch::new(
+    "grass_near",
+    "How many times as many blades of grass there are within about 8 metres, up to all that a field asks for. 1 has as many there as the quality wants everywhere",
+    [1.0, 3.0, 0.1],
+    1.0,
+    "",
+);
+pub static LOW_LEAVES: Switch = Switch::new(
+    "low_leaves",
+    "How many of the broad leaves close to the ground that a field of grass asks for are there. Blades stand in the places of the others",
+    [0.0, 2.0, 0.25],
+    1.0,
+    "",
+);
+pub static FAR_GROUND: Switch = Switch::new(
+    "far_ground",
+    "1 gives the ground beyond the last blade the colour of the grass on it, so that far slopes look like those near by. 2 gives it tufts too, and hides the picture of ground whose colour the grass has",
+    [0.0, 2.0, 0.25],
+    1.0,
+    "",
+);
 pub static WALK_FRAMES: Switch = Switch::new(
     "walk_frames",
     "Antialiasing while the camera walks. For how many pixels of way the history counts: 2 follows light the fastest, 8 flickers less. Best together with sharp_past",
@@ -553,6 +651,20 @@ pub static SHARP_PAST: Switch = Switch::new(
     [0.0, 1.0, 1.0],
     0.0,
     "TRIAL_SHARP_PAST",
+);
+pub static FEW_READS: Switch = Switch::new(
+    "few_reads",
+    "1 doesn't read again what antialiasing knows of a pixel already, and in reflections reads how far a mirror has moved only where that counts. The picture is the same",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_FEW_READS",
+);
+pub static LEFT_TILES: Switch = Switch::new(
+    "left_tiles",
+    "How antialiasing looks at the pixels around for something that has left. 0 reads them for each pixel that asks, 1 once for each tile, 2 only for tiles where a pixel asks. The picture is the same",
+    [0.0, 2.0, 1.0],
+    0.0,
+    "TRIAL_LEFT_TILES",
 );
 
 pub static COUNTED: Switch = Switch::new(
@@ -618,9 +730,75 @@ pub static WET_ROUGH: Switch = Switch::new(
     0.4,
     "TRIAL_WET_ROUGH",
 );
+pub static TRACKS: Switch = Switch::new(
+    "tracks",
+    "The ground remembers steps and blows, in grass and in snow, in 64 m around the camera. 0 forgets them",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
+
+pub static HEAP_AHEAD: Switch = Switch::new(
+    "heap_ahead",
+    "1 has another thread make the larger memory for shapes before the one there is full. 0 makes it within the frame that needs it",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
+pub static PROBE_FRONT: Switch = Switch::new(
+    "probe_front",
+    "Light of the probes. 1 probes behind a surface don't count and don't choose whose light it gets, 0 they do. Then a corner of two walls may have a bright strip with torn edges",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_PROBE_FRONT",
+);
+pub static PROBE_OPEN: Switch = Switch::new(
+    "probe_open",
+    "Light of the probes. 1 the place before a surface that decides which probes count is looked for along its most open way, 0 along its normal. Then a thin bright line can run along the edge of two thin walls with the sun behind them. 1 takes that way from GTAO, and in views without it and for the probes themselves from the walls that the picture shows beside a surface. 2 takes it from those walls everywhere",
+    [0.0, 2.0, 1.0],
+    0.0,
+    "TRIAL_PROBE_OPEN",
+);
+pub static TURN_READS: Switch = Switch::new(
+    "turn_reads",
+    "With share, how a pixel reads what lies beside it. 0 each depth and normal by itself, 1 four at once, 2 a whole group of pixels into shared memory first. The picture is the same",
+    [0.0, 2.0, 1.0],
+    0.0,
+    "TRIAL_TURN_READS",
+);
+pub static PROBE_FIRST: Switch = Switch::new(
+    "probe_first",
+    "Light of the probes. Those beside something that came, moved or went are drawn before all others, with up to so many times as many faces a frame for a while. 0 they wait for their turn, and what stood at a wall leaves a patch there for many seconds",
+    [0.0, 8.0, 1.0],
+    3.0,
+    "",
+);
+pub static DOUBT_MIDDLE: Switch = Switch::new(
+    "doubt_middle",
+    "Light of the probes, where something has just gone and no probe has said yet that it sees the place. 1 it gets what most of the probes around it have, 0 their mean, which one very bright one decides alone",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "TRIAL_DOUBT_MIDDLE",
+);
+
+pub static NEAR_FIRST: Switch = Switch::new(
+    "near_first",
+    "Once all light probes have some light, those near the camera get the rest of theirs before all others, those in front of it first. 0 has them drawn by number",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 79] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES, &SHARE_WIDTH, &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_LAMPS, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &BY_PLACE, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &LAST_BRICKS, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &WALK_FRAMES, &SHARP_PAST, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &DRAW_FIRST, &EVEN_PICTURE, &WET_DARK, &WET_ROUGH];
+pub static ALL: [&Switch; 103] = [
+    &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
+    &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_LAMPS, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS,
+    &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &INSIDE_PAIRS, &BY_PLACE, &FEW_PASSES, &CLOSE_APART, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE,
+    &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &LAST_BRICKS, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW,
+    &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_RINGS, &GRASS_KEPT, &GROUND_ONCE, &GRASS_AMOUNT, &GRASS_NEAR, &LOW_LEAVES, &FAR_GROUND,
+    &WALK_FRAMES, &SHARP_PAST, &FEW_READS, &LEFT_TILES, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &DRAW_FIRST, &EVEN_PICTURE, &TRACKS, &WET_DARK, &WET_ROUGH, &HEAP_AHEAD, &PROBE_FRONT, &NEAR_FIRST, &PROBE_OPEN,
+    &TURN_READS, &PROBE_FIRST, &DOUBT_MIDDLE,
+];
 
 /// Goes up with each change after which shaders have to be compiled again.
 static SHADERS: AtomicU32 = AtomicU32::new(0);
@@ -630,6 +808,8 @@ static ON_DX12: AtomicBool = AtomicBool::new(false);
 static FRAMES: AtomicU32 = AtomicU32::new(0);
 /// Shaders from the disk, by the first line of the one in the program.
 static TEXTS: RwLock<Option<HashMap<String, String>>> = RwLock::new(None);
+/// The text that was [set](set) last.
+static GIVEN: Mutex<String> = Mutex::new(String::new());
 static FILES: Mutex<Files> = Mutex::new(Files { settings: None, shaders: None, seen: String::new(), refused: None });
 
 struct Files {
@@ -644,10 +824,19 @@ struct Files {
 /// Tells which backend draws, before the first shader is made and before [`look`] reads what is tried. A program has only one.
 pub(crate) fn begins_on(backend: wgpu::Backend) {
     if backend == wgpu::Backend::Dx12 && !ON_DX12.swap(true, Relaxed) {
-        for switch in ALL.iter().filter(|switch| switch.get() == switch.usual) {
-            switch.set(switch.on_dx12);
-        }
+        let given = GIVEN.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = ALL.map(Switch::get);
+        ALL.iter().zip(moved_to_dx12(&now, &given)).for_each(|(switch, value)| switch.set(value));
     }
+}
+
+/// What the switches come to on DX12 if they are at `now` and `given` was set before. Meshes ask for the switches before there is a
+/// renderer, so a number that somebody gave may be the usual one of the other backends, and it counts all the same.
+fn moved_to_dx12(now: &[f32], given: &str) -> Vec<f32> {
+    // It was fine when it was set.
+    let wanted = wanted(given, true).unwrap_or_else(|_| now.to_vec());
+    let moved = |((switch, now), wanted): ((&&Switch, &f32), f32)| if *now == switch.usual { wanted } else { *now };
+    ALL.iter().zip(now).zip(wanted).map(moved).collect()
 }
 
 /// Sets the switches in `text`, such as `tile_away=0, share=0`, and all others to what is usual. Lines are fine too, and
@@ -655,6 +844,7 @@ pub(crate) fn begins_on(backend: wgpu::Backend) {
 pub fn set(text: &str) -> Result<(), String> {
     let wanted = wanted(text, ON_DX12.load(Relaxed))?;
     ALL.iter().zip(wanted).for_each(|(switch, value)| switch.set(value));
+    text.clone_into(&mut GIVEN.lock().unwrap_or_else(PoisonError::into_inner));
     Ok(())
 }
 
@@ -688,12 +878,24 @@ fn said(switches: impl Iterator<Item = &'static Switch>) -> String {
 /// The same, but only of those that change what light probes see. Their light is kept, and that of one setting is wrong for
 /// another.
 pub(crate) fn now_for_probes() -> String {
-    said([&TILE_AWAY, &LEAF_BITS].into_iter())
+    said([&TILE_AWAY, &LEAF_BITS, &PROBE_FRONT, &PROBE_OPEN, &DOUBT_MIDDLE].into_iter())
 }
 
 /// Changes when shaders have to be compiled again.
 pub(crate) fn shaders() -> u32 {
     SHADERS.load(Relaxed)
+}
+
+/// Whether this program knows all that `HORIZON_TRIAL` asks for. A renderer only warns of what it doesn't know and goes on, and then
+/// whoever measures would compare the usual way with itself. So a tool that measures asks here first.
+pub fn known() -> Result<(), String> {
+    std::env::var("HORIZON_TRIAL").map_or(Ok(()), |given| is_known(&given))
+}
+
+/// Settings, or the name of a file with some.
+fn is_known(given: &str) -> Result<(), String> {
+    let text = if Path::new(given).is_file() { std::fs::read_to_string(given).map_err(|e| format!("{given}: {e}"))? } else { given.into() };
+    wanted(&text, false).map(drop).map_err(|why| format!("HORIZON_TRIAL: {why}"))
 }
 
 /// Reads the settings if no renderer has done so yet. Meshes may be asked for before there is one.
@@ -716,7 +918,7 @@ pub(crate) fn look() {
             if Path::new(&given).is_file() {
                 files.settings = Some(given.into());
             } else if let Err(why) = set(&given) {
-                log_warning!("HORIZON_TRIAL: {why}.");
+                log_warning!("HORIZON_TRIAL: {why}. Nothing was changed.");
             }
         }
     }
@@ -793,6 +995,13 @@ fn take(found: HashMap<String, String>, refused: &mut Option<HashMap<String, Str
     }
 }
 
+/// For a test that wants a shader with a fault. Its first line says which one it takes the place of, and the program's own text puts
+/// that back.
+#[cfg(test)]
+pub(crate) fn try_shader(text: &str) {
+    take(HashMap::from([(first_line(text).to_string(), text.to_string())]), &mut None);
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn check(source: &str) -> Result<(), String> {
     use wgpu::naga::{front::wgsl, valid};
@@ -850,6 +1059,21 @@ fn written(like: &str, value: f32) -> String {
 mod tests {
     use super::*;
 
+    /// A switch that is left out of the list can't be set by anybody, and the compiler says nothing about it. That happens easily when
+    /// two branches with new ones are merged.
+    #[test]
+    fn every_switch_is_in_the_list_once() {
+        let source = include_str!("trial.rs");
+        let list = source.split_once("\npub static ALL: ").unwrap().1.split_once("];").unwrap().0;
+        let listed: Vec<&str> = list.split(|c: char| !c.is_ascii_alphanumeric() && c != '_').collect();
+        let made = source.lines().filter_map(|line| line.strip_prefix("pub static ")?.split_once(": Switch ="));
+        let made: Vec<&str> = made.map(|(name, _)| name).collect();
+        for name in &made {
+            assert_eq!(listed.iter().filter(|other| *other == name).count(), 1, "{name} in ALL");
+        }
+        assert_eq!(made.len(), ALL.len());
+    }
+
     /// A program that nobody tries anything with has to do what the switches call usual.
     #[test]
     fn shaders_hold_what_is_usual() {
@@ -897,6 +1121,19 @@ mod tests {
         assert_eq!(SHARE.get(), SHARE.usual);
     }
 
+    /// Whoever measures a switch that this program doesn't have hears of it, by its name.
+    #[test]
+    fn a_tool_hears_of_a_switch_that_is_not_there() {
+        assert_eq!([is_known(""), is_known("share=0, heap_ahead=1")], [Ok(()), Ok(())]);
+        let file = std::env::temp_dir().join(format!("horizon_trial_{}.txt", std::process::id()));
+        std::fs::write(&file, "share=0\nheap_abroad=1 # from another program\n").unwrap();
+        for given in ["heap_abroad=1", file.to_str().unwrap()] {
+            assert!(is_known(given).unwrap_err().contains("`heap_abroad`"), "{given}");
+        }
+        std::fs::remove_file(file).unwrap();
+        assert_eq!(SHARE.get(), SHARE.usual, "asking changes nothing");
+    }
+
     /// Only ways to read shadows are others on DX12, all other backends have what the shaders say, and whoever sets a switch gets
     /// it on both.
     #[test]
@@ -917,6 +1154,20 @@ mod tests {
                 assert_eq!(given, [value; 2], "{name}");
             }
         }
+    }
+
+    /// Programs that load a scene took `filter_places=0` on DX12 for a switch that nobody had touched, and set it to 1.
+    #[test]
+    fn what_is_given_before_the_backend_is_known_counts_on_it() {
+        let at = |name: &str| ALL.iter().position(|switch| switch.name == name).unwrap();
+        let begun = |given: &str| moved_to_dx12(&wanted(given, false).unwrap(), given);
+        assert_eq!(begun(""), wanted("", true).unwrap());
+        let some = begun("filter_places=0, uniform_views=1, share=0");
+        assert_eq!(["filter_places", "uniform_views", "share", "bits_apart"].map(|name| some[at(name)]), [0.0, 1.0, 0.0, 2.0]);
+        // One that a program sets by itself in between stays too.
+        let mut now = wanted("", false).unwrap();
+        now[at("bits_apart")] = 1.0;
+        assert_eq!(moved_to_dx12(&now, "")[at("bits_apart")], 1.0);
     }
 
     #[test]

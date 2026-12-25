@@ -16,9 +16,10 @@ class CharacterView3D { public:
     }
 }
 class RigidView3D { public:
+    var weight: dynamic = 0.0 as f32;
     // The last push first.
     var _pushes: dynamic = null;
-    func push(impulse: dynamic, at: dynamic) {
+    func push(impulse: dynamic, at: dynamic = null) {
         this._pushes = new { impulse: impulse, at: at, before: this._pushes };
     }
 }
@@ -30,11 +31,11 @@ class ParticlesView3D { public:
     }
 }
 class RagdollView3D { public:
-    var still: bool = false;
+    var state: text = "up";
     var face_up: bool = false;
     // The last push first.
     var _pushes: dynamic = null;
-    func push(impulse: dynamic, at: dynamic) {
+    func push(impulse: dynamic, at: dynamic = null) {
         this._pushes = new { impulse: impulse, at: at, before: this._pushes };
     }
 }
@@ -58,7 +59,7 @@ class AnimatorView3D { public:
     // What single bones are to do, the last first.
     var _bones: dynamic = null;
     // Scripts say what is to be played in each tick, so the clip it has goes on, or stays at its end.
-    func play(clip: text, fade: dynamic, in_step: dynamic) {
+    func play(clip: text, fade: dynamic = null, in_step: dynamic = null) {
         if (this.playing != true) this.playing = true;
         if (this.clip == clip) return;
         this.clip = clip;
@@ -70,20 +71,20 @@ class AnimatorView3D { public:
     func stop() {
         this.playing = false;
     }
-    func play_on(bone: text, clip: text, fade: dynamic, again: dynamic) {
+    func play_on(bone: text, clip: text, fade: dynamic = null, again: dynamic = null) {
         this.playing = true;
         this._bones = new { bone: bone, does: "play", what: clip, share: fade, again: again, before: this._bones };
     }
-    func stop_on(bone: text, fade: dynamic) {
+    func stop_on(bone: text, fade: dynamic = null) {
         this._bones = new { bone: bone, does: "stop", what: null, share: fade, again: null, before: this._bones };
     }
     func turn(bone: text, by: dynamic) {
         this._bones = new { bone: bone, does: "turn", what: by, share: null, again: null, before: this._bones };
     }
-    func look_at(bone: text, place: dynamic, share: dynamic) {
+    func look_at(bone: text, place: dynamic, share: dynamic = null) {
         this._bones = new { bone: bone, does: "look", what: place, share: share, again: null, before: this._bones };
     }
-    func reach(bone: text, place: dynamic, share: dynamic) {
+    func reach(bone: text, place: dynamic, share: dynamic = null) {
         this._bones = new { bone: bone, does: "reach", what: place, share: share, again: null, before: this._bones };
     }
     func release(bone: text) {
@@ -137,3 +138,38 @@ class Pipeline3DView { public:
     }
 }
 var pipeline3d = Pipeline3DView();
+// The scene's Weather as it is now. What is set and what `change` asks for is carried out after the scripts, in the order
+// they said it. The task has no parts, as the one of `tween`.
+class WeatherView3D { public:
+    var wind: dynamic = 0.0 as f32;
+    var wind_direction: dynamic = 0deg;
+    var gusts: dynamic = 1.0 as f32;
+    var rain: dynamic = 0.0 as f32;
+    var snow: dynamic = 0.0 as f32;
+    var clouds: dynamic = 0.0 as f32;
+    var temperature: dynamic = 15.0 as f32;
+    var dry_time: dynamic = 180.0 as f32;
+    var wetness: dynamic = 0.0 as f32;
+    // The last one first.
+    var _asked: dynamic = null;
+    func change(wind: dynamic, wind_direction: dynamic, gusts: dynamic, rain: dynamic, snow: dynamic, clouds: dynamic, temperature: dynamic, time: dynamic): dynamic {
+        __weather_there();
+        let task = all();
+        let had = new { wind: this.wind, wind_direction: this.wind_direction, gusts: this.gusts, rain: this.rain, snow: this.snow, clouds: this.clouds, temperature: this.temperature, dry_time: this.dry_time };
+        this._asked = new { wind: wind, wind_direction: wind_direction, gusts: gusts, rain: rain, snow: snow, clouds: clouds, temperature: temperature, time: time, had: had, task: task, before: this._asked };
+        if (time == null) {
+            // It is there at once, so who reads it finds it.
+            this.wind = wind ?? this.wind;
+            this.wind_direction = wind_direction ?? this.wind_direction;
+            this.gusts = gusts ?? this.gusts;
+            this.rain = rain ?? this.rain;
+            this.snow = snow ?? this.snow;
+            this.clouds = clouds ?? this.clouds;
+            this.temperature = temperature ?? this.temperature;
+        }
+        return task;
+    }
+    func wind_at(place: dynamic): dynamic => __wind_at(place);
+    func reaches(place: dynamic): dynamic => __open_sky(place);
+}
+var weather = WeatherView3D();

@@ -14,6 +14,7 @@ mod gltf_motion;
 mod gltf_reader;
 mod images;
 mod obj_reader;
+mod packed;
 
 pub use files::FolderFiles;
 pub use images::{pack_orm, read_image};
@@ -130,6 +131,9 @@ pub struct ImportedMaterial {
     /// 0 for no alpha test.
     pub alpha_cutout: f32,
     pub two_sided: bool,
+    /// How much of the light behind it comes through, as with a leaf. A reader that finds nothing about it in the file asks
+    /// [`light_through`].
+    pub translucency: f32,
     pub unlit: bool,
     pub uv_scale: Vec2,
     pub base_color_map: Option<ImageIndex>,
@@ -137,6 +141,8 @@ pub struct ImportedMaterial {
     /// Occlusion in red, roughness in green, metallic in blue.
     pub orm_map: Option<ImageIndex>,
     pub emissive_map: Option<ImageIndex>,
+    /// Which part of the surface of a mesh has it. The cook fills it in, as one material can be on several meshes.
+    pub share: f32,
 }
 
 impl Default for ImportedMaterial {
@@ -158,12 +164,14 @@ impl Default for ImportedMaterial {
             ior: 1.5,
             alpha_cutout: 0.0,
             two_sided: false,
+            translucency: 0.0,
             unlit: false,
             uv_scale: Vec2::ONE,
             base_color_map: None,
             normal_map: None,
             orm_map: None,
             emissive_map: None,
+            share: 0.0,
         }
     }
 }
@@ -267,6 +275,16 @@ pub fn import(name: &str, bytes: &[u8], files: &dyn ImportFiles) -> Result<Impor
     .map(with_few_warnings)
 }
 
+/// The nodes of a model with its skins and clips, and none of its meshes, materials and pictures. A node says which mesh it
+/// has, but that isn't there. An `.obj` has nothing that moves.
+pub fn import_motion(name: &str, bytes: &[u8], files: &dyn ImportFiles) -> Result<ImportedModel, ImportError> {
+    match ModelFormat::of(name) {
+        Some(ModelFormat::Gltf) => gltf_reader::read_motion(name, bytes, files).map(with_few_warnings),
+        Some(ModelFormat::Obj) => Ok(ImportedModel::default()),
+        None => Err(ImportError::UnknownFormat { name: name.into() }),
+    }
+}
+
 fn with_few_warnings(mut model: ImportedModel) -> ImportedModel {
     // A broken exporter makes the same mistake in every face.
     let more = model.warnings.len().saturating_sub(MAX_WARNINGS);
@@ -301,6 +319,51 @@ impl Slots {
         let slots = self.materials.iter().map(slot).collect();
         ImportedMesh { name, mesh: TriMesh { slots, ..mesh }, slot_materials: self.materials }
     }
+}
+
+/// How much light comes through leaves whose file doesn't say it.
+const LEAF: f32 = 0.6;
+
+/// How much light comes through a material whose file doesn't say it. What has holes and two sides is a leaf, unless it is metal like
+/// the wire of a fence. Its picture has to have the holes, as some programs write that they cut out for every wall. Needles are often
+/// triangles without holes, and there only the name is left to go by. It can be set as `Material3D::translucency` where this guesses wrong.
+fn light_through(material: &ImportedMaterial, images: &[ImportedImage]) -> f32 {
+    if !material.two_sided || material.unlit || material.opacity < 1.0 {
+        return 0.0;
+    }
+    // A glTF that says nothing about metal means all of it, so a name that says leaf counts for more. One like flower may be a pot,
+    // so it only does with holes.
+    let name = material.name.to_lowercase();
+    let named = |parts: &[&str]| parts.iter().any(|part| name.contains(part));
+    let holes = || {
+        let picture = material.base_color_map.and_then(|map| images.get(map));
+        material.alpha_cutout > 0.0 && picture.is_some_and(gltf_reader::has_holes)
+    };
+    let leaf = named(&["leaf", "leaves", "foliage", "needle", "twig", "fern"])
+        || holes() && (named(&["hedge", "flower", "ivy", "plant", "grass", "bush"]) || !is_metal(material, images));
+    if leaf { LEAF } else { 0.0 }
+}
+
+/// Whether most of what is seen of a material is metal.
+fn is_metal(material: &ImportedMaterial, images: &[ImportedImage]) -> bool {
+    let picture = |map: Option<ImageIndex>| images.get(map?).filter(|image| !image.pixels.is_empty());
+    // Sixty-four places each way are plenty for a mean.
+    let at = |image: &ImportedImage, x: u32, y: u32, channel: usize| {
+        let place = |at: u32, side: u32| (u64::from(at) * u64::from(side) / 64) as usize;
+        let pixel = place(y, image.height) * image.width as usize + place(x, image.width);
+        image.pixels.get(pixel * 4 + channel).map_or(0.0, |value| f32::from(*value) / 255.0)
+    };
+    let Some(surface) = picture(material.orm_map) else { return material.metallic >= 0.5 };
+    let color = picture(material.base_color_map);
+    let (mut metal, mut seen) = (0.0, 0.0);
+    for (x, y) in (0..64).flat_map(|y| (0..64).map(move |x| (x, y))) {
+        // What lies in a hole says nothing.
+        if color.is_none_or(|color| at(color, x, y, 3) * material.base_color.w >= material.alpha_cutout) {
+            metal += at(surface, x, y, 2);
+            seen += 1.0;
+        }
+    }
+    material.metallic * metal >= 0.5 * f32::max(seen, 1.0)
 }
 
 fn raster_class(material: &ImportedMaterial) -> RasterClass {

@@ -85,17 +85,6 @@ fn sun_places(place: u32) -> array<vec2<f32>, 4> {
     return all_places[place];
 }
 
-/// How the pixels of a tile find the width of a soft edge, `share_width` in trial.rs. 0 each looks for what throws the shadow, 1 a few
-/// readers do and the others take the mean of what they found, 2 a reader that finds nothing is lit without a second look.
-const TRIAL_SHARE_WIDTH = 0u;
-/// What `lamp_read` takes in place of looking for it, if it isn't negative: how far in front of the point the thing is that throws the
-/// shadow, as a part of the way from there to the lamp.
-var<private> given_ratio: f32 = -1.0;
-/// What it found when it looked, 0 for nothing.
-var<private> found_ratio: f32 = 0.0;
-/// Whether nothing found means lit.
-var<private> looks_once: bool = false;
-
 /// Whether a light with its shadow views from `first` on reaches a point. `now` is the way its light travels to there, and
 /// `pixel` the size of a pixel there, in metres.
 ///
@@ -117,12 +106,7 @@ fn lamp_read(first: u32, source_radius: f32, position: vec3<f32>, now: vec3<f32>
     let search = clamp(source_radius * 2.0, SHADOW_SHARP * texel, widest);
     let push = lamp_push(first, level, from_light, search);
     let maps = lamp_maps(first);
-    var ratio = given_ratio;
-    if TRIAL_SHARE_WIDTH == 0u || ratio < 0.0 {
-        ratio = local_ratio(maps, from_light + shadow_spread(taps.search, along, normal) * search, normal, finest, far_off, level, push);
-        if TRIAL_SHARE_WIDTH != 0u { found_ratio = ratio; }
-        if TRIAL_SHARE_WIDTH == 2u && looks_once && ratio <= 0.0 { return true; }
-    }
+    let ratio = local_ratio(maps, from_light + shadow_spread(taps.search, along, normal) * search, normal, finest, far_off, level, push);
     let radius = clamp(source_radius * ratio, SHADOW_SHARP * texel, widest);
     return local_ratio(maps, from_light + shadow_spread(taps.edge, along, normal) * radius, normal, finest, far_off, level, push) <= 0.0;
 }

@@ -286,8 +286,8 @@ impl TileMap {
             background_color: None,
             properties: TileMapProperties::empty(),
             layers: Vec::with_capacity(layers.len()),
-            objects: Vec::new(),
-            tilesets,
+            objects: Default::default(),
+            tilesets: tilesets.into(),
             dependencies: Vec::new(),
             directory: directory.to_owned(),
             painted: None,
@@ -303,19 +303,20 @@ impl TileMap {
             let mut layer = map.new_layer(&entry.key);
             layer.is_foreground = fields.flag("front", false)?;
             layer.visible = fields.flag("visible", true)?;
+            let (gids, flips) = (&mut *layer.gids, &mut *layer.flips);
             for (row, Row { left: first, text, span }) in rows.texts.iter().enumerate().filter(|(_, row)| !row.text.is_empty()) {
                 let start = (rows.top + row as i32 - top) as usize * width as usize + (first - left) as usize;
                 for (at, sign) in (start..).zip(text.chars()).filter(|(_, sign)| *sign != EMPTY) {
                     let known = plain.get(sign as usize).copied().or_else(|| signs.get(&sign).copied());
                     let gid = known.filter(|gid| *gid != 0);
                     let gid = gid.ok_or_else(|| (*span, format!("There is no kind '{sign}' in `sets`")))?;
-                    layer.gids[at] = gid;
-                    layer.flips[at] = ways[gid as usize - 1];
+                    gids[at] = gid;
+                    flips[at] = ways[gid as usize - 1];
                 }
             }
             map.layers.push(layer);
         }
-        map.painted = Some(painted);
+        map.painted = Some(painted.into());
         Ok(map)
     }
 
@@ -360,8 +361,8 @@ impl TileMap {
             repeat_y: false,
             image_x: 0.0,
             image_y: 0.0,
-            gids: vec![0; cells],
-            flips: vec![TileFlip::NONE; cells],
+            gids: vec![0; cells].into(),
+            flips: vec![TileFlip::NONE; cells].into(),
             width: self.width,
             height: self.height,
             left: self.left,
@@ -454,8 +455,8 @@ impl TileMap {
         let start = (old.1 - top).max(0) as usize * width as usize + (old.0 - left).max(0) as usize;
         for layer in &mut self.layers {
             let (gids, flips) = (std::mem::take(&mut layer.gids), std::mem::take(&mut layer.flips));
-            layer.gids = vec![0; cells];
-            layer.flips = vec![TileFlip::NONE; cells];
+            layer.gids = vec![0; cells].into();
+            layer.flips = vec![TileFlip::NONE; cells].into();
             if old.2 > 0 {
                 let rows = gids.chunks_exact(old.2).zip(flips.chunks_exact(old.2));
                 for (at, (gids, flips)) in (start..).step_by(width as usize).zip(rows) {

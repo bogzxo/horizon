@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use glam::Vec2;
 
-use crate::core::Rect;
+use crate::core::{Rect, shelf};
 use crate::graphics::Image;
 
 static NEXT_TEXTURE_ID: AtomicU64 = AtomicU64::new(1);
@@ -275,13 +275,23 @@ impl SpriteFrame {
 
 
 impl serde::Serialize for SpriteTexture {
+    /// With a shelf it is this texture and what its picture is at the time.
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        self.image().serialize(serializer)
+        match shelf::put(Arc::as_ptr(&self.0).addr(), || self.0.clone()) {
+            Some(number) => (number, self.image()).serialize(serializer),
+            None => self.image().serialize(serializer),
+        }
     }
 }
 
 impl<'de> serde::Deserialize<'de> for SpriteTexture {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Image::deserialize(deserializer).map(Self::new)
+        if !shelf::is_read() {
+            return Image::deserialize(deserializer).map(Self::new);
+        }
+        let (number, image) = <(u32, Image)>::deserialize(deserializer)?;
+        // The same one as long as it shows the same, so that sprites go on sharing a batch and the outline is known.
+        let texture = shelf::get::<TextureData>(number).filter(|texture| texture.image.is_same(&image));
+        Ok(texture.map_or_else(|| Self::new(image), Self))
     }
 }

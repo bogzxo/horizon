@@ -1964,6 +1964,12 @@ fn what_has_no_room_is_not_among_what_moved() {
 /// the depth may be off by a part of what it changes by from texel to texel. For a texel on an edge rounding may
 /// decide between two surfaces, which one in 100,000 may do.
 fn same_but_for_rounding(kept: &[Page], right: &[Page]) -> bool {
+    let texels = right.len() * (PAGE_TEXELS * PAGE_TEXELS) as usize;
+    other_texels(kept, right).is_some_and(|other| other * 100_000 <= texels)
+}
+
+/// How many texels aren't the same, or nothing if pages are missing or there are many more.
+fn other_texels(kept: &[Page], right: &[Page]) -> Option<usize> {
     let side = PAGE_TEXELS as usize;
     let mut other = 0;
     let mut missing = 0;
@@ -1995,7 +2001,56 @@ fn same_but_for_rounding(kept: &[Page], right: &[Page]) -> bool {
     }
     let (texels, more) = (right.len() * side * side, (kept.len() + missing) - right.len());
     println!("    {other} of {texels} texels are not the same, {more} pages more than {}", right.len());
-    missing == 0 && more * 10 <= right.len() && other * 100_000 <= texels
+    (missing == 0 && more * 10 <= right.len()).then_some(other)
+}
+
+/// The lists for few triangles and for clusters inside a page draw what the usual ones do. The cards of bricks reach out of the
+/// box around their cells, so the bushes stand everywhere a page can end beside one.
+#[test]
+#[ignore = "needs a GPU"]
+fn pairs_in_lists_of_their_own_leave_the_same_pages() {
+    use crate::trial::{INSIDE_PAIRS, SHORT_PAIRS};
+    each("pairs_in_lists_of_their_own_leave_the_same_pages", |name, gpu| {
+        let bush = crate::raster::software::tests::bush();
+        assert!(bush.clusters.iter().any(|c| c.layout_bits & CLUSTER_BRICKS != 0), "the bush has bricks");
+        let draw = |inside: f32, short: f32| {
+            INSIDE_PAIRS.set(inside);
+            SHORT_PAIRS.set(short);
+            let mut meshes = meshes();
+            meshes.push(bush.clone());
+            let mut world = yard([1280, 720], POOL);
+            let mut random = Random(47);
+            for _ in 0..200 {
+                let place = Vec3::new(random.between(-30.0, 30.0), random.between(0.5, 3.0), random.between(-60.0, 6.0));
+                let size = Vec3::splat(random.between(0.1, 1.5));
+                world.instances.push(instance(meshes.len() as u32 - 1, place, random.rotation(), size));
+            }
+            world.lights = lamps();
+            let mut rig = Rig::new(name, gpu.clone(), &meshes, world);
+            (0..40).for_each(|_| rig.draw());
+            // In one frame, so that the lists are those of all pages.
+            rig.start_again();
+            rig.draw();
+            (rig.pages(), S_ALONE.map(|at| rig.state()[at]))
+        };
+        let (usual, none) = draw(0.0, 0.0);
+        assert_eq!(none, [0; 3]);
+        // The pages get other places each time, and so many leaves have more edges for rounding to decide about than other scenes.
+        let again = other_texels(&usual, &draw(0.0, 0.0).0).expect("the same pages");
+        let most = 2 * again + usual.len() * (PAGE_TEXELS * PAGE_TEXELS) as usize / 100_000;
+        for [inside, short] in [[1.0, 0.0], [1.0, 1.0]] {
+            let (pages, pairs) = draw(inside, short);
+            println!("{name}: {} pages, {pairs:?} pairs in lists of their own", pages.len());
+            assert!(pairs[1] + pairs[2] > 100, "{name}: {pairs:?}");
+            assert!(other_texels(&usual, &pages).is_some_and(|other| other <= most), "{name}: {pairs:?}, {again} between two of the usual ones");
+            // A card that ends at the edge of a page is a row of empty texels, too few to count above.
+            let both = usual.iter().filter_map(|a| pages.iter().find(|b| b.number == a.number).map(|b| (a, b)));
+            let covered = both.map(|(a, b)| a.texels.iter().zip(&b.texels).filter(|(a, b)| (**a == 0.0) != (**b == 0.0)).count());
+            assert!(covered.sum::<usize>() < 4, "{name}: something is cut off, {pairs:?}");
+        }
+        INSIDE_PAIRS.set(INSIDE_PAIRS.usual);
+        SHORT_PAIRS.set(SHORT_PAIRS.usual);
+    });
 }
 
 /// Metres a texel of the map covers at a point. `light` is a local light's number, or `NONE` for the sun.

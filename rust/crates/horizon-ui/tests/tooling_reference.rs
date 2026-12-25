@@ -695,7 +695,7 @@ fn the_adapters_own_requests_are_refused_unless_the_host_routed_them() {
 fn a_run_in_terminal_that_is_not_a_command_line_is_refused_before_the_host_sees_it() {
     for arguments in [
         json!({"cwd":"/w","args":[]}),
-        json!({"cwd":"","args":["x"]}),
+        json!({"cwd":"/w\u{0}","args":["x"]}),
         json!({"cwd":"/w","args":["a\u{0}b"]}),
         json!({"cwd":"/w","args":[1]}),
         json!({"cwd":"/w","args":["x"],"env":{"A=B":"1"}}),
@@ -708,6 +708,13 @@ fn a_run_in_terminal_that_is_not_a_command_line_is_refused_before_the_host_sees_
         };
         assert!(request.run_in_terminal().is_err(), "{request:?}");
     }
+    // Some debuggers leave the folder to the host.
+    let request = DebugReverseRequest {
+        seq: 1,
+        command: "runInTerminal".into(),
+        arguments: json!({"cwd":"","args":["x"]}),
+    };
+    assert_eq!(request.run_in_terminal().map(|run| run.working_directory), Ok(String::new()));
 }
 
 // -- servers by extension (LanguageServers.cs) --------------------------------------------------------

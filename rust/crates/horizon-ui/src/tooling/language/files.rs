@@ -170,6 +170,7 @@ impl WorkspaceFiles {
 #[cfg(not(target_arch = "wasm32"))]
 mod disk {
     use super::*;
+    use horizon_tooling::file_uri;
     use std::{
         fs,
         io::{self, Write},
@@ -247,11 +248,11 @@ mod disk {
                 {
                     return Err(fail("invalid leaf name"));
                 }
-                let key = root
-                    .join(name)
-                    .to_str()
-                    .ok_or_else(|| fail("non UTF-8 path"))?
-                    .replace('\\', "/");
+                // As an edit of a server names it, whatever way the folder was written.
+                let key = root.join(name);
+                let key = file_uri(key.to_str().ok_or_else(|| fail("non UTF-8 path"))?);
+                let key = path_from_uri(&key).ok_or_else(|| fail("invalid leaf name"))?;
+                let key = key.replace('\\', "/");
                 let path = canonical.join(name);
                 if paths.insert(key.clone(), path.clone()).is_some() {
                     return Err(fail("duplicate grant"));

@@ -287,7 +287,7 @@ fn a_sharper_map_begins_where_the_last_one_was() {
         @compute @workgroup_size(1) fn cs_probe(@builtin(global_invocation_id) id: vec3<u32>) {
             // Steps of half a texel, one, two and four.
             let along = exp2(f32(id.x) - 1.0) / 1024.0;
-            out[id.x] = sample_map(0xa800u, vec2<f32>(0.5), vec2<f32>(along, 0.0), vec2<f32>(0.0, along), vec4<f32>(9.0)).r * 255.0 / 20.0;
+            out[id.x] = sample_map(DATA_MAP, 0xa800u, vec2<f32>(0.5), vec2<f32>(along, 0.0), vec2<f32>(0.0, along), vec4<f32>(9.0)).r * 255.0 / 20.0;
         }";
     Rig::each(module_path!(), "a_sharper_map_begins_where_the_last_one_was", |mut rig| {
         give(&mut rig, vec![(0xa800, painted(1024, |level, _, _| [level as u8 * 20; 4]))]);
@@ -349,7 +349,7 @@ fn mip_choice_matches_hardware_quads() {
             var level = -1.0;
             if visible.x != 0u {
                 let s = surface_at(visible, id.xy);
-                level = sample_map(0xa800u, s.uv * 24.0, s.uv_dx * 24.0, s.uv_dy * 24.0, vec4<f32>(0.0)).r * 255.0 / 20.0;
+                level = sample_map(DATA_MAP, 0xa800u, s.uv * 24.0, s.uv_dx * 24.0, s.uv_dy * 24.0, vec4<f32>(0.0)).r * 255.0 / 20.0;
             }
             out[id.y * 1280u + id.x] = level;
         }";
@@ -896,7 +896,8 @@ fn one_sided_materials_hide_their_backs_in_the_masked_bin() {
     });
 }
 
-/// One colour in each array, in all formats, before and after an array grows and a layer is replaced.
+/// One colour in each array, in all formats, before and after an array grows and a layer is replaced. Each material has the same
+/// map in all of its places, and only the one for its kind may show it.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn maps_reach_every_array_and_survive_growth() {
@@ -978,13 +979,21 @@ fn maps_reach_every_array_and_survive_growth() {
                     continue;
                 };
                 let texel = color.map(|c| if all[i].1 == Color { linear_of(c) } else { f32::from(c) / 255.0 });
-                let mut rgb = Vec4::from(texel).truncate();
-                if all[i].3 == Bc5 {
-                    rgb.z = 0.0;
+                let rgb = Vec4::from(texel).truncate();
+                let mut expected = (Vec3::ONE, Vec3::ZERO, Vec2::ONE, Vec3::Z);
+                match all[i].1 {
+                    Color => (expected.0, expected.1) = (rgb, rgb),
+                    Data => expected.2 = Vec2::new(rgb.y, rgb.x),
+                    Normal => {
+                        let tilt = rgb.truncate() * 2.0 - 1.0;
+                        expected.3 = tilt.extend((1.0 - tilt.length_squared()).max(0.0).sqrt()).normalize();
+                    }
                 }
-                assert!((found - rgb).abs().max_element() < 0.015, "{place}: {found}, not {rgb}");
-                assert!((light - rgb).abs().max_element() < 0.015, "{place}: {light}, not {rgb}");
-                assert!((params.x - rgb.y).abs() < 0.015 && (params.y - rgb.x).abs() < 0.015, "{place}: {params}");
+                assert!((found - expected.0).abs().max_element() < 0.015, "{place}: {found}, not {}", expected.0);
+                assert!((light - expected.1).abs().max_element() < 0.015, "{place}: {light}, not {}", expected.1);
+                assert!((params.truncate() - expected.2).abs().max_element() < 0.015, "{place}: {params}, not {}", expected.2);
+                let normal = image.normal[at];
+                assert!((normal - expected.3).length() < 0.03, "{place}: {normal}, not {}", expected.3);
             }
         };
         check(&mut rig, &vec![None; all.len()]);

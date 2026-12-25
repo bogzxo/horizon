@@ -37,7 +37,8 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "world-environment-3d": WorldEnvironment3D,
         "reflection-probe-3d": ReflectionProbe3D,
         "light-probe-volume-3d": LightProbeVolume3D,
-        "grass-field-3d": GrassField3D,
+        "plant-field-3d": PlantField3D,
+        "plant-kind-3d": PlantKind3D,
         "particle-emitter-3d": ParticleEmitter3D,
         "camera-3d": Camera3D,
         "spring-arm-3d": SpringArm3D,
@@ -53,6 +54,11 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     );
     codecs.host_resource::<MeshShapes3D>();
     codecs.host_resource::<Rigs3D>();
+    codecs.resource(
+        "horizon.ragdoll-changes-3d/1",
+        encode_snapshot_state::<RagdollChanges3D>,
+        decode_snapshot_state::<RagdollChanges3D>,
+    )?;
     // Empty between two ticks.
     codecs.host_resource::<Limbs3D>();
     codecs.host_resource::<Ragdolls3D>();
@@ -62,7 +68,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     codecs.host_resource::<crate::nature::Happenings>();
     codecs.host_resource::<super::GroundMasks3D>();
     // It grows from the fields and the ground, and nothing in a tick asks for it.
-    codecs.host_resource::<super::Grass3D>();
+    codecs.host_resource::<super::Plants3D>();
     // The engine carries them out with the next frame.
     codecs.host_resource::<crate::sound3d::SoundRequests3D>();
     // An animator that rests isn't asked in a tick, so nothing would take back an end that was undone.

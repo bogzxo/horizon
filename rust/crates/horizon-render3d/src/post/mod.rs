@@ -29,7 +29,7 @@ use crate::{Camera, Projection3D, Settings3D};
 /// Seconds. A frame that took longer, because something was loaded, doesn't make the exposure jump.
 const LONGEST: f32 = 0.1;
 /// Metres around a surface that can close it off.
-const OCCLUSION_RADIUS: f32 = 1.5;
+pub(crate) const OCCLUSION_RADIUS: f32 = 1.5;
 /// The most a slice may reach to each side, as a share of the image's height. Close to the camera the radius shrinks to it.
 const OCCLUSION_REACH: f32 = 0.25;
 const BLOOM_LEVELS: u32 = 6;

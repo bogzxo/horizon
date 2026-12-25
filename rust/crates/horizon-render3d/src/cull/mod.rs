@@ -19,6 +19,7 @@ use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAc
 use crate::at_once::at_once;
 use crate::capture::{both_sides, view_slots};
 use crate::frame::{ArgsStep, FrameContext, Occlusion};
+use crate::late::Late;
 use crate::pass::*;
 use crate::resources::{Gpu, HZB_FORMAT, SceneResources, Target, ViewResources, storage_buffer, uniform_buffer};
 use crate::shaders::{ARGS, COMMON, CULL, DETAIL, HZB};
@@ -174,6 +175,14 @@ impl Stage {
     }
 }
 
+/// `cs_cluster_cull` for the faces of a cube.
+fn for_faces(gpu: &Gpu) -> Stage {
+    let source = wgpu::ShaderSource::Wgsl(both_sides(&PASSES[CLUSTERS].source()).into());
+    let label = Some("cull.wgsl, both sides");
+    let module = own_shader(&gpu.device, wgpu::ShaderModuleDescriptor { label, source });
+    Stage::new(gpu, &PASSES[CLUSTERS], &module)
+}
+
 /// Bind groups that hold as long as `SceneResources::generation` does.
 struct SceneGroups {
     generation: u64,
@@ -213,8 +222,8 @@ fn stands_still(view: &View3D) -> bool {
 pub struct Cull {
     /// In the order of [`PASSES`].
     stages: Vec<Stage>,
-    /// `cs_cluster_cull` for the faces of a cube, made with the first of them.
-    both_sides: Option<Stage>,
+    /// `cs_cluster_cull` for the faces of a cube.
+    both_sides: Late<Stage>,
     /// Every [`GpuCullParams`] a frame needs, `stride` bytes apart. Written once.
     params: wgpu::Buffer,
     /// The same for each argument step, first for vertex pulling and then for mesh shaders.
@@ -313,7 +322,7 @@ impl Cull {
         let still: Vec<[u32; 4]> = (0..STILL_STEPS).map(|i| [i, 0, 0, 0]).collect();
         Self {
             stages,
-            both_sides: None,
+            both_sides: Late::default(),
             params: parameters(gpu, "culling parameters", stride, &cull_params()),
             args_params: parameters(gpu, "argument steps", stride, &steps),
             still_params: parameters(gpu, "steps of a still camera", stride, &still),
@@ -490,24 +499,28 @@ impl Cull {
         compute.dispatch_workgroups(1, 1, 1);
     }
 
-    /// The pipeline for the faces of a cube, ahead of the first of them.
-    pub fn make_captures(&mut self, gpu: &Gpu) {
-        self.both_sides.get_or_insert_with(|| {
-            let source = wgpu::ShaderSource::Wgsl(both_sides(&PASSES[CLUSTERS].source()).into());
-            let label = Some("cull.wgsl, both sides");
-            let module = own_shader(&gpu.device, wgpu::ShaderModuleDescriptor { label, source });
-            Stage::new(gpu, &PASSES[CLUSTERS], &module)
-        });
+    /// The pipeline for the faces of a cube, ahead of the first of them if the scene begins with some.
+    pub fn make_captures(&mut self, gpu: &Gpu, needed: bool) {
+        self.both_sides.prepare(needed, || for_faces(gpu));
+    }
+
+    /// Whether the faces of a cube can be drawn. If not, what they need is made beside the picture.
+    pub fn draws_faces(&mut self, gpu: &Gpu) -> bool {
+        self.both_sides.get(gpu, for_faces).is_some()
+    }
+
+    pub fn is_making(&self) -> bool {
+        self.both_sides.is_making()
     }
 
     pub fn clusters(&mut self, ctx: &mut FrameContext<'_>, pass: Occlusion) {
         self.refresh(ctx);
-        if ctx.targets.capture {
-            self.make_captures(ctx.gpu);
+        if ctx.targets.capture && !self.draws_faces(ctx.gpu) {
+            return;
         }
         let (scene, view) = self.groups(ctx.view_index);
         let frame_args = ctx.scene.frame_args.clone();
-        let both_sides = self.both_sides.as_ref().filter(|_| ctx.targets.capture);
+        let both_sides = self.both_sides.made().filter(|_| ctx.targets.capture);
         let compute = self.begin(ctx, CLUSTERS);
         if let Some(stage) = both_sides {
             compute.set_pipeline(&stage.pipeline);

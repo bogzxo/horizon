@@ -13,6 +13,7 @@ use crate::HardwareRaster;
 use crate::at_once::array_at_once;
 use crate::capture::{both_sides, view_slots};
 use crate::frame::{FrameContext, Occlusion};
+use crate::late::Late;
 use crate::material::textures::map_bindings;
 use crate::pass::{PassDesc, storage};
 use crate::resources::{DEPTH_FORMAT, Gpu, SceneResources, ViewResources, uniform_buffer};
@@ -169,7 +170,7 @@ pub struct Hardware {
     mesh: Option<Path>,
     vertex: Option<Path>,
     /// For the faces of a cube.
-    both_sides: Option<Path>,
+    both_sides: Late<Path>,
 }
 
 impl Hardware {
@@ -184,7 +185,7 @@ impl Hardware {
         }
         let params = uniform_buffer(gpu, "raster parameters", bytes.len() as u64);
         gpu.queue.write_buffer(&params, 0, &bytes);
-        Self { params, stride: stride as u32, mesh: None, vertex: None, both_sides: None }
+        Self { params, stride: stride as u32, mesh: None, vertex: None, both_sides: Late::default() }
     }
 
     /// The path of a camera's view, ahead of its first frame.
@@ -196,22 +197,35 @@ impl Hardware {
         path.get_or_insert_with(|| Path::new(gpu, hardware));
     }
 
-    /// The path of the faces of a cube, ahead of the first of them.
-    pub fn make_captures(&mut self, gpu: &Gpu) {
-        self.both_sides.get_or_insert_with(|| Path::both_sides(gpu));
+    /// The path of the faces of a cube, ahead of the first of them if the scene begins with some.
+    pub fn make_captures(&mut self, gpu: &Gpu, needed: bool) {
+        self.both_sides.prepare(needed, || Path::both_sides(gpu));
+    }
+
+    /// Whether the faces of a cube can be drawn. If not, what they need is made beside the picture.
+    pub fn draws_faces(&mut self, gpu: &Gpu) -> bool {
+        self.both_sides.get(gpu, Path::both_sides).is_some()
+    }
+
+    pub fn is_making(&self) -> bool {
+        self.both_sides.is_making()
     }
 
     /// The first pass clears the visibility buffer to 0 and the depth to 0.0.
     pub fn record(&mut self, ctx: &mut FrameContext<'_>, pass: Occlusion) {
+        // A path that nothing is drawn with now, as that of the faces most of the time, would keep replaced buffers in memory.
+        for path in [self.mesh.as_mut(), self.vertex.as_mut(), self.both_sides.made_mut()].into_iter().flatten() {
+            path.scene.take_if(|(made_for, _)| *made_for != ctx.scene.generation());
+        }
+        let own = || Path::new(ctx.gpu, ctx.hardware);
         let path = match ctx.hardware {
-            _ if ctx.targets.capture => &mut self.both_sides,
-            HardwareRaster::MeshShaders => &mut self.mesh,
-            HardwareRaster::VertexPulling => &mut self.vertex,
+            _ if ctx.targets.capture => match self.both_sides.get(ctx.gpu, Path::both_sides) {
+                Some(path) => path,
+                None => return,
+            },
+            HardwareRaster::MeshShaders => self.mesh.get_or_insert_with(own),
+            HardwareRaster::VertexPulling => self.vertex.get_or_insert_with(own),
         };
-        let path = path.get_or_insert_with(|| match ctx.targets.capture {
-            true => Path::both_sides(ctx.gpu),
-            false => Path::new(ctx.gpu, ctx.hardware),
-        });
         path.update(ctx.gpu, &self.params, ctx.scene, ctx.targets, ctx.view_index, view_slots(ctx));
         let (Some((_, [geometry, materials])), Some((_, maps)), Some((_, view))) =
             (&path.scene, &path.maps, &path.views[ctx.view_index])

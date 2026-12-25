@@ -471,6 +471,39 @@ fn include_runs_another_file() {
     assert!(error.message.contains("missing.hor"), "{}", error.message);
 }
 
+#[test]
+fn a_program_parsed_ahead_runs_as_one_that_was_not() {
+    let files = |path: &str| match path {
+        "shared.hor" => Ok("func twice(n) { return n * 2; }".to_string()),
+        "chosen.hor" => Ok("#if big\nlet size = 100;\n#else\nlet size = 1;\n#endif".to_string()),
+        "broken.hor" => Ok("let size = ;".to_string()),
+        _ => Err("no such file".to_string()),
+    };
+    let main = "#define big\nlet a = include(\"shared.hor\"); let b = include(\"chosen.hor\"); a.twice(4) + b.size";
+    // On another thread, as an editor does it.
+    let parsed = std::thread::spawn(move || {
+        let mut parsed = horizon_hidl::Parsed::default();
+        for text in [main.to_string(), files("shared.hor").unwrap(), files("chosen.hor").unwrap()] {
+            parsed.add(&text);
+        }
+        assert_eq!(parsed.len(), 3);
+        parsed.add(&files("broken.hor").unwrap());
+        assert_eq!(parsed.len(), 3, "what is wrong is left to the runtime");
+        parsed
+    });
+    let parsed = parsed.join().unwrap();
+    for mut runtime in [Runtime::new(), Runtime::new().with_parsed(parsed.clone())] {
+        let value = runtime.run_with_resolver(main, |_, _| Ok(Value::Null), files);
+        assert_eq!(value.unwrap(), Value::Number(108.0), "a define of the file that includes counts");
+        let error = runtime.run_with_resolver("include(\"broken.hor\")", |_, _| Ok(Value::Null), files).unwrap_err();
+        assert!(error.message.contains("broken.hor"), "{}", error.message);
+    }
+    // Where something was written is only known to a runtime that parsed it itself.
+    let mut runtime = Runtime::new().with_parsed(parsed).with_source_map();
+    runtime.run_with_resolver(main, |_, _| Ok(Value::Null), files).unwrap();
+    assert_eq!(runtime.declaration("a").map(|at| at.span.line), Some(2));
+}
+
 // ---------------------------------------------------------------- errors
 
 #[test]

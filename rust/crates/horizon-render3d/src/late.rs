@@ -45,6 +45,14 @@ impl<T> Late<T> {
         self.made.is_some()
     }
 
+    /// What is there already. It orders nothing.
+    pub fn made(&self) -> Option<&T> {
+        self.made.as_ref()
+    }
+    pub fn made_mut(&mut self) -> Option<&mut T> {
+        self.made.as_mut()
+    }
+
     /// Not anymore once it is finished, even if nothing has asked for it since.
     pub fn is_making(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]

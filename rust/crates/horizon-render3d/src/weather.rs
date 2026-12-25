@@ -24,6 +24,7 @@ pub struct Weather3D {
     /// How full puddles are.
     pub puddles: f32,
     pub snow_depth: f32,
+    /// Nothing here reads it yet.
     pub clouds: f32,
     /// Since the start of the world.
     pub seconds: f64,
@@ -120,7 +121,6 @@ pub fn table(gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D) -> Gp
         wetness: part(weather.wetness),
         puddles: part(weather.puddles),
         snow_depth: weather.snow_depth.max(0.0),
-        clouds: part(weather.clouds),
         seconds: weather.seconds.rem_euclid(SECONDS) as f32,
         cover_at: weather.cover.as_ref().map_or([0.0; 2], |cover| cover.middle().into()),
         cover_scale: 1.0 / CELLS[0],

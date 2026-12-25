@@ -39,6 +39,8 @@ struct Cuts {
     triangles: Counts,
     /// Nodes of each level.
     nodes: Vec<Counts>,
+    /// Whether its coarse levels are cubes, see `brick.rs` of `horizon-nanite`.
+    bricks: bool,
     /// Round everything whose distance decides about its detail, from the middle of the mesh.
     reach: f32,
 }
@@ -60,7 +62,8 @@ fn bins_below(error: f32) -> usize {
 impl Cuts {
     fn new(mesh: &dyn MeshAsset) -> Self {
         let middle = Vec3::from(gpu_mesh_center(mesh));
-        let mut cuts = Self { tested: [0; BINS], drawn: [0; BINS], triangles: [0; BINS], nodes: vec![], reach: 0.0 };
+        let mut cuts = Self { tested: [0; BINS], drawn: [0; BINS], triangles: [0; BINS], nodes: vec![], bricks: false, reach: 0.0 };
+        cuts.bricks = mesh.clusters().iter().any(|cluster| cluster.layout_bits & CLUSTER_BRICKS != 0);
         let mut grow = |sphere: [f32; 4]| {
             let sphere = Vec4::from(sphere);
             if sphere.is_finite() {
@@ -131,15 +134,17 @@ fn gpu_mesh_center(mesh: &dyn MeshAsset) -> [f32; 3] {
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Bound {
     pub nodes: u64,
+    /// The nodes below the first of each mesh. A larger error makes them fewer, and never the first ones.
+    pub deeper: u64,
     pub tested: u64,
     pub drawn: u64,
 }
 
 impl Bound {
-    /// The share of the fullest list, which has all its room at 1.
+    /// The share of the fullest list that a larger error can help, which has all its room at 1.
     pub fn share(self) -> f32 {
         let share = |count: u64, room: u32| count as f32 / room as f32;
-        share(self.nodes, QUEUE_CAP).max(share(self.tested, CLUSTER_CAP)).max(share(self.drawn, VISIBLE_CAP))
+        share(self.deeper, QUEUE_CAP).max(share(self.tested, CLUSTER_CAP)).max(share(self.drawn, VISIBLE_CAP))
     }
 }
 
@@ -147,6 +152,8 @@ impl Bound {
 pub(crate) struct Forecast {
     /// By handle, with the middle and the half size of each.
     meshes: Vec<Option<(GpuMesh, Box<Cuts>)>>,
+    /// Whether any of them gets made of cubes further away.
+    bricks: bool,
     /// Instances in view by mesh and bin.
     seen: Vec<u32>,
 }
@@ -166,10 +173,14 @@ impl Forecast {
             }
             self.meshes[at] = Some((horizon_nanite::gpu_mesh(mesh.header(), 0, 0), Box::new(Cuts::new(mesh.as_ref()))));
         }
+        if !world.meshes.is_empty() {
+            self.bricks = self.meshes.iter().flatten().any(|(_, cuts)| cuts.bricks);
+        }
     }
 
     pub fn forget(&mut self) {
         self.meshes.clear();
+        self.bricks = false;
     }
 
     /// Whether a view shows something else than in the frame before.
@@ -179,6 +190,11 @@ impl Forecast {
             || now.projection != before.projection
             || now.rotation.angle_between(before.rotation) > Self::TURN
             || now.position.distance(before.position) > Self::WAY
+    }
+
+    /// Whether any shape that is there gets made of cubes further away.
+    pub fn has_bricks(&self) -> bool {
+        self.bricks
     }
 
     /// By how much the error of a view has to grow so that no list can overflow, up to `most`.
@@ -268,6 +284,7 @@ impl Forecast {
             }
         }
         sum.nodes = nodes.into_iter().max().unwrap_or(0);
+        sum.deeper = nodes.into_iter().skip(1).max().unwrap_or(0);
         sum
     }
 }

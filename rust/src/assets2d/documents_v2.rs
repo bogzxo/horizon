@@ -277,6 +277,24 @@ impl<'a> Parser<'a> {
         Ok(path)
     }
 
+    /// What stands behind `remove`: a component or a child of the entity it is written in, and nothing further down.
+    fn removed(&mut self) -> Result<String, String> {
+        let start = self.at;
+        let mut inside = Vec::new();
+        let mut name = self.name()?;
+        while self.take(".") {
+            inside.push(std::mem::replace(&mut name, self.name()?));
+        }
+        if inside.is_empty() {
+            return Ok(name);
+        }
+        let mut nested = format!("remove {},", name_literal(&name));
+        for entity in inside.iter().rev() {
+            nested = format!("entity {} {{ {nested} }}", name_literal(entity));
+        }
+        Err(format!("{}: `remove` takes one name. Write `{nested}`.", self.place(start)))
+    }
+
     fn fields(&mut self, depth: usize, of: Option<EngineFields>) -> Result<Fields, String> {
         self.expect("{")?;
         let mut fields = Fields::new();
@@ -441,7 +459,7 @@ impl<'a> Parser<'a> {
                 }
                 edits.push(Edit::Child(child));
             } else if self.take("remove") {
-                edits.push(Edit::Remove(self.path()?));
+                edits.push(Edit::Remove(self.removed()?));
             } else {
                 let start = self.at;
                 let field = self.path()?;
@@ -719,24 +737,15 @@ impl Resolved {
         Err(format!("unknown override target '{}'", path.join(".")))
     }
 
-    fn remove(&mut self, path: &[&str]) -> Result<(), String> {
-        if let [name] = path {
-            if let Some(i) = self
-                .components
-                .iter()
-                .position(|(instance, _, _)| instance == name)
-            {
-                self.components.remove(i);
-                return Ok(());
-            }
-            if let Some(i) = self.children.iter().position(|child| child.name == *name) {
-                self.children.remove(i);
-                return Ok(());
-            }
-        } else if let Some(child) = self.child_mut(path[0]) {
-            return child.remove(&path[1..]);
+    fn remove(&mut self, name: &str) -> Result<(), String> {
+        if let Some(i) = self.components.iter().position(|(instance, _, _)| instance == name) {
+            self.components.remove(i);
+        } else if let Some(i) = self.children.iter().position(|child| child.name == name) {
+            self.children.remove(i);
+        } else {
+            return Err(format!("unknown remove target '{name}'"));
         }
-        Err(format!("unknown remove target '{}'", path.join(".")))
+        Ok(())
     }
 
     fn into_value(self, in_3d: bool) -> Value {
@@ -841,7 +850,7 @@ where
                     }
                 }
                 Edit::Remove(key) => {
-                    let removed = result.remove(&key.split('.').collect::<Vec<_>>());
+                    let removed = result.remove(key);
                     if is_whole {
                         removed?;
                     }
@@ -1065,7 +1074,7 @@ mod tests {
 
     #[test]
     fn expands_nested_variants_and_keeps_comments_on_save() {
-        let text = "// street\nscene 2d\nnamespace example;\nsettings { gravity: (0,-980), clear: 0x14131b, tick_rate: 60 }\nentity Actor: variant { Visual.skin.tint: 0xffffff, remove Visual.old }";
+        let text = "// street\nscene 2d\nnamespace example;\nsettings { gravity: (0,-980), clear: 0x14131b, tick_rate: 60 }\nentity Actor: variant { Visual.skin.tint: 0xffffff, entity Visual { remove old } }";
         let doc = DocumentV2::parse(text).unwrap();
         let spec = doc.scene("level.scene.hor", |_, name| {
             let source = match name {
@@ -1087,6 +1096,18 @@ mod tests {
         assert!(saved.starts_with("// street\nscene 2d\n"));
         assert!(saved.contains("Visual.skin.tint: 0xffffff"));
         assert_eq!(DocumentV2::parse(&saved).unwrap().serialize_v2(), saved);
+    }
+
+    #[test]
+    fn remove_takes_one_name_and_says_how_to_write_what_is_further_down() {
+        let error = |text: &str| DocumentV2::parse(text).err().unwrap();
+        assert_eq!(
+            error("scene 2d\nentity Actor: variant {\n    remove Arm.hand,\n}"),
+            "3:12: `remove` takes one name. Write `entity Arm { remove hand, }`."
+        );
+        let deeper = error("scene 2d entity Actor: variant { remove Arm.Lower.hand }");
+        assert!(deeper.contains("`entity Arm { entity Lower { remove hand, } }`"), "{deeper}");
+        assert!(DocumentV2::parse("scene 2d entity Actor: variant { entity Arm { remove hand, }, remove leg }").is_ok());
     }
 
     #[test]

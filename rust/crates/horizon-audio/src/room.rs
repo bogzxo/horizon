@@ -161,7 +161,7 @@ impl Room {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{AudioMixer, PlayOptions, Sound};
+    use crate::{AudioBus, AudioMixer, PlayOptions, Sound};
 
     const RATE: u32 = 48_000;
 
@@ -189,6 +189,24 @@ mod tests {
         assert!(low > 0.9 && high < 0.02, "{low} of the low tone, {high} of the high one");
         let half = heard(6_000.0, 0.5) / heard(6_000.0, 0.0);
         assert!(half > high * 2.0 && half < 0.9, "{half}");
+    }
+
+    #[test]
+    fn under_water_all_is_dull_but_the_interface() {
+        let heard = |bus: AudioBus, under: &[f32]| {
+            let mixer = AudioMixer::new(RATE);
+            mixer.play_with(Some(&tone(6_000.0, 4.0)), PlayOptions { bus, ..Default::default() });
+            for share in under {
+                mixer.set_under_water(*share);
+                mixer.render_frames(9_600);
+            }
+            loudness(&mixer.render_frames(9_600))
+        };
+        for bus in [AudioBus::Music, AudioBus::Effects, AudioBus::Interface] {
+            let (air, water) = (heard(bus, &[]), heard(bus, &[1.0]));
+            assert_eq!(water < air * 0.02, bus != AudioBus::Interface, "{bus:?} {water} of {air}");
+            assert!((heard(bus, &[1.0, 0.0]) / air - 1.0).abs() < 1.0e-3, "{bus:?} comes up again");
+        }
     }
 
     #[test]

@@ -1,15 +1,14 @@
 //! The weather: what a scene asks for, and what is true in this tick.
 
-use std::any::TypeId;
 use std::cell::OnceCell;
 use std::collections::VecDeque;
 
 use glam::Vec3;
-use horizon_scene::{Component, Context, EntityId, World};
+use horizon_scene::{Component, Context, Entity, EntityId, World};
 use serde::{Deserialize, Serialize};
 
 use crate::gusts::{Gusts, Wind};
-use crate::turns;
+use crate::{Happenings, turns};
 
 /// The weather of a scene. One entity has it, and everything outside answers to it: plants, smoke, rain, wet ground, sounds and
 /// light things that the wind pushes.
@@ -33,11 +32,23 @@ pub struct Weather {
     pub temperature: f32,
     /// Seconds after which a soaked ground is dry again at 20 degrees, in the sun and without wind.
     pub dry_time: f32,
+    /// How loud wind and rain are heard, from 0 for not at all to 1.
+    pub volume: f32,
 }
 
 impl Default for Weather {
     fn default() -> Self {
-        Self { wind: 0.0, wind_direction: 0.0, gusts: 1.0, rain: 0.0, snow: 0.0, clouds: 0.0, temperature: 15.0, dry_time: 180.0 }
+        Self {
+            wind: 0.0,
+            wind_direction: 0.0,
+            gusts: 1.0,
+            rain: 0.0,
+            snow: 0.0,
+            clouds: 0.0,
+            temperature: 15.0,
+            dry_time: 180.0,
+            volume: 1.0,
+        }
     }
 }
 
@@ -88,6 +99,11 @@ impl Component for Weather {
         if now.wish.is_none() {
             now.wish = Some((ctx.entity, self.clone()));
         }
+        // Snow keeps the prints of what the others tell.
+        let sky = now.outside();
+        if sky.snow + sky.snow_depth > 0.0 {
+            Happenings::listen(ctx);
+        }
     }
     fn stays_as_it_is(&self) -> bool {
         true
@@ -120,7 +136,7 @@ impl std::error::Error for NoWeather {}
 /// The weather of the scene goes over into another one within so many seconds. With none it is there at once. The component
 /// has the new values from now on. Gives the number of the change, for [`WeatherNow::state`].
 pub fn change(world: &mut World, to: &Change, seconds: f32) -> Result<u64, NoWeather> {
-    let entity = find(world).ok_or(NoWeather)?;
+    let entity = weather_owner(world).ok_or(NoWeather)?;
     let Some(own) = world.get_mut::<Weather>(entity) else { return Err(NoWeather) };
     let before = own.clone();
     let to = [to.wind, to.wind_direction, to.gusts, to.rain, to.snow, to.clouds, to.temperature];
@@ -159,14 +175,13 @@ pub enum ChangeState {
     TakenOver,
 }
 
-/// Who has the weather of the scene.
-fn find(world: &World) -> Option<EntityId> {
-    let has = |id: EntityId| {
-        let infos = world.entity(id).map(|entity| entity.component_infos());
-        infos.is_some_and(|mut infos| infos.any(|info| info.enabled && info.type_id == TypeId::of::<Weather>()))
-    };
-    let known = world.resources.get::<WeatherNow>().and_then(|now| now.owner).filter(|id| has(*id));
-    known.or_else(|| world.iter().map(|(id, _)| id).find(|id| has(*id)))
+/// Who has the weather of the scene. A `Weather` that is switched off is none.
+pub fn weather_owner(world: &World) -> Option<EntityId> {
+    let has = |entity: &Entity| entity.enabled_components::<Weather>().next().is_some();
+    // Scripts ask in every tick, and the search goes through all entities.
+    let known = world.resources.get::<WeatherNow>().and_then(|now| now.owner);
+    let known = known.filter(|id| world.entity(*id).is_some_and(has));
+    known.or_else(|| world.iter().find(|(_, entity)| has(entity)).map(|(id, _)| id))
 }
 
 /// A value on its way.
@@ -202,6 +217,16 @@ pub struct Outside {
     pub seconds: f64,
 }
 
+impl Outside {
+    /// The share of a print in the snow that new snow fills in a second. One in snow that has melted is soon gone.
+    pub fn fills(&self) -> f32 {
+        match self.snow_depth {
+            depth if depth < 0.01 => 0.5,
+            depth => self.snow * FALLS / depth,
+        }
+    }
+}
+
 /// The weather of this tick. A resource that only the tick writes, and [`change`].
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct WeatherNow {
@@ -214,6 +239,9 @@ pub struct WeatherNow {
     wetness: f32,
     puddles: f32,
     snow_depth: f32,
+    /// How long it has rained, from 0 to 1.
+    rained: f32,
+    volume: f32,
     /// Those of the last tick and of this one.
     winds: [Wind; 2],
     #[serde(skip)]
@@ -228,6 +256,8 @@ pub struct WeatherNow {
 /// Seconds of the strongest rain after which the ground is soaked, and after which its puddles are full.
 const SOAKED: f32 = 40.0;
 const FILLED: f32 = 150.0;
+/// Seconds of the strongest rain after which rivers are at their highest, and of none after which they are as before.
+const RISES: f32 = 300.0;
 /// Puddles take this many times as long to dry as the ground.
 const DEEPER: f32 = 4.0;
 /// Metres of snow that come down in a second of the strongest snowfall, and that melt in one for each degree above 0.
@@ -247,8 +277,10 @@ impl WeatherNow {
             // The first drops of a slider already show what it does.
             wetness: (rain * 4.0).min(1.0),
             puddles: rain,
+            rained: rain,
             snow_depth: if temperature < 1.0 { snow * 0.2 } else { 0.0 },
             winds: [wind; 2],
+            volume: weather.volume,
             ..Self::default()
         }
     }
@@ -258,7 +290,7 @@ impl WeatherNow {
         let Some(now) = world.resources.get_mut::<Self>() else { return };
         now.step(dt);
         // Nobody asks for weather any more, and nothing of it is left.
-        if now.owner.is_none() && now.wetness + now.puddles + now.snow_depth == 0.0 && !now.winds.iter().any(Wind::blows) {
+        if now.owner.is_none() && now.wetness + now.puddles + now.snow_depth + now.rained == 0.0 && !now.winds.iter().any(Wind::blows) {
             world.resources.remove::<Self>();
         }
     }
@@ -271,6 +303,7 @@ impl WeatherNow {
             (0..VALUES).for_each(|at| self.take_over(at));
         }
         let wish = wish.map(|(_, weather)| weather).unwrap_or_default();
+        self.volume = wish.volume;
         self.winds[0] = self.winds[1];
         if !(dt > 0.0 && dt.is_finite()) {
             return;
@@ -303,6 +336,8 @@ impl WeatherNow {
         self.winds[1] = wind.after(&self.winds[0]);
         self.gusts = OnceCell::new();
 
+        // Rivers go after the rain slowly, and get there.
+        self.rained += (rain - self.rained).clamp(-dt / RISES, dt / RISES);
         // Twice as fast 15 degrees warmer, three times as fast in a gale, and four times as fast in the sun as under clouds.
         let warmth = libm::exp2f((temperature - 20.0) / 15.0);
         let dries = dt / wish.dry_time.max(0.1) * warmth * (1.0 + 2.0 * strength) * (1.0 - 0.75 * clouds) * (1.0 - rain * 4.0).max(0.0);
@@ -348,6 +383,16 @@ impl WeatherNow {
     /// Degrees, as in [`Weather`].
     pub fn wind_direction(&self) -> f32 {
         self.values[DIRECTION]
+    }
+
+    /// How high rivers are, from 0 as without rain to 1 after minutes of the strongest.
+    pub fn rained(&self) -> f32 {
+        self.rained
+    }
+
+    /// As in [`Weather`].
+    pub fn volume(&self) -> f32 {
+        self.volume
     }
 
     /// The wind of this tick.

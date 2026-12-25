@@ -214,6 +214,7 @@ pub const PASSES: &[PassDesc] = &[
     draw("vs_page_one_masked", &["fs_page_masked"], &[DRAW_VIEW, PAIR_GEOMETRY, MASKED_MATERIALS, MASKED_MAPS]),
     draw("vs_page_cut", &["fs_page"], &[DRAW_VIEW, PAIR_GEOMETRY]),
     draw("vs_page_cut_masked", &["fs_page_masked"], &[DRAW_VIEW, PAIR_GEOMETRY, MASKED_MATERIALS, MASKED_MAPS]),
+    draw("vs_page_inside", &[], &[DRAW_VIEW, PAIR_GEOMETRY]),
     marking("cs_mark_near"),
     indirect("cs_hides", 4, HIDES, &[PLAIN, &[texture_depth(8, C)], &[], &[STATE, SLOTS, ORDERS, TABLE]]),
 ];
@@ -261,6 +262,8 @@ pub const CLEAR_PLANTS: usize = 34;
 /// Whole clusters, then triangles of clusters that reach far, then triangles that are cut. Of each the opaque ones
 /// and the masked ones. For both atlases.
 pub const DRAWS: usize = 35;
+/// Whole opaque clusters that lie inside their page.
+pub const DRAW_INSIDE: usize = 41;
 pub const MARK_NEAR: usize = PASSES.len() - 2;
 /// How far the pages that were drawn let light through.
 pub const HIDE: usize = PASSES.len() - 1;
@@ -301,7 +304,8 @@ fn stage(gpu: &Gpu, desc: &PassDesc, module: &wgpu::ShaderModule) -> Stage {
     let options = wgpu::PipelineCompilationOptions::default;
     let pipeline = if desc.kind == PassKind::IndirectDraw {
         let mut depth = depth_state();
-        if desc.also.first().is_none_or(|entry| *entry == "fs_tile") {
+        // What sets pages back or copies them takes the place of whatever is there.
+        if desc.also.first().map_or(desc.entry != "vs_page_inside", |entry| *entry == "fs_tile") {
             depth.depth_compare = Some(wgpu::CompareFunction::Always);
         }
         Pipeline::Draw(gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
