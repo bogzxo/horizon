@@ -32,7 +32,7 @@ use hidl_runtime::{
     vm::{Limits, LineCount, closed::close},
 };
 use horizon_hidl::{Unit, Value as Doc};
-use horizon_scene::{EntityId, Holders, SnapshotCodecs, Transform3D, World};
+use horizon_scene::{EntityId, Holders, SnapshotCodecs, World};
 use horizon_ui::layout_script::Said;
 
 use super::{

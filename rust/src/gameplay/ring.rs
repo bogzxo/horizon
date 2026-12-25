@@ -634,7 +634,7 @@ impl GameplayHost {
             return self.restore_whole(world, &whole);
         }
         let ran = self.unheard(world, |host, world| {
-            host.play(world, tick, tick, &mut |_, _| ())?;
+            host.play_ticks(world, tick, tick, &mut |_, _| ())?;
             let asked = host.take_sounds();
             host.land(world)?;
             host.check_from(world, tick)?;
@@ -656,7 +656,7 @@ impl GameplayHost {
 
     /// Goes to `from` and plays on to `to` with what the ticks were given, and shows each tick from `from` on to `seen`.
     /// Only for [`unheard`](Self::unheard).
-    pub(super) fn play(
+    pub(super) fn play_ticks(
         &mut self,
         world: &mut World,
         from: u64,

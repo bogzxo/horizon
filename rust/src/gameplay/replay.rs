@@ -123,7 +123,7 @@ impl GameplayHost {
             let mut see = |tick, world: &World| found.push((tick, pose_of(world, entity, tick)));
             // What was found before something went wrong is right.
             let _ = self.aside(world, |host, world| {
-                host.play(world, start, end, &mut see)?;
+                host.play_ticks(world, start, end, &mut see)?;
                 host.check_from(world, end)
             });
             // Those of a run that led elsewhere are no way the entity took.
@@ -329,7 +329,7 @@ impl GameplayHost {
         let given = self.ring().get(tick).map(|entry| entry.given.clone());
         let given = Given { dt, ..given.ok_or_else(|| history(format!("tick {tick} was not recorded")))? };
         let lines = self.aside(world, |host, world| {
-            host.play(world, from, from, &mut |_, _| ())?;
+            host.play_ticks(world, from, from, &mut |_, _| ())?;
             host.enable_counters();
             // A tick that faults moved it before that.
             let _ = host.play_tick(world, &given);
