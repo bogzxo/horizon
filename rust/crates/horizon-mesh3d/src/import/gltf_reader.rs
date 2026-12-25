@@ -677,7 +677,7 @@ fn read_texture(
 }
 
 /// Whether a picture is clear in some places and solid in others. One that is half clear everywhere is glass.
-fn has_holes(image: &ImportedImage) -> bool {
+pub(super) fn has_holes(image: &ImportedImage) -> bool {
     let any = |fits: fn(u8) -> bool| image.pixels.as_chunks::<4>().0.iter().any(|pixel| fits(pixel[3]));
     any(|alpha| alpha < 128) && any(|alpha| alpha > 250)
 }

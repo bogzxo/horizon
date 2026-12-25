@@ -314,17 +314,23 @@ impl Slots {
 const LEAF: f32 = 0.6;
 
 /// How much light comes through a material whose file doesn't say it. What has holes and two sides is a leaf, unless it is metal like
-/// the wire of a fence. Needles are often triangles without holes, and there only the name is left to go by.
-/// It can be set as `Material3D::translucency` where this guesses wrong.
+/// the wire of a fence. Its picture has to have the holes, as some programs write that they cut out for every wall. Needles are often
+/// triangles without holes, and there only the name is left to go by. It can be set as `Material3D::translucency` where this guesses wrong.
 fn light_through(material: &ImportedMaterial, images: &[ImportedImage]) -> f32 {
-    const NAMES: [&str; 6] = ["leaf", "leaves", "foliage", "needle", "twig", "fern"];
-    let name = material.name.to_lowercase();
-    let named = NAMES.iter().any(|part| name.contains(part));
-    // A glTF that says nothing about metal means all of it, so a name that says leaf counts for more.
-    if !material.two_sided || material.unlit || material.opacity < 1.0 || !named && is_metal(material, images) {
+    if !material.two_sided || material.unlit || material.opacity < 1.0 {
         return 0.0;
     }
-    if named || material.alpha_cutout > 0.0 { LEAF } else { 0.0 }
+    // A glTF that says nothing about metal means all of it, so a name that says leaf counts for more. One like flower may be a pot,
+    // so it only does with holes.
+    let name = material.name.to_lowercase();
+    let named = |parts: &[&str]| parts.iter().any(|part| name.contains(part));
+    let holes = || {
+        let picture = material.base_color_map.and_then(|map| images.get(map));
+        material.alpha_cutout > 0.0 && picture.is_some_and(gltf_reader::has_holes)
+    };
+    let leaf = named(&["leaf", "leaves", "foliage", "needle", "twig", "fern"])
+        || holes() && (named(&["hedge", "flower", "ivy", "plant", "grass", "bush"]) || !is_metal(material, images));
+    if leaf { LEAF } else { 0.0 }
 }
 
 /// Whether most of what is seen of a material is metal.
