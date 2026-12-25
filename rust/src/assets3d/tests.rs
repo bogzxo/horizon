@@ -1119,14 +1119,43 @@ fn what_lies_in_a_hole_is_never_seen_beside_it() {
             let off = [90, 160, 40].iter().zip(texel).map(|(wanted, found): (&u8, _)| wanted.abs_diff(*found)).max();
             assert!(off <= Some(2), "level {level}: {texel:?}");
         }
-        let alphas = |mip: &[u8]| mip.iter().skip(3).step_by(4).copied().collect::<Vec<_>>();
-        let changed = alphas(mip).iter().zip(alphas(&plain[level])).map(|(a, b)| a.abs_diff(b)).max();
-        assert!(changed <= Some(1), "the holes of level {level} are others");
     }
+    let alphas = |mip: &[u8]| mip.iter().skip(3).step_by(4).copied().collect::<Vec<_>>();
+    assert_eq!(alphas(&mips[0]), alphas(&plain[0]), "the largest level keeps its holes");
     assert!(plain[6][1] < 110, "this is what it was like, {:?}", &plain[6][..4]);
     // A picture that says all of it is a hole stays as it is, somebody forgot the alpha.
     let forgotten = picture(512, 512, |_, _| [90, 160, 40, 0]);
     assert_eq!(make(&forgotten, TextureKind::Holes), make(&forgotten, TextureKind::Color));
+}
+
+/// The mean of a thin leaf and the hole beside it is below the cutoff of the alpha test. So a crown got thin with the distance.
+#[test]
+fn small_levels_have_as_many_leaves() {
+    let make = |image: &ImportedImage, kind| texture::mips(image, 512, kind, &|| Ok(())).unwrap();
+    // The part that passes the test, looked up between the texels as the GPU does it.
+    let seen = |mip: &[u8]| {
+        let side = ((mip.len() / 4) as f32).sqrt() as usize;
+        let alpha = |x: usize, y: usize| f32::from(mip[(y % side * side + x % side) * 4 + 3]) / 255.0;
+        let places = (0..side * 8).map(|at| (at as f32 + 0.5) / 8.0 + side as f32 - 0.5);
+        let across = places.clone().flat_map(|y| places.clone().map(move |x| (x, y)));
+        let passes = across.filter(|(x, y)| {
+            let row = |down: usize| {
+                let (left, y) = (*x as usize, *y as usize + down);
+                alpha(left, y) * (1.0 - x.fract()) + alpha(left + 1, y) * x.fract()
+            };
+            row(0) * (1.0 - y.fract()) + row(1) * y.fract() >= 0.5
+        });
+        passes.count() as f32 / (side * side * 64) as f32
+    };
+    // Leaves three texels wide and gaps of thirteen.
+    let thin = picture(512, 512, |x, _| if x % 16 < 3 { [90, 160, 40, 255] } else { [0, 0, 0, 0] });
+    let (kept, plain) = (make(&thin, TextureKind::Holes), make(&thin, TextureKind::Color));
+    let shares: Vec<_> = kept.iter().zip(&plain).take(4).map(|(kept, plain)| (seen(kept), seen(plain))).collect();
+    println!("{shares:.3?} of each level pass, with their coverage and without");
+    for (level, (share, _)) in shares.iter().enumerate() {
+        assert!((share - 3.0 / 16.0).abs() < 0.03, "{share} of level {level}");
+    }
+    assert!(shares[3].1 < 0.05, "this is what it was like, {shares:?}");
 }
 
 /// A material's bumps are smaller than a texel in the small levels, and the picture for its roughness has what they lose.

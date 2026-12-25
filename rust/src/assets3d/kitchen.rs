@@ -554,6 +554,7 @@ impl Kitchen {
             TextureSource::Heights { .. } => 2,
         };
         let key = Key::new(PICTURE).number(what).number(kind as u32);
+        let key = if kind == TextureKind::Holes { key.part(texture::COVERAGE) } else { key };
         let key = source.files().into_iter().zip(contents).fold(key, |key, (path, content)| {
             key.part(path.as_str().as_bytes()).part(content.as_ref().map_or(&[], |content| &content.0[..]))
         });
@@ -866,6 +867,9 @@ impl Kitchen {
     ) -> Result<RecordedTexture, CookFailure> {
         live.check()?;
         let mut id = Key::new("texture").number(kind as u32).number(image.width).number(image.height).part(&image.pixels);
+        if kind == TextureKind::Holes {
+            id = id.part(texture::COVERAGE);
+        }
         let mut size = texture::size_for(image.width, image.height);
         if let Some((normals, lost)) = normals {
             id = id.part(b"lost 1").number(lost as u32).number(normals.width).number(normals.height).part(&normals.pixels);
