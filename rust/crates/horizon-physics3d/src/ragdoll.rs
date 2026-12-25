@@ -5,7 +5,7 @@ use glam::{Mat3, Quat, Vec3};
 use horizon_scene::EntityId;
 use rapier3d::dynamics::{
     CoefficientCombineRule, GenericJoint, GenericJointBuilder, ImpulseJointHandle, IntegrationParameters, JointAxesMask,
-    JointAxis, MassProperties, RigidBodyBuilder, RigidBodyHandle, SpringCoefficients,
+    JointAxis, MassProperties, RigidBody, RigidBodyBuilder, RigidBodyHandle, SpringCoefficients,
 };
 use rapier3d::geometry::{
     ActiveCollisionTypes, ColliderBuilder, ColliderHandle, Group, InteractionGroups, SolverFlags,
@@ -30,12 +30,13 @@ const NEAR: f32 = 0.03;
 const TURN: f32 = 0.2;
 /// A figure that touches something and whose parts are all slower than this, in metres and radians a second, for longer than
 /// `CREEPS` seconds only rocks where it lies. Joints that are bent as far as they go push against what the figure lies on
-/// and give it back as much speed as it loses, so within `BRAKES` seconds it gets this much damping on top of its own.
+/// and give it back as much speed as it loses, so within `BRAKES` seconds it gets this much damping on top of its own. With
+/// 30 instead of 200 a foot below the hips went on creeping by 5 cm a second.
 const SLOW: f32 = 0.5;
 const SLOW_TURN: f32 = 2.5;
 const CREEPS: f32 = 1.0;
 const BRAKES: f32 = 1.0;
-const DRAG: f32 = 30.0;
+const DRAG: f32 = 200.0;
 /// What a figure touches carries it if it pushes up by at least this much of a push. Less is a wall.
 const CARRIES: f32 = 0.5;
 /// Metres a second from which on something loose that carries a figure is on its way.
@@ -209,6 +210,9 @@ pub struct Ragdoll {
     /// Seconds for which it has been lying still, and where the parts were at the beginning of it.
     calm: f32,
     lay: Vec<(Vec3, Quat)>,
+    /// Where the parts were before this step. Nobody needs it between two steps.
+    #[serde(skip)]
+    were: Vec<(Vec3, Quat)>,
     /// Seconds for which it has been lying somewhere with every part slow, against what it lies on.
     slow: f32,
 }
@@ -367,6 +371,11 @@ impl RagdollPart3D {
     }
 }
 
+/// Where the middle of a part is, and how it is turned.
+fn place(body: &RigidBody) -> (Vec3, Quat) {
+    (vec3(body.center_of_mass()), quat(*body.rotation()))
+}
+
 /// How far something is turned about its first axis, the way a joint measures it.
 fn about(turn: Quat) -> f32 {
     let turn = if turn.w < 0.0 { -turn } else { turn };
@@ -396,7 +405,7 @@ fn set_muscle(joint: &mut GenericJoint, strength: f32, damping: f32) {
 
 impl State {
     #[cfg(test)]
-    pub(crate) fn ragdoll_bodies(&self, id: EntityId) -> impl Iterator<Item = &rapier3d::dynamics::RigidBody> {
+    pub(crate) fn ragdoll_bodies(&self, id: EntityId) -> impl Iterator<Item = &RigidBody> {
         self.ragdolls[&id].parts.iter().filter_map(|part| self.sim.bodies.get(part.body))
     }
 
@@ -550,6 +559,8 @@ impl State {
     pub fn tense_ragdolls(&mut self, dt: f32) {
         let (joints, bodies) = (&mut self.sim.joints, &self.sim.bodies);
         for ragdoll in self.ragdolls.values_mut() {
+            ragdoll.were.clear();
+            ragdoll.were.extend(ragdoll.parts.iter().filter_map(|part| bodies.get(part.body)).map(place));
             for part in &ragdoll.parts {
                 let Some((parent, link)) = part.parent.zip(part.link.filter(|link| link.cones[0].is_some())) else { continue };
                 let turns = [ragdoll.parts[usize::from(parent)].body, part.body].map(|body| bodies.get(body));
@@ -603,7 +614,7 @@ impl State {
     pub fn watch_ragdolls(&mut self, dt: f32) {
         for ragdoll in self.ragdolls.values_mut() {
             let bodies = ragdoll.parts.iter().filter_map(|part| self.sim.bodies.get(part.body));
-            let places = bodies.map(|body| (vec3(body.center_of_mass()), quat(*body.rotation())));
+            let places = bodies.map(place);
             // One that is carried away lies still as well, so it is seen from what carries it.
             let ground = ragdoll.ground(&self.sim);
             let Ground { speed, spin, .. } = ground.unwrap_or_default();
@@ -623,12 +634,14 @@ impl State {
                 ragdoll.lay.extend(places);
                 ragdoll.calm = 0.0;
             }
-            // One that floats goes on as slowly as it likes.
-            let mut bodies = ragdoll.parts.iter().filter_map(|part| self.sim.bodies.get(part.body));
+            // One that floats goes on as slowly as it likes. How fast the others are is seen from the way they went. A foot that
+            // is wedged in trembles, and has a high speed for the solver although it hardly moves.
+            let bodies = ragdoll.parts.iter().filter_map(|part| self.sim.bodies.get(part.body));
             let slow = ground.is_some_and(|ground| !ground.drifts)
-                && bodies.all(|body| {
-                    let own = vec3(body.linvel()) - beneath(vec3(body.center_of_mass()));
-                    own.length_squared() < SLOW * SLOW && (vec3(body.angvel()) - spin).length_squared() < SLOW_TURN * SLOW_TURN
+                && bodies.map(place).zip(&ragdoll.were).all(|((at, turn), (from, before))| {
+                    let own = (at - *from) / dt - beneath(at);
+                    let turned = turn.angle_between(Quat::from_scaled_axis(spin * dt) * *before);
+                    own.length_squared() < SLOW * SLOW && turned < SLOW_TURN * dt
                 });
             ragdoll.slow = if slow { (ragdoll.slow + dt).min(CREEPS + BRAKES) } else { 0.0 };
             let share = 1.0 - (-dt * DRAG * (ragdoll.slow - CREEPS).max(0.0) / BRAKES).exp();

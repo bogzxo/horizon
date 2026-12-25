@@ -1970,6 +1970,113 @@ fn bent_too_far(part: &RagdollPart3D, parent: Quat, own: Quat) -> f32 {
     past.to_degrees()
 }
 
+/// The old figure falling from where it stands, so far up. It ends up sitting on its own feet, and went on creeping without end once.
+fn creeper(scene: &mut Scene, up: f32) -> EntityId {
+    let (_, _, mut parts) = falls().into_iter().find(|(name, ..)| *name == "old stand 0.1404").unwrap();
+    parts.iter_mut().for_each(|part| part.position.y += up);
+    let figure = scene.entity("figure", at(Vec3::ZERO));
+    let setup = Ragdoll3DSetup { parts, mass: 60.0, tone: 0.25, tone_fade: 0.5, damping: 8.0, ..pole(None, Vec3::ZERO) };
+    scene.physics.set_ragdoll(figure, &setup);
+    figure
+}
+
+fn sleeps(scene: &Scene, figure: EntityId) -> bool {
+    scene.physics.state().ragdoll_bodies(figure).all(|body| body.is_sleeping())
+}
+
+fn middle(scene: &Scene, figure: EntityId) -> Vec3 {
+    convert::vec3(scene.physics.state().ragdoll_bodies(figure).next().unwrap().center_of_mass())
+}
+
+#[test]
+fn whoever_lies_still_on_the_ground_sleeps_until_something_comes() {
+    let mut scene = Scene::default();
+    scene.ground();
+    let figure = creeper(&mut scene, 0.0);
+    let ends = |scene: &Scene| -> Vec<Vec3> {
+        scene.physics.state().ragdoll_bodies(figure).map(|body| convert::vec3(body.center_of_mass())).collect()
+    };
+    let (mut places, mut slept) = (vec![], None);
+    for tick in 0..600 {
+        scene.step();
+        places.push(ends(&scene));
+        if sleeps(&scene, figure) {
+            slept = Some(tick);
+            break;
+        }
+    }
+    let slept = slept.expect("it never sleeps");
+    // It doesn't stop all of a sudden. Parts still settle then, by less than a pixel in each picture.
+    let gone = places[slept - 60].iter().zip(&places[slept]).map(|(was, is)| was.distance(*is)).fold(0.0, f32::max);
+    println!("asleep in tick {slept}, in the second before a part went {gone} m at most");
+    assert!(gone < 0.06, "{gone} m in the second before it sleeps");
+    (0..120).for_each(|_| scene.step());
+    assert!(sleeps(&scene, figure) && scene.physics.ragdoll_rests(figure));
+    assert_eq!(ends(&scene), places[slept], "asleep it stays where it is");
+
+    // A heavy crate slides into it.
+    let lay = middle(&scene, figure);
+    let body = RigidBody3D { mass: 80.0, velocity: Vec3::X * -4.0, friction: 0.1, ..Default::default() };
+    scene.body(at(Vec3::new(lay.x + 2.0, 0.51, lay.z)), body, Collider3D::default());
+    let mut woke = None;
+    for tick in 0..120 {
+        scene.step();
+        if woke.is_none() && !sleeps(&scene, figure) {
+            woke = Some(tick);
+        }
+    }
+    let gone = middle(&scene, figure).distance(lay);
+    println!("a crate wakes it in tick {woke:?} and takes it along by {gone} m");
+    assert!(woke.is_some() && gone > 0.2, "woken in {woke:?}, it went {gone} m");
+}
+
+#[test]
+fn nobody_sleeps_on_a_lift_that_goes() {
+    let mut scene = Scene::default();
+    let lift = scene.platform(Vec3::new(20.0, 0.4, 20.0), Vec3::ZERO);
+    let figure = creeper(&mut scene, 0.0);
+    let go = |scene: &mut Scene, ticks: usize, speed: f32| {
+        let mut slept = false;
+        for _ in 0..ticks {
+            scene.world.entity_mut(lift).unwrap().transform3d_mut().unwrap().position.y += speed * DT;
+            scene.step();
+            slept |= sleeps(scene, figure);
+        }
+        slept
+    };
+    assert!(!go(&mut scene, 480, 0.1), "it sleeps on a lift that goes up slowly");
+    assert!(go(&mut scene, 480, 0.0), "it doesn't sleep on a lift that stands");
+    let up = |scene: &Scene| middle(scene, figure).y - world_pose(&scene.world, lift).unwrap().position.y;
+    for speed in [0.5, -0.5] {
+        let before = up(&scene);
+        go(&mut scene, 5, speed);
+        assert!(!sleeps(&scene, figure), "it sleeps on when the lift goes at {speed} m/s");
+        go(&mut scene, 235, speed);
+        assert!((up(&scene) - before).abs() < 0.1, "the lift goes at {speed} m/s without it");
+        go(&mut scene, 480, 0.0);
+    }
+}
+
+#[test]
+fn nobody_sleeps_on_a_slope_too_steep_to_lie_on() {
+    let mut scene = Scene::default();
+    let steep = Quat::from_rotation_x(45.0_f32.to_radians());
+    let slope = scene.entity("slope", Pose3D { position: steep * Vec3::NEG_Y * 0.5, rotation: steep, ..Default::default() });
+    scene.world.add(slope, Collider3D { size: Vec3::new(40.0, 1.0, 120.0), ..Default::default() });
+    let figure = creeper(&mut scene, 0.3);
+    let mut last = middle(&scene, figure);
+    for second in 0..6 {
+        for _ in 0..60 {
+            scene.step();
+            assert!(!sleeps(&scene, figure), "it sleeps in second {second}");
+        }
+        let now = middle(&scene, figure);
+        println!("second {second}: {} m", now.distance(last));
+        assert!(now.distance(last) > 0.5, "in second {second} it slides {} m", now.distance(last));
+        last = now;
+    }
+}
+
 #[test]
 fn whoever_falls_gains_nothing_from_it_and_no_limb_stays_bent_too_far() {
     let fall = |name: &str, push: f32, parts: Vec<RagdollPart3D>| {
