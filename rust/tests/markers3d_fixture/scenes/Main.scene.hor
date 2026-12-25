@@ -1,0 +1,70 @@
+scene 3d
+settings {
+    gravity: (0, -20, 0),
+    tick_rate: 60,
+}
+entity Floor {
+    at: (0, -0.1, 0),
+    layer: world,
+    PrototypeBlock3D block {
+        size: (80, 0.2, 80),
+    },
+}
+entity Start {
+    at: (0, 0, 2),
+    rotation: (0, 90, 0),
+    PlayerStart playerStart {
+        who: "prefabs/walker.prefab.hor",
+    },
+    PlayerStartRule playerStartRule {},
+}
+entity Away {
+    at: (0, 0, 30),
+    PlayerStart playerStart {
+        team: blue,
+    },
+    PlayerStartRule playerStartRule {},
+}
+entity Second {
+    at: (-10, 0, 2),
+    Checkpoint checkpoint {
+        order: 2,
+    },
+    Collider3D collider3D {
+        shape: box,
+        size: (4, 2, 4),
+        offset: (0, 1, 0),
+        sensor: true,
+    },
+    CheckpointRule checkpointRule {},
+}
+entity First {
+    at: (-16, 0, 2),
+    Checkpoint checkpoint {},
+    Collider3D collider3D {
+        shape: box,
+        size: (4, 2, 4),
+        offset: (0, 1, 0),
+        sensor: true,
+    },
+    CheckpointRule checkpointRule {},
+}
+entity Pit {
+    at: (-24, 0, 2),
+    KillZone killZone {},
+    Collider3D collider3D {
+        shape: box,
+        size: (4, 2, 4),
+        offset: (0, 1, 0),
+        sensor: true,
+    },
+    KillZoneRule killZoneRule {},
+}
+entity Birds {
+    at: (0, 3, 0),
+    SoundPlace soundPlace {
+        file: "assets/audio/birds.wav",
+        every: 2,
+    },
+    SoundPlaceRule soundPlaceRule {},
+}

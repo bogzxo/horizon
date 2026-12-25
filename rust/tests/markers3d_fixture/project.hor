@@ -1,0 +1,9 @@
+project {
+    name: "Markers",
+    namespace: Markers,
+    version: 0.1.0,
+    typing: checked,
+    entry_scene: "scenes/Main.scene.hor",
+    layers: [world, actors],
+    tags: [player],
+}

@@ -2100,6 +2100,33 @@ fn walks_the_course(run: &[(Vec3, String)]) {
     }
 }
 
+/// The camera of the character is on an arm of its own. If the whole character is turned, as by a place to start, before
+/// the game begins or while it runs, the camera looks the way of that place, and forwards is there too.
+#[test]
+fn the_character_looks_and_goes_the_way_it_is_put_down() {
+    use horizon::glam::{Affine3, Quat};
+    for tick in [0, 5] {
+        let mut game = boot(&Files::course(), COURSE, on_the_vm);
+        (0..tick).for_each(|_| game.step());
+        let hero = game.entity("Hero");
+        let place = Affine3::from_rotation_translation(Quat::from_rotation_y(90f32.to_radians()), Vec3::new(0.0, 0.05, 6.0));
+        assert!(game.world.set_world_matrix(hero, place));
+        game.step();
+        let ahead = |game: &Game, name: &str| -> Vec3 {
+            (game.world.world_matrix(game.entity(name)).unwrap().matrix3 * -Vec3::Z).normalize()
+        };
+        for name in ["Pivot", "Mannequin"] {
+            let ahead = ahead(&game, name);
+            assert!(ahead.x < -0.95, "{name} looks to {ahead} after {tick} ticks");
+        }
+        let from = game.at("Hero");
+        let forwards = TickInput::default().with("move_y", 1.0, true, false);
+        (0..40).for_each(|_| game.step_with(&forwards));
+        let way = game.at("Hero") - from;
+        assert!(way.x < -1.5 && way.z.abs() < 0.05, "it goes {way} after {tick} ticks");
+    }
+}
+
 #[test]
 fn time_travel_3d_replays_to_the_same_digest() {
     let mut game = boot(&Files::course(), COURSE, on_the_vm);
@@ -2443,6 +2470,49 @@ fn copying_what_changed_misses_nothing_in_a_random_run() {
 
 /// `world.all(SpawnPoint)` follows what comes, goes and is switched off, and is what it was after going back. An entity is
 /// found by each of its tags.
+/// Hex writes a behaviour beside each of its four ready kinds of markers, and `Markers.hor` here is what it writes. A test
+/// of Hex holds the two the same.
+#[test]
+fn the_ready_markers_of_hex_work_without_a_script_of_ones_own() {
+    let files = Files::from_disk(&Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/markers3d_fixture"));
+    let mut games = vec![boot(&files, "scenes/Main.scene.hor", on_the_vm)];
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    games.push(boot_compiled(&files));
+    for mut game in games {
+        // Whoever starts goes to the left, as the marker looks, past two checkpoints and into the pit.
+        let mut heard = 0;
+        let mut walk = |game: &mut Game, ticks: usize| -> Vec<Vec3> {
+            let step = |_| {
+                game.step();
+                assert_eq!(game.host.take_output(), "");
+                let sounds = game.host.take_sounds();
+                heard += sounds.iter().filter(|sound| matches!(sound, SoundRequest::Once { at: Some(at), .. } if at.y == 3.0)).count();
+                game.world.find("Walker").map_or(Vec3::ZERO, |walker| game.world.world_matrix(walker).unwrap().translation.into())
+            };
+            (0..ticks).map(step).collect()
+        };
+        let way = walk(&mut game, 420);
+        assert_eq!(game.world.entities_with_tag("player").count(), 1, "the place without a prefab is left to a script");
+        assert!(way.iter().skip(5).all(|at| (at.z - 2.0).abs() < 0.1), "it goes the way that the marker looks");
+        // Where they fall in, and where they are a tick later.
+        let back = |way: &[Vec3]| {
+            let at = way.windows(2).position(|two| two[1].x > two[0].x + 3.0).expect("nobody came back from the pit");
+            (way[at].x, way[at + 1].x)
+        };
+        let (from, to) = back(&way);
+        assert!(from < -21.0, "{from} is before the pit");
+        assert!((to + 10.0).abs() < 0.5, "{to} is not the second checkpoint, which counts more than the first behind it");
+        // One that is switched off doesn't count, and without any it is the place where they began.
+        for (gone, wanted) in [("Second", -16.0), ("First", 0.0)] {
+            let gone = game.entity(gone);
+            assert!(game.world.set_entity_enabled(gone, false));
+            let to = back(&walk(&mut game, 420)).1;
+            assert!((to - wanted).abs() < 0.5, "{to} is not at {wanted}");
+        }
+        assert!((6..=16).contains(&heard), "{heard} times in 21 seconds");
+    }
+}
+
 #[test]
 fn a_script_asks_for_every_component_of_a_kind_and_for_a_tag_of_several() {
     const SCRIPT: &str = r#"enum Team { red, blue }
