@@ -113,7 +113,7 @@ fn apart(a: &[[i32; 3]], b: &[[i32; 3]]) -> [f32; 2] {
 const SAME: [f32; 2] = [0.02, 0.05];
 /// Those with [`SAME`] only do less for the same picture. The others leave something out, and the limits are how much of it nobody
 /// sees.
-const WAYS: [(&str, [f32; 2]); 36] = [
+const WAYS: [(&str, [f32; 2]); 42] = [
     ("", SAME),
     ("few_passes=1", SAME),
     ("known_lists=0", SAME),
@@ -129,6 +129,12 @@ const WAYS: [(&str, [f32; 2]); 36] = [
     ("sort_tiles=2", SAME),
     ("sort_tiles=1,share_width=1", [0.1, 0.5]),
     ("sort_tiles=2,share_width=2", [0.1, 0.5]),
+    ("sort_tiles=1,shadow_turns=1", [0.03, 0.1]),
+    ("sort_tiles=1,shadow_turns=2", [0.1, 0.5]),
+    ("sort_tiles=1,light_turns=1", [0.03, 0.1]),
+    ("sort_tiles=1,light_turns=2", [0.1, 0.5]),
+    ("reflect_turns=2", [0.1, 0.5]),
+    ("reflect_turns=4", [0.1, 0.5]),
     ("filter_places=1", SAME),
     ("uniform_views=1", SAME),
     ("uniform_views=2", SAME),
@@ -152,6 +158,104 @@ const WAYS: [(&str, [f32; 2]); 36] = [
     ("bits_apart=2,uniform_views=2,filter_places=1,sun_once=1", [0.03, 0.1]),
     ("sort_tiles=1,uniform_views=3,filter_places=1,sun_once=1,discard_others=1,one_pane=1", [0.03, 0.1]),
 ];
+
+/// Ways in which some pixels go on with what was found a few frames ago, each with the way that it is compared with.
+const TURNS: [(&str, &str); 6] = [
+    ("sort_tiles=1", "sort_tiles=1,shadow_turns=1"),
+    ("sort_tiles=1", "sort_tiles=1,shadow_turns=2"),
+    ("sort_tiles=1", "sort_tiles=1,light_turns=1"),
+    ("sort_tiles=1", "sort_tiles=1,light_turns=2"),
+    ("", "reflect_turns=2"),
+    ("", "reflect_turns=4"),
+];
+
+/// While the camera turns and goes on, a ball flies past the lamps, a lamp wanders and another one goes out, no picture shows that some
+/// pixels go on with older bits, light or reflections. Pictures at the same moment are compared, and again some frames after all of it
+/// has stopped. The way without turns is drawn twice, so that what two of its runs differ by isn't taken for a mistake of the other.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn nothing_that_moves_drags_older_light_behind_it() {
+    const MOVES: u32 = 24;
+    Rig::each(module_path!(), "nothing_that_moves_drags_older_light_behind_it", |rig| {
+        let film = |way: &str| {
+            crate::trial::set(way).unwrap();
+            let mut shown = Shown::new(&rig, room(&rig, true, true));
+            shown.draw(&rig, FRAMES);
+            let start = shown.world.instances[0].world;
+            let mut pictures = vec![];
+            for step in 1..=MOVES {
+                let part = step as f32 / MOVES as f32;
+                let eye = Vec3::new(1.0 + 0.4 * part, 2.4, 6.5 - 0.5 * part);
+                shown.world.views[0].camera = looking(eye, Vec3::new(1.2 * part, 1.0, -2.0));
+                let ball = &mut shown.world.instances[0];
+                (ball.prev_world, ball.world) = (ball.world, start);
+                ball.world[0][3] += 1.5 * part;
+                shown.world.moved = vec![0..1];
+                shown.world.lights[1].position[0] += 0.02;
+                if step == MOVES / 2 {
+                    shown.world.lights[2].color = [0.0; 3];
+                }
+                shown.draw(&rig, 1);
+                if step % 6 == 0 {
+                    pictures.push(shown.picture(&rig));
+                }
+            }
+            // It has come to rest.
+            shown.world.instances[0].prev_world = shown.world.instances[0].world;
+            shown.draw(&rig, 1);
+            shown.world.moved.clear();
+            shown.draw(&rig, FRAMES);
+            pictures.push(shown.picture(&rig));
+            pictures
+        };
+        let mut wrong = vec![];
+        for (without, with) in TURNS {
+            let [usual, again, turns] = [without, without, with].map(film);
+            assert!(apart(&usual[0], &usual[3])[1] > 5.0, "nothing moves");
+            for (at, picture) in usual.iter().enumerate() {
+                let [same, off] = [&again[at], &turns[at]].map(|other| apart(picture, other));
+                println!("{}: {with}, picture {at}: {off:?}, and {same:?} between two runs without", rig.name);
+                // A mean of a tenth of a step, and one pixel in two hundred, on top of what two runs differ by.
+                if off[0] > same[0] + 0.1 || off[1] > same[1] + 0.5 {
+                    wrong.push((with, at));
+                }
+            }
+        }
+        crate::trial::set("").unwrap();
+        assert!(wrong.is_empty(), "older light shows with {wrong:?}");
+    });
+}
+
+/// The map of `show_turns` is green where lamps wait in a room that stands still, and nowhere while all lamps move. Without turns it
+/// has no green at all.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn the_map_shows_which_tiles_wait() {
+    Rig::each(module_path!(), "the_map_shows_which_tiles_wait", |rig| {
+        // How much of the picture is green, in per cent.
+        let green = |picture: &[[i32; 3]]| picture.iter().filter(|[red, green, _]| green - red > 20).count() as f32 * 100.0 / picture.len() as f32;
+        let map = |way: &str, moves: bool| {
+            crate::trial::set(way).unwrap();
+            let mut shown = Shown::new(&rig, room(&rig, true, true));
+            shown.draw(&rig, FRAMES);
+            if moves {
+                shown.world.lights.iter_mut().for_each(|light| light.position[0] += 0.02);
+                shown.draw(&rig, 1);
+            }
+            green(&shown.picture(&rig))
+        };
+        let shadows = map("sort_tiles=1,shadow_turns=1,show_turns=1", false);
+        let moving = map("sort_tiles=1,shadow_turns=1,show_turns=1", true);
+        let none = map("sort_tiles=1,show_turns=1", false);
+        let light = map("sort_tiles=1,light_turns=2,show_turns=2", false);
+        let rays = map("reflect_turns=2,show_turns=3", false);
+        crate::trial::set("").unwrap();
+        println!("{}: {shadows} % wait, {moving} % with lamps that move, light {light} %, reflections {rays} %", rig.name);
+        assert!(shadows > 20.0, "only {shadows} % wait");
+        assert_eq!((moving, none), (0.0, 0.0));
+        assert!(light > 20.0, "the light of only {light} % waits");
+    });
+}
 
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]

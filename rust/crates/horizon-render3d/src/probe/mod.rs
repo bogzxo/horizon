@@ -5,6 +5,7 @@
 //! Glass follows rays of its own in the same pyramid of depths, over the picture of its own frame.
 
 mod boxes;
+mod turns;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
@@ -21,7 +22,7 @@ use crate::frame::FrameContext;
 use crate::late::Late;
 use crate::pass::*;
 use crate::resources::{Gpu, HDR_FORMAT, HZB_FORMAT, Target};
-use crate::shaders::{COMMON, REFLECT};
+use crate::shaders::{COMMON, KEPT, REFLECT};
 use crate::sky::atmosphere::linear_sampler;
 use crate::sky::{bind, filtering, texture_smooth};
 use crate::view::hzb_size;
@@ -40,12 +41,32 @@ const FIRST: usize = 0;
 const NEXT: usize = 1;
 const BLUR: usize = 2;
 const REFLECTED: usize = 3;
+const IN_TURNS: usize = 7;
 
 /// How many levels of the pyramid a dispatch makes.
 const LEVELS_AT_ONCE: usize = 4;
 const fn near_level(binding: u32) -> wgpu::BindGroupLayoutEntry {
     storage_texture(binding, C, StorageTextureAccess::WriteOnly, HZB_FORMAT)
 }
+
+/// What a pass that follows the rays reads and writes.
+const REFLECTED_GROUP: &[wgpu::BindGroupLayoutEntry] = &[
+    uniform::<GpuView>(0, C),
+    texture_depth(1, C),
+    texture_load(2, C),
+    texture_uint(4, C),
+    texture_load(5, C),
+    texture_uint(6, C),
+    texture_smooth(7, C, FLAT),
+    texture_smooth(8, C, FLAT),
+    filtering(9, C),
+    storage_texture(10, C, StorageTextureAccess::WriteOnly, HDR_FORMAT),
+    texture_smooth(11, C, FLAT),
+    texture_load(12, C),
+    texture_load(13, C),
+    bindings()[0],
+    bindings()[1],
+];
 
 pub const PASSES: &[PassDesc] = &[
     PassDesc {
@@ -71,27 +92,20 @@ pub const PASSES: &[PassDesc] = &[
         kind: PassKind::Compute,
         max_storage: 0,
         shader: &[COMMON, TRACE, LOOKUP, REFLECT],
-        groups: &[&[
-            uniform::<GpuView>(0, C),
-            texture_depth(1, C),
-            texture_load(2, C),
-            texture_uint(4, C),
-            texture_load(5, C),
-            texture_uint(6, C),
-            texture_smooth(7, C, FLAT),
-            texture_smooth(8, C, FLAT),
-            filtering(9, C),
-            storage_texture(10, C, StorageTextureAccess::WriteOnly, HDR_FORMAT),
-            texture_smooth(11, C, FLAT),
-            texture_load(12, C),
-            texture_load(13, C),
-            bindings()[0],
-            bindings()[1],
-        ]],
+        groups: &[REFLECTED_GROUP],
     },
     boxes::PASSES[0],
     boxes::PASSES[1],
     boxes::PASSES[2],
+    // This one only with `trial::REFLECT_TURNS`.
+    PassDesc {
+        entry: "cs_reflect_turns",
+        also: &[],
+        kind: PassKind::Compute,
+        max_storage: 0,
+        shader: &[COMMON, TRACE, LOOKUP, REFLECT, KEPT, include_str!("turns.wgsl")],
+        groups: &[REFLECTED_GROUP, turns::HISTORY],
+    },
 ];
 
 struct Stage {
@@ -99,9 +113,17 @@ struct Stage {
     pipeline: wgpu::ComputePipeline,
 }
 
+/// The pass in which pixels take turns, and the layout of its second group.
+struct TurnStage {
+    history: wgpu::BindGroupLayout,
+    pipeline: wgpu::ComputePipeline,
+}
+
 /// Made with the first view that mirrors anything.
 struct Kit {
     stages: Vec<Stage>,
+    /// Made with the first view that takes turns.
+    in_turns: Option<TurnStage>,
     sampler: wgpu::Sampler,
     /// Stands for the last picture where there is none.
     black: wgpu::TextureView,
@@ -138,6 +160,7 @@ struct ViewState {
     lasts: Vec<Last>,
     /// With rays over the screen, and not only with boxes.
     rays: bool,
+    turns: Option<turns::Turns>,
 }
 
 #[derive(Default)]
@@ -147,26 +170,42 @@ pub struct Probe {
     views: Vec<ViewState>,
 }
 
+fn compile(gpu: &Gpu, pass: &PassDesc, layouts: &[wgpu::BindGroupLayout]) -> wgpu::ComputePipeline {
+    let source = wgpu::ShaderSource::Wgsl(pass.source().into());
+    let module = crate::trial::our_module(&gpu.device, wgpu::ShaderModuleDescriptor { label: Some(pass.entry), source });
+    gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+        label: Some(pass.entry),
+        layout: Some(&pass.pipeline_layout(&gpu.device, layouts)),
+        module: &module,
+        entry_point: Some(pass.entry),
+        // A tile writes its shared memory before it reads it.
+        compilation_options: wgpu::PipelineCompilationOptions { zero_initialize_workgroup_memory: false, ..Default::default() },
+        cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
+    })
+}
+
 impl Kit {
     fn new(gpu: &Gpu) -> Self {
         let stage = |pass: &PassDesc| {
             let layouts = pass.bind_group_layouts(&gpu.device);
-            let source = wgpu::ShaderSource::Wgsl(pass.source().into());
-            let module = crate::trial::our_module(&gpu.device, wgpu::ShaderModuleDescriptor { label: Some(pass.entry), source });
-            let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(pass.entry),
-                layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
-                module: &module,
-                entry_point: Some(pass.entry),
-                // A tile writes its shared memory before it reads it.
-                compilation_options: wgpu::PipelineCompilationOptions { zero_initialize_workgroup_memory: false, ..Default::default() },
-                cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
-            });
+            let pipeline = compile(gpu, pass, &layouts);
             let [layout] = layouts.try_into().expect("each pass has one group");
             Stage { layout, pipeline }
         };
         let black = Target::new(gpu, "no last picture", [1; 2], 1, HDR_FORMAT, TextureUsages::empty()).view;
-        Self { stages: at_once(REFLECTED + 1, |at| stage(&PASSES[at])), sampler: linear_sampler(gpu), black }
+        Self { stages: at_once(REFLECTED + 1, |at| stage(&PASSES[at])), sampler: linear_sampler(gpu), black, in_turns: None }
+    }
+
+    /// The pass in which pixels take turns. It has the first group of the one in which they don't.
+    fn in_turns(&mut self, gpu: &Gpu) -> &TurnStage {
+        let Self { stages, in_turns, .. } = self;
+        in_turns.get_or_insert_with(|| {
+            let pass = &PASSES[IN_TURNS];
+            let layouts = [stages[REFLECTED].layout.clone(), pass.bind_group_layouts(&gpu.device).remove(1)];
+            let pipeline = compile(gpu, pass, &layouts);
+            let [_, history] = layouts;
+            TurnStage { history, pipeline }
+        })
     }
 
     fn group(&self, gpu: &Gpu, stage: usize, entries: &[(u32, BindingResource<'_>)]) -> wgpu::BindGroup {
@@ -355,9 +394,20 @@ impl Probe {
             kit.run(pass, BLUR, group, *size);
         }
         ctx.part("reflections: smaller pictures");
+        if !turns::Turns::wanted(ctx) {
+            state.turns = None;
+            ctx.targets.waits.followed = None;
+        }
         if let Some(last) = last {
-            let pass = ctx.encoder.compute("reflections");
-            kit.run(pass, REFLECTED, &last.reflect[ctx.targets.indirect_now], ctx.targets.size);
+            let group = &last.reflect[ctx.targets.indirect_now];
+            if turns::Turns::wanted(ctx) {
+                let stage = kit.in_turns(ctx.gpu);
+                let turns = state.turns.get_or_insert_with(|| turns::Turns::new(ctx.gpu, &stage.history, ctx.targets.size));
+                turns.run(ctx, &stage.pipeline, group, &mirrored.target.texture);
+            } else {
+                let pass = ctx.encoder.compute("reflections");
+                kit.run(pass, REFLECTED, group, ctx.targets.size);
+            }
         }
         if rays {
             let size = mirrored.near.texture.size();

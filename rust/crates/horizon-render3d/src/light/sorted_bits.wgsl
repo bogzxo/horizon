@@ -5,10 +5,14 @@
 // answer for a lamp. So a few pixels, spread over the tile and over the places of the filter, ask for each lamp first. Where they
 // all say the same, the other pixels take their word, and where they don't, each has to know for itself.
 @group(0) @binding(16) var<storage, read> tile_work: array<u32>;
+/// The next frame's `surface_before`.
+@group(0) @binding(13) var surface_now: texture_storage_2d<r32uint, write>;
 
 /// What the tiles of the list ask for.
 override FOR_SUN: bool = true;
 override FOR_LAMPS: bool = true;
+/// Some of the lamps have the bits that they had in the frame before.
+override FOR_PAST: bool = false;
 /// `sort_tiles` in trial.rs. With 1 a pixel leaves what it has to know to all 64 invocations, because a few pixels, on an edge or beside
 /// no reader, ask for many lamps and most for none. With 2 it asks by itself, which takes far less shared memory.
 const TRIAL_SORT_TILES = 1u;
@@ -218,9 +222,17 @@ fn lamp_bits(corner: vec2<u32>, record: u32, index: u32, there: bool, mine: Aski
     return bits;
 }
 
+/// Leaves for the next frame what lies in a pixel, and the frame in which its bits were found.
+fn remember(pixel: vec2<u32>, place: Place, asked: u32) {
+    if !TAKES_TURNS || any(vec2<f32>(pixel) >= view.viewport.xy) { return; }
+    var word = 0u;
+    if place.depth != 0.0 { word = packed((view.view_proj * vec4<f32>(place.position, 1.0)).w, place.normal, asked & 15u); }
+    textureStore(surface_now, pixel, vec4<u32>(word, 0u, 0u, 0u));
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_sorted_bits(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) index: u32) {
-    let kind = u32(FOR_SUN) * WORK_SUN + u32(FOR_LAMPS) * WORK_LAMPS;
+    let kind = u32(FOR_SUN) * WORK_SUN + u32(FOR_LAMPS) * WORK_LAMPS + u32(FOR_PAST) * WORK_PAST;
     let number = group.y * TILE_ROW + group.x;
     if number >= tile_work[kind * 4u + 3u] { return; }
     let packed = tile_work[list_at(kind) + number];
@@ -230,6 +242,7 @@ fn cs_sorted_bits(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoca
     let about = tile_work[record + light_words() + 2u];
     if kind == 0u {
         if all(vec2<f32>(pixel) < view.viewport.xy) { textureStore(bits_out, pixel, vec4<u32>(0u, about, 0u, 0u)); }
+        if TAKES_TURNS { remember(pixel, place_at(pixel), view.frame); }
         return;
     }
     let place = place_at(pixel);
@@ -246,5 +259,14 @@ fn cs_sorted_bits(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoca
         }
     }
     if FOR_LAMPS { bits |= lamp_bits(tile * 8u, record, index, there, mine); }
+    var asked = view.frame;
+    if FOR_PAST && there {
+        let was = pixel_before(pixel);
+        let waits = vec2<u32>(tile_work[record + light_words() + 3u], tile_work[record + light_words() + 4u]);
+        bits |= textureLoad(bits_before, was, 0).xy & waits;
+        // The oldest of them count.
+        asked = textureLoad(surface_before, was, 0).x >> 28u;
+    }
+    remember(pixel, place, asked);
     if there { textureStore(bits_out, pixel, vec4<u32>(bits.x, bits.y | about, 0u, 0u)); }
 }
