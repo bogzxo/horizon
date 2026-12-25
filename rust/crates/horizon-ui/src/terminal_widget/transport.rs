@@ -9,8 +9,8 @@
 //! - [`TerminalWidget::attach_transport`]: any send-side transport; the caller feeds the output with
 //!   [`TerminalWidget::feed`].
 //!
-//! A fourth, [`TerminalWidget::attach_program`], runs a [`TerminalProgram`] (the HIDL REPL, a text interface
-//! written in a script) on the pane's own thread, with no process behind it. Nothing is started by the pane: the
+//! A fourth, [`TerminalWidget::attach_program`], runs a [`TerminalProgram`] (a prompt or a text interface
+//! of the application's own) on the pane's own thread, with no process behind it. Nothing is started by the pane: the
 //! caller makes the program and hands it over.
 
 #[cfg(not(target_arch = "wasm32"))]
