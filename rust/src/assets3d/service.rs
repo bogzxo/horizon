@@ -418,6 +418,9 @@ impl CookService {
                     Ok(())
                 };
                 self.queue.work.start(job_key(), format!("Collision of {}", asset.as_str()), make, None, false);
+                // Work has no thread there. Files that arrive run it, but this may come after the last of them.
+                #[cfg(target_arch = "wasm32")]
+                self.queue.work.pump();
             }
             busy += usize::from(solid.workers.load(Ordering::Acquire) > 0);
         }
