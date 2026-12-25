@@ -164,11 +164,17 @@ fn kind(fields: &Fields<'_, '_>, span: Span, set: &TileSetInfo, directory: &str)
     Ok((tile, way(fields.flag("flip_x", false)?, fields.flag("flip_y", false)?, quarters)))
 }
 
-/// The rows of a layer with the place of its first sign, as a column and a row of the map.
+/// The rows of a layer from the row `top` of the map on.
 struct Rows<'e> {
-    left: i32,
     top: i32,
-    texts: Vec<(&'e str, Span)>,
+    texts: Vec<Row<'e>>,
+}
+
+/// What lies in a row, from its first tile to its last.
+struct Row<'e> {
+    left: i32,
+    text: &'e str,
+    span: Span,
 }
 
 fn rows<'e>(fields: &Fields<'e, '_>) -> Read<Rows<'e>> {
@@ -176,15 +182,20 @@ fn rows<'e>(fields: &Fields<'e, '_>) -> Read<Rows<'e>> {
     let texts = match fields.get("rows") {
         None => Vec::new(),
         Some(Item { value: Value::List(rows), .. }) => {
-            let text = |row: &'e Item<'_>| match &row.value {
-                Value::Text(text) => Ok((text.trim_end_matches(|sign: char| sign == EMPTY || sign.is_whitespace()), row.span)),
-                _ => Err((row.span, "A row is a text".to_owned())),
+            let text = |row: &'e Item<'_>| {
+                let Value::Text(whole) = &row.value else { return Err((row.span, "A row is a text".to_owned())) };
+                let text = whole.trim_start_matches(EMPTY);
+                // An editor may keep `at` when somebody rubs out what lies on the left. A row that is too long for this
+                // ends too far away as well.
+                let left = left.saturating_add(i32::try_from(whole.len() - text.len()).unwrap_or(i32::MAX));
+                let text = text.trim_end_matches(|sign: char| sign == EMPTY || sign.is_whitespace());
+                Ok(Row { left, text, span: row.span })
             };
             rows.iter().map(text).collect::<Read<_>>()?
         }
         Some(item) => return Err((item.span, "`rows` is a list of texts".into())),
     };
-    Ok(Rows { left, top: -1 - y, texts })
+    Ok(Rows { top: -1 - y, texts })
 }
 
 impl TileMap {
@@ -291,8 +302,8 @@ impl TileMap {
             let mut layer = map.new_layer(&entry.key);
             layer.is_foreground = fields.flag("front", false)?;
             layer.visible = fields.flag("visible", true)?;
-            for (row, (text, span)) in rows.texts.iter().enumerate().filter(|(_, (text, _))| !text.is_empty()) {
-                let start = (rows.top + row as i32 - top) as usize * width as usize + (rows.left - left) as usize;
+            for (row, Row { left: first, text, span }) in rows.texts.iter().enumerate().filter(|(_, row)| !row.text.is_empty()) {
+                let start = (rows.top + row as i32 - top) as usize * width as usize + (first - left) as usize;
                 for (at, sign) in (start..).zip(text.chars()).filter(|(_, sign)| *sign != EMPTY) {
                     let known = plain.get(sign as usize).copied().or_else(|| signs.get(&sign).copied());
                     let gid = known.filter(|gid| *gid != 0);
@@ -311,10 +322,10 @@ impl TileMap {
     fn reach_of<'e>(layers: impl Iterator<Item = &'e Rows<'e>>) -> Option<(i32, i32, i32, i32)> {
         let mut reach: Option<(i32, i32, i32, i32)> = None;
         for rows in layers {
-            for (y, (text, _)) in (rows.top..).zip(&rows.texts).filter(|(_, (text, _))| !text.is_empty()) {
-                let right = rows.left.checked_add(i32::try_from(text.chars().count()).ok()?)?;
-                let (left, top, far, bottom) = reach.unwrap_or((rows.left, y, right, y + 1));
-                reach = Some((left.min(rows.left), top.min(y), far.max(right), bottom.max(y + 1)));
+            for (y, row) in (rows.top..).zip(&rows.texts).filter(|(_, row)| !row.text.is_empty()) {
+                let right = row.left.checked_add(i32::try_from(row.text.chars().count()).ok()?)?;
+                let (left, top, far, bottom) = reach.unwrap_or((row.left, y, right, y + 1));
+                reach = Some((left.min(row.left), top.min(y), far.max(right), bottom.max(y + 1)));
             }
         }
         let (left, top, right, bottom) = reach.unwrap_or_default();
@@ -526,6 +537,22 @@ tiles {
         map.relocate(Vec2::new(100.0, 200.0) + map.corner());
         assert_eq!(map.tile_to_world(0, -1), Vec2::new(108.0, 208.0));
         assert_eq!(map.world_to_tile(Vec2::new(99.0, 217.0)), (-1, -2));
+    }
+
+    #[test]
+    fn what_is_empty_beside_the_tiles_costs_nothing() {
+        let map = |at: &str, row: &str| {
+            let sets = "sets: { a: { image: \"a.png\", kinds: { \"#\": { tile: (0, 0) } } } }";
+            let text = format!("tiles {{ size: (8, 8), {sets}, layers: {{ a: {{ at: {at}, rows: [\"{row}\"] }} }} }}");
+            TileMap::read_painted(&text, "a").unwrap()
+        };
+        let far = map("(-900000, 0)", &format!("{}#", ".".repeat(900_000)));
+        assert_eq!((far.width, far.height, far.painted_at(0, 0, 0)), (1, 1, Some('#')));
+        let some = map("(-5, 3)", "..#.#...");
+        assert_eq!((some.width, some.height, some.corner()), (3, 1, Vec2::new(-24.0, 24.0)));
+        assert_eq!([-4, -3, -2, -1].map(|x| some.painted_at(0, x, 3)), [None, Some('#'), None, Some('#')]);
+        let none = map("(-900000, 0)", &".".repeat(900_000));
+        assert_eq!((none.width, none.height), (0, 0));
     }
 
     #[test]
