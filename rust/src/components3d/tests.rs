@@ -179,7 +179,8 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
         ParticleEmitter3D {
             emitting: false,
             rate: 40.0,
-            thrown: 12,
+            burst_at_start: 12,
+            bursts: 0,
             duration: 3.0,
             lifetime: 4.0,
             lifetime_spread: 0.5,
@@ -220,7 +221,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             seed: 7,
         },
         Camera3D { fov: 55.0, near: 0.1, active: false, projection: CameraProjection3D::Orthographic, height: 12.0 },
-        SpringArm3D { length: 3.5, radius: 0.25, layer: 0b1010, return_speed: 6.0, late_look: false },
+        SpringArm3D { length: 3.5, radius: 0.25, layer: 0b1010, return_speed: 6.0 },
         {
             let mut animator = Animator3D::new("walk");
             (animator.blend, animator.blend_share, animator.root_motion) = ("run".into(), 0.4, true);

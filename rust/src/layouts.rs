@@ -36,6 +36,8 @@ pub struct SceneLayouts {
     said: Vec<Said>,
     /// See [`take_used`](Self::take_used).
     used: Used,
+    /// See [`be_deaf`](Self::be_deaf).
+    deaf: bool,
 }
 
 /// The presses that did something in a layout, and all that a menu has to itself while it can be seen.
@@ -126,6 +128,17 @@ impl SceneLayouts {
             used.pads.extend(Keys::PAD_OF_A_MENU);
         }
         used
+    }
+
+    /// Whether the layouts take no notice of what is pressed, because a script waits for the next button.
+    pub fn be_deaf(world: &mut World, deaf: bool) {
+        if let Some(layouts) = world.resources.get_mut::<Self>() {
+            layouts.deaf = deaf;
+        }
+    }
+
+    pub(crate) fn is_deaf(&self) -> bool {
+        self.deaf
     }
 
     /// Says that scripts run in this world. Until the first of them did, a layout that reads the game isn't shown.

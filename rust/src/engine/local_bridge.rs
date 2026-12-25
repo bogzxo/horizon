@@ -11,6 +11,10 @@ type Reload = Box<dyn FnMut(&mut GameEngine, &str) -> Result<usize, String>>;
 type TimeTravelHandler =
     Box<dyn FnMut(&mut GameEngine, &str, &bridge::json::Value) -> Result<bridge::json::Value, String>>;
 
+/// Whether what the scripts draw is to be seen.
+type Drawings = Box<dyn FnMut(&mut GameEngine, bool)>;
+type News = Box<dyn FnMut(&mut GameEngine) -> Vec<Msg>>;
+
 type Debugger = Box<dyn FnMut(&mut GameEngine, Option<&bridge::json::Value>) -> Vec<bridge::json::Value>>;
 
 /// Install in engine resources. Native callers may pass the link returned by
@@ -20,6 +24,8 @@ pub struct LocalBridge {
     reload: Option<Reload>,
     time_travel: Option<TimeTravelHandler>,
     debugger: Option<Debugger>,
+    drawings: Option<Drawings>,
+    news: Option<News>,
     authoring: Option<authoring::Authoring>,
     /// The scene the editor knows the game is in.
     scene: Option<String>,
@@ -33,6 +39,8 @@ impl LocalBridge {
             reload: None,
             time_travel: None,
             debugger: None,
+            drawings: None,
+            news: None,
             authoring: None,
             scene: None,
             #[cfg(feature = "audio")]
@@ -55,6 +63,16 @@ impl LocalBridge {
         handler: impl FnMut(&mut GameEngine, Option<&bridge::json::Value>) -> Vec<bridge::json::Value> + 'static,
     ) -> Self {
         self.debugger = Some(Box::new(handler));
+        self
+    }
+    /// Shows or hides what the scripts draw to see what they do ([`Msg::ScriptDrawings`]).
+    pub fn with_drawings(mut self, handler: impl FnMut(&mut GameEngine, bool) + 'static) -> Self {
+        self.drawings = Some(Box::new(handler));
+        self
+    }
+    /// Asks in every frame what the game has to tell the editor by itself.
+    pub fn with_news(mut self, handler: impl FnMut(&mut GameEngine) -> Vec<Msg> + 'static) -> Self {
+        self.news = Some(Box::new(handler));
         self
     }
     /// Enables live world edits for a trusted local editor.
@@ -104,6 +122,9 @@ impl LocalBridge {
             self.link.send(&Msg::State(self.state(engine)))?;
         }
         self.answer(engine)?;
+        for message in self.news.as_mut().map(|news| news(engine)).unwrap_or_default() {
+            self.link.send(&message)?;
+        }
         self.debug(engine, None)
     }
     fn debug(
@@ -200,6 +221,19 @@ impl LocalBridge {
                 }
                 Msg::State(self.state(engine))
             }
+            #[cfg(feature = "assets")]
+            Msg::Tiles { path, text } if self.reload.is_some() => {
+                let message = engine.map_edited(&path, &text).err()?;
+                Msg::Log { level: bridge::LogLevel::Error, message }
+            }
+            Msg::ScriptDrawings { on } => {
+                if let Some(handler) = &mut self.drawings {
+                    handler(engine, on);
+                    // A game that is paused shows it too.
+                    engine.scenes.commands.request_frame();
+                }
+                return None;
+            }
             Msg::GetMetrics {
                 request_id,
                 gpu_passes,
@@ -214,7 +248,7 @@ impl LocalBridge {
                 };
                 Msg::ReloadResult(bridge::ReloadResult {
                     request_id,
-                    path,
+                    paths: vec![path],
                     kind: "asset".into(),
                     ok: result.is_ok(),
                     reloaded_count: result.as_ref().copied().unwrap_or(0).min(i32::MAX as usize)
@@ -355,6 +389,93 @@ mod tests {
     }
 
     #[test]
+    fn an_editor_hides_and_shows_what_scripts_draw() {
+        let (game, mut peer) = MemoryLink::pair();
+        let mut engine = GameEngine::new(Default::default());
+        let told = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let heard = told.clone();
+        engine.resources.insert(LocalBridge::new(game).with_drawings(move |_, on| heard.borrow_mut().push(on)));
+        for on in [false, true] {
+            let message = Msg::from_json(&bridge::json::json!({"type": "script_drawings", "on": on})).unwrap();
+            assert_eq!(message, Msg::ScriptDrawings { on });
+            peer.send(&message).unwrap();
+        }
+        engine.pump_local_bridge().unwrap();
+        assert_eq!(*told.borrow(), [false, true]);
+        assert!(peer.try_read_message().unwrap().is_none());
+    }
+
+    /// Hex sends the whole map after each stroke, and tells of the file when it is saved.
+    #[cfg(feature = "gameplay")]
+    #[test]
+    fn a_painted_map_is_taken_from_the_editor_until_its_file_is_read_again() {
+        use crate::{assets2d::Assets2D, components2d::TileMapComponent};
+        let map = |rows: &str| format!("tiles {{ size: (8, 8), sets: {{ a: {{ image: \"a.png\", kinds: {{ \"#\": {{ tile: (0, 0) }} }} }} }}, layers: {{ ground: {{ rows: [\"{rows}\"] }} }} }}");
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(8, 8).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let files = [("a.tiles.hor", map("#").into_bytes()), ("a.png", png.into_inner())];
+        let source = horizon_content::MemorySource::from_entries(files).unwrap();
+        let assets = Assets2D::new(Arc::new(horizon_content::ContentStore::new(Arc::new(source))));
+
+        struct Cave(Assets2D);
+        impl crate::scene2d::Scene2DApp for Cave {
+            fn init(&mut self, ctx: &mut crate::scene2d::Scene2DContext<'_>) {
+                let scope = crate::assets2d::SceneAssets::install(ctx.world, &self.0, "cave");
+                let id = ctx.world.spawn("cave");
+                ctx.world.add(id, TileMapComponent::load(&scope, "a.tiles.hor").unwrap()).unwrap();
+            }
+        }
+        let (game, mut peer) = MemoryLink::pair();
+        let mut engine = GameEngine::new(Default::default());
+        engine.resources.insert(assets.clone());
+        let config = engine.config.clone();
+        engine.start(crate::scene2d::Scene2D::new(Cave(assets), &config));
+        engine.scenes.paused = true;
+        engine.resources.insert(LocalBridge::new(game).with_reload(|engine, path| {
+            engine.file_changed(path);
+            Ok(1)
+        }));
+        let at = |engine: &GameEngine| {
+            let world = &engine.scenes.layers.last().unwrap().world;
+            let (_, map) = world.query::<TileMapComponent>().next().unwrap();
+            [0, 1].map(|x| map.map().unwrap().painted_at(0, x, 0))
+        };
+        let mut paint = |engine: &mut GameEngine, text: String| {
+            let message = Msg::Tiles { path: "a.tiles.hor".into(), text };
+            assert_eq!(Msg::from_json(&message.to_json()).unwrap(), message);
+            peer.send(&message).unwrap();
+            engine.pump_local_bridge().unwrap();
+            peer.try_read_message().unwrap()
+        };
+        assert_eq!(at(&engine), [Some('#'), None]);
+        assert_eq!(paint(&mut engine, map(".#")), None);
+        assert_eq!(at(&engine), [None, Some('#')]);
+        let answer = paint(&mut engine, map("?#"));
+        assert!(matches!(answer, Some(Msg::Log { level: bridge::LogLevel::Error, .. })), "{answer:?}");
+        assert_eq!(at(&engine), [None, Some('#')]);
+
+        peer.send(&Msg::ReloadAsset { path: "a.tiles.hor".into(), request_id: None }).unwrap();
+        engine.pump_local_bridge().unwrap();
+        assert!(matches!(peer.try_read_message().unwrap(), Some(Msg::ReloadResult(result)) if result.ok));
+        assert_eq!(at(&engine), [Some('#'), None]);
+    }
+
+    #[test]
+    fn news_comes_without_a_question() {
+        let (game, mut peer) = MemoryLink::pair();
+        let mut engine = GameEngine::new(Default::default());
+        let mut left = 2;
+        engine.resources.insert(LocalBridge::new(game).with_news(move |_| {
+            left -= 1;
+            (left == 0).then_some(Msg::Pong { id: Some(5) }).into_iter().collect()
+        }));
+        engine.pump_local_bridge().unwrap();
+        assert_eq!(peer.try_read_message().unwrap(), None);
+        engine.pump_local_bridge().unwrap();
+        assert_eq!(peer.try_read_message().unwrap(), Some(Msg::Pong { id: Some(5) }));
+    }
+
+    #[test]
     fn authoring_picks_edits_and_reports_changes() {
         let (game, mut peer) = MemoryLink::pair();
         let mut engine = GameEngine::new(EngineConfig::new("test", 500, 400));
@@ -372,6 +493,8 @@ mod tests {
         peer.send(&Msg::SetEditorCamera { enabled: true, position: [0.0, 0.0], zoom: 1.0 }).unwrap();
         peer.send(&Msg::PickAt { x: center.x, y: center.y }).unwrap();
         engine.pump_local_bridge().unwrap();
+        let edited = |engine: &GameEngine| engine.scenes.world().unwrap().resources.contains::<crate::scene2d::EditedByHand>();
+        assert!(!edited(&engine), "to look is no change");
         let Some(Msg::PickResult { entity_ids }) = peer.try_read_message().unwrap() else {
             panic!("missing pick reply");
         };
@@ -393,6 +516,7 @@ mod tests {
         let Some(Msg::RuntimeChanges { changes }) = peer.try_read_message().unwrap() else {
             panic!("missing changes reply");
         };
+        assert!(edited(&engine));
         assert_eq!(changes[0]["entityId"], id);
         assert_eq!(changes[0]["properties"]["transform2D"]["position"], bridge::json::json!([12.0, 25.0]));
         assert_eq!(changes[1]["kind"], "spawned");

@@ -1,0 +1,57 @@
+// What a 2D project has besides. A view keeps what its script asked for in the fields that begin with `_`, and the
+// host carries it out after the scripts.
+class AudioView { public:
+    var _sound: dynamic = null;
+    func play() {
+        this._sound = true;
+    }
+    func stop() {
+        this._sound = false;
+    }
+}
+func make_audio_view(): AudioView => AudioView();
+class AnimatorView { public:
+    var clip: dynamic = "";
+    var playing: dynamic = true;
+    var time: dynamic = 0.0 as f32;
+    // The clip to begin with.
+    var _asked: dynamic = null;
+    // Scripts say what is to be played in each tick, so the clip it has goes on, or stays at its end.
+    func play(clip: text) {
+        if (this.playing != true) this.playing = true;
+        if (this.clip == clip) return;
+        this.time = 0.0 as f32;
+        this.clip = clip;
+        this._asked = clip;
+    }
+    func stop() {
+        this.playing = false;
+    }
+}
+func make_animator_view(): AnimatorView => AnimatorView();
+class CameraView { public:
+    var _entity: dynamic = null;
+    var _shake: dynamic = null;
+    func place(point: dynamic): dynamic => __view_place(this._entity, point);
+    func project(place: dynamic): dynamic => __view_project(this._entity, place);
+    func shake(strength: dynamic, time: dynamic) {
+        this._shake = new { strength: strength, time: time };
+    }
+}
+func make_camera_view(): CameraView => CameraView();
+class RigidView { public:
+    // The last push first.
+    var _pushes: dynamic = null;
+    func push(impulse: dynamic) {
+        this._pushes = new { impulse: impulse, before: this._pushes };
+    }
+}
+func make_rigid_view(): RigidView => RigidView();
+class ParticlesView { public:
+    // The last burst first.
+    var _bursts: dynamic = null;
+    func burst(count: dynamic) {
+        this._bursts = new { count: count, before: this._bursts };
+    }
+}
+func make_particles_view(): ParticlesView => ParticlesView();

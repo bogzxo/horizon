@@ -4,11 +4,14 @@
 use std::collections::HashSet;
 
 use glam::Vec2;
-use hidl_compiler::packages::{self, Action, Button};
+use hidl_compiler::{
+    gameplay::schema::{KEYS, MOUSE, PAD},
+    packages::{self, Action, Button},
+};
 use horizon_core::Rect;
 use horizon_input::{Gamepad, GamepadInput, InputState, Key, MouseButton};
 
-use super::TickInput;
+use super::{TickInput, host::buttons_of};
 
 /// What a gamepad's stick held all the way adds to `look_x` and `look_y` in a second, in pixels of the mouse.
 const STICK_LOOK: f32 = 1500.0;
@@ -120,6 +123,9 @@ pub struct InputBinder {
     look: Vec2,
     /// See [`leave_out`](Self::leave_out).
     left_out: HashSet<Held>,
+    /// Whether the next button is for a script, and which one that was. See [`listen`](Self::listen).
+    listens: bool,
+    heard: Option<Button>,
     /// Where the pointer is in the picture, see [`point_in`](Self::point_in).
     pointer: Vec2,
 }
@@ -144,6 +150,43 @@ impl InputBinder {
         Self::with(self.own, true)
     }
 
+    /// The same actions with nothing pressed yet, for another scene.
+    pub fn anew(&self) -> Self {
+        Self { actions: self.actions.clone(), own: self.own.clone(), ..Self::default() }
+    }
+
+    /// Gives the actions the buttons that [`GameplayHost::take_buttons`](super::GameplayHost::take_buttons) says.
+    pub fn set_buttons(&mut self, buttons: &[(String, String)]) {
+        for (name, list) in buttons {
+            let (name, back) = name.strip_prefix('-').map_or((&name[..], false), |name| (name, true));
+            if let Some(bound) = self.actions.iter_mut().find(|bound| bound.name == name) {
+                let held = buttons_of(list).filter_map(|button| Held::of(&button)).collect();
+                *(if back { &mut bound.minus } else { &mut bound.plus }) = held;
+            }
+        }
+    }
+
+    /// Whether a script waits for a button, which [`GameplayHost::wants_button`](super::GameplayHost::wants_button) says
+    /// after each tick. The next one that goes down is for that script and does nothing else.
+    pub fn listen(&mut self, on: bool) {
+        self.listens = on;
+    }
+
+    pub fn listens(&self) -> bool {
+        self.listens
+    }
+
+    fn hear(&mut self, input: &InputState) {
+        let keys = KEYS.iter().map(|name| Button::Key(name));
+        let all = keys.chain(MOUSE.iter().map(|name| Button::Mouse(name))).chain(PAD.iter().map(|name| Button::Pad(name)));
+        for button in all {
+            let Some(held) = Held::of(&button).filter(|held| held.went_down(input)) else { continue };
+            self.latched.remove(&held);
+            self.left_out.insert(held);
+            self.heard.get_or_insert(button);
+        }
+    }
+
     /// Takes note of what went down in this frame, and adds up the way of the mouse. Call it exactly once per
     /// frame, before the frame's ticks, also in a frame without one.
     pub fn observe(&mut self, input: &InputState) {
@@ -151,6 +194,9 @@ impl InputBinder {
         // One that was let go and pressed again in the same frame counts again.
         self.left_out.retain(|held| held.state(input).0 && !held.went_down(input));
         self.latched.extend(self.actions.iter().flat_map(Bound::all).filter(|held| held.went_down(input)));
+        if self.listens {
+            self.hear(input);
+        }
     }
 
     /// Leaves out these keys, mouse buttons and buttons of a gamepad until they are let go, also the press that
@@ -200,7 +246,7 @@ impl InputBinder {
         }
         let looks = [look.x != 0.0, look.y != 0.0];
         let state = |held: Held| if self.left_out.contains(&held) { (false, 0.0) } else { held.state(input) };
-        let mut tick = TickInput::default();
+        let mut tick = TickInput { button: self.heard.take().map(|button| button.to_string()), ..TickInput::default() };
         for action in &self.actions {
             let (axis, held, pressed) = match action.name.as_str() {
                 "look_x" => (look.x, looks[0], looks[0] && !self.looked[0]),
@@ -318,6 +364,33 @@ mod tests {
         press(&mut input, true);
         binder.observe(&input);
         assert_eq!(action(&binder.take_tick_input(&input), "quit"), (1.0, true, true));
+    }
+
+    #[test]
+    fn the_button_a_script_waits_for_does_nothing_else() {
+        let mut binder = InputBinder::new(Vec::new());
+        let mut input = InputState::default();
+        let mut tick = |binder: &mut InputBinder, events: &[InputEvent]| {
+            events.iter().for_each(|event| input.push(event.clone()));
+            binder.observe(&input);
+            let tick = binder.take_tick_input(&input);
+            input.end_frame();
+            (tick.button.clone(), action(&tick, "jump"))
+        };
+        let (down, up) = (InputEvent::key(Key::Space, true), InputEvent::key(Key::Space, false));
+        assert_eq!(tick(&mut binder, &[down.clone()]), (None, (1.0, true, true)));
+        // Held from before, it isn't the next one.
+        binder.listen(true);
+        assert_eq!(tick(&mut binder, &[]), (None, (1.0, true, false)));
+        assert_eq!(tick(&mut binder, &[up.clone()]).0, None);
+        assert_eq!(tick(&mut binder, &[down.clone()]), (Some("Space".into()), (0.0, false, false)));
+        binder.listen(false);
+        assert_eq!(tick(&mut binder, &[]), (None, (0.0, false, false)), "still held");
+        // Another scene has the new button as well.
+        binder.set_buttons(&[("jump".into(), "F, Pad.A".into()), ("-move_x".into(), "Q".into())]);
+        let mut binder = binder.anew();
+        assert_eq!(tick(&mut binder, &[up, InputEvent::key(Key::F, true)]).1, (1.0, true, true));
+        assert_eq!(tick(&mut binder, &[InputEvent::key(Key::F, false), down]).1, (0.0, false, false));
     }
 
     #[test]
@@ -448,7 +521,6 @@ mod tests {
     /// The compiler, which knows nothing of the engine's input, has the names of its keys.
     #[test]
     fn the_checker_knows_every_key() {
-        use hidl_compiler::gameplay::schema::{KEYS, MOUSE, PAD};
         assert!(KEYS.iter().copied().eq(Key::ALL.iter().map(|key| key.name())));
         assert!(PAD.iter().copied().eq(GamepadInput::ALL.iter().map(|button| button.name())));
         for name in MOUSE {

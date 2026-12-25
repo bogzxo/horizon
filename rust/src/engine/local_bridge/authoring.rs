@@ -10,7 +10,7 @@ use super::{
     GameEngine, Msg,
     bridge::json::{Map, Value, json},
 };
-use crate::scene2d::{EditorCamera2D, Pick, Pick2D};
+use crate::scene2d::{EditedByHand, EditorCamera2D, Pick, Pick2D};
 
 #[derive(Default)]
 pub(super) struct Authoring {
@@ -363,7 +363,14 @@ impl Authoring {
     }
 
     pub(super) fn handle(&mut self, engine: &mut GameEngine, message: Msg) -> Option<Msg> {
+        let edits = !matches!(
+            message,
+            Msg::SetEditorCamera { .. } | Msg::PickAt { .. } | Msg::PickRect { .. } | Msg::GetRuntimeChanges
+        );
         let result = self.apply(engine, message);
+        if edits && let Some(world) = engine.scenes.world_mut() {
+            world.resources.insert(EditedByHand);
+        }
         match result {
             Ok(reply) => reply,
             Err(message) => Some(Msg::Error {

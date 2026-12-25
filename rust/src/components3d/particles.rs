@@ -11,9 +11,10 @@ pub struct ParticleEmitter3D {
     pub emitting: bool,
     /// How many are born in a second.
     pub rate: f32,
-    /// How many were thrown at once so far. A script adds to it to throw some, and an entity that comes with a number here
-    /// throws that many as it appears.
-    pub thrown: u32,
+    /// How many it throws at once as its entity appears.
+    pub burst_at_start: u32,
+    /// How many [`burst`](Self::burst) has thrown so far. It belongs to the state of a running game and no scene says it.
+    pub bursts: u32,
     /// Seconds for which it makes particles by its rate after it has appeared. With 0 it goes on for ever.
     pub duration: f32,
     /// Seconds that each lives.
@@ -99,7 +100,8 @@ impl Default for ParticleEmitter3D {
         Self {
             emitting: true,
             rate: 20.0,
-            thrown: 0,
+            burst_at_start: 0,
+            bursts: 0,
             duration: 0.0,
             lifetime: 2.0,
             lifetime_spread: 0.2,
@@ -139,6 +141,18 @@ impl Default for ParticleEmitter3D {
             maximum: 1024,
             seed: 1,
         }
+    }
+}
+
+impl ParticleEmitter3D {
+    /// Throws so many at once.
+    pub fn burst(&mut self, count: u32) {
+        self.bursts = self.bursts.saturating_add(count);
+    }
+
+    /// How many were thrown at once since it appeared.
+    pub fn thrown(&self) -> u32 {
+        self.burst_at_start.saturating_add(self.bursts)
     }
 }
 

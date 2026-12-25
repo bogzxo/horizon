@@ -36,6 +36,8 @@ struct Inner {
     surfaces: AssetCache<Option<Image>>,
     float_images: AssetCache<FloatImage>,
     strips: AssetCache<Image>,
+    #[cfg(feature = "audio")]
+    sounds: AssetCache<horizon_audio::Sound>,
     fonts: AssetCache<Font>,
     definitions: AssetCache<SpriteSheetDefinition>,
     scenes: AssetCache<SceneSpec>,
@@ -44,6 +46,11 @@ struct Inner {
     layouts: AssetCache<Result<Arc<LayoutDocument>, String>>,
     /// How often something was taken out because its file changed.
     changes: AtomicU64,
+    /// Files an editor has changed, by their path in the source, with the number of the last change and the text that
+    /// isn't written yet.
+    edited: Mutex<HashMap<String, (u64, Option<Arc<str>>)>>,
+    /// The number of the last change of any file.
+    edits: AtomicU64,
     /// Included file (canonical path) to the documents that read it.
     dependents: Mutex<HashMap<String, HashSet<String>>>,
     watcher: Mutex<Option<ReloadWatcher>>,
@@ -82,6 +89,10 @@ impl Inner {
         }
         let mut dropped = 0;
         for path in &seen {
+            #[cfg(feature = "audio")]
+            {
+                dropped += self.sounds.invalidate_path(path);
+            }
             dropped += self.images.invalidate_path(path)
                 + self.surfaces.invalidate_path(path)
                 + self.float_images.invalidate_path(path)
@@ -160,12 +171,16 @@ impl Assets2D {
             surfaces: AssetCache::new(),
             float_images: AssetCache::new(),
             strips: AssetCache::new(),
+            #[cfg(feature = "audio")]
+            sounds: AssetCache::new(),
             fonts: AssetCache::new(),
             definitions: AssetCache::new(),
             scenes: AssetCache::new(),
             prefabs: AssetCache::new(),
             layouts: AssetCache::new(),
             changes: AtomicU64::new(0),
+            edited: Mutex::default(),
+            edits: AtomicU64::new(0),
             dependents: Mutex::new(HashMap::new()),
             watcher: Mutex::new(cfg!(not(target_arch = "wasm32")).then(ReloadWatcher::new)),
             listener: Mutex::new(None),
@@ -205,6 +220,38 @@ impl Assets2D {
         changed.len()
     }
 
+    /// Takes a text in place of what a file says, until [`written`](Self::written) is called for it. Only painted maps
+    /// look for one.
+    pub fn edited(&self, path: &str, text: &str) {
+        let path = self.store().resolve_path(path);
+        let number = self.inner.edits.fetch_add(1, Ordering::AcqRel) + 1;
+        Inner::lock(&self.inner.edited).insert(path.clone(), (number, Some(text.into())));
+        self.reload(&path);
+    }
+
+    /// The file says it itself again. Whoever calls this tells of the change as well, with [`reload`](Self::reload).
+    pub fn written(&self, path: &str) {
+        if let Some((number, text)) = Inner::lock(&self.inner.edited).get_mut(&self.store().resolve_path(path)) {
+            *number = self.inner.edits.fetch_add(1, Ordering::AcqRel) + 1;
+            *text = None;
+        }
+    }
+
+    /// The text that stands for a file, by its path in the source.
+    pub(crate) fn unwritten(&self, resolved: &str) -> Option<Arc<str>> {
+        Inner::lock(&self.inner.edited).get(resolved)?.1.clone()
+    }
+
+    /// The number of the last change of a file in an editor, 0 if there was none.
+    pub(crate) fn edit_of(&self, path: &str) -> u64 {
+        Inner::lock(&self.inner.edited).get(&self.store().resolve_path(path)).map_or(0, |(number, _)| *number)
+    }
+
+    /// The number of the last change of any file in an editor.
+    pub(crate) fn edits(&self) -> u64 {
+        self.inner.edits.load(Ordering::Acquire)
+    }
+
     /// Tells the caches `path` changed (an editor saved it, a refetch brought new bytes).
     pub fn reload(&self, path: &str) {
         self.store().notify_reloaded(path);
@@ -218,7 +265,12 @@ impl Assets2D {
     /// How many assets are cached, by every loader.
     pub fn cached_count(&self) -> usize {
         let i = &self.inner;
-        i.images.len()
+        #[cfg(feature = "audio")]
+        let sounds = i.sounds.len();
+        #[cfg(not(feature = "audio"))]
+        let sounds = 0;
+        sounds
+            + i.images.len()
             + i.surfaces.len()
             + i.float_images.len()
             + i.strips.len()
@@ -232,7 +284,12 @@ impl Assets2D {
     /// Releases everything only `scope` used and runs its finalizers. Idempotent.
     pub fn release_scope(&self, scope: &AssetScope) -> ReleaseReport {
         let i = &self.inner;
-        let freed = i.images.release_scope(scope)
+        #[cfg(feature = "audio")]
+        let sounds = i.sounds.release_scope(scope);
+        #[cfg(not(feature = "audio"))]
+        let sounds = 0;
+        let freed = sounds
+            + i.images.release_scope(scope)
             + i.surfaces.release_scope(scope)
             + i.float_images.release_scope(scope)
             + i.strips.release_scope(scope)
@@ -309,6 +366,16 @@ impl Assets2D {
             Image::decode_float(&bytes, ext)
                 .map_err(|e| AssetError::decode(&found.path, AssetKind::Image, e))
         })
+    }
+
+    /// A sound, decoded once for everybody who plays it.
+    #[cfg(feature = "audio")]
+    pub fn sound(&self, path: &str, scope: Option<&AssetScope>) -> Result<horizon_audio::Sound, AssetError> {
+        let sound = self.cached(&self.inner.sounds, "sound", path, scope, |found| {
+            horizon_audio::Sound::from_bytes(&self.read_limited(found)?, found.path.clone())
+                .map_err(|error| AssetError::decode(&found.path, AssetKind::Sound, error))
+        })?;
+        Ok(horizon_audio::Sound::clone(&sound))
     }
 
     /// A decoded image (PNG, JPEG, or tone-mapped HDR and EXR).

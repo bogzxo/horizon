@@ -11,8 +11,10 @@ use hidl_runtime::vm::LineCount;
 use horizon_hidl::Value as Doc;
 use horizon_scene::{EntityId, Transform3D, World};
 
+use crate::scene2d::EditedByHand;
+
 use super::{
-    host::{GameplayError, GameplayHost, ScriptFault, ScriptSource, TickInput},
+    host::{GameplayError, GameplayHost, ScriptFault, ScriptSource, TickInput, Voices},
     ring::RingEntry,
 };
 
@@ -206,20 +208,41 @@ impl GameplayHost {
         let fault = self.fault().cloned();
         let output = self.take_output();
         let wishes = self.take_wishes();
+        let (sounds, rumble) = (self.take_sounds(), self.take_rumble());
         #[cfg(feature = "nanite")]
-        let asked = (self.take_sounds(), self.take_mouse_capture());
+        let capture = self.take_mouse_capture();
+        let drawings = self.take_drawings(world);
+        let voices = Voices::take(world);
+        #[cfg(feature = "audio")]
+        let mixer = world.resources.remove::<std::sync::Arc<horizon_audio::AudioMixer>>();
         let recording = std::mem::replace(&mut self.recording, false);
+        // Going back takes the mark away with the change. Both are there again afterwards.
+        let edited = world.resources.remove::<EditedByHand>();
 
         let (done, restored) = self.quietly(|host| {
             let done = run(host, world);
             host.recording = recording;
             (done, host.restore_after_preview(world, &saved, sources))
         });
+        // Other scripts that ran in between have left one, and it is no part of what was restored.
+        world.resources.remove::<EditedByHand>();
+        if let Some(edited) = edited {
+            world.resources.insert(edited);
+        }
         self.set_fault(fault);
         self.set_output(output);
         self.set_wishes(wishes);
+        self.set_sounds(sounds);
+        self.set_rumble(rumble);
         #[cfg(feature = "nanite")]
-        self.set_requests(asked);
+        self.set_mouse_capture(capture);
+        self.put_drawings(world, drawings);
+        voices.give_back(world);
+        // Without it nothing that starts in there is heard.
+        #[cfg(feature = "audio")]
+        if let Some(mixer) = mixer {
+            world.resources.insert(mixer);
+        }
         restored?;
         done
     }
@@ -276,12 +299,15 @@ impl GameplayHost {
         let before = self.trail_between(entity, from_tick, to_tick);
         self.rewind_to_tick(world, from_tick)?;
         let mut after = Vec::with_capacity(inputs.len() + 1);
+        let sounds = self.take_sounds();
         let fault = self.quietly(|host| {
             host.apply_change(world, entity, change)?;
             host.ring_mut().truncate_after(from_tick);
             after.extend(pose_of(world, entity, from_tick));
             Ok::<_, GameplayError>(host.run_inputs(world, dt, entity, &inputs, &mut after))
-        })?;
+        });
+        self.catch_up_sounds(world, sounds);
+        let fault = fault?;
         // Whoever looks at what was doesn't want the game to end or go elsewhere over it.
         self.take_wishes();
         let excess = after.len().saturating_sub(TRAIL_LIMIT);

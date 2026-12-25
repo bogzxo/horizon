@@ -1,10 +1,11 @@
-//! Tiled scene layers. Art, lights and collision share one map generation.
+//! The layers of a map from Tiled, or of one that was painted in Hex. Art, lights and collision share one map generation.
 use super::{SortKey, submit_paint};
 use crate::assets2d::SceneAssets;
 use glam::{Affine2, Vec2};
 use horizon_graphics::{Filter, Image};
 use horizon_scene::{CaptureContext, Captured, Component, Context, DrawContext};
-use horizon_tilemap::{TileDrawOptions, TileMap};
+use horizon_content::ReadAll as _;
+use horizon_tilemap::{TileDrawOptions, TileMap, TileMapError};
 use std::{
     collections::{BTreeMap, HashSet},
     rc::Rc,
@@ -64,6 +65,9 @@ struct Watch {
     listener: horizon_content::source::ListenerId,
     dirty: Arc<AtomicBool>,
     version: u64,
+    /// The number of the last change in an editor that it knows of, and the one that its map is from.
+    seen: u64,
+    edit: u64,
     requested: String,
 }
 impl Drop for Watch {
@@ -106,12 +110,28 @@ impl Watch {
             listener,
             dirty,
             version: store.version(),
+            seen: scope.assets().edits(),
+            edit: scope.assets().edit_of(path),
             requested: path.into(),
         }
     }
 }
 
-/// A translation-only, Y-up TMX map with separately sorted foreground layers.
+/// A map of Tiled, or one that was painted, `cave.tiles.hor`.
+fn read(scope: &SceneAssets, path: &str) -> Result<TileMap, TileMapError> {
+    let source = scope.assets().store().source();
+    if !path.to_ascii_lowercase().ends_with(".tiles.hor") {
+        return TileMap::load_from_content(source.as_ref(), path);
+    }
+    let path = source.resolve_path(path);
+    let text = match scope.assets().unwritten(&path) {
+        Some(text) => text,
+        None => source.read_text(&path).map_err(|error| TileMapError::Io(format!("{path}: {error}")))?.into(),
+    };
+    TileMap::read_painted(&text, &path)
+}
+
+/// A translation-only, Y-up map with separately sorted foreground layers.
 /// Edits, content changes and translation are committed at the next fixed tick.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct TileMapComponent {
@@ -218,12 +238,39 @@ impl TileMapComponent {
         self.rebuild = true;
         true
     }
+    /// Puts a kind of tile into a cell of a painted map, or nothing, both counted as in its file. `false` if there is no
+    /// such layer or kind, or the map is from Tiled.
+    pub fn put(&mut self, layer: usize, x: i32, y: i32, sign: Option<char>) -> bool {
+        let Some(data) = self.loaded.as_mut() else { return false };
+        if data.map.painted_at(layer, x, y) == sign && layer < data.map.layers.len() {
+            return true;
+        }
+        let is_done = Rc::make_mut(data).map.put(layer, x, y, sign);
+        self.rebuild |= is_done;
+        is_done
+    }
+
+    /// Takes a file that was changed right away, and not in the next tick, so that a game that is paused shows it. The
+    /// walls follow in the tick. Whether there was a change, or what is wrong with it.
+    pub(crate) fn catch_up(&mut self) -> Result<bool, String> {
+        let is_behind = |watch: &&Watch| watch.dirty.load(Ordering::Acquire);
+        let Some(scope) = self.watch.as_ref().filter(is_behind).map(|watch| watch.scope.clone()) else { return Ok(false) };
+        let done = self.resolve(&scope);
+        self.error = done.clone().err();
+        #[cfg(feature = "effects")]
+        if done.is_ok() {
+            self.prepare_lighting();
+        }
+        done.map(|()| true)
+    }
+
     pub(crate) fn resolve(&mut self, scope: &SceneAssets) -> Result<(), String> {
         if scope.is_released() {
             return Err("scene assets were released".into());
         }
+        #[cfg(feature = "effects")]
         let source = scope.assets().store().source();
-        let map = match TileMap::load_from_content(source.as_ref(), &self.asset_path) {
+        let mut map = match read(scope, &self.asset_path) {
             Ok(map) => map,
             Err(e) => {
                 self.watch = Some(Watch::new(scope, &self.asset_path, None));
@@ -232,6 +279,9 @@ impl TileMapComponent {
             }
         };
         self.watch = Some(Watch::new(scope, &self.asset_path, Some(&map)));
+        if let Some(before) = self.loaded.as_ref().filter(|before| before.map.path == map.path) {
+            map.keep_changes_of(&before.map);
+        }
         let mut images = BTreeMap::new();
         for path in map.image_paths() {
             if !images.contains_key(path) {
@@ -309,9 +359,14 @@ impl TileMapComponent {
     fn refresh(&mut self, ctx: &mut Context<'_>, dt: f32) {
         let retry = if let Some(watch) = &mut self.watch {
             let version = watch.scope.assets().store().version();
+            let edits = watch.scope.assets().edits();
+            // A game that went back in time may have a map from before the last stroke.
+            let is_old = watch.seen != edits && watch.edit != watch.scope.assets().edit_of(&watch.requested);
+            watch.seen = edits;
             let changed = watch.dirty.swap(false, Ordering::AcqRel)
                 || watch.requested != self.asset_path
-                || watch.version != version;
+                || watch.version != version
+                || is_old;
             if changed {
                 watch.requested.clone_from(&self.asset_path);
                 watch.version = version;
@@ -332,7 +387,7 @@ impl TileMapComponent {
             return;
         };
         let data = Rc::make_mut(data);
-        let target = ctx.world_position() + self.origin;
+        let target = ctx.world_position() + self.origin + data.map.corner();
         let shift = target - data.map.origin;
         data.map.relocate(shift);
         data.map.parallax_origin = target + self.parallax_origin.unwrap_or(data.parallax_origin);
@@ -457,7 +512,7 @@ impl TileMapComponent {
 
     fn paint(&self, ctx: &mut DrawContext<'_>, camera: Option<horizon_camera::Camera2D>) {
         let Some(data) = &self.loaded else { return };
-        let shift = ctx.transform.position + self.origin - data.map.origin;
+        let shift = ctx.transform.position + self.origin + data.map.corner() - data.map.origin;
         let mut options = TileDrawOptions::default().with_opacity(self.opacity);
         if let Some(camera) = camera {
             options = options
@@ -608,6 +663,65 @@ mod tests {
         assert!(lights.occluders.is_empty() && lights.emissive.is_empty());
     }
 
+    const CAVE: &str = "tiles {
+    size: (8, 8),
+    sets: { cave: { image: \"cave.png\", kinds: { \"#\": { tile: (0, 0), solid: true }, \"~\": { tile: (1, 0) } } } },
+    layers: {
+        ground: { at: (-1, 0), rows: [\"#.~\", \"###\"] },
+        walls: { visible: false, at: (4, 0), rows: [\"#\"] },
+    },
+}
+";
+
+    /// Somebody paints while the game runs, the text comes from the editor and the file follows later.
+    #[test]
+    fn a_painted_map_follows_its_editor_and_keeps_what_a_script_did() {
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(16, 8, image::Rgba([255; 4])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let source = |text: &str| {
+            let files = [("cave.tiles.hor", text.as_bytes().to_vec()), ("cave.png", png.get_ref().clone())];
+            Arc::new(MemorySource::from_entries(files.map(|(path, bytes)| (path.to_owned(), bytes))).unwrap())
+        };
+        let store = Arc::new(ContentStore::new(source(CAVE)));
+        let assets = Assets2D::new(store.clone());
+        let mut world = World::new();
+        let scope = SceneAssets::install(&mut world, &assets, "cave");
+        let id = world.spawn("cave");
+        world.set_world_position(id, Vec2::new(100., 200.));
+        let map = TileMapComponent { collision: true, ..TileMapComponent::load(&scope, "cave.tiles.hor").unwrap() };
+        world.add(id, map).unwrap();
+        world.initialize_all();
+        let is_wall = |world: &World, x: f32, y: f32| {
+            let physics = &world.resources.get::<PhysicsWorld2D>().unwrap().world;
+            let point = Vec2::new(100., 200.) + Vec2::new(x + 0.5, y + 0.5) * 8.;
+            !physics.overlap_point(point, u32::MAX, true).is_empty()
+        };
+        let at = |world: &World, x, y| world.get::<TileMapComponent>(id).unwrap().map().unwrap().painted_at(0, x, y);
+        assert!(is_wall(&world, -1., 0.) && is_wall(&world, 1., -1.) && is_wall(&world, 4., 0.) && !is_wall(&world, 0., 0.));
+
+        // A script digs a hole, and then somebody paints a wall, first in a game that stands still.
+        assert!(world.get_mut::<TileMapComponent>(id).unwrap().put(0, -1, 0, None));
+        assets.edited("cave.tiles.hor", &CAVE.replace("#.~", "###"));
+        world.get_mut::<TileMapComponent>(id).unwrap().catch_up().unwrap();
+        assert_eq!([-1, 0, 1].map(|x| at(&world, x, 0)), [None, Some('#'), Some('#')]);
+        world.fixed_update(0.1);
+        assert!(!is_wall(&world, -1., 0.) && is_wall(&world, 0., 0.) && is_wall(&world, 4., 0.));
+
+        // What can't be read changes nothing.
+        assets.edited("cave.tiles.hor", &CAVE.replace("#.~", "#?~"));
+        let wrong = world.get_mut::<TileMapComponent>(id).unwrap().catch_up().unwrap_err();
+        assert!(wrong.contains("line 5") && wrong.contains('?'), "{wrong}");
+        world.fixed_update(0.1);
+        assert_eq!(at(&world, 0, 0), Some('#'));
+
+        // Then the file is written, with something else in it.
+        store.install(source(&CAVE.replace("#.~", "~.~")));
+        assets.written("cave.tiles.hor");
+        assets.reload("cave.tiles.hor");
+        world.fixed_update(0.1);
+        assert_eq!([-1, 0, 1].map(|x| at(&world, x, 0)), [Some('~'), None, Some('~')]);
+    }
+
     /// A held room keeps the map it was loaded with, shared, and the light it cast, where it was,
     /// whatever the room becomes: moved, reloaded to nothing and then removed.
     #[test]
@@ -666,6 +780,7 @@ mod tests {
 struct WatchState {
     requested: String,
     version: u64,
+    edit: u64,
     dirty: bool,
 }
 
@@ -675,13 +790,14 @@ pub(super) fn register_snapshot_codec(
 ) -> Result<(), horizon_scene::SnapshotError> {
     use horizon_scene::{decode_snapshot_state, encode_snapshot_state};
     let allow_watch = scope.is_some();
-    codecs.component("horizon.tilemap-2d/1", move |value: &TileMapComponent| {
+    codecs.component("horizon.tilemap-2d/2", move |value: &TileMapComponent| {
         if value.watch.is_some() && !allow_watch {
             return Err("a watched tilemap needs its asset scope for restoration".into());
         }
         let watch = value.watch.as_ref().map(|watch| WatchState {
             requested: watch.requested.clone(),
             version: watch.version,
+            edit: watch.edit,
             dirty: watch.dirty.load(Ordering::Acquire),
         });
         encode_snapshot_state(&(value, watch))
@@ -692,6 +808,7 @@ pub(super) fn register_snapshot_codec(
                 .ok_or("tilemap asset scope is unavailable")?;
             let mut watch = Watch::new(scope, &state.requested, value.map());
             watch.version = state.version;
+            (watch.seen, watch.edit) = (0, state.edit);
             watch.dirty.store(state.dirty, Ordering::Release);
             value.watch = Some(watch);
         }

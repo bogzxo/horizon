@@ -29,7 +29,7 @@ pub use error::AudioError;
 pub use flow::SoundFlow;
 pub use mixer::{AudioBus, AudioMixer, MAX_VOICES, PlayOptions, SoundHandle, clamp_output};
 #[cfg(feature = "scene")]
-pub use scene::{ActiveAudioListener2D, SceneAudioListener2D, SceneAudioSource2D};
+pub use scene::{ActiveAudioListener2D, HeldVoices2D, SceneAudioListener2D, SceneAudioSource2D, renew_sounds};
 pub use room::VoiceSpace;
 pub use sound::Sound;
 pub use spatial::{AudioListener2D, AudioRolloffMode, AudioSource2D, compute_spatial};

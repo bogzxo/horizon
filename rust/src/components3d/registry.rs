@@ -164,7 +164,6 @@ pub fn register(registry: &mut Registry) {
         .register(layers(
             fields!(component::<SpringArm3D>("Physics", "SpringArm3D", "Physics");
                 float: length, radius, return_speed;
-                bool: late_look;
             ),
             "layer",
             |c| c.layer,
@@ -284,7 +283,7 @@ fn particles() -> ComponentType<ParticleEmitter3D> {
         angle: spread, turn;
         vec3: size, direction, gravity;
         color: start_color, end_color;
-        uint: thrown, maximum, seed;
+        uint: burst_at_start, maximum, seed;
     );
     texts!(layers(emitter, "layer", |c| c.layer, |c, v| c.layer = v); Asset: asset = AssetPath::new)
 }

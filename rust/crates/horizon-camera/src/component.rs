@@ -8,7 +8,7 @@ use crate::{Camera2D, Camera2DController, Camera2DSnapshot};
 use glam::Vec2;
 use horizon_core::Rect;
 use horizon_core::threading::SnapshotClock;
-use horizon_scene::{Component, ComponentId, Context, EntityId, Resources, World};
+use horizon_scene::{Component, ComponentId, Context, EntityId, Population, Resources, World};
 
 /// The camera the scene is currently drawn through, published by the active
 /// [`Camera2DControllerComponent`] as a world resource.
@@ -57,6 +57,12 @@ pub struct Camera2DControllerComponent {
     pub camera: Camera2D,
     /// Entity followed through its resolved world position (parents, `inherit_parent` included).
     pub target: Option<EntityId>,
+    /// The name of the entity to follow while [`target`](Self::target) is none that is there. It is looked for again when
+    /// entities came or went, and the camera begins at the first one it finds.
+    follow: String,
+    /// The entities among which it wasn't.
+    #[serde(skip)]
+    looked_in: Option<Population>,
     /// Only an active component publishes [`ActiveCamera2D`].
     pub active: bool,
     #[serde(skip)]
@@ -79,6 +85,8 @@ impl Camera2DControllerComponent {
             controller: Camera2DController::new(),
             camera,
             target: None,
+            follow: String::new(),
+            looked_in: None,
             active: true,
             provider: None,
             id: None,
@@ -92,6 +100,35 @@ impl Camera2DControllerComponent {
         Self {
             target: Some(target),
             ..Self::new(camera)
+        }
+    }
+
+    /// The name of the entity that it follows, empty for none.
+    pub fn follow(&self) -> &str {
+        &self.follow
+    }
+
+    /// Follows the first entity with this name, or none if it is empty.
+    pub fn set_follow(&mut self, name: &str) {
+        if self.follow != name {
+            // Going over to another one is a way to be seen, and the first one is where it begins.
+            let is_first = self.follow.is_empty() && self.target.is_none() && self.id.is_none();
+            self.snap_pending |= is_first && !name.is_empty();
+            name.clone_into(&mut self.follow);
+            (self.target, self.looked_in) = (None, None);
+        }
+    }
+
+    /// Finds the entity to follow by its name, if it has to be looked for.
+    fn look_for_target(world: &mut World, id: ComponentId) {
+        let population = world.population();
+        let Some(c) = world.component::<Self>(id) else { return };
+        if c.follow.is_empty() || c.looked_in == Some(population) || c.target.is_some_and(|target| world.contains(target)) {
+            return;
+        }
+        let target = world.find(&c.follow);
+        if let Some(c) = world.component_mut::<Self>(id) {
+            (c.target, c.looked_in) = (target, Some(population));
         }
     }
 
@@ -185,6 +222,7 @@ impl Camera2DControllerComponent {
     /// Resolves the target through the world and runs one step. Runs as a deferred command so the
     /// target's position is read live, after earlier components this turn moved it.
     fn drive(world: &mut World, id: ComponentId, dt: f32) {
+        Self::look_for_target(world, id);
         let Some(target) = world.component::<Self>(id).and_then(|c| c.target) else {
             return Self::finish(world, id, None, dt);
         };
@@ -284,6 +322,39 @@ pub fn snap_camera_to_target(world: &mut World, id: ComponentId) -> bool {
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
+
+    #[test]
+    fn it_follows_whoever_has_the_name() {
+        let mut world = World::new();
+        let mut camera = Camera2DControllerComponent::new(Camera2D::new(Vec2::new(320.0, 180.0)));
+        camera.set_follow("Hero");
+        camera.controller.damping = 8.0;
+        let rig = world.spawn("Camera");
+        world.add(rig, camera).unwrap();
+        world.initialize_all();
+        let place = |world: &World| world.get::<Camera2DControllerComponent>(rig).unwrap().camera.position;
+        world.update(0.1);
+        assert_eq!(place(&world), Vec2::ZERO, "there is nobody yet");
+        let hero = world.spawn("Hero");
+        world.set_world_position(hero, Vec2::new(100.0, 0.0));
+        world.update(0.1);
+        assert_eq!(place(&world), Vec2::new(100.0, 0.0), "it begins there");
+        world.set_world_position(hero, Vec2::new(200.0, 0.0));
+        world.update(0.1);
+        let on_the_way = place(&world);
+        assert!(on_the_way.x > 100.0 && on_the_way.x < 200.0, "{on_the_way}");
+        world.destroy(hero);
+        for _ in 0..3 {
+            world.update(0.1);
+        }
+        assert_eq!(place(&world), on_the_way, "it stays when its hero is gone");
+        let next = world.spawn("Hero");
+        world.set_world_position(next, Vec2::new(-50.0, 0.0));
+        for _ in 0..200 {
+            world.update(0.1);
+        }
+        assert!(place(&world).abs_diff_eq(Vec2::new(-50.0, 0.0), 0.5), "{}", place(&world));
+    }
 
     #[test]
     fn removing_an_older_controller_preserves_its_sibling_view() {

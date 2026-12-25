@@ -1486,6 +1486,13 @@ impl ScriptedLayout {
             host.handlers.truncate(lengths.3);
             host.scripted = None;
             host.closed = false;
+        } else if host.widgets.len() > lengths.0 || host.handlers.len() > lengths.3 {
+            // A script that makes its rows anew leaves those of the old ones behind, and a handler keeps its function
+            let ui = &*host.ui;
+            host.roots.retain(|id| ui.is_alive(*id));
+            host.layers.retain(|(id, _)| ui.is_alive(*id));
+            host.handlers.retain(|handler| ui.is_alive(handler.widget));
+            host.host_kinds.retain(|(id, _)| ui.is_alive(*id));
         }
         self.widgets = std::mem::take(&mut host.widgets);
         self.host_kinds = std::mem::take(&mut host.host_kinds);

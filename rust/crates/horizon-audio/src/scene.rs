@@ -1,9 +1,10 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use glam::Vec2;
-use horizon_scene::{Component, Context, EntityId, Resources, Transform2D};
+use horizon_scene::{Component, ComponentId, Context, EntityId, Resources, Transform2D, World};
 
-use crate::{AudioListener2D, AudioMixer, AudioSource2D, SoundHandle};
+use crate::{AudioListener2D, AudioMixer, AudioSource2D, Sound, SoundHandle};
 
 /// Shared 2D listener state stored in [`horizon_scene::Resources`].
 ///
@@ -16,6 +17,26 @@ pub struct ActiveAudioListener2D {
     pub owner: Option<EntityId>,
 }
 
+/// The sounds that the sources of a scene have loaded, by their files. A snapshot of a source only says which file it
+/// plays, and one that goes back to it has its sound from here.
+#[derive(Default)]
+struct Loaded(HashMap<String, Sound>);
+
+/// Reads the loaded sounds whose file `is_changed` again, for the sources that are made afterwards and for those that go
+/// back. Where `read` gives nothing the old one stays.
+pub fn renew_sounds(
+    resources: &mut Resources,
+    is_changed: impl Fn(&str) -> bool,
+    read: impl Fn(&str) -> Option<Sound>,
+) {
+    let Some(loaded) = resources.get_mut::<Loaded>() else { return };
+    for (path, clip) in loaded.0.iter_mut().filter(|(path, _)| is_changed(path)) {
+        if let Some(new) = read(path) {
+            *clip = new;
+        }
+    }
+}
+
 /// Scene component that updates a spatial 2D source from the entity's transform and the active
 /// listener position in [`Resources`].
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -26,6 +47,8 @@ pub struct SceneAudioSource2D {
     pub listener_position: Vec2,
     /// Optional content path used to load `source.clip` when `content` is enabled.
     pub sound_path: String,
+    /// Starts with its entity.
+    pub autoplay: bool,
     last_source_pos: Vec2,
     pending_play: bool,
     enabled: bool,
@@ -40,6 +63,7 @@ impl SceneAudioSource2D {
             mixer,
             listener_position: Vec2::ZERO,
             sound_path: String::new(),
+            autoplay: false,
             last_source_pos: Vec2::ZERO,
             pending_play: false,
             enabled: true,
@@ -205,10 +229,28 @@ impl SceneAudioSource2D {
     }
 
     #[cfg(feature = "content")]
-    fn ensure_clip_loaded(&mut self, resources: &Resources) {
-        if self.source.clip.is_some() || self.sound_path.is_empty() {
+    fn ensure_clip_loaded(&mut self, resources: &mut Resources) {
+        if self.sound_path.is_empty() {
             return;
         }
+        if self.source.clip.is_none() {
+            let loaded = resources.get::<Loaded>().and_then(|loaded| loaded.0.get(&self.sound_path));
+            if let Some(clip) = loaded {
+                self.source.clip = Some(clip.clone());
+                return;
+            }
+            self.load_clip(resources);
+        }
+        if let Some(clip) = &self.source.clip {
+            let loaded = resources.get_or_default::<Loaded>();
+            if !loaded.0.contains_key(&self.sound_path) {
+                loaded.0.insert(self.sound_path.clone(), clip.clone());
+            }
+        }
+    }
+
+    #[cfg(feature = "content")]
+    fn load_clip(&mut self, resources: &Resources) {
         if let (Some(cache), Some(store)) = (
             resources.get::<crate::SoundCache>(),
             resources.get::<Arc<horizon_content::ContentStore>>(),
@@ -232,6 +274,65 @@ impl SceneAudioSource2D {
     }
 }
 
+impl SceneAudioSource2D {
+    /// Gives the source on `entity` the sound of its file, which the host has loaded, and remembers it for a world that
+    /// goes back.
+    pub fn give_clip(world: &mut World, entity: EntityId, clip: Sound) {
+        let Some(source) = world.get_mut::<Self>(entity) else { return };
+        source.source.clip = Some(clip.clone());
+        let path = source.sound_path.clone();
+        if !path.is_empty() {
+            world.resources.get_or_default::<Loaded>().0.insert(path, clip);
+        }
+    }
+}
+
+/// What the sources of a world are playing, taken from them while the world is somewhere else for a moment. A restored
+/// source is a new one, and dropping the old one would stop its sound.
+#[must_use = "the sounds play on without their sources"]
+#[derive(Default)]
+pub struct HeldVoices2D(Vec<Held>);
+
+struct Held {
+    source: ComponentId,
+    mixer: Arc<AudioMixer>,
+    handle: SoundHandle,
+    clip: Option<Sound>,
+    pending_play: bool,
+}
+
+impl HeldVoices2D {
+    pub fn take(world: &mut World) -> Self {
+        let ids: Vec<_> = world.iter().flat_map(|(_, entity)| entity.component_ids()).collect();
+        let playing = |id: &ComponentId| {
+            let source = world.component::<SceneAudioSource2D>(*id);
+            source.is_some_and(|source| source.mixer.is_some() && !source.source.handle().is_none())
+        };
+        let ids: Vec<_> = ids.into_iter().filter(playing).collect();
+        let take = |id| {
+            let source = world.component_mut::<SceneAudioSource2D>(id)?;
+            let (clip, pending_play) = (source.source.clip.clone(), source.pending_play);
+            Some(Held { source: id, mixer: source.mixer.take()?, handle: source.source.take_handle(), clip, pending_play })
+        };
+        Self(ids.into_iter().filter_map(take).collect())
+    }
+
+    /// Lets the sources of the restored world play on what they had. A sound whose source is gone ends.
+    pub fn give_back(self, world: &mut World) {
+        for held in self.0 {
+            let Some(source) = world.component_mut::<SceneAudioSource2D>(held.source) else {
+                held.mixer.stop(held.handle, 0.0);
+                continue;
+            };
+            source.source.set_handle(held.handle);
+            source.source.clip = held.clip;
+            source.mixer = Some(held.mixer);
+            // A loop that played was to begin anew.
+            source.pending_play = held.pending_play;
+        }
+    }
+}
+
 impl Drop for SceneAudioSource2D {
     fn drop(&mut self) {
         self.pending_play = false;
@@ -251,6 +352,7 @@ impl Component for SceneAudioSource2D {
         }
     }
     fn initialize(&mut self, ctx: &mut Context<'_>) {
+        self.pending_play |= self.autoplay;
         self.last_source_pos = ctx.world_position();
         #[cfg(feature = "content")]
         self.ensure_clip_loaded(ctx.resources);
@@ -442,20 +544,72 @@ mod tests {
         world.clear();
         assert_eq!(mixer.playing(), 0);
     }
+
+    /// Going back and coming here again restores the world twice.
+    #[test]
+    fn held_voices_play_on_where_they_were() {
+        let mut codecs = horizon_scene::SnapshotCodecs::new();
+        register_snapshot_codecs(&mut codecs).unwrap();
+        let mut world = World::new();
+        let mixer = Arc::new(AudioMixer::new(48000));
+        world.resources.insert(mixer.clone());
+        codecs.host_resource::<Arc<AudioMixer>>();
+        let clip = crate::Sound::from_levels(&[0.5; 48000], 48000, "long").unwrap();
+        let add = |world: &mut World, looping: bool| {
+            let owner = world.spawn("sound");
+            let mut source = SceneAudioSource2D::new(AudioSource2D::new(Some(clip.clone())), None);
+            source.source.looping = looping;
+            source.autoplay = true;
+            world.add(owner, source).unwrap()
+        };
+        let all = [true, false].map(|looping| add(&mut world, looping));
+        world.initialize_all();
+        world.update(0.01);
+        mixer.render_frames(4800);
+        let handles = |world: &World| all.map(|id| world.component::<SceneAudioSource2D>(id).unwrap().source.handle());
+        let before = handles(&world);
+        let place = mixer.position(before[0]).unwrap();
+        assert!(place > 0.0 && mixer.playing() == 2);
+
+        let snapshot = world.snapshot(&codecs).unwrap();
+        let held = HeldVoices2D::take(&mut world);
+        world.restore(&snapshot, &codecs).unwrap();
+        held.give_back(&mut world);
+        world.update(0.01);
+        assert_eq!(handles(&world), before);
+        assert_eq!((mixer.playing(), mixer.position(before[0]).unwrap()), (2, place));
+
+        // One whose source is gone has nobody to stop it.
+        let held = HeldVoices2D::take(&mut world);
+        world.remove(all[1]);
+        held.give_back(&mut world);
+        assert_eq!(mixer.playing(), 1);
+    }
 }
 
 
-/// Registers scene audio state. The real-time output mixer and callback providers are
-/// external to deterministic simulation and must not be active during a checkpoint.
+/// Registers scene audio state. What sounds is outside of the simulation: a snapshot keeps the file of a source and not
+/// its samples, and whether a loop was playing, which then begins anew. Other sounds are not heard twice.
 pub fn register_snapshot_codecs(
     codecs: &mut horizon_scene::SnapshotCodecs,
 ) -> Result<(), horizon_scene::SnapshotError> {
     use horizon_scene::{decode_snapshot_state, encode_snapshot_state};
     codecs.component("horizon.audio-source-2d/1", |value: &SceneAudioSource2D| {
-        if value.mixer.is_some() || value.listener_provider.is_some() || !value.source.handle().is_none() {
-            return Err("audio source has an external mixer, voice, or listener provider".into());
+        if value.listener_provider.is_some() {
+            return Err("audio source has an external listener provider".into());
         }
-        encode_snapshot_state(value)
+        let clip = value.source.clip.as_ref().filter(|_| value.sound_path.is_empty());
+        encode_snapshot_state(&SceneAudioSource2D {
+            source: value.source.silent(clip.cloned()),
+            mixer: None,
+            listener_position: value.listener_position,
+            sound_path: value.sound_path.clone(),
+            autoplay: value.autoplay,
+            last_source_pos: value.last_source_pos,
+            pending_play: value.pending_play || value.source.looping && value.is_playing(),
+            enabled: value.enabled,
+            listener_provider: None,
+        })
     }, |bytes| {
         let value: SceneAudioSource2D = decode_snapshot_state(bytes)?;
         if !value.source.handle().is_none() {
@@ -463,6 +617,7 @@ pub fn register_snapshot_codecs(
         }
         Ok(value)
     })?;
+    codecs.host_resource::<Loaded>();
     codecs.component("horizon.audio-listener-2d/1", encode_snapshot_state::<SceneAudioListener2D>,
         decode_snapshot_state::<SceneAudioListener2D>)?;
     codecs.resource("horizon.active-audio-listener-2d/1", encode_snapshot_state::<ActiveAudioListener2D>,

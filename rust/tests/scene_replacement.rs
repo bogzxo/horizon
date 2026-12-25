@@ -105,7 +105,7 @@ fn bridge_reports_reload_results_and_survives_session_replacement() {
             panic!("missing reload reply")
         };
         assert_eq!(r.request_id, Some(id));
-        assert_eq!(r.path, path);
+        assert_eq!(r.paths, [path]);
         assert_eq!(
             (r.ok, r.reloaded_count),
             if id == 7 { (true, 3) } else { (false, 0) }

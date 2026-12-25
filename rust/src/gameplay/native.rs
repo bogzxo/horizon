@@ -322,6 +322,15 @@ impl NativeImage {
     }
 }
 
+/// Has the processor bring the memory at an address, without waiting for it.
+#[inline(always)]
+pub(super) fn fetch<T>(at: *const T) {
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    hidl_native::rt::fetch(at);
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    let _ = at;
+}
+
 /// Makes machine code for the scripts of `vm` on a thread of its own, also after every reload. They run
 /// on the VM until it is there, and nobody can tell from what they do.
 pub(super) fn compile_meanwhile(vm: &mut hidl_runtime::Vm) {

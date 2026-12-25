@@ -1161,11 +1161,11 @@ behaviour Mill() {
     assert_eq!(printed, "Task 'share' failed at scripts/Mill.hor:2: Division by zero: 10 / 0\n");
 }
 
-/// The limit is one frame at 60 Hz, for the dev profile. An optimized build is several times as fast and would pass
-/// however slow the host got, so there it is not judged.
+/// The time counts in optimized builds only. With debug assertions the host compares every view with the world in each
+/// tick, to find out when it overlooked a change, and that takes several times as long as the tick. So such a build has
+/// no limit here, and runs the same ticks for the sake of that comparison.
 #[test]
-#[cfg_attr(not(debug_assertions), ignore = "its limit is for the dev profile")]
-fn thousand_active_behaviours_tick_under_16ms() {
+fn thousand_active_behaviours_tick_under_4ms() {
     let script = ScriptSource::new(
         "scripts/Ticker.hor",
         r#"
@@ -1196,10 +1196,16 @@ behaviour Ticker(speed: f32 = 1.0) for prefabs.Unit {
         host.step(&mut world, DT, &TickInput::default()).unwrap();
     }
     assert_eq!(host.instance_count(), 1000);
+    if cfg!(debug_assertions) {
+        for _ in 0..20 {
+            host.step(&mut world, DT, &TickInput::default()).unwrap();
+        }
+        return;
+    }
 
     // Other programs can only make a run slower, so the quickest one is what the host itself takes. While none has
     // made it, the test waits for a quieter moment. A host that got slower never makes it.
-    const LIMIT: f64 = 16.0;
+    const LIMIT: f64 = 4.0;
     let ticks = 20;
     let mut runs: Vec<f64> = Vec::new();
     while runs.len() < 10 || (runs[0] >= LIMIT && runs.len() < 60) {
@@ -1216,7 +1222,7 @@ behaviour Ticker(speed: f32 = 1.0) for prefabs.Unit {
     println!("1,000 active HIDL behaviours: {:.2} ms/tick, the quickest of {} runs", runs[0], runs.len());
     assert!(
         runs[0] < LIMIT,
-        "1,000 behaviours took {:.2} ms/tick (expected < 16.0 ms/tick), all runs: {runs:.2?}",
+        "1,000 behaviours took {:.2} ms/tick (expected < {LIMIT} ms/tick), all runs: {runs:.2?}",
         runs[0]
     );
 }
@@ -1250,6 +1256,37 @@ behaviour Mover for prefabs.Unit {
     assert!((t.position.y - 42.0).abs() < 0.05, "pos={:?}", t.position);
     assert_eq!(t.scale, glam::Vec2::new(2.5, 1.5));
     assert_eq!(t.rotation, 15.0);
+}
+
+/// The most usual line of a game script. The rest of the place stays, and the entity moves.
+#[test]
+fn one_part_of_a_place_can_be_changed() {
+    let script = ScriptSource::new(
+        "scripts/Mover.hor",
+        r#"
+behaviour Mover for prefabs.Unit {
+    var speed: vec2 = vec2(60, 0);
+    on ready { me.at.y = 7; }
+    on fixed_tick(dt) {
+        this.speed.y += 60;
+        me.at.x += this.speed.x * dt;
+        me.at.y -= this.speed.y * dt;
+        me.scale.y *= 2;
+    }
+}
+"#,
+    );
+    let mut host = GameplayHost::new(vec![script], None, Vec::new()).unwrap();
+    let mut world = World::new();
+    let id = world.spawn("Unit");
+    world.add(id, horizon::gameplay::ScriptBinding::new("Mover", Vec::new())).unwrap();
+    world.initialize_all();
+    for _ in 0..3 {
+        host.step(&mut world, DT, &TickInput::default()).unwrap();
+    }
+    let t = world.transform(id).unwrap();
+    assert!((t.position - glam::Vec2::new(3.0, 1.0)).length() < 0.001, "{:?}", t.position);
+    assert_eq!(t.scale, glam::Vec2::new(1.0, 8.0));
 }
 
 #[test]

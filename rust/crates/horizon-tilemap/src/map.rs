@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::OnceLock};
 
 use glam::{Vec2, Vec3, Vec4};
 use roxmltree::Document;
@@ -415,39 +415,39 @@ impl TileMapLayer {
 
 #[derive(Clone, Debug)]
 #[derive(serde::Serialize, serde::Deserialize)]
-struct TileSetInfo {
-    first_gid: u32,
-    source_path: Option<String>,
-    name: String,
-    tile_width: f32,
-    tile_height: f32,
-    tile_count: u32,
-    columns: u32,
-    spacing: f32,
-    margin: f32,
-    image_path: Option<String>,
-    image_width: i32,
-    tile_offset: Vec2, // world units (Y up)
-    object_alignment: ObjectAlignment,
+pub(crate) struct TileSetInfo {
+    pub(crate) first_gid: u32,
+    pub(crate) source_path: Option<String>,
+    pub(crate) name: String,
+    pub(crate) tile_width: f32,
+    pub(crate) tile_height: f32,
+    pub(crate) tile_count: u32,
+    pub(crate) columns: u32,
+    pub(crate) spacing: f32,
+    pub(crate) margin: f32,
+    pub(crate) image_path: Option<String>,
+    pub(crate) image_width: i32,
+    pub(crate) tile_offset: Vec2, // world units (Y up)
+    pub(crate) object_alignment: ObjectAlignment,
     #[serde(serialize_with = "crate::properties::serialize_ordered")]
-    tiles: HashMap<u32, TileDef>,
+    pub(crate) tiles: HashMap<u32, TileDef>,
 }
 
 #[derive(Clone, Debug)]
 #[derive(serde::Serialize, serde::Deserialize)]
-struct TileDef {
-    class: String,
-    properties: TileMapProperties,
-    image_path: Option<String>,
-    image_width: i32,
-    image_height: i32,
-    x: f32,
-    y: f32,
-    width: f32,
-    height: f32,
-    animation: Vec<TileAnimationFrame>,
-    collision: Vec<TileCollisionRect>,
-    collision_shapes: Vec<TileCollisionShape>,
+pub(crate) struct TileDef {
+    pub(crate) class: String,
+    pub(crate) properties: TileMapProperties,
+    pub(crate) image_path: Option<String>,
+    pub(crate) image_width: i32,
+    pub(crate) image_height: i32,
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+    pub(crate) width: f32,
+    pub(crate) height: f32,
+    pub(crate) animation: Vec<TileAnimationFrame>,
+    pub(crate) collision: Vec<TileCollisionRect>,
+    pub(crate) collision_shapes: Vec<TileCollisionShape>,
 }
 
 #[derive(Clone, Debug)]
@@ -468,9 +468,23 @@ pub struct TileMap {
     pub properties: TileMapProperties,
     pub layers: Vec<TileMapLayer>,
     pub objects: Vec<crate::object::TileMapObject>,
-    tilesets: Vec<TileSetInfo>,
-    dependencies: Vec<String>,
-    directory: String,
+    pub(crate) tilesets: Vec<TileSetInfo>,
+    pub(crate) dependencies: Vec<String>,
+    pub(crate) directory: String,
+    /// Of a map that is from a `.tiles.hor`.
+    pub(crate) painted: Option<crate::painted::Painted>,
+    /// See [`TileMap::reach`].
+    #[serde(skip)]
+    pub(crate) reach: OnceLock<TileReach>,
+}
+
+/// How many cells beyond its own the largest tiles of a map take on each side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TileReach {
+    pub(crate) left: i32,
+    pub(crate) right: i32,
+    pub(crate) up: i32,
+    pub(crate) down: i32,
 }
 
 impl TileMap {
@@ -664,6 +678,8 @@ impl TileMap {
             tilesets,
             dependencies: Vec::new(),
             directory: directory.to_owned(),
+            painted: None,
+            reach: OnceLock::new(),
         };
 
         // measure
@@ -910,11 +926,31 @@ impl TileMap {
             let mut has_solid = false;
             let one_way = layer.is_one_way;
             let mut merged_boxes = Vec::new();
+            // Most cells hold nothing, or a tile that is a wall as a whole or none at all, which its number alone tells.
+            let mut known: HashMap<u32, Wall> = HashMap::new();
+            let mut last = (0, Wall::None);
 
             for row in 0..self.height {
                 for col in 0..self.width {
                     let x = col + self.left;
                     let y = row + self.top;
+                    if is_solid.is_none() {
+                        let Some((gid, _)) = layer.get_tile_gid(x, y) else { continue };
+                        if gid != last.0 {
+                            last = (gid, *known.entry(gid).or_insert_with(|| self.wall_of(gid, layer)));
+                        }
+                        match last.1 {
+                            Wall::None => continue,
+                            Wall::Whole => {
+                                if let Some(idx) = self.index_of(x, y) {
+                                    solid_grid[idx] = true;
+                                    has_solid = true;
+                                }
+                                continue;
+                            }
+                            Wall::Shapes => {}
+                        }
+                    }
                     let Some(cell) = layer.get_tile_resolved(self, x, y) else {
                         continue;
                     };
@@ -1002,6 +1038,20 @@ impl TileMap {
         out
     }
 
+    /// What a tile is for the walls of a layer, wherever it lies in it.
+    fn wall_of(&self, gid: u32, layer: &TileMapLayer) -> Wall {
+        let Some(tile) = self.tile_ref(gid) else { return Wall::None };
+        if !tile.collision_shapes.is_empty() || !tile.collision.is_empty() {
+            Wall::Shapes
+        } else if !layer.is_collidable && !tile.properties().get_bool("collidable", false) {
+            Wall::None
+        } else if layer.world_offset != Vec2::ZERO {
+            Wall::Shapes
+        } else {
+            Wall::Whole
+        }
+    }
+
     #[cfg(feature = "physics2d")]
     pub fn attach_static_colliders_to_physics2d(
         &self,
@@ -1084,6 +1134,30 @@ impl TileMap {
     /// loops that only look at it use [`tile_ref`](Self::tile_ref), which borrows the same.
     pub fn resolve_tile(&self, gid: u32) -> Option<TileMapTile> {
         self.tile_ref(gid).map(|tile| tile.to_owned())
+    }
+
+    /// How far tiles stand out of their cells. It is worked out once, as the tilesets of a map stay what they are.
+    pub(crate) fn reach(&self) -> TileReach {
+        *self.reach.get_or_init(|| {
+            let mut reach = TileReach::default();
+            for set in &self.tilesets {
+                // All tiles of one picture have the same size.
+                let first = set.image_path.is_some().then_some(0);
+                let ids = first.into_iter().chain(set.tiles.keys().copied().filter(|_| first.is_none()));
+                for tile in ids.filter_map(|id| self.tile_ref(set.first_gid + id)) {
+                    // One that is turned has its sides the other way round.
+                    let size = if self.is_painted() { Vec2::splat(tile.size.max_element()) } else { tile.size };
+                    let least = (tile.offset / self.tile_size).floor();
+                    let most = ((tile.offset + size) / self.tile_size).ceil() - 1.0;
+                    // What is not a number becomes 0.
+                    reach.left = reach.left.max((-least.x) as i32);
+                    reach.down = reach.down.max((-least.y) as i32);
+                    reach.right = reach.right.max(most.x as i32);
+                    reach.up = reach.up.max(most.y as i32);
+                }
+            }
+            reach
+        })
     }
 
     /// The tile of a GID borrowed from the tileset: no strings, properties or collision are
@@ -1180,6 +1254,16 @@ impl TileMap {
             .iter()
             .find(|o| o.name.eq_ignore_ascii_case(name))
     }
+}
+
+/// How a tile is part of the walls.
+#[derive(Clone, Copy)]
+enum Wall {
+    None,
+    /// The whole cell, which is joined with those beside it.
+    Whole,
+    /// Shapes of its own, or a cell that is moved, so its place counts.
+    Shapes,
 }
 
 #[derive(Debug)]

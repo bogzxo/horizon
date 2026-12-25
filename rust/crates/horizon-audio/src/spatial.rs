@@ -108,12 +108,31 @@ impl AudioSource2D {
         }
     }
 
+    /// The same source with this sound, not playing.
+    #[cfg(feature = "scene")]
+    pub(crate) fn silent(&self, clip: Option<Sound>) -> Self {
+        let handle = SoundHandle::NONE;
+        let Self { bus, volume, pitch, looping, spatialize, min_distance, max_distance, pan_spread, rolloff, fade_in, .. } = *self;
+        Self { clip, bus, volume, pitch, looping, spatialize, min_distance, max_distance, pan_spread, rolloff, fade_in, handle }
+    }
+
     pub fn is_playing(&self, mixer: &AudioMixer) -> bool {
         !self.handle.is_none() && mixer.is_playing(self.handle)
     }
 
     pub fn handle(&self) -> SoundHandle {
         self.handle
+    }
+
+    /// Hands over what is playing. The source knows nothing of it any more.
+    #[cfg(feature = "scene")]
+    pub(crate) fn take_handle(&mut self) -> SoundHandle {
+        std::mem::replace(&mut self.handle, SoundHandle::NONE)
+    }
+
+    #[cfg(feature = "scene")]
+    pub(crate) fn set_handle(&mut self, handle: SoundHandle) {
+        self.handle = handle;
     }
 
     pub fn compute_spatial(&self, source_pos: Vec2, listener_pos: Vec2) -> (f32, f32) {

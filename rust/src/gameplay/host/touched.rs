@@ -184,7 +184,8 @@ impl GameplayHost {
                 slots.extend(entity.children().iter().map(|child| child.index()));
             }
         }
-        ids.sort_unstable();
+        // One place in the world has one entity, so this is the order of the ids and quicker to compare.
+        ids.sort_unstable_by_key(|id| id.index());
         ids.dedup();
         restless.retain(|id| world.contains(*id));
     }

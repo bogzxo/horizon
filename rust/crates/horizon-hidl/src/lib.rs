@@ -108,6 +108,7 @@ mod library;
 mod parser;
 mod preprocess;
 mod release;
+mod rings;
 mod source_map;
 mod stack;
 mod suggest;
@@ -246,8 +247,13 @@ pub struct FunctionValue {
     pub defaults: Vec<Option<Expr>>,
     /// What [`Runtime::call`] finds the function by. `None` for a function of the library and for one that came
     /// out of [`run_with_host`], which is over by the time anyone has it.
-    pub handle: Option<u64>,
+    pub handle: Option<FunctionHandle>,
 }
+
+/// Which function of which [`Runtime`] a [`FunctionValue`] is. The runtime keeps the function for as long as a copy
+/// of its handle is around.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FunctionHandle(pub(crate) std::sync::Arc<u64>);
 
 /// What went wrong, and where in the source (`line` is 0 when that isn't known).
 #[derive(Debug, Clone, PartialEq)]
@@ -633,7 +639,7 @@ impl Runtime {
         let Value::Function(f) = function else {
             return Err(Error::new("That isn't a function.", 0, 0));
         };
-        let Some(closure) = f.handle.and_then(|handle| self.core.closure_for(handle)) else {
+        let Some(closure) = f.handle.as_ref().and_then(|handle| self.core.closure_for(handle)) else {
             return Err(Error::new(
                 format!(
                     "'{}' can't be called, it didn't come out of this runtime.",

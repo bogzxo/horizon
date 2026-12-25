@@ -75,6 +75,11 @@ fn color(value: &Doc, ty: Option<&str>) -> Result<Vm, Trap> {
     })
 }
 
+/// The color that a script writes as `0xrrggbb`.
+pub(crate) fn color_of(hex: i64) -> horizon_core::Color {
+    props::read_color(&Doc::Number(hex as f64)).unwrap_or(horizon_core::Color::WHITE)
+}
+
 /// Whether a field of type `ty` can be this value, as far as units go: `90deg` for an angle, and no `90`.
 pub(crate) fn has_unit_of(value: &Doc, ty: Option<&str>) -> Result<(), String> {
     use Unit::*;

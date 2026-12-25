@@ -529,6 +529,8 @@ pub struct SceneCommands {
     /// `cursor` (see `route_caption`).
     pub(crate) edge_cursor: Option<winit::window::CursorIcon>,
     pub(crate) grab: Option<bool>,
+    /// How strongly and for how many seconds a gamepad is to shake.
+    pub(crate) rumble: Option<(f32, f32)>,
     /// Whether the window has the mouse locked, as far as the platform said.
     pub(crate) has_pointer: bool,
     tick_rate: Option<u32>,
@@ -863,6 +865,10 @@ impl SceneCommands {
     }
     pub fn grab_pointer(&mut self, yes: bool) {
         self.grab = Some(yes)
+    }
+    /// Shakes the gamepad that was used last, from 0 for not at all to 1, for so many seconds. The next call takes over.
+    pub fn rumble(&mut self, strength: f32, seconds: f32) {
+        self.rumble = Some((strength, seconds));
     }
     /// Whether the window has the mouse locked now. Asking for it with [`grab_pointer`](Self::grab_pointer) is not
     /// always enough. A browser gives it only after a click, and takes it back when Escape is pressed.
@@ -2029,6 +2035,12 @@ impl GameEngine {
         if let Some(pad) = &mut self.keyboard_pad {
             pad.update(&mut self.input);
         }
+        if let Some((strength, seconds)) = self.scenes.commands.rumble.take()
+            && let Some(id) = self.input.gamepads.last_used().map(|pad| pad.id)
+            && let Some(pad) = self.input.gamepads.by_id_mut(id)
+        {
+            pad.vibrate(strength, strength, seconds);
+        }
     }
     /// Runs what finished on other threads, and work that has no thread to run on.
     fn pump_work(&mut self, dt: f32) {
@@ -2471,8 +2483,21 @@ impl GameEngine {
     #[cfg(feature = "assets")]
     pub fn file_changed(&mut self, path: &str) {
         if let Some(assets) = self.resources.get::<crate::assets2d::Assets2D>() {
+            assets.written(path);
             assets.reload(path);
         }
+        #[cfg(feature = "audio")]
+        if let Some(assets) = self.resources.get::<crate::assets2d::Assets2D>() {
+            let changed = assets.store().resolve_path(path);
+            for layer in self.scenes.layers.iter_mut().chain(self.scenes.persistent.values_mut()) {
+                let resources = &mut layer.world.resources;
+                let scope = resources.get::<crate::assets2d::SceneAssets>().cloned();
+                let read = |path: &str| scope.as_ref()?.sound(path).ok();
+                horizon_audio::renew_sounds(resources, |known| assets.store().resolve_path(known) == changed, read);
+            }
+        }
+        // What is wrong with a map stands in its component.
+        _ = self.show_edited_maps();
         #[cfg(feature = "nanite")]
         {
             let file = crate::assets3d::AssetPath::new(path);
@@ -2485,6 +2510,40 @@ impl GameEngine {
             }
         }
         self.scenes.commands.request_frame();
+    }
+
+    /// Somebody paints a map while the game runs. The text stands for the file at `path` until
+    /// [`file_changed`](Self::file_changed) is called for it. Also a game that is paused shows it at once. What is wrong
+    /// with the text, if anything, and then the map stays as it was.
+    #[cfg(feature = "assets")]
+    pub fn map_edited(&mut self, path: &str, text: &str) -> Result<(), String> {
+        if let Some(assets) = self.resources.get::<crate::assets2d::Assets2D>() {
+            assets.edited(path, text);
+        }
+        self.scenes.commands.request_frame();
+        self.show_edited_maps()
+    }
+
+    #[cfg(feature = "assets")]
+    fn show_edited_maps(&mut self) -> Result<(), String> {
+        use crate::components2d::TileMapComponent;
+        let mut done = Ok(());
+        for layer in self.scenes.layers.iter_mut().chain(self.scenes.persistent.values_mut()) {
+            let maps: Vec<_> = layer.world.query::<TileMapComponent>().map(|(entity, _)| entity).collect();
+            let mut is_new = false;
+            for entity in maps {
+                if let Some(map) = layer.world.get_mut::<TileMapComponent>(entity) {
+                    let caught_up = map.catch_up();
+                    is_new |= matches!(caught_up, Ok(true));
+                    done = done.and(caught_up.map(drop));
+                }
+            }
+            if is_new {
+                // A tick that the history has already would show the map as it was.
+                layer.world.resources.insert(crate::scene2d::EditedByHand);
+            }
+        }
+        done
     }
 
     /// Whether a model in one of the scenes is still being read or cooked, as far as the last frame has asked for it.

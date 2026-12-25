@@ -11,6 +11,7 @@ pub enum AssetKind {
     Aseprite,
     Scene,
     Prefab,
+    Sound,
 }
 
 impl fmt::Display for AssetKind {
@@ -22,6 +23,7 @@ impl fmt::Display for AssetKind {
             Self::Aseprite => "Aseprite file",
             Self::Scene => "scene",
             Self::Prefab => "prefab",
+            Self::Sound => "sound",
         })
     }
 }

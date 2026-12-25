@@ -1789,6 +1789,7 @@ dependencies = [
  "hidl-runtime",
  "hidl-syntax",
  "memmap2",
+ "wasmtime-internal-jit-icache-coherence",
 ]
 
 [[package]]
@@ -1797,6 +1798,7 @@ version = "0.1.0"
 dependencies = [
  "cranelift-entity",
  "hidl-syntax",
+ "rayon",
  "smallvec",
 ]
 
@@ -2253,6 +2255,7 @@ dependencies = [
  "base64 0.22.1",
  "flate2",
  "glam 0.34.3",
+ "hidl-syntax",
  "horizon-content",
  "horizon-core",
  "horizon-graphics",

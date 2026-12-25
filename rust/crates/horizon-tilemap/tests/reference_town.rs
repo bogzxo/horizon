@@ -328,6 +328,27 @@ fn solid_tiles_next_to_each_other_are_one_box_and_a_tile_can_be_solid_in_part() 
     assert!(has(272.0, 48.0, 16.0, 16.0));
 }
 
+/// Without a question each kind of tile is looked at once, and with one each cell.
+#[test]
+fn the_walls_are_the_same_when_every_cell_is_looked_at() {
+    let mut map = town();
+    for moved in [false, true] {
+        if moved {
+            map.layers.iter_mut().for_each(|layer| layer.world_offset = Vec2::new(3.0, -5.0));
+        }
+        let quick = map.build_colliders_detailed(None);
+        let each = map.build_colliders_detailed(Some(&|cell, layer| {
+            let tile = &cell.tile;
+            layer.is_collidable
+                || tile.properties.get_bool("collidable", false)
+                || !tile.collision.is_empty()
+                || !tile.collision_shapes.is_empty()
+        }));
+        assert!(!quick.is_empty());
+        assert_eq!(format!("{quick:?}"), format!("{each:?}"));
+    }
+}
+
 #[test]
 fn whoever_asks_decides_what_is_solid_instead() {
     let map = town();

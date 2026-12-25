@@ -6,7 +6,7 @@
 
 use std::{cell::RefCell, collections::HashMap, rc::Rc, sync::Arc};
 
-use crate::{Error, FunctionValue, Value, ast::FnDef};
+use crate::{Error, FunctionHandle, FunctionValue, Value, ast::FnDef};
 
 pub(crate) type Res<T> = Result<T, Error>;
 
@@ -332,6 +332,43 @@ pub(crate) fn new_scope(parent: Option<&Env>) -> Env {
     })
 }
 
+/// Empties a scope that has run when nothing but functions in it holds on to it. A function made in a scope holds the
+/// scope, and the scope holds the function, so neither would ever go by itself. Says whether something else holds it.
+pub(crate) fn let_go(scope: &Env) -> bool {
+    let holders = Rc::strong_count(scope) - 1;
+    if holders == 0 {
+        return false;
+    }
+    let own: usize = scope.vars.borrow().iter().map(|(_, slot)| holds(&slot.value, scope, 0)).sum();
+    if own != holders {
+        return true;
+    }
+    empty(scope);
+    false
+}
+
+/// Drops what a scope holds.
+pub(crate) fn empty(scope: &Env) {
+    // Taken out first, dropping them looks at the scope again
+    let gone = scope.vars.borrow_mut().take_values();
+    drop(gone);
+}
+
+/// How many times a value that nobody else has holds on to `scope`.
+fn holds(v: &V, scope: &Env, depth: usize) -> usize {
+    const DEEP: usize = 16;
+    match v {
+        V::Func(closure) if Rc::strong_count(closure) == 1 => usize::from(Rc::ptr_eq(&closure.env, scope)),
+        V::List(items) if depth < DEEP && Rc::strong_count(items) == 1 => {
+            items.borrow().iter().map(|item| holds(item, scope, depth + 1)).sum()
+        }
+        V::Obj(map) if depth < DEEP && Rc::strong_count(map) == 1 => {
+            map.borrow().iter().map(|(_, item)| holds(item, scope, depth + 1)).sum()
+        }
+        _ => 0,
+    }
+}
+
 pub(crate) fn lookup(env: &Env, name: &str) -> Option<V> {
     let mut scope = Some(env);
     while let Some(s) = scope {
@@ -586,14 +623,14 @@ const MAX_EXPORT_DEPTH: usize = 64;
 
 /// A value for the host. A function becomes a [`FunctionValue`] carrying its source and, when a registry is given,
 /// a handle the runtime can call it by later.
-pub(crate) fn to_public(v: &V, registry: Option<&mut dyn FnMut(&Rc<Closure>) -> u64>) -> Value {
+pub(crate) fn to_public(v: &V, registry: Option<&mut dyn FnMut(&Rc<Closure>) -> FunctionHandle>) -> Value {
     let mut registry = registry;
     export(v, &mut registry, 0)
 }
 
 fn export(
     v: &V,
-    registry: &mut Option<&mut dyn FnMut(&Rc<Closure>) -> u64>,
+    registry: &mut Option<&mut dyn FnMut(&Rc<Closure>) -> FunctionHandle>,
     depth: usize,
 ) -> Value {
     if depth > MAX_EXPORT_DEPTH {

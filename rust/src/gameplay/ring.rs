@@ -10,14 +10,22 @@ use std::time::Duration;
 use glam::Vec2;
 use web_time::Instant;
 use hidl_runtime::vm::{Checkpoint, LineCount};
+use horizon_hidl::Value;
 use horizon_scene::{EntityId, Transform3D, World, WorldSnapshot};
 
-use crate::components2d::Hit2DEvent;
+use crate::{components2d::Hit2DEvent, scene2d::EditedByHand};
 
+use super::binding::ScriptBinding;
 use super::host::{GameplayError, GameplayHost, ScriptFault, ScriptSource, State, TickInput, ReloadReport};
 
 /// How long lines are counted after the last [`GameplayHost::heatmap`].
 pub const WATCH: Duration = Duration::from_secs(5);
+
+/// The fields that an editor has given other values and the scripts haven't taken yet, by instance.
+pub(super) fn given_to(world: &World) -> Vec<(u32, Vec<(String, Value)>)> {
+    let bindings = world.query::<ScriptBinding>().filter(|(_, binding)| !binding.given.borrow().is_empty());
+    bindings.map(|(_, binding)| (binding.instance.get(), binding.given.borrow().clone())).collect()
+}
 
 pub(crate) struct RingEntry {
     pub tick: u64,
@@ -28,6 +36,8 @@ pub(crate) struct RingEntry {
     pub input: TickInput,
     /// Hits of the last step of the world that the scripts hear of in the next tick, by instance.
     pub(crate) hits: Vec<(u32, Vec<Hit2DEvent>)>,
+    /// Fields that an editor has given other values, which the scripts take in the next tick, by instance.
+    pub(crate) given: Vec<(u32, Vec<(String, Value)>)>,
     pub lines: Vec<LineCount>,
     /// Where every entity with a pose was, in world space, for trails. The last is of one in 3D.
     pub poses: Vec<(EntityId, Vec2, f32, Option<Transform3D>)>,
@@ -153,6 +163,9 @@ impl GameplayHost {
 
     /// Steps exactly one tick forward: into recorded history when the world is rewound, else
     /// by running `input` for real.
+    ///
+    /// Once an editor has changed something the history is that of another game. The tick runs anew then, with the input
+    /// it had, and what came after it is gone.
     pub fn step_forward(
         &mut self,
         world: &mut World,
@@ -161,14 +174,15 @@ impl GameplayHost {
     ) -> Result<(), GameplayError> {
         self.between_ticks()?;
         let next = self.tick() + 1;
-        if self.ring().get(next).is_some() {
+        let known = self.ring().get(next).map(|entry| entry.input.clone());
+        if known.is_some() && !world.resources.contains::<EditedByHand>() {
             return self.rewind_to_tick(world, next);
         }
-        self.step(world, dt, input)
+        self.step(world, dt, known.as_ref().unwrap_or(input))
             .map_err(|fault| GameplayError::Script(fault.to_string()))
     }
 
-    /// Puts the world and the scripts exactly as they were at the end of `tick`.
+    /// Puts the world and the scripts exactly as they were at the end of `tick`, without what an editor has changed since.
     pub fn rewind_to_tick(&mut self, world: &mut World, tick: u64) -> Result<(), GameplayError> {
         let Some(entry) = self.ring().get(tick) else {
             return Err(GameplayError::Snapshot(format!(
@@ -184,10 +198,31 @@ impl GameplayHost {
             state: entry.state.clone(),
             input: entry.input.clone(),
             hits: entry.hits.clone(),
+            given: entry.given.clone(),
             lines: entry.lines.clone(),
             poses: Vec::new(),
         };
+        world.resources.remove::<EditedByHand>();
         self.restore_entry(world, &entry)
+    }
+
+    /// Goes back to the end of `tick`, with what an editor has given the scripts since. A tick that failed begins there once
+    /// more, and whoever put a value right that made it fail wants it with that.
+    pub(super) fn rewind_with_edits(&mut self, world: &mut World, tick: u64) -> Result<(), GameplayError> {
+        let given = given_to(world);
+        self.rewind_to_tick(world, tick)?;
+        for (instance, fields) in &given {
+            let ids = || world.iter().flat_map(|(_, entity)| entity.component_ids());
+            let is_it = |id| world.component::<ScriptBinding>(id).is_some_and(|binding| binding.instance.get() == *instance);
+            let id = ids().find(|&id| is_it(id));
+            if let Some(binding) = id.and_then(|id| world.component_mut::<ScriptBinding>(id)) {
+                binding.give(fields);
+            }
+        }
+        if !given.is_empty() {
+            world.resources.insert(EditedByHand);
+        }
+        Ok(())
     }
 
     /// Steps back `ticks` ticks.
@@ -255,8 +290,9 @@ impl GameplayHost {
             )));
         }
         let input = self.last_input().clone();
-        self.rewind_to_tick(world, target)?;
+        self.rewind_with_edits(world, target)?;
         self.clear_fault();
+        self.forget_saved(fixes);
         let report = self.reload_scripts(world, fixes)?;
         self.paused = false;
         self.step(world, dt, &input)
