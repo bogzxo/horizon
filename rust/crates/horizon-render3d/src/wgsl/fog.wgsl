@@ -172,8 +172,10 @@ fn vs_fog(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
 /// How much of what is behind it the thickest curtain of rain hides, and metres to the nearest of the three veils that it is made of.
 const CURTAIN = 0.5;
 const CURTAIN_NEAR = 55.0;
-/// Metres that the wind carries the rain for each metre that it falls.
-const CURTAIN_LEAN = 0.35;
+/// Metres a second in which drops fall, as `RAIN` of the engine has it.
+const CURTAIN_FALLS = 11.0;
+/// How far up the sky they are seen, as a sine, and where the last of them is gone. Higher up they would hang before the clouds.
+const CURTAIN_TOP = vec2<f32>(0.12, 0.4);
 /// The gusts at a place on the ground, from 0 to 1, as grass has them.
 fn curtain_gust(place: vec2<f32>) -> f32 {
     let at = place * view.wind.about.x / 64.0;
@@ -195,17 +197,19 @@ fn curtains(way: vec3<f32>, far: f32) -> f32 {
     if rain <= 0.0 || far < CURTAIN_NEAR { return 0.0; }
     let gone = view.clouds.gone / max(view.clouds.per_metre, 1.0e-6);
     let around = atan2(way.x, way.z);
-    // Above the camera all threads would meet in one point.
-    let level = 1.0 - smoothstep(0.4, 0.8, abs(way.y));
+    let level = 1.0 - smoothstep(CURTAIN_TOP.x, CURTAIN_TOP.y, abs(way.y));
+    if level <= 0.0 { return 0.0; }
+    // They lean as the drops do in the wind that there is on average. With each gust all of a curtain would swing round.
+    let lean = view.wind.about.z / CURTAIN_FALLS;
     // How far a thread is carried across the view for each metre that it falls.
-    let across = dot(view.clouds.from_wind, vec2<f32>(cos(around), -sin(around))) * CURTAIN_LEAN;
+    let across = dot(view.clouds.from_wind, vec2<f32>(cos(around), -sin(around))) * lean;
     var left = 1.0;
     var there = CURTAIN_NEAR;
     for (var i = 0u; i < 3u; i++) {
         let seen = smoothstep(there, there * 1.35, far);
         if seen <= 0.0 { break; }
         let p = way * there + view.camera_pos;
-        let place = p.xz - view.clouds.from_wind * (p.y * CURTAIN_LEAN);
+        let place = p.xz - view.clouds.from_wind * (p.y * lean);
         let wide = cloud_noise((place - gone * 0.6) / (there * 0.35), 4u).x;
         let gust = curtain_gust(place);
         // As many threads around the camera as this layer of the pattern has cells, so that it closes without a seam.
