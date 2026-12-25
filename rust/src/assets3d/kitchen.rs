@@ -73,6 +73,8 @@ pub(super) struct Kitchen {
     damaged: Mutex<HashSet<PathBuf>>,
     /// Those that were made again, or couldn't be. Held while one is.
     mended: Mutex<HashSet<PathBuf>>,
+    /// The warnings that are in the log already, with their file. Every part of a model has those of the whole file.
+    told: Mutex<HashSet<String>>,
     /// See [`bringing`](Self::bringing).
     bring: Option<Box<Bring>>,
     digests: Digests,
@@ -219,6 +221,7 @@ impl Kitchen {
             root,
             counts: Counts::default(),
             cleaning: Mutex::new(()),
+            told: Mutex::default(),
             damaged: Mutex::default(),
             mended: Mutex::default(),
             bring: None,
@@ -375,7 +378,10 @@ impl Kitchen {
                 let cooked = self.model(path, options, live, jobs, &mender)?;
                 // A model that lacks a clip or a picture looks whole at first, so the log says what is missing.
                 for warning in cooked.warnings.iter() {
-                    crate::core::log_warning!("{}: {warning}", path.as_str());
+                    let line = format!("{}: {warning}", path.file());
+                    if locked(&self.told).insert(line.clone()) {
+                        crate::core::log_warning!("{line}");
+                    }
                 }
                 Ok(cooked)
             }
