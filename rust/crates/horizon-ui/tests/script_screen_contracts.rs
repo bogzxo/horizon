@@ -150,9 +150,9 @@ fn shipped_title_starts_at_leading_edge_without_explicit_stack_options() {
     use horizon_input::InputState;
     use horizon_ui::menus::MenuBar;
     let mut ui = Ui::new();
-    let source = include_str!("../../../../samples/HelloDesktopApp/Assets/layout.hor");
+    let source = include_str!("../../../../samples/HelloDesktopApp/Assets/notes.layout.hor");
     let layout =
-        ScriptedLayout::load(&mut ui, source, "layout.hor", LayoutOptions::default()).unwrap();
+        ScriptedLayout::load(&mut ui, source, "notes.layout.hor", LayoutOptions::default()).unwrap();
     let menu = layout.get("menu").unwrap();
     let bar = ui.get_mut::<MenuBar>(menu).unwrap();
     let file = bar.add_menu_title("File");
@@ -173,17 +173,18 @@ fn shipped_title_starts_at_leading_edge_without_explicit_stack_options() {
 }
 
 #[test]
-fn authored_intro_and_resize_mutation_use_actual_gallery_panel() {
+fn what_a_script_does_with_a_new_size_is_seen_while_the_panel_comes_in() {
     use horizon_core::Rect;
     use horizon_input::InputState;
     use horizon_ui::visual::Intro;
     let mut ui = Ui::new();
-    let asset = include_str!("../../../../Horizon.Testing/Assets/examples/ui/gallery.hor");
-    let source = format!(
-        "{asset}\nfunc on_resize(layout,w,h) {{ title.text = \"resized\"; panel.intro_time = w; }}"
-    );
-    let mut layout =
-        ScriptedLayout::load(&mut ui, &source, "gallery.hor", LayoutOptions::default()).unwrap();
+    let source = r#"
+compositor.design({ size: vec(1600, 900), fit: "contain" });
+let panel = compositor.stack({ padding: 24, spacing: 14, intro: "pop", intro_time: 0.3 });
+let title = compositor.label({ parent: panel, text: "Bits and pieces", text_scale: 0.4 });
+func on_resize(layout, w, h) { title.text = "resized"; panel.intro_time = w; }
+"#;
+    let mut layout = ScriptedLayout::load(&mut ui, source, "panel", LayoutOptions::default()).unwrap();
     let panel = layout.get("panel").unwrap();
     assert_eq!(ui.visual(panel).unwrap().intro, Intro::Pop);
     assert_eq!(ui.visual(panel).unwrap().intro_time, 0.3);

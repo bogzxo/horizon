@@ -1,0 +1,74 @@
+// The performance overlay at its smallest (PerformanceDetail.Compact), the pill. Open it in Hex.
+//
+// A dot that says how the frames are doing, how many there are a second, what one costs the CPU and the GPU, the
+// last few seconds of them as a little graph and the key that gets the rest. The engine finds the parts by their
+// names (UI/Diagnostics/PerformanceFace.cs), see performance_card.layout.hor for what that means for whoever edits this.
+// Every number has a size as wide as the widest it gets, or the pill would breathe in and out with them.
+layout
+stack pill {
+    padding: (13, 0, 7, 0),
+    spacing: 9,
+    direction: horizontal,
+    size: (0, 30),
+    color: 0x0d0f15f5,
+    radius: 15,
+    outline: 0xffffff17,
+    panel dot { size: (8, 8), radius: 4, color: 0x9ea8bf },
+    label starting { text: "starting up", text_scale: 0.125, color: 0xccd4e6, visible: false },
+    stack numbers {
+        spacing: 10,
+        direction: horizontal,
+        readout fps {
+            size: (64, 30),
+            align: right,
+            text: "0",
+            unit: "fps",
+            text_scale: 0.1625,
+            unit_scale: 0.125,
+            color: 0xf5f7ff,
+            unit_color: 0x9ea8bf,
+        },
+        divider cpu_rule { direction: vertical, size: (1, 14), color: 0xffffff13 },
+        label cpu_name { text: "cpu", text_scale: 0.125, color: 0x9ea8bf },
+        readout cpu_ms {
+            size: (48, 30),
+            align: right,
+            text: "0.0",
+            unit: "ms",
+            text_scale: 0.125,
+            color: 0xf5f7ff,
+            unit_color: 0x9ea8bf,
+        },
+        stack gpu {
+            spacing: 10,
+            direction: horizontal,
+            divider gpu_rule { direction: vertical, size: (1, 14), color: 0xffffff13 },
+            label gpu_name { text: "gpu", text_scale: 0.125, color: 0x9ea8bf },
+            readout gpu_ms {
+                size: (48, 30),
+                align: right,
+                text: "0.0",
+                unit: "ms",
+                text_scale: 0.125,
+                color: 0xf5f7ff,
+                unit_color: 0x9ea8bf,
+            },
+        },
+        divider spark_rule { direction: vertical, size: (1, 14), color: 0xffffff13 },
+        graph spark {
+            size: (72, 14),
+            bars: 120,
+            boxed: false,
+            bar_width: 2,
+            peaks_only,
+            color: 0x619eff,
+        },
+    },
+    panel cap {
+        padding: (6, 2, 6, 2),
+        color: 0xffffff17,
+        radius: 5,
+        outline: 0xffffff21,
+        label cap_key { text: "F3", text_scale: 0.125, color: 0xffdb4c },
+    },
+}

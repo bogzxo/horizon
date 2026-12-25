@@ -24,7 +24,7 @@ use glam::Affine2;
 use horizon::prelude::*;
 use horizon_graphics::{Filter, Mesh2D, Vertex2D};
 use horizon_ui::compositor::{ModuleId, UiCompositor};
-use horizon_ui::layout_script::{LayoutOptions, ScriptedLayout};
+use horizon_ui::layout_script::{LayoutDocument, LayoutView};
 use horizon_ui::prelude::*;
 
 use crate::{Control, GalleryScene, Rng};
@@ -2249,8 +2249,7 @@ impl GalleryScene for CameraExample {
 // ui
 // ------------------------------------------------------------------------------------------------------------------
 
-const SCRIPTED_PANEL: &str =
-    include_str!("../../../Horizon.Testing/Assets/examples/ui/scripted_panel.hor");
+const PANEL: &str = include_str!("../../../Horizon.Testing/Assets/examples/ui/panel.layout.hor");
 
 fn corner(anchor: Origin, offset: Vec2) -> Style {
     Style {
@@ -2262,14 +2261,14 @@ fn corner(anchor: Origin, offset: Vec2) -> Style {
     }
 }
 
-/// `UIBasicsExample`: a HUD pinned to the corners of the window, a panel the layout script `scripted_panel.hor`
-/// makes and the same kind of panel made in code. Press, drag, and Space scales the scripted panel.
+/// `UIBasicsExample`: a HUD pinned to the corners of the window, a panel out of the layout file
+/// `panel.layout.hor` and the same kind of panel made in code. Press, drag, and Space scales the one out of the file.
 pub struct UiBasics {
     compositor: UiCompositor,
-    scripted: ModuleId,
+    written: ModuleId,
     native: ModuleId,
     hud: ModuleId,
-    layout: ScriptedLayout,
+    layout: LayoutView,
     health: WidgetId,
     stamina: WidgetId,
     status: WidgetId,
@@ -2300,17 +2299,13 @@ impl UiBasics {
         ui.set_style(status, corner(Origin::Bottom, Vec2::new(0.0, -84.0)));
         set_module_ui(&mut compositor, hud, ui);
 
-        // The panel as a script, out of its file
-        let scripted = compositor.create_named("scripted");
+        // The panel out of its file
+        let written = compositor.create_named("written");
         let mut ui = Ui::new();
-        let layout = ScriptedLayout::load(
-            &mut ui,
-            SCRIPTED_PANEL,
-            "scripted_panel.hor",
-            LayoutOptions::default(),
-        )?;
-        set_module_ui(&mut compositor, scripted, ui);
-        if let Some(module) = compositor.module_mut(scripted) {
+        let tree = LayoutDocument::parse(PANEL)?.preview(&|_| Err("nothing is included".into()))?;
+        let layout = LayoutView::build(&mut ui, tree, None)?;
+        set_module_ui(&mut compositor, written, ui);
+        if let Some(module) = compositor.module_mut(written) {
             module.position = Vec2::new(-300.0, 0.0);
         }
 
@@ -2350,7 +2345,7 @@ impl UiBasics {
 
         Ok(Self {
             compositor,
-            scripted,
+            written,
             native,
             hud,
             layout,
@@ -2361,6 +2356,26 @@ impl UiBasics {
             heal,
             show_hud,
         })
+    }
+
+    /// What the names behind `on_` in the layout do.
+    fn hear(&mut self, widget: WidgetId, action: &Action) {
+        let Some(module) = self.compositor.module_mut(self.written) else { return };
+        let part = |name| self.layout.get(name);
+        for said in self.layout.said(&module.ui, widget, action) {
+            let Some(bar) = part("charge").and_then(|id| module.ui.get_mut::<ProgressBar>(id)) else { return };
+            match (said.name.as_str(), said.value) {
+                ("less", _) => bar.value = (bar.value - 0.1).max(bar.min),
+                ("more", _) => bar.value = (bar.value + 0.1).min(bar.max),
+                ("level", Some(value)) => bar.value = value.as_f64().unwrap_or_default() as f32,
+                ("numbers", Some(value)) => bar.show_text = value.as_bool().unwrap_or_default(),
+                _ => {}
+            }
+            let charge = bar.value;
+            if let Some(level) = part("level").and_then(|id| module.ui.get_mut::<Slider>(id)) {
+                level.value = charge;
+            }
+        }
     }
 
     fn nudge_health(&mut self, amount: f32) {
@@ -2377,10 +2392,8 @@ impl GalleryScene for UiBasics {
     fn update(&mut self, ctx: &mut Scene2DContext<'_>, dt: f32, _ui_cache: bool) {
         self.compositor.update(ctx.input, ctx.viewport, dt);
         for (module, widget, action) in self.compositor.drain_actions() {
-            if module == self.scripted {
-                if let Some(m) = self.compositor.module_mut(module) {
-                    self.layout.dispatch(&mut m.ui, [(widget, action)]);
-                }
+            if module == self.written {
+                self.hear(widget, &action);
             } else if module == self.native {
                 if matches!(action, Action::Pressed) && widget == self.hurt {
                     self.nudge_health(-0.25);
@@ -2413,7 +2426,7 @@ impl GalleryScene for UiBasics {
         }
         // A scaled module is still pressed where it is drawn
         if ctx.input.pressed(Key::Space)
-            && let Some(m) = self.compositor.module_mut(self.scripted)
+            && let Some(m) = self.compositor.module_mut(self.written)
         {
             m.scale = if m.scale.x >= 1.5 {
                 Vec2::ONE
@@ -2426,20 +2439,8 @@ impl GalleryScene for UiBasics {
         }
     }
 
-    fn render_ui(&mut self, ctx: &mut Scene2DContext<'_>, frame: &mut Frame, _ui_cache: bool) {
+    fn render_ui(&mut self, _ctx: &mut Scene2DContext<'_>, frame: &mut Frame, _ui_cache: bool) {
         self.compositor.draw(&mut frame.ui_canvas);
-        if let Some(error) = self.layout.error() {
-            let k = Design::new(ctx.viewport).k();
-            text_block(
-                &mut frame.ui_canvas,
-                &Font::ui(),
-                &format!("scripted_panel.hor handler failed:\n{error}"),
-                Vec2::new(16.0, ctx.viewport.height - 56.0 * k),
-                12.0 * k,
-                Color::rgb(1.0, 0.75, 0.4),
-                false,
-            );
-        }
     }
 
     fn clear_color(&self) -> Color {
@@ -2454,7 +2455,7 @@ impl GalleryScene for UiBasics {
             },
             Control {
                 input: "Space",
-                action: "scale the scripted panel",
+                action: "scale the panel out of the file",
             },
         ]
     }

@@ -122,8 +122,8 @@ impl Town {
         let m = hud.module_mut(module).unwrap();
         let layout = UiLayout::load(
             &mut m.ui,
-            include_str!("../../../Horizon.Testing/Assets/examples/ui/town_hud.hor"),
-            "town_hud.hor",
+            include_str!("../../../Horizon.Testing/Assets/examples/ui/town_hud.layout.hor"),
+            "town_hud.layout.hor",
         )?;
         layout.apply(m);
         let street = layout

@@ -1,0 +1,36 @@
+layout
+group page {
+    fill: both,
+    title_bar title {
+        title: "Hello Horizon.UI",
+        icon: "notebook",
+        anchor: top,
+        fill: horizontal,
+        menu_bar menu { },
+    },
+    stack body {
+        anchor: center,
+        fill: both,
+        padding: (20, 56, 20, 44),
+        spacing: 12,
+        stretch,
+        label heading { text: "Tasks", text_scale: 0.45 },
+        stack input_row {
+            direction: horizontal,
+            spacing: 8,
+            textbox input { placeholder: "Type a task and press Enter...", size: (420, 0) },
+            button add_btn { label: "Add" },
+            button sync_btn { label: "Run background job" },
+        },
+        list tasks {
+            rows: 12,
+            fill: both,
+            items: [
+                "Try typing a new task above",
+                "Click 'Run background job' to see safe off-thread updates",
+                "Use File -> Clear to empty the list"
+                ],
+        },
+    },
+    status_bar status { anchor: bottom, fill: horizontal },
+}

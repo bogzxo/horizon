@@ -1,0 +1,7 @@
+// One row of the list in menu.layout.hor
+layout
+button row {
+    style: "button_flat",
+    size: (260, 36),
+    label caption { text: "item", text_scale: 0.2 },
+}

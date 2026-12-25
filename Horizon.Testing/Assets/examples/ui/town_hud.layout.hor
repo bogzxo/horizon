@@ -1,0 +1,15 @@
+// The HUD of the town example (TownExample.cs). A group pinned to the corner it lives in, so nothing in it has
+// to know how big the screen is.
+layout
+@design { size: (1600, 900), fit: stretch }
+group page {
+    fill: both,
+    group place {
+        anchor: top_left,
+        pos: (210, -56),
+        label place_name { pos: (0, 18), text: "A night in town", text_scale: 0.3 },
+        progress_bar street { pos: (0, -14), size: (340, 18), progress: 0.0, show_text: false },
+    },
+    // Whatever the map has to say about where the blob is standing, a sign it is next to, a zone it walked into
+    label notice { anchor: top, pos: (0, -120), text: "", text_scale: 0.3 },
+}
