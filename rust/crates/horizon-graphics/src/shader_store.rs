@@ -6,7 +6,7 @@
 //! first start has them as well: [`recent`] gives them to whoever publishes, and [`ship`] takes them back in the game.
 //! A program can have them in a file beside it too, [`BESIDE`], for its own first start on a computer.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
@@ -81,19 +81,25 @@ fn taken_apart(bytes: &[u8]) -> Shaders {
     shaders
 }
 
-/// The shaders that programs of the engine used on this computer in the last days, for a game that is published. Empty
-/// where nothing was drawn with DX12.
+/// The shaders that programs of the engine used on this computer in the last days, for a game that is published, and
+/// after them those beside this program, which a game needs that nobody has drawn here yet.
 pub fn recent() -> Vec<u8> {
-    FOLDER.get().map(|folder| recent_in(folder)).unwrap_or_default()
+    recent_in(FOLDER.get().map(PathBuf::as_path), &BROUGHT)
 }
 
-fn recent_in(folder: &Path) -> Vec<u8> {
-    let mut files = files(folder);
+fn recent_in(folder: Option<&Path>, brought: &Shaders) -> Vec<u8> {
+    let mut files = folder.map(files).unwrap_or_default();
     files.retain(|(_, _, used)| age(*used) < RECENT);
     files.sort_by_key(|(name, _, used)| (std::cmp::Reverse(*used), *name));
+    let used: HashSet<Hash> = files.iter().map(|(name, ..)| *name).collect();
+    let used_files = files.into_iter().filter_map(|(name, path, _)| Some((name, fs::read(path).ok()?)));
+    let mut others: Vec<_> = brought.iter().filter(|(name, _)| !used.contains(*name)).collect();
+    others.sort_by_key(|(name, _)| **name);
     let mut all = Vec::new();
-    for (name, path, _) in files {
-        let Some(file) = fs::read(path).ok().filter(|file| shader_of(file).is_some()) else { continue };
+    for (name, file) in used_files.chain(others.into_iter().map(|(name, file)| (*name, file.clone()))) {
+        if shader_of(&file).is_none() {
+            continue;
+        }
         if all.len() + file.len() > MOST {
             break;
         }
@@ -224,13 +230,18 @@ mod tests {
         assert_eq!(store.load(&request("b")), None);
 
         // A game takes what is whole along, and has it without a folder.
-        let taken = recent_in(&folder);
+        let none = Shaders::new();
+        let taken = recent_in(Some(&folder), &none);
         fs::write(folder.join("something else.txt"), "stays").unwrap();
         let old = SystemTime::now() - 2 * KEPT;
         for (_, path, _) in files(&folder) {
             OpenOptions::new().write(true).open(path).unwrap().set_modified(old).unwrap();
         }
-        assert!(recent_in(&folder).is_empty());
+        assert!(recent_in(Some(&folder), &none).is_empty());
+        // Where nothing was drawn, it takes those beside the program.
+        let beside = taken_apart(&taken);
+        assert_eq!(recent_in(Some(&folder), &beside), taken);
+        assert_eq!(recent_in(None, &beside), taken);
         remove_old(&folder);
         assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
         assert_eq!(store.load(&request("a")), None);
@@ -245,7 +256,9 @@ mod tests {
         assert_eq!(store.brought(&name, &taken_apart(&taken[..taken.len() - 1])), None);
         assert_eq!(store.brought(&name, &taken_apart(&taken)).as_deref(), Some(&b"compiled a"[..]));
         assert_eq!(store.load(&request("a")).as_deref(), Some(&b"compiled a"[..]));
-        assert_eq!(recent_in(&folder), taken);
+        assert_eq!(recent_in(Some(&folder), &none), taken);
+        // One that is in both comes along once.
+        assert_eq!(recent_in(Some(&folder), &beside), taken);
         fs::remove_dir_all(folder).unwrap();
     }
 }
