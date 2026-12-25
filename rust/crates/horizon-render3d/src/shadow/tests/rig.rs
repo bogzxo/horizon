@@ -139,7 +139,7 @@ pub struct Page {
 const O_DRAWN: u64 = 8192;
 const S_PAIRS: usize = 284;
 /// Pairs in lists of their own, see `short_pairs` and `inside_pairs` in trial.rs.
-const S_ALONE: [usize; 3] = [655, 772, 773];
+pub const S_ALONE: [usize; 3] = [655, 772, 773];
 const S_UNDER_PAIRS: usize = 644;
 
 pub struct Rig {
