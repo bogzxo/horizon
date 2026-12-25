@@ -13,10 +13,10 @@ use horizon::ui::panels::TitleBar;
 use horizon::ui::skin::SkinPack;
 
 const FLAT_SKIN: &str = include_str!("../../Horizon/Assets/uix/flat/skin.hor");
-const HELLO_LAYOUT: &str = include_str!("../../samples/HelloDesktopApp/Assets/layout.hor");
-const BANK_LAYOUT: &str = include_str!("../../samples/AcrylicBank/Assets/ui/bank.hor");
-const SALES_LAYOUT: &str = include_str!("../../samples/SalesDashboard/Assets/ui/dashboard.hor");
-const MONITOR_LAYOUT: &str = include_str!("../../samples/SystemMonitor/Assets/ui/monitor.hor");
+const HELLO_LAYOUT: &str = include_str!("../../samples/HelloDesktopApp/Assets/notes.layout.hor");
+const BANK_LAYOUT: &str = include_str!("../../samples/AcrylicBank/Assets/ui/bank.layout.hor");
+const SALES_LAYOUT: &str = include_str!("../../samples/SalesDashboard/Assets/ui/dashboard.layout.hor");
+const MONITOR_LAYOUT: &str = include_str!("../../samples/SystemMonitor/Assets/ui/monitor.layout.hor");
 
 fn load_with_flat_skin(source: &str) -> Ui {
     let mut ui = Ui::new();
@@ -68,7 +68,7 @@ fn bank_layout_uses_selected_state_not_primary_for_nav_and_filters() {
         "filter_pend",
     ] {
         let btn = ui.get::<Button>(ui.find(id).unwrap()).unwrap();
-        assert!(btn.flat(), "{id} should use flat button style from bank.hor");
+        assert!(btn.flat(), "{id} should use flat button style from bank.layout.hor");
     }
     for id in ["btn_acrylic", "btn_mica", "btn_solid"] {
         let btn = ui.get::<Button>(ui.find(id).unwrap()).unwrap();

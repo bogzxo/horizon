@@ -293,6 +293,30 @@ impl InputState {
     pub fn events(&self) -> &[Event] {
         &self.events
     }
+    /// The same input for something that is shown `scale` times as big as it was laid out. All that says where the pointer
+    /// is or how far something moved on the screen is in the units of its layout then.
+    pub fn shown_at(&self, scale: f32) -> Self {
+        let mut seen = self.clone();
+        if !scale.is_finite() || scale <= 0.0 || scale == 1.0 {
+            return seen;
+        }
+        for place in [&mut seen.mouse, &mut seen.mouse_delta, &mut seen.relative_motion] {
+            *place /= scale;
+        }
+        for contact in seen.contacts.values_mut() {
+            contact.position /= scale;
+        }
+        for event in &mut seen.events {
+            event.mouse /= scale;
+            match &mut event.event {
+                InputEvent::Pointer(pointer) => pointer.position /= scale,
+                InputEvent::MouseMotion(way) | InputEvent::Swipe(way) => *way /= scale,
+                InputEvent::Scroll(scroll) if scroll.unit == ScrollUnit::Pixels => scroll.delta /= scale,
+                _ => {}
+            }
+        }
+        seen
+    }
     pub fn key(&self, key: Key) -> ButtonState {
         key.index().map(|i| self.keys[i]).unwrap_or_default()
     }
@@ -719,6 +743,25 @@ mod tests {
         assert_eq!(i.text, "æˆ‘");
         i.push(InputEvent::Focus(false));
         assert!(i.released(Key::W));
+    }
+    #[test]
+    fn what_is_shown_twice_as_big_has_the_pointer_half_as_far() {
+        let mut input = InputState::default();
+        input.push(InputEvent::mouse(MouseButton::Left, true, Vec2::new(40., 20.)));
+        input.push(InputEvent::Scroll(Scroll::lines(Vec2::Y)));
+        input.push(InputEvent::Scroll(Scroll { delta: Vec2::new(0., 8.), unit: ScrollUnit::Pixels, phase: ScrollPhase::None }));
+        let seen = input.shown_at(2.);
+        assert_eq!(seen.mouse, Vec2::new(20., 10.));
+        assert!(seen.button(MouseButton::Left).pressed);
+        let InputEvent::Pointer(pointer) = &seen.events()[0].event else { panic!() };
+        assert_eq!((pointer.position, seen.events()[0].mouse), (Vec2::new(20., 10.), Vec2::new(20., 10.)));
+        // A notch of the wheel is one at any size.
+        let deltas = seen.events()[1..].iter().map(|event| match event.event {
+            InputEvent::Scroll(scroll) => scroll.delta.y,
+            _ => panic!(),
+        });
+        assert_eq!(deltas.collect::<Vec<_>>(), [1., 4.]);
+        assert_eq!(input.shown_at(1.).mouse, input.mouse);
     }
     #[test]
     fn pointers_do_not_alias_and_cancel_clears_capture() {

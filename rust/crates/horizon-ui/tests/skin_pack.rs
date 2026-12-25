@@ -555,9 +555,9 @@ fn the_overlay_and_the_editor_have_their_layouts() {
     // The performance overlay is put together out of these, a build that leaves them behind has no overlay.
     let diagnostics = folder("diagnostics");
     for layout in [
-        "performance_card.hor",
-        "performance_pill.hor",
-        "performance_pass.hor",
+        "performance_card.layout.hor",
+        "performance_pill.layout.hor",
+        "performance_pass.layout.hor",
     ] {
         assert!(diagnostics.join(layout).is_file(), "{layout}");
     }

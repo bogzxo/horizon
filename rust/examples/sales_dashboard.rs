@@ -35,7 +35,7 @@ use horizon::ui::work_cards::NotificationFeed;
 use horizon::ui::{Action, Ui, WidgetId};
 use theme::{BackdropKind, ThemeKind, build_palette, paint_backdrop_canvas};
 
-const DASHBOARD_LAYOUT: &str = include_str!("../../samples/SalesDashboard/Assets/ui/dashboard.hor");
+const DASHBOARD_LAYOUT: &str = include_str!("../../samples/SalesDashboard/Assets/ui/dashboard.layout.hor");
 
 const TITLE_BAR_H: f32 = 38.0;
 const STATUS_BAR_H: f32 = 26.0;

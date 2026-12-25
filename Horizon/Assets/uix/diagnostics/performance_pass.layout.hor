@@ -1,0 +1,35 @@
+// One line of the GPU's passes in the performance overlay's card, see performance_card.layout.hor. The engine makes a
+// copy for every pass there is room for, colours the chip and moves it and the name in a bit for a pass that is
+// a part of the one above it.
+layout
+panel pass {
+    size: (404, 16),
+    panel chip { anchor: left, pos: (1, 0), size: (8, 8), radius: 2, color: 0x619eff },
+    readout name {
+        anchor: left,
+        pos: (15, 0),
+        size: (247, 16),
+        text: "a pass",
+        text_scale: 0.125,
+        color: 0xccd4e6,
+    },
+    readout ms {
+        anchor: left,
+        pos: (270, 0),
+        size: (80, 16),
+        align: right,
+        unit: "ms",
+        text: "0.00",
+        text_scale: 0.125,
+        color: 0xf5f7ff,
+    },
+    readout share {
+        anchor: left,
+        pos: (356, 0),
+        size: (48, 16),
+        align: right,
+        text: "0%",
+        text_scale: 0.125,
+        color: 0xccd4e6,
+    },
+}

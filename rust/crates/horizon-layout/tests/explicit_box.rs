@@ -16,7 +16,7 @@ fn item(style: Style, intrinsic: Vec2) -> Item {
 
 #[test]
 fn acrylic_bank_row_and_sidebar_keep_their_authored_extents() {
-    // samples/AcrylicBank/Assets/ui/bank.hor
+    // samples/AcrylicBank/Assets/ui/bank.layout.hor
     let card = item(
         Style {
             size: vec2(265., 118.),
