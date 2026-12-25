@@ -662,7 +662,7 @@ impl Extractor3D {
         let wind = self.wind_of_frame(world, interpolation, cut);
         let around = particles::Around { world, time: self.time, wind: wind.speed(), camera, drawn, cut };
         self.flows.go_on(&around, &mut self.materials, &mut self.textures, &mut self.uses, &mut self.used);
-        self.rain_falls(world, wind.speed(), camera, cut);
+        self.rain_falls(world, &wind, camera, cut);
         let weather = self.weather.as_ref().map(|weather| (weather, self.time));
         self.waters.look(world, weather, interpolation);
         self.splashes.look(world, self.time, cut, &mut self.flows.out);
@@ -804,12 +804,13 @@ impl Extractor3D {
     }
 
     /// Rain and snow around the camera.
-    fn rain_falls(&mut self, world: &World, wind: Vec3, camera: Option<Vec3>, cut: bool) {
+    fn rain_falls(&mut self, world: &World, wind: &Wind, camera: Option<Vec3>, cut: bool) {
         let Some(now) = self.sky_of_frame(world) else {
             self.rain = Default::default();
             return;
         };
         let Some(eye) = camera else { return };
+        let wind = if now.rain + now.snow > 0.0 { wind.gusts().air_at(eye) } else { wind.speed() };
         let sky = rain::Sky { rain: now.rain, snow: now.snow, wind, eye, time: self.time, cut, roofs: None };
         self.rain.fall(&sky, &mut self.flows.out);
         // Drops land too, and in an editor that is what makes the ground known.
