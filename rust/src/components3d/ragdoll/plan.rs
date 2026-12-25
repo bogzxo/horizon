@@ -11,7 +11,8 @@ const MOST: usize = 24;
 /// Of the height of the model: how large a bone is with all that hangs on it, and how far from the one before it, to be a
 /// part of its own.
 const LARGE: f32 = 0.08;
-/// Of the height of the model: how far a belly stands out in front of what the bones of the hips say.
+/// Of the height of the model: by how much a belly makes the hips thicker, and by how much they go to the front for it. So they
+/// stand out by twice as much there, by once to the sides, above and below, and not at all at the back.
 const BELLY: f32 = 0.012;
 /// Degrees by which the thighs of somebody lean from each other at most.
 const SPLITS: f32 = 85.0;
@@ -347,7 +348,7 @@ impl Plan {
                 radius = radius.min((ends[0].distance(ends[1]) * 0.35).max(thick * 0.3));
             }
             if limb == Limb::Hips {
-                // To the front only. Without a belly the legs of somebody who lies on a stair on the front stayed in the air.
+                // Without a belly the legs of somebody who lies on a stair on the front stayed in the air.
                 ends = ends.map(|end| end + front * BELLY * height);
                 radius += BELLY * height;
             }
