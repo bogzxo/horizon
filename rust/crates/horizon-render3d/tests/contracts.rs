@@ -269,7 +269,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "shadow/passes.rs",
         "trial.rs",
     ];
-    const LOOPS: [&str; 98] = [
+    const LOOPS: [&str; 117] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -352,6 +352,31 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = 0u; i < min(probe_volumes.count, 16u) && rest > 0.001; i++) {",
         "for (var i = 0u; i < min(reflection_boxes.count, 16u) && rest > 0.001; i++) {",
         "for (; count < min(textureNumLayers(glass_depth), 4u); count++) {",
+        "for (var i = 0u; i < min(probe_volumes.jumps, 8u); i++) {",
+        // The pixels around one, and the steps to a wall.
+        "for (var i = 0u; i < 9u; i++) {",
+        "for (var look = 0u; look < 2u; look++) {",
+        // Whether a lamp has another shadow. Its pages, the five numbers that go for all of them, and its one or six views.
+        "for (var word = first; word < first + SHADOW_LOCAL_STRIDE / 32u; word++) {",
+        "for (var page = 0u; page < SHADOW_LOCAL_STRIDE; page++) {",
+        "for (var number = 0u; number < FOR_ALL; number++) {",
+        "for (var view = first; view < last && !other; view++) {",
+        // The lamps of a tile, 32 in a word, and each round takes a bit away. `froxel_cell` cuts the cells to the grid.
+        "for (var word = 0u; word < light_words(); word++) {",
+        "for (var here = atomicLoad(&tile_work[record + word]); here != 0u; here &= here - 1u) {",
+        "for (var here = tile_work[record + word]; here != 0u; here &= here - 1u) {",
+        "for (; here != 0u; here &= here - 1u) {",
+        "for (var rest = slices; rest != 0u; rest &= rest - 1u) {",
+        "for (var y = first.y; y <= last.y; y++) {",
+        "for (var x = first.x; x <= last.x; x++) {",
+        // Halves 16 until nothing is left of it.
+        "for (var half = 16u; half != 0u; half >>= 1u) {",
+        // At most `ROOM` lamps, with a fixed number of readers for each.
+        "for (var job = index; job < many * READERS; job += 64u) {",
+        "for (var lamp = 0u; lamp < many; lamp++) {",
+        // Ends once `lamp` is past the last one. The questions of a lamp are at most 64, so the jobs run past all of them.
+        "for (var job = index; ; job += 64u) {",
+        "while lamp < many && job >= before + here {",
         // Down from the count of the line above.
         "for (var i = count; i > 0u; i--) {",
         // From here on those of the shadow pages. `touched`, `all_of` and `pages_around` cut both ends to the view, and a
