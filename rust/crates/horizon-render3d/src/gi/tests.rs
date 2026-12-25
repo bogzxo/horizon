@@ -2046,7 +2046,9 @@ fn pixels_that_take_turns_find_the_same_however_they_read() {
             assert_eq!(other.0, apart.0, "{way}: the frames have other numbers, so other pixels have their turn");
             for (at, (found, wanted)) in other.1.iter().zip(&apart.1).enumerate() {
                 let off = found.iter().zip(wanted).filter(|(a, b)| a != b).count();
-                assert_eq!(off, 0, "{}, {way}, picture {at}: pixels with another light", rig.name);
+                // Three shaders are compiled, and a driver may round the same sums in another way in each. This says if it is that.
+                let most = found.iter().zip(wanted).map(|(a, b)| a.distance(*b) / a.length().max(b.length()).max(1e-6)).fold(0.0, f32::max);
+                assert_eq!(off, 0, "{}, {way}, picture {at}: pixels with another light, off by {most} of it at most", rig.name);
             }
         }
     });
