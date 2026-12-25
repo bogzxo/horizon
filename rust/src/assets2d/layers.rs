@@ -27,6 +27,11 @@ pub fn project_layers(manifest: &str) -> Vec<String> {
     manifest_list(manifest, "layers")
 }
 
+/// The tags that a `project.hor` names.
+pub fn project_tags(manifest: &str) -> Vec<String> {
+    manifest_list(manifest, "tags")
+}
+
 /// The names in `name: [a, b, ...]` of a `project.hor` manifest, each once. Comments and texts are passed over.
 pub(crate) fn manifest_list(manifest_text: &str, name: &str) -> Vec<String> {
     let mut words = Words { rest: manifest_text };
