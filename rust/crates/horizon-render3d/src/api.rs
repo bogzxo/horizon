@@ -12,7 +12,7 @@ use horizon_nanite::gpu::{GpuEnvironment, GpuInstance, GpuLight, GpuMaterial};
 use crate::grass::GrassField;
 use crate::material::textures::level_layout;
 use crate::particles::Emitter;
-use crate::water::Water;
+use crate::water::{Splash, Water};
 use crate::wind::Wind;
 use crate::{GpuLayer, HardwareRaster, SoftwareRaster};
 
@@ -49,6 +49,10 @@ pub struct RenderWorld3D {
     /// Where smoke, sparks and rain come from.
     pub emitters: Vec<Emitter>,
     pub waters: Vec<Water>,
+    /// What has come into them since the last world.
+    pub splashes: Vec<Splash>,
+    /// The seconds that the world has run. What goes on by itself on the card goes by them.
+    pub seconds: f64,
     pub environment: GpuEnvironment,
     /// What plants sway in.
     pub wind: Wind,
@@ -84,6 +88,8 @@ impl RenderWorld3D {
         self.grass.clear();
         self.emitters.clear();
         self.waters.clear();
+        self.splashes.clear();
+        self.seconds = 0.0;
         self.meshes.clear();
         self.textures.clear();
         self.sharper.clear();

@@ -47,13 +47,30 @@ fn water_at(p: vec3<f32>) -> u32 {
     return best;
 }
 
-/// Rings around what falls or swims in it, as a height and a slope that are added to the wave. Nothing makes any yet.
-fn rings_at(w: Water, q: vec2<f32>) -> vec3<f32> { return vec3<f32>(0.0); }
+/// See rings.wgsl: height, speed and slope of the rings.
+@group(0) @binding(32) var rings_map: texture_2d<f32>;
+/// Metres of the square that has them.
+const RINGS_LENGTH = 32.0;
+
+/// Rings around what falls or swims in it, as a slope that is added to that of the waves. A ring is lost where a pixel is wider
+/// than it.
+fn rings_at(w: Water, q: vec2<f32>, wide: f32) -> vec2<f32> {
+    if waters.has_rings == 0u { return vec2<f32>(0.0); }
+    let place = (out_of_water(w, vec3<f32>(q.x, 0.0, q.y)) + w.place).xz;
+    let away = abs(place - waters.rings_middle) / (0.5 * RINGS_LENGTH);
+    let border = max(away.x, away.y);
+    if border >= 1.0 { return vec2<f32>(0.0); }
+    let slope = textureSampleLevel(rings_map, around_and_around, place / RINGS_LENGTH + waters.rings_eye, 0.0).zw;
+    let share = (1.0 - smoothstep(0.85, 1.0, border)) * (1.0 - smoothstep(0.2, 1.0, wide));
+    return into_water(w, vec3<f32>(slope.x, 0.0, slope.y)).xz * share;
+}
 
 /// How the surface leans at a place at rest, over a piece of it `wide` metres across. What leans to and fro within that piece makes it
 /// rougher, so far water gets dull in place of flickering, and the sun lies on it as a long path.
 fn slope_at(w: Water, q: vec2<f32>, wide: f32) -> Slope {
     var s: Slope;
+    let rings = rings_at(w, q, wide);
+    s.by = rings;
     if w.table == NO_WAVES { return s; }
     let texels = wide * POINTS;
     let waves = textureSampleLevel(wave_tables, around_and_around, wave_place(w, q), w.table + 1u, log2(max(texels / w.metres, 1.0)));
@@ -61,8 +78,7 @@ fn slope_at(w: Water, q: vec2<f32>, wide: f32) -> Slope {
     let second = textureSampleLevel(wave_tables, around_and_around, turned(q, TURN_2) / w.lengths.y + w.drifts.zw, w.table + 1u, log2(max(texels / w.lengths.y, 1.0)));
     let back_1 = vec2<f32>(TURN_1.x, -TURN_1.y);
     let back_2 = vec2<f32>(TURN_2.x, -TURN_2.y);
-    let rings = rings_at(w, q);
-    s.by = waves.xy + turned(first.xy, back_1) * w.strengths.x + turned(second.xy, back_2) * w.strengths.y + rings.yz;
+    s.by = waves.xy + turned(first.xy, back_1) * w.strengths.x + turned(second.xy, back_2) * w.strengths.y + rings;
     let lost = max(vec3<f32>(waves.z - dot(waves.xy, waves.xy), first.z - dot(first.xy, first.xy), second.z - dot(second.xy, second.xy)), vec3<f32>(0.0));
     s.spread = lost.x + lost.y * w.strengths.x * w.strengths.x + lost.z * w.strengths.y * w.strengths.y;
     // A smaller copy bends by so much more.

@@ -270,7 +270,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "trial.rs",
         "water/mod.rs",
     ];
-    const LOOPS: [&str; 100] = [
+    const LOOPS: [&str; 101] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -354,6 +354,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = 0u; i < min(probe_volumes.count, 16u) && rest > 0.001; i++) {",
         "for (var i = 0u; i < min(reflection_boxes.count, 16u) && rest > 0.001; i++) {",
         "for (var i = 0u; i < min(waters.count, MOST_WATERS); i++) {",
+        "for (var i = 0u; i < min(now.count, 32u); i++) {",
         "for (; count < min(textureNumLayers(glass_depth), 4u); count++) {",
         // Down from the count of the line above.
         "for (var i = count; i > 0u; i--) {",

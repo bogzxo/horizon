@@ -5,6 +5,7 @@
 //! wave, the slope there, what is seen through the surface and what it mirrors, light and foam. A world without water makes nothing
 //! of this, no pipeline and no texture.
 
+mod rings;
 mod swell;
 mod table;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -16,6 +17,8 @@ use horizon_nanite::gpu::*;
 use horizon_nature::{POINTS, WaveTable};
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureFormat, TextureUsages, TextureViewDimension};
 
+pub use self::rings::Splash;
+use self::rings::{CELLS, GpuStep, Rings, Steps};
 pub use self::swell::swell;
 use self::table::LEVELS;
 use crate::api::{RenderWorld3D, View3D};
@@ -114,7 +117,9 @@ struct GpuWaters {
     count: u32,
     below: u32,
     over: f32,
-    pad: u32,
+    has_rings: u32,
+    rings_middle: [f32; 2],
+    rings_eye: [f32; 2],
     all: [GpuWater; MOST_WATERS],
 }
 
@@ -139,6 +144,7 @@ const FIND: &str = include_str!("find.wgsl");
 const AROUND: &str = include_str!("around.wgsl");
 const WATER: &str = include_str!("water.wgsl");
 const BACK: &str = include_str!("back.wgsl");
+const RINGS: &str = include_str!("rings.wgsl");
 const TABLE_FORMAT: TextureFormat = TextureFormat::Rgba16Float;
 
 const fn written(binding: u32, format: TextureFormat, dimension: TextureViewDimension) -> BindGroupLayoutEntry {
@@ -152,6 +158,7 @@ const FIND_STAGE: usize = 1;
 const AROUND_STAGE: usize = 2;
 const LIGHT_STAGE: usize = 3;
 const BACK_STAGE: usize = 4;
+const RINGS_STAGE: usize = 5;
 
 pub const PASSES: &[PassDesc] = &[
     PassDesc {
@@ -212,6 +219,7 @@ pub const PASSES: &[PassDesc] = &[
                 uniform::<GpuWaters>(27, C),
                 texture_smooth(28, C, ARRAY),
                 filtering(29, C),
+                texture_smooth(32, C, FLAT),
                 crate::probe::bindings()[0],
                 crate::probe::bindings()[1],
             ],
@@ -234,6 +242,14 @@ pub const PASSES: &[PassDesc] = &[
             storage(10, C),
             uniform::<[u32; 4]>(27, C),
         ]],
+    },
+    PassDesc {
+        entry: "cs_water_rings",
+        also: &[],
+        kind: PassKind::Compute,
+        max_storage: 0,
+        shader: &[WAVES, RINGS],
+        groups: &[&[uniform::<GpuStep>(0, C), texture_load(1, C), written(2, HDR_FORMAT, FLAT), uniform::<GpuWaters>(27, C)]],
     },
 ];
 
@@ -331,6 +347,10 @@ struct Kit {
     brdf: wgpu::TextureView,
     tiles_head: wgpu::Buffer,
     tables: wgpu::Texture,
+    /// The rings as the last step left them, and the place where a step writes them.
+    rings: [wgpu::Texture; 2],
+    /// What the first step of a frame has, and all others.
+    steps: [Input; 2],
 }
 
 fn compute_pipeline(gpu: &Gpu, stage: usize, layouts: &[wgpu::BindGroupLayout], constants: &[(&str, f64)]) -> wgpu::ComputePipeline {
@@ -383,7 +403,26 @@ impl Kit {
         });
         let layers = 2 * MOST_WATERS as u32;
         let tables = make_texture(gpu, "tables of waves", [POINTS as u32; 2], [layers, LEVELS as u32], TABLE_FORMAT, TextureUsages::COPY_DST);
-        Self { draw, compute, sampler: linear_sampler(gpu), repeating, brdf, tiles_head, tables, layouts }
+        let rings = [TextureUsages::COPY_DST, TextureUsages::STORAGE_BINDING | TextureUsages::COPY_SRC]
+            .map(|usage| make_texture(gpu, "rings on the water", [CELLS; 2], [1; 2], HDR_FORMAT, usage));
+        let steps = [(); 2].map(|_| Input::of::<GpuStep>(gpu));
+        Self { rings, steps, draw, compute, sampler: linear_sampler(gpu), repeating, brdf, tiles_head, tables, layouts }
+    }
+
+    /// The steps of the rings in this frame.
+    fn go_on(&self, encoder: &mut crate::commands::Commands<'_>, steps: &Steps, groups: &[wgpu::BindGroup; 2]) {
+        let Some(pipeline) = &self.compute[RINGS_STAGE] else { return };
+        for (input, step) in self.steps.iter().zip([&steps.first, &steps.next]) {
+            input.write(0, bytemuck::bytes_of(step));
+        }
+        let [last, next] = &self.rings;
+        for step in 0..steps.count as usize {
+            let pass = encoder.compute("rings on the water");
+            pass.set_pipeline(pipeline);
+            pass.set_bind_group(0, &groups[step.min(1)], &[]);
+            pass.dispatch_workgroups(CELLS / 8, CELLS / 8, 1);
+            encoder.copy_texture_to_texture(next.as_image_copy(), last.as_image_copy(), last.size());
+        }
     }
 
     fn view_state(&self, ctx: &FrameContext<'_>, made_for: [u64; 3], number: u64) -> ViewState {
@@ -416,6 +455,7 @@ impl Kit {
         let around = make_texture(gpu, "around the water", around_size, layers, HDR_FORMAT, usage);
         let all_around = whole(&around);
         let tables = whole(&self.tables);
+        let [last_rings, next_rings] = self.rings.each_ref().map(|rings| part(rings, 0, 0));
         let (waters, rings) = (Input::of::<GpuWaters>(gpu), Input::of::<[GpuRing; MOST_RINGS]>(gpu));
         let inputs = Input::of::<LightingInputs>(gpu);
         let uniform = || (0, targets.uniform.as_entire_binding());
@@ -439,6 +479,7 @@ impl Kit {
                 (27, waters.binding()),
                 (28, TextureView(&tables)),
                 (29, Sampler(&self.repeating)),
+                (32, TextureView(&last_rings)),
                 boxes.clone(),
                 box_images.clone(),
             ])
@@ -497,6 +538,14 @@ impl Kit {
                 (10, tiles.as_entire_binding()),
                 (27, waters.binding()),
             ]),
+            steps: self.steps.each_ref().map(|step| {
+                group(RINGS_STAGE, 0, &[
+                    (0, step.binding()),
+                    (1, TextureView(&last_rings)),
+                    (2, TextureView(&next_rings)),
+                    (27, waters.binding()),
+                ])
+            }),
             depth,
             tiles,
             waters,
@@ -532,6 +581,8 @@ struct ViewState {
     light: [wgpu::BindGroup; 2],
     light_rest: [wgpu::BindGroup; 3],
     back: wgpu::BindGroup,
+    /// Of the rings, for the first step of a frame and for the others.
+    steps: [wgpu::BindGroup; 2],
 }
 
 /// Which table lies in a pair of layers: where it is in memory, its version, and between which ticks.
@@ -546,6 +597,7 @@ pub struct Lakes {
     held: [Option<Held>; MOST_WATERS],
     /// How often a view got new textures.
     made: u64,
+    rings: Rings,
 }
 
 impl Lakes {
@@ -602,8 +654,10 @@ impl Lakes {
     /// Draws the depth of the surface and finds the tiles where it shows. Says whether there may be any for [`Self::light`].
     pub fn surface(&mut self, ctx: &mut FrameContext<'_>) -> bool {
         self.views.resize_with(view_slots(ctx), || None);
+        self.rings.hear(ctx.world.epoch, &ctx.world.splashes);
         if ctx.world.waters.is_empty() {
             self.views[ctx.view_index] = None;
+            self.rings = Rings::default();
             return false;
         }
         let Some(kit) = self.kit.get(ctx.gpu, Kit::new) else { return false };
@@ -633,11 +687,17 @@ impl Lakes {
         shown.sort_by(|a, b| away(a).total_cmp(&away(b)));
         shown.truncate(MOST_WATERS);
 
+        // The first view takes them along, and only while it sees water.
+        let steps = if ctx.view_index == 0 { self.rings.go_on(ctx.world.seconds, camera.position) } else { None };
+        let seen = self.rings.seen_from(camera.position);
         let below = shown.iter().position(|water| may_be_in(water, camera.position, camera.near));
         let mut all = GpuWaters {
             count: shown.len() as u32,
             below: below.map_or(0, |number| number as u32 + 1),
             over: below.map_or(0.0, |number| shown[number].position.y - camera.position.y),
+            has_rings: u32::from(seen.is_there),
+            rings_middle: seen.middle,
+            rings_eye: seen.eye,
             ..Zeroable::zeroed()
         };
         let mut list = vec![];
@@ -690,6 +750,9 @@ impl Lakes {
                 })],
                 ..Default::default()
             });
+        }
+        if let Some(steps) = &steps {
+            kit.go_on(encoder, steps, &state.steps);
         }
         let [columns, rows] = ctx.targets.size.map(|v| v.div_ceil(TILE));
         let pass = encoder.compute("water");
