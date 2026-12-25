@@ -400,7 +400,7 @@ fn step_sound() -> ComponentType<StepSound3D> {
 
 fn audio_source() -> ComponentType<AudioSource3D> {
     let source = component::<AudioSource3D>("Audio", "AudioSource3D", "Audio")
-        .asset("audio", |c: &AudioSource3D| c.clip.as_str().to_owned(), |c, v| c.clip = AssetPath::new(v))
+        .asset("audio", |c: &AudioSource3D| c.clip.as_str(), |c, v| c.clip = AssetPath::new(v))
         // As the 2D component has it.
         .bool("loop", |c| c.looping, |c, v| c.looping = v);
     let source = choice!(source, bus: AudioBus3D { "music" = Music, "effects" = Effects, "interface" = Interface });

@@ -177,8 +177,9 @@ impl View3D {
         Ok(())
     }
 
-    /// Moves the entity to where a script put it. Of the names of one thing the longest wins: `transform`
-    /// before `pose` before the short ones, and `orientation` before `rotation`. An error is what is wrong with where
+    /// Moves the entity to where a script put it. Each axis counts that was set under any of the names of one thing. Where
+    /// it was set under two, the longest wins: `transform` before `pose` before the short ones. And `orientation` wins
+    /// before `rotation`. An error is what is wrong with where
     /// it was put.
     pub fn write_back(&mut self, heap: &mut Heap, world: &mut World, id: EntityId) -> Result<Wrote, String> {
         let Some(was) = self.shown else { return Ok(Wrote { moved: false, plain: false }) };
@@ -228,14 +229,20 @@ impl View3D {
         };
         let slots = &mut self.slots;
         let [at, turn, orientation, size, forward, right, up, _] = &mut slots.transform;
-        // The first of these names that has another value than `was`, and whether all of them have just that one.
+        // `was` with each axis that has another value under one of these names, the first of them first, unless there is
+        // none, and whether all of them have just that one.
         let look = |names: [Option<&Value>; 3], was: Vec3| {
             let is = |v: &Option<&Value>| matches!(v, Some(Value::Vec3(v)) if same_vec(Vec3::from_array(*v), was));
             if names.iter().all(is) {
                 return (None, true);
             }
-            let mut read = names.into_iter().flatten().filter_map(|v| read_vec3(heap, v));
-            (read.find(|v| !same_vec(*v, was)), false)
+            let mut now = was;
+            for read in names.into_iter().rev().flatten().filter_map(|v| read_vec3(heap, v)) {
+                now = Vec3::from_array(std::array::from_fn(|axis| {
+                    if read[axis].to_bits() == was[axis].to_bits() { now[axis] } else { read[axis] }
+                }));
+            }
+            (Some(now).filter(|now| !same_vec(*now, was)), false)
         };
         let position = [
             peek(transform, at, "at"),

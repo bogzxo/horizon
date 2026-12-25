@@ -1050,8 +1050,8 @@ fn transforms_read_and_write_under_all_their_names() {
     assert_eq!(game.world.entity(game.entity("C")).unwrap().transform3d().unwrap().scale, Vec3::splat(2.0));
 }
 
-/// `me.at.x += 1` and lines like it change one number and leave the others alone. `me.transform.at` is the same place, but
-/// shows only in the next tick what a script wrote to `me.at`, so nobody writes to both here.
+/// `me.at.x += 1` and lines like it change one number and leave the others alone. `me.transform.at` and
+/// `me.pose.at` are the same place, so what is set under one name joins what is set under another.
 #[test]
 fn one_part_of_a_place_can_be_changed() {
     let mut game = Game::new(
@@ -1060,6 +1060,10 @@ fn one_part_of_a_place_can_be_changed() {
         me.at.y += 2;
         me.at.z = 5;
         nodes.C.transform.at.z = 5;
+        nodes.C.at.x += 1;
+        nodes.C.pose.at.y = 7;
+        nodes.C.scale.x = 2;
+        nodes.C.transform.scale.y = 3;
         nodes.A.rotation.y = 90;
         nodes.A.at.x -= 1;
         nodes.B.world_position.y += 1;
@@ -1080,7 +1084,8 @@ fn one_part_of_a_place_can_be_changed() {
     let of = |name: &str| *game.world.entity(game.entity(name)).unwrap().transform3d().unwrap();
     assert_eq!(of("A").position, Vec3::new(3.0, 0.0, 0.0));
     assert_eq!(of("B").scale, Vec3::new(3.0, 1.0, 1.0));
-    assert_eq!(of("C").position, Vec3::new(1.0, 2.0, 5.0));
+    assert_eq!(of("C").position, Vec3::new(2.0, 7.0, 5.0));
+    assert_eq!(of("C").scale, Vec3::new(2.0, 3.0, 1.0));
 }
 
 /// The host leaves out what neither a script nor the world touched. What either did is never left out.

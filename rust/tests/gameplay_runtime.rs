@@ -1258,6 +1258,34 @@ behaviour Mover for prefabs.Unit {
     assert_eq!(t.rotation, 15.0);
 }
 
+/// `me.at` and `me.pose.at` are one place.
+#[test]
+fn one_axis_set_beside_the_pose_and_one_in_it_both_count() {
+    let script = ScriptSource::new(
+        "scripts/Mover.hor",
+        r#"
+behaviour Mover for prefabs.Unit {
+    on fixed_tick(dt) {
+        me.at.x += 1;
+        me.pose.at.y = 42;
+        me.scale.y = 3;
+        me.pose.scale.x = 2;
+    }
+}
+"#,
+    );
+    let mut host = GameplayHost::new(vec![script], None, Vec::new()).unwrap();
+    let mut world = World::new();
+    let id = world.spawn("Unit");
+    world.add(id, horizon::gameplay::ScriptBinding::new("Mover", Vec::new())).unwrap();
+    world.initialize_all();
+    for _ in 0..10 {
+        host.step(&mut world, DT, &TickInput::default()).unwrap();
+    }
+    let t = world.transform(id).unwrap();
+    assert_eq!((t.position, t.scale), (glam::Vec2::new(10.0, 42.0), glam::Vec2::new(2.0, 3.0)));
+}
+
 /// The most usual line of a game script. The rest of the place stays, and the entity moves.
 #[test]
 fn one_part_of_a_place_can_be_changed() {
