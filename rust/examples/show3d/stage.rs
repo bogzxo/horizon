@@ -743,8 +743,9 @@ impl Stage {
         let parts = (0..frames + FIRST).map(|_| self.frame_parts()).collect::<Outcome<Vec<_>>>()?.split_off(FIRST);
         self.render.time_steps(true);
         let mut steps: Vec<(&'static str, Vec<f32>)> = vec![];
+        let mut timed = vec![];
         for frame in 0..frames + FIRST {
-            self.frame_ms()?;
+            timed.push(self.frame_ms()?);
             for &(step, ms) in self.pass_times().filter(|_| frame >= FIRST) {
                 match steps.iter_mut().find(|(name, _)| *name == step) {
                     Some((_, times)) => times.push(ms),
@@ -755,7 +756,7 @@ impl Stage {
         self.render.time_steps(false);
         let in_a_row = self.frames_in_a_row(frames + FIRST)?.split_off(FIRST);
         let part = |at: usize| parts.iter().map(|frame| frame[at]).collect();
-        Ok(Times { in_a_row, whole: part(0), processor: part(1), closed: part(2), recording: part(3), steps })
+        Ok(Times { in_a_row, whole: part(0), processor: part(1), closed: part(2), recording: part(3), timed: timed.split_off(FIRST), steps })
     }
 
     /// GPU time of each step, the lower quartile of 40 frames.
@@ -846,7 +847,9 @@ pub struct Times {
     pub closed: Vec<f64>,
     /// The part of that in which they are recorded.
     pub recording: Vec<f64>,
-    /// Of other frames than those above. See `is_piece` too.
+    /// Of other frames than those above, from the start to the end of each while its steps are timed.
+    pub timed: Vec<f64>,
+    /// Of the same frames as `timed`, but a few places later, as the numbers of a step take some frames to come. See `is_piece` too.
     pub steps: Vec<(&'static str, Vec<f32>)>,
 }
 

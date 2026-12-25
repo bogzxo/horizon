@@ -289,7 +289,7 @@ fn times(stage: &mut Stage, name: &str, shot: &scene::Shot, light: &Light, optio
     stage.look(still::view_of(stage, shot, light, options), light);
     stage.settle()?;
     stage.like_a_window(Some(options.parts));
-    let stage::Times { in_a_row, whole, processor, closed, recording, steps } = stage.frames_and_steps(frames)?;
+    let stage::Times { in_a_row, whole, processor, closed, recording, timed, steps } = stage.frames_and_steps(frames)?;
     stage.like_a_window(None);
     let show = |name: &str, mut times: Vec<f64>| {
         times.sort_by(f64::total_cmp);
@@ -300,12 +300,12 @@ fn times(stage: &mut Stage, name: &str, shot: &scene::Shot, light: &Light, optio
     let rest = |all: &[f64], part: &[f64]| all.iter().zip(part).map(|(all, part)| all - part).collect::<Vec<f64>>();
     let (closing, submitting, waiting) = (rest(&closed, &recording), rest(&processor, &recording), rest(&whole, &processor));
     // The frames one by one, to see what the slow ones have in common. The steps are of other frames than the first columns, and each
-    // of the three kinds of frames was drawn by itself.
-    let mut lines = String::from("frame,frame to frame,whole frame,recording,closing,handing over,waiting for the card");
+    // of the three kinds of frames was drawn by itself. "whole frame with steps" is of the frames whose steps follow a few lines below.
+    let mut lines = String::from("frame,frame to frame,whole frame,recording,closing,handing over,waiting for the card,whole frame with steps");
     steps.iter().for_each(|(step, _)| lines += &format!(",{step}"));
     for frame in 0..frames {
         lines += &format!("\n{frame}");
-        for times in [&in_a_row, &whole, &recording, &closing, &submitting, &waiting] {
+        for times in [&in_a_row, &whole, &recording, &closing, &submitting, &waiting, &timed] {
             lines += &format!(",{:.3}", times.get(frame).copied().unwrap_or(f64::NAN));
         }
         steps.iter().for_each(|(_, times)| lines += &format!(",{:.4}", times.get(frame).copied().unwrap_or(f32::NAN)));
