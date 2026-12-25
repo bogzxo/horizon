@@ -69,6 +69,10 @@ unsafe_code = "forbid"
 [profile.dev]
 debug = 0
 
+# Cooking a mesh takes over a minute without this, and tests cook many. Its checks stay on.
+[profile.dev.package.horizon-nanite]
+opt-level = 2
+
 [profile.fast]
 inherits = "dev"
 opt-level = 1
