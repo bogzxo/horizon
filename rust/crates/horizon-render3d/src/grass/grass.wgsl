@@ -32,6 +32,7 @@ struct Field {
     soft: vec4<f32>,                  // metres in which it ends at its low and high x and its low and high z
     sun: vec4<f32>,                   // the way to the sun, and how much of their shade the blades throw on what stands beside them
     made: vec4<f32>,                  // how many of eight blades are leaves, what `cover` gets for the amount, and the reach of the tint
+    eye: vec4<f32>,                   // from where distances count to the camera, 0 unless there is no perspective
 }
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> field: Field;
@@ -160,6 +161,13 @@ fn cs_grass_earths(@builtin(global_invocation_id) id: vec3<u32>) {
     earth_colors_out[id.x] = vec4<f32>(sum / 16.0 * material.base_color.rgb * tint, select(clamp(material.reserved.z, 0.0, 0.9 * EARTH_STEP) + f32(earth.gives) * EARTH_STEP, -1.0, waits));
 }
 
+/// Metres that something counts as away which is here for the camera. Without perspective its place says nothing about that.
+fn away_from(here: vec3<f32>) -> f32 { return length(here + field.eye.xyz); }
+/// How large a pixel is there.
+fn pixel_at(distance: f32) -> f32 {
+    let whole = view.viewport.y * length(vec3<f32>(view.view_proj[0].y, view.view_proj[1].y, view.view_proj[2].y));
+    return 2.0 * select(distance, 1.0, (view.flags & VIEW_ORTHO) != 0u) / whole;
+}
 /// How much of what makes it grass is gone at a distance: its shade, its own colour and the way it bends the light.
 fn settled(distance: f32) -> f32 { return smoothstep(0.4, 0.9, distance / field.reach); }
 /// From a few metres on a blade is smaller than what the eye tells apart, and a meadow becomes a surface: each blade has more of
@@ -267,7 +275,7 @@ fn outwards(at: i32, middle: i32, many: i32) -> i32 {
 @compute @workgroup_size(8, 8)
 fn cs_grass(@builtin(global_invocation_id) id: vec3<u32>) {
     if any(id.xy >= field.squares) { return; }
-    let eye = vec2<i32>(floor(view.camera_pos.xz)) - field.start;
+    let eye = vec2<i32>(floor(view.camera_pos.xz - field.eye.xz)) - field.start;
     let many = vec2<i32>(field.squares);
     let square = field.start + vec2<i32>(outwards(i32(id.x), eye.x, many.x), outwards(i32(id.y), eye.y, many.y));
     let corner = vec2<f32>(square);
@@ -293,11 +301,11 @@ fn cs_grass(@builtin(global_invocation_id) id: vec3<u32>) {
         let plane = view.planes[i];
         if dot(plane.xyz, middle) + plane.w < -dot(abs(plane.xyz), extent) { return; }
     }
-    let nearest = length(max(abs(middle) - extent, vec3<f32>(0.0)));
+    let nearest = length(max(abs(middle + field.eye.xyz) - extent, vec3<f32>(0.0)));
     if nearest >= field.reach { return; }
     // Its roots are all in the square and on the ground, however far the blades lean out of it.
     let below = vec3<f32>(middle.x, 0.5 * (low + high) - view.camera_pos.y, middle.z);
-    let root = length(max(abs(below) - vec3<f32>(0.5, 0.5 * (high - low), 0.5), vec3<f32>(0.0)));
+    let root = length(max(abs(below + field.eye.xyz) - vec3<f32>(0.5, 0.5 * (high - low), 0.5), vec3<f32>(0.0)));
     let count = (blades_of(kept(root)) + BUNDLE - 1u) / BUNDLE;
     if count == 0u { return; }
     let detail = select(select(2u, 1u, nearest < BENDS.y), 0u, nearest < BENDS.x);
@@ -350,10 +358,10 @@ fn vs_grass(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
     let root = vec2<f32>(square) + a.xy;
     // The blade is at least as far away as its root is on a map, so one that would be gone there needs no ground.
     let turn_of = (f32(number) + 0.5) / field.blades;
-    if turn_of >= kept(length(root - view.camera_pos.xz)) { return nothing; }
+    if turn_of >= kept(length(root - view.camera_pos.xz + field.eye.xz)) { return nothing; }
     let ground_here = ground(root);
     let foot = vec3<f32>(root.x, ground_here.height, root.y) - view.camera_pos;
-    let distance = length(foot);
+    let distance = away_from(foot);
     // The blade shrinks into the ground as its turn comes.
     let share = kept(distance);
     let alive = clamp((share - turn_of) / (0.15 * share + 1.0e-6), 0.0, 1.0);
@@ -389,7 +397,7 @@ fn vs_grass(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
     let curve = knee * 2.0 * t * (1.0 - t) + tip * t * t;
     let along = normalize(knee * 2.0 * (1.0 - 2.0 * t) + tip * 2.0 * t);
     // Those that stay cover for the ones that have gone, and none is thinner than about a pixel.
-    let pixel = 2.0 * distance / (view.viewport.y * length(vec3<f32>(view.view_proj[0].y, view.view_proj[1].y, view.view_proj[2].y)));
+    let pixel = pixel_at(distance);
     let wide = max(field.blade_width * pow(clamp(share, 0.02, 1.0), -0.75), pixel * 0.9) * 0.5 * (1.0 - 0.6 * t * t);
     // Seen from the edge a blade turns its face a little, so that it never becomes a line.
     let eye = normalize(foot);
@@ -422,7 +430,7 @@ fn vs_grass(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
 fn leaf_blade(step: u32, bends: u32, number: u32, root: vec2<f32>, foot: vec3<f32>, here: Ground, share: f32, alive: f32, a: vec3<f32>, b: vec3<f32>) -> Blade {
     let tall = field.blade_height * here.tall;
     let leaf = leaf_of(root, a, b, tall);
-    let distance = length(foot);
+    let distance = away_from(foot);
     let last = bends * 2u + 2u;
     let level = step / 2u;
     var t = f32(level) / f32(bends + 1u);
@@ -439,7 +447,7 @@ fn leaf_blade(step: u32, bends: u32, number: u32, root: vec2<f32>, foot: vec3<f3
     let next = leaf_curve(leaf, t + 0.05) - leaf_curve(leaf, t - 0.05);
     let along = normalize(facing * next.x + vec3<f32>(0.0, next.y + up_along * next.x, 0.0));
     let across = normalize(side + vec3<f32>(0.0, up_across, 0.0));
-    let pixel = 2.0 * distance / (view.viewport.y * length(vec3<f32>(view.view_proj[0].y, view.view_proj[1].y, view.view_proj[2].y)));
+    let pixel = pixel_at(distance);
     let wide = max(leaf.wide * alive * pow(clamp(share, 0.02, 1.0), -0.5) * leaf_width(leaf.kind, t), pixel * 0.9 * (1.0 - t)) * 0.5;
     // Little wind comes down here.
     let phase = u32(b.x * 64.0);
@@ -528,13 +536,13 @@ fn fs_grass_ground(@builtin(position) at: vec4<f32>) -> Fallen {
     let faces = cross(dpdx(p), dpdy(p));
     let level = grows(abs(faces.y) / max(length(faces), 1.0e-12));
     if z <= 0.0 || (level <= 0.0 && (PART == 1u || field.sun.w <= 0.0)) { discard; }
-    let distance = length(p);
+    let distance = away_from(p);
     let far = distance / field.reach;
     if far >= field.made.z { discard; }
     let place = p.xz + view.camera_pos.xz;
     let here = ground(place);
     // Strands that are smaller than a pixel would flicker.
-    let pixel = 2.0 * distance / (view.viewport.y * length(vec3<f32>(view.view_proj[0].y, view.view_proj[1].y, view.view_proj[2].y)));
+    let pixel = pixel_at(distance);
     let fine = 1.0 - smoothstep(0.002, 0.006, pixel);
     // How much of it lies here: between the blades, and not on a stone or a table that stands among them.
     var there_is = 0.0; var much = 0.0; var lying = 0.5;
@@ -558,7 +566,7 @@ fn fs_grass_ground(@builtin(position) at: vec4<f32>) -> Fallen {
             there_is = smoothstep(limit - soft, limit + soft, hidden) * smoothstep(0.0, 0.25, hidden);
         }
     }
-    let steep = abs(dot(p / distance, here.normal));
+    let steep = abs(dot(normalize(p), here.normal));
     let earth = earth_at(p + view.camera_pos, pixel / max(steep, 0.05));
     // Where the blades end, ground that gives them its colour is itself again. Any other keeps theirs for a while, or a slope
     // behind a green meadow would be brown.

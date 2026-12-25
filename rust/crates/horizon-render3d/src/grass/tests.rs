@@ -253,6 +253,32 @@ fn the_most_foliage_hides_the_floor() {
     });
 }
 
+/// The editor looks from above without perspective, and its camera stands a kilometre back.
+#[test]
+#[ignore = "needs a GPU"]
+fn grass_is_there_in_a_view_without_perspective() {
+    Rig::each(module_path!(), "grass_is_there_in_a_view_without_perspective", |rig| {
+        let hidden = |up: f32, projection: crate::Projection3D| {
+            let camera = Camera { projection, ..looking(Vec3::new(0.3, up, 0.2), Vec3::new(0.3, 0.0, 0.199)) };
+            let settings = Settings3D { gtao: false, bloom: false, taa: false, ..Default::default() };
+            let mut stage = Stage::new(&rig, View3D { extent: SIZE, camera, previous: camera, settings, ..Default::default() });
+            stage.world.environment = GpuEnvironment { sun_direction: [0.0, -1.0, 0.0], ambient: [1.0; 3], ..Zeroable::zeroed() };
+            let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+            let grey = GpuMaterial { base_color: [0.5, 0.5, 0.5, 1.0], roughness: 1.0, ..Default::default() };
+            stage.place(cube, Vec3::new(0.0, -0.5, 0.0), Quat::IDENTITY, Vec3::new(100.0, 1.0, 100.0), grey);
+            stage.settle(&rig);
+            let bare = stage.shoot(&rig);
+            stage.world.grass = vec![meadow(201, None)];
+            let shot = stage.shoot(&rig);
+            (0..bare.hdr.len()).filter(|i| shot.hdr[*i] != bare.hdr[*i]).count() as f32 / bare.hdr.len() as f32
+        };
+        let near = hidden(6.0, crate::Projection3D::Perspective { fov: 60.0 });
+        let flat = [50.0, 1000.0].map(|up| hidden(up, crate::Projection3D::Orthographic { height: 6.93 }));
+        println!("{}: grass is in {near:.3} of the picture, and without perspective in {flat:.3?}", rig.name);
+        assert!(near > 0.3 && flat.iter().all(|flat| (flat - near).abs() < 0.15), "{}", rig.name);
+    });
+}
+
 /// Thin grass on a light floor would otherwise look as if patches had been cut out of paper.
 #[test]
 #[ignore = "needs a GPU"]

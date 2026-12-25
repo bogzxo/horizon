@@ -11,14 +11,17 @@ fn gives_way(bits: u32) -> bool {
     return (bits & CLUSTER_FADES) != 0u
         || (TRIAL_FADE_NEAR != 0u && (bits & (CLUSTER_NEAR_FADES | CLUSTER_BRICKS)) == (CLUSTER_NEAR_FADES | CLUSTER_BRICKS));
 }
-/// By how much an error in the space of the mesh is more than what is allowed there. A level of bricks and the one after it have
+/// How many times smaller the error of cubes has to be than that of triangles. A triangle that is off by two pixels is still a leaf,
+/// and a cube of two pixels is seen as a cube. 1 in shadow pages and for light probes.
+fn cubes_finer() -> f32 { return max(view.glow.y, 1.0); }
+/// By how much an error of cubes in the space of the mesh is more than what is allowed there. A level of bricks and the one after it have
 /// the same sphere, so they ask once.
 fn too_much(sphere: vec4<f32>, instance: u32) -> f32 {
     let ball = sphere_of(instance, sphere);
     let away = length(to_world(instances[instance].world, ball.xyz) - view.camera_pos);
     let nearest = max(away - ball.w * instances[instance].max_scale, view.near);
     let allowed = select(nearest * max(nearest * falloff(instance), 1.0), 1.0, (view.flags & VIEW_ORTHO) != 0u);
-    return stretch_of(instance) * error_scale(instance) / allowed;
+    return stretch_of(instance) * error_scale(instance) * cubes_finer() / allowed;
 }
 /// How much of the pixels a level of bricks with this error has already, `each` from `too_much`. All of a mesh have the same
 /// sphere, and so have the coarsest triangles that come after them, as the one of their parents.

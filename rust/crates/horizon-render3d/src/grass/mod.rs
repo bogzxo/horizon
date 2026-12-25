@@ -15,7 +15,7 @@ use horizon_core::log_warning;
 use horizon_nanite::gpu::GpuView;
 use wgpu::{BindGroupLayoutEntry, ShaderStages};
 
-use crate::api::{Camera, RenderWorld3D};
+use crate::api::{Camera, Projection3D, RenderWorld3D};
 use crate::at_once::{array_at_once, join};
 use crate::frame::FrameContext;
 use crate::late::Late;
@@ -379,6 +379,23 @@ impl GrassField {
     }
 }
 
+/// From where a view asks how far away its grass is. That is its camera, unless it has no perspective. Such a camera may stand a
+/// kilometre back, and shows things as large as one with an angle of 60 degrees does from 0.866 times its height away. So it asks from
+/// there, in front of what it looks at.
+fn eye_of(camera: &Camera, fields: &[&GrassField]) -> Vec3 {
+    let Projection3D::Orthographic { height } = camera.projection else { return camera.position };
+    let ahead = camera.rotation * Vec3::NEG_Z;
+    // The place on the line of sight that is as far ahead as the nearest middle of a field.
+    let along = |field: &&GrassField| {
+        let [low, high] = field.corners();
+        let middle = (low + high) * 0.5;
+        let to = Vec3::new(middle.x, field.low + 0.5 * field.range, middle.y) - camera.position;
+        (ahead.dot(to), (to - ahead * ahead.dot(to)).length())
+    };
+    let nearest = fields.iter().map(along).min_by(|a, b| a.1.total_cmp(&b.1));
+    camera.position + ahead * nearest.map_or(0.0, |(away, _)| away - 0.866 * height)
+}
+
 /// `kept` in grass.wgsl: how many of the blades are there at a distance, as a share of `GrassField::blades`. `amount` is what the
 /// settings want, and more than 1 of it is only for the ground near by, since far blades hide each other anyway.
 fn kept(distance: f32, full: f32, reach: f32, amount: f32) -> f32 {
@@ -425,6 +442,8 @@ struct GpuField {
     /// How many of eight blades are broad leaves, how much blade there is in relation to an amount of 1, and up to how many
     /// times its reach the ground has the colour of the grass.
     made: [f32; 4],
+    /// From where distances count to the camera, see [`eye_of`].
+    eye: [f32; 4],
 }
 
 impl GpuField {
@@ -461,6 +480,7 @@ impl GpuField {
                 if crate::trial::FAR_GROUND.on() { TINT_REACH } else { 1.0 },
                 0.0,
             ],
+            eye: [0.0; 4],
         }
     }
 }
@@ -616,7 +636,7 @@ impl Kit {
         Self { layouts, pick, earths, draw, cover, corners: indices, nothing }
     }
 
-    fn patch(&self, ctx: &FrameContext<'_>, field: &GrassField, reach: f32, amount: f32) -> Patch {
+    fn patch(&self, ctx: &FrameContext<'_>, field: &GrassField, rooms: [u32; 4]) -> Patch {
         use wgpu::BufferUsages as U;
         let gpu = ctx.gpu;
         let known = field.known();
@@ -632,7 +652,6 @@ impl Kit {
             usage: U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC,
             mapped_at_creation: false,
         });
-        let rooms = field.rooms(reach, amount);
         let bundles = storage_buffer(gpu, "bundles of grass", u64::from(rooms[3]).max(1) * 8);
         let view = ctx.targets.uniform.as_entire_binding();
         let (given, land) = (uniform.binding(), buffer.as_entire_binding());
@@ -730,9 +749,11 @@ impl Grass {
         // and no shade in the picture. It keeps its buffers for some metres more, so that nobody who walks to and fro makes
         // them again and again.
         let mut near = vec![];
+        let camera = &ctx.view.camera;
+        let eye = eye_of(camera, &fields);
         for (at, field) in fields.iter().enumerate() {
             let reach = field.reach.min(MOST_REACH) * shorter(amount);
-            let away = field.away(ctx.view.camera.position) - 8.0 * field.blade_height;
+            let away = field.away(eye) - 8.0 * field.blade_height;
             if amount <= 0.0 {
                 patches[at] = None;
             } else if away < tints * reach {
@@ -744,13 +765,18 @@ impl Grass {
         if near.is_empty() {
             return;
         }
+        // Of the others only the ground is seen, in the colour of its grass.
+        let with_blades = |field: &GrassField| field.away(eye) < field.reach.min(MOST_REACH) * shorter(amount) + 8.0 * field.blade_height;
         let Some(kit) = self.kit.get(ctx.gpu, Kit::new) else { return };
         for (at, field) in near.iter().copied() {
             let (reach, wanted) = (field.reach.min(MOST_REACH) * shorter(amount), field.full * shorter(amount));
+            let whole = field.rooms(reach, amount);
+            // What has only the colour of its grass has no list of blades until somebody comes nearer, and then it keeps it.
+            let (rooms, has_blades) = if with_blades(field) { (whole, true) } else { ([0; 4], false) };
             let fits = |p: &Patch| {
                 let lengths = |samples: &[u32], under: &[u8], earths: &[Earth]| [samples.len(), under.len(), earths.len()];
                 p.made_for == ctx.targets.generation()
-                    && p.rooms == field.rooms(reach, amount)
+                    && (p.rooms == rooms || !has_blades && p.rooms == whole)
                     && lengths(&p.samples, &p.under, &p.earths) == lengths(&field.samples, &field.under, &field.earths)
             };
             let patch = match &mut patches[at] {
@@ -767,9 +793,9 @@ impl Grass {
                     }
                     patch
                 }
-                other => other.insert(kit.patch(ctx, field, reach, amount)),
+                other => other.insert(kit.patch(ctx, field, rooms)),
             };
-            let full = field.fitting(&ctx.view.camera, ctx.view.extent, reach, wanted, amount);
+            let full = field.fitting(&Camera { position: eye, ..*camera }, ctx.view.extent, reach, wanted, amount);
             if full < wanted && !self.told {
                 self.told = true;
                 log_warning!(
@@ -777,15 +803,11 @@ impl Grass {
                     field.blades
                 );
             }
-            let given = GpuField::new(field, ctx.view.camera.position, reach, full, amount, field.soft(&fields), ctx.world.environment.sun_direction);
+            let given = GpuField { eye: (camera.position - eye).extend(0.0).into(), ..GpuField::new(field, eye, reach, full, amount, field.soft(&fields), ctx.world.environment.sun_direction) };
             patch.uniform.write(0, bytemuck::bytes_of(&given));
             ctx.encoder.copy_buffer_to_buffer(&kit.nothing, 0, &patch.draws, 0, kit.nothing.size());
         }
         let drawn: Vec<_> = near.iter().filter_map(|(at, field)| Some((patches[*at].as_ref()?, *field))).collect();
-        // Of the others only the ground is seen, in the colour of its grass.
-        let with_blades = |field: &GrassField| {
-            field.away(ctx.view.camera.position) < field.reach.min(MOST_REACH) * shorter(amount) + 8.0 * field.blade_height
-        };
         let pass = ctx.encoder.compute("grass in view");
         if drawn.iter().any(|(_, field)| !field.known().is_empty()) {
             // Every frame, because a picture may have come and a colour may be another one, and it is next to nothing.
@@ -808,7 +830,7 @@ impl Grass {
         }
         pass.set_pipeline(&kit.pick);
         for (patch, field) in drawn.iter().filter(|(_, field)| with_blades(field)) {
-            let (_, squares) = field.squares(ctx.view.camera.position, field.reach.min(MOST_REACH) * shorter(amount));
+            let (_, squares) = field.squares(eye, field.reach.min(MOST_REACH) * shorter(amount));
             let [wide, long] = squares.map(|many| many.div_ceil(8));
             pass.set_bind_group(0, &patch.pick, &[]);
             pass.dispatch_workgroups(wide, long, 1);

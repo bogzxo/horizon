@@ -243,7 +243,8 @@ pub struct Extractor3D {
     textures: TextureTable,
     /// As the last extracted frame has them. A place is stable while its component lives.
     instances: Vec<GpuInstance>,
-    slots: Vec<Option<Slot>>,
+    /// Most places are those of plants and bones, which have none, so a slot is only as large as a pointer there.
+    slots: Vec<Option<Box<Slot>>>,
     /// By place, as `slots` are.
     has: Vec<Has>,
     /// By place. `None` for one that shows no texture.
@@ -298,8 +299,10 @@ pub struct Extractor3D {
     /// Slots of a [`PlantKind3D`], and how much of them the last views wanted.
     crops: Vec<u32>,
     foliage: f32,
-    /// Where the last views looked from.
-    eyes: Vec<Vec3>,
+    /// Where the last views looked from, and what room there was for the plants around them.
+    eyes: Vec<crops::Eye>,
+    around: crops::Around,
+    nothing_sown: Arc<crate::components3d::Sown>,
     /// The first places of groups in the list that no plants stand in.
     free_groups: Vec<u32>,
     /// See [`set_time`](Self::set_time).
@@ -598,7 +601,7 @@ impl Extractor3D {
                 for (id, entity) in world.iter() {
                     self.visit(&walk, id, entity);
                 }
-                let gone = |slot: &Option<Slot>| slot.as_ref().is_some_and(|slot| slot.seen != self.walks);
+                let gone = |slot: &Option<Box<Slot>>| slot.as_ref().is_some_and(|slot| slot.seen != self.walks);
                 self.gone.clear();
                 self.gone.extend((0..).zip(&self.slots).filter(|(_, slot)| gone(slot)).map(|(at, _)| at));
             }
@@ -633,7 +636,7 @@ impl Extractor3D {
         environment.probe_count = self.probes.len() as u32;
 
         let own = self.own_camera(world, interpolation);
-        self.plant_crops(world, views, own.map(|(_, camera)| camera.position), look);
+        self.plant_crops(world, views, own.map(|(_, camera)| camera), look);
 
         self.look_at_textures(views, own.map(|(_, camera)| camera), cut);
 
@@ -729,7 +732,8 @@ impl Extractor3D {
 
     /// What it holds in main memory, by kind.
     fn held(&self) -> Held {
-        let entities = room(&self.instances) + room(&self.slots) + room(&self.has) + room(&self.sights) + room(&self.heads);
+        let slots = self.slots.iter().flatten().count() as u64 * size_of::<Slot>() as u64;
+        let entities = room(&self.instances) + room(&self.slots) + slots + room(&self.has) + room(&self.sights) + room(&self.heads);
         vec![
             ("shapes, lights and materials of the scene", entities + room(&self.lights) + room(&self.light_ids) + room(&self.dirty)),
             ("the same on its way to the renderer", self.ring.held()),
@@ -760,7 +764,7 @@ impl Extractor3D {
     /// The material of an entity's ground. One that has only the collider may have a child that is seen.
     fn earth(&self, world: &World, ground: EntityId, part: u8) -> Earth {
         let of = |id: EntityId| {
-            let slot = self.slots.get(*self.heads.get(id.index())? as usize)?.as_ref()?;
+            let slot = self.slots.get(*self.heads.get(id.index())? as usize)?.as_deref()?;
             let run = slot.materials.filter(|_| slot.component.owner == id)?;
             let material = self.materials.earth(run, part)?;
             let gives = if self.materials.is_real_ground(run, material) { gives::COLOR } else { gives::NOTHING };
@@ -1133,7 +1137,7 @@ impl Extractor3D {
         let at = self.slot(component, |shape| matches!(shape, Shape::Cut(_)), || {
             Shape::Cut(Box::new(Cut { tree: tree(), calm: 0 }))
         });
-        let Some(Slot { shape: Shape::Cut(cut), mesh: Some(mesh), .. }) = &mut self.slots[at] else { return at };
+        let Some(Slot { shape: Shape::Cut(cut), mesh: Some(mesh), .. }) = self.slots[at].as_deref_mut() else { return at };
         let mut waits = false;
         if !is_as_it_was(world, entity, block, &cut.tree) {
             let tree = tree();
@@ -1213,7 +1217,7 @@ impl Extractor3D {
             crop: None,
         };
         let at = self.vacant();
-        self.slots[at] = Some(slot);
+        self.slots[at] = Some(Box::new(slot));
         self.heads[index] = at as u32;
         at
     }
@@ -1445,7 +1449,7 @@ impl Extractor3D {
     fn remove_the_gone(&mut self) {
         while let Some(at) = self.gone.pop() {
             let at = at as usize;
-            let Some(slot) = self.slots[at].take() else { continue };
+            let Some(slot) = self.slots[at].take().map(|slot| *slot) else { continue };
             (self.has[at], self.sights[at]) = (Has::default(), None);
             let index = slot.component.owner.index();
             if self.heads[index] == at as u32 {

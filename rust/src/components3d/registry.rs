@@ -326,7 +326,7 @@ fn environment() -> ComponentType<WorldEnvironment3D> {
         color: sky_color, ambient, fog_color;
         float: sky_intensity, ambient_intensity, gi_intensity, fog_density, fog_height, fog_falloff, fog_anisotropy,
             exposure_ev100, exposure_bias, white_temperature, white_tint, bloom_intensity, bloom_threshold,
-            detail_error, detail_distance, wind_strength;
+            detail_error, detail_distance, wind_strength, foliage_amount;
         angle: wind_direction;
         bool: bloom, antialiasing;
     )
