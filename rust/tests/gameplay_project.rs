@@ -198,6 +198,22 @@ behaviour Switched() {
 }
 "#;
 
+/// A project that says nothing about types is checked as the editor and `hidl check` do it, and so are scripts without a
+/// project. `loose` has to be asked for.
+#[test]
+fn a_project_without_a_word_about_types_is_checked() {
+    const HALF: &str = "func fill() {\n    let xs = [1, 2];\n    xs.push(0.5);\n}\n";
+    let refused = |project| GameplayHost::for_project(project, None).err().map(|error| error.to_string());
+    let of = |manifest| ScriptProject::scan(&Folder(vec![("project.hor", manifest), ("scripts/Half.hor", HALF)]));
+    let alone = ScriptProject { scripts: vec![ScriptSource::new("scripts/Half.hor", HALF)], ..Default::default() };
+    for project in [of("project { name: \"Game\", namespace: Game, version: 0.1.0 }"), alone] {
+        let error = refused(project).expect("a list of whole numbers took a half");
+        assert!(error.contains("scripts/Half.hor:3"), "{error}");
+    }
+    let loose = of("project { name: \"Game\", namespace: Game, version: 0.1.0, typing: loose }");
+    assert_eq!(refused(loose), None);
+}
+
 /// A game isn't played without its namespace and its typing because of a word that is written wrong.
 #[test]
 fn what_is_wrong_in_the_project_is_told_like_a_mistake_in_a_script() {

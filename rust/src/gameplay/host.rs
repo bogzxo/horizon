@@ -964,9 +964,9 @@ impl Rules {
     pub fn of(project: &ScriptProject) -> Result<Self, GameplayError> {
         let target = Target { debug: project.settings().debug, ..Target::default() };
         let (is_3d, scenes) = (project.is_3d, project.scenes.clone());
-        // Scripts without a project are loose.
+        // Scripts without a project have the usual typing, as in the editor.
         if project.manifest.trim().is_empty() {
-            return Ok(Self { is_3d, typing: TypingMode::Loose, namespace: None, target, scenes });
+            return Ok(Self { is_3d, typing: TypingMode::default(), namespace: None, target, scenes });
         }
         let input = Module { path: "project.hor", source: &project.manifest };
         let manifest = hidl_compiler::packages::parse_manifest(input).map_err(|wrong| {
