@@ -588,13 +588,49 @@ struct ViewState {
 /// Which table lies in a pair of layers: where it is in memory, its version, and between which ticks.
 type Held = (usize, u64, u32);
 
+fn held_by(water: &Water) -> Option<Held> {
+    let waves = water.waves.as_ref()?;
+    Some((std::sync::Arc::as_ptr(waves) as usize, waves.version, water.share.clamp(0.0, 1.0).to_bits()))
+}
+
+/// Which waves lie where on the card. All views of a frame read the same layers, and what a later view writes there comes before
+/// the commands of the first. So a place that one view needs stays as it is until the next frame.
+#[derive(Default)]
+struct Tables {
+    held: [Option<Held>; MOST_WATERS],
+    used: [bool; MOST_WATERS],
+}
+
+impl Tables {
+    /// A new frame, in which nobody needs any of them yet.
+    fn begin(&mut self) {
+        self.used = Default::default();
+    }
+
+    fn keep(&mut self, is_needed: impl Fn(Held) -> bool) {
+        for (held, used) in self.held.iter().zip(&mut self.used) {
+            *used |= held.is_some_and(&is_needed);
+        }
+    }
+
+    /// Where these waves lie, and whether they still have to be written there. `None` if this frame has too many, which then lie
+    /// still.
+    fn place_of(&mut self, waves: Held) -> Option<(usize, bool)> {
+        let known = self.held.iter().position(|held| *held == Some(waves));
+        let at = known.or_else(|| self.used.iter().position(|used| !used))?;
+        self.held[at] = Some(waves);
+        self.used[at] = true;
+        Some((at, known.is_none()))
+    }
+}
+
 #[derive(Default)]
 pub struct Lakes {
     kit: Late<Kit>,
     /// The pass with the light, with the shadows of plants that sway.
     swaying: Late<wgpu::ComputePipeline>,
     views: Vec<Option<ViewState>>,
-    held: [Option<Held>; MOST_WATERS],
+    tables: Tables,
     /// How often a view got new textures.
     made: u64,
     rings: Rings,
@@ -636,17 +672,11 @@ impl Lakes {
     }
 
     /// The layers that hold the waves of a water, which are written if they are others than in the last frame.
-    fn table_of(held: &mut [Option<Held>; MOST_WATERS], used: &mut [bool; MOST_WATERS], kit: &Kit, gpu: &Gpu, water: &Water) -> u32 {
-        let Some(waves) = &water.waves else { return NO_WAVES };
-        let share = water.share.clamp(0.0, 1.0);
-        let key = (std::sync::Arc::as_ptr(waves) as usize, waves.version, share.to_bits());
-        let known = held.iter().position(|one| *one == Some(key));
-        // There are as many places as waters, so one is free.
-        let Some(at) = known.or_else(|| used.iter().position(|is_used| !is_used)) else { return NO_WAVES };
-        used[at] = true;
-        if known.is_none() {
-            held[at] = Some(key);
-            table::write(waves, gpu, &kit.tables, 2 * at as u32, share);
+    fn table_of(tables: &mut Tables, kit: &Kit, gpu: &Gpu, water: &Water) -> u32 {
+        let Some((key, waves)) = held_by(water).zip(water.waves.as_ref()) else { return NO_WAVES };
+        let Some((at, is_new)) = tables.place_of(key) else { return NO_WAVES };
+        if is_new {
+            table::write(waves, gpu, &kit.tables, 2 * at as u32, water.share.clamp(0.0, 1.0));
         }
         2 * at as u32
     }
@@ -654,6 +684,9 @@ impl Lakes {
     /// Draws the depth of the surface and finds the tiles where it shows. Says whether there may be any for [`Self::light`].
     pub fn surface(&mut self, ctx: &mut FrameContext<'_>) -> bool {
         self.views.resize_with(view_slots(ctx), || None);
+        if ctx.view_index == 0 {
+            self.tables.begin();
+        }
         self.rings.hear(ctx.world.epoch, ctx.world.seconds, &ctx.world.splashes);
         if ctx.world.waters.is_empty() {
             self.views[ctx.view_index] = None;
@@ -701,18 +734,10 @@ impl Lakes {
             ..Zeroable::zeroed()
         };
         let mut list = vec![];
-        let mut used = [false; MOST_WATERS];
         // Those that another water already has first, so that nobody overwrites them.
-        for (at, held) in self.held.iter().enumerate() {
-            used[at] = held.is_some_and(|held| {
-                shown.iter().any(|water| {
-                    let waves = water.waves.as_ref();
-                    waves.is_some_and(|waves| held == (std::sync::Arc::as_ptr(waves) as usize, waves.version, water.share.clamp(0.0, 1.0).to_bits()))
-                })
-            });
-        }
+        self.tables.keep(|held| shown.iter().any(|water| held_by(water) == Some(held)));
         for (number, water) in shown.iter().enumerate() {
-            let table = Self::table_of(&mut self.held, &mut used, kit, ctx.gpu, water);
+            let table = Self::table_of(&mut self.tables, kit, ctx.gpu, water);
             all.all[number] = gpu_water(water, camera.position, table);
             rings(water, number as u32, into_water(water.turn, camera.position - water.position), &mut list);
         }
