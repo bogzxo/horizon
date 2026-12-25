@@ -62,6 +62,10 @@ pub struct ParticleEmitter {
     rng: Rng,
     spawned: Vec<Particle2D>,
     bursts: Vec<Burst>,
+    /// How many it throws at once in its first step, with its own speed.
+    pub burst_at_start: usize,
+    /// Whether it made that step.
+    began: bool,
     /// World position of the entity as of the last step, for world space particles.
     origin: Vec2,
     fixed_driven: bool,
@@ -94,6 +98,8 @@ impl ParticleEmitter {
             rng: Rng::new(seed ^ 0x9E37_79B9_7F4A_7C15),
             spawned: Vec::new(),
             bursts: Vec::new(),
+            burst_at_start: 0,
+            began: false,
             origin: Vec2::ZERO,
             fixed_driven: false,
             step: 0.0,
@@ -218,6 +224,9 @@ impl ParticleEmitter {
         }
         if !self.spawned.is_empty() {
             self.simulator.spawn_many_mut(&self.spawned);
+        }
+        if !std::mem::replace(&mut self.began, true) && self.burst_at_start > 0 {
+            self.burst(self.burst_at_start, self.emitter.speed);
         }
         for burst in self.bursts.drain(..) {
             self.simulator

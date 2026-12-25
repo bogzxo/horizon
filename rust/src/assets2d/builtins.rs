@@ -6,6 +6,7 @@
 //! | `Horizon.Rendering.Spriting.Components.SpriteRendererComponent` | [`SpriteRenderer`] | `Asset`, `SpriteName`, `Smooth`, `Tint`, `SortingLayer`, `OrderInLayer`, `YSort`, `FlipX`, `FlipY`, `BlendMode`, `NineSliceBorder`, `Tiled`, `CastsShadows`, `ShadowFootprint`, `FlashLights`, `NormalPath` (also `NormalMap`), `OrmPath` (also `MaskPath`, `RoughnessPath`), `EmissivePath`, `Roughness`, `Metallic`, `NormalStrength`, `Emissive`, `EmissiveStrength` |
 //! | `Horizon.Rendering.RenderPipeline2D` (also `LightingSettings2D`) | [`PipelineSettings2D`](crate::components2d::PipelineSettings2D) (feature `effects`) | `Preset`, `LightingMode`, `Ambient`, `AmbientIntensity`, `Shadows`, `ShadowSoftness`, `GiRays`, `GiBounces`, `GiIntensity`, `GiScale`, `Bloom`, `BloomIntensity`, `BloomThreshold`, `Tonemap`, `Exposure` |
 //! | `Horizon.Rendering.Spriting.Components.SpriteAnimatorComponent` | [`SpriteAnimator`] | `Speed`, `Playing` |
+//! | `Horizon.Rendering.Animator2D` | [`Animator2D`] | `Clip`, `Speed`, `Loop`, `Playing` |
 //! | `Horizon.Rendering.Text.Text2DComponent` | [`Text2D`] | `Text`, `FontPath`, `Scale`, `Size`, `Color`, `Alignment`, `SortingLayer`, `OrderInLayer`, `Offset` |
 //! | `Horizon.Rendering.NaniteMesh3D` and every other 3D component (feature `nanite`) | [`components3d`](crate::components3d) | the names of its fields |
 //! | `Horizon.Physics.PhysicsBodyComponent2D` | `RigidBody2D` (feature `gameplay`) | `SimulationType`, `Mass`, `Restitution`, `LinearDrag`, `GravityScale`, `MaxFallSpeed`, `StopsFlush`, `Friction`, `ContinuousCollision`, `PassesOneWay`, `CollisionGroup`, `CollisionLayer`, `CollisionMask` |
@@ -20,7 +21,7 @@ use super::layers::LayerUse;
 use super::props::{self, PropertyKind};
 use super::registry::{ComponentType, Props, Registry, SpawnContext, filter_for};
 use super::spawn_point::SpawnPoint2D;
-use crate::components2d::{SpriteAnimator, SpriteFrame, SpriteRenderer, SpriteSize, Text2D};
+use crate::components2d::{Animator2D, SpriteAnimator, SpriteFrame, SpriteRenderer, SpriteSize, Text2D};
 
 pub const CAMERA_CONTROLLER: &str = "Horizon.Engine.Camera2DController";
 pub const AUDIO_SOURCE: &str = "Horizon.Audio.AudioSource2D";
@@ -30,6 +31,7 @@ pub const SPAWN_POINT: &str = "Horizon.Engine.SpawnPoint2D";
 /// How the scene is rendered, see [`PipelineSettings2D`](crate::components2d::PipelineSettings2D).
 pub const RENDER_PIPELINE: &str = "Horizon.Rendering.RenderPipeline2D";
 pub const SPRITE_RENDERER: &str = "Horizon.Rendering.Spriting.Components.SpriteRendererComponent";
+pub const ANIMATOR_2D: &str = "Horizon.Rendering.Animator2D";
 pub const SPRITE_ANIMATOR: &str = "Horizon.Rendering.Spriting.Components.SpriteAnimatorComponent";
 pub const TEXT_2D: &str = "Horizon.Rendering.Text.Text2DComponent";
 pub const PARTICLE_EMITTER: &str = "Horizon.Rendering.Particles.ParticleEmitter";
@@ -58,6 +60,12 @@ impl SpriteSource {
     /// Whether the picture has any map for the lighting.
     pub fn has_maps(&self) -> bool {
         !(self.normal_path.is_empty() && self.orm_path.is_empty() && self.emissive_path.is_empty())
+    }
+
+    /// Whether the picture is a sheet, which has names for its parts and their animations.
+    pub fn is_sheet(&self) -> bool {
+        let path = self.asset_path.to_ascii_lowercase();
+        [".hor", ".aseprite", ".ase"].iter().any(|ending| path.ends_with(ending))
     }
 
     /// Every text of it by the property that has it.
@@ -142,7 +150,7 @@ pub fn register(registry: &mut Registry) {
     crate::components3d::register(registry);
     registry
         .component_alias("Sprite2D", SPRITE_RENDERER)
-        .component_alias("Animator2D", SPRITE_ANIMATOR)
+        .component_alias("Animator2D", ANIMATOR_2D)
         .component_alias("Text2D", TEXT_2D)
         .component_alias("Camera2D", CAMERA_CONTROLLER)
         .component_alias("Tilemap2D", TILE_MAP)
@@ -151,6 +159,7 @@ pub fn register(registry: &mut Registry) {
     registry
         .register(spawn_point())
         .register(sprite_renderer())
+        .register(animator())
         .register(sprite_animator())
         .register(text_2d())
         .register(camera_controller())
@@ -398,11 +407,7 @@ fn load_frame(
     let path = source.asset_path.as_str();
     let filter = filter_for(source.smooth);
     let assets = ctx.require_assets("Asset")?;
-    let lower = path.to_ascii_lowercase();
-    let frame = if [".hor", ".aseprite", ".ase"]
-        .iter()
-        .any(|ext| lower.ends_with(ext))
-    {
+    let frame = if source.is_sheet() {
         let sheet = assets
             .sprite_sheet(path, filter)
             .map_err(|e| e.to_string())?;
@@ -431,6 +436,15 @@ fn load_frame(
     };
     renderer.frame = Some(frame);
     Ok(())
+}
+
+fn animator() -> ComponentType<Animator2D> {
+    ComponentType::new(ANIMATOR_2D, Animator2D::default)
+        .category("Rendering 2D")
+        .text("Clip", |a| a.clip.clone(), |a, v| v.clone_into(&mut a.clip))
+        .float("Speed", |a| a.speed, |a, v| a.speed = v)
+        .bool("Loop", |a| a.looping, |a, v| a.looping = v)
+        .bool("Playing", |a| a.playing, |a, v| a.playing = v)
 }
 
 fn sprite_animator() -> ComponentType<SpriteAnimator> {
@@ -580,6 +594,7 @@ fn camera_controller() -> ComponentType<horizon_camera::Camera2DControllerCompon
     })
     .category("Camera")
     .bool("Active", |s| s.active, |s, v| s.active = v)
+    .text("Follow", |s| s.follow().to_owned(), |s, v| s.set_follow(v))
     .vec2(
         "At",
         |s| s.camera.position,
@@ -654,7 +669,7 @@ fn camera_controller() -> ComponentType<horizon_camera::Camera2DControllerCompon
 
 #[cfg(feature = "audio")]
 fn audio_source() -> ComponentType<horizon_audio::SceneAudioSource2D> {
-    use horizon_audio::{AudioBus, AudioRolloffMode, SceneAudioSource2D, Sound};
+    use horizon_audio::{AudioBus, AudioRolloffMode, SceneAudioSource2D};
     ComponentType::new(AUDIO_SOURCE, || {
         SceneAudioSource2D::new(Default::default(), None)
     })
@@ -676,6 +691,7 @@ fn audio_source() -> ComponentType<horizon_audio::SceneAudioSource2D> {
     .float("Volume", |s| s.source.volume, |s, v| s.source.volume = v)
     .float("Pitch", |s| s.source.pitch, |s, v| s.source.pitch = v)
     .bool("Loop", |s| s.source.looping, |s, v| s.source.looping = v)
+    .bool("Autoplay", |s| s.autoplay, |s, v| s.autoplay = v)
     .bool(
         "Spatialize",
         |s| s.source.spatialize,
@@ -706,10 +722,7 @@ fn audio_source() -> ComponentType<horizon_audio::SceneAudioSource2D> {
         if !s.sound_path.is_empty()
             && let Some(assets) = ctx.assets()
         {
-            s.source.clip = Some(
-                Sound::load_from_store(assets.assets().store(), &s.sound_path)
-                    .map_err(|e| e.to_string())?,
-            );
+            s.source.clip = Some(assets.sound(&s.sound_path).map_err(|e| e.to_string())?);
         }
         Ok(())
     })
@@ -1008,6 +1021,12 @@ fn particle_emitter(name: &'static str) -> ComponentType<crate::components2d::Pa
             "Rate",
             |s| s.emitter.rate,
             |s, v| s.emitter.rate = v.max(0.),
+        )
+        .int(
+            "BurstAtStart",
+            |s| s.burst_at_start as i32,
+            // Not more than the pool can ever hold.
+            |s, v| s.burst_at_start = v.clamp(0, 1_048_576) as usize,
         )
         .float("Speed", |s| s.emitter.speed, |s, v| s.emitter.speed = v)
         .angle(

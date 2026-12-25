@@ -100,6 +100,12 @@ impl SceneAssets {
         self.owner.assets.image(path, filter, self.scope_ref())
     }
 
+    /// See [`Assets2D::sound`].
+    #[cfg(feature = "audio")]
+    pub fn sound(&self, path: &str) -> Result<horizon_audio::Sound, AssetError> {
+        self.owner.assets.sound(path, self.scope_ref())
+    }
+
     /// See [`Assets2D::pbr_surface`].
     pub fn pbr_surface(
         &self,

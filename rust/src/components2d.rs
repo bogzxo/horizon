@@ -51,6 +51,8 @@ use crate::scene::{EntityId, HeldFrame, Resources, Transform2D, World};
 use glam::Vec2;
 
 mod animator;
+#[cfg(feature = "assets")]
+mod animator2d;
 mod authoring;
 pub use authoring::{CanvasLayer, CombatShape2D, Hit2DEvent, HitShape2D, Hitbox2D, Hurtbox2D};
 #[cfg(feature = "effects")]
@@ -83,6 +85,8 @@ pub use animator::{
     AnimationClip, AnimationEvent, Condition, Playback, SpriteAnimator, SpriteRendererReady,
     Transition,
 };
+#[cfg(feature = "assets")]
+pub use animator2d::{AnimationEnds2D, Animator2D, SheetClip, SheetClips2D};
 pub use debug::{DebugDraw2D, DebugStyle};
 #[cfg(feature = "gameplay")]
 pub use particles::{ParticleEmitter, ParticleSpace};
@@ -357,6 +361,7 @@ pub(crate) fn register_snapshot_codecs(
     use horizon_scene::{decode_snapshot_state, encode_snapshot_state};
     sprite::register_snapshot_codec(codecs)?;
     animator::register_snapshot_codec(codecs)?;
+    animator2d::register_snapshot_codecs(codecs)?;
     tilemap::register_snapshot_codec(codecs, scope)?;
     codecs.component("horizon.text-2d/1", encode_snapshot_state::<Text2D>,
         decode_snapshot_state::<Text2D>)?;

@@ -36,6 +36,8 @@ struct Inner {
     surfaces: AssetCache<Option<Image>>,
     float_images: AssetCache<FloatImage>,
     strips: AssetCache<Image>,
+    #[cfg(feature = "audio")]
+    sounds: AssetCache<horizon_audio::Sound>,
     fonts: AssetCache<Font>,
     definitions: AssetCache<SpriteSheetDefinition>,
     scenes: AssetCache<SceneSpec>,
@@ -82,6 +84,10 @@ impl Inner {
         }
         let mut dropped = 0;
         for path in &seen {
+            #[cfg(feature = "audio")]
+            {
+                dropped += self.sounds.invalidate_path(path);
+            }
             dropped += self.images.invalidate_path(path)
                 + self.surfaces.invalidate_path(path)
                 + self.float_images.invalidate_path(path)
@@ -160,6 +166,8 @@ impl Assets2D {
             surfaces: AssetCache::new(),
             float_images: AssetCache::new(),
             strips: AssetCache::new(),
+            #[cfg(feature = "audio")]
+            sounds: AssetCache::new(),
             fonts: AssetCache::new(),
             definitions: AssetCache::new(),
             scenes: AssetCache::new(),
@@ -218,7 +226,12 @@ impl Assets2D {
     /// How many assets are cached, by every loader.
     pub fn cached_count(&self) -> usize {
         let i = &self.inner;
-        i.images.len()
+        #[cfg(feature = "audio")]
+        let sounds = i.sounds.len();
+        #[cfg(not(feature = "audio"))]
+        let sounds = 0;
+        sounds
+            + i.images.len()
             + i.surfaces.len()
             + i.float_images.len()
             + i.strips.len()
@@ -232,7 +245,12 @@ impl Assets2D {
     /// Releases everything only `scope` used and runs its finalizers. Idempotent.
     pub fn release_scope(&self, scope: &AssetScope) -> ReleaseReport {
         let i = &self.inner;
-        let freed = i.images.release_scope(scope)
+        #[cfg(feature = "audio")]
+        let sounds = i.sounds.release_scope(scope);
+        #[cfg(not(feature = "audio"))]
+        let sounds = 0;
+        let freed = sounds
+            + i.images.release_scope(scope)
             + i.surfaces.release_scope(scope)
             + i.float_images.release_scope(scope)
             + i.strips.release_scope(scope)
@@ -309,6 +327,16 @@ impl Assets2D {
             Image::decode_float(&bytes, ext)
                 .map_err(|e| AssetError::decode(&found.path, AssetKind::Image, e))
         })
+    }
+
+    /// A sound, decoded once for everybody who plays it.
+    #[cfg(feature = "audio")]
+    pub fn sound(&self, path: &str, scope: Option<&AssetScope>) -> Result<horizon_audio::Sound, AssetError> {
+        let sound = self.cached(&self.inner.sounds, "sound", path, scope, |found| {
+            horizon_audio::Sound::from_bytes(&self.read_limited(found)?, found.path.clone())
+                .map_err(|error| AssetError::decode(&found.path, AssetKind::Sound, error))
+        })?;
+        Ok(horizon_audio::Sound::clone(&sound))
     }
 
     /// A decoded image (PNG, JPEG, or tone-mapped HDR and EXR).
