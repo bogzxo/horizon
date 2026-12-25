@@ -98,6 +98,8 @@ pub mod components3d;
 pub mod desktop;
 mod engine;
 mod even;
+#[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
+mod film_sound;
 mod frame_log;
 pub mod graphics_menu;
 pub mod inspect2d;

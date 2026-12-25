@@ -1297,6 +1297,8 @@ pub struct GameEngine {
     pub(crate) last_later: f64,
     pub(crate) last_steps: usize,
     pub(crate) capture: Schedule,
+    #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
+    film_sound: Option<crate::film_sound::FilmSound>,
     pub(crate) loops: Option<LoopLog>,
     /// Frame stage timings and the stats the hosts and services supply, for the
     /// performance overlay (`PerformanceOverlay::update_engine`). The host opens and
@@ -1389,6 +1391,8 @@ impl GameEngine {
             last_later: 0.,
             last_steps: 0,
             capture: Schedule::new(CaptureOptions::default()),
+            #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
+            film_sound: None,
             loops: None,
             diagnostics,
             pump_budget: Duration::from_millis(4),
@@ -1515,6 +1519,14 @@ impl GameEngine {
             self.config.window.size = size;
         }
         self.loops = options.log_loops_every.map(LoopLog::new);
+        #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
+        {
+            let path = options.film_sound.clone();
+            if path.is_some() && options.frame_time.is_none() {
+                crate::core::log_warning!("HORIZON_FILM_SOUND needs HORIZON_FRAME_TIME, or nobody knows how long a picture is seen.");
+            }
+            self.film_sound = path.filter(|_| options.frame_time.is_some()).map(crate::film_sound::FilmSound::new);
+        }
         self.capture = Schedule::new(options);
         self
     }
@@ -1533,6 +1545,18 @@ impl GameEngine {
     }
     pub fn capture_options(&self) -> &CaptureOptions {
         self.capture.options()
+    }
+    /// Whether the frames mix the sound themselves, so that no device may.
+    #[cfg(feature = "audio")]
+    pub(crate) fn films_sound(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.film_sound.is_some()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
+        }
     }
     pub fn viewport(&self) -> Rect {
         self.viewport
@@ -2430,6 +2454,15 @@ impl GameEngine {
         }
         self.capture
             .advance(self.runtime, &mut self.scenes.commands);
+        #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
+        if let (Some(film), Some(mixer)) =
+            (&mut self.film_sound, self.resources.get::<std::sync::Arc<horizon_audio::AudioMixer>>())
+        {
+            film.frame(mixer, f64::from(elapsed), self.capture.is_filmed());
+            if self.capture.has_all_pictures() {
+                film.end();
+            }
+        }
         self.input.end_frame();
         self.frame = frame;
         &self.frame
