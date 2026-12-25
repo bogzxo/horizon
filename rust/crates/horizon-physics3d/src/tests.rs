@@ -1849,6 +1849,175 @@ fn pole(carrier: Option<EntityId>, feet: Vec3) -> Ragdoll3DSetup {
     Ragdoll3DSetup { parts, mass: 30.0, friction: 0.6, tone, tone_fade, damping, layer: 1, mask, carrier }
 }
 
+/// Goes on for so many ticks and says by how much the energy of somebody limp grew at most, above the least that there has
+/// been, and when. It is how high they are and how fast, as metres of height, seen from where they were a tick ago. What the
+/// solver only moves has no speed for it, but everybody sees it.
+fn gains(scene: &mut Scene, figure: EntityId, ticks: usize) -> (f32, usize) {
+    let places = |scene: &Scene| -> Vec<(Vec3, Quat)> {
+        let bodies = scene.physics.state().ragdoll_bodies(figure);
+        bodies.map(|body| (convert::vec3(body.center_of_mass()), convert::quat(*body.rotation()))).collect()
+    };
+    scene.step();
+    let (mut last, mut least, mut most) = (places(scene), f32::MAX, (0.0, 0));
+    for tick in 1..ticks {
+        scene.step();
+        let now = places(scene);
+        let (mut all, mut whole) = (0.0, 0.0);
+        for (body, (now, last)) in scene.physics.state().ragdoll_bodies(figure).zip(now.iter().zip(&last)) {
+            let inertia = &body.mass_properties().local_mprops;
+            let (speed, turn) = ((now.0 - last.0) / DT, now.1 * last.1.inverse());
+            let spin = if turn.w < 0.0 { -turn } else { turn }.to_scaled_axis() / DT;
+            let spin = (now.1 * convert::quat(inertia.principal_inertia_local_frame)).inverse() * spin;
+            let turning = convert::vec3(inertia.principal_inertia()).dot(spin * spin);
+            let height = (now.0.y + last.0.y) * 0.5;
+            all += (body.mass() * speed.length_squared() + turning) * 0.5 / -GRAVITY.y + body.mass() * height;
+            whole += body.mass();
+        }
+        let energy = all / whole;
+        least = least.min(energy);
+        if energy - least > most.0 {
+            most = (energy - least, tick);
+        }
+        last = now;
+    }
+    most
+}
+
+#[test]
+fn a_doll_that_lands_gains_nothing_from_it() {
+    // It begins in the air and lands on the end of its lowest part, which isn't the heaviest.
+    let doll = |push: Option<Vec3>| {
+        let mut scene = Scene::default();
+        scene.ground();
+        let figure = scene.entity("doll", at(Vec3::ZERO));
+        let part = |(number, weight): (usize, f32)| RagdollPart3D {
+            position: Vec3::Y * 0.5 * (number + 1) as f32,
+            velocity: Vec3::ZERO,
+            weight,
+            ends: [Vec3::ZERO, Vec3::Y * if number == 2 { 0.42 } else { 0.5 }],
+            radius: 0.08,
+            bend: if number == 2 {
+                Bend3D::Ball { along: Vec3::Y, front: Vec3::NEG_Z, swing: 0.87, side: 0.7, twist: 0.87 }
+            } else {
+                Bend3D::Ball { along: Vec3::Y, front: Vec3::NEG_Z, swing: 0.61, side: 0.44, twist: 0.44 }
+            },
+            apart: 7,
+            ..pole(None, Vec3::ZERO).parts[number]
+        };
+        let parts = [14.0, 34.0, 6.0].into_iter().enumerate().map(part).collect();
+        let setup = Ragdoll3DSetup { parts, mass: 70.0, tone: 0.25, tone_fade: 0.5, damping: 8.0, ..pole(None, Vec3::ZERO) };
+        scene.physics.set_ragdoll(figure, &setup);
+        scene.physics.push_ragdoll(figure, Vec3::Z * 40.0, push);
+        gains(&mut scene, figure, 300)
+    };
+    for push in [None, Some(Vec3::Y * 0.6)] {
+        let (gain, tick) = doll(push);
+        println!("pushed at {push:?} it gains {gain} m in tick {tick}");
+        assert!(gain < 0.03, "pushed at {push:?} it gains {gain} m in tick {tick}");
+    }
+}
+
+/// The figures in `tests/falls.txt`, right when each of them begins to fall. The new one has 17 parts and the old one 13, and
+/// most of them are falls in which something went wrong once.
+fn falls() -> Vec<(&'static str, f32, Vec<RagdollPart3D>)> {
+    let mut lines = include_str!("../tests/falls.txt").lines();
+    let mut falls = vec![];
+    while let Some(line) = lines.next() {
+        let [name, push, parts] = line.split('|').collect::<Vec<_>>().try_into().unwrap();
+        let part = |line: &str| {
+            let (parent, rest) = line.split_once(' ').unwrap();
+            let (apart, rest) = rest.split_once(' ').unwrap();
+            let numbers: Vec<f32> = rest.split(' ').map(|n| n.parse().unwrap()).collect();
+            let point = |at: usize| Vec3::from_slice(&numbers[at..]);
+            let turn = |at: usize| Quat::from_slice(&numbers[at..]).normalize();
+            let bend = if numbers.len() == 30 {
+                Bend3D::Hinge { axis: point(25), from: numbers[28], to: numbers[29] }
+            } else {
+                Bend3D::Ball { along: point(25), front: point(28), swing: numbers[31], side: numbers[32], twist: numbers[33] }
+            };
+            let (parent, apart) = (parent.parse().ok(), u32::from_str_radix(apart, 16).unwrap());
+            RagdollPart3D {
+                parent,
+                position: point(0),
+                rotation: turn(3),
+                velocity: point(7),
+                spin: point(10),
+                weight: numbers[13],
+                ends: [point(14), point(17)],
+                radius: numbers[20],
+                rest: turn(21),
+                bend,
+                apart,
+            }
+        };
+        falls.push((name, push.parse().unwrap(), lines.by_ref().take(parts.parse().unwrap()).map(part).collect()));
+    }
+    falls
+}
+
+/// By how many degrees a part is bent further than its joint allows.
+fn bent_too_far(part: &RagdollPart3D, parent: Quat, own: Quat) -> f32 {
+    let turn = (parent * part.rest).inverse() * own;
+    let past = match part.bend {
+        Bend3D::Hinge { axis, from, to } => {
+            let turn = if turn.w < 0.0 { -turn } else { turn };
+            let about = 2.0 * Vec3::new(turn.x, turn.y, turn.z).dot(axis.normalize()).atan2(turn.w);
+            (from.min(to) - about).max(about - to.max(from))
+        }
+        // The narrower angle for sure, and the wider one at the most.
+        Bend3D::Ball { along, swing, side, .. } => (turn * along).angle_between(along) - swing.max(side),
+    };
+    past.to_degrees()
+}
+
+#[test]
+fn whoever_falls_gains_nothing_from_it_and_no_limb_stays_bent_too_far() {
+    let fall = |name: &str, push: f32, parts: Vec<RagdollPart3D>| {
+        let mut scene = Scene::default();
+        match name.split(' ').nth(1).unwrap() {
+            "stairs" => {
+                for step in 0..12 {
+                    let down = Vec3::new(0.0, -0.17, -0.28) * step as f32;
+                    scene.block(BlockShape::Box, Vec3::new(3.0, 0.2, 0.28), down - Vec3::Y * 0.2);
+                }
+                scene.block(BlockShape::Box, Vec3::new(20.0, 1.0, 20.0), Vec3::new(0.0, -3.04, -10.0));
+                scene.block(BlockShape::Box, Vec3::new(3.0, 0.2, 6.0), Vec3::new(0.0, -0.2, 3.14));
+            }
+            "ride" => {
+                scene.platform(Vec3::new(20.0, 0.4, 20.0), Vec3::ZERO);
+            }
+            _ => {
+                scene.ground();
+            }
+        }
+        if name.contains("wall") {
+            scene.block(BlockShape::Box, Vec3::new(4.0, 3.0, 0.3), Vec3::NEG_Z * 0.6);
+        }
+        let figure = scene.entity("figure", at(Vec3::ZERO));
+        let setup = Ragdoll3DSetup { parts, mass: 60.0, tone: 0.25, tone_fade: 0.5, damping: 8.0, ..pole(None, Vec3::ZERO) };
+        scene.physics.set_ragdoll(figure, &setup);
+        if push > 0.0 {
+            scene.physics.push_ragdoll(figure, Vec3::NEG_Z * push, Some(Vec3::new(0.0, 1.3, 0.2)));
+        }
+        let (gain, tick) = gains(&mut scene, figure, 420);
+        let mut places = vec![];
+        scene.physics.ragdoll(figure, &mut places);
+        let bent = |(part, place): (&RagdollPart3D, &PartPlace3D)| {
+            part.parent.map_or(0.0, |parent| bent_too_far(part, places[usize::from(parent)].rotation, place.rotation))
+        };
+        let bent = setup.parts.iter().zip(&places).map(bent).fold(0.0, f32::max);
+        let rests = scene.physics.ragdoll_rests(figure);
+        println!("{name}, pushed by {push}: gains {gain} m in tick {tick}, bent {bent} degrees too far, lies still {rests}");
+        gain < 0.1 && bent < 10.0 && rests
+    };
+    let wrong: Vec<_> = std::thread::scope(|scope| {
+        let begin = |(name, push, parts)| (name, scope.spawn(move || fall(name, push, parts)));
+        let all: Vec<_> = falls().into_iter().map(begin).collect();
+        all.into_iter().filter_map(|(name, fall)| (!fall.join().unwrap()).then_some(name)).collect()
+    });
+    assert!(wrong.is_empty(), "{wrong:?}");
+}
+
 #[test]
 fn a_limp_figure_falls_hangs_together_and_takes_its_character_along() {
     let mut scene = Scene::default();

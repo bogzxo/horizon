@@ -4,8 +4,8 @@
 use glam::{Mat3, Quat, Vec3};
 use horizon_scene::EntityId;
 use rapier3d::dynamics::{
-    CoefficientCombineRule, GenericJoint, GenericJointBuilder, ImpulseJointHandle, JointAxesMask, JointAxis, MassProperties,
-    RigidBodyBuilder, RigidBodyHandle,
+    CoefficientCombineRule, GenericJoint, GenericJointBuilder, ImpulseJointHandle, IntegrationParameters, JointAxesMask,
+    JointAxis, MassProperties, RigidBodyBuilder, RigidBodyHandle, SpringCoefficients,
 };
 use rapier3d::geometry::{
     ActiveCollisionTypes, ColliderBuilder, ColliderHandle, Group, InteractionGroups, SolverFlags,
@@ -45,6 +45,21 @@ const DAMPING: [f32; 2] = [0.05, 0.8];
 /// How often a second, in radians, a part swings about where muscles of full strength hold it. Weaker ones hold it with
 /// less.
 const PULL: f32 = 60.0;
+/// How the joints pull together what has come apart, in swings a second, and how much that is damped.
+///
+/// By itself a joint of rapier makes good all of what is wrong in every small step, however hard it has to pull. In somebody
+/// who lands that puts in more than the fall did, and a doll that fell from half a metre flew up again by more than that.
+/// Softer ones let limbs come apart, harder ones throw them again.
+const HOLDS: [f32; 2] = [60.0, 2.0];
+/// How fast at most, in metres or radians a second, something is put right that is wrong. The usual 3 are too few for a leg
+/// that somebody falls on. It stayed bent the wrong way for good, although its joint did push.
+const RIGHTS: f32 = 25.0;
+/// How often in each small step the joints and contacts are gone through, and how often once more to take away the speed that
+/// putting things right has left. A limp figure is a long chain, and once is not enough for all of it.
+const PASSES: [usize; 2] = [2, 4];
+/// No part weighs less than so much of all of them. The tip of a tail between the floor and a heavy hip shot off at 40 m/s
+/// and took the figure along.
+const LIGHTEST: f32 = 0.01;
 /// A clip bends limbs further than a joint does. The joint lets them be as they are at first, and closes in on them within
 /// so many seconds. If it did so at once, it would throw the limbs about.
 const CLOSES: f32 = 0.8;
@@ -380,6 +395,11 @@ fn set_muscle(joint: &mut GenericJoint, strength: f32, damping: f32) {
 }
 
 impl State {
+    #[cfg(test)]
+    pub(crate) fn ragdoll_bodies(&self, id: EntityId) -> impl Iterator<Item = &rapier3d::dynamics::RigidBody> {
+        self.ragdolls[&id].parts.iter().filter_map(|part| self.sim.bodies.get(part.body))
+    }
+
     /// Whether the entity is limp, or somebody whose figure is.
     fn is_limp(&self, id: EntityId) -> bool {
         self.ragdolls.values().any(|ragdoll| ragdoll.carrier == Some(id))
@@ -400,7 +420,8 @@ impl State {
             .iter()
             .map(|part| ColliderBuilder::capsule_from_endpoints(vector(part.ends[0]), vector(part.ends[1]), part.radius))
             .collect();
-        let whole: f32 = setup_parts.iter().map(|part| part.weight).sum();
+        let least = setup_parts.iter().map(|part| part.weight).sum::<f32>() * LIGHTEST;
+        let whole: f32 = setup_parts.iter().map(|part| part.weight.max(least)).sum();
         let groups = InteractionGroups::new(
             Group::from_bits_retain(setup.layer),
             Group::from_bits_retain(setup.mask),
@@ -425,7 +446,7 @@ impl State {
                 .pose(part.pose())
                 // The solver wants to know how fast its middle is.
                 .linvel(vector(part.velocity + part.spin.cross(middle)))
-                .additional_mass_properties(part.mass((setup.whole_mass() * part.weight / whole).max(0.001)))
+                .additional_mass_properties(part.mass((setup.whole_mass() * part.weight.max(least) / whole).max(0.001)))
                 .angvel(vector(part.spin))
                 .linear_damping(DAMPING[0])
                 .angular_damping(DAMPING[1])
@@ -457,7 +478,11 @@ impl State {
                 let held = (setup_parts[above].rotation.inverse() * part.rotation).normalize();
                 let muscle = GenericJointBuilder::new(JointAxesMask::empty()).contacts_enabled(false);
                 let muscle = muscle.local_frame1(pose(part.anchor(&setup_parts[above]), held)).build();
-                let mut hold = |joint: GenericJoint| joints.insert(parts[above].body, body, joint, true);
+                let mut hold = |mut joint: GenericJoint| {
+                    let [natural_frequency, damping_ratio] = HOLDS;
+                    joint.softness = SpringCoefficients { natural_frequency, damping_ratio };
+                    joints.insert(parts[above].body, body, joint, true)
+                };
                 let (joint, muscle) = (hold(joint), hold(muscle));
                 Link { joint, cones: cones.map(|cone| cone.map(&mut hold)), muscle, held, limits, frames }
             });
@@ -506,6 +531,19 @@ impl State {
                 collider.set_collision_groups(groups);
             }
         }
+    }
+
+    /// How the next step is worked out. As long as a figure falls, that takes more care, for all there is.
+    pub fn care(&self) -> IntegrationParameters {
+        let falls = |ragdoll: &Ragdoll| {
+            ragdoll.parts.iter().filter_map(|part| self.sim.bodies.get(part.body)).any(|body| !body.is_sleeping())
+        };
+        let mut params = self.sim.params;
+        if self.ragdolls.values().any(falls) {
+            [params.num_internal_pgs_iterations, params.num_internal_stabilization_iterations] = PASSES;
+            params.normalized_max_corrective_velocity = RIGHTS;
+        }
+        params
     }
 
     /// Before a step: the joints close in on limbs that are bent too far, and the muscles hold on as hard as they still do.
