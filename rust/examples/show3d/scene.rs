@@ -284,23 +284,31 @@ impl Shot {
     }
 }
 
-pub fn view(from: Vec3, to: Vec3, fov: f32, extent: [u32; 2]) -> View3D {
-    let d = to - from;
-    let rotation = Quat::from_rotation_y((-d.x).atan2(-d.z)) * Quat::from_rotation_x(d.y.atan2(d.x.hypot(d.z)));
-    let camera = Camera { position: from, rotation, projection: Projection3D::Perspective { fov }, near: 0.05 };
-    // A preset counts as a whole, with its budget and its memory, as a game gets it.
-    let mut settings = match std::env::var("HORIZON_PRESET").as_deref() {
-        Ok("low") => Settings3D::low(),
-        Ok("balanced") => Settings3D::balanced(),
-        Ok("high") => Settings3D::high(),
-        // Without one everything stays as sharp as asked for, for comparing shapes with one another.
-        _ => Settings3D {
+/// The preset that `HORIZON_PRESET` names, and that name. It counts as a whole, with its budget and its memory, as a game gets it,
+/// and without a name it is the one that games begin with.
+pub fn preset() -> Result<(String, Settings3D), String> {
+    let name = std::env::var("HORIZON_PRESET").unwrap_or_else(|_| "balanced".into());
+    let settings = match name.as_str() {
+        "low" => Settings3D::low(),
+        "balanced" => Settings3D::balanced(),
+        "high" => Settings3D::high(),
+        // Everything stays as sharp as asked for, for comparing shapes with one another. No game draws like this.
+        "sharp" => Settings3D {
             geometry_heap_bytes: 512 << 20,
             // Sixteen lamps shine to all sides, and each has six maps.
             shadow_pool: [8192, 8192],
             ..Settings3D::default()
         },
+        _ => return Err(format!("there is no preset {name}, only low, balanced, high and sharp")),
     };
+    Ok((name, settings))
+}
+
+pub fn view(from: Vec3, to: Vec3, fov: f32, extent: [u32; 2]) -> View3D {
+    let d = to - from;
+    let rotation = Quat::from_rotation_y((-d.x).atan2(-d.z)) * Quat::from_rotation_x(d.y.atan2(d.x.hypot(d.z)));
+    let camera = Camera { position: from, rotation, projection: Projection3D::Perspective { fov }, near: 0.05 };
+    let (_, mut settings) = preset().unwrap_or_else(|told| panic!("{told}"));
     // POOL=4096x4096 compares shadow atlases with one another.
     if let Some(pool) = std::env::var("POOL").ok().and_then(|pool| {
         let (width, height) = pool.split_once('x')?;
