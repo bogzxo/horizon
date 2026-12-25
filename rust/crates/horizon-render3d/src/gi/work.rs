@@ -2222,6 +2222,7 @@ mod tests {
             outdated: false,
             answer: Some(answer),
             lit: true,
+            gone: false,
             once: true,
             at: Vec3::new(0.1, 0.2, 0.3),
             light: [5.0, 90.0, 0.0, 1.0],

@@ -15,9 +15,6 @@
 // of an edge if none of the 320 in a tile found anything, because then it is lit. The same goes for a tile right behind something,
 // where all found it.
 //
-// Where the readers don't agree about a lamp that gives next to nothing beside what surely arrives, nobody sees which of them is
-// right, and with `TRIAL_FAINT_EDGES` a pixel takes the word of the reader beside it.
-//
 // The memory of the group isn't cleared for it, so it clears what it adds to.
 @group(0) @binding(15) var<storage, read_write> tile_lamps: array<u32>;
 
@@ -30,11 +27,6 @@ override EACH_ASKS: bool = false;
 override SUN_APART: bool = false;
 /// Whether the pixels of a tile tell each other what they found of the sun, `sun_tiles` in trial.rs. With 2 they do so after two reads.
 const TRIAL_SUN_TILES = 0u;
-/// The most that the lamps may give together to a matt pixel for which it takes the word of its reader, in percent of the light that
-/// surely arrives there. `faint_edges` in trial.rs.
-const TRIAL_FAINT_EDGES = 0.0;
-/// Below this roughness a lamp can shine in a highlight far brighter than all others, so none is faint.
-const FAINT_FROM = 0.4;
 /// Of each pixel, with 1 in `w` where there is a surface.
 var<workgroup> places: array<vec4<f32>, 64>;
 var<workgroup> normals: array<vec3<f32>, 64>;
@@ -60,8 +52,6 @@ var<workgroup> taken: array<atomic<u32>, 2>;
 var<workgroup> twice: array<atomic<u32>, 2>;
 var<workgroup> some_lit: array<atomic<u32>, 2>;
 var<workgroup> some_dark: array<atomic<u32>, 2>;
-/// For `TRIAL_FAINT_EDGES`: for each reader two words with the slots that it found lit.
-var<workgroup> reader_lit: array<atomic<u32>, 1u + 15u * u32(TRIAL_FAINT_EDGES > 0.0)>;
 /// What pixels leave to all others, each with its pixel in the lowest 6 bits and the place of the lamp in `lamp_of` above them. If there
 /// is more than fits, pixels ask by themselves.
 const LEFT_ROOM = 1024u;
@@ -123,32 +113,6 @@ fn is_beside(reader: u32, mine: Asking) -> bool {
 /// The same for any pixel of the tile.
 fn asking_in(at: u32) -> Asking { return asking_at(places[at].xyz, normals[at], (at & 3u) | (((at >> 3u) & 3u) << 2u)); }
 
-/// What a lamp gives to a place if nothing is in the way, for each part of its colour.
-fn light_at(i: u32, position: vec3<f32>) -> vec3<f32> { return lights[i].color * arriving(lights[i], lights[i].position - position); }
-
-/// Up to how much light lamps are faint for a pixel of this roughness, all of them together and for each colour, by what it gets itself
-/// from the lamps that no reader found dark. What a reader gets from them says little, since a pixel beside it on bumpy ground may be
-/// turned away from the lamp.
-///
-/// A metal has nothing but the highlight. Where that of a faint lamp is and that of a strong one isn't, the strong one falls behind with
-/// the eighth power of the roughness, so the limit goes down as fast.
-fn faint_up_to(mine: Asking, roughness: f32) -> vec3<f32> {
-    if roughness < FAINT_FROM { return vec3<f32>(0.0); }
-    var sure = vec3<f32>(0.0);
-    for (var half = 0u; half < SLOT_WORDS; half++) {
-        var here = atomicLoad(&some_lit[half]) & ~atomicLoad(&some_dark[half]) & ~atomicLoad(&twice[half]);
-        while here != 0u {
-            let i = lamp_of[half * 32u + firstTrailingBit(here)];
-            here &= here - 1u;
-            let to_light = normalize(lights[i].position - mine.position);
-            sure += light_at(i, mine.position) * max(dot(mine.normal, to_light), 0.0);
-        }
-    }
-    let square = roughness * roughness;
-    let fourth = square * square;
-    return sure * TRIAL_FAINT_EDGES * 0.01 * fourth * fourth;
-}
-
 /// Asks for some of the lamps from the places of the readers.
 fn read_for_all(index: u32) {
     let jobs = atomicLoad(&many_asked) * READERS;
@@ -156,11 +120,9 @@ fn read_for_all(index: u32) {
         let i = asked_list[job / READERS];
         let at = reader_at(job % READERS);
         if places[at].w == 0.0 { continue; }
-        let from_here = asking_in(at);
-        let answer = ask(i, from_here);
+        let answer = ask(i, asking_in(at));
         let slot = lamp_slots[i];
         if answer == LIT {
-            if TRIAL_FAINT_EDGES > 0.0 { atomicOr(&reader_lit[(job % READERS) * 2u + word_of(slot)], bit_of(slot)); }
             atomicOr(&some_lit[word_of(slot)], bit_of(slot));
         }
         if answer == DARK {
@@ -173,14 +135,8 @@ fn read_for_all(index: u32) {
 /// rest to all 64 invocations. A few pixels, on an edge or beside no reader, ask for all lamps and most for none, and if each asked
 /// by itself, all of them would wait for those few.
 struct Rest { bits: vec2<u32>, several: vec2<u32> }
-fn leave_to_all(index: u32, mine: Asking, roughness: f32) -> Rest {
-    let reader = reader_of(index);
-    let beside = is_beside(reader, mine);
-    // Most pixels have nothing left to ask and never need it.
-    var faint = vec3<f32>(0.0);
-    var is_known = false;
-    // What the lamps give together that were left to the reader. Many faint ones can meet in a pixel.
-    var given = vec3<f32>(0.0);
+fn leave_to_all(index: u32, mine: Asking) -> Rest {
+    let beside = is_beside(reader_of(index), mine);
     var rest = Rest(vec2<u32>(0u), vec2<u32>(0u));
     for (var half = 0u; half < SLOT_WORDS; half++) {
         let lit = atomicLoad(&some_lit[half]);
@@ -197,18 +153,6 @@ fn leave_to_all(index: u32, mine: Asking, roughness: f32) -> Rest {
             here &= here - 1u;
             let i = lamp_of[half * 32u + slot];
             if !shines_on(i, mine.position, mine.normal) { continue; }
-            if TRIAL_FAINT_EDGES > 0.0 && beside {
-                if !is_known {
-                    faint = faint_up_to(mine, roughness);
-                    is_known = true;
-                }
-                let with_it = given + light_at(i, mine.position);
-                if all(with_it <= faint) {
-                    given = with_it;
-                    found |= atomicLoad(&reader_lit[reader * 2u + half]) & (1u << slot);
-                    continue;
-                }
-            }
             let at = atomicAdd(&many_left, 1u);
             if at < LEFT_ROOM {
                 left_over[at] = index | ((half * 32u + slot) << 6u);
@@ -306,9 +250,6 @@ fn cs_tile_bits(
         atomicStore(&some_lit[index], 0u);
         atomicStore(&some_dark[index], 0u);
     }
-    if TRIAL_FAINT_EDGES > 0.0 {
-        atomicStore(&reader_lit[index & 15u], 0u);
-    }
 
     if SUN_APART && index < 8u { atomicStore(&sun_rows[index], 0u); }
     if COUNTS_READS && index < 8u {
@@ -321,8 +262,6 @@ fn cs_tile_bits(
     let is_there = seen != 0.0;                                      // or the sky, which nobody counts
     var mine: Asking;
     var bits = vec2<u32>(0u);
-    // Of a coat 0, because it can be smooth on anything.
-    var roughness = 0.0;
     if is_there {
         let ndc = (vec2<f32>(pixel) + 0.5) * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
         let at = view.inv_view_proj * vec4<f32>(ndc, seen, 1.0);
@@ -342,9 +281,7 @@ fn cs_tile_bits(
             if (mask & ~atomicLoad(&froxel_lamps[word])) != 0u { atomicOr(&froxel_lamps[word], mask); }
         }
         let params = textureLoad(gb_params, pixel, 0);
-        let is_leaf = (u32(params.a * 255.0 + 0.5) & 15u) == 5u;
-        if is_leaf || params.z == 0.0 { roughness = params.x; }
-        if is_leaf && params.z > 0.0 && atomicLoad(&some_leaf) == 0u { atomicStore(&some_leaf, 1u); }
+        if (u32(params.a * 255.0 + 0.5) & 15u) == 5u && params.z > 0.0 && atomicLoad(&some_leaf) == 0u { atomicStore(&some_leaf, 1u); }
     }
     workgroupBarrier();
 
@@ -432,7 +369,7 @@ fn cs_tile_bits(
         read_for_all(index);
         workgroupBarrier();
         var rest = Rest(vec2<u32>(0u), vec2<u32>(0u));
-        if is_there { rest = leave_to_all(index, mine, roughness); }
+        if is_there { rest = leave_to_all(index, mine); }
         workgroupBarrier();
         read_what_is_left(index);
         workgroupBarrier();
