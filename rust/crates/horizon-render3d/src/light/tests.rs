@@ -1207,10 +1207,21 @@ fn a_tile_below_a_roof_asks_nothing_for_the_sun() {
                 stage.shoot(&rig);
             }
             let picture = stage.shoot(&rig).hdr;
-            (picture, stage.light_counts(&rig)[2].mean)
+            let reads = stage.light_counts(&rig)[2].mean;
+            // While the sun turns, not all levels are drawn for the same direction.
+            let turning: Vec<_> = (1..=8)
+                .map(|step| {
+                    stage.world.environment.sun_direction = sun_from(65.0 - step as f32 * 0.7, 20.0 + step as f32);
+                    stage.shoot(&rig).hdr
+                })
+                .collect();
+            (picture, reads, turning)
         };
-        let [(usual, reads), (left, fewer)] = [0.0, 1.0].map(shoot);
+        let [(usual, reads, turning), (left, fewer, turning_left)] = [0.0, 1.0].map(shoot);
         crate::trial::set("").unwrap();
+        for (step, (a, b)) in turning.iter().zip(&turning_left).enumerate() {
+            assert_eq!(others(a, b), 0, "{}: frame {step} of a sun that turns", rig.name);
+        }
         let off = others(&usual, &left);
         println!("{}: {off} of {} px are others, {reads} reads for a pixel and then {fewer}", rig.name, usual.len());
         assert_eq!(off, 0);
