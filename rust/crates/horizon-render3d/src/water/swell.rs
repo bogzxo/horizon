@@ -19,7 +19,9 @@ pub fn swell(metres: f32, highest: f32, seconds: f32, tick: f32) -> WaveTable {
             // Those along the wind are the largest, and none goes against it.
             let strength = way.x.max(0.0).powi(3) * length.powf(-1.9) * (-2.0 / (length * length)).exp();
             if length > 0.0 && length <= MOST as f32 && strength > 1.0e-4 {
-                let phase = (waves.len() as f32 * 0.618_034).fract() * TAU;
+                // Phases that rise evenly from wave to wave would have the crests of many meet at one place.
+                let number_of = waves.len() as f32;
+                let phase = (number_of * number_of * 0.618_034).fract() * TAU;
                 waves.push((number * one, way, strength, (9.81 * length * one).sqrt(), phase));
             }
         }

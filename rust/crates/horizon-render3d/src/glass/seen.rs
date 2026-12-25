@@ -73,7 +73,7 @@ impl Seen {
         let planes = view::planes(&view.camera, size).map(Vec4::from);
         let mut words = self.glass.iter().enumerate().filter(|(_, word)| **word != 0);
         words.any(|(number, word)| {
-            let bits = std::iter::successors(Some(*word), |left| Some(left & (left - 1))).take_while(|left| *left != 0);
+            let bits = std::iter::successors(Some(*word), |left| Some(left & left.wrapping_sub(1))).take_while(|left| *left != 0);
             bits.into_iter().any(|left| {
                 let at = number * 64 + left.trailing_zeros() as usize;
                 self.may_show(world, at, view.camera.position, &planes) && world.instances.get(at).is_some_and(&counts)

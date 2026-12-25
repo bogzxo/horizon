@@ -868,7 +868,7 @@ pub static DOUBT_MIDDLE: Switch = Switch::new(
     "doubt_middle",
     "Light of the probes, where something has just gone and no probe has said yet that it sees the place. 1 it gets what most of the probes around it have, 0 their mean, which one very bright one decides alone",
     [0.0, 1.0, 1.0],
-    1.0,
+    0.0,
     "TRIAL_DOUBT_MIDDLE",
 );
 

@@ -50,6 +50,8 @@ impl Cell {
 #[derive(Clone, Debug)]
 pub struct Cover {
     heights: Vec<f32>,
+    /// Where the camera is, along X and Z.
+    eye: Vec2,
     /// The lowest cell of each level.
     first: Option<[IVec2; LEVELS]>,
     /// Places in `heights` to ask about, the nearest first after a jump, and for each place whether it is among them. So the list
@@ -60,7 +62,7 @@ pub struct Cover {
 
 impl Default for Cover {
     fn default() -> Self {
-        Self { heights: vec![UNKNOWN; LEVELS * SIDE * SIDE], first: None, asks: VecDeque::new(), waits: vec![false; LEVELS * SIDE * SIDE] }
+        Self { heights: vec![UNKNOWN; LEVELS * SIDE * SIDE], eye: Vec2::ZERO, first: None, asks: VecDeque::new(), waits: vec![false; LEVELS * SIDE * SIDE] }
     }
 }
 
@@ -70,9 +72,10 @@ impl Cover {
         &self.heights
     }
 
-    /// The middle of the finer level, along X and Z. The other one is at most one of its cells off.
+    /// From where the reach is measured, along X and Z. That is the camera and not the middle of the map, which goes from cell to
+    /// cell and would have what lies far away change in steps. Each level has its middle at most half a cell off.
     pub fn middle(&self) -> Vec2 {
-        self.first.map_or(Vec2::ZERO, |first| (first[0].as_vec2() + (SIDE / 2) as f32) * CELLS[0])
+        self.eye
     }
 
     /// The cell with the lowest numbers of a level. `None` before the first [`follow`](Self::follow).
@@ -92,6 +95,7 @@ impl Cover {
         if !eye.is_finite() {
             return;
         }
+        self.eye = eye;
         let half = SIDE as i32 / 2;
         let first = CELLS.map(|cell| (eye / cell).round().as_ivec2() - half);
         let Some(before) = self.first.replace(first) else {
@@ -182,7 +186,7 @@ impl Cover {
 
     /// The map as it is now, for whoever only wants to know what is in it. It can't go on by itself.
     pub fn shared(&self) -> Self {
-        Self { heights: self.heights.clone(), first: self.first, asks: VecDeque::new(), waits: vec![] }
+        Self { heights: self.heights.clone(), eye: self.eye, first: self.first, asks: VecDeque::new(), waits: vec![] }
     }
 
     /// Whether everything around has been asked about.
@@ -295,7 +299,8 @@ mod tests {
                 cover.tell(cell, Some(if (4.0..10.0).contains(&cell.place().x) { 3.0 } else { 0.0 }));
             }
             let now = cover.open(place);
-            assert!(last.replace(now).is_none_or(|last: f32| (last - now).abs() < 0.005), "step {step}: {last:?} and then {now}");
+            let before = last.replace(now).unwrap_or(now);
+            assert!((before - now).abs() < 0.005, "step {step}: {before} and then {now}");
         }
         assert_eq!(last, Some(0.0));
     }
@@ -327,6 +332,7 @@ mod tests {
             cover.follow(there + Vec2::splat((step % 2) as f32 * 0.6));
             assert!(cover.waiting() <= SIDE * SIDE * LEVELS);
         }
+        first.into_iter().for_each(|cell| _ = cover.tell(cell, Some(1.0)));
         while let Some(cell) = cover.next_cell() {
             assert!(cover.holds(cell) && (cell.place() - there).abs().max_element() < 131.0);
             cover.tell(cell, Some(1.0));
