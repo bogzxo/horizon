@@ -1294,6 +1294,9 @@ fn what_stood_still_leaves_no_outline() {
         let home = Vec3::new(-0.4, 1.9, 1.0);
         stage.place(cube, home, Quat::from_rotation_z(-0.12), Vec3::new(0.5, 3.2, 0.3), paint(0.5, 0.04, 0.03));
         let thing = stage.world.instances.len() - 1;
+        // The other one sways by less than a pixel before it goes, as a figure does that breathes.
+        let sways = home - Vec3::X * 2.1;
+        stage.place(cube, sways, Quat::from_rotation_z(-0.12), Vec3::new(0.5, 3.2, 0.3), paint(0.5, 0.04, 0.03));
         for bar in 0..11 {
             // About 1/55 m is a pixel there.
             let wide = (0.2 + 0.1 * bar as f32) / 55.0;
@@ -1304,9 +1307,13 @@ fn what_stood_still_leaves_no_outline() {
         stage.world.instances[thing..].iter_mut().for_each(|i| i.flags |= INSTANCE_NO_SHADOW);
         let set = |stage: &mut Stage, frame: u32| {
             // Six pixels a frame, from one frame to the next.
-            let x = |frame: u32| home.x - 0.11 * (frame + 1).saturating_sub(STILL) as f32;
-            let thing = &mut stage.world.instances[thing];
-            (thing.world[0][3], thing.prev_world[0][3]) = (x(frame), x(frame.saturating_sub(1)));
+            let gone = |frame: u32| 0.11 * (frame + 1).saturating_sub(STILL) as f32;
+            let sway = |frame: u32| 0.8 / 55.0 * ((frame as f32 - 15.0) * std::f32::consts::TAU / 90.0).sin();
+            let before = frame.saturating_sub(1);
+            let [rigid, swaying] = &mut stage.world.instances[thing..thing + 2] else { unreachable!() };
+            (rigid.world[0][3], rigid.prev_world[0][3]) = (home.x - gone(frame), home.x - gone(before));
+            let x = |frame: u32| sways.x + sway(frame) - gone(frame);
+            (swaying.world[0][3], swaying.prev_world[0][3]) = (x(frame), x(before));
         };
         set(&mut stage, 0);
         stage.settle(&rig);
@@ -1315,19 +1322,19 @@ fn what_stood_still_leaves_no_outline() {
             let visible: Vec<GpuVisibleCluster> = stage.buffer(&rig, &stage.scene.visible_clusters);
             let ids = read(&rig, &stage.targets.visibility.texture, 2);
             let ids = ids.as_chunks::<2>().0;
-            let is_thing = |id: &[u32; 2]| id[0] != 0 && visible[id[0] as usize - 1].instance == thing as u32;
+            let is_thing = |id: &[u32; 2]| id[0] != 0 && (thing..thing + 2).contains(&(visible[id[0] as usize - 1].instance as usize));
             [ids.iter().map(is_thing).collect(), ids.iter().map(|id| id[0] == 0).collect()]
         };
         let picture = |stage: &Stage| -> Vec<Vec3> { resolved(&rig, stage).into_iter().map(|c| shown(c, exposure)).collect() };
         // The bars without the memory of what has gone and with it, the thing after it has gone, and the same without it.
-        let mut swings = [0; 2];
+        let mut swings = vec![];
         let mut pictures = vec![];
         let mut was = vec![false; (size[0] * size[1]) as usize];
         let (mut is, mut sky) = (was.clone(), was.clone());
         for (at, (memory, there)) in [(false, true), (true, true), (true, false)].into_iter().enumerate() {
             stage.world.views[0].settings.taa_memory = memory;
             if !there {
-                stage.world.instances[thing].flags &= !INSTANCE_VISIBLE;
+                stage.world.instances[thing..thing + 2].iter_mut().for_each(|i| i.flags &= !INSTANCE_VISIBLE);
                 stage.world.epoch += 1;
             }
             let mut ends = vec![(f32::MAX, 0.0f32); was.len()];
@@ -1347,13 +1354,18 @@ fn what_stood_still_leaves_no_outline() {
                 }
             }
             if there {
-                swings[at] = ends.iter().filter(|(least, most)| most - least >= 8.0 / 255.0).count();
+                swings.push(ends);
             }
             pictures.push(picture(&stage));
         }
         let [_, after, clean] = &pictures[..] else { unreachable!() };
         save("outline_after", &rig, size, after.iter().copied());
         save("outline_clean", &rig, size, clean.iter().copied());
+        // The edge that sways changes what is seen beside it.
+        let swings: Vec<usize> = swings
+            .iter()
+            .map(|ends| (0..ends.len()).filter(|i| ends[*i].1 - ends[*i].0 >= 8.0 / 255.0 && !around(*i, 3).any(|k| was[k])).count())
+            .collect();
         println!("{}: {} pixels swing by 8 of 255 or more without the memory, {} with it", rig.name, swings[0], swings[1]);
         let mut failed = vec![];
         for (name, over_sky) in [("ground", false), ("sky", true)] {

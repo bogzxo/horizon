@@ -167,15 +167,22 @@ fn tap(x: f32, y: f32, weight: f32) -> vec4<f32> {
 /// Whether something has left this pixel that stood still at its edge. Its edge has made the pixel jump like a wire does, but
 /// beside an edge there is a pixel that the thing has covered in every frame, so its history is steady. If that one shows
 /// something else now, and nothing around differs by as much any more, the thing isn't hidden by the jitter but gone.
+///
+/// An edge that has swayed a little before it left, like that of a figure that breathes, has made the pixel beside it jump too.
+/// The one two pixels away is asked as well then, which such an edge doesn't reach.
 fn has_left(pixel: vec2<i32>, size: vec2<i32>, local: vec2<u32>, mean: vec3<f32>, usual: f32, exposure: f32) -> bool {
     var most = 0.0;
     for (var i = 0u; i < 9u; i++) {
         most = max(most, distance(near[(local.y + i / 3u) * ROW + local.x + i % 3u].xyz, mean));
     }
-    for (var i = 0u; i < 9u; i++) {
-        let beside = vec2<i32>(vec2<u32>(i % 3u, i / 3u)) - 1;
-        let its = textureLoad(history, clamp(pixel + beside, vec2<i32>(0), size - 1), 0);
-        let change = distance(near[(local.y + i / 3u) * ROW + local.x + i % 3u].xyz, into_curve(its.rgb, exposure));
+    for (var i = 0u; i < 18u; i++) {
+        let place = vec2<u32>(i % 3u, (i % 9u) / 3u);
+        let beside = (vec2<i32>(place) - 1) * select(1, 2, i >= 9u);
+        let at = clamp(pixel + beside, vec2<i32>(0), size - 1);
+        let its = textureLoad(history, at, 0);
+        var now = near[(local.y + place.y) * ROW + local.x + place.x].xyz;
+        if i >= 9u { now = into_curve(textureLoad(color, at, 0).rgb, exposure); }
+        let change = distance(now, into_curve(its.rgb, exposure));
         // Of two colours, one is at least half their distance from the mean.
         if change < max(GONE_LEAST, max(GONE_HERE * usual, most / 0.45)) { continue; }
         let jump = unpack_state(its.a).jump + 0.5 / 31.0;
