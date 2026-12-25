@@ -29,6 +29,9 @@ use horizon_motion::{Body, Carry, Motion, Role, Way, carry_over};
 use crate::render3d::nanite::mesh3d::import::{ImportFiles, ImportedModel};
 use crate::render3d::nanite::mesh3d::rig::Rig;
 
+/// Goes up when clips are carried over in another way, so that a model with a list is cooked anew. In 2 hands are held on the
+/// ground as well as feet.
+pub(super) const CARRIED: u32 = 2;
 /// What the declaration in the file is called.
 const NAME: &str = "clips";
 const MOST_CLIPS: usize = 1000;
@@ -165,16 +168,23 @@ impl ClipList {
         horizon_hidl::write_data(NAME, &Value::Object(all)).map_err(|e| e.to_string())
     }
 
-    /// What the joints of a skeleton are: by their names, and by hand where somebody said so.
+    /// What the joints of a skeleton are: by their names, and by hand where somebody said so. A joint that somebody named is
+    /// nothing else any more, whatever its name says. Without a thigh of that name `RightLeg` is taken for one.
     pub fn body_of(&self, rig: &Rig) -> Body {
         let mut body = Body::of(rig);
         let id = skeleton_id(rig);
-        for (role, name) in self.matched.iter().filter(|matched| matched.skeleton == id).flat_map(|matched| &matched.bones) {
-            body.joints.remove(role);
-            if let Some(joint) = rig.joints.iter().position(|joint| joint.name == *name).filter(|_| !name.is_empty()) {
-                body.joints.insert(*role, joint as u32);
-            }
-        }
+        let said: Vec<(Role, Option<u32>)> = self
+            .matched
+            .iter()
+            .filter(|matched| matched.skeleton == id)
+            .flat_map(|matched| &matched.bones)
+            .map(|(role, name)| {
+                let joint = rig.joints.iter().position(|joint| joint.name == *name).filter(|_| !name.is_empty());
+                (*role, joint.map(|joint| joint as u32))
+            })
+            .collect();
+        body.joints.retain(|role, joint| !said.iter().any(|(other, at)| other == role || *at == Some(*joint)));
+        body.joints.extend(said.into_iter().filter_map(|(role, joint)| Some((role, joint?))));
         body
     }
 }
@@ -272,7 +282,10 @@ pub(super) fn add_clips(model: &mut ImportedModel, list: &str, files: &dyn Impor
 
 #[cfg(test)]
 mod tests {
+    use horizon_motion::Side;
+
     use super::*;
+    use crate::render3d::nanite::mesh3d::rig::{Joint, Placement};
 
     #[test]
     fn a_list_is_written_and_read() {
@@ -299,6 +312,26 @@ mod tests {
         assert!(text.contains("0.7") && !text.contains("0.69"), "{text}");
         assert_eq!(list_of("models/hero.v2.glb"), "models/hero.v2.clips.hor");
         assert_eq!(list_of("hero.glb"), "hero.clips.hor");
+    }
+
+    #[test]
+    fn a_bone_that_somebody_named_is_nothing_else_any_more() {
+        // Hips, and two legs below them. The right thigh has a name that says nothing.
+        let names = ["Hips", "LeftUpLeg", "LeftLeg", "LeftFoot", "Thing", "RightLeg", "RightFoot"];
+        let above = [None, Some(0), Some(1), Some(2), Some(0), Some(4), Some(5)];
+        let joint = |(name, parent): (&str, Option<u32>)| Joint { name: name.into(), parent, rest: Placement::IDENTITY };
+        let rig = Rig { joints: names.into_iter().zip(above).map(joint).collect(), ..Rig::default() };
+        let [thigh, shin] = [Role::UpperLeg(Side::Right), Role::LowerLeg(Side::Right)];
+        let body = |bones: &[(Role, &str)]| {
+            let bones = bones.iter().map(|(role, name)| (*role, name.to_string())).collect();
+            ClipList { matched: vec![Matched { skeleton: skeleton_id(&rig), bones }], ..ClipList::default() }.body_of(&rig)
+        };
+        assert_eq!([body(&[]).get(thigh), body(&[]).get(shin)], [Some(5), None], "the only leg there is");
+        let said = body(&[(shin, "RightLeg")]);
+        assert_eq!([said.get(thigh), said.get(shin)], [None, Some(5)]);
+        let said = body(&[(shin, "RightLeg"), (thigh, "Thing")]);
+        assert_eq!([said.get(thigh), said.get(shin), said.get(Role::Foot(Side::Right))], [Some(4), Some(5), Some(6)]);
+        assert_eq!(body(&[(thigh, "")]).get(thigh), None);
     }
 
     #[test]

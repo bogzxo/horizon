@@ -477,12 +477,19 @@ fn somebody_limp_floats_and_lies_still() {
     // Somebody has to ask for steps.
     thing(&mut world, Vec3::X * 10.0, block(Vec3::ONE), 500.0);
     world.resources.get_or_default::<Physics3D>().set_ragdoll(figure, &limbs(Vec3::Y));
-    let all = listen(&mut world, 1200);
+    let (mut all, mut parts) = (Vec::new(), Vec::new());
+    // It goes in feet first and comes up again, and then it falls over.
+    for second in 1..=60 {
+        all.extend(listen(&mut world, (1.0 / DT).round() as u32));
+        let physics = world.resources.get::<Physics3D>().unwrap();
+        parts.clear();
+        assert!(physics.ragdoll(figure, &mut parts));
+        let heights: Vec<_> = parts.iter().map(|part| part.position.y).collect();
+        println!("after {second} s the limbs are at {heights:.2?}, still {}", physics.ragdoll_rests(figure));
+    }
     let own: Vec<_> = all.iter().filter(|touch| touch.entity == figure).collect();
     assert!(own.len() == 1 && own[0].began, "{own:?}");
     let physics = world.resources.get::<Physics3D>().unwrap();
-    let mut parts = Vec::new();
-    assert!(physics.ragdoll(figure, &mut parts));
     let heights: Vec<_> = parts.iter().map(|part| part.position.y).collect();
     // Flesh is nearly as heavy as water, so what hangs down may stay there. But somebody is up at the surface.
     assert!(heights.iter().all(|y| (-0.8..0.2).contains(y)) && heights.iter().any(|y| *y > -0.15), "the limbs are at {heights:?}");

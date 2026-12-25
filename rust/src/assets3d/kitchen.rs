@@ -614,13 +614,14 @@ impl Kitchen {
         let file = AssetPath::new(file);
         let reader = self.reader(&file, live)?;
         let name = reader.folder_path(file.as_str().rsplit('/').next().unwrap_or_default());
+        // The clips that it takes from other files. A part doesn't move.
+        let list = part.is_none().then(|| clips::list_of(&name)).filter(|list| reader.content(list).is_some());
         let record_file_of = |content: CookId| {
             let key = Key::new(RECORD).cooker(options).number(BRICK_VERSION).part(name.as_bytes()).part(&content.0);
+            let key = if list.is_some() { key.number(clips::CARRIED) } else { key };
             let key = part.iter().fold(key, |key, part| key.part(part.as_bytes())).finish();
             self.cache_file(&format!("{key}.json"))
         };
-        // The clips that it takes from other files. A part doesn't move.
-        let list = part.is_none().then(|| clips::list_of(&name)).filter(|list| reader.content(list).is_some());
         let recorded = reader.content(&name).and_then(|content| self.recorded(&record_file_of(content), &reader));
         // A list that was written after the model was cooked.
         let recorded = recorded.filter(|(record, _)| list.as_ref().is_none_or(|list| record.files.iter().any(|(file, _)| file == list)));
