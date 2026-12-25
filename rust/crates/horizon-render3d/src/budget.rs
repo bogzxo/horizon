@@ -1,12 +1,13 @@
 //! Keeps the triangles of a view near `Settings3D::triangle_budget` by changing how far a cluster may be from the
-//! source. It is a target and not a limit: the counts come from the GPU and are two or three frames old.
+//! source. It is a target and not a limit: the counts come from the GPU and are two or three frames old, and shapes
+//! may only get so coarse that they still look like what they are. Where that isn't enough more is drawn than the budget has.
 //!
 //! After a jump of the camera they are of another picture. Then an estimate of the forecast counts until the first
 //! answer is there, which also says how much of the estimate is really drawn and not hidden.
 
 use crate::forecast::PER_DOUBLING;
 
-/// Steps of the error in a [`Curve`], up to [`Budget::MOST`].
+/// Steps of the error in a [`Curve`], up to 64 times.
 pub(crate) const STEPS: usize = 25;
 
 /// How many triangles a view has when its error is 2^(step / 4) times as large as its settings ask for.
@@ -47,16 +48,18 @@ pub(crate) struct Budget {
     ask: Option<Ask>,
     /// The triangles the last time.
     before: u32,
+    /// What `coarser` may be, see [`limit`](Self::limit).
+    most: f32,
 }
 
 impl Default for Budget {
     fn default() -> Self {
-        Self { coarser: 1.0, share: 1.0, ask: None, before: 0 }
+        Self { coarser: 1.0, share: 1.0, ask: None, before: 0, most: Self::MOST }
     }
 }
 
 impl Budget {
-    /// More would leave nothing but the roots.
+    /// The end of a [`Curve`]. More would leave nothing but the roots.
     const MOST: f32 = 64.0;
     /// Between these shares of the budget nothing changes, so a still picture comes to rest.
     const REST: std::ops::RangeInclusive<f32> = 0.9..=1.0;
@@ -77,6 +80,30 @@ impl Budget {
     /// Less of a forecast than this is drawn only while pages are missing or the camera looks at a wall.
     const LEAST: f32 = 0.05;
 
+    /// A picture may never fall apart for the budget. `threshold_px` is the error that the settings ask for, and `bricks` says
+    /// whether the scene has shapes that are made of cubes further away.
+    ///
+    /// A cube of a far plant is as large as the error, so one sees them as loose cubes from a few pixels on. That is why they
+    /// have a limit of their own. Triangles still have their outline and their material with a larger error.
+    pub fn limit(&mut self, threshold_px: f32, bricks: bool) {
+        let shapes = crate::trial::MOST_PX.get();
+        let pixels = if bricks { shapes.min(crate::trial::BRICK_PX.get()) } else { shapes };
+        self.most = (pixels / threshold_px.max(1e-3)).clamp(1.0, Self::MOST);
+        self.coarser = self.coarser.min(self.most);
+    }
+
+    /// How many times coarser than now a mere forecast may make the view. Forecasts count all that is in view, hidden or not, and
+    /// as near as its nearest point. After a cut that said that a forest needs many times the error, and the first pictures of it
+    /// were cubes although the lists had room for all of it.
+    pub fn left(&self) -> f32 {
+        self.most / self.coarser
+    }
+
+    /// Whether the last count was over the budget and nothing may get coarser for it.
+    pub fn is_over(&self, budget: u32) -> bool {
+        budget > 0 && self.before > budget && self.coarser >= self.most
+    }
+
     /// The view shows something else from the next frame on, with this many triangles. After a cut nothing is known to
     /// be hidden, and nothing of the old error matters any more.
     pub fn expect(&mut self, curve: Curve, budget: u32, cut: bool) {
@@ -84,7 +111,7 @@ impl Budget {
             return;
         }
         let share = if cut { 1.0 } else { self.share };
-        let needed = curve.coarser_for(budget as f32 * Self::AIM / share);
+        let needed = curve.coarser_for(budget as f32 * Self::AIM / share).min(self.most);
         let raised = needed > self.coarser;
         if cut || raised {
             self.coarser = needed;
@@ -100,7 +127,7 @@ impl Budget {
     /// `lists` is how much coarser than this the view was drawn for their sake.
     pub fn update(&mut self, triangles: u32, budget: u32, hold: bool, lists: f32) {
         if budget == 0 {
-            *self = Self::default();
+            *self = Self { most: self.most, ..Self::default() };
             return;
         }
         let share = triangles as f32 / budget as f32;
@@ -122,7 +149,7 @@ impl Budget {
                     let all = ask.curve.at(self.coarser * lists).max(1.0);
                     self.share = (triangles as f32 / all).clamp(Self::LEAST, 1.0);
                 }
-                let needed = ask.curve.coarser_for(budget as f32 * Self::AIM / self.share);
+                let needed = ask.curve.coarser_for(budget as f32 * Self::AIM / self.share).min(self.most);
                 // Right after a cut nobody sees the detail change. After a turn it comes back step by step.
                 let finer = ask.cut && !hold && share < *Self::REST.start();
                 if share > *Self::REST.end() && needed > self.coarser || finer && needed < self.coarser {
@@ -146,7 +173,7 @@ impl Budget {
         };
         let step = step.clamp(-Self::STEP, Self::STEP);
         if step > 0.0 || !hold {
-            self.coarser = (self.coarser * step.exp()).clamp(1.0, Self::MOST);
+            self.coarser = (self.coarser * step.exp()).clamp(1.0, self.most);
         }
     }
 }
@@ -228,6 +255,36 @@ mod tests {
         assert!(budget.coarser < Budget::MOST);
         budget.update(10, 0, false, 1.0);
         assert_eq!(budget.coarser, 1.0);
+    }
+
+    /// However many triangles there are and whatever happens to the camera, no shape gets coarser than one can look at.
+    #[test]
+    fn no_budget_lets_shapes_fall_apart() {
+        for (threshold, bricks, pixels) in [(1.0, true, 2.0), (1.0, false, 4.0), (0.7, true, 2.0), (0.7, false, 4.0), (3.0, true, 3.0)] {
+            let mut budget = Budget::default();
+            budget.limit(threshold, bricks);
+            let most = |budget: &Budget| budget.coarser * threshold;
+            for cut in [true, false] {
+                budget.expect(Jumps::curve(500e6, 0.1), 3_000_000, cut);
+                assert!(most(&budget) <= pixels * 1.001, "{} pixels in the first frame", most(&budget));
+                assert!(most(&budget) * budget.left() <= pixels * 1.001, "a forecast may make them {} times coarser", budget.left());
+                for frame in 0..400 {
+                    budget.update(90_000_000 + frame * 100_000, 3_000_000, frame % 7 == 0, 1.0);
+                    assert!(most(&budget) <= pixels * 1.001, "{} pixels in frame {frame}", most(&budget));
+                }
+            }
+            assert!((most(&budget) - pixels).abs() < 1e-3, "{} of the {pixels} pixels it may have", most(&budget));
+            // It goes over and says so, and comes back.
+            assert!(budget.is_over(3_000_000) && !budget.is_over(0));
+            (0..400).for_each(|_| budget.update(100_000, 3_000_000, false, 1.0));
+            assert!(!budget.is_over(3_000_000) && budget.coarser == 1.0);
+        }
+        // A scene that gets its first plant.
+        let mut budget = Budget::default();
+        budget.limit(1.0, false);
+        (0..400).for_each(|_| budget.update(90_000_000, 3_000_000, false, 1.0));
+        budget.limit(1.0, true);
+        assert_eq!(budget.coarser, 2.0);
     }
 
     /// What a camera sees that jumps, with counts three frames late. `hidden` is the share nobody draws.

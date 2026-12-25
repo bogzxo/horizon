@@ -294,7 +294,8 @@ pub struct Settings3D {
     /// How far, in pixels, a drawn LOD may be from the finest one.
     pub threshold_px: f32,
     /// The triangles to draw at most, 0 for no such target. While there are more, the pixel error grows, and it goes
-    /// back to `threshold_px` when there is room. It follows the picture within about a second.
+    /// back to `threshold_px` when there is room. It follows the picture within about a second. It grows to 4 pixels at most, and
+    /// to 2 where plants are made of cubes further away. What is still too much is drawn, and `Stats3D::over_budget` says so.
     pub triangle_budget: u32,
     /// Metres from which on the pixel error grows with the distance: twice as far away it is twice as large. 0 for the
     /// same error everywhere. Leaves only follow it with `coarser_leaves`, but `triangle_budget` makes them coarser
@@ -519,6 +520,8 @@ pub struct Stats3D {
     /// The pixel error that was drawn with, which a budget or full lists can make larger than the settings say. The
     /// largest of all views, up to `Settings3D::detail_distance`.
     pub error_px: f32,
+    /// Some view has more triangles than its budget, and nothing in it may get coarser.
+    pub over_budget: bool,
     pub pages_resident: u32,
     pub pages_missing: u32,
     /// The bits of the `C_OVERFLOW` counter: 1 nodes, 2 clusters, 4 visible clusters.
@@ -554,6 +557,7 @@ impl Default for Stats3D {
             clusters_software: 0,
             triangles: 0,
             error_px: 0.0,
+            over_budget: false,
             pages_resident: 0,
             pages_missing: 0,
             overflow: 0,

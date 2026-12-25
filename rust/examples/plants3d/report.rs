@@ -203,6 +203,12 @@ pub fn write(stage: &Stage, scene: &World, size: [u32; 2], frames: &[Frame]) -> 
     let _ = writeln!(out, "\nOver the frames of the path:");
     let (median, most) = spread(frames.iter().map(|frame| frame.error_px)).unwrap_or_default();
     let _ = writeln!(out, "  pixel error drawn with: median {median:.2}, most {most:.2}");
+    let over = frames.iter().filter(|frame| frame.over_budget).count();
+    let _ = writeln!(out, "  frames over the triangle budget, as nothing may get coarser: {over} of {}", frames.len());
+    // Lists or a heap that are too small can do that, and what is drawn then looks like loose cubes.
+    if most > 4.0 {
+        let _ = writeln!(out, "  FAULT: shapes break with more than 4 pixels, so the times above are not those of a whole picture");
+    }
     let _ = writeln!(out, "  triangles drawn: {}", count(|f| f.triangles.into()));
     let _ = writeln!(out, "  clusters tested: {}", count(|f| f.clusters_tested.into()));
     let _ = writeln!(out, "  clusters drawn: {}", count(|f| f.clusters_drawn.into()));
