@@ -1014,9 +1014,8 @@ fn other_ways_to_read_shadows_draw_the_same() {
             ("sort_tiles=1", 0),
             ("sort_tiles=2", 0),
             ("filter_places=1", 0),
-            ("left_room=256", 0),
             ("sun_once=1", few),
-            ("bits_apart=2,uniform_views=2,filter_places=1,left_room=256,sun_once=1", few),
+            ("bits_apart=2,uniform_views=2,filter_places=1,sun_once=1", few),
             // Last once more, which tells a way that draws something else from a card that does so after some time.
             ("", 0),
         ];

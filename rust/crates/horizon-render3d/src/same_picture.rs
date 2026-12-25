@@ -113,7 +113,7 @@ fn apart(a: &[[i32; 3]], b: &[[i32; 3]]) -> [f32; 2] {
 const SAME: [f32; 2] = [0.02, 0.05];
 /// Those with [`SAME`] only do less for the same picture. The others leave something out, and the limits are how much of it nobody
 /// sees.
-const WAYS: [(&str, [f32; 2]); 40] = [
+const WAYS: [(&str, [f32; 2]); 36] = [
     ("", SAME),
     ("few_passes=1", SAME),
     ("known_lists=0", SAME),
@@ -130,7 +130,6 @@ const WAYS: [(&str, [f32; 2]); 40] = [
     ("sort_tiles=1,share_width=1", [0.1, 0.5]),
     ("sort_tiles=2,share_width=2", [0.1, 0.5]),
     ("filter_places=1", SAME),
-    ("left_room=256", SAME),
     ("uniform_views=1", SAME),
     ("uniform_views=2", SAME),
     ("uniform_views=3", SAME),
@@ -149,11 +148,8 @@ const WAYS: [(&str, [f32; 2]); 40] = [
     ("rough_half=1", [0.5, 3.0]),
     ("walk_frames=8,sharp_past=1", [0.3, 2.0]),
     // The ways to read shadows that take the least time are meant to be used together.
-    ("left_room=256,bits_apart=2", SAME),
-    ("left_room=256,bits_apart=2,sun_once=1", [0.03, 0.1]),
-    ("left_room=256,bits_apart=2,filter_places=1,sun_once=1", [0.03, 0.1]),
+    ("bits_apart=2,uniform_views=2,filter_places=1", SAME),
     ("bits_apart=2,uniform_views=2,filter_places=1,sun_once=1", [0.03, 0.1]),
-    ("left_room=256,bits_apart=2,uniform_views=2,filter_places=1,sun_once=1", [0.03, 0.1]),
     ("sort_tiles=1,uniform_views=3,filter_places=1,sun_once=1,discard_others=1,one_pane=1", [0.03, 0.1]),
 ];
 

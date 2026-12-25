@@ -51,10 +51,10 @@ var<workgroup> twice: array<atomic<u32>, 2>;
 var<workgroup> some_lit: array<atomic<u32>, 2>;
 var<workgroup> some_dark: array<atomic<u32>, 2>;
 /// What pixels leave to all others, each with its pixel in the lowest 6 bits and the place of the lamp in `lamp_of` above them. If there
-/// is more than fits, pixels ask by themselves. `left_room` in trial.rs, because this is half of what a tile keeps in shared memory.
-const TRIAL_LEFT_ROOM = 1024u;
+/// is more than fits, pixels ask by themselves.
+const LEFT_ROOM = 1024u;
 var<workgroup> many_left: atomic<u32>;
-var<workgroup> left_over: array<u32, TRIAL_LEFT_ROOM>;
+var<workgroup> left_over: array<u32, LEFT_ROOM>;
 /// Two words for each pixel.
 var<workgroup> found_later: array<atomic<u32>, 128>;
 /// While reads are counted: the slots in whose light one of 4 x 4 pixels lies, and those in whose shadow one does, two words for each.
@@ -152,7 +152,7 @@ fn leave_to_all(index: u32, mine: Asking) -> Rest {
             let i = lamp_of[half * 32u + slot];
             if !shines_on(i, mine.position, mine.normal) { continue; }
             let at = atomicAdd(&many_left, 1u);
-            if at < TRIAL_LEFT_ROOM {
+            if at < LEFT_ROOM {
                 left_over[at] = index | ((half * 32u + slot) << 6u);
             } else if ask(i, mine) == LIT {
                 found |= 1u << slot;
@@ -165,7 +165,7 @@ fn leave_to_all(index: u32, mine: Asking) -> Rest {
 
 /// Asks for some of what the pixels left.
 fn read_what_is_left(index: u32) {
-    let count = min(atomicLoad(&many_left), TRIAL_LEFT_ROOM);
+    let count = min(atomicLoad(&many_left), LEFT_ROOM);
     for (var job = index; job < count; job += 64u) {
         let at = left_over[job] & 63u;
         let place = left_over[job] >> 6u;
