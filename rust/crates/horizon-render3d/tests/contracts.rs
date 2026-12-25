@@ -269,7 +269,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "shadow/passes.rs",
         "trial.rs",
     ];
-    const LOOPS: [&str; 118] = [
+    const LOOPS: [&str; 120] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -311,10 +311,12 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = 0u; i < 16u; i++) {",
         "for (var round = 0u; round < 2u; round++) {",
         "for (var i = 0u; i < SAMPLES; i++) {",
-        "for (var attempt = 1u; attempt < 6u; attempt++) {",
+        "for (var attempt = 1u; attempt < select(6u, 7u, TRIAL_PROBE_FRONT != 0u); attempt++) {",
         "for (var corner = 0u; corner < 4u; corner++) {",
         // The renderer cuts the number of volumes to `MOST_VOLUMES`.
         "for (var i = 0u; i < probe_volumes.count && rest > 0.001; i++) {",
+        // The renderer writes how many parts of the light of the probes there are, four at most.
+        "for (var layer = 0u; layer < now.layers; layer++) {",
         // The faces of a probe have a fixed size.
         "for (var block = 0u; block < 1536u; block++) {",
         "for (var pixel = local; pixel < BLOCKS; pixel += 64u) {",
@@ -337,6 +339,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var x = 0u; x < 3u; x++) {",
         "for (var y = 0u; y < 3u; y++) {",
         "for (var part = 0u; part < 4u; part++) {",
+        "for (var part = 0u; part < PARTS; part++) {",
         "for (var i = 0u; i < min(power, 9u); i++) {",
         "while digits < 9u && value >= ten_to(digits) {",
         // Bins, slices, steps of a ray and rows of cells, which are constants.
