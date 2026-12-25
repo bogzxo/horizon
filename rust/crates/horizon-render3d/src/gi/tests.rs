@@ -2039,25 +2039,30 @@ fn pixels_that_take_turns_find_the_same_however_they_read() {
     const ROUNDED: f32 = 0.002;
     Rig::each(module_path!(), "pixels_that_take_turns_find_the_same_however_they_read", |rig| {
         let (paper, camera) = window_room();
-        // After each start the light of the probes is a little different, so all ways are drawn with the same.
+        // After each start the light of the probes is a little different, so all ways are drawn with the same. The way a pixel asks
+        // in comes from GTAO, whose noise is another one in each frame.
         let mut stage = paper.stage(&rig, camera);
+        stage.world.views[0].settings.gtao = false;
         bake(&rig, &mut stage);
         let mut draw = |reads: f32, edges: f32| {
             (TURN_READS.set(reads), SHARE_EDGES.set(edges));
             let view = &mut stage.world.views[0];
             (view.camera, view.previous) = (camera, camera);
+            let step = |stage: &mut Stage| {
+                run(&rig, stage, 1);
+                assert_eq!(stage.passes.gi.counts()[2], 0, "a probe was drawn, so the light isn't the same for all");
+            };
             // Until no light of the last way is left, and then until the same pixels have their turn as in the others.
-            run(&rig, &mut stage, 16);
+            (0..16).for_each(|_| step(&mut stage));
             while !stage.frame.is_multiple_of(32) {
-                run(&rig, &mut stage, 1);
+                step(&mut stage);
             }
             let mut found = vec![];
             for frame in 0..24 {
                 let view = &mut stage.world.views[0];
                 view.previous = view.camera;
                 view.camera.position = camera.position + Vec3::X * 0.02 * frame.min(16) as f32;
-                run(&rig, &mut stage, 1);
-                assert_eq!(stage.passes.gi.counts()[2], 0, "a probe was drawn, so the light isn't the same for all");
+                step(&mut stage);
                 if frame % 4 == 3 {
                     found.push(lux(&rig, &stage, &format!("turn_reads_{reads}_{edges}_{frame}")));
                 }
@@ -2072,7 +2077,7 @@ fn pixels_that_take_turns_find_the_same_however_they_read() {
             let apart = |(found, wanted): (&Vec<Vec3>, &Vec<Vec3>)| {
                 let off: Vec<_> = found.iter().zip(wanted).map(|(a, b)| a.distance(*b) / b.length().max(1e-6)).collect();
                 let most = off.iter().copied().fold(0.0, f32::max) * 100.0;
-                let [all, more] = [0.0, ROUNDED].map(|least| off.iter().filter(|off| **off > least).count() as f32);
+                let [all, more] = [0.0, ROUNDED].map(|least| off.iter().filter(|off| off.is_nan() || **off > least).count() as f32);
                 [all, more, most]
             };
             let pictures: Vec<_> = found.iter().zip(&wanted).map(apart).collect();
