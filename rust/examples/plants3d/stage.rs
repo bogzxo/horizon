@@ -28,9 +28,8 @@ pub struct Options {
     pub vulkan: bool,
     pub size: [u32; 2],
     pub probes: Option<bool>,
-    /// `low`, `balanced` or `high`, with all it says. Without one the settings are the defaults with room for a large
-    /// scene, and no budget.
-    pub preset: Option<String>,
+    /// `low`, `balanced` or `high`, with all it says, or `sharp` for the defaults with room for a large scene and no budget.
+    pub preset: String,
     /// Draws the parts of a model near by instead of the whole.
     pub parts: bool,
     /// `Settings3D::sw_max_px`.
@@ -141,14 +140,12 @@ fn cooked(service: &CookService, name: &str, ticket: CookTicket) -> Outcome<u64>
 }
 
 fn settings(options: &Options) -> Outcome<(String, Settings3D)> {
-    let Some(name) = &options.preset else {
-        let roomy = Settings3D { geometry_heap_bytes: 512 << 20, shadow_pool: [8192, 8192], ..Settings3D::default() };
-        return Ok(("the defaults with a heap of 512 MB and 8192x8192 shadow texels".into(), roomy));
-    };
-    let settings = match name.as_str() {
+    let name = options.preset.as_str();
+    let settings = match name {
         "low" => Settings3D::low(),
         "balanced" => Settings3D::balanced(),
         "high" => Settings3D::high(),
+        "sharp" => Settings3D { geometry_heap_bytes: 512 << 20, shadow_pool: [8192, 8192], ..Settings3D::default() },
         _ => return Err(format!("there is no preset {name}").into()),
     };
     Ok((format!("the preset {name}"), settings))
