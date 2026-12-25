@@ -41,6 +41,15 @@ fn ask(pixel: vec2<u32>) {
     store(pixel, s, light, view.frame);
 }
 
+/// Whether the light of the probes changes at a place from the last frame to this one, and not bit by bit.
+fn light_jumps(p: vec3<f32>) -> bool {
+    for (var i = 0u; i < min(probe_volumes.jumps, 8u); i++) {
+        let around = probe_volumes.jump_boxes[i];
+        if all(p >= around.low) && all(p <= around.high) { return true; }
+    }
+    return false;
+}
+
 /// Whether the pixel could go on with older light.
 fn go_on(pixel: vec2<u32>) -> bool {
     let s = surface_at(pixel);
@@ -49,7 +58,7 @@ fn go_on(pixel: vec2<u32>) -> bool {
         if !still || textureLoad(surface_now, pixel).x != 0u { store(pixel, s, vec4<f32>(0.0), 0u); }
         return true;
     }
-    if probe_volumes.goes_on == 0.0 { return false; }
+    if probe_volumes.goes_on == 0.0 || light_jumps(s.p) { return false; }
     let came = (vec2<f32>(pixel) + 0.5) * view.viewport.zw - unpack2x16float(textureLoad(motion, pixel, 0).x);
     if any(came < vec2<f32>(0.0)) || any(came >= vec2<f32>(1.0)) { return false; }
     let was = vec2<u32>(came * view.viewport.xy);
