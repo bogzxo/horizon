@@ -140,7 +140,7 @@ pub struct ImportedMaterial {
     /// Occlusion in red, roughness in green, metallic in blue.
     pub orm_map: Option<ImageIndex>,
     pub emissive_map: Option<ImageIndex>,
-    /// Which part of the triangles of a mesh has it. The cook fills it in, as one material can be on several meshes.
+    /// Which part of the surface of a mesh has it. The cook fills it in, as one material can be on several meshes.
     pub share: f32,
 }
 

@@ -187,7 +187,7 @@ impl MaterialTable {
 
     /// Which rasteriser an instance with this run needs and whether it has leaves, as bits of `GpuInstance::flags`. `cooked` says of a slot
     /// whether its clusters were cooked for the one for alpha-tested and two-sided materials, and `outlined` whether its triangles
-    /// end where the holes begin. Such leaves need no look at their picture where they are small. `share` is the part of the triangles
+    /// end where the holes begin. Such leaves need no look at their picture where they are small. `share` is the part of the surface
     /// that a slot has, or 1 where nobody knows.
     pub fn raster_flags(
         &self,
@@ -204,10 +204,10 @@ impl MaterialTable {
         let solid = masked.peek().is_some() && masked.all(|(slot, m)| two_sided(m) && (m.alpha_cutoff <= 0.0 || outlined(slot)));
         let mut flags = if force { INSTANCE_NO_CONE | INSTANCE_FORCE_MASKED } else { 0 };
         flags |= if solid { INSTANCE_NO_HOLES } else { 0 };
-        // What is two-sided without holes was cooked as leaves. Anything else is a plant if at least half of it lets light through. A
-        // house with a net at its window isn't one, and its walls stay as they are.
+        // What is two-sided without holes was cooked as leaves. Anything else is a plant if light comes through at least a third of
+        // its surface, as a big trunk under a thin crown is still a tree. A house with a net at its window isn't one.
         let through = materials().filter(|(_, m)| m.shader_class == CLASS_FOLIAGE);
-        let leaves = solid || through.map(|(slot, _)| share(slot)).sum::<f32>() >= 0.5;
+        let leaves = solid || through.map(|(slot, _)| share(slot)).sum::<f32>() >= 1.0 / 3.0;
         flags |= if leaves { INSTANCE_LEAVES } else { 0 };
         flags
     }
@@ -440,13 +440,15 @@ impl GroundLook {
     }
 }
 
-/// Whether the holes of a slot are where its model has them, so that triangles which end at those can do without a picture.
+/// Whether the holes of a slot are where its model has them, so that triangles which end at those can do without a picture. A scene
+/// has the alpha of a colour as one of 256 steps, so what is taken over from a model can be half a step off.
 pub(super) fn keeps_holes(from: Option<&Material3D>, model: Option<&ImportedMaterial>) -> bool {
     let same = |from: &Material3D, model: &ImportedMaterial| {
         from.model_maps
             && from.base_color_map.is_empty()
             && !from.triplanar
-            && (from.alpha_cutout, from.base_color.w, from.uv_scale) == (model.alpha_cutout, model.base_color.w, model.uv_scale)
+            && (from.alpha_cutout, from.uv_scale) == (model.alpha_cutout, model.uv_scale)
+            && (from.base_color.w - model.base_color.w).abs() < 1.0 / 500.0
     };
     from.is_none_or(|from| model.is_some_and(|model| same(from, model)))
 }
@@ -547,6 +549,10 @@ mod tests {
         assert!(!keeps(&Material3D { alpha_cutout: 0.3, ..own.clone() }));
         assert!(!keeps(&Material3D { base_color_map: AssetPath::new("other.png"), ..own.clone() }));
         assert!(!keeps_holes(Some(&own), None));
+        // As the file of a scene has it, 186 of 255.
+        let thin = ImportedMaterial { base_color: glam::Vec4::new(1.0, 1.0, 1.0, 0.73), ..model.clone() };
+        let written = |alpha: u8| Material3D { base_color: glam::Vec4::new(1.0, 1.0, 1.0, f32::from(alpha) / 255.0), ..own.clone() };
+        assert!(keeps_holes(Some(&written(186)), Some(&thin)) && !keeps_holes(Some(&written(184)), Some(&thin)));
     }
 
     #[test]
