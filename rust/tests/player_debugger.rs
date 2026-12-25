@@ -212,16 +212,27 @@ impl Started {
 /// VS Code and others start the game themselves and speak with it over standard input and output.
 #[test]
 fn a_debugger_can_start_the_game_itself() {
-    for (name, scene) in [("own-flat", FLAT), ("own-space", SPACE)] {
-        let root = project(name, scene);
+    stops_and_goes_on("own", "this.ticks += 1;", "this.ticks == 7", 1);
+}
+
+/// `on tick` runs when the tick is counted already. Neither that one nor the last may count twice or be missing.
+#[test]
+fn a_stop_in_on_tick_costs_no_tick() {
+    stops_and_goes_on("late", "println($\"{this.ticks}", "this.ticks % 53 == 7", 2);
+}
+
+/// Stops `expected` times at the line with `code` and goes on, and the game has exactly the ticks it was started for.
+fn stops_and_goes_on(name: &str, code: &str, condition: &str, expected: usize) {
+    for (kind, scene) in [("flat", FLAT), ("space", SPACE)] {
+        let root = project(&format!("{name}-{kind}"), scene);
         let mut game = Started::new(&root);
         // However late the debugger speaks, the game has not used up its ticks.
         std::thread::sleep(Duration::from_millis(500));
-        let line = 1 + SCRIPT.lines().position(|l| l.contains("this.ticks += 1;")).unwrap();
+        let line = 1 + SCRIPT.lines().position(|l| l.contains(code)).unwrap();
         let path = root.canonicalize().unwrap().join("scripts/Faller.hor");
         game.send("initialize", json!({}));
         game.send("launch", json!({"program": root}));
-        game.send("setBreakpoints", json!({"source":{"path":path},"breakpoints":[{"line":line,"condition":"this.ticks == 7"}]}));
+        game.send("setBreakpoints", json!({"source":{"path":path},"breakpoints":[{"line":line,"condition":condition}]}));
         game.send("configurationDone", json!({}));
         let mut printed = String::new();
         let mut stops = 0;
@@ -244,8 +255,10 @@ fn a_debugger_can_start_the_game_itself() {
         assert_eq!(game.read(), None);
         assert!(game.child.wait().unwrap().success());
         let beside = game.beside.join().unwrap();
-        assert_eq!(stops, 1, "{printed}\n{beside}");
-        assert!(printed.contains("waited 5") && printed.contains("\n60 "), "{printed}\n{beside}");
+        assert_eq!(stops, expected, "{printed}\n{beside}");
+        assert!(printed.contains("waited 5"), "{printed}\n{beside}");
+        let ticks = printed.lines().filter_map(|line| line.split(' ').next()?.parse::<u32>().ok());
+        assert_eq!(ticks.collect::<Vec<_>>(), (1..=60).collect::<Vec<_>>(), "{printed}\n{beside}");
         let _ = fs::remove_dir_all(root);
     }
 }
