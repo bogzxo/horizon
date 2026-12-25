@@ -2676,8 +2676,10 @@ impl CodeEditor {
     }
 
     /// Lets go of what the pointer holds, as when Escape is pressed or something opens over the code and the release
-    /// never comes. What is chosen stays chosen, and carried text stays where it was.
+    /// never comes. What is chosen stays chosen, carried text stays where it was, and a number keeps its value.
     pub fn end_drag(&mut self) {
+        self.end_scrub();
+        self.end_room_drag();
         self.dragging = false;
         self.drag_at = None;
         self.text_drag = None;
@@ -4403,6 +4405,7 @@ impl Widget for CodeEditor {
         }
         if matches!(&event.event, InputEvent::Pointer(p) if p.phase == Phase::Cancel) {
             self.end_drag();
+            ctx.release();
             ctx.redraw();
         }
 

@@ -162,6 +162,14 @@ impl CodeEditor {
         ctx.absorb(child)
     }
 
+    /// Lets go of what the pointer holds in the room.
+    pub(super) fn end_room_drag(&mut self) {
+        self.room.capturing = false;
+        if let Some(editor) = self.room_content_mut::<CodeEditor>() {
+            editor.end_drag();
+        }
+    }
+
     fn close_room_by_user(&mut self, ctx: &mut EventCtx) {
         self.close_room();
         self.room.closed = true;
@@ -183,7 +191,18 @@ impl CodeEditor {
             }
         );
         let shown = self.room_shown(ctx.bounds, &ctx.font);
+        // A drag that began in the code stays the code's over the room, and ends there too.
+        let codes = !self.room.capturing && (self.dragging || self.minimap_dragging || self.held_bar.is_some());
         match &event.event {
+            InputEvent::Pointer(p) if codes && p.phase != Phase::Down => false,
+            InputEvent::MouseMotion(_) if codes => false,
+            // The code hears of it as well.
+            InputEvent::Focus(false) if self.room.capturing => {
+                let full = shown.map_or(ctx.bounds, |(full, _)| full);
+                self.forward_to_room(ctx, full, event);
+                self.room.capturing = false;
+                false
+            }
             InputEvent::Pointer(p) => {
                 let inside = shown.is_some_and(|(_, visible)| visible.contains(p.position));
                 if p.phase == Phase::Down {
@@ -202,6 +221,9 @@ impl CodeEditor {
                 }
                 let full = shown.map_or(ctx.bounds, |(full, _)| full);
                 self.forward_to_room(ctx, full, event);
+                if p.phase == Phase::Cancel {
+                    self.room.capturing = false;
+                }
                 // The wheel's button keeps its root autoscroll.
                 if p.phase == Phase::Down && p.button != MouseButton::Middle {
                     ctx.consume();
@@ -359,6 +381,92 @@ impl CodeEditor {
     pub(super) fn room_scale_changed(&mut self, ui_scale: f32, display_scale: f32) {
         if let Some(content) = self.room.content.as_mut() {
             content.scale_changed(ui_scale, display_scale);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use horizon_input::{Modifiers, Pointer};
+
+    use super::*;
+
+    const BOUNDS: Rect = Rect::new(0.0, 0.0, 800.0, 600.0);
+
+    fn send(editor: &mut CodeEditor, event: InputEvent, mouse: Vec2, modifiers: Modifiers) {
+        let mut ctx = EventCtx::new(BOUNDS, BOUNDS, true, false, false, true, Font::mono());
+        editor.event(&mut ctx, &Event { time: 0.0, event, modifiers, mouse });
+    }
+
+    fn pointer(editor: &mut CodeEditor, phase: Phase, at: Vec2) {
+        let event = InputEvent::Pointer(Pointer::mouse(phase, at, MouseButton::Left));
+        send(editor, event, at, Modifiers::default());
+    }
+
+    /// An editor with another one in a room under its fourth line, a row of its text, and the room's middle.
+    fn with_room() -> (CodeEditor, impl Fn(usize) -> Vec2, Vec2) {
+        let mut editor = CodeEditor::new("a row of the code\n".repeat(60));
+        assert!(editor.open_room(3, 160.0, CodeEditor::new("a row of the room = 5;\n".repeat(30))));
+        let mut ctx = EventCtx::new(BOUNDS, BOUNDS, true, false, false, true, Font::mono());
+        editor.tick(&mut ctx, 0.016);
+        assert_eq!(editor.scroll_pixels(), 0.0);
+        let row = editor.effective_line_height(&editor.editor_font(&Font::mono()));
+        let (full, _) = editor.room_shown(BOUNDS, &Font::mono()).expect("a room");
+        (editor, move |line| Vec2::new(150.0, row * (line as f32 + 0.5)), full.center())
+    }
+
+    fn chosen(editor: &CodeEditor) -> (usize, usize) {
+        (editor.document().anchor().line, editor.document().caret().line)
+    }
+
+    #[test]
+    fn the_code_takes_drags_after_one_in_the_room_was_cancelled() {
+        let (mut editor, line, middle) = with_room();
+        pointer(&mut editor, Phase::Down, middle);
+        pointer(&mut editor, Phase::Move, middle + Vec2::new(0.0, 30.0));
+        assert!(editor.room.capturing);
+        pointer(&mut editor, Phase::Cancel, middle);
+        assert!(!editor.room.capturing);
+        pointer(&mut editor, Phase::Up, middle);
+        pointer(&mut editor, Phase::Down, line(0));
+        pointer(&mut editor, Phase::Move, line(3));
+        assert_eq!(chosen(&editor), (0, 3));
+        pointer(&mut editor, Phase::Up, line(3));
+    }
+
+    #[test]
+    fn a_drag_of_the_code_ends_over_the_room() {
+        for end in [Phase::Up, Phase::Cancel] {
+            let (mut editor, line, middle) = with_room();
+            pointer(&mut editor, Phase::Down, line(0));
+            pointer(&mut editor, Phase::Move, line(2));
+            pointer(&mut editor, Phase::Move, middle);
+            pointer(&mut editor, end, middle);
+            let before = chosen(&editor);
+            assert_eq!(before.0, 0);
+            pointer(&mut editor, Phase::Move, line(1));
+            assert_eq!(chosen(&editor), before, "{end:?}");
+        }
+    }
+
+    #[test]
+    fn a_lost_focus_ends_a_drag_in_the_room() {
+        for forgotten in [false, true] {
+            let (mut editor, _, middle) = with_room();
+            pointer(&mut editor, Phase::Down, middle);
+            pointer(&mut editor, Phase::Move, middle + Vec2::new(0.0, 20.0));
+            if forgotten {
+                editor.end_drag();
+            } else {
+                send(&mut editor, InputEvent::Focus(false), middle, Modifiers::default());
+            }
+            let inside = |editor: &mut CodeEditor| {
+                let room = editor.room_content_mut::<CodeEditor>().expect("an editor");
+                (room.document().anchor(), room.document().caret())
+            };
+            let before = inside(&mut editor);
+            pointer(&mut editor, Phase::Move, middle + Vec2::new(0.0, -40.0));
+            assert_eq!(inside(&mut editor), before, "forgotten {forgotten}");
         }
     }
 }
