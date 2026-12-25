@@ -319,6 +319,8 @@ pub struct Extractor3D {
     free_groups: Vec<u32>,
     /// See [`set_time`](Self::set_time).
     time: f64,
+    /// See [`set_frame_time`](Self::set_frame_time).
+    frame_time: Option<f32>,
     /// See [`cover`](Self::cover).
     covered: bool,
     /// Instances that the wind moves.
@@ -368,6 +370,12 @@ impl Extractor3D {
     /// Whether lightning swells and fades softly from now on, see [`Pipeline3D::soft_flashes`](super::Pipeline3D::soft_flashes).
     pub fn set_soft_flashes(&mut self, on: bool) {
         self.soft_flashes = on;
+    }
+
+    /// The seconds that each frame counts as, if that isn't what the clock says, as in a film that is recorded frame by frame.
+    /// Then the exposure gets used to a new light as fast as it does in the game, however long a frame takes to draw.
+    pub fn set_frame_time(&mut self, seconds: Option<f32>) {
+        self.frame_time = seconds;
     }
 
     /// Whether something covers the picture of the next frame, see [`View3D::covered`].
@@ -751,7 +759,7 @@ impl Extractor3D {
                     camera,
                     previous,
                     cut: last.is_none(),
-                    seconds: None,
+                    seconds: self.frame_time,
                     covered: self.covered,
                     settings,
                     debug: request.debug,

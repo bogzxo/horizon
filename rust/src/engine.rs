@@ -2599,6 +2599,7 @@ impl GameEngine {
         let pixels = |logical: f32| (logical * frame.scale_factor).round() as u32;
         layer.scene3d.set_time(layer.time);
         layer.scene3d.set_soft_flashes(soft_flashes);
+        layer.scene3d.set_frame_time(self.capture.options().frame_time.map(|seconds| seconds as f32));
         let view = crate::scene3d::ViewRequest3D {
             layer: crate::scene3d::GAME_LAYER,
             extent: [pixels(frame.viewport.width), pixels(frame.viewport.height)],
