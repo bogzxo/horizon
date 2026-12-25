@@ -50,9 +50,9 @@ struct Field {
 struct Standing { material: u32, tint: u32, gives: u32 }
 @group(0) @binding(8) var<storage, read> earths: array<Standing>;
 @group(0) @binding(9) var<storage, read_write> earth_colors_out: array<vec4<f32>>;
-// For `cs_grass_blades`, which works out each blade once, and for the vertices that read what it found.
-/// Which detail it is about.
+/// Which detail `cs_grass_blades` is about, and from which ring of groups on and before which one `cs_grass` looks.
 @group(0) @binding(11) var<uniform> part: vec4<u32>;
+// For `cs_grass_blades`, which works out each blade once, and for the vertices that read what it found.
 /// Blades one after the other, those of all fields in one list.
 @group(0) @binding(12) var<storage, read> kept_blades: array<Packed>;
 @group(0) @binding(13) var<storage, read_write> kept_out: array<Packed>;
@@ -285,9 +285,12 @@ fn outwards(at: i32, middle: i32, many: i32) -> i32 {
     return select(many - 1 - at, at, m == both);
 }
 
+/// The card finishes the groups of a dispatch in any order it likes, and that is the order of the list. So there is a dispatch for
+/// each of a few rings around the camera, the nearest one first. Blades that are drawn later are hidden by those before them.
 @compute @workgroup_size(8, 8)
 fn cs_grass(@builtin(global_invocation_id) id: vec3<u32>) {
-    if any(id.xy >= field.squares) { return; }
+    let ring = max(id.x, id.y) / 8u;
+    if ring < part.y || ring >= part.z || any(id.xy >= field.squares) { return; }
     let eye = vec2<i32>(floor(view.camera_pos.xz - field.eye.xz)) - field.start;
     let many = vec2<i32>(field.squares);
     let square = field.start + vec2<i32>(outwards(i32(id.x), eye.x, many.x), outwards(i32(id.y), eye.y, many.y));

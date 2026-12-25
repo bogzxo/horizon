@@ -656,6 +656,15 @@ fn fields_that_only_touch_do_not_overlap() {
     assert!(overlap(&[&one, &over]) && overlap(&[&beside, &one, &over]));
 }
 
+/// The rings go on where the one before them ends, so each square is looked at once.
+#[test]
+fn rings_leave_no_group_out() {
+    let [.., whole] = RINGS;
+    let rings = &RINGS[..3];
+    assert_eq!([rings[0][0], rings[2][1]], whole);
+    assert!(rings.windows(2).all(|pair| pair[0][1] == pair[1][0]) && rings.iter().all(|[from, to]| from < to));
+}
+
 /// The words that the card counts in, and the ones beside them.
 #[test]
 fn nothing_is_counted_before_the_first_bundle() {
