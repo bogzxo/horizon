@@ -371,7 +371,14 @@ impl Kitchen {
                 self.block(mesh, options, keep, live, jobs, &mender)
             }
             MeshSource::File(path) if is_cooked(path.file()) => self.cooked_file(path, live),
-            MeshSource::File(path) => self.model(path, options, live, jobs, &mender),
+            MeshSource::File(path) => {
+                let cooked = self.model(path, options, live, jobs, &mender)?;
+                // A model that lacks a clip or a picture looks whole at first, so the log says what is missing.
+                for warning in cooked.warnings.iter() {
+                    crate::core::log_warning!("{}: {warning}", path.as_str());
+                }
+                Ok(cooked)
+            }
         }
     }
 
