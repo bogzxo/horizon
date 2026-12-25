@@ -223,7 +223,7 @@ fn written_commands_supply_completion_without_launching_a_tool() {
 #[test]
 #[ignore = "opt in to a bounded local shell profile"]
 fn profile_lifecycle_is_explicit_and_reports_the_exit() {
-    use horizon_terminal::profiles::TerminalProfile;
+    use horizon_terminal::profiles::{ProfileKind, TerminalProfile};
     use horizon_terminal::sessions::SessionPane;
     use std::time::{Duration, Instant};
     let command = if cfg!(windows) {
@@ -235,7 +235,8 @@ fn profile_lifecycle_is_explicit_and_reports_the_exit() {
     let mut w = TerminalWidget::new(80, 24);
     w.spawn_profile(&profile, None).unwrap();
     assert_eq!(w.profile_id(), Some("local"));
-    assert!(w.spawn_profile(&TerminalProfile::hidl(), None).is_err());
+    let embedded = TerminalProfile::new("Notes", "").with_kind(ProfileKind::Embedded);
+    assert!(w.spawn_profile(&embedded, None).is_err());
     assert_eq!(w.profile_id(), Some("local"));
     let start = Instant::now();
     let mut ctx = context();
