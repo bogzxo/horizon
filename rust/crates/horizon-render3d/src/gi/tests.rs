@@ -29,7 +29,7 @@ fn layouts_match_wgsl() {
         assert_eq!(found, offsets, "{name}: WGSL is on the left");
     };
     check(&PASSES[LOOKUP], "ProbeVolume", size_of::<GpuVolume>(), &[0, 48, 96, 108, 112, 124, 128, 132, 136, 140]);
-    check(&PASSES[LOOKUP], "ProbeVolumes", size_of::<GpuVolumes>(), &[0, 4, 8, 12, 16, 28, 32, 36, 48]);
+    check(&PASSES[LOOKUP], "ProbeVolumes", size_of::<GpuVolumes>(), &[0, 4, 8, 12, 16, 28, 32, 36, 40, 48, 2352]);
     check(&PASSES[LIGHT], "Gather", size_of::<GpuGather>(), &[0, 48, 60, 64, 76, 80, 92]);
     check(&PASSES[LIGHT], "Answer", 144, &[0, 4, 8, 12, 16, 28, 32, 44, 48]);
     assert_eq!(offset_of!(GpuVolumes, tiles), 4);
@@ -643,6 +643,87 @@ fn what_stood_behind_a_thing_is_never_black() {
         assert!(hard_first <= hard_before + 40 && dots_left <= hard_before + 40, "{hard_before}, {hard_first}, {dots_left}");
         assert!(dotted <= before + 5 && turned <= before + 5, "{before}, {dotted}, {turned}");
         assert!(first <= before + 5 && later <= before + 5 && most <= before + 40, "{before}, {first}, {later}, {most}");
+    });
+}
+
+/// A room with a lamp and a slab right before its far wall, and the number of the slab.
+fn room_with_a_slab(rig: &Rig) -> (Paper, Stage, usize) {
+    let mut paper = Paper { blocks: walls(Vec3::new(-3.0, 0.0, -2.5), Vec3::new(3.0, 2.8, 2.5), 0.2), ..Default::default() };
+    paper.lamps.push((Vec3::new(-1.8, 2.3, 0.0), Vec3::new(900.0, 700.0, 400.0)));
+    paper.blocks.push(block(Vec3::new(0.2, 0.0, -2.49), Vec3::new(1.8, 1.7, -1.6), WHITE));
+    paper.volumes = vec![volume(Vec3::new(-3.1, 0.0, -2.6), Vec3::new(3.1, 2.8, 2.6))];
+    let stage = paper.stage(rig, looking(Vec3::new(-0.6, 1.5, 2.0), Vec3::new(1.0, 0.8, -2.5)));
+    let slab = stage.world.instances.len() - 1;
+    (paper, stage, slab)
+}
+
+/// Moves one thing to this height and draws a frame.
+fn lift(rig: &Rig, stage: &mut Stage, thing: usize, height: f32) {
+    stage.world.instances[thing].world[1][3] = height;
+    stage.world.moved = vec![thing as u32..thing as u32 + 1];
+    stage.world.epoch += 1;
+    run(rig, stage, 1);
+    stage.world.moved.clear();
+}
+
+/// What stood behind a thing gets light in the frame in which it goes. The pixels that take turns there may not wait for theirs
+/// with the darkness from before, or they stand beside the others as a pattern for some frames. Nor may there be one later, when
+/// the probes are drawn again and know what they see.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn light_that_jumps_waits_for_no_turn() {
+    use crate::trial::SHARE;
+    Rig::each(module_path!(), "light_that_jumps_waits_for_no_turn", |rig| {
+        let [without, with] = [0.0, 1.0].map(|share| {
+            SHARE.set(share);
+            let (_, mut stage, slab) = room_with_a_slab(&rig);
+            let height = stage.world.instances[slab].world[1][3];
+            stage.settle(&rig);
+            bake(&rig, &mut stage);
+            // Pixels with less than half or more than twice the light of the one to the right.
+            let hard = |stage: &Stage, frame: usize| {
+                let lux: Vec<f32> = lux(&rig, stage, &format!("jumps_{share}_{frame}")).iter().map(|l| l.dot(LUMA)).collect();
+                lux.windows(2).filter(|pair| pair[0].min(pair[1]) < 0.5 * pair[0].max(pair[1])).count()
+            };
+            lift(&rig, &mut stage, slab, height + 40.0);
+            let mut each = vec![];
+            while each.len() < 10 || each.len() < 600 && stage.passes.gi.probes_left() > 0 {
+                each.push(hard(&stage, stage.frame as usize));
+                run(&rig, &mut stage, 1);
+            }
+            each
+        });
+        SHARE.set(SHARE.usual);
+        println!("{:6} hard steps in each frame after it went, {without:?} without turns and {with:?} with them", rig.name);
+        assert!(with.iter().zip(&without).take(10).all(|(with, without)| *with <= without + 40), "{without:?}, {with:?}");
+        // The answers of the card need not come in the same frame both times.
+        let most = |each: &[usize]| each.iter().skip(10).max().copied().unwrap_or(0);
+        assert!(most(&with) <= most(&without) + 40, "{} and {} later on", most(&without), most(&with));
+    });
+}
+
+/// Something that moves on the spot must not have the room around it ask in every frame.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn what_never_rests_leaves_the_others_their_turns() {
+    Rig::each(module_path!(), "what_never_rests_leaves_the_others_their_turns", |rig| {
+        let (paper, mut stage, slab) = room_with_a_slab(&rig);
+        let height = stage.world.instances[slab].world[1][3];
+        stage.settle(&rig);
+        bake(&rig, &mut stage);
+        let (camera, size) = (stage.world.views[0].camera, stage.targets.size);
+        let places: Vec<Vec3> = (0..(size[0] * size[1]) as usize).step_by(37).filter_map(|pixel| Some(paper.seen(&camera, size, pixel)?.3)).collect();
+        let mut shares = vec![];
+        for frame in 0..200u32 {
+            lift(&rig, &mut stage, slab, height + (1.0 - (frame as f32 * 0.08).cos()) * 1.2);
+            let jumps = &stage.passes.gi.field.as_ref().unwrap().jumps.0;
+            let in_one = |p: &&Vec3| jumps.iter().any(|[low, high]| p.cmpge(*low).all() && p.cmple(*high).all());
+            shares.push(places.iter().filter(in_one).count() as f32 / places.len() as f32);
+        }
+        let mean = shares.iter().sum::<f32>() / shares.len() as f32;
+        let full = shares.iter().filter(|share| **share > 0.5).count();
+        println!("{:6} {:.1} % of the pixels ask out of turn, and more than half of them in {full} of {} frames", rig.name, mean * 100.0, shares.len());
+        assert!(mean < 0.1, "{shares:?}");
     });
 }
 

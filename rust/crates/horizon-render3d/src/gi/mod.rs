@@ -25,7 +25,7 @@ use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAc
 pub use self::work::{draw_probes, save_now};
 pub(crate) use self::work::light_of;
 use self::ease::{Behind, Easing};
-use self::grid::{GpuVolumes, Grid};
+use self::grid::{GpuVolumes, Grid, Jumps};
 use self::stood::Shape;
 use self::work::Work;
 use crate::at_once::join;
@@ -213,6 +213,8 @@ struct Field {
     guesses: bool,
     /// See `GpuVolumes::most`.
     most: [f32; 2],
+    /// Where the light of this frame isn't that of the frames before.
+    jumps: Jumps,
     /// How far each probe was moved, and 1 for one that counts. See `probe_places` in gi.wgsl.
     places: wgpu::Buffer,
     sight: wgpu::Buffer,
@@ -236,6 +238,7 @@ impl Field {
             behind: Behind::default(),
             guesses: false,
             most: [0.0; 2],
+            jumps: Jumps::default(),
             places,
             sight: storage_buffer(gpu, "what the probes see", u64::from(probes.max(1)) * SIGHT_WORDS * 4),
         }
@@ -527,6 +530,7 @@ impl Gi {
         volumes.tiles = [COLUMNS, field.light.texture.height() / TILE];
         volumes.guesses = u32::from(field.guesses) * if ctx.targets.capture { 2 } else { 1 };
         volumes.most = field.most;
+        volumes.tell(&field.jumps, ctx.view.camera.position);
         if let Some(turns) = &mut view.turns {
             let camera = ctx.view.camera;
             let last = turns.last.replace((ctx.frame, camera)).filter(|(at, _)| !ctx.view.cut && ctx.frame.wrapping_sub(*at) == 1);
