@@ -968,6 +968,13 @@ fn take(found: HashMap<String, String>, refused: &mut Option<HashMap<String, Str
     }
 }
 
+/// For a test that wants a shader with a fault. Its first line says which one it takes the place of, and the program's own text puts
+/// that back.
+#[cfg(test)]
+pub(crate) fn try_shader(text: &str) {
+    take(HashMap::from([(first_line(text).to_string(), text.to_string())]), &mut None);
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn check(source: &str) -> Result<(), String> {
     use wgpu::naga::{front::wgsl, valid};
