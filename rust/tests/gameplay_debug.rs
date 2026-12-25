@@ -562,17 +562,17 @@ fn a_fault_stops_a_game_that_runs_at_full_speed() {
 fn a_tick_that_runs_again_for_its_variables_happens_once() {
     for in_space in [false, true] {
         for hook in ["this.count += 1;", "this.seen += note(this.seen) % 7;"] {
-            let mut game = Game::new(in_space);
+            let source = Game::new(in_space).source;
             let fails = format!("{hook}\nlet bad = [1, 2][this.count % 30 == 7 && me.name == \"Hero\" ? 9 : 0];");
-            let source = game.source.replace(hook, &fails);
-            game.source = source.clone();
-            let mut alone = Game::of(in_space, &source);
+            let source = source.replace(hook, &fails);
+            let (mut alone, mut game) = (Game::of(in_space, &source), Game::of(in_space, &source));
             for game in [&mut alone, &mut game] {
                 game.host.go_on_after_faults();
             }
             game.attach();
             let mut faults = 0;
-            for tick in 1..80 {
+            // It fails in ticks 19, 49 and 79, and the symbols go with the tick after that.
+            for tick in 1..90 {
                 alone.step();
                 game.step();
                 while game.host.is_stopped() {
@@ -1149,7 +1149,10 @@ fn a_debugger_finds_every_kind_of_line() {
             assert!(body["breakpoints"].as_array().unwrap().iter().all(|b| b["verified"] == true), "{body}");
         };
         let on = |game: &mut Game, command: &str| {
-            game.ask(command, json!({"threadId":1}));
+            // Before the first stop the game runs already, and there is nothing to continue.
+            if game.host.is_stopped() {
+                game.ask(command, json!({"threadId":1}));
+            }
             for _ in 0..12 {
                 game.step();
                 if game.host.is_stopped() {

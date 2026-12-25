@@ -414,11 +414,12 @@ behaviour Probe {
     on fixed_tick(dt) {
         this.tick += 1;
         if this.tick != 3 { return; }
-        let hit: dynamic = physics2d.raycast(me.at, vec2(1.0, 0.0), 100.0);
-        tween(hit.distance, to: 0.0, time: 1s);
-        let spot: dynamic = Spot { height: 1.0 };
-        tween(spot.height, to: 0.0, time: 1s);
+        this.shorten(physics2d.raycast(me.at, vec2(1.0, 0.0), 100.0));
+        this.sink(Spot { height: 1.0 });
     }
+    // What the compiler can follow it refuses itself.
+    func shorten(hit: dynamic) { tween(hit.distance, to: 0.0, time: 1s); }
+    func sink(spot: dynamic) { tween(spot.height, to: 0.0, time: 1s); }
 }"#,
         ROOM,
     );
@@ -465,6 +466,8 @@ fn a_tween_begins_with_what_the_script_set_just_before() {
     ] {
         let mut game = game(when);
         let mut ticks = 0;
+        // The script is there from the first tick on.
+        game.step();
         while number(&game, "since") < 33.0 {
             game.step();
             ticks += 1;
@@ -777,10 +780,11 @@ fn a_tween_ends_when_a_saved_script_changes_its_field() {
 
 /// A thousand fields on their way cost no memory in a tick.
 #[test]
+#[cfg_attr(not(feature = "allocation-counts"), ignore = "needs the feature allocation-counts")]
 fn a_tick_with_many_tweens_does_not_allocate() {
     let actors: String = (0..1000).map(|n| format!("entity A{n} {{ Probe probe {{}} }}\n")).collect();
     let mut game = Game::new(
-        "behaviour Probe { var way: f32 = 0.0; on start() { tween(this.way, to: 100.0, time: 60s, ease: out_quad); } }",
+        "behaviour Probe { var way: f32 = 0.0; on ready { tween(this.way, to: 100.0, time: 60s, ease: out_quad); } }",
         &actors,
     );
     let input = TickInput::default();
@@ -826,9 +830,11 @@ fn the_history_has_no_copies_of_what_stays_the_same() {
         game.world.get::<SpriteRenderer>(game.entity(name)).unwrap().frame.as_ref().unwrap().texture.clone()
     };
     let before = texture(&game, "S7");
-    let counts = horizon::measure_thread_allocations(|| game.steps(TICKS - 3)).unwrap();
-    let each = counts.kept / (TICKS as i64 - 3);
-    assert!(each < 512 * 1024, "a tick keeps {each} bytes");
+    // Without the feature `allocation-counts` the ticks run and nobody counts.
+    if let Some(counts) = horizon::measure_thread_allocations(|| game.steps(TICKS - 3)) {
+        let each = counts.kept / (TICKS as i64 - 3);
+        assert!(each < 512 * 1024, "a tick keeps {each} bytes");
+    }
     assert_eq!(game.host.programs_in_history(), 1);
 
     // Nothing has to go to the graphics card again either.
@@ -1067,7 +1073,7 @@ fn a_camera_follows_the_entity_it_names() {
     );
     let place = |game: &Game| game.world.get::<Camera2DControllerComponent>(game.entity("Camera")).unwrap().camera.position;
     game.steps(8);
-    assert_eq!(place(&game).x, 0.0, "the hero is still within the dead zone");
+    assert_eq!(place(&game).x, 1.0, "it begins at the hero, who is still within the dead zone");
     game.host.record_history(300);
     game.steps(150);
     let there = place(&game);
@@ -1113,7 +1119,8 @@ fn a_player_changes_a_key_and_finds_it_again() {
     let mut game = start("Space, Pad.A");
     game.host.record_history(60);
     assert_eq!(buttons(&mut game), Some(vec!["Space, Pad.A".into(), "E".into()]));
-    game.step();
+    // Without the update between two ticks, which is for the picture. The state counts it, and a replay has none.
+    game.host.step(&mut game.world, DT, &TickInput::default()).unwrap();
     assert_eq!(buttons(&mut game), None, "nothing changed");
     assert_eq!(game.text("shown"), "Space");
     let press = |game: &mut Game, menu: bool, button: Option<&str>| {
@@ -1160,6 +1167,7 @@ fn a_player_changes_a_key_and_finds_it_again() {
 /// Scripts that say in each tick what is to be played cost no memory for it, and neither does an entity that has a
 /// sound and an animation and no script.
 #[test]
+#[cfg_attr(not(feature = "allocation-counts"), ignore = "needs the feature allocation-counts")]
 fn a_steady_tick_does_not_allocate() {
     let actors: String = (0..200)
         .map(|n| {
