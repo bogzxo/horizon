@@ -1246,7 +1246,7 @@ fn faint_lamps_have_coarse_edges_on_matt_things_only() {
     });
 }
 
-/// Most of a floor below a roof lies deep in the dark and asks nothing for the sun, and the picture stays the same, pixel by pixel.
+/// A floor below a roof lies deep in the dark and asks nothing for the sun, and the picture stays the same, pixel by pixel.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn a_tile_below_a_roof_asks_nothing_for_the_sun() {
@@ -1282,6 +1282,16 @@ fn a_tile_below_a_roof_asks_nothing_for_the_sun() {
             }
             let picture = stage.shoot(&rig).hdr;
             let reads = stage.light_counts(&rig)[2].mean;
+            // Straight down, where nothing but the dark floor is seen.
+            stage.world.views[0].camera = looking(Vec3::new(0.0, 2.0, -2.0), Vec3::new(0.0, 0.0, -2.9));
+            for _ in 0..40 {
+                stage.shoot(&rig);
+            }
+            let below = stage.light_counts(&rig)[2].mean;
+            stage.world.views[0].camera = eye;
+            for _ in 0..40 {
+                stage.shoot(&rig);
+            }
             // While the sun turns, not all levels are drawn for the same direction. Each step is a jump for the fine ones, which are drawn
             // anew at once, and the coarse ones follow later.
             let turning: Vec<_> = (1..=8)
@@ -1290,17 +1300,19 @@ fn a_tile_below_a_roof_asks_nothing_for_the_sun() {
                     stage.shoot(&rig).hdr
                 })
                 .collect();
-            (picture, reads, turning)
+            (picture, [reads, below], turning)
         };
-        let [(usual, reads, turning), (left, fewer, turning_left)] = [0.0, 1.0].map(shoot);
+        let [(usual, [reads, below], turning), (left, [fewer, fewer_below], turning_left)] = [0.0, 1.0].map(shoot);
         crate::trial::set("").unwrap();
         for (step, (a, b)) in turning.iter().zip(&turning_left).enumerate() {
             assert_eq!(others(a, b), 0, "{}: frame {step} of a sun that turns", rig.name);
         }
         let off = others(&usual, &left);
         println!("{}: {off} of {} px are others, {reads} reads for a pixel and then {fewer}", rig.name, usual.len());
+        println!("{}: in the dark {below} reads for a pixel and then {fewer_below}", rig.name);
         assert_eq!(off, 0);
-        assert!(fewer < reads * 0.8);
+        // Much of the first picture is in the sun or turned away from it.
+        assert!(fewer < reads * 0.95 && fewer_below < below * 0.5);
     });
 }
 
