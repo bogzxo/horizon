@@ -670,6 +670,7 @@ fn wait_for_models(engine: &mut GameEngine) {
 }
 
 fn replay(
+    options: &Options,
     world: &mut World,
     scope: SceneAssets,
     #[cfg(feature = "scripting")] gameplay: Option<&Rc<RefCell<GameplayHost>>>,
@@ -732,10 +733,7 @@ fn replay(
             )
             .into());
         }
-        println!(
-            "replay verified over {ticks} ticks ({} identical world+vm bytes)",
-            actual.len()
-        );
+        say(options, format_args!("replay verified over {ticks} ticks ({} identical world+vm bytes)", actual.len()));
         return Ok(());
     }
     let codecs = standard_snapshot_codecs(Some(scope))?;
@@ -753,10 +751,8 @@ fn replay(
     if expected.as_bytes() != actual.as_bytes() {
         return Err("replay snapshot differs from the first run".into());
     }
-    println!(
-        "replay verified over {ticks} ticks ({} identical snapshot bytes)",
-        actual.as_bytes().len()
-    );
+    let bytes = actual.as_bytes().len();
+    say(options, format_args!("replay verified over {ticks} ticks ({bytes} identical snapshot bytes)"));
     Ok(())
 }
 
@@ -1165,6 +1161,7 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         }
         if let Some(ticks) = options.verify_replay {
             replay(
+                &options,
                 world,
                 scope,
                 #[cfg(feature = "scripting")]
@@ -1243,6 +1240,8 @@ fn main() -> ExitCode {
                     if by_hand {
                         tell("The game had to stop", "Something in the game went wrong.", log);
                     }
+                    #[cfg(feature = "scripting")]
+                    dap::end(Some("the game had to stop, something in it went wrong"));
                     std::panic::resume_unwind(fault);
                 }
             }
