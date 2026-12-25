@@ -6,7 +6,7 @@ use std::{collections::BTreeMap, io, path::PathBuf, sync::Arc};
 use horizon::{
     assets2d::{Assets2D, SceneAssets, SpriteSource},
     audio::{AudioMixer, SceneAudioSource2D},
-    components2d::{Animator2D, DebugDraw2D, ParticleEmitter, SpriteRenderer},
+    components2d::{Animator2D, DebugDraw2D, ParticleEmitter, SpriteRenderer, TileMapComponent},
     camera::Camera2DControllerComponent,
     content::{ContentStore, MemorySource},
     gameplay::{GameplayHost, ProjectFiles, ScriptProject, ScriptSource, SoundRequest, TickInput},
@@ -81,6 +81,11 @@ impl Game {
 
     /// `saves` is where the player's things are kept.
     fn of(manifest: &str, script: &str, scene: &str, saves: Option<PathBuf>) -> Self {
+        Self::with(manifest, script, scene, saves, Vec::new())
+    }
+
+    /// `more` are files beside the usual ones.
+    fn with(manifest: &str, script: &str, scene: &str, saves: Option<PathBuf>, more: Vec<(&str, Vec<u8>)>) -> Self {
         let text = |text: &str| text.as_bytes().to_vec();
         let files = [
             ("project.hor", text(manifest)),
@@ -91,7 +96,7 @@ impl Game {
             ("assets/flat.png", png(8, 8)),
             ("assets/tone.wav", wav()),
         ];
-        let files: BTreeMap<_, _> = files.into_iter().map(|(path, bytes)| (path.to_owned(), bytes)).collect();
+        let files: BTreeMap<_, _> = files.into_iter().chain(more).map(|(path, bytes)| (path.to_owned(), bytes)).collect();
         let project = ScriptProject { saves, ..ScriptProject::scan(&Files(files.clone())) };
         let source = MemorySource::from_entries(files).unwrap();
         let assets = Assets2D::new(Arc::new(ContentStore::new(Arc::new(source))));
@@ -780,6 +785,51 @@ fn a_tick_with_many_tweens_does_not_allocate() {
     })
     .unwrap();
     assert!(counts.count <= 20, "{} allocations in 10 ticks of 1,000 tweens", counts.count);
+}
+
+/// The pictures, the map and the scripts are there once, however many ticks the history has. This counts memory and copies and
+/// no time. A copy of the pictures alone would be 75 MB a tick, and one of the map 200 KB.
+#[test]
+fn the_history_has_no_copies_of_what_stays_the_same() {
+    let still = (0..300).map(|n| {
+        format!("entity S{n} {{ at: ({n}, 9), Sprite2D sprite {{ asset: \"assets/wide.png\" }}, Text2D label {{ text: \"still\" }} }}\n")
+    });
+    let scene = format!(
+        "entity Probe {{ Probe probe {{}}, Sprite2D sprite {{ asset: \"assets/wide.png\" }} }}
+        entity Cave {{ Tilemap2D map {{ asset: \"assets/cave.tiles.hor\" }} }}\n{}",
+        still.collect::<String>()
+    );
+    let unused = (0..3000).map(|n| format!("func f{n}(a: int): int {{ if a > {n} {{ return a * {n}; }} return a + {n}; }}\n"));
+    let script = format!(
+        "{}behaviour Probe {{ on fixed_tick(dt) {{ me.at = me.at + vec2(1.0, 0.0); }} }}",
+        unused.collect::<String>()
+    );
+    let row = format!("\"{}\", ", "#.".repeat(100));
+    let cave = format!(
+        "tiles {{ size: (8, 8), sets: {{ cave: {{ image: \"flat.png\", kinds: {{ \"#\": {{ tile: (0, 0) }} }} }} }},
+        layers: {{ ground: {{ rows: [{}] }} }} }}",
+        row.repeat(200)
+    );
+    let files = vec![("assets/wide.png", png(256, 256)), ("assets/cave.tiles.hor", cave.into_bytes())];
+    let mut game = Game::with("project {}", &script, &scene, None, files);
+    const TICKS: usize = 256;
+    game.host.record_history(TICKS);
+    game.steps(3);
+    let texture = |game: &Game, name: &str| {
+        game.world.get::<SpriteRenderer>(game.entity(name)).unwrap().frame.as_ref().unwrap().texture.clone()
+    };
+    let before = texture(&game, "S7");
+    let counts = horizon::measure_thread_allocations(|| game.steps(TICKS - 3)).unwrap();
+    let each = counts.kept / (TICKS as i64 - 3);
+    assert!(each < 512 * 1024, "a tick keeps {each} bytes");
+    assert_eq!(game.host.programs_in_history(), 1);
+
+    // Nothing has to go to the graphics card again either.
+    game.host.rewind_to_tick(&mut game.world, 5).unwrap();
+    assert_eq!(texture(&game, "S7"), before);
+    assert_eq!(game.world.transform(game.entity("Probe")).unwrap().position.x, 5.0);
+    let map = game.world.get::<TileMapComponent>(game.entity("Cave")).unwrap().map().unwrap();
+    assert_eq!((map.painted_at(0, 0, -1), map.painted_at(0, 1, -1)), (Some('#'), None));
 }
 
 #[test]

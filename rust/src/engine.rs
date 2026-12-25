@@ -428,6 +428,8 @@ pub enum ThermalLevel {
 pub struct AllocationCounts {
     pub count: u64,
     pub bytes: u64,
+    /// The bytes that are in use afterwards and weren't before. Negative if more was given back.
+    pub kept: i64,
 }
 
 /// Runs the closure once. Returns None without native `allocation-counts` support.
@@ -442,6 +444,7 @@ pub fn measure_thread_allocations(draw: impl FnOnce()) -> Option<AllocationCount
         Some(AllocationCounts {
             count: stats.count_total,
             bytes: stats.bytes_total,
+            kept: stats.bytes_current,
         })
     }
     #[cfg(not(all(feature = "allocation-counts", not(target_arch = "wasm32"))))]

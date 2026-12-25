@@ -11,10 +11,34 @@ use crate::{AudioError, decode_ogg, decode_wav};
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[derive(serde::Serialize, serde::Deserialize)]
 pub struct Sound {
+    #[cfg_attr(feature = "scene", serde(with = "samples"))]
     samples: Arc<[i16]>,
     sample_rate: u32,
     name: Arc<str>,
     max_playing: usize,
+}
+
+/// The samples of a sound that has no file, once for all snapshots of a game.
+#[cfg(feature = "scene")]
+mod samples {
+    use std::sync::Arc;
+
+    use horizon_scene::shelf;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(samples: &Arc<[i16]>, to: S) -> Result<S::Ok, S::Error> {
+        match shelf::put(Arc::as_ptr(samples).addr(), || Arc::new(samples.clone())) {
+            Some(number) => number.serialize(to),
+            None => samples.serialize(to),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Arc<[i16]>, D::Error> {
+        match shelf::is_read() {
+            true => shelf::take::<Arc<[i16]>, D>(from).map(|samples| (*samples).clone()),
+            false => Arc::deserialize(from),
+        }
+    }
 }
 
 impl Sound {

@@ -237,7 +237,7 @@ impl GameplayHost {
             // One that is being made is not among the instances.
             if let Some(Todo::Place(instance)) = self.stops.todo.front() {
                 fault.entity = Some(instance.entity);
-                fault.type_name.clone_from(&instance.type_name);
+                fault.type_name = instance.type_name.to_string();
             }
             fault
         })?)
@@ -476,7 +476,7 @@ impl GameplayHost {
                 _ => None,
             });
             let instance = self.state.instance_index(id).map(|index| &self.state.instances[index]).or(made);
-            instance.map_or_else(|| "entity".to_owned(), |instance| instance.type_name.clone())
+            instance.map_or_else(|| "entity".to_owned(), |instance| instance.type_name.to_string())
         };
         Some((entity, self.names.name(entity).map_or_else(script, str::to_owned)))
     }
