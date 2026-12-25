@@ -328,7 +328,8 @@ fn whole_table() -> Files {
         use_members(&mut body, &format!("scene.Has{name}.part"), component.members, name);
     }
     let script = format!(
-        r#"behaviour Probe {{
+        r#"component Mark {{ }}
+behaviour Probe {{
     var missing: text = "not run";
     var names: text = "";
     on fixed_tick(dt) {{
@@ -402,7 +403,8 @@ fn host_binds_every_schema_entry_of_2d() {
         let _ = writeln!(scene, "entity Has{name} {{ at: (900, 0), {name} part {{ {given} }} }}");
     }
     let script = format!(
-        "behaviour Probe {{ var missing: text = \"not run\"; on fixed_tick(dt) {{
+        "component Mark {{ }}
+        behaviour Probe {{ var missing: text = \"not run\"; on fixed_tick(dt) {{
         var missing = \"\";
         let hit = physics2d.raycast(vec2(0.0, 0.0), vec2(0.0, -1.0), 50.0);
         if (hit == null) {{ this.missing = \"the floor\"; return; }}
@@ -2436,6 +2438,67 @@ fn copying_what_changed_misses_nothing_in_a_random_run() {
     assert!(thorough.iter().any(|seen| seen.contains("New")));
     for (thorough, quick) in thorough.iter().zip(quick) {
         assert_eq!(thorough, quick);
+    }
+}
+
+/// `world.all(SpawnPoint)` follows what comes, goes and is switched off, and is what it was after going back. An entity is
+/// found by each of its tags.
+#[test]
+fn a_script_asks_for_every_component_of_a_kind_and_for_a_tag_of_several() {
+    const SCRIPT: &str = r#"enum Team { red, blue }
+
+/// Where a team begins.
+@marker(picture: person, color: 0x5AA9E6, shape: figure) @needs(each: team)
+component SpawnPoint { team: Team = red, tint: color = 0xF2A33A, @range(0, 10) wait: int = 2 }
+component Unused { }
+
+behaviour Probe {
+    var seen: text = "";
+    var tagged: text = "";
+    var none: int = -1;
+    var tick: int = 0;
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if (this.tick == 3) { destroy(world.all(SpawnPoint)[0].entity); }
+        if (this.tick == 5) { spawn(prefabs.start, at: vec3(0.0, 0.0, 4.0)); }
+        if (this.tick == 7) { world.all(SpawnPoint).pop(); }
+        this.seen = "";
+        for (point in world.all(SpawnPoint)) {
+            this.seen += $"{point.entity.name}{point.team == blue ? "+" : ""}{point.wait} ";
+        }
+        this.none = world.all(Unused).length;
+        this.tagged = "";
+        for (one in world.query(player)) { this.tagged += $"{one.name}{crate in one.tags ? "+" : ""} "; }
+    }
+}"#;
+    let scene = "entity Probe { Probe probe {} }
+        entity North { tags: [player, crate], SpawnPoint point { team: blue } }
+        entity Yard { entity South { tags: [player], SpawnPoint point { wait: 7 } } }
+        entity Box { tags: [crate] }";
+    let mut files = Files::scene(SCRIPT, scene);
+    files.0.insert("prefabs/start.prefab.hor".into(), b"prefab 3d\nentity Start { SpawnPoint point { wait: 4 } }".to_vec());
+    let mut games = vec![boot(&files, "scenes/Main.scene.hor", on_the_vm)];
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    games.push(boot_compiled(&files));
+    for mut game in games {
+        game.host.record_history(60);
+        let run = |game: &mut Game| {
+            let step = |_| {
+                game.step();
+                assert_eq!((game.number("none"), game.host.take_output().as_str()), (0.0, ""));
+                game.text("seen")
+            };
+            (0..7).map(step).collect::<Vec<_>>()
+        };
+        game.step();
+        let seen = run(&mut game);
+        assert_eq!(game.text("tagged"), "South ");
+        assert_eq!(seen[0], "North+2 South7 ");
+        assert_eq!(seen[2], "South7 ", "after one is destroyed");
+        assert_eq!(seen[4], "South7 Start4 ", "after one is spawned");
+        assert_eq!(seen[6], "South7 Start4 ", "after a script took one out of its list");
+        game.host.rewind_to_tick(&mut game.world, 1).unwrap();
+        assert_eq!(run(&mut game), seen, "after going back");
     }
 }
 
