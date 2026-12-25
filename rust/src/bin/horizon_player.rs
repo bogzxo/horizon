@@ -651,7 +651,7 @@ fn reloaded(engine: &mut GameEngine, host: &mut GameplayHost) -> Vec<BridgeMessa
         let report = done.result.as_ref().ok();
         BridgeMessage::ReloadResult(bridge::ReloadResult {
             request_id: Some(done.save as i64),
-            path: done.paths.join(", "),
+            paths: done.paths,
             kind: "scripts".into(),
             ok: report.is_some(),
             reloaded_count: report.map_or(0, |report| report.migrated.min(i32::MAX as usize) as i32),

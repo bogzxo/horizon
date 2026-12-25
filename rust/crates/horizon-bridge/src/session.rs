@@ -404,7 +404,7 @@ impl Default for BridgeHostAdapter {
             on_capture_snapshot: Box::new(|| Value::Null),
             on_restore_snapshot: Box::new(|_| Ok(0)),
             on_reload: Box::new(|path| ReloadResult {
-                path,
+                paths: vec![path],
                 kind: "content".into(),
                 ok: false,
                 reloaded_count: 0,
@@ -853,7 +853,7 @@ impl Bridge2DSession {
                 }
                 BridgeMessage::ReloadAsset { path, request_id } => {
                     let mut result = (self.adapter.on_reload)(path.clone());
-                    result.path = path.clone();
+                    result.paths = vec![path.clone()];
                     result.request_id = *request_id;
                     responses.push(BridgeMessage::ReloadResult(result));
                 }
@@ -1177,7 +1177,7 @@ impl Bridge2DSession {
         request_id: Option<i64>,
     ) -> Result<ReloadResult, BridgeHostError> {
         let mut result = (self.adapter.on_reload)(path.clone());
-        result.path = path;
+        result.paths = vec![path];
         result.request_id = request_id;
         self.send(&BridgeMessage::ReloadResult(result.clone()))?;
         Ok(result)

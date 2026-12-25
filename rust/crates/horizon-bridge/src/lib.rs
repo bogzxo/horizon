@@ -150,7 +150,7 @@ mod tests {
         assert_eq!(parsed, reload);
 
         let result = BridgeMessage::ReloadResult(ReloadResult {
-            path: "assets/foo.shader".into(),
+            paths: vec!["assets/foo.shader".into(), "assets/stone, wet.png".into()],
             kind: "shader".into(),
             ok: true,
             reloaded_count: 1,
@@ -372,7 +372,7 @@ mod session_tests {
             max_pending_input_events: 1,
         });
         game.set_reload_handler(|path| ReloadResult {
-            path,
+            paths: vec![path],
             kind: "texture".into(),
             ok: true,
             reloaded_count: 1,
@@ -403,6 +403,7 @@ mod session_tests {
             BridgeMessage::ReloadResult(r) => {
                 assert_eq!(r.request_id, Some(9));
                 assert_eq!(r.kind, "texture");
+                assert_eq!(r.paths, ["assets/a.png"]);
             }
             _ => panic!("expected reload_result"),
         }

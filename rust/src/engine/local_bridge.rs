@@ -226,7 +226,7 @@ impl LocalBridge {
                 };
                 Msg::ReloadResult(bridge::ReloadResult {
                     request_id,
-                    path,
+                    paths: vec![path],
                     kind: "asset".into(),
                     ok: result.is_ok(),
                     reloaded_count: result.as_ref().copied().unwrap_or(0).min(i32::MAX as usize)
