@@ -46,7 +46,7 @@ const SAMPLES: [&str; 2] = ["rad_horizon_racer", "solstice_dungeon"];
 /// What runs the scripts.
 #[derive(Clone, Copy, PartialEq)]
 enum Arm {
-    /// The sources, compiled at boot in the Dev profile. What `--no-aot` does.
+    /// The sources, compiled at boot in the Dev profile. What a game without an image does.
     Vm,
     /// The program of the image with its machine code taken out: what the Release bytecode is
     /// worth without it.

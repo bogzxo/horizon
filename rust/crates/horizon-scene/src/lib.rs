@@ -13,7 +13,7 @@ use rounds::{CAPTURE, CHANGED, DRAW, FIXED, Given, PARENT, Rounds, UPDATE, WORK,
 use glam::{Affine3, Vec2};
 pub use changes::{Holders, SeenChanges};
 pub use held::{CaptureContext, Captured, HeldChildren, HeldFrame, HeldPose};
-pub use history::KeptWorld;
+pub use history::{KeptWorld, Passes};
 pub use horizon_core::shelf;
 pub use snapshot::{decode_snapshot_state, encode_snapshot_state,
     MAX_COLLECTION_LEN, MAX_PAYLOAD_BYTES, MAX_SNAPSHOT_BYTES, MAX_TAG_BYTES, SnapshotCodecs,
@@ -669,6 +669,8 @@ pub struct World {
     population: u64,
     /// For [`World::changes_since`].
     log: ChangeLog,
+    /// Only for a history that plays ticks again.
+    passes: Option<Passes>,
     rounds: Rounds,
     /// Commands of a callback are running.
     flushing: bool,
@@ -1678,9 +1680,15 @@ impl World {
         });
     }
     pub fn update(&mut self, dt: f32) {
+        if let Some(passes) = &mut self.passes {
+            passes.updates.push(dt);
+        }
         self.advance(Phase::Update(dt), UPDATE)
     }
     pub fn fixed_update(&mut self, dt: f32) {
+        if let Some(passes) = &mut self.passes {
+            passes.fixed += 1;
+        }
         self.with_pass(|this| {
             this.advance(Phase::Fixed(dt), FIXED);
             let mut next = 0;

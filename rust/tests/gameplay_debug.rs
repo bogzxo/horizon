@@ -1348,3 +1348,51 @@ fn what_a_new_script_costs() {
         println!("{} lines: {:.1} ms, at worst {:.1}", lines + source.lines().count(), took[7], took[14]);
     }
 }
+
+/// The scripts of these tests push bodies about, let copies come and go, and wait for work on other threads.
+#[test]
+fn the_history_plays_its_ticks_again_as_they_were() {
+    for in_space in [false, true] {
+        let mut game = Game::new(in_space);
+        let mut states = vec![];
+        for _ in 0..55 {
+            game.step();
+            states.push(game.state().0);
+        }
+        assert_eq!(game.host.whole_ticks(), [0], "in space: {in_space}");
+        for tick in [54, 3, 4, 5, 40, 21, 55] {
+            game.host.rewind_to_tick(&mut game.world, tick).unwrap();
+            assert!(game.state().0 == states[tick as usize - 1], "tick {tick} is another one, in space: {in_space}");
+        }
+    }
+}
+
+#[test]
+fn a_state_of_a_breakpoint_stops_there_again() {
+    for in_space in [false, true] {
+        let mut game = Game::new(in_space);
+        game.host.allow_states(true);
+        (0..5).for_each(|_| game.step());
+        game.attach();
+        game.breakpoints(&[game.line("this.seen +=")]);
+        game.step();
+        let there = ("breakpoint".into(), game.line("this.seen +="));
+        assert_eq!(game.stop(), there);
+        let seen = game.value("total * 1000 + this.seen");
+        let made = game.host.save_state(&mut game.world, "here").unwrap().expect("the history knows how the tick began");
+        assert_eq!(made.tick, 5);
+        assert!(game.host.is_stopped(), "making it changes nothing");
+        game.breakpoints(&[]);
+        game.ask("continue", json!({"threadId":1}));
+        (0..100).for_each(|_| game.step());
+        game.breakpoints(&[game.line("this.seen +=")]);
+        for _ in 0..2 {
+            game.host.load_state(&mut game.world, "here").unwrap();
+            assert_eq!((game.host.tick(), game.host.is_stopped()), (5, false));
+            game.said.clear();
+            game.step();
+            assert_eq!(game.stop(), there);
+            assert_eq!(game.value("total * 1000 + this.seen"), seen);
+        }
+    }
+}

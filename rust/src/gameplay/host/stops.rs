@@ -34,6 +34,11 @@ impl fmt::Display for Halt {
 
 type Waiting = Handle<hidl_runtime::Coroutine>;
 
+/// So many pictures between two ticks are of a game that stood still.
+const PICTURES: usize = 32;
+/// What a debugger changes in a tick that it holds, so that the tick can't be played again.
+const CHANGES: [&str; 4] = ["setVariable", "setExpression", "hidl/patch", "hidl/patchFault"];
+
 /// What an interrupted tick still has to do.
 pub(super) enum Todo {
     /// Take in an instance whose constructor stopped.
@@ -455,6 +460,9 @@ impl GameplayHost {
         if let Err(why) = self.give_symbols(Some(&message)) {
             return self.stops.answer(&message, Some(&why.to_string()));
         }
+        if message["command"].as_str().is_some_and(|command| CHANGES.contains(&command)) {
+            self.ring_mut().is_touched = true;
+        }
         let Some(guest) = &mut self.stops.guest else { return };
         if let Some(root) = root
             && matches!(message["command"].as_str(), Some("attach" | "launch"))
@@ -550,14 +558,41 @@ impl GameplayHost {
         Ok(())
     }
 
+    /// The game was changed between two ticks. The one that is over ends with that from now on.
+    fn keep_changed(&mut self, world: &mut World) -> Result<(), GameplayError> {
+        world.take_passes();
+        let tick = self.tick();
+        self.ring_mut().truncate_after(tick);
+        let is_known = match self.ring_mut().get_mut(tick) {
+            Some(entry) => {
+                entry.is_new = true;
+                true
+            }
+            None => false,
+        };
+        if is_known {
+            return self.keep_whole(world);
+        }
+        self.ring_mut().is_touched = true;
+        let input = self.last_input().clone();
+        self.record(world, &input)
+    }
+
     /// Where a tick begins, so that it can run once more. What an editor changed since the last one belongs to that.
     pub(super) fn note_tick(&mut self, world: &mut World) -> Result<(), ScriptFault> {
+        if !self.is_quiet() && let Err(why) = self.run_newest(world) {
+            self.say(format!("the scripts that were saved last can't go on from here, so the older ones do: {why}"));
+        }
         // While nothing is recorded, as in a preview, the mark stays for the tick that is.
-        if self.recording && world.resources.remove::<EditedByHand>().is_some() {
-            // After going back, the last input is that of another tick.
-            let kept = self.ring().get(self.tick()).map(|entry| entry.input.clone());
-            let input = kept.unwrap_or_else(|| self.last_input().clone());
-            self.record(world, &input).map_err(|e| self.host_error(e))?;
+        if self.recording {
+            let is_edited = world.resources.remove::<EditedByHand>().is_some();
+            // A game that stands still draws on, and a step of the world without the scripts is none of their ticks.
+            // A model that is loaded now was not there for the ticks before.
+            let is_odd =
+                world.passes().is_some_and(|passes| passes.is_given || passes.fixed > 0 || passes.updates.len() > PICTURES);
+            if is_edited || is_odd || self.ring().is_touched {
+                self.keep_changed(world).map_err(|e| self.host_error(e))?;
+            }
         }
         if self.recording && self.stops.guest.is_some() {
             self.stops.began = (self.printed(), self.sounds.count());
@@ -579,7 +614,7 @@ impl GameplayHost {
             // would have none the second time either.
             || self.vm.newest_program().symbols().is_some()
             || self.reloadable().is_err()
-            || self.ring().get(before).is_none()
+            || self.reachable(before).is_err()
         {
             return Ok(());
         }
@@ -601,14 +636,16 @@ impl GameplayHost {
 
     fn run_again(&mut self, world: &mut World, dt: f32, whole: bool, before: u64) -> Result<(), ScriptFault> {
         let input = self.last_input().clone();
-        // Not that of the routine it stopped in, which may have begun before a script was saved.
-        let program = self.vm.newest_program().clone();
         let (printed, sounds) = self.stops.began;
         // Its sounds weren't to be heard yet, and those of the ticks before play on.
         let voices = Voices::take(world);
+        let pictures = world.take_passes().updates;
         let rewound = self.rewind_to_tick(world, before);
         voices.give_back(world);
         rewound.map_err(|e| self.host_error(e))?;
+        for dt in pictures {
+            world.update(dt);
+        }
         // That it went on belongs to the first run too.
         if let Some(guest) = &mut self.stops.guest {
             guest.take_messages();
@@ -616,14 +653,7 @@ impl GameplayHost {
         self.forget_output(printed);
         self.sounds.keep(sounds);
         // Scripts that were saved after the tick before.
-        let same = {
-            let (then, now) = (&self.vm.program().mir().files, &program.mir().files);
-            then.len() == now.len() && then.values().zip(now.values()).all(|(a, b)| a.path == b.path && a.text == b.text)
-        };
-        if !same {
-            let sources = self.sources().to_vec();
-            self.reload_scripts(world, &sources).map_err(|e| self.host_error(e))?;
-        }
+        self.run_newest(world).map_err(|e| self.host_error(e))?;
         if self.vm.program().symbols().is_none() {
             self.stops.aside(&mut self.vm);
             match self.with_symbols(true) {

@@ -214,10 +214,21 @@ fn a_game_has_what_its_conditions_ask_for() {
     let field = |host: &GameplayHost, hero, name: &str| host.script_field(hero, "switched", name).unwrap();
     const CHEATS: &str = "project { name: \"Game\", namespace: Game, version: 0.1.0, options: { cheats: true } }";
     const FAIR: &str = "project { name: \"Game\", namespace: Game, version: 0.1.0, options: { cheats: false } }";
-    for (manifest, published) in [(CHEATS, false), (FAIR, true)] {
+    // Those who make it may cheat, and those who test it have what is for looking into it.
+    const BOTH: &str = "project { name: \"Game\", namespace: Game, version: 0.1.0, options: { cheats: false },
+        run: { options: { cheats: true }, history: 60s }, build: { debug: true, states: true } }";
+    let plays = [(CHEATS, false, true, true), (FAIR, true, false, false), (BOTH, false, true, true), (BOTH, true, false, true)];
+    for (manifest, published, cheats, debug) in plays {
         let mut project = ScriptProject::scan(&files(manifest, SWITCHED));
         assert!(!project.published, "a folder is being worked on");
         project.published = published;
+        let own = project.settings();
+        let seconds = match (manifest == BOTH, published) {
+            (_, true) => 0,
+            (true, _) => 60,
+            _ => 30,
+        };
+        assert_eq!((own.history.as_secs(), own.states), (seconds, debug));
         let mut hosts = vec![GameplayHost::for_project(project.clone(), None).unwrap()];
         #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
         {
@@ -228,8 +239,8 @@ fn a_game_has_what_its_conditions_ask_for() {
         for host in &mut hosts {
             let (mut world, hero) = start(host);
             assert_eq!(field(host, hero, "keys"), Value::Number(2.0));
-            assert_eq!(field(host, hero, "cheats"), Value::Bool(!published));
-            assert_eq!(field(host, hero, "debug"), Value::Bool(!published));
+            assert_eq!(field(host, hero, "cheats"), Value::Bool(cheats));
+            assert_eq!(field(host, hero, "debug"), Value::Bool(debug));
             if !published && matches!(host.tier(), ScriptTier::Vm) {
                 // The other side counts after the change.
                 let edit = SWITCHED

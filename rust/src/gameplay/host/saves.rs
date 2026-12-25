@@ -122,6 +122,8 @@ pub(super) struct Saves {
     changed: bool,
     written: Option<Instant>,
     writer: Writer,
+    /// Nothing more goes to the disk.
+    is_held: bool,
 }
 
 impl Saves {
@@ -168,8 +170,13 @@ pub(super) fn read_beside(save: Option<&PathBuf>, file: &str) -> Option<String> 
 }
 
 impl Saves {
+    /// Writes nothing from now on. Whether that is new.
+    pub fn hold(&mut self) -> bool {
+        self.path.is_some() && !std::mem::replace(&mut self.is_held, true)
+    }
+
     pub fn keep_beside(&mut self, file: &str, text: String) {
-        if let Some(path) = &self.path {
+        if let Some(path) = self.path.as_ref().filter(|_| !self.is_held) {
             self.writer.write(path.with_file_name(file), text);
         }
     }
@@ -195,7 +202,7 @@ impl GameplayHost {
 
     fn write_saves(&mut self) -> Result<(), Trap> {
         self.saves.changed = false;
-        let Some(path) = &self.saves.path else { return Ok(()) };
+        let Some(path) = self.saves.path.as_ref().filter(|_| !self.saves.is_held) else { return Ok(()) };
         let Value::Map(saves) = *self.vm.global(self.globals.asked.saves)? else { return Ok(()) };
         let mut text = String::from("{");
         for (name, value) in self.vm.heap().map(saves)?.iter() {
@@ -209,6 +216,11 @@ impl GameplayHost {
         self.saves.writer.write(path.clone(), text);
         self.saves.written = Some(Instant::now());
         Ok(())
+    }
+
+    /// Writes down what was saved up to now, without waiting for it.
+    pub(super) fn write_open_saves(&mut self) -> Result<(), Trap> {
+        if self.saves.changed { self.write_saves() } else { Ok(()) }
     }
 
     /// Writes down what is still open and waits for it, at most until `end`.

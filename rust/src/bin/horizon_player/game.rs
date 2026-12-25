@@ -446,7 +446,7 @@ impl Scene2DApp for Player {
             }
             // What is pressed while the game stands still is lost, as it is with keys.
             let said = SceneLayouts::take_said(ctx.world);
-            if host.time_travel_status().paused || host.fault().is_some() {
+            if host.is_paused() || host.fault().is_some() {
                 return;
             }
             let mut input = match &mut self.input_binder {

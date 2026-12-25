@@ -41,7 +41,7 @@ use super::{
     native::{self, NativeImage, ScriptTier, fetch},
     plane2d::{self, Kind2D},
     project::ScriptProject,
-    ring::{Ring, RingEntry},
+    ring::{Given, Ring, RingEntry, Whole},
     view3d::{self, View3D, Wrote},
 };
 #[cfg(feature = "nanite")]
@@ -75,6 +75,9 @@ mod drawings;
 mod reloads;
 pub use reloads::Reloaded;
 use reloads::{Made, Reloads};
+mod states;
+pub use states::SavedState;
+use states::States;
 mod sounds;
 pub use sounds::{SoundBus, SoundRequest};
 pub(super) use sounds::{Sounds, Voices};
@@ -559,6 +562,19 @@ impl KeptState {
     pub fn state(&self) -> State {
         State { views: Views::from_kept(&self.views), ..self.rest.clone() }
     }
+
+    /// About how much memory it takes that `before` doesn't take already.
+    pub fn own_bytes(&self, before: Option<&Self>) -> usize {
+        let known = |at: usize| before.and_then(|before| before.views.get(at)?.as_ref());
+        let is_new = |(at, view): &(usize, &Rc<(EntityId, View)>)| known(*at).is_none_or(|known| !Rc::ptr_eq(known, view));
+        let views = self.views.iter().enumerate().filter_map(|(at, view)| Some((at, view.as_ref()?)));
+        let of = |(_, view): (usize, &Rc<(EntityId, View)>)| {
+            let spatial = view.1.spatial.as_ref().map_or(0, |_| size_of::<View3D>());
+            size_of_val(&**view) + spatial + view.1.comps.len() * size_of::<CompView>()
+        };
+        let lists = size_of_val(self.views.as_slice()) + size_of_val(self.rest.instances.as_slice());
+        lists + views.filter(is_new).map(of).sum::<usize>()
+    }
 }
 
 impl State {
@@ -703,6 +719,7 @@ pub struct GameplayHost {
     /// What a debugger needs to stop in the middle of a tick.
     stops: Stops,
     reloads: Reloads,
+    states: States,
     #[cfg(feature = "nanite")]
     space: Space,
 }
@@ -943,8 +960,9 @@ fn name_prefabs(heap: &mut Heap, table: Handle<Object>, prefabs: &[(String, Stri
 impl Rules {
     pub fn of(project: &ScriptProject) -> Self {
         let manifest = Module { path: "project.hor", source: &project.manifest };
-        let mut target = Target { debug: !project.published, ..Target::default() };
-        if let Ok(asked) = Recipe::read(manifest).and_then(|recipe| recipe.target(&[], target.clone())) {
+        let mut target = Target { debug: project.settings().debug, ..Target::default() };
+        let recipe = Recipe::read(manifest);
+        if let Ok(asked) = recipe.and_then(|recipe| recipe.target(project.purpose(), &[], target.clone())) {
             target = asked;
         }
         let manifest = hidl_compiler::packages::parse_manifest(manifest).ok();
@@ -1396,6 +1414,7 @@ impl GameplayHost {
         let codecs = standard_snapshot_codecs(assets.clone())
             .map_err(|e| GameplayError::Snapshot(e.to_string()))?;
         let uses_pipeline = sources.iter().any(|source| mentions(&source.text, "pipeline", '.'));
+        let reloads = Reloads::of(vm.shared_program().clone());
         Ok(Self {
             vm,
             sources,
@@ -1446,7 +1465,8 @@ impl GameplayHost {
             plane,
             uses_plane,
             stops: Stops::default(),
-            reloads: Reloads::default(),
+            reloads,
+            states: States::default(),
             #[cfg(feature = "nanite")]
             space,
         })
@@ -1619,9 +1639,8 @@ impl GameplayHost {
                 self.ring
                     .get(tick)
                     .is_some_and(|entry| {
-                        !entry.input.said.is_empty()
-                            || entry.input.button.is_some()
-                            || entry.input.actions.iter().any(|action| action.3)
+                        let input = &entry.given.input;
+                        !input.said.is_empty() || input.button.is_some() || input.actions.iter().any(|action| action.3)
                     })
             })
             .collect()
@@ -1686,6 +1705,8 @@ impl GameplayHost {
             return Err(fault.clone());
         }
         self.note_tick(world)?;
+        let held = self.input_of_state();
+        let input = held.as_ref().unwrap_or(input);
         remember_input(&mut self.last_input, input);
         self.state.tick += 1;
         let result = self.run_tick(world, dt, input);
@@ -4216,8 +4237,12 @@ impl GameplayHost {
                 Physics3D::tick(world, 0.0);
             }
         }
-        if self.recording && self.ring.is_empty() {
-            self.record(world, input).map_err(|e| self.host_error(e))?;
+        if self.recording {
+            self.ring.began = Some(web_time::Instant::now());
+            if self.ring.is_empty() {
+                world.note_passes(true);
+                self.record(world, input).map_err(|e| self.host_error(e))?;
+            }
         }
         Ok(())
     }
@@ -4247,6 +4272,7 @@ impl GameplayHost {
             let input = self.last_input.clone();
             self.record(world, &input).map_err(|e| self.host_error(e))?;
         }
+        self.make_wanted_states(world);
         Ok(())
     }
 
@@ -4296,51 +4322,54 @@ impl GameplayHost {
         fault
     }
 
-    /// Saves `(world, vm, host state, input)` as the state at the end of the current tick.
-    pub(crate) fn record(&mut self, world: &World, input: &TickInput) -> Result<(), GameplayError> {
-        let entry = self.capture_entry(world, input)?;
+    /// Notes what the tick that is over was given, and every so often the game as it is now.
+    pub(crate) fn record(&mut self, world: &mut World, input: &TickInput) -> Result<(), GameplayError> {
+        let tick = self.state.tick;
+        let updates = world.take_passes().updates;
+        let log = self.vm.task_replay_log().iter().rev();
+        let ends = log.take_while(|end| end.completion_tick >= tick).filter(|end| end.completion_tick == tick);
+        let ends = ends.map(|end| (end.task_id, !(end.cancelled || end.timed_out))).collect();
+        let last = self.ring.get(tick.wrapping_sub(1)).map(|entry| &entry.given.input);
+        let input = last.filter(|last| ***last == *input).cloned().unwrap_or_else(|| Rc::new(input.clone()));
+        let lines = self.vm.line_execution_counts();
+        let is_due = self.ring.is_due(tick);
+        let is_new = self.ring.is_touched;
+        self.ring.note_time();
+        let mut entry = RingEntry::new(tick, Given { dt: self.tick_length, input, updates, ends }, lines);
+        entry.is_new = is_new;
+        self.follow(world, &mut entry);
         self.ring.push(entry);
+        if is_due { self.keep_whole(world) } else { Ok(()) }
+    }
+
+    /// Makes a whole state of the last tick, as the game is now.
+    pub(super) fn keep_whole(&mut self, world: &World) -> Result<(), GameplayError> {
+        let start = web_time::Instant::now();
+        let whole = self.capture(world)?;
+        self.ring.make_whole(whole, start.elapsed());
         Ok(())
     }
 
-    /// Everything [`restore_entry`](Self::restore_entry) needs to come back to this moment.
-    pub(crate) fn capture_entry(
-        &mut self,
-        world: &World,
-        input: &TickInput,
-    ) -> Result<RingEntry, GameplayError> {
+    /// Everything [`restore_whole`](Self::restore_whole) needs to come back to this moment.
+    pub(crate) fn capture(&mut self, world: &World) -> Result<Whole, GameplayError> {
         self.between_ticks()?;
         let mut room = std::mem::take(&mut self.ring.room);
-        let before = self.ring.entries().next_back();
+        let before = self.ring.entries().rev().find_map(|entry| entry.whole.as_ref());
         let snapshot = world
-            .keep(self.codecs(), &mut room, before.map(|entry| &entry.world))
+            .keep(self.codecs(), &mut room, before.map(|before| &before.world))
             .map_err(|e| GameplayError::Snapshot(e.to_string()));
-        let checkpoint = self.vm.checkpoint()?;
-        let lines = self.vm.line_execution_counts();
-        let poses: Vec<_> = world
-            .iter()
-            .filter_map(|(id, _)| {
-                let transform = world.transform(id)?;
-                let space = world.world_matrix(id).and_then(Transform3D::from_matrix);
-                Some((id, transform.position, transform.rotation, space))
-            })
-            .collect();
-        let poses = super::ring::in_pieces(&poses, before.map(|entry| &*entry.poses));
         self.ring.room = room;
-        Ok(RingEntry {
-            tick: self.state.tick,
+        Ok(Whole {
             world: snapshot?,
-            vm: checkpoint,
+            vm: self.vm.checkpoint()?,
             state: self.state.keep(),
-            input: input.clone(),
             hits: world
                 .query::<ScriptBinding>()
                 .filter(|(_, binding)| !binding.inbox.borrow().is_empty())
                 .map(|(_, binding)| (binding.instance.get(), binding.inbox.borrow().clone()))
                 .collect(),
             given: super::ring::given_to(world),
-            lines,
-            poses,
+            sounds: self.sounds.asked().to_vec(),
         })
     }
 
@@ -4352,12 +4381,13 @@ impl GameplayHost {
         &mut self.ring
     }
 
-    pub(crate) fn restore_entry(&mut self, world: &mut World, entry: &RingEntry) -> Result<(), GameplayError> {
+    pub(crate) fn restore_whole(&mut self, world: &mut World, entry: &Whole) -> Result<(), GameplayError> {
         self.give_up_tick();
         self.vm.abandon();
         world
             .go_back(&entry.world, self.codecs())
             .map_err(|e| GameplayError::Snapshot(e.to_string()))?;
+        world.take_passes();
         for (instance, hits) in &entry.hits {
             let mut bindings = world.query::<ScriptBinding>();
             if let Some((_, binding)) = bindings.find(|(_, binding)| binding.instance.get() == *instance) {
@@ -4381,6 +4411,7 @@ impl GameplayHost {
         // top of that.
         if !Arc::ptr_eq(&program, self.vm.shared_program()) {
             self.take_program();
+            self.look_at_program();
         }
         self.refresh_hooks();
         self.fault = None;
@@ -4513,6 +4544,7 @@ impl GameplayHost {
         };
         heap.object(object)?.get(field).ok_or_else(missing)?;
         self.set_field_of(object, field, value, None)?;
+        self.ring.is_touched = true;
         Ok(())
     }
 
@@ -4565,7 +4597,7 @@ impl GameplayHost {
         };
         self.reloadable()?;
         let before = fault.tick.saturating_sub(1);
-        if self.ring().get(before).is_some() {
+        if self.reachable(before).is_ok() {
             let voices = Voices::take(world);
             let rewound = self.rewind_with_edits(world, before);
             voices.give_back(world);
@@ -4633,6 +4665,7 @@ impl GameplayHost {
         let catalog = std::mem::replace(&mut self.catalog, nothing);
         self.rules.scenes = scenes;
         self.take_sources(sources);
+        self.runs_newest();
         // The history has this tick with the scripts before.
         world.resources.insert(crate::scene2d::EditedByHand);
         let heap = self.vm.heap_mut();

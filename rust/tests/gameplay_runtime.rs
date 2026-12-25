@@ -906,11 +906,9 @@ fn the_player_runs_the_native_image_of_a_pack_unless_told_not_to() {
     };
     let (tier, native) = play(&pack, &[]);
     assert!(tier.starts_with("scripts: NativeAOT image"), "{tier}");
-    for flag in ["--vm", "--no-aot"] {
-        let (tier, vm) = play(&pack, &[flag]);
-        assert_eq!(tier, "scripts: bytecode VM");
-        assert_eq!(vm, native);
-    }
+    let (tier, vm) = play(&pack, &["--code", "interpreted"]);
+    assert_eq!(tier, "scripts: bytecode VM");
+    assert_eq!(vm, native);
     assert_eq!(play(&plain, &[]).0, "scripts: bytecode VM");
     // Machine code gives the same state again after a rewind.
     let (tier, replayed) = play(&pack, &["--verify-replay", "20"]);

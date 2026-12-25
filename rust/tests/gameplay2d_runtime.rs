@@ -839,7 +839,8 @@ fn the_history_has_no_copies_of_what_stays_the_same() {
     // Without the feature `allocation-counts` the ticks run and nobody counts.
     if let Some(counts) = horizon::measure_thread_allocations(|| game.steps(TICKS - 3)) {
         let each = counts.kept / (TICKS as i64 - 3);
-        assert!(each < 1700 * 1024, "a tick keeps {each} bytes");
+        // Five whole states of about 1.6 MB, and what each tick was given.
+        assert!(each < 64 * 1024, "a tick keeps {each} bytes");
     }
     assert_eq!(game.host.programs_in_history(), 1);
 
@@ -1205,4 +1206,238 @@ fn a_steady_tick_does_not_allocate() {
     })
     .unwrap();
     assert!(counts.count <= 20, "{} allocations in 10 ticks of 200 entities", counts.count);
+}
+
+/// A bit of everything that moves on between two whole states: physics, chance, tweens, animations that go on with each
+/// picture, a camera, sounds, things that come and go, waiting and work on another core.
+fn busy_game() -> Game {
+    Game::with(
+        "project {}",
+        r#"thread func work(n: int): int { var sum = 0; for i in 0..n { sum += i % 7; } return sum; }
+behaviour Probe {
+    var tick: int = 0;
+    var log: text = "";
+    var made: list = [];
+    on ready { this.wander(); this.think(); }
+    on fixed_tick(dt) {
+        this.tick += 1;
+        me.at = me.at + vec2(input.axis(move) * dt * 60.0, 0.0);
+        scene.Body.sprite.visible = random.float(0.0, 1.0) > 0.4;
+        if this.tick % 7 == 0 { this.made.push(spawn(prefabs.ball, at: me.at + vec2(random.float(-9.0, 9.0), 40.0))); }
+        if this.tick % 23 == 0 && this.made.length > 0 { destroy(this.made.remove(0)); }
+        if this.tick % 31 == 0 { scene.Horn.sound.play(); tween(scene.Body.at, to: vec2(random.float(0.0, 50.0), 4.0), time: 150ms); }
+        if this.tick % 90 == 40 { scene.Song.sound.play(); }
+    }
+    func wander() { while true { await 130ms; this.log += $"w{this.tick} "; } }
+    func think() { while true { let sum = await work(this.tick * 50); this.log += $"{sum}@{this.tick} "; await 40ms; } }
+    func on_finished(clip: text) { this.log += $"{clip} "; }
+}"#,
+        r#"settings { gravity: (0, -300) }
+        entity Probe { Probe probe {}, Animator2D animator {}, Sprite2D sprite { asset: "assets/strip.sheet.hor" } }
+        entity Body { Sprite2D sprite { asset: "assets/strip.sheet.hor" }, Animator2D animator { clip: run, loop: true } }
+        entity Horn { AudioSource2D sound { audio: "assets/tone.wav" } }
+        entity Song { AudioSource2D sound { audio: "assets/song.wav", loop: true } }
+        entity Eye { Camera2D view { viewport: (640, 360), damping: 6 } }
+        entity Floor { at: (0, -20), RigidBody2D body { kind: static, box_size: (800, 10) } }"#,
+        None,
+        vec![(
+            "prefabs/ball.prefab.hor",
+            b"prefab 2d\nentity Ball { RigidBody2D body { box_size: (6, 6) }, Sprite2D sprite { asset: \"assets/flat.png\" } }".to_vec(),
+        )],
+    )
+}
+
+/// One tick of it, with pictures that come as they like before it.
+fn busy_step(game: &mut Game, tick: u64) {
+    for picture in 0..[1, 2, 0, 3][tick as usize % 4] {
+        game.world.update(0.003 + 0.002 * picture as f32 + 0.0007 * (tick % 5) as f32);
+    }
+    let axis = [0.0, 1.0, 1.0, -1.0][tick as usize / 9 % 4];
+    let input = TickInput::default().with("move", axis, axis != 0.0, false);
+    game.host.step(&mut game.world, DT, &input).unwrap_or_else(|error| panic!("{error}"));
+}
+
+#[test]
+fn ticks_that_are_played_again_lead_to_the_same() {
+    const TICKS: u64 = 200;
+    let mut game = busy_game();
+    game.host.record_history(500);
+    let mut states = vec![Vec::new()];
+    for tick in 1..=TICKS {
+        busy_step(&mut game, tick);
+        states.push(game.host.state_digest(&game.world).unwrap());
+        // As in the player, after the tick is kept.
+        game.host.play_sounds(&mut game.world);
+    }
+    assert_eq!(game.host.whole_ticks(), [0, 60, 120, 180], "the ticks are too slow for this test, or something came between");
+    let log = game.text("log");
+    assert!(log.contains('@') && log.contains('w'), "{log}");
+    let heard = game.mixer.playing();
+    let mut there = |game: &mut Game, tick: u64| {
+        game.host.rewind_to_tick(&mut game.world, tick).unwrap();
+        assert_eq!(game.host.tick(), tick);
+        let is_same = game.host.state_digest(&game.world).unwrap() == states[tick as usize];
+        assert!(is_same, "tick {tick} is another one when it is played again");
+    };
+    // Backwards, forwards by one, and all over the place.
+    for tick in [199, 181, 180, 179, 178, 121, 59, 1, 0, 1, 2, 3, 60, 61, 62, 200, 7] {
+        there(&mut game, tick);
+    }
+    assert!(game.mixer.playing() <= heard, "nothing begins to play over it");
+    // From there on it is played once more, and goes the same way with the same input.
+    for tick in 8..=TICKS {
+        busy_step(&mut game, tick);
+        assert!(game.host.state_digest(&game.world).unwrap() == states[tick as usize], "tick {tick} went elsewhere");
+        game.host.play_sounds(&mut game.world);
+    }
+    assert_eq!(game.text("log"), log);
+}
+
+#[test]
+fn a_change_from_outside_is_not_played_across() {
+    let mut game = Game::new(
+        "behaviour Probe { var sum: int = 0; var step: int = 1; on fixed_tick(dt) { this.sum += this.step; } }",
+        "entity Probe { Probe probe {} }",
+    );
+    game.host.record_history(200);
+    let probe = game.entity("Probe");
+    let sum = |game: &Game| game.host.script_field(game.entity("Probe"), "probe", "sum");
+    game.steps(10);
+    game.host.set_script_field(probe, "probe", "step", &Value::Number(100.0)).unwrap();
+    game.steps(10);
+    assert_eq!(sum(&game), Some(Value::Number(1_010.0)));
+    assert_eq!(game.host.whole_ticks(), [0, 10]);
+    for (tick, value) in [(9, 9.0), (11, 110.0), (15, 510.0), (4, 4.0), (20, 1_010.0)] {
+        game.host.rewind_to_tick(&mut game.world, tick).unwrap();
+        assert_eq!(sum(&game), Some(Value::Number(value)), "tick {tick}");
+    }
+    // A step of the world that belongs to no tick of the scripts.
+    game.world.fixed_update(DT);
+    game.steps(5);
+    assert_eq!(game.host.whole_ticks(), [0, 10, 20]);
+}
+
+#[test]
+fn a_history_ends_with_its_time_or_its_memory() {
+    let scene: String = (0..200).map(|n| format!("entity P{n} {{ Probe probe {{}} }}\n")).collect();
+    let game = || Game::new("behaviour Probe { on fixed_tick(dt) { me.at = me.at + vec2(dt, 0.0); } }", &scene);
+    let mut timed = game();
+    timed.host.record_time(std::time::Duration::from_secs(2));
+    timed.steps(1_000);
+    let status = timed.host.time_travel_status();
+    assert_eq!(status.range, Some((1_000 - 127, 1_000)));
+    assert!(status.bytes > 100_000, "{}", status.bytes);
+    assert!(timed.host.rewind_to_tick(&mut timed.world, 872).is_err());
+    timed.host.rewind_to_tick(&mut timed.world, 873).unwrap();
+
+    let mut small = game();
+    small.host.record_history(100_000);
+    small.host.limit_history(status.bytes);
+    small.steps(1_000);
+    let now = small.host.time_travel_status();
+    assert!(now.bytes <= status.bytes, "{} of {}", now.bytes, status.bytes);
+    let (first, last) = now.range.unwrap();
+    assert!(last == 1_000 && (1..=940).contains(&first), "{first}");
+    // Even with room for nothing the ticks since the last whole state stay, or no script could show its mistake.
+    small.host.limit_history(1);
+    small.steps(130);
+    let (first, last) = small.host.time_travel_status().range.unwrap();
+    assert!(last == 1_130 && last - first <= 60, "{first}");
+}
+
+#[test]
+fn a_state_comes_back_however_long_ago_it_was() {
+    const LATER: u64 = 260;
+    let mut game = busy_game();
+    assert!(game.host.save_state(&mut game.world, "early").is_err(), "nobody allowed it");
+    game.host.allow_states(true);
+    game.host.record_history(20);
+    game.host.keep_whole_every(7);
+    let mut states = vec![Vec::new()];
+    for tick in 1..=LATER {
+        busy_step(&mut game, tick);
+        states.push(game.host.state_digest(&game.world).unwrap());
+        if tick == 50 {
+            let made = game.host.save_state(&mut game.world, " early ").unwrap().expect("it is made at once");
+            assert_eq!((made.name.as_str(), made.tick, made.scene.as_str()), ("early", 50, "scenes/Main.scene.hor"));
+            assert!(made.bytes > 1_000, "{}", made.bytes);
+        }
+        if tick == 100 {
+            game.host.save_state(&mut game.world, "late").unwrap();
+        }
+        game.host.play_sounds(&mut game.world);
+    }
+    assert!(game.host.time_travel_status().range.unwrap().0 > 200, "the history has long forgotten them");
+    assert!(game.host.load_state(&mut game.world, "never").is_err());
+    assert_eq!(game.host.tick(), LATER);
+    for (name, tick) in [("early", 50), ("late", 100), ("early", 50)] {
+        assert_eq!(game.host.load_state(&mut game.world, name).unwrap().tick, tick);
+        assert_eq!(game.host.time_travel_status().range, Some((tick, tick)));
+        assert!(game.host.state_digest(&game.world).unwrap() == states[tick as usize], "{name} is another tick");
+        game.host.play_sounds(&mut game.world);
+        for tick in tick + 1..=tick + 90 {
+            busy_step(&mut game, tick);
+            assert!(game.host.state_digest(&game.world).unwrap() == states[tick as usize], "tick {tick} after {name} went elsewhere");
+            game.host.play_sounds(&mut game.world);
+        }
+        // The history goes on from there.
+        game.host.rewind_to_tick(&mut game.world, tick + 77).unwrap();
+        assert!(game.host.state_digest(&game.world).unwrap() == states[tick as usize + 77]);
+    }
+    assert!(game.host.delete_state("late") && !game.host.delete_state("late"));
+    assert_eq!(game.host.states().map(|state| state.name.as_str()).collect::<Vec<_>>(), ["early"]);
+}
+
+#[test]
+fn whoever_goes_back_to_before_a_script_was_saved_goes_on_with_the_saved_one() {
+    let script = |step: i32| format!("behaviour Probe {{ var sum: int = 0; on fixed_tick(dt) {{ this.sum += {step}; }} }}");
+    let mut game = Game::new(&script(1), "entity Probe { Probe probe {} }");
+    game.host.allow_states(true);
+    game.host.record_history(200);
+    let sum = |game: &Game| game.host.script_field(game.entity("Probe"), "probe", "sum");
+    game.steps(10);
+    game.host.save_state(&mut game.world, "before").unwrap();
+    game.host.reload_scripts(&mut game.world, &[ScriptSource::new("scripts/Probe.hor", script(100))]).unwrap();
+    game.steps(10);
+    assert_eq!(sum(&game), Some(Value::Number(1_010.0)));
+    // To look at what was, the old ones run.
+    game.host.rewind_to_tick(&mut game.world, 5).unwrap();
+    assert_eq!(sum(&game), Some(Value::Number(5.0)));
+    game.host.step_forward(&mut game.world, DT, &TickInput::default()).unwrap();
+    assert_eq!(sum(&game), Some(Value::Number(6.0)));
+    game.steps(2);
+    assert_eq!(sum(&game), Some(Value::Number(206.0)), "the game goes on with the old script");
+    game.host.load_state(&mut game.world, "before").unwrap();
+    assert_eq!(sum(&game), Some(Value::Number(10.0)));
+    game.steps(2);
+    assert_eq!(sum(&game), Some(Value::Number(210.0)), "the state brought the old script back");
+}
+
+#[test]
+fn a_state_waits_for_the_end_of_the_tick_when_nobody_knows_how_it_began() {
+    let mut game = Game::new(
+        "behaviour Probe {\n    var sum: int = 0;\n    on fixed_tick(dt) {\n        this.sum += 1;\n    }\n}",
+        "entity Probe { Probe probe {} }",
+    );
+    game.host.allow_states(true);
+    let mut seq = 0;
+    let mut ask = |game: &mut Game, command: &str, arguments: serde_json::Value| {
+        seq += 1;
+        let message = serde_json::json!({"type":"request","seq":seq,"command":command,"arguments":arguments});
+        game.host.debug_message(Some("/games/one"), &message);
+    };
+    let at = |lines: serde_json::Value| serde_json::json!({"source":{"path":"/games/one/scripts/Probe.hor"},"breakpoints":lines});
+    ask(&mut game, "initialize", serde_json::json!({}));
+    ask(&mut game, "attach", serde_json::json!({}));
+    ask(&mut game, "configurationDone", serde_json::json!({}));
+    game.steps(3);
+    ask(&mut game, "setBreakpoints", at(serde_json::json!([{"line":4}])));
+    game.steps(1);
+    assert!(game.host.is_stopped());
+    assert!(game.host.save_state(&mut game.world, "held").unwrap().is_none());
+    assert_eq!(game.host.states().count(), 0);
+    ask(&mut game, "setBreakpoints", at(serde_json::json!([])));
+    ask(&mut game, "continue", serde_json::json!({"threadId":1}));
+    game.steps(1);
+    assert_eq!(game.host.states().map(|state| (state.name.as_str(), state.tick)).collect::<Vec<_>>(), [("held", 4)]);
 }
