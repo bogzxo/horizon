@@ -647,12 +647,12 @@ fn what_stood_behind_a_thing_is_never_black() {
 }
 
 /// A room with a lamp and a slab right before its far wall, and the number of the slab.
-fn room_with_a_slab(rig: &Rig) -> (Paper, Stage, usize) {
+fn room_with_a_slab(rig: &Rig, extent: [u32; 2]) -> (Paper, Stage, usize) {
     let mut paper = Paper { blocks: walls(Vec3::new(-3.0, 0.0, -2.5), Vec3::new(3.0, 2.8, 2.5), 0.2), ..Default::default() };
     paper.lamps.push((Vec3::new(-1.8, 2.3, 0.0), Vec3::new(900.0, 700.0, 400.0)));
     paper.blocks.push(block(Vec3::new(0.2, 0.0, -2.49), Vec3::new(1.8, 1.7, -1.6), WHITE));
     paper.volumes = vec![volume(Vec3::new(-3.1, 0.0, -2.6), Vec3::new(3.1, 2.8, 2.6))];
-    let stage = paper.stage(rig, looking(Vec3::new(-0.6, 1.5, 2.0), Vec3::new(1.0, 0.8, -2.5)));
+    let stage = paper.stage_of(rig, looking(Vec3::new(-0.6, 1.5, 2.0), Vec3::new(1.0, 0.8, -2.5)), extent);
     let slab = stage.world.instances.len() - 1;
     (paper, stage, slab)
 }
@@ -676,7 +676,7 @@ fn light_that_jumps_waits_for_no_turn() {
     Rig::each(module_path!(), "light_that_jumps_waits_for_no_turn", |rig| {
         let [without, with] = [0.0, 1.0].map(|share| {
             SHARE.set(share);
-            let (_, mut stage, slab) = room_with_a_slab(&rig);
+            let (_, mut stage, slab) = room_with_a_slab(&rig, [320, 180]);
             let height = stage.world.instances[slab].world[1][3];
             stage.settle(&rig);
             bake(&rig, &mut stage);
@@ -704,30 +704,58 @@ fn light_that_jumps_waits_for_no_turn() {
 
 /// The same for a thing that goes while the probes around it are still being drawn after it came. They were in doubt already then and
 /// say nothing new, but the way that is open to the pixels beside the thing is another one.
+///
+/// How long it stood decides what there is to see. The occlusion keeps in mind for some 20 frames how much it swung, so when the
+/// thing goes sooner than that it follows bit by bit and there are no dots. From 30 frames on it begins anew in one frame, while the
+/// probes are still in doubt. So the test looks at three times, those of the film in which the dots were found, and it has to find
+/// them itself after 30 frames when the boxes are left out.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn light_beside_a_thing_that_jumps_again_waits_for_no_turn() {
+    use std::sync::atomic::Ordering::Relaxed;
+
+    use super::work::NO_BOX_BESIDE;
     use crate::trial::SHARE;
+    // Pixels that are more than a twentieth brighter than both of their neighbours, or darker than both. Edges hardly make any.
+    let dots = |rig: &Rig, stage: &Stage, name: &str| {
+        let lux: Vec<f32> = lux(rig, stage, name).iter().map(|l| l.dot(LUMA)).collect();
+        let is_dot = |row: &&[f32]| row[1] < 0.95 * row[0].min(row[2]) || row[1] * 0.95 > row[0].max(row[2]);
+        lux.chunks(stage.targets.size[0] as usize).flat_map(|line| line.windows(3)).filter(is_dot).count()
+    };
     Rig::each(module_path!(), "light_beside_a_thing_that_jumps_again_waits_for_no_turn", |rig| {
-        let [without, with] = [0.0, 1.0].map(|share| {
+        // The most dots in one of the first frames after it went, for each time that it stood there.
+        let after = |share: f32, boxes: bool| {
             SHARE.set(share);
-            let (_, mut stage, slab) = room_with_a_slab(&rig);
+            NO_BOX_BESIDE.store(!boxes, Relaxed);
+            let (_, mut stage, slab) = room_with_a_slab(&rig, [1280, 720]);
             let height = stage.world.instances[slab].world[1][3];
             stage.settle(&rig);
-            bake(&rig, &mut stage);
-            lift(&rig, &mut stage, slab, height + 40.0);
-            run(&rig, &mut stage, 3);
-            lift(&rig, &mut stage, slab, height);
-            run(&rig, &mut stage, 12);
-            assert!(stage.passes.gi.probes_left() > 0, "the probes are done, so none of them is in doubt");
-            lift(&rig, &mut stage, slab, height + 40.0);
-            lux(&rig, &stage, &format!("jumps_again_{share}"))
-        });
-        SHARE.set(SHARE.usual);
-        let off = |(a, b): &(&Vec3, &Vec3)| (**a - **b).abs().dot(LUMA) > 0.1 * a.dot(LUMA);
-        let count = without.iter().zip(&with).filter(off).count();
-        println!("{:6} {count} of {} pixels have other light than without turns", rig.name, with.len());
-        assert!(count * 200 < with.len(), "{count} of {}", with.len());
+            let most = [12, 30, 180].map(|stood| {
+                lift(&rig, &mut stage, slab, height + 40.0);
+                stage.world.views[0].settings.light_probe_faces = 384;
+                bake(&rig, &mut stage);
+                // As many as in a game, or the probes would be done after a few frames.
+                stage.world.views[0].settings.light_probe_faces = Settings3D::default().light_probe_faces;
+                lift(&rig, &mut stage, slab, height);
+                run(&rig, &mut stage, stood);
+                let left = stage.passes.gi.probes_left();
+                assert!(stood > 30 || left > 0, "the probes are done after {stood} frames, so none of them is in doubt");
+                lift(&rig, &mut stage, slab, height + 40.0);
+                let each = [0, 1, 2, 3].map(|frame| {
+                    let count = dots(&rig, &stage, &format!("stood_{stood}_{share}_{boxes}_{frame}"));
+                    run(&rig, &mut stage, 1);
+                    count
+                });
+                each.into_iter().max().unwrap()
+            });
+            NO_BOX_BESIDE.store(false, Relaxed);
+            SHARE.set(SHARE.usual);
+            most
+        };
+        let (all_ask, bare, with) = (after(0.0, true), after(1.0, false), after(1.0, true));
+        println!("{:6} dots after it stood 12, 30 and 180 frames: {all_ask:?} without turns, {bare:?} without boxes, {with:?}", rig.name);
+        assert!(bare[1] > all_ask[1] + 1000, "without the boxes there is nothing to see, so the test looks at the wrong place");
+        assert!(with.iter().zip(&all_ask).all(|(with, all_ask)| *with <= all_ask + 200), "{all_ask:?}, {with:?}");
     });
 }
 
@@ -738,7 +766,7 @@ fn light_beside_a_thing_that_jumps_again_waits_for_no_turn() {
 fn probes_at_rest_keep_no_heap_that_was_replaced() {
     const OLD: &str = "stream, a heap that was replaced";
     Rig::each(module_path!(), "probes_at_rest_keep_no_heap_that_was_replaced", |rig| {
-        let (_, mut stage, _) = room_with_a_slab(&rig);
+        let (_, mut stage, _) = room_with_a_slab(&rig, [320, 180]);
         let glass = GpuMaterial { shader_class: CLASS_GLASS, opacity: 0.0, ior: 1.5, ..Default::default() };
         let cube = stage.cook(&primitives::cuboid(Vec3::splat(2.0)));
         stage.place(cube, Vec3::new(-1.0, 1.2, -1.0), Quat::IDENTITY, Vec3::new(0.4, 0.4, 0.01), glass);
@@ -772,7 +800,7 @@ fn probes_at_rest_keep_no_heap_that_was_replaced() {
 #[ignore = "needs a GPU with mesh shaders"]
 fn what_never_rests_leaves_the_others_their_turns() {
     Rig::each(module_path!(), "what_never_rests_leaves_the_others_their_turns", |rig| {
-        let (paper, mut stage, slab) = room_with_a_slab(&rig);
+        let (paper, mut stage, slab) = room_with_a_slab(&rig, [320, 180]);
         let height = stage.world.instances[slab].world[1][3];
         stage.settle(&rig);
         bake(&rig, &mut stage);

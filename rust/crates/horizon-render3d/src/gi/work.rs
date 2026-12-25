@@ -97,6 +97,9 @@ const _: () = assert!(UNTOLD + 60_000.0 < IN_DOUBT);
 /// Probes in a frame of which it is asked whether what they see of the places around them is still so, and those that say it.
 const DOUBTS: u32 = 64;
 const SAID: usize = 512;
+/// For the test that wants to see what happens without the boxes around things that jump.
+#[cfg(test)]
+pub(super) static NO_BOX_BESIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// `Gather` in gather.wgsl.
 #[repr(C)]
@@ -1619,7 +1622,10 @@ impl Work {
         self.calm = if self.seen.meshes == meshes { self.calm.saturating_add(1) } else { 0 };
         let movers = self.movers(world, &passes.gi.meshes);
         // A probe that is in doubt already has nothing new to say of it.
-        self.stood.jumped().into_iter().for_each(|ball| self.jumps.beside(ball));
+        let jumped = self.stood.jumped();
+        #[cfg(test)]
+        let jumped = if NO_BOX_BESIDE.load(std::sync::atomic::Ordering::Relaxed) { vec![] } else { jumped };
+        jumped.into_iter().for_each(|ball| self.jumps.beside(ball));
         // While a scene loads all of it is new in every frame, and all probes are drawn once it is there.
         if self.calm < CALM {
             self.stood.forget();
