@@ -50,6 +50,8 @@ pub use ground::{Ground3D, GroundFrame, GroundLayer3D, GroundMasks3D, GroundPain
 pub use help::field_help;
 pub use limbs::{FootPlacement3D, Limbs3D};
 pub use made::made_of;
+#[cfg(feature = "scripting")]
+pub(crate) use made::made_of_painted;
 pub use particles::{ParticleBlend3D, ParticleEmitter3D, ParticleLands3D, ParticleLook3D, ParticleShape3D};
 pub use ragdoll::{Ragdoll3D, Ragdolls3D};
 pub(crate) use registry::register;
