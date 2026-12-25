@@ -271,11 +271,19 @@ fn cs_instance_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local
 // Lists of cs_node_cull. Clusters have one list a pass.
 const NODES_NOW = 0u; const NODES_LATER = 1u; const CLUSTERS_NOW = 2u;
 
+/// The errors of the group a cluster was simplified into and of the one it came from. Of the triangles in front of the finest cubes
+/// the first is that of cubes, so both sides of every change ask for the same.
+fn errors_of(c: GpuClusterHeader) -> vec2<f32> {
+    let own = (c.layout_bits & CLUSTER_BRICKS) != 0u;
+    let next = own || (c.layout_bits & CLUSTER_NEAR_FADES) != 0u;
+    return vec2<f32>(c.parent_error, c.self_error) * select(vec2<f32>(1.0), vec2<f32>(cubes_finer()), vec2<bool>(next, own));
+}
+
 /// Which list a child of a node goes to.
 fn judge_child(node: GpuBvhChild, instance: u32) -> u32 {
     if node.child == NONE { return DROP; }
     let world = instances[instance].world;
-    if !may_refine(sphere_of(instance, node.lod_sphere), node.max_parent_error * stretch_of(instance), world,
+    if !may_refine(sphere_of(instance, node.lod_sphere), node.max_parent_error * cubes_finer() * stretch_of(instance), world,
                    instances[instance].max_scale, error_scale(instance), falloff(instance)) {
         return DROP;
     }
@@ -419,7 +427,7 @@ fn urgency(c: GpuClusterHeader, error: f32, sphere: vec4<f32>, instance: u32) ->
 fn look_ahead(c: GpuClusterHeader, instance: u32, world: mat3x4<f32>, scale: f32) {
     var sphere = sphere_of(instance, c.lod_sphere);
     sphere.w += travel() / max(scale, 1e-6);
-    let error = vec2<f32>(c.self_error * stretch_of(instance));
+    let error = vec2<f32>(errors_of(c).y * stretch_of(instance));
     if !refine(sphere, sphere, error, world, scale, error_scale(instance), falloff(instance)).y { return; }
     if is_resident(c.child_page) { use_page(c.child_page); return; }
     if atomicLoad(&counters[C_REQUESTS]) >= REQUEST_CAP / 2u || !stamp(c.child_page) { return; }
@@ -445,7 +453,7 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
 
     // The cut: my parent group is refined, and the group I came from is not.
     let refined = refine(sphere_of(instance, c.parent_sphere), sphere_of(instance, c.lod_sphere),
-                         vec2<f32>(c.parent_error, c.self_error) * stretch_of(instance), world, scale, error_scale(instance), falloff(instance));
+                         errors_of(c) * stretch_of(instance), world, scale, error_scale(instance), falloff(instance));
     if !refined.x { return DROP; }
     if !is_resident(c.page) {
         if !refined.y || c.child_page == NONE { ask_for_itself(c, instance); }
@@ -455,7 +463,7 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
     var shares = false;
     if refined.y && fade() > 0.0 && gives_way(c.layout_bits) && is_resident(c.child_page) {
         let sphere = sphere_of(instance, c.lod_sphere);
-        let error = c.self_error * stretch_of(instance) / (1.0 + fade());
+        let error = errors_of(c).y * stretch_of(instance) / (1.0 + fade());
         shares = !refine(sphere, sphere, vec2<f32>(error), world, scale, error_scale(instance), falloff(instance)).y;
     }
     if c.child_page != NONE && refined.y && !shares {

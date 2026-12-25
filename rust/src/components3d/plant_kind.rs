@@ -10,6 +10,7 @@ use glam::Quat;
 use super::plant_field::Grown;
 use super::*;
 use crate::render3d::grass::MOST_AMOUNT;
+use crate::render3d::trial::PLANT_REACH;
 use crate::scene::ComponentId;
 
 /// One kind of plant that grows in the [`PlantField3D`] beside it, on the same ground. Several of them may be there, each with a
@@ -76,7 +77,7 @@ impl PlantKind3D {
 
     /// Metres after which one with this `need` isn't drawn any more. The last ones to come with a higher quality go first.
     pub(crate) fn reach_of(&self, need: f32) -> f32 {
-        if self.thins_out { self.reach.max(0.0) * (1.0 - 0.6 * (need * 0.5).clamp(0.0, 1.0)) } else { f32::MAX }
+        if self.thins_out { self.reach.max(0.0) * PLANT_REACH.get() * (1.0 - 0.6 * (need * 0.5).clamp(0.0, 1.0)) } else { f32::MAX }
     }
 
 }

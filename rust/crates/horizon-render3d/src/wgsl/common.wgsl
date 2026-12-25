@@ -16,7 +16,7 @@ struct GpuView {                      // 12720 bytes, uniform
     frame: u32, instance_count: u32, page_capacity: u32, sw_max_px: f32,
     detail: vec4<f32>,                // 1 / distance from which the allowed error grows, 1 where INSTANCE_COARSER counts, strength of the wind now and before
     wind: GpuWind, wind_before: GpuWind,
-    glow: vec4<f32>,                  // x: the share of the light of everything that glows
+    glow: vec4<f32>,                  // x: the share of the light of everything that glows, y: see `cubes_finer`
 }
 struct GpuInstance {                  // 128 bytes
     world: mat3x4<f32>,               // three ROWS of the affine matrix; p' = vec4(p, 1) * world
