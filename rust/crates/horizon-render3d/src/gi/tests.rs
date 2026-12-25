@@ -880,9 +880,9 @@ fn what_stood_at_a_wall_leaves_no_patch() {
             println!("{:6} first {first} middle {middle}: in frames {FRAMES:?} {each:.1?} % off by half and by four times, {end:.1} % at the end", rig.name);
             (each, end)
         };
-        // As it was before, with one of the two, and with both.
+        // As it was before, with one of the two, with both, and as it is usual.
         let old = after(0.0, 0.0);
-        let [_, _, (each, end)] = [after(0.0, 1.0), after(1.0, 1.0), after(PROBE_FIRST.usual, 1.0)];
+        let [_, _, (each, end)] = [after(0.0, 1.0), after(PROBE_FIRST.usual, 1.0), after(PROBE_FIRST.usual, DOUBT_MIDDLE.usual)];
         PROBE_FIRST.set(PROBE_FIRST.usual);
         DOUBT_MIDDLE.set(DOUBT_MIDDLE.usual);
         assert!(old.0[6][0] > 10.0, "without the repair there is nothing to see, so the test looks at the wrong place: {:?}", old.0);
