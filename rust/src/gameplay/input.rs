@@ -141,6 +141,12 @@ impl InputBinder {
         let of_the_engine = packages::engine_actions(is_3d).into_iter();
         let mut all: Vec<_> = of_the_engine.filter(|action| !own.iter().any(|own| own.name == action.name)).collect();
         all.extend(own.iter().cloned());
+        // `input.pointer()` is there in 2D as well, where neither has a name of its own.
+        for name in ["pointer_x", "pointer_y"] {
+            if all.iter().all(|action| action.name != name) {
+                all.push(Action { name: name.into(), minus: vec![], plus: vec![] });
+            }
+        }
         all.sort_by(|a, b| a.name.cmp(&b.name));
         Self { actions: all.into_iter().map(Bound::new).collect(), own, ..Self::default() }
     }
@@ -306,20 +312,21 @@ mod tests {
 
     #[test]
     fn the_pointer_counts_from_the_middle_of_the_picture() {
-        let mut binder = InputBinder::default().in_3d();
-        let mut input = InputState::default();
-        input.mouse = Vec2::new(1100.0, 100.0);
-        // A picture of 1600 by 800 that begins at 100, 100.
-        let view = Rect::new(100.0, 100.0, 1600.0, 800.0);
-        binder.point_in(Some(view), &input);
-        let tick = binder.take_tick_input(&input);
-        assert_eq!([action(&tick, "pointer_x").0, action(&tick, "pointer_y").0], [0.5, 1.0]);
-        input.mouse = Vec2::new(100.0, 900.0);
-        binder.point_in(Some(view), &input);
-        let tick = binder.take_tick_input(&input);
-        assert_eq!([action(&tick, "pointer_x").0, action(&tick, "pointer_y").0], [-2.0, -1.0]);
-        binder.point_in(None, &input);
-        assert_eq!(action(&binder.take_tick_input(&input), "pointer_x"), (0.0, false, false));
+        for mut binder in [InputBinder::new(Vec::new()), InputBinder::default().in_3d()] {
+            let mut input = InputState::default();
+            input.mouse = Vec2::new(1100.0, 100.0);
+            // A picture of 1600 by 800 that begins at 100, 100.
+            let view = Rect::new(100.0, 100.0, 1600.0, 800.0);
+            binder.point_in(Some(view), &input);
+            let tick = binder.take_tick_input(&input);
+            assert_eq!([action(&tick, "pointer_x").0, action(&tick, "pointer_y").0], [0.5, 1.0]);
+            input.mouse = Vec2::new(100.0, 900.0);
+            binder.point_in(Some(view), &input);
+            let tick = binder.take_tick_input(&input);
+            assert_eq!([action(&tick, "pointer_x").0, action(&tick, "pointer_y").0], [-2.0, -1.0]);
+            binder.point_in(None, &input);
+            assert_eq!(action(&binder.take_tick_input(&input), "pointer_x"), (0.0, false, false));
+        }
     }
 
     #[test]
