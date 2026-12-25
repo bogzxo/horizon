@@ -2465,8 +2465,11 @@ impl GameEngine {
     #[cfg(feature = "assets")]
     pub fn file_changed(&mut self, path: &str) {
         if let Some(assets) = self.resources.get::<crate::assets2d::Assets2D>() {
+            assets.written(path);
             assets.reload(path);
         }
+        // What is wrong with a map stands in its component.
+        _ = self.show_edited_maps();
         #[cfg(feature = "nanite")]
         {
             let file = crate::assets3d::AssetPath::new(path);
@@ -2479,6 +2482,33 @@ impl GameEngine {
             }
         }
         self.scenes.commands.request_frame();
+    }
+
+    /// Somebody paints a map while the game runs. The text stands for the file at `path` until
+    /// [`file_changed`](Self::file_changed) is called for it. Also a game that is paused shows it at once. What is wrong
+    /// with the text, if anything, and then the map stays as it was.
+    #[cfg(feature = "assets")]
+    pub fn map_edited(&mut self, path: &str, text: &str) -> Result<(), String> {
+        if let Some(assets) = self.resources.get::<crate::assets2d::Assets2D>() {
+            assets.edited(path, text);
+        }
+        self.scenes.commands.request_frame();
+        self.show_edited_maps()
+    }
+
+    #[cfg(feature = "assets")]
+    fn show_edited_maps(&mut self) -> Result<(), String> {
+        use crate::components2d::TileMapComponent;
+        let mut done = Ok(());
+        for layer in self.scenes.layers.iter_mut().chain(self.scenes.persistent.values_mut()) {
+            let maps: Vec<_> = layer.world.query::<TileMapComponent>().map(|(entity, _)| entity).collect();
+            for entity in maps {
+                if let Some(map) = layer.world.get_mut::<TileMapComponent>(entity) {
+                    done = done.and(map.catch_up());
+                }
+            }
+        }
+        done
     }
 
     /// Whether a model in one of the scenes is still being read or cooked, as far as the last frame has asked for it.

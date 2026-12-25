@@ -335,6 +335,13 @@ pub enum BridgeMessage {
     ScriptDrawings {
         on: bool,
     },
+    /// The text of a painted map, `cave.tiles.hor`, that isn't written yet. It stands for the file until
+    /// [`ReloadAsset`](Self::ReloadAsset) comes for it. It has no answer. What is wrong with the text comes as a
+    /// [`Log`](Self::Log), and the game keeps the map it had.
+    Tiles {
+        path: String,
+        text: String,
+    },
     RuntimeChanges {
         changes: Value,
     },
@@ -618,6 +625,10 @@ impl BridgeMessage {
                 keep_world: read_field(value, "keepWorld")?,
             },
             "get_runtime_changes" => Self::GetRuntimeChanges,
+            "tiles" => Self::Tiles {
+                path: read_field(value, "path")?,
+                text: read_field(value, "text")?,
+            },
             "script_drawings" => Self::ScriptDrawings {
                 on: read_field(value, "on")?,
             },
@@ -795,6 +806,7 @@ impl BridgeMessage {
             Self::DestroyEntity { entity_id } => serde_json::json!({"type": "destroy_entity", "entityId": entity_id}),
             Self::ReparentEntity { entity_id, new_parent, keep_world } => serde_json::json!({"type": "reparent_entity", "entityId": entity_id, "newParent": new_parent, "keepWorld": keep_world}),
             Self::GetRuntimeChanges => serde_json::json!({"type": "get_runtime_changes"}),
+            Self::Tiles { path, text } => serde_json::json!({"type": "tiles", "path": path, "text": text}),
             Self::ScriptDrawings { on } => serde_json::json!({"type": "script_drawings", "on": on}),
             Self::RuntimeChanges { changes } => serde_json::json!({"type": "runtime_changes", "changes": changes}),
             Self::TimeTravel { op, args } => serde_json::json!({"type": "time_travel", "op": op, "args": args}),
@@ -1065,6 +1077,7 @@ impl BridgeMessage {
             Self::DestroyEntity { .. } => "destroy_entity",
             Self::ReparentEntity { .. } => "reparent_entity",
             Self::GetRuntimeChanges => "get_runtime_changes",
+            Self::Tiles { .. } => "tiles",
             Self::ScriptDrawings { .. } => "script_drawings",
             Self::RuntimeChanges { .. } => "runtime_changes",
             Self::TimeTravel { .. } => "time_travel",

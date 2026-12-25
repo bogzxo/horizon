@@ -46,6 +46,11 @@ struct Inner {
     layouts: AssetCache<Result<Arc<LayoutDocument>, String>>,
     /// How often something was taken out because its file changed.
     changes: AtomicU64,
+    /// Files an editor has changed, by their path in the source, with the number of the last change and the text that
+    /// isn't written yet.
+    edited: Mutex<HashMap<String, (u64, Option<Arc<str>>)>>,
+    /// The number of the last change of any file.
+    edits: AtomicU64,
     /// Included file (canonical path) to the documents that read it.
     dependents: Mutex<HashMap<String, HashSet<String>>>,
     watcher: Mutex<Option<ReloadWatcher>>,
@@ -174,6 +179,8 @@ impl Assets2D {
             prefabs: AssetCache::new(),
             layouts: AssetCache::new(),
             changes: AtomicU64::new(0),
+            edited: Mutex::default(),
+            edits: AtomicU64::new(0),
             dependents: Mutex::new(HashMap::new()),
             watcher: Mutex::new(cfg!(not(target_arch = "wasm32")).then(ReloadWatcher::new)),
             listener: Mutex::new(None),
@@ -211,6 +218,38 @@ impl Assets2D {
             self.store().notify_reloaded(path);
         }
         changed.len()
+    }
+
+    /// Takes a text in place of what a file says, until [`written`](Self::written) is called for it. Only painted maps
+    /// look for one.
+    pub fn edited(&self, path: &str, text: &str) {
+        let path = self.store().resolve_path(path);
+        let number = self.inner.edits.fetch_add(1, Ordering::AcqRel) + 1;
+        Inner::lock(&self.inner.edited).insert(path.clone(), (number, Some(text.into())));
+        self.reload(&path);
+    }
+
+    /// The file says it itself again. Whoever calls this tells of the change as well, with [`reload`](Self::reload).
+    pub fn written(&self, path: &str) {
+        if let Some((number, text)) = Inner::lock(&self.inner.edited).get_mut(&self.store().resolve_path(path)) {
+            *number = self.inner.edits.fetch_add(1, Ordering::AcqRel) + 1;
+            *text = None;
+        }
+    }
+
+    /// The text that stands for a file, by its path in the source.
+    pub(crate) fn unwritten(&self, resolved: &str) -> Option<Arc<str>> {
+        Inner::lock(&self.inner.edited).get(resolved)?.1.clone()
+    }
+
+    /// The number of the last change of a file in an editor, 0 if there was none.
+    pub(crate) fn edit_of(&self, path: &str) -> u64 {
+        Inner::lock(&self.inner.edited).get(&self.store().resolve_path(path)).map_or(0, |(number, _)| *number)
+    }
+
+    /// The number of the last change of any file in an editor.
+    pub(crate) fn edits(&self) -> u64 {
+        self.inner.edits.load(Ordering::Acquire)
     }
 
     /// Tells the caches `path` changed (an editor saved it, a refetch brought new bytes).

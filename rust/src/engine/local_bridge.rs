@@ -209,6 +209,11 @@ impl LocalBridge {
                 }
                 Msg::State(self.state(engine))
             }
+            #[cfg(feature = "assets")]
+            Msg::Tiles { path, text } if self.reload.is_some() => {
+                let message = engine.map_edited(&path, &text).err()?;
+                Msg::Log { level: bridge::LogLevel::Error, message }
+            }
             Msg::ScriptDrawings { on } => {
                 if let Some(handler) = &mut self.drawings {
                     handler(engine, on);
@@ -386,6 +391,61 @@ mod tests {
         engine.pump_local_bridge().unwrap();
         assert_eq!(*told.borrow(), [false, true]);
         assert!(peer.try_read_message().unwrap().is_none());
+    }
+
+    /// Hex sends the whole map after each stroke, and tells of the file when it is saved.
+    #[cfg(feature = "gameplay")]
+    #[test]
+    fn a_painted_map_is_taken_from_the_editor_until_its_file_is_read_again() {
+        use crate::{assets2d::Assets2D, components2d::TileMapComponent};
+        let map = |rows: &str| format!("tiles {{ size: (8, 8), sets: {{ a: {{ image: \"a.png\", kinds: {{ \"#\": {{ tile: (0, 0) }} }} }} }}, layers: {{ ground: {{ rows: [\"{rows}\"] }} }} }}");
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(8, 8).write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let files = [("a.tiles.hor", map("#").into_bytes()), ("a.png", png.into_inner())];
+        let source = horizon_content::MemorySource::from_entries(files).unwrap();
+        let assets = Assets2D::new(Arc::new(horizon_content::ContentStore::new(Arc::new(source))));
+
+        struct Cave(Assets2D);
+        impl crate::scene2d::Scene2DApp for Cave {
+            fn init(&mut self, ctx: &mut crate::scene2d::Scene2DContext<'_>) {
+                let scope = crate::assets2d::SceneAssets::install(ctx.world, &self.0, "cave");
+                let id = ctx.world.spawn("cave");
+                ctx.world.add(id, TileMapComponent::load(&scope, "a.tiles.hor").unwrap()).unwrap();
+            }
+        }
+        let (game, mut peer) = MemoryLink::pair();
+        let mut engine = GameEngine::new(Default::default());
+        engine.resources.insert(assets.clone());
+        let config = engine.config.clone();
+        engine.start(crate::scene2d::Scene2D::new(Cave(assets), &config));
+        engine.scenes.paused = true;
+        engine.resources.insert(LocalBridge::new(game).with_reload(|engine, path| {
+            engine.file_changed(path);
+            Ok(1)
+        }));
+        let at = |engine: &GameEngine| {
+            let world = &engine.scenes.layers.last().unwrap().world;
+            let (_, map) = world.query::<TileMapComponent>().next().unwrap();
+            [0, 1].map(|x| map.map().unwrap().painted_at(0, x, 0))
+        };
+        let mut paint = |engine: &mut GameEngine, text: String| {
+            let message = Msg::Tiles { path: "a.tiles.hor".into(), text };
+            assert_eq!(Msg::from_json(&message.to_json()).unwrap(), message);
+            peer.send(&message).unwrap();
+            engine.pump_local_bridge().unwrap();
+            peer.try_read_message().unwrap()
+        };
+        assert_eq!(at(&engine), [Some('#'), None]);
+        assert_eq!(paint(&mut engine, map(".#")), None);
+        assert_eq!(at(&engine), [None, Some('#')]);
+        let answer = paint(&mut engine, map("?#"));
+        assert!(matches!(answer, Some(Msg::Log { level: bridge::LogLevel::Error, .. })), "{answer:?}");
+        assert_eq!(at(&engine), [None, Some('#')]);
+
+        peer.send(&Msg::ReloadAsset { path: "a.tiles.hor".into(), request_id: None }).unwrap();
+        engine.pump_local_bridge().unwrap();
+        assert!(matches!(peer.try_read_message().unwrap(), Some(Msg::ReloadResult(result)) if result.ok));
+        assert_eq!(at(&engine), [Some('#'), None]);
     }
 
     #[test]
