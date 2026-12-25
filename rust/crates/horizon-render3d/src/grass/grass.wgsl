@@ -153,7 +153,7 @@ fn cs_grass_earths(@builtin(global_invocation_id) id: vec3<u32>) {
     var sum = vec3<f32>(0.0);
     for (var i = 0u; i < 16u; i++) {
         let uv = (vec2<f32>(f32(i & 3u), f32(i >> 2u)) + 0.5) * 0.25;
-        sum += sample_map(map, uv, vec2<f32>(0.25, 0.0), vec2<f32>(0.0, 0.25), vec4<f32>(1.0)).rgb;
+        sum += sample_map(COLOR_MAP, map, uv, vec2<f32>(0.25, 0.0), vec2<f32>(0.0, 0.25), vec4<f32>(1.0)).rgb;
     }
     let tint = select(unpack4x8unorm(earth.tint).rgb, vec3<f32>(1.0), earth.tint == 0u);
     let waits = (map & 0x8000u) != 0u && !has_map(map);
