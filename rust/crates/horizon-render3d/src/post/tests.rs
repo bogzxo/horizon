@@ -1482,6 +1482,50 @@ fn what_stood_still_leaves_no_outline() {
     });
 }
 
+/// A bolt comes out of a dark sky within one frame. What the antialiasing remembers of that sky may not stay as a black line along the
+/// bolt, and nothing of the bolt may be left right after it.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_bolt_in_the_dark_has_no_black_edge() {
+    Rig::each(module_path!(), "a_bolt_in_the_dark_has_no_black_edge", |rig| {
+        let (size, exposure) = ([640u32, 360], 1.0 / 100.0);
+        let camera = looking(Vec3::new(0.0, 20.0, 0.0), Vec3::new(0.0, 320.0, -1_000.0));
+        let mut stage = Stage::new(&rig, gi_view(size, camera, GiMode::Off));
+        stage.world.environment = GpuEnvironment { flags: SKY_NONE, tone_map: TONE_AGX, ..Default::default() };
+        expose(&mut stage, exposure);
+        stage.world.views[0].settings.bloom = false;
+        stage.settle(&rig);
+        let mut frame = 0;
+        let mut look = |bolt: Option<crate::Bolt>, times: u32| -> [Vec<f32>; 2] {
+            stage.world.bolt = bolt;
+            for _ in 0..times {
+                film(&rig, &mut stage, camera, jitter(frame), frame == 0);
+                frame += 1;
+            }
+            let drawn = halves(&read(&rig, &stage.targets.hdr.texture, 2));
+            [drawn, resolved(&rig, &stage)].map(|image| image.into_iter().map(luma).collect())
+        };
+        let [_, dark] = look(None, 24);
+        assert!(dark.iter().all(|light| *light < 1.0), "the sky is dark");
+        // A thin one is no wider than a pixel, and with the wide one three pixels are.
+        for wide in [0.4, 6.0] {
+            let piece = horizon_nature::BoltPiece { from: Vec3::new(-150.0, 700.0, 0.0), to: Vec3::new(100.0, 100.0, 0.0), strong: 1.0, wide };
+            let bolt = crate::Bolt { at: Vec3::new(0.0, 0.0, -1_000.0), pieces: vec![piece], light: 400.0, glow: 0.0 };
+            for (name, times) in [("first", 1), ("second", 1), ("tenth", 8)] {
+                let [drawn, shown] = look(Some(bolt.clone()), times);
+                let beside: Vec<usize> = (0..drawn.len()).filter(|pixel| drawn[*pixel] > 0.5).collect();
+                assert!(beside.len() > 300, "only {} pixels have some of its light", beside.len());
+                let darker = beside.iter().filter(|pixel| shown[**pixel] < 0.6 * drawn[**pixel]).count();
+                println!("{}: {darker} of {} pixels are too dark in the {name} frame of a bolt {wide} m wide", rig.name, beside.len());
+                assert!(darker * 100 <= beside.len(), "{darker} pixels are too dark in the {name} frame of a bolt {wide} m wide");
+            }
+            let [_, after] = look(None, 1);
+            let left = after.iter().filter(|light| **light > 1.0).count();
+            assert_eq!(left, 0, "pixels show the bolt {wide} m wide after it has gone");
+        }
+    });
+}
+
 /// The camera walks up to things that are drawn finer the nearer they are. No frame on the way has a step that can be seen: what a
 /// frame changes besides the walk itself is what it changes against the same walk with everything in its finest level.
 #[test]

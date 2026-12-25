@@ -53,6 +53,8 @@ const GONE_ROOT = 0.022;
 const GONE_LEAST = 0.02;
 /// Of two colours, one is at least half their distance from the mean. This leaves some room.
 const GONE_SHARE = 0.45;
+/// How much darker than all pixels around the history has to be for a bolt of lightning to have lit the sky there.
+const BOLT_STEP = 0.01;
 /// Of the cubic filter that reads the history. 0.5 is Catmull-Rom, and more makes up for what each reading blurs, which
 /// only a short history bears.
 const SHARP = 0.5;
@@ -326,6 +328,17 @@ fn cs_taa(
         workgroupBarrier();
     }
     if !inside { return; }
+    // A bolt comes out of the dark within one frame. The pixels around differ so much beside it that the dark sky of the history
+    // would pass as one of them and stay as a black line along the bolt. Only this frame counts there. That is steady enough, as
+    // the bolt is drawn without the jitter. Beside a raindrop the history is the sky that is still there, so it stays.
+    if inputs.bolt != 0u && nearest <= 0.0 {
+        var darkest = near[middle].x;
+        for (var i = 0u; i < 9u; i++) { darkest = min(darkest, near[(local.y + i / 3u) * ROW + local.x + i % 3u].x); }
+        if old.x < darkest - BOLT_STEP {
+            textureStore(resolved, pixel, vec4<f32>(textureLoad(color, pixel, 0).rgb, pack_state(State(1.0, 0.0, 0u))));
+            return;
+        }
+    }
     if asks {
         var left: bool;
         if TRIAL_LEFT_TILES != 0u {
