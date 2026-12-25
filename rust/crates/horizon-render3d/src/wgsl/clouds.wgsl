@@ -11,10 +11,10 @@ const CLOUD_PUSH = 0.7;
 const CLOUD_FRONT = 0.186;
 /// The cloud cover at which the leading edge of the shelf cloud of a storm front is right above the camera, and the one at which it
 /// begins to rise from the horizon.
-const SHELF_CLOUD_COVER = vec2<f32>(0.86, 0.60);
+const SHELF_CLOUD_COVER = vec2<f32>(0.95, 0.60);
 /// Metres upwind of the camera to the trailing edge of the shelf cloud, below which the horizon stays bright. Heavy rain moves it
 /// so much farther away that there is no bright horizon.
-const SHELF_CLOUD_END = 7000.0;
+const SHELF_CLOUD_END = 3300.0;
 const SHELF_CLOUD_END_IN_RAIN = 25000.0;
 /// The cloud cover at which the near edge of the shelf cloud that leaves after the rain is right above the camera, and how many
 /// metres it is downwind when no clouds are left.

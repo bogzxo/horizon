@@ -33,8 +33,11 @@ const CLOUD_HAZE = 30000.0;
 const CLOUD_THICK = 0.55;
 /// What the heavy part of a cloud sends for what the sky does on average, in fair weather and in a cloudburst.
 const CLOUD_DARK = vec2<f32>(0.6, 0.2);
-/// The same for the shelf cloud of a storm front, and how bright the horizon behind it is.
-const SHELF_CLOUD_BRIGHTNESS = 0.16;
+/// And what its thin part sends.
+const CLOUD_THIN_BRIGHTNESS = vec2<f32>(1.55, 0.7);
+/// The same for the shelf cloud of a storm front, its heavy part and its thin one, and how bright the horizon behind it is.
+const SHELF_CLOUD_BRIGHTNESS = 0.10;
+const SHELF_CLOUD_THIN_BRIGHTNESS = 0.45;
 const HORIZON_BRIGHTNESS = 1.6;
 /// How fast the sun's disc is lost behind a cloud, and how bright a thin one is around it. The disc is some ten thousand times as
 /// bright as the sky, so what little a share of the cover leaves of it would still be white.
@@ -68,9 +71,10 @@ fn under_clouds(behind: vec3<f32>, disc: vec3<f32>, direction: vec3<f32>, to_sun
     let from_sun = sky_light.sun * view.clouds.gain * 0.15 * onward * exp(-3.2 * above);
     let heavy = max(view.clouds.heavy, 0.55 * view.clouds.cover * view.clouds.cover);
     let dark = mix(mix(CLOUD_DARK.x, CLOUD_DARK.y, heavy), SHELF_CLOUD_BRIGHTNESS, front.shelf);
+    let thin = mix(mix(CLOUD_THIN_BRIGHTNESS.x, CLOUD_THIN_BRIGHTNESS.y, heavy), SHELF_CLOUD_THIN_BRIGHTNESS, front.shelf);
     // The leading edge of the shelf cloud is its darkest part.
     let shade = (1.0 - 0.5 * front.shelf) * (1.0 - 0.35 * front.shelf * exp(-front.behind / 2600.0));
-    let own = plain * mix(1.55, dark, thick) * shade * (1.0 + bulges) + from_sun * (1.0 - 0.9 * front.shelf);
+    let own = plain * mix(thin, dark, thick) * shade * (1.0 + bulges) + from_sun * (1.0 - 0.9 * front.shelf);
     // Far away single clouds can't be told apart any more, and the haze has the colour of all of them.
     let hides = mix(smoothstep(0.0, 1.0, cover) * 0.9, cloud_dense(field, cover), near);
     // Thin clouds are bright close to the sun, thick ones let nothing of it through.

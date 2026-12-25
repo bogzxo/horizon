@@ -170,7 +170,7 @@ fn vs_fog(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
 }
 
 /// The opacity of the densest rain shaft, and metres to the nearest of the three layers that they are rendered in.
-const RAIN_SHAFT_OPACITY = 0.5;
+const RAIN_SHAFT_OPACITY = 0.8;
 const RAIN_SHAFT_DISTANCE = 55.0;
 /// Metres a second in which drops fall, as `RAIN` of the engine has it.
 const RAIN_FALL_SPEED = 11.0;
