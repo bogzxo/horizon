@@ -59,10 +59,11 @@ pub type BeforeStep = Box<dyn FnMut(Step, &mut wgpu::CommandEncoder, &SceneResou
 pub struct Render3D {
     gpu: Gpu,
     jobs: Arc<dyn PageJobs>,
-    /// Made with the first frame that has a view, so a 2D game never pays for them.
-    scene: Option<(SceneResources, Passes)>,
+    /// Made with the first frame that has a view, so a 2D game never pays for them. They are large, and whoever opens a window
+    /// moves its renderer over the stack, so they aren't kept here themselves.
+    scene: Option<(Box<SceneResources>, Box<Passes>)>,
     /// See [`begin`](Self::begin).
-    begun: Option<Passes>,
+    begun: Option<Box<Passes>>,
     uploads: Uploads,
     views: Vec<ViewState>,
     /// Of views whose first frame comes now, with their numbers.
@@ -77,11 +78,24 @@ pub struct Render3D {
     light: Option<Arc<dyn LightStore>>,
     stats: Stats3D,
     /// Of the last frame, with its reach.
-    wind: Option<(GpuWind, f32)>,
+    wind: Box<Option<(GpuWind, f32)>>,
     held: HeldStill,
     before: Option<BeforeStep>,
     /// Of the switches that shaders have, see [`trial`](crate::trial).
     trial: u32,
+}
+
+// What is new here and large belongs in a `Box` or a `Vec`. The main thread of a program may have no more than 1 MB of stack.
+const _: () = assert!(size_of::<Render3D>() <= 1024);
+
+// Neither may be a part of a function that goes on afterwards, or it would keep the room on its stack.
+#[inline(never)]
+fn new_scene(gpu: &Gpu, capacity: Capacity) -> Box<SceneResources> {
+    Box::new(SceneResources::growing(gpu, capacity))
+}
+#[inline(never)]
+fn new_passes(gpu: &Gpu) -> Box<Passes> {
+    Box::new(Passes::new(gpu))
 }
 
 impl Render3D {
@@ -103,7 +117,7 @@ impl Render3D {
             painter: None,
             light: None,
             stats: Stats3D::default(),
-            wind: None,
+            wind: Box::new(None),
             held: HeldStill::default(),
             before: None,
             trial: 0,
@@ -136,7 +150,7 @@ impl Render3D {
             picks.get_or_insert_with(|| PickPipeline::new(gpu));
         };
         let passes = || {
-            let mut passes = Passes::new(gpu);
+            let mut passes = new_passes(gpu);
             passes.begin(gpu);
             passes
         };
@@ -154,8 +168,8 @@ impl Render3D {
         let gpu = &self.gpu;
         let begun = &mut self.begun;
         let (scene, passes) = self.scene.get_or_insert_with(|| {
-            let scene = SceneResources::growing(gpu, Capacity::new(&view.settings, &gpu.caps));
-            (scene, begun.take().unwrap_or_else(|| Passes::new(gpu)))
+            let scene = new_scene(gpu, Capacity::new(&view.settings, &gpu.caps));
+            (scene, begun.take().unwrap_or_else(|| new_passes(gpu)))
         });
         let (painter, picks) = (&mut self.painter, &mut self.picks.pipeline);
         let own = || {
@@ -174,8 +188,8 @@ impl Render3D {
         let gpu = &self.gpu;
         let begun = &mut self.begun;
         let (scene, passes) = self.scene.get_or_insert_with(|| {
-            let scene = SceneResources::growing(gpu, Capacity::new(&first.settings, &gpu.caps));
-            (scene, begun.take().unwrap_or_else(|| Passes::new(gpu)))
+            let scene = new_scene(gpu, Capacity::new(&first.settings, &gpu.caps));
+            (scene, begun.take().unwrap_or_else(|| new_passes(gpu)))
         });
         let slow = SlowRender::scope("3D meshes", "take in");
         let pages = Capacity::new(&first.settings, &gpu.caps).heap_pages;
@@ -489,7 +503,7 @@ impl Render3D {
 
     /// The buffers all views share, for tools that measure or check a frame. `None` before the first one.
     pub fn scene(&self) -> Option<&SceneResources> {
-        self.scene.as_ref().map(|(scene, _)| scene)
+        self.scene.as_ref().map(|(scene, _)| &**scene)
     }
 
     /// The textures of a view of the last frame, for the same tools.
