@@ -762,6 +762,13 @@ fn lights_and_surroundings_come_along() {
     assert_eq!(frame.probes[0].half_extent, Vec3::splat(5.0));
     // Half of its size, and what it fades over outside of that.
     assert_eq!((frame.light_probes.len(), frame.light_probes[0].half_extent), (1, Vec3::new(3.5, 2.0, 2.5)));
+    // Night. The moon shines in its place, and has no shadows of its own.
+    stage.world.get_mut::<DirectionalLight3D>(sun).unwrap().illuminance = 0.0;
+    assert_eq!(stage.frame().environment.flags & SUN_SHADOWS, 0, "what doesn't shine casts no shadows");
+    let moon = place(&mut stage.world, Vec3::ZERO);
+    stage.world.add(moon, DirectionalLight3D { illuminance: 0.2, cast_shadows: false, ..Default::default() });
+    let e = &stage.frame().environment;
+    assert_eq!((e.sun_color, e.flags & SUN_SHADOWS), ([0.2; 3], 0));
 }
 
 #[test]

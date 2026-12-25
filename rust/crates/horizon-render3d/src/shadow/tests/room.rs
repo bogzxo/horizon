@@ -62,6 +62,13 @@ pub fn room(extent: [u32; 2], pool: [u32; 2]) -> RenderWorld3D {
     world
 }
 
+/// The same without the window, so that no sun gets in.
+pub fn closed_room(extent: [u32; 2], pool: [u32; 2]) -> RenderWorld3D {
+    let mut world = room(extent, pool);
+    world.instances.push(block([-3.15, 0.9, -1.2], [-3.0, 2.2, 1.0]));
+    world
+}
+
 /// Points the camera sees within `reach` of a line where two things meet: along the room's edges, and around the
 /// feet of what stands on the floor.
 pub fn near_joints(world: &RenderWorld3D, count: usize, reach: f32) -> Vec<Receiver> {

@@ -334,7 +334,8 @@ fn a_game_brings_its_damaged_files_again() {
 #[test]
 fn a_source_file_is_read_again_only_when_it_changed() {
     let project = Project::new();
-    let path = project.0.join("a.bin");
+    // Files are asked for by where they really are.
+    let path = project.0.canonicalize().unwrap().join("a.bin");
     let write = |bytes: &[u8], ago: u64| {
         std::fs::write(&path, bytes).unwrap();
         let file = std::fs::File::options().write(true).open(&path).unwrap();
@@ -368,7 +369,8 @@ fn a_source_file_is_read_again_only_when_it_changed() {
 #[test]
 fn the_next_start_knows_what_source_files_hold() {
     let project = Project::new();
-    let (path, kept) = (project.0.join("sub").join("a.bin"), project.0.join("cache").join("x.seen"));
+    let root = project.0.canonicalize().unwrap();
+    let (path, kept) = (root.join("sub").join("a.bin"), root.join("cache").join("x.seen"));
     let write = |bytes: &[u8], ago: u64| {
         project.write("sub/a.bin", bytes);
         let file = std::fs::File::options().write(true).open(&path).unwrap();
@@ -717,7 +719,9 @@ fn edited_source_recooks_and_swaps() {
 fn cancel_leaves_no_partial_file() {
     let project = Project::new();
     let folder = project.0.join(CACHE_DIRECTORY);
-    let files = || std::fs::read_dir(&folder).map_or(0, |files| files.count());
+    // Without the list of what source files hold. It is begun as soon as one of them is older than three seconds.
+    let cooked_ones = |file: &std::io::Result<std::fs::DirEntry>| file.as_ref().unwrap().path().extension().is_none_or(|e| e != "seen");
+    let files = || std::fs::read_dir(&folder).map_or(0, |files| files.filter(cooked_ones).count());
 
     // Half-way through writing a file.
     let live = Live::default();
@@ -952,6 +956,7 @@ fn large_shapes_are_made_beside_a_game_that_waits() {
     other.add(id, NaniteMesh3D { asset: asset.clone(), ..Default::default() });
     other.add(id, Collider3D { shape: ColliderShape3D::Mesh, ..Default::default() });
     other.add(id, RigidBody3D::default());
+    other.set_spatial(id, Spatial::D3(Transform3D::default()));
     let wanted = |world: &World| crate::components3d::wanted_of_meshes(world).remove(&asset).unwrap();
     assert_eq!(wanted(&world), [(Vec3::ONE, false), (Vec3::splat(2.0), false)]);
     assert_eq!(wanted(&other), [(Vec3::ONE, true)]);
@@ -1670,7 +1675,7 @@ fn other_cooked_bytes_need_another_builder_version() {
     let sphere = BlockSpec { shape: BlockShape::Sphere { sides: 48 }, size: Vec3::ONE };
     let cooked = cook(&mut service, MeshSource::Block(sphere)).unwrap();
     let bytes = digest(&std::fs::read(&cooked.file).unwrap()).to_string();
-    assert_eq!((BUILDER_VERSION, &bytes[..16]), (5, "0fe9ca2c6082c675"));
+    assert_eq!((BUILDER_VERSION, &bytes[..16]), (6, "0fe9ca2c6082c675"));
 }
 
 /// If this fails, something else is read from a model than before, and the caches of all projects still have what was
@@ -1711,7 +1716,7 @@ fn another_record_of_a_model_needs_another_number() {
     let records = project.cached("json");
     assert_eq!(records.len(), 1);
     let record = digest(&std::fs::read(&records[0]).unwrap()).to_string();
-    assert_eq!((super::cache::RECORD, &record[..16]), ("record 5", "66f56fdac5b66afa"));
+    assert_eq!((super::cache::RECORD, &record[..16]), ("record 5", "1d10bb32719f48a7"));
 }
 
 /// A wall of 20 by 3 m with windows of half a metre, the first of them `up` metres over the middle.

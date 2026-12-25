@@ -361,9 +361,10 @@ pub struct Presenter {
     diagnostics: Option<Arc<EngineDiagnostics>>,
     pub gpu: GraphicsDevice,
     pub pipeline: Pipeline2D,
-    /// Made with the first frame that has a 3D scene, on this presenter's device, and gone with it.
+    /// Made with the first frame that has a 3D scene, on this presenter's device, and gone with it. It is 38 KB, so it isn't kept
+    /// here itself: whoever opens a window has a few presenters on the stack, and Windows gives the main thread 1 MB of that.
     #[cfg(feature = "nanite")]
-    scene3d: Option<crate::scene3d::SceneRenderer3D>,
+    scene3d: Option<Box<crate::scene3d::SceneRenderer3D>>,
     /// On its way, for a scene that waits for it.
     #[cfg(feature = "nanite")]
     making3d: Option<crate::scene3d::Making3D>,
@@ -520,13 +521,17 @@ impl Presenter {
     ) -> Result<Self, RunError> {
         let lost = Arc::new(Mutex::new(None));
         let report = Arc::downgrade(&lost);
+        // A browser has no Vulkan to ask, and its adapter can't go along with the callback.
+        #[cfg(not(target_arch = "wasm32"))]
         let adapter = gpu.adapter.clone();
         gpu.device.set_device_lost_callback(move |reason, message| {
             if let Some(report) = report.upgrade()
                 && let Ok(mut slot) = report.lock()
                 && slot.is_none()
             {
-                let reason = format!("{reason:?}: {message}{}", crate::graphics::vulkan_refusals(&adapter));
+                #[cfg(not(target_arch = "wasm32"))]
+                let message = message + &crate::graphics::vulkan_refusals(&adapter);
+                let reason = format!("{reason:?}: {message}");
                 crate::core::log_warning!("The graphics device was lost, a new one is made. {reason}");
                 *slot = Some(reason);
                 drop(slot);
@@ -1274,7 +1279,7 @@ impl Presenter {
     #[cfg(feature = "nanite")]
     fn draw_scene(
         gpu: &GraphicsDevice,
-        renderer: &mut Option<crate::scene3d::SceneRenderer3D>,
+        renderer: &mut Option<Box<crate::scene3d::SceneRenderer3D>>,
         making: &mut Option<crate::scene3d::Making3D>,
         frame: &Frame,
     ) {
@@ -1285,7 +1290,7 @@ impl Presenter {
             return;
         };
         if renderer.is_none() {
-            *renderer = crate::scene3d::SceneRenderer3D::ready(gpu, world, making);
+            *renderer = crate::scene3d::SceneRenderer3D::ready(gpu, world, making).map(Box::new);
         }
         let Some(scene) = renderer else { return };
         let mut encoder = gpu.encoder("Horizon 3D");
@@ -4496,6 +4501,17 @@ mod pacing_tests {
         let s = d.snapshot();
         assert_eq!(s.frames, 1);
         assert_eq!(s.counters.unwrap().draw_calls, 8);
+    }
+}
+
+#[cfg(test)]
+mod size_tests {
+    /// Each window moves its presenter a few times while it opens, and all of these copies lie on the stack at once. With a
+    /// presenter of 47 KB Hex needed more than the 1 MB of its main thread and ended right after its start.
+    #[test]
+    fn a_window_fits_on_the_stack_a_few_times() {
+        assert!(size_of::<super::Presenter>() < 12 << 10, "{}", size_of::<super::Presenter>());
+        assert!(size_of::<crate::secondary::SecondaryWindow>() < 28 << 10, "{}", size_of::<crate::secondary::SecondaryWindow>());
     }
 }
 

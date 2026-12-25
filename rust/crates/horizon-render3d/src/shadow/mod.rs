@@ -1051,10 +1051,14 @@ impl Shadow {
         sampled.fill(Zeroable::zeroed());
         // The faces of a cube are the same camera several times a frame.
         let forgotten = everything || (state.frame + 1 != self.clock && state.frame != self.clock);
+        // While lamps keep the shadows going without a sun, nobody draws its pages again when something moves in them. So
+        // none of them is good any more when it comes back.
+        if forgotten || !sun {
+            state.clip = SunClip::default();
+        }
+        // It may come back at full light, and pages that wait would let it into closed rooms.
+        let comes = sun && state.clip.is_new();
         if sun {
-            if forgotten {
-                state.clip = SunClip::default();
-            }
             let changes = state.clip.update(ctx.environment().sun_direction.into(), camera.position);
             let turn = state.clip.turn();
             (shadows.spare_level, shadows.spare_left) = turn.map_or((u32::MAX, 1), |(level, left)| (level as u32, left));
@@ -1172,8 +1176,9 @@ impl Shadow {
         shadows.page_capacity = ctx.scene.capacity.virtual_pages;
         shadows.stamp = ctx.frame;
         shadows.group_count = shadows.instance_count.div_ceil(GROUP);
-        // The first picture has all of its shadows, and so has one that is taken once, for a light probe.
-        let whole = forgotten || ctx.view.cut || ctx.targets.capture;
+        // The first picture has all of its shadows, and so has one that is taken once, for a light probe, and the first with
+        // a sun.
+        let whole = forgotten || comes || ctx.view.cut || ctx.targets.capture;
         let limit = |setting| if whole || setting == 0 { u32::MAX } else { setting };
         let settings = &ctx.view.settings;
         let [so_far, left] = state.opens;
