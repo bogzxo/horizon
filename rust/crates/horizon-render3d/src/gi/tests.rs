@@ -2800,7 +2800,8 @@ fn clouds_and_a_power_cut_are_there_in_a_frame() {
             assert_eq!([left, faces], [0; 2], "{name} has probes drawn");
             let is = lux(&rig, &stage, &format!("shares_{name}"));
             let dimmed = paper.dimmed(&shares);
-            let error = compare(&dimmed, &rig, &stage, &format!("shares_{name}"), 512);
+            // With 512 paths the paper alone would be up to 17 % off with the light of "cut".
+            let error = compare(&dimmed, &rig, &stage, &format!("shares_{name}"), 2048);
             assert!(error < 0.25, "{name} is {error} off the path tracer");
 
             let mut fresh = dimmed.stage(&rig, camera);
@@ -3087,5 +3088,117 @@ fn glowing_panel_lights_a_room() {
         bake(&rig, &mut stage);
         let error = compare(&paper, &rig, &stage, "panel", 1024);
         assert!(error < 0.25, "{error}");
+    });
+}
+
+/// In a closed room whose walls all glow alike and send back half of what they get, the light is the same everywhere and from every
+/// side: what a wall glows, over one minus what it sends back. Half of it has come from wall to wall. So a milky pane, thick white fog
+/// and the walls themselves all look as bright as that, and grass looks as it does without probes in an even light of that strength.
+/// All of them ask the probes in ways of their own.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn glass_fog_and_grass_have_the_light_of_a_glowing_room() {
+    use crate::grass::GrassField;
+    const GLOW: f32 = 50.0;
+    const KEPT: f32 = 0.5;
+    const LIGHT: f32 = GLOW / (1.0 - KEPT);
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Thing {
+        Wall,
+        Pane,
+        Fog,
+        Grass,
+    }
+    Rig::each(module_path!(), "glass_fog_and_grass_have_the_light_of_a_glowing_room", |rig| {
+        let mut paper = Paper { blocks: walls(Vec3::new(-2.5, 0.0, -2.5), Vec3::new(2.5, 2.7, 2.5), 0.2), ..Default::default() };
+        for wall in &mut paper.blocks {
+            (wall.color, wall.glow) = (Vec3::splat(KEPT), Vec3::splat(GLOW));
+        }
+        paper.volumes = vec![volume(Vec3::new(-3.0, -0.5, -3.0), Vec3::new(3.0, 3.2, 3.0))];
+        // The picture with the light of the probes, or with the same light given as a number.
+        let shoot = |thing: Thing, with_probes: bool| {
+            let camera = if thing == Thing::Grass {
+                looking(Vec3::new(0.0, 1.8, 2.0), Vec3::new(0.0, 0.0, -0.3))
+            } else {
+                looking(Vec3::new(0.0, 1.3, 2.2), Vec3::new(0.0, 1.3, -2.0))
+            };
+            let mut stage = paper.stage(&rig, camera);
+            let settings = &mut stage.world.views[0].settings;
+            // Nothing that darkens corners, moves pixels or spreads light over them.
+            (settings.gtao, settings.taa, settings.bloom, settings.reflections, settings.glass_layers) = (false, false, false, false, 1);
+            if !with_probes {
+                settings.gi = GiMode::Off;
+                stage.world.environment.gi_mode = GiMode::Off as u32;
+                stage.world.environment.ambient = [LIGHT; 3];
+                stage.world.light_probes.clear();
+            }
+            match thing {
+                Thing::Wall => {}
+                Thing::Pane => {
+                    let milk = GpuMaterial {
+                        base_color: [1.0; 4],
+                        shader_class: horizon_nanite::gpu::CLASS_GLASS,
+                        opacity: 0.95,
+                        roughness: 0.0,
+                        ior: 1.5,
+                        ..Default::default()
+                    };
+                    let cube = stage.cook(&primitives::cuboid(Vec3::splat(2.0)));
+                    stage.place(cube, Vec3::new(0.0, 1.3, -0.3), Quat::IDENTITY, Vec3::new(1.0, 0.8, 0.01), milk);
+                    stage.world.instances.last_mut().unwrap().flags |= crate::glass::instance_flags([&milk]);
+                }
+                Thing::Fog => {
+                    // Of the light of the wall behind it, 2.5 to 4.7 m away, a tenth is left at most.
+                    let environment = &mut stage.world.environment;
+                    (environment.fog_color, environment.fog_density, environment.fog_height) = ([1.0; 3], 1.0, 100.0);
+                }
+                Thing::Grass => {
+                    stage.world.grass = vec![GrassField {
+                        origin: glam::Vec2::splat(-2.0),
+                        spacing: 0.5,
+                        size: [9; 2],
+                        samples: vec![GrassField::sample(0.0, 1.0); 81].into(),
+                        ..Default::default()
+                    }];
+                }
+            }
+            stage.settle(&rig);
+            if with_probes {
+                bake(&rig, &mut stage);
+            }
+            // Fog keeps a share of its light from frame to frame.
+            run(&rig, &mut stage, 100);
+            let shot = stage.shoot(&rig).hdr;
+            let way = if with_probes { "probes" } else { "number" };
+            picture(&format!("glowing_{thing:?}_{way}_{}", rig.name), stage.targets.size, &shot);
+            shot.iter().map(|l| l.dot(LUMA)).collect::<Vec<_>>()
+        };
+        let mean = |light: &mut dyn Iterator<Item = f32>| {
+            let (sum, count) = light.fold((0.0f32, 0usize), |(sum, count), l| (sum + l, count + 1));
+            (sum / count.max(1) as f32, count)
+        };
+        // The middle of the picture, 320 by 180, in which the pane fills more than this.
+        let is_middle = |at: &usize| (140..180).contains(&(at % 320)) && (75..105).contains(&(at / 320));
+        let mut wrong = vec![];
+        for thing in [Thing::Wall, Thing::Pane, Thing::Fog] {
+            let shares = [true, false].map(|with_probes| {
+                let shot = shoot(thing, with_probes);
+                mean(&mut (0..shot.len()).filter(is_middle).map(|at| shot[at])).0 / LIGHT
+            });
+            println!("{:6} {thing:?}: {:.3} of the light with probes, {:.3} with a number", rig.name, shares[0], shares[1]);
+            if shares.iter().any(|share| (share - 1.0).abs() > 0.15) {
+                wrong.push((thing, shares));
+            }
+        }
+        let [with_probes, given] = [true, false].map(|with_probes| shoot(Thing::Grass, with_probes));
+        // Blades are far darker than the floor, which is as bright as the walls.
+        let blades: Vec<_> = (0..given.len()).filter(|at| given[*at] < LIGHT * 0.5).collect();
+        assert!(blades.len() > 2_000, "{} pixels of grass are too few to tell anything", blades.len());
+        let shares = [&with_probes, &given].map(|shot| mean(&mut blades.iter().map(|at| shot[*at])).0 / LIGHT);
+        println!("{:6} Grass: {:.3} of the light with probes, {:.3} with a number, {} pixels", rig.name, shares[0], shares[1], blades.len());
+        if (shares[0] / shares[1] - 1.0).abs() > 0.15 {
+            wrong.push((Thing::Grass, shares));
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
     });
 }
