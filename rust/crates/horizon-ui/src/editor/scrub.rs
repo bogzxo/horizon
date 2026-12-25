@@ -314,6 +314,14 @@ impl CodeEditor {
     }
 
     fn finish_scrub(&mut self, ctx: &mut EventCtx) {
+        if self.scrub.drag.is_some() {
+            self.end_scrub();
+            ctx.redraw();
+        }
+    }
+
+    /// The number keeps the value it has reached, as one undo step.
+    pub(super) fn end_scrub(&mut self) {
         let Some(drag) = self.scrub.drag.take() else {
             return;
         };
@@ -330,7 +338,6 @@ impl CodeEditor {
                 done: true,
             });
         }
-        ctx.redraw();
     }
 
     fn cancel_scrub(&mut self, ctx: &mut EventCtx) {

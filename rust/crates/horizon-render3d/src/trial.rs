@@ -141,6 +141,13 @@ pub static BITS_APART: Switch = Switch::new(
     "",
 )
 .on_dx12(2.0);
+pub static SHORT_ASK: Switch = Switch::new(
+    "short_ask",
+    "Shadows of lamps. 1 works out what both looks at the map of a lamp have in common once, and a pixel that leaves a lamp to others doesn't have it tested again whether that shines there. The same places are read, but for rounding",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_SHORT_ASK",
+);
 pub static SORT_TILES: Switch = Switch::new(
     "sort_tiles",
     "Shadows of the sun and of lamps. 0 one shader for the whole picture, 1 the tiles of 8 x 8 pixels are sorted by what they ask for and each kind has its own shader, 2 the same, and pixels at an edge ask for lamps by themselves in place of sharing the reads out. Takes the place of bits_apart. The first picture after a change comes late",
@@ -170,13 +177,6 @@ pub static FILTER_PLACES: Switch = Switch::new(
     "TRIAL_FILTER_PLACES",
 )
 .on_dx12(1.0);
-pub static HIDDEN_LAMPS: Switch = Switch::new(
-    "hidden_lamps",
-    "Shadows of lamps. 1 a tile of 8 x 8 pixels leaves out a lamp when all of it lies far behind something, as the coarsest page of the lamp's shadow has it, 0 its pixels ask and find that out",
-    [0.0, 1.0, 1.0],
-    0.0,
-    "TRIAL_HIDDEN_LAMPS",
-);
 pub static HIDDEN_SUN: Switch = Switch::new(
     "hidden_sun",
     "Shadow of the sun. 1 a tile of 8 x 8 pixels doesn't ask for the sun when all of it lies far behind something, as the pages of its shadow have it, 0 its pixels ask and find that out",
@@ -327,6 +327,13 @@ pub static CLOSE_APART: Switch = Switch::new(
     "close_apart",
     "Closing the commands of a frame, which takes the processor longer than recording them. 0 all of them together at the end, otherwise other threads close a part each time the steps have asked for so many passes or copies. The picture is the same",
     [0.0, 200.0, 10.0],
+    0.0,
+    "",
+);
+pub static HAND_EARLY: Switch = Switch::new(
+    "hand_early",
+    "With close_apart. 1 gives each part of a frame to the card as soon as it is closed, so that the card begins while others are still being closed, 0 gives it all of them together. The picture is the same",
+    [0.0, 1.0, 1.0],
     0.0,
     "",
 );
@@ -659,13 +666,6 @@ pub static SHARP_PAST: Switch = Switch::new(
     0.0,
     "TRIAL_SHARP_PAST",
 );
-pub static FEW_READS: Switch = Switch::new(
-    "few_reads",
-    "1 doesn't read again what antialiasing knows of a pixel already, and in reflections reads how far a mirror has moved only where that counts. The picture is the same",
-    [0.0, 1.0, 1.0],
-    0.0,
-    "TRIAL_FEW_READS",
-);
 pub static LEFT_TILES: Switch = Switch::new(
     "left_tiles",
     "How antialiasing looks at the pixels around for something that has left. 0 reads them for each pixel that asks, 1 once for each tile, 2 only for tiles where a pixel asks. The picture is the same",
@@ -934,13 +934,13 @@ pub static STORM_FOG: Switch = Switch::new(
 /// In the order a panel shows them.
 pub static ALL: [&Switch; 123] = [
     &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
-    &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_LAMPS, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS,
+    &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS,
     &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &INSIDE_PAIRS, &BY_PLACE, &FEW_PASSES, &CLOSE_APART, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE,
     &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &LAST_BRICKS, &LAST_TRIANGLES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW,
     &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_RINGS, &GRASS_KEPT, &GROUND_ONCE, &GRASS_AMOUNT, &GRASS_NEAR, &LOW_LEAVES, &FAR_GROUND,
-    &WALK_FRAMES, &SHARP_PAST, &FEW_READS, &LEFT_TILES, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &DRAW_FIRST, &EVEN_PICTURE, &TRACKS, &WET_DARK, &WET_ROUGH, &WET_FILM, &WET_LEAF, &WET_BLADE, &BLADE_FILM, &PUDDLE_COVER, &PUDDLE_SIZE, &PUDDLE_SHORE,
+    &WALK_FRAMES, &SHARP_PAST, &LEFT_TILES, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &DRAW_FIRST, &EVEN_PICTURE, &TRACKS, &WET_DARK, &WET_ROUGH, &WET_FILM, &WET_LEAF, &WET_BLADE, &BLADE_FILM, &PUDDLE_COVER, &PUDDLE_SIZE, &PUDDLE_SHORE,
     &PUDDLE_HOLLOW, &PUDDLE_DARK, &PUDDLE_ROUGH, &RING_STEEP, &DROP_SIZE, &DROP_MANY, &HEAP_AHEAD, &PROBE_FRONT, &NEAR_FIRST, &PROBE_OPEN,
-    &TURN_READS, &PROBE_FIRST, &DOUBT_MIDDLE, &RAIN_DROPS, &RAIN_SIZE, &RAIN_LONG, &RAIN_BRIGHT, &STORM_DARK, &STORM_FOG,
+    &TURN_READS, &PROBE_FIRST, &DOUBT_MIDDLE, &SHORT_ASK, &HAND_EARLY, &RAIN_DROPS, &RAIN_SIZE, &RAIN_LONG, &RAIN_BRIGHT, &STORM_DARK, &STORM_FOG,
 ];
 
 /// Goes up with each change after which shaders have to be compiled again.
@@ -1220,16 +1220,30 @@ mod tests {
     /// A program that nobody tries anything with has to do what the switches call usual.
     #[test]
     fn shaders_hold_what_is_usual() {
+        let table = crate::frame::pass_table();
+        let shaders = || table.iter().flat_map(|pass| pass.shader);
+        let mut wrong = std::collections::BTreeSet::new();
         for switch in ALL.iter().filter(|switch| !switch.constant.is_empty()) {
             let mut count = 0;
-            for own in crate::frame::pass_table().iter().flat_map(|pass| pass.shader) {
-                if let Some((.., number)) = number_of(own, switch.constant) {
-                    assert_eq!(number, written(number, switch.usual), "{}", switch.constant);
-                    count += 1;
+            for (.., number) in shaders().filter_map(|own| number_of(own, switch.constant)) {
+                let usual = written(number, switch.usual);
+                if number != usual {
+                    wrong.insert(format!("{} is {number} in a shader and {usual} is usual", switch.constant));
                 }
+                count += 1;
             }
-            assert!(count > 0, "no shader has {}", switch.constant);
+            if count == 0 {
+                wrong.insert(format!("no shader has {}", switch.constant));
+            }
         }
+        // One that no switch names keeps its number whatever anybody tries.
+        for line in shaders().flat_map(|own| own.lines()).filter_map(|line| line.strip_prefix("const TRIAL_")) {
+            let name = line.split([' ', ':']).next().unwrap();
+            if !ALL.iter().any(|switch| switch.constant.strip_prefix("TRIAL_") == Some(name)) {
+                wrong.insert(format!("no switch has TRIAL_{name}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// Each pass that asks for shadows can do so with both lines, and the uniform buffer has room for all views.

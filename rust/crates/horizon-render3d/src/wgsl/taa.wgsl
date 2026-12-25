@@ -26,8 +26,6 @@ const TRIAL_WALK_FRAMES = 2.0;
 /// Whether the history is read with a filter of 6 x 6 pixels, `sharp_past` there. It keeps fine lines over many frames, where the
 /// one of 4 x 4 blurs them or makes them stand out more and more.
 const TRIAL_SHARP_PAST = 0u;
-/// Whether what is known already isn't read again, `few_reads` there. The picture stays the same.
-const TRIAL_FEW_READS = 0u;
 /// How `has_left` gets at the pixels around, `left_tiles` there. 0: each pixel reads its own from the textures. 1: a group reads all of
 /// them once. 2: only a group with a pixel that asks does. The picture stays the same.
 const TRIAL_LEFT_TILES = 0u;
@@ -212,8 +210,6 @@ fn gone_least(local: vec2<u32>, mean: vec3<f32>, usual: f32) -> f32 {
 fn has_left(pixel: vec2<i32>, size: vec2<i32>, local: vec2<u32>, mean: vec3<f32>, usual: f32, exposure: f32) -> bool {
     let least = gone_least(local, mean, usual);
     for (var i = 0u; i < 18u; i++) {
-        // The pixel itself has been asked with the nearer ones, and is no further away with the others.
-        if TRIAL_FEW_READS != 0u && i == 13u { continue; }
         let place = vec2<u32>(i % 3u, (i % 9u) / 3u);
         let beside = (vec2<i32>(place) - 1) * select(1, 2, i >= 9u);
         let at = clamp(pixel + beside, vec2<i32>(0), size - 1);
