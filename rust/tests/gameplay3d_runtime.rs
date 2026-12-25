@@ -89,14 +89,19 @@ struct Game {
 fn boot(files: &Files, scene: &str, make: impl FnOnce(ScriptProject, Option<SceneAssets>) -> GameplayHost) -> Game {
     let assets = files.assets(scene);
     let host = make(files.project(), Some(assets.clone()));
+    let world = filled(&host, &assets, scene);
+    Game { host, world }
+}
+
+fn filled(host: &GameplayHost, assets: &SceneAssets, scene: &str) -> World {
     let spec = assets.scene_spec(scene).unwrap();
     let mut world = World::new();
     world.resources.insert(assets.clone());
-    let report = spec.apply_with(&mut world, host.registry(), Some(&assets));
+    let report = spec.apply_with(&mut world, host.registry(), Some(assets));
     assert!(report.is_clean(), "{report:?}");
     set_scene_gravity(&mut world, &spec);
     world.initialize_all();
-    Game { host, world }
+    world
 }
 
 fn on_the_vm(project: ScriptProject, assets: Option<SceneAssets>) -> GameplayHost {
@@ -109,6 +114,14 @@ impl Game {
     /// The scene of [`Files::scene`].
     fn new(script: &str, scene: &str) -> Self {
         boot(&Files::scene(script, scene), "scenes/Main.scene.hor", on_the_vm)
+    }
+
+    /// Goes to another scene, as the player does for `change_scene`.
+    fn go(&mut self, files: &Files, scene: &str) {
+        let assets = files.assets(scene);
+        assert!(self.host.leave_scene(&mut self.world));
+        self.host.begin_scene(Some(assets.clone())).unwrap();
+        self.world = filled(&self.host, &assets, scene);
     }
 
     fn step(&mut self) {
@@ -781,6 +794,116 @@ fn a_script_waits_for_the_weather() {
         game.step();
         assert!(game.state() == *state, "tick {} went another way", game.host.tick());
     }
+}
+
+#[test]
+fn who_only_reads_the_weather_leaves_it_as_the_scene_says() {
+    let files = Files::new(&[
+        (
+            "scripts/Probe.hor",
+            r#"behaviour Probe {
+    var log: text = "";
+    on fixed_tick(dt) { this.log = $"{weather.gusts} {weather.rain} {weather.temperature} {weather.dry_time}"; }
+}"#,
+        ),
+        ("scenes/Rain.scene.hor", &format!("scene 3d\n{SKY}entity Probe {{ Probe probe {{}} }}")),
+        (
+            "scenes/Sun.scene.hor",
+            "scene 3d\nentity Sky { Weather weather { gusts: 0.25, temperature: 30, dry_time: 60 } }\nentity Probe { Probe probe {} }",
+        ),
+        ("scenes/Plain.scene.hor", "scene 3d\nentity Probe { Probe probe {} }"),
+    ]);
+    let mut game = boot(&files, "scenes/Rain.scene.hor", on_the_vm);
+    let own = |game: &Game| {
+        let own = game.world.get::<Weather>(game.entity("Sky")).unwrap();
+        (own.gusts, own.rain, own.temperature, own.dry_time)
+    };
+    (0..3).for_each(|_| game.step());
+    assert_eq!((own(&game), game.text("log").as_str()), ((0.0, 0.5, 8.0, 180.0), "0 0.5 8 180"));
+    // The object still has the rain when the next scene begins.
+    game.go(&files, "scenes/Sun.scene.hor");
+    (0..3).for_each(|_| game.step());
+    assert_eq!((own(&game), game.text("log").as_str()), ((0.25, 0.0, 30.0, 60.0), "0.25 0 30 60"));
+    game.go(&files, "scenes/Plain.scene.hor");
+    (0..3).for_each(|_| game.step());
+    assert_eq!((game.text("log").as_str(), game.host.take_output().as_str()), ("1 0 15 180", ""));
+}
+
+#[test]
+fn a_change_of_the_weather_ends_with_its_scene() {
+    let files = Files::new(&[
+        (
+            "scripts/Probe.hor",
+            r#"var kept: dynamic = null;
+behaviour Probe(second: bool = false) {
+    var log: text = "";
+    on ready {
+        if this.second { let there = await kept; this.log += $"{there}"; }
+        else { kept = weather.change(rain: 1, time: 10s); }
+    }
+    on destroy { weather.change(snow: 1); }
+}"#,
+        ),
+        ("scenes/One.scene.hor", "scene 3d\nentity Sky { Weather weather { } }\nentity Probe { Probe probe { } }"),
+        ("scenes/Two.scene.hor", "scene 3d\nentity Sky { Weather weather { } }\nentity Probe { Probe probe { second: true } }"),
+    ]);
+    let mut game = boot(&files, "scenes/One.scene.hor", on_the_vm);
+    (0..3).for_each(|_| game.step());
+    game.go(&files, "scenes/Two.scene.hor");
+    (0..4).for_each(|_| game.step());
+    assert_eq!((game.text("log").as_str(), game.host.take_output().as_str()), ("false", ""));
+    let own = game.world.get::<Weather>(game.entity("Sky")).unwrap();
+    assert_eq!((own.rain, own.snow), (0.0, 0.0), "what the old scene wanted comes to the new one");
+}
+
+#[test]
+fn who_is_destroyed_can_still_ask_the_world_and_change_the_weather() {
+    let mut game = Game::new(
+        r#"var told: text = "";
+behaviour Boss {
+    on destroy {
+        weather.change(rain: 1);
+        weather.clouds = 0.75;
+        let below = physics3d.raycast(vec3(40, 5, 0), vec3(0, -1, 0), 9);
+        told = $"{water3d.surface(vec3(1, 7, 0)) != null} {below?.made_of}";
+    }
+}
+behaviour Probe {
+    var tick: int = 0;
+    var log: text = "";
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if this.tick == 2 { destroy(scene.Boss); }
+        this.log = told;
+    }
+}"#,
+        "entity Sky { Weather weather { } }
+        entity Probe { Probe probe {} }
+        entity Boss { Boss boss {} }
+        entity Lake { Water3D water { size: (20, 5, 20), waves: 0 } }
+        entity Plate { at: (40, 0, 0), Collider3D hull { size: (4, 0.2, 4), made_of: metal } }",
+    );
+    (0..4).for_each(|_| game.step());
+    assert_eq!(game.text("log"), "true metal");
+    let own = game.world.get::<Weather>(game.entity("Sky")).unwrap();
+    assert_eq!((own.rain, own.clouds), (1.0, 0.75));
+}
+
+#[test]
+fn a_weather_that_is_switched_off_is_none() {
+    let mut game = Game::new(
+        "behaviour Probe { var dry: float = 0; on fixed_tick(dt) { this.dry = weather.dry_time; weather.dry_time = 40; } }",
+        "entity Off { Weather weather { dry_time: 5 } }
+        entity Sky { Weather weather { dry_time: 60 } }
+        entity Probe { Probe probe {} }",
+    );
+    let off = game.entity("Off");
+    let its = game.world.entity(off).unwrap().component_infos().next().unwrap().id;
+    assert!(game.world.set_enabled(its, false));
+    game.step();
+    assert_eq!(game.number("dry"), 60.0);
+    let dry_time = |name: &str| game.world.get::<Weather>(game.entity(name)).unwrap().dry_time;
+    assert_eq!((dry_time("Off"), dry_time("Sky")), (5.0, 40.0));
 }
 
 #[test]

@@ -137,7 +137,7 @@ impl std::error::Error for NoWeather {}
 /// The weather of the scene goes over into another one within so many seconds. With none it is there at once. The component
 /// has the new values from now on. Gives the number of the change, for [`WeatherNow::state`].
 pub fn change(world: &mut World, to: &Change, seconds: f32) -> Result<u64, NoWeather> {
-    let entity = find(world).ok_or(NoWeather)?;
+    let entity = weather_owner(world).ok_or(NoWeather)?;
     let Some(own) = world.get_mut::<Weather>(entity) else { return Err(NoWeather) };
     let before = own.clone();
     let to = [to.wind, to.wind_direction, to.gusts, to.rain, to.snow, to.clouds, to.temperature];
@@ -176,8 +176,8 @@ pub enum ChangeState {
     TakenOver,
 }
 
-/// Who has the weather of the scene.
-fn find(world: &World) -> Option<EntityId> {
+/// Who has the weather of the scene. A `Weather` that is switched off is none.
+pub fn weather_owner(world: &World) -> Option<EntityId> {
     let has = |id: EntityId| {
         let infos = world.entity(id).map(|entity| entity.component_infos());
         infos.is_some_and(|mut infos| infos.any(|info| info.enabled && info.type_id == TypeId::of::<Weather>()))

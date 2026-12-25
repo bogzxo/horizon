@@ -662,9 +662,8 @@ struct Space {
     /// Whether any script names `pipeline3d`, and the entity whose environment it is, as last seen.
     uses_pipeline: bool,
     environment: Option<EntityId>,
-    /// The same for `weather`.
+    /// Whether any script names `weather`.
     uses_weather: bool,
-    weather: Option<EntityId>,
     /// Whether any script asks for the `weight` of a body.
     uses_weight: bool,
     /// What the scripts asked of the engine and it has not taken yet.
@@ -3955,6 +3954,8 @@ impl GameplayHost {
     /// New entities may carry scripts of their own; they become live now so their `on ready`
     /// runs in the tick that spawned them.
     fn spawned(&mut self, world: &mut World) -> Result<(), Halt> {
+        // The last hooks of what was destroyed may have asked for something, and the views are shown anew here.
+        self.end_weather(world)?;
         self.sync_structure(world)?;
         self.refresh_views(world)?;
         self.with_physics(world, Self::bind_new)
@@ -4087,16 +4088,18 @@ impl GameplayHost {
         doomed: Vec<u32>,
         from: usize,
     ) -> Result<(), Halt> {
-        self.with_physics(world, |host, _| {
-            for at in from..doomed.len() * 2 {
-                let hook = [Lifecycle::Disable, Lifecycle::Destroy][at % 2];
-                let index = host.state.instance_index(doomed[at / 2]);
-                if let Some(index) = index.filter(|&i| host.state.instances[i].has(hook)) {
-                    let ran = host.call_hook(index, hook, &[]);
-                    host.or_later(ran, || Todo::EndEntity(entity, doomed.clone(), at + 1))?;
+        self.with_physics(world, |host, world| {
+            host.seeing(world, |host| {
+                for at in from..doomed.len() * 2 {
+                    let hook = [Lifecycle::Disable, Lifecycle::Destroy][at % 2];
+                    let index = host.state.instance_index(doomed[at / 2]);
+                    if let Some(index) = index.filter(|&i| host.state.instances[i].has(hook)) {
+                        let ran = host.call_hook(index, hook, &[]);
+                        host.or_later(ran, || Todo::EndEntity(entity, doomed.clone(), at + 1))?;
+                    }
                 }
-            }
-            Ok::<_, Halt>(())
+                Ok::<_, Halt>(())
+            })
         })?;
         self.writeback(world)?;
         self.release_instances(&doomed)?;
@@ -4391,7 +4394,11 @@ impl GameplayHost {
         self.uses_pipeline = used("pipeline");
         #[cfg(feature = "nanite")]
         if self.is_3d {
+            let was_named = self.space.uses_weather;
             self.space.take_sources(&sources);
+            if !was_named {
+                self.forget_weather();
+            }
         }
         self.uses_plane = !self.is_3d && plane2d::asks(&sources);
         self.note_entities();

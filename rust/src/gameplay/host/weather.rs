@@ -15,18 +15,26 @@ const CHANGES: usize = 7;
 const DIRECTION: usize = 1;
 const DRY_TIME: usize = 7;
 
-const NO_WEATHER: &str = "This scene has no `Weather`. Give one of its entities `Weather weather { },`.";
+const NO_WEATHER: &str = "This scene has no `Weather` that is switched on. Give one of its entities `Weather weather { },`.";
 
 /// Whether a scene has a weather that could change, for whoever asks for a change.
 pub(in crate::gameplay) fn has_weather(world: &World) -> Result<(), &'static str> {
-    world.query::<Weather>().next().map(drop).ok_or(NO_WEATHER)
+    weather_owner(world).map(drop).ok_or(NO_WEATHER)
+}
+
+/// Whose weather it is, the same one that [`nature::change`] takes.
+fn weather_owner(world: &World) -> Option<EntityId> {
+    // To look for one that is switched on goes through all entities. Most scenes without one have none at all.
+    world.query::<Weather>().next()?;
+    nature::weather_owner(world)
 }
 
 /// What the host knows of it. It belongs to the state of a game, so going back leads into the middle of a change.
 #[derive(Clone, Default)]
 pub(super) struct Weathering {
-    /// The fields as the scripts found them.
-    shown: [f32; FIELDS.len()],
+    /// The fields as the scripts found them. None in a new scene until they are shown, because the object has what the prelude
+    /// or the scene before put there, and nobody has set that.
+    shown: Option<[f32; FIELDS.len()]>,
     waiting: Vec<Waiting>,
 }
 
@@ -82,18 +90,10 @@ fn weather_now(world: &World, owner: Option<EntityId>) -> ([f32; FIELDS.len()], 
 }
 
 impl GameplayHost {
-    /// Who has the weather of the scene, looked up again when that one is gone.
-    fn weather_owner(&mut self, world: &World) -> Option<EntityId> {
-        let known = self.space.weather.filter(|id| world.get::<Weather>(*id).is_some());
-        self.space.weather = known.or_else(|| world.query::<Weather>().next().map(|(id, _)| id));
-        self.space.weather
-    }
-
     /// Shows the scripts the weather as it is now.
     pub(super) fn show_weather(&mut self, world: &World) -> Result<(), Trap> {
         let Some(view) = self.globals.weather.filter(|_| self.space.uses_weather) else { return Ok(()) };
-        let owner = self.weather_owner(world);
-        let (now, wetness) = weather_now(world, owner);
+        let (now, wetness) = weather_now(world, weather_owner(world));
         let heap = self.vm.heap_mut();
         let before = numbers(heap.object(view)?);
         for (at, name) in FIELDS.into_iter().enumerate().filter(|(at, _)| before[*at] != Some(now[*at])) {
@@ -103,7 +103,7 @@ impl GameplayHost {
         if heap.object(view)?.get("wetness").and_then(read_f32) != Some(wetness) {
             heap.set_field(view, "wetness", Value::F32(wetness))?;
         }
-        self.state.weather.shown = now;
+        self.state.weather.shown = Some(now);
         Ok(())
     }
 
@@ -139,8 +139,11 @@ impl GameplayHost {
     /// Does what the scripts asked of the weather, in the order they asked.
     pub(super) fn carry_out_weather(&mut self, world: &mut World) -> Result<(), Trap> {
         let Some(view) = self.globals.weather.filter(|_| self.space.uses_weather) else { return Ok(()) };
-        let mut known = self.state.weather.shown;
-        for request in self.weather_asked()? {
+        let asked = self.weather_asked()?;
+        let last = numbers(self.vm.heap().object(view)?);
+        let shown = self.state.weather.shown;
+        let mut known = shown.unwrap_or_else(|| asked.first().map_or(last, |first| first.had).map(Option::unwrap_or_default));
+        for request in asked {
             self.set_weather(world, &mut known, request.had);
             let named: [bool; CHANGES] = std::array::from_fn(|at| request.to[at].is_some());
             if request.time.is_none() {
@@ -161,13 +164,31 @@ impl GameplayHost {
                 }
             }
         }
-        let last = numbers(self.vm.heap().object(view)?);
         self.set_weather(world, &mut known, last);
         if !matches!(self.vm.heap().object(view)?.get("_asked"), None | Some(Value::Null)) {
             self.vm.heap_mut().set_field(view, "_asked", Value::Null)?;
         }
-        self.state.weather.shown = known;
+        self.state.weather.shown = shown.map(|_| known);
         Ok(())
+    }
+
+    /// Ends what the scripts of a scene wanted of its weather, because the next one has another. Who waits is told that it
+    /// didn't come.
+    pub(super) fn give_up_weather(&mut self) -> Result<(), Trap> {
+        let asked = self.weather_asked()?.into_iter().map(|request| request.task);
+        let waiting = std::mem::take(&mut self.state.weather.waiting).into_iter().map(|waiting| waiting.task);
+        for task in asked.chain(waiting) {
+            self.vm.end_task(task, PortableValue::Bool(false));
+        }
+        if let Some(view) = self.globals.weather {
+            self.vm.heap_mut().set_field(view, "_asked", Value::Null)?;
+        }
+        Ok(())
+    }
+
+    /// The scripts name the weather from now on, and what the object holds is older than that.
+    pub(super) fn forget_weather(&mut self) {
+        self.state.weather.shown = None;
     }
 
     /// Takes over the fields that have another value than `known`.
@@ -184,7 +205,7 @@ impl GameplayHost {
             is_there = nature::change(world, &change_to(|at| set[at]), 0.0).is_ok();
         }
         if let Some(dry_time) = set[DRY_TIME] {
-            let own = self.weather_owner(world).and_then(|id| world.get_mut::<Weather>(id));
+            let own = weather_owner(world).and_then(|id| world.get_mut::<Weather>(id));
             is_there &= own.map(|own| own.dry_time = dry_time).is_some();
         }
         if !is_there {
