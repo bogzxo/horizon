@@ -363,6 +363,22 @@ fn a_field_that_changes_its_type_under_a_routine_leaves_the_game_running() {
     }
 }
 
+/// Whoever asks for the field without knowing the type gets another reason than one that knows it.
+#[test]
+fn a_field_that_goes_under_a_routine_leaves_the_game_running() {
+    for read in ["let late = this.late;", "let own: dynamic = this; let late = own.late;"] {
+        let old = GAME.replace("this.late = this.count;", read);
+        let mut game = Game::new(&[("Game.hor", &old)]);
+        game.steps(3);
+        game.save(&[("Game.hor", &old.replace(FIELD, "").replace(read, ""))]).unwrap();
+        game.steps(4);
+        let said = game.host.take_output();
+        assert!(said.contains("a routine that waited while its script was changed has ended") && said.contains("late"), "{said}");
+        assert_eq!(said.lines().count(), 1, "{said}");
+        assert_eq!(game.walker("count"), 7.0);
+    }
+}
+
 #[test]
 fn every_game_throws_its_dice_differently_and_a_rewound_one_the_same_way() {
     let dice = |seed: &str| {
