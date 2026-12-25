@@ -654,7 +654,7 @@ impl Lakes {
     /// Draws the depth of the surface and finds the tiles where it shows. Says whether there may be any for [`Self::light`].
     pub fn surface(&mut self, ctx: &mut FrameContext<'_>) -> bool {
         self.views.resize_with(view_slots(ctx), || None);
-        self.rings.hear(ctx.world.epoch, &ctx.world.splashes);
+        self.rings.hear(ctx.world.epoch, ctx.world.seconds, &ctx.world.splashes);
         if ctx.world.waters.is_empty() {
             self.views[ctx.view_index] = None;
             self.rings = Rings::default();
