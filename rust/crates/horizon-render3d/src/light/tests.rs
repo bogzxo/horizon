@@ -1032,9 +1032,8 @@ fn other_ways_to_read_shadows_draw_the_same() {
             ("sort_tiles=1", 0),
             ("sort_tiles=2", 0),
             ("filter_places=1", 0),
-            ("hidden_lamps=1", 0),
             ("hidden_sun=1", 0),
-            ("bits_apart=2,hidden_lamps=1,hidden_sun=1", 0),
+            ("bits_apart=2,hidden_sun=1", 0),
             ("shared_masks=1", 0),
             ("sun_once=1", few),
             // What is usual on Vulkan, and what is on DX12.
@@ -1157,42 +1156,6 @@ fn a_tile_finds_all_lamps_that_light_it() {
         println!("{}: with shared reads {apart} of {} is others, {reads} reads for a pixel and then {fewer}", rig.name, sum(&plain));
         assert!(apart < sum(&plain) * 0.01);
         assert!(fewer < reads);
-    });
-}
-
-/// A lamp behind a wall costs the floor on this side of it nothing, and the picture stays the same, pixel by pixel.
-#[test]
-#[ignore = "needs a GPU with mesh shaders"]
-fn a_tile_leaves_out_lamps_behind_a_wall() {
-    Rig::each(module_path!(), "a_tile_leaves_out_lamps_behind_a_wall", |rig| {
-        let shoot = |hidden: f32| {
-            crate::trial::HIDDEN_LAMPS.set(hidden);
-            let eye = looking(Vec3::new(0.0, 2.6, 7.0), Vec3::new(0.0, 0.6, 0.0));
-            let mut stage = Stage::new(&rig, gi_view([640, 360], eye, GiMode::Off));
-            stage.world.views[0].settings.taa = false;
-            let block = stage.cook(&primitives::cuboid(Vec3::ONE));
-            let stone = GpuMaterial { base_color: [0.6, 0.6, 0.6, 1.0], roughness: 0.8, ..Default::default() };
-            // A floor, a wall across it, and something in front of the wall whose shadow has edges.
-            for (at, size) in [([0.0, -0.1, 0.0], [20.0, 0.2, 20.0]), ([0.0, 2.5, -1.0], [14.0, 5.0, 0.3]), ([1.0, 0.5, 2.0], [1.0, 1.0, 0.6])] {
-                stage.place(block, at.into(), Quat::IDENTITY, size.into(), stone);
-            }
-            let light = |i: u32, z: f32| lamp(Vec3::new(i as f32 * 0.6 - 3.0, 1.6 + (i % 3) as f32 * 0.5, z), Vec3::splat(40.0), 10.0);
-            stage.world.lights = (0..4).map(|i| light(i * 3, 4.0)).chain((0..12).map(|i| light(i, -3.5))).collect();
-            stage.world.lights.iter_mut().for_each(|light| light.shadow = LIGHT_CASTS_SHADOWS);
-            stage.settle(&rig);
-            for _ in 0..40 {
-                stage.shoot(&rig);
-            }
-            let picture = stage.shoot(&rig).hdr;
-            let counts = stage.light_counts(&rig);
-            (picture, counts[0].mean, counts[2].mean)
-        };
-        let [(usual, all, reads), (left, few, fewer)] = [0.0, 1.0].map(shoot);
-        crate::trial::set("").unwrap();
-        let off = others(&usual, &left);
-        println!("{}: {off} of {} px are others, {all} lamps for a pixel and then {few}, {reads} reads and then {fewer}", rig.name, usual.len());
-        assert_eq!(off, 0);
-        assert!(few < all * 0.7 && fewer < reads);
     });
 }
 

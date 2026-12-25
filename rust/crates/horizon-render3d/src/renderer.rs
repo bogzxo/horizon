@@ -2277,10 +2277,11 @@ mod tests {
         #[test]
         #[ignore = "needs a GPU"]
         fn steps_that_share_a_pass_draw_the_same_picture() {
-            // The last two also have their commands closed in parts.
-            let pictures = [[0.0, 0.0], [1.0, 0.0], [0.0, 20.0], [1.0, 20.0]].map(|[few, apart]| {
+            // From the third on their commands are closed in parts, and those of the last two go to the card one after the other.
+            let pictures = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 20.0, 0.0], [1.0, 20.0, 0.0], [0.0, 20.0, 1.0], [1.0, 20.0, 1.0]].map(|[few, apart, early]| {
                 crate::trial::FEW_PASSES.set(few);
                 crate::trial::CLOSE_APART.set(apart);
+                crate::trial::HAND_EARLY.set(early);
                 let mut rig = Rig::new(2);
                 let world = &mut rig.world;
                 world.instances[1] = instance_at(0, 2.0);
@@ -2300,15 +2301,16 @@ mod tests {
                     rig.draw();
                 }
                 let parts = rig.render.closing.parts_before;
-                println!("few_passes {few}, close_apart {apart}: {parts} parts");
+                println!("few_passes {few}, close_apart {apart}, hand_early {early}: {parts} parts");
                 assert!(if apart > 0.0 { parts > 2 } else { parts == 0 });
                 rig.picture()
             });
             crate::trial::FEW_PASSES.set(crate::trial::FEW_PASSES.usual);
             crate::trial::CLOSE_APART.set(crate::trial::CLOSE_APART.usual);
+            crate::trial::HAND_EARLY.set(crate::trial::HAND_EARLY.usual);
             assert!(pictures[0].chunks(4).any(|pixel| pixel != &pictures[0][..4]), "nothing was drawn");
-            let others = [1, 2, 3].map(|way: usize| pictures[0].iter().zip(&pictures[way]).filter(|(one, two)| one != two).count());
-            assert_eq!(others, [0; 3], "bytes of {}", pictures[0].len());
+            let others = [1, 2, 3, 4, 5].map(|way: usize| pictures[0].iter().zip(&pictures[way]).filter(|(one, two)| one != two).count());
+            assert_eq!(others, [0; 5], "bytes of {}", pictures[0].len());
         }
 
         /// The line is the same whether the scene was drawn for it or not, and it goes without a trace.
