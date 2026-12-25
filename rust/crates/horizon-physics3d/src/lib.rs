@@ -274,6 +274,16 @@ impl Physics3D {
         Some(Stature3D { radius, height, feet: character.feet_from(record.place.rotation) })
     }
 
+    /// Everybody with a `CharacterBody3D` and something to run into things with, in the order of their ids: how large they are,
+    /// where their entity was after the last step, and how fast they are.
+    pub fn characters(&self) -> impl Iterator<Item = (EntityId, Stature3D, Vec3, Vec3)> + '_ {
+        let state = self.state();
+        state.guided.iter().filter_map(|id| {
+            let record = state.records.get(id)?;
+            Some((*id, self.stature(*id)?, record.place.position, record.character.as_ref()?.component.velocity))
+        })
+    }
+
     /// The character jumps: the next step doesn't hold it to the floor.
     pub fn leave_floor(&mut self, entity: EntityId) {
         self.state_mut().leave_floor(entity);
