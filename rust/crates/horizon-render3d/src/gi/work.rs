@@ -2222,7 +2222,7 @@ mod tests {
             outdated: false,
             answer: Some(answer),
             lit: true,
-            gone: false,
+            gone: true,
             once: true,
             at: Vec3::new(0.1, 0.2, 0.3),
             light: [5.0, 90.0, 0.0, 1.0],
@@ -2239,7 +2239,7 @@ mod tests {
         };
         assert_eq!(again(&probe), format!("{probe:?}"));
         let answer = Answer { coarse: true, unsure: false, spans: true, ..answer };
-        let other = Probe { waits: false, looks: false, counts: true, answer: Some(answer), lit: false, once: false, ..probe };
+        let other = Probe { waits: false, looks: false, counts: true, answer: Some(answer), lit: false, gone: false, once: false, ..probe };
         assert_eq!(again(&other), format!("{other:?}"));
         // Nobody will ever get an answer that was on its way when the program ended, so it is drawn again.
         let waits = Probe { answer: None, ..probe };
