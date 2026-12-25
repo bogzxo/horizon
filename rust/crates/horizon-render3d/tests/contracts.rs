@@ -258,7 +258,7 @@ fn check_bindings(pass: &PassDesc, module: &naga::Module, info: &naga::valid::Fu
 /// of the plan has the reasons.
 #[test]
 fn every_loop_of_our_own_shaders_is_known_to_end() {
-    const MAKERS: [&str; 14] = [
+    const MAKERS: [&str; 15] = [
         "cull/mod.rs",
         "gi/mod.rs",
         "glass/mod.rs",
@@ -271,6 +271,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "raster/merge.rs",
         "raster/software.rs",
         "shadow/passes.rs",
+        "tracks/mod.rs",
         "trial.rs",
         "water/mod.rs",
     ];
@@ -463,12 +464,12 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
     found.sort();
     assert_eq!(found, MAKERS);
 
-    use horizon_render3d::{cull, gi, glass, light, material, particles, post, probe, raster, shadow, water};
+    use horizon_render3d::{cull, gi, glass, light, material, particles, post, probe, raster, shadow, tracks, water};
     let of_raster = [raster::mesh::PASSES, raster::vertex::PASSES, raster::software::PASSES, raster::merge::PASSES];
     // The three of the reflections in the middle fill the boxes, and they keep their counters.
     let of_probe = [&probe::PASSES[..4], &probe::PASSES[7..]];
     assert_eq!([of_probe[0][3].entry, of_probe[1][0].entry], ["cs_reflect", "cs_reflect_turns"], "the list of the reflections has changed");
-    let of_the_rest = [glass::PASSES, material::PASSES, particles::PASSES, post::PASSES, shadow::PASSES, water::PASSES];
+    let of_the_rest = [glass::PASSES, material::PASSES, particles::PASSES, post::PASSES, shadow::PASSES, tracks::PASSES, water::PASSES];
     let passes = [cull::PASSES, gi::PASSES, light::PASSES].into_iter().chain(of_raster).chain(of_probe).chain(of_the_rest);
     let mut seen = [false; LOOPS.len()];
     for pass in passes.flatten() {
