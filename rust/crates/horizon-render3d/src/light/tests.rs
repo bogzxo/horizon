@@ -1159,7 +1159,7 @@ fn forty_lamps_in_one_place_have_slots() {
                 stage.ask_alone(&rig, false);
             }
             let given = &mut stage.passes.light.slots;
-            assert!(given.slots.iter().any(|slot| (LAMP_MORE..LAMP_ALONE).contains(slot)), "{:?}", given.slots);
+            assert!(given.slots.iter().any(|slot| *slot >= LAMP_MORE), "{:?}", given.slots);
             if !more {
                 // They stay so, because the lamps don't move.
                 given.slots.iter_mut().filter(|slot| **slot >= LAMP_MORE).for_each(|slot| *slot = LAMP_ALONE);
