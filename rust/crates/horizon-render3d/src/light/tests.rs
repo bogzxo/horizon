@@ -1243,7 +1243,9 @@ fn a_tile_leaves_out_lamps_behind_a_wall() {
     });
 }
 
-/// Where strong lamps light a matt floor, the edges of faint ones are read less, and no pixel changes by more than their share. A smooth
+/// Where strong lamps light a matt floor, the edges of faint ones are read less, and no pixel changes by more than one step of a display,
+/// however many faint ones meet there. The same goes for how much more a pixel changes from one frame to the next while the camera
+/// moves, which would be seen as flicker, and it looks at that before the antialiasing takes the mean. A smooth
 /// floor and one with a coat keep every pixel, because there a faint lamp can be the brightest thing in a highlight.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
@@ -1269,9 +1271,15 @@ fn faint_lamps_have_coarse_edges_on_matt_things_only() {
             for _ in 0..40 {
                 stage.shoot(&rig);
             }
-            let picture = stage.shoot(&rig).hdr;
+            let mut pictures = vec![stage.shoot(&rig).hdr];
             let reads = stage.light_counts(&rig)[2].mean;
-            (picture, reads)
+            for _ in 0..12 {
+                let view = &mut stage.world.views[0];
+                view.previous = view.camera;
+                view.camera.position += Vec3::new(0.021, 0.0, -0.013);
+                pictures.push(stage.shoot(&rig).hdr);
+            }
+            (pictures, reads)
         };
         let matt = GpuMaterial { base_color: [0.6, 0.6, 0.6, 1.0], roughness: 0.9, ..Default::default() };
         let smooth = GpuMaterial { roughness: 0.3, ..matt };
@@ -1279,15 +1287,23 @@ fn faint_lamps_have_coarse_edges_on_matt_things_only() {
         let [(usual, reads), (coarse, fewer)] = ["", "faint_edges=1"].map(|way| shoot(way, matt));
         let kept = [smooth, coated].map(|floor| {
             let [(usual, reads), (same, as_many)] = ["", "faint_edges=1"].map(|way| shoot(way, floor));
-            (others(&usual, &same), reads, as_many)
+            (usual.iter().zip(&same).map(|(a, b)| others(a, b)).sum::<usize>(), reads, as_many)
         });
         crate::trial::set("").unwrap();
-        let share = |(a, b): (&Vec3, &Vec3)| (*a - *b).abs().max_element() / a.max_element().max(1e-3);
-        let most = usual.iter().zip(&coarse).map(share).fold(0.0, f32::max);
-        let off = usual.iter().zip(&coarse).filter(|pair| share(*pair) > 1e-4).count();
-        println!("{}: {off} of {} px are others, by {most} at most, {reads} reads for a pixel and then {fewer}, smooth and coated {kept:?}", rig.name, usual.len());
+        // By how much each pixel of each frame is another one, as a part of its light.
+        let off_by: Vec<Vec<Vec3>> = usual
+            .iter()
+            .zip(&coarse)
+            .map(|(a, b)| a.iter().zip(b).map(|(a, b)| (*b - *a) / a.max_element().max(1e-3)).collect())
+            .collect();
+        let most_of = |apart: &mut dyn Iterator<Item = Vec3>| apart.map(|by| by.abs().max_element()).fold(0.0, f32::max);
+        let most = most_of(&mut off_by.iter().flatten().copied());
+        let flicker = most_of(&mut off_by.windows(2).flat_map(|two| two[0].iter().zip(&two[1]).map(|(a, b)| *b - *a)));
+        let off = off_by[0].iter().filter(|by| by.abs().max_element() > 1e-4).count();
+        println!("{}: {off} of {} px are others, by {most} at most and by {flicker} from frame to frame, {reads} reads for a pixel and then {fewer}, smooth and coated {kept:?}", rig.name, usual[0].len());
         assert!(off > 0 && fewer < reads * 0.95, "nothing was left out");
-        assert!(most < 0.02);
+        // White gets one step of 255 brighter with 0.9 % more light.
+        assert!(most < 0.009 && flicker < 0.009);
         for (off, reads, as_many) in kept {
             assert!(off == 0 && reads == as_many);
         }

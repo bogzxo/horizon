@@ -179,7 +179,7 @@ pub static FILTER_PLACES: Switch = Switch::new(
 .on_dx12(1.0);
 pub static FAINT_EDGES: Switch = Switch::new(
     "faint_edges",
-    "Shadows of lamps. Up to how many percent of the light of all lamps a lamp may give to a matt pixel so that the edge of its shadow is as coarse as the places a tile asks from. 0 asks for every pixel on an edge. Smoother pixels take less, smooth ones and coats nothing. Not with sort_tiles",
+    "Shadows of lamps. How many percent of the light of all lamps may come from faint ones whose shadows have edges as coarse as the places a tile asks from, for a matt pixel and all of them together. 0 asks for every pixel on an edge. Smoother pixels take less, smooth ones and coats nothing. Not with sort_tiles",
     [0.0, 5.0, 0.5],
     0.0,
     "TRIAL_FAINT_EDGES",

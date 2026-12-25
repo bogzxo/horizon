@@ -30,7 +30,8 @@ override EACH_ASKS: bool = false;
 override SUN_APART: bool = false;
 /// Whether the pixels of a tile tell each other what they found of the sun, `sun_tiles` in trial.rs. With 2 they do so after two reads.
 const TRIAL_SUN_TILES = 0u;
-/// The most that a lamp may give to a matt pixel, in percent of the light of all lamps there, to count as faint. `faint_edges` in trial.rs.
+/// The most that the lamps may give together to a matt pixel for which it takes the word of its reader, in percent of the light that
+/// surely arrives there. `faint_edges` in trial.rs.
 const TRIAL_FAINT_EDGES = 0.0;
 /// Below this roughness a lamp can shine in a highlight far brighter than all others, so none is faint.
 const FAINT_FROM = 0.4;
@@ -140,8 +141,8 @@ fn tell_light(reader: u32, i: u32, from_here: Asking, is_lit: bool) {
     atomicMin(&least_light[slot], bitcast<u32>(lux));
 }
 
-/// Up to how much light a lamp is faint for a pixel of this roughness, by what the lamps give that all readers found lit. A highlight
-/// gets brighter with the fourth power of the roughness as that falls, and the limit goes down as fast.
+/// Up to how much light lamps are faint for a pixel of this roughness, all of them together, by what the lamps give that all readers
+/// found lit. A highlight gets brighter with the fourth power of the roughness as that falls, and the limit goes down as fast.
 fn faint_up_to(roughness: f32) -> f32 {
     if roughness < FAINT_FROM { return 0.0; }
     var sure = 0.0;
@@ -186,6 +187,8 @@ fn leave_to_all(index: u32, mine: Asking, roughness: f32) -> Rest {
     let beside = is_beside(reader, mine);
     // Below 0 it isn't known yet. Most pixels have nothing left to ask and never need it.
     var faint = select(0.0, -1.0, beside);
+    // What the lamps give together that were left to the reader. Many faint ones can meet in a pixel.
+    var given = 0.0;
     var rest = Rest(vec2<u32>(0u), vec2<u32>(0u));
     for (var half = 0u; half < SLOT_WORDS; half++) {
         let lit = atomicLoad(&some_lit[half]);
@@ -205,7 +208,9 @@ fn leave_to_all(index: u32, mine: Asking, roughness: f32) -> Rest {
             if TRIAL_FAINT_EDGES > 0.0 && faint != 0.0 {
                 if faint < 0.0 { faint = faint_up_to(roughness); }
                 let light = light_at(i, mine.position);
-                if max(light.x, max(light.y, light.z)) < faint {
+                let most = max(light.x, max(light.y, light.z));
+                if given + most < faint {
+                    given += most;
                     found |= atomicLoad(&reader_lit[reader * 2u + half]) & (1u << slot);
                     continue;
                 }
