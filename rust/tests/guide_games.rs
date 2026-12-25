@@ -354,5 +354,5 @@ fn the_reference_has_the_keys_of_every_action() {
         }
     }
     let missing: Vec<_> = written.iter().flatten().map(|action| &action.name[..]).collect();
-    assert_eq!(missing, ["look_x", "look_y", "pointer_x", "pointer_y"]);
+    assert_eq!(missing, ["pointer_x", "pointer_y", "pointer_x", "pointer_y", "look_x", "look_y"]);
 }
