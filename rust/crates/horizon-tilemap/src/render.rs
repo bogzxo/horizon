@@ -307,9 +307,15 @@ fn draw_tile_layer<R: TileImageResolver>(
                 (map.height - 1 - row) as f32 * map.tile_size.y,
             ) + tile.offset;
             let dest_min = map.origin + moved + corner;
-            let dest = Rect::from_min_size(dest_min, tile.size);
+            // A painted tile stands in the corner of its cell after it was turned as well, which changes its sides. It is
+            // turned around its middle below.
+            let stands = match map.is_painted() && cell.flip.contains(TileFlip::DIAGONAL) {
+                true => Vec2::new(tile.size.y, tile.size.x),
+                false => tile.size,
+            };
+            let dest = Rect::from_min_size(dest_min + (stands - tile.size) * 0.5, tile.size);
             if let Some(v) = view
-                && !dest.intersects(v)
+                && !Rect::from_min_size(dest_min, stands).intersects(v)
             {
                 continue;
             }

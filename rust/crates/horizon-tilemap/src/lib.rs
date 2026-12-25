@@ -4,6 +4,7 @@ pub mod image_range;
 pub mod map;
 pub mod object;
 pub mod occlusion;
+mod painted;
 pub mod pathfinding;
 pub mod properties;
 pub mod rooms;

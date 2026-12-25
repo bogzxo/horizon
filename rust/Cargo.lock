@@ -2252,6 +2252,7 @@ dependencies = [
  "base64 0.22.1",
  "flate2",
  "glam 0.34.3",
+ "hidl-syntax",
  "horizon-content",
  "horizon-core",
  "horizon-graphics",
