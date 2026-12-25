@@ -372,6 +372,8 @@ mod tests {
         peer.send(&Msg::SetEditorCamera { enabled: true, position: [0.0, 0.0], zoom: 1.0 }).unwrap();
         peer.send(&Msg::PickAt { x: center.x, y: center.y }).unwrap();
         engine.pump_local_bridge().unwrap();
+        let edited = |engine: &GameEngine| engine.scenes.world().unwrap().resources.contains::<crate::scene2d::EditedByHand>();
+        assert!(!edited(&engine), "to look is no change");
         let Some(Msg::PickResult { entity_ids }) = peer.try_read_message().unwrap() else {
             panic!("missing pick reply");
         };
@@ -393,6 +395,7 @@ mod tests {
         let Some(Msg::RuntimeChanges { changes }) = peer.try_read_message().unwrap() else {
             panic!("missing changes reply");
         };
+        assert!(edited(&engine));
         assert_eq!(changes[0]["entityId"], id);
         assert_eq!(changes[0]["properties"]["transform2D"]["position"], bridge::json::json!([12.0, 25.0]));
         assert_eq!(changes[1]["kind"], "spawned");

@@ -7,6 +7,7 @@
 //! Later [`GameplayHost::go_on`] finishes the call and then the rest, in that
 //! order, so the tick does what it would have done.
 use super::*;
+use crate::scene2d::EditedByHand;
 use hidl_debug::dap::Guest;
 use serde_json::{Value as Json, json};
 
@@ -545,8 +546,12 @@ impl GameplayHost {
         Ok(())
     }
 
-    /// Where a tick begins, so that it can run once more.
-    pub(super) fn note_tick(&mut self) {
+    /// Where a tick begins, so that it can run once more. What an editor changed since the last one belongs to that.
+    pub(super) fn note_tick(&mut self, world: &mut World) -> Result<(), ScriptFault> {
+        if world.resources.remove::<EditedByHand>().is_some() && self.recording {
+            let input = self.last_input().clone();
+            self.record(world, &input).map_err(|e| self.host_error(e))?;
+        }
         if self.recording && self.stops.guest.is_some() {
             #[cfg(feature = "nanite")]
             let sounds = self.space.sounds.len();
@@ -554,6 +559,7 @@ impl GameplayHost {
             let sounds = 0;
             self.stops.began = (self.printed(), sounds);
         }
+        Ok(())
     }
 
     /// Scripts run without debug symbols as long as nobody wants to stop at a line, so one that fails then has no

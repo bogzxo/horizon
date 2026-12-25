@@ -1459,8 +1459,8 @@ impl GameplayHost {
         if let Some(fault) = &self.fault {
             return Err(fault.clone());
         }
+        self.note_tick(world)?;
         remember_input(&mut self.last_input, input);
-        self.note_tick();
         self.state.tick += 1;
         let result = self.run_tick(world, dt, input);
         self.concluded(result)?;
@@ -4018,6 +4018,11 @@ impl GameplayHost {
                 .filter(|(_, binding)| !binding.inbox.borrow().is_empty())
                 .map(|(_, binding)| (binding.instance.get(), binding.inbox.borrow().clone()))
                 .collect(),
+            given: world
+                .query::<ScriptBinding>()
+                .filter(|(_, binding)| !binding.given.borrow().is_empty())
+                .map(|(_, binding)| (binding.instance.get(), binding.given.borrow().clone()))
+                .collect(),
             lines,
             poses,
         })
@@ -4045,6 +4050,12 @@ impl GameplayHost {
             let mut bindings = world.query::<ScriptBinding>();
             if let Some((_, binding)) = bindings.find(|(_, binding)| binding.instance.get() == *instance) {
                 binding.inbox.replace(hits.clone());
+            }
+        }
+        for (instance, fields) in &entry.given {
+            let mut bindings = world.query::<ScriptBinding>();
+            if let Some((_, binding)) = bindings.find(|(_, binding)| binding.instance.get() == *instance) {
+                binding.given.replace(fields.clone());
             }
         }
         let program = self.vm.shared_program().clone();

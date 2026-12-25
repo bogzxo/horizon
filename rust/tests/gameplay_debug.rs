@@ -5,7 +5,7 @@
 use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
 
 use horizon::{
-    assets2d::{Assets2D, SceneAssets},
+    assets2d::{Assets2D, SceneAssets, SpawnContext, SpawnReport},
     content::{ContentStore, MemorySource},
     gameplay::{GameplayHost, ProjectFiles, ScriptProject, ScriptSource, TickInput, Went, set_scene_gravity},
     scene::World,
@@ -518,6 +518,31 @@ fn a_tick_that_runs_again_for_its_variables_happens_once() {
             assert!(game.host.vm().program().symbols().is_none());
             assert_eq!(game.said.iter().filter(|m| m["event"] == "stopped").count(), faults);
         }
+    }
+}
+
+/// A value from the editor that makes the next tick fail is still there when that tick has run again.
+#[test]
+fn a_value_that_an_editor_changed_stays_when_the_tick_runs_again() {
+    for hook in ["this.count += 1;", "this.seen += note(this.seen) % 7;"] {
+        let mut game = Game::new(false);
+        let source = game.source.replace(hook, &format!("{hook}\nlet share = 10 / this.stride;"));
+        game.source = source.clone();
+        game.host.reload_scripts(&mut game.world, &[ScriptSource::new("scripts/Game.hor", source)]).unwrap();
+        game.attach();
+        for _ in 0..3 {
+            game.step();
+        }
+        assert!(!game.host.is_stopped());
+        let hero = game.world.find("Hero").unwrap();
+        let fields = horizon::assets2d::parse_fields("stride: 0").unwrap();
+        let (mut ctx, mut report) = (SpawnContext::new(None), SpawnReport::default());
+        game.host.registry().update_or_add_component(&mut game.world, hero, &mut ctx, "Walker", &fields, &mut report);
+        game.world.resources.insert(horizon::scene2d::EditedByHand);
+        game.step();
+        assert!(game.host.is_stopped(), "{hook}");
+        assert_eq!(game.stop(), ("exception".into(), game.line("let share =")));
+        assert_eq!(game.value("this.stride"), "0");
     }
 }
 
