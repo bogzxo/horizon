@@ -319,6 +319,14 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             (ragdoll.layer, ragdoll.mask) = (0b100, 0b1011);
             ragdoll
         },
+        Water3D {
+            size: Vec3::new(30.0, 4.0, 20.0),
+            shape: WaterShape3D::Disc,
+            waves: 0.5,
+            visibility: 2.0,
+            color: Color::rgba(0.1, 0.2, 0.3, 0.5),
+            foam: 0.25,
+        },
     );
 }
 
@@ -337,7 +345,7 @@ fn state(world: &World) -> Vec<(String, String)> {
             GroundLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D,
             WorldEnvironment3D, ReflectionProbe3D, LightProbeVolume3D, GrassField3D, ParticleEmitter3D, Camera3D, SpringArm3D, RigidBody3D,
             Joint3D, CharacterBody3D, Collider3D,
-            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, StepSound3D, Ragdoll3D);
+            BlockCollider3D, AudioSource3D, AudioListener3D, Footsteps3D, StepSound3D, Ragdoll3D, Water3D);
     }
     out
 }
