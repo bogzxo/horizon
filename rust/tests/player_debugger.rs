@@ -163,8 +163,11 @@ fn debugged(root: &Path) -> (Child, Editor) {
 /// A player that a debugger started, as VS Code does. Every byte of its output belongs to a message.
 struct Started {
     child: Child,
-    requests: std::process::ChildStdin,
+    /// None for a debugger that is gone.
+    requests: Option<std::process::ChildStdin>,
     answers: BufReader<std::process::ChildStdout>,
+    /// What it says about itself, for a test that fails.
+    beside: std::thread::JoinHandle<String>,
     seq: u64,
 }
 impl Started {
@@ -173,17 +176,23 @@ impl Started {
         command.arg("--project").arg(root).args(["--scene", "scenes/Main.scene.hor", "--headless-ticks", "60", "--dap"]);
         // The engine says more about itself than usual.
         command.env("HORIZON_LOG_LEVEL", "trace");
-        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
-        let requests = child.stdin.take().unwrap();
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let requests = child.stdin.take();
         let answers = BufReader::new(child.stdout.take().unwrap());
-        Self { child, requests, answers, seq: 0 }
+        let mut beside = child.stderr.take().unwrap();
+        let beside = std::thread::spawn(move || {
+            let mut said = vec![];
+            let _ = beside.read_to_end(&mut said);
+            String::from_utf8_lossy(&said).into_owned()
+        });
+        Self { child, requests, answers, beside, seq: 0 }
     }
     fn send(&mut self, command: &str, arguments: Json) {
         use std::io::Write;
         self.seq += 1;
         let body = json!({"type":"request","seq":self.seq,"command":command,"arguments":arguments}).to_string();
         // A game that couldn't begin is gone already.
-        let _ = write!(self.requests, "Content-Length: {}\r\n\r\n{body}", body.len());
+        let _ = write!(self.requests.as_mut().unwrap(), "Content-Length: {}\r\n\r\n{body}", body.len());
     }
     /// The next message, or nothing at the end of the output.
     fn read(&mut self) -> Option<Json> {
@@ -206,6 +215,8 @@ fn a_debugger_can_start_the_game_itself() {
     for (name, scene) in [("own-flat", FLAT), ("own-space", SPACE)] {
         let root = project(name, scene);
         let mut game = Started::new(&root);
+        // However late the debugger speaks, the game has not used up its ticks.
+        std::thread::sleep(Duration::from_millis(500));
         let line = 1 + SCRIPT.lines().position(|l| l.contains("this.ticks += 1;")).unwrap();
         let path = root.canonicalize().unwrap().join("scripts/Faller.hor");
         game.send("initialize", json!({}));
@@ -231,11 +242,56 @@ fn a_debugger_can_start_the_game_itself() {
         }
         // It is the last word.
         assert_eq!(game.read(), None);
-        assert_eq!(stops, 1);
-        assert!(printed.contains("waited 5"), "{printed}");
         assert!(game.child.wait().unwrap().success());
+        let beside = game.beside.join().unwrap();
+        assert_eq!(stops, 1, "{printed}\n{beside}");
+        assert!(printed.contains("waited 5") && printed.contains("\n60 "), "{printed}\n{beside}");
         let _ = fs::remove_dir_all(root);
     }
+}
+
+/// Turns in which the game stands still for its debugger are no ticks. So it has to go on by itself when there is nobody any
+/// more who could let it go, and all 60 ticks run then.
+#[test]
+fn a_game_does_not_wait_for_a_debugger_that_is_gone() {
+    // One that says nothing, one that goes before it said anything, and one that goes while a script is stopped.
+    let ends = ["silent", "gone", "gone-later"].map(|case| {
+        std::thread::spawn(move || {
+            let root = project(case, FLAT);
+            let mut game = Started::new(&root);
+            if case == "gone-later" {
+                let line = 1 + SCRIPT.lines().position(|l| l.contains("this.ticks += 1;")).unwrap();
+                let path = root.canonicalize().unwrap().join("scripts/Faller.hor");
+                game.send("initialize", json!({}));
+                game.send("launch", json!({"program": root}));
+                game.send("setBreakpoints", json!({"source":{"path":path},"breakpoints":[{"line":line}]}));
+                game.send("configurationDone", json!({}));
+                while game.read().expect("a stop")["event"] != "stopped" {}
+            }
+            if case != "silent" {
+                game.requests = None;
+            }
+            let begun = Instant::now();
+            while game.child.try_wait().unwrap().is_none() {
+                if begun.elapsed() > Duration::from_secs(60) {
+                    game.child.kill().unwrap();
+                    panic!("{case} still waits");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            let mut printed = String::new();
+            // A game whose debugger is gone may be ended before its last word.
+            while let Some(message) = game.read() {
+                printed += message["body"]["output"].as_str().unwrap_or_default();
+            }
+            let beside = game.beside.join().unwrap();
+            assert!(printed.contains("\n60 "), "{case}: {printed}\n{beside}");
+            let told = printed.contains("no debugger came within 10 s");
+            assert_eq!(told, case == "silent", "{printed}\n{beside}");
+            let _ = fs::remove_dir_all(root);
+        })
+    });
+    ends.into_iter().for_each(|end| end.join().unwrap());
 }
 
 /// The debugger is there before the game is read.

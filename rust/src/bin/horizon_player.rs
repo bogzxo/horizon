@@ -1043,7 +1043,9 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
                         Some(rest) => engine.scenes.commands.request_redraw_after(rest),
                         None => {
                             let limit = DEBUGGER_LIMIT.as_secs();
-                            eprintln!("horizon-player: no debugger came within {limit} s, the game starts without waiting");
+                            let why = format!("no debugger came within {limit} s, the game starts without waiting");
+                            eprintln!("horizon-player: {why}");
+                            dap::warn(&why);
                             host.await_debugger(false);
                         }
                     }
@@ -1197,15 +1199,19 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         progress.result.borrow().clone()?;
         #[cfg(feature = "nanite")]
         wait_for_models(&mut engine);
-        for _ in 0..ticks {
-            if engine.exiting() {
-                break;
-            }
+        let mut ran = 0;
+        while ran < ticks && !engine.exiting() {
             // Another scene may have ticks of another length.
             let step = (1.0 / engine.config.physics_hz as f32).next_up();
             engine.config.max_delta = step;
             let scene = engine.scenes.generation;
             engine.tick(step);
+            // It stands still for a debugger, and the tick isn't over.
+            if engine.scenes.is_held() {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                continue;
+            }
+            ran += 1;
             #[cfg(feature = "scripting")]
             if let (Some(repeat), Some(host), Some(world)) = (&mut repeat, &gameplay, engine.scenes.world_mut()) {
                 repeat.note(&mut host.borrow_mut(), world)?;
