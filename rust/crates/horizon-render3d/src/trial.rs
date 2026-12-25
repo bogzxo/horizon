@@ -767,6 +767,8 @@ static ON_DX12: AtomicBool = AtomicBool::new(false);
 static FRAMES: AtomicU32 = AtomicU32::new(0);
 /// Shaders from the disk, by the first line of the one in the program.
 static TEXTS: RwLock<Option<HashMap<String, String>>> = RwLock::new(None);
+/// The text that was [set](set) last.
+static GIVEN: Mutex<String> = Mutex::new(String::new());
 static FILES: Mutex<Files> = Mutex::new(Files { settings: None, shaders: None, seen: String::new(), refused: None });
 
 struct Files {
@@ -781,10 +783,19 @@ struct Files {
 /// Tells which backend draws, before the first shader is made and before [`look`] reads what is tried. A program has only one.
 pub(crate) fn begins_on(backend: wgpu::Backend) {
     if backend == wgpu::Backend::Dx12 && !ON_DX12.swap(true, Relaxed) {
-        for switch in ALL.iter().filter(|switch| switch.get() == switch.usual) {
-            switch.set(switch.on_dx12);
-        }
+        let given = GIVEN.lock().unwrap_or_else(PoisonError::into_inner);
+        let now = ALL.map(Switch::get);
+        ALL.iter().zip(moved_to_dx12(&now, &given)).for_each(|(switch, value)| switch.set(value));
     }
+}
+
+/// What the switches come to on DX12 if they are at `now` and `given` was set before. Meshes ask for the switches before there is a
+/// renderer, so a number that somebody gave may be the usual one of the other backends, and it counts all the same.
+fn moved_to_dx12(now: &[f32], given: &str) -> Vec<f32> {
+    // It was fine when it was set.
+    let wanted = wanted(given, true).unwrap_or_else(|_| now.to_vec());
+    let moved = |((switch, now), wanted): ((&&Switch, &f32), f32)| if *now == switch.usual { wanted } else { *now };
+    ALL.iter().zip(now).zip(wanted).map(moved).collect()
 }
 
 /// Sets the switches in `text`, such as `tile_away=0, share=0`, and all others to what is usual. Lines are fine too, and
@@ -792,6 +803,7 @@ pub(crate) fn begins_on(backend: wgpu::Backend) {
 pub fn set(text: &str) -> Result<(), String> {
     let wanted = wanted(text, ON_DX12.load(Relaxed))?;
     ALL.iter().zip(wanted).for_each(|(switch, value)| switch.set(value));
+    text.clone_into(&mut GIVEN.lock().unwrap_or_else(PoisonError::into_inner));
     Ok(())
 }
 
@@ -1079,6 +1091,20 @@ mod tests {
                 assert_eq!(given, [value; 2], "{name}");
             }
         }
+    }
+
+    /// Programs that load a scene took `filter_places=0` on DX12 for a switch that nobody had touched, and set it to 1.
+    #[test]
+    fn what_is_given_before_the_backend_is_known_counts_on_it() {
+        let at = |name: &str| ALL.iter().position(|switch| switch.name == name).unwrap();
+        let begun = |given: &str| moved_to_dx12(&wanted(given, false).unwrap(), given);
+        assert_eq!(begun(""), wanted("", true).unwrap());
+        let some = begun("filter_places=0, uniform_views=1, share=0");
+        assert_eq!(["filter_places", "uniform_views", "share", "bits_apart"].map(|name| some[at(name)]), [0.0, 1.0, 0.0, 2.0]);
+        // One that a program sets by itself in between stays too.
+        let mut now = wanted("", false).unwrap();
+        now[at("bits_apart")] = 1.0;
+        assert_eq!(moved_to_dx12(&now, "")[at("bits_apart")], 1.0);
     }
 
     #[test]
