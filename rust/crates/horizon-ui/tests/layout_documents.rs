@@ -5,11 +5,12 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use horizon_core::Rect;
+use horizon_core::{Rect, Vec2};
 use horizon_input::InputState;
+use horizon_ui::compositor::UiFit;
 use horizon_ui::controls::{Label, ProgressBar};
 use horizon_ui::layout_script::{
-    LayoutDocument, LayoutScope, LayoutTree, LayoutView, Reading, UiLayout, is_layout_document, read,
+    Design, LayoutDocument, LayoutScope, LayoutTree, LayoutView, Reading, UiLayout, is_layout_document, read,
 };
 use horizon_ui::{Ui, WidgetId};
 
@@ -209,4 +210,26 @@ fn the_example_of_the_specification_works() {
         assert_eq!(texts(&tree), [says]);
         assert_eq!(tree.root.children[0].property("bold"), bold.as_ref());
     }
+}
+
+#[test]
+fn a_layout_says_for_which_screen_it_is_made() {
+    let design = |entries: &str| {
+        let source = format!("layout\n@design {{ {entries} }}\nstack page {{ }}");
+        LayoutDocument::parse(&source)?.preview(&|_| Err(String::new())).map(|tree| tree.design)
+    };
+    let size = Vec2::new(1600.0, 900.0);
+    assert_eq!(design("size: (1600, 900)"), Ok(Some(Design { size, fit: UiFit::Contain })));
+    assert_eq!(design("size: 1600x900, fit: stretch"), Ok(Some(Design { size, fit: UiFit::Stretch })));
+    assert_eq!(document("layout\nstack page { }").preview(&|_| Err(String::new())).unwrap().design, None);
+    for wrong in ["", "fit: stretch", "size: (0, 900)", "size: (1600, 900), fit: wide"] {
+        assert!(design(wrong).is_err(), "{wrong}");
+    }
+
+    let screen = Rect::new(0.0, 0.0, 3200.0, 900.0);
+    let (scale, room) = Design { size, fit: UiFit::Contain }.on(screen);
+    assert_eq!((scale, room), (1.0, Rect::new(800.0, 0.0, 1600.0, 900.0)));
+    assert_eq!(Design { size, fit: UiFit::Stretch }.on(screen), (1.0, screen));
+    let half = Rect::new(0.0, 0.0, 800.0, 450.0);
+    assert_eq!(Design { size, fit: UiFit::Contain }.on(half), (0.5, Rect::new(0.0, 0.0, 1600.0, 900.0)));
 }

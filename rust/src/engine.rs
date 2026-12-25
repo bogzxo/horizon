@@ -201,11 +201,21 @@ impl Frame {
     /// Draws a UI tree into the screen-space overlay, and its panes of glass into
     /// the presentation to be blurred behind it.
     pub fn draw_ui(&mut self, ui: &mut crate::ui::Ui) {
+        self.draw_ui_made_for(ui, None);
+    }
+    /// The same for a tree that [`SceneContext::update_ui_made_for`] has laid out for a screen of its own.
+    pub fn draw_ui_made_for(&mut self, ui: &mut crate::ui::Ui, design: Option<crate::ui::layout_script::Design>) {
         // The widget paint path records panes even for a retained tree. A culled
         // or fully transparent widget must not resurrect its pane via a second walk.
-        ui.set_scales(self.scale_factor, self.scale_factor);
+        let scale = design.map_or(1.0, |design| design.on(self.viewport).0);
+        let density = self.scale_factor * scale;
+        ui.set_scales(density, self.scale_factor);
         self.ui_canvas.set_pixel_scale(self.scale_factor);
-        ui.draw(&mut self.ui_canvas, self.scale_factor);
+        if design.is_some() {
+            self.ui_canvas.transformed(Affine2::from_scale(Vec2::splat(scale)), |canvas| ui.draw(canvas, density));
+        } else {
+            ui.draw(&mut self.ui_canvas, density);
+        }
         if let Some(after) = ui.redraw_after_seconds() {
             self.wake_after = Some(self.wake_after.map_or(after, |a| a.min(after)));
         }
@@ -975,9 +985,20 @@ impl SceneContext<'_> {
     }
     /// Updates a retained UI tree and forwards host-facing outputs to scene commands.
     pub fn update_ui(&mut self, ui: &mut crate::ui::Ui, dt: f32) {
-        crate::ui::localization::with_game(game_locale(self.resources), || {
-            ui.set_scales(self.scale_factor, self.scale_factor);
-            ui.update(self.input, self.viewport, dt);
+        self.update_ui_made_for(ui, None, dt);
+    }
+    /// The same for a tree that is made for a screen of its own and shown on this one as big as it fits. Draw it with
+    /// [`Frame::draw_ui_made_for`].
+    pub fn update_ui_made_for(&mut self, ui: &mut crate::ui::Ui, design: Option<crate::ui::layout_script::Design>, dt: f32) {
+        let scale = crate::ui::localization::with_game(game_locale(self.resources), || {
+            let (scale, room) = design.map_or((1.0, self.viewport), |design| design.on(self.viewport));
+            ui.set_scales(self.scale_factor * scale, self.scale_factor);
+            if design.is_some() {
+                ui.update(&self.input.shown_at(scale), room, dt);
+            } else {
+                ui.update(self.input, room, dt);
+            }
+            scale
         });
         self.commands.ui_smooth |= ui.take_smooth_requested();
         if ui.needs_redraw() {
@@ -995,6 +1016,7 @@ impl SceneContext<'_> {
         self.commands
             .set_ui_ime(ui.ime_enabled(), ui.soft_keyboard_requested());
         if let Some(area) = ui.ime_area() {
+            let area = Rect::from_corners(area.min() * scale, area.max() * scale);
             self.commands.set_ime_cursor_area(area, area);
         }
     }
