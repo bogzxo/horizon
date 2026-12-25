@@ -540,16 +540,22 @@ impl Render3D {
 
 /// Adds up what the views say.
 fn read_counters<'a>(stats: &mut Stats3D, views: impl Iterator<Item = &'a [u32; COUNTER_WORDS as usize]>) {
+    (stats.instances_seen, stats.instances_put_off) = (0, 0);
     stats.clusters_tested = 0;
     stats.clusters_hardware = 0;
     stats.clusters_software = 0;
+    stats.clusters_first = 0;
     stats.triangles = 0;
     stats.overflow = 0;
     for counters in views {
         let at = |slot: u32| counters[slot as usize];
+        // The first level of the first pass has a node for each instance that it lets through.
+        stats.instances_seen += at(C_NODES_P1);
+        stats.instances_put_off += at(C_OCCLUDED_INSTANCES);
         stats.clusters_tested += at(C_CLUSTERS) + at(C_CLUSTERS + 1);
         stats.clusters_hardware += at(C_RASTER + BIN_OPAQUE) + at(C_RASTER + BIN_MASKED);
         stats.clusters_software += at(C_RASTER + BIN_SOFTWARE);
+        stats.clusters_first += (BIN_OPAQUE..=BIN_SOFTWARE).map(|bin| at(C_RASTER_P1 + bin)).sum::<u32>();
         stats.triangles += at(C_TRIANGLES);
         stats.overflow |= at(C_OVERFLOW);
     }
@@ -2071,6 +2077,8 @@ mod tests {
             assert_eq!((stats.instances, stats.overflow, stats.pages_missing), (2, 0, 0));
             assert!(stats.pages_resident > 0 && stats.triangles > 0);
             assert!(stats.clusters_hardware + stats.clusters_software > 0);
+            assert_eq!(stats.instances_seen + stats.instances_put_off, 2);
+            assert!((1..=stats.clusters_hardware + stats.clusters_software).contains(&stats.clusters_first));
             assert_eq!(stats.gpu_ms.len(), if rig.render.gpu.caps.timestamps { FRAME.len() } else { 0 });
 
             let tickets = [[160, 100], [0, 0], [320, 0]].map(|pixel| rig.render.pick(0, pixel));

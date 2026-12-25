@@ -681,6 +681,11 @@ impl Stage {
         self.stats().gpu_ms.iter().chain(&self.stats().gpu_parts)
     }
 
+    /// What culling counted some frames ago, with a name for each.
+    pub fn culled(&self) -> [(&'static str, u32); 7] {
+        self.stats().culled()
+    }
+
     /// How much work the light of a pixel was, a line for each thing that is counted. Empty without `light_counts`.
     pub fn light_counts(&self) -> String {
         let line = |count: &LightCount| format!("  {}: {:.2} in the mean, 95 % up to {}, {} at most\n", count.name, count.mean, count.nearly_all, count.most);
