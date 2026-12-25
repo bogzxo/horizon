@@ -46,8 +46,8 @@ const TOUCH: f32 = 5.0e-4;
 const LOOK: f32 = 0.06;
 /// How far above the floor a falling character lands.
 const LANDING: f32 = 0.005;
-/// Kilograms, for the exchange of momentum with what it runs into.
-const MASS: f32 = 80.0;
+/// Kilograms, for the exchange of momentum with what it runs into and for a raft that it stands on.
+pub const MASS: f32 = 80.0;
 /// Radians a second. The camera's spring is within 2 % after 0.15 s.
 const SPRING: f32 = 40.0;
 
@@ -85,6 +85,11 @@ impl Character {
     /// Its feet as seen from the place of its entity, which may stand in the middle of the figure or anywhere else.
     pub fn feet_from(&self, rotation: Quat) -> Vec3 {
         self.hull.map_or(Vec3::ZERO, |[_, height, x, y, z]| rotation * Vec3::new(x, y, z) - Vec3::Y * height * 0.5)
+    }
+
+    /// The collider it stands on, and where.
+    pub fn stands_on(&self) -> Option<(ColliderHandle, Vec3)> {
+        self.floor.map(|floor| (floor.collider, floor.point))
     }
 
     /// Its figure is limp and lies on ground at this height.

@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use glam::{Vec2, Vec3};
 
+pub mod convex;
 pub mod generate;
 pub mod import;
 pub mod primitives;

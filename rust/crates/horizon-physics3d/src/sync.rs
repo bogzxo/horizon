@@ -340,6 +340,7 @@ impl State {
         self.unfinished.remove(&id);
         self.uneven.remove(&id);
         self.unheld.remove(&id);
+        self.afloat.remove(&id);
         if let Some(held) = record.joint.take() {
             self.let_go(held);
         }
@@ -528,7 +529,7 @@ impl State {
         let (source, handle) = (asked.source(), old.and_then(|old| old.handle));
         let shape =
             if on { self.shape(&source, record.place.scale, record.kind, record.carried, shapes) } else { None };
-        let mut next = ColliderRecord { source, handle: None, built: None, weight: 0.0, friction: USUAL_FRICTION };
+        let mut next = ColliderRecord { source, handle: None, built: None, weight: 0.0, friction: USUAL_FRICTION, volume: 0.0, reach: 0.0 };
         if let Some((shape, built)) = shape {
             next.built = built;
             if let Some(handle) = handle {
@@ -537,9 +538,12 @@ impl State {
             let own = if let Source::Collider(collider) = &next.source { collider.made_of } else { MadeOf::Auto };
             let kind = kind_of(world, kinds, id, own);
             next.friction = kind.map_or(USUAL_FRICTION, |kind| kind.facts().friction);
+            if record.kind != Kind::Static {
+                (next.volume, next.reach) = (volume(&shape), reach(&shape));
+            }
             if record.kind == Kind::Dynamic {
                 // What nobody says the kind of is as light as wood, so that it floats and can be pushed.
-                next.weight = kind.unwrap_or(MadeOf::Wood).facts().density * volume(&shape);
+                next.weight = kind.unwrap_or(MadeOf::Wood).facts().density * next.volume;
             }
             let friction = record.friction_of(&next);
             next.handle = Some(self.put_collider(record, &next.source, handle, shape, friction));
@@ -666,6 +670,12 @@ impl State {
 fn volume(shape: &SharedShape) -> f32 {
     let volume = shape.mass_properties(1.0).mass();
     if volume.is_finite() && volume > 0.0 { volume } else { shape.compute_local_aabb().volume() * 0.5 }
+}
+
+/// Metres from the middle of a shape to the farthest corner of the box around it.
+fn reach(shape: &SharedShape) -> f32 {
+    let around = shape.compute_local_aabb();
+    around.mins.abs().max(around.maxs.abs()).length()
 }
 
 fn set(ids: &mut BTreeSet<EntityId>, id: EntityId, is_in: bool) {

@@ -53,7 +53,7 @@ use super::{
 #[cfg(feature = "nanite")]
 use crate::components3d::{AnimationEnds3D, Animator3D, Ragdoll3D, RagdollChanges3D};
 #[cfg(feature = "nanite")]
-use crate::physics3d::{CharacterState3D, Contact3D, ContactPhase3D, Physics3D};
+use crate::physics3d::{CharacterState3D, Contact3D, ContactPhase3D, Physics3D, WaterTouch3D};
 use crate::{
     assets2d::{
         ComponentNames, PrefabOverrides, PropertyKind, RawFields, Registry, SceneAssets, SpawnReport, project_layers,
@@ -759,6 +759,7 @@ struct Space {
     capture_mouse: Option<bool>,
     cut: bool,
     contacts: Vec<Contact3D>,
+    touches: Vec<WaterTouch3D>,
 }
 
 /// Which words of the engine the scripts name, so that what nobody asks for costs nothing. A whole state keeps it, because
@@ -1837,7 +1838,11 @@ impl GameplayHost {
                 hits.and_then(|()| self.tell_said(world, 0, 0))
             }
             #[cfg(feature = "nanite")]
-            2 => self.deliver_contacts(world),
+            2 => {
+                let contacts = self.deliver_contacts(world);
+                let contacts = self.or_later(contacts, || Todo::Water(0, 0));
+                contacts.and_then(|()| self.tell_water(world, 0, 0))
+            }
             3 => self.deliver_figures(world),
             4 => self.deliver_tasks(world),
             5 => self.resume_ready(world),
@@ -3840,7 +3845,12 @@ impl GameplayHost {
             return Ok(());
         }
         self.space.contacts.clear();
-        self.space.contacts.extend_from_slice(self.space.hands.borrow().physics().contacts());
+        self.space.touches.clear();
+        {
+            let hands = self.space.hands.borrow();
+            self.space.contacts.extend_from_slice(hands.physics().contacts());
+            self.space.touches.extend_from_slice(hands.physics().water_touches());
+        }
         self.tell_contacts(world, 0, 0)
     }
 
@@ -3877,27 +3887,67 @@ impl GameplayHost {
         other: EntityId,
         side: f32,
     ) -> Result<(), Halt> {
+        let fields = |host: &Self| [
+            ("made_of", host.space.hands.borrow().made_of(world, other, contact.point)),
+            ("began", Value::Bool(contact.phase == ContactPhase3D::Began)),
+            ("sensor", Value::Bool(contact.sensor)),
+            ("point", view3d::vec3(contact.point)),
+            ("normal", view3d::vec3(contact.normal * -side)),
+        ];
+        self.tell_touch(index, ("on_contact", "Contact3D"), other, fields)
+    }
+
+    /// Tells the behaviours of whatever came into the water in the last physics step or left it, in their `on_water`. It goes on
+    /// with the touch `at`, and there with the instance `from`.
+    #[cfg(feature = "nanite")]
+    fn tell_water(&mut self, world: &World, at: usize, mut from: usize) -> Result<(), Halt> {
+        for at in at..self.space.touches.len() {
+            let touch = self.space.touches[at];
+            for index in std::mem::take(&mut from)..self.state.instances.len() {
+                let instance = &self.state.instances[index];
+                if instance.entity != touch.entity || instance.kind != Kind::Behaviour || !self.is_on(world, touch.entity) {
+                    continue;
+                }
+                let fields = |_: &Self| [
+                    ("began", Value::Bool(touch.began)),
+                    ("point", view3d::vec3(touch.point)),
+                    ("speed", Value::F32(touch.speed)),
+                ];
+                let told = self.tell_touch(index, ("on_water", "WaterTouch3D"), touch.water, fields);
+                self.or_later(told, || Todo::Water(at, index + 1))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Calls a function of the instance `index`, if it has it, with an object of this kind that says what it touches.
+    #[cfg(feature = "nanite")]
+    fn tell_touch<const N: usize>(
+        &mut self,
+        index: usize,
+        (function, kind): (&'static str, &'static str),
+        other: EntityId,
+        fields: impl FnOnce(&Self) -> [(&'static str, Value); N],
+    ) -> Result<(), Halt> {
         let instance = &self.state.instances[index];
         let owner = (instance.id, instance.entity);
         let Value::Object(object) = instance.object else { return Ok(()) };
-        let callable = self.vm.heap().object(object).ok().and_then(|f| f.get("on_contact").cloned());
+        let callable = self.vm.heap().object(object).ok().and_then(|f| f.get(function).cloned());
         let Some(Value::Closure(closure)) = callable else { return Ok(()) };
         let entity = self.state.views.get(&other).map_or(Value::Null, |view| Value::Object(view.handle));
-        let made_of = self.space.hands.borrow().made_of(world, other, contact.point);
+        let fields = fields(self);
         let event = (|| {
             let heap = self.vm.heap_mut();
             let event = heap.alloc_object()?;
-            heap.set_field(event, "made_of", made_of)?;
             heap.set_field(event, "entity", entity)?;
-            heap.set_field(event, "began", Value::Bool(contact.phase == ContactPhase3D::Began))?;
-            heap.set_field(event, "sensor", Value::Bool(contact.sensor))?;
-            heap.set_field(event, "point", view3d::vec3(contact.point))?;
-            heap.set_field(event, "normal", view3d::vec3(contact.normal * -side))?;
-            close(heap, event, "Contact3D")?;
+            for (name, value) in fields {
+                heap.set_field(event, name, value)?;
+            }
+            close(heap, event, kind)?;
             Ok::<_, Trap>(Value::Object(event))
         })();
-        let event = self.trap(event, "on_contact", self.state.instances.get(index))?;
-        self.enter("on_contact", Some(owner), |vm| vm.call_closure(closure, &[event])).map(drop)
+        let event = self.trap(event, function, self.state.instances.get(index))?;
+        self.enter(function, Some(owner), |vm| vm.call_closure(closure, &[event])).map(drop)
     }
 
     /// Tells the behaviours whose animation reached its end in the last step, in their `on_finished`, and those whose figure

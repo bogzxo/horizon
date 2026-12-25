@@ -13,6 +13,7 @@
 use std::collections::BTreeMap;
 
 use glam::Vec3;
+use horizon_nature::Basin;
 use horizon_scene::{EntityId, SnapshotError};
 use rapier3d::dynamics::{
     ImpulseJointSet, IntegrationParameters, IslandManager, MultibodyJointSet, RigidBodySet,
@@ -23,9 +24,10 @@ use bincode::Options;
 use serde::de::DeserializeOwned;
 
 use crate::contacts::{Contacts, Pair};
+use crate::floats::Afloat;
 use crate::shapes::{Built, ShapeKey, ShapeRegistry};
 use crate::solver::{Kind, Record, Sim, State};
-use crate::{Contact3D, ContactPhase3D};
+use crate::{Contact3D, ContactPhase3D, WaterTouch3D};
 
 /// The format's name and version, the number of the world, and a checksum of all the rest.
 const HEADER: usize = 24;
@@ -49,6 +51,9 @@ struct Out<'a> {
     pushes: &'a [Push],
     counts: &'a BTreeMap<Pair, u32>,
     ragdolls: &'a BTreeMap<EntityId, crate::ragdoll::Ragdoll>,
+    afloat: &'a BTreeMap<EntityId, Afloat>,
+    basins: &'a [Basin],
+    touches: &'a [WaterTouch3D],
     changes: Vec<Change>,
     told: u32,
     syncs: u32,
@@ -72,6 +77,9 @@ struct In {
     pushes: Vec<Push>,
     counts: BTreeMap<Pair, u32>,
     ragdolls: BTreeMap<EntityId, crate::ragdoll::Ragdoll>,
+    afloat: BTreeMap<EntityId, Afloat>,
+    basins: Vec<Basin>,
+    touches: Vec<WaterTouch3D>,
     changes: Vec<Change>,
     told: u32,
     syncs: u32,
@@ -111,6 +119,9 @@ pub fn encode(state: &State, gravity: Vec3, out: &mut Vec<u8>) {
         pushes: &state.pushes,
         counts: &state.contacts.counts,
         ragdolls: &state.ragdolls,
+        afloat: &state.afloat,
+        basins: &state.basins,
+        touches: &state.touches,
         changes: state.contacts.changes.iter().map(change).collect(),
         told: state.contacts.told as u32,
         syncs: state.syncs,
@@ -204,6 +215,9 @@ pub fn decode(bytes: &[u8], shapes: &ShapeRegistry) -> Result<(State, Vec3), Sna
         retired: read.retired,
         pushes: read.pushes,
         ragdolls: read.ragdolls,
+        afloat: read.afloat,
+        basins: read.basins,
+        touches: read.touches,
         contacts: Contacts { counts: read.counts, changes: read.changes.into_iter().map(change).collect(), told },
         syncs: read.syncs,
         ..Default::default()

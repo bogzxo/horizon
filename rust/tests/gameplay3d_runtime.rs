@@ -1284,6 +1284,35 @@ fn contacts_name_the_entity_on_the_other_side() {
     assert!(game.number("up") > 0.99, "away from the floor: {}", game.number("up"));
 }
 
+#[test]
+fn what_falls_into_a_lake_is_told_so() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var log: text = "";
+    var speed: float = 0.0;
+    var high: float = 0.0;
+    func on_water(touch: dynamic) {
+        this.log = this.log + (touch.began ? "+" : "-") + (touch.entity == null ? "nothing" : touch.entity.name) + " ";
+        if (touch.began) { this.speed = touch.speed; this.high = touch.point.y; }
+    }
+}"#,
+        "entity Lake { at: (0, 1, 0), Water3D water { size: (20, 4, 20), waves: 0 } }
+        entity Probe { at: (0, 4, 0), Probe probe {}, RigidBody3D body {}, Collider3D hull { size: (1, 0.4, 1), made_of: wood } }",
+    );
+    for _ in 0..240 {
+        game.step();
+    }
+    assert_eq!(game.text("log"), "+Lake ");
+    // It fell 2.8 m.
+    assert!((game.number("speed") - 7.4).abs() < 0.3 && (game.number("high") - 1.0).abs() < 0.001);
+    let lake = game.entity("Lake");
+    game.world.entity_mut(lake).unwrap().enabled = false;
+    for _ in 0..30 {
+        game.step();
+    }
+    assert_eq!(game.text("log"), "+Lake -Lake ");
+}
+
 /// The light is still the number the script wrote when the tween begins, and four numbers from then on.
 #[test]
 fn a_tween_that_a_contact_begins_goes_on_from_what_the_script_set() {

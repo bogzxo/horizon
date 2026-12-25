@@ -238,6 +238,10 @@ impl Ragdoll {
         self.parts.iter().map(|part| part.collider)
     }
 
+    pub fn bodies(&self) -> impl Iterator<Item = (RigidBodyHandle, ColliderHandle)> + '_ {
+        self.parts.iter().map(|part| (part.body, part.collider))
+    }
+
     /// What it lies on. `None` for one that nothing carries: it may still touch a wall, a door that slides past or its own
     /// arm.
     fn ground(&self, sim: &crate::solver::Sim) -> Option<Ground> {
