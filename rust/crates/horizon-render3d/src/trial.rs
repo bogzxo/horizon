@@ -550,6 +550,13 @@ pub(crate) fn shaders() -> u32 {
     SHADERS.load(Relaxed)
 }
 
+/// Reads the settings if no renderer has done so yet. Meshes may be asked for before there is one.
+pub fn begin() {
+    if !STARTED.load(Relaxed) {
+        look();
+    }
+}
+
 /// Reads what is new in the files, at the start and then every few frames. Without the two variables it does nothing.
 pub(crate) fn look() {
     let first = !STARTED.swap(true, Relaxed);

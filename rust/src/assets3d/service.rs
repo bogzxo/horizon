@@ -451,6 +451,7 @@ impl CookService {
 /// The options with what a trial changes in them.
 fn as_tried(options: CookOptions) -> CookOptions {
     use crate::render3d::trial::{CUT_LEAVES, LAST_BRICKS, MIXED_BRICKS, PACKED_MESHES};
+    crate::render3d::trial::begin();
     let mixed_bricks = options.mixed_bricks || MIXED_BRICKS.on();
     let cut_leaves = options.cut_leaves || CUT_LEAVES.on();
     let last_bricks = options.last_bricks || LAST_BRICKS.on();
