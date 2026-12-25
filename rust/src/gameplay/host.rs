@@ -950,7 +950,7 @@ impl Rules {
         let manifest = hidl_compiler::packages::parse_manifest(manifest).ok();
         Self {
             is_3d: project.is_3d,
-            typing: manifest.as_ref().and_then(|m| m.typing).unwrap_or(TypingMode::Loose),
+            typing: manifest.as_ref().and_then(|m| m.typing).unwrap_or_default(),
             namespace: manifest.map(|m| m.namespace),
             target,
             scenes: project.scenes.clone(),
