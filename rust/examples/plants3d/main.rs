@@ -13,13 +13,17 @@
 //!
 //! Settings: `bare` for a report without pictures, `scene=meadow|forest|street|all`, `project=<the Bistro show folder>` for the street,
 //! `size=2560x1440`, `frames=1200`, `wind=0.4` from 0 to 1, `stiff` for plants that no wind can bend, `gi=sky|probes` (without it, probes if the show has boxes of them),
-//! `preset=low|balanced|high` (also as `HORIZON_PRESET`), `parts` for the parts of a tree near by, `vulkan`,
+//! `preset=low|balanced|high|sharp` (also as `HORIZON_PRESET`), `parts` for the parts of a tree near by, `vulkan`,
 //! `software=24` for the pixels up to which the compute raster draws a cluster, and the sizes `grass=`, `flowers=`, `trees=`, `forest_grass=`, `ferns=`. The
 //! folders can also be `PLANTS3D_PLANTS` and `PLANTS3D_PROJECT`.
 //!
 //! A report has plants that sway in a breeze of 0.4, as a game has, and says so in its first line. Reports from before
 //! 25 December 2026 are of stiff plants, which cost less. The other commands compare pictures or look at shapes, so
 //! their plants are stiff unless `wind=` or `sways` is given.
+//!
+//! A report is drawn with the preset `balanced`, as most games are, and says so in its first line. Reports from before the
+//! second build of the tenth without a preset were drawn with `sharp`, which has more room and no budget. The other commands
+//! use `sharp` unless another one is given, since a budget would change the shapes between two pictures.
 //!
 //! The plants are not part of the repository. The plants folder holds, from Poly Haven (CC0), at 1k:
 //! grass_medium_01, celandine_01, dandelion_01, fern_02, shrub_02 and fir_sapling, each as glTF in its own
@@ -119,7 +123,7 @@ mod run {
                 vulkan: false,
                 size: [2560, 1440],
                 probes: None,
-                preset: std::env::var("HORIZON_PRESET").ok(),
+                preset: String::new(),
                 parts: false,
                 software: None,
                 wind: 0.0,
@@ -128,6 +132,7 @@ mod run {
             sizes: Sizes::default(),
         };
         let (mut wind, mut sways) = (None, None);
+        let mut preset = std::env::var("HORIZON_PRESET").ok();
         for arg in args {
             match arg.split_once('=') {
                 None if arg == "vulkan" => settings.options.vulkan = true,
@@ -136,7 +141,7 @@ mod run {
                 None if arg == "bare" => settings.bare = true,
                 None if arg == "parts" => settings.options.parts = true,
                 Some(("trials", file)) => settings.trials = Some(file.into()),
-                Some(("preset", name)) => settings.options.preset = Some(name.into()),
+                Some(("preset", name)) => preset = Some(name.into()),
                 Some(("software", pixels)) => settings.options.software = Some(pixels.parse()?),
                 Some(("plants", path)) => settings.plants = Some(path.into()),
                 Some(("project", path)) => settings.project = Some(path.into()),
@@ -163,6 +168,8 @@ mod run {
         }
         let sways = sways.unwrap_or(wind.is_some() || settings.command == Command::Report);
         settings.options.sways = sways;
+        let usual = if settings.command == Command::Report { "balanced" } else { "sharp" };
+        settings.options.preset = preset.unwrap_or_else(|| usual.into());
         settings.options.wind = wind.unwrap_or(if sways { BREEZE } else { 0.0 });
         Ok(settings)
     }
