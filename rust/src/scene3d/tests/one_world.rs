@@ -47,6 +47,7 @@ fn run(world: &mut World, ticks: u32) {
 fn a_storm_over_a_pond_goes_the_same_way_every_time() {
     let codecs = standard_snapshot_codecs(None).unwrap();
     let mut stage = storm();
+    let calm = stage.world.snapshot(&codecs).unwrap();
     run(&mut stage.world, 60);
     let start = stage.world.snapshot(&codecs).unwrap();
     run(&mut stage.world, 300);
@@ -58,8 +59,9 @@ fn a_storm_over_a_pond_goes_the_same_way_every_time() {
     run(&mut stage.world, 300);
     assert!(stage.world.snapshot(&codecs).unwrap() == end, "after going back it went another way");
 
-    // Another run, with two views of it from places that move. What they see must not reach the game.
-    let mut stage = storm();
+    // From the beginning, with two views of it from places that move. What they see must not reach the game. It is the same
+    // world, because each one has a number of its own that its snapshots name.
+    stage.world.restore(&calm, &codecs).unwrap();
     let look = |stage: &mut Stage, tick: u32| {
         let camera = |position: Vec3| ViewRequest3D { camera: Some(Camera { position, ..Default::default() }), ..Default::default() };
         let views = [camera(Vec3::new(tick as f32 * 0.3, 3.0, 30.0)), camera(Vec3::new(-20.0, 2.0, tick as f32 * -0.2))];

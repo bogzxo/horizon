@@ -132,7 +132,8 @@ mod tests {
         };
         let (floor, walker) = (put(Vec3::NEG_Y * 0.5), put(Vec3::Y * 0.02));
         world.add(floor, Collider3D { size: Vec3::new(40.0, 1.0, 40.0), ..Default::default() });
-        world.add(walker, CharacterBody3D::default());
+        // Nobody steers it, so it has to fall by itself.
+        world.add(walker, CharacterBody3D { velocity: Vec3::NEG_Y, ..Default::default() });
         world.add(walker, Collider3D { offset: Vec3::Y * 0.5, ..Default::default() });
         for _ in 0..30 {
             world.fixed_update(DT);

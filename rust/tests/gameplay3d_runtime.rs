@@ -519,7 +519,7 @@ fn the_script_that_calls_everything_runs_to_its_end() {
 /// The engine's own component types for 3D, under the names documents use.
 fn registered() -> Vec<String> {
     let components = Registry::standard().components().into_iter();
-    components.map(|c| c.short_name).filter(|name| name.ends_with("3D")).collect()
+    components.map(|c| c.short_name).filter(|name| name.ends_with("3D") || name == "Weather").collect()
 }
 
 /// `hidl check` says that a component of a 2D game has no such member when the table has none. So the table has
@@ -1030,10 +1030,12 @@ fn a_storm_comes_and_goes_and_is_the_same_each_time() {
         let mut game = Game::new(&script, scene);
         game.host.record_history(600);
         let mut states = Vec::new();
+        let mut seen = Vec::new();
         let mut parts = Vec::new();
         for tick in 1..=400 {
             game.step();
             states.push(game.state());
+            seen.push(told(&game));
             // Each part is where it goes to after half of its second.
             if tick % 60 == 50 && tick < 360 {
                 assert!(!is_over(&game));
@@ -1041,10 +1043,10 @@ fn a_storm_comes_and_goes_and_is_the_same_each_time() {
             }
         }
         assert!(is_over(&game));
-        (game, states, parts)
+        (game, states, seen, parts)
     };
     let whole = scene("", of_a_second);
-    let (mut game, states, parts) = run(&whole);
+    let (mut game, states, seen, parts) = run(&whole);
     let expected = [
         [0.12, 0.0, 0.15, 21.0],
         [0.595, 0.0, 0.8, 19.0],
@@ -1057,8 +1059,9 @@ fn a_storm_comes_and_goes_and_is_the_same_each_time() {
         assert!(is.iter().zip(should).all(|(is, should)| (is - should).abs() < 1.0e-4), "part {part} is {is:?} and not {should:?}");
     }
     assert_eq!(parts.len(), expected.len());
-    let (_, again, _) = run(&whole);
-    let other = states.iter().zip(&again).position(|(one, other)| one != other);
+    // Each world has a number of its own that its state names, so two of them are compared by what everybody sees.
+    let (_, _, again, _) = run(&whole);
+    let other = seen.iter().zip(&again).position(|(one, other)| one != other);
     assert_eq!(other, None, "the second storm went another way");
     // Into the heaviest rain and on from there.
     game.host.rewind_to_tick(&mut game.world, 200).unwrap();
