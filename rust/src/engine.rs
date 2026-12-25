@@ -1269,6 +1269,9 @@ pub struct GameEngine {
     /// Seconds between two pictures of the display, while it holds the game back and pictures shall follow it.
     pub(crate) refresh: Option<f64>,
     even: crate::even::EvenPicture,
+    /// How far whoever listens is under water, and what the mixer was told of it.
+    #[cfg(all(feature = "nanite", feature = "audio"))]
+    under_water: [f32; 2],
     /// Seconds that the last picture shows the world later than the game is, and the steps of the physics before it.
     pub(crate) last_later: f64,
     pub(crate) last_steps: usize,
@@ -1360,6 +1363,8 @@ impl GameEngine {
             physics,
             refresh: None,
             even: Default::default(),
+            #[cfg(all(feature = "nanite", feature = "audio"))]
+            under_water: Default::default(),
             last_later: 0.,
             last_steps: 0,
             capture: Schedule::new(CaptureOptions::default()),
@@ -2301,6 +2306,10 @@ impl GameEngine {
         let lap = Lap::start(&self.loops);
         #[cfg(feature = "nanite")]
         let in_3d = self.layer_in_3d();
+        #[cfg(all(feature = "nanite", feature = "audio"))]
+        {
+            self.under_water[0] = 0.0;
+        }
         // Loading and update callbacks can switch the language after the tick
         // began. Even a paused scene below an overlay may still be drawn.
         crate::ui::localization::with_game(game_locale(&self.resources), || {
@@ -2325,6 +2334,14 @@ impl GameEngine {
                 }
             }
         });
+        // Also when the scene with the water is gone, or the menu after it would stay dull.
+        #[cfg(all(feature = "nanite", feature = "audio"))]
+        if let ([now, told], Some(mixer)) = (self.under_water, self.resources.get::<std::sync::Arc<horizon_audio::AudioMixer>>())
+            && now != told
+        {
+            mixer.set_under_water(now);
+            self.under_water[1] = now;
+        }
         #[cfg(feature = "nanite")]
         if waits {
             // A scene that still lacks something is drawn already, and nobody should see it so. A fade covers it itself.
@@ -2484,6 +2501,7 @@ impl GameEngine {
         ) {
             layer.sounds3d.update(&mut layer.world, layer.scene3d.sounds(), ears, mixer, self.runtime);
             layer.weather_sound.update(&layer.world, ears, mixer, self.runtime);
+            self.under_water[0] = crate::sound3d::sunk(layer.world.resources.get(), ears.1.translation.into());
         }
         // The collision shapes of a large level take seconds, which the window would stand still for.
         let asked = self.resources.get::<crate::scene3d::StartWithRenderer3D>().map(|start| start.shapes);

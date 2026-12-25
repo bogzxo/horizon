@@ -139,6 +139,7 @@ struct Notes {
     volumes: [Volume; 4],
     effects: Wanted,
     metres: Option<f32>,
+    under_water: Option<f32>,
     /// A room for the voices with an echo, and the rate it is made for.
     reverb: Option<Reverb>,
     reverb_rate: u32,
@@ -174,6 +175,7 @@ impl AudioMixer {
                 volumes: [volume(), volume(), volume(), volume()],
                 effects: Wanted::default(),
                 metres: None,
+                under_water: None,
                 reverb: None,
                 reverb_rate: 0,
                 spent: Vec::with_capacity(SPENT),
@@ -352,6 +354,12 @@ impl AudioMixer {
     /// How far the walls around the listener are away on average, in metres. Voices with an echo ring longer in a larger room.
     pub fn set_room(&self, metres: f32) {
         self.notes().metres = Some(metres);
+    }
+
+    /// How far the head of whoever listens is under water, from 0 to 1. Everything but the interface is dull then, on top of what
+    /// [`set_bus_filter`](Self::set_bus_filter) does.
+    pub fn set_under_water(&self, share: f32) {
+        self.notes().under_water = Some(share);
     }
 
     pub fn set_pitch(&self, handle: SoundHandle, pitch: f32) {
@@ -662,7 +670,7 @@ impl AudioMixer {
             }
         };
         let Some(mut notes) = (0..LOOKS).find_map(|_| look()) else { return false };
-        let Notes { slots, volumes, effects, metres, reverb, spent, .. } = &mut *notes;
+        let Notes { slots, volumes, effects, metres, under_water, reverb, spent, .. } = &mut *notes;
         let rate = voices.rate();
 
         for (at, slot) in slots.iter_mut().enumerate() {
@@ -709,6 +717,9 @@ impl AudioMixer {
         voices.effects.take(effects, |ring| spent.push(Spent::Ring(ring)));
         if let Some(metres) = metres.take() {
             voices.room.set_metres(metres);
+        }
+        if let Some(share) = under_water.take() {
+            voices.set_under_water(share);
         }
         if let Some(old) = reverb.take().and_then(|made| voices.room.take_reverb(made)) {
             spent.push(Spent::Reverb(old));

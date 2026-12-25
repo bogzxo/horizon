@@ -400,6 +400,8 @@ pub(crate) struct Voices {
     ramps: [Option<Ramp>; 4],
     pub effects: Effects,
     pub room: Room,
+    /// The water over the music and the effects, which are the first two buses. The interface has none.
+    water: [Space; 2],
     /// Whether a voice sends something to the room, or something still comes back from it.
     room_rings: bool,
     /// One voice alone, while its space changes it.
@@ -417,6 +419,7 @@ impl Voices {
             ramps: [None; 4],
             effects: Effects::with_room_for(USUAL_FRAMES * 2),
             room,
+            water: Default::default(),
             room_rings: false,
             alone: Vec::with_capacity(USUAL_FRAMES * 2),
         }
@@ -470,12 +473,17 @@ impl Voices {
         }
     }
 
+    /// How far whoever listens is under water, from 0 to 1.
+    pub fn set_under_water(&mut self, share: f32) {
+        self.water.iter_mut().for_each(|water| water.set(VoiceSpace { muffled: share, echo: 0.0 }));
+    }
+
     /// Mixes the next frames into `output`, which is silent. Whether there was anything to hear.
     pub fn mix(&mut self, switches: &Switches, output: &mut [f32]) -> bool {
         self.advance_ramps(output.len() / 2);
         let metering = switches.metering.load(Ordering::Relaxed);
         let plays = self.voices.iter().any(Voice::plays);
-        let effects_on = metering || self.effects.any_active();
+        let effects_on = metering || self.effects.any_active() || self.water.iter().any(|water| !water.is_plain());
         let in_room = self.room_rings;
         // An echo goes on ringing after the last sound has gone.
         let ringing = in_room || self.effects.any_echo();
@@ -507,6 +515,9 @@ impl Voices {
         if effects_on {
             for (bus, block) in buses.iter_mut().enumerate() {
                 self.effects.buses[bus].process(block, self.rate);
+                if let Some(water) = self.water.get_mut(bus).filter(|water| !water.is_plain()) {
+                    water.go(block, &mut [], self.rate);
+                }
                 if metering {
                     peaks[bus] = peak_of(block);
                 }
