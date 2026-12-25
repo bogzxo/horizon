@@ -1081,7 +1081,7 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         let history = options.history.unwrap_or(if is_kept { own.history } else { Duration::ZERO });
         if !history.is_zero() {
             host.record_time(history);
-            host.limit_history(options.history_memory.unwrap_or((own.history_memory as usize) << 20));
+            host.limit_history(options.history_memory.unwrap_or((own.history_memory as usize).saturating_mul(1 << 20)));
         }
         if options.is_looked_into() {
             host.allow_states(options.states.unwrap_or(own.states));
