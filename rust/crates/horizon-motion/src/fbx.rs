@@ -118,7 +118,7 @@ pub fn read(bytes: &[u8]) -> Result<Motion, String> {
         clips.push(Clip { name: name.into(), seconds: seconds_of(&tracks), tracks });
     }
     let has_mesh = !scene.meshes.is_empty();
-    Ok(Motion { rig: Rig { joints, bones: vec![], clips }, stance, has_mesh, warnings })
+    Ok(Motion { rig: Rig { joints, bones: vec![], clips, beside: Default::default() }, stance, has_mesh, warnings })
 }
 
 /// Keys whose times rise, without those that are not finite.

@@ -449,6 +449,14 @@ pub(super) fn made(mut from: Dressed, of: Option<MadeOf>) -> Dressed {
     from
 }
 
+/// A surface that so much of no rain has reached yet, as it was inside something a moment ago.
+pub(super) fn dry_until(mut from: Dressed, dry: f32) -> Dressed {
+    if dry > 0.0 {
+        from.material = from.material.keeping_dry(dry);
+    }
+    from
+}
+
 /// Whether the holes of a slot are where its model has them, so that triangles which end at those can do without a picture. A scene
 /// has the alpha of a colour as one of 256 steps, so what is taken over from a model can be half a step off.
 pub(super) fn keeps_holes(from: Option<&Material3D>, model: Option<&ImportedMaterial>) -> bool {

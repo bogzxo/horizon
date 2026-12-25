@@ -44,6 +44,9 @@ const FASTEST: f32 = 40.0;
 const AHEAD: f32 = 1.5;
 /// A figure is soft and gives way itself, so only this much of its blow lands at once.
 const SOFT: f32 = 0.35;
+/// Metres a second that legs take when it lands, a fall from about 1.3 m, and the part of that which still gets through.
+const LEGS: f32 = 5.0;
+const FEET: f32 = 0.1;
 /// Metres below its thing. What has fallen that far never lands.
 const LOST: f32 = 500.0;
 /// Kilograms. rapier has no use for a splinter of a few grams between two heavy stones.
@@ -755,7 +758,10 @@ impl State {
                 if !nearer || !(approach >= SLOWEST) || !way.is_normalized() {
                     continue;
                 }
-                let impulse = SOFT * approach / (1.0 / MASS + gives(target, at, way));
+                // Legs take a jump, and what is left of a deep fall lands hard. Nothing of that helps whoever runs into something.
+                let falls = (-way.y).clamp(0.0, 1.0);
+                let hard = (approach - LEGS * falls).max(0.0) + FEET * approach.min(LEGS * falls);
+                let impulse = SOFT * hard / (1.0 / MASS + gives(target, at, way));
                 if impulse <= weakest {
                     continue;
                 }

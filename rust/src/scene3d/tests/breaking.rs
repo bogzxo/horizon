@@ -277,6 +277,29 @@ fn pieces_soak_up_the_rain_as_the_wall_did() {
     }
 }
 
+/// The inside of a wall is dry when it breaks, and the rain needs some seconds for it.
+#[test]
+fn a_fresh_crack_is_dry_for_a_while() {
+    let (mut stage, wall, _) = yard(MadeOf::Brick);
+    let sky = place(&mut stage.world, Vec3::ZERO);
+    stage.world.add(sky, Weather { rain: 1.0, ..Default::default() });
+    tick(&mut stage.world);
+    stage.frame();
+    let dry = |frame: &WorldFrame3D| {
+        let first = shown(frame, wall)[0].material_base as usize;
+        [0, 1].map(|slot| frame.materials[frame.instance_materials[first + slot] as usize].flags >> MATERIAL_DRY_SHIFT & 63)
+    };
+    stage.world.resources.get_mut::<Physics3D>().unwrap().shatter(wall, None, None);
+    tick(&mut stage.world);
+    assert_eq!(dry(&stage.frame()), [0, 63]);
+    for seconds in [3.5, 7.0] {
+        stage.extractor.set_time(seconds);
+        tick(&mut stage.world);
+        stage.frame();
+    }
+    assert_eq!(dry(&stage.frame()), [0, 0]);
+}
+
 /// Rain binds the dust, and what breaks under water raises none.
 #[test]
 fn there_is_less_dust_in_the_rain_and_none_in_the_water() {

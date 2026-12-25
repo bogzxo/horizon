@@ -336,6 +336,8 @@ pub const MATERIAL_TWO_SIDED: u32 = 4;
 pub const MATERIAL_VERTEX_MASK: u32 = 8;
 /// The grid of a prototype block moves and turns with it.
 pub const MATERIAL_OWN_GRID: u32 = 16;
+/// From this bit on, in 6 bits, how dry a fresh crack still is, see [`GpuMaterial::keeping_dry`].
+pub const MATERIAL_DRY_SHIFT: u32 = 18;
 /// From this bit on, how much water a material soaks up, see [`GpuMaterial::soaking`].
 pub const MATERIAL_SOAKS_SHIFT: u32 = 24;
 
@@ -345,6 +347,13 @@ impl GpuMaterial {
     pub fn soaking(mut self, share: f32) -> Self {
         let told = 1 + (share.clamp(0.0, 1.0) * 254.0 + 0.5) as u32;
         self.flags = self.flags & ((1 << MATERIAL_SOAKS_SHIFT) - 1) | told << MATERIAL_SOAKS_SHIFT;
+        self
+    }
+
+    /// Says how much of it no rain has reached yet, from 0 for nothing to 1 for the inside of something that has just broken.
+    pub fn keeping_dry(mut self, share: f32) -> Self {
+        let told = (share.clamp(0.0, 1.0) * 63.0 + 0.5) as u32;
+        self.flags = self.flags & !(63 << MATERIAL_DRY_SHIFT) | told << MATERIAL_DRY_SHIFT;
         self
     }
 }

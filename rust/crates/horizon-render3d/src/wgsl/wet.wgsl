@@ -24,6 +24,9 @@ fn soaks(material: GpuMaterial, roughness: f32) -> f32 {
     return select(clamp((roughness - 0.5) / 0.4, 0.0, 1.0), f32(told - 1u) / 254.0, told != 0u);
 }
 
+/// How much of it is still as dry as it was inside, from 0 to 1, see `GpuMaterial::keeping_dry`.
+fn dry_inside(material: GpuMaterial) -> f32 { return f32((material.flags >> 18u) & 63u) / 63.0; }
+
 /// How wet a surface is that faces this way, from 0 to 1, and how much of the sky is above it.
 struct Rained { wet: f32, open: f32 }
 fn rained_at(place: vec3<f32>, faces: vec3<f32>) -> Rained {
@@ -67,7 +70,8 @@ fn bead_at(s: Surface, wet: f32) -> Bead {
     return Bead(shown * (1.0 - smoothstep(1.0 - edge, 1.0 + edge, far)), away * min(1.0 / max(far, 1.0e-4), 1.0));
 }
 
-fn weathered(kind: u32, dry: GBuffer, s: Surface, soaked: f32) -> GBuffer {
+fn weathered(kind: u32, dry: GBuffer, s: Surface, soaked: f32, inside: f32) -> GBuffer {
+    if inside >= 1.0 { return dry; }
     let place = s.position + view.camera_pos;
     let rained = rained_at(place, s.normal);
     if rained.open <= 0.0 { return dry; }
@@ -75,7 +79,8 @@ fn weathered(kind: u32, dry: GBuffer, s: Surface, soaked: f32) -> GBuffer {
     var water = 0.0;
     if kind != FOLIAGE && kind != CLEARCOAT { water = puddle_at(place, s.normal, rained.open, 1.0 - dry.occlusion); }
     // Under a puddle everything is wet, also when all around it has dried.
-    let wet = max(rained.wet, water);
+    water *= 1.0 - inside;
+    let wet = max(rained.wet * (1.0 - inside), water);
     if wet <= 0.0 { return dry; }
     var g = dry;
     g.color = soaked_color(g.color, clamp(soaked, 0.0, 1.0) * (1.0 - g.metallic) * wet);

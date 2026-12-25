@@ -437,7 +437,8 @@ impl State {
         set(&mut self.lively, id, guided || record.kind == Kind::Dynamic);
         self.resting.remove(&id);
         // A shape may still come.
-        set(&mut self.unfinished, id, !self.is_broken(id) && record.colliders.iter().any(|c| c.handle.is_none() && c.source.is_on()));
+        let is_whole = !self.is_broken(id);
+        set(&mut self.unfinished, id, is_whole && record.colliders.iter().any(|c| c.handle.is_none() && c.source.is_on()));
         self.records.insert(id, record);
         // The others get theirs once everything is where it belongs.
         if let Some(arm) = wanted.arm.filter(|_| fresh) {

@@ -34,6 +34,42 @@ impl InPieces {
     }
 }
 
+/// Whether something in pieces was seen whole, and how dry the faces of its cracks still are. They are dry at first, and then the
+/// rain gets to them.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Crack {
+    was_whole: bool,
+    /// From 1 to 0.
+    dry: f32,
+    /// When it was looked at last.
+    at: f64,
+}
+
+impl Crack {
+    /// Seconds until a cloudburst has made it as wet as all around it, and until damp air alone has.
+    const RAIN: f32 = 6.0;
+    const AIR: f32 = 30.0;
+
+    /// In steps, so that its material isn't another one in each frame.
+    pub fn dry(&self) -> f32 {
+        (self.dry * 63.0).ceil() / 63.0
+    }
+
+    /// Goes on to this time. `true` if it looks another way since.
+    fn go_on(&mut self, is_broken: bool, rain: f32, time: f64) -> bool {
+        let before = self.dry();
+        let passed = (time - std::mem::replace(&mut self.at, time)).max(0.0) as f32;
+        if !is_broken {
+            (self.was_whole, self.dry) = (true, 0.0);
+        } else if std::mem::take(&mut self.was_whole) {
+            self.dry = 1.0;
+        } else {
+            self.dry = (self.dry - passed * (rain / Self::RAIN + 1.0 / Self::AIR)).max(0.0);
+        }
+        self.dry() != before
+    }
+}
+
 impl Extractor3D {
     /// Brings the pieces of an entity up to date. `true` if they are shown instead of it.
     pub(super) fn break_up(&mut self, walk: &Walk<'_>, id: EntityId, entity: &Entity, place: &mut dyn FnMut() -> (bool, Option<Affine3>)) -> bool {
@@ -54,6 +90,16 @@ impl Extractor3D {
         let mesh = self.slots[at].as_ref().and_then(|slot| slot.mesh);
         // Without a mesh the thing stands there whole for a moment longer, which is better than a hole.
         let there = breaks.is_broken() && mesh.is_some_and(|mesh| self.meshes.get(mesh).1.is_some());
+        let rain = self.sky_of_frame(walk.world).map_or(0.0, |now| now.rain);
+        if let Some(slot) = &mut self.slots[at] {
+            if slot.crack.go_on(there, rain, self.time) {
+                // Its materials are made again.
+                slot.version = 0;
+            }
+            if slot.crack.dry > 0.0 {
+                self.visits.next_time(id);
+            }
+        }
         self.instance(walk, entity, at, matrix, shown && there && model.is_none_or(|mesh| mesh.visible));
         there
     }

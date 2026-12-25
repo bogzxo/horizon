@@ -37,7 +37,7 @@ use crate::scene::{Component, ComponentId, Entity, EntityId, SeenChanges, World}
 use super::cuts::{Role, first, is_as_it_was, role};
 use super::held::{Held, room};
 use super::link::{Link, WorldFrame3D};
-use super::materials::{GroundLook, MaterialTable, RunId, block_material, ground, imported, keeps_holes, made, textured};
+use super::materials::{GroundLook, MaterialTable, RunId, block_material, dry_until, ground, imported, keeps_holes, made, textured};
 use super::meshes::{MeshTable, Meshes3D};
 use super::ring::Ring;
 use super::roofs::Roofs;
@@ -208,6 +208,8 @@ struct Slot {
     glass: bool,
     /// It is a block that hangs on a body, whose grid goes with it.
     rides: bool,
+    /// Of something in pieces, how dry its cracks still are.
+    crack: breaking::Crack,
     /// From the shape: `GpuInstance::tint`, what its size is multiplied by to get `max_scale`, and how much coarser it
     /// may be, as flags.
     look: (u32, f32, u32),
@@ -1351,6 +1353,7 @@ impl Extractor3D {
             sways: false,
             glass: false,
             rides: false,
+            crack: Default::default(),
             run: None,
             plant: None,
             crop: None,
@@ -1460,17 +1463,19 @@ impl Extractor3D {
                     1 => made_of_painted(walk.world, slot.component.owner, || None).known(),
                     _ => slot.made_of,
                 };
+                let dry = slot.crack.dry();
                 let run = self.materials.acquire((0..count).map(|i| {
                     let name = ready.slots.get(i).map_or("", String::as_str);
                     let metres = ready.texture_metres.get(i).copied().unwrap_or(f32::INFINITY);
                     let (mut i, mut name) = (i, name);
+                    let dry = if matches!(slot.shape, Shape::Pieces(_)) && name == INSIDE { dry } else { 0.0 };
                     if let Shape::Pieces(pieces) = &slot.shape
                         && name == INSIDE
                         && !slot.overrides.iter().any(|m| m.slot == INSIDE)
                     {
                         if let Some(from) = pieces.picture(name) {
                             // Water gets into the cracks as it does into the thing itself.
-                            return made(textured(&from, None, metres, &mut self.textures, &mut self.used), whole);
+                            return dry_until(made(textured(&from, None, metres, &mut self.textures, &mut self.used), whole), dry);
                         }
                         // It looks like the thing itself.
                         (i, name) = (0, ready.slots.first().map_or("", String::as_str));
@@ -1492,7 +1497,7 @@ impl Extractor3D {
                     } else {
                         GpuMaterial::default().into()
                     };
-                    made(dressed, of)
+                    dry_until(made(dressed, of), dry)
                 }));
                 slot.materials = Some(run);
                 slot.textures = self.uses.acquire(&mut self.used, &mut self.textures);

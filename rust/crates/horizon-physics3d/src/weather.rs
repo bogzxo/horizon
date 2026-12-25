@@ -109,7 +109,7 @@ impl State {
                 // All pieces of a part lie in the space of its body.
                 let area = |along: Vec3| across_box(half, turn.inverse() * along);
                 let sail = Sail { body, wind, least: TAKES * thing.friction(), falls: there.gravity_scale() };
-                pushes.extend(self.push(&sail, area, now, gravity, dt));
+                pushes.extend(self.blown(&sail, area, now, gravity, dt));
             }
         }
         for push in pushes {
@@ -127,11 +127,11 @@ impl State {
             let solid = record.colliders.iter().filter_map(|c| self.sim.colliders.get(c.handle?)).filter(|c| !c.is_sensor());
             solid.map(|collider| across(collider, along)).sum()
         };
-        self.push(&sail, area, now, gravity, dt)
+        self.blown(&sail, area, now, gravity, dt)
     }
 
     /// `area` says how many square metres it has across a direction.
-    fn push(&self, sail: &Sail, area: impl Fn(Vec3) -> f32, now: &WeatherNow, gravity: f32, dt: f32) -> Option<Push> {
+    fn blown(&self, sail: &Sail, area: impl Fn(Vec3) -> f32, now: &WeatherNow, gravity: f32, dt: f32) -> Option<Push> {
         let body = self.sim.bodies.get(sail.body).filter(|body| body.is_dynamic() && body.mass() > 0.0)?;
         let (at, moves) = (vec3(body.center_of_mass()), vec3(body.linvel()));
         let wind = now.wind_at(at);

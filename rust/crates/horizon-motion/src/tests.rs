@@ -86,7 +86,7 @@ fn person(build: Build, name: impl Fn(Role) -> String) -> Rig {
         let seen = parent.map_or(places[at], |parent| places[parent].inverse() * places[at]);
         Joint { name: name(*role), parent: parent.map(|parent| parent as u32), rest: Placement::of(&seen) }
     };
-    Rig { joints: all.iter().enumerate().map(joint).collect(), bones: vec![], clips: vec![] }
+    Rig { joints: all.iter().enumerate().map(joint).collect(), bones: vec![], clips: vec![], beside: Default::default() }
 }
 
 fn mixamo(role: Role) -> String {

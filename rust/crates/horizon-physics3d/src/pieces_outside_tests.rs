@@ -229,6 +229,18 @@ fn a_figure_falls_through_a_floor_of_glass() {
     assert!(y < 0.5, "it stands at {y}");
 }
 
+/// Legs take a jump. Old boards don't bear a fall from the next storey.
+#[test]
+fn boards_bear_a_jump_and_old_ones_no_deep_fall() {
+    for (height, strength, breaks) in [(1.0, 1.0, false), (1.0, 0.5, false), (3.6, 0.5, true)] {
+        let mut world = street();
+        let floor = breakable(&mut world, Vec3::Y * 3.0, Vec3::new(4.0, 0.1, 4.0), MadeOf::Wood, 1200.0 * strength);
+        let one = figure(&mut world, Vec3::Y * (3.05 + height));
+        walk(&mut world, one, Vec3::ZERO, 1.5);
+        assert_eq!(physics(&mut world).is_broken(floor), breaks, "{height} m onto boards of strength {strength}");
+    }
+}
+
 /// A platform that a script moves goes through what stands in its way.
 #[test]
 fn a_platform_breaks_what_it_runs_into() {
