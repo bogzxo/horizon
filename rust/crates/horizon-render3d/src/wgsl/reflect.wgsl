@@ -32,6 +32,8 @@ const CLASS_UNLIT = 3u;
 const CLASS_FOLIAGE = 5u;
 /// `rough_half` in trial.rs.
 const TRIAL_ROUGH_HALF = 0u;
+/// Whether the motion of a mirror is only read where it counts, `few_reads` there. The picture stays the same.
+const TRIAL_FEW_READS = 0u;
 /// From this roughness on what a pixel mirrors hardly differs from what the one beside it does, so every other one asks.
 const HALF_FROM = 0.15;
 const LUMA = vec3<f32>(0.2126, 0.7152, 0.0722);
@@ -76,8 +78,10 @@ fn beside_cover(found: vec2<f32>, there: vec2<u32>, own: vec2<f32>) -> vec2<f32>
     return before;
 }
 
-/// What a ray over the screen finds, times how sure it is, which is in alpha. `own` is how far the mirror has moved.
-fn on_screen(p: vec3<f32>, n: vec3<f32>, way: vec3<f32>, roughness: f32, own: vec2<f32>) -> vec4<f32> {
+/// What a ray over the screen finds, times how sure it is, which is in alpha. `pixel` is where the mirror is.
+fn on_screen(p: vec3<f32>, n: vec3<f32>, way: vec3<f32>, roughness: f32, pixel: vec2<u32>) -> vec4<f32> {
+    var own = vec2<f32>(0.0);
+    if TRIAL_FEW_READS == 0u { own = moved_at(pixel); }
     if roughness >= ROUGH_TO || textureDimensions(last).x == 1u { return vec4<f32>(0.0); }
     let found = trace(p + n * (0.002 + 0.002 * length(p)), way);
     if found.share <= 0.0 { return vec4<f32>(0.0); }
@@ -88,6 +92,7 @@ fn on_screen(p: vec3<f32>, n: vec3<f32>, way: vec3<f32>, roughness: f32, own: ve
     if any(before <= vec2<f32>(0.0)) || any(before >= vec2<f32>(1.0)) { return vec4<f32>(0.0); }
 
     if was_covered(there, before) {
+        if TRIAL_FEW_READS != 0u { own = moved_at(pixel); }
         before = beside_cover(found.pixel, there, own);
         // Lighting fills in what a box or the light probes know.
         if before.x < 0.0 { return vec4<f32>(0.0); }
@@ -133,7 +138,7 @@ fn mirrored_at(pixel: vec2<u32>) -> vec4<f32> {
     let n = normal_at(pixel);
     // As lighting leans it.
     let way = normalize(mix(reflect(-to_eye, n), n, roughness * roughness * 0.5));
-    var light = on_screen(p, n, way, roughness, moved_at(pixel));
+    var light = on_screen(p, n, way, roughness, pixel);
     if boxed && light.a < 1.0 {
         // A picture from the middle of the room knows nothing of the dark below a cupboard, so it is dimmed there, as lighting
         // dims the sky.
