@@ -520,13 +520,17 @@ impl Presenter {
     ) -> Result<Self, RunError> {
         let lost = Arc::new(Mutex::new(None));
         let report = Arc::downgrade(&lost);
+        // A browser has no Vulkan to ask, and its adapter can't go along with the callback.
+        #[cfg(not(target_arch = "wasm32"))]
         let adapter = gpu.adapter.clone();
         gpu.device.set_device_lost_callback(move |reason, message| {
             if let Some(report) = report.upgrade()
                 && let Ok(mut slot) = report.lock()
                 && slot.is_none()
             {
-                let reason = format!("{reason:?}: {message}{}", crate::graphics::vulkan_refusals(&adapter));
+                #[cfg(not(target_arch = "wasm32"))]
+                let message = message + &crate::graphics::vulkan_refusals(&adapter);
+                let reason = format!("{reason:?}: {message}");
                 crate::core::log_warning!("The graphics device was lost, a new one is made. {reason}");
                 *slot = Some(reason);
                 drop(slot);
