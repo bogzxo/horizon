@@ -454,6 +454,28 @@ fn a_component_that_was_handed_on_can_be_asked_for_less_too() {
     }
 }
 
+/// HIDL checks this script with a prelude of its own. Here it runs with the real one, so that the two can't drift apart.
+#[test]
+fn the_script_that_calls_everything_runs_to_its_end() {
+    for is_3d in [false, true] {
+        let world = if is_3d { "3d" } else { "2d" };
+        let scene = schema::every_part(is_3d);
+        let mut files = Files::new(&[
+            ("scripts/Calls.hor", &schema::every_call(is_3d)),
+            ("scenes/Main.scene.hor", &scene),
+            ("scenes/cave.scene.hor", &format!("scene {world}\nentity Hall {{ Hall hall {{}} }}\n")),
+            ("prefabs/cave.prefab.hor", &format!("prefab {world}\nentity Cave {{ Cave cave {{}} }}\n")),
+        ]);
+        let manifest = "project {\n namespace: Calls,\n typing: checked,\n layers: [ground],\n tags: [coin],\n}\n";
+        files.0.insert("project.hor".into(), manifest.as_bytes().to_vec());
+        files.0.insert("assets/tone.wav".into(), tone());
+        let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
+        game.step();
+        // Its last line is `quit()`.
+        assert_eq!((game.host.take_quit(), game.host.take_output().as_str()), (true, ""), "{world}");
+    }
+}
+
 /// The engine's own component types for 3D, under the names documents use.
 fn registered() -> Vec<String> {
     let components = Registry::standard().components().into_iter();
