@@ -246,7 +246,7 @@ fn use_members(out: &mut String, on: &str, members: &[Member], shape: &str) {
             MemberKind::Field => {
                 // A type with a `?` may well say that there is nothing.
                 if member.ty.ends_with('?') {
-                    let _ = writeln!(out, "  {{ let hit = {on}.{name}; }}");
+                    let _ = writeln!(out, "  {{ let got = {on}.{name}; }}");
                 } else {
                     let _ = writeln!(out, "  if ({on}.{name} == null) missing = missing + \"{shape}.{name} \";");
                 }
@@ -285,7 +285,7 @@ fn call(out: &mut String, callee: &str, member: &Member, shape: &str) {
         let line = match member.ty {
             "void" => format!("  {call};"),
             // What isn't there is a fault here too. There may be nothing to give, and a task can't be compared.
-            ty if ty.ends_with('?') || ty.starts_with("Task") => format!("  {{ let hit = {call}; }}"),
+            ty if ty.ends_with('?') || ty.starts_with("Task") => format!("  {{ let got = {call}; }}"),
             _ => format!("  if ({call} == null) missing = missing + \"{shape}.{}() \";", member.name),
         };
         let _ = writeln!(out, "{line}");
@@ -837,12 +837,14 @@ fn a_script_reads_and_sets_the_weather() {
         if this.tick == 2 { this.log += $"{weather.rain} "; }
         if this.tick == 3 { this.log += $"{weather.rain} {weather.clouds} {weather.wind_at(me.at).z > 5} "; }
         if this.tick == 4 { weather.change(rain: 1, clouds: 0); this.log += $"{weather.rain} {weather.clouds} "; }
+        if this.tick == 40 { this.log += $"{weather.wind_at(me.at).z > 5}"; }
     }
 }"#,
         &format!("{SKY}entity Probe {{ Probe probe {{}} }}"),
     );
-    (0..6).for_each(|_| game.step());
-    assert_eq!(game.text("log"), "0.5 0.25 8 180 0 0 0.25 true 1 0 ");
+    (0..40).for_each(|_| game.step());
+    // The wind takes a moment to turn, so that plants lean over to the other side and don't jump there.
+    assert_eq!(game.text("log"), "0.5 0.25 8 180 0 0 0.25 false 1 0 true");
     // The scene says the same from now on, or the next tick would go back.
     let own = game.world.get::<Weather>(game.entity("Sky")).unwrap();
     assert_eq!((own.rain, own.clouds, own.wind_direction, own.dry_time), (1.0, 0.0, 90.0, 20.0));
@@ -910,7 +912,7 @@ fn a_script_waits_for_the_weather() {
     func cancelled() {
         let task = weather.change(snow: 1, time: 1s);
         await 20fr;
-        cancel(task);
+        task.cancel();
     }
 }"#,
         &format!("{SKY}entity Probe {{ Probe probe {{}} }}"),
