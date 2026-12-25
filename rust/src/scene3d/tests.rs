@@ -77,6 +77,31 @@ fn instance(frame: &WorldFrame3D, id: EntityId) -> (usize, GpuInstance) {
     (at, *instance)
 }
 
+/// Grass that was strewn by chance.
+#[test]
+fn many_new_things_get_places_next_to_their_neighbours() {
+    const COUNT: usize = 4096;
+    let widths = [0.0, 1.0].map(|by_place| {
+        crate::render3d::trial::BY_PLACE.set(by_place);
+        let mut stage = Stage::new();
+        for i in 0..COUNT {
+            let [x, z] = [i * 7919 % COUNT, i * 104_729 % 4093].map(|v| v as f32 * 100.0 / COUNT as f32);
+            stage.mesh(Vec3::new(x, 0.0, z));
+        }
+        let is_shown = |instance: &&GpuInstance| instance.flags & INSTANCE_VISIBLE != 0;
+        let frame = (0..8).map(|_| stage.frame()).find(|frame| frame.instances.iter().filter(is_shown).count() == COUNT);
+        crate::render3d::trial::BY_PLACE.set(0.0);
+        let frame = frame.expect("all of them are drawn");
+        let groups = frame.instances.chunks(64).map(|group| {
+            let places = || group.iter().filter(is_shown).map(|i| Vec3::from(i.world.map(|row| row[3])));
+            (places().fold(Vec3::MIN, Vec3::max) - places().fold(Vec3::MAX, Vec3::min)).max_element()
+        });
+        groups.sum::<f32>() / frame.instances.len().div_ceil(64) as f32
+    });
+    println!("groups are {widths:?} m wide");
+    assert!(widths[0] > 80.0 && widths[1] < 30.0, "{widths:?}");
+}
+
 /// A street that is cooked already would stop the picture if one frame took in all of it.
 #[test]
 fn many_meshes_that_are_ready_at_once_come_over_several_frames() {

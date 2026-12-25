@@ -42,6 +42,7 @@ use visits::{Passed, Visits, is_listed, put};
 mod bones;
 mod particles;
 mod plants;
+mod places;
 mod visits;
 
 /// More ranges than this are joined, because every range is an upload of its own.
@@ -566,6 +567,7 @@ impl Extractor3D {
         let known = std::mem::replace(&mut self.known, (self.meshes.version, self.textures.version));
         match changes {
             None => {
+                self.visit_new_by_place(&walk, world.iter().map(|(id, _)| id));
                 for (id, entity) in world.iter() {
                     self.visit(&walk, id, entity);
                 }
@@ -584,6 +586,8 @@ impl Extractor3D {
                     }
                 }
                 self.visit_users_of_what_is_new(known);
+                let waiting = self.visits.waiting().to_vec();
+                self.visit_new_by_place(&walk, waiting.into_iter());
                 while let Some(id) = self.visits.next() {
                     if let Some(entity) = world.entity(id) {
                         self.visit(&walk, id, entity);
@@ -827,6 +831,32 @@ impl Extractor3D {
     }
 
     /// Brings everything that is drawn of an entity up to date.
+    /// Visits those of `ids` that have no place in the list of instances yet, in an order that gives neighbours places next to each
+    /// other. If there are only a few nothing happens, and they are visited with the others.
+    fn visit_new_by_place(&mut self, walk: &Walk<'_>, ids: impl Iterator<Item = EntityId>) {
+        if !horizon_render3d::trial::BY_PLACE.on() {
+            return;
+        }
+        let new: Vec<(Vec3, EntityId)> = ids
+            .filter(|id| self.heads.get(id.index()).is_none_or(|head| *head == NONE))
+            .filter_map(|id| {
+                let shown = [TypeId::of::<NaniteMesh3D>(), TypeId::of::<PrototypeBlock3D>()];
+                walk.world.entity(id)?.component_infos().find(|info| shown.contains(&info.type_id))?;
+                Some((walk.matrix(id)?.translation, id))
+            })
+            .collect();
+        if new.len() < places::MANY {
+            return;
+        }
+        // The last one is taken first.
+        self.free.sort_unstable_by(|a, b| b.cmp(a));
+        for id in places::by_place(&new) {
+            if let Some(entity) = walk.world.entity(id) {
+                self.visit(walk, id, entity);
+            }
+        }
+    }
+
     fn visit(&mut self, walk: &Walk<'_>, id: EntityId, entity: &Entity) {
         if !self.visits.is_first(id.index(), self.walks) {
             return;
