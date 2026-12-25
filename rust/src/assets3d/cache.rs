@@ -10,7 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use super::key::checksum;
 use super::service::{Live, is_under, locked};
 use super::{AssetPath, CookFailure, CookId};
-use crate::desktop::{DiskStorage, StorageBackend};
+use crate::desktop::DiskStorage;
 
 /// The form that a kind of file is written in is a part of its name, and a file that is written differently gets another
 /// number here. Programs of several versions share a cache. Each finds its own files there and leaves those of the others
@@ -185,13 +185,14 @@ pub fn file_failure(path: &Path, error: impl Into<Box<dyn std::error::Error + Se
     CookFailure::File { path: path.into(), source: Arc::new(io::Error::other(error)) }
 }
 
-/// Writes a file as a whole or not at all. `write` fills it.
+/// Writes a file as a whole or not at all. `write` fills it. Every cooked file is checked when it is read, and made again if it is
+/// damaged, so nobody waits here until the disk has it.
 pub fn save(
     path: &Path,
     live: &Live,
     write: impl FnOnce(&mut dyn Write) -> Result<(), CookFailure>,
 ) -> Result<(), CookFailure> {
-    let mut file = DiskStorage.begin_write(path).map_err(|e| file_failure(path, e))?;
+    let mut file = DiskStorage::begin_replaceable(path).map_err(|e| file_failure(path, e))?;
     let written = write(&mut Cancellable { out: &mut file, live });
     // Dropping the file takes it away again.
     live.check()?;

@@ -50,6 +50,52 @@ pub trait StorageBackend: Send + Sync {
 pub struct DiskStorage;
 
 #[cfg(not(target_arch = "wasm32"))]
+impl DiskStorage {
+    /// For files that are checked when they are read and can be made again. They too are whole or not there, but they don't
+    /// wait for the disk, which takes about 200 ms a file on a hard disk with others at work. Only a computer that loses
+    /// its power can leave one that is damaged.
+    pub fn begin_replaceable(path: &Path) -> Result<Box<dyn StorageWrite>, PlatformError> {
+        Self::begin(path, false)
+    }
+
+    fn begin(path: &Path, flushed: bool) -> Result<Box<dyn StorageWrite>, PlatformError> {
+        let target =
+            std::path::absolute(path).map_err(|e| PlatformError::io("resolve", path, &e))?;
+        if let Some(folder) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
+            std::fs::create_dir_all(folder)
+                .map_err(|e| PlatformError::io("create folder", folder, &e))?;
+        }
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let unique = format!(
+            "{:x}{:x}{:x}",
+            std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        );
+        let mut name = target
+            .file_name()
+            .map(std::ffi::OsStr::to_os_string)
+            .unwrap_or_default();
+        name.push(format!(".{unique}.tmp"));
+        let temporary = target.with_file_name(name);
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .map_err(|e| PlatformError::io("create", &temporary, &e))?;
+        Ok(Box::new(DiskWrite {
+            file: Some(file),
+            temporary,
+            target,
+            flushed,
+            committed: false,
+        }))
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl StorageBackend for DiskStorage {
     fn kind(&self) -> &'static str {
         "disk"
@@ -89,38 +135,7 @@ impl StorageBackend for DiskStorage {
     }
 
     fn begin_write(&self, path: &Path) -> Result<Box<dyn StorageWrite>, PlatformError> {
-        let target =
-            std::path::absolute(path).map_err(|e| PlatformError::io("resolve", path, &e))?;
-        if let Some(folder) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
-            std::fs::create_dir_all(folder)
-                .map_err(|e| PlatformError::io("create folder", folder, &e))?;
-        }
-        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let unique = format!(
-            "{:x}{:x}{:x}",
-            std::process::id(),
-            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        );
-        let mut name = target
-            .file_name()
-            .map(std::ffi::OsStr::to_os_string)
-            .unwrap_or_default();
-        name.push(format!(".{unique}.tmp"));
-        let temporary = target.with_file_name(name);
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary)
-            .map_err(|e| PlatformError::io("create", &temporary, &e))?;
-        Ok(Box::new(DiskWrite {
-            file: Some(file),
-            temporary,
-            target,
-            committed: false,
-        }))
+        Self::begin(path, true)
     }
 
     fn delete(&self, path: &Path) -> Result<(), PlatformError> {
@@ -137,6 +152,8 @@ struct DiskWrite {
     file: Option<std::fs::File>,
     temporary: PathBuf,
     target: PathBuf,
+    /// Whether [`StorageWrite::commit`] waits until the disk has it.
+    flushed: bool,
     committed: bool,
 }
 
@@ -163,8 +180,10 @@ impl StorageWrite for DiskWrite {
         let Some(file) = self.file.take() else {
             return Err(PlatformError::invalid("save", "it was already committed"));
         };
-        file.sync_all()
-            .map_err(|e| PlatformError::io("flush", &self.temporary, &e))?;
+        if self.flushed {
+            file.sync_all()
+                .map_err(|e| PlatformError::io("flush", &self.temporary, &e))?;
+        }
         drop(file);
         FileAccessRetry::run_retry_missing(|| std::fs::rename(&self.temporary, &self.target))
             .map_err(|e| PlatformError::io("replace", &self.target, &e))?;
