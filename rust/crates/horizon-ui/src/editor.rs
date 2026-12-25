@@ -2675,6 +2675,16 @@ impl CodeEditor {
         cache.lens_hits.clear();
     }
 
+    /// Lets go of what the pointer holds, as when Escape is pressed or something opens over the code and the release
+    /// never comes. What is chosen stays chosen, and carried text stays where it was.
+    pub fn end_drag(&mut self) {
+        self.dragging = false;
+        self.drag_at = None;
+        self.text_drag = None;
+        self.minimap_dragging = false;
+        self.held_bar = None;
+    }
+
     fn handle_pointer_drag(
         &mut self,
         bounds: Rect,
@@ -4386,13 +4396,14 @@ impl Widget for CodeEditor {
             self.services.set_inline_completion(None);
             self.composition_text.clear();
             self.composition_cursor = None;
-            self.dragging = false;
-            self.text_drag = None;
-            self.minimap_dragging = false;
-            self.held_bar = None;
+            self.end_drag();
             self.caret_visible = false;
             ctx.redraw();
             return;
+        }
+        if matches!(&event.event, InputEvent::Pointer(p) if p.phase == Phase::Cancel) {
+            self.end_drag();
+            ctx.redraw();
         }
 
         if !ctx.enabled {
