@@ -390,6 +390,7 @@ fn emitter(from: &ParticleEmitter3D, flow: &Flow, place: Affine3, time: f64, mat
         seed: from.seed,
         follows: from.follows_camera,
         local: from.space == ParticleSpace::Local,
+        outside: false,
         shape: match from.shape {
             ParticleShape3D::Point => Shape::Point,
             ParticleShape3D::Box => Shape::Box,

@@ -135,6 +135,7 @@ fn cs_particles_move(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_inv
         p = born(e, number);
         left = p.age;
         p.age = 0.0;
+        if (emitters[e].flags & EMITTER_OUTSIDE) != 0u && p.position.y < floor_at(e, p.position) { p.life = 0.0; left = 0.0; }
     } else {
         p = particles[at];
         if p.life <= 0.0 { return; }

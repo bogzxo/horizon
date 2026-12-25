@@ -75,6 +75,7 @@ pub struct GpuEmitter {
 }
 
 const EMITTER_LOCAL: u32 = 1;
+const EMITTER_OUTSIDE: u32 = 2;
 
 fn rows(place: &Affine3) -> [[f32; 4]; 3] {
     let turned = place.matrix3.transpose();
@@ -135,7 +136,7 @@ impl GpuEmitter {
             look: from.look as u32,
             lands: if from.floor.is_some() { from.lands } else { Lands::Passes } as u32,
             bounce: from.bounce.clamp(0.0, 1.0),
-            flags: if from.local { EMITTER_LOCAL } else { 0 },
+            flags: if from.local { EMITTER_LOCAL } else { 0 } | if from.outside { EMITTER_OUTSIDE } else { 0 },
             floor_first: 0,
             floor_side: 0,
             floor_cell: from.floor.as_ref().map_or(1.0, |floor| floor.cell),

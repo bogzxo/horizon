@@ -44,6 +44,7 @@ mod bones;
 mod particles;
 mod plants;
 mod places;
+mod rain;
 mod visits;
 
 /// More ranges than this are joined, because every range is an upload of its own.
@@ -305,6 +306,7 @@ pub struct Extractor3D {
     /// The wind that the last frame was to have, and the one that it had. Only a world without ticks goes by it, as in an
     /// editor.
     wind: [Wind; 2],
+    rain: rain::Rain,
 }
 
 impl Extractor3D {
@@ -620,6 +622,7 @@ impl Extractor3D {
         let wind = self.wind_of_frame(world, interpolation, cut);
         let around = particles::Around { world, time: self.time, wind: wind.speed(), camera, drawn, cut };
         self.flows.go_on(&around, &mut self.materials, &mut self.textures, &mut self.uses, &mut self.used);
+        self.rain_falls(world, wind.speed(), camera, cut);
 
         let moved = self.ring.advance();
         for gap in [0, 8, 64, u32::MAX] {
@@ -722,6 +725,20 @@ impl Extractor3D {
         }
         *asked = wind;
         *blowing
+    }
+
+    /// Rain and snow around the camera.
+    fn rain_falls(&mut self, world: &World, wind: Vec3, camera: Option<Vec3>, cut: bool) {
+        let now = world.resources.get::<WeatherNow>().map(WeatherNow::outside);
+        let Some(now) = now.or_else(|| self.weather.as_ref().map(|weather| WeatherNow::settled(weather, self.time).outside())) else {
+            self.rain = Default::default();
+            return;
+        };
+        let Some(eye) = camera else { return };
+        let sky = rain::Sky { rain: now.rain, snow: now.snow, wind, eye, time: self.time, cut, roofs: None };
+        self.rain.fall(&sky, &mut self.flows.out);
+        // Drops land too, and in an editor that is what makes the ground known.
+        self.flows.lands |= now.rain + now.snow > 0.0;
     }
 
     /// Which materials the grass stands on, by their places in this frame.
