@@ -446,9 +446,11 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
 
     use horizon_render3d::{cull, gi, glass, light, material, particles, post, probe, raster, shadow};
     let of_raster = [raster::mesh::PASSES, raster::vertex::PASSES, raster::software::PASSES, raster::merge::PASSES];
-    // Those of the reflections that come after the first four fill the boxes, and they keep their counters.
-    let of_the_rest = [glass::PASSES, material::PASSES, particles::PASSES, post::PASSES, probe::PASSES.split_at(4).0, shadow::PASSES];
-    let passes = [cull::PASSES, gi::PASSES, light::PASSES].into_iter().chain(of_raster).chain(of_the_rest);
+    // The three of the reflections in the middle fill the boxes, and they keep their counters.
+    let of_probe = [&probe::PASSES[..4], &probe::PASSES[7..]];
+    assert_eq!([of_probe[0][3].entry, of_probe[1][0].entry], ["cs_reflect", "cs_reflect_turns"], "the list of the reflections has changed");
+    let of_the_rest = [glass::PASSES, material::PASSES, particles::PASSES, post::PASSES, shadow::PASSES];
+    let passes = [cull::PASSES, gi::PASSES, light::PASSES].into_iter().chain(of_raster).chain(of_probe).chain(of_the_rest);
     let mut seen = [false; LOOPS.len()];
     for pass in passes.flatten() {
         let lines: Vec<_> = pass.shader.iter().flat_map(|part| part.lines()).collect();
