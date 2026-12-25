@@ -116,7 +116,7 @@ const STEPS_BACK: f32 = 1.0;
 const SLOW: f32 = 4.0;
 /// Seconds without a frame after which a program has rested and wasn't slow.
 const RESTED: f32 = 0.3;
-/// For the test that wants to see what happens without the boxes around things that jump.
+/// For the test that wants to see what happens without the boxes around things that jump and around the probes beside them.
 #[cfg(test)]
 pub(super) static NO_BOX_BESIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -1340,8 +1340,10 @@ impl Work {
             }
             // The pixels around it that take turns would show it one after the other. That goes for one beside something that changed too: it
             // sees places now that nobody was known to see, and they go over from the light in doubt to its own in this frame.
-            let gone = std::mem::take(&mut probe.gone);
-            if (gone || probe.first) && let Some(field) = &passes.gi.field {
+            let jumps = std::mem::take(&mut probe.gone) || probe.first;
+            #[cfg(test)]
+            let jumps = jumps && !NO_BOX_BESIDE.load(Ordering::Relaxed);
+            if jumps && let Some(field) = &passes.gi.field {
                 self.jumps.add(&field.grids[probe.grid as usize], index);
             }
         }
