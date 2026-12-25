@@ -866,6 +866,30 @@ mod tests {
     }
 
     #[test]
+    fn no_plant_hangs_beside_a_low_step_and_a_slope_has_as_many_as_the_floor() {
+        let count = |height: f32, turn: f32| {
+            let mut world = World::new();
+            block(&mut world, Vec3::new(0.0, -0.5, 0.0), Vec3::new(40.0, 1.0, 40.0), Vec3::new(0.0, 0.0, turn));
+            if height > 0.0 {
+                block(&mut world, Vec3::new(3.0, height - 0.5, 0.0), Vec3::new(6.1, 1.0, 6.1), Vec3::ZERO);
+            }
+            let id = field(&mut world, PlantField3D { size: Vec3::new(16.0, 20.0, 16.0), ..PlantField3D::default() });
+            world.add(id, PlantKind3D { asset: AssetPath::new("fern.glb"), spacing: 0.2, share: 1.0, ..PlantKind3D::default() });
+            sown(&mut world, id)
+        };
+        let floor = count(0.0, 0.0).places.len();
+        for height in [0.15, 0.3, 0.5, 1.0] {
+            let all = count(height, 0.0);
+            let off = |y: f32| y.abs().min((y - height).abs());
+            assert!(all.places.iter().all(|placed| off(placed.at.y) < 2e-3), "a step of {height} m");
+            assert!(all.places.iter().any(|placed| placed.at.y > height - 2e-3));
+            assert!(all.places.len() * 10 > floor * 8, "{} of {floor}", all.places.len());
+        }
+        // 34 degrees are less than the limit, and the ground is as high as it has to be there.
+        assert_eq!(count(0.0, 0.6).places.len(), floor);
+    }
+
+    #[test]
     fn plants_grow_where_they_are_painted_and_nowhere_else() {
         let size = Vec3::new(20.0, 10.0, 20.0);
         let mut paint = PlantPaint::default();
