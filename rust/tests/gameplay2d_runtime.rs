@@ -95,6 +95,7 @@ impl Game {
             ("assets/strip.png", png(16, 4)),
             ("assets/flat.png", png(8, 8)),
             ("assets/tone.wav", wav()),
+            ("assets/song.wav", wav()),
         ];
         let files: BTreeMap<_, _> = files.into_iter().chain(more).map(|(path, bytes)| (path.to_owned(), bytes)).collect();
         let project = ScriptProject { saves, ..ScriptProject::scan(&Files(files.clone())) };
@@ -686,9 +687,12 @@ fn a_tween_is_a_task() {
     var said: text = "";
     on fixed_tick(dt) {
         this.tick += 1;
-        if this.tick == 1 { this.both(); this.first(); this.gate(); }
         if this.tick == 5 { tween(this.far, to: 0.0, time: 1s); }
         if this.tick == 8 { destroy(scene.Gate); }
+        // Whoever calls a function that waits, waits with it. So each has a tick of its own, which has nothing left to do then.
+        if this.tick == 1 { this.both(); }
+        if this.tick == 2 { this.first(); }
+        if this.tick == 3 { this.gate(); }
     }
     func say(what: text) { this.said += $"{what}{this.tick} "; }
     func both() {
@@ -712,7 +716,7 @@ fn a_tween_is_a_task() {
     game.steps(20);
     let said = game.text("said");
     // What waited goes on before the scripts count the tick.
-    assert!(said.starts_with("on 1 replaced false at 5 "), "{said}");
+    assert!(said.starts_with("on 2 replaced false at 5 "), "{said}");
     assert!(said.contains("gone false at 8 ") && said.contains("both 1 2 at "), "{said}");
     game.host.rewind_to_tick(&mut game.world, 3).unwrap();
     game.steps(17);
@@ -730,7 +734,8 @@ fn a_tween_that_takes_too_long_is_given_up() {
     var said: text = "";
     on fixed_tick(dt) {
         this.tick += 1;
-        if this.tick == 1 { this.wait_for_slow(); this.wait_for_quick(); }
+        if this.tick == 1 { this.wait_for_slow(); }
+        if this.tick == 2 { this.wait_for_quick(); }
     }
     func wait_for_slow() {
         let got_there = try await tween(this.slow, to: 640.0, time: 10s) within 10fr else false;
@@ -817,7 +822,7 @@ fn the_history_has_no_copies_of_what_stays_the_same() {
     );
     let row = format!("\"{}\", ", "#.".repeat(100));
     let cave = format!(
-        "tiles {{ size: (8, 8), sets: {{ cave: {{ image: \"flat.png\", kinds: {{ \"#\": {{ tile: (0, 0) }} }} }} }},
+        "tiles {{ size: (8, 8), sets: {{ cave: {{ image: \"assets/flat.png\", kinds: {{ \"#\": {{ tile: (0, 0) }} }} }} }},
         layers: {{ ground: {{ rows: [{}] }} }} }}",
         row.repeat(200)
     );
@@ -866,8 +871,8 @@ fn what_a_script_draws_is_there_for_its_ticks_and_no_part_of_the_game() {
             count(&game)
         })
         .collect();
-    // 100 ms are six ticks and a bit.
-    assert_eq!(seen, [0, 3, 1, 1, 1, 1, 0, 0, 0, 0]);
+    // 100 ms are six ticks and a bit, with the one that drew it.
+    assert_eq!(seen, [0, 3, 1, 1, 1, 1, 1, 0, 0, 0]);
     // Hidden, they come and go as before, also when the world is another one.
     let is_shown = |game: &Game| game.world.resources.get::<DebugDraw2D>().unwrap().is_shown();
     assert!(is_shown(&game));
@@ -980,9 +985,10 @@ const SHOTS: &str = r#"behaviour Probe {
         if this.tick == 7 { input.rumble(0.5, 1s); }
     }
 }"#;
+/// The music has a file of its own, because a fourth voice of one file ends the oldest.
 const BAND: &str = r#"entity Probe { Probe probe {} }
     entity Horn { AudioSource2D sound { audio: "assets/tone.wav", spatialize: false } }
-    entity Music { AudioSource2D sound { audio: "assets/tone.wav", spatialize: false, loop: true } }"#;
+    entity Music { AudioSource2D sound { audio: "assets/song.wav", spatialize: false, loop: true } }"#;
 
 #[test]
 fn the_sounds_of_a_replay_are_not_heard_together() {
