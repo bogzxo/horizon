@@ -466,7 +466,7 @@ fn the_script_that_calls_everything_runs_to_its_end() {
             ("scenes/cave.scene.hor", &format!("scene {world}\nentity Hall {{ Hall hall {{}} }}\n")),
             ("prefabs/cave.prefab.hor", &format!("prefab {world}\nentity Cave {{ Cave cave {{}} }}\n")),
         ]);
-        let manifest = "project {\n namespace: Calls,\n typing: checked,\n layers: [ground],\n tags: [coin],\n}\n";
+        let manifest = "project {\n name: \"Calls\",\n namespace: Calls,\n version: 1.0.0,\n typing: checked,\n layers: [ground],\n tags: [coin],\n}\n";
         files.0.insert("project.hor".into(), manifest.as_bytes().to_vec());
         files.0.insert("assets/tone.wav".into(), tone());
         let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
