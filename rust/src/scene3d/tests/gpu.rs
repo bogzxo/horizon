@@ -364,7 +364,7 @@ impl Show {
         let probes = place(world, Vec3::new(0.0, 1.6, 0.0));
         world.add(probes, LightProbeVolume3D { size: Vec3::new(12.0, 3.0, 10.0), spacing: 3.0, ..Default::default() });
         let lawn = place(world, Vec3::new(5.0, 0.5, 4.5));
-        world.add(lawn, GrassField3D { size: Vec3::new(5.0, 2.0, 3.0), ..Default::default() });
+        world.add(lawn, PlantField3D { size: Vec3::new(5.0, 2.0, 3.0), ..Default::default() });
 
         use Quality3D::*;
         let presets = [Performance, Balanced, Quality, Cinematic];

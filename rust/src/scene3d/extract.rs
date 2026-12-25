@@ -12,15 +12,16 @@ use glam::{Affine3, Vec3};
 use crate::assets3d::{AssetPath, Keep};
 use crate::blockout3d::csg::BlockTree;
 use crate::components3d::{
-    AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, DirectionalLight3D, Exposure3D, Grass3D, GrassField3D,
-    Ground3D, GroundMasks3D, LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ParticleEmitter3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
+    AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, DirectionalLight3D, Exposure3D,
+    Ground3D, GroundMasks3D, LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ParticleEmitter3D, PlantField3D, PlantKind3D,
+    Plants3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
     ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WindKind3D, WorldEnvironment3D, behind_the_pivot, block_tree,
 };
 use crate::core::Color;
 use crate::core::diagnostics::SlowRender;
 use crate::physics3d::{CharacterBody3D, RigidBody3D};
 use crate::render3d::debug::MARKED;
-use crate::render3d::grass::{Earth, GrassField, gives};
+use crate::render3d::grass::{Earth, GrassField, MOST_AMOUNT, gives};
 use crate::render3d::nanite::gpu::*;
 use crate::render3d::wind::{Wind, phase};
 use crate::render3d::{
@@ -40,9 +41,10 @@ use super::uses::{UseTable, UsesId};
 use visits::{Passed, Visits, is_listed, put};
 
 mod bones;
+mod crops;
 mod particles;
-mod plants;
 mod places;
+mod plants;
 mod visits;
 
 /// More ranges than this are joined, because every range is an upload of its own.
@@ -190,6 +192,8 @@ struct Slot {
     run: Option<bones::Run>,
     /// Its shared parts. Never there unless [`Extractor3D::share_parts`] is on.
     plant: Option<Box<plants::Plant>>,
+    /// The many places it stands at, for a [`PlantKind3D`].
+    crop: Option<Box<crops::Crop>>,
 }
 
 /// What the instance in a place has from others, side by side because a frame in which something new has arrived looks
@@ -291,6 +295,13 @@ pub struct Extractor3D {
     /// By model, with the version of the mesh it belongs to.
     outlines: HashMap<AssetPath, (u32, Arc<plants::Outline>)>,
     made_parts: Vec<GpuInstance>,
+    /// Slots of a [`PlantKind3D`], and how much of them the last views wanted.
+    crops: Vec<u32>,
+    foliage: f32,
+    /// Where the last views looked from.
+    eyes: Vec<Vec3>,
+    /// The first places of groups in the list that no plants stand in.
+    free_groups: Vec<u32>,
     /// See [`set_time`](Self::set_time).
     time: f64,
     /// See [`cover`](Self::cover).
@@ -341,7 +352,7 @@ impl Extractor3D {
     }
 
     /// Whether the last frame had particles that land on something. In a world that nobody plays physics has to be told of its
-    /// colliders for them, see [`Grass3D::find_ground`].
+    /// colliders for them, see [`Plants3D::find_ground`].
     pub fn needs_ground(&self) -> bool {
         self.flows.lands
     }
@@ -488,7 +499,7 @@ impl Extractor3D {
         self.visits.all = true;
     }
 
-    /// The fields of grass that the last frame found, for [`Grass3D::grow`].
+    /// The fields of grass that the last frame found, for [`Plants3D::grow`].
     pub fn grass(&self) -> &[(ComponentId, Vec3)] {
         &self.grass
     }
@@ -606,6 +617,7 @@ impl Extractor3D {
         environment.probe_count = self.probes.len() as u32;
 
         let own = self.own_camera(world, interpolation);
+        self.plant_crops(world, views, own.map(|(_, camera)| camera.position), look);
 
         self.look_at_textures(views, own.map(|(_, camera)| camera), cut);
 
@@ -630,7 +642,7 @@ impl Extractor3D {
             out.probes.extend_from_slice(&self.probes);
             out.light_probes.extend_from_slice(&self.light_probes);
             out.emitters.extend_from_slice(&self.flows.out);
-            if let Some(grown) = world.resources.get::<Grass3D>() {
+            if let Some(grown) = world.resources.get::<Plants3D>() {
                 let fields = self.grass.iter().zip(&self.earths);
                 out.grass.extend(fields.filter_map(|((field, _), earths)| {
                     Some(GrassField { earths: earths.clone(), ..grown.of(field.owner)?.clone() })
@@ -713,10 +725,10 @@ impl Extractor3D {
     fn find_earths(&mut self, world: &World) {
         let mut all = std::mem::take(&mut self.earths);
         all.resize_with(self.grass.len(), || Arc::new([]));
-        if let Some(grown) = world.resources.get::<Grass3D>() {
+        if let Some(grown) = world.resources.get::<Plants3D>() {
             for ((field, _), earths) in self.grass.iter().zip(&mut all) {
                 // Somebody who has set how much of the colour the blades take gets it everywhere.
-                let is_set = world.get::<GrassField3D>(field.owner).is_some_and(|own| own.ground_color != GrassField3D::default().ground_color);
+                let is_set = world.get::<PlantField3D>(field.owner).is_some_and(|own| own.ground_color != PlantField3D::default().ground_color);
                 let found = grown.stands_on(field.owner).iter().map(|(ground, part)| {
                     let earth = self.earth(world, *ground, *part);
                     if is_set { Earth { gives: gives::ANY_COLOR, ..earth } } else { earth }
@@ -878,6 +890,15 @@ impl Extractor3D {
                     Shape::Mesh(mesh.clone())
                 });
                 self.instance(walk, entity, at, matrix, shown && info.enabled && mesh.visible);
+                drawn = true;
+            } else if kind == TypeId::of::<PlantKind3D>() {
+                let (Some(plant), (shown, Some(_))) = (walk.world.component::<PlantKind3D>(info.id), place()) else {
+                    continue;
+                };
+                let mesh = plant.mesh();
+                let at = self.slot(info.id, |shape| matches!(shape, Shape::Mesh(old) if *old == mesh), || Shape::Mesh(mesh.clone()));
+                self.sow(at);
+                self.instance(walk, entity, at, Affine3::IDENTITY, shown && info.enabled);
                 drawn = true;
             } else if kind == TypeId::of::<PrototypeBlock3D>() {
                 let (Some(block), (shown, Some(matrix))) = (walk.world.component::<PrototypeBlock3D>(info.id), place())
@@ -1045,7 +1066,7 @@ impl Extractor3D {
                     blend,
                     priority: volume.priority,
                 });
-            } else if kind == TypeId::of::<GrassField3D>() && walk.world.hierarchy_enabled(id) {
+            } else if kind == TypeId::of::<PlantField3D>() && walk.world.hierarchy_enabled(id) {
                 // One for each entity, as it is kept by.
                 if let Some(matrix) = place().1
                     && self.grass.last().is_none_or(|(last, _)| last.owner != id)
@@ -1173,6 +1194,7 @@ impl Extractor3D {
             rides: false,
             run: None,
             plant: None,
+            crop: None,
         };
         let at = self.vacant();
         self.slots[at] = Some(slot);
@@ -1182,15 +1204,17 @@ impl Extractor3D {
 
     /// A place in the list of instances that nobody has.
     fn vacant(&mut self) -> usize {
-        let at = self.free.pop().map_or(self.slots.len(), |at| at as usize);
-        if at == self.slots.len() {
-            self.slots.push(None);
-            self.has.push(Has::default());
-            self.sights.push(None);
-            self.instances.push(GpuInstance::zeroed());
-            self.dirty.resize(self.instances.len().div_ceil(64), 0);
-        }
-        at
+        self.free.pop().map_or_else(|| self.another(), |at| at as usize)
+    }
+
+    /// One more place at the end of the list.
+    fn another(&mut self) -> usize {
+        self.slots.push(None);
+        self.has.push(Has::default());
+        self.sights.push(None);
+        self.instances.push(GpuInstance::zeroed());
+        self.dirty.resize(self.instances.len().div_ceil(64), 0);
+        self.slots.len() - 1
     }
 
     /// Draws a slot with the mesh it waits for, once that is there.
@@ -1213,7 +1237,8 @@ impl Extractor3D {
 
     fn instance(&mut self, walk: &Walk, entity: &Entity, at: usize, matrix: Affine3, shown: bool) {
         self.take_over(at);
-        if self.shares {
+        let is_crop = self.slots[at].as_ref().is_some_and(|slot| slot.crop.is_some());
+        if self.shares && !is_crop {
             self.grow(at);
         }
         let posed = self.pose(walk, entity, at);
@@ -1222,8 +1247,10 @@ impl Extractor3D {
         let is_block = !matches!(slot.shape, Shape::Mesh(_));
         let rides = std::mem::replace(&mut slot.rides, is_block && hangs_on_a_body(walk.world, entity));
         let (version, ready) = slot.mesh.map_or((NONE, None), |mesh| self.meshes.get(mesh));
-        let same = slot.overrides.iter().eq(entity.enabled_components::<Material3D>())
-            && GroundLook::is_of(slot.ground.as_deref(), entity);
+        // What a field stands on may be beside it, and its materials aren't those of the plants.
+        let same = is_crop
+            || slot.overrides.iter().eq(entity.enabled_components::<Material3D>())
+                && GroundLook::is_of(slot.ground.as_deref(), entity);
         let since = std::mem::replace(&mut slot.texture_version, self.textures.version);
         let retouched = since != self.textures.version
             && slot.textures.is_some_and(|set| self.uses.changed_since(set, &self.textures, since));
@@ -1353,6 +1380,11 @@ impl Extractor3D {
                 (true, false) => old.prev_world,
             };
         }
+        if let Some(crop) = &mut slot.crop {
+            crop.is_new(now);
+            self.sights[at] = None;
+            return;
+        }
         if !is_settled(&now) || posed.moving {
             // The next frame has to say that it hasn't moved since this one.
             self.visits.next_time(slot.component.owner);
@@ -1424,6 +1456,9 @@ impl Extractor3D {
             if let Some(plant) = slot.plant {
                 self.uproot(*plant);
             }
+            if let Some(crop) = slot.crop {
+                self.reap(at, *crop);
+            }
             if let Some(run) = slot.run {
                 self.drop_run(run);
             }
@@ -1463,6 +1498,10 @@ fn sight_of(slot: &Slot, meshes: &MeshTable) -> Option<Sight> {
 
 /// The lowest and highest corner of what a slot shows, in the world. `None` while it shows nothing.
 fn box_of(slot: &Slot, meshes: &MeshTable) -> Option<(Vec3, Vec3)> {
+    // Plants stand all over their field.
+    if slot.crop.is_some() {
+        return None;
+    }
     let (matrix, true) = slot.made_for? else { return None };
     let header = meshes.get(slot.mesh?).1?.mesh.header();
     let (low, high) = match &slot.run {
@@ -1641,6 +1680,7 @@ fn settings_of(request: &ViewRequest3D, look: Option<&WorldEnvironment3D>) -> Se
         apply_look(look, request.quality, &mut settings);
     }
     request.by_hand.apply(&mut settings);
+    settings.foliage *= look.map_or(1.0, |look| look.foliage_amount.max(0.0));
     if let Some(Detail3D { threshold_px, triangle_budget, detail_distance }) = request.detail {
         settings = Settings3D { threshold_px, triangle_budget, detail_distance, ..settings };
     }
@@ -1652,7 +1692,7 @@ fn settings_of(request: &ViewRequest3D, look: Option<&WorldEnvironment3D>) -> Se
 fn apply_look(look: &WorldEnvironment3D, chosen: Quality3D, settings: &mut Settings3D) {
     let is_free = chosen == Quality3D::Auto;
     let of = |wanted: Quality3D| if is_free { wanted } else { wanted.min(chosen) };
-    ByHand3D { shadows: of(look.shadows), textures: of(look.textures), grass: of(look.grass), ..Default::default() }
+    ByHand3D { shadows: of(look.shadows), textures: of(look.textures), foliage: of(look.foliage), ..Default::default() }
         .apply(settings);
     let switch = |wanted: Switch3D, now: bool| wanted.or(now) && (is_free || now);
     settings.gtao = switch(look.ambient_occlusion, settings.gtao);
@@ -1707,7 +1747,7 @@ mod look_tests {
             quality: Quality3D::Performance,
             shadows: Quality3D::Quality,
             textures: Quality3D::Balanced,
-            grass: Quality3D::Quality,
+            foliage: Quality3D::Quality,
             gi: Gi3D::Probes,
             ambient_occlusion: Switch3D::On,
             reflections: Switch3D::On,
@@ -1717,7 +1757,7 @@ mod look_tests {
         let settings = settings_of(&ViewRequest3D::default(), Some(&rich));
         assert_eq!(settings.shadow_pool, Settings3D::high().shadow_pool);
         assert_eq!(settings.texture_budget_bytes, Settings3D::balanced().texture_budget_bytes);
-        assert_eq!((settings.grass, settings.gi), (1.0, GiMode::Probes));
+        assert_eq!((settings.foliage, settings.gi), (1.0, GiMode::Probes));
         assert!(settings.gtao && settings.reflections);
         assert_eq!((settings.threshold_px, settings.render_scale), (low.threshold_px, low.render_scale));
         // A player whose card can't do that gets none of it.

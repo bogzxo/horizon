@@ -183,9 +183,20 @@ var<private> known: Asked;            // the same, once it has been read
 
 /// A plant from shared parts is there as a whole and as its parts, and one of the two is drawn: the whole down to the
 /// error it is good for. Everybody asks the whole, so all of them give the same answer.
+///
+/// One of many small plants has both marks and is there up to a distance of its own. In a page of the sun, which knows no
+/// distance, it throws a shadow only where that is more than a few texels large.
+const LEAST_SHADOW = 3.0;
 fn steps_aside(instance: u32) -> bool {
     let kind = instances[instance].flags & (INSTANCE_PART | INSTANCE_WHOLE);
     if kind == 0u { return false; }
+    if kind == (INSTANCE_PART | INSTANCE_WHOLE) {
+        if (view.flags & VIEW_ORTHO) != 0u {
+            return meshes[instances[instance].mesh].bounds_radius * instances[instance].max_scale * view.lod_scale < LEAST_SHADOW;
+        }
+        let at = vec3<f32>(instances[instance].world[0].w, instances[instance].world[1].w, instances[instance].world[2].w);
+        return distance(at, view.camera_pos) > bitcast<f32>(instances[instance].user);
+    }
     let whole = select(instance, instances[instance].user, kind == INSTANCE_PART);
     // A part whose whole isn't there stands for itself.
     if whole >= view.instance_count { return false; }

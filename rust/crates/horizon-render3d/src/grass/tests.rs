@@ -83,7 +83,7 @@ fn too_much() -> GrassField {
 #[test]
 fn a_field_that_asks_for_too_much_is_thinner() {
     let camera = looking(Vec3::new(0.0, 9.0, 60.0), Vec3::new(0.0, 0.0, 0.0));
-    let of = |field: &GrassField, camera: &Camera| field.fitting(camera, SIZE, field.reach, field.full);
+    let of = |field: &GrassField, camera: &Camera| field.fitting(camera, SIZE, field.reach, field.full, 1.0);
     let usual = GrassField { samples: too_much().samples, size: [151; 2], ..Default::default() };
     assert_eq!(of(&usual, &camera), usual.full, "a usual field fits");
     let much = too_much();
@@ -215,6 +215,41 @@ fn grass_throws_shade_on_the_floor_beside_it() {
         // The blades keep their light.
         let changed = (0..bare.hdr.len()).filter(|i| with.depth[*i] != bare.depth[*i] && (with.hdr[*i] - without.hdr[*i]).abs().max_element() > 1.0e-3);
         assert_eq!(changed.count(), 0, "{}: blades have changed", rig.name);
+    });
+}
+
+/// What a player sees of the floor in a field that is painted to the most: ahead from the height of their eyes, 45 degrees down and
+/// straight down. More foliage leaves less of it, and that of `cinematic` next to nothing, without any other plants. The picture is
+/// the same each time.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_most_foliage_hides_the_floor() {
+    Rig::each(module_path!(), "the_most_foliage_hides_the_floor", |rig| {
+        let eye = Vec3::new(0.3, 1.7, 0.2);
+        for (way, along, least) in [("ahead", Vec3::NEG_Z, 0.05), ("45 degrees down", Vec3::new(0.0, -1.0, -1.0), 0.05), ("straight down", Vec3::new(0.0, -1.0, -0.001), 0.1)] {
+            let camera = looking(eye, eye + along);
+            let settings = Settings3D { gtao: false, bloom: false, taa: false, ..Default::default() };
+            let mut stage = Stage::new(&rig, View3D { extent: SIZE, camera, previous: camera, settings, ..Default::default() });
+            stage.world.environment = GpuEnvironment { sun_direction: [0.0, -1.0, 0.0], ambient: [1.0; 3], ..Zeroable::zeroed() };
+            let cube = stage.cook(&primitives::cuboid(Vec3::ONE));
+            let grey = GpuMaterial { base_color: [0.5, 0.5, 0.5, 1.0], roughness: 1.0, ..Default::default() };
+            stage.place(cube, Vec3::new(0.0, -0.5, 0.0), Quat::IDENTITY, Vec3::new(100.0, 1.0, 100.0), grey);
+            stage.settle(&rig);
+            let bare = stage.shoot(&rig);
+            let samples = vec![GrassField::sample(0.0, 1.0); 201 * 201].into();
+            stage.world.grass = vec![GrassField { origin: Vec2::splat(-50.0), spacing: 0.5, size: [201; 2], samples, blade_height: 0.4, leaves: 0.375, ..Default::default() }];
+            let left = [0.0, 0.35, 0.6, 1.0, 2.0].map(|foliage| {
+                stage.world.views[0].settings.foliage = foliage;
+                let shot = stage.shoot(&rig);
+                assert!(shot.depth == stage.shoot(&rig).depth, "{}: it isn't the same twice", rig.name);
+                let floor = || (0..bare.depth.len()).filter(|i| bare.depth[*i] > 0.0);
+                floor().filter(|i| shot.depth[*i] == bare.depth[*i]).count() as f32 / floor().count() as f32
+            });
+            println!("{}: looking {way}, of the floor is seen {left:.3?} with a foliage of 0, 0.35, 0.6, 1 and 2", rig.name);
+            assert_eq!(left[0], 1.0, "{}: nothing grows with a foliage of 0", rig.name);
+            assert!(left.windows(2).all(|two| two[1] < two[0]), "{}", rig.name);
+            assert!(left[4] <= least, "{}: looking {way}", rig.name);
+        }
     });
 }
 
@@ -535,11 +570,11 @@ fn a_blade_shares_its_corners() {
 fn a_field_takes_as_much_room_as_it_can_fill() {
     let field = |long: u32| GrassField { origin: Vec2::splat(-5.5), size: [long; 2], blades: 400.0, ..Default::default() };
     let small = field(12);
-    let rooms = small.rooms(80.0);
+    let rooms = small.rooms(80.0, 1.0);
     assert!(rooms.windows(2).all(|pair| pair[0] < pair[1]), "{rooms:?}");
     // 15 square metres each way, with 13 bundles each.
     assert_eq!(rooms[3] - rooms[2], 15 * 15 * 13);
-    let large = field(1001).rooms(80.0);
+    let large = field(1001).rooms(80.0, 1.0);
     assert_eq!(large[3] - large[2], ROOM);
     assert!(large[1] < ROOM / 2, "near blades stand in a few square metres: {large:?}");
     assert_eq!(small.squares(Vec3::ZERO, 80.0), ([-7, -7], [14, 14]));

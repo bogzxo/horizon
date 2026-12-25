@@ -249,6 +249,9 @@ impl Extractor3D {
             Some(slot) => Some(slot),
             None => {
                 let part = &self.instances[instance as usize];
+                if part.flags & crops::ENDS == crops::ENDS {
+                    return self.slots.get(*self.heads.get(part.entity as usize)? as usize)?.as_ref();
+                }
                 let is_part = part.flags & INSTANCE_PART != 0;
                 is_part.then(|| self.slots.get(part.user as usize)?.as_ref()).flatten()
             }

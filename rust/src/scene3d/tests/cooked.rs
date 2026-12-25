@@ -462,6 +462,71 @@ fn a_model_gets_its_wind_without_a_gap() {
     assert!(!stage.extractor.sways(), "nothing is left to move");
 }
 
+/// Kinds of plants are one component and many instances. Fewer stand there in a lower quality, none where the camera is far away, and
+/// never more around it than the renderer has room for.
+#[test]
+fn plants_of_a_field_are_there_around_the_camera() {
+    let project = Project::new();
+    let mut stage = Stage::new();
+    stage.extractor.set_library(Some(&project.library()));
+    let ground = place(&mut stage.world, Vec3::new(0.0, -0.5, 0.0));
+    stage.world.add(ground, PrototypeBlock3D { size: Vec3::new(100.0, 1.0, 100.0), ..Default::default() });
+    let field = place(&mut stage.world, Vec3::ZERO);
+    stage.world.add(field, PlantField3D { size: Vec3::new(80.0, 4.0, 80.0), ..Default::default() });
+    let plant = PlantKind3D { asset: AssetPath::new("floor.obj"), scale: 0.02, reach: 20.0, ..Default::default() };
+    stage.world.add(field, plant.clone());
+    let shown = |stage: &mut Stage, foliage: f32| {
+        let settings = Settings3D { foliage, ..Default::default() };
+        let ask = [ViewRequest3D { settings, ..ViewRequest3D::default() }];
+        let mut frame = stage.extractor.extract(&stage.world, 1.0, &ask);
+        until("the plants", || {
+            Plants3D::find_ground(&mut stage.world);
+            let anew = Plants3D::grow(&mut stage.world, stage.extractor.grass());
+            frame = stage.extractor.extract(&stage.world, 1.0, &ask);
+            !anew && !stage.extractor.is_loading() && !stage.world.resources.get::<Plants3D>().unwrap().is_growing()
+        });
+        let plants = frame.instances.iter().filter(|instance| instance.flags & INSTANCE_VISIBLE != 0 && instance.flags & INSTANCE_PART != 0 && instance.flags & INSTANCE_WHOLE != 0);
+        plants.map(|plant| (plant.world.map(|row| row[3].to_bits()), f32::from_bits(plant.user))).collect::<Vec<_>>()
+    };
+    let all = shown(&mut stage, 1.0);
+    assert!(all.len() > 500, "{}", all.len());
+    // The last ones to come end first.
+    assert!(all.iter().all(|(_, reach)| (13.9..20.1).contains(reach)));
+    let few = shown(&mut stage, 0.35);
+    let part = few.len() as f32 / all.len() as f32;
+    assert!((0.3..0.4).contains(&part) && few.iter().all(|(at, _)| all.iter().any(|(other, _)| at == other)), "{part}");
+    assert_eq!(shown(&mut stage, 0.0).len(), 0);
+    // Nobody far away sees them, and they come back.
+    stage.move_to(stage.camera, Vec3::new(0.0, 0.0, 300.0));
+    assert_eq!(shown(&mut stage, 1.0).len(), 0);
+    stage.move_to(stage.camera, Vec3::Z * 10.0);
+    let mut back = shown(&mut stage, 1.0);
+    let mut before = all.clone();
+    back.sort_unstable_by_key(|plant| plant.0);
+    before.sort_unstable_by_key(|plant| plant.0);
+    assert_eq!(back, before);
+
+    // A hundred on a square metre up to 40 m away are far too many.
+    *stage.world.get_mut::<PlantKind3D>(field).unwrap() = PlantKind3D { spacing: 0.1, share: 1.0, reach: 40.0, ..plant.clone() };
+    stage.move_to(stage.camera, Vec3::ZERO);
+    let around = |plants: &[([u32; 3], f32)]| plants.iter().filter(|(at, reach)| Vec3::from(at.map(f32::from_bits)).length() < *reach).count();
+    let crowd = shown(&mut stage, 2.0);
+    let near = around(&crowd);
+    assert!((100_000..QUEUE_CAP as usize * 6 / 10).contains(&near), "{near} of {}", crowd.len());
+
+    // Bushes that hide somebody stand there from everywhere, in every quality.
+    *stage.world.get_mut::<PlantKind3D>(field).unwrap() = PlantKind3D { thins_out: false, spacing: 2.0, ..plant };
+    stage.move_to(stage.camera, Vec3::new(0.0, 0.0, 300.0));
+    let bushes = shown(&mut stage, 0.35);
+    assert!(bushes.len() > 500 && bushes == shown(&mut stage, 2.0), "{}", bushes.len());
+    stage.world.destroy(field);
+    assert_eq!(shown_without(&mut stage), 0);
+}
+
+fn shown_without(stage: &mut Stage) -> usize {
+    stage.frame().instances.iter().filter(|instance| instance.flags & INSTANCE_WHOLE != 0 && instance.flags & INSTANCE_VISIBLE != 0).count()
+}
+
 /// A trunk of 3 metres with a branch to the right, both flat and seen from the front.
 fn flat_tree() -> String {
     let mut text = String::new();
