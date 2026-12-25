@@ -167,17 +167,25 @@ impl TextDocument {
             let least = filled.iter().copied().map(indent).min().unwrap_or(0);
             let next = filled.first().copied().unwrap_or_default();
             let closes = next.trim_start().starts_with(['}', ')', ']']);
+            let body = indent(next);
             let first = first.trim_end();
-            if first.ends_with([':', '{', '(', '[']) {
-                // The body of a block is one step in. What comes less deep behind it is as deep as its first line.
-                let body = indent(next);
-                if least < body || closes { least } else { body.saturating_sub(self.indent.len()) }
-            } else if first.ends_with([';', '}']) || least == 0 {
-                least
+            let base = if first.ends_with([':', '{', '(', '[']) {
+                // What comes less deep behind the body of a block is as deep as the line that began it. Without that
+                // the body is one step in.
+                let behind = filled.iter().copied().map(indent).find(|&deep| closes || deep < body);
+                behind.unwrap_or(body.saturating_sub(self.indent.len()))
+            } else if closes || !(first.ends_with([';', '}']) || least == 0) {
+                // It ends what began further out, or the next line may go on with this one, and then nothing says how
+                // deep it was.
+                return None;
             } else {
-                // The next line may go on with this one, and then nothing says how deep it was.
+                body
+            };
+            // Some of it is further out than the first line was, and has no place in here.
+            if least < base {
                 return None;
             }
+            base
         };
         let mut out = first[indent(first).min(base)..].to_owned();
         for line in rest.split('\n') {
@@ -337,6 +345,9 @@ mod tests {
         assert_eq!(deep("y();\n    z();").unwrap(), "y();\n        z();");
         assert_eq!(deep("let x = foo\n        .bar();"), None, "it goes on with the line above");
         assert_eq!(deep("- a: 1\n  b: 2"), None);
+        for further_out in ["return x;\n}", "a();\n    b();\n}", "if x {\n        y();\n    }\n}"] {
+            assert_eq!(deep(further_out), None, "{further_out}");
+        }
         assert_eq!(deep("one line"), None);
         doc.move_to(at(3, 1), false);
         assert_eq!(doc.as_deep_as_the_caret("a\n    b"), None);
