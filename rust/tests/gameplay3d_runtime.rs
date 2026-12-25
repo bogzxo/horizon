@@ -990,6 +990,30 @@ behaviour Probe {
     }
 }
 
+/// Ticks from before a change of the scripts are played again as the scripts of that time saw the world, also if only the
+/// scripts of now, or only those of then, name the weather.
+#[test]
+fn going_back_over_a_change_of_scripts_finds_the_weather_of_that_time() {
+    let file = |line: &str| {
+        format!("behaviour Probe {{\n    var tick: int = 0;\n    on fixed_tick(dt) {{ this.tick += 1; {line} }}\n}}")
+    };
+    let [names_it, does_not] = [file("weather.wind = (this.tick % 10) * 0.05;"), file("")];
+    for (before, after) in [(&names_it, &does_not), (&does_not, &names_it)] {
+        let mut game = Game::new(before, "entity Sky { Weather weather { rain: 0.5 } }\nentity Probe { Probe probe {} }");
+        game.host.record_history(600);
+        let run = |game: &mut Game| (0..90).map(|_| { game.step(); game.state() }).collect::<Vec<_>>();
+        let first = run(&mut game);
+        game.host.reload_scripts(&mut game.world, &[ScriptSource::new("scripts/Probe.hor", after.as_str())]).unwrap();
+        let second = run(&mut game);
+        for tick in [40, 130, 75, 170] {
+            game.host.rewind_to_tick(&mut game.world, tick).unwrap();
+            let there = if tick <= 90 { &first[tick as usize - 1] } else { &second[tick as usize - 91] };
+            assert!(*there == game.state(), "tick {tick} was another one");
+        }
+        assert_eq!(game.host.take_output(), "");
+    }
+}
+
 #[test]
 fn a_weather_that_is_switched_off_is_none() {
     let mut game = Game::new(

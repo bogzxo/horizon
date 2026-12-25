@@ -691,8 +691,9 @@ pub struct GameplayHost {
     last_input: TickInput,
     sprite_frames: HashMap<String, crate::components2d::SpriteFrame>,
     comp_types: HashMap<String, Rc<CompType>>,
-    /// Whether any script names `pipeline`, and the entity that is it, as last seen.
-    uses_pipeline: bool,
+    /// What the scripts that run name.
+    named: Named,
+    /// The entity that is `pipeline`, as last seen.
     pipeline: Option<EntityId>,
     tier: ScriptTier,
     /// What `print` and `println` wrote and the host has not taken yet.
@@ -737,9 +738,8 @@ pub struct GameplayHost {
     hides_drawings: bool,
     /// In seconds, of the last tick.
     tick_length: f32,
-    /// What the questions of a 2D project are about, and whether any script asks one.
+    /// What the questions of a 2D project are about.
     plane: plane2d::Hands,
-    uses_plane: bool,
     /// What a debugger needs to stop in the middle of a tick.
     stops: Stops,
     reloads: Reloads,
@@ -753,35 +753,42 @@ pub struct GameplayHost {
 #[derive(Default)]
 struct Space {
     hands: Hands,
-    /// Whether any script names `pipeline3d`, and the entity whose environment it is, as last seen.
-    uses_pipeline: bool,
+    /// The entity whose environment is `pipeline3d`, as last seen.
     environment: Option<EntityId>,
-    /// Whether any script names `weather`.
-    uses_weather: bool,
-    /// Whether any script asks for the `weight` of a body.
-    uses_weight: bool,
     /// What the scripts asked of the engine and it has not taken yet.
     capture_mouse: Option<bool>,
     cut: bool,
     contacts: Vec<Contact3D>,
 }
 
-#[cfg(feature = "nanite")]
-impl Space {
-    fn take_named(&mut self, named: Named3D) {
-        self.uses_pipeline = named.pipeline;
-        self.uses_weather = named.weather;
-        self.uses_weight = named.weight;
-        self.hands.borrow_mut().tells_kinds = named.made_of;
+/// Which words of the engine the scripts name, so that what nobody asks for costs nothing. A whole state keeps it, because
+/// the scripts of an earlier tick may have been others.
+#[derive(Clone, Copy, Default)]
+pub(in crate::gameplay) struct Named {
+    pipeline: bool,
+    /// Whether any of them asks something of the scene of a 2D project.
+    plane: bool,
+    #[cfg(feature = "nanite")]
+    space: Named3D,
+}
+
+impl Named {
+    fn of(sources: &[ScriptSource], is_3d: bool) -> Self {
+        Self {
+            pipeline: sources.iter().any(|source| mentions(&source.text, "pipeline", '.')),
+            plane: !is_3d && plane2d::asks(sources),
+            #[cfg(feature = "nanite")]
+            space: if is_3d { Named3D::of(sources) } else { Named3D::default() },
+        }
     }
 }
 
-/// Which words of a 3D game its scripts name, so that what nobody asks for costs nothing.
 #[cfg(feature = "nanite")]
 #[derive(Clone, Copy, Default)]
 struct Named3D {
     pipeline: bool,
     weather: bool,
+    /// The weight of a body.
     weight: bool,
     made_of: bool,
 }
@@ -1221,23 +1228,16 @@ impl Declared {
 /// so who compiles beside the game does that too.
 pub(super) struct Noted {
     declared: Declared,
-    uses_pipeline: bool,
-    #[cfg(feature = "nanite")]
-    named: Named3D,
-    uses_plane: bool,
+    named: Named,
     /// The sounds they name.
     sounds: Vec<String>,
 }
 
 impl Noted {
     pub fn of(sources: &[ScriptSource], program: &Program, is_3d: bool) -> Self {
-        let used = |name| sources.iter().any(|source| mentions(&source.text, name, '.'));
         Self {
             declared: Declared::of(program),
-            uses_pipeline: used("pipeline"),
-            #[cfg(feature = "nanite")]
-            named: if is_3d { Named3D::of(sources) } else { Named3D::default() },
-            uses_plane: !is_3d && plane2d::asks(sources),
+            named: Named::of(sources, is_3d),
             sounds: sounds::files(sources, program),
         }
     }
@@ -1409,16 +1409,16 @@ impl GameplayHost {
         vm.heap_mut().seed_random(seed.unwrap_or_else(hidl_std::math::any_seed));
         install_math_effects(&mut vm);
         install_standard_library(&mut vm)?;
+        let named = Named::of(&sources, is_3d);
         #[cfg(feature = "nanite")]
-        let mut space = Space::default();
+        let space = Space::default();
         #[cfg(feature = "nanite")]
         if is_3d {
-            space.take_named(Named3D::of(&sources));
+            space.hands.borrow_mut().tells_kinds = named.space.made_of;
             space.hands.borrow_mut().set_layers(layers.as_slice().into());
             physics3d::install(&mut vm)?;
         }
         let plane = plane2d::Hands::default();
-        let uses_plane = !is_3d && plane2d::asks(&sources);
         if !is_3d {
             plane.borrow_mut().set_layers(layers.as_slice().into());
             plane2d::install(&mut vm)?;
@@ -1448,7 +1448,6 @@ impl GameplayHost {
         vm.finish_tick()?;
         let codecs = standard_snapshot_codecs(assets.clone())
             .map_err(|e| GameplayError::Snapshot(e.to_string()))?;
-        let uses_pipeline = sources.iter().any(|source| mentions(&source.text, "pipeline", '.'));
         let reloads = Reloads::of(vm.shared_program().clone());
         Ok(Self {
             vm,
@@ -1469,7 +1468,7 @@ impl GameplayHost {
             last_input: TickInput::default(),
             sprite_frames: HashMap::new(),
             comp_types: HashMap::new(),
-            uses_pipeline,
+            named,
             pipeline: None,
             tier,
             output: problem.into_iter().chain(no_options).map(|problem| problem + "\n").collect(),
@@ -1498,7 +1497,6 @@ impl GameplayHost {
             hides_drawings: false,
             tick_length: 0.0,
             plane,
-            uses_plane,
             stops: Stops::default(),
             reloads,
             states: States::default(),
@@ -1894,7 +1892,7 @@ impl GameplayHost {
             hands.borrow_mut().give(world);
             return out;
         }
-        if self.uses_plane {
+        if self.named.plane {
             let hands = self.plane.clone();
             hands.borrow_mut().take(world);
             let out = plane2d::lend(&hands, || scripts(self, world));
@@ -1911,7 +1909,7 @@ impl GameplayHost {
         if self.is_3d {
             self.space.hands.borrow_mut().asker = instance.map(|(_, entity)| entity);
         }
-        if self.uses_plane {
+        if self.named.plane {
             self.plane.borrow_mut().asker = instance.map(|(_, entity)| entity);
         }
     }
@@ -2177,7 +2175,7 @@ impl GameplayHost {
 
     /// Tells `physics2d` or `physics3d` the views of the entities, which their answers name.
     fn note_entities(&mut self) {
-        if self.uses_plane {
+        if self.named.plane {
             let views = self.state.views.0.iter().flatten();
             let mut plane = self.plane.borrow_mut();
             plane.set_entities(views.clone().map(|(id, view)| (*id, view.handle)));
@@ -2216,7 +2214,7 @@ impl GameplayHost {
             self.add_component_view(world, id, "pipeline", crate::assets2d::RENDER_PIPELINE)?;
         }
         #[cfg(feature = "nanite")]
-        if self.space.uses_pipeline
+        if self.named.space.pipeline
             && pipeline3d::is_environment(world, id)
             && let Some(view) = self.state.views.get(&id)
             && !view.comps.iter().any(|comp| comp.ty.kind3d == Some(Kind3D::Environment))
@@ -2586,7 +2584,7 @@ impl GameplayHost {
                     physics3d::show_character(heap, comp.handle, &mut comp.character, now)?;
                 }
                 #[cfg(feature = "nanite")]
-                if self.space.uses_weight
+                if self.named.space.weight
                     && comp.ty.kind3d == Some(Kind3D::Rigid)
                     && let Some(physics) = world.resources.get::<Physics3D>()
                 {
@@ -3127,7 +3125,7 @@ impl GameplayHost {
     fn ensure_pipeline(&mut self, world: &mut World) {
         self.ensure_pipeline2d(world);
         #[cfg(feature = "nanite")]
-        if self.space.uses_pipeline
+        if self.named.space.pipeline
             && !self.space.environment.is_some_and(|id| pipeline3d::is_environment(world, id))
         {
             self.space.environment = Some(pipeline3d::environment(world));
@@ -3138,7 +3136,7 @@ impl GameplayHost {
     fn ensure_pipeline2d(&mut self, world: &mut World) {
         use crate::components2d::{PipelinePreset2D, PipelineSettings2D, SceneLight2D};
         let is_there = |world: &World, id| world.get::<PipelineSettings2D>(id).is_some();
-        if !self.uses_pipeline || self.pipeline.is_some_and(|id| is_there(world, id)) {
+        if !self.named.pipeline || self.pipeline.is_some_and(|id| is_there(world, id)) {
             return;
         }
         self.pipeline = world.iter().map(|(id, _)| id).find(|id| is_there(world, *id));
@@ -3717,7 +3715,7 @@ impl GameplayHost {
             let left = &called[done..];
             #[cfg(feature = "nanite")]
             let hands = self.is_3d.then_some(&self.space.hands);
-            let plane = self.uses_plane.then_some(&self.plane);
+            let plane = self.named.plane.then_some(&self.plane);
             // As in `run_as`.
             let mut owner = |next: usize| {
                 let instance = &instances[left[next]];
@@ -4492,6 +4490,7 @@ impl GameplayHost {
             world: snapshot?,
             vm: self.vm.checkpoint()?,
             state: self.state.keep(),
+            named: self.named,
             hits: world
                 .query::<ScriptBinding>()
                 .filter(|(_, binding)| !binding.inbox.borrow().is_empty())
@@ -4542,6 +4541,7 @@ impl GameplayHost {
             self.take_declared(Declared::of(self.vm.program()));
             self.look_at_program();
         }
+        self.take_named(entry.named);
         self.refresh_hooks();
         self.fault = None;
         self.wishes = Wishes::default();
@@ -4582,18 +4582,22 @@ impl GameplayHost {
         self.take_noted(sources, noted);
     }
 
+    /// For the scripts that run from now on.
+    pub(super) fn take_named(&mut self, named: Named) {
+        self.named = named;
+        #[cfg(feature = "nanite")]
+        {
+            self.space.hands.borrow_mut().tells_kinds = named.space.made_of;
+        }
+    }
+
     /// `noted` is what the scripts are and what they became.
     fn take_noted(&mut self, sources: Vec<ScriptSource>, noted: Noted) {
-        self.uses_pipeline = noted.uses_pipeline;
         #[cfg(feature = "nanite")]
-        if self.is_3d {
-            let was_named = self.space.uses_weather;
-            self.space.take_named(noted.named);
-            if !was_named {
-                self.forget_weather();
-            }
+        if !self.named.space.weather {
+            self.forget_weather();
         }
-        self.uses_plane = noted.uses_plane;
+        self.take_named(noted.named);
         self.note_entities();
         self.sources = sources;
         self.take_declared(noted.declared);

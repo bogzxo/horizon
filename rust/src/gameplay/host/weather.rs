@@ -85,7 +85,7 @@ fn weather_now(world: &World, owner: Option<EntityId>) -> ([f32; FIELDS.len()], 
 impl GameplayHost {
     /// Shows the scripts the weather as it is now.
     pub(super) fn show_weather(&mut self, world: &World) -> Result<(), Trap> {
-        let Some(view) = self.globals.weather.filter(|_| self.space.uses_weather) else { return Ok(()) };
+        let Some(view) = self.globals.weather.filter(|_| self.named.space.weather) else { return Ok(()) };
         let (now, wetness) = weather_now(world, weather_owner(world));
         let heap = self.vm.heap_mut();
         let before = numbers(heap.object(view)?);
@@ -102,7 +102,7 @@ impl GameplayHost {
 
     /// The changes that scripts have asked for since the last one was carried out, the first one first.
     fn weather_asked(&self) -> Result<Vec<Request>, Trap> {
-        let Some(view) = self.globals.weather.filter(|_| self.space.uses_weather) else { return Ok(Vec::new()) };
+        let Some(view) = self.globals.weather.filter(|_| self.named.space.weather) else { return Ok(Vec::new()) };
         let heap = self.vm.heap();
         let mut asked = Vec::new();
         let mut next = heap.object(view)?.get("_asked").cloned();
@@ -131,7 +131,7 @@ impl GameplayHost {
 
     /// Does what the scripts asked of the weather, in the order they asked.
     pub(super) fn carry_out_weather(&mut self, world: &mut World) -> Result<(), Trap> {
-        let Some(view) = self.globals.weather.filter(|_| self.space.uses_weather) else { return Ok(()) };
+        let Some(view) = self.globals.weather.filter(|_| self.named.space.weather) else { return Ok(()) };
         let asked = self.weather_asked()?;
         let last = numbers(self.vm.heap().object(view)?);
         let shown = self.state.weather.shown;

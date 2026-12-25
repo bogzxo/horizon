@@ -248,6 +248,8 @@ impl GameplayHost {
             let done = run(host, world);
             let restored = host.restore_whole(world, &saved);
             host.set_sources(sources);
+            // Those may be newer than the scripts that ran at that moment.
+            host.take_named(saved.named);
             host.count_as_newest(newest);
             host.swap_input_of_state(next);
             host.set_last_input(input);

@@ -26,7 +26,7 @@ use crate::{components2d::Hit2DEvent, nature::Happenings, scene2d::EditedByHand}
 
 use super::binding::ScriptBinding;
 use super::host::{
-    GameplayError, GameplayHost, KeptState, PICTURES, ReloadReport, ScriptFault, ScriptSource, SoundRequest, TickInput,
+    GameplayError, GameplayHost, KeptState, Named, PICTURES, ReloadReport, ScriptFault, ScriptSource, SoundRequest, TickInput,
 };
 use super::replay::TrailPose;
 
@@ -57,6 +57,7 @@ pub(crate) struct Whole {
     pub world: KeptWorld,
     pub vm: Checkpoint,
     pub state: KeptState,
+    pub(super) named: Named,
     /// Hits of the last step of the world that the scripts hear of in the next tick, by instance.
     pub(crate) hits: Vec<(u32, Vec<Hit2DEvent>)>,
     /// Fields that an editor has given other values, which the scripts take in the next tick, by instance.
