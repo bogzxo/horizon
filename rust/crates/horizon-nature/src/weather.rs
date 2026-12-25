@@ -2,6 +2,7 @@
 
 use std::any::TypeId;
 use std::cell::OnceCell;
+use std::collections::VecDeque;
 
 use glam::Vec3;
 use horizon_scene::{Component, Context, EntityId, World};
@@ -117,8 +118,8 @@ impl std::fmt::Display for NoWeather {
 impl std::error::Error for NoWeather {}
 
 /// The weather of the scene goes over into another one within so many seconds. With none it is there at once. The component
-/// has the new values from now on.
-pub fn change(world: &mut World, to: &Change, seconds: f32) -> Result<(), NoWeather> {
+/// has the new values from now on. Gives the number of the change, for [`WeatherNow::state`].
+pub fn change(world: &mut World, to: &Change, seconds: f32) -> Result<u64, NoWeather> {
     let entity = find(world).ok_or(NoWeather)?;
     let Some(own) = world.get_mut::<Weather>(entity) else { return Err(NoWeather) };
     let before = own.clone();
@@ -136,13 +137,26 @@ pub fn change(world: &mut World, to: &Change, seconds: f32) -> Result<(), NoWeat
     let length = if seconds.is_finite() { seconds.max(0.0) } else { 0.0 };
     // The component may have had its turn in this tick already.
     now.wish = Some((entity, wish.clone()));
+    now.count += 1;
+    let by = now.count;
     for (at, goal) in wish.values().into_iter().enumerate().filter(|(at, _)| to[*at].is_some()) {
-        now.going[at] = (length > 0.0).then(|| Going { from: now.values[at], passed: 0.0, length });
+        now.take_over(at);
+        now.going[at] = (length > 0.0).then(|| Going { from: now.values[at], to: goal, passed: 0.0, length, by });
         if length == 0.0 {
             now.values[at] = goal;
         }
     }
-    Ok(())
+    Ok(by)
+}
+
+/// How far a [`change`] has come.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeState {
+    UnderWay,
+    /// All its values are there.
+    Arrived,
+    /// Another change took one of its values before that, or somebody set the field.
+    TakenOver,
 }
 
 /// Who has the weather of the scene.
@@ -159,9 +173,15 @@ fn find(world: &World) -> Option<EntityId> {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 struct Going {
     from: f32,
+    to: f32,
     passed: f32,
     length: f32,
+    /// The number of its change.
+    by: u64,
 }
+
+/// So many changes that others took over are remembered. Whoever waits for one asks in every tick.
+const REMEMBERED: usize = 64;
 
 /// What everything outside sees of the weather.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -187,6 +207,10 @@ pub struct Outside {
 pub struct WeatherNow {
     values: [f32; VALUES],
     going: [Option<Going>; VALUES],
+    /// How many changes there were.
+    count: u64,
+    /// The last ones that didn't get to their end, the oldest first.
+    taken: VecDeque<u64>,
     wetness: f32,
     puddles: f32,
     snow_depth: f32,
@@ -242,12 +266,20 @@ impl WeatherNow {
     fn step(&mut self, dt: f32) {
         let wish = self.wish.take();
         self.owner = wish.as_ref().map(|(owner, _)| *owner);
+        if wish.is_none() {
+            // The weather was taken out of the scene, and its changes end with it.
+            (0..VALUES).for_each(|at| self.take_over(at));
+        }
         let wish = wish.map(|(_, weather)| weather).unwrap_or_default();
         self.winds[0] = self.winds[1];
         if !(dt > 0.0 && dt.is_finite()) {
             return;
         }
         for (at, goal) in wish.values().into_iter().enumerate() {
+            // Somebody set the field while it was on its way, and what is set is there at once.
+            if self.going[at].is_some_and(|going| going.to != goal) {
+                self.take_over(at);
+            }
             let Some(going) = &mut self.going[at] else {
                 self.values[at] = goal;
                 continue;
@@ -279,6 +311,27 @@ impl WeatherNow {
         // Three centimetres of melting snow soak the ground.
         self.wetness = (self.wetness + rain * dt / SOAKED + melts / 0.03 - dries).clamp(0.0, 1.0);
         self.puddles = (self.puddles + rain * dt / FILLED + melts / 0.1 - dries / DEEPER).clamp(0.0, 1.0);
+    }
+
+    /// Ends the way of a value before it is there, if it is on one.
+    fn take_over(&mut self, at: usize) {
+        let Some(going) = self.going[at].take() else { return };
+        if !self.taken.contains(&going.by) {
+            self.taken.push_back(going.by);
+            self.taken.drain(..self.taken.len().saturating_sub(REMEMBERED));
+        }
+    }
+
+    /// How far the [`change`] with this number has come. One of no time has arrived, and so has one that names no value.
+    /// A number that this weather doesn't know belongs to one that is gone, so nothing comes of it any more.
+    pub fn state(&self, change: u64) -> ChangeState {
+        if change > self.count || self.taken.contains(&change) {
+            ChangeState::TakenOver
+        } else if self.going.iter().flatten().any(|going| going.by == change) {
+            ChangeState::UnderWay
+        } else {
+            ChangeState::Arrived
+        }
     }
 
     pub fn outside(&self) -> Outside {
@@ -364,6 +417,32 @@ mod tests {
         assert!((0.45..0.55).contains(&half.wetness) && half.puddles > 0.1, "{half:?}");
         go_on(&mut world, 95.0);
         assert_eq!(now(&world).outside().wetness, 0.0);
+    }
+
+    #[test]
+    fn a_change_says_how_it_ended() {
+        use ChangeState::*;
+        let (mut world, id) = sky(Weather::default());
+        let rain = Change { rain: Some(1.0), wind: Some(0.5), ..Default::default() };
+        let first = change(&mut world, &rain, 2.0).unwrap();
+        go_on(&mut world, 1.0);
+        assert_eq!(now(&world).state(first), UnderWay);
+        // Another value goes its own way beside it.
+        let clouds = change(&mut world, &Change { clouds: Some(1.0), ..Default::default() }, 0.0).unwrap();
+        assert_eq!((now(&world).state(first), now(&world).state(clouds)), (UnderWay, Arrived));
+        go_on(&mut world, 1.1);
+        assert_eq!(now(&world).state(first), Arrived);
+        // It was there already when this one took its values.
+        let second = change(&mut world, &Change { rain: Some(0.0), wind: Some(0.0), ..Default::default() }, 2.0).unwrap();
+        go_on(&mut world, 0.5);
+        let third = change(&mut world, &Change { rain: Some(0.7), ..Default::default() }, 2.0).unwrap();
+        assert_eq!([first, second, third].map(|one| now(&world).state(one)), [Arrived, TakenOver, UnderWay]);
+        go_on(&mut world, 1.6);
+        assert_eq!((now(&world).state(second), now(&world).wind()), (TakenOver, 0.0), "the rest of it goes on");
+        // A script sets the field.
+        world.get_mut::<Weather>(id).unwrap().rain = 0.2;
+        go_on(&mut world, DT);
+        assert_eq!((now(&world).state(third), now(&world).outside().rain), (TakenOver, 0.2));
     }
 
     #[test]
