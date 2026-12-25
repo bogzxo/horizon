@@ -138,6 +138,20 @@ pub static SHARE_WIDTH: Switch = Switch::new(
     0.0,
     "TRIAL_SHARE_WIDTH",
 );
+pub static SHADOW_TURNS: Switch = Switch::new(
+    "shadow_turns",
+    "With sort_tiles, shadows of lamps. 0 all tiles of 8 x 8 pixels ask in each frame. 1 one tile of four asks for all its lamps, and the others go on with what the same place had before, if nothing in them moves and no lamp there has another shadow than before. Lamps with an edge of a shadow in the tile are asked for there too. 2 edges of shadows and leaves take turns too while the picture stands still",
+    [0.0, 2.0, 1.0],
+    0.0,
+    "TRIAL_SHADOW_TURNS",
+);
+pub static LIGHT_TURNS: Switch = Switch::new(
+    "light_turns",
+    "With sort_tiles, light of the surfaces. 0 all of them are lit in each frame. 1 one of two tiles of 8 x 8 pixels goes on with the light of the frame before if it stands still, has one colour, one roughness and no edge of a shadow, and no lamp there has changed. 2 the same with any colours and edges while the picture stands still, which says nothing about a camera that moves",
+    [0.0, 2.0, 1.0],
+    0.0,
+    "TRIAL_LIGHT_TURNS",
+);
 pub static FILTER_PLACES: Switch = Switch::new(
     "filter_places",
     "Shadows. Where pixels have the places of the filter from. 0 from a table in the shader, which each pixel copies on DX12 before it reads from it, 1 from a buffer",
@@ -224,6 +238,13 @@ pub static ROUGH_HALF: Switch = Switch::new(
     [0.0, 1.0, 1.0],
     0.0,
     "TRIAL_ROUGH_HALF",
+);
+pub static REFLECT_TURNS: Switch = Switch::new(
+    "reflect_turns",
+    "Reflections. 0 every pixel follows its ray in each frame, 2 and 4 one pixel of so many does. The others go on with what the same place mirrored before if it stands still, is dull and isn't beside an edge, for one frame at most while anything in the world moves. Takes the place of rough_half",
+    [0.0, 4.0, 2.0],
+    0.0,
+    "TRIAL_REFLECT_TURNS",
 );
 pub static NEAR_MARKS: Switch = Switch::new(
     "near_marks",
@@ -518,7 +539,7 @@ pub static PARTICLE_PAST: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 71] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES, &SHARE_WIDTH, &FILTER_PLACES, &BEHIND_WALLS, &SUN_ONCE, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &BY_PLACE, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &LAST_BRICKS, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &WIND_STRENGTH,
+pub static ALL: [&Switch; 74] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES, &SHARE_WIDTH, &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &BEHIND_WALLS, &SUN_ONCE, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &REFLECT_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &BY_PLACE, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &LAST_BRICKS, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &WIND_STRENGTH,
     &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &WALK_FRAMES, &SHARP_PAST, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST];
 
 /// Goes up with each change after which shaders have to be compiled again.

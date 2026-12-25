@@ -337,6 +337,7 @@ impl Pool {
         let depths = if hides { u64::from(size[0] * size[1]) * HIDE_WORDS } else { 0 };
         scene.shadow_table = words("shadow page table", FIELDS_AT + u64::from(2 * FIELD * plants) + depths);
         scene.shadow_views = views_buffer(gpu);
+        let draw_mask = scene.shadow_news.drawn.insert(uniform_buffer(gpu, "shadow draw masks", u64::from(MASK_WORDS) * 3 * 4)).clone();
         scene.changed();
         let capacity = scene.capacity.instances;
         let [casters, groups, moves] = caster_lists(gpu, capacity);
@@ -366,7 +367,7 @@ impl Pool {
             visible_clusters: words("clusters in shadow pages", u64::from(VISIBLE_CAP) * 2),
             raster_list: words("lists of clusters in shadow pages", u64::from(VISIBLE_CAP) * 3),
             counters: words("shadow counters", COUNTER_WORDS.into()),
-            draw_mask: uniform_buffer(gpu, "shadow draw masks", u64::from(MASK_WORDS) * 3 * 4),
+            draw_mask,
             capacity,
         }
     }
@@ -858,6 +859,7 @@ impl Shadow {
             }
             (self.epoch, self.frame, self.shown) = (ctx.world.epoch, Some(ctx.frame), true);
         }
+        ctx.scene.shadow_news.tell(ctx.frame, self.resting, everything);
         if self.resting {
             self.rest(ctx);
             return;

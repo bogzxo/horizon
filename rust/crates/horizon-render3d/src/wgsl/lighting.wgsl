@@ -188,6 +188,11 @@ fn cone_open(to_light: vec3<f32>) -> f32 {
 
 /// 1 works out a lamp with fewer divisions and roots, and asks whether it is in shadow before anything else.
 const TRIAL_QUICK_LAMPS = 0u;
+/// `light_turns`: whether tiles with `TILE_IS_OLD` go on with the light of the frame before. sort_tiles.wgsl says which.
+const TRIAL_LIGHT_TURNS = 0u;
+const TILE_IS_OLD = 0x20000000u;
+@group(0) @binding(14) var motion: texture_2d<u32>;
+@group(0) @binding(16) var lit_before: texture_2d<f32>;
 /// 1 discards the pixels that the other of two shaders lights, 0 adds nothing to them.
 const TRIAL_DISCARD_OTHERS = 0u;
 
@@ -426,6 +431,11 @@ fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let pixel = vec2<u32>(at.xy);
     if TRIAL_DISCARD_OTHERS != 0u && inputs.split != 0u && is_plain(pixel) != PLAIN { discard; }
     if is_left_out(LEFT_ALL) || (inputs.split != 0u && is_plain(pixel) != PLAIN) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+    if TRIAL_LIGHT_TURNS != 0u && (textureLoad(shadow_bits, pixel, 0).y & TILE_IS_OLD) != 0u {
+        let came = at.xy - unpack2x16float(textureLoad(motion, pixel, 0).x) * view.viewport.xy;
+        // What glows by itself is in there too.
+        return vec4<f32>(textureLoad(lit_before, vec2<u32>(came), 0).rgb, 0.0);
+    }
     let p = point_at(pixel);
     var kept = 1.0;
     if !PLAIN && inputs.capture == 2u && is_shade_of_lamp(p.position) { kept = 0.0; }
