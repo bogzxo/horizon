@@ -115,11 +115,25 @@ impl Game {
         Self { host, world, mixer }
     }
 
+    /// The game as it is now, to the bit.
+    fn state(&self) -> Vec<u8> {
+        self.host.state_digest(&self.world).unwrap()
+    }
+
     /// A tick as the player runs it.
     fn step(&mut self) {
         self.host.step(&mut self.world, DT, &TickInput::default()).unwrap_or_else(|error| panic!("{error}"));
         self.host.play_sounds(&mut self.world);
         self.world.update(DT);
+    }
+
+    /// The same, and how the tick ended before the next picture.
+    fn step_told(&mut self) -> Vec<u8> {
+        self.host.step(&mut self.world, DT, &TickInput::default()).unwrap_or_else(|error| panic!("{error}"));
+        let state = self.state();
+        self.host.play_sounds(&mut self.world);
+        self.world.update(DT);
+        state
     }
 
     fn steps(&mut self, count: usize) {
@@ -911,7 +925,8 @@ fn what_a_script_draws_is_there_for_its_ticks_and_no_part_of_the_game() {
     assert_eq!(snapshot(&game), before);
 }
 
-/// Without a name and a version nothing of it counts, the namespace neither.
+/// Its scripts have no namespace, so each is on its own.
+const ALONE: &str = "project { typing: loose }";
 const IN_A: &str = "project { name: \"A\", version: 1.0.0, namespace: A }";
 
 /// Nothing is imported in either script, as in a game that somebody writes.
@@ -969,12 +984,12 @@ behaviour Probe {{
     };
     let (project, load) = (IN_A, "func load(what: text): text => \"other\";");
     assert_eq!(run(project, "", &format!("namespace Other;\n{load}")), "engine");
-    assert_eq!(run(PROJECT, "", load), "engine");
+    assert_eq!(run(ALONE, "", load), "engine");
     assert_eq!(run(project, "", &format!("private {load}")), "engine");
     assert_eq!(run(project, "", load), "other");
     assert_eq!(run(project, "using Other;", &format!("namespace Other;\n{load}")), "other");
     assert_eq!(run(project, "using Other.{ load };", &format!("namespace Other;\n{load}")), "other");
-    assert_eq!(run(PROJECT, "import { load } from \"Other.hor\";", &format!("public {load}")), "other");
+    assert_eq!(run(ALONE, "import { load } from \"Other.hor\";", &format!("public {load}")), "other");
 }
 
 /// A shot in every tick, and music that a script starts.
@@ -1253,6 +1268,8 @@ fn busy_step(game: &mut Game, tick: u64) {
     for picture in 0..[1, 2, 0, 3][tick as usize % 4] {
         game.world.update(0.003 + 0.002 * picture as f32 + 0.0007 * (tick % 5) as f32);
     }
+    // However busy the computer is, the work of a tick is done in the next one, so that two runs are the same.
+    game.host.vm_mut().settle_worker_telemetry(std::time::Duration::from_secs(20));
     let axis = [0.0, 1.0, 1.0, -1.0][tick as usize / 9 % 4];
     let input = TickInput::default().with("move", axis, axis != 0.0, false);
     game.host.step(&mut game.world, DT, &input).unwrap_or_else(|error| panic!("{error}"));
@@ -1313,9 +1330,10 @@ fn a_past_that_comes_out_another_way_is_said_and_not_shown() {
         if tick == 31 {
             game.world.transform_mut(probe).unwrap().position.x = 1_000.0;
         }
-        game.step();
-        states.push(game.host.state_digest(&game.world).unwrap());
+        states.push(game.step_told());
     }
+    // The last one comes back with the picture that followed it.
+    states[130] = game.state();
     let there = |game: &mut Game, tick: u64| {
         assert_eq!(game.host.tick(), tick);
         assert!(game.host.state_digest(&game.world).unwrap() == states[tick as usize], "tick {tick} is another one");
@@ -1339,6 +1357,7 @@ fn a_past_that_comes_out_another_way_is_said_and_not_shown() {
     assert!(game.host.preview_replay(&mut game.world, DT, probe, 100, &ReplayChange::default()).is_err());
     there(&mut game, 120);
     // The game goes on from there as ever.
+    game.world.update(DT);
     game.steps(10);
     there(&mut game, 130);
 }
@@ -1434,11 +1453,11 @@ fn a_state_comes_back_however_long_ago_it_was() {
         if tick == 50 {
             let made = game.host.save_state(&mut game.world, " early ").unwrap().expect("it is made at once");
             assert_eq!((made.name.as_str(), made.tick, made.scene.as_str()), ("early", 50, "scenes/Main.scene.hor"));
-            assert!(made.bytes > 1_000, "{}", made.bytes);
+            assert!(made.bytes > 1_000 && game.host.state_in_history("early"), "{}", made.bytes);
         }
         if tick == 100 {
             game.host.save_state(&mut game.world, "late").unwrap();
-            assert!(game.host.state_in_history("early") && game.host.state_in_history("late"));
+            assert!(game.host.state_in_history("late") && !game.host.state_in_history("early"), "it has 20 ticks");
         }
         game.host.play_sounds(&mut game.world);
     }

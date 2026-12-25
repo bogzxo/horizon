@@ -127,7 +127,7 @@ const PLAYER: &str = r#"
 behaviour Probe {
     var log: text = "";
     var aimed: vec2 = vec2(0.0, 0.0);
-    on ready { this.wait(); }
+    on ready { this.listen(); }
     on fixed_tick(dt) {
         me.at = me.at + vec2(input.axis(move_x), input.axis(move_y)) * 60.0 * dt;
         if input.pressed(fire) { this.log += "fire "; }
@@ -136,7 +136,7 @@ behaviour Probe {
         this.aimed = me.view.place(input.pointer()) ?? vec2(0.0, 0.0);
         if input.held(fire) { me.at = me.at + this.aimed * 0.01; }
     }
-    func wait() { while true { let button = await input.next_button(); this.log += $"heard {button} "; await 200ms; } }
+    func listen() { while true { let button = await input.next_button(); this.log += $"heard {button} "; await 200ms; } }
 }
 "#;
 
