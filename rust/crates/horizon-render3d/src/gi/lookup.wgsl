@@ -84,7 +84,13 @@ fn light_of(pixel: vec2<u32>, s: Surface) -> vec4<f32> {
     // As far from the surface as along the normal. Between two walls that is as far from the second one too. Where the way leans over so
     // much that it would go on for long it ends before that.
     var ahead_way = n;
-    if TRIAL_PROBE_OPEN != 0u { ahead_way = bent / max(dot(n, bent), 0.667); }
+    if TRIAL_PROBE_OPEN != 0u && closed.a != 0.0 {
+        // The open way was found at half the size and leans too little right at an edge, where single bright pixels were left with it.
+        // In a deep gap next to nothing of the normal is left, and the way must not turn back into the surface.
+        let along = dot(n, closed.xyz) * 1.6;
+        let lean = normalize(closed.xyz * 1.6 + n * (max(1.0 + along, 0.1) - along));
+        ahead_way = lean / max(dot(n, lean), 0.667);
+    }
 
     let params = textureLoad(gb_params, pixel, 0);
     // Metal scatters nothing, and lighting takes what is found here for its mirror image. So metal gets the light from
