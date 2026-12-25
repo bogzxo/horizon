@@ -26,6 +26,7 @@ use crate::render3d::cover::Cover;
 use crate::render3d::debug::MARKED;
 use crate::render3d::grass::{Earth, GrassField, MOST_AMOUNT, gives};
 use crate::render3d::nanite::gpu::*;
+use crate::render3d::nanite::mesh3d::import::ImportedMaterial;
 use crate::render3d::wind::{Wind, phase};
 use crate::render3d::{
     Camera, DebugView, GpuLayer, LightProbeVolume, LightStore, MeshHandle, Pick3D, PickAnswer, PickTicket,
@@ -36,8 +37,10 @@ use crate::scene::{Component, ComponentId, Entity, EntityId, SeenChanges, World}
 use super::cuts::{Role, first, is_as_it_was, role};
 use super::held::{Held, room};
 use super::link::{Link, WorldFrame3D};
-use super::materials::{GroundLook, MaterialTable, RunId, block_material, ground, imported, keeps_holes, made, textured};
-use super::meshes::{MeshTable, Meshes3D};
+use super::materials::{
+    GroundLook, MaterialTable, RunId, block_material, ground, imported, keeps_holes, made, raster_flags, textured,
+};
+use super::meshes::{MeshTable, Meshes3D, ReadyMesh3D};
 use super::ring::Ring;
 use super::roofs::Roofs;
 use super::textures::{TextureTable, Used};
@@ -1465,10 +1468,7 @@ impl Extractor3D {
                 }));
                 slot.materials = Some(run);
                 slot.textures = self.uses.acquire(&mut self.used, &mut self.textures);
-                let cooked = |slot: usize| {
-                    let from = ready.materials.get(slot).and_then(Option::as_ref);
-                    from.is_some_and(|m| m.two_sided || m.alpha_cutout > 0.0)
-                };
+                let cooked = |slot: usize| is_masked(&ready.materials, slot);
                 let own = |i: usize| ready.materials.get(i).and_then(Option::as_ref);
                 let outlined = |i: usize| {
                     let name = ready.slots.get(i).map_or("", String::as_str);
@@ -1476,7 +1476,7 @@ impl Extractor3D {
                     ready.outlined.get(i) == Some(&true) && keeps_holes(from, own(i))
                 };
                 let sways = ready.mesh.header().flags & CLUSTER_SWAYS != 0;
-                let share = |i: usize| if sways { 1.0 } else { own(i).map_or(1.0, |own| own.share) };
+                let share = |i: usize| share_of(&ready.materials, i, sways);
                 slot.raster = self.materials.raster_flags(run, cooked, outlined, share);
                 slot.glass = self.materials.has_glass(run);
                 slot.sways = sways;
@@ -1517,16 +1517,8 @@ impl Extractor3D {
             now.material_base = self.materials.base(run);
             now.entity = slot.component.owner.index() as u32;
             now.tint = tint;
-            now.flags = INSTANCE_VISIBLE | coarser | slot.raster;
+            now.flags = INSTANCE_VISIBLE | coarser | drawn_as(slot.raster, slot.glass, &matrix);
             now.user = if self.marked.contains(&slot.component.owner) { MARKED } else { 0 };
-            if matrix.matrix3.determinant() < 0.0 {
-                now.flags |= INSTANCE_MIRRORED;
-            }
-            if slot.glass {
-                // Glass goes the masked way, which the compute rasteriser doesn't have.
-                now.flags &= !INSTANCE_NO_HOLES;
-                now.flags |= INSTANCE_GLASS | INSTANCE_FORCE_MASKED;
-            }
             if !cast_shadows {
                 now.flags |= INSTANCE_NO_SHADOW;
             }
@@ -1787,6 +1779,54 @@ fn tint_of(color: Color) -> u32 {
         0 => 1 << 24,
         tint => tint,
     }
+}
+
+/// Whether the clusters of a slot were cooked for the rasteriser for alpha-tested and two-sided materials.
+fn is_masked(materials: &[Option<ImportedMaterial>], slot: usize) -> bool {
+    materials.get(slot).and_then(Option::as_ref).is_some_and(|m| m.two_sided || m.alpha_cutout > 0.0)
+}
+
+/// The part of a model's surface that a slot has, or 1 where nobody knows. All of a plant counts as leaves.
+fn share_of(materials: &[Option<ImportedMaterial>], slot: usize, sways: bool) -> f32 {
+    if sways { 1.0 } else { materials.get(slot).and_then(Option::as_ref).map_or(1.0, |own| own.share) }
+}
+
+/// The bits of `GpuInstance::flags` that say how something is drawn, from those of [`raster_flags`] and where it stands.
+fn drawn_as(raster: u32, glass: bool, matrix: &Affine3) -> u32 {
+    let mut flags = raster;
+    if matrix.matrix3.determinant() < 0.0 {
+        flags |= INSTANCE_MIRRORED;
+    }
+    if glass {
+        // Glass goes the masked way, which the compute rasteriser doesn't have.
+        flags &= !INSTANCE_NO_HOLES;
+        flags |= INSTANCE_GLASS | INSTANCE_FORCE_MASKED;
+    }
+    flags
+}
+
+/// A model at a place as a scene draws it, for programs that measure or show one without a scene. `materials` are those of its slots, see
+/// [`material_of`](super::material_of). The number of the mesh and the place of the materials are left to the caller.
+pub fn instance_of(model: &ReadyMesh3D, materials: &[GpuMaterial], wind: WindKind3D, place: glam::Affine3A) -> GpuInstance {
+    let place = Affine3::from(place);
+    let rows = place.matrix3.transpose();
+    let t = place.translation;
+    let world = [rows.x_axis.extend(t.x), rows.y_axis.extend(t.y), rows.z_axis.extend(t.z)].map(Into::into);
+    let sways = model.mesh.header().flags & CLUSTER_SWAYS != 0;
+    let raster = raster_flags(
+        materials.iter(),
+        |slot| is_masked(&model.materials, slot),
+        |slot| model.outlined.get(slot) == Some(&true),
+        |slot| share_of(&model.materials, slot, sways),
+    );
+    let glass = materials.iter().any(|material| material.shader_class == CLASS_GLASS);
+    let (tint, finer, coarser) = look_of(&Shape::Mesh(NaniteMesh3D::default()));
+    let mut flags = INSTANCE_VISIBLE | coarser | drawn_as(raster, glass, &place);
+    if sways && !glass {
+        flags |= INSTANCE_SWAYS | phase(t.into()) << INSTANCE_PHASE_SHIFT | turn(&place) << INSTANCE_TURN_SHIFT;
+        flags |= if wind == WindKind3D::Tree { INSTANCE_SLOW } else { 0 };
+    }
+    GpuInstance { world, prev_world: world, max_scale: largest_scale(&place) * finer, tint, flags, ..Zeroable::zeroed() }
 }
 
 /// Where the x axis of an instance points to on the ground, in 64ths of a turn.

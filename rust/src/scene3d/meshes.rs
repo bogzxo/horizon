@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::assets3d::{
-    AssetPath, CookService, CookState, CookTicket, Keep, MeshSource, TextureFile, TextureKind, TextureSource,
+    AssetPath, CookService, CookState, CookTicket, CookedMesh, Keep, MeshSource, TextureFile, TextureKind, TextureSource,
 };
 use crate::blockout3d::csg::BlockTree;
 use crate::blockout3d::{BlockKey, BlockSpec};
@@ -28,6 +28,19 @@ pub struct ReadyMesh3D {
     pub materials: Arc<[Option<ImportedMaterial>]>,
     /// What the maps of `materials` count in.
     pub textures: Arc<[TextureFile]>,
+}
+
+impl From<CookedMesh> for ReadyMesh3D {
+    fn from(cooked: CookedMesh) -> Self {
+        Self {
+            mesh: cooked.mesh,
+            slots: cooked.slots,
+            texture_metres: cooked.texture_metres,
+            outlined: cooked.outlined,
+            materials: cooked.materials,
+            textures: cooked.textures,
+        }
+    }
 }
 
 pub enum MeshState3D {
@@ -100,16 +113,7 @@ impl MeshLibrary3D for CookService {
 
     fn state(&self, ticket: CookTicket) -> MeshState3D {
         match CookService::state(self, ticket) {
-            Some(CookState::Ready(cooked)) => {
-                MeshState3D::Ready(ReadyMesh3D {
-                    mesh: cooked.mesh,
-                    slots: cooked.slots,
-                    texture_metres: cooked.texture_metres,
-                    outlined: cooked.outlined,
-                    materials: cooked.materials,
-                    textures: cooked.textures,
-                })
-            }
+            Some(CookState::Ready(cooked)) => MeshState3D::Ready(cooked.into()),
             Some(CookState::Failed(failure)) => MeshState3D::Failed(failure.to_string()),
             Some(CookState::Waiting | CookState::Cooking { .. }) => MeshState3D::Waiting,
             None => MeshState3D::Failed("its ticket is unknown".into()),

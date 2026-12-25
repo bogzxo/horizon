@@ -6,23 +6,25 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bytemuck::Pod;
-use glam::{Affine3A, Mat4, Vec2, Vec3};
+use glam::{Affine3A, Vec2, Vec3};
 use horizon::assets3d::{AssetPath, CookService, CookState, CookTicket, CookedMesh, MeshSource, TextureSet};
+use horizon::components3d::WindKind3D;
 use horizon::core::threading::WorkScheduler;
 use horizon::graphics::GraphicsDevice;
 use horizon::render3d::frame::Step;
 use horizon::render3d::glass::instance_flags;
 use horizon::render3d::grass::GrassField;
 use horizon::render3d::memory::CardMemory;
-use horizon::render3d::nanite::CookOptions;
+use horizon::render3d::nanite::{CookOptions, PlantKind};
 use horizon::render3d::nanite::gpu::*;
 use horizon::render3d::nanite::mesh3d::import::ImportedMaterial;
 use horizon::render3d::resources::{SceneResources, ViewResources};
 use horizon::render3d::view::jitter;
-use horizon::render3d::wind::{Wind, phase};
+use horizon::render3d::wind::Wind;
 use horizon::render3d::{
     GpuLayers, HeldStill, InlineJobs, LightCount, LightStore, MeshHandle, Render3D, RenderWorld3D, SoftwareRaster, Stats3D, TexturePart, View3D,
 };
+use horizon::scene3d::{ReadyMesh3D, instance_of, material_of};
 
 use crate::Outcome;
 use crate::rain::Rain;
@@ -103,34 +105,23 @@ fn finished(service: &CookService, file: &AssetPath, ticket: CookTicket) -> Outc
     }
 }
 
-/// What slot 2A's extraction makes of a model's material.
-fn material(from: &ImportedMaterial, map: impl Fn(Option<usize>) -> u32) -> GpuMaterial {
-    GpuMaterial {
-        base_color: from.base_color.into(),
-        emissive: (from.emissive * from.emissive_strength).into(),
-        alpha_cutoff: from.alpha_cutout,
-        metallic: from.metallic,
-        roughness: from.roughness,
-        normal_scale: from.normal_strength,
-        occlusion: from.occlusion,
-        clearcoat: from.clearcoat,
-        clearcoat_roughness: from.clearcoat_roughness,
-        uv_scale: from.uv_scale.into(),
+/// A model's material as a game has it. `before` is how it was here until 25 December 2026, when leaves were surfaces like any other
+/// and no glass was full.
+fn material(from: &ImportedMaterial, map: impl Fn(Option<usize>) -> u32, before: bool) -> GpuMaterial {
+    let mut to = GpuMaterial {
         base_color_map: map(from.base_color_map),
         normal_map: map(from.normal_map),
         orm_map: map(from.orm_map),
         emissive_map: map(from.emissive_map),
-        shader_class: match from {
-            _ if from.unlit => CLASS_UNLIT,
-            _ if from.opacity < 1.0 => CLASS_GLASS,
-            _ if from.clearcoat > 0.0 => CLASS_CLEARCOAT,
-            _ => CLASS_STANDARD,
-        },
-        flags: if from.two_sided { MATERIAL_TWO_SIDED } else { 0 },
-        opacity: from.opacity,
-        ior: from.ior,
-        ..GpuMaterial::default()
+        ..material_of(from)
+    };
+    if before {
+        to.reserved = GpuMaterial::default().reserved;
+        if to.shader_class == CLASS_FOLIAGE {
+            to.shader_class = if from.clearcoat > 0.0 { CLASS_CLEARCOAT } else { CLASS_STANDARD };
+        }
     }
+    to
 }
 
 /// One mesh of a model, or all of it, and where that lies inside the model.
@@ -196,19 +187,13 @@ fn bounds(header: &HMeshHeader) -> (Vec3, f32) {
     ((low + high) * 0.5, (high - low).length() * 0.5)
 }
 
-/// The rows of a transform as an instance has them, and its largest scale.
-fn rows(place: Affine3A) -> ([[f32; 4]; 3], f32) {
-    let m = Mat4::from(place);
-    let axes = [place.matrix3.x_axis, place.matrix3.y_axis, place.matrix3.z_axis];
-    ([0, 1, 2].map(|row| m.row(row).into()), axes.iter().fold(0.0, |most, axis| axis.length().max(most)))
-}
-
 /// How many textures the renderer gets at once.
 const TEXTURES_AT_ONCE: usize = 4;
 
 impl Stage {
-    /// With `anew` the light probes begin from nothing, and what is found stays out of the project.
-    pub fn new(vulkan: bool, project: &Path, show: &Show, anew: bool) -> Outcome<Self> {
+    /// With `anew` the light probes begin from nothing, and what is found stays out of the project. With `before` models are drawn as they
+    /// were here until 25 December 2026.
+    pub fn new(vulkan: bool, project: &Path, show: &Show, anew: bool, before: bool) -> Outcome<Self> {
         let instance = if vulkan {
             GraphicsDevice::instance_3d_on(wgpu::Backends::VULKAN)
         } else {
@@ -269,29 +254,30 @@ impl Stage {
                     texture.map_or(0, |texture| u32::from(set.handle(texture.id)))
                 };
                 world.instance_materials.push(world.materials.len() as u32);
-                world.materials.push(slot.as_ref().map_or_else(GpuMaterial::default, |slot| material(slot, map)));
+                world.materials.push(slot.as_ref().map_or_else(GpuMaterial::default, |slot| material(slot, map, before)));
             }
+            let ready = ReadyMesh3D::from(mesh.clone());
+            let wind = match model.plant {
+                None => WindKind3D::None,
+                Some(PlantKind::Grass) => WindKind3D::Grass,
+                Some(PlantKind::Bush) => WindKind3D::Bush,
+                Some(PlantKind::Tree) => WindKind3D::Tree,
+            };
             let places = if model.places.is_empty() { &[Place::ORIGIN][..] } else { &model.places };
             for place in places.iter().flat_map(|outer| inside.iter().map(|inner| outer.transform() * *inner)) {
                 only_in.push(model.light.clone());
                 let own = &world.materials[world.materials.len() - mesh.materials.len()..];
-                let glass = instance_flags(own);
-                let (rows, max_scale) = rows(place);
-                // As `scene3d` has them.
-                let sways = model.plant.map_or(0, |_| {
-                    let turn = place.matrix3.x_axis.z.atan2(place.matrix3.x_axis.x) / std::f32::consts::TAU * 64.0;
-                    let turn = turn.round() as i32 as u32 & 63;
-                    INSTANCE_SWAYS | phase(place.translation.into()) << INSTANCE_PHASE_SHIFT | turn << INSTANCE_TURN_SHIFT
-                });
-                world.instances.push(GpuInstance {
-                    world: rows,
-                    prev_world: rows,
-                    mesh: number as u32,
-                    material_base: base,
-                    flags: INSTANCE_VISIBLE | if model.backdrop { INSTANCE_NO_SHADOW } else { 0 } | glass | sways,
-                    max_scale,
-                    ..bytemuck::Zeroable::zeroed()
-                });
+                let mut now = instance_of(&ready, own, wind, place);
+                if before {
+                    now.flags &= INSTANCE_VISIBLE | INSTANCE_SWAYS | (1 << (INSTANCE_TURN_SHIFT + 6)) - (1 << INSTANCE_PHASE_SHIFT);
+                    now.flags |= instance_flags(own);
+                    let axes = [place.matrix3.x_axis, place.matrix3.y_axis, place.matrix3.z_axis];
+                    now.tint = 0;
+                    now.max_scale = axes.iter().fold(0.0, |most, axis| axis.length().max(most));
+                }
+                now.flags |= if model.backdrop { INSTANCE_NO_SHADOW } else { 0 };
+                (now.mesh, now.material_base) = (number as u32, base);
+                world.instances.push(now);
             }
         }
         for texture in parts.iter().flat_map(|part| part.cooked.textures.iter()) {

@@ -34,13 +34,14 @@ mod tests;
 #[doc(hidden)]
 pub mod window_test;
 
-pub use extract::{Detail3D, Extractor3D, ViewRequest3D};
+pub use extract::{Detail3D, Extractor3D, ViewRequest3D, instance_of};
 pub use link::{SceneRenderer3D, WorldFrame3D};
 pub(crate) use link::Making3D;
 #[cfg(not(target_arch = "wasm32"))]
 pub use pack::{CookedGame, cook_game};
 #[cfg(not(target_arch = "wasm32"))]
 pub use shine::{FinishedLight, LightProgress, finish_light};
+pub use materials::material_of;
 pub use meshes::{MeshLibrary3D, MeshState3D, Meshes3D, ReadyMesh3D};
 
 use crate::components3d::{ByHand3D, Quality3D};
