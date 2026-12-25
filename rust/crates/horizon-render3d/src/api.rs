@@ -18,6 +18,25 @@ use crate::{GpuLayer, HardwareRaster, SoftwareRaster};
 /// Four sizes for each kind of map.
 pub const TEXTURE_ARRAYS: usize = 12;
 
+/// How much of its light each kind of source gives in this frame, for clouds, a flash or a power cut. Light that comes back from
+/// surfaces follows at once, without a probe that is drawn again. So whatever changes often belongs here, and
+/// `RenderWorld3D::environment` and `lights` say what the sources are without it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LightShares {
+    /// Of each colour of the sun. More than 1 is allowed, as in the other two.
+    pub sun: [f32; 3],
+    /// Of the light of the sky, and of the ambient light.
+    pub sky: [f32; 3],
+    /// Of all lamps together and of everything that glows.
+    pub lamps: f32,
+}
+
+impl Default for LightShares {
+    fn default() -> Self {
+        Self { sun: [1.0; 3], sky: [1.0; 3], lamps: 1.0 }
+    }
+}
+
 /// Written by the simulation, read by the renderer. `Send + Sync`, no `Rc`, no references into the world.
 #[derive(Default)]
 pub struct RenderWorld3D {
@@ -48,6 +67,7 @@ pub struct RenderWorld3D {
     /// Where smoke, sparks and rain come from.
     pub emitters: Vec<Emitter>,
     pub environment: GpuEnvironment,
+    pub shares: LightShares,
     /// What plants sway in.
     pub wind: Wind,
     /// New since the last epoch.
@@ -86,6 +106,7 @@ impl RenderWorld3D {
         self.sharper.clear();
         self.texture_layers = [0; TEXTURE_ARRAYS];
         self.environment = GpuEnvironment::default();
+        self.shares = LightShares::default();
         self.wind = Wind::default();
     }
 }
