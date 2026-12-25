@@ -3140,9 +3140,12 @@ impl<S: Scene> Host<S> {
             ticks: self.engine.last_steps,
             ..Default::default()
         };
-        // From the renderer itself, because a game has a `Stats3D` among its resources only if it wants to show one.
+        // From the renderer itself, because a game has a `Stats3D` among its resources only if it wants to show one. In a frame
+        // without 3D it still has the numbers of the last one that had it.
         #[cfg(feature = "nanite")]
-        if let Some(scene) = self.presenter.as_ref().and_then(|presenter| presenter.scene3d.as_ref()) {
+        if self.engine.frame().world3d.is_some()
+            && let Some(scene) = self.presenter.as_ref().and_then(|presenter| presenter.scene3d.as_ref())
+        {
             let stats = scene.render().stats();
             happened.pages_resident = stats.pages_resident;
             happened.pages_missing = stats.pages_missing;
