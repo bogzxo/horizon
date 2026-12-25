@@ -466,11 +466,12 @@ pub mod tests {
             wind.table().gusts.iter().flatten().map(|word| i64::from(word & 2047)).collect()
         };
         let off = |a: &Wind, b: &Wind| -> i64 { strong(a).iter().zip(strong(b)).map(|(a, b)| (a - b).abs()).sum() };
-        let before = Wind { strength: 0.8, time: 600.0, ..Default::default() };
+        // Far enough from a storm that the switch for the strength of all winds doesn't make both the strongest there is.
+        let before = Wind { strength: 0.5, time: 600.0, ..Default::default() };
         let same = Wind { time: 600.0 + 1.0 / 60.0, ..before };
         assert_eq!(same.after(&before), same, "nothing is carried while it stays the same");
         let usual = off(&before, &same);
-        for changed in [Wind { direction: Vec2::from_angle(0.02), ..same }, Wind { strength: 0.79, ..same }] {
+        for changed in [Wind { direction: Vec2::from_angle(0.02), ..same }, Wind { strength: 0.49, ..same }] {
             assert!(off(&before, &changed) > usual * 4, "{} by itself, {usual} usually", off(&before, &changed));
             let after = off(&before, &changed.after(&before));
             assert!(after < usual * 3, "{after}, and {usual} usually");
