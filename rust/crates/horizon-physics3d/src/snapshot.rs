@@ -16,7 +16,7 @@ use glam::Vec3;
 use horizon_nature::Basin;
 use horizon_scene::{EntityId, SnapshotError};
 use rapier3d::dynamics::{
-    ImpulseJointSet, IntegrationParameters, IslandManager, MultibodyJointSet, RigidBodySet,
+    ImpulseJointSet, IntegrationParameters, IslandManager, MultibodyJointSet, RigidBodyHandle, RigidBodySet,
 };
 use rapier3d::geometry::{BroadPhaseBvh, ColliderHandle, ColliderSet, NarrowPhase};
 use serde::ser::{self, Serialize};
@@ -31,7 +31,7 @@ use crate::{Contact3D, ContactPhase3D, WaterTouch3D};
 
 /// The format's name and version, the number of the world, and a checksum of all the rest.
 const HEADER: usize = 24;
-const MAGIC: [u8; 8] = *b"HZPHY3D\x09";
+const MAGIC: [u8; 8] = *b"HZPHY3D\x0a";
 
 type Push = (EntityId, Vec3, Option<Vec3>);
 type Change = (bool, EntityId, EntityId, bool, Vec3, Vec3);
@@ -54,6 +54,7 @@ struct Out<'a> {
     afloat: &'a BTreeMap<EntityId, Afloat>,
     basins: &'a [Basin],
     touches: &'a [WaterTouch3D],
+    leaving: &'a [(RigidBodyHandle, ColliderHandle, EntityId)],
     changes: Vec<Change>,
     told: u32,
     syncs: u32,
@@ -80,6 +81,7 @@ struct In {
     afloat: BTreeMap<EntityId, Afloat>,
     basins: Vec<Basin>,
     touches: Vec<WaterTouch3D>,
+    leaving: Vec<(RigidBodyHandle, ColliderHandle, EntityId)>,
     changes: Vec<Change>,
     told: u32,
     syncs: u32,
@@ -122,6 +124,7 @@ pub fn encode(state: &State, gravity: Vec3, out: &mut Vec<u8>) {
         afloat: &state.afloat,
         basins: &state.basins,
         touches: &state.touches,
+        leaving: &state.leaving,
         changes: state.contacts.changes.iter().map(change).collect(),
         told: state.contacts.told as u32,
         syncs: state.syncs,
@@ -143,7 +146,7 @@ pub fn decode(bytes: &[u8], shapes: &ShapeRegistry) -> Result<(State, Vec3), Sna
     let corrupt = |what: &str| SnapshotError::CorruptData(format!("3D physics: {what}"));
     let word = |at: usize| Some(u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?));
     if bytes.get(..8) != Some(&MAGIC) {
-        return Err(corrupt("not a snapshot of this version"));
+        return Err(corrupt("this state was made by another version of the engine, or it is none of the physics"));
     }
     let (Some(world), Some(sum)) = (word(8), word(16)) else { return Err(corrupt("the header is cut off")) };
     let mut rest = &bytes[HEADER..];
@@ -218,6 +221,7 @@ pub fn decode(bytes: &[u8], shapes: &ShapeRegistry) -> Result<(State, Vec3), Sna
         afloat: read.afloat,
         basins: read.basins,
         touches: read.touches,
+        leaving: read.leaving,
         contacts: Contacts { counts: read.counts, changes: read.changes.into_iter().map(change).collect(), told },
         syncs: read.syncs,
         ..Default::default()

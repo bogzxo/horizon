@@ -411,10 +411,31 @@ impl Animator3D {
         }
         if let Some(fall) = self.fall.as_ref().filter(|fall| fall.pose.iter().all(|pose| pose.len() == made.pose.len())) {
             let share = smooth(between(fall.share, alpha));
-            for ((own, now), before) in made.pose.iter_mut().zip(&fall.pose[0]).zip(&fall.pose[1]) {
-                *own = own.toward(&before.toward(now, alpha), share);
+            let Poses { pose, other, places, covered, .. } = &mut *made;
+            let lowest = |places: &[Affine3A], hand: &[u32]| {
+                let heights = hand.iter().filter_map(|joint| places.get(*joint as usize)).map(|place| place.translation.y);
+                heights.fold(f32::MAX, f32::min)
+            };
+            let hands = fall.up.as_ref().map(|up| &up.hands).filter(|_| share > 0.0 && share < 1.0);
+            let over = hands.map(|hands| hands.each_ref().map(|hand| lowest(places, hand)));
+            other.clear();
+            other.extend(fall.pose[0].iter().zip(&fall.pose[1]).map(|(now, before)| before.toward(now, alpha)));
+            pose.iter_mut().zip(&*other).for_each(|(own, lies)| *own = own.toward(lies, share));
+            let lies = hands.map(|hands| {
+                rig.joints_into(other, places);
+                hands.each_ref().map(|hand| lowest(places, hand))
+            });
+            rig.joints_into(pose, places);
+            // Shoulders come up before the arms are below them, and hands would go through the ground on the way. So neither
+            // goes lower than in the two poses.
+            if let (Some(hands), Some(over), Some(lies)) = (hands, over, lies) {
+                for ((hand, over), lies) in hands.iter().zip(over).zip(lies) {
+                    let by = over.min(lies) - lowest(places, hand);
+                    if let Some(hand) = hand.first().filter(|_| by > 0.0) {
+                        limbs::lift(rig, (&mut *pose, &mut *places), covered, *hand as usize, by);
+                    }
+                }
             }
-            rig.joints_into(&made.pose, &mut made.places);
         }
     }
 

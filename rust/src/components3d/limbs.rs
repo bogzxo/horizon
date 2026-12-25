@@ -317,6 +317,26 @@ impl Body<'_> {
     }
 }
 
+/// Brings the end of a limb this much higher, and leaves it turned as it was. A limb that points to the side is turned at its
+/// top, as one that is stretched out would snap at the middle. One that points down bends.
+pub(super) fn lift(rig: &Rig, (pose, places): (&mut Pose, &mut Vec<Affine3A>), moved: &mut Vec<bool>, end: usize, by: f32) {
+    let mut body = Body { rig, pose, places, moved };
+    let Some(middle) = body.above(end) else { return };
+    let Some(top) = body.above(middle) else { return };
+    let turn = body.turn_at(end);
+    let [top, middle, from] = [top, middle, end].map(|joint| body.place_at(joint));
+    let out = (from - top).with_y(0.0);
+    let (up, flat, far) = (from.y + by - top.y, out.length(), from.distance(top));
+    let bent = flat.hypot(up);
+    let reach = bent + (far - bent) * smooth((flat / far.max(1.0e-6) - 0.3) / 0.4);
+    let goal = top + out.normalize_or_zero() * (reach * reach - up * up).max(0.0).sqrt() + Vec3::Y * up;
+    // An elbow bends to the back, and one of an arm that points to the side goes up.
+    let along = (middle - top).normalize_or(Vec3::NEG_Y);
+    let axis = Vec3::X.reject_from_normalized(along).normalize_or(along.cross(Vec3::NEG_Y));
+    body.reach(end, goal, axis);
+    body.turn(end, turn * body.turn_at(end).inverse());
+}
+
 /// Works out the limbs of an entity after physics.
 fn settle(world: &mut World, id: EntityId, wants_feet: bool, dt: f32) {
     let Some(found) = settled(world, id, wants_feet, dt) else { return };

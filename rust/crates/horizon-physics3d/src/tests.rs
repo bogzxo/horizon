@@ -433,6 +433,10 @@ fn a_snapshot_has_no_triangles_and_names_what_is_missing() {
             assert!(matches!(error, SnapshotError::CorruptData(_)), "{error:?}");
             assert!(other.physics.decode(&bytes[..i], scene.physics.shapes()).is_err());
         }
+        let mut old = bytes.clone();
+        old[7] -= 1;
+        let error = other.physics.decode(&old, scene.physics.shapes()).expect_err("it has the number of the version before");
+        assert!(matches!(&error, SnapshotError::CorruptData(why) if why.contains("another version")), "{error:?}");
         assert!(other.digest() == before, "a failed restore changes nothing");
         assert_eq!(other.physics.shapes().len(), 1);
         bytes.len()
@@ -1862,6 +1866,34 @@ fn a_fall_goes_on_the_same_after_a_snapshot() {
     scene.physics.write_back(&mut scene.world);
     for (tick, (one, other)) in first.iter().zip(run(&mut scene)).enumerate() {
         assert!(*one == other, "the digests differ at tick {tick} after the restore");
+    }
+}
+
+/// A game can be saved in the tick in which somebody falls or gets up, between two steps of physics.
+#[test]
+fn a_fall_that_only_begins_or_ends_goes_on_the_same_after_a_snapshot() {
+    for lies in [0, 1, 40, 400] {
+        let mut scene = Scene::default();
+        scene.ground();
+        let figure = scene.entity("figure", at(Vec3::ZERO));
+        // It falls onto the figure, and then they lie on each other.
+        scene.crate_at(Vec3::Y * 3.0, 20.0);
+        scene.step();
+        scene.physics.set_ragdoll(figure, &Ragdoll3DSetup { tone: 0.5, tone_fade: 0.5, ..pole(None, Vec3::Y * 0.3) });
+        if lies > 0 {
+            (0..lies).for_each(|_| scene.step());
+            scene.physics.remove_ragdoll(figure);
+        }
+        let mut bytes = Vec::new();
+        scene.physics.encode(&mut bytes);
+        let run = |scene: &mut Scene| (0..60).map(|_| (scene.step(), scene.digest()).1).collect::<Vec<_>>();
+        let first = run(&mut scene);
+        let shapes = scene.physics.shapes().clone();
+        scene.physics.decode(&bytes, &shapes).unwrap();
+        scene.physics.write_back(&mut scene.world);
+        for (tick, (one, other)) in first.iter().zip(run(&mut scene)).enumerate() {
+            assert!(*one == other, "after {lies} steps the digests differ at tick {tick} after the restore");
+        }
     }
 }
 
