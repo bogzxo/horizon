@@ -27,7 +27,6 @@ pub mod sessions;
 pub mod settings;
 pub mod smart_blocks;
 pub mod split_tree;
-pub mod terminal_files;
 #[cfg(feature = "hidl")]
 pub mod tui;
 pub mod vt_queries;
