@@ -154,13 +154,75 @@ fn mirrored_by(n_v: f32, index: f32) -> f32 {
     return clamp(0.5 * a * a * (1.0 + b * b), 0.0, 1.0);
 }
 
+struct OnWater { from_sun: vec3<f32>, from_above: vec3<f32> }
+
+/// The light on the water at `p`: the sun with one read of its shadow, and what comes from above.
+fn light_on(pixel: vec2<u32>, p: vec3<f32>) -> OnWater {
+    let up = vec3<f32>(0.0, 1.0, 0.0);
+    var light = OnWater(vec3<f32>(0.0), environment.ambient * PI);
+    let sun_down = max(-environment.sun_direction.y, 0.0);
+    if any(sky_light.sun > vec3<f32>(0.0)) && sun_down > 0.0 {
+        light.from_sun = sky_light.sun * sun_down;
+        if (environment.flags & SUN_SHADOWS) != 0u { light.from_sun *= select(0.0, 1.0, sun_lit(p, up)); }
+    }
+    if inputs.gi != GI_OFF {
+        light.from_above += sky_irradiance(sky_light, up) * environment.gi_intensity;
+        if textureDimensions(water_around).x > 1u { light.from_above = known_around(pixel, 1u).rgb * environment.gi_intensity; }
+    }
+    return light;
+}
+
+/// How much brighter or darker the light of the sun is on what lies below the surface, as a factor for all its light.
+fn sun_below(w: Water, under: Under, p: vec3<f32>, wide: f32, light: OnWater) -> f32 {
+    if !under.is_ground || under.down <= 0.0 || under.down >= PATTERN_DEPTH || all(light.from_sun <= vec3<f32>(0.0)) { return 1.0; }
+    if (environment.flags & SUN_SHADOWS) != 0u && !sun_lit(under.place, vec3<f32>(0.0, 1.0, 0.0)) { return 1.0; }
+    // Only the part that comes from the sun has the pattern.
+    let of_sun = dot(light.from_sun, LUMA) / max(dot(light.from_sun + light.from_above, LUMA), 1.0e-6);
+    return mix(1.0, pattern_at(w, under, p, wide), of_sun);
+}
+
+/// Whether the light of a pixel ends its way in the water that the eye may be in, so near to the eye that nothing lies between.
+fn begins_below(pixel: vec2<u32>) -> bool {
+    if waters.below == 0u { return false; }
+    let w = waters.all[waters.below - 1u];
+    let local = into_water(w, place_of(vec2<f32>(pixel) + 0.5, 1.0) - w.place);
+    if any(inside(w, local.xz) != local.xz) || local.y < -w.depth { return false; }
+    return local.y < moved_from(w, at_rest(w, local.xz, 0.0), 0.0).y;
+}
+/// What a way through the water from the eye leaves of `light`, with what the water sends towards the eye.
+fn through_water(w: Water, pixel: vec2<u32>, light: vec3<f32>, way: f32) -> vec3<f32> {
+    let above = vec3<f32>(0.0, waters.over, 0.0);
+    let falls = light_on(pixel, above);
+    // Less light comes as far down as the eye is.
+    let own = w.color * (falls.from_sun + falls.from_above) / PI * exp(-w.taken * max(waters.over, 0.0));
+    let left = exp(-w.taken * way);
+    return light * left + own * (1.0 - left);
+}
+
 @compute @workgroup_size(8, 8)
 fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local_id: vec3<u32>) {
     let pixel = pixel_of(group, local_id);
     if any(pixel >= textureDimensions(depth)) { return; }
     let z = textureLoad(water_depth, pixel, 0);
     let z_behind = textureLoad(depth, pixel, 0);
-    if z <= z_behind { return; }
+    let is_inside = begins_below(pixel);
+    if z <= z_behind {
+        // Only where the eye may be below the surface all pixels come back from here.
+        if waters.below == 0u { return; }
+        var picture = textureLoad(behind, pixel, 0).rgb;
+        if is_inside {
+            let w = waters.all[waters.below - 1u];
+            let place = place_of(vec2<f32>(pixel) + 0.5, max(z_behind, 1.0e-9));
+            let far = length(place);
+            let down = clamp(w.place.y - place.y, 0.0, w.depth);
+            let wide = froxel_extent(max(far, view.near)).y * 2.0 * view.viewport.w;
+            let ground = Under(picture, far, down, place, z_behind > 0.0);
+            picture *= sun_below(w, ground, place, wide, light_on(pixel, vec3<f32>(0.0, waters.over, 0.0))) * exp(-w.taken * down);
+            picture = through_water(w, pixel, picture, select(1000.0, far, z_behind > 0.0));
+        }
+        textureStore(with_water, pixel, vec4<f32>(clamp(picture, vec3<f32>(0.0), vec3<f32>(BRIGHTEST)), 1.0));
+        return;
+    }
     let p = place_of(vec2<f32>(pixel) + 0.5, z);
     let far = length(p);
     let is_flat = (view.flags & VIEW_ORTHO) != 0u;
@@ -186,20 +248,9 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     var mirrors = returned(vec3<f32>(F0), table).x;
     if is_below { mirrors = mirrored_by(n_v, 1.0 / INDEX); }
 
-    // The light on the water: the sun with one read of its shadow, and what comes from above.
-    var from_sun = vec3<f32>(0.0);
-    let sun_down = max(-environment.sun_direction.y, 0.0);
-    if any(sky_light.sun > vec3<f32>(0.0)) && sun_down > 0.0 {
-        from_sun = sky_light.sun * sun_down;
-        if (environment.flags & SUN_SHADOWS) != 0u { from_sun *= select(0.0, 1.0, sun_lit(p, vec3<f32>(0.0, 1.0, 0.0))); }
-    }
-    let up = vec3<f32>(0.0, 1.0, 0.0);
-    var from_above = environment.ambient * PI;
-    let has_around = textureDimensions(water_around).x > 1u;
-    if inputs.gi != GI_OFF {
-        from_above = sky_irradiance(sky_light, up) * environment.gi_intensity + environment.ambient * PI;
-        if has_around { from_above = known_around(pixel, 1u).rgb * environment.gi_intensity; }
-    }
+    let on_water = light_on(pixel, p);
+    let from_sun = on_water.from_sun;
+    let from_above = on_water.from_above;
     let on_it = from_sun + from_above;
 
     var seen = vec3<f32>(0.0);
@@ -221,12 +272,7 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
         var under = seen_under(w, pixel, p, bent);
         // Light loses its colour on the way down to the ground and on the way back.
         share_behind = exp(-w.taken * (under.way + under.down));
-        if under.is_ground && any(from_sun > vec3<f32>(0.0)) && under.down < PATTERN_DEPTH && under.down > 0.0 {
-            // Only the part of its light that comes from the sun has the pattern.
-            let of_sun = dot(from_sun, LUMA) / max(dot(on_it, LUMA), 1.0e-6);
-            let lit = (environment.flags & SUN_SHADOWS) == 0u || sun_lit(under.place, up);
-            under.light *= mix(1.0, pattern_at(w, under, p, wide), select(0.0, of_sun, lit));
-        }
+        under.light *= sun_below(w, under, p, wide, on_water);
         seen = under.light * share_behind;
         sent = own * (1.0 - exp(-w.taken * under.way * 2.0));
         // Foam where the ground or something that swims lies close below, torn by the same waves.
@@ -250,7 +296,7 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
         if inputs.gi != GI_OFF {
             let sky = textureSampleLevel(sky_map, smooth_sampler, sky_map_place(way), sky_map_level(sky_map, roughness)).rgb;
             mirrored = sky + environment.ambient;
-            if has_around {
+            if textureDimensions(water_around).x > 1u {
                 let found = known_around(pixel, 0u);
                 mirrored = sky * found.a + found.rgb / PI * (1.0 - found.a);
             }
@@ -279,6 +325,7 @@ fn cs_water(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_i
     let passes = through * share_behind;
     var light = seen * through + (1.0 - passes) * fog.rgb + (sent * through + mirrored * mirrors * (1.0 - foam * 0.5) + lit.diffuse / PI * from_above) * (1.0 - fog.a);
     light += pane_direct(point, max(light.r, max(light.g, light.b)) * 0.002) * (1.0 - fog.a);
+    if is_inside { light = through_water(w, pixel, light, far); }
     textureStore(with_water, pixel, vec4<f32>(clamp(light, vec3<f32>(0.0), vec3<f32>(BRIGHTEST)), 1.0));
 
     // The antialiasing goes with what is mostly seen, the surface or the ground.

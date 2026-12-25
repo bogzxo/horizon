@@ -6,6 +6,9 @@
 @group(0) @binding(1) var water_depth: texture_depth_2d;
 @group(0) @binding(2) var<uniform> sky_light: SkyLight;
 @group(0) @binding(3) var water_around: texture_storage_2d_array<rgba16float, write>;
+/// The first words of `Waters`: where the eye may be below the surface every pixel is part of it.
+struct WatersHead { count: u32, below: u32, over: f32, pad: u32 }
+@group(0) @binding(27) var<uniform> waters: WatersHead;
 
 fn known(p: vec3<f32>, n: vec3<f32>, way: vec3<f32>) -> vec4<f32> {
     var light = vec4<f32>(0.0);
@@ -34,7 +37,14 @@ fn cs_water_around(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
         pixel = min(corner + vec2<u32>(i & 3u, i >> 2u), size - 1u);
         z = textureLoad(water_depth, pixel, 0);
     }
-    if z <= 0.0 { return; }
+    if z <= 0.0 {
+        // Someone below the surface sees water without one. The light that comes into it above the eye is what counts there.
+        if waters.below != 0u {
+            let light = known(vec3<f32>(0.0, waters.over, 0.0), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 1.0, 0.0));
+            textureStore(water_around, corner / 4u, 1u, vec4<f32>(light.rgb, 1.0));
+        }
+        return;
+    }
     let ndc = (vec2<f32>(pixel) + 0.5) * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
     let at = view.inv_view_proj * vec4<f32>(ndc, z, 1.0);
     let p = at.xyz / at.w;

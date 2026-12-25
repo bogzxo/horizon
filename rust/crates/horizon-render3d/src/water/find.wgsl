@@ -5,11 +5,14 @@
 
 /// As `GlassTiles`, to write.
 struct FoundTiles { groups: atomic<u32>, rows: u32, layers: u32, count: atomic<u32>, places: array<u32> }
+/// The first words of `Waters`: where the eye may be below the surface every pixel is part of it.
+struct WatersHead { count: u32, below: u32, over: f32, pad: u32 }
+@group(0) @binding(27) var<uniform> waters: WatersHead;
 var<workgroup> shows: atomic<u32>;
 
 @compute @workgroup_size(8, 8)
 fn cs_water_find(@builtin(workgroup_id) tile: vec3<u32>, @builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) index: u32) {
-    if all(id.xy < textureDimensions(depth)) && textureLoad(water_depth, id.xy, 0) > textureLoad(depth, id.xy, 0) { atomicStore(&shows, 1u); }
+    if all(id.xy < textureDimensions(depth)) && (waters.below != 0u || textureLoad(water_depth, id.xy, 0) > textureLoad(depth, id.xy, 0)) { atomicStore(&shows, 1u); }
     workgroupBarrier();
     if index != 0u || atomicLoad(&shows) == 0u { return; }
     let at = atomicAdd(&found_tiles.count, 1u);

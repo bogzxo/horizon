@@ -19,7 +19,8 @@ struct Water {
     drifts: vec4<f32>,                   // how far each of them has gone, in its own lengths
     table: u32, flags: u32, highest: f32, slope: f32,       // the layer, and what is usual for a slope in it
 }
-struct Waters { count: u32, pad: u32, pad_1: u32, pad_2: u32, all: array<Water, 8> }
+/// `below` is 1 more than the number of the water that the eye may be in, or 0, and `over` how high its surface at rest is over the eye.
+struct Waters { count: u32, below: u32, over: f32, pad: u32, all: array<Water, 8> }
 @group(0) @binding(27) var<uniform> waters: Waters;
 /// Two layers for each table: how far a point is moved, with the height in y, and then its slope along x and z, the mean square of
 /// both together and how the surface bends. The smaller levels of the second hold how much the slopes differ below a texel.

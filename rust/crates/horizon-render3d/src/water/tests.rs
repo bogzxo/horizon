@@ -205,6 +205,35 @@ fn the_surface_is_where_the_table_has_it() {
     });
 }
 
+/// From below the ground gets darker with the way through the water, and from above it no pixel is in it.
+#[test]
+#[ignore = "needs a GPU"]
+fn an_eye_in_the_water_sees_through_it() {
+    Rig::each(module_path!(), "an_eye_in_the_water_sees_through_it", |rig| {
+        let (ground, depth) = (4.0, 3.0);
+        for (height, inside) in [(-1.0, true), (0.2, false)] {
+            let eye = Vec3::new(0.0, height, 0.0);
+            let mut stage = stage(&rig, looking(eye, Vec3::new(0.0, -depth, -2.0)), ground, depth);
+            let water = Water { foam: 0.0, ..lake(Vec3::new(40.0, depth, 40.0), None) };
+            assert!(may_be_in(&water, Vec3::new(0.0, -1.0, 19.0), 0.05) && !may_be_in(&water, Vec3::new(0.0, -1.0, 21.0), 0.05));
+            let gpu = gpu_water(&water, eye, NO_WAVES);
+            stage.world.waters.push(water);
+            stage.settle(&rig);
+            let shot = stage.shoot(&rig);
+            let pixel = (SIZE[1] / 2 * SIZE[0] + SIZE[0] / 2) as usize;
+            let p = place(&stage, pixel, shot.depth[pixel]);
+            let taken = Vec3::from(gpu.taken);
+            let left = |way: f32| (-taken * way).map(f32::exp);
+            let is = shot.hdr[pixel];
+            let way = p.distance(eye);
+            let want = left(depth) * ground * left(way) + Vec3::from(gpu.color) * left(-height) * (Vec3::ONE - left(way));
+            println!("{}, eye at {height} m: {is:.3}, below the surface {want:.3} is expected", rig.name);
+            let agrees = (is - want).abs().cmple(0.03 * want + 0.01).all();
+            assert!(agrees == inside, "{}", rig.name);
+        }
+    });
+}
+
 /// Something that stands in the water is before it above the surface, and seen through it below. Water that throws no shadow and
 /// is not opaque leaves the depth of the picture alone.
 #[test]

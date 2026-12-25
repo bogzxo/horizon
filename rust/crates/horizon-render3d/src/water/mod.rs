@@ -111,7 +111,9 @@ struct GpuWater {
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 struct GpuWaters {
     count: u32,
-    pad: [u32; 3],
+    below: u32,
+    over: f32,
+    pad: u32,
     all: [GpuWater; MOST_WATERS],
 }
 
@@ -171,7 +173,7 @@ pub const PASSES: &[PassDesc] = &[
         kind: PassKind::Compute,
         max_storage: 1,
         shader: &[TILES, FIND],
-        groups: &[&[texture_depth(0, C), texture_depth(1, C), storage_mut(2, C)]],
+        groups: &[&[texture_depth(0, C), texture_depth(1, C), storage_mut(2, C), uniform::<[u32; 4]>(27, C)]],
     },
     PassDesc {
         entry: "cs_water_around",
@@ -180,7 +182,7 @@ pub const PASSES: &[PassDesc] = &[
         max_storage: 3,
         shader: &[COMMON, TYPES, SKY_LIGHT, VOLUMES, GI, TILES, ON_TILES, AROUND],
         groups: &[
-            &[uniform::<GpuView>(0, C), texture_depth(1, C), uniform::<GpuSkyLight>(2, C), written(3, HDR_FORMAT, ARRAY), storage(10, C)],
+            &[uniform::<GpuView>(0, C), texture_depth(1, C), uniform::<GpuSkyLight>(2, C), written(3, HDR_FORMAT, ARRAY), storage(10, C), uniform::<[u32; 4]>(27, C)],
             &crate::gi::probe_bindings(C),
         ],
     },
@@ -223,7 +225,14 @@ pub const PASSES: &[PassDesc] = &[
         kind: PassKind::IndirectCompute,
         max_storage: 1,
         shader: &[TILES, ON_TILES, BACK],
-        groups: &[&[texture_depth(0, C), texture_load(1, C), written(2, HDR_FORMAT, FLAT), texture_depth(3, C), storage(10, C)]],
+        groups: &[&[
+            texture_depth(0, C),
+            texture_load(1, C),
+            written(2, HDR_FORMAT, FLAT),
+            texture_depth(3, C),
+            storage(10, C),
+            uniform::<[u32; 4]>(27, C),
+        ]],
     },
 ];
 
@@ -264,6 +273,14 @@ fn may_show(water: &Water, eye: Vec3, planes: &[Vec4; 5]) -> bool {
         let along = turn.inverse() * plane.truncate();
         plane.truncate().dot(middle) + along.abs().dot(half) + plane.w >= 0.0
     })
+}
+
+/// Whether the eye, or a corner of the picture right before it, may be below the surface.
+fn may_be_in(water: &Water, eye: Vec3, near: f32) -> bool {
+    let local = into_water(water.turn, eye - water.position).abs() - Vec3::splat(4.0 * near);
+    let highest = water.waves.as_ref().map_or(0.0, |waves| waves.highest);
+    let y = (eye - water.position).y;
+    local.x < water.size.x * 0.5 && local.z < water.size.z * 0.5 && y < highest + 4.0 * near && y > -water.size.y - 4.0 * near
 }
 
 fn gpu_water(water: &Water, eye: Vec3, table: u32) -> GpuWater {
@@ -452,7 +469,12 @@ impl Kit {
                 (28, TextureView(&tables)),
                 (29, Sampler(&self.repeating)),
             ]),
-            find: group(FIND_STAGE, 0, &[(0, TextureView(&depth)), (1, TextureView(&targets.depth.view)), (2, tiles.as_entire_binding())]),
+            find: group(FIND_STAGE, 0, &[
+                (0, TextureView(&depth)),
+                (1, TextureView(&targets.depth.view)),
+                (2, tiles.as_entire_binding()),
+                (27, waters.binding()),
+            ]),
             around: probes.then(|| Around {
                 group: group(AROUND_STAGE, 0, &[
                     uniform(),
@@ -460,6 +482,7 @@ impl Kit {
                     (2, scene.sky.light.as_entire_binding()),
                     (3, TextureView(&all_around)),
                     (10, tiles.as_entire_binding()),
+                    (27, waters.binding()),
                 ]),
                 known: part(&around, 1, 0),
             }),
@@ -471,6 +494,7 @@ impl Kit {
                 (2, TextureView(&targets.hdr.view)),
                 (3, TextureView(&targets.depth.view)),
                 (10, tiles.as_entire_binding()),
+                (27, waters.binding()),
             ]),
             depth,
             tiles,
@@ -595,7 +619,7 @@ impl Lakes {
         });
         let View3D { camera, .. } = *ctx.view;
         let planes = crate::view::planes(&camera, ctx.targets.size).map(Vec4::from);
-        let mut shown: Vec<_> = ctx.world.waters.iter().filter(|water| may_show(water, camera.position, &planes)).collect();
+        let mut shown: Vec<_> = ctx.world.waters.iter().filter(|water| may_be_in(water, camera.position, camera.near) || may_show(water, camera.position, &planes)).collect();
         state.is_drawn = !shown.is_empty();
         if shown.is_empty() {
             return false;
@@ -608,7 +632,13 @@ impl Lakes {
         shown.sort_by(|a, b| away(a).total_cmp(&away(b)));
         shown.truncate(MOST_WATERS);
 
-        let mut all = GpuWaters { count: shown.len() as u32, ..Zeroable::zeroed() };
+        let below = shown.iter().position(|water| may_be_in(water, camera.position, camera.near));
+        let mut all = GpuWaters {
+            count: shown.len() as u32,
+            below: below.map_or(0, |number| number as u32 + 1),
+            over: below.map_or(0.0, |number| shown[number].position.y - camera.position.y),
+            ..Zeroable::zeroed()
+        };
         let mut list = vec![];
         let mut used = [false; MOST_WATERS];
         // Those that another water already has first, so that nobody overwrites them.

@@ -5,9 +5,14 @@
 @group(0) @binding(2) var lit_image: texture_storage_2d<rgba16float, write>;
 @group(0) @binding(3) var depth: texture_depth_2d;
 
+/// The first words of `Waters`: where the eye may be below the surface every pixel is part of it.
+struct WatersHead { count: u32, below: u32, over: f32, pad: u32 }
+@group(0) @binding(27) var<uniform> waters: WatersHead;
+
 @compute @workgroup_size(8, 8)
 fn cs_water_back(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_id) local: vec3<u32>) {
     let pixel = pixel_of(group, local);
-    if any(pixel >= textureDimensions(depth)) || textureLoad(water_depth, pixel, 0) <= textureLoad(depth, pixel, 0) { return; }
+    if any(pixel >= textureDimensions(depth)) { return; }
+    if waters.below == 0u && textureLoad(water_depth, pixel, 0) <= textureLoad(depth, pixel, 0) { return; }
     textureStore(lit_image, pixel, textureLoad(with_water, pixel, 0));
 }
