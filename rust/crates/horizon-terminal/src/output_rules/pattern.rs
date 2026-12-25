@@ -1,13 +1,13 @@
 //! A small backtracking pattern matcher for the terminal's output rules and problem matchers.
 //!
-//! The C# terminal writes its rules as .NET regular expressions, and plugins add their own. This crate has no regex
+//! The rules are written as .NET regular expressions, and an application can add its own. This crate has no regex
 //! dependency (and the same code has to build for the browser), so this is the part of the syntax those patterns use,
 //! with the same meaning: literals and escapes (`\d \w \s \b \x1B \u00e9` and the like), `.`, classes with ranges and
 //! negation, groups (plain, `(?:..)` and named `(?<name>..)`), alternation, the greedy and lazy quantifiers
 //! (`* + ? {n} {n,} {n,m}`), the anchors `^ $`, and lookahead and lookbehind (`(?=..) (?!..) (?<=..) (?<!..)`).
 //!
 //! Text is a slice of `char`, so a position is a column of a terminal row and an index is a cell. A match runs on a
-//! step budget, so a pattern that backtracks without end (a plugin's) finds nothing rather than stopping a frame, the
+//! step budget, so a pattern that backtracks without end finds nothing rather than stopping a frame, the
 //! way the C# patterns have a 20 millisecond timeout.
 
 use std::fmt;
