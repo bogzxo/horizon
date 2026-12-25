@@ -165,8 +165,15 @@ const TRIAL_BEHIND_WALLS = 1u;
 /// What is seen counts as a plane without an end at first. Where the way to the place goes through that plane, a second look tells
 /// whether the wall is there too, or has ended and there is open ground behind.
 fn is_behind(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>, away: vec3<f32>) -> bool {
+    if is_behind_from(pixel, position, normal, away, vec3<f32>(0.0)) { return true; }
+    // On a surface that is seen very flat, a place behind the wall at its end is still shown by a pixel of the surface itself. Two
+    // pixels above it is the wall.
+    return is_behind_from(pixel, position, normal, away, normal * 2.0 * sun_pixel(position));
+}
+/// The same, looked for `above` the surface.
+fn is_behind_from(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>, away: vec3<f32>, above: vec3<f32>) -> bool {
     let middle = vec2<f32>(pixel) + 0.5;
-    let clip = view.view_proj * vec4<f32>(position + away, 1.0);
+    let clip = view.view_proj * vec4<f32>(position + away + above, 1.0);
     if clip.w <= 0.0 { return false; }
     let way = on_screen(clip) - middle;
     let steps = max(abs(way.x), abs(way.y));
@@ -191,7 +198,8 @@ fn is_behind(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>, away: vec
         let through = dot(facing, away);
         if before <= -0.25 * length(away) || before + through >= 0.0 { return false; }
         wall = vec4<f32>(facing, dot(facing, place));
-        there = on_screen(view.view_proj * vec4<f32>(position + away * clamp(-before / through, 0.0, 1.0), 1.0)) + one;
+        there = on_screen(view.view_proj * vec4<f32>(position + away * clamp(-before / through, 0.0, 1.0) + above, 1.0));
+        if all(above == vec3<f32>(0.0)) { there += one; }
     }
     // Two walls that meet, and the place is behind both.
     return true;
