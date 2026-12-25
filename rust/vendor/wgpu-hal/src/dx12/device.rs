@@ -556,6 +556,8 @@ impl crate::Device for super::Device {
         &self,
         desc: &crate::BufferDescriptor,
     ) -> Result<(super::Buffer, wgt::BufferAddress), crate::DeviceError> {
+        // Horizon: for the log of slow frames.
+        let _made = crate::made::buffer(desc.size);
         let mut desc = desc.clone();
 
         if desc.usage.contains(wgt::BufferUses::UNIFORM) {
@@ -581,6 +583,7 @@ impl crate::Device for super::Device {
     }
 
     unsafe fn destroy_buffer(&self, buffer: super::Buffer) {
+        let _made = crate::made::time(); // Horizon
         suballocation::DeviceAllocationContext::from(self)
             .free_resource(buffer.resource, buffer.allocation);
 
@@ -620,6 +623,8 @@ impl crate::Device for super::Device {
         &self,
         desc: &crate::TextureDescriptor,
     ) -> Result<super::Texture, crate::DeviceError> {
+        // Horizon: for the log of slow frames.
+        let _made = crate::made::texture();
         let raw_desc = Direct3D12::D3D12_RESOURCE_DESC {
             Dimension: conv::map_texture_dimension(desc.dimension),
             Alignment: 0,
@@ -662,6 +667,7 @@ impl crate::Device for super::Device {
     }
 
     unsafe fn destroy_texture(&self, texture: super::Texture) {
+        let _made = crate::made::time(); // Horizon
         suballocation::DeviceAllocationContext::from(self)
             .free_resource(texture.resource, texture.allocation);
 
