@@ -28,10 +28,6 @@ const REACH: f32 = 0.5;
 const SLOWEST: f32 = 1.0;
 /// A piece is held by what stands within so many metres of it when the thing breaks.
 const HELD: f32 = 0.03;
-/// A piece that is loose and no longer than this, in metres, is dust and splinters and has no body. Of small things so much
-/// of their length.
-const DUST: f32 = 0.1;
-const DUST_SHARE: f32 = 0.25;
 /// Loose bodies in the whole world, those that move and those that lie.
 const MOST_MOVING: usize = 256;
 const MOST_LYING: usize = 1024;
@@ -848,12 +844,7 @@ impl State {
             (vec3(body.linvel()), vec3(body.angvel()), vec3(body.center_of_mass()))
         });
         let speed = |at: Vec3| before.map_or(Vec3::ZERO, |(way, spin, middle)| way + spin.cross(at - middle));
-        // Lengths grow by the axis that grows most.
-        let longer = (broken.scale.abs() / fragments.scale.abs()).max_element();
-        let long = fragments.pieces.iter().fold([Vec3::INFINITY, Vec3::NEG_INFINITY], |[low, high], piece| {
-            [low.min(piece.middle), high.max(piece.middle)]
-        });
-        let dust = DUST.min(((long[1] - long[0]) * broken.scale).length() * DUST_SHARE);
+        let (longer, dust) = (fragments.longer(broken.scale), fragments.dust(broken.scale));
 
         let layers = broken.layers;
         let surface = [thing.setup.friction, thing.setup.restitution];

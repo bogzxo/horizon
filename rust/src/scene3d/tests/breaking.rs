@@ -210,3 +210,48 @@ fn it_stands_whole_until_its_pieces_can_be_drawn() {
     assert_ne!(bones(&frame, wall_of_late).len(), 0);
     assert_ne!(whole, MeshHandle(0));
 }
+
+/// An editor shows the pieces of what is chosen, without a tick and without telling physics.
+#[test]
+fn somebody_can_look_at_the_pieces_without_a_game() {
+    let (mut stage, wall, _) = yard(MadeOf::Stone);
+    let other = place(&mut stage.world, Vec3::X * 8.0);
+    stage.world.add(other, PrototypeBlock3D::default());
+    stage.world.add(other, Breakable3D::default());
+    let whole = shown(&stage.frame(), wall)[0].mesh;
+    assert!(Pieces3D::looks(&stage.world).is_none() && !Pieces3D::lay_apart(&mut stage.world, 0.5));
+
+    Pieces3D::look_at(&mut stage.world, Some(wall));
+    provide(&mut stage.world);
+    let look = Pieces3D::looks(&stage.world).unwrap().unwrap();
+    assert!((12..=48).contains(&look.pieces), "{look:?}");
+    assert!(look.shortest > 0.0 && look.shortest < look.longest && look.longest < 3.7, "{look:?}");
+    assert!(look.largest > 0.0 && look.largest < 0.5 && look.splinters < look.pieces, "{look:?}");
+    assert_eq!(stage.world.resources.get::<Pieces3D>().unwrap().of(other), None, "only one of them is cut");
+    assert_eq!(shown(&stage.frame(), wall)[0].mesh, whole, "nothing changes before somebody asks for it");
+
+    assert!(Pieces3D::lay_apart(&mut stage.world, 0.5));
+    stage.frame();
+    let frame = stage.frame();
+    assert_eq!(shown(&frame, wall).len(), 1);
+    assert_ne!(shown(&frame, wall)[0].mesh, whole);
+    let rig = rig_of(&stage, wall);
+    for (number, (bone, now)) in rig.bones.iter().zip(bones(&frame, wall)).enumerate() {
+        let home = rig.joints[number].rest.translation;
+        let in_mesh = -Vec3::from(bone.bind.translation);
+        let gone = Vec3::from(now.world.map(|row| Vec3::new(row[0], row[1], row[2]).dot(in_mesh) + row[3])) - home;
+        assert!(gone.abs_diff_eq(home * 0.5, 0.1), "piece {number} went {gone} from {home}");
+    }
+    let before = stage.world.get::<Breakable3D>(wall).unwrap().clone();
+    assert!(Pieces3D::lay_apart(&mut stage.world, 0.5));
+    assert_eq!(*stage.world.get::<Breakable3D>(wall).unwrap(), before);
+    assert!(stage.world.resources.get::<Physics3D>().is_none(), "physics has nothing to do with it");
+
+    // The next one that is chosen comes in its place.
+    Pieces3D::look_at(&mut stage.world, Some(other));
+    assert!(!is_broken(&stage, wall));
+    assert_eq!(shown(&stage.frame(), wall)[0].mesh, whole);
+    Pieces3D::look_at(&mut stage.world, None);
+    provide(&mut stage.world);
+    assert!(stage.world.resources.get::<Physics3D>().is_some(), "a game cuts all of them");
+}

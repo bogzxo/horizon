@@ -1,6 +1,8 @@
 //! Things that break into pieces. The pieces are cut when the thing is cooked, by what it is made of, and lie ready as long as
 //! it is whole. Physics says when it breaks and where the pieces go, and each keeps its number from the cooker to the picture.
 
+mod apart;
+
 use std::any::TypeId;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
@@ -17,6 +19,7 @@ use crate::render3d::nanite::mesh3d::rig::Rig;
 use crate::scene::{Component, Context, EntityId, SeenChanges, World};
 
 use super::{NaniteMesh3D, block_tree, made_of};
+pub use apart::Look3D;
 
 /// Lets the model or block beside it break into pieces when something hits it hard enough. What it is made of says how: stone
 /// into lumps, wood into splinters, glass and clay into shards.
@@ -170,6 +173,10 @@ pub struct Pieces3D {
     puffs: VecDeque<Puff>,
     /// How many there ever were.
     count: u64,
+    /// The only thing that is cut, while somebody looks at its pieces without a game. Physics isn't told then.
+    only: Option<EntityId>,
+    /// There is neither a block nor a model that could be cut.
+    nothing: bool,
 }
 
 struct Thing {
@@ -209,7 +216,7 @@ impl Cooked {
 
     /// Makes the shapes of the pieces at a size, or the tick in which the thing breaks would have to.
     pub fn work_out(&self, scale: Vec3) {
-        self.shape.pieces(scale);
+        self.shape.work_out(&[(scale, false)]);
     }
 }
 
@@ -271,7 +278,7 @@ impl Pieces3D {
                 self.shown.clear();
                 gone = true;
                 for (id, entity) in world.iter() {
-                    if entity.components::<Breakable3D>().any(Breakable3D::is_broken) {
+                    if self.only.is_none() && entity.components::<Breakable3D>().any(Breakable3D::is_broken) {
                         self.shown.push(id);
                     }
                     self.look(world, id);
@@ -290,6 +297,9 @@ impl Pieces3D {
     }
 
     fn look(&mut self, world: &World, id: EntityId) {
+        if self.only.is_some_and(|only| only != id) {
+            return;
+        }
         let known = self.things.get(&id);
         let has = world.get::<Breakable3D>(id).is_some();
         if known.is_none() && !has {
@@ -326,6 +336,10 @@ impl Pieces3D {
 
     /// Tells physics about everything that is ready, and says of what is new which shapes it will need at which size.
     pub(crate) fn tell(&mut self, world: &mut World) -> Vec<(Cooked, Vec3)> {
+        if self.only.is_some() {
+            self.tell_the_picture(world);
+            return vec![];
+        }
         if self.things.is_empty() && self.dropped.is_empty() {
             return vec![];
         }

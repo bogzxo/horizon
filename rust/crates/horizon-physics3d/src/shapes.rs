@@ -106,6 +106,22 @@ impl Fragments3D {
         if was > 0.0 { scale.abs().element_product() / was } else { 0.0 }
     }
 
+    /// The same for lengths, which grow by the axis that grows most.
+    pub fn longer(&self, scale: Vec3) -> f32 {
+        (scale.abs() / self.scale.abs()).max_element()
+    }
+
+    /// A piece that is loose and no longer than so many metres at this scale is dust and splinters and has no body.
+    pub fn dust(&self, scale: Vec3) -> f32 {
+        const DUST: f32 = 0.1;
+        // Of small things so much of their length.
+        const SHARE: f32 = 0.25;
+        let (low, high) = self.pieces.iter().fold((Vec3::INFINITY, Vec3::NEG_INFINITY), |(low, high), piece| {
+            (low.min(piece.middle), high.max(piece.middle))
+        });
+        DUST.min(((high - low) * scale).length() * SHARE)
+    }
+
     /// Whether every number in it can be used.
     pub(crate) fn is_sound(&self) -> bool {
         let count = self.pieces.len();
@@ -213,7 +229,8 @@ impl SharedData {
         shapes
     }
 
-    pub(crate) fn fragments(&self) -> Option<&Fragments3D> {
+    /// The pieces, if it is something that breaks.
+    pub fn fragments(&self) -> Option<&Fragments3D> {
         match &*self.data {
             ShapeData::Fragments(fragments) => Some(fragments),
             _ => None,
