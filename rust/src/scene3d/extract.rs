@@ -753,8 +753,9 @@ impl Extractor3D {
             out.environment = environment;
             out.weather = weather;
             out.clouds = clouds;
+            // Also without clouds, or what the last ones left would stay.
+            out.shares = under::shares(&clouds, &environment);
             if clouds.cover > 0.0 {
-                out.shares = under::shares(&clouds, &environment);
                 // One that is set by hand stays as it is set.
                 if out.views.first().is_some_and(|view| view.settings.auto_exposure) {
                     out.environment.exposure_bias -= under::darker(&out.shares, &environment);
