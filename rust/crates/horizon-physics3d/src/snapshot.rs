@@ -15,7 +15,7 @@ use std::collections::BTreeMap;
 use glam::Vec3;
 use horizon_scene::{EntityId, SnapshotError};
 use rapier3d::dynamics::{
-    ImpulseJointSet, IntegrationParameters, IslandManager, MultibodyJointSet, RigidBodySet,
+    ImpulseJointSet, IntegrationParameters, IslandManager, MultibodyJointSet, RigidBodyHandle, RigidBodySet,
 };
 use rapier3d::geometry::{BroadPhaseBvh, ColliderHandle, ColliderSet, NarrowPhase};
 use serde::ser::{self, Serialize};
@@ -29,7 +29,7 @@ use crate::{Contact3D, ContactPhase3D};
 
 /// The format's name and version, the number of the world, and a checksum of all the rest.
 const HEADER: usize = 24;
-const MAGIC: [u8; 8] = *b"HZPHY3D\x09";
+const MAGIC: [u8; 8] = *b"HZPHY3D\x0a";
 
 type Push = (EntityId, Vec3, Option<Vec3>);
 type Change = (bool, EntityId, EntityId, bool, Vec3, Vec3);
@@ -49,6 +49,7 @@ struct Out<'a> {
     pushes: &'a [Push],
     counts: &'a BTreeMap<Pair, u32>,
     ragdolls: &'a BTreeMap<EntityId, crate::ragdoll::Ragdoll>,
+    leaving: &'a [(RigidBodyHandle, ColliderHandle, EntityId)],
     changes: Vec<Change>,
     told: u32,
     syncs: u32,
@@ -72,6 +73,7 @@ struct In {
     pushes: Vec<Push>,
     counts: BTreeMap<Pair, u32>,
     ragdolls: BTreeMap<EntityId, crate::ragdoll::Ragdoll>,
+    leaving: Vec<(RigidBodyHandle, ColliderHandle, EntityId)>,
     changes: Vec<Change>,
     told: u32,
     syncs: u32,
@@ -111,6 +113,7 @@ pub fn encode(state: &State, gravity: Vec3, out: &mut Vec<u8>) {
         pushes: &state.pushes,
         counts: &state.contacts.counts,
         ragdolls: &state.ragdolls,
+        leaving: &state.leaving,
         changes: state.contacts.changes.iter().map(change).collect(),
         told: state.contacts.told as u32,
         syncs: state.syncs,
@@ -132,7 +135,7 @@ pub fn decode(bytes: &[u8], shapes: &ShapeRegistry) -> Result<(State, Vec3), Sna
     let corrupt = |what: &str| SnapshotError::CorruptData(format!("3D physics: {what}"));
     let word = |at: usize| Some(u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?));
     if bytes.get(..8) != Some(&MAGIC) {
-        return Err(corrupt("not a snapshot of this version"));
+        return Err(corrupt("this state was made by another version of the engine, or it is none of the physics"));
     }
     let (Some(world), Some(sum)) = (word(8), word(16)) else { return Err(corrupt("the header is cut off")) };
     let mut rest = &bytes[HEADER..];
@@ -204,6 +207,7 @@ pub fn decode(bytes: &[u8], shapes: &ShapeRegistry) -> Result<(State, Vec3), Sna
         retired: read.retired,
         pushes: read.pushes,
         ragdolls: read.ragdolls,
+        leaving: read.leaving,
         contacts: Contacts { counts: read.counts, changes: read.changes.into_iter().map(change).collect(), told },
         syncs: read.syncs,
         ..Default::default()
