@@ -1190,8 +1190,14 @@ fn a_tile_below_a_roof_asks_nothing_for_the_sun() {
             stage.world.views[0].settings.taa = false;
             let block = stage.cook(&primitives::cuboid(Vec3::ONE));
             let stone = GpuMaterial { base_color: [0.6, 0.6, 0.6, 1.0], roughness: 0.8, ..Default::default() };
-            // The roof ends in front of the camera, so the picture has the edge of its shadow and some sunlight too.
-            for (at, size) in [([0.0, -0.1, 0.0], [30.0, 0.2, 30.0]), ([0.0, 6.0, -3.0], [16.0, 0.3, 12.0]), ([1.0, 0.5, 2.0], [1.0, 1.0, 0.6])] {
+            // The roof ends in front of the camera, so the picture has the edge of its shadow and some sunlight too. The wall 18 m away
+            // has that edge near its top, and its tiles ask another level than their pixels do.
+            for (at, size) in [
+                ([0.0, -0.1, 0.0], [30.0, 0.2, 30.0]),
+                ([0.0, 6.0, -3.0], [16.0, 0.3, 12.0]),
+                ([1.0, 0.5, 2.0], [1.0, 1.0, 0.6]),
+                ([0.0, 3.0, -9.5], [30.0, 6.0, 0.4]),
+            ] {
                 stage.place(block, at.into(), Quat::IDENTITY, size.into(), stone);
             }
             stage.world.environment = GpuEnvironment {
@@ -1208,7 +1214,8 @@ fn a_tile_below_a_roof_asks_nothing_for_the_sun() {
             }
             let picture = stage.shoot(&rig).hdr;
             let reads = stage.light_counts(&rig)[2].mean;
-            // While the sun turns, not all levels are drawn for the same direction.
+            // While the sun turns, not all levels are drawn for the same direction. Each step is a jump for the fine ones, which are drawn
+            // anew at once, and the coarse ones follow later.
             let turning: Vec<_> = (1..=8)
                 .map(|step| {
                     stage.world.environment.sun_direction = sun_from(65.0 - step as f32 * 0.7, 20.0 + step as f32);

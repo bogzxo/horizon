@@ -1129,6 +1129,7 @@ impl Shadow {
         sampled[4].light = grows.to_bits();
         sampled[5].light = kit.pool.size[0].ilog2();
         sampled[6].light = kit.pool.hides_from();
+        sampled[7].light = (sun && state.clip.is_even()).into();
         state.geometry = geometry;
 
         let mut lights = 0;
