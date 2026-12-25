@@ -103,8 +103,9 @@ const SAID: usize = 512;
 /// Something that moves all the time would have them drawn in every frame otherwise.
 const AHEAD: u32 = 96;
 const AHEAD_AGAIN: u32 = 4;
-/// Of so many probes one is of the round that runs while others wait beside something that changed and none are left on top.
-const ROUND_TOO: u32 = 4;
+/// Of so many probes one is of the round that runs while others wait beside something that changed and none are left on top. Where new
+/// things come all the time some always wait, and the round must get on too.
+const ROUND_TOO: u32 = 2;
 /// Metres that a probe steps back among those that wait when what it saw had changed again by the time it was drawn.
 const STEPS_BACK: f32 = 1.0;
 /// A program that draws ten frames a second may draw this many times as many of them in each.
@@ -711,6 +712,12 @@ impl Work {
     /// Whether all light that was found is on its way to its file.
     pub fn is_kept(&self) -> bool {
         self.saving.is_none() && self.left() == 0 && !self.books.iter().any(|book| book.new)
+    }
+
+    /// Frames of the round that runs.
+    #[cfg(test)]
+    pub fn frames_of_round(&self) -> u32 {
+        self.round[0]
     }
 
     #[cfg(test)]
@@ -1524,6 +1531,8 @@ impl Work {
             self.take_answer(gpu, field, index, answer.coarse);
             let probe = &mut self.probes[index as usize];
             probe.first = probe.looks || outdated && probe.left > 0 || looked && probe.counts;
+            // The round that runs doesn't wait for it once more, or it might never end.
+            probe.skips |= !probe.first && probe.left > 0;
             if !looked && probe.counts {
                 lit.push(index);
             }

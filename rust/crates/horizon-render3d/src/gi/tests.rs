@@ -883,6 +883,45 @@ fn what_stood_at_a_wall_leaves_no_patch() {
     });
 }
 
+/// Things that come all the time have probes beside them drawn before all others all the time. The rounds of the others still end, and
+/// don't take much longer than when nobody goes first.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn new_things_all_the_time_leave_the_rounds_their_turns() {
+    use crate::trial::PROBE_FIRST;
+    Rig::each(module_path!(), "new_things_all_the_time_leave_the_rounds_their_turns", |rig| {
+        let [without, with] = [0.0, PROBE_FIRST.usual].map(|first| {
+            PROBE_FIRST.set(first);
+            let (_, mut stage, slab) = room_with_a_slab(&rig, [320, 180]);
+            let height = stage.world.instances[slab].world[1][3];
+            stage.settle(&rig);
+            bake(&rig, &mut stage);
+            stage.world.views[0].settings.light_probe_faces = Settings3D::default().light_probe_faces;
+            let mut rounds = vec![];
+            let mut before = 0;
+            for frame in 0..1200u32 {
+                if frame.is_multiple_of(20) {
+                    lift(&rig, &mut stage, slab, height + (frame / 20 % 2) as f32 * 1.0);
+                } else {
+                    run(&rig, &mut stage, 1);
+                }
+                let now = stage.passes.gi.work.as_ref().unwrap().frames_of_round();
+                if now < before {
+                    rounds.push(before);
+                }
+                before = now;
+            }
+            // The one that still runs counts too, or one that never ends would not be seen.
+            rounds.push(before);
+            println!("{:6} first {first}: {} rounds of {rounds:?} frames", rig.name, rounds.len());
+            rounds.into_iter().max().unwrap()
+        });
+        PROBE_FIRST.set(PROBE_FIRST.usual);
+        assert!(without > 40, "the rounds are so short that this tells nothing: {without}");
+        assert!(with <= without * 3, "{without} frames at most without, {with} with");
+    });
+}
+
 /// Prints where the eight probes of a cell stand, whether they count, and how much light they have.
 fn say_who_lights(rig: &Rig, stage: &Stage, low: Vec3) {
     let field = stage.passes.gi.field.as_ref().unwrap();
