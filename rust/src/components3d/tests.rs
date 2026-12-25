@@ -52,6 +52,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             angle: 180.0,
             radius: 0.7,
             csg: BlockCsg3D::Union,
+            made_of: MadeOf::Wood,
         },
         Material3D {
             slot: "Trim".into(),

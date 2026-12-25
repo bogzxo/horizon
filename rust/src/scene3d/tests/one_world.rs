@@ -62,7 +62,7 @@ fn a_storm_over_a_pond_goes_the_same_way_every_time() {
     let mut stage = storm();
     let look = |stage: &mut Stage, tick: u32| {
         let camera = |position: Vec3| ViewRequest3D { camera: Some(Camera { position, ..Default::default() }), ..Default::default() };
-        let views = [camera(Vec3::new(tick as f32 * 0.3, 3.0, 30.0)), camera(Vec3::new(-20.0, 2.0, -tick as f32 * 0.2))];
+        let views = [camera(Vec3::new(tick as f32 * 0.3, 3.0, 30.0)), camera(Vec3::new(-20.0, 2.0, tick as f32 * -0.2))];
         stage.extractor.extract(&stage.world, 0.4, &views);
     };
     for tick in 0..60 {
