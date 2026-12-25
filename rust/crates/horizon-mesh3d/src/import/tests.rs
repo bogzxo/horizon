@@ -651,6 +651,7 @@ fn light_comes_through_leaves_whatever_their_name_is() {
     assert_eq!(through(&holes, sheet("Label", "MASK", false, 0.0)), 0.0, "one side is a sticker");
     assert_eq!(through(&solid, sheet("Fir needles", "OPAQUE", true, 0.0)), 0.6);
     assert_eq!(through(&solid, sheet("Bark", "OPAQUE", true, 0.0)), 0.0);
+    assert_eq!(through(&holes, sheet("Oak leaves", "MASK", true, 1.0)), 0.6, "a file that says nothing about metal means all of it");
     // Metal in a picture counts where something is seen. Here only the hole has it.
     let mut fence = sheet("dandelion_01", "MASK", true, 1.0);
     fence["pbrMetallicRoughness"]["metallicRoughnessTexture"] = json!({"index": 0});

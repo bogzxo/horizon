@@ -762,6 +762,7 @@ fn read_material(material: &json::Material, index: usize, textures: Textures) ->
         normal_map,
         orm_map,
         emissive_map,
+        share: 0.0,
     };
     (material, baked)
 }

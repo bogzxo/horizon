@@ -228,7 +228,7 @@ fn material() -> ComponentType<Material3D> {
     let material = fields!(material;
         float: metallic, roughness, emissive_strength, normal_strength, occlusion, clearcoat, clearcoat_roughness,
             opacity, ior, alpha_cutout, translucency;
-        bool: two_sided, unlit, triplanar;
+        bool: two_sided, unlit, triplanar, model_maps;
         vec2: uv_scale;
     );
     texts!(material; Asset:

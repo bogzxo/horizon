@@ -654,8 +654,13 @@ impl Kitchen {
             textures = self.material_textures(used, std::mem::take(&mut model.images), live, jobs)?;
             files = reader.read.take();
         }
-        let materials: Vec<_> =
+        let mut materials: Vec<_> =
             slots.iter().map(|slot| slot.and_then(|slot| model.materials.get(slot).cloned())).collect();
+        for (slot, material) in (0..=u8::MAX).zip(&mut materials) {
+            let Some(material) = material else { continue };
+            let has_it = mesh.triangle_slots.iter().filter(|of| **of == slot).count();
+            material.share = has_it as f32 / mesh.indices.len().max(1) as f32;
+        }
         let mut warnings = std::mem::take(&mut model.warnings);
         if mesh.rig.is_none() && !model.clips.is_empty() {
             warnings.push(format!("The model needs more than {MAX_BONES} bones. It stands still."));

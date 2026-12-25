@@ -140,6 +140,8 @@ pub struct ImportedMaterial {
     /// Occlusion in red, roughness in green, metallic in blue.
     pub orm_map: Option<ImageIndex>,
     pub emissive_map: Option<ImageIndex>,
+    /// Which part of the triangles of a mesh has it. The cook fills it in, as one material can be on several meshes.
+    pub share: f32,
 }
 
 impl Default for ImportedMaterial {
@@ -168,6 +170,7 @@ impl Default for ImportedMaterial {
             normal_map: None,
             orm_map: None,
             emissive_map: None,
+            share: 0.0,
         }
     }
 }
@@ -312,13 +315,16 @@ const LEAF: f32 = 0.6;
 
 /// How much light comes through a material whose file doesn't say it. What has holes and two sides is a leaf, unless it is metal like
 /// the wire of a fence. Needles are often triangles without holes, and there only the name is left to go by.
+/// It can be set as `Material3D::translucency` where this guesses wrong.
 fn light_through(material: &ImportedMaterial, images: &[ImportedImage]) -> f32 {
     const NAMES: [&str; 6] = ["leaf", "leaves", "foliage", "needle", "twig", "fern"];
-    if !material.two_sided || material.unlit || material.opacity < 1.0 || is_metal(material, images) {
+    let name = material.name.to_lowercase();
+    let named = NAMES.iter().any(|part| name.contains(part));
+    // A glTF that says nothing about metal means all of it, so a name that says leaf counts for more.
+    if !material.two_sided || material.unlit || material.opacity < 1.0 || !named && is_metal(material, images) {
         return 0.0;
     }
-    let name = material.name.to_lowercase();
-    if material.alpha_cutout > 0.0 || NAMES.iter().any(|part| name.contains(part)) { LEAF } else { 0.0 }
+    if named || material.alpha_cutout > 0.0 { LEAF } else { 0.0 }
 }
 
 /// Whether most of what is seen of a material is metal.

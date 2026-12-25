@@ -291,6 +291,8 @@ pub struct Material3D {
     pub uv_scale: Vec2,
     /// Lays the maps on from three sides in metres, for meshes without texture coordinates.
     pub triplanar: bool,
+    /// Keeps each picture the model came with where this has none of its own. Only the pictures: all numbers are the ones here.
+    pub model_maps: bool,
     /// Picture with the colour of the surface.
     pub base_color_map: AssetPath,
     /// Picture with the bumps of the surface.
@@ -334,6 +336,7 @@ impl Default for Material3D {
             unlit: false,
             uv_scale: Vec2::ONE,
             triplanar: false,
+            model_maps: false,
             base_color_map: AssetPath::default(),
             normal_map: AssetPath::default(),
             orm_map: AssetPath::default(),
