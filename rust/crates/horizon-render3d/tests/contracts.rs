@@ -278,6 +278,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         // A fixed number of planes, corners, lists and bins, and the bits of a byte.
         "for (var i = 0u; i < 5u; i++) {",
         "for (var i = 0u; i < 8u; i++) {",
+        "for (var n = 0u; n < select(8u, 16u, TRIAL_DOUBT_MIDDLE != 0u); n++) {",
         "for (var i = 1u; i < 8u; i++) {",
         "for (var kind = 0u; kind < 4u; kind++) {",
         "for (var bin = 0u; bin < 3u; bin++) {",

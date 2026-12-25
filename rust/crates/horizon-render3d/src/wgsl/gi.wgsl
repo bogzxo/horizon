@@ -28,6 +28,9 @@ const TRIAL_PROBE_FRONT = 0u;
 /// Whether the place before a surface is found along the way the surface itself faces, `probe_flat` in trial.rs. Along its normal, bumps
 /// send pixels side by side to two places.
 const TRIAL_PROBE_FLAT = 0u;
+/// Whether a place that nobody is known to see gets what most of the probes around it have, `doubt_middle` in trial.rs. With their mean one
+/// that stands in the sun behind a wall, or in the dark behind the thing that has just gone, decides alone.
+const TRIAL_DOUBT_MIDDLE = 0u;
 /// Where `volume_light` was last asked for light, and the way the surface there faces without its bumps. That is 0 in the air, and
 /// wherever it doesn't matter who stands behind.
 struct Asked { at: vec3<f32>, way: vec3<f32> }
@@ -346,14 +349,33 @@ fn light_in_doubt(v: ProbeVolume, p: vec3<f32>, normal: vec3<f32>, towards: vec3
     let cell = clamp(floor(before), vec3<f32>(0.0), last - 1.0);
     let part = clamp(grid - cell, vec3<f32>(0.0), vec3<f32>(1.0));
     var sum = Counted(vec4<f32>(0.0), 0.0);
-    for (var i = 0u; i < 8u; i++) {
+    // The mean of how bright they are in steps of twice as much, and how much each counts there. The second time those that are far from
+    // that mean count for little.
+    var steps = 0.0;
+    var middle = 0.0;
+    for (var n = 0u; n < select(8u, 16u, TRIAL_DOUBT_MIDDLE != 0u); n++) {
+        if n == 8u {
+            if sum.weight <= 0.0 { break; }
+            middle = steps / sum.weight;
+            sum = Counted(vec4<f32>(0.0), 0.0);
+            steps = 0.0;
+        }
+        let i = n & 7u;
         let corner = vec3<u32>(i, i >> 1u, i >> 2u) & vec3<u32>(1u);
         let c = vec3<u32>(cell) + corner;
         let moved = probe_places[v.first + c.x + v.counts.x * (c.y + v.counts.y * c.z)];
         if moved.w < IN_DOUBT || dot(to_world(v.to_world, vec3<f32>(c)) + moved.xyz - p, normal) <= 0.0 { continue; }
         let one = from_probe(v, vec3<u32>(cell), corner, 1.0, part, p, normal, towards, outside);
-        sum.light += one.light;
-        sum.weight += one.weight;
+        if one.weight <= 0.0 { continue; }
+        let step = log2(max(brightness(one.light) / one.weight, 1.0e-3));
+        let share = select(1.0, 1.0 / (1.0 + 4.0 * (step - middle) * (step - middle)), n >= 8u);
+        sum.light += one.light * share;
+        sum.weight += one.weight * share;
+        steps += step * one.weight * share;
+    }
+    if TRIAL_DOUBT_MIDDLE != 0u && sum.weight > 0.0 {
+        let light = exp2(steps / sum.weight) * sum.weight;
+        sum.light = vec4<f32>(sum.light.rgb * min(light / max(brightness(sum.light), 1.0e-9), 1.0), sum.light.a);
     }
     return sum;
 }
