@@ -116,6 +116,22 @@ pub fn write(stage: &Stage, scene: &World, size: [u32; 2], wind: f32, frames: &[
         }
     }
 
+    let mut names: Vec<&str> = vec![];
+    for (name, _) in frames.iter().flat_map(|frame| &frame.pieces) {
+        if !names.contains(name) {
+            names.push(name);
+        }
+    }
+    if !names.is_empty() {
+        let _ = writeln!(out, "  Pieces of steps above:");
+    }
+    for name in names {
+        // A frame without the piece took no time for it.
+        let of = |frame: &Frame| frame.pieces.iter().find(|(piece, _)| *piece == name).map_or(0.0, |(_, ms)| *ms);
+        let (median, most) = spread(frames.iter().filter(|frame| frame.ms.is_some()).map(of)).unwrap_or_default();
+        let _ = writeln!(out, "    {name}: median {median:.3} ms, most {most:.3} ms");
+    }
+
     let whole = spread(frames.iter().filter_map(|frame| frame.ms.as_ref()).map(|ms| ms.iter().sum::<f64>()));
     let whole = whole.filter(|(_, most)| *most > 0.0);
     let whole =
