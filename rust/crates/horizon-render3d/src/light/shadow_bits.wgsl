@@ -112,15 +112,16 @@ fn lamp_read(first: u32, source_radius: f32, position: vec3<f32>, now: vec3<f32>
 }
 
 /// What a pixel knows about the sun before it asks for its edge: the level it reads, how wide the edge is, and which answers it still
-/// can get. `is_dark` when the sun's centre doesn't reach the pixel itself.
-struct SunLook { normal: vec3<f32>, level: u32, push: vec4<f32>, radius: f32, can_be: u32, is_dark: bool }
+/// can get. `is_dark` when the sun's centre doesn't reach the pixel itself, `is_turned` when its surface seems to face away from
+/// the sun and `normal` is another than its own.
+struct SunLook { normal: vec3<f32>, level: u32, push: vec4<f32>, radius: f32, can_be: u32, is_dark: bool, is_turned: bool }
 const SUN_OPEN = 1u; const SUN_CLOSED = 2u;
 
 /// Looks for what throws the shadow of the sun on a point, at its middle and at `SUN_BITS` places. They look together and all take
 /// the width they find. With a search each, those that found nothing drew a hard edge into the middle of a soft one.
 fn sun_look(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_radius: f32, places: array<vec2<f32>, 4>) -> SunLook {
     let normal = shadow_facing(shading, direction);
-    if !has_sun_shadow() { return SunLook(normal, 0u, vec4<f32>(0.0), 0.0, SUN_OPEN, false); }
+    if !has_sun_shadow() { return SunLook(normal, 0u, vec4<f32>(0.0), 0.0, SUN_OPEN, false, false); }
     var taps = places;
     let level = sun_level(position);
     let sharp = SHADOW_SHARP * shadow_views[level].texel_m;
@@ -149,7 +150,7 @@ fn sun_look(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_r
     // In a wide shadow small holes give a little light that only the reads of the edge find, so nobody takes it for dark.
     let dark = found == SUN_BITS + 1u && radius <= 2.0 * sharp;
     let can_be = select(select(SUN_OPEN | SUN_CLOSED, SUN_CLOSED, dark), SUN_OPEN, found == 0u);
-    return SunLook(normal, level, push, radius, can_be, middle > 0.0);
+    return SunLook(normal, level, push, radius, can_be, middle > 0.0, dot(shading, direction) > -0.05);
 }
 
 /// Whether places behind a wall give no light, `behind_walls` in trial.rs.
@@ -199,6 +200,13 @@ fn on_screen(clip: vec4<f32>) -> vec2<f32> {
     return (clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5) * view.viewport.xy;
 }
 
+/// How far a place of the filter may lie towards the sun on a surface that seems to face away from it, in widths of the filter.
+///
+/// Such a surface asks for the sun because of normal maps. Its places lie in a plane that the light only grazes, so they went up to
+/// seven widths towards the sun. Far away that is more than a metre. A wall that really faces away had places outside, in front of its
+/// other side, and the narrow end of a floor beside it counted their light as its own.
+const TURNED_REACH = 0.5;
+
 /// Whether the sun reaches a pixel, with a bit for each of the `SUN_BITS` places of the filter.
 fn sun_reads(pixel: vec2<u32>, position: vec3<f32>, look: SunLook, direction: vec3<f32>, places: array<vec2<f32>, 4>) -> u32 {
     if !has_sun_shadow() { return ALL_SUN; }
@@ -215,8 +223,13 @@ fn sun_reads(pixel: vec2<u32>, position: vec3<f32>, look: SunLook, direction: ve
             gap = sun_gap(edge_level, position + shadow_spread(taps[i], direction, look.normal) * look.radius, look.normal, look.push);
         }
         if gap > 0.0 { continue; }
-        if TRIAL_BEHIND_WALLS != 0u && look.is_dark
-            && is_behind(pixel, position, look.normal, shadow_spread(taps[i], direction, look.normal) * look.radius) { continue; }
+        if TRIAL_BEHIND_WALLS != 0u && look.is_dark {
+            let away = shadow_spread(taps[i], direction, look.normal) * look.radius;
+            // Without the part of the way that is too long, the place lies that much deeper in the shadow.
+            let too_far = max(-dot(away, direction) - TURNED_REACH * look.radius, 0.0);
+            if look.is_turned && gap + too_far > 0.0 { continue; }
+            if is_behind(pixel, position, look.normal, away) { continue; }
+        }
         lit |= 1u << i;
     }
     return lit;
