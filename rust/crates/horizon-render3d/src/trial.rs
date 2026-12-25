@@ -423,14 +423,14 @@ pub static BRICK_PX: Switch = Switch::new(
 );
 pub static CUBE_PX: Switch = Switch::new(
     "cube_px",
-    "Pixels that the cubes of far plants may be large, however coarse the triangle budget makes everything else. The triangles in front of them go on for so much longer. 0 for cubes as large as the error, 1 for none that can be seen as one",
+    "Pixels that the cubes of far plants may be large, however coarse the triangle budget makes everything else. The triangles in front of them go on for so much longer. 0 for cubes as large as the error, 1 for none that can be seen as one. Goes before cube_least",
     [0.0, 4.0, 0.25],
     0.0,
     "",
 );
 pub static CUBE_LEAST: Switch = Switch::new(
     "cube_least",
-    "Pixels that the cubes of far plants may always be large, where the error allows less, as with cinematic. They get at most twice as large as the error, and begin where they do without it. 0 for cubes as large as the error",
+    "Pixels that the cubes of far plants may always be large, where the error allows less, as with cinematic. They get at most twice as large as the error, and begin where they do without it. Never larger than cube_px says. 0 for cubes as large as the error",
     [0.0, 2.0, 0.25],
     0.0,
     "",
