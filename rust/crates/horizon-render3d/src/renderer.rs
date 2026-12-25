@@ -334,6 +334,7 @@ impl Render3D {
         let mut error_px: f32 = 0.0;
         let wind = (world.wind.table(), world.wind.reach());
         let wind_before = self.wind.replace(wind).unwrap_or(wind);
+        let clouds = crate::clouds::table(&world.clouds);
         let weather = crate::weather::table(&self.gpu, scene, world);
         for (view_index, view) in world.views.iter().enumerate() {
             let size = view::render_size(view);
@@ -375,6 +376,7 @@ impl Render3D {
             let before = if view.cut || state.age == 0 { wind } else { wind_before };
             ((uniform.wind, uniform.detail[2]), (uniform.wind_before, uniform.detail[3])) = (wind, before);
             uniform.glow[0] = world.shares.glow();
+            uniform.clouds = clouds;
             uniform.glow[1] = view::cubes_count(view.settings.threshold_px, crate::trial::CUBE_PX.get(), crate::trial::CUBE_LEAST.get());
             uniform.weather = weather;
             let targets = &mut state.resources;

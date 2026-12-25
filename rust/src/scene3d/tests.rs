@@ -721,6 +721,35 @@ fn a_material_component_replaces_the_slot_it_names() {
     assert_eq!(instance(&frame, id).1.material_base, instance(&frame, plain).1.material_base);
 }
 
+/// Rain makes stone darker than metal, whoever says that it is one.
+#[test]
+fn a_material_knows_how_much_water_it_takes_in() {
+    use crate::nature::MadeOf::{self, Metal, Stone, Wood};
+    use crate::physics3d::Collider3D;
+    let mut stage = Stage::new();
+    let wall = place(&mut stage.world, Vec3::Y);
+    stage.world.add(wall, PrototypeBlock3D::default());
+    let model = stage.mesh(Vec3::ZERO);
+    let soaks = |stage: &mut Stage, id: EntityId, slot: usize| {
+        let frame = stage.frame();
+        let base = instance(&frame, id).1.material_base as usize;
+        frame.materials[frame.instance_materials[base + slot] as usize].flags >> MATERIAL_SOAKS_SHIFT
+    };
+    let of = |made: MadeOf| GpuMaterial::default().soaking(made.facts().soaks).flags >> MATERIAL_SOAKS_SHIFT;
+    assert!(of(Stone) > of(Metal));
+    assert_eq!([soaks(&mut stage, wall, 0), soaks(&mut stage, model, 0)], [0, 0], "nobody has said anything");
+    let collider = stage.world.add(wall, Collider3D { made_of: Stone, ..Default::default() }).unwrap();
+    assert_eq!(soaks(&mut stage, wall, 0), of(Stone));
+    stage.world.get_mut::<Collider3D>(wall).unwrap().made_of = Metal;
+    assert_eq!(soaks(&mut stage, wall, 0), of(Metal));
+    stage.world.remove(collider);
+    assert_eq!(soaks(&mut stage, wall, 0), 0);
+    // Each material of a model for itself, and the collider for those that say nothing.
+    stage.world.add(model, Collider3D { made_of: Metal, ..Default::default() });
+    stage.world.add(model, Material3D { slot: "right".into(), made_of: Wood, ..Default::default() });
+    assert_eq!([0, 1].map(|slot| soaks(&mut stage, model, slot)), [Metal, Wood].map(of));
+}
+
 #[test]
 fn a_mesh_shows_when_it_is_ready_and_changes_in_place() {
     let mut stage = Stage::new();

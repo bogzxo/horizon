@@ -165,6 +165,7 @@ pub fn gpu_view(view: &View3D, inputs: &ViewInputs) -> GpuView {
         wind_before: GpuWind::zeroed(),
         glow: [1.0, 0.0, 0.0, 0.0],
         weather: Default::default(),
+        clouds: Default::default(),
     }
 }
 

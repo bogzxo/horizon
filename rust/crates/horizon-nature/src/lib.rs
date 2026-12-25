@@ -7,6 +7,7 @@
 //! What stands here is worked out in the tick, so two runs with the same input have the same weather to the last bit, and a
 //! world that goes back to a snapshot goes on with the wind it had then.
 
+mod clouds;
 mod gusts;
 mod happenings;
 mod kinds;
@@ -15,11 +16,12 @@ mod water;
 mod waves;
 mod weather;
 
+pub use clouds::{CLOUD, Clouds, EDGE as CLOUD_EDGE, HEIGHT as CLOUD_HEIGHT, REPEATS as CLOUDS_REPEAT, SOFT as CLOUD_SOFT, THIN as CLOUD_THIN};
 pub use gusts::{CELLS, FULL, GUSTY, Gusts, IN_A_GUST, TURN, USUAL, Wind, chance, grain};
 pub use happenings::{Happening, Happenings, MOST_HAPPENINGS, What};
 pub use kinds::{Breaks, Facts, MadeOf, RisesFrom};
 pub use river::{Course, Cut, River, River3D, Spot};
-pub use water::{Basin, Water3D, WaterAt, WaterShape3D, Waters};
+pub use water::{Basin, Water3D, WaterAt, WaterShape3D, Waters, leave_alone};
 pub use waves::{MOST_FOLDED, POINTS, WaveTable};
 pub use weather::{Change, ChangeState, NoWeather, Outside, Weather, WeatherNow, change, weather_owner};
 

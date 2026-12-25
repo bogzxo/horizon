@@ -1,0 +1,8 @@
+// The storm of the films, on a bare piece of ground.
+project {
+    name: "storm",
+    namespace: Storm,
+    version: 0.1.0,
+    typing: checked,
+    entry_scene: "scenes/Main.scene.hor",
+}

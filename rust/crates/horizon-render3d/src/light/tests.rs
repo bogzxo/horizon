@@ -132,6 +132,7 @@ impl Stage {
         (uniform.wind, uniform.detail[2]) = (world.wind.table(), world.wind.reach());
         (uniform.wind_before, uniform.detail[3]) = (self.wind_before.table(), self.wind_before.reach());
         uniform.glow[0] = world.shares.glow();
+        uniform.clouds = crate::clouds::table(&world.clouds);
         self.wind_before = world.wind;
         uniform.weather = crate::weather::table(gpu, &mut self.scene, world);
         write(&self.targets.uniform, bytemuck::bytes_of(&uniform));

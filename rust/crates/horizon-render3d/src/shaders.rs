@@ -22,6 +22,8 @@ pub const CULL: &str = include_str!("wgsl/cull.wgsl");
 pub const ARGS: &str = include_str!("wgsl/args.wgsl");
 pub const HZB: &str = include_str!("wgsl/hzb.wgsl");
 pub const GEOMETRY: &str = include_str!("wgsl/geometry.wgsl");
+/// The clouds and their shadows. Goes into modules with the light of the sun that have a `view`.
+pub const CLOUDS: &str = include_str!("wgsl/clouds.wgsl");
 /// The wind over the land. Goes in front of `WIND`.
 pub const GUSTS: &str = include_str!("wgsl/gusts.wgsl");
 /// Goes with every module that decodes vertices for a camera, which has to have a `view`.

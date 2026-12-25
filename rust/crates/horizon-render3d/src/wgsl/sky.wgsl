@@ -28,6 +28,36 @@ fn sun_disc(direction: vec3<f32>, to_sun: vec3<f32>, pixel: f32) -> vec3<f32> {
     return sky_light.sun / (6.2831853 * around) * covered * (0.4 + 0.6 * edge) / 0.8;
 }
 
+/// Metres after which the haze has taken most of a cloud, and how thick one gets until it is at its darkest.
+const CLOUD_HAZE = 11000.0;
+const CLOUD_THICK = 0.55;
+/// The layer of clouds in front of what the sky sends from this way. Each is bright where it is thin and where the sun gets at
+/// it, and dark below its middle. All of them together send what `sky_irradiance` says that the ground gets from a closed sky.
+fn under_clouds(behind: vec3<f32>, direction: vec3<f32>, to_sun: vec3<f32>) -> vec3<f32> {
+    if view.clouds.cover <= 0.0 || direction.y <= 0.0 { return behind; }
+    // Water sends all colours back alike.
+    let sent = sky_irradiance(sky_light, vec3<f32>(0.0, 1.0, 0.0)) / 3.14159265;
+    let plain = mix(sent, dot(sent, vec3<f32>(0.2126, 0.7152, 0.0722)) * vec3<f32>(0.93, 1.0, 1.12), 0.7);
+    let steep = direction.y + 0.015;
+    let far = max(view.clouds.height - view.camera_pos.y, 50.0) / steep;
+    let near = exp(-far / CLOUD_HAZE);
+    // What is farther away has fewer pixels for a cell.
+    let layers = clamp(7.2 - log2(1.0 / steep), 1.5, 6.0);
+    let place = cloud_place(vec3<f32>(0.0), direction.xz, steep);
+    let field = cloud_field(place, layers);
+    let low = max(cloud_edge(), 0.27);
+    let thick = clamp((field - low) / CLOUD_THICK, 0.0, 1.0);
+    let towards = to_sun.xz * (180.0 * view.clouds.per_metre / max(to_sun.y, 0.35));
+    let above = max(cloud_field(place + towards, min(layers, 4.0)) - low, 0.0) / CLOUD_THICK;
+    let across = max(dot(direction, to_sun), 0.0);
+    let onward = max(1.0 - thick, 0.35 + 1.6 * pow(across, 8.0));
+    let from_sun = sky_light.sun * view.clouds.gain * 0.15 * onward * exp(-3.2 * above);
+    let own = plain * mix(1.45, mix(0.6, 0.34, view.clouds.heavy), thick) + from_sun;
+    // Far away single clouds can't be told apart any more, and the haze has the colour of all of them.
+    let hides = mix(smoothstep(0.0, 1.0, view.clouds.cover) * 0.9, cloud_dense(field), near);
+    return mix(behind, mix(plain, own, near), hides);
+}
+
 @fragment
 fn fs_sky(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let place = at.xy * view.viewport.zw;
@@ -44,6 +74,7 @@ fn fs_sky(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let to_sun = -environment.sun_direction;
     let found = textureSampleLevel(sky_view_map, linear, sky_view_place(sky_light.altitude, direction, to_sun), 0.0);
     var light = found.rgb + found.a * sky_light.ground;
-    if sky_light.mode == SKY_ATMOSPHERE && found.a == 0.0 { light += sun_disc(direction, to_sun, pixel); }
+    if sky_light.mode == SKY_ATMOSPHERE && found.a == 0.0 { light += sun_disc(direction, to_sun, pixel) * select(1.0, view.clouds.gain, view.clouds.cover > 0.0); }
+    light = under_clouds(light, direction, to_sun);
     return vec4<f32>(min(light, vec3<f32>(SKY_BRIGHTEST)), 1.0);
 }

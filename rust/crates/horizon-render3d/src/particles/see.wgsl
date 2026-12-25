@@ -61,6 +61,8 @@ fn cs_particles_see(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invo
     let away = length(center);
     // What comes right up to the eye would cover the whole picture.
     if seeing.pixels > 0.0 { color.a *= clamp((away - view.near) / max(size, 0.05) - 0.5, 0.0, 1.0); }
+    // A drop there would be a pale bar across it.
+    if look == LOOK_DROP { color.a *= smoothstep(0.4, 1.0, away); }
     let pixels = size * select(-seeing.pixels, seeing.pixels / max(away, 1.0e-4), seeing.pixels > 0.0);
     if pixels < LEAST {
         let share = pixels / LEAST;

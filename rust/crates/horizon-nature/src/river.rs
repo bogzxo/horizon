@@ -631,6 +631,7 @@ mod tests {
         codecs.component("river/1", encode_snapshot_state::<River3D>, decode_snapshot_state::<River3D>).unwrap();
         codecs.resource("weather-now/1", encode_snapshot_state::<WeatherNow>, decode_snapshot_state::<WeatherNow>).unwrap();
         codecs.resource("waters/1", encode_snapshot_state::<Waters>, decode_snapshot_state::<Waters>).unwrap();
+        crate::leave_alone(&mut codecs);
         let mut world = land(brook());
         let sky = world.spawn("Sky");
         world.add(sky, Weather { rain: 0.6, ..Default::default() });

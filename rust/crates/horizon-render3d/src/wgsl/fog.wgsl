@@ -66,7 +66,7 @@ fn fog_light(p: vec3<f32>, wide: f32) -> vec3<f32> {
         // place or a coarser one, and the search goes that way until one answers.
         let up = -environment.sun_direction;
         if (environment.flags & SUN_SHADOWS) == 0u || sun_lit(p, up) {
-            sum += sky_light.sun * fog_turned(dot(environment.sun_direction, onward));
+            sum += sky_light.sun * fog_turned(dot(environment.sun_direction, onward)) * sun_past_clouds(p, up);
         }
     }
     let words = (froxel.light_count + 31u) / 32u;

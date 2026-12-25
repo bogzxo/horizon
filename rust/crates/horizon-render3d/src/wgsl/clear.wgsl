@@ -11,7 +11,7 @@ fn pane_direct(p: Point, least: f32) -> vec3<f32> {
             if (environment.flags & SUN_SHADOWS) != 0u {
                 light *= select(0.0, 1.0, sun_lit(p.position, p.lit.normal));
             }
-            sum += light;
+            sum += light * sun_past_clouds(p.position, -environment.sun_direction);
         }
     }
     // A froxel has 32 words, one bit for each light there can be.

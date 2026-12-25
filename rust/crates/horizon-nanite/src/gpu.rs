@@ -21,6 +21,19 @@ pub struct GpuView {
     /// x is what the light of everything that glows is multiplied by. The rest is 0.
     pub glow: [f32; 4],
     pub weather: GpuWeather,
+    pub clouds: GpuClouds,
+}
+/// The clouds of this frame, as `clouds.rs` of `horizon-render3d` makes and `clouds.wgsl` reads them. All of it is 0 without any.
+#[repr(C)] #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct GpuClouds {
+    /// How far the wind has brought them, in cells of their pattern.
+    pub gone: [f32; 2],
+    /// How much of the sky they cover and how dark they are, from 0 to 1.
+    pub cover: f32, pub heavy: f32,
+    /// What the sun has in a gap, for 1 on average, and what of that a cloud lets through.
+    pub gain: f32, pub thin: f32,
+    /// Metres above the ground, and cells in a metre.
+    pub height: f32, pub per_metre: f32,
 }
 /// The weather as everything in the picture sees it. All of it is 0 in a world without any.
 #[repr(C)] #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
@@ -171,7 +184,7 @@ pub struct HMeshPage {
 
 macro_rules! layout { ($($t:ty = $size:literal),* $(,)?) => { $(const _: () = assert!(size_of::<$t>() == $size);)* } }
 layout! {
-    GpuView = 12784, GpuWind = 6160, GpuWeather = 64, GpuInstance = 128, GpuMesh = 64, GpuClusterHeader = 96, GpuBvhChild = 48, GpuBvhNode = 384,
+    GpuView = 12816, GpuWind = 6160, GpuWeather = 64, GpuClouds = 32, GpuInstance = 128, GpuMesh = 64, GpuClusterHeader = 96, GpuBvhChild = 48, GpuBvhNode = 384,
     GpuWorkItem = 8, GpuVisibleCluster = 8, GpuCullParams = 16, GpuRasterParams = 16, GpuFrameArgs = 128,
     GpuMaterial = 128, GpuLight = 64, GpuFroxelView = 96, GpuShadowView = 96, GpuEnvironment = 96,
     HMeshHeader = 144, HMeshPage = 64,

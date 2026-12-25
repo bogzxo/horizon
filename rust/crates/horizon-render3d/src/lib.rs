@@ -19,6 +19,7 @@ pub mod api;
 mod budget;
 pub mod capture;
 mod closing;
+pub mod clouds;
 mod commands;
 pub mod cover;
 pub mod cull;
