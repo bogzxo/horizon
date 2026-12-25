@@ -1658,6 +1658,131 @@ fn a_limp_figure_rides_along_on_a_slow_platform() {
 }
 
 #[test]
+fn what_slides_past_beside_a_limp_figure_leaves_it_alone() {
+    for way in [Vec3::X * 0.4, Vec3::X * 3.0, Vec3::Y * 0.4] {
+        let mut scene = Scene::default();
+        scene.ground();
+        let figure = scene.entity("figure", at(Vec3::ZERO));
+        // Smooth, so that nothing but the brake can take it along.
+        scene.physics.set_ragdoll(figure, &Ragdoll3DSetup { friction: 0.0, ..pole(None, Vec3::ZERO) });
+        for _ in 0..300 {
+            scene.step();
+        }
+        let place = |scene: &Scene| {
+            let mut parts = vec![];
+            scene.physics.ragdoll(figure, &mut parts);
+            parts[1].position
+        };
+        assert!(scene.physics.ragdoll_rests(figure));
+        // It lies along X, between two walls that just touch it and slide past, or go up as a lift does.
+        let before = place(&scene);
+        let walls = [-1.0, 1.0].map(|side| {
+            let top = Vec3::new(before.x, 6.0, before.z + side * (0.05 + 0.25 + 0.001));
+            scene.platform(Vec3::new(80.0, 14.0, 0.5), top)
+        });
+        for _ in 0..300 {
+            for wall in walls {
+                scene.world.entity_mut(wall).unwrap().transform3d_mut().unwrap().position += way * DT;
+            }
+            scene.step();
+        }
+        let gone = place(&scene).distance(before);
+        assert!(gone < 0.1, "walls at {way} m/s took it along by {gone} m");
+        assert!(scene.physics.ragdoll_rests(figure), "beside walls at {way} m/s it never lies still");
+    }
+}
+
+#[test]
+fn a_limp_figure_stays_on_a_raft() {
+    let mut scene = Scene::default();
+    let raft = RigidBody3D { mass: 4000.0, gravity_scale: 0.0, lock_rotation: true, ..Default::default() };
+    let size = Vec3::new(8.0, 0.4, 8.0);
+    let raft = scene.body(at(Vec3::NEG_Y * 0.2), raft, Collider3D { size, ..Default::default() });
+    let figure = scene.entity("figure", at(Vec3::ZERO));
+    scene.physics.set_ragdoll(figure, &pole(None, Vec3::ZERO));
+    // Water would carry it. Here nothing does, so it keeps its height by itself.
+    let drift = |scene: &mut Scene, ticks: usize, speed: f32| {
+        for _ in 0..ticks {
+            for (_, body) in scene.physics.state_mut().sim.bodies.iter_mut().filter(|(_, body)| body.mass() > 1000.0) {
+                body.set_linvel(crate::convert::vector(Vec3::X * speed), true);
+            }
+            scene.step();
+        }
+    };
+    drift(&mut scene, 300, 0.0);
+    let place = |scene: &Scene| {
+        let mut parts = vec![];
+        scene.physics.ragdoll(figure, &mut parts);
+        parts[1].position - world_pose(&scene.world, raft).unwrap().position
+    };
+    let before = place(&scene);
+    drift(&mut scene, 600, 0.3);
+    let gone = place(&scene).distance(before);
+    assert!(gone < 0.3, "the raft went 3 m, and it stayed {gone} m behind");
+}
+
+#[test]
+fn a_foot_on_something_that_slides_leaves_a_figure_on_the_ground() {
+    let mut scene = Scene::default();
+    scene.ground();
+    // The pole falls along X, with its upper end on a thin board. That is heavy, or the pole would hold it, and it is pulled
+    // out lengthwise, or the pole would roll.
+    let size = Vec3::new(2.2, 0.02, 1.0);
+    let board = RigidBody3D { mass: 4000.0, gravity_scale: 0.0, lock_rotation: true, ..Default::default() };
+    let board = scene.body(at(Vec3::new(2.0, 0.01, 0.0)), board, Collider3D { size, ..Default::default() });
+    let figure = scene.entity("figure", at(Vec3::ZERO));
+    scene.physics.set_ragdoll(figure, &pole(None, Vec3::ZERO));
+    for _ in 0..300 {
+        scene.step();
+    }
+    let from = scene.position(board);
+    for _ in 0..150 {
+        for (_, body) in scene.physics.state_mut().sim.bodies.iter_mut().filter(|(_, body)| body.mass() > 1000.0) {
+            body.set_linvel(crate::convert::vector(Vec3::X * 0.2), true);
+        }
+        scene.step();
+    }
+    assert!(scene.position(board).x - from.x > 0.4, "the board only went to {}", scene.position(board));
+    let mut parts = vec![];
+    scene.physics.ragdoll(figure, &mut parts);
+    assert!(parts.iter().any(|part| part.position.y < 0.06), "a part is on the ground: {parts:?}");
+    assert!(scene.physics.state().ragdolls[&figure].is_braked());
+}
+
+#[test]
+fn a_fall_goes_on_the_same_after_a_snapshot() {
+    let mut scene = Scene::default();
+    scene.ground();
+    let figure = scene.entity("figure", at(Vec3::ZERO));
+    let mut setup = Ragdoll3DSetup { tone: 0.5, tone_fade: 0.5, ..pole(None, Vec3::Y * 0.3) };
+    // The knee is bent too far, and not quite about its axis.
+    let above = &setup.parts[1];
+    let hangs = above.position + above.rotation * Vec3::NEG_Y * 0.5;
+    setup.parts[2].position = hangs;
+    setup.parts[2].rotation = Quat::from_rotation_z(1.6) * Quat::from_rotation_x(0.3);
+    scene.physics.set_ragdoll(figure, &setup);
+    for _ in 0..10 {
+        scene.step();
+    }
+    let mut bytes = Vec::new();
+    scene.physics.encode(&mut bytes);
+    let run = |scene: &mut Scene| {
+        let tick = |_| {
+            scene.step();
+            scene.digest()
+        };
+        (0..120).map(tick).collect::<Vec<_>>()
+    };
+    let first = run(&mut scene);
+    let shapes = scene.physics.shapes().clone();
+    scene.physics.decode(&bytes, &shapes).unwrap();
+    scene.physics.write_back(&mut scene.world);
+    for (tick, (one, other)) in first.iter().zip(run(&mut scene)).enumerate() {
+        assert!(*one == other, "the digests differ at tick {tick} after the restore");
+    }
+}
+
+#[test]
 fn a_figure_that_rocks_on_the_ground_comes_to_rest() {
     let mut scene = Scene::default();
     scene.ground();
