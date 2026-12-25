@@ -285,16 +285,32 @@ impl Course {
         if across > 1.0 {
             return None;
         }
-        // A fall has no slope that its water could take along.
-        let down = to.at - from.at;
-        let slope = (down.y / Vec2::new(down.x, down.z).length().max(1.0e-3)).clamp(-2.0, 2.0);
         Some(Spot {
             level: at.y,
-            along: Vec3::new(along.x, slope, along.y),
+            along: Vec3::new(along.x, self.slope(piece), along.y),
             across: across * along.perp_dot(away).signum(),
-            share: half * 2.0 / (self.laid.width * self.laid.place.matrix3.x_axis.length()),
+            share: self.share(half),
             gone: from.gone + (to.gone - from.gone) * part,
         })
+    }
+
+    /// The middle of each cut, in their order.
+    pub fn middles(&self) -> impl Iterator<Item = Spot> {
+        self.cuts.iter().enumerate().map(|(number, cut)| {
+            let slope = self.slope(number.min(self.cuts.len() - 2));
+            let along = Vec3::new(cut.along.x, slope, cut.along.y);
+            Spot { level: cut.at.y, along, across: 0.0, share: self.share(cut.half), gone: cut.gone }
+        })
+    }
+
+    /// Metres down for each metre on a piece. A fall has none that its water could take along.
+    fn slope(&self, piece: usize) -> f32 {
+        let down = self.cuts[piece + 1].at - self.cuts[piece].at;
+        (down.y / Vec2::new(down.x, down.z).length().max(1.0e-3)).clamp(-2.0, 2.0)
+    }
+
+    fn share(&self, half: f32) -> f32 {
+        half * 2.0 / (self.laid.width * self.laid.place.matrix3.x_axis.length())
     }
 }
 
@@ -441,6 +457,19 @@ mod tests {
         // No bend is sharp.
         assert!(cuts.windows(2).all(|pair| pair[0].along.dot(pair[1].along) > 0.95));
         assert!((40.0..75.0).contains(&river(&world).course.length()));
+    }
+
+    /// What draws the surface goes by these, and whoever swims in it by the other.
+    #[test]
+    fn the_middle_of_a_cut_is_what_a_place_there_finds() {
+        let world = land(brook());
+        let course = &river(&world).course;
+        assert_eq!(course.middles().count(), course.cuts().len());
+        for (cut, middle) in course.cuts().iter().zip(course.middles()).skip(1).take(course.cuts().len() - 2) {
+            let found = course.at(cut.at).unwrap();
+            let same = [(found.level, middle.level), (found.share, middle.share), (found.gone, middle.gone), (found.across, 0.0)];
+            assert!(same.iter().all(|(a, b)| (a - b).abs() < 1.0e-2), "{found:?} {middle:?}");
+        }
     }
 
     /// Whatever way a place is looked up, it is the same as asking every piece.
