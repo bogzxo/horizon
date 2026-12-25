@@ -552,6 +552,7 @@ impl Rig {
             match *step {
                 Step::StreamUpload => self.stream.as_mut().unwrap().0.upload(&mut ctx),
                 Step::ReadBack => self.stream.as_mut().unwrap().0.read_back(&mut ctx),
+                Step::Tracks => {}
                 Step::ResetArguments => self.cull.reset(&mut ctx),
                 Step::InstanceCull(pass) => self.cull.instances(&mut ctx, pass),
                 Step::NodeCull(pass) => self.cull.nodes(&mut ctx, pass),

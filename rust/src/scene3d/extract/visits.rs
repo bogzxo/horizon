@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use glam::Affine3;
 
 use crate::components3d::{
-    AudioListener3D, AudioSource3D, DirectionalLight3D, GrassField3D, LightProbeVolume3D, OmniLight3D,
+    AudioListener3D, AudioSource3D, CharacterBody3D, DirectionalLight3D, GrassField3D, LightProbeVolume3D, OmniLight3D,
     ParticleEmitter3D,
     ReflectionProbe3D, SpotLight3D, WorldEnvironment3D,
 };
@@ -141,6 +141,7 @@ pub(super) fn is_listed(kind: TypeId) -> bool {
         || kind == TypeId::of::<Weather>()
         || kind == TypeId::of::<Water3D>()
         || kind == TypeId::of::<River3D>()
+        || kind == TypeId::of::<CharacterBody3D>()
 }
 
 #[test]

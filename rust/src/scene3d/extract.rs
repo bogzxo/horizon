@@ -18,7 +18,7 @@ use crate::components3d::{
 };
 use crate::core::Color;
 use crate::core::diagnostics::SlowRender;
-use crate::nature::{River3D, Water3D, Weather, WeatherNow};
+use crate::nature::{Outside, River3D, Water3D, Weather, WeatherNow};
 use crate::physics3d::{CharacterBody3D, RigidBody3D};
 use crate::render3d::debug::MARKED;
 use crate::render3d::grass::{Earth, GrassField, gives};
@@ -46,6 +46,7 @@ mod plants;
 mod places;
 mod rain;
 mod splashes;
+mod tracks;
 mod visits;
 mod waters;
 
@@ -311,6 +312,7 @@ pub struct Extractor3D {
     rain: rain::Rain,
     waters: waters::Seen,
     splashes: splashes::Splashes,
+    tracks: tracks::Tracks,
 }
 
 impl Extractor3D {
@@ -549,6 +551,7 @@ impl Extractor3D {
         self.flows.listed.clear();
         self.weather = None;
         self.waters.listed.clear();
+        self.tracks.listed.clear();
         self.sounds.clear();
         self.listener = None;
         {
@@ -631,6 +634,8 @@ impl Extractor3D {
         let weather = self.weather.as_ref().map(|weather| (weather, self.time));
         self.waters.look(world, weather, interpolation);
         self.splashes.look(world, self.time, cut, &mut self.flows.out);
+        let sky = self.sky_of_frame(world);
+        self.tracks.look(world, sky.as_ref(), !self.grass.is_empty(), crate::render3d::trial::TRACKS.on());
 
         let moved = self.ring.advance();
         for gap in [0, 8, 64, u32::MAX] {
@@ -649,6 +654,8 @@ impl Extractor3D {
             out.emitters.extend_from_slice(&self.flows.out);
             out.waters.extend_from_slice(&self.waters.out);
             out.splashes.extend_from_slice(&self.splashes.out);
+            out.ground.presses.extend_from_slice(&self.tracks.out.presses);
+            (out.ground.remembers, out.ground.fills) = (self.tracks.out.remembers, self.tracks.out.fills);
             out.seconds = self.time;
             if let Some(grown) = world.resources.get::<Grass3D>() {
                 let fields = self.grass.iter().zip(&self.earths);
@@ -738,10 +745,15 @@ impl Extractor3D {
         *blowing
     }
 
+    /// The weather of this frame, as [`wind_of_frame`](Self::wind_of_frame) has its wind.
+    fn sky_of_frame(&self, world: &World) -> Option<Outside> {
+        let now = world.resources.get::<WeatherNow>().map(WeatherNow::outside);
+        now.or_else(|| self.weather.as_ref().map(|weather| WeatherNow::settled(weather, self.time).outside()))
+    }
+
     /// Rain and snow around the camera.
     fn rain_falls(&mut self, world: &World, wind: Vec3, camera: Option<Vec3>, cut: bool) {
-        let now = world.resources.get::<WeatherNow>().map(WeatherNow::outside);
-        let Some(now) = now.or_else(|| self.weather.as_ref().map(|weather| WeatherNow::settled(weather, self.time).outside())) else {
+        let Some(now) = self.sky_of_frame(world) else {
             self.rain = Default::default();
             return;
         };
@@ -1116,6 +1128,8 @@ impl Extractor3D {
                 if self.waters.listed.last() != Some(&id) {
                     self.waters.listed.push(id);
                 }
+            } else if kind == TypeId::of::<CharacterBody3D>() && walk.world.hierarchy_enabled(id) {
+                self.tracks.listed.push(id);
             } else if kind == TypeId::of::<WorldEnvironment3D>()
                 && look.is_none()
                 && walk.world.hierarchy_enabled(id)

@@ -10,7 +10,7 @@ use crate::inputs::Input;
 use crate::pass::PassDesc;
 use crate::resources::{Gpu, SceneResources, ViewResources};
 use crate::{HardwareRaster, RenderWorld3D, Settings3D, SoftwareRaster, View3D};
-use crate::{cull, debug, fog, gi, glass, grass, light, material, particles, post, probe, raster, shadow, sky, stream, water};
+use crate::{cull, debug, fog, gi, glass, grass, light, material, particles, post, probe, raster, shadow, sky, stream, tracks, water};
 
 /// The two occlusion passes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -35,6 +35,8 @@ pub enum ArgsStep {
 pub enum Step {
     /// Pages that arrived, before anything reads them.
     StreamUpload,
+    /// Presses into the grass and the snow, before anything reads it. Only in the first view.
+    Tracks,
     /// Clears the counters and copies the argument templates.
     ResetArguments,
     InstanceCull(Occlusion),
@@ -82,6 +84,7 @@ use Step::*;
 /// Everything a view records, in order.
 pub const FRAME: &[Step] = &[
     StreamUpload,
+    Tracks,
     ResetArguments,
     InstanceCull(First),
     NodeCull(First),
@@ -130,6 +133,7 @@ impl Step {
     pub fn name(self) -> &'static str {
         match self {
             StreamUpload => "stream upload",
+            Tracks => "tracks",
             ResetArguments => "reset arguments",
             InstanceCull(First) => "instance cull 1",
             InstanceCull(Second) => "instance cull 2",
@@ -241,6 +245,7 @@ pub struct Passes {
     pub water: Box<water::Lakes>,
     pub glass: glass::Glass,
     pub grass: grass::Grass,
+    pub tracks: Box<tracks::Tracks>,
     pub particles: particles::Particles,
     pub debug: debug::Debug,
     /// Of the shaders of [`RENEWED`], for `renew`.
@@ -272,6 +277,7 @@ impl Passes {
             water: Box::new(water::Lakes::new(gpu)),
             glass: glass::Glass::new(gpu),
             grass: grass::Grass::new(gpu),
+            tracks: Default::default(),
             particles: particles::Particles::new(gpu),
             debug: debug::Debug::new(gpu),
             prints: RENEWED.map(crate::trial::print),
@@ -311,7 +317,7 @@ impl Passes {
         let clear = || join(|| glass.make(gpu, world, all), || water.make(gpu, world, all));
         let four = || join(clear, || self.probe.make(gpu, world, view, all));
         let five = || join(|| self.fog.make(gpu, &sampler, world, all), || self.grass.make(gpu, world, all));
-        let six = || self.particles.make(gpu, &sampler, world, all);
+        let six = || join(|| self.particles.make(gpu, &sampler, world, all), || self.tracks.make(gpu, world, all));
         let seven = || {
             if captures {
                 cull.make_captures(gpu);
@@ -356,6 +362,7 @@ impl Passes {
             || self.probe.is_making()
             || self.fog.is_making()
             || self.grass.is_making()
+            || self.tracks.is_making()
             || self.particles.is_making()
     }
 
@@ -364,6 +371,7 @@ impl Passes {
         let _slow = SlowRender::scope(step.name(), "record");
         match step {
             StreamUpload => self.stream.upload(ctx),
+            Tracks => self.tracks.record(ctx),
             ResetArguments => self.cull.reset(ctx),
             InstanceCull(pass) => self.cull.instances(ctx, pass),
             NodeCull(pass) => self.cull.nodes(ctx, pass),
@@ -463,6 +471,7 @@ pub fn pass_table() -> Vec<&'static PassDesc> {
         water::PASSES,
         glass::PASSES,
         grass::PASSES,
+        tracks::PASSES,
         particles::PASSES,
         debug::PASSES,
         stream::PASSES,
@@ -500,6 +509,8 @@ mod tests {
             [MakeArgs(SecondNodes), ClusterCull(Second), MakeArgs(SecondClusters), HardwareRaster(Second), Hzb(Second)],
             [Hzb(Second), ShadowPages, LightMasks, Classify, Shade],
             [Shade, Motion, Grass, Gtao, Gi],
+            // Whatever keeps a print reads this frame's.
+            [StreamUpload, Tracks, Classify, Shade, Grass],
             [Grass, Gtao, Gi, Reflections, Lighting],
             [Fog, Water, Glass, Particles, Taa],
             [Gi, Lighting, Sky, Fog, Water],

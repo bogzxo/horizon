@@ -9,7 +9,7 @@ use horizon_scene::{Component, Context, EntityId, World};
 use serde::{Deserialize, Serialize};
 
 use crate::gusts::{Gusts, Wind};
-use crate::turns;
+use crate::{Happenings, turns};
 
 /// The weather of a scene. One entity has it, and everything outside answers to it: plants, smoke, rain, wet ground, sounds and
 /// light things that the wind pushes.
@@ -99,6 +99,11 @@ impl Component for Weather {
         };
         if now.wish.is_none() {
             now.wish = Some((ctx.entity, self.clone()));
+        }
+        // Snow keeps the prints of what the others tell.
+        let sky = now.outside();
+        if sky.snow + sky.snow_depth > 0.0 {
+            Happenings::listen(ctx);
         }
     }
     fn stays_as_it_is(&self) -> bool {
@@ -212,6 +217,16 @@ pub struct Outside {
     pub snow_depth: f32,
     /// Seconds since there is weather.
     pub seconds: f64,
+}
+
+impl Outside {
+    /// The share of a print in the snow that new snow fills in a second. One in snow that has melted is soon gone.
+    pub fn fills(&self) -> f32 {
+        match self.snow_depth {
+            depth if depth < 0.01 => 0.5,
+            depth => self.snow * FALLS / depth,
+        }
+    }
 }
 
 /// The weather of this tick. A resource that only the tick writes, and [`change`].

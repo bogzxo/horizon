@@ -46,7 +46,7 @@ pub const ROWS: &[(&str, &[&str])] = &[
     ("Lighting", &["reflections", "lighting"]),
     ("Sky, fog, glass", &["sky", "fog", "glass"]),
     ("TAA, bloom, tone map", &["taa", "bloom", "exposure", "tone map"]),
-    ("Other (not in the plan's table)", &["stream upload", "reset arguments", "debug", "read back"]),
+    ("Other (not in the plan's table)", &["stream upload", "reset arguments", "tracks", "debug", "read back"]),
 ];
 
 /// The middle one and the largest.

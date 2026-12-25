@@ -14,7 +14,7 @@ use crate::blockout3d::{BlockShape, BlockSpec, RoomOpening, RoomSide};
 use crate::core::Color;
 use crate::graphics::Card;
 use crate::graphics::wgpu::{Backend, DeviceType};
-use crate::nature::MadeOf;
+use crate::nature::{Happenings, MadeOf};
 pub use crate::nature::{River3D, Water3D, WaterShape3D};
 pub use crate::physics3d::{
     BlockCollider3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, Joint3D, JointKind3D, RigidBody3D,
@@ -962,8 +962,21 @@ macro_rules! placed {
 }
 placed!(
     Material3D, Ground3D, GroundLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D, WorldEnvironment3D, ReflectionProbe3D,
-    LightProbeVolume3D, GrassField3D, ParticleEmitter3D, Camera3D, AudioSource3D, AudioListener3D
+    LightProbeVolume3D, ParticleEmitter3D, Camera3D, AudioSource3D, AudioListener3D
 );
+
+impl Component for GrassField3D {
+    fn initialize(&mut self, ctx: &mut Context<'_>) {
+        place(ctx);
+    }
+    fn fixed_update(&mut self, ctx: &mut Context<'_>, _: f32) {
+        // Grass lies where somebody has stepped.
+        Happenings::listen(ctx);
+    }
+    fn stays_as_it_is(&self) -> bool {
+        true
+    }
+}
 
 impl Component for NaniteMesh3D {
     fn initialize(&mut self, ctx: &mut Context<'_>) {

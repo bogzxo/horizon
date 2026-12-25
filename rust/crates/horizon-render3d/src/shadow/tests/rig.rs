@@ -344,6 +344,7 @@ impl Rig {
             };
             for step in FRAME.iter().skip(1) {
                 match *step {
+                    Step::Tracks => {}
                     Step::ResetArguments => self.cull.reset(&mut ctx),
                     Step::InstanceCull(pass) => self.cull.instances(&mut ctx, pass),
                     Step::NodeCull(pass) => self.cull.nodes(&mut ctx, pass),

@@ -52,6 +52,7 @@ pub mod shaders;
 pub mod shadow;
 pub mod sky;
 pub mod stream;
+pub mod tracks;
 pub mod trial;
 pub mod view;
 pub mod water;
