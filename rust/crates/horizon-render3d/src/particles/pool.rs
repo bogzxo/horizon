@@ -457,7 +457,7 @@ mod tests {
             (0..200).map(|id| Emitter { place: place(id), ..emitter(id, 10.0, time) }).collect()
         };
         let mut seen = |time: f64, x: f32| {
-            let mut from = pool.plan(&torches(time), &[Vec3::X * x]).from;
+            let mut from = pool.plan(&torches(time), &[Vec3::X * x], Vec3::ZERO).from;
             from.sort_unstable();
             from
         };
