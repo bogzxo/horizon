@@ -1194,6 +1194,77 @@ fn moving_images(test: &str, scene: (&str, f32, f32, f32), exposure: f32) {
     });
 }
 
+/// Something with bones that stays in its place and swings to and fro in front of a still camera. The antialiasing has to know that
+/// it moves, or what was there in the last frames shows through it and stands beside it as trails and dots. Where it is and was,
+/// the picture is about as near to one with 36 samples a pixel as it is without antialiasing.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn bones_that_move_in_place_leave_no_trails() {
+    use crate::cull::tests::with_raster::{bent, column, records};
+    const FRAMES: u32 = 24;
+    let (size, exposure) = ([640u32, 360], 0.18 / 4100.0);
+    Rig::each(module_path!(), "bones_that_move_in_place_leave_no_trails", |rig| {
+        let camera = picture_camera();
+        let mut stage = Stage::new(&rig, gi_view(size, camera, GiMode::Sky));
+        set_scene(&mut stage);
+        light_up(&mut stage, SCENES[0]);
+        expose(&mut stage, exposure);
+        stage.world.views[0].settings.bloom = false;
+        let mesh = column();
+        let bones = mesh.rig.clone().unwrap();
+        let handle = stage.cook(&mesh);
+        let red = GpuMaterial { base_color: [0.7, 0.08, 0.05, 1.0], roughness: 0.8, ..Default::default() };
+        stage.place(handle, Vec3::new(0.6, 1.1, 1.0), Quat::IDENTITY, Vec3::new(0.25, 0.5, 0.25), red);
+        let figure = stage.world.instances.len() - 1;
+        let start = figure + 1;
+        stage.world.instances[figure].pose = start as u32;
+        let pose = |frame: f32| records(&bones, &bent(&bones, Quat::from_rotation_z((frame * 0.15).sin() * 0.35), 1.0), frame as u32);
+        stage.world.instances.extend(pose(0.0));
+        let set = |stage: &mut Stage, frame: u32, still: bool| {
+            let before = pose(if still { frame as f32 } else { frame as f32 - 1.0 });
+            for ((place, now), before) in stage.world.instances[start..].iter_mut().zip(pose(frame as f32)).zip(before) {
+                *place = GpuInstance { prev_world: before.world, ..now };
+            }
+        };
+        set(&mut stage, 0, true);
+        stage.settle(&rig);
+
+        // Without antialiasing and with it: the last picture, and where the figure is in it or was in one of the last frames.
+        let mut pictures = vec![];
+        let mut near = vec![];
+        for taa in [false, true] {
+            stage.world.views[0].settings.taa = taa;
+            near = vec![false; (size[0] * size[1]) as usize];
+            for frame in 0..FRAMES {
+                set(&mut stage, frame, false);
+                film(&rig, &mut stage, camera, if taa { jitter(frame) } else { Vec2::ZERO }, frame == 0);
+                if frame >= FRAMES - 8 {
+                    let visible: Vec<GpuVisibleCluster> = stage.buffer(&rig, &stage.scene.visible_clusters);
+                    let ids = read(&rig, &stage.targets.visibility.texture, 2);
+                    for (near, id) in near.iter_mut().zip(ids.as_chunks::<2>().0) {
+                        *near |= id[0] != 0 && visible[id[0] as usize - 1].instance == figure as u32;
+                    }
+                }
+            }
+            pictures.push(resolved(&rig, &stage).into_iter().map(|c| shown(c, exposure)).collect::<Vec<_>>());
+        }
+        set(&mut stage, FRAMES - 1, true);
+        let reference = supersampled(&rig, &mut stage, camera, 6, exposure);
+        let places: Vec<usize> = (0..near.len()).filter(|i| near[*i]).collect();
+        let off = |picture: &[Vec3]| {
+            let sum: f64 = places.iter().map(|i| f64::from((picture[*i] - reference[*i]).length_squared()) / 3.0).sum();
+            (sum / places.len() as f64).sqrt()
+        };
+        let [plain, taa] = [&pictures[0], &pictures[1]].map(|picture| off(picture));
+        save("bones_in_place_plain", &rig, size, pictures[0].iter().copied());
+        save("bones_in_place_taa", &rig, size, pictures[1].iter().copied());
+        save("bones_in_place_reference", &rig, size, reference.iter().copied());
+        println!("{}: {} px where it is or was are off by {taa:.4} with TAA and {plain:.4} without", rig.name, places.len());
+        assert!(places.len() > 3_000);
+        assert!(taa < plain * 1.25 + 0.005, "trails: {taa} with TAA and {plain} without");
+    });
+}
+
 /// The camera walks up to things that are drawn finer the nearer they are. No frame on the way has a step that can be seen: what a
 /// frame changes besides the walk itself is what it changes against the same walk with everything in its finest level.
 #[test]

@@ -309,6 +309,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             let mut ragdoll = Ragdoll3D::default();
             (ragdoll.limp, ragdoll.fade, ragdoll.mass) = (true, 0.7, 82.0);
             (ragdoll.muscles, ragdoll.friction) = (0.25, 0.9);
+            (ragdoll.tone, ragdoll.tone_fade, ragdoll.damping, ragdoll.most_spin) = (0.6, 0.9, 1.5, 7.0);
             (ragdoll.layer, ragdoll.mask) = (0b100, 0b1011);
             ragdoll
         },
@@ -781,6 +782,7 @@ entity Block {
 #[test]
 fn the_shapes_of_blocks_that_are_gone_go_too() {
     let mut world = World::new();
+    world.resources.insert(Physics3D::default());
     let block = |size: usize| PrototypeBlock3D { size: Vec3::new(1.0 + size as f32 * 0.01, 1.0, 1.0), ..Default::default() };
     let mut spawn = |world: &mut World, size: usize| {
         let id = world.spawn("chip");

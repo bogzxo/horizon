@@ -259,9 +259,10 @@ fn cs_shade_foliage(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invo
     shade(group, local.xy, FOLIAGE);
 }
 
-/// Whether a cluster is where it was in the last frame.
+/// Whether a cluster is where it was in the last frame. One with bones never is, because a figure that stays in its place moves
+/// its arms and legs all the same.
 fn stands(cluster: u32, instance: u32) -> bool {
-    if sways(cluster, instance) { return false; }
+    if sways(cluster, instance) || is_posed(cluster, instance) { return false; }
     let now = instances[instance].world;
     let before = instances[instance].prev_world;
     return all(now[0] == before[0]) && all(now[1] == before[1]) && all(now[2] == before[2]);

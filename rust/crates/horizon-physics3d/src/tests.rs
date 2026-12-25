@@ -1658,6 +1658,131 @@ fn a_limp_figure_rides_along_on_a_slow_platform() {
 }
 
 #[test]
+fn what_slides_past_beside_a_limp_figure_leaves_it_alone() {
+    for way in [Vec3::X * 0.4, Vec3::X * 3.0, Vec3::Y * 0.4] {
+        let mut scene = Scene::default();
+        scene.ground();
+        let figure = scene.entity("figure", at(Vec3::ZERO));
+        // Smooth, so that nothing but the brake can take it along.
+        scene.physics.set_ragdoll(figure, &Ragdoll3DSetup { friction: 0.0, ..pole(None, Vec3::ZERO) });
+        for _ in 0..300 {
+            scene.step();
+        }
+        let place = |scene: &Scene| {
+            let mut parts = vec![];
+            scene.physics.ragdoll(figure, &mut parts);
+            parts[1].position
+        };
+        assert!(scene.physics.ragdoll_rests(figure));
+        // It lies along X, between two walls that just touch it and slide past, or go up as a lift does.
+        let before = place(&scene);
+        let walls = [-1.0, 1.0].map(|side| {
+            let top = Vec3::new(before.x, 6.0, before.z + side * (0.05 + 0.25 + 0.001));
+            scene.platform(Vec3::new(80.0, 14.0, 0.5), top)
+        });
+        for _ in 0..300 {
+            for wall in walls {
+                scene.world.entity_mut(wall).unwrap().transform3d_mut().unwrap().position += way * DT;
+            }
+            scene.step();
+        }
+        let gone = place(&scene).distance(before);
+        assert!(gone < 0.1, "walls at {way} m/s took it along by {gone} m");
+        assert!(scene.physics.ragdoll_rests(figure), "beside walls at {way} m/s it never lies still");
+    }
+}
+
+#[test]
+fn a_limp_figure_stays_on_a_raft() {
+    let mut scene = Scene::default();
+    let raft = RigidBody3D { mass: 4000.0, gravity_scale: 0.0, lock_rotation: true, ..Default::default() };
+    let size = Vec3::new(8.0, 0.4, 8.0);
+    let raft = scene.body(at(Vec3::NEG_Y * 0.2), raft, Collider3D { size, ..Default::default() });
+    let figure = scene.entity("figure", at(Vec3::ZERO));
+    scene.physics.set_ragdoll(figure, &pole(None, Vec3::ZERO));
+    // Water would carry it. Here nothing does, so it keeps its height by itself.
+    let drift = |scene: &mut Scene, ticks: usize, speed: f32| {
+        for _ in 0..ticks {
+            for (_, body) in scene.physics.state_mut().sim.bodies.iter_mut().filter(|(_, body)| body.mass() > 1000.0) {
+                body.set_linvel(crate::convert::vector(Vec3::X * speed), true);
+            }
+            scene.step();
+        }
+    };
+    drift(&mut scene, 300, 0.0);
+    let place = |scene: &Scene| {
+        let mut parts = vec![];
+        scene.physics.ragdoll(figure, &mut parts);
+        parts[1].position - world_pose(&scene.world, raft).unwrap().position
+    };
+    let before = place(&scene);
+    drift(&mut scene, 600, 0.3);
+    let gone = place(&scene).distance(before);
+    assert!(gone < 0.3, "the raft went 3 m, and it stayed {gone} m behind");
+}
+
+#[test]
+fn a_foot_on_something_that_slides_leaves_a_figure_on_the_ground() {
+    let mut scene = Scene::default();
+    scene.ground();
+    // The pole falls along X, with its upper end on a thin board. That is heavy, or the pole would hold it, and it is pulled
+    // out lengthwise, or the pole would roll.
+    let size = Vec3::new(2.2, 0.02, 1.0);
+    let board = RigidBody3D { mass: 4000.0, gravity_scale: 0.0, lock_rotation: true, ..Default::default() };
+    let board = scene.body(at(Vec3::new(2.0, 0.01, 0.0)), board, Collider3D { size, ..Default::default() });
+    let figure = scene.entity("figure", at(Vec3::ZERO));
+    scene.physics.set_ragdoll(figure, &pole(None, Vec3::ZERO));
+    for _ in 0..300 {
+        scene.step();
+    }
+    let from = scene.position(board);
+    for _ in 0..150 {
+        for (_, body) in scene.physics.state_mut().sim.bodies.iter_mut().filter(|(_, body)| body.mass() > 1000.0) {
+            body.set_linvel(crate::convert::vector(Vec3::X * 0.2), true);
+        }
+        scene.step();
+    }
+    assert!(scene.position(board).x - from.x > 0.4, "the board only went to {}", scene.position(board));
+    let mut parts = vec![];
+    scene.physics.ragdoll(figure, &mut parts);
+    assert!(parts.iter().any(|part| part.position.y < 0.06), "a part is on the ground: {parts:?}");
+    assert!(scene.physics.state().ragdolls[&figure].is_braked());
+}
+
+#[test]
+fn a_fall_goes_on_the_same_after_a_snapshot() {
+    let mut scene = Scene::default();
+    scene.ground();
+    let figure = scene.entity("figure", at(Vec3::ZERO));
+    let mut setup = Ragdoll3DSetup { tone: 0.5, tone_fade: 0.5, ..pole(None, Vec3::Y * 0.3) };
+    // The knee is bent too far, and not quite about its axis.
+    let above = &setup.parts[1];
+    let hangs = above.position + above.rotation * Vec3::NEG_Y * 0.5;
+    setup.parts[2].position = hangs;
+    setup.parts[2].rotation = Quat::from_rotation_z(1.6) * Quat::from_rotation_x(0.3);
+    scene.physics.set_ragdoll(figure, &setup);
+    for _ in 0..10 {
+        scene.step();
+    }
+    let mut bytes = Vec::new();
+    scene.physics.encode(&mut bytes);
+    let run = |scene: &mut Scene| {
+        let tick = |_| {
+            scene.step();
+            scene.digest()
+        };
+        (0..120).map(tick).collect::<Vec<_>>()
+    };
+    let first = run(&mut scene);
+    let shapes = scene.physics.shapes().clone();
+    scene.physics.decode(&bytes, &shapes).unwrap();
+    scene.physics.write_back(&mut scene.world);
+    for (tick, (one, other)) in first.iter().zip(run(&mut scene)).enumerate() {
+        assert!(*one == other, "the digests differ at tick {tick} after the restore");
+    }
+}
+
+#[test]
 fn a_figure_that_rocks_on_the_ground_comes_to_rest() {
     let mut scene = Scene::default();
     scene.ground();
@@ -1691,11 +1816,14 @@ fn a_figure_that_rocks_on_the_ground_comes_to_rest() {
     run(0..180);
     assert_eq!(run(180..420), 240, "it lies still all the time");
     // What gets a real push isn't braked any more.
-    let damping = |scene: &Scene| scene.physics.state().sim.bodies[bodies[0]].linear_damping();
-    assert!(damping(&scene) > 5.0);
+    let at = |scene: &Scene| crate::convert::vec3(scene.physics.state().sim.bodies[bodies[0]].translation());
+    let before = at(&scene);
     scene.physics.push_ragdoll(figure, Vec3::X * 60.0, None);
-    scene.step();
-    assert!(damping(&scene) < 0.1 && !scene.physics.ragdoll_rests(figure));
+    for _ in 0..30 {
+        scene.step();
+    }
+    let gone = at(&scene).x - before.x;
+    assert!(gone > 0.8 && !scene.physics.ragdoll_rests(figure), "pushed at 2 m/s it went {gone} m in half a second");
 }
 
 /// A pole of three parts that stands on one end, a metre and a half high.
@@ -1706,15 +1834,19 @@ fn pole(carrier: Option<EntityId>, feet: Vec3) -> Ragdoll3DSetup {
         rotation: Quat::IDENTITY,
         velocity: Vec3::X * 0.5,
         spin: Vec3::ZERO,
+        weight: 1.0,
         ends: [Vec3::ZERO, Vec3::NEG_Y * 0.45],
         radius: 0.05,
         rest: Quat::IDENTITY,
         bend: match number {
             2 => Bend3D::Hinge { axis: Vec3::Z, from: 0.0, to: 1.0 },
-            _ => Bend3D::Ball { along: Vec3::NEG_Y, swing: 0.6, twist: 0.3 },
+            _ => Bend3D::Ball { along: Vec3::NEG_Y, front: Vec3::NEG_Z, swing: 0.6, side: 0.6, twist: 0.3 },
         },
+        apart: 0,
     };
-    Ragdoll3DSetup { parts: (0..3).map(part).collect(), mass: 30.0, friction: 0.6, layer: 1, mask: ALL_LAYERS, carrier }
+    let (parts, mask) = ((0..3).map(part).collect(), ALL_LAYERS);
+    let (tone, tone_fade, damping) = (0.0, 0.0, 2.0);
+    Ragdoll3DSetup { parts, mass: 30.0, friction: 0.6, tone, tone_fade, damping, layer: 1, mask, carrier }
 }
 
 #[test]
@@ -1771,4 +1903,118 @@ fn a_limp_figure_falls_hangs_together_and_takes_its_character_along() {
         scene.walk(hero, Vec3::X * 5.0);
     }
     assert!(scene.position(hero).x > before.x + 3.0, "it walks again");
+}
+
+#[test]
+fn a_limb_bends_further_to_the_front_than_to_the_sides() {
+    // The leg hangs down, and what it hangs on is too heavy to turn along.
+    for (way, most) in [(Vec3::X, 0.8), (Vec3::NEG_X, 0.8), (Vec3::Z, 0.3), (Vec3::NEG_Z, 0.3)] {
+        let mut scene = Scene::default();
+        scene.ground();
+        let figure = scene.entity("figure", at(Vec3::ZERO));
+        let mut setup = Ragdoll3DSetup { damping: 0.0, ..pole(None, Vec3::Y * 40.0) };
+        setup.parts.truncate(2);
+        for part in &mut setup.parts {
+            part.velocity = Vec3::ZERO;
+            part.bend = Bend3D::Ball { along: Vec3::NEG_Y, front: Vec3::NEG_Z, swing: 0.8, side: 0.3, twist: 0.4 };
+        }
+        setup.parts[0].weight = 50.0;
+        setup.parts[1].spin = way * 8.0;
+        scene.physics.set_ragdoll(figure, &setup);
+        let (mut far, mut parts) = (0.0_f32, vec![]);
+        for _ in 0..40 {
+            scene.step();
+            assert!(scene.physics.ragdoll(figure, &mut parts));
+            far = far.max((parts[0].rotation * Vec3::Y).angle_between(parts[1].rotation * Vec3::Y));
+        }
+        assert!((most * 0.9..most + 0.12).contains(&far), "{far} about {way}, and the limit is {most}");
+    }
+}
+
+/// The fastest that a part is, by how far it goes within a tick.
+fn fastest(scene: &mut Scene, figure: EntityId, ticks: usize) -> f32 {
+    let (mut before, mut now, mut most) = (vec![], vec![], 0.0_f32);
+    scene.physics.ragdoll(figure, &mut before);
+    for _ in 0..ticks {
+        scene.step();
+        assert!(scene.physics.ragdoll(figure, &mut now));
+        for (a, b) in before.iter().zip(&now) {
+            most = most.max(a.position.distance(b.position) / DT);
+        }
+        std::mem::swap(&mut before, &mut now);
+    }
+    most
+}
+
+#[test]
+fn a_limb_that_is_bent_too_far_goes_back_slowly() {
+    // As clips have them: far past the limit, and a knee that isn't quite on its axis.
+    let too_far = Quat::from_rotation_x(1.6) * Quat::from_rotation_z(0.3);
+    for number in [1, 2] {
+        let mut scene = Scene::default();
+        scene.ground();
+        let figure = scene.entity("figure", at(Vec3::ZERO));
+        let mut setup = pole(None, Vec3::Y * 40.0);
+        for part in &mut setup.parts {
+            part.velocity = Vec3::ZERO;
+        }
+        for at in number..3 {
+            let above = &setup.parts[at - 1];
+            let hangs = above.position + above.rotation * Vec3::NEG_Y * 0.5;
+            setup.parts[at].position = hangs;
+            setup.parts[at].rotation = too_far;
+        }
+        scene.physics.set_ragdoll(figure, &setup);
+        // A free fall of half a second is 4.9 m/s, and the limb gets back by its two radians within a second.
+        let most = fastest(&mut scene, figure, 30);
+        assert!(most < 7.0, "part {number} throws the figure about at {most} m/s");
+        fastest(&mut scene, figure, 60);
+        let mut parts = vec![];
+        scene.physics.ragdoll(figure, &mut parts);
+        let turn = parts[number - 1].rotation.inverse() * parts[number].rotation;
+        let bent = turn.to_scaled_axis();
+        let (along, across) = (bent.z, Vec3::new(bent.x, 0.0, 0.0).length());
+        match number {
+            2 => assert!(across < 0.2 && along > -0.15 && along < 1.15, "the knee is still bent by {bent}"),
+            _ => assert!(bent.length() < 1.1, "the limb is still bent by {bent}"),
+        }
+    }
+}
+
+#[test]
+fn a_push_takes_all_of_a_figure_along() {
+    let mut scene = Scene::default();
+    scene.ground();
+    let figure = scene.entity("figure", at(Vec3::ZERO));
+    scene.physics.set_ragdoll(figure, &pole(None, Vec3::ZERO));
+    // 2 m/s for all of it, at its upper end.
+    scene.physics.push_ragdoll(figure, Vec3::X * 60.0, Some(Vec3::Y * 1.4));
+    let bodies = &scene.physics.state().sim.bodies;
+    let speeds: Vec<_> = bodies.iter().filter(|(_, body)| body.is_dynamic()).map(|(_, body)| (body.linvel().x, body.mass())).collect();
+    let (whole, mass) = speeds.iter().fold((0.0, 0.0), |(whole, mass), (speed, own)| (whole + speed * own, mass + own));
+    assert!((whole - 60.0 - 0.5 * mass).abs() < 0.01, "it gets {whole} of the push");
+    let most = speeds.iter().map(|(speed, _)| *speed).fold(0.0, f32::max);
+    let least = speeds.iter().map(|(speed, _)| *speed).fold(f32::MAX, f32::min);
+    assert!(least > 1.0 && most > least * 1.2 && most < 5.0, "{least} to {most} m/s");
+}
+
+#[test]
+fn muscles_hold_the_pose_and_give_way() {
+    let bent = |tone: f32, ticks: usize| {
+        let mut scene = Scene::default();
+        scene.ground();
+        let figure = scene.entity("figure", at(Vec3::ZERO));
+        let mut setup = Ragdoll3DSetup { tone, tone_fade: 0.5, ..pole(None, Vec3::ZERO) };
+        // The upper end goes and the lower one stays, so it buckles.
+        for (part, speed) in setup.parts.iter_mut().zip([1.5, 0.5, 0.0]) {
+            part.velocity = Vec3::X * speed;
+        }
+        scene.physics.set_ragdoll(figure, &setup);
+        fastest(&mut scene, figure, ticks);
+        let mut parts = vec![];
+        scene.physics.ragdoll(figure, &mut parts);
+        parts.windows(2).map(|pair| pair[0].rotation.angle_between(pair[1].rotation)).sum::<f32>()
+    };
+    let (tense, loose) = (bent(1.0, 12), bent(0.0, 12));
+    assert!(tense < loose * 0.5, "tense {tense}, loose {loose}");
 }
