@@ -246,7 +246,8 @@ pub fn flush<T: Any>(world: &World, frame: &mut T) -> usize {
         .get::<SpriteQueue>()
         .map_or(0, |queue| queue.flush(canvas));
     if let Some(debug) = world.resources.get::<DebugDraw2D>() {
-        debug.flush(canvas, info.dt);
+        let y_up = world.resources.get::<Render2D>().copied().unwrap_or_default().y_up;
+        debug.flush(canvas, info.dt, y_up);
     }
     drawn
 }
