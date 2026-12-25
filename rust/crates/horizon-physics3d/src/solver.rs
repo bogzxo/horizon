@@ -75,6 +75,10 @@ pub struct ColliderRecord {
     pub handle: Option<ColliderHandle>,
     /// Set for a shape from the registry.
     pub built: Option<Built>,
+    /// Kilograms by its size and what it is made of, without any air in it. 0 for what never falls.
+    pub weight: f32,
+    /// By what it is made of.
+    pub friction: f32,
 }
 
 /// A pose as physics last saw it.
@@ -127,6 +131,16 @@ pub struct Record {
     /// The last [`State::sync`] that brought it up to date.
     #[serde(skip)]
     pub seen: u32,
+}
+
+impl Record {
+    /// The friction of one of its colliders, dry or wet as it lies.
+    pub fn friction_of(&self, collider: &ColliderRecord) -> f32 {
+        match &self.rigid {
+            Some(rigid) => self.grip.of(rigid.friction.unwrap_or(collider.friction)),
+            None => collider.friction,
+        }
+    }
 }
 
 #[derive(Default)]

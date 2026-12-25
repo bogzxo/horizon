@@ -18,14 +18,17 @@ pub enum BodyKind3D {
 pub struct RigidBody3D {
     /// Falls and is pushed, or is moved by its pose and pushes others. Whatever stands still needs a collider only.
     pub kind: BodyKind3D,
-    /// Kilograms.
-    pub mass: f32,
+    /// Kilograms. Without a number the weight comes from its size and what it is made of.
+    pub mass: Option<f32>,
+    /// How much of it is air, from 0 to 1, where the weight comes from its size. A crate has about 0.85.
+    pub hollow: f32,
     /// Metres a second it starts with.
     pub velocity: Vec3,
     /// Radians a second.
     pub angular_velocity: Vec3,
-    /// How much it holds on to what it touches, and what touches it to this one. 0 slides as on ice.
-    pub friction: f32,
+    /// How much it holds on to what it touches, and what touches it to this one. 0 slides as on ice. Without a
+    /// number it is that of what it is made of.
+    pub friction: Option<f32>,
     /// How much it bounces. 0 stays down, 1 comes back up as high as it fell.
     pub restitution: f32,
     /// How quickly it gets slower by itself.
@@ -34,6 +37,8 @@ pub struct RigidBody3D {
     pub angular_damping: f32,
     /// How strongly it falls. 0 floats, 1 is normal.
     pub gravity_scale: f32,
+    /// How much of the wind it feels. 0 for none, 1 for all.
+    pub wind: f32,
     /// Never turns, whatever hits it.
     pub lock_rotation: bool,
     /// Continuous collision detection, for small fast bodies.
@@ -44,14 +49,16 @@ impl Default for RigidBody3D {
     fn default() -> Self {
         Self {
             kind: BodyKind3D::Dynamic,
-            mass: 1.0,
+            mass: None,
+            hollow: 0.0,
             velocity: Vec3::ZERO,
             angular_velocity: Vec3::ZERO,
-            friction: 0.5,
+            friction: None,
             restitution: 0.0,
             linear_damping: 0.0,
             angular_damping: 0.0,
             gravity_scale: 1.0,
+            wind: 1.0,
             lock_rotation: false,
             continuous: false,
         }
@@ -68,7 +75,7 @@ pub struct CharacterBody3D {
     pub snap_distance: f32,
     /// Metres it keeps away from walls, so that it never gets stuck in one.
     pub skin: f32,
-    /// Newtons it pushes loose bodies with.
+    /// Newtons it pushes loose bodies with. 600 get a wooden crate of a metre going.
     pub push_force: f32,
     /// Is carried along by the platform it stands on.
     pub inherit_platform: bool,
@@ -83,7 +90,7 @@ impl Default for CharacterBody3D {
             step_height: 0.35,
             snap_distance: 0.25,
             skin: 0.02,
-            push_force: 40.0,
+            push_force: 600.0,
             inherit_platform: true,
             velocity: Vec3::ZERO,
         }

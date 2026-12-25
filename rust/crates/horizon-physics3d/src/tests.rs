@@ -2,6 +2,7 @@
 
 use glam::{Quat, Vec3, Vec4};
 use horizon_blockout3d::{BlockShape, BlockSpec, ColliderPiece};
+use horizon_nature::MadeOf;
 use horizon_scene::{EntityId, SnapshotError, Spatial, World};
 
 use crate::pose::{Pose3D, set_world_pose, world_pose};
@@ -85,7 +86,7 @@ impl Scene {
     }
 
     fn crate_at(&mut self, position: Vec3, mass: f32) -> EntityId {
-        self.body(at(position), RigidBody3D { mass, ..Default::default() }, Collider3D::default())
+        self.body(at(position), RigidBody3D { mass: Some(mass), ..Default::default() }, Collider3D::default())
     }
 
     /// A platform of `size` whose top middle is at `top`.
@@ -660,7 +661,7 @@ fn a_character_pushes_with_its_force_at_most() {
         let mut scene = Scene::default();
         scene.ground();
         // Above the ground, which would hold a heavy one with its friction.
-        let body = RigidBody3D { mass, gravity_scale: 0.0, lock_rotation: true, ..Default::default() };
+        let body = RigidBody3D { mass: Some(mass), gravity_scale: 0.0, lock_rotation: true, ..Default::default() };
         let id = scene.body(at(Vec3::new(0.0, 0.6, -1.2)), body, Collider3D::default());
         let walker = scene.character(Vec3::Y * 0.05);
         scene.world.get_mut::<CharacterBody3D>(walker).unwrap().push_force = force;
@@ -678,6 +679,56 @@ fn a_character_pushes_with_its_force_at_most() {
     assert!(light > 0.9 && light < 2.1);
     // 40 N for one second on 400 kg are 0.1 m/s.
     assert!(heavy > 0.02 && heavy <= 0.1);
+}
+
+#[test]
+fn a_body_weighs_what_its_size_and_material_make_it() {
+    let mut scene = Scene::default();
+    let mut add = |body: RigidBody3D, made_of: MadeOf, size: Vec3| {
+        let away = Vec3::X * 10.0 * scene.world.iter().count() as f32;
+        scene.body(at(away), body, Collider3D { size, made_of, ..Default::default() })
+    };
+    let (usual, small) = (RigidBody3D::default(), Vec3::splat(0.5));
+    let unknown = add(usual.clone(), MadeOf::Auto, Vec3::ONE);
+    let hollow = add(RigidBody3D { hollow: 0.85, ..usual.clone() }, MadeOf::Wood, Vec3::ONE);
+    let stone = add(usual.clone(), MadeOf::Stone, small);
+    let own = add(RigidBody3D { mass: Some(3.0), hollow: 0.5, ..usual }, MadeOf::Stone, small);
+    scene.step();
+    let weight = |scene: &Scene, id| scene.physics.weight(id).unwrap();
+    for (id, expected) in [(unknown, 600.0), (hollow, 90.0), (stone, 312.5), (own, 3.0)] {
+        assert!((weight(&scene, id) - expected).abs() < expected * 1e-3, "{} and not {expected}", weight(&scene, id));
+    }
+    // It goes back to its own weight, and grows with its size.
+    scene.world.get_mut::<RigidBody3D>(own).unwrap().mass = None;
+    scene.world.entity_mut(hollow).unwrap().transform3d_mut().unwrap().scale = Vec3::splat(2.0);
+    scene.step();
+    assert!((weight(&scene, own) - 156.25).abs() < 0.2 && (weight(&scene, hollow) - 720.0).abs() < 1.0);
+}
+
+/// With the force it usually has.
+#[test]
+fn a_character_gets_a_wooden_crate_going_and_sends_no_ball_flying() {
+    let pushed = |body: RigidBody3D, collider: Collider3D, height: f32| {
+        let mut scene = Scene::default();
+        scene.ground();
+        let id = scene.body(at(Vec3::new(0.0, height, -1.2)), body, collider);
+        let walker = scene.character(Vec3::Y * 0.05);
+        scene.steer(walker, Vec3::ZERO);
+        let mut fastest = 0f32;
+        for _ in 0..120 {
+            scene.walk(walker, -Vec3::Z * 2.0);
+            fastest = fastest.max(scene.world.get::<RigidBody3D>(id).unwrap().velocity.length());
+        }
+        (-scene.position(id).z - 1.2, fastest)
+    };
+    let wood = Collider3D { made_of: MadeOf::Wood, ..Default::default() };
+    let (way, fastest) = pushed(RigidBody3D { hollow: 0.85, ..Default::default() }, wood, 0.5);
+    println!("the crate goes {way} m, {fastest} m/s at most");
+    assert!(way > 0.3 && fastest < 2.5);
+    let ball = Collider3D { shape: ColliderShape3D::Sphere, radius: 0.2, ..Default::default() };
+    let (way, fastest) = pushed(RigidBody3D { mass: Some(0.4), ..Default::default() }, ball, 0.2);
+    println!("the ball goes {way} m, {fastest} m/s at most");
+    assert!(way > 0.3 && fastest < 4.0);
 }
 
 #[test]
@@ -1002,13 +1053,13 @@ fn ice_is_slippery_whichever_of_the_two_it_is() {
         let floor = scene.entity("floor", at(Vec3::Y * -0.5));
         scene.world.add(floor, Collider3D { size: Vec3::new(60.0, 1.0, 60.0), ..Default::default() });
         if let Some(friction) = floor_has {
-            scene.world.add(floor, RigidBody3D { kind: BodyKind3D::Kinematic, friction, ..Default::default() });
+            scene.world.add(floor, RigidBody3D { kind: BodyKind3D::Kinematic, friction: Some(friction), ..Default::default() });
         }
-        let body = RigidBody3D { velocity: Vec3::X * 4.0, friction: crate_has, lock_rotation: true, ..Default::default() };
+        let body = RigidBody3D { velocity: Vec3::X * 4.0, friction: Some(crate_has), lock_rotation: true, ..Default::default() };
         let sent = scene.body(at(Vec3::Y * 0.5), body, Collider3D::default());
         scene.step();
         if let Some(friction) = later {
-            scene.world.get_mut::<RigidBody3D>(floor).unwrap().friction = friction;
+            scene.world.get_mut::<RigidBody3D>(floor).unwrap().friction = Some(friction);
         }
         for _ in 0..60 {
             scene.step();
@@ -1500,7 +1551,7 @@ fn a_warm_tick_allocates_nothing_of_its_own() {
 
 /// A plank of two metres whose hinge is at its left end.
 fn door(scene: &mut Scene, joint: Joint3D) -> EntityId {
-    let body = RigidBody3D { mass: 5.0, ..Default::default() };
+    let body = RigidBody3D { mass: Some(5.0), ..Default::default() };
     let plank = Collider3D { size: Vec3::new(2.0, 0.2, 1.0), ..Default::default() };
     let id = scene.body(at(Vec3::new(1.0, 5.0, 0.0)), body, plank);
     scene.world.add(id, Joint3D { anchor: Vec3::NEG_X, axis: Vec3::NEG_Z, ..joint });
@@ -1695,7 +1746,7 @@ fn what_slides_past_beside_a_limp_figure_leaves_it_alone() {
 #[test]
 fn a_limp_figure_stays_on_a_raft() {
     let mut scene = Scene::default();
-    let raft = RigidBody3D { mass: 4000.0, gravity_scale: 0.0, lock_rotation: true, ..Default::default() };
+    let raft = RigidBody3D { mass: Some(4000.0), gravity_scale: 0.0, lock_rotation: true, ..Default::default() };
     let size = Vec3::new(8.0, 0.4, 8.0);
     let raft = scene.body(at(Vec3::NEG_Y * 0.2), raft, Collider3D { size, ..Default::default() });
     let figure = scene.entity("figure", at(Vec3::ZERO));
@@ -1728,7 +1779,7 @@ fn a_foot_on_something_that_slides_leaves_a_figure_on_the_ground() {
     // The pole falls along X, with its upper end on a thin board. That is heavy, or the pole would hold it, and it is pulled
     // out lengthwise, or the pole would roll.
     let size = Vec3::new(2.2, 0.02, 1.0);
-    let board = RigidBody3D { mass: 4000.0, gravity_scale: 0.0, lock_rotation: true, ..Default::default() };
+    let board = RigidBody3D { mass: Some(4000.0), gravity_scale: 0.0, lock_rotation: true, ..Default::default() };
     let board = scene.body(at(Vec3::new(2.0, 0.01, 0.0)), board, Collider3D { size, ..Default::default() });
     let figure = scene.entity("figure", at(Vec3::ZERO));
     scene.physics.set_ragdoll(figure, &pole(None, Vec3::ZERO));
@@ -2016,7 +2067,7 @@ fn whoever_lies_still_on_the_ground_sleeps_until_something_comes() {
 
     // A heavy crate slides into it.
     let lay = middle(&scene, figure);
-    let body = RigidBody3D { mass: 80.0, velocity: Vec3::X * -4.0, friction: 0.1, ..Default::default() };
+    let body = RigidBody3D { mass: Some(80.0), velocity: Vec3::X * -4.0, friction: Some(0.1), ..Default::default() };
     scene.body(at(Vec3::new(lay.x + 2.0, 0.51, lay.z)), body, Collider3D::default());
     let mut woke = None;
     for tick in 0..120 {

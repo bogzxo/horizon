@@ -93,10 +93,10 @@ impl Component for Footsteps3D {
 /// same.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct StepSound3D {
-    /// The ground it is for, such as `gravel`. What is walked on says with `made_of` what it is, or with a word in its name or
-    /// that of the painted layer. `auto` is for wherever nothing else fits. Brick sounds like stone where nobody has a sound
-    /// for brick.
-    pub ground: MadeOf,
+    /// What the ground is made of that it is for, `any` for wherever nothing else fits. What is walked on says that with its
+    /// own `made_of`, or with a word in its name or that of the painted layer. Brick sounds like stone where nobody has a
+    /// sound for brick.
+    pub made_of: MadeOf,
     /// The sound of a step on it.
     pub audio: AssetPath,
 }
@@ -180,7 +180,7 @@ fn step(world: &mut World, dt: f32) {
 fn sounds<'a>(world: &'a World, id: EntityId, from: &'a Footsteps3D) -> impl Iterator<Item = (MadeOf, &'a AssetPath)> {
     let others = world.entity(id).into_iter().flat_map(Entity::enabled_components::<StepSound3D>);
     std::iter::once((MadeOf::Auto, &from.audio))
-        .chain(others.map(|sound| (sound.ground, &sound.audio)))
+        .chain(others.map(|sound| (sound.made_of, &sound.audio)))
         .filter(|(_, audio)| !audio.as_str().is_empty())
 }
 

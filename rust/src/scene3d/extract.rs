@@ -1697,16 +1697,17 @@ fn apply_look(look: &WorldEnvironment3D, chosen: Quality3D, settings: &mut Setti
     settings.exposure_ev100 = look.exposure_ev100;
     settings.white_temperature = look.white_temperature;
     settings.white_tint = look.white_tint;
-    if look.detail_error > 0.0 && (is_free || look.detail_error > settings.threshold_px) {
-        settings.threshold_px = look.detail_error;
+    // The renderer divides by these, and code can set what a document can't.
+    if let Some(error) = look.detail_error.filter(|error| *error > 0.0 && (is_free || *error > settings.threshold_px)) {
+        settings.threshold_px = error;
     }
-    if look.triangle_budget > 0 && (is_free || settings.triangle_budget == 0 || look.triangle_budget < settings.triangle_budget) {
-        settings.triangle_budget = look.triangle_budget;
+    let fewer = |budget: &u32| *budget > 0 && (is_free || settings.triangle_budget == 0 || *budget < settings.triangle_budget);
+    if let Some(budget) = look.triangle_budget.filter(fewer) {
+        settings.triangle_budget = budget;
     }
-    if look.detail_distance > 0.0
-        && (is_free || settings.detail_distance <= 0.0 || look.detail_distance < settings.detail_distance)
-    {
-        settings.detail_distance = look.detail_distance;
+    let nearer = |metres: &f32| *metres > 0.0 && (is_free || settings.detail_distance <= 0.0 || *metres < settings.detail_distance);
+    if let Some(metres) = look.detail_distance.filter(nearer) {
+        settings.detail_distance = metres;
     }
 }
 
@@ -1724,7 +1725,7 @@ mod look_tests {
             (settings.threshold_px, settings.triangle_budget, settings.detail_distance)
         };
         let of = |threshold_px, triangle_budget, detail_distance| Settings3D { threshold_px, triangle_budget, detail_distance, ..Default::default() };
-        let look = WorldEnvironment3D { detail_error: 2.0, triangle_budget: 500, detail_distance: 40.0, ..Default::default() };
+        let look = WorldEnvironment3D { detail_error: Some(2.0), triangle_budget: Some(500), detail_distance: Some(40.0), ..Default::default() };
         for chosen in [Quality3D::Auto, Quality3D::Balanced] {
             assert_eq!(after(&WorldEnvironment3D::default(), chosen, of(0.5, 700, 30.0)), (0.5, 700, 30.0));
             assert_eq!(after(&look, chosen, of(1.0, 0, 0.0)), (2.0, 500, 40.0));

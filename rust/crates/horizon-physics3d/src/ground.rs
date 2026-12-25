@@ -80,14 +80,30 @@ impl Physics3D {
 }
 
 impl State {
+    /// Whether something that stands still is above a place, as a roof is.
+    pub fn is_below(&self, place: Vec3, distance: f32) -> bool {
+        // A little higher, so that the ground it lies on doesn't count.
+        let from = place + Vec3::Y * 0.02;
+        let point = vector(from);
+        let around = |collider: &Collider| {
+            collider.compute_aabb().contains_local_point(point) && collider.shape().contains_point(collider.position(), point)
+        };
+        self.first_still(from, Vec3::Y, distance, ALL_LAYERS, |collider| !around(collider)).is_some()
+    }
+
     /// The first thing along a direction of length 1 that stands still, as for [`Physics3D::ground_below`].
     pub fn still_thing(&self, from: Vec3, direction: Vec3, distance: f32, mask: u32) -> Option<Hit3D> {
+        self.first_still(from, direction, distance, mask, |_| true)
+    }
+
+    fn first_still(&self, from: Vec3, direction: Vec3, distance: f32, mask: u32, counts: impl Fn(&Collider) -> bool) -> Option<Hit3D> {
         let test = |handle: ColliderHandle, collider: &Collider| {
             let record = || self.records.get(&self.owner(handle)?);
             collider.parent().is_none()
                 && !collider.is_sensor()
                 && collider.collision_groups().memberships.bits() & mask != 0
                 && !record().is_some_and(|record| record.carried)
+                && counts(collider)
         };
         let queries = self.sim.queries(QueryFilter::default().predicate(&test));
         let ray = Ray::new(vector(from), vector(direction));

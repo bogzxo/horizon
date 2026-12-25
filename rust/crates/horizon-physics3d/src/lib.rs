@@ -215,10 +215,17 @@ impl Physics3D {
         self.state().shapecast(from, direction, distance, &query::capsule(radius, height), filter)
     }
 
-    /// Whether nothing that stands still is above a place, so that rain falls on it. It doesn't depend on what is seen.
-    pub fn is_open(&self, place: Vec3) -> bool {
-        // A little above, so that the ground it lies on doesn't count.
-        self.state().still_thing(place + Vec3::Y * 0.02, Vec3::Y, weather::SKY, ALL_LAYERS).is_none()
+    /// Whether rain and the sun from straight above reach a place. What moves is no roof, and neither is what the place itself
+    /// lies in. It doesn't depend on what is seen.
+    pub fn reaches(&self, place: Vec3) -> bool {
+        !self.state().is_below(place, weather::SKY)
+    }
+
+    /// Kilograms of a body that falls, by its own number or by its size and what it is made of.
+    pub fn weight(&self, id: EntityId) -> Option<f32> {
+        let state = self.state();
+        let body = state.records.get(&id).and_then(|record| state.sim.bodies.get(record.body?))?;
+        body.is_dynamic().then(|| body.mass())
     }
 
     /// Adds every entity within `radius` of `at` to `into`, in the order of their ids.

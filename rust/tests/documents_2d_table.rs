@@ -22,6 +22,8 @@ fn type_name(kind: PropertyKind) -> &'static [&'static str] {
         PropertyKind::Float => &["float"],
         PropertyKind::Angle => &["angle"],
         PropertyKind::Int => &["int", "layer", "layers"],
+        PropertyKind::MaybeFloat => &["float?"],
+        PropertyKind::MaybeInt => &["int?"],
         PropertyKind::Bool => &["bool"],
         PropertyKind::Text | PropertyKind::Asset => &["text", "asset"],
         PropertyKind::Vec2 => &["vec2"],
