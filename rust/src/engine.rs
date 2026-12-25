@@ -529,6 +529,8 @@ pub struct SceneCommands {
     /// `cursor` (see `route_caption`).
     pub(crate) edge_cursor: Option<winit::window::CursorIcon>,
     pub(crate) grab: Option<bool>,
+    /// How strongly and for how many seconds a gamepad is to shake.
+    pub(crate) rumble: Option<(f32, f32)>,
     /// Whether the window has the mouse locked, as far as the platform said.
     pub(crate) has_pointer: bool,
     tick_rate: Option<u32>,
@@ -863,6 +865,10 @@ impl SceneCommands {
     }
     pub fn grab_pointer(&mut self, yes: bool) {
         self.grab = Some(yes)
+    }
+    /// Shakes the gamepad that was used last, from 0 for not at all to 1, for so many seconds. The next call takes over.
+    pub fn rumble(&mut self, strength: f32, seconds: f32) {
+        self.rumble = Some((strength, seconds));
     }
     /// Whether the window has the mouse locked now. Asking for it with [`grab_pointer`](Self::grab_pointer) is not
     /// always enough. A browser gives it only after a click, and takes it back when Escape is pressed.
@@ -2015,6 +2021,12 @@ impl GameEngine {
         }
         if let Some(pad) = &mut self.keyboard_pad {
             pad.update(&mut self.input);
+        }
+        if let Some((strength, seconds)) = self.scenes.commands.rumble.take()
+            && let Some(id) = self.input.gamepads.last_used().map(|pad| pad.id)
+            && let Some(pad) = self.input.gamepads.by_id_mut(id)
+        {
+            pad.vibrate(strength, strength, seconds);
         }
     }
     /// Runs what finished on other threads, and work that has no thread to run on.

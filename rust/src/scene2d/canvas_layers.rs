@@ -59,8 +59,10 @@ impl CanvasLayers {
         }
         // The highest menu has the keys, and nothing else gets any while there is one.
         let menu = self.0.iter().rposition(|layer| layer.menu);
+        let deaf = ctx.world.resources.get::<SceneLayouts>().is_some_and(SceneLayouts::is_deaf);
         for (at, layer) in self.0.iter_mut().enumerate() {
             layer.ui.set_keys(match menu {
+                _ if deaf => Keys::None,
                 Some(menu) if menu == at => Keys::Menu,
                 Some(_) => Keys::None,
                 None if stands_still => Keys::All,
@@ -69,7 +71,7 @@ impl CanvasLayers {
             ctx.update_ui(&mut layer.ui, dt);
             SceneLayouts::note_used(ctx.world, &layer.ui);
             let actions: Vec<_> = layer.ui.drain_actions().collect();
-            let Some(view) = &layer.view else { continue };
+            let Some(view) = layer.view.as_ref().filter(|_| !deaf) else { continue };
             let said: Vec<_> =
                 actions.iter().flat_map(|(widget, action)| view.said(&layer.ui, *widget, action)).collect();
             if !said.is_empty() {
