@@ -111,7 +111,8 @@ impl WaveTable {
     pub(super) fn write(&self, gpu: &Gpu, texture: &wgpu::Texture, layer: u32, share: f32) {
         let baked = self.bake(share);
         for (level, (moved, slopes)) in baked.moved.iter().zip(&baked.slopes).enumerate() {
-            let texels: Vec<[f16; 4]> = moved.iter().chain(slopes).map(|texel| texel.map(f16::from_f32)).collect();
+            let half = |value: f32| f16::from_f32(value).to_bits();
+            let texels: Vec<[u16; 4]> = moved.iter().chain(slopes).map(|texel| texel.map(half)).collect();
             let side = (POINTS >> level) as u32;
             gpu.queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
