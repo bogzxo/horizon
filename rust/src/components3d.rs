@@ -9,7 +9,7 @@ use glam::{Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
 pub use crate::assets3d::AssetPath;
-use crate::assets3d::TextureSource;
+use crate::assets3d::{TextureKind, TextureSource};
 use crate::blockout3d::{BlockShape, BlockSpec, RoomOpening, RoomSide};
 use crate::core::Color;
 use crate::graphics::Card;
@@ -28,12 +28,13 @@ use crate::scene::{Component, Context, EntityId, World};
 
 mod animator;
 mod attachment;
-mod grass;
 mod ground;
 mod help;
 mod limbs;
 mod made;
 mod particles;
+mod plant_field;
+mod plant_kind;
 mod ragdoll;
 mod registry;
 mod shapes;
@@ -44,7 +45,6 @@ mod tests;
 
 pub use animator::{AnimationEnds3D, Animator3D, Poses, Rigs3D, provide_rig};
 pub use attachment::{BoneAttachment3D, attach_to_bone, bone_place};
-pub use grass::{Grass3D, GrassField3D, GrassGround3D, GrassPaint};
 pub(crate) use ground::GroundAsked;
 pub use ground::{Ground3D, GroundFrame, GroundLayer3D, GroundMasks3D, GroundPaint, GroundPart3D, GroundUnder, PixelRect};
 pub use help::field_help;
@@ -53,7 +53,9 @@ pub use made::made_of;
 #[cfg(feature = "scripting")]
 pub(crate) use made::made_of_painted;
 pub use particles::{ParticleBlend3D, ParticleEmitter3D, ParticleLands3D, ParticleLook3D, ParticleShape3D};
-pub use ragdoll::{Ragdoll3D, Ragdolls3D};
+pub use plant_field::{PlantField3D, PlantGround3D, PlantPaint, Plants3D};
+pub use plant_kind::{Block, Placed, PlantKind3D, Sown};
+pub use ragdoll::{Ragdoll3D, RagdollChanges3D, RagdollState3D, Ragdolls3D};
 pub(crate) use registry::register;
 pub use shapes::{MeshShapes3D, block_tree, provide_collision};
 #[cfg(feature = "nanite")]
@@ -304,6 +306,8 @@ pub struct Material3D {
     pub uv_scale: Vec2,
     /// Lays the maps on from three sides in metres, for meshes without texture coordinates.
     pub triplanar: bool,
+    /// Keeps each picture the model came with where this has none of its own. Only the pictures: all numbers are the ones here.
+    pub model_maps: bool,
     /// Picture with the colour of the surface.
     pub base_color_map: AssetPath,
     /// Picture with the bumps of the surface.
@@ -318,6 +322,11 @@ impl Material3D {
     /// The ORM map with what the bumps do from afar, as the renderer wants it. Without a normal map it is the file as it is.
     pub(crate) fn surface_map(&self) -> Option<TextureSource> {
         TextureSource::surface(&self.orm_map, &AssetPath::default(), &self.normal_map)
+    }
+
+    /// What the alpha of the base colour means, which decides how it looks from afar.
+    pub(crate) fn base_color_kind(&self) -> TextureKind {
+        if self.alpha_cutout > 0.0 { TextureKind::Holes } else { TextureKind::Color }
     }
 }
 
@@ -343,6 +352,7 @@ impl Default for Material3D {
             unlit: false,
             uv_scale: Vec2::ONE,
             triplanar: false,
+            model_maps: false,
             base_color_map: AssetPath::default(),
             normal_map: AssetPath::default(),
             orm_map: AssetPath::default(),
@@ -542,7 +552,7 @@ impl Quality3D {
             Self::Balanced => Settings3D::balanced(),
             Self::Quality => Settings3D::high(),
             Self::Cinematic => {
-                Settings3D { threshold_px: 0.5, triangle_budget: 0, detail_distance: 0.0, ..Settings3D::high() }
+                Settings3D { threshold_px: 0.5, triangle_budget: 0, detail_distance: 0.0, foliage: 2.5, ..Settings3D::high() }
             }
         })
     }
@@ -554,7 +564,7 @@ impl Quality3D {
         self.detail(settings);
         self.shadows(settings);
         self.textures(settings);
-        self.grass(settings);
+        self.foliage(settings);
         self.fog(settings);
         settings.render_scale = own.render_scale;
         settings.gi = own.gi;
@@ -587,8 +597,8 @@ impl Quality3D {
         settings.texture_budget_bytes = self.settings().map_or(settings.texture_budget_bytes, |own| own.texture_budget_bytes);
     }
 
-    fn grass(self, settings: &mut Settings3D) {
-        settings.grass = self.settings().map_or(settings.grass, |own| own.grass);
+    fn foliage(self, settings: &mut Settings3D) {
+        settings.foliage = self.settings().map_or(settings.foliage, |own| own.foliage);
     }
 
     fn fog(self, settings: &mut Settings3D) {
@@ -604,7 +614,8 @@ pub struct ByHand3D {
     pub detail: Quality3D,
     pub shadows: Quality3D,
     pub textures: Quality3D,
-    pub grass: Quality3D,
+    /// How many plants there are. A scene's own `foliage_amount` still counts.
+    pub foliage: Quality3D,
     pub fog: Quality3D,
     /// Pixels that are drawn for each one that is shown, along a side. From 0.25 to 1.
     pub render_scale: Option<f32>,
@@ -620,7 +631,7 @@ impl ByHand3D {
         self.detail.detail(settings);
         self.shadows.shadows(settings);
         self.textures.textures(settings);
-        self.grass.grass(settings);
+        self.foliage.foliage(settings);
         self.fog.fog(settings);
         settings.render_scale = self.render_scale.map_or(settings.render_scale, |scale| scale.clamp(0.25, 1.0));
         settings.gi = self.gi.mode().unwrap_or(settings.gi);
@@ -704,9 +715,14 @@ pub struct WorldEnvironment3D {
     /// How sharp textures are, in the same way.
     #[serde(default)]
     pub textures: Quality3D,
-    /// How much grass is drawn, in the same way.
+    /// How many plants there are, in the same way: blades of grass and what is painted among them. Those of a lower quality are a
+    /// part of those of a higher one, and `cinematic` hides the floor where a field is as dense as it can be.
     #[serde(default)]
-    pub grass: Quality3D,
+    pub foliage: Quality3D,
+    /// More or fewer plants than the quality has. 1 leaves it as it is, 0.5 is half of them, and 0 leaves only the kinds that never
+    /// thin out.
+    #[serde(default = "one")]
+    pub foliage_amount: f32,
     /// Darkens corners and gaps where little light gets.
     #[serde(default)]
     pub ambient_occlusion: Switch3D,
@@ -720,6 +736,10 @@ pub struct WorldEnvironment3D {
 
 fn on() -> bool {
     true
+}
+
+fn one() -> f32 {
+    1.0
 }
 
 impl Default for WorldEnvironment3D {
@@ -753,7 +773,8 @@ impl Default for WorldEnvironment3D {
             quality: Quality3D::Auto,
             shadows: Quality3D::Auto,
             textures: Quality3D::Auto,
-            grass: Quality3D::Auto,
+            foliage: Quality3D::Auto,
+            foliage_amount: 1.0,
             ambient_occlusion: Switch3D::Auto,
             antialiasing: true,
             reflections: Switch3D::Auto,
@@ -964,10 +985,10 @@ macro_rules! placed {
 }
 placed!(
     Material3D, Ground3D, GroundLayer3D, DirectionalLight3D, OmniLight3D, SpotLight3D, WorldEnvironment3D, ReflectionProbe3D,
-    LightProbeVolume3D, ParticleEmitter3D, Camera3D, AudioSource3D, AudioListener3D
+    LightProbeVolume3D, PlantKind3D, ParticleEmitter3D, Camera3D, AudioSource3D, AudioListener3D
 );
 
-impl Component for GrassField3D {
+impl Component for PlantField3D {
     fn initialize(&mut self, ctx: &mut Context<'_>) {
         place(ctx);
     }

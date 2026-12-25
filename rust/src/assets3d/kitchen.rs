@@ -12,6 +12,7 @@ use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
 use super::cache::{self, Digests, PICTURE, RECORD, digest, file_failure, mark_used, remove_unused, sealed};
+use super::clips;
 use super::flatten::flatten;
 use super::key::{BC5, BC7, Key, opened, shipped_mask};
 use super::light::LightCache;
@@ -72,6 +73,8 @@ pub(super) struct Kitchen {
     damaged: Mutex<HashSet<PathBuf>>,
     /// Those that were made again, or couldn't be. Held while one is.
     mended: Mutex<HashSet<PathBuf>>,
+    /// The warnings that are in the log already, with their file. Every part of a model has those of the whole file.
+    told: Mutex<HashSet<String>>,
     /// See [`bringing`](Self::bringing).
     bring: Option<Box<Bring>>,
     digests: Digests,
@@ -218,6 +221,7 @@ impl Kitchen {
             root,
             counts: Counts::default(),
             cleaning: Mutex::new(()),
+            told: Mutex::default(),
             damaged: Mutex::default(),
             mended: Mutex::default(),
             bring: None,
@@ -370,7 +374,17 @@ impl Kitchen {
                 self.block(mesh, options, keep, live, jobs, &mender)
             }
             MeshSource::File(path) if is_cooked(path.file()) => self.cooked_file(path, live),
-            MeshSource::File(path) => self.model(path, options, live, jobs, &mender),
+            MeshSource::File(path) => {
+                let cooked = self.model(path, options, live, jobs, &mender)?;
+                // A model that lacks a clip or a picture looks whole at first, so the log says what is missing.
+                for warning in cooked.warnings.iter() {
+                    let line = format!("{}: {warning}", path.file());
+                    if locked(&self.told).insert(line.clone()) {
+                        crate::core::log_warning!("{line}");
+                    }
+                }
+                Ok(cooked)
+            }
         }
     }
 
@@ -605,7 +619,11 @@ impl Kitchen {
             let key = part.iter().fold(key, |key, part| key.part(part.as_bytes())).finish();
             self.cache_file(&format!("{key}.json"))
         };
+        // The clips that it takes from other files. A part doesn't move.
+        let list = part.is_none().then(|| clips::list_of(&name)).filter(|list| reader.content(list).is_some());
         let recorded = reader.content(&name).and_then(|content| self.recorded(&record_file_of(content), &reader));
+        // A list that was written after the model was cooked.
+        let recorded = recorded.filter(|(record, _)| list.as_ref().is_none_or(|list| record.files.iter().any(|(file, _)| file == list)));
         if let Some((record, mesh)) = recorded {
             count(&self.counts.hits);
             return Ok(self.serve_record(record, mesh, mender));
@@ -646,6 +664,9 @@ impl Kitchen {
             count(&self.counts.imported);
             model = spent::on(Work::Sources, || import::import(&name, &bytes, &reader)).map_err(import_failure)?;
             drop(bytes);
+            if let Some(list) = &list {
+                clips::add_clips(&mut model, list, &reader);
+            }
             live.check()?;
             live.report(IMPORTED);
             (mesh, slots) = flatten(&model).map_err(refuse)?;
@@ -654,8 +675,13 @@ impl Kitchen {
             textures = self.material_textures(used, std::mem::take(&mut model.images), live, jobs)?;
             files = reader.read.take();
         }
-        let materials: Vec<_> =
+        let mut materials: Vec<_> =
             slots.iter().map(|slot| slot.and_then(|slot| model.materials.get(slot).cloned())).collect();
+        for (material, share) in materials.iter_mut().zip(shares(&mesh)) {
+            if let Some(material) = material {
+                material.share = share;
+            }
+        }
         let mut warnings = std::mem::take(&mut model.warnings);
         if mesh.rig.is_none() && !model.clips.is_empty() {
             warnings.push(format!("The model needs more than {MAX_BONES} bones. It stands still."));
@@ -1021,6 +1047,18 @@ impl Reader<'_> {
     }
 }
 
+/// Which part of the surface of a mesh each of its slots has. The triangles say little, as a trunk can have many and its crown a few
+/// large cards.
+fn shares(mesh: &TriMesh) -> Vec<f32> {
+    let mut areas = vec![0.0_f64; mesh.slots.len()];
+    for (corners, slot) in mesh.indices.iter().zip(&mesh.triangle_slots) {
+        let [a, b, c] = corners.map(|corner| mesh.positions[corner as usize].as_dvec3());
+        areas[usize::from(*slot)] += (b - a).cross(c - a).length();
+    }
+    let all = areas.iter().sum::<f64>().max(f64::MIN_POSITIVE);
+    areas.iter().map(|area| (area / all) as f32).collect()
+}
+
 /// The cache that all projects of the user share, so that a copy of a project, another program or a test finds what
 /// was cooked already. The names of the files say what they were made from and how, so they can't be mixed up.
 /// [`SHARED_CACHE`] gives another folder, or none if it is empty. The unit tests count what is cooked and have none.
@@ -1136,7 +1174,7 @@ const DULL: f32 = 0.9;
 
 fn maps(material: &mut ImportedMaterial) -> [(&mut Option<usize>, TextureKind); 4] {
     [
-        (&mut material.base_color_map, TextureKind::Color),
+        (&mut material.base_color_map, if material.alpha_cutout > 0.0 { TextureKind::Holes } else { TextureKind::Color }),
         (&mut material.normal_map, TextureKind::Normal),
         (&mut material.orm_map, TextureKind::Data),
         (&mut material.emissive_map, TextureKind::Color),
@@ -1171,5 +1209,21 @@ mod tests {
         assert!(bricks(&[&ImportedMaterial { unlit: true, ..glass.clone() }, &label]), "what glows is no glass");
         assert_eq!(of(&[&paper, &label]).empty, [1]);
         assert!(of(&[&paper, &label]).holes.is_empty());
+    }
+
+    #[test]
+    fn a_crown_of_few_large_cards_counts_for_more_than_a_trunk_of_many_triangles() {
+        let mut mesh = TriMesh { slots: vec![MaterialSlot::opaque("Bark"), MaterialSlot::opaque("Leaves")], ..Default::default() };
+        let mut add = |slot: u8, size: f32| {
+            let first = mesh.positions.len() as u32;
+            mesh.positions.extend([glam::Vec3::ZERO, glam::Vec3::X * size, glam::Vec3::Y * size]);
+            mesh.indices.push([first, first + 1, first + 2]);
+            mesh.triangle_slots.push(slot);
+        };
+        (0..100).for_each(|_| add(0, 0.1));
+        (0..3).for_each(|_| add(1, 1.0));
+        let [bark, leaves] = shares(&mesh)[..] else { panic!("a share for each slot") };
+        assert!((bark - 0.25).abs() < 1e-4 && (leaves - 0.75).abs() < 1e-4, "{bark} of bark and {leaves} of leaves");
+        assert_eq!(shares(&TriMesh { slots: mesh.slots.clone(), ..Default::default() }), [0.0; 2], "nothing has no surface");
     }
 }

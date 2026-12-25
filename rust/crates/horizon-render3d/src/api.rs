@@ -20,6 +20,44 @@ use crate::{GpuLayer, HardwareRaster, SoftwareRaster};
 /// Four sizes for each kind of map.
 pub const TEXTURE_ARRAYS: usize = 12;
 
+/// How much of its light each kind of source gives in this frame, for clouds, a flash or a power cut. Light that comes back from
+/// surfaces follows at once, without a probe that is drawn again. So whatever changes often belongs here, and
+/// `RenderWorld3D::environment` and `lights` say what the sources are without it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LightShares {
+    /// Of each colour of the sun. More than 1 is allowed, as in the other two.
+    pub sun: [f32; 3],
+    /// Of the light of the sky, and of the ambient light.
+    pub sky: [f32; 3],
+    /// Of all lamps together and of everything that glows. Surfaces without shading (`UNLIT`) and particles keep theirs.
+    pub lamps: f32,
+}
+
+impl Default for LightShares {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+impl LightShares {
+    /// Every light as the world has it.
+    pub const ALL: Self = Self { sun: [1.0; 3], sky: [1.0; 3], lamps: 1.0 };
+
+    /// The surroundings with the light that is left of them. The sky itself isn't in them, its maps are made with
+    /// [`sky`](Self::sky) (`sky/atmosphere.rs`).
+    pub(crate) fn on(&self, environment: &GpuEnvironment) -> GpuEnvironment {
+        let of = |light: [f32; 3], share: [f32; 3]| [0, 1, 2].map(|i| light[i] * share[i].max(0.0));
+        GpuEnvironment { sun_color: of(environment.sun_color, self.sun), ambient: of(environment.ambient, self.sky), ..*environment }
+    }
+    pub(crate) fn of_lamp(&self, lamp: &GpuLight) -> [f32; 3] {
+        lamp.color.map(|light| light * self.glow())
+    }
+    /// What lamps and everything that glows are multiplied by.
+    pub(crate) fn glow(&self) -> f32 {
+        self.lamps.max(0.0)
+    }
+}
+
 /// Written by the simulation, read by the renderer. `Send + Sync`, no `Rc`, no references into the world.
 #[derive(Default)]
 pub struct RenderWorld3D {
@@ -57,6 +95,7 @@ pub struct RenderWorld3D {
     /// The seconds that the world has run. What goes on by itself on the card goes by them.
     pub seconds: f64,
     pub environment: GpuEnvironment,
+    pub shares: LightShares,
     /// What plants sway in.
     pub wind: Wind,
     /// New since the last epoch.
@@ -99,6 +138,7 @@ impl RenderWorld3D {
         self.sharper.clear();
         self.texture_layers = [0; TEXTURE_ARRAYS];
         self.environment = GpuEnvironment::default();
+        self.shares = LightShares::default();
         self.wind = Wind::default();
     }
 }
@@ -307,7 +347,8 @@ pub struct Settings3D {
     /// How far, in pixels, a drawn LOD may be from the finest one.
     pub threshold_px: f32,
     /// The triangles to draw at most, 0 for no such target. While there are more, the pixel error grows, and it goes
-    /// back to `threshold_px` when there is room. It follows the picture within about a second.
+    /// back to `threshold_px` when there is room. It follows the picture within about a second. It grows to 4 pixels at most, and
+    /// to 2 where plants are made of cubes further away. What is still too much is drawn, and `Stats3D::over_budget` says so.
     pub triangle_budget: u32,
     /// Metres from which on the pixel error grows with the distance: twice as far away it is twice as large. 0 for the
     /// same error everywhere. Leaves only follow it with `coarser_leaves`, but `triangle_budget` makes them coarser
@@ -367,9 +408,10 @@ pub struct Settings3D {
     pub white_tint: f32,
     /// How many cube faces of light probes may be drawn a frame, six for a probe. 0 leaves all probes as they are.
     pub light_probe_faces: u32,
-    /// How much of the grass there is, as a share of the distances that its fields ask for. Near the camera it stays as
-    /// dense as it is, and further away there are fewer and wider blades. At 0.6 about a third of them are left.
-    pub grass: f32,
+    /// How many plants there are, blades of grass and painted ones: 1 is as many as their fields ask for, and up to 4 times as
+    /// many can be had. Every plant has a rank, so those of a smaller amount are a part of those of a larger one, at the same
+    /// places. Fewer blades are wider.
+    pub foliage: f32,
     /// Places across, down and away from the camera at which the light in the fog is worked out.
     pub fog_size: [u32; 3],
 }
@@ -405,7 +447,7 @@ impl Default for Settings3D {
             white_temperature: 6500.0,
             white_tint: 0.0,
             light_probe_faces: 6,
-            grass: 1.0,
+            foliage: 1.0,
             fog_size: [160, 90, 64],
         }
     }
@@ -428,7 +470,7 @@ impl Settings3D {
             reflections: false,
             // Without light probes nothing else puts any shade into the crown of a tree or under a table.
             gtao: true,
-            grass: 0.6,
+            foliage: 0.35,
             fog_size: [96, 54, 48],
             geometry_heap_bytes: 128 << 20,
             texture_budget_bytes: 256 << 20,
@@ -443,7 +485,7 @@ impl Settings3D {
             triangle_budget: 3_000_000,
             detail_distance: 120.0,
             geometry_heap_bytes: 256 << 20,
-            grass: 0.8,
+            foliage: 0.6,
             ..Self::default()
         }
     }
@@ -525,13 +567,22 @@ impl DebugView {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stats3D {
     pub instances: u32,
+    /// In all views, those that are in view and weren't hidden in the frame before, and those that were put off because they were.
+    pub instances_seen: u32,
+    pub instances_put_off: u32,
     pub clusters_tested: u32,
     pub clusters_hardware: u32,
     pub clusters_software: u32,
+    /// Of all clusters that were drawn, those that came before anything was known of what this frame hides.
+    pub clusters_first: u32,
     pub triangles: u32,
+    /// Those of them that stand for the cubes of far plants, six for each brick of 64 cells.
+    pub triangles_of_cubes: u32,
     /// The pixel error that was drawn with, which a budget or full lists can make larger than the settings say. The
     /// largest of all views, up to `Settings3D::detail_distance`.
     pub error_px: f32,
+    /// Some view has more triangles than its budget, and nothing in it may get coarser.
+    pub over_budget: bool,
     pub pages_resident: u32,
     pub pages_missing: u32,
     /// The bits of the `C_OVERFLOW` counter: 1 nodes, 2 clusters, 4 visible clusters.
@@ -558,15 +609,36 @@ pub struct Stats3D {
     pub shadows_waiting: bool,
 }
 
+impl Stats3D {
+    /// What culling counted, with a name for each.
+    pub fn culled(&self) -> [(&'static str, u32); 8] {
+        [
+            ("instances", self.instances),
+            ("instances seen", self.instances_seen),
+            ("instances put off", self.instances_put_off),
+            ("clusters tested", self.clusters_tested),
+            ("clusters drawn", self.clusters_hardware + self.clusters_software),
+            ("clusters drawn first", self.clusters_first),
+            ("triangles", self.triangles),
+            ("triangles of cubes", self.triangles_of_cubes),
+        ]
+    }
+}
+
 impl Default for Stats3D {
     fn default() -> Self {
         Self {
             instances: 0,
+            instances_seen: 0,
+            instances_put_off: 0,
             clusters_tested: 0,
             clusters_hardware: 0,
             clusters_software: 0,
+            clusters_first: 0,
             triangles: 0,
+            triangles_of_cubes: 0,
             error_px: 0.0,
+            over_budget: false,
             pages_resident: 0,
             pages_missing: 0,
             overflow: 0,

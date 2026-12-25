@@ -5,7 +5,11 @@
 // for each block of 4 x 4 pixels its light, the share of the sky, its direction times its solid angle, and the solid angle
 // in which backs are seen. Behind the blocks comes the distance of the nearest window pane in every pixel, as light goes through
 // it but a probe in the street must not look into a room.
-struct Face { number: u32, pad0: u32, pad1: u32, pad2: u32 }
+//
+// The light of a block is that of the first part, see gi/shares.rs. The face is lit once more for each of the others, and theirs
+// stands behind all else, three words for a block. Nothing but the light is another one then.
+/// `part` is the one that the face is lit by now. With `whole` the first part has all the light there is.
+struct Face { number: u32, part: u32, whole: u32, pad: u32 }
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var visibility: texture_2d<u32>;
 @group(0) @binding(2) var hdr: texture_2d<f32>;
@@ -18,6 +22,8 @@ struct Face { number: u32, pad0: u32, pad1: u32, pad2: u32 }
 const SIDE = 64u;
 const BLOCKS = 24576u;                // where they begin
 const PANES = 36864u;                 // and where the panes do
+const MORE = 61440u;                  // the light of the second part, 4608 words, and then of the others
+const PART_SKY = 2u;
 const NOWHERE = 1.0e9;                // the distance of the sky
 
 var<workgroup> lights: array<vec4<f32>, 64>;
@@ -39,7 +45,10 @@ fn cs_face(
     var back = 0.0;
     var distance = NOWHERE;
     if visible.x == 0u {
-        light = vec4<f32>(textureSampleLevel(sky_map, linear, sky_map_place(way), sky_map_level(sky_map, 0.4)).rgb, 1.0);
+        light.a = 1.0;
+        if face.part == PART_SKY || face.whole != 0u {
+            light = vec4<f32>(textureSampleLevel(sky_map, linear, sky_map_place(way), sky_map_level(sky_map, 0.4)).rgb, 1.0);
+        }
     } else {
         let h = hit_at(visible, ndc);
         let mirrored = select(1.0, -1.0, (instances[h.instance].flags & INSTANCE_MIRRORED) != 0u);
@@ -53,15 +62,17 @@ fn cs_face(
             light = vec4<f32>(textureLoad(hdr, id.xy, 0).rgb, 0.0);
         }
     }
-    let pixel = face.number * SIDE * SIDE + id.y * SIDE + id.x;
-    faces[pixel] = distance;
-    var pane = NOWHERE;
-    if textureDimensions(panes).x == SIDE {
-        let z = textureLoad(panes, id.xy, 0);
-        let there = view.inv_view_proj * vec4<f32>(ndc, z, 1.0);
-        if z > 0.0 { pane = length(there.xyz / there.w); }
+    if face.part == 0u {
+        let pixel = face.number * SIDE * SIDE + id.y * SIDE + id.x;
+        faces[pixel] = distance;
+        var pane = NOWHERE;
+        if textureDimensions(panes).x == SIDE {
+            let z = textureLoad(panes, id.xy, 0);
+            let there = view.inv_view_proj * vec4<f32>(ndc, z, 1.0);
+            if z > 0.0 { pane = length(there.xyz / there.w); }
+        }
+        faces[PANES + pixel] = pane;
     }
-    faces[PANES + pixel] = pane;
     lights[local] = light * solid;
     ways[local] = vec4<f32>(way, back) * solid;
     workgroupBarrier();
@@ -77,7 +88,13 @@ fn cs_face(
     // The mean light of a block.
     sum /= max(length(along.xyz), 1.0e-9);
     let block = group.xy * 2u + vec2<u32>(local & 1u, local >> 1u);
-    let to = BLOCKS + (face.number * 256u + block.y * 16u + block.x) * 8u;
+    let number = face.number * 256u + block.y * 16u + block.x;
+    if face.part != 0u {
+        let more = MORE + (face.part - 1u) * 4608u + number * 3u;
+        for (var i = 0u; i < 3u; i++) { faces[more + i] = sum[i]; }
+        return;
+    }
+    let to = BLOCKS + number * 8u;
     for (var i = 0u; i < 4u; i++) {
         faces[to + i] = sum[i];
         faces[to + 4u + i] = along[i];

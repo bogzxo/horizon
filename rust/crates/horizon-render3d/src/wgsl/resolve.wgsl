@@ -27,7 +27,7 @@ fn has_map(handle: u32) -> bool {
     let layer = handle & 2047u;
     if (handle & 0x8000u) == 0u || layer >= MAP_LAYERS { return false; }
     let bit = ((handle >> 11u) & 15u) * MAP_LAYERS + layer;
-    return ((maps_ready[bit >> 7u][(bit >> 5u) & 3u] >> (bit & 31u)) & 1u) != 0u;
+    return ((lane(maps_ready[bit >> 7u], bit >> 5u) >> (bit & 31u)) & 1u) != 0u;
 }
 /// A sharper texture that takes the place of another one begins with the level that was seen before, so that nothing jumps.
 /// This is by how much the steps of a pixel have to be longer for that. Where a coarser level is seen anyway it is 1.
@@ -35,7 +35,7 @@ fn eased(handle: u32, right: vec2<f32>, down: vec2<f32>) -> f32 {
     if maps_ready[120].x == 0u { return 1.0; }
     let array = (handle >> 11u) & 15u;
     let place = array * MAP_LAYERS + (handle & 2047u);
-    let word = maps_ready[24u + (place >> 5u)][(place >> 3u) & 3u];
+    let word = lane(maps_ready[24u + (place >> 5u)], place >> 3u);
     let levels = f32((word >> ((place & 7u) * 4u)) & 15u) / 5.0;
     if levels == 0.0 { return 1.0; }
     // The sampler takes up to eight places along the longer side, so the shorter one picks the level.
@@ -43,26 +43,38 @@ fn eased(handle: u32, right: vec2<f32>, down: vec2<f32>) -> f32 {
     let texels = max(min(length(right), length(down)), long / 8.0) * f32(512u << (array & 3u));
     return max(exp2(levels) / max(texels, 1e-6), 1.0);
 }
-/// `neutral` stands for a map that a material lacks or that hasn't arrived. With bindless textures only this
-/// function would differ.
-fn sample_map(handle: u32, uv: vec2<f32>, right: vec2<f32>, down: vec2<f32>, neutral: vec4<f32>) -> vec4<f32> {
-    if !has_map(handle) { return neutral; }
+// What the numbers of a map are, as `MapKind` in Rust has it.
+const COLOR_MAP = 0u; const DATA_MAP = 1u; const NORMAL_MAP = 2u;
+/// `neutral` stands for a map that a material lacks, that hasn't arrived or that is of another kind. Each reader knows its kind,
+/// so the compiled shader has four places to read from for it and not twelve. With bindless textures only this function would
+/// differ.
+fn sample_map(kind: u32, handle: u32, uv: vec2<f32>, right: vec2<f32>, down: vec2<f32>, neutral: vec4<f32>) -> vec4<f32> {
+    if ((handle >> 13u) & 3u) != kind || !has_map(handle) { return neutral; }
     let layer = handle & 2047u;
     let wider = eased(handle, right, down);
     let dx = right * wider;
     let dy = down * wider;
-    switch (handle >> 11u) & 15u {
-        case 0u: { return textureSampleGrad(color_maps_512, map_sampler, uv, layer, dx, dy); }
-        case 1u: { return textureSampleGrad(color_maps_1024, map_sampler, uv, layer, dx, dy); }
-        case 2u: { return textureSampleGrad(color_maps_2048, map_sampler, uv, layer, dx, dy); }
-        case 3u: { return textureSampleGrad(color_maps_4096, map_sampler, uv, layer, dx, dy); }
-        case 4u: { return textureSampleGrad(linear_maps_512, map_sampler, uv, layer, dx, dy); }
-        case 5u: { return textureSampleGrad(linear_maps_1024, map_sampler, uv, layer, dx, dy); }
-        case 6u: { return textureSampleGrad(linear_maps_2048, map_sampler, uv, layer, dx, dy); }
-        case 7u: { return textureSampleGrad(linear_maps_4096, map_sampler, uv, layer, dx, dy); }
-        case 8u: { return textureSampleGrad(normal_maps_512, map_sampler, uv, layer, dx, dy); }
-        case 9u: { return textureSampleGrad(normal_maps_1024, map_sampler, uv, layer, dx, dy); }
-        case 10u: { return textureSampleGrad(normal_maps_2048, map_sampler, uv, layer, dx, dy); }
+    let size = (handle >> 11u) & 3u;
+    if kind == COLOR_MAP {
+        switch size {
+            case 0u: { return textureSampleGrad(color_maps_512, map_sampler, uv, layer, dx, dy); }
+            case 1u: { return textureSampleGrad(color_maps_1024, map_sampler, uv, layer, dx, dy); }
+            case 2u: { return textureSampleGrad(color_maps_2048, map_sampler, uv, layer, dx, dy); }
+            default: { return textureSampleGrad(color_maps_4096, map_sampler, uv, layer, dx, dy); }
+        }
+    }
+    if kind == DATA_MAP {
+        switch size {
+            case 0u: { return textureSampleGrad(linear_maps_512, map_sampler, uv, layer, dx, dy); }
+            case 1u: { return textureSampleGrad(linear_maps_1024, map_sampler, uv, layer, dx, dy); }
+            case 2u: { return textureSampleGrad(linear_maps_2048, map_sampler, uv, layer, dx, dy); }
+            default: { return textureSampleGrad(linear_maps_4096, map_sampler, uv, layer, dx, dy); }
+        }
+    }
+    switch size {
+        case 0u: { return textureSampleGrad(normal_maps_512, map_sampler, uv, layer, dx, dy); }
+        case 1u: { return textureSampleGrad(normal_maps_1024, map_sampler, uv, layer, dx, dy); }
+        case 2u: { return textureSampleGrad(normal_maps_2048, map_sampler, uv, layer, dx, dy); }
         default: { return textureSampleGrad(normal_maps_4096, map_sampler, uv, layer, dx, dy); }
     }
 }
@@ -109,14 +121,12 @@ fn hit_corners(h: Hit, before: bool) -> mat3x3<f32> {
     return mat3x3<f32>(bent_by(h.cluster, h.data, h.vertices.x, h.instance, gust, before),
         bent_by(h.cluster, h.data, h.vertices.y, h.instance, gust, before), bent_by(h.cluster, h.data, h.vertices.z, h.instance, gust, before));
 }
-/// Where the triangle is, and nothing about the leaf that a brick shows there.
-fn place_at(visible: vec2<u32>, ndc: vec2<f32>) -> Hit {
+/// Where a triangle of a cluster is, and nothing about the leaf that a brick shows there.
+fn place_from(item: GpuVisibleCluster, data: u32, t: Triangle, ndc: vec2<f32>) -> Hit {
     var h: Hit;
-    let item = visible_clusters[visible.x - 1u];
     h.instance = item.instance;
     h.cluster = item.cluster;
-    h.data = cluster_data(item.cluster);
-    let t = triangle(item.cluster, h.data, visible.y);
+    h.data = data;
     h.vertices = t.vertices;
     h.material_slot = t.material_slot;
     h.local = hit_corners(h, false);
@@ -127,13 +137,24 @@ fn place_at(visible: vec2<u32>, ndc: vec2<f32>) -> Hit {
         view.view_proj * vec4<f32>(h.world[2], 1.0), ndc, view.viewport.zw);
     return h;
 }
-fn hit_at(visible: vec2<u32>, ndc: vec2<f32>) -> Hit {
-    var h = place_at(visible, ndc);
+/// The same with the leaf.
+fn hit_of(item: GpuVisibleCluster, data: u32, t: Triangle, ndc: vec2<f32>) -> Hit {
+    var h = place_from(item, data, t, ndc);
     if has_bricks(h.cluster) {
         h.look = look_at(h);
         h.material_slot = slot_in(brick_look(h.cluster, h.data, h.look), h.look, h.material_slot);
     }
     return h;
+}
+fn place_at(visible: vec2<u32>, ndc: vec2<f32>) -> Hit {
+    let item = visible_clusters[visible.x - 1u];
+    let data = cluster_data(item.cluster);
+    return place_from(item, data, triangle(item.cluster, data, visible.y), ndc);
+}
+fn hit_at(visible: vec2<u32>, ndc: vec2<f32>) -> Hit {
+    let item = visible_clusters[visible.x - 1u];
+    let data = cluster_data(item.cluster);
+    return hit_of(item, data, triangle(item.cluster, data, visible.y), ndc);
 }
 /// Each vertex of a brick has the normal, the UV, the colour and the material of a leaf, and each cell shows one of them.
 fn look_at(h: Hit) -> u32 {

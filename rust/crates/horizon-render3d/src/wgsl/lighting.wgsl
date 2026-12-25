@@ -360,8 +360,6 @@ fn ambient(p: Point, place: vec2<f32>, whole: vec4<f32>) -> vec3<f32> {
     var mirrored = environment.ambient;
     var coat_mirrored = environment.ambient;
     if inputs.gi != GI_OFF {
-        arriving = sky_irradiance(sky_light, bent);
-        behind = sky_irradiance(sky_light, -bent);
         var sky_share = 1.0;
         // Without probes nothing knows the light that streets and walls send back, and the ambient stands for it.
         var unknown = environment.ambient;
@@ -374,6 +372,9 @@ fn ambient(p: Point, place: vec2<f32>, whole: vec4<f32>) -> vec3<f32> {
             // For a leaf it's what both of its sides get together.
             behind = found.rgb;
             sky_share = found.a;
+        } else {
+            arriving = sky_irradiance(sky_light, bent);
+            if any(p.through > vec3<f32>(0.0)) { behind = sky_irradiance(sky_light, -bent); }
         }
         let way = reflect(-p.to_eye, n);
         // A rough lobe leans towards the normal.

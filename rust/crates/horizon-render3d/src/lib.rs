@@ -18,6 +18,7 @@ mod at_once;
 pub mod api;
 mod budget;
 pub mod capture;
+mod closing;
 mod commands;
 pub mod cull;
 pub mod debug;

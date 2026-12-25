@@ -385,6 +385,10 @@ pub struct ViewResources {
     pub begins: bool,
     /// This is a face of a cube, which shows the backs of surfaces too.
     pub capture: bool,
+    /// What a face of a light probe is lit by, in place of the surroundings of the world, and which part of the light it is lit for
+    /// now. See gi/shares.rs.
+    pub environment: Option<GpuEnvironment>,
+    pub part: Option<usize>,
     /// Where the faces of a cube get their data from, see [`FrameContext::write`](crate::frame::FrameContext::write).
     pub belt: Option<wgpu::util::StagingBelt>,
     /// While the steps are timed, what they consist of.
@@ -443,6 +447,8 @@ impl ViewResources {
             fresh: no_fresh(gpu),
             begins: false,
             capture: false,
+            environment: None,
+            part: None,
             belt: None,
             parts: None,
         }

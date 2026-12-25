@@ -7,28 +7,32 @@
 //   vs_grass, fs_grass  the blades, straight into the G-buffer and the depth
 //
 // With the distance blades go one by one, always the ones with the highest numbers, and those that stay grow wider.
-// So the ground stays covered alike, and nothing jumps. Towards its reach grass turns into the ground that it stands on.
+// So the ground stays covered alike, and nothing jumps. Towards its reach grass turns into the ground that it stands on, and
+// ground that doesn't give it a colour has the colour of the grass from there on, up to a few times that far.
+// Some of the blades are broad leaves close to the ground, or one would look through a meadow down to its floor.
 // Put it after common.wgsl, types.wgsl, geometry.wgsl, gusts.wgsl, wind.wgsl, resolve.wgsl, whose motion and maps it uses, and drift.wgsl.
 struct Field {
     origin: vec2<f32>,                // of sample 0, in world space
     spacing: f32,                     // metres between two samples
     low: f32, range: f32,             // height = low + sample * range
     blade_height: f32, blade_width: f32,
-    blades: f32,                      // on a square metre with full density
+    blades: f32,                      // on a square metre with full density and an amount of 1
     size: vec2<u32>,                  // samples each way
     reach: f32,                       // metres from the camera to the last blade
     full: f32,                        // metres up to which every blade is there
     root: vec3<f32>,                  // colours
     slant: f32,                       // metres that sunlight goes through for each metre down
-    tip: vec4<f32>,
+    tip: vec4<f32>,                   // and in w the `amount` near by, which is more than that further away
     own: vec2<f32>,                   // how much of these colours there is at the root and at the tip. The rest is the ground's
     earths: u32,                      // materials that it stands on, 0 if nobody knows
-    pad: u32,
+    amount: f32,                      // what the settings want of the blades, which may be more than 1
     start: vec2<i32>,                 // the first square metre that is looked at, and how many each way
     squares: vec2<u32>,
     rooms: vec4<u32>,                 // where the bundles of each detail begin in the list, and where the last ones end
     soft: vec4<f32>,                  // metres in which it ends at its low and high x and its low and high z
     sun: vec4<f32>,                   // the way to the sun, and how much of their shade the blades throw on what stands beside them
+    made: vec4<f32>,                  // how many of eight blades are leaves, what `cover` gets for the amount, the reach of the tint, and 1 if blades are kept
+    eye: vec4<f32>,                   // from where distances count to the camera, 0 unless there is no perspective, and how much of a meadow stays behind the last blade
 }
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> field: Field;
@@ -46,12 +50,25 @@ struct Field {
 struct Standing { material: u32, tint: u32, gives: u32 }
 @group(0) @binding(8) var<storage, read> earths: array<Standing>;
 @group(0) @binding(9) var<storage, read_write> earth_colors_out: array<vec4<f32>>;
+/// Which detail `cs_grass_blades` is about, and from which ring of groups on and before which one `cs_grass` looks.
+@group(0) @binding(11) var<uniform> part: vec4<u32>;
+// For `cs_grass_blades`, which works out each blade once, and for the vertices that read what it found.
+/// Blades one after the other, those of all fields in one list.
+@group(0) @binding(12) var<storage, read> kept_blades: array<Packed>;
+@group(0) @binding(13) var<storage, read_write> kept_out: array<Packed>;
+/// Arguments of three draws of kept blades, and of three of bundles for which there was no room.
+@group(0) @binding(14) var<storage, read_write> kept_draws: array<atomic<u32>, 30>;
+/// In the room of each detail: from its start on where the blades of a bundle are and how many, and from its end backwards the
+/// bundles for which there was no room.
+@group(0) @binding(15) var<storage, read_write> lists_out: array<vec2<u32>>;
+/// How many blades are kept.
+@group(0) @binding(16) var<storage, read_write> taken: atomic<u32>;
 
 /// 0 for near blades with four bends, 1 for two bends and 2 for a single triangle.
 override DETAIL: u32 = 0u;
 const BUNDLE = 32u;
 /// What of the ground under grass is drawn: 0 mixes its colour in, and 1 says what it is made of, which is either the one
-/// or the other.
+/// or the other. 2 does both, see ground_once.wgsl.
 override PART: u32 = 0u;
 /// Metres from which on blades have fewer bends.
 const BENDS = vec2<f32>(4.0, 20.0);
@@ -150,13 +167,20 @@ fn cs_grass_earths(@builtin(global_invocation_id) id: vec3<u32>) {
     var sum = vec3<f32>(0.0);
     for (var i = 0u; i < 16u; i++) {
         let uv = (vec2<f32>(f32(i & 3u), f32(i >> 2u)) + 0.5) * 0.25;
-        sum += sample_map(map, uv, vec2<f32>(0.25, 0.0), vec2<f32>(0.0, 0.25), vec4<f32>(1.0)).rgb;
+        sum += sample_map(COLOR_MAP, map, uv, vec2<f32>(0.25, 0.0), vec2<f32>(0.0, 0.25), vec4<f32>(1.0)).rgb;
     }
     let tint = select(unpack4x8unorm(earth.tint).rgb, vec3<f32>(1.0), earth.tint == 0u);
     let waits = (map & 0x8000u) != 0u && !has_map(map);
     earth_colors_out[id.x] = vec4<f32>(sum / 16.0 * material.base_color.rgb * tint, select(clamp(material.reserved.z, 0.0, 0.9 * EARTH_STEP) + f32(earth.gives) * EARTH_STEP, -1.0, waits));
 }
 
+/// Metres that something counts as away which is here for the camera. Without perspective its place says nothing about that.
+fn away_from(here: vec3<f32>) -> f32 { return length(here + field.eye.xyz); }
+/// How large a pixel is there.
+fn pixel_at(distance: f32) -> f32 {
+    let whole = view.viewport.y * length(vec3<f32>(view.view_proj[0].y, view.view_proj[1].y, view.view_proj[2].y));
+    return 2.0 * select(distance, 1.0, (view.flags & VIEW_ORTHO) != 0u) / whole;
+}
 /// How much of what makes it grass is gone at a distance: its shade, its own colour and the way it bends the light.
 fn settled(distance: f32) -> f32 { return smoothstep(0.4, 0.9, distance / field.reach); }
 /// From a few metres on a blade is smaller than what the eye tells apart, and a meadow becomes a surface: each blade has more of
@@ -164,19 +188,32 @@ fn settled(distance: f32) -> f32 { return smoothstep(0.4, 0.9, distance / field.
 fn softened(distance: f32) -> f32 { return max(0.6 * smoothstep(3.0, 30.0, distance), settled(distance)); }
 /// The colours at the root and at the tip of grass on such ground, and that of the ground where it gives one. `even` is what
 /// the ground's has to be multiplied by, so that a meadow of many blades is as light as the ground.
+///
+/// `follows` is how much a meadow becomes the ground from afar. One whose colour somebody has chosen stays as it is on any ground.
+fn follows(earth: Earth) -> f32 { return earth.gives * clamp((1.0 - field.own.y) / 0.7, 0.0, 1.0); }
 struct Colors { low: vec3<f32>, high: vec3<f32>, bare: vec3<f32> }
 fn colors_on(earth: Earth, even: vec3<f32>) -> Colors {
     let own = mix(vec2<f32>(1.0), field.own, earth.gives);
     let low = mix(earth.color * even, field.root, own.x);
     let high = mix(earth.color * even, field.tip.rgb, own.y);
-    return Colors(low, high, mix(mix(low, high, 0.6), earth.color, earth.gives));
+    return Colors(low, high, mix(mix(low, high, 0.6), earth.color, follows(earth)));
 }
-/// The share of the blades that is there at a distance. It ends at 0, so the last blades go before the grass does.
+/// How many blades there are at a distance, as a share of `field.blades`. It ends at 0, so the last blades go before the grass does.
+/// More than all of them are only near by, because further away they hide each other anyway.
+const FALL = 1.25;
+fn amount_at(distance: f32) -> f32 {
+    return mix(field.tip.w, min(field.amount, 1.0), smoothstep(field.full, select(2.0, 4.0, field.amount > 1.0) * field.full, distance));
+}
 fn kept(distance: f32) -> f32 {
-    return min(field.full / max(distance, 0.01), 1.0) * (1.0 - smoothstep(0.8, 1.0, distance / field.reach));
+    return amount_at(distance) * pow(min(field.full / max(distance, 0.01), 1.0), FALL) * (1.0 - smoothstep(0.8, 1.0, distance / field.reach));
 }
 /// Square metres of blade over a square metre of ground. Those that stay grow wider, so it is the same at every distance.
-fn cover(here: Ground) -> f32 { return here.density * here.tall * field.blades * field.blade_width * field.blade_height * 0.75; }
+fn cover(here: Ground, distance: f32) -> f32 {
+    // With more blades near by there is as much more of it there as `made` has for an amount.
+    var more = 1.0;
+    if field.tip.w > field.amount { more = pow(amount_at(distance) / field.amount, 0.25); }
+    return here.density * here.tall * field.blades * field.made.y * more * field.blade_width * field.blade_height * 0.75;
+}
 /// What a square metre of blade takes of what goes straight through it: of the sun, of the sky, and of what the eye sees.
 const TAKEN = vec3<f32>(0.5, 1.2, 0.5);
 /// How the light falls off in grass: `x + y * exp(-..)` for the sun, and the same with `z` and `w` for the sky.
@@ -207,6 +244,48 @@ fn light_under(blade: f32, shade: vec4<f32>) -> vec3<f32> {
 }
 /// The last parameter of a leaf, see shade.wgsl: its class, and how much of what it mirrors is lost in the shade.
 fn leaf_with(sun: f32) -> f32 { return f32(FOLIAGE | (u32((1.0 - sun) * 15.0 + 0.5) << 4u)) / 255.0; }
+/// What a meadow mirrors of the sky and the sun where its shade is no more to be seen. Upright blades hide the most of that from each
+/// other, and level ground does not. So without this a slope became pale where the last blades are.
+const MIRRORS = 0.12;
+fn mirrors_at(settled: f32) -> f32 { return mix(1.0, MIRRORS, settled * field.eye.w); }
+/// What grows close to the ground between the blades. Each kind has patches of its own, and they run into each other.
+const CLOVER = 0u; const PLANTAIN = 1u; const LYING = 2u;
+struct Leaf {
+    kind: u32,
+    long: f32, wide: f32,             // metres
+    high: f32,                        // of its highest place
+    tilt: f32,
+}
+fn leaf_of(root: vec2<f32>, a: vec3<f32>, b: vec3<f32>, tall: f32) -> Leaf {
+    let where_ = noise(root * 0.8, 88u) + 0.35 * (b.z - 0.5);
+    let size = 0.75 + 0.5 * b.x;
+    var leaf = Leaf(CLOVER, 0.055 * size, 0.055 * size, 0.02 + 0.05 * b.y, 0.6 * (b.z - 0.5));
+    if where_ > 0.45 { leaf = Leaf(PLANTAIN, 0.13 * size, 0.04 * size, 0.02 + 0.035 * b.y, 0.0); }
+    if where_ > 0.66 { leaf = Leaf(LYING, 0.2 * size, 0.011 * size, 0.008 + 0.03 * b.y, 0.0); }
+    // On a lawn they are as small as its blades.
+    let small = min(tall / 0.25, 1.0);
+    leaf.long *= small; leaf.wide *= mix(small, 1.0, 0.3); leaf.high *= small;
+    return leaf;
+}
+/// Where the middle of a leaf goes, along its way and up. A leaf of clover hangs on a stalk that nobody sees, one of a
+/// plantain comes out of the ground and bends down again, and an old blade lies there.
+fn leaf_curve(leaf: Leaf, t: f32) -> vec2<f32> {
+    if leaf.kind == CLOVER { return vec2<f32>(leaf.long * (t - 0.5), leaf.high + leaf.tilt * leaf.long * (t - 0.5) - 0.5 * leaf.long * (t - 0.5) * (t - 0.5)); }
+    if leaf.kind == PLANTAIN { return vec2<f32>(leaf.long * t, leaf.high * t * (3.2 - 2.6 * t)); }
+    return vec2<f32>(leaf.long * (t - 0.5), leaf.high * (0.3 + 2.0 * t * (1.0 - t)));
+}
+/// How wide a leaf is along its way. That of clover has a lobe on each side and one ahead.
+fn leaf_width(kind: u32, t: f32) -> f32 {
+    if kind == CLOVER {
+        if DETAIL == 0u { return select(select(select(select(0.18, 1.0, t > 0.1), 0.5, t > 0.3), 0.66, t > 0.5), 0.5, t > 0.7); }
+        return select(0.6, 0.95, t > 0.1 && t < 0.5);
+    }
+    if kind == PLANTAIN {
+        if DETAIL == 2u { return 0.9; }
+        return 0.12 + 0.88 * sin(3.1415927 * pow(t, 0.8));
+    }
+    return 1.0 - 0.7 * t * t;
+}
 fn blades_of(share: f32) -> u32 { return u32(ceil(share * field.blades)); }
 
 /// The numbers from 0 to `many`, those next to `middle` first and then to both sides of it.
@@ -217,10 +296,13 @@ fn outwards(at: i32, middle: i32, many: i32) -> i32 {
     return select(many - 1 - at, at, m == both);
 }
 
+/// The card finishes the groups of a dispatch in any order it likes, and that is the order of the list. So there is a dispatch for
+/// each of a few rings around the camera, the nearest one first. Blades that are drawn later are hidden by those before them.
 @compute @workgroup_size(8, 8)
 fn cs_grass(@builtin(global_invocation_id) id: vec3<u32>) {
-    if any(id.xy >= field.squares) { return; }
-    let eye = vec2<i32>(floor(view.camera_pos.xz)) - field.start;
+    let ring = max(id.x, id.y) / 8u;
+    if ring < part.y || ring >= part.z || any(id.xy >= field.squares) { return; }
+    let eye = vec2<i32>(floor(view.camera_pos.xz - field.eye.xz)) - field.start;
     let many = vec2<i32>(field.squares);
     let square = field.start + vec2<i32>(outwards(i32(id.x), eye.x, many.x), outwards(i32(id.y), eye.y, many.y));
     let corner = vec2<f32>(square);
@@ -246,11 +328,11 @@ fn cs_grass(@builtin(global_invocation_id) id: vec3<u32>) {
         let plane = view.planes[i];
         if dot(plane.xyz, middle) + plane.w < -dot(abs(plane.xyz), extent) { return; }
     }
-    let nearest = length(max(abs(middle) - extent, vec3<f32>(0.0)));
+    let nearest = length(max(abs(middle + field.eye.xyz) - extent, vec3<f32>(0.0)));
     if nearest >= field.reach { return; }
     // Its roots are all in the square and on the ground, however far the blades lean out of it.
     let below = vec3<f32>(middle.x, 0.5 * (low + high) - view.camera_pos.y, middle.z);
-    let root = length(max(abs(below) - vec3<f32>(0.5, 0.5 * (high - low), 0.5), vec3<f32>(0.0)));
+    let root = length(max(abs(below + field.eye.xyz) - vec3<f32>(0.5, 0.5 * (high - low), 0.5), vec3<f32>(0.0)));
     let count = (blades_of(kept(root)) + BUNDLE - 1u) / BUNDLE;
     if count == 0u { return; }
     let detail = select(select(2u, 1u, nearest < BENDS.y), 0u, nearest < BENDS.x);
@@ -281,85 +363,256 @@ fn tip_in_wind(root: vec2<f32>, phase: u32, height: f32, before: bool) -> vec3<f
     return off - vec3<f32>(0.0, 0.5 * dot(off, off) / max(height, 1.0e-4), 0.0);
 }
 
-@vertex
-fn vs_grass(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> Blade {
-    let nothing = Blade(vec4<f32>(2.0, 2.0, 0.0, 1.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), 0.0, 0.0, 0.0, vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec4<f32>(0.0));
-    let bends = select(select(0u, 2u, DETAIL == 1u), 4u, DETAIL == 0u);
-    let corners = bends * 2u + 3u;
-    let bundle = bundles[field.rooms[DETAIL] + instance];
-    let square = vec2<i32>(bitcast<i32>(bundle.x << 16u) >> 16u, bitcast<i32>(bundle.x) >> 16u);
-    let number = bundle.y * BUNDLE + vertex / corners;
+/// What is the same for all corners of a blade. `BLADE` stands beside the kinds of `Leaf`, and nothing grows where it is `GONE`.
+const BLADE = 3u; const GONE = 4u;
+struct Grown {
+    kind: u32,
+    foot: vec3<f32>,                  // camera-relative
+    normal: vec3<f32>,                // of the ground
+    turn: f32,                        // of its way, in whole turns
+    long: f32, high: f32, wide: f32,  // metres. Of a blade how far its tip leans, how tall it is and half its width at the root
+    tilt: f32,
+    tall: f32,                        // how tall the grass is here
+    cover: f32,
+    blown: vec3<f32>,                 // how far the wind has carried off its tip, now and in the last frame
+    blown_before: vec3<f32>,
+    low: vec3<f32>, light: vec3<f32>, // its colours at the root and at the tip
+    shade: vec4<f32>,
+}
+fn gone() -> Grown {
+    let o = vec3<f32>(0.0);
+    return Grown(GONE, o, o, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, o, o, o, o, vec4<f32>(0.0));
+}
+fn square_of(bundle: vec2<u32>) -> vec2<i32> { return vec2<i32>(bitcast<i32>(bundle.x << 16u) >> 16u, bitcast<i32>(bundle.x) >> 16u); }
+
+/// One of the blades of a bundle.
+fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
+    let square = square_of(bundle);
+    let number = bundle.y * BUNDLE + of_bundle;
     let seed = vec2<u32>(square);
-    let a = chances(vec3<u32>(seed, number * 2u));
+    var a = chances(vec3<u32>(seed, number * 2u));
     let b = chances(vec3<u32>(seed, number * 2u + 1u));
+    // Of each eight blades some are leaves, so a field has as large a share of them at every distance.
+    let is_leaf = f32(number & 7u) < field.made.x;
+    if is_leaf {
+        // Those of the same eight are near each other, and those of a plantain come out of one root.
+        let plant = chances(vec3<u32>(seed, (number >> 3u) + 0x10000u));
+        let rosette = noise((vec2<f32>(square) + plant.xy) * 0.8, 88u) > 0.45;
+        a = vec3<f32>(select(a.xy, plant.xy, rosette), select(a.z, plant.z, rosette));
+    }
     let root = vec2<f32>(square) + a.xy;
     // The blade is at least as far away as its root is on a map, so one that would be gone there needs no ground.
     let turn_of = (f32(number) + 0.5) / field.blades;
-    if turn_of >= kept(length(root - view.camera_pos.xz)) { return nothing; }
+    if turn_of >= kept(length(root - view.camera_pos.xz + field.eye.xz)) { return gone(); }
     let ground_here = ground(root);
     let foot = vec3<f32>(root.x, ground_here.height, root.y) - view.camera_pos;
-    let distance = length(foot);
+    let distance = away_from(foot);
     // The blade shrinks into the ground as its turn comes.
     let share = kept(distance);
     let alive = clamp((share - turn_of) / (0.15 * share + 1.0e-6), 0.0, 1.0);
-    if alive <= 0.0 || a.z >= ground_here.density || ground_here.tall < 0.02 { return nothing; }
+    if alive <= 0.0 || a.z >= ground_here.density || ground_here.tall < 0.02 { return gone(); }
 
+    var it = gone();
+    it.foot = foot;
+    it.normal = ground_here.normal;
+    it.tall = field.blade_height * ground_here.tall;
+    it.cover = cover(ground_here, distance);
+    let far = settled(distance);
+    let steep = abs(dot(normalize(foot), ground_here.normal));
+    let earth = earth_at(foot + view.camera_pos, pixel_at(distance) / max(steep, 0.05));
+    let colors = colors_on(earth, EVEN);
+    it.shade = shade_in(it.cover, steep, softened(distance));
+    if is_leaf {
+        let leaf = leaf_of(root, a, b, it.tall);
+        it.kind = leaf.kind;
+        it.long = leaf.long * alive;
+        it.high = leaf.high * alive;
+        it.wide = leaf.wide * alive * pow(clamp(share, 0.02, 1.0), -0.5);
+        it.tilt = leaf.tilt;
+        // The leaves of one root go to all sides.
+        it.turn = select(b.y, a.x * 7.0 + f32(number & 7u) / max(field.made.x, 1.0) + 0.12 * b.y, leaf.kind == PLANTAIN);
+        // Little wind comes down here.
+        let phase = u32(b.x * 64.0);
+        it.blown = tip_in_wind(root, phase, 0.5 * leaf.high, false);
+        it.blown_before = tip_in_wind(root, phase, 0.5 * leaf.high, true);
+        var tone = vec3<f32>(0.72, 1.0, 0.85);
+        if leaf.kind == PLANTAIN { tone = vec3<f32>(0.95, 1.12, 0.7); }
+        if leaf.kind == LYING { tone = mix(vec3<f32>(1.0), DRY * vec3<f32>(1.35, 1.1, 1.1), 0.3 + 0.7 * b.z); }
+        let base = mix(colors.low, colors.high, 0.75) * tone * (0.75 + 0.45 * b.x);
+        it.low = mix(base * 0.8, colors.bare, far);
+        it.light = mix(base * 1.1, colors.bare, far);
+        return it;
+    }
+    it.kind = BLADE;
     // Clumps of a third of a metre have a height and a way to lean of their own, or a meadow looks mown.
     let clump = chances(vec3<u32>(vec2<u32>(vec2<i32>(floor(root * 3.0))), 77u));
-    let height = field.blade_height * (0.55 + 0.5 * b.x + 0.45 * clump.x) * alive * mix(0.5, 1.0, ground_here.density) * ground_here.tall;
-    let turn = (b.y + clump.y * 0.6) * 6.2831853;
-    let facing = vec3<f32>(cos(turn), 0.0, sin(turn));
-    let side = vec3<f32>(-facing.z, 0.0, facing.x);
-    let lean = height * (0.2 + 0.6 * b.z * clump.z);
-    // A quadratic curve from the root over a knee to the tip.
-    let knee = vec3<f32>(0.0, height * 0.75, 0.0) + facing * lean * 0.15;
+    it.high = field.blade_height * (0.55 + 0.5 * b.x + 0.45 * clump.x) * alive * mix(0.5, 1.0, ground_here.density) * ground_here.tall;
+    it.turn = b.y + clump.y * 0.6;
+    it.long = it.high * (0.2 + 0.6 * b.z * clump.z);
+    // Those that stay cover for the ones that have gone, and none is thinner than about a pixel.
+    it.wide = max(field.blade_width * pow(clamp(share, 0.02, 1.0), -0.75), pixel_at(distance) * 0.9) * 0.5;
     // A gust goes over the meadow. Each clump sways by itself in it, and its blades a little apart.
     let phase = u32(clump.z * 64.0) + u32(b.x * 10.0);
-    // The root stays where it is, and what is `t * t` below is 0 there.
-    let step = vertex % corners;
-    var blown = vec3<f32>(0.0); var blown_before = vec3<f32>(0.0);
-    if step > 1u {
-        blown = tip_in_wind(root, phase, height, false);
-        blown_before = tip_in_wind(root, phase, height, true);
-    }
-    let tip = vec3<f32>(0.0, height - lean * 0.25, 0.0) + facing * lean + blown;
+    it.blown = tip_in_wind(root, phase, it.high, false);
+    it.blown_before = tip_in_wind(root, phase, it.high, true);
+    // Some clumps, some patches of a few metres and here and there a blade are yellower.
+    let patches = 0.5 + 0.5 * sin(root.x * 0.9 + 2.0 * sin(root.y * 0.6));
+    let dry = min(0.45 * clump.y + 0.35 * patches + select(0.0, 0.6, b.z > 0.94), 1.0);
+    let look = mix(vec3<f32>(1.0), DRY, dry) * (0.75 + 0.35 * clump.x + 0.2 * (b.x - 0.5));
+    it.low = mix(colors.low * look, colors.bare, far);
+    it.light = mix(colors.high * look, colors.bare, far);
+    return it;
+}
 
+/// A `Grown` in 64 bytes. Its lengths have 11 bits, so of a blade half a metre tall a corner is a tenth of a millimetre off.
+struct Packed { words: array<vec4<u32>, 4> }
+fn packed(it: Grown) -> Packed {
+    let turn = u32(fract(it.turn) * 65536.0) & 0xffffu;
+    // No grass grows where the ground is steeper than 60 degrees, so its normal goes up.
+    return Packed(array<vec4<u32>, 4>(
+        vec4<u32>(bitcast<vec3<u32>>(it.foot), it.kind | (turn << 16u)),
+        vec4<u32>(pack2x16snorm(it.normal.xz), pack2x16float(vec2<f32>(it.long, it.high)), pack2x16float(vec2<f32>(it.wide, it.tilt)), pack2x16float(vec2<f32>(it.tall, it.cover))),
+        vec4<u32>(pack2x16float(it.blown.xy), pack2x16float(vec2<f32>(it.blown.z, it.blown_before.x)), pack2x16float(it.blown_before.yz), pack2x16float(it.low.rg)),
+        vec4<u32>(pack2x16float(vec2<f32>(it.low.b, it.light.r)), pack2x16float(it.light.gb), pack2x16float(it.shade.xy), pack2x16float(it.shade.zw)),
+    ));
+}
+fn unpacked(it: Packed) -> Grown {
+    let a = it.words[0]; let b = it.words[1]; let c = it.words[2]; let d = it.words[3];
+    let flat_ = unpack2x16snorm(b.x);
+    let length_ = unpack2x16float(b.y); let width = unpack2x16float(b.z); let grass = unpack2x16float(b.w);
+    let blown = unpack2x16float(c.x); let both = unpack2x16float(c.y); let low = unpack2x16float(d.x);
+    return Grown(
+        a.w & 7u, bitcast<vec3<f32>>(a.xyz), vec3<f32>(flat_.x, sqrt(max(1.0 - dot(flat_, flat_), 0.0)), flat_.y), f32(a.w >> 16u) / 65536.0,
+        length_.x, length_.y, width.x, width.y, grass.x, grass.y,
+        vec3<f32>(blown, both.x), vec3<f32>(both.y, unpack2x16float(c.z)),
+        vec3<f32>(unpack2x16float(c.w), low.x), vec3<f32>(low.y, unpack2x16float(d.y)),
+        vec4<f32>(unpack2x16float(d.z), unpack2x16float(d.w)),
+    );
+}
+
+/// A bit for each blade that is kept.
+var<workgroup> living: atomic<u32>;
+var<workgroup> place_of: u32;
+/// Works out each blade of a bundle once, for all of its corners. What is gone or out of the picture isn't kept.
+@compute @workgroup_size(32)
+fn cs_grass_blades(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) index: u32) {
+    let room = field.rooms[part.x];
+    let bundle = bundles[room + group.x];
+    let it = blade_of(bundle, index);
+    var seen = it.kind != GONE;
+    if seen {
+        // How far it reaches from its foot. A leaf lies along ground of up to 60 degrees, and none is narrower than about a pixel.
+        let reach = 1.3 * it.high + 2.0 * it.long + max(it.wide, pixel_at(away_from(it.foot))) + length(it.blown);
+        for (var i = 0u; i < 5u; i++) { seen = seen && dot(view.planes[i].xyz, it.foot) + view.planes[i].w >= -reach; }
+    }
+    if seen { atomicOr(&living, 1u << index); }
+    workgroupBarrier();
+    let all = atomicLoad(&living);
+    if index == 0u {
+        let many = countOneBits(all);
+        var first = NONE;
+        if many > 0u {
+            let next = atomicAdd(&taken, many);
+            if next + many <= arrayLength(&kept_out) {
+                first = next;
+                lists_out[room + atomicAdd(&kept_draws[part.x * 5u + 1u], 1u)] = vec2<u32>(next, many);
+            } else {
+                lists_out[field.rooms[part.x + 1u] - 1u - atomicAdd(&kept_draws[part.x * 5u + 16u], 1u)] = bundle;
+            }
+        }
+        place_of = first;
+    }
+    let first = workgroupUniformLoad(&place_of);
+    // They keep their order, so that two at the same depth are drawn the same way round in each frame.
+    if seen && first != NONE { kept_out[first + countOneBits(all & ((1u << index) - 1u))] = packed(it); }
+}
+
+const NOWHERE = Blade(vec4<f32>(2.0, 2.0, 0.0, 1.0), vec3<f32>(0.0), vec3<f32>(0.0, 1.0, 0.0), 0.0, 0.0, 0.0, vec3<f32>(0.0), vec3<f32>(0.0), vec3<f32>(0.0), vec4<f32>(0.0));
+/// Of a blade: how many times it bends, and how many corners it has.
+fn bends_of() -> u32 { return select(select(0u, 2u, DETAIL == 1u), 4u, DETAIL == 0u); }
+
+/// A corner of a blade that is worked out for it alone.
+@vertex
+fn vs_grass(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> Blade {
+    let corners = bends_of() * 2u + 3u;
+    // Where blades are kept these are the bundles for which there was no room.
+    let is_left = field.made.w > 0.0;
+    let at = select(field.rooms[DETAIL] + instance, field.rooms[DETAIL + 1u] - 1u - instance, is_left);
+    var it = blade_of(bundles[at], vertex / corners);
+    if it.kind == GONE { return NOWHERE; }
+    // A bundle may find room in one frame and none in the next, and nobody may see that.
+    if is_left { it = unpacked(packed(it)); }
+    return corner_of(it, vertex % corners);
+}
+/// A corner of a blade that is kept.
+@vertex
+fn vs_grass_kept(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> Blade {
+    let corners = bends_of() * 2u + 3u;
+    let found = bundles[field.rooms[DETAIL] + instance];
+    let number = vertex / corners;
+    if number >= found.y { return NOWHERE; }
+    return corner_of(unpacked(kept_blades[found.x + number]), vertex % corners);
+}
+
+fn corner_of(it: Grown, step: u32) -> Blade {
     // Two corners a bend, and one at the tip. `corners` of mod.rs makes triangles of them.
+    let bends = bends_of();
     let last = bends * 2u + 2u;
     let level = step / 2u;
     var t = f32(level) / f32(bends + 1u);
     if step >= last { t = 1.0; }
     let edge = select(1.0, -1.0, (step & 1u) == 0u) * select(1.0, 0.0, step >= last);
+    let angle = it.turn * 6.2831853;
+    let facing = vec3<f32>(cos(angle), 0.0, sin(angle));
+    let side = vec3<f32>(-facing.z, 0.0, facing.x);
+    let distance = away_from(it.foot);
+    let eye = normalize(it.foot);
+    let far = settled(distance);
+    let soft = softened(distance);
+    if it.kind != BLADE { return corner_of_leaf(it, t, edge, facing, side, distance, eye, far, soft); }
+
+    // A quadratic curve from the root over a knee to the tip.
+    let knee = vec3<f32>(0.0, it.high * 0.75, 0.0) + facing * it.long * 0.15;
+    let tip = vec3<f32>(0.0, it.high - it.long * 0.25, 0.0) + facing * it.long + it.blown;
     let curve = knee * 2.0 * t * (1.0 - t) + tip * t * t;
     let along = normalize(knee * 2.0 * (1.0 - 2.0 * t) + tip * 2.0 * t);
-    // Those that stay cover for the ones that have gone, and none is thinner than about a pixel.
-    let pixel = 2.0 * distance / (view.viewport.y * length(vec3<f32>(view.view_proj[0].y, view.view_proj[1].y, view.view_proj[2].y)));
-    let wide = max(field.blade_width * pow(max(share, 0.02), -0.75), pixel * 0.9) * 0.5 * (1.0 - 0.6 * t * t);
+    let wide = it.wide * (1.0 - 0.6 * t * t);
     // Seen from the edge a blade turns its face a little, so that it never becomes a line.
-    let eye = normalize(foot);
     let thin = abs(dot(normalize(cross(side, vec3<f32>(0.0, 1.0, 0.0))), eye));
     let across = normalize(side + normalize(cross(vec3<f32>(0.0, 1.0, 0.0), eye) + 1.0e-5) * sign(dot(side, cross(vec3<f32>(0.0, 1.0, 0.0), eye)) + 1.0e-5) * 0.7 * (1.0 - thin));
     // A little of it is in the ground, or the end of one that leans would be seen.
-    let sunk = vec3<f32>(0.0, select(0.0, 0.06 * height, level == 0u), 0.0);
-    let position = foot + curve - sunk + across * (edge * wide);
+    let sunk = vec3<f32>(0.0, select(0.0, 0.06 * it.high, level == 0u), 0.0);
+    let position = it.foot + curve - sunk + across * (edge * wide);
     // The blade is curved across too, and its light is mostly that of the ground it stands on.
     let own = normalize(cross(across, along));
     let front = own * select(1.0, -1.0, dot(own, eye) > 0.0);
-    let far = settled(distance);
-    let soft = softened(distance);
-    let normal = normalize((front + across * (edge * 0.5)) * (1.0 - soft) + ground_here.normal);
+    let normal = normalize((front + across * (edge * 0.5)) * (1.0 - soft) + it.normal);
     // A short blade stands deep between the others up to its tip.
-    let under = cover(ground_here) * max(1.0 - t * height / (field.blade_height * ground_here.tall), 0.0);
-    // Some clumps, some patches of a few metres and here and there a blade are yellower.
-    let patches = 0.5 + 0.5 * sin(root.x * 0.9 + 2.0 * sin(root.y * 0.6));
-    let dry = min(0.45 * clump.y + 0.35 * patches + select(0.0, 0.6, b.z > 0.94), 1.0);
-    let steep = abs(dot(eye, ground_here.normal));
-    let earth = earth_at(foot + view.camera_pos, pixel / max(steep, 0.05));
-    let colors = colors_on(earth, EVEN);
-    let look = mix(vec3<f32>(1.0), DRY, dry) * (0.75 + 0.35 * clump.x + 0.2 * (b.x - 0.5));
+    let under = it.cover * max(1.0 - t * it.high / it.tall, 0.0);
     return Blade(view.view_proj * vec4<f32>(position, 1.0), position, normal, t, far, under,
-        (blown_before - blown) * t * t, mix(colors.low * look, colors.bare, far), mix(colors.high * look, colors.bare, far),
-        shade_in(cover(ground_here), steep, soft));
+        (it.blown_before - it.blown) * t * t, it.low, it.light, it.shade);
+}
+/// The same of a leaf close to the ground.
+fn corner_of_leaf(it: Grown, t: f32, edge: f32, facing: vec3<f32>, side: vec3<f32>, distance: f32, eye: vec3<f32>, far: f32, soft: f32) -> Blade {
+    let leaf = Leaf(it.kind, it.long, it.wide, it.high, it.tilt);
+    // They lie along the ground, however steep it is.
+    let up_along = -dot(it.normal.xz, facing.xz) / it.normal.y;
+    let up_across = -dot(it.normal.xz, side.xz) / it.normal.y;
+    let at = leaf_curve(leaf, t);
+    let next = leaf_curve(leaf, t + 0.05) - leaf_curve(leaf, t - 0.05);
+    let along = normalize(facing * next.x + vec3<f32>(0.0, next.y + up_along * next.x, 0.0));
+    let across = normalize(side + vec3<f32>(0.0, up_across, 0.0));
+    let wide = max(it.wide * leaf_width(it.kind, t), pixel_at(distance) * 0.9 * (1.0 - t)) * 0.5;
+    let sway = select(select(0.0, t * t, it.kind == PLANTAIN), 1.0, it.kind == CLOVER);
+    let position = it.foot + facing * at.x + vec3<f32>(0.0, at.y + up_along * at.x, 0.0) + across * (edge * wide) + it.blown * sway;
+    let own = normalize(cross(across, along));
+    let front = own * select(1.0, -1.0, own.y < 0.0);
+    // The sides of a leaf are up and its middle is a furrow, apart from an old blade.
+    let furrow = select(-0.35, 0.3, it.kind == LYING);
+    let normal = normalize((front + across * (edge * furrow)) * (1.0 - soft) + it.normal * 0.6);
+    let under = it.cover * clamp(1.0 - at.y / it.tall, 0.0, 1.0);
+    return Blade(view.view_proj * vec4<f32>(position, 1.0), position, normal, t, far, under,
+        (it.blown_before - it.blown) * sway, it.low, it.light, it.shade);
 }
 
 @vertex
@@ -383,6 +636,13 @@ fn noise(at: vec2<f32>, layer: u32) -> f32 {
 fn strands(place: vec2<f32>, way: vec2<f32>, layer: u32) -> f32 {
     return noise(vec2<f32>(dot(place, way) * 16.0, dot(place, vec2<f32>(-way.y, way.x)) * 170.0), layer);
 }
+/// Tufts from afar, of a few pixels each, so that a meadow behind the last blade isn't as smooth as paint. `covers` is how many
+/// metres of the ground a pixel has. Larger ones take over bit by bit, so that nothing jumps when somebody comes closer.
+fn tufts(place: vec2<f32>, covers: f32) -> f32 {
+    let level = log2(max(3.0 * covers, 0.15));
+    let size = exp2(floor(level));
+    return mix(noise(place / size, 97u), noise(place / (2.0 * size), 97u), fract(level));
+}
 /// What is left of the sun beside grass and on things that stand in it, 1 without the switch `grass_shade`. No blade is drawn into a
 /// shadow map. So a few steps go towards the sun, and each adds the blade that stands there. `fine` is 1 where a blade is larger
 /// than a pixel. There the shade is in streaks, as from single blades.
@@ -401,7 +661,7 @@ fn left_beside(at: vec3<f32>, fine: f32) -> f32 {
         let height = field.blade_height * here.tall * mix(0.5, 1.0, here.density);
         let up = (p.y - here.height) / height;
         if up < -0.5 || up >= 1.0 { continue; }
-        blade += cover(here) / height * 2.0 * (1.0 - max(up, 0.0)) * way / 6.0;
+        blade += cover(here, away_from(p - view.camera_pos)) / height * 2.0 * (1.0 - max(up, 0.0)) * way / 6.0;
     }
     if blade <= 0.0 { return 1.0; }
     let across = normalize(vec2<f32>(-to_sun.z, to_sun.x) + vec2<f32>(1.0e-6, 0.0));
@@ -411,10 +671,14 @@ fn left_beside(at: vec3<f32>, fine: f32) -> f32 {
     // The sky is still there, so it never gets darker than this.
     return mix(1.0, max(left, 0.35), field.sun.w);
 }
+/// The colour of what lies there and how much of it is mixed in, and what it is made of, which is 0 where most is still the ground.
+struct Lies { color: vec4<f32>, params: vec4<f32> }
+fn made_of(light: vec3<f32>, distance: f32) -> vec4<f32> {
+    return vec4<f32>(1.0, light.y, 0.0, leaf_with(light.z * mirrors_at(settled(distance))));
+}
 /// Where grass is dense, old blades cover the ground, and little light comes down to them. Between them stays what was there.
 /// The normal is that of the ground.
-@fragment
-fn fs_grass_ground(@builtin(position) at: vec4<f32>) -> Fallen {
+fn fallen_at(at: vec4<f32>) -> Lies {
     let z = textureLoad(depth, vec2<u32>(at.xy), 0);
     let there = view.inv_view_proj * vec4<f32>(at.xy * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), max(z, 1.0e-9), 1.0);
     let p = there.xyz / there.w;
@@ -422,19 +686,19 @@ fn fs_grass_ground(@builtin(position) at: vec4<f32>) -> Fallen {
     let faces = cross(dpdx(p), dpdy(p));
     let level = grows(abs(faces.y) / max(length(faces), 1.0e-12));
     if z <= 0.0 || (level <= 0.0 && (PART == 1u || field.sun.w <= 0.0)) { discard; }
-    let distance = length(p);
+    let distance = away_from(p);
     let far = distance / field.reach;
-    if far >= 1.0 { discard; }
+    if far >= field.made.z { discard; }
     let place = p.xz + view.camera_pos.xz;
     let here = ground(place);
     // Strands that are smaller than a pixel would flicker.
-    let pixel = 2.0 * distance / (view.viewport.y * length(vec3<f32>(view.view_proj[0].y, view.view_proj[1].y, view.view_proj[2].y)));
+    let pixel = pixel_at(distance);
     let fine = 1.0 - smoothstep(0.002, 0.006, pixel);
     // How much of it lies here: between the blades, and not on a stone or a table that stands among them.
     var there_is = 0.0; var much = 0.0; var lying = 0.5;
     let above = abs(p.y + view.camera_pos.y - here.height) / (0.4 * field.blade_height);
     if level > 0.0 && here.density > 0.0 && above < 1.0 {
-        much = level * cover(here) * (1.0 - smoothstep(0.8, 1.0, far)) * (1.0 - smoothstep(0.5, 1.0, above));
+        much = level * cover(here, distance) * (1.0 - smoothstep(0.5, 1.0, above));
         let hidden = (1.0 - exp(-2.5 * much) - 0.12) / 0.88;
         // With less than an eighth there is never the half that the second part asks for.
         if hidden > select(0.0, 0.125, PART == 1u) {
@@ -446,17 +710,25 @@ fn fs_grass_ground(@builtin(position) at: vec4<f32>) -> Fallen {
                 lying = mix(0.5, mix(0.65 * below, top, smoothstep(0.4, 0.55, top)), fine);
             }
             // Where the grass ends the strands end one by one. From further away there are only patches of them, which have no edge.
-            let limit = 0.02 + 0.96 * mix(noise(place * 11.0, 91u), 1.0 - lying, 0.5);
+            var limit = 0.5;
+            if pixel < 0.1 { limit = mix(0.02 + 0.96 * mix(noise(place * 11.0, 91u), 1.0 - lying, 0.5), 0.5, smoothstep(0.03, 0.1, pixel)); }
             let soft = mix(0.35, 0.08, fine);
             there_is = smoothstep(limit - soft, limit + soft, hidden) * smoothstep(0.0, 0.25, hidden);
         }
     }
-    let steep = abs(dot(p / distance, here.normal));
+    let steep = abs(dot(normalize(p), here.normal));
+    let earth = earth_at(p + view.camera_pos, pixel / max(steep, 0.05));
+    // Where the blades end, the ground keeps their colour for a while, or a slope behind a green meadow would be brown. That is
+    // so for ground that gives them its colour too: only its mean is in them, and its picture would show where they end.
+    let meadow = field.eye.w;
+    let keeps = mix(1.0 - follows(earth), 1.0, meadow) * step(1.001, field.made.z);
+    let ends = smoothstep(mix(1.0, max(0.7 * field.made.z, 1.0), meadow), max(field.made.z, 1.001), far);
+    there_is *= mix(1.0, keeps * (1.0 - ends), smoothstep(0.8, 1.0, far));
     if PART == 1u {
         if there_is <= 0.5 { discard; }
         // The alpha of the colour is how much of a metal it is.
-        let light = light_under(much, shade_in(cover(here), steep, softened(distance)));
-        return Fallen(vec4<f32>(0.0), vec4<f32>(1.0, light.y, 0.0, leaf_with(light.z)));
+        let light = light_under(much, shade_in(cover(here, distance), steep, softened(distance)));
+        return Lies(vec4<f32>(0.0), made_of(light, distance));
     }
     // The strands have their shade already. What is seen of the ground between them gets it here.
     var beside = 1.0;
@@ -469,14 +741,21 @@ fn fs_grass_ground(@builtin(position) at: vec4<f32>) -> Fallen {
     }
     let whole = 1.0 - (1.0 - there_is) * sqrt(beside);
     if whole <= 0.0 { discard; }
-    if there_is <= 0.0 { return Fallen(vec4<f32>(0.0, 0.0, 0.0, whole), vec4<f32>(0.0)); }
+    if there_is <= 0.0 { return Lies(vec4<f32>(0.0, 0.0, 0.0, whole), vec4<f32>(0.0)); }
     let bright = 0.55 + 0.8 * lying;
     let gone = settled(distance);
-    let light = light_under(much, shade_in(cover(here), steep, softened(distance)));
-    let earth = earth_at(p + view.camera_pos, pixel / max(steep, 0.05));
+    let light = light_under(much, shade_in(cover(here, distance), steep, softened(distance)));
     let colors = colors_on(earth, 1.0 / DRY);
-    let color = mix(mix(colors.low, colors.high, 0.3) * DRY * bright, colors.bare, gone) * light.x;
-    return Fallen(vec4<f32>(sqrt(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0))) * (there_is / whole), whole), vec4<f32>(0.0));
+    var color = mix(mix(colors.low, colors.high, 0.3) * DRY * bright, colors.bare, gone) * light.x;
+    if meadow > 0.0 && gone > 0.0 { color *= mix(1.0, 0.76 + 0.48 * tufts(place, pixel / max(steep, 0.15)), meadow * gone); }
+    let mixed_in = vec4<f32>(sqrt(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0))) * (there_is / whole), whole);
+    if PART == 2u && there_is > 0.5 { return Lies(mixed_in, made_of(light, distance)); }
+    return Lies(mixed_in, vec4<f32>(0.0));
+}
+@fragment
+fn fs_grass_ground(@builtin(position) at: vec4<f32>) -> Fallen {
+    let it = fallen_at(at);
+    return Fallen(it.color, it.params);
 }
 
 /// The class of leaves in shade.wgsl, and how much of the light behind a blade comes out in front.
@@ -505,7 +784,7 @@ fn fs_grass(in: Blade) -> Written {
     out.color = vec4<f32>(sqrt(color), 0.0);
     out.normal = pack2x16snorm(select(folded, p, n.z >= 0.0));
     // The blades around it stand before the bright sky near the horizon, which is most of what an upright blade mirrors.
-    out.params = vec4<f32>(mix(0.6, 0.9, in.settled), light.y, THROUGH * (1.0 - in.settled), leaf_with(light.z * light.z * mix(0.6, 1.0, in.settled)));
+    out.params = vec4<f32>(mix(0.6, 0.9, in.settled), light.y, THROUGH * (1.0 - in.settled), leaf_with(light.z * light.z * mix(0.6, 1.0, in.settled) * mirrors_at(in.settled)));
     out.emissive = vec4<f32>(0.0);
     let before = in.position + in.blown + view.camera_pos - view.prev_camera_pos;
     out.motion = pack2x16float(motion_from(vec4<f32>(before, 1.0), vec4<f32>(in.position, 1.0)));

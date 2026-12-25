@@ -138,6 +138,8 @@ pub struct Page {
 /// As in store.wgsl.
 const O_DRAWN: u64 = 8192;
 const S_PAIRS: usize = 284;
+/// Pairs in lists of their own, see `short_pairs` and `inside_pairs` in trial.rs.
+pub const S_ALONE: [usize; 3] = [655, 772, 773];
 const S_UNDER_PAIRS: usize = 644;
 
 pub struct Rig {
@@ -393,14 +395,15 @@ impl Rig {
     /// Pairs of a cluster and a page that the last camera drew.
     pub fn pairs(&self) -> u32 {
         let state = self.state();
-        [S_PAIRS, S_UNDER_PAIRS].iter().map(|at| state[*at..at + 4].iter().sum::<u32>()).sum()
+        let usual: u32 = [S_PAIRS, S_UNDER_PAIRS].iter().map(|at| state[*at..at + 4].iter().sum::<u32>()).sum();
+        usual + S_ALONE.map(|at| state[at]).iter().sum::<u32>()
     }
     /// What the last camera's pages took of the work limit: `WORK_PAGE` for each and `WORK_FAR` for a pair that reaches far.
     pub fn work(&self) -> u32 {
         let state = self.state();
         let weights = [1, 1, 3, 3];
         let pairs = |at: &usize| state[*at..at + 4].iter().zip(weights).map(|(count, weight)| count * weight).sum::<u32>();
-        [S_PAIRS, S_UNDER_PAIRS].iter().map(pairs).sum::<u32>() + 4 * self.drawn()
+        [S_PAIRS, S_UNDER_PAIRS].iter().map(pairs).sum::<u32>() + S_ALONE.map(|at| state[at]).iter().sum::<u32>() + 4 * self.drawn()
     }
     /// Takes the time of this many frames from now on, with one camera.
     pub fn measure(&mut self, frames: u32) {

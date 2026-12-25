@@ -142,16 +142,24 @@ impl CodeEditor {
             let read = pieces_of_quote(doc.line_at(line), self.line_spans(line), (at.0.column, at.1.column));
             found.extend(read.into_iter().map(|(from, to)| (TextPosition::new(line, from), TextPosition::new(line, to))));
         }
+        let past = |p: TextPosition| TextPosition::new(p.line, p.column + 1);
+        // Brackets with what is called, or indexed
+        let with_head = |open: TextPosition, end: TextPosition| {
+            let before = &doc.line_at(open.line)[..open.column];
+            let head = before.trim_end_matches(|ch: char| ch.is_alphanumeric() || "_.:!".contains(ch));
+            (TextPosition::new(open.line, head.len()), end)
+        };
+        if matches!(doc.line_at(at.0.line).as_bytes().get(at.0.column), Some(b'(' | b'[')) {
+            let inside = past(at.0);
+            found.extend(self.brackets_around((inside, inside)).filter(|(_, close)| past(*close) == at.1).map(|_| with_head(at.0, at.1)));
+        }
         if let Some((open, close)) = self.brackets_around(at) {
-            let past = |p: TextPosition| TextPosition::new(p.line, p.column + 1);
             let inside = (past(open), close);
             found.push(self.trimmed(inside));
             found.push((open, past(close)));
             found.extend(self.item_between(inside, at).map(|item| self.trimmed(item)));
-            // What is called, or indexed
+            found.push(with_head(open, past(close)));
             let line = doc.line_at(open.line);
-            let head = line[..open.column].trim_end_matches(|ch: char| ch.is_alphanumeric() || "_.:!".contains(ch));
-            found.push((TextPosition::new(open.line, head.len()), past(close)));
             if open.line < close.line {
                 // The line that begins the block, to the end of the one that closes it
                 let start = line.len() - line.trim_start().len();

@@ -86,7 +86,7 @@ fn fs_particles(in: Corner) -> Drawn {
     let look = shown[which].look;
     if material != 0xffffu {
         let uv = in.uv * vec2<f32>(0.5, -0.5) + 0.5;
-        let texel = sample_map(materials[material].base_color_map, uv, across * vec2<f32>(1.0, -1.0), down * vec2<f32>(1.0, -1.0), vec4<f32>(0.0));
+        let texel = sample_map(COLOR_MAP, materials[material].base_color_map, uv, across * vec2<f32>(1.0, -1.0), down * vec2<f32>(1.0, -1.0), vec4<f32>(0.0));
         color = vec4<f32>(color.rgb * texel.rgb, color.a);
         share = texel.a;
         bent = around(shown[which].turn, bent);

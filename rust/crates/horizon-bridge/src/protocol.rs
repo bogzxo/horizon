@@ -366,6 +366,12 @@ pub enum BridgeMessage {
     /// - `pick_at` (`{"world_x", "world_y"}` or view pixels `{"x", "y"}`, `"pause"?`): `{"world": [x, y],
     ///   "picked": null or {"entityId", "entityName", "scenePath", "prefab",
     ///   "lastPoseWriter": null or {"path", "line", "hook", "tick"}}}`.
+    /// - `save_state` (`{"name"}`), `load_state` (`{"name", "keepAs"?}`), `rename_state` (`{"name", "newName"}`) and
+    ///   `delete_state` (`{"name"}`). The first three answer with the `state`, which `save_state` has not when it says
+    ///   `"comesLater": true`. `load_state` may have a `note` for the user.
+    /// - `states`: `{"states": [{"name", "tick", "scene", "bytes", "madeMs", "fits", "why", "inHistory"}]}`. One that is
+    ///   made at the end of the tick is `{"name", "pending": true}`. When it is there the same comes without a question,
+    ///   with `"news": true`.
     TimeTravel {
         op: String,
         args: Value,

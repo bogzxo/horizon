@@ -75,7 +75,7 @@ fn player_replays_snapshot_byte_for_byte() {
 fn a_script_ends_the_program() {
     let root = project("quit");
     fs::create_dir_all(root.join("scripts")).unwrap();
-    fs::write(root.join("project.hor"), "project { name: \"Quit\" }").unwrap();
+    fs::write(root.join("project.hor"), "project { name: \"Quit\", namespace: Quit, version: 0.1.0, typing: loose }").unwrap();
     fs::write(root.join("scenes/quit.scene.hor"), "scene 2d\nentity One { Quitter quitter {} }\n").unwrap();
     let script = r#"
 behaviour Quitter {
@@ -102,6 +102,47 @@ behaviour Quitter {
     assert!(!stdout.contains("destroyed"), "{stdout}");
     assert!(stdout.contains("ran 5 headless ticks"), "{stdout}");
     let _ = fs::remove_dir_all(root);
+}
+
+/// The line before a fault is the one that somebody who looks for it needs, in both ticks.
+#[cfg(feature = "scripting")]
+#[test]
+fn what_a_script_prints_before_a_fault_is_shown() {
+    for hook in ["fixed_tick", "tick"] {
+        let root = std::env::temp_dir().join(format!("horizon-player-v2-{}-fault-{hook}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("scenes")).unwrap();
+        fs::create_dir_all(root.join("scripts")).unwrap();
+        fs::write(root.join("project.hor"), "project { name: \"Fault\" }").unwrap();
+        fs::write(root.join("scenes/fault.scene.hor"), "scene 2d\nentity One { Faulty faulty {} }\n").unwrap();
+        let script = format!(
+            r#"
+behaviour Faulty {{
+    var ticks: int = 0;
+    on {hook}(dt) {{
+        this.ticks += 1;
+        println($"tick {{this.ticks}}");
+        if this.ticks == 3 {{
+            println("just before");
+            let one = [1];
+            println($"{{one[7]}}");
+        }}
+    }}
+}}
+"#
+        );
+        fs::write(root.join("scripts/Faulty.hor"), script).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_horizon-player"))
+            .arg("--project")
+            .arg(&root)
+            .args(["--scene", "scenes/fault.scene.hor", "--headless-ticks", "10"])
+            .output()
+            .unwrap();
+        let (stdout, stderr) = (String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(stderr.contains("script fault: tick 3"), "{hook}: {stdout}\n{stderr}");
+        assert!(stdout.contains("tick 1\ntick 2\ntick 3\njust before\n"), "{hook}: {stdout}\n{stderr}");
+        let _ = fs::remove_dir_all(root);
+    }
 }
 
 /// With an empty cache the ground is cooked first, which takes longer than all of these ticks.
@@ -159,7 +200,7 @@ fn a_headless_game_waits_for_the_ground_to_stand_on() {
 fn a_script_goes_from_scene_to_scene() {
     let root = project("scenes");
     fs::create_dir_all(root.join("scripts")).unwrap();
-    fs::write(root.join("project.hor"), "project { name: \"Scenes\" }").unwrap();
+    fs::write(root.join("project.hor"), "project { name: \"Scenes\", namespace: Scenes, version: 0.1.0, typing: loose }").unwrap();
     fs::write(root.join("scenes/menu.scene.hor"), "scene 2d\nentity Menu { Menu menu {} }\n").unwrap();
     let level = "scene 2d\nsettings { tick_rate: 120 }\nentity Hero { Level level {} }\nentity Rock {}\n";
     fs::write(root.join("scenes/level.scene.hor"), level).unwrap();
@@ -209,7 +250,7 @@ behaviour Level {
 fn a_missing_picture_in_the_first_scene_does_not_end_the_game() {
     let root = project("missing");
     fs::create_dir_all(root.join("scripts")).unwrap();
-    fs::write(root.join("project.hor"), "project { name: \"Missing\" }").unwrap();
+    fs::write(root.join("project.hor"), "project { name: \"Missing\", namespace: Missing, version: 0.1.0, typing: loose }").unwrap();
     let scene = "scene 2d\nentity Tree { Sprite2D look { asset: \"art/no_tree.png\" } }\nentity One { Counter counter {} }\n";
     fs::write(root.join("scenes/missing.scene.hor"), scene).unwrap();
     let script = "behaviour Counter {\n    var ticks: int = 0;\n    on fixed_tick(dt) {\n        this.ticks += 1;\n        if this.ticks == 5 { println(\"still here\"); }\n    }\n}\n";

@@ -10,12 +10,16 @@ use horizon::{
     components2d::SceneLight2D,
     assets3d::AssetPath,
     components3d::{
-        Animator3D, Camera3D, Collider3D, GroundMasks3D, GroundPaint, GroundPart3D, OmniLight3D, ParticleEmitter3D, Poses, RigidBody3D, WorldEnvironment3D, provide_rig,
+        Animator3D, Camera3D, Collider3D, GroundMasks3D, GroundPaint, GroundPart3D, OmniLight3D, ParticleEmitter3D, Poses, RigidBody3D, WorldEnvironment3D, provide_collision,
+        provide_rig,
     },
     content::{ContentStore, MemorySource},
     gameplay::{GameplayHost, Preset3D, ProjectFiles, ScriptProject, ScriptSource, ScriptTier, SoundRequest, TickInput, set_scene_gravity},
     glam::{Affine3A, Vec2, Vec3},
-    render3d::nanite::mesh3d::rig::{Bone, Clip, Joint, Placement, Rig},
+    render3d::nanite::{
+        CollisionMesh,
+        mesh3d::rig::{Bone, Clip, Joint, Placement, Rig},
+    },
     hidl::Value,
     nature::{Weather, WeatherNow},
     physics3d::Physics3D,
@@ -24,7 +28,7 @@ use horizon::{
 };
 
 const DT: f32 = 1.0 / 60.0;
-const MANIFEST: &str = "project { layers: [world, actors, camera_blockers], tags: [player, crate] }";
+const MANIFEST: &str = "project { name: \"Test\", namespace: Test, version: 0.1.0, typing: loose, layers: [world, actors, camera_blockers], tags: [player, crate] }";
 
 /// A project in memory.
 #[derive(Clone, Default)]
@@ -233,6 +237,10 @@ fn argument(name: &str, ty: &str, values: &[&str]) -> String {
 fn use_members(out: &mut String, on: &str, members: &[Member], shape: &str) {
     for member in members {
         let name = member.name;
+        // The table of 2D has it, and no entity does.
+        if (on, name) == ("me", "layer") {
+            continue;
+        }
         match member.kind {
             MemberKind::Event => {}
             MemberKind::Field => {
@@ -244,9 +252,9 @@ fn use_members(out: &mut String, on: &str, members: &[Member], shape: &str) {
                 }
                 if member.writable {
                     let _ = writeln!(out, "  {{ let value = {on}.{name}; {on}.{name} = value; }}");
-                }
-                for value in member.values {
-                    let _ = writeln!(out, "  {on}.{name} = {value};");
+                    for value in member.values {
+                        let _ = writeln!(out, "  {on}.{name} = {value};");
+                    }
                 }
             }
             MemberKind::Method => call(out, &format!("{on}.{name}"), member, shape),
@@ -257,9 +265,11 @@ fn use_members(out: &mut String, on: &str, members: &[Member], shape: &str) {
 /// Lines that call a function in every way the table allows.
 fn call(out: &mut String, callee: &str, member: &Member, shape: &str) {
     let given = |count: usize, is_named: bool| {
-        let params = member.params[..count].iter().map(|p| {
+        // The field of a tween stands first, and the rest has names.
+        let of_a_field = member.params.first().is_some_and(|first| first.ty == "field");
+        let params = member.params[..count].iter().enumerate().map(|(at, p)| {
             let value = argument(p.name, p.ty, p.values);
-            if is_named && p.optional { format!("{}: {value}", p.name) } else { value }
+            if is_named && p.optional || of_a_field && at > 0 { format!("{}: {value}", p.name) } else { value }
         });
         params.collect::<Vec<_>>().join(", ")
     };
@@ -280,6 +290,11 @@ fn call(out: &mut String, callee: &str, member: &Member, shape: &str) {
         };
         let _ = writeln!(out, "{line}");
     }
+}
+
+/// What a script that waits in `input.next_button()` goes on with in the next tick.
+fn a_button() -> TickInput {
+    TickInput { button: Some("E".into()), ..TickInput::default() }
 }
 
 /// A script that uses the whole table, and a scene with every component for it.
@@ -396,13 +411,29 @@ fn host_binds_every_schema_entry_of_2d() {
     let scene = format!("scene 2d\n{scene}");
     let mut files = Files::new(&[("scripts/Probe.hor", &script), ("scenes/Main.scene.hor", &scene), ("maps/small.tmx", map)]);
     files.0.insert("assets/tone.wav".into(), tone());
-    let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
-    // The physics doesn't know the floor before the first step.
-    game.world.fixed_update(DT);
-    for _ in 0..3 {
+    let mut games = vec![boot(&files, "scenes/Main.scene.hor", on_the_vm)];
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    games.push(boot_compiled(&files));
+    for mut game in games {
+        // The physics doesn't know the floor before the first step.
+        game.world.fixed_update(DT);
         game.step();
-        assert_eq!((game.text("missing").as_str(), game.host.take_output().as_str()), ("", ""));
+        for _ in 0..3 {
+            game.step_with(&a_button());
+            let said = game.host.take_output();
+            assert_eq!((game.text("missing").as_str(), said.as_str()), ("", ""), "{}", game.host.tier());
+        }
     }
+}
+
+/// The game on machine code, as it is published.
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+fn boot_compiled(files: &Files) -> Game {
+    let build = horizon::gameplay::build_native_image_for(&files.project()).unwrap();
+    let from_image = |project, assets| GameplayHost::for_project_with_image(project, assets, &build.image).unwrap();
+    let game = boot(files, "scenes/Main.scene.hor", from_image);
+    assert!(matches!(game.host.tier(), ScriptTier::Native { .. }), "{}", game.host.tier());
+    game
 }
 
 #[test]
@@ -412,13 +443,77 @@ fn host_binds_every_schema_entry() {
     assert!(project.is_3d);
     // What the compiler resolves a project with is what the host installs.
     assert_eq!(schema::host_names(true), schema::NAMES_3D);
-    let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
-    for _ in 0..3 {
+    let mut games = vec![boot(&files, "scenes/Main.scene.hor", on_the_vm)];
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    games.push(boot_compiled(&files));
+    for mut game in games {
         game.step();
-        assert_eq!(game.text("missing"), "");
-        assert_eq!(game.host.take_output(), "");
+        for _ in 0..3 {
+            game.step_with(&a_button());
+            let said = game.host.take_output();
+            assert_eq!((game.text("missing").as_str(), said.as_str()), ("", ""), "{}", game.host.tier());
+        }
+        assert_eq!(game.text("names"), "camera_blockerscratelook_xprefabs/thing.prefab.hor");
     }
-    assert_eq!(game.text("names"), "camera_blockerscratelook_xprefabs/thing.prefab.hor");
+}
+
+/// The compiler gives what a call leaves out only while it can follow a component back to its entity. One that comes
+/// out of a list, or was handed on, is called with what stands there, so the prelude has to have the rest itself.
+#[test]
+fn a_component_that_was_handed_on_can_be_asked_for_less_too() {
+    let (mut body, mut scene, mut count) = (String::new(), String::from("entity Probe { Probe probe {} }\n"), 0);
+    for component in D3.components {
+        let name = component.name;
+        let _ = writeln!(scene, "entity Has{name} {{ at: (0, 9, 0), {name} part {{}} }}");
+        for method in component.members.iter().filter(|m| m.kind == MemberKind::Method) {
+            let needed = method.params.iter().filter(|p| !p.optional);
+            let needed = needed.map(|p| argument(p.name, p.ty, p.values)).collect::<Vec<_>>().join(", ");
+            if method.params.iter().any(|p| p.optional) {
+                let _ = writeln!(body, "held = [scene.Has{name}.part]; held[0].{}({needed}); this.done += 1;", method.name);
+                count += 1;
+            }
+        }
+    }
+    let script = format!(
+        "behaviour Probe {{ var done: int = 0; func calm(of: Animator3D) {{ of.play(\"run\"); }}
+        on fixed_tick(dt) {{ this.done = 0; this.calm(scene.HasAnimator3D.part); var held: dynamic = [];\n{body} }} }}"
+    );
+    let files = Files::scene(&script, &scene);
+    let mut games = vec![boot(&files, "scenes/Main.scene.hor", on_the_vm)];
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    games.push(boot_compiled(&files));
+    assert!(count > 5, "{body}");
+    for mut game in games {
+        for _ in 0..2 {
+            game.step();
+            assert_eq!((game.number("done"), game.host.take_output().as_str()), (f64::from(count), ""), "{}", game.host.tier());
+        }
+    }
+}
+
+/// HIDL checks this script with a prelude of its own. Here it runs with the real one, so that the two can't drift apart.
+#[test]
+fn the_script_that_calls_everything_runs_to_its_end() {
+    for is_3d in [false, true] {
+        let world = if is_3d { "3d" } else { "2d" };
+        let scene = schema::every_part(is_3d);
+        let mut files = Files::new(&[
+            ("scripts/Calls.hor", &schema::every_call(is_3d)),
+            ("scenes/Main.scene.hor", &scene),
+            ("scenes/cave.scene.hor", &format!("scene {world}\nentity Hall {{ Hall hall {{}} }}\n")),
+            ("prefabs/cave.prefab.hor", &format!("prefab {world}\nentity Cave {{ Cave cave {{}} }}\n")),
+        ]);
+        let manifest = "project {\n name: \"Calls\",\n namespace: Calls,\n version: 1.0.0,\n typing: checked,\n layers: [ground],\n tags: [coin],\n}\n";
+        files.0.insert("project.hor".into(), manifest.as_bytes().to_vec());
+        files.0.insert("assets/tone.wav".into(), tone());
+        let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
+        game.step();
+        // It stands at `input.next_button()` until the player presses one.
+        assert!(game.host.wants_button(), "{world}: {}", game.host.take_output());
+        game.step_with(&a_button());
+        // Its last line is `quit()`.
+        assert_eq!((game.host.take_quit(), game.host.take_output().as_str()), (true, ""), "{world}");
+    }
 }
 
 /// The engine's own component types for 3D, under the names documents use.
@@ -527,7 +622,7 @@ fn a_player_changes_a_key() {
     }
 }"#;
     let mut files = Files::scene(script, "entity Probe { Probe probe {} }");
-    let manifest = "project { actions: { jump: [Space, Pad.A], use: [E], menu: [M] } }";
+    let manifest = "project { name: \"Test\", namespace: Test, version: 0.1.0, typing: loose, actions: { jump: [Space, Pad.A], use: [E], menu: [M] } }";
     files.0.insert("project.hor".to_owned(), manifest.as_bytes().to_vec());
     let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
     let jump = |game: &mut Game| {
@@ -561,10 +656,10 @@ fn a_member_that_the_engine_surely_does_not_have_stops_the_build() {
         (deep, "me.transform.forward = vec3(1, 0, 0);", "T010 'forward' can only be read."),
         (deep, "this.seen = physics3d.gravity;", "T019 'physics3d' has no member 'gravity'."),
         (deep, "input.capture(true);", "T019 'input' has no member 'capture'. Did you mean 'capture_mouse'?"),
-        (deep, "pipeline3d.exposure = 1.0;", "T010 Pipeline3DView has no member 'exposure'. Did you mean 'exposure_bias'?"),
+        (deep, "pipeline3d.exposure = 1.0;", "T019 'pipeline3d' has no member 'exposure'. Did you mean 'exposure_bias'?"),
         (flat, "me.position = vec2(3, 1);", &format!("P007 'me' {at}")),
         (flat, "me.pose.position = vec2(3, 1);", &format!("P007 'me.pose' {at}")),
-        (flat, "let on = input.is_down(\"jump\");", "T019 'input' has no member 'is_down'. It has axis, down, held, pressed."),
+        (flat, "let on = input.is_down(\"jump\");", "T019 'input' has no member 'is_down'."),
     ];
     for (scene, line, why) in cases {
         let script = format!("behaviour Probe {{ var seen = null; on fixed_tick(dt) {{ {line} }} }}");
@@ -1073,6 +1168,8 @@ fn a_tween_that_a_contact_begins_goes_on_from_what_the_script_set() {
         let light = game.world.get::<OmniLight3D>(game.entity("Probe")).unwrap();
         (light.color, light.intensity)
     };
+    // The script is there from the first tick on.
+    game.step();
     let mut ticks = 0;
     while game.number("since") < f64::from((0.5 / DT).round()) {
         game.step();
@@ -1237,14 +1334,20 @@ fn transforms_read_and_write_under_all_their_names() {
     assert_eq!(game.world.entity(game.entity("C")).unwrap().transform3d().unwrap().scale, Vec3::splat(2.0));
 }
 
-/// `me.at.x += 1` and lines like it change one number and leave the others alone.
+/// `me.at.x += 1` and lines like it change one number and leave the others alone. `me.transform.at` and
+/// `me.pose.at` are the same place, so what is set under one name joins what is set under another.
 #[test]
 fn one_part_of_a_place_can_be_changed() {
     let mut game = Game::new(
         r#"behaviour Probe {
     on ready {
         me.at.y += 2;
-        me.transform.at.z = 5;
+        me.at.z = 5;
+        nodes.C.transform.at.z = 5;
+        nodes.C.at.x += 1;
+        nodes.C.pose.at.y = 7;
+        nodes.C.scale.x = 2;
+        nodes.C.transform.scale.y = 3;
         nodes.A.rotation.y = 90;
         nodes.A.at.x -= 1;
         nodes.B.world_position.y += 1;
@@ -1252,7 +1355,7 @@ fn one_part_of_a_place_can_be_changed() {
     }
     on fixed_tick(dt) { me.at.x += 1; }
 }"#,
-        "entity Probe { at: (1, 1, 1), Probe probe {}, entity A { at: (4, 0, 0) }, entity B {} }",
+        "entity Probe { at: (1, 1, 1), Probe probe {}, entity A { at: (4, 0, 0) }, entity B {}, entity C { at: (1, 2, 3) } }",
     );
     game.step();
     game.step();
@@ -1265,6 +1368,8 @@ fn one_part_of_a_place_can_be_changed() {
     let of = |name: &str| *game.world.entity(game.entity(name)).unwrap().transform3d().unwrap();
     assert_eq!(of("A").position, Vec3::new(3.0, 0.0, 0.0));
     assert_eq!(of("B").scale, Vec3::new(3.0, 1.0, 1.0));
+    assert_eq!(of("C").position, Vec3::new(2.0, 7.0, 5.0));
+    assert_eq!(of("C").scale, Vec3::new(2.0, 3.0, 1.0));
 }
 
 /// The host leaves out what neither a script nor the world touched. What either did is never left out.
@@ -1483,6 +1588,18 @@ fn an_emitter_throws_what_a_script_says_and_again_after_going_back() {
     assert_eq!(thrown(&game), 32);
 }
 
+#[test]
+fn a_burst_that_is_far_too_large_has_a_limit() {
+    let mut game = Game::new(
+        "behaviour Probe { var tick: int = 0; on fixed_tick(dt) { this.tick += 1; if this.tick <= 2 { me.sparks.burst(1e12); } else { me.sparks.burst(-5); } } }",
+        "entity Probe { Probe probe {}, ParticleEmitter3D sparks { rate: 0 } }",
+    );
+    (0..4).for_each(|_| game.step());
+    // Two of them, and none is taken back.
+    let thrown = game.world.get::<ParticleEmitter3D>(game.entity("Probe")).unwrap().thrown();
+    assert_eq!(thrown, 200_000);
+}
+
 /// A body, a neck and a head, with something to see around each.
 fn doll() -> Rig {
     let mut rig = Rig::default();
@@ -1507,8 +1624,14 @@ fn a_script_lets_a_figure_fall_and_get_up() {
         this.tick += 1;
         let ragdoll = nodes.Model.ragdoll;
         if this.tick == 5 { ragdoll.limp = true; ragdoll.push(vec3(0.0, 0.0, 40.0)); }
-        if ragdoll.still && this.seen == "" { this.seen = $"{ragdoll.face_up}"; ragdoll.limp = false; }
-        if this.tick == 500 { this.seen += $" {ragdoll.still} {ragdoll.limp}"; }
+        if ragdoll.state == lying && this.seen == "" { this.seen = $"{ragdoll.face_up}"; ragdoll.limp = false; }
+        if this.tick == 500 { this.seen += $" {ragdoll.state != up} {ragdoll.limp}"; }
+    }
+    var told: text = "";
+    var stood: int = 0;
+    func on_limp(state) {
+        this.told += $"{state} {state == nodes.Model.ragdoll.state} ";
+        if state == up { this.stood += 1; }
     }
 }"#,
         "entity Probe { Probe probe {}, entity Model {
@@ -1529,6 +1652,9 @@ fn a_script_lets_a_figure_fall_and_get_up() {
     assert!(head(&game).y < 0.2 && head(&game).z > 0.8, "it lies where it fell: {}", head(&game));
     (0..420).for_each(|_| game.step());
     assert!(game.text("seen").ends_with(" false false"), "{}", game.text("seen"));
+    // Once each, from the entity above the model, and without clips for it nobody is told that it gets up.
+    assert_eq!(game.text("told"), "falling true lying true up true ");
+    assert_eq!(game.number("stood"), 1.0);
     assert!(head(&game).abs_diff_eq(Vec3::Y * 1.5, 1e-4), "{}", head(&game));
     assert_eq!(game.host.take_output(), "");
 }
@@ -1567,6 +1693,129 @@ behaviour Other { var log: text = ""; func on_finished(clip: text) { this.log +=
     assert_eq!(game.text("log"), "");
     run(&mut game, 120);
     assert_eq!(game.text("log"), log);
+    // The end is told in the tick after it, so going back to right there must neither lose it nor tell it twice.
+    let ends: Vec<u64> = log.split_whitespace().map(|told| told.split_once('@').unwrap().1.parse().unwrap()).collect();
+    for back in ends.iter().flat_map(|end| end - 2..=end + 2).filter(|&back| back < 150) {
+        game.host.rewind_to_tick(&mut game.world, back).unwrap();
+        run(&mut game, (150 - back) as usize);
+        assert_eq!(game.text("log"), log, "from tick {back}");
+    }
+    assert_eq!(game.host.script_field(game.entity("Far"), "probe", "log"), Some(Value::String(String::new())));
+}
+
+/// The floor and the clips of a figure are read while the game runs already.
+#[test]
+fn a_model_that_arrives_is_not_there_in_the_ticks_before_it() {
+    const TICKS: u64 = 200;
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var log: text = "";
+    on ready { nodes.Model.animator.loop = false; nodes.Model.animator.play("Attack"); }
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if this.tick == 100 { scene.Crate.at = vec3(0.0, 3.0, 0.0); }
+    }
+    func on_finished(clip: text) { this.log += $"{clip}@{this.tick} "; }
+}"#,
+        "entity Probe { Probe probe {}, entity Model { Animator3D animator {}, NaniteMesh3D mesh { asset: \"assets/models/hero.glb\" } } }
+         entity Crate { at: (0, 3, 0), RigidBody3D body {}, Collider3D hull { shape: box, size: (1, 1, 1) } }
+         entity Floor { NaniteMesh3D mesh { asset: \"assets/models/floor.glb\" }, Collider3D hull { shape: mesh } }",
+    );
+    game.host.record_history(500);
+    game.host.keep_whole_every(30);
+    let digest = |game: &Game| game.host.state_digest(&game.world).unwrap();
+    let mut states = vec![digest(&game)];
+    for tick in 1..=TICKS {
+        match tick {
+            41 => provide_rig(&mut game.world, &AssetPath::new("assets/models/hero.glb"), Some(&Arc::new(clips()))),
+            91 => {
+                let floor = CollisionMesh {
+                    positions: [[-9.0, 0.0, -9.0], [-9.0, 0.0, 9.0], [9.0, 0.0, -9.0], [9.0, 0.0, 9.0]].into(),
+                    indices: [[0, 1, 2], [2, 1, 3]].into(),
+                    ..Default::default()
+                };
+                provide_collision(&mut game.world, &AssetPath::new("assets/models/floor.glb"), &floor);
+            }
+            _ => (),
+        }
+        game.step();
+        states.push(digest(&game));
+    }
+    assert!(game.at("Crate").y > 0.4, "it lies on the floor: {}", game.at("Crate"));
+    assert!(game.text("log").starts_with("Attack@"), "{}", game.text("log"));
+    assert_eq!(game.host.whole_ticks(), [0, 30, 40, 70, 90, 120, 150, 180]);
+    // Going to 40 or 90 shows what came in after them too, which is where the next tick begins.
+    let steps = [(150, 150), (149, 149), (199, 199), (100, 100), (91, 91), (85, 70), (35, 30), (20, 0), (110, 110), (TICKS, TICKS)];
+    for (tick, shown) in steps {
+        game.host.rewind_to_tick(&mut game.world, tick).unwrap();
+        assert_eq!(game.host.tick(), shown);
+        // The first one is kept when the world of the bodies is there, which it was not yet.
+        assert!(shown == 0 || digest(&game) == states[shown as usize], "tick {shown} is another one");
+    }
+    let status = game.host.time_travel_status();
+    assert_eq!((status.differs, status.exact_from), (None, 90));
+    let said = game.host.take_output();
+    assert_eq!(said.matches("the ticks before 90 can't be played again").count(), 1, "{said}");
+
+    // One that arrives while somebody looks at the past is there from then on, whichever tick comes next.
+    game.host.rewind_to_tick(&mut game.world, 100).unwrap();
+    provide_rig(&mut game.world, &AssetPath::new("assets/models/doll.glb"), Some(&Arc::new(doll())));
+    for (tick, shown) in [(155, 150), (TICKS, TICKS), (155, 150)] {
+        game.host.rewind_to_tick(&mut game.world, tick).unwrap();
+        assert_eq!(game.host.tick(), shown);
+        assert!(digest(&game) == states[shown as usize], "tick {shown} is another one");
+    }
+    for tick in 151..=TICKS {
+        game.step();
+        assert!(digest(&game) == states[tick as usize], "tick {tick} went elsewhere");
+    }
+    game.host.rewind_to_tick(&mut game.world, 165).unwrap();
+    assert!(game.host.tick() == 165 && digest(&game) == states[165]);
+}
+
+#[test]
+fn what_a_figure_does_is_told_once_and_again_after_going_back() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var log: text = "";
+    on fixed_tick(dt) {
+        this.tick += 1;
+        let ragdoll = nodes.Model.ragdoll;
+        if this.tick == 5 { ragdoll.limp = true; ragdoll.push(vec3(0.0, 0.0, 40.0)); }
+        if ragdoll.state == lying { ragdoll.limp = false; }
+    }
+    func on_limp(state) { this.log += $"{state}@{this.tick}{state == nodes.Model.ragdoll.state} "; }
+}
+behaviour Other { var log: text = ""; func on_limp(state) { this.log += state; } }"#,
+        "entity Probe { Probe probe {}, entity Model {
+            NaniteMesh3D mesh { asset: \"assets/models/doll.glb\" }, Animator3D animator {}, Ragdoll3D ragdoll { fade: 0.2 },
+         } }
+         entity Far { Other probe {} }
+         entity Floor { at: (0, -0.5, 0), PrototypeBlock3D block { size: (30, 1, 30) } }",
+    );
+    provide_rig(&mut game.world, &AssetPath::new("assets/models/doll.glb"), Some(&Arc::new(doll())));
+    game.host.record_history(600);
+    (0..500).for_each(|_| game.step());
+    let log = game.text("log");
+    let told: Vec<_> = log.split_whitespace().map(|one| one.split_once('@').unwrap()).collect();
+    assert_eq!(told.iter().map(|(state, _)| *state).collect::<Vec<_>>(), ["falling", "lying", "up"], "{log}");
+    assert!(told.iter().all(|(_, when)| when.ends_with("true")), "the figure is in that state by then: {log}");
+    let ticks: Vec<u64> = told.iter().map(|(_, when)| when.trim_end_matches("true").parse().unwrap()).collect();
+    // Also from and to the ticks around a change, which is told in the tick after the one that made it.
+    let around: Vec<u64> = ticks.iter().flat_map(|tick| [tick - 1, *tick, tick + 1]).chain([ticks[0] + 10]).collect();
+    for from in ticks.iter().copied().chain([500]) {
+        for back in around.iter().copied().filter(|back| *back <= from) {
+            game.host.rewind_to_tick(&mut game.world, from).unwrap();
+            game.host.rewind_to_tick(&mut game.world, back).unwrap();
+            // The script counts a tick only after it was told.
+            let known = log.split_inclusive(' ').zip(&ticks).filter(|(_, tick)| **tick < back).map(|(one, _)| one);
+            assert_eq!(game.text("log"), known.collect::<String>(), "from {from} back to {back}");
+            (back..500).for_each(|_| game.step());
+            assert_eq!(game.text("log"), log, "from {from} back to {back} and on");
+        }
+    }
     assert_eq!(game.host.script_field(game.entity("Far"), "probe", "log"), Some(Value::String(String::new())));
 }
 
@@ -1856,6 +2105,8 @@ impl Busy {
     fn play(&self, name: &str, game: &mut Game, start: &WorldSnapshot) -> Vec<(Vec3, String)> {
         game.world.restore(start, game.host.codecs()).unwrap();
         game.host.record_history(Self::TICKS as usize + 4);
+        // Nobody tells the history of `meddle`, so ticks can't be played again.
+        game.host.keep_whole_every(1);
         let first = self.run(game, 1);
         for back_to in [75, 61, 59, 33, 0] {
             game.host.rewind_to_tick(&mut game.world, back_to).unwrap();
@@ -1915,9 +2166,9 @@ fn copying_what_changed_misses_nothing_in_a_random_run() {
         for (other in things) this.seen += $"{try other.T1.id else 0},{try other.New.world_position else 0},{other.hull.layer};";
         // The list is the script's to change, and the next one is whole again.
         if (this.below(5) == 0) things.pop();
-        if (things.len() == 0) return;
+        if (things.length == 0) return;
         for (i in 0..3) {
-            let it = things[this.below(things.len())];
+            let it = things[this.below(things.length)];
             this.change(it, this.below(12), this.below(5));
         }
     }
@@ -2127,7 +2378,7 @@ fn the_character_controller_plays_the_same_on_every_tier() {
     walks_the_course(&from_aot);
 
     // The others play in the same world, one after the other.
-    let mut play_on = |name: &str, host: GameplayHost, world: World| {
+    let play_on = |name: &str, host: GameplayHost, world: World| {
         let mut game = Game { host, world };
         let run = course(name, &mut game, &start);
         same(name, 1, &from_aot, &run);

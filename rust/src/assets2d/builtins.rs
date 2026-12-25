@@ -441,7 +441,7 @@ fn load_frame(
 fn animator() -> ComponentType<Animator2D> {
     ComponentType::new(ANIMATOR_2D, Animator2D::default)
         .category("Rendering 2D")
-        .text("Clip", |a| a.clip.clone(), |a, v| v.clone_into(&mut a.clip))
+        .text("Clip", |a| &a.clip, |a, v| v.clone_into(&mut a.clip))
         .float("Speed", |a| a.speed, |a, v| a.speed = v)
         .bool("Loop", |a| a.looping, |a, v| a.looping = v)
         .bool("Playing", |a| a.playing, |a, v| a.playing = v)
@@ -461,7 +461,7 @@ fn text_2d() -> ComponentType<Text2D> {
         text
     })
     .category("Rendering 2D")
-    .text("Text", |t| t.text.clone(), |t, v| v.clone_into(&mut t.text))
+    .text("Text", |t| &t.text, |t, v| v.clone_into(&mut t.text))
     .float(
         "Scale",
         |t| t.size / TEXT_BASE_SIZE,
@@ -594,7 +594,7 @@ fn camera_controller() -> ComponentType<horizon_camera::Camera2DControllerCompon
     })
     .category("Camera")
     .bool("Active", |s| s.active, |s, v| s.active = v)
-    .text("Follow", |s| s.follow().to_owned(), |s, v| s.set_follow(v))
+    .text("Follow", |s| s.follow(), |s, v| s.set_follow(v))
     .vec2(
         "At",
         |s| s.camera.position,
@@ -676,7 +676,7 @@ fn audio_source() -> ComponentType<horizon_audio::SceneAudioSource2D> {
     .category("Audio")
     .text(
         "Audio",
-        |s| s.sound_path.clone(),
+        |s| &s.sound_path,
         |s, v| {
             s.sound_path = v.to_owned();
             s.source.clip = None;
@@ -734,7 +734,7 @@ fn tile_map() -> ComponentType<crate::components2d::TileMapComponent> {
         .category("Rendering 2D")
         .text(
             "Asset",
-            |s| s.asset_path.clone(),
+            |s| &s.asset_path,
             |s, v| s.asset_path = v.into(),
         )
         .vec2("Origin", |s| s.origin, |s, v| s.origin = v)
@@ -832,7 +832,7 @@ mod tests {
         #[cfg(feature = "nanite")]
         for name in [
             "NaniteMesh3D", "Animator3D", "BoneAttachment3D", "PrototypeBlock3D", "Material3D", "Ground3D", "GroundLayer3D", "DirectionalLight3D", "OmniLight3D", "SpotLight3D",
-            "WorldEnvironment3D", "ReflectionProbe3D", "LightProbeVolume3D", "GrassField3D", "ParticleEmitter3D", "Camera3D", "SpringArm3D", "RigidBody3D",
+            "WorldEnvironment3D", "ReflectionProbe3D", "LightProbeVolume3D", "PlantField3D", "PlantKind3D", "ParticleEmitter3D", "Camera3D", "SpringArm3D", "RigidBody3D",
             "Joint3D",
             "CharacterBody3D", "Collider3D", "AudioSource3D", "AudioListener3D", "Footsteps3D", "StepSound3D", "Ragdoll3D", "Water3D", "River3D", "Weather",
         ] {

@@ -12,14 +12,16 @@ use horizon_nanite::gpu::{C_REQUESTS, GpuEnvironment, GpuLight};
 use super::ease::ease;
 use super::grid::{Grid, Jumps, MOST_PROBES, MOST_VOLUMES, rows};
 use super::keep::{self, Part, Progress, Saving};
+use super::shares::{Factors, Held, Parts};
 use super::sight::{Ball, Far, Tiles, UNKNOWN, balls_in};
 use super::stood::{self, Known, Shape, Stood};
 use super::{Field, GATHER_PASS, LIGHT, PASSES, PLACE, SIGHT, Stage, is_wanted};
 use crate::at_once::{array_at_once, join};
-use crate::capture::{Capture, FACES, NEAR, Studio};
+use crate::capture::{Capture, FACES, Gather, Lit, NEAR, Studio};
 use crate::frame::Passes;
 use crate::resources::{Gpu, SceneResources, storage_buffer, uniform_buffer};
 use crate::sky::bind;
+use crate::trial::{NEAR_FIRST, PROBE_FIRST};
 use crate::{KeptLight, LightProbeVolume, LightStore, RenderWorld3D};
 
 /// Times a probe is drawn at least after something changed. Each one takes the light one bounce further.
@@ -58,6 +60,9 @@ const GROUP: u32 = 96;
 const FIRST_FEW: usize = 32;
 /// Rounds of the first group before the next one begins.
 const FIRST_ROUNDS: u8 = 3;
+/// With `near_first`, the rounds that the probes near the camera get at most on top of their own once nobody is dark. Before the
+/// others begin their light has gone to and fro often enough then that little is missing in most rooms.
+const NEAR_ROUNDS: u8 = 4;
 /// Rounds after which the next group begins in any case. Something that moves all the time has probes drawn again without an end.
 const LONGEST_ROUNDS: u8 = 6;
 /// The part of a finished probe's light that one without light is thought to get, if they may see each other. Too dark is
@@ -97,6 +102,22 @@ const _: () = assert!(UNTOLD + 60_000.0 < IN_DOUBT);
 /// Probes in a frame of which it is asked whether what they see of the places around them is still so, and those that say it.
 const DOUBTS: u32 = 64;
 const SAID: usize = 512;
+/// Probes beside something that changed that may be drawn on top of `light_probe_faces`, and the frames after which one more may.
+/// Something that moves all the time would have them drawn in every frame otherwise.
+const AHEAD: u32 = 96;
+const AHEAD_AGAIN: u32 = 4;
+/// Of so many probes one is of the round that runs while others wait beside something that changed and none are left on top. Where new
+/// things come all the time some always wait, and the round must get on too.
+const ROUND_TOO: u32 = 2;
+/// Metres that a probe steps back among those that wait when what it saw had changed again by the time it was drawn.
+const STEPS_BACK: f32 = 1.0;
+/// A program that draws ten frames a second may draw this many times as many of them in each.
+const SLOW: f32 = 4.0;
+/// Seconds without a frame after which a program has rested and wasn't slow.
+const RESTED: f32 = 0.3;
+/// For the test that wants to see what happens without the boxes around things that jump.
+#[cfg(test)]
+pub(super) static NO_BOX_BESIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// `Gather` in gather.wgsl.
 #[repr(C)]
@@ -109,6 +130,8 @@ pub struct GpuGather {
     index: u32,
     cell: [u32; 3],
     slot: u32,
+    held: u32,
+    pad: [u32; 3],
 }
 
 /// `Answer` in gather.wgsl: what a probe has around it.
@@ -120,12 +143,13 @@ pub struct Around {
     /// Metres to the nearest back and the nearest front.
     back: f32,
     front: f32,
-    /// The mean from all directions.
-    light: f32,
+    pad0: f32,
     to_back: [f32; 3],
     pad1: f32,
     to_front: [f32; 3],
     pad2: f32,
+    /// Of each part, the mean from all directions, at the strength that it is kept for.
+    light: Parts,
     far: Far,
 }
 
@@ -201,14 +225,17 @@ struct Probe {
     answer: Option<Answer>,
     /// It has been drawn with light since the volume is there.
     lit: bool,
+    /// Its light doesn't count at the moment although it was drawn before, because no place was found for it or it stands somewhere else
+    /// now. When it is drawn again all of it is back in one frame.
+    gone: bool,
     /// It had light once, or no place was found for it. The groups after its own don't wait for it any more, whatever moves
     /// around it.
     once: bool,
     /// How far it is from its place in the grid. What the GPU shows stays where it was until it is drawn here with light.
     at: Vec3,
     /// What it had around it the last time, and how far that was from the time before.
-    light: f32,
-    change: f32,
+    light: Parts,
+    change: Parts,
     /// Lux that it is thought to get as long as it has no light.
     guess: f32,
     /// Somebody has told it that.
@@ -220,20 +247,23 @@ struct Probe {
     doubts: bool,
     /// This round isn't its turn.
     skips: bool,
+    /// Something beside it has come, moved or gone. It is drawn before all others and waits for no round, because the places that
+    /// were uncovered have no light but what is thought until it says that it sees them.
+    first: bool,
 }
 
 /// Whether the end of a round finds nothing to do with a probe, in this frame or in any other until something changes.
 fn has_ended(probe: &Probe) -> bool {
     !(probe.waits || probe.looks || probe.left > 0 || probe.asked || probe.outdated || probe.skips)
         && probe.answer.is_none()
-        && probe.change == 0.0
+        && probe.change == Parts::default()
 }
 
 impl Probe {
     /// Looks for its place from the beginning, whatever it knew. So the place depends on nothing but what stands around it.
     fn look(&mut self) {
         (self.looks, self.waited, self.moves, self.at) = (true, 0, MOVES, BESIDE);
-        (self.left, self.asked, self.outdated, self.answer) = (ROUNDS, false, false, None);
+        (self.left, self.asked, self.outdated, self.answer, self.first) = (ROUNDS, false, false, None, false);
     }
     /// `far` is what is known of its sight, which it may have although it has no answer.
     fn progress(&self, far: Far) -> Progress {
@@ -248,6 +278,7 @@ impl Probe {
             answer.is_some_and(|a| a.unsure),
             answer.is_some_and(|a| a.spans),
             self.waits,
+            self.doubts,
         ];
         Progress {
             at: self.at.into(),
@@ -275,6 +306,7 @@ impl Probe {
             outdated: false,
             answer: is(4).then_some(Answer { around: from.around, coarse: is(5), unsure: is(6), spans: is(7) }),
             lit: is(3),
+            gone: is(3) && !is(1),
             once: is(3) || !is(0) && !is(1),
             at: from.at.into(),
             light: from.light,
@@ -282,8 +314,9 @@ impl Probe {
             guess: if from.guess >= 0.0 { from.guess } else { UNTOLD },
             told: from.guess >= 0.0,
             hears: [if from.guess >= 0.0 { from.guess / (std::f32::consts::PI * GUESS) } else { f32::INFINITY }, f32::INFINITY],
-            doubts: false,
+            doubts: is(9),
             skips: false,
+            first: false,
         }
     }
     /// Whether it gives all the light it can for now, or none for good.
@@ -305,13 +338,13 @@ impl Probe {
     /// Whether it is drawn in a round in which probes look for places, or in one for light. While some are still dark, one
     /// that has light gets more of it only until `enough` rounds are left.
     fn is_next(&self, looking: bool, enough: u8) -> bool {
-        !self.waits && self.looks == looking && (looking || !self.skips && self.left > if self.lit { enough } else { 0 })
+        !self.waits && !self.first && self.looks == looking && (looking || !self.skips && self.left > if self.lit { enough } else { 0 })
     }
 }
 
-/// Whether the light around a probe is still on its way when the brightest one has `most`.
-fn is_unsettled(probe: &Probe, most: f32) -> bool {
-    probe.counts && probe.change > (probe.light * SMALL[0]).max(most * SMALL[1])
+/// Whether the light around a probe is still on its way when the brightest ones have `most`.
+fn is_unsettled(probe: &Probe, seen: &Seen, most: &Parts) -> bool {
+    probe.counts && seen.held.is_unsettled(&seen.environment, &probe.light, &probe.change, most, SMALL)
 }
 
 const FREE: u8 = 0;
@@ -331,7 +364,12 @@ struct Copy {
 /// What the light depends on besides what stands in the world.
 #[derive(Default)]
 struct Seen {
+    /// With the strengths that its parts are kept for, see [`Held::fixed`].
     environment: GpuEnvironment,
+    /// The parts that there are, or have been since the first volume came.
+    held: Held,
+    /// What they count for in this frame.
+    factors: Factors,
     /// The lamps as the faces are lit by them. One that flickers stays here as it was at first.
     lights: Vec<GpuLight>,
     /// The lamps of the last frame, and how long all of them have been as they are.
@@ -366,6 +404,25 @@ struct Changes {
     things: Option<Vec<Ball>>,
 }
 
+/// The pipelines that draw the probes and gather what they find. They stay when the scene is another one, with which all of
+/// [`Work`] begins anew.
+pub struct Tools {
+    /// By place in `PASSES`, from `LIGHT` on.
+    stages: [Stage; 3],
+    gather: Gather,
+    pub(super) add: super::ease::Stage,
+}
+
+impl Tools {
+    pub fn new(gpu: &Gpu) -> Self {
+        debug_assert_eq!(GATHER_PASS.entry, PASSES[LIGHT].entry);
+        let stages = || array_at_once(|at| Stage::new(gpu, &PASSES[[LIGHT, SIGHT, PLACE][at]]));
+        let others = || join(|| Gather::new(gpu), || super::ease::adding(gpu));
+        let (stages, (gather, add)) = join(stages, others);
+        Self { stages, gather, add }
+    }
+}
+
 pub struct Work {
     capture: Capture,
     /// By place in `PASSES`, from `LIGHT` on.
@@ -391,6 +448,17 @@ pub struct Work {
     groups: Option<(u64, [wgpu::BindGroup; 3])>,
     /// The probe whose faces are being drawn, and the next of them.
     current: Option<(u32, u32)>,
+    /// Those with [`Probe::first`] that wait to be drawn, by their metres to what changed. The last one is the next.
+    ahead: Vec<(f32, u32)>,
+    /// The same for those that were drawn and whose answers are on their way.
+    ahead_asked: Vec<(f32, u32)>,
+    /// How many of them may still be drawn on top of `light_probe_faces`, see [`AHEAD`].
+    on_top: u32,
+    /// Counts up through the probes that are drawn while some wait ahead and none are left on top.
+    by_turns: u32,
+    /// When the last frame was, and as how many frames of a fast program this one counts.
+    last_frame: Option<Instant>,
+    slow: u32,
     /// Counts up through the probes.
     next: u32,
     /// This round is for places. All probes of a round are drawn before any of them moves or counts, so when their answers
@@ -440,6 +508,7 @@ pub struct Work {
     round: [u32; 2],
     /// Counts up through those who take turns while light never rests.
     turn: usize,
+    near: NearFirst,
     /// Pages that had come when the last round ended.
     came: u64,
     /// Rounds that were added because light still changed.
@@ -479,15 +548,31 @@ pub fn draw_probes(passes: &mut Passes, gpu: &Gpu, scene: &mut SceneResources, w
     if !is_wanted(world) {
         // Probes that come to such a scene later find eyes that are used to it.
         (passes.gi.field, passes.gi.work, passes.gi.begins) = (None, None, 0);
-        // Most of a scene comes in one frame, and nobody has seen it while there is nothing in it.
-        passes.gi.seen_without |= !world.instances.is_empty() && world.views.iter().any(|view| !view.covered);
+        (passes.gi.waits, passes.gi.seen_without) = (false, passes.gi.seen_without || is_seen(world));
         return;
     }
-    let mut work = passes.gi.work.take().unwrap_or_else(|| Work::new(gpu));
+    let ready = [passes.gi.is_ready(gpu), passes.draws_faces(gpu)];
+    let (true, Some(tools)) = (ready == [true; 2], passes.gi.tools.made()) else {
+        // The scene is lit as one without probes until their pipelines are made, and then as one that gets its probes later.
+        (passes.gi.waits, passes.gi.seen_without) = (true, passes.gi.seen_without || is_seen(world));
+        if passes.gi.seen_without {
+            // Eyes get used to the scene as it is meanwhile.
+            passes.gi.begins = 0;
+        }
+        return;
+    };
+    passes.gi.waits = false;
+    let mut work = passes.gi.work.take().unwrap_or_else(|| Work::new(gpu, tools));
+    work.capture.let_go(scene);
     work.draw(passes, gpu, scene, world, frame);
-    ease(&mut passes.gi, gpu);
+    ease(&mut passes.gi, gpu, work.seen.factors);
     passes.gi.begins = passes.gi.begins.saturating_sub(1).min(if work.has_first_light() { COMES_IN as u32 } else { u32::MAX });
     passes.gi.work = Some(work);
+}
+
+/// Whether somebody sees the world as it is now. Most of a scene comes in one frame, and before that there is nothing in it.
+fn is_seen(world: &RenderWorld3D) -> bool {
+    !world.instances.is_empty() && world.views.iter().any(|view| !view.covered)
 }
 
 /// Writes the light of the probes for a program that ends, see [`Work::save_now`].
@@ -499,13 +584,10 @@ pub fn save_now(passes: &mut Passes, gpu: &Gpu, world: &RenderWorld3D) {
 }
 
 impl Work {
-    pub fn new(gpu: &Gpu) -> Self {
-        debug_assert_eq!(GATHER_PASS.entry, PASSES[LIGHT].entry);
-        let stages = || array_at_once(|at| Stage::new(gpu, &PASSES[[LIGHT, SIGHT, PLACE][at]]));
-        let (stages, capture) = join(stages, || Capture::new(gpu));
+    fn new(gpu: &Gpu, tools: &Tools) -> Self {
         Self {
-            capture,
-            stages,
+            capture: Capture::new(gpu, &tools.gather),
+            stages: tools.stages.clone(),
             gather: uniform_buffer(gpu, "gather", size_of::<GpuGather>() as u64),
             answers: storage_buffer(gpu, "answers of the probes", (ANSWERS * size_of::<Around>()) as u64),
             asked: [("pages for a probe", 1), ("pages for probes", ANSWERS as u64)]
@@ -521,6 +603,12 @@ impl Work {
             made_for: vec![],
             groups: None,
             current: None,
+            ahead: vec![],
+            ahead_asked: vec![],
+            on_top: AHEAD,
+            by_turns: 0,
+            last_frame: None,
+            slow: 1,
             next: 0,
             looking: true,
             starting: false,
@@ -545,6 +633,7 @@ impl Work {
             changing: 0,
             round: [0; 2],
             turn: 0,
+            near: NearFirst::default(),
             came: 0,
             added: 0,
             seen: Seen::default(),
@@ -559,6 +648,11 @@ impl Work {
             lamps_come: false,
             saving: None,
         }
+    }
+
+    /// Whether the next round is for places.
+    fn any_looks(&self) -> bool {
+        self.probes.iter().any(|probe| probe.looks && !probe.waits && !probe.first)
     }
 
     /// Some probes begin again, and nobody knows yet which.
@@ -608,6 +702,11 @@ impl Work {
         self.calm >= CALM && (self.first_group || !self.starting)
     }
 
+    /// Whether something stands still that the probes will look at again in a moment.
+    pub fn is_about_to_look(&self) -> bool {
+        self.stood.comes_to_rest()
+    }
+
     pub fn is_starting(&self) -> bool {
         self.starting
     }
@@ -622,6 +721,12 @@ impl Work {
     /// Whether all light that was found is on its way to its file.
     pub fn is_kept(&self) -> bool {
         self.saving.is_none() && self.left() == 0 && !self.books.iter().any(|book| book.new)
+    }
+
+    /// Frames of the round that runs.
+    #[cfg(test)]
+    pub fn frames_of_round(&self) -> u32 {
+        self.round[0]
     }
 
     #[cfg(test)]
@@ -649,36 +754,48 @@ impl Work {
     }
 
     fn draw(&mut self, passes: &mut Passes, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D, frame: u32) {
-        let fits = passes.gi.field.is_some() && self.made_for == world.light_probes;
+        let held = self.seen.held.and(if passes.gi.whole { Held::default() } else { Held::by(&world.environment) });
+        self.seen.factors = if passes.gi.whole { Factors::ONE } else { Factors::of(&world.environment, &world.shares) };
+        // With a new part all of the light gets an image with another layer, and what was found goes there.
+        let fits = passes.gi.field.is_some() && self.made_for == world.light_probes && self.seen.held == held;
+        self.seen.held = held;
         if !fits {
             self.start(passes, gpu, world);
         }
         self.jumps.clear();
         self.receive(gpu, passes);
+        // A browser has no such clock. A program that rested draws its first frame as fast as any other.
+        if !cfg!(target_arch = "wasm32") {
+            let since = self.last_frame.replace(Instant::now()).map_or(0.0, |last| last.elapsed().as_secs_f32());
+            self.slow = if since < RESTED { (since * 60.0).round().clamp(1.0, SLOW) as u32 } else { 1 };
+        }
         self.round[0] = self.round[0].saturating_add(1);
         let looking = self.looking;
         self.covered = world.views.iter().any(|view| view.covered);
         self.list_open(passes);
+        let faces = world.views.iter().map(|view| view.settings.light_probe_faces).max().unwrap_or(0);
         let is_through = |probe: &Probe| {
-            probe.looks != looking || if probe.asked { probe.answer.is_some() } else { !probe.is_next(looking, self.begins()) }
+            let has_nothing = probe.first || probe.looks != looking;
+            has_nothing || if probe.asked { probe.answer.is_some() } else { !probe.is_next(looking, self.begins()) }
         };
         if self.ended {
             // A round without probes, over in the frame in which it begins.
             (self.came, self.round) = (passes.stream.came(), [0, self.round[0]]);
-        } else if self.current.is_none() && self.open().all(is_through) {
+        } else if self.current.is_none() && self.open().all(is_through) && self.open().any(|probe| !probe.first) {
             self.end_round(gpu, passes, world);
-            self.take_turns(passes, world);
+            self.take_turns(passes, world, faces);
             self.reopen();
             self.list_open(passes);
             self.ended = self.open.is_empty();
         }
         self.look_for_changes(passes, gpu, world);
+        self.take_ahead(gpu, passes);
+        self.on_top = (self.on_top + u32::from(frame.is_multiple_of(AHEAD_AGAIN))).min(AHEAD);
         let is_coming = self.take_files(passes, gpu, world);
         self.fade(passes);
         self.come_in(passes, gpu);
         self.doubt(passes, gpu);
 
-        let faces = world.views.iter().map(|view| view.settings.light_probe_faces).max().unwrap_or(0);
         let faces = if self.starting { faces * 4 } else { faces };
         (self.faces, self.rests) = (0, faces == 0 || !crate::capture::has_room(world, 0));
         // A mesh that isn't there yet would let the sky in.
@@ -703,13 +820,24 @@ impl Work {
         let Some(copy) = self.free_copy(gpu) else { return };
         self.list_open(passes);
         // The rounds may have changed since its first face, and then the others would be drawn in another way.
-        self.current = self.current.filter(|(index, _)| self.probes[*index as usize].looks == self.looking);
+        self.current = self.current.filter(|(index, _)| {
+            let probe = &self.probes[*index as usize];
+            probe.first || probe.looks == self.looking
+        });
         self.copies[copy].spans = self.current.is_some();
-        for _ in 0..faces.min((ANSWERS as u32) * FACES) {
-            let Some((index, face)) = self.current.take().or_else(|| Some((self.choose()?, 0)))
-            else {
+        let (mut usual, mut on_top) = (faces, self.faces_on_top(faces));
+        while usual + on_top > 0 && self.faces < (ANSWERS as u32) * FACES {
+            let next = self.current.take().or_else(|| Some((self.choose_first(usual > 0, on_top > 0)?, 0)));
+            let Some((index, face)) = next else { break };
+            if self.probes[index as usize].first && on_top > 0 {
+                on_top -= 1;
+                self.on_top -= u32::from(face == 0);
+            } else if usual > 0 {
+                usual -= 1;
+            } else {
+                self.current = Some((index, face));
                 break;
-            };
+            }
             self.face(passes, gpu, scene, world, frame, (index, face), copy);
             self.current = (face + 1 < FACES).then_some((index, face + 1));
             self.faces += 1;
@@ -723,6 +851,10 @@ impl Work {
         }
         // The faces of a probe that goes on in the next frame.
         self.capture.submit(gpu);
+        // `doubt` has told of those that changed before.
+        if let Some(field) = &mut passes.gi.field {
+            field.jumps.clone_from(&self.jumps);
+        }
         #[cfg(test)]
         {
             let goes_on = |probe: &&Probe| !has_ended(probe);
@@ -761,15 +893,17 @@ impl Work {
             outdated: false,
             answer: None,
             lit: false,
+            gone: false,
             once: false,
             at: BESIDE,
-            light: 0.0,
-            change: 0.0,
+            light: Parts::default(),
+            change: Parts::default(),
             guess: UNTOLD,
             told: false,
             hears: [f32::INFINITY; 2],
             doubts: false,
             skips: false,
+            first: false,
         };
         // Nobody goes on with what was coming in, because all of them get other numbers.
         for (index, _) in std::mem::take(&mut self.coming) {
@@ -781,7 +915,7 @@ impl Work {
         self.doubting.clear();
         let mut old_books: Vec<_> = std::mem::take(&mut self.books).into_iter().map(Some).collect();
         passes.gi.generations += 1;
-        let mut field = Field::new(gpu, passes.gi.generations, grids);
+        let mut field = Field::new(gpu, passes.gi.generations, grids, self.seen.held);
         let old_grids = old_field.as_ref().map_or(&[][..], |old| &old.grids);
         // First probe there and here, and how many.
         let mut carried: Vec<[u32; 3]> = vec![];
@@ -813,6 +947,9 @@ impl Work {
             *index = number(*index).unwrap_or(NOBODY);
         }
         self.current = self.current.and_then(|(index, face)| Some((number(index)?, face)));
+        for ahead in [&mut self.ahead, &mut self.ahead_asked] {
+            ahead.retain_mut(|(_, index)| number(*index).map(|here| *index = here).is_some());
+        }
         self.next = 0;
         if let Some(old) = &old_field {
             keep::carry(gpu, old, &field, &carried);
@@ -821,7 +958,7 @@ impl Work {
             (self.unsaved, self.first_group, self.near_ones, self.lamps_come) = (0, false, false, false);
             self.first_few = false;
             (self.elsewhere, self.seen_rounds) = (false, 0);
-            self.seen.environment = light_of(&world.environment);
+            self.seen.environment = self.fixed(passes, world);
             self.seen.lights.clone_from(&world.lights);
             // A flame is never twice as bright as it was, and the light was found when it had some other brightness.
             if let Some((store, _)) = &passes.gi.store {
@@ -851,7 +988,7 @@ impl Work {
             added = Some(added.map_or(kept, |added| added.min(kept)));
         }
         self.added = added.unwrap_or(0);
-        self.looking = self.probes.iter().any(|probe| probe.looks && !probe.waits);
+        self.looking = self.any_looks();
         self.starting = self.probes.iter().any(Probe::is_new);
         // Where a volume is new in a scene, or all of them in one that was drawn without any, the light of before stays until all
         // of its probes have light. In a scene that nobody has seen yet the first probes are enough.
@@ -862,10 +999,15 @@ impl Work {
         }
     }
 
+    /// The surroundings that the faces are lit by.
+    fn fixed(&self, passes: &Passes, world: &RenderWorld3D) -> GpuEnvironment {
+        if passes.gi.whole { light_of(&world.environment) } else { self.seen.held.fixed(&world.environment) }
+    }
+
     /// What the file of a volume is found by in the light of now.
     fn name(&self, passes: &Passes, world: &RenderWorld3D, number: usize) -> Vec<u8> {
         let volume = passes.gi.field.as_ref().map(|field| field.grids[number].volume);
-        volume.map_or(vec![], |volume| keep::name(&volume, &light_of(&world.environment), &self.seen.lights))
+        volume.map_or(vec![], |volume| keep::name(&volume, &self.fixed(passes, world), &self.seen.lights))
     }
 
     /// All probes look for their places again. Until they have found them the light stays as it is. A volume that is still to be
@@ -887,7 +1029,7 @@ impl Work {
         }
         self.current = self.current.filter(|(index, _)| !looks(*index));
         (self.next, self.added, self.unsaved) = (0, 0, 0);
-        self.looking = self.probes.iter().any(|probe| probe.looks && !probe.waits);
+        self.looking = self.any_looks();
     }
 
     /// Takes the light of a volume from its file, if there is one for what shines now. Unfinished light only helps where there
@@ -910,6 +1052,10 @@ impl Work {
         for (index, progress) in own.clone().zip(&kept.probes) {
             self.probes[index] = Probe::at_progress(number as u16, progress);
             self.far[index] = progress.around.far;
+            // The file has the places without it, and without it what they don't see would be black until they are drawn again.
+            if self.probes[index].doubts {
+                self.doubting.push(index as u32);
+            }
         }
         // Answers of before would move probes that are somewhere else now.
         let own_ones = first..first + count;
@@ -949,7 +1095,7 @@ impl Work {
                 is_coming = true;
             } else {
                 self.added = self.added.min(kept.unwrap_or(0));
-                self.looking = self.probes.iter().any(|probe| probe.looks && !probe.waits);
+                self.looking = self.any_looks();
             }
         }
         is_coming
@@ -1052,7 +1198,7 @@ impl Work {
             parts.push(Part {
                 name: self.name(passes, world, number),
                 lamps: (
-                    keep::lamps_name(&grid.volume, &light_of(&world.environment)),
+                    keep::lamps_name(&grid.volume, &self.fixed(passes, world)),
                     self.seen.lights.iter().filter(|light| keep::reaches(light, &grid.volume)).copied().collect(),
                 ),
                 first: grid.first,
@@ -1079,6 +1225,35 @@ impl Work {
         Some(index)
     }
 
+    /// How many faces may be drawn on top of the usual ones, for those beside something that changed. What is uncovered should be right
+    /// after half a second, so a program with few frames a second draws more of them in each. There are never more than [`AHEAD`] in a
+    /// row, so frames that are slow because of them don't stay so.
+    fn faces_on_top(&self, usual: u32) -> u32 {
+        if self.ahead.is_empty() && !self.current.is_some_and(|(index, _)| self.probes[index as usize].first) {
+            return 0;
+        }
+        (usual * PROBE_FIRST.get().max(1.0) as u32 * self.slow - usual).min(self.on_top * FACES)
+    }
+
+    /// The next probe that is drawn: the nearest to what changed as long as some are allowed `on_top`, and then by turns with the round.
+    fn choose_first(&mut self, usual: bool, on_top: bool) -> Option<u32> {
+        while self.ahead.last().is_some_and(|(_, index)| !self.probes[*index as usize].first || self.probes[*index as usize].asked) {
+            self.ahead.pop();
+        }
+        if !on_top && usual {
+            self.by_turns += u32::from(!self.ahead.is_empty());
+            if (self.ahead.is_empty() || self.by_turns.is_multiple_of(ROUND_TOO))
+                && let Some(index) = self.choose()
+            {
+                return Some(index);
+            }
+        }
+        let next = self.ahead.pop();
+        // Only its last face says that it was asked, and `take_ahead` wants to know then how near it is.
+        self.ahead_asked.extend(next);
+        next.map(|(_, index)| index).or_else(|| if usual { self.choose() } else { None })
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn face(
         &mut self,
@@ -1090,10 +1265,12 @@ impl Work {
         (index, face): (u32, u32),
         copy: usize,
     ) {
+        let whole = passes.gi.whole;
         let Some(field) = &passes.gi.field else { return };
+        let held = field.held;
         let probe = &mut self.probes[index as usize];
         let grid = &field.grids[probe.grid as usize];
-        let lit = !self.looking;
+        let lit = !probe.looks;
         let place = grid.home(index) + probe.at;
         let last = face + 1 == FACES;
         let copy = &mut self.copies[copy];
@@ -1107,6 +1284,8 @@ impl Work {
                 index,
                 cell: grid.cell(index),
                 slot,
+                held: held.bits(),
+                pad: [0; 3],
             };
             gpu.queue.write_buffer(&self.gather, 0, bytemuck::bytes_of(&gather));
             probe.asked = true;
@@ -1127,7 +1306,8 @@ impl Work {
         let (at, guess, places) = (probe.at, probe.guess, field.places.clone());
         let (stages, groups, [asked, all_asked]) = (&self.stages, &self.groups, &self.asked);
         let mut studio = Studio { gpu, scene, passes, world, lamps: &self.seen.lights, frame };
-        self.capture.draw(&mut studio, place, face, lit, |encoder, scene, _| {
+        let how = Lit::InParts { held, environment: &self.seen.environment, whole };
+        self.capture.draw(&mut studio, place, face, if lit { how } else { Lit::Not }, |encoder, scene, _| {
             let to = u64::from(face) * ASKED;
             encoder.copy_buffer_to_buffer(&scene.counters, u64::from(C_REQUESTS) * 4, asked, to, 4);
             encoder.copy_buffer_to_buffer(&scene.requests, 0, asked, to + 8, PAGES * 8);
@@ -1147,7 +1327,7 @@ impl Work {
         }
         // It goes with the next submission, which is the first that sees the new light.
         if lit && last {
-            let probe = &self.probes[index as usize];
+            let probe = &mut self.probes[index as usize];
             let is = if probe.lit { probe.whole() } else { 1.0 / COMES_IN };
             gpu.queue.write_buffer(
                 &places,
@@ -1156,6 +1336,10 @@ impl Work {
             );
             if is < 1.0 {
                 self.coming.push((index, is));
+            }
+            // The pixels around it that take turns would show it one after the other.
+            if std::mem::take(&mut probe.gone) && let Some(field) = &passes.gi.field {
+                self.jumps.add(&field.grids[probe.grid as usize], index);
             }
         }
     }
@@ -1259,53 +1443,16 @@ impl Work {
         // too long.
         let missed = moving || self.probes.iter().any(|probe| probe.answer.is_some_and(|answer| answer.coarse));
         let mut drawn = vec![];
-        for (index, probe) in (0u64..).zip(&mut self.probes) {
-            if probe.looks != looking {
+        for (index, probe) in (0u32..).zip(&self.probes) {
+            if probe.first || probe.looks != looking {
                 continue;
             }
-            let Some(answer) = probe.answer.take() else { continue };
-            let outdated = std::mem::take(&mut probe.outdated);
-            probe.asked = false;
-            drawn.push(index as u32);
-            if looking && answer.looks_again(probe.lit, missed) && probe.waited < PATIENCE {
-                probe.waited += 1;
-                continue;
+            if probe.answer.is_some() {
+                drawn.push(index);
             }
-            let spacing = field.grids[probe.grid as usize].step.min_element();
-            let verdict = judge(&answer.around, probe.at, spacing, probe.moves > 0);
-            // Beside something that never rests each answer is outdated. A probe that never had its turn takes it all the same, or
-            // it and all groups after its own would stay dark.
-            if outdated && verdict != Verdict::Stays && probe.once {
-                probe.look();
-                continue;
-            }
-            match verdict {
-                Verdict::Stays if looking => (probe.looks, probe.counts, probe.waited) = (false, true, 0),
-                Verdict::Stays => {
-                    // Its last light stays for good. Right after a start pages are missing, and what is seen without them can
-                    // be far off, so it is drawn once more.
-                    if probe.left == 1 && answer.looks_again(false, missed) && probe.waited < PATIENCE {
-                        probe.waited += 1;
-                    } else {
-                        (probe.left, probe.waited) = (probe.left.saturating_sub(1), 0);
-                    }
-                    (probe.lit, probe.once) = (true, true);
-                    (probe.light, probe.change) = (answer.around.light, (answer.around.light - probe.light).abs());
-                }
-                Verdict::Moves(to) => {
-                    (probe.at, probe.moves, probe.looks) = (to, probe.moves - 1, true);
-                    (probe.waited, probe.left) = (0, ROUNDS);
-                }
-                Verdict::Off => (probe.looks, probe.left, probe.once) = (false, 0, true),
-            }
-            // While it looks around, its light is still the one from where it stood.
-            if verdict == Verdict::Off || probe.counts && !looking && verdict != Verdict::Stays {
-                (probe.counts, probe.doubts) = (false, false);
-                self.coming.retain(|(coming, _)| u64::from(*coming) != index);
-                let is = if verdict == Verdict::Off { 0.0 } else { -1.0 - probe.guess };
-                gpu.queue.write_buffer(&field.places, index * 16, bytemuck::bytes_of(&probe.at.extend(is)));
-                self.jumps.add(&field.grids[probe.grid as usize], index as u32);
-            }
+        }
+        for index in &drawn {
+            self.take_answer(gpu, field, *index, missed);
         }
         if self.starting && !looking {
             self.seen_rounds = self.seen_rounds.saturating_add(u8::from(!self.covered && !drawn.is_empty()));
@@ -1315,25 +1462,129 @@ impl Work {
         for (grid, book) in field.grids.iter().zip(&mut self.books) {
             book.stood |= self.probes[grid.first as usize..][..grid.len() as usize].iter().all(|probe| !probe.looks);
         }
-        (self.next, self.looking) = (0, self.probes.iter().any(|probe| probe.looks && !probe.waits));
+        (self.next, self.looking) = (0, self.any_looks());
         if self.spreads && !looking && self.added < MORE_ROUNDS {
-            self.spread(&field.grids, &drawn);
+            let any = self.spread(&field.grids, &drawn);
+            // Small rounds near the camera are many, and those that they add are drawn in the next one for all.
+            self.added += u32::from(any && self.near.small.is_none());
         }
         self.go_on();
         // What is left of its changes once all of them rest is of no concern later. When the brightest light of a level goes
         // out, that would be much beside the new brightest one, and would have rooms drawn again that nobody touched.
         if self.probes.iter().all(|probe| !probe.looks && probe.left == 0) {
-            self.probes.iter_mut().for_each(|probe| probe.change = 0.0);
+            self.probes.iter_mut().for_each(|probe| probe.change = Parts::default());
         }
     }
 
+    /// What a probe does with its answer: it moves out of a wall, takes the light, or doesn't count any more. `missed` says whether
+    /// pages may have been missing.
+    fn take_answer(&mut self, gpu: &Gpu, field: &Field, index: u32, missed: bool) {
+        let probe = &mut self.probes[index as usize];
+        let Some(answer) = probe.answer.take() else { return };
+        let looking = probe.looks;
+        let outdated = std::mem::take(&mut probe.outdated);
+        probe.asked = false;
+        if looking && answer.looks_again(probe.lit, missed) && probe.waited < PATIENCE {
+            probe.waited += 1;
+            return;
+        }
+        let spacing = field.grids[probe.grid as usize].step.min_element();
+        let verdict = judge(&answer.around, probe.at, spacing, probe.moves > 0);
+        // Beside something that never rests each answer is outdated. A probe that never had its turn takes it all the same, or
+        // it and all groups after its own would stay dark.
+        if outdated && verdict != Verdict::Stays && probe.once {
+            probe.look();
+            return;
+        }
+        match verdict {
+            Verdict::Stays if looking => (probe.looks, probe.counts, probe.waited) = (false, true, 0),
+            Verdict::Stays => {
+                // Its last light stays for good. Right after a start pages are missing, and what is seen without them can
+                // be far off, so it is drawn once more.
+                if probe.left == 1 && answer.looks_again(false, missed) && probe.waited < PATIENCE {
+                    probe.waited += 1;
+                } else {
+                    (probe.left, probe.waited) = (probe.left.saturating_sub(1), 0);
+                }
+                (probe.lit, probe.once) = (true, true);
+                let light = answer.around.light;
+                probe.change = std::array::from_fn(|part| (light[part] - probe.light[part]).abs());
+                probe.light = light;
+            }
+            Verdict::Moves(to) => {
+                (probe.at, probe.moves, probe.looks) = (to, probe.moves - 1, true);
+                (probe.waited, probe.left) = (0, ROUNDS);
+            }
+            Verdict::Off => (probe.looks, probe.left, probe.once) = (false, 0, true),
+        }
+        // While it looks around, its light is still the one from where it stood.
+        if verdict == Verdict::Off || probe.counts && !looking && verdict != Verdict::Stays {
+            (probe.counts, probe.doubts, probe.gone) = (false, false, probe.lit);
+            self.coming.retain(|(coming, _)| *coming != index);
+            let is = if verdict == Verdict::Off { 0.0 } else { -1.0 - probe.guess };
+            gpu.queue.write_buffer(&field.places, u64::from(index) * 16, bytemuck::bytes_of(&probe.at.extend(is)));
+            self.jumps.add(&field.grids[probe.grid as usize], index);
+        }
+    }
+
+    /// Takes in what those beside something that changed have seen, each as soon as its answer is there. One that has light and that
+    /// saw things as they are now goes on with the rounds like all others.
+    fn take_ahead(&mut self, gpu: &Gpu, passes: &Passes) {
+        let Some(field) = &passes.gi.field else { return };
+        let before = self.ahead.len();
+        let mut lit = vec![];
+        for (near, index) in std::mem::take(&mut self.ahead_asked) {
+            let probe = &self.probes[index as usize];
+            if !probe.first {
+                continue;
+            }
+            let Some(answer) = probe.answer else {
+                if probe.asked || self.current.is_some_and(|(current, _)| current == index) {
+                    self.ahead_asked.push((near, index));
+                } else {
+                    // Its answer never came.
+                    self.ahead.push((near, index));
+                }
+                continue;
+            };
+            let (looked, outdated) = (probe.looks, probe.outdated);
+            self.take_answer(gpu, field, index, answer.coarse);
+            let probe = &mut self.probes[index as usize];
+            probe.first = probe.looks || outdated && probe.left > 0 || looked && probe.counts;
+            // The round that runs doesn't wait for it once more, or it might never end.
+            probe.skips |= !probe.first && probe.left > 0;
+            if !looked && probe.counts {
+                lit.push(index);
+            }
+            if probe.first {
+                self.ahead.push((near + STEPS_BACK * f32::from(u8::from(outdated)), index));
+            }
+        }
+        if self.ahead.len() > before {
+            self.sort_ahead();
+        }
+        // In the round that comes next their light hardly changes any more, and nobody beside them would hear of it.
+        if self.spreads && !lit.is_empty() && self.spread(&field.grids, &lit) {
+            self.reopen();
+        }
+    }
+
+    fn sort_ahead(&mut self) {
+        self.ahead.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)));
+    }
+
     /// Says which probes the next round is for. While the light never rests, a round through all of a large level takes so long
-    /// that the sun is somewhere else by its end.
-    fn take_turns(&mut self, passes: &Passes, world: &RenderWorld3D) {
+    /// that the sun is somewhere else by its end. With `near_first` it is for a few near the camera, see [`NearFirst`].
+    fn take_turns(&mut self, passes: &Passes, world: &RenderWorld3D, faces: u32) {
         self.round = [0, self.round[0]];
         self.probes.iter_mut().for_each(|probe| probe.skips = false);
         let (Some(field), Some(view)) = (&passes.gi.field, world.views.first()) else { return };
-        if self.starting || !never_rests(self.rested, self.changing) {
+        if !never_rests(self.rested, self.changing) {
+            self.near_first(field, view.camera.position, view.camera.rotation * Vec3::NEG_Z, faces);
+            return;
+        }
+        self.near.small = None;
+        if self.starting {
             return;
         }
         let mut due: Vec<(f32, u32)> = vec![];
@@ -1343,6 +1594,46 @@ impl Work {
             due.extend((grid.first..grid.first + grid.len()).filter(is_due).map(away));
         }
         for index in others_of_a_turn(&mut due, &mut self.turn) {
+            self.probes[index as usize].skips = true;
+        }
+    }
+
+    /// Leaves out all but some probes near the camera, if `near_first` is on and nobody is dark anymore.
+    fn near_first(&mut self, field: &Field, eye: Vec3, ahead: Vec3, faces: u32) {
+        // `starting` only ends later in this frame, and the round that begins now is the first one after it.
+        if !NEAR_FIRST.on() || self.starting && self.probes.iter().any(Probe::is_new) {
+            self.near = NearFirst { small: None, extra: NEAR_ROUNDS };
+            return;
+        }
+        // Nobody gets light in a round for places.
+        if self.looking {
+            return;
+        }
+        let most = if self.near.extra > 0 { self.brightest() } else { Parts::default() };
+        let mut due = vec![];
+        for (number, grid) in field.grids.iter().enumerate() {
+            let to_world = grid.to_world();
+            for index in grid.first..grid.first + grid.len() {
+                let probe = &self.probes[index as usize];
+                if !probe.is_next(false, 0) {
+                    continue;
+                }
+                let place = to_world.transform_point3(Vec3::from(grid.cell(index).map(|c| c as f32)));
+                due.push(Due {
+                    index,
+                    more: probe.left - u8::from(probe.lit),
+                    unsettled: self.near.extra > 0 && is_unsettled(probe, &self.seen, &most),
+                    covered: field.grids[..number].iter().any(|over| over.holds(place)),
+                    away: away_from(eye, ahead, place),
+                });
+            }
+        }
+        // Each round waits a few frames for its last answers, as in `next_group`.
+        let group = GROUP.max(faces * 4) as usize;
+        for index in self.near.lift(&mut due, group) {
+            self.probes[index as usize].left += 1;
+        }
+        for index in self.near.others(&mut due, group) {
             self.probes[index as usize].skips = true;
         }
     }
@@ -1382,7 +1673,7 @@ impl Work {
         for (.., index) in &waiting {
             self.probes[*index as usize].waits = false;
         }
-        (self.next, self.looking) = (0, self.probes.iter().any(|probe| probe.looks && !probe.waits));
+        (self.next, self.looking) = (0, self.any_looks());
     }
 
     /// Probes that have light now say so to those around them that have none and that they may see. What a probe sees is only
@@ -1399,16 +1690,17 @@ impl Work {
             let grid = &field.grids[probe.grid as usize];
             let place = grid.home(index) + probe.at;
             let far = &self.far[index as usize];
+            let light = self.seen.factors.sum(&probe.light);
             for beside in grid.near(index, TELLS).filter(|beside| self.probes[*beside as usize].is_dark()) {
                 let there = grid.home(beside) + self.probes[beside as usize].at;
                 let least = told.entry(beside).or_insert(self.probes[beside as usize].hears);
                 if Tiles::reach(far, place, there) {
-                    least[0] = least[0].min(probe.light);
+                    least[0] = least[0].min(light);
                 }
                 // This one takes longer, so only those are asked that would change something.
                 let ball = Ball { center: grid.home(beside), radius: grid.step.min_element() * NEARLY };
-                if probe.light < least[1] && self.tiles.see(far, place, ball) {
-                    least[1] = probe.light;
+                if light < least[1] && self.tiles.see(far, place, ball) {
+                    least[1] = light;
                 }
             }
         }
@@ -1435,7 +1727,7 @@ impl Work {
             let from = |index: u32, probe: &Probe| field.grids[probe.grid as usize].home(index) + probe.at;
             let near = |only_seen: bool| {
                 let seen = lit().filter(|(index, probe)| !only_seen || Tiles::reach(&self.far[*index as usize], from(*index, probe), eye));
-                nearest_of(seen.map(|(index, probe)| (from(index, probe).distance_squared(eye), probe.light)).collect())
+                nearest_of(seen.map(|(index, probe)| (from(index, probe).distance_squared(eye), self.seen.factors.sum(&probe.light))).collect())
             };
             // Nobody sees a camera that is outside of all volumes or in something.
             most_of(near(true)).or_else(|| most_of(near(false)))
@@ -1451,7 +1743,7 @@ impl Work {
     fn think_of_the_rest(&mut self, gpu: &Gpu, passes: &Passes, world: &RenderWorld3D) {
         self.look_around_cameras(passes, world);
         let Some(field) = &passes.gi.field else { return };
-        let mut light: Vec<f32> = self.probes.iter().filter(|probe| probe.lit && probe.counts).map(|probe| probe.light).collect();
+        let mut light: Vec<f32> = self.probes.iter().filter(|probe| probe.lit && probe.counts).map(|probe| self.seen.factors.sum(&probe.light)).collect();
         if light.is_empty() {
             return;
         }
@@ -1555,13 +1847,13 @@ impl Work {
     }
 
     /// When something moves only the probes that see it are drawn again. Where their light changes, those beside them see
-    /// other light too, although they may not see the thing.
-    fn spread(&mut self, grids: &[Grid], drawn: &[u32]) {
+    /// other light too, although they may not see the thing. Says whether any of those had nothing to do before.
+    fn spread(&mut self, grids: &[Grid], drawn: &[u32]) -> bool {
         let most = self.brightest();
         let mut any = false;
         for index in drawn.iter().copied() {
             let probe = &self.probes[index as usize];
-            if !is_unsettled(probe, most) {
+            if !is_unsettled(probe, &self.seen, &most) {
                 continue;
             }
             let own = &grids[probe.grid as usize];
@@ -1574,11 +1866,13 @@ impl Work {
                 }
             }
         }
-        self.added += u32::from(any);
+        any
     }
 
-    fn brightest(&self) -> f32 {
-        self.probes.iter().filter(|probe| probe.counts).map(|probe| probe.light).fold(0.0, f32::max)
+    /// The most there is of each part.
+    fn brightest(&self) -> Parts {
+        let lit = self.probes.iter().filter(|probe| probe.counts);
+        lit.fold(Parts::default(), |most, probe| std::array::from_fn(|part| most[part].max(probe.light[part])))
     }
 
     /// Another round for the probes whose light still changes, once all have had theirs. In a white room that has just been
@@ -1590,7 +1884,7 @@ impl Work {
         let most = self.brightest();
         let mut any = false;
         for probe in &mut self.probes {
-            if is_unsettled(probe, most) {
+            if is_unsettled(probe, &self.seen, &most) {
                 (probe.left, any) = (1, true);
             }
         }
@@ -1617,13 +1911,18 @@ impl Work {
         let meshes = passes.stream.loaded();
         self.calm = if self.seen.meshes == meshes { self.calm.saturating_add(1) } else { 0 };
         let movers = self.movers(world, &passes.gi.meshes);
+        // A probe that is in doubt already has nothing new to say of it.
+        let jumped = self.stood.jumped();
+        #[cfg(test)]
+        let jumped = if NO_BOX_BESIDE.load(std::sync::atomic::Ordering::Relaxed) { vec![] } else { jumped };
+        jumped.into_iter().for_each(|ball| self.jumps.beside(ball));
         // While a scene loads all of it is new in every frame, and all probes are drawn once it is there.
         if self.calm < CALM {
             self.stood.forget();
         } else if !self.stood.is_known() {
             self.stood.learn(world, &passes.gi.meshes);
         }
-        let environment = light_of(&world.environment);
+        let environment = self.fixed(passes, world);
         self.seen.steady = if self.seen.last == world.lights { self.seen.steady.saturating_add(1) } else { 0 };
         self.seen.last.clone_from(&world.lights);
         // With a flame in it the light would never be finished, and no file would ever be found again.
@@ -1675,7 +1974,7 @@ impl Work {
                 self.load(passes, gpu, number, true);
             }
         }
-        self.looking = self.probes.iter().any(|probe| probe.looks && !probe.waits);
+        self.looking = self.any_looks();
     }
 
     /// Has the probes drawn again that see what changed, in the volumes that `which` says yes to.
@@ -1697,6 +1996,7 @@ impl Work {
     /// The same for one volume. Says whether there are any.
     fn mark_in(&mut self, grid: &Grid, changes: &Changes) -> bool {
         let (to_world, mut any) = (grid.to_world(), false);
+        let ahead = self.ahead.len();
         for index in grid.first..grid.first + grid.len() {
             let (probe, far) = (&mut self.probes[index as usize], &self.far[index as usize]);
             let place = to_world.transform_point3(Vec3::from(grid.cell(index).map(|c| c as f32))) + probe.at;
@@ -1722,6 +2022,19 @@ impl Work {
                 self.doubting.push(index);
             }
             (probe.left, any) = (ROUNDS, true);
+            // Those that stand no farther from it than from each other are the ones that light what it uncovers. At a start all of them
+            // are drawn anyway, in groups that must not depend on what comes first.
+            let near = |balls: &Vec<Ball>| balls.iter().map(|ball| place.distance(ball.center) - ball.radius).fold(f32::INFINITY, f32::min);
+            let near = changes.things.as_ref().filter(|_| other_place && !self.starting && PROBE_FIRST.on()).map_or(f32::INFINITY, near);
+            if near <= grid.step.max_element() && !probe.first {
+                probe.first = true;
+                let is_drawn = probe.asked || self.current.is_some_and(|(current, _)| current == index);
+                let list = if is_drawn { &mut self.ahead_asked } else { &mut self.ahead };
+                list.push((near, index));
+            }
+        }
+        if self.ahead.len() > ahead {
+            self.sort_ahead();
         }
         if any {
             self.reopen();
@@ -1778,6 +2091,87 @@ fn thought_of([seen, nearly]: [f32; 2], most: Option<f32>) -> Option<f32> {
 /// Whether light goes on changing that was another one so many frames ago, and for the first time so many.
 fn never_rests(rested: u32, changing: u32) -> bool {
     crate::trial::FOLLOW.on() && rested < GOES_ON[0] && changing >= GOES_ON[1] + rested
+}
+
+/// A probe that has rounds left.
+struct Due {
+    index: u32,
+    /// Its rounds before the last one.
+    more: u8,
+    /// Its light is still on its way. Only known as long as there are extra rounds.
+    unsettled: bool,
+    /// Another volume covers it, so no surface takes any light from it.
+    covered: bool,
+    /// See [`away_from`].
+    away: f32,
+}
+
+/// With `near_first` a round is small, for a group of probes near the camera, until all have had all rounds but their last. That one
+/// is for all together, because the first ones saw the others with less light than they have by then. Whatever still changes in it
+/// goes on as ever.
+#[derive(Default)]
+struct NearFirst {
+    /// Small rounds until there is one for all. `None` after that one, and then they are counted anew.
+    small: Option<u32>,
+    /// Extra rounds that are left for those near the camera, see [`NEAR_ROUNDS`].
+    extra: u8,
+}
+
+impl NearFirst {
+    /// Gives the nearest probes a round more if they have only their last one left and their light is still on its way. They were the
+    /// first to begin, so without it they would wait for all others. Gives their numbers.
+    fn lift(&mut self, due: &mut [Due], group: usize) -> Vec<u32> {
+        if self.extra == 0 {
+            return vec![];
+        }
+        let near = nearest(due, group, |due| due.covered);
+        if near.iter().any(|due| due.more > 0) {
+            return vec![];
+        }
+        let mut lifted = vec![];
+        for due in near.iter_mut().filter(|due| due.unsettled) {
+            due.more = 1;
+            lifted.push(due.index);
+        }
+        // They come on top of the rounds that were counted.
+        self.small = None;
+        self.extra = if lifted.is_empty() { 0 } else { self.extra - 1 };
+        lifted
+    }
+
+    /// Those that the next round leaves out, none if it is for all.
+    fn others(&mut self, due: &mut [Due], group: usize) -> Vec<u32> {
+        let more = due.iter().filter(|due| due.more > 0).count();
+        // Enough for all, whatever the order, as long as nobody begins again. Beside a door that opens and shuts some do so all
+        // the time, and the others mustn't wait for them.
+        let sum: usize = due.iter().map(|due| usize::from(due.more)).sum();
+        let most = due.iter().map(|due| usize::from(due.more)).max().unwrap_or(0);
+        let small = self.small.unwrap_or((sum / group + most) as u32);
+        if more == 0 || small == 0 {
+            self.small = None;
+            return vec![];
+        }
+        self.small = Some(small - 1);
+        let group = more.min(group);
+        nearest(due, group, |due| (due.more == 0, due.covered));
+        due[group..].iter().map(|due| due.index).collect()
+    }
+}
+
+/// Brings the first `count` to the front, by `key` and then by their distance.
+fn nearest<K: Ord>(due: &mut [Due], count: usize, key: impl Fn(&Due) -> K) -> &mut [Due] {
+    if due.len() > count {
+        due.select_nth_unstable_by(count, |a, b| key(a).cmp(&key(b)).then(a.away.total_cmp(&b.away)).then(a.index.cmp(&b.index)));
+    }
+    let count = count.min(due.len());
+    &mut due[..count]
+}
+
+/// The square of how far a place is from the camera. What is behind the camera counts as twice as far, because it isn't seen before the
+/// camera turns.
+fn away_from(eye: Vec3, ahead: Vec3, place: Vec3) -> f32 {
+    let way = place - eye;
+    way.length_squared() * if way.dot(ahead) < 0.0 { 4.0 } else { 1.0 }
 }
 
 /// Those of `due`, probes with their distances from the camera, that a round leaves out. The nearest ones are never among them.
@@ -1840,11 +2234,12 @@ fn is_same(a: &LightProbeVolume, b: &LightProbeVolume) -> bool {
     *a == LightProbeVolume { entity: a.entity, blend: a.blend, priority: a.priority, ..*b }
 }
 
-/// The part of the surroundings that probes see. Fog and what is done with the finished picture is none of it.
+/// The part of the surroundings that probes see. Fog and what is done with the finished picture is none of it. Their faces are lit by
+/// it, and by the light of the other probes whatever the views have, or no light would go on from bounce to bounce.
 pub fn light_of(all: &GpuEnvironment) -> GpuEnvironment {
     let GpuEnvironment { sun_direction, sun_cos_radius, sun_color, sky_intensity, ambient, gi_intensity, flags, .. } = *all;
-    let default = GpuEnvironment::default();
-    GpuEnvironment { sun_direction, sun_cos_radius, sun_color, sky_intensity, ambient, gi_intensity, flags, ..default }
+    let others = GpuEnvironment { gi_mode: crate::GiMode::Probes as u32, ..Default::default() };
+    GpuEnvironment { sun_direction, sun_cos_radius, sun_color, sky_intensity, ambient, gi_intensity, flags, ..others }
 }
 
 #[cfg(test)]
@@ -1925,6 +2320,88 @@ mod tests {
         assert!(others_of_a_turn(&mut probes()[..60], &mut turn).is_empty(), "few need no turns");
     }
 
+    /// Probes in a row along the view, with the camera in the middle, and the rounds that each has left.
+    struct Row {
+        left: Vec<u8>,
+        near: NearFirst,
+    }
+    impl Row {
+        const EACH: usize = GROUP as usize;
+        /// Draws a round, and gives those that were in it.
+        fn round(&mut self, is_unsettled: impl Fn(u32) -> bool) -> Vec<u32> {
+            let is_due = |index: &u32| self.left[*index as usize] > 0;
+            let all: Vec<u32> = (0..self.left.len() as u32).filter(is_due).collect();
+            let each = |index: &u32| Due {
+                index: *index,
+                more: self.left[*index as usize] - 1,
+                unsettled: is_unsettled(*index),
+                covered: *index == 499,
+                away: away_from(Vec3::ZERO, Vec3::NEG_Z, Vec3::Z * (*index as f32 - 500.0)),
+            };
+            let mut due: Vec<_> = all.iter().map(each).collect();
+            for index in self.near.lift(&mut due, Self::EACH) {
+                self.left[index as usize] += 1;
+            }
+            let others = self.near.others(&mut due, Self::EACH);
+            let drawn: Vec<u32> = all.into_iter().filter(|index| !others.contains(index)).collect();
+            drawn.iter().for_each(|index| self.left[*index as usize] -= 1);
+            drawn
+        }
+    }
+
+    #[test]
+    fn those_near_the_camera_get_on_first_and_the_last_round_is_for_all() {
+        let mut row = Row { left: vec![3; 1000], near: NearFirst::default() };
+        let (mut ended, mut rounds) = (vec![0; 1000], 0);
+        while row.left.iter().any(|left| *left > 0) {
+            rounds += 1;
+            let last = row.left.iter().all(|left| *left == 1);
+            let drawn = row.round(|_| false);
+            assert!(drawn.len() <= Row::EACH || drawn.len() == 1000 && last, "{}", drawn.len());
+            for index in drawn.into_iter().map(|index| index as usize).filter(|index| row.left[*index] == 1) {
+                ended[index] = rounds;
+            }
+        }
+        // Two rounds for each group, and one for all.
+        assert_eq!(rounds, 1000usize.div_ceil(Row::EACH) * 2 + 1);
+        assert_eq!((ended[498], ended[440], ended[520]), (2, 2, 2), "near the camera");
+        assert!(ended[400] < ended[600], "what is in front goes first");
+        assert_eq!(ended[499], ended.iter().copied().max().unwrap(), "nobody sees the light of a covered one");
+        assert!(NearFirst::default().others(&mut [], Row::EACH).is_empty());
+    }
+
+    #[test]
+    fn nobody_waits_for_probes_that_begin_again_and_again() {
+        let beside_a_door = 400..500;
+        let mut row = Row { left: vec![4; 1000], near: NearFirst::default() };
+        for round in 0..100 {
+            if round % 3 == 0 {
+                row.left[beside_a_door.clone()].fill(4);
+            }
+            row.round(|_| false);
+        }
+        let waits = (0..1000).filter(|index| !beside_a_door.contains(index) && row.left[*index] > 0).count();
+        assert_eq!(waits, 0, "of 900");
+    }
+
+    #[test]
+    fn the_nearest_get_more_rounds_before_the_others() {
+        // As after a start. The first ones have had three rounds by then, and all others one.
+        let mut left = vec![3; 1000];
+        left[400..600].fill(1);
+        let mut row = Row { left: left.clone(), near: NearFirst { small: None, extra: NEAR_ROUNDS } };
+        for _ in 0..NEAR_ROUNDS {
+            let drawn = row.round(|_| true);
+            assert!(drawn.contains(&498) && drawn.len() == Row::EACH, "{}", drawn.len());
+        }
+        let drawn = row.round(|_| true);
+        assert!(!drawn.contains(&498) && row.left[498] == 1, "no more than that, and its last round is still to come");
+
+        let mut row = Row { left, near: NearFirst { small: None, extra: NEAR_ROUNDS } };
+        assert!(!row.round(|_| false).contains(&498), "with all of their light they need none");
+        assert_eq!(row.near.extra, 0);
+    }
+
     #[test]
     fn only_light_that_changes_for_long_never_rests() {
         assert!(!never_rests(0, 100) && never_rests(0, 200) && never_rests(60, 260));
@@ -1961,22 +2438,24 @@ mod tests {
             outdated: false,
             answer: Some(answer),
             lit: true,
+            gone: true,
             once: true,
             at: Vec3::new(0.1, 0.2, 0.3),
-            light: 5.0,
-            change: 0.5,
+            light: [5.0, 90.0, 0.0, 1.0],
+            change: [0.5, 0.0, 0.0, 2.0],
             guess: 40.0,
             told: true,
             hears: [40.0 / (std::f32::consts::PI * GUESS), f32::INFINITY],
-            doubts: false,
+            doubts: true,
             skips: false,
+            first: false,
         };
         let again = |probe: &Probe| {
             format!("{:?}", Probe::at_progress(2, &probe.progress(probe.answer.map_or(UNKNOWN, |answer| answer.around.far))))
         };
         assert_eq!(again(&probe), format!("{probe:?}"));
         let answer = Answer { coarse: true, unsure: false, spans: true, ..answer };
-        let other = Probe { waits: false, looks: false, counts: true, answer: Some(answer), lit: false, once: false, ..probe };
+        let other = Probe { waits: false, looks: false, counts: true, answer: Some(answer), lit: false, gone: false, once: false, ..probe };
         assert_eq!(again(&other), format!("{other:?}"));
         // Nobody will ever get an answer that was on its way when the program ended, so it is drawn again.
         let waits = Probe { answer: None, ..probe };
@@ -1992,5 +2471,7 @@ mod tests {
         let looks = GpuEnvironment { exposure_bias: 1.0, tone_map: 2, fog_density: 0.1, ..world };
         assert_eq!(light_of(&looks), light_of(&world));
         assert_ne!(light_of(&GpuEnvironment { sky_intensity: 1.0, ..world }), light_of(&world));
+        // The faces are lit by the light of other probes.
+        assert_eq!(Held::by(&world).fixed(&world).gi_mode, crate::GiMode::Probes as u32);
     }
 }

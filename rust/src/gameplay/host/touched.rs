@@ -130,7 +130,7 @@ impl GameplayHost {
         self.touched.forget();
         self.changes.seen = SeenChanges::default();
         self.names.forget_what_is_shown();
-        for (_, view) in self.state.views.0.iter_mut().flatten() {
+        for view in self.state.views.all_mut() {
             view.known = None;
             view.seen.iter_mut().for_each(Seen::forget);
             for comp in &mut view.comps {
@@ -269,9 +269,9 @@ impl GameplayHost {
         for (id, view) in self.state.views.0.iter().flatten() {
             let mut shown = shown(view.handle);
             let mut below = alone(world.children_of(*id).unwrap_or(&[]));
-            let comps = view.comps.iter().map(|comp| &comp.field);
+            let comps = view.comps.iter().map(|comp| comp.field.as_str());
             let scripts = self.state.instances.iter().filter(|instance| instance.entity == *id);
-            for own in comps.chain(scripts.map(|instance| &instance.field)) {
+            for own in comps.chain(scripts.map(|instance| &*instance.field)) {
                 below.remove(own);
             }
             shown.retain(|_, entity| entity.is_some());

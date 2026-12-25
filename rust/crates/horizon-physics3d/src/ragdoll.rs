@@ -58,6 +58,9 @@ const RIGHTS: f32 = 25.0;
 /// How often in each small step the joints and contacts are gone through, and how often once more to take away the speed that
 /// putting things right has left. A limp figure is a long chain, and once is not enough for all of it.
 const PASSES: [usize; 2] = [2, 4];
+/// In how many steps rapier takes one of the engine's as long as somebody falls. It looks for what touches only once in each. In
+/// a whole one a foot under the rest of somebody sank in so far that it shot out again at 27 m/s and took the legs along.
+const SHARES: usize = 2;
 /// No part weighs less than so much of all of them. The tip of a tail between the floor and a heavy hip shot off at 40 m/s
 /// and took the figure along.
 const LIGHTEST: f32 = 0.01;
@@ -114,6 +117,9 @@ pub struct RagdollPart3D {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ragdoll3DSetup {
     pub parts: Vec<RagdollPart3D>,
+    /// Two parts that never lean further from each other than so many radians, such as thighs. What each of them can do at
+    /// the hips is right for one, but both together would do the splits.
+    pub pair: Option<([u8; 2], f32)>,
     /// Kilograms of all of it.
     pub mass: f32,
     pub friction: f32,
@@ -159,6 +165,15 @@ struct Link {
     frames: [Quat; 2],
 }
 
+/// What keeps two parts together that don't hang on one another.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+struct Pair {
+    joint: ImpulseJointHandle,
+    /// How far they lean from each other, and by how much more they did when they fell.
+    lean: f32,
+    over: f32,
+}
+
 /// How far a part turns about its axis and how far it leans, and by how much more it did when it fell.
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 struct Limits {
@@ -194,6 +209,7 @@ impl Limits {
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Ragdoll {
     parts: Vec<Part>,
+    pair: Option<Pair>,
     pub carrier: Option<EntityId>,
     /// How high the first part was above the feet of the carrier.
     height: f32,
@@ -502,7 +518,21 @@ impl State {
             record.place.position.y + from.y
         });
         let height = feet.map_or(0.0, |feet| (setup_parts[0].position.y - feet).max(0.0));
-        let ragdoll = Ragdoll { parts, carrier: setup.carrier, height, held: -1.0, ..setup.muscles() };
+        let pair = setup.pair.and_then(|(pair, lean)| {
+            let [one, other] = pair.map(usize::from);
+            let (first, second) = (setup_parts.get(one)?, setup_parts.get(other).filter(|_| one != other)?);
+            let along = |part: &RagdollPart3D| (part.ends[1] - part.ends[0]).normalize_or(Vec3::Y);
+            let over = (first.rotation * along(first)).angle_between(second.rotation * along(second)) - lean;
+            let over = over.max(0.0);
+            let frame = |part: &RagdollPart3D| pose(Vec3::ZERO, Quat::from_rotation_arc(Vec3::X, along(part)));
+            let cone = GenericJointBuilder::new(JointAxesMask::empty()).coupled_axes(LEANS);
+            let mut cone = cone.local_frame1(frame(first)).local_frame2(frame(second)).build();
+            cone.set_limits(JointAxis::AngY, [-1.0, lean + over]);
+            let [natural_frequency, damping_ratio] = HOLDS;
+            cone.softness = SpringCoefficients { natural_frequency, damping_ratio };
+            Some(Pair { joint: self.sim.joints.insert(parts[one].body, parts[other].body, cone, true), lean, over })
+        });
+        let ragdoll = Ragdoll { parts, pair, carrier: setup.carrier, height, held: -1.0, ..setup.muscles() };
         self.ragdolls.insert(id, ragdoll);
         self.follow_ragdolls();
     }
@@ -542,8 +572,9 @@ impl State {
         }
     }
 
-    /// How the next step is worked out. As long as a figure falls, that takes more care, for all there is.
-    pub fn care(&self) -> IntegrationParameters {
+    /// How the next step is worked out, and in how many of rapier's. As long as a figure falls, that takes more care, for all
+    /// there is.
+    pub fn care(&self) -> (IntegrationParameters, usize) {
         let falls = |ragdoll: &Ragdoll| {
             ragdoll.parts.iter().filter_map(|part| self.sim.bodies.get(part.body)).any(|body| !body.is_sleeping())
         };
@@ -551,8 +582,10 @@ impl State {
         if self.ragdolls.values().any(falls) {
             [params.num_internal_pgs_iterations, params.num_internal_stabilization_iterations] = PASSES;
             params.normalized_max_corrective_velocity = RIGHTS;
+            params.dt /= SHARES as f32;
+            return (params, SHARES);
         }
-        params
+        (params, 1)
     }
 
     /// Before a step: the joints close in on limbs that are bent too far, and the muscles hold on as hard as they still do.
@@ -580,6 +613,12 @@ impl State {
             let strength = ragdoll.strength.max(tone);
             let changed = strength != ragdoll.held;
             ragdoll.held = strength;
+            if let Some(pair) = ragdoll.pair.filter(|pair| pair.over > 0.0 && before < CLOSES)
+                && let Some(joint) = joints.get_mut(pair.joint, true)
+            {
+                let share = (1.0 - ragdoll.age / CLOSES).max(0.0);
+                joint.data.set_limits(JointAxis::AngY, [-1.0, pair.lean + pair.over * share]);
+            }
             for (at, part) in ragdoll.parts.iter_mut().enumerate() {
                 let Some(link) = &mut part.link else { continue };
                 if before < CLOSES && !link.limits.are_kept() {
@@ -720,6 +759,14 @@ impl Physics3D {
     /// Takes the parts away again. A character stands where it lay.
     pub fn remove_ragdoll(&mut self, entity: EntityId) {
         self.state_mut().remove_ragdoll(entity);
+    }
+
+    /// How fast a character goes in the next step, in place of the velocity its component has then. So it stays below a
+    /// figure that gets up, while its script steers already.
+    pub fn lead_character(&mut self, entity: EntityId, velocity: Vec3) {
+        if velocity.is_finite() {
+            self.state_mut().led.push((entity, velocity));
+        }
     }
 
     /// Where the parts are after the last step, in the order they were given. `false` for one that isn't limp.

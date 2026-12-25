@@ -158,7 +158,8 @@ pub fn register(registry: &mut Registry) {
             float: spacing, blend;
             int: priority;
         ))
-        .register(grass())
+        .register(plant_field())
+        .register(plant_kind())
         .register(particles())
         .register(camera())
         .register(rigid_body())
@@ -274,7 +275,7 @@ fn material() -> ComponentType<Material3D> {
     let material = fields!(material;
         float: metallic, roughness, emissive_strength, normal_strength, occlusion, clearcoat, clearcoat_roughness,
             opacity, ior, alpha_cutout, translucency;
-        bool: two_sided, unlit, triplanar;
+        bool: two_sided, unlit, triplanar, model_maps;
         vec2: uv_scale;
     );
     let material = made_of(material, |c| c.made_of, |c, v| c.made_of = v);
@@ -301,18 +302,29 @@ fn ground_layer() -> ComponentType<GroundLayer3D> {
         orm_map = AssetPath::new, height_map = AssetPath::new)
 }
 
-fn grass() -> ComponentType<GrassField3D> {
-    let grass = fields!(component::<GrassField3D>("Rendering", "GrassField3D", "Rendering");
+fn plant_field() -> ComponentType<PlantField3D> {
+    let field = fields!(component::<PlantField3D>("Rendering", "PlantField3D", "Rendering");
         vec3: size;
-        float: spacing, density, blades, blade_height, blade_width, full, reach, ground_color;
+        float: spacing, density, blades, leaf_share, blade_height, blade_width, full, reach, ground_color;
         angle: slope_limit;
         color: root, tip;
     );
-    let grass = layers(grass, "layer", |c| c.layer, |c, v| c.layer = v);
-    let grass = choice!(grass, grows_on: GrassGround3D {
+    let field = layers(field, "layer", |c| c.layer, |c, v| c.layer = v);
+    let field = choice!(field, grows_on: PlantGround3D {
         "any" = Any, "base" = Base, "red" = Red, "green" = Green, "blue" = Blue,
     });
-    texts!(grass; Text: painted = str::to_owned)
+    texts!(field; Text: painted = str::to_owned)
+}
+
+fn plant_kind() -> ComponentType<PlantKind3D> {
+    let kind = texts!(component::<PlantKind3D>("Rendering", "PlantKind3D", "Rendering"); Asset: asset = AssetPath::new);
+    let kind = choice!(kind, wind: WindKind3D { "none" = None, "grass" = Grass, "bush" = Bush, "tree" = Tree });
+    let kind = fields!(kind;
+        float: density, spacing, share, scale, scale_spread, sink, reach;
+        angle: slope_limit, lean;
+        bool: cast_shadows, thins_out;
+    );
+    texts!(kind; Text: painted = str::to_owned)
 }
 
 fn particles() -> ComponentType<ParticleEmitter3D> {
@@ -353,7 +365,7 @@ fn environment() -> ComponentType<WorldEnvironment3D> {
     let world = choice!(world, textures: Quality3D {
         "auto" = Auto, "performance" = Performance, "balanced" = Balanced, "quality" = Quality, "cinematic" = Cinematic,
     });
-    let world = choice!(world, grass: Quality3D {
+    let world = choice!(world, foliage: Quality3D {
         "auto" = Auto, "performance" = Performance, "balanced" = Balanced, "quality" = Quality, "cinematic" = Cinematic,
     });
     let world = choice!(world, ambient_occlusion: Switch3D { "auto" = Auto, "on" = On, "off" = Off });
@@ -362,7 +374,8 @@ fn environment() -> ComponentType<WorldEnvironment3D> {
     fields!(world;
         color: sky_color, ambient, fog_color;
         float: sky_intensity, ambient_intensity, gi_intensity, fog_density, fog_height, fog_falloff, fog_anisotropy,
-            exposure_ev100, exposure_bias, white_temperature, white_tint, bloom_intensity, bloom_threshold;
+            exposure_ev100, exposure_bias, white_temperature, white_tint, bloom_intensity, bloom_threshold,
+            foliage_amount;
         bool: bloom, antialiasing;
     )
     .maybe_float("detail_error", 0.0, |c| c.detail_error, |c, v| c.detail_error = v)
@@ -402,6 +415,7 @@ fn ragdoll() -> ComponentType<Ragdoll3D> {
         bool: limp;
         float: fade, mass, muscles, tone, tone_fade, damping, most_spin, friction;
     );
+    let ragdoll = texts!(ragdoll; Text: up_from_back = str::to_owned, up_from_front = str::to_owned);
     let ragdoll = layers(ragdoll, "layer", |c| c.layer, |c, v| c.layer = v);
     layers(ragdoll, "mask", |c| c.mask, |c, v| c.mask = v)
 }
@@ -447,7 +461,7 @@ fn step_sound() -> ComponentType<StepSound3D> {
 
 fn audio_source() -> ComponentType<AudioSource3D> {
     let source = component::<AudioSource3D>("Audio", "AudioSource3D", "Audio")
-        .asset("audio", |c: &AudioSource3D| c.clip.as_str().to_owned(), |c, v| c.clip = AssetPath::new(v))
+        .asset("audio", |c: &AudioSource3D| c.clip.as_str(), |c, v| c.clip = AssetPath::new(v))
         // As the 2D component has it.
         .bool("loop", |c| c.looping, |c, v| c.looping = v);
     let source = choice!(source, bus: AudioBus3D { "music" = Music, "effects" = Effects, "interface" = Interface });

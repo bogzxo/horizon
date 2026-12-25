@@ -271,7 +271,7 @@ struct ViewGroups {
 pub struct Material {
     /// In the order of [`PASSES`], without the last.
     stages: Vec<Stage>,
-    /// Sorts the tiles and finds the motion. Made when it is first wanted.
+    /// Sorts the tiles and finds the motion. Made with the others while its switch is on, else when it is first wanted.
     classify_moves: Option<Stage>,
     arrays: MapArrays,
     tiles: Tiles,
@@ -293,7 +293,7 @@ impl Material {
     fn with_sun(gpu: &Gpu, sun: bool) -> Self {
         Self {
             stages: Self::stages(gpu, sun),
-            classify_moves: None,
+            classify_moves: BOTH_AT_ONCE.on().then(|| Self::classify_moves(gpu)),
             arrays: MapArrays::new(gpu),
             tiles: Tiles::new(gpu, 1),
             scene: None,
@@ -305,8 +305,16 @@ impl Material {
     /// Makes the pipelines again from new shaders. The textures stay.
     pub(crate) fn renew(&mut self, gpu: &Gpu) {
         self.stages = Self::stages(gpu, FIXED_SUN);
-        (self.classify_moves, self.scene, self.maps) = (None, None, None);
+        self.classify_moves = BOTH_AT_ONCE.on().then(|| Self::classify_moves(gpu));
+        (self.scene, self.maps) = (None, None);
         self.views.clear();
+    }
+
+    fn classify_moves(gpu: &Gpu) -> Stage {
+        let pass = &PASSES[CLASSIFY_MOVES_PASS];
+        let source = wgpu::ShaderSource::Wgsl(pass.source().into());
+        let module = crate::trial::our_module(&gpu.device, wgpu::ShaderModuleDescriptor { label: Some(pass.entry), source });
+        Stage::new(gpu, pass, &module, &[])
     }
 
     fn stages(gpu: &Gpu, sun: bool) -> Vec<Stage> {
@@ -429,10 +437,7 @@ impl Material {
         self.refresh(ctx);
         let moves_too = BOTH_AT_ONCE.on();
         if moves_too && self.classify_moves.is_none() {
-            let pass = &PASSES[CLASSIFY_MOVES_PASS];
-            let source = wgpu::ShaderSource::Wgsl(pass.source().into());
-            let module = crate::trial::our_module(&ctx.gpu.device, wgpu::ShaderModuleDescriptor { label: Some(pass.entry), source });
-            self.classify_moves = Some(Stage::new(ctx.gpu, pass, &module, &[]));
+            self.classify_moves = Some(Self::classify_moves(ctx.gpu));
         }
         let (Some(scene), Some(view)) = (&self.scene, &self.views[ctx.view_index]) else { return };
         ctx.encoder.copy_buffer_to_buffer(&self.tiles.template, 0, &self.tiles.buffer, 0, ARGS_BYTES);

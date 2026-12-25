@@ -11,6 +11,11 @@ const MOST: usize = 24;
 /// Of the height of the model: how large a bone is with all that hangs on it, and how far from the one before it, to be a
 /// part of its own.
 const LARGE: f32 = 0.08;
+/// Of the height of the model: by how much a belly makes the hips thicker, and by how much they go to the front for it. So they
+/// stand out by twice as much there, by once to the sides, above and below, and not at all at the back.
+const BELLY: f32 = 0.012;
+/// Degrees by which the thighs of somebody lean from each other at most.
+const SPLITS: f32 = 85.0;
 /// Metres a second that a clip moves the hips at most when somebody begins to fall. One that jumps has no speed.
 const FASTEST: f32 = 6.0;
 
@@ -46,6 +51,10 @@ pub struct Plan {
     /// Each after the one it hangs on. The first are the hips.
     pub parts: Vec<Planned>,
     pub front: Vec3,
+    /// The joint of the head.
+    pub head: Option<u32>,
+    /// The two thighs, and how far they lean from each other at most, in radians.
+    pub thighs: Option<([u8; 2], f32)>,
 }
 
 /// What a bone is, as far as its name says.
@@ -219,7 +228,7 @@ impl Room {
 
 impl Plan {
     pub fn of(rig: &Rig) -> Self {
-        let none = Self { parts: vec![], front: Vec3::NEG_Z };
+        let none = Self { parts: vec![], front: Vec3::NEG_Z, head: None, thighs: None };
         let places = rig.joints_of(&rig.rest());
         let points: Vec<Vec3> = places.iter().map(|place| place.translation.into()).collect();
         // What goes with each joint, and with all that hangs on it.
@@ -338,6 +347,11 @@ impl Plan {
             if limb == Limb::Other {
                 radius = radius.min((ends[0].distance(ends[1]) * 0.35).max(thick * 0.3));
             }
+            if limb == Limb::Hips {
+                // Without a belly the legs of somebody who lies on a stair on the front stayed in the air.
+                ends = ends.map(|end| end + front * BELLY * height);
+                radius += BELLY * height;
+            }
             if hangs.is_empty() {
                 ends[1] -= across * radius.min(ends[0].distance(ends[1]));
             }
@@ -413,7 +427,11 @@ impl Plan {
             // Hair is mostly air.
             part.weight *= if loose { 0.2 } else { 1.0 };
         }
-        Self { parts, front }
+        let head = parts.iter().map(|part| part.joint).find(|joint| limbs[*joint as usize] == Limb::Head);
+        let mut legs = (0..).zip(&parts).filter(|(_, part)| limb(part) == Limb::Thigh);
+        let thighs = legs.next().zip(legs.next()).filter(|((_, one), (_, other))| one.parent == other.parent);
+        let thighs = thighs.map(|((one, _), (other, _))| ([one, other], SPLITS.to_radians()));
+        Self { parts, front, head, thighs }
     }
 
     /// The parts in the pose they have now, as fast as they are. `poses` are those of now and of one tick before, `speed` is

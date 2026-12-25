@@ -96,7 +96,7 @@ impl Tracks {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components3d::{CharacterBody3D, Collider3D, GrassField3D};
+    use crate::components3d::{CharacterBody3D, Collider3D, PlantField3D};
     use crate::nature::{MadeOf, Weather, WeatherNow};
     use crate::scene::{Spatial, Transform3D};
 
@@ -160,7 +160,7 @@ mod tests {
             let mut world = World::new();
             let id = world.spawn("thing");
             match sort {
-                0 => world.add(id, GrassField3D::default()),
+                0 => world.add(id, PlantField3D::default()),
                 1 => world.add(id, Weather { snow: 1.0, temperature: -5.0, ..Default::default() }),
                 _ => world.add(id, Weather { rain: 1.0, ..Default::default() }),
             };

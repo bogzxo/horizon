@@ -20,6 +20,9 @@ pub enum TextureKind {
     Normal,
     /// Plain numbers, for occlusion, roughness and metallic.
     Data,
+    /// sRGB for the base colour of leaves and of whatever else has holes where its alpha is low. What the picture has in the
+    /// holes, which is black in many, never gets into the colour that is seen beside them.
+    Holes,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -142,9 +145,9 @@ impl TextureFile {
         None
     }
 
-    /// Reads the levels up to `largest` pixels, see [`load`](Self::load).
-    pub fn load_from(&self, largest: u32) -> Result<CookedTexture, CookFailure> {
-        Ok(self.load()?.from(largest))
+    /// Reads all mips, see [`load_from`](Self::load_from).
+    pub fn load(&self) -> Result<CookedTexture, CookFailure> {
+        self.load_from(self.size)
     }
 }
 
@@ -157,7 +160,7 @@ pub(crate) fn size_for(width: u32, height: u32) -> u32 {
 #[cfg(target_arch = "wasm32")]
 impl TextureFile {
     /// Nobody can wait for a file here, see [`fetch`](Self::fetch).
-    pub fn load(&self) -> Result<CookedTexture, CookFailure> {
+    pub fn load_from(&self, _largest: u32) -> Result<CookedTexture, CookFailure> {
         Err(CookFailure::NotBuilt)
     }
 
@@ -194,9 +197,9 @@ mod native {
 
     use fast_image_resize::images::TypedImage;
     use fast_image_resize::pixels::U16x4;
-    use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
+    use fast_image_resize::{FilterType, ImageView, ResizeAlg, ResizeOptions, Resizer};
     use image::codecs::png::{CompressionType, FilterType as Rows, PngEncoder};
-    use image::{ExtendedColorType, ImageEncoder, ImageReader};
+    use image::{ExtendedColorType, ImageEncoder};
 
     use super::*;
     use crate::assets3d::cache::file_failure;
@@ -230,7 +233,7 @@ mod native {
         let plain = |byte: u8| u16::from(byte) * 257;
         let texels = image.pixels.as_chunks::<4>().0.iter();
         let texels: Vec<U16x4> = match kind {
-            TextureKind::Color => {
+            TextureKind::Color | TextureKind::Holes => {
                 let linear = &*LINEAR;
                 let color = |byte: u8| linear[usize::from(byte)];
                 texels.map(|[r, g, b, a]| U16x4::new([color(*r), color(*g), color(*b), plain(*a)])).collect()
@@ -239,14 +242,24 @@ mod native {
         };
         let mut level = Picture::from_pixels(image.width, image.height, texels).map_err(|e| failure(&e))?;
         let mut resizer = Resizer::new();
-        // Alpha is a number like the others here. Colours that nobody sees still have to be good, next to a hole.
+        // Alpha is a number like the others, unless it says how much of a colour is seen.
+        let holes = kind == TextureKind::Holes && texels_seen(level.pixels());
         let mut resize = |from: &Picture, side: u32, filter: FilterType| {
             let mut to = Picture::new(side, side);
-            let how = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(filter)).use_alpha(false);
+            let how = ResizeOptions::new().resize_alg(ResizeAlg::Convolution(filter)).use_alpha(holes);
             resizer.resize_typed(from, &mut to, &how).map_err(|e| failure(&e)).map(|()| to)
         };
         if (image.width, image.height) != (size, size) {
             level = resize(&level, size, FilterType::CatmullRom)?;
+        }
+        if holes {
+            let mut levels = vec![level];
+            for shift in 1..=size.ilog2() {
+                check()?;
+                levels.push(resize(&levels[levels.len() - 1], size >> shift, FilterType::Bilinear)?);
+            }
+            fill_holes(&mut levels);
+            return Ok(levels.iter().map(|level| narrow(level.pixels(), kind)).collect());
         }
         let mut mips = vec![narrow(level.pixels(), kind)];
         for shift in 1..=size.ilog2() {
@@ -255,6 +268,30 @@ mod native {
             mips.push(narrow(level.pixels(), kind));
         }
         Ok(mips)
+    }
+
+    /// With less alpha than this a texel is a hole. The colour of such a one is only a guess after its numbers were made smaller.
+    const HOLE: u16 = 4 * 257;
+
+    /// Whether a picture shows anything at all.
+    fn texels_seen(texels: &[U16x4]) -> bool {
+        texels.iter().any(|texel| texel.0[3] >= HOLE)
+    }
+
+    /// Gives every hole the colour of what is seen around it, from the coarser levels to the finer ones. A hole is never drawn, but
+    /// a pixel beside it takes some of its colour, and so does a block of BC7.
+    fn fill_holes(levels: &mut [Picture]) {
+        for at in (0..levels.len().saturating_sub(1)).rev() {
+            let (finer, coarser) = levels.split_at_mut(at + 1);
+            let side = finer[at].width() as usize;
+            let around = coarser[0].pixels();
+            for (row, texels) in finer[at].pixels_mut().chunks_exact_mut(side).enumerate() {
+                for (column, texel) in texels.iter_mut().enumerate().filter(|(_, texel)| texel.0[3] < HOLE) {
+                    let [r, g, b, _] = around[row / 2 * (side / 2) + column / 2].0;
+                    texel.0 = [r, g, b, texel.0[3]];
+                }
+            }
+        }
     }
 
     /// Writes how far the normals of each texel point apart into the levels of a picture that has the roughness.
@@ -318,7 +355,7 @@ mod native {
         let mut bytes = vec![0; level.len() * 4];
         let pixels = level.iter().map(|texel| texel.0).zip(bytes.as_chunks_mut::<4>().0);
         match kind {
-            TextureKind::Color => {
+            TextureKind::Color | TextureKind::Holes => {
                 let srgb = &SRGB[..];
                 pixels.for_each(|([r, g, b, a], to)| {
                     let [r, g, b] = [r, g, b].map(|v| srgb[usize::from(v)]);
@@ -399,34 +436,44 @@ mod native {
     }
 
     impl TextureFile {
-        /// Reads all mips, and cooks a damaged file again. Slow, so call it on a worker.
-        pub fn load(&self) -> Result<CookedTexture, CookFailure> {
+        /// Reads the levels up to `largest` pixels, and cooks a damaged file again. Slow, so call it on a worker.
+        pub fn load_from(&self, largest: u32) -> Result<CookedTexture, CookFailure> {
             // A PNG has checksums of its own.
-            self.read(&self.file).or_else(|why| {
+            self.read(&self.file, largest).or_else(|why| {
                 let again = self.mender.mend(&self.file);
-                again.and_then(|file| self.read(&file).ok()).ok_or(why)
+                again.and_then(|file| self.read(&file, largest).ok()).ok_or(why)
             })
         }
 
-        fn read(&self, file: &Path) -> Result<CookedTexture, CookFailure> {
-            let failure = |e: image::ImageError| file_failure(file, e);
+        /// All rows have to be unpacked, because the small levels are at the end. But a sheet of 4096 pixels takes 134 MB, and
+        /// some workers read one at the same time, so only what is wanted is kept.
+        fn read(&self, file: &Path, largest: u32) -> Result<CookedTexture, CookFailure> {
+            let failure = |e: png::DecodingError| file_failure(file, e);
+            let other = || file_failure(file, "this is not the texture that was cooked");
             let bytes = crate::assets3d::shipped::read(file).map_err(|e| file_failure(file, e))?;
-            let reader = ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
-            let sheet = reader.decode().map_err(failure)?.into_rgba8();
-            if !SIZES.contains(&self.size) || sheet.dimensions() != (self.size, height(self.size)) {
-                return Err(file_failure(file, "this is not the texture that was cooked"));
+            let mut sheet = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().map_err(failure)?;
+            let is_ours = sheet.info().size() == (self.size, height(self.size))
+                && sheet.output_color_type() == (png::ColorType::Rgba, png::BitDepth::Eight);
+            if !SIZES.contains(&self.size) || !is_ours {
+                return Err(other());
             }
-            let row = self.size as usize * 4;
-            let mut rows = sheet.as_raw().chunks_exact(row);
-            let mips = (0..=self.size.ilog2())
-                .map(|level| {
-                    let (rows, width) = (rows.by_ref().take(self.size as usize >> level), row >> level);
-                    let mut mip = Vec::with_capacity(width * (self.size as usize >> level));
-                    rows.for_each(|row| mip.extend_from_slice(&row[..width]));
-                    mip
-                })
-                .collect();
-            Ok(CookedTexture { format: TextureFormat3D::Rgba8, size: self.size, mips })
+            let mut mips = vec![];
+            for side in (0..=self.size.ilog2()).map(|level| self.size >> level) {
+                let (width, is_wanted) = (side as usize * 4, side <= largest.max(1));
+                let mut mip = Vec::with_capacity(if is_wanted { width * side as usize } else { 0 });
+                for _ in 0..side {
+                    let row = sheet.next_row().map_err(failure)?.ok_or_else(other)?;
+                    if is_wanted {
+                        mip.extend_from_slice(&row.data()[..width]);
+                    }
+                }
+                if is_wanted {
+                    mips.push(mip);
+                }
+            }
+            // The last checksums come behind the last row.
+            sheet.finish().map_err(failure)?;
+            Ok(CookedTexture { format: TextureFormat3D::Rgba8, size: 1 << (mips.len() - 1), mips })
         }
     }
 }

@@ -140,7 +140,7 @@ impl Extractor3D {
             slot.plant = Some(Box::new(plant));
         }
 
-        let Some(Slot { plant: Some(plant), overrides, made_for, .. }) = &mut self.slots[at] else {
+        let Some(Slot { plant: Some(plant), overrides, made_for, .. }) = self.slots[at].as_deref_mut() else {
             return;
         };
         let since = std::mem::replace(&mut plant.textures, self.textures.version);
@@ -161,7 +161,7 @@ impl Extractor3D {
                     let metres = 0.0;
                     // A material without a name is for the first slot of the whole, which no part can know.
                     if let Some(from) = overrides.iter().rfind(|m| !m.slot.is_empty() && m.slot == name) {
-                        textured(from, metres, &mut self.textures, &mut self.used)
+                        textured(from, own(i).map(|own| (own, &*ready.textures)), metres, &mut self.textures, &mut self.used)
                     } else if let Some(from) = own(i) {
                         imported(from, &ready.textures, metres, &mut self.textures, &mut self.used)
                     } else {
@@ -171,7 +171,13 @@ impl Extractor3D {
                 shared.materials = Some(run);
                 shared.textures = self.uses.acquire(&mut self.used, &mut self.textures);
                 let cooked = |i: usize| own(i).is_some_and(|m| m.two_sided || m.alpha_cutout > 0.0);
-                shared.raster = self.materials.raster_flags(run, cooked, |i| ready.outlined.get(i) == Some(&true));
+                let outlined = |i: usize| {
+                    let name = ready.slots.get(i).map_or("", String::as_str);
+                    let from = overrides.iter().rfind(|m| !m.slot.is_empty() && m.slot == name);
+                    ready.outlined.get(i) == Some(&true) && keeps_holes(from, own(i))
+                };
+                // They grow in a field or a forest, whether the wind moves them or not.
+                shared.raster = self.materials.raster_flags(run, cooked, outlined, |_| 1.0);
             }
             if let Some(run) = old.0 {
                 self.materials.release(run);
@@ -249,8 +255,11 @@ impl Extractor3D {
             Some(slot) => Some(slot),
             None => {
                 let part = &self.instances[instance as usize];
+                if part.flags & crops::ENDS == crops::ENDS {
+                    return self.slots.get(*self.heads.get(part.entity as usize)? as usize)?.as_deref();
+                }
                 let is_part = part.flags & INSTANCE_PART != 0;
-                is_part.then(|| self.slots.get(part.user as usize)?.as_ref()).flatten()
+                is_part.then(|| self.slots.get(part.user as usize)?.as_deref()).flatten()
             }
         }
     }

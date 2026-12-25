@@ -163,7 +163,7 @@ struct Level {
 }
 
 /// Raise it when other bricks are made of the same mesh, so that caches make theirs anew.
-pub const BRICK_VERSION: u32 = 10;
+pub const BRICK_VERSION: u32 = 11;
 /// Slots from this one on don't fit beside others in a brick, so it has a single one then.
 const MIXED_SLOTS: u8 = 16;
 
@@ -227,6 +227,70 @@ fn middles(steps: u32) -> impl Iterator<Item = [f32; 3]> {
             [1.0 - v - w, v, w]
         })
     })
+}
+
+/// Places spread evenly over a triangle, at most half a cell apart both ways. Only the very tips of a triangle can be farther
+/// than that from the nearest one. A sliver gets one row of them, so it costs as little as its area does.
+struct Samples {
+    /// The corner across from the longest side.
+    tip: usize,
+    /// Where the tip stands above the longest side, from 0 to 1.
+    foot: f32,
+    /// Strips across the longest side.
+    columns: u32,
+    /// Samples in a strip as high as the triangle.
+    rows: u32,
+}
+
+impl Samples {
+    fn of(corners: [Vec3; 3], cell: f32) -> Self {
+        let side = |tip: usize| corners[(tip + 2) % 3] - corners[(tip + 1) % 3];
+        let mut tip = 0;
+        for other in 1..3 {
+            if side(other).length_squared() > side(tip).length_squared() {
+                tip = other;
+            }
+        }
+        let (side, up) = (side(tip), corners[tip] - corners[(tip + 1) % 3]);
+        let long = side.length();
+        let count = |length: f32| ((length / cell * 2.0).ceil() as u32).clamp(1, 8_192);
+        Self {
+            tip,
+            foot: (up.dot(side) / (long * long)).clamp(0.0, 1.0),
+            columns: count(long),
+            rows: count(side.cross(up).length() / long),
+        }
+    }
+
+    /// About twice as many as there are.
+    fn count(&self) -> u32 {
+        self.columns * self.rows
+    }
+
+    /// Weights of the corners, and the share of the area that a sample stands for.
+    fn each(&self) -> impl Iterator<Item = ([f32; 3], f32)> {
+        let Self { tip, foot, columns, rows } = *self;
+        // How high the triangle is above a place of its longest side, and its area up to there.
+        let height = move |at: f32| if at < foot { at / foot } else { (1.0 - at) / (1.0 - foot).max(f32::MIN_POSITIVE) };
+        let area = move |at: f32| if at < foot { at * height(at) } else { 1.0 - (1.0 - at) * height(at) };
+        (0..columns).flat_map(move |column| {
+            let [from, middle, to] = [0.0, 0.5, 1.0].map(|part| (column as f32 + part) / columns as f32);
+            let high = height(middle);
+            let count = ((high * rows as f32).ceil() as u32).max(1);
+            let share = (area(to) - area(from)) / count as f32;
+            (0..count).map(move |row| {
+                let mut weights = [1.0 / 3.0; 3];
+                if columns > 1 {
+                    let up = (row as f32 + 0.5) / count as f32 * high;
+                    let along = middle - up * foot;
+                    weights[tip] = up;
+                    weights[(tip + 1) % 3] = 1.0 - up - along;
+                    weights[(tip + 2) % 3] = along;
+                }
+                (weights, share)
+            })
+        })
+    }
 }
 
 fn uv_at(uv: [Vec2; 3], weights: [f32; 3]) -> Vec2 {
@@ -410,8 +474,13 @@ struct Source {
 }
 
 impl Source {
-    fn of(mesh: Arc<TriMesh>, covers: Covers, mixed: bool, workers: Workers) -> Result<Self, CookError> {
-        let solid = solid(&mesh, &covers, workers)?;
+    fn of(
+        mesh: Arc<TriMesh>,
+        covers: Covers,
+        solid: Vec<f32>,
+        mixed: bool,
+        workers: Workers,
+    ) -> Result<Self, CookError> {
         let parts = Arc::new(Parts::of(&mesh, &solid));
         let outline = Outline::of(&mesh, &parts, &covers, workers)?;
         let ends = mesh.positions.iter().fold((Vec3::MAX, Vec3::MIN), |(lo, hi), at| (lo.min(*at), hi.max(*at)));
@@ -441,7 +510,7 @@ impl Source {
         for number in &self.parts.order {
             let (first, last) = span(*number);
             let corners = self.mesh.indices[*number as usize].map(|v| self.mesh.positions[v as usize]);
-            let share = f64::from(steps(corners, cell)).powi(2) / (last + 1 - first) as f64;
+            let share = f64::from(Samples::of(corners, cell).count()) / (last + 1 - first) as f64;
             work[first..=last].iter_mut().for_each(|work| *work += share);
         }
         let wanted = work.iter().sum::<f64>() / most as f64;
@@ -546,7 +615,7 @@ impl Outline {
         let hidden = spread(workers, self.turns.len(), move |turn| {
             let mut picture = Picture::new(Self::SIDE);
             for at in middles.iter().map(|at| self.see(self.turns[turn], *at)) {
-                picture.fill(at - reach, at + reach, |_| true);
+                picture.fill(at - reach, at + reach);
             }
             picture.count()
         })?;
@@ -557,27 +626,48 @@ impl Outline {
 /// Which pixels have something in them.
 struct Picture {
     side: i32,
-    seen: Vec<bool>,
+    /// One bit a pixel. Each row begins with a word of its own.
+    seen: Vec<u64>,
 }
 
 impl Picture {
     fn new(side: i32) -> Self {
-        Self { side, seen: vec![false; (side * side) as usize] }
+        Self { side, seen: vec![0; side as usize * Self::words(side)] }
+    }
+
+    /// Words of a row.
+    fn words(side: i32) -> usize {
+        (side as usize).div_ceil(64)
     }
 
     fn count(&self) -> usize {
-        self.seen.iter().filter(|seen| **seen).count()
+        self.seen.iter().map(|word| word.count_ones() as usize).sum()
     }
 
-    /// The pixels whose middle lies in a rectangle, where `inside` agrees.
-    fn fill(&mut self, lo: Vec2, hi: Vec2, inside: impl Fn(Vec2) -> bool) {
-        let first = |at: Vec2| (at - 0.5).ceil().as_ivec2().clamp(IVec2::ZERO, IVec2::splat(self.side));
-        let (lo, hi) = (first(lo), first(hi));
+    /// The first pixel whose middle is not before a place.
+    fn first(&self, at: Vec2) -> IVec2 {
+        (at - 0.5).ceil().as_ivec2().clamp(IVec2::ZERO, IVec2::splat(self.side))
+    }
+
+    /// The words that hold the pixels from `lo` to before `hi` of a row, with the first pixel of each word and the bits of
+    /// those pixels.
+    fn row(&mut self, y: i32, lo: i32, hi: i32) -> impl Iterator<Item = (i32, &mut u64, u64)> {
+        let words = Self::words(self.side);
+        let row = &mut self.seen[y as usize * words..][..words];
+        let range = if lo < hi { lo as usize / 64..(hi as usize).div_ceil(64) } else { 0..0 };
+        let first = (range.start as i32..).map(|word| word * 64);
+        row[range].iter_mut().zip(first).map(move |(word, first)| {
+            let after = !0u64 << (lo - first).max(0);
+            let before = !0u64 >> (first + 64 - hi).max(0);
+            (first, word, after & before)
+        })
+    }
+
+    /// The pixels whose middle lies in a rectangle.
+    fn fill(&mut self, lo: Vec2, hi: Vec2) {
+        let (lo, hi) = (self.first(lo), self.first(hi));
         for y in lo.y..hi.y {
-            for x in lo.x..hi.x {
-                let seen = &mut self.seen[(y * self.side + x) as usize];
-                *seen = *seen || inside(IVec2::new(x, y).as_vec2() + 0.5);
-            }
+            self.row(y, lo.x, hi.x).for_each(|(_, word, bits)| *word |= bits);
         }
     }
 
@@ -587,10 +677,37 @@ impl Picture {
         if area == 0.0 || !area.is_finite() {
             return;
         }
-        self.fill(a.min(b).min(c), a.max(b).max(c), |at| {
-            let weights = [(b, c), (c, a), (a, b)].map(|(from, to)| (to - from).perp_dot(at - from) / area);
-            weights.iter().all(|weight| *weight >= 0.0) && covers(weights)
-        });
+        let sides = [(b, c), (c, a), (a, b)];
+        let (lo, hi) = (self.first(a.min(b).min(c)), self.first(a.max(b).max(c)));
+        for y in lo.y..hi.y {
+            let middle = y as f32 + 0.5;
+            // Where the sides cross the row, and a pixel more, since the weights decide.
+            let (mut left, mut right) = (lo.x, hi.x);
+            for (from, to) in sides {
+                let along = to - from;
+                let cross = from.x + along.x * ((middle - from.y) / along.y);
+                if !cross.is_finite() {
+                    continue;
+                }
+                if (along.y < 0.0) == (area > 0.0) {
+                    left = left.max((cross.floor() - 1.0) as i32);
+                } else {
+                    right = right.min((cross.ceil() + 1.0) as i32);
+                }
+            }
+            for (first, word, bits) in self.row(y, left, right) {
+                let mut open = bits & !*word;
+                while open != 0 {
+                    let bit = open.trailing_zeros();
+                    open &= open - 1;
+                    let at = Vec2::new((first + bit as i32) as f32 + 0.5, middle);
+                    let weights = sides.map(|(from, to)| (to - from).perp_dot(at - from) / area);
+                    if weights.iter().all(|weight| *weight >= 0.0) && covers(weights) {
+                        *word |= 1 << bit;
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -608,39 +725,113 @@ pub fn far(
         return Ok(cooked);
     }
     let workers = (mesh.indices.len() >= ALONE).then_some(jobs);
-    let source = Arc::new(Source::of(mesh.clone(), covers, options.mixed_bricks, workers)?);
-    let levels = levels(&source, &cooked, options.last_bricks, workers)?;
+    let solid = solid(mesh, &covers, workers)?;
+    let sizes = sizes(mesh, &solid, &cooked);
+    if sizes.is_empty() {
+        return Ok(cooked);
+    }
+    let source = Arc::new(Source::of(mesh.clone(), covers, solid, options.mixed_bricks, workers)?);
+    let levels = levels(&source, &cooked, &sizes, options.last_bricks, workers)?;
     let Some(finest) = levels.last().map(|l| l.cell) else {
         return Ok(cooked);
     };
     join(cooked, &levels, finest, mesh.colors.is_some())
 }
 
-/// Coarsest first. With `last` they go on below the first that fits a cluster. A meadow has a cluster for each clump of grass
-/// anyway, but one with two bricks in it has far fewer cells to draw than one with sixteen.
-fn levels(source: &Arc<Source>, cooked: &NaniteMesh, last: bool, workers: Workers) -> Result<Vec<Level>, CookError> {
+/// A level that may be worth it.
+struct Size {
+    cell: f32,
+    /// Clusters of the triangles that it would replace.
+    cut: usize,
+    /// The most of them at this level or a finer one.
+    most: usize,
+}
+
+impl Size {
+    /// Whether no level from this one on is worth it if this one takes so many clusters. Finer ones take more.
+    fn is_too_fine(&self, count: usize) -> bool {
+        count.max(1) as f32 > self.most as f32 * WORTH
+    }
+}
+
+/// The levels to make, coarsest first. The first one that is certainly not worth it is found by a rough look, since to make it
+/// would take longer than all the others together.
+fn sizes(mesh: &TriMesh, solid: &[f32], cooked: &NaniteMesh) -> Vec<Size> {
     let (lo, hi) = (Vec3::from(cooked.header.bounds_min), Vec3::from(cooked.header.bounds_max));
     let longest = (hi - lo).max_element();
-    let finest = cooked.clusters.iter().filter(|c| c.self_error <= 0.0).count();
+    let halved = std::iter::successors(Some(longest / 4.0), |cell| Some(cell * 0.5));
+    let cells = halved.take_while(|cell| *cell > longest / FINEST && *cell > 0.0);
+    let cut = |cell: f32| cooked.clusters.iter().filter(|c| c.self_error <= cell && cell < c.parent_error).count();
+    let mut sizes: Vec<Size> = cells.map(|cell| Size { cell, cut: cut(cell), most: 0 }).collect();
+    let mut most = 0;
+    for size in sizes.iter_mut().rev() {
+        most = most.max(size.cut);
+        size.most = most;
+    }
+    let few = |size: &Size| {
+        let enough = (size.most as f32 * WORTH) as usize * BRICKS;
+        !size.is_too_fine(sure_bricks(mesh, solid, lo, size.cell, enough).div_ceil(BRICKS))
+    };
+    let count = sizes.iter().take_while(|size| few(size)).count();
+    sizes.truncate(count);
+    sizes
+}
+
+/// Bricks with so much surface in them that some of their cells are full, counted up to a few more than `enough`.
+fn sure_bricks(mesh: &TriMesh, solid: &[f32], origin: Vec3, cell: f32, enough: usize) -> usize {
+    /// In faces of a cell.
+    const SURE: f32 = 4.0;
+    let brick = cell * 4.0;
+    let mut areas: FxHashMap<IVec3, f32> = FxHashMap::default();
+    let mut count = 0;
+    for (face, solid) in mesh.indices.iter().zip(solid) {
+        let corners = face.map(|v| mesh.positions[v as usize]);
+        let [a, b, c] = corners;
+        let area = (b - a).cross(c - a).length() * 0.5 * solid;
+        if area.is_nan() || area <= 0.0 {
+            continue;
+        }
+        for (weights, share) in Samples::of(corners, brick).each() {
+            let place = a * weights[0] + b * weights[1] + c * weights[2];
+            let own = areas.entry(((place - origin) / brick).floor().as_ivec3()).or_default();
+            let before = *own;
+            *own += area * share;
+            count += usize::from(before < SURE * cell * cell && *own >= SURE * cell * cell);
+        }
+        if count > enough {
+            break;
+        }
+    }
+    count
+}
+
+/// Coarsest first. With `last` they go on below the first that fits a cluster. A meadow has a cluster for each clump of grass
+/// anyway, but one with two bricks in it has far fewer cells to draw than one with sixteen.
+fn levels(
+    source: &Arc<Source>,
+    cooked: &NaniteMesh,
+    sizes: &[Size],
+    last: bool,
+    workers: Workers,
+) -> Result<Vec<Level>, CookError> {
+    let lo = Vec3::from(cooked.header.bounds_min);
     let mut levels: Vec<Level> = vec![];
     // Up to the finest level that is worth it. Very far away a few triangles cost as little, but once a mesh is made of
     // bricks it stays so.
     let mut wanted = 0;
-    let halved = std::iter::successors(Some(longest / 4.0), |cell| Some(cell * 0.5));
-    let cells: Vec<f32> = halved.take_while(|cell| *cell > longest / FINEST && *cell > 0.0).collect();
-    let coarse = if workers.is_some() { cells.len().min(COARSE) } else { 0 };
-    let first = cells[..coarse].to_vec();
+    let coarse = if workers.is_some() { sizes.len().min(COARSE) } else { 0 };
+    let first: Vec<f32> = sizes[..coarse].iter().map(|size| size.cell).collect();
     let own = source.clone();
     let first = spread(workers, coarse, move |number| voxelise(&own, lo, first[number], None))?;
     let mut first = first.into_iter();
-    for cell in cells {
-        let cut = cooked.clusters.iter().filter(|c| c.self_error <= cell && cell < c.parent_error).count();
+    for size in sizes {
+        let cell = size.cell;
         let bricks = match first.next() {
             Some(bricks) => bricks?,
             None => voxelise(source, lo, cell, workers)?,
         };
         let count = bricks.len().div_ceil(BRICKS);
-        if count > finest {
+        if size.is_too_fine(count) {
             break;
         }
         if last && bricks.is_empty() {
@@ -653,7 +844,7 @@ fn levels(source: &Arc<Source>, cooked: &NaniteMesh, last: bool, workers: Worker
             wanted = 0;
         }
         levels.push(Level { cell, bricks });
-        if count as f32 <= cut as f32 * WORTH {
+        if count as f32 <= size.cut as f32 * WORTH {
             wanted = levels.len();
         }
     }
@@ -752,12 +943,6 @@ fn choose(found: &FxHashMap<IVec3, Building>, places: &[IVec3], walls: &[f32], f
     bricks.collect()
 }
 
-/// Samples along a side of a triangle, half a cell apart.
-fn steps([a, b, c]: [Vec3; 3], cell: f32) -> u32 {
-    let longest = (b - a).length().max((c - b).length()).max((a - c).length());
-    ((longest / cell * 2.0).ceil() as u32).clamp(1, 8_192)
-}
-
 /// What lies in the bricks of a slab.
 fn gather(source: &Source, slab: &Slab, origin: Vec3, cell: f32) -> FxHashMap<IVec3, Building> {
     let Source { mesh, covers, solid, parts, .. } = source;
@@ -783,10 +968,12 @@ fn gather(source: &Source, slab: &Slab, origin: Vec3, cell: f32) -> FxHashMap<IV
         let uv = corner.map(|v| mesh.uvs[v]);
         let uv_area = (uv[1] - uv[0]).perp_dot(uv[2] - uv[0]).abs() * 0.5;
         let density = (uv_area / area).sqrt();
-        let steps = steps([a, b, c], cell);
+        let samples = Samples::of([a, b, c], cell);
         // Few samples would hit or miss the same holes on every leaf, so then all of them count for a part.
-        let piece = area / (steps * steps) as f32 * if steps < PATTERN { *solid } else { 1.0 };
-        for weights in middles(steps) {
+        let sees_holes = samples.count() >= PATTERN * PATTERN;
+        let area = area * if sees_holes { 1.0 } else { *solid };
+        for (weights, share) in samples.each() {
+            let piece = area * share;
             let blend = |of: &dyn Fn(usize) -> Vec3| (0..3).map(|i| of(corner[i]) * weights[i]).sum::<Vec3>();
             let place = blend(&|v| mesh.positions[v]);
             let at = (place - origin) / cell;
@@ -796,7 +983,7 @@ fn gather(source: &Source, slab: &Slab, origin: Vec3, cell: f32) -> FxHashMap<IV
                 continue;
             }
             let place_uv = uv_at(uv, weights);
-            if steps >= PATTERN && !covers(*slot, place_uv) {
+            if sees_holes && !covers(*slot, place_uv) {
                 continue;
             }
             let normal = blend(&|v| mesh.normals[v]).normalize_or_zero();
@@ -815,7 +1002,7 @@ fn gather(source: &Source, slab: &Slab, origin: Vec3, cell: f32) -> FxHashMap<IV
             // A place in a hole has no colour of its own.
             let look = (is_new || has_inside).then(|| Look {
                 normal,
-                uv: if steps >= PATTERN { place_uv } else { covered(*slot, uv, place_uv, covers) },
+                uv: if sees_holes { place_uv } else { covered(*slot, uv, place_uv, covers) },
                 color: mesh.colors.as_ref().map_or([255; 4], |colors| {
                     [0, 1, 2, 3].map(|channel| {
                         (0..3).map(|i| f32::from(colors[corner[i]][channel]) * weights[i]).sum::<f32>().round() as u8
@@ -1214,6 +1401,15 @@ fn join(cooked: NaniteMesh, levels: &[Level], finest: f32, colors: bool) -> Resu
 }
 
 #[cfg(test)]
+impl Picture {
+    fn pixels(&self) -> Vec<bool> {
+        let row = Self::words(self.side) * 64;
+        let is_seen = |at: usize| self.seen[at / 64] >> (at % 64) & 1 != 0;
+        (0..self.side as usize).flat_map(|y| (0..self.side as usize).map(move |x| is_seen(y * row + x))).collect()
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::cook::shapes::Random;
@@ -1243,7 +1439,12 @@ mod tests {
     }
 
     fn source_of(mesh: &TriMesh, covers: impl Fn(u8, Vec2) -> bool + Send + Sync + 'static) -> Arc<Source> {
-        Arc::new(Source::of(Arc::new(mesh.clone()), Arc::new(covers), false, None).unwrap())
+        whole_source(&Arc::new(mesh.clone()), Arc::new(covers), None)
+    }
+
+    fn whole_source(mesh: &Arc<TriMesh>, covers: Covers, workers: Workers) -> Arc<Source> {
+        let solid = solid(mesh, &covers, workers).unwrap();
+        Arc::new(Source::of(mesh.clone(), covers, solid, false, workers).unwrap())
     }
 
     fn voxelise(source: &Arc<Source>, origin: Vec3, cell: f32) -> Vec<Brick> {
@@ -1272,8 +1473,8 @@ mod tests {
             let mut mesh = mesh.clone();
             mesh.positions.iter_mut().for_each(|at| at[axis] *= 1.5);
             let mesh = Arc::new(mesh);
-            let alone = Arc::new(Source::of(mesh.clone(), Arc::new(covers), false, None).unwrap());
-            let shared = Arc::new(Source::of(mesh, Arc::new(covers), false, Some(&scheduler)).unwrap());
+            let alone = whole_source(&mesh, Arc::new(covers), None);
+            let shared = whole_source(&mesh, Arc::new(covers), Some(&scheduler));
             assert!(alone.solid == shared.solid && alone.axis == axis);
             for cell in [0.004, 0.011, 0.03, 0.1] {
                 let origin = Vec3::splat(-1.7);
@@ -1347,6 +1548,112 @@ mod tests {
         assert!(last * 4 <= end, "{last} triangles are left of {end}");
     }
 
+    /// A twist of long thin strips, like a basket or a net.
+    fn tangle(strips: u32) -> TriMesh {
+        let mut random = Random(12);
+        let mut mesh = bush(0);
+        for _ in 0..strips {
+            let from = random.vector().normalize_or(Vec3::Y) * 0.8;
+            let along = from.cross(random.vector()).normalize_or(Vec3::X) * 0.05;
+            let across = from.normalize().cross(along) * 0.03;
+            let first = mesh.positions.len() as u32;
+            for step in 0..=8 {
+                let middle = (from + along * step as f32).normalize() * 0.8;
+                mesh.positions.extend([middle - across, middle + across]);
+                mesh.normals.extend([middle.normalize(); 2]);
+                mesh.uvs.extend([Vec2::new(step as f32, 0.0), Vec2::new(step as f32, 1.0)]);
+            }
+            for at in (0..8).map(|step| first + step * 2) {
+                mesh.indices.extend([[at, at + 1, at + 2], [at + 2, at + 1, at + 3]]);
+                mesh.triangle_slots.extend([0, 0]);
+            }
+        }
+        mesh
+    }
+
+    /// A sample is at most half a cell away, a little more at the tips, and a sliver doesn't take more than it needs.
+    #[test]
+    fn samples_lie_evenly_on_a_triangle() {
+        let mut random = Random(21);
+        for number in 0..2_000 {
+            let size = [1.0, 3.0, 10.0, 30.0][number % 4];
+            let [a, b, mut c] = [(); 3].map(|_| random.vector() * size);
+            if number % 3 == 0 {
+                c = a.lerp(b, random.unit()) + random.vector() * 0.1;
+            }
+            let samples = Samples::of([a, b, c], 1.0);
+            let all: Vec<_> = samples.each().collect();
+            let place = |[u, v, w]: [f32; 3]| a * u + b * v + c * w;
+            let share: f32 = all.iter().map(|(_, share)| share).sum();
+            let middle: Vec3 = all.iter().map(|(weights, share)| place(*weights) * *share).sum();
+            assert!((share - 1.0).abs() < 1e-3, "{share} of the area");
+            assert!(middle.distance((a + b + c) / 3.0) < 0.1, "their middle is off");
+            assert!(all.iter().all(|(weights, _)| weights.iter().all(|weight| *weight >= -1e-5)));
+            assert!(all.len() as u32 <= samples.count());
+            let (area, longest) = ((b - a).cross(c - a).length() * 0.5, a.distance(b).max(b.distance(c)).max(c.distance(a)));
+            assert!(all.len() as f32 <= area * 4.0 + longest * 8.0 + 4.0, "{} for {area} and {longest}", all.len());
+            for _ in 0..20 {
+                let (mut u, mut v) = (random.unit(), random.unit());
+                if u + v > 1.0 {
+                    (u, v) = (1.0 - u, 1.0 - v);
+                }
+                let at = place([1.0 - u - v, u, v]);
+                let away = all.iter().map(|(weights, _)| place(*weights).distance(at)).fold(f32::MAX, f32::min);
+                let from_tip = [a, b, c].map(|corner| corner.distance(at)).into_iter().fold(f32::MAX, f32::min);
+                assert!(away < if from_tip < 0.5 { 0.75 } else { 0.55 }, "{away} cells to the next sample, {from_tip} to the tip");
+            }
+        }
+    }
+
+    /// The same levels are used as if all of them had been made first, and the finest of those isn't made at all.
+    #[test]
+    fn no_level_is_made_that_is_not_worth_it() {
+        let quad = |size: f32| TriMesh {
+            positions: [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|(x, y)| Vec3::new(x, y, 0.0) * size).to_vec(),
+            normals: vec![Vec3::Z; 4],
+            uvs: vec![Vec2::ZERO; 4],
+            indices: vec![[0, 1, 2], [0, 2, 3]],
+            triangle_slots: vec![0, 0],
+            ..bush(0)
+        };
+        let shapes =
+            [("quad", quad(1.0)), ("small bush", bush(600)), ("bush", bush(5_000)), ("large bush", bush(30_000)), ("tangle", tangle(1_500))];
+        for (name, mesh) in shapes {
+            let cooked = cook(&mesh, &CookOptions::default(), &SerialJobs).unwrap();
+            let (lo, hi) = (Vec3::from(cooked.header.bounds_min), Vec3::from(cooked.header.bounds_max));
+            let source = source_of(&mesh, |_, _| true);
+            let start = std::time::Instant::now();
+            let made = sizes(&mesh, &source.solid, &cooked);
+            let looked = start.elapsed();
+            let found = levels(&source, &cooked, &made, false, None).unwrap();
+            let after = start.elapsed();
+            let finest = cooked.clusters.iter().filter(|c| c.self_error <= 0.0).count();
+            let (mut wanted, mut cell, mut tried) = (0.0, (hi - lo).max_element() / 4.0, 0);
+            loop {
+                let count = voxelise(&source, lo, cell).len().div_ceil(BRICKS);
+                let cut = cooked.clusters.iter().filter(|c| c.self_error <= cell && cell < c.parent_error).count();
+                if count > finest {
+                    break;
+                }
+                if count as f32 <= cut as f32 * WORTH {
+                    wanted = cell;
+                }
+                (cell, tried) = (cell * 0.5, tried + 1);
+            }
+            println!(
+                "{name}: {} triangles, {} levels made of {}, {} used, {looked:?} to look and {after:?} in all, {:?} with the rest",
+                mesh.indices.len(),
+                made.len(),
+                tried + 1,
+                found.len(),
+                start.elapsed() - after,
+            );
+            assert_eq!(found.last().map_or(0.0, |level| level.cell), wanted, "{name}");
+            // The rough look may let one through that the full count then turns down.
+            assert!(made.len() <= tried + 1, "{name}: {} made and {tried} could be worth it", made.len());
+        }
+    }
+
     fn parts_of(mesh: &TriMesh) -> Parts {
         Parts::of(mesh, &vec![1.0; mesh.indices.len()])
     }
@@ -1369,10 +1676,10 @@ mod tests {
             for index in (0..64).filter(|index| brick.cells >> index & 1 != 0) {
                 let inside = IVec3::new(index & 3, index >> 2 & 3, index >> 4);
                 let at = on_screen(((brick.at * 4 + inside).as_vec3() + 0.5) * cell - 1.1);
-                seen[1].fill(at - CELL_GROWTH * 0.5, at + CELL_GROWTH * 0.5, |_| true);
+                seen[1].fill(at - CELL_GROWTH * 0.5, at + CELL_GROWTH * 0.5);
             }
         }
-        (side as usize, seen.map(|picture| picture.seen))
+        (side as usize, seen.map(|picture| picture.pixels()))
     }
 
     /// From a few leaves to a thick crown, near and far, from every side.
@@ -1433,7 +1740,7 @@ mod tests {
                     full.map(|index| brick.at * 4 + IVec3::new(index & 3, index >> 2 & 3, index >> 4))
                 }) {
                     let (at, reach) = (on_screen((at.as_vec3() + 0.5) * cell - 1.1), cell * CELL_GROWTH * 200.0);
-                    seen[1].fill(at - reach, at + reach, |_| true);
+                    seen[1].fill(at - reach, at + reach);
                 }
                 sums.iter_mut().zip(&seen).for_each(|(sum, seen)| *sum += seen.count());
             }
@@ -1576,7 +1883,8 @@ mod tests {
             assert!((0.27..0.33).contains(&share));
 
             // The same if each cell of a brick has its own.
-            let mixed = Source::of(Arc::new(source.clone()), Arc::new(|_, _| true), true, None).unwrap();
+            let whole = vec![1.0; source.indices.len()];
+            let mixed = Source::of(Arc::new(source.clone()), Arc::new(|_, _| true), whole, true, None).unwrap();
             let bricks = voxelise(&Arc::new(mixed), Vec3::splat(-1.1), cell);
             let bark = |b: &Brick| b.look_slots.iter().filter(|slot| **slot == 1).count() as u32;
             let sum =

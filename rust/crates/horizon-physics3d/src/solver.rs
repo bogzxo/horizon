@@ -181,6 +181,8 @@ pub struct State {
     pub ground: crate::ground::GroundLog,
     // From here on nothing outlives a step.
     pub ids: Vec<EntityId>,
+    /// How fast characters go in the next step, whatever their component says.
+    pub led: Vec<(EntityId, Vec3)>,
     /// Bodies the last sync found a joint on.
     pub joined: Vec<EntityId>,
     /// Colliders that [`State::sync`] has moved. The queries learn from the step where they are now.
@@ -252,32 +254,38 @@ impl State {
                 None => body.apply_impulse(vector(impulse), true),
             }
         }
-        for record in self.guided.iter().filter_map(|id| self.records.get(id)).filter(|r| r.kind == Kind::Kinematic) {
-            if let Some(body) = record.body.and_then(|b| self.sim.bodies.get_mut(b)) {
-                body.set_next_kinematic_position(record.place.pose());
-            }
-        }
         self.tense_ragdolls(dt);
-        let params = self.care();
-
-        let sim = &mut self.sim;
-        rapier(|| {
-            sim.pipeline.step(
-                vector(gravity),
-                &params,
-                &mut sim.islands,
-                &mut sim.broad,
-                &mut sim.narrow,
-                &mut sim.bodies,
-                &mut sim.colliders,
-                &mut sim.joints,
-                &mut sim.multibodies,
-                &mut sim.soft,
-                &mut sim.ccd,
-                &crate::ragdoll::Limp,
-                &self.events,
-            );
-        });
+        let (params, shares) = self.care();
+        for left in (1..=shares).rev() {
+            // What is guided goes an even share of the rest of its way each time, so it is as fast in all of them.
+            for record in self.guided.iter().filter_map(|id| self.records.get(id)).filter(|r| r.kind == Kind::Kinematic) {
+                if let Some(body) = record.body.and_then(|b| self.sim.bodies.get_mut(b)) {
+                    let goal = record.place.pose();
+                    // One that stands has to get the very same place, or it would wake all that lies on it.
+                    let there = left == 1 || *body.position() == goal;
+                    let next = if there { goal } else { body.position().lerp(&goal, 1.0 / left as f32) };
+                    body.set_next_kinematic_position(next);
+                }
+            }
+            let sim = &mut self.sim;
+            rapier(|| {
+                sim.pipeline.step(
+                    vector(gravity),
+                    &params,
+                    &mut sim.islands,
+                    &mut sim.broad,
+                    &mut sim.narrow,
+                    &mut sim.bodies,
+                    &mut sim.colliders,
+                    &mut sim.joints,
+                    &mut sim.multibodies,
+                    &mut sim.soft,
+                    &mut sim.ccd,
+                    &crate::ragdoll::Limp,
+                    &self.events,
+                );
+            });
+        }
         self.stepped = true;
         self.notice_the_woken();
         for id in &self.lively {
@@ -298,6 +306,11 @@ impl State {
         let mut ids = std::mem::take(&mut self.ids);
         ids.clear();
         ids.extend(self.guided().filter(|(id, r)| r.kind == Kind::Character && !self.lies(*id)).map(|(id, _)| id));
+        for (id, velocity) in self.led.drain(..) {
+            if let Some(walk) = self.records.get_mut(&id).and_then(|record| record.character.as_mut()) {
+                walk.component.velocity = velocity;
+            }
+        }
         for id in &ids {
             self.step_character(*id, dt);
         }

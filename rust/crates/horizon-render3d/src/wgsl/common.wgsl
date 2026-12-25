@@ -2,7 +2,7 @@
 struct GpuWind {                      // 6160 bytes, see gusts.wgsl
     about: vec4<f32>, phases: array<vec4<i32>, 128>, gusts: array<vec4<u32>, 256>,
 }
-struct GpuView {                      // 12704 bytes, uniform
+struct GpuView {                      // 12720 bytes, uniform
     view_proj: mat4x4<f32>,           // camera-relative world -> clip, jittered, infinite reverse-Z
     inv_view_proj: mat4x4<f32>,
     prev_view_proj: mat4x4<f32>,      // last frame's, relative to last frame's camera, with its jitter
@@ -16,6 +16,7 @@ struct GpuView {                      // 12704 bytes, uniform
     frame: u32, instance_count: u32, page_capacity: u32, sw_max_px: f32,
     detail: vec4<f32>,                // 1 / distance from which the allowed error grows, 1 where INSTANCE_COARSER counts, strength of the wind now and before
     wind: GpuWind, wind_before: GpuWind,
+    glow: vec4<f32>,                  // x: the share of the light of everything that glows, y: see `cubes_count`
 }
 struct GpuInstance {                  // 128 bytes
     world: mat3x4<f32>,               // three ROWS of the affine matrix; p' = vec4(p, 1) * world
@@ -47,7 +48,7 @@ struct GpuWorkItem { instance: u32, index: u32 }               // 8 bytes: of a 
 struct GpuVisibleCluster { instance: u32, cluster: u32 }       // 8 bytes
 
 const NONE = 0xffffffffu;
-const VIEW_ORTHO = 1u; const VIEW_HZB_VALID = 2u; const VIEW_NO_OCCLUSION = 4u; const VIEW_COARSER_LEAVES = 8u;
+const VIEW_ORTHO = 1u; const VIEW_HZB_VALID = 2u; const VIEW_NO_OCCLUSION = 4u; const VIEW_COARSER_LEAVES = 8u; const VIEW_OF_PROBE = 16u;
 const INSTANCE_VISIBLE = 1u; const INSTANCE_MIRRORED = 2u;
 const INSTANCE_NO_CONE = 4u; const INSTANCE_FORCE_MASKED = 8u;
 const INSTANCE_NO_SHADOW = 16u; const INSTANCE_NO_HOLES = 32u; const INSTANCE_COARSER_SHIFT = 24u;
@@ -72,9 +73,14 @@ const C_NODES_P1 = 0u; const C_NODES_P2 = 16u;                 // + BVH level
 const C_OCCLUDED_INSTANCES = 32u; const C_CLUSTERS = 33u;      // + pass
 const C_VISIBLE = 35u; const C_RASTER = 36u;                   // + bin (opaque, masked, software)
 const C_RASTER_P1 = 39u;                                       // + bin, latched after pass 1
-const C_OVERFLOW = 42u; const C_REQUESTS = 43u; const C_TRIANGLES = 44u;
+const C_OVERFLOW = 42u; const C_REQUESTS = 43u; const C_TRIANGLES = 44u; const C_CUBES = 45u;
 const BIN_OPAQUE = 0u; const BIN_MASKED = 1u; const BIN_SOFTWARE = 2u;
 
+/// One of four words. With `four[index]` the compiler for DX12 copies them to memory first, for each pixel and place.
+fn lane(four: vec4<u32>, index: u32) -> u32 {
+    let odd = (index & 1u) != 0u;
+    return select(select(four.x, four.y, odd), select(four.z, four.w, odd), (index & 2u) != 0u);
+}
 fn to_world(m: mat3x4<f32>, p: vec3<f32>) -> vec3<f32> { return vec4<f32>(p, 1.0) * m; }
 fn to_world_extent(m: mat3x4<f32>, e: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(dot(abs(m[0].xyz), e), dot(abs(m[1].xyz), e), dot(abs(m[2].xyz), e));

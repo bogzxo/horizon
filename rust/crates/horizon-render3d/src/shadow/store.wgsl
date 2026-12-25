@@ -77,6 +77,8 @@ const S_LATE = 752u;                  // a bit for each view of a lamp with a pa
 const S_SWAY_FREE = 768u; const S_SWAY_TAKEN = 769u;         // places for plants
 const S_SWAY_PAIRS = 770u;
 const S_SWAY_SHORT = 771u;            // the last frame with too few places, which lasts
+const S_INSIDE = 772u;                // pairs whose cluster stays inside the page
+const S_SHORT_INSIDE = 773u;          // those of them with few triangles, from the end of SHORT_PAIRS on
 const S_SWAYS = 776u;                 // a bit for each slot with plants that are drawn in this frame
 /// Two words for each slot: the work of what is still + 1, 0 when it isn't known, and that of the movers.
 const S_WORK = 1024u;
@@ -164,6 +166,9 @@ const SWAY_PAIRS = 1966080u; const SWAY_PAIRS_CAP = 524288u;
 // corners for each of its pairs, 372 for the largest cluster there can be, and a brick or two of a far plant need 12.
 const SHORT_PAIRS = 2490368u; const SHORT_PAIRS_CAP = 524288u;
 const SHORT_TRIANGLES = 32u;
+// And the opaque pairs that no pixel has to be thrown away for, because the cluster lies wholly inside the page. They are drawn
+// without a fragment shader, and the lists above don't have them.
+const INSIDE_PAIRS = 3014656u; const INSIDE_PAIRS_CAP = 524288u;
 fn triangles_from(list: u32) -> u32 { return FIRST_TRIANGLE + list * LIST_TRIANGLES; }
 
 // Dispatches and draws in `args`.
@@ -172,3 +177,4 @@ const A_TRIANGLES = 4u; const A_GROUPS = 5u; const A_CLEAR = 6u;
 const A_DRAWS = 7u;                   // the first two bins, then the lists of triangles
 const A_UNDER_DRAWS = 13u;            // the same under the movers
 const A_SWAYS = 19u; const A_HIDES = 20u; const A_SHORT = 21u;
+const A_INSIDE = 22u; const A_SHORT_INSIDE = 23u;

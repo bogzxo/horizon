@@ -1914,6 +1914,7 @@ dependencies = [
  "horizon-layout",
  "horizon-lighting",
  "horizon-macos",
+ "horizon-motion",
  "horizon-nature",
  "horizon-particles",
  "horizon-physics2d",
@@ -1933,6 +1934,7 @@ dependencies = [
  "memory-stats",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "png",
  "pollster 1.0.3",
  "rayon",
  "scoped-tls",
@@ -2129,10 +2131,22 @@ dependencies = [
  "glam 0.34.3",
  "gltf",
  "image",
+ "meshopt",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tobj",
+]
+
+[[package]]
+name = "horizon-motion"
+version = "0.1.0"
+dependencies = [
+ "glam 0.34.3",
+ "horizon-mesh3d",
+ "serde",
+ "thiserror 2.0.21",
+ "ufbx",
 ]
 
 [[package]]
@@ -4917,6 +4931,15 @@ dependencies = [
  "memoffset",
  "tempfile",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ufbx"
+version = "0.11.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57c3d27f38be3c988016adb527b782f326ec92aa528fbc1c730412cf64ea21db"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

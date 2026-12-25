@@ -113,6 +113,22 @@ fn files_of_a_namespace_know_each_others_names_in_any_order() {
     }
 }
 
+/// A project that says nothing about types is checked as the editor and `hidl check` do it, and so are scripts without a
+/// project. `loose` has to be asked for.
+#[test]
+fn a_project_without_a_word_about_types_is_checked() {
+    const HALF: &str = "func fill() {\n    let xs = [1, 2];\n    xs.push(0.5);\n}\n";
+    let refused = |project| GameplayHost::for_project(project, None).err().map(|error| error.to_string());
+    let of = |manifest| ScriptProject::scan(&Folder(vec![("project.hor", manifest), ("scripts/Half.hor", HALF)]));
+    let alone = ScriptProject { scripts: vec![ScriptSource::new("scripts/Half.hor", HALF)], ..Default::default() };
+    for project in [of("project { name: \"Game\", namespace: Game, version: 0.1.0 }"), of("project { }"), alone] {
+        let error = refused(project).expect("a list of whole numbers took a half");
+        assert!(error.contains("scripts/Half.hor:3"), "{error}");
+    }
+    let loose = of("project { name: \"Game\", namespace: Game, version: 0.1.0, typing: loose }");
+    assert_eq!(refused(loose), None);
+}
+
 /// An older game that was published into the folder, or what was built there, brings nothing with it.
 #[test]
 fn what_was_published_is_no_part_of_the_game() {
@@ -182,6 +198,32 @@ behaviour Switched() {
 }
 "#;
 
+/// A game isn't played without its namespace and its typing because of a word that is written wrong.
+#[test]
+fn what_is_wrong_in_the_project_is_told_like_a_mistake_in_a_script() {
+    let start = |manifest| {
+        let project = ScriptProject::scan(&Folder(vec![("project.hor", manifest), ("scripts/Switched.hor", SWITCHED)]));
+        GameplayHost::for_project(project, None).map(drop).map_err(|error| error.to_string())
+    };
+    let wrong = [
+        ("project {\n    name: \"Game\",\n    namespace: Game,\n    version: 0.1.0,\n    typng: checked,\n}\n", "project.hor:5: C006 "),
+        ("project {\n    name: \"Game\",\n", "project.hor:"),
+    ];
+    for (manifest, said) in wrong {
+        let error = start(manifest).expect_err(manifest);
+        assert!(error.contains(said), "{manifest}: {error}");
+    }
+    start("project { name: \"Game\", namespace: Game, version: 0.1.0, options: { cheats: true } }").unwrap();
+    // Only what is there can be wrong. A game that nobody gives away yet needs no name and no version, and scripts
+    // without a project need none either.
+    let bare = ("Bare.hor", "behaviour Bare { var ticks: int = 0; on fixed_tick(dt) { this.ticks += 1; } }");
+    for manifest in ["project { }", "project { name: \"Game\", namespace: Game }", "project { typing: checked }"] {
+        let project = ScriptProject::scan(&Folder(vec![("project.hor", manifest), bare]));
+        GameplayHost::for_project(project, None).unwrap_or_else(|error| panic!("{manifest}: {error}"));
+    }
+    GameplayHost::for_project(ScriptProject::scan(&Folder(vec![bare])), None).unwrap();
+}
+
 /// `@if(…)` leaves out what isn't for this system, for this project or for what is given away, also after a change
 /// and in machine code.
 #[test]
@@ -198,10 +240,21 @@ fn a_game_has_what_its_conditions_ask_for() {
     let field = |host: &GameplayHost, hero, name: &str| host.script_field(hero, "switched", name).unwrap();
     const CHEATS: &str = "project { name: \"Game\", namespace: Game, version: 0.1.0, options: { cheats: true } }";
     const FAIR: &str = "project { name: \"Game\", namespace: Game, version: 0.1.0, options: { cheats: false } }";
-    for (manifest, published) in [(CHEATS, false), (FAIR, true)] {
+    // Those who make it may cheat, and those who test it have what is for looking into it.
+    const BOTH: &str = "project { name: \"Game\", namespace: Game, version: 0.1.0, options: { cheats: false },
+        run: { options: { cheats: true }, history: 60s }, build: { debug: true, states: true } }";
+    let plays = [(CHEATS, false, true, true), (FAIR, true, false, false), (BOTH, false, true, true), (BOTH, true, false, true)];
+    for (manifest, published, cheats, debug) in plays {
         let mut project = ScriptProject::scan(&files(manifest, SWITCHED));
         assert!(!project.published, "a folder is being worked on");
         project.published = published;
+        let own = project.settings();
+        let seconds = match (manifest == BOTH, published) {
+            (_, true) => 0,
+            (true, _) => 60,
+            _ => 30,
+        };
+        assert_eq!((own.history.as_secs(), own.states), (seconds, debug));
         let mut hosts = vec![GameplayHost::for_project(project.clone(), None).unwrap()];
         #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
         {
@@ -212,8 +265,8 @@ fn a_game_has_what_its_conditions_ask_for() {
         for host in &mut hosts {
             let (mut world, hero) = start(host);
             assert_eq!(field(host, hero, "keys"), Value::Number(2.0));
-            assert_eq!(field(host, hero, "cheats"), Value::Bool(!published));
-            assert_eq!(field(host, hero, "debug"), Value::Bool(!published));
+            assert_eq!(field(host, hero, "cheats"), Value::Bool(cheats));
+            assert_eq!(field(host, hero, "debug"), Value::Bool(debug));
             if !published && matches!(host.tier(), ScriptTier::Vm) {
                 // The other side counts after the change.
                 let edit = SWITCHED

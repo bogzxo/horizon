@@ -100,6 +100,16 @@ pub fn planes(camera: &Camera, [width, height]: [u32; 2]) -> [[f32; 4]; 5] {
     [left, right, bottom, top, (Vec3::NEG_Z, -camera.near)].map(turn)
 }
 
+/// What the error of cubes counts beside that of triangles, see detail.wgsl. `error_px` is what a view allows, `most` how large cubes
+/// may be in pixels and `least` how large they may always be, both 0 for no such wish. `most` goes first. The shaders
+/// have a lower limit.
+pub fn cubes_count(error_px: f32, most: f32, least: f32) -> f32 {
+    let most = if most > 0.0 { most } else { f32::MAX };
+    let finer = (error_px / most).max(1.0);
+    let larger = if least > 0.0 { (error_px / least.min(most)).min(1.0) } else { 1.0 };
+    finer * larger
+}
+
 /// Pixels a metre covers at a distance of one metre (perspective) or anywhere (orthographic), over the
 /// error threshold.
 pub fn lod_scale(camera: &Camera, height: u32, threshold_px: f32) -> f32 {
@@ -153,6 +163,7 @@ pub fn gpu_view(view: &View3D, inputs: &ViewInputs) -> GpuView {
         detail: [falloff(view.settings.detail_distance), 1.0 + fade, 0.0, 0.0],
         wind: GpuWind::zeroed(),
         wind_before: GpuWind::zeroed(),
+        glow: [1.0, 0.0, 0.0, 0.0],
     }
 }
 
@@ -289,5 +300,15 @@ mod tests {
         let world = rows.map(|row| Vec4::from(row).dot(p.extend(1.0)));
         assert!((Vec3::from(world) - (rotation * (scale * p) + position)).length() < 1e-5);
         assert_eq!(largest, 4.0);
+    }
+
+    #[test]
+    fn cubes_count_by_the_size_they_may_have() {
+        // The error, how large cubes may be and how large they may always be.
+        for (error, most, least, counts) in
+            [(0.5, 0.0, 0.0, 1.0), (0.5, 0.0, 1.0, 0.5), (2.0, 0.0, 1.0, 1.0), (2.0, 1.0, 0.0, 2.0), (0.5, 1.0, 2.0, 0.5), (4.0, 1.0, 2.0, 4.0)]
+        {
+            assert_eq!(cubes_count(error, most, least), counts, "{error} {most} {least}");
+        }
     }
 }

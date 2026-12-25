@@ -297,6 +297,10 @@ impl Software {
 
     /// Draws the software bin of one pass. Does nothing while `FrameContext::software` is `Off`.
     pub fn record(&mut self, ctx: &mut FrameContext<'_>, pass: Occlusion) {
+        // One that nothing is drawn with now would keep replaced buffers in memory.
+        for variant in self.variants.iter_mut().flatten() {
+            variant.geometry.take_if(|(made_for, _)| *made_for != ctx.scene.generation());
+        }
         let Some(number) = number(ctx.software) else { return };
         let variant = self.variants[number].get_or_insert_with(|| Variant::new(ctx.gpu, number));
         variant.update(ctx, &self.params);

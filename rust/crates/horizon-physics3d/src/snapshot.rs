@@ -29,7 +29,7 @@ use crate::{Contact3D, ContactPhase3D};
 
 /// The format's name and version, the number of the world, and a checksum of all the rest.
 const HEADER: usize = 24;
-const MAGIC: [u8; 8] = *b"HZPHY3D\x08";
+const MAGIC: [u8; 8] = *b"HZPHY3D\x09";
 
 type Push = (EntityId, Vec3, Option<Vec3>);
 type Change = (bool, EntityId, EntityId, bool, Vec3, Vec3);

@@ -73,7 +73,7 @@ fn is_cut_out(place: u32, front: bool, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f3
     let cutoff = materials[material].alpha_cutoff;
     if cutoff <= 0.0 { return false; }
     let scale = materials[material].uv_scale;
-    let alpha = sample_map(materials[material].base_color_map, uv * scale, dx * scale, dy * scale, vec4<f32>(1.0)).a;
+    let alpha = sample_map(COLOR_MAP, materials[material].base_color_map, uv * scale, dx * scale, dy * scale, vec4<f32>(1.0)).a;
     return alpha * materials[material].base_color.a < cutoff;
 }
 

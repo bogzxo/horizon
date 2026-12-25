@@ -625,6 +625,49 @@ fn materials_and_textures_are_read() {
     assert!((mesh.mesh.uvs[corner] - Vec2::new(2.5, -2.0)).length() < 1e-5);
 }
 
+/// Nobody has to call a leaf one. What the file says comes first, then what it looks like, and the name only where there are no holes.
+#[test]
+fn light_comes_through_leaves_whatever_their_name_is() {
+    let png = |pixels: &[u8]| {
+        let mut picture = vec![];
+        let encoder = image::codecs::png::PngEncoder::new(&mut picture);
+        image::ImageEncoder::write_image(encoder, pixels, 2, 1, image::ExtendedColorType::Rgba8).unwrap();
+        picture
+    };
+    let through = |pixels: &[u8], material: serde_json::Value| {
+        let (mut json, blob) = textured(&png(pixels));
+        json["materials"] = json!([material]);
+        load(&json, &blob).unwrap().materials[0].translucency
+    };
+    let sheet = |name: &str, mode: &str, two_sided: bool, metal: f32| {
+        json!({ "name": name, "alphaMode": mode, "doubleSided": two_sided, "pbrMetallicRoughness":
+            {"metallicFactor": metal, "baseColorTexture": {"index": 0}} })
+    };
+    let holes = [0, 90, 0, 255, 0, 90, 0, 0];
+    let solid = [0, 90, 0, 255, 0, 90, 0, 255];
+    assert_eq!(through(&holes, sheet("dandelion_01", "MASK", true, 0.0)), 0.6);
+    assert_eq!(through(&holes, sheet("celandine_01", "BLEND", true, 0.0)), 0.6);
+    assert_eq!(through(&holes, sheet("Fence", "MASK", true, 1.0)), 0.0, "wire is metal");
+    assert_eq!(through(&holes, sheet("Label", "MASK", false, 0.0)), 0.0, "one side is a sticker");
+    assert_eq!(through(&solid, sheet("Fir needles", "OPAQUE", true, 0.0)), 0.6);
+    assert_eq!(through(&solid, sheet("Bark", "OPAQUE", true, 0.0)), 0.0);
+    assert_eq!(through(&holes, sheet("Oak leaves", "MASK", true, 1.0)), 0.6, "a file that says nothing about metal means all of it");
+    assert_eq!(through(&solid, sheet("Wall", "MASK", true, 0.0)), 0.0, "some programs write that every material is cut out");
+    assert_eq!(through(&holes, sheet("Ivy", "MASK", true, 1.0)), 0.6);
+    assert_eq!(through(&solid, sheet("Flower pot", "MASK", true, 0.0)), 0.0);
+    // Metal in a picture counts where something is seen. Here only the hole has it.
+    let mut fence = sheet("dandelion_01", "MASK", true, 1.0);
+    fence["pbrMetallicRoughness"]["metallicRoughnessTexture"] = json!({"index": 0});
+    assert_eq!(through(&[0, 90, 0, 255, 0, 90, 255, 0], fence.clone()), 0.6);
+    assert_eq!(through(&[0, 90, 255, 255, 0, 90, 0, 0], fence), 0.0);
+    // The file has the last word, also when it says none.
+    for says in [0.25, 0.0] {
+        let mut leaf = sheet("Leaves", "MASK", true, 0.0);
+        leaf["extensions"] = json!({"KHR_materials_diffuse_transmission": {"diffuseTransmissionFactor": says}});
+        assert_eq!(through(&holes, leaf), says);
+    }
+}
+
 #[test]
 fn a_blended_sheet_with_holes_is_cut_out() {
     let leaves = |pixels: &[u8], factor: f32| {
@@ -958,5 +1001,87 @@ fn broken_skins_and_clips_give_errors_or_stand_still() {
             check(&model);
             assert!(model.skins.iter().flat_map(|skin| &skin.joints).all(|(_, bind)| bind.is_finite()), "{at}");
         }
+    }
+}
+
+/// The square with every view packed by meshoptimizer. The second buffer only says how much room they take unpacked.
+fn packed_square() -> (Value, Vec<u8>) {
+    let (mut json, _) = square();
+    let places = [[0.0f32, 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]];
+    let packed = [
+        (meshopt::encode_vertex_buffer(&places).unwrap(), 12, 4, "ATTRIBUTES"),
+        (meshopt::encode_vertex_buffer(&[[0.0f32, 1.], [1., 1.], [1., 0.], [0., 0.]]).unwrap(), 8, 4, "ATTRIBUTES"),
+        (meshopt::encode_index_buffer(&[0, 1, 2, 0, 2, 3], 4).unwrap(), 2, 6, "TRIANGLES"),
+    ];
+    let mut blob = vec![];
+    for (number, (bytes, stride, count, mode)) in packed.iter().enumerate() {
+        let view = &mut json["bufferViews"][number];
+        view["buffer"] = json!(1);
+        let said = json!({
+            "buffer": 0, "byteOffset": blob.len(), "byteLength": bytes.len(), "byteStride": stride, "count": count, "mode": mode
+        });
+        view["extensions"] = json!({ "EXT_meshopt_compression": said });
+        blob.extend(bytes);
+    }
+    let stand_in = json!({"byteLength": 92, "extensions": {"EXT_meshopt_compression": {"fallback": true}}});
+    json["buffers"] = json!([{"byteLength": blob.len()}, stand_in]);
+    json["extensionsUsed"] = json!(["EXT_meshopt_compression"]);
+    json["extensionsRequired"] = json!(["EXT_meshopt_compression"]);
+    (json, blob)
+}
+
+#[test]
+fn packed_views_are_unpacked() {
+    let (plain, bytes) = square();
+    let (plain, (json, blob)) = (load(&plain, &bytes).unwrap(), packed_square());
+    let model = load(&json, &blob).unwrap();
+    check(&model);
+    // Triangles may begin with another of their corners.
+    let corners = |model: &ImportedModel| {
+        let mesh = &model.meshes[0].mesh;
+        let corner = |i: &u32| mesh.positions[*i as usize].to_array().map(|v| v as i32);
+        let mut all: Vec<_> = mesh.indices.iter().flatten().map(corner).collect();
+        all.sort();
+        all
+    };
+    assert_eq!(corners(&model), corners(&plain));
+}
+
+#[test]
+fn packed_views_that_lie_are_errors() {
+    let refused = |name: &str, value: Value| {
+        let (mut json, blob) = packed_square();
+        json["bufferViews"][0]["extensions"]["EXT_meshopt_compression"][name] = value;
+        load(&json, &blob).unwrap_err().to_string()
+    };
+    for (name, value, says) in [
+        ("byteOffset", json!(u64::MAX), "past the end"),
+        ("byteLength", json!(100_000), "past the end"),
+        ("buffer", json!(9), "past the end"),
+        ("count", json!(u64::MAX), "too large"),
+        ("count", json!(4_000_000), "more than its bytes"),
+        ("count", json!(5), "another length"),
+        ("byteStride", json!(0), "another length"),
+        ("mode", json!("WAVES"), "described wrongly"),
+        ("filter", json!("OCTAHEDRAL"), "doesn't go with"),
+        ("byteLength", json!(3), "damaged"),
+    ] {
+        let message = refused(name, value.clone());
+        assert!(message.contains(says), "{name} {value}: {message}");
+    }
+}
+
+#[test]
+fn damaged_packed_views_never_panic() {
+    let (json, blob) = packed_square();
+    for at in 0..blob.len() {
+        for value in [0, 0x5a, 0xff] {
+            let mut blob = blob.clone();
+            blob[at] = value;
+            if let Ok(model) = load(&json, &blob) {
+                check(&model);
+            }
+        }
+        let _ = load(&json, &blob[..at]);
     }
 }

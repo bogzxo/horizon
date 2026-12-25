@@ -65,28 +65,30 @@ fn fixed_sun(g: GBuffer, v: vec3<f32>) -> vec3<f32> {
 
 /// One map by the surface's UV, or by world position from three sides.
 struct Mapping { triplanar: bool, weights: vec3<f32>, scale: vec2<f32> }
-fn sample_surface(handle: u32, m: Mapping, s: Surface, neutral: vec4<f32>) -> vec4<f32> {
-    if !m.triplanar { return sample_map(handle, s.uv * m.scale, s.uv_dx * m.scale, s.uv_dy * m.scale, neutral); }
+fn sample_surface(kind: u32, handle: u32, m: Mapping, s: Surface, neutral: vec4<f32>) -> vec4<f32> {
+    if !m.triplanar { return sample_map(kind, handle, s.uv * m.scale, s.uv_dx * m.scale, s.uv_dy * m.scale, neutral); }
     if !has_map(handle) { return neutral; }
     let p = s.position + view.camera_pos;
     var sum = vec4<f32>(0.0);
     // v runs down an image and up a wall.
     let scale = m.scale * vec2<f32>(1.0, -1.0);
     if m.weights.x > 0.01 {
-        sum += m.weights.x * sample_map(handle, p.zy * scale, s.position_dx.zy * scale, s.position_dy.zy * scale, neutral);
+        sum += m.weights.x * sample_map(kind, handle, p.zy * scale, s.position_dx.zy * scale, s.position_dy.zy * scale, neutral);
     }
     if m.weights.y > 0.01 {
-        sum += m.weights.y * sample_map(handle, p.xz * m.scale, s.position_dx.xz * m.scale, s.position_dy.xz * m.scale, neutral);
+        sum += m.weights.y * sample_map(kind, handle, p.xz * m.scale, s.position_dx.xz * m.scale, s.position_dy.xz * m.scale, neutral);
     }
     if m.weights.z > 0.01 {
-        sum += m.weights.z * sample_map(handle, p.xy * scale, s.position_dx.xy * scale, s.position_dy.xy * scale, neutral);
+        sum += m.weights.z * sample_map(kind, handle, p.xy * scale, s.position_dx.xy * scale, s.position_dy.xy * scale, neutral);
     }
     return sum;
 }
 fn mapping_of(material: GpuMaterial, s: Surface) -> Mapping {
+    // The weights are only for a map from three sides, and nearly no pixel has one.
+    if PLAIN_ONLY || (material.flags & MATERIAL_TRIPLANAR) == 0u { return Mapping(false, vec3<f32>(0.0), material.uv_scale); }
     var w = max(pow(abs(s.normal), vec3<f32>(8.0)), vec3<f32>(0.0));
     w = select(w, vec3<f32>(0.0), w <= vec3<f32>(0.01));
-    return Mapping(!PLAIN_ONLY && (material.flags & MATERIAL_TRIPLANAR) != 0u, w / (w.x + w.y + w.z), material.uv_scale);
+    return Mapping(true, w / (w.x + w.y + w.z), material.uv_scale);
 }
 
 const FLAT = vec4<f32>(0.5, 0.5, 1.0, 1.0);
@@ -113,7 +115,7 @@ fn mapped_normal(material: GpuMaterial, m: Mapping, s: Surface) -> vec3<f32> {
     if !has_map(material.normal_map) { return s.normal; }
     let strength = material.normal_scale;
     if !m.triplanar {
-        let t = tilt(sample_surface(material.normal_map, m, s, FLAT), strength);
+        let t = tilt(sample_surface(NORMAL_MAP, material.normal_map, m, s, FLAT), strength);
         return normalize(s.tangent * t.x + s.bitangent * t.y + s.normal * t.z);
     }
     // Each side adds its tilt to the normal, in the plane that it is seen in.
@@ -121,15 +123,15 @@ fn mapped_normal(material: GpuMaterial, m: Mapping, s: Surface) -> vec3<f32> {
     let scale = m.scale * vec2<f32>(1.0, -1.0);
     var n = s.normal;
     if m.weights.x > 0.0 {
-        let t = tilt(sample_map(material.normal_map, p.zy * scale, s.position_dx.zy * scale, s.position_dy.zy * scale, FLAT), strength);
+        let t = tilt(sample_map(NORMAL_MAP, material.normal_map, p.zy * scale, s.position_dx.zy * scale, s.position_dy.zy * scale, FLAT), strength);
         n += m.weights.x * vec3<f32>(0.0, t.y, t.x);
     }
     if m.weights.y > 0.0 {
-        let t = tilt(sample_map(material.normal_map, p.xz * m.scale, s.position_dx.xz * m.scale, s.position_dy.xz * m.scale, FLAT), strength);
+        let t = tilt(sample_map(NORMAL_MAP, material.normal_map, p.xz * m.scale, s.position_dx.xz * m.scale, s.position_dy.xz * m.scale, FLAT), strength);
         n += m.weights.y * vec3<f32>(t.x, 0.0, -t.y);
     }
     if m.weights.z > 0.0 {
-        let t = tilt(sample_map(material.normal_map, p.xy * scale, s.position_dx.xy * scale, s.position_dy.xy * scale, FLAT), strength);
+        let t = tilt(sample_map(NORMAL_MAP, material.normal_map, p.xy * scale, s.position_dx.xy * scale, s.position_dy.xy * scale, FLAT), strength);
         n += m.weights.z * vec3<f32>(t.x, t.y, 0.0);
     }
     return normalize(n);
@@ -139,7 +141,7 @@ fn emitted(material: GpuMaterial, m: Mapping, s: Surface) -> vec3<f32> {
     if all(material.emissive == vec3<f32>(0.0)) { return vec3<f32>(0.0); }
     // A map that hasn't arrived is dark. Most of an emissive map is, and white would flash.
     let absent = vec4<f32>(select(1.0, 0.0, (material.emissive_map & 0x8000u) != 0u));
-    return material.emissive * sample_surface(material.emissive_map, m, s, absent).rgb;
+    return material.emissive * sample_surface(COLOR_MAP, material.emissive_map, m, s, absent).rgb;
 }
 
 /// A pixel that a class has to shade. If it isn't `there`, nothing else counts.
@@ -157,14 +159,16 @@ fn find(group: vec3<u32>, local: vec2<u32>, kind: u32) -> Found {
     let visible = textureLoad(visibility, pixel, 0).xy;
     if visible.x == 0u { return none; }
     let item = visible_clusters[visible.x - 1u];
+    let data = cluster_data(item.cluster);
+    let t = triangle(item.cluster, data, visible.y);
     let bricks = has_bricks(item.cluster);
     var number = 0u;
     if !bricks {
-        number = material_of(item.instance, triangle(item.cluster, cluster_data(item.cluster), visible.y).material_slot);
+        number = material_of(item.instance, t.material_slot);
         if !is_of(number, kind) { return none; }
     }
     // Asked for in one place for both, because the compiled shader has all of it once for each place.
-    let hit = hit_at(visible, ndc_of(pixel));
+    let hit = hit_of(item, data, t, ndc_of(pixel));
     if bricks {
         // Each of its cells can have another material.
         number = material_of(item.instance, hit.material_slot);
@@ -175,7 +179,7 @@ fn find(group: vec3<u32>, local: vec2<u32>, kind: u32) -> Found {
 
 /// Writes the G-buffer.
 fn fill(pixel: vec2<u32>, kind: u32, g: GBuffer, to_eye: vec3<f32>) {
-    var light = g.emissive;
+    var light = g.emissive * view.glow.x;
     if kind == UNLIT { light += g.color; } else if FIXED_SUN { light += fixed_sun(g, to_eye); }
     let coat = u32(clamp(g.coat_roughness, 0.0, 1.0) * 15.0 + 0.5);
     textureStore(gb_color, pixel, sqrt(clamp(vec4<f32>(g.color, g.metallic), vec4<f32>(0.0), vec4<f32>(1.0))));
@@ -215,10 +219,10 @@ fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
         g.emissive = material.emissive;
     } else {
         let m = mapping_of(material, s);
-        g.color = material.base_color.rgb * s.color.rgb * sample_surface(material.base_color_map, m, s, vec4<f32>(1.0)).rgb;
+        g.color = material.base_color.rgb * s.color.rgb * sample_surface(COLOR_MAP, material.base_color_map, m, s, vec4<f32>(1.0)).rgb;
         g.emissive = emitted(material, m, s);
         if kind != UNLIT {
-            let orm = sample_surface(material.orm_map, m, s, vec4<f32>(1.0));
+            let orm = sample_surface(DATA_MAP, material.orm_map, m, s, vec4<f32>(1.0));
             g.occlusion = 1.0 + material.occlusion * (orm.r - 1.0);
             g.roughness = roughness_of(material, orm);
             g.metallic = material.metallic * orm.b;

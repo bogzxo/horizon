@@ -87,8 +87,9 @@ fn time(frames: &[Frame], steps: &[&str]) -> String {
 }
 
 /// The numbers of a frame beside its times.
-const COUNTS: [(&str, fn(&Frame) -> f64); 8] = [
+const COUNTS: [(&str, fn(&Frame) -> f64); 9] = [
     ("triangles", |f| f.triangles.into()),
+    ("triangles of cubes", |f| f.triangles_of_cubes.into()),
     ("clusters drawn", |f| f.clusters_drawn.into()),
     ("clusters tested", |f| f.clusters_tested.into()),
     ("pixel error", |f| f.error_px.into()),
@@ -203,7 +204,14 @@ pub fn write(stage: &Stage, scene: &World, size: [u32; 2], frames: &[Frame]) -> 
     let _ = writeln!(out, "\nOver the frames of the path:");
     let (median, most) = spread(frames.iter().map(|frame| frame.error_px)).unwrap_or_default();
     let _ = writeln!(out, "  pixel error drawn with: median {median:.2}, most {most:.2}");
+    let over = frames.iter().filter(|frame| frame.over_budget).count();
+    let _ = writeln!(out, "  frames over the triangle budget, as nothing may get coarser: {over} of {}", frames.len());
+    // Lists or a heap that are too small can do that, and what is drawn then looks like loose cubes.
+    if most > 4.0 {
+        let _ = writeln!(out, "  FAULT: shapes break with more than 4 pixels, so the times above are not those of a whole picture");
+    }
     let _ = writeln!(out, "  triangles drawn: {}", count(|f| f.triangles.into()));
+    let _ = writeln!(out, "  of those for cubes: {}", count(|f| f.triangles_of_cubes.into()));
     let _ = writeln!(out, "  clusters tested: {}", count(|f| f.clusters_tested.into()));
     let _ = writeln!(out, "  clusters drawn: {}", count(|f| f.clusters_drawn.into()));
     let _ = writeln!(out, "  of those by the software raster: {}", count(|f| f.clusters_software.into()));

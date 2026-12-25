@@ -7,7 +7,9 @@ use wgpu::{BindingResource, TextureFormat, TextureUsages, TextureView};
 
 use super::{BITS_FORMAT, CHANGED, compute};
 use crate::capture::view_slots;
+use crate::LightShares;
 use crate::frame::FrameContext;
+use crate::gi::shares::Factors;
 use crate::inputs::Input;
 use crate::resources::{Gpu, HDR_FORMAT, MAX_LIGHTS, Target, storage_buffer};
 use crate::shadow::sample_entries;
@@ -51,6 +53,7 @@ struct Kept {
     /// The light of the frame before, with [`LIGHT_TURNS`](crate::trial::LIGHT_TURNS), and what it was of.
     lit: Option<Target>,
     lit_by: Option<LitBy>,
+    shares: LightShares,
 }
 
 /// What the frame of a [`Kept`] was like.
@@ -163,7 +166,7 @@ impl Turns {
         let shadows = wgpu::BindGroupDescriptor { label: Some("shadows of changed lamps"), layout: &layouts[CHANGED][3], entries: &sample_entries(ctx.scene) };
         let groups = [bind(gpu, "changed lamps", &layouts[CHANGED][0], &own), gpu.device.create_bind_group(&shadows)];
         self.changer.get_or_insert_with(|| compute(gpu, CHANGED, &layouts[CHANGED], &[]));
-        *slot = Some(Kept { made_for, bits, surfaces, now: 0, inputs, changed, groups, last: None, lamps: vec![], lit, lit_by: None });
+        *slot = Some(Kept { made_for, bits, surfaces, now: 0, inputs, changed, groups, last: None, lamps: vec![], lit, lit_by: None, shares: LightShares::ALL });
         true
     }
 
@@ -194,7 +197,10 @@ impl Turns {
         let environment = ctx.environment();
         let gi = environment.gi_mode.min(ctx.view.settings.gi as u32);
         let lit_by = (*environment, gi, ctx.world.material_versions, ctx.scene.sky.generation(), lamps.len());
-        let same_light = kept.lit_by.replace(lit_by).is_some_and(|before| before == lit_by);
+        let shares = *ctx.shares();
+        // While clouds move, a tile may be a frame behind. After a flash or a power cut it may not.
+        let is_step = Factors::of(environment, &shares).is_step(&Factors::of(environment, &std::mem::replace(&mut kept.shares, shares)));
+        let same_light = kept.lit_by.replace(lit_by).is_some_and(|before| before == lit_by) && !is_step;
         let turns = GpuTurns {
             goes_on: u32::from(goes_on && news.frame == ctx.frame && !ctx.view.cut),
             lamps: lamps.len() as u32,
