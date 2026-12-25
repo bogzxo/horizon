@@ -34,12 +34,14 @@ mod readback;
 mod reader;
 mod residency;
 mod shared;
+mod table;
 
 use ranges::RangePool;
 use readback::ReadBack;
 use reader::{Arrival, Block, Reader};
 use residency::{Change, EIGHTHS, Fault, Residency, Shrunk};
 use shared::{Place, SharedPages};
+use table::Table;
 
 /// Streaming records copies only.
 pub const PASSES: &[PassDesc] = &[];
@@ -139,6 +141,7 @@ pub struct Stream {
     residency: Option<Residency<Block>>,
     reader: Reader,
     readback: ReadBack,
+    table: Table,
     arrivals: Vec<Arrival>,
     requests: Vec<[u32; 2]>,
     /// What [`want`](Self::want) was given since.
@@ -171,6 +174,7 @@ impl Stream {
             residency: None,
             reader: Reader::default(),
             readback: ReadBack::default(),
+            table: Table::default(),
             arrivals: vec![],
             requests: vec![],
             wanted: vec![],
@@ -222,6 +226,7 @@ impl Stream {
         self.read_reports(gpu);
         self.make_room(gpu, scene);
         self.give_room_back(gpu, scene);
+        self.table.write(gpu, &scene.page_table);
         // What it has too many of is not for new pages.
         let over = scene.capacity.heap_pages.saturating_sub(scene.most_heap_pages);
         self.ask(jobs, over);
@@ -293,11 +298,11 @@ impl Stream {
 
     /// Makes the geometry heap smaller when it may no longer be as large as it is.
     fn give_room_back(&mut self, gpu: &Gpu, scene: &mut SceneResources) {
-        let Self { residency: Some(residency), reader, frame, .. } = self else { return };
+        let Self { residency: Some(residency), reader, table, frame, .. } = self else { return };
         if scene.capacity.heap_pages <= scene.most_heap_pages {
             return;
         }
-        let clear = |change| apply(gpu, scene, reader, change);
+        let clear = |change| apply(gpu, scene, reader, table, change);
         let Some(Shrunk { slots, moved, pages }) = residency.shrink(scene.most_heap_pages, *frame, clear) else { return };
         let smaller = storage_buffer(gpu, "geometry heap", u64::from(slots) * PAGE_BYTES as u64);
         let mut encoder = gpu.device.create_command_encoder(&Default::default());
@@ -308,7 +313,7 @@ impl Stream {
         }
         gpu.queue.submit([encoder.finish()]);
         for [page, at] in &pages {
-            write_items(gpu, &scene.page_table, *page, &[at * (PAGE_WORDS / EIGHTHS)]);
+            table.set(*page, at * (PAGE_WORDS / EIGHTHS));
         }
         scene.geometry_heap = smaller;
         scene.capacity.heap_pages = slots;
@@ -477,13 +482,13 @@ impl Stream {
     fn unregister(&mut self, gpu: &Gpu, scene: &SceneResources, id: u32) {
         let Some(mesh) = self.meshes[id as usize].take() else { return };
         self.pinned -= mesh.coarsest.words();
-        let reader = &mut self.reader;
+        let (reader, table) = (&mut self.reader, &mut self.table);
         if let Some(residency) = &mut self.residency {
-            residency.unregister(mesh.pages.clone(), self.frame, |change| apply(gpu, scene, reader, change));
+            residency.unregister(mesh.pages.clone(), self.frame, |change| apply(gpu, scene, reader, table, change));
         }
         let mut numbers = mesh.pages;
         if let Coarsest::Shared { place, .. } = mesh.coarsest {
-            write_items(gpu, &scene.page_table, numbers.end, &[NONE]);
+            self.table.set(numbers.end, NONE);
             numbers.end += 1;
             if let Some(place) = place {
                 self.shared.give_back(place, self.frame);
@@ -571,7 +576,7 @@ impl Stream {
 
     /// Puts coarsest levels that share pages into the heap, and after them their entries in the page table.
     fn place(&mut self, gpu: &Gpu, scene: &SceneResources) {
-        let Self { residency: Some(residency), meshes, pending, shared, reader, frame, .. } = self else { return };
+        let Self { residency: Some(residency), meshes, pending, shared, reader, table, frame, .. } = self else { return };
         shared.cool(*frame, |slot| residency.release(slot, *frame));
         for id in &*pending {
             let Some(Mesh { asset, pages, coarsest: Coarsest::Shared { words, place: place @ None }, .. }) =
@@ -579,10 +584,10 @@ impl Stream {
             else {
                 continue;
             };
-            let found = shared.take(*words, || residency.claim(*frame, |change| apply(gpu, scene, reader, change)));
+            let found = shared.take(*words, || residency.claim(*frame, |change| apply(gpu, scene, reader, table, change)));
             if let (Some(found), Some(coarsest)) = (found, asset.coarsest()) {
                 write_items(gpu, &scene.geometry_heap, found.address(), coarsest.words);
-                write_items(gpu, &scene.page_table, pages.end, &[found.address()]);
+                table.set(pages.end, found.address());
                 *place = Some(found);
             }
         }
@@ -598,8 +603,8 @@ impl Stream {
         // First, so that no page takes the slot that was cleared for them.
         self.place(ctx.gpu, ctx.scene);
         let Some(residency) = &mut self.residency else { return };
-        let (reader, scene) = (&mut self.reader, &*ctx.scene);
-        residency.upload(ctx.frame, self.uploads, |change| apply(ctx.gpu, scene, reader, change));
+        let (reader, table, scene) = (&mut self.reader, &mut self.table, &*ctx.scene);
+        residency.upload(ctx.frame, self.uploads, |change| apply(ctx.gpu, scene, reader, table, change));
         self.stats.pages_resident = residency.resident_pages() + self.shared.count();
 
         let mut at = 0;
@@ -629,6 +634,7 @@ impl Stream {
                 self.unregister(ctx.gpu, ctx.scene, replaced);
             }
         }
+        self.table.write(ctx.gpu, &ctx.scene.page_table);
     }
 
     /// Copies the requests, stamps and counters to buffers that are mapped later.
@@ -682,14 +688,14 @@ fn address(asset: &Arc<dyn MeshAsset>) -> usize {
 }
 
 /// Carries out a change. The queue keeps the order, and all of it happens before the frame's commands.
-fn apply(gpu: &Gpu, scene: &SceneResources, reader: &mut Reader, change: Change<Block>) {
+fn apply(gpu: &Gpu, scene: &SceneResources, reader: &mut Reader, table: &mut Table, change: Change<Block>) {
     match change {
-        Change::Clear { page } => write_items(gpu, &scene.page_table, page, &[NONE]),
+        Change::Clear { page } => table.set(page, NONE),
         Change::Fill { page, at, bytes, block } => {
             // The rest of the block is zeros that no cluster names.
             let used = &block[..(bytes as usize).next_multiple_of(4).min(block.len())];
             gpu.queue.write_buffer(&scene.geometry_heap, u64::from(at) * (PAGE_BYTES as u64 / u64::from(EIGHTHS)), used);
-            write_items(gpu, &scene.page_table, page, &[at * (PAGE_WORDS / EIGHTHS)]);
+            table.set(page, at * (PAGE_WORDS / EIGHTHS));
             reader.recycle(block);
         }
         Change::Drop { block } => reader.recycle(block),
