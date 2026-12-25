@@ -164,7 +164,6 @@ pub fn register(registry: &mut Registry) {
         .register(layers(
             fields!(component::<SpringArm3D>("Physics", "SpringArm3D", "Physics");
                 float: length, radius, return_speed;
-                bool: late_look;
             ),
             "layer",
             |c| c.layer,

@@ -164,13 +164,11 @@ pub struct SpringArm3D {
     pub layer: u32,
     /// Metres a second at which it gets longer again.
     pub return_speed: f32,
-    /// Lets the renderer add mouse motion the simulation hasn't seen yet.
-    pub late_look: bool,
 }
 
 impl Default for SpringArm3D {
     fn default() -> Self {
-        Self { length: 4.0, radius: 0.2, layer: ALL_LAYERS, return_speed: 8.0, late_look: true }
+        Self { length: 4.0, radius: 0.2, layer: ALL_LAYERS, return_speed: 8.0 }
     }
 }
 
