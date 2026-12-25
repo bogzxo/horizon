@@ -370,6 +370,43 @@ fn a_hand_on_the_ground_neither_sinks_in_nor_hovers() {
 }
 
 #[test]
+fn a_hand_on_the_ground_goes_back_under_who_crawls_in_place() {
+    let from = motion(person(USUAL, mixamo));
+    let body = Body::of(&from.rig);
+    // Goes forwards at 0.5 m/s over hands that stay where they are, on arms that lean first forwards and then back.
+    let gone = |time: f32| 0.5 * (time - 0.5);
+    let leans = move |time: f32| (gone(time) / 0.53).asin();
+    let out = |side: Side| if side == Side::Left { -FRAC_PI_2 } else { FRAC_PI_2 };
+    let clip = clip(
+        &from.rig,
+        &body,
+        1.0,
+        |time| Vec3::new(0.0, 0.04 + 0.53 * leans(time).cos() - 1.0, gone(time)),
+        |role, time| match role {
+            Role::UpperArm(side) | Role::LowerArm(side) => Quat::from_rotation_x(leans(time)) * Quat::from_rotation_z(out(side)),
+            Role::Hand(side) | Role::Finger(side, ..) => Quat::from_rotation_y(out(side)),
+            _ => Quat::from_rotation_x(FRAC_PI_2),
+        },
+    );
+    let to = motion(person(Build { thigh: 0.3, shin: 0.35, seed: 9, ..USUAL }, unreal));
+    let own = Body::of(&to.rig);
+    let speed = 0.5 * 0.65 / 0.9;
+    for side in SIDES {
+        let theirs = |time: f32| hand_of(&from.rig, &body, &clip, side, time).1;
+        assert!(theirs(0.1).distance(theirs(0.9)) < 0.005, "the hand of the file moves by itself");
+        for (way, back) in [(Way::Root, 0.0), (Way::InPlace, speed)] {
+            let carried = carry_over(&from, &body, &clip, &to, &own, &Carry { way, ..Default::default() }).unwrap();
+            let at = |time: f32| hand_of(&to.rig, &own, &carried, side, time).1;
+            for step in 1..=10 {
+                let time = step as f32 / 10.0;
+                let wanted = at(0.0) - Vec3::Z * back * time;
+                assert!(at(time).distance(wanted) < 0.01, "{way:?}: the hand is at {} and not at {wanted} after {time} s", at(time));
+            }
+        }
+    }
+}
+
+#[test]
 fn a_walk_stays_or_goes_as_it_is_told() {
     let from = motion(person(USUAL, mixamo));
     let body = Body::of(&from.rig);

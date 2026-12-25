@@ -151,6 +151,8 @@ struct Frame {
     hands: [Vec3; 2],
     /// How high the lowest joint of each hand is above the ground of the file.
     palms: [f32; 2],
+    /// What was added to the way over the ground so that the figure is where it belongs.
+    shift: Vec3,
 }
 
 /// Makes a clip of `from` into one of `to`. `body` says what the joints of the file are, and `own` those of the figure.
@@ -180,7 +182,8 @@ pub fn carry_over(from: &Motion, body: &Body, clip: &Clip, to: &Motion, own: &Bo
         return Err(odd("nothing of it lies in the part that is wanted"));
     }
     let rate = if how.rate.is_finite() { how.rate.clamp(1.0, 240.0) } else { 30.0 };
-    let steps = (seconds * rate).ceil().max(1.0);
+    // 1.6 - 0.7 is a little more than 0.9, and that is no reason for one more frame.
+    let steps = (seconds * rate - 0.001).ceil().max(1.0);
     if steps as usize > MOST_FRAMES {
         return Err(odd("it is longer than an hour"));
     }
@@ -217,6 +220,7 @@ pub fn carry_over(from: &Motion, body: &Body, clip: &Clip, to: &Motion, own: &Bo
                 let lowest = hands[side].iter().map(|role| at(*role).y).fold(f32::MAX, f32::min);
                 (lowest - source.ground) * scale
             }),
+            shift: Vec3::ZERO,
         });
     }
     if frames.iter().any(|f| !f.legs.is_finite() || f.feet.iter().chain(&f.hands).any(|at| !at.is_finite()) || f.since.iter().any(|q| !q.is_finite())) {
@@ -373,13 +377,16 @@ fn hold_feet(frames: &mut [Frame], apart: f32, target: &Stand) {
     }
 }
 
-/// The same for hands that are on the ground and still in the file. `held` is where the figure has its own.
+/// The same for hands that are on the ground and still in the file. `held` is where the figure has its own. They are held over
+/// the ground of the file, where a figure that crawls goes along, and are put back to where it is shown.
 fn hold_hands(held: &mut [Vec<Vec3>; 2], frames: &[Frame], apart: f32, target: &Stand) {
     for (side, held) in held.iter_mut().enumerate() {
         let theirs: Vec<Vec3> = frames.iter().map(|frame| frame.hands[side]).collect();
         let presses = |at: usize| on_ground(frames[at].palms[side], target.leg) >= 1.0;
         let stands: Vec<bool> = (0..theirs.len()).map(|at| is_slow(&theirs, at, apart, target) && presses(at)).collect();
+        held.iter_mut().zip(frames).for_each(|(hand, frame)| *hand -= frame.shift);
         hold(held, &stands, apart);
+        held.iter_mut().zip(frames).for_each(|(hand, frame)| *hand += frame.shift);
     }
 }
 
@@ -442,6 +449,7 @@ fn set_out(frames: &mut [Frame], way: Way, apart: f32, target: &Stand, own: &Bod
     }
     for (frame, gone) in frames.iter_mut().zip(gone) {
         let shift = stands.with_y(0.0) - gone;
+        frame.shift = shift;
         frame.legs += shift;
         frame.feet.iter_mut().for_each(|foot| *foot += shift);
     }
