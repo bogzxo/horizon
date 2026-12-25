@@ -11,8 +11,9 @@ use super::under::sky_lux;
 
 /// Metres above the ground where a bolt begins, if there are no clouds that say it.
 const HEIGHT: f32 = 900.0;
-/// How much more than the light of the sky a flash may add.
-const MOST: f32 = 40.0;
+/// How many times the light of the sky a flash may add at most. In the dusk a real one adds far more, which made the whole frame
+/// white at once and nearly black after it, because the auto exposure follows. That is hard on the eyes and harmful to some.
+const MOST: f32 = 4.0;
 /// Candela a square metre of the bolt and of the clouds around it, for a lux below them.
 const BOLT: f32 = 6.0;
 const GLOW: f32 = 1.2;
@@ -38,9 +39,15 @@ pub(super) fn look(now: &WeatherNow, part: f32, soft: bool, eye: Vec3, environme
     let (strike, its) = most?;
     // At night there is no light of the sky that could get more. Then only the bolt and the clouds are bright.
     let sky = sky_lux(environment, shares.sky);
+    let mut its = its;
     if sky > 0.0 {
-        let more = 1.0 + (lux / sky).min(MOST);
-        shares.sky = shares.sky.map(|share| share * more);
+        let more = lux / sky;
+        let held = more.min(MOST);
+        shares.sky = shares.sky.map(|share| share * (1.0 + held));
+        // The bolt and its clouds are held back as much, or they would be too bright for the land below them.
+        if more > held {
+            its *= held / more;
+        }
     }
     let at = strike.ground.seen_from(eye);
     if strike.stays_up() {
@@ -58,6 +65,25 @@ mod tests {
     use crate::nature::{Weather, strike};
     use crate::render3d::nanite::gpu::SKY_ATMOSPHERE;
     use crate::scene::World;
+
+    #[test]
+    fn a_flash_in_the_dusk_is_held_back_with_its_bolt() {
+        let mut world = World::new();
+        let sky = world.spawn("Sky");
+        world.add(sky, Weather::default());
+        world.fixed_update(1.0 / 60.0);
+        strike(&mut world, Some(Vec3::new(0.0, 0.0, -400.0))).unwrap();
+        let seen = |sun: f32| {
+            let light = GpuEnvironment { sun_direction: [0.0, -0.5, 0.5], sun_color: [sun; 3], sky_intensity: 1.0, flags: SKY_ATMOSPHERE, ..Default::default() };
+            let mut shares = LightShares::ALL;
+            let bolt = look(world.resources.get().unwrap(), 1.0, false, Vec3::ZERO, &light, &mut shares).unwrap();
+            (shares.sky[1], bolt.light / sky_lux(&light, LightShares::ALL.sky))
+        };
+        let (dusk, darker) = (seen(400.0), seen(100.0));
+        assert!((dusk.0 - 1.0 - MOST).abs() < 1.0e-3 && (darker.0 - dusk.0).abs() < 1.0e-3, "{dusk:?} {darker:?}");
+        // For the eye, which gets used to the light, the bolt is as bright in both.
+        assert!((dusk.1 / darker.1 - 1.0).abs() < 1.0e-3 && seen(20_000.0).1 < dusk.1, "{dusk:?} {darker:?}");
+    }
 
     #[test]
     fn a_flash_is_a_short_weight_on_the_sky_and_nothing_else() {
