@@ -156,8 +156,13 @@ impl Grown {
             }) {
                 continue;
             }
-            let crop = Crop { id: *id, look: (*look).clone(), seed, land: self.land, sown: self.places_of(look, seed).into() };
-            changed = true;
+            let mut sown = Arc::new(self.places_of(look, seed));
+            // The same list says that nothing has changed.
+            match old.map(|old| &self.crops[old].sown) {
+                Some(before) if *before == sown => sown = before.clone(),
+                _ => changed = true,
+            }
+            let crop = Crop { id: *id, look: (*look).clone(), seed, land: self.land, sown };
             match old {
                 Some(old) => self.crops[old] = crop,
                 None => self.crops.push(crop),

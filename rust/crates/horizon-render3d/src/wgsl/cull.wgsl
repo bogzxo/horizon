@@ -189,10 +189,13 @@ var<private> known: Asked;            // the same, once it has been read
 /// from so many times the height of its picture, wherever it stands. Pages have no `detail`, and cameras do.
 const LEAST_SHADOW = 3.0;
 const ALIKE = 0.866;
+/// Metres. One that ends further away than this never does. `ENDLESS` in gi/stood.rs.
+const ENDLESS = 1.0e30;
 fn steps_aside(instance: u32) -> bool {
     let kind = instances[instance].flags & (INSTANCE_PART | INSTANCE_WHOLE);
     if kind == 0u { return false; }
     if kind == (INSTANCE_PART | INSTANCE_WHOLE) {
+        if (view.flags & VIEW_OF_PROBE) != 0u { return bitcast<f32>(instances[instance].user) < ENDLESS; }
         if (view.flags & VIEW_ORTHO) != 0u {
             if view.detail.y != 0.0 {
                 let height = 2.0 / length(vec3<f32>(view.view_proj[0].y, view.view_proj[1].y, view.view_proj[2].y));

@@ -7,7 +7,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Quat, Vec2, Vec3};
-use horizon_nanite::gpu::{GpuEnvironment, GpuLight, GpuView};
+use horizon_nanite::gpu::{GpuEnvironment, GpuLight, GpuView, VIEW_OF_PROBE};
 use wgpu::{BindingResource, ShaderStages, TextureViewDimension};
 
 use crate::frame::{ArgsStep, Commands, FrameContext, Occlusion, Passes, Step};
@@ -276,7 +276,8 @@ impl Capture {
         };
         // The parts of the light are kept without the shares of the moment.
         let shares = if matches!(lit, Lit::AsSeen) { world.shares } else { LightShares::ALL };
-        let uniform = GpuView { glow: [shares.glow(), 0.0, 0.0, 0.0], ..gpu_view(&view, &inputs) };
+        let given = gpu_view(&view, &inputs);
+        let uniform = GpuView { glow: [shares.glow(), 0.0, 0.0, 0.0], flags: given.flags | VIEW_OF_PROBE, ..given };
         // With a frame number that stays, the noise of the shadows is the same in every face.
         let still = GpuView { frame: 0, ..uniform };
         let label = Some("cube faces");
