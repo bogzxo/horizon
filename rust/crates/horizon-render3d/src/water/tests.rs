@@ -86,6 +86,34 @@ fn a_table_knows_its_slopes_and_what_is_lost_in_its_levels() {
     assert_eq!(baked.moved.iter().map(Vec::len).collect::<Vec<_>>(), [4096, 1024, 256, 64, 16, 4, 1]);
 }
 
+/// Two views in a frame, each over a lake of its own. The second must not write its waves over those of the first.
+#[test]
+fn no_view_takes_the_waves_of_another() {
+    let mut tables = Tables::default();
+    for frame in 0..4 {
+        let [first, second] = [(1, frame, 0), (2, frame, 0)];
+        tables.begin();
+        tables.keep(|held| held == first);
+        let (at, is_new) = tables.place_of(first).unwrap();
+        assert!(is_new, "waves of another tick");
+        tables.keep(|held| held == second);
+        let (other, _) = tables.place_of(second).unwrap();
+        assert!(at != other, "both in {at}");
+        assert_eq!((tables.place_of(first), tables.place_of(second)), (Some((at, false)), Some((other, false))));
+    }
+    // The first that a new frame needs doesn't push out what a later one still has.
+    tables.begin();
+    tables.keep(|held| held == (2, 3, 0));
+    let (at, _) = tables.place_of((3, 4, 0)).unwrap();
+    assert!(tables.place_of((2, 3, 0)).is_some_and(|(other, is_new)| other != at && !is_new));
+    // More than there are places lie still, and the next frame has room again.
+    tables.begin();
+    let places: Vec<_> = (10..19).map(|waves| tables.place_of((waves, 0, 0))).collect();
+    assert!(places[..MOST_WATERS].iter().all(Option::is_some) && places[MOST_WATERS].is_none());
+    tables.begin();
+    assert!(tables.place_of((18, 0, 0)).is_some());
+}
+
 /// Under a grey sky of 1, over a ground without light of its own that sends out `ground`.
 fn stage(rig: &Rig, camera: Camera, ground: f32, down: f32) -> Stage {
     let settings = Settings3D { bloom: false, reflections: false, gtao: false, ..Default::default() };
