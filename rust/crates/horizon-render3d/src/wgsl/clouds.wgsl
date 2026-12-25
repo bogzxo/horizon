@@ -7,8 +7,6 @@ const CLOUD_EDGE = vec2<f32>(0.80, 0.05);
 const CLOUD_SOFT = 0.16;
 /// How far each layer of the pattern is pushed aside by the one before, or it would look like a carpet.
 const CLOUD_PUSH = 0.7;
-/// The sun is taken to stand at least this high, as a sine. Shadows from farther away would be nowhere near their cloud.
-const CLOUD_LOWEST = 0.12;
 /// For each cell towards the wind, how much farther into the front.
 const CLOUD_FRONT = 0.186;
 /// The cover at which the edge of the dark bank that comes with a front is right above the camera, and the one at which it begins to
@@ -19,8 +17,9 @@ const CLOUD_BANK = vec2<f32>(0.86, 0.60);
 const CLOUD_BANK_END = 7000.0;
 const CLOUD_BANK_GROWS = 25000.0;
 /// Below this height in the sky, as a sine, the pattern of the clouds keeps its proportions. A flat layer would be pulled apart
-/// sideways there until only lines are left of it.
-const CLOUD_LOW = 0.30;
+/// sideways there until only lines are left of it. How far away a cloud is taken to be goes on to a lower one.
+const CLOUD_LOW = 0.50;
+const CLOUD_LOW_FAR = 0.30;
 const CLOUD_TILT = 0.015;
 
 /// Two random numbers from 0 to 1 for a corner of the pattern, which repeats after 64 cells of its largest layer.
@@ -72,20 +71,18 @@ fn cloud_mass(place: vec2<f32>) -> f32 {
     let far = mix(cloud_corner((a + vec2<i32>(0, 1)) & vec2<i32>(15), 7u).x, cloud_corner((a + 1) & vec2<i32>(15), 7u).x, f.x);
     return mix(near, far, f.y);
 }
-/// How much of the sky they cover at a place in cells, how much of the dark bank there is, how far that is behind the bank's edge in
-/// metres, and how much of the bright strip behind it. While clouds come there are more of them where the wind comes from, so a
-/// storm has a front. Above the camera it is what the weather says, and so is the light. `field` and `mass` make the edges uneven.
+/// How much of the sky they cover so many metres towards the wind from the camera, how much of the dark bank there is, how many
+/// metres that is behind the bank's edge, and how much of the bright strip behind it. While clouds come there are more of them where
+/// the wind comes from, so a storm has a front. Above the camera it is what the weather says, and so is the light. `field` and `mass` make the edges uneven.
 /// When they go again the ground is wet, and then the sky gets clear from where the wind comes.
 struct CloudFront { cover: f32, bank: f32, behind: f32, strip: f32 }
-fn cloud_front(place: vec2<f32>, field: f32, mass: f32) -> CloudFront {
+fn cloud_front(ahead: f32, field: f32, mass: f32) -> CloudFront {
     let cover = view.clouds.cover;
-    let here = view.camera_pos.xz * view.clouds.per_metre - view.clouds.gone;
-    let ahead = dot(place - here, view.clouds.from_wind);
     let comes = 1.0 - 2.0 * smoothstep(0.3, 0.8, view.weather.wetness);
-    let evenly = clamp(cover + 1.8 * cover * (1.0 - cover) * tanh(clamp(ahead * CLOUD_FRONT, -8.0, 8.0)) * comes, 0.0, 1.0);
+    let evenly = clamp(cover + 1.8 * cover * (1.0 - cover) * tanh(clamp(ahead * view.clouds.per_metre * CLOUD_FRONT, -8.0, 8.0)) * comes, 0.0, 1.0);
     let there = max(comes, 0.0) * smoothstep(CLOUD_BANK.y - 0.05, CLOUD_BANK.y + 0.08, cover);
     if there <= 0.0 { return CloudFront(evenly, 0.0, 0.0, 0.0); }
-    let metres = ahead / view.clouds.per_metre + (field - 0.5) * 3200.0 + (mass - 0.5) * 2200.0;
+    let metres = ahead + (field - 0.5) * 3200.0 + (mass - 0.5) * 2200.0;
     let edge = CLOUD_BANK_END * (CLOUD_BANK.x - cover) / (CLOUD_BANK.x - CLOUD_BANK.y);
     let end = CLOUD_BANK_END + CLOUD_BANK_GROWS * view.clouds.heavy;
     let strip = smoothstep(-250.0, 350.0, metres - end);
@@ -98,20 +95,24 @@ fn cloud_dense(field: f32, cover: f32) -> f32 {
     let edge = cloud_edge(cover);
     return smoothstep(edge, edge + CLOUD_SOFT, field);
 }
-/// Where a way from a camera-relative place goes through the layer, in cells. `steep` is how much it climbs for each metre.
-fn cloud_place(from_eye: vec3<f32>, way: vec2<f32>, steep: f32) -> vec2<f32> {
-    let from_ground = from_eye + view.camera_pos;
-    let up = max(view.clouds.height - from_ground.y, 0.0);
-    return (from_ground.xz + way * (up / steep)) * view.clouds.per_metre - view.clouds.gone;
+/// How far it is to the layer in this direction from so many metres below it, for one that keeps its proportions below `low`.
+fn cloud_reach(up: f32, direction: vec3<f32>, low: f32) -> f32 {
+    return up / (max(direction.y, low) + CLOUD_TILT) * exp(max(low - direction.y, 0.0) / (low + CLOUD_TILT));
 }
-
-/// Where one sees it from the camera in this direction, in cells, and how many metres away that is taken to be.
-fn cloud_seen(direction: vec3<f32>) -> vec3<f32> {
-    let up = max(view.clouds.height - view.camera_pos.y, 50.0);
+/// What one sees of the layer from a camera-relative place in this direction. `place` is in cells and `wide` is how many metres that is
+/// away in the pattern. `far` is how many metres away it is taken to be, and `ahead` how many of them go towards the wind. The
+/// shadows are found the same way, so the sun is gone where a cloud is seen before it.
+struct CloudSeen { place: vec2<f32>, wide: f32, far: f32, ahead: f32 }
+fn cloud_seen(from_eye: vec3<f32>, direction: vec3<f32>) -> CloudSeen {
+    let from_ground = from_eye + view.camera_pos;
+    let up = max(view.clouds.height - from_ground.y, 50.0);
     let level = max(length(direction.xz), 1.0e-4);
-    let far = up / (max(direction.y, CLOUD_LOW) + CLOUD_TILT) * exp(max(CLOUD_LOW - direction.y, 0.0) / (CLOUD_LOW + CLOUD_TILT));
-    let way = direction.xz / level * min(level, sqrt(1.0 - CLOUD_LOW * CLOUD_LOW));
-    return vec3<f32>((view.camera_pos.xz + way * far) * view.clouds.per_metre - view.clouds.gone, far);
+    let way = direction.xz / level;
+    let wide = cloud_reach(up, direction, CLOUD_LOW);
+    let far = cloud_reach(up, direction, CLOUD_LOW_FAR);
+    let across = way * wide * min(level, sqrt(1.0 - CLOUD_LOW * CLOUD_LOW));
+    let away = from_eye.xz + way * far * min(level, sqrt(1.0 - CLOUD_LOW_FAR * CLOUD_LOW_FAR));
+    return CloudSeen((from_ground.xz + across) * view.clouds.per_metre - view.clouds.gone, wide, far, dot(away, view.clouds.from_wind));
 }
 
 /// What the sun has at a camera-relative place, for 1 on average. The light of the sun already is that of the average, so that light
@@ -119,7 +120,7 @@ fn cloud_seen(direction: vec3<f32>) -> vec3<f32> {
 fn sun_past_clouds(p: vec3<f32>, to_sun: vec3<f32>) -> f32 {
     if view.clouds.cover <= 0.0 { return 1.0; }
     // The sun is so wide that nothing smaller than this has a shadow on the ground.
-    let place = cloud_place(p, to_sun.xz, max(to_sun.y, CLOUD_LOWEST));
-    let field = cloud_field(place, 3.0);
-    return mix(1.0, view.clouds.thin, cloud_dense(field, cloud_front(place, field, 0.5).cover)) * view.clouds.gain;
+    let seen = cloud_seen(p, to_sun);
+    let field = cloud_field(seen.place, 3.0);
+    return mix(1.0, view.clouds.thin, cloud_dense(field, cloud_front(seen.ahead, field, 0.5).cover)) * view.clouds.gain;
 }
