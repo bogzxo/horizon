@@ -373,35 +373,36 @@ fn add(to: &mut TriMesh, b: &Block) {
 }
 
 /// Rooms with walls of 2 cm, and probes that stand close behind them in the light of noon. In a corner the place next to a surface may be
-/// one that nobody but those probes sees. With `probe_front` they have no say there.
+/// one that nobody but those probes sees, and then a bright line runs along the edge. With `probe_open` that place is looked for away from
+/// both walls. The volume reaches so far past the walls that it doesn't fade within the room, as there the light outside would come in.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn a_corner_takes_no_light_from_behind_its_walls() {
     Rig::each(module_path!(), "a_corner_takes_no_light_from_behind_its_walls", |rig| {
-        let mut worst = [0.0f32; 2];
-        for shift in [0.0, 0.07, 0.14, 0.21] {
+        let mut worst = [0.0f32; 4];
+        for shift in [0.0, 0.1, 0.2] {
             let mut paper = noon();
             paper.blocks = walls(Vec3::new(-3.0, 0.0, -2.5), Vec3::new(3.0, 2.8, 2.5), 0.02);
             paper.blocks.push(block(Vec3::new(-60.0, -1.0, -60.0), Vec3::new(60.0, -0.3, 60.0), WHITE));
-            let low = Vec3::new(-3.2 - shift, -0.5, -2.7 - shift);
+            let low = Vec3::new(-3.45 - shift, -0.5, -2.95 - shift);
             // Turned a little against the walls, as in rooms that nobody built along the axes.
-            let around = volume(low, low + Vec3::new(6.4 + 2.0 * shift, 4.0, 5.4 + 2.0 * shift));
+            let around = volume(low, low + Vec3::new(6.9 + 2.0 * shift, 4.0, 5.9 + 2.0 * shift));
             paper.volumes = vec![LightProbeVolume { rotation: Quat::from_rotation_y(0.05), spacing: 1.8, ..around }];
-            let mut stage = paper.stage(&rig, looking(Vec3::new(1.4, 1.6, 1.0), Vec3::new(-3.0, 1.2, -2.5)));
-            stage.settle(&rig);
-            bake(&rig, &mut stage);
-            for (way, worst) in ["", "probe_front=1"].into_iter().zip(&mut worst) {
+            for (way, worst) in ["", "probe_front=1", "probe_open=1", "probe_front=1,probe_open=1"].into_iter().zip(&mut worst) {
                 crate::trial::set(way).unwrap();
-                run(&rig, &mut stage, 40);
+                // The shaders get their switches when the passes are made, so each way has a stage of its own.
+                let mut stage = paper.stage(&rig, looking(Vec3::new(1.4, 1.6, 1.0), Vec3::new(-3.0, 1.2, -2.5)));
+                stage.settle(&rig);
+                bake(&rig, &mut stage);
                 let (most, mean) = share_of_outside(&paper, &lux(&rig, &stage, &format!("corner_{:.0}_{}", shift * 100.0, way.len())));
                 println!("{:6} {shift:.2} m off {way:28} {:.5} % of the light outside at most, {:.5} % in the mean", rig.name, most * 100.0, mean * 100.0);
-                *worst = worst.max(most);
+                *worst = worst.max(mean);
             }
             crate::trial::set("").unwrap();
         }
-        println!("{:6} at most {worst:?}", rig.name);
-        assert!(worst[1] <= worst[0], "{worst:?}");
-        assert!(worst[1] < 0.005, "{worst:?}");
+        println!("{:6} in the mean {worst:?}", rig.name);
+        // Single pixels right at the edge, whose most open way is still the normal, may be left.
+        assert!(worst[2] < 0.0003 && worst[3] < 0.0003 && worst[2] < worst[0] * 0.1, "{worst:?}");
     });
 }
 

@@ -38,7 +38,7 @@ fn cs_glass_around(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoc
     for (var i = 0u; i < min(probe_volumes.count, 16u) && rest > 0.001; i++) {
         let share = volume_share(probe_volumes.volumes[i], p) * rest;
         if share <= 0.0 { continue; }
-        light += volume_light(probe_volumes.volumes[i], p, n, n, way, outside) * share;
+        light += volume_light(probe_volumes.volumes[i], p, n, n, n, way, outside) * share;
         rest -= share;
     }
     if rest > 0.001 { light += light_outside(sky_irradiance(sky_light, way)) * rest; }

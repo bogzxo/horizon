@@ -12,8 +12,9 @@
 
 const CLASS_FOLIAGE = 5u;
 
-/// The light at a point of a surface with this normal, of which `towards` is the most open way. `flat_way` is the normal without bumps.
-fn light_at(p: vec3<f32>, normal: vec3<f32>, flat_way: vec3<f32>, towards: vec3<f32>) -> vec4<f32> {
+/// The light at a point of a surface with this normal, of which `towards` is the most open way. `flat_way` is the normal without bumps,
+/// and `ahead_way` goes to the place before the surface, see `volume_light`.
+fn light_at(p: vec3<f32>, normal: vec3<f32>, flat_way: vec3<f32>, ahead_way: vec3<f32>, towards: vec3<f32>) -> vec4<f32> {
     var light = vec4<f32>(0.0);
     var rest = 1.0;
     var outside = vec4<f32>(0.0);
@@ -21,7 +22,7 @@ fn light_at(p: vec3<f32>, normal: vec3<f32>, flat_way: vec3<f32>, towards: vec3<
     for (var i = 0u; i < probe_volumes.count && rest > 0.001; i++) {
         let share = volume_share(probe_volumes.volumes[i], p) * rest;
         if share <= 0.0 { continue; }
-        light += volume_light(probe_volumes.volumes[i], p, normal, flat_way, towards, outside) * share;
+        light += volume_light(probe_volumes.volumes[i], p, normal, flat_way, ahead_way, towards, outside) * share;
         rest -= share;
     }
     if rest > 0.001 { light += light_outside(sky_irradiance(sky_light, towards)) * rest; }
@@ -80,6 +81,11 @@ fn light_of(pixel: vec2<u32>, s: Surface) -> vec4<f32> {
     var flat_way = n;
     if TRIAL_PROBE_FRONT != 0u { flat_way = flat_way_of(pixel, s); }
 
+    // As far from the surface as along the normal. Between two walls that is as far from the second one too. Where the way leans over so
+    // much that it would go on for long it ends before that.
+    var ahead_way = n;
+    if TRIAL_PROBE_OPEN != 0u { ahead_way = bent / max(dot(n, bent), 0.667); }
+
     let params = textureLoad(gb_params, pixel, 0);
     // Metal scatters nothing, and lighting takes what is found here for its mirror image. So metal gets the light from
     // where it mirrors, as lighting asks the sky for it. With the light on its own side it would look like painted clay. The
@@ -102,7 +108,8 @@ fn light_of(pixel: vec2<u32>, s: Surface) -> vec4<f32> {
             normal = -n;
             towards = -bent;
         }
-        let found = light_at(p, normal, select(flat_way, -flat_way, turn == 2u), towards);
+        let side = select(1.0, -1.0, turn == 2u);
+        let found = light_at(p, normal, flat_way * side, ahead_way * side, towards);
         if turn == 0u {
             light = found;
         } else if turn == 1u {
