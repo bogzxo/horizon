@@ -49,8 +49,9 @@ impl RagdollState3D {
     }
 }
 
-/// The figures that do something else since the last tick, with what they do now.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// The figures that do something else since the last tick, with what they do now. It is part of a snapshot, since scripts are
+/// told of it only in the tick after that.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RagdollChanges3D(pub Vec<(EntityId, RagdollState3D)>);
 
 impl RagdollChanges3D {

@@ -1408,6 +1408,51 @@ behaviour Other { var log: text = ""; func on_finished(clip: text) { this.log +=
 }
 
 #[test]
+fn what_a_figure_does_is_told_once_and_again_after_going_back() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var log: text = "";
+    on fixed_tick(dt) {
+        this.tick += 1;
+        let ragdoll = nodes.Model.ragdoll;
+        if this.tick == 5 { ragdoll.limp = true; ragdoll.push(vec3(0.0, 0.0, 40.0)); }
+        if ragdoll.state == lying { ragdoll.limp = false; }
+    }
+    func on_limp(state) { this.log += $"{state}@{this.tick}{state == nodes.Model.ragdoll.state} "; }
+}
+behaviour Other { var log: text = ""; func on_limp(state) { this.log += state; } }"#,
+        "entity Probe { Probe probe {}, entity Model {
+            NaniteMesh3D mesh { asset: \"assets/models/doll.glb\" }, Animator3D animator {}, Ragdoll3D ragdoll { fade: 0.2 },
+         } }
+         entity Far { Other probe {} }
+         entity Floor { at: (0, -0.5, 0), PrototypeBlock3D block { size: (30, 1, 30) } }",
+    );
+    provide_rig(&mut game.world, &AssetPath::new("assets/models/doll.glb"), Some(&Arc::new(doll())));
+    game.host.record_history(600);
+    (0..500).for_each(|_| game.step());
+    let log = game.text("log");
+    let told: Vec<_> = log.split_whitespace().map(|one| one.split_once('@').unwrap()).collect();
+    assert_eq!(told.iter().map(|(state, _)| *state).collect::<Vec<_>>(), ["falling", "lying", "up"], "{log}");
+    assert!(told.iter().all(|(_, when)| when.ends_with("true")), "the figure is in that state by then: {log}");
+    let ticks: Vec<u64> = told.iter().map(|(_, when)| when.trim_end_matches("true").parse().unwrap()).collect();
+    // Also from and to the ticks around a change, which is told in the tick after the one that made it.
+    let around: Vec<u64> = ticks.iter().flat_map(|tick| [tick - 1, *tick, tick + 1]).chain([ticks[0] + 10]).collect();
+    for from in ticks.iter().copied().chain([500]) {
+        for back in around.iter().copied().filter(|back| *back <= from) {
+            game.host.rewind_to_tick(&mut game.world, from).unwrap();
+            game.host.rewind_to_tick(&mut game.world, back).unwrap();
+            // The script counts a tick only after it was told.
+            let known = log.split_inclusive(' ').zip(&ticks).filter(|(_, tick)| **tick < back).map(|(one, _)| one);
+            assert_eq!(game.text("log"), known.collect::<String>(), "from {from} back to {back}");
+            (back..500).for_each(|_| game.step());
+            assert_eq!(game.text("log"), log, "from {from} back to {back} and on");
+        }
+    }
+    assert_eq!(game.host.script_field(game.entity("Far"), "probe", "log"), Some(Value::String(String::new())));
+}
+
+#[test]
 fn pipeline3d_changes_the_environment_and_the_renderer() {
     const SCRIPT: &str = "behaviour Probe { var ok: text = \"\"; on ready {
         pipeline3d.gi = \"sky\";
