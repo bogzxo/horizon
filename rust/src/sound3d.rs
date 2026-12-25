@@ -404,6 +404,19 @@ mod play {
     }
 
     impl Sounds3D {
+        /// See `Layer::fade_sounds_out` of the engine.
+        pub fn fade_out(&mut self, seconds: f32, ends: bool) {
+            let Some(mixer) = &self.mixer else { return };
+            let placed = self.placed.iter_mut().map(|one| &mut one.source);
+            for source in self.sources.values_mut().chain(placed) {
+                if ends {
+                    source.stop(mixer, seconds);
+                } else if let Some(handle) = source.voice.as_ref().and_then(|voice| voice.handle) {
+                    mixer.fade_to(handle, 0.0, seconds);
+                }
+            }
+        }
+
         /// `places` has every source that is switched on, with its pose in this frame. `now` is in seconds.
         pub fn update(
             &mut self,
@@ -736,6 +749,28 @@ mod play {
             stage.ask(true);
             let heard = (0..20).take_while(|_| stage.frame() != [0.0; 2]).count();
             assert!((9..=11).contains(&heard), "a second of sound was heard for {heard} tenths");
+        }
+
+        /// The sounds of a scene that goes, first while it still draws and then without it.
+        #[test]
+        fn a_sound_goes_out_with_its_scene() {
+            let mut stage = Stage::new(AudioSource3D { min_distance: 4.0, ..Default::default() });
+            stage.frame();
+            stage.ask(true);
+            let full = stage.frame()[0];
+            stage.sounds.fade_out(1.0, false);
+            for _ in 0..4 {
+                stage.frame();
+            }
+            let half = stage.frame()[0] / full;
+            assert!((half - 0.5).abs() < 0.05, "{half}");
+            stage.sounds.fade_out(1.0, true);
+            stage.sounds = Sounds3D::default();
+            let out = stage.mixer.render_frames(RATE as usize / 4);
+            let quarter = out[out.len() - 2] / full;
+            assert!((quarter - 0.25).abs() < 0.05, "{quarter}");
+            stage.mixer.render_frames(RATE as usize * 3 / 10);
+            assert_eq!(stage.mixer.playing(), 0);
         }
 
         #[test]

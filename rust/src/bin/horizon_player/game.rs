@@ -545,9 +545,10 @@ impl Opened {
 #[cfg(feature = "scripting")]
 const LAST_WORDS: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// How long the change to another scene takes in all, unless the script says.
+/// How long the last picture takes to turn into the first whole one of the next scene, unless the script says how long the
+/// change takes.
 #[cfg(feature = "scripting")]
-const FADE: f32 = 0.4;
+const DISSOLVE: f32 = 0.2;
 
 /// What a game takes along from scene to scene, and where it is on its way to the next.
 #[cfg(feature = "scripting")]
@@ -683,12 +684,11 @@ impl Player {
     }
 
     fn replace(&mut self, ctx: &mut Scene2DContext<'_>, change: SceneChange, opened: Opened) {
-        let seconds = change.fade.unwrap_or(FADE);
-        let transition = if seconds > 0.0 && seconds.is_finite() {
-            Some(SceneTransition::fade(seconds))
-        } else {
-            // At once, and the last picture stays until there is one of the new scene.
-            self.way.hears.then(|| SceneTransition::crossfade(0.0))
+        let transition = match change.fade {
+            Some(seconds) if seconds > 0.0 && seconds.is_finite() => Some(SceneTransition::fade(seconds)),
+            // The last picture stays until there is one of the new scene, which takes as long as that has to load.
+            None => Some(SceneTransition::crossfade(DISSOLVE)),
+            Some(_) => self.way.hears.then(|| SceneTransition::crossfade(0.0)),
         };
         let has_mouse = self.has_mouse;
         let player = Self {

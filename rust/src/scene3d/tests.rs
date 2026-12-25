@@ -982,10 +982,16 @@ fn a_game_that_starts_with_its_renderer_is_held_until_the_time_is_up_without_one
     }
     let covered = engine.total_time;
     assert!(covered > before && covered < before + 0.15);
-    for _ in 0..60 {
+    for _ in 0..30 {
         engine.tick(1.0 / 60.0);
     }
     assert!(engine.scenes.is_transitioning() && engine.total_time == covered);
+    // After a second the loading picture is there in place of the cover, and the game is still held.
+    for _ in 0..40 {
+        engine.tick(1.0 / 60.0);
+    }
+    assert!(!engine.scenes.is_transitioning() && engine.total_time == covered);
+    assert!(engine.resources.contains::<StartWithRenderer3D>());
     engine.tick(StartWithRenderer3D::LONGEST);
     for _ in 0..10 {
         engine.tick(1.0 / 60.0);

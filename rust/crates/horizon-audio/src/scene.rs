@@ -293,6 +293,21 @@ impl SceneAudioSource2D {
 #[derive(Default)]
 pub struct HeldVoices2D(Vec<Held>);
 
+/// Lets everything that plays in a world go out over `seconds`, for a world that goes. With `ends` its sources let go of their
+/// sounds, which end by themselves and need the world no more. Without it they still have them, for a world that goes on for as
+/// long as the picture takes to go.
+pub fn fade_sounds_out(world: &mut World, seconds: f32, ends: bool) {
+    let ids: Vec<_> = world.iter().flat_map(|(_, entity)| entity.component_ids()).collect();
+    for id in ids {
+        let Some(source) = world.component_mut::<SceneAudioSource2D>(id) else { continue };
+        if ends {
+            source.stop(seconds);
+        } else if let Some(mixer) = &source.mixer {
+            mixer.fade_to(source.source.handle(), 0.0, seconds);
+        }
+    }
+}
+
 struct Held {
     source: ComponentId,
     mixer: Arc<AudioMixer>,
