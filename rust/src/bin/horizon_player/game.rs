@@ -229,6 +229,12 @@ pub struct Player {
     fixed_ticks: Rc<Cell<u32>>,
 }
 
+impl Player {
+    fn count_tick(&self) {
+        self.fixed_ticks.set(self.fixed_ticks.get().saturating_add(1));
+    }
+}
+
 #[cfg(feature = "scripting")]
 impl Player {
     fn fault(&self, fault: ScriptFault) {
@@ -245,7 +251,7 @@ impl Player {
             Ok(Went::Stopped) => self.hold(ctx),
             Ok(Went::ToWorld) => {
                 self.mid_tick = true;
-                self.fixed_ticks.set(self.fixed_ticks.get().saturating_add(1));
+                self.count_tick();
             }
             Ok(Went::ToEnd) => {
                 self.tick_done(host, ctx);
@@ -441,8 +447,18 @@ impl Scene2DApp for Player {
             if host.awaits_debugger() {
                 return ctx.commands.hold_step();
             }
-            if host.is_stopped() && !self.go_on(&mut host, ctx) {
-                return;
+            if host.is_stopped() {
+                if !self.go_on(&mut host, ctx) {
+                    return;
+                }
+                // The tick that is over now may have been the last one of this scene or of the game.
+                if self.way.ending.is_some() {
+                    drop(host);
+                    return self.go_on_ending(ctx);
+                }
+                if self.way.next.is_some() {
+                    return self.count_tick();
+                }
             }
             // What is pressed while the game stands still is lost, as it is with keys.
             let said = SceneLayouts::take_said(ctx.world);
@@ -465,8 +481,7 @@ impl Scene2DApp for Player {
             }
             self.mid_tick = true;
         }
-        self.fixed_ticks
-            .set(self.fixed_ticks.get().saturating_add(1));
+        self.count_tick();
     }
 
     fn fixed_step_done(&mut self, ctx: &mut Scene2DContext<'_>, dt: f32) {

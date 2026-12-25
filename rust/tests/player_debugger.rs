@@ -226,41 +226,79 @@ fn a_stop_in_on_tick_costs_no_tick() {
 fn stops_and_goes_on(name: &str, code: &str, condition: &str, expected: usize) {
     for (kind, scene) in [("flat", FLAT), ("space", SPACE)] {
         let root = project(&format!("{name}-{kind}"), scene);
-        let mut game = Started::new(&root);
-        // However late the debugger speaks, the game has not used up its ticks.
-        std::thread::sleep(Duration::from_millis(500));
-        let line = 1 + SCRIPT.lines().position(|l| l.contains(code)).unwrap();
-        let path = root.canonicalize().unwrap().join("scripts/Faller.hor");
-        game.send("initialize", json!({}));
-        game.send("launch", json!({"program": root}));
-        game.send("setBreakpoints", json!({"source":{"path":path},"breakpoints":[{"line":line,"condition":condition}]}));
-        game.send("configurationDone", json!({}));
-        let mut printed = String::new();
-        let mut stops = 0;
-        loop {
-            let message = game.read().expect("the game says when it ends");
-            assert_ne!(message["success"], false, "{message}");
-            match message["event"].as_str() {
-                Some("stopped") => {
-                    assert_eq!(message["body"]["hidl"]["line"], line, "{message}");
-                    stops += 1;
-                    game.send("continue", json!({"threadId":1}));
-                }
-                Some("output") => printed += message["body"]["output"].as_str().unwrap(),
-                Some("exited") => assert_eq!(message["body"]["exitCode"], 0),
-                Some("terminated") => break,
-                _ => {}
-            }
-        }
-        // It is the last word.
-        assert_eq!(game.read(), None);
-        assert!(game.child.wait().unwrap().success());
-        let beside = game.beside.join().unwrap();
+        let (stops, printed, beside) = plays_to_its_end(&root, SCRIPT, code, condition);
         assert_eq!(stops, expected, "{printed}\n{beside}");
         assert!(printed.contains("waited 5"), "{printed}\n{beside}");
-        let ticks = printed.lines().filter_map(|line| line.split(' ').next()?.parse::<u32>().ok());
-        assert_eq!(ticks.collect::<Vec<_>>(), (1..=60).collect::<Vec<_>>(), "{printed}\n{beside}");
+        assert_eq!(ticks_in(&printed), (1..=60).collect::<Vec<_>>(), "{printed}\n{beside}");
         let _ = fs::remove_dir_all(root);
+    }
+}
+
+/// How often the game stopped at the line with `code`, what its scripts printed and what it said besides.
+fn plays_to_its_end(root: &Path, script: &str, code: &str, condition: &str) -> (usize, String, String) {
+    let mut game = Started::new(root);
+    // However late the debugger speaks, the game has not used up its ticks.
+    std::thread::sleep(Duration::from_millis(500));
+    let line = 1 + script.lines().position(|l| l.contains(code)).unwrap();
+    let path = root.canonicalize().unwrap().join("scripts/Faller.hor");
+    game.send("initialize", json!({}));
+    game.send("launch", json!({"program": root}));
+    game.send("setBreakpoints", json!({"source":{"path":path},"breakpoints":[{"line":line,"condition":condition}]}));
+    game.send("configurationDone", json!({}));
+    let mut printed = String::new();
+    let mut stops = 0;
+    loop {
+        let message = game.read().expect("the game says when it ends");
+        assert_ne!(message["success"], false, "{message}");
+        match message["event"].as_str() {
+            Some("stopped") => {
+                assert_eq!(message["body"]["hidl"]["line"], line, "{message}");
+                stops += 1;
+                game.send("continue", json!({"threadId":1}));
+            }
+            Some("output") => printed += message["body"]["output"].as_str().unwrap(),
+            Some("exited") => assert_eq!(message["body"]["exitCode"], 0),
+            Some("terminated") => break,
+            _ => {}
+        }
+    }
+    // It is the last word.
+    assert_eq!(game.read(), None);
+    assert!(game.child.wait().unwrap().success());
+    (stops, printed, game.beside.join().unwrap())
+}
+
+fn ticks_in(printed: &str) -> Vec<u32> {
+    printed.lines().filter_map(|line| line.split(' ').next()?.parse().ok()).collect()
+}
+
+/// A tick that ends the game or the scene is the last one also when a debugger stopped in it.
+#[test]
+fn no_tick_follows_a_stop_in_the_last_one() {
+    const LAST: &str = r#"behaviour Faller(weight: int = 3) {
+    var ticks: int = 0;
+    on tick(dt) {
+        this.ticks += 1;
+        println($"{this.ticks}");
+        if (this.ticks == 7) { WHAT; }
+    }
+}
+"#;
+    for (kind, scene) in [("flat", FLAT), ("space", SPACE)] {
+        for (name, what) in [("quit", "quit()"), ("change", "change_scene(scenes.Main)")] {
+            let root = project(&format!("last-{name}-{kind}"), scene);
+            let script = LAST.replace("WHAT", what);
+            fs::write(root.join("scripts/Faller.hor"), &script).unwrap();
+            let (stops, printed, beside) = plays_to_its_end(&root, &script, "println(", "this.ticks == 7");
+            let ticks = ticks_in(&printed);
+            assert_eq!(ticks[..7], [1, 2, 3, 4, 5, 6, 7], "{printed}\n{beside}");
+            match name {
+                "quit" => assert_eq!((stops, ticks.len()), (1, 7), "{printed}\n{beside}"),
+                // The scene begins again until the 60 ticks are over.
+                _ => assert!(stops > 1 && ticks.windows(2).all(|two| two[1] == two[0] % 7 + 1), "{printed}\n{beside}"),
+            }
+            let _ = fs::remove_dir_all(root);
+        }
     }
 }
 
