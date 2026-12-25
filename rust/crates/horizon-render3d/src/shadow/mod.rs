@@ -315,8 +315,8 @@ fn caster_lists(gpu: &Gpu, instances: u32) -> [wgpu::Buffer; 3] {
 
 /// Whether each page says how far it lets light through.
 fn says_what_hides() -> bool {
-    use crate::trial::{HIDDEN_CASTERS, HIDDEN_LAMPS, HIDDEN_SUN};
-    HIDDEN_CASTERS.on() || HIDDEN_LAMPS.on() || HIDDEN_SUN.on()
+    use crate::trial::{HIDDEN_CASTERS, HIDDEN_SUN};
+    HIDDEN_CASTERS.on() || HIDDEN_SUN.on()
 }
 
 impl Pool {

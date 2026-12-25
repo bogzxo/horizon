@@ -476,6 +476,8 @@ fn a_jump_from_one_field_to_another_makes_the_list_no_longer() {
         stage.world.add(field, PlantField3D { size: Vec3::new(40.0, 4.0, 40.0), ..Default::default() });
         stage.world.add(field, PlantKind3D { asset: AssetPath::new("floor.obj"), scale: 0.02, reach: 40.0, ..Default::default() });
     }
+    // Textures only come once there is a renderer that says what it reads.
+    let mut renderer = FakeRenderer::default();
     let mut seen_at = |x: f32| {
         stage.move_to(stage.camera, Vec3::X * x);
         let ask = [ViewRequest3D::default()];
@@ -484,6 +486,7 @@ fn a_jump_from_one_field_to_another_makes_the_list_no_longer() {
             Plants3D::find_ground(&mut stage.world);
             let anew = Plants3D::grow(&mut stage.world, stage.extractor.grass());
             frame = stage.extractor.extract(&stage.world, 1.0, &ask);
+            renderer.draw(&frame);
             !anew && !stage.extractor.is_loading() && !stage.world.resources.get::<Plants3D>().unwrap().is_growing()
         });
         let plants = frame.instances.iter().filter(|instance| instance.flags & INSTANCE_VISIBLE != 0 && instance.flags & INSTANCE_WHOLE != 0);

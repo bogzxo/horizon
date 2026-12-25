@@ -821,12 +821,13 @@ fn room_with_a_board(rig: &Rig) -> (Paper, Stage, usize) {
 }
 
 /// Where a board stood at a wall the light is right half a second after it went, with as many faces a frame as a game draws, and in the
-/// frames before that no place there is black or shines. The same when a board comes. The probes come to an end after it.
+/// frames before that no place there is black or shines, but for the very first. The same when a board comes. The probes come to an end
+/// after it.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn what_stood_at_a_wall_leaves_no_patch() {
     use crate::trial::{DOUBT_MIDDLE, PROBE_FIRST};
-    const FRAMES: [usize; 8] = [1, 5, 10, 20, 30, 60, 120, 300];
+    const FRAMES: [usize; 10] = [1, 2, 3, 5, 10, 20, 30, 60, 120, 300];
     Rig::each(module_path!(), "what_stood_at_a_wall_leaves_no_patch", |rig| {
         let few = Settings3D::default().light_probe_faces;
         // Pixels of the wall and the floor behind the board that have more than so many times the light they should have, or less than that
@@ -879,14 +880,17 @@ fn what_stood_at_a_wall_leaves_no_patch() {
             println!("{:6} first {first} middle {middle}: in frames {FRAMES:?} {each:.1?} % off by half and by four times, {end:.1} % at the end", rig.name);
             (each, end)
         };
-        // As it was before, with one of the two, and with both.
+        // As it was before, with one of the two, with both, and as it is usual.
         let old = after(0.0, 0.0);
-        let [_, _, (each, end)] = [after(0.0, 1.0), after(1.0, 1.0), after(PROBE_FIRST.usual, 1.0)];
+        let [_, _, (each, end)] = [after(0.0, 1.0), after(PROBE_FIRST.usual, 1.0), after(PROBE_FIRST.usual, DOUBT_MIDDLE.usual)];
         PROBE_FIRST.set(PROBE_FIRST.usual);
         DOUBT_MIDDLE.set(DOUBT_MIDDLE.usual);
-        assert!(old.0[4][0] > 10.0, "without the repair there is nothing to see, so the test looks at the wrong place: {:?}", old.0);
-        assert!(each.iter().all(|[_, much]| *much < 2.0), "some places are black or shine: {each:?}");
-        assert!(each[4..].iter().all(|[some, _]| *some < 5.0) && end < 5.0, "it isn't right after half a second: {each:?}, {end}");
+        assert!(old.0[6][0] > 10.0, "without the repair there is nothing to see, so the test looks at the wrong place: {:?}", old.0);
+        // At 60 frames a second the first one has faces for three probes only, and more of them light the wall. All at once would be a jolt.
+        let [[_, first], rest @ ..] = &each;
+        assert!(*first < old.0[0][1] * 0.5, "the first frame is hardly better than without the repair: {each:?}, {:?}", old.0);
+        assert!(rest.iter().all(|[_, much]| *much < 2.0), "some places are black or shine: {each:?}");
+        assert!(each[6..].iter().all(|[some, _]| *some < 5.0) && end < 5.0, "it isn't right after half a second: {each:?}, {end}");
     });
 }
 
@@ -2024,40 +2028,65 @@ fn pixels_that_take_turns_have_the_light_of_their_places() {
     });
 }
 
-/// How a pixel reads what lies beside it changes nothing in the light, at rest and with a camera that moves.
+/// How a pixel reads what lies beside it changes nothing in the light, at rest and with a camera that moves. What lies beside it only
+/// decides when the pixel asks, so a wrong neighbour changes little. That the test sees such a thing it shows with pixels at edges
+/// that ask in every second frame.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn pixels_that_take_turns_find_the_same_however_they_read() {
-    use crate::trial::TURN_READS;
+    use crate::trial::{SHARE_EDGES, TURN_READS};
+    // Two steps of a number with 16 bits. A driver may round the same sums in another way in each shader.
+    const ROUNDED: f32 = 0.002;
     Rig::each(module_path!(), "pixels_that_take_turns_find_the_same_however_they_read", |rig| {
         let (paper, camera) = window_room();
-        // Which pixels have their turn depends on the number of the frame, so each way begins from nothing.
-        let [apart, four, shared] = [0.0, 1.0, 2.0].map(|way| {
-            TURN_READS.set(way);
-            let mut stage = paper.stage(&rig, camera);
-            bake(&rig, &mut stage);
+        // After each start the light of the probes is a little different, so all ways are drawn with the same. The way a pixel asks
+        // in comes from GTAO, whose noise is another one in each frame.
+        let mut stage = paper.stage(&rig, camera);
+        stage.world.views[0].settings.gtao = false;
+        bake(&rig, &mut stage);
+        let mut draw = |reads: f32, edges: f32| {
+            (TURN_READS.set(reads), SHARE_EDGES.set(edges));
+            let view = &mut stage.world.views[0];
+            (view.camera, view.previous) = (camera, camera);
+            let step = |stage: &mut Stage| {
+                run(&rig, stage, 1);
+                assert_eq!(stage.passes.gi.counts()[2], 0, "a probe was drawn, so the light isn't the same for all");
+            };
+            // Until no light of the last way is left, and then until the same pixels have their turn as in the others.
+            (0..16).for_each(|_| step(&mut stage));
+            while !stage.frame.is_multiple_of(32) {
+                step(&mut stage);
+            }
             let mut found = vec![];
             for frame in 0..24 {
                 let view = &mut stage.world.views[0];
                 view.previous = view.camera;
                 view.camera.position = camera.position + Vec3::X * 0.02 * frame.min(16) as f32;
-                run(&rig, &mut stage, 1);
+                step(&mut stage);
                 if frame % 4 == 3 {
-                    found.push(lux(&rig, &stage, &format!("turn_reads_{way}_{frame}")));
+                    found.push(lux(&rig, &stage, &format!("turn_reads_{reads}_{edges}_{frame}")));
                 }
             }
-            (stage.frame, found)
+            found
+        };
+        let usual = SHARE_EDGES.usual;
+        let wanted = draw(0.0, usual);
+        let others = [("the same again", 0.0, usual), ("four at once", 1.0, usual), ("shared memory", 2.0, usual), ("edges by turns", 0.0, 2.0)];
+        let off = others.map(|(way, reads, edges)| {
+            let found = draw(reads, edges);
+            let apart = |(found, wanted): (&Vec<Vec3>, &Vec<Vec3>)| {
+                let off: Vec<_> = found.iter().zip(wanted).map(|(a, b)| a.distance(*b) / b.length().max(1e-6)).collect();
+                let most = off.iter().copied().fold(0.0, f32::max) * 100.0;
+                let [all, more] = [0.0, ROUNDED].map(|least| off.iter().filter(|off| off.is_nan() || **off > least).count() as f32);
+                [all, more, most]
+            };
+            let pictures: Vec<_> = found.iter().zip(&wanted).map(apart).collect();
+            println!("{:6} {way}: pixels that differ, those by more than rounding, and % at most, for each picture {pictures:?}", rig.name);
+            pictures.iter().map(|picture| picture[1]).sum::<f32>()
         });
-        TURN_READS.set(TURN_READS.usual);
-        for (way, other) in [("four at once", four), ("shared memory", shared)] {
-            assert_eq!(other.0, apart.0, "{way}: the frames have other numbers, so other pixels have their turn");
-            for (at, (found, wanted)) in other.1.iter().zip(&apart.1).enumerate() {
-                let off = found.iter().zip(wanted).filter(|(a, b)| a != b).count();
-                // Three shaders are compiled, and a driver may round the same sums in another way in each. This says if it is that.
-                let most = found.iter().zip(wanted).map(|(a, b)| a.distance(*b) / a.length().max(b.length()).max(1e-6)).fold(0.0, f32::max);
-                assert_eq!(off, 0, "{}, {way}, picture {at}: pixels with another light, off by {most} of it at most", rig.name);
-            }
-        }
+        (TURN_READS.set(TURN_READS.usual), SHARE_EDGES.set(usual));
+        assert_eq!(off[..3], [0.0; 3], "{}: pixels with another light than with the usual way", rig.name);
+        assert!(off[3] > 0.0, "{}: the test doesn't see when pixels at edges ask", rig.name);
     });
 }
 

@@ -4101,7 +4101,10 @@ impl GameplayHost {
             && outdated
             && self.vm.fault().is_some_and(|fault| {
                 use hidl_runtime::vm::Reason as R;
-                matches!(fault.reason, R::Field { .. } | R::Boundary { .. } | R::Member(_) | R::Missing { .. } | R::FunctionRemoved)
+                matches!(
+                    fault.reason,
+                    R::Field { .. } | R::Boundary { .. } | R::Member(_) | R::Missing { .. } | R::FunctionRemoved | R::Overtaken
+                )
             })
         {
             let ended = format!("a routine that waited while its script was changed has ended: {fault}\n");
