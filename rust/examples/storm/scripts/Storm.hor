@@ -28,6 +28,10 @@ behaviour Storm(
     @range(0, 1) gale: float = 0.85,
     /// The heaviest rain, where 1 is a cloudburst.
     @range(0, 1) downpour: float = 1,
+    /// How much lightning comes at its height, where 1 is a strike about every 5 seconds.
+    @range(0, 1) thunder: float = 0.7,
+    /// How thick the mist is that the rain leaves over the wet land, where nothing is seen beyond 40 metres at 1.
+    @range(0, 1) mist: float = 0.2,
     /// Where the wind blows to, around the y axis, and by how much the storm turns it.
     direction: angle = 0deg,
     turns: angle = 30deg,
@@ -67,16 +71,16 @@ behaviour Storm(
         let before = this.direction;
         let after = before + this.turns;
         match moment {
-            calm => this.change(this.breeze, before, 0.4, 0, 0.15, this.warm, time),
-            gusts => this.change(this.gale * 0.7, after, 1, 0, 0.8, this.warm - 2, time),
-            first_drops => this.change(this.gale * 0.8, after, 1, this.downpour * 0.15, 1, this.cool + 2, time),
-            full_rain => this.change(this.gale, after, 0.8, this.downpour, 1, this.cool, time),
-            easing_off => this.change(this.gale * 0.4, after, 0.7, this.downpour * 0.15, 0.7, this.cool + 1, time),
-            sun => this.change(this.breeze * 1.5, after, 0.5, 0, 0.1, this.warm - 3, time),
+            calm => this.change(this.breeze, before, 0.4, 0, 0.15, this.warm, 0, 0, time),
+            gusts => this.change(this.gale * 0.7, after, 1, 0, 0.8, this.warm - 2, 0, this.thunder * 0.2, time),
+            first_drops => this.change(this.gale * 0.8, after, 1, this.downpour * 0.15, 1, this.cool + 2, 0, this.thunder * 0.6, time),
+            full_rain => this.change(this.gale, after, 0.8, this.downpour, 1, this.cool, this.mist * 0.5, this.thunder, time),
+            easing_off => this.change(this.gale * 0.4, after, 0.7, this.downpour * 0.15, 0.7, this.cool + 1, this.mist, this.thunder * 0.2, time),
+            sun => this.change(this.breeze * 1.5, after, 0.5, 0, 0.1, this.warm - 3, this.mist * 0.3, 0, time),
         }
     }
 
-    func change(wind: float, direction: angle, gusts: float, rain: float, clouds: float, temperature: float, time: float) {
+    func change(wind: float, direction: angle, gusts: float, rain: float, clouds: float, temperature: float, fog: float, thunder: float, time: float) {
         weather.change(
             wind: wind,
             wind_direction: direction,
@@ -85,6 +89,8 @@ behaviour Storm(
             snow: 0,
             clouds: clouds,
             temperature: temperature,
+            fog: fog,
+            thunder: thunder,
             time: time * 1s,
         );
     }

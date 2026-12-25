@@ -109,6 +109,7 @@ pub(super) fn register(registry: &mut Registry) {
                 .float("clouds", |c| c.clouds, |c, v| c.clouds = v)
                 .float("temperature", |c| c.temperature, |c, v| c.temperature = v)
                 .float("fog", |c| c.fog, |c, v| c.fog = v)
+                .float("thunder", |c| c.thunder, |c, v| c.thunder = v)
                 .float("dry_time", |c| c.dry_time, |c, v| c.dry_time = v)
                 .float("volume", |c| c.volume, |c, v| c.volume = v),
         )

@@ -220,6 +220,41 @@ fn atmosphere_start() -> f32 {
     60.0
 }
 
+/// A bolt stands in the sky behind what is nearer, and the frame after it has nothing of it left.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_bolt_is_seen_in_the_sky_and_gone_in_the_next_frame() {
+    Rig::each(module_path!(), "a_bolt_is_seen_in_the_sky_and_gone_in_the_next_frame", |rig| {
+        let camera = looking(Vec3::new(0.0, 20.0, 0.0), Vec3::new(0.0, 220.0, -1_000.0));
+        let settings = Settings3D { gi: GiMode::Off, gtao: false, reflections: false, taa: false, ..Default::default() };
+        let view = View3D { extent: [320, 180], camera, previous: camera, cut: false, settings, ..Default::default() };
+        let mut stage = Stage::new(&rig, view);
+        // It hides the left half of the picture.
+        let wall = stage.cook(&horizon_nanite::mesh3d::primitives::cuboid(Vec3::ONE));
+        stage.place(wall, Vec3::new(-100.0, 20.0, -50.0), Quat::IDENTITY, Vec3::new(200.0, 400.0, 1.0), GpuMaterial::default());
+        stage.world.environment = daylight(20.0);
+        stage.settle(&rig);
+        let mut look = |bolt: Option<crate::Bolt>| {
+            stage.world.bolt = bolt;
+            stage.shoot(&rig).hdr.iter().map(|light| luminance(*light)).collect::<Vec<_>>()
+        };
+        let before = look(None);
+        let at = |x: f32| crate::Bolt {
+            at: Vec3::new(x, 0.0, -1_000.0),
+            pieces: vec![(Vec3::Y * 900.0, Vec3::Y * 400.0, 1.0), (Vec3::Y * 400.0, Vec3::ZERO, 1.0)],
+            light: 60_000.0,
+            glow: 0.0,
+        };
+        let seen = look(Some(at(300.0)));
+        let brighter: Vec<usize> = (0..seen.len()).filter(|pixel| seen[*pixel] > before[*pixel] + 5_000.0).collect();
+        assert!((60..1_500).contains(&brighter.len()), "{} pixels are brighter", brighter.len());
+        assert!(brighter.iter().all(|pixel| (200..280).contains(&(pixel % 320))), "it is where it strikes");
+        let behind = look(Some(at(-300.0)));
+        assert!(behind.iter().zip(&before).all(|(now, before)| (now - before).abs() <= 0.01 * before + 1.0), "the wall hides it");
+        assert!(look(None) == before, "something of it is left");
+    });
+}
+
 /// Clouds throw their shadows on the land, which go with them. Taken over all of it the sun is as bright as the shares say.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]

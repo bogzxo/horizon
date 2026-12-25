@@ -10,6 +10,7 @@ use horizon_nanite::MeshAsset;
 use horizon_nanite::gpu::{GpuEnvironment, GpuInstance, GpuLight, GpuMaterial};
 
 use crate::clouds::Clouds;
+pub use crate::sky::bolt::Bolt;
 use crate::grass::GrassField;
 use crate::material::textures::level_layout;
 use crate::particles::Emitter;
@@ -99,6 +100,8 @@ pub struct RenderWorld3D {
     pub shares: LightShares,
     /// What lies between the land and the sun. The light that is left of it on average belongs into `shares`.
     pub clouds: Clouds,
+    /// Lightning that is seen in this frame. Its light on the world is a part of `shares`.
+    pub bolt: Option<Bolt>,
     /// What plants sway in.
     pub wind: Wind,
     /// New since the last epoch.
@@ -143,6 +146,7 @@ impl RenderWorld3D {
         self.environment = GpuEnvironment::default();
         self.shares = LightShares::default();
         self.clouds = Clouds::default();
+        self.bolt = None;
         self.wind = Wind::default();
     }
 }

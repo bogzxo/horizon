@@ -50,20 +50,27 @@ pub(super) fn shares(clouds: &Clouds, environment: &GpuEnvironment) -> LightShar
     LightShares { sun: [step(clouds.sun()); 3], sky: sky.to_array().map(step), lamps: 1.0 }
 }
 
-/// How many stops darker the picture gets by them. The exposure would take a storm for a clear day otherwise.
-pub(super) fn darker(shares: &LightShares, environment: &GpuEnvironment) -> f32 {
-    let of = |light: [f32; 3], share: [f32; 3]| (Vec3::from(light) * Vec3::from(share)).dot(LUMINANCE);
-    let high = -environment.sun_direction[1];
-    let sun = |share: [f32; 3]| of(environment.sun_color, share) * high.max(0.0);
-    // Roughly what a clear sky gives a level ground, by the sun that lights it.
-    let sky = |share: [f32; 3]| match environment.flags & 3 {
-        SKY_ATMOSPHERE => 0.15 * of(environment.sun_color, share) * high.max(0.0).sqrt() * environment.sky_intensity,
+fn of(light: [f32; 3], share: [f32; 3]) -> f32 {
+    (Vec3::from(light) * Vec3::from(share)).dot(LUMINANCE)
+}
+
+/// Roughly what a sky with these shares gives a level ground, by the sun that lights it.
+pub(super) fn sky_lux(environment: &GpuEnvironment, share: [f32; 3]) -> f32 {
+    match environment.flags & 3 {
+        SKY_ATMOSPHERE => 0.15 * of(environment.sun_color, share) * (-environment.sun_direction[1]).max(0.0).sqrt() * environment.sky_intensity,
         SKY_COLOR => {
             let [r, g, b, _] = (environment.flags >> SKY_COLOR_SHIFT).to_le_bytes();
             of([r, g, b].map(|part| f32::from(part) / 255.0 * std::f32::consts::PI), share) * environment.sky_intensity
         }
         _ => 0.0,
-    };
+    }
+}
+
+/// How many stops darker the picture gets by them. The exposure would take a storm for a clear day otherwise.
+pub(super) fn darker(shares: &LightShares, environment: &GpuEnvironment) -> f32 {
+    let high = -environment.sun_direction[1];
+    let sun = |share: [f32; 3]| of(environment.sun_color, share) * high.max(0.0);
+    let sky = |share: [f32; 3]| sky_lux(environment, share);
     let around = |share: [f32; 3]| of(environment.ambient, share) * std::f32::consts::PI;
     let all = |shares: &LightShares| sun(shares.sun) + sky(shares.sky) + around(shares.sky);
     let (before, now) = (all(&LightShares::ALL), all(shares));

@@ -59,6 +59,8 @@ pub struct Pipeline3D {
     pub debug_view: DebugView,
     /// `None` until a script sets one.
     pub preset: Option<Preset3D>,
+    /// See [`Pipeline3D::soft_flashes`](crate::scene3d::Pipeline3D::soft_flashes).
+    pub soft_flashes: bool,
 }
 
 impl GameplayHost {
@@ -74,6 +76,7 @@ impl GameplayHost {
         if let Some(Value::Text(name)) = fields.get("_preset") {
             out.preset = Preset3D::from_name(name.as_str());
         }
+        out.soft_flashes = matches!(fields.get("soft_flashes"), Some(Value::Bool(true)));
         out
     }
 }

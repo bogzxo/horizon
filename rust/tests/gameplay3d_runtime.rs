@@ -21,7 +21,7 @@ use horizon::{
         mesh3d::rig::{Bone, Clip, Joint, Placement, Rig},
     },
     hidl::Value,
-    nature::{Weather, WeatherNow},
+    nature::{Ground, Weather, WeatherNow},
     physics3d::Physics3D,
     render3d::DebugView,
     scene::{EntityId, World, WorldSnapshot},
@@ -849,6 +849,50 @@ fn a_script_reads_and_sets_the_weather() {
 }
 
 #[test]
+fn a_script_brings_mist_and_calls_lightning() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var log: text = "";
+    on ready { this.log += $"{weather.fog} {weather.thunder} {weather.puddles} {weather.snow_depth} "; pipeline3d.soft_flashes = true; }
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if this.tick == 2 { weather.fog = 0.5; weather.change(thunder: 1); this.log += $"{weather.fog} {weather.thunder} "; }
+        if this.tick == 3 { weather.change(fog: 0, thunder: 0, time: 1s); }
+        if this.tick == 10 { weather.lightning(at: vec3(10, 0, -300)); weather.lightning(); }
+        if this.tick == 90 { this.log += $"{weather.fog} {weather.thunder}"; }
+    }
+}"#,
+        "entity Sky { Weather weather { rain: 0.5, fog: 0.25, thunder: 0.75, volume: 0 } }\nentity Probe { Probe probe {} }",
+    );
+    game.host.record_history(200);
+    let strikes = |game: &Game| game.world.resources.get::<WeatherNow>().unwrap().lightning().strikes().copied().collect::<Vec<_>>();
+    let mut states = Vec::new();
+    for tick in 1..=100 {
+        let before = if tick == 1 { vec![] } else { strikes(&game) };
+        game.step();
+        states.push(game.state());
+        if tick == 10 {
+            let new = strikes(&game).split_off(before.len());
+            assert_eq!(new[0].ground, Ground::At(Vec3::new(10.0, 0.0, -300.0)), "the first one that was asked for is the first");
+            assert!(matches!(new[1].ground, Ground::FromEye(_)) && new[1].begun == new[0].begun);
+        }
+    }
+    assert_eq!(game.text("log"), "0.25 0.75 0.5 0 0.5 1 0 0");
+    assert!(game.host.pipeline3d().soft_flashes);
+    assert_eq!(game.world.get::<Weather>(game.entity("Sky")).unwrap().volume, 0.0);
+    // Going back over a strike takes it away, and going on brings the same one.
+    let all = strikes(&game);
+    game.host.rewind_to_tick(&mut game.world, 8).unwrap();
+    assert!(strikes(&game).len() + 2 <= all.len());
+    for state in &states[8..] {
+        game.step();
+        assert!(game.state() == *state, "tick {} went another way", game.host.tick());
+    }
+    assert_eq!((strikes(&game), game.host.take_output().as_str()), (all, ""));
+}
+
+#[test]
 fn a_script_waits_for_the_weather() {
     let mut game = Game::new(
         r#"behaviour Probe {
@@ -1114,6 +1158,9 @@ fn a_scene_without_weather_is_calm_and_says_what_is_missing() {
         "behaviour Probe { on fixed_tick(dt) { weather.change(rain: 1, time: 2s); } }",
         "entity Probe { Probe probe {} }",
     );
+    let fault = game.host.step(&mut game.world, DT, &TickInput::default()).unwrap_err().to_string();
+    assert!(fault.contains("Weather weather { }"), "{fault}");
+    let mut game = Game::new("behaviour Probe { on fixed_tick(dt) { weather.lightning(); } }", "entity Probe { Probe probe {} }");
     let fault = game.host.step(&mut game.world, DT, &TickInput::default()).unwrap_err().to_string();
     assert!(fault.contains("Weather weather { }"), "{fault}");
 }

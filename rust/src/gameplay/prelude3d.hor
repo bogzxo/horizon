@@ -113,6 +113,7 @@ func make_audio_view3d(): AudioView3D => AudioView3D();
 class Pipeline3DView { public:
     var gi: dynamic = "probes";
     var exposure_bias: dynamic = 0.0;
+    var soft_flashes: dynamic = false;
     var fog_density: dynamic = 0.0;
     var fog_height: dynamic = 0.0;
     var fog_falloff: dynamic = 0.1;
@@ -148,15 +149,20 @@ class WeatherView3D { public:
     var snow: dynamic = 0.0 as f32;
     var clouds: dynamic = 0.0 as f32;
     var temperature: dynamic = 15.0 as f32;
+    var fog: dynamic = 0.0 as f32;
+    var thunder: dynamic = 0.0 as f32;
     var dry_time: dynamic = 180.0 as f32;
     var wetness: dynamic = 0.0 as f32;
+    var puddles: dynamic = 0.0 as f32;
+    var snow_depth: dynamic = 0.0 as f32;
     // The last one first.
     var _asked: dynamic = null;
-    func change(wind: dynamic, wind_direction: dynamic, gusts: dynamic, rain: dynamic, snow: dynamic, clouds: dynamic, temperature: dynamic, time: dynamic): dynamic {
+    var _strikes: dynamic = null;
+    func change(wind: dynamic, wind_direction: dynamic, gusts: dynamic, rain: dynamic, snow: dynamic, clouds: dynamic, temperature: dynamic, fog: dynamic, thunder: dynamic, time: dynamic): dynamic {
         __weather_there();
         let task = all();
-        let had = new { wind: this.wind, wind_direction: this.wind_direction, gusts: this.gusts, rain: this.rain, snow: this.snow, clouds: this.clouds, temperature: this.temperature, dry_time: this.dry_time };
-        this._asked = new { wind: wind, wind_direction: wind_direction, gusts: gusts, rain: rain, snow: snow, clouds: clouds, temperature: temperature, time: time, had: had, task: task, before: this._asked };
+        let had = new { wind: this.wind, wind_direction: this.wind_direction, gusts: this.gusts, rain: this.rain, snow: this.snow, clouds: this.clouds, temperature: this.temperature, fog: this.fog, thunder: this.thunder, dry_time: this.dry_time };
+        this._asked = new { wind: wind, wind_direction: wind_direction, gusts: gusts, rain: rain, snow: snow, clouds: clouds, temperature: temperature, fog: fog, thunder: thunder, time: time, had: had, task: task, before: this._asked };
         if (time == null) {
             // It is there at once, so who reads it finds it.
             this.wind = wind ?? this.wind;
@@ -166,8 +172,14 @@ class WeatherView3D { public:
             this.snow = snow ?? this.snow;
             this.clouds = clouds ?? this.clouds;
             this.temperature = temperature ?? this.temperature;
+            this.fog = fog ?? this.fog;
+            this.thunder = thunder ?? this.thunder;
         }
         return task;
+    }
+    func lightning(at: dynamic) {
+        __weather_there();
+        this._strikes = new { at: at, before: this._strikes };
     }
     func wind_at(place: dynamic): dynamic => __wind_at(place);
     func reaches(place: dynamic): dynamic => __open_sky(place);

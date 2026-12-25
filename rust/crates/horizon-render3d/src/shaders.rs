@@ -48,6 +48,8 @@ pub const SOFTWARE32: &str = include_str!("wgsl/software32.wgsl");
 pub const MERGE: &str = include_str!("wgsl/merge.wgsl");
 pub const LIGHTS: &str = include_str!("wgsl/lights.wgsl");
 pub const LIGHTING: &str = include_str!("wgsl/lighting.wgsl");
+/// Goes in front of `SKY`.
+pub const BOLT: &str = include_str!("sky/bolt.wgsl");
 pub const SKY: &str = include_str!("wgsl/sky.wgsl");
 pub const SHADOW: &str = include_str!("wgsl/shadow.wgsl");
 pub const GTAO: &str = include_str!("wgsl/gtao.wgsl");
