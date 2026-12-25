@@ -206,7 +206,7 @@ fn what_is_wrong_in_the_project_is_told_like_a_mistake_in_a_script() {
         GameplayHost::for_project(project, None).map(drop).map_err(|error| error.to_string())
     };
     let wrong = [
-        ("project {\n    name: \"Game\",\n    namespace: Game,\n    version: 0.1.0,\n    typng: checked,\n}\n", "project.hor:5: C005 "),
+        ("project {\n    name: \"Game\",\n    namespace: Game,\n    version: 0.1.0,\n    typng: checked,\n}\n", "project.hor:5: C006 "),
         ("project {\n    name: \"Game\",\n", "project.hor:"),
     ];
     for (manifest, said) in wrong {
