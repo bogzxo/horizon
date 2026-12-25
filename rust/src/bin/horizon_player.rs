@@ -1,6 +1,9 @@
 #[cfg(windows)]
 #[path = "horizon_player/output.rs"]
 mod output;
+#[cfg(feature = "scripting")]
+#[path = "horizon_player/dap.rs"]
+mod dap;
 #[path = "horizon_player/game.rs"]
 mod game;
 
@@ -41,7 +44,7 @@ use horizon::{
 use game::entry_scene_from_manifest;
 use game::{Files, Game, Player, Progress};
 
-const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--pack FILE.hpak] [--bridge ENDPOINT] [--headless-ticks N] [--verify-replay N] [--vm | --no-aot] [--wait-for-debugger] [--emit-hni FILE] [--emit-shaders FILE]\n  --vm, --no-aot  run the scripts on the bytecode VM, not from the game's NativeAOT image\n  --wait-for-debugger  with --bridge, let no tick begin before a debugger said where to stop, for up to 10 s\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni\n  --emit-shaders  write the shaders that DX12 compiled on this computer in the last days and exit;\n                  as shaders.dxil beside a program they make its first start seconds shorter";
+const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--pack FILE.hpak] [--bridge ENDPOINT] [--headless-ticks N] [--verify-replay N] [--vm | --no-aot] [--wait-for-debugger] [--dap] [--emit-hni FILE] [--emit-shaders FILE]\n  --vm, --no-aot  run the scripts on the bytecode VM, not from the game's NativeAOT image\n  --wait-for-debugger  with --bridge, let no tick begin before a debugger said where to stop, for up to 10 s\n  --dap           speak the Debug Adapter Protocol on standard input and output, and wait for that debugger\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni\n  --emit-shaders  write the shaders that DX12 compiled on this computer in the last days and exit;\n                  as shaders.dxil beside a program they make its first start seconds shorter";
 
 #[derive(Clone)]
 struct Options {
@@ -56,10 +59,21 @@ struct Options {
     vm: bool,
     #[cfg(feature = "scripting")]
     wait_for_debugger: bool,
+    /// The debugger is at standard input and output.
+    #[cfg(feature = "scripting")]
+    dap: bool,
     #[cfg(feature = "scripting")]
     emit_hni: Option<PathBuf>,
     #[cfg(all(feature = "nanite", target_os = "windows"))]
     emit_shaders: Option<PathBuf>,
+}
+
+impl Options {
+    /// Whether an editor or a debugger is there from the start.
+    #[cfg(feature = "scripting")]
+    fn is_looked_into(&self) -> bool {
+        self.bridge.is_some() || self.dap
+    }
 }
 
 fn options() -> Result<Option<Options>, String> {
@@ -70,7 +84,7 @@ fn options() -> Result<Option<Options>, String> {
     let mut headless_ticks = None;
     let mut verify_replay = None;
     #[cfg(feature = "scripting")]
-    let (mut vm, mut wait_for_debugger, mut emit_hni) = (false, false, None);
+    let (mut vm, mut wait_for_debugger, mut dap, mut emit_hni) = (false, false, false, None);
     #[cfg_attr(not(all(feature = "nanite", target_os = "windows")), allow(unused_mut))]
     let mut emit_shaders: Option<PathBuf> = None;
     let mut args = env::args_os().skip(1);
@@ -86,6 +100,11 @@ fn options() -> Result<Option<Options>, String> {
         #[cfg(feature = "scripting")]
         if argument == "--wait-for-debugger" {
             wait_for_debugger = true;
+            continue;
+        }
+        #[cfg(feature = "scripting")]
+        if argument == "--dap" {
+            (dap, wait_for_debugger) = (true, true);
             continue;
         }
         let key = argument.to_str().ok_or("argument name must be UTF-8")?;
@@ -158,6 +177,8 @@ fn options() -> Result<Option<Options>, String> {
         vm,
         #[cfg(feature = "scripting")]
         wait_for_debugger,
+        #[cfg(feature = "scripting")]
+        dap,
         #[cfg(feature = "scripting")]
         emit_hni,
         #[cfg(all(feature = "nanite", target_os = "windows"))]
@@ -786,12 +807,18 @@ fn begin_graphics(options: &Options) {
 }
 
 fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
+    // Before anything is read, so that it hears what is wrong with the game.
+    #[cfg(feature = "scripting")]
+    let own_debugger = match options.dap && options.bridge.is_none() {
+        true => Some(dap::link()?),
+        false => None,
+    };
     #[cfg(feature = "nanite")]
     #[cfg_attr(not(feature = "scripting"), expect(unused_mut))]
     let mut models = options.project.clone();
     // The IDE behind a bridge reloads scripts and counts their lines, which only the VM can.
     #[cfg(feature = "scripting")]
-    let wants_native = !options.vm && options.bridge.is_none();
+    let wants_native = !options.vm && !options.is_looked_into();
     #[cfg(feature = "scripting")]
     let files = if let Some(pack_path) = &options.pack {
         let pack = open_pack(pack_path)?;
@@ -866,7 +893,7 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         if let ScriptTier::Declined(why) = host.tier() {
             eprintln!("horizon-player: NativeAOT image not used: {why}");
         }
-        if options.bridge.is_some() {
+        if options.is_looked_into() {
             host.record_history(256);
             host.await_debugger(options.wait_for_debugger);
         } else if options.headless_ticks.is_none() {
@@ -906,8 +933,14 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         use horizon::sound::{AudioConfig, GameEngineAudioExt};
         engine.install_audio(AudioConfig::auto());
     }
-    if let Some(endpoint) = &options.bridge {
-        let mut link = bridge::spawn_io_pump(bridge::connect_endpoint(endpoint)?)?;
+    let link = match &options.bridge {
+        Some(endpoint) => Some(bridge::spawn_io_pump(bridge::connect_endpoint(endpoint)?)?),
+        #[cfg(feature = "scripting")]
+        None => own_debugger,
+        #[cfg(not(feature = "scripting"))]
+        None => None,
+    };
+    if let Some(mut link) = link {
         end_with_the_editor(link.clone());
         let hello = link.send(&BridgeMessage::Hello(HelloMessage {
             protocol_version: bridge::PROTOCOL_VERSION,
@@ -1044,6 +1077,17 @@ fn emit_shaders(output: &std::path::Path) -> Result<(), Box<dyn std::error::Erro
     Ok(())
 }
 
+/// What a run without a window says at its end. Standard output belongs to the debugger if there is one.
+fn say(options: &Options, text: std::fmt::Arguments<'_>) {
+    #[cfg(feature = "scripting")]
+    if options.dap {
+        eprintln!("{text}");
+        return;
+    }
+    let _ = options;
+    println!("{text}");
+}
+
 fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(all(feature = "nanite", target_os = "windows"))]
     if let Some(output) = &options.emit_shaders {
@@ -1108,14 +1152,12 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             .unwrap_or_default();
         #[cfg(feature = "scripting")]
         if let Some(host) = &gameplay {
-            println!("scripts: {}", host.borrow().tier());
+            say(&options, format_args!("scripts: {}", host.borrow().tier()));
         }
         #[cfg(not(feature = "scripting"))]
         let script_summary = String::new();
-        println!(
-            "loaded {} entities{script_summary} and ran {completed} headless ticks",
-            world.iter().count()
-        );
+        let count = world.iter().count();
+        say(&options, format_args!("loaded {count} entities{script_summary} and ran {completed} headless ticks"));
         if completed != ticks && options.verify_replay.is_some() {
             return Err(
                 format!("replay needs {ticks} initial ticks, completed {completed}").into(),
@@ -1218,6 +1260,8 @@ fn main() -> ExitCode {
             Err(format!("{error}\n{USAGE}").into())
         }
     };
+    #[cfg(feature = "scripting")]
+    dap::end(result.as_ref().err().map(ToString::to_string).as_deref());
     match result {
         Ok(()) => {
             if log.is_some() {

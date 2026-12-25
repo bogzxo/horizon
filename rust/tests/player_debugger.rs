@@ -160,6 +160,104 @@ fn debugged(root: &Path) -> (Child, Editor) {
     (child, Editor { link, session: 1, seq: 0, root: root.to_owned(), said: vec![], other: vec![] })
 }
 
+/// A player that a debugger started, as VS Code does. Every byte of its output belongs to a message.
+struct Started {
+    child: Child,
+    requests: std::process::ChildStdin,
+    answers: BufReader<std::process::ChildStdout>,
+    seq: u64,
+}
+impl Started {
+    fn new(root: &Path) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_horizon-player"));
+        command.arg("--project").arg(root).args(["--scene", "scenes/Main.scene.hor", "--headless-ticks", "60", "--dap"]);
+        // The engine says more about itself than usual.
+        command.env("HORIZON_LOG_LEVEL", "trace");
+        let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        let requests = child.stdin.take().unwrap();
+        let answers = BufReader::new(child.stdout.take().unwrap());
+        Self { child, requests, answers, seq: 0 }
+    }
+    fn send(&mut self, command: &str, arguments: Json) {
+        use std::io::Write;
+        self.seq += 1;
+        let body = json!({"type":"request","seq":self.seq,"command":command,"arguments":arguments}).to_string();
+        // A game that couldn't begin is gone already.
+        let _ = write!(self.requests, "Content-Length: {}\r\n\r\n{body}", body.len());
+    }
+    /// The next message, or nothing at the end of the output.
+    fn read(&mut self) -> Option<Json> {
+        let mut header = String::new();
+        if self.answers.read_line(&mut header).unwrap() == 0 {
+            return None;
+        }
+        let length = header.trim().strip_prefix("Content-Length: ");
+        let length = length.unwrap_or_else(|| panic!("{header}")).parse().unwrap();
+        self.answers.read_line(&mut String::new()).unwrap();
+        let mut body = vec![0; length];
+        self.answers.read_exact(&mut body).unwrap();
+        Some(serde_json::from_slice(&body).unwrap())
+    }
+}
+
+/// VS Code and others start the game themselves and speak with it over standard input and output.
+#[test]
+fn a_debugger_can_start_the_game_itself() {
+    for (name, scene) in [("own-flat", FLAT), ("own-space", SPACE)] {
+        let root = project(name, scene);
+        let mut game = Started::new(&root);
+        let line = 1 + SCRIPT.lines().position(|l| l.contains("this.ticks += 1;")).unwrap();
+        let path = root.canonicalize().unwrap().join("scripts/Faller.hor");
+        game.send("initialize", json!({}));
+        game.send("launch", json!({"program": root}));
+        game.send("setBreakpoints", json!({"source":{"path":path},"breakpoints":[{"line":line,"condition":"this.ticks == 7"}]}));
+        game.send("configurationDone", json!({}));
+        let mut printed = String::new();
+        let mut stops = 0;
+        loop {
+            let message = game.read().expect("the game says when it ends");
+            assert_ne!(message["success"], false, "{message}");
+            match message["event"].as_str() {
+                Some("stopped") => {
+                    assert_eq!(message["body"]["hidl"]["line"], line, "{message}");
+                    stops += 1;
+                    game.send("continue", json!({"threadId":1}));
+                }
+                Some("output") => printed += message["body"]["output"].as_str().unwrap(),
+                Some("exited") => assert_eq!(message["body"]["exitCode"], 0),
+                Some("terminated") => break,
+                _ => {}
+            }
+        }
+        // It is the last word.
+        assert_eq!(game.read(), None);
+        assert_eq!(stops, 1);
+        assert!(printed.contains("waited 5"), "{printed}");
+        assert!(game.child.wait().unwrap().success());
+        let _ = fs::remove_dir_all(root);
+    }
+}
+
+/// The debugger is there before the game is read.
+#[test]
+fn a_debugger_hears_why_a_game_can_not_begin() {
+    let root = project("broken", FLAT);
+    fs::remove_file(root.join("scenes/Main.scene.hor")).unwrap();
+    let mut game = Started::new(&root);
+    game.send("initialize", json!({}));
+    let mut said = vec![];
+    while let Some(message) = game.read() {
+        said.push(message);
+    }
+    let event = |name: &str| said.iter().find(|m| m["event"] == name);
+    let why = event("output").expect("why it ended")["body"]["output"].as_str().unwrap();
+    assert!(why.contains("Main.scene.hor"), "{why}");
+    assert_eq!(event("exited").unwrap()["body"]["exitCode"], 1);
+    assert_eq!(said.last().unwrap()["event"], "terminated");
+    assert!(!game.child.wait().unwrap().success());
+    let _ = fs::remove_dir_all(root);
+}
+
 #[test]
 fn a_stopped_player_answers_and_goes_on_where_it_was() {
     for (name, scene) in [("flat", FLAT), ("space", SPACE)] {

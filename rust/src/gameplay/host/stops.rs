@@ -452,7 +452,7 @@ impl GameplayHost {
         }
         let Some(guest) = &mut self.stops.guest else { return };
         if let Some(root) = root
-            && message["command"] == "attach"
+            && matches!(message["command"].as_str(), Some("attach" | "launch"))
             && message["arguments"]["cwd"].is_null()
         {
             message["arguments"]["cwd"] = json!(root);
