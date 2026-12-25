@@ -339,6 +339,10 @@ struct Fade {
 impl Fade {
     /// The longest a new scene is held covered while it reports itself unfinished.
     const MAX_HOLD: f32 = 0.5;
+    /// The longest the cover stands still for a 3D scene that loads. The loading picture takes its place, until the scene is
+    /// whole.
+    #[cfg(feature = "nanite")]
+    const MAX_STILL: f32 = 1.0;
 
     /// How far the scene is hidden, and whether the new one is the one under the cover.
     fn cover(&self) -> (f32, bool) {
@@ -428,6 +432,8 @@ pub enum ThermalLevel {
 pub struct AllocationCounts {
     pub count: u64,
     pub bytes: u64,
+    /// The bytes that are in use afterwards and weren't before. Negative if more was given back.
+    pub kept: i64,
 }
 
 /// Runs the closure once. Returns None without native `allocation-counts` support.
@@ -442,6 +448,7 @@ pub fn measure_thread_allocations(draw: impl FnOnce()) -> Option<AllocationCount
         Some(AllocationCounts {
             count: stats.count_total,
             bytes: stats.bytes_total,
+            kept: stats.bytes_current,
         })
     }
     #[cfg(not(all(feature = "allocation-counts", not(target_arch = "wasm32"))))]
@@ -1140,6 +1147,8 @@ struct Layer {
     scene3d: crate::scene3d::Extractor3D,
     #[cfg(all(feature = "nanite", feature = "audio"))]
     sounds3d: crate::sound3d::Sounds3D,
+    #[cfg(all(feature = "nanite", feature = "audio"))]
+    weather_sound: crate::weather_sound::WeatherSound,
 }
 impl Layer {
     fn new(scene: Box<dyn Scene>) -> Self {
@@ -1152,7 +1161,21 @@ impl Layer {
             scene3d: Default::default(),
             #[cfg(all(feature = "nanite", feature = "audio"))]
             sounds3d: Default::default(),
+            #[cfg(all(feature = "nanite", feature = "audio"))]
+            weather_sound: Default::default(),
         }
+    }
+
+    /// Lets the sounds of the scene go out over `seconds`. With `ends` it lets go of them, so they end by themselves when it is
+    /// gone. Without, it goes on until the picture has changed.
+    #[cfg(feature = "audio")]
+    fn fade_sounds_out(&mut self, seconds: f32, ends: bool) {
+        /// At once would click.
+        const LEAST: f32 = 0.05;
+        let seconds = seconds.max(LEAST);
+        horizon_audio::fade_sounds_out(&mut self.world, seconds, ends);
+        #[cfg(feature = "nanite")]
+        self.sounds3d.fade_out(seconds, ends);
     }
 }
 #[derive(Default)]
@@ -1168,6 +1191,8 @@ pub struct SceneManager {
     preloaded: Option<Layer>,
     /// Whether the frame's transition is the engine's, so it is taken off again.
     transition_owned: bool,
+    /// Seconds over which the sounds of a scene go out that is let go of.
+    sounds_go: f32,
     pub commands: SceneCommands,
     pub paused: bool,
     single_step: bool,
@@ -1265,6 +1290,9 @@ pub struct GameEngine {
     /// Seconds between two pictures of the display, while it holds the game back and pictures shall follow it.
     pub(crate) refresh: Option<f64>,
     even: crate::even::EvenPicture,
+    /// How far whoever listens is under water, and what the mixer was told of it.
+    #[cfg(all(feature = "nanite", feature = "audio"))]
+    under_water: [f32; 2],
     /// Seconds that the last picture shows the world later than the game is, and the steps of the physics before it.
     pub(crate) last_later: f64,
     pub(crate) last_steps: usize,
@@ -1356,6 +1384,8 @@ impl GameEngine {
             physics,
             refresh: None,
             even: Default::default(),
+            #[cfg(all(feature = "nanite", feature = "audio"))]
+            under_water: Default::default(),
             last_later: 0.,
             last_steps: 0,
             capture: Schedule::new(CaptureOptions::default()),
@@ -1654,6 +1684,7 @@ impl GameEngine {
     }
     /// Lets go of all scenes, as at the end of the program. Only whoever ticks the engine himself calls it.
     pub fn finish_scenes(&mut self) {
+        self.scenes.sounds_go = 0.;
         while let Some(layer) = self.scenes.layers.pop() {
             self.retire(layer);
         }
@@ -1679,6 +1710,8 @@ impl GameEngine {
             self.scenes.persistent.insert(key, layer);
         } else {
             layer.scene.on_retired(&mut ctx);
+            #[cfg(feature = "audio")]
+            layer.fade_sounds_out(self.scenes.sounds_go, true);
         }
     }
     /// A layer for a scene, with the assets it loads kept in its world (C# `Scene.Assets`)
@@ -1901,11 +1934,6 @@ impl GameEngine {
             }
         }
         self.scenes.generation += 1;
-        // The next scene waits for its picture as the first one did.
-        #[cfg(feature = "nanite")]
-        if self.scenes.starts_with_3d {
-            self.resources.insert(crate::scene3d::StartWithRenderer3D::default());
-        }
         self.physics.reset();
         // Before the scene initializes, so it finds the mixer and listener in its world.
         crate::sound::sync_scene_audio(self);
@@ -1919,6 +1947,8 @@ impl GameEngine {
             ctx.world.initialize_all();
         }
         scene.on_shown(&mut ctx);
+        #[cfg(feature = "nanite")]
+        self.wait_for_next_3d();
         for layer in reset_layers.into_iter().rev() {
             self.retire(layer);
         }
@@ -1933,9 +1963,23 @@ impl GameEngine {
         if self.scenes.fade.is_none()
             && let Some((change, transition)) = self.scenes.commands.pending.pop_front()
         {
+            self.scenes.sounds_go = transition.as_ref().map_or(0., |transition| transition.spec.out_time + transition.spec.in_time);
             match transition {
                 Some(transition) if !self.scenes.layers.is_empty() => {
                     let spec = transition.spec;
+                    // They begin to go with the picture, and are gone when the new one is there.
+                    #[cfg(feature = "audio")]
+                    if spec.out_time > 0. {
+                        let last = self.scenes.depth();
+                        let first = match &change {
+                            Change::Reset(_) => 0,
+                            Change::Replace(_) => last,
+                            _ => last + 1,
+                        };
+                        for layer in self.scenes.layers[first..].iter_mut().filter(|layer| !layer.scene.persistent()) {
+                            layer.fade_sounds_out(self.scenes.sounds_go, false);
+                        }
+                    }
                     self.scenes.fade = Some(Fade {
                         change: Some(change),
                         spec,
@@ -2077,7 +2121,9 @@ impl GameEngine {
         let of_2d = self.resources.get::<crate::assets2d::Assets2D>().map(|assets| assets.decoded_sounds()).unwrap_or_default();
         let sounds = of_2d.iter().map(|sound| &**sound);
         #[cfg(feature = "nanite")]
-        let sounds = sounds.chain(self.scenes.layers.iter().chain(self.scenes.persistent.values()).flat_map(|layer| layer.sounds3d.decoded()));
+        let sounds = sounds
+            .chain(self.scenes.layers.iter().chain(self.scenes.persistent.values()).flat_map(|layer| layer.sounds3d.decoded()))
+            .chain(crate::weather_sound::decoded());
         let mut sizes: Vec<(usize, &str)> = sounds.map(|sound| (size_of_val(sound.samples()), sound.name())).collect();
         sizes.sort_unstable_by(|a, b| b.cmp(a));
         let all: usize = sizes.iter().map(|(bytes, _)| bytes).sum();
@@ -2295,6 +2341,10 @@ impl GameEngine {
         let lap = Lap::start(&self.loops);
         #[cfg(feature = "nanite")]
         let in_3d = self.layer_in_3d();
+        #[cfg(all(feature = "nanite", feature = "audio"))]
+        {
+            self.under_water[0] = 0.0;
+        }
         // Loading and update callbacks can switch the language after the tick
         // began. Even a paused scene below an overlay may still be drawn.
         crate::ui::localization::with_game(game_locale(&self.resources), || {
@@ -2319,8 +2369,20 @@ impl GameEngine {
                 }
             }
         });
+        // Also when the scene with the water is gone, or the menu after it would stay dull.
+        #[cfg(all(feature = "nanite", feature = "audio"))]
+        if let ([now, told], Some(mixer)) = (self.under_water, self.resources.get::<std::sync::Arc<horizon_audio::AudioMixer>>())
+            && now != told
+        {
+            mixer.set_under_water(now);
+            self.under_water[1] = now;
+        }
         #[cfg(feature = "nanite")]
         if waits {
+            // A picture that stands still for longer looks as if the game had crashed.
+            if self.held_for_3d() > Fade::MAX_STILL && self.scenes.fade.as_ref().is_some_and(|fade| fade.step == Step::Holding) {
+                self.scenes.fade = None;
+            }
             // A scene that still lacks something is drawn already, and nobody should see it so. A fade covers it itself.
             if self.scenes.fade.is_none() {
                 frame.ui_canvas.fill_rect(frame.viewport, self.config.clear_color);
@@ -2387,6 +2449,26 @@ impl GameEngine {
             .find_map(|(i, layer)| layer.scene3d.active_camera(&layer.world).map(|_| i))
     }
 
+    /// The next scene waits for its picture as the first one did, unless the renderer has shown it already: as the one below a
+    /// menu that opens, or the one that is seen again when a menu closes.
+    #[cfg(feature = "nanite")]
+    fn wait_for_next_3d(&mut self) {
+        use crate::scene3d::StartWithRenderer3D;
+        if !self.scenes.starts_with_3d {
+            return;
+        }
+        let has_picture = self.layer_in_3d().map(|i| self.scenes.layers[i].scene3d.is_in_renderer());
+        let held = self.resources.get::<StartWithRenderer3D>().map(|start| start.held);
+        match (has_picture, held) {
+            // A scene without a camera may still get one from a script. If one that still loads lies below it, that one's wait is
+            // there already and goes on when it is seen again.
+            (Some(false), _) | (None, None) => _ = self.resources.insert(StartWithRenderer3D::default()),
+            // It was for a menu, which has nothing in 3D.
+            (Some(true), Some(0.0)) => _ = self.resources.remove::<StartWithRenderer3D>(),
+            _ => {}
+        }
+    }
+
     /// Whether the game is held because its first 3D picture isn't there yet, see
     /// [`StartWithRenderer3D`](crate::scene3d::StartWithRenderer3D).
     #[cfg(feature = "nanite")]
@@ -2426,8 +2508,13 @@ impl GameEngine {
     #[cfg(feature = "nanite")]
     fn waits_noticeably(&self) -> bool {
         const NOTICED: f32 = 0.3;
-        let held = self.resources.get::<crate::scene3d::StartWithRenderer3D>().map_or(0.0, |start| start.held);
-        self.scenes.fade.is_none() || held > NOTICED
+        self.scenes.fade.is_none() || self.held_for_3d() > NOTICED
+    }
+
+    /// For how many seconds the scene has waited for its first 3D picture.
+    #[cfg(feature = "nanite")]
+    fn held_for_3d(&self) -> f32 {
+        self.resources.get::<crate::scene3d::StartWithRenderer3D>().map_or(0.0, |start| start.held)
     }
 
     #[cfg(feature = "nanite")]
@@ -2477,6 +2564,8 @@ impl GameEngine {
             layer.scene3d.ears(&layer.world, frame.interpolation),
         ) {
             layer.sounds3d.update(&mut layer.world, layer.scene3d.sounds(), ears, mixer, self.runtime);
+            layer.weather_sound.update(&layer.world, ears, mixer, self.runtime);
+            self.under_water[0] = crate::sound3d::sunk(layer.world.resources.get(), ears.1.translation.into());
         }
         // The collision shapes of a large level take seconds, which the window would stand still for.
         let asked = self.resources.get::<crate::scene3d::StartWithRenderer3D>().map(|start| start.shapes);
@@ -2493,11 +2582,11 @@ impl GameEngine {
             if let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>() {
                 meshes.provide_collisions(&mut layer.world);
             }
-            crate::components3d::Grass3D::find_ground(&mut layer.world);
+            crate::components3d::Plants3D::find_ground(&mut layer.world);
         }
         // The next frame shows what has grown.
-        let grows = crate::components3d::Grass3D::grow(&mut layer.world, layer.scene3d.grass())
-            || layer.world.resources.get::<crate::components3d::Grass3D>().is_some_and(|grass| grass.is_growing());
+        let grows = crate::components3d::Plants3D::grow(&mut layer.world, layer.scene3d.grass())
+            || layer.world.resources.get::<crate::components3d::Plants3D>().is_some_and(|grass| grass.is_growing());
         if grows {
             layer.scene3d.lacks_some();
             self.scenes.commands.request_redraw_after(Duration::ZERO);
@@ -2593,6 +2682,72 @@ impl GameEngine {
 #[cfg(test)]
 mod transition_tests {
     use super::*;
+
+    /// The sounds of a scene go out while its picture goes, and take the time that the change takes.
+    #[cfg(feature = "audio")]
+    #[test]
+    fn sounds_go_with_the_picture_of_their_scene() {
+        use horizon_audio::{AudioMixer, AudioSource2D, SceneAudioSource2D, Sound};
+        const RATE: u32 = 48_000;
+        struct Loud(Arc<AudioMixer>);
+        impl Scene for Loud {
+            fn initialize(&mut self, ctx: &mut SceneContext<'_>) {
+                let sound = Sound::from_levels(&vec![0.5; RATE as usize * 9], RATE, "hum").unwrap();
+                let mut source = SceneAudioSource2D::new(AudioSource2D::new(Some(sound)), Some(self.0.clone()));
+                source.autoplay = true;
+                let owner = ctx.world.spawn("hum");
+                ctx.world.add(owner, source).unwrap();
+            }
+        }
+        struct Still;
+        impl Scene for Still {}
+        let begin = || {
+            let mixer = Arc::new(AudioMixer::new(RATE));
+            let mut engine = GameEngine::default();
+            engine.start(Loud(mixer.clone()));
+            engine.tick(0.01);
+            engine.tick(0.01);
+            (engine, mixer)
+        };
+        let heard = |mixer: &AudioMixer, seconds: f32| *mixer.render_frames((RATE as f32 * seconds) as usize).last().unwrap();
+
+        // The old picture turns into the new one: the sound begins to go when the scene does.
+        let (mut engine, mixer) = begin();
+        let full = heard(&mixer, 0.1);
+        assert!(full > 0.1, "{full}");
+        engine.scenes.commands.replace(Still, Some(SceneTransition::crossfade(0.2)));
+        engine.tick(0.01);
+        engine.tick(0.01);
+        let half = heard(&mixer, 0.1) / full;
+        assert!((half - 0.5).abs() < 0.05, "{half}");
+        heard(&mixer, 0.15);
+        assert_eq!(mixer.playing(), 0);
+
+        // Through black: it goes from the start, and the change of the scenes in the middle is not heard.
+        let (mut engine, mixer) = begin();
+        let full = heard(&mixer, 0.1);
+        engine.scenes.commands.replace(Still, Some(SceneTransition::fade(1.0)));
+        engine.tick(0.01);
+        let half = heard(&mixer, 0.5) / full;
+        assert!((half - 0.5).abs() < 0.05, "{half}");
+        for _ in 0..40 {
+            engine.tick(1.0 / 60.0);
+        }
+        let quarter = heard(&mixer, 0.25) / full;
+        assert!((quarter - 0.25).abs() < 0.05, "{quarter}");
+        heard(&mixer, 0.3);
+        assert_eq!(mixer.playing(), 0);
+
+        // At once is not so fast that it clicks.
+        let (mut engine, mixer) = begin();
+        heard(&mixer, 0.1);
+        engine.scenes.commands.replace(Still, None);
+        engine.tick(0.01);
+        assert!(heard(&mixer, 0.01) > 0.0);
+        heard(&mixer, 0.05);
+        assert_eq!(mixer.playing(), 0);
+    }
+
     #[test]
     fn an_interface_size_multiplies_the_display_scale() {
         use winit::{dpi::PhysicalPosition, event::DeviceId, event::WindowEvent};

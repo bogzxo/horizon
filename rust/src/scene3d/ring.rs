@@ -104,6 +104,7 @@ impl Ring {
             world.emitters.clear();
             world.waters.clear();
             world.splashes.clear();
+            world.ground.clear();
             world.meshes.clear();
             world.textures.clear();
             world.sharper.clear();

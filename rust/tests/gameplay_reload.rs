@@ -498,7 +498,7 @@ fn counts(step: i32) -> String {
 
 /// Enough functions that compiling them takes longer than some ticks.
 fn large() -> String {
-    let one = |at: usize| format!("func f{at}(a: int, b: int): int {{ var c = a * {at}; for (var i = 0; i < b; i += 1) {{ c += i * a; }} return c; }}\n");
+    let one = |at: usize| format!("func f{at}(a: int, b: int): int {{ var c = a * {at}; for i in 0..b {{ c += i * a; }} return c; }}\n");
     (0..3000).map(one).collect()
 }
 

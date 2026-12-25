@@ -271,3 +271,21 @@ fn a_script_may_have_a_save_of_its_own() {
     let own = "namespace Kept;\nfunc save(n: int): int => n + 1;\nbehaviour Test() {\n    func load(): int => 5;\n    on ready { println(save(1)); println(this.load()); }\n}\n";
     assert_eq!(Game::new(&folder.file(), own).play(1), "2\n5\n");
 }
+
+#[test]
+fn an_old_state_costs_the_player_nothing() {
+    let folder = Folder::new("states");
+    let script = "namespace Kept;\nbehaviour Test() { var n = 0;\n    on fixed_tick(dt) { this.n += 1; save(\"n\", this.n); }\n}\n";
+    let mut game = Game::new(&folder.file(), script);
+    game.host.allow_states(true);
+    game.play(5);
+    game.host.save_state(&mut game.world, "early").unwrap();
+    game.play(20);
+    game.host.load_state(&mut game.world, "early").unwrap();
+    let said = game.play(5);
+    assert_eq!(said.matches("no saves").count(), 1, "{said}");
+    game.host.load_state(&mut game.world, "early").unwrap();
+    assert_eq!(game.play(5), "", "it is said once");
+    game.end();
+    assert_eq!(folder.text(), "{\n\"n\": 25\n}\n");
+}

@@ -46,8 +46,11 @@ impl Project {
         std::fs::write(path, bytes).unwrap();
     }
 
+    /// Its threads don't go behind all others, as those of a game do. Beside a build they would hardly get on.
     fn service(&self) -> CookService {
-        CookService::new(&self.0, WorkScheduler::new(3))
+        let work = WorkScheduler::new(3);
+        work.set_thread_start(|| ());
+        CookService::new(&self.0, work)
     }
 
     fn cached(&self, extension: &str) -> Vec<PathBuf> {
@@ -1086,6 +1089,33 @@ fn mips_are_made_for_what_a_picture_means() {
     assert!(matches!(stop, Err(CookFailure::Cancelled)));
 }
 
+/// Leaves on a black background were nearly black from afar, because each smaller level had more of the background in it.
+#[test]
+fn what_lies_in_a_hole_is_never_seen_beside_it() {
+    let make = |image: &ImportedImage, kind| texture::mips(image, 512, kind, &|| Ok(())).unwrap();
+    // Leaves five texels wide with a soft edge, and wide gaps between them.
+    let leaves = picture(512, 512, |x, _| match x % 16 {
+        0..5 => [90, 160, 40, 255],
+        5 => [90, 160, 40, 100],
+        _ => [0, 0, 0, 0],
+    });
+    let mips = make(&leaves, TextureKind::Holes);
+    let plain = make(&leaves, TextureKind::Color);
+    for (level, mip) in mips.iter().enumerate() {
+        for texel in mip.as_chunks::<4>().0 {
+            let off = [90, 160, 40].iter().zip(texel).map(|(wanted, found): (&u8, _)| wanted.abs_diff(*found)).max();
+            assert!(off <= Some(2), "level {level}: {texel:?}");
+        }
+        let alphas = |mip: &[u8]| mip.iter().skip(3).step_by(4).copied().collect::<Vec<_>>();
+        let changed = alphas(mip).iter().zip(alphas(&plain[level])).map(|(a, b)| a.abs_diff(b)).max();
+        assert!(changed <= Some(1), "the holes of level {level} are others");
+    }
+    assert!(plain[6][1] < 110, "this is what it was like, {:?}", &plain[6][..4]);
+    // A picture that says all of it is a hole stays as it is, somebody forgot the alpha.
+    let forgotten = picture(512, 512, |_, _| [90, 160, 40, 0]);
+    assert_eq!(make(&forgotten, TextureKind::Holes), make(&forgotten, TextureKind::Color));
+}
+
 /// A material's bumps are smaller than a texel in the small levels, and the picture for its roughness has what they lose.
 #[test]
 fn bumps_go_into_the_roughness() {
@@ -1479,6 +1509,10 @@ fn textures_grow_and_shrink_with_what_is_seen() {
     assert_eq!(whole.mips[2..], fresh.mips[..]);
     // The cooker makes the blocks of the small levels, and a larger one is made when it is wanted.
     let plain = near.load().unwrap();
+    for size in [2048, 1024, 512, 1] {
+        let some = near.load_from(size).unwrap();
+        assert_eq!((some.size, &some.mips[..]), (size, &plain.mips[(2048 / size).ilog2() as usize..]));
+    }
     super::blocks::begin(&near, &plain.mips).unwrap();
     let kept = near.file.with_extension(super::key::BC7);
     // A checksum for each of the 12 levels is at the end.
@@ -1494,7 +1528,22 @@ fn textures_grow_and_shrink_with_what_is_seen() {
     assert_eq!(length(), whole.mips[1..].concat().len() as u64);
     assert_eq!(near.finished_blocks(), None, "a game with this file alone would miss the largest level");
     near.load_bc7().unwrap();
-    assert_eq!(near.finished_blocks(), Some(kept));
+    assert_eq!(near.finished_blocks(), Some(kept.clone()));
+
+    // A larger level leaves the small ones in the file as they are, here to be told by those of another picture.
+    let other: Vec<_> = plain.mips.iter().map(|mip| mip.iter().map(|byte| !byte).collect()).collect();
+    super::blocks::begin(&near, &other).unwrap();
+    let small = near.load_bc7_from(512).unwrap();
+    assert!(small.mips != fresh.mips);
+    let larger = near.load_bc7_from(1024).unwrap();
+    assert_eq!((larger.size, &larger.mips[0]), (1024, &whole.mips[1]));
+    assert_eq!(larger.mips[1..], small.mips[..]);
+    // Not when they are damaged. Then all of them are made again.
+    let mut bytes = std::fs::read(&kept).unwrap();
+    let at = larger.mips[0].len();
+    bytes[at] ^= 1;
+    std::fs::write(&kept, bytes).unwrap();
+    assert_eq!(near.load_bc7().unwrap().mips, whole.mips);
 }
 
 /// While an array is copied the card holds it twice, so two large ones never are at the same time.
@@ -1681,6 +1730,9 @@ fn other_cooked_bytes_need_another_builder_version() {
 /// If this fails, something else is read from a model than before, and the caches of all projects still have what was
 /// read then. Figures stood stiff in every game whose cache was older than the bones. Raise `RECORD` in `cache.rs`, then
 /// write the new pair here.
+///
+/// A record names its cooked mesh, and that name has `BUILDER_VERSION` in it. When only that was raised, `RECORD` can stay,
+/// because the names of the records have it too, and nobody finds those from before.
 #[test]
 #[cfg(target_arch = "x86_64")]
 fn another_record_of_a_model_needs_another_number() {
@@ -1716,7 +1768,7 @@ fn another_record_of_a_model_needs_another_number() {
     let records = project.cached("json");
     assert_eq!(records.len(), 1);
     let record = digest(&std::fs::read(&records[0]).unwrap()).to_string();
-    assert_eq!((super::cache::RECORD, &record[..16]), ("record 5", "1d10bb32719f48a7"));
+    assert_eq!((super::cache::RECORD, &record[..16]), ("record 6", "b8e7c05e664b9d6c"));
 }
 
 /// A wall of 20 by 3 m with windows of half a metre, the first of them `up` metres over the middle.

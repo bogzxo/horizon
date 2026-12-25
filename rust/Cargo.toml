@@ -45,6 +45,7 @@ horizon-scene = { path = "crates/horizon-scene" }
 horizon-nature = { path = "crates/horizon-nature" }
 horizon-bridge = { path = "crates/horizon-bridge" }
 horizon-mesh3d = { path = "crates/horizon-mesh3d" }
+horizon-motion = { path = "crates/horizon-motion" }
 horizon-nanite = { path = "crates/horizon-nanite" }
 horizon-render3d = { path = "crates/horizon-render3d" }
 horizon-physics3d = { path = "crates/horizon-physics3d" }
@@ -104,7 +105,7 @@ editor = ["dep:horizon-terminal", "horizon-terminal/hidl", "horizon-ui/terminal-
 effects = ["dep:horizon-tween", "dep:horizon-lighting", "horizon-tilemap?/lighting"]
 gamepad = ["horizon-input/hardware"]
 # The 3D renderer. Off by default in the library until the browser build is known. Hex and the player always have it.
-nanite = ["assets", "gameplay", "dep:horizon-render3d", "dep:horizon-physics3d", "dep:horizon-blockout3d", "dep:intel_tex_2", "dep:fast_image_resize", "dep:base64", "dep:flate2", "dep:twox-hash", "dep:bcdec_rs", "dep:thread-priority"]
+nanite = ["assets", "gameplay", "dep:horizon-render3d", "dep:horizon-physics3d", "dep:horizon-blockout3d", "dep:horizon-motion", "dep:intel_tex_2", "dep:fast_image_resize", "dep:base64", "dep:flate2", "dep:twox-hash", "dep:bcdec_rs", "dep:thread-priority"]
 # Builds the window test of the 3D scene as a program, for macOS.
 window-test = ["nanite"]
 
@@ -114,6 +115,8 @@ base64 = { version = "0.22", optional = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
 serde.workspace = true
 glam.workspace = true
+# The world that scripts ask while they run.
+scoped-tls = "1.0.1"
 bytemuck.workspace = true
 web-time = "1"
 # Paths as people write them, without the `\\?\` of Windows.
@@ -158,6 +161,7 @@ horizon-bridge = { workspace = true, optional = true }
 horizon-render3d = { workspace = true, optional = true }
 horizon-physics3d = { workspace = true, optional = true }
 horizon-blockout3d = { workspace = true, optional = true }
+horizon-motion = { workspace = true, optional = true }
 
 # Loads and makes NativeAOT images of scripts, see src/gameplay/native.rs, and compiles the scripts of a
 # game that is being worked on, while they run. Phones do not allow it.
@@ -191,6 +195,8 @@ fast_image_resize = { version = "6.2", features = ["bytemuck"], optional = true 
 image = { version = "0.25", default-features = false, features = ["png"] }
 # What the program holds in main memory, for the log.
 memory-stats = "1.2"
+# Reads the sheets of cooked textures row by row, which image can't.
+png = "0.18"
 pollster = "1"
 # Works out the poses of many figures at the same time.
 rayon = "1.12"

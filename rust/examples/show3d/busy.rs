@@ -62,6 +62,7 @@ pub fn busy(stage: &mut Stage, show: &Show, light: &Light, options: &Options, wh
 
     let mut frames: Vec<Frame> = vec![];
     let mut passes: Vec<(&'static str, Vec<f32>)> = vec![];
+    let mut counts = vec![];
     let mut stopped = 0;
     for timed in [false, true] {
         for (number, instance) in things.iter().zip(&start) {
@@ -97,6 +98,7 @@ pub fn busy(stage: &mut Stage, show: &Show, light: &Light, options: &Options, wh
                     passes[at].1[step as usize] += ms;
                 }
             } else {
+                counts.push(stage.culled());
                 let drawn = stage.drawn()?;
                 let at = eye(step)?.at;
                 let near = things.iter().filter(|number| place(stage, **number).0.distance(at) < NEAR).count();
@@ -131,10 +133,12 @@ pub fn busy(stage: &mut Stage, show: &Show, light: &Light, options: &Options, wh
 
     let mut lines = String::from("step,ms,shadows_waiting,things_near,pages_missing,overflow");
     passes.iter().for_each(|(name, _)| lines += &format!(",{name}"));
+    counts[0].iter().for_each(|(name, _)| lines += &format!(",{name}"));
     for (step, frame) in frames.iter().enumerate() {
         let Frame { ms, waiting, near, missing, overflow, .. } = frame;
         lines += &format!("\n{step},{ms:.3},{},{near},{missing},{overflow}", u32::from(*waiting));
         passes.iter().for_each(|(_, times)| lines += &format!(",{:.4}", times[step]));
+        counts[step].iter().for_each(|(_, count)| lines += &format!(",{count}"));
     }
     let ending = stage.name.to_lowercase();
     std::fs::write(options.pictures.join(format!("busy_{}_{what}_{ending}.csv", light.name)), lines + "\n")?;
@@ -156,6 +160,13 @@ pub fn busy(stage: &mut Stage, show: &Show, light: &Light, options: &Options, wh
     tell("all passes on the GPU", &(0..frames.len()).map(sum).collect::<Vec<f64>>());
     for (name, times) in &passes {
         tell(name, &times.iter().copied().map(f64::from).collect::<Vec<f64>>());
+    }
+    println!("  Counted by the culling, some frames later than drawn. The middle one, the one that 5 % are above, the most");
+    for number in 0..counts[0].len() {
+        let mut sorted: Vec<u32> = counts.iter().skip(FIRST).map(|counts| counts[number].1).collect();
+        sorted.sort_unstable();
+        let at = |share: usize| sorted.get(sorted.len().saturating_sub(1) * share / 100).copied().unwrap_or(0);
+        println!("count {}: {} {} {}", counts[0][number].0, at(50), at(95), at(100));
     }
     let slowest = (FIRST.min(whole.len() - 1)..whole.len()).max_by(|a, b| whole[*a].total_cmp(&whole[*b])).unwrap_or(0);
     let count = |is: fn(&Frame) -> bool| frames.iter().filter(|frame| is(frame)).count();

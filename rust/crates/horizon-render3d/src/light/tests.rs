@@ -34,6 +34,10 @@ pub struct Stage {
     /// Of the next frame and of the one before it, in NDC.
     pub jitter: [Vec2; 2],
     wind_before: Wind,
+    /// What `trial::shaders` said when the passes were made.
+    trial: u32,
+    /// Of the passes that nobody can make again, see [`Passes::fixed`].
+    fixed: u64,
 }
 
 impl Stage {
@@ -48,6 +52,8 @@ impl Stage {
             frame: 0,
             jitter: [Vec2::ZERO; 2],
             wind_before: Wind::default(),
+            trial: crate::trial::shaders(),
+            fixed: Passes::fixed(),
         }
     }
 
@@ -77,6 +83,16 @@ impl Stage {
         });
     }
 
+    /// Takes in the switches that a test has set since the last frame, as a renderer does. The numbers of some are in the shaders, and
+    /// with those of before a test would compare a way with itself and pass.
+    fn take_switches(&mut self, rig: &Rig) {
+        let now = crate::trial::shaders();
+        if std::mem::replace(&mut self.trial, now) != now {
+            self.passes.renew(&rig.gpu);
+            assert_eq!(self.fixed, Passes::fixed(), "a switch of a pass that is made only once was set after the stage was made");
+        }
+    }
+
     /// Records these steps of a frame, and calls `around` before the first and after each.
     pub fn record(
         &mut self,
@@ -84,6 +100,7 @@ impl Stage {
         steps: &[Step],
         mut around: impl FnMut(usize, &mut wgpu::CommandEncoder),
     ) -> wgpu::CommandEncoder {
+        self.take_switches(rig);
         self.frame += 1;
         let gpu = &rig.gpu;
         self.passes.stream.prepare(gpu, &mut self.scene, &self.world, &self.jobs);
@@ -91,7 +108,7 @@ impl Stage {
         let view = &world.views[0];
         let camera = view.camera.position;
         let near_camera =
-            |l: &GpuLight| GpuLight { position: (Vec3::from(l.position) - camera).into(), ..*l };
+            |l: &GpuLight| GpuLight { position: (Vec3::from(l.position) - camera).into(), color: world.shares.of_lamp(l), ..*l };
         let lights: Vec<_> = world.lights.iter().map(near_camera).collect();
         let inputs = ViewInputs {
             frame: self.frame,
@@ -107,13 +124,14 @@ impl Stage {
         write(&self.scene.instances, bytemuck::cast_slice(&world.instances));
         write(&self.scene.instance_materials, bytemuck::cast_slice(&world.instance_materials));
         write(&self.scene.materials, bytemuck::cast_slice(&world.materials));
-        write(&self.scene.environment, bytemuck::bytes_of(&world.environment));
+        write(&self.scene.environment, bytemuck::bytes_of(&world.shares.on(&world.environment)));
         crate::gi::draw_probes(&mut self.passes, gpu, &mut self.scene, world, self.frame);
         crate::probe::draw_boxes(&mut self.passes, gpu, &mut self.scene, world, self.frame);
         write(&self.scene.lights, bytemuck::cast_slice(&lights));
         let mut uniform = gpu_view(view, &inputs);
         (uniform.wind, uniform.detail[2]) = (world.wind.table(), world.wind.reach());
         (uniform.wind_before, uniform.detail[3]) = (self.wind_before.table(), self.wind_before.reach());
+        uniform.glow[0] = world.shares.glow();
         self.wind_before = world.wind;
         write(&self.targets.uniform, bytemuck::bytes_of(&uniform));
 
@@ -194,9 +212,9 @@ pub struct Shot {
     pub size: [u32; 2],
     pub hdr: Vec<Vec3>,
     pub depth: Vec<f32>,
-    color: Vec<u32>,
+    pub color: Vec<u32>,
     pub normal: Vec<u32>,
-    params: Vec<u32>,
+    pub params: Vec<u32>,
 }
 
 /// IEEE half to single. The images of these tests are finite, or they are wrong.
@@ -1178,7 +1196,7 @@ fn a_tile_leaves_out_lamps_behind_a_wall() {
     });
 }
 
-/// Most of a floor below a roof lies deep in the dark and asks nothing for the sun, and the picture stays the same, pixel by pixel.
+/// A floor below a roof lies deep in the dark and asks nothing for the sun, and the picture stays the same, pixel by pixel.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn a_tile_below_a_roof_asks_nothing_for_the_sun() {
@@ -1190,8 +1208,14 @@ fn a_tile_below_a_roof_asks_nothing_for_the_sun() {
             stage.world.views[0].settings.taa = false;
             let block = stage.cook(&primitives::cuboid(Vec3::ONE));
             let stone = GpuMaterial { base_color: [0.6, 0.6, 0.6, 1.0], roughness: 0.8, ..Default::default() };
-            // The roof ends in front of the camera, so the picture has the edge of its shadow and some sunlight too.
-            for (at, size) in [([0.0, -0.1, 0.0], [30.0, 0.2, 30.0]), ([0.0, 6.0, -3.0], [16.0, 0.3, 12.0]), ([1.0, 0.5, 2.0], [1.0, 1.0, 0.6])] {
+            // The roof ends in front of the camera, so the picture has the edge of its shadow and some sunlight too. The wall 18 m away
+            // has that edge near its top, and its tiles ask another level than their pixels do.
+            for (at, size) in [
+                ([0.0, -0.1, 0.0], [30.0, 0.2, 30.0]),
+                ([0.0, 6.0, -3.0], [16.0, 0.3, 12.0]),
+                ([1.0, 0.5, 2.0], [1.0, 1.0, 0.6]),
+                ([0.0, 3.0, -9.5], [30.0, 6.0, 0.4]),
+            ] {
                 stage.place(block, at.into(), Quat::IDENTITY, size.into(), stone);
             }
             stage.world.environment = GpuEnvironment {
@@ -1208,24 +1232,37 @@ fn a_tile_below_a_roof_asks_nothing_for_the_sun() {
             }
             let picture = stage.shoot(&rig).hdr;
             let reads = stage.light_counts(&rig)[2].mean;
-            // While the sun turns, not all levels are drawn for the same direction.
+            // Straight down, where nothing but the dark floor is seen.
+            stage.world.views[0].camera = looking(Vec3::new(0.0, 2.0, -2.0), Vec3::new(0.0, 0.0, -2.9));
+            for _ in 0..40 {
+                stage.shoot(&rig);
+            }
+            let below = stage.light_counts(&rig)[2].mean;
+            stage.world.views[0].camera = eye;
+            for _ in 0..40 {
+                stage.shoot(&rig);
+            }
+            // While the sun turns, not all levels are drawn for the same direction. Each step is a jump for the fine ones, which are drawn
+            // anew at once, and the coarse ones follow later.
             let turning: Vec<_> = (1..=8)
                 .map(|step| {
                     stage.world.environment.sun_direction = sun_from(65.0 - step as f32 * 0.7, 20.0 + step as f32);
                     stage.shoot(&rig).hdr
                 })
                 .collect();
-            (picture, reads, turning)
+            (picture, [reads, below], turning)
         };
-        let [(usual, reads, turning), (left, fewer, turning_left)] = [0.0, 1.0].map(shoot);
+        let [(usual, [reads, below], turning), (left, [fewer, fewer_below], turning_left)] = [0.0, 1.0].map(shoot);
         crate::trial::set("").unwrap();
         for (step, (a, b)) in turning.iter().zip(&turning_left).enumerate() {
             assert_eq!(others(a, b), 0, "{}: frame {step} of a sun that turns", rig.name);
         }
         let off = others(&usual, &left);
         println!("{}: {off} of {} px are others, {reads} reads for a pixel and then {fewer}", rig.name, usual.len());
+        println!("{}: in the dark {below} reads for a pixel and then {fewer_below}", rig.name);
         assert_eq!(off, 0);
-        assert!(fewer < reads * 0.8);
+        // Much of the first picture is in the sun or turned away from it.
+        assert!(fewer < reads * 0.95 && fewer_below < below * 0.5);
     });
 }
 

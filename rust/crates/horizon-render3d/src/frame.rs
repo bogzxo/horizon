@@ -9,8 +9,8 @@ pub use crate::commands::Commands;
 use crate::inputs::Input;
 use crate::pass::PassDesc;
 use crate::resources::{Gpu, SceneResources, ViewResources};
-use crate::{HardwareRaster, RenderWorld3D, Settings3D, SoftwareRaster, View3D};
-use crate::{cull, debug, fog, gi, glass, grass, light, material, particles, post, probe, raster, shadow, sky, stream, water};
+use crate::{HardwareRaster, LightShares, RenderWorld3D, Settings3D, SoftwareRaster, View3D};
+use crate::{cull, debug, fog, gi, glass, grass, light, material, particles, post, probe, raster, shadow, sky, stream, tracks, water};
 
 /// The two occlusion passes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -35,6 +35,8 @@ pub enum ArgsStep {
 pub enum Step {
     /// Pages that arrived, before anything reads them.
     StreamUpload,
+    /// Presses into the grass and the snow, before anything reads it. Only in the first view.
+    Tracks,
     /// Clears the counters and copies the argument templates.
     ResetArguments,
     InstanceCull(Occlusion),
@@ -82,6 +84,7 @@ use Step::*;
 /// Everything a view records, in order.
 pub const FRAME: &[Step] = &[
     StreamUpload,
+    Tracks,
     ResetArguments,
     InstanceCull(First),
     NodeCull(First),
@@ -130,6 +133,7 @@ impl Step {
     pub fn name(self) -> &'static str {
         match self {
             StreamUpload => "stream upload",
+            Tracks => "tracks",
             ResetArguments => "reset arguments",
             InstanceCull(First) => "instance cull 1",
             InstanceCull(Second) => "instance cull 2",
@@ -196,7 +200,15 @@ pub struct FrameContext<'a> {
 
 impl FrameContext<'_> {
     pub fn environment(&self) -> &GpuEnvironment {
-        &self.world.environment
+        self.targets.environment.as_ref().unwrap_or(&self.world.environment)
+    }
+    /// How much of its light the world gives now. The faces of the light probes are lit with all of it.
+    pub fn shares(&self) -> &LightShares {
+        if self.targets.environment.is_some() { &LightShares::ALL } else { &self.world.shares }
+    }
+    /// The surroundings as the shaders see them, with the light that is left of them.
+    pub fn seen_environment(&self) -> GpuEnvironment {
+        self.shares().on(self.environment())
     }
 
     /// Ends a piece of the step that is being recorded, which began where the last one ended. `name` begins with that of the step
@@ -241,6 +253,7 @@ pub struct Passes {
     pub water: Box<water::Lakes>,
     pub glass: glass::Glass,
     pub grass: grass::Grass,
+    pub tracks: Box<tracks::Tracks>,
     pub particles: particles::Particles,
     pub debug: debug::Debug,
     /// Of the shaders of [`RENEWED`], for `renew`.
@@ -272,6 +285,7 @@ impl Passes {
             water: Box::new(water::Lakes::new(gpu)),
             glass: glass::Glass::new(gpu),
             grass: grass::Grass::new(gpu),
+            tracks: Default::default(),
             particles: particles::Particles::new(gpu),
             debug: debug::Debug::new(gpu),
             prints: RENEWED.map(crate::trial::print),
@@ -301,9 +315,7 @@ impl Passes {
             join(|| raster.hardware.make(gpu, choice.hardware), || raster.software.make(gpu, choice.software));
             raster.merge.make(gpu, choice.software);
             // Light probes and reflection probes draw with pipelines of their own, already in the first frame.
-            if captures {
-                raster.hardware.make_captures(gpu);
-            }
+            raster.hardware.make_captures(gpu, captures);
         };
         let two = || join(|| self.light.make(gpu, world, all), || self.debug.make(gpu));
         let three = || join(|| self.shadow.make(gpu, scene, view.settings.shadow_pool), || self.gi.make(gpu, world, all));
@@ -311,12 +323,8 @@ impl Passes {
         let clear = || join(|| glass.make(gpu, world, all), || water.make(gpu, world, all));
         let four = || join(clear, || self.probe.make(gpu, world, view, all));
         let five = || join(|| self.fog.make(gpu, &sampler, world, all), || self.grass.make(gpu, world, all));
-        let six = || self.particles.make(gpu, &sampler, world, all);
-        let seven = || {
-            if captures {
-                cull.make_captures(gpu);
-            }
-        };
+        let six = || join(|| self.particles.make(gpu, &sampler, world, all), || self.tracks.make(gpu, world, all));
+        let seven = || cull.make_captures(gpu, captures);
         join(one, || join(two, || join(three, || join(four, || join(five, || join(six, seven))))));
     }
 
@@ -348,6 +356,16 @@ impl Passes {
         }
     }
 
+    /// Changes with the shaders of the passes that [`renew`](Self::renew) doesn't know.
+    #[cfg(test)]
+    pub fn fixed() -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let known = |pass: &crate::pass::PassDesc| RENEWED.iter().copied().flatten().any(|other| (other.entry, other.shader) == (pass.entry, pass.shader));
+        let mut print = DefaultHasher::new();
+        pass_table().iter().filter(|pass| !known(pass)).for_each(|pass| pass.source().hash(&mut print));
+        print.finish()
+    }
+
     /// Whether a part of the picture is missing because its pipelines are still being made.
     pub fn is_making(&self) -> bool {
         self.light.is_making()
@@ -356,7 +374,17 @@ impl Passes {
             || self.probe.is_making()
             || self.fog.is_making()
             || self.grass.is_making()
+            || self.tracks.is_making()
             || self.particles.is_making()
+            || self.gi.is_making()
+            || self.cull.is_making()
+            || self.raster.hardware.is_making()
+    }
+
+    /// Whether the faces of a cube can be drawn. If not, what they need is made beside the picture.
+    pub fn draws_faces(&mut self, gpu: &Gpu) -> bool {
+        // Both begin to be made in the same frame.
+        [self.raster.hardware.draws_faces(gpu), self.cull.draws_faces(gpu)] == [true; 2]
     }
 
     /// One step. Tests can record any part of the frame with it.
@@ -364,6 +392,7 @@ impl Passes {
         let _slow = SlowRender::scope(step.name(), "record");
         match step {
             StreamUpload => self.stream.upload(ctx),
+            Tracks => self.tracks.record(ctx),
             ResetArguments => self.cull.reset(ctx),
             InstanceCull(pass) => self.cull.instances(ctx, pass),
             NodeCull(pass) => self.cull.nodes(ctx, pass),
@@ -440,6 +469,7 @@ pub fn record(
         if named {
             ctx.encoder.pop_debug_group();
         }
+        ctx.encoder.cut();
     }
 }
 
@@ -463,6 +493,7 @@ pub fn pass_table() -> Vec<&'static PassDesc> {
         water::PASSES,
         glass::PASSES,
         grass::PASSES,
+        tracks::PASSES,
         particles::PASSES,
         debug::PASSES,
         stream::PASSES,
@@ -500,6 +531,8 @@ mod tests {
             [MakeArgs(SecondNodes), ClusterCull(Second), MakeArgs(SecondClusters), HardwareRaster(Second), Hzb(Second)],
             [Hzb(Second), ShadowPages, LightMasks, Classify, Shade],
             [Shade, Motion, Grass, Gtao, Gi],
+            // Whatever keeps a print reads this frame's.
+            [StreamUpload, Tracks, Classify, Shade, Grass],
             [Grass, Gtao, Gi, Reflections, Lighting],
             [Fog, Water, Glass, Particles, Taa],
             [Gi, Lighting, Sky, Fog, Water],

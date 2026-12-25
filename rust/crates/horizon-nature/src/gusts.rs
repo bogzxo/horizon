@@ -40,7 +40,7 @@ pub struct Wind {
     pub time: f64,
     /// How far each field of the gusts is from where this wind alone would have brought it, in cells along x and z. A wind
     /// that has always been the same has none of it, see [`Wind::after`].
-    pub carried: [[f64; 2]; FIELDS.len()],
+    pub carried: [[f64; 2]; GUST_FIELDS.len()],
 }
 
 impl Default for Wind {
@@ -62,7 +62,8 @@ const LAYERS: [Layer; 3] = [
 ];
 /// Every field of the gusts: its layer, a number that its chances come from, and how fast time goes in it. The first three say
 /// how strong they are. The last two turn them aside, over long stretches of land and more slowly.
-const FIELDS: [(usize, u64, f64); 5] = [(0, 0, 1.0), (1, 1, 1.0), (2, 2, 1.0), (0, 8, 0.6), (1, 9, 0.6)];
+// Not `FIELDS`, because `Deserialize` makes a list of that name for `Wind`, and its length would be taken there.
+const GUST_FIELDS: [(usize, u64, f64); 5] = [(0, 0, 1.0), (1, 1, 1.0), (2, 2, 1.0), (0, 8, 0.6), (1, 9, 0.6)];
 /// Seconds in which a wind that turns or gets stronger has come most of the way.
 const TURNS: f64 = 0.4;
 /// How much of each layer grass and bushes feel, and then large plants.
@@ -140,7 +141,7 @@ impl Wind {
 
     /// How far it has brought a field until `time`, in cells along x and z.
     fn gone(&self, field: usize, time: f64) -> [f64; 2] {
-        let (layer, seed, pace) = FIELDS[field];
+        let (layer, seed, pace) = GUST_FIELDS[field];
         // A breeze walks and a storm runs.
         let speed = (2.4 + 7.2 * f64::from(self.strength())) * f64::from(grain()) / 64.0;
         // It hurries and dawdles, but never goes back.
@@ -171,7 +172,7 @@ impl Wind {
     pub fn gusts(&self) -> Gusts {
         let field = |at: usize| {
             let (own, carried) = (self.gone(at, self.time), self.carried[at]);
-            let (layer, seed, pace) = FIELDS[at];
+            let (layer, seed, pace) = GUST_FIELDS[at];
             Field::new(&LAYERS[layer], seed, self.time * pace, [own[0] + carried[0], own[1] + carried[1]])
         };
         let gusty = if self.gusts.is_finite() { f64::from(self.gusts.clamp(0.0, 1.0)) } else { 1.0 };
@@ -194,7 +195,7 @@ pub struct Gusts {
     speed: Vec3,
     /// Radians by which they turn aside at most.
     most: f64,
-    fields: [Field; FIELDS.len()],
+    fields: [Field; GUST_FIELDS.len()],
 }
 
 impl Gusts {

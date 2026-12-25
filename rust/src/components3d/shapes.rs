@@ -120,6 +120,7 @@ pub(crate) fn shape_of_mesh(mesh: &CollisionMesh) -> (ShapeKey, SharedData) {
 
 /// [`provide_collision`] with what [`shape_of_mesh`] has made of `mesh`.
 pub(crate) fn provide_shape(world: &mut World, asset: &AssetPath, mesh: &CollisionMesh, key: ShapeKey, shape: SharedData) {
+    world.note_given();
     let physics = world.resources.get_or_default::<Physics3D>();
     physics.prepare_with(update, super::made_of);
     physics.shapes_mut().insert_shared(key, shape);

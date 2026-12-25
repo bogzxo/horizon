@@ -8,8 +8,9 @@ use horizon_core::Color;
 use horizon_scene::{Component, Context, EntityId, World};
 use serde::{Deserialize, Serialize};
 
+use crate::river::River;
 use crate::waves::{Shape, Swell, WaveTable};
-use crate::{Happenings, WeatherNow, turns};
+use crate::{Happenings, River3D, WeatherNow, turns};
 
 /// Still water with waves of the wind. The entity stands in the middle of the surface, which is level however it leans.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -48,12 +49,21 @@ impl Default for Water3D {
     }
 }
 
+/// The entities whose water had its turn in this tick, so that nobody has to look for them in the whole world.
+#[derive(Default)]
+struct Asked(Vec<EntityId>);
+
+/// In the tick of whoever has water.
+pub(crate) fn ask(ctx: &mut Context<'_>) {
+    ctx.resources.get_or_default::<Asked>().0.push(ctx.entity);
+    ctx.commands.every_fixed::<Waters>(turns::WATERS, Waters::tick);
+    // Rings and spray are made of what the others tell.
+    Happenings::listen(ctx);
+}
+
 impl Component for Water3D {
     fn fixed_update(&mut self, ctx: &mut Context<'_>, _: f32) {
-        ctx.commands.every_fixed::<Waters>(turns::WATERS, Waters::tick);
-        // Rings and spray are made of what the others tell.
-        Happenings::listen(ctx);
-        ctx.rest();
+        ask(ctx);
     }
     fn stays_as_it_is(&self) -> bool {
         true
@@ -63,9 +73,9 @@ impl Component for Water3D {
 /// One water of the world.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Basin {
-    /// Who has the [`Water3D`].
+    /// Who has the [`Water3D`] or the [`River3D`].
     pub entity: EntityId,
-    /// The middle of the surface at rest.
+    /// The middle of the surface at rest. A river has the box around it here, with its highest place on top.
     pub middle: Vec3,
     /// Where its x axis points to, along x and z of the world. 1 long.
     pub along: Vec2,
@@ -73,6 +83,7 @@ pub struct Basin {
     pub size: Vec3,
     pub shape: WaterShape3D,
     waves: Option<Shape>,
+    pub river: Option<River>,
 }
 
 impl Basin {
@@ -85,10 +96,17 @@ impl Basin {
         }
         let along = Vec2::new(axes.x_axis.x, axes.x_axis.z).try_normalize().unwrap_or(Vec2::X);
         let waves = Shape::new(size.x.max(size.z), water.waves, along);
-        Some(Self { entity, middle, along, size, shape: water.shape, waves })
+        Some(Self { entity, middle, along, size, shape: water.shape, waves, river: None })
     }
 
-    /// Height of the ground of it in the world.
+    fn of_river(entity: EntityId, river: River) -> Self {
+        let (low, high) = river.around();
+        let size = (high - low).with_y(high.y - low.y + river.depth);
+        let middle = low.midpoint(high).with_y(high.y);
+        Self { entity, middle, along: Vec2::X, size, shape: WaterShape3D::Box, waves: None, river: Some(river) }
+    }
+
+    /// Height of its ground in the world, of the lowest one of a river.
     pub fn bottom(&self) -> f32 {
         self.middle.y - self.size.y
     }
@@ -106,18 +124,30 @@ impl Basin {
 
     /// Whether the place is over or under its surface.
     pub fn holds(&self, place: Vec3) -> bool {
+        if let Some(river) = &self.river {
+            return river.course.at(place).is_some();
+        }
         let part = self.own(place) * 2.0 / Vec2::new(self.size.x, self.size.z);
         match self.shape {
             WaterShape3D::Box => part.abs().max_element() <= 1.0,
             WaterShape3D::Disc => part.length_squared() <= 1.0,
         }
     }
+
+    /// The height in the world of its surface over or under a place, without waves. `None` beside it, and below its ground.
+    pub fn over(&self, place: Vec3) -> Option<f32> {
+        let Some(river) = &self.river else {
+            return (self.holds(place) && place.y >= self.bottom()).then_some(self.middle.y);
+        };
+        let spot = river.course.at(place)?;
+        (place.y >= spot.level - river.depth).then(|| river.flows(&spot).0)
+    }
 }
 
 /// What the water is like at a place in it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct WaterAt {
-    /// Who has the [`Water3D`].
+    /// Who has the [`Water3D`] or the [`River3D`].
     pub entity: EntityId,
     /// Metres from the place up to the surface.
     pub depth: f32,
@@ -161,6 +191,8 @@ struct Moving {
 
 #[derive(Clone, Debug)]
 struct Made {
+    /// The wind that these waves are of.
+    wind: Vec2,
     swell: Arc<Swell>,
     table: Option<Arc<WaveTable>>,
 }
@@ -177,7 +209,17 @@ pub struct Waters {
 impl Waters {
     /// One step on, in the turn of the waters.
     pub fn tick(world: &mut World, dt: f32) {
-        let basins = find(world);
+        let mut asked = world.resources.get_mut::<Asked>().map(|asked| std::mem::take(&mut asked.0)).unwrap_or_default();
+        // An entity may have two, and the order must not depend on who had its turn first.
+        asked.sort_unstable();
+        asked.dedup();
+        let weather = world.resources.get::<WeatherNow>();
+        let before = world.resources.get::<Self>().map_or(&[][..], Self::basins);
+        let basins = find(world, &asked, weather, before);
+        asked.clear();
+        if let Some(own) = world.resources.get_mut::<Asked>() {
+            own.0 = asked;
+        }
         if basins.is_empty() {
             world.resources.remove::<Self>();
             return;
@@ -201,11 +243,12 @@ impl Waters {
         }
     }
 
-    /// As they are after this weather has been there for long. An editor shows them, where the world has no ticks.
-    pub fn settle(&mut self, world: &World, weather: Option<&WeatherNow>) {
+    /// As the waters `of` these entities are after this weather has been there for long. An editor shows them, where the world has
+    /// no ticks.
+    pub fn settle(&mut self, world: &World, of: &[EntityId], weather: Option<&WeatherNow>) {
         let wind = air(weather);
         let seconds = weather.map_or(0.0, |weather| weather.outside().seconds);
-        let (seas, basins) = ([Sea { seconds, wind, gone: wind.as_dvec2() * seconds }; 2], find(world));
+        let (seas, basins) = ([Sea { seconds, wind, gone: wind.as_dvec2() * seconds }; 2], find(world, of, weather, &self.basins));
         if seas != self.seas || basins != self.basins {
             self.seas = seas;
             self.set(basins);
@@ -227,7 +270,9 @@ impl Waters {
 
     /// Whether anything of their surfaces goes on.
     pub fn move_on(&self) -> bool {
-        !self.basins.is_empty() && self.seas.iter().any(|sea| sea.wind != Vec2::ZERO)
+        let flows = |basin: &Basin| basin.river.as_ref().is_some_and(River::moves);
+        let blows = self.seas.iter().any(|sea| sea.wind != Vec2::ZERO);
+        self.basins.iter().any(|basin| flows(basin) || blows && basin.river.is_none())
     }
 
     pub fn basins(&self) -> &[Basin] {
@@ -244,24 +289,28 @@ impl Waters {
     fn make(&self, moving: &Moving) -> Made {
         let [before, now] = &self.seas;
         let last = moving.last.as_ref();
+        let wind = now.wind;
         // As long as the wind is the same, so are the waves that it makes.
-        let known = last.filter(|_| before.wind == now.wind).map(|last| last.swell.clone());
-        let swell = known.unwrap_or_else(|| Arc::new(moving.shape.swell(now.wind)));
+        let known = last.filter(|last| last.wind == wind).map(|last| last.swell.clone());
+        let swell = known.unwrap_or_else(|| Arc::new(moving.shape.swell(wind)));
+        // Without ticks, or in one of no time, there is only this moment, and what was made last may be of any other.
+        let is_one = before == now;
         let was_calm = match last {
-            Some(last) => last.table.is_none(),
+            _ if is_one => swell.is_calm(),
+            Some(last) => last.swell.is_calm(),
             None => moving.shape.swell(before.wind).is_calm(),
         };
         if was_calm && swell.is_calm() {
-            return Made { swell, table: None };
+            return Made { wind, swell, table: None };
         }
         let points = swell.points(now.seconds);
         let earlier = match last.and_then(|last| last.table.as_ref()) {
+            _ if is_one => points.clone(),
             Some(table) => table.now.clone(),
-            None if before == now => points.clone(),
             None => moving.shape.swell(before.wind).points(before.seconds),
         };
         let table = Some(Arc::new(swell.table(earlier, points)));
-        Made { swell, table }
+        Made { wind, swell, table }
     }
 
     /// How far the wind has gone since the beginning in a frame that lies this far from the last tick to this one.
@@ -271,14 +320,13 @@ impl Waters {
 
     /// The height in the world of the surface of this water over or under a place, waves included.
     pub fn height(&self, basin: &Basin, place: Vec3) -> f32 {
-        let own = basin.own(place);
-        basin.middle.y + self.table(basin).map_or(0.0, |table| table.in_tick(own).0)
+        self.stream(basin, place).0
     }
 
     /// The water that a place lies in or over, the highest where there are several.
     fn over(&self, place: Vec3) -> Option<&Basin> {
-        let there = self.basins.iter().filter(|basin| basin.holds(place) && place.y >= basin.bottom());
-        there.max_by(|a, b| a.middle.y.total_cmp(&b.middle.y))
+        let there = self.basins.iter().filter_map(|basin| Some((basin.over(place)?, basin)));
+        there.max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, basin)| basin)
     }
 
     /// The height in the world of the surface over or under a place, waves included. `None` where there is no water.
@@ -296,8 +344,11 @@ impl Waters {
     }
 
     /// The height in the world of the surface of this water over or under a place, and the metres a second in which the water
-    /// moves there. Above the surface it is what moves right below.
+    /// moves there. Above the surface it is what moves right below. Beside a river nothing moves.
     pub fn stream(&self, basin: &Basin, place: Vec3) -> (f32, Vec3) {
+        if let Some(river) = &basin.river {
+            return river.course.at(place).map_or((basin.middle.y, Vec3::ZERO), |spot| river.flows(&spot));
+        }
         let Some(table) = self.table(basin) else { return (basin.middle.y, Vec3::ZERO) };
         let (height, moved) = table.in_tick(basin.own(place));
         let height = basin.middle.y + height;
@@ -316,13 +367,24 @@ fn air(weather: Option<&WeatherNow>) -> Vec2 {
     Vec2::new(speed.x, speed.z)
 }
 
-fn find(world: &World) -> Vec<Basin> {
-    let on = world.query::<Water3D>().filter(|(id, _)| world.hierarchy_enabled(*id));
-    on.filter_map(|(id, _)| {
+/// The waters of these entities, the lakes first. `before` are those there were until now.
+fn find(world: &World, among: &[EntityId], weather: Option<&WeatherNow>, before: &[Basin]) -> Vec<Basin> {
+    let on = || among.iter().copied().filter(|id| world.hierarchy_enabled(*id));
+    let lakes = on().filter_map(|id| {
         let water = world.entity(id)?.enabled_components::<Water3D>().next()?;
         Basin::of(id, water, world.world_matrix(id)?)
-    })
-    .collect()
+    });
+    let mut basins: Vec<Basin> = lakes.collect();
+    let (lakes, rained) = (basins.len(), weather.map_or(0.0, WeatherNow::rained));
+    let rivers = on().filter_map(|id| {
+        let water = world.entity(id)?.enabled_components::<River3D>().next()?;
+        let mut river = River::new(water, world.world_matrix(id)?, rained, before.iter().filter_map(|basin| basin.river.as_ref()))?;
+        river.meet(|place| basins[..lakes].iter().find(|lake| lake.holds(place)).map(|lake| lake.middle.y));
+        Some(Basin::of_river(id, river))
+    });
+    let rivers: Vec<Basin> = rivers.collect();
+    basins.extend(rivers);
+    basins
 }
 
 #[cfg(test)]
@@ -388,10 +450,11 @@ mod tests {
     #[test]
     fn the_same_moment_has_the_same_table() {
         let world = lake(Water3D::default(), Vec3::ZERO, 0.6);
+        let of = [world.find("Lake").unwrap()];
         let sky = Weather { wind: 0.6, ..Default::default() };
         let mut waters = Waters::default();
         let mut look = |weather: Option<&Weather>, seconds: f64| {
-            waters.settle(&world, weather.map(|weather| WeatherNow::settled(weather, seconds)).as_ref());
+            waters.settle(&world, &of, weather.map(|weather| WeatherNow::settled(weather, seconds)).as_ref());
             (waters.table(&waters.basins()[0]).map(|table| table.version), waters.move_on())
         };
         let first = look(Some(&sky), 3.0);
@@ -399,6 +462,42 @@ mod tests {
         assert_eq!(look(Some(&sky), 3.0), first);
         assert_ne!(look(Some(&sky), 3.1).0, first.0);
         assert_eq!(look(None, 3.1), (None, false), "it lies still without weather");
+    }
+
+    /// Whoever builds a scene has the lake first and turns the wind up then.
+    #[test]
+    fn without_ticks_the_waves_are_those_of_the_wind_that_is_set() {
+        let world = lake(Water3D::default(), Vec3::ZERO, 0.0);
+        let of = [world.find("Lake").unwrap()];
+        let mut waters = Waters::default();
+        let mut highest = |wind: f32| {
+            let weather = Weather { wind, ..Default::default() };
+            waters.settle(&world, &of, Some(&WeatherNow::settled(&weather, 3.0)));
+            waters.table(&waters.basins()[0]).map(|table| {
+                assert_eq!(table.before, table.now, "nothing passes between two ticks");
+                table.highest
+            })
+        };
+        let first = [0.0, 0.3, 0.9, 0.3, 0.0].map(&mut highest);
+        assert!(first[0].is_none() && first[4].is_none());
+        assert!(first[1] > Some(0.0) && first[2] > first[1] && first[3] == first[1], "{first:?}");
+    }
+
+    #[test]
+    fn a_lake_rests_again_once_the_wind_is_gone() {
+        let mut world = lake(Water3D::default(), Vec3::ZERO, 0.6);
+        let mut tables = vec![];
+        for tick in 0..480 {
+            if tick == 4 {
+                change(&mut world, &Change { wind: Some(0.0), ..Default::default() }, 0.0).unwrap();
+            }
+            world.fixed_update(0.25);
+            let waters = waters(&world);
+            tables.push(waters.table(&waters.basins()[0]).is_some());
+        }
+        assert!(tables[..20].iter().all(|there| *there), "waves don't stop at once");
+        let end = tables.iter().rposition(|there| *there).unwrap();
+        assert!(end + 1 < tables.len() && tables[..=end].iter().all(|there| *there), "it rests once and for all");
     }
 
     /// The wind can do what it likes, no point of the surface goes faster than waves do.

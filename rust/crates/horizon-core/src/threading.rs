@@ -1857,10 +1857,11 @@ impl WorkScheduler {
         })
     }
 
-    /// Every thread that begins from now on calls this first, for example to change its priority.
+    /// Every thread that begins from now on calls this first, for example to change its priority. The first who says it
+    /// is the one who counts.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn set_thread_start(&self, start: fn()) {
-        *locked(&self.thread_start) = Some(start);
+        locked(&self.thread_start).get_or_insert(start);
     }
 
     /// For work of this scheduler that has to wait for other work of it: does the waiting while something else runs in its

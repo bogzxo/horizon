@@ -46,7 +46,7 @@ const SAMPLES: [&str; 2] = ["rad_horizon_racer", "solstice_dungeon"];
 /// What runs the scripts.
 #[derive(Clone, Copy, PartialEq)]
 enum Arm {
-    /// The sources, compiled at boot in the Dev profile. What `--no-aot` does.
+    /// The sources, compiled at boot in the Dev profile. What a game without an image does.
     Vm,
     /// The program of the image with its machine code taken out: what the Release bytecode is
     /// worth without it.
@@ -262,7 +262,7 @@ fn write_control(root: &Path) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     };
-    file("project.hor", "project {\n    name: \"Control\",\n    entry_scene: \"scenes/Main.scene.hor\",\n}\n");
+    file("project.hor", "project {\n    name: \"Control\",\n    namespace: Control,\n    version: 0.1.0,\n    typing: loose,\n    entry_scene: \"scenes/Main.scene.hor\",\n}\n");
     file("scenes/Main.scene.hor", "scene 2d\nentity Mixer {\n  Mixer mixer {},\n}\n");
     file(
         "scripts/Mixer.hor",

@@ -14,7 +14,7 @@ use std::{
 };
 
 use horizon::{
-    assets2d::{Assets2D, SceneAssets},
+    assets2d::{Assets2D, SceneAssets, SceneSpec},
     content::{ContentStore, DiskSource},
     gameplay::{
         DirFiles, GameplayHost, META, Pack, ProjectFiles, ScriptProject, ScriptSource, ScriptTier,
@@ -824,6 +824,54 @@ fn boot_pack(path: &Path, native: bool) -> (GameplayHost, World) {
     (host, world)
 }
 
+/// Without a history a script's mistake still says its file, its line and what went wrong. Only a debugger may have no
+/// variables to show then.
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_mistake_says_where_it_is_without_a_history() {
+    let text = "behaviour Probe {
+    var tick: int = 0;
+    var seen: list<int> = [];
+    on fixed_tick(dt) {
+        this.tick += 1;
+        this.seen.push(share(this.tick));
+    }
+}
+
+func share(tick: int): int {
+    var sum = 0;
+    for i in 0..300 { sum += i / (90 - tick); }
+    return sum;
+}
+";
+    let sources = [ScriptSource::new("scripts/Probe.hor", text)];
+    let image = build_native_image(&sources).unwrap().image;
+    let plain = || GameplayHost::new(sources.to_vec(), None, Vec::new()).unwrap();
+    let hosts = [
+        ("interpreted", {
+            let mut host = plain();
+            host.vm_mut().remove_native();
+            host
+        }),
+        ("compiled", {
+            let mut host = plain();
+            assert!(host.vm_mut().await_native(std::time::Duration::from_secs(60)));
+            host
+        }),
+        ("built", GameplayHost::with_native_image(sources.to_vec(), None, Vec::new(), &image).unwrap()),
+    ];
+    for (name, mut host) in hosts {
+        let mut world = World::new();
+        let report = SceneSpec::parse("scene 2d\nentity Probe { Probe probe {} }\n").unwrap().apply(&mut world, host.registry());
+        assert!(report.is_clean(), "{report:?}");
+        world.initialize_all();
+        let fault = (0..100).find_map(|_| host.step(&mut world, DT, &TickInput::default()).err()).expect("it divides by nothing");
+        assert_eq!((fault.tick, fault.path.as_str(), fault.line), (90, "scripts/Probe.hor", 12), "{name}: {fault}");
+        assert!(fault.message.contains("zero"), "{name}: {fault}");
+        assert_eq!(host.time_travel_status().range, None);
+    }
+}
+
 /// Fails with what is around the first byte that differs.
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 fn assert_same_state(tick: u32, native: &[u8], vm: &[u8]) {
@@ -906,11 +954,9 @@ fn the_player_runs_the_native_image_of_a_pack_unless_told_not_to() {
     };
     let (tier, native) = play(&pack, &[]);
     assert!(tier.starts_with("scripts: NativeAOT image"), "{tier}");
-    for flag in ["--vm", "--no-aot"] {
-        let (tier, vm) = play(&pack, &[flag]);
-        assert_eq!(tier, "scripts: bytecode VM");
-        assert_eq!(vm, native);
-    }
+    let (tier, vm) = play(&pack, &["--code", "interpreted"]);
+    assert_eq!(tier, "scripts: bytecode VM");
+    assert_eq!(vm, native);
     assert_eq!(play(&plain, &[]).0, "scripts: bytecode VM");
     // Machine code gives the same state again after a rewind.
     let (tier, replayed) = play(&pack, &["--verify-replay", "20"]);
@@ -1256,6 +1302,34 @@ behaviour Mover for prefabs.Unit {
     assert!((t.position.y - 42.0).abs() < 0.05, "pos={:?}", t.position);
     assert_eq!(t.scale, glam::Vec2::new(2.5, 1.5));
     assert_eq!(t.rotation, 15.0);
+}
+
+/// `me.at` and `me.pose.at` are one place.
+#[test]
+fn one_axis_set_beside_the_pose_and_one_in_it_both_count() {
+    let script = ScriptSource::new(
+        "scripts/Mover.hor",
+        r#"
+behaviour Mover for prefabs.Unit {
+    on fixed_tick(dt) {
+        me.at.x += 1;
+        me.pose.at.y = 42;
+        me.scale.y = 3;
+        me.pose.scale.x = 2;
+    }
+}
+"#,
+    );
+    let mut host = GameplayHost::new(vec![script], None, Vec::new()).unwrap();
+    let mut world = World::new();
+    let id = world.spawn("Unit");
+    world.add(id, horizon::gameplay::ScriptBinding::new("Mover", Vec::new())).unwrap();
+    world.initialize_all();
+    for _ in 0..10 {
+        host.step(&mut world, DT, &TickInput::default()).unwrap();
+    }
+    let t = world.transform(id).unwrap();
+    assert_eq!((t.position, t.scale), (glam::Vec2::new(10.0, 42.0), glam::Vec2::new(2.0, 3.0)));
 }
 
 /// The most usual line of a game script. The rest of the place stays, and the entity moves.

@@ -47,6 +47,8 @@ pub use horizon_audio as audio;
 pub use horizon_bridge as bridge;
 #[cfg(feature = "nanite")]
 pub use horizon_blockout3d as blockout3d;
+#[cfg(feature = "nanite")]
+pub use horizon_motion as motion;
 pub use horizon_camera as camera;
 #[cfg(feature = "assets")]
 pub use horizon_content as content;
@@ -116,6 +118,8 @@ pub mod secondary;
 pub mod sound;
 #[cfg(feature = "nanite")]
 pub mod sound3d;
+#[cfg(all(feature = "nanite", feature = "audio"))]
+mod weather_sound;
 pub use capture::{Capture, CaptureError, CaptureOptions, ShotPlan};
 pub use engine::*;
 #[cfg(not(target_arch = "wasm32"))]

@@ -12,7 +12,7 @@ use crate::components3d::AudioSource3D;
 use crate::scene::EntityId;
 
 #[cfg(feature = "audio")]
-pub(crate) use play::Sounds3D;
+pub(crate) use play::{Sounds3D, Walls, sunk};
 
 /// What should start or stop, for the engine to carry out with the next frame. Among the resources of a
 /// [`World`](crate::scene::World).
@@ -83,6 +83,7 @@ mod play {
     use crate::assets3d::AssetPath;
     use crate::components3d::{AudioBus3D, AudioRolloff3D, AudioSource3D};
     use crate::content::ContentStore;
+    use crate::nature::Waters;
     use crate::physics3d::{BodyKind3D, CharacterBody3D, Filter, Physics3D, RigidBody3D};
     use crate::render3d::PageJobs;
     use crate::render3d::trial::{SOUND_ROOMS, SOUND_WALLS};
@@ -116,8 +117,18 @@ mod play {
     /// Seconds over which a listener comes into another room.
     const ENTER: f32 = 0.4;
 
+    /// Metres below the surface at which somebody is wholly under water.
+    const SUNK: f32 = 0.1;
+    /// The part of its volume that the surface takes from a sound on the other side of it.
+    const TURNED_BACK: f32 = 0.7;
+
+    /// How far a place is under water, from 0 to 1.
+    pub(crate) fn sunk(waters: Option<&Waters>, place: Vec3) -> f32 {
+        waters.and_then(|waters| waters.at(place)).map_or(0.0, |water| (water.depth / SUNK).min(1.0))
+    }
+
     /// What stands still and is no part of whoever listens.
-    struct Walls<'a> {
+    pub(crate) struct Walls<'a> {
         world: &'a World,
         physics: &'a Physics3D,
         listener: Option<EntityId>,
@@ -125,7 +136,7 @@ mod play {
 
     impl<'a> Walls<'a> {
         /// `None` without physics, as in an editor.
-        fn new(world: &'a World, ears: EntityId) -> Option<Self> {
+        pub fn new(world: &'a World, ears: EntityId) -> Option<Self> {
             let physics = world.resources.get::<Physics3D>()?;
             let up = std::iter::successors(Some(ears), |id| world.parent_of(*id).flatten());
             let is_body = |id: &EntityId| world.get::<CharacterBody3D>(*id).is_some() || world.get::<RigidBody3D>(*id).is_some();
@@ -134,8 +145,13 @@ mod play {
             Some(Self { world, physics, listener })
         }
 
+        /// The body of whoever listens.
+        pub fn listener(&self) -> Option<EntityId> {
+            self.listener
+        }
+
         /// Metres to the first wall, and the way it faces.
-        fn first(&self, from: Vec3, direction: Vec3, distance: f32) -> Option<(f32, Vec3)> {
+        pub fn first(&self, from: Vec3, direction: Vec3, distance: f32) -> Option<(f32, Vec3)> {
             let filter = Filter { exclude: self.listener, ..Default::default() };
             let hit = self.physics.raycast(from, direction, distance, filter)?;
             // A crate that rolls by or somebody who walks past would make a sound flutter.
@@ -333,7 +349,10 @@ mod play {
     /// What all sounds of a frame have in common.
     struct Hearing<'a> {
         walls: Option<Walls<'a>>,
+        waters: Option<&'a Waters>,
         ears: Affine3,
+        /// How far they are under water.
+        sunk: f32,
         /// How loud the room sends a sound back.
         closed: f32,
         mixer: &'a AudioMixer,
@@ -343,7 +362,7 @@ mod play {
     impl Source {
         /// Starts it if it is time, and tells the mixer how it is heard now.
         fn hear(&mut self, from: &AudioSource3D, place: &Affine3, hearing: &Hearing) {
-            let &Hearing { ref walls, ref ears, closed, mixer, now } = hearing;
+            let &Hearing { ref walls, waters, ref ears, sunk: under, closed, mixer, now } = hearing;
             let (mut volume, side) = heard(from, place, ears);
             let mut space = VoiceSpace::default();
             if from.spatialize && volume > 0.0 && (self.wanted || self.voice.is_some()) {
@@ -355,6 +374,10 @@ mod play {
                 // root of the distance only.
                 space.echo = closed * from.echo.clamp(0.0, 1.0) * (from.volume / volume).clamp(1.0, 16.0).sqrt();
                 volume *= 1.0 - TAKEN * space.muffled;
+                // What is dull for ears under water is so for all sounds together, see `AudioMixer::set_under_water`.
+                let below = sunk(waters, place.translation.into());
+                space.muffled = space.muffled.max(below - under);
+                volume *= 1.0 - TURNED_BACK * (below - under).abs();
             } else {
                 // By the time it is heard again it may be somewhere else.
                 self.hidden.known = false;
@@ -404,6 +427,19 @@ mod play {
     }
 
     impl Sounds3D {
+        /// See `Layer::fade_sounds_out` of the engine.
+        pub fn fade_out(&mut self, seconds: f32, ends: bool) {
+            let Some(mixer) = &self.mixer else { return };
+            let placed = self.placed.iter_mut().map(|one| &mut one.source);
+            for source in self.sources.values_mut().chain(placed) {
+                if ends {
+                    source.stop(mixer, seconds);
+                } else if let Some(handle) = source.voice.as_ref().and_then(|voice| voice.handle) {
+                    mixer.fade_to(handle, 0.0, seconds);
+                }
+            }
+        }
+
         /// `places` has every source that is switched on, with its pose in this frame. `now` is in seconds.
         pub fn update(
             &mut self,
@@ -451,7 +487,8 @@ mod play {
                 closed = self.around.closed * SENT_BACK;
                 mixer.set_room(self.around.metres);
             }
-            let hearing = Hearing { walls, ears, closed, mixer, now };
+            let waters = world.resources.get::<Waters>();
+            let hearing = Hearing { walls, waters, ears, sunk: sunk(waters, head), closed, mixer, now };
             for (id, place) in places {
                 if let (Some(from), Some(source)) = (world.component::<AudioSource3D>(*id), self.sources.get_mut(id)) {
                     source.hear(from, place, &hearing);
@@ -632,6 +669,7 @@ mod play {
     mod tests {
         use super::*;
         use crate::components3d::{AudioListener3D, Camera3D};
+        use crate::nature::Water3D;
         use crate::physics3d::{Collider3D, SpringArm3D};
         use crate::scene::Transform3D;
         use crate::scene3d::{Extractor3D, ViewRequest3D};
@@ -736,6 +774,28 @@ mod play {
             stage.ask(true);
             let heard = (0..20).take_while(|_| stage.frame() != [0.0; 2]).count();
             assert!((9..=11).contains(&heard), "a second of sound was heard for {heard} tenths");
+        }
+
+        /// The sounds of a scene that goes, first while it still draws and then without it.
+        #[test]
+        fn a_sound_goes_out_with_its_scene() {
+            let mut stage = Stage::new(AudioSource3D { min_distance: 4.0, ..Default::default() });
+            stage.frame();
+            stage.ask(true);
+            let full = stage.frame()[0];
+            stage.sounds.fade_out(1.0, false);
+            for _ in 0..4 {
+                stage.frame();
+            }
+            let half = stage.frame()[0] / full;
+            assert!((half - 0.5).abs() < 0.05, "{half}");
+            stage.sounds.fade_out(1.0, true);
+            stage.sounds = Sounds3D::default();
+            let out = stage.mixer.render_frames(RATE as usize / 4);
+            let quarter = out[out.len() - 2] / full;
+            assert!((quarter - 0.25).abs() < 0.05, "{quarter}");
+            stage.mixer.render_frames(RATE as usize * 3 / 10);
+            assert_eq!(stage.mixer.playing(), 0);
         }
 
         #[test]
@@ -924,6 +984,32 @@ mod play {
             (0..8).for_each(|_| _ = stage.frame());
             let open = stage.frame()[0];
             assert!(behind > 0.01 && behind < open * 0.6, "{behind} behind the door, {open} without it");
+        }
+
+        /// A lake around the sound, and then around the listener as well.
+        #[test]
+        fn the_surface_keeps_a_sound_on_its_side() {
+            let horn = AudioSource3D { min_distance: 9.0, looping: true, autoplay: true, echo: 0.0, ..Default::default() };
+            let mut stage = Stage::new(horn);
+            let heard = |stage: &mut Stage| {
+                (0..4).for_each(|_| _ = stage.frame());
+                stage.frame()[0]
+            };
+            let air = heard(&mut stage);
+            let lake = stage.world.spawn("Lake");
+            // The horn is 3 m to the left of whoever listens.
+            let pose = Transform3D { position: Vec3::new(-3.0, 1.0, 4.0), ..Default::default() };
+            stage.world.set_spatial(lake, crate::scene::Spatial::D3(pose));
+            stage.world.add(lake, Water3D { size: Vec3::new(2.0, 4.0, 2.0), waves: 0.0, ..Default::default() });
+            stage.world.fixed_update(1.0 / 60.0);
+            let below = heard(&mut stage);
+            stage.world.get_mut::<Water3D>(lake).unwrap().size = Vec3::new(40.0, 4.0, 40.0);
+            stage.world.fixed_update(1.0 / 60.0);
+            let ears = stage.extractor.ears(&stage.world, 1.0).unwrap().1.translation;
+            assert_eq!(sunk(stage.world.resources.get::<Waters>(), ears.into()), 1.0);
+            let both = heard(&mut stage);
+            assert!(below > 0.01 && below < air * 0.4, "{below} from below, {air} in the air");
+            assert!((both / air - 1.0).abs() < 0.01, "{both}, only the mixer makes that dull");
         }
 
         #[test]

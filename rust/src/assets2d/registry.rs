@@ -341,7 +341,7 @@ impl<T: Component> ComponentType<T> {
     pub fn text(
         self,
         name: &'static str,
-        get: impl Fn(&T) -> String + 'static,
+        get: impl Fn(&T) -> &str + 'static,
         set: impl Fn(&mut T, &str) + 'static,
     ) -> Self {
         self.string(name, PropertyKind::Text, get, set)
@@ -351,7 +351,7 @@ impl<T: Component> ComponentType<T> {
     pub fn asset(
         self,
         name: &'static str,
-        get: impl Fn(&T) -> String + 'static,
+        get: impl Fn(&T) -> &str + 'static,
         set: impl Fn(&mut T, &str) + 'static,
     ) -> Self {
         self.string(name, PropertyKind::Asset, get, set)
@@ -361,7 +361,7 @@ impl<T: Component> ComponentType<T> {
         self,
         name: &'static str,
         kind: PropertyKind,
-        get: impl Fn(&T) -> String + 'static,
+        get: impl Fn(&T) -> &str + 'static,
         set: impl Fn(&mut T, &str) + 'static,
     ) -> Self {
         let get = Rc::new(get);
@@ -369,8 +369,8 @@ impl<T: Component> ComponentType<T> {
         self.property(
             name,
             kind,
-            move |t| Value::String(get(t)),
-            move |t, v| matches!(v, Value::String(s) if *s == read(t)),
+            move |t| Value::String(get(t).to_owned()),
+            move |t, v| matches!(v, Value::String(s) if s == read(t)),
             move |t, v| props::read_text(v).map(|s| set(t, s)),
         )
     }
@@ -1555,7 +1555,7 @@ mod tests {
             ComponentType::new("Test.Lamp", Lamp::default)
                 .vec3("Size", |l| l.size, |l, v| l.size = v)
                 .euler("Turn", |l| l.turn, |l, v| l.turn = v)
-                .asset("Model", |l| l.model.clone(), |l, v| l.model = v.to_owned()),
+                .asset("Model", |l| &l.model, |l, v| l.model = v.to_owned()),
         );
         let kinds: Vec<_> = registry.properties("Lamp").unwrap().iter().map(|p| p.kind).collect();
         assert_eq!(kinds, [PropertyKind::Vec3, PropertyKind::Euler, PropertyKind::Asset]);

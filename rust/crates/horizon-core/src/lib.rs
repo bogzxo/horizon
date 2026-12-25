@@ -11,4 +11,5 @@ pub use clock::{MonotonicClock, Stopwatch};
 pub use color::{Color, ColorParseError};
 pub use geometry::{Insets, Origin, Rect};
 pub mod marching_squares;
+pub mod shelf;
 pub mod threading;

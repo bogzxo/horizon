@@ -231,13 +231,15 @@ impl GameplayHost {
     fn run_last(&mut self, world: &mut World) -> bool {
         let Some(mut last) = self.last.take() else { return true };
         let start = web_time::Instant::now();
-        let is_over = self.with_physics(world, |host, _| {
-            while host.finish_last() {
-                let in_time = last.left.is_none_or(|left| start.elapsed() < left);
-                let Some((id, hook)) = last.calls.pop_front().filter(|_| in_time) else { return true };
-                host.last_call(id, hook);
-            }
-            false
+        let is_over = self.with_physics(world, |host, world| {
+            host.seeing(world, |host| {
+                while host.finish_last() {
+                    let in_time = last.left.is_none_or(|left| start.elapsed() < left);
+                    let Some((id, hook)) = last.calls.pop_front().filter(|_| in_time) else { return true };
+                    host.last_call(id, hook);
+                }
+                false
+            })
         });
         // The time in which a debugger holds a script isn't the game's.
         last.left = last.left.map(|left| left.saturating_sub(start.elapsed()));
@@ -292,6 +294,8 @@ impl GameplayHost {
         for tween in &self.state.tweens {
             self.vm.end_task(tween.task, hidl_runtime::PortableValue::Bool(false));
         }
+        #[cfg(feature = "nanite")]
+        self.give_up_weather()?;
         self.wishes = Wishes::default();
         self.codecs = Some(standard_snapshot_codecs(assets.clone()).map_err(|e| GameplayError::Snapshot(e.to_string()))?);
         self.assets = assets;
@@ -304,6 +308,7 @@ impl GameplayHost {
         };
         self.fault = None;
         self.ring.clear();
+        self.states.next_scene();
         self.sprite_frames.clear();
         self.scene_paths.clear();
         self.pipeline = None;

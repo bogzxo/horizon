@@ -1,4 +1,4 @@
-use horizon_core::Color;
+use horizon_core::{Color, shelf};
 use std::io::Read;
 use std::sync::{Arc, RwLock};
 use thiserror::Error;
@@ -92,7 +92,8 @@ pub(crate) enum Dirty {
 
 #[derive(Debug)]
 pub(crate) struct Pixels {
-    pub rgba: Vec<u8>,
+    /// Snapshots of a game hold on to it. The first write after one makes a copy.
+    pub rgba: Arc<Vec<u8>>,
     pub revision: u64,
     /// The region every update wrote and the revision it published, oldest first.
     history: Vec<(u64, [u32; 4])>,
@@ -151,7 +152,7 @@ impl Image {
             height,
             filter,
             pixels: RwLock::new(Pixels {
-                rgba,
+                rgba: Arc::new(rgba),
                 revision: 1,
                 history: Vec::new(),
                 floor: 1,
@@ -386,7 +387,11 @@ impl Image {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .rgba
-            .clone()
+            .to_vec()
+    }
+    /// Whether both are handles of the same pixels, and not only equal ones.
+    pub fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
     }
     pub(crate) fn key(&self) -> usize {
         Arc::as_ptr(&self.0) as usize
@@ -409,9 +414,10 @@ impl Image {
             return Err(ImageError::Bounds);
         }
         let mut p = self.0.pixels.write().unwrap_or_else(|e| e.into_inner());
+        let pixels = Arc::make_mut(&mut p.rgba);
         for (row, data) in rgba.chunks_exact(width as usize * 4).enumerate() {
             let start = ((y as usize + row) * self.width() as usize + x as usize) * 4;
-            p.rgba[start..start + data.len()].copy_from_slice(data)
+            pixels[start..start + data.len()].copy_from_slice(data)
         }
         p.record([x, y, x + width, y + height]);
         Ok(())
@@ -710,7 +716,7 @@ impl From<&Image> for PixelsState {
             width: data.width,
             height: data.height,
             filter: data.filter,
-            rgba: pixels.rgba.clone(),
+            rgba: pixels.rgba.to_vec(),
             revision: pixels.revision,
         }
     }
@@ -735,8 +741,75 @@ struct ImageState {
     pbr: Option<PbrMaps>,
 }
 
+/// An image as it was at the end of a tick, for the shelf of a kept world. It has the pixels of that tick by themselves, as
+/// those of the image may be written to afterwards.
+struct Picture {
+    image: Image,
+    pixels: Arc<Vec<u8>>,
+    revision: u64,
+    /// Of the images that belong to it, in the order of [`Image::companions`].
+    companions: Vec<Picture>,
+}
+
+impl Image {
+    fn companions(&self) -> impl Iterator<Item = &Self> {
+        let maps = self.0.pbr.iter().flat_map(|maps| [&maps.orm, &maps.emissive]);
+        self.0.specular.iter().chain(maps.flatten())
+    }
+}
+
+impl Picture {
+    fn of(image: &Image) -> Self {
+        let pixels = image.0.pixels.read().unwrap_or_else(|error| error.into_inner());
+        Self {
+            image: image.clone(),
+            pixels: pixels.rgba.clone(),
+            revision: pixels.revision,
+            companions: image.companions().map(Self::of).collect(),
+        }
+    }
+
+    fn is_current(&self) -> bool {
+        let pixels = self.image.0.pixels.read().unwrap_or_else(|error| error.into_inner());
+        pixels.revision == self.revision && self.companions.iter().all(Self::is_current)
+    }
+
+    /// The very same image, so that the graphics card has it already, unless it was written to since.
+    fn image(&self) -> Image {
+        if self.is_current() {
+            return self.image.clone();
+        }
+        let data = &*self.image.0;
+        let mut companions = self.companions.iter().map(Self::image);
+        let mut next = |was: &Option<Image>| was.as_ref().and_then(|_| companions.next());
+        let specular = next(&data.specular);
+        let pbr = data.pbr.as_ref().map(|maps| PbrMaps {
+            normals: maps.normals,
+            orm: next(&maps.orm),
+            emissive: next(&maps.emissive),
+        });
+        Image(Arc::new(ImageData {
+            specular,
+            shine_only: data.shine_only,
+            pbr,
+            width: data.width,
+            height: data.height,
+            filter: data.filter,
+            pixels: RwLock::new(Pixels {
+                rgba: self.pixels.clone(),
+                revision: self.revision,
+                history: Vec::new(),
+                floor: self.revision,
+            }),
+        }))
+    }
+}
+
 impl serde::Serialize for Image {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if let Some(number) = shelf::put(self.key(), || Arc::new(Picture::of(self))) {
+            return number.serialize(serializer);
+        }
         ImageState {
             surface: self.into(),
             specular: self.0.specular.as_ref().map(PixelsState::from),
@@ -748,6 +821,9 @@ impl serde::Serialize for Image {
 
 impl<'de> serde::Deserialize<'de> for Image {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if shelf::is_read() {
+            return shelf::take::<Picture, D>(deserializer).map(|picture| picture.image());
+        }
         let state = ImageState::deserialize(deserializer)?;
         let mut image = state.surface.into_image().map_err(serde::de::Error::custom)?;
         let data = Arc::get_mut(&mut image.0).unwrap();

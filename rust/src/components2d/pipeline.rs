@@ -171,7 +171,7 @@ impl PipelineSettings2D {
     /// The same for who already knows which entities may have some.
     pub(crate) fn active_among<'w>(
         world: &'w World,
-        mut entities: impl Iterator<Item = (EntityId, &'w Entity)>,
+        entities: impl Iterator<Item = (EntityId, &'w Entity)>,
     ) -> Option<&'w Self> {
         entities
             .filter(|(id, _)| world.hierarchy_enabled(*id))

@@ -1709,6 +1709,38 @@ fn a_limp_figure_rides_along_on_a_slow_platform() {
 }
 
 #[test]
+fn a_platform_goes_as_evenly_while_somebody_falls() {
+    let ride = |falls: bool| {
+        let mut scene = Scene::default();
+        scene.ground();
+        let platform = scene.platform(Vec3::new(4.0, 0.4, 4.0), Vec3::new(10.0, 2.0, 0.0));
+        let load = scene.body(at(Vec3::new(10.0, 2.51, 0.0)), RigidBody3D::default(), Collider3D::default());
+        for _ in 0..60 {
+            scene.step();
+        }
+        if falls {
+            let figure = scene.entity("figure", at(Vec3::ZERO));
+            scene.physics.set_ragdoll(figure, &pole(None, Vec3::ZERO));
+        }
+        let from = scene.position(load) - scene.position(platform);
+        for tick in 0..60 {
+            let place = scene.world.entity_mut(platform).unwrap().transform3d_mut().unwrap();
+            place.position.x += DT;
+            place.rotation = Quat::from_rotation_y(0.5 * DT) * place.rotation;
+            scene.step();
+            let guided = scene.physics.state().sim.bodies.iter().find(|(_, body)| body.is_kinematic()).unwrap().1;
+            let (speed, spin) = (convert::vec3(guided.linvel()), convert::vec3(guided.angvel()));
+            assert!(speed.distance(Vec3::X) < 0.01 && spin.distance(Vec3::Y * 0.5) < 0.01, "in tick {tick} at {speed} and {spin}");
+            assert!((convert::vec3(guided.translation()) - scene.position(platform)).length() < 1.0e-5);
+        }
+        (scene.position(load) - scene.position(platform)).distance(from)
+    };
+    let [alone, beside] = [false, true].map(ride);
+    println!("the crate stays behind by {alone} m, and by {beside} m while somebody falls");
+    assert!((alone - beside).abs() < 0.03, "{alone} m alone, {beside} m while somebody falls");
+}
+
+#[test]
 fn what_slides_past_beside_a_limp_figure_leaves_it_alone() {
     for way in [Vec3::X * 0.4, Vec3::X * 3.0, Vec3::Y * 0.4] {
         let mut scene = Scene::default();
@@ -1897,7 +1929,7 @@ fn pole(carrier: Option<EntityId>, feet: Vec3) -> Ragdoll3DSetup {
     };
     let (parts, mask) = ((0..3).map(part).collect(), ALL_LAYERS);
     let (tone, tone_fade, damping) = (0.0, 0.0, 2.0);
-    Ragdoll3DSetup { parts, mass: 30.0, friction: 0.6, tone, tone_fade, damping, layer: 1, mask, carrier }
+    Ragdoll3DSetup { parts, pair: None, mass: 30.0, friction: 0.6, tone, tone_fade, damping, layer: 1, mask, carrier }
 }
 
 /// Goes on for so many ticks and says by how much the energy of somebody limp grew at most, above the least that there has
@@ -1932,6 +1964,47 @@ fn gains(scene: &mut Scene, figure: EntityId, ticks: usize) -> (f32, usize) {
         last = now;
     }
     most
+}
+
+#[test]
+fn a_pair_of_legs_stays_together_and_closes_gently() {
+    // Two legs on hips that fall freely, so nothing but their joints holds them. Each may lean by 1.4 radians.
+    let legs = |pair: Option<([u8; 2], f32)>, wide: f32, spin: f32| {
+        let mut scene = Scene::default();
+        let figure = scene.entity("figure", at(Vec3::ZERO));
+        let hips = Vec3::Y * 40.0;
+        let leg = |number: u8, side: f32| RagdollPart3D {
+            parent: Some(0),
+            position: hips + Vec3::X * 0.1 * side,
+            rotation: Quat::from_rotation_z(wide * 0.5 * side),
+            velocity: Vec3::ZERO,
+            spin: Vec3::Z * spin * side,
+            bend: Bend3D::Ball { along: Vec3::NEG_Y, front: Vec3::NEG_Z, swing: 1.4, side: 1.4, twist: 0.3 },
+            apart: 7,
+            ..pole(None, Vec3::ZERO).parts[usize::from(number)].clone()
+        };
+        let ends = [Vec3::X * -0.1, Vec3::X * 0.1];
+        let first = RagdollPart3D { position: hips, velocity: Vec3::ZERO, ends, apart: 7, ..pole(None, Vec3::ZERO).parts[0].clone() };
+        let setup = Ragdoll3DSetup { parts: vec![first, leg(1, -1.0), leg(2, 1.0)], pair, damping: 0.0, ..pole(None, Vec3::ZERO) };
+        scene.physics.set_ragdoll(figure, &setup);
+        let mut places = vec![];
+        let (mut widest, mut fastest, mut last) = (0.0_f32, 0.0_f32, wide);
+        for _ in 0..90 {
+            scene.step();
+            scene.physics.ragdoll(figure, &mut places);
+            let now = (places[1].rotation * Vec3::Y).angle_between(places[2].rotation * Vec3::Y);
+            (widest, fastest) = (widest.max(now), fastest.max((now - last).abs() / DT));
+            last = now;
+        }
+        (widest, fastest, last)
+    };
+    let (alone, ..) = legs(None, 0.2, 5.0);
+    let (held, ..) = legs(Some(([1, 2], 0.8)), 0.2, 5.0);
+    println!("legs that swing go apart by {alone} radians, as a pair by {held}");
+    assert!(alone > 1.4 && held < 0.95, "{alone} and {held} radians");
+    let (_, speed, end) = legs(Some(([1, 2], 0.8)), 1.6, 0.0);
+    println!("legs too far apart close at {speed} radians a second at most and end at {end}");
+    assert!(speed < 3.0 && end < 0.9, "{speed} radians a second, {end} radians at the end");
 }
 
 #[test]

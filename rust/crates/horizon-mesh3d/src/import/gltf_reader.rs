@@ -14,6 +14,7 @@ use json::validation::Checked;
 use super::files::{inside, percent_decoded};
 use super::gltf_motion::{self, Bones};
 use super::images::Images;
+use super::packed::{self, Unpacked};
 use super::{
     ImageIndex, ImportError, ImportFiles, ImportedImage, ImportedMaterial, ImportedMesh, ImportedModel, ImportedNode,
     ModelOutline, Slots, name_or,
@@ -23,8 +24,11 @@ use crate::rig::{Influence, MAX_BONES};
 use crate::weld::{fill_flat_normals, fill_normals};
 
 /// Extensions a file may require. The others change what the mesh is, so without them it would be wrong.
-const KNOWN_EXTENSIONS: [&str; 8] = [
+const KNOWN_EXTENSIONS: [&str; 11] = [
+    packed::NAMES[0],
+    packed::NAMES[1],
     "KHR_materials_clearcoat",
+    "KHR_materials_diffuse_transmission",
     "KHR_materials_emissive_strength",
     "KHR_materials_ior",
     "KHR_materials_transmission",
@@ -93,6 +97,14 @@ pub fn read(
     Ok(model)
 }
 
+/// The nodes, the skins and the clips, without a mesh or a picture.
+pub fn read_motion(name: &str, bytes: &[u8], files: &dyn ImportFiles) -> Result<ImportedModel, ImportError> {
+    let package = Package::open(name, bytes, files)?;
+    let mut model = ImportedModel { warnings: package.warnings.clone(), ..ImportedModel::default() };
+    model.nodes = package.read_motion(&mut model)?;
+    Ok(model)
+}
+
 /// A glTF whose text and buffers were read, so that its parts don't each read them again.
 pub struct Package {
     name: String,
@@ -100,6 +112,7 @@ pub struct Package {
     /// By mesh.
     parts: Vec<String>,
     buffers: Vec<Arc<[u8]>>,
+    unpacked: Unpacked,
     /// What is worth telling about the file as a whole.
     warnings: Vec<String>,
 }
@@ -123,7 +136,7 @@ impl Package {
     fn parse(name: &str, bytes: &[u8]) -> Result<Self, ImportError> {
         let (root, _) = parse(bytes).map_err(|message| ImportError::Damaged { name: name.into(), message })?;
         let parts = part_names(&root);
-        Ok(Self { name: name.into(), root, parts, buffers: vec![], warnings: vec![] })
+        Ok(Self { name: name.into(), root, parts, buffers: vec![], unpacked: vec![], warnings: vec![] })
     }
 
     fn check_and_load(&mut self, bytes: &[u8], files: &dyn ImportFiles) -> Result<(), ImportError> {
@@ -132,6 +145,7 @@ impl Package {
         self.warnings = about.warnings;
         let (_, blob) = split(bytes).map_err(|message| self.damaged(message))?;
         self.buffers = read_buffers(&self.name, &self.root, blob, files)?;
+        self.unpacked = packed::unpack(&self.root, &self.buffers).map_err(|message| self.damaged(message))?;
         Ok(())
     }
 
@@ -140,7 +154,7 @@ impl Package {
     }
 
     fn file(&self) -> File<'_> {
-        File { root: &self.root, buffers: &self.buffers }
+        File { root: &self.root, buffers: &self.buffers, unpacked: &self.unpacked }
     }
 
     /// The number of the mesh with this name.
@@ -201,6 +215,8 @@ impl Package {
         let textures =
             if textured { read_textures(&self.file(), material, index, images, model)? } else { Textures::default() };
         let blended = material.alpha_mode == Checked::Valid(json::material::AlphaMode::Blend);
+        // A file may say that no light comes through its leaves.
+        let through = material.extensions.as_ref().and_then(|e| e.others.get("KHR_materials_diffuse_transmission"));
         let (mut material, transform) = read_material(material, index, textures);
         let map = material.base_color_map.and_then(|map| model.images.get(map));
         // Leaves and labels are often marked as glass that is clear in places. One opacity can't say where, and
@@ -208,6 +224,9 @@ impl Package {
         if blended && material.opacity == 1.0 && map.is_some_and(has_holes) {
             material.alpha_cutout = 0.5;
             model.warnings.push(format!("{} blends by its texture. It is cut out at half of that.", material.name));
+        }
+        if through.is_none() {
+            material.translucency = super::light_through(&material, &model.images);
         }
         Ok((material, transform))
     }
@@ -237,17 +256,21 @@ impl Package {
                 let name = model.meshes.first().map(|mesh| mesh.name.clone()).unwrap_or_default();
                 vec![ImportedNode { name, parent: None, transform: Affine3A::IDENTITY, mesh: Some(0), skin: None }]
             }
-            None => {
-                let (nodes, order) = read_nodes(root).map_err(|message| self.damaged(message))?;
-                let places = order.iter().enumerate().map(|(place, node)| (*node, place)).collect();
-                model.skins = gltf_motion::read_skins(&file, &places).map_err(|message| self.damaged(message))?;
-                let clips = gltf_motion::read_clips(&file, &places).map_err(|message| self.damaged(message))?;
-                model.clips = clips.0;
-                model.warnings.extend(clips.1);
-                nodes
-            }
+            None => self.read_motion(model)?,
         };
         Ok(())
+    }
+
+    /// Adds the skins and the clips, and gives the nodes that they name.
+    fn read_motion(&self, model: &mut ImportedModel) -> Result<Vec<ImportedNode>, ImportError> {
+        let file = self.file();
+        let (nodes, order) = read_nodes(&self.root).map_err(|message| self.damaged(message))?;
+        let places = order.iter().enumerate().map(|(place, node)| (*node, place)).collect();
+        model.skins = gltf_motion::read_skins(&file, &places).map_err(|message| self.damaged(message))?;
+        let clips = gltf_motion::read_clips(&file, &places).map_err(|message| self.damaged(message))?;
+        model.clips = clips.0;
+        model.warnings.extend(clips.1);
+        Ok(nodes)
     }
 }
 
@@ -313,6 +336,10 @@ fn read_buffers(
     let mut known: HashMap<String, Arc<[u8]>> = HashMap::new();
     let mut buffers = Vec::with_capacity(root.buffers.len());
     for (index, buffer) in root.buffers.iter().enumerate() {
+        if buffer.uri.is_none() && packed::is_stand_in(buffer) {
+            buffers.push([].into());
+            continue;
+        }
         let bytes: Arc<[u8]> = match &buffer.uri {
             None => blob.take().ok_or_else(|| damaged(format!("buffer {index} has no data")))?.into(),
             Some(uri) => match data_uri(uri) {
@@ -356,6 +383,7 @@ fn data_uri(uri: &str) -> Option<Result<Vec<u8>>> {
 pub(super) struct File<'a> {
     pub(super) root: &'a json::Root,
     buffers: &'a [Arc<[u8]>],
+    unpacked: &'a [Option<Arc<[u8]>>],
 }
 
 pub(super) fn get<'a, T>(list: &'a [T], index: &Index<T>, kind: &str) -> Result<&'a T> {
@@ -386,8 +414,8 @@ impl<'a> Rows<'a> {
         width: usize,
         component: ComponentType,
     ) -> Result<Self> {
-        let view = get(&file.root.buffer_views, view, "buffer view")?;
         let bytes = file.view(view)?;
+        let view = get(&file.root.buffer_views, view, "buffer view")?;
         let size = width * component.size();
         let stride = view.byte_stride.map_or(size, |s| s.0);
         // A row can't start before the one above it ends, or a few bytes would make any number of rows.
@@ -437,7 +465,11 @@ pub(super) struct Elements<'a> {
 }
 
 impl<'a> File<'a> {
-    fn view(&self, view: &json::buffer::View) -> Result<&'a [u8]> {
+    fn view(&self, view: &Index<json::buffer::View>) -> Result<&'a [u8]> {
+        if let Some(Some(bytes)) = self.unpacked.get(view.value()) {
+            return Ok(bytes);
+        }
+        let view = get(&self.root.buffer_views, view, "buffer view")?;
         let buffer = self.buffers.get(view.buffer.value()).ok_or("a buffer view names a buffer that is not there")?;
         let start = view.byte_offset.unwrap_or_default().0;
         let range = start
@@ -663,7 +695,7 @@ fn read_texture(
         },
         (None, Some(view)) => {
             let bytes =
-                get(&file.root.buffer_views, view, "buffer view").and_then(|view| file.view(view)).map_err(damaged)?;
+                file.view(view).map_err(damaged)?;
             images.embedded(at, &name_or(image.name.as_deref(), "Image", at), bytes, model)
         }
         (None, None) => Err(damaged(format!("image {at} has no data"))),
@@ -671,7 +703,7 @@ fn read_texture(
 }
 
 /// Whether a picture is clear in some places and solid in others. One that is half clear everywhere is glass.
-fn has_holes(image: &ImportedImage) -> bool {
+pub(super) fn has_holes(image: &ImportedImage) -> bool {
     let any = |fits: fn(u8) -> bool| image.pixels.as_chunks::<4>().0.iter().any(|pixel| fits(pixel[3]));
     any(|alpha| alpha < 128) && any(|alpha| alpha > 250)
 }
@@ -747,12 +779,16 @@ fn read_material(material: &json::Material, index: usize, textures: Textures) ->
             0.0
         },
         two_sided: material.double_sided,
+        translucency: extensions
+            .and_then(|e| e.others.get("KHR_materials_diffuse_transmission")?.get("diffuseTransmissionFactor")?.as_f64())
+            .map_or(0.0, |v| share(v as f32, 0.0)),
         unlit: extensions.is_some_and(|e| e.unlit.is_some()),
         uv_scale,
         base_color_map,
         normal_map,
         orm_map,
         emissive_map,
+        share: 0.0,
     };
     (material, baked)
 }

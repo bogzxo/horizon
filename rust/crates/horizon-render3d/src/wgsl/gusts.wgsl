@@ -5,8 +5,9 @@
 fn gust_in(cell: vec2<i32>, slow: bool, before: bool) -> vec2<i32> {
     let at = vec2<u32>(cell & vec2<i32>(31));
     let number = at.y * 32u + at.x;
-    var word = 0u;
-    if before { word = view.wind_before.gusts[number >> 2u][number & 3u]; } else { word = view.wind.gusts[number >> 2u][number & 3u]; }
+    var four: vec4<u32>;
+    if before { four = view.wind_before.gusts[number >> 2u]; } else { four = view.wind.gusts[number >> 2u]; }
+    let word = lane(four, number);
     return vec2<i32>(i32(select(word & 2047u, (word >> 22u) * 2u, slow)), i32((word >> 11u) & 2047u) - 1023);
 }
 /// The gust at a place on the ground, in whole numbers. Of a large plant a whole cell is enough, small ones would show it.

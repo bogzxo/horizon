@@ -86,6 +86,13 @@ fn bin_of(foot: Footprint, place: vec2<u32>, masked: u32) -> u32 {
     let far = foot.beside || any(foot.lo < start - GUARD) || any(foot.hi > start + f32(PAGE) + GUARD);
     return masked + select(0u, 2u, far);
 }
+/// Texels by which a cluster has to stay clear of the edges of its page to be drawn without looking at them. More than all rounding.
+/// The box around bricks has their cells and not the cards that are drawn for them, which reach some cells further, so those are never inside.
+const CLEAR_OF = 1.0;
+fn is_inside(cluster: u32, foot: Footprint, place: vec2<u32>) -> bool {
+    let start = vec2<f32>(place * PAGE);
+    return !has_bricks(cluster) && !foot.beside && all(foot.lo >= start + CLEAR_OF) && all(foot.hi <= start + f32(PAGE) - CLEAR_OF);
+}
 
 // FXC can't write to a place in a vector or an array that is only known at run time, in a loop.
 fn one_in(bin: u32) -> vec4<u32> { return vec4<u32>(vec4<u32>(bin) == vec4<u32>(0u, 1u, 2u, 3u)); }
@@ -96,6 +103,10 @@ fn take_pairs(counter: u32, count: u32) -> u32 {
 
 /// 1 draws opaque clusters with few triangles by themselves, see trial.rs.
 const TRIAL_SHORT_PAIRS = 0u;
+/// 1 draws opaque clusters that lie wholly inside a page without a fragment shader, see trial.rs.
+const TRIAL_INSIDE_PAIRS = 0u;
+// The pairs that aren't in the four usual lists: with few triangles, inside the page, or both.
+const ALONE_SHORT = 1u; const ALONE_INSIDE = 2u; const ALONE_BOTH = 3u;
 
 @compute @workgroup_size(64)
 fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) local: u32) {
@@ -138,7 +149,7 @@ fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
     var next_under = vec4<u32>(0u);
     var next_sway = 0u;
     let is_short = TRIAL_SHORT_PAIRS != 0u && !is_masked && triangle_count(item.cluster) <= SHORT_TRIANGLES;
-    var next_short = 0u;
+    var next_alone = vec4<u32>(0u);
     // Counts, takes its places, and then fills them.
     for (var round = 0u; round < 2u; round++) {
         for (var row = found.lo.y; row <= found.hi.y; row++) {
@@ -153,10 +164,14 @@ fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
                 }
                 let bin = bin_of(foot, vec2<u32>(column, row), masked);
                 let under = !moves && !sways && is_drawn(DRAWN_UNDER, page);
-                if is_short && bin == BIN_OPAQUE && !under {
-                    if round == 1u { put_short(next_short, at, page, rough, moves); }
-                    next_short++;
-                    continue;
+                if bin == BIN_OPAQUE && !under {
+                    let inside = TRIAL_INSIDE_PAIRS != 0u && is_inside(item.cluster, foot, vec2<u32>(column, row));
+                    let alone = select(0u, ALONE_SHORT, is_short) + select(0u, ALONE_INSIDE, inside);
+                    if alone != 0u {
+                        if round == 1u { put_alone(alone, lane(next_alone, alone), at, page, rough, moves); }
+                        next_alone += one_in(alone);
+                        continue;
+                    }
                 }
                 if round == 1u { put_pair(bin, select(next[bin], next_under[bin], under), at, page, rough, under, moves); }
                 if under { next_under += one_in(bin); } else { next += one_in(bin); }
@@ -168,7 +183,7 @@ fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
             next_under = vec4<u32>(take_pairs(S_UNDER_PAIRS, next_under.x), take_pairs(S_UNDER_PAIRS + 1u, next_under.y),
                 take_pairs(S_UNDER_PAIRS + 2u, next_under.z), take_pairs(S_UNDER_PAIRS + 3u, next_under.w));
             next_sway = take_pairs(S_SWAY_PAIRS, next_sway);
-            next_short = take_pairs(S_SHORT, next_short);
+            next_alone = vec4<u32>(0u, take_pairs(S_SHORT, next_alone.y), take_pairs(S_INSIDE, next_alone.z), take_pairs(S_SHORT_INSIDE, next_alone.w));
         }
     }
 }
@@ -185,9 +200,13 @@ fn put_pair(bin: u32, at: u32, visible: u32, page: u32, rough: bool, under: bool
     }
     count_pair(slot, select(1u, WORK_FAR, bin >= 2u), rough, moves);
 }
-fn put_short(at: u32, visible: u32, page: u32, rough: bool, moves: bool) {
+fn put_alone(alone: u32, at: u32, visible: u32, page: u32, rough: bool, moves: bool) {
     let slot = pages[page] - 1u;
-    if at < SHORT_PAIRS_CAP { pairs[SHORT_PAIRS + at] = visible | (slot << PAIR_SLOT); }
+    let inside = alone == ALONE_INSIDE;
+    let cap = select(SHORT_PAIRS_CAP, INSIDE_PAIRS_CAP, inside);
+    if at < cap {
+        pairs[select(SHORT_PAIRS, INSIDE_PAIRS, inside) + select(at, cap - 1u - at, alone == ALONE_BOTH)] = visible | (slot << PAIR_SLOT);
+    }
     count_pair(slot, 1u, rough, moves);
 }
 /// Notes what a pair says about the page in this slot.

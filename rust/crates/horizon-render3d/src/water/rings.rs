@@ -51,6 +51,9 @@ pub struct Seen {
     pub eye: [f32; 2],
 }
 
+/// Seconds that a splash waits for somebody to see it. After that its rings would begin too late.
+const WAITS: f64 = 0.5;
+
 /// What a frame does: how many steps, with the first one and what all others are.
 pub struct Steps {
     pub count: u32,
@@ -60,7 +63,8 @@ pub struct Steps {
 
 #[derive(Default)]
 pub struct Rings {
-    waiting: Vec<Splash>,
+    /// With the second in which each was heard.
+    waiting: Vec<(f64, Splash)>,
     /// The world that was heard last.
     epoch: Option<u64>,
     origin: IVec2,
@@ -75,14 +79,17 @@ fn flat(place: Vec3) -> DVec2 {
 }
 
 impl Rings {
-    /// Takes in what a new world has fallen in.
-    pub fn hear(&mut self, epoch: u64, splashes: &[Splash]) {
+    /// Takes in what has fallen in by `seconds` of a new world.
+    pub fn hear(&mut self, epoch: u64, seconds: f64, splashes: &[Splash]) {
         if self.epoch.replace(epoch) == Some(epoch) {
             return;
         }
-        self.waiting.extend(splashes.iter().filter(|one| one.place.is_finite() && one.size > 0.0 && one.depth > 0.0));
+        // Nobody may have looked at a water for a while, or the world went back.
+        self.waiting.retain(|(heard, _)| (0.0..=WAITS).contains(&(seconds - heard)));
+        let new = splashes.iter().filter(|one| one.place.is_finite() && one.size > 0.0 && one.depth > 0.0);
+        self.waiting.extend(new.map(|one| (seconds, *one)));
         if self.waiting.len() > MOST {
-            self.waiting.sort_by(|a, b| (b.depth * b.size).total_cmp(&(a.depth * a.size)));
+            self.waiting.sort_by(|(_, a), (_, b)| (b.depth * b.size).total_cmp(&(a.depth * a.size)));
             self.waiting.truncate(MOST);
         }
     }
@@ -114,7 +121,7 @@ impl Rings {
                 fresh: u32::from(self.left == 0),
                 fallen: [[0.0; 4]; MOST],
             };
-            for (one, place) in self.waiting.drain(..).zip(&mut step.fallen) {
+            for ((_, one), place) in self.waiting.drain(..).zip(&mut step.fallen) {
                 let at = (flat(one.place) / CELL - origin.as_dvec2()).as_vec2();
                 let wide = one.size / CELL as f32;
                 // A smaller one is spread over more than it has, and gets flatter for it.
@@ -146,10 +153,10 @@ mod tests {
     #[test]
     fn rings_begin_with_a_splash_and_end_by_themselves() {
         let mut rings = Rings::default();
-        rings.hear(1, &[]);
+        rings.hear(1, 1.0, &[]);
         assert!(rings.go_on(1.0, Vec3::ZERO).is_none() && !rings.seen_from(Vec3::ZERO).is_there);
-        rings.hear(2, &[STONE]);
-        rings.hear(2, &[STONE]);
+        rings.hear(2, 1.02, &[STONE]);
+        rings.hear(2, 1.02, &[STONE]);
         let steps = rings.go_on(1.02, Vec3::ZERO).unwrap();
         assert_eq!((steps.count, steps.first.count, steps.first.fresh, steps.next.count), (1, 1, 1, 0), "heard once");
         assert_eq!(steps.first.fallen[0], [128.0 + 24.0, 128.0 - 16.0, 4.0, 0.1]);
@@ -171,7 +178,7 @@ mod tests {
         let mut texels = vec![];
         for (n, x) in [0.0, 1.0, 7.77, -5.0].into_iter().enumerate() {
             let camera = Vec3::new(x, 2.0, 0.3);
-            rings.hear(n as u64, &[STONE]);
+            rings.hear(n as u64, 1.0 + n as f64 / 60.0, &[STONE]);
             let steps = rings.go_on(1.0 + n as f64 / 60.0, camera).unwrap();
             let seen = rings.seen_from(camera);
             let from_camera = place - flat(camera);
@@ -189,11 +196,25 @@ mod tests {
     #[test]
     fn a_world_that_goes_back_has_no_rings_of_what_is_to_come() {
         let mut rings = Rings::default();
-        rings.hear(1, &[STONE]);
+        rings.hear(1, 100.0, &[STONE]);
         rings.go_on(100.0, Vec3::ZERO).unwrap();
-        rings.hear(2, &[]);
+        rings.hear(2, 95.0, &[]);
         assert!(rings.go_on(95.0, Vec3::ZERO).is_none());
-        rings.hear(3, &[STONE]);
+        rings.hear(3, 95.1, &[STONE]);
         assert_eq!(rings.go_on(95.1, Vec3::ZERO).unwrap().first.fresh, 1);
+    }
+
+    #[test]
+    fn what_fell_in_while_nobody_looked_makes_no_rings_later() {
+        let mut rings = Rings::default();
+        for frame in 0..600 {
+            rings.hear(frame, frame as f64 / 60.0, &[STONE]);
+        }
+        rings.hear(600, 70.0, &[]);
+        assert!(rings.go_on(70.0, Vec3::ZERO).is_none());
+        // A short look away, or the first frames in which the shaders aren't there yet, lose nothing.
+        rings.hear(601, 70.1, &[STONE]);
+        rings.hear(602, 70.3, &[]);
+        assert_eq!(rings.go_on(70.3, Vec3::ZERO).unwrap().first.count, 1);
     }
 }

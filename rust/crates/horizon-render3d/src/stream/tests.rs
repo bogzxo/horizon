@@ -455,6 +455,24 @@ mod on_the_gpu {
         bench.coarsest(0, &mesh);
     }
 
+    #[test]
+    #[ignore = "needs a GPU"]
+    fn a_heap_made_ahead_takes_over_in_a_later_frame_with_all_pages() {
+        let mut bench = Bench::new(|c| c.heap_pages = 1);
+        bench.scene.most_heap_pages = 100;
+        bench.stream.ahead = true;
+        let mesh = three_levels();
+        bench.world.meshes.push((MeshHandle(0), Arc::new(mesh.clone())));
+        bench.frame(&[2, 3]);
+        assert_eq!(bench.scene.capacity.heap_pages, 1, "the frame that asks for it doesn't wait");
+        for _ in 0..8 {
+            bench.frame(&[2, 3]);
+        }
+        assert_eq!(bench.scene.capacity.heap_pages, 100);
+        assert_eq!(bench.present(0, &mesh), [true; 4], "growing loses no page");
+        bench.coarsest(0, &mesh);
+    }
+
     /// As when a player chooses a lower preset, and then the first one again.
     #[test]
     #[ignore = "needs a GPU"]

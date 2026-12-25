@@ -26,7 +26,7 @@ const OWNERS: [(&str, &[&str]); 12] = [
     ),
     ("light probes", &["light of the probes", "light probe", "reflection", "cube face", "places of the probes", "what the probes see", "gather", "answers"]),
     ("sky and fog", &["sky", "fog", "froxel", "atmosphere", "BRDF"]),
-    ("grass", &["grass", "land with grass", "colours under grass", "bundles of grass", "ground under grass", "corners of grass", "what grass stands on"]),
+    ("grass", &["grass", "land with grass", "colours under grass", "bundles of grass", "ground under grass", "corners of grass", "what grass stands on", "tracks on the ground"]),
     ("particles", &["particles", "puffs of smoke"]),
     ("glass", &["glass", "pane", "no glass", "behind the glass", "around the glass", "nearest pane"]),
     ("on its way", &["(wgpu internal)", "read back", "picks"]),

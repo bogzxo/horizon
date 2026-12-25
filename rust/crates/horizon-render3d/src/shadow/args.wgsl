@@ -49,8 +49,12 @@ fn cs_sizes() {
             if atomicLoad(&state[S_GROUPS]) > GROUP_CAP { overflow |= 32u; }
             if atomicLoad(&state[S_SWAY_PAIRS]) > SWAY_PAIRS_CAP { overflow |= 64u; }
             let short = atomicLoad(&state[S_SHORT]);
-            if short > SHORT_PAIRS_CAP { overflow |= 8u; }
+            let short_inside = atomicLoad(&state[S_SHORT_INSIDE]);
+            let inside = atomicLoad(&state[S_INSIDE]);
+            if short + short_inside > SHORT_PAIRS_CAP || inside > INSIDE_PAIRS_CAP { overflow |= 8u; }
             args[A_SHORT] = vec4<u32>(3u * SHORT_TRIANGLES, min(short, SHORT_PAIRS_CAP), 0u, 0u);
+            args[A_INSIDE] = vec4<u32>(372u, min(inside, INSIDE_PAIRS_CAP), 0u, 0u);
+            args[A_SHORT_INSIDE] = vec4<u32>(3u * SHORT_TRIANGLES, min(short_inside, SHORT_PAIRS_CAP), 0u, 0u);
             for (var bin = 0u; bin < 4u; bin++) {
                 let count = atomicLoad(&state[S_PAIRS + bin]);
                 let under = atomicLoad(&state[S_UNDER_PAIRS + bin]);

@@ -15,6 +15,7 @@ use horizon::core::threading::WorkScheduler;
 use horizon::graphics::GraphicsDevice;
 use horizon::nature::Weather;
 use horizon::render3d::frame::FRAME;
+use horizon::render3d::grass::BLADES;
 use horizon::render3d::nanite::CookOptions;
 use horizon::render3d::nanite::gpu::*;
 use horizon::render3d::resources::MAX_LIGHTS;
@@ -29,9 +30,8 @@ pub struct Options {
     pub vulkan: bool,
     pub size: [u32; 2],
     pub probes: Option<bool>,
-    /// `low`, `balanced` or `high`, with all it says. Without one the settings are the defaults with room for a large
-    /// scene, and no budget.
-    pub preset: Option<String>,
+    /// `low`, `balanced`, `high` or `cinematic`, with all it says, or `sharp` for the defaults with room for a large scene and no budget.
+    pub preset: String,
     /// Draws the parts of a model near by instead of the whole.
     pub parts: bool,
     /// `Settings3D::sw_max_px`.
@@ -46,6 +46,8 @@ pub struct Options {
 #[derive(Default)]
 pub struct Frame {
     pub triangles: u32,
+    /// Those of them that stand for cubes.
+    pub triangles_of_cubes: u32,
     pub clusters_tested: u32,
     pub clusters_drawn: u32,
     pub clusters_software: u32,
@@ -55,6 +57,7 @@ pub struct Frame {
     pub full: [f32; 3],
     /// The pixel error it was drawn with, which a budget and full lists raise.
     pub error_px: f32,
+    pub over_budget: bool,
     pub pages_resident: u32,
     pub pages_missing: u32,
     pub shadow_resident: usize,
@@ -81,6 +84,9 @@ pub struct Stage {
     renderer: SceneRenderer3D,
     extractor: Extractor3D,
     entities: Entities,
+    meshes: Meshes3D,
+    /// Whether plants still have to grow on what is there.
+    grows: bool,
     /// Of each item of the scene.
     items: Vec<EntityId>,
     surroundings: EntityId,
@@ -89,6 +95,8 @@ pub struct Stage {
     threshold_px: f32,
     probes: bool,
     wind: f32,
+    /// `WorldEnvironment3D::foliage_amount`.
+    amount: f32,
     size: [u32; 2],
     camera: Camera,
     frames: u32,
@@ -142,14 +150,13 @@ fn cooked(service: &CookService, name: &str, ticket: CookTicket) -> Outcome<u64>
 }
 
 fn settings(options: &Options) -> Outcome<(String, Settings3D)> {
-    let Some(name) = &options.preset else {
-        let roomy = Settings3D { geometry_heap_bytes: 512 << 20, shadow_pool: [8192, 8192], ..Settings3D::default() };
-        return Ok(("the defaults with a heap of 512 MB and 8192x8192 shadow texels".into(), roomy));
-    };
-    let settings = match name.as_str() {
+    let name = options.preset.as_str();
+    let settings = match name {
         "low" => Settings3D::low(),
         "balanced" => Settings3D::balanced(),
         "high" => Settings3D::high(),
+        "cinematic" => Quality3D::Cinematic.settings().unwrap_or_default(),
+        "sharp" => Settings3D { geometry_heap_bytes: 512 << 20, shadow_pool: [8192, 8192], ..Settings3D::default() },
         _ => return Err(format!("there is no preset {name}").into()),
     };
     Ok((format!("the preset {name}"), settings))
@@ -191,6 +198,16 @@ impl Stage {
             entities.add(id, NaniteMesh3D { asset, wind, cast_shadows: item.casts_shadow, ..Default::default() });
             items.push(id);
         }
+        if let Some(growth) = &scene.growth {
+            let ground = Collider3D { shape: ColliderShape3D::Mesh, ..Default::default() };
+            entities.add(items[0], ground);
+            let id = spawn(&mut entities, "plants", Transform3D::default());
+            entities.add(id, growth.field.clone());
+            for kind in &growth.kinds {
+                let wind = if options.sways { bends(kind.asset.as_str()) } else { WindKind3D::None };
+                entities.add(id, PlantKind3D { wind, ..kind.clone() });
+            }
+        }
         for lamp in &scene.lamps {
             let (color, intensity) = parted(lamp.color.into());
             let (range, source_radius, cast_shadows) = (lamp.range, lamp.source_radius, lamp.shadow != 0);
@@ -229,7 +246,8 @@ impl Stage {
         }
 
         let mut extractor = Extractor3D::default();
-        extractor.set_library(Some(&Meshes3D::shared(Arc::new(Mutex::new(service)))));
+        let meshes = Meshes3D::shared(Arc::new(Mutex::new(service)));
+        extractor.set_library(Some(&meshes));
         extractor.share_parts(options.parts);
         let mut renderer = SceneRenderer3D::on(&device);
         renderer.render_mut().time_steps(true);
@@ -251,12 +269,15 @@ impl Stage {
             renderer,
             extractor,
             entities,
+            meshes,
+            grows: scene.growth.is_some(),
             items,
             surroundings,
             threshold_px: settings.threshold_px,
             settings,
             probes,
             wind: options.wind,
+            amount: 1.0,
             size: options.size,
             camera: Camera::default(),
             frames: 0,
@@ -267,7 +288,17 @@ impl Stage {
     /// Sets the camera, its light and the ball to a time of the path.
     fn go(&mut self, scene: &World, time: f32) {
         self.extractor.set_time(time.into());
-        let (from, to) = scene.eye(time);
+        self.look(scene, scene.eye(time));
+        let Some((at, place)) = scene.ball_at(time) else { return };
+        if let Some(ball) = self.entities.entity_mut(self.items[at])
+            && let Some(there) = ball.transform3d_mut()
+        {
+            *there = transform(place);
+        }
+    }
+
+    /// Sets the camera, and the light as it is there.
+    fn look(&mut self, scene: &World, (from, to): (Vec3, Vec3)) {
         let projection = Projection3D::Perspective { fov: scene.fov };
         self.camera = Camera { position: from, rotation: towards(to - from), projection, near: 0.05 };
         let mut fill = scene.fill(from);
@@ -276,10 +307,10 @@ impl Stage {
             (fill.ambient, fill.sky) = (Vec3::ZERO, 1.0);
         }
         let (ambient, strongest) = parted(fill.ambient);
-        if let Some(mut weather) = self.entities.get_mut::<Weather>(self.surroundings) {
+        if let Some(weather) = self.entities.get_mut::<Weather>(self.surroundings) {
             weather.wind = self.wind;
         }
-        if let Some(mut environment) = self.entities.get_mut::<WorldEnvironment3D>(self.surroundings) {
+        if let Some(environment) = self.entities.get_mut::<WorldEnvironment3D>(self.surroundings) {
             *environment = WorldEnvironment3D {
                 ambient,
                 // The scene has what comes from each direction, and the component what arrives on a surface.
@@ -290,15 +321,61 @@ impl Stage {
                 tonemap: ToneMap3D::Agx,
                 exposure: Exposure3D::Manual,
                 exposure_ev100: fill.ev,
+                foliage_amount: self.amount,
                 ..Default::default()
             };
         }
-        let Some((at, place)) = scene.ball_at(time) else { return };
-        if let Some(mut ball) = self.entities.entity_mut(self.items[at])
-            && let Some(there) = ball.transform3d_mut()
-        {
-            *there = transform(place);
+    }
+
+    /// How many metres in front of the camera the surface of each pixel is, from a cut to a place, and the size of the picture.
+    /// Endless for the sky. With an `amount` of 0 there are only the plants that are the same in every quality.
+    pub fn depths(&mut self, scene: &World, eye: (Vec3, Vec3), amount: f32) -> Outcome<([u32; 2], Vec<f32>)> {
+        self.amount = amount;
+        self.look(scene, eye);
+        self.extractor.cut();
+        self.table.clear();
+        self.settle()?;
+        self.amount = 1.0;
+        let depth = self.renderer.render().targets(0).ok_or("nothing was drawn")?.depth.texture.clone();
+        let near = self.camera.near;
+        let (size, texels) = self.texels(&depth, wgpu::TextureAspect::DepthOnly)?;
+        Ok((size, texels.into_iter().map(|texel| near / f32::from_bits(texel)).collect()))
+    }
+
+    /// So many frames from where the camera stands, one every 60th of a second, so that the wind goes on. The first ones after a cut
+    /// have more to do and don't count.
+    pub fn linger(&mut self, frames: u32) -> Outcome<Vec<Frame>> {
+        const BEFORE: u32 = 30;
+        let mut found = vec![];
+        for number in 0..BEFORE + frames {
+            self.extractor.set_time(f64::from(number) / 60.0);
+            let cpu_ms = self.draw()?;
+            if number >= BEFORE {
+                found.push(self.counted(cpu_ms)?);
+            }
         }
+        self.extractor.set_time(0.0);
+        Ok(found)
+    }
+
+    /// How many plants with a model stand around the camera, and how many blades of grass and low leaves are in the picture at most.
+    pub fn plants(&self) -> Outcome<(usize, u32)> {
+        let mut blades = 0;
+        for draws in self.renderer.render().grass_draws(0) {
+            let draws: Vec<u32> = self.buffer(draws, 0, draws.size())?;
+            blades += draws.chunks(5).map(|draw| draw[1] * BLADES).sum::<u32>();
+        }
+        Ok((self.extractor.plants_around(), blades))
+    }
+
+    /// Where the surface of a pixel is that is so far in front of the camera.
+    pub fn place(&self, [width, height]: [u32; 2], pixel: usize, depth: f32) -> Vec3 {
+        let Projection3D::Perspective { fov } = self.camera.projection else { panic!("only perspective") };
+        let (x, y) = (pixel as u32 % width, pixel as u32 / width);
+        let across = (fov.to_radians() * 0.5).tan() * 2.0 / height as f32;
+        let right = (x as f32 + 0.5 - 0.5 * width as f32) * across;
+        let up = (0.5 * height as f32 - y as f32 - 0.5) * across;
+        self.camera.position + self.camera.rotation * (Vec3::new(right, up, -1.0) * depth)
     }
 
     /// Sets the camera to a time of the path as a cut.
@@ -330,7 +407,23 @@ impl Stage {
         self.device.submit(encoder);
         self.device.device.poll(wgpu::PollType::wait_indefinitely())?;
         self.frames += 1;
+        self.grow();
         Ok([walked, recorded - walked].map(|time| time.as_secs_f64() * 1e3))
+    }
+
+    /// Lets the plants grow by a frame, as a game does after each.
+    fn grow(&mut self) {
+        if !self.grows && self.extractor.grass().is_empty() {
+            return;
+        }
+        let ground = !self.grows || self.meshes.prepare_collisions(&self.entities, false) == 0;
+        if self.grows && ground {
+            self.meshes.provide_collisions(&mut self.entities);
+            Plants3D::find_ground(&mut self.entities);
+        }
+        let anew = Plants3D::grow(&mut self.entities, self.extractor.grass());
+        let grown = self.entities.resources.get::<Plants3D>();
+        self.grows = !ground || anew || self.extractor.grass().is_empty() || grown.is_none_or(Plants3D::is_growing);
     }
 
     /// Draws frames of a still camera until everything is loaded, the history has filled and the budget has found its
@@ -341,7 +434,7 @@ impl Stage {
         let (mut quiet, mut error, mut loaded) = (0, 0.0, 0);
         loop {
             self.draw()?;
-            let loading = self.extractor.is_loading();
+            let loading = self.extractor.is_loading() || self.grows;
             let stats = self.renderer.render().stats();
             // The budget follows the triangles for good, by less and less.
             let steady = (stats.error_px / error - 1.0f32).abs() < 0.01;
@@ -368,10 +461,23 @@ impl Stage {
         Ok(())
     }
 
+    /// The next frame at a place of the path, while the time of the wind is another one.
+    pub fn pass(&mut self, scene: &World, place: f32, time: f32) -> Outcome<()> {
+        self.go(scene, place);
+        self.extractor.set_time(time.into());
+        self.draw()?;
+        Ok(())
+    }
+
     /// The next frame of the path, with what it gave.
     pub fn step(&mut self, scene: &World, time: f32) -> Outcome<Frame> {
         self.go(scene, time);
         let cpu_ms = self.draw()?;
+        self.counted(cpu_ms)
+    }
+
+    /// What the last frame gave.
+    pub fn counted(&mut self, cpu_ms: [f64; 2]) -> Outcome<Frame> {
         let (counters, table) = {
             let scene = self.renderer.render().scene().ok_or("nothing was drawn")?;
             let counters: Vec<u32> = self.buffer(&scene.counters, 0, u64::from(COUNTER_WORDS) * 4)?;
@@ -389,12 +495,14 @@ impl Stage {
         let ms: Vec<f64> = stats.gpu_ms.iter().map(|(_, ms)| f64::from(*ms)).collect();
         let frame = Frame {
             triangles: at(C_TRIANGLES),
+            triangles_of_cubes: at(C_CUBES),
             clusters_tested: at(C_CLUSTERS) + at(C_CLUSTERS + 1),
             clusters_drawn: at(C_VISIBLE),
             clusters_software: at(C_RASTER + BIN_SOFTWARE),
             overflow: at(C_OVERFLOW),
             full: [nodes, clusters, share(C_VISIBLE, VISIBLE_CAP)],
             error_px: stats.error_px,
+            over_budget: stats.over_budget,
             pages_resident: stats.pages_resident,
             pages_missing: stats.pages_missing,
             shadow_resident: table.iter().filter(|slot| **slot != 0).count(),
@@ -410,6 +518,17 @@ impl Stage {
     /// The finished picture of the last frame, as RGBA bytes, and its size, which a preset can make smaller.
     pub fn picture(&mut self) -> Outcome<([u32; 2], Vec<u8>)> {
         let layer = self.renderer.layers().get(GpuLayer::default()).ok_or("nothing was drawn")?.texture().clone();
+        let (size, texels) = self.texels(&layer, wgpu::TextureAspect::All)?;
+        // The layer has 10 bits a colour.
+        let rgba = |word: u32| {
+            let byte = |shift: u32| (((word >> shift & 1023) * 255 + 511) / 1023) as u8;
+            [byte(0), byte(10), byte(20), 255]
+        };
+        Ok((size, texels.into_iter().flat_map(rgba).collect()))
+    }
+
+    /// Reads a texture of 4 bytes a pixel back.
+    fn texels(&self, layer: &wgpu::Texture, aspect: wgpu::TextureAspect) -> Outcome<([u32; 2], Vec<u32>)> {
         let (width, height) = (layer.width(), layer.height());
         let row = (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
         let staging = self.device.device.create_buffer(&wgpu::BufferDescriptor {
@@ -421,17 +540,12 @@ impl Stage {
         let mut encoder = self.device.encoder("read back");
         let layout = wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None };
         let to = wgpu::TexelCopyBufferInfo { buffer: &staging, layout };
-        encoder.copy_texture_to_buffer(layer.as_image_copy(), to, layer.size());
+        let from = wgpu::TexelCopyTextureInfo { aspect, ..layer.as_image_copy() };
+        encoder.copy_texture_to_buffer(from, to, wgpu::Extent3d { width, height, depth_or_array_layers: 1 });
         self.device.submit(encoder);
-        let bytes: Vec<u8> = self.buffer(&staging, 0, staging.size())?;
-        // The layer has 10 bits a colour.
-        let pixels = bytes.chunks_exact(row as usize).flat_map(|r| r[..width as usize * 4].as_chunks::<4>().0);
-        let rgba = |pixel: &[u8; 4]| {
-            let word = u32::from_le_bytes(*pixel);
-            let byte = |shift: u32| (((word >> shift & 1023) * 255 + 511) / 1023) as u8;
-            [byte(0), byte(10), byte(20), 255]
-        };
-        Ok(([width, height], pixels.flat_map(rgba).collect()))
+        let words: Vec<u32> = self.buffer(&staging, 0, staging.size())?;
+        let rows = words.chunks_exact(row as usize / 4).flat_map(|row| &row[..width as usize]);
+        Ok(([width, height], rows.copied().collect()))
     }
 
     /// Lines about memory. What a backend does not tell is said to be not measured.

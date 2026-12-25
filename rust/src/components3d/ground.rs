@@ -203,6 +203,8 @@ pub(crate) struct GroundAsked {
     there: [bool; 4],
     /// The names that the layers have in their document, empty where a layer has none or isn't there.
     names: [String; 4],
+    /// What the layers say they are made of.
+    made_of: [MadeOf; 4],
 }
 
 #[derive(Clone)]
@@ -267,6 +269,18 @@ impl GroundAsked {
     /// The name of the layer that there is most of at `place` in the world, where it lies and how much of it there is.
     /// `None` until the mask is read.
     pub fn under(&self, masks: &GroundMasks3D, place: Vec3) -> Option<(&str, &'static str, f32)> {
+        let (most, share) = self.most(masks, place)?;
+        Some((&self.names[most], ["base", "red", "green", "blue"][most], share))
+    }
+
+    /// What that layer is made of, by itself or by its name.
+    #[cfg(feature = "scripting")]
+    pub fn made_of(&self, masks: &GroundMasks3D, place: Vec3) -> Option<MadeOf> {
+        let (most, _) = self.most(masks, place)?;
+        self.made_of[most].known().or_else(|| MadeOf::of_name(&self.names[most]))
+    }
+
+    fn most(&self, masks: &GroundMasks3D, place: Vec3) -> Option<(usize, f32)> {
         let shares = match &self.lies {
             Lies::Mask(mask, stamp) => GroundReader { mask: masks.get(mask), stamp: stamp.clone() }.shares(place)?,
             Lies::Vertices(mesh, into) => {
@@ -275,7 +289,7 @@ impl GroundAsked {
         };
         let there = (0..4).filter(|&at| at == 0 || self.there[at]);
         let most = there.max_by(|&a, &b| shares[a].total_cmp(&shares[b]))?;
-        Some((&self.names[most], ["base", "red", "green", "blue"][most], shares[most]))
+        Some((most, shares[most]))
     }
 }
 
@@ -394,7 +408,10 @@ impl Ground3D {
                 names[at].clone_from(name);
             }
         }
-        Some(GroundAsked { lies, there: layers.map(|layer| layer.is_some()), names })
+        let made_of = layers.map(|layer| {
+            layer.and_then(|layer| world.component::<GroundLayer3D>(layer)).map_or(MadeOf::Auto, |layer| layer.made_of)
+        });
+        Some(GroundAsked { lies, there: layers.map(|layer| layer.is_some()), names, made_of })
     }
 
     /// The components of [`layers`](Self::layers).
