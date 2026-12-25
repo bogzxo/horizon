@@ -36,6 +36,7 @@ mod inputs;
 mod late;
 mod nearest;
 pub mod light;
+pub mod look;
 pub mod material;
 pub mod memory;
 mod parts;
@@ -63,6 +64,7 @@ pub mod weather;
 pub mod wind;
 
 pub use api::*;
+pub use look::{ColorTable, DirtMask, Lens3D, Look3D, Mask, TableError, TableShare};
 pub use weather::Weather3D;
 #[cfg(target_arch = "wasm32")]
 pub use rehearsal::Rehearsal;
