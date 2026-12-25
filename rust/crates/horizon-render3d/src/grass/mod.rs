@@ -75,6 +75,8 @@ const EARTHS: usize = 3;
 
 /// `BUNDLE` in grass.wgsl, the most bundles that a field has room for of each detail, and the bends of a blade by its detail.
 const BUNDLE: u32 = 32;
+/// The same for tools that count.
+pub const BLADES: u32 = BUNDLE;
 const ROOM: u32 = 32_768;
 /// Bytes of the arguments of a draw with corners that are shared.
 const DRAW_SIZE: u64 = 20;
@@ -510,6 +512,14 @@ pub struct Grass {
     views: Vec<Vec<Option<Patch>>>,
     /// Whether the log has it that a field asks for too much.
     told: bool,
+}
+
+impl Grass {
+    /// The arguments of the draws of every field in a view: five words for each of three details, of which the second is how many
+    /// bundles of [`BLADES`] it has in view.
+    pub fn draws(&self, view: usize) -> impl Iterator<Item = &wgpu::Buffer> {
+        self.views.get(view).into_iter().flatten().flatten().map(|patch| &patch.draws)
+    }
 }
 
 impl Kit {

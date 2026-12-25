@@ -19,6 +19,8 @@
 //! `software=24` for the pixels up to which the compute raster draws a cluster, and the sizes `grass=`, `flowers=`, `trees=`, `forest_grass=`, `ferns=`. The
 //! folders can also be `PLANTS3D_PLANTS` and `PLANTS3D_PROJECT`.
 //!
+//! Without a preset `floor` goes through all four, and writes a picture of each place with the time of a frame and the number of plants.
+//!
 //! A report has plants that sway in a breeze of 0.4, as a game has, and says so in its first line. Reports from before
 //! 25 December 2026 are of stiff plants, which cost less. The other commands compare pictures or look at shapes, so
 //! their plants are stiff unless `wind=` or `sways` is given.
@@ -171,11 +173,12 @@ mod run {
                 _ => return Err(format!("what is {arg}?").into()),
             }
         }
-        let sways = sways.unwrap_or(wind.is_some() || settings.command == Command::Report);
+        let sways = sways.unwrap_or(wind.is_some() || matches!(settings.command, Command::Report | Command::Floor));
         settings.options.sways = sways;
         let usual = match settings.command {
             Command::Report => "balanced",
-            Command::Floor => "cinematic",
+            // All of them.
+            Command::Floor => "",
             _ => "sharp",
         };
         settings.options.preset = preset.unwrap_or_else(|| usual.into());
@@ -353,6 +356,7 @@ mod run {
         let mut good = true;
         for (way, least) in [("ahead", 0.05), ("45_down", 0.05), ("straight_down", 0.1)] {
             let (mut all, mut bare, mut overflow, mut full) = (0usize, 0usize, 0, 0.0f32);
+            let mut lines = vec![];
             for (number, [from, to]) in places.iter().enumerate() {
                 let eye = Vec3::new(from.x, ground.at(*from) + 1.7, from.y);
                 let along = (*to - *from).normalize();
@@ -366,7 +370,9 @@ mod run {
                 let (size, without) = stage.depths(scene, eye, 0.0)?;
                 let (_, with) = stage.depths(scene, eye, 1.0)?;
                 save(&settings.out.join(format!("{name}_{way}_{number}_{}.png", settings.options.preset)), &stage.picture()?)?;
+                let (plants, blades) = stage.plants()?;
                 let frame = stage.counted([0.0; 2])?;
+                let before = (all, bare);
                 overflow |= frame.overflow;
                 full = frame.full.into_iter().fold(full, f32::max);
                 for (pixel, (without, with)) in without.iter().zip(&with).enumerate() {
@@ -378,6 +384,12 @@ mod run {
                     all += 1;
                     bare += usize::from((with - without).abs() < 0.003 + 0.001 * without);
                 }
+                let turn = crate::report::turn(&stage.linger(60)?);
+                let seen = (bare - before.1) as f32 / (all - before.0).max(1) as f32 * 100.0;
+                lines.push(format!(
+                    "{name}_{way}_{number}_{}.png, {seen:.1} % floor, {:.2} ms card, {:.2} ms processor, {plants} plants, {blades} blades, {} triangles, {:.2} px error",
+                    settings.options.preset, turn.card, turn.processor, frame.triangles, frame.error_px
+                ));
             }
             let share = bare as f32 / all.max(1) as f32;
             println!(
@@ -386,6 +398,7 @@ mod run {
                 share * 100.0,
                 full * 100.0
             );
+            lines.iter().for_each(|line| println!("  {line}"));
             good &= all > 0 && overflow == 0 && (share <= least || settings.options.preset != "cinematic");
         }
         Ok(good)
@@ -417,7 +430,7 @@ mod run {
     }
 
     pub fn main() -> Outcome<()> {
-        let settings = settings(std::env::args().skip(1))?;
+        let mut settings = settings(std::env::args().skip(1))?;
         horizon::render3d::trial::known()?;
         let list = settings.trials.as_deref().map(crate::turns::read).transpose()?;
         if settings.command == Command::Levels && !settings.models.is_empty() {
@@ -445,14 +458,21 @@ mod run {
                 levels(&scene.sources, scene.fov, settings.options.size[1])?;
                 continue;
             }
+            if settings.command == Command::Floor {
+                let given = settings.options.preset.clone();
+                let presets: &[&str] = if given.is_empty() { &["low", "balanced", "high", "cinematic"] } else { &[&given] };
+                for preset in presets {
+                    settings.options.preset = preset.to_string();
+                    let mut stage = Stage::new(&settings.options, &scene)?;
+                    seen += usize::from(!floor(&mut stage, &scene, name, &settings)?);
+                }
+                settings.options.preset = given;
+                continue;
+            }
             let mut stage = Stage::new(&settings.options, &scene)?;
             println!("{name}: {} instances, ready after {:.0} s", scene.items.len(), start.elapsed().as_secs_f32());
             if settings.command == Command::Steps {
                 stepping += usize::from(!steps(&mut stage, &scene, name, &settings.out)?);
-                continue;
-            }
-            if settings.command == Command::Floor {
-                seen += usize::from(!floor(&mut stage, &scene, name, &settings)?);
                 continue;
             }
             if let Some(list) = list.as_ref().filter(|_| settings.command == Command::Report) {
@@ -512,6 +532,7 @@ mod run {
             assert_eq!(wind("report stiff wind=0.4"), (false, 0.4));
             assert_eq!(wind("steps"), (false, 0.0));
             assert_eq!(wind("steps sways"), (true, BREEZE));
+            assert_eq!(wind("floor"), (true, BREEZE));
         }
     }
 }

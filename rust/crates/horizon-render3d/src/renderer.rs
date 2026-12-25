@@ -518,6 +518,11 @@ impl Render3D {
         self.scene.as_ref().map(|(scene, _)| &**scene)
     }
 
+    /// What was drawn of each field of grass in a view of the last frame, see [`Grass::draws`](crate::grass::Grass::draws).
+    pub fn grass_draws(&self, view: usize) -> impl Iterator<Item = &wgpu::Buffer> {
+        self.scene.iter().flat_map(move |(_, passes)| passes.grass.draws(view))
+    }
+
     /// The textures of a view of the last frame, for the same tools.
     pub fn targets(&self, view: usize) -> Option<&ViewResources> {
         self.views.get(view).map(|view| &view.resources)

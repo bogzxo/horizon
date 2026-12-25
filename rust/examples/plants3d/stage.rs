@@ -14,6 +14,7 @@ use horizon::core::Color;
 use horizon::core::threading::WorkScheduler;
 use horizon::graphics::GraphicsDevice;
 use horizon::render3d::frame::FRAME;
+use horizon::render3d::grass::BLADES;
 use horizon::render3d::nanite::CookOptions;
 use horizon::render3d::nanite::gpu::*;
 use horizon::render3d::resources::MAX_LIGHTS;
@@ -333,6 +334,32 @@ impl Stage {
         let near = self.camera.near;
         let (size, texels) = self.texels(&depth, wgpu::TextureAspect::DepthOnly)?;
         Ok((size, texels.into_iter().map(|texel| near / f32::from_bits(texel)).collect()))
+    }
+
+    /// So many frames from where the camera stands, one every 60th of a second, so that the wind goes on. The first ones after a cut
+    /// have more to do and don't count.
+    pub fn linger(&mut self, frames: u32) -> Outcome<Vec<Frame>> {
+        const BEFORE: u32 = 30;
+        let mut found = vec![];
+        for number in 0..BEFORE + frames {
+            self.extractor.set_time(f64::from(number) / 60.0);
+            let cpu_ms = self.draw()?;
+            if number >= BEFORE {
+                found.push(self.counted(cpu_ms)?);
+            }
+        }
+        self.extractor.set_time(0.0);
+        Ok(found)
+    }
+
+    /// How many plants with a model stand around the camera, and how many blades of grass and low leaves are in the picture at most.
+    pub fn plants(&self) -> Outcome<(usize, u32)> {
+        let mut blades = 0;
+        for draws in self.renderer.render().grass_draws(0) {
+            let draws: Vec<u32> = self.buffer(draws, 0, draws.size())?;
+            blades += draws.chunks(5).map(|draw| draw[1] * BLADES).sum::<u32>();
+        }
+        Ok((self.extractor.plants_around(), blades))
     }
 
     /// Where the surface of a pixel is that is so far in front of the camera.
