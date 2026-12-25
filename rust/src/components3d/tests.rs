@@ -3,6 +3,7 @@ use glam::{Quat, Vec2, Vec3, Vec4};
 use super::*;
 use crate::assets2d::{EntityLayer, Registry, SceneSpec, SpawnReport, standard_snapshot_codecs};
 use crate::components2d::{Hurtbox2D, SpriteRenderer};
+use crate::nature::MadeOf;
 use crate::physics3d::{Filter, Hit3D};
 use crate::render3d::nanite::CollisionMesh;
 use crate::scene::{EntityId, SnapshotError, Spatial, Transform3D, World};
@@ -75,6 +76,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             normal_map: AssetPath::new("b.png"),
             orm_map: AssetPath::new("c.png"),
             emissive_map: AssetPath::new("d.png"),
+            made_of: MadeOf::Glass,
         },
         Ground3D {
             slot: "earth".into(),
@@ -97,6 +99,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             normal_map: AssetPath::new("b.png"),
             orm_map: AssetPath::new("c.png"),
             height_map: AssetPath::new("d.png"),
+            made_of: MadeOf::Gravel,
         },
         DirectionalLight3D { color: color(0.2), illuminance: 12_000.0, angular_size: 1.5, cast_shadows: false },
         OmniLight3D { color: color(0.3), intensity: 90.0, range: 7.0, source_radius: 0.3, cast_shadows: true },
@@ -273,6 +276,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             enabled: false,
             layer: 1 << 31,
             mask: 0b101,
+            made_of: MadeOf::Cloth,
             // No field of a document.
             geometry: None,
         },

@@ -14,6 +14,7 @@ use crate::blockout3d::{BlockShape, BlockSpec, RoomOpening, RoomSide};
 use crate::core::Color;
 use crate::graphics::Card;
 use crate::graphics::wgpu::{Backend, DeviceType};
+use crate::nature::MadeOf;
 pub use crate::physics3d::{
     BlockCollider3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, Joint3D, JointKind3D, RigidBody3D,
     SpringArm3D,
@@ -157,6 +158,10 @@ pub struct PrototypeBlock3D {
     pub size: Vec3,
     /// Name of a prototype material, such as `orange` or `putty`.
     pub material: String,
+    /// What it is made of. Its weight, its grip, the sound of a step on it and how it looks in the rain go by that. `Auto`
+    /// goes by a word in the name of the material.
+    #[serde(default)]
+    pub made_of: MadeOf,
     /// Whether things bump into it.
     pub collide: bool,
     /// How many steps stairs have.
@@ -194,6 +199,7 @@ impl Default for PrototypeBlock3D {
             shape: BlockKind3D::Box,
             size: Vec3::ONE,
             material: "putty".into(),
+            made_of: MadeOf::Auto,
             collide: true,
             steps: 8,
             open_below: false,
@@ -255,6 +261,10 @@ impl PrototypeBlock3D {
 pub struct Material3D {
     /// Name of the slot of the model that gets this material. Empty for the first one.
     pub slot: String,
+    /// What it is made of. Its weight, its grip, the sound of a step on it and how it looks in the rain go by that. `Auto`
+    /// goes by a word in the names of the slot and of the entity.
+    #[serde(default)]
+    pub made_of: MadeOf,
     /// Colour of the surface, multiplied with its map.
     pub base_color: Vec4,
     /// 1 for metal, 0 for everything else.
@@ -310,6 +320,7 @@ impl Default for Material3D {
     fn default() -> Self {
         Self {
             slot: String::new(),
+            made_of: MadeOf::Auto,
             base_color: Vec4::ONE,
             metallic: 0.0,
             roughness: 0.6,
