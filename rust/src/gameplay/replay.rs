@@ -98,7 +98,7 @@ impl GameplayHost {
             .filter(|entry| entry.tick >= from && entry.tick <= to)
             .filter_map(|entry| {
                 let &(_, position, rotation, space) =
-                    entry.poses.iter().find(|(id, ..)| *id == entity)?;
+                    entry.poses.iter().flat_map(|piece| &**piece).find(|(id, ..)| *id == entity)?;
                 Some(TrailPose {
                     tick: entry.tick,
                     position,

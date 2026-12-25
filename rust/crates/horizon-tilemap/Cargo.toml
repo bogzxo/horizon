@@ -10,11 +10,12 @@ graphics = ["dep:horizon-graphics"]
 physics2d = ["dep:horizon-physics2d"]
 particles = ["dep:horizon-particles"]
 content = ["dep:horizon-content"]
-lighting = ["dep:horizon-lighting", "dep:horizon-core"]
+lighting = ["dep:horizon-lighting"]
 
 [dependencies]
 serde.workspace = true
 glam.workspace = true
+horizon-core.workspace = true
 hidl-syntax = { path = "../../../../hidl/rust/crates/hidl-syntax" }
 roxmltree = "0.20"
 base64 = "0.22"
@@ -24,7 +25,6 @@ horizon-physics2d = { workspace = true, optional = true }
 horizon-particles = { workspace = true, optional = true }
 horizon-content = { workspace = true, optional = true }
 horizon-lighting = { workspace = true, optional = true }
-horizon-core = { workspace = true, optional = true }
 
 [lints]
 workspace = true

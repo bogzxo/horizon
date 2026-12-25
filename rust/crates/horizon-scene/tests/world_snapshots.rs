@@ -778,3 +778,65 @@ fn resource_insertion_order_does_not_affect_snapshot_bytes() {
     assert_eq!(&sa[..12], &sb[..12]);
     assert_eq!(&sa[20..], &sb[20..]);
 }
+
+#[test]
+fn a_kept_world_shares_what_stayed_as_it_was() {
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let codecs = base_codecs(&log);
+    let (mut w, ..) = build_world(&log);
+    let ids: Vec<_> = (0..800).map(|n| w.spawn(format!("thing {n}"))).collect();
+    w.initialize_all();
+    w.fixed_update(0.25);
+    let mut room = Vec::new();
+    let first = w.keep(&codecs, &mut room, None).unwrap();
+    let all = room.len();
+    let snapshot = w.snapshot(&codecs).unwrap();
+
+    // Nothing but the count of passes and two entities that move.
+    w.fixed_update(0.25);
+    w.transform_mut(ids[400]).unwrap().position.x = 9.0;
+    let second = w.keep(&codecs, &mut room, Some(&first)).unwrap();
+    assert!(all > 100_000, "{all}");
+    assert!(second.own_bytes(&first) < 20_000, "{} of {all}", second.own_bytes(&first));
+    let moved = w.snapshot(&codecs).unwrap();
+
+    // One name that is longer moves only what stands with it.
+    w.entity_mut(ids[100]).unwrap().name = "a name that is longer than before".into();
+    let third = w.keep(&codecs, &mut room, Some(&second)).unwrap();
+    assert!(third.own_bytes(&second) < 12_000, "{}", third.own_bytes(&second));
+
+    // Going back is what restoring a snapshot of that tick is.
+    for (kept, snapshot) in [(&first, &snapshot), (&second, &moved)] {
+        w.go_back(kept, &codecs).unwrap();
+        let back = w.snapshot(&codecs).unwrap();
+        w.restore(snapshot, &codecs).unwrap();
+        assert_eq!(back, w.snapshot(&codecs).unwrap());
+    }
+}
+
+#[test]
+fn what_is_on_a_shelf_comes_back_as_itself() {
+    use horizon_scene::shelf::Kept;
+
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Cells(Kept<Vec<u32>>);
+    impl Component for Cells {}
+
+    let mut codecs = SnapshotCodecs::new();
+    codecs.component("cells/1", horizon_scene::encode_snapshot_state::<Cells>, horizon_scene::decode_snapshot_state::<Cells>).unwrap();
+    let mut w = World::new();
+    let id = w.spawn("map");
+    w.add(id, Cells(vec![1; 10_000].into())).unwrap();
+    w.initialize_all();
+    let cells = |w: &World| w.get::<Cells>(id).unwrap().0.clone();
+    let mut room = Vec::new();
+    let kept = w.keep(&codecs, &mut room, None).unwrap();
+    assert!(room.len() < 1000, "the cells aren't in the bytes, which are {}", room.len());
+    let before = cells(&w);
+    w.get_mut::<Cells>(id).unwrap().0[5] = 7;
+    // A snapshot by itself has them, and the world that was kept doesn't notice the write.
+    assert!(w.snapshot(&codecs).unwrap().as_bytes().len() > 40_000);
+    w.go_back(&kept, &codecs).unwrap();
+    assert!(cells(&w).is_same(&before));
+    assert_eq!(cells(&w)[5], 1);
+}

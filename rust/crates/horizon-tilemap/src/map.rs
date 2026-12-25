@@ -1,6 +1,7 @@
 use std::{collections::HashMap, sync::OnceLock};
 
 use glam::{Vec2, Vec3, Vec4};
+use horizon_core::shelf::Kept;
 use roxmltree::Document;
 
 use crate::properties::{
@@ -327,8 +328,8 @@ pub struct TileMapLayer {
     pub repeat_y: bool,
     pub image_x: f32,
     pub image_y: f32,
-    pub(crate) gids: Vec<u32>,
-    pub(crate) flips: Vec<TileFlip>,
+    pub(crate) gids: Kept<Vec<u32>>,
+    pub(crate) flips: Kept<Vec<TileFlip>>,
     pub(crate) width: i32,
     pub(crate) height: i32,
     pub(crate) left: i32,
@@ -467,12 +468,12 @@ pub struct TileMap {
     pub background_color: Option<Vec4>,
     pub properties: TileMapProperties,
     pub layers: Vec<TileMapLayer>,
-    pub objects: Vec<crate::object::TileMapObject>,
-    pub(crate) tilesets: Vec<TileSetInfo>,
+    pub objects: Kept<Vec<crate::object::TileMapObject>>,
+    pub(crate) tilesets: Kept<Vec<TileSetInfo>>,
     pub(crate) dependencies: Vec<String>,
     pub(crate) directory: String,
     /// Of a map that is from a `.tiles.hor`.
-    pub(crate) painted: Option<crate::painted::Painted>,
+    pub(crate) painted: Option<Kept<crate::painted::Painted>>,
     /// See [`TileMap::reach`].
     #[serde(skip)]
     pub(crate) reach: OnceLock<TileReach>,
@@ -674,8 +675,8 @@ impl TileMap {
             background_color,
             properties,
             layers: Vec::new(),
-            objects: Vec::new(),
-            tilesets,
+            objects: Kept::default(),
+            tilesets: tilesets.into(),
             dependencies: Vec::new(),
             directory: directory.to_owned(),
             painted: None,
@@ -721,7 +722,7 @@ impl TileMap {
             &mut template_cache,
         )?;
         map.layers = layers;
-        map.objects = objects;
+        map.objects = objects.into();
 
         Ok(map)
     }
@@ -1638,8 +1639,8 @@ where
             repeat_y: false,
             image_x: 0.0,
             image_y: 0.0,
-            gids: Vec::new(),
-            flips: Vec::new(),
+            gids: Kept::default(),
+            flips: Kept::default(),
             width: ctx.width,
             height: ctx.height,
             left: ctx.left,
@@ -1698,8 +1699,8 @@ fn parse_tile_layer_data(
     layer.left = ctx.left;
     layer.top = ctx.top;
     let total = (width.max(0) as usize) * (height.max(0) as usize);
-    layer.gids = vec![0; total];
-    layer.flips = vec![TileFlip::NONE; total];
+    layer.gids = vec![0; total].into();
+    layer.flips = vec![TileFlip::NONE; total].into();
 
     let Some(data) = node.children().find(|n| n.has_tag_name("data")) else {
         return;
@@ -1805,6 +1806,7 @@ fn place_tiles(
     if w <= 0 {
         return;
     }
+    let (gids, flips) = (&mut *layer.gids, &mut *layer.flips);
     for (from, raw) in (0i64..).zip(vals) {
         let (row, col) = (from / w, from % w);
         if row >= h {
@@ -1817,9 +1819,9 @@ fn place_tiles(
             continue;
         }
         let to = (ly * i64::from(ctx.width) + lx) as usize;
-        if to < layer.gids.len() {
-            layer.gids[to] = gid;
-            layer.flips[to] = flip;
+        if to < gids.len() {
+            gids[to] = gid;
+            flips[to] = flip;
         }
     }
 }
