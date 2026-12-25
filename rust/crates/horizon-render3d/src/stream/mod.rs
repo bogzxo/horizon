@@ -329,7 +329,8 @@ impl Stream {
     /// Makes the geometry heap larger, by a quarter at least, when what is in use and what is asked for doesn't fit.
     ///
     /// The driver may take several milliseconds to make so large a buffer. With `jobs` and
-    /// [`HEAP_AHEAD`](crate::trial::HEAP_AHEAD) it does so on another thread, and starts while an eighth is still free.
+    /// [`HEAP_AHEAD`](crate::trial::HEAP_AHEAD) it does so on another thread, and starts while an eighth is still free. In a
+    /// browser nothing of the card can go to another thread, so it is always made here.
     fn make_room(&mut self, gpu: &Gpu, scene: &mut SceneResources, jobs: Option<&Arc<dyn PageJobs>>) {
         let Some(residency) = &mut self.residency else { return };
         let (now, most) = (scene.capacity.heap_pages, scene.most_heap_pages);
@@ -349,7 +350,7 @@ impl Stream {
                 _ => self.larger = None,
             }
         }
-        let jobs = jobs.filter(|_| self.ahead || crate::trial::HEAP_AHEAD.on());
+        let jobs = jobs.filter(|_| cfg!(not(target_arch = "wasm32")) && (self.ahead || crate::trial::HEAP_AHEAD.on()));
         if now >= most || self.pending.is_empty() && self.requests.is_empty() {
             return;
         }
@@ -369,6 +370,7 @@ impl Stream {
             return;
         }
         let wanted = (needed as u32).max(now + now / 4).next_multiple_of(HEAP_STEP).min(most);
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(jobs) = jobs {
             let (send, made) = mpsc::channel();
             let gpu = gpu.clone();

@@ -69,6 +69,8 @@ const BITS: usize = 3;
 const SORT: usize = 4;
 const SORTED: usize = 5;
 const CHANGED: usize = 6;
+/// What `filter_places` in shadow_bits.wgsl takes, two places in each. See [`filter_places`].
+type FilterPlaces = [[f32; 4]; 40];
 /// A bit for each lamp that reaches a pixel, and four for the sun.
 const BITS_FORMAT: wgpu::TextureFormat = crate::resources::VISIBILITY_FORMAT;
 const BITS_GROUPS: &[&[BindGroupLayoutEntry]] = &[
@@ -76,7 +78,7 @@ const BITS_GROUPS: &[&[BindGroupLayoutEntry]] = &[
         uniform::<GpuView>(0, C),
         uniform::<GpuEnvironment>(1, C),
         uniform::<GpuFroxelView>(2, C),
-        uniform::<[[f32; 4]; 40]>(3, C),
+        uniform::<FilterPlaces>(3, C),
         texture_depth(4, C),
         texture_uint(6, C),
         texture_load(7, C),
@@ -183,7 +185,7 @@ pub const PASSES: &[PassDesc] = &[
                 uniform::<GpuView>(0, C),
                 uniform::<GpuEnvironment>(1, C),
                 uniform::<GpuFroxelView>(2, C),
-                uniform::<[[f32; 4]; 40]>(3, C),
+                uniform::<FilterPlaces>(3, C),
                 texture_depth(4, C),
                 texture_uint(6, C),
                 texture_load(7, C),
@@ -503,7 +505,7 @@ impl Light {
         let table = table.create_view(&Default::default());
         let into_table = bind(gpu, "BRDF table", &layouts[TABLE][0], &[(0, BindingResource::TextureView(&table))]);
         let list = |at: usize| compute(gpu, at, &layouts[at], &[]);
-        let places = uniform_buffer(gpu, "places of the filter", 40 * 16);
+        let places = uniform_buffer(gpu, "places of the filter", size_of::<FilterPlaces>() as u64);
         gpu.queue.write_buffer(&places, 0, bytemuck::cast_slice(&filter_places()));
         // The longest of all to compile.
         let light = || join(|| lit(gpu, &layouts, PLAIN), || Shadowed::new(gpu, &layouts, &[]));
