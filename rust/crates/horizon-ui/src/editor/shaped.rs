@@ -113,6 +113,7 @@ impl Row {
             ..TextLayout::default()
         };
         let mut style = theme.text;
+        let (mut next, mut coloured) = (style, 0..0);
         let at = Vec2::new(self.origin, top);
         // Glyphs are made at the size of the display's pixels, not stretched up to them.
         let density = canvas.text_density();
@@ -143,27 +144,10 @@ impl Row {
             if x + glyph.advance.abs() + px * 2. < clip.x || x - px * 2. > clip.right() {
                 continue;
             }
-            let i = spans.partition_point(|s| s.end() <= col);
-            let next = spans
-                .get(i)
-                .filter(|s| s.start <= col)
-                .map_or(theme.text, |span| {
-                    let end = rich.partition_point(|(source, _)| source.start <= col);
-                    let styled =
-                        end.checked_sub(1)
-                            .and_then(|i| rich.get(i))
-                            .and_then(|(source, kind)| {
-                                let unit = *kind == crate::editor_services::SemanticTokenKind::Unit
-                                    && span.kind == horizon_syntax::SyntaxKind::Number
-                                    && span.start == source.start
-                                    && span.length == source.length;
-                                ((source.kind == span.kind || unit)
-                                    && col < source.start + source.length)
-                                    .then(|| super::overlays::rich_semantic_ink(*kind, ink))
-                                    .flatten()
-                            });
-                    styled.unwrap_or_else(|| ink.color(span.kind))
-                });
+            // The letters of a word have one colour, so it is looked for once and not for each of them.
+            if !coloured.contains(&col) {
+                (next, coloured) = colour_at(col, spans, rich, theme.text, ink);
+            }
             if style != next {
                 if !run.glyphs.is_empty() {
                     draw_run(canvas, &run, style);
@@ -179,6 +163,89 @@ impl Row {
         *glyphs = run.glyphs;
     }
 }
+
+type Rich = (horizon_syntax::SemanticSpan, crate::editor_services::SemanticTokenKind);
+
+/// The colour of the letter at `col`, and the columns around it that have the same one for sure.
+fn colour_at(
+    col: usize,
+    spans: &[SyntaxSpan],
+    rich: &[Rich],
+    plain: Color,
+    ink: &crate::theme::syntax::SyntaxInk,
+) -> (Color, std::ops::Range<usize>) {
+    let i = spans.partition_point(|s| s.end() <= col);
+    let before = i.checked_sub(1).map_or(0, |i| spans[i].end());
+    let Some(span) = spans.get(i) else {
+        return (plain, before..usize::MAX);
+    };
+    if span.start > col {
+        return (plain, before..span.start);
+    }
+    let (mut from, mut to) = (before.max(span.start), span.end());
+    let end = rich.partition_point(|(source, _)| source.start <= col);
+    if let Some((next, _)) = rich.get(end) {
+        to = to.min(next.start);
+    }
+    let mut styled = None;
+    if let Some((source, kind)) = end.checked_sub(1).map(|i| &rich[i]) {
+        let source_end = source.start + source.length;
+        if col < source_end {
+            (from, to) = (from.max(source.start), to.min(source_end));
+            let unit = *kind == crate::editor_services::SemanticTokenKind::Unit
+                && span.kind == horizon_syntax::SyntaxKind::Number
+                && span.start == source.start
+                && span.length == source.length;
+            if source.kind == span.kind || unit {
+                styled = super::overlays::rich_semantic_ink(*kind, ink);
+            }
+        } else {
+            from = from.max(source_end);
+        }
+    }
+    (styled.unwrap_or_else(|| ink.color(span.kind)), from..to)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::editor_services::SemanticTokenKind;
+    use horizon_syntax::{SemanticSpan, SyntaxKind};
+
+    /// Whichever letter is asked first, the columns it names have the colour that each of them has when it is asked
+    /// on its own, and the letter itself is one of them.
+    #[test]
+    fn a_colour_counts_for_no_letter_that_has_another() {
+        let theme = crate::Theme::default();
+        let ink = theme.syntax_ink(theme.background);
+        let syntax = |kind, start, length| SyntaxSpan { kind, start, length, modifiers: Default::default() };
+        let named = |kind, start, length, is| (SemanticSpan { line: 0, kind, start, length, modifiers: Default::default() }, is);
+        let spans = [
+            syntax(SyntaxKind::Keyword, 2, 3),
+            syntax(SyntaxKind::Name, 6, 8),
+            syntax(SyntaxKind::Number, 14, 4),
+            syntax(SyntaxKind::Name, 20, 6),
+        ];
+        let rich = [
+            named(SyntaxKind::Name, 6, 3, SemanticTokenKind::Parameter),
+            named(SyntaxKind::Name, 10, 2, SemanticTokenKind::Property),
+            named(SyntaxKind::Number, 14, 4, SemanticTokenKind::Unit),
+            named(SyntaxKind::Keyword, 21, 2, SemanticTokenKind::Parameter),
+        ];
+        for rich in [&rich[..], &[]] {
+            let colour = |col| colour_at(col, &spans, rich, theme.text, &ink);
+            for col in 0..40 {
+                let (is, columns) = colour(col);
+                assert!(columns.contains(&col), "{col} in {columns:?}");
+                for other in columns.start..columns.end.min(40) {
+                    assert_eq!(colour(other).0, is, "{col} and {other}");
+                }
+            }
+        }
+        assert_ne!(colour_at(6, &spans, &rich, theme.text, &ink).0, theme.text);
+    }
+}
+
 impl CodeEditor {
     pub(super) fn editor_font(&self, font: &Font) -> Font {
         let mut cache = self.code_font.borrow_mut();
