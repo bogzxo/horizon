@@ -17,7 +17,7 @@ use super::sight::{Ball, Far, Tiles, UNKNOWN, balls_in};
 use super::stood::{self, Known, Shape, Stood};
 use super::{Field, GATHER_PASS, LIGHT, PASSES, PLACE, SIGHT, Stage, is_wanted};
 use crate::at_once::{array_at_once, join};
-use crate::capture::{Capture, FACES, Lit, NEAR, Studio};
+use crate::capture::{Capture, FACES, Gather, Lit, NEAR, Studio};
 use crate::frame::Passes;
 use crate::resources::{Gpu, SceneResources, storage_buffer, uniform_buffer};
 use crate::sky::bind;
@@ -378,6 +378,25 @@ struct Changes {
     things: Option<Vec<Ball>>,
 }
 
+/// The pipelines that draw the probes and gather what they find. They stay when the scene is another one, with which all of
+/// [`Work`] begins anew.
+pub struct Tools {
+    /// By place in `PASSES`, from `LIGHT` on.
+    stages: [Stage; 3],
+    gather: Gather,
+    pub(super) add: super::ease::Stage,
+}
+
+impl Tools {
+    pub fn new(gpu: &Gpu) -> Self {
+        debug_assert_eq!(GATHER_PASS.entry, PASSES[LIGHT].entry);
+        let stages = || array_at_once(|at| Stage::new(gpu, &PASSES[[LIGHT, SIGHT, PLACE][at]]));
+        let others = || join(|| Gather::new(gpu), || super::ease::adding(gpu));
+        let (stages, (gather, add)) = join(stages, others);
+        Self { stages, gather, add }
+    }
+}
+
 pub struct Work {
     capture: Capture,
     /// By place in `PASSES`, from `LIGHT` on.
@@ -491,16 +510,27 @@ pub fn draw_probes(passes: &mut Passes, gpu: &Gpu, scene: &mut SceneResources, w
     if !is_wanted(world) {
         // Probes that come to such a scene later find eyes that are used to it.
         (passes.gi.field, passes.gi.work, passes.gi.begins) = (None, None, 0);
-        // Most of a scene comes in one frame, and nobody has seen it while there is nothing in it.
-        passes.gi.seen_without |= !world.instances.is_empty() && world.views.iter().any(|view| !view.covered);
+        (passes.gi.waits, passes.gi.seen_without) = (false, passes.gi.seen_without || is_seen(world));
         return;
     }
-    let mut work = passes.gi.work.take().unwrap_or_else(|| Work::new(gpu));
+    let ready = [passes.gi.is_ready(gpu), passes.draws_faces(gpu)];
+    let (true, Some(tools)) = (ready == [true; 2], passes.gi.tools.made()) else {
+        // The scene is lit as one without probes until their pipelines are made, and then as one that gets its probes later.
+        (passes.gi.waits, passes.gi.seen_without) = (true, passes.gi.seen_without || is_seen(world));
+        return;
+    };
+    passes.gi.waits = false;
+    let mut work = passes.gi.work.take().unwrap_or_else(|| Work::new(gpu, tools));
     work.capture.let_go(scene);
     work.draw(passes, gpu, scene, world, frame);
     ease(&mut passes.gi, gpu, work.seen.factors);
     passes.gi.begins = passes.gi.begins.saturating_sub(1).min(if work.has_first_light() { COMES_IN as u32 } else { u32::MAX });
     passes.gi.work = Some(work);
+}
+
+/// Whether somebody sees the world as it is now. Most of a scene comes in one frame, and before that there is nothing in it.
+fn is_seen(world: &RenderWorld3D) -> bool {
+    !world.instances.is_empty() && world.views.iter().any(|view| !view.covered)
 }
 
 /// Writes the light of the probes for a program that ends, see [`Work::save_now`].
@@ -512,13 +542,10 @@ pub fn save_now(passes: &mut Passes, gpu: &Gpu, world: &RenderWorld3D) {
 }
 
 impl Work {
-    pub fn new(gpu: &Gpu) -> Self {
-        debug_assert_eq!(GATHER_PASS.entry, PASSES[LIGHT].entry);
-        let stages = || array_at_once(|at| Stage::new(gpu, &PASSES[[LIGHT, SIGHT, PLACE][at]]));
-        let (stages, capture) = join(stages, || Capture::new(gpu));
+    fn new(gpu: &Gpu, tools: &Tools) -> Self {
         Self {
-            capture,
-            stages,
+            capture: Capture::new(gpu, &tools.gather),
+            stages: tools.stages.clone(),
             gather: uniform_buffer(gpu, "gather", size_of::<GpuGather>() as u64),
             answers: storage_buffer(gpu, "answers of the probes", (ANSWERS * size_of::<Around>()) as u64),
             asked: [("pages for a probe", 1), ("pages for probes", ANSWERS as u64)]

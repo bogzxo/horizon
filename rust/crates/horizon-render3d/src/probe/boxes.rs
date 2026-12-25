@@ -13,6 +13,7 @@ use crate::at_once::at_once;
 use crate::capture::{Capture, FACES, Lit, Studio};
 use crate::gi::shares::{Factors, Held};
 use crate::frame::Passes;
+use crate::late::Late;
 use crate::pass::*;
 use crate::inputs::Input;
 use crate::resources::{Gpu, HDR_FORMAT, SceneResources, uniform_buffer};
@@ -155,9 +156,15 @@ fn part(texture: &wgpu::Texture, layer: u32, level: u32) -> wgpu::TextureView {
     })
 }
 
-struct Kit {
+/// The pipelines, which stay when a world without boxes lets go of everything else.
+#[derive(Clone)]
+struct Stages {
     layouts: Vec<Vec<wgpu::BindGroupLayout>>,
     pipelines: Vec<wgpu::ComputePipeline>,
+}
+
+struct Kit {
+    stages: Stages,
     sampler: wgpu::Sampler,
     /// The picture that is being made, before it is blurred.
     sharp: wgpu::Texture,
@@ -165,7 +172,7 @@ struct Kit {
     fills: wgpu::Buffer,
 }
 
-impl Kit {
+impl Stages {
     fn new(gpu: &Gpu) -> Self {
         let layouts: Vec<_> = PASSES.iter().map(|pass| pass.bind_group_layouts(&gpu.device)).collect();
         let pipelines = at_once(PASSES.len(), |at| {
@@ -180,6 +187,12 @@ impl Kit {
                 cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             })
         });
+        Self { layouts, pipelines }
+    }
+}
+
+impl Kit {
+    fn new(gpu: &Gpu, stages: &Stages) -> Self {
         let fills = uniform_buffer(gpu, "faces of a reflection probe", STRIDE * u64::from(LEVELS * FACES));
         for level in 0..LEVELS {
             for face in 0..FACES {
@@ -189,8 +202,7 @@ impl Kit {
             }
         }
         Self {
-            pipelines,
-            layouts,
+            stages: stages.clone(),
             sampler: linear_sampler(gpu),
             sharp: cubes(gpu, "reflection probe in the making", SIDE, LEVELS, 1),
             fills,
@@ -206,9 +218,9 @@ impl Kit {
     }
 
     fn run(&self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, stage: usize, entries: &[(u32, BindingResource<'_>)], side: u32) {
-        let group = bind(gpu, PASSES[stage].entry, &self.layouts[stage][0], entries);
+        let group = bind(gpu, PASSES[stage].entry, &self.stages.layouts[stage][0], entries);
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("reflection probe"), timestamp_writes: None });
-        pass.set_pipeline(&self.pipelines[stage]);
+        pass.set_pipeline(&self.stages.pipelines[stage]);
         pass.set_bind_group(0, &group, &[]);
         pass.dispatch_workgroups(side.div_ceil(8), side.div_ceil(8), 1);
     }
@@ -285,6 +297,7 @@ struct Making {
 
 #[derive(Default)]
 pub struct Boxes {
+    stages: Late<Stages>,
     kit: Option<Kit>,
     capture: Option<Capture>,
     images: Option<Images>,
@@ -312,11 +325,13 @@ impl Boxes {
         (self.current, self.turn, self.seen, self.calm) = (None, 0, Seen::default(), 0);
     }
 
-    /// The pipelines, ahead of the first box, if there are any.
+    /// The pipelines, ahead of the first box if there are any.
     pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D) {
-        if !world.probes.is_empty() {
-            self.kit.get_or_insert_with(|| Kit::new(gpu));
-        }
+        self.stages.prepare(!world.probes.is_empty(), || Stages::new(gpu));
+    }
+
+    pub fn is_making(&self) -> bool {
+        self.stages.is_making()
     }
 
     /// Boxes that wait for a picture.
@@ -326,15 +341,17 @@ impl Boxes {
 
     fn draw(&mut self, passes: &mut Passes, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D, frame: u32) {
         if world.probes.is_empty() {
-            *self = Self::default();
+            *self = Self { stages: std::mem::take(&mut self.stages), ..Self::default() };
             return;
         }
         let eyes: Vec<_> = world.views.iter().map(|view| view.camera.position).collect();
         self.meet(&world.probes, &eyes);
         self.look(passes, world);
+        // A box waits for these with what is seen without it, as it does for its picture. Both begin to be made in the same frame.
+        let ready = [self.stages.get(gpu, Stages::new).is_some(), passes.draws_faces(gpu)];
         // The settings of the light probes say whether anything may be drawn ahead of a frame.
         let allowed = world.views.iter().any(|view| view.settings.light_probe_faces > 0 || view.settings.gi != crate::GiMode::Probes);
-        if !allowed || passes.stream.is_waiting() || self.calm < CALM || !crate::capture::has_room(world, 1) {
+        if ready != [true; 2] || !allowed || passes.stream.is_waiting() || self.calm < CALM || !crate::capture::has_room(world, 1) {
             return;
         }
         let first = self.known.iter().any(|known| known.picture.is_none());
@@ -470,8 +487,8 @@ impl Boxes {
         making: Making,
     ) {
         let Making { entity, from, layer, step } = making;
-        let Some(images) = &self.images else { return };
-        let kit = self.kit.get_or_insert_with(|| Kit::new(gpu));
+        let (Some(images), Some(stages)) = (&self.images, self.stages.made()) else { return };
+        let kit = self.kit.get_or_insert_with(|| Kit::new(gpu, stages));
         if step < FACES {
             let lamps = scene.lamps.now(world).len() as u32;
             let at = STRIDE * u64::from(step) + std::mem::offset_of!(GpuFill, lamps) as u64;

@@ -35,7 +35,7 @@ pub fn load(texture: &TextureFile, largest: u32) -> Result<CookedTexture, CookFa
     {
         return Ok(kept);
     }
-    let sheet = match spent::on(Work::ReadPng, || texture.load()) {
+    let sheet = match spent::on(Work::ReadPng, || texture.load_from(largest)) {
         Ok(sheet) => sheet,
         // A finished game has the blocks and not the PNG.
         Err(why) => {
