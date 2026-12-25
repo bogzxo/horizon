@@ -3911,7 +3911,7 @@ impl GameplayHost {
                 let fields = |_: &Self| [
                     ("began", Value::Bool(touch.began)),
                     ("point", view3d::vec3(touch.point)),
-                    ("speed", Value::Number(f64::from(touch.speed))),
+                    ("speed", Value::F32(touch.speed)),
                 ];
                 let told = self.tell_touch(index, ("on_water", "WaterTouch3D"), touch.water, fields);
                 self.or_later(told, || Todo::Water(at, index + 1))?;
