@@ -2,6 +2,7 @@
 //! no hand and no foot slides, and the character goes along below their hips.
 
 use glam::{Affine3A, Quat, Vec3};
+use horizon_motion::{Body, Role, Side};
 use serde::{Deserialize, Serialize};
 
 use super::{Lying, Ragdoll3D, carrier_of};
@@ -33,6 +34,8 @@ pub(in crate::components3d) struct Up {
     pub fade: f32,
     /// Somebody said in the last tick that it goes on.
     pub holds: bool,
+    /// The joints of each hand, the wrist first.
+    pub hands: [Vec<u32>; 2],
 }
 
 impl Up {
@@ -84,6 +87,16 @@ fn flat(way: Vec3) -> Vec3 {
     Vec3::new(way.x, 0.0, way.z)
 }
 
+/// The joints of the left and of the right hand, the wrist first. Nothing for one that isn't there.
+pub(super) fn hands_of(rig: &Rig) -> [Vec<u32>; 2] {
+    let body = Body::of(rig);
+    [Side::Left, Side::Right].map(|side| {
+        let Some(wrist) = body.joints.get(&Role::Hand(side)) else { return vec![] };
+        let fingers = body.joints.iter().filter(|(role, _)| matches!(role, Role::Finger(whose, ..) if *whose == side));
+        std::iter::once(*wrist).chain(fingers.map(|(_, joint)| *joint)).collect()
+    })
+}
+
 fn rig_and_clip<'a>(world: &'a World, id: EntityId, clip: &str) -> Option<(&'a Rig, &'a Clip)> {
     let rig = world.resources.get::<Rigs3D>()?.get(&world.get::<NaniteMesh3D>(id)?.asset)?;
     Some((rig, rig.clip(clip).filter(|clip| clip.seconds > 0.0)?))
@@ -105,6 +118,7 @@ pub(super) fn begin(world: &mut World, id: EntityId, lying: &Lying, face_up: boo
     let [lies, wanted] = [&fall.pose[0], &first].map(|pose| {
         rig.joints_of(pose).into_iter().map(|place| matrix * place).collect::<Vec<Affine3A>>()
     });
+    let hands = hands_of(rig);
     let hips = *lying.joints.first()?;
     let points = |places: &[Affine3A]| {
         let hips = &places[hips as usize];
@@ -146,7 +160,8 @@ pub(super) fn begin(world: &mut World, id: EntityId, lying: &Lying, face_up: boo
         }
     }
     let seconds = (farthest / GENTLE).min(LONGEST);
-    fall.up = Some(Up { clip: name, time: [0.0; 2], share: [1.0; 2], place: [place; 2], fade: fall.fade, holds: true });
+    let fade = fall.fade;
+    fall.up = Some(Up { clip: name, time: [0.0; 2], share: [1.0; 2], place: [place; 2], fade, holds: true, hands });
     fall.fade = fall.fade.max(seconds);
     let Placement { translation: at, rotation: turn, scale: size } = Placement::of(&planted);
     Some(Rising { carrier, hips, at, turn, size, facing, speed: Vec3::ZERO })

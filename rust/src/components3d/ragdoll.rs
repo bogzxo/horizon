@@ -748,6 +748,49 @@ mod tests {
     }
 
     #[test]
+    fn hands_stay_over_the_ground_while_somebody_begins_to_get_up() {
+        fn still<T>(value: T) -> Keys<T> {
+            Keys { between: Between::Linear, times: vec![0.0], values: vec![value] }
+        }
+        let mut rig = (*rig()).clone();
+        let named = |name: &str| rig.joints.iter().position(|joint| joint.name.ends_with(name)).unwrap();
+        let hips = named("Hips");
+        // The arms lie on the ground to the sides. Then the shoulders are 63 cm up, and the hands below them.
+        let mut lies = rig.rest();
+        lies[hips].translation.y = 95.0 - 138.0;
+        let mut tracks = vec![(hips as u32, Track::Translation(still(Vec3::Y * (95.0 - 80.0))))];
+        for (arm, turn) in [("LeftArm", 1.0f32), ("RightArm", -1.0)] {
+            let turn = Quat::from_rotation_z(turn * std::f32::consts::FRAC_PI_2);
+            tracks.push((named(arm) as u32, Track::Rotation(still(turn))));
+        }
+        rig.clips.push(Clip { name: "leans".into(), seconds: 1.0, tracks });
+        let hands = rise::hands_of(&rig);
+        assert_eq!(hands.each_ref().map(Vec::len), [2, 2]);
+        let shown = |share: f32, hands: [Vec<u32>; 2]| {
+            let (clip, place) = ("leans".to_string(), [Placement::IDENTITY; 2]);
+            let up = Up { clip, time: [0.0; 2], share: [1.0; 2], place, fade: 0.2, holds: true, hands };
+            let mut animator = Animator3D::default();
+            *animator.fall_mut() =
+                Some(Fall { pose: [lies.clone(), lies.clone()], share: [share; 2], fade: 1.0, holds: true, up: Some(up) });
+            let mut made = Poses::default();
+            animator.pose(&rig, 1.0, &mut made);
+            assert!(made.places.iter().zip(rig.joints_of(&made.pose)).all(|(is, own)| is.abs_diff_eq(own, 1.0e-4)));
+            made.places.iter().map(|place| Vec3::from(place.translation)).collect::<Vec<_>>()
+        };
+        let of = |places: &[Vec3]| hands.iter().flatten().map(|joint| places[*joint as usize]).collect::<Vec<_>>();
+        let lowest = |places: &[Vec3]| of(places).iter().map(|place| place.y).fold(f32::MAX, f32::min);
+        assert!(lowest(&shown(0.5, Default::default())) < -0.05, "they would go through the ground");
+        let mut last = shown(0.0, hands.clone());
+        for step in 0..=40 {
+            let now = shown(step as f32 / 40.0, hands.clone());
+            assert!(lowest(&now) > -0.002, "step {step}: a hand is at {}", lowest(&now));
+            let most = now.iter().zip(&last).map(|(a, b)| a.distance(*b)).fold(0.0, f32::max);
+            assert!(most < 0.08, "step {step}: it jumped by {most} m");
+            last = now;
+        }
+    }
+
+    #[test]
     fn somebody_who_is_hit_while_getting_up_falls_again() {
         let (mut world, _, figure) = world(0.0);
         self::ragdoll(&mut world, figure).up_from_back = "from the back".into();
