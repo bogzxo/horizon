@@ -338,6 +338,13 @@ impl Ring {
         Some((first.max((last + 1).saturating_sub(self.capacity as u64)), last))
     }
 
+    /// How long the game was played from the oldest tick one can go to until the newest.
+    fn held(&self) -> Duration {
+        let ticks = self.range().map_or(0, |(first, last)| last - first);
+        let length = self.entries.back().map_or(0.0, |entry| f64::from(entry.given.dt));
+        Duration::try_from_secs_f64(ticks as f64 * length).unwrap_or_default()
+    }
+
     pub fn truncate_after(&mut self, tick: u64) {
         // What comes next runs with all that is loaded, from a tick that is there.
         self.exact_from = self.exact_from.min(tick);
@@ -383,6 +390,8 @@ pub struct TimeTravelStatus {
     pub limit: usize,
     /// How long ago the oldest tick may be, if that is what was asked for.
     pub window: Option<Duration>,
+    /// How long ago it is.
+    pub held: Duration,
     /// Nothing until the first second is over.
     pub pace: HistoryPace,
     /// The first tick that was another one when it was played again. One can only go to the whole states then.
@@ -450,6 +459,7 @@ impl GameplayHost {
             bytes: self.ring().bytes(),
             limit: self.ring().limit,
             window: self.ring().window,
+            held: self.ring().held(),
             pace: self.ring().pace,
             differs: self.ring().differs,
             exact_from: self.ring().exact_from,

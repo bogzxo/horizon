@@ -1377,6 +1377,7 @@ fn a_history_ends_with_its_time_or_its_memory() {
     timed.steps(1_000);
     let status = timed.host.time_travel_status();
     assert_eq!(status.range, Some((1_000 - 127, 1_000)));
+    assert_eq!(status.held.as_secs_f32(), 127.0 * DT);
     assert!(status.bytes > 100_000, "{}", status.bytes);
     assert!(timed.host.rewind_to_tick(&mut timed.world, 872).is_err());
     timed.host.rewind_to_tick(&mut timed.world, 873).unwrap();

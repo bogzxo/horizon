@@ -341,6 +341,7 @@ fn status_json(status: &TimeTravelStatus) -> bridge::json::Value {
         "range": status.range.map(|(lo, hi)| [lo, hi]),
         "history": {
             "seconds": status.window.map(|window| window.as_secs_f64()),
+            "heldSeconds": status.held.as_secs_f64(),
             "bytes": status.bytes,
             "limitBytes": status.limit,
             "ticksPerSecond": status.pace.ticks_a_second,
