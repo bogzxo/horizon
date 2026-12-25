@@ -199,7 +199,7 @@ fn water() -> ComponentType<Water3D> {
 fn river() -> ComponentType<River3D> {
     let river = component::<River3D>("World", "River3D", "World");
     let river = list(river, "points", |c| &mut c.points, |c| &c.points, |point| vec3_value(*point), read_vec3);
-    let river = list(river, "widths", |c| &mut c.widths, |c| &c.widths, |share| number_value(*share), read_float);
+    let river = list(river, "widths", |c| &mut c.widths, |c| &c.widths, |wide| number_value(*wide), read_float);
     fields!(river; float: width, depth, speed, rise, visibility, foam; color: color;)
 }
 

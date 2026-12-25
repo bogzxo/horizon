@@ -14,9 +14,9 @@ use crate::water::ask;
 pub struct River3D {
     /// The middle of its surface, seen from the entity. A smooth line goes through them.
     pub points: Vec<Vec3>,
-    /// How wide it is at each of the points, as a share of `width`. 1 where nothing stands.
+    /// Metres from bank to bank at each of the points. `width` counts where nothing stands.
     pub widths: Vec<f32>,
-    /// Metres from bank to bank.
+    /// Metres from bank to bank where `widths` says nothing.
     pub width: f32,
     /// Metres down to its ground.
     pub depth: f32,
@@ -59,7 +59,7 @@ impl Component for River3D {
 
 /// So many cuts a river has at most. A longer one than this many metres has them farther apart.
 const MOST_CUTS: usize = 4_096;
-/// It is nowhere narrower than this share of its width, or its water would shoot.
+/// It is nowhere narrower than this share of `width`, or its water would shoot.
 const NARROWEST: f32 = 0.05;
 /// Points nearer to each other than this many metres are one.
 const APART: f32 = 0.01;
@@ -139,7 +139,7 @@ pub struct Spot {
     pub along: Vec3,
     /// From -1 at the bank to the left of whoever goes with the water, over 0 in the middle, to 1 at the other one.
     pub across: f32,
-    /// How wide it is here, as a share of the width it has all along.
+    /// How wide it is here, as a share of `width`.
     pub share: f32,
     /// Metres from the beginning.
     pub gone: f32,
@@ -155,16 +155,16 @@ impl Course {
         let place = laid.place;
         let scale = place.matrix3.x_axis.length();
         let full = laid.width * scale;
-        let finite = laid.points.iter().all(|point| point.is_finite()) && laid.widths.iter().all(|share| share.is_finite());
+        let finite = laid.points.iter().all(|point| point.is_finite()) && laid.widths.iter().all(|wide| wide.is_finite());
         if !(finite && place.is_finite() && full.is_finite() && full > 0.0) {
             return None;
         }
         let mut points: Vec<(Vec3, f32)> = vec![];
         for (number, point) in laid.points.iter().enumerate() {
             let point = place.transform_point3(*point);
-            let share = laid.widths.get(number).copied().unwrap_or(1.0).max(NARROWEST);
+            let wide = laid.widths.get(number).copied().unwrap_or(laid.width).max(laid.width * NARROWEST);
             if points.last().is_none_or(|(last, _)| last.distance(point) > APART) {
-                points.push((point, full * share * 0.5));
+                points.push((point, wide * scale * 0.5));
             }
         }
         if points.len() < 2 || points.iter().any(|(at, half)| !at.is_finite() || !half.is_finite()) {
@@ -414,7 +414,7 @@ mod tests {
                 Vec3::new(30.0, 3.0, 2.0),
                 Vec3::new(45.0, 3.0, 20.0),
             ],
-            widths: vec![1.0, 0.5, 1.5],
+            widths: vec![4.0, 2.0, 6.0],
             width: 4.0,
             depth: 0.8,
             speed: 1.2,
@@ -454,6 +454,12 @@ mod tests {
             assert!(near < 1.0e-3, "{near} m beside {point}");
         }
         assert!(cuts.windows(2).all(|pair| pair[1].at.y <= pair[0].at.y && pair[0].at.distance(pair[1].at) < 1.5));
+        // Metres at each point, and as wide as `width` at the last one, for which nothing stands.
+        let wide = |point: Vec3| {
+            let there = point + Vec3::new(100.0, 0.0, -7.0);
+            cuts.iter().find(|cut| cut.at.distance(there) < 1.0e-3).map(|cut| (cut.half * 2.0 * 1_000.0).round() / 1_000.0)
+        };
+        assert_eq!(brook().points.into_iter().map(wide).collect::<Vec<_>>(), [Some(4.0), Some(2.0), Some(6.0), Some(4.0)]);
         // No bend is sharp.
         assert!(cuts.windows(2).all(|pair| pair[0].along.dot(pair[1].along) > 0.95));
         assert!((40.0..75.0).contains(&river(&world).course.length()));
@@ -595,6 +601,7 @@ mod tests {
     fn what_is_no_river_is_none() {
         let bad = [
             River3D { points: vec![], ..Default::default() },
+            River3D { points: vec![Vec3::ONE], widths: vec![2.0, 3.0], ..Default::default() },
             River3D { points: vec![Vec3::ONE; 5], ..Default::default() },
             River3D { points: vec![Vec3::ZERO, Vec3::Y * 9.0], ..Default::default() },
             River3D { points: vec![Vec3::ZERO, Vec3::splat(f32::NAN)], ..Default::default() },
@@ -604,6 +611,9 @@ mod tests {
         for river in bad {
             assert!(!land(river.clone()).resources.contains::<Waters>(), "{river:?}");
         }
+        // A script can set more widths than there are points, and some that no river has.
+        let odd = land(River3D { widths: vec![-3.0, 0.0, 9.0, 1.0], ..Default::default() });
+        assert!(river(&odd).course.cuts().iter().all(|cut| (cut.half * 2.0 - 4.0 * NARROWEST).abs() < 1.0e-4));
         // A long one doesn't take more room than a short one, and points at one place are one.
         let mut points: Vec<Vec3> = (0..200).map(|at| Vec3::new(at as f32 * 100.0, 0.0, (at % 2) as f32 * 80.0)).collect();
         points.insert(1, points[0]);

@@ -329,7 +329,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
         },
         River3D {
             points: vec![Vec3::new(0.0, 4.0, 0.0), Vec3::new(12.0, 3.6, 5.0), Vec3::new(30.5, 3.0, 2.0)],
-            widths: vec![1.0, 0.3],
+            widths: vec![4.0, 2.5],
             width: 5.0,
             depth: 0.8,
             speed: 1.2,
