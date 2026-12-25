@@ -903,6 +903,9 @@ fn what_a_script_draws_is_there_for_its_ticks_and_no_part_of_the_game() {
     assert_eq!(snapshot(&game), before);
 }
 
+/// Without a name and a version nothing of it counts, the namespace neither.
+const IN_A: &str = "project { name: \"A\", version: 1.0.0, namespace: A }";
+
 /// Nothing is imported in either script, as in a game that somebody writes.
 #[test]
 fn a_script_calls_the_engine_or_what_the_project_has_by_that_name() {
@@ -919,7 +922,7 @@ behaviour Probe {
 }"#;
     let game = |more: &str| {
         let more = vec![("scripts/More.hor", format!("namespace A;\n{more}").into_bytes())];
-        let mut game = Game::with("project { namespace: A }", script, "entity Probe { Probe probe {} }", None, more);
+        let mut game = Game::with(IN_A, script, "entity Probe { Probe probe {} }", None, more);
         game.steps(12);
         game
     };
@@ -956,7 +959,7 @@ behaviour Probe {{
         game.steps(2);
         game.text("got")
     };
-    let (project, load) = ("project { namespace: A }", "func load(what: text): text => \"other\";");
+    let (project, load) = (IN_A, "func load(what: text): text => \"other\";");
     assert_eq!(run(project, "", &format!("namespace Other;\n{load}")), "engine");
     assert_eq!(run("project {}", "", load), "engine");
     assert_eq!(run(project, "", &format!("private {load}")), "engine");
