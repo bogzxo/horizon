@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use glam::{Affine3, DVec2, Vec2, Vec3};
 use horizon_core::Color;
-use horizon_scene::{Component, Context, EntityId, World};
+use horizon_scene::{Component, Context, EntityId, SnapshotCodecs, World};
 use serde::{Deserialize, Serialize};
 
 use crate::river::River;
@@ -52,6 +52,12 @@ impl Default for Water3D {
 /// The entities whose water had its turn in this tick, so that nobody has to look for them in the whole world.
 #[derive(Default)]
 struct Asked(Vec<EntityId>);
+
+/// What a snapshot of a world with water leaves alone. Both are empty between two ticks, but for what a picture still wants to show.
+pub fn leave_alone(codecs: &mut SnapshotCodecs) {
+    codecs.host_resource::<Asked>();
+    codecs.host_resource::<Happenings>();
+}
 
 /// In the tick of whoever has water.
 pub(crate) fn ask(ctx: &mut Context<'_>) {
@@ -525,6 +531,7 @@ mod tests {
         codecs.component("water/1", encode_snapshot_state::<Water3D>, decode_snapshot_state::<Water3D>).unwrap();
         codecs.resource("weather-now/1", encode_snapshot_state::<WeatherNow>, decode_snapshot_state::<WeatherNow>).unwrap();
         codecs.resource("waters/1", encode_snapshot_state::<Waters>, decode_snapshot_state::<Waters>).unwrap();
+        leave_alone(&mut codecs);
         let mut world = lake(Water3D { size: Vec3::splat(80.0), ..Default::default() }, Vec3::ZERO, 0.7);
         go_on(&mut world, 30);
         change(&mut world, &Change { wind: Some(0.2), wind_direction: Some(70.0), ..Default::default() }, 1.0).unwrap();
