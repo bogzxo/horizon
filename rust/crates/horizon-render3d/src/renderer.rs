@@ -267,9 +267,9 @@ impl Render3D {
         self.scene.as_ref().is_some_and(|(_, passes)| passes.is_making())
     }
 
-    /// Whether a texture that came in is still getting sharp, so that the next picture is another one.
+    /// Whether a texture that came in is still getting sharp, or light of the probes still comes in, so that the next picture is another one.
     pub fn is_easing(&self) -> bool {
-        self.scene.as_ref().is_some_and(|(_, passes)| passes.material.is_easing())
+        self.scene.as_ref().is_some_and(|(_, passes)| passes.material.is_easing() || passes.gi.is_easing())
     }
 
     /// Where the light of light probes is kept, so that the scene has it at once the next time. If a program ends before it is

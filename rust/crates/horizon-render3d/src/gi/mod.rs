@@ -528,6 +528,12 @@ impl Gi {
         self.work.as_ref().map_or(0, Work::left).max((on_the_way || self.waits).into())
     }
 
+    /// Whether the next pictures are others although no probe is left: light still comes in, or a thing that moved for long has just come to
+    /// rest. A view that draws only when something changes goes on until then.
+    pub fn is_easing(&self) -> bool {
+        self.field.as_ref().is_some_and(|field| !field.behind.is_there()) || self.work.as_ref().is_some_and(Work::is_about_to_look)
+    }
+
     /// Group 1 of a pass that asks the probes in this view, as [`probe_bindings`] has it, and generations that are others once
     /// it has to be made again. Nothing for a view without light from probes. It holds after the step `Gi`.
     pub(crate) fn lent(&self, view_index: usize) -> Option<([u64; 3], [(u32, BindingResource<'_>); 5])> {

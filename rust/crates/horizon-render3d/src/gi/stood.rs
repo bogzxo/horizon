@@ -152,6 +152,12 @@ impl Stood {
         !self.movers.is_empty()
     }
 
+    /// Whether something that the probes had left alone stands still now. They look at it again after some frames, which have to be
+    /// drawn for that.
+    pub fn comes_to_rest(&self) -> bool {
+        self.movers.values().any(|mover| mover.moved > RESTLESS && mover.still > 0)
+    }
+
     /// Where things are that moved a moment ago or still do, and where the probes last heard of them.
     pub fn on_the_move(&self) -> Vec<Ball> {
         let now = |at: &usize| self.things.get(*at).and_then(|thing| thing.ball);
@@ -470,11 +476,13 @@ mod tests {
             told += u32::from(!stood.changes(&world, &shapes, true).is_empty());
         }
         assert_eq!(told, RESTLESS);
+        assert!(!stood.comes_to_rest());
         world.moved.clear();
+        assert!(stood.changes(&world, &shapes, true).is_empty() && stood.comes_to_rest());
         let after: Vec<_> = (0..100).map(|_| stood.changes(&world, &shapes, true)).filter(|balls| !balls.is_empty()).collect();
         // It was at 11 m when they last heard of it, and stands at 16 m.
         assert_eq!(after, [[ball(11.0 + ((RESTLESS - 1) % 7) as f32), ball(10.0 + (999 % 7 + 1) as f32)]]);
-        assert!(!stood.has_movers());
+        assert!(!stood.has_movers() && !stood.comes_to_rest());
         // A figure is nothing to them, wherever it goes.
         world.instances[1].pose = 2;
         stood.learn(&world, &shapes);

@@ -692,6 +692,11 @@ impl Work {
         self.calm >= CALM && (self.first_group || !self.starting)
     }
 
+    /// Whether something stands still that the probes will look at again in a moment.
+    pub fn is_about_to_look(&self) -> bool {
+        self.stood.comes_to_rest()
+    }
+
     pub fn is_starting(&self) -> bool {
         self.starting
     }
