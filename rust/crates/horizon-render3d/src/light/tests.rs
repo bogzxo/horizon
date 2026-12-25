@@ -1181,13 +1181,15 @@ fn a_tile_leaves_out_lamps_behind_a_wall() {
 
 /// Where strong lamps light a matt floor, the edges of faint ones are read less, and no pixel changes by more than one step of a display,
 /// however many faint ones meet there. The same goes for how much more a pixel changes from one frame to the next while the camera
-/// moves, which would be seen as flicker, and it looks at that before the antialiasing takes the mean. A smooth
+/// moves, which would be seen as flicker, and it looks at that before the antialiasing takes the mean. It holds for a metal too, for slopes
+/// that are turned away from the strong lamp beside ground that isn't, and for a colour that only the faint lamps have. A smooth
 /// floor and one with a coat keep every pixel, because there a faint lamp can be the brightest thing in a highlight.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn faint_lamps_have_coarse_edges_on_matt_things_only() {
     Rig::each(module_path!(), "faint_lamps_have_coarse_edges_on_matt_things_only", |rig| {
-        let shoot = |way: &str, floor: GpuMaterial| {
+        let high = [-3.0, 3.0].map(|x| lamp(Vec3::new(x, 5.0, 3.0), Vec3::splat(4000.0), 30.0));
+        let shoot = |way: &str, floor: GpuMaterial, strong: &[GpuLight], color: Vec3| {
             crate::trial::set(way).unwrap();
             let eye = looking(Vec3::new(0.0, 3.0, 7.0), Vec3::new(0.0, 0.0, 0.5));
             let mut stage = Stage::new(&rig, gi_view([640, 360], eye, GiMode::Off));
@@ -1198,10 +1200,14 @@ fn faint_lamps_have_coarse_edges_on_matt_things_only() {
                 let at = Vec3::new((i % 4) as f32 * 1.6 - 2.4, 0.4, (i / 4) as f32 * 1.6 - 1.0);
                 stage.place(block, at, Quat::IDENTITY, Vec3::new(0.3, 0.8, 0.3), floor);
             }
-            // Two strong lamps, and eight between the posts that give a few thousandths of that.
-            let strong = [-3.0, 3.0].map(|x| lamp(Vec3::new(x, 5.0, 3.0), Vec3::splat(4000.0), 30.0));
-            let faint = (0..8).map(|i| lamp(Vec3::new(i as f32 * 0.9 - 3.1, 1.6, (i % 3) as f32 * 1.7 - 1.8), Vec3::splat(0.2), 8.0));
-            stage.world.lights = strong.into_iter().chain(faint).collect();
+            // Slopes of 40 degrees, less than the 45 up to which a pixel takes the word of a reader.
+            for x in [-2.4, -0.8, 0.8] {
+                let turn = Quat::from_rotation_z(-40f32.to_radians());
+                stage.place(block, Vec3::new(x + 0.6, 0.0, 2.6), turn, Vec3::new(0.5, 0.3, 1.5), floor);
+            }
+            // Eight lamps between the posts that give a few thousandths of what the strong ones do.
+            let faint = (0..8).map(|i| lamp(Vec3::new(i as f32 * 0.9 - 3.1, 1.6, (i % 3) as f32 * 1.7 - 1.8), color, 8.0));
+            stage.world.lights = strong.iter().copied().chain(faint).collect();
             stage.world.lights.iter_mut().for_each(|light| light.shadow = LIGHT_CASTS_SHADOWS);
             stage.settle(&rig);
             for _ in 0..40 {
@@ -1220,26 +1226,40 @@ fn faint_lamps_have_coarse_edges_on_matt_things_only() {
         let matt = GpuMaterial { base_color: [0.6, 0.6, 0.6, 1.0], roughness: 0.9, ..Default::default() };
         let smooth = GpuMaterial { roughness: 0.3, ..matt };
         let coated = GpuMaterial { shader_class: CLASS_CLEARCOAT, clearcoat: 1.0, clearcoat_roughness: 0.1, ..matt };
-        let [(usual, reads), (coarse, fewer)] = ["", "faint_edges=1"].map(|way| shoot(way, matt));
+        let metal = GpuMaterial { roughness: 0.45, metallic: 1.0, ..matt };
+        let blue = GpuMaterial { base_color: [0.02, 0.02, 0.8, 1.0], ..matt };
+        let low = [lamp(Vec3::new(-7.0, 0.9, 1.0), Vec3::splat(4000.0), 30.0)];
+        let red = high.map(|light| GpuLight { color: [4000.0, 0.0, 0.0], ..light });
+        let white = Vec3::splat(0.2);
+        let ways: [(&str, GpuMaterial, &[GpuLight], Vec3); 4] =
+            [("matt", matt, &high, white), ("metal", metal, &high, white), ("slopes", matt, &low, white), ("blue", blue, &red, Vec3::new(0.0, 0.0, 0.2))];
+        let found = ways.map(|(what, floor, strong, color)| {
+            let [(usual, reads), (coarse, fewer)] = ["", "faint_edges=1"].map(|way| shoot(way, floor, strong, color));
+            // By how much each colour of each pixel of each frame is another one, as a part of its light.
+            let off_by: Vec<Vec<Vec3>> = usual
+                .iter()
+                .zip(&coarse)
+                .map(|(a, b)| a.iter().zip(b).map(|(a, b)| (*b - *a) / a.max(Vec3::splat(1e-3))).collect())
+                .collect();
+            let most_of = |apart: &mut dyn Iterator<Item = Vec3>| apart.map(|by| by.abs().max_element()).fold(0.0, f32::max);
+            let most = most_of(&mut off_by.iter().flatten().copied());
+            let flicker = most_of(&mut off_by.windows(2).flat_map(|two| two[0].iter().zip(&two[1]).map(|(a, b)| *b - *a)));
+            let off = off_by[0].iter().filter(|by| by.abs().max_element() > 1e-4).count();
+            println!("{}, {what}: {off} of {} px are others, by {most} at most and by {flicker} from frame to frame, {reads} reads for a pixel and then {fewer}", rig.name, usual[0].len());
+            (what, off, most, flicker, reads, fewer)
+        });
         let kept = [smooth, coated].map(|floor| {
-            let [(usual, reads), (same, as_many)] = ["", "faint_edges=1"].map(|way| shoot(way, floor));
+            let [(usual, reads), (same, as_many)] = ["", "faint_edges=1"].map(|way| shoot(way, floor, &high, white));
             (usual.iter().zip(&same).map(|(a, b)| others(a, b)).sum::<usize>(), reads, as_many)
         });
         crate::trial::set("").unwrap();
-        // By how much each pixel of each frame is another one, as a part of its light.
-        let off_by: Vec<Vec<Vec3>> = usual
-            .iter()
-            .zip(&coarse)
-            .map(|(a, b)| a.iter().zip(b).map(|(a, b)| (*b - *a) / a.max_element().max(1e-3)).collect())
-            .collect();
-        let most_of = |apart: &mut dyn Iterator<Item = Vec3>| apart.map(|by| by.abs().max_element()).fold(0.0, f32::max);
-        let most = most_of(&mut off_by.iter().flatten().copied());
-        let flicker = most_of(&mut off_by.windows(2).flat_map(|two| two[0].iter().zip(&two[1]).map(|(a, b)| *b - *a)));
-        let off = off_by[0].iter().filter(|by| by.abs().max_element() > 1e-4).count();
-        println!("{}: {off} of {} px are others, by {most} at most and by {flicker} from frame to frame, {reads} reads for a pixel and then {fewer}, smooth and coated {kept:?}", rig.name, usual[0].len());
+        println!("{}: smooth and coated {kept:?}", rig.name);
+        let (_, off, _, _, reads, fewer) = found[0];
         assert!(off > 0 && fewer < reads * 0.95, "nothing was left out");
         // White gets one step of 255 brighter with 0.9 % more light.
-        assert!(most < 0.009 && flicker < 0.009);
+        for (what, _, most, flicker, ..) in found {
+            assert!(most < 0.009 && flicker < 0.009, "{what}");
+        }
         for (off, reads, as_many) in kept {
             assert!(off == 0 && reads == as_many);
         }

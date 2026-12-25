@@ -60,9 +60,7 @@ var<workgroup> taken: array<atomic<u32>, 2>;
 var<workgroup> twice: array<atomic<u32>, 2>;
 var<workgroup> some_lit: array<atomic<u32>, 2>;
 var<workgroup> some_dark: array<atomic<u32>, 2>;
-/// For `TRIAL_FAINT_EDGES`: the least that a slot's lamp gives to a reader, as the bits of a float, and for each reader two words with
-/// the slots that it found lit.
-var<workgroup> least_light: array<atomic<u32>, 1u + 63u * u32(TRIAL_FAINT_EDGES > 0.0)>;
+/// For `TRIAL_FAINT_EDGES`: for each reader two words with the slots that it found lit.
 var<workgroup> reader_lit: array<atomic<u32>, 1u + 15u * u32(TRIAL_FAINT_EDGES > 0.0)>;
 /// What pixels leave to all others, each with its pixel in the lowest 6 bits and the place of the lamp in `lamp_of` above them. If there
 /// is more than fits, pixels ask by themselves.
@@ -128,34 +126,27 @@ fn asking_in(at: u32) -> Asking { return asking_at(places[at].xyz, normals[at], 
 /// What a lamp gives to a place if nothing is in the way, for each part of its colour.
 fn light_at(i: u32, position: vec3<f32>) -> vec3<f32> { return lights[i].color * arriving(lights[i], lights[i].position - position); }
 
-/// Notes what a reader has found for a lamp. A lamp that is dark for one of them, or behind it, is no light to count on.
-fn tell_light(reader: u32, i: u32, from_here: Asking, is_lit: bool) {
-    let slot = lamp_slots[i];
-    var lux = 0.0;
-    if is_lit {
-        atomicOr(&reader_lit[reader * 2u + word_of(slot)], bit_of(slot));
-        let to_light = normalize(lights[i].position - from_here.position);
-        lux = dot(light_at(i, from_here.position), vec3<f32>(1.0 / 3.0)) * max(dot(from_here.normal, to_light), 0.0);
-    }
-    // Of floats that aren't negative the smaller one has the smaller bits.
-    atomicMin(&least_light[slot], bitcast<u32>(lux));
-}
-
-/// Up to how much light lamps are faint for a pixel of this roughness, all of them together, by what the lamps give that all readers
-/// found lit. A highlight gets brighter with the fourth power of the roughness as that falls, and the limit goes down as fast.
-fn faint_up_to(roughness: f32) -> f32 {
-    if roughness < FAINT_FROM { return 0.0; }
-    var sure = 0.0;
+/// Up to how much light lamps are faint for a pixel of this roughness, all of them together and for each colour, by what it gets itself
+/// from the lamps that no reader found dark. What a reader gets from them says little, since a pixel beside it on bumpy ground may be
+/// turned away from the lamp.
+///
+/// A metal has nothing but the highlight. Where that of a faint lamp is and that of a strong one isn't, the strong one falls behind with
+/// the eighth power of the roughness, so the limit goes down as fast.
+fn faint_up_to(mine: Asking, roughness: f32) -> vec3<f32> {
+    if roughness < FAINT_FROM { return vec3<f32>(0.0); }
+    var sure = vec3<f32>(0.0);
     for (var half = 0u; half < SLOT_WORDS; half++) {
         var here = atomicLoad(&some_lit[half]) & ~atomicLoad(&some_dark[half]) & ~atomicLoad(&twice[half]);
         while here != 0u {
-            let slot = firstTrailingBit(here);
+            let i = lamp_of[half * 32u + firstTrailingBit(here)];
             here &= here - 1u;
-            sure += bitcast<f32>(atomicLoad(&least_light[half * 32u + slot]));
+            let to_light = normalize(lights[i].position - mine.position);
+            sure += light_at(i, mine.position) * max(dot(mine.normal, to_light), 0.0);
         }
     }
     let square = roughness * roughness;
-    return sure * TRIAL_FAINT_EDGES * 0.01 * square * square;
+    let fourth = square * square;
+    return sure * TRIAL_FAINT_EDGES * 0.01 * fourth * fourth;
 }
 
 /// Asks for some of the lamps from the places of the readers.
@@ -168,8 +159,8 @@ fn read_for_all(index: u32) {
         let from_here = asking_in(at);
         let answer = ask(i, from_here);
         let slot = lamp_slots[i];
-        if TRIAL_FAINT_EDGES > 0.0 { tell_light(job % READERS, i, from_here, answer == LIT); }
         if answer == LIT {
+            if TRIAL_FAINT_EDGES > 0.0 { atomicOr(&reader_lit[(job % READERS) * 2u + word_of(slot)], bit_of(slot)); }
             atomicOr(&some_lit[word_of(slot)], bit_of(slot));
         }
         if answer == DARK {
@@ -185,10 +176,11 @@ struct Rest { bits: vec2<u32>, several: vec2<u32> }
 fn leave_to_all(index: u32, mine: Asking, roughness: f32) -> Rest {
     let reader = reader_of(index);
     let beside = is_beside(reader, mine);
-    // Below 0 it isn't known yet. Most pixels have nothing left to ask and never need it.
-    var faint = select(0.0, -1.0, beside);
+    // Most pixels have nothing left to ask and never need it.
+    var faint = vec3<f32>(0.0);
+    var is_known = false;
     // What the lamps give together that were left to the reader. Many faint ones can meet in a pixel.
-    var given = 0.0;
+    var given = vec3<f32>(0.0);
     var rest = Rest(vec2<u32>(0u), vec2<u32>(0u));
     for (var half = 0u; half < SLOT_WORDS; half++) {
         let lit = atomicLoad(&some_lit[half]);
@@ -205,12 +197,14 @@ fn leave_to_all(index: u32, mine: Asking, roughness: f32) -> Rest {
             here &= here - 1u;
             let i = lamp_of[half * 32u + slot];
             if !shines_on(i, mine.position, mine.normal) { continue; }
-            if TRIAL_FAINT_EDGES > 0.0 && faint != 0.0 {
-                if faint < 0.0 { faint = faint_up_to(roughness); }
-                let light = light_at(i, mine.position);
-                let most = max(light.x, max(light.y, light.z));
-                if given + most < faint {
-                    given += most;
+            if TRIAL_FAINT_EDGES > 0.0 && beside {
+                if !is_known {
+                    faint = faint_up_to(mine, roughness);
+                    is_known = true;
+                }
+                let with_it = given + light_at(i, mine.position);
+                if all(with_it <= faint) {
+                    given = with_it;
                     found |= atomicLoad(&reader_lit[reader * 2u + half]) & (1u << slot);
                     continue;
                 }
@@ -313,7 +307,6 @@ fn cs_tile_bits(
         atomicStore(&some_dark[index], 0u);
     }
     if TRIAL_FAINT_EDGES > 0.0 {
-        atomicStore(&least_light[index], 0xffffffffu);
         atomicStore(&reader_lit[index & 15u], 0u);
     }
 
