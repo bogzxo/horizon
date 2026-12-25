@@ -1984,7 +1984,7 @@ fn turn_to(rig: &Rig, stage: &mut Stage, camera: Camera) {
     run(rig, stage, 20);
 }
 
-/// Railings and leaves in low sun on open ground, near and far. What stands before a place that is lit is no wall of a room, so the
+/// Railings, walls that end, and leaves in low sun on open ground, near and far. What stands before a place that is lit is no wall of a room, so the
 /// ground has to look as it does when nobody asks what is in front, and the same from wherever the camera looks. It turns, and then
 /// it walks sideways past a post and the railings, which changes what hides what.
 #[test]
@@ -1995,8 +1995,15 @@ fn the_sun_behind_a_railing_does_not_depend_on_the_view() {
         let size = [1280, 720];
         let mut paper = noon();
         let post = block(Vec3::new(0.3, 0.0, -2.1), Vec3::new(0.4, 1.5, -2.0), WHITE);
+        // They end in the open, one of them seen along its side, and the ground goes on behind.
+        let wall = |low: Vec3, high: Vec3| block(low, high, WHITE);
+        let ends = [
+            wall(Vec3::new(-1.4, 0.0, -9.0), Vec3::new(-1.2, 1.2, -6.0)),
+            wall(Vec3::new(2.5, 0.0, -20.0), Vec3::new(6.0, 1.2, -19.8)),
+        ];
         paper.sun = Some((-Vec3::from(sun_from(25.0, 40.0)), Vec3::splat(NOON)));
         paper.blocks = vec![block(Vec3::new(-80.0, -1.0, -80.0), Vec3::new(80.0, 0.0, 80.0), WHITE), post];
+        paper.blocks.extend(ends);
         for z in [-4.0f32, -14.0, -34.0] {
             let wide = z * -0.5;
             for post in 0..=(wide * 8.0) as u32 {

@@ -160,26 +160,43 @@ const TRIAL_BEHIND_WALLS = 1u;
 /// screen can. Far away the texels are so large that places reach through walls of 20 cm, and the edges of a closed hall had
 /// lines of sunlight. Past the edge of the picture nobody knows, and there the few pixels beside it take no light from it: a little
 /// more shade at the end of a shadow is less to see than a line of light in a dark room.
+///
+/// What is seen counts as a plane without an end at first. Where the way to the place goes through that plane, a second look tells
+/// whether the wall is there too, or has ended and there is open ground behind.
 fn is_behind(pixel: vec2<u32>, position: vec3<f32>, normal: vec3<f32>, away: vec3<f32>) -> bool {
+    let middle = vec2<f32>(pixel) + 0.5;
     let clip = view.view_proj * vec4<f32>(position + away, 1.0);
     if clip.w <= 0.0 { return false; }
-    let middle = vec2<f32>(pixel) + 0.5;
-    var way = (clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5) * view.viewport.xy - middle;
+    let way = on_screen(clip) - middle;
+    let steps = max(abs(way.x), abs(way.y));
+    let one = way / max(steps, 1.0e-6);
     // Within the pixel it is the next one that way that shows the wall.
-    way /= clamp(max(abs(way.x), abs(way.y)), 1.0e-6, 1.0);
-    let there = floor(middle + way);
-    if any(there < vec2<f32>(0.0)) || any(there >= view.viewport.xy) { return max(abs(way.x), abs(way.y)) < 8.0; }
-    let other = vec2<u32>(there);
-    let seen = textureLoad(depth, other, 0);
-    let facing = normal_at(other);
-    // The same surface, with a normal map on it or a little bent, or the sky.
-    if seen == 0.0 || dot(facing, normal) > 0.7 { return false; }
-    // Leaves and blades of grass keep nothing apart.
-    if (u32(textureLoad(gb_params, other, 0).a * 255.0 + 0.5) & 15u) == 5u { return false; }
-    let ndc = (there + 0.5) * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
-    let at = view.inv_view_proj * vec4<f32>(ndc, seen, 1.0);
-    let before = dot(facing, position - at.xyz / at.w);
-    return before > -0.25 * length(away) && before + dot(facing, away) < 0.0;
+    var there = middle + select(way, one, steps < 1.0);
+    var wall = vec4<f32>(0.0);
+    for (var look = 0u; look < 2u; look++) {
+        if any(there < vec2<f32>(0.0)) || any(there >= view.viewport.xy) { return look > 0u || steps < 8.0; }
+        let other = vec2<u32>(there);
+        let seen = textureLoad(depth, other, 0);
+        // The sky, and leaves and blades of grass, which keep nothing apart.
+        if seen == 0.0 || (u32(textureLoad(gb_params, other, 0).a * 255.0 + 0.5) & 15u) == 5u { return false; }
+        let ndc = (floor(there) + 0.5) * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+        let at = view.inv_view_proj * vec4<f32>(ndc, seen, 1.0);
+        let place = at.xyz / at.w;
+        let facing = normal_at(other);
+        if look > 0u && dot(facing, wall.xyz) > 0.9 && abs(dot(wall.xyz, place) - wall.w) < 0.1 * length(away) { return true; }
+        // The same surface, with a normal map on it or a little bent.
+        if dot(facing, normal) > 0.7 { return false; }
+        let before = dot(facing, position - place);
+        let through = dot(facing, away);
+        if before <= -0.25 * length(away) || before + through >= 0.0 { return false; }
+        wall = vec4<f32>(facing, dot(facing, place));
+        there = on_screen(view.view_proj * vec4<f32>(position + away * clamp(-before / through, 0.0, 1.0), 1.0)) + one;
+    }
+    // Two walls that meet, and the place is behind both.
+    return true;
+}
+fn on_screen(clip: vec4<f32>) -> vec2<f32> {
+    return (clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5) * view.viewport.xy;
 }
 
 /// Whether the sun reaches a pixel, with a bit for each of the `SUN_BITS` places of the filter.
