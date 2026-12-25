@@ -764,6 +764,17 @@ fn a_blade_shares_its_corners() {
     }
 }
 
+/// A quality with fewer blades can have more of them near by. Further away nothing is different, and nowhere is there a step.
+#[test]
+fn more_blades_near_by_are_none_further_away() {
+    let shares = |times| (0..160).map(|at| kept(at as f32 * 0.5, 6.4, 64.0, [more_of(0.6, times), 0.6])).collect::<Vec<_>>();
+    let (usual, more) = (shares(1.0), shares(1.7));
+    assert_eq!([0.0, 1.0, 2.0].map(|amount| more_of(amount, 1.7)), [0.0, 1.0, 2.0], "whoever has all of them gets no more");
+    assert!(usual[..12].iter().all(|share| (share - 0.6).abs() < 1e-6) && more[..12].iter().all(|share| (share - 1.0).abs() < 1e-6));
+    assert!((26..160).all(|at| (usual[at] - more[at]).abs() < 1e-6));
+    assert!(more.windows(2).all(|pair| pair[1] <= pair[0] + 1e-6 && pair[0] - pair[1] < 0.12), "{more:?}");
+}
+
 #[test]
 fn a_field_takes_as_much_room_as_it_can_fill() {
     let field = |long: u32| GrassField { origin: Vec2::splat(-5.5), size: [long; 2], blades: 400.0, ..Default::default() };

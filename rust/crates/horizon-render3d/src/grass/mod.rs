@@ -304,7 +304,7 @@ impl GrassField {
             let mut sum = [0.0; 3];
             for (nearest, squares) in rings.iter().filter(|(nearest, _)| *nearest < reach) {
                 let detail = NEAR.iter().filter(|from| *nearest >= **from).count();
-                sum[detail] += squares * (kept(*nearest, full, reach, amount) * self.blades / BUNDLE as f32).ceil();
+                sum[detail] += squares * (kept(*nearest, full, reach, [near_by(amount), amount]) * self.blades / BUNDLE as f32).ceil();
             }
             sum.iter().all(|sum| *sum <= 0.95 * ROOM as f32)
         };
@@ -372,7 +372,7 @@ impl GrassField {
         }
         let [low, high] = self.corners();
         let own = (high - low).to_array().map(|long| long as u64 + 4);
-        let each = u64::from(((self.blades * amount).ceil() as u32).div_ceil(BUNDLE));
+        let each = u64::from(((self.blades * near_by(amount)).ceil() as u32).div_ceil(BUNDLE));
         // How far a square can be when it still counts as so near, with what its blades lean over.
         let over = 0.5 + self.blade_height * 1.5 * 1.5;
         let mut end = 0;
@@ -461,13 +461,23 @@ fn eye_of(camera: &Camera, fields: &[&GrassField]) -> Vec3 {
 
 /// `kept` in grass.wgsl: how many of the blades are there at a distance, as a share of `GrassField::blades`. `amount` is what the
 /// settings want, and more than 1 of it is only for the ground near by, since far blades hide each other anyway.
-fn kept(distance: f32, full: f32, reach: f32, amount: f32) -> f32 {
+fn kept(distance: f32, full: f32, reach: f32, [near, amount]: [f32; 2]) -> f32 {
     let smooth = |from: f32, to: f32| {
         let t = ((distance - from) / (to - from).max(1.0e-3)).clamp(0.0, 1.0);
         t * t * (3.0 - 2.0 * t)
     };
-    let amount = amount + (amount.min(1.0) - amount) * smooth(full, 4.0 * full);
+    let few = amount.min(1.0);
+    let amount = near + (few - near) * smooth(full, if amount > 1.0 { 4.0 } else { 2.0 } * full);
     amount * (full / distance.max(0.01)).min(1.0).powf(FALL) * (1.0 - smooth(0.8 * reach, reach))
+}
+
+/// What there is of the blades up to `full`, where one sees each of them. From there on they get fewer until there are as many as
+/// `amount` wants at twice that distance. Few of all blades are so near, so they cost little.
+fn near_by(amount: f32) -> f32 {
+    more_of(amount, crate::trial::GRASS_NEAR.get())
+}
+fn more_of(amount: f32, times: f32) -> f32 {
+    amount.max((amount * times).min(1.0))
 }
 
 /// What a view gets of the distances of a field: `reach` and `full` are shorter where there are few plants.
@@ -527,7 +537,7 @@ impl GpuField {
             full,
             root: field.root,
             slant: 1.0 / (-sun_direction[1]).max(0.1),
-            tip: [r, g, b, 1.0],
+            tip: [r, g, b, near_by(amount)],
             own: field.own,
             earths: field.known().len() as u32,
             amount,
@@ -935,7 +945,7 @@ impl Grass {
         // Light probes don't look at grass. It is no occluder to speak of, and it would be in the way of their faces.
         let fields: Vec<_> = ctx.world.grass.iter().filter(|field| field.grows() && !ctx.targets.capture).collect();
         patches.resize_with(fields.len(), || None);
-        let amount = ctx.view.settings.foliage.clamp(0.0, MOST_AMOUNT);
+        let amount = (ctx.view.settings.foliage * crate::trial::GRASS_AMOUNT.get()).clamp(0.0, MOST_AMOUNT);
         let tints = tint_reach(crate::trial::FAR_GROUND.get());
         // A large meadow is made of many fields, and each is a picture of its own to go over. What is out of reach has no blade
         // and no shade in the picture. It keeps its buffers for some metres more, so that nobody who walks to and fro makes

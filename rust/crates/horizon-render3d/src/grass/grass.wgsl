@@ -22,7 +22,7 @@ struct Field {
     full: f32,                        // metres up to which every blade is there
     root: vec3<f32>,                  // colours
     slant: f32,                       // metres that sunlight goes through for each metre down
-    tip: vec4<f32>,
+    tip: vec4<f32>,                   // and in w the `amount` near by, which is more than that further away
     own: vec2<f32>,                   // how much of these colours there is at the root and at the tip. The rest is the ground's
     earths: u32,                      // materials that it stands on, 0 if nobody knows
     amount: f32,                      // what the settings want of the blades, which may be more than 1
@@ -201,12 +201,19 @@ fn colors_on(earth: Earth, even: vec3<f32>) -> Colors {
 /// How many blades there are at a distance, as a share of `field.blades`. It ends at 0, so the last blades go before the grass does.
 /// More than all of them are only near by, because further away they hide each other anyway.
 const FALL = 1.25;
+fn amount_at(distance: f32) -> f32 {
+    return mix(field.tip.w, min(field.amount, 1.0), smoothstep(field.full, select(2.0, 4.0, field.amount > 1.0) * field.full, distance));
+}
 fn kept(distance: f32) -> f32 {
-    let amount = mix(field.amount, min(field.amount, 1.0), smoothstep(field.full, 4.0 * field.full, distance));
-    return amount * pow(min(field.full / max(distance, 0.01), 1.0), FALL) * (1.0 - smoothstep(0.8, 1.0, distance / field.reach));
+    return amount_at(distance) * pow(min(field.full / max(distance, 0.01), 1.0), FALL) * (1.0 - smoothstep(0.8, 1.0, distance / field.reach));
 }
 /// Square metres of blade over a square metre of ground. Those that stay grow wider, so it is the same at every distance.
-fn cover(here: Ground) -> f32 { return here.density * here.tall * field.blades * field.made.y * field.blade_width * field.blade_height * 0.75; }
+fn cover(here: Ground, distance: f32) -> f32 {
+    // With more blades near by there is as much more of it there as `made` has for an amount.
+    var more = 1.0;
+    if field.tip.w > field.amount { more = pow(amount_at(distance) / field.amount, 0.25); }
+    return here.density * here.tall * field.blades * field.made.y * more * field.blade_width * field.blade_height * 0.75;
+}
 /// What a square metre of blade takes of what goes straight through it: of the sun, of the sky, and of what the eye sees.
 const TAKEN = vec3<f32>(0.5, 1.2, 0.5);
 /// How the light falls off in grass: `x + y * exp(-..)` for the sun, and the same with `z` and `w` for the sky.
@@ -406,7 +413,7 @@ fn blade_of(bundle: vec2<u32>, of_bundle: u32) -> Grown {
     it.foot = foot;
     it.normal = ground_here.normal;
     it.tall = field.blade_height * ground_here.tall;
-    it.cover = cover(ground_here);
+    it.cover = cover(ground_here, distance);
     let far = settled(distance);
     let steep = abs(dot(normalize(foot), ground_here.normal));
     let earth = earth_at(foot + view.camera_pos, pixel_at(distance) / max(steep, 0.05));
@@ -651,7 +658,7 @@ fn left_beside(at: vec3<f32>, fine: f32) -> f32 {
         let height = field.blade_height * here.tall * mix(0.5, 1.0, here.density);
         let up = (p.y - here.height) / height;
         if up < -0.5 || up >= 1.0 { continue; }
-        blade += cover(here) / height * 2.0 * (1.0 - max(up, 0.0)) * way / 6.0;
+        blade += cover(here, away_from(p - view.camera_pos)) / height * 2.0 * (1.0 - max(up, 0.0)) * way / 6.0;
     }
     if blade <= 0.0 { return 1.0; }
     let across = normalize(vec2<f32>(-to_sun.z, to_sun.x) + vec2<f32>(1.0e-6, 0.0));
@@ -688,7 +695,7 @@ fn fallen_at(at: vec4<f32>) -> Lies {
     var there_is = 0.0; var much = 0.0; var lying = 0.5;
     let above = abs(p.y + view.camera_pos.y - here.height) / (0.4 * field.blade_height);
     if level > 0.0 && here.density > 0.0 && above < 1.0 {
-        much = level * cover(here) * (1.0 - smoothstep(0.5, 1.0, above));
+        much = level * cover(here, distance) * (1.0 - smoothstep(0.5, 1.0, above));
         let hidden = (1.0 - exp(-2.5 * much) - 0.12) / 0.88;
         // With less than an eighth there is never the half that the second part asks for.
         if hidden > select(0.0, 0.125, PART == 1u) {
@@ -717,7 +724,7 @@ fn fallen_at(at: vec4<f32>) -> Lies {
     if PART == 1u {
         if there_is <= 0.5 { discard; }
         // The alpha of the colour is how much of a metal it is.
-        let light = light_under(much, shade_in(cover(here), steep, softened(distance)));
+        let light = light_under(much, shade_in(cover(here, distance), steep, softened(distance)));
         return Lies(vec4<f32>(0.0), made_of(light, distance));
     }
     // The strands have their shade already. What is seen of the ground between them gets it here.
@@ -734,7 +741,7 @@ fn fallen_at(at: vec4<f32>) -> Lies {
     if there_is <= 0.0 { return Lies(vec4<f32>(0.0, 0.0, 0.0, whole), vec4<f32>(0.0)); }
     let bright = 0.55 + 0.8 * lying;
     let gone = settled(distance);
-    let light = light_under(much, shade_in(cover(here), steep, softened(distance)));
+    let light = light_under(much, shade_in(cover(here, distance), steep, softened(distance)));
     let colors = colors_on(earth, 1.0 / DRY);
     var color = mix(mix(colors.low, colors.high, 0.3) * DRY * bright, colors.bare, gone) * light.x;
     if meadow > 0.0 && gone > 0.0 { color *= mix(1.0, 0.76 + 0.48 * tufts(place, pixel / max(steep, 0.15)), meadow * gone); }
