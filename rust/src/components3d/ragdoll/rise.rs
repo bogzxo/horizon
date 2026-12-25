@@ -123,7 +123,7 @@ pub(super) fn begin(world: &mut World, id: EntityId, lying: &Lying, face_up: boo
     let at = origin + flat(Vec3::from(lies[hips as usize].translation) - origin - there);
     let planted = Affine3A::from_translation(at - origin) * after;
     let farthest = wanted.iter().zip(&lies).map(|(wanted, lies)| {
-        let wanted = around(at) * (Vec3::from(wanted.translation) - origin);
+        let wanted = at + turned * (Vec3::from(wanted.translation) - origin);
         wanted.distance(lies.translation.into())
     });
     let farthest = farthest.fold(0.0f32, f32::max);

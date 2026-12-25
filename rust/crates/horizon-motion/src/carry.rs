@@ -33,7 +33,8 @@ pub struct Carry {
     pub feet: bool,
     /// Frames a second. Keys that say nothing are left out afterwards.
     pub rate: f32,
-    /// The seconds between which the clip is taken. All of it without.
+    /// The seconds between which the clip is taken. All of it without. If the second is before the first, it goes backwards,
+    /// so that somebody who lies down gets up.
     pub part: Option<[f32; 2]>,
 }
 
@@ -160,7 +161,7 @@ pub fn carry_over(from: &Motion, body: &Body, clip: &Clip, to: &Motion, own: &Bo
 
     let whole = clip.seconds.max(0.0);
     let [starts, ends] = how.part.map_or([0.0, whole], |part| part.map(|time| time.clamp(0.0, whole)));
-    let seconds = ends - starts;
+    let seconds = (ends - starts).abs();
     // A pose that stands still has no length, and all of it may be taken.
     if how.part.is_some() && (seconds.is_nan() || seconds <= 0.0) {
         return Err(odd("nothing of it lies in the part that is wanted"));
@@ -179,7 +180,7 @@ pub fn carry_over(from: &Motion, body: &Body, clip: &Clip, to: &Motion, own: &Bo
     let mut frames = vec![];
     let (mut pose, mut places) = (vec![], vec![]);
     for time in &times {
-        from.rig.sample(clip, starts + *time, &mut pose);
+        from.rig.sample(clip, if ends < starts { starts - *time } else { starts + *time }, &mut pose);
         from.rig.joints_into(&pose, &mut places);
         let at = |role: Role| source.turn * Vec3::from(places[joint(role)].translation);
         let toes = |side: Side| body.get(Role::Toes(side)).map_or(0.0, |toes| (source.turn * Vec3::from(places[toes].translation)).y);

@@ -399,14 +399,14 @@ impl Animator3D {
         if let Some(up) = self.fall.as_ref().and_then(|fall| fall.up.as_ref())
             && let Some(clip) = rig.clip(&up.clip)
         {
-            let Poses { pose, other, .. } = &mut *made;
+            let Poses { pose, other, places, .. } = &mut *made;
             rig.sample(clip, inside(between64(up.time, alpha), clip.seconds, false), other);
             let place = up.place[1].toward(&up.place[0], alpha).matrix();
             for (_, own) in rig.joints.iter().zip(&mut *other).filter(|(joint, _)| joint.parent.is_none()) {
                 *own = Placement::of(&(place * own.matrix()));
             }
             mix(pose, other, smooth(between(up.share, alpha)), |_| true);
-            rig.joints_into(pose, &mut made.places);
+            rig.joints_into(pose, places);
         }
         if let Some(fall) = self.fall.as_ref().filter(|fall| fall.pose.iter().all(|pose| pose.len() == made.pose.len())) {
             let share = smooth(between(fall.share, alpha));

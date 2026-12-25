@@ -15,7 +15,8 @@
 //! };
 //! ```
 //!
-//! `part` cuts out what is between two moments, in seconds. Without it the clip is taken whole.
+//! `part` cuts out what is between two moments, in seconds. Without it the clip is taken whole. `[1.4, 0.2]` plays the same
+//! part backwards, so that somebody who lies down in the file gets up.
 //!
 //! They are carried over to the skeleton of the model while it is cooked, so a game only sees one model with more clips. The
 //! file stays as it was downloaded, and a clip is made anew when the model or the file changes.
@@ -107,7 +108,7 @@ impl ClipList {
             let part = match find(entry, "part") {
                 None => None,
                 Some(Value::Array(times)) => match times[..] {
-                    [Value::Number(start), Value::Number(end)] if start >= 0.0 && end > start => Some([start as f32, end as f32]),
+                    [Value::Number(start), Value::Number(end)] if start >= 0.0 && end >= 0.0 && end != start => Some([start as f32, end as f32]),
                     _ => return Err(format!("{what}: part is where it begins and where it ends, in seconds")),
                 },
                 Some(_) => return Err(format!("{what}: part is where it begins and where it ends, in seconds")),
@@ -288,7 +289,7 @@ mod tests {
                     name: "dive".into(),
                     file: "dive.fbx".into(),
                     from: String::new(),
-                    how: Carry { way: Way::Root, feet: false, part: Some([0.7, 1.25]), ..Carry::default() },
+                    how: Carry { way: Way::Root, feet: false, part: Some([1.25, 0.7]), ..Carry::default() },
                 },
             ],
             matched: vec![Matched { skeleton: "0123456789abcdef".into(), bones: bones.into_iter().collect() }],
@@ -310,7 +311,7 @@ mod tests {
             ("{ clips: [{ name: \"a\", file: 3 }] }", "clip 1: file is a text in quotes"),
             ("{ clips: [{ name: \"a\", file: \"a\", way: \"up\" }] }", "clip 1 has the way up. It can be in_place or root"),
             (
-                "{ clips: [{ name: \"a\", file: \"a\", part: [2, 1] }] }",
+                "{ clips: [{ name: \"a\", file: \"a\", part: [2, 2] }] }",
                 "clip 1: part is where it begins and where it ends, in seconds",
             ),
             ("{ clips: [{ name: \"a\", file: \"a\" }, { name: \"a\", file: \"b\" }] }", "two clips are called a"),

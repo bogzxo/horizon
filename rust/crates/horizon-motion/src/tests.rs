@@ -223,6 +223,14 @@ fn a_part_of_a_clip_begins_and_ends_where_it_is_cut() {
             assert!(a.translation.distance(b.translation) < 0.004, "{} and {} after {time} s", a.translation, b.translation);
         }
     }
+    // The other way round it is the same backwards.
+    let back = cut(Some([1.6, 0.7])).unwrap();
+    assert!((back.seconds - 0.9).abs() < 1.0e-5, "{}", back.seconds);
+    for time in [0.0, 0.3, 0.9] {
+        for (a, b) in places(&to.rig, &whole, 1.6 - time).iter().zip(places(&to.rig, &back, time)) {
+            assert!(a.translation.distance(b.translation) < 0.004, "{} and {} after {time} s", a.translation, b.translation);
+        }
+    }
     // More than there is ends where the clip does, and nothing at all is a message.
     assert!((cut(Some([1.5, 9.0])).unwrap().seconds - 0.5).abs() < 1.0e-5);
     for nothing in [[3.0, 4.0], [1.0, 1.0], [f32::NAN, 1.0]] {
