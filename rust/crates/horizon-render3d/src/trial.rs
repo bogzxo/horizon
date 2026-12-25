@@ -700,7 +700,9 @@ mod tests {
                 other = other.replacen(stored, uniform, 1);
             }
             check(&other).unwrap_or_else(|why| panic!("{}: {why}", pass.entry));
-            assert!(pass.groups[3].iter().any(|entry| entry.binding == 3), "{} has no place for them", pass.entry);
+            // Steps that only have the text in common with others, as those of the fog, read them in neither way.
+            let has_place = pass.groups.get(3).is_none_or(|own| own.iter().any(|entry| entry.binding == 3));
+            assert!(has_place, "{} has no place for them", pass.entry);
         }
     }
 

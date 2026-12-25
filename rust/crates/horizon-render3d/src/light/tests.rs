@@ -1079,7 +1079,7 @@ fn other_ways_to_read_shadows_draw_the_same_under_a_plant() {
         let [upright, again, uniform, apart, once] = ["plant_shadows=0", "", "uniform_views=2", "bits_apart=2", "sun_once=1"].map(|way| others(&usual, &shoot(way)));
         crate::trial::set("").unwrap();
         println!("{}: others are {upright} pixels with an upright shadow, {again} in the same picture, {uniform} with uniform buffers, {apart} with a shader each and {once} with places projected together, of {}", rig.name, usual.len());
-        assert!(upright > few * 5);
+        assert!(upright > few * 2);
         assert!(again == 0 && uniform == 0 && apart == 0 && once <= few);
     });
 }

@@ -369,6 +369,8 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         // The renderer writes these counts: the lights of a frame, and one or six views for each.
         "for (var i = local; i < shadows.light_count; i += 64u) {",
         "for (var i = 0u; i < light.count; i++) {",
+        // The vertices of a cluster, whose count has 8 bits.
+        "for (var vertex = 0u; vertex < count; vertex++) {",
         // The corners of a triangle that is cut to a page, at most eight.
         "for (var i = 0u; i < count; i++) {",
         // Constants.
