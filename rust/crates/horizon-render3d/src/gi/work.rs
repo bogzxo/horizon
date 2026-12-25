@@ -251,6 +251,9 @@ struct Probe {
     /// Something beside it has come, moved or gone. It is drawn before all others and waits for no round, because the places that
     /// were uncovered have no light but what is thought until it says that it sees them.
     first: bool,
+    /// Something beside it came, went or moved far in one frame, and it hasn't been drawn with light since. What moves a little in each
+    /// frame is none of that, or the pixels around it would never take turns.
+    jumped: bool,
 }
 
 /// Whether the end of a round finds nothing to do with a probe, in this frame or in any other until something changes.
@@ -318,6 +321,7 @@ impl Probe {
             doubts: is(9),
             skips: false,
             first: false,
+            jumped: false,
         }
     }
     /// Whether it gives all the light it can for now, or none for good.
@@ -403,6 +407,8 @@ struct Changes {
     /// What lamps reach that are others now. `None` stands for everything, as in `things`.
     lamps: Option<Vec<Ball>>,
     things: Option<Vec<Ball>>,
+    /// Where something came, went or moved far in one frame, see `Stood::jumped`.
+    jumped: Vec<Ball>,
 }
 
 /// The pipelines that draw the probes and gather what they find. They stay when the scene is another one, with which all of
@@ -905,6 +911,7 @@ impl Work {
             doubts: false,
             skips: false,
             first: false,
+            jumped: false,
         };
         // Nobody goes on with what was coming in, because all of them get other numbers.
         for (index, _) in std::mem::take(&mut self.coming) {
@@ -996,7 +1003,7 @@ impl Work {
         self.unseen = !std::mem::take(&mut passes.gi.seen_without) && carried.is_empty();
         if !carried.is_empty() && !others.is_empty() {
             let inside = others.iter().flat_map(balls_in).collect();
-            self.mark(passes, &Changes { sun: false, lamps: Some(inside), things: Some(vec![]) }, |number| kept[number]);
+            self.mark(passes, &Changes { sun: false, lamps: Some(inside), things: Some(vec![]), jumped: vec![] }, |number| kept[number]);
         }
     }
 
@@ -1126,7 +1133,7 @@ impl Work {
             let Some(before) = self.books[number].before.take() else { continue };
             let grid = &field.grids[number];
             let balls = stood::differences(&before, &stood::seen_from(&grid.volume, &now));
-            let changes = Changes { sun: false, lamps: Some(vec![]), things: Some(balls) };
+            let changes = Changes { sun: false, lamps: Some(vec![]), things: Some(balls), jumped: vec![] };
             if self.mark_in(grid, &changes) {
                 (self.added, self.spreads) = (0, true);
             }
@@ -1338,9 +1345,11 @@ impl Work {
             if is < 1.0 {
                 self.coming.push((index, is));
             }
-            // The pixels around it that take turns would show it one after the other. That goes for one beside something that changed too: it
-            // sees places now that nobody was known to see, and they go over from the light in doubt to its own in this frame.
-            let jumps = std::mem::take(&mut probe.gone) || probe.first;
+            // The pixels around it that take turns would show it one after the other. That goes for one beside something that jumped too: it
+            // sees places now that nobody was known to see, and they go over from the light in doubt to its own in this frame. If there was
+            // another change while its faces were drawn, the right light only comes the next time.
+            let jumps = std::mem::take(&mut probe.gone) || probe.jumped;
+            probe.jumped &= probe.outdated;
             #[cfg(test)]
             let jumps = jumps && !NO_BOX_BESIDE.load(Ordering::Relaxed);
             if jumps && let Some(field) = &passes.gi.field {
@@ -1920,7 +1929,7 @@ impl Work {
         let jumped = self.stood.jumped();
         #[cfg(test)]
         let jumped = if NO_BOX_BESIDE.load(std::sync::atomic::Ordering::Relaxed) { vec![] } else { jumped };
-        jumped.into_iter().for_each(|ball| self.jumps.beside(ball));
+        jumped.iter().for_each(|ball| self.jumps.beside(*ball));
         // While a scene loads all of it is new in every frame, and all probes are drawn once it is there.
         if self.calm < CALM {
             self.stood.forget();
@@ -1939,6 +1948,7 @@ impl Work {
             sun: self.seen.environment != environment,
             lamps: if same_lamps { Some(vec![]) } else { keep::other_lamps(&self.seen.lights, &world.lights) },
             things: movers,
+            jumped,
         };
         let other_light = changes.sun || !same_lamps;
         self.changing = if self.rested < GOES_ON[0] { self.changing.saturating_add(1) } else { 0 };
@@ -1986,7 +1996,7 @@ impl Work {
     fn mark(&mut self, passes: &Passes, changes: &Changes, which: impl Fn(usize) -> bool) {
         let Some(field) = &passes.gi.field else { return };
         // One that came from a file is still to be compared with all that stands here, moved or not.
-        let still = Changes { things: Some(vec![]), lamps: changes.lamps.clone(), sun: changes.sun };
+        let still = Changes { things: Some(vec![]), lamps: changes.lamps.clone(), sun: changes.sun, jumped: vec![] };
         let mut any = false;
         for (number, grid) in field.grids.iter().enumerate().filter(|(number, _)| which(*number)) {
             any |= self.mark_in(grid, if self.books[number].before.is_some() { &still } else { changes });
@@ -2029,8 +2039,10 @@ impl Work {
             (probe.left, any) = (ROUNDS, true);
             // Those that stand no farther from it than from each other are the ones that light what it uncovers. At a start all of them
             // are drawn anyway, in groups that must not depend on what comes first.
-            let near = |balls: &Vec<Ball>| balls.iter().map(|ball| place.distance(ball.center) - ball.radius).fold(f32::INFINITY, f32::min);
-            let near = changes.things.as_ref().filter(|_| other_place && !self.starting && PROBE_FIRST.on()).map_or(f32::INFINITY, near);
+            let away = |balls: &Vec<Ball>| balls.iter().map(|ball| place.distance(ball.center) - ball.radius).fold(f32::INFINITY, f32::min);
+            let goes_first = other_place && !self.starting && PROBE_FIRST.on();
+            let near = changes.things.as_ref().filter(|_| goes_first).map_or(f32::INFINITY, away);
+            probe.jumped |= goes_first && away(&changes.jumped) <= grid.step.max_element();
             if near <= grid.step.max_element() && !probe.first {
                 probe.first = true;
                 let is_drawn = probe.asked || self.current.is_some_and(|(current, _)| current == index);
@@ -2454,6 +2466,7 @@ mod tests {
             doubts: true,
             skips: false,
             first: false,
+            jumped: false,
         };
         let again = |probe: &Probe| {
             format!("{:?}", Probe::at_progress(2, &probe.progress(probe.answer.map_or(UNKNOWN, |answer| answer.around.far))))
