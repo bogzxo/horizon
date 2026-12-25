@@ -738,10 +738,9 @@ fn light_that_jumps_waits_for_no_turn() {
 /// The same for a thing that goes while the probes around it are still being drawn after it came. They were in doubt already then and
 /// say nothing new, but the way that is open to the pixels beside the thing is another one.
 ///
-/// How long it stood decides what there is to see. The occlusion keeps in mind for some 20 frames how much it swung, so when the
-/// thing goes sooner than that it follows bit by bit and there are no dots. From 30 frames on it begins anew in one frame, while the
-/// probes are still in doubt. So the test looks at three times, those of the film in which the dots were found, and it has to find
-/// them itself after 30 frames when the boxes are left out.
+/// How long it stood decides what there is to see, so the test looks at three times. After 12 frames the way that opens beside the thing
+/// makes thousands of dots when the boxes are left out, and the test has to find them itself. After 30 there are only a few hundred.
+/// After 180 the probes beside the thing are done and know that it hides them, and their light comes back when it goes.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn light_beside_a_thing_that_jumps_again_waits_for_no_turn() {
@@ -793,7 +792,7 @@ fn light_beside_a_thing_that_jumps_again_waits_for_no_turn() {
         };
         let (all_ask, bare, with) = (after(0.0, true), after(1.0, false), after(1.0, true));
         println!("{:6} dots after it stood 12, 30 and 180 frames: {all_ask:?} without turns, {bare:?} without boxes, {with:?}", rig.name);
-        assert!(bare[1] > all_ask[1] + 300, "without the boxes there is nothing to see, so the test looks at the wrong place");
+        assert!(bare[0] > all_ask[0] + 1000, "without the boxes there is nothing to see, so the test looks at the wrong place");
         assert!(with.iter().zip(&all_ask).all(|(with, all_ask)| *with <= all_ask + 200), "{all_ask:?}, {with:?}");
     });
 }
