@@ -5,11 +5,14 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+horizon-core.workspace = true
 horizon-scene.workspace = true
 glam.workspace = true
 serde.workspace = true
 # The same sine on every system, because physics reads the wind and replays have to end alike.
 libm = "0.2"
+# The waves of a water. Only its plain plan is used, whose last bit is the same on every processor.
+rustfft = { version = "6.4", default-features = false }
 
 [lints]
 workspace = true

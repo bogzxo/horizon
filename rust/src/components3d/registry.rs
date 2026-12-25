@@ -8,7 +8,7 @@ use crate::assets2d::props::read_text;
 use crate::assets2d::{ComponentType, PropertyKind, Registry};
 use crate::components2d::ParticleSpace;
 use crate::hidl::Value;
-use crate::nature::MadeOf;
+use crate::nature::{MadeOf, Water3D, WaterShape3D};
 use crate::physics3d::pose;
 
 macro_rules! fields {
@@ -151,6 +151,7 @@ pub fn register(registry: &mut Registry) {
         ))
         .register(environment())
         .register(probe())
+        .register(water())
         .register(fields!(component::<LightProbeVolume3D>("Rendering", "LightProbeVolume3D", "Lighting");
             vec3: size;
             float: spacing, blend;
@@ -186,6 +187,12 @@ fn nanite_mesh() -> ComponentType<NaniteMesh3D> {
     let mesh = texts!(mesh; Asset: asset = AssetPath::new);
     let mesh = choice!(mesh, wind: WindKind3D { "none" = None, "grass" = Grass, "bush" = Bush, "tree" = Tree });
     fields!(mesh; bool: cast_shadows, visible; float: lod_bias, sway; color: tint;)
+}
+
+fn water() -> ComponentType<Water3D> {
+    let water = component::<Water3D>("World", "Water3D", "World");
+    let water = choice!(water, shape: WaterShape3D { "box" = Box, "disc" = Disc });
+    fields!(water; vec3: size; float: waves, visibility, foam; color: color;)
 }
 
 fn attachment() -> ComponentType<BoneAttachment3D> {
