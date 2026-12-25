@@ -12,6 +12,7 @@ horizon-nature.workspace = true
 glam.workspace = true
 bytemuck.workspace = true
 wgpu.workspace = true
+half = "2.7"
 thiserror = "2"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

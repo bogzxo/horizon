@@ -38,6 +38,7 @@ pub const ARRIVING: &str = include_str!("arriving.wgsl");
 pub const BRDF: &str = include_str!("brdf.wgsl");
 const SHADOW_BITS: &str = include_str!("shadow_bits.wgsl");
 const TILE_REACH: &str = include_str!("tile_reach.wgsl");
+const HIDDEN: &str = include_str!("hidden.wgsl");
 const TILE_BITS: &str = include_str!("tile_bits.wgsl");
 const TILE_WORK: &str = include_str!("tile_work.wgsl");
 const TURNS: &str = include_str!("turns.wgsl");
@@ -140,7 +141,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 7,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, COUNTED, SHADOW_BITS, TILE_REACH, TILE_BITS],
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, COUNTED, SHADOW_BITS, TILE_REACH, HIDDEN, TILE_BITS],
         groups: BITS_GROUPS,
     },
     // This and the next one only run with `trial::SORT_TILES`.
@@ -417,7 +418,7 @@ fn compute(gpu: &Gpu, at: usize, layouts: &[wgpu::BindGroupLayout], constants: &
         compilation_options: wgpu::PipelineCompilationOptions {
             constants,
             // These clear what they add to by themselves, all at once in place of one after the other.
-            zero_initialize_workgroup_memory: at != BITS && at != SORTED,
+            zero_initialize_workgroup_memory: at != BITS && at != SORTED && at != MASKS,
         },
         cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
     })

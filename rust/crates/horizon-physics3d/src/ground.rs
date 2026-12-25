@@ -10,7 +10,7 @@ use rapier3d::pipeline::QueryFilter;
 
 use crate::convert::{vec3, vector};
 use crate::solver::{State, rapier};
-use crate::{Hit3D, Physics3D};
+use crate::{ALL_LAYERS, Hit3D, Physics3D};
 
 /// More changes than that at once are a new scene, and there everything is looked at again.
 const REMEMBERED: usize = 256;

@@ -93,3 +93,29 @@ fn a_scene_without_weather_has_none() {
     let frame = stage.frame();
     assert!(frame.emitters.is_empty() && frame.wind.strength == 0.0);
 }
+
+/// The picture has the waves that everything else in the game lies on, and an editor shows them before anything runs.
+#[test]
+fn a_pond_is_drawn_with_the_waves_of_the_game() {
+    let mut stage = storm();
+    let resting = stage.frame();
+    let [pond] = &resting.waters[..] else { panic!("{} waters without a tick", resting.waters.len()) };
+    assert_eq!((pond.position, pond.size, pond.is_disc, pond.share), (Vec3::new(10.0, 0.4, 20.0), Vec3::new(30.0, 2.0, 20.0), true, 1.0));
+    let first = pond.waves.clone().expect("the wind makes waves");
+    assert!(stage.extractor.sways() && first.highest > 0.01);
+    assert_eq!(stage.frame().waters[0].waves.as_ref().map(|waves| waves.version), Some(first.version), "the same moment again");
+    stage.extractor.set_time(0.5);
+    assert_ne!(stage.frame().waters[0].waves.as_ref().map(|waves| waves.version), Some(first.version));
+
+    run(&mut stage.world, 30);
+    let frame = stage.frame_at(0.25);
+    let waters = stage.world.resources.get::<Waters>().unwrap();
+    let (drawn, there) = (&frame.waters[0], waters.table(&waters.basins()[0]).unwrap());
+    assert!(std::sync::Arc::ptr_eq(drawn.waves.as_ref().unwrap(), there), "one table for all");
+    assert_eq!((drawn.share, drawn.wind_gone), (0.25, waters.wind_gone(0.25)));
+
+    let pond = waters.basins()[0].entity;
+    stage.world.entity_mut(pond).unwrap().enabled = false;
+    run(&mut stage.world, 1);
+    assert!(stage.frame().waters.is_empty());
+}

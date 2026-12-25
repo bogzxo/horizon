@@ -260,6 +260,7 @@ const FLAG_NEW_MOVE: u32 = 2;
 const FLAG_MOVERS: u32 = 4;
 const FLAG_PLANTS: u32 = 8;
 const FLAG_HIDES: u32 = 16;
+const FLAG_LEAVES_HIDDEN: u32 = 64;
 const FLAG_FINER: u32 = 32;
 const HOLD_SHIFT: u32 = 8;
 /// Frames a page keeps its place after a pixel wanted it, `[moving, still]` camera. The jitter repeats after eight.
@@ -307,7 +308,18 @@ fn caster_lists(gpu: &Gpu, instances: u32) -> [wgpu::Buffer; 3] {
     ]
 }
 
+/// Whether each page says how far it lets light through.
+fn says_what_hides() -> bool {
+    use crate::trial::{HIDDEN_CASTERS, HIDDEN_LAMPS, HIDDEN_SUN};
+    HIDDEN_CASTERS.on() || HIDDEN_LAMPS.on() || HIDDEN_SUN.on()
+}
+
 impl Pool {
+    /// Where the table has what hides behind the pages, `hides_at` in store.wgsl. 0 when it has no room for that.
+    fn hides_from(&self) -> u32 {
+        if self.hides { (FIELDS_AT + u64::from(2 * FIELD * self.plants)) as u32 } else { 0 }
+    }
+
     /// Puts the atlas and the tables into `scene`.
     fn new(gpu: &Gpu, scene: &mut SceneResources, size: [u32; 2], plants: bool) -> Self {
         use wgpu::BufferUsages as U;
@@ -334,7 +346,7 @@ impl Pool {
         let columns = size[0].min(MOST_UNDER);
         let under_size = [columns, ((size[0] * size[1] / 2).min(MOST_UNDER) / columns).max(1)];
         scene.shadow_atlas = atlas.clone();
-        let hides = crate::trial::HIDDEN_CASTERS.on();
+        let hides = says_what_hides();
         let depths = if hides { u64::from(size[0] * size[1]) * HIDE_WORDS } else { 0 };
         scene.shadow_table = words("shadow page table", FIELDS_AT + u64::from(2 * FIELD * plants) + depths);
         scene.shadow_views = views_buffer(gpu);
@@ -818,7 +830,7 @@ impl Shadow {
             self.plants = ctx.scene.plants_sway && ctx.scene.finds_plants && crate::trial::PLANT_SHADOWS.on();
         }
         let plants = self.plants;
-        let fits = |kit: &Kit| kit.pool.size == size && kit.pool.hides == crate::trial::HIDDEN_CASTERS.on() && (kit.pool.plants != 0) == plants;
+        let fits = |kit: &Kit| kit.pool.size == size && kit.pool.hides == says_what_hides() && (kit.pool.plants != 0) == plants;
         let mut everything = false;
         if !self.kit.as_ref().is_some_and(fits) {
             everything = true;
@@ -1117,6 +1129,7 @@ impl Shadow {
         let grows = if crate::trial::FAR_OFFSET.on() { crate::view::falloff(ctx.view.settings.detail_distance) } else { 0.0 };
         sampled[4].light = grows.to_bits();
         sampled[5].light = kit.pool.size[0].ilog2();
+        sampled[6].light = kit.pool.hides_from();
         state.geometry = geometry;
 
         let mut lights = 0;
@@ -1179,7 +1192,7 @@ impl Shadow {
         shadows.plants = kit.pool.plants;
         shadows.gust_cells = crate::wind::grain();
         shadows.flags |= u32::from(kit.pool.plants != 0) * FLAG_PLANTS | u32::from(kit.pool.hides) * FLAG_HIDES;
-        shadows.flags |= u32::from(self.finer) * FLAG_FINER;
+        shadows.flags |= u32::from(self.finer) * FLAG_FINER | u32::from(crate::trial::HIDDEN_CASTERS.on()) * FLAG_LEAVES_HIDDEN;
         shadows.instance_count = ctx.scene.instances_of(ctx.world);
         shadows.page_capacity = ctx.scene.capacity.virtual_pages;
         shadows.stamp = ctx.frame;
