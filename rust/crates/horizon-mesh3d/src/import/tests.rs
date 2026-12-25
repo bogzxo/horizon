@@ -444,7 +444,7 @@ fn a_small_file_cannot_ask_for_much() {
     json["accessors"][0] = json!({"componentType": 5126, "count": 4_000_000_000u64, "type": "VEC3"});
     json["accessors"][1] = json!({"componentType": 5126, "count": 4_000_000_000u64, "type": "VEC2"});
     json["meshes"][0]["primitives"][0].as_object_mut().unwrap().remove("indices");
-    assert!(load(&json, &blob).unwrap_err().to_string().contains("triangles"));
+    assert!(load(&json, &blob).unwrap_err().to_string().contains("more elements than the file has bytes"));
 }
 
 #[test]

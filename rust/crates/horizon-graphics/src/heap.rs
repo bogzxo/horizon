@@ -33,7 +33,8 @@ mod tests {
     #[test]
     fn the_heap_knows_what_was_taken_from_it() {
         // More than all other tests together take or give back meanwhile.
-        let many = vec![1u8; 512 << 20];
+        // The compiler leaves out what nobody looks at.
+        let many = std::hint::black_box(vec![1u8; 512 << 20]);
         let with = Heap::now().unwrap();
         assert!(with.used >= many.len() as u64 && with.taken >= with.used, "{with:?}");
         drop(many);
