@@ -154,17 +154,38 @@ pub static SUN_ONCE: Switch = Switch::new(
 );
 pub static UNIFORM_VIEWS: Switch = Switch::new(
     "uniform_views",
-    "How shaders read the views that shadows are drawn from. 0 out of a storage buffer, 1 out of a uniform one, which cards may read faster, above all on DX12, 2 also the lamps where pixels ask for their shadows",
-    [0.0, 2.0, 1.0],
+    "How shaders read the views that shadows are drawn from. 0 out of a storage buffer, 1 out of a uniform one, which cards may read faster, above all on DX12, 2 also the lamps where pixels ask for their shadows, 3 also the lamps where they light something, glass too",
+    [0.0, 3.0, 1.0],
     0.0,
     "TRIAL_UNIFORM_VIEWS",
+);
+pub static QUICK_LAMPS: Switch = Switch::new(
+    "quick_lamps",
+    "Light of lamps on surfaces and glass. 1 works it out with fewer divisions and roots, and asks first whether the lamp is in shadow, 0 as it was. The numbers differ by what rounding does",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_QUICK_LAMPS",
+);
+pub static DISCARD_OTHERS: Switch = Switch::new(
+    "discard_others",
+    "Light of the sun and of lamps. Two shaders cover the picture, each for its own surfaces. 1 discards the pixels of the other one, 0 blends nothing into them",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_DISCARD_OTHERS",
+);
+pub static ONE_PANE: Switch = Switch::new(
+    "one_pane",
+    "Glass. 1 keeps one layer at a time and works out those before the last a second time, 0 keeps all four, which takes slow memory in every pixel with glass",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_ONE_PANE",
 );
 /// The line of shadow.wgsl for each way, see [`UNIFORM_VIEWS`].
 const VIEW_LINES: [&str; 2] = [
     "@group(3) @binding(0) var<storage, read> shadow_views: array<GpuShadowView>;",
     "@group(3) @binding(3) var<uniform> shadow_views: array<GpuShadowView, 267>;",
 ];
-/// The same for the lamps in shadow_bits.wgsl, from 2 on.
+/// The same for the lamps in shadow_bits.wgsl, from 2 on, and in lighting.wgsl, from 3 on.
 const LAMP_LINES: [&str; 2] = [
     "@group(1) @binding(0) var<storage, read> lights: array<GpuLight>;",
     "@group(1) @binding(8) var<uniform> lights: array<GpuLight, 1024>;",
@@ -469,7 +490,7 @@ pub static PARTICLE_PAST: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 64] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES, &FILTER_PLACES, &LEFT_ROOM, &SUN_ONCE, &UNIFORM_VIEWS, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &WIND_STRENGTH,
+pub static ALL: [&Switch; 67] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES, &FILTER_PLACES, &LEFT_ROOM, &SUN_ONCE, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &WIND_STRENGTH,
     &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &WALK_FRAMES, &SHARP_PAST, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST];
 
 /// Goes up with each change after which shaders have to be compiled again.
@@ -644,9 +665,10 @@ pub(crate) fn text(own: &str) -> Cow<'_, str> {
             text.to_mut().replace_range(from..to, &new);
         }
     }
-    for (least, [stored, uniform]) in [(1.0, VIEW_LINES), (2.0, LAMP_LINES)] {
+    let ways = [(1.0, "", VIEW_LINES), (2.0, "// shadow_bits.wgsl", LAMP_LINES), (3.0, "// lighting.wgsl", LAMP_LINES)];
+    for (least, shader, [stored, uniform]) in ways {
         // Other shaders have the same line for the lamps, and no place for the second one.
-        let has = text.contains(stored) && (least < 2.0 || own.starts_with("// shadow_bits.wgsl"));
+        let has = text.contains(stored) && (least < 2.0 || own.starts_with(shader));
         if has && UNIFORM_VIEWS.get() >= least {
             text = Cow::Owned(text.replacen(stored, uniform, 1));
         }
@@ -701,7 +723,7 @@ mod tests {
             let text = pass.shader.join("\n");
             assert!(text.contains(stored), "{}", pass.entry);
             let mut other = text.replacen(stored, uniform, 1);
-            if pass.entry == "cs_tile_bits" {
+            if ["cs_tile_bits", "vs_lighting", "cs_glass_over"].contains(&pass.entry) {
                 let [stored, uniform] = LAMP_LINES;
                 assert!(other.contains(stored) && uniform.contains(&format!(", {}>", crate::resources::MAX_LIGHTS)));
                 other = other.replacen(stored, uniform, 1);

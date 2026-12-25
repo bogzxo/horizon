@@ -26,6 +26,9 @@
 @group(0) @binding(24) var fog_map: texture_3d<f32>;
 /// Metres.
 const PANE = 0.005;
+/// 1 keeps only one pane at a time and works the others out a second time, 0 keeps all of them in an array, which cards put into
+/// slow memory as it is asked by number.
+const TRIAL_ONE_PANE = 0u;
 
 struct Pane {
     point: Point, depth: f32, layer: u32,
@@ -99,7 +102,7 @@ fn pane_direct(p: Point, least: f32) -> vec3<f32> {
     var sum = vec3<f32>(0.0);
     if any(sky_light.sun > vec3<f32>(0.0)) {
         let spread = sqrt(max(1.0 - environment.sun_cos_radius * environment.sun_cos_radius, 0.0));
-        var light = answer(p.lit, -environment.sun_direction, spread) * sky_light.sun;
+        var light = answer_now(p.lit, -environment.sun_direction, spread) * sky_light.sun;
         if max(light.r, max(light.g, light.b)) > least {
             if (environment.flags & SUN_SHADOWS) != 0u {
                 light *= select(0.0, 1.0, sun_lit(p.position, p.lit.normal));
@@ -133,7 +136,7 @@ fn pane_direct(p: Point, least: f32) -> vec3<f32> {
                 let most = p.lit.boost.x * part * a * a / (2.0 * PI * p.lit.n_v * q * q);
                 if max(lights[i].color.r, max(lights[i].color.g, lights[i].color.b)) * most <= least { continue; }
             }
-            let light = answer(p.lit, to_light / distance, spread) * lights[i].color * part;
+            let light = answer_now(p.lit, to_light / distance, spread) * lights[i].color * part;
             if max(light.r, max(light.g, light.b)) <= least { continue; }
             sum += light * select(0.0, 1.0, local_lit(i, p.position, p.lit.normal));
         }
@@ -226,6 +229,7 @@ fn cs_glass_over(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocat
     let nearest = textureLoad(glass_depth, pixel, 0, 0);
     if nearest == 0.0 { return; }
     var panes: array<Pane, 4>;
+    var pane: Pane;
     var count = 0u;
     var shift = vec2<f32>(0.0);
     var roughness = 0.0;
@@ -233,14 +237,16 @@ fn cs_glass_over(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocat
     for (; count < min(textureNumLayers(glass_depth), 4u); count++) {
         let depth_here = textureLoad(glass_depth, pixel, count, 0);
         if depth_here == 0.0 { break; }
-        panes[count] = pane_at(pixel, count, depth_here);
-        shift += panes[count].shift;
-        roughness = max(roughness, panes[count].point.roughness);
+        pane = pane_at(pixel, count, depth_here);
+        if TRIAL_ONE_PANE == 0u { panes[count] = pane; }
+        shift += pane.shift;
+        roughness = max(roughness, pane.point.roughness);
         deepest = depth_here;
     }
     var light = seen_through(pixel, shift, deepest, roughness);
     for (var i = count; i > 0u; i--) {
-        let pane = panes[i - 1u];
+        // The deepest is still there from above. Most pixels with glass have no other.
+        if TRIAL_ONE_PANE == 0u { pane = panes[i - 1u]; } else if i < count { pane = pane_at(pixel, i - 1u, textureLoad(glass_depth, pixel, i - 1u, 0)); }
         // The image has all the fog as far as what is behind the glass. The part of it in front of the pane isn't dyed.
         var fog = vec4<f32>(0.0);
         if textureDimensions(fog_map).x > 1u { fog = fog_seen(pane.point.position); }

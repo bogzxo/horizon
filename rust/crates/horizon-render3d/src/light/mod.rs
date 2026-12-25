@@ -124,7 +124,7 @@ pub const PASSES: &[PassDesc] = &[
                 texture_uint(13, F),
                 storage(15, F),
             ],
-            &[storage(0, F), storage(1, F), texture_smooth(2, F, FLAT), filtering(3, F), storage(4, F), NEAREST],
+            &[storage(0, F), storage(1, F), texture_smooth(2, F, FLAT), filtering(3, F), storage(4, F), NEAREST, uniform::<[GpuLight; MAX_LIGHTS as usize]>(8, F)],
             &[uniform::<GpuSkyLight>(0, F), texture_smooth(1, F, FLAT)],
             &sample_bindings(F),
         ],
@@ -553,6 +553,7 @@ impl Light {
             (3, BindingResource::Sampler(&self.sampler)),
             (4, self.slots.buffer.as_entire_binding()),
             (5, BindingResource::Sampler(&self.nearest)),
+            (8, lights.clone()),
         ];
         let to_bits = [(0, lights.clone()), (1, masks), (4, self.slots.buffer.as_entire_binding()), (8, lights)];
         let [first, _, slots, uniform] = to_bits.clone();

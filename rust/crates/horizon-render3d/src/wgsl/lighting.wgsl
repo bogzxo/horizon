@@ -186,10 +186,76 @@ fn cone_open(to_light: vec3<f32>) -> f32 {
     return 1.0 - TRIAL_CONE_SHADOW * (1.0 - smoothstep(cone.w - CONE_EDGE, cone.w, dot(cone.xyz, to_light)));
 }
 
-/// `answer`, or without what a surface mirrors if that is left out.
+/// 1 works out a lamp with fewer divisions and roots, and asks whether it is in shadow before anything else.
+const TRIAL_QUICK_LAMPS = 0u;
+/// 1 discards the pixels that the other of two shaders lights, 0 adds nothing to them.
+const TRIAL_DISCARD_OTHERS = 0u;
+
+/// `facets` with one division in place of three.
+fn quick_facets(n: vec3<f32>, h: vec3<f32>, n_l: f32, n_v: f32, alpha: f32) -> f32 {
+    let a2 = alpha * alpha;
+    let n_h = dot(n, h);
+    let off = cross(n, h);
+    let d = n_h * n_h * a2 + dot(off, off);
+    let across = n_l * sqrt(n_v * n_v * (1.0 - a2) + a2) + n_v * sqrt(n_l * n_l * (1.0 - a2) + a2);
+    return a2 * (0.5 / PI) / (d * d * across);
+}
+/// `answer` with these, and without `pow`.
+fn quick_answer(s: Lit, l: vec3<f32>, spread: f32) -> vec3<f32> {
+    let n_l = min(dot(s.normal, l), 1.0);
+    if n_l <= 0.0 { return vec3<f32>(0.0); }
+    let between = s.to_eye + l;
+    let h = between * inverseSqrt(max(dot(between, between), 1.0e-12));
+    let away = 1.0 - clamp(dot(s.to_eye, h), 0.0, 1.0);
+    let squared = away * away;
+    let grazing = squared * squared * away;
+    let base = quick_facets(s.normal, h, n_l, s.n_v, min(s.alpha + spread * 0.5, 1.0));
+    var light = s.diffuse * (1.0 / PI) + base * s.boost * (s.f0 + (1.0 - s.f0) * grazing);
+    // A plain surface has no coat, and its shader has to know that without asking.
+    if !PLAIN && s.coat > 0.0 {
+        let coat = quick_facets(s.normal, h, n_l, s.n_v, min(s.coat_alpha + spread * 0.5, 1.0));
+        light = light * (1.0 - s.coat_reflected) + s.coat * coat * s.coat_boost * (0.04 + 0.96 * grazing);
+    }
+    return light * n_l;
+}
+/// How a lamp's light gets to a place: the way to the lamp, the part of its candela that arrives as lux and the sine of half the
+/// angle that it covers.
+struct Arrival { way: vec3<f32>, part: f32, spread: f32 }
+/// `arriving`, and what else is known of the way, with one root for all of it. It reads from the lamp only what it needs.
+fn quick_arrival(i: u32, to_light: vec3<f32>) -> Arrival {
+    let d2 = dot(to_light, to_light);
+    let range = lights[i].range;
+    let share = d2 / (range * range);
+    if share >= 1.0 { return Arrival(vec3<f32>(0.0), 0.0, 0.0); }
+    let over = inverseSqrt(max(d2, 1.0e-12));
+    let way = to_light * over;
+    let radius = lights[i].source_radius;
+    let window = 1.0 - share * share;
+    var part = window * window / max(d2, radius * radius);
+    if lights[i].kind == 1u {
+        let outer = lights[i].cos_outer;
+        let cone = clamp((-dot(lights[i].direction, way) - outer) / max(lights[i].cos_inner - outer, 1.0e-4), 0.0, 1.0);
+        part *= cone * cone;
+    }
+    return Arrival(way, part, min(radius * over, 1.0));
+}
+
+/// `answer` in the way that is switched on.
+fn answer_now(s: Lit, l: vec3<f32>, spread: f32) -> vec3<f32> {
+    if TRIAL_QUICK_LAMPS != 0u { return quick_answer(s, l, spread); }
+    return answer(s, l, spread);
+}
+/// The same, or without what a surface mirrors if that is left out.
 fn answer_to(s: Lit, l: vec3<f32>, spread: f32) -> vec3<f32> {
     if is_left_out(LEFT_GLOSS) { return s.diffuse / PI * clamp(dot(s.normal, l), 0.0, 1.0); }
-    return answer(s, l, spread);
+    return answer_now(s, l, spread);
+}
+/// Both parts of a lamp's way in the way that is switched on.
+fn arrival(i: u32, to_light: vec3<f32>) -> Arrival {
+    if TRIAL_QUICK_LAMPS != 0u { return quick_arrival(i, to_light); }
+    let part = arriving(lights[i], to_light);
+    let distance = max(length(to_light), 1.0e-6);
+    return Arrival(to_light / distance, part, min(lights[i].source_radius / distance, 1.0));
 }
 
 fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32> {
@@ -220,6 +286,10 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
             let i = word * 32u + firstTrailingBit(bits);
             bits &= bits - 1u;
             let slot = lamp_slots[i];
+            // A plain surface has no light from its other side, so in the shadow of a lamp there is nothing left to work out.
+            if TRIAL_QUICK_LAMPS != 0u && PLAIN && (slot < LAMP_SUN || slot >= LAMP_MORE) && !is_left_out(LEFT_LAMP_SHADOWS) {
+                if open_to(seen, slot) <= 0.0 { continue; }
+            }
             let to_light = lights[i].position - p.position;
             if any(p.through > vec3<f32>(0.0)) && dot(p.lit.normal, to_light) < 0.0 {
                 let part = arriving(lights[i], to_light);
@@ -236,15 +306,13 @@ fn direct(p: Point, pixel: vec2<u32>, noise: vec2<f32>, seen: Seen) -> vec3<f32>
             var open = 1.0;
             if (slot < LAMP_SUN || slot >= LAMP_MORE) && !is_left_out(LEFT_LAMP_SHADOWS) { open = open_to(seen, slot); }
             if open <= 0.0 { continue; }
-            let part = arriving(lights[i], to_light);
-            if part <= 0.0 { continue; }
-            let distance = max(length(to_light), 1.0e-6);
-            let spread = min(lights[i].source_radius / distance, 1.0);
-            let light = answer_to(p.lit, to_light / distance, spread) * lights[i].color * part;
+            let found = arrival(i, to_light);
+            if found.part <= 0.0 { continue; }
+            let light = answer_to(p.lit, found.way, found.spread) * lights[i].color * found.part;
             if !PLAIN && slot == LAMP_ALONE && !is_left_out(LEFT_LAMP_SHADOWS) && any(light > vec3<f32>(0.0)) {
                 open = local_shadow(i, lights[i].position, lights[i].source_radius, p.position, p.lit.normal, noise);
             }
-            open *= cone_open(to_light / distance);
+            open *= cone_open(found.way);
             sum += light * open;
             if is_left_out(LEFT_OTHER_LAMPS) { return sum; }
         }
@@ -356,6 +424,7 @@ fn is_plain(pixel: vec2<u32>) -> bool {
 @fragment
 fn fs_lighting(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let pixel = vec2<u32>(at.xy);
+    if TRIAL_DISCARD_OTHERS != 0u && inputs.split != 0u && is_plain(pixel) != PLAIN { discard; }
     if is_left_out(LEFT_ALL) || (inputs.split != 0u && is_plain(pixel) != PLAIN) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
     let p = point_at(pixel);
     var kept = 1.0;
