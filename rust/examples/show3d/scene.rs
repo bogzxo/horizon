@@ -48,6 +48,9 @@ pub struct Land {
     pub size: [u32; 2],
     pub low: f32,
     pub range: f32,
+    /// How many of its blades are broad leaves close to the ground. A field in a scene of a game has 0.375 if it says nothing.
+    #[serde(default)]
+    pub leaves: f32,
 }
 
 #[derive(Deserialize)]

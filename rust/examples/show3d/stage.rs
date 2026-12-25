@@ -249,6 +249,7 @@ impl Stage {
                 samples: words.as_chunks::<4>().0.iter().map(|word| u32::from_le_bytes(*word)).collect(),
                 low: land.low,
                 range: land.range,
+                leaves: land.leaves,
                 ..GrassField::default()
             });
         }
