@@ -517,6 +517,10 @@ pub fn draw_probes(passes: &mut Passes, gpu: &Gpu, scene: &mut SceneResources, w
     let (true, Some(tools)) = (ready == [true; 2], passes.gi.tools.made()) else {
         // The scene is lit as one without probes until their pipelines are made, and then as one that gets its probes later.
         (passes.gi.waits, passes.gi.seen_without) = (true, passes.gi.seen_without || is_seen(world));
+        if passes.gi.seen_without {
+            // Eyes get used to the scene as it is meanwhile.
+            passes.gi.begins = 0;
+        }
         return;
     };
     passes.gi.waits = false;

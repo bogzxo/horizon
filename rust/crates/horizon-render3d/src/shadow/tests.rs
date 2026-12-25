@@ -1997,6 +1997,52 @@ fn same_but_for_rounding(kept: &[Page], right: &[Page]) -> bool {
     missing == 0 && more * 10 <= right.len() && other * 100_000 <= texels
 }
 
+/// The lists for few triangles and for clusters inside a page draw what the usual ones do. The cards of bricks reach out of the
+/// box around their cells, so the bushes stand everywhere a page can end beside one.
+#[test]
+#[ignore = "needs a GPU"]
+fn pairs_in_lists_of_their_own_leave_the_same_pages() {
+    use crate::trial::{INSIDE_PAIRS, SHORT_PAIRS};
+    each("pairs_in_lists_of_their_own_leave_the_same_pages", |name, gpu| {
+        let bush = crate::raster::software::tests::bush();
+        assert!(bush.clusters.iter().any(|c| c.layout_bits & CLUSTER_BRICKS != 0), "the bush has bricks");
+        let draw = |inside: f32, short: f32| {
+            INSIDE_PAIRS.set(inside);
+            SHORT_PAIRS.set(short);
+            let mut meshes = meshes();
+            meshes.push(bush.clone());
+            let mut world = yard([1280, 720], POOL);
+            let mut random = Random(47);
+            for _ in 0..200 {
+                let place = Vec3::new(random.between(-30.0, 30.0), random.between(0.5, 3.0), random.between(-60.0, 6.0));
+                let size = Vec3::splat(random.between(0.1, 1.5));
+                world.instances.push(instance(meshes.len() as u32 - 1, place, random.rotation(), size));
+            }
+            world.lights = lamps();
+            let mut rig = Rig::new(name, gpu.clone(), &meshes, world);
+            (0..40).for_each(|_| rig.draw());
+            // In one frame, so that the lists are those of all pages.
+            rig.start_again();
+            rig.draw();
+            (rig.pages(), S_ALONE.map(|at| rig.state()[at]))
+        };
+        let (usual, none) = draw(0.0, 0.0);
+        assert_eq!(none, [0; 3]);
+        for [inside, short] in [[1.0, 0.0], [1.0, 1.0]] {
+            let (pages, pairs) = draw(inside, short);
+            println!("{name}: {} pages, {pairs:?} pairs in lists of their own", pages.len());
+            assert!(pairs[1] + pairs[2] > 100, "{name}: {pairs:?}");
+            assert!(same_but_for_rounding(&usual, &pages), "{name}: {pairs:?}");
+            // A card that ends at the edge of a page is a row of empty texels, too few to count above.
+            let both = usual.iter().filter_map(|a| pages.iter().find(|b| b.number == a.number).map(|b| (a, b)));
+            let covered = both.map(|(a, b)| a.texels.iter().zip(&b.texels).filter(|(a, b)| (**a == 0.0) != (**b == 0.0)).count());
+            assert!(covered.sum::<usize>() < 4, "{name}: something is cut off, {pairs:?}");
+        }
+        INSIDE_PAIRS.set(INSIDE_PAIRS.usual);
+        SHORT_PAIRS.set(SHORT_PAIRS.usual);
+    });
+}
+
 /// Metres a texel of the map covers at a point. `light` is a local light's number, or `NONE` for the sun.
 fn texel_at(rig: &Rig, light: u32, at: Vec3) -> f32 {
     if light == NONE {
