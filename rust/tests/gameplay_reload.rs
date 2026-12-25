@@ -6,7 +6,7 @@ use std::{fs, sync::Arc};
 use horizon::{
     assets2d::{Assets2D, SceneAssets, SpawnContext, SpawnReport},
     content::{ContentStore, DiskSource},
-    gameplay::{DirFiles, GameplayHost, ScriptBinding, ScriptProject, ScriptSource, TickInput},
+    gameplay::{DirFiles, GameplayHost, ReplayChange, ScriptBinding, ScriptProject, ScriptSource, TickInput},
     hidl::Value,
     scene::{EntityId, World},
 };
@@ -571,6 +571,29 @@ fn saved_scripts_arrive_although_others_came_in_between() {
     game.steps(1);
     assert_eq!(game.walker("count"), 13.0);
     assert!(game.host.sources().iter().any(|source| source.text.contains("func two")));
+}
+
+/// A tick that runs only to see what would have been, or once more, is no place for new scripts. They arrive where the
+/// game is afterwards.
+#[test]
+fn scripts_that_are_saved_wait_while_the_game_looks_back() {
+    let mut game = Game::new(&[("Game.hor", GAME)]);
+    game.host.record_history(16);
+    game.steps(6);
+    let save = game.save_beside(&[("Game.hor", &counts(10))]);
+    // By now they are compiled, and the first tick that may would take them.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    let change = ReplayChange::default();
+    game.host.preview_replay(&mut game.world, DT, game.hero, 2, &change).unwrap();
+    game.host.replay_from_tick(&mut game.world, DT, game.hero, 2, &change).unwrap();
+    assert_eq!(game.walker("count"), 6.0);
+    game.host.rewind_to_tick(&mut game.world, 4).unwrap();
+    assert!(game.host.take_reloaded().is_empty());
+    assert!(game.host.is_reloading());
+    assert_eq!(game.answers(1), [(save, None)]);
+    assert_eq!(game.walker("count"), 4.0);
+    game.steps(1);
+    assert_eq!(game.walker("count"), 14.0);
 }
 
 #[test]
