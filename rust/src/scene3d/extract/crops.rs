@@ -173,6 +173,8 @@ pub(super) struct Crop {
     at: Vec<Vec<u32>>,
     /// Blocks that have any.
     there: usize,
+    /// Blocks whose plants still have to be written in this frame.
+    left: Vec<u32>,
 }
 
 pub(super) struct Template(pub GpuInstance);
@@ -254,6 +256,11 @@ impl Extractor3D {
             })
             .collect();
         let room = self.room_around(&kinds);
+        // The list never gets shorter. So all that go give their places back before one comes, or a camera that jumps from one forest
+        // into another would leave a list with room for both.
+        for (at, kind, sown) in &kinds {
+            self.clear_crop(*at as usize, kind, sown, room);
+        }
         for (at, kind, sown) in kinds {
             self.plant_crop(at as usize, kind, sown, room);
         }
@@ -315,7 +322,8 @@ impl Extractor3D {
         *room
     }
 
-    fn plant_crop(&mut self, at: usize, kind: &PlantKind3D, sown: &Arc<Sown>, room: Room) {
+    /// Gives back the places that a kind doesn't need any more, and finds the blocks that have to be written.
+    fn clear_crop(&mut self, at: usize, kind: &PlantKind3D, sown: &Arc<Sown>, room: Room) {
         let Some(mut crop) = self.slots[at].as_mut().and_then(|slot| slot.crop.take()) else { return };
         // One that never goes is the same in every quality.
         let amount = if kind.thins_out { self.foliage } else { 1.0 };
@@ -341,7 +349,7 @@ impl Extractor3D {
         // Most fields of a large world are nobody's concern.
         if crop.there > 0 || amount > 0.0 && !sown.blocks.is_empty() && nearest(sown.low, sown.high) <= reach {
             let away: Vec<f32> = sown.blocks.iter().map(|block| nearest(block.low, block.high)).collect();
-            for ((block, groups), away) in sown.blocks.iter().zip(&mut crop.at).zip(away) {
+            for (number, ((block, groups), away)) in sown.blocks.iter().zip(&mut crop.at).zip(away).enumerate() {
                 let is_there = !groups.is_empty();
                 if amount <= 0.0 || away > reach + if is_there { LONGER } else { 0.0 } {
                     if is_there {
@@ -349,12 +357,30 @@ impl Extractor3D {
                         crop.there -= 1;
                     }
                 } else if !same || !is_there {
-                    self.write_block(&crop.template.0, kind, sown, block, groups, amount, room);
-                    crop.there += usize::from(!is_there);
+                    let wanted = groups_of(sown, block, amount);
+                    if groups.len() > wanted {
+                        let left = groups.split_off(wanted);
+                        self.give_back(left);
+                    }
+                    crop.left.push(number as u32);
                 }
             }
         }
         (crop.is_stale, crop.is_new, crop.shown) = (false, false, Some(now));
+        if let Some(slot) = &mut self.slots[at] {
+            slot.crop = Some(crop);
+        }
+    }
+
+    /// Writes the blocks that [`clear_crop`](Self::clear_crop) has found.
+    fn plant_crop(&mut self, at: usize, kind: &PlantKind3D, sown: &Sown, room: Room) {
+        let Some(mut crop) = self.slots[at].as_mut().and_then(|slot| slot.crop.take()) else { return };
+        let amount = crop.shown.as_ref().map_or(0.0, |shown| shown.amount);
+        for number in std::mem::take(&mut crop.left) {
+            let groups = &mut crop.at[number as usize];
+            crop.there += usize::from(groups.is_empty());
+            self.write_block(&crop.template.0, kind, sown, &sown.blocks[number as usize], groups, amount, room);
+        }
         if let Some(slot) = &mut self.slots[at] {
             slot.crop = Some(crop);
         }
@@ -371,16 +397,12 @@ impl Extractor3D {
         amount: f32,
         room: Room,
     ) {
-        let there = || sown.places[block.places.clone()].iter().filter(|placed| placed.need < amount);
-        // One group at least, or a block without any would be asked again in every frame.
-        let wanted = there().count().div_ceil(GROUP).max(1);
-        while groups.len() < wanted {
+        let many = groups_of(sown, block, amount);
+        while groups.len() < many {
             let group = self.group();
             groups.push(group);
         }
-        let left = groups.split_off(wanted);
-        self.give_back(left);
-        let mut there = there();
+        let mut there = wanted(sown, block, amount);
         for group in groups.iter() {
             for at in *group as usize..*group as usize + GROUP {
                 let now = there.next().map_or_else(GpuInstance::zeroed, |placed: &Placed| {
@@ -434,6 +456,16 @@ impl Extractor3D {
             self.give_back(groups);
         }
     }
+}
+
+/// The plants of a block that are there with this amount.
+fn wanted<'a>(sown: &'a Sown, block: &Block, amount: f32) -> impl Iterator<Item = &'a Placed> {
+    sown.places[block.places.clone()].iter().filter(move |placed| placed.need < amount)
+}
+
+/// How many groups they take. One at least, or a block without any would be asked again in every frame.
+fn groups_of(sown: &Sown, block: &Block, amount: f32) -> usize {
+    wanted(sown, block, amount).count().div_ceil(GROUP).max(1)
 }
 
 /// Both marks of plants with parts, which nothing else has, are for one that ends at a distance.

@@ -462,6 +462,41 @@ fn a_model_gets_its_wind_without_a_gap() {
     assert!(!stage.extractor.sways(), "nothing is left to move");
 }
 
+/// The list of instances never gets shorter, and what is behind its end isn't drawn.
+#[test]
+fn a_jump_from_one_field_to_another_makes_the_list_no_longer() {
+    let project = Project::new();
+    let mut stage = Stage::new();
+    stage.extractor.set_library(Some(&project.library()));
+    for x in [0.0, 1000.0] {
+        let ground = place(&mut stage.world, Vec3::new(x, -0.5, 0.0));
+        stage.world.add(ground, PrototypeBlock3D { size: Vec3::new(50.0, 1.0, 50.0), ..Default::default() });
+        let field = place(&mut stage.world, Vec3::X * x);
+        stage.world.add(field, PlantField3D { size: Vec3::new(40.0, 4.0, 40.0), ..Default::default() });
+        stage.world.add(field, PlantKind3D { asset: AssetPath::new("floor.obj"), scale: 0.02, reach: 40.0, ..Default::default() });
+    }
+    let mut seen_at = |x: f32| {
+        stage.move_to(stage.camera, Vec3::X * x);
+        let ask = [ViewRequest3D::default()];
+        let mut frame = stage.extractor.extract(&stage.world, 1.0, &ask);
+        until("the plants", || {
+            Plants3D::find_ground(&mut stage.world);
+            let anew = Plants3D::grow(&mut stage.world, stage.extractor.grass());
+            frame = stage.extractor.extract(&stage.world, 1.0, &ask);
+            !anew && !stage.extractor.is_loading() && !stage.world.resources.get::<Plants3D>().unwrap().is_growing()
+        });
+        let plants = frame.instances.iter().filter(|instance| instance.flags & INSTANCE_VISIBLE != 0 && instance.flags & INSTANCE_WHOLE != 0);
+        (plants.count(), frame.instances.len())
+    };
+    let first = seen_at(0.0);
+    let other = seen_at(1000.0);
+    assert!(first.0 > 300 && other.0 > 300, "{first:?}, {other:?}");
+    // Whichever of the two comes first in the walk, one of these jumps goes to it.
+    let ways = [seen_at(0.0), seen_at(1000.0), seen_at(0.0)];
+    assert!(ways.iter().all(|way| way.1 == other.1), "{first:?}, {other:?}, {ways:?}");
+    assert_eq!(ways[0].0, first.0);
+}
+
 /// Kinds of plants are one component and many instances. Fewer stand there in a lower quality, none where the camera is far away, and
 /// never more around it than the renderer has room for.
 #[test]
