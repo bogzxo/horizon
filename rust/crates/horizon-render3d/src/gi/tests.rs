@@ -2715,6 +2715,59 @@ fn each_volume_keeps_its_own_light() {
     });
 }
 
+/// Two rooms with lamps far apart, in one volume. With `near_first` the one around the camera has all of its light much sooner once each
+/// probe has some, and in the end both ways have found the same light.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn light_near_the_camera_is_finished_first() {
+    Rig::each(module_path!(), "light_near_the_camera_is_finished_first", |rig| {
+        let mut paper = Paper { sun: None, sky: Vec3::ZERO, ..noon() };
+        // The probes of the far room have the lower numbers.
+        for far in [0.0, 21.0] {
+            paper.blocks.extend(walls(Vec3::new(-3.0, 0.0, far - 3.0), Vec3::new(3.0, 3.0, far + 3.0), 0.3));
+            paper.lamps.push((Vec3::new(0.5, 2.2, far), Vec3::new(900.0, 700.0, 400.0)));
+        }
+        paper.volumes = vec![LightProbeVolume { spacing: 1.4, ..volume(Vec3::new(-3.5, -0.5, -3.5), Vec3::new(3.5, 3.5, 24.5)) }];
+        let camera = looking(Vec3::new(2.4, 1.8, 23.4), Vec3::new(-2.0, 0.8, 19.0));
+        let mean = |lux: &[Vec3]| lux.iter().map(|l| l.dot(LUMA)).sum::<f32>() / lux.len() as f32;
+        let ways = [0.0, 1.0].map(|on| {
+            crate::trial::NEAR_FIRST.set(on);
+            let mut stage = paper.stage(&rig, camera);
+            // As many as a game draws.
+            stage.world.views[0].settings.light_probe_faces = 6;
+            let (mut frames, mut since, mut seen) = (0u32, None, vec![]);
+            while frames < 12_000 {
+                run(&rig, &mut stage, 1);
+                frames += 1;
+                let begun = stage.passes.gi.has_first_light() && !stage.passes.gi.is_starting();
+                if !begun {
+                    continue;
+                }
+                let since = *since.get_or_insert(frames);
+                if frames.is_multiple_of(8) {
+                    seen.push((frames - since, mean(&texels(&rig, &stage.targets.indirect[stage.targets.indirect_now]))));
+                }
+                if stage.passes.gi.probes_left() == 0 {
+                    break;
+                }
+            }
+            run(&rig, &mut stage, 40);
+            assert_eq!(stage.passes.gi.probes_left(), 0, "{frames}");
+            let end = lux(&rig, &stage, &format!("near_first_{on}"));
+            let most = mean(&end);
+            // The frame from which on nothing is seen to change.
+            let there = seen.iter().rev().take_while(|(_, now)| (now / most - 1.0).abs() < 0.02).last().map_or(u32::MAX, |(frame, _)| *frame);
+            println!("{:6} near_first={on}: {most:.1} lux in the mean, there after {there} of {} frames", rig.name, seen.last().map_or(0, |last| last.0));
+            (there, end)
+        });
+        crate::trial::NEAR_FIRST.set(crate::trial::NEAR_FIRST.usual);
+        let [apart, most] = pictures_apart(&ways[1].1, &ways[0].1);
+        println!("{:6} {:.2} % apart in the mean, {:.2} % for 99 of 100 pixels", rig.name, apart * 100.0, most * 100.0);
+        assert!(apart < 0.01 && most < 0.05, "{apart} {most}");
+        assert!(ways[1].0 < ways[0].0 / 2, "{} and {} frames", ways[1].0, ways[0].0);
+    });
+}
+
 /// Every start of a game takes another number of frames for the same probes. They still stand in the same places and find the
 /// same light.
 #[test]

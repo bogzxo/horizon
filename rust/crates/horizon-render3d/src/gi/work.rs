@@ -21,7 +21,7 @@ use crate::capture::{Capture, FACES, Gather, Lit, NEAR, Studio};
 use crate::frame::Passes;
 use crate::resources::{Gpu, SceneResources, storage_buffer, uniform_buffer};
 use crate::sky::bind;
-use crate::trial::PROBE_FIRST;
+use crate::trial::{NEAR_FIRST, PROBE_FIRST};
 use crate::{KeptLight, LightProbeVolume, LightStore, RenderWorld3D};
 
 /// Times a probe is drawn at least after something changed. Each one takes the light one bounce further.
@@ -60,6 +60,9 @@ const GROUP: u32 = 96;
 const FIRST_FEW: usize = 32;
 /// Rounds of the first group before the next one begins.
 const FIRST_ROUNDS: u8 = 3;
+/// With `near_first`, the rounds that the probes near the camera get at most on top of their own once nobody is dark. Before the
+/// others begin their light has gone to and fro often enough then that little is missing in most rooms.
+const NEAR_ROUNDS: u8 = 4;
 /// Rounds after which the next group begins in any case. Something that moves all the time has probes drawn again without an end.
 const LONGEST_ROUNDS: u8 = 6;
 /// The part of a finished probe's light that one without light is thought to get, if they may see each other. Too dark is
@@ -505,6 +508,7 @@ pub struct Work {
     round: [u32; 2],
     /// Counts up through those who take turns while light never rests.
     turn: usize,
+    near: NearFirst,
     /// Pages that had come when the last round ended.
     came: u64,
     /// Rounds that were added because light still changed.
@@ -629,6 +633,7 @@ impl Work {
             changing: 0,
             round: [0; 2],
             turn: 0,
+            near: NearFirst::default(),
             came: 0,
             added: 0,
             seen: Seen::default(),
@@ -768,6 +773,7 @@ impl Work {
         let looking = self.looking;
         self.covered = world.views.iter().any(|view| view.covered);
         self.list_open(passes);
+        let faces = world.views.iter().map(|view| view.settings.light_probe_faces).max().unwrap_or(0);
         let is_through = |probe: &Probe| {
             let has_nothing = probe.first || probe.looks != looking;
             has_nothing || if probe.asked { probe.answer.is_some() } else { !probe.is_next(looking, self.begins()) }
@@ -777,7 +783,7 @@ impl Work {
             (self.came, self.round) = (passes.stream.came(), [0, self.round[0]]);
         } else if self.current.is_none() && self.open().all(is_through) && self.open().any(|probe| !probe.first) {
             self.end_round(gpu, passes, world);
-            self.take_turns(passes, world);
+            self.take_turns(passes, world, faces);
             self.reopen();
             self.list_open(passes);
             self.ended = self.open.is_empty();
@@ -790,7 +796,6 @@ impl Work {
         self.come_in(passes, gpu);
         self.doubt(passes, gpu);
 
-        let faces = world.views.iter().map(|view| view.settings.light_probe_faces).max().unwrap_or(0);
         let faces = if self.starting { faces * 4 } else { faces };
         (self.faces, self.rests) = (0, faces == 0 || !crate::capture::has_room(world, 0));
         // A mesh that isn't there yet would let the sky in.
@@ -1459,7 +1464,9 @@ impl Work {
         }
         (self.next, self.looking) = (0, self.any_looks());
         if self.spreads && !looking && self.added < MORE_ROUNDS {
-            self.added += u32::from(self.spread(&field.grids, &drawn));
+            let any = self.spread(&field.grids, &drawn);
+            // Small rounds near the camera are many, and those that they add are drawn in the next one for all.
+            self.added += u32::from(any && self.near.small.is_none());
         }
         self.go_on();
         // What is left of its changes once all of them rest is of no concern later. When the brightest light of a level goes
@@ -1567,12 +1574,17 @@ impl Work {
     }
 
     /// Says which probes the next round is for. While the light never rests, a round through all of a large level takes so long
-    /// that the sun is somewhere else by its end.
-    fn take_turns(&mut self, passes: &Passes, world: &RenderWorld3D) {
+    /// that the sun is somewhere else by its end. With `near_first` it is for a few near the camera, see [`NearFirst`].
+    fn take_turns(&mut self, passes: &Passes, world: &RenderWorld3D, faces: u32) {
         self.round = [0, self.round[0]];
         self.probes.iter_mut().for_each(|probe| probe.skips = false);
         let (Some(field), Some(view)) = (&passes.gi.field, world.views.first()) else { return };
-        if self.starting || !never_rests(self.rested, self.changing) {
+        if !never_rests(self.rested, self.changing) {
+            self.near_first(field, view.camera.position, view.camera.rotation * Vec3::NEG_Z, faces);
+            return;
+        }
+        self.near.small = None;
+        if self.starting {
             return;
         }
         let mut due: Vec<(f32, u32)> = vec![];
@@ -1582,6 +1594,46 @@ impl Work {
             due.extend((grid.first..grid.first + grid.len()).filter(is_due).map(away));
         }
         for index in others_of_a_turn(&mut due, &mut self.turn) {
+            self.probes[index as usize].skips = true;
+        }
+    }
+
+    /// Leaves out all but some probes near the camera, if `near_first` is on and nobody is dark anymore.
+    fn near_first(&mut self, field: &Field, eye: Vec3, ahead: Vec3, faces: u32) {
+        // `starting` only ends later in this frame, and the round that begins now is the first one after it.
+        if !NEAR_FIRST.on() || self.starting && self.probes.iter().any(Probe::is_new) {
+            self.near = NearFirst { small: None, extra: NEAR_ROUNDS };
+            return;
+        }
+        // Nobody gets light in a round for places.
+        if self.looking {
+            return;
+        }
+        let most = if self.near.extra > 0 { self.brightest() } else { Parts::default() };
+        let mut due = vec![];
+        for (number, grid) in field.grids.iter().enumerate() {
+            let to_world = grid.to_world();
+            for index in grid.first..grid.first + grid.len() {
+                let probe = &self.probes[index as usize];
+                if !probe.is_next(false, 0) {
+                    continue;
+                }
+                let place = to_world.transform_point3(Vec3::from(grid.cell(index).map(|c| c as f32)));
+                due.push(Due {
+                    index,
+                    more: probe.left - u8::from(probe.lit),
+                    unsettled: self.near.extra > 0 && is_unsettled(probe, &self.seen, &most),
+                    covered: field.grids[..number].iter().any(|over| over.holds(place)),
+                    away: away_from(eye, ahead, place),
+                });
+            }
+        }
+        // Each round waits a few frames for its last answers, as in `next_group`.
+        let group = GROUP.max(faces * 4) as usize;
+        for index in self.near.lift(&mut due, group) {
+            self.probes[index as usize].left += 1;
+        }
+        for index in self.near.others(&mut due, group) {
             self.probes[index as usize].skips = true;
         }
     }
@@ -2041,6 +2093,87 @@ fn never_rests(rested: u32, changing: u32) -> bool {
     crate::trial::FOLLOW.on() && rested < GOES_ON[0] && changing >= GOES_ON[1] + rested
 }
 
+/// A probe that has rounds left.
+struct Due {
+    index: u32,
+    /// Its rounds before the last one.
+    more: u8,
+    /// Its light is still on its way. Only known as long as there are extra rounds.
+    unsettled: bool,
+    /// Another volume covers it, so no surface takes any light from it.
+    covered: bool,
+    /// See [`away_from`].
+    away: f32,
+}
+
+/// With `near_first` a round is small, for a group of probes near the camera, until all have had all rounds but their last. That one
+/// is for all together, because the first ones saw the others with less light than they have by then. Whatever still changes in it
+/// goes on as ever.
+#[derive(Default)]
+struct NearFirst {
+    /// Small rounds until there is one for all. `None` after that one, and then they are counted anew.
+    small: Option<u32>,
+    /// Extra rounds that are left for those near the camera, see [`NEAR_ROUNDS`].
+    extra: u8,
+}
+
+impl NearFirst {
+    /// Gives the nearest probes a round more if they have only their last one left and their light is still on its way. They were the
+    /// first to begin, so without it they would wait for all others. Gives their numbers.
+    fn lift(&mut self, due: &mut [Due], group: usize) -> Vec<u32> {
+        if self.extra == 0 {
+            return vec![];
+        }
+        let near = nearest(due, group, |due| due.covered);
+        if near.iter().any(|due| due.more > 0) {
+            return vec![];
+        }
+        let mut lifted = vec![];
+        for due in near.iter_mut().filter(|due| due.unsettled) {
+            due.more = 1;
+            lifted.push(due.index);
+        }
+        // They come on top of the rounds that were counted.
+        self.small = None;
+        self.extra = if lifted.is_empty() { 0 } else { self.extra - 1 };
+        lifted
+    }
+
+    /// Those that the next round leaves out, none if it is for all.
+    fn others(&mut self, due: &mut [Due], group: usize) -> Vec<u32> {
+        let more = due.iter().filter(|due| due.more > 0).count();
+        // Enough for all, whatever the order, as long as nobody begins again. Beside a door that opens and shuts some do so all
+        // the time, and the others mustn't wait for them.
+        let sum: usize = due.iter().map(|due| usize::from(due.more)).sum();
+        let most = due.iter().map(|due| usize::from(due.more)).max().unwrap_or(0);
+        let small = self.small.unwrap_or((sum / group + most) as u32);
+        if more == 0 || small == 0 {
+            self.small = None;
+            return vec![];
+        }
+        self.small = Some(small - 1);
+        let group = more.min(group);
+        nearest(due, group, |due| (due.more == 0, due.covered));
+        due[group..].iter().map(|due| due.index).collect()
+    }
+}
+
+/// Brings the first `count` to the front, by `key` and then by their distance.
+fn nearest<K: Ord>(due: &mut [Due], count: usize, key: impl Fn(&Due) -> K) -> &mut [Due] {
+    if due.len() > count {
+        due.select_nth_unstable_by(count, |a, b| key(a).cmp(&key(b)).then(a.away.total_cmp(&b.away)).then(a.index.cmp(&b.index)));
+    }
+    let count = count.min(due.len());
+    &mut due[..count]
+}
+
+/// The square of how far a place is from the camera. What is behind the camera counts as twice as far, because it isn't seen before the
+/// camera turns.
+fn away_from(eye: Vec3, ahead: Vec3, place: Vec3) -> f32 {
+    let way = place - eye;
+    way.length_squared() * if way.dot(ahead) < 0.0 { 4.0 } else { 1.0 }
+}
+
 /// Those of `due`, probes with their distances from the camera, that a round leaves out. The nearest ones are never among them.
 fn others_of_a_turn(due: &mut [(f32, u32)], turn: &mut usize) -> Vec<u32> {
     let near = (due.len() / 4).max(NEAR_ONES);
@@ -2185,6 +2318,88 @@ mod tests {
         }
         assert!(drawn[180..420].iter().all(|times| *times == 12) && drawn[430..].iter().all(|times| *times == 4), "{drawn:?}");
         assert!(others_of_a_turn(&mut probes()[..60], &mut turn).is_empty(), "few need no turns");
+    }
+
+    /// Probes in a row along the view, with the camera in the middle, and the rounds that each has left.
+    struct Row {
+        left: Vec<u8>,
+        near: NearFirst,
+    }
+    impl Row {
+        const EACH: usize = GROUP as usize;
+        /// Draws a round, and gives those that were in it.
+        fn round(&mut self, is_unsettled: impl Fn(u32) -> bool) -> Vec<u32> {
+            let is_due = |index: &u32| self.left[*index as usize] > 0;
+            let all: Vec<u32> = (0..self.left.len() as u32).filter(is_due).collect();
+            let each = |index: &u32| Due {
+                index: *index,
+                more: self.left[*index as usize] - 1,
+                unsettled: is_unsettled(*index),
+                covered: *index == 499,
+                away: away_from(Vec3::ZERO, Vec3::NEG_Z, Vec3::Z * (*index as f32 - 500.0)),
+            };
+            let mut due: Vec<_> = all.iter().map(each).collect();
+            for index in self.near.lift(&mut due, Self::EACH) {
+                self.left[index as usize] += 1;
+            }
+            let others = self.near.others(&mut due, Self::EACH);
+            let drawn: Vec<u32> = all.into_iter().filter(|index| !others.contains(index)).collect();
+            drawn.iter().for_each(|index| self.left[*index as usize] -= 1);
+            drawn
+        }
+    }
+
+    #[test]
+    fn those_near_the_camera_get_on_first_and_the_last_round_is_for_all() {
+        let mut row = Row { left: vec![3; 1000], near: NearFirst::default() };
+        let (mut ended, mut rounds) = (vec![0; 1000], 0);
+        while row.left.iter().any(|left| *left > 0) {
+            rounds += 1;
+            let last = row.left.iter().all(|left| *left == 1);
+            let drawn = row.round(|_| false);
+            assert!(drawn.len() <= Row::EACH || drawn.len() == 1000 && last, "{}", drawn.len());
+            for index in drawn.into_iter().map(|index| index as usize).filter(|index| row.left[*index] == 1) {
+                ended[index] = rounds;
+            }
+        }
+        // Two rounds for each group, and one for all.
+        assert_eq!(rounds, 1000usize.div_ceil(Row::EACH) * 2 + 1);
+        assert_eq!((ended[498], ended[440], ended[520]), (2, 2, 2), "near the camera");
+        assert!(ended[400] < ended[600], "what is in front goes first");
+        assert_eq!(ended[499], ended.iter().copied().max().unwrap(), "nobody sees the light of a covered one");
+        assert!(NearFirst::default().others(&mut [], Row::EACH).is_empty());
+    }
+
+    #[test]
+    fn nobody_waits_for_probes_that_begin_again_and_again() {
+        let beside_a_door = 400..500;
+        let mut row = Row { left: vec![4; 1000], near: NearFirst::default() };
+        for round in 0..100 {
+            if round % 3 == 0 {
+                row.left[beside_a_door.clone()].fill(4);
+            }
+            row.round(|_| false);
+        }
+        let waits = (0..1000).filter(|index| !beside_a_door.contains(index) && row.left[*index] > 0).count();
+        assert_eq!(waits, 0, "of 900");
+    }
+
+    #[test]
+    fn the_nearest_get_more_rounds_before_the_others() {
+        // As after a start. The first ones have had three rounds by then, and all others one.
+        let mut left = vec![3; 1000];
+        left[400..600].fill(1);
+        let mut row = Row { left: left.clone(), near: NearFirst { small: None, extra: NEAR_ROUNDS } };
+        for _ in 0..NEAR_ROUNDS {
+            let drawn = row.round(|_| true);
+            assert!(drawn.contains(&498) && drawn.len() == Row::EACH, "{}", drawn.len());
+        }
+        let drawn = row.round(|_| true);
+        assert!(!drawn.contains(&498) && row.left[498] == 1, "no more than that, and its last round is still to come");
+
+        let mut row = Row { left, near: NearFirst { small: None, extra: NEAR_ROUNDS } };
+        assert!(!row.round(|_| false).contains(&498), "with all of their light they need none");
+        assert_eq!(row.near.extra, 0);
     }
 
     #[test]
