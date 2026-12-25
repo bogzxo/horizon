@@ -5,7 +5,11 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use glam::Vec3;
+use horizon_scene::EntityId;
 use rapier3d::geometry::{Collider, ColliderHandle, Ray};
+use rapier3d::math::{Pose, Vector};
+use rapier3d::parry::bounding_volume::{Aabb, BoundingVolume};
+use rapier3d::parry::shape::{Shape, TypedShape};
 use rapier3d::pipeline::QueryFilter;
 
 use crate::convert::{vec3, vector};
@@ -56,6 +60,15 @@ impl State {
         }
         log.boxes.push_back((log.last, vec3(around.mins), vec3(around.maxs)));
     }
+
+    /// No body, no character, nothing that goes along with one, such as its arms, and no sensor.
+    fn stands_still(&self, handle: ColliderHandle, collider: &Collider, mask: u32) -> bool {
+        let record = || self.records.get(&self.owner(handle)?);
+        collider.parent().is_none()
+            && !collider.is_sensor()
+            && collider.collision_groups().memberships.bits() & mask != 0
+            && !record().is_some_and(|record| record.carried)
+    }
 }
 
 impl Physics3D {
@@ -77,6 +90,29 @@ impl Physics3D {
     pub fn ground_below(&self, from: Vec3, distance: f32, mask: u32) -> Option<Hit3D> {
         self.state().still_thing(from, Vec3::NEG_Y, distance, mask)
     }
+
+    /// The triangles of everything that stands still and reaches into the box, the same things as those of
+    /// [`ground_below`](Self::ground_below). They are turned outwards, counter-clockwise, and a round shape has flat sides.
+    /// Of a mesh only the triangles near the box are given, so a large landscape can be asked for piece by piece.
+    ///
+    /// The order depends on nothing but the things themselves, so it is the same in each run and after going back.
+    pub fn ground_triangles(&self, low: Vec3, high: Vec3, mask: u32, mut each: impl FnMut(EntityId, [Vec3; 3])) {
+        let state = self.state();
+        let wanted = Aabb::new(vector(low.min(high)), vector(low.max(high)));
+        let test = |handle: ColliderHandle, collider: &Collider| state.stands_still(handle, collider, mask);
+        let queries = state.sim.queries(QueryFilter::default().predicate(&test));
+        let mut found: Vec<_> = rapier(|| {
+            // The list of rapier keeps a wider box around each, and which things are near depends on that.
+            let near = queries.intersect_aabb_conservative(wanted);
+            near.filter(|(_, collider)| collider.compute_aabb().intersects(&wanted))
+                .filter_map(|(handle, collider)| Some((state.owner(handle)?, handle.into_raw_parts(), collider)))
+                .collect()
+        });
+        found.sort_unstable_by_key(|(entity, handle, _)| (*entity, *handle));
+        for (entity, _, collider) in found {
+            triangles(collider.shape(), collider.position(), &wanted, &mut |corners| each(entity, corners.map(vec3)));
+        }
+    }
 }
 
 impl State {
@@ -97,14 +133,7 @@ impl State {
     }
 
     fn first_still(&self, from: Vec3, direction: Vec3, distance: f32, mask: u32, counts: impl Fn(&Collider) -> bool) -> Option<Hit3D> {
-        let test = |handle: ColliderHandle, collider: &Collider| {
-            let record = || self.records.get(&self.owner(handle)?);
-            collider.parent().is_none()
-                && !collider.is_sensor()
-                && collider.collision_groups().memberships.bits() & mask != 0
-                && !record().is_some_and(|record| record.carried)
-                && counts(collider)
-        };
+        let test = |handle: ColliderHandle, collider: &Collider| self.stands_still(handle, collider, mask) && counts(collider);
         let queries = self.sim.queries(QueryFilter::default().predicate(&test));
         let ray = Ray::new(vector(from), vector(direction));
         let (handle, hit) = rapier(|| queries.cast_ray_and_get_normal(&ray, distance, true))?;
@@ -114,5 +143,42 @@ impl State {
             distance: hit.time_of_impact,
             entity: self.owner(handle)?,
         })
+    }
+}
+
+/// How many sides a round shape gets.
+const SIDES: u32 = 16;
+
+fn triangles(shape: &dyn Shape, at: &Pose, wanted: &Aabb, each: &mut impl FnMut([Vector; 3])) {
+    let (corners, indices) = match shape.as_typed_shape() {
+        TypedShape::TriMesh(mesh) => {
+            let near = wanted.transform_by(&at.inverse());
+            let mut near: Vec<_> = mesh.bvh().intersect_aabb(&near).collect();
+            near.sort_unstable();
+            for index in near {
+                let triangle = mesh.triangle(index);
+                each([triangle.a, triangle.b, triangle.c].map(|corner| at * corner));
+            }
+            return;
+        }
+        TypedShape::Compound(parts) => {
+            for (place, part) in parts.shapes() {
+                let at = at * place;
+                if part.compute_aabb(&at).intersects(wanted) {
+                    triangles(&**part, &at, wanted, each);
+                }
+            }
+            return;
+        }
+        TypedShape::Cuboid(cuboid) => cuboid.to_trimesh(),
+        TypedShape::Ball(ball) => ball.to_trimesh(SIDES, SIDES / 2),
+        TypedShape::Capsule(capsule) => capsule.to_trimesh(SIDES, SIDES / 2),
+        TypedShape::Cylinder(cylinder) => cylinder.to_trimesh(SIDES),
+        TypedShape::ConvexPolyhedron(hull) => hull.to_trimesh(),
+        // The engine makes no other shapes. If it does one day, its box is in the way, instead of nothing.
+        _ => shape.compute_local_aabb().to_trimesh(),
+    };
+    for triangle in indices {
+        each(triangle.map(|corner| at * corners[corner as usize]));
     }
 }

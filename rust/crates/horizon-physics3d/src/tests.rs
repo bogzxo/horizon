@@ -866,6 +866,74 @@ fn queries_respect_layers_sensors_and_exclude() {
     assert_eq!((hit.entity, hit.distance), (second, 8.5));
 }
 
+/// What walks looks for its way on them, so each has to be there once, turned outwards and in the same order.
+#[test]
+fn the_ground_is_given_as_triangles() {
+    let mut scene = Scene::default();
+    let ground = scene.ground();
+    let mut still = Vec::new();
+    for (n, shape) in
+        [ColliderShape3D::Box, ColliderShape3D::Sphere, ColliderShape3D::Capsule, ColliderShape3D::Cylinder].into_iter().enumerate()
+    {
+        let turned = Pose3D { rotation: Quat::from_rotation_z(0.3), ..at(Vec3::new(n as f32 * 4.0, 3.0, 0.0)) };
+        let id = scene.entity("still", turned);
+        scene.world.add(id, Collider3D { shape, ..Default::default() });
+        still.push(id);
+    }
+    // Two triangles far from each other in one mesh.
+    let positions = [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [20.0, 0.0, 0.0], [20.0, 0.0, 1.0], [21.0, 0.0, 0.0]];
+    let geometry = scene.key(ShapeData::Mesh { positions: positions.into(), indices: [[0, 1, 2], [3, 4, 5]].into() });
+    let mesh = scene.entity("mesh", at(Vec3::new(-20.0, 2.0, 0.0)));
+    scene.world.add(mesh, BlockCollider3D { geometry, layer: 1 });
+    scene.crate_at(Vec3::new(0.0, 6.0, 0.0), 1.0);
+    scene.character(Vec3::new(4.0, 6.0, 0.0));
+    let sensor = scene.entity("sensor", at(Vec3::new(0.0, 6.0, 4.0)));
+    scene.world.add(sensor, Collider3D { sensor: true, ..Default::default() });
+    let other = scene.entity("another layer", at(Vec3::new(0.0, 6.0, 8.0)));
+    scene.world.add(other, Collider3D { layer: 2, ..Default::default() });
+    scene.physics.sync(&scene.world);
+
+    let all = |physics: &Physics3D, low: Vec3, high: Vec3| {
+        let mut found: Vec<(EntityId, [Vec3; 3])> = Vec::new();
+        physics.ground_triangles(low, high, 1, |entity, corners| found.push((entity, corners)));
+        found
+    };
+    let everything = all(&scene.physics, Vec3::splat(-50.0), Vec3::splat(50.0));
+    let mut whose: Vec<_> = everything.iter().map(|(entity, _)| *entity).collect();
+    whose.dedup();
+    let mut expected = [&[ground, mesh], &still[..]].concat();
+    expected.sort_unstable();
+    assert_eq!(whose, expected);
+    for id in still {
+        let middle = scene.position(id);
+        let (mut volume, mut count) = (0.0, 0);
+        for (_, [a, b, c]) in everything.iter().filter(|(entity, _)| *entity == id) {
+            let outwards = (*b - *a).cross(*c - *a).dot((*a + *b + *c) / 3.0 - middle);
+            assert!(outwards > 0.0, "{id:?} has a triangle turned inwards");
+            volume += (*a - middle).dot((*b - middle).cross(*c - middle)) / 6.0;
+            count += 1;
+        }
+        assert!(volume > 0.3 && count >= 12, "{id:?} has a volume of {volume} in {count} triangles");
+    }
+
+    // Only what is near, and of the mesh only one of its triangles.
+    let near = all(&scene.physics, Vec3::new(-20.5, 1.5, -0.5), Vec3::new(-18.5, 2.5, 1.5));
+    assert_eq!(near.len(), 1);
+    assert_eq!(near[0].0, mesh);
+    assert!(near[0].1.iter().all(|corner| (corner.y - 2.0).abs() < 1e-5 && corner.x < -18.5));
+
+    // The same in a world that was put back.
+    let mut bytes = Vec::new();
+    scene.physics.encode(&mut bytes);
+    for _ in 0..10 {
+        scene.step();
+    }
+    assert_eq!(all(&scene.physics, Vec3::splat(-50.0), Vec3::splat(50.0)), everything);
+    let mut fresh = Physics3D::new();
+    fresh.decode(&bytes, scene.physics.shapes()).expect("it decodes");
+    assert_eq!(all(&fresh, Vec3::splat(-50.0), Vec3::splat(50.0)), everything);
+}
+
 #[test]
 fn contacts_begin_and_end_once() {
     let mut scene = Scene::default();
