@@ -1008,6 +1008,8 @@ fn other_ways_to_read_shadows_draw_the_same() {
             ("uniform_views=1", 0),
             ("uniform_views=2", 0),
             ("bits_apart=2", 0),
+            ("sort_tiles=1", 0),
+            ("sort_tiles=2", 0),
             ("filter_places=1", 0),
             ("left_room=256", 0),
             ("sun_once=1", few),
@@ -1076,11 +1078,12 @@ fn other_ways_to_read_shadows_draw_the_same_under_a_plant() {
         let usual = shoot("");
         let few = usual.len() / 1_000;
         // With an upright shadow it is another picture, so there is something to find.
-        let [upright, again, uniform, apart, once] = ["plant_shadows=0", "", "uniform_views=2", "bits_apart=2", "sun_once=1"].map(|way| others(&usual, &shoot(way)));
+        let [upright, again, uniform, apart, sorted, alone, once] =
+            ["plant_shadows=0", "", "uniform_views=2", "bits_apart=2", "sort_tiles=1", "sort_tiles=2", "sun_once=1"].map(|way| others(&usual, &shoot(way)));
         crate::trial::set("").unwrap();
-        println!("{}: others are {upright} pixels with an upright shadow, {again} in the same picture, {uniform} with uniform buffers, {apart} with a shader each and {once} with places projected together, of {}", rig.name, usual.len());
+        println!("{}: others are {upright} pixels with an upright shadow, {again} in the same picture, {uniform} with uniform buffers, {apart} with a shader each, {sorted} and {alone} with sorted tiles and {once} with places projected together, of {}", rig.name, usual.len());
         assert!(upright > few * 5);
-        assert!(again == 0 && uniform == 0 && apart == 0 && once <= few);
+        assert!(again == 0 && uniform == 0 && apart == 0 && sorted == 0 && alone == 0 && once <= few);
     });
 }
 

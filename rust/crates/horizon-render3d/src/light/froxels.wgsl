@@ -12,12 +12,15 @@ fn froxel_extent(distance: f32) -> vec2<f32> {
 fn slice_z(slice: u32) -> f32 {
     return froxel.z_near * pow(froxel.z_far / froxel.z_near, f32(slice) / f32(froxel.dims.z));
 }
-/// The froxel of a camera-relative position. Its 32 words of lights start at 32 times this number.
-fn froxel_of(position: vec3<f32>) -> u32 {
+/// The column, the row and the slice of the froxel of a camera-relative position.
+fn froxel_cell(position: vec3<f32>) -> vec3<u32> {
     let p = (froxel.view * vec4<f32>(position, 1.0)).xyz;
     let distance = max(-p.z, froxel.z_near);
     let across = vec2<i32>(floor((p.xy / froxel_extent(distance) * 0.5 + 0.5) * vec2<f32>(froxel.dims.xy)));
     let at = vec2<u32>(clamp(across, vec2<i32>(0), vec2<i32>(froxel.dims.xy) - 1));
     let slice = log(distance / froxel.z_near) / log(froxel.z_far / froxel.z_near) * f32(froxel.dims.z);
-    return (min(u32(slice), froxel.dims.z - 1u) * froxel.dims.y + at.y) * froxel.dims.x + at.x;
+    return vec3<u32>(at, min(u32(slice), froxel.dims.z - 1u));
 }
+/// Its 32 words of lights start at 32 times this number.
+fn froxel_number(cell: vec3<u32>) -> u32 { return (cell.z * froxel.dims.y + cell.y) * froxel.dims.x + cell.x; }
+fn froxel_of(position: vec3<f32>) -> u32 { return froxel_number(froxel_cell(position)); }
