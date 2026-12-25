@@ -573,8 +573,9 @@ fn a_meadow_goes_on_behind_its_last_blade() {
         });
         FAR_GROUND.set(FAR_GROUND.usual);
         assert!((before[0] - 1.0).abs() < 0.01 && before[1] < 0.01, "{}: {before:?}", rig.name);
-        // `deep` in grass.wgsl for all the blades of `high`, over the colour of this earth.
-        assert!((now[0] - 0.82).abs() < 0.06 && (0.02..0.2).contains(&now[1]), "{}: {now:?}", rig.name);
+        // The colour alone makes it 0.82 times as light, which is `deep` in grass.wgsl for all the blades of `high` over this earth. The
+        // rest is the sky that it mirrors less of, see `MIRRORS`, and earth as dark as this one shines with that for a good part.
+        assert!((now[0] - 0.73).abs() < 0.03 && (0.02..0.2).contains(&now[1]), "{}: {now:?}", rig.name);
     });
 }
 
