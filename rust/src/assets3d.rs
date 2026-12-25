@@ -30,6 +30,8 @@ pub mod builtin;
 #[cfg(not(target_arch = "wasm32"))]
 mod cache;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod clips;
+#[cfg(not(target_arch = "wasm32"))]
 mod flatten;
 mod key;
 #[cfg_attr(target_arch = "wasm32", path = "assets3d/kitchen_web.rs")]

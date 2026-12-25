@@ -12,6 +12,7 @@ use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
 use super::cache::{self, Digests, PICTURE, RECORD, digest, file_failure, mark_used, remove_unused, sealed};
+use super::clips;
 use super::flatten::flatten;
 use super::key::{BC5, BC7, Key, opened, shipped_mask};
 use super::light::LightCache;
@@ -605,7 +606,11 @@ impl Kitchen {
             let key = part.iter().fold(key, |key, part| key.part(part.as_bytes())).finish();
             self.cache_file(&format!("{key}.json"))
         };
+        // The clips that it takes from other files. A part doesn't move.
+        let list = part.is_none().then(|| clips::list_of(&name)).filter(|list| reader.content(list).is_some());
         let recorded = reader.content(&name).and_then(|content| self.recorded(&record_file_of(content), &reader));
+        // A list that was written after the model was cooked.
+        let recorded = recorded.filter(|(record, _)| list.as_ref().is_none_or(|list| record.files.iter().any(|(file, _)| file == list)));
         if let Some((record, mesh)) = recorded {
             count(&self.counts.hits);
             return Ok(self.serve_record(record, mesh, mender));
@@ -646,6 +651,9 @@ impl Kitchen {
             count(&self.counts.imported);
             model = spent::on(Work::Sources, || import::import(&name, &bytes, &reader)).map_err(import_failure)?;
             drop(bytes);
+            if let Some(list) = &list {
+                clips::add_clips(&mut model, list, &reader);
+            }
             live.check()?;
             live.report(IMPORTED);
             (mesh, slots) = flatten(&model).map_err(refuse)?;
