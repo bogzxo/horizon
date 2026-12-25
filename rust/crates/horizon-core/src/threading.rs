@@ -561,6 +561,15 @@ impl FixedStepAccumulator {
         }
         (self.accumulated / self.step_seconds).clamp(0.0, 1.0) as f32
     }
+
+    /// As [`alpha`](Self::alpha), for a picture that shows the world so many seconds later than now, or earlier. It never goes
+    /// beyond the last two steps, and the steps don't notice.
+    pub fn alpha_at(&self, later: f64) -> f32 {
+        if self.step_seconds <= 0.0 {
+            return 1.0;
+        }
+        ((self.accumulated + later) / self.step_seconds).clamp(0.0, 1.0) as f32
+    }
 }
 
 /// Runs an action once per whole fixed interval, preserving leftover time (no substeps).

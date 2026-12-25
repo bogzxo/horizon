@@ -1253,6 +1253,12 @@ pub struct GameEngine {
     frame: Frame,
     inactive: InputState,
     physics: FixedStepAccumulator,
+    /// Seconds between two pictures of the display, while it holds the game back and pictures shall follow it.
+    pub(crate) refresh: Option<f64>,
+    even: crate::even::EvenPicture,
+    /// Seconds that the last picture shows the world later than the game is, and the steps of the physics before it.
+    pub(crate) last_later: f64,
+    pub(crate) last_steps: usize,
     pub(crate) capture: Schedule,
     pub(crate) loops: Option<LoopLog>,
     /// Frame stage timings and the stats the hosts and services supply, for the
@@ -1337,6 +1343,10 @@ impl GameEngine {
             },
             inactive,
             physics,
+            refresh: None,
+            even: Default::default(),
+            last_later: 0.,
+            last_steps: 0,
             capture: Schedule::new(CaptureOptions::default()),
             loops: None,
             diagnostics,
@@ -1459,6 +1469,9 @@ impl GameEngine {
     pub fn with_capture(mut self, options: CaptureOptions) -> Self {
         if let Some(vsync) = options.vsync {
             self.config.window.vsync = vsync;
+        }
+        if let Some(size) = options.window_size {
+            self.config.window.size = size;
         }
         self.loops = options.log_loops_every.map(LoopLog::new);
         self.capture = Schedule::new(options);
@@ -2129,6 +2142,10 @@ impl GameEngine {
             if delta.is_finite() { delta } else { 0. }
         };
         self.total_time += scaled as f64;
+        // A film counts every frame as the same time already, and a frame that was too long for the game is no even one.
+        let refresh = self.refresh.filter(|_| dt == elapsed && self.capture.options().frame_time.is_none());
+        self.last_later = self.even.next(elapsed as f64, refresh) * self.time_scale.max(0.) as f64;
+        self.last_steps = 0;
         let updating = stages.stage(FrameStage::Update);
         if !paused || single {
             #[cfg(feature = "effects")]
@@ -2150,6 +2167,7 @@ impl GameEngine {
             } else {
                 self.physics.advance(scaled as f64)
             };
+            self.last_steps = steps;
             let step = self.physics.step_seconds() as f32;
             // A catch-up tick must not replay a click or a text edit.
             let steady = (steps > 1).then(|| {
@@ -2222,7 +2240,7 @@ impl GameEngine {
         frame.interpolation = if paused || single {
             1.
         } else {
-            self.physics.alpha()
+            self.physics.alpha_at(self.last_later)
         };
         frame.dt = dt;
         frame.time = self.runtime;
