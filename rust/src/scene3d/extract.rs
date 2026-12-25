@@ -402,6 +402,11 @@ impl Extractor3D {
         self.link.drawn() > 0
     }
 
+    /// Whether the renderer has drawn this scene and no other one since, so that all it had of it is still there.
+    pub(crate) fn is_in_renderer(&self) -> bool {
+        self.link.taken() > 0
+    }
+
     /// Whether the last picture had everything that belongs in it: every mesh and texture is there, and the geometry
     /// that this view asks for has been read.
     pub fn is_whole(&self) -> bool {

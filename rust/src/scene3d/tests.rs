@@ -923,6 +923,46 @@ fn a_tree_is_drawn_in_parts_near_by() {
     assert!(frame.instances.iter().all(|i| i.flags & INSTANCE_VISIBLE == 0));
 }
 
+/// In a scene that is larger than the memory of the card every picture lacks something. Whoever opens a menu above it or closes
+/// one sees no loading picture, and the game is not held.
+#[test]
+fn a_menu_above_a_scene_in_3d_does_not_hold_the_game() {
+    use crate::SceneBelow;
+    let mut engine = engine_with(Hall { in_3d: true });
+    engine.resources.insert(StartWithRenderer3D::default());
+    let mut renderer = FakeRenderer::default();
+    // Whether the game goes on. The first frame makes the change of the scene.
+    let mut goes_on = |engine: &mut GameEngine, seconds: f32| {
+        let mut before = 0.0;
+        for _ in 0..4 {
+            before = engine.total_time;
+            if let Some(world) = &engine.tick(seconds).world3d {
+                renderer.draw(world);
+                world.link.drew(true);
+            }
+        }
+        engine.total_time > before
+    };
+    let frame = 1.0 / 60.0;
+    assert!(!goes_on(&mut engine, frame));
+    assert!(goes_on(&mut engine, StartWithRenderer3D::LONGEST));
+
+    for below in [SceneBelow::Drawn, SceneBelow::Running, SceneBelow::Suspended] {
+        engine.scenes.commands.push(Hall { in_3d: false }, below);
+        assert!(goes_on(&mut engine, frame), "a menu opens, {below:?}");
+        engine.scenes.commands.pop();
+        assert!(goes_on(&mut engine, frame), "it closes, {below:?}");
+        assert!(!engine.resources.contains::<StartWithRenderer3D>());
+    }
+
+    // Another scene in 3D has to be waited for, and after it the first one, which the renderer has let go of.
+    engine.scenes.commands.push(Hall { in_3d: true }, SceneBelow::Suspended);
+    assert!(!goes_on(&mut engine, frame));
+    assert!(goes_on(&mut engine, StartWithRenderer3D::LONGEST));
+    engine.scenes.commands.pop();
+    assert!(!goes_on(&mut engine, frame));
+}
+
 /// A floor with grass on it.
 struct Lawn;
 

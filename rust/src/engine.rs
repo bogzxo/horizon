@@ -1925,11 +1925,6 @@ impl GameEngine {
             }
         }
         self.scenes.generation += 1;
-        // The next scene waits for its picture as the first one did.
-        #[cfg(feature = "nanite")]
-        if self.scenes.starts_with_3d {
-            self.resources.insert(crate::scene3d::StartWithRenderer3D::default());
-        }
         self.physics.reset();
         // Before the scene initializes, so it finds the mixer and listener in its world.
         crate::sound::sync_scene_audio(self);
@@ -1943,6 +1938,8 @@ impl GameEngine {
             ctx.world.initialize_all();
         }
         scene.on_shown(&mut ctx);
+        #[cfg(feature = "nanite")]
+        self.wait_for_next_3d();
         for layer in reset_layers.into_iter().rev() {
             self.retire(layer);
         }
@@ -2427,6 +2424,24 @@ impl GameEngine {
         let layers = self.scenes.layers.iter_mut().enumerate().rev();
         layers.filter(|(_, layer)| layer.below.draws())
             .find_map(|(i, layer)| layer.scene3d.active_camera(&layer.world).map(|_| i))
+    }
+
+    /// The next scene waits for its picture as the first one did, unless the renderer has shown it already: as the one below a
+    /// menu that opens, or the one that is seen again when a menu closes.
+    #[cfg(feature = "nanite")]
+    fn wait_for_next_3d(&mut self) {
+        use crate::scene3d::StartWithRenderer3D;
+        if !self.scenes.starts_with_3d {
+            return;
+        }
+        // One without a camera may still get it from a script.
+        let seen = self.layer_in_3d().is_some_and(|i| self.scenes.layers[i].scene3d.is_in_renderer());
+        if !seen {
+            self.resources.insert(StartWithRenderer3D::default());
+        } else if self.resources.get::<StartWithRenderer3D>().is_some_and(|start| start.held == 0.0) {
+            // That was for the menu, which has nothing in 3D. A scene that is being waited for goes on being so.
+            self.resources.remove::<StartWithRenderer3D>();
+        }
     }
 
     /// Whether the game is held because its first 3D picture isn't there yet, see
