@@ -3,7 +3,7 @@
 
 use crate::nature::{Basin, Water3D, WaterShape3D, Waters, Weather, WeatherNow};
 use crate::render3d::water::Water;
-use crate::scene::World;
+use crate::scene::{EntityId, World};
 
 use super::rgb;
 
@@ -11,6 +11,8 @@ use super::rgb;
 #[derive(Default)]
 pub struct Seen {
     pub out: Vec<Water>,
+    /// The entities with water that this frame came by.
+    pub listed: Vec<EntityId>,
     /// Whether their surfaces go on, so that a picture of them doesn't stay as it is.
     pub move_on: bool,
     /// Of a world without ticks.
@@ -23,9 +25,13 @@ impl Seen {
         self.out.clear();
         let (waters, share) = match world.resources.get::<Waters>() {
             Some(waters) => (waters, interpolation.clamp(0.0, 1.0)),
+            None if self.listed.is_empty() => {
+                self.move_on = false;
+                return;
+            }
             None => {
                 let weather = weather.map(|(weather, seconds)| WeatherNow::settled(weather, seconds));
-                self.settled.settle(world, weather.as_ref());
+                self.settled.settle(world, &self.listed, weather.as_ref());
                 (&self.settled, 1.0)
             }
         };

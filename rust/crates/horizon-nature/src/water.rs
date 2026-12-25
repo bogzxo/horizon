@@ -48,12 +48,16 @@ impl Default for Water3D {
     }
 }
 
+/// The entities whose water had its turn in this tick, so that nobody has to look for them in the whole world.
+#[derive(Default)]
+struct Asked(Vec<EntityId>);
+
 impl Component for Water3D {
     fn fixed_update(&mut self, ctx: &mut Context<'_>, _: f32) {
+        ctx.resources.get_or_default::<Asked>().0.push(ctx.entity);
         ctx.commands.every_fixed::<Waters>(turns::WATERS, Waters::tick);
         // Rings and spray are made of what the others tell.
         Happenings::listen(ctx);
-        ctx.rest();
     }
     fn stays_as_it_is(&self) -> bool {
         true
@@ -179,7 +183,15 @@ pub struct Waters {
 impl Waters {
     /// One step on, in the turn of the waters.
     pub fn tick(world: &mut World, dt: f32) {
-        let basins = find(world);
+        let mut asked = world.resources.get_mut::<Asked>().map(|asked| std::mem::take(&mut asked.0)).unwrap_or_default();
+        // An entity may have two, and the order must not depend on who had its turn first.
+        asked.sort_unstable();
+        asked.dedup();
+        let basins = find(world, &asked);
+        asked.clear();
+        if let Some(own) = world.resources.get_mut::<Asked>() {
+            own.0 = asked;
+        }
         if basins.is_empty() {
             world.resources.remove::<Self>();
             return;
@@ -203,11 +215,12 @@ impl Waters {
         }
     }
 
-    /// As they are after this weather has been there for long. An editor shows them, where the world has no ticks.
-    pub fn settle(&mut self, world: &World, weather: Option<&WeatherNow>) {
+    /// As the waters `of` these entities are after this weather has been there for long. An editor shows them, where the world has
+    /// no ticks.
+    pub fn settle(&mut self, world: &World, of: &[EntityId], weather: Option<&WeatherNow>) {
         let wind = air(weather);
         let seconds = weather.map_or(0.0, |weather| weather.outside().seconds);
-        let (seas, basins) = ([Sea { seconds, wind, gone: wind.as_dvec2() * seconds }; 2], find(world));
+        let (seas, basins) = ([Sea { seconds, wind, gone: wind.as_dvec2() * seconds }; 2], find(world, of));
         if seas != self.seas || basins != self.basins {
             self.seas = seas;
             self.set(basins);
@@ -320,9 +333,9 @@ fn air(weather: Option<&WeatherNow>) -> Vec2 {
     Vec2::new(speed.x, speed.z)
 }
 
-fn find(world: &World) -> Vec<Basin> {
-    let on = world.query::<Water3D>().filter(|(id, _)| world.hierarchy_enabled(*id));
-    on.filter_map(|(id, _)| {
+fn find(world: &World, among: &[EntityId]) -> Vec<Basin> {
+    let on = among.iter().copied().filter(|id| world.hierarchy_enabled(*id));
+    on.filter_map(|id| {
         let water = world.entity(id)?.enabled_components::<Water3D>().next()?;
         Basin::of(id, water, world.world_matrix(id)?)
     })
@@ -392,10 +405,11 @@ mod tests {
     #[test]
     fn the_same_moment_has_the_same_table() {
         let world = lake(Water3D::default(), Vec3::ZERO, 0.6);
+        let of = [world.find("Lake").unwrap()];
         let sky = Weather { wind: 0.6, ..Default::default() };
         let mut waters = Waters::default();
         let mut look = |weather: Option<&Weather>, seconds: f64| {
-            waters.settle(&world, weather.map(|weather| WeatherNow::settled(weather, seconds)).as_ref());
+            waters.settle(&world, &of, weather.map(|weather| WeatherNow::settled(weather, seconds)).as_ref());
             (waters.table(&waters.basins()[0]).map(|table| table.version), waters.move_on())
         };
         let first = look(Some(&sky), 3.0);
@@ -409,10 +423,11 @@ mod tests {
     #[test]
     fn without_ticks_the_waves_are_those_of_the_wind_that_is_set() {
         let world = lake(Water3D::default(), Vec3::ZERO, 0.0);
+        let of = [world.find("Lake").unwrap()];
         let mut waters = Waters::default();
         let mut highest = |wind: f32| {
             let weather = Weather { wind, ..Default::default() };
-            waters.settle(&world, Some(&WeatherNow::settled(&weather, 3.0)));
+            waters.settle(&world, &of, Some(&WeatherNow::settled(&weather, 3.0)));
             waters.table(&waters.basins()[0]).map(|table| {
                 assert_eq!(table.before, table.now, "nothing passes between two ticks");
                 table.highest
