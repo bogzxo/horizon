@@ -18,7 +18,8 @@ pub struct TerminalProcessConfig {
     pub command: String,
     pub args: Vec<String>,
     pub cwd: Option<std::path::PathBuf>,
-    pub env: Vec<(String, String)>,
+    /// Variables beside those of this program. One without a value is taken away.
+    pub env: Vec<(String, Option<String>)>,
     pub cols: u16,
     pub rows: u16,
 }
@@ -314,7 +315,10 @@ impl PtyTerminalProcess {
             cmd.cwd(cwd);
         }
         for (k, v) in &config.env {
-            cmd.env(k, v);
+            match v {
+                Some(v) => cmd.env(k, v),
+                None => cmd.env_remove(k),
+            }
         }
 
         let reader = pair
