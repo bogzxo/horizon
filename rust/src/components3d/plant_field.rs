@@ -329,6 +329,8 @@ pub(super) struct Grown {
     /// What still has to be looked at, as columns and rows from and up to, and how far the last of them has come.
     left: Vec<[u32; 4]>,
     done: u32,
+    /// Whether a place that was looked at again has other ground now.
+    is_other: bool,
     /// The ground as physics had it then.
     version: u64,
     /// As the field was when `shown` was made.
@@ -434,6 +436,7 @@ impl Grown {
             shares: Vec::new(),
             left: Vec::new(),
             done: 0,
+            is_other: true,
             version: 0,
             look: look.clone(),
             paint: PlantPaint::read(&look.painted).unwrap_or_default(),
@@ -452,7 +455,7 @@ impl Grown {
             self.ground = vec![NONE; (grid.size[0] * grid.size[1]) as usize];
             self.under = vec![None; self.ground.len()];
             self.left = vec![[0, 0, grid.size[0], grid.size[1]]];
-            self.done = 0;
+            (self.done, self.is_other) = (0, true);
         } else if self.version != version {
             match physics.ground_changes(self.version) {
                 Some(boxes) => {
@@ -478,8 +481,10 @@ impl Grown {
             for number in self.done..until {
                 let index = ((z0 + number / wide) * grid.size[0] + x0 + number % wide) as usize;
                 let hit = physics.ground_below(grid.place(index), grid.depth, grid.layer);
-                self.ground[index] = hit.map_or(NONE, |hit| [hit.point.y, hit.normal.y]);
-                self.under[index] = hit.map(|hit| hit.entity);
+                let (ground, under) = (hit.map_or(NONE, |hit| [hit.point.y, hit.normal.y]), hit.map(|hit| hit.entity));
+                // No ground is not a number, and that is the same as before too.
+                self.is_other |= under != self.under[index] || under.is_some() && ground != self.ground[index];
+                (self.ground[index], self.under[index]) = (ground, under);
             }
             *budget -= until - self.done;
             self.done = until;
@@ -488,8 +493,8 @@ impl Grown {
             }
             self.left.pop();
             self.done = 0;
-            // What is there is shown anew once all of it is known.
-            if self.left.is_empty() {
+            // What is there is shown anew once all of it is known, unless something only went by.
+            if self.left.is_empty() && std::mem::take(&mut self.is_other) {
                 self.look.spacing = f32::NAN;
                 self.grounds = None;
             }
@@ -834,6 +839,30 @@ mod tests {
         let kept = |placed: &&Placed| wide.places.iter().any(|other| other.at.distance(placed.at) < 5e-3 && other.need == placed.need);
         let inner = all.places.iter().filter(|placed| placed.at.x.abs().max(placed.at.z.abs()) < 4.0 && placed.at.y < 0.5);
         assert!(inner.clone().count() > 50 && inner.clone().all(|placed| kept(&placed)));
+    }
+
+    #[test]
+    fn plants_stay_as_they_are_when_something_goes_by_and_the_ground_does_not_change() {
+        let mut world = World::new();
+        block(&mut world, Vec3::new(0.0, -0.5, 0.0), Vec3::new(20.0, 1.0, 20.0), Vec3::ZERO);
+        let inside = block(&mut world, Vec3::new(0.0, -0.5, 0.0), Vec3::new(2.0, 0.5, 2.0), Vec3::ZERO);
+        let id = field(&mut world, PlantField3D { size: Vec3::new(20.0, 10.0, 20.0), ..PlantField3D::default() });
+        world.add(id, PlantKind3D { asset: AssetPath::new("fern.glb"), ..PlantKind3D::default() });
+        let first = sown(&mut world, id);
+        assert!(!first.places.is_empty());
+        let move_to = |world: &mut World, at: Vec3| {
+            world.set_spatial(inside, crate::scene::Spatial::D3(Transform3D::at(at)));
+            let mut changed = false;
+            for _ in 0..100 {
+                Plants3D::find_ground(world);
+                changed |= grow(world);
+            }
+            changed
+        };
+        assert!(!move_to(&mut world, Vec3::new(3.0, -0.5, 0.0)), "it is still inside the ground");
+        assert!(Arc::ptr_eq(&first, &sown(&mut world, id)));
+        assert!(move_to(&mut world, Vec3::new(3.0, 1.0, 0.0)), "it looks out now");
+        assert!(!Arc::ptr_eq(&first, &sown(&mut world, id)));
     }
 
     #[test]

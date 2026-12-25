@@ -369,6 +369,9 @@ impl Render3D {
             let before = if view.cut || state.age == 0 { wind } else { wind_before };
             ((uniform.wind, uniform.detail[2]), (uniform.wind_before, uniform.detail[3])) = (wind, before);
             uniform.glow[0] = world.shares.glow();
+            // By how much finer cubes are than the rest.
+            let cubes = crate::trial::CUBE_PX.get();
+            uniform.glow[1] = if cubes > 0.0 { (view.settings.threshold_px / cubes).max(1.0) } else { 1.0 };
             let targets = &mut state.resources;
             self.gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(&uniform));
             self.uploads.lights_of(encoder, scene, view_index);

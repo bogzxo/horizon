@@ -506,6 +506,32 @@ fn plants_of_a_field_are_there_around_the_camera() {
     before.sort_unstable_by_key(|plant| plant.0);
     assert_eq!(back, before);
 
+    // However dense another field is, far away it takes no room from this one.
+    let other = place(&mut stage.world, Vec3::X * 1000.0);
+    stage.world.add(other, PrototypeBlock3D { size: Vec3::new(50.0, 1.0, 50.0), ..Default::default() });
+    let dense = place(&mut stage.world, Vec3::new(1000.0, 0.5, 0.0));
+    stage.world.add(dense, PlantField3D { size: Vec3::new(40.0, 4.0, 40.0), ..Default::default() });
+    stage.world.add(dense, PlantKind3D { spacing: 0.1, share: 1.0, reach: 200.0, ..plant.clone() });
+    back = shown(&mut stage, 1.0);
+    back.sort_unstable_by_key(|plant| plant.0);
+    assert_eq!(back, before);
+    stage.world.destroy(dense);
+
+    // A view without perspective, as the editor has it from above, stands a kilometre away and sees them all the same.
+    let above = |height: f32| Camera {
+        position: Vec3::Y * 1000.0,
+        rotation: Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+        projection: crate::render3d::Projection3D::Orthographic { height },
+        near: 0.03,
+    };
+    let mut seen = |height: f32| {
+        let ask = [ViewRequest3D { camera: Some(above(height)), ..ViewRequest3D::default() }];
+        let frame = stage.extractor.extract(&stage.world, 1.0, &ask);
+        frame.instances.iter().filter(|instance| instance.flags & INSTANCE_WHOLE != 0 && instance.flags & INSTANCE_VISIBLE != 0).count()
+    };
+    assert!(seen(12.0) > 100, "{}", seen(12.0));
+    assert_eq!(seen(80.0), 0, "from as far as that nobody sees them");
+
     // A hundred on a square metre up to 40 m away are far too many.
     *stage.world.get_mut::<PlantKind3D>(field).unwrap() = PlantKind3D { spacing: 0.1, share: 1.0, reach: 40.0, ..plant.clone() };
     stage.move_to(stage.camera, Vec3::ZERO);
