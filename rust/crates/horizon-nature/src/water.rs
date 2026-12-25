@@ -280,21 +280,23 @@ impl Waters {
     pub fn at(&self, place: Vec3) -> Option<WaterAt> {
         // Nothing of the waves has to be worked out for what is far above.
         let basin = self.over(place).filter(|basin| place.y < basin.middle.y + basin.size.x.max(basin.size.z))?;
-        let Some(table) = self.table(basin) else {
-            let depth = basin.middle.y - place.y;
-            return (depth >= 0.0).then_some(WaterAt { entity: basin.entity, depth, flow: Vec3::ZERO });
-        };
+        let (height, flow) = self.stream(basin, place);
+        let depth = height - place.y;
+        (depth >= 0.0).then_some(WaterAt { entity: basin.entity, depth, flow })
+    }
+
+    /// The height in the world of the surface of this water over or under a place, and the metres a second in which the water
+    /// moves there. Above the surface it is what moves right below.
+    pub fn stream(&self, basin: &Basin, place: Vec3) -> (f32, Vec3) {
+        let Some(table) = self.table(basin) else { return (basin.middle.y, Vec3::ZERO) };
         let (height, moved) = table.in_tick(basin.own(place));
-        let depth = basin.middle.y + height - place.y;
-        if depth < 0.0 {
-            return None;
-        }
+        let height = basin.middle.y + height;
         let passed = (self.seas[1].seconds - self.seas[0].seconds) as f32;
         // Waves reach about half their length down.
-        let least = libm::expf(-depth * std::f32::consts::TAU * 8.0 / table.metres);
+        let least = libm::expf((place.y - height).min(0.0) * std::f32::consts::TAU * 8.0 / table.metres);
         let moved = if passed > 0.0 { moved / passed * least } else { Vec3::ZERO };
         let flat = basin.along * moved.x + basin.along.perp() * moved.z;
-        Some(WaterAt { entity: basin.entity, depth, flow: Vec3::new(flat.x, moved.y, flat.y) })
+        (height, Vec3::new(flat.x, moved.y, flat.y))
     }
 }
 

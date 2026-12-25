@@ -38,12 +38,14 @@ impl Physics3D {
                 if kinds.is_some() || world.resources.contains::<WeatherNow>() {
                     state.feel_weather(world, kinds, gravity, dt);
                 }
+                state.feel_water(world, gravity, dt);
                 state.step(dt, gravity);
             } else {
                 state.settle();
             }
             state.write_back(world);
             state.tell_blows(world, kinds);
+            state.tell_splashes(world);
         }));
         if let Some(physics) = world.resources.get_mut::<Self>() {
             physics.state = Some(state);

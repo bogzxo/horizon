@@ -18,6 +18,9 @@ mod character;
 mod components;
 mod contacts;
 mod convert;
+mod floats;
+#[cfg(test)]
+mod floats_tests;
 mod ground;
 mod joints;
 mod near;
@@ -35,6 +38,7 @@ mod sync;
 #[cfg(test)]
 mod tests;
 mod weather;
+mod wet;
 
 // The engine turns a mesh of this crate into a `ShapeData::Mesh`.
 use horizon_mesh3d as _;
@@ -113,6 +117,20 @@ pub struct Contact3D {
     pub point: Vec3,
     /// From `a` to `b`.
     pub normal: Vec3,
+}
+
+/// Something came into the water during the last step, or it is out of it again. A thing that bobs in waves is out only once all
+/// of it has been above the surface for 0.3 seconds, or is 15 cm above it.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct WaterTouch3D {
+    pub entity: EntityId,
+    /// Who has the `Water3D`. It may be gone already when this is the end.
+    pub water: EntityId,
+    pub began: bool,
+    /// On the surface.
+    pub point: Vec3,
+    /// Metres a second up or down against the water, never below 0, from before the water slowed it down.
+    pub speed: f32,
 }
 
 /// The physics of one world. It lives in the world's resources.
@@ -258,6 +276,11 @@ impl Physics3D {
     /// no contact any more, and its normal is zero.
     pub fn contacts(&self) -> &[Contact3D] {
         self.state().contacts()
+    }
+
+    /// What came into the water and what left it during the last step, in the order of the ids.
+    pub fn water_touches(&self) -> &[WaterTouch3D] {
+        &self.state().touches
     }
 
     /// Everything the next step depends on, but not the static shapes. Two worlds that went the same way

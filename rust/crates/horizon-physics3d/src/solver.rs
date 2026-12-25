@@ -79,6 +79,9 @@ pub struct ColliderRecord {
     pub weight: f32,
     /// By what it is made of.
     pub friction: f32,
+    /// Cubic metres of it, and how far it reaches at most from its middle, whichever way it is turned. 0 for what stands still.
+    pub volume: f32,
+    pub reach: f32,
 }
 
 /// A pose as physics last saw it.
@@ -152,6 +155,11 @@ pub struct State {
     pub retired: Vec<(ColliderHandle, EntityId, bool)>,
     pub pushes: Vec<(EntityId, Vec3, Option<Vec3>)>,
     pub contacts: Contacts,
+    /// What is in the water, and the waters as they were in the last step.
+    pub afloat: BTreeMap<EntityId, crate::floats::Afloat>,
+    pub basins: Vec<horizon_nature::Basin>,
+    /// Who came into the water in the last step or left it.
+    pub touches: Vec<crate::WaterTouch3D>,
     /// The figures that are limp, by the entity with their model.
     pub ragdolls: BTreeMap<EntityId, crate::ragdoll::Ragdoll>,
     pub syncs: u32,
@@ -188,6 +196,8 @@ pub struct State {
     pub events: Collector,
     /// How hard things have hit each other in the last step.
     pub blows: Vec<Blow>,
+    pub splashes: Vec<horizon_nature::Happening>,
+    pub wet: crate::floats::Scratch,
     pub walk: crate::character::Scratch,
 }
 
