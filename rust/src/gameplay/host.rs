@@ -1880,7 +1880,14 @@ impl GameplayHost {
         let tick = self.state.tick;
         self.stops.finish_tick(&mut self.vm, tick);
         self.hear_wishes()?;
-        self.vm.finish_tick().map_err(|trap| self.host_fault(tick, trap))
+        let ended = self.vm.finish_tick();
+        // Routines from before a reload made things that lack what their class has gained since.
+        for missed in self.vm.take_missed() {
+            let said = hidl_debug::describe_missed(self.vm.program(), &missed);
+            self.output.push_str(&said);
+            self.output.push('\n');
+        }
+        ended.map_err(|trap| self.host_fault(tick, trap))
     }
 
     fn host_fault(&self, tick: u64, trap: Trap) -> ScriptFault {
