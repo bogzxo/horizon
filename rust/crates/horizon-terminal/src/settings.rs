@@ -634,7 +634,7 @@ pub use hidl_values::{SettingsReadError, TERMINAL_SECTION, own_help, read_settin
 #[cfg(feature = "hidl")]
 mod hidl_values {
     use super::{KEYS, NameSet, Platform, TerminalSettings, described, is_key};
-    use horizon_hidl::{Value, run_with_host};
+    use horizon_hidl::{DataError, Value, read_declarations};
 
     /// The name of the terminal's section in the settings file.
     pub const TERMINAL_SECTION: &str = "terminal";
@@ -661,8 +661,9 @@ mod hidl_values {
 
     impl std::error::Error for SettingsReadError {}
 
-    fn run(text: &str) -> Result<Vec<(String, Value)>, horizon_hidl::Error> {
-        run_with_host(text, |name, _| Err(format!("a settings file can't call {name}")))
+    /// The file is data, and nothing in it runs.
+    fn declared(text: &str) -> Result<Vec<(String, Value)>, DataError> {
+        read_declarations("settings", text)
     }
 
     fn is_sectioned(settings: &[(String, Value)]) -> bool {
@@ -672,7 +673,7 @@ mod hidl_values {
     }
 
     fn unwrapped(text: &str) -> Option<Vec<(String, Value)>> {
-        let globals = run(&format!("let settings = {{\n{text}\n}};")).ok()?;
+        let globals = declared(&format!("let settings = {{\n{text}\n}};")).ok()?;
         match globals.into_iter().find(|(name, _)| name == "settings") {
             Some((_, Value::Object(settings))) if is_sectioned(&settings) => Some(settings),
             _ => None,
@@ -683,9 +684,9 @@ mod hidl_values {
     /// round it is read too: sections declared at the top, or only the inside of the object.
     ///
     /// # Errors
-    /// Says what is wrong when the text declares no settings.
+    /// Says what is wrong when the text declares no settings or has something in it that isn't data, with the place.
     pub fn read_settings_text(text: &str) -> Result<Vec<(String, Value)>, SettingsReadError> {
-        let globals = match run(text) {
+        let globals = match declared(text) {
             Ok(globals) => globals,
             Err(error) => {
                 return unwrapped(text).ok_or(SettingsReadError {
@@ -841,7 +842,7 @@ mod hidl_values {
         /// Reads the terminal's section of a settings file's text. Nothing changes when it doesn't read.
         ///
         /// # Errors
-        /// The text declares no settings, or isn't HIDL.
+        /// The text declares no settings, or something in it isn't data.
         pub fn read_text(&mut self, text: &str) -> Result<(), SettingsReadError> {
             let settings = read_settings_text(text)?;
             self.read(&section_of(&settings, TERMINAL_SECTION));

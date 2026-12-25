@@ -317,18 +317,36 @@ mod hidl_settings {
     }
 
     #[test]
-    fn unwrapped_and_loose_section_files_and_functions_are_handled() {
+    fn unwrapped_and_loose_section_files_are_handled() {
         let mut settings = TerminalSettings::new(Platform::LINUX);
-        settings
-            .read_text("terminal: { theme: \"sunset\", unknown_fn: func() { return 1; } }")
-            .unwrap();
+        settings.read_text("terminal: { theme: \"sunset\" }").unwrap();
         assert_eq!(settings.theme(None), "sunset");
-        assert!(settings.extra().is_empty(), "functions must not be kept in extra");
 
         settings
             .read_text("let terminal = { font: \"fira\" };")
             .unwrap();
         assert_eq!(settings.font, "fira");
         assert_eq!(settings.theme(None), "sunset");
+    }
+
+    #[test]
+    fn a_settings_file_is_data_and_what_would_have_to_run_is_named_with_its_line() {
+        let mut settings = TerminalSettings::new(Platform::WINDOWS);
+        settings.read_text("let settings = { terminal: { theme: \"sunset\" } };").unwrap();
+        for (text, line, column) in [
+            ("let settings = {\n    terminal: {\n        theme: \"slate\",\n        scale: twice(1),\n    },\n};", 4, 16),
+            ("let settings = {\n    terminal: { theme: \"slate\", scale: 1 + 1 },\n};", 2, 40),
+            ("let settings = { terminal: { theme: \"slate\" } };\nif (true) { settings.terminal.scale = 2; }", 2, 1),
+            ("let settings = {\n    terminal: { theme: \"slate\", more: func() { return 1; } },\n};", 2, 39),
+        ] {
+            let wrong = settings.read_text(text).unwrap_err();
+            assert_eq!((wrong.line, wrong.column), (line, column), "{wrong}");
+            assert_eq!(settings.theme(None), "sunset", "nothing of the file is taken");
+        }
+        // The list of plugins that the terminal had once is no mistake
+        settings
+            .read_text("#define dusk\nlet settings = { terminal: { theme: \"slate\", disabled_plugins: [\"git\"] } };")
+            .unwrap();
+        assert_eq!(settings.theme(None), "slate");
     }
 }

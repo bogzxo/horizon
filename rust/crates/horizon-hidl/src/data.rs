@@ -167,7 +167,7 @@ fn utf8(bytes: &[u8]) -> Result<&str, DataError> {
 }
 
 /// 1-based line and column, in characters, of the byte `offset` of `text`.
-fn position(text: &str, offset: usize) -> (usize, usize) {
+pub(crate) fn position(text: &str, offset: usize) -> (usize, usize) {
     let before = &text[..offset.min(text.len())];
     let line = before.matches('\n').count() + 1;
     let column = before
