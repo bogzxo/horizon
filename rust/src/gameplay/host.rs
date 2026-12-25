@@ -19,6 +19,7 @@ use std::{
 
 use glam::{Vec2, Vec3};
 use hidl_compiler::bytecode::CompileError;
+use hidl_compiler::phases::Step;
 use hidl_compiler::{
     Module, Profile, Program,
     build::{Recipe, Target, choose},
@@ -1070,6 +1071,45 @@ pub(super) fn prelude_globals(program: &Program) -> BTreeMap<String, Global> {
     names.map(|(id, (_, name))| (name.clone(), *id)).collect()
 }
 
+/// What the host has to know of a program.
+pub(super) struct Declared {
+    catalog: Catalog,
+    /// The variables of the prelude.
+    globals: BTreeMap<String, Global>,
+}
+
+impl Declared {
+    fn of(program: &Program) -> Self {
+        Self { catalog: catalog_of(program), globals: prelude_globals(program) }
+    }
+}
+
+/// What the host has to know of scripts and the program that was made from them. To find it goes through all of them,
+/// so who compiles beside the game does that too.
+pub(super) struct Noted {
+    declared: Declared,
+    uses_pipeline: bool,
+    #[cfg(feature = "nanite")]
+    uses_pipeline3d: bool,
+    uses_plane: bool,
+    /// The sounds they name.
+    sounds: Vec<String>,
+}
+
+impl Noted {
+    pub fn of(sources: &[ScriptSource], program: &Program, is_3d: bool) -> Self {
+        let used = |name| sources.iter().any(|source| mentions(&source.text, name, '.'));
+        Self {
+            declared: Declared::of(program),
+            uses_pipeline: used("pipeline"),
+            #[cfg(feature = "nanite")]
+            uses_pipeline3d: is_3d && used("pipeline3d"),
+            uses_plane: !is_3d && plane2d::asks(sources),
+            sounds: sounds::files(sources, program),
+        }
+    }
+}
+
 pub(super) fn catalog_of(program: &Program) -> Catalog {
     let gameplay = program.gameplay();
     let files: Vec<&str> = program
@@ -1253,7 +1293,7 @@ impl GameplayHost {
             plane2d::install(&mut vm)?;
         }
         let mut sounds = Sounds::default();
-        sounds.take_program(&sources, vm.program());
+        sounds.take_files(sounds::files(&sources, vm.program()));
         let options = saves::read_beside(saves.as_ref(), buttons::FILE);
         let (rebound, no_options) = buttons::Rebound::open(&mut vm, &manifest, is_3d, options)?;
         let (saves, kept, problem) = Saves::open(saves);
@@ -4260,7 +4300,7 @@ impl GameplayHost {
         // The scripts may have been others then. `sources` stay what was saved last, as the next save is on
         // top of that.
         if !Arc::ptr_eq(&program, self.vm.shared_program()) {
-            self.take_program();
+            self.take_declared(Declared::of(self.vm.program()));
         }
         self.refresh_hooks();
         self.fault = None;
@@ -4298,24 +4338,28 @@ impl GameplayHost {
     }
 
     fn take_sources(&mut self, sources: Vec<ScriptSource>) {
-        let used = |name| sources.iter().any(|source| mentions(&source.text, name, '.'));
-        self.uses_pipeline = used("pipeline");
-        #[cfg(feature = "nanite")]
-        {
-            self.space.uses_pipeline = self.is_3d && used("pipeline3d");
-        }
-        self.uses_plane = !self.is_3d && plane2d::asks(&sources);
-        self.note_entities();
-        self.sources = sources;
-        self.take_program();
-        self.sounds.take_program(&self.sources, self.vm.program());
+        let noted = Noted::of(&sources, self.vm.program(), self.is_3d);
+        self.take_noted(sources, noted);
     }
 
-    /// Looks up what the program that runs now declares.
-    fn take_program(&mut self) {
-        self.catalog = catalog_of(self.vm.program());
+    /// `noted` is what the scripts are and what they became.
+    fn take_noted(&mut self, sources: Vec<ScriptSource>, noted: Noted) {
+        self.uses_pipeline = noted.uses_pipeline;
+        #[cfg(feature = "nanite")]
+        {
+            self.space.uses_pipeline = noted.uses_pipeline3d;
+        }
+        self.uses_plane = noted.uses_plane;
+        self.note_entities();
+        self.sources = sources;
+        self.take_declared(noted.declared);
+        self.sounds.take_files(noted.sounds);
+    }
+
+    /// Takes what the program that runs now declares.
+    fn take_declared(&mut self, Declared { catalog, globals }: Declared) {
+        self.catalog = catalog;
         register_scripts(&mut self.registry, &self.catalog, self.vm.program());
-        let globals = prelude_globals(self.vm.program());
         self.globals.spawn_queue = globals["spawn_queue"];
         self.globals.destroy_queue = globals["destroy_queue"];
         self.globals.asked = Asked::find(&globals).expect("the prelude has them");
@@ -4470,19 +4514,21 @@ impl GameplayHost {
             self.reload_later(edits);
             return Ok(ReloadReport::default());
         }
+        let mut step = Step::new("old values");
         // Going back to before a fault may have brought back other scripts than those it was compiled for.
-        let Made { prepared, sources, scenes, prefabs, .. } = match made.filter(|made| made.prepared.follows(&self.vm)) {
+        let Made { prepared, sources, noted, scenes, prefabs, .. } = match made.filter(|made| made.prepared.follows(&self.vm)) {
             Some(made) => made,
             None => self.order(edits).make()?,
         };
         let refused = |e: Refused| GameplayError::Reload(hidl_debug::describe_reload_error(&e));
         // Detached copies of what the behaviours with an `on reload(old)` hold.
         let mut olds: Vec<(usize, Value)> = Vec::new();
+        let behaviours = prepared.program().gameplay().behaviours.iter();
+        let asks = behaviours.filter(|b| b.hooks[Lifecycle::Reload as usize].is_some());
+        let asks: HashSet<&str> = asks.map(|b| b.name.as_str()).collect();
         for (index, instance) in self.state.instances.iter().enumerate() {
             let Value::Object(object) = instance.object else { continue };
-            let mut behaviours = prepared.program().gameplay().behaviours.iter();
-            let of = behaviours.find(|b| b.name == instance.type_name);
-            if of.is_none_or(|b| b.hooks[Lifecycle::Reload as usize].is_none()) {
+            if !asks.contains(instance.type_name.as_str()) {
                 continue;
             }
             let heap = self.vm.heap();
@@ -4499,6 +4545,7 @@ impl GameplayHost {
             self.vm.heap_mut().set_field(self.globals.anchor, &format!("o{}", instance.id), value.clone())?;
             olds.push((index, value));
         }
+        step.next("machine");
         let before = self.vm.shared_program().clone();
         let applied = match self.vm.apply_reload(prepared) {
             Ok(applied) => applied,
@@ -4507,12 +4554,14 @@ impl GameplayHost {
                 return Err(refused(e));
             }
         };
+        self.reloads.replaced.push(before.clone());
+        step.next("host");
         install_math_effects(&mut self.vm);
         self.stops.relink(&mut self.vm, None);
         let nothing = Catalog { behaviours: Vec::new(), components: Vec::new() };
         let catalog = std::mem::replace(&mut self.catalog, nothing);
         self.rules.scenes = scenes;
-        self.take_sources(sources);
+        self.take_noted(sources, noted);
         // The history has this tick with the scripts before.
         world.resources.insert(crate::scene2d::EditedByHand);
         let heap = self.vm.heap_mut();
@@ -4534,8 +4583,9 @@ impl GameplayHost {
                     self.vm.fill_in(object)?;
                 }
             }
-            self.take_new_defaults(index, &before);
+            self.take_new_defaults(index, &new);
         }
+        step.next("on reload");
         let mut report = ReloadReport {
             migrated: applied.migrated,
             retained: applied.retained,
