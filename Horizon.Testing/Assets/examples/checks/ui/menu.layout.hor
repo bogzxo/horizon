@@ -1,0 +1,10 @@
+// The panel the layout check loads. Its list is filled from item.layout.hor, an item a row
+layout
+stack box {
+    color: 0x1a1f2beb,
+    padding: 20,
+    spacing: 10,
+    label heading { text: "Out of a layout file", text_scale: 0.3 },
+    stack list { spacing: 4, template: "item.layout.hor", preview_count: 2 },
+    button go { label: "Go", style: "button_flat", size: (160, 40), lbl_scale: 0.24 },
+}
