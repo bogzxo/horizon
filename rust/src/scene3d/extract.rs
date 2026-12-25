@@ -586,8 +586,10 @@ impl Extractor3D {
                     }
                 }
                 self.visit_users_of_what_is_new(known);
-                let waiting = self.visits.waiting().to_vec();
-                self.visit_new_by_place(&walk, waiting.into_iter());
+                if horizon_render3d::trial::BY_PLACE.on() {
+                    let waiting = self.visits.waiting().to_vec();
+                    self.visit_new_by_place(&walk, waiting.into_iter());
+                }
                 while let Some(id) = self.visits.next() {
                     if let Some(entity) = world.entity(id) {
                         self.visit(&walk, id, entity);
@@ -830,7 +832,6 @@ impl Extractor3D {
         }
     }
 
-    /// Brings everything that is drawn of an entity up to date.
     /// Visits those of `ids` that have no place in the list of instances yet, in an order that gives neighbours places next to each
     /// other. If there are only a few nothing happens, and they are visited with the others.
     fn visit_new_by_place(&mut self, walk: &Walk<'_>, ids: impl Iterator<Item = EntityId>) {
@@ -857,6 +858,7 @@ impl Extractor3D {
         }
     }
 
+    /// Brings everything that is drawn of an entity up to date.
     fn visit(&mut self, walk: &Walk<'_>, id: EntityId, entity: &Entity) {
         if !self.visits.is_first(id.index(), self.walks) {
             return;
