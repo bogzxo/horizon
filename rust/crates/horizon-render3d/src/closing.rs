@@ -6,6 +6,10 @@
 //!
 //! All parts go to the card together, at the end of [`Render3D::encode`](crate::Render3D::encode) and in the order in which they
 //! were recorded. What the caller had recorded before is in the first of them, and what they record afterwards comes behind the last.
+//!
+//! With `hand_early` in [`trial`](crate::trial) they go one after the other, each as soon as it is closed. The card begins with the
+//! first while the others are still being closed. None goes before the whole frame is recorded, because what
+//! [`Queue::write_buffer`](wgpu::Queue::write_buffer) writes has to be there before the first of them.
 
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
@@ -44,6 +48,14 @@ impl Part {
         let closed = catch_unwind(AssertUnwindSafe(|| encoder.finish()));
         *self.state() = closed.map_or_else(State::Failed, State::Closed);
         self.closed.notify_all();
+    }
+
+    fn is_open(&self) -> bool {
+        matches!(*self.state(), State::Open(_))
+    }
+
+    fn is_closed(&self) -> bool {
+        matches!(*self.state(), State::Closed(_))
     }
 
     /// The commands, once they are closed.
@@ -108,9 +120,30 @@ impl Closing {
         }
         self.take(gpu, encoder);
         self.parts_before = self.parts.len();
+        if crate::trial::HAND_EARLY.on() {
+            return self.submit_early(gpu);
+        }
         // From behind, where the threads haven't begun yet.
         self.parts.iter().rev().for_each(|part| part.close());
         gpu.queue.submit(self.parts.drain(..).map(|part| part.fetch()));
+    }
+
+    /// Submits the parts in their order, those that are closed by then together. While the next one isn't, this thread closes another.
+    fn submit_early(&mut self, gpu: &Gpu) {
+        // Whatever happens, no part of this frame may get into the next one.
+        let parts = std::mem::take(&mut self.parts);
+        let mut left = &parts[..];
+        while !left.is_empty() {
+            let ready = left.iter().take_while(|part| part.is_closed()).count();
+            if ready == 0 && let Some(part) = left.iter().rev().find(|part| part.is_open()) {
+                part.close();
+                continue;
+            }
+            // If none is ready, another thread is at the first, and fetching it waits for that.
+            let (now, later) = left.split_at(ready.max(1));
+            gpu.queue.submit(now.iter().map(|part| part.fetch()));
+            left = later;
+        }
     }
 }
 
