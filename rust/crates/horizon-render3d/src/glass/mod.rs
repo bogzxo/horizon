@@ -26,7 +26,7 @@ use crate::pass::*;
 use crate::probe::{LOOKUP, TRACE};
 use crate::inputs::Input;
 use crate::resources::*;
-use crate::shaders::{COMMON, FOG_LOOK, GEOMETRY, GI, GLASS, GUSTS, LIGHTING, PROTOTYPE, RESOLVE, SHADE, SHADOW, TYPES, VOLUMES, WIND};
+use crate::shaders::{COMMON, FOG_LOOK, GEOMETRY, GI, GLASS, GUSTS, LIGHTING, MOVES, PROTOTYPE, RESOLVE, SHADE, SHADOW, TYPES, VOLUMES, WIND};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::atmosphere::linear_sampler;
 use crate::trial::our_module;
@@ -120,7 +120,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::IndirectCompute,
         max_storage: 8,
-        shader: &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, PROTOTYPE, SHADE, TILES, ON_TILES, SURFACE],
+        shader: &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, MOVES, PROTOTYPE, SHADE, TILES, ON_TILES, SURFACE],
         groups: &[
             &[
                 uniform::<GpuView>(0, C),

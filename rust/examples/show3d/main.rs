@@ -5,6 +5,8 @@
 //! The light of the light probes is kept in the project's cache, as in a game, and a start that is stopped or doesn't get to the
 //! end of it leaves what it has for the next one. `anew` finds it from nothing and keeps none, to see how long it takes.
 //!
+//! `HORIZON_PRESET` is `low`, `balanced`, `high` or `sharp`, and `balanced` where it isn't set. The first line of the output names it.
+//!
 //! With `cook` it fills the cache and needs no GPU. The project folder has a `show.json`, which [`scene::Show`] describes. Everything else goes the way of a game:
 //! models are cooked by `CookService` into the project's cache, their pages stream in, and every step of the
 //! renderer's frame runs in its order.
@@ -169,6 +171,8 @@ fn options() -> Outcome<Options> {
 
 fn main() -> Outcome<()> {
     let options = options()?;
+    let (preset, _) = scene::preset()?;
+    println!("the preset {preset}");
     let mut show = Show::read(&options.project.join(&options.show))?;
     if let (Some(walk), Some(steps)) = (&mut show.walk, options.steps) {
         walk.steps = steps;
