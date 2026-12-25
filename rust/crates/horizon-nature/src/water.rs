@@ -135,7 +135,7 @@ impl Basin {
     }
 
     /// The height in the world of its surface over or under a place, without waves. `None` beside it, and below its ground.
-    fn over(&self, place: Vec3) -> Option<f32> {
+    pub fn over(&self, place: Vec3) -> Option<f32> {
         let Some(river) = &self.river else {
             return (self.holds(place) && place.y >= self.bottom()).then_some(self.middle.y);
         };
