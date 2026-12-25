@@ -29,3 +29,13 @@ fn way_at(turn: u32, aside: i32, before: bool) -> vec2<i32> {
     let ahead = 1023 - (square >> 1u) - ((square * square) >> 13u);
     return vec2<i32>(way.x * ahead - way.y * aside, way.x * aside + way.y * ahead) >> vec2<u32>(10u);
 }
+
+/// How the air moves at a place, for what flies: how many times as fast as on average, and the cosine and sine of how far it
+/// turns aside there. Between gusts it doesn't come to rest as leaves do.
+fn air_at(place: vec2<f32>) -> vec3<f32> {
+    let gust = vec2<f32>(gust_at(place, false, false));
+    let aside = gust.y * (GUSTY / 1023.0);
+    return vec3<f32>(mix(1.0, gust.x * view.wind.about.y, GUSTY), sqrt(1.0 - aside * aside), aside);
+}
+/// The same as in wind.rs.
+const GUSTY = 0.6;

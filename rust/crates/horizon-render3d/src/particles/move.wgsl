@@ -1,4 +1,4 @@
-// move.wgsl: cs_particles_move bears particles and moves them by a frame. Goes after common.wgsl and shared.wgsl.
+// move.wgsl: cs_particles_move bears particles and moves them by a frame. Goes after common.wgsl, gusts.wgsl and shared.wgsl.
 //
 // A chunk is 64 places of one emitter. The CPU only lists those of emitters that have something alive, and tells how many
 // are born. Everything else about them is known here alone.
@@ -7,6 +7,8 @@
 /// The emitter, and the first of its places that belongs to the chunk.
 @group(0) @binding(2) var<storage, read> chunks: array<vec2<u32>>;
 @group(0) @binding(3) var<storage, read> floors: array<f32>;
+/// Of the first view, whose wind blows everywhere.
+@group(0) @binding(4) var<uniform> view: GpuView;
 
 /// Seconds. What takes longer is done in several steps, or it would fly through the ground.
 const STEP = 0.034;
@@ -23,6 +25,18 @@ fn swirl(p: vec3<f32>, t: f32) -> vec3<f32> {
     let large = sin(a.yzx) + cos(a.zxy * 1.31);
     let small = sin(b.zxy) + cos(b.yzx * 1.17);
     return large * 0.5 + small * 0.25;
+}
+
+/// The wind where a particle is, as strong as the emitter lets it feel it. It comes in the gusts that the plants there sway in.
+fn blown(e: u32, p: vec3<f32>) -> vec3<f32> {
+    let wind = emitters[e].wind;
+    if all(wind == vec3<f32>(0.0)) { return wind; }
+    if (emitters[e].flags & EMITTER_LOCAL) != 0u {
+        // They stay together, so all of them have the gust at their emitter, and it only gets stronger and weaker.
+        return wind * air_at(vec2<f32>(emitters[e].place[0].w, emitters[e].place[2].w)).x;
+    }
+    let air = air_at(p.xz);
+    return vec3<f32>(wind.x * air.y - wind.z * air.z, 0.0, wind.x * air.z + wind.z * air.y) * air.x;
 }
 
 /// How high the ground below a place is.
@@ -130,11 +144,13 @@ fn cs_particles_move(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_inv
     let drag = emitters[e].drag;
     let slowed = exp(-drag * dt);
     let lands = emitters[e].lands != LANDS_NOT && (emitters[e].flags & EMITTER_LOCAL) == 0u;
+    // A gust is many metres wide, so one is enough for all steps.
+    let wind = blown(e, p.position);
     for (var i = 0u; i < steps; i++) {
         p.age += dt;
         if p.age >= p.life { p.life = 0.0; break; }
         if p.state != FLYING { continue; }
-        var air = emitters[e].wind;
+        var air = wind;
         if emitters[e].turbulence > 0.0 {
             air += swirl(p.position * emitters[e].swirls, emitters[e].time) * emitters[e].turbulence;
         }

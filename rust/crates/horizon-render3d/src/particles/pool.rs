@@ -83,7 +83,7 @@ fn rows(place: &Affine3) -> [[f32; 4]; 3] {
 }
 
 impl GpuEmitter {
-    fn new(from: &Emitter, before: &Affine3) -> Self {
+    fn new(from: &Emitter, before: &Affine3, wind: Vec3) -> Self {
         // What pulls and blows does so in the world, and the particles of a local one don't know the world.
         let turned = |v: Vec3| {
             if !from.local {
@@ -115,7 +115,7 @@ impl GpuEmitter {
             pull: turned(from.pull).into(),
             // A whole turn takes 2 pi.
             swirls: std::f32::consts::TAU / from.turbulence_size.max(0.05),
-            wind: turned(from.wind).into(),
+            wind: turned(wind * from.wind.clamp(0.0, 1.0)).into(),
             // The turning air may start again after an hour, and its steps stay fine until then.
             time: (from.time % 3600.0) as f32,
             start_size: from.start_size.max(0.0),
@@ -209,7 +209,7 @@ impl Pool {
     }
 
     /// Goes on by a frame. `eyes` are where the cameras are.
-    pub fn plan(&mut self, emitters: &[Emitter], eyes: &[Vec3]) -> Plan {
+    pub fn plan(&mut self, emitters: &[Emitter], eyes: &[Vec3], wind: Vec3) -> Plan {
         let mut plan = Plan::default();
         // Those that are gone make room first.
         let there: HashSet<_> = emitters.iter().map(|from| from.id).collect();
@@ -287,7 +287,7 @@ impl Pool {
                     seconds: if anew { 0.0 } else { gap.max(0.0) as f32 },
                     span,
                     serial: kept.serial,
-                    ..GpuEmitter::new(from, &before)
+                    ..GpuEmitter::new(from, &before, wind)
                 });
                 plan.from.push(number);
                 plan.chunks.extend((0..count.div_ceil(CHUNK)).map(|chunk| [at, chunk * CHUNK]));
@@ -358,7 +358,7 @@ mod tests {
             let mut pool = Pool::default();
             let mut born = 0;
             for frame in 0..=(3.0 * frames) as u32 {
-                let plan = pool.plan(&[emitter(1, 50.0, f64::from(frame) / frames)], &[]);
+                let plan = pool.plan(&[emitter(1, 50.0, f64::from(frame) / frames)], &[], Vec3::ZERO);
                 born += plan.emitters.iter().map(|e| e.born).sum::<u32>();
                 if let [e] = plan.emitters[..] {
                     assert!(e.start < e.count && e.count >= 50);
@@ -373,12 +373,12 @@ mod tests {
     fn one_that_is_seen_late_has_its_particles_already() {
         let mut pool = Pool::default();
         let warm = |time: f64| Emitter { since: f32::INFINITY, ..emitter(1, 40.0, time) };
-        let first = pool.plan(&[warm(100.0)], &[]);
+        let first = pool.plan(&[warm(100.0)], &[], Vec3::ZERO);
         assert_eq!((first.emitters[0].born, first.emitters[0].span), (40, 1.0));
-        let paused = pool.plan(&[warm(100.0)], &[]);
+        let paused = pool.plan(&[warm(100.0)], &[], Vec3::ZERO);
         assert_eq!((paused.emitters[0].born, paused.emitters[0].seconds), (0, 0.0));
         // Somebody went back to an earlier moment.
-        let back = pool.plan(&[warm(50.0)], &[]);
+        let back = pool.plan(&[warm(50.0)], &[], Vec3::ZERO);
         assert_eq!(back.emitters[0].born, 40);
         assert!(matches!(back.tasks[..], [Task::Clear(_)]));
     }
@@ -388,10 +388,10 @@ mod tests {
     fn another_scene_begins_without_the_particles_of_the_last_one() {
         let mut pool = Pool::default();
         for frame in 0..30 {
-            pool.plan(&[emitter(1, 40.0, f64::from(frame) / 60.0)], &[]);
+            pool.plan(&[emitter(1, 40.0, f64::from(frame) / 60.0)], &[], Vec3::ZERO);
         }
         pool.forget();
-        let plan = pool.plan(&[emitter(1, 40.0, 0.5)], &[]);
+        let plan = pool.plan(&[emitter(1, 40.0, 0.5)], &[], Vec3::ZERO);
         assert!(matches!(plan.tasks[..], [Task::Clear(_)]), "{:?}", plan.tasks.len());
         assert_eq!(plan.emitters[0].serial, 0);
     }
@@ -400,11 +400,11 @@ mod tests {
     fn a_burst_is_over_when_the_last_of_it_is_gone() {
         let mut pool = Pool::default();
         let burst = |time: f64, thrown: u32| Emitter { born: thrown.into(), thrown, rate: 0.0, ..emitter(1, 0.0, time) };
-        assert_eq!(pool.plan(&[burst(0.0, 30)], &[]).emitters[0].born, 30);
-        assert!(!pool.plan(&[burst(0.9, 30)], &[]).chunks.is_empty());
-        assert!(pool.plan(&[burst(1.1, 30)], &[]).chunks.is_empty());
-        assert_eq!(pool.plan(&[burst(1.2, 45)], &[]).emitters[0].born, 15);
-        assert!(pool.plan(&[], &[]).emitters.is_empty() && pool.kept.is_empty());
+        assert_eq!(pool.plan(&[burst(0.0, 30)], &[], Vec3::ZERO).emitters[0].born, 30);
+        assert!(!pool.plan(&[burst(0.9, 30)], &[], Vec3::ZERO).chunks.is_empty());
+        assert!(pool.plan(&[burst(1.1, 30)], &[], Vec3::ZERO).chunks.is_empty());
+        assert_eq!(pool.plan(&[burst(1.2, 45)], &[], Vec3::ZERO).emitters[0].born, 15);
+        assert!(pool.plan(&[], &[], Vec3::ZERO).emitters.is_empty() && pool.kept.is_empty());
     }
 
     /// Nobody gets places that somebody else has, whatever comes and goes.
@@ -421,7 +421,7 @@ mod tests {
             }
             let all: Vec<_> = there.iter().map(|id| emitter(*id, (*id * 37 % 900) as f32 + round as f32, round as f64 / 60.0)).collect();
             let places = pool.places;
-            let plan = pool.plan(&all, &[]);
+            let plan = pool.plan(&all, &[], Vec3::ZERO);
             for task in &plan.tasks {
                 if let Task::Grow(now, moves) = task {
                     assert!(*now >= places);
@@ -440,10 +440,10 @@ mod tests {
     fn there_is_an_end_to_how_many_there_can_be() {
         let mut pool = Pool::default();
         let many: Vec<_> = (0..200).map(|id| Emitter { since: f32::INFINITY, ..emitter(id, 90_000.0, 1.0) }).collect();
-        let plan = pool.plan(&many, &[]);
+        let plan = pool.plan(&many, &[], Vec3::ZERO);
         assert!(pool.places <= MOST_PLACES && plan.emitters.len() <= MOST_EMITTERS);
         assert!(plan.chunks.len() as u32 * CHUNK <= MOST_PLACES);
-        let one = pool.plan(&[Emitter { maximum: 100, since: f32::INFINITY, ..emitter(900, 90_000.0, 1.0) }], &[]);
+        let one = pool.plan(&[Emitter { maximum: 100, since: f32::INFINITY, ..emitter(900, 90_000.0, 1.0) }], &[], Vec3::ZERO);
         assert!(one.emitters[0].count <= 128);
     }
 

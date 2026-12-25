@@ -130,8 +130,8 @@ pub struct Emitter {
     pub pull: Vec3,
     /// How fast they get as slow as the air. Without any the air has no hold on them.
     pub drag: f32,
-    /// Metres a second of the air.
-    pub wind: Vec3,
+    /// How much of the wind of the world they feel, from 0 to 1.
+    pub wind: f32,
     /// Metres a second in which the air turns, and metres that one turn is wide.
     pub turbulence: f32,
     pub turbulence_size: f32,
@@ -189,7 +189,7 @@ impl Default for Emitter {
             lifetime_spread: 0.0,
             pull: Vec3::ZERO,
             drag: 0.0,
-            wind: Vec3::ZERO,
+            wind: 0.0,
             turbulence: 0.0,
             turbulence_size: 1.0,
             lands: Lands::Passes,
@@ -246,8 +246,14 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 3,
-        shader: &[COMMON, SHARED, include_str!("move.wgsl")],
-        groups: &[&[uniform::<[GpuEmitter; MOST_EMITTERS]>(0, C), storage_mut(1, C), storage(2, C), storage(3, C)]],
+        shader: &[COMMON, GUSTS, SHARED, include_str!("move.wgsl")],
+        groups: &[&[
+            uniform::<[GpuEmitter; MOST_EMITTERS]>(0, C),
+            storage_mut(1, C),
+            storage(2, C),
+            storage(3, C),
+            uniform::<GpuView>(4, C),
+        ]],
     },
     PassDesc {
         entry: "cs_particles_see",
@@ -455,7 +461,8 @@ struct Shared {
     floors: wgpu::Buffer,
     /// The floors that are in the buffer, each behind the one before it.
     laid: Vec<Arc<Floor>>,
-    group: Option<(u64, wgpu::BindGroup)>,
+    /// The version of the buffers and the generation of the view that it was made for.
+    group: Option<([u64; 2], wgpu::BindGroup)>,
 }
 
 /// What a view has.
@@ -572,7 +579,7 @@ impl Particles {
         let Some(kit) = self.kit.get(ctx.gpu, move |gpu| Kit::new(gpu, &sampler)) else { return false };
         if ctx.view_index == 0 {
             let eyes: Vec<_> = ctx.world.views.iter().map(|view| view.camera.position).collect();
-            self.plan = self.pool.plan(&ctx.world.emitters, &eyes);
+            self.plan = self.pool.plan(&ctx.world.emitters, &eyes, ctx.world.wind.speed());
             let shared = self.shared.get_or_insert_with(|| Shared::new(ctx.gpu));
             shared.go_on(ctx, kit, &mut self.plan);
         }
@@ -746,14 +753,17 @@ impl Shared {
         if plan.emitters.iter().all(|emitter| emitter.born == 0 && emitter.seconds <= 0.0) {
             return;
         }
-        if self.group.as_ref().is_none_or(|(version, _)| *version != self.version) {
+        // The first view has the wind of this frame.
+        let made_for = [self.version, ctx.targets.generation()];
+        if self.group.as_ref().is_none_or(|(old, _)| *old != made_for) {
             let entries = [
                 (0, kit.emitters.as_entire_binding()),
                 (1, self.particles.as_entire_binding()),
                 (2, self.chunks.as_entire_binding()),
                 (3, self.floors.as_entire_binding()),
+                (4, ctx.targets.uniform.as_entire_binding()),
             ];
-            self.group = Some((self.version, bind(ctx.gpu, PASSES[MOVE].entry, &kit.layouts[MOVE][0], &entries)));
+            self.group = Some((made_for, bind(ctx.gpu, PASSES[MOVE].entry, &kit.layouts[MOVE][0], &entries)));
         }
         let Some((_, group)) = &self.group else { return };
         let pass = ctx.encoder.compute("particles");

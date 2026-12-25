@@ -681,7 +681,7 @@ impl Extractor3D {
             }
             out.environment = environment;
             // Without anything to move, a wind that is somewhere else in every frame would only keep the renderer awake.
-            let moves = self.swaying > 0 || !out.grass.is_empty();
+            let moves = self.swaying > 0 || !out.grass.is_empty() || self.flows.feels_wind();
             let wind = look.filter(|_| moves).map(|look| wind_of(look, self.time)).unwrap_or_default();
             let [asked, blowing] = &mut self.wind;
             // A frame of the same moment has the same wind, also while that is still turning.

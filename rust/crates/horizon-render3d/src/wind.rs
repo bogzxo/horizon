@@ -4,7 +4,7 @@
 use std::f64::consts::{PI, TAU};
 
 use bytemuck::Zeroable;
-use glam::Vec2;
+use glam::{Vec2, Vec3};
 
 use horizon_nanite::gpu::GpuWind;
 
@@ -17,6 +17,15 @@ const FULL: f64 = 2047.0;
 const TURN: f64 = 1023.0;
 /// Cells a side of the gusts, which repeat after that many.
 const CELLS: usize = 32;
+/// Metres a second of the strongest wind, taken over gusts and calm alike.
+const SPEED: f32 = 12.0;
+/// What a gust that is as strong as they are on average has of the strongest one.
+const USUAL: f32 = 0.4;
+/// How much of the difference between a gust and the calm there is in the air that carries smoke and drops along. The same
+/// as in gusts.wgsl.
+const GUSTY: f32 = 0.6;
+/// How many times as fast as on average the air is in the strongest gust.
+pub const IN_A_GUST: f32 = 1.0 + (1.0 / USUAL - 1.0) * GUSTY;
 /// How much of a full swing branches and leaves keep in a breeze.
 const CALM: f64 = 0.22;
 
@@ -141,6 +150,13 @@ impl Wind {
         along.hypot(aside).max(aside) * 1.01
     }
 
+    /// Metres a second in which it carries the air along, on average.
+    pub fn speed(&self) -> Vec3 {
+        let strength = if self.blows() { self.strength.min(1.0) * trial::WIND_STRENGTH.get() } else { 0.0 };
+        let way = self.direction.try_normalize().unwrap_or(Vec2::X) * strength * SPEED;
+        Vec3::new(way.x, 0.0, way.y)
+    }
+
     fn strength(&self) -> f32 {
         let strength = self.strength * trial::WIND_STRENGTH.get();
         if strength.is_finite() { strength.clamp(0.0, 1.0) } else { 0.0 }
@@ -153,7 +169,9 @@ impl Wind {
 
     /// What the shaders read for one moment.
     pub fn table(&self) -> GpuWind {
-        let about = [grain(), 0.0, 0.0, 0.0];
+        // The second one makes the number of a gust 1 where it is as strong as usual.
+        let usual = self.strength() * USUAL * FULL as f32;
+        let about = [grain(), if usual > 0.0 { 1.0 / usual } else { 0.0 }, 0.0, 0.0];
         // The map of the gusts takes a fifth of a millisecond, and in calm air nothing in it moves anything.
         if !self.blows() {
             return GpuWind { about, ..Zeroable::zeroed() };
@@ -406,6 +424,32 @@ pub mod tests {
         let along = 127i64 * 2047 * 2 + 126 * 2047;
         let across = (127 * 2047 + 126 * 2047) / 2;
         assert!((along + across) * 1034 < i64::from(i32::MAX));
+    }
+
+    /// What `air_at` of `gusts.wgsl` gives: how many times as fast as on average.
+    fn air(place: [f32; 2], table: &GpuWind) -> f32 {
+        1.0 + (gust(place, false, table)[0] as f32 * table.about[1] - 1.0) * GUSTY
+    }
+
+    /// Smoke in gusts gets as far as smoke in a steady wind, and never farther than those who look for its ground believe.
+    #[test]
+    fn the_air_is_as_fast_as_it_says_on_average() {
+        let text = include_str!("wgsl/gusts.wgsl");
+        assert!(text.contains(&format!("const GUSTY = {GUSTY:?};")), "the shader has another number");
+        for strength in [0.1, 0.5] {
+            let (mut sum, mut most, mut least) = (0.0, 0f32, f32::MAX);
+            for minute in 0..60 {
+                let table = Wind { strength, time: f64::from(minute) * 47.0, ..Default::default() }.table();
+                for at in 0..400 {
+                    let air = air([at as f32 * 7.3, at as f32 * 17.9], &table);
+                    (sum, most, least) = (sum + air / 24_000.0, most.max(air), least.min(air));
+                }
+            }
+            println!("{sum} on average, from {least} to {most}");
+            assert!((0.9..1.1).contains(&sum) && most <= IN_A_GUST * 1.01 && most > 1.6 && least > 0.4);
+        }
+        let speeds = [0.0, 0.5, 1.0, 3.0].map(|strength| Wind { strength, direction: Vec2::Y, ..Default::default() }.speed());
+        assert!(speeds[0] == Vec3::ZERO && speeds[1].x == 0.0 && speeds[2] == speeds[1] * 2.0 && speeds[3] == speeds[2]);
     }
 
     /// Gusts and calm patches at the same time, which travel with the wind and are never the same twice.
