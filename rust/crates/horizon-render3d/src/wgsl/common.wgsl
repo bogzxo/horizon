@@ -5,7 +5,13 @@ struct GpuWind {                      // 6160 bytes, see gusts.wgsl
 struct GpuClouds {                    // 32 bytes, see clouds.wgsl
     gone: vec2<f32>, cover: f32, heavy: f32, gain: f32, thin: f32, height: f32, per_metre: f32,
 }
-struct GpuView {                      // 12752 bytes, uniform
+struct GpuWeather {                   // 64 bytes, all of it 0 without any
+    rain: f32, snow: f32, wetness: f32, puddles: f32,
+    snow_depth: f32, seconds: f32, pad: vec2<f32>,
+    cover_at: vec2<f32>, cover_scale: f32, cover_reach: f32,    // see cover.wgsl
+    reserved: vec4<f32>,
+}
+struct GpuView {                      // 12816 bytes, uniform
     view_proj: mat4x4<f32>,           // camera-relative world -> clip, jittered, infinite reverse-Z
     inv_view_proj: mat4x4<f32>,
     prev_view_proj: mat4x4<f32>,      // last frame's, relative to last frame's camera, with its jitter
@@ -20,6 +26,7 @@ struct GpuView {                      // 12752 bytes, uniform
     detail: vec4<f32>,                // 1 / distance from which the allowed error grows, 1 where INSTANCE_COARSER counts, strength of the wind now and before
     wind: GpuWind, wind_before: GpuWind,
     glow: vec4<f32>,                  // x: the share of the light of everything that glows, y: see `cubes_count`
+    weather: GpuWeather,
     clouds: GpuClouds,
 }
 struct GpuInstance {                  // 128 bytes

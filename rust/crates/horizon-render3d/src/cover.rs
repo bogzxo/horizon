@@ -1,0 +1,336 @@
+//! What lies above each place around the camera: under a roof it neither rains nor gets wet.
+//!
+//! A map of heights in two levels of [`SIDE`] cells each way. The finer one has cells of half a metre, the other one goes
+//! four times as far. A cell stays with its place in the world: its place in the map is its number without the higher bits. So
+//! when the map goes along with the camera nothing in it moves, and only the cells at the edge change what they stand for.
+//!
+//! It follows the camera, so it is for the picture and for sound. Whatever changes the game asks the physics.
+//!
+//! Who has the rays calls [`follow`](Cover::follow) once a tick, takes cells from [`next_cell`](Cover::next_cell) as long as there is time,
+//! and gives back what lies highest there with [`tell`](Cover::tell).
+
+use std::collections::VecDeque;
+
+use glam::{IVec2, Vec2, Vec3};
+
+/// Cells of a level each way.
+pub const SIDE: usize = 128;
+/// Metres of a cell, by level.
+pub const CELLS: [f32; LEVELS] = [0.5, 2.0];
+pub const LEVELS: usize = 2;
+/// The height of a cell that nobody has asked about yet. It covers nothing.
+pub const UNKNOWN: f32 = -1.0e9;
+/// Metres from the middle up to which the finer level is used. Its last cells come in behind that, so that there is time to
+/// ask about them. The other level goes as many times further as its cells are larger.
+pub const REACH: f32 = 30.0;
+/// Metres below what covers a place where it begins to be dry, and over how many more it gets so.
+const BELOW: f32 = 0.3;
+const SOFT: f32 = 0.3;
+
+/// A cell to ask about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cell {
+    pub level: usize,
+    pub number: IVec2,
+}
+
+impl Cell {
+    /// Its middle, along X and Z.
+    pub fn place(self) -> Vec2 {
+        (self.number.as_vec2() + 0.5) * CELLS[self.level]
+    }
+
+    /// Where it lies in [`Cover::heights`].
+    fn at(self) -> usize {
+        let part = |v: i32| v.rem_euclid(SIDE as i32) as usize;
+        (self.level * SIDE + part(self.number.y)) * SIDE + part(self.number.x)
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Cover {
+    heights: Vec<f32>,
+    /// The lowest cell of each level.
+    first: Option<[IVec2; LEVELS]>,
+    /// Places in `heights` to ask about, the nearest first after a jump, and for each place whether it is among them. So the list
+    /// never gets longer than the map, however often something moves there.
+    asks: VecDeque<u32>,
+    waits: Vec<bool>,
+}
+
+impl Default for Cover {
+    fn default() -> Self {
+        Self { heights: vec![UNKNOWN; LEVELS * SIDE * SIDE], first: None, asks: VecDeque::new(), waits: vec![false; LEVELS * SIDE * SIDE] }
+    }
+}
+
+impl Cover {
+    /// The heights, row by row, the finer level first. A texture of [`SIDE`] by twice as much.
+    pub fn heights(&self) -> &[f32] {
+        &self.heights
+    }
+
+    /// The middle of the finer level, along X and Z. The other one is at most one of its cells off.
+    pub fn middle(&self) -> Vec2 {
+        self.first.map_or(Vec2::ZERO, |first| (first[0].as_vec2() + (SIDE / 2) as f32) * CELLS[0])
+    }
+
+    /// The cell with the lowest numbers of a level. `None` before the first [`follow`](Self::follow).
+    pub fn lowest(&self, level: usize) -> Option<IVec2> {
+        self.first?.get(level).copied()
+    }
+
+    fn holds(&self, cell: Cell) -> bool {
+        self.first.is_some_and(|first| {
+            let from = cell.number - first[cell.level];
+            from.cmpge(IVec2::ZERO).all() && from.cmplt(IVec2::splat(SIDE as i32)).all()
+        })
+    }
+
+    /// Goes along with the camera. What comes in at the edge is unknown until somebody has asked about it.
+    pub fn follow(&mut self, eye: Vec2) {
+        if !eye.is_finite() {
+            return;
+        }
+        let half = SIDE as i32 / 2;
+        let first = CELLS.map(|cell| (eye / cell).round().as_ivec2() - half);
+        let Some(before) = self.first.replace(first) else {
+            return self.ask_all();
+        };
+        let step = |level: usize| (first[level] - before[level]).abs().max_element();
+        if (0..LEVELS).any(|level| step(level) >= SIDE as i32) {
+            return self.ask_all();
+        }
+        for level in (0..LEVELS).filter(|level| step(*level) > 0) {
+            for y in 0..SIDE as i32 {
+                for x in 0..SIDE as i32 {
+                    let number = first[level] + IVec2::new(x, y);
+                    let from = number - before[level];
+                    if from.cmplt(IVec2::ZERO).any() || from.cmpge(IVec2::splat(SIDE as i32)).any() {
+                        let cell = Cell { level, number };
+                        self.heights[cell.at()] = UNKNOWN;
+                        self.ask(cell);
+                    }
+                }
+            }
+        }
+    }
+
+    fn ask(&mut self, cell: Cell) {
+        let at = cell.at();
+        if !std::mem::replace(&mut self.waits[at], true) {
+            self.asks.push_back(at as u32);
+        }
+    }
+
+    /// After a jump of the camera, and at the start.
+    fn ask_all(&mut self) {
+        self.heights.fill(UNKNOWN);
+        self.asks.clear();
+        self.waits.fill(false);
+        let Some(first) = self.first else { return };
+        let mut cells: Vec<(i32, Cell)> = vec![];
+        for (level, first) in first.into_iter().enumerate() {
+            for at in 0..(SIDE * SIDE) as i32 {
+                let from = IVec2::new(at % SIDE as i32, at / SIDE as i32);
+                let away = (from * 2 + 1 - SIDE as i32).abs().max_element();
+                // The coarser level is there for what the finer one doesn't reach, so its middle comes last.
+                let turn = if level == 1 && away < SIDE as i32 / 6 { 4 * SIDE as i32 } else { away + level as i32 * SIDE as i32 / 4 };
+                cells.push((turn, Cell { level, number: first + from }));
+            }
+        }
+        cells.sort_by_key(|(turn, _)| *turn);
+        cells.into_iter().for_each(|(_, cell)| self.ask(cell));
+    }
+
+    /// Something changed between these corners, along X and Z. Its cells keep what they have until they are asked about again, so
+    /// that nothing under a roof gets wet for a moment.
+    pub fn changed(&mut self, low: Vec2, high: Vec2) {
+        let Some(first) = self.first else { return };
+        for (level, first) in first.into_iter().enumerate() {
+            let last = first + (SIDE as i32 - 1);
+            let from = (low / CELLS[level]).floor().as_ivec2().max(first);
+            let to = (high / CELLS[level]).floor().as_ivec2().min(last);
+            for y in from.y..=to.y {
+                (from.x..=to.x).for_each(|x| self.ask(Cell { level, number: IVec2::new(x, y) }));
+            }
+        }
+    }
+
+    /// The next cell to ask about, or `None` if all is known.
+    pub fn next_cell(&mut self) -> Option<Cell> {
+        let first = self.first?;
+        let at = self.asks.pop_front()? as usize;
+        self.waits[at] = false;
+        let level = at / (SIDE * SIDE);
+        let part = IVec2::new((at % SIDE) as i32, (at / SIDE % SIDE) as i32);
+        // The only cell of the level that has this place now.
+        Some(Cell { level, number: first[level] + (part - first[level]).rem_euclid(IVec2::splat(SIDE as i32)) })
+    }
+
+    /// The highest thing that stands still in the middle of a cell, the ground too, in metres of the world. `None` if there is
+    /// nothing at all. The answer is whether that is new.
+    pub fn tell(&mut self, cell: Cell, height: Option<f32>) -> bool {
+        let height = height.filter(|height| height.is_finite()).unwrap_or(UNKNOWN);
+        self.holds(cell) && std::mem::replace(&mut self.heights[cell.at()], height) != height
+    }
+
+    /// How many cells are still to be asked about.
+    pub fn waiting(&self) -> usize {
+        self.asks.len()
+    }
+
+    /// The map as it is now, for whoever only wants to know what is in it. It can't go on by itself.
+    pub fn shared(&self) -> Self {
+        Self { heights: self.heights.clone(), first: self.first, asks: VecDeque::new(), waits: vec![] }
+    }
+
+    /// Whether everything around has been asked about.
+    pub fn is_known(&self) -> bool {
+        self.first.is_some() && self.asks.is_empty()
+    }
+
+    /// 1 for a place in the world with the sky above it, 0 for one under a roof, and in between at the edge of one. `open_to_sky`
+    /// in `cover.wgsl` says the same for the picture.
+    pub fn open(&self, place: Vec3) -> f32 {
+        if self.first.is_none() {
+            return 1.0;
+        }
+        let far = (Vec2::new(place.x, place.z) - self.middle()).abs().max_element() / REACH;
+        let coarse = smoothstep(0.75, 1.0, far);
+        let gone = smoothstep(0.75, 1.0, far * CELLS[0] / CELLS[1]);
+        let mut open = gone;
+        if coarse < 1.0 {
+            open += (1.0 - coarse) * self.open_on(place, 0);
+        }
+        if coarse > 0.0 && gone < 1.0 {
+            open += (coarse - gone) * self.open_on(place, 1);
+        }
+        open
+    }
+
+    fn open_on(&self, place: Vec3, level: usize) -> f32 {
+        let at = Vec2::new(place.x, place.z) / CELLS[level] - 0.5;
+        let low = at.floor();
+        let f = at - low;
+        let open = |x: i32, y: i32| {
+            let cell = Cell { level, number: low.as_ivec2() + IVec2::new(x, y) };
+            1.0 - smoothstep(BELOW, BELOW + SOFT, self.heights[cell.at()] - place.y)
+        };
+        let mix = |a: f32, b: f32, t: f32| a * (1.0 - t) + b * t;
+        mix(mix(open(0, 0), open(1, 0), f.x), mix(open(0, 1), open(1, 1), f.x), f.y)
+    }
+}
+
+fn smoothstep(from: f32, to: f32, x: f32) -> f32 {
+    let t = ((x - from) / (to - from)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Level ground at 0, and a roof at 3 m over 4 to 10 m along X.
+    fn told(cover: &mut Cover) {
+        while let Some(cell) = cover.next_cell() {
+            let roofed = (4.0..10.0).contains(&cell.place().x);
+            cover.tell(cell, Some(if roofed { 3.0 } else { 0.0 }));
+        }
+    }
+
+    #[test]
+    fn below_a_roof_it_is_dry_with_a_soft_edge() {
+        let mut cover = Cover::default();
+        assert_eq!(cover.open(Vec3::ZERO), 1.0, "nobody knows of a roof yet");
+        cover.follow(Vec2::ZERO);
+        assert!(!cover.is_known());
+        told(&mut cover);
+        assert!(cover.is_known());
+        assert_eq!(cover.open(Vec3::new(0.0, 0.0, 5.0)), 1.0);
+        assert_eq!(cover.open(Vec3::new(7.0, 0.0, 5.0)), 0.0);
+        assert_eq!(cover.open(Vec3::new(7.0, 3.0, 5.0)), 1.0, "the roof itself gets wet");
+        let edge: Vec<f32> = (0..=20).map(|i| cover.open(Vec3::new(3.5 + i as f32 * 0.05, 0.0, 5.0))).collect();
+        assert!(edge.windows(2).all(|two| two[1] <= two[0] && two[0] - two[1] < 0.11), "{edge:?}");
+    }
+
+    /// The map moves with the camera, and what a place gets must not: neither in a step of a cell nor from one level to the other.
+    #[test]
+    fn a_place_stays_as_it_is_while_the_camera_walks() {
+        let mut cover = Cover::default();
+        let places: Vec<Vec3> = (0..400).map(|i| Vec3::new(3.0 + i as f32 * 0.02, 0.0, (i % 40) as f32 * 0.37 - 7.0)).collect();
+        let mut last: Option<Vec<f32>> = None;
+        let mut most: f32 = 0.0;
+        for step in 0..700 {
+            // 1.5 m a second at 60 frames, and as many rays in each as there are today.
+            cover.follow(Vec2::new(step as f32 * 0.025 - 9.0, step as f32 * 0.011));
+            if step == 0 {
+                told(&mut cover);
+            }
+            for _ in 0..512 {
+                let Some(cell) = cover.next_cell() else { break };
+                let roofed = (4.0..10.0).contains(&cell.place().x);
+                cover.tell(cell, Some(if roofed { 3.0 } else { 0.0 }));
+            }
+            let now: Vec<f32> = places.iter().map(|place| cover.open(*place)).collect();
+            if let Some(last) = last.replace(now.clone()) {
+                most = last.iter().zip(&now).map(|(a, b)| (a - b).abs()).fold(most, f32::max);
+            }
+        }
+        assert_eq!(most, 0.0, "all of them are nearer than 22 m the whole time");
+    }
+
+    #[test]
+    fn a_roof_far_away_comes_nearer_without_a_step() {
+        let mut cover = Cover::default();
+        let place = Vec3::new(7.0, 0.0, 0.0);
+        let mut last = None;
+        for step in 0..6_000 {
+            cover.follow(Vec2::new(step as f32 * 0.025 - 143.0, 0.0));
+            if step == 0 {
+                told(&mut cover);
+            }
+            for _ in 0..512 {
+                let Some(cell) = cover.next_cell() else { break };
+                cover.tell(cell, Some(if (4.0..10.0).contains(&cell.place().x) { 3.0 } else { 0.0 }));
+            }
+            let now = cover.open(place);
+            assert!(last.replace(now).is_none_or(|last: f32| (last - now).abs() < 0.005), "step {step}: {last:?} and then {now}");
+        }
+        assert_eq!(last, Some(0.0));
+    }
+
+    #[test]
+    fn a_jump_asks_about_the_nearest_first_and_a_change_keeps_what_was() {
+        let mut cover = Cover::default();
+        cover.follow(Vec2::ZERO);
+        told(&mut cover);
+        // A door that moves in every frame waits only once.
+        (0..100).for_each(|_| cover.changed(Vec2::new(5.0, 0.0), Vec2::new(6.0, 1.0)));
+        assert_eq!(cover.waiting(), 11);
+        assert_eq!(cover.open(Vec3::new(7.0, 0.0, 0.5)), 0.0);
+        let asked: Vec<Cell> = std::iter::from_fn(|| cover.next_cell()).collect();
+        assert_eq!(asked.iter().filter(|cell| cell.level == 0).count(), 9);
+        assert_eq!(asked.iter().filter(|cell| cell.level == 1).count(), 2);
+
+        let there = Vec2::new(-5_000.25, 900.0);
+        cover.follow(there);
+        assert!(cover.heights().iter().all(|height| *height == UNKNOWN));
+        let first: Vec<Cell> = std::iter::from_fn(|| cover.next_cell()).take(1_000).collect();
+        let far = first.iter().map(|cell| (cell.place() - there).abs().max_element()).fold(0.0, f32::max);
+        assert!(far < 9.0, "a thousand cells reach {far} m");
+        cover.tell(Cell { level: 0, number: IVec2::ZERO }, Some(8.0));
+        assert!(cover.heights().iter().all(|height| *height == UNKNOWN), "an answer that comes too late says nothing");
+
+        // To and fro over the edge of a cell, with nobody who answers.
+        for step in 0..1_000 {
+            cover.follow(there + Vec2::splat((step % 2) as f32 * 0.6));
+            assert!(cover.waiting() <= SIDE * SIDE * LEVELS);
+        }
+        while let Some(cell) = cover.next_cell() {
+            assert!(cover.holds(cell) && (cell.place() - there).abs().max_element() < 131.0);
+            cover.tell(cell, Some(1.0));
+        }
+        assert!(cover.heights().iter().all(|height| *height == 1.0) && cover.is_known());
+    }
+}

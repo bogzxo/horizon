@@ -4,6 +4,7 @@ use horizon_nanite::gpu::*;
 use horizon_nanite::mesh3d::primitives;
 
 use super::*;
+use crate::cover::Cover;
 use crate::light::tests::{NOON_LUX, Stage, half, looking, sun_from};
 use crate::raster::hardware::rig::Rig;
 use crate::wind::Wind;
@@ -532,6 +533,53 @@ fn grass_stays_green_on_blocks() {
             let (color, own) = (on(ground, gives), ground / ground.y);
             assert!((color - own).abs().max_element() < 0.3, "{}: {color} on {ground}", rig.name);
         }
+    });
+}
+
+/// Grass and the ground under it get darker in the rain, but not under a roof, and as long as nothing is wet the picture stays.
+/// The same where blades are kept and where the ground is drawn once.
+#[test]
+#[ignore = "needs a GPU"]
+fn rain_falls_on_grass_too() {
+    use crate::trial::{GRASS_KEPT, GROUND_ONCE};
+    // Of blades that are kept, two at the very same depth may change places from picture to picture.
+    fn same<T: PartialEq>(a: &[T], b: &[T], kept: f32) -> bool {
+        let others = a.iter().zip(b).filter(|(a, b)| a != b).count();
+        a.len() == b.len() && others as f32 <= kept * 0.001 * a.len() as f32
+    }
+    Rig::each(module_path!(), "rain_falls_on_grass_too", |rig| {
+        let (mut stage, _) = plain(&rig, looking(Vec3::new(0.0, 1.6, 0.0), Vec3::new(0.0, 0.0, -4.0)), earth(Vec3::new(0.3, 0.2, 0.1)));
+        stage.world.environment = day(50.0, 0.0);
+        stage.settle(&rig);
+        stage.world.grass = vec![meadow(200, Some([0.0, 0.3]))];
+        for all in [0.0, 1.0] {
+            GRASS_KEPT.set(all);
+            GROUND_ONCE.set(all);
+            let dry = stage.shoot(&rig);
+            let mut cover = Cover::default();
+            cover.follow(Vec2::ZERO);
+            while let Some(cell) = cover.next_cell() {
+                cover.tell(cell, Some(if cell.place().x > 0.0 { 3.0 } else { 0.0 }));
+            }
+            let rain = Weather3D { rain: 1.0, cover: Some(Arc::new(cover)), ..Default::default() };
+            stage.world.weather = Some(rain.clone());
+            let first = stage.shoot(&rig);
+            assert!(same(&first.hdr, &dry.hdr, all) && same(&first.color, &dry.color, all), "{}: the first drops change it already", rig.name);
+            stage.world.weather = Some(Weather3D { wetness: 1.0, ..rain });
+            let wet = stage.shoot(&rig);
+            assert!(same(&wet.depth, &dry.depth, all), "{}: other blades", rig.name);
+            // The roof is on the right. On both sides without what is near its edge.
+            let part = |color: &[u32], from: usize, to: usize| -> Vec<u32> { color.chunks(SIZE[0] as usize).flat_map(|row| row[from..to].to_vec()).collect() };
+            let light = |color: &[u32]| color.iter().flat_map(|word| word.to_le_bytes()).map(|part| f32::from(part).powi(2)).sum::<f32>();
+            let left = light(&part(&wet.color, 0, 160)) / light(&part(&dry.color, 0, 160));
+            println!("{}: wet grass has {left} of its colour", rig.name);
+            assert!((0.5..0.9).contains(&left), "{}: {left}", rig.name);
+            assert!(same(&part(&wet.color, 480, 640), &part(&dry.color, 480, 640), all), "{}: it rains through the roof", rig.name);
+            stage.world.weather = None;
+            assert!(same(&stage.shoot(&rig).hdr, &dry.hdr, all), "{}: it stays wet", rig.name);
+        }
+        GRASS_KEPT.set(GRASS_KEPT.usual);
+        GROUND_ONCE.set(GROUND_ONCE.usual);
     });
 }
 

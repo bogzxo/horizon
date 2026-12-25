@@ -6,6 +6,7 @@ use std::sync::Arc;
 use glam::{Affine3, Vec3};
 
 use crate::core::Color;
+use crate::render3d::cover::{CELLS, Cover, SIDE};
 use crate::render3d::particles::{Emitter, Floor, Lands, Look, Shape};
 
 /// Nobody else has these numbers, because the emitters of a scene count from 1.
@@ -86,6 +87,8 @@ pub(super) struct Rain {
     time: f64,
     born: [f64; 3],
     since: [f64; 3],
+    /// The cover that the last floor was made of, and that floor.
+    floor: Option<(Arc<Cover>, Arc<Floor>)>,
 }
 
 /// What a frame knows of the weather.
@@ -104,6 +107,25 @@ pub(super) struct Sky {
 }
 
 impl Rain {
+    /// Where drops end: on the highest thing at each place. The finer level of the cover is wide enough for them.
+    pub fn roofs(&mut self, cover: Option<Arc<Cover>>) -> Option<Arc<Floor>> {
+        let cover = cover?;
+        if let Some((of, floor)) = &self.floor
+            && Arc::ptr_eq(of, &cover)
+        {
+            return Some(floor.clone());
+        }
+        let floor = Floor {
+            low: cover.lowest(0)?,
+            cell: CELLS[0],
+            side: SIDE as u32,
+            heights: cover.heights()[..SIDE * SIDE].to_vec(),
+        };
+        let floor = Arc::new(floor);
+        self.floor = Some((cover, floor.clone()));
+        Some(floor)
+    }
+
     /// Puts the emitters of this frame into `out`.
     pub fn fall(&mut self, sky: &Sky, out: &mut Vec<Emitter>) {
         let gap = sky.time - self.time;
@@ -185,6 +207,8 @@ impl Falls {
 
 #[cfg(test)]
 mod tests {
+    use glam::{IVec2, Vec2};
+
     use super::*;
 
     fn sky(rain: f32, time: f64) -> Sky {
@@ -221,6 +245,30 @@ mod tests {
         let way = drop.direction.normalize() * drop.speed;
         let place = Vec3::from(drop.place.translation) + way * (RAIN.above / RAIN.speed);
         assert!(place.abs_diff_eq(Vec3::new(3.0, 2.0, 1.0), 1e-3), "{place}");
+    }
+
+    #[test]
+    fn drops_end_on_the_highest_thing() {
+        let mut cover = Cover::default();
+        assert!(Rain::default().roofs(Some(Arc::new(cover.shared()))).is_none(), "nobody has looked yet");
+        cover.follow(Vec2::new(-7.0, 40.0));
+        while let Some(cell) = cover.next_cell() {
+            let on = cell.place();
+            cover.tell(cell, Some(if on.x < -7.0 { 3.0 } else { 0.0 }));
+        }
+        let cover = Arc::new(cover.shared());
+        let mut rain = Rain::default();
+        let floor = rain.roofs(Some(cover.clone())).unwrap();
+        let height = |x: f32, z: f32| {
+            let cell = (Vec2::new(x, z) / floor.cell).floor().as_ivec2();
+            assert!((cell - floor.low).cmpge(IVec2::ZERO).all() && (cell - floor.low).cmplt(IVec2::splat(floor.side as i32)).all());
+            let at = cell.rem_euclid(IVec2::splat(floor.side as i32));
+            floor.heights[(at.y * floor.side as i32 + at.x) as usize]
+        };
+        assert_eq!([height(-7.3, 40.0), height(-6.8, 40.0), height(-38.0, 70.0), height(24.0, 9.0)], [3.0, 0.0, 3.0, 0.0]);
+        // The renderer sends a floor to the card again only when it is another one.
+        assert!(Arc::ptr_eq(&floor, &rain.roofs(Some(cover)).unwrap()));
+        assert!(rain.roofs(None).is_none());
     }
 
     /// The oldest would vanish in the air otherwise.

@@ -17,6 +17,7 @@ use crate::assets3d::TextureKind::{Color as Colors, Data, Normal};
 use crate::assets3d::{AssetPath, CookId, Lost, TextureFile};
 use crate::components3d::{Ground3D, GroundLayer3D, Material3D};
 use crate::core::Color;
+use crate::nature::MadeOf;
 use crate::render3d::material::PrototypePreset;
 use crate::render3d::nanite::gpu::*;
 use crate::render3d::nanite::mesh3d::import::ImportedMaterial;
@@ -408,7 +409,7 @@ pub(super) fn ground(from: &GroundLook, textures: &mut TextureTable, uses: &mut 
             from.surface_map().and_then(|source| textures.source(source, Data)),
             None,
         ];
-        with_maps(to, maps, 1.0, textures, uses)
+        made(with_maps(to, maps, 1.0, textures, uses), Some(from.made_of))
     };
     ground.layers = Some(Box::new(from.layers.each_ref().map(|from| from.as_ref().map(&mut layer))));
     ground
@@ -438,6 +439,14 @@ impl GroundLook {
             _ => false,
         }
     }
+}
+
+/// A surface that takes in as much water as this does. One that nobody knows is judged by its roughness.
+pub(super) fn made(mut from: Dressed, of: Option<MadeOf>) -> Dressed {
+    if let Some(of) = of.and_then(MadeOf::known) {
+        from.material = from.material.soaking(of.facts().soaks);
+    }
+    from
 }
 
 /// Whether the holes of a slot are where its model has them, so that triangles which end at those can do without a picture. A scene

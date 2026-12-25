@@ -16,27 +16,30 @@ use crate::components3d::{
     Ground3D, GroundMasks3D, LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ParticleEmitter3D, PlantField3D, PlantKind3D,
     Plants3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
     ReflectionProbe3D, Sky3D, SpotLight3D, Switch3D, ToneMap3D, WindKind3D, WorldEnvironment3D, behind_the_pivot, block_tree,
+    collider_made_of, made_of_painted,
 };
 use crate::core::Color;
 use crate::core::diagnostics::SlowRender;
-use crate::nature::{Clouds, Outside, River3D, Water3D, Weather, WeatherNow};
+use crate::nature::{Clouds, MadeOf, Outside, River3D, Water3D, Weather, WeatherNow};
 use crate::physics3d::{CharacterBody3D, RigidBody3D};
+use crate::render3d::cover::Cover;
 use crate::render3d::debug::MARKED;
 use crate::render3d::grass::{Earth, GrassField, MOST_AMOUNT, gives};
 use crate::render3d::nanite::gpu::*;
 use crate::render3d::wind::{Wind, phase};
 use crate::render3d::{
     Camera, DebugView, GpuLayer, LightProbeVolume, LightStore, MeshHandle, Pick3D, PickAnswer, PickTicket,
-    Projection3D, ReflectionProbe, Settings3D, Stats3D, View3D,
+    Projection3D, ReflectionProbe, Settings3D, Stats3D, View3D, Weather3D,
 };
 use crate::scene::{Component, ComponentId, Entity, EntityId, SeenChanges, World};
 
 use super::cuts::{Role, first, is_as_it_was, role};
 use super::held::{Held, room};
 use super::link::{Link, WorldFrame3D};
-use super::materials::{GroundLook, MaterialTable, RunId, block_material, ground, imported, keeps_holes, textured};
+use super::materials::{GroundLook, MaterialTable, RunId, block_material, ground, imported, keeps_holes, made, textured};
 use super::meshes::{MeshTable, Meshes3D};
 use super::ring::Ring;
+use super::roofs::Roofs;
 use super::textures::{TextureTable, Used};
 use super::uses::{UseTable, UsesId};
 use visits::{Passed, Visits, is_listed, put};
@@ -177,6 +180,8 @@ struct Slot {
     scale: Vec3,
     overrides: Vec<Material3D>,
     ground: Option<Box<GroundLook>>,
+    /// What the collider said when the materials were made.
+    made_of: Option<MadeOf>,
     materials: Option<RunId>,
     /// What the materials took from the texture table, and its version then.
     textures: Option<UsesId>,
@@ -331,6 +336,7 @@ pub struct Extractor3D {
     waters: waters::Seen,
     splashes: splashes::Splashes,
     tracks: tracks::Tracks,
+    roofs: Roofs,
 }
 
 impl Extractor3D {
@@ -668,11 +674,13 @@ impl Extractor3D {
 
         let camera = views.first().and_then(|view| view.camera).or(own.map(|(_, camera)| camera)).map(|camera| camera.position);
         let wind = self.wind_of_frame(world, interpolation, cut);
+        let weather = self.weather_of_frame(world, camera);
         let around = particles::Around { world, time: self.time, wind: wind.speed(), camera, drawn, cut };
         self.flows.go_on(&around, &mut self.materials, &mut self.textures, &mut self.uses, &mut self.used);
-        self.rain_falls(world, &wind, camera, cut);
-        let weather = self.weather.as_ref().map(|weather| (weather, self.time));
-        self.waters.look(world, weather, interpolation);
+        let roofs = weather.as_ref().and_then(|weather| weather.cover.clone());
+        self.rain_falls(world, &wind, camera, cut, roofs);
+        let asked = self.weather.as_ref().map(|weather| (weather, self.time));
+        self.waters.look(world, asked, interpolation);
         self.splashes.look(world, self.time, cut, &mut self.flows.out);
         let sky = self.sky_of_frame(world);
         let clouds = self.clouds_of_frame(world, interpolation);
@@ -752,6 +760,7 @@ impl Extractor3D {
                 });
             }
             out.environment = environment;
+            out.weather = weather;
             out.clouds = clouds;
             if clouds.cover > 0.0 {
                 out.shares = under::shares(&clouds, &environment);
@@ -816,17 +825,29 @@ impl Extractor3D {
     }
 
     /// Rain and snow around the camera.
-    fn rain_falls(&mut self, world: &World, wind: &Wind, camera: Option<Vec3>, cut: bool) {
+    fn rain_falls(&mut self, world: &World, wind: &Wind, camera: Option<Vec3>, cut: bool, cover: Option<Arc<Cover>>) {
         let Some(now) = self.sky_of_frame(world) else {
             self.rain = Default::default();
             return;
         };
         let Some(eye) = camera else { return };
         let wind = if now.rain + now.snow > 0.0 { wind.gusts().air_at(eye) } else { wind.speed() };
-        let sky = rain::Sky { rain: now.rain, snow: now.snow, wind, eye, time: self.time, cut, roofs: None };
+        let roofs = self.rain.roofs(cover);
+        let sky = rain::Sky { rain: now.rain, snow: now.snow, wind, eye, time: self.time, cut, roofs };
         self.rain.fall(&sky, &mut self.flows.out);
         // Drops land too, and in an editor that is what makes the ground known.
         self.flows.lands |= now.rain + now.snow > 0.0;
+    }
+
+    /// Rain, snow and what they leave behind. `None` if the scene has no weather.
+    fn weather_of_frame(&mut self, world: &World, camera: Option<Vec3>) -> Option<Weather3D> {
+        let now = world.resources.get::<WeatherNow>().map(WeatherNow::outside);
+        let Outside { rain, snow, wetness, puddles, snow_depth, clouds, seconds, .. } =
+            now.or_else(|| self.weather.as_ref().map(|weather| WeatherNow::settled(weather, self.time).outside()))?;
+        // Nobody sees a roof before something comes down.
+        let falls = rain + snow + wetness + puddles + snow_depth > 0.0;
+        let cover = camera.filter(|_| falls).and_then(|eye| self.roofs.around(world, eye));
+        Some(Weather3D { rain, snow, wetness, puddles, snow_depth, clouds, seconds, cover })
     }
 
     /// Which materials the grass stands on, by their places in this frame.
@@ -1302,6 +1323,7 @@ impl Extractor3D {
             scale,
             overrides: vec![],
             ground: None,
+            made_of: None,
             materials: None,
             textures: None,
             texture_version: 0,
@@ -1367,7 +1389,8 @@ impl Extractor3D {
         // What a field stands on may be beside it, and its materials aren't those of the plants.
         let same = is_crop
             || slot.overrides.iter().eq(entity.enabled_components::<Material3D>())
-                && GroundLook::is_of(slot.ground.as_deref(), entity);
+                && GroundLook::is_of(slot.ground.as_deref(), entity)
+                && slot.made_of == collider_made_of(entity);
         let since = std::mem::replace(&mut slot.texture_version, self.textures.version);
         let retouched = since != self.textures.version
             && slot.textures.is_some_and(|set| self.uses.changed_since(set, &self.textures, since));
@@ -1380,6 +1403,7 @@ impl Extractor3D {
                 slot.overrides.clear();
                 slot.overrides.extend(entity.enabled_components::<Material3D>().cloned());
                 slot.ground = GroundLook::of(entity).map(Box::new);
+                slot.made_of = collider_made_of(entity);
                 if slot.ground.is_some()
                     && let Some(fault) = Ground3D::fault(entity)
                 {
@@ -1403,15 +1427,23 @@ impl Extractor3D {
                     Some(material)
                 };
                 let count = (ready.mesh.header().material_slot_count as usize).max(1);
+                // Of a model with several materials each says by its name what it is, and the collider speaks for the rest.
+                let whole = match count {
+                    1 => made_of_painted(walk.world, slot.component.owner, || None).known(),
+                    _ => slot.made_of,
+                };
                 let run = self.materials.acquire((0..count).map(|i| {
                     let name = ready.slots.get(i).map_or("", String::as_str);
                     let metres = ready.texture_metres.get(i).copied().unwrap_or(f32::INFINITY);
                     let named = |m: &&Material3D| if m.slot.is_empty() { i == 0 } else { m.slot == name };
                     let own = ready.materials.get(i).and_then(Option::as_ref);
                     let on = |look: &&Box<GroundLook>| if look.ground.slot.is_empty() { i == 0 } else { look.ground.slot == name };
-                    if let Some(look) = slot.ground.as_ref().filter(on) {
-                        ground(look, &mut self.textures, &mut self.used)
-                    } else if let Some(from) = slot.overrides.iter().rfind(named) {
+                    let over = slot.overrides.iter().rfind(named);
+                    let by_name = || if count > 1 { MadeOf::of_name(name) } else { None };
+                    let of = over.and_then(|from| from.made_of.known()).filter(|_| count > 1).or_else(by_name).or(whole);
+                    let dressed = if let Some(look) = slot.ground.as_ref().filter(on) {
+                        return ground(look, &mut self.textures, &mut self.used);
+                    } else if let Some(from) = over {
                         textured(from, own.map(|own| (own, &*ready.textures)), metres, &mut self.textures, &mut self.used)
                     } else if let Some(block) = block(name) {
                         block.into()
@@ -1419,7 +1451,8 @@ impl Extractor3D {
                         imported(from, &ready.textures, metres, &mut self.textures, &mut self.used)
                     } else {
                         GpuMaterial::default().into()
-                    }
+                    };
+                    made(dressed, of)
                 }));
                 slot.materials = Some(run);
                 slot.textures = self.uses.acquire(&mut self.used, &mut self.textures);

@@ -665,6 +665,8 @@ pub(crate) mod rig {
         pub hardware: Hardware,
         /// Made by the first test that shades.
         pub material: Option<Material>,
+        /// Of the world of each frame.
+        pub weather: Option<crate::Weather3D>,
         generations: u64,
         pub targets: Option<ViewResources>,
     }
@@ -730,7 +732,7 @@ pub(crate) mod rig {
 
         pub fn on(name: &'static str, device: GraphicsDevice, caps: Caps3D) -> Self {
             let gpu = Gpu { device: device.device.clone(), queue: device.queue.clone(), caps, inputs: Default::default() };
-            Self { name, hardware: Hardware::new(&gpu), material: None, device, gpu, generations: 0, targets: None }
+            Self { name, hardware: Hardware::new(&gpu), material: None, weather: None, device, gpu, generations: 0, targets: None }
         }
 
         pub fn load(&mut self, scene: &Scene) -> Loaded {
@@ -809,8 +811,10 @@ pub(crate) mod rig {
                 self.generations += 1;
                 ViewResources::new(&self.gpu, view.extent, self.generations << 32)
             });
-            self.gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(uniform));
             let resources = &mut loaded.resources;
+            let (gpu, world) = (self.gpu.clone(), RenderWorld3D { weather: self.weather.clone(), ..Default::default() });
+            let uniform = GpuView { weather: crate::weather::table(&gpu, resources, &world), ..*uniform };
+            self.gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(&uniform));
             if let Some(material) = &self.material {
                 resources.material_maps = material.maps().clone();
             }
@@ -818,7 +822,6 @@ pub(crate) mod rig {
             let args = &loaded.args[PATHS.iter().position(|p| *p == hardware).unwrap()];
             self.gpu.queue.write_buffer(&resources.frame_args, 0, bytemuck::bytes_of(args));
 
-            let (gpu, world) = (self.gpu.clone(), RenderWorld3D::default());
             let mut encoder = self.device.encoder("raster test");
             let mut ctx = FrameContext {
                 gpu: &gpu,
