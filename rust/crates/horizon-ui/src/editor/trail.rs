@@ -165,7 +165,7 @@ impl CodeEditor {
         )));
         found.extend(self.indented_around(at));
         let size = |(from, to): &Span| {
-            (from.line..to.line).map(|line| doc.line_at(line).len() + 1).sum::<usize>() + to.column - from.column.min(to.column)
+            (from.line..to.line).map(|line| doc.line_at(line).len() + 1).sum::<usize>() + to.column - from.column
         };
         found.retain(|piece| piece.0 <= at.0 && piece.1 >= at.1 && *piece != at);
         found.into_iter().min_by_key(size).or_else(|| (whole != at).then_some(whole))

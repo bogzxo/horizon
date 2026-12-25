@@ -91,8 +91,9 @@ impl TextDocument {
     }
 
     /// Puts the closing tag behind a `>` that was just typed at the end of an opening one. In `script`, where `<` also
-    /// compares and names a type, only when nothing stands right before the tag.
-    pub fn close_tag(&mut self, script: bool) -> bool {
+    /// compares and names a type, only when nothing stands right before the tag. With `html` the likes of `br` have
+    /// none. In a script those are only the ones in small letters, since `Link` is somebody's own there.
+    pub fn close_tag(&mut self, script: bool, html: bool) -> bool {
         let at = self.caret;
         let line = &self.lines[at.line];
         let (before, after) = line.split_at(at.column);
@@ -105,7 +106,7 @@ impl TextDocument {
         let named = name.starts_with(|ch: char| ch.is_alphabetic());
         let joined = script && ahead.chars().next_back().is_some_and(|ch| super::is_word_char(ch) || ch == '.');
         let closes = format!("</{name}>");
-        let alone = !script && ALONE.contains(&name.to_ascii_lowercase().as_str());
+        let alone = html && if script { ALONE.contains(&name) } else { ALONE.contains(&name.to_ascii_lowercase().as_str()) };
         if self.has_extra_carets() || !whole || !named || joined || alone || after.starts_with(&closes) {
             return false;
         }
@@ -162,12 +163,21 @@ impl TextDocument {
             // It was copied with the spaces in front of it.
             std::iter::once(first).chain(filled.iter().copied()).filter(|line| !line.trim().is_empty()).map(indent).min()?
         } else {
-            // It was copied from the first letter on. What closes a block is as deep as the line that began it, without
-            // one the body of the block is one step in.
+            // It was copied from the first letter on, and the lines below say how deep that one was.
             let least = filled.iter().copied().map(indent).min().unwrap_or(0);
-            let closes = filled.last().is_some_and(|line| line.trim_start().starts_with(['}', ')', ']']));
-            let opens = first.trim_end().ends_with([':', '{', '(', '[']);
-            if opens && !closes { least.saturating_sub(self.indent.len()) } else { least }
+            let next = filled.first().copied().unwrap_or_default();
+            let closes = next.trim_start().starts_with(['}', ')', ']']);
+            let first = first.trim_end();
+            if first.ends_with([':', '{', '(', '[']) {
+                // The body of a block is one step in. What comes less deep behind it is as deep as its first line.
+                let body = indent(next);
+                if least < body || closes { least } else { body.saturating_sub(self.indent.len()) }
+            } else if first.ends_with([';', '}']) || least == 0 {
+                least
+            } else {
+                // The next line may go on with this one, and then nothing says how deep it was.
+                return None;
+            }
         };
         let mut out = first[indent(first).min(base)..].to_owned();
         for line in rest.split('\n') {
@@ -259,18 +269,31 @@ mod tests {
 
     #[test]
     fn a_tag_is_closed_behind_the_caret() {
-        let after = |typed: &str, script| {
+        let after = |typed: &str, (script, html)| {
             let mut doc = TextDocument::from_text("");
             doc.set_close_pairs(false);
             typed.chars().for_each(|ch| doc.type_char(ch));
-            let closed = doc.close_tag(script);
+            let closed = doc.close_tag(script, html);
             assert_eq!(doc.caret().column, typed.len(), "the caret stays between the two");
             closed.then(|| doc.text())
         };
-        assert_eq!(after("<div class=\"a\">", false).unwrap(), "<div class=\"a\"></div>");
-        assert_eq!(after("<Card.Title>", true).unwrap(), "<Card.Title></Card.Title>");
-        for (typed, script) in [("<br>", false), ("</div>", false), ("<a/>", false), ("a > b>", false), ("useState<string>", true), ("<a b={() =>", true)] {
-            assert_eq!(after(typed, script), None, "{typed}");
+        let (page, xml, jsx, vue) = ((false, true), (false, false), (true, false), (true, true));
+        assert_eq!(after("<div class=\"a\">", page).unwrap(), "<div class=\"a\"></div>");
+        assert_eq!(after("<Card.Title>", jsx).unwrap(), "<Card.Title></Card.Title>");
+        assert_eq!(after("<link>", xml).unwrap(), "<link></link>");
+        assert_eq!(after("<Link>", vue).unwrap(), "<Link></Link>");
+        for (typed, kind) in [
+            ("<br>", page),
+            ("<BR>", page),
+            ("<br>", vue),
+            ("</div>", page),
+            ("<a/>", page),
+            ("a > b>", page),
+            ("useState<string>", jsx),
+            ("const a = ref<string>", vue),
+            ("<a b={() =>", jsx),
+        ] {
+            assert_eq!(after(typed, kind), None, "{typed}");
         }
     }
 
@@ -309,6 +332,11 @@ mod tests {
         assert_eq!(deep("if x {\n        y();\n    }").unwrap(), "if x {\n            y();\n        }");
         assert_eq!(deep("if x:\n    y()\n").unwrap(), "if x:\n            y()\n");
         assert_eq!(deep("a\n\nb").unwrap(), "a\n\n        b");
+        assert_eq!(deep("if x {\n        y();\n    }\n    z();").unwrap(), "if x {\n            y();\n        }\n        z();");
+        assert_eq!(deep("if x {\n    }").unwrap(), "if x {\n        }");
+        assert_eq!(deep("y();\n    z();").unwrap(), "y();\n        z();");
+        assert_eq!(deep("let x = foo\n        .bar();"), None, "it goes on with the line above");
+        assert_eq!(deep("- a: 1\n  b: 2"), None);
         assert_eq!(deep("one line"), None);
         doc.move_to(at(3, 1), false);
         assert_eq!(doc.as_deep_as_the_caret("a\n    b"), None);

@@ -48,15 +48,32 @@ impl CodeEditor {
         });
     }
 
-    /// Whether tags are written in this file, `Some(true)` when it is a script that has them beside its code.
-    pub(super) fn has_tags(&self) -> Option<bool> {
+    /// Whether tags are written at the caret. The first is whether code is there beside them, the second whether they are
+    /// those of HTML, some of which have no closing one.
+    pub(super) fn has_tags(&self) -> Option<(bool, bool)> {
         let ends = |endings: &[&str]| {
             matches!(&self.selection, Selection::File { path, .. } if endings.iter().any(|end| path.ends_with(end)))
         };
-        if matches!(self.language, Language::Html | Language::Xml) || ends(&[".vue", ".svelte"]) {
-            return Some(false);
+        if ends(&[".vue", ".svelte"]) {
+            return Some((true, true));
         }
-        ends(&[".tsx", ".jsx"]).then_some(true)
+        match self.language {
+            Language::Html => Some((self.is_in_script(), true)),
+            Language::Xml => Some((false, false)),
+            _ => ends(&[".tsx", ".jsx"]).then_some((true, false)),
+        }
+    }
+
+    /// Whether the caret is between the tags of a script of a page.
+    fn is_in_script(&self) -> bool {
+        const LINES: usize = 5_000;
+        let caret = self.doc.caret();
+        (caret.line.saturating_sub(LINES)..=caret.line).rev().find_map(|line| {
+            let text = self.doc.line_at(line);
+            let text = if line == caret.line { &text[..caret.column] } else { text };
+            let (begins, ends) = (text.rfind("<script"), text.rfind("</script"));
+            (begins.is_some() || ends.is_some()).then_some(begins > ends)
+        }) == Some(true)
     }
 
     pub(super) fn select_syntax(&mut self, selection: Selection) {

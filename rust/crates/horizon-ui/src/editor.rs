@@ -4818,8 +4818,11 @@ impl Widget for CodeEditor {
                         self.caret_visible = true;
                         self.blink = 0.0;
                         self.check_snippet_caret_bounds();
-                        self.show_whole_caret_row(bounds, font);
-                        self.ensure_caret_column_visible(bounds, font);
+                        // Held text leaves the caret where it was, which may be far out of view.
+                        if self.text_drag.is_none() {
+                            self.show_whole_caret_row(bounds, font);
+                            self.ensure_caret_column_visible(bounds, font);
+                        }
                         self.update_ime_area(ctx, bounds, font);
                         ctx.consume();
                         ctx.redraw();
@@ -4857,7 +4860,10 @@ impl Widget for CodeEditor {
                     Phase::Up => {
                         if self.dragging || self.minimap_dragging || self.held_bar.is_some() {
                             let mods = event.modifiers;
-                            self.drop_text(if cfg!(target_os = "macos") { mods.alt } else { mods.control });
+                            if self.drop_text(if cfg!(target_os = "macos") { mods.alt } else { mods.control }) {
+                                self.show_whole_caret_row(bounds, font);
+                                self.ensure_caret_column_visible(bounds, font);
+                            }
                             self.dragging = false;
                             self.minimap_dragging = false;
                             self.held_bar = None;
@@ -5728,6 +5734,35 @@ mod tests {
             pinch(&mut editor, -0.05);
         }
         assert_eq!(editor.font_size(), 8.0);
+    }
+
+    #[test]
+    fn a_press_on_selected_text_doesnt_scroll_to_the_caret() {
+        let mut ctx = mk_ctx();
+        let bounds = ctx.bounds;
+        for (moved, dropped) in [(0.0, false), (2.0, false), (30.0, true)] {
+            let mut editor = CodeEditor::new("a row\n".repeat(1000));
+            let row = editor.effective_line_height(&editor.editor_font(&ctx.font));
+            let text = editor.document().text();
+            editor.document_mut().select_all();
+            let at = Vec2::new(bounds.center().x, bounds.y + row * 2.5);
+            let mut send = |editor: &mut CodeEditor, phase, at| {
+                let event = InputEvent::Pointer(horizon_input::Pointer::mouse(phase, at, MouseButton::Left));
+                editor.event(&mut ctx, &Event { time: 0.0, event, modifiers: Modifiers::default(), mouse: at });
+                assert_eq!(editor.scroll_pixels(), 0.0, "{phase:?}");
+            };
+            // The end of a row belongs to the selection as well.
+            send(&mut editor, Phase::Down, at);
+            assert!(editor.text_drag.is_some());
+            let to = at + Vec2::new(0.0, moved);
+            send(&mut editor, Phase::Move, to);
+            send(&mut editor, Phase::Up, to);
+            assert_eq!(editor.document().text(), text, "all of it can't land in itself");
+            if !dropped {
+                assert_eq!(editor.document().caret().line, 2);
+                assert!(!editor.document().has_selection());
+            }
+        }
     }
 
     #[test]

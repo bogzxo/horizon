@@ -174,7 +174,9 @@ impl TextDocument {
             .iter()
             .flat_map(|&(first, last)| first..=last)
             .filter_map(|line| {
-                let (text, kept) = (&self.lines[line], self.lines[line].trim_end().len());
+                let text = &self.lines[line];
+                // Only what an editor puts there. A no-break space was meant.
+                let kept = text.trim_end_matches([' ', '\t']).len();
                 (kept < text.len()).then(|| TextEdit {
                     start: TextPosition::new(line, kept),
                     end: TextPosition::new(line, text.len()),
@@ -307,6 +309,7 @@ mod tests {
         assert_eq!(doc.text(), "a\n\n  b\nc");
         assert_eq!(doc.caret(), at(2, 3));
         assert!(!doc.trim_line_ends());
+        assert!(!TextDocument::from_text("a\u{a0}").trim_line_ends());
     }
 
     #[test]

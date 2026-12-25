@@ -18,6 +18,8 @@ pub(super) struct TextDrag {
     at: TextPosition,
     /// Where the text would land. `None` while it is still a click.
     lands: Option<TextPosition>,
+    /// The text it was taken hold of in. In another one the places mean something else.
+    version: u64,
 }
 
 impl CodeEditor {
@@ -28,7 +30,7 @@ impl CodeEditor {
         if self.read_only || self.doc.has_extra_carets() || !on_it {
             return false;
         }
-        self.text_drag = Some(TextDrag { pressed, at, lands: None });
+        self.text_drag = Some(TextDrag { pressed, at, lands: None, version: self.doc.version() });
         true
     }
 
@@ -37,16 +39,19 @@ impl CodeEditor {
         let Some(drag) = &mut self.text_drag else {
             return false;
         };
-        if drag.lands.is_some() || (point - drag.pressed).length() >= PULL_FROM {
+        if drag.version != self.doc.version() {
+            drag.lands = None;
+        } else if drag.lands.is_some() || (point - drag.pressed).length() >= PULL_FROM {
             drag.lands = Some(to);
         }
         true
     }
 
-    /// The button was let go. A press that never moved puts the caret there, as any other does.
-    pub(super) fn drop_text(&mut self, copy: bool) {
-        let Some(drag) = self.text_drag.take() else {
-            return;
+    /// The button was let go. A press that never moved puts the caret there, as any other does, and is answered with
+    /// `true`. When the text was changed meanwhile, by an agent for example, nothing happens.
+    pub(super) fn drop_text(&mut self, copy: bool) -> bool {
+        let Some(drag) = self.text_drag.take().filter(|drag| drag.version == self.doc.version()) else {
+            return false;
         };
         match drag.lands {
             None => self.doc.move_to(drag.at, false),
@@ -56,6 +61,7 @@ impl CodeEditor {
                 }
             }
         }
+        drag.lands.is_none()
     }
 
     pub(super) fn is_pulling_text(&self) -> bool {
@@ -109,6 +115,18 @@ mod tests {
         editor.pull_text(at(1, 0), Vec2::new(0.0, 20.0));
         editor.drop_text(true);
         assert_eq!(editor.document().text(), "one two\none three");
+    }
+
+    #[test]
+    fn text_that_changed_meanwhile_is_let_go() {
+        let mut editor = holding();
+        editor.pull_text(at(1, 5), Vec2::new(40.0, 20.0));
+        let line = horizon_text::TextEdit { start: at(0, 0), end: at(0, 0), text: "new\n".to_owned() };
+        assert!(editor.document_mut().apply_edits(&[line]));
+        assert!(editor.pull_text(at(1, 2), Vec2::new(40.0, 20.0)), "nothing is chosen instead");
+        assert!(!editor.is_pulling_text());
+        assert!(!editor.drop_text(false));
+        assert_eq!(editor.document().text(), "new\none two\nthree");
     }
 
     #[test]
