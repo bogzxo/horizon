@@ -155,6 +155,7 @@ impl Extractor3D {
             if let Some(ready) = ready {
                 let own = |i: usize| ready.materials.get(i).and_then(Option::as_ref);
                 let count = (ready.mesh.header().material_slot_count as usize).max(1);
+                let sways = ready.mesh.header().flags & CLUSTER_SWAYS != 0;
                 let run = self.materials.acquire((0..count).map(|i| {
                     let name = ready.slots.get(i).map_or("", String::as_str);
                     // The whole has the same textures, and says how large they are seen.
@@ -163,7 +164,7 @@ impl Extractor3D {
                     if let Some(from) = overrides.iter().rfind(|m| !m.slot.is_empty() && m.slot == name) {
                         textured(from, metres, &mut self.textures, &mut self.used)
                     } else if let Some(from) = own(i) {
-                        imported(from, &ready.textures, metres, &mut self.textures, &mut self.used)
+                        imported(from, sways, &ready.textures, metres, &mut self.textures, &mut self.used)
                     } else {
                         GpuMaterial::default().into()
                     }

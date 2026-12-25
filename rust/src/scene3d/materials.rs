@@ -409,9 +409,10 @@ impl GroundLook {
     }
 }
 
-/// The material a model came with and its textures. Its colours are linear already.
+/// The material a model came with and its textures. Its colours are linear already. `sways` is whether the wind moves the model.
 pub(super) fn imported(
     from: &ImportedMaterial,
+    sways: bool,
     files: &[TextureFile],
     metres: f32,
     textures: &mut TextureTable,
@@ -419,7 +420,7 @@ pub(super) fn imported(
 ) -> Dressed {
     let maps = [from.base_color_map, from.normal_map, from.orm_map, from.emissive_map];
     let maps = maps.map(|map| textures.file(files.get(map?)?));
-    let translucency = if is_leaf(from) { LEAF } else { 0.0 };
+    let translucency = if is_leaf(from, sways) { LEAF } else { 0.0 };
     let class = class(from.unlit, from.opacity, from.clearcoat, translucency);
     let to = GpuMaterial {
         base_color: from.base_color.into(),
@@ -446,11 +447,12 @@ pub(super) fn imported(
 /// How much light comes through the leaves of a model, whose file can't say it.
 const LEAF: f32 = 0.6;
 
-/// Whether an imported material is one of leaves: it has holes and two sides, and its name says so.
-fn is_leaf(from: &ImportedMaterial) -> bool {
+/// Whether an imported material is one of leaves: it has holes and two sides, and either the wind moves the model or the name says so.
+/// Many plants are only called what they are, like a dandelion.
+fn is_leaf(from: &ImportedMaterial, sways: bool) -> bool {
     const NAMES: [&str; 10] = ["leaf", "leaves", "foliage", "hedge", "flower", "ivy", "plant", "grass", "bush", "fern"];
     let name = from.name.to_lowercase();
-    from.two_sided && from.alpha_cutout > 0.0 && NAMES.iter().any(|part| name.contains(part))
+    from.two_sided && from.alpha_cutout > 0.0 && (sways || NAMES.iter().any(|part| name.contains(part)))
 }
 
 fn class(unlit: bool, opacity: f32, clearcoat: f32, translucency: f32) -> u32 {
@@ -504,6 +506,16 @@ mod tests {
 
     fn colored(red: f32) -> GpuMaterial {
         GpuMaterial { base_color: [red, 0.0, 0.0, 1.0], ..Default::default() }
+    }
+
+    #[test]
+    fn light_comes_through_the_leaves_of_what_sways() {
+        let leaves = |name: &str| ImportedMaterial { name: name.into(), two_sided: true, alpha_cutout: 0.5, ..Default::default() };
+        assert!(is_leaf(&leaves("dandelion_01"), true));
+        assert!(!is_leaf(&leaves("dandelion_01"), false), "a fence of wire has holes and two sides as well");
+        assert!(is_leaf(&leaves("Oak_Leaves"), false));
+        let bark = ImportedMaterial { two_sided: true, alpha_cutout: 0.0, ..leaves("dandelion_01") };
+        assert!(!is_leaf(&bark, true));
     }
 
     #[test]
