@@ -892,7 +892,7 @@ impl Kitchen {
                 filled.cut(*slot, &leaf.mips[0], [leaf.size; 2], *cutout, *uv_scale);
             }
             let covers = Arc::new(move |slot, uv| filled.covers(slot, uv));
-            cooked = nanite::brick::far(&mesh, cooked, covers, options.mixed_bricks, jobs)?;
+            cooked = nanite::brick::far(&mesh, cooked, covers, options, jobs)?;
             live.check()?;
         }
         let bricks = started.elapsed();

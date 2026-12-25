@@ -72,6 +72,9 @@ pub struct CookOptions {
     pub mixed_bricks: bool,
     /// Leaves that are pictures on cards are cut out along their outline, see [`outline`]. More triangles, but the holes cost nothing.
     pub cut_leaves: bool,
+    /// Bricks go on getting coarser when all of them fit a cluster, down to one or two. For meadows, where every clump of grass is a
+    /// mesh and few pixels high.
+    pub last_bricks: bool,
 }
 
 /// What a plant bends like.
@@ -122,7 +125,7 @@ impl From<PlantKind> for PlantSway {
 
 impl Default for CookOptions {
     fn default() -> Self {
-        Self { collision_error: 0.02, sdf_resolution: 32, min_grid_step: MIN_GRID_STEP, plant: None, packed: false, mixed_bricks: false, cut_leaves: false }
+        Self { collision_error: 0.02, sdf_resolution: 32, min_grid_step: MIN_GRID_STEP, plant: None, packed: false, mixed_bricks: false, cut_leaves: false, last_bricks: false }
     }
 }
 
