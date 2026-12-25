@@ -1985,7 +1985,8 @@ fn turn_to(rig: &Rig, stage: &mut Stage, camera: Camera) {
 }
 
 /// Railings and leaves in low sun on open ground, near and far. What stands before a place that is lit is no wall of a room, so the
-/// ground has to look as it does when nobody asks what is in front, and the same from wherever the camera looks.
+/// ground has to look as it does when nobody asks what is in front, and the same from wherever the camera looks. It turns, and then
+/// it walks sideways past a post and the railings, which changes what hides what.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn the_sun_behind_a_railing_does_not_depend_on_the_view() {
@@ -1993,8 +1994,9 @@ fn the_sun_behind_a_railing_does_not_depend_on_the_view() {
         const STEPS: u32 = 20;
         let size = [1280, 720];
         let mut paper = noon();
+        let post = block(Vec3::new(0.3, 0.0, -2.1), Vec3::new(0.4, 1.5, -2.0), WHITE);
         paper.sun = Some((-Vec3::from(sun_from(25.0, 40.0)), Vec3::splat(NOON)));
-        paper.blocks = vec![block(Vec3::new(-80.0, -1.0, -80.0), Vec3::new(80.0, 0.0, 80.0), WHITE)];
+        paper.blocks = vec![block(Vec3::new(-80.0, -1.0, -80.0), Vec3::new(80.0, 0.0, 80.0), WHITE), post];
         for z in [-4.0f32, -14.0, -34.0] {
             let wide = z * -0.5;
             for post in 0..=(wide * 8.0) as u32 {
@@ -2003,8 +2005,13 @@ fn the_sun_behind_a_railing_does_not_depend_on_the_view() {
             }
             paper.blocks.push(block(Vec3::new(-wide, 1.0, z - 0.02), Vec3::new(wide + 0.06, 1.06, z + 0.08), WHITE));
         }
-        let eye = Vec3::new(0.0, 1.7, 0.0);
         let camera = |step: u32| {
+            if step >= STEPS {
+                // 30 cm to the side with each picture.
+                let eye = Vec3::new((step - STEPS) as f32 * 0.3 - 2.85, 1.7, 0.0);
+                return looking(eye, eye + Vec3::new(0.0, -0.12, -1.0));
+            }
+            let eye = Vec3::new(0.0, 1.7, 0.0);
             let (side, ahead) = ((step as f32 - 10.0) * 4.0).to_radians().sin_cos();
             looking(eye, eye + Vec3::new(side, -0.12, -ahead))
         };
@@ -2031,7 +2038,7 @@ fn the_sun_behind_a_railing_does_not_depend_on_the_view() {
                 stage.place(leaf, at, turn, Vec3::ONE, green);
             }
             stage.settle(&rig);
-            let pictures = (0..STEPS).map(|step| {
+            let pictures = (0..STEPS * 2).map(|step| {
                 turn_to(&rig, &mut stage, camera(step));
                 texels(&rig, &stage.targets.hdr.view).into_iter().map(|l| l.dot(LUMA)).collect::<Vec<f32>>()
             });
@@ -2045,22 +2052,8 @@ fn the_sun_behind_a_railing_does_not_depend_on_the_view() {
         sorted.sort_by(f32::total_cmp);
         let lit = sorted[sorted.len() * 9 / 10];
         let much = 0.05 * lit;
-        let (mut most, mut total) = (0, 0.0f32);
-        for (step, (old, new)) in old.iter().zip(&new).enumerate() {
-            let other = old.iter().zip(new).filter(|(a, b)| (**a - **b).abs() > much).count();
-            let less = old.iter().zip(new).map(|(a, b)| a - b).sum::<f32>() / old.len() as f32 / lit;
-            if other > most {
-                println!("{:6} turned by {}: {other} pixels are others, all together {:.4} % darker", rig.name, step * 4, less * 100.0);
-                for (way, seen) in [("old", old), ("new", new)] {
-                    let seen: Vec<_> = seen.iter().map(|l| Vec3::splat(*l)).collect();
-                    picture(&format!("railing_{way}_{}", rig.name), size, &seen);
-                }
-            }
-            (most, total) = (most.max(other), total.max(less));
-        }
-
-        // The same places on the ground from one picture to the next, as far as both show them.
         let aspect = size[0] as f32 / size[1] as f32;
+        // The pixel that shows a place in a picture.
         let shown = |step: usize, place: Vec3| {
             let camera = camera(step as u32);
             let clip = crate::view::view_projection(&camera, aspect, glam::Vec2::ZERO) * (place - camera.position).extend(1.0);
@@ -2068,40 +2061,60 @@ fn the_sun_behind_a_railing_does_not_depend_on_the_view() {
             let inside = clip.w > 0.0 && at.min_element() >= 0.0 && at.x < size[0] as f32 && at.y < size[1] as f32;
             inside.then(|| at.y as usize * size[0] as usize + at.x as usize)
         };
-        let (mut changes, mut places, mut turning) = ([0.0f64; 2], 0, 0);
-        for i in 0..40_000u32 {
-            let (a, b) = ((i % 200) as f32 / 199.0, (i / 200) as f32 / 199.0);
-            let away = 2.5 + 40.0 * b * b;
-            let place = Vec3::new((a - 0.5) * 1.6 * away, 0.0, -away);
-            // What the repair takes from this place, from all sides.
-            let mut taken = (f32::INFINITY, f32::NEG_INFINITY);
-            let mut before: Option<[f32; 2]> = None;
-            for step in 0..STEPS as usize {
-                let now = shown(step, place).map(|pixel| [old[step][pixel], new[step][pixel]]);
-                if let Some([old, new]) = now {
-                    taken = (taken.0.min(old - new), taken.1.max(old - new));
+        let mut faults = vec![];
+        for (what, steps) in [("turning", 0..STEPS as usize), ("walking", STEPS as usize..STEPS as usize * 2)] {
+            let (mut most, mut total) = (0, 0.0f32);
+            for step in steps.clone() {
+                let (old, new) = (&old[step], &new[step]);
+                let other = old.iter().zip(new).filter(|(a, b)| (**a - **b).abs() > much).count();
+                let less = old.iter().zip(new).map(|(a, b)| a - b).sum::<f32>() / old.len() as f32 / lit;
+                if other > most {
+                    println!("{:6} {what}, picture {step}: {other} pixels are others, all together {:.4} % darker", rig.name, less * 100.0);
+                    for (way, seen) in [("old", old), ("new", new)] {
+                        let seen: Vec<_> = seen.iter().map(|l| Vec3::splat(*l)).collect();
+                        picture(&format!("railing_{what}_{way}_{}", rig.name), size, &seen);
+                    }
                 }
-                if let (Some(now), Some(before)) = (now, before) {
-                    (0..2).for_each(|way| changes[way] += f64::from((now[way] - before[way]).abs() / lit));
-                }
-                before = now;
+                (most, total) = (most.max(other), total.max(less));
             }
-            places += u32::from(taken.0 <= taken.1);
-            turning += u32::from(taken.1 - taken.0 > much);
+
+            // The same places on the ground from one picture to the next, as far as both show them.
+            let (mut changes, mut places, mut turning) = ([0.0f64; 2], 0, 0);
+            for i in 0..40_000u32 {
+                let (a, b) = ((i % 200) as f32 / 199.0, (i / 200) as f32 / 199.0);
+                let away = 2.5 + 40.0 * b * b;
+                let place = Vec3::new((a - 0.5) * 1.6 * away, 0.0, -away);
+                // What the repair takes from this place, from all sides.
+                let mut taken = (f32::INFINITY, f32::NEG_INFINITY);
+                let mut before: Option<[f32; 2]> = None;
+                for step in steps.clone() {
+                    let now = shown(step, place).map(|pixel| [old[step][pixel], new[step][pixel]]);
+                    if let Some([old, new]) = now {
+                        taken = (taken.0.min(old - new), taken.1.max(old - new));
+                    }
+                    if let (Some(now), Some(before)) = (now, before) {
+                        (0..2).for_each(|way| changes[way] += f64::from((now[way] - before[way]).abs() / lit));
+                    }
+                    before = now;
+                }
+                places += u32::from(taken.0 <= taken.1);
+                turning += u32::from(taken.1 - taken.0 > much);
+            }
+            println!(
+                "{:6} {what}: at most {most} pixels of {} are others and {:.4} % darker. {turning} of {places} places change with the view \
+                 by what is taken from them, changes in all {:.1} without the repair and {:.1} with it",
+                rig.name,
+                old[0].len(),
+                total * 100.0,
+                changes[0],
+                changes[1]
+            );
+            assert!(places > 20_000, "{places} places are seen while {what}, so this tells nothing");
+            if most > old[0].len() / 1_000 || turning > places / 1_000 || changes[1] > changes[0] * 1.01 {
+                faults.push((what, most, turning, changes));
+            }
         }
-        println!(
-            "{:6} at most {most} pixels of {} are others and {:.4} % darker. {turning} of {places} places change with the view by what is \
-             taken from them, changes in all {:.1} without the repair and {:.1} with it",
-            rig.name,
-            old[0].len(),
-            total * 100.0,
-            changes[0],
-            changes[1]
-        );
-        assert!(places > 20_000, "{places} places are seen, so this tells nothing");
-        assert!(most < old[0].len() / 1_000, "{most} pixels are others");
-        assert!(turning < places / 1_000, "{turning} of {places} places depend on the view");
-        assert!(changes[1] < changes[0] * 1.01, "{changes:?}");
+        assert!(faults.is_empty(), "{faults:?}");
     });
 }
 
