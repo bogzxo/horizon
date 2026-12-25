@@ -197,7 +197,7 @@ mod native {
 
     use fast_image_resize::images::TypedImage;
     use fast_image_resize::pixels::U16x4;
-    use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
+    use fast_image_resize::{FilterType, ImageView, ResizeAlg, ResizeOptions, Resizer};
     use image::codecs::png::{CompressionType, FilterType as Rows, PngEncoder};
     use image::{ExtendedColorType, ImageEncoder};
 

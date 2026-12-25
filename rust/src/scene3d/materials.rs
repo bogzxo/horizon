@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use bytemuck::cast;
 
 use crate::assets3d::TextureKind::{Color as Colors, Data, Normal};
-use crate::assets3d::{CookId, Lost, TextureFile};
+use crate::assets3d::{AssetPath, CookId, Lost, TextureFile};
 use crate::components3d::{Ground3D, GroundLayer3D, Material3D};
 use crate::core::Color;
 use crate::render3d::material::PrototypePreset;
