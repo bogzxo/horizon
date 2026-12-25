@@ -218,6 +218,9 @@ impl Package {
         // A file may say that no light comes through its leaves.
         let through = material.extensions.as_ref().and_then(|e| e.others.get("KHR_materials_diffuse_transmission"));
         let (mut material, transform) = read_material(material, index, textures);
+        // Avatars are painted for light, and say that they need none only to programs that don't know their shading. Without
+        // light they would be black by day.
+        material.unlit &= !self.root.extensions_used.iter().any(|name| name == "VRM" || name == "VRMC_vrm");
         let map = material.base_color_map.and_then(|map| model.images.get(map));
         // Leaves and labels are often marked as glass that is clear in places. One opacity can't say where, and
         // without it the whole sheet would show.
