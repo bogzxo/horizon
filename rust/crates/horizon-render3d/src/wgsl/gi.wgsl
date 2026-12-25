@@ -27,6 +27,7 @@ override SOME_DARK: bool = true;
 const TRIAL_PROBE_FRONT = 0u;
 /// Whether the place before a surface is looked for along its most open way, `probe_open` in trial.rs. Along the normal it can lie so close
 /// to a second wall that the places behind that wall weigh the most. Then those behind it choose, and a bright line runs along the edge.
+/// 1 goes by GTAO, and where there is none, as in the faces of probes, by the walls beside a surface. 2 goes by these everywhere.
 const TRIAL_PROBE_OPEN = 0u;
 /// Whether a place that nobody is known to see gets what most of the probes around it have, `doubt_middle` in trial.rs. With their mean one
 /// that stands in the sun behind a wall, or in the dark behind the thing that has just gone, decides alone.

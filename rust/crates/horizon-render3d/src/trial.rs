@@ -714,8 +714,8 @@ pub static PROBE_FRONT: Switch = Switch::new(
 );
 pub static PROBE_OPEN: Switch = Switch::new(
     "probe_open",
-    "Light of the probes. 1 the place before a surface that decides which probes count is looked for along its most open way, 0 along its normal. Then a thin bright line can run along the edge of two thin walls with the sun behind them",
-    [0.0, 1.0, 1.0],
+    "Light of the probes. 1 the place before a surface that decides which probes count is looked for along its most open way, 0 along its normal. Then a thin bright line can run along the edge of two thin walls with the sun behind them. 1 takes that way from GTAO, and in views without it and for the probes themselves from the walls that the picture shows beside a surface. 2 takes it from those walls everywhere",
+    [0.0, 2.0, 1.0],
     0.0,
     "TRIAL_PROBE_OPEN",
 );
@@ -821,9 +821,9 @@ fn said(switches: impl Iterator<Item = &'static Switch>) -> String {
 }
 
 /// The same, but only of those that change what light probes see. Their light is kept, and that of one setting is wrong for
-/// another. `probe_open` isn't among them, as faces of probes are drawn without GTAO and don't know the most open way.
+/// another.
 pub(crate) fn now_for_probes() -> String {
-    said([&TILE_AWAY, &LEAF_BITS, &PROBE_FRONT, &DOUBT_MIDDLE].into_iter())
+    said([&TILE_AWAY, &LEAF_BITS, &PROBE_FRONT, &PROBE_OPEN, &DOUBT_MIDDLE].into_iter())
 }
 
 /// Changes when shaders have to be compiled again.
