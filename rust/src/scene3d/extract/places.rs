@@ -58,7 +58,8 @@ fn neighbours_follow_one_another() {
     };
     let (before, now) = (side(&(0..things.len()).collect::<Vec<_>>()), side(&by_place(&things)));
     println!("groups are {before:.1} m wide by chance and {now:.1} m in order");
-    assert!(before > 180.0 && now < 25.0);
+    // Sixty-four of them fill 12.5 m each way at best. Where a group goes over an edge of the curve it is wider, some of them by far.
+    assert!(before > 180.0 && now < 30.0);
     // Nothing gets lost, not even what stands nowhere.
     things[5].0 = Vec3::NAN;
     things[6].0 = Vec3::INFINITY;

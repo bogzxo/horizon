@@ -390,6 +390,75 @@ fn with_half_the_room_for_shapes_nothing_is_missing() {
     });
 }
 
+/// Four hundred bushes from a hill, with far too small a budget and without one. They may be a little coarser, but no shape may turn
+/// into loose cubes for it. Up to a pixel error of 64, as it once was, does that.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn too_small_a_budget_leaves_plants_whole() {
+    Rig::each(module_path!(), "too_small_a_budget_leaves_plants_whole", |rig| {
+        let bush = Arc::new(crate::raster::software::tests::bush());
+        let shoot = |budget: u32, ways: &str| {
+            crate::trial::set(ways).unwrap();
+            let eye = looking(Vec3::new(0.0, 7.0, 22.0), Vec3::new(0.0, 0.5, 0.0));
+            let mut stage = Stage::new(&rig, gi_view(SIZE, eye, GiMode::Off));
+            let ground = stage.cook(&primitives::cuboid(Vec3::ONE));
+            stage.place(ground, Vec3::new(0.0, -0.5, 0.0), Quat::IDENTITY, Vec3::new(90.0, 1.0, 90.0), GpuMaterial::default());
+            let mut world = stage.world;
+            let handle = world.meshes.len() as u32;
+            world.meshes.push((crate::MeshHandle(handle), bush.clone()));
+            for i in 0..400 {
+                let at = Vec3::new((i % 20) as f32 * 2.6 - 24.7, 1.0, (i / 20) as f32 * 2.6 - 38.0);
+                let (place, max_scale) = crate::view::instance_rows(at, Quat::from_rotation_y(i as f32), Vec3::ONE);
+                let first = world.instances[0];
+                world.instances.push(GpuInstance { world: place, prev_world: place, mesh: handle, max_scale, ..first });
+            }
+            world.environment = GpuEnvironment {
+                sun_direction: sun_from(35.0, 60.0),
+                sun_cos_radius: 0.265f32.to_radians().cos(),
+                sun_color: [100.0, 90.0, 70.0],
+                ambient: [20.0, 25.0, 35.0],
+                flags: SUN_SHADOWS,
+                ..Default::default()
+            };
+            world.material_versions = [1; 2];
+            let settings = &mut world.views[0].settings;
+            (settings.auto_exposure, settings.exposure_ev100) = (false, 7.0);
+            settings.triangle_budget = budget;
+            let mut shown = Shown::new(&rig, world);
+            // The first picture after a cut has the same limit, wherever the camera was.
+            let view = shown.world.views[0].clone();
+            let far = looking(Vec3::new(0.0, 30.0, 300.0), Vec3::new(0.0, 30.0, 600.0));
+            shown.world.views[0] = crate::View3D { camera: far, previous: far, ..view.clone() };
+            shown.draw(&rig, 20);
+            shown.world.views[0] = crate::View3D { cut: true, ..view.clone() };
+            shown.draw(&rig, 1);
+            let after_a_cut = shown.render.stats().error_px;
+            assert!(!ways.is_empty() || after_a_cut <= 2.001, "{}: {after_a_cut} pixels right after a cut", rig.name);
+            shown.world.views[0] = view;
+            shown.draw(&rig, 200);
+            let stats = shown.render.stats();
+            let said = (stats.error_px, stats.over_budget, stats.triangles);
+            // Of 8 x 8 pixels each, since every leaf lies a little elsewhere on a coarser bush.
+            let picture = shown.picture(&rig);
+            let [width, height] = SIZE.map(|side| side as usize / 8);
+            let mean = |i: usize| {
+                let places = (0..64).map(|at| (i / width * 8 + at / 8) * SIZE[0] as usize + i % width * 8 + at % 8);
+                places.fold([0; 3], |sum: [i32; 3], at| std::array::from_fn(|c| sum[c] + picture[at][c])).map(|sum| sum / 64)
+            };
+            ((0..width * height).map(mean).collect::<Vec<_>>(), said)
+        };
+        let (whole, free) = shoot(0, "");
+        let (small, limited) = shoot(1_000, "");
+        let (cubes, broken) = shoot(1_000, "most_px=64,brick_px=64");
+        crate::trial::set("").unwrap();
+        let [small, cubes] = [&small, &cubes].map(|picture| apart(&whole, picture));
+        println!("{}: {small:?} with a budget, {limited:?}, {cubes:?} with one that has no limit, {broken:?}, without a budget {free:?}", rig.name);
+        assert!(limited.0 <= 2.001 && limited.1 && !free.1, "{limited:?}");
+        assert!(broken.0 > 8.0, "the budget isn't too small: {broken:?}");
+        assert!(small[0] * 2.0 < cubes[0] && small[0] < 6.0, "{small:?} against {cubes:?}");
+    });
+}
+
 /// Glass, leaves and other materials that come while a scene goes on, against a scene that had them from the start: passes and
 /// images that were left out are there then, and the lists of the materials are the new ones.
 #[test]

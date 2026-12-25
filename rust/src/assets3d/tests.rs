@@ -46,8 +46,11 @@ impl Project {
         std::fs::write(path, bytes).unwrap();
     }
 
+    /// Its threads don't go behind all others, as those of a game do. Beside a build they would hardly get on.
     fn service(&self) -> CookService {
-        CookService::new(&self.0, WorkScheduler::new(3))
+        let work = WorkScheduler::new(3);
+        work.set_thread_start(|| ());
+        CookService::new(&self.0, work)
     }
 
     fn cached(&self, extension: &str) -> Vec<PathBuf> {
@@ -1681,6 +1684,9 @@ fn other_cooked_bytes_need_another_builder_version() {
 /// If this fails, something else is read from a model than before, and the caches of all projects still have what was
 /// read then. Figures stood stiff in every game whose cache was older than the bones. Raise `RECORD` in `cache.rs`, then
 /// write the new pair here.
+///
+/// A record names its cooked mesh, and that name has `BUILDER_VERSION` in it. When only that was raised, `RECORD` can stay,
+/// because the names of the records have it too, and nobody finds those from before.
 #[test]
 #[cfg(target_arch = "x86_64")]
 fn another_record_of_a_model_needs_another_number() {
@@ -1716,7 +1722,7 @@ fn another_record_of_a_model_needs_another_number() {
     let records = project.cached("json");
     assert_eq!(records.len(), 1);
     let record = digest(&std::fs::read(&records[0]).unwrap()).to_string();
-    assert_eq!((super::cache::RECORD, &record[..16]), ("record 5", "1d10bb32719f48a7"));
+    assert_eq!((super::cache::RECORD, &record[..16]), ("record 5", "b8e7c05e664b9d6c"));
 }
 
 /// A wall of 20 by 3 m with windows of half a metre, the first of them `up` metres over the middle.

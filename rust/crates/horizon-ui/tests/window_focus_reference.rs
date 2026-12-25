@@ -511,9 +511,10 @@ fn modal_sheet_under_title_bar_shakes_and_restores_focus_on_close() {
         .set_focus(Some(editor_btn));
 
     let sheet_mod = compositor.create_module();
+    // To the end, since a test beside this one may ask for less motion.
+    let _motion = MotionGuard::enter(&mut compositor.module_mut(sheet_mod).unwrap().ui, false);
     let sheet_id = {
         let ui = &mut compositor.module_mut(sheet_mod).unwrap().ui;
-        let _motion = MotionGuard::enter(ui, false);
         let sheet =
             Dialog::sheet("Save changes", "Unsaved edits.", vec![]).with_top_bar_height(36.0);
         let id = ui.add(sheet);

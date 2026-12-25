@@ -376,13 +376,28 @@ fn host_binds_every_schema_entry_of_2d() {
     let scene = format!("scene 2d\n{scene}");
     let mut files = Files::new(&[("scripts/Probe.hor", &script), ("scenes/Main.scene.hor", &scene), ("maps/small.tmx", map)]);
     files.0.insert("assets/tone.wav".into(), tone());
-    let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
-    // The physics doesn't know the floor before the first step.
-    game.world.fixed_update(DT);
-    for _ in 0..3 {
-        game.step();
-        assert_eq!((game.text("missing").as_str(), game.host.take_output().as_str()), ("", ""));
+    let mut games = vec![boot(&files, "scenes/Main.scene.hor", on_the_vm)];
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    games.push(boot_compiled(&files));
+    for mut game in games {
+        // The physics doesn't know the floor before the first step.
+        game.world.fixed_update(DT);
+        for _ in 0..3 {
+            game.step();
+            let said = game.host.take_output();
+            assert_eq!((game.text("missing").as_str(), said.as_str()), ("", ""), "{}", game.host.tier());
+        }
     }
+}
+
+/// The game on machine code, as it is published.
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+fn boot_compiled(files: &Files) -> Game {
+    let build = horizon::gameplay::build_native_image_for(&files.project()).unwrap();
+    let from_image = |project, assets| GameplayHost::for_project_with_image(project, assets, &build.image).unwrap();
+    let game = boot(files, "scenes/Main.scene.hor", from_image);
+    assert!(matches!(game.host.tier(), ScriptTier::Native { .. }), "{}", game.host.tier());
+    game
 }
 
 #[test]
@@ -392,13 +407,73 @@ fn host_binds_every_schema_entry() {
     assert!(project.is_3d);
     // What the compiler resolves a project with is what the host installs.
     assert_eq!(schema::host_names(true), schema::NAMES_3D);
-    let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
-    for _ in 0..3 {
-        game.step();
-        assert_eq!(game.text("missing"), "");
-        assert_eq!(game.host.take_output(), "");
+    let mut games = vec![boot(&files, "scenes/Main.scene.hor", on_the_vm)];
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    games.push(boot_compiled(&files));
+    for mut game in games {
+        for _ in 0..3 {
+            game.step();
+            let said = game.host.take_output();
+            assert_eq!((game.text("missing").as_str(), said.as_str()), ("", ""), "{}", game.host.tier());
+        }
+        assert_eq!(game.text("names"), "camera_blockerscratelook_xprefabs/thing.prefab.hor");
     }
-    assert_eq!(game.text("names"), "camera_blockerscratelook_xprefabs/thing.prefab.hor");
+}
+
+/// The compiler gives what a call leaves out only while it can follow a component back to its entity. One that comes
+/// out of a list, or was handed on, is called with what stands there, so the prelude has to have the rest itself.
+#[test]
+fn a_component_that_was_handed_on_can_be_asked_for_less_too() {
+    let (mut body, mut scene, mut count) = (String::new(), String::from("entity Probe { Probe probe {} }\n"), 0);
+    for component in D3.components {
+        let name = component.name;
+        let _ = writeln!(scene, "entity Has{name} {{ at: (0, 9, 0), {name} part {{}} }}");
+        for method in component.members.iter().filter(|m| m.kind == MemberKind::Method) {
+            let needed = method.params.iter().filter(|p| !p.optional);
+            let needed = needed.map(|p| argument(p.name, p.ty, p.values)).collect::<Vec<_>>().join(", ");
+            if method.params.iter().any(|p| p.optional) {
+                let _ = writeln!(body, "held = [scene.Has{name}.part]; held[0].{}({needed}); this.done += 1;", method.name);
+                count += 1;
+            }
+        }
+    }
+    let script = format!(
+        "behaviour Probe {{ var done: int = 0; func calm(of: Animator3D) {{ of.play(\"run\"); }}
+        on fixed_tick(dt) {{ this.done = 0; this.calm(scene.HasAnimator3D.part); var held: dynamic = [];\n{body} }} }}"
+    );
+    let files = Files::scene(&script, &scene);
+    let mut games = vec![boot(&files, "scenes/Main.scene.hor", on_the_vm)];
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    games.push(boot_compiled(&files));
+    assert!(count > 5, "{body}");
+    for mut game in games {
+        for _ in 0..2 {
+            game.step();
+            assert_eq!((game.number("done"), game.host.take_output().as_str()), (f64::from(count), ""), "{}", game.host.tier());
+        }
+    }
+}
+
+/// HIDL checks this script with a prelude of its own. Here it runs with the real one, so that the two can't drift apart.
+#[test]
+fn the_script_that_calls_everything_runs_to_its_end() {
+    for is_3d in [false, true] {
+        let world = if is_3d { "3d" } else { "2d" };
+        let scene = schema::every_part(is_3d);
+        let mut files = Files::new(&[
+            ("scripts/Calls.hor", &schema::every_call(is_3d)),
+            ("scenes/Main.scene.hor", &scene),
+            ("scenes/cave.scene.hor", &format!("scene {world}\nentity Hall {{ Hall hall {{}} }}\n")),
+            ("prefabs/cave.prefab.hor", &format!("prefab {world}\nentity Cave {{ Cave cave {{}} }}\n")),
+        ]);
+        let manifest = "project {\n name: \"Calls\",\n namespace: Calls,\n version: 1.0.0,\n typing: checked,\n layers: [ground],\n tags: [coin],\n}\n";
+        files.0.insert("project.hor".into(), manifest.as_bytes().to_vec());
+        files.0.insert("assets/tone.wav".into(), tone());
+        let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
+        game.step();
+        // Its last line is `quit()`.
+        assert_eq!((game.host.take_quit(), game.host.take_output().as_str()), (true, ""), "{world}");
+    }
 }
 
 /// The engine's own component types for 3D, under the names documents use.
@@ -1287,6 +1362,13 @@ behaviour Other { var log: text = ""; func on_finished(clip: text) { this.log +=
     assert_eq!(game.text("log"), "");
     run(&mut game, 120);
     assert_eq!(game.text("log"), log);
+    // The end is told in the tick after it, so going back to right there must neither lose it nor tell it twice.
+    let ends: Vec<u64> = log.split_whitespace().map(|told| told.split_once('@').unwrap().1.parse().unwrap()).collect();
+    for back in ends.iter().flat_map(|end| end - 2..=end + 2).filter(|&back| back < 150) {
+        game.host.rewind_to_tick(&mut game.world, back).unwrap();
+        run(&mut game, (150 - back) as usize);
+        assert_eq!(game.text("log"), log, "from tick {back}");
+    }
     assert_eq!(game.host.script_field(game.entity("Far"), "probe", "log"), Some(Value::String(String::new())));
 }
 

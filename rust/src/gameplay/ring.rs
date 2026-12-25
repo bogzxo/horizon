@@ -1,9 +1,12 @@
-//! The lockstep time-travel ring: for every recorded tick the world snapshot (`HZWSNAP1`), the
+//! The lockstep time-travel ring: for every recorded tick the world as it was ([`KeptWorld`]), the
 //! VM checkpoint (heap, behaviour instances, suspended coroutines), the host's own bookkeeping,
 //! the input the tick consumed and the per-line execution counts so far. Restoring one entry
 //! restores all of them, so a rewound run is byte-identical to the original at that tick.
+//!
+//! An entry shares with the one before it what the tick didn't change. That goes for the program, for pictures, fonts, maps
+//! and sounds, and for the entities that nothing happened to.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, rc::Rc};
 
 use std::time::Duration;
 
@@ -11,12 +14,12 @@ use glam::Vec2;
 use web_time::Instant;
 use hidl_runtime::vm::{Checkpoint, LineCount};
 use horizon_hidl::Value;
-use horizon_scene::{EntityId, Transform3D, World, WorldSnapshot};
+use horizon_scene::{EntityId, KeptWorld, Transform3D, World};
 
 use crate::{components2d::Hit2DEvent, scene2d::EditedByHand};
 
 use super::binding::ScriptBinding;
-use super::host::{GameplayError, GameplayHost, ScriptFault, ScriptSource, State, TickInput, ReloadReport};
+use super::host::{GameplayError, GameplayHost, ScriptFault, ScriptSource, KeptState, TickInput, ReloadReport};
 
 /// How long lines are counted after the last [`GameplayHost::heatmap`].
 pub const WATCH: Duration = Duration::from_secs(5);
@@ -29,9 +32,9 @@ pub(super) fn given_to(world: &World) -> Vec<(u32, Vec<(String, Value)>)> {
 
 pub(crate) struct RingEntry {
     pub tick: u64,
-    pub world: WorldSnapshot,
+    pub world: KeptWorld,
     pub vm: Checkpoint,
-    pub state: State,
+    pub state: KeptState,
     /// The input the tick that *ended* here consumed (the next tick's is in the entry after).
     pub input: TickInput,
     /// Hits of the last step of the world that the scripts hear of in the next tick, by instance.
@@ -40,13 +43,25 @@ pub(crate) struct RingEntry {
     pub(crate) given: Vec<(u32, Vec<(String, Value)>)>,
     pub lines: Vec<LineCount>,
     /// Where every entity with a pose was, in world space, for trails. The last is of one in 3D.
-    pub poses: Vec<(EntityId, Vec2, f32, Option<Transform3D>)>,
+    pub poses: Vec<Rc<[Pose]>>,
+}
+
+type Pose = (EntityId, Vec2, f32, Option<Transform3D>);
+
+/// How many poses are shared or not together.
+const POSES: usize = 32;
+
+/// Puts the poses of a tick into pieces, and takes those that didn't change from `before`.
+pub(super) fn in_pieces(poses: &[Pose], before: Option<&[Rc<[Pose]>]>) -> Vec<Rc<[Pose]>> {
+    let known = |n: usize| before.and_then(|before| before.get(n));
+    let pieces = poses.chunks(POSES).enumerate();
+    pieces.map(|(n, piece)| known(n).filter(|same| ***same == *piece).cloned().unwrap_or_else(|| piece.into())).collect()
 }
 
 pub(crate) struct Ring {
     entries: VecDeque<RingEntry>,
     capacity: usize,
-    /// The memory of the snapshot that went last, for the next one.
+    /// Memory to write the world of a tick in, before it is put into pieces.
     pub room: Vec<u8>,
 }
 
@@ -76,9 +91,7 @@ impl Ring {
         }
         self.entries.push_back(entry);
         while self.entries.len() > self.capacity {
-            if let Some(old) = self.entries.pop_front() {
-                self.room = old.world.into_bytes();
-            }
+            self.entries.pop_front();
         }
     }
 
@@ -86,7 +99,7 @@ impl Ring {
         self.entries.iter().find(|e| e.tick == tick)
     }
 
-    pub fn entries(&self) -> impl Iterator<Item = &RingEntry> {
+    pub fn entries(&self) -> impl DoubleEndedIterator<Item = &RingEntry> {
         self.entries.iter()
     }
 
@@ -128,6 +141,13 @@ impl GameplayHost {
     pub fn record_history(&mut self, capacity: usize) {
         self.ring_mut().capacity = capacity.max(2);
         self.recording = true;
+    }
+
+    /// How many copies of the compiled scripts the history has. For tests, one for each time they were saved is right.
+    #[doc(hidden)]
+    pub fn programs_in_history(&self) -> usize {
+        let programs = self.ring().entries().map(|entry| std::sync::Arc::as_ptr(entry.vm.program()));
+        programs.collect::<std::collections::HashSet<_>>().len()
     }
 
     pub fn time_travel_status(&self) -> TimeTravelStatus {
