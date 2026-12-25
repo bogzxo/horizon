@@ -23,4 +23,6 @@ pub mod turns {
     pub const PHYSICS: u32 = 300;
     /// Steps, fire, breaking and sound.
     pub const READERS: u32 = 400;
+    /// What has happened in the tick is forgotten.
+    pub const OVER: u32 = 1000;
 }

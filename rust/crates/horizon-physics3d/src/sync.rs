@@ -5,6 +5,7 @@
 //! after a snapshot looks at all of them, and must find the same.
 
 use glam::{Affine3, Quat, Vec3};
+use horizon_nature::MadeOf;
 use horizon_scene::{Component, Entity, EntityId, SeenChanges, World};
 use rapier3d::dynamics::{CoefficientCombineRule, LockedAxes, RigidBody, RigidBodyBuilder, RigidBodyType};
 use rapier3d::geometry::{ActiveCollisionTypes, ColliderBuilder, ColliderHandle, Group, InteractionGroups};
@@ -19,8 +20,9 @@ use crate::convert::{pose, vector};
 use crate::pose::world_pose;
 use crate::shapes::{Built, ShapeRegistry};
 use crate::solver::{ColliderRecord, Kind, Place, Record, Source, State};
+use crate::weather::kind_of;
 use crate::{
-    ALL_LAYERS, BlockCollider3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, Joint3D, RigidBody3D,
+    ALL_LAYERS, BlockCollider3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, Joint3D, Kinds3D, RigidBody3D,
     SpringArm3D,
 };
 
@@ -31,6 +33,12 @@ struct Wanted<'a> {
     character: Option<&'a CharacterBody3D>,
     arm: Option<&'a SpringArm3D>,
 }
+
+/// What the engine knows beside the world: the shapes, and what things are made of.
+type Known<'a> = (&'a ShapeRegistry, Option<Kinds3D>);
+
+/// The friction of what nobody says the kind of.
+const USUAL_FRICTION: f32 = 0.5;
 
 /// A [`Source`] as the world has it.
 #[derive(Clone, Copy)]
@@ -132,7 +140,7 @@ impl Reading {
 impl State {
     /// Brings the bodies and colliders up to date with the world. It costs what has changed since the last time, what
     /// physics moves itself, and what goes along with either.
-    pub fn sync(&mut self, world: &World, shapes: &ShapeRegistry) {
+    pub fn sync(&mut self, world: &World, shapes: &ShapeRegistry, kinds: Option<Kinds3D>) {
         self.syncs = self.syncs.wrapping_add(1);
         self.joined.clear();
         let mut ids = std::mem::take(&mut self.ids);
@@ -150,7 +158,7 @@ impl State {
             if wanted.kind == Kind::Dynamic && active::<Joint3D>(world, entity).is_some() {
                 self.joined.push(*id);
             }
-            self.sync_entity(world, *id, entity, place, wanted, shapes);
+            self.sync_entity(world, *id, entity, place, wanted, (shapes, kinds));
         }
         for id in &ids {
             if self.records.get(id).is_some_and(|record| record.seen != self.syncs) {
@@ -367,7 +375,7 @@ impl State {
         entity: &Entity,
         place: Place,
         wanted: Wanted<'_>,
-        shapes: &ShapeRegistry,
+        known: Known<'_>,
     ) {
         // An empty record keeps its place in the map, so that no node of the map is freed and made again.
         let mut old = self.records.get_mut(&id).map(std::mem::take);
@@ -402,7 +410,7 @@ impl State {
                 None
             };
             let Some(source) = source else { continue };
-            self.sync_collider(id, &mut record, slot, source, scaled, moved, shapes);
+            self.sync_collider(world, id, &mut record, slot, source, scaled, moved, known);
             slot += 1;
         }
         while record.colliders.len() > slot {
@@ -489,13 +497,14 @@ impl State {
     #[allow(clippy::too_many_arguments)]
     fn sync_collider(
         &mut self,
+        world: &World,
         id: EntityId,
         record: &mut Record,
         slot: usize,
         asked: Asked<'_>,
         scaled: bool,
         moved: bool,
-        shapes: &ShapeRegistry,
+        (shapes, kinds): Known<'_>,
     ) {
         let old = record.colliders.get(slot);
         let on = asked.is_on();
@@ -525,7 +534,12 @@ impl State {
             if let Some(handle) = handle {
                 self.note_ground(handle, record.carried);
             }
-            next.handle = Some(self.put_collider(record, &next.source, handle, shape));
+            let own = if let Source::Collider(collider) = &next.source { collider.made_of } else { MadeOf::Auto };
+            let friction = match &record.rigid {
+                Some(rigid) => record.grip.of(rigid.friction),
+                None => kind_of(world, kinds, id, own).map_or(USUAL_FRICTION, |kind| kind.facts().friction),
+            };
+            next.handle = Some(self.put_collider(record, &next.source, handle, shape, friction));
         } else {
             self.remove_collider(id, handle, record.carried);
         }
@@ -547,6 +561,7 @@ impl State {
         source: &Source,
         handle: Option<ColliderHandle>,
         shape: SharedShape,
+        friction: f32,
     ) -> ColliderHandle {
         let sim = &mut self.sim;
         let local = local(source, record.place.scale);
@@ -561,6 +576,7 @@ impl State {
             collider.set_shape(shape);
             collider.set_collision_groups(groups);
             collider.set_sensor(sensor);
+            collider.set_friction(friction);
             collider.set_active_collision_types(types(sensor));
             if record.body.is_some() {
                 collider.set_position_wrt_parent(local);
@@ -568,7 +584,7 @@ impl State {
             collider.set_position(world);
             return handle.expect("it was found");
         }
-        let (friction, restitution) = record.rigid.as_ref().map_or((0.5, 0.0), |r| (r.friction, r.restitution));
+        let restitution = record.rigid.as_ref().map_or(0.0, |r| r.restitution);
         let builder = ColliderBuilder::new(shape)
             .collision_groups(groups)
             .sensor(sensor)
@@ -607,20 +623,21 @@ impl State {
         // Without a solid collider the mass is the body's own, so that it still falls and flies.
         let bare = if dynamic && count == 0 { whole } else { 0.0 };
         let share = if dynamic && count > 0 { whole / count as f32 } else { 0.0 };
+        let friction = record.grip.of(rigid.friction);
         let mut changed = record.bare != bare;
         for handle in handles() {
             let mass = if solid(self, handle) { share } else { 0.0 };
             let Some(collider) = self.sim.colliders.get(handle) else {
                 continue;
             };
-            let same = collider.friction() == rigid.friction && collider.restitution() == rigid.restitution;
+            let same = collider.friction() == friction && collider.restitution() == rigid.restitution;
             if same && collider.mass() == mass {
                 continue;
             }
             changed = true;
             if let Some(collider) = self.sim.colliders.get_mut(handle) {
                 collider.set_mass(mass);
-                collider.set_friction(rigid.friction);
+                collider.set_friction(friction);
                 collider.set_restitution(rigid.restitution);
             }
         }

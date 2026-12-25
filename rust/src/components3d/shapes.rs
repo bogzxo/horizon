@@ -121,7 +121,7 @@ pub(crate) fn shape_of_mesh(mesh: &CollisionMesh) -> (ShapeKey, SharedData) {
 /// [`provide_collision`] with what [`shape_of_mesh`] has made of `mesh`.
 pub(crate) fn provide_shape(world: &mut World, asset: &AssetPath, mesh: &CollisionMesh, key: ShapeKey, shape: SharedData) {
     let physics = world.resources.get_or_default::<Physics3D>();
-    physics.prepare_with(update);
+    physics.prepare_with(update, super::made_of);
     physics.shapes_mut().insert_shared(key, shape);
     let shapes = world.resources.get_or_default::<MeshShapes3D>();
     if mesh.colors.is_empty() {
@@ -141,7 +141,7 @@ pub(crate) fn provide_shape(world: &mut World, asset: &AssetPath, mesh: &Collisi
 
 /// For the `initialize` of a component that others take their collision shape from.
 pub(super) fn attach(ctx: &mut Context<'_>) {
-    ctx.resources.get_or_default::<Physics3D>().prepare_with(update);
+    ctx.resources.get_or_default::<Physics3D>().prepare_with(update, super::made_of);
 }
 
 /// The first component of its type that is switched on.

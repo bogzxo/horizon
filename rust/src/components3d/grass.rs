@@ -361,7 +361,7 @@ impl Grass3D {
     /// Tells physics about the colliders of a world that nobody plays, as an editor needs it after each change.
     /// Nothing moves by it.
     pub fn find_ground(world: &mut World) {
-        world.resources.get_or_default::<Physics3D>().prepare_with(shapes::update);
+        world.resources.get_or_default::<Physics3D>().prepare_with(shapes::update, super::made_of);
         Physics3D::tick(world, 0.0);
     }
 

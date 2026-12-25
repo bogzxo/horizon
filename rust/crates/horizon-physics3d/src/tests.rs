@@ -1327,7 +1327,7 @@ fn what_a_crowd_costs() {
             crowd.steer(tick);
             let Scene { world, physics, .. } = &mut crowd.scene;
             let mut marks = [std::time::Instant::now(); 4];
-            physics.state.as_mut().unwrap().sync(world, &physics.shapes);
+            physics.state.as_mut().unwrap().sync(world, &physics.shapes, None);
             marks[1] = std::time::Instant::now();
             physics.step(DT, GRAVITY);
             marks[2] = std::time::Instant::now();
@@ -1381,7 +1381,7 @@ fn a_crowd_finds_what_rapier_finds() {
             let [told, in_game] = &mut worlds;
             told.scene.step();
             let Scene { world, physics, .. } = &mut in_game.scene;
-            physics.state.as_mut().unwrap().sync(world, &physics.shapes);
+            physics.state.as_mut().unwrap().sync(world, &physics.shapes, None);
             physics.step(DT, GRAVITY);
             physics.write_back(world);
             for (a, b) in told.walkers.iter().zip(&in_game.walkers) {

@@ -34,6 +34,7 @@ mod solver;
 mod sync;
 #[cfg(test)]
 mod tests;
+mod weather;
 
 // The engine turns a mesh of this crate into a `ShapeData::Mesh`.
 use horizon_mesh3d as _;
@@ -45,6 +46,9 @@ pub use joints::{Joint3D, JointKind3D};
 pub use ragdoll::{Bend3D, PartPlace3D, Ragdoll3DSetup, RagdollPart3D};
 pub use scene::{Problem3D, place};
 pub use shapes::{ShapeData, ShapeKey, ShapePiece, ShapeRegistry, SharedData};
+
+/// Says what an entity is made of, at a place on it or as a whole. `Auto` when nobody knows.
+pub type Kinds3D = fn(&World, EntityId, Option<Vec3>) -> horizon_nature::MadeOf;
 
 /// Layers are bits, as in 2D. Names belong to the project and are resolved when a document is read.
 pub const ALL_LAYERS: u32 = u32::MAX;
@@ -118,6 +122,7 @@ pub struct Physics3D {
     state: Option<Box<solver::State>>,
     gravity: Vec3,
     prepare: Option<fn(&mut World)>,
+    kinds: Option<Kinds3D>,
 }
 
 impl Default for Physics3D {
@@ -127,6 +132,7 @@ impl Default for Physics3D {
             state: Some(Box::default()),
             gravity: Vec3::new(0.0, -9.81, 0.0),
             prepare: None,
+            kinds: None,
         }
     }
 }
@@ -165,7 +171,7 @@ impl Physics3D {
     /// in the registry yet joins at the first call after it is.
     pub fn sync(&mut self, world: &World) {
         let state = self.state.as_mut().expect(AWAY);
-        state.sync(world, &self.shapes);
+        state.sync(world, &self.shapes, self.kinds);
         state.settle();
     }
 
@@ -207,6 +213,12 @@ impl Physics3D {
         filter: Filter,
     ) -> Option<Hit3D> {
         self.state().shapecast(from, direction, distance, &query::capsule(radius, height), filter)
+    }
+
+    /// Whether nothing that stands still is above a place, so that rain falls on it. It doesn't depend on what is seen.
+    pub fn is_open(&self, place: Vec3) -> bool {
+        // A little above, so that the ground it lies on doesn't count.
+        self.state().still_thing(place + Vec3::Y * 0.02, Vec3::Y, weather::SKY, ALL_LAYERS).is_none()
     }
 
     /// Adds every entity within `radius` of `at` to `into`, in the order of their ids.

@@ -58,6 +58,8 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     codecs.host_resource::<Ragdolls3D>();
     // Nothing but sounds depends on it.
     codecs.host_resource::<super::Steps3D>();
+    // Empty between two ticks, but for what a picture still wants to show.
+    codecs.host_resource::<crate::nature::Happenings>();
     codecs.host_resource::<super::GroundMasks3D>();
     // It grows from the fields and the ground, and nothing in a tick asks for it.
     codecs.host_resource::<super::Grass3D>();
@@ -82,7 +84,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         move |bytes| {
             let mut physics = Physics3D::new();
             physics.decode(bytes, &known.borrow()).map_err(|error| error.to_string())?;
-            physics.prepare_with(shapes::update);
+            physics.prepare_with(shapes::update, made_of);
             Ok(physics)
         },
     )?;

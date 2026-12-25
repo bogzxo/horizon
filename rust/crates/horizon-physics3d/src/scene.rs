@@ -2,11 +2,11 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
-use horizon_nature::turns;
+use horizon_nature::{Happening, Happenings, What, WeatherNow, turns};
 use horizon_scene::{Context, EntityId, World};
 
-use crate::solver::Source;
-use crate::{Physics3D, pose};
+use crate::solver::{Source, State};
+use crate::{Kinds3D, Physics3D, pose};
 
 /// Something in the scene that can't work as it is set up.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,15 +30,20 @@ impl Physics3D {
         // Only its box is taken out. `World::with_resource` would make a new one each time.
         let Some(mut state) = physics.state.take() else { return };
         let shapes = std::mem::take(&mut physics.shapes);
-        let gravity = physics.gravity;
+        let (gravity, kinds) = (physics.gravity, physics.kinds);
         let out = catch_unwind(AssertUnwindSafe(|| {
-            state.sync(world, &shapes);
+            state.sync(world, &shapes, kinds);
             if dt > 0.0 {
+                // Without a painted ground and without weather every floor has the grip its collider has.
+                if kinds.is_some() || world.resources.contains::<WeatherNow>() {
+                    state.feel_weather(world, kinds, gravity, dt);
+                }
                 state.step(dt, gravity);
             } else {
                 state.settle();
             }
             state.write_back(world);
+            state.tell_blows(world, kinds);
         }));
         if let Some(physics) = world.resources.get_mut::<Self>() {
             physics.state = Some(state);
@@ -51,8 +56,10 @@ impl Physics3D {
 
     /// Runs before each [`tick`](Self::tick) reads the components. The engine keeps the colliders of its
     /// blocks and meshes up to date with it.
-    pub fn prepare_with(&mut self, prepare: fn(&mut World)) {
-        self.prepare = Some(prepare);
+    ///
+    /// `kinds` says what things are made of, from which their grip follows.
+    pub fn prepare_with(&mut self, prepare: fn(&mut World), kinds: Kinds3D) {
+        (self.prepare, self.kinds) = (Some(prepare), Some(kinds));
     }
 
     /// Asks for one step at the end of this tick and of every one after it. Every physical component does so once and has
@@ -89,6 +96,29 @@ impl Physics3D {
     }
     pub fn take_problems(&mut self) -> Vec<Problem3D> {
         std::mem::take(&mut self.state_mut().problems)
+    }
+}
+
+impl State {
+    /// Puts the blows of the last step among what has happened, for each of the two that hit each other. Only if somebody
+    /// wants to know.
+    fn tell_blows(&mut self, world: &mut World, kinds: Option<Kinds3D>) {
+        if self.blows.is_empty() {
+            return;
+        }
+        let mut blows = std::mem::take(&mut self.blows);
+        if world.resources.contains::<Happenings>() {
+            for blow in &blows {
+                for (on, by) in [(blow.between[0], blow.between[1]), (blow.between[1], blow.between[0])] {
+                    let made_of = kinds.map(|kinds| kinds(world, on, Some(blow.place))).unwrap_or_default();
+                    let size = 0.1 * blow.strength.cbrt();
+                    let one = Happening { what: What::Blow, place: blow.place, size, strength: blow.strength, made_of, on: Some(on), by: Some(by) };
+                    world.resources.get_or_default::<Happenings>().tell(one);
+                }
+            }
+        }
+        blows.clear();
+        self.blows = blows;
     }
 }
 

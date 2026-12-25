@@ -123,6 +123,7 @@ pub struct Record {
     pub joint: Option<crate::joints::Held>,
     /// The mass of a dynamic body that no collider has.
     pub bare: f32,
+    pub grip: crate::weather::Grip,
     /// The last [`State::sync`] that brought it up to date.
     #[serde(skip)]
     pub seen: u32,
@@ -171,7 +172,17 @@ pub struct State {
     /// Colliders that [`State::sync`] has moved. The queries learn from the step where they are now.
     pub moved: Vec<ColliderHandle>,
     pub events: Collector,
+    /// How hard things have hit each other in the last step.
+    pub blows: Vec<Blow>,
     pub walk: crate::character::Scratch,
+}
+
+/// Two things that have run into each other.
+pub struct Blow {
+    pub between: [EntityId; 2],
+    pub place: Vec3,
+    /// Newton seconds.
+    pub strength: f32,
 }
 
 impl Source {
@@ -214,6 +225,7 @@ impl State {
         self.sim.params.dt = dt;
         self.moved.clear();
         self.contacts.start();
+        self.blows.clear();
         for (entity, impulse, at) in self.pushes.drain(..) {
             let Some(record) = self.records.get(&entity).filter(|r| r.kind == Kind::Dynamic) else {
                 continue;
@@ -319,6 +331,9 @@ impl State {
             if e.event.started() {
                 let (point, normal) = e.place.unwrap_or_else(|| (near, (b.2 - a.2).try_normalize().unwrap_or(Vec3::Y)));
                 self.contacts.begin(a.0, b.0, sensor, point, normal);
+                if e.blow > 0.0 {
+                    self.blows.push(Blow { between: [a.0, b.0], place: point, strength: e.blow });
+                }
             } else {
                 self.contacts.end(a.0, b.0, sensor, near);
             }
