@@ -16,7 +16,7 @@ struct GpuView {                      // 12720 bytes, uniform
     frame: u32, instance_count: u32, page_capacity: u32, sw_max_px: f32,
     detail: vec4<f32>,                // 1 / distance from which the allowed error grows, 1 where INSTANCE_COARSER counts, strength of the wind now and before
     wind: GpuWind, wind_before: GpuWind,
-    glow: vec4<f32>,                  // x: the share of the light of everything that glows, y: see `cubes_finer`
+    glow: vec4<f32>,                  // x: the share of the light of everything that glows, y: see `cubes_count`
 }
 struct GpuInstance {                  // 128 bytes
     world: mat3x4<f32>,               // three ROWS of the affine matrix; p' = vec4(p, 1) * world
@@ -73,7 +73,7 @@ const C_NODES_P1 = 0u; const C_NODES_P2 = 16u;                 // + BVH level
 const C_OCCLUDED_INSTANCES = 32u; const C_CLUSTERS = 33u;      // + pass
 const C_VISIBLE = 35u; const C_RASTER = 36u;                   // + bin (opaque, masked, software)
 const C_RASTER_P1 = 39u;                                       // + bin, latched after pass 1
-const C_OVERFLOW = 42u; const C_REQUESTS = 43u; const C_TRIANGLES = 44u;
+const C_OVERFLOW = 42u; const C_REQUESTS = 43u; const C_TRIANGLES = 44u; const C_CUBES = 45u;
 const BIN_OPAQUE = 0u; const BIN_MASKED = 1u; const BIN_SOFTWARE = 2u;
 
 /// One of four words. With `four[index]` the compiler for DX12 copies them to memory first, for each pixel and place.

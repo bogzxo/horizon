@@ -563,6 +563,8 @@ pub struct Stats3D {
     /// Of all clusters that were drawn, those that came before anything was known of what this frame hides.
     pub clusters_first: u32,
     pub triangles: u32,
+    /// Those of them that stand for the cubes of far plants, six for each brick of 64 cells.
+    pub triangles_of_cubes: u32,
     /// The pixel error that was drawn with, which a budget or full lists can make larger than the settings say. The
     /// largest of all views, up to `Settings3D::detail_distance`.
     pub error_px: f32,
@@ -596,7 +598,7 @@ pub struct Stats3D {
 
 impl Stats3D {
     /// What culling counted, with a name for each.
-    pub fn culled(&self) -> [(&'static str, u32); 7] {
+    pub fn culled(&self) -> [(&'static str, u32); 8] {
         [
             ("instances", self.instances),
             ("instances seen", self.instances_seen),
@@ -605,6 +607,7 @@ impl Stats3D {
             ("clusters drawn", self.clusters_hardware + self.clusters_software),
             ("clusters drawn first", self.clusters_first),
             ("triangles", self.triangles),
+            ("triangles of cubes", self.triangles_of_cubes),
         ]
     }
 }
@@ -620,6 +623,7 @@ impl Default for Stats3D {
             clusters_software: 0,
             clusters_first: 0,
             triangles: 0,
+            triangles_of_cubes: 0,
             error_px: 0.0,
             over_budget: false,
             pages_resident: 0,

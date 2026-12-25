@@ -45,6 +45,8 @@ pub struct Options {
 #[derive(Default)]
 pub struct Frame {
     pub triangles: u32,
+    /// Those of them that stand for cubes.
+    pub triangles_of_cubes: u32,
     pub clusters_tested: u32,
     pub clusters_drawn: u32,
     pub clusters_software: u32,
@@ -481,6 +483,7 @@ impl Stage {
         let ms: Vec<f64> = stats.gpu_ms.iter().map(|(_, ms)| f64::from(*ms)).collect();
         let frame = Frame {
             triangles: at(C_TRIANGLES),
+            triangles_of_cubes: at(C_CUBES),
             clusters_tested: at(C_CLUSTERS) + at(C_CLUSTERS + 1),
             clusters_drawn: at(C_VISIBLE),
             clusters_software: at(C_RASTER + BIN_SOFTWARE),

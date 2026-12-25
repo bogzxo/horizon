@@ -145,8 +145,8 @@ fn is_occluded(instance: u32, center: vec3<f32>, extent: vec3<f32>, now: WorldBo
 // Appending. If every invocation added to the shared counters by itself, they would all wait for the same
 // word. So a workgroup counts among itself first, one invocation takes the places of all, and then each
 // fills its own. Every place that exists is filled, because the next dispatch reads up to the counter.
-var<workgroup> wanted: array<atomic<u32>, 6>;
-var<workgroup> places: array<u32, 6>;
+var<workgroup> wanted: array<atomic<u32>, 7>;
+var<workgroup> places: array<u32, 7>;
 
 /// Takes the places of a whole workgroup in one list. `kind` is the list's number in `wanted`.
 fn take(kind: u32, counter: u32) -> u32 {
@@ -271,19 +271,11 @@ fn cs_instance_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local
 // Lists of cs_node_cull. Clusters have one list a pass.
 const NODES_NOW = 0u; const NODES_LATER = 1u; const CLUSTERS_NOW = 2u;
 
-/// The errors of the group a cluster was simplified into and of the one it came from. Of the triangles in front of the finest cubes
-/// the first is that of cubes, so both sides of every change ask for the same.
-fn errors_of(c: GpuClusterHeader) -> vec2<f32> {
-    let own = (c.layout_bits & CLUSTER_BRICKS) != 0u;
-    let next = own || (c.layout_bits & CLUSTER_NEAR_FADES) != 0u;
-    return vec2<f32>(c.parent_error, c.self_error) * select(vec2<f32>(1.0), vec2<f32>(cubes_finer()), vec2<bool>(next, own));
-}
-
 /// Which list a child of a node goes to.
 fn judge_child(node: GpuBvhChild, instance: u32) -> u32 {
     if node.child == NONE { return DROP; }
     let world = instances[instance].world;
-    if !may_refine(sphere_of(instance, node.lod_sphere), node.max_parent_error * cubes_finer() * stretch_of(instance), world,
+    if !may_refine(sphere_of(instance, node.lod_sphere), node.max_parent_error * max(cubes_count(), 1.0) * stretch_of(instance), world,
                    instances[instance].max_scale, error_scale(instance), falloff(instance)) {
         return DROP;
     }
@@ -407,7 +399,7 @@ fn faces_away(c: GpuClusterHeader, world: mat3x4<f32>, scale: f32) -> bool {
 const SOLID_LEAVES = 4.0; const MOST_SOFTWARE_PX = 128.0;
 
 // Lists of cs_cluster_cull: the three bins by their numbers, then these. Triangles are only counted.
-const CLUSTER_LATER = 3u; const VISIBLE = 4u; const TRIANGLES = 5u;
+const CLUSTER_LATER = 3u; const VISIBLE = 4u; const TRIANGLES = 5u; const CUBES = 6u;
 var<workgroup> crowded: bool;
 
 /// Metres that a moving camera covers until a page that is asked for now is there. 0 while it stands.
@@ -432,7 +424,7 @@ fn look_ahead(c: GpuClusterHeader, instance: u32, world: mat3x4<f32>, scale: f32
     if is_resident(c.child_page) { use_page(c.child_page); return; }
     if atomicLoad(&counters[C_REQUESTS]) >= REQUEST_CAP / 2u || !stamp(c.child_page) { return; }
     let at = atomicAdd(&counters[C_REQUESTS], 1u);
-    if at < REQUEST_CAP { requests[at] = vec2<u32>(c.child_page | REQUEST_AHEAD, urgency(c, c.self_error, c.lod_sphere, instance)); }
+    if at < REQUEST_CAP { requests[at] = vec2<u32>(c.child_page | REQUEST_AHEAD, urgency(c, errors_of(c).y, c.lod_sphere, instance)); }
 }
 
 /// Asks for the page of a cluster that would be drawn if it were there. What is drawn in its place asks only for the next finer
@@ -442,7 +434,7 @@ fn look_ahead(c: GpuClusterHeader, instance: u32, world: mat3x4<f32>, scale: f32
 fn ask_for_itself(c: GpuClusterHeader, instance: u32) {
     if atomicLoad(&counters[C_REQUESTS]) >= REQUEST_CAP / 2u || !stamp(c.page) { return; }
     let at = atomicAdd(&counters[C_REQUESTS], 1u);
-    if at < REQUEST_CAP { requests[at] = vec2<u32>(c.page, urgency(c, c.parent_error, c.parent_sphere, instance)); }
+    if at < REQUEST_CAP { requests[at] = vec2<u32>(c.page, urgency(c, errors_of(c).x, c.parent_sphere, instance)); }
 }
 
 /// The bin of a cluster that is drawn, `CLUSTER_LATER` for one the next pass decides about, or `DROP`.
@@ -470,7 +462,7 @@ fn judge_cluster(c: GpuClusterHeader, instance: u32) -> u32 {
         if is_resident(c.child_page) { use_page(c.child_page); return DROP; }
         if stamp(c.child_page) {
             let at = atomicAdd(&counters[C_REQUESTS], 1u);
-            if at < REQUEST_CAP { requests[at] = vec2<u32>(c.child_page, urgency(c, c.self_error, c.lod_sphere, instance)); }
+            if at < REQUEST_CAP { requests[at] = vec2<u32>(c.child_page, urgency(c, errors_of(c).y, c.lod_sphere, instance)); }
         }
     }
     if !refined.y && c.child_page != NONE && travel() > 0.0 { look_ahead(c, instance, world, scale); }
@@ -523,10 +515,12 @@ fn cs_cluster_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
     var kind = DROP;
     var item = GpuWorkItem(0u, 0u);
     var triangles = 0u;
+    var of_cubes = false;
     if id.x < known.count {
         item = enter(cluster_queue[params.pass_index * CLUSTER_CAP + id.x]);
         let c = headers[item.index];
         triangles = (c.counts >> 8u) & 255u;
+        of_cubes = (c.layout_bits & CLUSTER_BRICKS) != 0u;
         kind = judge_cluster(c, item.instance);
     }
     var place = 0u;
@@ -536,6 +530,7 @@ fn cs_cluster_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
         if kind != CLUSTER_LATER {
             shown = atomicAdd(&wanted[VISIBLE], 1u);
             atomicAdd(&wanted[TRIANGLES], triangles);
+            if of_cubes { atomicAdd(&wanted[CUBES], triangles); }
         }
     }
     workgroupBarrier();
@@ -549,6 +544,7 @@ fn cs_cluster_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
         if !crowded {
             for (var bin = 0u; bin < 3u; bin++) { take(bin, C_RASTER + bin); }
             take(TRIANGLES, C_TRIANGLES);
+            take(CUBES, C_CUBES);
         }
     }
     workgroupBarrier();
@@ -560,6 +556,7 @@ fn cs_cluster_cull(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_
     if crowded {
         at = atomicAdd(&counters[C_RASTER + kind], 1u);
         atomicAdd(&counters[C_TRIANGLES], triangles);
+        if of_cubes { atomicAdd(&counters[C_CUBES], triangles); }
     }
     visible_clusters[visible] = GpuVisibleCluster(leave(item).instance, item.index);
     raster_list[kind * VISIBLE_CAP + at] = visible;

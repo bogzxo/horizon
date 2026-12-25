@@ -328,6 +328,89 @@ fn gpu_cut_equals_reference_cut_of_cooked_meshes() {
     }
 }
 
+/// Cubes that may be larger than the error, or have to be smaller: the shader draws the cut of a mesh whose cubes have other errors, with
+/// no hole and nothing twice. Where they may be larger they begin where they do without it. While one level goes over into the next both
+/// are drawn, and that ends before the triangles begin.
+#[test]
+#[ignore = "needs a GPU"]
+fn larger_cubes_are_a_cut_and_begin_no_nearer() {
+    crate::trial::set("look_ahead=0").unwrap();
+    let bush = crate::raster::software::tests::bush();
+    let is_cube = |id: u32| bush.clusters[id as usize].layout_bits & CLUSTER_BRICKS != 0;
+    let finest = bush.clusters.iter().find(|c| c.layout_bits & CLUSTER_BRICKS != 0 && c.layout_bits & CLUSTER_NEAR_FADES != 0);
+    let finest = *finest.expect("the bush has cubes");
+    /// What view.rs would write for the case, after `only_the_cut`.
+    fn counting<const PERCENT: u32>(uniform: &mut GpuView) {
+        only_the_cut(uniform);
+        uniform.glow[1] = PERCENT as f32 / 100.0;
+    }
+    // What it comes to is worked out here again: never less than half of 1 and the fade.
+    let cases: [(fn(&mut GpuView), f32); 4] =
+        [(counting::<100>, 1.0), (counting::<50>, 0.5), (counting::<80>, 0.8), (counting::<200>, 2.0)];
+    for device in no_features() {
+        let mut rig = Rig::new(device, vec![(bush.clone(), EVERYTHING)], vec![]);
+        rig.hardware = HardwareRaster::MeshShaders;
+        // Levels only fade where there is a compute raster.
+        rig.software = 16.0;
+        for fade in [0.0, crate::trial::FADE.usual] {
+            crate::trial::FADE.set(fade);
+            let mut cubes_drawn = [0usize; 4];
+            for step in 0..160u32 {
+                // From well inside the triangles to where only coarse cubes are left, in steps of about 4 %.
+                let away = finest.lod_sphere[3] + (step as f32 * 0.06).exp2();
+                let camera = camera(Vec3::ZERO, 0.0, 0.0);
+                let middle = Vec3::from_slice(&finest.lod_sphere[..3]);
+                let mut placed = instance(0, Vec3::NEG_Z * away - middle, Quat::IDENTITY, Vec3::ONE);
+                placed.flags |= INSTANCE_NO_CONE;
+                rig.world.instances = vec![placed];
+                let settings = Settings3D { threshold_px: 0.5, detail_distance: 0.0, ..Default::default() };
+                let mut near_ones: Option<Vec<u32>> = None;
+                for (case, (adjust, asked)) in cases.into_iter().enumerate() {
+                    rig.adjust = Some(adjust);
+                    let uniform = rig.draw(0, View3D { extent: [1920, 1080], settings: settings.clone(), ..view(camera) });
+                    assert!((uniform.detail[1] - 1.0 - fade).abs() < 1e-6, "the view fades");
+                    let counts = f32::max(asked, 0.5 * (1.0 + fade));
+                    let mut other = bush.clone();
+                    for c in &mut other.clusters {
+                        let (near, cube) = (c.layout_bits & CLUSTER_NEAR_FADES != 0, c.layout_bits & CLUSTER_BRICKS != 0);
+                        if cube {
+                            c.parent_error *= counts;
+                            c.self_error *= if near { counts.max(1.0) } else { counts };
+                        } else if near {
+                            c.parent_error *= counts.max(1.0);
+                        }
+                        // A level that goes over into the next stays until the end of that.
+                        if c.layout_bits & CLUSTER_FADES != 0 {
+                            c.self_error /= 1.0 + fade;
+                        }
+                    }
+                    let local = local_point(&placed, uniform.camera_pos.into());
+                    let expected = reference_cut(&other, local, uniform.near, detail_of(&uniform, &placed), EVERYTHING);
+                    let mut found: Vec<u32> = rig.visible().iter().map(|v| v.cluster - rig.meshes[0].gpu.cluster_base).collect();
+                    found.sort_unstable();
+                    let name = format!("{}, fade {fade}, {asked} at {away} m", rig.name);
+                    assert_eq!(found, expected, "{name}");
+                    cubes_drawn[case] += found.iter().filter(|id| is_cube(**id)).count();
+                    if asked <= 1.0 {
+                        let mixed = found.iter().any(|id| is_cube(*id)) && found.iter().any(|id| !is_cube(*id));
+                        assert!(!mixed, "{name}: cubes and triangles of one bush are drawn together");
+                        // The same triangles, or none, whatever cubes may do.
+                        let triangles: Vec<u32> = found.iter().copied().filter(|id| !is_cube(*id)).collect();
+                        assert_eq!(*near_ones.get_or_insert_with(|| triangles.clone()), triangles, "{name}: cubes begin elsewhere");
+                    }
+                    let cubes: u32 = found.iter().filter(|id| is_cube(**id)).map(|id| u32::from(bush.clusters[*id as usize].counts[1])).sum();
+                    let all: u32 = found.iter().map(|id| u32::from(bush.clusters[*id as usize].counts[1])).sum();
+                    let counters = rig.counters();
+                    assert_eq!([C_TRIANGLES, C_CUBES].map(|slot| counters[slot as usize]), [all, cubes], "{name}: what was counted");
+                }
+            }
+            println!("{}, fade {fade}: clusters of cubes drawn {cubes_drawn:?}", rig.name);
+            assert!(cubes_drawn[1] < cubes_drawn[2] && cubes_drawn[2] < cubes_drawn[0] && cubes_drawn[0] < cubes_drawn[3]);
+        }
+    }
+    crate::trial::FADE.set(crate::trial::FADE.usual);
+}
+
 /// Distances where a group's answer hangs on the last bits. A node that rounds differently from the groups
 /// below it, or a parent that rounds differently from its children, would leave a hole or draw both.
 #[test]
