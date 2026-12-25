@@ -9,6 +9,9 @@ mod game;
 #[cfg(feature = "scripting")]
 #[path = "horizon_player/repeat.rs"]
 mod repeat;
+#[cfg(feature = "scripting")]
+#[path = "horizon_player/watch.rs"]
+mod watch;
 
 use std::{
     cell::RefCell,
@@ -50,7 +53,7 @@ use game::entry_scene_from_manifest;
 use hidl_compiler::packages::Code;
 use game::{Files, Game, Player, Progress};
 
-const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--pack FILE.hpak] [--bridge ENDPOINT] [--headless-ticks N] [--verify-replay N] [--repeat FILE [--sums-every N] [--keep-state TICK]] [--code machine|interpreted] [--history TIME] [--history-memory MB] [--states true|false] [--wait-for-debugger] [--dap] [--emit-hni FILE] [--emit-shaders FILE]\n  The project says the first four of these in its blocks run and build. What is written here counts more.\n  --code          interpreted reads the scripts step by step and makes no machine code at all, which is\n                  many times slower for whatever calculates\n  --history       how far an editor or a debugger can go back, such as 30s. A project that nobody looks into\n                  keeps none unless it is given a time here, and 0s is none in any case\n  --history-memory  the most memory it may take. The oldest goes first\n  --states        whether an editor can keep states of the game and load them again\n  --wait-for-debugger  with --bridge, let no tick begin before a debugger said where to stop, for up to 10 s\n  --dap           speak the Debug Adapter Protocol on standard input and output, and wait for that debugger\n  --repeat        with --headless-ticks, let a made-up player play. The first run writes FILE,\n                  and the next one says whether it goes the same way\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni\n  --emit-shaders  write the shaders that DX12 compiled on this computer in the last days and exit;\n                  as shaders.dxil beside a program they make its first start seconds shorter";
+const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--pack FILE.hpak] [--bridge ENDPOINT] [--headless-ticks N] [--verify-replay N] [--repeat FILE [--sums-every N] [--keep-state TICK]] [--code machine|interpreted] [--history TIME] [--history-memory MB] [--states true|false] [--wait-for-debugger] [--dap] [--watch] [--emit-hni FILE] [--emit-shaders FILE]\n  The project says the first four of these in its blocks run and build. What is written here counts more.\n  --code          interpreted reads the scripts step by step and makes no machine code at all, which is\n                  many times slower for whatever calculates\n  --history       how far an editor or a debugger can go back, such as 30s. A project that nobody looks into\n                  keeps none unless it is given a time here, and 0s is none in any case\n  --history-memory  the most memory it may take. The oldest goes first\n  --states        whether an editor can keep states of the game and load them again\n  --wait-for-debugger  with --bridge, let no tick begin before a debugger said where to stop, for up to 10 s\n  --dap           speak the Debug Adapter Protocol on standard input and output, and wait for that debugger\n  --watch         with --project, take files that are saved while the game runs, and say so on standard\n                  error. Scripts, pictures, sounds and models change in the game at once\n  --repeat        with --headless-ticks, let a made-up player play. The first run writes FILE,\n                  and the next one says whether it goes the same way\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni\n  --emit-shaders  write the shaders that DX12 compiled on this computer in the last days and exit;\n                  as shaders.dxil beside a program they make its first start seconds shorter";
 
 #[derive(Clone)]
 struct Options {
@@ -77,6 +80,9 @@ struct Options {
     /// The debugger is at standard input and output.
     #[cfg(feature = "scripting")]
     dap: bool,
+    /// Saved files come into the game that runs.
+    #[cfg(feature = "scripting")]
+    watch: bool,
     #[cfg(feature = "scripting")]
     emit_hni: Option<PathBuf>,
     /// The file, how many ticks lie between two sums, and the tick whose state is kept.
@@ -102,7 +108,7 @@ fn options() -> Result<Option<Options>, String> {
     let mut headless_ticks = None;
     let mut verify_replay = None;
     #[cfg(feature = "scripting")]
-    let (mut wait_for_debugger, mut dap, mut emit_hni) = (false, false, None);
+    let (mut wait_for_debugger, mut dap, mut watch, mut emit_hni) = (false, false, false, None);
     #[cfg(feature = "scripting")]
     let (mut repeat, mut sums_every, mut keep_state) = (None, 600, None);
     #[cfg(feature = "scripting")]
@@ -122,6 +128,11 @@ fn options() -> Result<Option<Options>, String> {
         #[cfg(feature = "scripting")]
         if argument == "--dap" {
             (dap, wait_for_debugger) = (true, true);
+            continue;
+        }
+        #[cfg(feature = "scripting")]
+        if argument == "--watch" {
+            watch = true;
             continue;
         }
         let key = argument.to_str().ok_or("argument name must be UTF-8")?;
@@ -196,6 +207,10 @@ fn options() -> Result<Option<Options>, String> {
     if repeat.is_some() && headless_ticks.is_none() {
         return Err("--repeat requires --headless-ticks".into());
     }
+    #[cfg(feature = "scripting")]
+    if watch && (project.is_none() || bridge.is_some() || dap) {
+        return Err("--watch requires --project, and neither --bridge nor --dap, whose editor saves files itself".into());
+    }
     if project.is_some() && pack.is_some() {
         return Err("pass either --project or --pack, not both".into());
     }
@@ -234,6 +249,8 @@ fn options() -> Result<Option<Options>, String> {
         wait_for_debugger,
         #[cfg(feature = "scripting")]
         dap,
+        #[cfg(feature = "scripting")]
+        watch,
         #[cfg(feature = "scripting")]
         emit_hni,
         #[cfg(feature = "scripting")]
@@ -958,12 +975,17 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         true => Some(dap::link()?),
         false => None,
     };
+    #[cfg(feature = "scripting")]
+    let saved_files = match &options.project {
+        Some(project) if options.watch => Some(watch::link(&dunce::canonicalize(project)?)?),
+        _ => None,
+    };
     #[cfg(feature = "nanite")]
     #[cfg_attr(not(feature = "scripting"), expect(unused_mut))]
     let mut models = options.project.clone();
-    // The IDE behind a bridge reloads scripts and counts their lines, which only the VM can.
+    // Only the VM can reload scripts, and count their lines for the IDE behind a bridge.
     #[cfg(feature = "scripting")]
-    let wants_native = options.code != Some(Code::Interpreted) && !options.is_looked_into();
+    let wants_native = options.code != Some(Code::Interpreted) && !options.is_looked_into() && !options.watch;
     #[cfg(feature = "scripting")]
     let files = if let Some(pack_path) = &options.pack {
         let pack = open_pack(pack_path)?;
@@ -1078,8 +1100,8 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         if options.is_looked_into() {
             host.allow_states(options.states.unwrap_or(own.states));
             host.await_debugger(options.wait_for_debugger);
-        } else if options.headless_ticks.is_none() {
-            // Nobody is there who could mend a script, so a player goes on playing.
+        } else if options.headless_ticks.is_none() || options.watch {
+            // Nobody can go back to where a script failed, so the game goes on, also while somebody mends the script.
             host.go_on_after_faults();
         }
     }
@@ -1118,12 +1140,19 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
     let link = match &options.bridge {
         Some(endpoint) => Some(bridge::spawn_io_pump(bridge::connect_endpoint(endpoint)?)?),
         #[cfg(feature = "scripting")]
-        None => own_debugger,
+        None => own_debugger.or(saved_files),
         #[cfg(not(feature = "scripting"))]
         None => None,
     };
     if let Some(mut link) = link {
-        end_with_the_editor(link.clone());
+        // Who watches for saved files is a thread of the game itself.
+        #[cfg(feature = "scripting")]
+        let is_looked_into = options.is_looked_into();
+        #[cfg(not(feature = "scripting"))]
+        let is_looked_into = true;
+        if is_looked_into {
+            end_with_the_editor(link.clone());
+        }
         let hello = link.send(&BridgeMessage::Hello(HelloMessage {
             protocol_version: bridge::PROTOCOL_VERSION,
             pid: std::process::id() as i32,
