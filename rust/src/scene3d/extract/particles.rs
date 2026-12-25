@@ -11,9 +11,10 @@ use super::super::textures::{TextureTable, Used};
 use super::super::uses::{UseTable, UsesId};
 use crate::components2d::ParticleSpace;
 use crate::components3d::{
-    AssetPath, Material3D, ParticleBlend3D, ParticleEmitter3D, ParticleLands3D, ParticleLook3D, ParticleShape3D, WorldEnvironment3D,
+    AssetPath, Material3D, ParticleBlend3D, ParticleEmitter3D, ParticleLands3D, ParticleLook3D, ParticleShape3D,
 };
 use crate::physics3d::Physics3D;
+use crate::render3d::wind::IN_A_GUST;
 use crate::render3d::particles::{Emitter, Floor, Lands, Look, NO_GROUND, Shape};
 use crate::scene::{ComponentId, World};
 
@@ -26,8 +27,6 @@ const CELL: [f32; 2] = [0.125, 4.0];
 const DEEP: f32 = 200.0;
 /// Metres that an emitter may go up or down before the ground is looked at from its new height.
 const CLIMBS: f32 = 1.0;
-/// Metres a second of a wind with a strength of 1.
-const BLOWS: f32 = 12.0;
 /// Texels that a picture gets along its side.
 const TEXELS: f32 = 256.0;
 /// Seconds by which the time of a world may go back before everything begins anew.
@@ -171,7 +170,8 @@ pub(super) struct Flows {
 pub(super) struct Around<'w> {
     pub world: &'w World,
     pub time: f64,
-    pub look: Option<&'w WorldEnvironment3D>,
+    /// Metres a second of the wind, on average.
+    pub wind: Vec3,
     pub camera: Option<Vec3>,
     /// The last frame is, or will be, on the screen.
     pub drawn: bool,
@@ -195,10 +195,8 @@ impl Flows {
         }
         self.walk = self.walk.wrapping_add(1);
         let physics = around.world.resources.get::<Physics3D>();
-        let wind = around.look.map_or(Vec3::ZERO, |look| {
-            let way = Vec2::from_angle(look.wind_direction.to_radians()) * look.wind_strength * BLOWS;
-            Vec3::new(way.x, 0.0, way.y) * crate::render3d::trial::WIND_STRENGTH.get()
-        });
+        // They may land where the strongest gust carries them.
+        let wind = around.wind * IN_A_GUST;
         let mut budget = RAYS;
         for (component, place) in &self.listed {
             let Some(from) = around.world.component::<ParticleEmitter3D>(*component) else { continue };
@@ -244,7 +242,7 @@ impl Flows {
                 uses.see(set, TEXELS, true);
             }
             let picture = flow.picture.as_ref().and_then(|picture| materials.earth(picture.run, 0));
-            self.out.push(emitter(from, flow, place, around.time, wind, picture));
+            self.out.push(emitter(from, flow, place, around.time, picture));
         }
         self.listed.clear();
         self.by_component.retain(|component, flow| {
@@ -254,6 +252,11 @@ impl Flows {
             }
             stays
         });
+    }
+
+    /// Whether the wind has a hold on any of them.
+    pub fn feels_wind(&self) -> bool {
+        self.out.iter().any(|emitter| emitter.wind > 0.0 && emitter.drag > 0.0)
     }
 
     /// Whether anything of it moves, so that the next frame looks different.
@@ -370,7 +373,7 @@ impl Flow {
     }
 }
 
-fn emitter(from: &ParticleEmitter3D, flow: &Flow, place: Affine3, time: f64, wind: Vec3, material: Option<u32>) -> Emitter {
+fn emitter(from: &ParticleEmitter3D, flow: &Flow, place: Affine3, time: f64, material: Option<u32>) -> Emitter {
     let linear = |color: crate::core::Color| -> [f32; 4] {
         let c = color.linear();
         [c.r, c.g, c.b, c.a]
@@ -402,7 +405,7 @@ fn emitter(from: &ParticleEmitter3D, flow: &Flow, place: Affine3, time: f64, win
         lifetime_spread: from.lifetime_spread,
         pull: from.gravity,
         drag: from.drag,
-        wind: wind * from.wind.clamp(0.0, 1.0),
+        wind: from.wind,
         turbulence: from.turbulence,
         turbulence_size: from.turbulence_size,
         lands: match from.lands {
@@ -468,7 +471,7 @@ mod tests {
             let entity = self.world.entity(self.id)?;
             let component = entity.component_infos().next()?.id;
             self.flows.listed.push((component, Affine3::from_translation(place)));
-            let around = Around { world: &self.world, time, look: None, camera: Some(Vec3::new(5.0, 2.0, 5.0)), drawn: true, cut: false };
+            let around = Around { world: &self.world, time, wind: Vec3::ZERO, camera: Some(Vec3::new(5.0, 2.0, 5.0)), drawn: true, cut: false };
             self.flows.go_on(&around, &mut self.materials, &mut self.textures, &mut self.uses, &mut vec![]);
             self.flows.out.first().cloned()
         }

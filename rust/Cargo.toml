@@ -42,6 +42,7 @@ horizon-atlas = { path = "crates/horizon-atlas" }
 horizon-lighting = { path = "crates/horizon-lighting" }
 horizon-tooling = { path = "crates/horizon-tooling" }
 horizon-scene = { path = "crates/horizon-scene" }
+horizon-nature = { path = "crates/horizon-nature" }
 horizon-bridge = { path = "crates/horizon-bridge" }
 horizon-mesh3d = { path = "crates/horizon-mesh3d" }
 horizon-nanite = { path = "crates/horizon-nanite" }
@@ -137,6 +138,7 @@ horizon-audio = { workspace = true, optional = true }
 horizon-content = { workspace = true, optional = true }
 horizon-tween = { workspace = true, optional = true }
 horizon-camera.workspace = true
+horizon-nature.workspace = true
 horizon-tilemap = { workspace = true, optional = true }
 horizon-particles = { workspace = true, optional = true }
 horizon-text.workspace = true

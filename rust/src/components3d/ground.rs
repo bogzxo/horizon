@@ -15,6 +15,7 @@ use super::{AssetPath, MeshShapes3D, NaniteMesh3D};
 use crate::assets2d::ComponentNames;
 use crate::assets3d::TextureSource;
 use crate::graphics::{Filter, Image};
+use crate::nature::MadeOf;
 use crate::render3d::nanite::CollisionMesh;
 use crate::scene::{ComponentId, Entity, EntityId, SeenChanges, World};
 
@@ -67,6 +68,10 @@ pub struct GroundLayer3D {
     /// Where it lies: the base wherever nothing is painted, the others where the mask has their colour. Of two layers
     /// with the same one the first counts.
     pub paint: GroundPart3D,
+    /// What it is made of. Its weight, its grip, the sound of a step on it and how it looks in the rain go by that. `Auto`
+    /// goes by a word in the name of the component.
+    #[serde(default)]
+    pub made_of: MadeOf,
     /// Colour of the surface, multiplied with its map.
     pub base_color: Vec4,
     /// 0 mirrors, 1 is dull.
@@ -96,6 +101,7 @@ impl Default for GroundLayer3D {
     fn default() -> Self {
         Self {
             paint: GroundPart3D::Base,
+            made_of: MadeOf::Auto,
             base_color: Vec4::ONE,
             roughness: 1.0,
             normal_strength: 1.0,

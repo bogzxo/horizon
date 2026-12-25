@@ -17,7 +17,7 @@ use crate::raster::hardware::rig::{Random, Rig};
 use crate::shaders::compose;
 use crate::resources::{Capacity, ViewResources, storage_buffer};
 use crate::view::{ViewInputs, gpu_view, instance_rows};
-use crate::wind::Wind;
+use crate::wind::{Sways, Wind};
 use crate::{Camera, GiMode, InlineJobs, MeshHandle, PageJobs, RenderWorld3D, Settings3D, SoftwareRaster};
 
 pub const NOON_LUX: f32 = 90_000.0;

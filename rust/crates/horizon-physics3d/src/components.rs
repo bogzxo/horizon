@@ -1,4 +1,5 @@
 use glam::Vec3;
+use horizon_nature::MadeOf;
 use horizon_scene::{Component, Context, EntityId, Resources};
 use serde::{Deserialize, Serialize};
 
@@ -123,6 +124,10 @@ pub struct Collider3D {
     pub layer: u32,
     /// The layers it touches.
     pub mask: u32,
+    /// What it is made of. Its weight, its grip, the sound of a step on it and how it looks in the rain go by that. `Auto`
+    /// goes by what the painted ground, the material or a word in a name says.
+    #[serde(default)]
+    pub made_of: MadeOf,
     /// The shape `Convex` and `Mesh` stand for. The engine fills it in from the sibling's `.hmesh`, and it
     /// is no document field.
     pub geometry: Option<ShapeKey>,
@@ -140,6 +145,7 @@ impl Default for Collider3D {
             enabled: true,
             layer: 1,
             mask: ALL_LAYERS,
+            made_of: MadeOf::Auto,
             geometry: None,
         }
     }

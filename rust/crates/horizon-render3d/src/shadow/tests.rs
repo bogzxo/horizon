@@ -20,6 +20,7 @@ use super::{BOX_CAP, LOCAL_PAGES, LOCAL_STRIDE, PAGE_TEXELS, S_BOXES, near_group
 use crate::cull::tests::with_raster;
 use crate::light::tests::Stage;
 use crate::material::textures::{MapArrays, MapKind, map_handle};
+use crate::wind::Sways;
 use crate::{CookedTexture, GiMode, RenderWorld3D, TextureFormat3D, TexturePart};
 
 const POOL: [u32; 2] = [4096, 4096];

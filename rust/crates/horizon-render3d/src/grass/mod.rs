@@ -23,14 +23,14 @@ use crate::material::textures::map_bindings;
 use crate::pass::*;
 use crate::inputs::Input;
 use crate::resources::*;
-use crate::shaders::{COMMON, DRIFT, GEOMETRY, RESOLVE, TYPES, WIND};
+use crate::shaders::{COMMON, DRIFT, GEOMETRY, GUSTS, RESOLVE, TYPES, WIND};
 use crate::sky::bind;
 
 const C: ShaderStages = ShaderStages::COMPUTE;
 const V: ShaderStages = ShaderStages::VERTEX;
 const F: ShaderStages = ShaderStages::FRAGMENT;
 const VF: ShaderStages = ShaderStages::VERTEX_FRAGMENT;
-const SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, WIND, RESOLVE, DRIFT, include_str!("grass.wgsl")];
+const SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, DRIFT, include_str!("grass.wgsl")];
 
 pub const PASSES: &[PassDesc] = &[
     PassDesc {

@@ -14,7 +14,7 @@ use crate::frame::{ArgsStep, Commands, FrameContext, Occlusion, Passes, Step};
 use crate::glass::panes::{Panes, no_depth};
 use crate::pass::*;
 use crate::resources::{Gpu, MAX_LIGHTS, SceneResources, ViewResources, storage_buffer, uniform_buffer};
-use crate::shaders::{COMMON, GEOMETRY, RESOLVE, TYPES, WIND};
+use crate::shaders::{COMMON, GEOMETRY, GUSTS, RESOLVE, TYPES, WIND};
 use crate::sky::{SKY_LIGHT, bind, filtering, texture_smooth};
 use crate::view::{ViewInputs, gpu_view};
 use crate::{Camera, GiMode, HardwareRaster, Projection3D, RenderWorld3D, Settings3D, SoftwareRaster, View3D};
@@ -41,7 +41,7 @@ pub const FACE: PassDesc = PassDesc {
     also: &[],
     kind: PassKind::Compute,
     max_storage: 8,
-    shader: &[COMMON, TYPES, GEOMETRY, WIND, RESOLVE, SKY_LIGHT, include_str!("face.wgsl")],
+    shader: &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, SKY_LIGHT, include_str!("face.wgsl")],
     groups: &[
         &[
             uniform::<GpuView>(0, C),

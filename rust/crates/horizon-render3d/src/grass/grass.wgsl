@@ -8,7 +8,7 @@
 //
 // With the distance blades go one by one, always the ones with the highest numbers, and those that stay grow wider.
 // So the ground stays covered alike, and nothing jumps. Towards its reach grass turns into the ground that it stands on.
-// Put it after common.wgsl, types.wgsl, geometry.wgsl, wind.wgsl, resolve.wgsl, whose motion and maps it uses, and drift.wgsl.
+// Put it after common.wgsl, types.wgsl, geometry.wgsl, gusts.wgsl, wind.wgsl, resolve.wgsl, whose motion and maps it uses, and drift.wgsl.
 struct Field {
     origin: vec2<f32>,                // of sample 0, in world space
     spacing: f32,                     // metres between two samples

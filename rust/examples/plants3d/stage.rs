@@ -13,6 +13,7 @@ use horizon::components3d::*;
 use horizon::core::Color;
 use horizon::core::threading::WorkScheduler;
 use horizon::graphics::GraphicsDevice;
+use horizon::nature::Weather;
 use horizon::render3d::frame::FRAME;
 use horizon::render3d::nanite::CookOptions;
 use horizon::render3d::nanite::gpu::*;
@@ -214,6 +215,7 @@ impl Stage {
         entities.add(sun, shining);
         let surroundings = spawn(&mut entities, "surroundings", Transform3D::default());
         entities.add(surroundings, WorldEnvironment3D::default());
+        entities.add(surroundings, Weather::default());
         let probes = options.probes.unwrap_or(!scene.light_probes.is_empty());
         for volume in scene.light_probes.iter().filter(|_| probes) {
             let at = Transform3D { rotation: volume.rotation(), ..Transform3D::at(volume.at) };
@@ -274,6 +276,9 @@ impl Stage {
             (fill.ambient, fill.sky) = (Vec3::ZERO, 1.0);
         }
         let (ambient, strongest) = parted(fill.ambient);
+        if let Some(mut weather) = self.entities.get_mut::<Weather>(self.surroundings) {
+            weather.wind = self.wind;
+        }
         if let Some(mut environment) = self.entities.get_mut::<WorldEnvironment3D>(self.surroundings) {
             *environment = WorldEnvironment3D {
                 ambient,
@@ -285,7 +290,6 @@ impl Stage {
                 tonemap: ToneMap3D::Agx,
                 exposure: Exposure3D::Manual,
                 exposure_ev100: fill.ev,
-                wind_strength: self.wind,
                 ..Default::default()
             };
         }

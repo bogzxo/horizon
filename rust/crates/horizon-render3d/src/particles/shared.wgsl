@@ -10,7 +10,7 @@ struct Emitter {                      // 336 bytes
     direction: vec3<f32>, narrow: f32,    // the cosine of the angle that they may be off it
     speed: f32, speed_spread: f32, drag: f32, turbulence: f32,
     pull: vec3<f32>, swirls: f32,     // m/s in a second; how many swirls a metre has
-    wind: vec3<f32>, time: f32,       // m/s
+    wind: vec3<f32>, time: f32,       // m/s on average, see air_at
     start_size: f32, end_size: f32, size_spread: f32, stretch: f32,
     start_color: vec4<f32>, end_color: vec4<f32>,
     start_glow: f32, end_glow: f32, lit: f32, covers: f32,     // how much it hides what is behind it, 0 only adds light

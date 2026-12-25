@@ -2,6 +2,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 
+use horizon_nature::turns;
 use horizon_scene::{Context, EntityId, World};
 
 use crate::solver::Source;
@@ -63,7 +64,7 @@ impl Physics3D {
 
     /// The same for a component that has more to do in each tick.
     pub fn keep_going(ctx: &mut Context<'_>) {
-        ctx.commands.every_fixed::<Self>(|world, dt| {
+        ctx.commands.every_fixed::<Self>(turns::PHYSICS, |world, dt| {
             world.resources.get_or_default::<Self>();
             Self::tick(world, dt);
         });

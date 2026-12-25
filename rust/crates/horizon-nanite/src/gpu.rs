@@ -19,7 +19,7 @@ pub struct GpuView {
     /// The wind of this frame and of the last one.
     pub wind: GpuWind, pub wind_before: GpuWind,
 }
-/// The wind at one moment, as `wind.rs` of `horizon-render3d` makes and `wind.wgsl` reads it.
+/// The wind at one moment, as `wind.rs` of `horizon-render3d` makes and `gusts.wgsl` reads it.
 #[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
 pub struct GpuWind {
     /// x is how many 64ths of a cell of `gusts` a metre has. The rest is 0.

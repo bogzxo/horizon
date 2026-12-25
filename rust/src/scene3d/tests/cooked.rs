@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use super::*;
 use crate::assets3d::CookService;
 use crate::core::threading::WorkScheduler;
+use crate::nature::Weather;
 use crate::physics3d::{Collider3D, ColliderShape3D, Filter, Physics3D, RigidBody3D};
 
 struct Project(PathBuf);
@@ -447,7 +448,7 @@ fn a_model_gets_its_wind_without_a_gap() {
         (frame.instances[0].mesh, sways)
     };
     let sky = place(&mut stage.world, Vec3::ZERO);
-    stage.world.add(sky, WorldEnvironment3D { wind_strength: 0.5, ..Default::default() });
+    stage.world.add(sky, Weather { wind: 0.5, ..Default::default() });
     let still = wind(&mut stage, WindKind3D::None, 1.0);
     let grass = wind(&mut stage, WindKind3D::Grass, 1.0);
     let tree = wind(&mut stage, WindKind3D::Tree, 1.0);
@@ -502,6 +503,7 @@ fn a_tree_moves_in_the_wind_of_its_scene() {
     stage.world.add(sun, DirectionalLight3D { cast_shadows: false, ..Default::default() });
     let sky = place(&mut stage.world, Vec3::ZERO);
     stage.world.add(sky, WorldEnvironment3D::default());
+    stage.world.add(sky, Weather::default());
 
     let mut renderer = SceneRenderer3D::on(&device);
     renderer.render_mut().hold_still(HeldStill { jitter: Some(glam::Vec2::ZERO), noise: Some(0) });
@@ -538,7 +540,7 @@ fn a_tree_moves_in_the_wind_of_its_scene() {
     };
     let mut moved = |stage: &mut Stage, wind: WindKind3D, strength: f32| {
         stage.world.get_mut::<NaniteMesh3D>(tree).unwrap().wind = wind;
-        stage.world.get_mut::<WorldEnvironment3D>(sky).unwrap().wind_strength = strength;
+        stage.world.get_mut::<Weather>(sky).unwrap().wind = strength;
         let [first, second] = [1.0, 2.3].map(|seconds| picture(stage, seconds));
         assert!(first.as_chunks::<4>().0.iter().any(|pixel| *pixel != first[..4]), "something is drawn");
         first.as_chunks::<4>().0.iter().zip(second.as_chunks::<4>().0).filter(|(a, b)| a != b).count()

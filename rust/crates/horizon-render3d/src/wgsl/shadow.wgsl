@@ -130,7 +130,7 @@ fn shadow_gust_in(cell: vec2<u32>, slow: bool) -> vec2<f32> {
     let word = shadow_table[SHADOW_GUSTS + (cell.y & 31u) * 32u + (cell.x & 31u)];
     return vec2<f32>(f32(select(word & 2047u, (word >> 22u) * 2u, slow)) / 2047.0, (f32((word >> 11u) & 2047u) - 1023.0) / 1023.0);
 }
-/// What `gust_at` of wind.wgsl gives the plant that a word of a field is about.
+/// What `gust_at` of gusts.wgsl gives the plant that a word of a field is about.
 fn shadow_gust(word: u32) -> vec2<f32> {
     let at = vec2<u32>(word, word >> 8u) & vec2<u32>(255u);
     if ((word >> 16u) & 1u) != 0u { return shadow_gust_in((at + 4u) >> vec2<u32>(3u), true); }

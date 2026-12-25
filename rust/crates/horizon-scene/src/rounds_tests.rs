@@ -423,6 +423,34 @@ fn a_command_reaches_who_is_below_in_the_same_pass() {
     }
 }
 
+/// The weather comes before physics, whoever of them is in the scene first.
+#[test]
+fn everything_has_its_turn_whoever_asks_first() {
+    struct Late;
+    struct Early;
+    struct Latest;
+    impl Component for Late {
+        fn fixed_update(&mut self, ctx: &mut Context<'_>, _: f32) {
+            ctx.commands.every_fixed::<Late>(30, |world, _| {
+                world.resources.get_or_default::<Log>().0.push("late".into());
+                // One that somebody wakes meanwhile waits for the next tick, and nobody has two turns.
+                world.commands.every_fixed::<Early>(10, |world, _| world.resources.get_or_default::<Log>().0.push("early".into()));
+                world.commands.every_fixed::<Latest>(30, |world, _| world.resources.get_or_default::<Log>().0.push("latest".into()));
+            });
+            ctx.rest();
+        }
+    }
+    let mut world = World::new();
+    let id = world.spawn("one");
+    world.add(id, Late).unwrap();
+    let mut tick = || {
+        world.fixed_update(0.5);
+        std::mem::take(&mut world.resources.get_or_default::<Log>().0).join(", ")
+    };
+    assert_eq!(tick(), "late, latest");
+    assert_eq!(tick(), "early, late, latest");
+}
+
 /// Physics is wanted in every tick, however many ask for it, and who asks has no turn after that.
 #[test]
 fn who_asked_for_every_tick_rests() {
@@ -430,7 +458,7 @@ fn who_asked_for_every_tick_rests() {
     impl Component for Asks {
         fn fixed_update(&mut self, ctx: &mut Context<'_>, _: f32) {
             ctx.resources.get_or_default::<Log>().0.push("asks".into());
-            ctx.commands.every_fixed::<Asks>(|world, dt| {
+            ctx.commands.every_fixed::<Asks>(0, |world, dt| {
                 world.resources.get_or_default::<Log>().0.push(format!("step of {dt}"));
             });
             ctx.rest();

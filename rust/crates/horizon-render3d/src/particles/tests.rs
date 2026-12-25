@@ -84,6 +84,50 @@ fn smoke_rises_and_goes() {
     });
 }
 
+/// The wind of the world carries off what lets it, in gusts, and what has no drag flies as it did.
+#[test]
+#[ignore = "needs a GPU"]
+fn the_wind_comes_in_gusts() {
+    Rig::each(module_path!(), "the_wind_comes_in_gusts", |rig| {
+        let mut stage = plain(&rig);
+        let dust = |time: f64, drag: f32| Emitter {
+            id: 1,
+            place: at(Vec3::new(0.0, 8.0, -8.0)),
+            time,
+            born: 2_000.0,
+            thrown: if time == 0.0 { 2_000 } else { 0 },
+            lifetime: 20.0,
+            size: Vec3::new(80.0, 0.1, 80.0),
+            shape: Shape::Box,
+            maximum: 2_048,
+            speed: 0.0,
+            pull: Vec3::ZERO,
+            wind: 1.0,
+            drag,
+            ..Default::default()
+        };
+        for (drag, blown) in [(4.0, true), (0.0, false)] {
+            stage.world.emitters.clear();
+            stage.shoot(&rig);
+            for frame in 0..=90 {
+                let time = f64::from(frame) / 60.0;
+                stage.world.wind = crate::wind::Wind { strength: 0.4, time, ..Default::default() };
+                stage.world.emitters = vec![dust(time, drag)];
+                stage.shoot(&rig);
+            }
+            let shared = stage.passes.particles.shared.as_ref().unwrap();
+            let all: Vec<[f32; 12]> = stage.buffer(&rig, &shared.particles);
+            let mut speeds: Vec<_> = all.iter().filter(|p| p[7] > 0.0).map(|p| p[4]).collect();
+            speeds.sort_by(f32::total_cmp);
+            assert!(speeds.len() > 1_500, "{}: only {} are there", rig.name, speeds.len());
+            let [slow, fast] = [speeds.len() / 10, speeds.len() * 9 / 10].map(|at| speeds[at]);
+            println!("{}: from {slow:.1} to {fast:.1} m/s with a drag of {drag}", rig.name);
+            let mean = stage.world.wind.speed().x;
+            assert_eq!(slow > mean * 0.3 && fast > slow * 1.4 && fast < mean * 2.0, blown, "{}: {mean} m/s", rig.name);
+        }
+    });
+}
+
 /// The furthest is drawn first, whatever the places they have: a dark one in front of a bright one hides it, and the other way round.
 #[test]
 #[ignore = "needs a GPU"]

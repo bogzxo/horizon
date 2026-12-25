@@ -14,7 +14,7 @@ use crate::capture::view_slots;
 use crate::frame::{Commands, FrameContext};
 use crate::pass::*;
 use crate::resources::*;
-use crate::shaders::{CLASSIFY, COMMON, DRIFT, GEOMETRY, GROUND, PROTOTYPE, RESOLVE, SHADE, TYPES, WIND};
+use crate::shaders::{CLASSIFY, COMMON, DRIFT, GEOMETRY, GROUND, GUSTS, PROTOTYPE, RESOLVE, SHADE, TYPES, WIND};
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
@@ -44,7 +44,7 @@ const SHADE_GROUPS: &[&[BindGroupLayoutEntry]] = &[
     &map_bindings(C),
 ];
 
-const SHADE_SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, WIND, RESOLVE, PROTOTYPE, SHADE];
+const SHADE_SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, PROTOTYPE, SHADE];
 
 const fn shade_pass(entry: &'static str, shader: &'static [&'static str]) -> PassDesc {
     PassDesc {
@@ -72,7 +72,7 @@ pub const PASSES: &[PassDesc] = &[
     shade_pass("cs_shade_clearcoat", SHADE_SHADER),
     shade_pass("cs_shade_unlit", SHADE_SHADER),
     shade_pass("cs_shade_foliage", SHADE_SHADER),
-    shade_pass("cs_shade_ground", &[COMMON, TYPES, GEOMETRY, WIND, RESOLVE, PROTOTYPE, SHADE, DRIFT, GROUND]),
+    shade_pass("cs_shade_ground", &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, PROTOTYPE, SHADE, DRIFT, GROUND]),
     PassDesc {
         entry: "cs_motion",
         also: &[],

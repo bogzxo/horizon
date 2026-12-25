@@ -8,6 +8,7 @@ use crate::assets2d::props::read_text;
 use crate::assets2d::{ComponentType, PropertyKind, Registry};
 use crate::components2d::ParticleSpace;
 use crate::hidl::Value;
+use crate::nature::MadeOf;
 use crate::physics3d::pose;
 
 macro_rules! fields {
@@ -47,6 +48,11 @@ fn component<T: Component + Default>(area: &str, name: &str, category: &str) -> 
     ComponentType::new(format!("Horizon.{area}.{name}"), T::default)
         .category(category)
         .attach(|world, id, _| pose::ensure(world, id))
+}
+
+/// What something is made of, by the names that all of them have.
+fn made_of<T: Component>(of: ComponentType<T>, get: fn(&T) -> MadeOf, set: fn(&mut T, MadeOf)) -> ComponentType<T> {
+    of.choice("made_of", &MadeOf::NAMES, move |c| get(c) as usize, move |c, at| set(c, MadeOf::ALL[at]))
 }
 
 /// Layers as a list of their numbers, from 1 to 32, or of the names the project gives them. A single number is
@@ -217,6 +223,7 @@ fn block() -> ComponentType<PrototypeBlock3D> {
         .vec4("opening_right", |c| c.opening_right.to_array(), |c, v| c.opening_right = v.into())
         .vec4("opening_floor", |c| c.opening_floor.to_array(), |c, v| c.opening_floor = v.into())
         .vec4("opening_ceiling", |c| c.opening_ceiling.to_array(), |c, v| c.opening_ceiling = v.into());
+    let block = made_of(block, |c| c.made_of, |c, v| c.made_of = v);
     choice!(block, csg: BlockCsg3D { "none" = None, "subtract" = Subtract, "union" = Union })
 }
 
@@ -230,6 +237,7 @@ fn material() -> ComponentType<Material3D> {
         bool: two_sided, unlit, triplanar;
         vec2: uv_scale;
     );
+    let material = made_of(material, |c| c.made_of, |c, v| c.made_of = v);
     texts!(material; Asset:
         base_color_map = AssetPath::new, normal_map = AssetPath::new,
         orm_map = AssetPath::new, emissive_map = AssetPath::new)
@@ -247,6 +255,7 @@ fn ground_layer() -> ComponentType<GroundLayer3D> {
     let layer =
         layer.color("base_color", |c| color4(c.base_color), |c, v| c.base_color = Vec4::new(v.r, v.g, v.b, v.a));
     let layer = fields!(layer; float: roughness, normal_strength, metres, height, variation; bool: scatter;);
+    let layer = made_of(layer, |c| c.made_of, |c, v| c.made_of = v);
     texts!(layer; Asset:
         base_color_map = AssetPath::new, normal_map = AssetPath::new,
         orm_map = AssetPath::new, height_map = AssetPath::new)
@@ -314,8 +323,7 @@ fn environment() -> ComponentType<WorldEnvironment3D> {
         color: sky_color, ambient, fog_color;
         float: sky_intensity, ambient_intensity, gi_intensity, fog_density, fog_height, fog_falloff, fog_anisotropy,
             exposure_ev100, exposure_bias, white_temperature, white_tint, bloom_intensity, bloom_threshold,
-            detail_error, detail_distance, wind_strength;
-        angle: wind_direction;
+            detail_error, detail_distance;
         bool: bloom, antialiasing;
     )
     .uint("triangle_budget", |c| c.triangle_budget, |c, v| c.triangle_budget = v)
@@ -372,7 +380,8 @@ fn collider() -> ComponentType<Collider3D> {
     });
     let hull = fields!(hull; vec3: size, offset; float: radius, height; bool: sensor, enabled;);
     let hull = layers(hull, "layer", |c| c.layer, |c, v| c.layer = v);
-    layers(hull, "mask", |c| c.mask, |c, v| c.mask = v)
+    let hull = layers(hull, "mask", |c| c.mask, |c, v| c.mask = v);
+    made_of(hull, |c| c.made_of, |c, v| c.made_of = v)
 }
 
 fn footsteps() -> ComponentType<Footsteps3D> {

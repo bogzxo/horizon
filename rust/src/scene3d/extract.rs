@@ -18,6 +18,7 @@ use crate::components3d::{
 };
 use crate::core::Color;
 use crate::core::diagnostics::SlowRender;
+use crate::nature::{Weather, WeatherNow};
 use crate::physics3d::{CharacterBody3D, RigidBody3D};
 use crate::render3d::debug::MARKED;
 use crate::render3d::grass::{Earth, GrassField, gives};
@@ -299,7 +300,10 @@ pub struct Extractor3D {
     swaying: usize,
     /// See [`sways`](Self::sways).
     windy: bool,
-    /// The wind that the last frame was to have, and the one that it had.
+    /// The weather that the scene asks for, of the first that is switched on.
+    weather: Option<Weather>,
+    /// The wind that the last frame was to have, and the one that it had. Only a world without ticks goes by it, as in an
+    /// editor.
     wind: [Wind; 2],
 }
 
@@ -537,6 +541,7 @@ impl Extractor3D {
         self.light_probes.clear();
         self.grass.clear();
         self.flows.listed.clear();
+        self.weather = None;
         self.sounds.clear();
         self.listener = None;
         {
@@ -612,7 +617,8 @@ impl Extractor3D {
         self.find_earths(world);
 
         let camera = views.first().and_then(|view| view.camera).or(own.map(|(_, camera)| camera)).map(|camera| camera.position);
-        let around = particles::Around { world, time: self.time, look, camera, drawn, cut };
+        let wind = self.wind_of_frame(world, interpolation, cut);
+        let around = particles::Around { world, time: self.time, wind: wind.speed(), camera, drawn, cut };
         self.flows.go_on(&around, &mut self.materials, &mut self.textures, &mut self.uses, &mut self.used);
 
         let moved = self.ring.advance();
@@ -681,17 +687,8 @@ impl Extractor3D {
             }
             out.environment = environment;
             // Without anything to move, a wind that is somewhere else in every frame would only keep the renderer awake.
-            let moves = self.swaying > 0 || !out.grass.is_empty();
-            let wind = look.filter(|_| moves).map(|look| wind_of(look, self.time)).unwrap_or_default();
-            let [asked, blowing] = &mut self.wind;
-            // A frame of the same moment has the same wind, also while that is still turning.
-            if cut {
-                *blowing = wind;
-            } else if wind != *asked {
-                *blowing = wind.after(blowing);
-            }
-            *asked = wind;
-            out.wind = *blowing;
+            let moves = self.swaying > 0 || !out.grass.is_empty() || self.flows.feels_wind();
+            out.wind = if moves { wind } else { Wind::default() };
             self.windy = out.wind.blows();
         });
         self.views.truncate(world.views.len());
@@ -707,6 +704,24 @@ impl Extractor3D {
             ("the same on its way to the renderer", self.ring.held()),
             ("textures on their way", self.textures.held()),
         ]
+    }
+
+    /// The wind of this frame. A world that ticks has worked it out, and one that doesn't has the wind that its weather would
+    /// have after a while.
+    fn wind_of_frame(&mut self, world: &World, interpolation: f32, cut: bool) -> Wind {
+        if let Some(now) = world.resources.get::<WeatherNow>() {
+            return now.in_frame(interpolation);
+        }
+        let wind = self.weather.as_ref().map(|weather| *WeatherNow::settled(weather, self.time).blowing()).unwrap_or_default();
+        let [asked, blowing] = &mut self.wind;
+        // A frame of the same moment has the same wind, also while that is still turning.
+        if cut {
+            *blowing = wind;
+        } else if wind != *asked {
+            *blowing = wind.after(blowing);
+        }
+        *asked = wind;
+        *blowing
     }
 
     /// Which materials the grass stands on, by their places in this frame.
@@ -1066,6 +1081,8 @@ impl Extractor3D {
                 && walk.world.hierarchy_enabled(id)
             {
                 self.listener = Some(id);
+            } else if kind == TypeId::of::<Weather>() && self.weather.is_none() && walk.world.hierarchy_enabled(id) {
+                self.weather = walk.world.component::<Weather>(info.id).cloned();
             } else if kind == TypeId::of::<WorldEnvironment3D>()
                 && look.is_none()
                 && walk.world.hierarchy_enabled(id)
@@ -1581,11 +1598,6 @@ fn tint_of(color: Color) -> u32 {
         0 => 1 << 24,
         tint => tint,
     }
-}
-
-fn wind_of(from: &WorldEnvironment3D, time: f64) -> Wind {
-    let direction = glam::Vec2::from_angle(from.wind_direction.to_radians());
-    Wind { direction, strength: from.wind_strength, time, ..Wind::default() }
 }
 
 /// Where the x axis of an instance points to on the ground, in 64ths of a turn.

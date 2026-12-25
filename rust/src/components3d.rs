@@ -14,6 +14,7 @@ use crate::blockout3d::{BlockShape, BlockSpec, RoomOpening, RoomSide};
 use crate::core::Color;
 use crate::graphics::Card;
 use crate::graphics::wgpu::{Backend, DeviceType};
+use crate::nature::MadeOf;
 pub use crate::physics3d::{
     BlockCollider3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, Joint3D, JointKind3D, RigidBody3D,
     SpringArm3D,
@@ -94,7 +95,7 @@ impl Default for NaniteMesh3D {
     }
 }
 
-/// How a mesh moves in the wind of [`WorldEnvironment3D::wind_strength`]. Each kind is a cook of its own.
+/// How a mesh moves in the wind of the [`Weather`](crate::nature::Weather). Each kind is a cook of its own.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum WindKind3D {
     /// It stands still.
@@ -157,6 +158,10 @@ pub struct PrototypeBlock3D {
     pub size: Vec3,
     /// Name of a prototype material, such as `orange` or `putty`.
     pub material: String,
+    /// What it is made of. Its weight, its grip, the sound of a step on it and how it looks in the rain go by that. `Auto`
+    /// goes by a word in the name of the material.
+    #[serde(default)]
+    pub made_of: MadeOf,
     /// Whether things bump into it.
     pub collide: bool,
     /// How many steps stairs have.
@@ -194,6 +199,7 @@ impl Default for PrototypeBlock3D {
             shape: BlockKind3D::Box,
             size: Vec3::ONE,
             material: "putty".into(),
+            made_of: MadeOf::Auto,
             collide: true,
             steps: 8,
             open_below: false,
@@ -255,6 +261,10 @@ impl PrototypeBlock3D {
 pub struct Material3D {
     /// Name of the slot of the model that gets this material. Empty for the first one.
     pub slot: String,
+    /// What it is made of. Its weight, its grip, the sound of a step on it and how it looks in the rain go by that. `Auto`
+    /// goes by a word in the names of the slot and of the entity.
+    #[serde(default)]
+    pub made_of: MadeOf,
     /// Colour of the surface, multiplied with its map.
     pub base_color: Vec4,
     /// 1 for metal, 0 for everything else.
@@ -310,6 +320,7 @@ impl Default for Material3D {
     fn default() -> Self {
         Self {
             slot: String::new(),
+            made_of: MadeOf::Auto,
             base_color: Vec4::ONE,
             metallic: 0.0,
             roughness: 0.6,
@@ -677,12 +688,6 @@ pub struct WorldEnvironment3D {
     /// Metres from which on meshes get coarser with the distance. 0 leaves it to the quality.
     #[serde(default)]
     pub detail_distance: f32,
-    /// How strong the wind is that plants sway in, from 0 for none to 1 for a storm.
-    #[serde(default)]
-    pub wind_strength: f32,
-    /// Where it blows to, in degrees around the y axis. 0 is along x, 90 along z.
-    #[serde(default)]
-    pub wind_direction: f32,
     /// How much of the graphics card the scene is meant to use. Other fields that say something about it go before it, and
     /// a script's `pipeline3d.set_preset` before all of them.
     #[serde(default)]
@@ -739,8 +744,6 @@ impl Default for WorldEnvironment3D {
             detail_error: 0.0,
             triangle_budget: 0,
             detail_distance: 0.0,
-            wind_strength: 0.0,
-            wind_direction: 0.0,
             quality: Quality3D::Auto,
             shadows: Quality3D::Auto,
             textures: Quality3D::Auto,

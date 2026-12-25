@@ -1,5 +1,5 @@
 // draw.wgsl: draws the particles over the image, the furthest first. Goes after common.wgsl, types.wgsl, geometry.wgsl,
-// wind.wgsl, resolve.wgsl and shared.wgsl.
+// gusts.wgsl, wind.wgsl, resolve.wgsl and shared.wgsl.
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<storage, read> shown: array<Shown>;
 @group(0) @binding(2) var<storage, read> order: array<vec2<u32>>;
