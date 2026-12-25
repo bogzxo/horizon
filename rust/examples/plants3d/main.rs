@@ -12,11 +12,14 @@
 //! with the first one of the list, and how far the picture of the first view is from that one's, see [`turns`].
 //!
 //! Settings: `bare` for a report without pictures, `scene=meadow|forest|street|all`, `project=<the Bistro show folder>` for the street,
-//! `size=2560x1440`, `frames=1200`, `wind=0.4` from 0 to 1, `sways` for plants that can bend in it (without it they are stiff,
-//! and the shadow pages have nothing to do for the wind), `gi=sky|probes` (without it, probes if the show has boxes of them),
+//! `size=2560x1440`, `frames=1200`, `wind=0.4` from 0 to 1, `stiff` for plants that no wind can bend, `gi=sky|probes` (without it, probes if the show has boxes of them),
 //! `preset=low|balanced|high` (also as `HORIZON_PRESET`), `parts` for the parts of a tree near by, `vulkan`,
 //! `software=24` for the pixels up to which the compute raster draws a cluster, and the sizes `grass=`, `flowers=`, `trees=`, `forest_grass=`, `ferns=`. The
 //! folders can also be `PLANTS3D_PLANTS` and `PLANTS3D_PROJECT`.
+//!
+//! A report has plants that sway in a breeze of 0.4, as a game has, and says so in its first line. Reports from before
+//! 25 December 2026 are of stiff plants, which cost less. The other commands compare pictures or look at shapes, so
+//! their plants are stiff unless `wind=` or `sways` is given.
 //!
 //! The plants are not part of the repository. The plants folder holds, from Poly Haven (CC0), at 1k:
 //! grass_medium_01, celandine_01, dandelion_01, fern_02, shrub_02 and fir_sapling, each as glTF in its own
@@ -66,7 +69,10 @@ mod run {
     use crate::turns::{Trial, turns};
     use crate::world::{self, SECONDS, Sizes, Source, World};
 
-    #[derive(PartialEq)]
+    /// What the wind of a report is without `wind=`, 6 to 7 metres a second.
+    const BREEZE: f32 = 0.4;
+
+    #[derive(Debug, PartialEq)]
     enum Command {
         Report,
         Pictures,
@@ -89,9 +95,8 @@ mod run {
         sizes: Sizes,
     }
 
-    fn settings() -> Outcome<Settings> {
+    fn settings(mut args: impl Iterator<Item = String>) -> Outcome<Settings> {
         let folder = |name: &str| std::env::var_os(name).map(PathBuf::from);
-        let mut args = std::env::args().skip(1);
         let command = match args.next().as_deref() {
             Some("report") => Command::Report,
             Some("pictures") => Command::Pictures,
@@ -122,10 +127,12 @@ mod run {
             },
             sizes: Sizes::default(),
         };
+        let (mut wind, mut sways) = (None, None);
         for arg in args {
             match arg.split_once('=') {
                 None if arg == "vulkan" => settings.options.vulkan = true,
-                None if arg == "sways" => settings.options.sways = true,
+                None if arg == "sways" => sways = Some(true),
+                None if arg == "stiff" => sways = Some(false),
                 None if arg == "bare" => settings.bare = true,
                 None if arg == "parts" => settings.options.parts = true,
                 Some(("trials", file)) => settings.trials = Some(file.into()),
@@ -139,7 +146,7 @@ mod run {
                     settings.scene = name.into();
                 }
                 Some(("frames", count)) => settings.frames = count.parse::<u32>()?.max(2),
-                Some(("wind", strength)) => settings.options.wind = strength.parse()?,
+                Some(("wind", strength)) => wind = Some(strength.parse()?),
                 Some(("gi", "sky")) => settings.options.probes = Some(false),
                 Some(("gi", "probes")) => settings.options.probes = Some(true),
                 Some(("size", size)) => {
@@ -154,6 +161,9 @@ mod run {
                 _ => return Err(format!("what is {arg}?").into()),
             }
         }
+        let sways = sways.unwrap_or(wind.is_some() || settings.command == Command::Report);
+        settings.options.sways = sways;
+        settings.options.wind = wind.unwrap_or(if sways { BREEZE } else { 0.0 });
         Ok(settings)
     }
 
@@ -331,7 +341,7 @@ mod run {
     fn trials(stage: &mut Stage, scene: &World, name: &str, list: &[Trial], settings: &Settings) -> Outcome<()> {
         let ending = stage.backend.to_lowercase();
         let mut first = true;
-        let table = turns::<Box<dyn std::error::Error>>(&format!("{ending} {name}"), list, |one, wanted| {
+        let table = turns::<Box<dyn std::error::Error>>(&format!("{ending} {name}, {}", stage.plants), list, |one, wanted| {
             let turn = crate::report::turn(&path(stage, scene, settings.frames)?);
             let Some((view, time)) = scene.views.first().filter(|_| wanted) else { return Ok((turn, None)) };
             let picture = shot(stage, scene, *time)?;
@@ -346,7 +356,7 @@ mod run {
     }
 
     pub fn main() -> Outcome<()> {
-        let settings = settings()?;
+        let settings = settings(std::env::args().skip(1))?;
         let list = settings.trials.as_deref().map(crate::turns::read).transpose()?;
         if settings.command == Command::Levels && !settings.models.is_empty() {
             let source = |model: &String| {
@@ -383,7 +393,7 @@ mod run {
             }
             if settings.command == Command::Report {
                 let frames = path(&mut stage, &scene, settings.frames)?;
-                let text = crate::report::write(&stage, &scene, settings.options.size, settings.options.wind, &frames);
+                let text = crate::report::write(&stage, &scene, settings.options.size, &frames);
                 print!("{text}");
                 std::fs::write(settings.out.join(format!("report_{name}.txt")), text)?;
                 std::fs::write(settings.out.join(format!("frames_{name}.csv")), crate::report::table(&frames))?;
@@ -412,5 +422,25 @@ mod run {
             return Err(format!("the detail jumps in {stepping} scenes").into());
         }
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_report_has_plants_that_sway_unless_it_says_stiff() {
+            let wind = |line: &str| {
+                let options = settings(line.split(' ').map(String::from)).unwrap().options;
+                (options.sways, options.wind)
+            };
+            assert_eq!(wind("report bare scene=meadow"), (true, BREEZE));
+            assert_eq!(wind("report wind=1"), (true, 1.0));
+            assert_eq!(wind("report stiff"), (false, 0.0));
+            // The two differ in nothing but the plants.
+            assert_eq!(wind("report stiff wind=0.4"), (false, 0.4));
+            assert_eq!(wind("steps"), (false, 0.0));
+            assert_eq!(wind("steps sways"), (true, BREEZE));
+        }
     }
 }

@@ -72,6 +72,8 @@ pub struct Stage {
     pub backend: String,
     pub device_name: String,
     pub settings_name: String,
+    /// Whether the plants sway, and in what wind.
+    pub plants: String,
     pub source_triangles: u64,
     pub shape_triangles: u64,
     device: GraphicsDevice,
@@ -234,11 +236,13 @@ impl Stage {
             settings.sw_max_px = options.software;
             settings_name += &format!(", compute raster up to {} px", options.software.unwrap_or(0.0));
         }
-        settings_name += if options.sways { ", plants that sway" } else { ", stiff plants" };
+        let bent = options.sways && scene.sources.iter().any(|source| bends(source.file.as_str()) != WindKind3D::None);
+        let plants = format!("{}, wind {}", if bent { "plants that sway" } else { "stiff plants" }, options.wind);
         Ok(Self {
             backend: format!("{:?}", info.backend),
             device_name: info.name.clone(),
             settings_name,
+            plants,
             source_triangles: scene.items.iter().map(|item| triangles[item.source]).sum(),
             shape_triangles: triangles.iter().sum(),
             device,
