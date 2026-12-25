@@ -10,10 +10,12 @@ use crate::nature::{self, Change, ChangeState, Weather, WeatherNow, weather_owne
 use crate::gameplay::{convert::as_f64, plane2d::seconds};
 
 /// What can be set. All but the last can go over slowly, in the order of [`Change`].
-const FIELDS: [&str; 8] = ["wind", "wind_direction", "gusts", "rain", "snow", "clouds", "temperature", "dry_time"];
-const CHANGES: usize = 7;
+const FIELDS: [&str; 10] = ["wind", "wind_direction", "gusts", "rain", "snow", "clouds", "temperature", "fog", "thunder", "dry_time"];
+const CHANGES: usize = 9;
 const DIRECTION: usize = 1;
-const DRY_TIME: usize = 7;
+const DRY_TIME: usize = 9;
+/// What can only be read.
+const TRACES: [&str; 3] = ["wetness", "puddles", "snow_depth"];
 
 const NO_WEATHER: &str = "This scene has no `Weather` that is switched on. Give one of its entities `Weather weather { },`.";
 
@@ -57,7 +59,8 @@ fn change_to(to: impl Fn(usize) -> Option<f32>) -> Change {
         snow: to(4),
         clouds: to(5),
         temperature: to(6),
-        fog: None,
+        fog: to(7),
+        thunder: to(8),
     }
 }
 
@@ -65,8 +68,8 @@ fn numbers(fields: &Fields) -> [Option<f32>; FIELDS.len()] {
     FIELDS.map(|name| fields.get(name).and_then(as_f64).map(|number| number as f32).filter(|number| number.is_finite()))
 }
 
-/// The weather as it is now, and how wet it has made the ground.
-fn weather_now(world: &World, owner: Option<EntityId>) -> ([f32; FIELDS.len()], f32) {
+/// The weather as it is now, and what it has left on the ground.
+fn weather_now(world: &World, owner: Option<EntityId>) -> ([f32; FIELDS.len()], [f32; TRACES.len()]) {
     let own = owner.and_then(|id| world.get::<Weather>(id));
     let first;
     let now = match world.resources.get::<WeatherNow>() {
@@ -80,22 +83,25 @@ fn weather_now(world: &World, owner: Option<EntityId>) -> ([f32; FIELDS.len()], 
     let there = now.outside();
     let dry_time = own.map_or(Weather::default().dry_time, |own| own.dry_time);
     let (wind, direction, gusts) = (now.wind(), now.wind_direction(), now.blowing().gusts);
-    ([wind, direction, gusts, there.rain, there.snow, there.clouds, there.temperature, dry_time], there.wetness)
+    let fields = [wind, direction, gusts, there.rain, there.snow, there.clouds, there.temperature, there.fog, there.thunder, dry_time];
+    (fields, [there.wetness, there.puddles, there.snow_depth])
 }
 
 impl GameplayHost {
     /// Shows the scripts the weather as it is now.
     pub(super) fn show_weather(&mut self, world: &World) -> Result<(), Trap> {
         let Some(view) = self.globals.weather.filter(|_| self.named.space.weather) else { return Ok(()) };
-        let (now, wetness) = weather_now(world, weather_owner(world));
+        let (now, traces) = weather_now(world, weather_owner(world));
         let heap = self.vm.heap_mut();
         let before = numbers(heap.object(view)?);
         for (at, name) in FIELDS.into_iter().enumerate().filter(|(at, _)| before[*at] != Some(now[*at])) {
             let value = if at == DIRECTION { Value::Degrees(f64::from(now[at])) } else { Value::F32(now[at]) };
             heap.set_field(view, name, value)?;
         }
-        if heap.object(view)?.get("wetness").and_then(read_f32) != Some(wetness) {
-            heap.set_field(view, "wetness", Value::F32(wetness))?;
+        for (name, now) in TRACES.into_iter().zip(traces) {
+            if heap.object(view)?.get(name).and_then(read_f32) != Some(now) {
+                heap.set_field(view, name, Value::F32(now))?;
+            }
         }
         self.state.weather.shown = Some(now);
         Ok(())
@@ -159,10 +165,37 @@ impl GameplayHost {
             }
         }
         self.set_weather(world, &mut known, last);
+        self.carry_out_strikes(world)?;
         if !matches!(self.vm.heap().object(view)?.get("_asked"), None | Some(Value::Null)) {
             self.vm.heap_mut().set_field(view, "_asked", Value::Null)?;
         }
         self.state.weather.shown = shown.map(|_| known);
+        Ok(())
+    }
+
+    /// Has lightning strike where scripts asked for it.
+    fn carry_out_strikes(&mut self, world: &mut World) -> Result<(), Trap> {
+        let Some(view) = self.globals.weather else { return Ok(()) };
+        let heap = self.vm.heap();
+        let mut places = Vec::new();
+        let mut next = heap.object(view)?.get("_strikes").cloned();
+        while let Some(Value::Object(strike)) = next {
+            let fields = heap.object(strike)?;
+            places.push(match fields.get("at") {
+                Some(Value::Vec3(at)) => Some(Vec3::from_array(*at)),
+                _ => None,
+            });
+            next = fields.get("before").cloned();
+        }
+        if places.is_empty() {
+            return Ok(());
+        }
+        self.vm.heap_mut().set_field(view, "_strikes", Value::Null)?;
+        for place in places.into_iter().rev() {
+            if nature::strike(world, place).is_err() {
+                self.say(NO_WEATHER.into());
+            }
+        }
         Ok(())
     }
 
@@ -176,6 +209,7 @@ impl GameplayHost {
         }
         if let Some(view) = self.globals.weather {
             self.vm.heap_mut().set_field(view, "_asked", Value::Null)?;
+            self.vm.heap_mut().set_field(view, "_strikes", Value::Null)?;
         }
         Ok(())
     }

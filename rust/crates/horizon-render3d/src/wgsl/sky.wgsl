@@ -81,6 +81,6 @@ fn fs_sky(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
     let found = textureSampleLevel(sky_view_map, linear, sky_view_place(sky_light.altitude, direction, to_sun), 0.0);
     var light = found.rgb + found.a * sky_light.ground;
     if sky_light.mode == SKY_ATMOSPHERE && found.a == 0.0 { light += sun_disc(direction, to_sun, pixel) * select(1.0, view.clouds.gain, view.clouds.cover > 0.0); }
-    light = under_clouds(light, direction, to_sun);
+    light = under_clouds(light, direction, to_sun) + bolt_light(at.xy, direction);
     return vec4<f32>(min(light, vec3<f32>(SKY_BRIGHTEST)), 1.0);
 }

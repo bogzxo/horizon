@@ -21,7 +21,7 @@ use horizon::{
         mesh3d::rig::{Bone, Clip, Joint, Placement, Rig},
     },
     hidl::Value,
-    nature::{Weather, WeatherNow},
+    nature::{Ground, Weather, WeatherNow},
     physics3d::Physics3D,
     render3d::DebugView,
     scene::{EntityId, World, WorldSnapshot},
@@ -246,7 +246,7 @@ fn use_members(out: &mut String, on: &str, members: &[Member], shape: &str) {
             MemberKind::Field => {
                 // A type with a `?` may well say that there is nothing.
                 if member.ty.ends_with('?') {
-                    let _ = writeln!(out, "  {{ let hit = {on}.{name}; }}");
+                    let _ = writeln!(out, "  {{ let got = {on}.{name}; }}");
                 } else {
                     let _ = writeln!(out, "  if ({on}.{name} == null) missing = missing + \"{shape}.{name} \";");
                 }
@@ -285,7 +285,7 @@ fn call(out: &mut String, callee: &str, member: &Member, shape: &str) {
         let line = match member.ty {
             "void" => format!("  {call};"),
             // What isn't there is a fault here too. There may be nothing to give, and a task can't be compared.
-            ty if ty.ends_with('?') || ty.starts_with("Task") => format!("  {{ let hit = {call}; }}"),
+            ty if ty.ends_with('?') || ty.starts_with("Task") => format!("  {{ let got = {call}; }}"),
             _ => format!("  if ({call} == null) missing = missing + \"{shape}.{}() \";", member.name),
         };
         let _ = writeln!(out, "{line}");
@@ -837,15 +837,61 @@ fn a_script_reads_and_sets_the_weather() {
         if this.tick == 2 { this.log += $"{weather.rain} "; }
         if this.tick == 3 { this.log += $"{weather.rain} {weather.clouds} {weather.wind_at(me.at).z > 5} "; }
         if this.tick == 4 { weather.change(rain: 1, clouds: 0); this.log += $"{weather.rain} {weather.clouds} "; }
+        if this.tick == 40 { this.log += $"{weather.wind_at(me.at).z > 5}"; }
     }
 }"#,
         &format!("{SKY}entity Probe {{ Probe probe {{}} }}"),
     );
-    (0..6).for_each(|_| game.step());
-    assert_eq!(game.text("log"), "0.5 0.25 8 180 0 0 0.25 true 1 0 ");
+    (0..40).for_each(|_| game.step());
+    // The wind takes a moment to turn, so that plants lean over to the other side and don't jump there.
+    assert_eq!(game.text("log"), "0.5 0.25 8 180 0 0 0.25 false 1 0 true");
     // The scene says the same from now on, or the next tick would go back.
     let own = game.world.get::<Weather>(game.entity("Sky")).unwrap();
     assert_eq!((own.rain, own.clouds, own.wind_direction, own.dry_time), (1.0, 0.0, 90.0, 20.0));
+}
+
+#[test]
+fn a_script_brings_mist_and_calls_lightning() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var log: text = "";
+    on ready { this.log += $"{weather.fog} {weather.thunder} {weather.puddles} {weather.snow_depth} "; pipeline3d.soft_flashes = true; }
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if this.tick == 2 { weather.fog = 0.5; weather.change(thunder: 1); this.log += $"{weather.fog} {weather.thunder} "; }
+        if this.tick == 3 { weather.change(fog: 0, thunder: 0, time: 1s); }
+        if this.tick == 10 { weather.lightning(at: vec3(10, 0, -300)); weather.lightning(); }
+        if this.tick == 90 { this.log += $"{weather.fog} {weather.thunder}"; }
+    }
+}"#,
+        "entity Sky { Weather weather { rain: 0.5, fog: 0.25, thunder: 0.75, volume: 0 } }\nentity Probe { Probe probe {} }",
+    );
+    game.host.record_history(200);
+    let strikes = |game: &Game| game.world.resources.get::<WeatherNow>().unwrap().lightning().strikes().copied().collect::<Vec<_>>();
+    let mut states = Vec::new();
+    for tick in 1..=100 {
+        let before = if tick == 1 { vec![] } else { strikes(&game) };
+        game.step();
+        states.push(game.state());
+        if tick == 10 {
+            let new = strikes(&game).split_off(before.len());
+            assert_eq!(new[0].ground, Ground::At(Vec3::new(10.0, 0.0, -300.0)), "the first one that was asked for is the first");
+            assert!(matches!(new[1].ground, Ground::FromEye(_)) && new[1].begun == new[0].begun);
+        }
+    }
+    assert_eq!(game.text("log"), "0.25 0.75 0.5 0 0.5 1 0 0");
+    assert!(game.host.pipeline3d().soft_flashes);
+    assert_eq!(game.world.get::<Weather>(game.entity("Sky")).unwrap().volume, 0.0);
+    // Going back over a strike takes it away, and going on brings the same one.
+    let all = strikes(&game);
+    game.host.rewind_to_tick(&mut game.world, 8).unwrap();
+    assert!(strikes(&game).len() + 2 <= all.len());
+    for state in &states[8..] {
+        game.step();
+        assert!(game.state() == *state, "tick {} went another way", game.host.tick());
+    }
+    assert_eq!((strikes(&game), game.host.take_output().as_str()), (all, ""));
 }
 
 #[test]
@@ -866,7 +912,7 @@ fn a_script_waits_for_the_weather() {
     func cancelled() {
         let task = weather.change(snow: 1, time: 1s);
         await 20fr;
-        cancel(task);
+        task.cancel();
     }
 }"#,
         &format!("{SKY}entity Probe {{ Probe probe {{}} }}"),
@@ -1117,6 +1163,9 @@ fn a_scene_without_weather_is_calm_and_says_what_is_missing() {
         "behaviour Probe { on fixed_tick(dt) { weather.change(rain: 1, time: 2s); } }",
         "entity Probe { Probe probe {} }",
     );
+    let fault = game.host.step(&mut game.world, DT, &TickInput::default()).unwrap_err().to_string();
+    assert!(fault.contains("Weather weather { }"), "{fault}");
+    let mut game = Game::new("behaviour Probe { on fixed_tick(dt) { weather.lightning(); } }", "entity Probe { Probe probe {} }");
     let fault = game.host.step(&mut game.world, DT, &TickInput::default()).unwrap_err().to_string();
     assert!(fault.contains("Weather weather { }"), "{fault}");
 }

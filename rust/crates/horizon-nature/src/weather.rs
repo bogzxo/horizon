@@ -8,6 +8,7 @@ use horizon_scene::{Component, Context, Entity, EntityId, World};
 use serde::{Deserialize, Serialize};
 
 use crate::gusts::{Gusts, Wind};
+use crate::lightning::{Ground, Lightning};
 use crate::{Clouds, Happenings, turns};
 
 /// The weather of a scene. One entity has it, and everything outside answers to it: plants, smoke, rain, wet ground, sounds and
@@ -33,9 +34,12 @@ pub struct Weather {
     pub temperature: f32,
     /// Mist over the land, from 0 for none to 1, where nothing is seen beyond 40 metres. It comes on top of the fog of the scene.
     pub fog: f32,
+    /// How much lightning comes by itself, from 0 for none to 1, where it strikes about every 5 seconds somewhere around the camera.
+    /// [`strike`] calls one down.
+    pub thunder: f32,
     /// Seconds after which a soaked ground is dry again at 20 degrees, in the sun and without wind.
     pub dry_time: f32,
-    /// How loud wind and rain are heard, from 0 for not at all to 1.
+    /// How loud wind, rain and thunder are heard, from 0 for not at all to 1.
     pub volume: f32,
 }
 
@@ -50,6 +54,7 @@ impl Default for Weather {
             clouds: 0.0,
             temperature: 15.0,
             fog: 0.0,
+            thunder: 0.0,
             dry_time: 180.0,
             volume: 1.0,
         }
@@ -57,7 +62,7 @@ impl Default for Weather {
 }
 
 /// How many values go from one weather over into the next, in the order of the fields.
-const VALUES: usize = 8;
+const VALUES: usize = 9;
 const DIRECTION: usize = 1;
 
 impl Weather {
@@ -74,6 +79,7 @@ impl Weather {
             share(self.clouds),
             number(self.temperature, 15.0).clamp(-90.0, 90.0),
             share(self.fog),
+            share(self.thunder),
         ]
     }
 
@@ -87,6 +93,7 @@ impl Weather {
             &mut self.clouds,
             &mut self.temperature,
             &mut self.fog,
+            &mut self.thunder,
         ]
     }
 }
@@ -127,6 +134,7 @@ pub struct Change {
     pub clouds: Option<f32>,
     pub temperature: Option<f32>,
     pub fog: Option<f32>,
+    pub thunder: Option<f32>,
 }
 
 /// There is no [`Weather`] in the scene that is switched on.
@@ -146,7 +154,7 @@ pub fn change(world: &mut World, to: &Change, seconds: f32) -> Result<u64, NoWea
     let entity = weather_owner(world).ok_or(NoWeather)?;
     let Some(own) = world.get_mut::<Weather>(entity) else { return Err(NoWeather) };
     let before = own.clone();
-    let to = [to.wind, to.wind_direction, to.gusts, to.rain, to.snow, to.clouds, to.temperature, to.fog];
+    let to = [to.wind, to.wind_direction, to.gusts, to.rain, to.snow, to.clouds, to.temperature, to.fog, to.thunder];
     for (field, to) in own.fields().into_iter().zip(to) {
         if let Some(to) = to {
             *field = to;
@@ -170,6 +178,23 @@ pub fn change(world: &mut World, to: &Change, seconds: f32) -> Result<u64, NoWea
         }
     }
     Ok(by)
+}
+
+/// Lightning strikes in this tick, at a place of the world or somewhere around whoever looks. It is light and sound alone: what it
+/// hits doesn't burn.
+pub fn strike(world: &mut World, at: Option<Vec3>) -> Result<(), NoWeather> {
+    let entity = weather_owner(world).ok_or(NoWeather)?;
+    if !world.resources.contains::<WeatherNow>() {
+        let own = world.get::<Weather>(entity).cloned().unwrap_or_default();
+        world.resources.insert(WeatherNow::settled(&own, 0.0));
+    }
+    let now = world.resources.get_or_default::<WeatherNow>();
+    let seconds = now.winds[1].time;
+    match at {
+        Some(place) => now.lightning.strike(Ground::At(place), seconds),
+        None => now.lightning.strike_somewhere(seconds),
+    }
+    Ok(())
 }
 
 /// How far a [`change`] has come.
@@ -216,6 +241,7 @@ pub struct Outside {
     pub temperature: f32,
     /// From 0 to 1, as in [`Weather`].
     pub fog: f32,
+    pub thunder: f32,
     /// How wet what lies under the open sky is, from 0 for dry to 1 for soaked.
     pub wetness: f32,
     /// How full the puddles are, from 0 to 1.
@@ -255,6 +281,7 @@ pub struct WeatherNow {
     winds: [Wind; 2],
     /// How far the clouds had gone in the last tick and in this one, in metres along x and z.
     drifts: [[f64; 2]; 2],
+    lightning: Lightning,
     #[serde(skip)]
     gusts: OnceCell<Box<Gusts>>,
     /// Who has it, and what is asked for since the last tick.
@@ -281,7 +308,7 @@ impl WeatherNow {
     /// As it is after this weather has been there for long. An editor shows it, where no time passes.
     pub fn settled(weather: &Weather, seconds: f64) -> Self {
         let values = weather.values();
-        let [strength, direction, gusts, rain, snow, _, temperature, _] = values;
+        let [strength, direction, gusts, rain, snow, _, temperature, ..] = values;
         let wind = Wind { gusts, ..Wind::new(strength, direction, seconds) };
         let drift = drift_of(&wind).map(|speed| speed * seconds);
         Self {
@@ -303,7 +330,7 @@ impl WeatherNow {
         let Some(now) = world.resources.get_mut::<Self>() else { return };
         now.step(dt);
         // Nobody asks for weather any more, and nothing of it is left.
-        if now.owner.is_none() && now.wetness + now.puddles + now.snow_depth + now.rained == 0.0 && !now.winds.iter().any(Wind::blows) {
+        if now.owner.is_none() && now.lightning.is_empty() && now.wetness + now.puddles + now.snow_depth + now.rained == 0.0 && !now.winds.iter().any(Wind::blows) {
             world.resources.remove::<Self>();
         }
     }
@@ -345,7 +372,7 @@ impl WeatherNow {
             }
             self.values[at] = going.from + way * part * part * (3.0 - 2.0 * part);
         }
-        let [strength, direction, gusts, rain, snow, clouds, temperature, _] = self.values;
+        let [strength, direction, gusts, rain, snow, clouds, temperature, _, thunder] = self.values;
         let wind = Wind { gusts, ..Wind::new(strength, direction, self.winds[0].time + f64::from(dt)) };
         self.winds[1] = wind.after(&self.winds[0]);
         let speed = drift_of(&self.winds[1]);
@@ -362,6 +389,7 @@ impl WeatherNow {
         // Three centimetres of melting snow soak the ground.
         self.wetness = (self.wetness + rain * dt / SOAKED + melts / 0.03 - dries).clamp(0.0, 1.0);
         self.puddles = (self.puddles + rain * dt / FILLED + melts / 0.1 - dries / DEEPER).clamp(0.0, 1.0);
+        self.lightning.step(self.winds[1].time, dt, thunder);
     }
 
     /// Ends the way of a value before it is there, if it is on one.
@@ -386,9 +414,20 @@ impl WeatherNow {
     }
 
     pub fn outside(&self) -> Outside {
-        let [_, _, _, rain, snow, clouds, temperature, fog] = self.values;
+        let [_, _, _, rain, snow, clouds, temperature, fog, thunder] = self.values;
         let (wetness, puddles, snow_depth) = (self.wetness, self.puddles, self.snow_depth);
-        Outside { rain, snow, clouds, temperature, fog, wetness, puddles, snow_depth, seconds: self.winds[1].time }
+        Outside { rain, snow, clouds, temperature, fog, thunder, wetness, puddles, snow_depth, seconds: self.winds[1].time }
+    }
+
+    /// The lightning of the last seconds, whose thunder may still be on its way.
+    pub fn lightning(&self) -> &Lightning {
+        &self.lightning
+    }
+
+    /// The seconds since there is weather, of a frame that lies this far from the last tick to this one.
+    pub fn seconds(&self, part: f32) -> f64 {
+        let [from, to] = [&self.winds[0], &self.winds[1]].map(|wind| wind.time);
+        from + (to - from) * f64::from(part.clamp(0.0, 1.0))
     }
 
     /// From 0 to 1, as in [`Weather`].
@@ -562,6 +601,34 @@ mod tests {
             now(&world).clouds(1.0).heavy
         };
         assert_eq!((dark(0.0), dark(1.0)), (0.0, 1.0));
+    }
+
+    #[test]
+    fn lightning_needs_a_weather_and_goes_back_with_it() {
+        let mut codecs = SnapshotCodecs::new();
+        codecs.component("weather/1", encode_snapshot_state::<Weather>, decode_snapshot_state::<Weather>).unwrap();
+        codecs.resource("weather-now/1", encode_snapshot_state::<WeatherNow>, decode_snapshot_state::<WeatherNow>).unwrap();
+        assert_eq!(strike(&mut World::new(), None), Err(NoWeather));
+        let (mut world, id) = sky(Weather { thunder: 1.0, ..Default::default() });
+        strike(&mut world, Some(Vec3::ONE)).unwrap();
+        assert_eq!(now(&world).lightning().strikes().count(), 1, "also before the first tick");
+        go_on(&mut world, 5.0);
+        let there = world.snapshot(&codecs).unwrap();
+        let ends = |world: &World| now(world).lightning().clone();
+        go_on(&mut world, 30.0);
+        strike(&mut world, None).unwrap();
+        let first = ends(&world);
+        assert!(first.strikes().count() > 1);
+        world.restore(&there, &codecs).unwrap();
+        go_on(&mut world, 30.0);
+        strike(&mut world, None).unwrap();
+        assert_eq!(ends(&world), first);
+        // The thunder of the last one is still heard when the weather is gone.
+        world.destroy(id);
+        go_on(&mut world, 1.0);
+        assert!(!ends(&world).is_empty());
+        go_on(&mut world, 30.0);
+        assert!(!world.resources.contains::<WeatherNow>());
     }
 
     #[test]

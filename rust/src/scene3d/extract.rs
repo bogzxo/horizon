@@ -46,6 +46,7 @@ use visits::{Passed, Visits, is_listed, put};
 
 mod bones;
 mod crops;
+mod flash;
 mod particles;
 mod places;
 mod plants;
@@ -330,6 +331,8 @@ pub struct Extractor3D {
     /// editor.
     wind: [Wind; 2],
     rain: rain::Rain,
+    /// See [`set_soft_flashes`](Self::set_soft_flashes).
+    soft_flashes: bool,
     waters: waters::Seen,
     splashes: splashes::Splashes,
     tracks: tracks::Tracks,
@@ -360,6 +363,11 @@ impl Extractor3D {
     /// drawn again.
     pub fn set_time(&mut self, seconds: f64) {
         self.time = seconds;
+    }
+
+    /// Whether lightning swells and fades softly from now on, see [`Pipeline3D::soft_flashes`](super::Pipeline3D::soft_flashes).
+    pub fn set_soft_flashes(&mut self, on: bool) {
+        self.soft_flashes = on;
     }
 
     /// Whether something covers the picture of the next frame, see [`View3D::covered`].
@@ -676,6 +684,7 @@ impl Extractor3D {
         self.splashes.look(world, self.time, cut, &mut self.flows.out);
         let sky = self.sky_of_frame(world);
         let clouds = self.clouds_of_frame(world, interpolation);
+        let weather_now = world.resources.get::<WeatherNow>();
         if let Some(sky) = &sky {
             under::fog(sky, &mut environment);
         }
@@ -761,10 +770,13 @@ impl Extractor3D {
                     out.environment.exposure_bias -= under::darker(&out.shares, &environment);
                 }
             }
+            if let (Some(now), Some(eye)) = (weather_now, camera) {
+                out.bolt = flash::look(now, interpolation, self.soft_flashes, eye, &environment, &mut out.shares);
+            }
             // Without anything to move, a wind that is somewhere else in every frame would only keep the renderer awake.
             let moves = self.swaying > 0 || !out.grass.is_empty() || self.flows.feels_wind();
             out.wind = if moves { wind } else { Wind::default() };
-            self.windy = out.wind.blows() || clouds.cover > 0.0;
+            self.windy = out.wind.blows() || clouds.cover > 0.0 || out.bolt.is_some();
         });
         self.views.truncate(world.views.len());
         self.link.tell_held(|| self.held());

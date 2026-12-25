@@ -2566,16 +2566,17 @@ impl GameEngine {
         }
         layer.scene3d.cover(starts);
         #[cfg(feature = "scripting")]
-        let (quality, debug) = {
+        let (quality, debug, soft_flashes) = {
             let asked = layer.world.resources.get::<crate::gameplay::Pipeline3D>().copied().unwrap_or_default();
             // Who looks for a fault from outside sees what they asked for.
             let debug = if pipeline.debug == Default::default() { asked.debug_view } else { pipeline.debug };
-            (asked.preset.map_or(pipeline.quality, Into::into), debug)
+            (asked.preset.map_or(pipeline.quality, Into::into), debug, pipeline.soft_flashes || asked.soft_flashes)
         };
         #[cfg(not(feature = "scripting"))]
-        let (quality, debug) = (pipeline.quality, pipeline.debug);
+        let (quality, debug, soft_flashes) = (pipeline.quality, pipeline.debug, pipeline.soft_flashes);
         let pixels = |logical: f32| (logical * frame.scale_factor).round() as u32;
         layer.scene3d.set_time(layer.time);
+        layer.scene3d.set_soft_flashes(soft_flashes);
         let view = crate::scene3d::ViewRequest3D {
             layer: crate::scene3d::GAME_LAYER,
             extent: [pixels(frame.viewport.width), pixels(frame.viewport.height)],

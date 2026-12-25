@@ -5,6 +5,8 @@
 //! The loops are worked out from noise once, on a thread of their own and only when they are first needed, so a game has them
 //! without a file. A scene without weather does nothing here.
 
+mod thunder;
+
 use std::f32::consts::TAU;
 use std::sync::{Arc, OnceLock};
 
@@ -145,6 +147,7 @@ fn rain_on(places: &[Place; PLACES], loud: f32) -> [Heard; ALL.len()] {
 /// Of one scene.
 #[derive(Default)]
 pub(crate) struct WeatherSound {
+    thunder: thunder::Thunder,
     places: [Place; PLACES],
     next: usize,
     known: bool,
@@ -178,7 +181,7 @@ impl WeatherSound {
         let (rain, air) = (weather.outside().rain, weather.wind_at(at).length());
         let volume = weather.volume().clamp(0.0, 1.0);
         let blows = ((air - 1.0) / 17.0).clamp(0.0, 1.3).powf(1.4);
-        if volume * rain.max(blows) <= 0.0 && self.voices.iter().all(Option::is_none) {
+        if volume * rain.max(blows) <= 0.0 && self.voices.iter().all(Option::is_none) && weather.lightning().is_empty() {
             self.known = false;
             return;
         }
@@ -193,6 +196,8 @@ impl WeatherSound {
         let all: f32 = self.places.iter().map(|place| place.weight).sum();
         let muffled = self.places.iter().map(|place| place.weight * place.hidden).sum::<f32>() / all.max(1.0e-6);
         goal[Of::Wind as usize] = Heard { volume: volume * blows.min(1.0) * (1.0 - TAKEN * muffled), muffled };
+        let Self { thunder, jobs, .. } = self;
+        thunder.update(weather.lightning(), weather.outside().seconds, &ears, (volume, muffled), mixer, || workers(jobs));
         // Under everything a gust makes the wind higher and not only louder.
         self.pitch = 0.8 + 0.5 * (air / 20.0).min(1.0);
         let part = if self.known { (seconds / GLIDE).min(1.0) } else { 1.0 };
@@ -260,27 +265,33 @@ impl WeatherSound {
         if std::mem::replace(&mut self.asked[kind as usize], true) {
             return;
         }
-        let jobs = self.jobs.get_or_insert_with(|| {
-            #[cfg(target_arch = "wasm32")]
-            return Arc::new(crate::render3d::InlineJobs);
-            #[cfg(not(target_arch = "wasm32"))]
-            Arc::new(crate::core::threading::WorkScheduler::new(1))
-        });
-        jobs.start(Box::new(move || drop(LOOPS[kind as usize].get_or_init(|| made(kind)))));
+        workers(&mut self.jobs).start(Box::new(move || _ = LOOPS[kind as usize].get_or_init(|| made(kind))));
     }
 
     /// Ends all of it.
     fn hush(&mut self) {
         if let Some(mixer) = &self.mixer {
             self.voices.iter_mut().filter_map(Option::take).for_each(|voice| mixer.stop(voice, GLIDE));
+            self.thunder.hush(mixer);
         }
         (self.heard, self.known) = Default::default();
     }
 }
 
-/// The loops that are there by now.
+/// The thread that works the sounds out.
+fn workers(jobs: &mut Option<Arc<dyn PageJobs>>) -> Arc<dyn PageJobs> {
+    let made = jobs.get_or_insert_with(|| {
+        #[cfg(target_arch = "wasm32")]
+        return Arc::new(crate::render3d::InlineJobs);
+        #[cfg(not(target_arch = "wasm32"))]
+        Arc::new(crate::core::threading::WorkScheduler::new(1))
+    });
+    made.clone()
+}
+
+/// The loops and the thunder that are there by now.
 pub(crate) fn decoded<'a>() -> impl Iterator<Item = &'a Sound> {
-    LOOPS.iter().filter_map(OnceLock::get)
+    LOOPS.iter().filter_map(OnceLock::get).chain(thunder::sounds())
 }
 
 /// Frames in a second of a loop. Nothing of rain is missed above 12 kHz, and nothing of wind above 6.
@@ -505,7 +516,7 @@ mod tests {
 
     #[test]
     fn it_begins_and_ends_with_the_weather() {
-        ALL.into_iter().for_each(|kind| drop(LOOPS[kind as usize].get_or_init(|| made(kind))));
+        ALL.into_iter().for_each(|kind| _ = LOOPS[kind as usize].get_or_init(|| made(kind)));
         let (mut world, ears, at) = field();
         let mixer = Arc::new(AudioMixer::new(48_000));
         let mut sound = WeatherSound::default();
