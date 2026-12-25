@@ -2775,7 +2775,8 @@ fn pictures_apart(is: &[Vec3], wanted: &[Vec3]) -> [f32; 2] {
 }
 
 /// Clouds, a red sun, a power cut and all of it back: each is there in the very next frame, as a scene that was made with weaker
-/// sources and worked out anew has it, and no probe is drawn for it.
+/// sources and worked out anew has it, and no probe is drawn for it. Both could lack the same light, so each is held against the
+/// path tracer as well.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn clouds_and_a_power_cut_are_there_in_a_frame() {
@@ -2798,8 +2799,11 @@ fn clouds_and_a_power_cut_are_there_in_a_frame() {
             let [_, left, faces, _] = stage.passes.gi.counts();
             assert_eq!([left, faces], [0; 2], "{name} has probes drawn");
             let is = lux(&rig, &stage, &format!("shares_{name}"));
+            let dimmed = paper.dimmed(&shares);
+            let error = compare(&dimmed, &rig, &stage, &format!("shares_{name}"), 512);
+            assert!(error < 0.25, "{name} is {error} off the path tracer");
 
-            let mut fresh = paper.dimmed(&shares).stage(&rig, camera);
+            let mut fresh = dimmed.stage(&rig, camera);
             fresh.passes.gi.whole = true;
             fresh.settle(&rig);
             bake(&rig, &mut fresh);
