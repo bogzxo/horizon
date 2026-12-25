@@ -642,7 +642,7 @@ impl Pressure {
         let used = most.saturating_sub(free);
         let before = self.heap;
         if is_sudden {
-            (self.from, self.floor) = (None, None);
+            (self.from, self.floor, self.wait) = (None, None, Self::HELD);
         }
         // Pages that are used by turns throw each other out, and each of them finds room.
         let is_short = missing > 0 && (free == 0 || again > 0);
@@ -1714,6 +1714,10 @@ mod tests {
         println!("tried in frames {tries:?}");
         assert!((3..=8).contains(&tries.len()), "{tries:?}");
         assert!(tries[1..].windows(3).all(|t| (t[2] - t[1]) * 2 > (t[1] - t[0]) * 3), "{tries:?}");
+        // Another picture begins with a short wait again.
+        let waits = heap.pressure.wait;
+        heap.look(1, true, wanted);
+        assert!(waits > Pressure::HELD * 8 && heap.pressure.wait == Pressure::HELD, "{waits}");
         // What takes its place looks the same to the heap and has room for the finest.
         let mut heap = Heap::new();
         assert!(heap.look(3_000, false, wanted) > 1.3);
