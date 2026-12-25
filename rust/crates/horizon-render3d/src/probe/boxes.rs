@@ -10,7 +10,8 @@ use horizon_nanite::gpu::{GpuEnvironment, GpuLight, GpuView};
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureUsages, TextureViewDimension};
 
 use crate::at_once::at_once;
-use crate::capture::{Capture, FACES, Studio};
+use crate::capture::{Capture, FACES, Lit, Studio};
+use crate::gi::shares::{Factors, Held};
 use crate::frame::Passes;
 use crate::pass::*;
 use crate::inputs::Input;
@@ -34,6 +35,9 @@ const FADE: f32 = 30.0;
 const PATIENCE: u32 = 600;
 /// Frames without a new mesh before a picture is worth its time.
 const CALM: u32 = 4;
+/// The part of itself by which light has to be another one, and for how many frames, before the pictures are taken again for it.
+const FAR: f32 = 0.1;
+const LONG: u32 = 30;
 /// Places of `Fill` in their buffer.
 const STRIDE: u64 = 256;
 
@@ -262,6 +266,9 @@ struct Seen {
     meshes: u32,
     /// The light probes still changed.
     probes_change: bool,
+    /// What the parts of the light counted for, and the frames since they have been far from that.
+    factors: Factors,
+    apart: u32,
 }
 
 /// A picture that is being made.
@@ -383,17 +390,25 @@ impl Boxes {
     }
 
     fn look(&mut self, passes: &Passes, world: &RenderWorld3D) {
-        let environment = crate::gi::light_of(&world.environment);
+        // Clouds and the colour of the sun go on all the time. A picture is taken again when they have been far from what it shows for
+        // a while, and a flash is over before that.
+        let environment = Held::by(&world.environment).fixed(&world.environment);
+        let factors = Factors::of(&world.environment, &world.shares);
+        let is_far = factors.is_apart(&self.seen.factors, FAR);
+        self.seen.apart = if is_far { self.seen.apart + 1 } else { 0 };
+        let other_light = self.seen.apart >= LONG;
         let meshes = passes.stream.loaded();
         let probes_change = passes.gi.counts()[1] > 0;
         let seen = &mut self.seen;
         self.calm = if seen.meshes == meshes { self.calm.saturating_add(1) } else { 0 };
-        let changed = seen.environment != environment
+        let changed = other_light
+            || seen.environment != environment
             || seen.lights != world.lights
             || seen.meshes != meshes
             || seen.probes_change && !probes_change;
         (seen.environment, seen.meshes, seen.probes_change) = (environment, meshes, probes_change);
         if changed {
+            (seen.factors, seen.apart) = (factors, 0);
             seen.lights.clone_from(&world.lights);
         }
         for known in &mut self.known {
@@ -464,7 +479,7 @@ impl Boxes {
             let lights = scene.lights.clone();
             let mut studio = Studio { gpu, scene, passes, world, lamps: &world.lights, frame };
             let capture = self.capture.get_or_insert_with(|| Capture::plain(gpu, SIDE, 1));
-            capture.draw(&mut studio, from, step, true, |encoder, _, targets| {
+            capture.draw(&mut studio, from, step, Lit::AsSeen, |encoder, _, targets| {
                 let to = part(&kit.sharp, step, 0);
                 let entries = [
                     (0, BindingResource::TextureView(&targets.hdr.view)),

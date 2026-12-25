@@ -27,13 +27,32 @@ pub struct LightShares {
     pub sun: [f32; 3],
     /// Of the light of the sky, and of the ambient light.
     pub sky: [f32; 3],
-    /// Of all lamps together and of everything that glows.
+    /// Of all lamps together and of everything that glows. Surfaces without shading (`UNLIT`) and particles keep theirs.
     pub lamps: f32,
 }
 
 impl Default for LightShares {
     fn default() -> Self {
-        Self { sun: [1.0; 3], sky: [1.0; 3], lamps: 1.0 }
+        Self::ALL
+    }
+}
+
+impl LightShares {
+    /// Every light as the world has it.
+    pub const ALL: Self = Self { sun: [1.0; 3], sky: [1.0; 3], lamps: 1.0 };
+
+    /// The surroundings with the light that is left of them. The sky itself isn't in them, its maps are made with
+    /// [`sky`](Self::sky) (`sky/atmosphere.rs`).
+    pub(crate) fn on(&self, environment: &GpuEnvironment) -> GpuEnvironment {
+        let of = |light: [f32; 3], share: [f32; 3]| [0, 1, 2].map(|i| light[i] * share[i].max(0.0));
+        GpuEnvironment { sun_color: of(environment.sun_color, self.sun), ambient: of(environment.ambient, self.sky), ..*environment }
+    }
+    pub(crate) fn of_lamp(&self, lamp: &GpuLight) -> [f32; 3] {
+        lamp.color.map(|light| light * self.glow())
+    }
+    /// What lamps and everything that glows are multiplied by.
+    pub(crate) fn glow(&self) -> f32 {
+        self.lamps.max(0.0)
     }
 }
 

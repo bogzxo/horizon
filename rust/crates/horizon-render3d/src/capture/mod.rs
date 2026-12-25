@@ -7,24 +7,27 @@
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Quat, Vec2, Vec3};
-use horizon_nanite::gpu::{GpuLight, GpuView};
+use horizon_nanite::gpu::{GpuEnvironment, GpuLight, GpuView};
 use wgpu::{BindingResource, ShaderStages, TextureViewDimension};
 
 use crate::frame::{ArgsStep, Commands, FrameContext, Occlusion, Passes, Step};
+use crate::gi::shares::{self, Held, PARTS};
 use crate::glass::panes::{Panes, no_depth};
 use crate::pass::*;
 use crate::resources::{Gpu, MAX_LIGHTS, SceneResources, ViewResources, storage_buffer, uniform_buffer};
 use crate::shaders::{COMMON, GEOMETRY, RESOLVE, TYPES, WIND};
-use crate::sky::{SKY_LIGHT, bind, filtering, texture_smooth};
+use crate::sky::{GpuSkyLight, SKY_LIGHT, SkyMaps, bind, filtering, texture_smooth};
 use crate::view::{ViewInputs, gpu_view};
-use crate::{Camera, GiMode, HardwareRaster, Projection3D, RenderWorld3D, Settings3D, SoftwareRaster, View3D};
+use crate::{Camera, GiMode, HardwareRaster, LightShares, Projection3D, RenderWorld3D, Settings3D, SoftwareRaster, View3D};
 
 const C: ShaderStages = ShaderStages::COMPUTE;
 /// Pixels a side of a face for the light probes, `SIDE` in face.wgsl.
 pub const SIDE: u32 = 64;
 pub const FACES: u32 = 6;
-/// The distance of every pixel, 8 words for each block of 4 x 4 of them, and the distance of the nearest pane in every pixel.
-const FACE_WORDS: u64 = (SIDE * SIDE * FACES) as u64 * 5 / 2;
+const PIXELS: u64 = (SIDE * SIDE * FACES) as u64;
+/// The distance of every pixel, 8 words for each block of 4 x 4 of them, and the distance of the nearest pane in every pixel. Then
+/// three words for each block in every part of the light but the first.
+const FACE_WORDS: u64 = PIXELS * 5 / 2 + PIXELS / 16 * 3 * (PARTS as u64 - 1);
 /// Metres. A probe has to stand farther than this from everything.
 pub const NEAR: f32 = 0.02;
 /// Bytes for the data of a few faces, most of it the views of the shadows.
@@ -61,7 +64,49 @@ pub const FACE: PassDesc = PassDesc {
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 struct GpuFace {
     number: u32,
-    pad: [u32; 3],
+    part: u32,
+    whole: u32,
+    pad: u32,
+}
+
+/// How a face is lit.
+#[derive(Clone, Copy)]
+pub enum Lit<'a> {
+    /// Not at all, only its shape is asked for.
+    Not,
+    /// As a view sees it.
+    AsSeen,
+    /// Once for each part of the light that is held, by surroundings of a fixed strength, see [`Held::fixed`]. With `whole` all of it
+    /// is in the first part, by the surroundings as they are, which tests compare the parts with.
+    InParts { held: Held, environment: &'a GpuEnvironment, whole: bool },
+}
+
+/// The numbers of the sky for the parts: none at all, only those of the sun, and only those of the sky.
+struct Skies([SkyMaps; 3]);
+
+impl Skies {
+    fn new(gpu: &Gpu) -> Self {
+        Self([0; 3].map(|_| SkyMaps::empty(gpu)))
+    }
+
+    /// Takes over the numbers of this sky.
+    fn follow(&self, encoder: &mut wgpu::CommandEncoder, sky: &SkyMaps) {
+        use std::mem::offset_of;
+        let (sun, ground) = (offset_of!(GpuSkyLight, sun), offset_of!(GpuSkyLight, ground));
+        let (outer, sh) = (offset_of!(GpuSkyLight, outer), offset_of!(GpuSkyLight, sh));
+        for (to, from, until) in [(1, sun, ground), (1, outer, sh), (2, ground, outer), (2, sh, size_of::<GpuSkyLight>())] {
+            encoder.copy_buffer_to_buffer(&sky.light, from as u64, &self.0[to].light, from as u64, (until - from) as u64);
+        }
+    }
+
+    fn of(&self, part: usize, sky: &SkyMaps) -> SkyMaps {
+        let number = match part {
+            shares::SUN => 1,
+            shares::SKY => 2,
+            _ => 0,
+        };
+        sky.variant(number as u64, &self.0[number], number != 2)
+    }
 }
 
 /// The steps of a frame that a face takes. Nothing is hidden in the first pass of culling when nothing is known of the last
@@ -81,6 +126,8 @@ const STEPS: &[Step] = &[
     Step::Gi,
     Step::Lighting,
 ];
+/// So many of them come before the light. The others are taken once for each part of it.
+const SURFACE: usize = 11;
 /// So many of them give the shape of what is around, without any light.
 const SHAPE: usize = 7;
 
@@ -140,6 +187,7 @@ pub struct Capture {
     /// Where the window panes are, once a world has glass, and what stands for them before.
     panes: Option<Panes>,
     no_panes: wgpu::TextureView,
+    skies: Option<Skies>,
     /// With the generations of the scene, the targets and the sky, and whether there are panes.
     groups: Option<([u64; 4], [wgpu::BindGroup; 3])>,
 }
@@ -180,11 +228,12 @@ impl Capture {
             lights: Vec::with_capacity(MAX_LIGHTS as usize),
             panes: None,
             no_panes: no_depth(gpu),
+            skies: None,
             groups: None,
         }
     }
 
-    /// Draws one face from a place in the world and leaves what it shows in `faces`, without its light if `lit` is false.
+    /// Draws one face from a place in the world and leaves what it shows in `faces`, lit as `lit` says.
     /// `finish` may add commands that read it, what the passes left in the scene, or the images of the face. All of it waits
     /// for [`submit`](Self::submit). Until then every face has to be drawn from the same place.
     pub fn draw(
@@ -192,7 +241,7 @@ impl Capture {
         studio: &mut Studio<'_>,
         place: Vec3,
         face: u32,
-        lit: bool,
+        lit: Lit<'_>,
         finish: impl FnOnce(&mut wgpu::CommandEncoder, &SceneResources, &ViewResources),
     ) {
         let side = self.targets.size[0];
@@ -225,7 +274,9 @@ impl Capture {
             hzb_valid: false,
             sw_max_px: 0.0,
         };
-        let uniform = gpu_view(&view, &inputs);
+        // The parts of the light are kept without the shares of the moment.
+        let shares = if matches!(lit, Lit::AsSeen) { world.shares } else { LightShares::ALL };
+        let uniform = GpuView { glow: [shares.glow(), 0.0, 0.0, 0.0], ..gpu_view(&view, &inputs) };
         // With a frame number that stays, the noise of the shadows is the same in every face.
         let still = GpuView { frame: 0, ..uniform };
         let label = Some("cube faces");
@@ -234,6 +285,7 @@ impl Capture {
         self.lights.clear();
         self.lights.extend(scene.lamps.of(lamps).map(|light| GpuLight {
             position: (Vec3::from(light.position) - place).into(),
+            color: shares.of_lamp(&light),
             ..light
         }));
         if !self.lights.is_empty() {
@@ -255,32 +307,74 @@ impl Capture {
             software: SoftwareRaster::Off,
         };
         ctx.write(&view_uniform, bytemuck::bytes_of(&uniform));
-        ctx.write(&self.face, bytemuck::bytes_of(&GpuFace { number: face, pad: [0; 3] }));
-        for step in if lit { STEPS } else { &STEPS[..SHAPE] } {
+        ctx.write(&self.face, bytemuck::bytes_of(&GpuFace { number: face, part: 0, whole: 0, pad: 0 }));
+        if let Lit::InParts { environment, .. } = lit {
+            ctx.targets.environment = Some(*environment);
+        }
+        let steps = match lit {
+            Lit::Not => &STEPS[..SHAPE],
+            Lit::AsSeen => STEPS,
+            Lit::InParts { .. } => &STEPS[..SURFACE],
+        };
+        for step in steps {
             if *step == Step::ShadowPages {
                 ctx.write(&view_uniform, bytemuck::bytes_of(&still));
             }
             passes.step(*step, &mut ctx);
         }
-        if lit && self.gather.is_some() {
+        if !matches!(lit, Lit::Not) && self.gather.is_some() {
             if !Panes::is_needed(world) {
                 self.panes = None;
             } else {
                 self.panes.get_or_insert_with(|| Panes::new(gpu, side)).record(&mut ctx);
             }
         }
+        if let Some((layouts, pipeline)) = &self.gather {
+            let made_for =
+                [ctx.scene.generation(), ctx.targets.generation(), ctx.scene.sky.generation(), u64::from(self.panes.is_some())];
+            // The light of the parts may give the targets another generation, but none of the images that are read here.
+            if self.groups.as_ref().is_none_or(|(old, _)| *old != made_for) {
+                let panes = self.panes.as_ref().map_or(&self.no_panes, |panes| &panes.depth);
+                self.groups = Some((made_for, groups_of(gpu, layouts, ctx.scene, ctx.targets, [&self.face, &self.faces], panes)));
+            }
+            let Some((_, groups)) = &self.groups else { return };
+            let show = |ctx: &mut FrameContext<'_>| {
+                let pass = ctx.encoder.compute("what a face shows");
+                pass.set_pipeline(pipeline);
+                for (at, group) in (0..).zip(groups) {
+                    pass.set_bind_group(at, group, &[]);
+                }
+                pass.dispatch_workgroups(SIDE / 8, SIDE / 8, 1);
+            };
+            if let Lit::InParts { held, environment, whole } = lit {
+                let sky = ctx.scene.sky.clone();
+                let skies = self.skies.get_or_insert_with(|| Skies::new(gpu));
+                skies.follow(&mut ctx.encoder, &sky);
+                let surroundings = ctx.scene.environment.clone();
+                for part in held.all() {
+                    // What glows is in the image, and belongs to the first part.
+                    if part != shares::LAMPS {
+                        clear(&mut ctx);
+                    }
+                    let only = if whole { *environment } else { Held::only(part, environment) };
+                    ctx.scene.sky = if whole { sky.clone() } else { skies.of(part, &sky) };
+                    (ctx.targets.environment, ctx.targets.part) = (Some(only), Some(part));
+                    ctx.write(&surroundings, bytemuck::bytes_of(&only));
+                    let what = GpuFace { number: face, part: part as u32, whole: whole.into(), pad: 0 };
+                    ctx.write(&self.face, bytemuck::bytes_of(&what));
+                    STEPS[SURFACE..].iter().for_each(|step| passes.step(*step, &mut ctx));
+                    show(&mut ctx);
+                }
+                // As the views find them.
+                ctx.scene.sky = sky;
+                (ctx.targets.environment, ctx.targets.part) = (None, None);
+                ctx.write(&surroundings, bytemuck::bytes_of(&ctx.seen_environment()));
+            } else {
+                show(&mut ctx);
+            }
+        }
         // Closes the last pass.
         drop(ctx);
-        self.refresh(gpu, scene);
-        if let (Some((_, groups)), Some((_, pipeline))) = (&self.groups, &self.gather) {
-            let mut pass = encoder
-                .begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("what a face shows"), timestamp_writes: None });
-            pass.set_pipeline(pipeline);
-            for (at, group) in (0..).zip(groups) {
-                pass.set_bind_group(at, group, &[]);
-            }
-            pass.dispatch_workgroups(SIDE / 8, SIDE / 8, 1);
-        }
         finish(&mut encoder, scene, &self.targets);
         self.encoder = Some(encoder);
     }
@@ -302,43 +396,58 @@ impl Capture {
             panes.let_go(scene);
         }
     }
+}
 
-    fn refresh(&mut self, gpu: &Gpu, scene: &SceneResources) {
-        let made_for = [scene.generation(), self.targets.generation(), scene.sky.generation(), u64::from(self.panes.is_some())];
-        if self.groups.as_ref().is_some_and(|(old, _)| *old == made_for) {
-            return;
-        }
-        let Some((layouts, _)) = &self.gather else { return };
-        use BindingResource::{Sampler, TextureView};
-        let make = |group: usize, entries: &[(u32, BindingResource<'_>)]| bind(gpu, "cube face", &layouts[group], entries);
-        let geometry =
-            [&scene.instances, &scene.headers, &scene.page_table, &scene.geometry_heap, &scene.visible_clusters];
-        let geometry: Vec<_> = (0..).zip(geometry).map(|(at, b)| (at, b.as_entire_binding())).collect();
-        let groups = [
-            make(
-                0,
-                &[
-                    (0, self.targets.uniform.as_entire_binding()),
-                    (1, TextureView(&self.targets.visibility.view)),
-                    (2, TextureView(&self.targets.hdr.view)),
-                    (3, TextureView(&scene.sky.sky_map)),
-                    (4, Sampler(&scene.sky.sampler)),
-                    (5, self.face.as_entire_binding()),
-                    (6, TextureView(self.panes.as_ref().map_or(&self.no_panes, |panes| &panes.depth))),
-                ],
-            ),
-            make(1, &geometry),
-            make(
-                2,
-                &[
-                    (0, scene.materials.as_entire_binding()),
-                    (1, scene.instance_materials.as_entire_binding()),
-                    (2, self.faces.as_entire_binding()),
-                ],
-            ),
-        ];
-        self.groups = Some((made_for, groups));
-    }
+/// The bind groups of `cs_face`.
+fn groups_of(
+    gpu: &Gpu,
+    layouts: &[wgpu::BindGroupLayout],
+    scene: &SceneResources,
+    targets: &ViewResources,
+    [face, faces]: [&wgpu::Buffer; 2],
+    panes: &wgpu::TextureView,
+) -> [wgpu::BindGroup; 3] {
+    use BindingResource::{Sampler, TextureView};
+    let make = |group: usize, entries: &[(u32, BindingResource<'_>)]| bind(gpu, "cube face", &layouts[group], entries);
+    let geometry = [&scene.instances, &scene.headers, &scene.page_table, &scene.geometry_heap, &scene.visible_clusters];
+    let geometry: Vec<_> = (0..).zip(geometry).map(|(at, b)| (at, b.as_entire_binding())).collect();
+    [
+        make(
+            0,
+            &[
+                (0, targets.uniform.as_entire_binding()),
+                (1, TextureView(&targets.visibility.view)),
+                (2, TextureView(&targets.hdr.view)),
+                (3, TextureView(&scene.sky.sky_map)),
+                (4, Sampler(&scene.sky.sampler)),
+                (5, face.as_entire_binding()),
+                (6, TextureView(panes)),
+            ],
+        ),
+        make(1, &geometry),
+        make(
+            2,
+            &[
+                (0, scene.materials.as_entire_binding()),
+                (1, scene.instance_materials.as_entire_binding()),
+                (2, faces.as_entire_binding()),
+            ],
+        ),
+    ]
+}
+
+/// Makes the image of a face black before it is lit by the next part.
+fn clear(ctx: &mut FrameContext<'_>) {
+    ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("no light"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &ctx.targets.hdr.view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+        })],
+        ..Default::default()
+    });
 }
 
 #[cfg(test)]
@@ -348,6 +457,7 @@ mod tests {
     #[test]
     fn the_shape_is_there_before_the_light() {
         assert_eq!(STEPS[SHAPE - 1], Step::HardwareRaster(Occlusion::First));
+        assert_eq!(STEPS[SURFACE..], [Step::Gi, Step::Lighting]);
     }
 
     #[test]

@@ -14,6 +14,7 @@ use crate::api::RenderWorld3D;
 use crate::at_once::{array_at_once, join};
 use crate::capture::view_slots;
 use crate::frame::FrameContext;
+use crate::gi::shares::Factors;
 use crate::gi::{Gi, probe_bindings};
 use crate::late::Late;
 use crate::light::{ARRIVING, FROXEL_GRID, froxel_view};
@@ -37,6 +38,10 @@ const SIZES: [u32; 2] = [16, 256];
 /// The share of a new frame once the history is long enough. The places in a froxel come again after 16 frames, and the
 /// history is longer than that.
 const FRESH: f32 = 0.05;
+/// When a light of the surroundings changes by a larger part of itself in a frame, as in a flash, the history counts for no more
+/// than so many frames. A flash of 0.2 s would be over before a longer one has seen it.
+const STEP: f32 = 0.05;
+const AFTER_STEP: u32 = 2;
 
 const fn written(binding: u32) -> BindGroupLayoutEntry {
     let ty = wgpu::BindingType::StorageTexture {
@@ -182,6 +187,8 @@ struct ViewState {
     last: Option<(u32, GpuFroxelView, Vec3)>,
     /// Frames that the history holds.
     length: u32,
+    /// The light of the surroundings in the last frame.
+    factors: Factors,
 }
 
 impl ViewState {
@@ -208,6 +215,7 @@ impl ViewState {
             groups: None,
             last: None,
             length: 0,
+            factors: Factors::ONE,
         }
     }
 
@@ -332,6 +340,10 @@ impl Fog {
         let camera = ctx.view.camera.position;
         let last = state.last.filter(|(frame, ..)| !ctx.view.cut && ctx.frame.wrapping_sub(*frame) == 1);
         state.length = if last.is_some() { (state.length + 1).min(1000) } else { 0 };
+        let factors = Factors::of(ctx.environment(), ctx.shares());
+        if factors.is_apart(&std::mem::replace(&mut state.factors, factors), STEP) {
+            state.length = state.length.min(AFTER_STEP);
+        }
         let (_, before, from) = last.unwrap_or((0, now, camera));
         state.last = Some((ctx.frame, now, camera));
         let inputs = GpuFogView {

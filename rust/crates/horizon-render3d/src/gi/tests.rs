@@ -14,7 +14,7 @@ use super::*;
 use crate::frame::FRAME;
 use crate::light::tests::{Stage, looking, sun_from, texels};
 use crate::raster::hardware::rig::{Random, Rig};
-use crate::{Camera, KeptLight, LightProbeVolume, Projection3D, Settings3D, View3D};
+use crate::{Camera, KeptLight, LightProbeVolume, LightShares, Projection3D, Settings3D, View3D};
 
 const LUMA: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
 
@@ -30,8 +30,8 @@ fn layouts_match_wgsl() {
     };
     check(&PASSES[LOOKUP], "ProbeVolume", size_of::<GpuVolume>(), &[0, 48, 96, 108, 112, 124, 128, 132, 136, 140]);
     check(&PASSES[LOOKUP], "ProbeVolumes", size_of::<GpuVolumes>(), &[0, 4, 8, 12, 16, 28, 32, 36, 40, 48, 2352]);
-    check(&PASSES[LIGHT], "Gather", size_of::<GpuGather>(), &[0, 48, 60, 64, 76, 80, 92]);
-    check(&PASSES[LIGHT], "Answer", 144, &[0, 4, 8, 12, 16, 28, 32, 44, 48]);
+    check(&PASSES[LIGHT], "Gather", size_of::<GpuGather>(), &[0, 48, 60, 64, 76, 80, 92, 96, 100, 104, 108]);
+    check(&PASSES[LIGHT], "Answer", size_of::<super::work::Around>(), &[0, 4, 8, 12, 16, 28, 32, 44, 48, 64]);
     assert_eq!(offset_of!(GpuVolumes, tiles), 4);
 }
 
@@ -1377,7 +1377,7 @@ fn found(rig: &Rig, stage: &Stage, field: &Field) -> (Vec<[f32; 4]>, Vec<Vec3>) 
     let count = field.grids.iter().map(Grid::len).sum::<u32>() as usize;
     let mut places: Vec<[f32; 4]> = stage.buffer(rig, &field.places);
     places.truncate(count);
-    (places, texels(rig, &field.light.view))
+    (places, texels(rig, &field.shown.view))
 }
 /// Metres between the places of two starts, and how many per cent their light differs by, for 99 of 100 texels and at most.
 fn apart([places, old_places]: [&[[f32; 4]]; 2], [light, old_light]: [&[Vec3]; 2]) -> [f32; 3] {
@@ -2525,6 +2525,144 @@ fn probes_are_the_same_at_every_start() {
         // A picture shows a step of about 1 %, and a pixel mixes the light of up to eight probes. The shadows a probe is drawn
         // with depend a little on how many are drawn in a frame.
         assert!(most_of_all < 1.0 && worst_of_all < 5.0, "{most_of_all} {worst_of_all}");
+    });
+}
+
+/// The room with the window, a lamp and a panel that glows. All parts of the light but the ambient one are in it.
+fn room_with_all_parts() -> (Paper, Camera) {
+    let (mut paper, camera) = window_room();
+    paper.lamps.push((Vec3::new(1.0, 2.2, 1.0), Vec3::new(900.0, 700.0, 400.0)));
+    let panel = block(Vec3::new(-2.5, 1.0, -2.0), Vec3::new(-2.45, 1.8, -1.0), WHITE);
+    paper.blocks.push(Block { glow: Vec3::new(300.0, 500.0, 900.0), ..panel });
+    (paper, camera)
+}
+
+impl Paper {
+    /// The same scene whose sources are weaker themselves.
+    fn dimmed(&self, shares: &LightShares) -> Self {
+        let blocks = self.blocks.iter().map(|b| Block { glow: b.glow * shares.lamps, ..*b }).collect();
+        let lamps = self.lamps.iter().map(|(place, candela)| (*place, *candela * shares.lamps)).collect();
+        let sun = self.sun.map(|(way, lux)| (way, lux * Vec3::from(shares.sun)));
+        Self { blocks, lamps, sun, sky: self.sky * Vec3::from(shares.sky), volumes: self.volumes.clone() }
+    }
+}
+
+/// How far two pictures are apart, as parts of the mean of the second one: in the mean, and for 99 of 100 pixels.
+fn pictures_apart(is: &[Vec3], wanted: &[Vec3]) -> [f32; 2] {
+    let mean = wanted.iter().map(|l| l.dot(LUMA)).sum::<f32>() / wanted.len() as f32;
+    let mut others: Vec<_> = is.iter().zip(wanted).map(|(a, b)| (*a - *b).abs().dot(LUMA) / mean.max(1.0e-3)).collect();
+    others.sort_by(f32::total_cmp);
+    [others.iter().sum::<f32>() / others.len() as f32, others[others.len() * 99 / 100]]
+}
+
+/// Clouds, a red sun, a power cut and all of it back: each is there in the very next frame, as a scene that was made with weaker
+/// sources and worked out anew has it, and no probe is drawn for it.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn clouds_and_a_power_cut_are_there_in_a_frame() {
+    Rig::each(module_path!(), "clouds_and_a_power_cut_are_there_in_a_frame", |rig| {
+        let (paper, camera) = room_with_all_parts();
+        let mut stage = paper.stage(&rig, camera);
+        stage.settle(&rig);
+        bake(&rig, &mut stage);
+        let mut worst = [0.0f32; 2];
+        for (name, shares) in [
+            ("all", LightShares::ALL),
+            ("clouds", LightShares { sun: [0.0; 3], sky: [0.3; 3], lamps: 1.0 }),
+            ("red", LightShares { sun: [0.6, 0.2, 0.05], ..LightShares::ALL }),
+            ("cut", LightShares { sun: [0.0; 3], sky: [0.02; 3], lamps: 0.0 }),
+            ("back", LightShares::ALL),
+        ] {
+            stage.world.shares = shares;
+            // One frame, and no more.
+            run(&rig, &mut stage, 1);
+            let [_, left, faces, _] = stage.passes.gi.counts();
+            assert_eq!([left, faces], [0; 2], "{name} has probes drawn");
+            let is = lux(&rig, &stage, &format!("shares_{name}"));
+
+            let mut fresh = paper.dimmed(&shares).stage(&rig, camera);
+            fresh.passes.gi.whole = true;
+            fresh.settle(&rig);
+            bake(&rig, &mut fresh);
+            let wanted = lux(&rig, &fresh, &format!("shares_{name}_anew"));
+            let indirect = pictures_apart(&is, &wanted);
+            // The next frame of both has the direct light too, and what glows.
+            let whole = pictures_apart(&stage.shoot(&rig).hdr, &fresh.shoot(&rig).hdr);
+            println!("{:6} {name:6} light of the probes {indirect:.4?} apart, the picture {whole:.4?}", rig.name);
+            worst = [worst[0].max(indirect[0]).max(whole[0]), worst[1].max(indirect[1]).max(whole[1])];
+        }
+        // Pixels that take turns have the light of some frames in them, and those of a step ask at once with their own noise.
+        assert!(worst[0] < 0.02 && worst[1] < 0.1, "{worst:?}");
+    });
+}
+
+/// In a closed room with a lamp nothing of the weather can be seen.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn clouds_change_nothing_in_a_closed_room() {
+    Rig::each(module_path!(), "clouds_change_nothing_in_a_closed_room", |rig| {
+        let mut paper = noon();
+        paper.blocks = walls(Vec3::new(-3.0, 0.0, -2.5), Vec3::new(3.0, 2.8, 2.5), 0.25);
+        paper.blocks.push(block(Vec3::new(-60.0, -1.0, -60.0), Vec3::new(60.0, -0.3, 60.0), WHITE));
+        paper.volumes = vec![volume(Vec3::new(-3.5, -0.5, -3.0), Vec3::new(3.5, 3.5, 3.0))];
+        paper.lamps = vec![(Vec3::new(0.0, 2.4, 0.0), Vec3::splat(1_000.0))];
+        let mut stage = paper.stage(&rig, looking(Vec3::new(2.4, 1.7, 2.0), Vec3::new(-2.0, 0.6, -2.0)));
+        stage.settle(&rig);
+        bake(&rig, &mut stage);
+        let sunny = lux(&rig, &stage, "closed_sunny");
+        stage.world.shares = LightShares { sun: [0.0; 3], sky: [0.2; 3], lamps: 1.0 };
+        run(&rig, &mut stage, 20);
+        let [mean, most] = pictures_apart(&lux(&rig, &stage, "closed_cloudy"), &sunny);
+        println!("{:6} {:.4} % of the room's light in the mean, {:.4} % for 99 of 100 pixels", rig.name, mean * 100.0, most * 100.0);
+        assert!(mean < 0.005 && most < 0.02, "{mean} {most}");
+    });
+}
+
+/// Lightning makes the sky a hundred times as bright for 0.2 s. No probe is drawn, and no file is read or written.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn a_flash_starts_no_work() {
+    /// Counts who asks.
+    #[derive(Default)]
+    struct Asked(Files, std::sync::atomic::AtomicU32);
+    impl crate::LightStore for Asked {
+        fn load(&self, name: &[u8]) -> KeptLight {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.0.load(name)
+        }
+        fn save(&self, name: &[u8], light: Vec<u8>) {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            self.0.save(name, light);
+        }
+    }
+    Rig::each(module_path!(), "a_flash_starts_no_work", |rig| {
+        let (paper, camera) = room_with_all_parts();
+        let asked = std::sync::Arc::new(Asked::default());
+        let files: std::sync::Arc<dyn crate::LightStore> = asked.clone();
+        let mut stage = paper.stage(&rig, camera);
+        keep_in(&mut stage, &files);
+        stage.settle(&rig);
+        bake(&rig, &mut stage);
+        let night = LightShares { sun: [0.0; 3], sky: [0.01; 3], lamps: 1.0 };
+        stage.world.shares = night;
+        run(&rig, &mut stage, 40);
+        assert!(!stage.passes.gi.has_unsaved());
+        let before = lux(&rig, &stage, "flash_before");
+        let asks = || asked.1.load(std::sync::atomic::Ordering::Relaxed);
+        let asked_before = asks();
+        let mean = |lux: &[Vec3]| lux.iter().map(|l| l.dot(LUMA)).sum::<f32>() / lux.len() as f32;
+        for frame in 0..24 {
+            stage.world.shares = if frame < 12 { LightShares { sky: [1.0; 3], ..night } } else { night };
+            run(&rig, &mut stage, 1);
+            let [_, left, faces, _] = stage.passes.gi.counts();
+            assert_eq!([left, faces], [0; 2], "{} frame {frame}", rig.name);
+            let now = mean(&lux(&rig, &stage, "flash"));
+            // In the first frame of the flash as in the last, and gone in the first one after it.
+            assert_eq!(now > mean(&before) * 1.5, frame < 12, "{} frame {frame}: {now} after {}", rig.name, mean(&before));
+        }
+        assert_eq!(asks(), asked_before, "{}: a flash asked for files", rig.name);
+        let [apart, _] = pictures_apart(&lux(&rig, &stage, "flash_after"), &before);
+        assert!(apart < 0.02, "{apart}");
     });
 }
 

@@ -18,6 +18,8 @@ pub struct GpuView {
     pub detail: [f32; 4],
     /// The wind of this frame and of the last one.
     pub wind: GpuWind, pub wind_before: GpuWind,
+    /// x is what the light of everything that glows is multiplied by. The rest is 0.
+    pub glow: [f32; 4],
 }
 /// The wind at one moment, as `wind.rs` of `horizon-render3d` makes and `wind.wgsl` reads it.
 #[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
@@ -155,7 +157,7 @@ pub struct HMeshPage {
 
 macro_rules! layout { ($($t:ty = $size:literal),* $(,)?) => { $(const _: () = assert!(size_of::<$t>() == $size);)* } }
 layout! {
-    GpuView = 12704, GpuWind = 6160, GpuInstance = 128, GpuMesh = 64, GpuClusterHeader = 96, GpuBvhChild = 48, GpuBvhNode = 384,
+    GpuView = 12720, GpuWind = 6160, GpuInstance = 128, GpuMesh = 64, GpuClusterHeader = 96, GpuBvhChild = 48, GpuBvhNode = 384,
     GpuWorkItem = 8, GpuVisibleCluster = 8, GpuCullParams = 16, GpuRasterParams = 16, GpuFrameArgs = 128,
     GpuMaterial = 128, GpuLight = 64, GpuFroxelView = 96, GpuShadowView = 96, GpuEnvironment = 96,
     HMeshHeader = 144, HMeshPage = 64,

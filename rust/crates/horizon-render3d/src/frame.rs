@@ -9,7 +9,7 @@ pub use crate::commands::Commands;
 use crate::inputs::Input;
 use crate::pass::PassDesc;
 use crate::resources::{Gpu, SceneResources, ViewResources};
-use crate::{HardwareRaster, RenderWorld3D, Settings3D, SoftwareRaster, View3D};
+use crate::{HardwareRaster, LightShares, RenderWorld3D, Settings3D, SoftwareRaster, View3D};
 use crate::{cull, debug, fog, gi, glass, grass, light, material, particles, post, probe, raster, shadow, sky, stream};
 
 /// The two occlusion passes.
@@ -192,7 +192,15 @@ pub struct FrameContext<'a> {
 
 impl FrameContext<'_> {
     pub fn environment(&self) -> &GpuEnvironment {
-        &self.world.environment
+        self.targets.environment.as_ref().unwrap_or(&self.world.environment)
+    }
+    /// How much of its light the world gives now. The faces of the light probes are lit with all of it.
+    pub fn shares(&self) -> &LightShares {
+        if self.targets.environment.is_some() { &LightShares::ALL } else { &self.world.shares }
+    }
+    /// The surroundings as the shaders see them, with the light that is left of them.
+    pub fn seen_environment(&self) -> GpuEnvironment {
+        self.shares().on(self.environment())
     }
 
     /// Ends a piece of the step that is being recorded, which began where the last one ended. `name` begins with that of the step

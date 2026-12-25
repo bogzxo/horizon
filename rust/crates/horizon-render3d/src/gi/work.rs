@@ -12,11 +12,12 @@ use horizon_nanite::gpu::{C_REQUESTS, GpuEnvironment, GpuLight};
 use super::ease::ease;
 use super::grid::{Grid, Jumps, MOST_PROBES, MOST_VOLUMES, rows};
 use super::keep::{self, Part, Progress, Saving};
+use super::shares::{Factors, Held, Parts};
 use super::sight::{Ball, Far, Tiles, UNKNOWN, balls_in};
 use super::stood::{self, Known, Shape, Stood};
 use super::{Field, GATHER_PASS, LIGHT, PASSES, PLACE, SIGHT, Stage, is_wanted};
 use crate::at_once::{array_at_once, join};
-use crate::capture::{Capture, FACES, NEAR, Studio};
+use crate::capture::{Capture, FACES, Lit, NEAR, Studio};
 use crate::frame::Passes;
 use crate::resources::{Gpu, SceneResources, storage_buffer, uniform_buffer};
 use crate::sky::bind;
@@ -112,6 +113,8 @@ pub struct GpuGather {
     index: u32,
     cell: [u32; 3],
     slot: u32,
+    held: u32,
+    pad: [u32; 3],
 }
 
 /// `Answer` in gather.wgsl: what a probe has around it.
@@ -123,12 +126,13 @@ pub struct Around {
     /// Metres to the nearest back and the nearest front.
     back: f32,
     front: f32,
-    /// The mean from all directions.
-    light: f32,
+    pad0: f32,
     to_back: [f32; 3],
     pad1: f32,
     to_front: [f32; 3],
     pad2: f32,
+    /// Of each part, the mean from all directions, at the strength that it is kept for.
+    light: Parts,
     far: Far,
 }
 
@@ -210,8 +214,8 @@ struct Probe {
     /// How far it is from its place in the grid. What the GPU shows stays where it was until it is drawn here with light.
     at: Vec3,
     /// What it had around it the last time, and how far that was from the time before.
-    light: f32,
-    change: f32,
+    light: Parts,
+    change: Parts,
     /// Lux that it is thought to get as long as it has no light.
     guess: f32,
     /// Somebody has told it that.
@@ -229,7 +233,7 @@ struct Probe {
 fn has_ended(probe: &Probe) -> bool {
     !(probe.waits || probe.looks || probe.left > 0 || probe.asked || probe.outdated || probe.skips)
         && probe.answer.is_none()
-        && probe.change == 0.0
+        && probe.change == Parts::default()
 }
 
 impl Probe {
@@ -312,9 +316,9 @@ impl Probe {
     }
 }
 
-/// Whether the light around a probe is still on its way when the brightest one has `most`.
-fn is_unsettled(probe: &Probe, most: f32) -> bool {
-    probe.counts && probe.change > (probe.light * SMALL[0]).max(most * SMALL[1])
+/// Whether the light around a probe is still on its way when the brightest ones have `most`.
+fn is_unsettled(probe: &Probe, seen: &Seen, most: &Parts) -> bool {
+    probe.counts && seen.held.is_unsettled(&seen.environment, &probe.light, &probe.change, most, SMALL)
 }
 
 const FREE: u8 = 0;
@@ -334,7 +338,12 @@ struct Copy {
 /// What the light depends on besides what stands in the world.
 #[derive(Default)]
 struct Seen {
+    /// With the strengths that its parts are kept for, see [`Held::fixed`].
     environment: GpuEnvironment,
+    /// The parts that there are, or have been since the first volume came.
+    held: Held,
+    /// What they count for in this frame.
+    factors: Factors,
     /// The lamps as the faces are lit by them. One that flickers stays here as it was at first.
     lights: Vec<GpuLight>,
     /// The lamps of the last frame, and how long all of them have been as they are.
@@ -489,7 +498,7 @@ pub fn draw_probes(passes: &mut Passes, gpu: &Gpu, scene: &mut SceneResources, w
     let mut work = passes.gi.work.take().unwrap_or_else(|| Work::new(gpu));
     work.capture.let_go(scene);
     work.draw(passes, gpu, scene, world, frame);
-    ease(&mut passes.gi, gpu);
+    ease(&mut passes.gi, gpu, work.seen.factors);
     passes.gi.begins = passes.gi.begins.saturating_sub(1).min(if work.has_first_light() { COMES_IN as u32 } else { u32::MAX });
     passes.gi.work = Some(work);
 }
@@ -653,7 +662,11 @@ impl Work {
     }
 
     fn draw(&mut self, passes: &mut Passes, gpu: &Gpu, scene: &mut SceneResources, world: &RenderWorld3D, frame: u32) {
-        let fits = passes.gi.field.is_some() && self.made_for == world.light_probes;
+        let held = self.seen.held.and(if passes.gi.whole { Held::default() } else { Held::by(&world.environment) });
+        self.seen.factors = if passes.gi.whole { Factors::ONE } else { Factors::of(&world.environment, &world.shares) };
+        // With a new part all of the light gets an image with another layer, and what was found goes there.
+        let fits = passes.gi.field.is_some() && self.made_for == world.light_probes && self.seen.held == held;
+        self.seen.held = held;
         if !fits {
             self.start(passes, gpu, world);
         }
@@ -767,8 +780,8 @@ impl Work {
             lit: false,
             once: false,
             at: BESIDE,
-            light: 0.0,
-            change: 0.0,
+            light: Parts::default(),
+            change: Parts::default(),
             guess: UNTOLD,
             told: false,
             hears: [f32::INFINITY; 2],
@@ -785,7 +798,7 @@ impl Work {
         self.doubting.clear();
         let mut old_books: Vec<_> = std::mem::take(&mut self.books).into_iter().map(Some).collect();
         passes.gi.generations += 1;
-        let mut field = Field::new(gpu, passes.gi.generations, grids);
+        let mut field = Field::new(gpu, passes.gi.generations, grids, self.seen.held);
         let old_grids = old_field.as_ref().map_or(&[][..], |old| &old.grids);
         // First probe there and here, and how many.
         let mut carried: Vec<[u32; 3]> = vec![];
@@ -825,7 +838,7 @@ impl Work {
             (self.unsaved, self.first_group, self.near_ones, self.lamps_come) = (0, false, false, false);
             self.first_few = false;
             (self.elsewhere, self.seen_rounds) = (false, 0);
-            self.seen.environment = light_of(&world.environment);
+            self.seen.environment = self.fixed(passes, world);
             self.seen.lights.clone_from(&world.lights);
             // A flame is never twice as bright as it was, and the light was found when it had some other brightness.
             if let Some((store, _)) = &passes.gi.store {
@@ -866,10 +879,15 @@ impl Work {
         }
     }
 
+    /// The surroundings that the faces are lit by.
+    fn fixed(&self, passes: &Passes, world: &RenderWorld3D) -> GpuEnvironment {
+        if passes.gi.whole { light_of(&world.environment) } else { self.seen.held.fixed(&world.environment) }
+    }
+
     /// What the file of a volume is found by in the light of now.
     fn name(&self, passes: &Passes, world: &RenderWorld3D, number: usize) -> Vec<u8> {
         let volume = passes.gi.field.as_ref().map(|field| field.grids[number].volume);
-        volume.map_or(vec![], |volume| keep::name(&volume, &light_of(&world.environment), &self.seen.lights))
+        volume.map_or(vec![], |volume| keep::name(&volume, &self.fixed(passes, world), &self.seen.lights))
     }
 
     /// All probes look for their places again. Until they have found them the light stays as it is. A volume that is still to be
@@ -1056,7 +1074,7 @@ impl Work {
             parts.push(Part {
                 name: self.name(passes, world, number),
                 lamps: (
-                    keep::lamps_name(&grid.volume, &light_of(&world.environment)),
+                    keep::lamps_name(&grid.volume, &self.fixed(passes, world)),
                     self.seen.lights.iter().filter(|light| keep::reaches(light, &grid.volume)).copied().collect(),
                 ),
                 first: grid.first,
@@ -1094,7 +1112,9 @@ impl Work {
         (index, face): (u32, u32),
         copy: usize,
     ) {
+        let whole = passes.gi.whole;
         let Some(field) = &passes.gi.field else { return };
+        let held = field.held;
         let probe = &mut self.probes[index as usize];
         let grid = &field.grids[probe.grid as usize];
         let lit = !self.looking;
@@ -1111,6 +1131,8 @@ impl Work {
                 index,
                 cell: grid.cell(index),
                 slot,
+                held: held.bits(),
+                pad: [0; 3],
             };
             gpu.queue.write_buffer(&self.gather, 0, bytemuck::bytes_of(&gather));
             probe.asked = true;
@@ -1131,7 +1153,8 @@ impl Work {
         let (at, guess, places) = (probe.at, probe.guess, field.places.clone());
         let (stages, groups, [asked, all_asked]) = (&self.stages, &self.groups, &self.asked);
         let mut studio = Studio { gpu, scene, passes, world, lamps: &self.seen.lights, frame };
-        self.capture.draw(&mut studio, place, face, lit, |encoder, scene, _| {
+        let how = Lit::InParts { held, environment: &self.seen.environment, whole };
+        self.capture.draw(&mut studio, place, face, if lit { how } else { Lit::Not }, |encoder, scene, _| {
             let to = u64::from(face) * ASKED;
             encoder.copy_buffer_to_buffer(&scene.counters, u64::from(C_REQUESTS) * 4, asked, to, 4);
             encoder.copy_buffer_to_buffer(&scene.requests, 0, asked, to + 8, PAGES * 8);
@@ -1294,7 +1317,9 @@ impl Work {
                         (probe.left, probe.waited) = (probe.left.saturating_sub(1), 0);
                     }
                     (probe.lit, probe.once) = (true, true);
-                    (probe.light, probe.change) = (answer.around.light, (answer.around.light - probe.light).abs());
+                    let light = answer.around.light;
+                    probe.change = std::array::from_fn(|part| (light[part] - probe.light[part]).abs());
+                    probe.light = light;
                 }
                 Verdict::Moves(to) => {
                     (probe.at, probe.moves, probe.looks) = (to, probe.moves - 1, true);
@@ -1327,7 +1352,7 @@ impl Work {
         // What is left of its changes once all of them rest is of no concern later. When the brightest light of a level goes
         // out, that would be much beside the new brightest one, and would have rooms drawn again that nobody touched.
         if self.probes.iter().all(|probe| !probe.looks && probe.left == 0) {
-            self.probes.iter_mut().for_each(|probe| probe.change = 0.0);
+            self.probes.iter_mut().for_each(|probe| probe.change = Parts::default());
         }
     }
 
@@ -1403,16 +1428,17 @@ impl Work {
             let grid = &field.grids[probe.grid as usize];
             let place = grid.home(index) + probe.at;
             let far = &self.far[index as usize];
+            let light = self.seen.factors.sum(&probe.light);
             for beside in grid.near(index, TELLS).filter(|beside| self.probes[*beside as usize].is_dark()) {
                 let there = grid.home(beside) + self.probes[beside as usize].at;
                 let least = told.entry(beside).or_insert(self.probes[beside as usize].hears);
                 if Tiles::reach(far, place, there) {
-                    least[0] = least[0].min(probe.light);
+                    least[0] = least[0].min(light);
                 }
                 // This one takes longer, so only those are asked that would change something.
                 let ball = Ball { center: grid.home(beside), radius: grid.step.min_element() * NEARLY };
-                if probe.light < least[1] && self.tiles.see(far, place, ball) {
-                    least[1] = probe.light;
+                if light < least[1] && self.tiles.see(far, place, ball) {
+                    least[1] = light;
                 }
             }
         }
@@ -1439,7 +1465,7 @@ impl Work {
             let from = |index: u32, probe: &Probe| field.grids[probe.grid as usize].home(index) + probe.at;
             let near = |only_seen: bool| {
                 let seen = lit().filter(|(index, probe)| !only_seen || Tiles::reach(&self.far[*index as usize], from(*index, probe), eye));
-                nearest_of(seen.map(|(index, probe)| (from(index, probe).distance_squared(eye), probe.light)).collect())
+                nearest_of(seen.map(|(index, probe)| (from(index, probe).distance_squared(eye), self.seen.factors.sum(&probe.light))).collect())
             };
             // Nobody sees a camera that is outside of all volumes or in something.
             most_of(near(true)).or_else(|| most_of(near(false)))
@@ -1455,7 +1481,7 @@ impl Work {
     fn think_of_the_rest(&mut self, gpu: &Gpu, passes: &Passes, world: &RenderWorld3D) {
         self.look_around_cameras(passes, world);
         let Some(field) = &passes.gi.field else { return };
-        let mut light: Vec<f32> = self.probes.iter().filter(|probe| probe.lit && probe.counts).map(|probe| probe.light).collect();
+        let mut light: Vec<f32> = self.probes.iter().filter(|probe| probe.lit && probe.counts).map(|probe| self.seen.factors.sum(&probe.light)).collect();
         if light.is_empty() {
             return;
         }
@@ -1565,7 +1591,7 @@ impl Work {
         let mut any = false;
         for index in drawn.iter().copied() {
             let probe = &self.probes[index as usize];
-            if !is_unsettled(probe, most) {
+            if !is_unsettled(probe, &self.seen, &most) {
                 continue;
             }
             let own = &grids[probe.grid as usize];
@@ -1581,8 +1607,10 @@ impl Work {
         self.added += u32::from(any);
     }
 
-    fn brightest(&self) -> f32 {
-        self.probes.iter().filter(|probe| probe.counts).map(|probe| probe.light).fold(0.0, f32::max)
+    /// The most there is of each part.
+    fn brightest(&self) -> Parts {
+        let lit = self.probes.iter().filter(|probe| probe.counts);
+        lit.fold(Parts::default(), |most, probe| std::array::from_fn(|part| most[part].max(probe.light[part])))
     }
 
     /// Another round for the probes whose light still changes, once all have had theirs. In a white room that has just been
@@ -1594,7 +1622,7 @@ impl Work {
         let most = self.brightest();
         let mut any = false;
         for probe in &mut self.probes {
-            if is_unsettled(probe, most) {
+            if is_unsettled(probe, &self.seen, &most) {
                 (probe.left, any) = (1, true);
             }
         }
@@ -1632,7 +1660,7 @@ impl Work {
         } else if !self.stood.is_known() {
             self.stood.learn(world, &passes.gi.meshes);
         }
-        let environment = light_of(&world.environment);
+        let environment = self.fixed(passes, world);
         self.seen.steady = if self.seen.last == world.lights { self.seen.steady.saturating_add(1) } else { 0 };
         self.seen.last.clone_from(&world.lights);
         // With a flame in it the light would never be finished, and no file would ever be found again.
@@ -1972,8 +2000,8 @@ mod tests {
             lit: true,
             once: true,
             at: Vec3::new(0.1, 0.2, 0.3),
-            light: 5.0,
-            change: 0.5,
+            light: [5.0, 90.0, 0.0, 1.0],
+            change: [0.5, 0.0, 0.0, 2.0],
             guess: 40.0,
             told: true,
             hears: [40.0 / (std::f32::consts::PI * GUESS), f32::INFINITY],

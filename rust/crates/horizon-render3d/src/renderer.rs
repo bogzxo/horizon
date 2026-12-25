@@ -368,6 +368,7 @@ impl Render3D {
             // After a cut nothing has moved.
             let before = if view.cut || state.age == 0 { wind } else { wind_before };
             ((uniform.wind, uniform.detail[2]), (uniform.wind_before, uniform.detail[3])) = (wind, before);
+            uniform.glow[0] = world.shares.glow();
             let targets = &mut state.resources;
             self.gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(&uniform));
             self.uploads.lights_of(encoder, scene, view_index);
@@ -842,8 +843,9 @@ impl Uploads {
         if grew {
             scene.changed();
         }
-        if scene.environment_now.replace(world.environment) != Some(world.environment) {
-            gpu.queue.write_buffer(&scene.environment, 0, bytemuck::bytes_of(&world.environment));
+        let seen = world.shares.on(&world.environment);
+        if scene.environment_now.replace(seen) != Some(seen) {
+            gpu.queue.write_buffer(&scene.environment, 0, bytemuck::bytes_of(&seen));
         }
     }
 
@@ -870,7 +872,7 @@ impl Uploads {
             let camera = view.camera.position;
             self.light_scratch.extend(lamps.iter().map(|light| {
                 let position = (glam::Vec3::from(light.position) - camera).into();
-                GpuLight { position, ..*light }
+                GpuLight { position, color: world.shares.of_lamp(light), ..*light }
             }));
         }
         let bytes: &[u8] = bytemuck::cast_slice(&self.light_scratch);

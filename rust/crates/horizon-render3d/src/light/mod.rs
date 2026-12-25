@@ -228,6 +228,9 @@ pub(crate) struct LightingInputs {
     pub pad: u32,
 }
 
+/// Skies of which the bind groups are kept: that of the views, and those of the faces.
+const SKIES: usize = 6;
+
 /// The froxel grid of a view with `lights` lights.
 pub fn froxel_view(view: &View3D, size: [u32; 2], lights: u32) -> GpuFroxelView {
     let camera = &view.camera;
@@ -475,7 +478,10 @@ pub struct Light {
     views: Vec<Option<ViewGroup>>,
     scene: Option<SceneGroups>,
     /// With the generation of the maps.
-    sky: Option<(u64, wgpu::BindGroup)>,
+    /// With their generations, the one that was made last at the end. The faces of the light probes go to and fro between some.
+    skies: Vec<(u64, wgpu::BindGroup)>,
+    /// The sky that the light probes see, once there are some.
+    fixed_sky: Option<Box<Atmosphere>>,
 }
 
 impl Light {
@@ -521,7 +527,8 @@ impl Light {
             atmosphere,
             views: vec![],
             scene: None,
-            sky: None,
+            skies: vec![],
+            fixed_sky: None,
             layouts,
         }
     }
@@ -625,9 +632,12 @@ impl Light {
             self.views[ctx.view_index] = Some(self.view_group(ctx));
         }
         let maps = &ctx.scene.sky;
-        if self.sky.as_ref().is_none_or(|(made_for, _)| *made_for != maps.generation()) {
+        if self.skies.iter().all(|(made_for, _)| *made_for != maps.generation()) {
             let entries = [(0, maps.light.as_entire_binding()), (1, BindingResource::TextureView(&maps.sky_map))];
-            self.sky = Some((maps.generation(), bind(ctx.gpu, "sky light", &self.layouts[LIT][2], &entries)));
+            if self.skies.len() >= SKIES {
+                self.skies.remove(0);
+            }
+            self.skies.push((maps.generation(), bind(ctx.gpu, "sky light", &self.layouts[LIT][2], &entries)));
         }
     }
 
@@ -641,7 +651,10 @@ impl Light {
 
     /// Fills `SceneResources::sky` for the view, and then marks for each froxel the lights that may reach it.
     pub fn masks(&mut self, ctx: &mut FrameContext<'_>) {
-        self.atmosphere.update(ctx);
+        match ctx.targets.environment {
+            Some(_) => self.fixed_sky.get_or_insert_with(|| Box::new(Atmosphere::second(ctx.gpu))).update(ctx),
+            None => self.atmosphere.update(ctx),
+        }
         let lamps = ctx.scene.lamps.now(ctx.world);
         let count = lamps.len() as u32;
         self.slots.update(ctx.gpu, lamps);
@@ -668,14 +681,21 @@ impl Light {
     /// light in the HDR image.
     pub fn lighting(&mut self, ctx: &mut FrameContext<'_>) {
         self.refresh(ctx);
-        let (Some(scene), Some(view), Some((_, sky))) = (&self.scene, &self.views[ctx.view_index], &self.sky) else { return };
+        let sky = self.skies.iter().find(|(made_for, _)| *made_for == ctx.scene.sky.generation());
+        let (Some(scene), Some(view), Some((_, sky))) = (&self.scene, &self.views[ctx.view_index], sky) else { return };
         // Not before, because the steps since the masks may have replaced an image, and then the inputs are new and empty.
         let gi = ctx.environment().gi_mode.min(ctx.view.settings.gi as u32);
         // The faces of the light probes come right behind the views of the world.
         let for_probe = ctx.view_index == ctx.world.views.len();
         let capture = if ctx.targets.capture { 1 + u32::from(for_probe) } else { 0 };
         let sun = ctx.environment().flags & SUN_SHADOWS != 0;
-        let list = !ctx.scene.lamps.now(ctx.world).is_empty();
+        let lamps = if ctx.targets.part.is_some_and(|part| part != crate::gi::shares::LAMPS) { 0 } else { ctx.scene.lamps.now(ctx.world).len() as u32 };
+        let list = lamps > 0;
+        // A face is lit several times after its masks were made, with lamps and without.
+        if ctx.targets.environment.is_some() {
+            ctx.give(&view.froxel, bytemuck::bytes_of(&froxel_view(ctx.view, ctx.targets.size, lamps)));
+            view.froxel.copy_to(&mut ctx.encoder, &ctx.scene.froxel_view);
+        }
         let split = capture == 0 && !WHOLE.load(Relaxed);
         let inputs = LightingInputs { gi, capture, split: split.into(), pad: 0 };
         ctx.give(&view.inputs, bytemuck::bytes_of(&inputs));
@@ -701,7 +721,7 @@ impl Light {
             }
             (shadowed, plain) = self.tried.as_ref().map_or((shadowed, plain), |(_, made, plain)| (made, plain));
         }
-        let has_sun = sun && left & LEFT_SUN_SHADOW == 0 && ctx.environment().sun_color.iter().any(|part| *part > 0.0);
+        let has_sun = sun && left & LEFT_SUN_SHADOW == 0 && ctx.seen_environment().sun_color.iter().any(|part| *part > 0.0);
         let has_lamps = list && left & LEFT_LAMPS == 0;
         // What each of the shaders leaves out, and whether it is one of two.
         let shaders: &[[u32; 2]] = match crate::trial::BITS_APART.get() as u32 {

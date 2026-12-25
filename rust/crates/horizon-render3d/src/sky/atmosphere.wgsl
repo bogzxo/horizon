@@ -4,11 +4,13 @@
 // Everything is worked out for a sun of 1 lux above the atmosphere. `sun_color` has the lux that arrive on the ground when the
 // sun stands overhead. White is the colour of the real sun, which the air makes warmer. `outer()` is what that takes above the
 // atmosphere.
-struct SkyInputs {                    // 48 bytes
+struct SkyInputs {                    // 64 bytes
     to_sun: vec3<f32>, altitude: f32,
     sun_color: vec3<f32>, intensity: f32,
-    sin_radius: f32, pad0: f32, pad1: f32, pad2: f32,
+    sin_radius: f32, sky_r: f32, sky_g: f32, sky_b: f32,   // the share of the sky's light that is left, by colour
+    sun_share: vec3<f32>, pad: f32,                        // the same of the sun's own light
 }
+fn sky_share() -> vec3<f32> { return vec3<f32>(inputs.sky_r, inputs.sky_g, inputs.sky_b); }
 @group(0) @binding(0) var<uniform> inputs: SkyInputs;
 @group(0) @binding(1) var linear: sampler;
 @group(0) @binding(2) var transmittance_map: texture_2d<f32>;
@@ -187,7 +189,7 @@ fn cs_sky_view(@builtin(global_invocation_id) id: vec3<u32>) {
     let hits = below && ground >= 0.0;
     var m = March(vec3<f32>(0.0), vec3<f32>(1.0), vec3<f32>(0.0));
     march(&m, ray, mu_sun, nu, 0.0, select(to_space(ray), ground, hits), 32u);
-    let light = min(m.light * outer() * inputs.intensity, vec3<f32>(SKY_BRIGHTEST));
+    let light = min(m.light * outer() * inputs.intensity * sky_share(), vec3<f32>(SKY_BRIGHTEST));
     textureStore(map_out, id.xy, vec4<f32>(light, select(0.0, dot(m.through, vec3<f32>(1.0 / 3.0)), hits)));
 }
 
@@ -235,15 +237,16 @@ fn cs_sky_light(@builtin(local_invocation_index) id: u32) {
 
     let above = outer();
     let sun = above * sun_through(inputs.altitude, inputs.to_sun.y);
-    let ground = (sums[9].rgb + sun * max(inputs.to_sun.y, 0.0)) * GROUND_ALBEDO / PI;
+    // The ground goes with the sky, as in the light of the probes, where both are one part.
+    let ground = (sums[9].rgb + sun * max(inputs.to_sun.y, 0.0) * sky_share()) * GROUND_ALBEDO / PI;
     // The squares of the basis functions' factors, times pi, 2 pi / 3 and pi / 4 for the cosine.
     var factors = array<f32, 9>(0.25, 0.5, 0.5, 0.5, 0.9375, 0.9375, 0.078125, 0.9375, 0.234375);
     for (var i = 0u; i < 9u; i++) { light_out.sh[i] = vec4<f32>((sums[i].rgb + sums[i].a * ground) * factors[i], 0.0); }
-    light_out.sun = sun;
+    light_out.sun = sun * inputs.sun_share;
     light_out.mode = SKY_ATMOSPHERE;
     light_out.ground = ground;
     light_out.altitude = inputs.altitude;
-    light_out.outer = above;
+    light_out.outer = above * inputs.sun_share;
 }
 
 @compute @workgroup_size(8, 8)
@@ -287,7 +290,7 @@ fn cs_air(@builtin(global_invocation_id) id: vec3<u32>) {
     let nu = clamp(dot(direction, inputs.to_sun), -1.0, 1.0);
     let ground = to_ground(ray);
     let end = select(ground, to_space(ray), ground < 0.0);
-    let light = outer() * inputs.intensity;
+    let light = outer() * inputs.intensity * sky_share();
     var m = March(vec3<f32>(0.0), vec3<f32>(1.0), vec3<f32>(0.0));
     var start = 0.0;
     for (var slice = 0u; slice < 32u; slice++) {

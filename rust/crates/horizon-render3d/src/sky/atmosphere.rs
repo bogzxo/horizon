@@ -7,7 +7,7 @@ use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAc
 
 use super::{SKY_LIGHT, TABLE_FORMAT, bind, filtering, texture_smooth};
 use crate::at_once::at_once;
-use crate::Projection3D;
+use crate::{LightShares, Projection3D};
 use crate::capture::view_slots;
 use crate::frame::FrameContext;
 use crate::pass::*;
@@ -53,12 +53,15 @@ struct SkyInputs {
     sun_color: [f32; 3],
     intensity: f32,
     sin_radius: f32,
-    pad: [f32; 3],
+    /// Of the [`LightShares`].
+    sky: [f32; 3],
+    sun: [f32; 3],
+    pad: f32,
 }
 
 impl SkyInputs {
     /// The ground is at y = 0. Steps of 1% in height can't be seen, and a camera that walks keeps the tables.
-    fn new(environment: &GpuEnvironment, camera_y: f32) -> Self {
+    fn new(environment: &GpuEnvironment, shares: &LightShares, camera_y: f32) -> Self {
         let height = (camera_y * 0.001).clamp(0.005, 99.0);
         let cos = environment.sun_cos_radius.clamp(0.0, 1.0);
         Self {
@@ -67,10 +70,15 @@ impl SkyInputs {
             sun_color: environment.sun_color,
             intensity: environment.sky_intensity,
             sin_radius: (1.0 - cos * cos).sqrt(),
-            pad: [0.0; 3],
+            sky: shares.sky.map(|share| share.max(0.0)),
+            sun: shares.sun.map(|share| share.max(0.0)),
+            pad: 0.0,
         }
     }
 }
+
+/// Variants of a sky at most, and more than the generations that a sky has itself.
+pub(crate) const VARIANTS: u64 = 8;
 
 /// The maps of the sky, for every pass that wants to know its light. `light.wgsl` has the functions that read them.
 /// Cheap to clone.
@@ -124,6 +132,14 @@ impl SkyMaps {
     /// A bind group has to be made again when this changes.
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    /// This sky with the numbers of `other`, whose map is black, in place of its own map if it is `dark`. `number` is below
+    /// [`VARIANTS`] and tells it from others of the same sky.
+    pub(crate) fn variant(&self, number: u64, other: &Self, dark: bool) -> Self {
+        let map = if dark { &other.sky_map } else { &self.sky_map };
+        let generation = (self.generation + 1) * VARIANTS + number;
+        Self { generation, light: other.light.clone(), sky_map: map.clone(), ..self.clone() }
     }
 
     /// Makes the single texels one colour. Their transmittance becomes white.
@@ -349,27 +365,34 @@ impl Atmosphere {
         Self { plain: SkyMaps::empty(gpu), tables: None, held: Held::Nothing }
     }
 
+    /// Another one beside the first, whose maps are others. The faces of the light probes have one with a sun of a fixed strength,
+    /// or both skies would be made anew in every frame.
+    pub fn second(gpu: &Gpu) -> Self {
+        Self { plain: SkyMaps { generation: 2, ..SkyMaps::empty(gpu) }, ..Self::new(gpu) }
+    }
+
     /// The tables, ahead of the first frame with a sky.
     pub fn make(&mut self, gpu: &Gpu) {
         self.tables.get_or_insert_with(|| Tables::new(gpu, &self.plain));
     }
 
     /// Makes `SceneResources::sky` right for the view. The tables are made again only if the sun, the sky's
-    /// strength or the camera's height changed. The air is made in every frame, because it belongs to the screen.
+    /// strength, the shares of their light or the camera's height changed. The air is made in every frame, because it belongs to the screen.
     pub fn update(&mut self, ctx: &mut FrameContext<'_>) {
-        let environment = *ctx.environment();
+        let (environment, shares) = (*ctx.environment(), *ctx.shares());
         if environment.flags & 3 != SKY_ATMOSPHERE {
             let sky = if environment.flags & 3 == SKY_COLOR {
                 let bytes = (environment.flags >> SKY_COLOR_SHIFT).to_le_bytes();
-                [0, 1, 2].map(|i| (f32::from(bytes[i]) / 255.0 * environment.sky_intensity).min(60_000.0))
+                [0, 1, 2].map(|i| (f32::from(bytes[i]) / 255.0 * environment.sky_intensity * shares.sky[i].max(0.0)).min(60_000.0))
             } else {
                 [0.0; 3]
             };
-            let wanted = Held::Plain(sky, environment.sun_color);
+            let sun = shares.on(&environment).sun_color;
+            let wanted = Held::Plain(sky, sun);
             if self.held != wanted {
                 self.held = wanted;
                 self.plain.fill(&mut ctx.encoder, sky);
-                let light = GpuSkyLight { mode: environment.flags & 3, ..plain_light(sky, environment.sun_color) };
+                let light = GpuSkyLight { mode: environment.flags & 3, ..plain_light(sky, sun) };
                 write(ctx, &self.plain.light, bytemuck::bytes_of(&light));
             }
             hand_over(ctx, &self.plain);
@@ -382,7 +405,7 @@ impl Atmosphere {
             tables.views[ctx.view_index] = Some(tables.view_groups(ctx));
         }
         let Some(view) = &tables.views[ctx.view_index] else { return };
-        let mut inputs = SkyInputs::new(&environment, ctx.view.camera.position.y);
+        let mut inputs = SkyInputs::new(&environment, &shares, ctx.view.camera.position.y);
         // The faces of a cube take the sky as the last view had it, or both would make it anew in every frame.
         if let Held::Atmosphere(held) = self.held
             && ctx.targets.capture

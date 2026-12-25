@@ -175,7 +175,7 @@ fn find(group: vec3<u32>, local: vec2<u32>, kind: u32) -> Found {
 
 /// Writes the G-buffer.
 fn fill(pixel: vec2<u32>, kind: u32, g: GBuffer, to_eye: vec3<f32>) {
-    var light = g.emissive;
+    var light = g.emissive * view.glow.x;
     if kind == UNLIT { light += g.color; } else if FIXED_SUN { light += fixed_sun(g, to_eye); }
     let coat = u32(clamp(g.coat_roughness, 0.0, 1.0) * 15.0 + 0.5);
     textureStore(gb_color, pixel, sqrt(clamp(vec4<f32>(g.color, g.metallic), vec4<f32>(0.0), vec4<f32>(1.0))));

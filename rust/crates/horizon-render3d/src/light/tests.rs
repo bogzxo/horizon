@@ -91,7 +91,7 @@ impl Stage {
         let view = &world.views[0];
         let camera = view.camera.position;
         let near_camera =
-            |l: &GpuLight| GpuLight { position: (Vec3::from(l.position) - camera).into(), ..*l };
+            |l: &GpuLight| GpuLight { position: (Vec3::from(l.position) - camera).into(), color: world.shares.of_lamp(l), ..*l };
         let lights: Vec<_> = world.lights.iter().map(near_camera).collect();
         let inputs = ViewInputs {
             frame: self.frame,
@@ -107,13 +107,14 @@ impl Stage {
         write(&self.scene.instances, bytemuck::cast_slice(&world.instances));
         write(&self.scene.instance_materials, bytemuck::cast_slice(&world.instance_materials));
         write(&self.scene.materials, bytemuck::cast_slice(&world.materials));
-        write(&self.scene.environment, bytemuck::bytes_of(&world.environment));
+        write(&self.scene.environment, bytemuck::bytes_of(&world.shares.on(&world.environment)));
         crate::gi::draw_probes(&mut self.passes, gpu, &mut self.scene, world, self.frame);
         crate::probe::draw_boxes(&mut self.passes, gpu, &mut self.scene, world, self.frame);
         write(&self.scene.lights, bytemuck::cast_slice(&lights));
         let mut uniform = gpu_view(view, &inputs);
         (uniform.wind, uniform.detail[2]) = (world.wind.table(), world.wind.reach());
         (uniform.wind_before, uniform.detail[3]) = (self.wind_before.table(), self.wind_before.reach());
+        uniform.glow[0] = world.shares.glow();
         self.wind_before = world.wind;
         write(&self.targets.uniform, bytemuck::bytes_of(&uniform));
 
