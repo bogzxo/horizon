@@ -884,7 +884,7 @@ pub static GLOW_KEPT: Switch = Switch::new(
     "glow_kept",
     "Bloom. 1 what glows loses the light that lies around it, as in a lens, 0 it keeps it and the picture gets brighter",
     [0.0, 1.0, 1.0],
-    0.0,
+    1.0,
     "",
 );
 
