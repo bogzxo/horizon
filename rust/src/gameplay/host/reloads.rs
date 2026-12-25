@@ -135,9 +135,17 @@ pub(super) struct Reloads {
     last: u64,
     /// The programs that ran before. The history may still have them.
     pub replaced: Vec<Arc<Program>>,
+    /// What the scripts that were saved last were compiled to, and whether the game runs others, because it went back to
+    /// when they weren't there yet.
+    newest: Option<Arc<Program>>,
+    is_behind: bool,
 }
 
 impl Reloads {
+    pub fn of(program: Arc<Program>) -> Self {
+        Self { newest: Some(program), ..Self::default() }
+    }
+
     /// Gives back the programs that nobody has any more. In a large game that takes a while, so the game doesn't do it.
     fn give_back(&mut self) {
         let gone: Vec<_> = self.replaced.extract_if(.., |program| Arc::strong_count(program) == 1).collect();
@@ -146,6 +154,12 @@ impl Reloads {
             drop(std::thread::Builder::new().name("Old scripts".into()).spawn(move || drop(gone)));
         }
     }
+}
+
+/// Whether both were made of the same texts. One of them may have debug symbols.
+fn are_same(a: &Program, b: &Program) -> bool {
+    let (a, b) = (&a.mir().files, &b.mir().files);
+    a.len() == b.len() && a.values().zip(b.values()).all(|(a, b)| a.path == b.path && a.text == b.text)
 }
 
 /// Puts `edits` in the place of the files with the same paths.
@@ -236,6 +250,37 @@ impl GameplayHost {
         let said = batch.saves.into_iter().map(said);
         self.reloads.done.extend(said);
         self.compile_waiting();
+    }
+
+    /// The scripts that run now are those that were saved last.
+    pub(super) fn runs_newest(&mut self) {
+        self.reloads.newest = Some(self.vm.shared_program().clone());
+        self.reloads.is_behind = false;
+    }
+
+    /// After going back: finds out whether these are the scripts that were saved last.
+    pub(super) fn look_at_program(&mut self) {
+        let now = self.vm.shared_program();
+        self.reloads.is_behind =
+            self.reloads.newest.as_ref().is_some_and(|newest| !Arc::ptr_eq(newest, now) && !are_same(newest, now));
+    }
+
+    /// Lets the scripts that were saved last take the place of older ones that came back with an older tick. Whoever goes on
+    /// from there wants what is in the files, not what was in them then.
+    pub(in crate::gameplay) fn run_newest(&mut self, world: &mut World) -> Result<(), GameplayError> {
+        match std::mem::take(&mut self.reloads.is_behind) {
+            true => self.reload_scripts(world, &[]).map(drop),
+            false => Ok(()),
+        }
+    }
+
+    /// Which scripts count as those that were saved last, for [`count_as_newest`](Self::count_as_newest).
+    pub(in crate::gameplay) fn newest(&self) -> (Option<Arc<Program>>, bool) {
+        (self.reloads.newest.clone(), self.reloads.is_behind)
+    }
+
+    pub(in crate::gameplay) fn count_as_newest(&mut self, newest: (Option<Arc<Program>>, bool)) {
+        (self.reloads.newest, self.reloads.is_behind) = newest;
     }
 
     /// Scripts that come another way are newer than those that were saved.

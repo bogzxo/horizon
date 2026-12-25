@@ -304,6 +304,7 @@ impl GameplayHost {
         };
         self.fault = None;
         self.ring.clear();
+        self.states.next_scene();
         self.sprite_frames.clear();
         self.scene_paths.clear();
         self.pipeline = None;

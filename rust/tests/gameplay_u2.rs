@@ -189,7 +189,7 @@ fn run_recorded(ticks: u32) -> (GameplayHost, World, EntityId) {
 fn a_counterfactual_run_shows_both_paths_and_changes_nothing() {
     let (mut host, mut world, hero) = run_recorded(20);
     let x = world.transform(hero).unwrap().position.x;
-    let trail = host.entity_trail(hero);
+    let trail = host.entity_trail(&mut world, hero);
     assert_eq!(trail.last().unwrap().tick, 20);
     assert_eq!(trail.last().unwrap().position.x, x);
 
@@ -212,7 +212,7 @@ fn a_counterfactual_run_shows_both_paths_and_changes_nothing() {
     assert_eq!(host.tick(), 20);
     assert_eq!(world.transform(hero).unwrap().position.x, x);
     assert_eq!(number(&host, hero, "runner", "speed"), 60.0);
-    assert_eq!(host.entity_trail(hero), trail);
+    assert_eq!(host.entity_trail(&mut world, hero), trail);
 
     // A changed script, from the same tick.
     let script = ScriptSource::new("scripts/Probe.hor", RUNNER.replace("this.speed * dt", "0.0"));
@@ -242,7 +242,7 @@ fn a_counterfactual_run_shows_both_paths_and_changes_nothing() {
         .unwrap();
     assert_eq!(host.tick(), 21);
     assert_eq!(
-        host.entity_trail(hero).last().unwrap(),
+        host.entity_trail(&mut world, hero).last().unwrap(),
         kept.after.last().unwrap()
     );
 }
@@ -295,6 +295,15 @@ fn lines_are_counted_while_somebody_asks() {
     }
     let heat = host.heatmap();
     assert!(heat.iter().any(|l| l.line == 6 && l.executions == 4), "{heat:?}");
+
+    // Going back plays ticks again that were counted already.
+    let last = host.tick();
+    host.rewind_to_tick(&mut world, last - 1).unwrap();
+    host.rewind_to_tick(&mut world, last).unwrap();
+    assert_eq!(host.heatmap(), heat);
+    tick(&mut host, &mut world);
+    let heat = host.heatmap();
+    assert!(heat.iter().any(|l| l.line == 6 && l.executions == 5), "{heat:?}");
 }
 
 #[test]

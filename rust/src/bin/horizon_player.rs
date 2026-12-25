@@ -11,12 +11,13 @@ mod game;
 mod repeat;
 
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     env,
     path::PathBuf,
     process::ExitCode,
     rc::Rc,
     sync::Arc,
+    time::Duration,
 };
 
 use horizon::{
@@ -33,7 +34,7 @@ use horizon::{
     camera::{ActiveCamera2D, Camera2D},
     core::Rect,
     gameplay::{
-        DirFiles, FieldOverride, GameplayHost, Pack, ProjectFiles, Reloaded, ReplayChange, ScriptProject,
+        DirFiles, FieldOverride, GameplayHost, Pack, ProjectFiles, Reloaded, ReplayChange, SavedState, ScriptProject,
         ScriptSource, ScriptTier, TickInput, TimeTravelStatus, TrailPose, build_native_image_for, native_entry, native_image,
         parse_manifest_actions,
     },
@@ -45,9 +46,11 @@ use horizon::{
 
 #[cfg(feature = "scripting")]
 use game::entry_scene_from_manifest;
+#[cfg(feature = "scripting")]
+use hidl_compiler::packages::Code;
 use game::{Files, Game, Player, Progress};
 
-const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--pack FILE.hpak] [--bridge ENDPOINT] [--headless-ticks N] [--verify-replay N] [--repeat FILE [--sums-every N] [--keep-state TICK]] [--vm | --no-aot] [--wait-for-debugger] [--dap] [--emit-hni FILE] [--emit-shaders FILE]\n  --vm, --no-aot  run the scripts on the bytecode VM, not from the game's NativeAOT image\n  --wait-for-debugger  with --bridge, let no tick begin before a debugger said where to stop, for up to 10 s\n  --dap           speak the Debug Adapter Protocol on standard input and output, and wait for that debugger\n  --repeat        with --headless-ticks, let a made-up player play. The first run writes FILE,\n                  and the next one says whether it goes the same way\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni\n  --emit-shaders  write the shaders that DX12 compiled on this computer in the last days and exit;\n                  as shaders.dxil beside a program they make its first start seconds shorter";
+const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--pack FILE.hpak] [--bridge ENDPOINT] [--headless-ticks N] [--verify-replay N] [--repeat FILE [--sums-every N] [--keep-state TICK]] [--code machine|interpreted] [--history TIME] [--history-memory MB] [--states true|false] [--wait-for-debugger] [--dap] [--emit-hni FILE] [--emit-shaders FILE]\n  The project says the first four of these in its blocks run and build. What is written here counts more.\n  --code          interpreted reads the scripts step by step and makes no machine code at all, which is\n                  many times slower for whatever calculates\n  --history       how far an editor or a debugger can go back, such as 30s. A project that nobody looks into\n                  keeps none unless it is given a time here, and 0s is none in any case\n  --history-memory  the most memory it may take. The oldest goes first\n  --states        whether an editor can keep states of the game and load them again\n  --wait-for-debugger  with --bridge, let no tick begin before a debugger said where to stop, for up to 10 s\n  --dap           speak the Debug Adapter Protocol on standard input and output, and wait for that debugger\n  --repeat        with --headless-ticks, let a made-up player play. The first run writes FILE,\n                  and the next one says whether it goes the same way\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni\n  --emit-shaders  write the shaders that DX12 compiled on this computer in the last days and exit;\n                  as shaders.dxil beside a program they make its first start seconds shorter";
 
 #[derive(Clone)]
 struct Options {
@@ -57,9 +60,18 @@ struct Options {
     bridge: Option<String>,
     headless_ticks: Option<u32>,
     verify_replay: Option<u32>,
-    /// Leave the NativeAOT image of the game alone.
+    // Of these four, what isn't given is as the project says.
+    /// How far one can go back, and how much memory that may take.
     #[cfg(feature = "scripting")]
-    vm: bool,
+    history: Option<Duration>,
+    #[cfg(feature = "scripting")]
+    history_memory: Option<usize>,
+    /// Whether an editor can keep states of the game.
+    #[cfg(feature = "scripting")]
+    states: Option<bool>,
+    /// Whether machine code is made of the scripts.
+    #[cfg(feature = "scripting")]
+    code: Option<Code>,
     #[cfg(feature = "scripting")]
     wait_for_debugger: bool,
     /// The debugger is at standard input and output.
@@ -90,20 +102,17 @@ fn options() -> Result<Option<Options>, String> {
     let mut headless_ticks = None;
     let mut verify_replay = None;
     #[cfg(feature = "scripting")]
-    let (mut vm, mut wait_for_debugger, mut dap, mut emit_hni) = (false, false, false, None);
+    let (mut wait_for_debugger, mut dap, mut emit_hni) = (false, false, None);
     #[cfg(feature = "scripting")]
     let (mut repeat, mut sums_every, mut keep_state) = (None, 600, None);
+    #[cfg(feature = "scripting")]
+    let (mut history, mut history_memory, mut states, mut code) = (None, None, None, None);
     #[cfg_attr(not(all(feature = "nanite", target_os = "windows")), allow(unused_mut))]
     let mut emit_shaders: Option<PathBuf> = None;
     let mut args = env::args_os().skip(1);
     while let Some(argument) = args.next() {
         if argument == "--help" || argument == "-h" {
             return Ok(None);
-        }
-        #[cfg(feature = "scripting")]
-        if argument == "--vm" || argument == "--no-aot" {
-            vm = true;
-            continue;
         }
         #[cfg(feature = "scripting")]
         if argument == "--wait-for-debugger" {
@@ -157,6 +166,25 @@ fn options() -> Result<Option<Options>, String> {
             #[cfg(feature = "scripting")]
             "--sums-every" => sums_every = value.parse().map_err(|_| "invalid tick count")?,
             #[cfg(feature = "scripting")]
+            "--history" => {
+                let (number, unit) = match value.strip_suffix("ms") {
+                    Some(number) => (number, 0.001),
+                    None => (value.strip_suffix('s').unwrap_or_default(), 1.0),
+                };
+                let seconds = number.parse::<f64>().ok().map(|number| number * unit).filter(|seconds| *seconds <= 600.0);
+                let time = seconds.and_then(|seconds| Duration::try_from_secs_f64(seconds).ok());
+                history = Some(time.ok_or("--history is a time such as 30s or 1500ms, up to 600s, and 0s for none")?);
+            }
+            #[cfg(feature = "scripting")]
+            "--history-memory" => {
+                let mb: usize = value.parse().ok().filter(|mb| (1..=65_536).contains(mb)).ok_or("--history-memory is a number of megabytes from 1 to 65536")?;
+                history_memory = Some(mb << 20);
+            }
+            #[cfg(feature = "scripting")]
+            "--states" => states = Some(value.parse().map_err(|_| "--states is true or false")?),
+            #[cfg(feature = "scripting")]
+            "--code" => code = Some(Code::parse(&value).ok_or("--code is machine or interpreted")?),
+            #[cfg(feature = "scripting")]
             "--keep-state" => keep_state = Some(value.parse().map_err(|_| "invalid tick")?),
             _ => return Err(format!("unknown argument {key}")),
         }
@@ -195,7 +223,13 @@ fn options() -> Result<Option<Options>, String> {
         headless_ticks,
         verify_replay,
         #[cfg(feature = "scripting")]
-        vm,
+        history,
+        #[cfg(feature = "scripting")]
+        history_memory,
+        #[cfg(feature = "scripting")]
+        states,
+        #[cfg(feature = "scripting")]
+        code,
         #[cfg(feature = "scripting")]
         wait_for_debugger,
         #[cfg(feature = "scripting")]
@@ -309,6 +343,17 @@ fn status_json(status: &TimeTravelStatus) -> bridge::json::Value {
         "tick": status.tick,
         "paused": status.paused,
         "range": status.range.map(|(lo, hi)| [lo, hi]),
+        "history": status.is_kept.then(|| bridge::json::json!({
+            "seconds": status.window.map(|window| window.as_secs_f64()),
+            "heldSeconds": status.held.as_secs_f64(),
+            "bytes": status.bytes,
+            "limitBytes": status.limit,
+            "ticksPerSecond": status.pace.ticks_a_second,
+            "meanMs": status.pace.mean.as_secs_f64() * 1000.0,
+            "longestMs": status.pace.longest.as_secs_f64() * 1000.0,
+            "differsAt": status.differs,
+            "exactFrom": status.exact_from,
+        })),
         "fault": status.fault.as_ref().map(|f| bridge::json::json!({
             "tick": f.tick,
             "typeName": f.type_name,
@@ -502,6 +547,37 @@ fn pick_at(
 }
 
 #[cfg(feature = "scripting")]
+fn state_name(args: &bridge::json::Value) -> Result<&str, String> {
+    args.get("name").and_then(bridge::json::Value::as_str).ok_or_else(|| "missing 'name'".into())
+}
+
+#[cfg(feature = "scripting")]
+fn state_json(host: &GameplayHost, state: &SavedState) -> bridge::json::Value {
+    let refused = host.refuses_state(&state.name);
+    bridge::json::json!({
+        "name": state.name,
+        "tick": state.tick,
+        "scene": state.scene,
+        "bytes": state.bytes,
+        "madeMs": state.made,
+        "fits": refused.is_none(),
+        "why": refused,
+        "inHistory": host.state_in_history(&state.name),
+    })
+}
+
+/// All states, and those that are made when the tick is over.
+#[cfg(feature = "scripting")]
+fn states_json(host: &GameplayHost) -> bridge::json::Value {
+    let there = host.states().map(|state| state_json(host, state));
+    let coming = host.wanted_states().map(|name| bridge::json::json!({ "name": name, "pending": true }));
+    bridge::json::json!({
+        "status": status_json(&host.time_travel_status()),
+        "states": there.chain(coming).collect::<Vec<_>>(),
+    })
+}
+
+#[cfg(feature = "scripting")]
 fn handle_time_travel(
     host: &mut GameplayHost,
     world: &mut World,
@@ -534,7 +610,7 @@ fn handle_time_travel(
             Ok(bridge::json::json!({
                 "status": status_json(&host.time_travel_status()),
                 "entityId": wire_id(entity),
-                "trail": trail_json(&host.entity_trail(entity)),
+                "trail": trail_json(&host.entity_trail(world, entity)),
             }))
         }
         "preview_replay" | "replay_from_tick" => {
@@ -619,6 +695,40 @@ fn handle_time_travel(
                 .map_err(|e| e.to_string())?;
             Ok(status_json(&host.time_travel_status()))
         }
+        "save_state" => {
+            // None is for one that is made when the tick is over that a debugger holds.
+            let made = host.save_state(world, state_name(args)?).map_err(|e| e.to_string())?;
+            Ok(bridge::json::json!({
+                "status": status_json(&host.time_travel_status()),
+                "state": made.as_ref().map(|state| state_json(host, state)),
+                "comesLater": made.is_none(),
+            }))
+        }
+        "load_state" => {
+            let keep = args.get("keepAs").and_then(bridge::json::Value::as_str);
+            let loaded = host.exchange_state(world, state_name(args)?, keep).map_err(|e| e.to_string())?;
+            Ok(bridge::json::json!({
+                "status": status_json(&host.time_travel_status()),
+                "state": state_json(host, &loaded),
+                "note": host.holds_saves().then_some("The game writes no saves until it is started again, so that an old state can't take the place of what the player has reached."),
+            }))
+        }
+        "rename_state" => {
+            let new = args.get("newName").and_then(bridge::json::Value::as_str).ok_or("missing 'newName'")?;
+            let renamed = host.rename_state(state_name(args)?, new).map_err(|e| e.to_string())?;
+            Ok(bridge::json::json!({
+                "status": status_json(&host.time_travel_status()),
+                "state": state_json(host, &renamed),
+            }))
+        }
+        "delete_state" => {
+            let name = state_name(args)?;
+            match host.delete_state(name) {
+                true => Ok(bridge::json::json!({ "status": status_json(&host.time_travel_status()) })),
+                false => Err(format!("there is no state \"{name}\"")),
+            }
+        }
+        "states" => Ok(states_json(host)),
         "heatmap" => {
             let lines: Vec<bridge::json::Value> = host
                 .heatmap()
@@ -692,7 +802,7 @@ fn reloaded(engine: &mut GameEngine, host: &mut GameplayHost) -> Vec<BridgeMessa
 /// and ticks without a window go by so quickly that a character would fall through the ground.
 #[cfg(feature = "nanite")]
 fn wait_for_models(engine: &mut GameEngine) {
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
     // For a large level that is cooked for the first time.
     const LONGEST: Duration = Duration::from_secs(900);
     let began = Instant::now();
@@ -724,6 +834,8 @@ fn replay(
     if let Some(gameplay) = gameplay {
         let mut host = gameplay.borrow_mut();
         host.record_history((ticks as usize).saturating_add(4));
+        // Only the first is kept whole, so that all of them have to be played again.
+        host.keep_whole_every(u64::from(ticks) + 2);
         let start = host.tick();
         host.begin_tick(world, &TickInput::default())
             .map_err(|f| f.to_string())?;
@@ -750,6 +862,11 @@ fn replay(
                 Ok(full[..cut].to_vec())
             };
         let expected = state_bytes(&host, world)?;
+        // The history gets to a tick by playing those before it again, and that has to be the same one too.
+        host.rewind_to_tick(world, start + u64::from(ticks))?;
+        if expected != state_bytes(&host, world)? {
+            return Err(format!("the history leads to another tick {} than the one that was played", start + u64::from(ticks)).into());
+        }
         host.rewind_to_tick(world, start)?;
         for _ in 0..ticks {
             host.step(world, dt, &TickInput::default())
@@ -859,7 +976,7 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
     let mut models = options.project.clone();
     // The IDE behind a bridge reloads scripts and counts their lines, which only the VM can.
     #[cfg(feature = "scripting")]
-    let wants_native = !options.vm && !options.is_looked_into();
+    let wants_native = options.code != Some(Code::Interpreted) && !options.is_looked_into();
     #[cfg(feature = "scripting")]
     let files = if let Some(pack_path) = &options.pack {
         let pack = open_pack(pack_path)?;
@@ -926,6 +1043,14 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         files.scripts.seed = repeat.as_ref().map(repeat::Repeat::seed);
         files
     };
+    #[cfg(feature = "scripting")]
+    let own = files.scripts.settings();
+    #[cfg(feature = "scripting")]
+    let is_published = files.scripts.published;
+    #[cfg(feature = "scripting")]
+    let interpreted = options.code.unwrap_or(own.code) == Code::Interpreted;
+    #[cfg(feature = "scripting")]
+    let files = Files { image: files.image.filter(|_| !interpreted), ..files };
     let mut read = Game::read(files)?;
     #[cfg(feature = "scripting")]
     if let Some(repeat) = &repeat {
@@ -953,8 +1078,18 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         if let ScriptTier::Declined(why) = host.tier() {
             eprintln!("horizon-player: NativeAOT image not used: {why}");
         }
+        if interpreted {
+            host.vm_mut().remove_native();
+        }
+        // A project that is only tried out has nobody who could go back, unless someone asks for it here.
+        let is_kept = options.is_looked_into() || is_published;
+        let history = options.history.unwrap_or(if is_kept { own.history } else { Duration::ZERO });
+        if !history.is_zero() {
+            host.record_time(history);
+            host.limit_history(options.history_memory.unwrap_or((own.history_memory as usize).saturating_mul(1 << 20)));
+        }
         if options.is_looked_into() {
-            host.record_history(256);
+            host.allow_states(options.states.unwrap_or(own.states));
             host.await_debugger(options.wait_for_debugger);
         } else if options.headless_ticks.is_none() {
             // Nobody is there who could mend a script, so a player goes on playing.
@@ -1063,7 +1198,17 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
                 host.take_debug_messages()
             });
             let saved = host_rc.clone();
-            let local = local.with_news(move |engine| reloaded(engine, &mut saved.borrow_mut()));
+            let local = local.with_news(move |engine| {
+                let mut host = saved.borrow_mut();
+                let mut news = reloaded(engine, &mut host);
+                if host.take_states_news() {
+                    let mut state = states_json(&host);
+                    // Not the answer to anything.
+                    state["news"] = true.into();
+                    news.push(BridgeMessage::TimeTravelState { ok: true, state, error: None });
+                }
+                news
+            });
             local.with_time_travel(move |engine, op, args| {
                 let viewport = engine.viewport();
                 let dt = 1.0 / engine.config.physics_hz as f32;
@@ -1115,6 +1260,16 @@ fn emit_hni(options: &Options, output: &std::path::Path) -> Result<(), Box<dyn s
     };
     if project.scripts.is_empty() {
         return Err("the game has no scripts".into());
+    }
+    // An image is only made for what is given away. Without a name such a game would have the folder of its saves together
+    // with every other one that has none.
+    let source = hidl_compiler::Module { path: "project.hor", source: &project.manifest };
+    if let Ok(manifest) = hidl_compiler::packages::parse_manifest(source)
+        && manifest.save_folder.is_none()
+        && let Some(missing) = manifest.missing("name")
+    {
+        let line = 1 + project.manifest.get(..missing.start).unwrap_or_default().matches('\n').count();
+        return Err(format!("{}:{line}: {} {}", missing.path, missing.code, missing.message).into());
     }
     let build = build_native_image_for(&project)?;
     if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {

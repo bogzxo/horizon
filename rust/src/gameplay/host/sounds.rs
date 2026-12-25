@@ -112,6 +112,11 @@ impl Sounds {
         self.ready = false;
     }
 
+    /// What was asked for and nobody has taken yet.
+    pub fn asked(&self) -> &[SoundRequest] {
+        &self.asked
+    }
+
     pub fn ask(&mut self, request: SoundRequest) {
         if self.asked.len() == MOST {
             self.asked.remove(0);

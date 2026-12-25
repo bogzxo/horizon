@@ -68,13 +68,61 @@ impl KeptWorld {
         self.pieces().filter(|piece| !theirs.contains(&Arc::as_ptr(piece))).map(|piece| piece.len()).sum()
     }
 
+    /// How many bytes it has, with those that it shares.
+    pub fn bytes(&self) -> usize {
+        self.len
+    }
+
     /// How many things its components refer to instead of having them in their bytes.
     pub fn shelf(&self) -> &Shelf {
         &self.shelf
     }
 }
 
+/// The passes a world went through since somebody last took them, for a history that plays ticks again.
+///
+/// A tick is known by its input. What an engine does between two of them isn't, and pictures come as fast as the computer
+/// makes them, so whoever wants the same world once more has to know how long each of them was.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Passes {
+    /// The seconds each [`World::update`] was given.
+    pub updates: Vec<f32>,
+    /// How often [`World::fixed_update`] was called.
+    pub fixed: u32,
+    /// Whether something came in that a snapshot doesn't have, such as the collision shape of a model that is loaded now.
+    pub is_given: bool,
+}
+
 impl World {
+    /// Whether the passes are noted from now on. Nothing is noted otherwise.
+    pub fn note_passes(&mut self, on: bool) {
+        self.passes = on.then(|| self.passes.take().unwrap_or_default());
+    }
+
+    /// What was noted since the last call.
+    pub fn take_passes(&mut self) -> Passes {
+        self.passes.as_mut().map(std::mem::take).unwrap_or_default()
+    }
+
+    /// Says that something came in from outside, see [`Passes::is_given`].
+    pub fn note_given(&mut self) {
+        if let Some(passes) = &mut self.passes {
+            passes.is_given = true;
+        }
+    }
+
+    /// Puts back what was taken, in place of what was noted since.
+    pub fn put_passes(&mut self, passes: Passes) {
+        if let Some(noted) = &mut self.passes {
+            *noted = passes;
+        }
+    }
+
+    /// What [`take_passes`](Self::take_passes) would give.
+    pub fn passes(&self) -> Option<&Passes> {
+        self.passes.as_ref()
+    }
+
     /// Keeps the world at a tick boundary, under the same conditions as [`snapshot`](Self::snapshot). What hasn't changed
     /// since `before` is shared with it. `room` is only memory to write in, for the next call to use again.
     pub fn keep(

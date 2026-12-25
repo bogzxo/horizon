@@ -347,6 +347,7 @@ impl CookService {
     /// them, also after a file has changed.
     fn provide_masks(&mut self, world: &mut World) {
         let mut masks = std::mem::take(world.resources.get_or_default::<GroundMasks3D>());
+        let mut is_new = false;
         for (path, file) in masks.wanted(world) {
             let ticket = match self.mask_tickets.get(path) {
                 Some(ticket) => *ticket,
@@ -365,9 +366,13 @@ impl CookService {
                 && file.as_ref().is_none_or(|file| !Arc::ptr_eq(file, &paint))
             {
                 *file = Some(paint);
+                is_new = true;
             }
         }
         world.resources.insert(masks);
+        if is_new {
+            world.note_given();
+        }
     }
 
     /// Lets the colliders in `world` that take their shape from a [`NaniteMesh3D`](crate::components3d::NaniteMesh3D)

@@ -365,7 +365,9 @@ impl World {
         w.u64(self.identity.0);
         w.u32(self.pass);
         w.u64(self.next);
-        w.bool(self.order_dirty || self.captured);
+        // Whether the order of the entities had to be worked out, which it has to be after every restore anyway. It says
+        // nothing of the world, and two that are the same would differ by it.
+        w.bool(false);
 
         // Slots in exact index order (preserving free-slot generations and samples).
         let slot_count = check_len(self.slots.len(), "slots")?;

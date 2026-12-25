@@ -10,12 +10,16 @@ use horizon::{
     components2d::SceneLight2D,
     assets3d::AssetPath,
     components3d::{
-        Animator3D, Camera3D, Collider3D, GroundMasks3D, GroundPaint, GroundPart3D, OmniLight3D, ParticleEmitter3D, Poses, RigidBody3D, WorldEnvironment3D, provide_rig,
+        Animator3D, Camera3D, Collider3D, GroundMasks3D, GroundPaint, GroundPart3D, OmniLight3D, ParticleEmitter3D, Poses, RigidBody3D, WorldEnvironment3D, provide_collision,
+        provide_rig,
     },
     content::{ContentStore, MemorySource},
     gameplay::{GameplayHost, Preset3D, ProjectFiles, ScriptProject, ScriptSource, ScriptTier, SoundRequest, TickInput, set_scene_gravity},
     glam::{Affine3A, Vec2, Vec3},
-    render3d::nanite::mesh3d::rig::{Bone, Clip, Joint, Placement, Rig},
+    render3d::nanite::{
+        CollisionMesh,
+        mesh3d::rig::{Bone, Clip, Joint, Placement, Rig},
+    },
     hidl::Value,
     physics3d::Physics3D,
     render3d::DebugView,
@@ -23,7 +27,7 @@ use horizon::{
 };
 
 const DT: f32 = 1.0 / 60.0;
-const MANIFEST: &str = "project { layers: [world, actors, camera_blockers], tags: [player, crate] }";
+const MANIFEST: &str = "project { name: \"Test\", namespace: Test, version: 0.1.0, typing: loose, layers: [world, actors, camera_blockers], tags: [player, crate] }";
 
 /// A project in memory.
 #[derive(Clone, Default)]
@@ -598,7 +602,7 @@ fn a_player_changes_a_key() {
     }
 }"#;
     let mut files = Files::scene(script, "entity Probe { Probe probe {} }");
-    let manifest = "project { actions: { jump: [Space, Pad.A], use: [E], menu: [M] } }";
+    let manifest = "project { name: \"Test\", namespace: Test, version: 0.1.0, typing: loose, actions: { jump: [Space, Pad.A], use: [E], menu: [M] } }";
     files.0.insert("project.hor".to_owned(), manifest.as_bytes().to_vec());
     let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
     let jump = |game: &mut Game| {
@@ -1304,6 +1308,18 @@ fn an_emitter_throws_what_a_script_says_and_again_after_going_back() {
     assert_eq!(thrown(&game), 32);
 }
 
+#[test]
+fn a_burst_that_is_far_too_large_has_a_limit() {
+    let mut game = Game::new(
+        "behaviour Probe { var tick: int = 0; on fixed_tick(dt) { this.tick += 1; if this.tick <= 2 { me.sparks.burst(1e12); } else { me.sparks.burst(-5); } } }",
+        "entity Probe { Probe probe {}, ParticleEmitter3D sparks { rate: 0 } }",
+    );
+    (0..4).for_each(|_| game.step());
+    // Two of them, and none is taken back.
+    let thrown = game.world.get::<ParticleEmitter3D>(game.entity("Probe")).unwrap().thrown();
+    assert_eq!(thrown, 200_000);
+}
+
 /// A body, a neck and a head, with something to see around each.
 fn doll() -> Rig {
     let mut rig = Rig::default();
@@ -1396,6 +1412,77 @@ behaviour Other { var log: text = ""; func on_finished(clip: text) { this.log +=
         assert_eq!(game.text("log"), log, "from tick {back}");
     }
     assert_eq!(game.host.script_field(game.entity("Far"), "probe", "log"), Some(Value::String(String::new())));
+}
+
+/// The floor and the clips of a figure are read while the game runs already.
+#[test]
+fn a_model_that_arrives_is_not_there_in_the_ticks_before_it() {
+    const TICKS: u64 = 200;
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var log: text = "";
+    on ready { nodes.Model.animator.loop = false; nodes.Model.animator.play("Attack"); }
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if this.tick == 100 { scene.Crate.at = vec3(0.0, 3.0, 0.0); }
+    }
+    func on_finished(clip: text) { this.log += $"{clip}@{this.tick} "; }
+}"#,
+        "entity Probe { Probe probe {}, entity Model { Animator3D animator {}, NaniteMesh3D mesh { asset: \"assets/models/hero.glb\" } } }
+         entity Crate { at: (0, 3, 0), RigidBody3D body {}, Collider3D hull { shape: box, size: (1, 1, 1) } }
+         entity Floor { NaniteMesh3D mesh { asset: \"assets/models/floor.glb\" }, Collider3D hull { shape: mesh } }",
+    );
+    game.host.record_history(500);
+    game.host.keep_whole_every(30);
+    let digest = |game: &Game| game.host.state_digest(&game.world).unwrap();
+    let mut states = vec![digest(&game)];
+    for tick in 1..=TICKS {
+        match tick {
+            41 => provide_rig(&mut game.world, &AssetPath::new("assets/models/hero.glb"), Some(&Arc::new(clips()))),
+            91 => {
+                let floor = CollisionMesh {
+                    positions: [[-9.0, 0.0, -9.0], [-9.0, 0.0, 9.0], [9.0, 0.0, -9.0], [9.0, 0.0, 9.0]].into(),
+                    indices: [[0, 1, 2], [2, 1, 3]].into(),
+                    ..Default::default()
+                };
+                provide_collision(&mut game.world, &AssetPath::new("assets/models/floor.glb"), &floor);
+            }
+            _ => (),
+        }
+        game.step();
+        states.push(digest(&game));
+    }
+    assert!(game.at("Crate").y > 0.4, "it lies on the floor: {}", game.at("Crate"));
+    assert!(game.text("log").starts_with("Attack@"), "{}", game.text("log"));
+    assert_eq!(game.host.whole_ticks(), [0, 30, 40, 70, 90, 120, 150, 180]);
+    // Going to 40 or 90 shows what came in after them too, which is where the next tick begins.
+    let steps = [(150, 150), (149, 149), (199, 199), (100, 100), (91, 91), (85, 70), (35, 30), (20, 0), (110, 110), (TICKS, TICKS)];
+    for (tick, shown) in steps {
+        game.host.rewind_to_tick(&mut game.world, tick).unwrap();
+        assert_eq!(game.host.tick(), shown);
+        // The first one is kept when the world of the bodies is there, which it was not yet.
+        assert!(shown == 0 || digest(&game) == states[shown as usize], "tick {shown} is another one");
+    }
+    let status = game.host.time_travel_status();
+    assert_eq!((status.differs, status.exact_from), (None, 90));
+    let said = game.host.take_output();
+    assert_eq!(said.matches("the ticks before 90 can't be played again").count(), 1, "{said}");
+
+    // One that arrives while somebody looks at the past is there from then on, whichever tick comes next.
+    game.host.rewind_to_tick(&mut game.world, 100).unwrap();
+    provide_rig(&mut game.world, &AssetPath::new("assets/models/doll.glb"), Some(&Arc::new(doll())));
+    for (tick, shown) in [(155, 150), (TICKS, TICKS), (155, 150)] {
+        game.host.rewind_to_tick(&mut game.world, tick).unwrap();
+        assert_eq!(game.host.tick(), shown);
+        assert!(digest(&game) == states[shown as usize], "tick {shown} is another one");
+    }
+    for tick in 151..=TICKS {
+        game.step();
+        assert!(digest(&game) == states[tick as usize], "tick {tick} went elsewhere");
+    }
+    game.host.rewind_to_tick(&mut game.world, 165).unwrap();
+    assert!(game.host.tick() == 165 && digest(&game) == states[165]);
 }
 
 #[test]
@@ -1684,6 +1771,8 @@ impl Busy {
     fn play(&self, name: &str, game: &mut Game, start: &WorldSnapshot) -> Vec<(Vec3, String)> {
         game.world.restore(start, game.host.codecs()).unwrap();
         game.host.record_history(Self::TICKS as usize + 4);
+        // Nobody tells the history of `meddle`, so ticks can't be played again.
+        game.host.keep_whole_every(1);
         let first = self.run(game, 1);
         for back_to in [75, 61, 59, 33, 0] {
             game.host.rewind_to_tick(&mut game.world, back_to).unwrap();
@@ -1955,7 +2044,7 @@ fn the_character_controller_plays_the_same_on_every_tier() {
     walks_the_course(&from_aot);
 
     // The others play in the same world, one after the other.
-    let mut play_on = |name: &str, host: GameplayHost, world: World| {
+    let play_on = |name: &str, host: GameplayHost, world: World| {
         let mut game = Game { host, world };
         let run = course(name, &mut game, &start);
         same(name, 1, &from_aot, &run);

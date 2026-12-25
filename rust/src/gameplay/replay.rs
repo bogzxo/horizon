@@ -14,8 +14,8 @@ use horizon_scene::{EntityId, Transform3D, World};
 use crate::scene2d::EditedByHand;
 
 use super::{
-    host::{GameplayError, GameplayHost, ScriptFault, ScriptSource, TickInput, Voices},
-    ring::RingEntry,
+    host::{GameplayError, GameplayHost, ScriptFault, ScriptSource, Voices},
+    ring::{Given, RingEntry, WATCH},
 };
 
 /// The most poses a trail holds; a longer history gives the newest.
@@ -87,44 +87,66 @@ fn pose_of(world: &World, entity: EntityId, tick: u64) -> Option<TrailPose> {
 impl GameplayHost {
     /// Where `entity` was at the end of each recorded tick up to the current one, oldest first, at most
     /// [`TRAIL_LIMIT`] poses. Empty without [`record_history`](Self::record_history).
-    pub fn entity_trail(&self, entity: EntityId) -> Vec<TrailPose> {
-        self.trail_between(entity, 0, self.tick())
-    }
-
-    fn trail_between(&self, entity: EntityId, from: u64, to: u64) -> Vec<TrailPose> {
-        let mut trail: Vec<TrailPose> = self
-            .ring()
-            .entries()
-            .filter(|entry| entry.tick >= from && entry.tick <= to)
-            .filter_map(|entry| {
-                let &(_, position, rotation, space) =
-                    entry.poses.iter().flat_map(|piece| &**piece).find(|(id, ..)| *id == entity)?;
-                Some(TrailPose {
-                    tick: entry.tick,
-                    position,
-                    rotation,
-                    space,
-                })
-            })
-            .collect();
-        let excess = trail.len().saturating_sub(TRAIL_LIMIT);
-        trail.drain(..excess);
-        trail
-    }
-
-    /// The inputs that ran the recorded ticks after `from`, up to the current one.
-    fn inputs_after(&self, from: u64) -> Result<Vec<TickInput>, GameplayError> {
-        if self.ring().get(from).is_none() {
-            return Err(history(format!(
-                "tick {from} is not in the history {:?}",
-                self.ring().range()
-            )));
+    ///
+    /// Asking is what has the way of an entity noted, for [`WATCH`]. The ticks before the first time are played again for
+    /// it. In the middle of a tick that isn't possible, and what is known already has to do.
+    pub fn entity_trail(&mut self, world: &mut World, entity: EntityId) -> Vec<TrailPose> {
+        let now = web_time::Instant::now();
+        let followed = &mut self.ring_mut().followed;
+        match followed.iter_mut().find(|(id, _)| *id == entity) {
+            Some((_, asked)) => *asked = now,
+            None => followed.push((entity, now)),
         }
+        let to = self.tick();
+        self.trail_between(world, entity, 0, to)
+    }
+
+    /// Notes in `entry` where those are whose way somebody wants to see.
+    pub(super) fn follow(&mut self, world: &World, entry: &mut RingEntry) {
+        let followed = &mut self.ring_mut().followed;
+        followed.retain(|(_, asked)| asked.elapsed() < WATCH);
+        entry.poses.extend(followed.iter().map(|&(id, _)| (id, pose_of(world, id, entry.tick))));
+    }
+
+    fn trail_between(&mut self, world: &mut World, entity: EntityId, from: u64, to: u64) -> Vec<TrailPose> {
+        let Some((first, last)) = self.ring().range() else { return Vec::new() };
+        let to = to.min(last);
+        let from = from.max(first).max((to + 1).saturating_sub(TRAIL_LIMIT as u64));
+        let known = |host: &Self, tick: u64| -> Option<Option<TrailPose>> {
+            Some(host.ring().get(tick)?.poses.iter().find(|(id, _)| *id == entity)?.1)
+        };
+        // Only of those that can be played as they were.
+        let mut unknown = (from..=to).filter(|&tick| self.ring().is_exact(tick) && known(self, tick).is_none());
+        if let Some(start) = unknown.next() {
+            let end = unknown.next_back().unwrap_or(start);
+            let mut found = Vec::new();
+            let mut see = |tick, world: &World| found.push((tick, pose_of(world, entity, tick)));
+            // What was found before something went wrong is right.
+            let _ = self.aside(world, |host, world| {
+                host.play_ticks(world, start, end, &mut see)?;
+                host.check_from(world, end)
+            });
+            // Those of a run that led elsewhere are no way the entity took.
+            if !self.ring().is_exact(end) {
+                found.clear();
+            }
+            for (tick, pose) in found {
+                if let Some(entry) = self.ring_mut().get_mut(tick).filter(|entry| entry.poses.iter().all(|(id, _)| *id != entity)) {
+                    entry.poses.push((entity, pose));
+                }
+            }
+        }
+        (from..=to).filter_map(|tick| known(self, tick)?).collect()
+    }
+
+    /// What the recorded ticks after `from` were given, up to the current one.
+    fn given_after(&self, from: u64) -> Result<Vec<Given>, GameplayError> {
+        self.reachable(from)?;
         (from + 1..=self.tick())
             .map(|tick| {
                 self.ring()
                     .get(tick)
-                    .map(|entry| entry.input.clone())
+                    .map(|entry| entry.given.clone())
                     .ok_or_else(|| history(format!("tick {tick} was not recorded")))
             })
             .collect()
@@ -136,6 +158,7 @@ impl GameplayHost {
         entity: EntityId,
         change: &ReplayChange,
     ) -> Result<(), GameplayError> {
+        self.run_newest(world)?;
         if !change.scripts.is_empty() {
             self.reload_scripts(world, &change.scripts)?;
         }
@@ -145,17 +168,20 @@ impl GameplayHost {
         Ok(())
     }
 
-    /// Runs `inputs` one tick each, noting where `entity` ends up, until they run out or a script faults.
+    /// Runs a tick for each of `ticks` with the same input, noting where `entity` ends up, until they run out or a script faults.
     fn run_inputs(
         &mut self,
         world: &mut World,
         dt: f32,
         entity: EntityId,
-        inputs: &[TickInput],
+        ticks: &[Given],
         poses: &mut Vec<TrailPose>,
     ) -> Option<ScriptFault> {
-        for input in inputs {
-            if let Err(fault) = self.step(world, dt, input) {
+        for given in ticks {
+            for &picture in &given.updates {
+                world.update(picture);
+            }
+            if let Err(fault) = self.step(world, dt, &given.input) {
                 return Some(fault);
             }
             poses.extend(pose_of(world, entity, self.tick()));
@@ -173,12 +199,12 @@ impl GameplayHost {
         from_tick: u64,
         change: &ReplayChange,
     ) -> Result<Counterfactual, GameplayError> {
-        let inputs = self.inputs_after(from_tick)?;
+        let inputs = self.given_after(from_tick)?;
         let to_tick = self.tick();
-        let before = self.trail_between(entity, from_tick, to_tick);
+        let before = self.trail_between(world, entity, from_tick, to_tick);
         let mut after = Vec::with_capacity(inputs.len() + 1);
         let new_fault = self.aside(world, |host, world| {
-            host.rewind_to_tick(world, from_tick)?;
+            host.rewind_exactly(world, from_tick)?;
             after.extend(pose_of(world, entity, from_tick));
             host.apply_change(world, entity, change)?;
             Ok(host.run_inputs(world, dt, entity, &inputs, &mut after))
@@ -202,49 +228,90 @@ impl GameplayHost {
         world: &mut World,
         run: impl FnOnce(&mut Self, &mut World) -> Result<T, GameplayError>,
     ) -> Result<T, GameplayError> {
+        self.ring_mut().note_arrivals(world);
+        self.note_end(world);
         let input = self.last_input().clone();
-        let saved = self.capture_entry(world, &input)?;
+        let saved = self.capture(world)?;
         let sources = self.sources().to_vec();
+        let newest = self.newest();
+        let next = self.swap_input_of_state(None);
         let fault = self.fault().cloned();
-        let output = self.take_output();
         let wishes = self.take_wishes();
-        let (sounds, rumble) = (self.take_sounds(), self.take_rumble());
-        #[cfg(feature = "nanite")]
-        let capture = self.take_mouse_capture();
         let drawings = self.take_drawings(world);
         let voices = Voices::take(world);
-        #[cfg(feature = "audio")]
-        let mixer = world.resources.remove::<std::sync::Arc<horizon_audio::AudioMixer>>();
-        let recording = std::mem::replace(&mut self.recording, false);
+        let is_touched = self.ring().is_touched;
         // Going back takes the mark away with the change. Both are there again afterwards.
         let edited = world.resources.remove::<EditedByHand>();
+        let passes = world.take_passes();
 
-        let (done, restored) = self.quietly(|host| {
+        let (done, restored) = self.unheard(world, |host, world| {
             let done = run(host, world);
-            host.recording = recording;
-            (done, host.restore_after_preview(world, &saved, sources))
+            let restored = host.restore_whole(world, &saved);
+            host.set_sources(sources);
+            host.count_as_newest(newest);
+            host.swap_input_of_state(next);
+            host.set_last_input(input);
+            (done, restored)
         });
         // Other scripts that ran in between have left one, and it is no part of what was restored.
         world.resources.remove::<EditedByHand>();
         if let Some(edited) = edited {
             world.resources.insert(edited);
         }
+        world.put_passes(passes);
+        self.ring_mut().is_touched = is_touched;
         self.set_fault(fault);
-        self.set_output(output);
         self.set_wishes(wishes);
-        self.set_sounds(sounds);
-        self.set_rumble(rumble);
-        #[cfg(feature = "nanite")]
-        self.set_mouse_capture(capture);
         self.put_drawings(world, drawings);
         voices.give_back(world);
-        // Without it nothing that starts in there is heard.
+        restored?;
+        done
+    }
+
+    /// Does `run` without anybody hearing of it: nothing is recorded, saved, printed or played, no debugger stops in it, and
+    /// no controller shakes. What was asked for before stays asked for.
+    pub(super) fn unheard<T>(&mut self, world: &mut World, run: impl FnOnce(&mut Self, &mut World) -> T) -> T {
+        let output = self.take_output();
+        let (sounds, rumble) = (self.take_sounds(), self.take_rumble());
+        #[cfg(feature = "nanite")]
+        let capture = self.take_mouse_capture();
+        // Without any mixer a source would wait for one. So it gets one that nobody listens to.
+        #[cfg(feature = "audio")]
+        let mixer = world.resources.remove::<std::sync::Arc<horizon_audio::AudioMixer>>();
+        #[cfg(feature = "audio")]
+        if mixer.is_some() {
+            world.resources.insert(std::sync::Arc::new(horizon_audio::AudioMixer::new(48_000)));
+        }
+        // Each line was counted when it ran the first time.
+        let counts = self.vm_mut().hold_counters();
+        let recording = std::mem::replace(&mut self.recording, false);
+        let done = self.quietly(|host| run(host, world));
+        self.recording = recording;
+        self.vm_mut().go_on_counting(counts);
+        world.take_passes();
+        self.set_output(output);
+        self.set_sounds(sounds);
+        self.set_rumble(rumble);
+        self.tell_difference();
+        #[cfg(feature = "nanite")]
+        self.set_mouse_capture(capture);
         #[cfg(feature = "audio")]
         if let Some(mixer) = mixer {
             world.resources.insert(mixer);
         }
-        restored?;
         done
+    }
+
+    /// Sources that began to play while ticks were played again hold on to a mixer that nobody hears. They come out as from
+    /// a whole state, where a loop begins anew and everything else is silent.
+    pub(super) fn land(&mut self, world: &mut World) -> Result<(), GameplayError> {
+        #[cfg(feature = "audio")]
+        if world.query::<horizon_audio::SceneAudioSource2D>().next().is_some() {
+            let whole = self.capture(world)?;
+            return self.restore_whole(world, &whole);
+        }
+        let _ = world;
+        Ok(())
     }
 
     /// The lines that ran in one recorded tick, which runs again for it. If lines are counted anyway,
@@ -259,29 +326,17 @@ impl GameplayHost {
             return Ok(self.line_counts());
         }
         let from = tick.saturating_sub(1);
-        let input = self.ring().get(tick).map(|entry| entry.input.clone());
-        let input = input.ok_or_else(|| history(format!("tick {tick} was not recorded")))?;
+        let given = self.ring().get(tick).map(|entry| entry.given.clone());
+        let given = Given { dt, ..given.ok_or_else(|| history(format!("tick {tick} was not recorded")))? };
         let lines = self.aside(world, |host, world| {
-            host.rewind_to_tick(world, from)?;
+            host.play_ticks(world, from, from, &mut |_, _| ())?;
             host.enable_counters();
             // A tick that faults moved it before that.
-            let _ = host.step(world, dt, &input);
+            let _ = host.play_tick(world, &given);
             Ok(host.line_counts())
         });
         self.vm_mut().disable_counters();
         lines
-    }
-
-    fn restore_after_preview(
-        &mut self,
-        world: &mut World,
-        saved: &RingEntry,
-        sources: Vec<ScriptSource>,
-    ) -> Result<(), GameplayError> {
-        self.restore_entry(world, saved)?;
-        self.set_sources(sources);
-        self.set_last_input(saved.input.clone());
-        Ok(())
     }
 
     /// Rewinds to `from_tick`, makes `change` and runs the recorded inputs forward again, which replaces the
@@ -294,10 +349,10 @@ impl GameplayHost {
         from_tick: u64,
         change: &ReplayChange,
     ) -> Result<Counterfactual, GameplayError> {
-        let inputs = self.inputs_after(from_tick)?;
+        let inputs = self.given_after(from_tick)?;
         let to_tick = self.tick();
-        let before = self.trail_between(entity, from_tick, to_tick);
-        self.rewind_to_tick(world, from_tick)?;
+        let before = self.trail_between(world, entity, from_tick, to_tick);
+        self.rewind_exactly(world, from_tick)?;
         let mut after = Vec::with_capacity(inputs.len() + 1);
         let sounds = self.take_sounds();
         let fault = self.quietly(|host| {
