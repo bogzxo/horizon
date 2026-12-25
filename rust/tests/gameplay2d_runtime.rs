@@ -1440,6 +1440,16 @@ fn a_state_comes_back_however_long_ago_it_was() {
         game.host.rewind_to_tick(&mut game.world, tick + 77).unwrap();
         assert!(game.host.state_digest(&game.world).unwrap() == states[tick as usize + 77]);
     }
+    // Whoever loads one by mistake gets the game back that ran, and that one again.
+    let (tick, now) = (game.host.tick(), game.host.state_digest(&game.world).unwrap());
+    assert!(game.host.exchange_state(&mut game.world, "late", Some(" ")).is_err());
+    game.host.exchange_state(&mut game.world, "late", Some("before")).unwrap();
+    assert_eq!(game.host.tick(), 100);
+    assert!(!game.host.state_in_history("before"));
+    assert_eq!(game.host.exchange_state(&mut game.world, "before", Some("before")).unwrap().tick, tick);
+    assert!(game.host.state_digest(&game.world).unwrap() == now, "the game that ran is another one");
+    assert_eq!(game.host.exchange_state(&mut game.world, "before", None).unwrap().tick, 100);
+    assert!(game.host.delete_state("before"));
     assert!(game.host.rename_state("early", "late").is_err());
     assert_eq!(game.host.rename_state("late", "last").unwrap().name, "last");
     assert!(game.host.delete_state("last") && !game.host.delete_state("late"));

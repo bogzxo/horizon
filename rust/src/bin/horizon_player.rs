@@ -689,7 +689,8 @@ fn handle_time_travel(
             }))
         }
         "load_state" => {
-            let loaded = host.load_state(world, state_name(args)?).map_err(|e| e.to_string())?;
+            let keep = args.get("keepAs").and_then(bridge::json::Value::as_str);
+            let loaded = host.exchange_state(world, state_name(args)?, keep).map_err(|e| e.to_string())?;
             Ok(bridge::json::json!({
                 "status": status_json(&host.time_travel_status()),
                 "state": state_json(host, &loaded),

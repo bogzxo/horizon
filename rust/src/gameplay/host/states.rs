@@ -107,6 +107,12 @@ impl GameplayHost {
     /// If something is wrong with it the game stays as it is. What the game saves for its player stays in memory from now
     /// on, or trying out an old state would cost them what they have reached.
     pub fn load_state(&mut self, world: &mut World, name: &str) -> Result<SavedState, GameplayError> {
+        self.exchange_state(world, name, None)
+    }
+
+    /// [`load_state`](Self::load_state) that keeps the game as it is now as the state `keep`, in place of one that is called
+    /// that. If it can't be kept nothing is loaded.
+    pub fn exchange_state(&mut self, world: &mut World, name: &str, keep: Option<&str>) -> Result<SavedState, GameplayError> {
         self.states_allowed()?;
         let kept = self.states.kept.iter().find(|kept| kept.told.name == name.trim()).cloned();
         let kept = kept.ok_or_else(|| refused(format!("there is no state \"{}\"", name.trim())))?;
@@ -116,7 +122,16 @@ impl GameplayHost {
         if let Some(why) = self.why_not(&kept) {
             return Err(refused(why));
         }
-        let now = self.state_of_now(world, "");
+        let keep = keep.map(str::trim);
+        if keep == Some("") {
+            return Err(refused("a state needs a name"));
+        }
+        let now = self.state_of_now(world, keep.unwrap_or_default());
+        let kept_now = match (keep, &now) {
+            (Some(_), Ok(now)) => Some(now.clone()),
+            (Some(_), Err(why)) => return Err(refused(format!("the game as it is now can't be kept: {why}"))),
+            (None, _) => None,
+        };
         self.write_open_saves()?;
         let loaded = self.put_state(world, &kept).and_then(|()| self.run_newest(world));
         if let Err(why) = loaded {
@@ -126,6 +141,9 @@ impl GameplayHost {
             });
         }
         self.states.wanted.clear();
+        if let Some(now) = kept_now {
+            self.take_state(now);
+        }
         if self.recording {
             self.ring.clear();
             world.note_passes(true);
