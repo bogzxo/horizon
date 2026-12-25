@@ -50,7 +50,6 @@ pub use ground::{Ground3D, GroundFrame, GroundLayer3D, GroundMasks3D, GroundPain
 pub use help::field_help;
 pub use limbs::{FootPlacement3D, Limbs3D};
 pub use made::made_of;
-#[cfg(feature = "scripting")]
 pub(crate) use made::{collider_made_of, made_of_painted};
 pub use particles::{ParticleBlend3D, ParticleEmitter3D, ParticleLands3D, ParticleLook3D, ParticleShape3D};
 pub use plant_field::{PlantField3D, PlantGround3D, PlantPaint, Plants3D};
