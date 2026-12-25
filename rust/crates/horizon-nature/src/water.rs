@@ -161,6 +161,8 @@ struct Moving {
 
 #[derive(Clone, Debug)]
 struct Made {
+    /// The wind that these waves are of.
+    wind: Vec2,
     swell: Arc<Swell>,
     table: Option<Arc<WaveTable>>,
 }
@@ -244,24 +246,28 @@ impl Waters {
     fn make(&self, moving: &Moving) -> Made {
         let [before, now] = &self.seas;
         let last = moving.last.as_ref();
+        let wind = now.wind;
         // As long as the wind is the same, so are the waves that it makes.
-        let known = last.filter(|_| before.wind == now.wind).map(|last| last.swell.clone());
-        let swell = known.unwrap_or_else(|| Arc::new(moving.shape.swell(now.wind)));
+        let known = last.filter(|last| last.wind == wind).map(|last| last.swell.clone());
+        let swell = known.unwrap_or_else(|| Arc::new(moving.shape.swell(wind)));
+        // Without ticks, or in one of no time, there is only this moment, and what was made last may be of any other.
+        let is_one = before == now;
         let was_calm = match last {
-            Some(last) => last.table.is_none(),
+            _ if is_one => swell.is_calm(),
+            Some(last) => last.swell.is_calm(),
             None => moving.shape.swell(before.wind).is_calm(),
         };
         if was_calm && swell.is_calm() {
-            return Made { swell, table: None };
+            return Made { wind, swell, table: None };
         }
         let points = swell.points(now.seconds);
         let earlier = match last.and_then(|last| last.table.as_ref()) {
+            _ if is_one => points.clone(),
             Some(table) => table.now.clone(),
-            None if before == now => points.clone(),
             None => moving.shape.swell(before.wind).points(before.seconds),
         };
         let table = Some(Arc::new(swell.table(earlier, points)));
-        Made { swell, table }
+        Made { wind, swell, table }
     }
 
     /// How far the wind has gone since the beginning in a frame that lies this far from the last tick to this one.
@@ -397,6 +403,41 @@ mod tests {
         assert_eq!(look(Some(&sky), 3.0), first);
         assert_ne!(look(Some(&sky), 3.1).0, first.0);
         assert_eq!(look(None, 3.1), (None, false), "it lies still without weather");
+    }
+
+    /// Whoever builds a scene has the lake first and turns the wind up then.
+    #[test]
+    fn without_ticks_the_waves_are_those_of_the_wind_that_is_set() {
+        let world = lake(Water3D::default(), Vec3::ZERO, 0.0);
+        let mut waters = Waters::default();
+        let mut highest = |wind: f32| {
+            let weather = Weather { wind, ..Default::default() };
+            waters.settle(&world, Some(&WeatherNow::settled(&weather, 3.0)));
+            waters.table(&waters.basins()[0]).map(|table| {
+                assert_eq!(table.before, table.now, "nothing passes between two ticks");
+                table.highest
+            })
+        };
+        let first = [0.0, 0.3, 0.9, 0.3, 0.0].map(&mut highest);
+        assert!(first[0].is_none() && first[4].is_none());
+        assert!(first[1] > Some(0.0) && first[2] > first[1] && first[3] == first[1], "{first:?}");
+    }
+
+    #[test]
+    fn a_lake_rests_again_once_the_wind_is_gone() {
+        let mut world = lake(Water3D::default(), Vec3::ZERO, 0.6);
+        let mut tables = vec![];
+        for tick in 0..480 {
+            if tick == 4 {
+                change(&mut world, &Change { wind: Some(0.0), ..Default::default() }, 0.0).unwrap();
+            }
+            world.fixed_update(0.25);
+            let waters = waters(&world);
+            tables.push(waters.table(&waters.basins()[0]).is_some());
+        }
+        assert!(tables[..20].iter().all(|there| *there), "waves don't stop at once");
+        let end = tables.iter().rposition(|there| *there).unwrap();
+        assert!(end + 1 < tables.len() && tables[..=end].iter().all(|there| *there), "it rests once and for all");
     }
 
     /// The wind can do what it likes, no point of the surface goes faster than waves do.
