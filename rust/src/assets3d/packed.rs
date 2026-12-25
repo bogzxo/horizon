@@ -12,7 +12,7 @@ use super::key::Key;
 use super::texture::{TextureFile, TextureKind, TextureSource};
 #[cfg(not(target_arch = "wasm32"))]
 use super::CACHE_DIRECTORY;
-use super::{AssetPath, CookId, CookedMesh, MeshSource};
+use super::{AssetPath, CookId, CookedMesh, MeshSource, PiecesOf};
 use crate::blockout3d::BlockKey;
 use crate::blockout3d::csg::BlockTree;
 use crate::render3d::nanite::mesh3d::import::{ImportedMaterial, ImportedNode, ModelOutline};
@@ -31,6 +31,9 @@ pub struct PackedIndex {
     /// By their keys.
     blocks: Vec<(BlockKey, PackedMesh)>,
     cuts: Vec<(BlockTree, PackedMesh)>,
+    /// What things break into.
+    #[serde(default)]
+    pieces: Vec<(PiecesOf, PackedMesh)>,
     textures: BTreeMap<String, PackedTexture>,
     outlines: BTreeMap<AssetPath, PackedOutline>,
     light: Vec<PackedLight>,
@@ -156,6 +159,7 @@ impl PackedIndex {
                 }
             }
             MeshSource::Cut(tree) => self.cuts.push((tree.clone(), mesh)),
+            MeshSource::Pieces(pieces) => self.pieces.push((pieces.as_ref().clone(), mesh)),
         }
     }
 
@@ -195,6 +199,9 @@ impl PackedIndex {
             }
             MeshSource::Cut(tree) => {
                 return self.cuts.iter().find(|(other, _)| other.is_like(tree)).map(|(_, mesh)| mesh);
+            }
+            MeshSource::Pieces(pieces) => {
+                return self.pieces.iter().find(|(other, _)| other.is_like(pieces)).map(|(_, mesh)| mesh);
             }
         };
         let kind = |plant: Option<PlantSway>| plant.map(|plant| plant.kind);

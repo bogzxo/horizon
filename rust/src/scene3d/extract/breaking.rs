@@ -1,0 +1,244 @@
+//! What has broken, see [`Breakable3D`]. Its pieces are one instance of their own, whose bones are where physics says. It is there
+//! from the start, so that its mesh is loaded, and shown from the frame on in which the thing itself no longer is. And the dust
+//! that flies up.
+
+use glam::Vec2;
+
+use super::*;
+use crate::assets3d::{PiecesOf, Whole};
+use crate::blockout3d::pieces::INSIDE;
+use crate::components3d::{Breakable3D, Pieces3D, Puff};
+use crate::nature::RisesFrom;
+use crate::physics3d::{ALL_LAYERS, Physics3D};
+use crate::render3d::particles::{Emitter, Floor, Lands, Look, Shape as From};
+
+/// The pieces of something, and what they take from it.
+#[derive(Clone, PartialEq)]
+pub(super) struct InPieces {
+    pub of: Arc<PiecesOf>,
+    /// The model that it was.
+    pub model: Option<NaniteMesh3D>,
+    pub inside: AssetPath,
+}
+
+impl InPieces {
+    /// Whether it was a block. The names of its slots are those of its materials.
+    pub fn is_block(&self) -> bool {
+        matches!(self.of.of, Whole::Block(_))
+    }
+
+    /// The material of the cracks if nobody has chosen another one.
+    pub fn picture(&self, slot: &str) -> Option<Material3D> {
+        let has = slot == INSIDE && !self.inside.is_empty();
+        has.then(|| Material3D { base_color_map: self.inside.clone(), roughness: 0.95, ..Default::default() })
+    }
+}
+
+impl Extractor3D {
+    /// Brings the pieces of an entity up to date. `true` if they are shown instead of it.
+    pub(super) fn break_up(&mut self, walk: &Walk<'_>, id: EntityId, entity: &Entity, place: &mut dyn FnMut() -> (bool, Option<Affine3>)) -> bool {
+        let kind = TypeId::of::<Breakable3D>();
+        let Some(info) = entity.component_infos().find(|info| info.type_id == kind) else { return false };
+        let of = walk.world.resources.get::<Pieces3D>().and_then(|all| all.of(id));
+        let (Some(breaks), Some(of), (shown, Some(matrix))) = (walk.world.component::<Breakable3D>(info.id), of, place()) else {
+            return false;
+        };
+        let model = match of.of {
+            Whole::Model(_) => entity.enabled_components::<NaniteMesh3D>().find(|mesh| !mesh.asset.is_empty()),
+            Whole::Block(_) => None,
+        };
+        let same = |old: &InPieces| (Arc::ptr_eq(&old.of, of) || old.of == *of) && old.model.as_ref() == model && old.inside == breaks.inside;
+        let at = self.slot(info.id, |shape| matches!(shape, Shape::Pieces(old) if same(old)), || {
+            Shape::Pieces(Box::new(InPieces { of: of.clone(), model: model.cloned(), inside: breaks.inside.clone() }))
+        });
+        let mesh = self.slots[at].as_ref().and_then(|slot| slot.mesh);
+        // Without a mesh the thing stands there whole for a moment longer, which is better than a hole.
+        let there = breaks.is_broken() && mesh.is_some_and(|mesh| self.meshes.get(mesh).1.is_some());
+        self.instance(walk, entity, at, matrix, shown && there && model.is_none_or(|mesh| mesh.visible));
+        there
+    }
+}
+
+/// Nobody else has these numbers, because the emitters of a scene count from 1 and the weather from the last one down.
+const FIRST_ID: u64 = u64::MAX / 2;
+/// Clouds and splinters that are in the air at once. The oldest go first.
+const MOST: usize = 24;
+/// Metres a second in every second.
+const PULL: f32 = 9.81;
+
+/// How one of them looks.
+struct Rises {
+    count: f32,
+    lifetime: f32,
+    speed: f32,
+    size: [f32; 2],
+    color: [f32; 4],
+    pull: f32,
+    drag: f32,
+    turbulence: f32,
+    look: Look,
+    lands: Lands,
+    stretch: f32,
+}
+
+/// Slow and soft, and it hangs in the air.
+const CLOUD: Rises = Rises {
+    count: 14.0,
+    lifetime: 1.8,
+    speed: 1.4,
+    size: [0.25, 0.9],
+    color: [0.62, 0.6, 0.57, 0.38],
+    pull: 0.25,
+    drag: 2.2,
+    turbulence: 0.35,
+    look: Look::Smoke,
+    lands: Lands::Passes,
+    stretch: 0.0,
+};
+/// Small and heavy, and it falls down.
+const CRUMBS: Rises = Rises {
+    count: 40.0,
+    lifetime: 1.1,
+    speed: 3.2,
+    size: [0.022, 0.018],
+    color: [0.5, 0.48, 0.45, 1.0],
+    pull: PULL,
+    drag: 0.4,
+    turbulence: 0.0,
+    look: Look::Dot,
+    lands: Lands::Bounces,
+    stretch: 0.0,
+};
+
+/// What flies up from a kind: a cloud, crumbs or both.
+fn rises(from: RisesFrom) -> [Option<Rises>; 2] {
+    let cloud = |r: f32, g: f32, b: f32, a: f32| Some(Rises { color: [r, g, b, a], ..CLOUD });
+    let crumbs = |r: f32, g: f32, b: f32| Some(Rises { color: [r, g, b, 1.0], ..CRUMBS });
+    match from {
+        RisesFrom::Nothing | RisesFrom::Blades | RisesFrom::Threads => [None, None],
+        RisesFrom::Dust => [cloud(0.62, 0.6, 0.57, 0.38), crumbs(0.5, 0.48, 0.45)],
+        RisesFrom::RedDust => [cloud(0.63, 0.45, 0.37, 0.38), crumbs(0.55, 0.28, 0.2)],
+        RisesFrom::Stones => [cloud(0.6, 0.58, 0.54, 0.25), crumbs(0.45, 0.43, 0.4)],
+        RisesFrom::Sand => [cloud(0.76, 0.66, 0.48, 0.35), crumbs(0.7, 0.6, 0.42)],
+        RisesFrom::Crumbs | RisesFrom::Clods => [cloud(0.42, 0.34, 0.26, 0.25), crumbs(0.3, 0.22, 0.15)],
+        RisesFrom::Splinters => {
+            [cloud(0.66, 0.56, 0.42, 0.16), Some(Rises { color: [0.66, 0.5, 0.32, 1.0], stretch: 0.02, ..CRUMBS })]
+        }
+        RisesFrom::Sparks => [
+            None,
+            Some(Rises { color: [1.0, 0.72, 0.35, 1.0], size: [0.012, 0.004], speed: 5.0, lifetime: 0.6, look: Look::Spark, stretch: 0.03, ..CRUMBS }),
+        ],
+        RisesFrom::Shards => {
+            [None, Some(Rises { color: [0.8, 0.9, 0.92, 0.7], size: [0.016, 0.014], speed: 3.8, look: Look::Spark, stretch: 0.004, ..CRUMBS })]
+        }
+        RisesFrom::Chips => [None, crumbs(0.6, 0.6, 0.6)],
+        RisesFrom::Snow => [cloud(0.94, 0.96, 1.0, 0.4), crumbs(0.93, 0.95, 1.0)],
+    }
+}
+
+/// How high the ground is for some metres around, looked at once.
+fn floor(world: &World, puff: &Puff) -> Option<Arc<Floor>> {
+    const CELL: f32 = 0.75;
+    const SIDE: i32 = 8;
+    let physics = world.resources.get::<Physics3D>()?;
+    let mut ground = particles::Ground::new(CELL, SIDE, puff.place.y + 0.05, ALL_LAYERS);
+    ground.look_down(Vec2::new(puff.place.x, puff.place.z), physics, &mut { (SIDE * SIDE) as u32 });
+    Some(ground.floor)
+}
+
+struct Flying {
+    puff: Puff,
+    floor: Option<Arc<Floor>>,
+    rises: Rises,
+    id: u64,
+    began: f64,
+    /// No frame with it was drawn yet.
+    fresh: bool,
+}
+
+/// What is in the air.
+#[derive(Default)]
+pub(super) struct Dust {
+    /// How many puffs the world had when somebody last looked.
+    seen: Option<u64>,
+    flying: Vec<Flying>,
+    ids: u64,
+}
+
+impl Dust {
+    /// Puts what flies in this frame into `out`. `drawn` says whether the last frame is on the screen.
+    pub fn fly(&mut self, world: &World, time: f64, drawn: bool, out: &mut Vec<Emitter>) {
+        let Some(all) = world.resources.get::<Pieces3D>() else {
+            self.flying.clear();
+            return;
+        };
+        self.flying.iter_mut().for_each(|one| one.fresh &= !drawn);
+        // What broke before anybody looked has settled.
+        let is_new = self.seen.is_none();
+        let seen = self.seen.get_or_insert(0);
+        for puff in all.puffs(seen).filter(|_| !is_new) {
+            let mut below = None;
+            for rises in rises(puff.kind.facts().rises).into_iter().flatten() {
+                self.ids = (self.ids + 1) % (FIRST_ID / 2);
+                let floor = (rises.lands != Lands::Passes).then(|| below.get_or_insert_with(|| floor(world, puff)).clone()).flatten();
+                self.flying.push(Flying { puff: *puff, rises, id: FIRST_ID + self.ids, began: time, fresh: true, floor });
+            }
+        }
+        self.flying.drain(..self.flying.len().saturating_sub(MOST));
+        // One whose time goes back was undone.
+        self.flying.retain(|one| (0.0..f64::from(one.rises.lifetime) * 1.5).contains(&(time - one.began)));
+        out.extend(self.flying.iter().map(|one| one.emitter(time)));
+    }
+}
+
+impl Flying {
+    fn emitter(&self, time: f64) -> Emitter {
+        let Self { puff, rises, id, fresh, .. } = self;
+        let size = puff.size.clamp(0.1, 6.0);
+        // More of it comes from a large hole, and from pieces that became splinters.
+        let count = (rises.count * size.sqrt() + puff.splinters as f32 * 2.0).clamp(4.0, 120.0) as u32;
+        let [r, g, b, a] = rises.color;
+        let color = Color { r, g, b, a }.linear();
+        let color = [color.r, color.g, color.b, color.a];
+        // A cloud over a small crack is small too.
+        let grows = if rises.look == Look::Smoke { size.sqrt().clamp(0.35, 1.8) } else { 1.0 };
+        let along = puff.velocity.clamp_length_max(8.0);
+        Emitter {
+            id: *id,
+            place: Affine3::from_translation(puff.place),
+            time,
+            born: f64::from(count),
+            thrown: if *fresh { count } else { 0 },
+            maximum: count,
+            seed: *id as u32,
+            shape: From::Ball,
+            size: Vec3::splat(size),
+            direction: along.normalize_or(Vec3::Y),
+            spread: if along.length() > 0.5 { 150.0 } else { 360.0 },
+            speed: rises.speed + along.length() * 0.35,
+            speed_spread: 0.8,
+            lifetime: rises.lifetime,
+            lifetime_spread: 0.4,
+            pull: Vec3::NEG_Y * rises.pull,
+            drag: rises.drag,
+            wind: if rises.look == Look::Smoke { 0.8 } else { 0.1 },
+            turbulence: rises.turbulence,
+            turbulence_size: 0.8,
+            lands: rises.lands,
+            bounce: 0.25,
+            floor: self.floor.clone(),
+            look: rises.look,
+            start_size: rises.size[0] * 0.5 * grows,
+            end_size: rises.size[1] * 0.5 * grows,
+            size_spread: 0.6,
+            stretch: rises.stretch,
+            turn: if rises.look == Look::Smoke { 25.0 } else { 0.0 },
+            start_color: color,
+            end_color: if rises.look == Look::Smoke { [color[0], color[1], color[2], 0.0] } else { color },
+            fade_in: if rises.look == Look::Smoke { 0.06 } else { 0.0 },
+            fade_out: 0.4,
+            softness: if rises.look == Look::Smoke { 0.4 } else { 0.02 },
+            ..Default::default()
+        }
+    }
+}

@@ -1,0 +1,406 @@
+//! Walls, crates and pots that are cut into pieces and then hit, dropped, blown up, saved and mended.
+
+use glam::{Quat, Vec3};
+use horizon_blockout3d::pieces::{Cutting, Pattern, cut};
+use horizon_blockout3d::{BlockShape, BlockSpec};
+use horizon_scene::{EntityId, Spatial, World};
+
+use crate::pose::{Pose3D, world_pose};
+use crate::*;
+
+const DT: f32 = 1.0 / 60.0;
+const GRAVITY: Vec3 = Vec3::new(0.0, -9.81, 0.0);
+const STONE: f32 = 1500.0;
+
+#[derive(Default)]
+struct Yard {
+    world: World,
+    physics: Physics3D,
+    keys: u8,
+}
+
+impl Yard {
+    /// With a ground whose top is at zero.
+    fn new() -> Self {
+        let mut yard = Self::default();
+        let ground = yard.put("ground", Vec3::new(0.0, -0.5, 0.0), Vec3::ONE);
+        yard.world.add(ground, Collider3D { size: Vec3::new(200.0, 1.0, 200.0), ..Default::default() });
+        yard
+    }
+
+    fn put(&mut self, name: &str, position: Vec3, scale: Vec3) -> EntityId {
+        let id = self.world.spawn(name);
+        self.world.set_spatial(id, Spatial::D3(Pose3D { position, scale, ..Default::default() }));
+        id
+    }
+
+    /// A box that breaks, with its middle at `position`.
+    fn breakable(&mut self, position: Vec3, size: Vec3, scale: Vec3, pieces: u32, pattern: Pattern) -> EntityId {
+        let mesh = BlockSpec { shape: BlockShape::Box, size }.mesh();
+        let cut = cut(&mesh, &Cutting { pieces, seed: 7, pattern, scale }).expect("a box can be cut");
+        let pieces = cut.pieces.iter().map(|piece| Fragment3D {
+            points: piece.hull.points.clone(),
+            triangles: piece.hull.triangles.clone(),
+            middle: piece.middle,
+            volume: piece.volume,
+            length: piece.length,
+        });
+        let bonds = cut.bonds.iter().map(|bond| Bond3D { pieces: bond.pieces, area: bond.area, middle: bond.middle });
+        let shape = Fragments3D { pieces: pieces.collect(), bonds: bonds.collect(), scale };
+        self.keys += 1;
+        let key = ShapeKey([self.keys; 32]);
+        self.physics.shapes_mut().insert(key, ShapeData::Fragments(shape));
+        let id = self.put("breakable", position, scale);
+        self.world.add(id, Collider3D { size, ..Default::default() });
+        self.physics.set_breakable(id, &stone(key));
+        id
+    }
+
+    fn wall(&mut self) -> EntityId {
+        self.breakable(Vec3::new(0.0, 1.0, 0.0), Vec3::new(3.0, 2.0, 0.3), Vec3::ONE, 64, Pattern::Lumps)
+    }
+
+    fn ball(&mut self, position: Vec3, velocity: Vec3, mass: f32) -> EntityId {
+        let id = self.put("ball", position, Vec3::ONE);
+        self.world.add(id, RigidBody3D { mass: Some(mass), velocity, ..Default::default() });
+        let radius = 0.25;
+        self.world.add(id, Collider3D { shape: ColliderShape3D::Sphere, radius, ..Default::default() });
+        id
+    }
+
+    fn step(&mut self) {
+        self.physics.sync(&self.world);
+        self.physics.step(DT, GRAVITY);
+        self.physics.write_back(&mut self.world);
+    }
+
+    fn steps(&mut self, count: usize) {
+        (0..count).for_each(|_| self.step());
+    }
+
+    fn places(&self, id: EntityId) -> Vec<PiecePlace3D> {
+        let mut places = Vec::new();
+        self.physics.pieces(id, &mut places);
+        places
+    }
+
+    fn encoded(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        self.physics.encode(&mut bytes);
+        bytes
+    }
+
+    /// Of all bodies that move, in joules, with how high they are.
+    fn energy(&self) -> f32 {
+        let bodies = &self.physics.state().sim.bodies;
+        let of = |(_, body): (_, &rapier3d::dynamics::RigidBody)| {
+            body.kinetic_energy() + body.mass() * 9.81 * body.center_of_mass().y
+        };
+        bodies.iter().filter(|(_, body)| body.is_dynamic()).map(of).sum()
+    }
+
+    /// How deep the deepest corner of a piece is in the ground.
+    fn deepest(&self) -> f32 {
+        let sim = &self.physics.state().sim;
+        let loose = sim.colliders.iter().filter(|(_, collider)| collider.parent().is_some());
+        loose.map(|(_, collider)| -collider.compute_aabb().mins.y).fold(0.0, f32::max)
+    }
+
+    fn awake(&self) -> usize {
+        self.physics.state().sim.bodies.iter().filter(|(_, body)| body.is_dynamic() && !body.is_sleeping()).count()
+    }
+}
+
+fn stone(pieces: ShapeKey) -> Breakable3DSetup {
+    Breakable3DSetup { pieces, toughness: STONE, density: 2400.0, friction: 0.7, restitution: 0.05, stays: 0.0 }
+}
+
+#[test]
+fn a_ball_breaks_a_wall_and_flies_on() {
+    let mut yard = Yard::new();
+    let wall = yard.wall();
+    let ball = yard.ball(Vec3::new(0.0, 1.2, 3.0), Vec3::new(0.0, 0.0, -20.0), 80.0);
+    let mut energy = f32::INFINITY;
+    let mut broke = None;
+    for tick in 0..30 {
+        let before = yard.energy();
+        yard.step();
+        if let Some(one) = yard.physics.breaks().first() {
+            assert_eq!((one.entity, one.by), (wall, Some(ball)));
+            assert!(one.point.distance(Vec3::new(0.0, 1.2, 0.15)) < 0.1, "{one:?}");
+            broke = Some(tick);
+            energy = before;
+            break;
+        }
+        assert!(!yard.physics.is_broken(wall));
+    }
+    let broke = broke.expect("the ball hits the wall");
+    assert!((6..10).contains(&broke), "in tick {broke}");
+    let whole = yard.places(wall).len();
+    let stand = |yard: &Yard| yard.places(wall).iter().filter(|p| p.position == Vec3::new(0.0, 1.0, 0.0)).count();
+    assert!(yard.world.get::<RigidBody3D>(ball).unwrap().velocity.z < -2.0, "it goes on into the wall");
+    // What has come loose was high up already, and that isn't counted in the energy from before.
+    let high: f32 = 3.0 * 2.0 * 0.3 * 2400.0 * 9.81;
+    for _ in 0..600 {
+        yard.step();
+        assert!(yard.energy() < energy + high, "{} of {energy}", yard.energy());
+        assert!(yard.deepest() < 0.05, "a piece is {} m in the ground", yard.deepest());
+    }
+    let standing = stand(&yard);
+    assert!(standing > whole / 5 && standing < whole, "{standing} of {whole} pieces stand");
+    assert_eq!(yard.awake(), 0, "after ten seconds everything lies still");
+}
+
+#[test]
+fn nothing_jumps_when_a_thing_breaks() {
+    let mut yard = Yard::new();
+    let wall = yard.wall();
+    yard.step();
+    // Hard enough for all bonds, and too weak to move anything far.
+    yard.physics.shatter(wall, Some(Vec3::new(0.0, 1.0, 0.15)), Some(3000.0));
+    yard.step();
+    assert!(yard.physics.is_broken(wall));
+    let home = Vec3::new(0.0, 1.0, 0.0);
+    let fastest = 3000.0 / LIGHT;
+    for place in yard.places(wall).iter().filter(|place| place.size > 0.0) {
+        assert!(place.position.distance(home) < fastest * DT, "{place:?}");
+    }
+}
+
+#[test]
+fn it_breaks_without_a_place_and_a_number() {
+    for scale in [1.0, 0.3, 4.0] {
+        let mut yard = Yard::new();
+        let wall = yard.breakable(Vec3::new(0.0, scale, 0.0), Vec3::new(3.0, 2.0, 0.3), Vec3::splat(scale), 32, Pattern::Lumps);
+        yard.step();
+        yard.physics.shatter(wall, None, None);
+        yard.step();
+        let one = *yard.physics.breaks().first().expect("it breaks");
+        assert!(one.point.distance(Vec3::new(0.0, scale, 0.0)) < 0.01 * scale && one.by.is_none(), "{one:?}");
+        assert!(one.impulse.is_finite() && one.impulse > 0.0, "{one:?}");
+        assert_eq!(yard.physics.broken_share(wall), 1.0, "all of it falls apart");
+        yard.steps(120);
+        assert!(yard.places(wall).iter().all(|place| place.size == 0.0 || place.position.y < scale), "none stands or hangs");
+    }
+}
+
+/// Kilograms of a small piece of the wall.
+const LIGHT: f32 = 5.0;
+
+#[test]
+fn a_soft_touch_breaks_nothing() {
+    let mut yard = Yard::new();
+    let wall = yard.wall();
+    yard.ball(Vec3::new(0.0, 1.2, 0.6), Vec3::new(0.0, 0.0, -0.9), 80.0);
+    yard.ball(Vec3::new(1.0, 1.2, 0.6), Vec3::new(0.0, 0.0, -8.0), 0.05);
+    yard.steps(120);
+    assert!(!yard.physics.is_broken(wall));
+    assert!(yard.physics.state().breakables.len() == 1 && yard.physics.breaks().is_empty());
+}
+
+#[test]
+fn a_crate_that_falls_breaks_and_its_largest_part_is_the_crate() {
+    let mut yard = Yard::new();
+    let id = yard.breakable(Vec3::new(0.0, 6.0, 0.0), Vec3::ONE, Vec3::ONE, 24, Pattern::Splinters);
+    yard.world.add(id, RigidBody3D { mass: Some(40.0), ..Default::default() });
+    let (mut broke, mut mass) = (false, 0.0);
+    for _ in 0..180 {
+        yard.step();
+        if !broke && yard.physics.is_broken(id) {
+            broke = true;
+            mass = yard.physics.state().sim.bodies.iter().map(|(_, body)| body.mass()).sum();
+            assert!(yard.world.get::<RigidBody3D>(id).unwrap().velocity.length() < 12.0);
+        }
+    }
+    assert!(broke, "it fell for more than five metres");
+    let dust: f32 = 40.0 * 0.2;
+    assert!(mass > 40.0 - dust && mass < 41.0, "{mass} kg of 40");
+    let body = yard.physics.state().records[&id].body.unwrap();
+    let body = &yard.physics.state().sim.bodies[body];
+    let pose = world_pose(&yard.world, id).unwrap();
+    assert!(pose.position.distance(convert::vec3(body.translation())) < 1e-5);
+    assert!(yard.places(id).iter().any(|place| place.position.distance(pose.position) < 1e-5));
+    assert!(yard.deepest() < 0.05);
+}
+
+#[test]
+fn equal_blows_give_equal_pieces_and_a_saved_game_goes_on_the_same() {
+    let run = |saved: bool| {
+        let mut yard = Yard::new();
+        let wall = yard.wall();
+        yard.ball(Vec3::new(0.3, 1.2, 3.0), Vec3::new(0.0, 0.0, -20.0), 80.0);
+        yard.steps(40);
+        assert!(yard.physics.is_broken(wall));
+        yard.physics.shatter(wall, Some(Vec3::new(1.0, 0.5, 0.1)), Some(800.0));
+        if saved {
+            let bytes = yard.encoded();
+            let shapes = yard.physics.shapes().clone();
+            yard.physics = Physics3D::new();
+            assert!(yard.physics.decode(&bytes, &ShapeRegistry::default()).is_err(), "it lacks the pieces");
+            yard.physics.decode(&bytes, &shapes).unwrap();
+            assert_eq!(yard.encoded(), bytes);
+        }
+        yard.steps(200);
+        (yard.encoded()[24..].to_vec(), yard.places(wall))
+    };
+    let once = run(false);
+    assert!(once == run(false), "two runs differ");
+    assert!(once == run(true), "it goes on in another way after it was saved");
+}
+
+/// The same blast gives a large wall more than a small one, in newton seconds of the whole.
+#[test]
+fn an_explosion_tells_how_much_a_thing_got() {
+    let gets = |size: Vec3| {
+        let mut yard = Yard::new();
+        let wall = yard.breakable(Vec3::new(0.0, size.y * 0.5, 0.0), size, Vec3::ONE, 32, Pattern::Lumps);
+        yard.step();
+        assert_eq!(yard.physics.broken_share(wall), 0.0);
+        yard.physics.explode(Vec3::new(0.0, size.y * 0.5, 2.0), 20.0, 8000.0);
+        yard.step();
+        let share = yard.physics.broken_share(wall);
+        assert!(share > 0.0 && share <= 1.0, "{share}");
+        yard.physics.breaks().iter().find(|one| one.entity == wall).expect("it breaks").impulse
+    };
+    let (large, small) = (gets(Vec3::new(3.0, 2.0, 0.3)), gets(Vec3::new(1.0, 1.0, 0.3)));
+    // Six square metres and one, two metres away from the blast, where four fifths of it are left.
+    assert!(large > 3.0 * small && large < 6.0 * small, "{large} {small}");
+    assert!(small > 8000.0 * 0.7 && small < 8000.0 * 0.95, "{small}");
+}
+
+#[test]
+fn twice_in_one_tick_and_again_later() {
+    let mut yard = Yard::new();
+    let wall = yard.wall();
+    yard.step();
+    for _ in 0..2 {
+        yard.physics.shatter(wall, Some(Vec3::new(0.0, 1.5, 0.15)), Some(2500.0));
+    }
+    yard.physics.explode(Vec3::new(1.0, 1.0, 1.0), 4.0, 4000.0);
+    yard.step();
+    let first = yard.physics.breaks().len();
+    assert!(first >= 1);
+    for tick in 0..40 {
+        yard.physics.explode(Vec3::new(tick as f32 * 0.1 - 2.0, 0.2, 0.3), 3.0, 6000.0);
+        yard.physics.shatter(wall, Some(Vec3::new(0.0, 0.2, 0.0)), Some(1.0e5));
+        yard.physics.shatter(wall, Some(Vec3::NAN), Some(1.0e5));
+        yard.physics.shatter(wall, Some(Vec3::ZERO), Some(f32::INFINITY));
+        yard.physics.explode(Vec3::ZERO, 0.0, 10.0);
+        yard.step();
+        let bodies = &yard.physics.state().sim.bodies;
+        assert!(bodies.iter().all(|(_, body)| body.linvel().length() < 60.0 && body.translation().is_finite()));
+    }
+    yard.steps(300);
+    assert!(yard.deepest() < 0.05);
+}
+
+#[test]
+fn mirrored_stretched_and_thin_things_break_too() {
+    let cases = [
+        (Vec3::new(1.0, 1.0, 0.004), Vec3::ONE, Pattern::Shards),
+        (Vec3::ONE, Vec3::new(-1.0, 1.0, 1.0), Pattern::Lumps),
+        (Vec3::ONE, Vec3::new(-2.0, 0.5, 3.0), Pattern::Splinters),
+        (Vec3::splat(0.2), Vec3::ONE, Pattern::Lumps),
+        (Vec3::new(20.0, 4.0, 0.5), Vec3::ONE, Pattern::Crumbs),
+    ];
+    for (size, scale, pattern) in cases {
+        let mut yard = Yard::new();
+        let high = (size * scale).abs();
+        let id = yard.breakable(Vec3::new(0.0, high.y * 0.5, 0.0), size, scale, 40, pattern);
+        yard.step();
+        yard.physics.shatter(id, Some(Vec3::new(0.0, high.y * 0.5, high.z * 0.5)), Some(5000.0));
+        yard.step();
+        assert!(yard.physics.is_broken(id), "{size} {scale}");
+        let there = yard.places(id).iter().filter(|place| place.size > 0.0).count();
+        let shapes = yard.physics.state().breakables[&id].colliders().count();
+        assert_eq!(there, shapes, "{size} {scale}: each piece that is there has a collider");
+        yard.steps(300);
+        assert!(yard.deepest() < 0.06, "{size} {scale}: {}", yard.deepest());
+    }
+}
+
+#[test]
+fn what_is_mended_is_whole_and_what_is_removed_leaves_nothing() {
+    let mut yard = Yard::new();
+    let wall = yard.wall();
+    let count = |yard: &Yard| {
+        let sim = &yard.physics.state().sim;
+        (sim.colliders.len(), sim.bodies.len(), yard.physics.state().owners.len())
+    };
+    yard.step();
+    let whole = count(&yard);
+    yard.physics.shatter(wall, Some(Vec3::new(0.0, 1.5, 0.15)), Some(2500.0));
+    yard.steps(5);
+    assert!(count(&yard) > whole);
+    yard.physics.mend(wall);
+    yard.step();
+    assert_eq!(count(&yard), whole);
+    assert!(!yard.physics.is_broken(wall));
+    yard.physics.shatter(wall, Some(Vec3::new(0.0, 1.5, 0.15)), Some(2500.0));
+    yard.steps(5);
+    assert!(yard.physics.is_broken(wall));
+    yard.world.destroy(wall);
+    yard.step();
+    assert_eq!(count(&yard), (1, 0, 1), "only the ground is left");
+}
+
+#[test]
+fn what_stands_goes_along_when_the_thing_is_moved() {
+    let mut yard = Yard::new();
+    let wall = yard.wall();
+    yard.step();
+    yard.physics.shatter(wall, Some(Vec3::new(1.4, 1.9, 0.15)), Some(600.0));
+    yard.steps(2);
+    assert!(yard.physics.is_broken(wall));
+    let pose = Pose3D { position: Vec3::new(5.0, 1.0, 5.0), rotation: Quat::from_rotation_y(1.0), ..Default::default() };
+    yard.world.set_spatial(wall, Spatial::D3(pose));
+    yard.steps(2);
+    let there = yard.places(wall).iter().filter(|place| place.position == pose.position).count();
+    assert!(there > 10, "{there} pieces went along");
+    let hit = yard.physics.raycast(Vec3::new(5.0, 1.0, 5.0) + pose.rotation * Vec3::Z * 3.0, pose.rotation * Vec3::NEG_Z, 5.0, Filter::default());
+    assert_eq!(hit.map(|hit| hit.entity), Some(wall));
+}
+
+#[test]
+fn loose_pieces_go_after_their_time_and_get_smaller_first() {
+    let mut yard = Yard::new();
+    let wall = yard.wall();
+    let key = yard.physics.state().breakables.keys().next().copied().map(|_| ShapeKey([1; 32])).unwrap();
+    yard.physics.set_breakable(wall, &Breakable3DSetup { stays: 1.0, ..stone(key) });
+    yard.step();
+    yard.physics.shatter(wall, Some(Vec3::new(0.0, 1.8, 0.15)), Some(1500.0));
+    let mut between = false;
+    for _ in 0..1200 {
+        yard.step();
+        between |= yard.places(wall).iter().any(|place| place.size > 0.01 && place.size < 0.99);
+    }
+    assert!(between, "they get smaller before they are gone");
+    assert_eq!(yard.physics.state().sim.bodies.len(), 0);
+    assert!(yard.places(wall).iter().any(|place| place.size == 1.0), "what stands stays");
+}
+
+/// `cargo test --release -p horizon-physics3d what_breaking_costs -- --ignored --nocapture`
+#[test]
+#[ignore = "it measures"]
+fn what_breaking_costs() {
+    for pieces in [64, 200] {
+        let mut yard = Yard::new();
+        let wall = yard.breakable(Vec3::new(0.0, 2.0, 0.0), Vec3::new(6.0, 4.0, 0.4), Vec3::ONE, pieces, Pattern::Lumps);
+        yard.ball(Vec3::new(0.0, 2.0, 3.0), Vec3::new(0.0, 0.0, -20.0), 200.0);
+        let (mut calm, mut times) = (Vec::new(), Vec::new());
+        for _ in 0..240 {
+            let start = std::time::Instant::now();
+            yard.step();
+            let took = start.elapsed().as_secs_f64() * 1000.0;
+            if yard.physics.is_broken(wall) { times.push(took) } else { calm.push(took) }
+        }
+        let first = times[0];
+        times.sort_by(f64::total_cmp);
+        println!(
+            "{pieces} pieces: {:.3} ms whole, {first:.3} ms in the tick it breaks, {:.3} ms in the middle, {:.3} ms at most",
+            calm[calm.len() / 2],
+            times[times.len() / 2],
+            times[times.len() - 1],
+        );
+    }
+}

@@ -9,6 +9,8 @@ horizon-mesh3d.workspace = true
 glam.workspace = true
 # The boolean operation. MPL-2.0: a shipped game names it and says where its source is.
 boolmesh = "=0.2.3"
+# The same sine on every system, so that a pane breaks alike everywhere.
+libm = "0.2"
 serde.workspace = true
 thiserror = "2"
 

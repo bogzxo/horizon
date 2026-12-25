@@ -121,7 +121,8 @@ pub(crate) fn write(mesh: &NaniteMesh, out: &mut impl io::Write) -> io::Result<(
         return Err(refuse(damaged("bones", "the header names other bones than there are")));
     }
     if let Some(rig) = &mesh.rig {
-        let bytes = bincode::serialize(rig.as_ref()).map_err(io::Error::other)?;
+        let mut bytes = bincode::serialize(rig.as_ref()).map_err(io::Error::other)?;
+        bytes.extend(&rig.beside);
         push(&mut file, &[bytes.len() as u32]);
         file.extend(&bytes);
         file.resize(file.len().next_multiple_of(4), 0);
@@ -301,10 +302,12 @@ pub(crate) fn read_tables(bytes: &[u8], file_bytes: u64) -> Result<Tables, HMesh
 fn read_rig(from: &mut Sections, bones: u32) -> Result<Arc<Rig>, HMeshError> {
     const SECTION: &str = "bones";
     let length = from.word(SECTION)? as usize;
-    let bytes = from.take(length, SECTION)?;
+    let mut bytes = from.take(length, SECTION)?;
     // Without a limit a damaged length inside would ask for more memory than there is.
     let options = bincode::DefaultOptions::new().with_fixint_encoding().with_limit(length as u64);
-    let rig: Rig = options.deserialize(bytes).map_err(|e| damaged(SECTION, e.to_string()))?;
+    let mut rig: Rig = options.deserialize_from(&mut bytes).map_err(|e| damaged(SECTION, e.to_string()))?;
+    // Whatever comes after the rig is not for this crate to judge.
+    rig.beside = bytes.to_vec();
     from.take(length.next_multiple_of(4) - length, SECTION)?;
     if rig.bones.len() != bones as usize || !rig.is_sound() {
         return Err(damaged(SECTION, "they do not fit together"));

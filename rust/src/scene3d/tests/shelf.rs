@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use glam::{Affine3A, Vec3};
 
-use crate::assets3d::{AssetPath, CookTicket, Keep, MeshSource};
+use crate::assets3d::pieces::broken_up;
+use crate::assets3d::{AssetPath, CookId, CookTicket, Keep, MeshSource, Whole};
 use crate::blockout3d::BlockKey;
 use crate::blockout3d::shape::canonical_spec;
 use crate::render3d::nanite::mesh3d::import::{ImportedNode, ModelOutline};
@@ -22,6 +23,7 @@ pub(super) struct Shelf {
     pub(super) edition: u64,
     pub(super) files: HashMap<u64, ReadyMesh3D>,
     pub(super) blocks: Mutex<HashMap<BlockKey, ReadyMesh3D>>,
+    pub(super) pieces: Mutex<HashMap<CookId, ReadyMesh3D>>,
     /// What tickets had before their last replacement, while `slow` is on.
     pub(super) before: HashMap<u64, ReadyMesh3D>,
     pub(super) replaced: Vec<Keep>,
@@ -55,6 +57,15 @@ impl MeshLibrary3D for Shelf {
                     ready(Arc::new(cook(&mesh, &CookOptions::default(), &SerialJobs).unwrap()))
                 };
                 MeshState3D::Ready(blocks.entry(spec.canonical().0).or_insert_with(make).clone())
+            }
+            Some(MeshSource::Pieces(pieces)) => {
+                let Whole::Block(tree) = &pieces.of else { return MeshState3D::Failed("no file".into()) };
+                let make = || {
+                    let mesh = broken_up(&tree.mesh().unwrap(), &pieces.cutting).unwrap();
+                    let slots = mesh.slots.iter().map(|slot| slot.name.clone()).collect();
+                    ReadyMesh3D { slots, ..ready(Arc::new(cook(&mesh, &CookOptions::default(), &SerialJobs).unwrap())) }
+                };
+                MeshState3D::Ready(self.pieces.lock().unwrap().entry(pieces.id()).or_insert_with(make).clone())
             }
             Some(MeshSource::Cut(tree)) => {
                 let mesh = match tree.mesh() {

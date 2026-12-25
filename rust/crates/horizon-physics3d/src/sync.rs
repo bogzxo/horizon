@@ -143,6 +143,7 @@ impl State {
     pub fn sync(&mut self, world: &World, shapes: &ShapeRegistry, kinds: Option<Kinds3D>) {
         self.syncs = self.syncs.wrapping_add(1);
         self.joined.clear();
+        self.learn_pieces(shapes);
         let mut ids = std::mem::take(&mut self.ids);
         ids.clear();
         self.find_changed(world, &mut ids);
@@ -331,6 +332,7 @@ impl State {
     }
 
     fn remove(&mut self, id: EntityId) {
+        self.mend(id);
         let Some(mut record) = self.records.remove(&id) else {
             return;
         };
@@ -359,7 +361,7 @@ impl State {
         }
     }
 
-    fn remove_collider(&mut self, id: EntityId, handle: Option<ColliderHandle>, carried: bool) {
+    pub fn remove_collider(&mut self, id: EntityId, handle: Option<ColliderHandle>, carried: bool) {
         let Some(handle) = handle else { return };
         self.note_ground(handle, carried);
         self.owners.remove(&handle.into_raw_parts());
@@ -418,7 +420,9 @@ impl State {
             let extra = record.colliders.pop().expect("there is one more");
             self.remove_collider(id, extra.handle, record.carried);
         }
-        self.sync_mass(&mut record);
+        if !self.is_broken(id) {
+            self.sync_mass(&mut record);
+        }
         if let (Some(component), hull) = (wanted.character, hull(&record)) {
             let walk = record.character.get_or_insert_with(Character::default);
             walk.component = component.clone();
@@ -433,7 +437,7 @@ impl State {
         set(&mut self.lively, id, guided || record.kind == Kind::Dynamic);
         self.resting.remove(&id);
         // A shape may still come.
-        set(&mut self.unfinished, id, record.colliders.iter().any(|c| c.handle.is_none() && c.source.is_on()));
+        set(&mut self.unfinished, id, !self.is_broken(id) && record.colliders.iter().any(|c| c.handle.is_none() && c.source.is_on()));
         self.records.insert(id, record);
         // The others get theirs once everything is where it belongs.
         if let Some(arm) = wanted.arm.filter(|_| fresh) {
@@ -508,7 +512,9 @@ impl State {
         (shapes, kinds): Known<'_>,
     ) {
         let old = record.colliders.get(slot);
-        let on = asked.is_on();
+        // The pieces of what is broken have colliders of their own.
+        let whole = || matches!(asked, Asked::Collider(c) if c.sensor) || !self.is_broken(id);
+        let on = asked.is_on() && whole();
         let same = !scaled && old.is_some_and(|old| asked.is(&old.source) && old.handle.is_some() == on);
         if same {
             let handle = old.and_then(|old| old.handle);
@@ -794,7 +800,7 @@ impl State {
     ) -> Option<(SharedShape, Option<Built>)> {
         let size = scale.abs();
         let mut registered = |key, hull| {
-            let built = Built { key, scale, hull, carried };
+            let built = Built { key, scale, hull, carried, piece: None };
             if let Some(shape) = self.built.get(&built.order()) {
                 return Some((shape.clone(), Some(built)));
             }

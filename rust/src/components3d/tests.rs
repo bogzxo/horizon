@@ -34,6 +34,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             wind: WindKind3D::Bush,
             sway: 1.5,
         },
+        Breakable3D { pieces: 48, strength: 2.5, seed: 7, inside: AssetPath::new("assets/brick.png"), broken: None },
         PrototypeBlock3D {
             shape: BlockKind3D::CurvedStairs,
             size: Vec3::new(3.0, 2.4, 3.1),

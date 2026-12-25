@@ -4,7 +4,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use crate::assets3d::{
-    AssetPath, CookService, CookState, CookTicket, Keep, MeshSource, TextureFile, TextureKind, TextureSource,
+    AssetPath, CookId, CookService, CookState, CookTicket, Keep, MeshSource, PiecesOf, TextureFile, TextureKind,
+    TextureSource,
 };
 use crate::blockout3d::csg::BlockTree;
 use crate::blockout3d::{BlockKey, BlockSpec};
@@ -218,13 +219,15 @@ enum Key {
     Block(BlockKey),
     /// Each cut block has a mesh of its own, so that it can change in place.
     Cut(ComponentId),
+    /// By what is broken and how, see [`PiecesOf::id`].
+    Pieces(CookId),
 }
 
 impl Key {
     fn plant(&self) -> Option<PlantSway> {
         match self {
             Key::File(_, plant) => *plant,
-            Key::Block(_) | Key::Cut(_) => None,
+            Key::Block(_) | Key::Cut(_) | Key::Pieces(_) => None,
         }
     }
 }
@@ -293,6 +296,8 @@ impl Entry {
                     match &self.key {
                         Key::File(path, _) => crate::core::log_warning!("{} is not drawn: {why}.", path.as_str()),
                         Key::Block(_) | Key::Cut(_) => crate::core::log_warning!("A block is not drawn: {why}."),
+                        // Physics gets them from the same place and says so.
+                        Key::Pieces(_) => {}
                     }
                 }
             }
@@ -352,6 +357,11 @@ impl MeshTable {
             self.entries[at as usize].source = source();
         }
         self.acquire(Key::Cut(block), source)
+    }
+
+    /// What something breaks into.
+    pub fn pieces(&mut self, pieces: &Arc<PiecesOf>) -> Option<MeshHandle> {
+        self.acquire(Key::Pieces(pieces.id()), || MeshSource::Pieces(pieces.clone()))
     }
 
     /// Gives a cut block another shape. The old one is drawn until the new one is ready. `false`, with nothing

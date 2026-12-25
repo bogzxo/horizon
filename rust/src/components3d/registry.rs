@@ -130,6 +130,7 @@ pub fn register(registry: &mut Registry) {
         .register(attachment())
         .register(feet())
         .register(ragdoll())
+        .register(breakable())
         .register(block())
         .register(material())
         .register(ground())
@@ -418,6 +419,11 @@ fn ragdoll() -> ComponentType<Ragdoll3D> {
     let ragdoll = texts!(ragdoll; Text: up_from_back = str::to_owned, up_from_front = str::to_owned);
     let ragdoll = layers(ragdoll, "layer", |c| c.layer, |c, v| c.layer = v);
     layers(ragdoll, "mask", |c| c.mask, |c, v| c.mask = v)
+}
+
+fn breakable() -> ComponentType<Breakable3D> {
+    let breakable = texts!(component::<Breakable3D>("Physics", "Breakable3D", "Physics"); Asset: inside = AssetPath::new);
+    fields!(breakable; uint: pieces, seed; float: strength;)
 }
 
 fn joint() -> ComponentType<Joint3D> {

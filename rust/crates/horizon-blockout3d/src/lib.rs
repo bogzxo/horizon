@@ -10,6 +10,7 @@ use horizon_mesh3d::TriMesh;
 pub mod collider;
 pub mod csg;
 pub mod distance;
+pub mod pieces;
 pub mod shape;
 
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
