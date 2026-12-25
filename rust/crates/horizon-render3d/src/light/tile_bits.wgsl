@@ -369,7 +369,7 @@ fn cs_tile_bits(
             own_places = sun_places((pixel.x & 3u) | ((pixel.y & 3u) << 2u));
             look = sun_look(mine.position, sunny, sun, environment.sun_cos_radius, own_places);
             if sun_alone {
-                bits.x = sun_reads(pixel, mine.position, look, sun, own_places) << LAMP_SUN;
+                bits.x = sun_reads(mine.position, look, sun, own_places) << LAMP_SUN;
             } else if (atomicLoad(&sun_can_be) & look.can_be) != look.can_be {
                 atomicOr(&sun_can_be, look.can_be);
             }
@@ -401,7 +401,7 @@ fn cs_tile_bits(
     if !sun_alone && look.can_be != 0u {
         let can_be = atomicLoad(&sun_can_be);
         if can_be == (SUN_OPEN | SUN_CLOSED) {
-            bits.x = sun_reads(pixel, mine.position, look, sun, own_places) << LAMP_SUN;
+            bits.x = sun_reads(mine.position, look, sun, own_places) << LAMP_SUN;
         } else if can_be == SUN_OPEN {
             bits.x = ALL_SUN << LAMP_SUN;
         }
