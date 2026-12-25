@@ -152,6 +152,8 @@ impl Bound {
 pub(crate) struct Forecast {
     /// By handle, with the middle and the half size of each.
     meshes: Vec<Option<(GpuMesh, Box<Cuts>)>>,
+    /// Whether any of them gets made of cubes further away.
+    bricks: bool,
     /// Instances in view by mesh and bin.
     seen: Vec<u32>,
 }
@@ -171,10 +173,14 @@ impl Forecast {
             }
             self.meshes[at] = Some((horizon_nanite::gpu_mesh(mesh.header(), 0, 0), Box::new(Cuts::new(mesh.as_ref()))));
         }
+        if !world.meshes.is_empty() {
+            self.bricks = self.meshes.iter().flatten().any(|(_, cuts)| cuts.bricks);
+        }
     }
 
     pub fn forget(&mut self) {
         self.meshes.clear();
+        self.bricks = false;
     }
 
     /// Whether a view shows something else than in the frame before.
@@ -188,7 +194,7 @@ impl Forecast {
 
     /// Whether any shape that is there gets made of cubes further away.
     pub fn has_bricks(&self) -> bool {
-        self.meshes.iter().flatten().any(|(_, cuts)| cuts.bricks)
+        self.bricks
     }
 
     /// By how much the error of a view has to grow so that no list can overflow, up to `most`.

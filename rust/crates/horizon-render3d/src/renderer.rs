@@ -256,6 +256,10 @@ impl Render3D {
             let coarser = (self.forecast.lists(Pressure::MOST) / budget.coarser).clamp(1.0, budget.left().max(1.0));
             self.pressure.expect(coarser, view.cut && world.views.len() == 1);
         }
+        // Either of the two may have grown since the other was asked.
+        let budgets = self.views.iter().take(world.views.len()).map(|state| &state.budget);
+        let left = budgets.chain(self.firsts.iter().map(|(_, budget)| budget)).map(Budget::left);
+        self.pressure.limit(left.fold(Pressure::MOST, f32::min));
     }
 
     /// Whether a part of the picture is missing because its pipelines are still being made. See [`make`](Self::make).
@@ -564,13 +568,21 @@ fn read_counters<'a>(stats: &mut Stats3D, views: impl Iterator<Item = &'a [u32; 
 /// How full the fullest list of a view was that a larger error can help, 1 for one that had no room left.
 fn fullest(counters: &[u32; COUNTER_WORDS as usize]) -> f32 {
     let share = |slot: u32, capacity: u32| counters[slot as usize] as f32 / capacity as f32;
-    // The first nodes of all instances in view are there with any error, so everything coarser wouldn't help them.
+    let at = |slot: u32| counters[slot as usize];
+    // The first nodes of all instances in view are there with any error, so everything coarser wouldn't help them. Of those
+    // that were hidden, some come back into the first list of the second pass, which also has the hidden nodes of all levels.
+    // Those do get fewer. The list has at least so many of them, and they have the room that the instances may leave.
+    let hidden = at(C_OCCLUDED_INSTANCES);
+    let back = at(C_NODES_P2).saturating_sub(hidden);
+    let back_share = back as f32 / QUEUE_CAP.saturating_sub(hidden).max(1) as f32;
     let is_first = |level: u32| level == C_NODES_P1 || level == C_NODES_P2;
-    let nodes = (C_NODES_P1..C_OCCLUDED_INSTANCES).filter(|level| !is_first(*level)).map(|level| share(level, QUEUE_CAP)).fold(0.0, f32::max);
+    let nodes = (C_NODES_P1..C_OCCLUDED_INSTANCES).filter(|level| !is_first(*level)).map(|level| share(level, QUEUE_CAP)).fold(back_share, f32::max);
     let clusters = share(C_CLUSTERS, CLUSTER_CAP).max(share(C_CLUSTERS + 1, CLUSTER_CAP));
     let lists = nodes.max(clusters).max(share(C_VISIBLE, VISIBLE_CAP));
-    let too_many = share(C_NODES_P1, QUEUE_CAP).max(share(C_NODES_P2, QUEUE_CAP)) >= 1.0;
-    let overflow = counters[C_OVERFLOW as usize] & if too_many { !1 } else { !0 };
+    // One bit stands for all lists of nodes. It says nothing if it may come from too many instances.
+    let is_full = |slot: u32| at(slot) >= QUEUE_CAP;
+    let too_many = is_full(C_NODES_P1) || is_full(C_OCCLUDED_INSTANCES) || is_full(C_NODES_P2) && back == 0;
+    let overflow = at(C_OVERFLOW) & if too_many { !1 } else { !0 };
     if overflow != 0 { lists.max(1.0) } else { lists }
 }
 
@@ -578,6 +590,9 @@ fn fullest(counters: &[u32; COUNTER_WORDS as usize]) -> f32 {
 struct Pressure {
     /// So that the lists have room.
     lists: f32,
+    /// A list was full or nearly so since `lists` began to grow. Only then may it break shapes, as parts of the picture would be
+    /// missing otherwise.
+    full: bool,
     /// So that the page heap has.
     heap: f32,
     /// Frames in which pages were missing and the heap had no room, with the pauses of up to [`PAUSE`](Self::PAUSE) between them.
@@ -603,6 +618,7 @@ impl Default for Pressure {
     fn default() -> Self {
         Self {
             lists: 1.0,
+            full: false,
             heap: 1.0,
             starved: 0,
             since: 0,
@@ -643,9 +659,18 @@ impl Pressure {
     /// Something else is in view from the next frame on, and with this error it fits. After a cut nothing of the old
     /// error matters any more.
     fn expect(&mut self, coarser: f32, cut: bool) {
+        self.full &= !cut;
         if cut || coarser > self.lists {
             self.lists = coarser;
             self.old = Self::LATE;
+        }
+    }
+
+    /// Forecasts, and what lists may grow to, make nothing coarser than what the budgets of all views have
+    /// [`left`](Budget::left).
+    fn limit(&mut self, left: f32) {
+        if !self.full {
+            self.lists = self.lists.min(left.max(1.0));
         }
     }
 
@@ -727,6 +752,7 @@ impl Pressure {
         let growth = if self.before > 0.0 { (fullest / self.before).clamp(1.0, 1.5) } else { 1.0 };
         let now = fullest * growth.powi(Self::LATE as i32);
         self.before = fullest;
+        self.full |= fullest > 0.8;
         self.lists = match fullest {
             // Fast enough for a list that is full to have room when the first answer is there.
             _ if now > 0.8 => self.lists * (now / 0.7).powf(0.4).min(1.26),
@@ -737,6 +763,7 @@ impl Pressure {
             _ => self.lists,
         }
         .clamp(1.0, Self::MOST);
+        self.full &= self.lists > 1.0;
     }
 }
 
@@ -1827,6 +1854,49 @@ mod tests {
         assert_eq!(pressure.coarser(), 1.0);
     }
 
+    /// The forecast says that the lists need twice the error, and then the budget needs it too.
+    #[test]
+    fn budget_and_lists_together_keep_to_the_limit() {
+        use crate::budget::{Curve, STEPS};
+        let start = || {
+            let (mut budget, mut pressure) = (Budget::default(), Pressure::default());
+            budget.limit(1.0, true);
+            pressure.expect(2.0, true);
+            pressure.limit(budget.left());
+            assert_eq!((budget.coarser, pressure.coarser()), (1.0, 2.0));
+            (budget, pressure)
+        };
+        // By a quick turn.
+        let (mut budget, mut pressure) = start();
+        budget.expect(Curve([90e6; STEPS]), 3_000_000, false);
+        pressure.expect(1.0, false);
+        pressure.limit(budget.left());
+        assert_eq!((budget.coarser, pressure.coarser()), (2.0, 1.0));
+        // Bit by bit, with lists that are half full and grow.
+        let (mut budget, mut pressure) = start();
+        for frame in 0..200 {
+            pressure.update(0.5 + frame as f32 * 1e-3);
+            budget.update(90_000_000, 3_000_000, true, pressure.coarser());
+            pressure.limit(budget.left());
+            let together = budget.coarser * pressure.coarser();
+            assert!(together <= 2.001, "{together} pixels in frame {frame}");
+        }
+        assert_eq!((budget.coarser, pressure.coarser()), (2.0, 1.0));
+        // Parts would be missing.
+        for _ in 0..40 {
+            pressure.update(1.0);
+            pressure.limit(budget.left());
+        }
+        assert!(pressure.coarser() > 8.0, "{}", pressure.coarser());
+        // Not after a cut any more, nor once there is room again.
+        let mut other = Pressure { lists: pressure.lists, full: true, ..Pressure::default() };
+        other.expect(16.0, true);
+        other.limit(1.5);
+        assert_eq!(other.coarser(), 1.5);
+        (0..200).for_each(|_| pressure.update(0.1));
+        assert!(pressure.coarser() == 1.0 && !pressure.full);
+    }
+
     #[test]
     fn every_overflow_counts_as_full() {
         let mut counters = [0; COUNTER_WORDS as usize];
@@ -1844,6 +1914,22 @@ mod tests {
         counters = [0; COUNTER_WORDS as usize];
         counters[C_OVERFLOW as usize] = 4;
         assert_eq!(fullest(&counters), 1.0);
+        // Nor do hidden ones, which have a list of their own and may come back all at once.
+        let full_of = |hidden: u32, second: u32, overflow: u32| {
+            let mut counters = [0; COUNTER_WORDS as usize];
+            counters[C_OCCLUDED_INSTANCES as usize] = hidden;
+            counters[C_NODES_P2 as usize] = second;
+            counters[C_OVERFLOW as usize] = overflow;
+            fullest(&counters)
+        };
+        assert_eq!(full_of(306_047, 0, 1), 0.0);
+        assert_eq!(full_of(306_047, 306_047, 1), 0.0);
+        assert_eq!(full_of(QUEUE_CAP / 2, QUEUE_CAP / 2, 0), 0.0);
+        // Hidden nodes in the same list do.
+        assert_eq!(full_of(0, QUEUE_CAP, 1), 1.0);
+        assert_eq!(full_of(0, QUEUE_CAP / 2, 0), 0.5);
+        assert_eq!(full_of(QUEUE_CAP / 2, QUEUE_CAP / 4 * 3, 0), 0.5);
+        assert_eq!(full_of(QUEUE_CAP / 2, QUEUE_CAP, 1), 1.0);
     }
 
     #[test]

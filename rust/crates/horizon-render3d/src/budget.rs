@@ -99,9 +99,11 @@ impl Budget {
         self.most / self.coarser
     }
 
-    /// Whether the last count was over the budget and nothing may get coarser for it.
+    /// Whether the last count was over the budget and nothing may get coarser for it. Right after a cut the counts still are of the
+    /// picture before.
     pub fn is_over(&self, budget: u32) -> bool {
-        budget > 0 && self.before > budget && self.coarser >= self.most
+        let is_known = self.ask.as_ref().is_none_or(|ask| !ask.cut);
+        budget > 0 && is_known && self.before > budget && self.coarser >= self.most
     }
 
     /// The view shows something else from the next frame on, with this many triangles. After a cut nothing is known to
@@ -278,6 +280,11 @@ mod tests {
             assert!(budget.is_over(3_000_000) && !budget.is_over(0));
             (0..400).for_each(|_| budget.update(100_000, 3_000_000, false, 1.0));
             assert!(!budget.is_over(3_000_000) && budget.coarser == 1.0);
+            // What was over it before a cut says nothing about the picture after it.
+            (0..400).for_each(|_| budget.update(90_000_000, 3_000_000, false, 1.0));
+            assert!(budget.is_over(3_000_000));
+            budget.expect(Jumps::curve(500e6, 0.1), 3_000_000, true);
+            assert!(!budget.is_over(3_000_000));
         }
         // A scene that gets its first plant.
         let mut budget = Budget::default();
