@@ -3140,8 +3140,10 @@ impl<S: Scene> Host<S> {
             ticks: self.engine.last_steps,
             ..Default::default()
         };
+        // From the renderer itself, because a game has a `Stats3D` among its resources only if it wants to show one.
         #[cfg(feature = "nanite")]
-        if let Some(stats) = self.engine.resources.get::<crate::render3d::Stats3D>() {
+        if let Some(scene) = self.presenter.as_ref().and_then(|presenter| presenter.scene3d.as_ref()) {
+            let stats = scene.render().stats();
             happened.pages_resident = stats.pages_resident;
             happened.pages_missing = stats.pages_missing;
             happened.shadows_waiting = stats.shadows_waiting;
