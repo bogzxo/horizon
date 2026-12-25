@@ -3,7 +3,7 @@
 //!
 //! A script sees the world through plain heap objects the host keeps in step with it. `me` is
 //! the owner's entity view, `nodes` its named descendants, `scene` every named entity. A view
-//! carries `position`, `world_position`, `rotation`, `scale`, `enabled`, `tag`, and a field for
+//! carries `position`, `world_position`, `rotation`, `scale`, `enabled`, `tags`, and a field for
 //! each sibling component, by instance name. Before the hooks of a tick the host copies what the
 //! world changed into the views, after them it copies what the scripts changed back. Everything
 //! a script owns lives in the VM heap, which is what makes a `(World, Vm)` pair checkpointable.
@@ -250,7 +250,7 @@ struct Shadow {
     rotation: f32,
     scale: Vec2,
     enabled: bool,
-    tag: String,
+    tags: Vec<String>,
 }
 
 /// What the host knows of a mirrored component type, worked out the first time one is viewed.
@@ -333,7 +333,7 @@ struct Slots {
     rotation: usize,
     scale: usize,
     enabled: usize,
-    tag: usize,
+    tags: usize,
     at: usize,
     pose_rotation: usize,
     pose_scale: usize,
@@ -417,10 +417,16 @@ impl View {
     }
 }
 
-/// Whether one of the first fields of a view is a list, as a vector may be written.
+/// Whether one of the first fields of a view is a list, as a vector may be written. The tags are one that nobody can
+/// change.
 fn holds_list(heap: &Heap, object: Handle<Object>) -> bool {
     let is_list = |value: &Value| matches!(value, Value::List(_) | Value::Tuple(_));
-    heap.object(object).is_ok_and(|fields| fields.iter().any(|(_, value)| is_list(value)))
+    heap.object(object).is_ok_and(|fields| fields.iter().any(|(name, value)| is_list(value) && name.as_str() != "tags"))
+}
+
+/// The tags of an entity as a script sees them, a list that it can't change.
+fn shown_tags(heap: &mut Heap, tags: &[String]) -> Result<Value, Trap> {
+    Ok(Value::Tuple(heap.list_from(tags.iter().map(|tag| Value::Text(tag.as_str().into())).collect())?))
 }
 
 /// Asks for the lines that these values are in, a few hundred bytes at most.
@@ -1126,7 +1132,7 @@ fn register_scripts(registry: &mut Registry, catalog: &Catalog, program: &Progra
     let enums = program.enums();
     let takes_names = |ty: &Option<String>| {
         let ty = ty.as_deref().unwrap_or_default().trim().trim_end_matches('?');
-        matches!(ty, "tag" | "layer" | "layers") || enums.iter().any(|e| e.name == ty)
+        matches!(ty, "tag" | "tags" | "layer" | "layers") || enums.iter().any(|e| e.name == ty)
     };
     let behaviours = catalog.behaviours.iter().map(|behaviour| {
         let fields = &behaviour.def.parameters;
@@ -2127,6 +2133,7 @@ impl GameplayHost {
         for _ in heap.list(alive)?.len()..=order.last().map_or(0, |last| last.index()) {
             heap.push(alive, Value::Null)?;
         }
+        let mut untagged = None;
         for &id in &order {
             if self.state.views.get(&id).is_some() {
                 continue;
@@ -2139,7 +2146,12 @@ impl GameplayHost {
             let name = world.entity(id).map(|e| e.name.clone()).unwrap_or_default();
             heap.set_field(handle, "name", Value::Text(name.as_str().into()))?;
             heap.set_field(handle, "enabled", Value::Bool(true))?;
-            heap.set_field(handle, "tag", Value::Text("".into()))?;
+            // Most have none, and those that come together share the list that says so.
+            let none = match &untagged {
+                Some(none) => none.clone(),
+                None => untagged.insert(shown_tags(heap, &[])?).clone(),
+            };
+            heap.set_field(handle, "tags", none)?;
             heap.set_field(handle, "pose", Value::Object(pose))?;
             close(heap, handle, if self.is_3d { "Entity" } else { "me" })?;
             close(heap, pose, if self.is_3d { "Pose3D" } else { "Pose" })?;
@@ -2367,7 +2379,7 @@ impl GameplayHost {
         Some(ty)
     }
 
-    /// Puts the entities that came, went or have another name or tag now where scripts look for them.
+    /// Puts the entities that came, went or have another name or other tags now where scripts look for them.
     fn show_names(&mut self) -> Result<(), Trap> {
         let heap = self.vm.heap_mut();
         let Some(Value::Object(scene)) = heap.object(self.globals.anchor)?.get("scene").cloned() else {
@@ -2562,12 +2574,15 @@ impl GameplayHost {
                     shadow.scale = local.scale;
                 }
             }
-            debug_assert!(!same || shadow.tag == entity.tag);
-            if shadow.enabled != enabled || !same && shadow.tag != entity.tag {
+            if shadow.enabled != enabled {
                 put(heap, handle, &mut slots.enabled, "enabled", Value::Bool(enabled))?;
-                put(heap, handle, &mut slots.tag, "tag", Value::Text(entity.tag.as_str().into()))?;
                 shadow.enabled = enabled;
-                shadow.tag.clone_from(&entity.tag);
+            }
+            debug_assert!(!same || shadow.tags == entity.tags);
+            if !same && shadow.tags != entity.tags {
+                let tags = shown_tags(heap, &entity.tags)?;
+                put(heap, handle, &mut slots.tags, "tags", tags)?;
+                shadow.tags.clone_from(&entity.tags);
             }
             if known {
                 // It had no list in it, and the host wrote none.
@@ -3046,10 +3061,10 @@ impl GameplayHost {
             comp.set_shadow(props);
         }
         if all_shown && let Some(entity) = world.entity(id) {
-            // Whoever changed the world while the scripts were stopped may have given it another name or tag, and
+            // Whoever changed the world while the scripts were stopped may have given it another name or other tags, and
             // nobody looks at those again once this is known.
             self.names.note(id, entity);
-            if shadow.tag == entity.tag {
+            if shadow.tags == entity.tags {
                 *known = world.changed(id);
             }
         }

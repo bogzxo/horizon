@@ -22,7 +22,7 @@ use crate::{Binding, Component, ComponentId, Entity, EntityId, Resources, Slot, 
 use crate::history::{ENTITIES, Parts};
 use crate::transform3d::{Pose, Pose3D};
 
-const MAGIC: &[u8; 8] = b"HZWSNAP1";
+const MAGIC: &[u8; 8] = b"HZWSNAP2";
 /// What a world with no 3D entity is written as, so it keeps the bytes it always had.
 const VERSION_2D: u32 = 1;
 /// Adds [`POSE_3D`].
@@ -396,7 +396,10 @@ impl World {
                         generation: slot.generation,
                     };
                     w.str(&entity.name)?;
-                    w.str(&entity.tag)?;
+                    w.u32(check_len(entity.tags.len(), "tags")?);
+                    for tag in &entity.tags {
+                        w.str(tag)?;
+                    }
                     w.bool(entity.enabled);
                     w.bool(entity.visible);
                     w.bool(entity.active);
@@ -660,7 +663,8 @@ pub(crate) fn decode_and_validate(
                 generation,
             };
             let name = r.string()?;
-            let tag = r.string()?;
+            let tag_count = r.checked_len("tags", 4)?;
+            let tags = (0..tag_count).map(|_| r.string()).collect::<Result<_, _>>()?;
             let enabled = r.bool()?;
             let visible = r.bool()?;
             let active = r.bool()?;
@@ -734,7 +738,7 @@ pub(crate) fn decode_and_validate(
             }
             Some(Entity {
                 name,
-                tag,
+                tags,
                 enabled,
                 visible,
                 spatial,

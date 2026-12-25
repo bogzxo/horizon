@@ -227,6 +227,7 @@ fn argument(name: &str, ty: &str, values: &[&str]) -> String {
         ("bool", _) => "true".into(),
         ("layer", _) => "world".into(),
         ("tag", _) => "player".into(),
+        ("component", _) => "Mark".into(),
         ("angle", _) => "30deg".into(),
         other => panic!("what is a {other:?}"),
     }
@@ -320,10 +321,10 @@ fn whole_table() -> Files {
         use_members(&mut body, on, shape.members, shape.name);
     }
     let mut scene = String::from("entity Floor { layer: world, PrototypeBlock3D block { size: (40, 0.2, 40) } }\n");
-    let _ = writeln!(scene, "entity Probe {{ at: (0, 6, 0), tag: player, Probe probe {{}}, entity Child {{ tag: crate }} }}");
+    let _ = writeln!(scene, "entity Probe {{ at: (0, 6, 0), tags: [player], Probe probe {{}}, entity Child {{ tags: [crate] }} }}");
     for component in D3.components {
         let name = component.name;
-        let _ = writeln!(scene, "entity Has{name} {{ at: (0, 9, 0), tag: crate, {name} part {{}} }}");
+        let _ = writeln!(scene, "entity Has{name} {{ at: (0, 9, 0), tags: [crate], {name} part {{}} }}");
         use_members(&mut body, &format!("scene.Has{name}.part"), component.members, name);
     }
     let script = format!(
@@ -389,7 +390,7 @@ fn host_binds_every_schema_entry_of_2d() {
     }
     let mut scene = String::from(
         "entity Floor { at: (0, -20), layer: world, RigidBody2D body { kind: static }, Collider2D box { size: (400, 8) } }
-        entity Probe { tag: player, Probe probe {} }\n",
+        entity Probe { tags: [player], Probe probe {} }\n",
     );
     for component in D2.components.iter().filter(|c| c.name != "Transform2D") {
         let name = component.name;
@@ -563,10 +564,10 @@ fn the_table_of_the_2d_components_is_what_scripts_find() {
 fn a_member_that_is_not_there_is_a_fault_when_a_script_sets_or_reads_it() {
     let flat = "scene 2d
         entity Probe { Probe probe {}, Purse purse {} }
-        entity A { tag: crate, Sprite2D look {} }";
+        entity A { tags: [crate], Sprite2D look {} }";
     let deep = "scene 3d
         entity Probe { Probe probe {}, Purse purse {} }
-        entity A { tag: crate, OmniLight3D look {}, Collider3D hull {} }";
+        entity A { tags: [crate], OmniLight3D look {}, Collider3D hull {} }";
     let at = "has no 'position', it is called 'at'.";
     for (scene, line, why) in [
         (flat, "it.look.order = 3;", "Sprite2D has no member 'order'. Did you mean 'order_in_layer'?"),
@@ -760,7 +761,7 @@ fn queries_take_layers_by_name_and_leave_the_asker_out() {
     const SCENE: &str = "
         entity Probe { at: (0, 1, 0), layer: actors, Probe probe {}, Collider3D hull { layer: actors } }
         entity Shelf { at: (0, 5, 0), Collider3D hull { layer: camera_blockers, size: (4, 1, 4) } }
-        entity Crate { at: (6, 1, 0), tag: crate, Collider3D hull { layer: [actors, camera_blockers] } }";
+        entity Crate { at: (6, 1, 0), tags: [crate], Collider3D hull { layer: [actors, camera_blockers] } }";
     let mut game = Game::new(
         r#"behaviour Probe {
     var down: text = "";
@@ -2201,14 +2202,14 @@ impl Busy {
         let mut files = Files::scene(
             Self::SCRIPT,
             "entity Probe { Probe probe {} }
-            entity Eye { tag: busy, Camera3D eye { fov: 40deg } }
-            entity Still { tag: busy, at: (3, 2, 1), Collider3D hull { shape: box } }
-            entity Tower { tag: busy, at: (0, 1, 0), entity Top { tag: busy, at: (0, 2, 0), rotation: (0, 30, 0),
-                entity Flag { tag: busy, at: (1, 0, 0), scale: (2, 2, 2), PrototypeBlock3D block { size: (1, 1, 1) } } } }
-            entity Crate { tag: busy, at: (20, 6, 0), RigidBody3D body { mass: 10 }, Collider3D hull { shape: box } }",
+            entity Eye { tags: [busy], Camera3D eye { fov: 40deg } }
+            entity Still { tags: [busy], at: (3, 2, 1), Collider3D hull { shape: box } }
+            entity Tower { tags: [busy], at: (0, 1, 0), entity Top { tags: [busy], at: (0, 2, 0), rotation: (0, 30, 0),
+                entity Flag { tags: [busy], at: (1, 0, 0), scale: (2, 2, 2), PrototypeBlock3D block { size: (1, 1, 1) } } } }
+            entity Crate { tags: [busy], at: (20, 6, 0), RigidBody3D body { mass: 10 }, Collider3D hull { shape: box } }",
         );
         files.0.insert("scripts/Shot.hor".into(), Self::SHOT.into());
-        let shot = "prefab 3d\nentity Shot { tag: busy, Camera3D eye { fov: 33deg }, Shot shot {} }";
+        let shot = "prefab 3d\nentity Shot { tags: [busy], Camera3D eye { fov: 33deg }, Shot shot {} }";
         files.0.insert("prefabs/shot.prefab.hor".into(), shot.into());
         if !in_space {
             for text in files.0.values_mut() {
@@ -2364,11 +2365,11 @@ fn copying_what_changed_misses_nothing_in_a_random_run() {
 }"#;
     let things: String = (0..12)
         .map(|i| {
-            format!("entity T{i} {{ tag: thing, at: ({i}, 0, 0), Collider3D hull {{}}, entity U{i} {{ tag: thing, Collider3D hull {{}} }} }}\n")
+            format!("entity T{i} {{ tags: [thing], at: ({i}, 0, 0), Collider3D hull {{}}, entity U{i} {{ tags: [thing], Collider3D hull {{}} }} }}\n")
         })
         .collect();
     let mut files = Files::scene(SCRIPT, &format!("entity Probe {{ Probe probe {{}} }}\n{things}"));
-    let thing = "prefab 3d\nentity New { tag: thing, Collider3D hull {} }";
+    let thing = "prefab 3d\nentity New { tags: [thing], Collider3D hull {} }";
     files.0.insert("prefabs/thing.prefab.hor".into(), thing.into());
     let mut runs = [true, false].map(|everything| {
         let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
@@ -2402,7 +2403,10 @@ fn copying_what_changed_misses_nothing_in_a_random_run() {
                     3 => drop(world.set_entity_enabled(id, n > 1)),
                     // Without anybody being told.
                     4 => world.entity_mut(id).unwrap().enabled ^= true,
-                    5 => world.entity_mut(id).unwrap().tag = ["thing", ""][n % 2].into(),
+                    5 => {
+                        let tags = [&["thing"][..], &[], &["other", "thing"]][n % 3];
+                        world.entity_mut(id).unwrap().tags = tags.iter().map(|&tag| tag.into()).collect();
+                    }
                     6 => {
                         if let Some(hull) = world.get_mut::<Collider3D>(id) {
                             (hull.layer, hull.size.x) = (1 << n, 1.0 + n as f32);

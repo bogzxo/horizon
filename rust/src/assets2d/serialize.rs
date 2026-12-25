@@ -156,7 +156,7 @@ impl EntitySpec {
             .collect();
         Some(EntitySpec {
             name: entity.name.clone(),
-            tag: entity.tag.clone(),
+            tags: entity.tags.clone(),
             layer: world.get::<EntityLayer>(id).map_or(0, |l| l.0),
             layer_name: None,
             enabled: entity.enabled,
@@ -177,8 +177,8 @@ impl EntitySpec {
         let mut object = HidlObject::new()
             .add("name", self.name.as_str())
             .add("enabled", self.enabled);
-        if !self.tag.is_empty() {
-            object = object.add("tag", self.tag.as_str());
+        if !self.tags.is_empty() {
+            object = object.add("tags", self.tags.clone());
         }
         if let Some(name) = &self.layer_name {
             object = object.add("layer", name.as_str());
@@ -338,7 +338,7 @@ mod prefab_frame_tests {
             r#"prefab 2d
             namespace CoinPrefab;
             entity Coin {
-                tag: Pickup, layer: 5, at: (12, 24), size: (16, 16), scale: (1.5, 1.5), origin: bottom,
+                tags: [Pickup], layer: 5, at: (12, 24), size: (16, 16), scale: (1.5, 1.5), origin: bottom,
                 Sprite2D look { asset: "sprites/coin.png", sorting_layer: 2, order_in_layer: 7 },
             }"#,
         )
@@ -370,7 +370,7 @@ mod prefab_frame_tests {
         assert_eq!(world.parent_of(id), Some(Some(host)));
         let spawned = world.entity(id).unwrap();
         assert_eq!(spawned.name, "Coin_01");
-        assert_eq!(spawned.tag, "Pickup");
+        assert_eq!(spawned.tags, ["Pickup"]);
         assert_eq!(world.get::<EntityLayer>(id).unwrap().0, 5);
         assert_eq!(spawned.transform().position, Vec2::new(100., 200.));
         assert_eq!(spawned.transform().scale, Vec2::splat(1.5));
@@ -421,7 +421,7 @@ entity Root {
     size: (64, 32),
     origin: bottom_left,
     z_offset: 0.125,
-    tag: hero,
+    tags: [hero],
     layer: 3,
     entity Group {
         spatial: none,
@@ -434,7 +434,7 @@ entity Plain { enabled: false }
     const SAVED: &str = r#"scene 2d
 namespace Pinned;
 entity Root {
-    tag: hero,
+    tags: [hero],
     layer: 3,
     at: (10.5, -20.25),
     rotation: 33deg,

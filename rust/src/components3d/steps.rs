@@ -328,7 +328,7 @@ mod tests {
     fn world(floor: &str, tag: &str) -> (World, EntityId) {
         let mut world = World::new();
         let ground = world.spawn(floor);
-        world.entity_mut(ground).unwrap().tag = tag.into();
+        world.entity_mut(ground).unwrap().tags = vec![tag.into()];
         world.set_spatial(ground, Spatial::D3(Transform3D::at(Vec3::new(0.0, -0.5, 0.0))));
         world.add(ground, Collider3D { size: Vec3::new(40.0, 1.0, 40.0), ..Default::default() });
         let hero = world.spawn("Hero");

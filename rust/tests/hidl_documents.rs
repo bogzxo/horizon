@@ -58,7 +58,7 @@ fn both_parsers_accept_the_documents_of_the_samples_and_of_the_plan() {
 
 #[test]
 fn both_parsers_agree_about_a_header_and_about_broken_documents() {
-    let body = "entity A { at: (0, 1, 0), tag: x, B b { shape: box, size: (1, 2, 1) } }";
+    let body = "entity A { at: (0, 1, 0), tags: [x], B b { shape: box, size: (1, 2, 1) } }";
     for header in ["scene 2d", "scene 3d", "prefab 2d", "prefab 3d"] {
         compare(header, &format!("{header}\n{body}"), Some(true));
         compare(header, &format!("{header} {{ {body} }}"), Some(true));
@@ -81,8 +81,8 @@ fn both_parsers_agree_about_a_header_and_about_broken_documents() {
         "prefab 3d\nentity {}",
         "prefab 3d\nentity A { at: }",
         "prefab 3d\nentity A { at: (0, 1, 0) B b { shape: box } }",
-        "prefab 3d\nentity A { tag: x B b { shape: box } }",
-        "prefab 3d\nentity A { tag: x entity C {} }",
+        "prefab 3d\nentity A { tags: [x] B b { shape: box } }",
+        "prefab 3d\nentity A { tags: [x] entity C {} }",
         "prefab 3d\nentity A { B b { shape: box size } }",
         "prefab 3d\nentity A { B b { shape: box 3 } }",
         "prefab 3d\nentity A { B b { size: (1, 2 } }",
@@ -92,7 +92,7 @@ fn both_parsers_agree_about_a_header_and_about_broken_documents() {
         compare(broken, broken, Some(false));
     }
     // Every entry is parted from the next by a comma, whatever it is and whether or not they share a line.
-    for right in ["prefab 3d\nentity A { tag: x, B b {} }", "prefab 3d\nentity A { tag: x, entity B {} }"] {
+    for right in ["prefab 3d\nentity A { tags: [x], B b {} }", "prefab 3d\nentity A { tags: [x], entity B {} }"] {
         compare(right, right, Some(true));
         for between in [" ", "\n", "; "] {
             let wrong = right.replace(", ", between);

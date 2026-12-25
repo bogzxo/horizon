@@ -30,7 +30,7 @@ entity Floor {
 }
 
 entity Blob {
-    tag: player,
+    tags: [player],
     at: (0, 0),
     origin: center,
 

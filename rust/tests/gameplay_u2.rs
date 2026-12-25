@@ -142,7 +142,7 @@ behaviour Second() {
             .into_iter()
             .map(|tag| {
                 let id = world.spawn(tag);
-                world.entity_mut(id).unwrap().tag = tag.to_owned();
+                world.entity_mut(id).unwrap().tags = vec![tag.to_owned()];
                 id
             })
             .collect();

@@ -1,7 +1,7 @@
 prefab 3d
 entity Character {
     at: (0, 0, 0),
-    tag: player,
+    tags: [player],
     layer: actors,
     CharacterBody3D body {
         slope_limit: 46deg,

@@ -52,7 +52,7 @@ fn named(entity: &Entity) -> Option<MadeOf> {
         let path = mesh.asset.as_str();
         MadeOf::of_name(path.rsplit(['/', '\\']).next()?.split('.').next()?)
     };
-    MadeOf::of_name(&entity.tag)
+    (entity.tags.iter().find_map(|tag| MadeOf::of_name(tag)))
         .or_else(|| MadeOf::of_name(&entity.name))
         .or_else(|| entity.enabled_components::<PrototypeBlock3D>().find_map(|block| MadeOf::of_name(&block.material)))
         .or_else(|| entity.enabled_components::<Material3D>().find_map(|material| MadeOf::of_name(&material.slot)))

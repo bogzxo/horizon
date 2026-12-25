@@ -1,7 +1,7 @@
 prefab 2d
 namespace player;
 entity Player {
-    tag: player,
+    tags: [player],
     at: (0, 0),
     Collider2D body { size: (8, 8) },
     Sprite2D sprite {},

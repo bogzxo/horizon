@@ -205,7 +205,7 @@ impl ComponentSpec {
 #[derive(Debug, Clone, PartialEq)]
 pub struct EntitySpec {
     pub name: String,
-    pub tag: String,
+    pub tags: Vec<String>,
     /// The C# entity `layer`. Kept on the Rust entity as an [`EntityLayer`] component (when not
     /// zero), and the starting sorting layer of its renderers.
     pub layer: i32,
@@ -275,6 +275,25 @@ fn text(object: &[(String, Value)], key: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned()
+}
+
+/// The names in a list, each once.
+fn names(object: &[(String, Value)], key: &str) -> Result<Vec<String>, String> {
+    let wrong = || format!("entity '{}': {key} are names of the project in a list, such as [player, night]", text(object, "name"));
+    let mut names = vec![];
+    match field(object, key) {
+        None => {}
+        Some(Value::Array(given)) => {
+            for name in given {
+                let name = name.as_str().ok_or_else(wrong)?;
+                if !names.iter().any(|known| known == name) {
+                    names.push(name.to_owned());
+                }
+            }
+        }
+        Some(_) => return Err(wrong()),
+    }
+    Ok(names)
 }
 
 fn number(object: &[(String, Value)], key: &str, default: f32) -> f32 {
@@ -357,7 +376,7 @@ impl EntitySpec {
         };
         let mut spec = Self {
             name: text(object, "name"),
-            tag: text(object, "tag"),
+            tags: names(object, "tags")?,
             layer,
             layer_name,
             enabled: field(object, "enabled")
@@ -684,8 +703,8 @@ fn spawn(
     };
     if let Some(entity) = world.entity_mut(id) {
         entity.enabled = spec.enabled;
-        if !spec.tag.is_empty() {
-            entity.tag.clone_from(&spec.tag);
+        if !spec.tags.is_empty() {
+            entity.tags.clone_from(&spec.tags);
         }
         if let Some(transform) = &spec.transform {
             transform.apply(entity.transform_mut());

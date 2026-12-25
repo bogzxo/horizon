@@ -843,7 +843,7 @@ fn replay(
             host.step(world, dt, &TickInput::default())
                 .map_err(|f| f.to_string())?;
         }
-        // Compare the entire `WORLD` (HZWSNAP1) snapshot + `VM` heap/coroutine state image
+        // Compare the entire `WORLD` (HZWSNAP2) snapshot + `VM` heap/coroutine state image
         // byte-for-byte. (Cumulative VM line execution counters keep incrementing across re-runs
         // because `Vm::restore` does not zero profiler counters.) The first counter record has no
         // line break before it, so it is cut off separately.

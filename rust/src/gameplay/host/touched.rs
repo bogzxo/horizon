@@ -198,7 +198,7 @@ impl GameplayHost {
             let (Some(entity), Some(view)) = (world.entity(*id), self.state.views.get(id)) else { continue };
             let name = &entity.name;
             assert_eq!(view.shadow.enabled, world.hierarchy_enabled(*id), "whether '{name}' is on");
-            assert_eq!(view.shadow.tag, entity.tag, "the tag of '{name}'");
+            assert_eq!(view.shadow.tags, entity.tags, "the tags of '{name}'");
             if let Some(local) = entity.transform3d() {
                 let position = super::view3d::world_position(world, *id, *local);
                 let shows = view.spatial.as_ref().is_some_and(|spatial| spatial.shows(*local, position));
@@ -230,7 +230,10 @@ impl GameplayHost {
         let (mut names, mut tags) = (BTreeMap::new(), BTreeMap::<_, Vec<_>>::new());
         for (id, entity) in world.iter() {
             names.entry(entity.name.as_str()).or_insert_with(|| view(&id));
-            tags.entry(entity.tag.as_str()).or_default().extend(view(&id));
+            for tag in &entity.tags {
+                let tagged = tags.entry(tag.as_str()).or_default();
+                tagged.extend(view(&id).filter(|view| !tagged.contains(view)));
+            }
         }
         names.remove("");
         tags.remove("");

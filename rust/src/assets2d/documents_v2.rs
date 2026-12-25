@@ -755,7 +755,7 @@ impl Resolved {
         let mut properties = Fields::new();
         for (key, value) in self.fields {
             match key.as_str() {
-                "tag" | "layer" | "enabled" | "spatial" => entity.push((key, value)),
+                "tags" | "layer" | "enabled" | "spatial" => entity.push((key, value)),
                 // Only the view of an editor asks for it.
                 "locked" => {}
                 "at" => put(&mut transform, "pos".into(), value),
@@ -1003,7 +1003,7 @@ fn write_node(out: &mut String, entity: &EntitySpec, depth: usize, in_3d: bool, 
                     fields.iter().for_each(|(key, value)| write_field(out, &inner, key, value));
                 }
                 ("enabled", Value::Bool(true)) | ("name" | "components" | "children", _) => {}
-                ("tag" | "layer" | "spatial", value) => write_name(out, &inner, &key, &value),
+                ("tags" | "layer" | "spatial", value) => write_name(out, &inner, &key, &value),
                 (_, value) => write_field(out, &inner, &key, &value),
             }
         }
@@ -1139,22 +1139,22 @@ mod tests {
     #[cfg(feature = "scripting")]
     fn names_are_written_as_the_check_wants_them() {
         let prefab = |body: &str| format!("prefab 2d entity Base {{ {body} }}");
-        let base = prefab("tag: hero, Sprite2D look { blend_mode: additive }, entity Arm {}");
+        let base = prefab("tags: [hero], Sprite2D look { blend_mode: additive }, entity Arm {}");
         for (body, says) in [
-            ("tag: hero, layer: 2, Sprite2D look { asset: \"a.png\", blend_mode: additive, sorting_layer: 3 }", ""),
+            ("tags: [hero], layer: 2, Sprite2D look { asset: \"a.png\", blend_mode: additive, sorting_layer: 3 }", ""),
             ("Horizon.Engine.Sprite2D look { tint: 0 }, Mine own { Speed: 1, kind: \"fast\" }", ""),
-            ("tag: \"two words\", Text2D words { text: \"center\" }", ""),
-            ("tag: \"hero\"", "1:28: One of the known names is written without quotes, `hero`."),
-            ("Tag: hero", "1:23: 'Tag' is called 'tag'"),
+            ("tags: [\"two words\"], Text2D words { text: \"center\" }", ""),
+            ("tags: [\"hero\"]", "1:30: One of the known names is written without quotes, `hero`."),
+            ("Tags: [hero]", "1:23: 'Tags' is called 'tags'"),
             ("sprite2d look {}", "1:23: 'sprite2d' is called 'Sprite2D'"),
             ("Sprite2D look { BlendMode: additive }", "'BlendMode' is called 'blend_mode'"),
             ("Sprite2D look { color: 0 }", "'color' is called 'tint'"),
             ("Sprite2D look { blend_mode: \"additive\" }", "without quotes, `additive`"),
             ("RigidBody2D body { mask: [1, \"hero\"] }", "without quotes, `hero`"),
-            ("look.blend_mode: multiply, Arm.tag: hero", ""),
+            ("look.blend_mode: multiply, Arm.tags: [hero]", ""),
             ("look.blend_mode: \"multiply\"", "1:24: One of the known names"),
             ("look.BlendMode: multiply", "1:24: 'BlendMode' is called"),
-            ("Arm.tag: \"hero\"", "1:24: One of the known names"),
+            ("Arm.tags: [\"hero\"]", "1:24: One of the known names"),
             ("Arm.position: (1, 1)", "1:24: 'position' is called 'at'"),
         ] {
             let document = if body.contains("Arm.") || body.starts_with("look.") {
@@ -1216,8 +1216,8 @@ mod tests {
             ("entity b {} entity c {}", "before 'entity'"),
             ("at: vec(0, 0)", "without 'vec'"),
             ("position: (0, 0)", "1:21: 'position' is called 'at'"),
-            ("tag: hero", ""),
-            ("tag: hero, Sprite2D a { visible: true, }, entity b {},", ""),
+            ("tags: [hero]", ""),
+            ("tags: [hero], Sprite2D a { visible: true, }, entity b {},", ""),
         ] {
             let read = DocumentV2::parse(&format!("scene 2d entity a {{ {body} }}"));
             match read {

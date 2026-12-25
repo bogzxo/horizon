@@ -88,7 +88,7 @@ entity Hero { at: (0, 0.6, 0), Walker walker { stride: 2 }, Marks marks {}, Rigi
 entity Guard { at: (3, 1, 0), Patrol patrol {}, RigidBody3D body {}, Collider3D hull {} }
 entity Lamp { at: (0, 9, 0), Patrol patrol { pace: 5 }, Walker walker {} }
 "#;
-const DRONE: &str = "prefab 3d\nentity Drone { tag: drone, Patrol patrol { pace: 7 }, Walker walker { stride: 4 } }\n";
+const DRONE: &str = "prefab 3d\nentity Drone { tags: [drone], Patrol patrol { pace: 7 }, Walker walker { stride: 4 } }\n";
 
 struct Files(BTreeMap<String, Vec<u8>>);
 impl ProjectFiles for Files {
@@ -314,7 +314,7 @@ behaviour Walker(stride: int = 1) {
         if (this.stride == 2) {
             me.marks.count += 1;
             println("here");
-            println($"{world.query(drone).length} {me.tag}");
+            println($"{world.query(drone).length} {drone in me.tags}");
         }
     }
 }
@@ -323,20 +323,20 @@ behaviour Patrol(pace: int = 3) { on ready { } }
     for in_space in [false, true] {
         let mut game = Game::of(in_space, SOURCE);
         (0..3).for_each(|_| game.step());
-        assert!(game.host.take_output().ends_with("here\n0 \n"));
+        assert!(game.host.take_output().ends_with("here\n0 false\n"));
         game.attach();
         game.breakpoints(&[game.line("here")]);
         game.step();
         assert!(game.host.is_stopped());
         let hero = game.world.find("Hero").unwrap();
-        game.world.entity_mut(hero).unwrap().tag = "drone".into();
+        game.world.entity_mut(hero).unwrap().tags = vec!["fast".into(), "drone".into()];
         game.breakpoints(&[]);
         game.ask("continue", json!({"threadId":1}));
         game.step();
         assert!(!game.host.is_stopped());
         game.host.take_output();
         game.step();
-        assert_eq!(game.host.take_output(), "here\n1 drone\n");
+        assert_eq!(game.host.take_output(), "here\n1 true\n");
     }
 }
 
