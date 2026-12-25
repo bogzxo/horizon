@@ -166,6 +166,12 @@ pub const PASSES: &[PassDesc] = &[
                 texture_smooth(9, C, FLAT),
                 texture_uint(10, C),
                 storage_texture(11, C, StorageTextureAccess::ReadWrite, SURFACE_FORMAT),
+                BindGroupLayoutEntry {
+                    binding: 12,
+                    visibility: C,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                    count: None,
+                },
             ],
             &probe_bindings(C),
         ],
@@ -211,7 +217,11 @@ impl Stage {
             layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
             module: &module,
             entry_point: Some(pass.entry),
-            compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants,
+                // turns.wgsl clears the one word it needs by itself then, in place of all of them one after the other.
+                zero_initialize_workgroup_memory: pass.entry != PASSES[TURNS].entry || !crate::trial::TURN_READS.on(),
+            },
             cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
         });
         Self { pipeline, layouts }
@@ -649,6 +659,7 @@ impl Turns {
         use BindingResource::TextureView;
         let usage = wgpu::TextureUsages::STORAGE_BINDING;
         let surfaces = [0, 1].map(|_| Target::new(ctx.gpu, "surfaces of a frame", ctx.targets.size, 1, SURFACE_FORMAT, usage));
+        let nearest = ctx.gpu.device.create_sampler(&wgpu::SamplerDescriptor { label: Some("nearest"), ..Default::default() });
         let groups = [0, 1].map(|now: usize| {
             let before = 1 - now;
             let entries = [
@@ -664,6 +675,7 @@ impl Turns {
                 (9, TextureView(&light[before].view)),
                 (10, TextureView(&surfaces[before].view)),
                 (11, TextureView(&surfaces[now].view)),
+                (12, BindingResource::Sampler(&nearest)),
             ];
             bind(ctx.gpu, "indirect light in turns", &stage.layouts[0], &entries)
         });

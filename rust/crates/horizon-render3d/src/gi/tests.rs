@@ -1869,6 +1869,41 @@ fn pixels_that_take_turns_have_the_light_of_their_places() {
     });
 }
 
+/// How a pixel reads what lies beside it changes nothing in the light, at rest and with a camera that moves.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn pixels_that_take_turns_find_the_same_however_they_read() {
+    use crate::trial::TURN_READS;
+    Rig::each(module_path!(), "pixels_that_take_turns_find_the_same_however_they_read", |rig| {
+        let (paper, camera) = window_room();
+        // Which pixels have their turn depends on the number of the frame, so each way begins from nothing.
+        let [apart, four, shared] = [0.0, 1.0, 2.0].map(|way| {
+            TURN_READS.set(way);
+            let mut stage = paper.stage(&rig, camera);
+            bake(&rig, &mut stage);
+            let mut found = vec![];
+            for frame in 0..24 {
+                let view = &mut stage.world.views[0];
+                view.previous = view.camera;
+                view.camera.position = camera.position + Vec3::X * 0.02 * frame.min(16) as f32;
+                run(&rig, &mut stage, 1);
+                if frame % 4 == 3 {
+                    found.push(lux(&rig, &stage, &format!("turn_reads_{way}_{frame}")));
+                }
+            }
+            (stage.frame, found)
+        });
+        TURN_READS.set(TURN_READS.usual);
+        for (way, other) in [("four at once", four), ("shared memory", shared)] {
+            assert_eq!(other.0, apart.0, "{way}: the frames have other numbers, so other pixels have their turn");
+            for (at, (found, wanted)) in other.1.iter().zip(&apart.1).enumerate() {
+                let off = found.iter().zip(wanted).filter(|(a, b)| a != b).count();
+                assert_eq!(off, 0, "{}, {way}, picture {at}: pixels with another light", rig.name);
+            }
+        }
+    });
+}
+
 /// A player chooses a quality with light probes in a scene that had none. The shade keeps the light of the sky until all probes
 /// have theirs, and is never black. In a scene that begins it keeps that light until the first of them have some.
 #[test]

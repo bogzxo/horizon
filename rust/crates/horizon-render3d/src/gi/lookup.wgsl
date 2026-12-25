@@ -31,14 +31,22 @@ fn light_at(p: vec3<f32>, normal: vec3<f32>, flat_way: vec3<f32>, towards: vec3<
 struct Surface { seen: bool, z: f32, p: vec3<f32>, n: vec3<f32> }
 
 fn surface_at(pixel: vec2<u32>) -> Surface {
+    let z = textureLoad(depth, pixel, 0);
+    var square = 0u;
+    if z > 0.0 { square = textureLoad(gb_normal, pixel, 0).x; }
+    return surface_of(pixel, z, square);
+}
+
+/// The surface that a pixel shows with this depth and this word of `gb_normal`.
+fn surface_of(pixel: vec2<u32>, z: f32, square: u32) -> Surface {
     var s: Surface;
-    s.z = textureLoad(depth, pixel, 0);
-    s.seen = s.z > 0.0;
+    s.z = z;
+    s.seen = z > 0.0;
     if !s.seen { return s; }
     let ndc = (vec2<f32>(pixel) + 0.5) * view.viewport.zw * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
     let at = view.inv_view_proj * vec4<f32>(ndc, s.z, 1.0);
     s.p = at.xyz / at.w;
-    let folded = unpack2x16snorm(textureLoad(gb_normal, pixel, 0).x);
+    let folded = unpack2x16snorm(square);
     var n = vec3<f32>(folded, 1.0 - abs(folded.x) - abs(folded.y));
     n -= vec3<f32>(select(vec2<f32>(-1.0), vec2<f32>(1.0), n.xy >= vec2<f32>(0.0)) * max(-n.z, 0.0), 0.0);
     s.n = normalize(n);
