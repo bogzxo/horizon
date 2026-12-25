@@ -894,6 +894,7 @@ fn a_script_brings_mist_and_calls_lightning() {
     assert_eq!((strikes(&game), game.host.take_output().as_str()), (all, ""));
 }
 
+/// Whoever calls a function that waits waits with it. So the three changes that go on at the same time belong to three behaviours.
 #[test]
 fn a_script_waits_for_the_weather() {
     let mut game = Game::new(
@@ -901,21 +902,25 @@ fn a_script_waits_for_the_weather() {
     var tick: int = 0;
     var log: text = "";
     var rain: float = 0;
-    on ready { this.whole(); this.taken(); this.cancelled(); }
+    on ready { let there = await weather.change(rain: 1, time: 500ms); this.log += $"rain {there} {this.tick} "; }
     on fixed_tick(dt) {
         this.tick += 1;
         if this.tick == 10 { weather.clouds = 0.5; }
         this.rain = weather.rain;
     }
-    func whole() { let there = await weather.change(rain: 1, time: 500ms); this.log += $"rain {there} {this.tick} "; }
-    func taken() { let there = await weather.change(clouds: 1, time: 2s); this.log += $"clouds {there} {this.tick} "; }
-    func cancelled() {
+}
+behaviour Taken {
+    expects { probe: Probe }
+    on ready { let there = await weather.change(clouds: 1, time: 2s); me.probe.log += $"clouds {there} {me.probe.tick} "; }
+}
+behaviour Cancelled {
+    on ready {
         let task = weather.change(snow: 1, time: 1s);
         await 20fr;
         task.cancel();
     }
 }"#,
-        &format!("{SKY}entity Probe {{ Probe probe {{}} }}"),
+        &format!("{SKY}entity Probe {{ Probe probe {{}}, Taken taken {{}}, Cancelled cancelled {{}} }}"),
     );
     game.host.record_history(200);
     let mut states = Vec::new();
