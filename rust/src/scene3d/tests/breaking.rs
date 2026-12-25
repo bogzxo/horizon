@@ -300,7 +300,7 @@ fn there_is_less_dust_in_the_rain_and_none_in_the_water() {
     };
     let (clear, rain, lake) = (dust(0.0, false), dust(1.0, false), dust(0.0, true));
     assert!(clear > 0.0 && lake == 0.0, "{clear} {lake}");
-    // Three ticks of rain wet it only a little.
+    // A scene that begins in the rain is soaked from the start, and a little dust still rises.
     assert!(rain < clear && rain > 0.0, "{rain} {clear}");
 }
 
