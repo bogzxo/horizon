@@ -27,6 +27,9 @@ fn onward(cosine: f32) -> f32 {
     return mix(1.0, (1.0 - g * g) / (d * sqrt(d)), 0.4);
 }
 
+/// How much more light a drop sends than what the air around it has on average.
+const DROP_LIGHT = 4.0;
+
 @compute @workgroup_size(64)
 fn cs_particles_light(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) index: u32) {
     let at = group.x * 64u + index;
@@ -56,6 +59,9 @@ fn cs_particles_light(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_in
         around += outside * rest;
         air = around / PI * environment.gi_intensity + select(vec3<f32>(0.0), environment.ambient, probe_volumes.count == 0u);
     }
+
+    // A drop turns the whole sky upside down in itself, so it is about as bright as that and stands out in front of dark ground.
+    if shown[at].look == LOOK_DROP { air *= DROP_LIGHT; }
 
     let along = select(p / max(length(p), 1.0e-4), -vec3<f32>(view.view_proj[0].z, view.view_proj[1].z, view.view_proj[2].z), (view.flags & VIEW_ORTHO) != 0u);
     var sum = vec3<f32>(0.0);

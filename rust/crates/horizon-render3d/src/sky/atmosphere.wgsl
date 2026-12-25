@@ -33,6 +33,19 @@ const GROUND_ALBEDO = 0.2;
 const HAZE = vec3<f32>(0.0370, 0.0488, 0.0652);
 const HAZE_LOSS = vec3<f32>(0.0412, 0.0542, 0.0724);
 
+/// How closed clouds have the sky, from 0 to 1. The share of its light by colour is made for level ground. Taken of the horizon
+/// or of the ground below, which are warm, it would leave a pink haze.
+fn closed() -> f32 {
+    let sun = max(max(inputs.sun_share.r, inputs.sun_share.g), inputs.sun_share.b);
+    return clamp(1.0 - sun, 0.0, 1.0) * smoothstep(0.0, 0.06, inputs.to_sun.y);
+}
+/// What a closed sky sends from everywhere on average. Water turns all colours alike, so it hardly has one. Level ground gets as much
+/// as from a clear sky, which is the root of the sun's height to within 8 %.
+fn below_clouds() -> vec3<f32> {
+    let light = dot(inputs.sun_color, vec3<f32>(0.2126, 0.7152, 0.0722)) * 0.142 * sqrt(max(inputs.to_sun.y, 0.0));
+    return vec3<f32>(0.936, 1.006, 1.127) * light * inputs.intensity * inputs.sky_g / 3.14159265;
+}
+
 struct Air { rayleigh: vec3<f32>, mie: vec3<f32>, loss: vec3<f32> }
 fn air_at(height: f32) -> Air {
     let rayleigh = exp(-height / 8.0);
@@ -189,7 +202,9 @@ fn cs_sky_view(@builtin(global_invocation_id) id: vec3<u32>) {
     let hits = below && ground >= 0.0;
     var m = March(vec3<f32>(0.0), vec3<f32>(1.0), vec3<f32>(0.0));
     march(&m, ray, mu_sun, nu, 0.0, select(to_space(ray), ground, hits), 32u);
-    let light = min(m.light * outer() * inputs.intensity * sky_share(), vec3<f32>(SKY_BRIGHTEST));
+    // Brighter overhead than at the horizon, as closed skies are.
+    let dull = below_clouds() * select(0.55 + 0.675 * max(mu, 0.0), 0.6 * (1.0 - dot(m.through, vec3<f32>(1.0 / 3.0))), hits);
+    let light = min(mix(m.light * outer() * inputs.intensity * sky_share(), dull, closed()), vec3<f32>(SKY_BRIGHTEST));
     textureStore(map_out, id.xy, vec4<f32>(light, select(0.0, dot(m.through, vec3<f32>(1.0 / 3.0)), hits)));
 }
 
@@ -238,7 +253,7 @@ fn cs_sky_light(@builtin(local_invocation_index) id: u32) {
     let above = outer();
     let sun = above * sun_through(inputs.altitude, inputs.to_sun.y);
     // The ground goes with the sky, as in the light of the probes, where both are one part.
-    let ground = (sums[9].rgb + sun * max(inputs.to_sun.y, 0.0) * sky_share()) * GROUND_ALBEDO / PI;
+    let ground = (sums[9].rgb + sun * max(inputs.to_sun.y, 0.0) * sky_share() * (1.0 - closed())) * GROUND_ALBEDO / PI;
     // The squares of the basis functions' factors, times pi, 2 pi / 3 and pi / 4 for the cosine.
     var factors = array<f32, 9>(0.25, 0.5, 0.5, 0.5, 0.9375, 0.9375, 0.078125, 0.9375, 0.234375);
     for (var i = 0u; i < 9u; i++) { light_out.sh[i] = vec4<f32>((sums[i].rgb + sums[i].a * ground) * factors[i], 0.0); }
@@ -291,6 +306,7 @@ fn cs_air(@builtin(global_invocation_id) id: vec3<u32>) {
     let ground = to_ground(ray);
     let end = select(ground, to_space(ray), ground < 0.0);
     let light = outer() * inputs.intensity * sky_share();
+    let dull = below_clouds() * 0.75;
     var m = March(vec3<f32>(0.0), vec3<f32>(1.0), vec3<f32>(0.0));
     var start = 0.0;
     for (var slice = 0u; slice < 32u; slice++) {
@@ -299,6 +315,7 @@ fn cs_air(@builtin(global_invocation_id) id: vec3<u32>) {
         if to > start { march(&m, ray, inputs.to_sun.y, nu, start, to, 2u); }
         start = max(start, to);
         let lost = 1.0 - dot(m.through, vec3<f32>(1.0 / 3.0));
-        textureStore(air_out, vec3<u32>(id.xy, slice), vec4<f32>(min(m.light * light, vec3<f32>(SKY_BRIGHTEST)), lost));
+        let air = mix(m.light * light, dull * lost, closed());
+        textureStore(air_out, vec3<u32>(id.xy, slice), vec4<f32>(min(air, vec3<f32>(SKY_BRIGHTEST)), lost));
     }
 }
