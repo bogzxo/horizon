@@ -499,6 +499,17 @@ impl Extractor3D {
         self.visits.all = true;
     }
 
+    /// How many plants of every [`PlantKind3D`] a camera of the last frame has in its reach, also those that it doesn't look at. For
+    /// tools that measure.
+    pub fn plants_around(&self) -> usize {
+        let is_near = |plant: &&GpuInstance| {
+            let at = Vec3::from(plant.world.map(|row| row[3]));
+            self.eyes.iter().any(|eye| eye.distance(at) <= f32::from_bits(plant.user))
+        };
+        let plants = self.instances.iter().filter(|instance| instance.flags & crops::ENDS == crops::ENDS && instance.flags & INSTANCE_VISIBLE != 0);
+        plants.filter(is_near).count()
+    }
+
     /// The fields of grass that the last frame found, for [`Plants3D::grow`].
     pub fn grass(&self) -> &[(ComponentId, Vec3)] {
         &self.grass
