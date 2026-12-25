@@ -18,10 +18,9 @@ const BOLT_HALO = 0.035;
 /// in front of it, so one sees the shape of them. There is none in a gap.
 fn cloud_lit(direction: vec3<f32>) -> f32 {
     if view.clouds.cover <= 0.0 || direction.y <= 0.0 { return 0.0; }
-    let steep = direction.y + 0.015;
-    let place = cloud_place(vec3<f32>(0.0), direction.xz, steep);
-    let cover = cloud_cover(place);
-    let field = cloud_field(place, clamp(7.6 - 1.6 * log2(1.0 / steep), 1.5, 5.0));
+    let place = cloud_seen(direction).xy;
+    let field = cloud_field(place, 5.0);
+    let cover = cloud_front(place, field, cloud_mass(place)).cover;
     let thick = clamp((field - max(cloud_edge(cover), 0.27)) / CLOUD_THICK, 0.0, 1.0);
     return cloud_dense(field, cover) * (0.1 + 1.6 * exp(-2.4 * thick)) * smoothstep(0.0, 0.1, direction.y);
 }

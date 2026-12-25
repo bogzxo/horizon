@@ -29,10 +29,13 @@ fn sun_disc(direction: vec3<f32>, to_sun: vec3<f32>, pixel: f32) -> vec3<f32> {
 }
 
 /// Metres after which the haze has taken most of a cloud, and how thick one gets until it is at its darkest.
-const CLOUD_HAZE = 16000.0;
+const CLOUD_HAZE = 30000.0;
 const CLOUD_THICK = 0.55;
 /// What the heavy part of a cloud sends for what the sky does on average, in fair weather and in a cloudburst.
 const CLOUD_DARK = vec2<f32>(0.6, 0.2);
+/// The same for the bank that comes with a front, and how bright the strip of sky behind it is.
+const CLOUD_BANK_DARK = 0.16;
+const CLOUD_STRIP = 1.6;
 /// The layer of clouds in front of what the sky sends from this way. Each is bright where it is thin and where the sun gets at
 /// it, and dark below its middle. All of them together send what `sky_irradiance` says that the ground gets from a closed sky.
 fn under_clouds(behind: vec3<f32>, direction: vec3<f32>, to_sun: vec3<f32>) -> vec3<f32> {
@@ -40,28 +43,34 @@ fn under_clouds(behind: vec3<f32>, direction: vec3<f32>, to_sun: vec3<f32>) -> v
     // Water sends all colours back alike.
     let sent = sky_irradiance(sky_light, vec3<f32>(0.0, 1.0, 0.0)) / 3.14159265;
     let plain = mix(sent, dot(sent, vec3<f32>(0.2126, 0.7152, 0.0722)) * vec3<f32>(0.93, 1.0, 1.12), 0.7);
-    let steep = direction.y + 0.015;
-    let far = max(view.clouds.height - view.camera_pos.y, 50.0) / steep;
-    let near = exp(-far / CLOUD_HAZE);
-    // What is farther away has fewer pixels for a cell.
-    let layers = clamp(7.6 - 1.6 * log2(1.0 / steep), 1.5, 6.0);
-    let place = cloud_place(vec3<f32>(0.0), direction.xz, steep);
-    let field = cloud_field(place, layers);
-    let cover = cloud_cover(place);
+    let seen = cloud_seen(direction);
+    let place = seen.xy;
+    let near = exp(-seen.z / CLOUD_HAZE);
+    let field = cloud_field(place, 6.0);
+    let mass_here = cloud_mass(place);
+    let front = cloud_front(place, field, mass_here);
+    let cover = front.cover;
     let low = max(cloud_edge(cover), 0.27);
     // Heavy parts lie together. Nothing is as thick or as thin as it can be, or there would be flat patches.
-    let mass = (cloud_mass(place) - 0.5) * 0.9 * clamp(cover * 1.3 - 0.3, 0.0, 1.0);
+    let mass = (mass_here - 0.5) * 0.9 * clamp(cover * 1.3 - 0.3, 0.0, 1.0);
     let thick = 0.5 + 0.5 * tanh(((field - low) / CLOUD_THICK + mass - 0.42) * 2.4);
     let towards = to_sun.xz * (180.0 * view.clouds.per_metre / max(to_sun.y, 0.35));
-    let above = max(cloud_field(place + towards, min(layers, 4.0)) - low, 0.0) / CLOUD_THICK;
+    let above = max(cloud_field(place + towards, 4.0) - low, 0.0) / CLOUD_THICK;
+    // What bulges down is darker on the side that is seen, and what lies behind it a little brighter.
+    let nearer = place - normalize(direction.xz + vec2<f32>(1.0e-5, 0.0)) * (seen.z * 0.05 * view.clouds.per_metre);
+    let bulges = clamp((field - cloud_field(nearer, 4.0)) * 2.2, -0.5, 0.5);
     let across = max(dot(direction, to_sun), 0.0);
     let onward = max(1.0 - thick, 0.35 + 1.6 * pow(across, 8.0));
     let from_sun = sky_light.sun * view.clouds.gain * 0.15 * onward * exp(-3.2 * above);
     let heavy = max(view.clouds.heavy, 0.55 * view.clouds.cover * view.clouds.cover);
-    let own = plain * mix(1.55, mix(CLOUD_DARK.x, CLOUD_DARK.y, heavy), thick) + from_sun;
+    let dark = mix(mix(CLOUD_DARK.x, CLOUD_DARK.y, heavy), CLOUD_BANK_DARK, front.bank);
+    // The edge of the bank is its darkest part.
+    let shade = (1.0 - 0.5 * front.bank) * (1.0 - 0.35 * front.bank * exp(-front.behind / 2600.0));
+    let own = plain * mix(1.55, dark, thick) * shade * (1.0 + bulges) + from_sun * (1.0 - 0.9 * front.bank);
     // Far away single clouds can't be told apart any more, and the haze has the colour of all of them.
     let hides = mix(smoothstep(0.0, 1.0, cover) * 0.9, cloud_dense(field, cover), near);
-    return mix(behind, mix(plain * 0.8, own, near), hides);
+    let open = mix(behind, sent * CLOUD_STRIP, front.strip * (1.0 - 0.6 * view.clouds.heavy));
+    return mix(open, mix(plain * 0.8, own, near), hides);
 }
 
 @fragment
