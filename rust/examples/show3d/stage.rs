@@ -682,7 +682,7 @@ impl Stage {
     }
 
     /// What culling counted some frames ago, with a name for each.
-    pub fn culled(&self) -> [(&'static str, u32); 7] {
+    pub fn culled(&self) -> [(&'static str, u32); 8] {
         self.stats().culled()
     }
 

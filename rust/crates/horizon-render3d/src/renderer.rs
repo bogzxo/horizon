@@ -369,9 +369,7 @@ impl Render3D {
             let before = if view.cut || state.age == 0 { wind } else { wind_before };
             ((uniform.wind, uniform.detail[2]), (uniform.wind_before, uniform.detail[3])) = (wind, before);
             uniform.glow[0] = world.shares.glow();
-            // By how much finer cubes are than the rest.
-            let cubes = crate::trial::CUBE_PX.get();
-            uniform.glow[1] = if cubes > 0.0 { (view.settings.threshold_px / cubes).max(1.0) } else { 1.0 };
+            uniform.glow[1] = view::cubes_count(view.settings.threshold_px, crate::trial::CUBE_PX.get(), crate::trial::CUBE_LEAST.get());
             let targets = &mut state.resources;
             self.gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(&uniform));
             self.uploads.lights_of(encoder, scene, view_index);
@@ -565,6 +563,7 @@ fn read_counters<'a>(stats: &mut Stats3D, views: impl Iterator<Item = &'a [u32; 
     stats.clusters_software = 0;
     stats.clusters_first = 0;
     stats.triangles = 0;
+    stats.triangles_of_cubes = 0;
     stats.overflow = 0;
     for counters in views {
         let at = |slot: u32| counters[slot as usize];
@@ -576,6 +575,7 @@ fn read_counters<'a>(stats: &mut Stats3D, views: impl Iterator<Item = &'a [u32; 
         stats.clusters_software += at(C_RASTER + BIN_SOFTWARE);
         stats.clusters_first += (BIN_OPAQUE..=BIN_SOFTWARE).map(|bin| at(C_RASTER_P1 + bin)).sum::<u32>();
         stats.triangles += at(C_TRIANGLES);
+        stats.triangles_of_cubes += at(C_CUBES);
         stats.overflow |= at(C_OVERFLOW);
     }
 }

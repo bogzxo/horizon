@@ -264,6 +264,8 @@ pub const C_RASTER_P1: u32 = 39;
 pub const C_OVERFLOW: u32 = 42;
 pub const C_REQUESTS: u32 = 43;
 pub const C_TRIANGLES: u32 = 44;
+/// Those of them that stand for cubes.
+pub const C_CUBES: u32 = 45;
 pub const BIN_OPAQUE: u32 = 0;
 pub const BIN_MASKED: u32 = 1;
 pub const BIN_SOFTWARE: u32 = 2;

@@ -11,17 +11,30 @@ fn gives_way(bits: u32) -> bool {
     return (bits & CLUSTER_FADES) != 0u
         || (TRIAL_FADE_NEAR != 0u && (bits & (CLUSTER_NEAR_FADES | CLUSTER_BRICKS)) == (CLUSTER_NEAR_FADES | CLUSTER_BRICKS));
 }
-/// How many times smaller the error of cubes has to be than that of triangles. A triangle that is off by two pixels is still a leaf,
-/// and a cube of two pixels is seen as a cube. 1 in shadow pages and for light probes.
-fn cubes_finer() -> f32 { return max(view.glow.y, 1.0); }
-/// By how much an error of cubes in the space of the mesh is more than what is allowed there. A level of bricks and the one after it have
-/// the same sphere, so they ask once.
+/// What the error of cubes counts, beside that of triangles. Above 1 cubes have to be finer: a triangle that is off by two pixels is
+/// still a leaf, and a cube of two pixels is seen as a cube. Below 1 they may be larger than the error. 1 in shadow pages and for light
+/// probes. Each level has cells twice as large as the next, so with a half the finest cubes would never be drawn, and those of the next
+/// level would still go over into them where the triangles are there already. So it is never less than what ends that where the triangles
+/// begin.
+fn cubes_count() -> f32 { return select(1.0, max(view.glow.y, 0.5 * (1.0 + fade())), view.glow.y > 0.0); }
+/// The errors of the group a cluster was simplified into and of the one it came from, as they count. Of the triangles in front of the
+/// finest cubes the first is that of cubes, so both sides of every change ask for the same. Where cubes may be larger than the error, the
+/// change from triangles to cubes stays where it is.
+fn errors_of(c: GpuClusterHeader) -> vec2<f32> {
+    let cubes = cubes_count();
+    let first = max(cubes, 1.0);
+    let is_near = (c.layout_bits & CLUSTER_NEAR_FADES) != 0u;
+    if (c.layout_bits & CLUSTER_BRICKS) != 0u { return vec2<f32>(c.parent_error * cubes, c.self_error * select(cubes, first, is_near)); }
+    return vec2<f32>(c.parent_error * select(1.0, first, is_near), c.self_error);
+}
+/// By how much an error in the space of the mesh, one of `errors_of`, is more than what is allowed there. A level of bricks and the one
+/// after it have the same sphere, so they ask once.
 fn too_much(sphere: vec4<f32>, instance: u32) -> f32 {
     let ball = sphere_of(instance, sphere);
     let away = length(to_world(instances[instance].world, ball.xyz) - view.camera_pos);
     let nearest = max(away - ball.w * instances[instance].max_scale, view.near);
     let allowed = select(nearest * max(nearest * falloff(instance), 1.0), 1.0, (view.flags & VIEW_ORTHO) != 0u);
-    return stretch_of(instance) * error_scale(instance) * cubes_finer() / allowed;
+    return stretch_of(instance) * error_scale(instance) / allowed;
 }
 /// How much of the pixels a level of bricks with this error has already, `each` from `too_much`. All of a mesh have the same
 /// sphere, and so have the coarsest triangles that come after them, as the one of their parents.
@@ -31,7 +44,7 @@ fn taken_over(each: f32, error: f32) -> f32 {
 /// How much of its pixels a cluster of triangles still leaves to the bricks it comes after.
 fn left_to_bricks(cluster: u32, instance: u32) -> f32 {
     if TRIAL_FADE_NEAR == 0u || fade() <= 0.0 || (headers[cluster].layout_bits & CLUSTER_NEAR_FADES) == 0u { return 0.0; }
-    return taken_over(too_much(headers[cluster].parent_sphere, instance), headers[cluster].parent_error);
+    return taken_over(too_much(headers[cluster].parent_sphere, instance), errors_of(headers[cluster]).x);
 }
 /// A number from 0 to 1 for each pixel, spread so that a few pixels next to each other have all kinds. It stays the same
 /// from frame to frame, or a camera that stands still would see the mixture boil.
