@@ -5,6 +5,7 @@ use glam::Mat4;
 use horizon_nanite::mesh3d::primitives;
 
 use super::*;
+use crate::cover::Cover;
 use crate::light::tests::{Shot, Stage, looking};
 use crate::particles::{Emitter, Look};
 use crate::raster::hardware::rig::Rig;
@@ -310,7 +311,8 @@ fn a_ring_runs_over_a_pool_and_goes_out() {
     });
 }
 
-/// Rain moves the surface from moment to moment, more of it the harder it rains, and leaves the picture as bright as it was.
+/// Rain moves the surface from moment to moment, more of it the harder it rains, and leaves the picture as bright as it was. Below
+/// a roof the surface stays calm.
 #[test]
 #[ignore = "needs a GPU"]
 fn rain_makes_rings_on_a_lake() {
@@ -323,20 +325,37 @@ fn rain_makes_rings_on_a_lake() {
             stage.place(post, Vec3::new(x as f32 * 0.3, -1.99, 0.0), Quat::IDENTITY, Vec3::new(0.15, 0.1, 12.0), white);
         }
         stage.world.waters.push(Water { foam: 0.0, clear: 50.0, ..lake(Vec3::new(40.0, 2.0, 40.0), None) });
-        let mut shoot = |rain: f32, seconds: f64| {
-            stage.world.weather = Some(Weather3D { rain, seconds, ..Default::default() });
+        // One over all that lies to the right of the middle.
+        let mut roof = Cover::default();
+        roof.follow(Vec2::ZERO);
+        while let Some(cell) = roof.next_cell() {
+            roof.tell(cell, (cell.place().x > 0.0).then_some(3.0));
+        }
+        let roof = Arc::new(roof);
+        let mut cover = None;
+        let mut shoot = |rain: f32, seconds: f64, cover: &Option<Arc<Cover>>| {
+            stage.world.weather = Some(Weather3D { rain, seconds, cover: cover.clone(), ..Default::default() });
             stage.settle(&rig);
             stage.shoot(&rig).hdr
         };
-        let calm = shoot(0.0, 1.0);
+        let calm = shoot(0.0, 1.0, &cover);
         let others = |hdr: &[Vec3]| hdr.iter().zip(&calm).filter(|(a, b)| (**a - **b).abs().max_element() > 0.02).count();
-        assert_eq!(others(&shoot(0.0, 7.0)), 0, "{}: it moves without rain", rig.name);
+        assert_eq!(others(&shoot(0.0, 7.0, &cover)), 0, "{}: it moves without rain", rig.name);
         let mean = |hdr: &[Vec3]| hdr.iter().sum::<Vec3>() / hdr.len() as f32;
-        let (light, heavy, later) = (shoot(0.25, 7.0), shoot(1.0, 7.0), shoot(1.0, 7.3));
+        let (light, heavy, later) = (shoot(0.25, 7.0, &cover), shoot(1.0, 7.0, &cover), shoot(1.0, 7.3, &cover));
         let counts = [&light, &heavy, &later].map(|hdr| others(hdr));
         println!("{}: {counts:?} pixels changed, mean {:.3} in the rain and {:.3} without", rig.name, mean(&heavy), mean(&calm));
         assert!(counts[0] > 300 && counts[1] > 2 * counts[0] && heavy != later, "{}: {counts:?}", rig.name);
         assert!((mean(&heavy) - mean(&calm)).abs().cmple(0.05 * mean(&calm)).all(), "{}: rain changes the brightness", rig.name);
+        cover = Some(roof);
+        let half = shoot(1.0, 7.0, &cover);
+        // Half a metre around the edge is something between.
+        let [left, right] = [0..SIZE[0] * 2 / 5, SIZE[0] * 3 / 5..SIZE[0]].map(|columns| {
+            let differs = |(pixel, (a, b)): &(usize, (&Vec3, &Vec3))| columns.contains(&(*pixel as u32 % SIZE[0])) && (**a - **b).abs().max_element() > 0.02;
+            half.iter().zip(&calm).enumerate().filter(differs).count()
+        });
+        println!("{}: {left} pixels changed in the open and {right} below the roof", rig.name);
+        assert!(left > 300 && right == 0, "{}", rig.name);
     });
 }
 

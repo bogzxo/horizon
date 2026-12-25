@@ -32,7 +32,7 @@ use crate::light::{ARRIVING, BRDF, FROXEL_GRID, LightingInputs};
 use crate::pass::*;
 use crate::probe::{LOOKUP, TRACE};
 use crate::resources::*;
-use crate::shaders::{CLEAR, CLOUDS, COMMON, FOG_LOOK, GI, LIGHTING, SHADOW, TYPES, VOLUMES};
+use crate::shaders::{CLEAR, CLOUDS, COMMON, COVER, FOG_LOOK, GI, LIGHTING, SHADOW, TYPES, VOLUMES};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::atmosphere::linear_sampler;
 use crate::sky::{GpuSkyLight, SKY_LIGHT, bind, filtering, texture_smooth};
@@ -200,7 +200,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::IndirectCompute,
         max_storage: 5,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, CLOUDS, LIGHTING, CLEAR, FOG_LOOK, TRACE, LOOKUP, TILES, ON_TILES, WAVES, DROPS, WATER],
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, CLOUDS, LIGHTING, CLEAR, FOG_LOOK, TRACE, LOOKUP, TILES, ON_TILES, WAVES, COVER, DROPS, WATER],
         groups: &[
             &[
                 uniform::<GpuView>(0, C),
@@ -221,6 +221,7 @@ pub const PASSES: &[PassDesc] = &[
                 texture_smooth(28, C, ARRAY),
                 filtering(29, C),
                 texture_smooth(32, C, FLAT),
+                texture_load(33, C),
                 crate::probe::bindings()[0],
                 crate::probe::bindings()[1],
             ],
@@ -456,6 +457,7 @@ impl Kit {
         let around = make_texture(gpu, "around the water", around_size, layers, HDR_FORMAT, usage);
         let all_around = whole(&around);
         let tables = whole(&self.tables);
+        let nothing_above = whole(&make_texture(gpu, "nothing covers the water", [1; 2], [1; 2], TextureFormat::R32Float, TextureUsages::empty()));
         let [last_rings, next_rings] = self.rings.each_ref().map(|rings| part(rings, 0, 0));
         let (waters, rings) = (Input::of::<GpuWaters>(gpu), Input::of::<[GpuRing; MOST_RINGS]>(gpu));
         let inputs = Input::of::<LightingInputs>(gpu);
@@ -481,6 +483,7 @@ impl Kit {
                 (28, TextureView(&tables)),
                 (29, Sampler(&self.repeating)),
                 (32, TextureView(&last_rings)),
+                (33, TextureView(scene.cover.view().unwrap_or(&nothing_above))),
                 boxes.clone(),
                 box_images.clone(),
             ])

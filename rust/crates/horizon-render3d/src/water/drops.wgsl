@@ -1,9 +1,12 @@
 // drops.wgsl (water): rings that drops of rain leave on water, worked out for each pixel. Nothing is simulated and nothing is kept.
-// Goes after types.wgsl.
+// Goes after cover.wgsl, which knows what lies under a roof.
 //
 // Squares lie over the water in layers that are turned against each other. In each square a drop falls again and again, each time
 // at another place, and its ring goes out before it reaches the side of the square. So a pixel only asks its own square of each
 // layer. How hard it rains is the share of drops that really fall.
+/// See weather.rs. One texel in a world without rain.
+@group(0) @binding(33) var cover_map: texture_2d<f32>;
+
 const DROP_LAYERS = 4u;
 /// Metres along the side of a square.
 const DROP_SQUARE = 0.5;
@@ -25,11 +28,14 @@ fn drop_number(v: u32) -> u32 {
     return (word >> 22u) ^ word;
 }
 
-/// How the rings lean the surface at a place of the world along x and z, for a pixel that is `wide` metres across. In z the mean
+/// How the rings lean the surface along x and z at a place of the world, for a pixel that is `wide` metres across. In z the mean
 /// square of what such a pixel can't show, so far water gets duller in the rain.
-fn drops_at(place: vec2<f32>, wide: f32) -> vec3<f32> {
-    let rain = view.weather.rain;
+fn drops_at(p: vec3<f32>, wide: f32) -> vec3<f32> {
+    if view.weather.rain <= 0.0 { return vec3<f32>(0.0); }
+    // Fewer drops come in below the edge of a roof, and none behind it.
+    let rain = view.weather.rain * open_to_sky(p, 0.0);
     if rain <= 0.0 { return vec3<f32>(0.0); }
+    let place = p.xz;
     let shown = 1.0 - smoothstep(0.01, 0.03, wide);
     var slope = vec2<f32>(0.0);
     for (var layer = 0u; layer < DROP_LAYERS && shown > 0.0; layer++) {
