@@ -758,12 +758,12 @@ fn a_jump_without_a_cut_leaves_no_ghost() {
     });
 }
 
-/// With what `few_reads` leaves out the picture is the same to the last bit, while nothing moves, while the camera walks past
-/// mirrors, and after most things have vanished.
+/// With what `few_reads` leaves out, and where a tile reads for all its pixels with `left_tiles`, the picture is the same to the last
+/// bit, while nothing moves, while the camera walks past mirrors, and after most things have vanished.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn fewer_reads_leave_the_picture_as_it_is() {
-    use crate::trial::FEW_READS;
+    use crate::trial::{FEW_READS, LEFT_TILES};
     Rig::each(module_path!(), "fewer_reads_leave_the_picture_as_it_is", |rig| {
         let from = picture_camera();
         let mut stage = Stage::new(&rig, gi_view([960, 540], from, GiMode::Sky));
@@ -773,8 +773,10 @@ fn fewer_reads_leave_the_picture_as_it_is() {
         expose(&mut stage, 0.18 / 4100.0);
         stage.settle(&rig);
         let things = stage.world.instances.clone();
-        let mut run = |few: f32| {
+        let mut run = |few: f32, tiles: f32, memory: bool| {
+            stage.world.views[0].settings.taa_memory = memory;
             FEW_READS.set(few);
+            LEFT_TILES.set(tiles);
             stage.passes.renew(&rig.gpu);
             // Nothing of the run before is left.
             stage.passes.post.views.clear();
@@ -800,13 +802,19 @@ fn fewer_reads_leave_the_picture_as_it_is() {
             pictures
         };
         // The first one asks for pages of the shadows, which stay from then on.
-        run(0.0);
-        let [plain, again, few] = [0.0, 0.0, 1.0].map(&mut run);
+        run(0.0, 0.0, true);
+        let [plain, again, few] = [0.0, 0.0, 1.0].map(|few| run(few, 0.0, true));
+        let [every, asking] = [1.0, 2.0].map(|tiles| run(0.0, tiles, true));
+        // Where no pixel ever forgets what has left it, the pictures say nothing about `left_tiles`.
+        let forgetful = run(0.0, 0.0, false);
         FEW_READS.set(FEW_READS.usual);
+        LEFT_TILES.set(LEFT_TILES.usual);
         let others = |than: &[Vec<Vec3>]| -> usize { plain.iter().zip(than).map(|(a, b)| a.iter().zip(b).filter(|(a, b)| a != b).count()).sum() };
-        let [again, few] = [others(&again), others(&few)];
-        println!("{}: {few} pixels are others, and {again} when the same is drawn twice", rig.name);
-        assert!(again == 0 && few == 0, "{}", rig.name);
+        let [again, few, every, asking, forgetful] = [again, few, every, asking, forgetful].map(|than| others(&than));
+        println!("{}: {again} pixels are others when the same is drawn twice", rig.name);
+        println!("{few} with fewer reads, {every} and {asking} with tiles, and {forgetful} without the memory");
+        assert_eq!([again, few, every, asking], [0; 4], "{}", rig.name);
+        assert!(forgetful > 0, "{}: the memory changes nothing here", rig.name);
     });
 }
 

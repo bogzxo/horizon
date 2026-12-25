@@ -28,6 +28,9 @@ const TRIAL_WALK_FRAMES = 2.0;
 const TRIAL_SHARP_PAST = 0u;
 /// Whether what is known already isn't read again, `few_reads` there. The picture stays the same.
 const TRIAL_FEW_READS = 0u;
+/// How `has_left` gets at the pixels around, `left_tiles` there. 0: each pixel reads its own from the textures. 1: a group reads all of
+/// them once. 2: only a group with a pixel that asks does. The picture stays the same.
+const TRIAL_LEFT_TILES = 0u;
 /// Pixels that the motions around may differ by until nothing of the history counts.
 const APART = 2.0;
 /// Deviations of the pixels around that the history may be away from their mean.
@@ -63,6 +66,11 @@ const ROW = 10u;
 var<workgroup> near: array<vec4<f32>, 100>;
 /// As the texture holds it.
 var<workgroup> near_motion: array<u32, 100>;
+const WIDE = 12u;
+/// Of the group and the two pixels around it, see `gone`. Only with `TRIAL_LEFT_TILES`.
+var<workgroup> near_gone: array<f32, 144>;
+/// Whether a pixel of the group asks for them.
+var<workgroup> asked: atomic<u32>;
 
 /// Luma and two chromas, of light below 1.
 fn into_curve(c: vec3<f32>, exposure: f32) -> vec3<f32> {
@@ -176,6 +184,23 @@ fn tap(x: f32, y: f32, weight: f32) -> vec4<f32> {
     return vec4<f32>(textureSampleLevel(history, linear, vec2<f32>(x, y), 0.0).rgb, 1.0) * weight;
 }
 
+/// How far a pixel is now from its history, or 0 if it has jumped so much of late that the jitter can be the reason.
+fn gone(now: vec3<f32>, its: vec4<f32>, exposure: f32) -> f32 {
+    let change = distance(now, into_curve(its.rgb, exposure));
+    let jump = unpack_state(its.a).jump + GONE_ROOT;
+    return select(0.0, change, change > GONE_BESIDE * jump * jump);
+}
+
+/// How far something has to be from its history for this pixel to have lost it.
+fn gone_least(local: vec2<u32>, mean: vec3<f32>, usual: f32) -> f32 {
+    var most = 0.0;
+    for (var i = 0u; i < 9u; i++) {
+        most = max(most, distance(near[(local.y + i / 3u) * ROW + local.x + i % 3u].xyz, mean));
+    }
+    // Of two colours, one is at least half their distance from the mean.
+    return max(GONE_LEAST, max(GONE_HERE * usual, most / 0.45));
+}
+
 /// Whether something has left this pixel that stood still at its edge. Its edge has made the pixel jump like a wire does, but
 /// beside an edge there is a pixel that the thing has covered in every frame, so its history is steady. If that one shows
 /// something else now, and nothing around differs by as much any more, the thing isn't hidden by the jitter but gone.
@@ -183,10 +208,7 @@ fn tap(x: f32, y: f32, weight: f32) -> vec4<f32> {
 /// An edge that has swayed a little before it left, like that of a figure that breathes, has made the pixel beside it jump too.
 /// The one two pixels away is asked as well then, which such an edge doesn't reach.
 fn has_left(pixel: vec2<i32>, size: vec2<i32>, local: vec2<u32>, mean: vec3<f32>, usual: f32, exposure: f32) -> bool {
-    var most = 0.0;
-    for (var i = 0u; i < 9u; i++) {
-        most = max(most, distance(near[(local.y + i / 3u) * ROW + local.x + i % 3u].xyz, mean));
-    }
+    let least = gone_least(local, mean, usual);
     for (var i = 0u; i < 18u; i++) {
         // The pixel itself has been asked with the nearer ones, and is no further away with the others.
         if TRIAL_FEW_READS != 0u && i == 13u { continue; }
@@ -197,12 +219,22 @@ fn has_left(pixel: vec2<i32>, size: vec2<i32>, local: vec2<u32>, mean: vec3<f32>
         var now = near[(local.y + place.y) * ROW + local.x + place.x].xyz;
         if i >= 9u { now = into_curve(textureLoad(color, at, 0).rgb, exposure); }
         let change = distance(now, into_curve(its.rgb, exposure));
-        // Of two colours, one is at least half their distance from the mean.
-        if change < max(GONE_LEAST, max(GONE_HERE * usual, most / 0.45)) { continue; }
+        if change < least { continue; }
         let jump = unpack_state(its.a).jump + GONE_ROOT;
         if change > GONE_BESIDE * jump * jump { return true; }
     }
     return false;
+}
+
+/// The same from `near_gone`.
+fn has_left_near(local: vec2<u32>, mean: vec3<f32>, usual: f32) -> bool {
+    var most = 0.0;
+    for (var i = 0u; i < 18u; i++) {
+        let by = select(1u, 2u, i >= 9u);
+        let place = local.yx + 2u - by + vec2<u32>((i % 9u) / 3u, i % 3u) * by;
+        most = max(most, near_gone[place.x * WIDE + place.y]);
+    }
+    return most >= gone_least(local, mean, usual);
 }
 
 @compute @workgroup_size(8, 8)
@@ -213,6 +245,8 @@ fn cs_taa(
 ) {
     let size = vec2<i32>(textureDimensions(color));
     let corner = vec2<i32>(group.xy * 8u) - 1;
+    // This memory isn't cleared before.
+    if TRIAL_LEFT_TILES == 2u && index == 0u { atomicStore(&asked, 0u); }
     let exposure = select(1.0, adapted.exposure, adapted.exposure > 0.0);
     for (var i = index; i < 100u; i += 64u) {
         let at = clamp(corner + vec2<i32>(vec2<u32>(i % ROW, i / ROW)), vec2<i32>(0), size - 1);
@@ -221,11 +255,12 @@ fn cs_taa(
     }
     workgroupBarrier();
     let pixel = vec2<i32>(group.xy * 8u + local.xy);
-    if any(pixel >= size) { return; }
+    // Nobody may leave before the last barrier.
+    let inside = all(pixel < size);
     let middle = (local.y + 1u) * ROW + local.x + 1u;
 
     if inputs.keep_history == 0u {
-        textureStore(resolved, pixel, vec4<f32>(textureLoad(color, pixel, 0).rgb, pack_state(State(1.0, 0.0, 0u))));
+        if inside { textureStore(resolved, pixel, vec4<f32>(textureLoad(color, pixel, 0).rgb, pack_state(State(1.0, 0.0, 0u)))); }
         return;
     }
 
@@ -269,9 +304,36 @@ fn cs_taa(
     var state = unpack_state(stored.a);
     // It comes from off the screen.
     if any(before < vec2<f32>(0.0)) || any(before >= vec2<f32>(1.0)) { state = State(0.0, 0.0, 0u); }
-    if inputs.memory != 0u && still && state.jump * state.jump > SMALL
-        && has_left(pixel, size, local.xy, mean, state.jump * state.jump, exposure) {
-        state = State(0.0, 0.0, 0u);
+    let asks = inside && inputs.memory != 0u && still && state.jump * state.jump > SMALL;
+    if TRIAL_LEFT_TILES != 0u {
+        if TRIAL_LEFT_TILES == 2u {
+            if asks { atomicStore(&asked, 1u); }
+            workgroupBarrier();
+        }
+        if inputs.memory != 0u && (TRIAL_LEFT_TILES != 2u || atomicLoad(&asked) != 0u) {
+            for (var i = index; i < 144u; i += 64u) {
+                let place = vec2<u32>(i % WIDE, i / WIDE);
+                let at = clamp(corner - 1 + vec2<i32>(place), vec2<i32>(0), size - 1);
+                var now: vec3<f32>;
+                if all(place >= vec2<u32>(1u)) && all(place <= vec2<u32>(ROW)) {
+                    now = near[(place.y - 1u) * ROW + place.x - 1u].xyz;
+                } else {
+                    now = into_curve(textureLoad(color, at, 0).rgb, exposure);
+                }
+                near_gone[i] = gone(now, textureLoad(history, at, 0), exposure);
+            }
+        }
+        workgroupBarrier();
+    }
+    if !inside { return; }
+    if asks {
+        var left: bool;
+        if TRIAL_LEFT_TILES != 0u {
+            left = has_left_near(local.xy, mean, state.jump * state.jump);
+        } else {
+            left = has_left(pixel, size, local.xy, mean, state.jump * state.jump, exposure);
+        }
+        if left { state = State(0.0, 0.0, 0u); }
     }
 
     // A wire thinner than a pixel is missing from whole frames, with everything around it. What the pixel itself has gone
