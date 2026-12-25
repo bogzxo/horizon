@@ -208,13 +208,6 @@ fn on_screen(clip: vec4<f32>) -> vec2<f32> {
     return (clip.xy / clip.w * vec2<f32>(0.5, -0.5) + 0.5) * view.viewport.xy;
 }
 
-/// How far a place of the filter may lie towards the sun on a surface that seems to face away from it, in widths of the filter.
-///
-/// Such a surface asks for the sun because of normal maps. Its places lie in a plane that the light only grazes, so they went up to
-/// seven widths towards the sun. Far away that is more than a metre. A wall that really faces away had places outside, in front of its
-/// other side, and the narrow end of a floor beside it counted their light as its own.
-const TURNED_REACH = 0.5;
-
 /// Whether the sun reaches a pixel, with a bit for each of the `SUN_BITS` places of the filter.
 fn sun_reads(pixel: vec2<u32>, position: vec3<f32>, look: SunLook, direction: vec3<f32>, places: array<vec2<f32>, 4>) -> u32 {
     if !has_sun_shadow() { return ALL_SUN; }
@@ -233,9 +226,11 @@ fn sun_reads(pixel: vec2<u32>, position: vec3<f32>, look: SunLook, direction: ve
         if gap > 0.0 { continue; }
         if TRIAL_BEHIND_WALLS != 0u && look.is_dark {
             let away = shadow_spread(taps[i], direction, look.normal) * look.radius;
-            // Without the part of the way that is too long, the place lies that much deeper in the shadow.
-            let too_far = max(-dot(away, direction) - TURNED_REACH * look.radius, 0.0);
-            if look.is_turned && gap + too_far > 0.0 { continue; }
+            // A surface that seems to face away from the sun asks for it because of normal maps. Its places lie in a plane that the
+            // light only grazes, up to seven widths of the filter towards the sun, which far away is more than a metre. A wall that
+            // really faces away had places in front of its other side, and the narrow end of a floor beside it counted their light as
+            // its own. So such a place has to be lit without its way towards the sun too.
+            if look.is_turned && gap + max(-dot(away, direction), 0.0) > 0.0 { continue; }
             if is_behind(pixel, position, look.normal, away) { continue; }
         }
         lit |= 1u << i;
