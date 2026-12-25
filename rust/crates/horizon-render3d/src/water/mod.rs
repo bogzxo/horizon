@@ -13,10 +13,11 @@ mod tests;
 use bytemuck::{Pod, Zeroable};
 use glam::{Quat, Vec2, Vec3, Vec4};
 use horizon_nanite::gpu::*;
+use horizon_nature::{POINTS, WaveTable};
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, TextureFormat, TextureUsages, TextureViewDimension};
 
-pub use self::table::WaveTable;
-use self::table::{LEVELS, POINTS};
+pub use self::swell::swell;
+use self::table::LEVELS;
 use crate::api::{RenderWorld3D, View3D};
 use crate::at_once::{array_at_once, join};
 use crate::capture::view_slots;
@@ -593,7 +594,7 @@ impl Lakes {
         used[at] = true;
         if known.is_none() {
             held[at] = Some(key);
-            waves.write(gpu, &kit.tables, 2 * at as u32, share);
+            table::write(waves, gpu, &kit.tables, 2 * at as u32, share);
         }
         2 * at as u32
     }

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use glam::{DVec2, Vec3};
-use horizon::render3d::water::{Water, WaveTable};
+use horizon::render3d::water::{Water, swell};
 use serde::Deserialize;
 
 /// Between two states of the waves, as the physics of a game has it.
@@ -51,7 +51,7 @@ impl Lake {
             color: self.color,
             clear: self.clear,
             foam: self.foam,
-            waves: waves.then(|| Arc::new(WaveTable::swell(metres, highest, ticks.ceil() * TICK, TICK))),
+            waves: waves.then(|| Arc::new(swell(metres, highest, ticks.ceil() * TICK, TICK))),
             share: if ticks.fract() > 0.0 { ticks.fract() } else { 1.0 },
             // A light wind the way the waves go.
             wind_gone: DVec2::new(f64::from(turn.cos()), -f64::from(turn.sin())) * f64::from(seconds) * 4.0,

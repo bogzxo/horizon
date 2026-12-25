@@ -53,7 +53,7 @@ fn rings_fit_together_and_cover_the_water() {
 fn swell_does_not_fold_and_every_place_has_one_at_rest() {
     for (metres, highest) in [(24.0, 0.3), (24.0, 1.5), (60.0, 1.0), (6.0, 0.05)] {
         for seconds in [0.0, 1.3, 77.0] {
-            let table = WaveTable::swell(metres, highest, seconds, 0.02);
+            let table = swell(metres, highest, seconds, 0.02);
             assert!(table.folds() < 0.7, "{metres} m with {highest} m changes by {} a metre", table.folds());
             assert!((0.5 * highest..1.6 * highest).contains(&table.highest), "{} for {highest}", table.highest);
             for i in 0..POINTS * POINTS {
@@ -72,7 +72,7 @@ fn a_table_knows_its_slopes_and_what_is_lost_in_its_levels() {
     let k = std::f32::consts::TAU / metres * 2.0;
     let points: Box<[Vec3]> = (0..POINTS * POINTS).map(|i| Vec3::new(0.0, height * (k * (i % POINTS) as f32 * metres / POINTS as f32).sin(), 0.0)).collect();
     let table = WaveTable::new(1, metres, points.clone(), points);
-    let baked = table.bake(0.5);
+    let baked = table::bake(&table, 0.5);
     for (i, [x, z, square, bend]) in baked.slopes[0].iter().enumerate() {
         let (sin, cos) = (k * (i % POINTS) as f32 * metres / POINTS as f32).sin_cos();
         assert!((x - height * k * cos).abs() < 2.0e-3 && z.abs() < 1.0e-6, "slope {x} {z} at {i}");
@@ -180,7 +180,7 @@ fn the_surface_is_where_the_table_has_it() {
     Rig::each(module_path!(), "the_surface_is_where_the_table_has_it", |rig| {
         let eye = Vec3::new(3.0, 4.0, 9.0);
         let mut stage = stage(&rig, looking(eye, Vec3::new(3.0, 0.0, 0.0)), 0.2, 5.0);
-        let table = WaveTable::swell(24.0, 0.4, 3.7, 0.02);
+        let table = swell(24.0, 0.4, 3.7, 0.02);
         let (share, turn) = (0.3, 0.7);
         stage.world.waters.push(Water { share, turn, ..lake(Vec3::new(120.0, 5.0, 90.0), Some(table.clone())) });
         stage.settle(&rig);
