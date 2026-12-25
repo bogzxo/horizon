@@ -2088,11 +2088,12 @@ fn is_same(a: &LightProbeVolume, b: &LightProbeVolume) -> bool {
     *a == LightProbeVolume { entity: a.entity, blend: a.blend, priority: a.priority, ..*b }
 }
 
-/// The part of the surroundings that probes see. Fog and what is done with the finished picture is none of it.
+/// The part of the surroundings that probes see. Fog and what is done with the finished picture is none of it. Their faces are lit by
+/// it, and by the light of the other probes whatever the views have, or no light would go on from bounce to bounce.
 pub fn light_of(all: &GpuEnvironment) -> GpuEnvironment {
     let GpuEnvironment { sun_direction, sun_cos_radius, sun_color, sky_intensity, ambient, gi_intensity, flags, .. } = *all;
-    let default = GpuEnvironment::default();
-    GpuEnvironment { sun_direction, sun_cos_radius, sun_color, sky_intensity, ambient, gi_intensity, flags, ..default }
+    let others = GpuEnvironment { gi_mode: crate::GiMode::Probes as u32, ..Default::default() };
+    GpuEnvironment { sun_direction, sun_cos_radius, sun_color, sky_intensity, ambient, gi_intensity, flags, ..others }
 }
 
 #[cfg(test)]
@@ -2241,5 +2242,7 @@ mod tests {
         let looks = GpuEnvironment { exposure_bias: 1.0, tone_map: 2, fog_density: 0.1, ..world };
         assert_eq!(light_of(&looks), light_of(&world));
         assert_ne!(light_of(&GpuEnvironment { sky_intensity: 1.0, ..world }), light_of(&world));
+        // The faces are lit by the light of other probes.
+        assert_eq!(Held::by(&world).fixed(&world).gi_mode, crate::GiMode::Probes as u32);
     }
 }
