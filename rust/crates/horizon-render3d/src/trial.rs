@@ -603,7 +603,7 @@ pub static GRASS_RINGS: Switch = Switch::new(
     "grass_rings",
     "1 looks for blades of grass in three rings around the camera, so that near ones are drawn before far ones. 0 looks everywhere at once, and the card says which come first",
     [0.0, 1.0, 1.0],
-    1.0,
+    0.0,
     "",
 );
 pub static GRASS_KEPT: Switch = Switch::new(
