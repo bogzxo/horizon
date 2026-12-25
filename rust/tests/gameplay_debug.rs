@@ -13,7 +13,7 @@ use horizon::{
 use serde_json::{Value as Json, json};
 
 const DT: f32 = 1.0 / 60.0;
-const MANIFEST: &str = "project { layers: [world, actors], tags: [drone] }";
+const MANIFEST: &str = "project { name: \"Test\", namespace: Test, version: 0.1.0, typing: loose, layers: [world, actors], tags: [drone] }";
 const SHARED: &str = r#"thread func twice(n: int): int { n * 2 }
 var total: int = 0;
 func note(n: int): int {
@@ -129,6 +129,11 @@ impl Game {
     }
     /// With scripts of its own beside the one all have.
     fn with(in_space: bool, source: &str, scene: &str, scripts: &[(&str, &str)]) -> Self {
+        let mut game = Self::without_history(in_space, source, scene, scripts);
+        game.host.record_history(64);
+        game
+    }
+    fn without_history(in_space: bool, source: &str, scene: &str, scripts: &[(&str, &str)]) -> Self {
         let source = source.to_owned();
         let drone = if in_space { DRONE.to_owned() } else { DRONE.replace("3d", "2d") };
         let files = [
@@ -146,8 +151,7 @@ impl Game {
         let project = ScriptProject::scan(&files);
         assert_eq!(project.is_3d, in_space);
         let host = GameplayHost::for_project(project, Some(assets.clone()));
-        let mut host = host.unwrap_or_else(|e| panic!("{e}"));
-        host.record_history(64);
+        let host = host.unwrap_or_else(|e| panic!("{e}"));
         let spec = assets.scene_spec(path).unwrap();
         let mut world = World::new();
         world.resources.insert(assets.clone());
@@ -1346,5 +1350,112 @@ fn what_a_new_script_costs() {
             .collect();
         took.sort_by(f64::total_cmp);
         println!("{} lines: {:.1} ms, at worst {:.1}", lines + source.lines().count(), took[7], took[14]);
+    }
+}
+
+/// The scripts of these tests push bodies about, let copies come and go, and wait for work on other threads.
+#[test]
+fn the_history_plays_its_ticks_again_as_they_were() {
+    for in_space in [false, true] {
+        let mut game = Game::new(in_space);
+        game.host.keep_whole_every(60);
+        let mut states = vec![];
+        for _ in 0..55 {
+            game.step();
+            states.push(game.state().0);
+        }
+        assert_eq!(game.host.whole_ticks(), [0], "in space: {in_space}");
+        for tick in [54, 3, 4, 5, 40, 21, 55] {
+            game.host.rewind_to_tick(&mut game.world, tick).unwrap();
+            assert!(game.state().0 == states[tick as usize - 1], "tick {tick} is another one, in space: {in_space}");
+        }
+    }
+}
+
+/// Without a history nobody knows how the tick began that a debugger holds.
+#[test]
+fn a_state_of_a_breakpoint_without_a_history_is_made_when_the_tick_is_over() {
+    let mut game = Game::without_history(false, &SHARED.replace("MOVE", "(0.1 * v, 0.0)"), FLAT, &[]);
+    assert!(!game.host.time_travel_status().is_kept, "an editor says that there is none");
+    game.host.allow_states(true);
+    (0..4).for_each(|_| game.step());
+    game.attach();
+    game.breakpoints(&[game.line("this.seen +=")]);
+    game.step();
+    for _ in 0..2 {
+        assert_eq!(game.host.save_state(&mut game.world, "later").unwrap(), None);
+    }
+    assert_eq!(game.host.wanted_states().collect::<Vec<_>>(), ["later"]);
+    assert!(!game.host.take_states_news() && game.host.states().next().is_none());
+    game.breakpoints(&[]);
+    game.ask("continue", json!({"threadId":1}));
+    game.step();
+    assert!(game.host.take_states_news() && !game.host.take_states_news());
+    assert_eq!(game.host.wanted_states().count(), 0);
+    let made = game.host.states().next().expect("it is there now").tick;
+    (0..10).for_each(|_| game.step());
+    assert_eq!(game.host.load_state(&mut game.world, "later").unwrap().tick, made);
+    assert_eq!(game.host.tick(), made);
+}
+
+/// It is a whole state and the ticks after it, and those lead elsewhere with what was loaded since.
+#[test]
+fn a_state_of_a_breakpoint_that_may_be_another_one_says_so() {
+    let mut game = Game::new(false);
+    game.host.keep_whole_every(60);
+    game.host.allow_states(true);
+    let line = game.line("this.seen +=");
+    (0..5).for_each(|_| game.step());
+    game.attach();
+    game.breakpoints(&[line]);
+    game.step();
+    assert!(game.host.save_state(&mut game.world, "here").unwrap().is_some());
+    game.breakpoints(&[]);
+    game.ask("continue", json!({"threadId":1}));
+    (0..3).for_each(|_| game.step());
+    for is_new in [false, true] {
+        if is_new {
+            game.world.note_given();
+        }
+        game.host.take_output();
+        assert_eq!(game.host.load_state(&mut game.world, "here").unwrap().tick, 5);
+        let said = game.host.take_output();
+        assert_eq!(said.contains("may not be exactly what it was"), is_new, "{said}");
+        (0..3).for_each(|_| game.step());
+    }
+    game.breakpoints(&[line]);
+    game.step();
+    // Nobody can say how this tick began, so the state has to wait for its end.
+    game.world.note_given();
+    assert_eq!(game.host.save_state(&mut game.world, "later").unwrap(), None);
+}
+
+#[test]
+fn a_state_of_a_breakpoint_stops_there_again() {
+    for in_space in [false, true] {
+        let mut game = Game::new(in_space);
+        game.host.allow_states(true);
+        (0..5).for_each(|_| game.step());
+        game.attach();
+        game.breakpoints(&[game.line("this.seen +=")]);
+        game.step();
+        let there = ("breakpoint".into(), game.line("this.seen +="));
+        assert_eq!(game.stop(), there);
+        let seen = game.value("total * 1000 + this.seen");
+        let made = game.host.save_state(&mut game.world, "here").unwrap().expect("the history knows how the tick began");
+        assert_eq!(made.tick, 5);
+        assert!(game.host.is_stopped(), "making it changes nothing");
+        game.breakpoints(&[]);
+        game.ask("continue", json!({"threadId":1}));
+        (0..100).for_each(|_| game.step());
+        game.breakpoints(&[game.line("this.seen +=")]);
+        for _ in 0..2 {
+            game.host.load_state(&mut game.world, "here").unwrap();
+            assert_eq!((game.host.tick(), game.host.is_stopped()), (5, false));
+            game.said.clear();
+            game.step();
+            assert_eq!(game.stop(), there);
+            assert_eq!(game.value("total * 1000 + this.seen"), seen);
+        }
     }
 }

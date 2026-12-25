@@ -32,7 +32,7 @@ use hidl_runtime::{
     vm::{Limits, LineCount, closed::close},
 };
 use horizon_hidl::{Unit, Value as Doc};
-use horizon_scene::{EntityId, Holders, SnapshotCodecs, Transform3D, World};
+use horizon_scene::{EntityId, Holders, SnapshotCodecs, World};
 use horizon_ui::layout_script::Said;
 
 use super::{
@@ -41,7 +41,7 @@ use super::{
     native::{self, NativeImage, ScriptTier, fetch},
     plane2d::{self, Kind2D},
     project::ScriptProject,
-    ring::{Ring, RingEntry},
+    ring::{Given, Ring, RingEntry, Whole},
     view3d::{self, View3D, Wrote},
 };
 #[cfg(feature = "nanite")]
@@ -75,6 +75,9 @@ mod drawings;
 mod reloads;
 pub use reloads::Reloaded;
 use reloads::{Made, Reloads};
+mod states;
+pub use states::SavedState;
+use states::States;
 mod sounds;
 pub use sounds::{SoundBus, SoundRequest};
 pub(super) use sounds::{Sounds, Voices};
@@ -82,6 +85,7 @@ mod tweens;
 use tweens::Tween;
 mod stops;
 pub use stops::Went;
+pub(super) use stops::PICTURES;
 use stops::{Halt, Stops, Todo};
 mod touched;
 pub(super) use touched::Shelter;
@@ -559,6 +563,19 @@ impl KeptState {
     pub fn state(&self) -> State {
         State { views: Views::from_kept(&self.views), ..self.rest.clone() }
     }
+
+    /// About how much memory it takes that `before` doesn't take already.
+    pub fn own_bytes(&self, before: Option<&Self>) -> usize {
+        let known = |at: usize| before.and_then(|before| before.views.get(at)?.as_ref());
+        let is_new = |(at, view): &(usize, &Rc<(EntityId, View)>)| known(*at).is_none_or(|known| !Rc::ptr_eq(known, view));
+        let views = self.views.iter().enumerate().filter_map(|(at, view)| Some((at, view.as_ref()?)));
+        let of = |(_, view): (usize, &Rc<(EntityId, View)>)| {
+            let spatial = view.1.spatial.as_ref().map_or(0, |_| size_of::<View3D>());
+            size_of_val(&**view) + spatial + view.1.comps.len() * size_of::<CompView>()
+        };
+        let lists = size_of_val(self.views.as_slice()) + size_of_val(self.rest.instances.as_slice());
+        lists + views.filter(is_new).map(of).sum::<usize>()
+    }
 }
 
 impl State {
@@ -703,6 +720,7 @@ pub struct GameplayHost {
     /// What a debugger needs to stop in the middle of a tick.
     stops: Stops,
     reloads: Reloads,
+    states: States,
     #[cfg(feature = "nanite")]
     space: Space,
 }
@@ -843,68 +861,6 @@ fn fill_presets(heap: &mut Heap, table: Handle<hidl_runtime::Map>) -> Result<(),
     Ok(())
 }
 
-/// `await 30fr`, `await 500ms` and `await 2s` as `await wait(..)`, on the same lines. The compiler makes a
-/// plain yield of a duration literal, which the VM does not suspend on. Comments and text are left alone.
-fn wait_on_durations(text: &str) -> std::borrow::Cow<'_, str> {
-    if !text.contains("await") {
-        return text.into();
-    }
-    let bytes = text.as_bytes();
-    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80;
-    let mut out = String::new();
-    let mut copied = 0;
-    let mut at = 0;
-    while at < bytes.len() {
-        let rest = &text[at..];
-        if rest.starts_with("//") {
-            at += rest.find('\n').unwrap_or(rest.len());
-        } else if rest.starts_with("/*") {
-            at += rest.find("*/").map_or(rest.len(), |end| end + 2);
-        } else if bytes[at] == b'"' || bytes[at] == b'\'' {
-            let quote = bytes[at];
-            at += 1;
-            while at < bytes.len() && bytes[at] != quote {
-                at += if bytes[at] == b'\\' { 2 } else { 1 };
-            }
-            at += 1;
-        } else if rest.starts_with("await")
-            && !(at > 0 && word(bytes[at - 1]))
-            && !rest[5..].starts_with(|c: char| c.is_alphanumeric() || c == '_')
-        {
-            at += 5;
-            let start = at + (text[at..].len() - text[at..].trim_start().len());
-            let tail = &text[start..];
-            let digits = tail
-                .find(|c: char| !(c.is_ascii_digit() || c == '_' || c == '.'))
-                .unwrap_or(tail.len());
-            if digits == 0 || !tail.starts_with(|c: char| c.is_ascii_digit()) {
-                continue;
-            }
-            let Some(unit) = ["fr", "ms", "s"].into_iter().find(|u| tail[digits..].starts_with(u))
-            else {
-                continue;
-            };
-            let end = start + digits + unit.len();
-            if bytes.get(end).is_some_and(|&b| word(b) || b == b'.' || b == b'(') {
-                continue;
-            }
-            out.push_str(&text[copied..start]);
-            out.push_str("wait(");
-            out.push_str(&text[start..end]);
-            out.push(')');
-            copied = end;
-            at = end;
-        } else {
-            at += 1;
-        }
-    }
-    if copied == 0 {
-        return text.into();
-    }
-    out.push_str(&text[copied..]);
-    out.into()
-}
-
 /// What the scripts of a project have in common, as [`transform_sources`] and [`compile_texts`] need it.
 #[derive(Clone, Default)]
 pub(super) struct Rules {
@@ -941,20 +897,27 @@ fn name_prefabs(heap: &mut Heap, table: Handle<Object>, prefabs: &[(String, Stri
 }
 
 impl Rules {
-    pub fn of(project: &ScriptProject) -> Self {
-        let manifest = Module { path: "project.hor", source: &project.manifest };
-        let mut target = Target { debug: !project.published, ..Target::default() };
-        if let Ok(asked) = Recipe::read(manifest).and_then(|recipe| recipe.target(&[], target.clone())) {
-            target = asked;
+    /// What is wrong in `project.hor` is told as a mistake in a script is. Otherwise the game would run without its
+    /// namespace and its typing, and nobody would know why.
+    pub fn of(project: &ScriptProject) -> Result<Self, GameplayError> {
+        let target = Target { debug: project.settings().debug, ..Target::default() };
+        let (is_3d, scenes) = (project.is_3d, project.scenes.clone());
+        // Scripts without a project have the usual typing, as in the editor.
+        if project.manifest.trim().is_empty() {
+            return Ok(Self { is_3d, typing: TypingMode::default(), namespace: None, target, scenes });
         }
-        let manifest = hidl_compiler::packages::parse_manifest(manifest).ok();
-        Self {
-            is_3d: project.is_3d,
-            typing: manifest.as_ref().and_then(|m| m.typing).unwrap_or_default(),
-            namespace: manifest.map(|m| m.namespace),
-            target,
-            scenes: project.scenes.clone(),
-        }
+        let input = Module { path: "project.hor", source: &project.manifest };
+        let manifest = hidl_compiler::packages::parse_manifest(input).map_err(|wrong| {
+            let before = project.manifest.get(..wrong.start).unwrap_or_default();
+            let line = 1 + before.matches('\n').count();
+            GameplayError::Compile(vec![format!("{}:{line}: {} {}", wrong.path, wrong.code, wrong.message)])
+        })?;
+        let target = Recipe::read(input).and_then(|recipe| recipe.target(project.purpose(), &[], target));
+        let target = target.map_err(|why| GameplayError::Compile(vec![why]))?;
+        let typing = manifest.typing.unwrap_or_default();
+        // One that names no namespace is played as scripts without a project are.
+        let namespace = Some(manifest.namespace).filter(|namespace| !namespace.is_empty());
+        Ok(Self { is_3d, typing, namespace, target, scenes })
     }
 }
 
@@ -1048,9 +1011,6 @@ fn transform(source: &ScriptSource, rules: &Rules, offered: &[(&str, char)]) -> 
         text.push_str(&source.text[cut..]);
     } else {
         text.push_str(&source.text);
-    }
-    if let std::borrow::Cow::Owned(waited) = wait_on_durations(&text) {
-        text = waited;
     }
     let mut factories = String::new();
     for line in source.text.lines() {
@@ -1249,7 +1209,7 @@ impl GameplayHost {
             let told = project.unreadable.iter().map(|path| format!("{path}: this is no UTF-8 text"));
             return Err(GameplayError::Compile(told.collect()));
         }
-        let program = compile(&project.scripts, &Rules::of(&project))?;
+        let program = compile(&project.scripts, &Rules::of(&project)?)?;
         let catalog = catalog_of(&program);
         let globals = prelude_globals(&program);
         let vm = Vm::load(program)?;
@@ -1336,7 +1296,7 @@ impl GameplayHost {
         globals: &BTreeMap<String, Global>,
         tier: ScriptTier,
     ) -> Result<Self, GameplayError> {
-        let rules = Rules::of(&project);
+        let rules = Rules::of(&project)?;
         let ScriptProject { scripts: sources, prefabs, is_3d, layers, tags, actions, saves, manifest, seed, .. } = project;
         if is_3d && cfg!(not(feature = "nanite")) {
             return Err(GameplayError::Script("a 3D project needs an engine with its `nanite` feature".into()));
@@ -1396,6 +1356,7 @@ impl GameplayHost {
         let codecs = standard_snapshot_codecs(assets.clone())
             .map_err(|e| GameplayError::Snapshot(e.to_string()))?;
         let uses_pipeline = sources.iter().any(|source| mentions(&source.text, "pipeline", '.'));
+        let reloads = Reloads::of(vm.shared_program().clone());
         Ok(Self {
             vm,
             sources,
@@ -1446,7 +1407,8 @@ impl GameplayHost {
             plane,
             uses_plane,
             stops: Stops::default(),
-            reloads: Reloads::default(),
+            reloads,
+            states: States::default(),
             #[cfg(feature = "nanite")]
             space,
         })
@@ -1619,9 +1581,8 @@ impl GameplayHost {
                 self.ring
                     .get(tick)
                     .is_some_and(|entry| {
-                        !entry.input.said.is_empty()
-                            || entry.input.button.is_some()
-                            || entry.input.actions.iter().any(|action| action.3)
+                        let input = &entry.given.input;
+                        !input.said.is_empty() || input.button.is_some() || input.actions.iter().any(|action| action.3)
                     })
             })
             .collect()
@@ -1686,6 +1647,8 @@ impl GameplayHost {
             return Err(fault.clone());
         }
         self.note_tick(world)?;
+        let held = self.input_of_state();
+        let input = held.as_ref().unwrap_or(input);
         remember_input(&mut self.last_input, input);
         self.state.tick += 1;
         let result = self.run_tick(world, dt, input);
@@ -1819,7 +1782,7 @@ impl GameplayHost {
     }
 
     /// Prints what is wrong, once.
-    fn say(&mut self, problem: String) {
+    pub(super) fn say(&mut self, problem: String) {
         say(&mut self.output, &mut self.said, problem);
     }
 
@@ -4216,8 +4179,12 @@ impl GameplayHost {
                 Physics3D::tick(world, 0.0);
             }
         }
-        if self.recording && self.ring.is_empty() {
-            self.record(world, input).map_err(|e| self.host_error(e))?;
+        if self.recording {
+            self.ring.began = Some(web_time::Instant::now());
+            if self.ring.is_empty() {
+                world.note_passes(true);
+                self.record(world, input).map_err(|e| self.host_error(e))?;
+            }
         }
         Ok(())
     }
@@ -4247,6 +4214,7 @@ impl GameplayHost {
             let input = self.last_input.clone();
             self.record(world, &input).map_err(|e| self.host_error(e))?;
         }
+        self.make_wanted_states(world);
         Ok(())
     }
 
@@ -4296,51 +4264,58 @@ impl GameplayHost {
         fault
     }
 
-    /// Saves `(world, vm, host state, input)` as the state at the end of the current tick.
-    pub(crate) fn record(&mut self, world: &World, input: &TickInput) -> Result<(), GameplayError> {
-        let entry = self.capture_entry(world, input)?;
+    /// Notes what the tick that is over was given, and every so often the game as it is now.
+    pub(crate) fn record(&mut self, world: &mut World, input: &TickInput) -> Result<(), GameplayError> {
+        let start = web_time::Instant::now();
+        let tick = self.state.tick;
+        let updates = world.take_passes().updates;
+        let log = self.vm.task_replay_log().iter().rev();
+        let ends = log.take_while(|end| end.completion_tick >= tick).filter(|end| end.completion_tick == tick);
+        let ends = ends.map(|end| (end.task_id, !(end.cancelled || end.timed_out))).collect();
+        let last = self.ring.get(tick.wrapping_sub(1)).map(|entry| &entry.given.input);
+        let input = last.filter(|last| ***last == *input).cloned().unwrap_or_else(|| Rc::new(input.clone()));
+        let lines = self.vm.line_execution_counts();
+        let is_due = self.ring.is_due(tick);
+        let is_new = self.ring.is_touched;
+        self.ring.note_time();
+        let mut entry = RingEntry::new(tick, Given { dt: self.tick_length, input, updates, ends }, lines);
+        entry.is_new = is_new;
+        self.follow(world, &mut entry);
         self.ring.push(entry);
+        self.states.note_tick(tick);
+        let kept = if is_due { self.keep_whole(world) } else { Ok(()) };
+        self.ring.note_cost(start.elapsed());
+        kept
+    }
+
+    /// Makes a whole state of the last tick, as the game is now.
+    pub(super) fn keep_whole(&mut self, world: &World) -> Result<(), GameplayError> {
+        let start = web_time::Instant::now();
+        let whole = self.capture(world)?;
+        self.ring.make_whole(whole, start.elapsed());
         Ok(())
     }
 
-    /// Everything [`restore_entry`](Self::restore_entry) needs to come back to this moment.
-    pub(crate) fn capture_entry(
-        &mut self,
-        world: &World,
-        input: &TickInput,
-    ) -> Result<RingEntry, GameplayError> {
+    /// Everything [`restore_whole`](Self::restore_whole) needs to come back to this moment.
+    pub(crate) fn capture(&mut self, world: &World) -> Result<Whole, GameplayError> {
         self.between_ticks()?;
         let mut room = std::mem::take(&mut self.ring.room);
-        let before = self.ring.entries().next_back();
+        let before = self.ring.entries().rev().find_map(|entry| entry.whole.as_ref());
         let snapshot = world
-            .keep(self.codecs(), &mut room, before.map(|entry| &entry.world))
+            .keep(self.codecs(), &mut room, before.map(|before| &before.world))
             .map_err(|e| GameplayError::Snapshot(e.to_string()));
-        let checkpoint = self.vm.checkpoint()?;
-        let lines = self.vm.line_execution_counts();
-        let poses: Vec<_> = world
-            .iter()
-            .filter_map(|(id, _)| {
-                let transform = world.transform(id)?;
-                let space = world.world_matrix(id).and_then(Transform3D::from_matrix);
-                Some((id, transform.position, transform.rotation, space))
-            })
-            .collect();
-        let poses = super::ring::in_pieces(&poses, before.map(|entry| &*entry.poses));
         self.ring.room = room;
-        Ok(RingEntry {
-            tick: self.state.tick,
+        Ok(Whole {
             world: snapshot?,
-            vm: checkpoint,
+            vm: self.vm.checkpoint()?,
             state: self.state.keep(),
-            input: input.clone(),
             hits: world
                 .query::<ScriptBinding>()
                 .filter(|(_, binding)| !binding.inbox.borrow().is_empty())
                 .map(|(_, binding)| (binding.instance.get(), binding.inbox.borrow().clone()))
                 .collect(),
             given: super::ring::given_to(world),
-            lines,
-            poses,
+            sounds: self.sounds.asked().to_vec(),
         })
     }
 
@@ -4352,12 +4327,13 @@ impl GameplayHost {
         &mut self.ring
     }
 
-    pub(crate) fn restore_entry(&mut self, world: &mut World, entry: &RingEntry) -> Result<(), GameplayError> {
+    pub(crate) fn restore_whole(&mut self, world: &mut World, entry: &Whole) -> Result<(), GameplayError> {
         self.give_up_tick();
         self.vm.abandon();
         world
             .go_back(&entry.world, self.codecs())
             .map_err(|e| GameplayError::Snapshot(e.to_string()))?;
+        world.take_passes();
         for (instance, hits) in &entry.hits {
             let mut bindings = world.query::<ScriptBinding>();
             if let Some((_, binding)) = bindings.find(|(_, binding)| binding.instance.get() == *instance) {
@@ -4381,6 +4357,7 @@ impl GameplayHost {
         // top of that.
         if !Arc::ptr_eq(&program, self.vm.shared_program()) {
             self.take_program();
+            self.look_at_program();
         }
         self.refresh_hooks();
         self.fault = None;
@@ -4513,6 +4490,7 @@ impl GameplayHost {
         };
         heap.object(object)?.get(field).ok_or_else(missing)?;
         self.set_field_of(object, field, value, None)?;
+        self.ring.is_touched = true;
         Ok(())
     }
 
@@ -4565,7 +4543,7 @@ impl GameplayHost {
         };
         self.reloadable()?;
         let before = fault.tick.saturating_sub(1);
-        if self.ring().get(before).is_some() {
+        if self.reachable(before).is_ok() {
             let voices = Voices::take(world);
             let rewound = self.rewind_with_edits(world, before);
             voices.give_back(world);
@@ -4633,6 +4611,7 @@ impl GameplayHost {
         let catalog = std::mem::replace(&mut self.catalog, nothing);
         self.rules.scenes = scenes;
         self.take_sources(sources);
+        self.runs_newest();
         // The history has this tick with the scripts before.
         world.resources.insert(crate::scene2d::EditedByHand);
         let heap = self.vm.heap_mut();

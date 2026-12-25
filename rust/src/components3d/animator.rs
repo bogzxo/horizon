@@ -35,6 +35,7 @@ impl Rigs3D {
 /// Lets every [`Animator3D`] beside a [`NaniteMesh3D`] of `asset` know how long its clips are, from the next tick on. Call
 /// it once a mesh is cooked, and again when it is cooked anew.
 pub fn provide_rig(world: &mut World, asset: &AssetPath, rig: Option<&Arc<Rig>>) {
+    world.note_given();
     let rigs = world.resources.get_or_default::<Rigs3D>();
     match rig {
         Some(rig) => drop(rigs.models.insert(asset.clone(), rig.clone())),

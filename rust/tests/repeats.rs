@@ -78,7 +78,7 @@ fn ten_minutes_of_every_sample_repeat() {
         let name = project.file_name().unwrap().to_string_lossy().into_owned();
         let outcome = [
             ("compiled twice", [&[][..], &[][..]]),
-            ("compiled, then interpreted", [&[][..], &["--vm"][..]]),
+            ("compiled, then interpreted", [&[][..], &["--code", "interpreted"][..]]),
         ];
         for (how, more) in outcome {
             let line = match compare(&project, &folder, ticks, EVERY, more) {

@@ -14,7 +14,7 @@ use std::{
 };
 
 use horizon::{
-    assets2d::{Assets2D, SceneAssets},
+    assets2d::{Assets2D, SceneAssets, SceneSpec},
     content::{ContentStore, DiskSource},
     gameplay::{
         DirFiles, GameplayHost, META, Pack, ProjectFiles, ScriptProject, ScriptSource, ScriptTier,
@@ -824,6 +824,54 @@ fn boot_pack(path: &Path, native: bool) -> (GameplayHost, World) {
     (host, world)
 }
 
+/// Without a history a script's mistake still says its file, its line and what went wrong. Only a debugger may have no
+/// variables to show then.
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+#[test]
+fn a_mistake_says_where_it_is_without_a_history() {
+    let text = "behaviour Probe {
+    var tick: int = 0;
+    var seen: list<int> = [];
+    on fixed_tick(dt) {
+        this.tick += 1;
+        this.seen.push(share(this.tick));
+    }
+}
+
+func share(tick: int): int {
+    var sum = 0;
+    for i in 0..300 { sum += i / (90 - tick); }
+    return sum;
+}
+";
+    let sources = [ScriptSource::new("scripts/Probe.hor", text)];
+    let image = build_native_image(&sources).unwrap().image;
+    let plain = || GameplayHost::new(sources.to_vec(), None, Vec::new()).unwrap();
+    let hosts = [
+        ("interpreted", {
+            let mut host = plain();
+            host.vm_mut().remove_native();
+            host
+        }),
+        ("compiled", {
+            let mut host = plain();
+            assert!(host.vm_mut().await_native(std::time::Duration::from_secs(60)));
+            host
+        }),
+        ("built", GameplayHost::with_native_image(sources.to_vec(), None, Vec::new(), &image).unwrap()),
+    ];
+    for (name, mut host) in hosts {
+        let mut world = World::new();
+        let report = SceneSpec::parse("scene 2d\nentity Probe { Probe probe {} }\n").unwrap().apply(&mut world, host.registry());
+        assert!(report.is_clean(), "{report:?}");
+        world.initialize_all();
+        let fault = (0..100).find_map(|_| host.step(&mut world, DT, &TickInput::default()).err()).expect("it divides by nothing");
+        assert_eq!((fault.tick, fault.path.as_str(), fault.line), (90, "scripts/Probe.hor", 12), "{name}: {fault}");
+        assert!(fault.message.contains("zero"), "{name}: {fault}");
+        assert_eq!(host.time_travel_status().range, None);
+    }
+}
+
 /// Fails with what is around the first byte that differs.
 #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
 fn assert_same_state(tick: u32, native: &[u8], vm: &[u8]) {
@@ -906,11 +954,9 @@ fn the_player_runs_the_native_image_of_a_pack_unless_told_not_to() {
     };
     let (tier, native) = play(&pack, &[]);
     assert!(tier.starts_with("scripts: NativeAOT image"), "{tier}");
-    for flag in ["--vm", "--no-aot"] {
-        let (tier, vm) = play(&pack, &[flag]);
-        assert_eq!(tier, "scripts: bytecode VM");
-        assert_eq!(vm, native);
-    }
+    let (tier, vm) = play(&pack, &["--code", "interpreted"]);
+    assert_eq!(tier, "scripts: bytecode VM");
+    assert_eq!(vm, native);
     assert_eq!(play(&plain, &[]).0, "scripts: bytecode VM");
     // Machine code gives the same state again after a rewind.
     let (tier, replayed) = play(&pack, &["--verify-replay", "20"]);
