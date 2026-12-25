@@ -17,7 +17,9 @@ use crate::assets3d::{
     AssetPath, CACHE_DIRECTORY, CookService, CookState, CookTicket, HAS_BC7, MeshSource, TextureFile, TextureKind,
     TextureSource,
 };
-use crate::components3d::{Ground3D, GroundLayer3D, Material3D, NaniteMesh3D, ParticleEmitter3D, PrototypeBlock3D, block_tree};
+use crate::components3d::{
+    Breakable3D, Ground3D, GroundLayer3D, Material3D, NaniteMesh3D, ParticleEmitter3D, PrototypeBlock3D, block_tree, pieces_of,
+};
 use crate::content::{ContentStore, DiskSource};
 use crate::render3d::gi::light_names;
 use crate::render3d::nanite::format::hash_matches;
@@ -76,6 +78,11 @@ impl Wanted {
                     Role::Part => None,
                 };
                 self.blocks.extend(source.filter(|source| !self.blocks.contains(source)));
+            }
+            let breaks = pieces_of(world, id).map(|pieces| MeshSource::Pieces(Arc::new(pieces)));
+            self.blocks.extend(breaks.filter(|source| !self.blocks.contains(source)));
+            for breaks in entity.components::<Breakable3D>() {
+                self.want(&breaks.inside, TextureKind::Color);
             }
             for material in entity.components::<Material3D>() {
                 let maps = [

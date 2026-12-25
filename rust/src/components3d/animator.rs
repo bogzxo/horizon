@@ -627,6 +627,7 @@ mod tests {
             joints: vec![Joint { name: "hip".into(), parent: None, rest: Placement::IDENTITY }],
             bones: vec![Bone { joint: 0, bind: Affine3A::IDENTITY, low: Vec3::ZERO, high: Vec3::ONE }],
             clips: vec![clip("walk", 1.0), clip("run", 10.0)],
+            ..Default::default()
         }
     }
 

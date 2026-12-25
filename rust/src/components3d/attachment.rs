@@ -107,8 +107,8 @@ mod tests {
                 joint("Arm", None, Placement { scale: Vec3::splat(2.0), ..Placement::IDENTITY }),
                 joint("Hand", Some(0), Placement { translation: Vec3::Y * 0.5, ..Placement::IDENTITY }),
             ],
-            bones: vec![],
             clips: vec![Clip { name: "Swing".into(), seconds: 2.0, tracks: vec![(0, Track::Rotation(keys))] }],
+            ..Default::default()
         })
     }
 

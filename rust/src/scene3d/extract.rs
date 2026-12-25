@@ -11,6 +11,7 @@ use glam::{Affine3, Vec3};
 
 use crate::assets3d::{AssetPath, Keep};
 use crate::blockout3d::csg::BlockTree;
+use crate::blockout3d::pieces::INSIDE;
 use crate::components3d::{
     AudioListener3D, AudioSource3D, BlockCsg3D, ByHand3D, Camera3D, DirectionalLight3D, Exposure3D, Grass3D, GrassField3D,
     Ground3D, GroundMasks3D, LightProbeVolume3D, Material3D, NaniteMesh3D, OmniLight3D, ParticleEmitter3D, ProbeRefresh3D, PrototypeBlock3D, Quality3D,
@@ -41,6 +42,7 @@ use super::uses::{UseTable, UsesId};
 use visits::{Passed, Visits, is_listed, put};
 
 mod bones;
+mod breaking;
 mod particles;
 mod plants;
 mod places;
@@ -145,6 +147,18 @@ enum Shape {
     Mesh(NaniteMesh3D),
     Block(PrototypeBlock3D),
     Cut(Box<Cut>),
+    Pieces(Box<breaking::InPieces>),
+}
+
+impl Shape {
+    /// The model that it is, or was before it broke.
+    fn model(&self) -> Option<&NaniteMesh3D> {
+        match self {
+            Self::Mesh(mesh) => Some(mesh),
+            Self::Pieces(pieces) => pieces.model.as_ref(),
+            Self::Block(_) | Self::Cut(_) => None,
+        }
+    }
 }
 
 /// A block with everything that acts on it.
@@ -311,6 +325,8 @@ pub struct Extractor3D {
     rain: rain::Rain,
     waters: waters::Seen,
     splashes: splashes::Splashes,
+    /// Of what has broken.
+    dust: breaking::Dust,
 }
 
 impl Extractor3D {
@@ -631,6 +647,7 @@ impl Extractor3D {
         let weather = self.weather.as_ref().map(|weather| (weather, self.time));
         self.waters.look(world, weather, interpolation);
         self.splashes.look(world, self.time, cut, &mut self.flows.out);
+        self.dust.fly(world, self.time, drawn, &mut self.flows.out);
 
         let moved = self.ring.advance();
         for gap in [0, 8, 64, u32::MAX] {
@@ -909,7 +926,9 @@ impl Extractor3D {
         // Found once an entity, and only if it has something to show.
         let mut place = None;
         let mut place = || *place.get_or_insert_with(|| (is_shown(walk.world, id), walk.matrix(id)));
-        let (mut drawn, mut listed) = (false, false);
+        // Whoever is in pieces isn't there whole.
+        let broken = self.break_up(walk, id, entity, &mut place);
+        let (mut drawn, mut listed) = (broken, false);
         for info in entity.component_infos() {
             let kind = info.type_id;
             if kind == TypeId::of::<NaniteMesh3D>() {
@@ -920,7 +939,7 @@ impl Extractor3D {
                 let at = self.slot(info.id, |shape| matches!(shape, Shape::Mesh(old) if old == mesh), || {
                     Shape::Mesh(mesh.clone())
                 });
-                self.instance(walk, entity, at, matrix, shown && info.enabled && mesh.visible);
+                self.instance(walk, entity, at, matrix, shown && info.enabled && mesh.visible && !broken);
                 drawn = true;
             } else if kind == TypeId::of::<PrototypeBlock3D>() {
                 let (Some(block), (shown, Some(matrix))) = (walk.world.component::<PrototypeBlock3D>(info.id), place())
@@ -937,7 +956,7 @@ impl Extractor3D {
                     }
                     Role::Part => continue,
                 };
-                self.instance(walk, entity, at, matrix, shown && info.enabled);
+                self.instance(walk, entity, at, matrix, shown && info.enabled && !broken);
                 drawn = true;
             } else {
                 listed |= is_listed(kind);
@@ -1269,7 +1288,7 @@ impl Extractor3D {
         let posed = self.pose(walk, entity, at);
         let Some(slot) = &mut self.slots[at] else { return };
         slot.seen = self.walks;
-        let is_block = !matches!(slot.shape, Shape::Mesh(_));
+        let is_block = matches!(slot.shape, Shape::Block(_) | Shape::Cut(_));
         let rides = std::mem::replace(&mut slot.rides, is_block && hangs_on_a_body(walk.world, entity));
         let (version, ready) = slot.mesh.map_or((NONE, None), |mesh| self.meshes.get(mesh));
         let same = slot.overrides.iter().eq(entity.enabled_components::<Material3D>())
@@ -1303,7 +1322,8 @@ impl Extractor3D {
                     let mut material = match &slot.shape {
                         Shape::Block(block) => block_material(&block.material),
                         Shape::Cut(_) => block_material(name),
-                        Shape::Mesh(_) => return None,
+                        Shape::Pieces(pieces) if pieces.is_block() => block_material(name),
+                        Shape::Mesh(_) | Shape::Pieces(_) => return None,
                     };
                     material.flags |= if slot.rides { MATERIAL_OWN_GRID } else { 0 };
                     Some(material)
@@ -1312,6 +1332,17 @@ impl Extractor3D {
                 let run = self.materials.acquire((0..count).map(|i| {
                     let name = ready.slots.get(i).map_or("", String::as_str);
                     let metres = ready.texture_metres.get(i).copied().unwrap_or(f32::INFINITY);
+                    let (mut i, mut name) = (i, name);
+                    if let Shape::Pieces(pieces) = &slot.shape
+                        && name == INSIDE
+                        && !slot.overrides.iter().any(|m| m.slot == INSIDE)
+                    {
+                        if let Some(from) = pieces.picture(name) {
+                            return textured(&from, metres, &mut self.textures, &mut self.used);
+                        }
+                        // It looks like the thing itself.
+                        (i, name) = (0, ready.slots.first().map_or("", String::as_str));
+                    }
                     let named = |m: &&Material3D| if m.slot.is_empty() { i == 0 } else { m.slot == name };
                     let own = ready.materials.get(i).and_then(Option::as_ref);
                     let on = |look: &&Box<GroundLook>| if look.ground.slot.is_empty() { i == 0 } else { look.ground.slot == name };
@@ -1358,7 +1389,7 @@ impl Extractor3D {
         }
         let mut now = GpuInstance::zeroed();
         if let (Some(mesh), Some(run), true) = (slot.mesh, slot.materials, shown) {
-            let cast_shadows = !matches!(&slot.shape, Shape::Mesh(mesh) if !mesh.cast_shadows);
+            let cast_shadows = slot.shape.model().is_none_or(|mesh| mesh.cast_shadows);
             let (tint, finer, coarser) = slot.look;
             let matrix = Affine3 {
                 matrix3: matrix.matrix3 * glam::Mat3::from_diagonal(slot.scale),
@@ -1567,19 +1598,20 @@ fn mesh_of(meshes: &mut MeshTable, id: ComponentId, shape: &Shape) -> (Option<Me
         Shape::Mesh(mesh) => (meshes.file(&mesh.asset, mesh.plant()), Vec3::ONE),
         Shape::Block(block) => meshes.block(&block.spec()).map_or((None, Vec3::ONE), |(mesh, scale)| (Some(mesh), scale)),
         Shape::Cut(cut) => (meshes.cut(id, &cut.tree), Vec3::ONE),
+        Shape::Pieces(pieces) => (meshes.pieces(&pieces.of), Vec3::ONE),
     }
 }
 
 /// See `Slot::look`.
 fn look_of(shape: &Shape) -> (u32, f32, u32) {
-    match shape {
+    match shape.model() {
         // A larger scale asks for finer levels. A smaller one than the real one would also shrink the spheres
         // of the LOD test, and then a cut could have holes, so a coarser mesh says so in its flags.
-        Shape::Mesh(mesh) => {
+        Some(mesh) => {
             let finer = (-mesh.lod_bias.clamp(-8.0, 0.0)).exp2();
             (tint_of(mesh.tint), finer, coarser_flags(mesh.lod_bias.clamp(0.0, 8.0).exp2()))
         }
-        Shape::Block(_) | Shape::Cut(_) => (0, 1.0, 0),
+        None => (0, 1.0, 0),
     }
 }
 

@@ -27,6 +27,7 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
         "bone-attachment-3d": BoneAttachment3D,
         "foot-placement-3d": FootPlacement3D,
         "ragdoll-3d": Ragdoll3D,
+        "breakable-3d": Breakable3D,
         "prototype-block-3d": PrototypeBlock3D,
         "material-3d": Material3D,
         "ground-3d": Ground3D,
@@ -61,6 +62,8 @@ pub fn register_snapshot_codecs(codecs: &mut SnapshotCodecs) -> Result<(), Snaps
     // Empty between two ticks, but for what a picture still wants to show.
     codecs.host_resource::<crate::nature::Happenings>();
     codecs.host_resource::<super::GroundMasks3D>();
+    // Worked out from the scene. What is broken is in the components and in physics.
+    codecs.host_resource::<super::Pieces3D>();
     // It grows from the fields and the ground, and nothing in a tick asks for it.
     codecs.host_resource::<super::Grass3D>();
     // The engine carries them out with the next frame.

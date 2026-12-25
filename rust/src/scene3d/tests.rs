@@ -26,6 +26,7 @@ mod cooked;
 #[cfg(windows)]
 mod gpu;
 mod bones;
+mod breaking;
 mod one_world;
 mod quiet;
 mod shelf;

@@ -741,7 +741,7 @@ mod tests {
         let forearm = add("mixamorig:RightForeArm", arm, (0.0, -0.3, 0.02));
         add("mixamorig:RightHand", forearm, (0.0, -0.3, -0.02));
         add("mixamorig:Head", hips, (0.0, 0.7, 0.0));
-        Arc::new(Rig { joints, bones: vec![], clips: vec![] })
+        Arc::new(Rig { joints, ..Default::default() })
     }
 
     /// A figure at the origin, and boxes as its ground, each by its middle and size.

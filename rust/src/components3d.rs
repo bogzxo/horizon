@@ -28,6 +28,7 @@ use crate::scene::{Component, Context, EntityId, World};
 
 mod animator;
 mod attachment;
+mod breaking;
 mod grass;
 mod ground;
 mod help;
@@ -44,6 +45,8 @@ mod tests;
 
 pub use animator::{AnimationEnds3D, Animator3D, Poses, Rigs3D, provide_rig};
 pub use attachment::{BoneAttachment3D, attach_to_bone, bone_place};
+pub(crate) use breaking::{Puff, pieces_of};
+pub use breaking::{Breakable3D, Pieces3D};
 pub use grass::{Grass3D, GrassField3D, GrassGround3D, GrassPaint};
 pub(crate) use ground::GroundAsked;
 pub use ground::{Ground3D, GroundFrame, GroundLayer3D, GroundMasks3D, GroundPaint, GroundPart3D, GroundUnder, PixelRect};
