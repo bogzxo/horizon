@@ -222,6 +222,9 @@ struct Probe {
     answer: Option<Answer>,
     /// It has been drawn with light since the volume is there.
     lit: bool,
+    /// Its light doesn't count at the moment although it was drawn before, because no place was found for it or it stands somewhere else
+    /// now. When it is drawn again all of it is back in one frame.
+    gone: bool,
     /// It had light once, or no place was found for it. The groups after its own don't wait for it any more, whatever moves
     /// around it.
     once: bool,
@@ -300,6 +303,7 @@ impl Probe {
             outdated: false,
             answer: is(4).then_some(Answer { around: from.around, coarse: is(5), unsure: is(6), spans: is(7) }),
             lit: is(3),
+            gone: is(3) && !is(1),
             once: is(3) || !is(0) && !is(1),
             at: from.at.into(),
             light: from.light,
@@ -842,6 +846,10 @@ impl Work {
         }
         // The faces of a probe that goes on in the next frame.
         self.capture.submit(gpu);
+        // `doubt` has told of those that changed before.
+        if let Some(field) = &mut passes.gi.field {
+            field.jumps.clone_from(&self.jumps);
+        }
         #[cfg(test)]
         {
             let goes_on = |probe: &&Probe| !has_ended(probe);
@@ -880,6 +888,7 @@ impl Work {
             outdated: false,
             answer: None,
             lit: false,
+            gone: false,
             once: false,
             at: BESIDE,
             light: Parts::default(),
@@ -1313,7 +1322,7 @@ impl Work {
         }
         // It goes with the next submission, which is the first that sees the new light.
         if lit && last {
-            let probe = &self.probes[index as usize];
+            let probe = &mut self.probes[index as usize];
             let is = if probe.lit { probe.whole() } else { 1.0 / COMES_IN };
             gpu.queue.write_buffer(
                 &places,
@@ -1322,6 +1331,10 @@ impl Work {
             );
             if is < 1.0 {
                 self.coming.push((index, is));
+            }
+            // The pixels around it that take turns would show it one after the other.
+            if std::mem::take(&mut probe.gone) && let Some(field) = &passes.gi.field {
+                self.jumps.add(&field.grids[probe.grid as usize], index);
             }
         }
     }
@@ -1499,7 +1512,7 @@ impl Work {
         }
         // While it looks around, its light is still the one from where it stood.
         if verdict == Verdict::Off || probe.counts && !looking && verdict != Verdict::Stays {
-            (probe.counts, probe.doubts) = (false, false);
+            (probe.counts, probe.doubts, probe.gone) = (false, false, probe.lit);
             self.coming.retain(|(coming, _)| *coming != index);
             let is = if verdict == Verdict::Off { 0.0 } else { -1.0 - probe.guess };
             gpu.queue.write_buffer(&field.places, u64::from(index) * 16, bytemuck::bytes_of(&probe.at.extend(is)));

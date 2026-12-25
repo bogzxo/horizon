@@ -749,10 +749,15 @@ fn light_beside_a_thing_that_jumps_again_waits_for_no_turn() {
 
     use super::work::NO_BOX_BESIDE;
     use crate::trial::SHARE;
-    // Pixels that are more than a twentieth brighter than both of their neighbours, or darker than both. Edges hardly make any.
+    // Pixels that are more than a twentieth brighter than both of their neighbours, or darker than both. Edges hardly make any. Where
+    // there is hardly any light a twentieth of it is nothing that anybody sees, and rounding alone made 1,500 of them.
     let dots = |rig: &Rig, stage: &Stage, name: &str| {
         let lux: Vec<f32> = lux(rig, stage, name).iter().map(|l| l.dot(LUMA)).collect();
-        let is_dot = |row: &&[f32]| row[1] < 0.95 * row[0].min(row[2]) || row[1] * 0.95 > row[0].max(row[2]);
+        let least = 0.05 * lux.iter().sum::<f32>() / lux.len() as f32;
+        let is_dot = |row: &&[f32]| {
+            let most = row[0].max(row[2]);
+            most.max(row[1]) > least && (row[1] < 0.95 * row[0].min(row[2]) || row[1] * 0.95 > most)
+        };
         lux.chunks(stage.targets.size[0] as usize).flat_map(|line| line.windows(3)).filter(is_dot).count()
     };
     Rig::each(module_path!(), "light_beside_a_thing_that_jumps_again_waits_for_no_turn", |rig| {
@@ -779,6 +784,7 @@ fn light_beside_a_thing_that_jumps_again_waits_for_no_turn() {
                     run(&rig, &mut stage, 1);
                     count
                 });
+                println!("{:6} with a share of {share}, boxes {boxes}, stood {stood}: {each:?} dots in the first frames", rig.name);
                 each.into_iter().max().unwrap()
             });
             NO_BOX_BESIDE.store(false, Relaxed);
@@ -787,7 +793,7 @@ fn light_beside_a_thing_that_jumps_again_waits_for_no_turn() {
         };
         let (all_ask, bare, with) = (after(0.0, true), after(1.0, false), after(1.0, true));
         println!("{:6} dots after it stood 12, 30 and 180 frames: {all_ask:?} without turns, {bare:?} without boxes, {with:?}", rig.name);
-        assert!(bare[1] > all_ask[1] + 1000, "without the boxes there is nothing to see, so the test looks at the wrong place");
+        assert!(bare[1] > all_ask[1] + 300, "without the boxes there is nothing to see, so the test looks at the wrong place");
         assert!(with.iter().zip(&all_ask).all(|(with, all_ask)| *with <= all_ask + 200), "{all_ask:?}, {with:?}");
     });
 }
