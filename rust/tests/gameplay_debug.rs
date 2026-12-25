@@ -575,6 +575,30 @@ fn a_value_that_was_put_right_after_a_fault_stays() {
     assert_eq!(stride(&game), Some(horizon::hidl::Value::Number(7.0)));
 }
 
+/// Somebody may change something before the scripts begin, or while one stands at a line.
+#[test]
+fn a_change_of_an_editor_is_no_fault_wherever_the_game_stands() {
+    let mut game = Game::new(false);
+    set_stride(&mut game, 3);
+    game.step();
+    game.step();
+    assert_eq!(stride(&game), Some(horizon::hidl::Value::Number(3.into())));
+
+    game.attach();
+    game.breakpoints(&[game.line("this.seen +=")]);
+    game.step();
+    assert!(game.host.is_stopped());
+    set_stride(&mut game, 5);
+    game.breakpoints(&[]);
+    game.ask("continue", json!({"threadId":1}));
+    game.step();
+    assert!(!game.host.is_stopped());
+    let tick = game.host.tick();
+    game.step();
+    assert_eq!(stride(&game), Some(horizon::hidl::Value::Number(5.into())));
+    game.host.rewind_to_tick(&mut game.world, tick).unwrap();
+}
+
 /// Looking at how it would have been doesn't make the game forget that somebody changed it.
 #[test]
 fn a_preview_leaves_what_an_editor_changed() {
