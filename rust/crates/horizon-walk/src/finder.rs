@@ -212,6 +212,11 @@ impl<'a> Finder<'a> {
 }
 
 impl Ground {
+    /// The nearest place on it at most `within` metres away.
+    pub fn nearest(&self, place: Vec3, within: f32) -> Option<Vec3> {
+        Finder::new(self)?.nearest(place, within).map(|spot| spot.place)
+    }
+
     /// A way between two places, with its end and without its start. `None` when nothing leads there.
     pub fn path(&self, from: Vec3, to: Vec3) -> Option<Vec<Vec3>> {
         let mut finder = Finder::new(self)?;

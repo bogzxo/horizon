@@ -400,6 +400,11 @@ impl Ways3D {
         self.area(area)?.ground()
     }
 
+    /// All grounds that are there, by the entities of their areas.
+    pub fn grounds(&self) -> impl Iterator<Item = (EntityId, &Ground)> {
+        self.areas.iter().filter(|area| area.on).filter_map(|area| Some((area.entity, area.ground()?)))
+    }
+
     pub(super) fn area(&self, entity: EntityId) -> Option<&Area> {
         let at = self.areas.binary_search_by_key(&entity, |area| area.entity).ok()?;
         Some(&self.areas[at]).filter(|area| area.on)
