@@ -593,6 +593,43 @@ fn a_tick_that_runs_again_for_its_variables_happens_once() {
     }
 }
 
+/// A routine that began before a script was saved fails after it. The saved scripts are there already when its tick runs
+/// again for the variables, so they don't take the place of the old ones once more.
+#[test]
+fn a_fault_in_an_older_routine_reloads_nothing() {
+    let late = "behaviour Late {
+    on ready { await wait(6fr); let bad = [1, 2][9]; }
+    on reload(old) { println(\"reloaded\"); }
+}
+";
+    let source = format!("{}{late}", Game::new(false).source);
+    let scene = format!("{FLAT}entity Late {{ Late late {{}} }}\n");
+    for debugger in [false, true] {
+        let mut game = Game::in_scene(false, &source, &scene);
+        game.host.go_on_after_faults();
+        if debugger {
+            game.attach();
+        }
+        let (mut said, mut stops) = (String::new(), 0);
+        for tick in 1..12 {
+            if tick == 4 {
+                let saved = source.replace("println($\"gone {total}\");", "println($\"left {total}\");");
+                assert_ne!(saved, source);
+                game.host.reload_scripts(&mut game.world, &[ScriptSource::new("scripts/Game.hor", saved)]).unwrap();
+            }
+            game.step();
+            while game.host.is_stopped() {
+                stops += 1;
+                assert_eq!(game.stop(), ("exception".into(), game.line("let bad =")));
+                game.ask("continue", json!({"threadId":1}));
+                game.step();
+            }
+            said += &game.host.take_output();
+        }
+        assert_eq!((stops, said.matches("reloaded").count()), (usize::from(debugger), 1), "{said}");
+    }
+}
+
 /// A game after three ticks, which fails as soon as the `stride` of the hero is 0. `hook` is the line it fails behind.
 fn game_that_shares(hook: &str, debugger: bool) -> Game {
     let mut game = Game::new(false);
