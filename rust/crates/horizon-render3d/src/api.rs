@@ -12,6 +12,7 @@ use horizon_nanite::gpu::{GpuEnvironment, GpuInstance, GpuLight, GpuMaterial};
 use crate::clouds::Clouds;
 pub use crate::sky::bolt::Bolt;
 use crate::grass::GrassField;
+use crate::look::{Lens3D, Look3D};
 use crate::material::textures::level_layout;
 use crate::particles::Emitter;
 use crate::tracks::Ground;
