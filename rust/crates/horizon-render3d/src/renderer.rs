@@ -320,6 +320,7 @@ impl Render3D {
         let mut error_px: f32 = 0.0;
         let wind = (world.wind.table(), world.wind.reach());
         let wind_before = self.wind.replace(wind).unwrap_or(wind);
+        let weather = crate::weather::table(&self.gpu, scene, world);
         for (view_index, view) in world.views.iter().enumerate() {
             let size = view::render_size(view);
             if self.views.get(view_index).is_none_or(|v| v.resources.size != size) {
@@ -359,6 +360,7 @@ impl Render3D {
             // After a cut nothing has moved.
             let before = if view.cut || state.age == 0 { wind } else { wind_before };
             ((uniform.wind, uniform.detail[2]), (uniform.wind_before, uniform.detail[3])) = (wind, before);
+            uniform.weather = weather;
             let targets = &mut state.resources;
             self.gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(&uniform));
             self.uploads.lights_of(encoder, scene, view_index);

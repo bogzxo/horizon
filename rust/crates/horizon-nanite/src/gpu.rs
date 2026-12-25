@@ -18,6 +18,20 @@ pub struct GpuView {
     pub detail: [f32; 4],
     /// The wind of this frame and of the last one.
     pub wind: GpuWind, pub wind_before: GpuWind,
+    pub weather: GpuWeather,
+}
+/// The weather as everything in the picture sees it. All of it is 0 in a world without any.
+#[repr(C)] #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct GpuWeather {
+    /// From 0 to 1: how hard it rains and snows, how wet what lies under the open sky is, and how full puddles are.
+    pub rain: f32, pub snow: f32, pub wetness: f32, pub puddles: f32,
+    /// Metres of snow, clouds from 0 to 1, and seconds since the start.
+    pub snow_depth: f32, pub clouds: f32, pub seconds: f32, pub pad: f32,
+    /// The middle of the map of what covers the ground along x and z, cells of its finer level in a metre, and the metres up to
+    /// which that one is used, 0 without a map. See `cover.wgsl` of `horizon-render3d`.
+    pub cover_at: [f32; 2], pub cover_scale: f32, pub cover_reach: f32,
+    /// For what comes later.
+    pub reserved: [f32; 4],
 }
 /// The wind at one moment, as `wind.rs` of `horizon-render3d` makes and `gusts.wgsl` reads it.
 #[repr(C)] #[derive(Clone, Copy, Debug, PartialEq, Pod, Zeroable)]
@@ -155,7 +169,7 @@ pub struct HMeshPage {
 
 macro_rules! layout { ($($t:ty = $size:literal),* $(,)?) => { $(const _: () = assert!(size_of::<$t>() == $size);)* } }
 layout! {
-    GpuView = 12704, GpuWind = 6160, GpuInstance = 128, GpuMesh = 64, GpuClusterHeader = 96, GpuBvhChild = 48, GpuBvhNode = 384,
+    GpuView = 12768, GpuWind = 6160, GpuWeather = 64, GpuInstance = 128, GpuMesh = 64, GpuClusterHeader = 96, GpuBvhChild = 48, GpuBvhNode = 384,
     GpuWorkItem = 8, GpuVisibleCluster = 8, GpuCullParams = 16, GpuRasterParams = 16, GpuFrameArgs = 128,
     GpuMaterial = 128, GpuLight = 64, GpuFroxelView = 96, GpuShadowView = 96, GpuEnvironment = 96,
     HMeshHeader = 144, HMeshPage = 64,
@@ -300,6 +314,18 @@ pub const MATERIAL_TWO_SIDED: u32 = 4;
 pub const MATERIAL_VERTEX_MASK: u32 = 8;
 /// The grid of a prototype block moves and turns with it.
 pub const MATERIAL_OWN_GRID: u32 = 16;
+/// From this bit on, how much water a material soaks up, see [`GpuMaterial::soaking`].
+pub const MATERIAL_SOAKS_SHIFT: u32 = 24;
+
+impl GpuMaterial {
+    /// Says how much water it soaks up, from 0 for metal and glass to 1 for sand. The more, the darker it gets when it is wet. One
+    /// that doesn't say it is taken by its roughness.
+    pub fn soaking(mut self, share: f32) -> Self {
+        let told = 1 + (share.clamp(0.0, 1.0) * 254.0 + 0.5) as u32;
+        self.flags = self.flags & ((1 << MATERIAL_SOAKS_SHIFT) - 1) | told << MATERIAL_SOAKS_SHIFT;
+        self
+    }
+}
 
 /// `GpuLight::kind`.
 pub const LIGHT_OMNI: u32 = 0;

@@ -23,14 +23,17 @@ use crate::material::textures::map_bindings;
 use crate::pass::*;
 use crate::inputs::Input;
 use crate::resources::*;
-use crate::shaders::{COMMON, DRIFT, GEOMETRY, GUSTS, RESOLVE, TYPES, WIND};
+use crate::shaders::{COMMON, COVER as COVER_MAP, DRIFT, GEOMETRY, GUSTS, RESOLVE, TYPES, WIND};
 use crate::sky::bind;
+use crate::weather::Weather3D;
 
 const C: ShaderStages = ShaderStages::COMPUTE;
 const V: ShaderStages = ShaderStages::VERTEX;
 const F: ShaderStages = ShaderStages::FRAGMENT;
 const VF: ShaderStages = ShaderStages::VERTEX_FRAGMENT;
-const SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, DRIFT, include_str!("grass.wgsl")];
+const SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, DRIFT, GRASS, include_str!("dry.wgsl")];
+const WET_SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, DRIFT, GRASS, COVER_MAP, include_str!("wet.wgsl")];
+const GRASS: &str = include_str!("grass.wgsl");
 
 pub const PASSES: &[PassDesc] = &[
     PassDesc {
@@ -65,6 +68,23 @@ pub const PASSES: &[PassDesc] = &[
         shader: SHADER,
         groups: &[&[uniform::<GpuField>(1, C), storage(8, C), storage_mut(9, C)], &[], &[storage(0, C)], &map_bindings(C)],
     },
+    // Only made once something is wet.
+    PassDesc {
+        entry: "vs_grass",
+        also: &["fs_grass"],
+        kind: PassKind::IndirectDraw,
+        max_storage: 3,
+        shader: WET_SHADER,
+        groups: &[&[uniform::<GpuView>(0, VF), uniform::<GpuField>(1, VF), storage(2, V), storage(5, V), storage(7, V), texture_load(10, V)]],
+    },
+    PassDesc {
+        entry: "vs_grass_ground",
+        also: &["fs_grass_ground"],
+        kind: PassKind::Draw,
+        max_storage: 2,
+        shader: WET_SHADER,
+        groups: &[&[uniform::<GpuView>(0, F), uniform::<GpuField>(1, F), storage(2, F), texture_depth(6, F), storage(7, F), texture_load(10, F)]],
+    },
 ];
 const DRAW_GROUP: &[BindGroupLayoutEntry] =
     &[uniform::<GpuView>(0, VF), uniform::<GpuField>(1, VF), storage(2, V), storage(5, V), storage(7, V)];
@@ -72,6 +92,8 @@ const PICK: usize = 0;
 const DRAW: usize = 1;
 const COVER: usize = 2;
 const EARTHS: usize = 3;
+const WET_DRAW: usize = 4;
+const WET_COVER: usize = 5;
 
 /// `BUNDLE` in grass.wgsl, the most bundles that a field has room for of each detail, and the bends of a blade by its detail.
 const BUNDLE: u32 = 32;
@@ -433,15 +455,22 @@ impl GpuField {
     }
 }
 
+/// What draws grass. There is a second one for wet grass.
+struct Brushes {
+    /// Of the blades and of the ground under them.
+    layouts: [Vec<wgpu::BindGroupLayout>; 2],
+    /// By detail.
+    draw: [wgpu::RenderPipeline; 3],
+    cover: [wgpu::RenderPipeline; 2],
+}
+
 /// Made with the first grass, so a world without any pays nothing.
 struct Kit {
     /// By pass and group.
     layouts: [Vec<wgpu::BindGroupLayout>; 4],
     pick: wgpu::ComputePipeline,
     earths: wgpu::ComputePipeline,
-    cover: [wgpu::RenderPipeline; 2],
-    /// By detail.
-    draw: [wgpu::RenderPipeline; 3],
+    dry: Brushes,
     corners: wgpu::Buffer,
     /// Arguments of draws of nothing, copied before the bundles are counted.
     nothing: wgpu::Buffer,
@@ -464,16 +493,26 @@ struct Patch {
     uniform: Input,
     /// Arguments of the three draws.
     draws: wgpu::Buffer,
-    #[cfg(test)]
     bundles: wgpu::Buffer,
+    /// The colours of `earths`.
+    colors: wgpu::Buffer,
     pick: wgpu::BindGroup,
-    draw: wgpu::BindGroup,
-    cover: wgpu::BindGroup,
+    /// Of the blades and of the ground under them.
+    dry: [wgpu::BindGroup; 2],
+    /// The same for wet grass, for the generation of the scene, which has the map of what is under a roof.
+    wet: Option<(u64, [wgpu::BindGroup; 2])>,
+}
+
+impl Patch {
+    fn groups(&self, wet: bool) -> &[wgpu::BindGroup; 2] {
+        self.wet.as_ref().filter(|_| wet).map_or(&self.dry, |(_, groups)| groups)
+    }
 }
 
 #[derive(Default)]
 pub struct Grass {
     kit: Late<Kit>,
+    wet: Late<Brushes>,
     /// The materials and their pictures, for the generations of the scene and of the maps.
     materials: Option<([u64; 2], [wgpu::BindGroup; 2])>,
     /// By view, and then by field. A field that is out of reach has none.
@@ -482,35 +521,31 @@ pub struct Grass {
     told: bool,
 }
 
-impl Kit {
-    fn new(gpu: &Gpu) -> Self {
-        let layouts = [PICK, DRAW, COVER, EARTHS].map(|at| PASSES[at].bind_group_layouts(&gpu.device));
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("grass"),
-            source: wgpu::ShaderSource::Wgsl(PASSES[0].source().into()),
-        });
-        let layout = |at: usize| PASSES[at].pipeline_layout(&gpu.device, &layouts[at]);
-        let compute = |at: usize| {
-            gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(PASSES[at].entry),
-                layout: Some(&layout(at)),
-                module: &module,
-                entry_point: Some(PASSES[at].entry),
-                compilation_options: Default::default(),
-                cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
-            })
-        };
+fn module_of(gpu: &Gpu, pass: &PassDesc) -> wgpu::ShaderModule {
+    let source = wgpu::ShaderSource::Wgsl(pass.source().into());
+    gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("grass"), source })
+}
+
+impl Brushes {
+    fn wet(gpu: &Gpu) -> Self {
+        Self::new(gpu, &module_of(gpu, &PASSES[WET_DRAW]), [WET_DRAW, WET_COVER])
+    }
+
+    fn new(gpu: &Gpu, module: &wgpu::ShaderModule, passes: [usize; 2]) -> Self {
+        let [blades, below] = passes.map(|at| &PASSES[at]);
+        let layouts = [blades, below].map(|pass| pass.bind_group_layouts(&gpu.device));
+        let [for_blades, for_below] = [(blades, &layouts[0]), (below, &layouts[1])].map(|(pass, own)| pass.pipeline_layout(&gpu.device, own));
         let draw = |at: usize| {
             let detail = at as f64;
             let constants = &[("DETAIL", detail)];
             let options = || wgpu::PipelineCompilationOptions { constants, ..Default::default() };
             let targets = [GB_COLOR_FORMAT, GB_NORMAL_FORMAT, GB_PARAMS_FORMAT, HDR_FORMAT, MOTION_FORMAT];
             gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(PASSES[1].entry),
-                layout: Some(&layout(1)),
+                label: Some(blades.entry),
+                layout: Some(&for_blades),
                 vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some(PASSES[1].entry),
+                    module,
+                    entry_point: Some(blades.entry),
                     compilation_options: options(),
                     buffers: &[],
                 },
@@ -518,8 +553,8 @@ impl Kit {
                 depth_stencil: Some(crate::raster::hardware::depth_state()),
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(PASSES[1].also[0]),
+                    module,
+                    entry_point: Some(blades.also[0]),
                     compilation_options: options(),
                     targets: &targets.map(|format| Some(format.into())),
                 }),
@@ -539,11 +574,11 @@ impl Kit {
             let colour = wgpu::ColorTargetState { format: GB_COLOR_FORMAT, blend, write_mask: colour };
             let params = wgpu::ColorTargetState { format: GB_PARAMS_FORMAT, blend: None, write_mask: params };
             gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(PASSES[2].entry),
-                layout: Some(&layout(2)),
+                label: Some(below.entry),
+                layout: Some(&for_below),
                 vertex: wgpu::VertexState {
-                    module: &module,
-                    entry_point: Some(PASSES[2].entry),
+                    module,
+                    entry_point: Some(below.entry),
                     compilation_options: options(),
                     buffers: &[],
                 },
@@ -551,8 +586,8 @@ impl Kit {
                 depth_stencil: None,
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
-                    module: &module,
-                    entry_point: Some(PASSES[2].also[0]),
+                    module,
+                    entry_point: Some(below.also[0]),
                     compilation_options: options(),
                     targets: &[Some(colour), Some(params)],
                 }),
@@ -560,8 +595,40 @@ impl Kit {
                 cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             })
         };
+        let (draw, cover) = join(|| array_at_once(draw), || array_at_once(cover));
+        Self { layouts, draw, cover }
+    }
+
+    /// The groups of a field, of its blades and of the ground under them.
+    fn groups(&self, ctx: &FrameContext<'_>, patch: [&wgpu::Buffer; 3], given: &Input, map: Option<&wgpu::TextureView>) -> [wgpu::BindGroup; 2] {
+        let [land, bundles, colors] = patch.map(|buffer| buffer.as_entire_binding());
+        let shared = [(0, ctx.targets.uniform.as_entire_binding()), (1, given.binding()), (2, land), (7, colors)];
+        let depth = wgpu::BindingResource::TextureView(&ctx.targets.depth.view);
+        let mut own = [(5, bundles), (6, depth)].into_iter();
+        [0, 1].map(|at| {
+            let map = map.map(|view| (10, wgpu::BindingResource::TextureView(view)));
+            let entries: Vec<_> = shared.iter().cloned().chain(own.next()).chain(map).collect();
+            bind(ctx.gpu, PASSES[[DRAW, COVER][at]].entry, &self.layouts[at][0], &entries)
+        })
+    }
+}
+
+impl Kit {
+    fn new(gpu: &Gpu) -> Self {
+        let layouts = [PICK, DRAW, COVER, EARTHS].map(|at| PASSES[at].bind_group_layouts(&gpu.device));
+        let module = module_of(gpu, &PASSES[PICK]);
+        let compute = |at: usize| {
+            gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(PASSES[at].entry),
+                layout: Some(&PASSES[at].pipeline_layout(&gpu.device, &layouts[at])),
+                module: &module,
+                entry_point: Some(PASSES[at].entry),
+                compilation_options: Default::default(),
+                cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
+            })
+        };
         let computes = || array_at_once(|at| compute([PICK, EARTHS][at]));
-        let ([pick, earths], (draw, cover)) = join(computes, || join(|| array_at_once(draw), || array_at_once(cover)));
+        let ([pick, earths], dry) = join(computes, || Brushes::new(gpu, &module, [DRAW, COVER]));
         let (corners, parts) = corners();
         let args = parts.map(|part| [part.len() as u32, 0, part.start as u32, 0, 0]);
         let nothing = storage_buffer(gpu, "no grass", size_of_val(&args) as u64);
@@ -573,7 +640,7 @@ impl Kit {
             mapped_at_creation: false,
         });
         gpu.queue.write_buffer(&indices, 0, bytemuck::cast_slice(&corners));
-        Self { layouts, pick, earths, draw, cover, corners: indices, nothing }
+        Self { layouts, pick, earths, dry, corners: indices, nothing }
     }
 
     fn patch(&self, ctx: &FrameContext<'_>, field: &GrassField, reach: f32) -> Patch {
@@ -597,17 +664,13 @@ impl Kit {
         let view = ctx.targets.uniform.as_entire_binding();
         let (given, land) = (uniform.binding(), buffer.as_entire_binding());
         let pick = [
-            (0, view.clone()),
+            (0, view),
             (1, given.clone()),
-            (2, land.clone()),
+            (2, land),
             (3, draws.as_entire_binding()),
             (4, bundles.as_entire_binding()),
         ];
-        let depth = wgpu::BindingResource::TextureView(&ctx.targets.depth.view);
-        let look = [(1, given.clone()), (8, list.as_entire_binding()), (9, colors.as_entire_binding())];
-        let colors = (7, colors.as_entire_binding());
-        let cover = [(0, view.clone()), (1, given.clone()), (2, land.clone()), (6, depth), colors.clone()];
-        let draw = [(0, view), (1, given), (2, land), (5, bundles.as_entire_binding()), colors];
+        let look = [(1, given), (8, list.as_entire_binding()), (9, colors.as_entire_binding())];
         let group = |at: usize, entries: &[_]| bind(gpu, PASSES[at].entry, &self.layouts[at][0], entries);
         Patch {
             made_for: ctx.targets.generation(),
@@ -619,12 +682,12 @@ impl Kit {
             rooms,
             look: group(EARTHS, &look),
             pick: group(PICK, &pick),
-            draw: group(DRAW, &draw),
-            cover: group(COVER, &cover),
+            dry: self.dry.groups(ctx, [&buffer, &bundles, &colors], &uniform, None),
+            wet: None,
             uniform,
             draws,
-            #[cfg(test)]
             bundles,
+            colors,
         }
     }
 }
@@ -665,7 +728,9 @@ impl Grass {
 
     /// The pipelines, ahead of the first frame, if it has grass or `always`.
     pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, always: bool) {
-        self.kit.prepare(always || world.grass.iter().any(|field| field.grows()), || Kit::new(gpu));
+        let grows = world.grass.iter().any(|field| field.grows());
+        self.kit.prepare(always || grows, || Kit::new(gpu));
+        self.wet.prepare(grows && world.weather.as_ref().is_some_and(Weather3D::gets_wet), || Brushes::wet(gpu));
     }
 
     #[cfg(test)]
@@ -674,7 +739,7 @@ impl Grass {
     }
 
     pub fn is_making(&self) -> bool {
-        self.kit.is_making()
+        self.kit.is_making() || self.wet.is_making()
     }
 
     /// Draws all fields over the G-buffer, the depth and the motion.
@@ -702,6 +767,10 @@ impl Grass {
             return;
         }
         let Some(kit) = self.kit.get(ctx.gpu, Kit::new) else { return };
+        // They start to be made with the first drop, and by then nothing is wet yet.
+        let weather = ctx.world.weather.as_ref().filter(|weather| weather.gets_wet());
+        let wet = weather.and_then(|_| self.wet.get(ctx.gpu, Brushes::wet)).filter(|_| weather.is_some_and(Weather3D::is_wet));
+        let wet = wet.and_then(|brushes| Some((&*brushes, ctx.scene.cover.view()?)));
         for (at, field) in near.iter().copied() {
             let (reach, wanted) = (field.reach.min(MOST_REACH) * amount, field.full * amount);
             let fits = |p: &Patch| {
@@ -737,6 +806,13 @@ impl Grass {
             let given = GpuField::new(field, ctx.view.camera.position, reach, full, field.soft(&fields), ctx.world.environment.sun_direction);
             patch.uniform.write(0, bytemuck::bytes_of(&given));
             ctx.encoder.copy_buffer_to_buffer(&kit.nothing, 0, &patch.draws, 0, kit.nothing.size());
+            if let Some((brushes, map)) = wet {
+                let made_for = ctx.scene.generation();
+                if patch.wet.as_ref().is_none_or(|(old, _)| *old != made_for) {
+                    let groups = brushes.groups(ctx, [&patch.land, &patch.bundles, &patch.colors], &patch.uniform, Some(map));
+                    patch.wet = Some((made_for, groups));
+                }
+            }
         }
         let drawn: Vec<_> = near.iter().filter_map(|(at, field)| Some((patches[*at].as_ref()?, *field))).collect();
         let pass = ctx.encoder.compute("grass in view");
@@ -767,6 +843,7 @@ impl Grass {
             pass.dispatch_workgroups(wide, long, 1);
         }
 
+        let brushes = wet.map_or(&kit.dry, |(brushes, _)| brushes);
         let t = &*ctx.targets;
         let load = |view| {
             let ops = wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store };
@@ -785,8 +862,8 @@ impl Grass {
                 continue;
             }
             pass.set_scissor_rect(x, y, width, height);
-            pass.set_bind_group(0, &patch.cover, &[]);
-            for part in &kit.cover {
+            pass.set_bind_group(0, &patch.groups(wet.is_some())[1], &[]);
+            for part in &brushes.cover {
                 pass.set_pipeline(part);
                 pass.draw(0..3, 0..1);
             }
@@ -804,8 +881,8 @@ impl Grass {
         });
         pass.set_index_buffer(kit.corners.slice(..), wgpu::IndexFormat::Uint16);
         for (patch, _) in &drawn {
-            pass.set_bind_group(0, &patch.draw, &[]);
-            for (detail, pipeline) in (0u64..).zip(&kit.draw) {
+            pass.set_bind_group(0, &patch.groups(wet.is_some())[0], &[]);
+            for (detail, pipeline) in (0u64..).zip(&brushes.draw) {
                 pass.set_pipeline(pipeline);
                 pass.draw_indexed_indirect(&patch.draws, detail * DRAW_SIZE);
             }

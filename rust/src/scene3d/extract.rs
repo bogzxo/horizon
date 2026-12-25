@@ -18,7 +18,7 @@ use crate::components3d::{
 };
 use crate::core::Color;
 use crate::core::diagnostics::SlowRender;
-use crate::nature::{Water3D, Weather, WeatherNow};
+use crate::nature::{Outside, Water3D, Weather, WeatherNow};
 use crate::physics3d::{CharacterBody3D, RigidBody3D};
 use crate::render3d::debug::MARKED;
 use crate::render3d::grass::{Earth, GrassField, gives};
@@ -26,7 +26,7 @@ use crate::render3d::nanite::gpu::*;
 use crate::render3d::wind::{Wind, phase};
 use crate::render3d::{
     Camera, DebugView, GpuLayer, LightProbeVolume, LightStore, MeshHandle, Pick3D, PickAnswer, PickTicket,
-    Projection3D, ReflectionProbe, Settings3D, Stats3D, View3D,
+    Projection3D, ReflectionProbe, Settings3D, Stats3D, View3D, Weather3D,
 };
 use crate::scene::{Component, ComponentId, Entity, EntityId, SeenChanges, World};
 
@@ -36,6 +36,7 @@ use super::link::{Link, WorldFrame3D};
 use super::materials::{GroundLook, MaterialTable, RunId, block_material, ground, imported, textured};
 use super::meshes::{MeshTable, Meshes3D};
 use super::ring::Ring;
+use super::roofs::Roofs;
 use super::textures::{TextureTable, Used};
 use super::uses::{UseTable, UsesId};
 use visits::{Passed, Visits, is_listed, put};
@@ -311,6 +312,7 @@ pub struct Extractor3D {
     rain: rain::Rain,
     waters: waters::Seen,
     splashes: splashes::Splashes,
+    roofs: Roofs,
 }
 
 impl Extractor3D {
@@ -625,11 +627,12 @@ impl Extractor3D {
 
         let camera = views.first().and_then(|view| view.camera).or(own.map(|(_, camera)| camera)).map(|camera| camera.position);
         let wind = self.wind_of_frame(world, interpolation, cut);
+        let weather = self.weather_of_frame(world, camera);
         let around = particles::Around { world, time: self.time, wind: wind.speed(), camera, drawn, cut };
         self.flows.go_on(&around, &mut self.materials, &mut self.textures, &mut self.uses, &mut self.used);
         self.rain_falls(world, wind.speed(), camera, cut);
-        let weather = self.weather.as_ref().map(|weather| (weather, self.time));
-        self.waters.look(world, weather, interpolation);
+        let asked = self.weather.as_ref().map(|weather| (weather, self.time));
+        self.waters.look(world, asked, interpolation);
         self.splashes.look(world, self.time, cut, &mut self.flows.out);
 
         let moved = self.ring.advance();
@@ -700,6 +703,7 @@ impl Extractor3D {
                 });
             }
             out.environment = environment;
+            out.weather = weather;
             // Without anything to move, a wind that is somewhere else in every frame would only keep the renderer awake.
             let moves = self.swaying > 0 || !out.grass.is_empty() || self.flows.feels_wind();
             out.wind = if moves { wind } else { Wind::default() };
@@ -750,6 +754,17 @@ impl Extractor3D {
         self.rain.fall(&sky, &mut self.flows.out);
         // Drops land too, and in an editor that is what makes the ground known.
         self.flows.lands |= now.rain + now.snow > 0.0;
+    }
+
+    /// Rain, snow and what they leave behind. `None` if the scene has no weather.
+    fn weather_of_frame(&mut self, world: &World, camera: Option<Vec3>) -> Option<Weather3D> {
+        let now = world.resources.get::<WeatherNow>().map(WeatherNow::outside);
+        let Outside { rain, snow, wetness, puddles, snow_depth, clouds, seconds, .. } =
+            now.or_else(|| self.weather.as_ref().map(|weather| WeatherNow::settled(weather, self.time).outside()))?;
+        // Nobody sees a roof before something comes down.
+        let falls = rain + snow + wetness + puddles + snow_depth > 0.0;
+        let cover = camera.filter(|_| falls).and_then(|eye| self.roofs.around(world, eye));
+        Some(Weather3D { rain, snow, wetness, puddles, snow_depth, clouds, seconds, cover })
     }
 
     /// Which materials the grass stands on, by their places in this frame.

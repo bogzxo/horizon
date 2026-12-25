@@ -25,6 +25,7 @@ use horizon::render3d::{
 };
 
 use crate::Outcome;
+use crate::rain::Rain;
 use crate::scene::{Light, Model, Place, Show};
 use crate::still::Parts;
 use crate::walk::{Fill, Room};
@@ -41,6 +42,8 @@ pub struct Stage {
     /// At full strength, each with whether it may cast shadows and the light it belongs to.
     lamps: Vec<(GpuLight, bool, Option<String>)>,
     room: Option<Room>,
+    /// With `wet=`.
+    rain: Option<Rain>,
     /// The show has a list of boxes with light probes.
     probes: bool,
     /// For each instance, the light it belongs to.
@@ -309,6 +312,7 @@ impl Stage {
             lamps: show.lamps.iter().map(|lamp| (lamp.gpu(), lamp.shadows, lamp.light.clone())).collect(),
             room: show.room.clone(),
             waters: show.waters.clone(),
+            rain: None,
             probes: !show.light_probes.is_empty(),
             render,
             layers: GpuLayers::default(),
@@ -380,6 +384,7 @@ impl Stage {
     fn surround(&mut self, view: &View3D, light: &Light) -> Fill {
         let fill = self.fill(view.camera.position, light);
         self.world.environment = light.environment(fill);
+        self.world.weather = self.rain.as_mut().map(|rain| rain.around(view.camera.position));
         fill
     }
 
@@ -396,6 +401,40 @@ impl Stage {
         let fill = self.surround(&view, light);
         self.world.views = vec![View3D { previous, ..view }];
         fill
+    }
+
+    /// From now on everything under the open sky is so wet, for cameras around `middle`.
+    pub fn rain(&mut self, wetness: f32, middle: Vec2) -> Outcome<()> {
+        self.rain = Some(Rain::new(self, wetness, middle)?);
+        Ok(())
+    }
+
+    /// The depth of a view in which only some instances are, once none of their pages is missing. After it comes a
+    /// [`look`](Self::look), which brings the others back.
+    pub fn depth_of(&mut self, view: View3D, is_there: impl Fn(&GpuInstance) -> bool) -> Outcome<Vec<f32>> {
+        // Probes would be drawn in a light that no view has.
+        let probes = (std::mem::take(&mut self.world.light_probes), std::mem::take(&mut self.world.probes));
+        let grass = std::mem::take(&mut self.world.grass);
+        self.world.views = vec![view];
+        for instance in &mut self.world.instances {
+            let there = is_there(instance);
+            instance.flags = instance.flags & !INSTANCE_VISIBLE | if there { INSTANCE_VISIBLE } else { 0 };
+        }
+        self.world.epoch += 2;
+        (self.still, self.jitter) = (0, Vec2::ZERO);
+        let mut quiet = 0;
+        while quiet < 8 {
+            if self.still > 2_000 {
+                return Err("shapes are still missing in the view from above".into());
+            }
+            self.frame_ms()?;
+            quiet = if self.stats().pages_missing == 0 { quiet + 1 } else { 0 };
+        }
+        let encoder = self.record();
+        let depth = self.read(encoder, &self.targets()?.depth.texture)?;
+        (self.world.light_probes, self.world.probes) = probes;
+        self.world.grass = grass;
+        Ok(depth)
     }
 
     /// Draws a frame and waits for it. Milliseconds, with what the processor does for it.

@@ -8,7 +8,8 @@
 //
 // With the distance blades go one by one, always the ones with the highest numbers, and those that stay grow wider.
 // So the ground stays covered alike, and nothing jumps. Towards its reach grass turns into the ground that it stands on.
-// Put it after common.wgsl, types.wgsl, geometry.wgsl, gusts.wgsl, wind.wgsl, resolve.wgsl, whose motion and maps it uses, and drift.wgsl.
+// Put it after common.wgsl, types.wgsl, geometry.wgsl, gusts.wgsl, wind.wgsl, resolve.wgsl, whose motion and maps it uses, and drift.wgsl,
+// and dry.wgsl or wet.wgsl of this folder after it.
 struct Field {
     origin: vec2<f32>,                // of sample 0, in world space
     spacing: f32,                     // metres between two samples
@@ -355,7 +356,7 @@ fn vs_grass(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instanc
     let dry = min(0.45 * clump.y + 0.35 * patches + select(0.0, 0.6, b.z > 0.94), 1.0);
     let steep = abs(dot(eye, ground_here.normal));
     let earth = earth_at(foot + view.camera_pos, pixel / max(steep, 0.05));
-    let colors = colors_on(earth, EVEN);
+    let colors = rained_on(colors_on(earth, EVEN), earth.gives, foot + view.camera_pos, ground_here.normal);
     let look = mix(vec3<f32>(1.0), DRY, dry) * (0.75 + 0.35 * clump.x + 0.2 * (b.x - 0.5));
     return Blade(view.view_proj * vec4<f32>(position, 1.0), position, normal, t, far, under,
         (blown_before - blown) * t * t, mix(colors.low * look, colors.bare, far), mix(colors.high * look, colors.bare, far),
@@ -456,7 +457,7 @@ fn fs_grass_ground(@builtin(position) at: vec4<f32>) -> Fallen {
         if there_is <= 0.5 { discard; }
         // The alpha of the colour is how much of a metal it is.
         let light = light_under(much, shade_in(cover(here), steep, softened(distance)));
-        return Fallen(vec4<f32>(0.0), vec4<f32>(1.0, light.y, 0.0, leaf_with(light.z)));
+        return Fallen(vec4<f32>(0.0), vec4<f32>(film(1.0), light.y, 0.0, leaf_with(light.z)));
     }
     // The strands have their shade already. What is seen of the ground between them gets it here.
     var beside = 1.0;
@@ -474,7 +475,7 @@ fn fs_grass_ground(@builtin(position) at: vec4<f32>) -> Fallen {
     let gone = settled(distance);
     let light = light_under(much, shade_in(cover(here), steep, softened(distance)));
     let earth = earth_at(p + view.camera_pos, pixel / max(steep, 0.05));
-    let colors = colors_on(earth, 1.0 / DRY);
+    let colors = rained_on(colors_on(earth, 1.0 / DRY), earth.gives, p + view.camera_pos, here.normal);
     let color = mix(mix(colors.low, colors.high, 0.3) * DRY * bright, colors.bare, gone) * light.x;
     return Fallen(vec4<f32>(sqrt(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0))) * (there_is / whole), whole), vec4<f32>(0.0));
 }
@@ -505,7 +506,7 @@ fn fs_grass(in: Blade) -> Written {
     out.color = vec4<f32>(sqrt(color), 0.0);
     out.normal = pack2x16snorm(select(folded, p, n.z >= 0.0));
     // The blades around it stand before the bright sky near the horizon, which is most of what an upright blade mirrors.
-    out.params = vec4<f32>(mix(0.6, 0.9, in.settled), light.y, THROUGH * (1.0 - in.settled), leaf_with(light.z * light.z * mix(0.6, 1.0, in.settled)));
+    out.params = vec4<f32>(film(mix(0.6, 0.9, in.settled)), light.y, THROUGH * (1.0 - in.settled), leaf_with(light.z * light.z * mix(0.6, 1.0, in.settled)));
     out.emissive = vec4<f32>(0.0);
     let before = in.position + in.blown + view.camera_pos - view.prev_camera_pos;
     out.motion = pack2x16float(motion_from(vec4<f32>(before, 1.0), vec4<f32>(in.position, 1.0)));

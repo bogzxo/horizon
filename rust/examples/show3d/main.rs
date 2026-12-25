@@ -46,9 +46,12 @@
 //! With `trials=list.txt` it goes through settings of the switches that the engine has for what is being tried, in turns with
 //! the first one, and says for each what it saves and how far its picture is from that of the first one, see [`turns`]. Together
 //! with `walk` and `while=` each goes the walk. `steps=450` makes a walk shorter, in fewer and larger steps.
+//!
+//! With `wet=0.8` all of it is shown after rain, and what lies under a roof stays dry, see [`rain`].
 
 mod busy;
 mod moving;
+mod rain;
 mod scene;
 mod shifting;
 mod stage;
@@ -64,7 +67,7 @@ mod ways;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use horizon::graphics::ToneMap;
 
 use scene::{Light, Show, exposure, view};
@@ -95,6 +98,7 @@ struct Options {
     times: Option<usize>,
     trials: Option<String>,
     steps: Option<u32>,
+    wet: Option<f32>,
     regions: Vec<Region>,
     film: bool,
     light: bool,
@@ -125,6 +129,7 @@ fn options() -> Outcome<Options> {
         times: None,
         trials: None,
         steps: None,
+        wet: None,
         regions: vec![],
         film: false,
         light: false,
@@ -154,6 +159,7 @@ fn options() -> Outcome<Options> {
             Some(("times", count)) => options.times = Some(count.parse::<usize>()?.max(2)),
             Some(("trials", file)) => options.trials = Some(file.into()),
             Some(("steps", count)) => options.steps = Some(count.parse::<u32>()?.max(100)),
+            Some(("wet", share)) => options.wet = Some(share.parse::<f32>()?.clamp(0.0, 1.0)),
             Some(("region", region)) => options.regions.push(Region::read(region)?),
             Some(("without", parts)) => options.parts = Parts::without(parts)?,
             Some(("samples", count)) => options.samples = count.parse::<u32>()?.max(1),
@@ -193,6 +199,11 @@ fn main() -> Outcome<()> {
     let mut stage = Stage::new(options.vulkan, &options.project, &show, options.anew)?;
     println!("{}: ready after {:.1} s", stage.name, start.elapsed().as_secs_f32());
     println!("{} triangles in all shapes, {} lamps", stage.shape_triangles(), show.lamps.len());
+    if let Some(wetness) = options.wet {
+        let sum: Vec3 = show.cameras.iter().map(|shot| shot.from).sum();
+        let middle = sum / show.cameras.len().max(1) as f32;
+        stage.rain(wetness, Vec2::new(middle.x, middle.z))?;
+    }
     let wanted = |name: &str| options.only.as_ref().is_none_or(|only| only.split(',').any(|one| one == name));
     if options.walk {
         for light in show.lights.iter().filter(|light| wanted(&light.name)) {

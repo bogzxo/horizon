@@ -311,7 +311,7 @@ impl Passes {
         let clear = || join(|| glass.make(gpu, world, all), || water.make(gpu, world, all));
         let four = || join(clear, || self.probe.make(gpu, world, view, all));
         let five = || join(|| self.fog.make(gpu, &sampler, world, all), || self.grass.make(gpu, world, all));
-        let six = || self.particles.make(gpu, &sampler, world, all);
+        let six = || join(|| self.particles.make(gpu, &sampler, world, all), || self.material.make(gpu, world));
         let seven = || {
             if captures {
                 cull.make_captures(gpu);
@@ -352,6 +352,7 @@ impl Passes {
     pub fn is_making(&self) -> bool {
         self.light.is_making()
             || self.water.is_making()
+            || self.material.is_making()
             || self.glass.is_making()
             || self.probe.is_making()
             || self.fog.is_making()

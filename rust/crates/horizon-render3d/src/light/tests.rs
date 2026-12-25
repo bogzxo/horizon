@@ -115,6 +115,7 @@ impl Stage {
         (uniform.wind, uniform.detail[2]) = (world.wind.table(), world.wind.reach());
         (uniform.wind_before, uniform.detail[3]) = (self.wind_before.table(), self.wind_before.reach());
         self.wind_before = world.wind;
+        uniform.weather = crate::weather::table(gpu, &mut self.scene, world);
         write(&self.targets.uniform, bytemuck::bytes_of(&uniform));
 
         let mut encoder = rig.device.encoder("lighting test");
@@ -194,7 +195,7 @@ pub struct Shot {
     pub size: [u32; 2],
     pub hdr: Vec<Vec3>,
     pub depth: Vec<f32>,
-    color: Vec<u32>,
+    pub color: Vec<u32>,
     pub normal: Vec<u32>,
     params: Vec<u32>,
 }

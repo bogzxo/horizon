@@ -230,7 +230,7 @@ fn shade(group: vec3<u32>, local: vec2<u32>, kind: u32) {
         }
         if kind == FOLIAGE { g.clearcoat = material.reserved.x; }
     }
-    fill(found.pixel, kind, g, s.to_eye);
+    fill(found.pixel, kind, weathered(kind, g, s, soaks(material, g.roughness)), s.to_eye);
 }
 
 @compute @workgroup_size(8, 8)

@@ -4,6 +4,7 @@ use horizon_nanite::gpu::*;
 use horizon_nanite::mesh3d::primitives;
 
 use super::*;
+use crate::cover::Cover;
 use crate::light::tests::{NOON_LUX, Stage, half, looking, sun_from};
 use crate::raster::hardware::rig::Rig;
 use crate::wind::Wind;
@@ -451,6 +452,40 @@ fn grass_stays_green_on_blocks() {
             let (color, own) = (on(ground, gives), ground / ground.y);
             assert!((color - own).abs().max_element() < 0.3, "{}: {color} on {ground}", rig.name);
         }
+    });
+}
+
+/// Grass and the ground under it get darker in the rain, but not under a roof, and as long as nothing is wet the picture stays.
+#[test]
+#[ignore = "needs a GPU"]
+fn rain_falls_on_grass_too() {
+    Rig::each(module_path!(), "rain_falls_on_grass_too", |rig| {
+        let (mut stage, _) = plain(&rig, looking(Vec3::new(0.0, 1.6, 0.0), Vec3::new(0.0, 0.0, -4.0)), earth(Vec3::new(0.3, 0.2, 0.1)));
+        stage.world.environment = day(50.0, 0.0);
+        stage.settle(&rig);
+        stage.world.grass = vec![meadow(200, Some([0.0, 0.3]))];
+        let dry = stage.shoot(&rig);
+        let mut cover = Cover::default();
+        cover.follow(Vec2::ZERO);
+        while let Some(cell) = cover.next_cell() {
+            cover.tell(cell, Some(if cell.place().x > 0.0 { 3.0 } else { 0.0 }));
+        }
+        let rain = Weather3D { rain: 1.0, cover: Some(Arc::new(cover)), ..Default::default() };
+        stage.world.weather = Some(rain.clone());
+        let first = stage.shoot(&rig);
+        assert!(first.hdr == dry.hdr && first.color == dry.color, "{}: the first drops change it already", rig.name);
+        stage.world.weather = Some(Weather3D { wetness: 1.0, ..rain });
+        let wet = stage.shoot(&rig);
+        assert!(wet.depth == dry.depth, "{}: other blades", rig.name);
+        // The roof is on the right. On both sides without what is near its edge.
+        let part = |color: &[u32], from: usize, to: usize| -> Vec<u32> { color.chunks(SIZE[0] as usize).flat_map(|row| row[from..to].to_vec()).collect() };
+        let light = |color: &[u32]| color.iter().flat_map(|word| word.to_le_bytes()).map(|part| f32::from(part).powi(2)).sum::<f32>();
+        let left = light(&part(&wet.color, 0, 160)) / light(&part(&dry.color, 0, 160));
+        println!("{}: wet grass has {left} of its colour", rig.name);
+        assert!((0.5..0.9).contains(&left), "{}: {left}", rig.name);
+        assert!(part(&wet.color, 480, 640) == part(&dry.color, 480, 640), "{}: it rains through the roof", rig.name);
+        stage.world.weather = None;
+        assert!(stage.shoot(&rig).hdr == dry.hdr, "{}: it stays wet", rig.name);
     });
 }
 

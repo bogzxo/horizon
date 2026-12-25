@@ -153,6 +153,7 @@ pub fn gpu_view(view: &View3D, inputs: &ViewInputs) -> GpuView {
         detail: [falloff(view.settings.detail_distance), 1.0 + fade, 0.0, 0.0],
         wind: GpuWind::zeroed(),
         wind_before: GpuWind::zeroed(),
+        weather: Default::default(),
     }
 }
 

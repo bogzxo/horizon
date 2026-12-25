@@ -186,6 +186,8 @@ pub struct SceneResources {
     /// so in every step after it they belong to this frame and this view, in `Lighting` too. A step before it
     /// would see those of the view drawn last. Without a sky they are single black texels, and the sun is still right.
     pub sky: SkyMaps,
+    /// What lies above each place around the camera. Nothing before there is a weather.
+    pub cover: crate::weather::CoverMap,
 }
 
 impl SceneResources {
@@ -238,6 +240,7 @@ impl SceneResources {
             shadow_news: Default::default(),
             material_maps: Maps::empty(gpu),
             sky: SkyMaps::empty(gpu),
+            cover: Default::default(),
         };
         let template = [[0u32, 1, 1, 0]; NODE_ARGS as usize];
         gpu.queue.write_buffer(&this.args_template, 0, bytemuck::cast_slice(&template));

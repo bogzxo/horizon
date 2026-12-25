@@ -19,6 +19,7 @@ pub mod api;
 mod budget;
 pub mod capture;
 mod commands;
+pub mod cover;
 pub mod cull;
 pub mod debug;
 pub mod fog;
@@ -55,9 +56,11 @@ pub mod stream;
 pub mod trial;
 pub mod view;
 pub mod water;
+pub mod weather;
 pub mod wind;
 
 pub use api::*;
+pub use weather::Weather3D;
 #[cfg(target_arch = "wasm32")]
 pub use rehearsal::Rehearsal;
 pub use renderer::{BeforeStep, HeldStill, Render3D};

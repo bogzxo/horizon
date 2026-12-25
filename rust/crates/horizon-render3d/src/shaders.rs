@@ -36,6 +36,11 @@ pub const MOVES: &str = include_str!("wgsl/moves.wgsl");
 pub const CLASSIFY_MOVES: &str = include_str!("wgsl/classify_moves.wgsl");
 pub const PROTOTYPE: &str = include_str!("wgsl/prototype.wgsl");
 pub const SHADE: &str = include_str!("wgsl/shade.wgsl");
+/// Goes after `SHADE`. One of the two, see [`material`](crate::material).
+pub const DRY: &str = include_str!("wgsl/dry.wgsl");
+pub const WET: &str = include_str!("wgsl/wet.wgsl");
+/// Goes in front of `WET`.
+pub const COVER: &str = include_str!("wgsl/cover.wgsl");
 pub const DRIFT: &str = include_str!("wgsl/drift.wgsl");
 pub const GROUND: &str = include_str!("wgsl/ground.wgsl");
 pub const SOFTWARE: &str = include_str!("wgsl/software.wgsl");

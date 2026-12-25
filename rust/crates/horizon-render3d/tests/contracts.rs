@@ -59,9 +59,12 @@ fn gpu_layouts_match_wgsl() {
     same_layout!(m, GpuView {
         view_proj, inv_view_proj, prev_view_proj, camera_pos, near, prev_camera_pos, lod_scale, planes, viewport,
         jitter, hzb_size, hzb_mips, flags, frame, instance_count, page_capacity, sw_max_px,
-        detail, wind, wind_before,
+        detail, wind, wind_before, weather,
     });
     same_layout!(m, GpuWind { about, phases, gusts });
+    same_layout!(m, GpuWeather {
+        rain, snow, wetness, puddles, snow_depth, clouds, seconds, pad, cover_at, cover_scale, cover_reach, reserved,
+    });
     same_layout!(m, GpuInstance {
         world, prev_world, mesh, material_base, flags, entity, max_scale, pose, tint, user,
     });
