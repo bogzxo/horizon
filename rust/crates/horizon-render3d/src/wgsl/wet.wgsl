@@ -13,6 +13,8 @@ const WALL = 0.3333333;
 const OUT = 0.4;
 /// Nothing gets smoother than this by a film of water alone.
 const TRIAL_WET_FILM = 0.08;
+/// How far the film fills the bumps of a surface. With much less, wet stone glitters in single pixels.
+const FILLS = 0.55;
 /// Leaves stay too rough for a ray of their own, which would sparkle on every one of them.
 const TRIAL_WET_LEAF = 0.42;
 /// The drops on them are smooth, and only shown where each is some pixels wide.
@@ -82,7 +84,7 @@ fn weathered(kind: u32, dry: GBuffer, s: Surface, soaked: f32) -> GBuffer {
     let film = max(g.roughness * TRIAL_WET_ROUGH, select(TRIAL_WET_FILM, TRIAL_WET_LEAF, kind == FOLIAGE));
     g.roughness = mix(g.roughness, min(g.roughness, film), wet);
     if kind == CLEARCOAT { g.coat_roughness = mix(g.coat_roughness, min(g.coat_roughness, max(g.coat_roughness * 0.5, TRIAL_WET_FILM)), wet); }
-    g.normal = normalize(mix(g.normal, s.normal, 0.3 * wet));
+    g.normal = normalize(mix(g.normal, s.normal, FILLS * wet));
     if kind == FOLIAGE || kind == CLEARCOAT {
         let bead = bead_at(s, rained.wet);
         if bead.covers > 0.0 {
@@ -92,7 +94,8 @@ fn weathered(kind: u32, dry: GBuffer, s: Surface, soaked: f32) -> GBuffer {
     }
     if water <= 0.0 { return g; }
     // Standing water is level, whatever lies under it, and mirrors what is above.
-    let wide = max(length(s.position_dx), length(s.position_dy));
+    // Seen at a low angle a pixel is long and narrow, and rings still show across it.
+    let wide = sqrt(length(s.position_dx) * length(s.position_dy));
     let rings = rings_at(place.xz, view.weather.rain * rained.open, wide);
     g.normal = normalize(mix(g.normal, normalize(vec3<f32>(-rings.x, 1.0, -rings.y)), water));
     let rough = min(sqrt(sqrt(pow(TRIAL_PUDDLE_ROUGH, 4.0) + 2.0 * rings.z)), 1.0);
