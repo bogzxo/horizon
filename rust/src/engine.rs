@@ -1140,6 +1140,8 @@ struct Layer {
     scene3d: crate::scene3d::Extractor3D,
     #[cfg(all(feature = "nanite", feature = "audio"))]
     sounds3d: crate::sound3d::Sounds3D,
+    #[cfg(all(feature = "nanite", feature = "audio"))]
+    weather_sound: crate::weather_sound::WeatherSound,
 }
 impl Layer {
     fn new(scene: Box<dyn Scene>) -> Self {
@@ -1152,6 +1154,8 @@ impl Layer {
             scene3d: Default::default(),
             #[cfg(all(feature = "nanite", feature = "audio"))]
             sounds3d: Default::default(),
+            #[cfg(all(feature = "nanite", feature = "audio"))]
+            weather_sound: Default::default(),
         }
     }
 }
@@ -2077,7 +2081,9 @@ impl GameEngine {
         let of_2d = self.resources.get::<crate::assets2d::Assets2D>().map(|assets| assets.decoded_sounds()).unwrap_or_default();
         let sounds = of_2d.iter().map(|sound| &**sound);
         #[cfg(feature = "nanite")]
-        let sounds = sounds.chain(self.scenes.layers.iter().chain(self.scenes.persistent.values()).flat_map(|layer| layer.sounds3d.decoded()));
+        let sounds = sounds
+            .chain(self.scenes.layers.iter().chain(self.scenes.persistent.values()).flat_map(|layer| layer.sounds3d.decoded()))
+            .chain(crate::weather_sound::decoded());
         let mut sizes: Vec<(usize, &str)> = sounds.map(|sound| (size_of_val(sound.samples()), sound.name())).collect();
         sizes.sort_unstable_by(|a, b| b.cmp(a));
         let all: usize = sizes.iter().map(|(bytes, _)| bytes).sum();
@@ -2477,6 +2483,7 @@ impl GameEngine {
             layer.scene3d.ears(&layer.world, frame.interpolation),
         ) {
             layer.sounds3d.update(&mut layer.world, layer.scene3d.sounds(), ears, mixer, self.runtime);
+            layer.weather_sound.update(&layer.world, ears, mixer, self.runtime);
         }
         // The collision shapes of a large level take seconds, which the window would stand still for.
         let asked = self.resources.get::<crate::scene3d::StartWithRenderer3D>().map(|start| start.shapes);

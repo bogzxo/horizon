@@ -12,7 +12,7 @@ use crate::components3d::AudioSource3D;
 use crate::scene::EntityId;
 
 #[cfg(feature = "audio")]
-pub(crate) use play::Sounds3D;
+pub(crate) use play::{Sounds3D, Walls};
 
 /// What should start or stop, for the engine to carry out with the next frame. Among the resources of a
 /// [`World`](crate::scene::World).
@@ -117,7 +117,7 @@ mod play {
     const ENTER: f32 = 0.4;
 
     /// What stands still and is no part of whoever listens.
-    struct Walls<'a> {
+    pub(crate) struct Walls<'a> {
         world: &'a World,
         physics: &'a Physics3D,
         listener: Option<EntityId>,
@@ -125,7 +125,7 @@ mod play {
 
     impl<'a> Walls<'a> {
         /// `None` without physics, as in an editor.
-        fn new(world: &'a World, ears: EntityId) -> Option<Self> {
+        pub fn new(world: &'a World, ears: EntityId) -> Option<Self> {
             let physics = world.resources.get::<Physics3D>()?;
             let up = std::iter::successors(Some(ears), |id| world.parent_of(*id).flatten());
             let is_body = |id: &EntityId| world.get::<CharacterBody3D>(*id).is_some() || world.get::<RigidBody3D>(*id).is_some();
@@ -134,8 +134,13 @@ mod play {
             Some(Self { world, physics, listener })
         }
 
+        /// The body of whoever listens.
+        pub fn listener(&self) -> Option<EntityId> {
+            self.listener
+        }
+
         /// Metres to the first wall, and the way it faces.
-        fn first(&self, from: Vec3, direction: Vec3, distance: f32) -> Option<(f32, Vec3)> {
+        pub fn first(&self, from: Vec3, direction: Vec3, distance: f32) -> Option<(f32, Vec3)> {
             let filter = Filter { exclude: self.listener, ..Default::default() };
             let hit = self.physics.raycast(from, direction, distance, filter)?;
             // A crate that rolls by or somebody who walks past would make a sound flutter.

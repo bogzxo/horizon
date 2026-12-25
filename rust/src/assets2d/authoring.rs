@@ -108,7 +108,8 @@ pub(super) fn register(registry: &mut Registry) {
                 .float("snow", |c| c.snow, |c, v| c.snow = v)
                 .float("clouds", |c| c.clouds, |c, v| c.clouds = v)
                 .float("temperature", |c| c.temperature, |c, v| c.temperature = v)
-                .float("dry_time", |c| c.dry_time, |c, v| c.dry_time = v),
+                .float("dry_time", |c| c.dry_time, |c, v| c.dry_time = v)
+                .float("volume", |c| c.volume, |c, v| c.volume = v),
         )
         .register(
             ComponentType::new("Horizon.UI.CanvasLayer", CanvasLayer::default)

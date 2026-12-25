@@ -33,11 +33,23 @@ pub struct Weather {
     pub temperature: f32,
     /// Seconds after which a soaked ground is dry again at 20 degrees, in the sun and without wind.
     pub dry_time: f32,
+    /// How loud wind and rain are heard, from 0 for not at all to 1.
+    pub volume: f32,
 }
 
 impl Default for Weather {
     fn default() -> Self {
-        Self { wind: 0.0, wind_direction: 0.0, gusts: 1.0, rain: 0.0, snow: 0.0, clouds: 0.0, temperature: 15.0, dry_time: 180.0 }
+        Self {
+            wind: 0.0,
+            wind_direction: 0.0,
+            gusts: 1.0,
+            rain: 0.0,
+            snow: 0.0,
+            clouds: 0.0,
+            temperature: 15.0,
+            dry_time: 180.0,
+            volume: 1.0,
+        }
     }
 }
 
@@ -214,6 +226,7 @@ pub struct WeatherNow {
     wetness: f32,
     puddles: f32,
     snow_depth: f32,
+    volume: f32,
     /// Those of the last tick and of this one.
     winds: [Wind; 2],
     #[serde(skip)]
@@ -249,6 +262,7 @@ impl WeatherNow {
             puddles: rain,
             snow_depth: if temperature < 1.0 { snow * 0.2 } else { 0.0 },
             winds: [wind; 2],
+            volume: weather.volume,
             ..Self::default()
         }
     }
@@ -271,6 +285,7 @@ impl WeatherNow {
             (0..VALUES).for_each(|at| self.take_over(at));
         }
         let wish = wish.map(|(_, weather)| weather).unwrap_or_default();
+        self.volume = wish.volume;
         self.winds[0] = self.winds[1];
         if !(dt > 0.0 && dt.is_finite()) {
             return;
@@ -348,6 +363,11 @@ impl WeatherNow {
     /// Degrees, as in [`Weather`].
     pub fn wind_direction(&self) -> f32 {
         self.values[DIRECTION]
+    }
+
+    /// As in [`Weather`].
+    pub fn volume(&self) -> f32 {
+        self.volume
     }
 
     /// The wind of this tick.

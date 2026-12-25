@@ -116,6 +116,8 @@ pub mod secondary;
 pub mod sound;
 #[cfg(feature = "nanite")]
 pub mod sound3d;
+#[cfg(all(feature = "nanite", feature = "audio"))]
+mod weather_sound;
 pub use capture::{Capture, CaptureError, CaptureOptions, ShotPlan};
 pub use engine::*;
 #[cfg(not(target_arch = "wasm32"))]
