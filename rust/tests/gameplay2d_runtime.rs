@@ -910,7 +910,7 @@ fn a_script_calls_the_engine_or_what_the_project_has_by_that_name() {
 behaviour Probe {
     var way: f32 = 0.0;
     var got: text = "";
-    on start() {
+    on ready {
         play_sound("assets/tone.wav");
         debug.line(me.at, vec2(9.0, 9.0), 0xff4040);
         tween(this.way, to: 8.0, time: 100ms);
@@ -943,7 +943,7 @@ fn only_what_a_script_sees_takes_the_place_of_the_engine() {
             r#"{top}
 behaviour Probe {{
     var got: text = "";
-    on start() {{
+    on ready {{
         let shown = new {{ debug: true }};
         debug.line(me.at, vec2(9.0, 9.0), 0xff4040);
         save("slot", "engine");
