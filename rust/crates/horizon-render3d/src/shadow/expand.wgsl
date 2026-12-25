@@ -87,10 +87,11 @@ fn bin_of(foot: Footprint, place: vec2<u32>, masked: u32) -> u32 {
     return masked + select(0u, 2u, far);
 }
 /// Texels by which a cluster has to stay clear of the edges of its page to be drawn without looking at them. More than all rounding.
+/// The box around bricks has their cells and not the cards that are drawn for them, which reach some cells further, so those are never inside.
 const CLEAR_OF = 1.0;
-fn is_inside(foot: Footprint, place: vec2<u32>) -> bool {
+fn is_inside(cluster: u32, foot: Footprint, place: vec2<u32>) -> bool {
     let start = vec2<f32>(place * PAGE);
-    return !foot.beside && all(foot.lo >= start + CLEAR_OF) && all(foot.hi <= start + f32(PAGE) - CLEAR_OF);
+    return !has_bricks(cluster) && !foot.beside && all(foot.lo >= start + CLEAR_OF) && all(foot.hi <= start + f32(PAGE) - CLEAR_OF);
 }
 
 // FXC can't write to a place in a vector or an array that is only known at run time, in a loop.
@@ -164,7 +165,7 @@ fn cs_expand(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_
                 let bin = bin_of(foot, vec2<u32>(column, row), masked);
                 let under = !moves && !sways && is_drawn(DRAWN_UNDER, page);
                 if bin == BIN_OPAQUE && !under {
-                    let inside = TRIAL_INSIDE_PAIRS != 0u && is_inside(foot, vec2<u32>(column, row));
+                    let inside = TRIAL_INSIDE_PAIRS != 0u && is_inside(item.cluster, foot, vec2<u32>(column, row));
                     let alone = select(0u, ALONE_SHORT, is_short) + select(0u, ALONE_INSIDE, inside);
                     if alone != 0u {
                         if round == 1u { put_alone(alone, lane(next_alone, alone), at, page, rough, moves); }
