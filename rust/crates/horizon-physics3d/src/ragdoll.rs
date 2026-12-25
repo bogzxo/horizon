@@ -761,6 +761,14 @@ impl Physics3D {
         self.state_mut().remove_ragdoll(entity);
     }
 
+    /// How fast a character goes in the next step, in place of the velocity its component has then. So it stays below a
+    /// figure that gets up, while its script steers already.
+    pub fn lead_character(&mut self, entity: EntityId, velocity: Vec3) {
+        if velocity.is_finite() {
+            self.state_mut().led.push((entity, velocity));
+        }
+    }
+
     /// Where the parts are after the last step, in the order they were given. `false` for one that isn't limp.
     pub fn ragdoll(&self, entity: EntityId, into: &mut Vec<PartPlace3D>) -> bool {
         into.clear();

@@ -30,7 +30,7 @@ class ParticlesView3D { public:
     }
 }
 class RagdollView3D { public:
-    var still: bool = false;
+    var state: text = "up";
     var face_up: bool = false;
     // The last push first.
     var _pushes: dynamic = null;

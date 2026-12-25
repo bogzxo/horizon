@@ -51,7 +51,7 @@ use super::{
     pipeline3d,
 };
 #[cfg(feature = "nanite")]
-use crate::components3d::{AnimationEnds3D, Animator3D, Ragdoll3D};
+use crate::components3d::{AnimationEnds3D, Animator3D, Ragdoll3D, RagdollChanges3D};
 #[cfg(feature = "nanite")]
 use crate::physics3d::{CharacterState3D, Contact3D, ContactPhase3D, Physics3D};
 use crate::{
@@ -720,8 +720,8 @@ pub struct GameplayHost {
     other_entities: bool,
     /// The sounds the scripts asked for and the engine has not taken yet.
     sounds: Sounds,
-    /// The clips that ended in the last step, with the entity of their animator.
-    finished: Vec<(EntityId, String)>,
+    /// What figures did in the last step, with the entity of their model: the function that is told of it, and what it is told.
+    figures: Vec<(EntityId, &'static str, String)>,
     /// Whether anything is to be seen that scripts drew with `debug`.
     has_drawn: bool,
     /// Whether whoever looks at the game doesn't want to see that. It holds in every scene.
@@ -1453,7 +1453,7 @@ impl GameplayHost {
             everything: false,
             other_entities: true,
             sounds,
-            finished: Vec::new(),
+            figures: Vec::new(),
             has_drawn: false,
             hides_drawings: false,
             tick_length: 0.0,
@@ -1775,7 +1775,7 @@ impl GameplayHost {
                 }
                 #[cfg(feature = "nanite")]
                 2 => self.deliver_contacts(world),
-                3 => self.deliver_finished(world),
+                3 => self.deliver_figures(world),
                 4 => self.deliver_tasks(world),
                 5 => self.resume_ready(world),
                 6 => self.run_enable_changes(world, 0),
@@ -3804,44 +3804,52 @@ impl GameplayHost {
         self.enter("on_contact", Some(owner), |vm| vm.call_closure(closure, &[event])).map(drop)
     }
 
-    /// Tells the behaviours whose animation reached its end in the last step, in their `on_finished`.
-    fn deliver_finished(&mut self, world: &World) -> Result<(), Halt> {
-        self.finished.clear();
+    /// Tells the behaviours whose animation reached its end in the last step, in their `on_finished`, and those whose figure
+    /// fell or got up, in their `on_limp`.
+    fn deliver_figures(&mut self, world: &World) -> Result<(), Halt> {
+        let mut figures = std::mem::take(&mut self.figures);
+        figures.clear();
+        let ended = |(id, clip): &(EntityId, String)| (*id, "on_finished", clip.clone());
         #[cfg(feature = "nanite")]
         if self.is_3d && let Some(ends) = world.resources.get::<AnimationEnds3D>() {
-            self.finished.extend_from_slice(&ends.0);
+            figures.extend(ends.0.iter().map(ended));
         }
         if !self.is_3d && let Some(ends) = world.resources.get::<AnimationEnds2D>() {
-            self.finished.extend_from_slice(&ends.0);
+            figures.extend(ends.0.iter().map(ended));
         }
-        self.tell_finished(world, 0, 0)
+        #[cfg(feature = "nanite")]
+        if self.is_3d && let Some(changes) = world.resources.get::<RagdollChanges3D>() {
+            figures.extend(changes.0.iter().map(|(id, state)| (*id, "on_limp", state.name().to_owned())));
+        }
+        self.figures = figures;
+        self.tell_figures(world, 0, 0)
     }
 
-    /// Goes on with the clips from `at` on, and there with the instance `from`.
-    fn tell_finished(&mut self, world: &World, at: usize, mut from: usize) -> Result<(), Halt> {
-        for at in at..self.finished.len() {
-            let (entity, clip) = self.finished[at].clone();
+    /// Goes on with the figures from `at` on, and there with the instance `from`.
+    fn tell_figures(&mut self, world: &World, at: usize, mut from: usize) -> Result<(), Halt> {
+        for at in at..self.figures.len() {
+            let (entity, function, what) = self.figures[at].clone();
             let from = std::mem::take(&mut from);
             // The model or the sprite is often an entity below the one with the script.
             let mut above = std::iter::successors(Some(entity), |&id| world.entity(id)?.parent());
-            let told = above.find(|&id| self.state.instances.iter().any(|it| it.entity == id && self.hears(it).is_some()));
+            let told = above.find(|&id| self.state.instances.iter().any(|it| it.entity == id && self.hears(it, function).is_some()));
             let Some(own) = told.filter(|&own| self.is_on(world, own)) else { continue };
             for index in from..self.state.instances.len() {
                 let instance = &self.state.instances[index];
-                let Some(closure) = self.hears(instance).filter(|_| instance.entity == own) else { continue };
+                let Some(closure) = self.hears(instance, function).filter(|_| instance.entity == own) else { continue };
                 let owner = (instance.id, own);
-                let clip = Value::Text(clip.as_str().into());
-                let ran = self.enter("on_finished", Some(owner), |vm| vm.call_closure(closure, &[clip]));
-                self.or_later(ran.map(drop), || Todo::Finished(at, index + 1))?;
+                let what = Value::Text(what.as_str().into());
+                let ran = self.enter(function, Some(owner), |vm| vm.call_closure(closure, &[what]));
+                self.or_later(ran.map(drop), || Todo::Figures(at, index + 1))?;
             }
         }
         Ok(())
     }
 
-    /// The `on_finished` of a behaviour, if it has one.
-    fn hears(&self, instance: &Instance) -> Option<Handle<Closure>> {
+    /// The function of a behaviour with this name, if it has one.
+    fn hears(&self, instance: &Instance, function: &str) -> Option<Handle<Closure>> {
         let Value::Object(object) = instance.object else { return None };
-        match self.vm.heap().object(object).ok()?.get("on_finished") {
+        match self.vm.heap().object(object).ok()?.get(function) {
             Some(Value::Closure(closure)) if instance.kind == Kind::Behaviour => Some(*closure),
             _ => None,
         }

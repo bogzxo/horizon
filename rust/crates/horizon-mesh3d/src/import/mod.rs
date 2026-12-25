@@ -14,6 +14,7 @@ mod gltf_motion;
 mod gltf_reader;
 mod images;
 mod obj_reader;
+mod packed;
 
 pub use files::FolderFiles;
 pub use images::{pack_orm, read_image};
@@ -272,6 +273,16 @@ pub fn import(name: &str, bytes: &[u8], files: &dyn ImportFiles) -> Result<Impor
         None => Err(ImportError::UnknownFormat { name: name.into() }),
     }
     .map(with_few_warnings)
+}
+
+/// The nodes of a model with its skins and clips, and none of its meshes, materials and pictures. A node says which mesh it
+/// has, but that isn't there. An `.obj` has nothing that moves.
+pub fn import_motion(name: &str, bytes: &[u8], files: &dyn ImportFiles) -> Result<ImportedModel, ImportError> {
+    match ModelFormat::of(name) {
+        Some(ModelFormat::Gltf) => gltf_reader::read_motion(name, bytes, files).map(with_few_warnings),
+        Some(ModelFormat::Obj) => Ok(ImportedModel::default()),
+        None => Err(ImportError::UnknownFormat { name: name.into() }),
+    }
 }
 
 fn with_few_warnings(mut model: ImportedModel) -> ImportedModel {

@@ -232,9 +232,9 @@ fn use_members(out: &mut String, on: &str, members: &[Member], shape: &str) {
                 let _ = writeln!(out, "  if ({on}.{name} == null) missing = missing + \"{shape}.{name} \";");
                 if member.writable {
                     let _ = writeln!(out, "  {{ let value = {on}.{name}; {on}.{name} = value; }}");
-                }
-                for value in member.values {
-                    let _ = writeln!(out, "  {on}.{name} = {value};");
+                    for value in member.values {
+                        let _ = writeln!(out, "  {on}.{name} = {value};");
+                    }
                 }
             }
             MemberKind::Method => call(out, &format!("{on}.{name}"), member, shape),
@@ -1344,8 +1344,14 @@ fn a_script_lets_a_figure_fall_and_get_up() {
         this.tick += 1;
         let ragdoll = nodes.Model.ragdoll;
         if this.tick == 5 { ragdoll.limp = true; ragdoll.push(vec3(0.0, 0.0, 40.0)); }
-        if ragdoll.still && this.seen == "" { this.seen = $"{ragdoll.face_up}"; ragdoll.limp = false; }
-        if this.tick == 500 { this.seen += $" {ragdoll.still} {ragdoll.limp}"; }
+        if ragdoll.state == lying && this.seen == "" { this.seen = $"{ragdoll.face_up}"; ragdoll.limp = false; }
+        if this.tick == 500 { this.seen += $" {ragdoll.state != up} {ragdoll.limp}"; }
+    }
+    var told: text = "";
+    var stood: int = 0;
+    func on_limp(state) {
+        this.told += $"{state} {state == nodes.Model.ragdoll.state} ";
+        if state == up { this.stood += 1; }
     }
 }"#,
         "entity Probe { Probe probe {}, entity Model {
@@ -1366,6 +1372,9 @@ fn a_script_lets_a_figure_fall_and_get_up() {
     assert!(head(&game).y < 0.2 && head(&game).z > 0.8, "it lies where it fell: {}", head(&game));
     (0..420).for_each(|_| game.step());
     assert!(game.text("seen").ends_with(" false false"), "{}", game.text("seen"));
+    // Once each, from the entity above the model, and without clips for it nobody is told that it gets up.
+    assert_eq!(game.text("told"), "falling true lying true up true ");
+    assert_eq!(game.number("stood"), 1.0);
     assert!(head(&game).abs_diff_eq(Vec3::Y * 1.5, 1e-4), "{}", head(&game));
     assert_eq!(game.host.take_output(), "");
 }
@@ -1483,6 +1492,51 @@ fn a_model_that_arrives_is_not_there_in_the_ticks_before_it() {
     }
     game.host.rewind_to_tick(&mut game.world, 165).unwrap();
     assert!(game.host.tick() == 165 && digest(&game) == states[165]);
+}
+
+#[test]
+fn what_a_figure_does_is_told_once_and_again_after_going_back() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var log: text = "";
+    on fixed_tick(dt) {
+        this.tick += 1;
+        let ragdoll = nodes.Model.ragdoll;
+        if this.tick == 5 { ragdoll.limp = true; ragdoll.push(vec3(0.0, 0.0, 40.0)); }
+        if ragdoll.state == lying { ragdoll.limp = false; }
+    }
+    func on_limp(state) { this.log += $"{state}@{this.tick}{state == nodes.Model.ragdoll.state} "; }
+}
+behaviour Other { var log: text = ""; func on_limp(state) { this.log += state; } }"#,
+        "entity Probe { Probe probe {}, entity Model {
+            NaniteMesh3D mesh { asset: \"assets/models/doll.glb\" }, Animator3D animator {}, Ragdoll3D ragdoll { fade: 0.2 },
+         } }
+         entity Far { Other probe {} }
+         entity Floor { at: (0, -0.5, 0), PrototypeBlock3D block { size: (30, 1, 30) } }",
+    );
+    provide_rig(&mut game.world, &AssetPath::new("assets/models/doll.glb"), Some(&Arc::new(doll())));
+    game.host.record_history(600);
+    (0..500).for_each(|_| game.step());
+    let log = game.text("log");
+    let told: Vec<_> = log.split_whitespace().map(|one| one.split_once('@').unwrap()).collect();
+    assert_eq!(told.iter().map(|(state, _)| *state).collect::<Vec<_>>(), ["falling", "lying", "up"], "{log}");
+    assert!(told.iter().all(|(_, when)| when.ends_with("true")), "the figure is in that state by then: {log}");
+    let ticks: Vec<u64> = told.iter().map(|(_, when)| when.trim_end_matches("true").parse().unwrap()).collect();
+    // Also from and to the ticks around a change, which is told in the tick after the one that made it.
+    let around: Vec<u64> = ticks.iter().flat_map(|tick| [tick - 1, *tick, tick + 1]).chain([ticks[0] + 10]).collect();
+    for from in ticks.iter().copied().chain([500]) {
+        for back in around.iter().copied().filter(|back| *back <= from) {
+            game.host.rewind_to_tick(&mut game.world, from).unwrap();
+            game.host.rewind_to_tick(&mut game.world, back).unwrap();
+            // The script counts a tick only after it was told.
+            let known = log.split_inclusive(' ').zip(&ticks).filter(|(_, tick)| **tick < back).map(|(one, _)| one);
+            assert_eq!(game.text("log"), known.collect::<String>(), "from {from} back to {back}");
+            (back..500).for_each(|_| game.step());
+            assert_eq!(game.text("log"), log, "from {from} back to {back} and on");
+        }
+    }
+    assert_eq!(game.host.script_field(game.entity("Far"), "probe", "log"), Some(Value::String(String::new())));
 }
 
 #[test]

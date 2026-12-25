@@ -166,6 +166,8 @@ pub struct State {
     pub ground: crate::ground::GroundLog,
     // From here on nothing outlives a step.
     pub ids: Vec<EntityId>,
+    /// How fast characters go in the next step, whatever their component says.
+    pub led: Vec<(EntityId, Vec3)>,
     /// Bodies the last sync found a joint on.
     pub joined: Vec<EntityId>,
     /// Colliders that [`State::sync`] has moved. The queries learn from the step where they are now.
@@ -278,6 +280,11 @@ impl State {
         let mut ids = std::mem::take(&mut self.ids);
         ids.clear();
         ids.extend(self.guided().filter(|(id, r)| r.kind == Kind::Character && !self.lies(*id)).map(|(id, _)| id));
+        for (id, velocity) in self.led.drain(..) {
+            if let Some(walk) = self.records.get_mut(&id).and_then(|record| record.character.as_mut()) {
+                walk.component.velocity = velocity;
+            }
+        }
         for id in &ids {
             self.step_character(*id, dt);
         }

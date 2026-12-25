@@ -49,7 +49,7 @@ pub use limbs::{FootPlacement3D, Limbs3D};
 pub use particles::{ParticleBlend3D, ParticleEmitter3D, ParticleLands3D, ParticleLook3D, ParticleShape3D};
 pub use plant_field::{PlantField3D, PlantGround3D, PlantPaint, Plants3D};
 pub use plant_kind::{Block, Placed, PlantKind3D, Sown};
-pub use ragdoll::{Ragdoll3D, Ragdolls3D};
+pub use ragdoll::{Ragdoll3D, RagdollChanges3D, RagdollState3D, Ragdolls3D};
 pub(crate) use registry::register;
 pub use shapes::{MeshShapes3D, block_tree, provide_collision};
 #[cfg(feature = "nanite")]

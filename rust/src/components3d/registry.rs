@@ -362,6 +362,7 @@ fn ragdoll() -> ComponentType<Ragdoll3D> {
         bool: limp;
         float: fade, mass, muscles, tone, tone_fade, damping, most_spin, friction;
     );
+    let ragdoll = texts!(ragdoll; Text: up_from_back = str::to_owned, up_from_front = str::to_owned);
     let ragdoll = layers(ragdoll, "layer", |c| c.layer, |c, v| c.layer = v);
     layers(ragdoll, "mask", |c| c.mask, |c, v| c.mask = v)
 }

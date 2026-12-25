@@ -12,6 +12,7 @@ use glam::Vec2;
 use serde::{Deserialize, Serialize};
 
 use super::cache::{self, Digests, PICTURE, RECORD, digest, file_failure, mark_used, remove_unused, sealed};
+use super::clips;
 use super::flatten::flatten;
 use super::key::{BC5, BC7, Key, opened, shipped_mask};
 use super::light::LightCache;
@@ -72,6 +73,8 @@ pub(super) struct Kitchen {
     damaged: Mutex<HashSet<PathBuf>>,
     /// Those that were made again, or couldn't be. Held while one is.
     mended: Mutex<HashSet<PathBuf>>,
+    /// The warnings that are in the log already, with their file. Every part of a model has those of the whole file.
+    told: Mutex<HashSet<String>>,
     /// See [`bringing`](Self::bringing).
     bring: Option<Box<Bring>>,
     digests: Digests,
@@ -218,6 +221,7 @@ impl Kitchen {
             root,
             counts: Counts::default(),
             cleaning: Mutex::new(()),
+            told: Mutex::default(),
             damaged: Mutex::default(),
             mended: Mutex::default(),
             bring: None,
@@ -370,7 +374,17 @@ impl Kitchen {
                 self.block(mesh, options, keep, live, jobs, &mender)
             }
             MeshSource::File(path) if is_cooked(path.file()) => self.cooked_file(path, live),
-            MeshSource::File(path) => self.model(path, options, live, jobs, &mender),
+            MeshSource::File(path) => {
+                let cooked = self.model(path, options, live, jobs, &mender)?;
+                // A model that lacks a clip or a picture looks whole at first, so the log says what is missing.
+                for warning in cooked.warnings.iter() {
+                    let line = format!("{}: {warning}", path.file());
+                    if locked(&self.told).insert(line.clone()) {
+                        crate::core::log_warning!("{line}");
+                    }
+                }
+                Ok(cooked)
+            }
         }
     }
 
@@ -605,7 +619,11 @@ impl Kitchen {
             let key = part.iter().fold(key, |key, part| key.part(part.as_bytes())).finish();
             self.cache_file(&format!("{key}.json"))
         };
+        // The clips that it takes from other files. A part doesn't move.
+        let list = part.is_none().then(|| clips::list_of(&name)).filter(|list| reader.content(list).is_some());
         let recorded = reader.content(&name).and_then(|content| self.recorded(&record_file_of(content), &reader));
+        // A list that was written after the model was cooked.
+        let recorded = recorded.filter(|(record, _)| list.as_ref().is_none_or(|list| record.files.iter().any(|(file, _)| file == list)));
         if let Some((record, mesh)) = recorded {
             count(&self.counts.hits);
             return Ok(self.serve_record(record, mesh, mender));
@@ -646,6 +664,9 @@ impl Kitchen {
             count(&self.counts.imported);
             model = spent::on(Work::Sources, || import::import(&name, &bytes, &reader)).map_err(import_failure)?;
             drop(bytes);
+            if let Some(list) = &list {
+                clips::add_clips(&mut model, list, &reader);
+            }
             live.check()?;
             live.report(IMPORTED);
             (mesh, slots) = flatten(&model).map_err(refuse)?;
