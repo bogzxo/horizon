@@ -129,6 +129,11 @@ impl Game {
     }
     /// With scripts of its own beside the one all have.
     fn with(in_space: bool, source: &str, scene: &str, scripts: &[(&str, &str)]) -> Self {
+        let mut game = Self::without_history(in_space, source, scene, scripts);
+        game.host.record_history(64);
+        game
+    }
+    fn without_history(in_space: bool, source: &str, scene: &str, scripts: &[(&str, &str)]) -> Self {
         let source = source.to_owned();
         let drone = if in_space { DRONE.to_owned() } else { DRONE.replace("3d", "2d") };
         let files = [
@@ -146,8 +151,7 @@ impl Game {
         let project = ScriptProject::scan(&files);
         assert_eq!(project.is_3d, in_space);
         let host = GameplayHost::for_project(project, Some(assets.clone()));
-        let mut host = host.unwrap_or_else(|e| panic!("{e}"));
-        host.record_history(64);
+        let host = host.unwrap_or_else(|e| panic!("{e}"));
         let spec = assets.scene_spec(path).unwrap();
         let mut world = World::new();
         world.resources.insert(assets.clone());
@@ -1366,6 +1370,31 @@ fn the_history_plays_its_ticks_again_as_they_were() {
             assert!(game.state().0 == states[tick as usize - 1], "tick {tick} is another one, in space: {in_space}");
         }
     }
+}
+
+/// Without a history nobody knows how the tick began that a debugger holds.
+#[test]
+fn a_state_of_a_breakpoint_without_a_history_is_made_when_the_tick_is_over() {
+    let mut game = Game::without_history(false, &SHARED.replace("MOVE", "(0.1 * v, 0.0)"), FLAT, &[]);
+    game.host.allow_states(true);
+    (0..4).for_each(|_| game.step());
+    game.attach();
+    game.breakpoints(&[game.line("this.seen +=")]);
+    game.step();
+    for _ in 0..2 {
+        assert_eq!(game.host.save_state(&mut game.world, "later").unwrap(), None);
+    }
+    assert_eq!(game.host.wanted_states().collect::<Vec<_>>(), ["later"]);
+    assert!(!game.host.take_states_news() && game.host.states().next().is_none());
+    game.breakpoints(&[]);
+    game.ask("continue", json!({"threadId":1}));
+    game.step();
+    assert!(game.host.take_states_news() && !game.host.take_states_news());
+    assert_eq!(game.host.wanted_states().count(), 0);
+    let made = game.host.states().next().expect("it is there now").tick;
+    (0..10).for_each(|_| game.step());
+    assert_eq!(game.host.load_state(&mut game.world, "later").unwrap().tick, made);
+    assert_eq!(game.host.tick(), made);
 }
 
 #[test]

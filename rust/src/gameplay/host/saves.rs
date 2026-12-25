@@ -183,6 +183,11 @@ impl Saves {
 }
 
 impl GameplayHost {
+    /// Whether the game writes no saves any more, because a state was loaded.
+    pub fn holds_saves(&self) -> bool {
+        self.saves.is_held
+    }
+
     /// Notes whether a script saved something, and writes it down if the last time is long enough ago.
     pub(super) fn hear_saves(&mut self) -> Result<(), Trap> {
         let changed = self.globals.asked.saves_changed;

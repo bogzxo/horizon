@@ -561,6 +561,17 @@ fn state_json(host: &GameplayHost, state: &SavedState) -> bridge::json::Value {
     })
 }
 
+/// All states, and those that are made when the tick is over.
+#[cfg(feature = "scripting")]
+fn states_json(host: &GameplayHost) -> bridge::json::Value {
+    let there = host.states().map(|state| state_json(host, state));
+    let coming = host.wanted_states().map(|name| bridge::json::json!({ "name": name, "pending": true }));
+    bridge::json::json!({
+        "status": status_json(&host.time_travel_status()),
+        "states": there.chain(coming).collect::<Vec<_>>(),
+    })
+}
+
 #[cfg(feature = "scripting")]
 fn handle_time_travel(
     host: &mut GameplayHost,
@@ -694,6 +705,7 @@ fn handle_time_travel(
             Ok(bridge::json::json!({
                 "status": status_json(&host.time_travel_status()),
                 "state": state_json(host, &loaded),
+                "note": host.holds_saves().then_some("The game writes no saves until it is started again, so that an old state can't take the place of what the player has reached."),
             }))
         }
         "rename_state" => {
@@ -711,10 +723,7 @@ fn handle_time_travel(
                 false => Err(format!("there is no state \"{name}\"")),
             }
         }
-        "states" => Ok(bridge::json::json!({
-            "status": status_json(&host.time_travel_status()),
-            "states": host.states().map(|state| state_json(host, state)).collect::<Vec<_>>(),
-        })),
+        "states" => Ok(states_json(host)),
         "heatmap" => {
             let lines: Vec<bridge::json::Value> = host
                 .heatmap()
@@ -1184,7 +1193,17 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
                 host.take_debug_messages()
             });
             let saved = host_rc.clone();
-            let local = local.with_news(move |engine| reloaded(engine, &mut saved.borrow_mut()));
+            let local = local.with_news(move |engine| {
+                let mut host = saved.borrow_mut();
+                let mut news = reloaded(engine, &mut host);
+                if host.take_states_news() {
+                    let mut state = states_json(&host);
+                    // Not the answer to anything.
+                    state["news"] = true.into();
+                    news.push(BridgeMessage::TimeTravelState { ok: true, state, error: None });
+                }
+                news
+            });
             local.with_time_travel(move |engine, op, args| {
                 let viewport = engine.viewport();
                 let dt = 1.0 / engine.config.physics_hz as f32;

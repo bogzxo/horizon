@@ -42,6 +42,8 @@ pub(super) struct States {
     kept: Vec<Kept>,
     /// The names of those that are made when the tick ends that a debugger holds.
     wanted: Vec<String>,
+    /// Whether those were made since somebody last asked, or came to nothing.
+    is_news: bool,
     visit: u64,
     /// What the next tick is given in place of what the player does.
     next: Option<TickInput>,
@@ -52,6 +54,7 @@ impl States {
     pub fn next_scene(&mut self) {
         self.visit += 1;
         self.next = None;
+        self.is_news |= !self.wanted.is_empty();
         self.wanted.clear();
     }
 
@@ -92,7 +95,9 @@ impl GameplayHost {
         }
         let is_known = self.reachable(self.tick().saturating_sub(1)).is_ok();
         if self.is_stopped() && !is_known {
-            self.states.wanted.push(name.to_owned());
+            if !self.states.wanted.iter().any(|wanted| wanted == name) {
+                self.states.wanted.push(name.to_owned());
+            }
             return Ok(None);
         }
         let made = self.state_of_now(world, name)?;
@@ -171,6 +176,16 @@ impl GameplayHost {
     /// All there are, the oldest first.
     pub fn states(&self) -> impl Iterator<Item = &SavedState> {
         self.states.kept.iter().map(|kept| &kept.told)
+    }
+
+    /// The names of the states that are made when the tick is over which a debugger holds.
+    pub fn wanted_states(&self) -> impl Iterator<Item = &str> {
+        self.states.wanted.iter().map(String::as_str)
+    }
+
+    /// Whether [`wanted_states`](Self::wanted_states) were made since the last call, or came to nothing.
+    pub fn take_states_news(&mut self) -> bool {
+        std::mem::take(&mut self.states.is_news)
     }
 
     /// Why the state can't be loaded into the scene that runs, if that is known. Whether the scripts as they are now can go on
@@ -290,6 +305,7 @@ impl GameplayHost {
         if self.states.wanted.is_empty() || self.is_quiet() {
             return;
         }
+        self.states.is_news = true;
         for name in std::mem::take(&mut self.states.wanted) {
             match self.state_of_now(world, &name) {
                 Ok(made) => self.take_state(made),
