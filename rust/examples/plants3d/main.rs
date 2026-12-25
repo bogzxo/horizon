@@ -1,19 +1,21 @@
-//! Test scenes with plants for the foliage plan (section 6): a meadow, a forest and the Bistro street, each with
-//! a camera path of 20 seconds.
+//! Test scenes with plants for the foliage plan (section 6): a meadow and a forest with plants that are painted to the most, both
+//! again as they were up to the tenth version with far fewer of them, and the Bistro street, each with a camera path of 20 seconds.
 //!
 //! `cargo run --release --example plants3d --features nanite -- <command> plants=<folder> out=<folder> [...]`
 //!
 //! Commands: `report` draws the path and writes `report_<scene>.txt`, and a picture of each view. `pictures`
 //! writes only the pictures. `check` draws each view twice and fails if a pixel differs. `steps` looks for a step
-//! that shows when the detail changes under a moving camera, and fails if there is one. `levels` needs no GPU and says
+//! that shows when the detail changes under a moving camera, and fails if there is one. `floor` counts how much of the floor is
+//! seen between the plants from the height of a player's eyes, ahead, 45 degrees down and straight down, and fails with the preset
+//! `cinematic` if it is more than 5, 5 and 10 % or if a list of the card was too short. `levels` needs no GPU and says
 //! what each shape costs at which distance, or each model of `model=<file>`, where `#` and a name pick a part.
 //!
 //! With `trials=list.txt` a `report` is a table instead: what settings of the engine's switches save on the path, each in turns
 //! with the first one of the list, and how far the picture of the first view is from that one's, see [`turns`].
 //!
-//! Settings: `bare` for a report without pictures, `scene=meadow|forest|street|all`, `project=<the Bistro show folder>` for the street,
+//! Settings: `bare` for a report without pictures, `scene=meadow|forest|meadow_sparse|forest_sparse|street|all`, `project=<the Bistro show folder>` for the street,
 //! `size=2560x1440`, `frames=1200`, `wind=0.4` from 0 to 1, `stiff` for plants that no wind can bend, `gi=sky|probes` (without it, probes if the show has boxes of them),
-//! `preset=low|balanced|high|sharp` (also as `HORIZON_PRESET`), `parts` for the parts of a tree near by, `vulkan`,
+//! `preset=low|balanced|high|cinematic|sharp` (also as `HORIZON_PRESET`), `parts` for the parts of a tree near by, `vulkan`,
 //! `software=24` for the pixels up to which the compute raster draws a cluster, and the sizes `grass=`, `flowers=`, `trees=`, `forest_grass=`, `ferns=`. The
 //! folders can also be `PLANTS3D_PLANTS` and `PLANTS3D_PROJECT`.
 //!
@@ -63,6 +65,7 @@ mod run {
     use std::path::{Path, PathBuf};
     use std::time::Instant;
 
+    use glam::{Vec2, Vec3};
     use horizon::assets3d::{AssetPath, CookService, CookState, MeshSource};
     use horizon::core::threading::WorkScheduler;
     use horizon::render3d::nanite::CookOptions;
@@ -82,6 +85,7 @@ mod run {
         Pictures,
         Check,
         Steps,
+        Floor,
         Levels,
     }
 
@@ -106,8 +110,9 @@ mod run {
             Some("pictures") => Command::Pictures,
             Some("check") => Command::Check,
             Some("steps") => Command::Steps,
+            Some("floor") => Command::Floor,
             Some("levels") => Command::Levels,
-            _ => return Err("plants3d report|pictures|check|steps|levels plants=<folder>|model=<file> [project=<folder>] out=<folder>".into()),
+            _ => return Err("plants3d report|pictures|check|steps|floor|levels plants=<folder>|model=<file> [project=<folder>] out=<folder>".into()),
         };
         let mut settings = Settings {
             command,
@@ -147,7 +152,7 @@ mod run {
                 Some(("project", path)) => settings.project = Some(path.into()),
                 Some(("model", path)) => settings.models.push(path.into()),
                 Some(("out", path)) => settings.out = path.into(),
-                Some(("scene", name)) if ["meadow", "forest", "street", "all"].contains(&name) => {
+                Some(("scene", name)) if ["meadow", "forest", "meadow_sparse", "forest_sparse", "street", "all"].contains(&name) => {
                     settings.scene = name.into();
                 }
                 Some(("frames", count)) => settings.frames = count.parse::<u32>()?.max(2),
@@ -168,7 +173,11 @@ mod run {
         }
         let sways = sways.unwrap_or(wind.is_some() || settings.command == Command::Report);
         settings.options.sways = sways;
-        let usual = if settings.command == Command::Report { "balanced" } else { "sharp" };
+        let usual = match settings.command {
+            Command::Report => "balanced",
+            Command::Floor => "cinematic",
+            _ => "sharp",
+        };
         settings.options.preset = preset.unwrap_or_else(|| usual.into());
         settings.options.wind = wind.unwrap_or(if sways { BREEZE } else { 0.0 });
         Ok(settings)
@@ -182,8 +191,8 @@ mod run {
         }
         let plants = settings.plants.as_deref().ok_or("set plants=<the folder with the plants>")?;
         match name {
-            "meadow" => world::meadow(plants, &service(plants), settings.sizes),
-            _ => world::forest(plants, &service(plants), settings.sizes),
+            "meadow" | "meadow_sparse" => world::meadow(plants, &service(plants), settings.sizes, name == "meadow_sparse"),
+            _ => world::forest(plants, &service(plants), settings.sizes, name == "forest_sparse"),
         }
     }
 
@@ -337,6 +346,51 @@ mod run {
         Ok(good)
     }
 
+    /// How much of the floor is seen between the plants, in each direction in the mean of all places. True if it is as little as
+    /// it has to be with plants that are painted to the most and the preset `cinematic`, and no list of the card was too short.
+    fn floor(stage: &mut Stage, scene: &World, name: &str, settings: &Settings) -> Outcome<bool> {
+        let Some((ground, places)) = &scene.floor else { return Ok(true) };
+        let mut good = true;
+        for (way, least) in [("ahead", 0.05), ("45_down", 0.05), ("straight_down", 0.1)] {
+            let (mut all, mut bare, mut overflow, mut full) = (0usize, 0usize, 0, 0.0f32);
+            for (number, [from, to]) in places.iter().enumerate() {
+                let eye = Vec3::new(from.x, ground.at(*from) + 1.7, from.y);
+                let along = (*to - *from).normalize();
+                let along = Vec3::new(along.x, 0.0, along.y);
+                let along = match way {
+                    "ahead" => along,
+                    "45_down" => along - Vec3::Y,
+                    _ => along * 1.0e-3 - Vec3::Y,
+                };
+                let eye = (eye, eye + along);
+                let (size, without) = stage.depths(scene, eye, 0.0)?;
+                let (_, with) = stage.depths(scene, eye, 1.0)?;
+                save(&settings.out.join(format!("{name}_{way}_{number}_{}.png", settings.options.preset)), &stage.picture()?)?;
+                let frame = stage.counted([0.0; 2])?;
+                overflow |= frame.overflow;
+                full = frame.full.into_iter().fold(full, f32::max);
+                for (pixel, (without, with)) in without.iter().zip(&with).enumerate() {
+                    let place = stage.place(size, pixel, *without);
+                    // Trunks and bushes are no floor.
+                    if !place.is_finite() || (place.y - ground.at(Vec2::new(place.x, place.z))).abs() > 0.05 {
+                        continue;
+                    }
+                    all += 1;
+                    bare += usize::from((with - without).abs() < 0.003 + 0.001 * without);
+                }
+            }
+            let share = bare as f32 / all.max(1) as f32;
+            println!(
+                "{name}, {way} with {}: {:.1} % of the floor is seen, of {all} pixels. The fullest list has {:.0} % of its room, overflow {overflow}",
+                settings.options.preset,
+                share * 100.0,
+                full * 100.0
+            );
+            good &= all > 0 && overflow == 0 && (share <= least || settings.options.preset != "cinematic");
+        }
+        Ok(good)
+    }
+
     /// The frames of the path.
     fn path(stage: &mut Stage, scene: &World, frames: u32) -> Outcome<Vec<Frame>> {
         stage.jump(scene, 0.0);
@@ -377,10 +431,12 @@ mod run {
         let names: &[&str] = match settings.scene.as_str() {
             "meadow" => &["meadow"],
             "forest" => &["forest"],
+            "meadow_sparse" => &["meadow_sparse"],
+            "forest_sparse" => &["forest_sparse"],
             "street" => &["street"],
-            _ => &["meadow", "forest", "street"],
+            _ => &["meadow", "forest", "meadow_sparse", "forest_sparse", "street"],
         };
-        let (mut differing, mut stepping) = (0, 0);
+        let (mut differing, mut stepping, mut seen) = (0, 0, 0);
         for name in names {
             let start = Instant::now();
             let scene = make(name, &settings)?;
@@ -392,6 +448,10 @@ mod run {
             println!("{name}: {} instances, ready after {:.0} s", scene.items.len(), start.elapsed().as_secs_f32());
             if settings.command == Command::Steps {
                 stepping += usize::from(!steps(&mut stage, &scene, name, &settings.out)?);
+                continue;
+            }
+            if settings.command == Command::Floor {
+                seen += usize::from(!floor(&mut stage, &scene, name, &settings)?);
                 continue;
             }
             if let Some(list) = list.as_ref().filter(|_| settings.command == Command::Report) {
@@ -427,6 +487,9 @@ mod run {
         }
         if stepping > 0 {
             return Err(format!("the detail jumps in {stepping} scenes").into());
+        }
+        if seen > 0 {
+            return Err(format!("the floor is seen, or a list was too short, in {seen} scenes").into());
         }
         Ok(())
     }
