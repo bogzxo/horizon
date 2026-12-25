@@ -6,6 +6,7 @@ use glam::Vec3;
 use crate::nature::{Clouds, Outside};
 use crate::render3d::LightShares;
 use crate::render3d::nanite::gpu::{GpuEnvironment, SKY_ATMOSPHERE, SKY_COLOR, SKY_COLOR_SHIFT};
+use crate::render3d::trial::{STORM_DARK, STORM_FOG};
 
 const LUMINANCE: Vec3 = Vec3::new(0.2126, 0.7152, 0.0722);
 /// What a closed sky sends of each colour for what a clear one does, when the sun is high and when it is low. Water turns all
@@ -70,18 +71,19 @@ pub(super) fn darker(shares: &LightShares, environment: &GpuEnvironment) -> f32 
     if before <= 0.0 || now <= 0.0 {
         return 0.0;
     }
-    ((before / now).log2() * SEEN).clamp(0.0, DARKEST)
+    ((before / now).log2() * SEEN).clamp(0.0, DARKEST) * STORM_DARK.get()
 }
 
 /// Adds the fog of the weather to that of the scene. It begins at the same height.
 pub(super) fn fog(sky: &Outside, environment: &mut GpuEnvironment) {
     let own = Haze { density: environment.fog_density.max(0.0), falloff: environment.fog_falloff.max(0.0) };
+    let more = STORM_FOG.get();
     let parts = [
         (own, 1.0),
         (MIST, sky.fog.max(0.0).powf(1.5)),
-        (RAIN, sky.rain),
-        (SNOW, sky.snow),
-        (STEAM, sky.wetness * (1.0 - sky.rain)),
+        (RAIN, sky.rain * more),
+        (SNOW, sky.snow * more),
+        (STEAM, sky.wetness * (1.0 - sky.rain) * more),
     ];
     let density: f32 = parts.iter().map(|(haze, share)| haze.density * share).sum();
     if density <= parts[0].0.density {

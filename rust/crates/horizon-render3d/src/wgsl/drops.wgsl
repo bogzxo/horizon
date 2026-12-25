@@ -9,12 +9,13 @@ const DROP_SQUARE = 0.5;
 /// Seconds that a ring lasts, and metres that it gets wider in one. The smallest waves on water are no slower than this.
 const DROP_LASTS = 0.6;
 const DROP_FAST = 0.2;
-/// Metres from the middle of a ring to its crest when it begins, from the crest to where it ends, and how steep it is then.
+/// Metres from the middle of a ring to its crest when it begins, from the crest to where it ends, and how steep it is then, which is a
+/// switch, see trial.rs.
 const DROP_FIRST = 0.015;
 const DROP_WIDE = 0.032;
-const DROP_STEEP = 0.35;
+const TRIAL_RING_STEEP = 0.35;
 /// The mean square of all these slopes in the strongest rain, added up by numbers over a large surface.
-const DROP_SPREAD = 0.00157;
+const DROP_SPREAD = 0.0128 * TRIAL_RING_STEEP * TRIAL_RING_STEEP;
 /// So far a drop may fall from the middle of its square, in squares.
 const DROP_ROOM = 0.5 - (DROP_FIRST + DROP_FAST * DROP_LASTS + DROP_WIDE) / DROP_SQUARE;
 
@@ -44,7 +45,7 @@ fn rings_at(place: vec2<f32>, rain: f32, wide: f32) -> vec3<f32> {
         let on_ring = (far - DROP_FIRST - DROP_FAST * DROP_LASTS * age) / DROP_WIDE;
         let inside = max(1.0 - on_ring * on_ring, 0.0);
         let left = 1.0 - age;
-        let steep = away * (DROP_STEEP * left * sqrt(left) * sin(5.0265 * on_ring) * inside * inside / max(far, 1.0e-4));
+        let steep = away * (TRIAL_RING_STEEP * left * sqrt(left) * sin(5.0265 * on_ring) * inside * inside / max(far, 1.0e-4));
         slope += vec2<f32>(by.x * steep.x - by.y * steep.y, by.y * steep.x + by.x * steep.y);
     }
     return vec3<f32>(slope * shown, DROP_SPREAD * rain * (1.0 - shown * shown));

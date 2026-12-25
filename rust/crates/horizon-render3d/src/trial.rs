@@ -730,6 +730,97 @@ pub static WET_ROUGH: Switch = Switch::new(
     0.4,
     "TRIAL_WET_ROUGH",
 );
+pub static WET_FILM: Switch = Switch::new(
+    "wet_film",
+    "The smoothest that a surface gets by a film of water, puddles left out",
+    [0.03, 0.4, 0.01],
+    0.08,
+    "TRIAL_WET_FILM",
+);
+pub static WET_LEAF: Switch = Switch::new(
+    "wet_leaf",
+    "The smoothest that a leaf gets in the rain. Below 0.4 each one mirrors the picture, which may sparkle and costs time",
+    [0.1, 0.9, 0.02],
+    0.42,
+    "TRIAL_WET_LEAF",
+);
+pub static WET_BLADE: Switch = Switch::new(
+    "wet_blade",
+    "How much water gets into a blade of grass, which makes it darker",
+    [0.0, 1.0, 0.05],
+    0.4,
+    "TRIAL_WET_BLADE",
+);
+pub static BLADE_FILM: Switch = Switch::new(
+    "blade_film",
+    "The roughness of a wet blade of grass close by. A dry one has 0.6",
+    [0.1, 0.6, 0.05],
+    0.45,
+    "TRIAL_BLADE_FILM",
+);
+pub static PUDDLE_COVER: Switch = Switch::new(
+    "puddle_cover",
+    "How far the water rises until puddles are full. With 0.44 they cover about a third of level ground, with 0 there are none but in hollows",
+    [0.0, 0.9, 0.02],
+    0.44,
+    "TRIAL_PUDDLE_COVER",
+);
+pub static PUDDLE_SIZE: Switch = Switch::new(
+    "puddle_size",
+    "Metres from one puddle to the next, more or less",
+    [0.5, 8.0, 0.1],
+    1.9,
+    "TRIAL_PUDDLE_SIZE",
+);
+pub static PUDDLE_SHORE: Switch = Switch::new(
+    "puddle_shore",
+    "How slowly a puddle gets deeper from its edge. More makes softer edges",
+    [0.01, 0.4, 0.01],
+    0.05,
+    "TRIAL_PUDDLE_SHORE",
+);
+pub static PUDDLE_HOLLOW: Switch = Switch::new(
+    "puddle_hollow",
+    "How much hollows in the ground count for where puddles are. 0 they are anywhere on level ground",
+    [0.0, 30.0, 1.0],
+    5.0,
+    "TRIAL_PUDDLE_HOLLOW",
+);
+pub static PUDDLE_DARK: Switch = Switch::new(
+    "puddle_dark",
+    "The part of the light that the water of a puddle keeps in, so how deep it looks",
+    [0.0, 0.9, 0.05],
+    0.25,
+    "TRIAL_PUDDLE_DARK",
+);
+pub static PUDDLE_ROUGH: Switch = Switch::new(
+    "puddle_rough",
+    "How rough the water of a puddle is. Less mirrors more sharply",
+    [0.02, 0.4, 0.01],
+    0.04,
+    "TRIAL_PUDDLE_ROUGH",
+);
+pub static RING_STEEP: Switch = Switch::new(
+    "ring_steep",
+    "How steep the rings are that drops of rain leave on puddles. 0 there are none",
+    [0.0, 1.0, 0.05],
+    0.35,
+    "TRIAL_RING_STEEP",
+);
+pub static DROP_SIZE: Switch = Switch::new(
+    "drop_size",
+    "Metres between the drops on wet leaves and on wet paint, which also get larger with it",
+    [0.004, 0.04, 0.001],
+    0.011,
+    "TRIAL_DROP_SIZE",
+);
+pub static DROP_MANY: Switch = Switch::new(
+    "drop_many",
+    "How many places on wet leaves and on wet paint have a drop. 0 none, from 1 on all of them",
+    [0.0, 2.0, 0.1],
+    1.2,
+    "TRIAL_DROP_MANY",
+);
 pub static TRACKS: Switch = Switch::new(
     "tracks",
     "The ground remembers steps and blows, in grass and in snow, in 64 m around the camera. 0 forgets them",
@@ -789,15 +880,60 @@ pub static NEAR_FIRST: Switch = Switch::new(
     "",
 );
 
+/// How a storm looks, for whoever makes a film of it. None of them makes anything faster.
+pub static RAIN_DROPS: Switch = Switch::new(
+    "rain_drops",
+    "How many drops the rain of the weather has, for 1 as usual",
+    [0.25, 3.0, 0.05],
+    1.0,
+    "",
+);
+pub static RAIN_SIZE: Switch = Switch::new(
+    "rain_size",
+    "How thick these drops are, for 1 as usual",
+    [0.25, 4.0, 0.05],
+    1.0,
+    "",
+);
+pub static RAIN_LONG: Switch = Switch::new(
+    "rain_long",
+    "How long the streak of each drop is, for 1 as usual",
+    [0.0, 4.0, 0.05],
+    1.0,
+    "",
+);
+pub static RAIN_BRIGHT: Switch = Switch::new(
+    "rain_bright",
+    "How much one sees of a drop, for 1 as usual",
+    [0.0, 2.5, 0.05],
+    1.0,
+    "",
+);
+pub static STORM_DARK: Switch = Switch::new(
+    "storm_dark",
+    "How much darker clouds make the picture, for 1 as usual. 0 leaves all of it to the exposure",
+    [0.0, 3.0, 0.05],
+    1.0,
+    "",
+);
+pub static STORM_FOG: Switch = Switch::new(
+    "storm_fog",
+    "How thick the fog of rain, snow and wet ground is, for 1 as usual. Mist has its number in the weather",
+    [0.0, 5.0, 0.05],
+    1.0,
+    "",
+);
+
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 103] = [
+pub static ALL: [&Switch; 122] = [
     &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
     &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_LAMPS, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS,
     &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &INSIDE_PAIRS, &BY_PLACE, &FEW_PASSES, &CLOSE_APART, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE,
     &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &LAST_BRICKS, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW,
     &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_RINGS, &GRASS_KEPT, &GROUND_ONCE, &GRASS_AMOUNT, &GRASS_NEAR, &LOW_LEAVES, &FAR_GROUND,
-    &WALK_FRAMES, &SHARP_PAST, &FEW_READS, &LEFT_TILES, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &DRAW_FIRST, &EVEN_PICTURE, &TRACKS, &WET_DARK, &WET_ROUGH, &HEAP_AHEAD, &PROBE_FRONT, &NEAR_FIRST, &PROBE_OPEN,
-    &TURN_READS, &PROBE_FIRST, &DOUBT_MIDDLE,
+    &WALK_FRAMES, &SHARP_PAST, &FEW_READS, &LEFT_TILES, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &DRAW_FIRST, &EVEN_PICTURE, &TRACKS, &WET_DARK, &WET_ROUGH, &WET_FILM, &WET_LEAF, &WET_BLADE, &BLADE_FILM, &PUDDLE_COVER, &PUDDLE_SIZE, &PUDDLE_SHORE,
+    &PUDDLE_HOLLOW, &PUDDLE_DARK, &PUDDLE_ROUGH, &RING_STEEP, &DROP_SIZE, &DROP_MANY, &HEAP_AHEAD, &PROBE_FRONT, &NEAR_FIRST, &PROBE_OPEN,
+    &TURN_READS, &PROBE_FIRST, &DOUBT_MIDDLE, &RAIN_DROPS, &RAIN_SIZE, &RAIN_LONG, &RAIN_BRIGHT, &STORM_DARK, &STORM_FOG,
 ];
 
 /// Goes up with each change after which shaders have to be compiled again.

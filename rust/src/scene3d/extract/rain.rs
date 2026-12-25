@@ -8,6 +8,7 @@ use glam::{Affine3, Vec3};
 use crate::core::Color;
 use crate::render3d::cover::{CELLS, Cover, SIDE};
 use crate::render3d::particles::{Emitter, Floor, Lands, Look, Shape};
+use crate::render3d::trial::{RAIN_BRIGHT, RAIN_DROPS, RAIN_LONG, RAIN_SIZE};
 
 /// Nobody else has these numbers, because the emitters of a scene count from 1.
 const FIRST_ID: u64 = u64::MAX - 2;
@@ -148,7 +149,7 @@ impl Rain {
                 Some(step) => *since = since.max(0.0) + step,
             }
             // The first drops of a shower are far from each other.
-            let rate = falls.rate * share;
+            let rate = falls.rate * share * falls.more();
             *born += f64::from(rate) * step.unwrap_or(0.0);
             out.push(falls.emitter(at, sky, rate, *born, *since as f32));
         }
@@ -156,12 +157,21 @@ impl Rain {
 }
 
 impl Falls {
+    /// How many times as many of them as usual there are. Only rain has switches for how it looks.
+    fn more(&self) -> f32 {
+        if self.look == Look::Drop { RAIN_DROPS.get() } else { 1.0 }
+    }
+
     fn emitter(&self, at: usize, sky: &Sky, rate: f32, born: f64, since: f32) -> Emitter {
         let way = sky.wind.with_y(0.0) - Vec3::Y * self.speed;
         // They come from where the wind does, so that they are around the camera when they are as low as that.
         let place = sky.eye + Vec3::Y * self.above - sky.wind.with_y(0.0) * (self.above / self.speed);
+        let [size, long, seen] = match self.look {
+            Look::Drop => [RAIN_SIZE.get(), RAIN_LONG.get(), RAIN_BRIGHT.get()],
+            _ => [1.0; 3],
+        };
         let [r, g, b, a] = self.color;
-        let color = Color { r, g, b, a }.linear();
+        let color = Color { r, g, b, a: (a * seen).min(1.0) }.linear();
         let color = [color.r, color.g, color.b, color.a];
         Emitter {
             id: FIRST_ID + at as u64,
@@ -170,7 +180,7 @@ impl Falls {
             born,
             since,
             rate,
-            maximum: self.maximum,
+            maximum: (self.maximum as f32 * self.more()) as u32,
             seed: self.seed,
             follows: true,
             outside: true,
@@ -191,10 +201,10 @@ impl Falls {
             floor: sky.roofs.clone(),
             look: self.look,
             // The renderer counts from the middle.
-            start_size: self.size * 0.5,
-            end_size: self.size * 0.5,
+            start_size: self.size * size * 0.5,
+            end_size: self.size * size * 0.5,
             size_spread: self.size_spread,
-            stretch: self.stretch,
+            stretch: self.stretch * long,
             start_color: color,
             end_color: color,
             fade_in: 0.05,

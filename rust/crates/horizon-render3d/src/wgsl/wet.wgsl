@@ -4,16 +4,17 @@
 // puddles.wgsl.
 @group(0) @binding(7) var cover_map: texture_2d<f32>;
 
-/// What is left of the roughness of a surface under a film of water. See trial.rs.
+/// The constants with TRIAL in their names are switches, see trial.rs.
+/// What is left of the roughness of a surface under a film of water.
 const TRIAL_WET_ROUGH = 0.4;
 /// How wet a wall gets, for 1 on level ground.
 const WALL = 0.3333333;
 /// Metres that a wall looks out, or it would lie below its own top.
 const OUT = 0.4;
 /// Nothing gets smoother than this by a film of water alone.
-const FILM = 0.08;
+const TRIAL_WET_FILM = 0.08;
 /// Leaves stay too rough for a ray of their own, which would sparkle on every one of them.
-const LEAF_FILM = 0.42;
+const TRIAL_WET_LEAF = 0.42;
 /// The drops on them are smooth, and only shown where each is some pixels wide.
 const BEAD_ROUGH = 0.08;
 
@@ -34,8 +35,11 @@ fn rained_at(place: vec3<f32>, faces: vec3<f32>) -> Rained {
     return Rained(view.weather.wetness * caught * open, open);
 }
 
-/// Metres between drops that lie on a leaf or on paint, more or less, and pixels of how many metres begin and stop to show them.
-const BEADS = 0.011;
+/// Metres between drops that lie on a leaf or on paint, more or less, and how many there are. From 1 on every place has one while
+/// it is all wet.
+const TRIAL_DROP_SIZE = 0.011;
+const TRIAL_DROP_MANY = 1.2;
+/// Pixels of how many metres begin and stop to show them.
 const BEADS_SEEN = vec2<f32>(0.0011, 0.0026);
 /// A drop here, by how far it covers the place and how it leans the surface along the tangent and the bitangent.
 struct Bead { covers: f32, lean: vec2<f32> }
@@ -47,12 +51,12 @@ fn bead_at(s: Surface, wet: f32) -> Bead {
     if shown <= 0.0 || turned <= 1.0e-14 { return Bead(0.0, vec2<f32>(0.0)); }
     // Metres for a step of 1 in the picture, which the triangle says. Powers of two, so that all of a leaf has the same squares.
     let metres = sqrt(length(cross(s.position_dx, s.position_dy)) / turned);
-    let squares = exp2(round(log2(max(metres / BEADS, 1.0e-3))));
+    let squares = exp2(round(log2(max(metres / TRIAL_DROP_SIZE, 1.0e-3))));
     let at = s.uv * squares;
     let cell = vec2<i32>(floor(at));
     let own = drop_number(u32(cell.x) + drop_number(u32(cell.y)));
     // The more water there is, the more of them there are and the larger they get.
-    let left = wet * 1.2 - f32(own >> 24u) / 255.0;
+    let left = wet * TRIAL_DROP_MANY - f32(own >> 24u) / 255.0;
     if left <= 0.0 { return Bead(0.0, vec2<f32>(0.0)); }
     let size = mix(0.12, 0.32, f32((own >> 16u) & 255u) / 255.0) * sqrt(min(left * 2.0, 1.0));
     let place = 0.5 + (vec2<f32>(f32(own & 255u), f32((own >> 8u) & 255u)) / 255.0 - 0.5) * (1.0 - 2.0 * size);
@@ -75,9 +79,9 @@ fn weathered(kind: u32, dry: GBuffer, s: Surface, soaked: f32) -> GBuffer {
     if wet <= 0.0 { return dry; }
     var g = dry;
     g.color = soaked_color(g.color, clamp(soaked, 0.0, 1.0) * (1.0 - g.metallic) * wet);
-    let film = max(g.roughness * TRIAL_WET_ROUGH, select(FILM, LEAF_FILM, kind == FOLIAGE));
+    let film = max(g.roughness * TRIAL_WET_ROUGH, select(TRIAL_WET_FILM, TRIAL_WET_LEAF, kind == FOLIAGE));
     g.roughness = mix(g.roughness, min(g.roughness, film), wet);
-    if kind == CLEARCOAT { g.coat_roughness = mix(g.coat_roughness, min(g.coat_roughness, max(g.coat_roughness * 0.5, FILM)), wet); }
+    if kind == CLEARCOAT { g.coat_roughness = mix(g.coat_roughness, min(g.coat_roughness, max(g.coat_roughness * 0.5, TRIAL_WET_FILM)), wet); }
     g.normal = normalize(mix(g.normal, s.normal, 0.3 * wet));
     if kind == FOLIAGE || kind == CLEARCOAT {
         let bead = bead_at(s, rained.wet);
@@ -91,9 +95,11 @@ fn weathered(kind: u32, dry: GBuffer, s: Surface, soaked: f32) -> GBuffer {
     let wide = max(length(s.position_dx), length(s.position_dy));
     let rings = rings_at(place.xz, view.weather.rain * rained.open, wide);
     g.normal = normalize(mix(g.normal, normalize(vec3<f32>(-rings.x, 1.0, -rings.y)), water));
-    let rough = min(sqrt(sqrt(pow(PUDDLE_ROUGH, 4.0) + 2.0 * rings.z)), 1.0);
+    let rough = min(sqrt(sqrt(pow(TRIAL_PUDDLE_ROUGH, 4.0) + 2.0 * rings.z)), 1.0);
     g.roughness = mix(g.roughness, rough, water);
     g.metallic *= 1.0 - water;
+    // Some of the light stays in the water on its way down and up.
+    g.color *= 1.0 - TRIAL_PUDDLE_DARK * water;
     g.occlusion = mix(g.occlusion, 1.0, water);
     return g;
 }

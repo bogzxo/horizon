@@ -274,6 +274,7 @@ pub fn standard_snapshot_codecs(
     codecs.component("horizon.water3d/1", encode_snapshot_state::<Water3D>, decode_snapshot_state::<Water3D>)?;
     codecs.component("horizon.river3d/1", encode_snapshot_state::<River3D>, decode_snapshot_state::<River3D>)?;
     codecs.resource("horizon.waters/1", encode_snapshot_state::<Waters>, decode_snapshot_state::<Waters>)?;
+    // Nothing in the next tick depends on it.
     horizon_nature::leave_alone(&mut codecs);
     #[cfg(feature = "nanite")]
     crate::components3d::register_snapshot_codecs(&mut codecs)?;
