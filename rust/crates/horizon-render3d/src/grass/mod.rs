@@ -93,7 +93,7 @@ const MOST_REACH: f32 = 200.0;
 /// `FALL` in grass.wgsl: how fast blades get fewer from `full` on. With 1 there are half as many at twice the distance.
 const FALL: f32 = 1.25;
 /// Up to how many times its reach the ground of a field has the colour of its grass.
-const TINT_REACH: f32 = 3.0;
+const TINT_REACH: f32 = 6.0;
 /// Metres in which a field ends at its edge, and the largest share of its size that this may take.
 const SOFT: f32 = 1.5;
 const MOST_SOFT: f32 = 0.15;
@@ -441,8 +441,8 @@ struct GpuField {
     soft: [f32; 4],
     /// The way to the sun, and how much of the shade beside the blades there is.
     sun: [f32; 4],
-    /// How many of eight blades are broad leaves, how much blade there is in relation to an amount of 1, and up to how many
-    /// times its reach the ground has the colour of the grass.
+    /// How many of eight blades are broad leaves, how much blade there is in relation to an amount of 1, up to how many times its
+    /// reach the ground has the colour of the grass, and whether it looks like a meadow there.
     made: [f32; 4],
     /// From where distances count to the camera, see [`eye_of`].
     eye: [f32; 4],
@@ -480,7 +480,7 @@ impl GpuField {
                 // Fewer blades are wider, but not so much that they cover as much.
                 if amount < 1.0 { amount.max(0.02).powf(0.25) } else { amount },
                 if crate::trial::FAR_GROUND.on() { TINT_REACH } else { 1.0 },
-                0.0,
+                (crate::trial::FAR_GROUND.get() - 1.0).clamp(0.0, 1.0),
             ],
             eye: [0.0; 4],
         }

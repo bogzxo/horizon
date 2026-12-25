@@ -542,6 +542,36 @@ fn strips(bare: &[Vec3], shot: &[Vec3], depth: &[f32], bands: usize, across: boo
     sums.into_iter().filter(|sum| sum[1] > 0.0).map(|[shot, bare]| shot / bare).collect()
 }
 
+/// Behind the last blade the ground is as light as its mean and has tufts. Without that it is as it would be without any grass.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_meadow_goes_on_behind_its_last_blade() {
+    use crate::trial::FAR_GROUND;
+    Rig::each(module_path!(), "a_meadow_goes_on_behind_its_last_blade", |rig| {
+        // All that is seen is further away than the last blade, and not yet as far as the meadow ends.
+        let camera = looking(Vec3::new(0.0, 40.0, 0.0), Vec3::new(0.0, 0.0, -0.1));
+        let (mut stage, material) = plain(&rig, camera, earth(Vec3::new(0.125, 0.159, 0.033)));
+        stage.world.environment = day(40.0, 60.0);
+        stage.settle(&rig);
+        let bare = stage.shoot(&rig);
+        let earths = Arc::new([Earth { material, tint: 0, gives: gives::COLOR }]);
+        stage.world.grass = vec![GrassField { reach: 30.0, earths, ..meadow(400, Some([0.0; 2])) }];
+        let [before, now] = [1.0, 2.0].map(|way| {
+            FAR_GROUND.set(way);
+            let shot = stage.shoot(&rig);
+            assert!(shot.depth == bare.depth, "{}: there are blades", rig.name);
+            let light: Vec<_> = bare.hdr.iter().zip(&shot.hdr).map(|(bare, shot)| shot.element_sum() / bare.element_sum()).collect();
+            let mean = light.iter().sum::<f32>() / light.len() as f32;
+            let spread = (light.iter().map(|light| (light - mean) * (light - mean)).sum::<f32>() / light.len() as f32).sqrt();
+            println!("{}: with far_ground={way} it is {mean:.3} times as light, and the spread is {spread:.3}", rig.name);
+            [mean, spread]
+        });
+        FAR_GROUND.set(2.0);
+        assert!((before[0] - 1.0).abs() < 0.01 && before[1] < 0.01, "{}: {before:?}", rig.name);
+        assert!((now[0] - 1.0).abs() < 0.06 && (0.02..0.2).contains(&now[1]), "{}: {now:?}", rig.name);
+    });
+}
+
 /// A small field gets less memory and fewer places are looked at for it, and nobody sees a difference.
 #[test]
 #[ignore = "needs a GPU"]
