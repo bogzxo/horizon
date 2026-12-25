@@ -76,12 +76,18 @@ impl Sea<'_> {
         self.waters.and_then(|waters| waters.table(basin)).map_or(0.0, |table| table.highest)
     }
 
-    /// The water that something in a box of the world is in or over.
+    /// Whether the surface goes on by itself, so that nothing in it comes to rest for good.
+    fn moves(&self, basin: &Basin) -> bool {
+        self.highest(basin) > 0.0 || basin.river.as_ref().is_some_and(|river| river.moves())
+    }
+
+    /// The water that something in a box of the world is in or over. Where a river flows into a lake it is the higher one.
     fn around(&self, middle: Vec3, low: f32) -> Option<(usize, &Basin)> {
-        let there = self.basins.iter().enumerate().filter(|(_, basin)| {
-            basin.holds(middle) && middle.y >= basin.bottom() && low < basin.middle.y + self.highest(basin) + OUT
+        let there = self.basins.iter().enumerate().filter_map(|(number, basin)| {
+            let height = basin.over(middle)?;
+            (low < height + self.highest(basin) + OUT).then_some((height, (number, basin)))
         });
-        there.max_by(|(_, a), (_, b)| a.middle.y.total_cmp(&b.middle.y))
+        there.max_by(|(a, _), (b, _)| a.total_cmp(b)).map(|(_, found)| found)
     }
 
     /// See [`Wet::add`].
@@ -89,8 +95,12 @@ impl Sea<'_> {
         let at = (middle + (low + high) * 0.5).as_vec3();
         let (number, basin) = self.around(at, (middle.y + low.y) as f32)?;
         let waters = self.waters?;
+        let (level, flow) = waters.stream(basin, at);
         let Some(table) = waters.table(basin) else {
-            return Some((number, Surface::flat(f64::from(basin.middle.y) - middle.y)));
+            // A river falls so little along a thing that it is flat there. Its water takes the thing down with it.
+            let mut surface = Surface::flat(f64::from(level) - middle.y);
+            surface.flow = flow.as_dvec3();
+            return Some((number, surface));
         };
         let height = |place: DVec2| {
             let place = DVec3::new(middle.x + place.x, middle.y, middle.z + place.y).as_vec3();
@@ -98,18 +108,29 @@ impl Sea<'_> {
         };
         let piece = f64::from(table.metres) / PIECES;
         let mut surface = Surface::waves(DVec2::new(low.x, low.z), DVec2::new(high.x, high.z), piece, height);
-        surface.flow = waters.stream(basin, at).1.as_dvec3();
+        surface.flow = flow.as_dvec3();
         Some((number, surface))
     }
 
     /// Whether a ball around something has to do with a water that something new goes on in: it has moved or changed, or it has
-    /// waves and the ball is near its surface.
+    /// waves or flows and the ball is near its surface.
     fn stirs(&self, middle: Vec3, reach: f32) -> bool {
         self.basins.iter().zip(&self.same).any(|(basin, same)| {
-            let near = |up: f32, down: f32| middle.y - reach < basin.middle.y + up && middle.y + reach > basin.middle.y - down;
-            let highest = self.highest(basin);
-            let moves = highest > 0.0 && near(highest, highest);
-            (moves || !same && near(highest + OUT, basin.size.y)) && basin.holds(middle)
+            // The level of a river is another one everywhere, so it is asked for only once the rest doesn't rule it out.
+            let (highest, moves) = (self.highest(basin), self.moves(basin));
+            if *same && !moves || middle.y - reach >= basin.middle.y + highest + OUT {
+                return false;
+            }
+            let (level, depth) = match &basin.river {
+                Some(river) => match river.course.at(middle) {
+                    Some(spot) => (river.flows(&spot).0, river.depth),
+                    None => return false,
+                },
+                None if basin.holds(middle) => (basin.middle.y, basin.size.y),
+                None => return false,
+            };
+            let near = |up: f32, down: f32| middle.y - reach < level + up && middle.y + reach > level - down;
+            moves && near(highest, highest) || !same && near(highest + OUT, depth)
         })
     }
 
@@ -151,7 +172,7 @@ impl State {
         ids.clear();
         ids.extend(self.lively().filter(|(id, record)| record.kind != Kind::Static && !self.lies(*id)).map(|(id, _)| id));
         // What sleeps in water that lies still goes on doing so.
-        if stirred || basins.iter().any(|basin| sea.highest(basin) > 0.0) {
+        if stirred || basins.iter().any(|basin| sea.moves(basin)) {
             ids.extend(self.resting.iter());
         }
         for id in &ids {

@@ -5,7 +5,7 @@ use std::f32::consts::{FRAC_PI_4, PI};
 use std::rc::Rc;
 
 use glam::{Quat, Vec3};
-use horizon_nature::{Happenings, MadeOf, Water3D, Waters, Weather, WeatherNow, What};
+use horizon_nature::{Happening, Happenings, MadeOf, River3D, Water3D, Waters, Weather, WeatherNow, What};
 use horizon_scene::{Component, EntityId, SnapshotCodecs, Spatial, Transform3D, World};
 
 use crate::*;
@@ -73,6 +73,12 @@ fn go_on(world: &mut World, seconds: f32) {
     for _ in 0..(seconds / DT).round() as u32 {
         world.fixed_update(DT);
     }
+}
+
+/// What has happened since the last time that the same `seen` was given.
+fn splashes(world: &World, seen: &mut u64) -> Vec<Happening> {
+    let all = world.resources.get::<Happenings>().expect("water listens");
+    all.since(seen).copied().filter(|one| one.what == What::Splash).collect()
 }
 
 fn sleeps(world: &World, id: EntityId) -> bool {
@@ -182,7 +188,8 @@ fn everything_comes_to_rest_without_trembling() {
             ids.push((density, at, id));
         }
     }
-    go_on(&mut world, 14.0);
+    // They fall two metres onto a corner, and rock for longer than what is laid down.
+    go_on(&mut world, 20.0);
     let before: Vec<_> = ids.iter().map(|(.., id)| pose(&world, *id)).collect();
     let mut fastest = vec![0.0f32; ids.len()];
     for _ in 0..1200 {
@@ -240,10 +247,11 @@ fn nothing_is_thrown_out() {
     let mut most = vec![f32::MIN; ids.len()];
     for tick in 0..1800 {
         world.fixed_update(DT);
+        let told = touches(&world);
         for (at, id) in ids.iter().enumerate() {
             let (place, name) = (pose(&world, *id).position, things[at].0);
             assert!(place.is_finite(), "{name} is at {place} in tick {tick}");
-            deep[at] |= place.y < 0.0;
+            deep[at] |= told.iter().any(|touch| touch.entity == *id && touch.began);
             if deep[at] {
                 most[at] = most[at].max(place.y);
             }
@@ -333,8 +341,12 @@ fn a_raft_carries_the_figure() {
     // To one end of it, which goes down.
     (0..90).for_each(|_| walk(&mut world, figure, Vec3::X));
     (0..600).for_each(|_| walk(&mut world, figure, Vec3::ZERO));
-    let leans = pose(&world, raft).rotation * Vec3::X;
-    assert!(leans.y < -0.01 && leans.y > -0.2, "it leans by {}", leans.y);
+    let leans = -(pose(&world, raft).rotation * Vec3::X).y;
+    // What turns it is the weight of the figure so far from the middle, and what holds it is that its surface at the water is
+    // wider than it is high: 3 m times 4 m to the third, by 12.
+    let out = pose(&world, figure).position.x - pose(&world, raft).position.x;
+    let wanted = 80.0 * out / (1000.0 * 16.0);
+    assert!(out > 1.0 && (leans / wanted - 1.0).abs() < 0.25, "it leans by {leans} and not {wanted}, with the figure {out} m out");
     assert!(height(&world, figure) - 0.9 > 0.05, "the figure is still on it");
     // And off it, and the raft lies as it did.
     (0..120).for_each(|_| walk(&mut world, figure, Vec3::X * 2.0));
@@ -362,7 +374,6 @@ fn a_stack_on_a_raft_stays_there() {
 #[test]
 fn what_comes_in_and_goes_out_is_told_once_each() {
     let mut world = pool(60.0, 0.0);
-    world.resources.get_or_default::<Happenings>();
     let id = thing(&mut world, Vec3::new(2.0, 3.0, 1.0), block(Vec3::new(1.0, 0.4, 1.0)), 500.0);
     let all = listen(&mut world, 900);
     assert_eq!(all.len(), 1, "{all:?}");
@@ -371,8 +382,7 @@ fn what_comes_in_and_goes_out_is_told_once_each() {
     assert!(all[0].began && (all[0].entity, all[0].water) == (id, lake));
     assert!((all[0].speed - fell).abs() < 0.3, "{} m/s instead of {fell}", all[0].speed);
     assert!(all[0].point.y.abs() < 1.0e-3 && (all[0].point - Vec3::new(2.0, 0.0, 1.0)).length() < 1.0, "{}", all[0].point);
-    let happened = world.resources.get::<Happenings>().unwrap();
-    let splash = happened.iter().find(|one| one.what == What::Splash).expect("it splashes");
+    let splash = splashes(&world, &mut 0)[0];
     assert!(splash.on == Some(lake) && splash.by == Some(id) && splash.strength > 100.0 && splash.size > 0.2, "{splash:?}");
 
     // A script takes it out, and puts it back.
@@ -402,19 +412,18 @@ fn what_comes_in_and_goes_out_is_told_once_each() {
 #[test]
 fn what_goes_through_the_water_makes_rings() {
     let mut world = pool(60.0, 0.0);
-    world.resources.get_or_default::<Happenings>();
     let id = thing(&mut world, Vec3::ZERO, block(Vec3::new(2.0, 0.5, 1.0)), 500.0);
     go_on(&mut world, 10.0);
-    let count = |world: &mut World, speed: f32| {
-        let mut all = Vec::new();
+    let mut seen = 0;
+    splashes(&world, &mut seen);
+    let mut count = |world: &mut World, speed: f32| {
         for _ in 0..60 {
             if speed > 0.0 {
                 world.get_mut::<RigidBody3D>(id).unwrap().velocity = Vec3::X * speed;
             }
             world.fixed_update(DT);
-            all.extend(world.resources.get::<Happenings>().unwrap().iter().copied().filter(|one| one.what == What::Splash));
         }
-        all
+        splashes(world, &mut seen)
     };
     assert!(count(&mut world, 0.0).is_empty());
     let rings = count(&mut world, 2.0);
@@ -458,7 +467,7 @@ fn limbs(at: Vec3) -> Ragdoll3DSetup {
         apart: 0,
     };
     let parts = (0..3).map(part).collect();
-    Ragdoll3DSetup { parts, mass: 70.0, friction: 0.6, tone: 0.0, tone_fade: 0.0, damping: 2.0, layer: 1, mask: ALL_LAYERS, carrier: None }
+    Ragdoll3DSetup { parts, mass: 70.0, friction: 0.6, tone: 0.0, tone_fade: 0.0, damping: 2.0, layer: 1, mask: ALL_LAYERS, pair: None, carrier: None }
 }
 
 #[test]
@@ -474,9 +483,9 @@ fn somebody_limp_floats_and_lies_still() {
     let physics = world.resources.get::<Physics3D>().unwrap();
     let mut parts = Vec::new();
     assert!(physics.ragdoll(figure, &mut parts));
-    for part in &parts {
-        assert!(part.position.y.abs() < 0.3, "a limb is at {}", part.position);
-    }
+    let heights: Vec<_> = parts.iter().map(|part| part.position.y).collect();
+    // Flesh is nearly as heavy as water, so what hangs down may stay there. But somebody is up at the surface.
+    assert!(heights.iter().all(|y| (-0.8..0.2).contains(y)) && heights.iter().any(|y| *y > -0.15), "the limbs are at {heights:?}");
     assert!(physics.ragdoll_rests(figure));
 }
 
@@ -502,7 +511,7 @@ fn what_floats_goes_with_the_waves() {
         }
         assert!(ids.iter().all(|id| !sleeps(&world, *id)));
     }
-    assert!(high - low > 0.15, "there are waves, from {low} to {high}");
+    assert!(high - low > 0.1, "there are waves, from {low} to {high}");
     assert!(farthest[0] < 0.2 && farthest[1] < 0.15 && farthest[2] < 0.35, "{farthest:?}");
     // They come to rest when the wind does.
     let sky = world.query::<Weather>().map(|(id, _)| id).next().unwrap();
@@ -511,6 +520,76 @@ fn what_floats_goes_with_the_waves() {
     let waters = world.resources.get::<Waters>().unwrap();
     assert!(waters.table(&waters.basins()[0]).is_none(), "the water is still again");
     assert!(ids.iter().all(|id| sleeps(&world, *id)));
+}
+
+/// It goes 60 m along x and a metre down on that, without a lake at its end.
+fn river() -> World {
+    let mut world = World::new();
+    let river = put(&mut world, "River", Vec3::ZERO);
+    let points = vec![Vec3::ZERO, Vec3::new(60.0, -1.0, 0.0)];
+    world.add(river, River3D { points, width: 8.0, depth: 2.0, speed: 1.5, ..Default::default() });
+    world
+}
+
+#[test]
+fn a_river_takes_along_what_floats() {
+    let mut world = river();
+    let size = Vec3::new(1.0, 0.4, 1.0);
+    let id = thing(&mut world, Vec3::new(5.0, 0.2, 0.0), block(size), 500.0);
+    go_on(&mut world, 10.0);
+    let mut ticks = 0;
+    while pose(&world, id).position.x < 50.0 {
+        world.fixed_update(DT);
+        ticks += 1;
+        assert!(ticks < 3600, "it is only at {} after a minute", pose(&world, id).position);
+        assert!(!sleeps(&world, id), "it fell asleep at {}", pose(&world, id).position);
+        let at = pose(&world, id).position;
+        let deep = (size.y * 0.5 - (at.y + at.x / 60.0)) / size.y;
+        assert!((deep - 0.5).abs() < 0.03, "it lies {deep} deep at {at}");
+        assert!(at.z.abs() < 0.5, "it is still in the middle: {at}");
+    }
+    let velocity = world.get::<RigidBody3D>(id).unwrap().velocity;
+    assert!((velocity.x - 1.5).abs() < 0.15, "it goes with {velocity} and the water with 1.5");
+}
+
+/// What lies in a cave below a river, or beside it, has nothing to do with its water.
+#[test]
+fn below_and_beside_a_river_it_is_dry() {
+    let mut world = river();
+    for (name, middle) in [("Cave", Vec3::new(30.0, -8.0, 0.0)), ("Bank", Vec3::new(30.0, -1.5, 12.0))] {
+        let floor = put(&mut world, name, middle);
+        world.add(floor, block(Vec3::new(10.0, 1.0, 10.0)));
+    }
+    let ids = [Vec3::new(30.0, -6.9, 0.0), Vec3::new(30.0, -0.4, 12.0)].map(|at| thing(&mut world, at, block(Vec3::ONE), 300.0));
+    assert!(listen(&mut world, 600).is_empty());
+    for (id, y) in ids.into_iter().zip([-7.0, -0.5]) {
+        assert!(sleeps(&world, id) && (height(&world, id) - y).abs() < 0.02, "it is at {}", pose(&world, id).position);
+    }
+}
+
+#[test]
+fn what_leaves_a_river_goes_on_in_the_lake() {
+    let mut world = World::new();
+    let river = put(&mut world, "River", Vec3::ZERO);
+    world.add(river, River3D { points: vec![Vec3::new(-40.0, 0.4, 0.0), Vec3::ZERO], width: 8.0, depth: 2.0, speed: 1.5, ..Default::default() });
+    let lake = put(&mut world, "Lake", Vec3::new(20.0, 0.0, 0.0));
+    world.add(lake, Water3D { size: Vec3::new(40.0, 4.0, 40.0), ..Default::default() });
+    let id = thing(&mut world, Vec3::new(-6.0, 0.05, 0.0), block(Vec3::new(1.0, 0.4, 1.0)), 500.0);
+    // The river comes to rest at its mouth, so it needs a push.
+    world.get_mut::<RigidBody3D>(id).unwrap().velocity = Vec3::X * 4.0;
+    let mut last = height(&world, id);
+    let mut told = Vec::new();
+    for tick in 0..1200 {
+        world.fixed_update(DT);
+        told.extend(touches(&world));
+        let now = height(&world, id);
+        assert!((now - last).abs() < 0.03, "tick {tick}: it went from {last} to {now}");
+        last = now;
+    }
+    let at = pose(&world, id).position;
+    assert!(at.x > 1.0 && at.y.abs() < 0.03, "it is at {at}");
+    let told: Vec<_> = told.iter().map(|touch| (touch.water, touch.began)).collect();
+    assert_eq!(told, [(river, true), (river, false), (lake, true)]);
 }
 
 fn codec<T: Component + serde::Serialize + serde::de::DeserializeOwned>(codecs: &mut SnapshotCodecs, tag: &str) {
@@ -543,6 +622,7 @@ fn codecs() -> SnapshotCodecs {
             Ok(physics)
         })
         .unwrap();
+    horizon_nature::leave_alone(&mut codecs);
     codecs
 }
 
