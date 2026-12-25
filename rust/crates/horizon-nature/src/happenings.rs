@@ -96,6 +96,13 @@ impl Happenings {
         self.past.iter().skip(self.past.len().saturating_sub(usize::try_from(new).unwrap_or(usize::MAX)))
     }
 
+    /// The game goes on from another time, and nothing of this one has happened there. Whoever looked at them before finds
+    /// nothing twice afterwards.
+    pub fn forget(&mut self) {
+        self.now.clear();
+        self.past.clear();
+    }
+
     /// The tick is over.
     fn pass(&mut self) {
         self.count += self.now.len() as u64;
@@ -119,6 +126,25 @@ mod tests {
         assert_eq!(all.iter().count(), MOST_HAPPENINGS);
         assert_eq!(all.iter().map(|one| one.strength).fold(f32::MAX, f32::min), 11.0);
     }
+    #[test]
+    fn a_game_that_went_back_begins_with_nothing() {
+        let mut all = Happenings::default();
+        let blow = |strength| Happening { what: What::Blow, place: Vec3::ZERO, size: 0.1, strength, made_of: MadeOf::Wood, on: None, by: None };
+        let mut seen = 0;
+        all.tell(blow(1.0));
+        all.pass();
+        assert_eq!(all.since(&mut seen).count(), 1);
+        // One that no picture has shown yet, and one of a tick that failed on its way.
+        all.tell(blow(2.0));
+        all.pass();
+        all.tell(blow(3.0));
+        all.forget();
+        assert!(all.iter().next().is_none() && all.since(&mut seen).next().is_none());
+        all.tell(blow(4.0));
+        all.pass();
+        assert_eq!(all.since(&mut seen).map(|one| one.strength).collect::<Vec<_>>(), [4.0]);
+    }
+
     #[test]
     fn a_picture_sees_what_several_ticks_told() {
         let mut all = Happenings::default();
