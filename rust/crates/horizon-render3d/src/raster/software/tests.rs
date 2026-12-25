@@ -31,6 +31,7 @@ const NO_CAPS: Caps3D = Caps3D {
     int64_texture: false,
     subgroups: false,
     bindless: false,
+    two_colors: false,
     bc: false,
     astc: false,
     max_binding: 0,
