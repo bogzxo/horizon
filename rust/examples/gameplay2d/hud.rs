@@ -1,4 +1,4 @@
-//! The HUD: the layout script `dungeon_hud.hor` run into a UI module of a compositor, and the four things on it the game
+//! The HUD: the layout script `dungeon_hud.layout.hor` run into a UI module of a compositor, and the four things on it the game
 //! writes to, the health bar and three lines of text. A text is only written when it is another text, a label that
 //! is told the same thing every frame makes a string of it every frame.
 

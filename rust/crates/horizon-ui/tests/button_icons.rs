@@ -1,5 +1,5 @@
 //! A button's icon: the C# `Button.Icon` written `$(name) label`, drawn from the Codicon font whatever font the UI text
-//! has. The real `.hor` layouts (`samples/AcrylicBank/Assets/ui/bank.hor`, the Sales dashboard and the System monitor)
+//! has. The real `.hor` layouts (`samples/AcrylicBank/Assets/ui/bank.layout.hor`, the Sales dashboard and the System monitor)
 //! give `compositor.button({ label, icon })`, which the layout script writes as the icon's character at the head of the
 //! label. Inter has no glyph for that character, so the UI font falls back to the icon font.
 
@@ -13,7 +13,7 @@ use horizon_ui::{Paint, Theme, Ui, Widget, WidgetId};
 
 const SCREEN: Rect = Rect::new(0.0, 0.0, 900.0, 600.0);
 
-/// Every icon name of bank.hor's buttons.
+/// Every icon name of bank.layout.hor's buttons.
 const BANK_ICONS: [&str; 9] = [
     "home",
     "credit-card",

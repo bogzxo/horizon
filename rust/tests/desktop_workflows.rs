@@ -30,8 +30,8 @@ fn bank_script_and_transfer_keep_account_totals() {
     let mut ui = Ui::new();
     let layout = UiLayout::load(
         &mut ui,
-        include_str!("../../samples/AcrylicBank/Assets/ui/bank.hor"),
-        "Assets/ui/bank.hor",
+        include_str!("../../samples/AcrylicBank/Assets/ui/bank.layout.hor"),
+        "Assets/ui/bank.layout.hor",
     )
     .unwrap();
     assert!(
@@ -53,8 +53,8 @@ fn dashboard_hidl_region_and_filter_use_the_same_records() {
     let mut ui = Ui::new();
     let layout = UiLayout::load(
         &mut ui,
-        include_str!("../../samples/SalesDashboard/Assets/ui/dashboard.hor"),
-        "Assets/ui/dashboard.hor",
+        include_str!("../../samples/SalesDashboard/Assets/ui/dashboard.layout.hor"),
+        "Assets/ui/dashboard.layout.hor",
     )
     .unwrap();
     assert!(
@@ -80,8 +80,8 @@ fn monitor_has_a_live_graph_and_theme_selector() {
     let mut ui = Ui::new();
     let layout = UiLayout::load(
         &mut ui,
-        include_str!("../../samples/SystemMonitor/Assets/ui/monitor.hor"),
-        "Assets/ui/monitor.hor",
+        include_str!("../../samples/SystemMonitor/Assets/ui/monitor.layout.hor"),
+        "Assets/ui/monitor.layout.hor",
     )
     .unwrap();
     let graph = ui

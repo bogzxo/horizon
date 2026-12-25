@@ -24,7 +24,7 @@ Scope: app-specific corrections for defects 4–7 from [comparisons.md](comparis
    - Reported `"Backdrop: None (Off)"` in the status bar when `requested_backdrop == BackdropKind::Solid` and inactive (keeping `"Solid"` in the dropdown/menu).
    - Centered `mix_title` and `ch_lbl_0..3` horizontally (`Origin::Top`), pinned `mix_stack` to `Origin::TopLeft` so `Revenue Channel Mix` stays top-aligned on the tall `Regional Targets` tab, and explicitly kept `ch_meter_0..3` thin (`8.0` px height) in `fit_layout`.
 3. **`examples/hello_desktop_app.rs`**
-   - Centered the `"Tasks"` `heading` label horizontally (`Origin::Top`) without modifying `layout.hor`.
+   - Centered the `"Tasks"` `heading` label horizontally (`Origin::Top`) without modifying `notes.layout.hor`.
    - Selected row `0` on startup (matching C# `HelloDesktopApp`) and preserved the clamped selected index across `refresh_list()` updates while leaving selection empty when cleared.
 4. **`examples/system_monitor.rs`**
    - Set `cpu_prog.show_text = false` in `build()`, matching C# `MonitorScene.cs:148` (removes the spurious `"70%"` overlay text).
