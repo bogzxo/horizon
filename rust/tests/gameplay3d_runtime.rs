@@ -794,7 +794,7 @@ fn a_tween_that_a_contact_begins_goes_on_from_what_the_script_set() {
         (light.color, light.intensity)
     };
     let mut ticks = 0;
-    while game.number("since") < (0.5 / DT).round().into() {
+    while game.number("since") < f64::from((0.5 / DT).round()) {
         game.step();
         ticks += 1;
         assert!(ticks < 300, "it never touched the floor");
