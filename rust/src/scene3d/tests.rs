@@ -68,6 +68,44 @@ impl Stage {
     }
 }
 
+/// The picture hears from physics what is under a roof, and at once when a roof is gone.
+#[test]
+fn it_stays_dry_under_a_roof() {
+    use crate::nature::Weather;
+    use crate::physics3d::{BodyKind3D, Collider3D, RigidBody3D};
+    let mut stage = Stage::new();
+    let block = |world: &mut World, at: Vec3, size: Vec3| {
+        let id = place(world, at);
+        world.add(id, Collider3D { size, ..Default::default() });
+        id
+    };
+    block(&mut stage.world, Vec3::NEG_Y * 0.5, Vec3::new(200.0, 1.0, 200.0));
+    let roof = block(&mut stage.world, Vec3::Y * 3.0, Vec3::new(6.0, 0.2, 6.0));
+    let lift = block(&mut stage.world, Vec3::new(12.0, 4.0, 0.0), Vec3::new(4.0, 0.2, 4.0));
+    stage.world.add(lift, RigidBody3D { kind: BodyKind3D::Kinematic, ..Default::default() });
+    stage.world.fixed_update(1.0 / 60.0);
+    assert!(stage.frame().weather.is_none(), "a scene without weather has none");
+    let sky = stage.world.spawn("Sky");
+    stage.world.add(sky, Weather { clouds: 1.0, ..Default::default() });
+    stage.world.fixed_update(1.0 / 60.0);
+    assert!(stage.frame().weather.as_ref().unwrap().cover.is_none(), "nobody asks for roofs before it rains");
+    stage.world.get_mut::<Weather>(sky).unwrap().rain = 1.0;
+    let open = |stage: &mut Stage, place: Vec3| {
+        stage.world.fixed_update(1.0 / 60.0);
+        stage.frame().weather.as_ref().unwrap().cover.as_ref().unwrap().open(place)
+    };
+    // Until all of the map is known.
+    for _ in 0..300 {
+        open(&mut stage, Vec3::ZERO);
+    }
+    let at = [Vec3::ZERO, Vec3::Y * 3.1, Vec3::X * 12.0, Vec3::X * -8.0].map(|place| open(&mut stage, place));
+    assert_eq!(at, [0.0, 1.0, 1.0, 1.0], "under the roof, on it, under a lift and in the open");
+    stage.world.destroy(roof);
+    // Its cells are more than the rays of one frame.
+    let after = [(); 3].map(|_| open(&mut stage, Vec3::ZERO));
+    assert_eq!(after[2], 1.0, "the roof is still there");
+}
+
 fn x_of(rows: [[f32; 4]; 3]) -> f32 {
     rows[0][3]
 }

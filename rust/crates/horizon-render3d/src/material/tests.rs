@@ -8,10 +8,11 @@ use horizon_nanite::payload::from_octahedral;
 
 use super::textures::{MapKind, map_handle};
 use super::*;
+use crate::cover::Cover;
 use crate::frame::Occlusion;
 use crate::raster::hardware::rig::*;
 use crate::raster::vertex;
-use crate::{Camera, CookedTexture, HardwareRaster, Projection3D, TextureFormat3D, View3D};
+use crate::{Camera, CookedTexture, HardwareRaster, Projection3D, TextureFormat3D, View3D, Weather3D};
 
 /// The images a frame leaves, with the G-buffer decoded.
 struct Shaded {
@@ -1572,6 +1573,278 @@ fn the_fixed_sun_lights_what_faces_it() {
         let top = lit.hdr[lit.at(125, 110)];
         let bottom = lit.hdr[lit.at(125, 230)];
         assert!(top.x > 2.0 * bottom.x, "{} {top} {bottom}", rig.name);
+    });
+}
+
+/// What the rain takes of a colour that keeps in this much, as `soaked_color` in cover.wgsl has it.
+fn soaked(color: Vec3, kept: f32) -> Vec3 {
+    color * (1.0 - kept) / (1.0 - kept * color)
+}
+
+fn same(a: &Shaded, b: &Shaded) -> bool {
+    let shines = a.coat_roughness == b.coat_roughness && a.hdr == b.hdr;
+    a.ids == b.ids && a.color == b.color && a.normal == b.normal && a.params == b.params && a.class == b.class && shines
+}
+
+/// A roof 3 m over the ground on one side of `middle`, for all that the map can hold.
+fn half_a_roof(middle: Vec3) -> Arc<Cover> {
+    let mut cover = Cover::default();
+    cover.follow(Vec2::new(middle.x, middle.z));
+    while let Some(cell) = cover.next_cell() {
+        cover.tell(cell, Some(middle.y + if cell.place().x > middle.x { 3.0 } else { 0.0 }));
+    }
+    Arc::new(cover)
+}
+
+/// Whoever has no rain pays nothing for it and has the picture from before there was any.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn nothing_changes_before_something_is_wet() {
+    Rig::each(module_path!(), "nothing_changes_before_something_is_wet", |mut rig| {
+        let mut random = Random(6);
+        let mut scene = Scene::crowd(300, 0.2..1.0, &mut random);
+        scene.materials = (0..7).map(|i| GpuMaterial { shader_class: i, ..Default::default() }).collect();
+        scene.instance_materials = (0..7).collect();
+        for i in 0..scene.instances.len() {
+            scene.instances[i].material_base = i as u32 % 7;
+        }
+        everything_first(&mut scene);
+        let mut loaded = rig.load(&scene);
+        let view = View3D { extent: [640, 400], ..Default::default() };
+        let before = shade(&mut rig, &mut loaded, &view);
+        assert!(before.covered() > 10_000);
+        let cloudy = Weather3D { clouds: 1.0, seconds: 3.0, ..Default::default() };
+        // The shaders are made with the first drops, and nothing is drawn with them yet.
+        for (weather, has) in [(cloudy.clone(), false), (Weather3D { rain: 0.5, ..cloudy }, true)] {
+            rig.weather = Some(weather);
+            assert!(same(&before, &shade(&mut rig, &mut loaded, &view)), "{}: another picture", rig.name);
+            assert_eq!(rig.material.as_ref().unwrap().has_wet(), has, "{}", rig.name);
+        }
+        rig.weather = Some(Weather3D { wetness: 1.0, ..Default::default() });
+        assert!(!same(&before, &shade(&mut rig, &mut loaded, &view)), "{}: rain does nothing", rig.name);
+        rig.weather = None;
+        assert!(same(&before, &shade(&mut rig, &mut loaded, &view)), "{}: something of it stays", rig.name);
+    });
+}
+
+/// A strip of each kind of surface, half of it under a roof.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn rain_shows_under_the_open_sky_and_not_under_a_roof() {
+    Rig::each(module_path!(), "rain_shows_under_the_open_sky_and_not_under_a_roof", |mut rig| {
+        let floor = Vec3::new(40.3, 7.0, -17.9);
+        let down = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+        let color = Vec3::new(0.5, 0.3, 0.1);
+        let of = |shader_class: u32| GpuMaterial { shader_class, base_color: color.extend(1.0).into(), clearcoat: 1.0, ..Default::default() };
+        let layer = GpuMaterial { flags: MATERIAL_TRIPLANAR, ..of(CLASS_STANDARD) };
+        let ground = GpuMaterial { reserved: [7.0, -1.0, -1.0, -1.0], clearcoat: 0.0, metallic: 1.0, ..of(CLASS_GROUND) };
+        // With how much of the light water in it keeps in, and how smooth it can get.
+        let kinds = [
+            (of(CLASS_STANDARD), 0.45, Some(0.08)),
+            (of(CLASS_STANDARD).soaking(0.0), 0.0, Some(0.08)),
+            (GpuMaterial { metallic: 1.0, ..of(CLASS_STANDARD) }, 0.0, Some(0.08)),
+            (of(CLASS_PROTOTYPE).soaking(1.0), 0.6, Some(0.08)),
+            (of(CLASS_CLEARCOAT), 0.45, Some(0.08)),
+            (of(CLASS_FOLIAGE), 0.45, Some(0.42)),
+            (ground, 0.45, Some(0.08)),
+            (of(CLASS_UNLIT), 0.0, None),
+        ];
+        let mut scene = Scene::new(&[Shape { normals: vec![Vec3::Z; 4], ..upright_square() }]);
+        scene.materials = kinds.iter().map(|(material, ..)| *material).collect();
+        // `ground` has it as its only layer.
+        scene.materials.insert(7, layer);
+        scene.instance_materials = vec![0, 1, 2, 3, 4, 5, 6, 8];
+        for at in 0..8u32 {
+            let instance = scene.place(floor + Vec3::Z * (at as f32 - 3.5), down, Vec3::new(4.0, 0.48, 1.0));
+            scene.instances[instance as usize].material_base = at;
+            scene.show(BIN_OPAQUE, instance, 0);
+        }
+        everything_first(&mut scene);
+        let mut loaded = rig.load(&scene);
+        let mut view = flat_view(8.0, [800, 800]);
+        (view.camera.position, view.camera.rotation) = (floor + Vec3::Y * 2.0, down);
+        let dry = shade(&mut rig, &mut loaded, &view);
+        let rain = |wetness| Some(Weather3D { rain: 1.0, wetness, cover: Some(half_a_roof(floor)), ..Default::default() });
+        rig.weather = rain(1.0);
+        let wet = shade(&mut rig, &mut loaded, &view);
+        let mut seen = [[0; 2]; 8];
+        for y in 0..800 {
+            let strip = y as usize / 100;
+            let (_, kept, film) = kinds[strip];
+            let mut last: Option<f32> = None;
+            for x in 5..795 {
+                let i = wet.at(x, y);
+                assert_eq!(dry.ids[i], wet.ids[i]);
+                if dry.ids[i][0] == 0 {
+                    continue;
+                }
+                let place = format!("{} strip {strip} at {x}, {y}", rig.name);
+                // Between the middles of two cells, which are 40.25 and 40.75 here.
+                let away = (x as f32 + 0.5) / 100.0 - 4.0;
+                let [a, b] = [&dry, &wet].map(|image| (image.color[i].truncate(), image.params[i].x));
+                if away < -0.06 {
+                    seen[strip][0] += 1;
+                    let expected = soaked(a.0, kept);
+                    assert!((b.0 - expected).abs().max_element() < 0.012, "{place}: {} and not {expected}, dry {}", b.0, a.0);
+                    let rough = film.map_or(a.1, |film| (a.1 * 0.4).max(film));
+                    assert!((b.1 - rough).abs() < 0.01, "{place}: as rough as {} and not {rough}", b.1);
+                } else if away > 0.46 {
+                    seen[strip][1] += 1;
+                    assert_eq!(a, b, "{place} is wet");
+                }
+                // No line where it begins to be dry. The lines of a prototype are as rough as they like.
+                let is_even = last.is_none_or(|last| (-0.003..0.02).contains(&(b.1 - last)));
+                assert!(is_even || kinds[strip].0.shader_class == CLASS_PROTOTYPE, "{place}: {last:?} and then {}", b.1);
+                last = Some(b.1);
+                assert_eq!((dry.class[i], dry.hdr[i]), (wet.class[i], wet.hdr[i]), "{place}");
+            }
+        }
+        assert!(seen.iter().flatten().all(|many| *many > 20_000), "{seen:?}");
+        // While it dries everything goes back evenly.
+        let mean = |image: &Shaded| image.params.iter().map(|params| params.x).sum::<f32>();
+        let dries: Vec<f32> = [1.0, 0.7, 0.4, 0.1].into_iter().map(|wetness| {
+            rig.weather = rain(wetness);
+            mean(&shade(&mut rig, &mut loaded, &view))
+        }).collect();
+        assert!(dries.windows(2).all(|two| two[0] < two[1]) && dries[3] < mean(&dry), "{}: {dries:?}", rig.name);
+    });
+}
+
+/// Water stands on level ground and first in its hollows, not on a slope or under a roof, and it stays when the rest has dried.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn puddles_stand_where_the_ground_is_low() {
+    Rig::each(module_path!(), "puddles_stand_where_the_ground_is_low", |mut rig| {
+        let floor = Vec3::new(40.3, 7.0, -17.9);
+        let down = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+        let mut scene = Scene::new(&[Shape { normals: vec![Vec3::Z; 4], ..upright_square() }]);
+        scene.materials = vec![GpuMaterial { base_color: [0.4, 0.4, 0.4, 1.0], ..Default::default() }];
+        scene.instance_materials = vec![0];
+        let instance = scene.place(floor, down, Vec3::new(12.0, 12.0, 1.0));
+        scene.show(BIN_OPAQUE, instance, 0);
+        everything_first(&mut scene);
+        let mut loaded = rig.load(&scene);
+        let mut view = flat_view(20.0, [800, 800]);
+        (view.camera.position, view.camera.rotation) = (floor + Vec3::Y * 2.0, down);
+        // Hollows on one side and mounds on the other, 4 m from each other and 4 cm deep, and a roof over one end.
+        let mut cover = Cover::default();
+        cover.follow(Vec2::new(floor.x, floor.z));
+        while let Some(cell) = cover.next_cell() {
+            let away = cell.place() - Vec2::new(floor.x, floor.z);
+            let wave = 0.02 * (away.x * std::f32::consts::FRAC_PI_2).cos() * (away.y * std::f32::consts::FRAC_PI_2).cos();
+            cover.tell(cell, Some(floor.y + if away.y > 7.0 { 3.0 } else { wave }));
+        }
+        let cover = Arc::new(cover);
+        let dry = shade(&mut rig, &mut loaded, &view);
+        let mut water = |puddles: f32| {
+            rig.weather = Some(Weather3D { puddles, cover: Some(cover.clone()), ..Default::default() });
+            let shot = shade(&mut rig, &mut loaded, &view);
+            // In hollows, on mounds and under the roof: how many places there are and how many are smooth.
+            let mut found = [[0usize; 2]; 3];
+            for y in 0..800 {
+                for x in 0..800 {
+                    let i = shot.at(x, y);
+                    if shot.ids[i][0] == 0 {
+                        continue;
+                    }
+                    let away = (Vec2::new(x as f32, y as f32) + 0.5) / 40.0 - 10.0;
+                    let wave = (away.x * std::f32::consts::FRAC_PI_2).cos() * (away.y * std::f32::consts::FRAC_PI_2).cos();
+                    let of = if away.y > 7.8 { 2 } else if away.y > 5.5 || wave.abs() < 0.3 { continue } else { usize::from(wave > 0.0) };
+                    found[of][0] += 1;
+                    found[of][1] += usize::from(shot.params[i].x < 0.1);
+                    if of == 2 {
+                        assert_eq!((dry.color[i], dry.params[i]), (shot.color[i], shot.params[i]), "{} under the roof at {x}, {y}", rig.name);
+                    }
+                }
+            }
+            found.map(|[all, smooth]| smooth as f32 / all.max(1) as f32)
+        };
+        let [full, half, none] = [1.0, 0.5, 0.0].map(&mut water);
+        println!("{}: {full:?} full, {half:?} half full, {none:?} empty", rig.name);
+        assert!(full[0] > 1.5 * full[1] && (0.1..0.98).contains(&full[0]), "{}: {full:?}", rig.name);
+        assert!(half[0] < full[0] && half[0] > 0.0 && none == [0.0; 3], "{}: {half:?} {none:?}", rig.name);
+    });
+}
+
+/// The picture has the same roofs as whoever asks the map on the processor, and a slope is no roof for itself.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn the_card_finds_the_same_roofs() {
+    let code = [
+        crate::shaders::COVER,
+        "
+        @group(0) @binding(0) var<uniform> view: GpuView;
+        @group(0) @binding(1) var cover_map: texture_2d<f32>;
+        @group(0) @binding(2) var<storage, read> places: array<vec4<f32>>;
+        @group(0) @binding(7) var<storage, read_write> out: array<f32>;
+        @compute @workgroup_size(64) fn cs_probe(@builtin(global_invocation_id) id: vec3<u32>) {
+            out[id.x] = open_to_sky(places[id.x].xyz, places[id.x].w);
+        }",
+    ]
+    .concat();
+    const PLACES: usize = 1 << 14;
+    Rig::each(module_path!(), "the_card_finds_the_same_roofs", |mut rig| {
+        let mut random = Random(11);
+        let middle = Vec2::new(-731.4, 1204.7);
+        let slope = Vec2::new(0.9, -0.7);
+        let mut loaded = rig.load(&Scene::new(&[upright_square()])).resources;
+        for sloped in [false, true] {
+            let mut cover = Cover::default();
+            cover.follow(middle);
+            while let Some(cell) = cover.next_cell() {
+                let height = if sloped { slope.dot(cell.place() - middle) } else { random.between(-1.0, 4.0) };
+                cover.tell(cell, (random.below(9) > 0 || sloped).then_some(height));
+            }
+            let places: Vec<Vec4> = (0..PLACES)
+                .map(|at| {
+                    let far = if at % 2 == 0 { 40.0 } else { 160.0 };
+                    let away = Vec2::new(random.between(-far, far), random.between(-far, far));
+                    let place = middle + away;
+                    match sloped {
+                        true => Vec4::new(place.x, slope.dot(place - middle), place.y, slope.abs().element_sum()),
+                        false => Vec4::new(place.x, random.between(-1.0, 4.0), place.y, 0.0),
+                    }
+                })
+                .collect();
+            let world = crate::RenderWorld3D {
+                weather: Some(Weather3D { wetness: 1.0, cover: Some(Arc::new(cover.clone())), ..Default::default() }),
+                ..Default::default()
+            };
+            let view = View3D::default();
+            let uniform = GpuView { weather: crate::weather::table(&rig.gpu, &mut loaded, &world), ..uniform_of(&view) };
+            let given = uniform_buffer(&rig.gpu, "view", size_of::<GpuView>() as u64);
+            rig.gpu.queue.write_buffer(&given, 0, bytemuck::bytes_of(&uniform));
+            let asked = storage_buffer(&rig.gpu, "places", (PLACES * 16) as u64);
+            rig.gpu.queue.write_buffer(&asked, 0, bytemuck::cast_slice(&places));
+            let map = loaded.cover.view().unwrap();
+            let open = run_probe(
+                &rig,
+                &code,
+                "cs_probe",
+                &|pipeline, pass, out| {
+                    let entries = [
+                        (0, given.as_entire_binding()),
+                        (1, wgpu::BindingResource::TextureView(map)),
+                        (2, asked.as_entire_binding()),
+                        (7, out.as_entire_binding()),
+                    ]
+                    .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource });
+                    let layout = &pipeline.get_bind_group_layout(0);
+                    let group = rig.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries });
+                    pass.set_bind_group(0, &group, &[]);
+                },
+                [PLACES as u32 / 64, 1],
+                PLACES as u64 * 4,
+            );
+            if sloped {
+                assert!(open.iter().all(|open| *open > 0.999), "{}: a slope is a roof for itself", rig.name);
+                continue;
+            }
+            let off = places.iter().zip(&open).map(|(place, open)| (cover.open(place.truncate()) - open).abs()).fold(0.0, f32::max);
+            let between = open.iter().filter(|open| (0.05..0.95).contains(*open)).count();
+            println!("{}: off by {off} at most, {between} of {PLACES} are at an edge", rig.name);
+            assert!(off < 2.0e-3 && between > PLACES / 10, "{}: {off}, {between}", rig.name);
+        }
     });
 }
 

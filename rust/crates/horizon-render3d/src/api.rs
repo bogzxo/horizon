@@ -15,6 +15,7 @@ use crate::material::textures::level_layout;
 use crate::particles::Emitter;
 use crate::tracks::Ground;
 use crate::water::{Splash, Water};
+use crate::weather::Weather3D;
 use crate::wind::Wind;
 use crate::{GpuLayer, HardwareRaster, SoftwareRaster};
 
@@ -101,6 +102,8 @@ pub struct RenderWorld3D {
     pub clouds: Clouds,
     /// What plants sway in.
     pub wind: Wind,
+    /// Rain, snow and what they leave behind. `None` for a world without weather, which then costs nothing.
+    pub weather: Option<Weather3D>,
     /// New since the last epoch.
     pub meshes: Vec<(MeshHandle, Arc<dyn MeshAsset>)>,
     /// New or changed since the last epoch, a large one in parts over some of them. The number is the handle of section 6.3, so it names the array and
@@ -144,6 +147,7 @@ impl RenderWorld3D {
         self.shares = LightShares::default();
         self.clouds = Clouds::default();
         self.wind = Wind::default();
+        self.weather = None;
     }
 }
 

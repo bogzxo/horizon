@@ -134,6 +134,7 @@ impl Stage {
         uniform.glow[0] = world.shares.glow();
         uniform.clouds = crate::clouds::table(&world.clouds);
         self.wind_before = world.wind;
+        uniform.weather = crate::weather::table(gpu, &mut self.scene, world);
         write(&self.targets.uniform, bytemuck::bytes_of(&uniform));
 
         let mut encoder = rig.device.encoder("lighting test");
