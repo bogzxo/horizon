@@ -784,7 +784,7 @@ fn the_shapes_of_blocks_that_are_gone_go_too() {
     let mut world = World::new();
     world.resources.insert(Physics3D::default());
     let block = |size: usize| PrototypeBlock3D { size: Vec3::new(1.0 + size as f32 * 0.01, 1.0, 1.0), ..Default::default() };
-    let mut spawn = |world: &mut World, size: usize| {
+    let spawn = |world: &mut World, size: usize| {
         let id = world.spawn("chip");
         world.set_spatial(id, Spatial::D3(Transform3D::default()));
         world.add(id, block(size));

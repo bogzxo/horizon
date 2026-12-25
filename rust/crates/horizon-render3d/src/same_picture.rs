@@ -113,7 +113,7 @@ fn apart(a: &[[i32; 3]], b: &[[i32; 3]]) -> [f32; 2] {
 const SAME: [f32; 2] = [0.02, 0.05];
 /// Those with [`SAME`] only do less for the same picture. The others leave something out, and the limits are how much of it nobody
 /// sees.
-const WAYS: [(&str, [f32; 2]); 42] = [
+const WAYS: [(&str, [f32; 2]); 43] = [
     ("", SAME),
     ("few_passes=1", SAME),
     ("known_lists=0", SAME),
@@ -153,8 +153,10 @@ const WAYS: [(&str, [f32; 2]); 42] = [
     ("gtao_open=1", [0.5, 3.0]),
     ("rough_half=1", [0.5, 3.0]),
     ("walk_frames=8,sharp_past=1", [0.3, 2.0]),
-    // The ways to read shadows that take the least time are meant to be used together.
+    // What is usual on Vulkan, and what is on DX12.
+    ("bits_apart=0,uniform_views=0,filter_places=0", SAME),
     ("bits_apart=2,uniform_views=2,filter_places=1", SAME),
+    // The ways to read shadows that take the least time are meant to be used together.
     ("bits_apart=2,uniform_views=2,filter_places=1,sun_once=1", [0.03, 0.1]),
     ("sort_tiles=1,uniform_views=3,filter_places=1,sun_once=1,discard_others=1,one_pane=1", [0.03, 0.1]),
 ];
@@ -306,7 +308,7 @@ fn more_lamps_than_fit_are_the_same_in_both_kinds_of_buffers() {
             shown.draw(&rig, FRAMES);
             shown.picture(&rig)
         };
-        let [stored, again, uniform] = ["", "", "uniform_views=2"].map(shoot);
+        let [stored, again, uniform] = ["uniform_views=0", "uniform_views=0", "uniform_views=2"].map(shoot);
         crate::trial::set("").unwrap();
         let bright = stored.iter().filter(|pixel| pixel[1] > 100 && pixel[1] < 1_000).count();
         assert!(bright > stored.len() / 4, "only {bright} pixels of {} are neither dark nor white", stored.len());

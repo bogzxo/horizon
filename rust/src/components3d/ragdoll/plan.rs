@@ -311,19 +311,19 @@ impl Plan {
 
         let parts = kept.iter().enumerate().map(|(at, &joint)| {
             let (limb, from) = (limbs[joint], points[joint]);
-            let hangs: Vec<Vec3> = (0..kept.len()).filter(|on| parents[*on] == Some(at)).map(|on| points[kept[on]]).collect();
+            let hangs: Vec<usize> = (0..kept.len()).filter(|on| parents[*on] == Some(at)).map(|on| kept[on]).collect();
             let room = if hangs.is_empty() || own[joint].is_empty() { below[joint] } else { own[joint] };
             let to = match hangs.len() {
                 // The box begins about at the joint, so its middle is half of the way.
                 0 => from + (room.middle() - from) * 2.0,
-                many => hangs.iter().sum::<Vec3>() / many as f32,
+                many => hangs.iter().map(|on| points[*on]).sum::<Vec3>() / many as f32,
             };
             let mut ends = [from, to];
-            // Hips are wider than they are high.
+            // Hips are wider than they are high. They reach from leg to leg, even if the next part of the back is further away.
             for (number, one) in hangs.iter().enumerate() {
-                for other in &hangs[number + 1..] {
-                    if one.distance(*other) > ends[0].distance(ends[1]) {
-                        ends = [*one, *other];
+                for other in hangs[number + 1..].iter().filter(|other| limbs[**other] == limbs[*one]) {
+                    if points[*one].distance(points[*other]) > ends[0].distance(ends[1]) {
+                        ends = [points[*one], points[*other]];
                     }
                 }
             }

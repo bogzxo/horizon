@@ -4,8 +4,8 @@
 use glam::{Mat3, Quat, Vec3};
 use horizon_scene::EntityId;
 use rapier3d::dynamics::{
-    CoefficientCombineRule, GenericJoint, GenericJointBuilder, ImpulseJointHandle, JointAxesMask, JointAxis, MassProperties,
-    RigidBodyBuilder, RigidBodyHandle,
+    CoefficientCombineRule, GenericJoint, GenericJointBuilder, ImpulseJointHandle, IntegrationParameters, JointAxesMask,
+    JointAxis, MassProperties, RigidBody, RigidBodyBuilder, RigidBodyHandle, SpringCoefficients,
 };
 use rapier3d::geometry::{
     ActiveCollisionTypes, ColliderBuilder, ColliderHandle, Group, InteractionGroups, SolverFlags,
@@ -30,12 +30,13 @@ const NEAR: f32 = 0.03;
 const TURN: f32 = 0.2;
 /// A figure that touches something and whose parts are all slower than this, in metres and radians a second, for longer than
 /// `CREEPS` seconds only rocks where it lies. Joints that are bent as far as they go push against what the figure lies on
-/// and give it back as much speed as it loses, so within `BRAKES` seconds it gets this much damping on top of its own.
+/// and give it back as much speed as it loses, so within `BRAKES` seconds it gets this much damping on top of its own. With
+/// 30 instead of 200 a foot below the hips went on creeping by 5 cm a second.
 const SLOW: f32 = 0.5;
 const SLOW_TURN: f32 = 2.5;
 const CREEPS: f32 = 1.0;
 const BRAKES: f32 = 1.0;
-const DRAG: f32 = 30.0;
+const DRAG: f32 = 200.0;
 /// What a figure touches carries it if it pushes up by at least this much of a push. Less is a wall.
 const CARRIES: f32 = 0.5;
 /// Metres a second from which on something loose that carries a figure is on its way.
@@ -45,6 +46,21 @@ const DAMPING: [f32; 2] = [0.05, 0.8];
 /// How often a second, in radians, a part swings about where muscles of full strength hold it. Weaker ones hold it with
 /// less.
 const PULL: f32 = 60.0;
+/// How the joints pull together what has come apart, in swings a second, and how much that is damped.
+///
+/// By itself a joint of rapier makes good all of what is wrong in every small step, however hard it has to pull. In somebody
+/// who lands that puts in more than the fall did, and a doll that fell from half a metre flew up again by more than that.
+/// Softer ones let limbs come apart, harder ones throw them again.
+const HOLDS: [f32; 2] = [60.0, 2.0];
+/// How fast at most, in metres or radians a second, something is put right that is wrong. The usual 3 are too few for a leg
+/// that somebody falls on. It stayed bent the wrong way for good, although its joint did push.
+const RIGHTS: f32 = 25.0;
+/// How often in each small step the joints and contacts are gone through, and how often once more to take away the speed that
+/// putting things right has left. A limp figure is a long chain, and once is not enough for all of it.
+const PASSES: [usize; 2] = [2, 4];
+/// No part weighs less than so much of all of them. The tip of a tail between the floor and a heavy hip shot off at 40 m/s
+/// and took the figure along.
+const LIGHTEST: f32 = 0.01;
 /// A clip bends limbs further than a joint does. The joint lets them be as they are at first, and closes in on them within
 /// so many seconds. If it did so at once, it would throw the limbs about.
 const CLOSES: f32 = 0.8;
@@ -194,6 +210,9 @@ pub struct Ragdoll {
     /// Seconds for which it has been lying still, and where the parts were at the beginning of it.
     calm: f32,
     lay: Vec<(Vec3, Quat)>,
+    /// Where the parts were before this step. Nobody needs it between two steps.
+    #[serde(skip)]
+    were: Vec<(Vec3, Quat)>,
     /// Seconds for which it has been lying somewhere with every part slow, against what it lies on.
     slow: f32,
 }
@@ -352,6 +371,11 @@ impl RagdollPart3D {
     }
 }
 
+/// Where the middle of a part is, and how it is turned.
+fn place(body: &RigidBody) -> (Vec3, Quat) {
+    (vec3(body.center_of_mass()), quat(*body.rotation()))
+}
+
 /// How far something is turned about its first axis, the way a joint measures it.
 fn about(turn: Quat) -> f32 {
     let turn = if turn.w < 0.0 { -turn } else { turn };
@@ -380,6 +404,11 @@ fn set_muscle(joint: &mut GenericJoint, strength: f32, damping: f32) {
 }
 
 impl State {
+    #[cfg(test)]
+    pub(crate) fn ragdoll_bodies(&self, id: EntityId) -> impl Iterator<Item = &RigidBody> {
+        self.ragdolls[&id].parts.iter().filter_map(|part| self.sim.bodies.get(part.body))
+    }
+
     /// Whether the entity is limp, or somebody whose figure is.
     fn is_limp(&self, id: EntityId) -> bool {
         self.ragdolls.values().any(|ragdoll| ragdoll.carrier == Some(id))
@@ -400,7 +429,8 @@ impl State {
             .iter()
             .map(|part| ColliderBuilder::capsule_from_endpoints(vector(part.ends[0]), vector(part.ends[1]), part.radius))
             .collect();
-        let whole: f32 = setup_parts.iter().map(|part| part.weight).sum();
+        let least = setup_parts.iter().map(|part| part.weight).sum::<f32>() * LIGHTEST;
+        let whole: f32 = setup_parts.iter().map(|part| part.weight.max(least)).sum();
         let groups = InteractionGroups::new(
             Group::from_bits_retain(setup.layer),
             Group::from_bits_retain(setup.mask),
@@ -425,7 +455,7 @@ impl State {
                 .pose(part.pose())
                 // The solver wants to know how fast its middle is.
                 .linvel(vector(part.velocity + part.spin.cross(middle)))
-                .additional_mass_properties(part.mass((setup.whole_mass() * part.weight / whole).max(0.001)))
+                .additional_mass_properties(part.mass((setup.whole_mass() * part.weight.max(least) / whole).max(0.001)))
                 .angvel(vector(part.spin))
                 .linear_damping(DAMPING[0])
                 .angular_damping(DAMPING[1])
@@ -457,7 +487,11 @@ impl State {
                 let held = (setup_parts[above].rotation.inverse() * part.rotation).normalize();
                 let muscle = GenericJointBuilder::new(JointAxesMask::empty()).contacts_enabled(false);
                 let muscle = muscle.local_frame1(pose(part.anchor(&setup_parts[above]), held)).build();
-                let mut hold = |joint: GenericJoint| joints.insert(parts[above].body, body, joint, true);
+                let mut hold = |mut joint: GenericJoint| {
+                    let [natural_frequency, damping_ratio] = HOLDS;
+                    joint.softness = SpringCoefficients { natural_frequency, damping_ratio };
+                    joints.insert(parts[above].body, body, joint, true)
+                };
                 let (joint, muscle) = (hold(joint), hold(muscle));
                 Link { joint, cones: cones.map(|cone| cone.map(&mut hold)), muscle, held, limits, frames }
             });
@@ -508,10 +542,25 @@ impl State {
         }
     }
 
+    /// How the next step is worked out. As long as a figure falls, that takes more care, for all there is.
+    pub fn care(&self) -> IntegrationParameters {
+        let falls = |ragdoll: &Ragdoll| {
+            ragdoll.parts.iter().filter_map(|part| self.sim.bodies.get(part.body)).any(|body| !body.is_sleeping())
+        };
+        let mut params = self.sim.params;
+        if self.ragdolls.values().any(falls) {
+            [params.num_internal_pgs_iterations, params.num_internal_stabilization_iterations] = PASSES;
+            params.normalized_max_corrective_velocity = RIGHTS;
+        }
+        params
+    }
+
     /// Before a step: the joints close in on limbs that are bent too far, and the muscles hold on as hard as they still do.
     pub fn tense_ragdolls(&mut self, dt: f32) {
         let (joints, bodies) = (&mut self.sim.joints, &self.sim.bodies);
         for ragdoll in self.ragdolls.values_mut() {
+            ragdoll.were.clear();
+            ragdoll.were.extend(ragdoll.parts.iter().filter_map(|part| bodies.get(part.body)).map(place));
             for part in &ragdoll.parts {
                 let Some((parent, link)) = part.parent.zip(part.link.filter(|link| link.cones[0].is_some())) else { continue };
                 let turns = [ragdoll.parts[usize::from(parent)].body, part.body].map(|body| bodies.get(body));
@@ -565,7 +614,7 @@ impl State {
     pub fn watch_ragdolls(&mut self, dt: f32) {
         for ragdoll in self.ragdolls.values_mut() {
             let bodies = ragdoll.parts.iter().filter_map(|part| self.sim.bodies.get(part.body));
-            let places = bodies.map(|body| (vec3(body.center_of_mass()), quat(*body.rotation())));
+            let places = bodies.map(place);
             // One that is carried away lies still as well, so it is seen from what carries it.
             let ground = ragdoll.ground(&self.sim);
             let Ground { speed, spin, .. } = ground.unwrap_or_default();
@@ -585,12 +634,14 @@ impl State {
                 ragdoll.lay.extend(places);
                 ragdoll.calm = 0.0;
             }
-            // One that floats goes on as slowly as it likes.
-            let mut bodies = ragdoll.parts.iter().filter_map(|part| self.sim.bodies.get(part.body));
+            // One that floats goes on as slowly as it likes. How fast the others are is seen from the way they went. A foot that
+            // is wedged in trembles, and has a high speed for the solver although it hardly moves.
+            let bodies = ragdoll.parts.iter().filter_map(|part| self.sim.bodies.get(part.body));
             let slow = ground.is_some_and(|ground| !ground.drifts)
-                && bodies.all(|body| {
-                    let own = vec3(body.linvel()) - beneath(vec3(body.center_of_mass()));
-                    own.length_squared() < SLOW * SLOW && (vec3(body.angvel()) - spin).length_squared() < SLOW_TURN * SLOW_TURN
+                && bodies.map(place).zip(&ragdoll.were).all(|((at, turn), (from, before))| {
+                    let own = (at - *from) / dt - beneath(at);
+                    let turned = turn.angle_between(Quat::from_scaled_axis(spin * dt) * *before);
+                    own.length_squared() < SLOW * SLOW && turned < SLOW_TURN * dt
                 });
             ragdoll.slow = if slow { (ragdoll.slow + dt).min(CREEPS + BRAKES) } else { 0.0 };
             let share = 1.0 - (-dt * DRAG * (ragdoll.slow - CREEPS).max(0.0) / BRAKES).exp();

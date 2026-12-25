@@ -579,7 +579,10 @@ fn what_was_taken_away_leaves_no_shadow() {
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn what_stood_behind_a_thing_is_never_black() {
+    use crate::trial::SHARE;
     Rig::each(module_path!(), "what_stood_behind_a_thing_is_never_black", |rig| {
+        // A pixel that waits for its turn still has the light from before for some frames, and one beside it that had its turn has not.
+        SHARE.set(0.0);
         let mut paper = Paper { blocks: walls(Vec3::new(-3.0, 0.0, -2.5), Vec3::new(3.0, 2.8, 2.5), 0.2), ..Default::default() };
         paper.lamps.push((Vec3::new(-1.8, 2.3, 0.0), Vec3::new(900.0, 700.0, 400.0)));
         paper.blocks.push(block(Vec3::new(0.2, 0.0, -2.49), Vec3::new(1.8, 1.7, -1.6), WHITE));
@@ -628,6 +631,7 @@ fn what_stood_behind_a_thing_is_never_black() {
         }
         println!("{:6} {before} black pixels, {first} behind what went, {later} later, {most} behind what never rests", rig.name);
         println!("{:6} {hard_before} hard steps from pixel to pixel, {hard_first} behind what went", rig.name);
+        SHARE.set(SHARE.usual);
         assert!(hard_first <= hard_before + 40, "{hard_before}, {hard_first}");
         assert!(first <= before + 5 && later <= before + 5 && most <= before + 40, "{before}, {first}, {later}, {most}");
     });

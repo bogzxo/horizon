@@ -384,17 +384,19 @@ mod tests {
         // A tag comes before a name.
         let (mut tagged, hero) = world("Gravel", "wood");
         assert!(files(&go(&mut tagged, hero, Vec3::X * 4.0, 60)).iter().all(|file| *file == "wood.wav"));
-        let (mut painted, painter) = world("Floor", "wood");
+        let (mut painted, hero) = world("Floor", "wood");
         let ground = painted.find("Floor").unwrap();
         painted.add(ground, Ground3D::default());
         painted.add(ground, GroundLayer3D::default());
-        // One that is switched off isn't heard, and that for all other ground takes its place.
-        let entity = tagged.entity(hero).unwrap();
-        let wood = entity.component_infos().filter(|info| info.type_id == std::any::TypeId::of::<StepSound3D>()).last().unwrap().id;
-        tagged.set_enabled(wood, false);
-        assert!(files(&go(&mut tagged, hero, Vec3::X * 4.0, 60)).iter().all(|file| *file == "stone.wav"));
         // A layer without a name says nothing.
-        assert!(files(&go(&mut painted, painter, Vec3::X * 4.0, 60)).iter().all(|file| *file == "wood.wav"));
+        let heard = go(&mut painted, hero, Vec3::X * 4.0, 120);
+        assert!(heard.len() > 2 && files(&heard).iter().all(|file| *file == "wood.wav"), "{:?}", files(&heard));
+        // One that is switched off isn't heard, and that for all other ground takes its place.
+        let entity = painted.entity(hero).unwrap();
+        let wood = entity.component_infos().filter(|info| info.type_id == std::any::TypeId::of::<StepSound3D>()).last().unwrap().id;
+        painted.set_enabled(wood, false);
+        let heard = go(&mut painted, hero, Vec3::X * 4.0, 120);
+        assert!(heard.len() > 2 && files(&heard).iter().all(|file| *file == "stone.wav"), "{:?}", files(&heard));
     }
 
     #[test]

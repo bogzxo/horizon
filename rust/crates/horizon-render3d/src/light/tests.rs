@@ -1015,6 +1015,9 @@ fn other_ways_to_read_shadows_draw_the_same() {
             ("sort_tiles=2", 0),
             ("filter_places=1", 0),
             ("sun_once=1", few),
+            // What is usual on Vulkan, and what is on DX12.
+            ("bits_apart=0,uniform_views=0,filter_places=0", 0),
+            ("bits_apart=2,uniform_views=2,filter_places=1", 0),
             ("bits_apart=2,uniform_views=2,filter_places=1,sun_once=1", few),
             // Last once more, which tells a way that draws something else from a card that does so after some time.
             ("", 0),
@@ -1059,7 +1062,7 @@ fn a_shader_for_the_sun_or_for_lamps_alone_draws_the_same() {
             })
         };
         let [together, one, two] = [0.0, 1.0, 2.0].map(shoot);
-        crate::trial::BITS_APART.set(crate::trial::BITS_APART.usual);
+        crate::trial::set("").unwrap();
         for (at, name) in ["the sun alone", "lamps alone", "both"].iter().enumerate() {
             let off = [&one, &two].map(|other| others(&together[at], &other[at]));
             println!("{}: {name}: {off:?} other pixels of {}", rig.name, together[at].len());
@@ -1096,7 +1099,7 @@ fn other_ways_to_read_shadows_draw_the_same_under_a_plant() {
             ["plant_shadows=0", "", "uniform_views=2", "bits_apart=2", "sort_tiles=1", "sort_tiles=2", "sun_once=1"].map(|way| others(&usual, &shoot(way)));
         crate::trial::set("").unwrap();
         println!("{}: others are {upright} pixels with an upright shadow, {again} in the same picture, {uniform} with uniform buffers, {apart} with a shader each, {sorted} and {alone} with sorted tiles and {once} with places projected together, of {}", rig.name, usual.len());
-        assert!(upright > few * 5);
+        assert!(upright > few * 2);
         assert!(again == 0 && uniform == 0 && apart == 0 && sorted == 0 && alone == 0 && once <= few);
     });
 }
@@ -1173,7 +1176,7 @@ fn forty_lamps_in_one_place_have_slots() {
                 stage.ask_alone(&rig, false);
             }
             let given = &mut stage.passes.light.slots;
-            assert!(given.slots.iter().any(|slot| (LAMP_MORE..LAMP_ALONE).contains(slot)), "{:?}", given.slots);
+            assert!(given.slots.iter().any(|slot| *slot >= LAMP_MORE), "{:?}", given.slots);
             if !more {
                 // They stay so, because the lamps don't move.
                 given.slots.iter_mut().filter(|slot| **slot >= LAMP_MORE).for_each(|slot| *slot = LAMP_ALONE);

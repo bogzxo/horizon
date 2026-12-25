@@ -232,12 +232,13 @@ impl State {
             }
         }
         self.tense_ragdolls(dt);
+        let params = self.care();
 
         let sim = &mut self.sim;
         rapier(|| {
             sim.pipeline.step(
                 vector(gravity),
-                &sim.params,
+                &params,
                 &mut sim.islands,
                 &mut sim.broad,
                 &mut sim.narrow,

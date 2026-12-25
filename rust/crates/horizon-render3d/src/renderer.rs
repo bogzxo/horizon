@@ -100,6 +100,7 @@ fn new_passes(gpu: &Gpu) -> Box<Passes> {
 
 impl Render3D {
     pub fn new(device: &GraphicsDevice, caps: Caps3D, jobs: Arc<dyn PageJobs>) -> Self {
+        crate::trial::begins_on(device.adapter.get_info().backend);
         Self {
             gpu: Gpu { device: device.device.clone(), queue: device.queue.clone(), caps, inputs: Default::default() },
             jobs,
