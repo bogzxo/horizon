@@ -309,7 +309,7 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             max_distance: 30.0,
             layer: 0b11,
         },
-        StepSound3D { made_of: MadeOf::Gravel, audio: AssetPath::new("assets/audio/gravel.wav") },
+        StepSound3D { ground: MadeOf::Gravel, audio: AssetPath::new("assets/audio/gravel.wav") },
         {
             let mut ragdoll = Ragdoll3D::default();
             (ragdoll.limp, ragdoll.fade, ragdoll.mass) = (true, 0.7, 82.0);

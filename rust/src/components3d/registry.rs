@@ -409,7 +409,7 @@ fn step_sound() -> ComponentType<StepSound3D> {
         names[0] = "any";
         names
     };
-    sound.choice("made_of", &NAMES, |c| c.made_of as usize, |c, at| c.made_of = MadeOf::ALL[at])
+    sound.choice("ground", &NAMES, |c| c.ground as usize, |c, at| c.ground = MadeOf::ALL[at])
 }
 
 fn audio_source() -> ComponentType<AudioSource3D> {
