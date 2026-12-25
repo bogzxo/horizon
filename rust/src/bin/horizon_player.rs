@@ -653,7 +653,7 @@ fn reloaded(engine: &mut GameEngine, host: &mut GameplayHost) -> Vec<BridgeMessa
             request_id: Some(done.save as i64),
             paths: done.paths,
             kind: "scripts".into(),
-            ok: report.is_some(),
+            ok: done.is_taken,
             reloaded_count: report.map_or(0, |report| report.migrated.min(i32::MAX as usize) as i32),
             error: done.result.err().map(|why| why.to_string()),
             diagnostics: None,

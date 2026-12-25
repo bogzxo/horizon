@@ -580,6 +580,28 @@ fn a_script_that_is_refused_stops_no_other() {
     assert!(game.host.sources().iter().any(|source| source.path == "New.hor"));
 }
 
+/// The new scripts have taken their place before their `on reload(old)` runs.
+#[test]
+fn a_failing_on_reload_is_told_of_scripts_that_run() {
+    let mut game = Game::new(&[("Game.hor", GAME)]);
+    game.steps(3);
+    let zero = "on reload(old) {\n        this.late = 10 / (this.count - this.count);\n    }\n    on ready {";
+    let fails = GAME.replace("on ready {", zero);
+    let save = game.save_beside(&[("Game.hor", &fails)]);
+    let begun = std::time::Instant::now();
+    let done = loop {
+        assert!(begun.elapsed().as_secs() < 60, "it never comes");
+        game.host.finish_reloads(&mut game.world);
+        if let Some(done) = game.host.take_reloaded().pop() {
+            break done;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+    assert_eq!((done.save, &done.paths[..]), (save, &["Game.hor".to_owned()][..]));
+    assert!(done.is_taken && done.result.is_err(), "{done:?}");
+    assert_eq!(game.host.sources()[0].text, fails);
+}
+
 #[test]
 fn saved_scripts_arrive_although_others_came_in_between() {
     let mut game = Game::new(&[("Game.hor", GAME), ("Other.hor", "func one(): int { return 1; }\n")]);

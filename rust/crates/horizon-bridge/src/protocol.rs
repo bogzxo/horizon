@@ -339,7 +339,8 @@ pub enum BridgeMessage {
     /// `fix_and_resume` (`{"sources": [{"path", "text"}]}`) and `reload_scripts`.
     ///
     /// `reload_scripts` answers at once with `{"save": N}`, because the game goes on while the scripts compile. How
-    /// it went comes later as a [`ReloadResult`] of the kind `scripts` with that number as its `request_id`.
+    /// it went comes later as a [`ReloadResult`] of the kind `scripts` with that number as its `request_id`. It is `ok`
+    /// when the game runs all scripts it names, and has an `error` too if an `on reload(old)` of them failed.
     ///
     /// An `entity` argument is a wire id, or a name or scene path (`Level/Hero`). A pose is
     /// `{"tick", "x", "y", "rotation"}` in world space.
