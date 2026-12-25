@@ -18,6 +18,25 @@ use crate::{GpuLayer, HardwareRaster, SoftwareRaster};
 /// Four sizes for each kind of map.
 pub const TEXTURE_ARRAYS: usize = 12;
 
+/// How much of its light each kind of source gives in this frame, for clouds, a flash or a power cut. Light that comes back from
+/// surfaces follows at once, without a probe that is drawn again. So whatever changes often belongs here, and
+/// `RenderWorld3D::environment` and `lights` say what the sources are without it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LightShares {
+    /// Of each colour of the sun. More than 1 is allowed, as in the other two.
+    pub sun: [f32; 3],
+    /// Of the light of the sky, and of the ambient light.
+    pub sky: [f32; 3],
+    /// Of all lamps together and of everything that glows.
+    pub lamps: f32,
+}
+
+impl Default for LightShares {
+    fn default() -> Self {
+        Self { sun: [1.0; 3], sky: [1.0; 3], lamps: 1.0 }
+    }
+}
+
 /// Written by the simulation, read by the renderer. `Send + Sync`, no `Rc`, no references into the world.
 #[derive(Default)]
 pub struct RenderWorld3D {
@@ -48,6 +67,7 @@ pub struct RenderWorld3D {
     /// Where smoke, sparks and rain come from.
     pub emitters: Vec<Emitter>,
     pub environment: GpuEnvironment,
+    pub shares: LightShares,
     /// What plants sway in.
     pub wind: Wind,
     /// New since the last epoch.
@@ -86,6 +106,7 @@ impl RenderWorld3D {
         self.sharper.clear();
         self.texture_layers = [0; TEXTURE_ARRAYS];
         self.environment = GpuEnvironment::default();
+        self.shares = LightShares::default();
         self.wind = Wind::default();
     }
 }
@@ -513,9 +534,14 @@ impl DebugView {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stats3D {
     pub instances: u32,
+    /// In all views, those that are in view and weren't hidden in the frame before, and those that were put off because they were.
+    pub instances_seen: u32,
+    pub instances_put_off: u32,
     pub clusters_tested: u32,
     pub clusters_hardware: u32,
     pub clusters_software: u32,
+    /// Of all clusters that were drawn, those that came before anything was known of what this frame hides.
+    pub clusters_first: u32,
     pub triangles: u32,
     /// The pixel error that was drawn with, which a budget or full lists can make larger than the settings say. The
     /// largest of all views, up to `Settings3D::detail_distance`.
@@ -548,13 +574,31 @@ pub struct Stats3D {
     pub shadows_waiting: bool,
 }
 
+impl Stats3D {
+    /// What culling counted, with a name for each.
+    pub fn culled(&self) -> [(&'static str, u32); 7] {
+        [
+            ("instances", self.instances),
+            ("instances seen", self.instances_seen),
+            ("instances put off", self.instances_put_off),
+            ("clusters tested", self.clusters_tested),
+            ("clusters drawn", self.clusters_hardware + self.clusters_software),
+            ("clusters drawn first", self.clusters_first),
+            ("triangles", self.triangles),
+        ]
+    }
+}
+
 impl Default for Stats3D {
     fn default() -> Self {
         Self {
             instances: 0,
+            instances_seen: 0,
+            instances_put_off: 0,
             clusters_tested: 0,
             clusters_hardware: 0,
             clusters_software: 0,
+            clusters_first: 0,
             triangles: 0,
             error_px: 0.0,
             over_budget: false,
