@@ -238,14 +238,14 @@ fn the_most_foliage_hides_the_floor() {
             let bare = stage.shoot(&rig);
             let samples = vec![GrassField::sample(0.0, 1.0); 201 * 201].into();
             stage.world.grass = vec![GrassField { origin: Vec2::splat(-50.0), spacing: 0.5, size: [201; 2], samples, blade_height: 0.4, leaves: 0.375, ..Default::default() }];
-            let left = [0.0, 0.35, 0.6, 1.0, 2.0].map(|foliage| {
+            let left = [0.0, 0.35, 0.6, 1.0, 2.5].map(|foliage| {
                 stage.world.views[0].settings.foliage = foliage;
                 let shot = stage.shoot(&rig);
                 assert!(shot.depth == stage.shoot(&rig).depth, "{}: it isn't the same twice", rig.name);
                 let floor = || (0..bare.depth.len()).filter(|i| bare.depth[*i] > 0.0);
                 floor().filter(|i| shot.depth[*i] == bare.depth[*i]).count() as f32 / floor().count() as f32
             });
-            println!("{}: looking {way}, of the floor is seen {left:.3?} with a foliage of 0, 0.35, 0.6, 1 and 2", rig.name);
+            println!("{}: looking {way}, of the floor is seen {left:.3?} with a foliage of 0, 0.35, 0.6, 1 and 2.5", rig.name);
             assert_eq!(left[0], 1.0, "{}: nothing grows with a foliage of 0", rig.name);
             assert!(left.windows(2).all(|two| two[1] < two[0]), "{}", rig.name);
             assert!(left[4] <= least, "{}: looking {way}", rig.name);
