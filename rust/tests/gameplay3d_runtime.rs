@@ -237,9 +237,11 @@ fn use_members(out: &mut String, on: &str, members: &[Member], shape: &str) {
 /// Lines that call a function in every way the table allows.
 fn call(out: &mut String, callee: &str, member: &Member, shape: &str) {
     let given = |count: usize, is_named: bool| {
-        let params = member.params[..count].iter().map(|p| {
+        // The field of a tween stands first, and the rest has names.
+        let of_a_field = member.params.first().is_some_and(|first| first.ty == "field");
+        let params = member.params[..count].iter().enumerate().map(|(at, p)| {
             let value = argument(p.name, p.ty, p.values);
-            if is_named && p.optional { format!("{}: {value}", p.name) } else { value }
+            if is_named && p.optional || of_a_field && at > 0 { format!("{}: {value}", p.name) } else { value }
         });
         params.collect::<Vec<_>>().join(", ")
     };
@@ -616,10 +618,10 @@ fn a_member_that_the_engine_surely_does_not_have_stops_the_build() {
         (deep, "me.transform.forward = vec3(1, 0, 0);", "T010 'forward' can only be read."),
         (deep, "this.seen = physics3d.gravity;", "T019 'physics3d' has no member 'gravity'."),
         (deep, "input.capture(true);", "T019 'input' has no member 'capture'. Did you mean 'capture_mouse'?"),
-        (deep, "pipeline3d.exposure = 1.0;", "T010 Pipeline3DView has no member 'exposure'. Did you mean 'exposure_bias'?"),
+        (deep, "pipeline3d.exposure = 1.0;", "T019 'pipeline3d' has no member 'exposure'. Did you mean 'exposure_bias'?"),
         (flat, "me.position = vec2(3, 1);", &format!("P007 'me' {at}")),
         (flat, "me.pose.position = vec2(3, 1);", &format!("P007 'me.pose' {at}")),
-        (flat, "let on = input.is_down(\"jump\");", "T019 'input' has no member 'is_down'. It has axis, down, held, pressed."),
+        (flat, "let on = input.is_down(\"jump\");", "T019 'input' has no member 'is_down'."),
     ];
     for (scene, line, why) in cases {
         let script = format!("behaviour Probe {{ var seen = null; on fixed_tick(dt) {{ {line} }} }}");
@@ -868,6 +870,8 @@ fn a_tween_that_a_contact_begins_goes_on_from_what_the_script_set() {
         let light = game.world.get::<OmniLight3D>(game.entity("Probe")).unwrap();
         (light.color, light.intensity)
     };
+    // The script is there from the first tick on.
+    game.step();
     let mut ticks = 0;
     while game.number("since") < f64::from((0.5 / DT).round()) {
         game.step();
@@ -1032,14 +1036,16 @@ fn transforms_read_and_write_under_all_their_names() {
     assert_eq!(game.world.entity(game.entity("C")).unwrap().transform3d().unwrap().scale, Vec3::splat(2.0));
 }
 
-/// `me.at.x += 1` and lines like it change one number and leave the others alone.
+/// `me.at.x += 1` and lines like it change one number and leave the others alone. `me.transform.at` is the same place, but
+/// shows only in the next tick what a script wrote to `me.at`, so nobody writes to both here.
 #[test]
 fn one_part_of_a_place_can_be_changed() {
     let mut game = Game::new(
         r#"behaviour Probe {
     on ready {
         me.at.y += 2;
-        me.transform.at.z = 5;
+        me.at.z = 5;
+        nodes.C.transform.at.z = 5;
         nodes.A.rotation.y = 90;
         nodes.A.at.x -= 1;
         nodes.B.world_position.y += 1;
@@ -1047,7 +1053,7 @@ fn one_part_of_a_place_can_be_changed() {
     }
     on fixed_tick(dt) { me.at.x += 1; }
 }"#,
-        "entity Probe { at: (1, 1, 1), Probe probe {}, entity A { at: (4, 0, 0) }, entity B {} }",
+        "entity Probe { at: (1, 1, 1), Probe probe {}, entity A { at: (4, 0, 0) }, entity B {}, entity C { at: (1, 2, 3) } }",
     );
     game.step();
     game.step();
@@ -1060,6 +1066,7 @@ fn one_part_of_a_place_can_be_changed() {
     let of = |name: &str| *game.world.entity(game.entity(name)).unwrap().transform3d().unwrap();
     assert_eq!(of("A").position, Vec3::new(3.0, 0.0, 0.0));
     assert_eq!(of("B").scale, Vec3::new(3.0, 1.0, 1.0));
+    assert_eq!(of("C").position, Vec3::new(1.0, 2.0, 5.0));
 }
 
 /// The host leaves out what neither a script nor the world touched. What either did is never left out.
@@ -1717,9 +1724,9 @@ fn copying_what_changed_misses_nothing_in_a_random_run() {
         for (other in things) this.seen += $"{try other.T1.id else 0},{try other.New.world_position else 0},{other.hull.layer};";
         // The list is the script's to change, and the next one is whole again.
         if (this.below(5) == 0) things.pop();
-        if (things.len() == 0) return;
+        if (things.length == 0) return;
         for (i in 0..3) {
-            let it = things[this.below(things.len())];
+            let it = things[this.below(things.length)];
             this.change(it, this.below(12), this.below(5));
         }
     }

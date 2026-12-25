@@ -10,6 +10,8 @@ const ONLY_IN_THE_TABLE: &[(&str, &str)] = &[
     ("*", "enabled"),
     // For scripts. A document can't say how fast something is already.
     ("CharacterBody2D", "velocity"),
+    // Nor how far an animation is.
+    ("Animator2D", "time"),
 ];
 
 fn plain(name: &str) -> String {

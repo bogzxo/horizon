@@ -74,17 +74,23 @@ fn out_of_curve(t: vec3<f32>, exposure: f32) -> vec3<f32> {
 /// How many frames are in the history of a pixel, the root of how far it has jumped of late in the mean, and for how many
 /// frames it hasn't stood out from the pixels around it.
 struct State { frames: f32, jump: f32, ago: u32 }
-/// As the bits of a half float, past the smallest ones that a card may take for zero. The jump is rounded up or down by
-/// `chance`, 0 to 1. Rounded to the nearest step it would never fall below 7 of the 31, as an eighth less is less than half
-/// a step there, and each pixel that has jumped once would take that for a wire from then on.
-fn pack_state(s: State, chance: f32) -> f32 {
-    let jump = min(u32(clamp(s.jump, 0.0, 1.0) * 31.0 + chance), 31u);
-    return unpack2x16float(1024u + (u32(s.frames + 0.5) * 32u + jump) * (KNOWN_FRAMES + 1u) + s.ago).x;
+/// Values of the jump that fit into the alpha. With `STILL` frames and 9 values of `ago` 83 would, before the bits of a half float
+/// say infinite.
+///
+/// Rounded to the nearest of them the jump falls no further from 7 on, as an eighth less is less than half a step there. The more
+/// there are the less that is, and with 32 each pixel that had jumped once took it for a wire from then on. Rounding by chance
+/// would let it fall, but the history may stay away from the pixels around by the jump, so it would swing along and lamps
+/// smaller than a pixel flicker.
+const JUMPS = 80u;
+/// As the bits of a half float, past the smallest ones that a card may take for zero.
+fn pack_state(s: State) -> f32 {
+    let jump = u32(clamp(s.jump, 0.0, 1.0) * f32(JUMPS - 1u) + 0.5);
+    return unpack2x16float(1024u + (u32(s.frames + 0.5) * JUMPS + jump) * (KNOWN_FRAMES + 1u) + s.ago).x;
 }
 fn unpack_state(alpha: f32) -> State {
     let bits = (pack2x16float(vec2<f32>(alpha, 0.0)) & 0xffffu) - 1024u;
     let both = bits / (KNOWN_FRAMES + 1u);
-    return State(f32(both / 32u), f32(both % 32u) / 31.0, bits % (KNOWN_FRAMES + 1u));
+    return State(f32(both / JUMPS), f32(both % JUMPS) / f32(JUMPS - 1u), bits % (KNOWN_FRAMES + 1u));
 }
 
 /// Leaves only the digits that a half float has. A card may cut the others off, and then each frame of a long mean would
@@ -185,7 +191,7 @@ fn has_left(pixel: vec2<i32>, size: vec2<i32>, local: vec2<u32>, mean: vec3<f32>
         let change = distance(now, into_curve(its.rgb, exposure));
         // Of two colours, one is at least half their distance from the mean.
         if change < max(GONE_LEAST, max(GONE_HERE * usual, most / 0.45)) { continue; }
-        let jump = unpack_state(its.a).jump + 0.5 / 31.0;
+        let jump = unpack_state(its.a).jump + 0.5 / f32(JUMPS - 1u);
         if change > GONE_BESIDE * jump * jump { return true; }
     }
     return false;
@@ -211,7 +217,7 @@ fn cs_taa(
     let middle = (local.y + 1u) * ROW + local.x + 1u;
 
     if inputs.keep_history == 0u {
-        textureStore(resolved, pixel, vec4<f32>(textureLoad(color, pixel, 0).rgb, pack_state(State(1.0, 0.0, 0u), 0.0)));
+        textureStore(resolved, pixel, vec4<f32>(textureLoad(color, pixel, 0).rgb, pack_state(State(1.0, 0.0, 0u))));
         return;
     }
 
@@ -313,7 +319,6 @@ fn cs_taa(
     state = State(floor(count + 1.5), sqrt(mix(usual, far, 1.0 / min(count + 1.0, 8.0))), select(0u, state.ago + 1u, quiet));
     if state.ago >= KNOWN_FRAMES { state = State(1.0, 0.0, 0u); }
     // Half floats would swallow the small steps of a long mean, so the last digit is rounded up or down by chance.
-    let chance = random_bits(vec3<u32>(vec2<u32>(pixel), view.frame));
-    let light_now = into_half(min(mixed, vec3<f32>(BRIGHTEST)), chance.x >> 19u);
-    textureStore(resolved, pixel, vec4<f32>(light_now, pack_state(state, f32(chance.y >> 8u) / 16777216.0)));
+    let chance = random_bits(vec3<u32>(vec2<u32>(pixel), view.frame)).x >> 19u;
+    textureStore(resolved, pixel, vec4<f32>(into_half(min(mixed, vec3<f32>(BRIGHTEST)), chance), pack_state(state)));
 }
