@@ -839,7 +839,7 @@ fn the_history_has_no_copies_of_what_stays_the_same() {
     // Without the feature `allocation-counts` the ticks run and nobody counts.
     if let Some(counts) = horizon::measure_thread_allocations(|| game.steps(TICKS - 3)) {
         let each = counts.kept / (TICKS as i64 - 3);
-        assert!(each < 2 * 1024 * 1024, "a tick keeps {each} bytes");
+        assert!(each < 1700 * 1024, "a tick keeps {each} bytes");
     }
     assert_eq!(game.host.programs_in_history(), 1);
 
