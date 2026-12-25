@@ -789,15 +789,59 @@ pub static NEAR_FIRST: Switch = Switch::new(
     "",
 );
 
+/// How a storm looks, for whoever makes a film of it. None of them makes anything faster.
+pub static RAIN_DROPS: Switch = Switch::new(
+    "rain_drops",
+    "How many drops the rain of the weather has, for 1 as usual",
+    [0.25, 3.0, 0.05],
+    1.0,
+    "",
+);
+pub static RAIN_SIZE: Switch = Switch::new(
+    "rain_size",
+    "How thick these drops are, for 1 as usual",
+    [0.25, 4.0, 0.05],
+    1.0,
+    "",
+);
+pub static RAIN_LONG: Switch = Switch::new(
+    "rain_long",
+    "How long the streak of each drop is, for 1 as usual",
+    [0.0, 4.0, 0.05],
+    1.0,
+    "",
+);
+pub static RAIN_BRIGHT: Switch = Switch::new(
+    "rain_bright",
+    "How much one sees of a drop, for 1 as usual",
+    [0.0, 2.5, 0.05],
+    1.0,
+    "",
+);
+pub static STORM_DARK: Switch = Switch::new(
+    "storm_dark",
+    "How much darker clouds make the picture, for 1 as usual. 0 leaves all of it to the exposure",
+    [0.0, 3.0, 0.05],
+    1.0,
+    "",
+);
+pub static STORM_FOG: Switch = Switch::new(
+    "storm_fog",
+    "How thick the fog of rain, snow and wet ground is, for 1 as usual. Mist has its number in the weather",
+    [0.0, 5.0, 0.05],
+    1.0,
+    "",
+);
+
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 103] = [
+pub static ALL: [&Switch; 109] = [
     &MOST_PX, &BRICK_PX, &CUBE_PX, &CUBE_LEAST, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES,
     &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_LAMPS, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS,
     &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &INSIDE_PAIRS, &BY_PLACE, &FEW_PASSES, &CLOSE_APART, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE,
     &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &LAST_BRICKS, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW,
     &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_RINGS, &GRASS_KEPT, &GROUND_ONCE, &GRASS_AMOUNT, &GRASS_NEAR, &LOW_LEAVES, &FAR_GROUND,
     &WALK_FRAMES, &SHARP_PAST, &FEW_READS, &LEFT_TILES, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &DRAW_FIRST, &EVEN_PICTURE, &TRACKS, &WET_DARK, &WET_ROUGH, &HEAP_AHEAD, &PROBE_FRONT, &NEAR_FIRST, &PROBE_OPEN,
-    &TURN_READS, &PROBE_FIRST, &DOUBT_MIDDLE,
+    &TURN_READS, &PROBE_FIRST, &DOUBT_MIDDLE, &RAIN_DROPS, &RAIN_SIZE, &RAIN_LONG, &RAIN_BRIGHT, &STORM_DARK, &STORM_FOG,
 ];
 
 /// Goes up with each change after which shaders have to be compiled again.
