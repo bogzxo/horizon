@@ -164,7 +164,7 @@ impl State {
                     scratch.parts.extend(record.colliders.iter().filter_map(|c| Some((c.handle?, c.reach))));
                     let volume: f32 = record.colliders.iter().map(|c| c.volume).sum();
                     if let Some(found) = self.soak(&sea, *id, body, 1.0, &mut scratch) {
-                        self.touch(&sea, *id, found, volume);
+                        self.note_water(&sea, *id, found, volume);
                     }
                 }
                 Kind::Static => {}
@@ -230,7 +230,7 @@ impl State {
                 }
             }
             if let Some(found) = nearest {
-                self.touch(sea, who, found, volume);
+                self.note_water(sea, who, found, volume);
             }
         }
         scratch.bodies = limp;
@@ -324,11 +324,11 @@ impl State {
             let stirs = (above < 0.0 && -above < tall).then_some((point, force));
             Some(Found { water: basin.entity, above, point, speed, stirs })
         });
-        self.touch(sea, id, found, volume);
+        self.note_water(sea, id, found, volume);
     }
 
     /// Says when something comes into the water and when it is out again. `volume` is that of all of it.
-    fn touch(&mut self, sea: &Sea<'_>, id: EntityId, found: Option<Found>, volume: f32) {
+    fn note_water(&mut self, sea: &Sea<'_>, id: EntityId, found: Option<Found>, volume: f32) {
         let moved = self.records.get(&id).and_then(|record| self.sim.bodies.get(record.body?));
         let moved = moved.map_or([Vec3::ZERO; 2], |body| [vec3(body.linvel()), vec3(body.angvel())]);
         let known = self.afloat.get(&id).copied();

@@ -405,7 +405,7 @@ fn what_goes_through_the_water_makes_rings() {
     world.resources.get_or_default::<Happenings>();
     let id = thing(&mut world, Vec3::ZERO, block(Vec3::new(2.0, 0.5, 1.0)), 500.0);
     go_on(&mut world, 10.0);
-    let mut count = |world: &mut World, speed: f32| {
+    let count = |world: &mut World, speed: f32| {
         let mut all = Vec::new();
         for _ in 0..60 {
             if speed > 0.0 {
