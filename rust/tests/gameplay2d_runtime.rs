@@ -914,9 +914,43 @@ behaviour Probe {
     assert_eq!((usual.text("got").as_str(), number(&usual, "way")), ("engine", 8.0));
     assert!(usual.loudest() > 0.0);
     // The other file has a `play_sound` of its own, which nobody hears.
-    let own = game("var told = \"\";\nfunc own_or_not(): text => told;\nfunc play_sound(what: text) { told = what; }");
-    assert_eq!((own.text("got").as_str(), number(&own, "way")), ("assets/tone.wav", 8.0));
-    assert_eq!(own.loudest(), 0.0);
+    for public in ["", "public "] {
+        let own = "var told = \"\";\nfunc own_or_not(): text => told;\n";
+        let own = game(&format!("{own}{public}func play_sound(what: text) {{ told = what; }}"));
+        assert_eq!((own.text("got").as_str(), number(&own, "way")), ("assets/tone.wav", 8.0), "{public}");
+        assert_eq!(own.loudest(), 0.0, "{public}");
+    }
+}
+
+/// A name in a file that the script doesn't see takes nothing away from it, and one that it asks for is the one it gets.
+#[test]
+fn only_what_a_script_sees_takes_the_place_of_the_engine() {
+    let run = |manifest: &str, top: &str, other: &str| {
+        let script = format!(
+            r#"{top}
+behaviour Probe {{
+    var got: text = "";
+    on start() {{
+        let shown = new {{ debug: true }};
+        debug.line(me.at, vec2(9.0, 9.0), 0xff4040);
+        save("slot", "engine");
+        this.got = $"{{load("slot")}}";
+    }}
+}}"#
+        );
+        let more = vec![("scripts/Other.hor", other.as_bytes().to_vec())];
+        let mut game = Game::with(manifest, &script, "entity Probe { Probe probe {} }", None, more);
+        game.steps(2);
+        game.text("got")
+    };
+    let (project, load) = ("project { namespace: A }", "func load(what: text): text => \"other\";");
+    assert_eq!(run(project, "", &format!("namespace Other;\n{load}")), "engine");
+    assert_eq!(run("project {}", "", load), "engine");
+    assert_eq!(run(project, "", &format!("private {load}")), "engine");
+    assert_eq!(run(project, "", load), "other");
+    assert_eq!(run(project, "using Other;", &format!("namespace Other;\n{load}")), "other");
+    assert_eq!(run(project, "using Other.{ load };", &format!("namespace Other;\n{load}")), "other");
+    assert_eq!(run("project {}", "import { load } from \"Other.hor\";", &format!("public {load}")), "other");
 }
 
 /// A shot in every tick, and music that a script starts.

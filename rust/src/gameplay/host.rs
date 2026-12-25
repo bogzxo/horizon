@@ -722,15 +722,17 @@ struct Space {
 }
 
 /// Where the header of a script ends, which is what stands before the first `using`, `import` or declaration, and
-/// whether it says a namespace.
-fn header(text: &str) -> (usize, bool) {
-    let (mut end, mut offset, mut named) = (0, 0, false);
+/// the namespace it says.
+fn header(text: &str) -> (usize, Option<&str>) {
+    let (mut end, mut offset, mut named) = (0, 0, None);
     for line in text.split_inclusive('\n') {
         let words = line.trim();
         let word = words.split([' ', ';']).next().unwrap_or_default();
         if ["layout", "loose", "namespace"].contains(&word) {
             end = offset + line.find(';').map_or(line.trim_end().len(), |semi| semi + 1);
-            named |= word == "namespace";
+            if word == "namespace" {
+                named = words[word.len()..].split(';').next().map(str::trim);
+            }
         } else if !words.is_empty() && !words.starts_with("//") {
             break;
         }
@@ -739,8 +741,8 @@ fn header(text: &str) -> (usize, bool) {
     (end, named)
 }
 
-/// Whether a script means the host's `name`, which is `pipeline` or `pipeline3d`: it names one that it does not
-/// declare itself.
+/// Whether a script means the engine's `name`: it names one that it does not declare itself. `debug: true` in a list of
+/// values or parameters says nothing about `debug.line(…)` elsewhere.
 pub(super) fn mentions(text: &str, name: &str, then: char) -> bool {
     let word = |c: char| c.is_alphanumeric() || c == '_';
     let mut named = false;
@@ -755,7 +757,7 @@ pub(super) fn mentions(text: &str, name: &str, then: char) -> bool {
             let last = before.split_whitespace().next_back();
             // `for scenes.cave` behind the head of a behaviour declares nothing.
             let declared = last.is_some_and(|last| declares.contains(&last)) && !after.starts_with('.');
-            if declared || then == '.' && after.trim_start().starts_with(':') {
+            if declared {
                 return false;
             }
             named |= after.trim_start().starts_with(then);
@@ -967,13 +969,54 @@ fn by_name(is_3d: bool) -> Vec<(&'static str, char)> {
     fixed.into_iter().chain(functions).chain(names.map(|name| (*name, '.'))).collect()
 }
 
-/// Whether a line of the script begins with a declaration of `name`, which counts in all files of its namespace. One
-/// further in belongs to a class or a function.
+/// Whether a line of the script begins with a declaration of `name` that other files can see. One further in belongs to a
+/// class or a function, and a private one to its file.
 fn declares(text: &str, name: &str) -> bool {
     text.lines().any(|line| {
-        let mut words = line.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+        let words = line.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+        let mut words = words.skip_while(|word| ["public", "internal", "thread"].contains(word));
         matches!(words.next(), Some("func" | "let" | "var" | "const" | "class")) && words.next() == Some(name)
     })
+}
+
+/// What a script brings in at its top: the names it asks for, by `import` or `using`, and the namespaces it has whole.
+fn brought_in(text: &str) -> (Vec<String>, Vec<String>) {
+    let (mut names, mut spaces) = (Vec::new(), Vec::new());
+    let code: Vec<_> = text.lines().map(|line| line.split("//").next().unwrap_or_default()).collect();
+    for statement in code.join(" ").split(';') {
+        let statement = statement.trim();
+        let (word, rest) = statement.split_once(|c: char| c.is_whitespace() || c == '{').unwrap_or((statement, ""));
+        match (word, statement.split_once('{')) {
+            ("import" | "using", Some((_, list))) => {
+                let list = list.split('}').next().unwrap_or_default();
+                // The last word of `total as sum` is what the file calls it.
+                names.extend(list.split(',').filter_map(|name| Some(name.split_whitespace().next_back()?.to_owned())));
+            }
+            ("using", None) => spaces.push(rest.trim().to_owned()),
+            ("import" | "layout" | "loose" | "namespace", _) => {}
+            _ => break,
+        }
+    }
+    (names, spaces)
+}
+
+/// For each script what of the prelude it gets by name. What it brings in itself or sees of another file wins, and what
+/// it declares itself does so anyway.
+fn offered_to(texts: &[Cow<'_, str>], rules: &Rules) -> Vec<Vec<(&'static str, char)>> {
+    let all = by_name(rules.is_3d);
+    let space = |text: &str| header(text).1.map(str::to_owned).or_else(|| rules.namespace.clone());
+    let files: Vec<_> = texts
+        .iter()
+        .map(|text| (space(text), all.iter().filter(|(name, _)| declares(text, name)).collect::<Vec<_>>()))
+        .collect();
+    let offered = |(at, text): (usize, &Cow<'_, str>)| {
+        let (names, used) = brought_in(text);
+        // Without a namespace a file is on its own.
+        let sees = |other: &Option<String>| other.as_ref().is_some_and(|o| files[at].0 == *other || used.contains(o));
+        let hides = |one: &(&str, char)| files.iter().any(|(other, has)| has.contains(&one) && sees(other));
+        all.iter().filter(|one| !hides(one) && names.iter().all(|name| name != one.0)).copied().collect()
+    };
+    texts.iter().enumerate().map(offered).collect()
 }
 
 /// A source file as it is compiled: its namespace, if it has none, and the import of the prelude on its first
@@ -983,7 +1026,7 @@ fn transform(source: &ScriptSource, rules: &Rules, offered: &[(&str, char)]) -> 
     let mut text = String::with_capacity(source.text.len() + 256);
     let (cut, named) = header(&source.text);
     let namespace = match &rules.namespace {
-        Some(namespace) if !named => format!("namespace {namespace}; "),
+        Some(namespace) if named.is_none() => format!("namespace {namespace}; "),
         _ => String::new(),
     };
     // An import names a module relative to the importing file's folder.
@@ -1106,14 +1149,12 @@ pub(super) fn transform_sources(
             }
         }
     }
-    // What the project has itself by such a name wins.
-    let mut offered = by_name(rules.is_3d);
-    offered.retain(|(name, _)| !chosen.iter().any(|text| declares(text, name)));
-    let whole = |(source, text): (&ScriptSource, Cow<'_, str>)| {
+    let offered = offered_to(&chosen, rules);
+    let whole = |((source, text), offered): ((&ScriptSource, Cow<'_, str>), Vec<_>)| {
         let text = transform(&ScriptSource::new(source.path.as_str(), text), rules, &offered);
         (source.path.clone(), text)
     };
-    texts.extend(sources.iter().zip(chosen).map(whole));
+    texts.extend(sources.iter().zip(chosen).zip(offered).map(whole));
     Ok(texts)
 }
 
