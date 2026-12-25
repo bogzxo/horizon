@@ -234,6 +234,54 @@ fn an_eye_in_the_water_sees_through_it() {
     });
 }
 
+/// A ring goes out from where something falls in, at about the speed of real ones, stays within the pool, and is gone later.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_ring_runs_over_a_pool_and_goes_out() {
+    Rig::each(module_path!(), "a_ring_runs_over_a_pool_and_goes_out", |rig| {
+        let mut stage = stage(&rig, looking(Vec3::new(0.0, 7.0, 4.0), Vec3::ZERO), 0.2, 2.0);
+        // A sky that is the same everywhere shows no slope, but the ground seen through it moves, and so does what it mirrors.
+        let post = stage.cook(&primitives::cuboid(Vec3::ONE));
+        for x in -8..=8 {
+            let white = GpuMaterial { base_color: [2.0, 2.0, 2.0, 1.0], shader_class: CLASS_UNLIT, ..Default::default() };
+            stage.place(post, Vec3::new(x as f32 * 0.6, -1.99, 0.0), Quat::IDENTITY, Vec3::new(0.3, 0.1, 12.0), white);
+        }
+        let size = Vec3::new(8.0, 2.0, 6.0);
+        stage.world.waters.push(Water { foam: 0.0, clear: 50.0, ..lake(size, None) });
+        stage.settle(&rig);
+        let calm = stage.shoot(&rig);
+        let depth = surface(&rig, &stage);
+        let water: Vec<_> = depth.iter().enumerate().filter(|(_, depth)| **depth > 0.0).map(|(pixel, depth)| (pixel, place(&stage, pixel, *depth))).collect();
+        let mut go_on = |seconds: f64, splashes: Vec<Splash>| {
+            stage.world.epoch += 1;
+            stage.world.seconds = seconds;
+            stage.world.splashes = splashes;
+            let shot = stage.shoot(&rig);
+            // The furthest that anything differs, and the most by which it does.
+            water.iter().fold((0.0f32, 0.0f32), |(far, most), (pixel, p)| {
+                let differs = (shot.hdr[*pixel] - calm.hdr[*pixel]).abs().max_element();
+                (if differs > 0.01 { far.max(p.length()) } else { far }, most.max(differs))
+            })
+        };
+        assert!(go_on(1.0, vec![]).1 < 0.005, "{}: it moves by itself", rig.name);
+        go_on(1.02, vec![Splash { place: Vec3::ZERO, size: 0.4, depth: 0.15 }]);
+        let mut reach = vec![];
+        for frame in 1..=60 {
+            let (far, most) = go_on(1.02 + f64::from(frame) / 60.0, vec![]);
+            if frame % 15 == 0 {
+                println!("{}: after {:.2} s it reaches {far:.2} m, {most:.3} at most", rig.name, f64::from(frame) / 60.0);
+                reach.push(far);
+            }
+        }
+        assert!(reach[0] > 0.2 && reach[0] < 1.6 && reach.windows(2).all(|two| two[1] > two[0]), "{}: {reach:?}", rig.name);
+        assert!((1.0..3.5).contains(&reach[3]), "{}: {reach:?}", rig.name);
+        for frame in 61..=600 {
+            go_on(1.02 + f64::from(frame) / 60.0, vec![]);
+        }
+        assert!(go_on(12.0, vec![]).1 < 0.005, "{}: it never ends", rig.name);
+    });
+}
+
 /// Something that stands in the water is before it above the surface, and seen through it below. Water that throws no shadow and
 /// is not opaque leaves the depth of the picture alone.
 #[test]

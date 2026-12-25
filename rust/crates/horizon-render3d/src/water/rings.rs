@@ -71,7 +71,7 @@ pub struct Rings {
 }
 
 fn flat(place: Vec3) -> DVec2 {
-    place.as_dvec3().xz()
+    DVec2::new(f64::from(place.x), f64::from(place.z))
 }
 
 impl Rings {
