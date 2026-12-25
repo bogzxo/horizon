@@ -4,17 +4,21 @@
 
 /// How steep the ground may be, as the height of its normal: below the first no water stays, and from the second on all of it.
 const STANDS = vec2<f32>(0.985, 0.997);
-/// Where the water stands in ground from 0 to 1 when puddles are empty and when they are full. The last covers about a third.
-const LOWEST = 1.0;
-const HIGHEST = 0.56;
+/// The constants with TRIAL in their names are switches, see trial.rs.
+/// How far the water rises from empty to full puddles, in ground from 0 to 1. With 0.44 full ones cover about a third of it.
+const TRIAL_PUDDLE_COVER = 0.44;
+/// Metres from one low place to the next, more or less.
+const TRIAL_PUDDLE_SIZE = 1.9;
 /// From the edge of a puddle to where nothing of the ground sticks out any more, in the same measure. That is about 15 cm.
-const SHORE = 0.05;
+const TRIAL_PUDDLE_SHORE = 0.05;
 /// How much lower a hollow lies for how it bends, in metres over square metres, and the most that this counts.
-const HOLLOW = 5.0;
+const TRIAL_PUDDLE_HOLLOW = 5.0;
 const MOST_HOLLOW = 0.3;
 /// What stands so much higher or lower beside a place is a wall or an edge, and says nothing about its ground.
 const BESIDE = 0.5;
-const PUDDLE_ROUGH = 0.04;
+const TRIAL_PUDDLE_ROUGH = 0.04;
+/// The part of the light that standing water keeps in.
+const TRIAL_PUDDLE_DARK = 0.25;
 
 /// A number from 0 to 1 for a corner of a grid.
 fn corner_number(at: vec2<i32>) -> f32 {
@@ -65,9 +69,9 @@ fn puddle_at(place: vec3<f32>, faces: vec3<f32>, open: f32, joints: f32) -> f32 
     let level = smoothstep(STANDS.x, STANDS.y, faces.y);
     let full = view.weather.puddles * open;
     if level * full <= 0.0 { return 0.0; }
-    let ground = 0.68 * mounds(place.xz / 1.9) + 0.32 * mounds(place.xz / 0.7 + 17.3);
-    let hollow = clamp(HOLLOW * bends_at(place), -MOST_HOLLOW, MOST_HOLLOW);
+    let ground = 0.68 * mounds(place.xz / TRIAL_PUDDLE_SIZE) + 0.32 * mounds(place.xz / (0.37 * TRIAL_PUDDLE_SIZE) + 17.3);
+    let hollow = clamp(TRIAL_PUDDLE_HOLLOW * bends_at(place), -MOST_HOLLOW, MOST_HOLLOW);
     // They get in and out of the picture slowly, however little water there is.
-    let water = ground + hollow + 0.3 * joints - mix(LOWEST, HIGHEST, sqrt(full));
-    return level * smoothstep(0.0, SHORE, water) * smoothstep(0.0, 0.1, full);
+    let water = ground + hollow + 0.3 * joints - (1.0 - TRIAL_PUDDLE_COVER * sqrt(full));
+    return level * smoothstep(0.0, TRIAL_PUDDLE_SHORE, water) * smoothstep(0.0, 0.1, full);
 }
