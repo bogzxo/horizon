@@ -19,6 +19,7 @@ use horizon_nanite::gpu::*;
 use wgpu::ShaderStages;
 
 use crate::budget::Budget;
+use crate::closing::Closing;
 use crate::debug::Debug;
 use crate::forecast::Forecast;
 use crate::frame::{self, Commands, FRAME, FrameContext, Passes, Step};
@@ -73,6 +74,7 @@ pub struct Render3D {
     pressure: Pressure,
     forecast: Forecast,
     picks: Picks,
+    closing: Closing,
     timing: Option<Timing>,
     painter: Option<Painter>,
     light: Option<Arc<dyn LightStore>>,
@@ -114,6 +116,7 @@ impl Render3D {
             pressure: Pressure::default(),
             forecast: Forecast::default(),
             picks: Picks::default(),
+            closing: Closing::default(),
             timing: None,
             painter: None,
             light: None,
@@ -306,7 +309,8 @@ impl Render3D {
         self.scene.as_ref().map_or((0.0, false), |(_, passes)| (passes.gi.progress(), passes.gi.is_kept()))
     }
 
-    /// Records every view of `world` and puts its image into `layers`.
+    /// Records every view of `world` and puts its image into `layers`. With `close_apart` in [`trial`](crate::trial) it also submits
+    /// that, together with what was in the encoder before, and leaves the encoder empty.
     pub fn encode(&mut self, encoder: &mut wgpu::CommandEncoder, world: &RenderWorld3D, layers: &mut GpuLayers) {
         let Some((scene, passes)) = &mut self.scene else { return };
         self.frame = self.frame.wrapping_add(1).max(1);
@@ -378,7 +382,7 @@ impl Render3D {
             let bvh_levels = passes.stream.bvh_levels();
             let mut ctx = FrameContext {
                 gpu: &self.gpu,
-                encoder: Commands::new(&self.gpu, encoder),
+                encoder: Commands::new(&self.gpu, encoder).in_parts(&mut self.closing),
                 scene: &mut *scene,
                 targets: &mut *targets,
                 world,
@@ -414,6 +418,7 @@ impl Render3D {
         self.stats.shadows_waiting = passes.shadow.is_waiting();
         self.stats.instances = world.instances.len() as u32;
         self.stats.error_px = error_px;
+        self.closing.submit(&self.gpu, encoder);
     }
 
     /// For a world that looks like the last one: answers picks and draws the line round what is marked, both from
@@ -2271,8 +2276,10 @@ mod tests {
         #[test]
         #[ignore = "needs a GPU"]
         fn steps_that_share_a_pass_draw_the_same_picture() {
-            let pictures = [0.0, 1.0].map(|few| {
+            // The last two also have their commands closed in parts.
+            let pictures = [[0.0, 0.0], [1.0, 0.0], [0.0, 20.0], [1.0, 20.0]].map(|[few, apart]| {
                 crate::trial::FEW_PASSES.set(few);
+                crate::trial::CLOSE_APART.set(apart);
                 let mut rig = Rig::new(2);
                 let world = &mut rig.world;
                 world.instances[1] = instance_at(0, 2.0);
@@ -2291,12 +2298,16 @@ mod tests {
                     rig.world.epoch = epoch;
                     rig.draw();
                 }
+                let parts = rig.render.closing.parts_before;
+                println!("few_passes {few}, close_apart {apart}: {parts} parts");
+                assert!(if apart > 0.0 { parts > 2 } else { parts == 0 });
                 rig.picture()
             });
             crate::trial::FEW_PASSES.set(crate::trial::FEW_PASSES.usual);
+            crate::trial::CLOSE_APART.set(crate::trial::CLOSE_APART.usual);
             assert!(pictures[0].chunks(4).any(|pixel| pixel != &pictures[0][..4]), "nothing was drawn");
-            let other = pictures[0].iter().zip(&pictures[1]).filter(|(one, two)| one != two).count();
-            assert_eq!(other, 0, "bytes of {}", pictures[0].len());
+            let others = [1, 2, 3].map(|way: usize| pictures[0].iter().zip(&pictures[way]).filter(|(one, two)| one != two).count());
+            assert_eq!(others, [0; 3], "bytes of {}", pictures[0].len());
         }
 
         /// The line is the same whether the scene was drawn for it or not, and it goes without a trace.
