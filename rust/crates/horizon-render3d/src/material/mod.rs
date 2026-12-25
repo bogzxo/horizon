@@ -271,6 +271,24 @@ impl Material {
     }
 
     fn with_sun(gpu: &Gpu, sun: bool) -> Self {
+        Self {
+            stages: Self::stages(gpu, sun),
+            arrays: MapArrays::new(gpu),
+            tiles: Tiles::new(gpu, 1),
+            scene: None,
+            views: vec![],
+            maps: None,
+        }
+    }
+
+    /// Makes the pipelines again from new shaders. The textures stay.
+    pub(crate) fn renew(&mut self, gpu: &Gpu) {
+        self.stages = Self::stages(gpu, FIXED_SUN);
+        (self.scene, self.maps) = (None, None);
+        self.views.clear();
+    }
+
+    fn stages(gpu: &Gpu, sun: bool) -> Vec<Stage> {
         let module = |label, pass: usize| {
             let source = wgpu::ShaderSource::Wgsl(PASSES[pass].source().into());
             crate::trial::our_module(&gpu.device, wgpu::ShaderModuleDescriptor { label: Some(label), source })
@@ -279,19 +297,11 @@ impl Material {
         let ground = module("ground.wgsl", GROUND_PASS);
         let plain = ("PLAIN_ONLY", 1.0);
         let count = if crate::trial::PLAIN_TILES.on() { PASSES.len() } else { PLAIN_PASS };
-        let stages = at_once(count, |at| match at {
+        at_once(count, |at| match at {
             CLASSIFY_PASS => Stage::new(gpu, &PASSES[at], &classify, &[]),
             PLAIN_PASS => Stage::new(gpu, &PASSES[at], &shade, &[("FIXED_SUN", f64::from(u8::from(sun))), plain]),
             _ => Stage::new(gpu, &PASSES[at], if at == GROUND_PASS { &ground } else { &shade }, &[("FIXED_SUN", f64::from(u8::from(sun)))]),
-        });
-        Self {
-            stages,
-            arrays: MapArrays::new(gpu),
-            tiles: Tiles::new(gpu, 1),
-            scene: None,
-            views: vec![],
-            maps: None,
-        }
+        })
     }
 
     /// Takes in `RenderWorld3D::textures`, before a frame is recorded, and hands the maps to every pass in

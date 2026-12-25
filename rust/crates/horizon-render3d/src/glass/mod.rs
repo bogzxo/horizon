@@ -650,6 +650,12 @@ impl Glass {
         join(plants, || kit.prepare(glass, || Kit::new(gpu)));
     }
 
+    /// Makes the pipelines again from new shaders.
+    pub(crate) fn renew(&mut self) {
+        (self.kit, self.swaying) = (Late::default(), Late::default());
+        self.views.clear();
+    }
+
     #[cfg(test)]
     pub fn is_made(&self) -> bool {
         self.kit.is_made()
