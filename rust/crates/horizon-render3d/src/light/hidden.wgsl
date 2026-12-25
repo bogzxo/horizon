@@ -39,7 +39,7 @@ fn is_hidden_from(i: u32, tile: Extent, leaf: bool) -> bool {
     let finest = shadow_views[first].texel_m * far;
     let coarsest = finest * f32(1u << WHOLE_LEVEL);
     let asked = 1.5 * max(finest, sun_pixel(eye) * exp2(bitcast<f32>(shadow_table[SHADOW_COARSER])));
-    let search = max(lights[i].source_radius * 2.0, SHADOW_SHARP * min(asked, coarsest));
+    let search = max(lights[i].source_radius * 2.0, TRIAL_LAMP_LEAST * min(asked, coarsest));
     let above = SHADOW_OFFSET * coarsest + shadow_level_of_detail(eye);
     let reach = search + above;
     // The places of a filter lie in the plane of the surface, so where the light grazes it they come nearer to the lamp.
