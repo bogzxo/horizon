@@ -10,7 +10,7 @@ use horizon_core::log_warning;
 use horizon_nanite::gpu::{C_REQUESTS, GpuEnvironment, GpuLight};
 
 use super::ease::ease;
-use super::grid::{Grid, MOST_PROBES, MOST_VOLUMES, rows};
+use super::grid::{Grid, Jumps, MOST_PROBES, MOST_VOLUMES, rows};
 use super::keep::{self, Part, Progress, Saving};
 use super::sight::{Ball, Far, Tiles, UNKNOWN, balls_in};
 use super::stood::{self, Known, Shape, Stood};
@@ -431,6 +431,8 @@ pub struct Work {
     /// Probes whose doubts are others than the card knows, and the next one that is asked for its doubts.
     doubting: Vec<u32>,
     asked_for_doubts: u32,
+    /// Around the probes that the card is told something new about in this frame, `Field::jumps`.
+    jumps: Jumps,
     /// Frames since the light was another one, and since it began to change.
     rested: u32,
     changing: u32,
@@ -538,6 +540,7 @@ impl Work {
             coming: vec![],
             doubting: vec![],
             asked_for_doubts: 0,
+            jumps: Jumps::default(),
             rested: 0,
             changing: 0,
             round: [0; 2],
@@ -650,6 +653,7 @@ impl Work {
         if !fits {
             self.start(passes, gpu, world);
         }
+        self.jumps.clear();
         self.receive(gpu, passes);
         self.round[0] = self.round[0].saturating_add(1);
         let looking = self.looking;
@@ -1300,6 +1304,7 @@ impl Work {
                 self.coming.retain(|(coming, _)| u64::from(*coming) != index);
                 let is = if verdict == Verdict::Off { 0.0 } else { -1.0 - probe.guess };
                 gpu.queue.write_buffer(&field.places, index * 16, bytemuck::bytes_of(&probe.at.extend(is)));
+                self.jumps.add(&field.grids[probe.grid as usize], index as u32);
             }
         }
         if self.starting && !looking {
@@ -1514,7 +1519,10 @@ impl Work {
 
     /// Says of some probes whether what they see of the places around them can be trusted. It can't from the moment something
     /// moves until they have been drawn again without it. Those that leave alone what never rests saw it where it was then.
-    fn doubt(&mut self, passes: &Passes, gpu: &Gpu) {
+    ///
+    /// When they are drawn again a place that nobody was known to see goes over from the light in doubt to theirs. That is a step
+    /// from light to light, and the views get no word of it.
+    fn doubt(&mut self, passes: &mut Passes, gpu: &Gpu) {
         let Some(field) = &passes.gi.field else { return };
         let (balls, count) = (self.stood.on_the_move(), self.probes.len() as u32);
         for _ in 0..DOUBTS.min(count) {
@@ -1538,7 +1546,11 @@ impl Work {
             let shows = self.probes.get(index as usize).is_some_and(|probe| probe.lit && probe.counts);
             if shows && !self.coming.iter().any(|(coming, _)| *coming == index) {
                 self.show(passes, gpu, index, 1.0);
+                self.jumps.add(&field.grids[self.probes[index as usize].grid as usize], index);
             }
+        }
+        if let Some(field) = &mut passes.gi.field {
+            field.jumps.clone_from(&self.jumps);
         }
     }
 
