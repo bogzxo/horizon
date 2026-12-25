@@ -420,6 +420,40 @@ fn host_binds_every_schema_entry() {
     }
 }
 
+/// The compiler gives what a call leaves out only while it can follow a component back to its entity. One that comes
+/// out of a list, or was handed on, is called with what stands there, so the prelude has to have the rest itself.
+#[test]
+fn a_component_that_was_handed_on_can_be_asked_for_less_too() {
+    let (mut body, mut scene, mut count) = (String::new(), String::from("entity Probe { Probe probe {} }\n"), 0);
+    for component in D3.components {
+        let name = component.name;
+        let _ = writeln!(scene, "entity Has{name} {{ at: (0, 9, 0), {name} part {{}} }}");
+        for method in component.members.iter().filter(|m| m.kind == MemberKind::Method) {
+            let needed = method.params.iter().filter(|p| !p.optional);
+            let needed = needed.map(|p| argument(p.name, p.ty, p.values)).collect::<Vec<_>>().join(", ");
+            if method.params.iter().any(|p| p.optional) {
+                let _ = writeln!(body, "held = [scene.Has{name}.part]; held[0].{}({needed}); this.done += 1;", method.name);
+                count += 1;
+            }
+        }
+    }
+    let script = format!(
+        "behaviour Probe {{ var done: int = 0; func calm(of: Animator3D) {{ of.play(\"run\"); }}
+        on fixed_tick(dt) {{ this.done = 0; this.calm(scene.HasAnimator3D.part); var held: dynamic = [];\n{body} }} }}"
+    );
+    let files = Files::scene(&script, &scene);
+    let mut games = vec![boot(&files, "scenes/Main.scene.hor", on_the_vm)];
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    games.push(boot_compiled(&files));
+    assert!(count > 5, "{body}");
+    for mut game in games {
+        for _ in 0..2 {
+            game.step();
+            assert_eq!((game.number("done"), game.host.take_output().as_str()), (f64::from(count), ""), "{}", game.host.tier());
+        }
+    }
+}
+
 /// The engine's own component types for 3D, under the names documents use.
 fn registered() -> Vec<String> {
     let components = Registry::standard().components().into_iter();
