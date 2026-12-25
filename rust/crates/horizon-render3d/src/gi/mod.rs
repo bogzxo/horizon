@@ -166,6 +166,12 @@ pub const PASSES: &[PassDesc] = &[
                 texture_smooth(9, C, FLAT),
                 texture_uint(10, C),
                 storage_texture(11, C, StorageTextureAccess::ReadWrite, SURFACE_FORMAT),
+                BindGroupLayoutEntry {
+                    binding: 12,
+                    visibility: C,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::NonFiltering),
+                    count: None,
+                },
             ],
             &probe_bindings(C),
         ],
@@ -227,7 +233,11 @@ impl Stage {
             layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
             module: &module,
             entry_point: Some(pass.entry),
-            compilation_options: wgpu::PipelineCompilationOptions { constants, ..Default::default() },
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants,
+                // turns.wgsl clears the one word it needs by itself then, in place of all of them one after the other.
+                zero_initialize_workgroup_memory: pass.entry != PASSES[TURNS].entry || !crate::trial::TURN_READS.on(),
+            },
             cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
         });
         Self { pipeline, layouts }
@@ -528,6 +538,12 @@ impl Gi {
         self.work.as_ref().map_or(0, Work::left).max((on_the_way || self.waits).into())
     }
 
+    /// Whether the next pictures are others although no probe is left: light still comes in, or a thing that moved for long has just come to
+    /// rest. A view that draws only when something changes goes on until then.
+    pub fn is_easing(&self) -> bool {
+        self.field.as_ref().is_some_and(|field| !field.behind.is_there()) || self.work.as_ref().is_some_and(Work::is_about_to_look)
+    }
+
     /// Group 1 of a pass that asks the probes in this view, as [`probe_bindings`] has it, and generations that are others once
     /// it has to be made again. Nothing for a view without light from probes. It holds after the step `Gi`.
     pub(crate) fn lent(&self, view_index: usize) -> Option<([u64; 3], [(u32, BindingResource<'_>); 5])> {
@@ -680,6 +696,7 @@ impl Turns {
         use BindingResource::TextureView;
         let usage = wgpu::TextureUsages::STORAGE_BINDING;
         let surfaces = [0, 1].map(|_| Target::new(ctx.gpu, "surfaces of a frame", ctx.targets.size, 1, SURFACE_FORMAT, usage));
+        let nearest = ctx.gpu.device.create_sampler(&wgpu::SamplerDescriptor { label: Some("nearest"), ..Default::default() });
         let groups = [0, 1].map(|now: usize| {
             let before = 1 - now;
             let entries = [
@@ -695,6 +712,7 @@ impl Turns {
                 (9, TextureView(&light[before].view)),
                 (10, TextureView(&surfaces[before].view)),
                 (11, TextureView(&surfaces[now].view)),
+                (12, BindingResource::Sampler(&nearest)),
             ];
             bind(ctx.gpu, "indirect light in turns", &stage.layouts[0], &entries)
         });

@@ -26,24 +26,29 @@ fn path(texture: &TextureFile) -> PathBuf {
 }
 
 /// Takes the blocks from the disk, or makes them from the PNG and leaves them there. Levels larger than `largest` are
-/// left out, and nothing of them is read or made.
+/// left out, and nothing of them is made. Those that are on the disk already stay as they are.
 pub fn load(texture: &TextureFile, largest: u32) -> Result<CookedTexture, CookFailure> {
-    let file = path(texture);
+    let (file, wanted) = (path(texture), texture.size.min(largest));
     // The name stands for the content, and a file is written as a whole.
-    if mark_used(&file)
-        && let Some(kept) = read(&file, texture, largest)
-    {
-        return Ok(kept);
-    }
+    let there = if mark_used(&file) { read(&file, texture, largest) } else { None };
+    let there = match there {
+        Some(kept) if kept.size == wanted => return Ok(kept),
+        smaller => smaller.map_or_else(Vec::new, |kept| kept.mips),
+    };
     let sheet = match spent::on(Work::ReadPng, || texture.load_from(largest)) {
         Ok(sheet) => sheet,
         // A finished game has the blocks and not the PNG.
         Err(why) => {
             let again = texture.mender.mend(&file);
-            return again.and_then(|file| read(&file, texture, largest)).ok_or(why);
+            let whole = again.and_then(|file| read(&file, texture, largest)).filter(|kept| kept.size == wanted);
+            return whole.ok_or(why);
         }
     };
-    let made = spent::on(Work::Blocks, || encode(&sheet.from(largest), texture.kind));
+    let mut sheet = sheet.from(largest);
+    // The small levels would come out the same again, and theirs is the slower way for each texel.
+    sheet.mips.truncate(sheet.mips.len() - there.len());
+    let mut made = spent::on(Work::Blocks, || encode(&sheet, texture.kind));
+    made.mips.extend(there);
     if let Err(failure) = keep(&file, texture.size, &made) {
         // The texture is good all the same. The next start has to make it again.
         crate::core::log_warning!("A texture in blocks could not be kept: {failure}");
@@ -78,15 +83,14 @@ pub fn finished(texture: &TextureFile) -> Option<PathBuf> {
     file.metadata().is_ok_and(|there| there.len() == whole).then_some(file)
 }
 
-/// The levels up to `largest`, if the file has them. Those that nobody needed yet are missing at its start, and its
-/// length says how many. `None` too if one of them isn't what was written.
+/// The levels up to `largest`, or up to the largest that the file has if that is smaller. Those that nobody needed yet are
+/// missing at its start, and its length says how many. `None` if one of them isn't what was written.
 fn read(path: &Path, texture: &TextureFile, largest: u32) -> Option<CookedTexture> {
-    let size = texture.size.min(largest);
     let file = super::shipped::open(path).ok()?;
     let length = file.size();
     let ends = checksums(texture.size);
     let has = |there: &u32| (whole_from(*there) + ends) as u64 == length;
-    level_sizes(texture.size).take_while(|there| *there >= size).find(has)?;
+    let size = level_sizes(texture.size).find(has)?.min(largest);
     let mut bytes = vec![0; whole_from(size) + ends];
     file.read_at(length - bytes.len() as u64, &mut bytes).ok()?;
     let levels = levels_of(&bytes, texture.kind, texture.size, size);
@@ -96,7 +100,7 @@ fn read(path: &Path, texture: &TextureFile, largest: u32) -> Option<CookedTextur
     levels
 }
 
-/// `texture` has to be `Rgba8`.
+/// `texture` has to be `Rgba8`. It may have its largest levels alone.
 pub fn encode(texture: &CookedTexture, kind: TextureKind) -> CookedTexture {
     let mips = if kind == TextureKind::Normal { two_channels(texture) } else { four_channels(texture) };
     CookedTexture { format: format(kind), size: texture.size, mips }

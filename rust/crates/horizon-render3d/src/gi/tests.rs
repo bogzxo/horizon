@@ -378,7 +378,7 @@ fn add(to: &mut TriMesh, b: &Block) {
 #[ignore = "needs a GPU with mesh shaders"]
 fn a_corner_takes_no_light_from_behind_its_walls() {
     Rig::each(module_path!(), "a_corner_takes_no_light_from_behind_its_walls", |rig| {
-        let mut worst = [0.0f32; 3];
+        let mut worst = [0.0f32; 2];
         for shift in [0.0, 0.07, 0.14, 0.21] {
             let mut paper = noon();
             paper.blocks = walls(Vec3::new(-3.0, 0.0, -2.5), Vec3::new(3.0, 2.8, 2.5), 0.02);
@@ -390,7 +390,7 @@ fn a_corner_takes_no_light_from_behind_its_walls() {
             let mut stage = paper.stage(&rig, looking(Vec3::new(1.4, 1.6, 1.0), Vec3::new(-3.0, 1.2, -2.5)));
             stage.settle(&rig);
             bake(&rig, &mut stage);
-            for (way, worst) in ["", "probe_front=1", "probe_front=1,probe_flat=1"].into_iter().zip(&mut worst) {
+            for (way, worst) in ["", "probe_front=1"].into_iter().zip(&mut worst) {
                 crate::trial::set(way).unwrap();
                 run(&rig, &mut stage, 40);
                 let (most, mean) = share_of_outside(&paper, &lux(&rig, &stage, &format!("corner_{:.0}_{}", shift * 100.0, way.len())));
@@ -400,8 +400,8 @@ fn a_corner_takes_no_light_from_behind_its_walls() {
             crate::trial::set("").unwrap();
         }
         println!("{:6} at most {worst:?}", rig.name);
-        assert!(worst[1] <= worst[0] && worst[2] <= worst[0], "{worst:?}");
-        assert!(worst[1] < 0.005 && worst[2] < 0.005, "{worst:?}");
+        assert!(worst[1] <= worst[0], "{worst:?}");
+        assert!(worst[1] < 0.005, "{worst:?}");
     });
 }
 
@@ -738,10 +738,9 @@ fn light_that_jumps_waits_for_no_turn() {
 /// The same for a thing that goes while the probes around it are still being drawn after it came. They were in doubt already then and
 /// say nothing new, but the way that is open to the pixels beside the thing is another one.
 ///
-/// How long it stood decides what there is to see. The occlusion keeps in mind for some 20 frames how much it swung, so when the
-/// thing goes sooner than that it follows bit by bit and there are no dots. From 30 frames on it begins anew in one frame, while the
-/// probes are still in doubt. So the test looks at three times, those of the film in which the dots were found, and it has to find
-/// them itself after 30 frames when the boxes are left out.
+/// How long it stood decides what there is to see, so the test looks at three times. After 12 frames the way that opens beside the thing
+/// makes thousands of dots when the boxes are left out, and the test has to find them itself. After 30 there are only a few hundred.
+/// After 180 the probes beside the thing are done and know that it hides them, and their light comes back when it goes.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn light_beside_a_thing_that_jumps_again_waits_for_no_turn() {
@@ -749,10 +748,15 @@ fn light_beside_a_thing_that_jumps_again_waits_for_no_turn() {
 
     use super::work::NO_BOX_BESIDE;
     use crate::trial::SHARE;
-    // Pixels that are more than a twentieth brighter than both of their neighbours, or darker than both. Edges hardly make any.
+    // Pixels that are more than a twentieth brighter than both of their neighbours, or darker than both. Edges hardly make any. Where
+    // there is hardly any light a twentieth of it is nothing that anybody sees, and rounding alone made 1,500 of them.
     let dots = |rig: &Rig, stage: &Stage, name: &str| {
         let lux: Vec<f32> = lux(rig, stage, name).iter().map(|l| l.dot(LUMA)).collect();
-        let is_dot = |row: &&[f32]| row[1] < 0.95 * row[0].min(row[2]) || row[1] * 0.95 > row[0].max(row[2]);
+        let least = 0.05 * lux.iter().sum::<f32>() / lux.len() as f32;
+        let is_dot = |row: &&[f32]| {
+            let most = row[0].max(row[2]);
+            most.max(row[1]) > least && (row[1] < 0.95 * row[0].min(row[2]) || row[1] * 0.95 > most)
+        };
         lux.chunks(stage.targets.size[0] as usize).flat_map(|line| line.windows(3)).filter(is_dot).count()
     };
     Rig::each(module_path!(), "light_beside_a_thing_that_jumps_again_waits_for_no_turn", |rig| {
@@ -779,6 +783,7 @@ fn light_beside_a_thing_that_jumps_again_waits_for_no_turn() {
                     run(&rig, &mut stage, 1);
                     count
                 });
+                println!("{:6} with a share of {share}, boxes {boxes}, stood {stood}: {each:?} dots in the first frames", rig.name);
                 each.into_iter().max().unwrap()
             });
             NO_BOX_BESIDE.store(false, Relaxed);
@@ -787,9 +792,157 @@ fn light_beside_a_thing_that_jumps_again_waits_for_no_turn() {
         };
         let (all_ask, bare, with) = (after(0.0, true), after(1.0, false), after(1.0, true));
         println!("{:6} dots after it stood 12, 30 and 180 frames: {all_ask:?} without turns, {bare:?} without boxes, {with:?}", rig.name);
-        assert!(bare[1] > all_ask[1] + 1000, "without the boxes there is nothing to see, so the test looks at the wrong place");
+        assert!(bare[0] > all_ask[0] + 1000, "without the boxes there is nothing to see, so the test looks at the wrong place");
         assert!(with.iter().zip(&all_ask).all(|(with, all_ask)| *with <= all_ask + 200), "{all_ask:?}, {with:?}");
     });
+}
+
+/// A room with a doorway in the sun and a board of 1.4 x 2.4 m close to the wall beside it, as `Leave` of the test projects has it, and the
+/// number of the board.
+fn room_with_a_board(rig: &Rig) -> (Paper, Stage, usize) {
+    let grey = Vec3::splat(0.5);
+    let mut paper = Paper { sun: Some((-Vec3::from(sun_from(48.0, 38.0)), Vec3::splat(NOON))), ..noon() };
+    paper.blocks = vec![
+        block(Vec3::new(-15.0, -0.4, -15.0), Vec3::new(15.0, 0.0, 15.0), grey),
+        block(Vec3::new(-4.5, 3.0, -4.5), Vec3::new(4.5, 3.4, 4.5), grey),
+        block(Vec3::new(-4.5, 0.0, -4.5), Vec3::new(-3.9, 3.0, 4.5), grey),
+        block(Vec3::new(3.9, 0.0, -4.5), Vec3::new(4.5, 3.0, 4.5), grey),
+        block(Vec3::new(-4.5, 0.0, 3.9), Vec3::new(4.5, 3.0, 4.5), grey),
+        block(Vec3::new(0.6, 0.0, -1.4), Vec3::new(1.8, 0.8, -0.6), grey),
+    ];
+    paper.blocks.extend(pierced(block(Vec3::new(-4.5, 0.0, -4.5), Vec3::new(4.5, 3.0, -3.9), grey), [-1.0, 0.0], [1.0, 2.4]));
+    paper.blocks.push(block(Vec3::new(-3.3, 0.0, -3.65), Vec3::new(-1.9, 2.4, -3.35), grey));
+    paper.volumes = vec![volume(Vec3::new(-6.0, -1.0, -6.0), Vec3::new(6.0, 4.0, 6.0))];
+    let stage = paper.stage(rig, looking(Vec3::new(0.0, 1.6, 3.4), Vec3::new(0.0, 1.6, -3.9)));
+    let board = stage.world.instances.len() - 1;
+    (paper, stage, board)
+}
+
+/// Where a board stood at a wall the light is right half a second after it went, with as many faces a frame as a game draws, and in the
+/// frames before that no place there is black or shines. The same when a board comes. The probes come to an end after it.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn what_stood_at_a_wall_leaves_no_patch() {
+    use crate::trial::{DOUBT_MIDDLE, PROBE_FIRST};
+    const FRAMES: [usize; 8] = [1, 5, 10, 20, 30, 60, 120, 300];
+    Rig::each(module_path!(), "what_stood_at_a_wall_leaves_no_patch", |rig| {
+        let few = Settings3D::default().light_probe_faces;
+        // Pixels of the wall and the floor behind the board that have more than so many times the light they should have, or less than that
+        // part of it, in a hundred of all of them. `wanted` is there once the probes rest without it.
+        let far_off = |stage: &Stage, places: &[usize], wanted: &[f32], times: f32, name: &str| {
+            let now = lux(&rig, stage, name);
+            let is_off = |at: &&usize| {
+                let (is, wanted) = (now[**at].dot(LUMA).max(1.0e-3), wanted[**at].max(1.0e-3));
+                is > wanted * times || is * times < wanted
+            };
+            places.iter().filter(is_off).count() as f32 * 100.0 / places.len() as f32
+        };
+        let after = |first: f32, middle: f32| {
+            PROBE_FIRST.set(first);
+            DOUBT_MIDDLE.set(middle);
+            let (mut paper, mut stage, board) = room_with_a_board(&rig);
+            let height = stage.world.instances[board].world[1][3];
+            stage.settle(&rig);
+            lift(&rig, &mut stage, board, height + 40.0);
+            bake(&rig, &mut stage);
+            let wanted: Vec<f32> = lux(&rig, &stage, "patch_wanted").iter().map(|lux| lux.dot(LUMA)).collect();
+            stage.world.views[0].settings.light_probe_faces = 384;
+            lift(&rig, &mut stage, board, height);
+            bake(&rig, &mut stage);
+            stage.world.views[0].settings.light_probe_faces = few;
+            // The room as it is without the board, and the places in it that lie behind that.
+            paper.blocks.pop();
+            let camera = stage.world.views[0].camera;
+            let is_behind = |at: &usize| {
+                let place = paper.seen(&camera, stage.targets.size, *at).map_or(Vec3::ZERO, |(.., place)| place);
+                place.cmpgt(Vec3::new(-3.3, -0.1, -4.0)).all() && place.cmplt(Vec3::new(-1.9, 2.4, -3.35)).all()
+            };
+            let places: Vec<usize> = (0..wanted.len()).filter(is_behind).collect();
+            assert!(places.len() > 200, "{} pixels are too few to tell anything", places.len());
+            lift(&rig, &mut stage, board, height + 40.0);
+            let mut frames = 1;
+            let each = FRAMES.map(|frame| {
+                run(&rig, &mut stage, frame - frames);
+                frames = frame;
+                let name = format!("patch_{first}_{middle}_{frame}");
+                if frame == 1 {
+                    say_who_lights(&rig, &stage, Vec3::new(-3.0, 0.0, -4.0));
+                }
+                [far_off(&stage, &places, &wanted, 1.5, &name), far_off(&stage, &places, &wanted, 4.0, &name)]
+            });
+            // What is left would take minutes with so few.
+            stage.world.views[0].settings.light_probe_faces = 384;
+            bake(&rig, &mut stage);
+            let end = far_off(&stage, &places, &wanted, 1.5, &format!("patch_{first}_{middle}_end"));
+            println!("{:6} first {first} middle {middle}: in frames {FRAMES:?} {each:.1?} % off by half and by four times, {end:.1} % at the end", rig.name);
+            (each, end)
+        };
+        // As it was before, with one of the two, and with both.
+        let old = after(0.0, 0.0);
+        let [_, _, (each, end)] = [after(0.0, 1.0), after(1.0, 1.0), after(PROBE_FIRST.usual, 1.0)];
+        PROBE_FIRST.set(PROBE_FIRST.usual);
+        DOUBT_MIDDLE.set(DOUBT_MIDDLE.usual);
+        assert!(old.0[4][0] > 10.0, "without the repair there is nothing to see, so the test looks at the wrong place: {:?}", old.0);
+        assert!(each.iter().all(|[_, much]| *much < 2.0), "some places are black or shine: {each:?}");
+        assert!(each[4..].iter().all(|[some, _]| *some < 5.0) && end < 5.0, "it isn't right after half a second: {each:?}, {end}");
+    });
+}
+
+/// Things that come all the time have probes beside them drawn before all others all the time. The rounds of the others still end, and
+/// don't take much longer than when nobody goes first.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn new_things_all_the_time_leave_the_rounds_their_turns() {
+    use crate::trial::PROBE_FIRST;
+    Rig::each(module_path!(), "new_things_all_the_time_leave_the_rounds_their_turns", |rig| {
+        let [without, with] = [0.0, PROBE_FIRST.usual].map(|first| {
+            PROBE_FIRST.set(first);
+            let (_, mut stage, slab) = room_with_a_slab(&rig, [320, 180]);
+            let height = stage.world.instances[slab].world[1][3];
+            stage.settle(&rig);
+            bake(&rig, &mut stage);
+            stage.world.views[0].settings.light_probe_faces = Settings3D::default().light_probe_faces;
+            let mut rounds = vec![];
+            let mut before = 0;
+            for frame in 0..1200u32 {
+                if frame.is_multiple_of(20) {
+                    lift(&rig, &mut stage, slab, height + (frame / 20 % 2) as f32 * 1.0);
+                } else {
+                    run(&rig, &mut stage, 1);
+                }
+                let now = stage.passes.gi.work.as_ref().unwrap().frames_of_round();
+                if now < before {
+                    rounds.push(before);
+                }
+                before = now;
+            }
+            // The one that still runs counts too, or one that never ends would not be seen.
+            rounds.push(before);
+            println!("{:6} first {first}: {} rounds of {rounds:?} frames", rig.name, rounds.len());
+            rounds.into_iter().max().unwrap()
+        });
+        PROBE_FIRST.set(PROBE_FIRST.usual);
+        assert!(without > 40, "the rounds are so short that this tells nothing: {without}");
+        assert!(with <= without * 3, "{without} frames at most without, {with} with");
+    });
+}
+
+/// Prints where the eight probes of a cell stand, whether they count, and how much light they have.
+fn say_who_lights(rig: &Rig, stage: &Stage, low: Vec3) {
+    let field = stage.passes.gi.field.as_ref().unwrap();
+    let (places, light) = found(rig, stage, field);
+    let grid = &field.grids[0];
+    let row = (COLUMNS * TILE) as usize;
+    for index in 0..grid.len() {
+        let home = grid.home(index);
+        if home.cmplt(low - 0.1).any() || home.cmpgt(low + 1.1).any() {
+            continue;
+        }
+        let (across, down) = ((index % COLUMNS * TILE) as usize, (index / COLUMNS * TILE) as usize);
+        let tile = (0..(TILE * TILE) as usize).map(|at| light[(down + at / TILE as usize) * row + across + at % TILE as usize].dot(LUMA));
+        let [x, y, z, is] = places[index as usize];
+        println!("{:6}   {home:.1} moved by {x:.2} {y:.2} {z:.2}, {is}, {:.1}", rig.name, tile.sum::<f32>() / (TILE * TILE) as f32);
+    }
 }
 
 /// The faces of the probes are drawn with the geometry heap that is there then. When it has grown since the last of them, nobody
@@ -1866,6 +2019,43 @@ fn pixels_that_take_turns_have_the_light_of_their_places() {
         let whole = off.iter().sum::<f32>() / all.iter().map(|l| l.dot(LUMA)).sum::<f32>();
         println!("{:6} {:.2} % off in the mean after a stop", rig.name, whole * 100.0);
         assert!(whole < 0.005);
+    });
+}
+
+/// How a pixel reads what lies beside it changes nothing in the light, at rest and with a camera that moves.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn pixels_that_take_turns_find_the_same_however_they_read() {
+    use crate::trial::TURN_READS;
+    Rig::each(module_path!(), "pixels_that_take_turns_find_the_same_however_they_read", |rig| {
+        let (paper, camera) = window_room();
+        // Which pixels have their turn depends on the number of the frame, so each way begins from nothing.
+        let [apart, four, shared] = [0.0, 1.0, 2.0].map(|way| {
+            TURN_READS.set(way);
+            let mut stage = paper.stage(&rig, camera);
+            bake(&rig, &mut stage);
+            let mut found = vec![];
+            for frame in 0..24 {
+                let view = &mut stage.world.views[0];
+                view.previous = view.camera;
+                view.camera.position = camera.position + Vec3::X * 0.02 * frame.min(16) as f32;
+                run(&rig, &mut stage, 1);
+                if frame % 4 == 3 {
+                    found.push(lux(&rig, &stage, &format!("turn_reads_{way}_{frame}")));
+                }
+            }
+            (stage.frame, found)
+        });
+        TURN_READS.set(TURN_READS.usual);
+        for (way, other) in [("four at once", four), ("shared memory", shared)] {
+            assert_eq!(other.0, apart.0, "{way}: the frames have other numbers, so other pixels have their turn");
+            for (at, (found, wanted)) in other.1.iter().zip(&apart.1).enumerate() {
+                let off = found.iter().zip(wanted).filter(|(a, b)| a != b).count();
+                // Three shaders are compiled, and a driver may round the same sums in another way in each. This says if it is that.
+                let most = found.iter().zip(wanted).map(|(a, b)| a.distance(*b) / a.length().max(b.length()).max(1e-6)).fold(0.0, f32::max);
+                assert_eq!(off, 0, "{}, {way}, picture {at}: pixels with another light, off by {most} of it at most", rig.name);
+            }
+        }
     });
 }
 

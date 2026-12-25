@@ -269,7 +269,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "shadow/passes.rs",
         "trial.rs",
     ];
-    const LOOPS: [&str; 120] = [
+    const LOOPS: [&str; 122] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -278,6 +278,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         // A fixed number of planes, corners, lists and bins, and the bits of a byte.
         "for (var i = 0u; i < 5u; i++) {",
         "for (var i = 0u; i < 8u; i++) {",
+        "for (var n = 0u; n < select(8u, 16u, TRIAL_DOUBT_MIDDLE != 0u); n++) {",
         "for (var i = 1u; i < 8u; i++) {",
         "for (var kind = 0u; kind < 4u; kind++) {",
         "for (var bin = 0u; bin < 3u; bin++) {",
@@ -352,6 +353,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = index; i < 100u; i += 64u) {",
         "for (var i = index; i < 144u; i += 64u) {",
         "for (var i = index; i < 96u; i += 64u) {",
+        "for (var i = index; i < 324u; i += 64u) {",
         // The loop cuts the count to the length of the array itself.
         "for (var i = 0u; i < min(probe_volumes.count, 16u) && rest > 0.001; i++) {",
         "for (var i = 0u; i < min(reflection_boxes.count, 16u) && rest > 0.001; i++) {",

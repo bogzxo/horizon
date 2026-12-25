@@ -1963,6 +1963,12 @@ fn what_has_no_room_is_not_among_what_moved() {
 /// the depth may be off by a part of what it changes by from texel to texel. For a texel on an edge rounding may
 /// decide between two surfaces, which one in 100,000 may do.
 fn same_but_for_rounding(kept: &[Page], right: &[Page]) -> bool {
+    let texels = right.len() * (PAGE_TEXELS * PAGE_TEXELS) as usize;
+    other_texels(kept, right).is_some_and(|other| other * 100_000 <= texels)
+}
+
+/// How many texels aren't the same, or nothing if pages are missing or there are many more.
+fn other_texels(kept: &[Page], right: &[Page]) -> Option<usize> {
     let side = PAGE_TEXELS as usize;
     let mut other = 0;
     let mut missing = 0;
@@ -1994,7 +2000,7 @@ fn same_but_for_rounding(kept: &[Page], right: &[Page]) -> bool {
     }
     let (texels, more) = (right.len() * side * side, (kept.len() + missing) - right.len());
     println!("    {other} of {texels} texels are not the same, {more} pages more than {}", right.len());
-    missing == 0 && more * 10 <= right.len() && other * 100_000 <= texels
+    (missing == 0 && more * 10 <= right.len()).then_some(other)
 }
 
 /// The lists for few triangles and for clusters inside a page draw what the usual ones do. The cards of bricks reach out of the
@@ -2028,11 +2034,14 @@ fn pairs_in_lists_of_their_own_leave_the_same_pages() {
         };
         let (usual, none) = draw(0.0, 0.0);
         assert_eq!(none, [0; 3]);
+        // The pages get other places each time, and so many leaves have more edges for rounding to decide about than other scenes.
+        let again = other_texels(&usual, &draw(0.0, 0.0).0).expect("the same pages");
+        let most = 2 * again + usual.len() * (PAGE_TEXELS * PAGE_TEXELS) as usize / 100_000;
         for [inside, short] in [[1.0, 0.0], [1.0, 1.0]] {
             let (pages, pairs) = draw(inside, short);
             println!("{name}: {} pages, {pairs:?} pairs in lists of their own", pages.len());
             assert!(pairs[1] + pairs[2] > 100, "{name}: {pairs:?}");
-            assert!(same_but_for_rounding(&usual, &pages), "{name}: {pairs:?}");
+            assert!(other_texels(&usual, &pages).is_some_and(|other| other <= most), "{name}: {pairs:?}, {again} between two of the usual ones");
             // A card that ends at the edge of a page is a row of empty texels, too few to count above.
             let both = usual.iter().filter_map(|a| pages.iter().find(|b| b.number == a.number).map(|b| (a, b)));
             let covered = both.map(|(a, b)| a.texels.iter().zip(&b.texels).filter(|(a, b)| (**a == 0.0) != (**b == 0.0)).count());

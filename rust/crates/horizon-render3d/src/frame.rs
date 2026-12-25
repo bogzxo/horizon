@@ -423,6 +423,7 @@ pub fn record(
         if named {
             ctx.encoder.pop_debug_group();
         }
+        ctx.encoder.cut();
     }
 }
 

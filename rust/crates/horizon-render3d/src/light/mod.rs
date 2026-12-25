@@ -70,7 +70,7 @@ const SORT: usize = 4;
 const SORTED: usize = 5;
 const CHANGED: usize = 6;
 /// What `filter_places` in shadow_bits.wgsl takes, two places in each. See [`filter_places`].
-type FilterPlaces = [[f32; 4]; 48];
+type FilterPlaces = [[f32; 4]; 40];
 /// A bit for each lamp that reaches a pixel, and four for the sun.
 const BITS_FORMAT: wgpu::TextureFormat = crate::resources::VISIBILITY_FORMAT;
 const BITS_GROUPS: &[&[BindGroupLayoutEntry]] = &[
@@ -400,7 +400,7 @@ fn assign_slots(spheres: &[[f32; 4]], free: u64, slots: &mut Vec<u32>) {
     }
 }
 
-/// `TILE`, `SUN_TILE` and `EVEN_TILE` as shadow_bits.wgsl has them, so that they stand in one place only.
+/// `TILE` and `SUN_TILE` as shadow_bits.wgsl has them, so that they stand in one place only.
 fn filter_places() -> Vec<[f32; 2]> {
     let table = |name: &str| {
         let text = SHADOW_BITS.split_once(name).map_or("", |(_, rest)| rest.split(';').next().unwrap_or(""));
@@ -410,7 +410,7 @@ fn filter_places() -> Vec<[f32; 2]> {
         };
         text.split("vec2<f32>(").filter_map(place).collect::<Vec<_>>()
     };
-    ["const TILE = ", "const SUN_TILE = ", "const EVEN_TILE = "].into_iter().flat_map(table).collect()
+    ["const TILE = ", "const SUN_TILE = "].into_iter().flat_map(table).collect()
 }
 
 fn compute(gpu: &Gpu, at: usize, layouts: &[wgpu::BindGroupLayout], constants: &[(&str, f64)]) -> wgpu::ComputePipeline {
