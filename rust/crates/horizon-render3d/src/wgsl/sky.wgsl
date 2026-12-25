@@ -33,13 +33,13 @@ const CLOUD_HAZE = 30000.0;
 const CLOUD_THICK = 0.55;
 /// What the heavy part of a cloud sends for what the sky does on average, in fair weather and in a cloudburst.
 const CLOUD_DARK = vec2<f32>(0.6, 0.2);
-/// The same for the bank that comes with a front, and how bright the strip of sky behind it is.
-const CLOUD_BANK_DARK = 0.16;
-const CLOUD_STRIP = 1.6;
+/// The same for the shelf cloud of a storm front, and how bright the horizon behind it is.
+const SHELF_CLOUD_BRIGHTNESS = 0.16;
+const HORIZON_BRIGHTNESS = 1.6;
 /// How fast the sun's disc is lost behind a cloud, and how bright a thin one is around it. The disc is some ten thousand times as
 /// bright as the sky, so what little a share of the cover leaves of it would still be white.
-const CLOUD_VEILS = 16.0;
-const CLOUD_GLOW = 0.9;
+const SUN_DISC_EXTINCTION = 16.0;
+const SUN_CORONA_INTENSITY = 0.9;
 /// The layer of clouds in front of what the sky sends from this way. Each is bright where it is thin and where the sun gets at
 /// it, and dark below its middle. All of them together send what `sky_irradiance` says that the ground gets from a closed sky.
 fn under_clouds(behind: vec3<f32>, disc: vec3<f32>, direction: vec3<f32>, to_sun: vec3<f32>) -> vec3<f32> {
@@ -67,17 +67,17 @@ fn under_clouds(behind: vec3<f32>, disc: vec3<f32>, direction: vec3<f32>, to_sun
     let onward = max(1.0 - thick, 0.35 + 1.6 * pow(across, 8.0));
     let from_sun = sky_light.sun * view.clouds.gain * 0.15 * onward * exp(-3.2 * above);
     let heavy = max(view.clouds.heavy, 0.55 * view.clouds.cover * view.clouds.cover);
-    let dark = mix(mix(CLOUD_DARK.x, CLOUD_DARK.y, heavy), CLOUD_BANK_DARK, front.bank);
-    // The edge of the bank is its darkest part.
-    let shade = (1.0 - 0.5 * front.bank) * (1.0 - 0.35 * front.bank * exp(-front.behind / 2600.0));
-    let own = plain * mix(1.55, dark, thick) * shade * (1.0 + bulges) + from_sun * (1.0 - 0.9 * front.bank);
+    let dark = mix(mix(CLOUD_DARK.x, CLOUD_DARK.y, heavy), SHELF_CLOUD_BRIGHTNESS, front.shelf);
+    // The leading edge of the shelf cloud is its darkest part.
+    let shade = (1.0 - 0.5 * front.shelf) * (1.0 - 0.35 * front.shelf * exp(-front.behind / 2600.0));
+    let own = plain * mix(1.55, dark, thick) * shade * (1.0 + bulges) + from_sun * (1.0 - 0.9 * front.shelf);
     // Far away single clouds can't be told apart any more, and the haze has the colour of all of them.
     let hides = mix(smoothstep(0.0, 1.0, cover) * 0.9, cloud_dense(field, cover), near);
     // Thin clouds are bright close to the sun, thick ones let nothing of it through.
-    let left = exp(-CLOUD_VEILS * hides);
+    let left = exp(-SUN_DISC_EXTINCTION * hides);
     let around = 0.3 * pow(across, 60.0) + pow(across, 900.0);
-    let glow = sky_light.sun * view.clouds.gain * CLOUD_GLOW * around * hides * exp(-3.0 * thick) * (1.0 - front.bank);
-    let open = mix(behind, sent * CLOUD_STRIP, front.strip * (1.0 - 0.6 * view.clouds.heavy));
+    let glow = sky_light.sun * view.clouds.gain * SUN_CORONA_INTENSITY * around * hides * exp(-3.0 * thick) * (1.0 - front.shelf);
+    let open = mix(behind, sent * HORIZON_BRIGHTNESS, front.strip * (1.0 - 0.6 * view.clouds.heavy));
     return mix(open, mix(plain * 0.8, own, near), hides) + disc * left + glow;
 }
 

@@ -9,20 +9,20 @@ const CLOUD_SOFT = 0.16;
 const CLOUD_PUSH = 0.7;
 /// For each cell towards the wind, how much farther into the front.
 const CLOUD_FRONT = 0.186;
-/// The cover at which the edge of the dark bank that comes with a front is right above the camera, and the one at which it begins to
-/// rise from behind the horizon.
-const CLOUD_BANK = vec2<f32>(0.86, 0.60);
-/// Metres from the camera towards the wind to where the bank ends, with a bright strip below it. A cloudburst puts it so much farther
-/// away that there is no strip.
-const CLOUD_BANK_END = 7000.0;
-const CLOUD_BANK_GROWS = 25000.0;
-/// The cover at which the near edge of the bank that leaves after the rain is right above the camera, and how many metres it is away on
-/// the side the wind blows to when no clouds are left.
-const CLOUD_BANK_LEAVES = vec2<f32>(0.95, 5700.0);
+/// The cloud cover at which the leading edge of the shelf cloud of a storm front is right above the camera, and the one at which it
+/// begins to rise from the horizon.
+const SHELF_CLOUD_COVER = vec2<f32>(0.86, 0.60);
+/// Metres upwind of the camera to the trailing edge of the shelf cloud, below which the horizon stays bright. Heavy rain moves it
+/// so much farther away that there is no bright horizon.
+const SHELF_CLOUD_END = 7000.0;
+const SHELF_CLOUD_END_IN_RAIN = 25000.0;
+/// The cloud cover at which the near edge of the shelf cloud that leaves after the rain is right above the camera, and how many
+/// metres it is downwind when no clouds are left.
+const SHELF_CLOUD_EXIT = vec2<f32>(0.95, 5700.0);
 /// Below this height in the sky, as a sine, the pattern of the clouds keeps its proportions. A flat layer would be pulled apart
 /// sideways there until only lines are left of it. How far away a cloud is taken to be goes on to a lower one.
-const CLOUD_LOW = 0.50;
-const CLOUD_LOW_FAR = 0.30;
+const CLOUD_MIN_ELEVATION = 0.50;
+const CLOUD_MIN_ELEVATION_FOR_DISTANCE = 0.30;
 const CLOUD_TILT = 0.015;
 
 /// Two random numbers from 0 to 1 for a corner of the pattern, which repeats after 64 cells of its largest layer.
@@ -74,33 +74,32 @@ fn cloud_mass(place: vec2<f32>) -> f32 {
     let far = mix(cloud_corner((a + vec2<i32>(0, 1)) & vec2<i32>(15), 7u).x, cloud_corner((a + 1) & vec2<i32>(15), 7u).x, f.x);
     return mix(near, far, f.y);
 }
-/// How much of the sky they cover so many metres towards the wind from the camera, how much of the dark bank there is, how many
-/// metres that is behind the bank's edge, and how much of the bright strip behind it. While clouds come there are more of them where
-/// the wind comes from, so a storm has a front. Above the camera it is what the weather says, and so is the light. `field` and `mass` make the edges uneven.
-/// When they go again the ground is wet, and then the sky gets clear from where the wind comes, and once the rain is over the bank
-/// moves off to the other side.
-struct CloudFront { cover: f32, bank: f32, behind: f32, strip: f32 }
+/// The storm front so many metres upwind of the camera: the cloud cover, the density of the shelf cloud, metres behind its leading
+/// edge, and how much of the bright horizon behind it is seen. While clouds come there are more of them upwind. Above the camera it
+/// is what the weather says, and so is the light. `field` and `mass` make the edges uneven. When the ground is wet the storm is
+/// passing, so the sky clears from upwind, and once the rain is over the shelf cloud moves off downwind.
+struct CloudFront { cover: f32, shelf: f32, behind: f32, strip: f32 }
 fn cloud_front(ahead: f32, field: f32, mass: f32) -> CloudFront {
     let cover = view.clouds.cover;
     let comes = 1.0 - 2.0 * smoothstep(0.3, 0.8, view.weather.wetness);
     let evenly = clamp(cover + 1.8 * cover * (1.0 - cover) * tanh(clamp(ahead * view.clouds.per_metre * CLOUD_FRONT, -8.0, 8.0)) * comes, 0.0, 1.0);
-    let there = max(comes, 0.0) * smoothstep(CLOUD_BANK.y - 0.05, CLOUD_BANK.y + 0.08, cover);
+    let there = max(comes, 0.0) * smoothstep(SHELF_CLOUD_COVER.y - 0.05, SHELF_CLOUD_COVER.y + 0.08, cover);
     // Without a gap in the clouds nothing has passed yet.
     let goes = max(-comes, 0.0) * (1.0 - view.clouds.heavy) * smoothstep(0.05, 0.3, cover) * (1.0 - smoothstep(0.92, 1.0, cover));
     let uneven = (field - 0.5) * 3200.0 + (mass - 0.5) * 2200.0;
     if goes > 0.0 {
-        let gone = CLOUD_BANK_LEAVES.y * (CLOUD_BANK_LEAVES.x - cover) / CLOUD_BANK_LEAVES.x;
+        let gone = SHELF_CLOUD_EXIT.y * (SHELF_CLOUD_EXIT.x - cover) / SHELF_CLOUD_EXIT.x;
         let left = smoothstep(-500.0, 900.0, uneven - ahead - gone) * goes;
         // Its back is not darker than the rest of it, as the edge that comes is.
         return CloudFront(clamp(evenly + 0.5 * left, 0.0, 1.0), left, 1.0e6, 0.0);
     }
     if there <= 0.0 { return CloudFront(evenly, 0.0, 0.0, 0.0); }
     let metres = ahead + uneven;
-    let edge = CLOUD_BANK_END * (CLOUD_BANK.x - cover) / (CLOUD_BANK.x - CLOUD_BANK.y);
-    let end = CLOUD_BANK_END + CLOUD_BANK_GROWS * view.clouds.heavy;
+    let edge = SHELF_CLOUD_END * (SHELF_CLOUD_COVER.x - cover) / (SHELF_CLOUD_COVER.x - SHELF_CLOUD_COVER.y);
+    let end = SHELF_CLOUD_END + SHELF_CLOUD_END_IN_RAIN * view.clouds.heavy;
     let strip = smoothstep(-250.0, 350.0, metres - end);
-    let bank = smoothstep(-500.0, 900.0, metres - edge) * (1.0 - strip) * there;
-    return CloudFront(clamp(evenly * (1.0 - 0.8 * strip * there) + 0.5 * bank, 0.0, 1.0), bank, max(metres - edge, 0.0), strip * there);
+    let shelf = smoothstep(-500.0, 900.0, metres - edge) * (1.0 - strip) * there;
+    return CloudFront(clamp(evenly * (1.0 - 0.8 * strip * there) + 0.5 * shelf, 0.0, 1.0), shelf, max(metres - edge, 0.0), strip * there);
 }
 fn cloud_edge(cover: f32) -> f32 { return mix(CLOUD_EDGE.x, CLOUD_EDGE.y, cover); }
 /// How much of the light a cloud takes that has this number, from 0 to 1.
@@ -121,10 +120,10 @@ fn cloud_seen(from_eye: vec3<f32>, direction: vec3<f32>) -> CloudSeen {
     let up = max(view.clouds.height - from_ground.y, 50.0);
     let level = max(length(direction.xz), 1.0e-4);
     let way = direction.xz / level;
-    let wide = cloud_reach(up, direction, CLOUD_LOW);
-    let far = cloud_reach(up, direction, CLOUD_LOW_FAR);
-    let across = way * wide * min(level, sqrt(1.0 - CLOUD_LOW * CLOUD_LOW));
-    let away = from_eye.xz + way * far * min(level, sqrt(1.0 - CLOUD_LOW_FAR * CLOUD_LOW_FAR));
+    let wide = cloud_reach(up, direction, CLOUD_MIN_ELEVATION);
+    let far = cloud_reach(up, direction, CLOUD_MIN_ELEVATION_FOR_DISTANCE);
+    let across = way * wide * min(level, sqrt(1.0 - CLOUD_MIN_ELEVATION * CLOUD_MIN_ELEVATION));
+    let away = from_eye.xz + way * far * min(level, sqrt(1.0 - CLOUD_MIN_ELEVATION_FOR_DISTANCE * CLOUD_MIN_ELEVATION_FOR_DISTANCE));
     return CloudSeen((from_ground.xz + across) * view.clouds.per_metre - view.clouds.gone, wide, far, dot(away, view.clouds.from_wind));
 }
 
