@@ -62,6 +62,7 @@ pub fn turn(frames: &[Frame]) -> Turn {
     let steps = FRAME.iter().enumerate().map(|(at, step)| (step.name(), middle(timed().map(|ms| ms[at] as f32).collect())));
     Turn {
         frame: None,
+        in_a_row: None,
         card: middle(timed().map(|ms| ms.iter().sum::<f64>() as f32).collect()),
         processor: middle(frames.iter().map(|frame| frame.cpu_ms.iter().sum::<f64>() as f32).collect()),
         steps: steps.collect(),
