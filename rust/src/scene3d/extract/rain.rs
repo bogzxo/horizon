@@ -6,6 +6,7 @@ use std::sync::Arc;
 use glam::{Affine3, Vec3};
 
 use crate::core::Color;
+use crate::render3d::cover::{CELLS, Cover, SIDE};
 use crate::render3d::particles::{Emitter, Floor, Lands, Look, Shape};
 
 /// Nobody else has these numbers, because the emitters of a scene count from 1.
@@ -86,6 +87,8 @@ pub(super) struct Rain {
     time: f64,
     born: [f64; 3],
     since: [f64; 3],
+    /// The cover that the last floor was made of, and that floor.
+    floor: Option<(Arc<Cover>, Arc<Floor>)>,
 }
 
 /// What a frame knows of the weather.
@@ -104,6 +107,25 @@ pub(super) struct Sky {
 }
 
 impl Rain {
+    /// Where drops end: on the highest thing at each place. The finer level of the cover is wide enough for them.
+    pub fn roofs(&mut self, cover: Option<Arc<Cover>>) -> Option<Arc<Floor>> {
+        let cover = cover?;
+        if let Some((of, floor)) = &self.floor
+            && Arc::ptr_eq(of, &cover)
+        {
+            return Some(floor.clone());
+        }
+        let floor = Floor {
+            low: cover.lowest(0)?,
+            cell: CELLS[0],
+            side: SIDE as u32,
+            heights: cover.heights()[..SIDE * SIDE].to_vec(),
+        };
+        let floor = Arc::new(floor);
+        self.floor = Some((cover, floor.clone()));
+        Some(floor)
+    }
+
     /// Puts the emitters of this frame into `out`.
     pub fn fall(&mut self, sky: &Sky, out: &mut Vec<Emitter>) {
         let gap = sky.time - self.time;

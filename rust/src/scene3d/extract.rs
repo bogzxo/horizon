@@ -22,6 +22,7 @@ use crate::core::Color;
 use crate::core::diagnostics::SlowRender;
 use crate::nature::{Clouds, MadeOf, Outside, River3D, Water3D, Weather, WeatherNow};
 use crate::physics3d::{CharacterBody3D, RigidBody3D};
+use crate::render3d::cover::Cover;
 use crate::render3d::debug::MARKED;
 use crate::render3d::grass::{Earth, GrassField, MOST_AMOUNT, gives};
 use crate::render3d::nanite::gpu::*;
@@ -668,7 +669,8 @@ impl Extractor3D {
         let weather = self.weather_of_frame(world, camera);
         let around = particles::Around { world, time: self.time, wind: wind.speed(), camera, drawn, cut };
         self.flows.go_on(&around, &mut self.materials, &mut self.textures, &mut self.uses, &mut self.used);
-        self.rain_falls(world, &wind, camera, cut);
+        let roofs = weather.as_ref().and_then(|weather| weather.cover.clone());
+        self.rain_falls(world, &wind, camera, cut, roofs);
         let asked = self.weather.as_ref().map(|weather| (weather, self.time));
         self.waters.look(world, asked, interpolation);
         self.splashes.look(world, self.time, cut, &mut self.flows.out);
@@ -811,14 +813,15 @@ impl Extractor3D {
     }
 
     /// Rain and snow around the camera.
-    fn rain_falls(&mut self, world: &World, wind: &Wind, camera: Option<Vec3>, cut: bool) {
+    fn rain_falls(&mut self, world: &World, wind: &Wind, camera: Option<Vec3>, cut: bool, cover: Option<Arc<Cover>>) {
         let Some(now) = self.sky_of_frame(world) else {
             self.rain = Default::default();
             return;
         };
         let Some(eye) = camera else { return };
         let wind = if now.rain + now.snow > 0.0 { wind.gusts().air_at(eye) } else { wind.speed() };
-        let sky = rain::Sky { rain: now.rain, snow: now.snow, wind, eye, time: self.time, cut, roofs: None };
+        let roofs = self.rain.roofs(cover);
+        let sky = rain::Sky { rain: now.rain, snow: now.snow, wind, eye, time: self.time, cut, roofs };
         self.rain.fall(&sky, &mut self.flows.out);
         // Drops land too, and in an editor that is what makes the ground known.
         self.flows.lands |= now.rain + now.snow > 0.0;
