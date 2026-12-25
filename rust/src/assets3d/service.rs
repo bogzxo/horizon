@@ -450,18 +450,27 @@ impl CookService {
 
 /// The options with what a trial changes in them.
 fn as_tried(options: CookOptions) -> CookOptions {
-    use crate::render3d::trial::{CUT_LEAVES, LAST_BRICKS, MIXED_BRICKS, PACKED_MESHES};
+    use crate::render3d::trial::{CUT_LEAVES, LAST_BRICKS, LAST_TRIANGLES, MIXED_BRICKS, PACKED_MESHES};
     crate::render3d::trial::begin();
     let mixed_bricks = options.mixed_bricks || MIXED_BRICKS.on();
     let cut_leaves = options.cut_leaves || CUT_LEAVES.on();
     let last_bricks = options.last_bricks || LAST_BRICKS.on();
-    CookOptions { packed: options.packed || PACKED_MESHES.on(), mixed_bricks, cut_leaves, last_bricks, ..options }
+    let last_triangles = options.last_triangles || LAST_TRIANGLES.on();
+    CookOptions {
+        packed: options.packed || PACKED_MESHES.on(),
+        mixed_bricks,
+        cut_leaves,
+        last_bricks,
+        last_triangles,
+        ..options
+    }
 }
 
 /// Equal requests have equal keys.
 fn request_key(source: &MeshSource, options: &CookOptions, keep: Keep) -> String {
-    let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant, packed, mixed_bricks, cut_leaves, last_bricks } = options;
-    let options = (collision_error.to_bits(), min_grid_step.to_bits(), plant, packed, mixed_bricks, cut_leaves, last_bricks);
+    let CookOptions { collision_error, sdf_resolution: _, min_grid_step, plant, packed, mixed_bricks, cut_leaves, last_bricks, last_triangles } = options;
+    let tried = (packed, mixed_bricks, cut_leaves, last_bricks, last_triangles);
+    let options = (collision_error.to_bits(), min_grid_step.to_bits(), plant, tried);
     let source = match source {
         MeshSource::File(path) => format!("{path:?}"),
         MeshSource::Block(spec) => match spec.canonical().0 {

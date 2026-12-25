@@ -53,6 +53,9 @@ const RETRIES: usize = 4;
 /// The rounds in which the middles of edges are measured as well as the vertices. Later the new faces
 /// are so much larger than those of the source that the vertices are close enough together.
 const MIDDLES: u32 = 3;
+/// With `CookOptions::last_triangles`, the last cluster of a mesh is halved for as long as it has more triangles than this.
+/// Eight to sixteen are left, about as many as a box has.
+const LAST: usize = 16;
 /// The farthest place can lie between those that were measured. With 40,000 random places on each of the
 /// test meshes the distance was at most 1.09 times the measured one.
 const SAFETY: f64 = 1.1;
@@ -168,8 +171,14 @@ enum Reduced {
     Open(Vec<Made>, Coarse),
 }
 
-/// The surface comes back with the vertices that coarser levels needed besides those of the source.
-pub(crate) fn build(surface: Surface, faces: Vec<Face>, jobs: &dyn Jobs) -> Result<(Arc<Surface>, Dag), CookError> {
+/// The surface comes back with the vertices that coarser levels needed besides those of the source. With `last` the last
+/// cluster gets coarser too.
+pub(crate) fn build(
+    surface: Surface,
+    faces: Vec<Face>,
+    last: bool,
+    jobs: &dyn Jobs,
+) -> Result<(Arc<Surface>, Dag), CookError> {
     let surface = Arc::new(surface);
     let triangles = faces.len();
     let corners = |surface: &Surface, face: &Face| face.map(|v| Vec3::from(surface.places[v as usize]));
@@ -241,7 +250,18 @@ pub(crate) fn build(surface: Surface, faces: Vec<Face>, jobs: &dyn Jobs) -> Resu
     let mut pool: Vec<u32> = (0..dag.nodes.len() as u32).collect();
     let mut edges = vec![];
     let mut round = 0;
-    while pool.len() > 1 {
+    // A picture of a leaf doesn't get simpler, only fewer of them do, and one alone would vanish.
+    let last = last && input.surface.leaves.is_none();
+    loop {
+        let more = match pool[..] {
+            [] => false,
+            // No other cluster is left that it could come apart from.
+            [one] => last && dag.roots.is_empty() && dag.nodes[one as usize].faces.len() > LAST,
+            _ => true,
+        };
+        if !more {
+            break;
+        }
         // What a round takes goes by its triangles, and all rounds together have about twice those of the source.
         let left: usize = pool.iter().map(|n| dag.nodes[*n as usize].faces.len()).sum();
         jobs.reached(0.9 - 0.7 * left as f32 / triangles as f32);
@@ -303,8 +323,8 @@ impl Dag {
             groups.into_iter().map(|g| g.into_iter().map(|c| pool[c as usize]).collect()).collect();
         let parts = |g: &Vec<u32>| g.iter().map(|n| &self.nodes[*n as usize]).map(Part::of).collect::<Vec<_>>();
         let parts: Vec<Vec<Part>> = groups.iter().map(parts).collect();
-        let shared = surface.clone();
-        let work = Arc::new(collect(jobs, groups.len(), move |g| Work::new(&shared, &parts[g], round < MIDDLES))?);
+        let (shared, last) = (surface.clone(), pool.len() == 1);
+        let work = Arc::new(collect(jobs, groups.len(), move |g| Work::new(&shared, &parts[g], round < MIDDLES, last))?);
         let shared = work.clone();
         // So many first vertices that no thread waits long for the last one.
         let size = (surface.vertices.len() / 64).max(1 << 14);
@@ -320,7 +340,7 @@ impl Dag {
         let attributes = 1.0 / (1u32 << (round / HALVE_WEIGHTS).min(30)) as f32;
         let leafy: Vec<bool> = work.iter().map(|w| w.leafy && w.whole.is_some()).collect();
         drop(surface);
-        let work = Arc::new(Round { work, locks, attributes });
+        let work = Arc::new(Round { work, locks, attributes, last: pool.len() == 1 });
 
         let halved = (0..groups.len()).map(|g| (g, Way::Half));
         let thinned = leafy.iter().enumerate().filter(|(_, leafy)| **leafy).map(|(g, _)| (g, Way::Thin));
@@ -387,7 +407,7 @@ impl Part {
 /// A group before it becomes coarser.
 struct Work {
     /// The faces of its clusters. `None` for one cluster by itself, which would only become an emptier one. It waits
-    /// for others to join.
+    /// for others to join, unless it is the last one of all.
     whole: Option<Vec<Face>>,
     /// By cluster: its samples, and its first face in `whole`.
     samples: Vec<(u32, Arc<Vec<Sample>>)>,
@@ -400,7 +420,7 @@ struct Work {
 }
 
 impl Work {
-    fn new(surface: &Surface, parts: &[Part], middles: bool) -> Self {
+    fn new(surface: &Surface, parts: &[Part], middles: bool, last: bool) -> Self {
         let faces = || parts.iter().flat_map(|p| p.faces.iter());
         let firsts = parts.iter().scan(0, |next, part| {
             let first = *next;
@@ -408,7 +428,7 @@ impl Work {
             Some(first)
         });
         Self {
-            whole: (parts.len() > 1).then(|| parts.iter().flat_map(|p| p.faces.iter().copied()).collect()),
+            whole: (parts.len() > 1 || last).then(|| parts.iter().flat_map(|p| p.faces.iter().copied()).collect()),
             samples: firsts.zip(parts).map(|(first, part)| (first, part.samples.clone())).collect(),
             middles,
             leafy: surface.leaves.is_some() && faces().any(|f| surface.is_leaf(f)),
@@ -451,6 +471,8 @@ struct Round {
     work: Arc<Vec<Work>>,
     locks: Locks,
     attributes: f32,
+    /// There is only one cluster left.
+    last: bool,
 }
 
 /// What stays the same over all rounds, but for the vertices that are added to the surface.
@@ -589,6 +611,11 @@ fn fewer(
     } else {
         (drop_shells(surface, left, &round.locks, target), vec![])
     };
+    // With so few triangles a small part of another material may go as a whole, and the thing would change its color.
+    let slots = |faces: &[Face]| in_order(faces.iter().map(|face| surface.slot(face)).collect());
+    if round.last && slots(&left) != slots(faces) {
+        return None;
+    }
     (!left.is_empty() && left.len() <= most).then_some(Fewer { faces: left, moved, edges })
 }
 

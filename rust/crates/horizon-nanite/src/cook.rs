@@ -95,7 +95,7 @@ mod native {
             None => (words, sway),
         };
         jobs.reached(0.05);
-        let (surface, dag) = dag::build(surface, faces, jobs)?;
+        let (surface, dag) = dag::build(surface, faces, options.last_triangles, jobs)?;
         if dag.nodes.len() >= MAX_CLUSTERS {
             return Err(CookError::TooLarge { what: format!("{} clusters", dag.nodes.len()) });
         }
@@ -1040,6 +1040,67 @@ mod tests {
             fn run(&self, _: usize, _: Arc<dyn Fn(usize) + Send + Sync>) {}
         }
         assert_eq!(cook(&torus(8, 8, |_| 1.0), &CookOptions::default(), &Lazy), Err(CookError::Cancelled));
+    }
+
+    /// Whatever ends in one cluster goes on to a dozen triangles. Nothing changes before that, no material gets lost, and the
+    /// errors hold.
+    #[test]
+    fn a_small_mesh_ends_in_a_dozen_triangles() {
+        let two = |mut mesh: TriMesh| {
+            mesh.slots = vec![Default::default(); 2];
+            let high = |face: &[u32; 3]| face.iter().all(|v| mesh.positions[*v as usize].y > 0.0);
+            mesh.triangle_slots = mesh.indices.iter().map(|face| u8::from(high(face))).collect();
+            mesh
+        };
+        let ball = |rings| horizon_mesh3d::primitives::sphere(1.0, rings);
+        let small = [("ball", ball(8)), ("large ball", ball(48)), ("two materials", two(ball(24)))];
+        let all = twelve().into_iter().chain(broken()).map(|shape| (shape.name.to_string(), shape.mesh));
+        let count = |mesh: &NaniteMesh, cut: &[u32]| {
+            cut.iter().map(|c| u32::from(mesh.clusters[*c as usize].counts[1])).sum::<u32>()
+        };
+        for (name, source) in small.map(|(name, mesh)| (name.to_string(), mesh)).into_iter().chain(all) {
+            let cook = |last_triangles| {
+                cook(&source, &CookOptions { last_triangles, ..CookOptions::default() }, &WorkScheduler::new(4)).unwrap()
+            };
+            let [before, now] = [false, true].map(cook);
+            check_tables(&name, &now);
+            crate::format::check_tables(&now).unwrap();
+            assert!(cook(true) == now, "{name}: two cooks differ");
+            let roots = |mesh: &NaniteMesh| {
+                let ids = 0..mesh.clusters.len() as u32;
+                ids.filter(|c| mesh.clusters[*c as usize].parent_error == ROOT_ERROR).collect::<Vec<_>>()
+            };
+            let (old, new) = (roots(&before), roots(&now));
+            let [first, end] = [(&before, &old), (&now, &new)].map(|(mesh, roots)| count(mesh, roots));
+            let slots = |mesh: &NaniteMesh, roots: &[u32]| {
+                let of = |c: &u32| {
+                    let cluster = ClusterReader::new(mesh.cluster_words(*c), &mesh.clusters[*c as usize]).unwrap();
+                    (0..cluster.triangle_count()).map(|t| cluster.triangle(t).material_slot).collect::<Vec<_>>()
+                };
+                roots.iter().flat_map(of).collect::<std::collections::BTreeSet<_>>()
+            };
+            assert_eq!(slots(&before, &old), slots(&now, &new), "{name}: a material is gone");
+            println!("{name}: {} roots, {first} triangles, now {end}", old.len());
+            if old.len() > 1 {
+                assert!(before == now, "{name}");
+                continue;
+            }
+            assert!(end <= first, "{name}");
+            let error = |mesh: &NaniteMesh, roots: &[u32]| mesh.clusters[roots[0] as usize].self_error;
+            let known = error(&before, &old);
+            for step in -8..=0 {
+                let scale = 1.0 / (known.max(1e-6) * (step as f32).exp2());
+                let [a, b] = [&before, &now].map(|mesh| count(mesh, &mesh.cut_ortho(scale, &|_| true)));
+                assert!(b <= a && (step == 0 || a == b), "{name}: {a} and {b} triangles at 2^{step} of the last error");
+            }
+            if name == "ball" || name == "large ball" {
+                assert!((4..=16).contains(&end), "{name}: {end} triangles are left");
+                let (from, to) = (Measure::source(&source), Measure::cut(&now, &new));
+                let mut random = Random(5);
+                let far = to.farthest_from(&from, 2000, &mut random).max(from.farthest_from(&to, 2000, &mut random));
+                assert!(f64::from(error(&now, &new)) >= far, "{name}: {far} m off");
+            }
+        }
     }
 
     /// The same triangles at the same places, in the same clusters, in less room.
