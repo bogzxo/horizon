@@ -10,7 +10,7 @@ use crate::blockout3d::pieces::INTERIOR;
 use crate::components3d::{Breakable3D, Pieces3D, Puff};
 use crate::nature::{RisesFrom, WeatherNow, Waters};
 use crate::physics3d::{ALL_LAYERS, Physics3D};
-use crate::render3d::particles::{Emitter, Floor, Lands, Look, Shape as From};
+use crate::render3d::particles::{Emitter, Floor, Lands, Look, NO_GROUND, Shape as From};
 
 /// The pieces of something, and what they take from it.
 #[derive(Clone, PartialEq)]
@@ -108,7 +108,7 @@ impl Extractor3D {
 /// Nobody else has these numbers, because the emitters of a scene count from 1 and the weather from the last one down.
 const FIRST_ID: u64 = u64::MAX / 2;
 /// Clouds and splinters that are in the air at once. The oldest go first.
-const MOST: usize = 24;
+const MOST: usize = 36;
 /// Seconds after which nobody wants to see a burst any more that was not rendered in time.
 const LATE: f64 = 0.25;
 /// Metres a second in every second.
@@ -141,6 +141,20 @@ const CLOUD: Rises = Rises {
     turbulence: 0.35,
     look: Look::Smoke,
     lands: Lands::Passes,
+    stretch: 0.0,
+};
+/// Goes along the ground where the debris comes down.
+const LAYER: Rises = Rises {
+    count: 12.0,
+    lifetime: 2.6,
+    speed: 0.9,
+    size: [0.45, 1.5],
+    color: [0.62, 0.6, 0.57, 0.14],
+    pull: 0.5,
+    drag: 0.7,
+    turbulence: 0.4,
+    look: Look::Smoke,
+    lands: Lands::Bounces,
     stretch: 0.0,
 };
 /// Small and heavy, and it falls down.
@@ -215,12 +229,21 @@ fn floor(world: &World, puff: &Puff) -> Option<Arc<Floor>> {
     Some(ground.floor)
 }
 
+/// How high the ground is at a place.
+fn height(floor: &Floor, place: Vec3) -> Option<f32> {
+    let [x, z] = [place.x, place.z].map(|v| ((v / floor.cell).floor() as i32).rem_euclid(floor.side.max(1) as i32) as usize);
+    let height = *floor.heights.get(z * floor.side as usize + x)?;
+    (height > NO_GROUND).then_some(height)
+}
+
 struct Flying {
     puff: Puff,
     floor: Option<Arc<Floor>>,
     rises: Rises,
     id: u64,
     began: f64,
+    /// Seconds from the break until it begins, for what rises where debris lands.
+    waits: f64,
 }
 
 /// What is in the air.
@@ -249,19 +272,33 @@ impl Dust {
             if dry <= 0.0 {
                 continue;
             }
-            for mut rises in rises(puff.kind.facts().rises).into_iter().flatten() {
+            let all = rises(puff.kind.facts().rises);
+            if let Some(cloud) = &all[0]
+                && let Some(floor) = below.get_or_insert_with(|| floor(world, puff)).clone()
+                && let Some(height) = height(&floor, puff.place)
+                && let deep = (puff.place.y - height).max(0.0)
+                && deep < 12.0
+            {
+                self.ids = (self.ids + 1) % (FIRST_ID / 2);
+                let [r, g, b, a] = cloud.color;
+                let rises = Rises { color: [r, g, b, a * 0.5 * dry], ..LAYER };
+                let puff = Puff { place: puff.place.with_y(height + 0.15), velocity: Vec3::ZERO, ..*puff };
+                let waits = f64::from((2.0 * deep / PULL).sqrt());
+                self.flying.push(Flying { puff, rises, id: FIRST_ID + self.ids, began: time + waits, waits, floor: Some(floor) });
+            }
+            for mut rises in all.into_iter().flatten() {
                 self.ids = (self.ids + 1) % (FIRST_ID / 2);
                 if rises.look == Look::Smoke {
                     rises.color[3] *= dry;
                 }
                 let floor = (rises.lands != Lands::Passes).then(|| below.get_or_insert_with(|| floor(world, puff)).clone()).flatten();
-                self.flying.push(Flying { puff: *puff, rises, id: FIRST_ID + self.ids, began: time, floor });
+                self.flying.push(Flying { puff: *puff, rises, id: FIRST_ID + self.ids, began: time, waits: 0.0, floor });
             }
         }
         self.flying.drain(..self.flying.len().saturating_sub(MOST));
         // One whose time goes back was undone.
-        self.flying.retain(|one| (0.0..f64::from(one.rises.lifetime) * 1.5).contains(&(time - one.began)));
-        out.extend(self.flying.iter().map(|one| one.emitter(time)));
+        self.flying.retain(|one| (-one.waits..f64::from(one.rises.lifetime) * 1.5).contains(&(time - one.began)));
+        out.extend(self.flying.iter().filter(|one| time >= one.began).map(|one| one.emitter(time)));
     }
 }
 
@@ -278,6 +315,7 @@ impl Flying {
         // A cloud over a small crack is small too.
         let grows = if rises.look == Look::Smoke { size.sqrt().clamp(0.35, 1.8) } else { 1.0 };
         let along = puff.velocity.clamp_length_max(8.0);
+        let is_layer = rises.look == Look::Smoke && rises.lands != Lands::Passes;
         Emitter {
             id: *id,
             place: Affine3::from_translation(puff.place),
@@ -288,7 +326,7 @@ impl Flying {
             maximum: count,
             seed: *id as u32,
             shape: From::Ball,
-            size: Vec3::splat(size),
+            size: if is_layer { Vec3::new(size, 0.1, size) } else { Vec3::splat(size) },
             direction: along.normalize_or(Vec3::Y),
             spread: if along.length() > 0.5 { 150.0 } else { 360.0 },
             speed: rises.speed + along.length() * 0.35,
@@ -301,7 +339,7 @@ impl Flying {
             turbulence: rises.turbulence,
             turbulence_size: 0.8,
             lands: rises.lands,
-            bounce: 0.25,
+            bounce: if is_layer { 0.9 } else { 0.25 },
             floor: self.floor.clone(),
             look: rises.look,
             start_size: rises.size[0] * 0.5 * grows,
