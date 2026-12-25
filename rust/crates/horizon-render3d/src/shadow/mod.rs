@@ -823,6 +823,11 @@ impl Shadow {
     /// Leaves the atlas, the page table and the shadow views in `SceneResources`. `meshes` is what `Stream::loaded` says.
     /// `missing` are pages of geometry on their way.
     pub fn record(&mut self, ctx: &mut FrameContext<'_>, meshes: u32, missing: u32) {
+        // The faces of the probes are a camera too, which nobody draws with most of the time. What is bound for it would keep a
+        // geometry heap in memory that was replaced.
+        for camera in &mut self.cameras {
+            camera.groups.take_if(|(made_for, _)| made_for[0] != ctx.scene.generation());
+        }
         let sun = wants_sun(ctx.world) && ctx.view_index < CAMERAS;
         let any = wants_sun(ctx.world) || ctx.world.lights.iter().any(|l| l.shadow != 0);
         if !any {
