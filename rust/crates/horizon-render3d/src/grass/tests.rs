@@ -637,10 +637,15 @@ fn blades_that_are_kept_look_the_same() {
         // The list only grows, so the short one comes first.
         let (full, full_moves, without_room) = shoot(1.0, Some(4096));
         let (kept, kept_moves, left) = shoot(1.0, None);
+        let (again, again_moves, _) = shoot(1.0, None);
         GRASS_KEPT.set(GRASS_KEPT.usual);
         let count = each.hdr.len();
         println!("{}: {without_room} bundles had no room in a short list and {left} in a long one", rig.name);
         assert!(without_room > 0 && left == 0, "{}", rig.name);
+        // The card may write the bundles in another order each time. What that changes has nothing to do with the length of the list.
+        let twice = (0..count).filter(|at| again.hdr[*at] != kept.hdr[*at] || again_moves[*at] != kept_moves[*at]).count();
+        let close = (0..count).filter(|at| full.hdr[*at] != kept.hdr[*at] && (full.depth[*at] - kept.depth[*at]).abs() <= 1.0e-5 * kept.depth[*at]).count();
+        println!("{}: {twice} pixels are others when the long list is drawn twice, and {close} of those with a short list are as far away", rig.name);
         // To the last bit, but for two blades at the very same depth.
         let other = (0..count).filter(|at| full.hdr[*at] != kept.hdr[*at] || full_moves[*at] != kept_moves[*at]).count();
         println!("{}: {other} pixels of {count} are others with a short list", rig.name);
