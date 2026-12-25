@@ -178,7 +178,7 @@ fn light_on(pixel: vec2<u32>, p: vec3<f32>) -> OnWater {
     var light = OnWater(vec3<f32>(0.0), environment.ambient * PI);
     let sun_down = max(-environment.sun_direction.y, 0.0);
     if any(sky_light.sun > vec3<f32>(0.0)) && sun_down > 0.0 {
-        light.from_sun = sky_light.sun * sun_down;
+        light.from_sun = sky_light.sun * sun_down * sun_past_clouds(p, -environment.sun_direction);
         if (environment.flags & SUN_SHADOWS) != 0u { light.from_sun *= select(0.0, 1.0, sun_lit(p, up)); }
     }
     if inputs.gi != GI_OFF {

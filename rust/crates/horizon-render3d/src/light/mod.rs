@@ -25,7 +25,7 @@ use crate::late::Late;
 use crate::pass::*;
 use crate::inputs::Input;
 use crate::resources::{FROXELS, Gpu, MAX_LIGHTS, SceneResources, storage_buffer, uniform_buffer};
-use crate::shaders::{COMMON, KEPT, LIGHTING, LIGHTS, SHADOW, TYPES};
+use crate::shaders::{CLOUDS, COMMON, KEPT, LIGHTING, LIGHTS, SHADOW, TYPES};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::atmosphere::{Atmosphere, linear_sampler};
 use crate::sky::{GpuSkyLight, SKY_LIGHT, TABLE_FORMAT, bind, filtering, over_hdr, texture_smooth};
@@ -114,7 +114,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &["fs_lighting"],
         kind: PassKind::Draw,
         max_storage: 7,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, LIGHTING],
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, CLOUDS, LIGHTING],
         groups: &[
             &[
                 uniform::<GpuView>(0, F),

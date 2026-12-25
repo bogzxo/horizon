@@ -19,7 +19,7 @@ use crate::components3d::{
 };
 use crate::core::Color;
 use crate::core::diagnostics::SlowRender;
-use crate::nature::{Outside, River3D, Water3D, Weather, WeatherNow};
+use crate::nature::{Clouds, Outside, River3D, Water3D, Weather, WeatherNow};
 use crate::physics3d::{CharacterBody3D, RigidBody3D};
 use crate::render3d::debug::MARKED;
 use crate::render3d::grass::{Earth, GrassField, MOST_AMOUNT, gives};
@@ -49,6 +49,7 @@ mod plants;
 mod rain;
 mod splashes;
 mod tracks;
+mod under;
 mod visits;
 mod waters;
 
@@ -666,6 +667,10 @@ impl Extractor3D {
         self.waters.look(world, weather, interpolation);
         self.splashes.look(world, self.time, cut, &mut self.flows.out);
         let sky = self.sky_of_frame(world);
+        let clouds = self.clouds_of_frame(world, interpolation);
+        if let Some(sky) = &sky {
+            under::fog(sky, &mut environment);
+        }
         self.tracks.look(world, sky.as_ref(), !self.grass.is_empty(), crate::render3d::trial::TRACKS.on());
 
         let moved = self.ring.advance();
@@ -738,10 +743,18 @@ impl Extractor3D {
                 });
             }
             out.environment = environment;
+            out.clouds = clouds;
+            if clouds.cover > 0.0 {
+                out.shares = under::shares(&clouds, &environment);
+                // One that is set by hand stays as it is set.
+                if out.views.first().is_some_and(|view| view.settings.auto_exposure) {
+                    out.environment.exposure_bias -= under::darker(&out.shares, &environment);
+                }
+            }
             // Without anything to move, a wind that is somewhere else in every frame would only keep the renderer awake.
             let moves = self.swaying > 0 || !out.grass.is_empty() || self.flows.feels_wind();
             out.wind = if moves { wind } else { Wind::default() };
-            self.windy = out.wind.blows();
+            self.windy = out.wind.blows() || clouds.cover > 0.0;
         });
         self.views.truncate(world.views.len());
         self.link.tell_held(|| self.held());
@@ -781,6 +794,13 @@ impl Extractor3D {
     fn sky_of_frame(&self, world: &World) -> Option<Outside> {
         let now = world.resources.get::<WeatherNow>().map(WeatherNow::outside);
         now.or_else(|| self.weather.as_ref().map(|weather| WeatherNow::settled(weather, self.time).outside()))
+    }
+
+    /// The clouds of this frame, in the same way.
+    fn clouds_of_frame(&self, world: &World, interpolation: f32) -> Clouds {
+        let now = world.resources.get::<WeatherNow>().map(|now| now.clouds(interpolation));
+        let settled = || self.weather.as_ref().map(|weather| WeatherNow::settled(weather, self.time).clouds(1.0));
+        now.or_else(settled).unwrap_or_default()
     }
 
     /// Rain and snow around the camera.

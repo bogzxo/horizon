@@ -75,6 +75,7 @@ fn cs_particles_light(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_in
                 }
             }
         }
+        part *= sun_past_clouds(p, to_sun);
         let light = sky_light.sun * part * onward(dot(environment.sun_direction, -along));
         sum += light;
         source += to_sun * dot(light, vec3<f32>(0.2126, 0.7152, 0.0722));

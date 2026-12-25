@@ -4,6 +4,7 @@ use glam::{Quat, Vec3};
 use horizon_nanite::gpu::*;
 
 use super::*;
+use crate::clouds::Clouds;
 use crate::frame::{FRAME, Step};
 use crate::light::tests::{NOON_LUX, Stage, looking, sun_from, texels};
 use crate::raster::hardware::rig::Rig;
@@ -217,4 +218,46 @@ fn air_lies_before_what_is_far_away() {
 fn atmosphere_start() -> f32 {
     assert!(SKY_LIGHT.contains("const AIR_FROM = 60.0;"));
     60.0
+}
+
+/// Clouds throw their shadows on the land, which go with them. Taken over all of it the sun is as bright as the shares say.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn shadows_of_clouds_go_over_the_land() {
+    Rig::each(module_path!(), "shadows_of_clouds_go_over_the_land", |rig| {
+        let camera = looking(Vec3::new(0.0, 900.0, 0.0), Vec3::new(0.0, 0.0, -300.0));
+        let settings = Settings3D { gi: GiMode::Off, gtao: false, reflections: false, taa: false, ..Default::default() };
+        let view = View3D { extent: [320, 180], camera, previous: camera, cut: false, settings, ..Default::default() };
+        let mut stage = Stage::new(&rig, view);
+        let land = stage.cook(&horizon_nanite::mesh3d::primitives::cuboid(Vec3::ONE));
+        stage.place(land, Vec3::NEG_Y, Quat::IDENTITY, Vec3::new(20_000.0, 2.0, 20_000.0), GpuMaterial::default());
+        stage.world.environment = GpuEnvironment { flags: SKY_NONE, ..daylight(60.0) };
+        stage.settle(&rig);
+        let mut look = |clouds: Clouds| -> Vec<f32> {
+            stage.world.clouds = clouds;
+            let shot = stage.shoot(&rig);
+            assert!(shot.depth.iter().all(|depth| *depth > 0.0));
+            shot.hdr.iter().map(|light| luminance(*light)).collect()
+        };
+        let clear = look(Clouds::default());
+        let some = Clouds { cover: 0.5, ..Default::default() };
+        let (mut least, mut most, mut mean) = (f32::MAX, 0.0f32, 0.0);
+        // The land under the view is too small for a mean, so the clouds go on until enough of them have passed.
+        let ways = 12;
+        for way in 0..ways {
+            let now = look(Clouds { gone: [f64::from(way) * 3_100.0, f64::from(way) * -1_700.0], ..some });
+            let parts = now.iter().zip(&clear).map(|(now, clear)| now / clear);
+            (least, most) = parts.clone().fold((least, most), |(least, most), part| (least.min(part), most.max(part)));
+            mean += parts.sum::<f32>() / (clear.len() * ways as usize) as f32;
+        }
+        println!("{} {least:.3} to {most:.3} of the mean light, {mean:.3} over all", rig.name);
+        let in_a_gap = 1.0 / (some.sun() / some.gaps());
+        assert!((least / (0.12 * in_a_gap) - 1.0).abs() < 0.05 && (most / in_a_gap - 1.0).abs() < 0.05, "{in_a_gap}");
+        assert!((mean - 1.0).abs() < 0.2, "{mean}");
+        let there = look(some);
+        assert!(look(Clouds { gone: [60.0, 0.0], ..some }) != there, "they stand still");
+        let around = f64::from(horizon_nature::CLOUD) * f64::from(horizon_nature::CLOUDS_REPEAT);
+        let again = look(Clouds { gone: [around, -around], ..some });
+        assert!(again.iter().zip(&there).all(|(a, b)| (a / b - 1.0).abs() < 0.02), "the pattern has a seam");
+    });
 }
