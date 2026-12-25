@@ -32,7 +32,7 @@ use crate::light::{ARRIVING, BRDF, FROXEL_GRID, LightingInputs};
 use crate::pass::*;
 use crate::probe::{LOOKUP, TRACE};
 use crate::resources::*;
-use crate::shaders::{CLEAR, COMMON, FOG_LOOK, GI, LIGHTING, SHADOW, TYPES, VOLUMES};
+use crate::shaders::{CLEAR, CLOUDS, COMMON, FOG_LOOK, GI, LIGHTING, SHADOW, TYPES, VOLUMES};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::atmosphere::linear_sampler;
 use crate::sky::{GpuSkyLight, SKY_LIGHT, bind, filtering, texture_smooth};
@@ -199,7 +199,7 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::IndirectCompute,
         max_storage: 5,
-        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, LIGHTING, CLEAR, FOG_LOOK, TRACE, LOOKUP, TILES, ON_TILES, WAVES, WATER],
+        shader: &[COMMON, TYPES, SHADOW, FROXEL_GRID, ARRIVING, BRDF, SKY_LIGHT, CLOUDS, LIGHTING, CLEAR, FOG_LOOK, TRACE, LOOKUP, TILES, ON_TILES, WAVES, WATER],
         groups: &[
             &[
                 uniform::<GpuView>(0, C),

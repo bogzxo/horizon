@@ -22,6 +22,8 @@ pub const CULL: &str = include_str!("wgsl/cull.wgsl");
 pub const ARGS: &str = include_str!("wgsl/args.wgsl");
 pub const HZB: &str = include_str!("wgsl/hzb.wgsl");
 pub const GEOMETRY: &str = include_str!("wgsl/geometry.wgsl");
+/// The clouds and their shadows. Goes into modules with the light of the sun that have a `view`.
+pub const CLOUDS: &str = include_str!("wgsl/clouds.wgsl");
 /// The wind over the land. Goes in front of `WIND`.
 pub const GUSTS: &str = include_str!("wgsl/gusts.wgsl");
 /// Goes with every module that decodes vertices for a camera, which has to have a `view`.
@@ -36,6 +38,13 @@ pub const MOVES: &str = include_str!("wgsl/moves.wgsl");
 pub const CLASSIFY_MOVES: &str = include_str!("wgsl/classify_moves.wgsl");
 pub const PROTOTYPE: &str = include_str!("wgsl/prototype.wgsl");
 pub const SHADE: &str = include_str!("wgsl/shade.wgsl");
+/// Goes after `SHADE`. One of the two, see [`material`](crate::material).
+pub const DRY: &str = include_str!("wgsl/dry.wgsl");
+pub const WET: &str = include_str!("wgsl/wet.wgsl");
+/// These go in front of `WET`, in this order.
+pub const COVER: &str = include_str!("wgsl/cover.wgsl");
+pub const DROPS: &str = include_str!("wgsl/drops.wgsl");
+pub const PUDDLES: &str = include_str!("wgsl/puddles.wgsl");
 pub const DRIFT: &str = include_str!("wgsl/drift.wgsl");
 pub const GROUND: &str = include_str!("wgsl/ground.wgsl");
 pub const SOFTWARE: &str = include_str!("wgsl/software.wgsl");

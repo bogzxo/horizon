@@ -59,9 +59,13 @@ fn gpu_layouts_match_wgsl() {
     same_layout!(m, GpuView {
         view_proj, inv_view_proj, prev_view_proj, camera_pos, near, prev_camera_pos, lod_scale, planes, viewport,
         jitter, hzb_size, hzb_mips, flags, frame, instance_count, page_capacity, sw_max_px,
-        detail, wind, wind_before, glow,
+        detail, wind, wind_before, glow, weather, clouds,
     });
+    same_layout!(m, GpuClouds { gone, cover, heavy, gain, thin, height, per_metre });
     same_layout!(m, GpuWind { about, phases, gusts });
+    same_layout!(m, GpuWeather {
+        rain, snow, wetness, puddles, snow_depth, seconds, pad, cover_at, cover_scale, cover_reach, reserved,
+    });
     same_layout!(m, GpuInstance {
         world, prev_world, mesh, material_base, flags, entity, max_scale, pose, tint, user,
     });
@@ -270,7 +274,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "trial.rs",
         "water/mod.rs",
     ];
-    const LOOPS: [&str; 124] = [
+    const LOOPS: [&str; 129] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -282,6 +286,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var n = 0u; n < select(8u, 16u, TRIAL_DOUBT_MIDDLE != 0u); n++) {",
         "for (var i = 1u; i < 8u; i++) {",
         "for (var kind = 0u; kind < 4u; kind++) {",
+        "for (var layer = 0u; layer < 6u; layer++) {",
         "for (var bin = 0u; bin < 3u; bin++) {",
         "for (var bit = 0u; bit < 8u; bit++) {",
         // The clusters of a leaf, whose count has 5 bits.
@@ -317,6 +322,11 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var corner = 0u; corner < 4u; corner++) {",
         // The renderer cuts the number of volumes to `MOST_VOLUMES`.
         "for (var i = 0u; i < probe_volumes.count && rest > 0.001; i++) {",
+        "for (var i = 0u; i < probe_volumes.count; i++) {",
+        // Rings of rain in a fixed number of layers, and 16 heights around a puddle.
+        "for (var layer = 0u; layer < DROP_LAYERS && shown > 0.0; layer++) {",
+        "for (var row = 0; row < 4; row++) {",
+        "for (var column = 0; column < 4; column++) {",
         // The renderer writes how many parts of the light of the probes there are, four at most.
         "for (var layer = 0u; layer < now.layers; layer++) {",
         // The faces of a probe have a fixed size.

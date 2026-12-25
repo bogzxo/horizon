@@ -25,6 +25,7 @@ mod pack;
 #[cfg(not(target_arch = "wasm32"))]
 mod shine;
 mod ring;
+mod roofs;
 mod textures;
 mod uses;
 #[cfg(test)]

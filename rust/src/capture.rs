@@ -18,6 +18,7 @@
 //! | `HORIZON_FRAME_LOG=frames.csv`   |                                 | a table with every frame, written at the end  |
 //! | `HORIZON_TIME_STEPS=on`          |                                 | the card's time in that table, frames slower  |
 //! | `HORIZON_FRAME_TIME=0.0333`      |                                 | every frame counts as that long, for films    |
+//! | `HORIZON_FILM_SOUND=f.wav`       |                                 | what is heard during the pictures of a film   |
 //!
 //! `--shot` with no `HORIZON_SCREENSHOT` leaves the program once its last
 //! picture is written, as a picture taken unattended is the whole run. The
@@ -192,6 +193,9 @@ pub struct CaptureOptions {
     /// Every frame counts as this many seconds, however long it took. A film of
     /// single pictures moves evenly then, though saving them holds the game up.
     pub frame_time: Option<f64>,
+    /// Where the sound goes that belongs to the pictures, from the first of them to the last. No device plays it, and it is as
+    /// long as `frame_time` says, so without that there is none. Without pictures it is the sound of the whole run.
+    pub film_sound: Option<PathBuf>,
     /// The size of the window whatever its configuration said, in units of the display's scale as there.
     pub window_size: Option<[u32; 2]>,
     /// Where a table with the times of every frame goes when the program ends.
@@ -201,7 +205,8 @@ pub struct CaptureOptions {
 }
 impl CaptureOptions {
     /// Reads `HORIZON_SCREENSHOT`, `HORIZON_QUIT_AFTER`, `HORIZON_VSYNC`,
-    /// `HORIZON_LOG_LOOPS`, `HORIZON_FRAME_LOG`, `HORIZON_TIME_STEPS`, `HORIZON_WINDOW_SIZE` and `HORIZON_FRAME_TIME`. Nothing is read in a browser.
+    /// `HORIZON_LOG_LOOPS`, `HORIZON_FRAME_LOG`, `HORIZON_TIME_STEPS`, `HORIZON_WINDOW_SIZE`,
+    /// `HORIZON_FRAME_TIME` and `HORIZON_FILM_SOUND`. Nothing is read in a browser.
     pub fn from_env() -> Self {
         let var = |name: &str| {
             std::env::var(name)
@@ -216,6 +221,7 @@ impl CaptureOptions {
             vsync: var("HORIZON_VSYNC").and_then(|v| parse_switch(&v)),
             log_loops_every: var("HORIZON_LOG_LOOPS").and_then(|v| positive(&v)),
             frame_time: var("HORIZON_FRAME_TIME").and_then(|v| positive(&v)),
+            film_sound: var("HORIZON_FILM_SOUND").map(PathBuf::from),
             window_size: var("HORIZON_WINDOW_SIZE").and_then(|v| parse_size(&v)),
             frame_log: var("HORIZON_FRAME_LOG").map(PathBuf::from),
             time_steps: var("HORIZON_TIME_STEPS").and_then(|v| parse_switch(&v)).unwrap_or(false),
@@ -298,6 +304,8 @@ pub(crate) struct Schedule {
     options: CaptureOptions,
     taken: u32,
     next_at: f64,
+    /// The picture of this frame belongs to the film, whether it is saved or lies between two that are.
+    is_filmed: bool,
 }
 impl Schedule {
     pub(crate) fn new(options: CaptureOptions) -> Self {
@@ -306,6 +314,7 @@ impl Schedule {
             options,
             taken: 0,
             next_at,
+            is_filmed: false,
         }
     }
     pub(crate) fn options(&self) -> &CaptureOptions {
@@ -325,8 +334,18 @@ impl Schedule {
             .filter(|t| t.is_finite())
             .reduce(f64::min)
     }
+    /// Whether what is heard in this frame belongs to the film, once it has advanced.
+    #[cfg(all(feature = "audio", not(target_arch = "wasm32")))]
+    pub(crate) fn is_filmed(&self) -> bool {
+        self.is_filmed
+    }
+    /// Whether the last picture was asked for.
+    pub(crate) fn has_all_pictures(&self) -> bool {
+        self.options.screenshots.as_ref().is_some_and(|plan| self.taken >= plan.count)
+    }
     /// Asks for what is due at `runtime` seconds into the run.
     pub(crate) fn advance(&mut self, runtime: f64, commands: &mut SceneCommands) {
+        let is_over = self.has_all_pictures();
         if let Some(plan) = &self.options.screenshots
             && self.taken < plan.count
             && runtime >= self.next_at
@@ -340,6 +359,7 @@ impl Schedule {
                 commands.exit();
             }
         }
+        self.is_filmed = !is_over && (self.taken > 0 || self.options.screenshots.is_none());
         if self
             .options
             .quit_after

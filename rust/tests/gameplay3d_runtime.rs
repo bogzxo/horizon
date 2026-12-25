@@ -1014,6 +1014,71 @@ fn going_back_over_a_change_of_scripts_finds_the_weather_of_that_time() {
     }
 }
 
+/// The storm that the films use goes through its parts in order, and each run of it is the same.
+#[test]
+fn a_storm_comes_and_goes_and_is_the_same_each_time() {
+    let script = include_str!("../examples/storm/scripts/Storm.hor").replace("namespace Storm;", "");
+    let of_a_second = "calm: 1, gusts: 1, first_drops: 1, full_rain: 1, easing_off: 1, sun: 1, share: 0.5";
+    let scene = |weather: &str, storm: &str| format!("entity Sky {{ Weather weather {{ {weather} }}, Storm probe {{ {storm} }} }}");
+    let told = |game: &Game| {
+        let now = game.world.resources.get::<WeatherNow>().unwrap();
+        let there = now.outside();
+        [now.wind(), there.rain, there.clouds, there.temperature]
+    };
+    let is_over = |game: &Game| matches!(game.field("Sky", "is_over"), Value::Bool(true));
+    let run = |scene: &str| {
+        let mut game = Game::new(&script, scene);
+        game.host.record_history(600);
+        let mut states = Vec::new();
+        let mut parts = Vec::new();
+        for tick in 1..=400 {
+            game.step();
+            states.push(game.state());
+            // Each part is where it goes to after half of its second.
+            if tick % 60 == 50 && tick < 360 {
+                assert!(!is_over(&game));
+                parts.push(told(&game));
+            }
+        }
+        assert!(is_over(&game));
+        (game, states, parts)
+    };
+    let whole = scene("", of_a_second);
+    let (mut game, states, parts) = run(&whole);
+    let expected = [
+        [0.12, 0.0, 0.15, 21.0],
+        [0.595, 0.0, 0.8, 19.0],
+        [0.68, 0.15, 1.0, 16.0],
+        [0.85, 1.0, 1.0, 14.0],
+        [0.34, 0.15, 0.7, 15.0],
+        [0.18, 0.0, 0.1, 18.0],
+    ];
+    for (part, (is, should)) in parts.iter().zip(&expected).enumerate() {
+        assert!(is.iter().zip(should).all(|(is, should)| (is - should).abs() < 1.0e-4), "part {part} is {is:?} and not {should:?}");
+    }
+    assert_eq!(parts.len(), expected.len());
+    let (_, again, _) = run(&whole);
+    let other = states.iter().zip(&again).position(|(one, other)| one != other);
+    assert_eq!(other, None, "the second storm went another way");
+    // Into the heaviest rain and on from there.
+    game.host.rewind_to_tick(&mut game.world, 200).unwrap();
+    for state in &states[200..] {
+        game.step();
+        assert!(game.state() == *state, "tick {} went another way", game.host.tick());
+    }
+    assert_eq!(game.host.take_output(), "");
+
+    // One that begins in the rain has it from its first tick on, on ground that is wet already.
+    let mut game = Game::new(&script, &scene("rain: 1", &format!("begins: full_rain, easing_off: 0, {}", "full_rain: 1, sun: 1, share: 0.5")));
+    (0..2).for_each(|_| game.step());
+    let there = game.world.resources.get::<WeatherNow>().unwrap().outside();
+    assert_eq!((there.rain, there.wetness, there.puddles), (1.0, 1.0, 1.0));
+    (0..110).for_each(|_| game.step());
+    assert!(told(&game)[1] == 0.0 && !is_over(&game));
+    (0..20).for_each(|_| game.step());
+    assert!(is_over(&game));
+}
+
 #[test]
 fn a_weather_that_is_switched_off_is_none() {
     let mut game = Game::new(

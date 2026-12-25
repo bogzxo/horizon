@@ -9,13 +9,15 @@ use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAc
 
 use self::textures::{MapArrays, MapError, map_bindings};
 use crate::at_once::at_once;
-use crate::{TEXTURE_ARRAYS, TexturePart};
+use crate::{RenderWorld3D, TEXTURE_ARRAYS, TexturePart, Weather3D};
 use crate::capture::view_slots;
+use crate::late::Late;
 use crate::frame::{Commands, FrameContext};
 use crate::pass::*;
 use crate::resources::*;
 use crate::shaders::{
-    CLASSIFY, CLASSIFY_MOVES, COMMON, DRIFT, GEOMETRY, GROUND, GUSTS, MATERIALS, MOVES, PROTOTYPE, RESOLVE, SHADE, TYPES, WIND,
+    CLASSIFY, CLASSIFY_MOVES, COMMON, COVER, DRIFT, DROPS, DRY, GEOMETRY, GROUND, GUSTS, MATERIALS, MOVES, PROTOTYPE, PUDDLES, RESOLVE, SHADE, TYPES, WET,
+    WIND,
 };
 use crate::trial::CLASSIFY_MOVES as BOTH_AT_ONCE;
 
@@ -43,7 +45,23 @@ const SHADE_GROUPS: &[&[BindGroupLayoutEntry]] = &[
         written(5, HDR_FORMAT),
     ],
     GEOMETRY_GROUP,
-    &[storage(0, C), storage(1, C), storage(2, C)],
+    MATERIAL_GROUP,
+    &map_bindings(C),
+];
+const MATERIAL_GROUP: &[BindGroupLayoutEntry] = &[storage(0, C), storage(1, C), storage(2, C)];
+/// The same with the map of what is under a roof.
+const WET_GROUPS: &[&[BindGroupLayoutEntry]] = &[
+    &[
+        uniform::<GpuView>(0, C),
+        texture_uint(1, C),
+        written(2, GB_COLOR_FORMAT),
+        written(3, GB_NORMAL_FORMAT),
+        written(4, GB_PARAMS_FORMAT),
+        written(5, HDR_FORMAT),
+        texture_load(7, C),
+    ],
+    GEOMETRY_GROUP,
+    MATERIAL_GROUP,
     &map_bindings(C),
 ];
 
@@ -52,7 +70,8 @@ const CLASSIFY_GROUP: &[BindGroupLayoutEntry] = &[storage(0, C), storage(1, C), 
 const MOTION_GROUP: &[BindGroupLayoutEntry] =
     &[uniform::<GpuView>(0, C), texture_uint(1, C), written(6, MOTION_FORMAT), texture_depth(9, C)];
 
-const SHADE_SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, MOVES, PROTOTYPE, SHADE];
+const SHADE_SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, MOVES, PROTOTYPE, SHADE, DRY];
+const WET_SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, MOVES, PROTOTYPE, SHADE, COVER, DROPS, PUDDLES, WET];
 
 const fn shade_pass(entry: &'static str, shader: &'static [&'static str]) -> PassDesc {
     PassDesc {
@@ -63,6 +82,9 @@ const fn shade_pass(entry: &'static str, shader: &'static [&'static str]) -> Pas
         shader,
         groups: SHADE_GROUPS,
     }
+}
+const fn wet_pass(entry: &'static str, shader: &'static [&'static str]) -> PassDesc {
+    PassDesc { groups: WET_GROUPS, ..shade_pass(entry, shader) }
 }
 
 pub const PASSES: &[PassDesc] = &[
@@ -80,7 +102,7 @@ pub const PASSES: &[PassDesc] = &[
     shade_pass("cs_shade_clearcoat", SHADE_SHADER),
     shade_pass("cs_shade_unlit", SHADE_SHADER),
     shade_pass("cs_shade_foliage", SHADE_SHADER),
-    shade_pass("cs_shade_ground", &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, MOVES, PROTOTYPE, SHADE, DRIFT, GROUND]),
+    shade_pass("cs_shade_ground", &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, MOVES, PROTOTYPE, SHADE, DRY, DRIFT, GROUND]),
     PassDesc {
         entry: "cs_motion",
         also: &[],
@@ -100,6 +122,13 @@ pub const PASSES: &[PassDesc] = &[
         shader: &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, MOVES, CLASSIFY, CLASSIFY_MOVES],
         groups: &[MOTION_GROUP, GEOMETRY_GROUP, CLASSIFY_GROUP],
     },
+    // In the order of `WETTED`, and always the last. Only made once something is wet.
+    wet_pass("cs_shade_standard", WET_SHADER),
+    wet_pass("cs_shade_prototype", WET_SHADER),
+    wet_pass("cs_shade_clearcoat", WET_SHADER),
+    wet_pass("cs_shade_foliage", WET_SHADER),
+    wet_pass("cs_shade_ground", &[COMMON, TYPES, GEOMETRY, GUSTS, WIND, RESOLVE, MOVES, PROTOTYPE, SHADE, COVER, DROPS, PUDDLES, WET, DRIFT, GROUND]),
+    wet_pass("cs_shade_plain", WET_SHADER),
 ];
 
 /// Where [`PASSES`] holds each entry point.
@@ -109,6 +138,9 @@ const GROUND_PASS: usize = 6;
 const MOTION_PASS: usize = 7;
 const PLAIN_PASS: usize = 8;
 const CLASSIFY_MOVES_PASS: usize = 9;
+/// The stages that have a second version for wet surfaces. What shines by itself looks the same in the rain.
+const WETTED: [usize; 6] = [SHADE_PASS, SHADE_PASS + 1, SHADE_PASS + 2, SHADE_PASS + 4, GROUND_PASS, PLAIN_PASS];
+const WET_PASS: usize = PASSES.len() - WETTED.len();
 /// `PLAIN_TILES` in classify.wgsl, a list beside those of the classes.
 const PLAIN_TILES: u32 = 8;
 /// Classes that have a shader here.
@@ -120,6 +152,21 @@ const SHADED_NAMES: [&str; SHADED.len()] =
 
 /// Pixels of a tile each way.
 const TILE: u32 = 8;
+
+/// What the shaders of the materials read and write of a view, in group 0.
+fn shade_entries(targets: &ViewResources) -> [(u32, BindingResource<'_>); 6] {
+    fn image(target: &Target) -> BindingResource<'_> {
+        BindingResource::TextureView(&target.view)
+    }
+    [
+        (0, targets.uniform.as_entire_binding()),
+        (1, BindingResource::TextureView(&targets.visibility.view)),
+        (2, image(&targets.gb_color)),
+        (3, image(&targets.gb_normal)),
+        (4, image(&targets.gb_params)),
+        (5, image(&targets.hdr)),
+    ]
+}
 
 fn with_groups<'a>(encoder: &'a mut Commands<'_>, groups: [&wgpu::BindGroup; 4]) -> &'a mut wgpu::ComputePass<'static> {
     let pass = encoder.compute("cs_shade");
@@ -269,7 +316,7 @@ struct ViewGroups {
 }
 
 pub struct Material {
-    /// In the order of [`PASSES`], without the last.
+    /// In the order of [`PASSES`], up to the last that every scene needs.
     stages: Vec<Stage>,
     /// Sorts the tiles and finds the motion. Made with the others while its switch is on, else when it is first wanted.
     classify_moves: Option<Stage>,
@@ -279,6 +326,10 @@ pub struct Material {
     views: Vec<Option<ViewGroups>>,
     /// With the generation of the maps.
     maps: Option<(u64, wgpu::BindGroup)>,
+    /// In the order of [`WETTED`], without the last if nothing is plain.
+    wet: Late<Vec<Stage>>,
+    /// Group 0 of those by view, for the generations of the view and of the scene.
+    wet_views: Vec<Option<([u64; 2], wgpu::BindGroup)>>,
 }
 
 fn tiles_of(size: [u32; 2]) -> [u32; 2] {
@@ -299,7 +350,25 @@ impl Material {
             scene: None,
             views: vec![],
             maps: None,
+            wet: Late::default(),
+            wet_views: vec![],
         }
+    }
+
+    /// The pipelines for wet surfaces, ahead of the first frame, if this world needs them. An editor doesn't have them ready
+    /// either: they are as much work as all others here, and few scenes have rain.
+    pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D) {
+        let needed = world.weather.as_ref().is_some_and(Weather3D::gets_wet);
+        self.wet.prepare(needed, || Self::wet_stages(gpu));
+    }
+
+    pub fn is_making(&self) -> bool {
+        self.wet.is_making()
+    }
+
+    #[cfg(test)]
+    pub fn has_wet(&self) -> bool {
+        self.wet.is_made()
     }
 
     /// Makes the pipelines again from new shaders. The textures stay.
@@ -307,7 +376,9 @@ impl Material {
         self.stages = Self::stages(gpu, FIXED_SUN);
         self.classify_moves = BOTH_AT_ONCE.on().then(|| Self::classify_moves(gpu));
         (self.scene, self.maps) = (None, None);
+        self.wet = Late::default();
         self.views.clear();
+        self.wet_views.clear();
     }
 
     fn classify_moves(gpu: &Gpu) -> Stage {
@@ -330,6 +401,21 @@ impl Material {
             CLASSIFY_PASS => Stage::new(gpu, &PASSES[at], &classify, &[]),
             PLAIN_PASS => Stage::new(gpu, &PASSES[at], &shade, &[("FIXED_SUN", f64::from(u8::from(sun))), plain]),
             _ => Stage::new(gpu, &PASSES[at], if at == GROUND_PASS { &ground } else { &shade }, &[("FIXED_SUN", f64::from(u8::from(sun)))]),
+        })
+    }
+
+    fn wet_stages(gpu: &Gpu) -> Vec<Stage> {
+        let module = |label, pass: usize| {
+            let source = wgpu::ShaderSource::Wgsl(PASSES[pass].source().into());
+            crate::trial::our_module(&gpu.device, wgpu::ShaderModuleDescriptor { label: Some(label), source })
+        };
+        let place = |wetted: usize| WETTED.iter().position(|pass| *pass == wetted).unwrap_or(0);
+        let shade = module("shade.wgsl, wet", WET_PASS);
+        let ground = module("ground.wgsl, wet", WET_PASS + place(GROUND_PASS));
+        let count = if crate::trial::PLAIN_TILES.on() { WETTED.len() } else { place(PLAIN_PASS) };
+        at_once(count, |at| {
+            let constants: &[(&str, f64)] = if WETTED[at] == PLAIN_PASS { &[("PLAIN_ONLY", 1.0)] } else { &[] };
+            Stage::new(gpu, &PASSES[WET_PASS + at], if WETTED[at] == GROUND_PASS { &ground } else { &shade }, constants)
         })
     }
 
@@ -386,27 +472,36 @@ impl Material {
         }
     }
 
+    /// Makes the group of the wet surfaces of a view again, if something behind it was replaced. `false` if there is nothing to
+    /// draw them with yet.
+    fn refresh_wet(&mut self, ctx: &FrameContext<'_>) -> bool {
+        // Light probes and reflection probes keep what they saw. They would have to look again with every drop.
+        let Some(weather) = ctx.world.weather.as_ref().filter(|weather| weather.gets_wet() && !ctx.targets.capture) else {
+            return false;
+        };
+        // It starts to be made with the first drop, and by then nothing is wet yet.
+        let (Some(stages), Some(cover)) = (self.wet.get(ctx.gpu, Self::wet_stages), ctx.scene.cover.view()) else { return false };
+        if !weather.is_wet() {
+            return false;
+        }
+        self.wet_views.resize_with(view_slots(ctx), || None);
+        let made_for = [ctx.targets.generation(), ctx.scene.generation()];
+        let group = &mut self.wet_views[ctx.view_index];
+        if group.as_ref().is_none_or(|(old, _)| *old != made_for) {
+            let mut entries = shade_entries(ctx.targets).to_vec();
+            entries.push((7, BindingResource::TextureView(cover)));
+            *group = Some((made_for, stages[0].bind(ctx.gpu, 0, &entries)));
+        }
+        true
+    }
+
     fn view_groups(&self, gpu: &Gpu, targets: &ViewResources) -> ViewGroups {
-        let uniform = (0, targets.uniform.as_entire_binding());
-        let visibility = (1, BindingResource::TextureView(&targets.visibility.view));
-        let output = |binding, target: &'_ Target| (binding, target.view.clone());
-        let outputs = [
-            output(2, &targets.gb_color),
-            output(3, &targets.gb_normal),
-            output(4, &targets.gb_params),
-            output(5, &targets.hdr),
-        ];
-        let outputs = outputs.each_ref().map(|(binding, view)| (*binding, BindingResource::TextureView(view)));
-        let [color, normal, params, hdr] = outputs;
+        let [uniform, visibility, ..] = shade_entries(targets);
         let motion = (6, BindingResource::TextureView(&targets.motion.view));
         ViewGroups {
             generation: targets.generation(),
             classify: self.stages[CLASSIFY_PASS].bind(gpu, 0, std::slice::from_ref(&visibility)),
-            shade: self.stages[SHADE_PASS].bind(
-                gpu,
-                0,
-                &[uniform.clone(), visibility.clone(), color, normal, params, hdr],
-            ),
+            shade: self.stages[SHADE_PASS].bind(gpu, 0, &shade_entries(targets)),
             motion: self.stages[MOTION_PASS].bind(gpu, 0, &[uniform, visibility, motion, (9, BindingResource::TextureView(&targets.depth.view))]),
         }
     }
@@ -468,22 +563,39 @@ impl Material {
     /// Fills the G-buffer, and the HDR image with what shines by itself.
     pub fn shade(&mut self, ctx: &mut FrameContext<'_>) {
         self.refresh(ctx);
+        let is_wet = self.refresh_wet(ctx);
         let (Some(scene), Some(view), Some((_, maps))) = (&self.scene, &self.views[ctx.view_index], &self.maps) else { return };
         let groups = [&view.shade, &scene.geometry, &scene.shade, maps];
+        let wet = match self.wet_views.get(ctx.view_index) {
+            Some(Some((_, group))) if is_wet => self.wet.made().map(|stages| (stages, group)),
+            _ => None,
+        };
+        // Unlit surfaces have no wet version, so group 0 changes from one to the other.
+        let set = |pass: &mut wgpu::ComputePass<'static>, at: usize| {
+            let place = WETTED.iter().position(|wetted| *wetted == at);
+            match wet {
+                Some((stages, group)) => {
+                    let stage = place.and_then(|place| stages.get(place));
+                    pass.set_pipeline(&stage.unwrap_or(&self.stages[at]).pipeline);
+                    pass.set_bind_group(0, if stage.is_some() { group } else { &view.shade }, &[]);
+                }
+                None => pass.set_pipeline(&self.stages[at].pipeline),
+            }
+        };
         // They share a pass, unless each of them is timed.
         let is_timed = ctx.targets.parts.is_some();
         let mut pass = with_groups(&mut ctx.encoder, groups);
         let used = classes_of(&ctx.world.materials);
         for (at, class) in SHADED.into_iter().enumerate().filter(|(_, class)| used >> class & 1 != 0) {
-            pass.set_pipeline(&self.stages[SHADE_PASS + at].pipeline);
+            set(pass, SHADE_PASS + at);
             pass.dispatch_workgroups_indirect(&self.tiles.buffer, u64::from(class) * 16);
             if is_timed {
                 ctx.part(SHADED_NAMES[at]);
                 pass = with_groups(&mut ctx.encoder, groups);
             }
         }
-        if let Some(plain) = self.stages.get(PLAIN_PASS) {
-            pass.set_pipeline(&plain.pipeline);
+        if self.stages.len() > PLAIN_PASS {
+            set(pass, PLAIN_PASS);
             pass.dispatch_workgroups_indirect(&self.tiles.buffer, u64::from(PLAIN_TILES) * 16);
         }
     }

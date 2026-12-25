@@ -68,6 +68,44 @@ impl Stage {
     }
 }
 
+/// The picture hears from physics what is under a roof, and at once when a roof is gone.
+#[test]
+fn it_stays_dry_under_a_roof() {
+    use crate::nature::Weather;
+    use crate::physics3d::{BodyKind3D, Collider3D, RigidBody3D};
+    let mut stage = Stage::new();
+    let block = |world: &mut World, at: Vec3, size: Vec3| {
+        let id = place(world, at);
+        world.add(id, Collider3D { size, ..Default::default() });
+        id
+    };
+    block(&mut stage.world, Vec3::NEG_Y * 0.5, Vec3::new(200.0, 1.0, 200.0));
+    let roof = block(&mut stage.world, Vec3::Y * 3.0, Vec3::new(6.0, 0.2, 6.0));
+    let lift = block(&mut stage.world, Vec3::new(12.0, 4.0, 0.0), Vec3::new(4.0, 0.2, 4.0));
+    stage.world.add(lift, RigidBody3D { kind: BodyKind3D::Kinematic, ..Default::default() });
+    stage.world.fixed_update(1.0 / 60.0);
+    assert!(stage.frame().weather.is_none(), "a scene without weather has none");
+    let sky = stage.world.spawn("Sky");
+    stage.world.add(sky, Weather { clouds: 1.0, ..Default::default() });
+    stage.world.fixed_update(1.0 / 60.0);
+    assert!(stage.frame().weather.as_ref().unwrap().cover.is_none(), "nobody asks for roofs before it rains");
+    stage.world.get_mut::<Weather>(sky).unwrap().rain = 1.0;
+    let open = |stage: &mut Stage, place: Vec3| {
+        stage.world.fixed_update(1.0 / 60.0);
+        stage.frame().weather.as_ref().unwrap().cover.as_ref().unwrap().open(place)
+    };
+    // Until all of the map is known.
+    for _ in 0..300 {
+        open(&mut stage, Vec3::ZERO);
+    }
+    let at = [Vec3::ZERO, Vec3::Y * 3.1, Vec3::X * 12.0, Vec3::X * -8.0].map(|place| open(&mut stage, place));
+    assert_eq!(at, [0.0, 1.0, 1.0, 1.0], "under the roof, on it, under a lift and in the open");
+    stage.world.destroy(roof);
+    // Its cells are more than the rays of one frame.
+    let after = [(); 3].map(|_| open(&mut stage, Vec3::ZERO));
+    assert_eq!(after[2], 1.0, "the roof is still there");
+}
+
 fn x_of(rows: [[f32; 4]; 3]) -> f32 {
     rows[0][3]
 }
@@ -681,6 +719,35 @@ fn a_material_component_replaces_the_slot_it_names() {
     let frame = stage.frame();
     assert_eq!(colors(&frame, id), [1.0, 1.0]);
     assert_eq!(instance(&frame, id).1.material_base, instance(&frame, plain).1.material_base);
+}
+
+/// Rain makes stone darker than metal, whoever says that it is one.
+#[test]
+fn a_material_knows_how_much_water_it_takes_in() {
+    use crate::nature::MadeOf::{self, Metal, Stone, Wood};
+    use crate::physics3d::Collider3D;
+    let mut stage = Stage::new();
+    let wall = place(&mut stage.world, Vec3::Y);
+    stage.world.add(wall, PrototypeBlock3D::default());
+    let model = stage.mesh(Vec3::ZERO);
+    let soaks = |stage: &mut Stage, id: EntityId, slot: usize| {
+        let frame = stage.frame();
+        let base = instance(&frame, id).1.material_base as usize;
+        frame.materials[frame.instance_materials[base + slot] as usize].flags >> MATERIAL_SOAKS_SHIFT
+    };
+    let of = |made: MadeOf| GpuMaterial::default().soaking(made.facts().soaks).flags >> MATERIAL_SOAKS_SHIFT;
+    assert!(of(Stone) > of(Metal));
+    assert_eq!([soaks(&mut stage, wall, 0), soaks(&mut stage, model, 0)], [0, 0], "nobody has said anything");
+    let collider = stage.world.add(wall, Collider3D { made_of: Stone, ..Default::default() }).unwrap();
+    assert_eq!(soaks(&mut stage, wall, 0), of(Stone));
+    stage.world.get_mut::<Collider3D>(wall).unwrap().made_of = Metal;
+    assert_eq!(soaks(&mut stage, wall, 0), of(Metal));
+    stage.world.remove(collider);
+    assert_eq!(soaks(&mut stage, wall, 0), 0);
+    // Each material of a model for itself, and the collider for those that say nothing.
+    stage.world.add(model, Collider3D { made_of: Metal, ..Default::default() });
+    stage.world.add(model, Material3D { slot: "right".into(), made_of: Wood, ..Default::default() });
+    assert_eq!([0, 1].map(|slot| soaks(&mut stage, model, slot)), [Metal, Wood].map(of));
 }
 
 #[test]

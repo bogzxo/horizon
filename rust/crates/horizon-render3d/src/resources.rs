@@ -188,6 +188,8 @@ pub struct SceneResources {
     pub sky: SkyMaps,
     /// What the ground remembers, for grass and snow. It has a generation of its own.
     pub tracks: crate::tracks::TracksMap,
+    /// What lies above each place around the camera. Nothing before there is a weather.
+    pub cover: crate::weather::CoverMap,
 }
 
 impl SceneResources {
@@ -241,6 +243,7 @@ impl SceneResources {
             material_maps: Maps::empty(gpu),
             sky: SkyMaps::empty(gpu),
             tracks: crate::tracks::TracksMap::empty(gpu),
+            cover: Default::default(),
         };
         let template = [[0u32, 1, 1, 0]; NODE_ARGS as usize];
         gpu.queue.write_buffer(&this.args_template, 0, bytemuck::cast_slice(&template));

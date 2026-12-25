@@ -57,6 +57,7 @@ fn change_to(to: impl Fn(usize) -> Option<f32>) -> Change {
         snow: to(4),
         clouds: to(5),
         temperature: to(6),
+        fog: None,
     }
 }
 

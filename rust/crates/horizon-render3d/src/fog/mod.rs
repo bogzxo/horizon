@@ -21,7 +21,7 @@ use crate::light::{ARRIVING, FROXEL_GRID, froxel_view};
 use crate::pass::*;
 use crate::inputs::Input;
 use crate::resources::{Gpu, HDR_FORMAT};
-use crate::shaders::{COMMON, FOG, FOG_LOOK, GI, SHADOW, TYPES, VOLUMES};
+use crate::shaders::{CLOUDS, COMMON, FOG, FOG_LOOK, GI, SHADOW, TYPES, VOLUMES};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::{GpuSkyLight, SKY_LIGHT, bind, filtering, over_hdr, texture_smooth};
 use crate::trial::FOG_BEHIND;
@@ -32,7 +32,7 @@ mod tests;
 const C: ShaderStages = ShaderStages::COMPUTE;
 const F: ShaderStages = ShaderStages::FRAGMENT;
 const DEEP: TextureViewDimension = TextureViewDimension::D3;
-const SHADER: &[&str] = &[COMMON, TYPES, SKY_LIGHT, SHADOW, FROXEL_GRID, ARRIVING, VOLUMES, GI, FOG_LOOK, FOG];
+const SHADER: &[&str] = &[COMMON, TYPES, SKY_LIGHT, CLOUDS, SHADOW, FROXEL_GRID, ARRIVING, VOLUMES, GI, FOG_LOOK, FOG];
 
 /// The fewest and the most places that [`Settings3D::fog_size`](crate::Settings3D::fog_size) may ask for each way.
 const SIZES: [u32; 2] = [16, 256];

@@ -264,6 +264,15 @@ mod imp {
             }
         }
 
+        /// Nobody but the frames of a film mixes from now on.
+        fn leave_device(&mut self) {
+            if !self.offline_locked {
+                self.offline_locked = true;
+                let _ = self.device.stop();
+                self.device = AudioDevice::disabled(self.mixer.clone());
+            }
+        }
+
         fn sync_pause(&self) {
             let want_paused = self.user_paused || self.host_paused || self.held;
             if want_paused {
@@ -313,6 +322,7 @@ mod imp {
     /// mixer with any active scene world.
     pub fn install(engine: &mut GameEngine, config: AudioConfig) -> &mut AudioSystem {
         if engine.resources.get::<AudioSystem>().is_none() {
+            let config = if engine.films_sound() { AudioConfig { mode: AudioMode::Offline, ..config } } else { config };
             let system = AudioSystem::with_run_mode(config, engine.config.mode);
             let mixer = system.mixer().clone();
             engine.resources.insert(system);
@@ -345,12 +355,17 @@ mod imp {
     /// and `HORIZON_AUDIO`, preserving any pre-installed offline mixer.
     pub fn activate_host(engine: &mut GameEngine) {
         let run_mode = engine.config.mode;
+        let films = engine.films_sound();
         if let Some(system) = engine.resources.get_mut::<AudioSystem>() {
+            if films {
+                system.leave_device();
+            }
             system.activate_for_host(run_mode);
             let mixer = system.mixer().clone();
             engine.resources.insert(mixer);
         } else {
-            let system = AudioSystem::with_run_mode(AudioConfig::auto(), run_mode);
+            let config = if films { AudioConfig { mode: AudioMode::Offline, ..AudioConfig::auto() } } else { AudioConfig::auto() };
+            let system = AudioSystem::with_run_mode(config, run_mode);
             let mixer = system.mixer().clone();
             engine.resources.insert(system);
             engine.resources.insert(mixer);
