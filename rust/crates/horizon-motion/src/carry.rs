@@ -4,7 +4,8 @@
 //! figure stands, in the space of the model: which way the axes of a bone point is different in every program. Arms and legs
 //! that hang in another direction in that pose are laid on each other before, so a T pose goes with an A pose. The way of the
 //! hips is as much longer or shorter as the legs are. At last the legs are bent once more until the feet are where the same
-//! scale puts them, so a foot that stands still in the file stands still on the figure.
+//! scale puts them, so a foot that stands still in the file stands still on the figure. Arms are bent once more as well while
+//! a hand is on the ground, because who has longer ones would reach through it.
 
 use std::collections::BTreeMap;
 
@@ -29,7 +30,8 @@ pub enum Way {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Carry {
     pub way: Way,
-    /// Bends the legs so that the feet are where they are in the file, and holds those still that stand.
+    /// Bends the legs so that the feet are where they are in the file, and holds those still that stand. Hands on the ground
+    /// are held on it in the same way.
     pub feet: bool,
     /// Frames a second. Keys that say nothing are left out afterwards.
     pub rate: f32,
@@ -56,6 +58,14 @@ const STANDS: f32 = 0.22;
 const LOW: f32 = 0.12;
 /// Seconds within which a foot is caught and let go.
 const EASES: f32 = 0.1;
+/// How high the lowest joint of a hand is in the file while the hand counts as one on the ground, and from where on it
+/// doesn't at all, in lengths of a leg. The same below the ground, where a hand hangs that holds on to an edge.
+const PRESSES: f32 = 0.08;
+const HANGS: f32 = 0.3;
+const BELOW: f32 = -0.05;
+const DEEP: f32 = -0.15;
+/// The joints of a hand are inside of it, so the lowest is at least this high.
+const PALM: f32 = 0.012;
 /// Part of its length that a leg is stretched to at most. A straight one snaps when it bends again.
 const STRETCH: f32 = 0.998;
 /// What keys may be off, in radians and in lengths of a leg.
@@ -138,6 +148,9 @@ struct Frame {
     legs: Vec3,
     feet: [Vec3; 2],
     toes: [f32; 2],
+    hands: [Vec3; 2],
+    /// How high the lowest joint of each hand is above the ground of the file.
+    palms: [f32; 2],
 }
 
 /// Makes a clip of `from` into one of `to`. `body` says what the joints of the file are, and `own` those of the figure.
@@ -177,6 +190,13 @@ pub fn carry_over(from: &Motion, body: &Body, clip: &Clip, to: &Motion, own: &Bo
     let scale = target.leg / source.leg;
     let map = |at: Vec3| Vec3::new(at.x * scale, target.ground + target.ankle + (at.y - source.ankle) * scale, at.z * scale);
     let joint = |role: Role| body.get(role).unwrap_or_default();
+    // The joints of a hand that both have.
+    let of_hand = |side: Side| {
+        let fingers = FINGERS.into_iter().flat_map(move |finger| (0..3).map(move |number| Role::Finger(side, finger, number)));
+        let both = |role: &Role| body.get(*role).and(own.get(*role)).is_some();
+        std::iter::once(Role::Hand(side)).chain(fingers).filter(both).collect::<Vec<_>>()
+    };
+    let hands = SIDES.map(of_hand);
     let mut frames = vec![];
     let (mut pose, mut places) = (vec![], vec![]);
     for time in &times {
@@ -192,9 +212,14 @@ pub fn carry_over(from: &Motion, body: &Body, clip: &Clip, to: &Motion, own: &Bo
             legs: map((at(Role::UpperLeg(Side::Left)) + at(Role::UpperLeg(Side::Right))) * 0.5),
             feet: SIDES.map(|side| map(at(Role::Foot(side)))),
             toes: SIDES.map(|side| toes(side) * scale),
+            hands: SIDES.map(|side| map(at(Role::Hand(side)))),
+            palms: [0, 1].map(|side: usize| {
+                let lowest = hands[side].iter().map(|role| at(*role).y).fold(f32::MAX, f32::min);
+                (lowest - source.ground) * scale
+            }),
         });
     }
-    if frames.iter().any(|f| !f.legs.is_finite() || f.feet.iter().any(|foot| !foot.is_finite()) || f.since.iter().any(|q| !q.is_finite())) {
+    if frames.iter().any(|f| !f.legs.is_finite() || f.feet.iter().chain(&f.hands).any(|at| !at.is_finite()) || f.since.iter().any(|q| !q.is_finite())) {
         return Err(odd("its joints go to places that are not finite"));
     }
     for frame in 1..frames.len() {
@@ -211,14 +236,27 @@ pub fn carry_over(from: &Motion, body: &Body, clip: &Clip, to: &Motion, own: &Bo
     set_out(&mut frames, how.way, apart, &target, own);
 
     let from_where = sources(&source, body, &target, own);
-    let mut figure = Figure::new(to, own, &target);
+    let mut figure = Figure::new(to, own, &target, upright * ours.z_axis, &hands);
     let mut turned: BTreeMap<usize, Vec<Quat>> = from_where.keys().map(|joint| (*joint, vec![])).collect();
     let hips = own.get(Role::Hips).unwrap_or_default();
     let mut hips_at = vec![];
-    for frame in &frames {
+    // Where the hands of the figure would be, before one is held.
+    let mut held: [Vec<Vec3>; 2] = [vec![], vec![]];
+    if how.feet && frames.iter().any(|frame| frame.palms.iter().any(|palm| on_ground(*palm, target.leg) > 0.0)) {
+        for frame in &frames {
+            figure.stand(frame, &from_where);
+            figure.put_feet(frame);
+            held.iter_mut().zip(figure.hands()).for_each(|(held, hand)| held.push(hand));
+        }
+        hold_hands(&mut held, &frames, apart, &target);
+    }
+    for (number, frame) in frames.iter().enumerate() {
         figure.stand(frame, &from_where);
         if how.feet {
             figure.put_feet(frame);
+        }
+        if let [Some(left), Some(right)] = [0, 1].map(|side: usize| held[side].get(number)) {
+            figure.put_hands(frame, [*left, *right]);
         }
         for (joint, turns) in &mut turned {
             turns.push(figure.pose[*joint].rotation);
@@ -326,34 +364,57 @@ fn sources(source: &Stand, body: &Body, target: &Stand, own: &Body) -> BTreeMap<
 
 /// Holds each foot still for as long as it stands, and lets it go again within a moment.
 fn hold_feet(frames: &mut [Frame], apart: f32, target: &Stand) {
-    let eases = ((EASES / apart).round() as usize).max(1);
     for side in 0..2 {
-        let stands: Vec<bool> = (0..frames.len())
-            .map(|at| {
-                let (before, after) = (at.saturating_sub(1), (at + 1).min(frames.len() - 1));
-                let way = frames[after].feet[side] - frames[before].feet[side];
-                let fast = way.length() / ((after - before).max(1) as f32 * apart * target.leg);
-                fast < STANDS && frames[at].feet[side].y < target.ground + target.ankle + LOW * target.leg
-            })
-            .collect();
-        let mut at = 0;
-        while at < frames.len() {
-            let end = at + stands[at..].iter().take_while(|stands| **stands).count();
-            if end - at > 2 {
-                let still = frames[at..end].iter().map(|frame| frame.feet[side]).sum::<Vec3>() / (end - at) as f32;
-                let last = frames.len();
-                for (number, frame) in frames[at..end].iter_mut().enumerate() {
-                    // A clip that begins or ends while the foot stands may go round, and there it isn't let go.
-                    let into = if at == 0 { eases } else { number + 1 };
-                    let out = if end == last { eases } else { end - at - number };
-                    let held = (into.min(out) as f32 / eases as f32).min(1.0);
-                    let held = held * held * (3.0 - 2.0 * held);
-                    let foot = &mut frame.feet[side];
-                    *foot = foot.lerp(Vec3::new(still.x, foot.y, still.z), held);
-                }
+        let mut feet: Vec<Vec3> = frames.iter().map(|frame| frame.feet[side]).collect();
+        let low = target.ground + target.ankle + LOW * target.leg;
+        let stands: Vec<bool> = (0..feet.len()).map(|at| is_slow(&feet, at, apart, target) && feet[at].y < low).collect();
+        hold(&mut feet, &stands, apart);
+        frames.iter_mut().zip(feet).for_each(|(frame, foot)| frame.feet[side] = foot);
+    }
+}
+
+/// The same for hands that are on the ground and still in the file. `held` is where the figure has its own.
+fn hold_hands(held: &mut [Vec<Vec3>; 2], frames: &[Frame], apart: f32, target: &Stand) {
+    for (side, held) in held.iter_mut().enumerate() {
+        let theirs: Vec<Vec3> = frames.iter().map(|frame| frame.hands[side]).collect();
+        let presses = |at: usize| on_ground(frames[at].palms[side], target.leg) >= 1.0;
+        let stands: Vec<bool> = (0..theirs.len()).map(|at| is_slow(&theirs, at, apart, target) && presses(at)).collect();
+        hold(held, &stands, apart);
+    }
+}
+
+/// Up to 1 for a hand whose lowest joint is this high above the ground.
+fn on_ground(palm: f32, leg: f32) -> f32 {
+    let palm = palm / leg;
+    let share = ((HANGS - palm) / (HANGS - PRESSES)).min((palm - DEEP) / (BELOW - DEEP)).clamp(0.0, 1.0);
+    share * share * (3.0 - 2.0 * share)
+}
+
+fn is_slow(places: &[Vec3], at: usize, apart: f32, target: &Stand) -> bool {
+    let (before, after) = (at.saturating_sub(1), (at + 1).min(places.len() - 1));
+    let way = places[after] - places[before];
+    way.length() / ((after - before).max(1) as f32 * apart * target.leg) < STANDS
+}
+
+/// Leaves what `stands` in one place over the ground.
+fn hold(places: &mut [Vec3], stands: &[bool], apart: f32) {
+    let eases = ((EASES / apart).round() as usize).max(1);
+    let last = places.len();
+    let mut at = 0;
+    while at < last {
+        let end = at + stands[at..].iter().take_while(|stands| **stands).count();
+        if end - at > 2 {
+            let still = places[at..end].iter().sum::<Vec3>() / (end - at) as f32;
+            for (number, place) in places[at..end].iter_mut().enumerate() {
+                // A clip that begins or ends while it stands may go round, and there it isn't let go.
+                let into = if at == 0 { eases } else { number + 1 };
+                let out = if end == last { eases } else { end - at - number };
+                let held = (into.min(out) as f32 / eases as f32).min(1.0);
+                let held = held * held * (3.0 - 2.0 * held);
+                *place = place.lerp(Vec3::new(still.x, place.y, still.z), held);
             }
-            at = end.max(at + 1);
         }
+        at = end.max(at + 1);
     }
 }
 
@@ -397,20 +458,29 @@ struct Figure<'a> {
     turns: BTreeMap<usize, Quat>,
     hips: usize,
     legs: [[Option<usize>; 4]; 2],
+    /// Upper arm, forearm and hand.
+    arms: [[Option<usize>; 3]; 2],
+    /// The joints of each hand that count for how high it is.
+    palms: [Vec<usize>; 2],
+    /// Where it has its back.
+    back: Vec3,
     /// Where the hips are, seen from the middle between the thighs.
     above: Vec3,
     hips_at: Vec3,
 }
 
 impl<'a> Figure<'a> {
-    fn new(rig: &'a Rig, own: &Body, target: &'a Stand) -> Self {
+    fn new(rig: &'a Rig, own: &Body, target: &'a Stand, back: Vec3, hands: &[Vec<Role>; 2]) -> Self {
         let legs = SIDES.map(|side| {
             [Role::UpperLeg(side), Role::LowerLeg(side), Role::Foot(side), Role::Toes(side)].map(|role| own.get(role))
         });
+        let arms = SIDES.map(|side| [Role::UpperArm(side), Role::LowerArm(side), Role::Hand(side)].map(|role| own.get(role)));
+        let palms = [0, 1].map(|side: usize| hands[side].iter().filter_map(|role| own.get(*role)).collect());
         let hips = own.get(Role::Hips).unwrap_or_default();
         let thigh = |side: usize| legs[side][0].map_or(Vec3::ZERO, |joint| target.places[joint]);
         let above = target.places[hips] - (thigh(0) + thigh(1)) * 0.5;
-        Self { rig, target, pose: vec![], places: vec![], turns: BTreeMap::new(), hips, legs, above, hips_at: Vec3::ZERO }
+        let (pose, places, turns) = (vec![], vec![], BTreeMap::new());
+        Self { rig, target, pose, places, turns, hips, legs, arms, palms, back, above, hips_at: Vec3::ZERO }
     }
 
     fn stand(&mut self, frame: &Frame, from: &BTreeMap<usize, From>) {
@@ -445,42 +515,74 @@ impl<'a> Figure<'a> {
         }
     }
 
+    fn at(&self, joint: usize) -> Vec3 {
+        self.places[joint].translation.into()
+    }
+
+    fn hands(&self) -> [Vec3; 2] {
+        self.arms.map(|arm| arm[2].map_or(Vec3::ZERO, |hand| self.at(hand)))
+    }
+
     /// Bends the legs until the ankles are where they belong. The knee stays on its side.
     fn put_feet(&mut self, frame: &Frame) {
-        let at = |figure: &Self, joint: usize| Vec3::from(figure.places[joint].translation);
         for (side, leg) in self.legs.into_iter().enumerate() {
             let [Some(thigh), Some(shin), Some(foot), toes] = leg else { continue };
-            let (top, knee, ankle) = (at(self, thigh), at(self, shin), at(self, foot));
+            let ankle = self.at(foot);
             let mut goal = frame.feet[side];
             // Toes of another length would go through the ground, unless they are below it in the file as well.
             if let Some(toes) = toes {
                 let lowest = (self.target.places[toes].y).min(self.target.ground + frame.toes[side].max(-0.05 * self.target.leg));
-                let is = goal.y + at(self, toes).y - ankle.y;
+                let is = goal.y + self.at(toes).y - ankle.y;
                 goal.y += (lowest - is).clamp(0.0, 0.1 * self.target.leg);
             }
-            let (upper, lower) = (top.distance(knee), knee.distance(ankle));
-            let reach = goal - top;
-            let far = reach.length().clamp((upper - lower).abs() + 1.0e-4 * self.target.leg, (upper + lower) * STRETCH);
-            let Some(along) = reach.try_normalize() else { continue };
-            let Some(was) = (ankle - top).try_normalize() else { continue };
-            let swing = Quat::from_rotation_arc(was, along);
-            // Where the knee points, and for a straight leg where the toes do.
-            let forward = toes.map_or(Vec3::ZERO, |toes| at(self, toes) - ankle);
-            let mut points = swing * (knee - top).reject_from_normalized(was);
-            if points.length() < 0.01 * upper {
-                points += (swing * forward).reject_from_normalized(along).normalize_or_zero() * 0.01 * upper;
-            }
-            let Some(points) = points.reject_from_normalized(along).try_normalize() else { continue };
-            let share = ((upper * upper + far * far - lower * lower) / (2.0 * upper * far)).clamp(-1.0, 1.0);
-            let bent = top + (along * share + points * (1.0 - share * share).sqrt()) * upper;
-            let ends = top + along * far;
-            let turn = |from: Vec3, to: Vec3| Quat::from_rotation_arc(from.normalize_or(Vec3::Y), to.normalize_or(Vec3::Y));
-            for (joint, by) in [(thigh, turn(knee - top, bent - top)), (shin, turn(ankle - knee, ends - bent))] {
-                if let Some(turn) = self.turns.get_mut(&joint) {
-                    *turn = (by * *turn).normalize();
-                }
-            }
+            // A straight leg bends to where the toes point.
+            let forward = toes.map_or(Vec3::ZERO, |toes| self.at(toes) - ankle);
+            self.bend([thigh, shin, foot], goal, forward);
         }
         self.place();
+    }
+
+    /// Bends the arms until hands that are on the ground in the file are on it here. `held` is where they are over it.
+    fn put_hands(&mut self, frame: &Frame, held: [Vec3; 2]) {
+        for (side, arm) in self.arms.into_iter().enumerate() {
+            let [Some(upper), Some(lower), Some(hand)] = arm else { continue };
+            let share = on_ground(frame.palms[side], self.target.leg);
+            if share <= 0.0 {
+                continue;
+            }
+            let lowest = self.palms[side].iter().map(|joint| self.at(*joint).y).fold(f32::MAX, f32::min);
+            let wanted = self.target.ground + frame.palms[side].max(PALM * self.target.leg);
+            let goal = held[side] + Vec3::Y * (wanted - lowest) * share;
+            // A straight arm bends with the elbow to the back, as it is turned.
+            let back = self.turns.get(&upper).map_or(self.back, |turn| *turn * self.target.turns[upper].inverse() * self.back);
+            self.bend([upper, lower, hand], goal, back);
+        }
+        self.place();
+    }
+
+    /// Turns the two bones between three joints until the last of them is at `goal`, or as near as they reach. The joint in
+    /// the middle stays on its side, or goes `forward` if there is none.
+    fn bend(&mut self, [upper, lower, end]: [usize; 3], goal: Vec3, forward: Vec3) {
+        let (top, middle, last) = (self.at(upper), self.at(lower), self.at(end));
+        let (above, below) = (top.distance(middle), middle.distance(last));
+        let reach = goal - top;
+        let far = reach.length().clamp((above - below).abs() + 1.0e-4 * self.target.leg, (above + below) * STRETCH);
+        let Some(along) = reach.try_normalize() else { return };
+        let Some(was) = (last - top).try_normalize() else { return };
+        let swing = Quat::from_rotation_arc(was, along);
+        let mut points = swing * (middle - top).reject_from_normalized(was);
+        if points.length() < 0.01 * above {
+            points += (swing * forward).reject_from_normalized(along).normalize_or_zero() * 0.01 * above;
+        }
+        let Some(points) = points.reject_from_normalized(along).try_normalize() else { return };
+        let share = ((above * above + far * far - below * below) / (2.0 * above * far)).clamp(-1.0, 1.0);
+        let bent = top + (along * share + points * (1.0 - share * share).sqrt()) * above;
+        let ends = top + along * far;
+        let turn = |from: Vec3, to: Vec3| Quat::from_rotation_arc(from.normalize_or(Vec3::Y), to.normalize_or(Vec3::Y));
+        for (joint, by) in [(upper, turn(middle - top, bent - top)), (lower, turn(last - middle, ends - bent))] {
+            if let Some(turn) = self.turns.get_mut(&joint) {
+                *turn = (by * *turn).normalize();
+            }
+        }
     }
 }

@@ -4,7 +4,7 @@ use glam::{Affine3A, Quat, Vec3};
 use horizon_mesh3d::import::NoFiles;
 use horizon_mesh3d::rig::{Between, Clip, Joint, Keys, Placement, Rig, Track, turn_of};
 
-use crate::body::{Body, Finger, Role, SIDES, Side};
+use crate::body::{Body, FINGERS, Finger, Role, SIDES, Side};
 use crate::{Carry, Motion, MotionError, Way, at_rest, carry_over, read};
 
 /// Numbers that look like chance and are the same in every run.
@@ -315,6 +315,58 @@ fn a_foot_that_stands_stays_where_it_is() {
     assert!(held < 0.01, "the foot slides by {held} m");
     assert!(loose > held * 3.0, "held {held}, loose {loose}");
     assert!(low < 0.65, "the hips only go down to {low} m");
+}
+
+/// The lowest joint of a hand, and where the hand and the elbow are.
+fn hand_of(rig: &Rig, own: &Body, clip: &Clip, side: Side, time: f32) -> (f32, Vec3, Vec3) {
+    let places = places(rig, clip, time);
+    let at = |role: Role| own.get(role).map(|joint| Vec3::from(places[joint].translation));
+    let fingers = FINGERS.into_iter().flat_map(|finger| (0..3).map(move |number| Role::Finger(side, finger, number)));
+    let lowest = std::iter::once(Role::Hand(side)).chain(fingers).filter_map(at).map(|at| at.y).fold(f32::MAX, f32::min);
+    (lowest, at(Role::Hand(side)).unwrap(), at(Role::LowerArm(side)).unwrap())
+}
+
+#[test]
+fn a_hand_on_the_ground_neither_sinks_in_nor_hovers() {
+    let from = motion(person(USUAL, mixamo));
+    let body = Body::of(&from.rig);
+    // Lies on straight arms with the front down. The hands are flat, and their joints 4 cm above the ground.
+    let out = |side: Side| if side == Side::Left { -FRAC_PI_2 } else { FRAC_PI_2 };
+    let clip = clip(
+        &from.rig,
+        &body,
+        1.0,
+        |_| Vec3::NEG_Y * 0.43,
+        |role, _| match role {
+            Role::UpperArm(side) | Role::LowerArm(side) => Quat::from_rotation_z(out(side)),
+            Role::Hand(side) | Role::Finger(side, ..) => Quat::from_rotation_y(out(side)),
+            _ => Quat::from_rotation_x(FRAC_PI_2),
+        },
+    );
+    assert!((hand_of(&from.rig, &body, &clip, Side::Left, 0.5).0 - 0.04).abs() < 0.005);
+    // The arms are as long, and the legs are shorter, so the shoulders are lower.
+    for (legs, scale) in [([0.3, 0.35], 0.65 / 0.9), ([0.5, 0.55], 1.05 / 0.9)] {
+        let to = motion(person(Build { thigh: legs[0], shin: legs[1], seed: 9, ..USUAL }, unreal));
+        let own = Body::of(&to.rig);
+        let carried = |feet: bool| carry_over(&from, &body, &clip, &to, &own, &Carry { feet, ..Default::default() }).unwrap();
+        let (held, loose) = (carried(true), carried(false));
+        for side in SIDES {
+            let first = hand_of(&to.rig, &own, &held, side, 0.0).1;
+            for time in [0.0, 0.4, 1.0] {
+                let (lowest, hand, elbow) = hand_of(&to.rig, &own, &held, side, time);
+                assert!(hand.with_y(0.0).distance(first.with_y(0.0)) < 0.002, "it slides from {first} to {hand}");
+                let is = hand_of(&to.rig, &own, &loose, side, time).0;
+                if scale < 1.0 {
+                    assert!((lowest - 0.04 * scale).abs() < 0.005, "the hand is {lowest} m above the ground");
+                    assert!(is < -0.05, "{is}");
+                    assert!(elbow.z < hand.z - 0.05, "the elbow {elbow} bends to the head, the hand is at {hand}");
+                } else {
+                    // Arms that are too short reach as far as they can.
+                    assert!(lowest > 0.03 && lowest <= is + 0.002, "{lowest} and {is}");
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -711,7 +763,17 @@ fn real_files_are_read_and_carried_over() {
                     let begun = std::time::Instant::now();
                     match carry_over(&motion, &body, clip, figure, own, &Carry::default()) {
                         Err(error) => println!("  FAILS {}: {error}", clip.name),
-                        Ok(carried) => println!("  {}: {:.2} s, {:?}", carried.name, carried.seconds, begun.elapsed()),
+                        Ok(carried) => {
+                            let took = begun.elapsed();
+                            let loose = carry_over(&motion, &body, clip, figure, own, &Carry { feet: false, ..Default::default() }).unwrap();
+                            // How deep a hand goes at most, with it held and without.
+                            let lowest = |clip: &Clip| {
+                                let times = (0..=(clip.seconds * 30.0) as usize).map(|frame| frame as f32 / 30.0);
+                                let hands = times.flat_map(|time| SIDES.map(|side| hand_of(&figure.rig, own, clip, side, time).0));
+                                hands.fold(f32::MAX, f32::min)
+                            };
+                            println!("  {}: {:.2} s, {took:?}, hands down to {:.3}, loose {:.3}", carried.name, carried.seconds, lowest(&carried), lowest(&loose));
+                        }
                     }
                 }
                 damage(&name, &bytes, if bytes.len() < 300_000 { 400 } else { 20 });
