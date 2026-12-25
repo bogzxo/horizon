@@ -1872,7 +1872,8 @@ fn a_fall_goes_on_the_same_after_a_snapshot() {
 /// A game can be saved in the tick in which somebody falls or gets up, between two steps of physics.
 #[test]
 fn a_fall_that_only_begins_or_ends_goes_on_the_same_after_a_snapshot() {
-    for lies in [0, 1, 40, 400] {
+    // The second one gets up again before the step in which it would have fallen.
+    for (lies, gets_up) in [(0, false), (0, true), (1, true), (40, true), (400, true)] {
         let mut scene = Scene::default();
         scene.ground();
         let figure = scene.entity("figure", at(Vec3::ZERO));
@@ -1880,8 +1881,8 @@ fn a_fall_that_only_begins_or_ends_goes_on_the_same_after_a_snapshot() {
         scene.crate_at(Vec3::Y * 3.0, 20.0);
         scene.step();
         scene.physics.set_ragdoll(figure, &Ragdoll3DSetup { tone: 0.5, tone_fade: 0.5, ..pole(None, Vec3::Y * 0.3) });
-        if lies > 0 {
-            (0..lies).for_each(|_| scene.step());
+        (0..lies).for_each(|_| scene.step());
+        if gets_up {
             scene.physics.remove_ragdoll(figure);
         }
         let mut bytes = Vec::new();
@@ -1892,7 +1893,7 @@ fn a_fall_that_only_begins_or_ends_goes_on_the_same_after_a_snapshot() {
         scene.physics.decode(&bytes, &shapes).unwrap();
         scene.physics.write_back(&mut scene.world);
         for (tick, (one, other)) in first.iter().zip(run(&mut scene)).enumerate() {
-            assert!(*one == other, "after {lies} steps the digests differ at tick {tick} after the restore");
+            assert!(*one == other, "after {lies} steps, up {gets_up}, the digests differ at tick {tick} after the restore");
         }
     }
 }
