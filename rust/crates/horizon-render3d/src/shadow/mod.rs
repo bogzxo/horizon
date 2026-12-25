@@ -49,6 +49,7 @@ use crate::frame::FrameContext;
 use crate::pass::*;
 use crate::inputs::Input;
 use crate::resources::{DEPTH_FORMAT, Gpu, MAX_LIGHTS, SceneResources, read_both_ways, storage_buffer, uniform_buffer};
+use crate::wind::{Sways, Wind};
 use crate::{Camera, Projection3D, RenderWorld3D, View3D};
 
 pub use self::passes::PASSES;
@@ -639,7 +640,7 @@ fn what_waits(state: &[u32], slots: &[[u32; 4]], known: &str) -> String {
 }
 
 /// The wind for whoever reads shadows, as shadow.wgsl has it from `SHADOW_WIND` on.
-fn wind_words(wind: &crate::wind::Wind) -> Vec<u32> {
+fn wind_words(wind: &Wind) -> Vec<u32> {
     let table = wind.table();
     let low = |word: i32| i32::from(word as u16 as i16);
     let phases = |of: fn(&[i32; 4]) -> i32| table.phases.iter().map(move |words| of(words) as f32 / 2047.0);

@@ -31,6 +31,7 @@ use crate::resources::{
 use crate::shaders::{COMMON, GEOMETRY, TYPES};
 use crate::shadow::MAX_INSTANCES;
 use crate::view::{self, ViewInputs};
+use crate::wind::Sways;
 use crate::{
     Caps3D, DebugView, GpuLayers, LightStore, PageJobs, Pick3D, PickAnswer, PickTicket, RenderWorld3D, Stats3D, View3D,
 };

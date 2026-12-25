@@ -57,6 +57,7 @@ pub use horizon_graphics as graphics;
 #[cfg(feature = "assets")]
 pub use horizon_hidl as hidl;
 pub use horizon_input as input;
+pub use horizon_nature as nature;
 pub use horizon_layout as layout;
 #[cfg(feature = "effects")]
 pub use horizon_lighting as lighting;

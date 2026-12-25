@@ -1,7 +1,8 @@
 //! Snapshot codecs for the stock 2D scene components and resources implemented here.
 
 use glam::Vec2;
-use horizon_scene::{Component, SnapshotCodecs, SnapshotError};
+use horizon_nature::{Happenings, Weather, WeatherNow};
+use horizon_scene::{Component, SnapshotCodecs, SnapshotError, decode_snapshot_state, encode_snapshot_state};
 
 use crate::components2d::{
     CanvasLayer, CombatShape2D, HitShape2D, Hitbox2D, Hurtbox2D, SpriteQueue,
@@ -268,6 +269,10 @@ pub fn standard_snapshot_codecs(
             Ok(ComponentNames { entries })
         },
     )?;
+    codecs.component("horizon.weather/1", encode_snapshot_state::<Weather>, decode_snapshot_state::<Weather>)?;
+    codecs.resource("horizon.weather-now/1", encode_snapshot_state::<WeatherNow>, decode_snapshot_state::<WeatherNow>)?;
+    // Nothing in the next tick depends on it.
+    codecs.host_resource::<Happenings>();
     #[cfg(feature = "nanite")]
     crate::components3d::register_snapshot_codecs(&mut codecs)?;
     #[cfg(feature = "scripting")]
@@ -277,7 +282,6 @@ pub fn standard_snapshot_codecs(
     #[cfg(feature = "effects")]
     {
         use crate::components2d::PipelineSettings2D;
-        use horizon_scene::{decode_snapshot_state, encode_snapshot_state};
         light_codec(&mut codecs)?;
         codecs.component(
             "horizon.render-pipeline-2d/1",

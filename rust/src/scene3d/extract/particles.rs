@@ -11,7 +11,7 @@ use super::super::textures::{TextureTable, Used};
 use super::super::uses::{UseTable, UsesId};
 use crate::components2d::ParticleSpace;
 use crate::components3d::{
-    AssetPath, Material3D, ParticleBlend3D, ParticleEmitter3D, ParticleLands3D, ParticleLook3D, ParticleShape3D, WorldEnvironment3D,
+    AssetPath, Material3D, ParticleBlend3D, ParticleEmitter3D, ParticleLands3D, ParticleLook3D, ParticleShape3D,
 };
 use crate::physics3d::Physics3D;
 use crate::render3d::wind::IN_A_GUST;
@@ -170,7 +170,8 @@ pub(super) struct Flows {
 pub(super) struct Around<'w> {
     pub world: &'w World,
     pub time: f64,
-    pub look: Option<&'w WorldEnvironment3D>,
+    /// Metres a second of the wind, on average.
+    pub wind: Vec3,
     pub camera: Option<Vec3>,
     /// The last frame is, or will be, on the screen.
     pub drawn: bool,
@@ -195,7 +196,7 @@ impl Flows {
         self.walk = self.walk.wrapping_add(1);
         let physics = around.world.resources.get::<Physics3D>();
         // They may land where the strongest gust carries them.
-        let wind = around.look.map_or(Vec3::ZERO, |look| super::wind_of(look, around.time).speed()) * IN_A_GUST;
+        let wind = around.wind * IN_A_GUST;
         let mut budget = RAYS;
         for (component, place) in &self.listed {
             let Some(from) = around.world.component::<ParticleEmitter3D>(*component) else { continue };
@@ -470,7 +471,7 @@ mod tests {
             let entity = self.world.entity(self.id)?;
             let component = entity.component_infos().next()?.id;
             self.flows.listed.push((component, Affine3::from_translation(place)));
-            let around = Around { world: &self.world, time, look: None, camera: Some(Vec3::new(5.0, 2.0, 5.0)), drawn: true, cut: false };
+            let around = Around { world: &self.world, time, wind: Vec3::ZERO, camera: Some(Vec3::new(5.0, 2.0, 5.0)), drawn: true, cut: false };
             self.flows.go_on(&around, &mut self.materials, &mut self.textures, &mut self.uses, &mut vec![]);
             self.flows.out.first().cloned()
         }

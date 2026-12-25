@@ -141,8 +141,6 @@ fn every_component(mut each: impl FnMut(&'static str, &mut dyn FnMut(&mut World,
             reflections: Switch3D::Off,
             triangle_budget: 2_000_000,
             detail_distance: 60.0,
-            wind_strength: 0.4,
-            wind_direction: 30.0,
         },
         ReflectionProbe3D {
             size: Vec3::new(24.0, 4.0, 16.0),
