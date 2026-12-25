@@ -861,68 +861,6 @@ fn fill_presets(heap: &mut Heap, table: Handle<hidl_runtime::Map>) -> Result<(),
     Ok(())
 }
 
-/// `await 30fr`, `await 500ms` and `await 2s` as `await wait(..)`, on the same lines. The compiler makes a
-/// plain yield of a duration literal, which the VM does not suspend on. Comments and text are left alone.
-fn wait_on_durations(text: &str) -> std::borrow::Cow<'_, str> {
-    if !text.contains("await") {
-        return text.into();
-    }
-    let bytes = text.as_bytes();
-    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_' || b >= 0x80;
-    let mut out = String::new();
-    let mut copied = 0;
-    let mut at = 0;
-    while at < bytes.len() {
-        let rest = &text[at..];
-        if rest.starts_with("//") {
-            at += rest.find('\n').unwrap_or(rest.len());
-        } else if rest.starts_with("/*") {
-            at += rest.find("*/").map_or(rest.len(), |end| end + 2);
-        } else if bytes[at] == b'"' || bytes[at] == b'\'' {
-            let quote = bytes[at];
-            at += 1;
-            while at < bytes.len() && bytes[at] != quote {
-                at += if bytes[at] == b'\\' { 2 } else { 1 };
-            }
-            at += 1;
-        } else if rest.starts_with("await")
-            && !(at > 0 && word(bytes[at - 1]))
-            && !rest[5..].starts_with(|c: char| c.is_alphanumeric() || c == '_')
-        {
-            at += 5;
-            let start = at + (text[at..].len() - text[at..].trim_start().len());
-            let tail = &text[start..];
-            let digits = tail
-                .find(|c: char| !(c.is_ascii_digit() || c == '_' || c == '.'))
-                .unwrap_or(tail.len());
-            if digits == 0 || !tail.starts_with(|c: char| c.is_ascii_digit()) {
-                continue;
-            }
-            let Some(unit) = ["fr", "ms", "s"].into_iter().find(|u| tail[digits..].starts_with(u))
-            else {
-                continue;
-            };
-            let end = start + digits + unit.len();
-            if bytes.get(end).is_some_and(|&b| word(b) || b == b'.' || b == b'(') {
-                continue;
-            }
-            out.push_str(&text[copied..start]);
-            out.push_str("wait(");
-            out.push_str(&text[start..end]);
-            out.push(')');
-            copied = end;
-            at = end;
-        } else {
-            at += 1;
-        }
-    }
-    if copied == 0 {
-        return text.into();
-    }
-    out.push_str(&text[copied..]);
-    out.into()
-}
-
 /// What the scripts of a project have in common, as [`transform_sources`] and [`compile_texts`] need it.
 #[derive(Clone, Default)]
 pub(super) struct Rules {
@@ -1073,9 +1011,6 @@ fn transform(source: &ScriptSource, rules: &Rules, offered: &[(&str, char)]) -> 
         text.push_str(&source.text[cut..]);
     } else {
         text.push_str(&source.text);
-    }
-    if let std::borrow::Cow::Owned(waited) = wait_on_durations(&text) {
-        text = waited;
     }
     let mut factories = String::new();
     for line in source.text.lines() {
