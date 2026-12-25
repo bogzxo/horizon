@@ -62,6 +62,8 @@ pub struct Frame {
     pub cpu_ms: [f64; 2],
     /// Milliseconds of each step of `FRAME`, if the backend has timestamps. Of a frame shortly before this one.
     pub ms: Option<Vec<f64>>,
+    /// What some of the steps consist of, of the same frame as `ms`.
+    pub parts: Vec<(&'static str, f32)>,
 }
 
 pub struct Stage {
@@ -374,6 +376,7 @@ impl Stage {
             shadow_new: new,
             cpu_ms,
             ms: (ms.len() == FRAME.len()).then_some(ms),
+            parts: stats.gpu_parts.clone(),
         };
         self.table = table;
         Ok(frame)

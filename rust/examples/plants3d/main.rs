@@ -383,6 +383,7 @@ mod run {
                 let text = crate::report::write(&stage, &scene, settings.options.size, settings.options.wind, &frames);
                 print!("{text}");
                 std::fs::write(settings.out.join(format!("report_{name}.txt")), text)?;
+                std::fs::write(settings.out.join(format!("frames_{name}.csv")), crate::report::table(&frames))?;
                 if settings.bare {
                     continue;
                 }
