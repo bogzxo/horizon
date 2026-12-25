@@ -1977,6 +1977,7 @@ fn the_course_is_the_same_compiled_in_development() {
 struct Busy {
     in_space: bool,
     files: Files,
+    script: ScriptSource,
     edited: ScriptSource,
 }
 
@@ -2071,7 +2072,8 @@ impl Busy {
         }
         let script = String::from_utf8(files.0["scripts/Probe.hor"].clone()).unwrap();
         let edited = script.replace("t % 3 == 0", "t % 2 == 0").replace("var seen", "var extra: int = 5;\n    var seen");
-        Self { in_space, files, edited: ScriptSource::new("scripts/Probe.hor", edited) }
+        let [script, edited] = [script, edited].map(|text| ScriptSource::new("scripts/Probe.hor", text));
+        Self { in_space, files, script, edited }
     }
 
     /// What is not a script's doing, before `tick`.
@@ -2133,6 +2135,11 @@ impl Busy {
         game.host.keep_whole_every(1);
         let first = self.run(game, 1);
         for back_to in [75, 61, 59, 33, 0] {
+            // Whoever goes on from an older tick does so with the script that was saved last, so it is the first one again
+            // before the edit comes a second time.
+            if back_to < 59 {
+                game.host.reload_scripts(&mut game.world, std::slice::from_ref(&self.script)).unwrap();
+            }
             game.host.rewind_to_tick(&mut game.world, back_to).unwrap();
             let again = self.run(game, back_to + 1);
             same(&format!("{name} after a rewind to {back_to}"), back_to + 1, &first[back_to as usize..], &again);
