@@ -231,7 +231,9 @@ pub struct Player {
 
 #[cfg(feature = "scripting")]
 impl Player {
-    fn fault(&self, fault: ScriptFault) {
+    /// What the scripts printed up to there comes first. After a fault no tick ends any more that would print it.
+    fn fault(&self, host: &mut GameplayHost, fault: ScriptFault) {
+        say(&host.take_output());
         complain(&format!("script fault: {fault}"));
     }
 
@@ -251,7 +253,7 @@ impl Player {
                 self.tick_done(host, ctx);
                 return true;
             }
-            Err(fault) => self.fault(fault),
+            Err(fault) => self.fault(host, fault),
         }
         false
     }
@@ -455,10 +457,10 @@ impl Scene2DApp for Player {
             };
             input.said = said;
             if let Err(fault) = host.begin_tick(ctx.world, &input) {
-                return self.fault(fault);
+                return self.fault(&mut host, fault);
             }
             if let Err(fault) = host.fixed_tick(ctx.world, dt, &input) {
-                return self.fault(fault);
+                return self.fault(&mut host, fault);
             }
             if host.is_stopped() {
                 return self.hold(ctx);
@@ -476,7 +478,7 @@ impl Scene2DApp for Player {
         {
             let mut host = gameplay.borrow_mut();
             if let Err(fault) = host.end_tick(ctx.world, dt) {
-                self.fault(fault);
+                self.fault(&mut host, fault);
             }
             if host.is_stopped() {
                 return self.hold(ctx);
