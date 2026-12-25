@@ -30,7 +30,13 @@ fn draw_bricks(visible: u32, item: GpuVisibleCluster, local: u32) {
     let layer = local & 7u;
     let cells = (geometry_heap[words + (layer >> 2u)] >> ((layer & 3u) * 8u)) & 255u;
     if cells == 0u { return; }
-    let start = heap_vec4(lattice);
+    var start = heap_vec4(lattice);
+    // The wind moves a brick as a whole, so its cells stay on a grid. All four vertices of a brick have the same wind word.
+    if sways(item.cluster, item.instance) {
+        let word = wind_word(item.cluster, data, brick << 2u);
+        let steps = sway_steps(word, item.instance, (headers[item.cluster].layout_bits >> SWAY_SHIFT) & 31u, gust_of(item.instance, false), false);
+        start = vec4<f32>(start.xyz + vec3<f32>(steps) * heap_vec4(data).w, start.w);
+    }
     let packed = geometry_heap[words + 2u];
     let place = vec3<f32>(vec3<u32>(packed, packed >> 11u, packed >> 22u) & vec3<u32>(2047u, 2047u, 1023u)) * 4.0;
 
