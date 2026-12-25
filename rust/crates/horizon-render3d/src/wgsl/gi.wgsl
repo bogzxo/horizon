@@ -31,7 +31,7 @@ const TRIAL_PROBE_FRONT = 0u;
 const TRIAL_PROBE_OPEN = 0u;
 /// Whether a place that nobody is known to see gets what most of the probes around it have, `doubt_middle` in trial.rs. With their mean one
 /// that stands in the sun behind a wall, or in the dark behind the thing that has just gone, decides alone.
-const TRIAL_DOUBT_MIDDLE = 1u;
+const TRIAL_DOUBT_MIDDLE = 0u;
 /// Where `volume_light` was last asked for light, and the way the surface there faces without its bumps. That is 0 in the air, and
 /// wherever it doesn't matter who stands behind.
 struct Asked { at: vec3<f32>, way: vec3<f32> }
