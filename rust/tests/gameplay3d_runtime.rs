@@ -376,13 +376,28 @@ fn host_binds_every_schema_entry_of_2d() {
     let scene = format!("scene 2d\n{scene}");
     let mut files = Files::new(&[("scripts/Probe.hor", &script), ("scenes/Main.scene.hor", &scene), ("maps/small.tmx", map)]);
     files.0.insert("assets/tone.wav".into(), tone());
-    let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
-    // The physics doesn't know the floor before the first step.
-    game.world.fixed_update(DT);
-    for _ in 0..3 {
-        game.step();
-        assert_eq!((game.text("missing").as_str(), game.host.take_output().as_str()), ("", ""));
+    let mut games = vec![boot(&files, "scenes/Main.scene.hor", on_the_vm)];
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    games.push(boot_compiled(&files));
+    for mut game in games {
+        // The physics doesn't know the floor before the first step.
+        game.world.fixed_update(DT);
+        for _ in 0..3 {
+            game.step();
+            let said = game.host.take_output();
+            assert_eq!((game.text("missing").as_str(), said.as_str()), ("", ""), "{}", game.host.tier());
+        }
     }
+}
+
+/// The game on machine code, as it is published.
+#[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+fn boot_compiled(files: &Files) -> Game {
+    let build = horizon::gameplay::build_native_image_for(&files.project()).unwrap();
+    let from_image = |project, assets| GameplayHost::for_project_with_image(project, assets, &build.image).unwrap();
+    let game = boot(files, "scenes/Main.scene.hor", from_image);
+    assert!(matches!(game.host.tier(), ScriptTier::Native { .. }), "{}", game.host.tier());
+    game
 }
 
 #[test]
@@ -392,13 +407,17 @@ fn host_binds_every_schema_entry() {
     assert!(project.is_3d);
     // What the compiler resolves a project with is what the host installs.
     assert_eq!(schema::host_names(true), schema::NAMES_3D);
-    let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
-    for _ in 0..3 {
-        game.step();
-        assert_eq!(game.text("missing"), "");
-        assert_eq!(game.host.take_output(), "");
+    let mut games = vec![boot(&files, "scenes/Main.scene.hor", on_the_vm)];
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    games.push(boot_compiled(&files));
+    for mut game in games {
+        for _ in 0..3 {
+            game.step();
+            let said = game.host.take_output();
+            assert_eq!((game.text("missing").as_str(), said.as_str()), ("", ""), "{}", game.host.tier());
+        }
+        assert_eq!(game.text("names"), "camera_blockerscratelook_xprefabs/thing.prefab.hor");
     }
-    assert_eq!(game.text("names"), "camera_blockerscratelook_xprefabs/thing.prefab.hor");
 }
 
 /// The engine's own component types for 3D, under the names documents use.

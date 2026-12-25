@@ -890,6 +890,35 @@ fn what_a_script_draws_is_there_for_its_ticks_and_no_part_of_the_game() {
     assert_eq!(snapshot(&game), before);
 }
 
+/// Nothing is imported in either script, as in a game that somebody writes.
+#[test]
+fn a_script_calls_the_engine_or_what_the_project_has_by_that_name() {
+    let script = r#"namespace A;
+behaviour Probe {
+    var way: f32 = 0.0;
+    var got: text = "";
+    on start() {
+        play_sound("assets/tone.wav");
+        debug.line(me.at, vec2(9.0, 9.0), 0xff4040);
+        tween(this.way, to: 8.0, time: 100ms);
+        this.got = $"{own_or_not()}";
+    }
+}"#;
+    let game = |more: &str| {
+        let more = vec![("scripts/More.hor", format!("namespace A;\n{more}").into_bytes())];
+        let mut game = Game::with("project { namespace: A }", script, "entity Probe { Probe probe {} }", None, more);
+        game.steps(12);
+        game
+    };
+    let usual = game("func own_or_not(): text => \"engine\";");
+    assert_eq!((usual.text("got").as_str(), number(&usual, "way")), ("engine", 8.0));
+    assert!(usual.loudest() > 0.0);
+    // The other file has a `play_sound` of its own, which nobody hears.
+    let own = game("var told = \"\";\nfunc own_or_not(): text => told;\nfunc play_sound(what: text) { told = what; }");
+    assert_eq!((own.text("got").as_str(), number(&own, "way")), ("assets/tone.wav", 8.0));
+    assert_eq!(own.loudest(), 0.0);
+}
+
 /// A shot in every tick, and music that a script starts.
 const SHOTS: &str = r#"behaviour Probe {
     var tick: int = 0;

@@ -956,10 +956,30 @@ impl Rules {
     }
 }
 
+/// What a script gets from the prelude when it names it, and what stands behind the name then. The table of the engine says
+/// it, except for what depends on the project. Without the import the compiler takes such a name for something of the host.
+fn by_name(is_3d: bool) -> Vec<(&'static str, char)> {
+    let fixed = [("quit", '('), ("save", '('), ("load", '('), ("change_scene", '('), ("scenes", '.'), ("pipeline", '.')];
+    let table = if is_3d { &schema::D3 } else { &schema::D2 };
+    let functions = table.functions.iter().map(|function| (function.name, '('));
+    // The host has the others itself.
+    let names = schema::host_names(is_3d).iter().filter(|name| declares(prelude(is_3d), name));
+    fixed.into_iter().chain(functions).chain(names.map(|name| (*name, '.'))).collect()
+}
+
+/// Whether a line of the script begins with a declaration of `name`, which counts in all files of its namespace. One
+/// further in belongs to a class or a function.
+fn declares(text: &str, name: &str) -> bool {
+    text.lines().any(|line| {
+        let mut words = line.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+        matches!(words.next(), Some("func" | "let" | "var" | "const" | "class")) && words.next() == Some(name)
+    })
+}
+
 /// A source file as it is compiled: its namespace, if it has none, and the import of the prelude on its first
-/// line (so no line moves), and a `__make_X` factory for each `component X` behind its last line.
-fn transform(source: &ScriptSource, rules: &Rules) -> String {
-    let is_3d = rules.is_3d;
+/// line (so no line moves), and a `__make_X` factory for each `component X` behind its last line. `offered` is
+/// what the prelude has [`by_name`].
+fn transform(source: &ScriptSource, rules: &Rules, offered: &[(&str, char)]) -> String {
     let mut text = String::with_capacity(source.text.len() + 256);
     let (cut, named) = header(&source.text);
     let namespace = match &rules.namespace {
@@ -969,17 +989,9 @@ fn transform(source: &ScriptSource, rules: &Rules) -> String {
     // An import names a module relative to the importing file's folder.
     let up = "../".repeat(source.path.matches('/').count());
     let prelude_import = if !source.text.contains(&format!("from \"{up}horizon.hor\"")) {
-        let pipeline = if mentions(&source.text, "pipeline", '.') { ", pipeline" } else { "" };
-        let pipeline3d =
-            if is_3d && mentions(&source.text, "pipeline3d", '.') { ", pipeline3d" } else { "" };
-        let quit = if mentions(&source.text, "quit", '(') { ", quit" } else { "" };
-        let save = if mentions(&source.text, "save", '(') { ", save" } else { "" };
-        let load = if mentions(&source.text, "load", '(') { ", load" } else { "" };
-        let change_scene = if mentions(&source.text, "change_scene", '(') { ", change_scene" } else { "" };
-        let scenes = if mentions(&source.text, "scenes", '.') { ", scenes" } else { "" };
-        format!(
-            "{namespace}import {{ spawn, destroy{quit}{save}{load}{change_scene}{scenes}{pipeline}{pipeline3d} }} from \"{up}horizon.hor\"; "
-        )
+        let named = offered.iter().filter(|(name, then)| mentions(&source.text, name, *then));
+        let named: String = named.map(|(name, _)| format!(", {name}")).collect();
+        format!("{namespace}import {{ spawn, destroy{named} }} from \"{up}horizon.hor\"; ")
     } else {
         namespace
     };
@@ -1067,8 +1079,8 @@ pub(super) fn transform_sources(
     sources: &[ScriptSource],
     rules: &Rules,
 ) -> Result<Vec<(String, String)>, GameplayError> {
-    let own = prelude(rules.is_3d).to_owned() + &scenes_of(&rules.scenes);
-    let mut texts = vec![(PRELUDE_PATH.to_owned(), own)];
+    let engine = prelude(rules.is_3d).to_owned() + &scenes_of(&rules.scenes);
+    let mut texts = vec![(PRELUDE_PATH.to_owned(), engine)];
     let mut problems = Vec::new();
     let mut chosen: Vec<Cow<'_, str>> = Vec::with_capacity(sources.len());
     for source in sources {
@@ -1094,8 +1106,11 @@ pub(super) fn transform_sources(
             }
         }
     }
+    // What the project has itself by such a name wins.
+    let mut offered = by_name(rules.is_3d);
+    offered.retain(|(name, _)| !chosen.iter().any(|text| declares(text, name)));
     let whole = |(source, text): (&ScriptSource, Cow<'_, str>)| {
-        let text = transform(&ScriptSource::new(source.path.as_str(), text), rules);
+        let text = transform(&ScriptSource::new(source.path.as_str(), text), rules, &offered);
         (source.path.clone(), text)
     };
     texts.extend(sources.iter().zip(chosen).map(whole));
