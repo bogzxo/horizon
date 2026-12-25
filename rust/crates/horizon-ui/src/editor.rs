@@ -3306,6 +3306,7 @@ impl Widget for CodeEditor {
                 theme,
             );
 
+            let mut marks = marks::LineMarks::default();
             for (idx, vrow) in vrows.iter().enumerate() {
                 let di = first_row + idx;
                 let y = bounds.y - scroll.y + di as f32 * row_h;
@@ -3541,7 +3542,7 @@ impl Widget for CodeEditor {
                 }
 
                 canvas.clipped(text_viewport, |c| {
-                    self.paint_marks(c, line, (vis_start, vis_end), &row, (y, row_h), theme);
+                    self.paint_marks(c, line, (vis_start, vis_end), &row, (y, row_h), theme, &mut marks);
                     if self.doc.has_selection() {
                         self.paint_selection_range(
                             c,
