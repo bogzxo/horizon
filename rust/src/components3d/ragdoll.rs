@@ -265,6 +265,7 @@ fn begin(world: &World, id: EntityId, dt: f32) -> Option<(Lying, Ragdoll3DSetup,
     let speed = carrier.and_then(|carrier| world.get::<CharacterBody3D>(carrier)).map_or(Vec3::ZERO, |body| body.velocity);
     let setup = Ragdoll3DSetup {
         parts: plan.start(rig, &matrix, [&now, &before], (speed, ragdoll.most_spin), dt),
+        pair: plan.thighs,
         mass: ragdoll.mass,
         friction: ragdoll.friction,
         tone: ragdoll.tone,
