@@ -113,11 +113,13 @@ fn apart(a: &[[i32; 3]], b: &[[i32; 3]]) -> [f32; 2] {
 const SAME: [f32; 2] = [0.02, 0.05];
 /// Those with [`SAME`] only do less for the same picture. The others leave something out, and the limits are how much of it nobody
 /// sees.
-const WAYS: [(&str, [f32; 2]); 55] = [
+const WAYS: [(&str, [f32; 2]); 58] = [
     ("", SAME),
     ("few_passes=1", SAME),
     ("close_apart=20", SAME),
     ("close_apart=20,few_passes=1", SAME),
+    ("close_apart=20,hand_early=1", SAME),
+    ("close_apart=20,few_passes=1,hand_early=1", SAME),
     ("left_tiles=1", SAME),
     ("left_tiles=2", SAME),
     ("known_lists=0", SAME),
@@ -131,6 +133,8 @@ const WAYS: [(&str, [f32; 2]); 55] = [
     ("bits_apart=2", SAME),
     ("sort_tiles=1", SAME),
     ("sort_tiles=2", SAME),
+    ("short_ask=1", SAME),
+    ("short_ask=1,sort_tiles=1", SAME),
     ("sort_tiles=1,shadow_turns=1", [0.03, 0.1]),
     ("sort_tiles=1,shadow_turns=2", [0.1, 0.5]),
     ("sort_tiles=1,light_turns=1", [0.03, 0.1]),
@@ -145,9 +149,8 @@ const WAYS: [(&str, [f32; 2]); 55] = [
     ("one_pane=1", SAME),
     ("quick_lamps=1", [0.03, 0.1]),
     ("hidden_casters=1", SAME),
-    ("hidden_lamps=1", SAME),
     ("hidden_sun=1", SAME),
-    ("hidden_lamps=1,hidden_sun=1,bits_apart=2", SAME),
+    ("hidden_sun=1,bits_apart=2", SAME),
     ("shared_masks=1", SAME),
     ("classify_moves=1", SAME),
     ("classify_moves=1,plain_tiles=1", SAME),

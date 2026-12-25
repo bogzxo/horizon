@@ -245,10 +245,15 @@ fn light_under(blade: f32, shade: vec4<f32>) -> vec3<f32> {
 }
 /// The last parameter of a leaf, see shade.wgsl: its class, and how much of what it mirrors is lost in the shade.
 fn leaf_with(sun: f32) -> f32 { return f32(FOLIAGE | (u32((1.0 - sun) * 15.0 + 0.5) << 4u)) / 255.0; }
-/// What a meadow mirrors of the sky and the sun where its shade is no more to be seen. Upright blades hide the most of that from each
-/// other, and level ground does not. So without this a slope became pale where the last blades are.
-const MIRRORS = 0.12;
-fn mirrors_at(settled: f32) -> f32 { return mix(1.0, MIRRORS, settled * field.eye.w); }
+/// What a meadow mirrors of the sky and the sun where a pixel has many blades. Upright ones hide the most of that from each other, and
+/// level ground does not. So without this a slope became pale where the last blades are, and nearly white against the sun.
+const MIRRORS = 0.25;
+fn mirrors_at(distance: f32) -> f32 { return mix(1.0, MIRRORS, smoothstep(4.0, 25.0, distance) * field.eye.w); }
+/// How much darker a meadow is than its ground because one sees into it. More blades hide more of what lies in the light, and what is
+/// left is greener. Measured on the same hill with blades and without, for 0.6, 1 and 2 times the blades.
+fn deep(here: Ground) -> vec3<f32> {
+    return vec3<f32>(0.945, 0.955, 0.89) - vec3<f32>(0.127, 0.117, 0.183) * min(field.amount * here.density, 2.5);
+}
 /// What grows close to the ground between the blades. Each kind has patches of its own, and they run into each other.
 const CLOVER = 0u; const PLANTAIN = 1u; const LYING = 2u;
 struct Leaf {
@@ -675,7 +680,7 @@ fn left_beside(at: vec3<f32>, fine: f32) -> f32 {
 /// The colour of what lies there and how much of it is mixed in, and what it is made of, which is 0 where most is still the ground.
 struct Lies { color: vec4<f32>, params: vec4<f32> }
 fn made_of(light: vec3<f32>, distance: f32) -> vec4<f32> {
-    return vec4<f32>(film(1.0), light.y, 0.0, leaf_with(light.z * mirrors_at(settled(distance))));
+    return vec4<f32>(film(1.0), light.y, 0.0, leaf_with(light.z * mirrors_at(distance)));
 }
 /// Where grass is dense, old blades cover the ground, and little light comes down to them. Between them stays what was there.
 /// The normal is that of the ground.
@@ -748,7 +753,7 @@ fn fallen_at(at: vec4<f32>) -> Lies {
     let light = light_under(much, shade_in(cover(here, distance), steep, softened(distance)));
     let colors = rained_on(colors_on(earth, 1.0 / DRY), earth.gives, p + view.camera_pos, here.normal);
     var color = mix(mix(colors.low, colors.high, 0.3) * DRY * bright, colors.bare, gone) * light.x;
-    if meadow > 0.0 && gone > 0.0 { color *= mix(1.0, 0.76 + 0.48 * tufts(place, pixel / max(steep, 0.15)), meadow * gone); }
+    if meadow > 0.0 && gone > 0.0 { color *= mix(vec3<f32>(1.0), deep(here) * (0.88 + 0.24 * tufts(place, pixel / sqrt(max(steep, 0.05)))), meadow * gone); }
     let mixed_in = vec4<f32>(sqrt(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0))) * (there_is / whole), whole);
     if PART == 2u && there_is > 0.5 { return Lies(mixed_in, made_of(light, distance)); }
     return Lies(mixed_in, vec4<f32>(0.0));
@@ -785,7 +790,10 @@ fn fs_grass(in: Blade) -> Written {
     out.color = vec4<f32>(sqrt(color), 0.0);
     out.normal = pack2x16snorm(select(folded, p, n.z >= 0.0));
     // The blades around it stand before the bright sky near the horizon, which is most of what an upright blade mirrors.
-    out.params = vec4<f32>(film(mix(0.6, 0.9, in.settled)), light.y, THROUGH * (1.0 - in.settled), leaf_with(light.z * light.z * mix(0.6, 1.0, in.settled) * mirrors_at(in.settled)));
+    // Far ones that stand against the sun were a pale band before the ground behind them, so with a meadow that goes on they keep less.
+    let away = away_from(in.position);
+    let clear = mix(mix(0.6, 1.0, in.settled), mix(0.6, 0.4, smoothstep(8.0, 30.0, away)), field.eye.w);
+    out.params = vec4<f32>(film(mix(0.6, 0.9, in.settled)), light.y, THROUGH * (1.0 - in.settled), leaf_with(light.z * light.z * clear * mirrors_at(away)));
     out.emissive = vec4<f32>(0.0);
     let before = in.position + in.blown + view.camera_pos - view.prev_camera_pos;
     out.motion = pack2x16float(motion_from(vec4<f32>(before, 1.0), vec4<f32>(in.position, 1.0)));

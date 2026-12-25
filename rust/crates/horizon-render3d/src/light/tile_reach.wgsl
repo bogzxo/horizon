@@ -69,6 +69,22 @@ fn shines_on(i: u32, position: vec3<f32>, normal: vec3<f32>) -> bool {
     return dot(normal, along) < TURNED_AWAY && (lights[i].kind != 1u || dot(lights[i].direction, along) > lights[i].cos_outer);
 }
 
+/// Whether nothing is in the way of a lamp that shines on a pixel.
+fn comes_through(i: u32, from_here: Asking) -> bool {
+    let from_light = from_here.position - lights[i].position;
+    if TRIAL_SHORT_ASK != 0u {
+        return lamp_read_short(first_local_view(i), lights[i].source_radius, from_here.position, from_light, from_here.normal,
+            from_here.far_off, from_here.across, from_here.taps);
+    }
+    let now = from_light / max(length(from_light), 1.0e-6);
+    return lamp_read(first_local_view(i), lights[i].source_radius, from_here.position, now, from_here.normal, from_here.far_off,
+        from_here.across, from_here.taps);
+}
+/// What the others ask for a pixel that has left them a lamp. It knew already that the lamp shines there.
+fn is_lit_there(i: u32, from_here: Asking) -> bool {
+    return (TRIAL_SHORT_ASK != 0u || shines_on(i, from_here.position, from_here.normal)) && comes_through(i, from_here);
+}
+
 /// The pixel of a reader in the tile. There is one in every other 2 x 2 pixels.
 fn reader_at(reader: u32) -> u32 {
     let cell = vec2<u32>((reader & 1u) * 2u + ((reader >> 1u) & 1u), reader >> 1u);
