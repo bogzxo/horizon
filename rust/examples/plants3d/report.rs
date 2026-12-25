@@ -86,7 +86,80 @@ fn time(frames: &[Frame], steps: &[&str]) -> String {
     }
 }
 
-pub fn write(stage: &Stage, scene: &World, size: [u32; 2], wind: f32, frames: &[Frame]) -> String {
+/// The numbers of a frame beside its times.
+const COUNTS: [(&str, fn(&Frame) -> f64); 8] = [
+    ("triangles", |f| f.triangles.into()),
+    ("clusters drawn", |f| f.clusters_drawn.into()),
+    ("clusters tested", |f| f.clusters_tested.into()),
+    ("pixel error", |f| f.error_px.into()),
+    ("new shadow pages", |f| f.shadow_new as f64),
+    ("shadow pages", |f| f.shadow_resident as f64),
+    ("geometry pages missing", |f| f.pages_missing.into()),
+    ("processor ms", |f| f.cpu_ms.iter().sum()),
+];
+
+/// The time of a frame and everything it consists of: the steps, and then the parts of some of them.
+fn times(frame: &Frame) -> Option<Vec<(&'static str, f64)>> {
+    let ms = frame.ms.as_ref()?;
+    let steps = FRAME.iter().map(|step| step.name()).zip(ms.iter().copied());
+    let parts = frame.parts.iter().map(|(name, ms)| (*name, f64::from(*ms)));
+    Some(std::iter::once(("all", ms.iter().sum())).chain(steps).chain(parts).collect())
+}
+
+/// A line for each frame. The times are of a frame two or three before the one the numbers are of.
+pub fn table(frames: &[Frame]) -> String {
+    let mut names: Vec<&str> = vec![];
+    for (name, _) in frames.iter().filter_map(times).flatten() {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    let heads = std::iter::once("frame").chain(COUNTS.iter().map(|(name, _)| *name)).chain(names.iter().copied());
+    let mut text = heads.collect::<Vec<_>>().join(",") + "\n";
+    for (number, frame) in frames.iter().enumerate() {
+        let times = times(frame).unwrap_or_default();
+        let time = |name: &&str| times.iter().find(|(own, _)| own == name).map_or(String::new(), |(_, ms)| format!("{ms:.4}"));
+        let counts = COUNTS.iter().map(|(_, count)| format!("{}", count(frame)));
+        let line: Vec<String> = std::iter::once(number.to_string()).chain(counts).chain(names.iter().map(time)).collect();
+        text += &(line.join(",") + "\n");
+    }
+    text
+}
+
+/// What the slowest twentieth of the frames has more of than the middle ones. The goal is for the slowest frame.
+fn slowest(out: &mut String, frames: &[Frame]) {
+    let mut order: Vec<(usize, Vec<(&str, f64)>)> =
+        frames.iter().enumerate().filter_map(|(at, frame)| Some((at, times(frame)?))).collect();
+    if order.len() < 40 {
+        return;
+    }
+    order.sort_by(|a, b| b.1[0].1.total_cmp(&a.1[0].1));
+    let slow = order.len() / 20;
+    let middle = order.len() / 2 - slow / 2..order.len() / 2 + slow.div_ceil(2);
+    let _ = writeln!(out, "\nThe slowest {slow} frames, beside {slow} in the middle:");
+    let mut numbers: Vec<usize> = order[..slow].iter().map(|(at, _)| *at).collect();
+    numbers.sort_unstable();
+    let _ = writeln!(out, "  they are the frames {numbers:?}");
+    let mean = |values: &mut dyn Iterator<Item = f64>| values.sum::<f64>() / slow as f64;
+    for (name, count) in COUNTS {
+        let of = |rows: &[(usize, Vec<(&str, f64)>)]| mean(&mut rows.iter().map(|(at, _)| count(&frames[*at])));
+        let _ = writeln!(out, "  {name}: {:.2} beside {:.2}", of(&order[..slow]), of(&order[middle.clone()]));
+    }
+    let mut names: Vec<(&str, [f64; 2])> = vec![];
+    for (name, _) in order.iter().flat_map(|(_, times)| times) {
+        if !names.iter().any(|(known, _)| known == name) {
+            let time = |times: &[(&str, f64)]| times.iter().find(|(own, _)| own == name).map_or(0.0, |(_, ms)| *ms);
+            let of = |rows: &[(usize, Vec<(&str, f64)>)]| mean(&mut rows.iter().map(|(_, times)| time(times)));
+            names.push((*name, [of(&order[..slow]), of(&order[middle.clone()])]));
+        }
+    }
+    names.sort_by(|(_, a), (_, b)| (b[0] - b[1]).total_cmp(&(a[0] - a[1])));
+    for (name, [slow, middle]) in names.iter().take(12) {
+        let _ = writeln!(out, "  {name}: {slow:.3} ms beside {middle:.3} ms, {:.3} more", slow - middle);
+    }
+}
+
+pub fn write(stage: &Stage, scene: &World, size: [u32; 2], frames: &[Frame]) -> String {
     let mut text = String::new();
     let out = &mut text;
     let count = |f: fn(&Frame) -> u64| match spread(frames.iter().map(f)) {
@@ -94,11 +167,10 @@ pub fn write(stage: &Stage, scene: &World, size: [u32; 2], wind: f32, frames: &[
         None => "not measured".into(),
     };
     // Writing to a `String` cannot fail.
-    let _ = writeln!(out, "plants3d, scene {}", scene.name);
+    let _ = writeln!(out, "plants3d, scene {}, {}", scene.name, stage.plants);
     let _ = writeln!(out, "{} on {}, {}x{}", stage.device_name, stage.backend, size[0], size[1]);
     let _ = writeln!(out, "settings: {}", stage.settings_name);
     let _ = writeln!(out, "camera path of 20 s in {} frames", frames.len());
-    let _ = writeln!(out, "wind: {wind}");
     let _ = writeln!(out, "\nPlaced:");
     for (what, number) in &scene.counts {
         let _ = writeln!(out, "  {what}: {number}");
@@ -116,22 +188,6 @@ pub fn write(stage: &Stage, scene: &World, size: [u32; 2], wind: f32, frames: &[
         }
     }
 
-    let mut names: Vec<&str> = vec![];
-    for (name, _) in frames.iter().flat_map(|frame| &frame.pieces) {
-        if !names.contains(name) {
-            names.push(name);
-        }
-    }
-    if !names.is_empty() {
-        let _ = writeln!(out, "  Pieces of steps above:");
-    }
-    for name in names {
-        // A frame without the piece took no time for it.
-        let of = |frame: &Frame| frame.pieces.iter().find(|(piece, _)| *piece == name).map_or(0.0, |(_, ms)| *ms);
-        let (median, most) = spread(frames.iter().filter(|frame| frame.ms.is_some()).map(of)).unwrap_or_default();
-        let _ = writeln!(out, "    {name}: median {median:.3} ms, most {most:.3} ms");
-    }
-
     let whole = spread(frames.iter().filter_map(|frame| frame.ms.as_ref()).map(|ms| ms.iter().sum::<f64>()));
     let whole = whole.filter(|(_, most)| *most > 0.0);
     let whole =
@@ -141,6 +197,8 @@ pub fn write(stage: &Stage, scene: &World, size: [u32; 2], wind: f32, frames: &[
         let (median, most) = spread(frames.iter().map(|frame| frame.cpu_ms[at])).unwrap_or_default();
         let _ = writeln!(out, "  Processor, {what}: median {median:.3} ms, most {most:.3} ms");
     }
+
+    slowest(out, frames);
 
     let _ = writeln!(out, "\nOver the frames of the path:");
     let (median, most) = spread(frames.iter().map(|frame| frame.error_px)).unwrap_or_default();
@@ -189,6 +247,23 @@ mod tests {
         }
         let named: usize = ROWS.iter().map(|(_, steps)| steps.len()).sum();
         assert_eq!(named, FRAME.len());
+    }
+
+    #[test]
+    fn the_slowest_frames_stand_beside_the_middle_ones() {
+        let frame = |number: u32| {
+            let mut ms = vec![0.0; FRAME.len()];
+            ms[0] = if number >= 95 { 9.0 } else { 1.0 + f64::from(number) * 0.001 };
+            Frame { triangles: if number >= 95 { 400 } else { 100 }, ms: Some(ms), parts: vec![("a part", 0.5)], ..Frame::default() }
+        };
+        let frames: Vec<Frame> = (0..100).map(frame).collect();
+        let mut text = String::new();
+        slowest(&mut text, &frames);
+        assert!(text.contains("the frames [95, 96, 97, 98, 99]") && text.contains("triangles: 400.00 beside 100.00"), "{text}");
+        let lines: Vec<String> = table(&frames).lines().map(String::from).collect();
+        assert_eq!(lines.len(), 101);
+        assert!(lines[0].ends_with(",a part") && lines[100].starts_with("99,400,"), "{}\n{}", lines[0], lines[100]);
+        assert!(lines.iter().all(|line| line.matches(',').count() == lines[0].matches(',').count()));
     }
 
     #[test]

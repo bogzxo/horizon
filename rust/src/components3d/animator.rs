@@ -43,7 +43,7 @@ pub fn provide_rig(world: &mut World, asset: &AssetPath, rig: Option<&Arc<Rig>>)
 }
 
 /// The clips that came to their end in the last tick, with the entity of their animator. One that loops has no end.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AnimationEnds3D(pub Vec<(EntityId, String)>);
 
 impl AnimationEnds3D {
@@ -881,5 +881,32 @@ mod tests {
         world.destroy(other);
         assert_eq!(world.resources.get::<AnimationEnds3D>().unwrap().0, wanted[..1]);
         assert!(tick(&mut world).is_empty());
+    }
+
+    /// An animator that rests isn't asked in a tick, so it can't take back an end that was undone.
+    #[test]
+    fn an_end_that_was_undone_is_not_told() {
+        let mut codecs = crate::scene::SnapshotCodecs::default();
+        crate::components3d::register_snapshot_codecs(&mut codecs).unwrap();
+        let (mut world, asset) = (World::new(), AssetPath::new("hero.glb"));
+        let hero = world.spawn("hero");
+        world.set_spatial(hero, crate::scene::Spatial::D3(Default::default()));
+        world.add(hero, Animator3D { clip: "walk".into(), looping: false, ..Default::default() });
+        world.add(hero, NaniteMesh3D { asset: asset.clone(), ..Default::default() });
+        provide_rig(&mut world, &asset, Some(&Arc::new(rig())));
+        let play = |world: &mut World, on| world.get_mut::<Animator3D>(hero).unwrap().playing = on;
+        let told = |world: &World| world.resources.get::<AnimationEnds3D>().is_some_and(|ends| !ends.0.is_empty());
+        world.fixed_update(0.75);
+        play(&mut world, false);
+        (0..3).for_each(|_| world.fixed_update(0.75));
+        let resting = world.snapshot(&codecs).unwrap();
+        play(&mut world, true);
+        world.fixed_update(0.75);
+        world.fixed_update(0.75);
+        assert!(told(&world), "it never came to its end");
+        world.restore(&resting, &codecs).unwrap();
+        assert!(!told(&world));
+        world.fixed_update(0.75);
+        assert!(!told(&world));
     }
 }

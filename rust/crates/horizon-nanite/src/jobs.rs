@@ -15,6 +15,30 @@ pub trait Jobs: Sync {
     fn reached(&self, _share: f32) {}
 }
 
+/// Things that jobs use one after the other, so that not every job has to make its own. There are never more of them than
+/// jobs at work, and all of them go when this does.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) struct Kept<T>(Mutex<Vec<T>>);
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<T> Default for Kept<T> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: Default> Kept<T> {
+    pub fn with<R>(&self, job: impl FnOnce(&mut T) -> R) -> R {
+        let list = || self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let kept = list().pop();
+        let mut kept = kept.unwrap_or_default();
+        let result = job(&mut kept);
+        list().push(kept);
+        result
+    }
+}
+
 /// One job after the other on the caller's thread, for the web and for tests.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SerialJobs;

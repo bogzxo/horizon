@@ -11,6 +11,7 @@ use meshopt::{SimplifyVertex, VertexDataAdapter};
 
 use crate::gpu::{MAX_TRIANGLES, MAX_VERTICES};
 use crate::payload::{GRID_MAX, bone_words, from_octahedral, octahedral};
+use crate::stack::ready;
 use crate::{CookError, CookOptions, Jobs, MIN_GRID_STEP, leaves, same};
 
 /// Positions further out than this, in metres, leave no room between real errors and
@@ -192,6 +193,7 @@ fn meshlets(surface: &Surface, faces: &[Face], triangles: usize) -> Vec<Vec<Face
     let (vertices, faces) = own_numbers(faces);
     let places: Vec<[f32; 3]> = vertices.iter().map(|v| surface.places[*v as usize]).collect();
     let most = MAX_VERTICES as usize;
+    ready();
     let meshlets = meshopt::build_meshlets(faces.as_flattened(), &adapter(&places), most, triangles, 0.0);
     let faces = |m: meshopt::Meshlet| {
         m.triangles.as_chunks::<3>().0.iter().map(|t| t.map(|v| vertices[m.vertices[v as usize] as usize])).collect()

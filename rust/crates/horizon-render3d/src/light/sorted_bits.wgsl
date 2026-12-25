@@ -220,7 +220,7 @@ fn cs_sorted_bits(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invoca
         let sunny = sunny_side(pixel, mine.normal);
         if dot(sunny, sun) < TURNED_AWAY {
             let places = sun_places((pixel.x & 3u) | ((pixel.y & 3u) << 2u));
-            bits.x = sun_reads(mine.position, sun_look(mine.position, sunny, sun, environment.sun_cos_radius, places), sun, places) << LAMP_SUN;
+            bits.x = sun_reads(pixel, mine.position, sun_look(mine.position, sunny, sun, environment.sun_cos_radius, places), sun, places) << LAMP_SUN;
         }
     }
     if FOR_LAMPS { bits |= lamp_bits(tile * 8u, record, index, there, mine); }

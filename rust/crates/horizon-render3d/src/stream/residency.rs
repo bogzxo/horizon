@@ -21,6 +21,9 @@ const KEEP_FRAMES: u32 = 8;
 /// Frames after which a page that is still waiting for a slot is no longer wanted.
 const WAIT_FRAMES: u32 = 120;
 
+/// A page that is asked for again within so many frames after it was thrown out would have been needed all the time.
+const AGAIN_FRAMES: u32 = 64;
+
 /// Frames after which nobody is expected to look at a page again, so that the heap doesn't grow to keep it.
 const KEPT_FRAMES: u32 = 600;
 
@@ -124,6 +127,8 @@ struct Page {
     ticket: u64,
     /// Last frame it was drawn or asked for.
     stamp: u32,
+    /// When it was thrown out to make room, `None` if it never was.
+    thrown_out: Option<u32>,
     /// Pages that depend on it and are resident or on their way. It can't go before they do.
     dependants: u32,
     /// Belongs to the coarsest level and stays as long as its mesh.
@@ -219,6 +224,8 @@ pub struct Residency<B> {
     missing: Vec<u32>,
     resident: u32,
     came: u64,
+    /// See [`again`](Self::again).
+    again: u32,
 }
 
 impl<B> Residency<B> {
@@ -242,7 +249,14 @@ impl<B> Residency<B> {
             missing: vec![],
             resident: 0,
             came: 0,
+            again: 0,
         }
+    }
+
+    /// How often a page was asked for since the last time that had been thrown out just before. Then more is in use by turns than
+    /// there is room for, though at any one moment there is some.
+    pub fn again(&mut self) -> u32 {
+        std::mem::take(&mut self.again)
     }
 
     /// Adds empty slots behind the others, up to `slots` in all.
@@ -389,6 +403,7 @@ impl<B> Residency<B> {
                 broken: false,
                 failures: 0,
                 retry_at: 0,
+                thrown_out: None,
                 mark: 0,
                 staying: 0,
             });
@@ -601,9 +616,8 @@ impl<B> Residency<B> {
     /// Starts to read a page, after those it depends on that aren't there either. `room` limits how many
     /// and goes down with each. Pinned pages always get their read, and later push others out.
     pub fn request(&mut self, page: u32, frame: u32, room: &mut Room, mut read: impl FnMut(Read)) {
-        if self.page(page).is_none_or(|p| p.state != State::Absent) {
-            return;
-        }
+        let Some(entry) = self.page(page).filter(|p| p.state == State::Absent) else { return };
+        self.again += u32::from(entry.thrown_out.is_some_and(|then| then.saturating_add(AGAIN_FRAMES) >= frame));
         self.marks += 1;
         let mark = self.marks;
         let mut missing = std::mem::take(&mut self.missing);
@@ -777,6 +791,7 @@ impl<B> Residency<B> {
         self.vacate(at, frame);
         if let Some(entry) = self.page_mut(page) {
             entry.state = State::Absent;
+            entry.thrown_out = Some(frame);
         }
     }
 }
@@ -1095,6 +1110,27 @@ mod tests {
         load(&mut residency, 3, 500);
         assert_eq!(upload(&mut residency, 500), []);
         assert_eq!(upload(&mut residency, 900), [Change::Drop { block: 3 }]);
+    }
+
+    /// Two pages that are used by turns have one slot. Each finds it free, because the other one hasn't been used for some frames.
+    #[test]
+    fn pages_that_throw_each_other_out_by_turns_are_counted() {
+        let (pages, parents) = records(&[&[], &[0], &[0]]);
+        let mut residency = Residency::new(2);
+        residency.register(0, 0, &pages, &parents, &[0]);
+        let mut found = vec![];
+        for turn in 1..=4 {
+            let frame = turn * 16;
+            assert!(turn == 1 || residency.room(frame).slots > 0);
+            load(&mut residency, 1 + turn % 2, frame);
+            found.push(residency.again());
+            (frame..frame + 4).for_each(|frame| drop(upload(&mut residency, frame)));
+            assert!(residency.is_resident(1 + turn % 2));
+        }
+        assert_eq!(found, [0, 0, 1, 1]);
+        // After a long time it is only something else that is looked at.
+        load(&mut residency, 2, 64 + AGAIN_FRAMES + 60);
+        assert_eq!(residency.again(), 0);
     }
 
     #[test]

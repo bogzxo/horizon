@@ -9,7 +9,7 @@
 //! Inside a [`NaniteMesh`] every number is the mesh's own. When a mesh is registered with the renderer
 //! only `GpuClusterHeader::page` and `child_page` are rebased. BVH node and cluster numbers stay local,
 //! because the shaders add `GpuMesh::bvh_base` and `cluster_base` themselves.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
 use std::io;
 use std::sync::Arc;
@@ -39,6 +39,7 @@ pub mod reference;
 mod same;
 pub mod sdf;
 pub mod simplify;
+mod stack;
 mod wind;
 
 pub use jobs::{Jobs, SerialJobs};
@@ -46,7 +47,7 @@ pub use jobs::{Jobs, SerialJobs};
 use gpu::{BVH_LEAF, GpuBvhNode, GpuClusterHeader, GpuMesh, HMeshHeader, HMeshPage, NONE, PAGE_BYTES, PAGE_WORDS};
 
 /// Part of the cache key of a cooked mesh. Raise it whenever the same input cooks to other bytes.
-pub const BUILDER_VERSION: u32 = 6;
+pub const BUILDER_VERSION: u32 = 7;
 pub const HMESH_MAGIC: [u8; 8] = *b"HZMESH01";
 pub const HMESH_VERSION: u32 = 3;
 /// `parent_error` of a root cluster. Finite, so that it can be multiplied without making a NaN.
@@ -71,6 +72,9 @@ pub struct CookOptions {
     pub mixed_bricks: bool,
     /// Leaves that are pictures on cards are cut out along their outline, see [`outline`]. More triangles, but the holes cost nothing.
     pub cut_leaves: bool,
+    /// Bricks go on getting coarser when all of them fit a cluster, down to one or two. For meadows, where every clump of grass is a
+    /// mesh and few pixels high.
+    pub last_bricks: bool,
 }
 
 /// What a plant bends like.
@@ -121,7 +125,7 @@ impl From<PlantKind> for PlantSway {
 
 impl Default for CookOptions {
     fn default() -> Self {
-        Self { collision_error: 0.02, sdf_resolution: 32, min_grid_step: MIN_GRID_STEP, plant: None, packed: false, mixed_bricks: false, cut_leaves: false }
+        Self { collision_error: 0.02, sdf_resolution: 32, min_grid_step: MIN_GRID_STEP, plant: None, packed: false, mixed_bricks: false, cut_leaves: false, last_bricks: false }
     }
 }
 

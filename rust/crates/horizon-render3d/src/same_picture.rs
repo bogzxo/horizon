@@ -113,7 +113,7 @@ fn apart(a: &[[i32; 3]], b: &[[i32; 3]]) -> [f32; 2] {
 const SAME: [f32; 2] = [0.02, 0.05];
 /// Those with [`SAME`] only do less for the same picture. The others leave something out, and the limits are how much of it nobody
 /// sees.
-const WAYS: [(&str, [f32; 2]); 31] = [
+const WAYS: [(&str, [f32; 2]); 38] = [
     ("", SAME),
     ("few_passes=1", SAME),
     ("known_lists=0", SAME),
@@ -136,6 +136,7 @@ const WAYS: [(&str, [f32; 2]); 31] = [
     ("one_pane=1", SAME),
     ("quick_lamps=1", [0.03, 0.1]),
     ("hidden_casters=1", SAME),
+    ("short_pairs=1", SAME),
     ("far_offset=1", [0.1, 0.5]),
     ("tile_away=0", [0.1, 0.5]),
     ("leaf_bits=1", [0.1, 0.5]),
@@ -145,6 +146,13 @@ const WAYS: [(&str, [f32; 2]); 31] = [
     ("gtao_open=1", [0.5, 3.0]),
     ("rough_half=1", [0.5, 3.0]),
     ("walk_frames=8,sharp_past=1", [0.3, 2.0]),
+    // The ways to read shadows that take the least time are meant to be used together.
+    ("left_room=256,bits_apart=2", SAME),
+    ("left_room=256,bits_apart=2,sun_once=1", [0.03, 0.1]),
+    ("left_room=256,bits_apart=2,filter_places=1,sun_once=1", [0.03, 0.1]),
+    ("bits_apart=2,uniform_views=2,filter_places=1,sun_once=1", [0.03, 0.1]),
+    ("left_room=256,bits_apart=2,uniform_views=2,filter_places=1,sun_once=1", [0.03, 0.1]),
+    ("sort_tiles=1,uniform_views=3,filter_places=1,sun_once=1,discard_others=1,one_pane=1", [0.03, 0.1]),
 ];
 
 #[test]
@@ -252,11 +260,21 @@ fn with_half_the_room_for_shapes_nothing_is_missing() {
         let mut short = shown(half);
         let mut quiet = 0;
         let mut frames = 0;
+        // One line for 40 frames, because the last one alone doesn't tell a heap that is too small from an error that goes to and
+        // fro.
+        let mut most = 0;
         while quiet < 120 {
             short.draw(&rig, 1);
             frames += 1;
-            quiet = if short.render.stats().pages_missing == 0 && frames > 60 { quiet + 1 } else { 0 };
-            assert!(frames < 2_000, "{}: {} pages of {half} are still missing", rig.name, short.render.stats().pages_missing);
+            let now = short.render.stats();
+            most = most.max(now.pages_missing);
+            if frames % 40 == 0 {
+                let [missing, there, error] = [now.pages_missing as f32, now.pages_resident as f32, now.error_px];
+                println!("{}: frame {frames}: {missing} missing, at most {most}, {there} there, {error:.2} pixels", rig.name);
+                most = 0;
+            }
+            quiet = if now.pages_missing == 0 && frames > 60 { quiet + 1 } else { 0 };
+            assert!(frames < 2_000, "{}: {} pages of {half} are still missing", rig.name, now.pages_missing);
         }
         let now = short.render.stats();
         println!(

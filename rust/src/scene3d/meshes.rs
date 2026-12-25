@@ -56,6 +56,8 @@ pub trait MeshLibrary3D: Send {
     fn light(&self) -> Option<Arc<dyn LightStore>> {
         None
     }
+    /// Whether everybody waits for it now, so that it may take all threads of the machine. Told in every frame.
+    fn hurry(&self, _on: bool) {}
     /// Textures are loaded on it. Without one nothing has any.
     fn work(&self) -> Option<Arc<WorkScheduler>> {
         None
@@ -126,6 +128,10 @@ impl MeshLibrary3D for CookService {
 
     fn light(&self) -> Option<Arc<dyn LightStore>> {
         CookService::light(self)
+    }
+
+    fn hurry(&self, on: bool) {
+        CookService::hurry(self, on);
     }
 
     fn work(&self) -> Option<Arc<WorkScheduler>> {
@@ -434,6 +440,7 @@ impl MeshTable {
         self.epoch = epoch;
         let Some(library) = &self.library else { return };
         let mut library = library.lock();
+        library.hurry(covered);
         let version = library.version();
         let changed = self.seen.replace(version) != Some(version);
         let mut left = if covered { MOST_NEW_COVERED } else { MOST_NEW };

@@ -138,6 +138,13 @@ pub static FILTER_PLACES: Switch = Switch::new(
     0.0,
     "TRIAL_FILTER_PLACES",
 );
+pub static BEHIND_WALLS: Switch = Switch::new(
+    "behind_walls",
+    "The sun's shadow. 1 a place of the filter that lies behind a wall seen beside the pixel gives no light, 0 it does",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "TRIAL_BEHIND_WALLS",
+);
 pub static LEFT_ROOM: Switch = Switch::new(
     "left_room",
     "Shadows of lamps. How many questions the pixels of a tile can leave to all others. Each takes 4 bytes of the memory that they share, and a card runs fewer tiles at once when they take much",
@@ -279,6 +286,27 @@ pub static MIXED_BRICKS: Switch = Switch::new(
 pub static CUT_LEAVES: Switch = Switch::new(
     "cut_leaves",
     "From the next cook on. 1 cuts leaves on cards out along their outline, so that small ones need no pixel shader, 0 leaves the cards",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
+pub static BY_PLACE: Switch = Switch::new(
+    "by_place",
+    "From the next scene on. 1 puts many new things next to each other in the list of instances when they stand next to each other, so that the shadow pages can leave out groups of them, 0 keeps the order they were made in",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
+pub static SHORT_PAIRS: Switch = Switch::new(
+    "short_pairs",
+    "Shadow pages. 1 draws clusters of few triangles by themselves, with 96 corners each, 0 all with the 372 of the largest",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_SHORT_PAIRS",
+);
+pub static LAST_BRICKS: Switch = Switch::new(
+    "last_bricks",
+    "From the next cook on. 1 lets the bricks of a far plant get coarser until one or two are left, 0 stops at the first level that fits a cluster",
     [0.0, 1.0, 1.0],
     0.0,
     "",
@@ -490,7 +518,7 @@ pub static PARTICLE_PAST: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 67] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES, &FILTER_PLACES, &LEFT_ROOM, &SUN_ONCE, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &WIND_STRENGTH,
+pub static ALL: [&Switch; 71] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES, &FILTER_PLACES, &BEHIND_WALLS, &LEFT_ROOM, &SUN_ONCE, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &BY_PLACE, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &LAST_BRICKS, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &WIND_STRENGTH,
     &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &WALK_FRAMES, &SHARP_PAST, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST];
 
 /// Goes up with each change after which shaders have to be compiled again.
@@ -548,6 +576,13 @@ pub(crate) fn now_for_probes() -> String {
 /// Changes when shaders have to be compiled again.
 pub(crate) fn shaders() -> u32 {
     SHADERS.load(Relaxed)
+}
+
+/// Reads the settings if no renderer has done so yet. Meshes may be asked for before there is one.
+pub fn begin() {
+    if !STARTED.load(Relaxed) {
+        look();
+    }
 }
 
 /// Reads what is new in the files, at the start and then every few frames. Without the two variables it does nothing.

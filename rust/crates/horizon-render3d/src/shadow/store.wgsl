@@ -69,6 +69,7 @@ const S_UNDER_PAIRS = 644u;           // + bin, from the end of the same lists o
 const S_UNDER_TRIANGLES = 648u;       // + list
 const S_UNDER_FREE = 652u; const S_UNDER_TAKEN = 653u;       // places under the movers
 const S_UNDER_SHORT = 654u;           // not 0 when there were too few
+const S_SHORT = 655u;                 // pairs of clusters with few triangles
 const S_KIND_WORK = 656u; const S_KIND_PAGES = 672u;         // + kind, of what is still in pages known by now
 const S_RANK_WORK = 688u; const S_RANK_WORK_NEXT = 720u;     // + rank
 const S_SHOWN = 760u;                 // a bit for the first view of a lamp's next views once they are on show
@@ -159,6 +160,10 @@ const FAR_PAIRS = 655360u;
 const FIRST_TRIANGLE = 917504u; const LIST_TRIANGLES = 262144u;
 // And behind those the pairs with plants that sway, which are in the lists above too unless they only lean into the page.
 const SWAY_PAIRS = 1966080u; const SWAY_PAIRS_CAP = 524288u;
+// Last come the opaque pairs whose clusters have few triangles, when they are drawn by themselves. A draw has the same number of
+// corners for each of its pairs, 372 for the largest cluster there can be, and a brick or two of a far plant need 12.
+const SHORT_PAIRS = 2490368u; const SHORT_PAIRS_CAP = 524288u;
+const SHORT_TRIANGLES = 32u;
 fn triangles_from(list: u32) -> u32 { return FIRST_TRIANGLE + list * LIST_TRIANGLES; }
 
 // Dispatches and draws in `args`.
@@ -166,4 +171,4 @@ const A_TOUCH = 0u; const A_INSTANCES = 1u; const A_CLUSTERS = 2u; const A_EXPAN
 const A_TRIANGLES = 4u; const A_GROUPS = 5u; const A_CLEAR = 6u;
 const A_DRAWS = 7u;                   // the first two bins, then the lists of triangles
 const A_UNDER_DRAWS = 13u;            // the same under the movers
-const A_SWAYS = 19u; const A_HIDES = 20u;
+const A_SWAYS = 19u; const A_HIDES = 20u; const A_SHORT = 21u;

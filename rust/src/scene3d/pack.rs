@@ -254,7 +254,7 @@ pub fn cook_game(
     game.replaced = failed.collect();
 
     let pictures: Vec<TextureFile> = pictures.into_values().collect();
-    finish_pictures(&pictures, &mut || progress(all, all))?;
+    finish_pictures(&pictures, service.work().most_at_once(), &mut || progress(all, all))?;
     for picture in &pictures {
         // Where the disk was full the picture itself does as well. Then the blocks may only have the small levels.
         let file = picture.finished_blocks().unwrap_or_else(|| picture.file.clone());
@@ -278,21 +278,22 @@ fn has_whole_pages(mesh: &dyn MeshAsset) -> bool {
     whole
 }
 
-/// Makes the blocks a graphics card reads for all pictures, a few at a time.
-fn finish_pictures(pictures: &[TextureFile], go_on: &mut dyn FnMut() -> bool) -> Option<()> {
+/// Makes the blocks a graphics card reads for all pictures, on so many threads.
+fn finish_pictures(pictures: &[TextureFile], threads: usize, go_on: &mut dyn FnMut() -> bool) -> Option<()> {
     if !HAS_BC7 {
         return Some(());
     }
     let next = AtomicUsize::new(0);
     std::thread::scope(|scope| {
         let work = || {
+            crate::assets3d::step_back();
             while let Some(picture) = pictures.get(next.fetch_add(1, Ordering::Relaxed)) {
                 if let Err(why) = picture.load_bc7() {
                     crate::core::log_warning!("{} stays as it is: {why}", picture.name);
                 }
             }
         };
-        let workers: Vec<_> = (0..4).map(|_| scope.spawn(work)).collect();
+        let workers: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
         while workers.iter().any(|worker| !worker.is_finished()) {
             if !go_on() {
                 next.store(pictures.len(), Ordering::Relaxed);
