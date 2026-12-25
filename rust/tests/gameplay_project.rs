@@ -198,22 +198,6 @@ behaviour Switched() {
 }
 "#;
 
-/// A project that says nothing about types is checked as the editor and `hidl check` do it, and so are scripts without a
-/// project. `loose` has to be asked for.
-#[test]
-fn a_project_without_a_word_about_types_is_checked() {
-    const HALF: &str = "func fill() {\n    let xs = [1, 2];\n    xs.push(0.5);\n}\n";
-    let refused = |project| GameplayHost::for_project(project, None).err().map(|error| error.to_string());
-    let of = |manifest| ScriptProject::scan(&Folder(vec![("project.hor", manifest), ("scripts/Half.hor", HALF)]));
-    let alone = ScriptProject { scripts: vec![ScriptSource::new("scripts/Half.hor", HALF)], ..Default::default() };
-    for project in [of("project { name: \"Game\", namespace: Game, version: 0.1.0 }"), alone] {
-        let error = refused(project).expect("a list of whole numbers took a half");
-        assert!(error.contains("scripts/Half.hor:3"), "{error}");
-    }
-    let loose = of("project { name: \"Game\", namespace: Game, version: 0.1.0, typing: loose }");
-    assert_eq!(refused(loose), None);
-}
-
 /// A game isn't played without its namespace and its typing because of a word that is written wrong.
 #[test]
 fn what_is_wrong_in_the_project_is_told_like_a_mistake_in_a_script() {
@@ -223,7 +207,6 @@ fn what_is_wrong_in_the_project_is_told_like_a_mistake_in_a_script() {
     };
     let wrong = [
         ("project {\n    name: \"Game\",\n    namespace: Game,\n    version: 0.1.0,\n    typng: checked,\n}\n", "project.hor:5: C005 "),
-        ("project { name: \"Game\", namespace: Game }", "project.hor:1: R001 The project has no version"),
         ("project {\n    name: \"Game\",\n", "project.hor:"),
     ];
     for (manifest, said) in wrong {
@@ -231,9 +214,14 @@ fn what_is_wrong_in_the_project_is_told_like_a_mistake_in_a_script() {
         assert!(error.contains(said), "{manifest}: {error}");
     }
     start("project { name: \"Game\", namespace: Game, version: 0.1.0, options: { cheats: true } }").unwrap();
-    // Scripts without a project need no name.
-    let bare = "behaviour Bare { var ticks: int = 0; on fixed_tick(dt) { this.ticks += 1; } }";
-    GameplayHost::for_project(ScriptProject::scan(&Folder(vec![("Bare.hor", bare)])), None).unwrap();
+    // Only what is there can be wrong. A game that nobody gives away yet needs no name and no version, and scripts
+    // without a project need none either.
+    let bare = ("Bare.hor", "behaviour Bare { var ticks: int = 0; on fixed_tick(dt) { this.ticks += 1; } }");
+    for manifest in ["project { }", "project { name: \"Game\", namespace: Game }", "project { typing: checked }"] {
+        let project = ScriptProject::scan(&Folder(vec![("project.hor", manifest), bare]));
+        GameplayHost::for_project(project, None).unwrap_or_else(|error| panic!("{manifest}: {error}"));
+    }
+    GameplayHost::for_project(ScriptProject::scan(&Folder(vec![bare])), None).unwrap();
 }
 
 /// `@if(…)` leaves out what isn't for this system, for this project or for what is given away, also after a change

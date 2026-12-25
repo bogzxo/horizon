@@ -977,7 +977,9 @@ impl Rules {
         let target = Recipe::read(input).and_then(|recipe| recipe.target(project.purpose(), &[], target));
         let target = target.map_err(|why| GameplayError::Compile(vec![why]))?;
         let typing = manifest.typing.unwrap_or_default();
-        Ok(Self { is_3d, typing, namespace: Some(manifest.namespace), target, scenes })
+        // One that names no namespace is played as scripts without a project are.
+        let namespace = Some(manifest.namespace).filter(|namespace| !namespace.is_empty());
+        Ok(Self { is_3d, typing, namespace, target, scenes })
     }
 }
 
