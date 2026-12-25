@@ -150,7 +150,8 @@ pub fn register(registry: &mut Registry) {
             float: spacing, blend;
             int: priority;
         ))
-        .register(grass())
+        .register(plant_field())
+        .register(plant_kind())
         .register(particles())
         .register(camera())
         .register(rigid_body())
@@ -252,18 +253,29 @@ fn ground_layer() -> ComponentType<GroundLayer3D> {
         orm_map = AssetPath::new, height_map = AssetPath::new)
 }
 
-fn grass() -> ComponentType<GrassField3D> {
-    let grass = fields!(component::<GrassField3D>("Rendering", "GrassField3D", "Rendering");
+fn plant_field() -> ComponentType<PlantField3D> {
+    let field = fields!(component::<PlantField3D>("Rendering", "PlantField3D", "Rendering");
         vec3: size;
-        float: spacing, density, blades, blade_height, blade_width, full, reach, ground_color;
+        float: spacing, density, blades, leaf_share, blade_height, blade_width, full, reach, ground_color;
         angle: slope_limit;
         color: root, tip;
     );
-    let grass = layers(grass, "layer", |c| c.layer, |c, v| c.layer = v);
-    let grass = choice!(grass, grows_on: GrassGround3D {
+    let field = layers(field, "layer", |c| c.layer, |c, v| c.layer = v);
+    let field = choice!(field, grows_on: PlantGround3D {
         "any" = Any, "base" = Base, "red" = Red, "green" = Green, "blue" = Blue,
     });
-    texts!(grass; Text: painted = str::to_owned)
+    texts!(field; Text: painted = str::to_owned)
+}
+
+fn plant_kind() -> ComponentType<PlantKind3D> {
+    let kind = texts!(component::<PlantKind3D>("Rendering", "PlantKind3D", "Rendering"); Asset: asset = AssetPath::new);
+    let kind = choice!(kind, wind: WindKind3D { "none" = None, "grass" = Grass, "bush" = Bush, "tree" = Tree });
+    let kind = fields!(kind;
+        float: density, spacing, share, scale, scale_spread, sink, reach;
+        angle: slope_limit, lean;
+        bool: cast_shadows, thins_out;
+    );
+    texts!(kind; Text: painted = str::to_owned)
 }
 
 fn particles() -> ComponentType<ParticleEmitter3D> {
@@ -304,7 +316,7 @@ fn environment() -> ComponentType<WorldEnvironment3D> {
     let world = choice!(world, textures: Quality3D {
         "auto" = Auto, "performance" = Performance, "balanced" = Balanced, "quality" = Quality, "cinematic" = Cinematic,
     });
-    let world = choice!(world, grass: Quality3D {
+    let world = choice!(world, foliage: Quality3D {
         "auto" = Auto, "performance" = Performance, "balanced" = Balanced, "quality" = Quality, "cinematic" = Cinematic,
     });
     let world = choice!(world, ambient_occlusion: Switch3D { "auto" = Auto, "on" = On, "off" = Off });

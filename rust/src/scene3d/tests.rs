@@ -503,12 +503,12 @@ fn grass_is_told_what_it_stands_on() {
     let step = place(&mut stage.world, Vec3::new(6.0, 0.5, 0.0));
     stage.world.add(step, block(Vec3::new(4.0, 1.0, 4.0), "blue"));
     let lawn = place(&mut stage.world, Vec3::ZERO);
-    stage.world.add(lawn, GrassField3D::default());
+    stage.world.add(lawn, PlantField3D::default());
     let colors = |stage: &mut Stage| {
         for _ in 0..20 {
-            Grass3D::find_ground(&mut stage.world);
+            Plants3D::find_ground(&mut stage.world);
             stage.frame();
-            Grass3D::grow(&mut stage.world, stage.extractor.grass());
+            Plants3D::grow(&mut stage.world, stage.extractor.grass());
         }
         let frame = stage.frame();
         let field = &frame.grass[0];
@@ -526,7 +526,7 @@ fn grass_is_told_what_it_stands_on() {
     // A block isn't ground whose colour grass would have, unless somebody has set how much of it.
     let given = |stage: &mut Stage| stage.frame().grass[0].earths.iter().map(|earth| earth.gives).collect::<Vec<_>>();
     assert_eq!(given(&mut stage), [gives::NOTHING; 2]);
-    stage.world.get_mut::<GrassField3D>(lawn).unwrap().ground_color = 0.5;
+    stage.world.get_mut::<PlantField3D>(lawn).unwrap().ground_color = 0.5;
     colors(&mut stage);
     assert_eq!(given(&mut stage), [gives::ANY_COLOR; 2]);
 }
@@ -933,7 +933,7 @@ impl Scene for Lawn {
         let floor = place(ctx.world, Vec3::ZERO);
         ctx.world.add(floor, PrototypeBlock3D { size: Vec3::new(8.0, 1.0, 8.0), ..Default::default() });
         let grass = place(ctx.world, Vec3::ZERO);
-        ctx.world.add(grass, GrassField3D { size: Vec3::splat(100.0), spacing: 0.25, ..Default::default() });
+        ctx.world.add(grass, PlantField3D { size: Vec3::splat(100.0), spacing: 0.25, ..Default::default() });
     }
     fn draw(&mut self, _: &mut SceneContext<'_>, _: &mut Frame) {}
 }

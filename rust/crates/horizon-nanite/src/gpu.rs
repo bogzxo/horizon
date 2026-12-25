@@ -208,6 +208,7 @@ pub const INSTANCE_GLASS: u32 = 256;
 pub const INSTANCE_PART: u32 = 64;
 /// A plant that also has parts. `user` holds the bits of the error down to which it is drawn instead of them.
 pub const INSTANCE_WHOLE: u32 = 128;
+// An instance with both marks is one of many small plants. `user` holds the bits of the distance after which it isn't drawn.
 /// It sways if its mesh has weights for that. The next twelve bits are its phase and its turn, see `wind.rs` of
 /// `horizon-render3d`.
 pub const INSTANCE_SWAYS: u32 = 512;

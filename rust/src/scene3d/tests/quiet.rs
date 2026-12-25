@@ -63,7 +63,7 @@ impl Side {
             let runs = &frame.instance_materials[first..first + (header.material_slot_count as usize).max(1)];
             let materials: Vec<_> = runs.iter().map(|at| frame.materials[*at as usize]).collect();
             // A part says there which place the whole has.
-            let user = if instance.flags & INSTANCE_PART != 0 { 0 } else { instance.user };
+            let user = if instance.flags & (INSTANCE_PART | INSTANCE_WHOLE) == INSTANCE_PART { 0 } else { instance.user };
             let pose = (instance.world, instance.prev_world, instance.max_scale);
             let look =
                 (instance.flags, instance.tint, user, header.bounds_min, header.bounds_max, header.cluster_count);

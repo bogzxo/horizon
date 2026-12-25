@@ -1,0 +1,309 @@
+//! Ferns, flowers, bushes and stones that are painted into a [`PlantField3D`].
+//!
+//! A scene only holds how many there are where, as it does for blades. Where each of them stands follows from the field's ground
+//! and a random number for each place, so they are the same ones at every start and on every computer.
+
+use std::sync::Arc;
+
+use glam::Quat;
+
+use super::plant_field::Grown;
+use super::*;
+use crate::render3d::grass::MOST_AMOUNT;
+use crate::scene::ComponentId;
+
+/// One kind of plant that grows in the [`PlantField3D`] beside it, on the same ground. Several of them may be there, each with a
+/// model of its own. They are only looks: nothing collides with them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PlantKind3D {
+    /// The model. `plants.glb#Fern` takes one part of a file.
+    pub asset: AssetPath,
+    /// How much of it there is where nobody has painted, from 0 to 1.
+    pub density: f32,
+    /// Metres from one place where one can stand to the next.
+    pub spacing: f32,
+    /// How many of these places have one where the density is full, from 0 to 1.
+    pub share: f32,
+    /// A multiple of the size of the model.
+    pub scale: f32,
+    /// How much smaller or larger than that some of them are, from 0 to 1.
+    pub scale_spread: f32,
+    /// None grow on ground that is steeper, in degrees.
+    pub slope_limit: f32,
+    /// How far they lean at most, in degrees, each to a side of its own.
+    pub lean: f32,
+    /// Metres that they are deep in the ground.
+    pub sink: f32,
+    /// Metres from the camera after which none are left. Some of them end before that, so there is no line.
+    pub reach: f32,
+    /// How they move in the wind.
+    pub wind: WindKind3D,
+    /// Whether they throw shadows.
+    pub cast_shadows: bool,
+    /// Whether a lower quality leaves some of them out. Off for bushes that hide a player, which then stand on every computer
+    /// and at every distance.
+    pub thins_out: bool,
+    /// What was painted in the view. It is not meant to be written by hand.
+    pub painted: String,
+}
+
+impl Default for PlantKind3D {
+    fn default() -> Self {
+        Self {
+            asset: AssetPath::default(),
+            density: 1.0,
+            spacing: 0.6,
+            share: 0.5,
+            scale: 1.0,
+            scale_spread: 0.25,
+            slope_limit: 40.0,
+            lean: 8.0,
+            sink: 0.0,
+            reach: 60.0,
+            wind: WindKind3D::None,
+            cast_shadows: true,
+            thins_out: true,
+            painted: String::new(),
+        }
+    }
+}
+
+impl PlantKind3D {
+    /// How each of them is drawn.
+    pub(crate) fn mesh(&self) -> NaniteMesh3D {
+        NaniteMesh3D { asset: self.asset.clone(), cast_shadows: self.cast_shadows, wind: self.wind, ..Default::default() }
+    }
+
+    /// Metres after which one with this `need` isn't drawn any more. The last ones to come with a higher quality go first.
+    pub(crate) fn reach_of(&self, need: f32) -> f32 {
+        if self.thins_out { self.reach.max(0.0) * (1.0 - 0.6 * (need * 0.5).clamp(0.0, 1.0)) } else { f32::MAX }
+    }
+
+    /// The most of them that stand on a square metre with so much `Settings3D::foliage`.
+    pub(crate) fn on_a_metre(&self, amount: f32) -> f32 {
+        let amount = if self.thins_out { amount } else { 1.0 };
+        (self.share.clamp(0.0, 1.0) * amount).min(1.0) / self.spacing.max(0.05).powi(2)
+    }
+}
+
+/// Where a plant stands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Placed {
+    pub at: Vec3,
+    pub rotation: Quat,
+    pub scale: f32,
+    /// It is there from this `Settings3D::foliage` on. So those of a lower quality are a part of those of a higher one.
+    pub need: f32,
+    /// Another random number of its own, from 0 to 1.
+    pub own: f32,
+}
+
+/// All plants of a kind in a field, a block after the other.
+#[derive(Debug, Default)]
+pub struct Sown {
+    pub places: Vec<Placed>,
+    pub blocks: Vec<Block>,
+}
+
+/// A square piece of a field with some of its plants, which are drawn together.
+#[derive(Clone, Debug)]
+pub struct Block {
+    /// The corners of a box around the feet of its plants.
+    pub low: Vec3,
+    pub high: Vec3,
+    /// Which of the places are in it.
+    pub places: std::ops::Range<usize>,
+}
+
+impl Block {
+    /// Metres from a place to the nearest of its feet at least.
+    pub(crate) fn away(&self, eye: Vec3) -> f32 {
+        eye.distance(eye.clamp(self.low, self.high))
+    }
+}
+
+/// The plants of one component as they have grown.
+pub(super) struct Crop {
+    pub id: ComponentId,
+    look: PlantKind3D,
+    seed: u32,
+    /// Of the ground they stand on.
+    land: u32,
+    pub sown: Arc<Sown>,
+}
+
+/// So many places are looked at in a field for one kind of plant, and no more. With more of them they are further apart.
+const MOST_PLACES: f32 = 1_048_576.0;
+/// Places along a side of a block if all of them have a plant, and its least size in metres.
+const BLOCK: f32 = 12.0;
+const LEAST_BLOCK: f32 = 6.0;
+
+impl Grown {
+    /// Lets the kinds of plants beside a field grow on its ground. Whether any of them looks different now.
+    pub(super) fn plant(&mut self, kinds: &[(ComponentId, &PlantKind3D)]) -> bool {
+        let before = self.crops.len();
+        self.crops.retain(|crop| kinds.iter().any(|(id, _)| *id == crop.id));
+        let mut changed = before != self.crops.len();
+        if self.shown.is_none() {
+            return changed;
+        }
+        for (index, (id, look)) in kinds.iter().enumerate() {
+            // Two kinds with the same model don't stand in the same places.
+            let twins = kinds[..index].iter().filter(|(_, other)| other.asset == look.asset).count() as u32;
+            let seed = seed_of(look.asset.as_str(), twins);
+            let old = self.crops.iter().position(|crop| crop.id == *id);
+            if old.is_some_and(|old| {
+                let old = &self.crops[old];
+                old.look == **look && old.seed == seed && old.land == self.land
+            }) {
+                continue;
+            }
+            let crop = Crop { id: *id, look: (*look).clone(), seed, land: self.land, sown: self.places_of(look, seed).into() };
+            changed = true;
+            match old {
+                Some(old) => self.crops[old] = crop,
+                None => self.crops.push(crop),
+            }
+        }
+        changed
+    }
+
+    /// Where the plants of a kind stand, those that are close to each other mostly one after the other.
+    fn places_of(&self, look: &PlantKind3D, seed: u32) -> Sown {
+        let grid = &self.grid;
+        let whole = Vec2::new((grid.size[0] - 1) as f32, (grid.size[1] - 1) as f32) * grid.spacing;
+        let corner = Vec2::new(grid.corner.x, grid.corner.z);
+        let middle = corner + whole * 0.5;
+        // Not a number is none of these.
+        if look.asset.as_str().is_empty() || !(look.share > 0.0 && look.scale > 0.0) || !whole.is_finite() || !middle.is_finite() {
+            return Sown::default();
+        }
+        let spacing = look.spacing.max(0.05).max((whole.x * whole.y / MOST_PLACES).sqrt());
+        if spacing > look.spacing.max(0.05) * 1.001 {
+            crate::core::log_warning!(
+                "A field of {:.0} by {:.0} m has room for {} only every {spacing:.2} m, and not every {:.2} m. A smaller field leaves it as it is written.",
+                whole.x,
+                whole.y,
+                look.asset.as_str(),
+                look.spacing
+            );
+        }
+        // About as many plants in each, however few there are.
+        let block = (BLOCK / look.share.clamp(0.04, 1.0).sqrt()).max(LEAST_BLOCK / spacing).ceil() as i32;
+        let paint = PlantPaint::read(&look.painted).unwrap_or_default();
+        let least = look.slope_limit.clamp(0.0, 90.0).to_radians().cos() - 1e-4;
+        // They are counted from the middle, so they stay where they are when the field gets larger.
+        let half = (whole * 0.5 / spacing).ceil().as_ivec2();
+        let mut found = Vec::new();
+        for z in -half.y..half.y {
+            for x in -half.x..half.x {
+                let [a, b, c, d] = chances(x, z, seed);
+                let from_middle = (Vec2::new(x as f32, z as f32) + 0.5 + 0.7 * (Vec2::new(a, b) - 0.5)) * spacing;
+                // The cells of the paint would be seen otherwise.
+                let there = paint.at(from_middle + (Vec2::new(c, d) - 0.5) * 0.4).unwrap_or(look.density);
+                let much = there.clamp(0.0, 1.0) * look.share.min(1.0);
+                let [chance, turn, lean, way] = chances(x, z, seed ^ 0x5bd1_e995);
+                if chance >= much * MOST_AMOUNT {
+                    continue;
+                }
+                let Some((height, up, layer)) = self.stand(middle + from_middle) else { continue };
+                if up < least || chance >= much * layer * MOST_AMOUNT {
+                    continue;
+                }
+                let need = chance / (much * layer);
+                if !look.thins_out && need >= 1.0 {
+                    continue;
+                }
+                let [size, own, ..] = chances(x, z, seed ^ 0x1b87_3593);
+                let scale = look.scale * (1.0 + look.scale_spread.clamp(0.0, 0.95) * (size * 2.0 - 1.0));
+                let to = Vec2::from_angle(way * std::f32::consts::TAU);
+                let leans = Quat::from_axis_angle(Vec3::new(to.x, 0.0, to.y), look.lean.to_radians() * lean.sqrt());
+                let place = middle + from_middle;
+                found.push((
+                    (along([(x + half.x) / block, (z + half.y) / block]), along([x + half.x, z + half.y])),
+                    Placed {
+                        at: Vec3::new(place.x, height - look.sink, place.y),
+                        rotation: leans * Quat::from_rotation_y(turn * std::f32::consts::TAU),
+                        scale,
+                        need: if look.thins_out { need } else { 0.0 },
+                        own,
+                    },
+                ));
+            }
+        }
+        found.sort_unstable_by_key(|(key, _)| *key);
+        let mut blocks: Vec<Block> = Vec::new();
+        for group in found.chunk_by(|a, b| a.0.0 == b.0.0) {
+            let from = blocks.last().map_or(0, |last| last.places.end);
+            let feet = || group.iter().map(|(_, placed)| placed.at);
+            blocks.push(Block { low: feet().fold(Vec3::MAX, Vec3::min), high: feet().fold(Vec3::MIN, Vec3::max), places: from..from + group.len() });
+        }
+        Sown { places: found.into_iter().map(|(_, placed)| placed).collect(), blocks }
+    }
+
+    /// The height of the ground at a place, how much it points up there, and how much of its layer lies there. `None` where a place
+    /// beside it has no ground, or it would hang over an edge.
+    fn stand(&self, place: Vec2) -> Option<(f32, f32, f32)> {
+        let grid = &self.grid;
+        let at = (place - Vec2::new(grid.corner.x, grid.corner.z)) / grid.spacing;
+        let cell = at.floor();
+        let part = at - cell;
+        let cell = cell.as_ivec2();
+        let (wide, long) = (grid.size[0] as i32, grid.size[1] as i32);
+        if cell.x < 0 || cell.y < 0 || cell.x + 1 >= wide || cell.y + 1 >= long {
+            return None;
+        }
+        let first = (cell.y * wide + cell.x) as usize;
+        let corners = [first, first + 1, first + wide as usize, first + wide as usize + 1];
+        let ground = corners.map(|index| self.ground[index]);
+        if ground.iter().any(|ground| ground[0].is_nan()) {
+            return None;
+        }
+        let mixed = |v: [f32; 4]| {
+            let (near, far) = (v[0] + (v[1] - v[0]) * part.x, v[2] + (v[3] - v[2]) * part.x);
+            near + (far - near) * part.y
+        };
+        let heights = ground.map(|ground| ground[0]);
+        // Between the foot of a wall and its top there is only a slope, on which nothing grows either.
+        let slope = Vec2::new(
+            (heights[1] - heights[0]) * (1.0 - part.y) + (heights[3] - heights[2]) * part.y,
+            (heights[2] - heights[0]) * (1.0 - part.x) + (heights[3] - heights[1]) * part.x,
+        ) / grid.spacing;
+        let up = ground.iter().map(|ground| ground[1]).fold(1.0 / (1.0 + slope.length_squared()).sqrt(), f32::min);
+        let layer = if self.shares.is_empty() { 1.0 } else { mixed(corners.map(|index| self.shares[index])) };
+        Some((mixed(heights), up, layer))
+    }
+}
+
+/// Four numbers from 0 to 1 that only depend on these, by pcg4d of Jarzynski and Olano, 2020.
+fn chances(x: i32, z: i32, seed: u32) -> [f32; 4] {
+    let mut v = [x as u32, z as u32, seed, 0x9e37_79b9].map(|v| v.wrapping_mul(1_664_525).wrapping_add(1_013_904_223));
+    let stir = |v: &mut [u32; 4]| {
+        for (to, a, b) in [(0, 1, 3), (1, 2, 0), (2, 0, 1), (3, 1, 2)] {
+            v[to] = v[to].wrapping_add(v[a].wrapping_mul(v[b]));
+        }
+    };
+    stir(&mut v);
+    v = v.map(|v| v ^ v >> 16);
+    stir(&mut v);
+    v.map(|v| (v >> 8) as f32 / (1 << 24) as f32)
+}
+
+/// A number for a model that stays the same between two versions of the compiler (FNV-1a).
+fn seed_of(asset: &str, twin: u32) -> u32 {
+    asset.bytes().chain(twin.to_le_bytes()).fold(0x811c_9dc5, |sum: u32, byte| (sum ^ u32::from(byte)).wrapping_mul(0x0100_0193))
+}
+
+/// The place on Morton's curve of a cell.
+fn along(cell: [i32; 2]) -> u64 {
+    let apart = |v: i32| {
+        let mut v = u64::from(v.max(0) as u32);
+        for (shift, mask) in
+            [(16, 0x0000_ffff_0000_ffff), (8, 0x00ff_00ff_00ff_00ff), (4, 0x0f0f_0f0f_0f0f_0f0f), (2, 0x3333_3333_3333_3333), (1, 0x5555_5555_5555_5555)]
+        {
+            v = (v | v << shift) & mask;
+        }
+        v
+    };
+    apart(cell[0]) | apart(cell[1]) << 1
+}

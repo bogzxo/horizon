@@ -515,7 +515,7 @@ mod tests {
         let table = scene.world.spawn("Table");
         scene.world.set_spatial(table, Spatial::D3(Transform3D { position: Vec3::new(5.0, 1.0, 5.0), ..Default::default() }));
         scene.world.add(table, Collider3D { shape: ColliderShape3D::Box, size: Vec3::new(2.0, 0.5, 2.0), ..Default::default() });
-        crate::components3d::Grass3D::find_ground(&mut scene.world);
+        crate::components3d::Plants3D::find_ground(&mut scene.world);
         let mut last = None;
         for frame in 0..40 {
             last = scene.frame(f64::from(frame) / 60.0, Vec3::ZERO);

@@ -2540,11 +2540,11 @@ impl GameEngine {
             if let Some(meshes) = self.resources.get::<crate::scene3d::Meshes3D>() {
                 meshes.provide_collisions(&mut layer.world);
             }
-            crate::components3d::Grass3D::find_ground(&mut layer.world);
+            crate::components3d::Plants3D::find_ground(&mut layer.world);
         }
         // The next frame shows what has grown.
-        let grows = crate::components3d::Grass3D::grow(&mut layer.world, layer.scene3d.grass())
-            || layer.world.resources.get::<crate::components3d::Grass3D>().is_some_and(|grass| grass.is_growing());
+        let grows = crate::components3d::Plants3D::grow(&mut layer.world, layer.scene3d.grass())
+            || layer.world.resources.get::<crate::components3d::Plants3D>().is_some_and(|grass| grass.is_growing());
         if grows {
             layer.scene3d.lacks_some();
             self.scenes.commands.request_redraw_after(Duration::ZERO);
