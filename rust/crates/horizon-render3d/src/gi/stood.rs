@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use horizon_nanite::MeshAsset;
-use horizon_nanite::gpu::{CLASS_GROUND, GpuInstance, GpuMaterial, INSTANCE_VISIBLE};
+use horizon_nanite::gpu::{CLASS_GROUND, GpuInstance, GpuMaterial, INSTANCE_PART, INSTANCE_VISIBLE, INSTANCE_WHOLE};
 
 use super::keep::{mesh_name, mixed};
 use super::sight::{Ball, SMALLEST, balls_in};
@@ -21,6 +21,18 @@ const BALLS_OF_A_FILE: usize = 4096;
 const RESTLESS: u32 = 120;
 /// Frames that it stands still before they look at it again.
 const REST: u32 = 30;
+/// How often in a row a thing may go far in one frame until the light beside it takes its turns again.
+const FAR: u32 = 8;
+
+/// Metres. A plant that ends further away than this never does. `ENDLESS` in cull.wgsl.
+const ENDLESS: f32 = 1.0e30;
+
+/// Whether it is one of the small plants that are only there around the camera. No probe sees them, see `VIEW_OF_PROBE`, or its light
+/// would be another one wherever somebody has walked.
+fn ends(instance: &GpuInstance) -> bool {
+    let both = INSTANCE_PART | INSTANCE_WHOLE;
+    instance.flags & both == both && f32::from_bits(instance.user) < ENDLESS
+}
 
 /// What is known of a mesh.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -56,7 +68,7 @@ struct Thing {
 
 impl Thing {
     fn of(instance: &GpuInstance, world: &RenderWorld3D, shapes: &[Shape]) -> Self {
-        let shape = shapes.get(instance.mesh as usize).filter(|_| instance.flags & INSTANCE_VISIBLE != 0 && instance.pose == 0);
+        let shape = shapes.get(instance.mesh as usize).filter(|_| instance.flags & INSTANCE_VISIBLE != 0 && instance.pose == 0 && !ends(instance));
         let Some(shape) = shape else { return Self { ball: None, look: 0 } };
         let rows = instance.world;
         let place = |p: Vec3| Vec3::from(rows.map(|row| Vec3::new(row[0], row[1], row[2]).dot(p) + row[3]));
@@ -117,9 +129,16 @@ struct Mover {
 pub struct Stood {
     things: Vec<Thing>,
     movers: BTreeMap<usize, Mover>,
+    /// Where something appeared or was gone from one frame to the next, see `jumped`.
+    jumped: Vec<Ball>,
 }
 
 impl Stood {
+    /// Where things are that went farther than their own radius in this frame, and where they were, and those that came or went.
+    pub fn jumped(&mut self) -> Vec<Ball> {
+        together(std::mem::take(&mut self.jumped), BALLS)
+    }
+
     pub fn len(&self) -> usize {
         self.things.len()
     }
@@ -226,6 +245,7 @@ impl Stood {
         let mut balls = vec![];
         // Those that are gone, and those that are new.
         balls.extend(self.things.drain(count.min(self.things.len())..).filter_map(|thing| thing.ball));
+        self.jumped.extend(&balls);
         balls.extend(self.movers.split_off(&count).into_values().filter_map(|mover| mover.told));
         self.movers.values_mut().for_each(|mover| mover.still += 1);
         self.things.resize(count, Thing { ball: None, look: 0 });
@@ -237,6 +257,13 @@ impl Stood {
             }
             let mover = self.movers.entry(at).or_insert(Mover { moved: 0, still: 0, told: before.ball });
             (mover.moved, mover.still) = (mover.moved + 1, 0);
+            let went_far = match (before.ball, now.ball) {
+                (Some(before), Some(now)) => before.center.distance(now.center) > before.radius.min(now.radius),
+                (before, now) => before.is_some() != now.is_some(),
+            };
+            if went_far && mover.moved <= FAR {
+                self.jumped.extend([before.ball, now.ball].into_iter().flatten());
+            }
             if mover.moved <= RESTLESS {
                 mover.told = now.ball;
                 balls.extend([before.ball, now.ball].into_iter().flatten());
@@ -419,6 +446,21 @@ mod tests {
     }
 
     #[test]
+    fn plants_that_come_and_go_with_the_camera_are_nothing_to_the_probes() {
+        let (mut world, shapes, mut stood) = stage();
+        let plant = |x: f32, reach: f32| GpuInstance { flags: INSTANCE_VISIBLE | INSTANCE_PART | INSTANCE_WHOLE, user: reach.to_bits() & !1, ..thing(x) };
+        let known = all(&world, &shapes);
+        world.instances.push(plant(30.0, 40.0));
+        world.moved = vec![3..4];
+        assert_eq!((stood.changes(&world, &shapes, true), all(&world, &shapes)), (vec![], known));
+        world.instances.pop();
+        assert_eq!(stood.changes(&world, &shapes, true), []);
+        // A bush that hides somebody is always there.
+        world.instances.push(plant(30.0, f32::MAX));
+        assert_eq!(stood.changes(&world, &shapes, true), [ball(30.0)]);
+    }
+
+    #[test]
     fn what_never_rests_is_left_alone_until_it_does() {
         let (mut world, shapes, mut stood) = stage();
         world.moved = vec![1..2];
@@ -439,6 +481,27 @@ mod tests {
         world.instances[1].world[0][3] = 40.0;
         world.moved = vec![1..2];
         assert_eq!((stood.changes(&world, &shapes, true), all(&world, &shapes).len()), (vec![], 2));
+    }
+
+    #[test]
+    fn what_goes_far_in_a_frame_is_told_apart_from_what_walks() {
+        let (mut world, shapes, mut stood) = stage();
+        world.moved = vec![1..2];
+        let mut go = |stood: &mut Stood, x: f32| {
+            world.instances[1] = thing(x);
+            stood.changes(&world, &shapes, true);
+            stood.jumped()
+        };
+        assert_eq!(go(&mut stood, 10.5), []);
+        assert_eq!(go(&mut stood, 14.0), [ball(10.5), ball(14.0)]);
+        assert_eq!(go(&mut stood, 14.0), []);
+        // One that does nothing else is left alone after a while.
+        let told = (0..100).filter(|turn| !go(&mut stood, 20.0 + 5.0 * (turn % 2) as f32).is_empty()).count();
+        assert_eq!(told as u32, FAR - 2);
+        world.instances.truncate(1);
+        world.moved.clear();
+        stood.changes(&world, &shapes, true);
+        assert_eq!(stood.jumped().len(), 2);
     }
 
     #[test]

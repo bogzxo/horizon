@@ -562,17 +562,17 @@ fn a_fault_stops_a_game_that_runs_at_full_speed() {
 fn a_tick_that_runs_again_for_its_variables_happens_once() {
     for in_space in [false, true] {
         for hook in ["this.count += 1;", "this.seen += note(this.seen) % 7;"] {
-            let mut game = Game::new(in_space);
+            let source = Game::new(in_space).source;
             let fails = format!("{hook}\nlet bad = [1, 2][this.count % 30 == 7 && me.name == \"Hero\" ? 9 : 0];");
-            let source = game.source.replace(hook, &fails);
-            game.source = source.clone();
-            let mut alone = Game::of(in_space, &source);
+            let source = source.replace(hook, &fails);
+            let (mut alone, mut game) = (Game::of(in_space, &source), Game::of(in_space, &source));
             for game in [&mut alone, &mut game] {
                 game.host.go_on_after_faults();
             }
             game.attach();
             let mut faults = 0;
-            for tick in 1..80 {
+            // It fails in ticks 19, 49 and 79, and the symbols go with the tick after that.
+            for tick in 1..90 {
                 alone.step();
                 game.step();
                 while game.host.is_stopped() {
@@ -590,6 +590,43 @@ fn a_tick_that_runs_again_for_its_variables_happens_once() {
             assert!(game.host.vm().program().symbols().is_none());
             assert_eq!(game.said.iter().filter(|m| m["event"] == "stopped").count(), faults);
         }
+    }
+}
+
+/// A routine that began before a script was saved fails after it. The saved scripts are there already when its tick runs
+/// again for the variables, so they don't take the place of the old ones once more.
+#[test]
+fn a_fault_in_an_older_routine_reloads_nothing() {
+    let late = "behaviour Late {
+    on ready { await wait(6fr); let bad = [1, 2][9]; }
+    on reload(old) { println(\"reloaded\"); }
+}
+";
+    let source = format!("{}{late}", Game::new(false).source);
+    let scene = format!("{FLAT}entity Late {{ Late late {{}} }}\n");
+    for debugger in [false, true] {
+        let mut game = Game::in_scene(false, &source, &scene);
+        game.host.go_on_after_faults();
+        if debugger {
+            game.attach();
+        }
+        let (mut said, mut stops) = (String::new(), 0);
+        for tick in 1..12 {
+            if tick == 4 {
+                let saved = source.replace("println($\"gone {total}\");", "println($\"left {total}\");");
+                assert_ne!(saved, source);
+                game.host.reload_scripts(&mut game.world, &[ScriptSource::new("scripts/Game.hor", saved)]).unwrap();
+            }
+            game.step();
+            while game.host.is_stopped() {
+                stops += 1;
+                assert_eq!(game.stop(), ("exception".into(), game.line("let bad =")));
+                game.ask("continue", json!({"threadId":1}));
+                game.step();
+            }
+            said += &game.host.take_output();
+        }
+        assert_eq!((stops, said.matches("reloaded").count()), (usize::from(debugger), 1), "{said}");
     }
 }
 
@@ -1149,7 +1186,10 @@ fn a_debugger_finds_every_kind_of_line() {
             assert!(body["breakpoints"].as_array().unwrap().iter().all(|b| b["verified"] == true), "{body}");
         };
         let on = |game: &mut Game, command: &str| {
-            game.ask(command, json!({"threadId":1}));
+            // Before the first stop the game runs already, and there is nothing to continue.
+            if game.host.is_stopped() {
+                game.ask(command, json!({"threadId":1}));
+            }
             for _ in 0..12 {
                 game.step();
                 if game.host.is_stopped() {

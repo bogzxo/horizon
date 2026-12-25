@@ -758,6 +758,58 @@ fn a_jump_without_a_cut_leaves_no_ghost() {
     });
 }
 
+/// With what `few_reads` leaves out the picture is the same to the last bit, while nothing moves, while the camera walks past
+/// mirrors, and after most things have vanished.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn fewer_reads_leave_the_picture_as_it_is() {
+    use crate::trial::FEW_READS;
+    Rig::each(module_path!(), "fewer_reads_leave_the_picture_as_it_is", |rig| {
+        let from = picture_camera();
+        let mut stage = Stage::new(&rig, gi_view([960, 540], from, GiMode::Sky));
+        stage.world.views[0].settings.taa_memory = true;
+        set_scene(&mut stage);
+        light_up(&mut stage, SCENES[0]);
+        expose(&mut stage, 0.18 / 4100.0);
+        stage.settle(&rig);
+        let things = stage.world.instances.clone();
+        let mut run = |few: f32| {
+            FEW_READS.set(few);
+            stage.passes.renew(&rig.gpu);
+            // Nothing of the run before is left.
+            stage.passes.post.views.clear();
+            stage.passes.probe.renew();
+            stage.world.instances = things.clone();
+            stage.world.epoch += 1;
+            // The rounding by chance goes by the frame's number.
+            stage.frame = 1000;
+            let mut pictures = vec![];
+            for frame in 0..48u32 {
+                let far = frame.clamp(20, 32) - 20;
+                let camera = Camera { position: from.position + Vec3::new(0.03, 0.0, -0.02) * far as f32, ..from };
+                if frame == 40 {
+                    // The floor stays.
+                    stage.world.instances.truncate(1);
+                    stage.world.epoch += 1;
+                }
+                film(&rig, &mut stage, camera, jitter(frame), frame == 0);
+                if [19, 21, 26, 32, 39].contains(&frame) || frame > 40 {
+                    pictures.push(resolved(&rig, &stage));
+                }
+            }
+            pictures
+        };
+        // The first one asks for pages of the shadows, which stay from then on.
+        run(0.0);
+        let [plain, again, few] = [0.0, 0.0, 1.0].map(&mut run);
+        FEW_READS.set(FEW_READS.usual);
+        let others = |than: &[Vec<Vec3>]| -> usize { plain.iter().zip(than).map(|(a, b)| a.iter().zip(b).filter(|(a, b)| a != b).count()).sum() };
+        let [again, few] = [others(&again), others(&few)];
+        println!("{}: {few} pixels are others, and {again} when the same is drawn twice", rig.name);
+        assert!(again == 0 && few == 0, "{}", rig.name);
+    });
+}
+
 /// Lamps that are narrower than a pixel, so that only some places of the jitter show them. Their pixels jump for ever, and
 /// must not lose their history over it. A mean over forty frames still leaves some of them a swing of 8 of 255 or more, one
 /// in six when this was written. The aim is none. It looks at what the antialiasing leaves through AgX without contrast, as
@@ -1294,6 +1346,9 @@ fn what_stood_still_leaves_no_outline() {
         let home = Vec3::new(-0.4, 1.9, 1.0);
         stage.place(cube, home, Quat::from_rotation_z(-0.12), Vec3::new(0.5, 3.2, 0.3), paint(0.5, 0.04, 0.03));
         let thing = stage.world.instances.len() - 1;
+        // The other one sways by less than a pixel before it goes, as a figure does that breathes.
+        let sways = home - Vec3::X * 2.1;
+        stage.place(cube, sways, Quat::from_rotation_z(-0.12), Vec3::new(0.5, 3.2, 0.3), paint(0.5, 0.04, 0.03));
         for bar in 0..11 {
             // About 1/55 m is a pixel there.
             let wide = (0.2 + 0.1 * bar as f32) / 55.0;
@@ -1304,9 +1359,13 @@ fn what_stood_still_leaves_no_outline() {
         stage.world.instances[thing..].iter_mut().for_each(|i| i.flags |= INSTANCE_NO_SHADOW);
         let set = |stage: &mut Stage, frame: u32| {
             // Six pixels a frame, from one frame to the next.
-            let x = |frame: u32| home.x - 0.11 * (frame + 1).saturating_sub(STILL) as f32;
-            let thing = &mut stage.world.instances[thing];
-            (thing.world[0][3], thing.prev_world[0][3]) = (x(frame), x(frame.saturating_sub(1)));
+            let gone = |frame: u32| 0.11 * (frame + 1).saturating_sub(STILL) as f32;
+            let sway = |frame: u32| 0.8 / 55.0 * ((frame as f32 - 15.0) * std::f32::consts::TAU / 90.0).sin();
+            let before = frame.saturating_sub(1);
+            let [rigid, swaying] = &mut stage.world.instances[thing..thing + 2] else { unreachable!() };
+            (rigid.world[0][3], rigid.prev_world[0][3]) = (home.x - gone(frame), home.x - gone(before));
+            let x = |frame: u32| sways.x + sway(frame) - gone(frame);
+            (swaying.world[0][3], swaying.prev_world[0][3]) = (x(frame), x(before));
         };
         set(&mut stage, 0);
         stage.settle(&rig);
@@ -1315,19 +1374,19 @@ fn what_stood_still_leaves_no_outline() {
             let visible: Vec<GpuVisibleCluster> = stage.buffer(&rig, &stage.scene.visible_clusters);
             let ids = read(&rig, &stage.targets.visibility.texture, 2);
             let ids = ids.as_chunks::<2>().0;
-            let is_thing = |id: &[u32; 2]| id[0] != 0 && visible[id[0] as usize - 1].instance == thing as u32;
+            let is_thing = |id: &[u32; 2]| id[0] != 0 && (thing..thing + 2).contains(&(visible[id[0] as usize - 1].instance as usize));
             [ids.iter().map(is_thing).collect(), ids.iter().map(|id| id[0] == 0).collect()]
         };
         let picture = |stage: &Stage| -> Vec<Vec3> { resolved(&rig, stage).into_iter().map(|c| shown(c, exposure)).collect() };
         // The bars without the memory of what has gone and with it, the thing after it has gone, and the same without it.
-        let mut swings = [0; 2];
+        let mut swings = vec![];
         let mut pictures = vec![];
         let mut was = vec![false; (size[0] * size[1]) as usize];
         let (mut is, mut sky) = (was.clone(), was.clone());
         for (at, (memory, there)) in [(false, true), (true, true), (true, false)].into_iter().enumerate() {
             stage.world.views[0].settings.taa_memory = memory;
             if !there {
-                stage.world.instances[thing].flags &= !INSTANCE_VISIBLE;
+                stage.world.instances[thing..thing + 2].iter_mut().for_each(|i| i.flags &= !INSTANCE_VISIBLE);
                 stage.world.epoch += 1;
             }
             let mut ends = vec![(f32::MAX, 0.0f32); was.len()];
@@ -1347,13 +1406,18 @@ fn what_stood_still_leaves_no_outline() {
                 }
             }
             if there {
-                swings[at] = ends.iter().filter(|(least, most)| most - least >= 8.0 / 255.0).count();
+                swings.push(ends);
             }
             pictures.push(picture(&stage));
         }
         let [_, after, clean] = &pictures[..] else { unreachable!() };
         save("outline_after", &rig, size, after.iter().copied());
         save("outline_clean", &rig, size, clean.iter().copied());
+        // The edge that sways changes what is seen beside it.
+        let swings: Vec<usize> = swings
+            .iter()
+            .map(|ends| (0..ends.len()).filter(|i| ends[*i].1 - ends[*i].0 >= 8.0 / 255.0 && !around(*i, 3).any(|k| was[k])).count())
+            .collect();
         println!("{}: {} pixels swing by 8 of 255 or more without the memory, {} with it", rig.name, swings[0], swings[1]);
         let mut failed = vec![];
         for (name, over_sky) in [("ground", false), ("sky", true)] {

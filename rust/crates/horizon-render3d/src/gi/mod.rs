@@ -8,6 +8,7 @@
 mod ease;
 mod grid;
 mod keep;
+pub(crate) mod shares;
 mod sight;
 mod stood;
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -23,11 +24,11 @@ use horizon_nanite::gpu::GpuView;
 use wgpu::{BindGroupLayoutEntry, BindingResource, ShaderStages, StorageTextureAccess, TextureViewDimension};
 
 pub use self::work::{draw_probes, save_now};
-pub(crate) use self::work::light_of;
 use self::ease::{Behind, Easing};
 use self::grid::{GpuVolumes, Grid, Jumps};
+use self::shares::{Factors, Held, PARTS};
 use self::stood::Shape;
-use self::work::Work;
+use self::work::{Tools, Work};
 use crate::at_once::join;
 use crate::capture::{self, view_slots};
 use crate::frame::FrameContext;
@@ -89,7 +90,16 @@ const GATHER_PASS: PassDesc = PassDesc {
     groups: &[&[
         uniform::<work::GpuGather>(0, C),
         storage(1, C),
-        storage_texture(2, C, StorageTextureAccess::WriteOnly, HDR_FORMAT),
+        BindGroupLayoutEntry {
+            binding: 2,
+            visibility: C,
+            ty: wgpu::BindingType::StorageTexture {
+                access: StorageTextureAccess::WriteOnly,
+                format: HDR_FORMAT,
+                view_dimension: TextureViewDimension::D2Array,
+            },
+            count: None,
+        },
     ]],
 };
 
@@ -160,6 +170,17 @@ pub const PASSES: &[PassDesc] = &[
             &probe_bindings(C),
         ],
     },
+    PassDesc {
+        entry: "vs_ease",
+        also: &["fs_add"],
+        kind: PassKind::Draw,
+        max_storage: 0,
+        shader: &[include_str!("ease.wgsl")],
+        groups: &[&[
+            texture(1, ShaderStages::FRAGMENT, wgpu::TextureSampleType::Float { filterable: false }, TextureViewDimension::D2Array),
+            uniform::<ease::GpuParts>(2, ShaderStages::FRAGMENT),
+        ]],
+    },
 ];
 const LOOKUP: usize = 0;
 const LIGHT: usize = 1;
@@ -167,14 +188,31 @@ const SIGHT: usize = 2;
 const PLACE: usize = 3;
 const EASE: usize = 5;
 const TURNS: usize = 6;
+const ADD: usize = 7;
 
 /// Without all that is thought about probes that have no light yet. It does nothing once they have theirs, and yet it stands in the
 /// shader that every pixel goes through.
 const SETTLED: &[(&str, f64)] = &[("SOME_DARK", 0.0)];
 
+#[derive(Clone)]
 struct Stage {
     pipeline: wgpu::ComputePipeline,
     layouts: Vec<wgpu::BindGroupLayout>,
+}
+
+/// The pipelines by which a pixel asks the probes.
+struct Asks {
+    lookup: Stage,
+    /// Only while pixels take turns.
+    turns: Option<Stage>,
+}
+
+impl Asks {
+    fn new(gpu: &Gpu) -> Self {
+        let turns = || crate::trial::SHARE.on().then(|| Stage::new(gpu, &PASSES[TURNS]));
+        let (lookup, turns) = join(|| Stage::new(gpu, &PASSES[LOOKUP]), turns);
+        Self { lookup, turns }
+    }
 }
 
 impl Stage {
@@ -202,12 +240,21 @@ struct Field {
     generation: u64,
     /// The one with the highest priority first.
     grids: Vec<Grid>,
-    /// What was found last. The faces of other probes are lit by it, so it goes on from bounce to bounce without delay.
+    /// The parts that the light is kept in.
+    held: Held,
+    /// What was found last, a layer for each part that is held, see shares.rs. The faces of other probes are lit by it, so it goes on
+    /// from bounce to bounce without delay.
     light: Target,
-    /// On the way from `light` to `shown`.
-    between: Target,
-    /// What the views see, which follows `light`.
+    /// Those layers one by one.
+    layers: Vec<wgpu::TextureView>,
+    /// The sum of all parts, and the light on its way from there to `shown`. Only while light eases, see [`Gi::eases`].
+    eased: Option<[Target; 2]>,
+    /// What the views see, the sum of all parts as they count now.
     shown: Target,
+    /// What they counted for in the last sum.
+    added: Option<Factors>,
+    /// That was another sum than the one of the frame before, by so much that it shows.
+    steps: bool,
     behind: Behind,
     /// Some probes have no light yet, or not all of it.
     guesses: bool,
@@ -221,20 +268,48 @@ struct Field {
 }
 
 impl Field {
-    fn new(gpu: &Gpu, generation: u64, grids: Vec<Grid>) -> Self {
+    fn new(gpu: &Gpu, generation: u64, grids: Vec<Grid>, held: Held) -> Self {
         let probes: u32 = grids.iter().map(Grid::len).sum();
         let rows = probes.div_ceil(COLUMNS).max(1);
         let usage = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_DST;
         let size = [COLUMNS * TILE, rows * TILE];
         let places = storage_buffer(gpu, "places of the probes", u64::from(probes.max(1)) * 16);
         gpu.queue.write_buffer(&places, 0, bytemuck::cast_slice(&vec![[0.0f32, 0.0, 0.0, -1.0 - work::UNTOLD]; probes as usize]));
-        let eased = |label| Target::new(gpu, label, size, 1, HDR_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("light of the probes"),
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: held.layers() },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR_FORMAT,
+            usage: usage | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = |dimension, base_array_layer, count| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(dimension),
+                base_array_layer,
+                array_layer_count: Some(count),
+                ..Default::default()
+            })
+        };
+        let layers = (0..held.layers()).map(|layer| view(FLAT, layer, 1)).collect();
+        let light = Target { view: view(TextureViewDimension::D2Array, 0, held.layers()), texture: texture.clone() };
+        if probes > 0 {
+            let megabytes = f64::from(size[0] * size[1]) * 8.0 * f64::from(held.layers() + 1) / f64::from(1 << 20);
+            horizon_core::log_info!("The light of {probes} probes is kept in {} parts and takes {megabytes:.1} MB.", held.layers());
+        }
         Self {
             generation,
             grids,
-            light: Target::new(gpu, "light of the probes", size, 1, HDR_FORMAT, usage),
-            between: eased("light of the probes on its way"),
-            shown: eased("light of the probes on show"),
+            held,
+            light,
+            layers,
+            eased: None,
+            shown: Target::new(gpu, "light of the probes on show", size, 1, HDR_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT),
+            added: None,
+            steps: false,
             behind: Behind::default(),
             guesses: false,
             most: [0.0; 2],
@@ -269,9 +344,12 @@ struct Turns {
 }
 
 pub struct Gi {
-    lookup: Option<Stage>,
-    turns: Option<Stage>,
-    /// `turns` for the time in which all probes have their light, see [`SETTLED`]. Until it is made the other one does the same.
+    asks: Late<Asks>,
+    /// Those that draw the probes. They stay when the scene is another one.
+    tools: Late<Tools>,
+    /// The world wants light from probes, and the pipelines for it are still being made.
+    waits: bool,
+    /// The one for turns, for the time in which all probes have their light, see [`SETTLED`]. Until it is made the other one does the same.
     settled: Late<Stage>,
     sampler: Option<wgpu::Sampler>,
     field: Option<Field>,
@@ -291,6 +369,10 @@ pub struct Gi {
     /// By handle.
     meshes: Vec<Shape>,
     views: Vec<Option<ViewState>>,
+    /// The same for the faces of the light probes, by the part of the light that they are lit for.
+    faces: [Option<ViewState>; PARTS],
+    /// Tests compare with light that isn't kept in parts.
+    pub whole: bool,
     /// Frames for which the scene still begins, at most. It is over when the probes around the camera have their first light.
     begins: u32,
     /// The world has been seen without light from probes, as a lower quality shows it.
@@ -303,7 +385,7 @@ const LONGEST_BEGIN: u32 = 1_200;
 /// The names under which a [`LightStore`] keeps the light of a world's volumes, as it is lit now. The second one of each is that
 /// of the lamps it was found with, by which a game with a flame finds the light.
 pub fn light_names(world: &RenderWorld3D, store: &dyn LightStore) -> Vec<[Vec<u8>; 2]> {
-    let environment = light_of(&world.environment);
+    let environment = Held::by(&world.environment).fixed(&world.environment);
     let (grids, _) = Grid::all(&world.light_probes);
     let mut lamps = world.lights.clone();
     work::lamps_as_found(store, &grids, &environment, &mut lamps);
@@ -329,8 +411,9 @@ pub(crate) fn is_wanted(world: &RenderWorld3D) -> bool {
 impl Gi {
     pub fn new(_gpu: &Gpu) -> Self {
         Self {
-            lookup: None,
-            turns: None,
+            asks: Late::default(),
+            tools: Late::default(),
+            waits: false,
             settled: Late::default(),
             sampler: None,
             field: None,
@@ -343,31 +426,44 @@ impl Gi {
             store: None,
             meshes: vec![],
             views: vec![],
+            faces: Default::default(),
+            whole: false,
             begins: LONGEST_BEGIN,
             seen_without: false,
         }
     }
 
-    /// The pipelines, ahead of the first frame. Those that draw the probes only for a world that has some.
+    /// The pipelines, ahead of the first frame of a world with probes. A later one that is the first with some gets them beside its
+    /// picture, see [`waits`](Self::waits).
     pub fn make(&mut self, gpu: &Gpu, world: &RenderWorld3D, always: bool) {
-        if !is_wanted(world) {
-            return;
-        }
-        let Self { lookup, work, turns, settled, .. } = self;
-        let every = || _ = lookup.get_or_insert_with(|| Stage::new(gpu, &PASSES[LOOKUP]));
-        let some = || {
-            if crate::trial::SHARE.on() {
-                let layouts = turns.get_or_insert_with(|| Stage::new(gpu, &PASSES[TURNS])).layouts.clone();
-                settled.prepare(always, || Stage::with(gpu, &PASSES[TURNS], layouts, SETTLED));
-            }
+        let wanted = is_wanted(world);
+        let Self { asks, tools, settled, .. } = self;
+        let ask = || {
+            asks.prepare(wanted, || Asks::new(gpu));
+            let turns = asks.made().filter(|_| wanted && always).and_then(|asks| asks.turns.as_ref());
+            let layouts = turns.map(|stage| stage.layouts.clone());
+            settled.prepare(layouts.is_some(), || Stage::with(gpu, &PASSES[TURNS], layouts.unwrap_or_default(), SETTLED));
         };
-        join(every, || join(some, || _ = work.get_or_insert_with(|| Work::new(gpu))));
+        join(ask, || tools.prepare(wanted, || Tools::new(gpu)));
+    }
+
+    /// Whether the pipelines of the probes are there. If not, they are made beside the picture.
+    fn is_ready(&mut self, gpu: &Gpu) -> bool {
+        // Both begin to be made in the same frame.
+        [self.asks.get(gpu, Asks::new).is_some(), self.tools.get(gpu, Tools::new).is_some()] == [true; 2]
+    }
+
+    /// Whether light is missing from the picture because its pipelines are still being made. The one for the time in which all
+    /// probes have their light isn't among them, because the others draw the same picture.
+    pub fn is_making(&self) -> bool {
+        self.waits
     }
 
     /// Makes the pipelines that ask the probes again, because their shaders are others now.
     pub(crate) fn renew(&mut self) {
-        (self.lookup, self.turns, self.settled) = (None, None, Late::default());
+        (self.asks, self.settled) = (Late::default(), Late::default());
         self.views.clear();
+        self.faces = Default::default();
     }
 
     /// All light probes, those that are still to be drawn, the faces that were drawn ahead of this frame, and how often probes
@@ -396,12 +492,13 @@ impl Gi {
     /// The next world is another one.
     pub fn forget(&mut self) {
         (self.field, self.work, self.begins, self.seen_without) = (None, None, LONGEST_BEGIN, false);
+        self.waits = false;
         self.meshes.clear();
     }
 
     /// Whether some probes have no light at all yet.
     pub fn is_starting(&self) -> bool {
-        self.work.as_ref().is_some_and(Work::is_starting)
+        self.waits || self.work.as_ref().is_some_and(Work::is_starting)
     }
 
     /// Whether the probes around the camera have light.
@@ -428,7 +525,7 @@ impl Gi {
     /// Light probes that have to be drawn at least once more. At least 1 until all of their light is on show.
     pub fn probes_left(&self) -> usize {
         let on_the_way = self.field.as_ref().is_some_and(|field| !field.behind.is_there());
-        self.work.as_ref().map_or(0, Work::left).max(on_the_way.into())
+        self.work.as_ref().map_or(0, Work::left).max((on_the_way || self.waits).into())
     }
 
     /// Group 1 of a pass that asks the probes in this view, as [`probe_bindings`] has it, and generations that are others once
@@ -460,9 +557,15 @@ impl Gi {
             }
             return;
         };
-        let lookup = self.lookup.get_or_insert_with(|| Stage::new(ctx.gpu, &PASSES[LOOKUP]));
+        let Some(Asks { lookup, turns: in_turns }) = self.asks.get(ctx.gpu, Asks::new) else { return };
         let sampler = self.sampler.get_or_insert_with(|| crate::sky::atmosphere::linear_sampler(ctx.gpu));
-        let slot = &mut self.views[ctx.view_index];
+        let part = ctx.targets.part;
+        // All parts of a face write into the same image, or whoever reads it would have to be told of another one each time.
+        let size = ctx.targets.size;
+        let shared = part.and_then(|_| self.faces.iter().flatten().map(|face| face.target.clone()).find(|target| {
+            [target.texture.width(), target.texture.height()] == size
+        }));
+        let slot = part.map_or(&mut self.views[ctx.view_index], |part| &mut self.faces[part]);
         let made_for = |ctx: &FrameContext<'_>| [ctx.targets.generation(), field.generation, ctx.scene.sky.generation()];
         if slot.as_ref().is_none_or(|v| v.made_for != made_for(ctx)) {
             let old = slot.take();
@@ -473,7 +576,8 @@ impl Gi {
                 _ => {
                     let usage = wgpu::TextureUsages::STORAGE_BINDING;
                     let volumes = Input::of::<GpuVolumes>(ctx.gpu);
-                    (volumes, Target::new(ctx.gpu, "indirect light", ctx.targets.size, 1, HDR_FORMAT, usage), None)
+                    let target = shared.unwrap_or_else(|| Target::new(ctx.gpu, "indirect light", ctx.targets.size, 1, HDR_FORMAT, usage));
+                    (volumes, target, None)
                 }
             };
             show(ctx, &target, second.as_ref());
@@ -490,7 +594,7 @@ impl Gi {
             ];
             let probes = [
                 (0, volumes.binding()),
-                (1, TextureView(if ctx.targets.capture { &field.light.view } else { &field.shown.view })),
+                (1, TextureView(part.map_or(&field.shown.view, |part| &field.layers[field.held.layer(part)]))),
                 (2, Sampler(sampler)),
                 (3, field.places.as_entire_binding()),
                 (4, field.sight.as_entire_binding()),
@@ -512,7 +616,7 @@ impl Gi {
         if !shares {
             (view.turns, view.second) = (None, None);
         } else if view.turns.is_none() {
-            let stage = self.turns.get_or_insert_with(|| Stage::new(ctx.gpu, &PASSES[TURNS]));
+            let stage = in_turns.get_or_insert_with(|| Stage::new(ctx.gpu, &PASSES[TURNS]));
             let second = view.second.get_or_insert_with(|| {
                 Target::new(ctx.gpu, "indirect light of a frame", ctx.targets.size, 1, HDR_FORMAT, wgpu::TextureUsages::STORAGE_BINDING)
             });
@@ -526,7 +630,7 @@ impl Gi {
         // A face sees no light at all where the probes have none yet. The sky would come through the walls.
         volumes.fill(&field.grids, ctx.view.camera.position, ctx.targets.capture);
         let environment = ctx.environment();
-        volumes.ambient = environment.ambient.map(|a| a * std::f32::consts::PI / environment.gi_intensity.max(1.0e-3));
+        volumes.ambient = ctx.seen_environment().ambient.map(|a| a * std::f32::consts::PI / environment.gi_intensity.max(1.0e-3));
         volumes.tiles = [COLUMNS, field.light.texture.height() / TILE];
         volumes.guesses = u32::from(field.guesses) * if ctx.targets.capture { 2 } else { 1 };
         volumes.most = field.most;
@@ -535,21 +639,22 @@ impl Gi {
             let camera = ctx.view.camera;
             let last = turns.last.replace((ctx.frame, camera)).filter(|(at, _)| !ctx.view.cut && ctx.frame.wrapping_sub(*at) == 1);
             let still = last.is_some_and(|(_, before)| before == camera);
-            volumes.goes_on = if still { 2.0 } else { f32::from(last.is_some()) };
+            // No pixel can wait for its turn when all light is another one, as in a flash.
+            volumes.goes_on = if field.steps { 0.0 } else if still { 2.0 } else { f32::from(last.is_some()) };
             if !still {
                 turns.now ^= 1;
             }
         }
         ctx.targets.indirect_now = view.turns.as_ref().map_or(0, |turns| turns.now);
         ctx.give(&view.volumes, bytemuck::bytes_of(&volumes));
-        let settled = self.turns.as_ref().filter(|_| volumes.guesses == 0 && view.turns.is_some()).and_then(|stage| {
+        let settled = in_turns.as_ref().filter(|_| volumes.guesses == 0 && view.turns.is_some()).and_then(|stage| {
             let layouts = stage.layouts.clone();
             self.settled.get(ctx.gpu, move |gpu| Stage::with(gpu, &PASSES[TURNS], layouts, SETTLED))
         });
         let pass = ctx.encoder.compute("light probes");
         let [width, height] = ctx.targets.size;
         pass.set_bind_group(1, &view.groups[1], &[]);
-        if let (Some(turns), Some(stage)) = (&view.turns, &self.turns) {
+        if let (Some(turns), Some(stage)) = (&view.turns, &*in_turns) {
             pass.set_pipeline(settled.map_or(&stage.pipeline, |settled| &settled.pipeline));
             pass.set_bind_group(0, &turns.groups[turns.now], &[]);
             pass.dispatch_workgroups(width.div_ceil(16), height.div_ceil(16), 1);

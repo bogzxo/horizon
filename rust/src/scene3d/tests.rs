@@ -503,12 +503,12 @@ fn grass_is_told_what_it_stands_on() {
     let step = place(&mut stage.world, Vec3::new(6.0, 0.5, 0.0));
     stage.world.add(step, block(Vec3::new(4.0, 1.0, 4.0), "blue"));
     let lawn = place(&mut stage.world, Vec3::ZERO);
-    stage.world.add(lawn, GrassField3D::default());
+    stage.world.add(lawn, PlantField3D::default());
     let colors = |stage: &mut Stage| {
         for _ in 0..20 {
-            Grass3D::find_ground(&mut stage.world);
+            Plants3D::find_ground(&mut stage.world);
             stage.frame();
-            Grass3D::grow(&mut stage.world, stage.extractor.grass());
+            Plants3D::grow(&mut stage.world, stage.extractor.grass());
         }
         let frame = stage.frame();
         let field = &frame.grass[0];
@@ -526,7 +526,7 @@ fn grass_is_told_what_it_stands_on() {
     // A block isn't ground whose colour grass would have, unless somebody has set how much of it.
     let given = |stage: &mut Stage| stage.frame().grass[0].earths.iter().map(|earth| earth.gives).collect::<Vec<_>>();
     assert_eq!(given(&mut stage), [gives::NOTHING; 2]);
-    stage.world.get_mut::<GrassField3D>(lawn).unwrap().ground_color = 0.5;
+    stage.world.get_mut::<PlantField3D>(lawn).unwrap().ground_color = 0.5;
     colors(&mut stage);
     assert_eq!(given(&mut stage), [gives::ANY_COLOR; 2]);
 }
@@ -923,6 +923,55 @@ fn a_tree_is_drawn_in_parts_near_by() {
     assert!(frame.instances.iter().all(|i| i.flags & INSTANCE_VISIBLE == 0));
 }
 
+/// In a scene that is larger than the memory of the card every picture lacks something. Whoever opens a menu above it or closes
+/// one sees no loading picture, and the game is not held.
+#[test]
+fn a_menu_above_a_scene_in_3d_does_not_hold_the_game() {
+    use crate::SceneBelow;
+    let mut engine = engine_with(Hall { in_3d: true });
+    engine.resources.insert(StartWithRenderer3D::default());
+    let mut renderer = FakeRenderer::default();
+    // Whether the game goes on. The first frame makes the change of the scene.
+    let mut goes_on = |engine: &mut GameEngine, seconds: f32| {
+        let mut before = 0.0;
+        for _ in 0..4 {
+            before = engine.total_time;
+            if let Some(world) = &engine.tick(seconds).world3d {
+                renderer.draw(world);
+                world.link.drew(true);
+            }
+        }
+        engine.total_time > before
+    };
+    let frame = 1.0 / 60.0;
+    assert!(!goes_on(&mut engine, frame));
+    assert!(goes_on(&mut engine, StartWithRenderer3D::LONGEST));
+
+    for below in [SceneBelow::Drawn, SceneBelow::Running, SceneBelow::Suspended] {
+        engine.scenes.commands.push(Hall { in_3d: false }, below);
+        assert!(goes_on(&mut engine, frame), "a menu opens, {below:?}");
+        engine.scenes.commands.pop();
+        assert!(goes_on(&mut engine, frame), "it closes, {below:?}");
+        assert!(!engine.resources.contains::<StartWithRenderer3D>());
+    }
+
+    // Another scene in 3D has to be waited for, and after it the first one, which the renderer has let go of.
+    engine.scenes.commands.push(Hall { in_3d: true }, SceneBelow::Suspended);
+    assert!(!goes_on(&mut engine, frame));
+    assert!(goes_on(&mut engine, StartWithRenderer3D::LONGEST));
+    engine.scenes.commands.pop();
+    assert!(!goes_on(&mut engine, frame));
+    assert!(goes_on(&mut engine, StartWithRenderer3D::LONGEST));
+
+    // One that still loads is waited for again when a text that covered it is gone.
+    engine.scenes.commands.replace(Hall { in_3d: true }, None);
+    assert!(!goes_on(&mut engine, frame));
+    engine.scenes.commands.push(Hall { in_3d: false }, SceneBelow::Suspended);
+    assert!(goes_on(&mut engine, frame));
+    engine.scenes.commands.pop();
+    assert!(!goes_on(&mut engine, frame));
+}
+
 /// A floor with grass on it.
 struct Lawn;
 
@@ -933,7 +982,7 @@ impl Scene for Lawn {
         let floor = place(ctx.world, Vec3::ZERO);
         ctx.world.add(floor, PrototypeBlock3D { size: Vec3::new(8.0, 1.0, 8.0), ..Default::default() });
         let grass = place(ctx.world, Vec3::ZERO);
-        ctx.world.add(grass, GrassField3D { size: Vec3::splat(100.0), spacing: 0.25, ..Default::default() });
+        ctx.world.add(grass, PlantField3D { size: Vec3::splat(100.0), spacing: 0.25, ..Default::default() });
     }
     fn draw(&mut self, _: &mut SceneContext<'_>, _: &mut Frame) {}
 }
@@ -982,10 +1031,16 @@ fn a_game_that_starts_with_its_renderer_is_held_until_the_time_is_up_without_one
     }
     let covered = engine.total_time;
     assert!(covered > before && covered < before + 0.15);
-    for _ in 0..60 {
+    for _ in 0..30 {
         engine.tick(1.0 / 60.0);
     }
     assert!(engine.scenes.is_transitioning() && engine.total_time == covered);
+    // After a second the loading picture is there in place of the cover, and the game is still held.
+    for _ in 0..40 {
+        engine.tick(1.0 / 60.0);
+    }
+    assert!(!engine.scenes.is_transitioning() && engine.total_time == covered);
+    assert!(engine.resources.contains::<StartWithRenderer3D>());
     engine.tick(StartWithRenderer3D::LONGEST);
     for _ in 0..10 {
         engine.tick(1.0 / 60.0);

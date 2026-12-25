@@ -121,8 +121,8 @@ pub static LEAF_BITS: Switch = Switch::new(
 );
 pub static SUN_TILES: Switch = Switch::new(
     "sun_tiles",
-    "Shadow of the sun. 1 lets the pixels of a tile look for its edge only where they disagree about it, 0 lets each of them look",
-    [0.0, 1.0, 1.0],
+    "Shadow of the sun. 1 lets the pixels of a tile look for its edge only where they disagree about it, 2 lets them say so after two reads in place of five, 0 lets each of them look",
+    [0.0, 2.0, 1.0],
     0.0,
     "TRIAL_SUN_TILES",
 );
@@ -177,6 +177,27 @@ pub static FILTER_PLACES: Switch = Switch::new(
     "TRIAL_FILTER_PLACES",
 )
 .on_dx12(1.0);
+pub static HIDDEN_LAMPS: Switch = Switch::new(
+    "hidden_lamps",
+    "Shadows of lamps. 1 a tile of 8 x 8 pixels leaves out a lamp when all of it lies far behind something, as the coarsest page of the lamp's shadow has it, 0 its pixels ask and find that out",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_HIDDEN_LAMPS",
+);
+pub static HIDDEN_SUN: Switch = Switch::new(
+    "hidden_sun",
+    "Shadow of the sun. 1 a tile of 8 x 8 pixels doesn't ask for the sun when all of it lies far behind something, as the pages of its shadow have it, 0 its pixels ask and find that out",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_HIDDEN_SUN",
+);
+pub static SHARED_MASKS: Switch = Switch::new(
+    "shared_masks",
+    "Which lamps reach a froxel. 1 shares the lamps out among all 32 invocations, 0 each has the 32 of its word",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_SHARED_MASKS",
+);
 pub static BEHIND_WALLS: Switch = Switch::new(
     "behind_walls",
     "The sun's shadow. 1 a place of the filter that lies behind a wall seen beside the pixel gives no light, 0 it does",
@@ -236,6 +257,20 @@ pub static PLAIN_TILES: Switch = Switch::new(
     [0.0, 1.0, 1.0],
     0.0,
     "TRIAL_PLAIN_TILES",
+);
+pub static CLASSIFY_MOVES: Switch = Switch::new(
+    "classify_moves",
+    "Tiles by shader class, and motion. 1 one pass finds both, 0 one before the surfaces are filled and one after them",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
+pub static CHAINS_BY_TURNS: Switch = Switch::new(
+    "chains_by_turns",
+    "Before the reflections, 1 the levels of the nearest depths and the smaller pictures are made by turns, 0 one after the other",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
 );
 pub static GTAO_ONCE: Switch = Switch::new(
     "gtao_once",
@@ -351,6 +386,13 @@ pub static SHORT_PAIRS: Switch = Switch::new(
     0.0,
     "TRIAL_SHORT_PAIRS",
 );
+pub static INSIDE_PAIRS: Switch = Switch::new(
+    "inside_pairs",
+    "Shadow pages. 1 draws opaque clusters that lie wholly inside one page without a fragment shader, 0 all with the one that throws away what is outside",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_INSIDE_PAIRS",
+);
 pub static LAST_BRICKS: Switch = Switch::new(
     "last_bricks",
     "From the next cook on. 1 lets the bricks of a far plant get coarser until one or two are left, 0 stops at the first level that fits a cluster",
@@ -363,6 +405,34 @@ pub static SMALL_PAGES: Switch = Switch::new(
     "From the next start on. 1 lets pages of geometry that are less than half full share a place in memory, 0 each has its own",
     [0.0, 1.0, 1.0],
     0.0,
+    "",
+);
+pub static MOST_PX: Switch = Switch::new(
+    "most_px",
+    "Pixels of error up to which the triangle budget may make shapes coarser. What is still too much is drawn over the budget",
+    [1.0, 64.0, 0.5],
+    4.0,
+    "",
+);
+pub static BRICK_PX: Switch = Switch::new(
+    "brick_px",
+    "The same in a scene with plants or other shapes that are made of cubes further away, which are as large as the error",
+    [1.0, 64.0, 0.5],
+    2.0,
+    "",
+);
+pub static CUBE_PX: Switch = Switch::new(
+    "cube_px",
+    "Pixels that the cubes of far plants may be large, however coarse the triangle budget makes everything else. The triangles in front of them go on for so much longer. 0 for cubes as large as the error, 1 for none that can be seen as one",
+    [0.0, 4.0, 0.25],
+    0.0,
+    "",
+);
+pub static PLANT_REACH: Switch = Switch::new(
+    "plant_reach",
+    "What the reach of small painted plants is multiplied by. Behind them are the blades of their field, which cost less",
+    [0.25, 2.0, 0.05],
+    1.0,
     "",
 );
 pub static FADE: Switch = Switch::new(
@@ -480,6 +550,13 @@ pub static GRASS_SHADE: Switch = Switch::new(
     0.0,
     "",
 );
+pub static FOG_BEHIND: Switch = Switch::new(
+    "fog_behind",
+    "1 works out no light for the fog behind walls and the ground, where nobody sees it. 0 does so everywhere",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
 pub static SMOKE_BEHIND: Switch = Switch::new(
     "smoke_behind",
     "1 draws particles behind glass before the glass, so that it dyes them. 0 draws all of them over it",
@@ -522,6 +599,34 @@ pub static GRASS_ROOM: Switch = Switch::new(
     1.0,
     "",
 );
+pub static GRASS_KEPT: Switch = Switch::new(
+    "grass_kept",
+    "1 works out each blade of grass once and keeps it for its corners. 0 does it again for each of its 3 to 11 corners",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
+pub static GROUND_ONCE: Switch = Switch::new(
+    "ground_once",
+    "1 draws the ground under grass once, on cards that can blend with two colours. 0 draws it once for its colour and once for the rest",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
+pub static LOW_LEAVES: Switch = Switch::new(
+    "low_leaves",
+    "How many of the broad leaves close to the ground that a field of grass asks for are there. Blades stand in the places of the others",
+    [0.0, 2.0, 0.25],
+    1.0,
+    "",
+);
+pub static FAR_GROUND: Switch = Switch::new(
+    "far_ground",
+    "1 gives the ground beyond the last blade the colour of the grass on it, so that far slopes look like those near by",
+    [0.0, 1.0, 1.0],
+    1.0,
+    "",
+);
 pub static WALK_FRAMES: Switch = Switch::new(
     "walk_frames",
     "Antialiasing while the camera walks. For how many pixels of way the history counts: 2 follows light the fastest, 8 flickers less. Best together with sharp_past",
@@ -535,6 +640,13 @@ pub static SHARP_PAST: Switch = Switch::new(
     [0.0, 1.0, 1.0],
     0.0,
     "TRIAL_SHARP_PAST",
+);
+pub static FEW_READS: Switch = Switch::new(
+    "few_reads",
+    "1 doesn't read again what antialiasing knows of a pixel already, and in reflections reads how far a mirror has moved only where that counts. The picture is the same",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_FEW_READS",
 );
 
 pub static COUNTED: Switch = Switch::new(
@@ -586,9 +698,45 @@ pub static EVEN_PICTURE: Switch = Switch::new(
     "",
 );
 
+pub static HEAP_AHEAD: Switch = Switch::new(
+    "heap_ahead",
+    "1 has another thread make the larger memory for shapes before the one there is full. 0 makes it within the frame that needs it",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "",
+);
+pub static PROBE_FRONT: Switch = Switch::new(
+    "probe_front",
+    "Light of the probes. 1 probes behind a surface don't count and don't choose whose light it gets, 0 they do. Then a corner of two walls may have a bright strip with torn edges",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_PROBE_FRONT",
+);
+pub static PROBE_FLAT: Switch = Switch::new(
+    "probe_flat",
+    "Light of the probes. 1 looks for the light before a surface along the way the surface itself faces, 0 along its normal with the bumps of the normal map, which send pixels side by side to two places",
+    [0.0, 1.0, 1.0],
+    0.0,
+    "TRIAL_PROBE_FLAT",
+);
+pub static LAMP_SPREAD: Switch = Switch::new(
+    "lamp_spread",
+    "Shadows of lamps. The 16 places of the filter lie 0 in four clumps, which is right for a filter as wide as a pixel or two, 1 evenly over the disc where the filter is wider than that, 2 evenly everywhere",
+    [0.0, 2.0, 1.0],
+    0.0,
+    "TRIAL_LAMP_SPREAD",
+);
+pub static LAMP_LEAST: Switch = Switch::new(
+    "lamp_least",
+    "Shadows of lamps. The least radius of the filter, in texels of the map. More makes edges close to the camera smoother and wider, and thin things throw a weaker shadow",
+    [1.0, 4.0, 0.25],
+    1.5,
+    "TRIAL_LAMP_LEAST",
+);
+
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 78] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES, &SHARE_WIDTH, &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &BEHIND_WALLS, &SUN_ONCE, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &BY_PLACE, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &LAST_BRICKS, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &WIND_STRENGTH,
-    &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &WALK_FRAMES, &SHARP_PAST, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &DRAW_FIRST, &EVEN_PICTURE];
+pub static ALL: [&Switch; 99] = [&MOST_PX, &BRICK_PX, &CUBE_PX, &PLANT_REACH, &SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES, &SHARE_WIDTH, &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &HIDDEN_LAMPS, &HIDDEN_SUN, &SHARED_MASKS, &BEHIND_WALLS, &SUN_ONCE, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &CLASSIFY_MOVES, &CHAINS_BY_TURNS, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &INSIDE_PAIRS, &BY_PLACE, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &LAST_BRICKS, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &WIND_STRENGTH,
+    &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &FOG_BEHIND, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &GRASS_KEPT, &GROUND_ONCE, &LOW_LEAVES, &FAR_GROUND, &WALK_FRAMES, &SHARP_PAST, &FEW_READS, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST, &KEEP_UPLOADS, &DRAW_FIRST, &EVEN_PICTURE, &HEAP_AHEAD, &PROBE_FRONT, &PROBE_FLAT, &LAMP_SPREAD, &LAMP_LEAST];
 
 /// Goes up with each change after which shaders have to be compiled again.
 static SHADERS: AtomicU32 = AtomicU32::new(0);
@@ -664,6 +812,18 @@ pub(crate) fn shaders() -> u32 {
     SHADERS.load(Relaxed)
 }
 
+/// Whether this program knows all that `HORIZON_TRIAL` asks for. A renderer only warns of what it doesn't know and goes on, and then
+/// whoever measures would compare the usual way with itself. So a tool that measures asks here first.
+pub fn known() -> Result<(), String> {
+    std::env::var("HORIZON_TRIAL").map_or(Ok(()), |given| is_known(&given))
+}
+
+/// Settings, or the name of a file with some.
+fn is_known(given: &str) -> Result<(), String> {
+    let text = if Path::new(given).is_file() { std::fs::read_to_string(given).map_err(|e| format!("{given}: {e}"))? } else { given.into() };
+    wanted(&text, false).map(drop).map_err(|why| format!("HORIZON_TRIAL: {why}"))
+}
+
 /// Reads the settings if no renderer has done so yet. Meshes may be asked for before there is one.
 pub fn begin() {
     if !STARTED.load(Relaxed) {
@@ -684,7 +844,7 @@ pub(crate) fn look() {
             if Path::new(&given).is_file() {
                 files.settings = Some(given.into());
             } else if let Err(why) = set(&given) {
-                log_warning!("HORIZON_TRIAL: {why}.");
+                log_warning!("HORIZON_TRIAL: {why}. Nothing was changed.");
             }
         }
     }
@@ -863,6 +1023,19 @@ mod tests {
             assert!(set(text).is_err(), "{text}");
         }
         assert_eq!(SHARE.get(), SHARE.usual);
+    }
+
+    /// Whoever measures a switch that this program doesn't have hears of it, by its name.
+    #[test]
+    fn a_tool_hears_of_a_switch_that_is_not_there() {
+        assert_eq!([is_known(""), is_known("share=0, heap_ahead=1")], [Ok(()), Ok(())]);
+        let file = std::env::temp_dir().join(format!("horizon_trial_{}.txt", std::process::id()));
+        std::fs::write(&file, "share=0\nheap_abroad=1 # from another program\n").unwrap();
+        for given in ["heap_abroad=1", file.to_str().unwrap()] {
+            assert!(is_known(given).unwrap_err().contains("`heap_abroad`"), "{given}");
+        }
+        std::fs::remove_file(file).unwrap();
+        assert_eq!(SHARE.get(), SHARE.usual, "asking changes nothing");
     }
 
     /// Only ways to read shadows are others on DX12, all other backends have what the shaders say, and whoever sets a switch gets

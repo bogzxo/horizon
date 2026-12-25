@@ -102,7 +102,7 @@ pub(super) fn register(registry: &mut Registry) {
                 .category("UI")
                 .text(
                     "Layout",
-                    |c| c.layout_path.clone(),
+                    |c| &c.layout_path,
                     |c, v| c.layout_path = v.to_owned(),
                 )
                 .int("Order", |c| c.order, |c, v| c.order = v)
@@ -127,7 +127,7 @@ pub(super) fn register(registry: &mut Registry) {
                     .vec2("Size", |c| c.size, |c, v| c.size = v)
                     .bool("Sensor", |c| c.sensor, |c, v| c.sensor = v)
                     .bool("OneWay", |c| c.one_way, |c, v| c.one_way = v)
-                    .text("Tag", |c| c.tag.clone(), |c, v| c.tag = v.to_owned()),
+                    .text("Tag", |c| &c.tag, |c, v| c.tag = v.to_owned()),
             )
             .register(
                 ComponentType::new("Horizon.Physics.CharacterControllerComponent2D", || {

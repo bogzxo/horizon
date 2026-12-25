@@ -736,15 +736,17 @@ struct Space {
 }
 
 /// Where the header of a script ends, which is what stands before the first `using`, `import` or declaration, and
-/// whether it says a namespace.
-fn header(text: &str) -> (usize, bool) {
-    let (mut end, mut offset, mut named) = (0, 0, false);
+/// the namespace it says.
+fn header(text: &str) -> (usize, Option<&str>) {
+    let (mut end, mut offset, mut named) = (0, 0, None);
     for line in text.split_inclusive('\n') {
         let words = line.trim();
         let word = words.split([' ', ';']).next().unwrap_or_default();
         if ["layout", "loose", "namespace"].contains(&word) {
             end = offset + line.find(';').map_or(line.trim_end().len(), |semi| semi + 1);
-            named |= word == "namespace";
+            if word == "namespace" {
+                named = words[word.len()..].split(';').next().map(str::trim);
+            }
         } else if !words.is_empty() && !words.starts_with("//") {
             break;
         }
@@ -753,8 +755,8 @@ fn header(text: &str) -> (usize, bool) {
     (end, named)
 }
 
-/// Whether a script means the host's `name`, which is `pipeline` or `pipeline3d`: it names one that it does not
-/// declare itself.
+/// Whether a script means the engine's `name`: it names one that it does not declare itself. `debug: true` in a list of
+/// values or parameters says nothing about `debug.line(…)` elsewhere.
 pub(super) fn mentions(text: &str, name: &str, then: char) -> bool {
     let word = |c: char| c.is_alphanumeric() || c == '_';
     let mut named = false;
@@ -769,7 +771,7 @@ pub(super) fn mentions(text: &str, name: &str, then: char) -> bool {
             let last = before.split_whitespace().next_back();
             // `for scenes.cave` behind the head of a behaviour declares nothing.
             let declared = last.is_some_and(|last| declares.contains(&last)) && !after.starts_with('.');
-            if declared || then == '.' && after.trim_start().starts_with(':') {
+            if declared {
                 return false;
             }
             named |= after.trim_start().starts_with(then);
@@ -962,7 +964,7 @@ impl Rules {
         let manifest = hidl_compiler::packages::parse_manifest(manifest).ok();
         Self {
             is_3d: project.is_3d,
-            typing: manifest.as_ref().and_then(|m| m.typing).unwrap_or(TypingMode::Loose),
+            typing: manifest.as_ref().and_then(|m| m.typing).unwrap_or_default(),
             namespace: manifest.map(|m| m.namespace),
             target,
             scenes: project.scenes.clone(),
@@ -970,30 +972,83 @@ impl Rules {
     }
 }
 
+/// What a script gets from the prelude when it names it, and what stands behind the name then. The table of the engine says
+/// it, except for what depends on the project. Without the import the compiler takes such a name for something of the host.
+fn by_name(is_3d: bool) -> Vec<(&'static str, char)> {
+    let fixed = [("quit", '('), ("save", '('), ("load", '('), ("change_scene", '('), ("scenes", '.'), ("pipeline", '.')];
+    let table = if is_3d { &schema::D3 } else { &schema::D2 };
+    let functions = table.functions.iter().map(|function| (function.name, '('));
+    // The host has the others itself.
+    let names = schema::host_names(is_3d).iter().filter(|name| declares(prelude(is_3d), name));
+    fixed.into_iter().chain(functions).chain(names.map(|name| (*name, '.'))).collect()
+}
+
+/// Whether a line of the script begins with a declaration of `name` that other files can see. One further in belongs to a
+/// class or a function, and a private one to its file.
+fn declares(text: &str, name: &str) -> bool {
+    text.lines().any(|line| {
+        let words = line.split(|c: char| !(c.is_alphanumeric() || c == '_'));
+        let mut words = words.skip_while(|word| ["public", "internal", "thread"].contains(word));
+        matches!(words.next(), Some("func" | "let" | "var" | "const" | "class")) && words.next() == Some(name)
+    })
+}
+
+/// What a script brings in at its top: the names it asks for, by `import` or `using`, and the namespaces it has whole.
+fn brought_in(text: &str) -> (Vec<String>, Vec<String>) {
+    let (mut names, mut spaces) = (Vec::new(), Vec::new());
+    let code: Vec<_> = text.lines().map(|line| line.split("//").next().unwrap_or_default()).collect();
+    for statement in code.join(" ").split(';') {
+        let statement = statement.trim();
+        let (word, rest) = statement.split_once(|c: char| c.is_whitespace() || c == '{').unwrap_or((statement, ""));
+        match (word, statement.split_once('{')) {
+            ("import" | "using", Some((_, list))) => {
+                let list = list.split('}').next().unwrap_or_default();
+                // The last word of `total as sum` is what the file calls it.
+                names.extend(list.split(',').filter_map(|name| Some(name.split_whitespace().next_back()?.to_owned())));
+            }
+            ("using", None) => spaces.push(rest.trim().to_owned()),
+            ("import" | "layout" | "loose" | "namespace", _) => {}
+            _ => break,
+        }
+    }
+    (names, spaces)
+}
+
+/// For each script what of the prelude it gets by name. What it brings in itself or sees of another file wins, and what
+/// it declares itself does so anyway.
+fn offered_to(texts: &[Cow<'_, str>], rules: &Rules) -> Vec<Vec<(&'static str, char)>> {
+    let all = by_name(rules.is_3d);
+    let space = |text: &str| header(text).1.map(str::to_owned).or_else(|| rules.namespace.clone());
+    let files: Vec<_> = texts
+        .iter()
+        .map(|text| (space(text), all.iter().filter(|(name, _)| declares(text, name)).collect::<Vec<_>>()))
+        .collect();
+    let offered = |(at, text): (usize, &Cow<'_, str>)| {
+        let (names, used) = brought_in(text);
+        // Without a namespace a file is on its own.
+        let sees = |other: &Option<String>| other.as_ref().is_some_and(|o| files[at].0 == *other || used.contains(o));
+        let hides = |one: &(&str, char)| files.iter().any(|(other, has)| has.contains(&one) && sees(other));
+        all.iter().filter(|one| !hides(one) && names.iter().all(|name| name != one.0)).copied().collect()
+    };
+    texts.iter().enumerate().map(offered).collect()
+}
+
 /// A source file as it is compiled: its namespace, if it has none, and the import of the prelude on its first
-/// line (so no line moves), and a `__make_X` factory for each `component X` behind its last line.
-fn transform(source: &ScriptSource, rules: &Rules) -> String {
-    let is_3d = rules.is_3d;
+/// line (so no line moves), and a `__make_X` factory for each `component X` behind its last line. `offered` is
+/// what the prelude has [`by_name`].
+fn transform(source: &ScriptSource, rules: &Rules, offered: &[(&str, char)]) -> String {
     let mut text = String::with_capacity(source.text.len() + 256);
     let (cut, named) = header(&source.text);
     let namespace = match &rules.namespace {
-        Some(namespace) if !named => format!("namespace {namespace}; "),
+        Some(namespace) if named.is_none() => format!("namespace {namespace}; "),
         _ => String::new(),
     };
     // An import names a module relative to the importing file's folder.
     let up = "../".repeat(source.path.matches('/').count());
     let prelude_import = if !source.text.contains(&format!("from \"{up}horizon.hor\"")) {
-        let pipeline = if mentions(&source.text, "pipeline", '.') { ", pipeline" } else { "" };
-        let pipeline3d =
-            if is_3d && mentions(&source.text, "pipeline3d", '.') { ", pipeline3d" } else { "" };
-        let quit = if mentions(&source.text, "quit", '(') { ", quit" } else { "" };
-        let save = if mentions(&source.text, "save", '(') { ", save" } else { "" };
-        let load = if mentions(&source.text, "load", '(') { ", load" } else { "" };
-        let change_scene = if mentions(&source.text, "change_scene", '(') { ", change_scene" } else { "" };
-        let scenes = if mentions(&source.text, "scenes", '.') { ", scenes" } else { "" };
-        format!(
-            "{namespace}import {{ spawn, destroy{quit}{save}{load}{change_scene}{scenes}{pipeline}{pipeline3d} }} from \"{up}horizon.hor\"; "
-        )
+        let named = offered.iter().filter(|(name, then)| mentions(&source.text, name, *then));
+        let named: String = named.map(|(name, _)| format!(", {name}")).collect();
+        format!("{namespace}import {{ spawn, destroy{named} }} from \"{up}horizon.hor\"; ")
     } else {
         namespace
     };
@@ -1081,8 +1136,8 @@ pub(super) fn transform_sources(
     sources: &[ScriptSource],
     rules: &Rules,
 ) -> Result<Vec<(String, String)>, GameplayError> {
-    let own = prelude(rules.is_3d).to_owned() + &scenes_of(&rules.scenes);
-    let mut texts = vec![(PRELUDE_PATH.to_owned(), own)];
+    let engine = prelude(rules.is_3d).to_owned() + &scenes_of(&rules.scenes);
+    let mut texts = vec![(PRELUDE_PATH.to_owned(), engine)];
     let mut problems = Vec::new();
     let mut chosen: Vec<Cow<'_, str>> = Vec::with_capacity(sources.len());
     for source in sources {
@@ -1108,11 +1163,12 @@ pub(super) fn transform_sources(
             }
         }
     }
-    let whole = |(source, text): (&ScriptSource, Cow<'_, str>)| {
-        let text = transform(&ScriptSource::new(source.path.as_str(), text), rules);
+    let offered = offered_to(&chosen, rules);
+    let whole = |((source, text), offered): ((&ScriptSource, Cow<'_, str>), Vec<_>)| {
+        let text = transform(&ScriptSource::new(source.path.as_str(), text), rules, &offered);
         (source.path.clone(), text)
     };
-    texts.extend(sources.iter().zip(chosen).map(whole));
+    texts.extend(sources.iter().zip(chosen).zip(offered).map(whole));
     Ok(texts)
 }
 
@@ -2691,18 +2747,23 @@ impl GameplayHost {
         let pose = if flat { heap.object(view.pose).ok() } else { None };
         let (slots, shadow) = (&mut view.slots, &view.shadow);
 
-        // What the script left in the view, a changed `pose` field before the one beside it.
+        // What the script left in the view. Each axis counts that was set in `pose` or beside it, and the one in `pose`
+        // where it was set in both.
         let mut next_position = shadow.position;
         let mut next_rotation = shadow.rotation;
         let mut next_scale = shadow.scale;
-        let changed_vec = |value: Option<&Value>, was: Vec2| {
-            value.and_then(|v| read_vec2(heap, v)).filter(|v| !same_vec(*v, was))
+        let changed_vec = |names: [Option<&Value>; 2], was: Vec2| {
+            let mut now = was;
+            for read in names.into_iter().rev().flatten().filter_map(|v| read_vec2(heap, v)) {
+                now = Vec2::from_array(std::array::from_fn(|axis| {
+                    if read[axis].to_bits() == was[axis].to_bits() { now[axis] } else { read[axis] }
+                }));
+            }
+            Some(now).filter(|now| !same_vec(*now, was))
         };
         let at = pose.and_then(|p| peek(p, &mut slots.at, "at"));
         let position = peek(fields, &mut slots.position, "at");
-        if let Some(v) = changed_vec(at, shadow.position)
-            .or_else(|| changed_vec(position, shadow.position))
-        {
+        if let Some(v) = changed_vec([at, position], shadow.position) {
             next_position = v;
         }
         let next_world_position = peek(fields, &mut slots.world_position, "world_position")
@@ -2725,9 +2786,7 @@ impl GameplayHost {
             .map(|value| crate::assets2d::props::read_angle(&from_vm(heap, value)).err().unwrap_or_default());
         let pose_scale = pose.and_then(|p| peek(p, &mut slots.pose_scale, "scale"));
         let scale = peek(fields, &mut slots.scale, "scale");
-        if let Some(v) =
-            changed_vec(pose_scale, shadow.scale).or_else(|| changed_vec(scale, shadow.scale))
-        {
+        if let Some(v) = changed_vec([pose_scale, scale], shadow.scale) {
             next_scale = v;
         }
         let next_enabled = match enabled {

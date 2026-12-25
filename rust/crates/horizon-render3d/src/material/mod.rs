@@ -14,7 +14,10 @@ use crate::capture::view_slots;
 use crate::frame::{Commands, FrameContext};
 use crate::pass::*;
 use crate::resources::*;
-use crate::shaders::{CLASSIFY, COMMON, DRIFT, GEOMETRY, GROUND, PROTOTYPE, RESOLVE, SHADE, TYPES, WIND};
+use crate::shaders::{
+    CLASSIFY, CLASSIFY_MOVES, COMMON, DRIFT, GEOMETRY, GROUND, MATERIALS, MOVES, PROTOTYPE, RESOLVE, SHADE, TYPES, WIND,
+};
+use crate::trial::CLASSIFY_MOVES as BOTH_AT_ONCE;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
@@ -44,7 +47,12 @@ const SHADE_GROUPS: &[&[BindGroupLayoutEntry]] = &[
     &map_bindings(C),
 ];
 
-const SHADE_SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, WIND, RESOLVE, PROTOTYPE, SHADE];
+/// The materials, and the lists of tiles to be filled.
+const CLASSIFY_GROUP: &[BindGroupLayoutEntry] = &[storage(0, C), storage(1, C), storage_mut(2, C)];
+const MOTION_GROUP: &[BindGroupLayoutEntry] =
+    &[uniform::<GpuView>(0, C), texture_uint(1, C), written(6, MOTION_FORMAT), texture_depth(9, C)];
+
+const SHADE_SHADER: &[&str] = &[COMMON, TYPES, GEOMETRY, WIND, RESOLVE, MOVES, PROTOTYPE, SHADE];
 
 const fn shade_pass(entry: &'static str, shader: &'static [&'static str]) -> PassDesc {
     PassDesc {
@@ -63,8 +71,8 @@ pub const PASSES: &[PassDesc] = &[
         also: &[],
         kind: PassKind::Compute,
         max_storage: 8,
-        shader: &[COMMON, TYPES, GEOMETRY, CLASSIFY],
-        groups: &[&[texture_uint(1, C)], GEOMETRY_GROUP, &[storage(0, C), storage(1, C), storage_mut(2, C)]],
+        shader: &[COMMON, TYPES, GEOMETRY, MATERIALS, CLASSIFY],
+        groups: &[&[texture_uint(1, C)], GEOMETRY_GROUP, CLASSIFY_GROUP],
     },
     // In the order of `SHADED`.
     shade_pass("cs_shade_standard", SHADE_SHADER),
@@ -72,17 +80,26 @@ pub const PASSES: &[PassDesc] = &[
     shade_pass("cs_shade_clearcoat", SHADE_SHADER),
     shade_pass("cs_shade_unlit", SHADE_SHADER),
     shade_pass("cs_shade_foliage", SHADE_SHADER),
-    shade_pass("cs_shade_ground", &[COMMON, TYPES, GEOMETRY, WIND, RESOLVE, PROTOTYPE, SHADE, DRIFT, GROUND]),
+    shade_pass("cs_shade_ground", &[COMMON, TYPES, GEOMETRY, WIND, RESOLVE, MOVES, PROTOTYPE, SHADE, DRIFT, GROUND]),
     PassDesc {
         entry: "cs_motion",
         also: &[],
         kind: PassKind::Compute,
         max_storage: 5,
         shader: SHADE_SHADER,
-        groups: &[&[uniform::<GpuView>(0, C), texture_uint(1, C), written(6, MOTION_FORMAT), texture_depth(9, C)], GEOMETRY_GROUP],
+        groups: &[MOTION_GROUP, GEOMETRY_GROUP],
     },
     // Only made with `trial::PLAIN_TILES`.
     shade_pass("cs_shade_plain", SHADE_SHADER),
+    // Only made with `trial::CLASSIFY_MOVES`. Its groups are those of `cs_motion` and of `cs_classify`.
+    PassDesc {
+        entry: "cs_classify_moves",
+        also: &[],
+        kind: PassKind::Compute,
+        max_storage: 8,
+        shader: &[COMMON, TYPES, GEOMETRY, WIND, RESOLVE, MOVES, CLASSIFY, CLASSIFY_MOVES],
+        groups: &[MOTION_GROUP, GEOMETRY_GROUP, CLASSIFY_GROUP],
+    },
 ];
 
 /// Where [`PASSES`] holds each entry point.
@@ -91,6 +108,7 @@ const SHADE_PASS: usize = 1;
 const GROUND_PASS: usize = 6;
 const MOTION_PASS: usize = 7;
 const PLAIN_PASS: usize = 8;
+const CLASSIFY_MOVES_PASS: usize = 9;
 /// `PLAIN_TILES` in classify.wgsl, a list beside those of the classes.
 const PLAIN_TILES: u32 = 8;
 /// Classes that have a shader here.
@@ -251,8 +269,10 @@ struct ViewGroups {
 }
 
 pub struct Material {
-    /// In the order of [`PASSES`].
+    /// In the order of [`PASSES`], without the last.
     stages: Vec<Stage>,
+    /// Sorts the tiles and finds the motion. Made with the others while its switch is on, else when it is first wanted.
+    classify_moves: Option<Stage>,
     arrays: MapArrays,
     tiles: Tiles,
     scene: Option<SceneGroups>,
@@ -273,6 +293,7 @@ impl Material {
     fn with_sun(gpu: &Gpu, sun: bool) -> Self {
         Self {
             stages: Self::stages(gpu, sun),
+            classify_moves: BOTH_AT_ONCE.on().then(|| Self::classify_moves(gpu)),
             arrays: MapArrays::new(gpu),
             tiles: Tiles::new(gpu, 1),
             scene: None,
@@ -284,8 +305,16 @@ impl Material {
     /// Makes the pipelines again from new shaders. The textures stay.
     pub(crate) fn renew(&mut self, gpu: &Gpu) {
         self.stages = Self::stages(gpu, FIXED_SUN);
+        self.classify_moves = BOTH_AT_ONCE.on().then(|| Self::classify_moves(gpu));
         (self.scene, self.maps) = (None, None);
         self.views.clear();
+    }
+
+    fn classify_moves(gpu: &Gpu) -> Stage {
+        let pass = &PASSES[CLASSIFY_MOVES_PASS];
+        let source = wgpu::ShaderSource::Wgsl(pass.source().into());
+        let module = crate::trial::our_module(&gpu.device, wgpu::ShaderModuleDescriptor { label: Some(pass.entry), source });
+        Stage::new(gpu, pass, &module, &[])
     }
 
     fn stages(gpu: &Gpu, sun: bool) -> Vec<Stage> {
@@ -296,7 +325,7 @@ impl Material {
         let (classify, shade) = (module("classify.wgsl", CLASSIFY_PASS), module("shade.wgsl", SHADE_PASS));
         let ground = module("ground.wgsl", GROUND_PASS);
         let plain = ("PLAIN_ONLY", 1.0);
-        let count = if crate::trial::PLAIN_TILES.on() { PASSES.len() } else { PLAIN_PASS };
+        let count = if crate::trial::PLAIN_TILES.on() { PLAIN_PASS + 1 } else { PLAIN_PASS };
         at_once(count, |at| match at {
             CLASSIFY_PASS => Stage::new(gpu, &PASSES[at], &classify, &[]),
             PLAIN_PASS => Stage::new(gpu, &PASSES[at], &shade, &[("FIXED_SUN", f64::from(u8::from(sun))), plain]),
@@ -406,6 +435,10 @@ impl Material {
     /// Lists for each class the tiles that show it, and makes the HDR image 0, which stays so where there is only sky.
     pub fn classify(&mut self, ctx: &mut FrameContext<'_>) {
         self.refresh(ctx);
+        let moves_too = BOTH_AT_ONCE.on();
+        if moves_too && self.classify_moves.is_none() {
+            self.classify_moves = Some(Self::classify_moves(ctx.gpu));
+        }
         let (Some(scene), Some(view)) = (&self.scene, &self.views[ctx.view_index]) else { return };
         ctx.encoder.copy_buffer_to_buffer(&self.tiles.template, 0, &self.tiles.buffer, 0, ARGS_BYTES);
         // Here and not in `shade`, where it would stand between two compute passes.
@@ -420,8 +453,12 @@ impl Material {
             ..Default::default()
         });
         let pass = ctx.encoder.compute("cs_classify");
-        pass.set_pipeline(&self.stages[CLASSIFY_PASS].pipeline);
-        pass.set_bind_group(0, &view.classify, &[]);
+        let (stage, group) = match &self.classify_moves {
+            Some(stage) if moves_too => (stage, &view.motion),
+            _ => (&self.stages[CLASSIFY_PASS], &view.classify),
+        };
+        pass.set_pipeline(&stage.pipeline);
+        pass.set_bind_group(0, group, &[]);
         pass.set_bind_group(1, &scene.geometry, &[]);
         pass.set_bind_group(2, &scene.classify, &[]);
         let [columns, rows] = tiles_of(ctx.targets.size);
@@ -451,7 +488,11 @@ impl Material {
         }
     }
 
+    /// Nothing where [`classify`](Self::classify) has done it already.
     pub fn motion(&mut self, ctx: &mut FrameContext<'_>) {
+        if BOTH_AT_ONCE.on() {
+            return;
+        }
         self.refresh(ctx);
         let (Some(scene), Some(view)) = (&self.scene, &self.views[ctx.view_index]) else { return };
         let pass = ctx.encoder.compute("cs_motion");

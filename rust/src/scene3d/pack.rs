@@ -17,7 +17,7 @@ use crate::assets3d::{
     AssetPath, CACHE_DIRECTORY, CookService, CookState, CookTicket, HAS_BC7, MeshSource, TextureFile, TextureKind,
     TextureSource,
 };
-use crate::components3d::{Ground3D, GroundLayer3D, Material3D, NaniteMesh3D, ParticleEmitter3D, PrototypeBlock3D, block_tree};
+use crate::components3d::{Ground3D, GroundLayer3D, Material3D, NaniteMesh3D, ParticleEmitter3D, PlantKind3D, PrototypeBlock3D, block_tree};
 use crate::content::{ContentStore, DiskSource};
 use crate::render3d::gi::light_names;
 use crate::render3d::nanite::format::hash_matches;
@@ -68,6 +68,9 @@ impl Wanted {
         for (id, entity) in world.iter() {
             for mesh in entity.components::<NaniteMesh3D>().filter(|mesh| !mesh.asset.is_empty()) {
                 self.models.insert((mesh.asset.clone(), mesh.plant()));
+            }
+            for kind in entity.components::<PlantKind3D>().filter(|kind| !kind.asset.is_empty()) {
+                self.models.insert((kind.asset.clone(), kind.mesh().plant()));
             }
             if let Some((component, block)) = component::<PrototypeBlock3D>(world, entity) {
                 let source = match role(world, entity, component, block) {

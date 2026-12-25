@@ -59,7 +59,7 @@ fn gpu_layouts_match_wgsl() {
     same_layout!(m, GpuView {
         view_proj, inv_view_proj, prev_view_proj, camera_pos, near, prev_camera_pos, lod_scale, planes, viewport,
         jitter, hzb_size, hzb_mips, flags, frame, instance_count, page_capacity, sw_max_px,
-        detail, wind, wind_before,
+        detail, wind, wind_before, glow,
     });
     same_layout!(m, GpuWind { about, phases, gusts });
     same_layout!(m, GpuInstance {
@@ -124,7 +124,7 @@ fn gpu_constants_match_wgsl() {
     }
     macro_rules! constants { ($($name:ident),* $(,)?) => { [$((stringify!($name), gpu::$name)),*] } }
     let rust = constants![
-        NONE, VIEW_ORTHO, VIEW_HZB_VALID, VIEW_NO_OCCLUSION, VIEW_COARSER_LEAVES, VIEW_TRAVEL_SHIFT, INSTANCE_VISIBLE, INSTANCE_MIRRORED, INSTANCE_NO_CONE,
+        NONE, VIEW_ORTHO, VIEW_HZB_VALID, VIEW_NO_OCCLUSION, VIEW_COARSER_LEAVES, VIEW_OF_PROBE, VIEW_TRAVEL_SHIFT, INSTANCE_VISIBLE, INSTANCE_MIRRORED, INSTANCE_NO_CONE,
         INSTANCE_FORCE_MASKED, INSTANCE_NO_SHADOW, INSTANCE_NO_HOLES, INSTANCE_GLASS, INSTANCE_LEAVES, INSTANCE_SWAYS, INSTANCE_SLOW, INSTANCE_PHASE_SHIFT, INSTANCE_TURN_SHIFT, CLUSTER_SWAYS, CLUSTER_BONES, SWAY_SHIFT, ROOM_SHIFT, INSTANCE_COARSER_SHIFT, INSTANCE_PART,
         INSTANCE_WHOLE, CLUSTER_MASKED, CLUSTER_BRICKS, CLUSTER_FADES, CLUSTER_NEAR_FADES, CLUSTER_ONE_SLOT, PLACE_SHIFT, PAGE_WORDS, MAX_TRIANGLES, QUEUE_CAP, CLUSTER_CAP, VISIBLE_CAP, REQUEST_CAP, REQUEST_AHEAD,
         C_NODES_P1, C_NODES_P2, C_OCCLUDED_INSTANCES, C_CLUSTERS, C_VISIBLE, C_RASTER, C_RASTER_P1, C_OVERFLOW,
@@ -269,7 +269,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "shadow/passes.rs",
         "trial.rs",
     ];
-    const LOOPS: [&str; 98] = [
+    const LOOPS: [&str; 120] = [
         // Both ends are cut to the view.
         "for (var y = lo.y; y <= hi.y; y++) {",
         "for (var x = lo.x; x <= hi.x; x++) {",
@@ -291,7 +291,8 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var index = local; index < triangles; index += 32u) {",
         // The renderer cuts the number of lights to `MAX_LIGHTS`, and there are 32 in a word.
         "for (var word = 0u; word < words; word++) {",
-        "for (var i = word * 32u; i < count; i++) {",
+        "for (var i = word * 32u; i < min(froxel.light_count, (word + 1u) * 32u); i++) {",
+        "for (var i = word; is_there && i < froxel.light_count; i += 32u) {",
         "for (var i = index; i < froxel.light_count; i += 64u) {",
         // Sixteen pixels for each of the 64 slots of a tile.
         "for (var half = 0u; half < SLOT_WORDS; half++) {",
@@ -310,10 +311,12 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = 0u; i < 16u; i++) {",
         "for (var round = 0u; round < 2u; round++) {",
         "for (var i = 0u; i < SAMPLES; i++) {",
-        "for (var attempt = 1u; attempt < 6u; attempt++) {",
+        "for (var attempt = 1u; attempt < select(6u, 7u, TRIAL_PROBE_FRONT != 0u); attempt++) {",
         "for (var corner = 0u; corner < 4u; corner++) {",
         // The renderer cuts the number of volumes to `MOST_VOLUMES`.
         "for (var i = 0u; i < probe_volumes.count && rest > 0.001; i++) {",
+        // The renderer writes how many parts of the light of the probes there are, four at most.
+        "for (var layer = 0u; layer < now.layers; layer++) {",
         // The faces of a probe have a fixed size.
         "for (var block = 0u; block < 1536u; block++) {",
         "for (var pixel = local; pixel < BLOCKS; pixel += 64u) {",
@@ -336,6 +339,7 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var x = 0u; x < 3u; x++) {",
         "for (var y = 0u; y < 3u; y++) {",
         "for (var part = 0u; part < 4u; part++) {",
+        "for (var part = 0u; part < PARTS; part++) {",
         "for (var i = 0u; i < min(power, 9u); i++) {",
         "while digits < 9u && value >= ten_to(digits) {",
         // Bins, slices, steps of a ray and rows of cells, which are constants.
@@ -352,6 +356,31 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
         "for (var i = 0u; i < min(probe_volumes.count, 16u) && rest > 0.001; i++) {",
         "for (var i = 0u; i < min(reflection_boxes.count, 16u) && rest > 0.001; i++) {",
         "for (; count < min(textureNumLayers(glass_depth), 4u); count++) {",
+        "for (var i = 0u; i < min(probe_volumes.jumps, 8u); i++) {",
+        // The pixels around one, and the steps to a wall.
+        "for (var i = 0u; i < 9u; i++) {",
+        "for (var look = 0u; look < 2u; look++) {",
+        // Whether a lamp has another shadow. Its pages, the five numbers that go for all of them, and its one or six views.
+        "for (var word = first; word < first + SHADOW_LOCAL_STRIDE / 32u; word++) {",
+        "for (var page = 0u; page < SHADOW_LOCAL_STRIDE; page++) {",
+        "for (var number = 0u; number < FOR_ALL; number++) {",
+        "for (var view = first; view < last && !other; view++) {",
+        // The lamps of a tile, 32 in a word, and each round takes a bit away. `froxel_cell` cuts the cells to the grid.
+        "for (var word = 0u; word < light_words(); word++) {",
+        "for (var here = atomicLoad(&tile_work[record + word]); here != 0u; here &= here - 1u) {",
+        "for (var here = tile_work[record + word]; here != 0u; here &= here - 1u) {",
+        "for (; here != 0u; here &= here - 1u) {",
+        "for (var rest = slices; rest != 0u; rest &= rest - 1u) {",
+        "for (var y = first.y; y <= last.y; y++) {",
+        "for (var x = first.x; x <= last.x; x++) {",
+        // Halves 16 until nothing is left of it.
+        "for (var half = 16u; half != 0u; half >>= 1u) {",
+        // At most `ROOM` lamps, with a fixed number of readers for each.
+        "for (var job = index; job < many * READERS; job += 64u) {",
+        "for (var lamp = 0u; lamp < many; lamp++) {",
+        // Ends once `lamp` is past the last one. The questions of a lamp are at most 64, so the jobs run past all of them.
+        "for (var job = index; ; job += 64u) {",
+        "while lamp < many && job >= before + here {",
         // Down from the count of the line above.
         "for (var i = count; i > 0u; i--) {",
         // From here on those of the shadow pages. `touched`, `all_of` and `pages_around` cut both ends to the view, and a
@@ -421,9 +450,11 @@ fn every_loop_of_our_own_shaders_is_known_to_end() {
 
     use horizon_render3d::{cull, gi, glass, light, material, particles, post, probe, raster, shadow};
     let of_raster = [raster::mesh::PASSES, raster::vertex::PASSES, raster::software::PASSES, raster::merge::PASSES];
-    // Those of the reflections that come after the first four fill the boxes, and they keep their counters.
-    let of_the_rest = [glass::PASSES, material::PASSES, particles::PASSES, post::PASSES, probe::PASSES.split_at(4).0, shadow::PASSES];
-    let passes = [cull::PASSES, gi::PASSES, light::PASSES].into_iter().chain(of_raster).chain(of_the_rest);
+    // The three of the reflections in the middle fill the boxes, and they keep their counters.
+    let of_probe = [&probe::PASSES[..4], &probe::PASSES[7..]];
+    assert_eq!([of_probe[0][3].entry, of_probe[1][0].entry], ["cs_reflect", "cs_reflect_turns"], "the list of the reflections has changed");
+    let of_the_rest = [glass::PASSES, material::PASSES, particles::PASSES, post::PASSES, shadow::PASSES];
+    let passes = [cull::PASSES, gi::PASSES, light::PASSES].into_iter().chain(of_raster).chain(of_probe).chain(of_the_rest);
     let mut seen = [false; LOOPS.len()];
     for pass in passes.flatten() {
         let lines: Vec<_> = pass.shader.iter().flat_map(|part| part.lines()).collect();

@@ -209,6 +209,11 @@ impl SunClip {
         self.turn.is_none() && self.levels[..LEVELS].iter().all(|level| level.direction == self.direction)
     }
 
+    /// Whether all levels are drawn for the same direction, be it that of the sun or an older one.
+    pub fn is_even(&self) -> bool {
+        self.levels[..LEVELS].iter().all(|level| level.direction == self.levels[0].direction)
+    }
+
     pub fn view(&self, number: usize) -> LevelView {
         let axis = self.axis.unwrap_or((1, false));
         let [s, t] = Self::sides(axis);
@@ -387,7 +392,9 @@ mod tests {
         assert!(clip.levels[..LEVELS].iter().all(|l| l.direction == clip.direction));
         // It jumps, and the fine levels don't wait.
         let far = Vec3::new(0.5, -1.0, 0.2);
+        assert!(clip.is_even());
         assert!(clip.update(far, Vec3::ZERO)[..6].iter().all(|change| change.stale));
+        assert!(!clip.is_even(), "the coarse levels are still those of the old sun");
         (0..60).for_each(|_| _ = clip.update(far, Vec3::ZERO));
         assert!(clip.is_settled());
     }

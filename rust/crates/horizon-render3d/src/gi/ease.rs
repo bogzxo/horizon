@@ -3,9 +3,16 @@
 //!
 //! The light on show follows a light in between, which follows what was found. So a change begins gently, and still is over
 //! sooner than one that goes a part of the way in each frame: that one is fastest in its first frame, where it shows most.
+//!
+//! What was found are the parts of shares.rs, and here they are added up as they count in the frame. Without easing the sum is what
+//! the views see.
 
-use super::{EASE, Field, Gi, PASSES};
-use crate::resources::{Gpu, HDR_FORMAT, Target};
+use bytemuck::{Pod, Zeroable};
+
+use super::shares::{Factors, PARTS};
+use super::{ADD, EASE, Field, Gi, PASSES};
+use crate::pass::PassDesc;
+use crate::resources::{Gpu, HDR_FORMAT, Target, uniform_buffer};
 use crate::sky::bind;
 
 /// The part of the way to the next light that a frame goes, for both of them. No frame does more than 8.2 % of the whole way.
@@ -49,28 +56,30 @@ impl Behind {
     }
 }
 
-pub struct Easing {
-    layout: wgpu::BindGroupLayout,
-    pipeline: wgpu::RenderPipeline,
-    /// What was found and the light in between, with the generation of the field.
-    groups: Option<(u64, [wgpu::BindGroup; 2])>,
+/// `Parts` in ease.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub struct GpuParts {
+    factors: [[f32; 4]; PARTS],
+    layers: u32,
+    pad: [u32; 3],
 }
 
-impl Easing {
-    fn new(gpu: &Gpu) -> Self {
-        let pass = &PASSES[EASE];
+#[derive(Clone)]
+pub struct Stage {
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::RenderPipeline,
+}
+
+impl Stage {
+    fn new(gpu: &Gpu, pass: &PassDesc, blend: Option<wgpu::BlendState>) -> Self {
         let layouts = pass.bind_group_layouts(&gpu.device);
         let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(pass.entry),
+            label: Some(pass.also[0]),
             source: wgpu::ShaderSource::Wgsl(pass.source().into()),
         });
-        let mix = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::Constant,
-            dst_factor: wgpu::BlendFactor::OneMinusConstant,
-            operation: wgpu::BlendOperation::Add,
-        };
         let pipeline = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(pass.entry),
+            label: Some(pass.also[0]),
             layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
             vertex: wgpu::VertexState {
                 module: &module,
@@ -85,51 +94,113 @@ impl Easing {
                 module: &module,
                 entry_point: Some(pass.also[0]),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: HDR_FORMAT,
-                    blend: Some(wgpu::BlendState { color: mix, alpha: mix }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+                targets: &[Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend, write_mask: wgpu::ColorWrites::ALL })],
             }),
             multiview_mask: None,
             cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
         });
-        Self { layout: layouts.into_iter().next().expect("the pass has a group"), pipeline, groups: None }
+        Self { layout: layouts.into_iter().next().expect("the pass has a group"), pipeline }
     }
 
-    fn draw(&mut self, gpu: &Gpu, field: &Field, step: f64) {
-        if self.groups.as_ref().is_none_or(|(made_for, _)| *made_for != field.generation) {
-            let group = |from: &Target| bind(gpu, "ease", &self.layout, &[(0, wgpu::BindingResource::TextureView(&from.view))]);
-            self.groups = Some((field.generation, [group(&field.light), group(&field.between)]));
-        }
-        let Some((_, groups)) = &self.groups else { return };
-        let mut encoder = gpu.device.create_command_encoder(&Default::default());
-        for (group, to) in groups.iter().zip([&field.between, &field.shown]) {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("ease the light of the probes"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &to.view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, group, &[]);
-            pass.set_blend_constant(wgpu::Color { r: step, g: step, b: step, a: step });
-            pass.draw(0..3, 0..1);
-        }
-        gpu.queue.submit([encoder.finish()]);
+    fn draw(&self, encoder: &mut wgpu::CommandEncoder, group: &wgpu::BindGroup, to: &Target, step: f64) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("the light of the probes on show"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &to.view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            })],
+            ..Default::default()
+        });
+        pass.set_pipeline(&self.pipeline);
+        pass.set_bind_group(0, group, &[]);
+        pass.set_blend_constant(wgpu::Color { r: step, g: step, b: step, a: step });
+        pass.draw(0..3, 0..1);
     }
 }
 
-/// Takes the light that is shown one frame further.
-pub fn ease(gi: &mut Gi, gpu: &Gpu) {
-    let Some(field) = &mut gi.field else { return };
-    if let Some(step) = field.behind.step() {
-        gi.easing.get_or_insert_with(|| Easing::new(gpu)).draw(gpu, field, step);
+pub struct Easing {
+    add: Stage,
+    /// What each part counts for.
+    factors: wgpu::Buffer,
+    /// The parts, with the generation of the field.
+    parts: Option<(u64, wgpu::BindGroup)>,
+    /// Made when light eases for the first time.
+    ease: Option<Stage>,
+    /// The sum and the light in between.
+    groups: Option<(u64, [wgpu::BindGroup; 2])>,
+}
+
+/// The one that adds the parts up.
+pub fn adding(gpu: &Gpu) -> Stage {
+    Stage::new(gpu, &PASSES[ADD], None)
+}
+
+impl Easing {
+    fn new(gpu: &Gpu, add: &Stage) -> Self {
+        let factors = uniform_buffer(gpu, "parts of the light", size_of::<GpuParts>() as u64);
+        Self { add: add.clone(), factors, parts: None, ease: None, groups: None }
     }
+
+    /// Adds the parts up. The queue has the factors before this submission, and the next frame has the next ones.
+    fn add(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, field: &Field, factors: &Factors) {
+        let mut now = GpuParts { layers: field.held.layers(), ..GpuParts::zeroed() };
+        for part in field.held.all() {
+            let [r, g, b] = factors.0[part];
+            now.factors[field.held.layer(part)] = [r, g, b, 0.0];
+        }
+        gpu.queue.write_buffer(&self.factors, 0, bytemuck::bytes_of(&now));
+        if self.parts.as_ref().is_none_or(|(made_for, _)| *made_for != field.generation) {
+            let entries = [(1, wgpu::BindingResource::TextureView(&field.light.view)), (2, self.factors.as_entire_binding())];
+            self.parts = Some((field.generation, bind(gpu, "parts of the light", &self.add.layout, &entries)));
+        }
+        let Some((_, group)) = &self.parts else { return };
+        self.add.draw(encoder, group, field.eased.as_ref().map_or(&field.shown, |[sum, _]| sum), 1.0);
+    }
+
+    fn ease(&mut self, gpu: &Gpu, encoder: &mut wgpu::CommandEncoder, field: &Field, step: f64) {
+        let Some([sum, between]) = &field.eased else { return };
+        let mix = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Constant,
+            dst_factor: wgpu::BlendFactor::OneMinusConstant,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let stage = self.ease.get_or_insert_with(|| Stage::new(gpu, &PASSES[EASE], Some(wgpu::BlendState { color: mix, alpha: mix })));
+        if self.groups.as_ref().is_none_or(|(made_for, _)| *made_for != field.generation) {
+            let group = |from: &Target| bind(gpu, "ease", &stage.layout, &[(0, wgpu::BindingResource::TextureView(&from.view))]);
+            self.groups = Some((field.generation, [group(sum), group(between)]));
+        }
+        let Some((_, groups)) = &self.groups else { return };
+        for (group, to) in groups.iter().zip([between, &field.shown]) {
+            stage.draw(encoder, group, to, step);
+        }
+    }
+}
+
+/// Makes the light that is shown right for this frame. Nothing is done while no probe has new light and no part of it counts for
+/// more or less than before.
+pub fn ease(gi: &mut Gi, gpu: &Gpu, factors: Factors) {
+    let eases = gi.eases;
+    let (Some(field), Some(tools)) = (&mut gi.field, gi.tools.made()) else { return };
+    let changed = field.added != Some(factors);
+    field.steps = field.added.is_some_and(|before| factors.is_step(&before));
+    if changed {
+        // Whatever follows the sun or a switch is there at once.
+        field.behind.new_light(true);
+    }
+    let Some(step) = field.behind.step() else { return };
+    if eases && field.eased.is_none() {
+        let size = [field.shown.texture.width(), field.shown.texture.height()];
+        let target = |label| Target::new(gpu, label, size, 1, HDR_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        field.eased = Some(["sum of the light of the probes", "light of the probes on its way"].map(target));
+    }
+    field.added = Some(factors);
+    let easing = gi.easing.get_or_insert_with(|| Easing::new(gpu, &tools.add));
+    let mut encoder = gpu.device.create_command_encoder(&Default::default());
+    easing.add(gpu, &mut encoder, field, &factors);
+    easing.ease(gpu, &mut encoder, field, step);
+    gpu.queue.submit([encoder.finish()]);
 }
 
 #[cfg(test)]

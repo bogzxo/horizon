@@ -435,8 +435,8 @@ mod tests {
         let mut camera = Camera2D::new(Vec2::new(320.0, 180.0));
         camera.position = Vec2::new(100.0, -40.0);
         // The middle, the upper edge, and the right one.
-        assert_eq!(place_of(&camera, Vec2::ZERO), Some(camera.position));
         let near = |a: Option<Vec2>, b: Vec2| assert!(a.unwrap().abs_diff_eq(b, 1e-3), "{a:?} and not {b}");
+        near(place_of(&camera, Vec2::ZERO), camera.position);
         near(place_of(&camera, Vec2::Y), Vec2::new(100.0, 50.0));
         near(place_of(&camera, Vec2::new(16.0 / 9.0, 0.0)), Vec2::new(260.0, -40.0));
         (camera.zoom, camera.rotation) = (0.5, 30.0);

@@ -575,7 +575,9 @@ impl GameplayHost {
         let before = self.tick().saturating_sub(1);
         if !self.is_stopped()
             || self.stops.again
-            || self.vm.program().symbols().is_some()
+            // Not those of the routine it stopped in, which may have begun before the debugger came. It has none then, and
+            // would have none the second time either.
+            || self.vm.newest_program().symbols().is_some()
             || self.reloadable().is_err()
             || self.ring().get(before).is_none()
         {
@@ -590,7 +592,7 @@ impl GameplayHost {
         self.stops.again = true;
         let ran = self.run_again(world, dt, whole, before);
         self.stops.again = false;
-        self.stops.for_fault = self.vm.program().symbols().is_some();
+        self.stops.for_fault = self.vm.newest_program().symbols().is_some();
         if ran.is_ok() && !self.is_stopped() {
             self.say(format!("tick {} failed, but not when it ran once more, so the game goes on", before + 1));
         }
@@ -599,7 +601,8 @@ impl GameplayHost {
 
     fn run_again(&mut self, world: &mut World, dt: f32, whole: bool, before: u64) -> Result<(), ScriptFault> {
         let input = self.last_input().clone();
-        let program = self.vm.shared_program().clone();
+        // Not that of the routine it stopped in, which may have begun before a script was saved.
+        let program = self.vm.newest_program().clone();
         let (printed, sounds) = self.stops.began;
         // Its sounds weren't to be heard yet, and those of the ticks before play on.
         let voices = Voices::take(world);

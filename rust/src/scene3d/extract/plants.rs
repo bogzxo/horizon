@@ -140,7 +140,7 @@ impl Extractor3D {
             slot.plant = Some(Box::new(plant));
         }
 
-        let Some(Slot { plant: Some(plant), overrides, made_for, .. }) = &mut self.slots[at] else {
+        let Some(Slot { plant: Some(plant), overrides, made_for, .. }) = self.slots[at].as_deref_mut() else {
             return;
         };
         let since = std::mem::replace(&mut plant.textures, self.textures.version);
@@ -249,8 +249,11 @@ impl Extractor3D {
             Some(slot) => Some(slot),
             None => {
                 let part = &self.instances[instance as usize];
+                if part.flags & crops::ENDS == crops::ENDS {
+                    return self.slots.get(*self.heads.get(part.entity as usize)? as usize)?.as_deref();
+                }
                 let is_part = part.flags & INSTANCE_PART != 0;
-                is_part.then(|| self.slots.get(part.user as usize)?.as_ref()).flatten()
+                is_part.then(|| self.slots.get(part.user as usize)?.as_deref()).flatten()
             }
         }
     }

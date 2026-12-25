@@ -162,6 +162,9 @@ const S_WORK_SUMS: std::ops::Range<u64> = 656..752;
 /// Pairs of clusters with few triangles, behind those with plants.
 const S_SHORT: std::ops::Range<u64> = 655..656;
 const SHORT_PAIRS: u32 = 524_288;
+/// Pairs of clusters inside their page, all and those with few triangles.
+const S_INSIDE: std::ops::Range<u64> = 772..774;
+const INSIDE_PAIRS: u32 = 524_288;
 const S_JOINED: u64 = 505;
 /// Places and pairs of plants, then a bit for each slot with some.
 const S_SWAY: [std::ops::Range<u64>; 2] = [768..771, 776..904];
@@ -178,6 +181,8 @@ const DRAW_COUNT: usize = 6;
 const A_SWAYS: u64 = A_DRAWS + 2 * DRAW_COUNT as u64;
 const A_HIDES: u64 = A_SWAYS + 1;
 const A_SHORT: u64 = A_HIDES + 1;
+const A_INSIDE: u64 = A_SHORT + 1;
+const A_SHORT_INSIDE: u64 = A_INSIDE + 1;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -259,6 +264,7 @@ const FLAG_NEW_MOVE: u32 = 2;
 const FLAG_MOVERS: u32 = 4;
 const FLAG_PLANTS: u32 = 8;
 const FLAG_HIDES: u32 = 16;
+const FLAG_LEAVES_HIDDEN: u32 = 64;
 const FLAG_FINER: u32 = 32;
 const HOLD_SHIFT: u32 = 8;
 /// Frames a page keeps its place after a pixel wanted it, `[moving, still]` camera. The jitter repeats after eight.
@@ -306,7 +312,18 @@ fn caster_lists(gpu: &Gpu, instances: u32) -> [wgpu::Buffer; 3] {
     ]
 }
 
+/// Whether each page says how far it lets light through.
+fn says_what_hides() -> bool {
+    use crate::trial::{HIDDEN_CASTERS, HIDDEN_LAMPS, HIDDEN_SUN};
+    HIDDEN_CASTERS.on() || HIDDEN_LAMPS.on() || HIDDEN_SUN.on()
+}
+
 impl Pool {
+    /// Where the table has what hides behind the pages, `hides_at` in store.wgsl. 0 when it has no room for that.
+    fn hides_from(&self) -> u32 {
+        if self.hides { (FIELDS_AT + u64::from(2 * FIELD * self.plants)) as u32 } else { 0 }
+    }
+
     /// Puts the atlas and the tables into `scene`.
     fn new(gpu: &Gpu, scene: &mut SceneResources, size: [u32; 2], plants: bool) -> Self {
         use wgpu::BufferUsages as U;
@@ -333,7 +350,7 @@ impl Pool {
         let columns = size[0].min(MOST_UNDER);
         let under_size = [columns, ((size[0] * size[1] / 2).min(MOST_UNDER) / columns).max(1)];
         scene.shadow_atlas = atlas.clone();
-        let hides = crate::trial::HIDDEN_CASTERS.on();
+        let hides = says_what_hides();
         let depths = if hides { u64::from(size[0] * size[1]) * HIDE_WORDS } else { 0 };
         scene.shadow_table = words("shadow page table", FIELDS_AT + u64::from(2 * FIELD * plants) + depths);
         scene.shadow_views = views_buffer(gpu);
@@ -352,7 +369,7 @@ impl Pool {
             masks: words("shadow page masks", u64::from(MASK_WORDS) * 9),
             slots: words("shadow slots", u64::from(2 * MOST_SLOTS + MOST_UNDER + 1) * 4),
             orders: words("shadow orders", u64::from(MOST_SLOTS) * 3 + AIMS as u64 + u64::from(GROUP_CAP + MOST_UNDER + MOST_PLANTS)),
-            pairs: words("shadow pairs", u64::from(PAIR_CAP + 4 * LIST_TRIANGLES + SWAY_PAIRS + SHORT_PAIRS)),
+            pairs: words("shadow pairs", u64::from(PAIR_CAP + 4 * LIST_TRIANGLES + SWAY_PAIRS + SHORT_PAIRS + INSIDE_PAIRS)),
             boxes: words("moved boxes", u64::from(BOX_CAP) * 8),
             casters,
             groups,
@@ -360,7 +377,7 @@ impl Pool {
             fields: words("sway fields in the making", u64::from((plants * FIELD * CELL_WORDS).max(1))),
             args: gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("shadow arguments"),
-                size: (A_SHORT + 1) * 16,
+                size: (A_SHORT_INSIDE + 1) * 16,
                 usage: U::STORAGE | U::INDIRECT | U::COPY_DST | U::COPY_SRC,
                 mapped_at_creation: false,
             }),
@@ -560,9 +577,11 @@ impl Kit {
         let starts = [0, 524_288, list(0), list(1), list(2), list(3)];
         // What goes under the movers fills the same lists from their ends.
         let ends = [524_288, 655_360, list(1), list(2), list(3), list(4)];
-        let short = [list(4) + SWAY_PAIRS, 0, 0, 0];
+        let short = list(4) + SWAY_PAIRS;
+        // Clusters with few triangles, those inside their page, and what is both from the end of the first.
+        let alone = [[short, 0, 0, 0], [short + SHORT_PAIRS, 0, 0, 0], [short + SHORT_PAIRS - 1, 1, 0, 0]];
         let first_pairs: Vec<_> =
-            starts.map(|at| [at, 0, 0, 0]).into_iter().chain(ends.map(|end| [end - 1, 1, 0, 0])).chain([short]).collect();
+            starts.map(|at| [at, 0, 0, 0]).into_iter().chain(ends.map(|end| [end - 1, 1, 0, 0])).chain(alone).collect();
         let numbers = |values: &[u32]| values.iter().map(|v| [*v, 0, 0, 0]).collect::<Vec<_>>();
         Self {
             stages: passes::stages(gpu),
@@ -817,7 +836,7 @@ impl Shadow {
             self.plants = ctx.scene.plants_sway && ctx.scene.finds_plants && crate::trial::PLANT_SHADOWS.on();
         }
         let plants = self.plants;
-        let fits = |kit: &Kit| kit.pool.size == size && kit.pool.hides == crate::trial::HIDDEN_CASTERS.on() && (kit.pool.plants != 0) == plants;
+        let fits = |kit: &Kit| kit.pool.size == size && kit.pool.hides == says_what_hides() && (kit.pool.plants != 0) == plants;
         let mut everything = false;
         if !self.kit.as_ref().is_some_and(fits) {
             everything = true;
@@ -1116,6 +1135,8 @@ impl Shadow {
         let grows = if crate::trial::FAR_OFFSET.on() { crate::view::falloff(ctx.view.settings.detail_distance) } else { 0.0 };
         sampled[4].light = grows.to_bits();
         sampled[5].light = kit.pool.size[0].ilog2();
+        sampled[6].light = kit.pool.hides_from();
+        sampled[7].light = (sun && state.clip.is_even()).into();
         state.geometry = geometry;
 
         let mut lights = 0;
@@ -1178,7 +1199,7 @@ impl Shadow {
         shadows.plants = kit.pool.plants;
         shadows.gust_cells = crate::wind::grain();
         shadows.flags |= u32::from(kit.pool.plants != 0) * FLAG_PLANTS | u32::from(kit.pool.hides) * FLAG_HIDES;
-        shadows.flags |= u32::from(self.finer) * FLAG_FINER;
+        shadows.flags |= u32::from(self.finer) * FLAG_FINER | u32::from(crate::trial::HIDDEN_CASTERS.on()) * FLAG_LEAVES_HIDDEN;
         shadows.instance_count = ctx.scene.instances_of(ctx.world);
         shadows.page_capacity = ctx.scene.capacity.virtual_pages;
         shadows.stamp = ctx.frame;
@@ -1253,7 +1274,7 @@ impl Shadow {
         encoder.copy_buffer_to_buffer(&pool.state, S_COARSER * 4, &scene.shadow_table, COARSER_AT * 4, 4);
         encoder.clear_buffer(&pool.state, S_SLOT_COUNT * 4, Some((S_CALM - S_SLOT_COUNT) * 4));
         let [counts, bits] = S_SWAY;
-        for words in [S_UNDER, S_SHORT, S_WORK_SUMS, counts, bits] {
+        for words in [S_UNDER, S_SHORT, S_INSIDE, S_WORK_SUMS, counts, bits] {
             encoder.clear_buffer(&pool.state, words.start * 4, Some((words.end - words.start) * 4));
         }
         encoder.clear_buffer(&pool.masks, 0, None);
@@ -1385,6 +1406,8 @@ impl Shadow {
             }
             if !under {
                 draw(passes::DRAWS, 2 * DRAW_COUNT, A_SHORT);
+                draw(passes::DRAW_INSIDE, 2 * DRAW_COUNT + 1, A_INSIDE);
+                draw(passes::DRAW_INSIDE, 2 * DRAW_COUNT + 2, A_SHORT_INSIDE);
             }
         }
         if pool.hides {

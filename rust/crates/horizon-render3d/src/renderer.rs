@@ -224,13 +224,17 @@ impl Render3D {
         let is_sudden = world.views.iter().any(Forecast::is_sudden);
         self.pressure.update_heap([stream.pages_missing, stream.pages_again], stream.pages_free, scene.most_heap_pages, is_sudden);
         let hold = stream.pages_missing > 0 || self.pressure.coarser() > 1.0;
+        self.forecast.learn(world);
+        let bricks = self.forecast.has_bricks();
+        self.stats.over_budget = false;
         for (number, (state, view)) in self.views.iter_mut().zip(&world.views).enumerate() {
+            state.budget.limit(view.settings.threshold_px, bricks);
             let triangles = passes.stream.counters(number).map_or(0, |counters| counters[C_TRIANGLES as usize]);
             state.budget.update(triangles, view.settings.triangle_budget, hold, self.pressure.coarser());
+            self.stats.over_budget |= state.budget.is_over(view.settings.triangle_budget);
         }
         (self.stats.pages_resident, self.stats.pages_missing) = (stream.pages_resident, stream.pages_missing);
 
-        self.forecast.learn(world);
         self.firsts.clear();
         for (number, view) in world.views.iter().enumerate() {
             let is_first = self.views.len() <= number;
@@ -242,14 +246,20 @@ impl Render3D {
             }
             let known = self.views.get_mut(number).map(|state| &mut state.budget);
             let Some(budget) = known.or_else(|| self.firsts.last_mut().map(|(_, budget)| budget)) else { continue };
+            budget.limit(view.settings.threshold_px, bricks);
             self.forecast.look(world, view, view::render_size(view));
             if view.settings.triangle_budget > 0 {
                 budget.expect(self.forecast.triangles(), view.settings.triangle_budget, view.cut || is_first);
             }
-            // What the lists need beyond what the budget already does for them.
-            let coarser = (self.forecast.lists(Pressure::MOST) / budget.coarser).max(1.0);
+            // What the lists need beyond what the budget already does for them. If that breaks shapes, only lists that really are
+            // full may ask for it, which the counts of this frame say.
+            let coarser = (self.forecast.lists(Pressure::MOST) / budget.coarser).clamp(1.0, budget.left().max(1.0));
             self.pressure.expect(coarser, view.cut && world.views.len() == 1);
         }
+        // Either of the two may have grown since the other was asked.
+        let budgets = self.views.iter().take(world.views.len()).map(|state| &state.budget);
+        let left = budgets.chain(self.firsts.iter().map(|(_, budget)| budget)).map(Budget::left);
+        self.pressure.limit(left.fold(Pressure::MOST, f32::min));
     }
 
     /// Whether a part of the picture is missing because its pipelines are still being made. See [`make`](Self::make).
@@ -358,6 +368,10 @@ impl Render3D {
             // After a cut nothing has moved.
             let before = if view.cut || state.age == 0 { wind } else { wind_before };
             ((uniform.wind, uniform.detail[2]), (uniform.wind_before, uniform.detail[3])) = (wind, before);
+            uniform.glow[0] = world.shares.glow();
+            // By how much finer cubes are than the rest.
+            let cubes = crate::trial::CUBE_PX.get();
+            uniform.glow[1] = if cubes > 0.0 { (view.settings.threshold_px / cubes).max(1.0) } else { 1.0 };
             let targets = &mut state.resources;
             self.gpu.queue.write_buffer(&targets.uniform, 0, bytemuck::bytes_of(&uniform));
             self.uploads.lights_of(encoder, scene, view_index);
@@ -507,6 +521,11 @@ impl Render3D {
         self.scene.as_ref().map(|(scene, _)| &**scene)
     }
 
+    /// What was drawn of each field of grass in a view of the last frame, see [`Grass::draws`](crate::grass::Grass::draws).
+    pub fn grass_draws(&self, view: usize) -> impl Iterator<Item = &wgpu::Buffer> {
+        self.scene.iter().flat_map(move |(_, passes)| passes.grass.draws(view))
+    }
+
     /// The textures of a view of the last frame, for the same tools.
     pub fn targets(&self, view: usize) -> Option<&ViewResources> {
         self.views.get(view).map(|view| &view.resources)
@@ -540,34 +559,55 @@ impl Render3D {
 
 /// Adds up what the views say.
 fn read_counters<'a>(stats: &mut Stats3D, views: impl Iterator<Item = &'a [u32; COUNTER_WORDS as usize]>) {
+    (stats.instances_seen, stats.instances_put_off) = (0, 0);
     stats.clusters_tested = 0;
     stats.clusters_hardware = 0;
     stats.clusters_software = 0;
+    stats.clusters_first = 0;
     stats.triangles = 0;
     stats.overflow = 0;
     for counters in views {
         let at = |slot: u32| counters[slot as usize];
+        // The first level of the first pass has a node for each instance that it lets through.
+        stats.instances_seen += at(C_NODES_P1);
+        stats.instances_put_off += at(C_OCCLUDED_INSTANCES);
         stats.clusters_tested += at(C_CLUSTERS) + at(C_CLUSTERS + 1);
         stats.clusters_hardware += at(C_RASTER + BIN_OPAQUE) + at(C_RASTER + BIN_MASKED);
         stats.clusters_software += at(C_RASTER + BIN_SOFTWARE);
+        stats.clusters_first += (BIN_OPAQUE..=BIN_SOFTWARE).map(|bin| at(C_RASTER_P1 + bin)).sum::<u32>();
         stats.triangles += at(C_TRIANGLES);
         stats.overflow |= at(C_OVERFLOW);
     }
 }
 
-/// How full the fullest list of a view was, 1 for one that had no room left.
+/// How full the fullest list of a view was that a larger error can help, 1 for one that had no room left.
 fn fullest(counters: &[u32; COUNTER_WORDS as usize]) -> f32 {
     let share = |slot: u32, capacity: u32| counters[slot as usize] as f32 / capacity as f32;
-    let nodes = (C_NODES_P1..C_OCCLUDED_INSTANCES).map(|level| share(level, QUEUE_CAP)).fold(0.0, f32::max);
+    let at = |slot: u32| counters[slot as usize];
+    // The first nodes of all instances in view are there with any error, so everything coarser wouldn't help them. Of those
+    // that were hidden, some come back into the first list of the second pass, which also has the hidden nodes of all levels.
+    // Those do get fewer. The list has at least so many of them, and they have the room that the instances may leave.
+    let hidden = at(C_OCCLUDED_INSTANCES);
+    let back = at(C_NODES_P2).saturating_sub(hidden);
+    let back_share = back as f32 / QUEUE_CAP.saturating_sub(hidden).max(1) as f32;
+    let is_first = |level: u32| level == C_NODES_P1 || level == C_NODES_P2;
+    let nodes = (C_NODES_P1..C_OCCLUDED_INSTANCES).filter(|level| !is_first(*level)).map(|level| share(level, QUEUE_CAP)).fold(back_share, f32::max);
     let clusters = share(C_CLUSTERS, CLUSTER_CAP).max(share(C_CLUSTERS + 1, CLUSTER_CAP));
     let lists = nodes.max(clusters).max(share(C_VISIBLE, VISIBLE_CAP));
-    if counters[C_OVERFLOW as usize] != 0 { lists.max(1.0) } else { lists }
+    // One bit stands for all lists of nodes. It says nothing if it may come from too many instances.
+    let is_full = |slot: u32| at(slot) >= QUEUE_CAP;
+    let too_many = is_full(C_NODES_P1) || is_full(C_OCCLUDED_INSTANCES) || is_full(C_NODES_P2) && back == 0;
+    let overflow = at(C_OVERFLOW) & if too_many { !1 } else { !0 };
+    if overflow != 0 { lists.max(1.0) } else { lists }
 }
 
 /// Makes everything coarser while a list or the page heap is about to overflow.
 struct Pressure {
     /// So that the lists have room.
     lists: f32,
+    /// A list was full or nearly so since `lists` began to grow. Only then may it break shapes, as parts of the picture would be
+    /// missing otherwise.
+    full: bool,
     /// So that the page heap has.
     heap: f32,
     /// Frames in which pages were missing and the heap had no room, with the pauses of up to [`PAUSE`](Self::PAUSE) between them.
@@ -593,6 +633,7 @@ impl Default for Pressure {
     fn default() -> Self {
         Self {
             lists: 1.0,
+            full: false,
             heap: 1.0,
             starved: 0,
             since: 0,
@@ -633,9 +674,18 @@ impl Pressure {
     /// Something else is in view from the next frame on, and with this error it fits. After a cut nothing of the old
     /// error matters any more.
     fn expect(&mut self, coarser: f32, cut: bool) {
+        self.full &= !cut;
         if cut || coarser > self.lists {
             self.lists = coarser;
             self.old = Self::LATE;
+        }
+    }
+
+    /// Forecasts, and what lists may grow to, make nothing coarser than what the budgets of all views have
+    /// [`left`](Budget::left).
+    fn limit(&mut self, left: f32) {
+        if !self.full {
+            self.lists = self.lists.min(left.max(1.0));
         }
     }
 
@@ -717,6 +767,7 @@ impl Pressure {
         let growth = if self.before > 0.0 { (fullest / self.before).clamp(1.0, 1.5) } else { 1.0 };
         let now = fullest * growth.powi(Self::LATE as i32);
         self.before = fullest;
+        self.full |= fullest > 0.8;
         self.lists = match fullest {
             // Fast enough for a list that is full to have room when the first answer is there.
             _ if now > 0.8 => self.lists * (now / 0.7).powf(0.4).min(1.26),
@@ -727,6 +778,7 @@ impl Pressure {
             _ => self.lists,
         }
         .clamp(1.0, Self::MOST);
+        self.full &= self.lists > 1.0;
     }
 }
 
@@ -799,8 +851,9 @@ impl Uploads {
         if grew {
             scene.changed();
         }
-        if scene.environment_now.replace(world.environment) != Some(world.environment) {
-            gpu.queue.write_buffer(&scene.environment, 0, bytemuck::bytes_of(&world.environment));
+        let seen = world.shares.on(&world.environment);
+        if scene.environment_now.replace(seen) != Some(seen) {
+            gpu.queue.write_buffer(&scene.environment, 0, bytemuck::bytes_of(&seen));
         }
     }
 
@@ -827,7 +880,7 @@ impl Uploads {
             let camera = view.camera.position;
             self.light_scratch.extend(lamps.iter().map(|light| {
                 let position = (glam::Vec3::from(light.position) - camera).into();
-                GpuLight { position, ..*light }
+                GpuLight { position, color: world.shares.of_lamp(light), ..*light }
             }));
         }
         let bytes: &[u8] = bytemuck::cast_slice(&self.light_scratch);
@@ -1817,17 +1870,82 @@ mod tests {
         assert_eq!(pressure.coarser(), 1.0);
     }
 
+    /// The forecast says that the lists need twice the error, and then the budget needs it too.
+    #[test]
+    fn budget_and_lists_together_keep_to_the_limit() {
+        use crate::budget::{Curve, STEPS};
+        let start = || {
+            let (mut budget, mut pressure) = (Budget::default(), Pressure::default());
+            budget.limit(1.0, true);
+            pressure.expect(2.0, true);
+            pressure.limit(budget.left());
+            assert_eq!((budget.coarser, pressure.coarser()), (1.0, 2.0));
+            (budget, pressure)
+        };
+        // By a quick turn.
+        let (mut budget, mut pressure) = start();
+        budget.expect(Curve([90e6; STEPS]), 3_000_000, false);
+        pressure.expect(1.0, false);
+        pressure.limit(budget.left());
+        assert_eq!((budget.coarser, pressure.coarser()), (2.0, 1.0));
+        // Bit by bit, with lists that are half full and grow.
+        let (mut budget, mut pressure) = start();
+        for frame in 0..200 {
+            pressure.update(0.5 + frame as f32 * 1e-3);
+            budget.update(90_000_000, 3_000_000, true, pressure.coarser());
+            pressure.limit(budget.left());
+            let together = budget.coarser * pressure.coarser();
+            assert!(together <= 2.001, "{together} pixels in frame {frame}");
+        }
+        assert_eq!((budget.coarser, pressure.coarser()), (2.0, 1.0));
+        // Parts would be missing.
+        for _ in 0..40 {
+            pressure.update(1.0);
+            pressure.limit(budget.left());
+        }
+        assert!(pressure.coarser() > 8.0, "{}", pressure.coarser());
+        // Not after a cut any more, nor once there is room again.
+        let mut other = Pressure { lists: pressure.lists, full: true, ..Pressure::default() };
+        other.expect(16.0, true);
+        other.limit(1.5);
+        assert_eq!(other.coarser(), 1.5);
+        (0..200).for_each(|_| pressure.update(0.1));
+        assert!(pressure.coarser() == 1.0 && !pressure.full);
+    }
+
     #[test]
     fn every_overflow_counts_as_full() {
         let mut counters = [0; COUNTER_WORDS as usize];
         assert_eq!(fullest(&counters), 0.0);
         counters[C_VISIBLE as usize] = VISIBLE_CAP / 2;
         assert_eq!(fullest(&counters), 0.5);
-        counters[C_NODES_P1 as usize] = QUEUE_CAP;
+        counters[C_NODES_P1 as usize + 1] = QUEUE_CAP;
+        assert_eq!(fullest(&counters), 1.0);
+        // More instances than there is room for don't get fewer.
+        counters = [0; COUNTER_WORDS as usize];
+        (counters[C_NODES_P1 as usize], counters[C_OVERFLOW as usize]) = (QUEUE_CAP, 1);
+        assert_eq!(fullest(&counters), 0.0);
+        counters[C_OVERFLOW as usize] = 3;
         assert_eq!(fullest(&counters), 1.0);
         counters = [0; COUNTER_WORDS as usize];
         counters[C_OVERFLOW as usize] = 4;
         assert_eq!(fullest(&counters), 1.0);
+        // Nor do hidden ones, which have a list of their own and may come back all at once.
+        let full_of = |hidden: u32, second: u32, overflow: u32| {
+            let mut counters = [0; COUNTER_WORDS as usize];
+            counters[C_OCCLUDED_INSTANCES as usize] = hidden;
+            counters[C_NODES_P2 as usize] = second;
+            counters[C_OVERFLOW as usize] = overflow;
+            fullest(&counters)
+        };
+        assert_eq!(full_of(306_047, 0, 1), 0.0);
+        assert_eq!(full_of(306_047, 306_047, 1), 0.0);
+        assert_eq!(full_of(QUEUE_CAP / 2, QUEUE_CAP / 2, 0), 0.0);
+        // Hidden nodes in the same list do.
+        assert_eq!(full_of(0, QUEUE_CAP, 1), 1.0);
+        assert_eq!(full_of(0, QUEUE_CAP / 2, 0), 0.5);
+        assert_eq!(full_of(QUEUE_CAP / 2, QUEUE_CAP / 4 * 3, 0), 0.5);
+        assert_eq!(full_of(QUEUE_CAP / 2, QUEUE_CAP, 1), 1.0);
     }
 
     #[test]
@@ -2057,6 +2175,55 @@ mod tests {
             assert_eq!((rig.render.is_making(), fog(&rig)), (false, true));
         }
 
+        /// The same for the light probes, whose shaders are the longest of all. The next scene with some finds the pipelines.
+        #[test]
+        #[ignore = "needs a GPU"]
+        fn light_probes_that_come_later_do_not_hold_up_the_frame() {
+            let mut rig = Rig::new(1);
+            rig.world.views[0].settings.reflections = false;
+            rig.world.environment.gi_mode = crate::GiMode::Probes as u32;
+            let meshes = rig.world.meshes.clone();
+            rig.render.make(&rig.world, false);
+            rig.draw();
+            assert!(!rig.render.is_making());
+            let probes = |rig: &Rig| rig.render.scene.as_ref().unwrap().1.gi.counts()[0];
+            rig.world.light_probes = vec![crate::LightProbeVolume {
+                entity: 1,
+                position: Vec3::Y,
+                rotation: glam::Quat::IDENTITY,
+                half_extent: Vec3::splat(2.0),
+                spacing: 1.0,
+                blend: 0.25,
+                priority: 0,
+            }];
+            rig.world.epoch += 1;
+            rig.draw();
+            assert_eq!((rig.render.is_making(), rig.render.is_dark(), probes(&rig)), (true, true, 0));
+            for _ in 0..3000 {
+                if probes(&rig) > 0 {
+                    break;
+                }
+                assert!(rig.render.is_making() && rig.render.is_dark(), "a cover would come off before there is light");
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                rig.world.epoch += 1;
+                rig.draw();
+            }
+            assert!(probes(&rig) > 0 && !rig.render.is_making());
+            // Another scene, then one without probes, and one with them again.
+            for some in [true, false, true] {
+                rig.render.forget_scene();
+                let volumes = std::mem::take(&mut rig.world.light_probes);
+                rig.world.meshes.clone_from(&meshes);
+                if some {
+                    rig.world.light_probes.clone_from(&volumes);
+                }
+                rig.world.epoch += 1;
+                rig.draw();
+                assert_eq!((rig.render.is_making(), probes(&rig) > 0), (false, some));
+                rig.world.light_probes = volumes;
+            }
+        }
+
         #[test]
         #[ignore = "needs a GPU"]
         fn a_pick_names_what_is_under_the_pixel_and_the_statistics_arrive() {
@@ -2071,6 +2238,8 @@ mod tests {
             assert_eq!((stats.instances, stats.overflow, stats.pages_missing), (2, 0, 0));
             assert!(stats.pages_resident > 0 && stats.triangles > 0);
             assert!(stats.clusters_hardware + stats.clusters_software > 0);
+            assert_eq!(stats.instances_seen + stats.instances_put_off, 2);
+            assert!((1..=stats.clusters_hardware + stats.clusters_software).contains(&stats.clusters_first));
             assert_eq!(stats.gpu_ms.len(), if rig.render.gpu.caps.timestamps { FRAME.len() } else { 0 });
 
             let tickets = [[160, 100], [0, 0], [320, 0]].map(|pixel| rig.render.pick(0, pixel));

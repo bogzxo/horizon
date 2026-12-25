@@ -8,11 +8,17 @@ use crate::capture::both_sides;
 /// Metres. A smaller piece of a mesh is a bottle or a drinking glass, and a probe looks past those.
 pub const LEAST: f32 = 0.25;
 
-pub struct Panes {
+/// The pipelines, which stay when a world without glass lets go of everything else.
+#[derive(Clone)]
+pub struct Stages {
     layouts: [Vec<wgpu::BindGroupLayout>; 3],
     args: wgpu::ComputePipeline,
     list: wgpu::ComputePipeline,
     draw: wgpu::RenderPipeline,
+}
+
+pub struct Panes {
+    stages: Stages,
     /// The clusters, and the arguments of the list and of the draw.
     buffers: [wgpu::Buffer; 3],
     visibility: wgpu::TextureView,
@@ -27,13 +33,8 @@ pub fn no_depth(gpu: &Gpu) -> wgpu::TextureView {
     make_texture(gpu, "no glass", [1; 2], [1; 2], DEPTH_FORMAT, wgpu::TextureUsages::empty()).create_view(&Default::default())
 }
 
-impl Panes {
-    pub fn is_needed(world: &RenderWorld3D) -> bool {
-        world.materials.iter().any(is_glass)
-    }
-
-    pub fn new(gpu: &Gpu, side: u32) -> Self {
-        use wgpu::{BufferUsages as B, TextureUsages as U};
+impl Stages {
+    pub fn new(gpu: &Gpu) -> Self {
         let layouts = [ARGS_STAGE, LIST_STAGE, DRAW_STAGE].map(|stage| PASSES[stage].bind_group_layouts(&gpu.device));
         let module = |pass: &PassDesc, source: String| {
             let source = wgpu::ShaderSource::Wgsl(source.into());
@@ -58,6 +59,17 @@ impl Panes {
         let layout = pass.pipeline_layout(&gpu.device, &layouts[2]);
         let draw = || crate::raster::vertex::pipeline(gpu, pass, &layout, &module(pass, source), Default::default());
         let ([args, list], draw) = join(|| array_at_once(|at| compute([ARGS_STAGE, LIST_STAGE][at])), draw);
+        Self { layouts, args, list, draw }
+    }
+}
+
+impl Panes {
+    pub fn is_needed(world: &RenderWorld3D) -> bool {
+        world.materials.iter().any(is_glass)
+    }
+
+    pub fn new(gpu: &Gpu, side: u32, stages: &Stages) -> Self {
+        use wgpu::{BufferUsages as B, TextureUsages as U};
         let arguments = |label| {
             let usage = B::STORAGE | B::INDIRECT;
             gpu.device.create_buffer(&wgpu::BufferDescriptor { label: Some(label), size: 16, usage, mapped_at_creation: false })
@@ -66,9 +78,7 @@ impl Panes {
             make_texture(gpu, label, [side; 2], [1; 2], format, U::RENDER_ATTACHMENT).create_view(&Default::default())
         };
         Self {
-            args,
-            list,
-            draw,
+            stages: stages.clone(),
             buffers: [
                 storage_buffer(gpu, "pane clusters", u64::from(VISIBLE_CAP) * 4),
                 arguments("pane list arguments"),
@@ -78,7 +88,6 @@ impl Panes {
             depth: image("pane depth", DEPTH_FORMAT),
             no_layer: no_depth(gpu),
             groups: None,
-            layouts,
         }
     }
 
@@ -90,11 +99,11 @@ impl Panes {
         }
         let Some((_, [args, list, layer, geometry, materials])) = &self.groups else { return };
         let pass = ctx.encoder.compute("panes");
-        pass.set_pipeline(&self.args);
+        pass.set_pipeline(&self.stages.args);
         pass.set_bind_group(0, args, &[]);
         pass.dispatch_workgroups(1, 1, 1);
         let pass = ctx.encoder.compute("panes");
-        pass.set_pipeline(&self.list);
+        pass.set_pipeline(&self.stages.list);
         pass.set_bind_group(0, list, &[]);
         pass.dispatch_workgroups_indirect(&self.buffers[1], 0);
         let mut pass = ctx.encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -112,17 +121,23 @@ impl Panes {
             }),
             ..Default::default()
         });
-        pass.set_pipeline(&self.draw);
+        pass.set_pipeline(&self.stages.draw);
         for (number, group) in (0..).zip([layer, geometry, materials]) {
             pass.set_bind_group(number, group, &[]);
         }
         pass.draw_indirect(&self.buffers[2], 0);
     }
 
+    /// See [`Capture::let_go`](crate::capture::Capture::let_go).
+    pub fn let_go(&mut self, scene: &SceneResources) {
+        self.groups.take_if(|(made_for, _)| made_for[0] != scene.generation());
+    }
+
     fn bind(&self, ctx: &FrameContext<'_>) -> [wgpu::BindGroup; 5] {
         use BindingResource::TextureView;
         let scene = &*ctx.scene;
         let [clusters, list_args, draw_args] = &self.buffers;
+        let layouts = &self.stages.layouts;
         let group = |layout: &wgpu::BindGroupLayout, list: &[(u32, &wgpu::Buffer)]| {
             let entries: Vec<_> = list.iter().map(|(at, buffer)| (*at, buffer.as_entire_binding())).collect();
             bind(ctx.gpu, "panes", layout, &entries)
@@ -133,9 +148,9 @@ impl Panes {
             (2, TextureView(&self.no_layer)),
         ];
         [
-            group(&self.layouts[0][0], &[(0, &scene.counters), (1, list_args), (2, draw_args)]),
+            group(&layouts[0][0], &[(0, &scene.counters), (1, list_args), (2, draw_args)]),
             group(
-                &self.layouts[1][0],
+                &layouts[1][0],
                 &[
                     (0, &scene.counters),
                     (2, draw_args),
@@ -145,9 +160,9 @@ impl Panes {
                     (6, clusters),
                 ],
             ),
-            bind(ctx.gpu, "panes", &self.layouts[2][0], &layer),
+            bind(ctx.gpu, "panes", &layouts[2][0], &layer),
             group(
-                &self.layouts[2][1],
+                &layouts[2][1],
                 &[
                     (0, &scene.instances),
                     (1, &scene.headers),
@@ -156,7 +171,7 @@ impl Panes {
                     (4, &scene.visible_clusters),
                 ],
             ),
-            group(&self.layouts[2][2], &[(0, &scene.materials), (1, &scene.instance_materials), (2, clusters)]),
+            group(&layouts[2][2], &[(0, &scene.materials), (1, &scene.instance_materials), (2, clusters)]),
         ]
     }
 }

@@ -3,7 +3,9 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Mat4, Vec3};
 
+use super::sight::Ball;
 use crate::LightProbeVolume;
+use crate::post::OCCLUSION_RADIUS;
 
 /// Volumes a view can ask, as gi.wgsl knows it.
 pub const MOST_VOLUMES: usize = 16;
@@ -96,7 +98,17 @@ impl Jumps {
         let turn = Mat3::from_quat(grid.volume.rotation);
         let half = turn.x_axis.abs() * reach.x + turn.y_axis.abs() * reach.y + turn.z_axis.abs() * reach.z;
         let home = grid.home(index);
-        let new = [home - half, home + half];
+        self.join([home - half, home + half]);
+    }
+
+    /// Around the places that a thing keeps light from by standing close to them. The probes know nothing of that, but the light of a
+    /// pixel is that from the side which is open. From four times its radius on a thing hides next to nothing.
+    pub fn beside(&mut self, ball: Ball) {
+        let half = Vec3::splat(ball.radius + (4.0 * ball.radius).min(OCCLUSION_RADIUS));
+        self.join([ball.center - half, ball.center + half]);
+    }
+
+    fn join(&mut self, new: [Vec3; 2]) {
         let holds = |a: &[Vec3; 2], b: &[Vec3; 2]| a[0].cmple(b[0]).all() && a[1].cmpge(b[1]).all();
         if self.0.iter().any(|known| holds(known, &new)) {
             return;

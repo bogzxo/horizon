@@ -12,8 +12,8 @@
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> environment: GpuEnvironment;
 @group(0) @binding(2) var<uniform> froxel: GpuFroxelView;
-/// The places of `TILE` and then those of `SUN_TILE`, two in each.
-@group(0) @binding(3) var<uniform> filter_places: array<vec4<f32>, 40>;
+/// The places of `TILE`, then those of `SUN_TILE` and of `EVEN_TILE`, two in each.
+@group(0) @binding(3) var<uniform> filter_places: array<vec4<f32>, 48>;
 @group(0) @binding(4) var depth: texture_depth_2d;
 @group(0) @binding(6) var gb_normal: texture_2d<u32>;
 @group(0) @binding(7) var gb_params: texture_2d<f32>;
@@ -29,8 +29,8 @@ const ALL_SUN = (1u << SUN_BITS) - 1u;
 const TRIAL_LEAF_BITS = 0u;
 /// Whether the places of a filter are projected together, `sun_once` in trial.rs.
 const TRIAL_SUN_ONCE = 0u;
-/// Places in the unit disk: of the search for what throws the shadow, and of the filter.
-struct ShadowTaps { search: vec2<f32>, edge: vec2<f32> }
+/// Places in the unit disk: of the search for what throws the shadow, and of the filter. `even` is the place in `EVEN_TILE` for it.
+struct ShadowTaps { search: vec2<f32>, edge: vec2<f32>, even: vec2<f32> }
 /// A normal map may turn a surface away from a light that its neighbours still see. They count this pixel's bit, so it is
 /// asked for up to here.
 const TURNED_AWAY = 0.35;
@@ -62,6 +62,22 @@ const SUN_TILE = array<array<vec2<f32>, 4>, 16>(
     array<vec2<f32>, 4>(vec2<f32>(-0.2611, -0.0462), vec2<f32>(-0.3025, 0.9324), vec2<f32>(0.5841, -0.2699), vec2<f32>(-0.7243, 0.5985)),
     array<vec2<f32>, 4>(vec2<f32>(0.5143, 0.5669), vec2<f32>(-0.3626, -0.4345), vec2<f32>(-0.7703, -0.3650), vec2<f32>(0.3423, 0.1250)));
 
+/// Where `TILE` gives way to `EVEN_TILE` for the shadows of lamps, `lamp_spread` in trial.rs. 0 nowhere, 1 where the filter is wider than
+/// a few pixels, 2 everywhere.
+const TRIAL_LAMP_SPREAD = 0u;
+/// The same with its places spread evenly over the disc, whichever way an edge runs through it. The clumps of `TILE` are right for a
+/// filter as wide as a pixel or two, where the pixels themselves lie between them. In a wide one an edge had four steps instead of a
+/// slope, and as lamps are looked at from nearby, where a texel covers many pixels, those steps showed as blocks.
+const EVEN_TILE = array<vec2<f32>, 16>(
+    vec2<f32>(-0.3537, -0.6127), vec2<f32>(0.1318, 0.7273), vec2<f32>(-0.3119, -0.1836), vec2<f32>(0.5628, 0.1991),
+    vec2<f32>(0.7382, -0.1396), vec2<f32>(-0.6969, 0.1404), vec2<f32>(0.4374, -0.5659), vec2<f32>(-0.0495, 0.4266),
+    vec2<f32>(0.1014, 0.1005), vec2<f32>(0.0194, -0.3792), vec2<f32>(-0.3851, 0.6403), vec2<f32>(-0.6763, -0.2498),
+    vec2<f32>(-0.4070, 0.2504), vec2<f32>(0.3460, -0.1609), vec2<f32>(0.4921, 0.5379), vec2<f32>(0.0609, -0.7506));
+/// Of how many pixels the radius of a filter is at least where `TRIAL_LAMP_SPREAD` is 1.
+const EVEN_FROM = 3.0;
+/// The least radius of a lamp's filter in texels, `lamp_least` in trial.rs.
+const TRIAL_LAMP_LEAST = 1.5;
+
 /// Whether both come from `filter_places`, the switch of that name in trial.rs. On DX12 a table in a shader is no constant: each pixel
 /// fills a copy of its own, number by number, before it takes one place out of it.
 const TRIAL_FILTER_PLACES = 0u;
@@ -70,10 +86,20 @@ fn lamp_places(place: u32) -> ShadowTaps {
     if TRIAL_FILTER_PLACES != 0u {
         let a = filter_places[search >> 1u];
         let b = filter_places[place >> 1u];
-        return ShadowTaps(select(a.xy, a.zw, (search & 1u) != 0u), select(b.xy, b.zw, (place & 1u) != 0u));
+        let own = select(b.xy, b.zw, (place & 1u) != 0u);
+        if TRIAL_LAMP_SPREAD != 0u {
+            let c = filter_places[40u + (search >> 1u)];
+            let d = filter_places[40u + (place >> 1u)];
+            return ShadowTaps(select(c.xy, c.zw, (search & 1u) != 0u), own, select(d.xy, d.zw, (place & 1u) != 0u));
+        }
+        return ShadowTaps(select(a.xy, a.zw, (search & 1u) != 0u), own, own);
     }
     var tile = TILE;
-    return ShadowTaps(tile[search], tile[place]);
+    if TRIAL_LAMP_SPREAD != 0u {
+        var even = EVEN_TILE;
+        return ShadowTaps(even[search], tile[place], even[place]);
+    }
+    return ShadowTaps(tile[search], tile[place], tile[place]);
 }
 fn sun_places(place: u32) -> array<vec2<f32>, 4> {
     if TRIAL_FILTER_PLACES != 0u {
@@ -114,7 +140,7 @@ fn lamp_read(first: u32, source_radius: f32, position: vec3<f32>, now: vec3<f32>
     let level = lamp_level_near(log2(max(pixel, 1e-9) / max(finest, 1e-9)) + bitcast<f32>(shadow_table[SHADOW_COARSER]));
     let texel = finest * f32(1u << level);
     let widest = SHADOW_REACH * texel;
-    let search = clamp(source_radius * 2.0, SHADOW_SHARP * texel, widest);
+    let search = clamp(source_radius * 2.0, TRIAL_LAMP_LEAST * texel, widest);
     let push = lamp_push(first, level, from_light, search);
     let maps = lamp_maps(first);
     var ratio = given_ratio;
@@ -123,8 +149,10 @@ fn lamp_read(first: u32, source_radius: f32, position: vec3<f32>, now: vec3<f32>
         if TRIAL_SHARE_WIDTH != 0u { found_ratio = ratio; }
         if TRIAL_SHARE_WIDTH == 2u && looks_once && ratio <= 0.0 { return true; }
     }
-    let radius = clamp(source_radius * ratio, SHADOW_SHARP * texel, widest);
-    return local_ratio(maps, from_light + shadow_spread(taps.edge, along, normal) * radius, normal, finest, far_off, level, push) <= 0.0;
+    let radius = clamp(source_radius * ratio, TRIAL_LAMP_LEAST * texel, widest);
+    let is_even = TRIAL_LAMP_SPREAD == 2u || (TRIAL_LAMP_SPREAD == 1u && radius > EVEN_FROM * pixel);
+    let edge = select(taps.edge, taps.even, is_even);
+    return local_ratio(maps, from_light + shadow_spread(edge, along, normal) * radius, normal, finest, far_off, level, push) <= 0.0;
 }
 
 /// What a pixel knows about the sun before it asks for its edge: the level it reads, how wide the edge is, and which answers it still
@@ -167,6 +195,25 @@ fn sun_look(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_r
     let dark = found == SUN_BITS + 1u && radius <= 2.0 * sharp;
     let can_be = select(select(SUN_OPEN | SUN_CLOSED, SUN_CLOSED, dark), SUN_OPEN, found == 0u);
     return SunLook(normal, level, push, radius, can_be, middle > 0.0, dot(shading, direction) > -0.05);
+}
+
+/// Which answers a pixel can get after two reads, at its middle and at one place of the search. The 64 pixels of a tile look at all 64
+/// places of `SUN_TILE` once, so where all of them say the same nobody has to look any further.
+fn sun_first(position: vec3<f32>, shading: vec3<f32>, direction: vec3<f32>, cos_radius: f32, place: vec2<f32>) -> u32 {
+    if !has_sun_shadow() { return SUN_OPEN; }
+    let normal = shadow_facing(shading, direction);
+    let level = sun_level(position);
+    let sharp = SHADOW_SHARP * shadow_views[level].texel_m;
+    let slope = sqrt(max(1.0 - cos_radius * cos_radius, 0.0)) / max(cos_radius, 0.1);
+    let search = max(slope * 50.0, sharp);
+    let push = sun_push(level, position, search);
+    let middle = sun_gap(level, position, normal, push);
+    let beside = sun_gap(sun_filter_level(level, search), position + shadow_spread(place, direction, normal) * search, normal, push);
+    if middle <= 0.0 && beside <= 0.0 { return SUN_OPEN; }
+    let axis = max(max(abs(direction.x), abs(direction.y)), abs(direction.z));
+    // The same as `dark` in `sun_look`.
+    let dark = middle > 0.0 && beside > 0.0 && slope * max(middle, beside) / axis <= 2.0 * sharp;
+    return select(SUN_OPEN | SUN_CLOSED, SUN_CLOSED, dark);
 }
 
 /// Whether places behind a wall give no light, `behind_walls` in trial.rs.

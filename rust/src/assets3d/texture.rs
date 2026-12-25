@@ -142,9 +142,9 @@ impl TextureFile {
         None
     }
 
-    /// Reads the levels up to `largest` pixels, see [`load`](Self::load).
-    pub fn load_from(&self, largest: u32) -> Result<CookedTexture, CookFailure> {
-        Ok(self.load()?.from(largest))
+    /// Reads all mips, see [`load_from`](Self::load_from).
+    pub fn load(&self) -> Result<CookedTexture, CookFailure> {
+        self.load_from(self.size)
     }
 }
 
@@ -157,7 +157,7 @@ pub(crate) fn size_for(width: u32, height: u32) -> u32 {
 #[cfg(target_arch = "wasm32")]
 impl TextureFile {
     /// Nobody can wait for a file here, see [`fetch`](Self::fetch).
-    pub fn load(&self) -> Result<CookedTexture, CookFailure> {
+    pub fn load_from(&self, _largest: u32) -> Result<CookedTexture, CookFailure> {
         Err(CookFailure::NotBuilt)
     }
 
@@ -195,8 +195,8 @@ mod native {
     use fast_image_resize::images::TypedImage;
     use fast_image_resize::pixels::U16x4;
     use fast_image_resize::{FilterType, ResizeAlg, ResizeOptions, Resizer};
-    use image::codecs::png::PngEncoder;
-    use image::{ExtendedColorType, ImageEncoder, ImageReader};
+    use image::codecs::png::{CompressionType, FilterType as Rows, PngEncoder};
+    use image::{ExtendedColorType, ImageEncoder};
 
     use super::*;
     use crate::assets3d::cache::file_failure;
@@ -377,6 +377,10 @@ mod native {
     }
 
     /// Writes a PNG with the levels below each other, at the left edge. Any picture viewer shows it.
+    ///
+    /// Each row is kept as what it differs from the one above. The encoder's own way is to try all five filters for each row and
+    /// to take the best, for a file that is a little smaller. Nobody but this program reads it, and only once more, for its
+    /// blocks.
     pub fn write(size: u32, mips: &[Vec<u8>], out: &mut dyn Write) -> image::ImageResult<()> {
         let row = size as usize * 4;
         let mut sheet = vec![0; row * height(size) as usize];
@@ -386,7 +390,7 @@ mod native {
                 to[..from.len()].copy_from_slice(from);
             }
         }
-        PngEncoder::new(out).write_image(&sheet, size, height(size), ExtendedColorType::Rgba8)
+        PngEncoder::new_with_quality(out, CompressionType::Fast, Rows::Up).write_image(&sheet, size, height(size), ExtendedColorType::Rgba8)
     }
 
     /// Whether the file is there and looks like a cooked texture, by its first bytes.
@@ -395,34 +399,44 @@ mod native {
     }
 
     impl TextureFile {
-        /// Reads all mips, and cooks a damaged file again. Slow, so call it on a worker.
-        pub fn load(&self) -> Result<CookedTexture, CookFailure> {
+        /// Reads the levels up to `largest` pixels, and cooks a damaged file again. Slow, so call it on a worker.
+        pub fn load_from(&self, largest: u32) -> Result<CookedTexture, CookFailure> {
             // A PNG has checksums of its own.
-            self.read(&self.file).or_else(|why| {
+            self.read(&self.file, largest).or_else(|why| {
                 let again = self.mender.mend(&self.file);
-                again.and_then(|file| self.read(&file).ok()).ok_or(why)
+                again.and_then(|file| self.read(&file, largest).ok()).ok_or(why)
             })
         }
 
-        fn read(&self, file: &Path) -> Result<CookedTexture, CookFailure> {
-            let failure = |e: image::ImageError| file_failure(file, e);
+        /// All rows have to be unpacked, because the small levels are at the end. But a sheet of 4096 pixels takes 134 MB, and
+        /// some workers read one at the same time, so only what is wanted is kept.
+        fn read(&self, file: &Path, largest: u32) -> Result<CookedTexture, CookFailure> {
+            let failure = |e: png::DecodingError| file_failure(file, e);
+            let other = || file_failure(file, "this is not the texture that was cooked");
             let bytes = crate::assets3d::shipped::read(file).map_err(|e| file_failure(file, e))?;
-            let reader = ImageReader::with_format(std::io::Cursor::new(bytes), image::ImageFormat::Png);
-            let sheet = reader.decode().map_err(failure)?.into_rgba8();
-            if !SIZES.contains(&self.size) || sheet.dimensions() != (self.size, height(self.size)) {
-                return Err(file_failure(file, "this is not the texture that was cooked"));
+            let mut sheet = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().map_err(failure)?;
+            let is_ours = sheet.info().size() == (self.size, height(self.size))
+                && sheet.output_color_type() == (png::ColorType::Rgba, png::BitDepth::Eight);
+            if !SIZES.contains(&self.size) || !is_ours {
+                return Err(other());
             }
-            let row = self.size as usize * 4;
-            let mut rows = sheet.as_raw().chunks_exact(row);
-            let mips = (0..=self.size.ilog2())
-                .map(|level| {
-                    let (rows, width) = (rows.by_ref().take(self.size as usize >> level), row >> level);
-                    let mut mip = Vec::with_capacity(width * (self.size as usize >> level));
-                    rows.for_each(|row| mip.extend_from_slice(&row[..width]));
-                    mip
-                })
-                .collect();
-            Ok(CookedTexture { format: TextureFormat3D::Rgba8, size: self.size, mips })
+            let mut mips = vec![];
+            for side in (0..=self.size.ilog2()).map(|level| self.size >> level) {
+                let (width, is_wanted) = (side as usize * 4, side <= largest.max(1));
+                let mut mip = Vec::with_capacity(if is_wanted { width * side as usize } else { 0 });
+                for _ in 0..side {
+                    let row = sheet.next_row().map_err(failure)?.ok_or_else(other)?;
+                    if is_wanted {
+                        mip.extend_from_slice(&row.data()[..width]);
+                    }
+                }
+                if is_wanted {
+                    mips.push(mip);
+                }
+            }
+            // The last checksums come behind the last row.
+            sheet.finish().map_err(failure)?;
+            Ok(CookedTexture { format: TextureFormat3D::Rgba8, size: 1 << (mips.len() - 1), mips })
         }
     }
 }

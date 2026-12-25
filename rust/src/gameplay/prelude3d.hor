@@ -18,7 +18,7 @@ class CharacterView3D { public:
 class RigidView3D { public:
     // The last push first.
     var _pushes: dynamic = null;
-    func push(impulse: dynamic, at: dynamic) {
+    func push(impulse: dynamic, at: dynamic = null) {
         this._pushes = new { impulse: impulse, at: at, before: this._pushes };
     }
 }
@@ -34,7 +34,7 @@ class RagdollView3D { public:
     var face_up: bool = false;
     // The last push first.
     var _pushes: dynamic = null;
-    func push(impulse: dynamic, at: dynamic) {
+    func push(impulse: dynamic, at: dynamic = null) {
         this._pushes = new { impulse: impulse, at: at, before: this._pushes };
     }
 }
@@ -58,7 +58,7 @@ class AnimatorView3D { public:
     // What single bones are to do, the last first.
     var _bones: dynamic = null;
     // Scripts say what is to be played in each tick, so the clip it has goes on, or stays at its end.
-    func play(clip: text, fade: dynamic, in_step: dynamic) {
+    func play(clip: text, fade: dynamic = null, in_step: dynamic = null) {
         if (this.playing != true) this.playing = true;
         if (this.clip == clip) return;
         this.clip = clip;
@@ -70,20 +70,20 @@ class AnimatorView3D { public:
     func stop() {
         this.playing = false;
     }
-    func play_on(bone: text, clip: text, fade: dynamic, again: dynamic) {
+    func play_on(bone: text, clip: text, fade: dynamic = null, again: dynamic = null) {
         this.playing = true;
         this._bones = new { bone: bone, does: "play", what: clip, share: fade, again: again, before: this._bones };
     }
-    func stop_on(bone: text, fade: dynamic) {
+    func stop_on(bone: text, fade: dynamic = null) {
         this._bones = new { bone: bone, does: "stop", what: null, share: fade, again: null, before: this._bones };
     }
     func turn(bone: text, by: dynamic) {
         this._bones = new { bone: bone, does: "turn", what: by, share: null, again: null, before: this._bones };
     }
-    func look_at(bone: text, place: dynamic, share: dynamic) {
+    func look_at(bone: text, place: dynamic, share: dynamic = null) {
         this._bones = new { bone: bone, does: "look", what: place, share: share, again: null, before: this._bones };
     }
-    func reach(bone: text, place: dynamic, share: dynamic) {
+    func reach(bone: text, place: dynamic, share: dynamic = null) {
         this._bones = new { bone: bone, does: "reach", what: place, share: share, again: null, before: this._bones };
     }
     func release(bone: text) {

@@ -13,6 +13,7 @@ use base64::engine::general_purpose::STANDARD_NO_PAD;
 use glam::IVec2;
 
 use super::ground::GroundStamp;
+use super::plant_kind::{Crop, Sown};
 use super::*;
 use crate::render3d::grass::{GrassField, NO_EARTH};
 use crate::scene::{ComponentId, EntityId};
@@ -20,7 +21,7 @@ use crate::scene::{ComponentId, EntityId};
 /// Blades of grass on the ground inside a box around the entity. It lies along the world's axes, however the
 /// entity is turned. Grass grows on what has a collider and stands still.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct GrassField3D {
+pub struct PlantField3D {
     /// Metres. The box around the entity. The ground is looked for from its top to its bottom.
     pub size: Vec3,
     /// Metres from one place where the ground is looked at to the next. Larger in fields with more than 512 of them.
@@ -31,11 +32,14 @@ pub struct GrassField3D {
     pub layer: u32,
     /// The layer of a `Ground3D` it grows on, thinner where another one begins. Ground without layers has grass only with
     /// `Any`, and so has a model whose layers are the colours of its vertices.
-    pub grows_on: GrassGround3D,
+    pub grows_on: PlantGround3D,
     /// How much of it there is where nothing was painted, from 0 to 1.
     pub density: f32,
     /// Blades on a square metre where it is densest.
     pub blades: f32,
+    /// How many of them are broad leaves close to the ground, from 0 to 1: clover, plantain and old blades that lie there. They
+    /// keep one from looking through a meadow down to its floor. 0 for a field of nothing but upright blades.
+    pub leaf_share: f32,
     /// Metres. They are half to one and a half times as tall.
     pub blade_height: f32,
     /// Metres, at the ground.
@@ -57,16 +61,17 @@ pub struct GrassField3D {
     pub painted: String,
 }
 
-impl Default for GrassField3D {
+impl Default for PlantField3D {
     fn default() -> Self {
         Self {
             size: Vec3::new(20.0, 10.0, 20.0),
             spacing: 0.5,
             slope_limit: 40.0,
             layer: crate::physics3d::ALL_LAYERS,
-            grows_on: GrassGround3D::Any,
+            grows_on: PlantGround3D::Any,
             density: 1.0,
             blades: 600.0,
+            leaf_share: 0.375,
             blade_height: 0.35,
             blade_width: 0.01,
             full: 8.0,
@@ -79,9 +84,9 @@ impl Default for GrassField3D {
     }
 }
 
-/// What a [`GrassField3D`] grows on.
+/// What a [`PlantField3D`] grows on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum GrassGround3D {
+pub enum PlantGround3D {
     /// All ground, with layers and without.
     #[default]
     Any,
@@ -92,7 +97,7 @@ pub enum GrassGround3D {
     Blue,
 }
 
-impl GrassGround3D {
+impl PlantGround3D {
     /// Its place in what [`Ground3D::shares`] gives.
     fn part(self) -> Option<usize> {
         (self as usize).checked_sub(1)
@@ -110,7 +115,7 @@ const UNTOUCHED: u8 = 255;
 /// Where somebody has painted grass, taken it away or mowed it. The cells are counted from the middle of the field, so they stay
 /// where they are when it is made larger or smaller.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct GrassPaint {
+pub struct PlantPaint {
     /// Cells to each side of the middle.
     half: [u16; 2],
     /// How much grows in each.
@@ -119,7 +124,7 @@ pub struct GrassPaint {
     heights: Vec<u8>,
 }
 
-impl GrassPaint {
+impl PlantPaint {
     /// What [`text`](Self::text) wrote. `None` when it is something else.
     pub fn read(text: &str) -> Option<Self> {
         if text.is_empty() {
@@ -261,17 +266,17 @@ impl GrassPaint {
 
 /// How the ground is looked at.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Grid {
+pub(super) struct Grid {
     /// The first place, at the top of the box.
-    corner: Vec3,
+    pub(super) corner: Vec3,
     depth: f32,
-    spacing: f32,
-    size: [u32; 2],
+    pub(super) spacing: f32,
+    pub(super) size: [u32; 2],
     layer: u32,
 }
 
 impl Grid {
-    fn new(field: &GrassField3D, middle: Vec3) -> Self {
+    fn new(field: &PlantField3D, middle: Vec3) -> Self {
         let size = field.size.max(Vec3::ZERO);
         let least = size.x.max(size.z) / (MOST - 1) as f32;
         let spacing = field.spacing.max(0.05).max(least);
@@ -305,12 +310,12 @@ impl Grid {
 }
 
 /// The ground under one place: its height, and how much its normal points up. Not a number without ground.
-type Ground = [f32; 2];
+pub(super) type Ground = [f32; 2];
 const NONE: Ground = [f32::NAN; 2];
 
-struct Grown {
-    grid: Grid,
-    ground: Vec<Ground>,
+pub(super) struct Grown {
+    pub(super) grid: Grid,
+    pub(super) ground: Vec<Ground>,
     /// Whose collider that is.
     under: Vec<Option<EntityId>>,
     /// All of `under`, and what decided about their layers when `shares` and `made_of` were found. `None` once there are others.
@@ -320,22 +325,28 @@ struct Grown {
     /// The ground and its layer, as [`GroundPart3D`] counts them. 0 for ground that has no layers.
     stands_on: Vec<(EntityId, u8)>,
     /// How much of the grass the layers leave at each place. Empty if it grows on any.
-    shares: Vec<f32>,
+    pub(super) shares: Vec<f32>,
     /// What still has to be looked at, as columns and rows from and up to, and how far the last of them has come.
     left: Vec<[u32; 4]>,
     done: u32,
+    /// Whether a place that was looked at again has other ground now.
+    is_other: bool,
     /// The ground as physics had it then.
     version: u64,
     /// As the field was when `shown` was made.
-    look: GrassField3D,
-    paint: GrassPaint,
-    shown: Option<GrassField>,
+    look: PlantField3D,
+    paint: PlantPaint,
+    pub(super) shown: Option<GrassField>,
+    /// Another number whenever the ground that something stands on is another one.
+    pub(super) land: u32,
+    /// The plants with models of their own, by their components.
+    pub(super) crops: Vec<Crop>,
     seen: bool,
 }
 
 /// The grass that has grown in a world. The renderer finds it in the world's resources.
 #[derive(Default)]
-pub struct Grass3D {
+pub struct Plants3D {
     fields: BTreeMap<EntityId, Grown>,
 }
 
@@ -343,9 +354,14 @@ pub struct Grass3D {
 const RAYS: u32 = 2_048;
 const FIRST_RAYS: u32 = 8_192;
 
-impl Grass3D {
+impl Plants3D {
     pub(crate) fn of(&self, id: EntityId) -> Option<&GrassField> {
         self.fields.get(&id)?.shown.as_ref()
+    }
+
+    /// Where the plants of a [`PlantKind3D`] stand. The same list as long as nothing has changed.
+    pub fn sown(&self, kind: ComponentId) -> Option<&Arc<Sown>> {
+        self.fields.get(&kind.owner)?.crops.iter().find(|crop| crop.id == kind).map(|crop| &crop.sown)
     }
 
     /// What [`GrassField::under`] counts: whose ground it is, and which of its layers.
@@ -380,7 +396,7 @@ impl Grass3D {
         let physics = world.resources.get::<Physics3D>();
         let mut budget = if all.fields.values().all(|field| field.shown.is_some()) { RAYS } else { FIRST_RAYS };
         for (component, middle) in fields {
-            let Some(look) = world.component::<GrassField3D>(*component) else { continue };
+            let Some(look) = world.component::<PlantField3D>(*component) else { continue };
             let grid = Grid::new(look, *middle);
             let field = all.fields.entry(component.owner).or_insert_with(|| Grown::new(grid, look));
             field.seen = true;
@@ -389,6 +405,16 @@ impl Grass3D {
             }
             field.find_layers(world, look.grows_on);
             changed |= field.show(look);
+            let kinds: Vec<_> = world
+                .entity(component.owner)
+                .into_iter()
+                .flat_map(|entity| entity.component_infos())
+                .filter(|info| info.enabled)
+                .filter_map(|info| Some((info.id, world.component::<PlantKind3D>(info.id)?)))
+                .collect();
+            if !kinds.is_empty() || !field.crops.is_empty() {
+                changed |= field.plant(&kinds);
+            }
         }
         let before = all.fields.len();
         all.fields.retain(|_, field| field.seen);
@@ -399,7 +425,7 @@ impl Grass3D {
 }
 
 impl Grown {
-    fn new(grid: Grid, look: &GrassField3D) -> Self {
+    fn new(grid: Grid, look: &PlantField3D) -> Self {
         Self {
             grid,
             ground: Vec::new(),
@@ -410,10 +436,13 @@ impl Grown {
             shares: Vec::new(),
             left: Vec::new(),
             done: 0,
+            is_other: true,
             version: 0,
             look: look.clone(),
-            paint: GrassPaint::read(&look.painted).unwrap_or_default(),
+            paint: PlantPaint::read(&look.painted).unwrap_or_default(),
             shown: None,
+            land: 0,
+            crops: Vec::new(),
             seen: true,
         }
     }
@@ -426,7 +455,7 @@ impl Grown {
             self.ground = vec![NONE; (grid.size[0] * grid.size[1]) as usize];
             self.under = vec![None; self.ground.len()];
             self.left = vec![[0, 0, grid.size[0], grid.size[1]]];
-            self.done = 0;
+            (self.done, self.is_other) = (0, true);
         } else if self.version != version {
             match physics.ground_changes(self.version) {
                 Some(boxes) => {
@@ -452,8 +481,10 @@ impl Grown {
             for number in self.done..until {
                 let index = ((z0 + number / wide) * grid.size[0] + x0 + number % wide) as usize;
                 let hit = physics.ground_below(grid.place(index), grid.depth, grid.layer);
-                self.ground[index] = hit.map_or(NONE, |hit| [hit.point.y, hit.normal.y]);
-                self.under[index] = hit.map(|hit| hit.entity);
+                let (ground, under) = (hit.map_or(NONE, |hit| [hit.point.y, hit.normal.y]), hit.map(|hit| hit.entity));
+                // No ground is not a number, and that is the same as before too.
+                self.is_other |= under != self.under[index] || under.is_some() && ground != self.ground[index];
+                (self.ground[index], self.under[index]) = (ground, under);
             }
             *budget -= until - self.done;
             self.done = until;
@@ -462,8 +493,8 @@ impl Grown {
             }
             self.left.pop();
             self.done = 0;
-            // What is there is shown anew once all of it is known.
-            if self.left.is_empty() {
+            // What is there is shown anew once all of it is known, unless something only went by.
+            if self.left.is_empty() && std::mem::take(&mut self.is_other) {
                 self.look.spacing = f32::NAN;
                 self.grounds = None;
             }
@@ -473,7 +504,7 @@ impl Grown {
     /// Asks the layers of the ground which of them lies at each place and how much there is of the one that the field grows on,
     /// after somebody has painted them, when their mask has been read, and when they or the places are others. The rays needn't be
     /// cast again for it.
-    fn find_layers(&mut self, world: &World, on: GrassGround3D) {
+    fn find_layers(&mut self, world: &World, on: PlantGround3D) {
         if !self.left.is_empty() {
             return;
         }
@@ -521,16 +552,17 @@ impl Grown {
     }
 
     /// Makes what the renderer gets when the ground or the field has changed. Whether it has.
-    fn show(&mut self, look: &GrassField3D) -> bool {
+    fn show(&mut self, look: &PlantField3D) -> bool {
         if !self.left.is_empty() || self.ground.is_empty() || self.shown.is_some() && self.look == *look {
             return false;
         }
         if self.look.painted != look.painted {
-            self.paint = GrassPaint::read(&look.painted).unwrap_or_default();
+            self.paint = PlantPaint::read(&look.painted).unwrap_or_default();
         }
         // Colours and lengths don't need the ground.
-        let same_ground = GrassField3D {
+        let same_ground = PlantField3D {
             blades: look.blades,
+            leaf_share: look.leaf_share,
             blade_height: look.blade_height,
             blade_width: look.blade_width,
             full: look.full,
@@ -540,6 +572,10 @@ impl Grown {
             ground_color: look.ground_color,
             ..self.look.clone()
         };
+        // How many blades somebody has painted is nothing to the other plants.
+        if (PlantField3D { density: look.density, painted: look.painted.clone(), ..same_ground.clone() }) != *look {
+            self.land = self.land.wrapping_add(1);
+        }
         let old = self.shown.take().filter(|_| same_ground == *look);
         let (samples, low, range) = match old {
             Some(old) => (old.samples, old.low, old.range),
@@ -550,7 +586,7 @@ impl Grown {
             [colour.r, colour.g, colour.b]
         };
         // Nobody has chosen a colour that is still the one from the start.
-        let start = GrassField3D::default();
+        let start = PlantField3D::default();
         let same = |a: Color, b: Color| (a.r - b.r).abs().max((a.g - b.g).abs()).max((a.b - b.b).abs()) < 0.5 / 255.0;
         let own = [
             if same(look.root, start.root) { 0.0 } else { 1.0 },
@@ -569,6 +605,7 @@ impl Grown {
             blade_height: look.blade_height.max(0.0),
             blade_width: look.blade_width.max(0.0),
             blades: look.blades.max(0.0),
+            leaves: look.leaf_share.clamp(0.0, 1.0),
             full: look.full,
             reach: look.reach,
             root: colour(look.root),
@@ -579,7 +616,7 @@ impl Grown {
         true
     }
 
-    fn samples(&self, look: &GrassField3D) -> (Arc<[u32]>, f32, f32) {
+    fn samples(&self, look: &PlantField3D) -> (Arc<[u32]>, f32, f32) {
         let known = self.ground.iter().map(|ground| ground[0]).filter(|height| !height.is_nan());
         let (low, high) = known.fold((f32::MAX, f32::MIN), |(low, high), at| (low.min(at), high.max(at)));
         if low > high {
@@ -650,7 +687,7 @@ mod tests {
         id
     }
 
-    fn field(world: &mut World, field: GrassField3D) -> EntityId {
+    fn field(world: &mut World, field: PlantField3D) -> EntityId {
         let id = world.spawn("grass");
         world.set_spatial(id, crate::scene::Spatial::D3(Transform3D::at(Vec3::ZERO)));
         world.add(id, field);
@@ -658,31 +695,31 @@ mod tests {
     }
 
     fn grow(world: &mut World) -> bool {
-        let of = |(id, field): (EntityId, &GrassField3D)| {
+        let of = |(id, field): (EntityId, &PlantField3D)| {
             _ = field;
-            let info = world.entity(id).unwrap().component_infos().find(|i| world.component::<GrassField3D>(i.id).is_some());
+            let info = world.entity(id).unwrap().component_infos().find(|i| world.component::<PlantField3D>(i.id).is_some());
             (info.unwrap().id, Vec3::ZERO)
         };
-        let fields: Vec<_> = world.query::<GrassField3D>().map(of).collect();
-        Grass3D::grow(world, &fields)
+        let fields: Vec<_> = world.query::<PlantField3D>().map(of).collect();
+        Plants3D::grow(world, &fields)
     }
 
     /// Ticks until nothing is left to look at, and how many of them it took.
     fn settle(world: &mut World) -> u32 {
         let mut frames = 0;
         loop {
-            Grass3D::find_ground(world);
+            Plants3D::find_ground(world);
             grow(world);
             frames += 1;
             assert!(frames < 1_000);
-            if !world.resources.get::<Grass3D>().unwrap().is_growing() {
+            if !world.resources.get::<Plants3D>().unwrap().is_growing() {
                 return frames;
             }
         }
     }
 
     fn at(world: &World, id: EntityId, x: f32, z: f32) -> (f32, f32) {
-        let field = world.resources.get::<Grass3D>().unwrap().of(id).unwrap();
+        let field = world.resources.get::<Plants3D>().unwrap().of(id).unwrap();
         let place = ((Vec2::new(x, z) - field.origin) / field.spacing).round().as_uvec2();
         let word = field.samples[(place.y * field.size[0] + place.x) as usize];
         (field.low + (word & 0xFFFF) as f32 / 65535.0 * field.range, (word >> 16 & 0xFF) as f32 / 255.0)
@@ -696,7 +733,7 @@ mod tests {
         block(&mut world, Vec3::new(-6.0, 0.0, 0.0), Vec3::new(4.0, 4.0, 4.0), Vec3::new(0.0, 0.0, 0.9));
         let ball = block(&mut world, Vec3::new(0.0, 2.0, 3.0), Vec3::ONE, Vec3::ZERO);
         world.add(ball, RigidBody3D::default());
-        let id = field(&mut world, GrassField3D::default());
+        let id = field(&mut world, PlantField3D::default());
         settle(&mut world);
         let near = |a: (f32, f32), b: (f32, f32)| assert!((a.0 - b.0).abs() < 2e-3 && (a.1 - b.1).abs() < 1e-2, "{a:?} {b:?}");
         near(at(&world, id, 0.0, 0.0), (0.0, 1.0));
@@ -711,7 +748,7 @@ mod tests {
         assert_eq!(settle(&mut world), 1);
         near(at(&world, id, 5.0, 0.0), (0.0, 1.0));
         // Another slope doesn't need the ground.
-        world.get_mut::<GrassField3D>(id).unwrap().slope_limit = 60.0;
+        world.get_mut::<PlantField3D>(id).unwrap().slope_limit = 60.0;
         assert!(grow(&mut world));
         assert_eq!(at(&world, id, -7.0, 0.0).1, 1.0);
         assert!(!grow(&mut world), "nothing has changed");
@@ -720,7 +757,7 @@ mod tests {
     #[test]
     fn what_is_painted_is_kept_in_the_text_of_a_scene() {
         let size = Vec3::new(20.0, 10.0, 12.0);
-        let mut paint = GrassPaint::default();
+        let mut paint = PlantPaint::default();
         assert_eq!(paint.text(), "");
         assert!(paint.dab(size, 1.0, Vec2::new(3.0, -2.0), 2.0, 0.0, 1.0));
         assert_eq!(paint.at(Vec2::new(3.1, -2.1)), Some(0.0));
@@ -736,18 +773,121 @@ mod tests {
 
         let text = paint.text();
         assert!(text.len() < 200, "{}", text.len());
-        assert_eq!(GrassPaint::read(&text).unwrap(), paint);
-        assert!(GrassPaint::read("no grass").is_none());
+        assert_eq!(PlantPaint::read(&text).unwrap(), paint);
+        assert!(PlantPaint::read("no grass").is_none());
         // It stays where it is when the field grows.
         paint.fit(Vec3::new(60.0, 10.0, 60.0));
         assert_eq!(paint.at(Vec2::new(3.1, -2.1)), Some(0.0));
 
         let mut world = World::new();
         block(&mut world, Vec3::new(0.0, -0.5, 0.0), Vec3::new(20.0, 1.0, 20.0), Vec3::ZERO);
-        let id = field(&mut world, GrassField3D { density: 0.4, painted: text, ..GrassField3D::default() });
+        let id = field(&mut world, PlantField3D { density: 0.4, painted: text, ..PlantField3D::default() });
         settle(&mut world);
         assert_eq!(at(&world, id, 3.0, -2.0).1, 0.0);
         assert!((at(&world, id, -3.0, 2.0).1 - 0.4).abs() < 0.01);
+    }
+
+    /// The places of the only kind of plants there is, and its component.
+    fn sown(world: &mut World, id: EntityId) -> Arc<Sown> {
+        let kinds: Vec<_> = world.entity(id).unwrap().component_infos().collect();
+        let kind = kinds.iter().find(|info| world.component::<PlantKind3D>(info.id).is_some()).unwrap().id;
+        settle(world);
+        world.resources.get::<Plants3D>().unwrap().sown(kind).unwrap().clone()
+    }
+
+    #[test]
+    fn plants_of_a_lower_quality_are_a_part_of_those_of_a_higher_one() {
+        let mut world = World::new();
+        block(&mut world, Vec3::new(0.0, -0.5, 0.0), Vec3::new(40.0, 1.0, 40.0), Vec3::ZERO);
+        block(&mut world, Vec3::new(8.0, 0.5, 0.0), Vec3::new(6.0, 1.0, 6.0), Vec3::ZERO);
+        let id = field(&mut world, PlantField3D { size: Vec3::new(30.0, 10.0, 30.0), ..PlantField3D::default() });
+        let fern = PlantKind3D { asset: AssetPath::new("fern.glb"), spacing: 0.5, share: 0.25, ..PlantKind3D::default() };
+        world.add(id, fern.clone());
+        let all = sown(&mut world, id);
+        let of = |all: &Sown, amount: f32| all.places.iter().filter(|placed| placed.need < amount).count() as f32;
+        // One of four places every half metre has one, which is one on a square metre.
+        let whole = of(&all, 1.0);
+        assert!((780.0..980.0).contains(&whole), "{whole}");
+        for amount in [0.35, 0.6, 2.0] {
+            assert!((of(&all, amount) / whole / amount - 1.0).abs() < 0.2, "{amount}: {} of {whole}", of(&all, amount));
+        }
+        // They stand on the floor or on the block, and none hangs over its edge or halfway up its wall.
+        for placed in &all.places {
+            assert!(placed.at.y.abs() < 2e-3 || (placed.at.y - 1.0).abs() < 2e-3, "{placed:?}");
+            assert!((0.74..1.26).contains(&placed.scale) && (placed.rotation * Vec3::Y).y > 8.1f32.to_radians().cos(), "{placed:?}");
+        }
+        assert!(all.places.iter().any(|placed| placed.at.y > 0.9));
+        // Every plant is in one block, and close to the others there.
+        assert_eq!(all.blocks.iter().map(|block| block.places.len()).sum::<usize>(), all.places.len());
+        for block in &all.blocks {
+            let inside = |placed: &Placed| placed.at.cmpge(block.low).all() && placed.at.cmple(block.high).all();
+            assert!(all.places[block.places.clone()].iter().all(inside) && (block.high - block.low).max_element() < 14.0);
+        }
+
+        // Those that hide somebody are there whatever the quality, and no more of them with a higher one.
+        let kind = |world: &mut World, look: PlantKind3D| *world.get_mut::<PlantKind3D>(id).unwrap() = look;
+        kind(&mut world, PlantKind3D { thins_out: false, ..fern.clone() });
+        let fixed = sown(&mut world, id);
+        assert!(fixed.places.len() as f32 == whole && fixed.places.iter().all(|placed| placed.need == 0.0));
+
+        // The same ones again, also in a larger field.
+        kind(&mut world, fern);
+        let again = sown(&mut world, id);
+        assert_eq!(again.places, all.places);
+        world.get_mut::<PlantField3D>(id).unwrap().size = Vec3::new(36.0, 10.0, 36.0);
+        let wide = sown(&mut world, id);
+        let kept = |placed: &&Placed| wide.places.iter().any(|other| other.at.distance(placed.at) < 5e-3 && other.need == placed.need);
+        let inner = all.places.iter().filter(|placed| placed.at.x.abs().max(placed.at.z.abs()) < 4.0 && placed.at.y < 0.5);
+        assert!(inner.clone().count() > 50 && inner.clone().all(|placed| kept(&placed)));
+    }
+
+    #[test]
+    fn plants_stay_as_they_are_when_something_goes_by_and_the_ground_does_not_change() {
+        let mut world = World::new();
+        block(&mut world, Vec3::new(0.0, -0.5, 0.0), Vec3::new(20.0, 1.0, 20.0), Vec3::ZERO);
+        let inside = block(&mut world, Vec3::new(0.0, -0.5, 0.0), Vec3::new(2.0, 0.5, 2.0), Vec3::ZERO);
+        let id = field(&mut world, PlantField3D { size: Vec3::new(20.0, 10.0, 20.0), ..PlantField3D::default() });
+        world.add(id, PlantKind3D { asset: AssetPath::new("fern.glb"), ..PlantKind3D::default() });
+        let first = sown(&mut world, id);
+        assert!(!first.places.is_empty());
+        let move_to = |world: &mut World, at: Vec3| {
+            world.set_spatial(inside, crate::scene::Spatial::D3(Transform3D::at(at)));
+            let mut changed = false;
+            for _ in 0..100 {
+                Plants3D::find_ground(world);
+                changed |= grow(world);
+            }
+            changed
+        };
+        assert!(!move_to(&mut world, Vec3::new(3.0, -0.5, 0.0)), "it is still inside the ground");
+        assert!(Arc::ptr_eq(&first, &sown(&mut world, id)));
+        assert!(move_to(&mut world, Vec3::new(3.0, 1.0, 0.0)), "it looks out now");
+        assert!(!Arc::ptr_eq(&first, &sown(&mut world, id)));
+    }
+
+    #[test]
+    fn plants_grow_where_they_are_painted_and_nowhere_else() {
+        let size = Vec3::new(20.0, 10.0, 20.0);
+        let mut paint = PlantPaint::default();
+        paint.dab(size, 0.0, Vec2::new(4.0, 4.0), 3.0, 1.0, 1.0);
+        let mut world = World::new();
+        block(&mut world, Vec3::new(0.0, -0.5, 0.0), Vec3::new(20.0, 1.0, 20.0), Vec3::ZERO);
+        let id = field(&mut world, PlantField3D { size, ..PlantField3D::default() });
+        let painted = PlantKind3D { asset: AssetPath::new("fern.glb"), density: 0.0, spacing: 0.3, painted: paint.text(), ..PlantKind3D::default() };
+        world.add(id, painted.clone());
+        let places = sown(&mut world, id);
+        assert!(places.places.len() > 50);
+        // Not beside it in `cinematic` either.
+        assert!(places.places.iter().all(|placed| Vec2::new(placed.at.x - 4.0, placed.at.z - 4.0).length() < 3.5));
+
+        // What is too steep has none. The block is turned by 23 degrees.
+        block(&mut world, Vec3::new(4.0, 0.0, 4.0), Vec3::new(14.0, 1.0, 14.0), Vec3::new(0.0, 0.0, 0.4));
+        assert!(!sown(&mut world, id).places.is_empty());
+        world.get_mut::<PlantKind3D>(id).unwrap().slope_limit = 20.0;
+        assert_eq!(sown(&mut world, id).places.len(), 0);
+        // Without a model there is nothing to stand there.
+        *world.get_mut::<PlantKind3D>(id).unwrap() = PlantKind3D { asset: AssetPath::default(), ..painted };
+        assert_eq!(sown(&mut world, id).places.len(), 0);
     }
 
     #[test]
@@ -755,10 +895,10 @@ mod tests {
         let size = Vec3::new(20.0, 10.0, 12.0);
         // 40 by 24 densities and nothing else, with the grass gone around 3 m, -2 m, packed by another program.
         let packed = "E2HgYfg/RAEvNzcvEcq42dnY2LkJm8bOwsTEwk7QRG42JgYGJjZuaqkj1l5i/UF0uIyCYQIA";
-        let mut paint = GrassPaint::read(packed).unwrap();
+        let mut paint = PlantPaint::read(packed).unwrap();
         let before = paint.text();
         assert_eq!((paint.at(Vec2::new(3.1, -2.1)), paint.height(Vec2::new(3.1, -2.1))), (Some(0.0), 1.0));
-        assert_eq!(GrassPaint::read(&before).unwrap(), paint);
+        assert_eq!(PlantPaint::read(&before).unwrap(), paint);
 
         let (here, beside) = (Vec2::new(-3.1, 1.9), Vec2::new(-7.0, 1.9));
         let painted = paint.touched();
@@ -767,7 +907,7 @@ mod tests {
         assert_eq!((paint.height(here), paint.height(beside), paint.at(here)), (0.2, 1.0, None));
         assert!(paint.touched() > painted);
         let text = paint.text();
-        assert_eq!(GrassPaint::read(&text).unwrap(), paint);
+        assert_eq!(PlantPaint::read(&text).unwrap(), paint);
         // It stays where it is when the field grows.
         let mut wide = paint.clone();
         wide.fit(Vec3::new(60.0, 10.0, 60.0));
@@ -775,10 +915,10 @@ mod tests {
 
         let mut world = World::new();
         block(&mut world, Vec3::new(0.0, -0.5, 0.0), Vec3::new(20.0, 1.0, 20.0), Vec3::ZERO);
-        let id = field(&mut world, GrassField3D { painted: text, ..GrassField3D::default() });
+        let id = field(&mut world, PlantField3D { painted: text, ..PlantField3D::default() });
         settle(&mut world);
         let off = |x, z| {
-            let field = world.resources.get::<Grass3D>().unwrap().of(id).unwrap();
+            let field = world.resources.get::<Plants3D>().unwrap().of(id).unwrap();
             let place = ((Vec2::new(x, z) - field.origin) / field.spacing).round().as_uvec2();
             field.samples[(place.y * field.size[0] + place.x) as usize] >> 24
         };
@@ -794,18 +934,18 @@ mod tests {
     fn a_chosen_colour_goes_before_that_of_the_ground() {
         let mut world = World::new();
         block(&mut world, Vec3::new(0.0, -0.5, 0.0), Vec3::new(20.0, 1.0, 20.0), Vec3::ZERO);
-        let id = field(&mut world, GrassField3D::default());
+        let id = field(&mut world, PlantField3D::default());
         settle(&mut world);
-        let own = |world: &World| world.resources.get::<Grass3D>().unwrap().of(id).unwrap().own;
+        let own = |world: &World| world.resources.get::<Plants3D>().unwrap().of(id).unwrap().own;
         let near = |a: [f32; 2], b: [f32; 2]| assert!((a[0] - b[0]).abs() + (a[1] - b[1]).abs() < 1e-5, "{a:?} {b:?}");
         near(own(&world), [0.0, 0.3]);
-        world.get_mut::<GrassField3D>(id).unwrap().ground_color = 1.0;
+        world.get_mut::<PlantField3D>(id).unwrap().ground_color = 1.0;
         assert!(grow(&mut world));
         near(own(&world), [0.0, 0.0]);
-        world.get_mut::<GrassField3D>(id).unwrap().tip = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+        world.get_mut::<PlantField3D>(id).unwrap().tip = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
         assert!(grow(&mut world));
         near(own(&world), [0.0, 1.0]);
-        world.get_mut::<GrassField3D>(id).unwrap().root = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
+        world.get_mut::<PlantField3D>(id).unwrap().root = Color { r: 1.0, g: 0.0, b: 0.0, a: 1.0 };
         assert!(grow(&mut world));
         near(own(&world), [1.0, 1.0]);
     }
@@ -820,11 +960,11 @@ mod tests {
             world.add(floor, GroundLayer3D { paint, ..Default::default() });
         }
         block(&mut world, Vec3::new(-6.0, 0.5, 6.0), Vec3::new(2.0, 1.0, 2.0), Vec3::ZERO);
-        let mut paint = GrassPaint::default();
+        let mut paint = PlantPaint::default();
         assert!(paint.dab(Vec3::splat(20.0), 1.0, Vec2::new(4.0, -6.0), 2.0, 0.0, 1.0));
-        let grass = GrassField3D { grows_on: GrassGround3D::Red, painted: paint.text(), ..Default::default() };
+        let grass = PlantField3D { grows_on: PlantGround3D::Red, painted: paint.text(), ..Default::default() };
         let red = field(&mut world, grass);
-        let any = field(&mut world, GrassField3D { density: 0.6, ..Default::default() });
+        let any = field(&mut world, PlantField3D { density: 0.6, ..Default::default() });
         settle(&mut world);
         assert_eq!(at(&world, red, 5.0, 0.0).1, 0.0, "nobody has read the mask");
 
@@ -834,7 +974,7 @@ mod tests {
         assert!(grow(&mut world) && !grow(&mut world), "it follows the mask once");
         // Each place knows what it stands on, for its colour.
         let layer_at = |world: &World, id, x: f32, z: f32| {
-            let all = world.resources.get::<Grass3D>().unwrap();
+            let all = world.resources.get::<Plants3D>().unwrap();
             let field = all.of(id).unwrap();
             let place = ((Vec2::new(x, z) - field.origin) / field.spacing).round().as_uvec2();
             let number = field.under[(place.y * field.size[0] + place.x) as usize];
@@ -867,10 +1007,10 @@ mod tests {
         world.remove(gone);
         assert!(grow(&mut world));
         assert_eq!(at(&world, red, 9.0, 0.0).1, 0.0);
-        world.get_mut::<GrassField3D>(red).unwrap().grows_on = GrassGround3D::Base;
+        world.get_mut::<PlantField3D>(red).unwrap().grows_on = PlantGround3D::Base;
         assert!(grow(&mut world));
         assert_eq!(at(&world, red, 9.0, 0.0).1, 1.0);
-        world.get_mut::<GrassField3D>(red).unwrap().grows_on = GrassGround3D::Any;
+        world.get_mut::<PlantField3D>(red).unwrap().grows_on = PlantGround3D::Any;
         assert!(grow(&mut world));
         assert_eq!(at(&world, red, -6.0, 6.0).1, 1.0, "it grows on the stone as well");
     }
