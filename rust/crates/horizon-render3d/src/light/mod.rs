@@ -652,7 +652,7 @@ impl Light {
     /// Fills `SceneResources::sky` for the view, and then marks for each froxel the lights that may reach it.
     pub fn masks(&mut self, ctx: &mut FrameContext<'_>) {
         match ctx.targets.environment {
-            Some(_) => self.fixed_sky.get_or_insert_with(|| Box::new(Atmosphere::second(ctx.gpu))).update(ctx),
+            Some(_) => self.fixed_sky.get_or_insert_with(|| Box::new(Atmosphere::second(ctx.gpu, &self.atmosphere))).update(ctx),
             None => self.atmosphere.update(ctx),
         }
         let lamps = ctx.scene.lamps.now(ctx.world);

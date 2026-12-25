@@ -301,7 +301,7 @@ impl Probe {
     }
 
     pub fn is_making(&self) -> bool {
-        self.kit.is_making()
+        self.kit.is_making() || self.boxes.is_making()
     }
 
     /// The next world is another one.

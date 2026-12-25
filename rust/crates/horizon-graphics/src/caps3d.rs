@@ -18,6 +18,8 @@ pub struct Caps3D {
     pub subgroups: bool,
     /// Arrays of textures, indexed by a value that differs between invocations.
     pub bindless: bool,
+    /// Blending with two colours of one shader.
+    pub two_colors: bool,
     pub bc: bool,
     pub astc: bool,
     /// The largest storage binding, at most 2 GiB. 0 stands for the 128 MiB every device has.
@@ -62,6 +64,7 @@ impl Caps3D {
         int64_texture: true,
         subgroups: true,
         bindless: true,
+        two_colors: true,
         bc: true,
         astc: true,
         max_binding: Self::LARGEST_BINDING,
@@ -97,6 +100,7 @@ impl Caps3D {
             int64_texture: features.contains(INT64_TEXTURE),
             subgroups: features.contains(Features::SUBGROUP),
             bindless: features.contains(BINDLESS),
+            two_colors: features.contains(Features::DUAL_SOURCE_BLENDING),
             bc: features.contains(Features::TEXTURE_COMPRESSION_BC),
             astc: features.contains(Features::TEXTURE_COMPRESSION_ASTC),
             max_binding: if largest > Limits::default().max_storage_buffer_binding_size {
@@ -123,6 +127,7 @@ impl Caps3D {
             int64_texture: self.int64_texture && other.int64_texture,
             subgroups: self.subgroups && other.subgroups,
             bindless: self.bindless && other.bindless,
+            two_colors: self.two_colors && other.two_colors,
             bc: self.bc && other.bc,
             astc: self.astc && other.astc,
             max_binding: self.max_binding.min(other.max_binding),
@@ -138,6 +143,7 @@ impl Caps3D {
             (self.int64_texture, INT64_TEXTURE),
             (self.subgroups, Features::SUBGROUP),
             (self.bindless, BINDLESS),
+            (self.two_colors, Features::DUAL_SOURCE_BLENDING),
             (self.bc, Features::TEXTURE_COMPRESSION_BC),
             (self.astc, Features::TEXTURE_COMPRESSION_ASTC),
         ]

@@ -1966,12 +1966,18 @@ pub(crate) struct Pacer {
     /// When the last frame of a game began that waits for the display, and how many in a row came too fast for one.
     began: Option<Instant>,
     quick: u32,
+    /// How many in a row were none of those.
+    held: u32,
     /// Until when a game keeps to the refresh rate itself.
     alone_until: Option<Instant>,
 }
 impl Pacer {
     /// So many frames in a row that take less than half a refresh are no display catching up after a slow one.
     const QUICK: u32 = 30;
+    /// The same for a game that was alone a moment ago, and how many slower ones in a row say that the display holds it back
+    /// again. A display takes two frames at once before it does.
+    const STILL_QUICK: u32 = 4;
+    const HELD: u32 = 4;
     /// How long a game goes by its own clock before it looks whether the display holds it back again.
     const ALONE: Duration = Duration::from_secs(1);
     /// How long after the last input a window counts as busy (C# `IDLE_AFTER`).
@@ -2008,6 +2014,7 @@ impl Pacer {
             power_due: None,
             began: None,
             quick: 0,
+            held: 0,
             alone_until: None,
         }
     }
@@ -2018,11 +2025,17 @@ impl Pacer {
         let half = self.refresh_period() / 2;
         let last = std::mem::replace(&mut self.began, waits.then_some(now));
         let quick = waits && last.is_some_and(|last| now.saturating_duration_since(last) < half);
-        self.quick = if quick { self.quick + 1 } else { 0 };
-        if self.quick >= Self::QUICK {
+        (self.quick, self.held) = if quick { (self.quick + 1, 0) } else { (0, self.held + 1) };
+        // It looks only for a few frames whether it is still alone, or it would draw a burst of them every second.
+        let enough = if self.alone_until.is_some() { Self::STILL_QUICK } else { Self::QUICK };
+        if self.quick >= enough {
             (self.quick, self.alone_until) = (0, Some(now + Self::ALONE));
         }
-        if !waits {
+        // While it goes by its own clock no frame is quick, and that says nothing.
+        if self.alone_until.is_some_and(|until| until > now) {
+            self.held = 0;
+        }
+        if !waits || self.held >= Self::HELD {
             self.alone_until = None;
         }
     }
@@ -4088,8 +4101,8 @@ mod pacing_tests {
         p.set_refresh_hz(Some(100.));
         let (mut now, mut drawn) = (Instant::now(), 0);
         let start = now;
-        let mut run = |p: &mut Pacer, seconds: u64, takes: Duration, waits: bool| {
-            let (end, before) = (now + Duration::from_secs(seconds), drawn);
+        let mut run = |p: &mut Pacer, ms: u64, takes: Duration, waits: bool| {
+            let (end, before) = (now + Duration::from_millis(ms), drawn);
             while now < end {
                 match p.schedule(now, false, false) {
                     Wake::At(at) => now = at,
@@ -4103,12 +4116,20 @@ mod pacing_tests {
             drawn - before
         };
         // The display takes one frame every 10 ms.
-        assert_eq!(run(&mut p, 2, Duration::from_millis(10), true), 200);
+        assert_eq!(run(&mut p, 2000, Duration::from_millis(10), true), 200);
         // Nobody does, and one is ready after a tenth of that.
-        let hidden = run(&mut p, 10, Duration::from_millis(1), true);
-        assert!((1000..1400).contains(&hidden), "{hidden} frames in 10 s");
+        let hidden = run(&mut p, 10_000, Duration::from_millis(1), true);
+        assert!((1000..1080).contains(&hidden), "{hidden} frames in 10 s");
+        // It is seen again. After a second at the most the display holds it back, and then for good.
+        run(&mut p, 2000, Duration::from_millis(10), true);
+        assert!(p.alone_until.is_none());
+        assert_eq!(run(&mut p, 3000, Duration::from_millis(10), true), 300);
+        // A slow frame after which the display catches up with a few quick ones doesn't make it go alone.
+        run(&mut p, 40, Duration::from_millis(40), true);
+        run(&mut p, u64::from(Pacer::QUICK) - 2, Duration::from_millis(1), true);
+        assert!(p.alone_until.is_none());
         // Without vsync it was asked for.
-        assert_eq!(run(&mut p, 1, Duration::from_millis(1), false), 1000);
+        assert_eq!(run(&mut p, 1000, Duration::from_millis(1), false), 1000);
         assert!(now > start);
     }
 

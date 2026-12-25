@@ -700,7 +700,8 @@ pub struct WorldEnvironment3D {
     /// part of those of a higher one, and `cinematic` hides the floor where a field is as dense as it can be.
     #[serde(default)]
     pub foliage: Quality3D,
-    /// More or fewer plants than the quality has. 1 leaves it as it is, 0.5 is half of them, and 0 none.
+    /// More or fewer plants than the quality has. 1 leaves it as it is, 0.5 is half of them, and 0 leaves only the kinds that never
+    /// thin out.
     #[serde(default = "one")]
     pub foliage_amount: f32,
     /// Darkens corners and gaps where little light gets.

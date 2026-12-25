@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use horizon_nanite::MeshAsset;
-use horizon_nanite::gpu::{CLASS_GROUND, GpuInstance, GpuMaterial, INSTANCE_VISIBLE};
+use horizon_nanite::gpu::{CLASS_GROUND, GpuInstance, GpuMaterial, INSTANCE_PART, INSTANCE_VISIBLE, INSTANCE_WHOLE};
 
 use super::keep::{mesh_name, mixed};
 use super::sight::{Ball, SMALLEST, balls_in};
@@ -23,6 +23,16 @@ const RESTLESS: u32 = 120;
 const REST: u32 = 30;
 /// How often in a row a thing may go far in one frame until the light beside it takes its turns again.
 const FAR: u32 = 8;
+
+/// Metres. A plant that ends further away than this never does. `ENDLESS` in cull.wgsl.
+const ENDLESS: f32 = 1.0e30;
+
+/// Whether it is one of the small plants that are only there around the camera. No probe sees them, see `VIEW_OF_PROBE`, or its light
+/// would be another one wherever somebody has walked.
+fn ends(instance: &GpuInstance) -> bool {
+    let both = INSTANCE_PART | INSTANCE_WHOLE;
+    instance.flags & both == both && f32::from_bits(instance.user) < ENDLESS
+}
 
 /// What is known of a mesh.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -58,7 +68,7 @@ struct Thing {
 
 impl Thing {
     fn of(instance: &GpuInstance, world: &RenderWorld3D, shapes: &[Shape]) -> Self {
-        let shape = shapes.get(instance.mesh as usize).filter(|_| instance.flags & INSTANCE_VISIBLE != 0 && instance.pose == 0);
+        let shape = shapes.get(instance.mesh as usize).filter(|_| instance.flags & INSTANCE_VISIBLE != 0 && instance.pose == 0 && !ends(instance));
         let Some(shape) = shape else { return Self { ball: None, look: 0 } };
         let rows = instance.world;
         let place = |p: Vec3| Vec3::from(rows.map(|row| Vec3::new(row[0], row[1], row[2]).dot(p) + row[3]));
@@ -433,6 +443,21 @@ mod tests {
         world.moved.clear();
         assert_eq!(stood.changes(&world, &shapes, false), [ball(0.0)]);
         assert_eq!(stood.changes(&world, &shapes, false), []);
+    }
+
+    #[test]
+    fn plants_that_come_and_go_with_the_camera_are_nothing_to_the_probes() {
+        let (mut world, shapes, mut stood) = stage();
+        let plant = |x: f32, reach: f32| GpuInstance { flags: INSTANCE_VISIBLE | INSTANCE_PART | INSTANCE_WHOLE, user: reach.to_bits() & !1, ..thing(x) };
+        let known = all(&world, &shapes);
+        world.instances.push(plant(30.0, 40.0));
+        world.moved = vec![3..4];
+        assert_eq!((stood.changes(&world, &shapes, true), all(&world, &shapes)), (vec![], known));
+        world.instances.pop();
+        assert_eq!(stood.changes(&world, &shapes, true), []);
+        // A bush that hides somebody is always there.
+        world.instances.push(plant(30.0, f32::MAX));
+        assert_eq!(stood.changes(&world, &shapes, true), [ball(30.0)]);
     }
 
     #[test]

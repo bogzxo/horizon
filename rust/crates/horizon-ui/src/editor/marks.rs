@@ -32,6 +32,23 @@ struct Symbol {
     places: Option<Vec<SymbolMark>>,
 }
 
+/// The marks of the line that is painted. One that is wrapped has many rows and is searched once for all of them.
+#[derive(Default)]
+pub(super) struct LineMarks {
+    line: Option<usize>,
+    selection: Vec<(usize, usize)>,
+    symbol: Vec<(usize, usize, bool)>,
+}
+
+impl LineMarks {
+    fn go_to(&mut self, editor: &CodeEditor, line: usize) {
+        if self.line != Some(line) {
+            let (selection, symbol) = (editor.selection_marks_on(line), editor.symbol_marks_on(line));
+            *self = Self { line: Some(line), selection, symbol };
+        }
+    }
+}
+
 fn is_word(ch: char) -> bool {
     ch.is_alphanumeric() || ch == '_'
 }
@@ -135,7 +152,9 @@ impl CodeEditor {
         row: &Row,
         (y, row_h): (f32, f32),
         theme: &Theme,
+        marks: &mut LineMarks,
     ) {
+        marks.go_to(self, line);
         let mut mark = |from: usize, to: usize, color: Color| {
             let (from, to) = (from.max(row_start), to.min(row_end));
             if from < to {
@@ -144,10 +163,11 @@ impl CodeEditor {
                 }
             }
         };
-        for (from, to) in self.selection_marks_on(line) {
+        // Both are in the order of their starts.
+        for &(from, to) in marks.selection.iter().take_while(|(from, _)| *from < row_end) {
             mark(from, to, theme.selection.with_alpha(theme.selection.a * 0.55));
         }
-        for (from, to, writes) in self.symbol_marks_on(line) {
+        for &(from, to, writes) in marks.symbol.iter().take_while(|(from, ..)| *from < row_end) {
             let color = if writes { theme.accent.with_alpha(0.26) } else { theme.text.with_alpha(0.11) };
             mark(from, to, color);
         }
@@ -189,6 +209,21 @@ mod tests {
         assert_eq!(editor.symbol_marks_on(0), [(4, 7, true)]);
         assert_eq!(editor.symbol_marks_on(1), [(0, 3, false)]);
         assert_eq!(editor.symbol_marks_on(2), [(0, 3, true)]);
+    }
+
+    /// A file in one line has as many rows as the view, and each search of it takes time.
+    #[test]
+    fn a_wrapped_line_is_searched_once_for_all_its_rows() {
+        let mut editor = CodeEditor::new("one two one\ntwo one");
+        editor.document_mut().select(at(0, 0), at(0, 3));
+        let mut marks = LineMarks::default();
+        marks.go_to(&editor, 0);
+        assert_eq!(marks.selection, [(8, 11)]);
+        marks.selection.push((20, 23));
+        marks.go_to(&editor, 0);
+        assert_eq!(marks.selection.len(), 2, "the next row of the same line");
+        marks.go_to(&editor, 1);
+        assert_eq!(marks.selection, [(4, 7)]);
     }
 
     #[test]

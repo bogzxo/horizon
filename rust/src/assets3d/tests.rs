@@ -1482,6 +1482,10 @@ fn textures_grow_and_shrink_with_what_is_seen() {
     assert_eq!(whole.mips[2..], fresh.mips[..]);
     // The cooker makes the blocks of the small levels, and a larger one is made when it is wanted.
     let plain = near.load().unwrap();
+    for size in [2048, 1024, 512, 1] {
+        let some = near.load_from(size).unwrap();
+        assert_eq!((some.size, &some.mips[..]), (size, &plain.mips[(2048 / size).ilog2() as usize..]));
+    }
     super::blocks::begin(&near, &plain.mips).unwrap();
     let kept = near.file.with_extension(super::key::BC7);
     // A checksum for each of the 12 levels is at the end.

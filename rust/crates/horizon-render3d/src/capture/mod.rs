@@ -7,12 +7,13 @@
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat3, Quat, Vec2, Vec3};
-use horizon_nanite::gpu::{GpuEnvironment, GpuLight, GpuView};
+use horizon_nanite::gpu::{GpuEnvironment, GpuLight, GpuView, VIEW_OF_PROBE};
 use wgpu::{BindingResource, ShaderStages, TextureViewDimension};
 
+use crate::at_once::join;
 use crate::frame::{ArgsStep, Commands, FrameContext, Occlusion, Passes, Step};
 use crate::gi::shares::{self, Held, PARTS};
-use crate::glass::panes::{Panes, no_depth};
+use crate::glass::panes::{self, Panes, no_depth};
 use crate::pass::*;
 use crate::resources::{Gpu, MAX_LIGHTS, SceneResources, ViewResources, storage_buffer, uniform_buffer};
 use crate::shaders::{COMMON, GEOMETRY, RESOLVE, TYPES, WIND};
@@ -172,11 +173,43 @@ pub struct Studio<'a> {
     pub frame: u32,
 }
 
+/// The pipelines of the faces for the light probes. They stay when the scene is another one.
+#[derive(Clone)]
+pub struct Gather {
+    layouts: Vec<wgpu::BindGroupLayout>,
+    pipeline: wgpu::ComputePipeline,
+    /// Made without waiting for the first pane. A probe that doesn't know of one keeps the light of the room behind it.
+    panes: panes::Stages,
+}
+
+impl Gather {
+    pub fn new(gpu: &Gpu) -> Self {
+        let pass = &FACE;
+        let layouts = pass.bind_group_layouts(&gpu.device);
+        let gather = || {
+            let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(pass.entry),
+                source: wgpu::ShaderSource::Wgsl(pass.source().into()),
+            });
+            gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(pass.entry),
+                layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
+                module: &module,
+                entry_point: Some(pass.entry),
+                compilation_options: Default::default(),
+                cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
+            })
+        };
+        let (pipeline, panes) = join(gather, || panes::Stages::new(gpu));
+        Self { layouts, pipeline, panes }
+    }
+}
+
 pub struct Capture {
     /// Behind the views of the world.
     slot: usize,
     /// Only the light probes want to know what `cs_face` finds.
-    gather: Option<(Vec<wgpu::BindGroupLayout>, wgpu::ComputePipeline)>,
+    gather: Option<Gather>,
     targets: ViewResources,
     /// The faces that are not submitted yet.
     encoder: Option<wgpu::CommandEncoder>,
@@ -194,22 +227,8 @@ pub struct Capture {
 
 impl Capture {
     /// For the light probes.
-    pub fn new(gpu: &Gpu) -> Self {
-        let pass = &FACE;
-        let layouts = pass.bind_group_layouts(&gpu.device);
-        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some(pass.entry),
-            source: wgpu::ShaderSource::Wgsl(pass.source().into()),
-        });
-        let pipeline = gpu.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some(pass.entry),
-            layout: Some(&pass.pipeline_layout(&gpu.device, &layouts)),
-            module: &module,
-            entry_point: Some(pass.entry),
-            compilation_options: Default::default(),
-            cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
-        });
-        Self { gather: Some((layouts, pipeline)), faces: storage_buffer(gpu, "cube faces", FACE_WORDS * 4), ..Self::plain(gpu, SIDE, 0) }
+    pub fn new(gpu: &Gpu, gather: &Gather) -> Self {
+        Self { gather: Some(gather.clone()), faces: storage_buffer(gpu, "cube faces", FACE_WORDS * 4), ..Self::plain(gpu, SIDE, 0) }
     }
 
     /// For somebody who takes the light and the depth of a face themselves. Each has a slot of its own.
@@ -276,7 +295,8 @@ impl Capture {
         };
         // The parts of the light are kept without the shares of the moment.
         let shares = if matches!(lit, Lit::AsSeen) { world.shares } else { LightShares::ALL };
-        let uniform = GpuView { glow: [shares.glow(), 0.0, 0.0, 0.0], ..gpu_view(&view, &inputs) };
+        let given = gpu_view(&view, &inputs);
+        let uniform = GpuView { glow: [shares.glow(), 0.0, 0.0, 0.0], flags: given.flags | VIEW_OF_PROBE, ..given };
         // With a frame number that stays, the noise of the shadows is the same in every face.
         let still = GpuView { frame: 0, ..uniform };
         let label = Some("cube faces");
@@ -322,14 +342,14 @@ impl Capture {
             }
             passes.step(*step, &mut ctx);
         }
-        if !matches!(lit, Lit::Not) && self.gather.is_some() {
+        if let Some(gather) = self.gather.as_ref().filter(|_| !matches!(lit, Lit::Not)) {
             if !Panes::is_needed(world) {
                 self.panes = None;
             } else {
-                self.panes.get_or_insert_with(|| Panes::new(gpu, side)).record(&mut ctx);
+                self.panes.get_or_insert_with(|| Panes::new(gpu, side, &gather.panes)).record(&mut ctx);
             }
         }
-        if let Some((layouts, pipeline)) = &self.gather {
+        if let Some(Gather { layouts, pipeline, .. }) = &self.gather {
             let made_for =
                 [ctx.scene.generation(), ctx.targets.generation(), ctx.scene.sky.generation(), u64::from(self.panes.is_some())];
             // The light of the parts may give the targets another generation, but none of the images that are read here.

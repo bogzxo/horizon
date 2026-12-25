@@ -1,5 +1,7 @@
 //! The tables of the sky, and the numbers lighting takes from them.
 
+use std::sync::{Arc, OnceLock};
+
 use bytemuck::{Pod, Zeroable};
 use glam::Vec3;
 use horizon_nanite::gpu::{GpuEnvironment, GpuView, SKY_ATMOSPHERE, SKY_COLOR, SKY_COLOR_SHIFT};
@@ -239,23 +241,14 @@ struct ViewGroups {
     groups: Vec<wgpu::BindGroup>,
 }
 
-/// What an atmosphere needs beyond the maps it fills. Made when the first world with one is drawn.
-struct Tables {
-    maps: SkyMaps,
+/// By place in [`TABLES`].
+struct Stages {
     pipelines: Vec<wgpu::ComputePipeline>,
     layouts: Vec<Vec<wgpu::BindGroupLayout>>,
-    scattered: wgpu::TextureView,
-    /// The sharp level of the sky map.
-    sharp: wgpu::TextureView,
-    /// By stage, and for the blur by level.
-    outputs: Vec<Vec<wgpu::BindGroup>>,
-    views: Vec<Option<ViewGroups>>,
-    /// Whether the tables that never change are there.
-    made: bool,
 }
 
-impl Tables {
-    fn new(gpu: &Gpu, plain: &SkyMaps) -> Self {
+impl Stages {
+    fn new(gpu: &Gpu) -> Self {
         let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("atmosphere.wgsl"),
             source: wgpu::ShaderSource::Wgsl(TABLES[0].source().into()),
@@ -272,6 +265,27 @@ impl Tables {
                 cache: horizon_graphics::pipeline_store::of(&gpu.device).cache(),
             })
         });
+        Self { pipelines, layouts }
+    }
+}
+
+/// What an atmosphere needs beyond the maps it fills. Made when the first world with one is drawn.
+struct Tables {
+    maps: SkyMaps,
+    stages: Arc<OnceLock<Stages>>,
+    scattered: wgpu::TextureView,
+    /// The sharp level of the sky map.
+    sharp: wgpu::TextureView,
+    /// By stage, and for the blur by level.
+    outputs: Vec<Vec<wgpu::BindGroup>>,
+    views: Vec<Option<ViewGroups>>,
+    /// Whether the tables that never change are there.
+    made: bool,
+}
+
+impl Tables {
+    fn new(gpu: &Gpu, plain: &SkyMaps, stages: &Arc<OnceLock<Stages>>) -> Self {
+        let layouts = &stages.get_or_init(|| Stages::new(gpu)).layouts;
         let written = wgpu::TextureUsages::STORAGE_BINDING;
         let flat = |label, [width, height]: [u32; 2], mips| {
             table(gpu, label, [width, height, 1], mips, wgpu::TextureDimension::D2, written)
@@ -309,11 +323,16 @@ impl Tables {
             vec![to(AIR, 1, &maps.air)],
         ];
         let sharp = levels[0].clone();
-        Self { maps, pipelines, layouts, scattered, sharp, outputs, views: vec![], made: false }
+        Self { maps, stages: stages.clone(), scattered, sharp, outputs, views: vec![], made: false }
+    }
+
+    fn stages(&self) -> &Stages {
+        self.stages.get().expect("the tables were made with them")
     }
 
     fn view_groups(&self, ctx: &FrameContext<'_>) -> ViewGroups {
         let gpu = ctx.gpu;
+        let layouts = &self.stages().layouts;
         let inputs = Input::of::<SkyInputs>(gpu);
         let maps = &self.maps;
         let seen = |binding, view| (binding, BindingResource::TextureView(view));
@@ -336,7 +355,7 @@ impl Tables {
                 BLUR => &start[1..],
                 _ => &start[..],
             };
-            bind(gpu, "sky", &self.layouts[stage][0], &[start, more].concat())
+            bind(gpu, "sky", &layouts[stage][0], &[start, more].concat())
         });
         let groups = groups.collect();
         ViewGroups { generation: ctx.targets.generation(), inputs, groups }
@@ -356,24 +375,26 @@ enum Held {
 /// reads them.
 pub struct Atmosphere {
     plain: SkyMaps,
+    /// Another atmosphere has the same ones.
+    stages: Arc<OnceLock<Stages>>,
     tables: Option<Tables>,
     held: Held,
 }
 
 impl Atmosphere {
     pub fn new(gpu: &Gpu) -> Self {
-        Self { plain: SkyMaps::empty(gpu), tables: None, held: Held::Nothing }
+        Self { plain: SkyMaps::empty(gpu), stages: Default::default(), tables: None, held: Held::Nothing }
     }
 
     /// Another one beside the first, whose maps are others. The faces of the light probes have one with a sun of a fixed strength,
-    /// or both skies would be made anew in every frame.
-    pub fn second(gpu: &Gpu) -> Self {
-        Self { plain: SkyMaps { generation: 2, ..SkyMaps::empty(gpu) }, ..Self::new(gpu) }
+    /// or both skies would be made anew in every frame. Whichever comes first compiles for both.
+    pub fn second(gpu: &Gpu, first: &Self) -> Self {
+        Self { plain: SkyMaps { generation: 2, ..SkyMaps::empty(gpu) }, stages: first.stages.clone(), ..Self::new(gpu) }
     }
 
     /// The tables, ahead of the first frame with a sky.
     pub fn make(&mut self, gpu: &Gpu) {
-        self.tables.get_or_insert_with(|| Tables::new(gpu, &self.plain));
+        self.tables.get_or_insert_with(|| Tables::new(gpu, &self.plain, &self.stages));
     }
 
     /// Makes `SceneResources::sky` right for the view. The tables are made again only if the sun, the sky's
@@ -399,7 +420,7 @@ impl Atmosphere {
             return;
         }
 
-        let tables = self.tables.get_or_insert_with(|| Tables::new(ctx.gpu, &self.plain));
+        let tables = self.tables.get_or_insert_with(|| Tables::new(ctx.gpu, &self.plain, &self.stages));
         tables.views.resize_with(view_slots(ctx), || None);
         if tables.views[ctx.view_index].as_ref().is_none_or(|v| v.generation != ctx.targets.generation()) {
             tables.views[ctx.view_index] = Some(tables.view_groups(ctx));
@@ -415,15 +436,17 @@ impl Atmosphere {
         }
         ctx.give(&view.inputs, bytemuck::bytes_of(&inputs));
 
+        let made = std::mem::replace(&mut tables.made, true);
         let pass = ctx.encoder.compute("sky");
+        let pipelines = &tables.stages().pipelines;
         let mut run = |stage: usize, output: usize, [x, y]: [u32; 2]| {
-            pass.set_pipeline(&tables.pipelines[stage]);
+            pass.set_pipeline(&pipelines[stage]);
             pass.set_bind_group(0, &view.groups[stage], &[]);
             pass.set_bind_group(1, &tables.outputs[stage][output], &[]);
             pass.dispatch_workgroups(x, y, 1);
         };
         let groups = |size: [u32; 2]| size.map(|v| v.div_ceil(8));
-        if !std::mem::replace(&mut tables.made, true) {
+        if !made {
             run(TRANSMITTANCE, 0, groups(TRANSMITTANCE_SIZE));
             run(SCATTERED, 0, groups(SCATTERED_SIZE));
         }

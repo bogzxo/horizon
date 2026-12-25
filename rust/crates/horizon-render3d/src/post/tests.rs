@@ -758,6 +758,58 @@ fn a_jump_without_a_cut_leaves_no_ghost() {
     });
 }
 
+/// With what `few_reads` leaves out the picture is the same to the last bit, while nothing moves, while the camera walks past
+/// mirrors, and after most things have vanished.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn fewer_reads_leave_the_picture_as_it_is() {
+    use crate::trial::FEW_READS;
+    Rig::each(module_path!(), "fewer_reads_leave_the_picture_as_it_is", |rig| {
+        let from = picture_camera();
+        let mut stage = Stage::new(&rig, gi_view([960, 540], from, GiMode::Sky));
+        stage.world.views[0].settings.taa_memory = true;
+        set_scene(&mut stage);
+        light_up(&mut stage, SCENES[0]);
+        expose(&mut stage, 0.18 / 4100.0);
+        stage.settle(&rig);
+        let things = stage.world.instances.clone();
+        let mut run = |few: f32| {
+            FEW_READS.set(few);
+            stage.passes.renew(&rig.gpu);
+            // Nothing of the run before is left.
+            stage.passes.post.views.clear();
+            stage.passes.probe.renew();
+            stage.world.instances = things.clone();
+            stage.world.epoch += 1;
+            // The rounding by chance goes by the frame's number.
+            stage.frame = 1000;
+            let mut pictures = vec![];
+            for frame in 0..48u32 {
+                let far = frame.clamp(20, 32) - 20;
+                let camera = Camera { position: from.position + Vec3::new(0.03, 0.0, -0.02) * far as f32, ..from };
+                if frame == 40 {
+                    // The floor stays.
+                    stage.world.instances.truncate(1);
+                    stage.world.epoch += 1;
+                }
+                film(&rig, &mut stage, camera, jitter(frame), frame == 0);
+                if [19, 21, 26, 32, 39].contains(&frame) || frame > 40 {
+                    pictures.push(resolved(&rig, &stage));
+                }
+            }
+            pictures
+        };
+        // The first one asks for pages of the shadows, which stay from then on.
+        run(0.0);
+        let [plain, again, few] = [0.0, 0.0, 1.0].map(&mut run);
+        FEW_READS.set(FEW_READS.usual);
+        let others = |than: &[Vec<Vec3>]| -> usize { plain.iter().zip(than).map(|(a, b)| a.iter().zip(b).filter(|(a, b)| a != b).count()).sum() };
+        let [again, few] = [others(&again), others(&few)];
+        println!("{}: {few} pixels are others, and {again} when the same is drawn twice", rig.name);
+        assert!(again == 0 && few == 0, "{}", rig.name);
+    });
+}
+
 /// Lamps that are narrower than a pixel, so that only some places of the jitter show them. Their pixels jump for ever, and
 /// must not lose their history over it. A mean over forty frames still leaves some of them a swing of 8 of 255 or more, one
 /// in six when this was written. The aim is none. It looks at what the antialiasing leaves through AgX without contrast, as

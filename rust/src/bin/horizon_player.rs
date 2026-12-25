@@ -1043,7 +1043,9 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
                         Some(rest) => engine.scenes.commands.request_redraw_after(rest),
                         None => {
                             let limit = DEBUGGER_LIMIT.as_secs();
-                            eprintln!("horizon-player: no debugger came within {limit} s, the game starts without waiting");
+                            let why = format!("no debugger came within {limit} s, the game starts without waiting");
+                            eprintln!("horizon-player: {why}");
+                            dap::warn(&why);
                             host.await_debugger(false);
                         }
                     }
@@ -1197,21 +1199,39 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         progress.result.borrow().clone()?;
         #[cfg(feature = "nanite")]
         wait_for_models(&mut engine);
-        for _ in 0..ticks {
-            if engine.exiting() {
-                break;
-            }
+        let mut ran = 0;
+        #[cfg(feature = "nanite")]
+        let mut scene = engine.scenes.generation;
+        // The last tick may be held too, and whoever holds it wants to see its end.
+        while (ran < ticks || engine.scenes.is_held()) && !engine.exiting() {
             // Another scene may have ticks of another length.
             let step = (1.0 / engine.config.physics_hz as f32).next_up();
             engine.config.max_delta = step;
-            let scene = engine.scenes.generation;
+            let before = progress.ticks.get();
             engine.tick(step);
+            // It stands still for a debugger, and the tick isn't over.
+            if engine.scenes.is_held() {
+                // One that stops in `on tick` counts already. The turn that ends it goes on with the next one, which there
+                // isn't after the last.
+                if progress.ticks.get() != before {
+                    ran += 1;
+                    #[cfg(feature = "scripting")]
+                    if ran == ticks
+                        && let Some(host) = &gameplay
+                    {
+                        host.borrow_mut().pause();
+                    }
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                continue;
+            }
+            ran = ticks.min(ran + 1);
             #[cfg(feature = "scripting")]
             if let (Some(repeat), Some(host), Some(world)) = (&mut repeat, &gameplay, engine.scenes.world_mut()) {
                 repeat.note(&mut host.borrow_mut(), world)?;
             }
             #[cfg(feature = "nanite")]
-            if engine.scenes.generation != scene {
+            if std::mem::replace(&mut scene, engine.scenes.generation) != engine.scenes.generation {
                 wait_for_models(&mut engine);
             }
         }

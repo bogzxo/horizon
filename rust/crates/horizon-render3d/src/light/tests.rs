@@ -195,9 +195,9 @@ pub struct Shot {
     pub size: [u32; 2],
     pub hdr: Vec<Vec3>,
     pub depth: Vec<f32>,
-    color: Vec<u32>,
+    pub color: Vec<u32>,
     pub normal: Vec<u32>,
-    params: Vec<u32>,
+    pub params: Vec<u32>,
 }
 
 /// IEEE half to single. The images of these tests are finite, or they are wrong.

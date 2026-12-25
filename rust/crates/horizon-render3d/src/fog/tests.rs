@@ -8,6 +8,7 @@ use horizon_nanite::mesh3d::primitives;
 use crate::gi::tests::{bake, block, noon, run, volume, walls};
 use crate::light::tests::{Shot, Stage, gi_view, looking};
 use crate::raster::hardware::rig::Rig;
+use crate::trial::FOG_BEHIND;
 use crate::view::{ViewInputs, gpu_view};
 use crate::{Camera, GiMode};
 
@@ -229,6 +230,100 @@ fn still_fog_does_not_flicker() {
         println!("{:6} from frame to frame at most {:.2} % of the brightest", rig.name, worst / brightest * 100.0);
         assert!(worst < brightest * 0.02, "{worst} of {brightest}");
     });
+}
+
+/// Two ways to draw the same fog: with light behind walls, and with none there.
+const WAYS: [f32; 2] = [0.0, 1.0];
+
+/// While nothing moves nobody sees that the fog behind walls and the ground has no light, and there is a good part of it.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn fog_behind_walls_is_left_out_unseen() {
+    Rig::each(module_path!(), "fog_behind_walls_is_left_out_unseen", |rig| {
+        let [all, seen] = WAYS.map(|way| {
+            FOG_BEHIND.set(way);
+            let mut stage = shaft(&rig);
+            run(&rig, &mut stage, 100);
+            let hdr = stage.shoot(&rig).hdr;
+            let volume = stage.passes.fog.views[0].as_ref().unwrap().volumes[(stage.frame & 1) as usize].texture().clone();
+            let words = rig.read(rig.device.encoder("read back"), &[(&volume, wgpu::TextureAspect::All, 2)]).remove(0);
+            let dark = words.as_chunks::<2>().0.iter().filter(|[_, b]| b >> 16 == 0).count();
+            (hdr, dark as f32 / (words.len() / 2) as f32)
+        });
+        FOG_BEHIND.set(FOG_BEHIND.usual);
+        let brightest = all.0.iter().map(|c| c.x).fold(0.0, f32::max);
+        let off = all.0.iter().zip(&seen.0).map(|(a, b)| (a.x - b.x).abs()).fold(0.0, f32::max);
+        println!("{:6} {:.1} % of the fog left out, at most {:.3} % of the brightest off", rig.name, seen.1 * 100.0, off / brightest * 100.0);
+        assert!(all.1 == 0.0 && seen.1 > 0.2, "{} and {}", all.1, seen.1);
+        assert!(off < brightest * 0.01, "{off} of {brightest}");
+    });
+}
+
+/// A pillar hides the shaft of light until the camera steps to the side, and another time the camera turns to it. The frames after
+/// that are as close to the picture that stays in the end as with light behind the pillar.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn fog_that_comes_into_view_does_not_flicker() {
+    Rig::each(module_path!(), "fog_that_comes_into_view_does_not_flicker", |rig| {
+        let eye = Vec3::new(0.0, 1.5, 5.0);
+        let ahead = looking(eye, Vec3::new(0.0, 1.5, 0.0));
+        let ways = [
+            ("a step", ahead, looking(eye + Vec3::X * 2.0, Vec3::new(2.0, 1.5, 0.0))),
+            ("a turn", looking(eye, Vec3::new(4.0, 1.5, 2.0)), ahead),
+        ];
+        for (name, from, to) in ways {
+            let [all, seen] = WAYS.map(|way| {
+                FOG_BEHIND.set(way);
+                let mut stage = shaft(&rig);
+                if name == "a step" {
+                    let material = GpuMaterial { base_color: [0.0, 0.0, 0.0, 1.0], shader_class: CLASS_UNLIT, ..Default::default() };
+                    let cube = stage.world.instances[0].mesh;
+                    stage.place(cube, Vec3::new(0.0, 1.5, 2.5), Quat::IDENTITY, Vec3::new(0.6, 1.5, 0.1), material);
+                }
+                stage.world.views[0].camera = from;
+                stage.world.views[0].previous = from;
+                stage.settle(&rig);
+                run(&rig, &mut stage, 60);
+                let mut frames = vec![];
+                // The camera takes three frames for it.
+                for frame in 1..=120 {
+                    let part = (frame as f32 / 3.0).min(1.0);
+                    let view = &mut stage.world.views[0];
+                    view.previous = view.camera;
+                    view.camera = Camera {
+                        position: from.position.lerp(to.position, part),
+                        rotation: from.rotation.slerp(to.rotation, part),
+                        ..to
+                    };
+                    let hdr = stage.shoot(&rig).hdr;
+                    if frame >= 3 {
+                        frames.push(hdr);
+                    }
+                }
+                frames
+            });
+            FOG_BEHIND.set(FOG_BEHIND.usual);
+            let count = all.len();
+            let last: Vec<f32> = (0..all[0].len()).map(|at| all[count - 16..].iter().map(|frame| frame[at].x).sum::<f32>() / 16.0).collect();
+            let brightest = last.iter().copied().fold(0.0, f32::max);
+            let off = |frames: &[Vec<Vec3>], at: usize| {
+                let mut each: Vec<f32> = frames[at].iter().zip(&last).map(|(a, b)| (a.x - b).abs() / brightest * 100.0).collect();
+                each.sort_by(f32::total_cmp);
+                [each[each.len() * 99 / 100], each[each.len() - 1]]
+            };
+            for at in [0, 1, 2, 4, 8, 16, 32, count - 1] {
+                let [usual, other] = [off(&all, at), off(&seen, at)];
+                println!("{:6} {name}, {at} frames later: 99 % and all pixels are off by {usual:.2?} % of the brightest, and {other:.2?} % with nothing behind", rig.name);
+                assert!(other[0] < usual[0] + 2.0 && other[1] < usual[1] + 10.0, "{name}, {at} frames later: {other:?} instead of {usual:?}");
+            }
+        }
+    });
+}
+
+/// The shader counts with the same number of frames.
+#[test]
+fn froxels_count_as_many_frames_as_the_history_has() {
+    assert!(crate::shaders::FOG.contains(&format!("const KEPT = {:.1};", 1.0 / super::FRESH)));
 }
 
 /// Noon outside, fog everywhere, and a room without a window.

@@ -24,6 +24,7 @@ use crate::resources::{Gpu, HDR_FORMAT};
 use crate::shaders::{COMMON, FOG, FOG_LOOK, GI, SHADOW, TYPES, VOLUMES};
 use crate::shadow::{sample_bindings, sample_entries};
 use crate::sky::{GpuSkyLight, SKY_LIGHT, bind, filtering, over_hdr, texture_smooth};
+use crate::trial::FOG_BEHIND;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
@@ -69,6 +70,7 @@ pub const PASSES: &[PassDesc] = &[
                 filtering(5, C),
                 texture_smooth(6, C, DEEP),
                 written(7),
+                texture_load(9, C),
             ],
             &probe_bindings(C),
             &[storage(0, C), storage(1, C)],
@@ -119,7 +121,8 @@ struct GpuFogView {
     jitter: [f32; 3],
     gi: u32,
     tan_before: [f32; 2],
-    pad: [f32; 2],
+    skips: u32,
+    pad: u32,
 }
 
 /// Pipelines, and what stands in for probes where there are none. Made when the first fog is seen.
@@ -187,6 +190,8 @@ struct ViewState {
     last: Option<(u32, GpuFroxelView, Vec3)>,
     /// Frames that the history holds.
     length: u32,
+    /// Whether it was made with [`FOG_BEHIND`], which keeps it in another way.
+    skips: bool,
     /// The light of the surroundings in the last frame.
     factors: Factors,
 }
@@ -202,7 +207,10 @@ impl ViewState {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D3,
                 format: HDR_FORMAT,
-                usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+                usage: wgpu::TextureUsages::STORAGE_BINDING
+                    | wgpu::TextureUsages::TEXTURE_BINDING
+                    // A test looks into it.
+                    | if cfg!(test) { wgpu::TextureUsages::COPY_SRC } else { wgpu::TextureUsages::empty() },
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             });
@@ -215,6 +223,7 @@ impl ViewState {
             groups: None,
             last: None,
             length: 0,
+            skips: false,
             factors: Factors::ONE,
         }
     }
@@ -235,6 +244,7 @@ impl ViewState {
                 (5, Sampler(&scene.sky.sampler)),
                 (6, TextureView(&self.volumes[1 - to])),
                 (7, TextureView(&self.volumes[to])),
+                (9, TextureView(&ctx.targets.hzb.view)),
             ]);
             bind(gpu, "light in the fog", &tools.layouts[LIGHT][0], &all)
         });
@@ -340,6 +350,10 @@ impl Fog {
         let camera = ctx.view.camera.position;
         let last = state.last.filter(|(frame, ..)| !ctx.view.cut && ctx.frame.wrapping_sub(*frame) == 1);
         state.length = if last.is_some() { (state.length + 1).min(1000) } else { 0 };
+        let skips = FOG_BEHIND.on();
+        if std::mem::replace(&mut state.skips, skips) != skips {
+            state.length = 0;
+        }
         let factors = Factors::of(ctx.environment(), ctx.shares());
         if factors.is_apart(&std::mem::replace(&mut state.factors, factors), STEP) {
             state.length = state.length.min(AFTER_STEP);
@@ -354,7 +368,8 @@ impl Fog {
             jitter: jitter(ctx.frame),
             gi: ctx.environment().gi_mode.min(ctx.view.settings.gi as u32),
             tan_before: before.tan_half,
-            pad: [0.0; 2],
+            skips: skips.into(),
+            pad: 0,
         };
         state.inputs.write(0, bytemuck::bytes_of(&inputs));
 
