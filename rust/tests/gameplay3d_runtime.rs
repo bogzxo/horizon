@@ -218,6 +218,10 @@ fn argument(name: &str, ty: &str, values: &[&str]) -> String {
 fn use_members(out: &mut String, on: &str, members: &[Member], shape: &str) {
     for member in members {
         let name = member.name;
+        // The table of 2D has it, and no entity does.
+        if (on, name) == ("me", "layer") {
+            continue;
+        }
         match member.kind {
             MemberKind::Event => {}
             MemberKind::Field => {
@@ -262,6 +266,11 @@ fn call(out: &mut String, callee: &str, member: &Member, shape: &str) {
         };
         let _ = writeln!(out, "{line}");
     }
+}
+
+/// What a script that waits in `input.next_button()` goes on with in the next tick.
+fn a_button() -> TickInput {
+    TickInput { button: Some("E".into()), ..TickInput::default() }
 }
 
 /// A script that uses the whole table, and a scene with every component for it.
@@ -384,8 +393,9 @@ fn host_binds_every_schema_entry_of_2d() {
     for mut game in games {
         // The physics doesn't know the floor before the first step.
         game.world.fixed_update(DT);
+        game.step();
         for _ in 0..3 {
-            game.step();
+            game.step_with(&a_button());
             let said = game.host.take_output();
             assert_eq!((game.text("missing").as_str(), said.as_str()), ("", ""), "{}", game.host.tier());
         }
@@ -413,8 +423,9 @@ fn host_binds_every_schema_entry() {
     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
     games.push(boot_compiled(&files));
     for mut game in games {
+        game.step();
         for _ in 0..3 {
-            game.step();
+            game.step_with(&a_button());
             let said = game.host.take_output();
             assert_eq!((game.text("missing").as_str(), said.as_str()), ("", ""), "{}", game.host.tier());
         }
@@ -473,6 +484,9 @@ fn the_script_that_calls_everything_runs_to_its_end() {
         files.0.insert("assets/tone.wav".into(), tone());
         let mut game = boot(&files, "scenes/Main.scene.hor", on_the_vm);
         game.step();
+        // It stands at `input.next_button()` until the player presses one.
+        assert!(game.host.wants_button(), "{world}: {}", game.host.take_output());
+        game.step_with(&a_button());
         // Its last line is `quit()`.
         assert_eq!((game.host.take_quit(), game.host.take_output().as_str()), (true, ""), "{world}");
     }

@@ -43,6 +43,9 @@ const LARGE = 0.01;
 const SMALL = 0.008;
 const GONE_HERE = 2.0;
 const GONE_BESIDE = 12.0;
+/// Added to the root of the mean jump of the one beside it. The mean has fallen the furthest right before the jitter leaves a bar
+/// thinner than half a pixel out again, and without this the bar counted as gone then and flickered.
+const GONE_ROOT = 0.022;
 /// What a change of the light may do without anything having gone.
 const GONE_LEAST = 0.02;
 /// Of the cubic filter that reads the history. 0.5 is Catmull-Rom, and more makes up for what each reading blurs, which
@@ -192,7 +195,7 @@ fn has_left(pixel: vec2<i32>, size: vec2<i32>, local: vec2<u32>, mean: vec3<f32>
         let change = distance(now, into_curve(its.rgb, exposure));
         // Of two colours, one is at least half their distance from the mean.
         if change < max(GONE_LEAST, max(GONE_HERE * usual, most / 0.45)) { continue; }
-        let jump = unpack_state(its.a).jump + 0.5 / f32(JUMPS - 1u);
+        let jump = unpack_state(its.a).jump + GONE_ROOT;
         if change > GONE_BESIDE * jump * jump { return true; }
     }
     return false;

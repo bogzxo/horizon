@@ -601,7 +601,8 @@ impl GameplayHost {
 
     fn run_again(&mut self, world: &mut World, dt: f32, whole: bool, before: u64) -> Result<(), ScriptFault> {
         let input = self.last_input().clone();
-        let program = self.vm.shared_program().clone();
+        // Not that of the routine it stopped in, which may have begun before a script was saved.
+        let program = self.vm.newest_program().clone();
         let (printed, sounds) = self.stops.began;
         // Its sounds weren't to be heard yet, and those of the ticks before play on.
         let voices = Voices::take(world);
