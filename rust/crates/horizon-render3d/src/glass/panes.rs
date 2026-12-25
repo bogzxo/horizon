@@ -119,6 +119,11 @@ impl Panes {
         pass.draw_indirect(&self.buffers[2], 0);
     }
 
+    /// See [`Capture::let_go`](crate::capture::Capture::let_go).
+    pub fn let_go(&mut self, scene: &SceneResources) {
+        self.groups.take_if(|(made_for, _)| made_for[0] != scene.generation());
+    }
+
     fn bind(&self, ctx: &FrameContext<'_>) -> [wgpu::BindGroup; 5] {
         use BindingResource::TextureView;
         let scene = &*ctx.scene;

@@ -702,6 +702,42 @@ fn light_that_jumps_waits_for_no_turn() {
     });
 }
 
+/// The faces of the probes are drawn with the geometry heap that is there then. When it has grown since the last of them, nobody
+/// may keep the smaller one in memory. There is a pane, whose shape is drawn into the faces apart from the rest.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn probes_at_rest_keep_no_heap_that_was_replaced() {
+    const OLD: &str = "stream, a heap that was replaced";
+    Rig::each(module_path!(), "probes_at_rest_keep_no_heap_that_was_replaced", |rig| {
+        let (_, mut stage, _) = room_with_a_slab(&rig);
+        let glass = GpuMaterial { shader_class: CLASS_GLASS, opacity: 0.0, ior: 1.5, ..Default::default() };
+        let cube = stage.cook(&primitives::cuboid(Vec3::splat(2.0)));
+        stage.place(cube, Vec3::new(-1.0, 1.2, -1.0), Quat::IDENTITY, Vec3::new(0.4, 0.4, 0.01), glass);
+        stage.world.instances.last_mut().unwrap().flags |= crate::glass::instance_flags([&glass]);
+        stage.settle(&rig);
+        let replace = |stage: &mut Stage, label: &str| {
+            let old = &stage.scene.geometry_heap;
+            let new = crate::resources::storage_buffer(&rig.gpu, label, old.size());
+            let mut encoder = rig.gpu.device.create_command_encoder(&Default::default());
+            encoder.copy_buffer_to_buffer(old, 0, &new, 0, old.size());
+            rig.gpu.queue.submit([encoder.finish()]);
+            stage.scene.geometry_heap = new;
+            stage.scene.changed();
+        };
+        let is_there = || {
+            let held = crate::memory::CardMemory::of(&rig.gpu.device).expect("a card that says what it holds");
+            held.owners.iter().flat_map(|owner| &owner.parts).any(|(label, ..)| label == OLD)
+        };
+        replace(&mut stage, OLD);
+        bake(&rig, &mut stage);
+        assert!(is_there(), "the probes were drawn with it");
+        replace(&mut stage, "geometry heap");
+        run(&rig, &mut stage, 3);
+        assert_eq!(stage.passes.gi.probes_left(), 0, "nothing is drawn again for it");
+        assert!(!is_there(), "{}", rig.name);
+    });
+}
+
 /// Something that moves on the spot must not have the room around it ask in every frame.
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]

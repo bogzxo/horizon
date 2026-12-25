@@ -484,6 +484,7 @@ pub fn draw_probes(passes: &mut Passes, gpu: &Gpu, scene: &mut SceneResources, w
         return;
     }
     let mut work = passes.gi.work.take().unwrap_or_else(|| Work::new(gpu));
+    work.capture.let_go(scene);
     work.draw(passes, gpu, scene, world, frame);
     ease(&mut passes.gi, gpu);
     passes.gi.begins = passes.gi.begins.saturating_sub(1).min(if work.has_first_light() { COMES_IN as u32 } else { u32::MAX });

@@ -203,6 +203,10 @@ impl Hardware {
 
     /// The first pass clears the visibility buffer to 0 and the depth to 0.0.
     pub fn record(&mut self, ctx: &mut FrameContext<'_>, pass: Occlusion) {
+        // A path that nothing is drawn with now, as that of the faces most of the time, would keep replaced buffers in memory.
+        for path in [&mut self.mesh, &mut self.vertex, &mut self.both_sides].into_iter().flatten() {
+            path.scene.take_if(|(made_for, _)| *made_for != ctx.scene.generation());
+        }
         let path = match ctx.hardware {
             _ if ctx.targets.capture => &mut self.both_sides,
             HardwareRaster::MeshShaders => &mut self.mesh,

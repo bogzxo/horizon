@@ -294,6 +294,15 @@ impl Capture {
         gpu.queue.submit([encoder.finish()]);
     }
 
+    /// For every frame, since faces are only drawn now and then. What is bound stays in memory, so the buffers that the scene
+    /// has replaced since the last face would stay as well, such as a geometry heap that became too small.
+    pub fn let_go(&mut self, scene: &SceneResources) {
+        self.groups.take_if(|(made_for, _)| made_for[0] != scene.generation());
+        if let Some(panes) = &mut self.panes {
+            panes.let_go(scene);
+        }
+    }
+
     fn refresh(&mut self, gpu: &Gpu, scene: &SceneResources) {
         let made_for = [scene.generation(), self.targets.generation(), scene.sky.generation(), u64::from(self.panes.is_some())];
         if self.groups.as_ref().is_some_and(|(old, _)| *old == made_for) {
