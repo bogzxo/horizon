@@ -1261,6 +1261,16 @@ fn emit_hni(options: &Options, output: &std::path::Path) -> Result<(), Box<dyn s
     if project.scripts.is_empty() {
         return Err("the game has no scripts".into());
     }
+    // An image is only made for what is given away. Without a name such a game would have the folder of its saves together
+    // with every other one that has none.
+    let source = hidl_compiler::Module { path: "project.hor", source: &project.manifest };
+    if let Ok(manifest) = hidl_compiler::packages::parse_manifest(source)
+        && manifest.save_folder.is_none()
+        && let Some(missing) = manifest.missing("name")
+    {
+        let line = 1 + project.manifest.get(..missing.start).unwrap_or_default().matches('\n').count();
+        return Err(format!("{}:{line}: {} {}", missing.path, missing.code, missing.message).into());
+    }
     let build = build_native_image_for(&project)?;
     if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
         std::fs::create_dir_all(parent)?;
