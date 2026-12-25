@@ -265,7 +265,7 @@ impl WeatherSound {
         if std::mem::replace(&mut self.asked[kind as usize], true) {
             return;
         }
-        workers(&mut self.jobs).start(Box::new(move || drop(LOOPS[kind as usize].get_or_init(|| made(kind)))));
+        workers(&mut self.jobs).start(Box::new(move || _ = LOOPS[kind as usize].get_or_init(|| made(kind))));
     }
 
     /// Ends all of it.
@@ -516,7 +516,7 @@ mod tests {
 
     #[test]
     fn it_begins_and_ends_with_the_weather() {
-        ALL.into_iter().for_each(|kind| drop(LOOPS[kind as usize].get_or_init(|| made(kind))));
+        ALL.into_iter().for_each(|kind| _ = LOOPS[kind as usize].get_or_init(|| made(kind)));
         let (mut world, ears, at) = field();
         let mixer = Arc::new(AudioMixer::new(48_000));
         let mut sound = WeatherSound::default();
