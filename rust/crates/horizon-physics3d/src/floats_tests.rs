@@ -398,6 +398,30 @@ fn what_comes_in_and_goes_out_is_told_once_each() {
     assert!(all.len() == 1 && all[0].began && height(&world, id).abs() < 0.2, "{all:?}");
 }
 
+/// Something that is dragged through the water leaves rings behind it, about eight in a second, and one that lies there none.
+#[test]
+fn what_goes_through_the_water_makes_rings() {
+    let mut world = pool(60.0, 0.0);
+    world.resources.get_or_default::<Happenings>();
+    let id = thing(&mut world, Vec3::ZERO, block(Vec3::new(2.0, 0.5, 1.0)), 500.0);
+    go_on(&mut world, 10.0);
+    let mut count = |world: &mut World, speed: f32| {
+        let mut all = Vec::new();
+        for _ in 0..60 {
+            if speed > 0.0 {
+                world.get_mut::<RigidBody3D>(id).unwrap().velocity = Vec3::X * speed;
+            }
+            world.fixed_update(DT);
+            all.extend(world.resources.get::<Happenings>().unwrap().iter().copied().filter(|one| one.what == What::Splash));
+        }
+        all
+    };
+    assert!(count(&mut world, 0.0).is_empty());
+    let rings = count(&mut world, 2.0);
+    assert!((6..=9).contains(&rings.len()), "{}", rings.len());
+    assert!(rings.iter().all(|ring| ring.place.y.abs() < 1.0e-3 && ring.strength < 200.0), "{:?}", rings[0]);
+}
+
 #[test]
 fn a_figure_that_walks_in_and_out_is_told_so() {
     let mut world = pool(20.0, 0.0);

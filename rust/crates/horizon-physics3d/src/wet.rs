@@ -13,13 +13,17 @@ use crate::convert::{quat, vec3};
 
 /// Kilograms of a cubic metre of water.
 pub const DENSITY: f64 = 1000.0;
-/// How hard water pushes against a side that moves straight against it. The push grows with the speed and with its square, by so
-/// many metres a second and so many times the speed. A side in front and one behind have half of it each.
-const SLOW: f64 = 0.15;
+/// How hard water pushes against a side that moves straight against it, by so many times the square of the speed. A side in front
+/// and one behind have half of it each. The same along a side.
 const FAST: f64 = 0.27;
-/// The same along a side.
-const RUBS: f64 = 0.02;
 const RUBS_FAST: f64 = 0.004;
+/// What is slower than about `CREEPS` metres a second is held by so many metres a second beside that, across and along a side. In
+/// real water a raft goes on creeping for minutes. Here it comes to rest and can sleep.
+const SLOW: f64 = 0.15;
+const RUBS_SLOW: f64 = 0.13;
+const CREEPS: f64 = 0.1;
+/// Along a side at any speed.
+const RUBS: f64 = 0.02;
 /// Whatever goes up and down makes waves, and they take its swing away. 1 would stop it before it has swung once.
 const RINGS: f64 = 0.35;
 /// The most pieces that a side is cut into each way, and cells between which the height of the waves is known below a thing.
@@ -111,6 +115,20 @@ impl Surface {
 fn pieces(length: f64, piece: f64) -> usize {
     // What isn't a number is one piece.
     (length / piece).ceil().clamp(1.0, MOST as f64) as usize
+}
+
+/// By how many metres a second each square metre of a side is held that goes straight against the water, and one that goes along
+/// it, by the square of the speed.
+fn across(square: f64) -> f64 {
+    SLOW * creeps(square) + FAST * square.sqrt()
+}
+
+fn along(square: f64) -> f64 {
+    RUBS + RUBS_SLOW * creeps(square) + RUBS_FAST * square.sqrt()
+}
+
+fn creeps(square: f64) -> f64 {
+    1.0 / (1.0 + square / (CREEPS * CREEPS))
 }
 
 /// A symmetric table of 6 by 6, first for the way and then for the turn.
@@ -222,6 +240,13 @@ impl<'a> Wet<'a> {
         self.volume > 0.0
     }
 
+    /// Where on the surface it stirs the water, and with how many newtons. `None` for what is all in or all out.
+    pub fn stirs(&self) -> Option<(DVec3, f64)> {
+        let lowest = self.lowest.filter(|_| self.crosses && self.volume > 0.0)?;
+        let held = self.holds.of(self.moves)[0] - self.along[0];
+        Some((self.middle + (self.places / self.volume).with_y(lowest.place.y - lowest.above), held.length()))
+    }
+
     /// Adds a shape. `find` says which water is around a box of the world, seen from the middle of the mass, and what its
     /// surface is like there.
     pub fn add(&mut self, shape: &dyn Shape, pose: &Pose, find: &impl Fn(DVec3, DVec3, DVec3) -> Option<(usize, Surface)>) {
@@ -298,11 +323,11 @@ impl<'a> Wet<'a> {
         }
         // It is as wide in every direction, and nothing of what pushes it can turn it.
         let speed = (self.moves[0] - part.surface.flow).length();
-        let across = PI * radius * radius * deep / (2.0 * radius);
+        let wide = PI * radius * radius * deep / (2.0 * radius);
         let mut holds = Six::default();
-        holds.hold_all(&Sums::at(at, across), DENSITY * (2.0 * SLOW + 0.9 * FAST * speed));
+        holds.hold_all(&Sums::at(at, wide), DENSITY * 2.0 * across(speed * speed * 0.2));
         let skin = 2.0 * PI * radius * deep;
-        let rubs = DENSITY * (RUBS + RUBS_FAST * self.moves[1].length() * radius);
+        let rubs = DENSITY * along(self.moves[1].length_squared() * radius * radius);
         holds.turn += DMat3::from_diagonal(DVec3::splat(rubs * skin * radius * radius * 2.0 / 3.0));
         self.hold(part, &holds);
     }
@@ -401,7 +426,7 @@ impl<'a> Wet<'a> {
         let turns = normal.cross(self.moves[1]);
         let square = straight * straight + (2.0 * straight * turns.dot(sums.first) + turns.dot(sums.second * turns)) / sums.area;
         let mut holds = Six::default();
-        holds.hold_side(normal, &sums, DENSITY * (SLOW + FAST * square.max(0.0).sqrt()));
+        holds.hold_side(normal, &sums, DENSITY * across(square.max(0.0)));
         self.hold(part, &holds);
     }
 
@@ -423,8 +448,7 @@ impl<'a> Wet<'a> {
         }
         let mut holds = Six::default();
         if part.skin.area > 0.0 {
-            let speed = (self.moves[0] - part.surface.flow).length();
-            holds.hold_all(&part.skin, DENSITY * (RUBS + RUBS_FAST * speed));
+            holds.hold_all(&part.skin, DENSITY * along((self.moves[0] - part.surface.flow).length_squared()));
         }
         // A thousandth of a square millimetre is what rounding leaves.
         if part.top.area > 1.0e-9 {

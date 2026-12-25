@@ -317,6 +317,7 @@ impl GameplayHost {
         {
             self.space.environment = None;
             self.space.contacts.clear();
+            self.space.touches.clear();
             self.space.capture_mouse = None;
             self.space.cut = true;
             self.note_entities();

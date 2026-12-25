@@ -22,6 +22,10 @@ const DRY: f32 = 0.3;
 const STILL: f32 = 0.01;
 const STILL_TURN: f32 = 0.02;
 const CALM: f32 = 0.05;
+/// Something that goes through the surface makes rings all along its way, one in so many seconds, if it gives the water at least so
+/// many newton seconds in that time.
+const RINGS: f32 = 0.125;
+const LEAST: f32 = 0.5;
 /// The shortest wave goes 20 times into the length after which waves repeat. Half of one is no longer nearly flat.
 const PIECES: f64 = 40.0;
 
@@ -33,6 +37,8 @@ pub struct Afloat {
     dry: u32,
     /// How fast it went and turned before the last step.
     moved: [Vec3; 2],
+    /// How many steps ago it has made a ring.
+    ringed: u32,
 }
 
 /// Kept from one step to the next for its memory only.
@@ -61,6 +67,8 @@ struct Found {
     above: f32,
     point: Vec3,
     speed: f32,
+    /// Where on the surface it stirs the water, and with how many newtons.
+    stirs: Option<(Vec3, f32)>,
 }
 
 impl Sea<'_> {
@@ -117,6 +125,7 @@ impl Sea<'_> {
             above: lowest.above as f32,
             point: (middle + lowest.place - DVec3::Y * lowest.above).as_vec3(),
             speed: (goes.y - lowest.rises).abs() as f32,
+            stirs: None,
         }
     }
 }
@@ -256,7 +265,8 @@ impl State {
                 }
             }
         }
-        let found = wet.lowest.map(|lowest| sea.tell(lowest, middle, wide));
+        let stirs = wet.stirs().map(|(at, force)| (at.as_vec3(), force as f32));
+        let found = wet.lowest.map(|lowest| Found { stirs, ..sea.tell(lowest, middle, wide) });
         if !is_dynamic {
             return Some(found);
         }
@@ -307,8 +317,12 @@ impl State {
         let rises = walk.component.velocity.y;
         let found = sea.around(feet + Vec3::Y * tall * 0.5, feet.y).and_then(|(_, basin)| {
             let (height, flow) = sea.waters?.stream(basin, feet);
-            let speed = (rises - flow.y).abs();
-            Some(Found { water: basin.entity, above: feet.y - height, point: feet.with_y(height), speed })
+            let (speed, above, point) = ((rises - flow.y).abs(), feet.y - height, feet.with_y(height));
+            // As a post pushes the water aside that is dragged through it.
+            let wide = walk.hull.map_or(0.0, |[radius, ..]| radius * 2.0);
+            let force = 0.5 * DENSITY as f32 * wide * -above * (walk.component.velocity - flow).with_y(0.0).length_squared();
+            let stirs = (above < 0.0 && -above < tall).then_some((point, force));
+            Some(Found { water: basin.entity, above, point, speed, stirs })
         });
         self.touch(sea, id, found, volume);
     }
@@ -332,9 +346,15 @@ impl State {
             }
         }
         if let Some(own) = self.afloat.get_mut(&id) {
-            (own.dry, own.moved) = (dry, moved);
+            (own.dry, own.moved, own.ringed) = (dry, moved, own.ringed.saturating_add(1));
+            let strength = found.as_ref().and_then(|found| found.stirs).map(|(at, force)| (at, force * RINGS));
+            if let Some((at, strength)) = strength.filter(|(_, strength)| *strength > LEAST && own.ringed as f32 * sea.dt >= RINGS) {
+                own.ringed = 0;
+                let water = own.water;
+                self.splash(id, water, at, volume, strength);
+            }
         } else if let Some(found) = found.filter(|_| is_in) {
-            self.afloat.insert(id, Afloat { water: Some(found.water), dry: 0, moved });
+            self.afloat.insert(id, Afloat { water: Some(found.water), dry: 0, moved, ringed: 0 });
             let Found { water, point, speed, .. } = found;
             self.tell_touch(WaterTouch3D { entity: id, water, began: true, point, speed }, volume);
         }
@@ -349,17 +369,15 @@ impl State {
             Some(record) if record.kind == Kind::Character => MASS,
             _ => volume * DENSITY as f32,
         };
-        self.splashes.push(Happening {
-            what: What::Splash,
-            place: touch.point,
-            // Of a ball that is as large.
-            size: 0.62 * volume.max(0.0).cbrt(),
-            // A stone brings all of its weight, and a ball full of air no more than its own.
-            strength: touch.speed * mass.min(volume * DENSITY as f32),
-            made_of: MadeOf::Auto,
-            on: Some(touch.water),
-            by: Some(touch.entity),
-        });
+        // Nothing takes more water along than it has room for.
+        let strength = touch.speed * mass.min(volume * DENSITY as f32);
+        self.splash(touch.entity, Some(touch.water), touch.point, volume, strength);
+    }
+
+    fn splash(&mut self, by: EntityId, on: Option<EntityId>, place: Vec3, volume: f32, strength: f32) {
+        // Of a ball that is as large.
+        let size = 0.62 * volume.max(0.0).cbrt();
+        self.splashes.push(Happening { what: What::Splash, place, size, strength, made_of: MadeOf::Auto, on, by: Some(by) });
     }
 
     /// Puts what went in and out among what has happened, if somebody wants to know.
