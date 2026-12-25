@@ -37,4 +37,4 @@ pub use project::{DirFiles, META, Pack, PackSource, ProjectFiles, ScriptProject}
 pub use replay::{
     Counterfactual, FieldOverride, PoseWriter, ReplayChange, TRAIL_LIMIT, TrailPose,
 };
-pub use ring::{HeatLine, TimeTravelStatus};
+pub use ring::{HeatLine, HistoryPace, TimeTravelStatus};

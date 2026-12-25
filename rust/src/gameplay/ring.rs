@@ -110,6 +110,10 @@ pub(crate) struct Ring {
     pub began: Option<Instant>,
     played: Duration,
     cost: Duration,
+    /// What it costs, see [`HistoryPace`]: of the last full second, and since when, how often and how much since then.
+    pace: HistoryPace,
+    counted: Option<Instant>,
+    counts: (u32, Duration, Duration),
     /// Something was changed that no tick was given.
     pub is_touched: bool,
     /// The sounds of the tick that the game went back to, for the case that the one after it is played again.
@@ -131,6 +135,9 @@ impl Default for Ring {
             began: None,
             played: Duration::ZERO,
             cost: Duration::ZERO,
+            pace: HistoryPace::default(),
+            counted: None,
+            counts: Default::default(),
             is_touched: false,
             asked: Vec::new(),
             followed: Vec::new(),
@@ -153,6 +160,18 @@ impl Ring {
     /// Notes that a tick is over that began at [`began`](Self::began).
     pub fn note_time(&mut self) {
         self.played += self.began.take().map_or(Duration::ZERO, |began| began.elapsed());
+    }
+
+    /// Notes how long it took to keep a tick.
+    pub fn note_cost(&mut self, took: Duration) {
+        let since = self.counted.get_or_insert_with(Instant::now).elapsed();
+        let (ticks, all, longest) = &mut self.counts;
+        (*ticks, *all, *longest) = (*ticks + 1, *all + took, took.max(*longest));
+        if since >= Duration::from_secs(1) {
+            let ticks_a_second = f64::from(*ticks) / since.as_secs_f64();
+            self.pace = HistoryPace { ticks_a_second: ticks_a_second.round() as u32, mean: *all / *ticks, longest: *longest };
+            (self.counted, self.counts) = (None, Default::default());
+        }
     }
 
     /// Whether the tick that ends now has to be kept as a whole.
@@ -247,6 +266,16 @@ impl Ring {
     }
 }
 
+/// What the history costs, over about a second.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HistoryPace {
+    /// How many ticks were played.
+    pub ticks_a_second: u32,
+    /// How long it took to keep a tick. Most take next to nothing, and one in sixty is kept as a whole.
+    pub mean: Duration,
+    pub longest: Duration,
+}
+
 /// What a debugger front end shows about the time-travel session.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TimeTravelStatus {
@@ -260,6 +289,8 @@ pub struct TimeTravelStatus {
     pub limit: usize,
     /// How long ago the oldest tick may be, if that is what was asked for.
     pub window: Option<Duration>,
+    /// Nothing until the first second is over.
+    pub pace: HistoryPace,
     pub fault: Option<ScriptFault>,
 }
 
@@ -321,6 +352,7 @@ impl GameplayHost {
             bytes: self.ring().bytes(),
             limit: self.ring().limit,
             window: self.ring().window,
+            pace: self.ring().pace,
             fault: self.fault().cloned(),
         }
     }

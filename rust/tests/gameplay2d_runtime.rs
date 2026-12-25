@@ -1364,10 +1364,12 @@ fn a_state_comes_back_however_long_ago_it_was() {
         }
         if tick == 100 {
             game.host.save_state(&mut game.world, "late").unwrap();
+            assert!(game.host.state_in_history("early") && game.host.state_in_history("late"));
         }
         game.host.play_sounds(&mut game.world);
     }
     assert!(game.host.time_travel_status().range.unwrap().0 > 200, "the history has long forgotten them");
+    assert!(!game.host.state_in_history("early") && game.host.refuses_state("early").is_none());
     assert!(game.host.load_state(&mut game.world, "never").is_err());
     assert_eq!(game.host.tick(), LATER);
     for (name, tick) in [("early", 50), ("late", 100), ("early", 50)] {
@@ -1380,11 +1382,16 @@ fn a_state_comes_back_however_long_ago_it_was() {
             assert!(game.host.state_digest(&game.world).unwrap() == states[tick as usize], "tick {tick} after {name} went elsewhere");
             game.host.play_sounds(&mut game.world);
         }
+        // The other one has no place in it, although the history may have a tick of that number.
+        let other = if name == "early" { "late" } else { "early" };
+        assert!(game.host.state_in_history(name) && !game.host.state_in_history(other));
         // The history goes on from there.
         game.host.rewind_to_tick(&mut game.world, tick + 77).unwrap();
         assert!(game.host.state_digest(&game.world).unwrap() == states[tick as usize + 77]);
     }
-    assert!(game.host.delete_state("late") && !game.host.delete_state("late"));
+    assert!(game.host.rename_state("early", "late").is_err());
+    assert_eq!(game.host.rename_state("late", "last").unwrap().name, "last");
+    assert!(game.host.delete_state("last") && !game.host.delete_state("late"));
     assert_eq!(game.host.states().map(|state| state.name.as_str()).collect::<Vec<_>>(), ["early"]);
 }
 

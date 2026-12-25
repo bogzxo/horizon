@@ -339,7 +339,14 @@ fn status_json(status: &TimeTravelStatus) -> bridge::json::Value {
         "tick": status.tick,
         "paused": status.paused,
         "range": status.range.map(|(lo, hi)| [lo, hi]),
-        "history": { "seconds": status.window.map(|window| window.as_secs_f64()), "bytes": status.bytes, "limitBytes": status.limit },
+        "history": {
+            "seconds": status.window.map(|window| window.as_secs_f64()),
+            "bytes": status.bytes,
+            "limitBytes": status.limit,
+            "ticksPerSecond": status.pace.ticks_a_second,
+            "meanMs": status.pace.mean.as_secs_f64() * 1000.0,
+            "longestMs": status.pace.longest.as_secs_f64() * 1000.0,
+        },
         "fault": status.fault.as_ref().map(|f| bridge::json::json!({
             "tick": f.tick,
             "typeName": f.type_name,
@@ -538,8 +545,18 @@ fn state_name(args: &bridge::json::Value) -> Result<&str, String> {
 }
 
 #[cfg(feature = "scripting")]
-fn state_json(state: &SavedState) -> bridge::json::Value {
-    bridge::json::json!({ "name": state.name, "tick": state.tick, "scene": state.scene, "bytes": state.bytes })
+fn state_json(host: &GameplayHost, state: &SavedState) -> bridge::json::Value {
+    let refused = host.refuses_state(&state.name);
+    bridge::json::json!({
+        "name": state.name,
+        "tick": state.tick,
+        "scene": state.scene,
+        "bytes": state.bytes,
+        "madeMs": state.made,
+        "fits": refused.is_none(),
+        "why": refused,
+        "inHistory": host.state_in_history(&state.name),
+    })
 }
 
 #[cfg(feature = "scripting")]
@@ -665,7 +682,7 @@ fn handle_time_travel(
             let made = host.save_state(world, state_name(args)?).map_err(|e| e.to_string())?;
             Ok(bridge::json::json!({
                 "status": status_json(&host.time_travel_status()),
-                "state": made.as_ref().map(state_json),
+                "state": made.as_ref().map(|state| state_json(host, state)),
                 "comesLater": made.is_none(),
             }))
         }
@@ -673,7 +690,15 @@ fn handle_time_travel(
             let loaded = host.load_state(world, state_name(args)?).map_err(|e| e.to_string())?;
             Ok(bridge::json::json!({
                 "status": status_json(&host.time_travel_status()),
-                "state": state_json(&loaded),
+                "state": state_json(host, &loaded),
+            }))
+        }
+        "rename_state" => {
+            let new = args.get("newName").and_then(bridge::json::Value::as_str).ok_or("missing 'newName'")?;
+            let renamed = host.rename_state(state_name(args)?, new).map_err(|e| e.to_string())?;
+            Ok(bridge::json::json!({
+                "status": status_json(&host.time_travel_status()),
+                "state": state_json(host, &renamed),
             }))
         }
         "delete_state" => {
@@ -685,7 +710,7 @@ fn handle_time_travel(
         }
         "states" => Ok(bridge::json::json!({
             "status": status_json(&host.time_travel_status()),
-            "states": host.states().map(state_json).collect::<Vec<_>>(),
+            "states": host.states().map(|state| state_json(host, state)).collect::<Vec<_>>(),
         })),
         "heatmap" => {
             let lines: Vec<bridge::json::Value> = host

@@ -16,11 +16,15 @@ pub struct SavedState {
     pub scene: String,
     /// About how much memory it takes. It may share some of it with the history and with other states.
     pub bytes: usize,
+    /// When it was made, in milliseconds since 1970.
+    pub made: u64,
 }
 
 #[derive(Clone)]
 struct Kept {
     told: SavedState,
+    /// Whether the ticks of the history lead through it. They don't once the game went back to before it and on from there.
+    is_on_the_way: bool,
     /// Which of the scenes of this run it belongs to. One that begins again is another one.
     visit: u64,
     whole: Rc<Whole>,
@@ -49,6 +53,13 @@ impl States {
         self.visit += 1;
         self.next = None;
         self.wanted.clear();
+    }
+
+    /// The game has played `tick` now, whatever came there before.
+    pub fn note_tick(&mut self, tick: u64) {
+        for kept in self.kept.iter_mut().filter(|kept| kept.told.tick >= tick) {
+            kept.is_on_the_way = false;
+        }
     }
 }
 
@@ -102,12 +113,8 @@ impl GameplayHost {
         if self.last.is_some() {
             return Err(refused("the scene is ending, and no state can be loaded into that"));
         }
-        if kept.visit != self.states.visit {
-            let (then, now) = (&kept.told.scene, self.scene_name());
-            return Err(refused(match *then == now {
-                true => format!("the scene {now} has begun anew since \"{name}\" was made, which belongs to the time before"),
-                false => format!("\"{name}\" was made in {then}, and the game is in {now}"),
-            }));
+        if let Some(why) = self.why_not(&kept) {
+            return Err(refused(why));
         }
         let now = self.state_of_now(world, "");
         self.write_open_saves()?;
@@ -126,6 +133,9 @@ impl GameplayHost {
             self.record(world, &input)?;
             // This is the first tick now, with all that has changed since.
             world.resources.remove::<EditedByHand>();
+            for other in &mut self.states.kept {
+                other.is_on_the_way = other.told == kept.told;
+            }
         }
         if self.saves.hold() {
             self.say("A state was loaded, so the game writes no saves until it is started again.".into());
@@ -143,6 +153,46 @@ impl GameplayHost {
     /// All there are, the oldest first.
     pub fn states(&self) -> impl Iterator<Item = &SavedState> {
         self.states.kept.iter().map(|kept| &kept.told)
+    }
+
+    /// Why the state can't be loaded into the scene that runs, if that is known. Whether the scripts as they are now can go on
+    /// from it shows when it is loaded.
+    pub fn refuses_state(&self, name: &str) -> Option<String> {
+        self.why_not(self.states.kept.iter().find(|kept| kept.told.name == name)?)
+    }
+
+    fn why_not(&self, kept: &Kept) -> Option<String> {
+        if kept.visit == self.states.visit {
+            return None;
+        }
+        let (name, then, now) = (&kept.told.name, &kept.told.scene, self.scene_name());
+        Some(match *then == now {
+            true => format!("the scene {now} has begun anew since \"{name}\" was made, which belongs to the time before"),
+            false => format!("\"{name}\" was made in {then}, and the game is in {now}"),
+        })
+    }
+
+    /// Whether the history has the tick of the state, and leads through it.
+    pub fn state_in_history(&self, name: &str) -> bool {
+        let kept = self.states.kept.iter().find(|kept| kept.told.name == name);
+        kept.is_some_and(|kept| {
+            kept.is_on_the_way && kept.visit == self.states.visit && self.reachable(kept.told.tick).is_ok()
+        })
+    }
+
+    /// Gives a state another name.
+    pub fn rename_state(&mut self, name: &str, new: &str) -> Result<SavedState, GameplayError> {
+        let (name, new) = (name.trim(), new.trim());
+        if new.is_empty() {
+            return Err(refused("a state needs a name"));
+        }
+        if name != new && self.states.kept.iter().any(|kept| kept.told.name == new) {
+            return Err(refused(format!("there is a state \"{new}\" already")));
+        }
+        let kept = self.states.kept.iter_mut().find(|kept| kept.told.name == name);
+        let kept = kept.ok_or_else(|| refused(format!("there is no state \"{name}\"")))?;
+        kept.told.name = new.to_owned();
+        Ok(kept.told.clone())
     }
 
     fn states_allowed(&self) -> Result<(), GameplayError> {
@@ -178,8 +228,9 @@ impl GameplayHost {
             let next = self.states.next.clone().map(|input| (Vec::new(), input));
             (self.tick(), Rc::new(self.capture(world)?), Vec::new(), next)
         };
-        let told = SavedState { name: name.to_owned(), tick, scene: self.scene_name(), bytes: whole.bytes(None) };
-        Ok(Kept { told, visit: self.states.visit, whole, ticks, next })
+        let made = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);
+        let told = SavedState { name: name.to_owned(), tick, scene: self.scene_name(), bytes: whole.bytes(None), made };
+        Ok(Kept { told, is_on_the_way: self.recording, visit: self.states.visit, whole, ticks, next })
     }
 
     fn put_state(&mut self, world: &mut World, kept: &Kept) -> Result<(), GameplayError> {

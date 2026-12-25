@@ -4324,6 +4324,7 @@ impl GameplayHost {
 
     /// Notes what the tick that is over was given, and every so often the game as it is now.
     pub(crate) fn record(&mut self, world: &mut World, input: &TickInput) -> Result<(), GameplayError> {
+        let start = web_time::Instant::now();
         let tick = self.state.tick;
         let updates = world.take_passes().updates;
         let log = self.vm.task_replay_log().iter().rev();
@@ -4339,7 +4340,10 @@ impl GameplayHost {
         entry.is_new = is_new;
         self.follow(world, &mut entry);
         self.ring.push(entry);
-        if is_due { self.keep_whole(world) } else { Ok(()) }
+        self.states.note_tick(tick);
+        let kept = if is_due { self.keep_whole(world) } else { Ok(()) };
+        self.ring.note_cost(start.elapsed());
+        kept
     }
 
     /// Makes a whole state of the last tick, as the game is now.
