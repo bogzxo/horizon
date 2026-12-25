@@ -20,14 +20,14 @@ pub struct Weather {
     pub wind: f32,
     /// Where it blows to, in degrees around the y axis. 0 is along x, 90 along z.
     pub wind_direction: f32,
+    /// How much the wind comes and goes, from 0 for a steady one to 1.
+    pub gusts: f32,
     /// How much it rains, from 0 for not at all to 1 for a cloudburst.
     pub rain: f32,
     /// How much it snows, from 0 for not at all to 1.
     pub snow: f32,
     /// How much of the sky clouds cover, from 0 to 1. Under them everything dries more slowly.
     pub clouds: f32,
-    /// How thick the fog is that the weather adds to the one of the scene, from 0 for none to 1.
-    pub fog: f32,
     /// Degrees Celsius. Warm air dries faster, and snow melts above 0.
     pub temperature: f32,
     /// Seconds after which a soaked ground is dry again at 20 degrees, in the sun and without wind.
@@ -36,7 +36,7 @@ pub struct Weather {
 
 impl Default for Weather {
     fn default() -> Self {
-        Self { wind: 0.0, wind_direction: 0.0, rain: 0.0, snow: 0.0, clouds: 0.0, fog: 0.0, temperature: 15.0, dry_time: 180.0 }
+        Self { wind: 0.0, wind_direction: 0.0, gusts: 1.0, rain: 0.0, snow: 0.0, clouds: 0.0, temperature: 15.0, dry_time: 180.0 }
     }
 }
 
@@ -52,10 +52,10 @@ impl Weather {
         [
             share(self.wind),
             number(self.wind_direction, 0.0),
+            if self.gusts.is_finite() { self.gusts.clamp(0.0, 1.0) } else { 1.0 },
             share(self.rain),
             share(self.snow),
             share(self.clouds),
-            share(self.fog),
             number(self.temperature, 15.0).clamp(-90.0, 90.0),
         ]
     }
@@ -64,10 +64,10 @@ impl Weather {
         [
             &mut self.wind,
             &mut self.wind_direction,
+            &mut self.gusts,
             &mut self.rain,
             &mut self.snow,
             &mut self.clouds,
-            &mut self.fog,
             &mut self.temperature,
         ]
     }
@@ -98,10 +98,10 @@ impl Component for Weather {
 pub struct Change {
     pub wind: Option<f32>,
     pub wind_direction: Option<f32>,
+    pub gusts: Option<f32>,
     pub rain: Option<f32>,
     pub snow: Option<f32>,
     pub clouds: Option<f32>,
-    pub fog: Option<f32>,
     pub temperature: Option<f32>,
 }
 
@@ -122,7 +122,7 @@ pub fn change(world: &mut World, to: &Change, seconds: f32) -> Result<(), NoWeat
     let entity = find(world).ok_or(NoWeather)?;
     let Some(own) = world.get_mut::<Weather>(entity) else { return Err(NoWeather) };
     let before = own.clone();
-    let to = [to.wind, to.wind_direction, to.rain, to.snow, to.clouds, to.fog, to.temperature];
+    let to = [to.wind, to.wind_direction, to.gusts, to.rain, to.snow, to.clouds, to.temperature];
     for (field, to) in own.fields().into_iter().zip(to) {
         if let Some(to) = to {
             *field = to;
@@ -170,7 +170,6 @@ pub struct Outside {
     pub rain: f32,
     pub snow: f32,
     pub clouds: f32,
-    pub fog: f32,
     /// Degrees Celsius.
     pub temperature: f32,
     /// How wet what lies under the open sky is, from 0 for dry to 1 for soaked.
@@ -217,8 +216,8 @@ impl WeatherNow {
     /// As it is after this weather has been there for long. An editor shows it, where no time passes.
     pub fn settled(weather: &Weather, seconds: f64) -> Self {
         let values = weather.values();
-        let [strength, direction, rain, snow, _, _, temperature] = values;
-        let wind = Wind::new(strength, direction, seconds);
+        let [strength, direction, gusts, rain, snow, _, temperature] = values;
+        let wind = Wind { gusts, ..Wind::new(strength, direction, seconds) };
         Self {
             values,
             // The first drops of a slider already show what it does.
@@ -267,8 +266,9 @@ impl WeatherNow {
             }
             self.values[at] = going.from + way * part * part * (3.0 - 2.0 * part);
         }
-        let [strength, direction, rain, snow, clouds, _, temperature] = self.values;
-        self.winds[1] = Wind::new(strength, direction, self.winds[0].time + f64::from(dt)).after(&self.winds[0]);
+        let [strength, direction, gusts, rain, snow, clouds, temperature] = self.values;
+        let wind = Wind { gusts, ..Wind::new(strength, direction, self.winds[0].time + f64::from(dt)) };
+        self.winds[1] = wind.after(&self.winds[0]);
         self.gusts = OnceCell::new();
 
         // Twice as fast 15 degrees warmer, three times as fast in a gale, and four times as fast in the sun as under clouds.
@@ -282,9 +282,9 @@ impl WeatherNow {
     }
 
     pub fn outside(&self) -> Outside {
-        let [_, _, rain, snow, clouds, fog, temperature] = self.values;
+        let [_, _, _, rain, snow, clouds, temperature] = self.values;
         let (wetness, puddles, snow_depth) = (self.wetness, self.puddles, self.snow_depth);
-        Outside { rain, snow, clouds, fog, temperature, wetness, puddles, snow_depth, seconds: self.winds[1].time }
+        Outside { rain, snow, clouds, temperature, wetness, puddles, snow_depth, seconds: self.winds[1].time }
     }
 
     /// From 0 to 1, as in [`Weather`].
