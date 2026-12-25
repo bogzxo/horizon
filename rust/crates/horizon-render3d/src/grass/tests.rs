@@ -563,7 +563,6 @@ fn blades_that_are_kept_look_the_same() {
         let camera = looking(Vec3::new(0.0, 1.2, 0.0), Vec3::new(0.0, 0.0, -5.0));
         let (mut stage, material) = plain(&rig, camera, earth(Vec3::new(0.125, 0.159, 0.033)));
         stage.world.environment = day(30.0, 60.0);
-        stage.world.wind = Wind { direction: Vec2::new(1.0, 0.3), strength: 0.7, time: 3.0, ..Wind::default() };
         stage.settle(&rig);
         // Two fields, half of whose blades are leaves in the second. It lies on a slope.
         let earths: Arc<[Earth]> = Arc::new([Earth { material, tint: 0, gives: gives::COLOR }]);
@@ -575,9 +574,11 @@ fn blades_that_are_kept_look_the_same() {
         let mut shoot = |kept: f32, most: Option<u32>| {
             GRASS_KEPT.set(kept);
             stage.passes.grass.most_kept = most;
-            // The motion of the first one has no frame before it.
-            stage.shoot(&rig);
-            let shot = stage.shoot(&rig);
+            // The motion of a blade is what the wind has done since the frame before.
+            let [_, shot] = [3.0, 3.05].map(|time| {
+                stage.world.wind = Wind { direction: Vec2::new(1.0, 0.3), strength: 0.7, time, ..Wind::default() };
+                stage.shoot(&rig)
+            });
             let motion = rig.read(rig.device.encoder("read back"), &[(&stage.targets.motion.texture, wgpu::TextureAspect::All, 1)]).remove(0);
             let left: u32 = stage.passes.grass.views[0]
                 .iter()
@@ -606,7 +607,7 @@ fn blades_that_are_kept_look_the_same() {
         println!("{}: {edges} edges moved, light {light:?}, motion {speed:?}", rig.name);
         assert!(edges * 50 < count, "{}", rig.name);
         assert!(((light[0] - light[1]).abs() / light[0]).max_element() < 0.002, "{}", rig.name);
-        assert!((speed[0] - speed[1]).abs() < 0.01 * speed[0], "{}", rig.name);
+        assert!(speed[0] > 1.0 && (speed[0] - speed[1]).abs() < 0.01 * speed[0], "{}", rig.name);
     });
 }
 
@@ -625,9 +626,10 @@ fn ground_in_one_draw_looks_the_same() {
             let (mut stage, _) = plain(&rig, looking(Vec3::new(0.0, 1.5, 0.0), Vec3::new(0.0, 0.0, -3.0)), ground);
             stage.world.environment = day(30.0, 60.0);
             stage.settle(&rig);
-            // Thinner from left to right, so there is ground with old blades, some between them and some only in their shade.
+            // Thinner from left to right, so there is ground with old blades, some between them and some only in their shade. With half
+            // as many blades hardly any would lie there.
             let samples = (0..80 * 80).map(|at| GrassField::sample(0.0, 1.0 - (at % 80) as f32 / 60.0)).collect();
-            stage.world.grass = vec![GrassField { samples, blades: 120.0, ..meadow(80, None) }];
+            stage.world.grass = vec![GrassField { samples, blades: 300.0, ..meadow(80, None) }];
             let [twice, once] = [0.0, 1.0].map(|once| {
                 GROUND_ONCE.set(once);
                 stage.shoot(&rig)
