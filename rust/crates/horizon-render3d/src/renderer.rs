@@ -2238,7 +2238,8 @@ mod tests {
             assert_eq!((stats.instances, stats.overflow, stats.pages_missing), (2, 0, 0));
             assert!(stats.pages_resident > 0 && stats.triangles > 0);
             assert!(stats.clusters_hardware + stats.clusters_software > 0);
-            assert_eq!(stats.instances_seen + stats.instances_put_off, 2);
+            // The second sheet lies 100 units away, where the camera doesn't look.
+            assert_eq!((stats.instances_seen, stats.instances_put_off), (1, 0));
             assert!((1..=stats.clusters_hardware + stats.clusters_software).contains(&stats.clusters_first));
             assert_eq!(stats.gpu_ms.len(), if rig.render.gpu.caps.timestamps { FRAME.len() } else { 0 });
 
