@@ -16,6 +16,9 @@ const CLOUD_BANK = vec2<f32>(0.86, 0.60);
 /// away that there is no strip.
 const CLOUD_BANK_END = 7000.0;
 const CLOUD_BANK_GROWS = 25000.0;
+/// The cover at which the near edge of the bank that leaves after the rain is right above the camera, and how many metres it is away on
+/// the side the wind blows to when no clouds are left.
+const CLOUD_BANK_LEAVES = vec2<f32>(0.95, 5700.0);
 /// Below this height in the sky, as a sine, the pattern of the clouds keeps its proportions. A flat layer would be pulled apart
 /// sideways there until only lines are left of it. How far away a cloud is taken to be goes on to a lower one.
 const CLOUD_LOW = 0.50;
@@ -74,15 +77,25 @@ fn cloud_mass(place: vec2<f32>) -> f32 {
 /// How much of the sky they cover so many metres towards the wind from the camera, how much of the dark bank there is, how many
 /// metres that is behind the bank's edge, and how much of the bright strip behind it. While clouds come there are more of them where
 /// the wind comes from, so a storm has a front. Above the camera it is what the weather says, and so is the light. `field` and `mass` make the edges uneven.
-/// When they go again the ground is wet, and then the sky gets clear from where the wind comes.
+/// When they go again the ground is wet, and then the sky gets clear from where the wind comes, and once the rain is over the bank
+/// moves off to the other side.
 struct CloudFront { cover: f32, bank: f32, behind: f32, strip: f32 }
 fn cloud_front(ahead: f32, field: f32, mass: f32) -> CloudFront {
     let cover = view.clouds.cover;
     let comes = 1.0 - 2.0 * smoothstep(0.3, 0.8, view.weather.wetness);
     let evenly = clamp(cover + 1.8 * cover * (1.0 - cover) * tanh(clamp(ahead * view.clouds.per_metre * CLOUD_FRONT, -8.0, 8.0)) * comes, 0.0, 1.0);
     let there = max(comes, 0.0) * smoothstep(CLOUD_BANK.y - 0.05, CLOUD_BANK.y + 0.08, cover);
+    // Without a gap in the clouds nothing has passed yet.
+    let goes = max(-comes, 0.0) * (1.0 - view.clouds.heavy) * smoothstep(0.05, 0.3, cover) * (1.0 - smoothstep(0.92, 1.0, cover));
+    let uneven = (field - 0.5) * 3200.0 + (mass - 0.5) * 2200.0;
+    if goes > 0.0 {
+        let gone = CLOUD_BANK_LEAVES.y * (CLOUD_BANK_LEAVES.x - cover) / CLOUD_BANK_LEAVES.x;
+        let left = smoothstep(-500.0, 900.0, uneven - ahead - gone) * goes;
+        // Its back is not darker than the rest of it, as the edge that comes is.
+        return CloudFront(clamp(evenly + 0.5 * left, 0.0, 1.0), left, 1.0e6, 0.0);
+    }
     if there <= 0.0 { return CloudFront(evenly, 0.0, 0.0, 0.0); }
-    let metres = ahead + (field - 0.5) * 3200.0 + (mass - 0.5) * 2200.0;
+    let metres = ahead + uneven;
     let edge = CLOUD_BANK_END * (CLOUD_BANK.x - cover) / (CLOUD_BANK.x - CLOUD_BANK.y);
     let end = CLOUD_BANK_END + CLOUD_BANK_GROWS * view.clouds.heavy;
     let strip = smoothstep(-250.0, 350.0, metres - end);
