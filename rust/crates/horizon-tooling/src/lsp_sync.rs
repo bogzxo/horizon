@@ -25,6 +25,14 @@ pub type Notification = (String, Value);
 /// percent-encoded as UTF-8.
 pub fn file_uri(path: &str) -> String {
     let normalized = path.replace('\\', "/");
+    // The way Windows writes a path in full. As a server name it would send a language server to another project.
+    let normalized = match normalized.strip_prefix("//?/") {
+        Some(rest) => match rest.strip_prefix("UNC/") {
+            Some(share) => format!("//{share}"),
+            None => rest.to_owned(),
+        },
+        None => normalized,
+    };
     let (authority, rest) = if let Some(unc) = normalized.strip_prefix("//") {
         match unc.find('/') {
             Some(at) => (&unc[..at], &unc[at..]),
@@ -363,6 +371,38 @@ pub fn lines_change_with(
     )
 }
 
+/// Lines put in the place of others. `old_count` lines from `first` on make room for `lines`, and neither is empty.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineSplice {
+    pub first: usize,
+    pub old_count: usize,
+    pub lines: Vec<String>,
+}
+
+impl LineSplice {
+    /// Takes in the edit that came right after, when it lies in the lines this one put there, as typing on in a line
+    /// does. Gives it back otherwise.
+    pub fn join(&mut self, next: LineSplice) -> Option<LineSplice> {
+        let end = self.first + self.lines.len();
+        if next.first < self.first || next.first + next.old_count > end {
+            return Some(next);
+        }
+        let from = next.first - self.first;
+        self.lines.splice(from..from + next.old_count, next.lines);
+        None
+    }
+
+    /// Makes the edit in `lines`. `false` when it doesn't fit them.
+    pub fn put_into(self, lines: &mut Vec<String>) -> bool {
+        let end = self.first + self.old_count;
+        if self.old_count == 0 || self.lines.is_empty() || end > lines.len() {
+            return false;
+        }
+        lines.splice(self.first..end, self.lines);
+        true
+    }
+}
+
 /// What a client keeps of an open document to send range edits from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Snapshot {
@@ -523,6 +563,50 @@ impl DocumentSync {
         Some(Self::did_change(uri, version, change))
     }
 
+    /// How many lines the server's copy has, when edits of single lines can be sent for it
+    /// ([`splice_lines`](Self::splice_lines)). `None` when only the whole text brings it up to date.
+    pub fn held_lines(&self, uri: &str) -> Option<usize> {
+        match &self.documents.get(uri)?.snapshot {
+            Some(Snapshot::Lines(lines)) if self.incremental => Some(lines.len()),
+            _ => None,
+        }
+    }
+
+    /// Sends edits of single lines, each made to what the one before left. Neither the text nor its lines are looked
+    /// through, so an edit costs the same in a file of any length. `None`, with nothing changed, when one of them
+    /// doesn't fit the lines the server has.
+    pub fn splice_lines(&mut self, uri: &str, splices: Vec<LineSplice>) -> Option<Notification> {
+        let mut count = self.held_lines(uri)?;
+        for splice in &splices {
+            if splice.old_count == 0 || splice.lines.is_empty() || splice.first + splice.old_count > count {
+                return None;
+            }
+            count = count - splice.old_count + splice.lines.len();
+        }
+        let version = self.bump();
+        let encoding = self.encoding.unwrap_or(PositionEncodingKind::Utf16);
+        let document = self.documents.get_mut(uri)?;
+        let Some(Snapshot::Lines(held)) = &mut document.snapshot else {
+            return None;
+        };
+        document.version = version;
+        let mut changes = Vec::with_capacity(splices.len());
+        for splice in splices {
+            let old = &held[splice.first..splice.first + splice.old_count];
+            let mut change = lines_change_with(old, &splice.lines, encoding);
+            if let Some(range) = &mut change.range {
+                range.start.line += splice.first as u32;
+                range.end.line += splice.first as u32;
+            }
+            changes.push(change);
+            splice.put_into(held);
+        }
+        Some(crate::lsp::LspNotification::did_change(
+            VersionedTextDocumentIdentifier::new(uri, version),
+            changes,
+        ))
+    }
+
     fn did_change(uri: &str, version: i32, change: TextDocumentContentChangeEvent) -> Notification {
         crate::lsp::LspNotification::did_change(
             VersionedTextDocumentIdentifier::new(uri, version),
@@ -555,6 +639,80 @@ impl DocumentSync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn owned(lines: &[&str]) -> Vec<String> {
+        lines.iter().map(|line| (*line).to_owned()).collect()
+    }
+
+    /// The text after what a server is told, read as a server reads it.
+    fn told(text: &str, notification: &Notification) -> String {
+        let mut text = text.to_owned();
+        for change in notification.1["contentChanges"].as_array().unwrap() {
+            let at = |end: &str| {
+                let place = &change["range"][end];
+                let number = |name: &str| place[name].as_u64().unwrap() as usize;
+                let before: usize = text.split_inclusive('\n').take(number("line")).map(str::len).sum();
+                before + number("character")
+            };
+            let (start, end) = (at("start"), at("end"));
+            text.replace_range(start..end, change["text"].as_str().unwrap());
+        }
+        text
+    }
+
+    #[test]
+    fn edits_of_single_lines_leave_the_server_with_the_same_text() {
+        let first = ["one", "two", "three", "four", ""];
+        let splice = |first, old_count, lines: &[&str]| LineSplice { first, old_count, lines: owned(lines) };
+        for splices in [
+            vec![splice(1, 1, &["twos"])],
+            vec![splice(1, 1, &["two", "and a half"])],
+            vec![splice(1, 3, &["four"])],
+            vec![splice(4, 1, &["", ""])],
+            vec![splice(3, 2, &["four"])],
+            vec![splice(0, 5, &[""])],
+            vec![splice(0, 1, &["zero", "one"]), splice(5, 1, &["end"]), splice(2, 2, &["2"])],
+        ] {
+            let mut sync = DocumentSync::new();
+            sync.set_incremental(true);
+            sync.open_lines("a", "rust", owned(&first));
+            let mut lines = owned(&first);
+            for splice in &splices {
+                assert!(splice.clone().put_into(&mut lines));
+            }
+            let said = sync.splice_lines("a", splices.clone()).expect("they fit");
+            assert_eq!(told(&first.join("\n"), &said), lines.join("\n"), "{splices:?}");
+            assert_eq!(sync.held_lines("a"), Some(lines.len()));
+        }
+    }
+
+    #[test]
+    fn an_edit_that_does_not_fit_changes_nothing() {
+        let mut sync = DocumentSync::new();
+        sync.open_lines("a", "rust", owned(&["one"]));
+        let splice = |first| vec![LineSplice { first, old_count: 1, lines: owned(&["x"]) }];
+        assert!(sync.splice_lines("a", splice(0)).is_none(), "the server takes whole texts only");
+        sync.set_incremental(true);
+        sync.open_lines("a", "rust", owned(&["one"]));
+        let version = sync.version("a");
+        assert!(sync.splice_lines("a", splice(1)).is_none(), "there is no second line");
+        assert_eq!((sync.version("a"), sync.held_lines("a")), (version, Some(1)));
+    }
+
+    #[test]
+    fn typing_on_in_a_line_stays_one_edit() {
+        let mut edit = LineSplice { first: 3, old_count: 1, lines: owned(&["a", "b"]) };
+        assert_eq!(edit.join(LineSplice { first: 4, old_count: 1, lines: owned(&["bc"]) }), None);
+        assert_eq!(edit, LineSplice { first: 3, old_count: 1, lines: owned(&["a", "bc"]) });
+        let far = LineSplice { first: 5, old_count: 1, lines: owned(&["x"]) };
+        assert_eq!(edit.join(far.clone()), Some(far));
+    }
+
+    #[test]
+    fn a_path_windows_wrote_in_full_names_the_same_file() {
+        assert_eq!(file_uri(r"\\?\E:\game\a.hor"), file_uri(r"E:\game\a.hor"));
+        assert_eq!(file_uri(r"\\?\UNC\there\game\a.hor"), file_uri(r"\\there\game\a.hor"));
+    }
 
     #[test]
     fn windows_file_uri_normalizes_encoded_drive_and_slashes() {

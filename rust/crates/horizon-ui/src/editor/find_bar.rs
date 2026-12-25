@@ -23,6 +23,7 @@ pub(crate) enum FindButton {
     WholeWord,
     Regex,
     InSelection,
+    KeepCase,
     Prev,
     Next,
     Close,
@@ -54,6 +55,7 @@ pub(crate) struct FindBarLayout {
     pub(crate) next_btn: Rect,
     pub(crate) close_btn: Rect,
     pub(crate) replace_box: Option<Rect>,
+    pub(crate) keep_btn: Option<Rect>,
     pub(crate) replace_btn: Option<Rect>,
     pub(crate) replace_all_btn: Option<Rect>,
 }
@@ -72,6 +74,8 @@ pub(crate) struct FindState {
     pub(crate) whole_word: bool,
     pub(crate) regex: bool,
     pub(crate) in_selection: bool,
+    /// What is replaced keeps its capitals.
+    pub(crate) keep_case: bool,
     pub(crate) selection_scope: Option<(TextPosition, TextPosition)>,
     pub(crate) error: Option<String>,
     pub(crate) last_match: Option<(TextPosition, TextPosition)>,
@@ -132,6 +136,7 @@ impl FindState {
             match_case: self.case_sensitive,
             whole_word: self.whole_word,
             regex: self.regex,
+            keep_case: self.keep_case,
         }
     }
 
@@ -307,15 +312,16 @@ impl FindState {
         let qw = (case_btn.x - 6.0 - qx).max(60.0);
         let query_box = Rect::new(qx, y1, qw, row_h);
 
-        let (replace_box, replace_btn, replace_all_btn) = if self.replace_mode {
+        let (replace_box, keep_btn, replace_btn, replace_all_btn) = if self.replace_mode {
             let y2 = y1 + row_h + 4.0;
             let all_b = Rect::new(bar.right() - pad - 26.0, y2 + 2.0, 24.0, pill_h);
             let rep_b = Rect::new(all_b.x - 26.0, y2 + 2.0, 24.0, pill_h);
             let rx = qx;
-            let rw = (rep_b.x - 6.0 - rx).max(60.0);
-            (Some(Rect::new(rx, y2, rw, row_h)), Some(rep_b), Some(all_b))
+            let keep = Rect::new(rep_b.x - 26.0, y2 + 2.0, 24.0, pill_h);
+            let rw = (keep.x - 6.0 - rx).max(60.0);
+            (Some(Rect::new(rx, y2, rw, row_h)), Some(keep), Some(rep_b), Some(all_b))
         } else {
-            (None, None, None)
+            (None, None, None, None)
         };
 
         FindBarLayout {
@@ -331,6 +337,7 @@ impl FindState {
             next_btn,
             close_btn,
             replace_box,
+            keep_btn,
             replace_btn,
             replace_all_btn,
         }
@@ -380,6 +387,9 @@ impl FindState {
             if r.contains(pt) {
                 return Some(FindButton::ReplaceBox);
             }
+        }
+        if l.keep_btn.is_some_and(|r| r.contains(pt)) {
+            return Some(FindButton::KeepCase);
         }
         if let Some(r) = l.replace_btn {
             if r.contains(pt) {
@@ -488,6 +498,10 @@ impl FindState {
                 self.invalidate_matches();
                 FindAction::OptionsChanged
             }
+            FindButton::KeepCase => {
+                self.keep_case = !self.keep_case;
+                FindAction::UiChanged
+            }
             FindButton::Prev => FindAction::Find(false),
             FindButton::Next => FindAction::Find(true),
             FindButton::ReplaceOne => FindAction::ReplaceOne,
@@ -532,6 +546,10 @@ impl FindState {
                             self.regex = !self.regex;
                             self.invalidate_matches();
                             return (true, FindAction::OptionsChanged);
+                        }
+                        Key::P => {
+                            self.keep_case = !self.keep_case;
+                            return (true, FindAction::UiChanged);
                         }
                         Key::L => {
                             self.in_selection = !self.in_selection;
@@ -646,6 +664,20 @@ impl FindState {
                 "Replace",
                 self.focused && self.focus == FindField::Replace,
                 false,
+            );
+        }
+
+        if let Some(keep) = l.keep_btn {
+            Self::draw_icon_btn(
+                canvas,
+                font,
+                theme,
+                keep,
+                "preserve-case",
+                "AB",
+                self.keep_case,
+                self.hover == Some(FindButton::KeepCase),
+                scale,
             );
         }
 
