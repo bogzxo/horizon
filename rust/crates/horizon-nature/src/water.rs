@@ -9,7 +9,7 @@ use horizon_scene::{Component, Context, EntityId, World};
 use serde::{Deserialize, Serialize};
 
 use crate::waves::{Shape, Swell, WaveTable};
-use crate::{WeatherNow, turns};
+use crate::{Happenings, WeatherNow, turns};
 
 /// Still water with waves of the wind. The entity stands in the middle of the surface, which is level however it leans.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -51,6 +51,8 @@ impl Default for Water3D {
 impl Component for Water3D {
     fn fixed_update(&mut self, ctx: &mut Context<'_>, _: f32) {
         ctx.commands.every_fixed::<Waters>(turns::WATERS, Waters::tick);
+        // Rings and spray are made of what the others tell.
+        Happenings::listen(ctx);
         ctx.rest();
     }
     fn stays_as_it_is(&self) -> bool {

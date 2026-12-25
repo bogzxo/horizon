@@ -45,6 +45,7 @@ mod particles;
 mod plants;
 mod places;
 mod rain;
+mod splashes;
 mod visits;
 mod waters;
 
@@ -309,6 +310,7 @@ pub struct Extractor3D {
     wind: [Wind; 2],
     rain: rain::Rain,
     waters: waters::Seen,
+    splashes: splashes::Splashes,
 }
 
 impl Extractor3D {
@@ -627,6 +629,7 @@ impl Extractor3D {
         self.rain_falls(world, wind.speed(), camera, cut);
         let weather = self.weather.as_ref().map(|weather| (weather, self.time));
         self.waters.look(world, weather, interpolation);
+        self.splashes.look(world, self.time, cut, &mut self.flows.out);
 
         let moved = self.ring.advance();
         for gap in [0, 8, 64, u32::MAX] {
@@ -644,6 +647,8 @@ impl Extractor3D {
             out.light_probes.extend_from_slice(&self.light_probes);
             out.emitters.extend_from_slice(&self.flows.out);
             out.waters.extend_from_slice(&self.waters.out);
+            out.splashes.extend_from_slice(&self.splashes.out);
+            out.seconds = self.time;
             if let Some(grown) = world.resources.get::<Grass3D>() {
                 let fields = self.grass.iter().zip(&self.earths);
                 out.grass.extend(fields.filter_map(|((field, _), earths)| {
