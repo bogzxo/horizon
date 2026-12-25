@@ -396,13 +396,16 @@ fn a_script_looks_with_rays_and_circles() {
 #[test]
 fn a_tween_of_what_can_not_change_is_said_and_the_game_goes_on() {
     let mut game = Game::new(
-        r#"behaviour Probe {
+        r#"struct Spot { height: float }
+behaviour Probe {
     var tick: int = 0;
     on fixed_tick(dt) {
         this.tick += 1;
         if this.tick != 3 { return; }
         let hit: dynamic = physics2d.raycast(me.at, vec2(1.0, 0.0), 100.0);
         tween(hit.distance, to: 0.0, time: 1s);
+        let spot: dynamic = Spot { height: 1.0 };
+        tween(spot.height, to: 0.0, time: 1s);
     }
 }"#,
         ROOM,
@@ -410,7 +413,98 @@ fn a_tween_of_what_can_not_change_is_said_and_the_game_goes_on() {
     game.steps(10);
     assert_eq!(number(&game, "tick"), 10.0);
     let said = game.host.take_output();
-    assert!(said.contains("tween of `distance`: the fields of a struct can't be changed"), "{said}");
+    assert!(said.contains("tween of `distance`: 'distance' can only be read."), "{said}");
+    assert!(said.contains("tween of `height`: the fields of a struct can't be changed"), "{said}");
+}
+
+/// What a script writes into a component is another kind of value until the component has made its own of it.
+#[test]
+fn a_tween_begins_with_what_the_script_set_just_before() {
+    let game = |when: &str| {
+        let script = r#"behaviour Probe {
+    var since: int = 0;
+    WHEN
+    func begin() {
+        if this.since > 0 { return; }
+        this.since = 1;
+        me.sprite.tint = 0xff0000;
+        me.sprite.roughness = 0.0;
+        me.rotation = 0deg;
+        tween(me.sprite.tint, to: 0x00ff00, time: 1s);
+        tween(me.sprite.roughness, to: 1.0, time: 1s);
+        tween(me.rotation, to: 90deg, time: 1s);
+    }
+    on fixed_tick(dt) { if this.since > 0 { this.since += 1; } }
+}"#;
+        let scene = r#"entity Probe {
+            Probe probe {},
+            Sprite2D sprite { asset: "assets/strip.sheet.hor" },
+            Animator2D animator { loop: false },
+            Hurtbox2D body { size: (20, 20), layer: 2, mask: 1 },
+        }
+        entity Claw { Hitbox2D claw { size: (20, 20), layer: 1, mask: 2 } }"#;
+        Game::new(&script.replace("WHEN", when), scene)
+    };
+    for when in [
+        "on ready { this.begin(); }",
+        "func on_hit(hit) { this.begin(); }",
+        "func on_finished(clip: text) { this.begin(); }",
+        "on tick(dt) { this.begin(); }",
+    ] {
+        let mut game = game(when);
+        let mut ticks = 0;
+        while number(&game, "since") < 33.0 {
+            game.step();
+            ticks += 1;
+            assert!(ticks < 200, "`{when}` was never called");
+        }
+        let sprite = |game: &Game| {
+            let sprite = game.world.get::<SpriteRenderer>(game.entity("Probe")).unwrap();
+            (sprite.tint, sprite.roughness)
+        };
+        let turn = |game: &Game| game.world.transform(game.entity("Probe")).unwrap().rotation;
+        let (tint, roughness) = sprite(&game);
+        assert!((0.3..0.7).contains(&tint.r) && (0.3..0.7).contains(&tint.g), "`{when}`: {tint:?}");
+        assert!((0.3..0.7).contains(&roughness), "`{when}`: {roughness}");
+        assert!((27.0..63.0).contains(&turn(&game)), "`{when}`: {}", turn(&game));
+        game.steps(40);
+        let (tint, roughness) = sprite(&game);
+        assert_eq!((tint.r, tint.g, roughness), (0.0, 1.0, 1.0), "`{when}`");
+        assert!((turn(&game) - 90.0).abs() < 1e-3, "`{when}`: {}", turn(&game));
+    }
+}
+
+#[test]
+fn a_tween_ends_when_something_else_takes_its_field_over() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var way: dynamic = 0.0;
+    var said: text = "";
+    on ready { this.tint(); this.own(); }
+    func tint() {
+        me.sprite.tint = 0xff0000;
+        let got_there = await tween(me.sprite.tint, to: 0x00ff00, time: 10s);
+        this.said += $"tint {got_there} at {this.tick} ";
+    }
+    func own() {
+        let got_there = await tween(this.way, to: 100.0, time: 10s);
+        this.said += $"way {got_there} at {this.tick} ";
+    }
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if this.tick == 5 { me.sprite.tint = 0xff0000; tween(me.sprite.tint, to: 0x0000ff, time: 100ms); }
+        if this.tick == 20 { this.way = "taken"; }
+    }
+}"#,
+        r#"entity Probe { Probe probe {}, Sprite2D sprite { asset: "assets/flat.png" } }"#,
+    );
+    game.steps(30);
+    let said = game.text("said");
+    assert!(said.contains("tint false at 5 ") && said.contains("way false at 20 "), "{said}");
+    assert_eq!(game.text("way"), "taken");
+    let tint = game.world.get::<SpriteRenderer>(game.entity("Probe")).unwrap().tint;
+    assert_eq!((tint.r, tint.g, tint.b), (0.0, 0.0, 1.0));
 }
 
 #[test]
