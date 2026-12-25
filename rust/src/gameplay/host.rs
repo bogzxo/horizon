@@ -9,6 +9,7 @@
 //! a script owns lives in the VM heap, which is what makes a `(World, Vm)` pair checkpointable.
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet, VecDeque, hash_map::Entry},
     fmt,
     rc::Rc,
@@ -21,7 +22,7 @@ use hidl_compiler::bytecode::CompileError;
 use hidl_compiler::{
     Module, Profile, Program,
     build::{Recipe, Target, choose},
-    gameplay::{AuthoredField, Behaviour, Lifecycle, WorldSchema, schema},
+    gameplay::{AuthoredField, Behaviour, Lifecycle, WorldSchema, drawings::undrawn, schema},
     mir::{FnId, Global},
     types::TypingMode,
 };
@@ -938,22 +939,36 @@ pub(super) fn transform_sources(
     let own = prelude(rules.is_3d).to_owned() + &scenes_of(&rules.scenes);
     let mut texts = vec![(PRELUDE_PATH.to_owned(), own)];
     let mut problems = Vec::new();
+    let mut chosen: Vec<Cow<'_, str>> = Vec::with_capacity(sources.len());
     for source in sources {
         // What stands behind an `@if(…)` that isn't so becomes blank, and nothing else moves.
-        let text = match choose(&source.text, &rules.target) {
-            Ok(None) => transform(source, rules),
-            Ok(Some(chosen)) => transform(&ScriptSource::new(source.path.as_str(), chosen), rules),
-            Err(wrong) => {
-                problems.extend(wrong.iter().map(|wrong| {
-                    let line = 1 + source.text[..wrong.span.start].matches('\n').count();
-                    format!("{}:{line}: C005 {}", source.path, wrong.message)
-                }));
-                continue;
-            }
-        };
-        texts.push((source.path.clone(), text));
+        match choose(&source.text, &rules.target) {
+            Ok(None) => chosen.push(Cow::Borrowed(&source.text)),
+            Ok(Some(text)) => chosen.push(Cow::Owned(text)),
+            Err(wrong) => problems.extend(wrong.iter().map(|wrong| {
+                let line = 1 + source.text[..wrong.span.start].matches('\n').count();
+                format!("{}:{line}: C005 {}", source.path, wrong.message)
+            })),
+        }
     }
-    if problems.is_empty() { Ok(texts) } else { Err(GameplayError::Compile(problems)) }
+    if !problems.is_empty() {
+        return Err(GameplayError::Compile(problems));
+    }
+    // So does what a script draws for its author, once the game is published.
+    if !rules.target.debug {
+        let files: Vec<_> = chosen.iter().map(|text| (rules.namespace.as_deref(), &**text)).collect();
+        for (at, text) in undrawn(&files).into_iter().enumerate() {
+            if let Some(text) = text {
+                chosen[at] = Cow::Owned(text);
+            }
+        }
+    }
+    let whole = |(source, text): (&ScriptSource, Cow<'_, str>)| {
+        let text = transform(&ScriptSource::new(source.path.as_str(), text), rules);
+        (source.path.clone(), text)
+    };
+    texts.extend(sources.iter().zip(chosen).map(whole));
+    Ok(texts)
 }
 
 fn compile(sources: &[ScriptSource], rules: &Rules) -> Result<Program, GameplayError> {
