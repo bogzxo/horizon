@@ -100,6 +100,9 @@ class InputFrame { public:
     bool> = {};
     var edges: map<text,
     bool> = {};
+    // Only a 3D game holds the mouse.
+    var _capture: dynamic = null;
+    func capture_mouse(on: bool) { this._capture = on; }
     func axis(action: text): f32 => this.axes[action] ?? (0.0 as f32);
     func down(action: text): bool => this._held[action] ?? false;
     func held(action: text): bool => this._held[action] ?? false;

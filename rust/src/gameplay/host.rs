@@ -1334,7 +1334,7 @@ impl GameplayHost {
             }
         };
         let anchor = object(vm, "anchor")?;
-        let input = object(vm, if is_3d { "input_frame3d" } else { "input_frame" })?;
+        let input = object(vm, "input_frame")?;
         #[cfg(feature = "nanite")]
         let pipeline3d = is_3d.then(|| object(vm, "pipeline3d")).transpose()?;
         let world_view = object(vm, "world_view")?;

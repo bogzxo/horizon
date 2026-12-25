@@ -1,25 +1,5 @@
 // What a 3D project has besides. The host fills these objects before the scripts run and carries out
 // afterwards what they asked for, which they leave in the fields that begin with `_`.
-class InputFrame3D { public:
-    func rumble(strength: dynamic, time: dynamic) {
-        rumble_wanted = new { strength: strength, time: time };
-    }
-    var axes: map<text,
-    f32> = {};
-    var _held: map<text,
-    bool> = {};
-    var edges: map<text,
-    bool> = {};
-    var _capture: dynamic = null;
-    func axis(action: text): f32 => this.axes[action] ?? (0.0 as f32);
-    func down(action: text): bool => this._held[action] ?? false;
-    func held(action: text): bool => this._held[action] ?? false;
-    func pressed(action: text): bool => this.edges[action] ?? false;
-    func pointer(): vec2 => vec2(this.axis("pointer_x"), this.axis("pointer_y"));
-    func capture_mouse(on: bool) {
-        this._capture = on;
-    }
-}
 class CharacterView3D { public:
     var velocity: dynamic = vec3(0.0, 0.0, 0.0);
     var floor_normal: dynamic = vec3(0.0, 0.0, 0.0);
@@ -156,5 +136,4 @@ class Pipeline3DView { public:
         true
     }
 }
-var input_frame3d = InputFrame3D();
 var pipeline3d = Pipeline3DView();
