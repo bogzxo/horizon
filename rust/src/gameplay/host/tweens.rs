@@ -173,6 +173,8 @@ pub(super) struct Tween {
     target: Handle<Object>,
     /// Whose field it is, unless it belongs to an object of the scripts alone.
     entity: Option<EntityId>,
+    /// Whether the engine has the field too, see [`Place::is_shown`].
+    is_shown: bool,
     pub(super) task: TaskId,
     field: Text,
     form: Form,
@@ -198,6 +200,9 @@ struct Request {
 #[derive(Clone, Default)]
 struct Place {
     entity: Option<EntityId>,
+    /// Whether it shows an entity, its pose or a component. The engine writes there too, and in its own way. A color that
+    /// a script gave as `0xff4040` is four numbers after that, so another kind of value doesn't mean another field.
+    is_shown: bool,
     component: Option<Rc<CompType>>,
 }
 
@@ -207,10 +212,12 @@ const NEARLY: f64 = 1e-4;
 impl Tween {
     /// Moves it on by so many seconds. It breaks off with whether it is there.
     fn go_on(&mut self, heap: &mut Heap, seconds: f64) -> Result<ControlFlow<bool>, Trap> {
-        // A script that was saved may have another kind of value there now, or no such field.
-        let now = heap.object(self.target)?.get(self.field.as_str());
-        if now.and_then(|now| Form::of(now, self.form == Form::Hex)).is_none_or(|(form, _)| form != self.form) {
-            return Ok(ControlFlow::Break(false));
+        if !self.is_shown {
+            // A script that was saved may have another kind of value there now, or no such field.
+            let now = heap.object(self.target)?.get(self.field.as_str());
+            if now.and_then(|now| Form::of(now, false)).is_none_or(|(form, _)| form != self.form) {
+                return Ok(ControlFlow::Break(false));
+            }
         }
         self.age += seconds;
         let is_there = self.age + NEARLY >= self.length;
@@ -308,6 +315,9 @@ impl GameplayHost {
         if fields.shape().is_some() {
             return Err(Trap::ReadOnlyRecord.to_string());
         }
+        if let Some(reason) = self.vm.read_only(target, name) {
+            return Err(reason.to_string());
+        }
         let (form, from) = Form::of(now, is_color).ok_or("it holds nothing that has values in between")?;
         let to = form.read(heap, &to).ok_or("it can't become what `to` says")?;
         let length = f64::from(seconds(&time).ok_or("`time` is a time, such as `0.5s`")?);
@@ -328,8 +338,8 @@ impl GameplayHost {
             }
             is_other
         });
-        let entity = place.entity;
-        self.state.tweens.push(Tween { target, entity, task, field, form, from, to, easing, age: 0.0, length });
+        let Place { entity, is_shown, .. } = *place;
+        self.state.tweens.push(Tween { target, entity, is_shown, task, field, form, from, to, easing, age: 0.0, length });
         Ok(())
     }
 
@@ -337,12 +347,15 @@ impl GameplayHost {
     fn places_of(&self, asked: &[Request]) -> HashMap<(u64, u32), Place> {
         let mut places: HashMap<_, _> = asked.iter().map(|one| (one.target.to_bits(), Place::default())).collect();
         for (id, view) in self.state.views.0.iter().flatten() {
-            if let Some(place) = places.get_mut(&view.handle.to_bits()) {
-                place.entity = Some(*id);
+            let of_entity = Place { entity: Some(*id), is_shown: true, component: None };
+            for object in view.objects().into_iter().flatten() {
+                if let Some(place) = places.get_mut(&object.to_bits()) {
+                    *place = of_entity.clone();
+                }
             }
             for comp in &view.comps {
                 if let Some(place) = places.get_mut(&comp.handle.to_bits()) {
-                    *place = Place { entity: Some(*id), component: Some(comp.ty.clone()) };
+                    *place = Place { component: Some(comp.ty.clone()), ..of_entity };
                 }
             }
         }

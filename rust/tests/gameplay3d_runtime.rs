@@ -10,7 +10,7 @@ use horizon::{
     components2d::SceneLight2D,
     assets3d::AssetPath,
     components3d::{
-        Animator3D, Camera3D, Collider3D, GroundMasks3D, GroundPaint, GroundPart3D, ParticleEmitter3D, Poses, RigidBody3D, WorldEnvironment3D, provide_rig,
+        Animator3D, Camera3D, Collider3D, GroundMasks3D, GroundPaint, GroundPart3D, OmniLight3D, ParticleEmitter3D, Poses, RigidBody3D, WorldEnvironment3D, provide_rig,
     },
     content::{ContentStore, MemorySource},
     gameplay::{GameplayHost, Preset3D, ProjectFiles, ScriptProject, ScriptSource, ScriptTier, SoundRequest, TickInput, set_scene_gravity},
@@ -766,6 +766,47 @@ fn contacts_name_the_entity_on_the_other_side() {
     }
     assert_eq!(game.text("log"), "+Zone* -Zone* +Floor ");
     assert!(game.number("up") > 0.99, "away from the floor: {}", game.number("up"));
+}
+
+/// The light is still the number the script wrote when the tween begins, and four numbers from then on.
+#[test]
+fn a_tween_that_a_contact_begins_goes_on_from_what_the_script_set() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var since: int = 0;
+    func on_contact(contact: dynamic) {
+        if this.since > 0 { return; }
+        this.since = 1;
+        me.glow.color = 0xff0000;
+        me.glow.intensity = 0.0;
+        tween(me.glow.color, to: 0x00ff00, time: 1s);
+        tween(me.glow.intensity, to: 100.0, time: 1s);
+    }
+    on fixed_tick(dt) { if this.since > 0 { this.since += 1; } }
+}"#,
+        &format!(
+            "{FLOOR}
+            entity Probe {{ at: (0, 1, 0), Probe probe {{}}, RigidBody3D body {{}}, Collider3D hull {{}}, OmniLight3D glow {{}} }}"
+        ),
+    );
+    let light = |game: &Game| {
+        let light = game.world.get::<OmniLight3D>(game.entity("Probe")).unwrap();
+        (light.color, light.intensity)
+    };
+    let mut ticks = 0;
+    while game.number("since") < (0.5 / DT).round().into() {
+        game.step();
+        ticks += 1;
+        assert!(ticks < 300, "it never touched the floor");
+    }
+    let (color, intensity) = light(&game);
+    assert!((30.0..70.0).contains(&intensity), "{intensity}");
+    assert!(color.r > 0.1 && color.r < 0.9 && color.g > 0.1 && color.g < 0.9, "{color:?}");
+    for _ in 0..(0.6 / DT) as usize {
+        game.step();
+    }
+    let (color, intensity) = light(&game);
+    assert_eq!((color.r, color.g, intensity), (0.0, 1.0, 100.0));
 }
 
 #[test]
