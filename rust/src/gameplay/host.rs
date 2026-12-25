@@ -2139,7 +2139,7 @@ impl GameplayHost {
         for _ in heap.list(alive)?.len()..=order.last().map_or(0, |last| last.index()) {
             heap.push(alive, Value::Null)?;
         }
-        let mut untagged = None;
+        let mut untagged: Option<Value> = None;
         for &id in &order {
             if self.state.views.get(&id).is_some() {
                 continue;
