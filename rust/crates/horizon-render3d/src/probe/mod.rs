@@ -396,6 +396,7 @@ impl Probe {
         ctx.part("reflections: smaller pictures");
         if !turns::Turns::wanted(ctx) {
             state.turns = None;
+            ctx.targets.waits.followed = None;
         }
         if let Some(last) = last {
             let group = &last.reflect[ctx.targets.indirect_now];

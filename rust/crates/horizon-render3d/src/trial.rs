@@ -239,6 +239,13 @@ pub static ROUGH_HALF: Switch = Switch::new(
     0.0,
     "TRIAL_ROUGH_HALF",
 );
+pub static SHOW_TURNS: Switch = Switch::new(
+    "show_turns",
+    "Only for looking. Draws a map over the picture of what goes on with older answers, in green over grey. 1 shadows of lamps, the greener the more of a tile's lamps can wait, 2 the light, 3 reflections. 0 draws none. It shows what shadow_turns, light_turns or reflect_turns do, so one of them has to be on",
+    [0.0, 3.0, 1.0],
+    0.0,
+    "TRIAL_SHOW_TURNS",
+);
 pub static REFLECT_TURNS: Switch = Switch::new(
     "reflect_turns",
     "Reflections. 0 every pixel follows its ray in each frame, 2 and 4 one pixel of so many does. The others go on with what the same place mirrored before if it stands still, is dull and isn't beside an edge, for one frame at most while anything in the world moves. Takes the place of rough_half",
@@ -539,7 +546,7 @@ pub static PARTICLE_PAST: Switch = Switch::new(
 );
 
 /// In the order a panel shows them.
-pub static ALL: [&Switch; 74] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES, &SHARE_WIDTH, &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &BEHIND_WALLS, &SUN_ONCE, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &REFLECT_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &BY_PLACE, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &LAST_BRICKS, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &WIND_STRENGTH,
+pub static ALL: [&Switch; 75] = [&SHARE, &SHARE_PART, &SHARE_AGE, &SHARE_EDGES, &PLANT_SHADOWS, &PLANT_SELF, &KEEP_SCENE, &TILE_AWAY, &LEAF_BITS, &SUN_TILES, &LAMP_ASKS, &BITS_APART, &SORT_TILES, &SHARE_WIDTH, &SHADOW_TURNS, &LIGHT_TURNS, &FILTER_PLACES, &BEHIND_WALLS, &SUN_ONCE, &UNIFORM_VIEWS, &QUICK_LAMPS, &DISCARD_OTHERS, &ONE_PANE, &PLAIN_TILES, &GTAO_ONCE, &GTAO_OPEN, &ROUGH_HALF, &REFLECT_TURNS, &SHOW_TURNS, &NEAR_MARKS, &MOVING_COARSER, &HIDDEN_CASTERS, &SHORT_PAIRS, &BY_PLACE, &FEW_PASSES, &FRAMES_AHEAD, &WHOLE_WALK, &POSES_AT_ONCE, &PACKED_MESHES, &MIXED_BRICKS, &CUT_LEAVES, &LAST_BRICKS, &SMALL_PAGES, &FADE, &FADE_NEAR, &FOLLOW, &SOUND_WALLS, &SOUND_ROOMS, &SOUND_RESERVE, &WIND_STRENGTH,
     &WIND_TREMBLE, &GUST_SPEED, &GUST_SIZE, &GUST_CONTRAST, &GUST_TURN, &LOOK_AHEAD, &MAPS_ALONE, &EASE_MAPS, &OWN_PACE, &COUNTED, &CONE_SHADOW, &FAR_OFFSET, &GRASS_SHADE, &SMOKE_BEHIND, &GLASS_MOTION, &GLASS_SEEN, &LAMP_PLACES, &KNOWN_LISTS, &GRASS_ROOM, &WALK_FRAMES, &SHARP_PAST, &LEAVE_OUT, &LIGHT_COUNTS, &PARTICLE_SORT, &PARTICLE_PAST];
 
 /// Goes up with each change after which shaders have to be compiled again.

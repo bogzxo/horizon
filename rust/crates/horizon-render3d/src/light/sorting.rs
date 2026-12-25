@@ -87,8 +87,8 @@ impl Sorting {
         use BindingResource::{Sampler, TextureView};
         let (gpu, targets, scene) = (ctx.gpu, &*ctx.targets, &*ctx.scene);
         let tiles = u64::from(targets.size[0].div_ceil(8)) * u64::from(targets.size[1].div_ceil(8));
-        // A place in each of the lists, and the record.
-        let each = (HEAD.len() as u64 + u64::from(words) + 5) * 4;
+        // A place in each of the lists, the record and the word for the map.
+        let each = (HEAD.len() as u64 + u64::from(words) + 6) * 4;
         let work = gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("tiles to work on"),
             size: size_of_val(&HEAD) as u64 + tiles * each,
@@ -153,6 +153,7 @@ impl Sorting {
         let now = self.turns.begin(ctx, slots);
         let Some(Some(lists)) = self.views.get_mut(ctx.view_index) else { return };
         lists.empty = false;
+        ctx.targets.waits.tiles = crate::trial::SHOW_TURNS.on().then(|| lists.work.clone());
         let [width, height] = ctx.targets.size;
         let pass = ctx.encoder.compute("shadow bits");
         if let Some((_, sorter)) = self.sorters.iter().find(|(made, _)| *made == left) {

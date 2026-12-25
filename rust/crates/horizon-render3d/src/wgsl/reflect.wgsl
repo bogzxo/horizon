@@ -113,13 +113,18 @@ fn most_here(pixel: vec2<u32>, cosine: f32, roughness: f32) -> f32 {
     return lux / (4.0 * 3.14159265 * a * a * max(cosine, 0.1));
 }
 
+/// Whether a surface is too rough to mirror anything here, or has light of its own only.
+fn mirrors_nothing(params: vec4<f32>) -> bool {
+    return params.x >= select(ROUGH_TO, BOXED_TO, reflection_boxes.count != 0u) || (u32(params.a * 255.0 + 0.5) & 15u) == CLASS_UNLIT;
+}
+
 fn mirrored_at(pixel: vec2<u32>) -> vec4<f32> {
     let z = textureLoad(depth, pixel, 0);
     if z <= 0.0 { return vec4<f32>(0.0); }
     let params = textureLoad(gb_params, pixel, 0);
     let roughness = params.x;
     let boxed = reflection_boxes.count != 0u;
-    if roughness >= select(ROUGH_TO, BOXED_TO, boxed) || (u32(params.a * 255.0 + 0.5) & 15u) == CLASS_UNLIT { return vec4<f32>(0.0); }
+    if mirrors_nothing(params) { return vec4<f32>(0.0); }
     let place = (vec2<f32>(pixel) + 0.5) * view.viewport.zw;
     let at = view.inv_view_proj * vec4<f32>(place * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), z, 1.0);
     let p = at.xyz / at.w;

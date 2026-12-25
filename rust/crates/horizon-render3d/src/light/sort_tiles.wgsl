@@ -56,11 +56,15 @@ fn put_in_list(tile: vec2<u32>, kind: u32) {
     atomicStore(&tile_work[list_at(kind) + at], tile.x | (tile.y << 16u));
 }
 
-/// What of a tile can go on as it was in the frame before: the slots of lamps whose bits can, and the light of all of it.
-struct Calm { waits: vec2<u32>, light: bool }
+/// `show_turns` in trial.rs. Then a tile whose turn it is says too what of it could have waited, or the map would have holes.
+const TRIAL_SHOW_TURNS = 0u;
+
+/// What of a tile can go on as it was in the frame before: the slots of lamps whose bits can, and the light of all of it. That has to
+/// be new as well, or it would get older than one frame.
+struct Calm { waits: vec2<u32>, light: bool, is_new: bool }
 /// `asked` are the bits of the lamps that the tile would ask for.
 fn calm(corner: vec2<u32>, asked: vec2<u32>) -> Calm {
-    let nothing = Calm(vec2<u32>(0u), false);
+    let nothing = Calm(vec2<u32>(0u), false, false);
     var some = vec2<u32>(0u);
     var every = vec2<u32>(0xffffffffu);
     var young = true;
@@ -119,7 +123,7 @@ fn calm(corner: vec2<u32>, asked: vec2<u32>) -> Calm {
     // The bits of the sun count here too.
     let even = all((differ & (asked | vec2<u32>(ALL_SUN << LAMP_SUN, 0u))) == vec2<u32>(0u)) && !bends && params_lo.x >= DULL
         && all(color_hi - color_lo <= vec4<f32>(LOOKS_SAME)) && all(params_hi - params_lo <= vec4<f32>(LOOKS_SAME));
-    return Calm(waits, TRIAL_LIGHT_TURNS != 0u && is_new && usual && (even || (TRIAL_LIGHT_TURNS == 2u && stays)));
+    return Calm(waits, TRIAL_LIGHT_TURNS != 0u && usual && (even || (TRIAL_LIGHT_TURNS == 2u && stays)), is_new);
 }
 
 fn bit_of(slot: u32) -> vec2<u32> {
@@ -236,25 +240,32 @@ fn cs_sort_tiles(@builtin(global_invocation_id) id: vec3<u32>) {
     let asks = any(taken != vec2<u32>(0u)) && !is_left_out(LEFT_LAMP_SHADOWS);
     if asks { kind |= WORK_LAMPS; }
     var waits = vec2<u32>(0u);
+    // For the map: how many lamps can wait, how many are asked for, and whether the light can wait.
+    var shown = (countOneBits(taken.x) + countOneBits(taken.y)) << 8u;
     if TAKES_TURNS && turns.goes_on != 0u && !empty {
         let frame = past_the_jitter(view.frame);
-        let bits_wait = TRIAL_SHADOW_TURNS != 0u && any((taken & ~news) != vec2<u32>(0u)) && !(leaf && TRIAL_SHADOW_TURNS == 1u) && !turn_comes(id.xy, TURN_PARTS, frame);
+        let bits_can = TRIAL_SHADOW_TURNS != 0u && any((taken & ~news) != vec2<u32>(0u)) && !(leaf && TRIAL_SHADOW_TURNS == 1u);
+        let bits_wait = bits_can && !turn_comes(id.xy, TURN_PARTS, frame);
         // Nobody knows here what a new page of the sun changes.
         let sun_rests = (kind & WORK_SUN) == 0u || (turns.pages_new == 0u && turns.plants == 0u);
-        let light_waits = TRIAL_LIGHT_TURNS != 0u && turns.light_goes_on != 0u && !relit && !leaf && all(news == vec2<u32>(0u)) && sun_rests && !turn_comes(id.xy, 2u, frame);
-        if bits_wait || light_waits {
+        let light_can = TRIAL_LIGHT_TURNS != 0u && turns.light_goes_on != 0u && !relit && !leaf && !any(news != vec2<u32>(0u)) && sun_rests;
+        let light_waits = light_can && !turn_comes(id.xy, 2u, frame);
+        if bits_wait || light_waits || (TRIAL_SHOW_TURNS != 0u && (bits_can || light_can)) {
             let found = calm(id.xy * 8u, taken & ~news);
+            if bits_can { shown += countOneBits(found.waits.x) + countOneBits(found.waits.y); }
+            if light_can && found.light { shown |= 0x10000u; }
             if bits_wait && any(found.waits != vec2<u32>(0u)) {
                 kind |= WORK_PAST;
                 waits = found.waits;
                 if !take_out(record, waits) { kind &= ~WORK_LAMPS; }
             }
-            if light_waits && found.light { about |= TILE_IS_OLD; }
+            if light_waits && found.light && found.is_new { about |= TILE_IS_OLD; }
         }
     }
     atomicStore(&tile_work[record + words + 2u], about);
     atomicStore(&tile_work[record + words + 3u], waits.x);
     atomicStore(&tile_work[record + words + 4u], waits.y);
+    if TRIAL_SHOW_TURNS != 0u { atomicStore(&tile_work[map_at(id.xy)], select(shown, 0u, empty)); }
     // The next frame has to know where nothing was.
     if empty && !TAKES_TURNS { return; }
     put_in_list(id.xy, kind);

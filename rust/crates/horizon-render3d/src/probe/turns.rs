@@ -27,6 +27,7 @@ pub(super) struct Turns {
     inputs: Input,
     /// They write one of two images with the surfaces and read the other.
     groups: [wgpu::BindGroup; 2],
+    surfaces: [Target; 2],
     now: usize,
     /// The last frame in which all of it was written.
     last: Option<u32>,
@@ -52,7 +53,7 @@ impl Turns {
             ];
             bind(gpu, "reflections in turns", layout, &entries)
         });
-        Self { before, inputs, groups, now: 0, last: None }
+        Self { before, inputs, groups, surfaces, now: 0, last: None }
     }
 
     /// Follows the rays. `group` is that of `cs_reflect`.
@@ -61,6 +62,7 @@ impl Turns {
         let follows = self.last.replace(ctx.frame).is_some_and(|last| ctx.frame.wrapping_sub(last) == 1) && !ctx.view.cut;
         let oldest = if ctx.world.moved.is_empty() { crate::trial::REFLECT_TURNS.get() as u32 - 1 } else { 1 };
         ctx.give(&self.inputs, bytemuck::bytes_of(&[u32::from(follows), oldest, 0, 0]));
+        ctx.targets.waits.followed = crate::trial::SHOW_TURNS.on().then(|| self.surfaces[self.now].view.clone());
         let [width, height] = ctx.targets.size;
         let pass = ctx.encoder.compute("reflections");
         pass.set_pipeline(pipeline);

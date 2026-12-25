@@ -226,6 +226,37 @@ fn nothing_that_moves_drags_older_light_behind_it() {
     });
 }
 
+/// The map of `show_turns` is green where lamps wait in a room that stands still, and nowhere while all lamps move. Without turns it
+/// has no green at all.
+#[test]
+#[ignore = "needs a GPU with mesh shaders"]
+fn the_map_shows_which_tiles_wait() {
+    Rig::each(module_path!(), "the_map_shows_which_tiles_wait", |rig| {
+        // How much of the picture is green, in per cent.
+        let green = |picture: &[[i32; 3]]| picture.iter().filter(|[red, green, _]| green - red > 20).count() as f32 * 100.0 / picture.len() as f32;
+        let map = |way: &str, moves: bool| {
+            crate::trial::set(way).unwrap();
+            let mut shown = Shown::new(&rig, room(&rig, true, true));
+            shown.draw(&rig, FRAMES);
+            if moves {
+                shown.world.lights.iter_mut().for_each(|light| light.position[0] += 0.02);
+                shown.draw(&rig, 1);
+            }
+            green(&shown.picture(&rig))
+        };
+        let shadows = map("sort_tiles=1,shadow_turns=1,show_turns=1", false);
+        let moving = map("sort_tiles=1,shadow_turns=1,show_turns=1", true);
+        let none = map("sort_tiles=1,show_turns=1", false);
+        let light = map("sort_tiles=1,light_turns=2,show_turns=2", false);
+        let rays = map("reflect_turns=2,show_turns=3", false);
+        crate::trial::set("").unwrap();
+        println!("{}: {shadows} % wait, {moving} % with lamps that move, light {light} %, reflections {rays} %", rig.name);
+        assert!(shadows > 20.0, "only {shadows} % wait");
+        assert_eq!((moving, none), (0.0, 0.0));
+        assert!(light > 20.0, "the light of only {light} % waits");
+    });
+}
+
 #[test]
 #[ignore = "needs a GPU with mesh shaders"]
 fn every_way_draws_the_picture_of_the_usual_one() {

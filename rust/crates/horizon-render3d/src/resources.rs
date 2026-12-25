@@ -360,6 +360,8 @@ pub struct ViewResources {
     pub indirect_now: usize,
     /// What the HDR image was in the last frame when all surfaces were lit, for `trial::LIGHT_TURNS`. One texel without.
     pub lit_before: wgpu::TextureView,
+    /// What the map of `trial::SHOW_TURNS` is drawn from.
+    pub waits: crate::debug::Waits,
     /// Group 1 of a pass that asks the light probes, see `gi::probe_bindings`. None while there are none.
     pub probes: Option<wgpu::BindGroup>,
     /// Reflected light in rgb, and in alpha how much of it is known. The sky fills the rest (4B). After the lighting the glass keeps the
@@ -428,6 +430,7 @@ impl ViewResources {
             },
             indirect_now: 0,
             lit_before: input("light of a frame", flat),
+            waits: Default::default(),
             probes: None,
             reflections: input("reflections", flat),
             nearest: single_texel(gpu, "no nearest depths", HZB_FORMAT, flat),

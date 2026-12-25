@@ -51,8 +51,13 @@ fn go_on(pixel: vec2<u32>, waits: bool) -> bool {
         store(pixel, s, vec4<f32>(0.0), 0u);
         return true;
     }
-    if !waits || turns.goes_on == 0u { return false; }
     let params = textureLoad(gb_params, pixel, 0);
+    // Nothing to follow, so nothing older is needed either.
+    if mirrors_nothing(params) {
+        store(pixel, s, vec4<f32>(0.0), view.frame);
+        return true;
+    }
+    if !waits || turns.goes_on == 0u { return false; }
     if params.x < HALF_FROM || (u32(params.a * 255.0 + 0.5) & 15u) == CLASS_FOLIAGE || at_edge(pixel, s.z) { return false; }
     let came = (vec2<f32>(pixel) + 0.5) * view.viewport.zw - moved_at(pixel);
     if any(came < vec2<f32>(0.0)) || any(came >= vec2<f32>(1.0)) { return false; }
