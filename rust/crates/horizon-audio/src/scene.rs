@@ -1,9 +1,10 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use glam::Vec2;
 use horizon_scene::{Component, Context, EntityId, Resources, Transform2D};
 
-use crate::{AudioListener2D, AudioMixer, AudioSource2D, SoundHandle};
+use crate::{AudioListener2D, AudioMixer, AudioSource2D, Sound, SoundHandle};
 
 /// Shared 2D listener state stored in [`horizon_scene::Resources`].
 ///
@@ -16,6 +17,11 @@ pub struct ActiveAudioListener2D {
     pub owner: Option<EntityId>,
 }
 
+/// The sounds that the sources of a scene have loaded, by their files. A snapshot of a source only says which file it
+/// plays, and one that goes back to it has its sound from here.
+#[derive(Default)]
+struct Loaded(HashMap<String, Sound>);
+
 /// Scene component that updates a spatial 2D source from the entity's transform and the active
 /// listener position in [`Resources`].
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -26,6 +32,8 @@ pub struct SceneAudioSource2D {
     pub listener_position: Vec2,
     /// Optional content path used to load `source.clip` when `content` is enabled.
     pub sound_path: String,
+    /// Starts with its entity.
+    pub autoplay: bool,
     last_source_pos: Vec2,
     pending_play: bool,
     enabled: bool,
@@ -40,6 +48,7 @@ impl SceneAudioSource2D {
             mixer,
             listener_position: Vec2::ZERO,
             sound_path: String::new(),
+            autoplay: false,
             last_source_pos: Vec2::ZERO,
             pending_play: false,
             enabled: true,
@@ -205,10 +214,28 @@ impl SceneAudioSource2D {
     }
 
     #[cfg(feature = "content")]
-    fn ensure_clip_loaded(&mut self, resources: &Resources) {
-        if self.source.clip.is_some() || self.sound_path.is_empty() {
+    fn ensure_clip_loaded(&mut self, resources: &mut Resources) {
+        if self.sound_path.is_empty() {
             return;
         }
+        if self.source.clip.is_none() {
+            let loaded = resources.get::<Loaded>().and_then(|loaded| loaded.0.get(&self.sound_path));
+            if let Some(clip) = loaded {
+                self.source.clip = Some(clip.clone());
+                return;
+            }
+            self.load_clip(resources);
+        }
+        if let Some(clip) = &self.source.clip {
+            let loaded = resources.get_or_default::<Loaded>();
+            if !loaded.0.contains_key(&self.sound_path) {
+                loaded.0.insert(self.sound_path.clone(), clip.clone());
+            }
+        }
+    }
+
+    #[cfg(feature = "content")]
+    fn load_clip(&mut self, resources: &Resources) {
         if let (Some(cache), Some(store)) = (
             resources.get::<crate::SoundCache>(),
             resources.get::<Arc<horizon_content::ContentStore>>(),
@@ -251,6 +278,7 @@ impl Component for SceneAudioSource2D {
         }
     }
     fn initialize(&mut self, ctx: &mut Context<'_>) {
+        self.pending_play |= self.autoplay;
         self.last_source_pos = ctx.world_position();
         #[cfg(feature = "content")]
         self.ensure_clip_loaded(ctx.resources);
@@ -445,17 +473,28 @@ mod tests {
 }
 
 
-/// Registers scene audio state. The real-time output mixer and callback providers are
-/// external to deterministic simulation and must not be active during a checkpoint.
+/// Registers scene audio state. What sounds is outside of the simulation: a snapshot keeps the file of a source and not
+/// its samples, and whether a loop was playing, which then begins anew. Other sounds are not heard twice.
 pub fn register_snapshot_codecs(
     codecs: &mut horizon_scene::SnapshotCodecs,
 ) -> Result<(), horizon_scene::SnapshotError> {
     use horizon_scene::{decode_snapshot_state, encode_snapshot_state};
     codecs.component("horizon.audio-source-2d/1", |value: &SceneAudioSource2D| {
-        if value.mixer.is_some() || value.listener_provider.is_some() || !value.source.handle().is_none() {
-            return Err("audio source has an external mixer, voice, or listener provider".into());
+        if value.listener_provider.is_some() {
+            return Err("audio source has an external listener provider".into());
         }
-        encode_snapshot_state(value)
+        let clip = value.source.clip.as_ref().filter(|_| value.sound_path.is_empty());
+        encode_snapshot_state(&SceneAudioSource2D {
+            source: value.source.silent(clip.cloned()),
+            mixer: None,
+            listener_position: value.listener_position,
+            sound_path: value.sound_path.clone(),
+            autoplay: value.autoplay,
+            last_source_pos: value.last_source_pos,
+            pending_play: value.pending_play || value.source.looping && value.is_playing(),
+            enabled: value.enabled,
+            listener_provider: None,
+        })
     }, |bytes| {
         let value: SceneAudioSource2D = decode_snapshot_state(bytes)?;
         if !value.source.handle().is_none() {
@@ -463,6 +502,7 @@ pub fn register_snapshot_codecs(
         }
         Ok(value)
     })?;
+    codecs.host_resource::<Loaded>();
     codecs.component("horizon.audio-listener-2d/1", encode_snapshot_state::<SceneAudioListener2D>,
         decode_snapshot_state::<SceneAudioListener2D>)?;
     codecs.resource("horizon.active-audio-listener-2d/1", encode_snapshot_state::<ActiveAudioListener2D>,

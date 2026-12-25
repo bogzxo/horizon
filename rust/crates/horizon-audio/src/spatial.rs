@@ -108,6 +108,14 @@ impl AudioSource2D {
         }
     }
 
+    /// The same source with this sound, not playing.
+    #[cfg(feature = "scene")]
+    pub(crate) fn silent(&self, clip: Option<Sound>) -> Self {
+        let handle = SoundHandle::NONE;
+        let Self { bus, volume, pitch, looping, spatialize, min_distance, max_distance, pan_spread, rolloff, fade_in, .. } = *self;
+        Self { clip, bus, volume, pitch, looping, spatialize, min_distance, max_distance, pan_spread, rolloff, fade_in, handle }
+    }
+
     pub fn is_playing(&self, mixer: &AudioMixer) -> bool {
         !self.handle.is_none() && mixer.is_playing(self.handle)
     }
