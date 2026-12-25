@@ -11,6 +11,8 @@ type Reload = Box<dyn FnMut(&mut GameEngine, &str) -> Result<usize, String>>;
 type TimeTravelHandler =
     Box<dyn FnMut(&mut GameEngine, &str, &bridge::json::Value) -> Result<bridge::json::Value, String>>;
 
+type News = Box<dyn FnMut(&mut GameEngine) -> Vec<Msg>>;
+
 type Debugger = Box<dyn FnMut(&mut GameEngine, Option<&bridge::json::Value>) -> Vec<bridge::json::Value>>;
 
 /// Install in engine resources. Native callers may pass the link returned by
@@ -20,6 +22,7 @@ pub struct LocalBridge {
     reload: Option<Reload>,
     time_travel: Option<TimeTravelHandler>,
     debugger: Option<Debugger>,
+    news: Option<News>,
     authoring: Option<authoring::Authoring>,
     /// The scene the editor knows the game is in.
     scene: Option<String>,
@@ -33,6 +36,7 @@ impl LocalBridge {
             reload: None,
             time_travel: None,
             debugger: None,
+            news: None,
             authoring: None,
             scene: None,
             #[cfg(feature = "audio")]
@@ -55,6 +59,11 @@ impl LocalBridge {
         handler: impl FnMut(&mut GameEngine, Option<&bridge::json::Value>) -> Vec<bridge::json::Value> + 'static,
     ) -> Self {
         self.debugger = Some(Box::new(handler));
+        self
+    }
+    /// Asks in every frame what the game has to tell the editor by itself.
+    pub fn with_news(mut self, handler: impl FnMut(&mut GameEngine) -> Vec<Msg> + 'static) -> Self {
+        self.news = Some(Box::new(handler));
         self
     }
     /// Enables live world edits for a trusted local editor.
@@ -104,6 +113,9 @@ impl LocalBridge {
             self.link.send(&Msg::State(self.state(engine)))?;
         }
         self.answer(engine)?;
+        for message in self.news.as_mut().map(|news| news(engine)).unwrap_or_default() {
+            self.link.send(&message)?;
+        }
         self.debug(engine, None)
     }
     fn debug(
@@ -352,6 +364,21 @@ mod tests {
         assert!(
             matches!(peer.try_read_message().unwrap(),Some(Msg::ReloadResult(r)) if !r.ok && r.request_id==Some(2))
         );
+    }
+
+    #[test]
+    fn news_comes_without_a_question() {
+        let (game, mut peer) = MemoryLink::pair();
+        let mut engine = GameEngine::new(Default::default());
+        let mut left = 2;
+        engine.resources.insert(LocalBridge::new(game).with_news(move |_| {
+            left -= 1;
+            (left == 0).then_some(Msg::Pong { id: Some(5) }).into_iter().collect()
+        }));
+        engine.pump_local_bridge().unwrap();
+        assert_eq!(peer.try_read_message().unwrap(), None);
+        engine.pump_local_bridge().unwrap();
+        assert_eq!(peer.try_read_message().unwrap(), Some(Msg::Pong { id: Some(5) }));
     }
 
     #[test]
