@@ -9,7 +9,7 @@ use glam::{Vec2, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 
 pub use crate::assets3d::AssetPath;
-use crate::assets3d::TextureSource;
+use crate::assets3d::{TextureKind, TextureSource};
 use crate::blockout3d::{BlockShape, BlockSpec, RoomOpening, RoomSide};
 use crate::core::Color;
 use crate::graphics::Card;
@@ -291,6 +291,8 @@ pub struct Material3D {
     pub uv_scale: Vec2,
     /// Lays the maps on from three sides in metres, for meshes without texture coordinates.
     pub triplanar: bool,
+    /// Keeps each picture the model came with where this has none of its own. Only the pictures: all numbers are the ones here.
+    pub model_maps: bool,
     /// Picture with the colour of the surface.
     pub base_color_map: AssetPath,
     /// Picture with the bumps of the surface.
@@ -305,6 +307,11 @@ impl Material3D {
     /// The ORM map with what the bumps do from afar, as the renderer wants it. Without a normal map it is the file as it is.
     pub(crate) fn surface_map(&self) -> Option<TextureSource> {
         TextureSource::surface(&self.orm_map, &AssetPath::default(), &self.normal_map)
+    }
+
+    /// What the alpha of the base colour means, which decides how it looks from afar.
+    pub(crate) fn base_color_kind(&self) -> TextureKind {
+        if self.alpha_cutout > 0.0 { TextureKind::Holes } else { TextureKind::Color }
     }
 }
 
@@ -329,6 +336,7 @@ impl Default for Material3D {
             unlit: false,
             uv_scale: Vec2::ONE,
             triplanar: false,
+            model_maps: false,
             base_color_map: AssetPath::default(),
             normal_map: AssetPath::default(),
             orm_map: AssetPath::default(),
@@ -528,7 +536,7 @@ impl Quality3D {
             Self::Balanced => Settings3D::balanced(),
             Self::Quality => Settings3D::high(),
             Self::Cinematic => {
-                Settings3D { threshold_px: 0.5, triangle_budget: 0, detail_distance: 0.0, foliage: 2.0, ..Settings3D::high() }
+                Settings3D { threshold_px: 0.5, triangle_budget: 0, detail_distance: 0.0, foliage: 2.5, ..Settings3D::high() }
             }
         })
     }

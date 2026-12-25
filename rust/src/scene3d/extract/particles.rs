@@ -361,7 +361,7 @@ impl Flow {
         let old = self.picture.take();
         if !from.asset.is_empty() {
             let material = Material3D { base_color_map: from.asset.clone(), ..Default::default() };
-            let run = materials.acquire(std::iter::once(textured(&material, 1.0, textures, used)));
+            let run = materials.acquire(std::iter::once(textured(&material, None, 1.0, textures, used)));
             self.picture = Some(Picture { asset: from.asset.clone(), run, uses: uses.acquire(used, textures), version: textures.version });
         }
         if let Some(old) = old {

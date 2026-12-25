@@ -133,6 +133,8 @@ pub(super) struct Crop {
 
 /// So many places are looked at in a field for one kind of plant, and no more. With more of them they are further apart.
 const MOST_PLACES: f32 = 1_048_576.0;
+/// Metres that the ground may go up or down between two flat places without being a step. Stones and roots do.
+const STEP: f32 = 0.05;
 /// Places along a side of a block if all of them have a plant, and its least size in metres.
 const BLOCK: f32 = 12.0;
 const LEAST_BLOCK: f32 = 6.0;
@@ -257,7 +259,7 @@ impl Grown {
     }
 
     /// The height of the ground at a place, how much it points up there, and how much of its layer lies there. `None` where a place
-    /// beside it has no ground, or it would hang over an edge.
+    /// beside it has no ground, or there is a step between them.
     fn stand(&self, place: Vec2) -> Option<(f32, f32, f32)> {
         let grid = &self.grid;
         let at = (place - Vec2::new(grid.corner.x, grid.corner.z)) / grid.spacing;
@@ -284,6 +286,13 @@ impl Grown {
             (heights[1] - heights[0]) * (1.0 - part.y) + (heights[3] - heights[2]) * part.y,
             (heights[2] - heights[0]) * (1.0 - part.x) + (heights[3] - heights[1]) * part.x,
         ) / grid.spacing;
+        // Ground that is as flat as it is at the corners doesn't get from one height to the other without a step, and nobody knows
+        // where in the cell that is. A plant would hang beside it or stand in it.
+        let steepest = ground.iter().map(|ground| (1.0 - ground[1] * ground[1]).max(0.0).sqrt() / ground[1].max(1e-3)).fold(0.0, f32::max);
+        let (low, high) = heights.iter().fold((f32::MAX, f32::MIN), |(low, high), at| (low.min(*at), high.max(*at)));
+        if high - low > steepest * grid.spacing * std::f32::consts::SQRT_2 + STEP {
+            return None;
+        }
         let up = ground.iter().map(|ground| ground[1]).fold(1.0 / (1.0 + slope.length_squared()).sqrt(), f32::min);
         let layer = if self.shares.is_empty() { 1.0 } else { mixed(corners.map(|index| self.shares[index])) };
         Some((mixed(heights), up, layer))

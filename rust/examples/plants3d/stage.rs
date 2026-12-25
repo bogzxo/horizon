@@ -457,6 +457,14 @@ impl Stage {
         Ok(())
     }
 
+    /// The next frame at a place of the path, while the time of the wind is another one.
+    pub fn pass(&mut self, scene: &World, place: f32, time: f32) -> Outcome<()> {
+        self.go(scene, place);
+        self.extractor.set_time(time.into());
+        self.draw()?;
+        Ok(())
+    }
+
     /// The next frame of the path, with what it gave.
     pub fn step(&mut self, scene: &World, time: f32) -> Outcome<Frame> {
         self.go(scene, time);

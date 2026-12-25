@@ -8,7 +8,9 @@
 //! that shows when the detail changes under a moving camera, and fails if there is one. `floor` counts how much of the floor is
 //! seen between the plants from the height of a player's eyes, ahead, 45 degrees down and straight down, and fails with the preset
 //! `cinematic` if it is more than 5, 5 and 10 % or if a list of the card was too short. `levels` needs no GPU and says
-//! what each shape costs at which distance, or each model of `model=<file>`, where `#` and a name pick a part.
+//! what each shape costs at which distance, or each model of `model=<file>`, where `#` and a name pick a part. `film` makes a
+//! film of the path, 60 pictures a second, with `ffmpeg=<the program>`. With `still=<the name of a view>` the camera stays there
+//! and only the wind goes on.
 //!
 //! With `trials=list.txt` a `report` is a table instead: what settings of the engine's switches save on the path, each in turns
 //! with the first one of the list, and how far the picture of the first view is from that one's, see [`turns`].
@@ -16,7 +18,8 @@
 //! Settings: `bare` for a report without pictures, `scene=meadow|forest|meadow_sparse|forest_sparse|street|all`, `project=<the Bistro show folder>` for the street,
 //! `size=2560x1440`, `frames=1200`, `wind=0.4` from 0 to 1, `stiff` for plants that no wind can bend, `gi=sky|probes` (without it, probes if the show has boxes of them),
 //! `preset=low|balanced|high|cinematic|sharp` (also as `HORIZON_PRESET`), `parts` for the parts of a tree near by, `vulkan`,
-//! `software=24` for the pixels up to which the compute raster draws a cluster, and the sizes `grass=`, `flowers=`, `trees=`, `forest_grass=`, `ferns=`. The
+//! `software=24` for the pixels up to which the compute raster draws a cluster, and the sizes `grass=`, `flowers=`, `trees=`, `forest_grass=`, `ferns=`. `paint=0.5` paints the
+//! dense scenes to half everywhere instead of to the most. The
 //! folders can also be `PLANTS3D_PLANTS` and `PLANTS3D_PROJECT`.
 //!
 //! Without a preset `floor` goes through all four, and writes a picture of each place with the time of a frame and the number of plants.
@@ -64,6 +67,7 @@ fn main() -> Outcome<()> {
 
 #[cfg(feature = "nanite")]
 mod run {
+    use std::io::Write;
     use std::path::{Path, PathBuf};
     use std::time::Instant;
 
@@ -89,6 +93,7 @@ mod run {
         Steps,
         Floor,
         Levels,
+        Film,
     }
 
     struct Settings {
@@ -100,6 +105,8 @@ mod run {
         frames: u32,
         bare: bool,
         trials: Option<String>,
+        ffmpeg: PathBuf,
+        still: Option<String>,
         models: Vec<String>,
         options: Options,
         sizes: Sizes,
@@ -114,7 +121,8 @@ mod run {
             Some("steps") => Command::Steps,
             Some("floor") => Command::Floor,
             Some("levels") => Command::Levels,
-            _ => return Err("plants3d report|pictures|check|steps|floor|levels plants=<folder>|model=<file> [project=<folder>] out=<folder>".into()),
+            Some("film") => Command::Film,
+            _ => return Err("plants3d report|pictures|check|steps|floor|levels|film plants=<folder>|model=<file> [project=<folder>] out=<folder>".into()),
         };
         let mut settings = Settings {
             command,
@@ -125,6 +133,8 @@ mod run {
             frames: 1200,
             bare: false,
             trials: None,
+            ffmpeg: "ffmpeg".into(),
+            still: None,
             models: vec![],
             options: Options {
                 vulkan: false,
@@ -148,6 +158,8 @@ mod run {
                 None if arg == "bare" => settings.bare = true,
                 None if arg == "parts" => settings.options.parts = true,
                 Some(("trials", file)) => settings.trials = Some(file.into()),
+                Some(("ffmpeg", path)) => settings.ffmpeg = path.into(),
+                Some(("still", view)) => settings.still = Some(view.into()),
                 Some(("preset", name)) => preset = Some(name.into()),
                 Some(("software", pixels)) => settings.options.software = Some(pixels.parse()?),
                 Some(("plants", path)) => settings.plants = Some(path.into()),
@@ -170,10 +182,11 @@ mod run {
                 Some(("trees", count)) => settings.sizes.trees = count.parse::<usize>()?.max(1),
                 Some(("forest_grass", count)) => settings.sizes.forest_grass = count.parse()?,
                 Some(("ferns", count)) => settings.sizes.ferns = count.parse()?,
+                Some(("paint", amount)) => settings.sizes.paint = amount.parse::<f32>()?.clamp(0.0, 1.0),
                 _ => return Err(format!("what is {arg}?").into()),
             }
         }
-        let sways = sways.unwrap_or(wind.is_some() || matches!(settings.command, Command::Report | Command::Floor));
+        let sways = sways.unwrap_or(wind.is_some() || matches!(settings.command, Command::Report | Command::Floor | Command::Film));
         settings.options.sways = sways;
         let usual = match settings.command {
             Command::Report => "balanced",
@@ -411,6 +424,41 @@ mod run {
         (0..frames).map(|number| stage.step(scene, SECONDS * number as f32 / (frames - 1) as f32)).collect()
     }
 
+    /// A film of the path, or of what goes on in front of a camera that stays.
+    fn film(stage: &mut Stage, scene: &World, name: &str, settings: &Settings) -> Outcome<()> {
+        let still = match &settings.still {
+            Some(wanted) => {
+                let found = scene.views.iter().find(|(view, _)| view == wanted);
+                Some(found.ok_or_else(|| format!("{name} has no view {wanted}"))?.1)
+            }
+            None => None,
+        };
+        let begin = still.unwrap_or(0.0);
+        stage.jump(scene, begin);
+        stage.settle()?;
+        let [width, height] = stage.picture()?.0;
+        let file = format!("film_{name}_{}{}.mp4", settings.options.preset, if still.is_some() { "_still" } else { "" });
+        let file = settings.out.join(file);
+        let mut ffmpeg = std::process::Command::new(&settings.ffmpeg)
+            .args(["-y", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba", "-r", "60", "-s", &format!("{width}x{height}"), "-i", "-"])
+            .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p", "-movflags", "+faststart"])
+            .arg(&file)
+            .stdin(std::process::Stdio::piped())
+            .spawn()?;
+        let mut pictures = ffmpeg.stdin.take().ok_or("ffmpeg takes no pictures")?;
+        for number in 0..settings.frames {
+            let time = begin + number as f32 / 60.0;
+            stage.pass(scene, still.unwrap_or(time.min(SECONDS)), time)?;
+            pictures.write_all(&stage.picture()?.1)?;
+        }
+        drop(pictures);
+        if !ffmpeg.wait()?.success() {
+            return Err("ffmpeg made no film".into());
+        }
+        println!("{}", file.display());
+        Ok(())
+    }
+
     /// What the settings of a list save on the path, and how far they change the first view.
     fn trials(stage: &mut Stage, scene: &World, name: &str, list: &[Trial], settings: &Settings) -> Outcome<()> {
         let ending = stage.backend.to_lowercase();
@@ -471,6 +519,10 @@ mod run {
             }
             let mut stage = Stage::new(&settings.options, &scene)?;
             println!("{name}: {} instances, ready after {:.0} s", scene.items.len(), start.elapsed().as_secs_f32());
+            if settings.command == Command::Film {
+                film(&mut stage, &scene, name, &settings)?;
+                continue;
+            }
             if settings.command == Command::Steps {
                 stepping += usize::from(!steps(&mut stage, &scene, name, &settings.out)?);
                 continue;
@@ -533,6 +585,7 @@ mod run {
             assert_eq!(wind("steps"), (false, 0.0));
             assert_eq!(wind("steps sways"), (true, BREEZE));
             assert_eq!(wind("floor"), (true, BREEZE));
+            assert_eq!(wind("film"), (true, BREEZE));
         }
     }
 }

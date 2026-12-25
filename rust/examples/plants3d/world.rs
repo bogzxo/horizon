@@ -109,11 +109,13 @@ pub struct Sizes {
     pub trees: usize,
     pub forest_grass: usize,
     pub ferns: usize,
+    /// How much is painted everywhere in the dense scenes, from 0 to 1 for the most.
+    pub paint: f32,
 }
 
 impl Default for Sizes {
     fn default() -> Self {
-        Self { grass: 300_000, flowers: 6_000, trees: 5_000, forest_grass: 60_000, ferns: 30_000 }
+        Self { grass: 300_000, flowers: 6_000, trees: 5_000, forest_grass: 60_000, ferns: 30_000, paint: 1.0 }
     }
 }
 
@@ -189,8 +191,15 @@ fn write_earth(plants: &Path, name: &str, earth: Vec3, green: f32) -> Outcome<()
     Ok(())
 }
 
+/// The mean colour of a picture.
+fn mean_of(picture: &Path) -> Outcome<Vec3> {
+    let pixels = image::open(picture)?.to_rgb8();
+    let linear = |v: u8| (f32::from(v) / 255.0).powf(2.2);
+    Ok(pixels.pixels().map(|pixel| Vec3::from(pixel.0.map(linear))).sum::<Vec3>() / pixels.pixels().len() as f32)
+}
+
 /// The ground as an OBJ with two materials. `trodden` tells where the second one, the path, lies. With `pictures` both have one of
-/// [`write_earth`], every 3 m.
+/// [`write_earth`], every 3 m, and the path has the colour of the ground beside it at its edge.
 fn write_ground(
     plants: &Path,
     name: &str,
@@ -214,17 +223,39 @@ fn write_ground(
             }
         }
     }
+    // The path has corners of its own, as a colour at its edge must not get into the ground beside it.
+    let is_path = |i: usize, j: usize| i < cells && j < cells && trodden(place(i, j) + vec2(side, side) * 0.5);
+    let mut own = vec![0; (cells + 1) * (cells + 1)];
+    if let Some([grown, path]) = pictures {
+        let edge = mean_of(&plants.join(GENERATED).join(grown))? / mean_of(&plants.join(GENERATED).join(path))?;
+        let edge = edge.min(Vec3::ONE);
+        let mut count = own.len();
+        for j in 0..=cells {
+            for i in 0..=cells {
+                let around = [(1, 1), (0, 1), (1, 0), (0, 0)].map(|(x, y)| i >= x && j >= y && is_path(i - x, j - y));
+                if !around.contains(&true) {
+                    continue;
+                }
+                let v = ground.point(place(i, j), 0.0);
+                let color = if around.contains(&false) { edge } else { Vec3::ONE };
+                writeln!(obj, "v {:.3} {:.3} {:.3} {:.3} {:.3} {:.3}", v.x, v.y, v.z, color.x, color.y, color.z)?;
+                count += 1;
+                own[j * (cells + 1) + i] = count;
+            }
+        }
+    }
     for (material, wanted) in [("grass", false), ("path", true)] {
         writeln!(obj, "usemtl {material}")?;
         for j in 0..cells {
             for i in 0..cells {
-                if trodden(place(i, j) + vec2(side, side) * 0.5) != wanted {
+                if is_path(i, j) != wanted {
                     continue;
                 }
                 let at = j * (cells + 1) + i + 1;
                 let [a, b, c, d] = [at, at + 1, at + cells + 2, at + cells + 1];
                 if pictures.is_some() {
-                    writeln!(obj, "f {a}/{a}/{a} {d}/{d}/{d} {c}/{c}/{c}\nf {a}/{a}/{a} {c}/{c}/{c} {b}/{b}/{b}")?;
+                    let [p, q, r, s] = [a, b, c, d].map(|at| if wanted { own[at - 1] } else { at });
+                    writeln!(obj, "f {p}/{a}/{a} {s}/{d}/{d} {r}/{c}/{c}\nf {p}/{a}/{a} {r}/{c}/{c} {q}/{b}/{b}")?;
                     continue;
                 }
                 writeln!(obj, "f {a}//{a} {d}//{d} {c}//{c}\nf {a}//{a} {c}//{c} {b}//{b}")?;
@@ -467,12 +498,19 @@ fn kind(world: &World, shape: Shape, on_a_metre: f32, scale: f32, reach: f32) ->
     PlantKind3D { asset: world.sources[shape.source].file.clone(), share, spacing, scale, reach, ..Default::default() }
 }
 
-/// Takes the plants away along a line.
-fn trodden(size: Vec3, along: impl Iterator<Item = Vec2>, wide: f32) -> String {
+/// Paints `amount` of the plants everywhere, and takes them away along a line.
+fn trodden(size: Vec3, amount: f32, along: impl Iterator<Item = Vec2>, wide: f32) -> String {
     let mut paint = PlantPaint::default();
-    for at in along {
-        paint.dab(size, 1.0, at, wide, 0.0, 1.0);
-        paint.dab(size, 1.0, at, wide * 0.8, 0.0, 1.0);
+    if amount < 1.0 {
+        // So wide that its soft edge is far outside.
+        paint.dab(size, 1.0, Vec2::ZERO, 1.0e5, amount, 1.0);
+    }
+    // Fewer and fewer towards the path, as where people walk now and then.
+    let along: Vec<_> = along.collect();
+    for (wider, share) in [(1.75, 0.6), (1.35, 0.3), (1.0, 0.0), (0.8, 0.0)] {
+        for at in &along {
+            paint.dab(size, 1.0, *at, wide * wider, amount * share, 1.0);
+        }
     }
     paint.text()
 }
@@ -510,7 +548,7 @@ pub fn meadow(plants: &Path, service: &CookService, sizes: Sizes, sparse: bool) 
         make.scatter("bushes", &mut rng, &ground, &bushes, 40, [0.7, 1.2], |p| p.length() > 9.0 && p.length() < 70.0);
     } else {
         let size = vec3(200.0, 12.0, 200.0);
-        let painted = trodden(size, (-96..=96).map(|at| vec2(at as f32 * 0.25, 8.0)), 1.0);
+        let painted = trodden(size, sizes.paint, (-96..=96).map(|at| vec2(at as f32 * 0.25, 8.0)), 1.0);
         let world = &make.world;
         let small = |shape: &Shape, on_a_metre, scale, reach| PlantKind3D { cast_shadows: false, ..kind(world, *shape, on_a_metre, scale, reach) };
         let mut kinds: Vec<_> = grass.iter().take(4).map(|shape| small(shape, 0.7, 1.9, 45.0)).collect();
@@ -601,7 +639,7 @@ pub fn forest(plants: &Path, service: &CookService, sizes: Sizes, sparse: bool) 
         let bushes = make.plant("searsia_lucida", |name| name.contains("small") || name.contains("medium"));
         let bushes = bushes.or_else(|_| make.plant("searsia_lucida", |_| true))?;
         let size = vec3(500.0, 80.0, 500.0);
-        let painted = trodden(size, (-1000..=1000).map(|at| at as f32 * 0.25).map(|x| vec2(x, trail(x))), 1.7);
+        let painted = trodden(size, sizes.paint, (-1000..=1000).map(|at| at as f32 * 0.25).map(|x| vec2(x, trail(x))), 1.7);
         let world = &make.world;
         let mut kinds: Vec<_> = ferns.iter().map(|shape| kind(world, *shape, 0.45, 1.1, 60.0)).collect();
         let small = |shape: &Shape| PlantKind3D { cast_shadows: false, ..kind(world, *shape, 0.8, 1.8, 40.0) };
@@ -617,7 +655,7 @@ pub fn forest(plants: &Path, service: &CookService, sizes: Sizes, sparse: bool) 
         }));
         kinds.iter_mut().for_each(|kind| kind.painted = painted.clone());
         // Grass in the shade of trees is lower and has a green of its own on the brown floor.
-        let (root, tip) = (Color::rgb(0.13, 0.18, 0.075), Color::rgb(0.29, 0.4, 0.16));
+        let (root, tip) = (Color::rgb(0.12, 0.15, 0.09), Color::rgb(0.265, 0.33, 0.195));
         let field = PlantField3D { size, spacing: 1.0, blade_height: 0.26, blades: 500.0, leaf_share: 0.5, root, tip, painted, ..Default::default() };
         make.world.growth = Some(Growth { field, kinds });
     }
@@ -726,7 +764,10 @@ impl World {
         let t = ((time - keys[at].time) / (keys[at + 1].time - keys[at].time)).clamp(0.0, 1.0);
         let of = |i: usize| keys[i.min(last)];
         let near = [of(at.saturating_sub(1)), of(at), of(at + 1), of(at + 2)];
-        (curve(near.map(|key| key.from), t), curve(near.map(|key| key.to), t))
+        let mut from = curve(near.map(|key| key.from), t);
+        // Before a steep way up the curve goes down first, which took the camera through the ferns.
+        from.y = from.y.max(near[1].from.y.min(near[2].from.y));
+        (from, curve(near.map(|key| key.to), t))
     }
 
     /// The light from everywhere when the eye is at a place.

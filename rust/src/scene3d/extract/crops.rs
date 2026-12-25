@@ -13,6 +13,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::components3d::{Block, Placed, Sown};
+use crate::render3d::shadow::MAX_INSTANCES;
 
 /// The most plants there may be around a camera. The rest of [`QUEUE_CAP`] is for everything else that a scene has.
 pub(super) const MOST_AROUND: f32 = 0.6 * QUEUE_CAP as f32;
@@ -20,6 +21,11 @@ pub(super) const MOST_AROUND: f32 = 0.6 * QUEUE_CAP as f32;
 const MOST_STAYING: f32 = 0.4 * QUEUE_CAP as f32;
 /// The renderer asks for so many neighbours in the list at once whether one of them can be seen.
 const GROUP: usize = 64;
+/// The most places in the list of instances that plants may take, which is more than there are of them, as each block has whole groups
+/// of its own. Nothing behind the end of that list is drawn, so half of it is for everything else.
+const MOST_PLACES: f32 = 0.5 * MAX_INSTANCES as f32;
+/// How many of them may be for kinds that never thin out.
+const MOST_PLACES_STAYING: f32 = 0.3 * MAX_INSTANCES as f32;
 /// Metres that a block stays for longer than it came, so that nobody who walks to and fro writes it again and again.
 const LONGER: f32 = 6.0;
 /// Metres up to which no plant goes to make room as long as one further away can.
@@ -123,12 +129,14 @@ fn steps(before: u32, anew: bool, most: u32, room: f32, count: impl Fn(u32) -> f
     now
 }
 
-/// How many plants of a kind are drawn with this much room, of those in `blocks`, whose nearest and farthest places are so far away.
-fn drawn(kind: &PlantKind3D, amount: f32, blocks: &[([f32; 2], &Block)], room: Room) -> f32 {
+/// How many plants of a kind are drawn with this much room, of those in `blocks`, whose nearest and farthest places are so far away,
+/// and how many places in the list of instances these blocks take.
+fn drawn(kind: &PlantKind3D, amount: f32, blocks: &[([f32; 2], &Block)], room: Room) -> [f32; 2] {
     let amount = if kind.thins_out { amount } else { 1.0 };
     let reach: [f32; Block::PARTS] = std::array::from_fn(|part| room.reach(kind, part as f32 * Block::PART));
-    let mut sum = 0.0;
+    let (mut sum, mut places) = (0.0, 0.0);
     for ([near, far], block) in blocks {
+        let mut there = 0.0;
         for (part, reach) in reach.iter().enumerate() {
             let wanted = ((amount - part as f32 * Block::PART) / Block::PART).min(1.0);
             if wanted <= 0.0 {
@@ -136,10 +144,20 @@ fn drawn(kind: &PlantKind3D, amount: f32, blocks: &[([f32; 2], &Block)], room: R
             }
             // Of a block that the end goes through, those before it.
             let before = if reach >= far { 1.0 } else { ((reach - near) / (far - near).max(1e-3)).clamp(0.0, 1.0) };
+            there += f32::from(block.needs[part]) * wanted;
             sum += f32::from(block.needs[part]) * wanted * before;
         }
+        // It has those of all its plants until nobody is near enough to any of them.
+        if amount > 0.0 && *near <= reach[0] + LONGER {
+            places += (there / GROUP as f32).ceil().max(1.0) * GROUP as f32;
+        }
     }
-    sum
+    [sum, places]
+}
+
+/// How full something is with so many plants in so many places: 1 where one of the two is all there is room for.
+fn load([plants, places]: [f32; 2], [most, most_places]: [f32; 2]) -> f32 {
+    (plants / most.max(1.0)).max(places / most_places.max(1.0))
 }
 
 #[derive(Default)]
@@ -155,6 +173,8 @@ pub(super) struct Crop {
     at: Vec<Vec<u32>>,
     /// Blocks that have any.
     there: usize,
+    /// Blocks whose plants still have to be written in this frame.
+    left: Vec<u32>,
 }
 
 pub(super) struct Template(pub GpuInstance);
@@ -236,6 +256,11 @@ impl Extractor3D {
             })
             .collect();
         let room = self.room_around(&kinds);
+        // The list never gets shorter. So all that go give their places back before one comes, or a camera that jumps from one forest
+        // into another would leave a list with room for both.
+        for (at, kind, sown) in &kinds {
+            self.clear_crop(*at as usize, kind, sown, room);
+        }
         for (at, kind, sown) in kinds {
             self.plant_crop(at as usize, kind, sown, room);
         }
@@ -269,14 +294,16 @@ impl Extractor3D {
                 sown.blocks.iter().map(|block| (away(block.low, block.high), block)).filter(|(away, _)| away[0] <= far).collect()
             })
             .collect();
-        let count = |thins_out: bool, room: Room| -> f32 {
+        let count = |thins_out: bool, room: Room| -> [f32; 2] {
             let of = kinds.iter().zip(&around).filter(|((_, kind, _), _)| kind.thins_out == thins_out);
-            of.map(|((_, kind, _), blocks)| drawn(kind, self.foliage, blocks, room)).sum()
+            of.map(|((_, kind, _), blocks)| drawn(kind, self.foliage, blocks, room)).fold([0.0; 2], |a, b| [a[0] + b[0], a[1] + b[1]])
         };
         // Those that hide somebody have their room first.
-        room.fewer = steps(room.fewer, anew, Room::MOST_FEWER, MOST_STAYING, |fewer| count(false, Room { fewer, ..Room::default() }));
-        let left = MOST_AROUND - count(false, *room);
-        room.thinner = steps(room.thinner, anew, Room::MOST_THINNER, left, |thinner| count(true, Room { thinner, ..Room::default() }));
+        let staying = |fewer: u32| load(count(false, Room { fewer, ..Room::default() }), [MOST_STAYING, MOST_PLACES_STAYING]);
+        room.fewer = steps(room.fewer, anew, Room::MOST_FEWER, 1.0, staying);
+        let taken = count(false, *room);
+        let left = [MOST_AROUND - taken[0], MOST_PLACES - taken[1]];
+        room.thinner = steps(room.thinner, anew, Room::MOST_THINNER, 1.0, |thinner| load(count(true, Room { thinner, ..Room::default() }), left));
         (*eyes, *amount) = (self.eyes.clone(), self.foliage);
         *before = kinds.iter().map(|(at, kind, sown)| (*at, (*sown).clone(), kind.reach_of(0.0))).collect();
         if room.fewer > 0 && !*told {
@@ -285,7 +312,7 @@ impl Extractor3D {
             let staying = kinds.iter().filter(|(_, kind, _)| !kind.thins_out).map(|(_, kind, sown)| (*kind, *sown));
             if let Some((kind, sown)) = staying.max_by_key(many) {
                 crate::core::log_warning!(
-                    "There are {} plants of {} that never thin out, and with the others of that sort there is only room for {MOST_STAYING:.0}. Those farther away than {:.0} m aren't drawn. A larger `spacing` or a smaller `share` keeps all of them.",
+                    "There are {} plants of {} that never thin out, and with the others of that sort that is more than there is room for. Those farther away than {:.0} m aren't drawn. A larger `spacing`, or for few plants a smaller `share` with a higher `density`, keeps all of them.",
                     sown.places.len(),
                     kind.asset.as_str(),
                     room.reach(kind, 0.0)
@@ -295,7 +322,8 @@ impl Extractor3D {
         *room
     }
 
-    fn plant_crop(&mut self, at: usize, kind: &PlantKind3D, sown: &Arc<Sown>, room: Room) {
+    /// Gives back the places that a kind doesn't need any more, and finds the blocks that have to be written.
+    fn clear_crop(&mut self, at: usize, kind: &PlantKind3D, sown: &Arc<Sown>, room: Room) {
         let Some(mut crop) = self.slots[at].as_mut().and_then(|slot| slot.crop.take()) else { return };
         // One that never goes is the same in every quality.
         let amount = if kind.thins_out { self.foliage } else { 1.0 };
@@ -321,7 +349,7 @@ impl Extractor3D {
         // Most fields of a large world are nobody's concern.
         if crop.there > 0 || amount > 0.0 && !sown.blocks.is_empty() && nearest(sown.low, sown.high) <= reach {
             let away: Vec<f32> = sown.blocks.iter().map(|block| nearest(block.low, block.high)).collect();
-            for ((block, groups), away) in sown.blocks.iter().zip(&mut crop.at).zip(away) {
+            for (number, ((block, groups), away)) in sown.blocks.iter().zip(&mut crop.at).zip(away).enumerate() {
                 let is_there = !groups.is_empty();
                 if amount <= 0.0 || away > reach + if is_there { LONGER } else { 0.0 } {
                     if is_there {
@@ -329,12 +357,30 @@ impl Extractor3D {
                         crop.there -= 1;
                     }
                 } else if !same || !is_there {
-                    self.write_block(&crop.template.0, kind, sown, block, groups, amount, room);
-                    crop.there += usize::from(!is_there);
+                    let wanted = groups_of(sown, block, amount);
+                    if groups.len() > wanted {
+                        let left = groups.split_off(wanted);
+                        self.give_back(left);
+                    }
+                    crop.left.push(number as u32);
                 }
             }
         }
         (crop.is_stale, crop.is_new, crop.shown) = (false, false, Some(now));
+        if let Some(slot) = &mut self.slots[at] {
+            slot.crop = Some(crop);
+        }
+    }
+
+    /// Writes the blocks that [`clear_crop`](Self::clear_crop) has found.
+    fn plant_crop(&mut self, at: usize, kind: &PlantKind3D, sown: &Sown, room: Room) {
+        let Some(mut crop) = self.slots[at].as_mut().and_then(|slot| slot.crop.take()) else { return };
+        let amount = crop.shown.as_ref().map_or(0.0, |shown| shown.amount);
+        for number in std::mem::take(&mut crop.left) {
+            let groups = &mut crop.at[number as usize];
+            crop.there += usize::from(groups.is_empty());
+            self.write_block(&crop.template.0, kind, sown, &sown.blocks[number as usize], groups, amount, room);
+        }
         if let Some(slot) = &mut self.slots[at] {
             slot.crop = Some(crop);
         }
@@ -351,16 +397,12 @@ impl Extractor3D {
         amount: f32,
         room: Room,
     ) {
-        let there = || sown.places[block.places.clone()].iter().filter(|placed| placed.need < amount);
-        // One group at least, or a block without any would be asked again in every frame.
-        let wanted = there().count().div_ceil(GROUP).max(1);
-        while groups.len() < wanted {
+        let many = groups_of(sown, block, amount);
+        while groups.len() < many {
             let group = self.group();
             groups.push(group);
         }
-        let left = groups.split_off(wanted);
-        self.give_back(left);
-        let mut there = there();
+        let mut there = wanted(sown, block, amount);
         for group in groups.iter() {
             for at in *group as usize..*group as usize + GROUP {
                 let now = there.next().map_or_else(GpuInstance::zeroed, |placed: &Placed| {
@@ -416,6 +458,16 @@ impl Extractor3D {
     }
 }
 
+/// The plants of a block that are there with this amount.
+fn wanted<'a>(sown: &'a Sown, block: &Block, amount: f32) -> impl Iterator<Item = &'a Placed> {
+    sown.places[block.places.clone()].iter().filter(move |placed| placed.need < amount)
+}
+
+/// How many groups they take. One at least, or a block without any would be asked again in every frame.
+fn groups_of(sown: &Sown, block: &Block, amount: f32) -> usize {
+    wanted(sown, block, amount).count().div_ceil(GROUP).max(1)
+}
+
 /// Both marks of plants with parts, which nothing else has, are for one that ends at a distance.
 pub(super) const ENDS: u32 = INSTANCE_PART | INSTANCE_WHOLE;
 
@@ -467,7 +519,7 @@ mod tests {
         let kind = PlantKind3D { reach: 60.0, ..PlantKind3D::default() };
         let blocks = meadow(60.0);
         let around = seen_from(&blocks, Vec3::ZERO);
-        let with = |thinner: u32| drawn(&kind, 2.0, &around, Room { thinner, fewer: 0 });
+        let with = |thinner: u32| drawn(&kind, 2.0, &around, Room { thinner, fewer: 0 })[0];
         assert!(with(0) > MOST_AROUND, "{}", with(0));
         let thinner = steps(0, true, Room::MOST_THINNER, MOST_AROUND, with);
         assert!(with(thinner) <= MOST_AROUND && with(thinner) > 0.8 * MOST_AROUND, "{thinner}: {}", with(thinner));
@@ -478,7 +530,7 @@ mod tests {
         // Where even those close by are too many, they go too.
         let blocks = meadow(600.0);
         let around = seen_from(&blocks, Vec3::ZERO);
-        let with = |thinner: u32| drawn(&kind, 2.0, &around, Room { thinner, fewer: 0 });
+        let with = |thinner: u32| drawn(&kind, 2.0, &around, Room { thinner, fewer: 0 })[0];
         assert!(with(steps(0, true, Room::MOST_THINNER, MOST_AROUND, with)) <= MOST_AROUND);
     }
 
@@ -488,10 +540,34 @@ mod tests {
         let mut blocks = meadow(20.0);
         blocks.iter_mut().for_each(|block| block.needs = std::array::from_fn(|part| if part == 0 { 500 } else { 0 }));
         let around = seen_from(&blocks, Vec3::ZERO);
-        let with = |fewer: u32| drawn(&kind, 0.35, &around, Room { thinner: 0, fewer });
+        let with = |fewer: u32| drawn(&kind, 0.35, &around, Room { thinner: 0, fewer })[0];
         assert_eq!(with(0), 800_000.0, "all of them, also with a low quality");
         let fewer = steps(0, true, Room::MOST_FEWER, MOST_STAYING, with);
         assert!(fewer > 0 && with(fewer) <= MOST_STAYING && with(fewer) > 0.8 * MOST_STAYING, "{fewer}: {}", with(fewer));
+    }
+
+    #[test]
+    fn few_plants_in_many_blocks_leave_places_for_what_comes_later() {
+        let kind = PlantKind3D { thins_out: false, ..PlantKind3D::default() };
+        // Four in each of 25,600 blocks, so all of them would fit, but not the groups that they are in.
+        let mut blocks = meadow(1.0);
+        blocks.iter_mut().for_each(|block| block.needs = std::array::from_fn(|part| if part == 0 { 4 } else { 0 }));
+        let blocks: Vec<Block> = (0..16)
+            .flat_map(|field| {
+                let aside = Vec3::X * 200.0 * field as f32;
+                blocks.iter().map(move |block| Block { low: block.low + aside, high: block.high + aside, places: 0..0, needs: block.needs })
+            })
+            .collect();
+        let around = seen_from(&blocks, Vec3::ZERO);
+        let with = |fewer: u32| drawn(&kind, 1.0, &around, Room { thinner: 0, fewer });
+        let room = [MOST_STAYING, MOST_PLACES_STAYING];
+        let [plants, places] = with(0);
+        assert!(plants <= MOST_STAYING && places > MAX_INSTANCES as f32, "{plants} in {places}");
+        let fewer = steps(0, true, Room::MOST_FEWER, 1.0, |fewer| load(with(fewer), room));
+        let [plants, places] = with(fewer);
+        assert!(plants > 0.0 && places <= MOST_PLACES_STAYING, "{fewer}: {plants} in {places}");
+        // The end is as far away as it can be.
+        assert!(load(with(fewer - 1), room) > 1.0);
     }
 
     #[test]
@@ -501,7 +577,7 @@ mod tests {
         let (mut now, mut changes) = (0, 0);
         for step in 0..200 {
             let around = seen_from(&blocks, Vec3::new((step as f32 * 0.9).sin() * 4.0, 1.7, step as f32 * 0.02));
-            let with = |thinner: u32| drawn(&kind, 2.0, &around, Room { thinner, fewer: 0 });
+            let with = |thinner: u32| drawn(&kind, 2.0, &around, Room { thinner, fewer: 0 })[0];
             let next = steps(now, step == 0, Room::MOST_THINNER, MOST_AROUND, with);
             assert!(with(next) <= MOST_AROUND);
             changes += u32::from(next != now);

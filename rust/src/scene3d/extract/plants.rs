@@ -161,7 +161,7 @@ impl Extractor3D {
                     let metres = 0.0;
                     // A material without a name is for the first slot of the whole, which no part can know.
                     if let Some(from) = overrides.iter().rfind(|m| !m.slot.is_empty() && m.slot == name) {
-                        textured(from, metres, &mut self.textures, &mut self.used)
+                        textured(from, own(i).map(|own| (own, &*ready.textures)), metres, &mut self.textures, &mut self.used)
                     } else if let Some(from) = own(i) {
                         imported(from, &ready.textures, metres, &mut self.textures, &mut self.used)
                     } else {
@@ -171,7 +171,13 @@ impl Extractor3D {
                 shared.materials = Some(run);
                 shared.textures = self.uses.acquire(&mut self.used, &mut self.textures);
                 let cooked = |i: usize| own(i).is_some_and(|m| m.two_sided || m.alpha_cutout > 0.0);
-                shared.raster = self.materials.raster_flags(run, cooked, |i| ready.outlined.get(i) == Some(&true));
+                let outlined = |i: usize| {
+                    let name = ready.slots.get(i).map_or("", String::as_str);
+                    let from = overrides.iter().rfind(|m| !m.slot.is_empty() && m.slot == name);
+                    ready.outlined.get(i) == Some(&true) && keeps_holes(from, own(i))
+                };
+                // They grow in a field or a forest, whether the wind moves them or not.
+                shared.raster = self.materials.raster_flags(run, cooked, outlined, |_| 1.0);
             }
             if let Some(run) = old.0 {
                 self.materials.release(run);

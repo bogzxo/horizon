@@ -161,8 +161,11 @@ pub const MOST_AMOUNT: f32 = 4.0;
 const MOST_REACH: f32 = 200.0;
 /// `FALL` in grass.wgsl: how fast blades get fewer from `full` on. With 1 there are half as many at twice the distance.
 const FALL: f32 = 1.25;
-/// Up to how many times its reach the ground of a field has the colour of its grass.
-const TINT_REACH: f32 = 3.0;
+/// Up to how many times its reach the ground of a field has the colour of its grass, for a value of `far_ground` in
+/// [`trial`](crate::trial). Where the meadow goes on as far slopes it has to be far away before it ends.
+fn tint_reach(far_ground: f32) -> f32 {
+    if far_ground > 0.0 { 3.0 + 3.0 * (far_ground - 1.0).clamp(0.0, 1.0) } else { 1.0 }
+}
 /// Metres in which a field ends at its edge, and the largest share of its size that this may take.
 const SOFT: f32 = 1.5;
 const MOST_SOFT: f32 = 0.15;
@@ -454,12 +457,14 @@ impl GrassField {
 fn eye_of(camera: &Camera, fields: &[&GrassField]) -> Vec3 {
     let Projection3D::Orthographic { height } = camera.projection else { return camera.position };
     let ahead = camera.rotation * Vec3::NEG_Z;
-    // The place on the line of sight that is as far ahead as the nearest middle of a field.
+    // The place on the line of sight that is as high as the nearest field, so that it goes along with what the camera looks at. One
+    // that looks along the ground never gets there, and has the place that is as far ahead as the middle of the field.
     let along = |field: &&GrassField| {
         let [low, high] = field.corners();
         let middle = (low + high) * 0.5;
         let to = Vec3::new(middle.x, field.low + 0.5 * field.range, middle.y) - camera.position;
-        (ahead.dot(to), (to - ahead * ahead.dot(to)).length())
+        let away = ahead.dot(to);
+        (if ahead.y.abs() > 0.17 { to.y / ahead.y } else { away }, (to - ahead * away).length())
     };
     let nearest = fields.iter().map(along).min_by(|a, b| a.1.total_cmp(&b.1));
     camera.position + ahead * nearest.map_or(0.0, |(away, _)| away - 0.866 * height)
@@ -511,7 +516,7 @@ struct GpuField {
     /// How many of eight blades are broad leaves, how much blade there is in relation to an amount of 1, and up to how many
     /// times its reach the ground has the colour of the grass. The last is 1 in a frame in which blades are kept.
     made: [f32; 4],
-    /// From where distances count to the camera, see [`eye_of`].
+    /// From where distances count to the camera, see [`eye_of`], and how much of a meadow stays behind the last blade.
     eye: [f32; 4],
 }
 
@@ -546,10 +551,10 @@ impl GpuField {
                 (field.leaves.clamp(0.0, 1.0) * crate::trial::LOW_LEAVES.get() * 8.0).round(),
                 // Fewer blades are wider, but not so much that they cover as much.
                 if amount < 1.0 { amount.max(0.02).powf(0.25) } else { amount },
-                if crate::trial::FAR_GROUND.on() { TINT_REACH } else { 1.0 },
+                tint_reach(crate::trial::FAR_GROUND.get()),
                 0.0,
             ],
-            eye: [0.0; 4],
+            eye: [0.0, 0.0, 0.0, (crate::trial::FAR_GROUND.get() - 1.0).clamp(0.0, 1.0)],
         }
     }
 }
@@ -947,7 +952,7 @@ impl Grass {
         let fields: Vec<_> = ctx.world.grass.iter().filter(|field| field.grows() && !ctx.targets.capture).collect();
         patches.resize_with(fields.len(), || None);
         let amount = ctx.view.settings.foliage.clamp(0.0, MOST_AMOUNT);
-        let tints = if crate::trial::FAR_GROUND.on() { TINT_REACH } else { 1.0 };
+        let tints = tint_reach(crate::trial::FAR_GROUND.get());
         // A large meadow is made of many fields, and each is a picture of its own to go over. What is out of reach has no blade
         // and no shade in the picture. It keeps its buffers for some metres more, so that nobody who walks to and fro makes
         // them again and again.
@@ -1026,7 +1031,8 @@ impl Grass {
                     field.blades
                 );
             }
-            let mut given = GpuField { eye: (camera.position - eye).extend(0.0).into(), ..GpuField::new(field, eye, reach, full, amount, field.soft(&fields), ctx.world.environment.sun_direction) };
+            let mut given = GpuField::new(field, eye, reach, full, amount, field.soft(&fields), ctx.world.environment.sun_direction);
+            given.eye[..3].copy_from_slice(&(camera.position - eye).to_array());
             given.made[3] = if pool.is_some() { 1.0 } else { 0.0 };
             patch.uniform.write(0, bytemuck::bytes_of(&given));
             match pool {

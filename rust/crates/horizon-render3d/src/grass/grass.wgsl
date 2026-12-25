@@ -32,7 +32,7 @@ struct Field {
     soft: vec4<f32>,                  // metres in which it ends at its low and high x and its low and high z
     sun: vec4<f32>,                   // the way to the sun, and how much of their shade the blades throw on what stands beside them
     made: vec4<f32>,                  // how many of eight blades are leaves, what `cover` gets for the amount, the reach of the tint, and 1 if blades are kept
-    eye: vec4<f32>,                   // from where distances count to the camera, 0 unless there is no perspective
+    eye: vec4<f32>,                   // from where distances count to the camera, 0 unless there is no perspective, and how much of a meadow stays behind the last blade
 }
 @group(0) @binding(0) var<uniform> view: GpuView;
 @group(0) @binding(1) var<uniform> field: Field;
@@ -237,6 +237,10 @@ fn light_under(blade: f32, shade: vec4<f32>) -> vec3<f32> {
 }
 /// The last parameter of a leaf, see shade.wgsl: its class, and how much of what it mirrors is lost in the shade.
 fn leaf_with(sun: f32) -> f32 { return f32(FOLIAGE | (u32((1.0 - sun) * 15.0 + 0.5) << 4u)) / 255.0; }
+/// What a meadow mirrors of the sky and the sun where its shade is no more to be seen. Upright blades hide the most of that from each
+/// other, and level ground does not. So without this a slope became pale where the last blades are.
+const MIRRORS = 0.12;
+fn mirrors_at(settled: f32) -> f32 { return mix(1.0, MIRRORS, settled * field.eye.w); }
 /// What grows close to the ground between the blades. Each kind has patches of its own, and they run into each other.
 const CLOVER = 0u; const PLANTAIN = 1u; const LYING = 2u;
 struct Leaf {
@@ -625,6 +629,13 @@ fn noise(at: vec2<f32>, layer: u32) -> f32 {
 fn strands(place: vec2<f32>, way: vec2<f32>, layer: u32) -> f32 {
     return noise(vec2<f32>(dot(place, way) * 16.0, dot(place, vec2<f32>(-way.y, way.x)) * 170.0), layer);
 }
+/// Tufts from afar, of a few pixels each, so that a meadow behind the last blade isn't as smooth as paint. `covers` is how many
+/// metres of the ground a pixel has. Larger ones take over bit by bit, so that nothing jumps when somebody comes closer.
+fn tufts(place: vec2<f32>, covers: f32) -> f32 {
+    let level = log2(max(3.0 * covers, 0.15));
+    let size = exp2(floor(level));
+    return mix(noise(place / size, 97u), noise(place / (2.0 * size), 97u), fract(level));
+}
 /// What is left of the sun beside grass and on things that stand in it, 1 without the switch `grass_shade`. No blade is drawn into a
 /// shadow map. So a few steps go towards the sun, and each adds the blade that stands there. `fine` is 1 where a blade is larger
 /// than a pixel. There the shade is in streaks, as from single blades.
@@ -655,7 +666,9 @@ fn left_beside(at: vec3<f32>, fine: f32) -> f32 {
 }
 /// The colour of what lies there and how much of it is mixed in, and what it is made of, which is 0 where most is still the ground.
 struct Lies { color: vec4<f32>, params: vec4<f32> }
-fn made_of(light: vec3<f32>) -> vec4<f32> { return vec4<f32>(1.0, light.y, 0.0, leaf_with(light.z)); }
+fn made_of(light: vec3<f32>, distance: f32) -> vec4<f32> {
+    return vec4<f32>(1.0, light.y, 0.0, leaf_with(light.z * mirrors_at(settled(distance))));
+}
 /// Where grass is dense, old blades cover the ground, and little light comes down to them. Between them stays what was there.
 /// The normal is that of the ground.
 fn fallen_at(at: vec4<f32>) -> Lies {
@@ -698,13 +711,17 @@ fn fallen_at(at: vec4<f32>) -> Lies {
     }
     let steep = abs(dot(normalize(p), here.normal));
     let earth = earth_at(p + view.camera_pos, pixel / max(steep, 0.05));
-    // Where the blades end, ground that gives them its colour is itself again. Any other keeps theirs for a while, or a slope
-    // behind a green meadow would be brown.
-    there_is *= mix(1.0, (1.0 - follows(earth)) * (1.0 - smoothstep(1.0, max(field.made.z, 1.001), far)) * step(1.001, field.made.z), smoothstep(0.8, 1.0, far));
+    // Where the blades end, the ground keeps their colour for a while, or a slope behind a green meadow would be brown. That is
+    // so for ground that gives them its colour too: only its mean is in them, and its picture would show where they end.
+    let meadow = field.eye.w;
+    let keeps = mix(1.0 - follows(earth), 1.0, meadow) * step(1.001, field.made.z);
+    let ends = smoothstep(mix(1.0, max(0.7 * field.made.z, 1.0), meadow), max(field.made.z, 1.001), far);
+    there_is *= mix(1.0, keeps * (1.0 - ends), smoothstep(0.8, 1.0, far));
     if PART == 1u {
         if there_is <= 0.5 { discard; }
         // The alpha of the colour is how much of a metal it is.
-        return Lies(vec4<f32>(0.0), made_of(light_under(much, shade_in(cover(here), steep, softened(distance)))));
+        let light = light_under(much, shade_in(cover(here), steep, softened(distance)));
+        return Lies(vec4<f32>(0.0), made_of(light, distance));
     }
     // The strands have their shade already. What is seen of the ground between them gets it here.
     var beside = 1.0;
@@ -722,9 +739,10 @@ fn fallen_at(at: vec4<f32>) -> Lies {
     let gone = settled(distance);
     let light = light_under(much, shade_in(cover(here), steep, softened(distance)));
     let colors = colors_on(earth, 1.0 / DRY);
-    let color = mix(mix(colors.low, colors.high, 0.3) * DRY * bright, colors.bare, gone) * light.x;
+    var color = mix(mix(colors.low, colors.high, 0.3) * DRY * bright, colors.bare, gone) * light.x;
+    if meadow > 0.0 && gone > 0.0 { color *= mix(1.0, 0.76 + 0.48 * tufts(place, pixel / max(steep, 0.15)), meadow * gone); }
     let mixed_in = vec4<f32>(sqrt(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0))) * (there_is / whole), whole);
-    if PART == 2u && there_is > 0.5 { return Lies(mixed_in, made_of(light)); }
+    if PART == 2u && there_is > 0.5 { return Lies(mixed_in, made_of(light, distance)); }
     return Lies(mixed_in, vec4<f32>(0.0));
 }
 @fragment
@@ -759,7 +777,7 @@ fn fs_grass(in: Blade) -> Written {
     out.color = vec4<f32>(sqrt(color), 0.0);
     out.normal = pack2x16snorm(select(folded, p, n.z >= 0.0));
     // The blades around it stand before the bright sky near the horizon, which is most of what an upright blade mirrors.
-    out.params = vec4<f32>(mix(0.6, 0.9, in.settled), light.y, THROUGH * (1.0 - in.settled), leaf_with(light.z * light.z * mix(0.6, 1.0, in.settled)));
+    out.params = vec4<f32>(mix(0.6, 0.9, in.settled), light.y, THROUGH * (1.0 - in.settled), leaf_with(light.z * light.z * mix(0.6, 1.0, in.settled) * mirrors_at(in.settled)));
     out.emissive = vec4<f32>(0.0);
     let before = in.position + in.blown + view.camera_pos - view.prev_camera_pos;
     out.motion = pack2x16float(motion_from(vec4<f32>(before, 1.0), vec4<f32>(in.position, 1.0)));

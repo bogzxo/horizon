@@ -11,6 +11,11 @@ use crate::{Camera, GiMode, Settings3D, View3D};
 
 const SIZE: [u32; 2] = [640, 400];
 
+#[test]
+fn only_a_meadow_that_goes_on_colours_the_ground_so_far() {
+    assert_eq!([0.0, 0.5, 1.0, 1.5, 2.0].map(tint_reach), [1.0, 3.0, 3.0, 4.5, 6.0]);
+}
+
 /// Grass grows on one half of a plain and not on the other, stands still in a still view, and is gone with its field.
 #[test]
 #[ignore = "needs a GPU"]
@@ -238,19 +243,34 @@ fn the_most_foliage_hides_the_floor() {
             let bare = stage.shoot(&rig);
             let samples = vec![GrassField::sample(0.0, 1.0); 201 * 201].into();
             stage.world.grass = vec![GrassField { origin: Vec2::splat(-50.0), spacing: 0.5, size: [201; 2], samples, blade_height: 0.4, leaves: 0.375, ..Default::default() }];
-            let left = [0.0, 0.35, 0.6, 1.0, 2.0].map(|foliage| {
+            let left = [0.0, 0.35, 0.6, 1.0, 2.5].map(|foliage| {
                 stage.world.views[0].settings.foliage = foliage;
                 let shot = stage.shoot(&rig);
                 assert!(shot.depth == stage.shoot(&rig).depth, "{}: it isn't the same twice", rig.name);
                 let floor = || (0..bare.depth.len()).filter(|i| bare.depth[*i] > 0.0);
                 floor().filter(|i| shot.depth[*i] == bare.depth[*i]).count() as f32 / floor().count() as f32
             });
-            println!("{}: looking {way}, of the floor is seen {left:.3?} with a foliage of 0, 0.35, 0.6, 1 and 2", rig.name);
+            println!("{}: looking {way}, of the floor is seen {left:.3?} with a foliage of 0, 0.35, 0.6, 1 and 2.5", rig.name);
             assert_eq!(left[0], 1.0, "{}: nothing grows with a foliage of 0", rig.name);
             assert!(left.windows(2).all(|two| two[1] < two[0]), "{}", rig.name);
             assert!(left[4] <= least, "{}: looking {way}", rig.name);
         }
     });
+}
+
+/// A game that is seen from above at an angle has no perspective either, and its grass is as dense wherever it looks.
+#[test]
+fn a_slanted_view_without_perspective_asks_from_the_same_distance_everywhere() {
+    let field = meadow(201, None);
+    let ahead = Vec3::new(0.0, -(35.0f32.to_radians()).sin(), -(35.0f32.to_radians()).cos());
+    for seen in [Vec3::ZERO, Vec3::Z * 40.0, Vec3::new(-20.0, 0.0, -45.0)] {
+        for back in [30.0, 1000.0] {
+            let camera = looking(seen - ahead * back, seen);
+            let camera = Camera { projection: crate::Projection3D::Orthographic { height: 20.0 }, ..camera };
+            let away = eye_of(&camera, &[&field]).distance(seen);
+            assert!((away - 17.32).abs() < 0.05, "{seen} from {back} m: {away}");
+        }
+    }
 }
 
 /// The editor looks from above without perspective, and its camera stands a kilometre back.
@@ -527,6 +547,36 @@ fn strips(bare: &[Vec3], shot: &[Vec3], depth: &[f32], bands: usize, across: boo
     sums.into_iter().filter(|sum| sum[1] > 0.0).map(|[shot, bare]| shot / bare).collect()
 }
 
+/// Behind the last blade the ground is as light as its mean and has tufts. Without that it is as it would be without any grass.
+#[test]
+#[ignore = "needs a GPU"]
+fn a_meadow_goes_on_behind_its_last_blade() {
+    use crate::trial::FAR_GROUND;
+    Rig::each(module_path!(), "a_meadow_goes_on_behind_its_last_blade", |rig| {
+        // All that is seen is further away than the last blade, and not yet as far as the meadow ends.
+        let camera = looking(Vec3::new(0.0, 40.0, 0.0), Vec3::new(0.0, 0.0, -0.1));
+        let (mut stage, material) = plain(&rig, camera, earth(Vec3::new(0.125, 0.159, 0.033)));
+        stage.world.environment = day(40.0, 60.0);
+        stage.settle(&rig);
+        let bare = stage.shoot(&rig);
+        let earths = Arc::new([Earth { material, tint: 0, gives: gives::COLOR }]);
+        stage.world.grass = vec![GrassField { reach: 30.0, earths, ..meadow(400, Some([0.0; 2])) }];
+        let [before, now] = [1.0, 2.0].map(|way| {
+            FAR_GROUND.set(way);
+            let shot = stage.shoot(&rig);
+            assert!(shot.depth == bare.depth, "{}: there are blades", rig.name);
+            let light: Vec<_> = bare.hdr.iter().zip(&shot.hdr).map(|(bare, shot)| shot.element_sum() / bare.element_sum()).collect();
+            let mean = light.iter().sum::<f32>() / light.len() as f32;
+            let spread = (light.iter().map(|light| (light - mean) * (light - mean)).sum::<f32>() / light.len() as f32).sqrt();
+            println!("{}: with far_ground={way} it is {mean:.3} times as light, and the spread is {spread:.3}", rig.name);
+            [mean, spread]
+        });
+        FAR_GROUND.set(FAR_GROUND.usual);
+        assert!((before[0] - 1.0).abs() < 0.01 && before[1] < 0.01, "{}: {before:?}", rig.name);
+        assert!((now[0] - 1.0).abs() < 0.06 && (0.02..0.2).contains(&now[1]), "{}: {now:?}", rig.name);
+    });
+}
+
 /// A small field gets less memory and fewer places are looked at for it, and nobody sees a difference.
 #[test]
 #[ignore = "needs a GPU"]
@@ -592,10 +642,15 @@ fn blades_that_are_kept_look_the_same() {
         // The list only grows, so the short one comes first.
         let (full, full_moves, without_room) = shoot(1.0, Some(4096));
         let (kept, kept_moves, left) = shoot(1.0, None);
+        let (again, again_moves, _) = shoot(1.0, None);
         GRASS_KEPT.set(GRASS_KEPT.usual);
         let count = each.hdr.len();
         println!("{}: {without_room} bundles had no room in a short list and {left} in a long one", rig.name);
         assert!(without_room > 0 && left == 0, "{}", rig.name);
+        // The card may write the bundles in another order each time. What that changes has nothing to do with the length of the list.
+        let twice = (0..count).filter(|at| again.hdr[*at] != kept.hdr[*at] || again_moves[*at] != kept_moves[*at]).count();
+        let close = (0..count).filter(|at| full.hdr[*at] != kept.hdr[*at] && (full.depth[*at] - kept.depth[*at]).abs() <= 1.0e-5 * kept.depth[*at]).count();
+        println!("{}: {twice} pixels are others when the long list is drawn twice, and {close} of those with a short list are as far away", rig.name);
         // To the last bit, but for two blades at the very same depth.
         let other = (0..count).filter(|at| full.hdr[*at] != kept.hdr[*at] || full_moves[*at] != kept_moves[*at]).count();
         println!("{}: {other} pixels of {count} are others with a short list", rig.name);

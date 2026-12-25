@@ -33,7 +33,7 @@ use crate::scene::{Component, ComponentId, Entity, EntityId, SeenChanges, World}
 use super::cuts::{Role, first, is_as_it_was, role};
 use super::held::{Held, room};
 use super::link::{Link, WorldFrame3D};
-use super::materials::{GroundLook, MaterialTable, RunId, block_material, ground, imported, textured};
+use super::materials::{GroundLook, MaterialTable, RunId, block_material, ground, imported, keeps_holes, textured};
 use super::meshes::{MeshTable, Meshes3D};
 use super::ring::Ring;
 use super::textures::{TextureTable, Used};
@@ -1315,7 +1315,7 @@ impl Extractor3D {
                     if let Some(look) = slot.ground.as_ref().filter(on) {
                         ground(look, &mut self.textures, &mut self.used)
                     } else if let Some(from) = slot.overrides.iter().rfind(named) {
-                        textured(from, metres, &mut self.textures, &mut self.used)
+                        textured(from, own.map(|own| (own, &*ready.textures)), metres, &mut self.textures, &mut self.used)
                     } else if let Some(block) = block(name) {
                         block.into()
                     } else if let Some(from) = own {
@@ -1330,9 +1330,17 @@ impl Extractor3D {
                     let from = ready.materials.get(slot).and_then(Option::as_ref);
                     from.is_some_and(|m| m.two_sided || m.alpha_cutout > 0.0)
                 };
-                slot.raster = self.materials.raster_flags(run, cooked, |i| ready.outlined.get(i) == Some(&true));
+                let own = |i: usize| ready.materials.get(i).and_then(Option::as_ref);
+                let outlined = |i: usize| {
+                    let name = ready.slots.get(i).map_or("", String::as_str);
+                    let from = slot.overrides.iter().rfind(|m| if m.slot.is_empty() { i == 0 } else { m.slot == name });
+                    ready.outlined.get(i) == Some(&true) && keeps_holes(from, own(i))
+                };
+                let sways = ready.mesh.header().flags & CLUSTER_SWAYS != 0;
+                let share = |i: usize| if sways { 1.0 } else { own(i).map_or(1.0, |own| own.share) };
+                slot.raster = self.materials.raster_flags(run, cooked, outlined, share);
                 slot.glass = self.materials.has_glass(run);
-                slot.sways = ready.mesh.header().flags & CLUSTER_SWAYS != 0;
+                slot.sways = sways;
             }
             if let Some(old) = old {
                 self.materials.release(old);

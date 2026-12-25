@@ -23,8 +23,9 @@ use crate::rig::{Influence, MAX_BONES};
 use crate::weld::{fill_flat_normals, fill_normals};
 
 /// Extensions a file may require. The others change what the mesh is, so without them it would be wrong.
-const KNOWN_EXTENSIONS: [&str; 8] = [
+const KNOWN_EXTENSIONS: [&str; 9] = [
     "KHR_materials_clearcoat",
+    "KHR_materials_diffuse_transmission",
     "KHR_materials_emissive_strength",
     "KHR_materials_ior",
     "KHR_materials_transmission",
@@ -201,6 +202,8 @@ impl Package {
         let textures =
             if textured { read_textures(&self.file(), material, index, images, model)? } else { Textures::default() };
         let blended = material.alpha_mode == Checked::Valid(json::material::AlphaMode::Blend);
+        // A file may say that no light comes through its leaves.
+        let through = material.extensions.as_ref().and_then(|e| e.others.get("KHR_materials_diffuse_transmission"));
         let (mut material, transform) = read_material(material, index, textures);
         let map = material.base_color_map.and_then(|map| model.images.get(map));
         // Leaves and labels are often marked as glass that is clear in places. One opacity can't say where, and
@@ -208,6 +211,9 @@ impl Package {
         if blended && material.opacity == 1.0 && map.is_some_and(has_holes) {
             material.alpha_cutout = 0.5;
             model.warnings.push(format!("{} blends by its texture. It is cut out at half of that.", material.name));
+        }
+        if through.is_none() {
+            material.translucency = super::light_through(&material, &model.images);
         }
         Ok((material, transform))
     }
@@ -671,7 +677,7 @@ fn read_texture(
 }
 
 /// Whether a picture is clear in some places and solid in others. One that is half clear everywhere is glass.
-fn has_holes(image: &ImportedImage) -> bool {
+pub(super) fn has_holes(image: &ImportedImage) -> bool {
     let any = |fits: fn(u8) -> bool| image.pixels.as_chunks::<4>().0.iter().any(|pixel| fits(pixel[3]));
     any(|alpha| alpha < 128) && any(|alpha| alpha > 250)
 }
@@ -747,12 +753,16 @@ fn read_material(material: &json::Material, index: usize, textures: Textures) ->
             0.0
         },
         two_sided: material.double_sided,
+        translucency: extensions
+            .and_then(|e| e.others.get("KHR_materials_diffuse_transmission")?.get("diffuseTransmissionFactor")?.as_f64())
+            .map_or(0.0, |v| share(v as f32, 0.0)),
         unlit: extensions.is_some_and(|e| e.unlit.is_some()),
         uv_scale,
         base_color_map,
         normal_map,
         orm_map,
         emissive_map,
+        share: 0.0,
     };
     (material, baked)
 }
