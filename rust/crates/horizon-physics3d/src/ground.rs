@@ -13,7 +13,7 @@ use rapier3d::parry::shape::{Shape, TypedShape};
 use rapier3d::pipeline::QueryFilter;
 
 use crate::convert::{vec3, vector};
-use crate::solver::{State, rapier};
+use crate::solver::{Kind, State, rapier};
 use crate::{ALL_LAYERS, Hit3D, Physics3D};
 
 /// More changes than that at once are a new scene, and there everything is looked at again.
@@ -24,6 +24,32 @@ fn next() -> u64 {
     static LAST: AtomicU64 = AtomicU64::new(0);
     LAST.fetch_add(1, Ordering::Relaxed) + 1
 }
+
+/// Steps for which a platform has to stand until it counts as at rest.
+const WAITS: u8 = 30;
+
+/// What [`Physics3D::ground_triangles`] gives.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroundWanted {
+    /// The layers of the colliders.
+    pub mask: u32,
+    /// A solid is hollow. With a number above 0 it gets level layers inside, turned downwards and so many metres apart, so that
+    /// whoever looks for room to stand finds none in there. A closed mesh stays hollow.
+    pub spacing: f32,
+    /// Whether bodies that are at rest count too: those that sleep, and platforms that stand. Only the colliders on the entity
+    /// of the body, not those below it.
+    pub lying: bool,
+}
+
+impl Default for GroundWanted {
+    fn default() -> Self {
+        Self { mask: ALL_LAYERS, spacing: 0.0, lying: false }
+    }
+}
+
+/// How much somebody knows of [`Physics3D::walk_changes`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WalkSeen(u64, u64);
 
 /// The boxes in which something that stands still came, went or changed.
 pub struct GroundLog {
@@ -44,6 +70,22 @@ impl Default for GroundLog {
 }
 
 impl GroundLog {
+    pub fn note(&mut self, low: Vec3, high: Vec3) {
+        self.last = next();
+        if self.boxes.len() == REMEMBERED
+            && let Some((gone, ..)) = self.boxes.pop_front()
+        {
+            self.since = gone;
+        }
+        self.boxes.push_back((self.last, low, high));
+    }
+
+    /// The boxes after `version`, `None` when it doesn't know all of them.
+    fn after(&self, version: u64) -> Option<impl Iterator<Item = (Vec3, Vec3)> + '_> {
+        let after = self.boxes.iter().filter(move |(at, ..)| *at > version);
+        (version >= self.since).then(|| after.map(|(_, low, high)| (*low, *high)))
+    }
+
     /// Whoever looks after each tick knows everything up to now.
     pub fn end_tick(&mut self) {
         self.told = self.last;
@@ -79,14 +121,52 @@ impl State {
             return;
         }
         let around = collider.compute_aabb();
-        let log = &mut self.ground;
-        log.last = next();
-        if log.boxes.len() == REMEMBERED
-            && let Some((gone, ..)) = log.boxes.pop_front()
-        {
-            log.since = gone;
+        self.ground.note(vec3(around.mins), vec3(around.maxs));
+    }
+
+    /// Notes which bodies have come to rest in this step, and which of them aren't at rest any more.
+    pub fn note_lying(&mut self) {
+        for id in &self.lively {
+            let Some(record) = self.records.get_mut(id) else { continue };
+            let Some(body) = record.body.and_then(|body| self.sim.bodies.get(body)) else { continue };
+            let lies = match record.kind {
+                Kind::Dynamic => body.is_sleeping(),
+                // A platform that waits for a moment only is on its way.
+                Kind::Kinematic => {
+                    let moves = body.linvel() != Vector::ZERO || body.angvel() != Vector::ZERO;
+                    record.moves = if moves { WAITS } else { record.moves.saturating_sub(1) };
+                    record.moves == 0
+                }
+                Kind::Static | Kind::Character => false,
+            };
+            if lies == record.lies.is_some() {
+                continue;
+            }
+            if let Some((low, high)) = record.lies.take() {
+                self.laid.note(low, high);
+            }
+            let solid = record.colliders.iter().filter_map(|c| self.sim.colliders.get(c.handle?)).filter(|c| !c.is_sensor());
+            if lies && let Some(around) = solid.map(Collider::compute_aabb).reduce(|a, b| a.merged(&b)) {
+                let (low, high) = (vec3(around.mins), vec3(around.maxs));
+                record.lies = Some((low, high));
+                self.laid.note(low, high);
+            }
         }
-        log.boxes.push_back((log.last, vec3(around.mins), vec3(around.maxs)));
+    }
+
+    /// A body that was at rest in this box isn't there any more, or not as it was.
+    pub fn note_risen(&mut self, lies: Option<(Vec3, Vec3)>) {
+        if let Some((low, high)) = lies {
+            self.laid.note(low, high);
+        }
+    }
+
+    /// A body that is at rest.
+    fn lies_still(&self, handle: ColliderHandle, collider: &Collider, mask: u32) -> bool {
+        collider.parent().is_some()
+            && !collider.is_sensor()
+            && collider.collision_groups().memberships.bits() & mask != 0
+            && self.owner(handle).and_then(|owner| self.records.get(&owner)).is_some_and(|record| record.lies.is_some())
     }
 
     /// No body, no character, nothing that goes along with one, such as its arms, and no sensor.
@@ -105,18 +185,25 @@ impl Physics3D {
         self.state().ground.last
     }
 
-    /// The version with which this world began, or was put back to a snapshot. Whoever has looked after each tick until that
-    /// snapshot was taken, and is put back with it, goes on from this one and misses nothing.
-    pub fn ground_began(&self) -> u64 {
-        self.state().ground.began
-    }
-
     /// The boxes in which that happened after `version`, lowest and highest corner. `None` when it is too long ago or was
     /// another world, and then everything may be different.
     pub fn ground_changes(&self, version: u64) -> Option<impl Iterator<Item = (Vec3, Vec3)> + '_> {
-        let log = &self.state().ground;
-        let after = log.boxes.iter().filter(move |(at, ..)| *at > version);
-        (version >= log.since).then(|| after.map(|(_, low, high)| (*low, *high)))
+        self.state().ground.after(version)
+    }
+
+    /// The boxes in which something has changed for whoever walks, since this was called with the same `seen`: what stands
+    /// still, and bodies that came to rest or are moved again. `None` when everything may be different.
+    ///
+    /// Somebody who has called it after each tick until a snapshot was taken, and is put back with it, begins without a `seen`
+    /// and misses nothing. Whoever is new and has looked at everything takes that of [`walk_seen`](Self::walk_seen).
+    pub fn walk_changes(&self, seen: &mut Option<WalkSeen>) -> Option<Vec<(Vec3, Vec3)>> {
+        let state = self.state();
+        let WalkSeen(stands, lies) = seen.replace(self.walk_seen()).unwrap_or(WalkSeen(state.ground.began, state.laid.began));
+        Some(state.ground.after(stands)?.chain(state.laid.after(lies)?).collect())
+    }
+
+    pub fn walk_seen(&self) -> WalkSeen {
+        WalkSeen(self.state().ground.last, self.state().laid.last)
     }
 
     /// The first thing straight below that stands still: no body, no character, nothing that goes along with one,
@@ -129,14 +216,14 @@ impl Physics3D {
     /// [`ground_below`](Self::ground_below). They are turned outwards, counter-clockwise, and a round shape has flat sides.
     /// Of a mesh only the triangles near the box are given, so a large landscape can be asked for piece by piece.
     ///
-    /// A solid is hollow in this. With a `spacing` above 0 it gets level layers inside, turned downwards and so many metres
-    /// apart, so that whoever looks for room to stand finds none in there. A closed mesh stays hollow.
-    ///
     /// The order depends on nothing but the things themselves, so it is the same in each run and after going back.
-    pub fn ground_triangles(&self, low: Vec3, high: Vec3, mask: u32, spacing: f32, mut each: impl FnMut(EntityId, [Vec3; 3])) {
+    pub fn ground_triangles(&self, low: Vec3, high: Vec3, wanted: GroundWanted, mut each: impl FnMut(EntityId, [Vec3; 3])) {
+        let GroundWanted { mask, spacing, lying } = wanted;
         let state = self.state();
         let wanted = Aabb::new(vector(low.min(high)), vector(low.max(high)));
-        let test = |handle: ColliderHandle, collider: &Collider| state.stands_still(handle, collider, mask);
+        let test = |handle: ColliderHandle, collider: &Collider| {
+            state.stands_still(handle, collider, mask) || lying && state.lies_still(handle, collider, mask)
+        };
         let queries = state.sim.queries(QueryFilter::default().predicate(&test));
         let mut found: Vec<_> = rapier(|| {
             // The list of rapier keeps a wider box around each, and which things are near depends on that.

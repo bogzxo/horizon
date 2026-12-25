@@ -131,6 +131,10 @@ pub struct Record {
     /// The mass of a dynamic body that no collider has.
     pub bare: f32,
     pub grip: crate::weather::Grip,
+    /// The box in which its body is at rest.
+    pub lies: Option<(Vec3, Vec3)>,
+    /// How many more steps a platform has to stand until it is at rest.
+    pub moves: u8,
     /// The last [`State::sync`] that brought it up to date.
     #[serde(skip)]
     pub seen: u32,
@@ -189,6 +193,8 @@ pub struct State {
     pub unheld: BTreeSet<EntityId>,
     /// Where something that stands still has changed. A snapshot leaves it out, and begins a new one.
     pub ground: crate::ground::GroundLog,
+    /// The same for bodies that came to rest or were moved again.
+    pub laid: crate::ground::GroundLog,
     // From here on nothing outlives a step.
     pub ids: Vec<EntityId>,
     /// How fast characters go in the next step, whatever their component says.
@@ -334,6 +340,7 @@ impl State {
         }
         self.ids = ids;
         self.contacts.finish();
+        self.note_lying();
     }
 
     /// Tells the queries what [`State::sync`] has moved, when no step follows that would.

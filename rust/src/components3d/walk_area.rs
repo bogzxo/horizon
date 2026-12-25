@@ -9,7 +9,7 @@ use horizon_walk::{Figure, Flood, Ground, Tile, WalkError};
 use serde::{Deserialize, Serialize};
 
 use crate::nature::{Basin, WaterShape3D, Waters, turns};
-use crate::physics3d::{ALL_LAYERS, Physics3D, place};
+use crate::physics3d::{ALL_LAYERS, GroundWanted, Physics3D, WalkSeen, place};
 use crate::scene::{Component, Context, EntityId, World};
 
 /// After physics, which knows what has changed, and before whoever comes next.
@@ -29,8 +29,8 @@ const SIDES: usize = 16;
 /// A box of the world in which somebody of one size finds their way. Whoever is larger needs an area of their own.
 ///
 /// The entity is in the middle of the box, which lies along the axes of the world however the entity is turned. The ground is
-/// what stands still and has a collider. When a wall breaks, a door opens or a water rises, the way follows. Things with a
-/// body are no ground and aren't in the way. A box that moves makes all of its ground again.
+/// what stands still and has a collider, and so is a body that has come to rest. When a wall breaks, a door opens or a water
+/// rises, the way follows. A box that moves makes all of its ground again.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct WalkArea3D {
     /// Metres from one side to the other. Its height has to hold everything somebody walks on.
@@ -114,7 +114,7 @@ pub(super) struct Area {
     told: bool,
     /// How much of the changes in physics is known. After going back to a snapshot it isn't there, and physics knows it.
     #[serde(skip)]
-    seen: Option<u64>,
+    seen: Option<WalkSeen>,
 }
 
 impl Area {
@@ -136,7 +136,7 @@ impl Area {
             version: 0,
             on: true,
             told: false,
-            seen: Some(physics.ground_version()),
+            seen: Some(physics.walk_seen()),
         };
         (area, error)
     }
@@ -153,9 +153,8 @@ impl Area {
     /// Finds the tiles in which something has changed since the last tick.
     fn look_around(&mut self, physics: &Physics3D, waters: &[&Basin]) {
         let Some(ground) = &self.ground else { return };
-        let seen = self.seen.replace(physics.ground_version()).unwrap_or_else(|| physics.ground_began());
-        match physics.ground_changes(seen) {
-            Some(boxes) => boxes.for_each(|(low, high)| self.left.extend(ground.touched(low, high))),
+        match physics.walk_changes(&mut self.seen) {
+            Some(boxes) => boxes.into_iter().for_each(|(low, high)| self.left.extend(ground.touched(low, high))),
             None => self.left.extend(ground.tiles()),
         }
 
@@ -209,8 +208,8 @@ impl Area {
         let (low, high) = ground.around(tile);
         triangles.clear();
         // Somebody would find room between layers that are further apart than they are high.
-        let spacing = self.look.figure.height * 0.5;
-        physics.ground_triangles(low, high, self.look.layer, spacing, |_, corners| triangles.push(corners));
+        let wanted = GroundWanted { mask: self.look.layer, spacing: self.look.figure.height * 0.5, lying: true };
+        physics.ground_triangles(low, high, wanted, |_, corners| triangles.push(corners));
         let mut floods = Vec::new();
         self.waters.iter().for_each(|basin| flood(basin, self.look.wade_depth, (low, high), &mut floods));
         let made = match ground.make(tile, triangles, &floods) {

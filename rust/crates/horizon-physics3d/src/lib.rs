@@ -46,6 +46,7 @@ use horizon_mesh3d as _;
 pub use components::{
     BlockCollider3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, RigidBody3D, SpringArm3D,
 };
+pub use ground::{GroundWanted, WalkSeen};
 pub use joints::{Joint3D, JointKind3D};
 pub use ragdoll::{Bend3D, PartPlace3D, Ragdoll3DSetup, RagdollPart3D};
 pub use scene::{Problem3D, place};

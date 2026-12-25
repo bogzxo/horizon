@@ -318,9 +318,11 @@ impl State {
             return;
         };
         let mut colliders = std::mem::take(&mut record.colliders);
+        let lies = record.lies.take();
         // The component may have changed since the last sync, and then it is safe to make them all again.
         let known = colliders.iter().any(|c| c.source == *source);
         let carried = record.carried;
+        self.note_risen(lies);
         for collider in colliders.iter_mut().filter(|c| !known || c.source == *source) {
             self.remove_collider(id, collider.handle.take(), carried);
         }
@@ -341,6 +343,7 @@ impl State {
         self.uneven.remove(&id);
         self.unheld.remove(&id);
         self.afloat.remove(&id);
+        self.note_risen(record.lies.take());
         if let Some(held) = record.joint.take() {
             self.let_go(held);
         }
@@ -416,6 +419,7 @@ impl State {
         }
         while record.colliders.len() > slot {
             let extra = record.colliders.pop().expect("there is one more");
+            self.note_risen(record.lies.take());
             self.remove_collider(id, extra.handle, record.carried);
         }
         self.sync_mass(&mut record);
@@ -524,6 +528,7 @@ impl State {
             }
             return;
         }
+        self.note_risen(record.lies.take());
         // Something that grows asks for another shape in every tick, and nobody else may want the last one.
         self.outgrown |= old.is_some_and(|old| old.built.is_some());
         let (source, handle) = (asked.source(), old.and_then(|old| old.handle));

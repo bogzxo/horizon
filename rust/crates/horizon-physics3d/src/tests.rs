@@ -897,7 +897,7 @@ fn the_ground_is_given_as_triangles() {
 
     let all = |physics: &Physics3D, low: Vec3, high: Vec3| {
         let mut found: Vec<(EntityId, [Vec3; 3])> = Vec::new();
-        physics.ground_triangles(low, high, 1, 0.0, |entity, corners| found.push((entity, corners)));
+        physics.ground_triangles(low, high, GroundWanted { mask: 1, ..Default::default() }, |entity, corners| found.push((entity, corners)));
         found
     };
     let everything = all(&scene.physics, Vec3::splat(-50.0), Vec3::splat(50.0));
@@ -943,7 +943,8 @@ fn a_solid_can_be_had_with_layers_inside() {
     scene.world.add(tall, Collider3D { size: Vec3::new(2.0, 4.0, 3.0), ..Default::default() });
     scene.physics.sync(&scene.world);
     let mut levels: BTreeMap<i32, f32> = BTreeMap::new();
-    scene.physics.ground_triangles(Vec3::splat(-9.0), Vec3::splat(9.0), 1, 1.0, |_, [a, b, c]| {
+    let wanted = GroundWanted { spacing: 1.0, ..Default::default() };
+    scene.physics.ground_triangles(Vec3::splat(-9.0), Vec3::splat(9.0), wanted, |_, [a, b, c]| {
         let up = (b - a).cross(c - a) * 0.5;
         if a.y == b.y && b.y == c.y {
             *levels.entry((a.y * 100.0).round() as i32).or_default() += up.y;
@@ -960,21 +961,63 @@ fn ground_that_changed_after_the_last_tick_is_known_after_going_back() {
     let wall = scene.entity("wall", at(Vec3::new(3.0, 1.0, 0.0)));
     scene.world.add(wall, Collider3D::default());
     scene.step();
-    let seen = scene.physics.ground_version();
-    let changes = |physics: &Physics3D, seen: u64| physics.ground_changes(seen).map(|boxes| boxes.count());
-    assert_eq!(changes(&scene.physics, seen), Some(0));
+    let mut seen = Some(scene.physics.walk_seen());
+    let before = seen;
+    let count = |boxes: Option<Vec<(Vec3, Vec3)>>| boxes.map(|boxes| boxes.len());
+    assert_eq!(count(scene.physics.walk_changes(&mut seen)), Some(0));
 
     // It goes between two ticks, and there the snapshot is taken.
     scene.world.destroy(wall);
     scene.physics.sync(&scene.world);
-    assert_eq!(changes(&scene.physics, seen), Some(1));
+    assert_eq!(count(scene.physics.walk_changes(&mut seen)), Some(1));
+    assert_eq!(count(scene.physics.walk_changes(&mut seen)), Some(0));
     let mut bytes = Vec::new();
     scene.physics.encode(&mut bytes);
     let mut again = Physics3D::new();
     again.decode(&bytes, scene.physics.shapes()).expect("it decodes");
-    assert_eq!(changes(&again, seen), None, "it is another world");
-    assert_eq!(changes(&again, again.ground_began()), Some(1));
-    assert_eq!(changes(&again, again.ground_version()), Some(0));
+    assert_eq!(count(again.walk_changes(&mut before.clone())), None, "it is another world");
+    let mut seen = None;
+    let changed = count(again.walk_changes(&mut seen));
+    // `Scene::step` has no tick of a world, so everything since the beginning is still to be told.
+    assert_eq!(changed, Some(3));
+    assert_eq!(count(again.walk_changes(&mut seen)), Some(0));
+}
+
+#[test]
+fn a_body_at_rest_is_in_the_way_until_somebody_moves_it() {
+    let mut scene = Scene::default();
+    let ground = scene.ground();
+    let body = scene.crate_at(Vec3::new(0.0, 0.5, 0.0), 1.0);
+    let platform = scene.entity("platform", at(Vec3::new(5.0, 1.0, 0.0)));
+    scene.world.add(platform, Collider3D::default());
+    scene.world.add(platform, RigidBody3D { kind: BodyKind3D::Kinematic, ..Default::default() });
+    let whose = |physics: &Physics3D, lying: bool| {
+        let mut whose = Vec::new();
+        let wanted = GroundWanted { lying, ..Default::default() };
+        physics.ground_triangles(Vec3::splat(-9.0), Vec3::splat(9.0), wanted, |entity, _| whose.push(entity));
+        whose.dedup();
+        whose
+    };
+    let mut seen = None;
+    for _ in 0..600 {
+        scene.step();
+    }
+    assert!(!scene.physics.walk_changes(&mut seen).expect("all of it is known").is_empty());
+    assert_eq!(whose(&scene.physics, false), [ground]);
+    assert_eq!(whose(&scene.physics, true), [ground, body, platform]);
+    scene.step();
+    assert_eq!(scene.physics.walk_changes(&mut seen), Some(Vec::new()), "nothing happens");
+
+    // The platform goes up, and somebody kicks the crate.
+    scene.world.entity_mut(platform).unwrap().transform3d_mut().unwrap().position.y = 1.2;
+    scene.physics.push(body, Vec3::X * 20.0, None);
+    scene.step();
+    assert_eq!(scene.physics.walk_changes(&mut seen).map(|boxes| boxes.len()), Some(2));
+    assert_eq!(whose(&scene.physics, true), [ground]);
+    for _ in 0..40 {
+        scene.step();
+    }
+    assert!(whose(&scene.physics, true).contains(&platform));
 }
 
 #[test]

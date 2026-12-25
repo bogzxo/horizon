@@ -60,6 +60,7 @@ struct Out<'a> {
     told: u32,
     syncs: u32,
     ground: Option<Vec<(Vec3, Vec3)>>,
+    laid: Option<Vec<(Vec3, Vec3)>>,
     /// The only place with shapes in it.
     colliders: &'a ColliderSet,
 }
@@ -88,6 +89,7 @@ struct In {
     told: u32,
     syncs: u32,
     ground: Option<Vec<(Vec3, Vec3)>>,
+    laid: Option<Vec<(Vec3, Vec3)>>,
     colliders: ColliderSet,
 }
 
@@ -132,6 +134,7 @@ pub fn encode(state: &State, gravity: Vec3, out: &mut Vec<u8>) {
         told: state.contacts.told as u32,
         syncs: state.syncs,
         ground: state.ground.untold(),
+        laid: state.laid.untold(),
         colliders: &sim.colliders,
     };
     content.serialize(&mut writer).expect("every length in the state is known");
@@ -229,6 +232,7 @@ pub fn decode(bytes: &[u8], shapes: &ShapeRegistry) -> Result<(State, Vec3), Sna
         contacts: Contacts { counts: read.counts, changes: read.changes.into_iter().map(change).collect(), told },
         syncs: read.syncs,
         ground: GroundLog::again(read.ground),
+        laid: GroundLog::again(read.laid),
         ..Default::default()
     };
     Ok((state, read.gravity))
