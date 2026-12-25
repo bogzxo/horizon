@@ -226,6 +226,8 @@ pub struct WeatherNow {
     wetness: f32,
     puddles: f32,
     snow_depth: f32,
+    /// How long it has rained, from 0 to 1.
+    rained: f32,
     volume: f32,
     /// Those of the last tick and of this one.
     winds: [Wind; 2],
@@ -241,6 +243,8 @@ pub struct WeatherNow {
 /// Seconds of the strongest rain after which the ground is soaked, and after which its puddles are full.
 const SOAKED: f32 = 40.0;
 const FILLED: f32 = 150.0;
+/// Seconds of the strongest rain after which rivers are at their highest, and of none after which they are as before.
+const RISES: f32 = 300.0;
 /// Puddles take this many times as long to dry as the ground.
 const DEEPER: f32 = 4.0;
 /// Metres of snow that come down in a second of the strongest snowfall, and that melt in one for each degree above 0.
@@ -260,6 +264,7 @@ impl WeatherNow {
             // The first drops of a slider already show what it does.
             wetness: (rain * 4.0).min(1.0),
             puddles: rain,
+            rained: rain,
             snow_depth: if temperature < 1.0 { snow * 0.2 } else { 0.0 },
             winds: [wind; 2],
             volume: weather.volume,
@@ -272,7 +277,7 @@ impl WeatherNow {
         let Some(now) = world.resources.get_mut::<Self>() else { return };
         now.step(dt);
         // Nobody asks for weather any more, and nothing of it is left.
-        if now.owner.is_none() && now.wetness + now.puddles + now.snow_depth == 0.0 && !now.winds.iter().any(Wind::blows) {
+        if now.owner.is_none() && now.wetness + now.puddles + now.snow_depth + now.rained == 0.0 && !now.winds.iter().any(Wind::blows) {
             world.resources.remove::<Self>();
         }
     }
@@ -318,6 +323,8 @@ impl WeatherNow {
         self.winds[1] = wind.after(&self.winds[0]);
         self.gusts = OnceCell::new();
 
+        // Rivers go after the rain slowly, and get there.
+        self.rained += (rain - self.rained).clamp(-dt / RISES, dt / RISES);
         // Twice as fast 15 degrees warmer, three times as fast in a gale, and four times as fast in the sun as under clouds.
         let warmth = libm::exp2f((temperature - 20.0) / 15.0);
         let dries = dt / wish.dry_time.max(0.1) * warmth * (1.0 + 2.0 * strength) * (1.0 - 0.75 * clouds) * (1.0 - rain * 4.0).max(0.0);
@@ -363,6 +370,11 @@ impl WeatherNow {
     /// Degrees, as in [`Weather`].
     pub fn wind_direction(&self) -> f32 {
         self.values[DIRECTION]
+    }
+
+    /// How high rivers are, from 0 as without rain to 1 after minutes of the strongest.
+    pub fn rained(&self) -> f32 {
+        self.rained
     }
 
     /// As in [`Weather`].

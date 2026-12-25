@@ -10,6 +10,7 @@
 mod gusts;
 mod happenings;
 mod kinds;
+mod river;
 mod water;
 mod waves;
 mod weather;
@@ -17,6 +18,7 @@ mod weather;
 pub use gusts::{CELLS, FULL, GUSTY, Gusts, IN_A_GUST, TURN, USUAL, Wind, chance, grain};
 pub use happenings::{Happening, Happenings, MOST_HAPPENINGS, What};
 pub use kinds::{Breaks, Facts, MadeOf, RisesFrom};
+pub use river::{Course, Cut, River, River3D, Spot};
 pub use water::{Basin, Water3D, WaterAt, WaterShape3D, Waters};
 pub use waves::{MOST_FOLDED, POINTS, WaveTable};
 pub use weather::{Change, ChangeState, NoWeather, Outside, Weather, WeatherNow, change};

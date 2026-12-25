@@ -15,7 +15,7 @@ use crate::core::Color;
 use crate::graphics::Card;
 use crate::graphics::wgpu::{Backend, DeviceType};
 use crate::nature::MadeOf;
-pub use crate::nature::{Water3D, WaterShape3D};
+pub use crate::nature::{River3D, Water3D, WaterShape3D};
 pub use crate::physics3d::{
     BlockCollider3D, BodyKind3D, CharacterBody3D, Collider3D, ColliderShape3D, Joint3D, JointKind3D, RigidBody3D,
     SpringArm3D,

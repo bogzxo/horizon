@@ -4,11 +4,11 @@ use glam::{Vec3, Vec4};
 
 use super::*;
 use crate::assets2d::layers::{ALL, LayerUse};
-use crate::assets2d::props::read_text;
+use crate::assets2d::props::{describe, number_value, read_float, read_text, read_vec3, vec3_value};
 use crate::assets2d::{ComponentType, PropertyKind, Registry};
 use crate::components2d::ParticleSpace;
 use crate::hidl::Value;
-use crate::nature::{MadeOf, Water3D, WaterShape3D};
+use crate::nature::{MadeOf, River3D, Water3D, WaterShape3D};
 use crate::physics3d::pose;
 
 macro_rules! fields {
@@ -152,6 +152,7 @@ pub fn register(registry: &mut Registry) {
         .register(environment())
         .register(probe())
         .register(water())
+        .register(river())
         .register(fields!(component::<LightProbeVolume3D>("Rendering", "LightProbeVolume3D", "Lighting");
             vec3: size;
             float: spacing, blend;
@@ -193,6 +194,38 @@ fn water() -> ComponentType<Water3D> {
     let water = component::<Water3D>("World", "Water3D", "World");
     let water = choice!(water, shape: WaterShape3D { "box" = Box, "disc" = Disc });
     fields!(water; vec3: size; float: waves, visibility, foam; color: color;)
+}
+
+fn river() -> ComponentType<River3D> {
+    let river = component::<River3D>("World", "River3D", "World");
+    let river = list(river, "points", |c| &mut c.points, |c| &c.points, |point| vec3_value(*point), read_vec3);
+    let river = list(river, "widths", |c| &mut c.widths, |c| &c.widths, |share| number_value(*share), read_float);
+    fields!(river; float: width, depth, speed, rise, visibility, foam; color: color;)
+}
+
+/// A list of values that are read and written one by one.
+fn list<T: Component, V: 'static>(
+    of: ComponentType<T>,
+    name: &'static str,
+    set: fn(&mut T) -> &mut Vec<V>,
+    get: fn(&T) -> &Vec<V>,
+    write: fn(&V) -> Value,
+    read: fn(&Value) -> Result<V, String>,
+) -> ComponentType<T> {
+    let read_all = move |v: &Value| match v {
+        Value::Array(list) => list.iter().map(read).collect::<Result<Vec<V>, String>>(),
+        // `(1, 0.5)` and `[1, 0.5]` mean the same.
+        Value::Vector(numbers) => numbers.iter().map(|number| read(&Value::Number(f64::from(*number)))).collect(),
+        one => Err(format!("expected a list, found {}", describe(one))),
+    };
+    of.property(
+        name,
+        PropertyKind::Array,
+        move |c| Value::Array(get(c).iter().map(write).collect()),
+        // The script host asks in every tick, and a list is short.
+        move |c, v| matches!(v, Value::Array(list) if list.len() == get(c).len() && list.iter().zip(get(c)).all(|(v, own)| *v == write(own))),
+        move |c, v| read_all(v).map(|list| *set(c) = list),
+    )
 }
 
 fn attachment() -> ComponentType<BoneAttachment3D> {

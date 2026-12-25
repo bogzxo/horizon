@@ -18,7 +18,7 @@ use crate::components3d::{
 };
 use crate::core::Color;
 use crate::core::diagnostics::SlowRender;
-use crate::nature::{Water3D, Weather, WeatherNow};
+use crate::nature::{River3D, Water3D, Weather, WeatherNow};
 use crate::physics3d::{CharacterBody3D, RigidBody3D};
 use crate::render3d::debug::MARKED;
 use crate::render3d::grass::{Earth, GrassField, gives};
@@ -1111,7 +1111,7 @@ impl Extractor3D {
                 self.listener = Some(id);
             } else if kind == TypeId::of::<Weather>() && self.weather.is_none() && walk.world.hierarchy_enabled(id) {
                 self.weather = walk.world.component::<Weather>(info.id).cloned();
-            } else if kind == TypeId::of::<Water3D>() {
+            } else if kind == TypeId::of::<Water3D>() || kind == TypeId::of::<River3D>() {
                 // One for each entity.
                 if self.waters.listed.last() != Some(&id) {
                     self.waters.listed.push(id);
