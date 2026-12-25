@@ -134,6 +134,8 @@ pub(crate) struct Ring {
     differs: Option<u64>,
     /// Something was loaded after the ticks before this one, so of those only the whole ones are shown.
     exact_from: u64,
+    /// How often one of the last two changed for the worse, over the whole run.
+    doubts: u32,
     /// The sounds of the tick that the game went back to, for the case that the one after it is played again.
     asked: Vec<SoundRequest>,
     /// The entities whose way somebody asked for, and when.
@@ -161,6 +163,7 @@ impl Default for Ring {
             end: None,
             differs: None,
             exact_from: 0,
+            doubts: 0,
             asked: Vec::new(),
             followed: Vec::new(),
             room: Vec::new(),
@@ -239,10 +242,30 @@ impl Ring {
     /// Notes what was loaded since the last tick, and is there from now on whichever tick is played again.
     pub(super) fn note_arrivals(&mut self, world: &World) {
         if world.passes().is_some_and(|passes| passes.is_given)
-            && let Some(last) = self.entries.back()
+            && let Some(from) = self.entries.back().map(|last| last.tick + 1)
+            && self.exact_from != from
         {
-            self.exact_from = last.tick + 1;
+            self.exact_from = from;
+            self.doubts += 1;
         }
+    }
+
+    /// Notes that `tick` was another one when it was played again, or failed.
+    fn note_difference(&mut self, tick: u64) {
+        if self.differs.is_none() {
+            self.differs = Some(tick);
+            self.doubts += 1;
+        }
+    }
+
+    /// Whether the whole state up to `tick` and the ticks after it lead there, as far as anybody knows.
+    pub fn leads_to(&self, tick: u64) -> bool {
+        self.is_exact(tick) || self.last_whole(tick).is_some_and(|entry| entry.tick == tick)
+    }
+
+    /// Ticks that somebody has put by lead where they did as long as this is the same.
+    pub fn doubts(&self) -> u32 {
+        self.doubts
     }
 
     /// Whether the ticks from the last whole state up to `tick` are known to come out the same again.
@@ -285,7 +308,10 @@ impl Ring {
         if self.entries.back().is_some_and(|last| last.tick + 1 != entry.tick) {
             self.entries.clear();
         }
-        self.end = None;
+        if self.end.take().is_some() {
+            // The ticks before this one may have been compared with that, and nobody has compared those that come now.
+            self.uncheck_last();
+        }
         self.entries.push_back(entry);
     }
 
@@ -355,7 +381,11 @@ impl Ring {
             self.entries.pop_back();
         }
         self.end = None;
-        // Others come after it now.
+        self.uncheck_last();
+    }
+
+    /// Others come after the last whole state now.
+    fn uncheck_last(&mut self) {
         if let Some(last) = self.entries.iter_mut().rev().find(|entry| entry.whole.is_some()) {
             last.is_checked = false;
         }
@@ -649,6 +679,15 @@ impl GameplayHost {
 
     /// Plays `tick`, which is the next one. If it is kept as a whole the game is that afterwards.
     fn play_on(&mut self, world: &mut World, tick: u64) -> Result<(), GameplayError> {
+        let ran = self.try_play_on(world, tick);
+        if ran.is_err() && self.ring().is_exact(tick) {
+            // It didn't fail the first time.
+            self.ring_mut().note_difference(tick);
+        }
+        ran
+    }
+
+    fn try_play_on(&mut self, world: &mut World, tick: u64) -> Result<(), GameplayError> {
         let missing = || GameplayError::Snapshot(format!("nothing leads to tick {tick}"));
         let entry = self.ring().get(tick).ok_or_else(missing)?;
         let (given, whole, is_new) = (entry.given.clone(), entry.whole.clone(), entry.is_new);
@@ -672,7 +711,7 @@ impl GameplayHost {
         if played == self.state_digest(world)? {
             self.ring_mut().set_checked(tick - 1);
         } else {
-            self.ring_mut().differs.get_or_insert(tick);
+            self.ring_mut().note_difference(tick);
         }
         Ok(())
     }
@@ -695,15 +734,14 @@ impl GameplayHost {
         };
         let here = self.capture(world)?;
         let ran = (tick + 1..=to).try_for_each(|tick| self.play_on(world, tick));
-        if ran.is_err() {
-            // It didn't fail the first time.
-            let failed = self.tick() + 1;
-            self.ring_mut().differs.get_or_insert(failed);
-        } else if let Some((_, pictures, was)) = end {
-            pictures.iter().for_each(|&dt| world.update(dt));
-            self.compare(world, &was, last)?;
-        } else {
-            self.ring_mut().set_checked(tick);
+        match (ran, end) {
+            // That is noted already.
+            (Err(_), _) => {}
+            (Ok(()), Some((_, pictures, was))) => {
+                pictures.iter().for_each(|&dt| world.update(dt));
+                self.compare(world, &was, last)?;
+            }
+            (Ok(()), None) => self.ring_mut().set_checked(tick),
         }
         self.restore_whole(world, &here)
     }

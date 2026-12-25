@@ -1397,6 +1397,38 @@ fn a_state_of_a_breakpoint_without_a_history_is_made_when_the_tick_is_over() {
     assert_eq!(game.host.tick(), made);
 }
 
+/// It is a whole state and the ticks after it, and those lead elsewhere with what was loaded since.
+#[test]
+fn a_state_of_a_breakpoint_that_may_be_another_one_says_so() {
+    let mut game = Game::new(false);
+    game.host.keep_whole_every(60);
+    game.host.allow_states(true);
+    let line = game.line("this.seen +=");
+    (0..5).for_each(|_| game.step());
+    game.attach();
+    game.breakpoints(&[line]);
+    game.step();
+    assert!(game.host.save_state(&mut game.world, "here").unwrap().is_some());
+    game.breakpoints(&[]);
+    game.ask("continue", json!({"threadId":1}));
+    (0..3).for_each(|_| game.step());
+    for is_new in [false, true] {
+        if is_new {
+            game.world.note_given();
+        }
+        game.host.take_output();
+        assert_eq!(game.host.load_state(&mut game.world, "here").unwrap().tick, 5);
+        let said = game.host.take_output();
+        assert_eq!(said.contains("may not be exactly what it was"), is_new, "{said}");
+        (0..3).for_each(|_| game.step());
+    }
+    game.breakpoints(&[line]);
+    game.step();
+    // Nobody can say how this tick began, so the state has to wait for its end.
+    game.world.note_given();
+    assert_eq!(game.host.save_state(&mut game.world, "later").unwrap(), None);
+}
+
 #[test]
 fn a_state_of_a_breakpoint_stops_there_again() {
     for in_space in [false, true] {

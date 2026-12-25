@@ -30,6 +30,8 @@ struct Kept {
     whole: Rc<Whole>,
     /// What the ticks were given that lead from there to the state.
     ticks: Vec<Given>,
+    /// Of the history when it was made, see [`doubts`](super::super::ring::Ring::doubts).
+    doubts: u32,
     /// The pictures and the input of the tick that ran when it was made, which come once more after it is loaded. So the
     /// game stops at the same breakpoint again.
     next: Option<(Vec<f32>, TickInput)>,
@@ -83,7 +85,8 @@ impl GameplayHost {
     /// Keeps the game as it is now under `name`, in place of one that has the name already.
     ///
     /// While a debugger or a mistake holds the game in the middle of a tick, it is kept as it was before that tick, which
-    /// needs the history. Without one the state is made when the tick is over, and this gives `None`.
+    /// needs the history. Without one, or with one that no longer leads there, a debugger's state is made when the tick is
+    /// over, and this gives `None`.
     pub fn save_state(&mut self, world: &mut World, name: &str) -> Result<Option<SavedState>, GameplayError> {
         self.states_allowed()?;
         let name = name.trim();
@@ -93,7 +96,9 @@ impl GameplayHost {
         if self.last.is_some() {
             return Err(refused("the scene is ending, and a state can't be made of that"));
         }
-        let is_known = self.reachable(self.tick().saturating_sub(1)).is_ok();
+        self.ring.note_arrivals(world);
+        let before = self.tick().saturating_sub(1);
+        let is_known = self.reachable(before).is_ok() && self.ring.leads_to(before);
         if self.is_stopped() && !is_known {
             if !self.states.wanted.iter().any(|wanted| wanted == name) {
                 self.states.wanted.push(name.to_owned());
@@ -131,6 +136,8 @@ impl GameplayHost {
         if keep == Some("") {
             return Err(refused("a state needs a name"));
         }
+        self.ring.note_arrivals(world);
+        let is_doubtful = !kept.ticks.is_empty() && kept.doubts != self.ring.doubts();
         let now = self.state_of_now(world, keep.unwrap_or_default());
         let kept_now = match (keep, &now) {
             (Some(_), Ok(now)) => Some(now.clone()),
@@ -144,6 +151,12 @@ impl GameplayHost {
                 Ok(()) => why,
                 Err(worse) => refused(format!("{why}, and the game couldn't be put back either: {worse}")),
             });
+        }
+        if is_doubtful {
+            self.say(format!(
+                "the state \"{}\" was made in the middle of a second that is played again for it, and since then something was loaded or ticks came out another way. So the game may not be exactly what it was",
+                kept.told.name
+            ));
         }
         self.states.wanted.clear();
         if let Some(now) = kept_now {
@@ -251,6 +264,9 @@ impl GameplayHost {
         let (tick, whole, ticks, next) = if is_held {
             let tick = self.tick().saturating_sub(1);
             self.reachable(tick).map_err(|_| refused("the game stands in the middle of a tick, and without a history nobody knows how it began"))?;
+            if !self.ring.leads_to(tick) {
+                return Err(refused("the game stands in the middle of a tick, and its history can't be played again exactly, so nobody knows how it began"));
+            }
             let missing = || refused(format!("nothing leads to tick {tick}"));
             let first = self.ring.last_whole(tick).ok_or_else(missing)?;
             let whole = first.whole.clone().ok_or_else(missing)?;
@@ -263,7 +279,7 @@ impl GameplayHost {
         };
         let made = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |time| time.as_millis() as u64);
         let told = SavedState { name: name.to_owned(), tick, scene: self.scene_name(), bytes: whole.bytes(None), made };
-        Ok(Kept { told, is_on_the_way: self.recording, visit: self.states.visit, whole, ticks, next })
+        Ok(Kept { told, is_on_the_way: self.recording, visit: self.states.visit, whole, ticks, doubts: self.ring.doubts(), next })
     }
 
     fn put_state(&mut self, world: &mut World, kept: &Kept) -> Result<(), GameplayError> {

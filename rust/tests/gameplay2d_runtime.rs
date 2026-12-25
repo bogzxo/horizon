@@ -1342,6 +1342,26 @@ fn a_past_that_comes_out_another_way_is_said_and_not_shown() {
     there(&mut game, 130);
 }
 
+/// Whoever asks for the way of an entity has the ticks up to now compared with the game as it is.
+#[test]
+fn a_comparison_says_nothing_about_the_ticks_after_it() {
+    let mut game = Game::new(
+        "behaviour Probe { var sum: float = 0.0; on fixed_tick(dt) { this.sum += me.at.x; } }",
+        "entity Probe { at: (1, 0), Probe probe {} }",
+    );
+    game.host.record_history(500);
+    game.host.keep_whole_every(60);
+    let probe = game.entity("Probe");
+    game.steps(20);
+    assert_eq!(game.host.entity_trail(&mut game.world, probe).len(), 21);
+    assert_eq!(game.host.time_travel_status().differs, None);
+    game.steps(10);
+    game.world.transform_mut(probe).unwrap().position.x = 1_000.0;
+    game.steps(40);
+    game.host.rewind_to_tick(&mut game.world, 45).unwrap();
+    assert_eq!((game.host.tick(), game.host.time_travel_status().differs), (0, Some(60)));
+}
+
 #[test]
 fn a_change_from_outside_is_not_played_across() {
     let mut game = Game::new(
