@@ -4273,7 +4273,7 @@ impl GameplayHost {
             return Ok(ReloadReport::default());
         }
         // Going back to before a fault may have brought back other scripts than those it was compiled for.
-        let Made { prepared, sources, scenes, prefabs } = match made.filter(|made| made.prepared.follows(&self.vm)) {
+        let Made { prepared, sources, scenes, prefabs, .. } = match made.filter(|made| made.prepared.follows(&self.vm)) {
             Some(made) => made,
             None => self.order(edits).make()?,
         };

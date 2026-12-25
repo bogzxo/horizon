@@ -561,6 +561,25 @@ fn a_script_that_is_refused_waits_for_what_it_needs() {
     assert_eq!(game.walker("count"), 14.0);
 }
 
+/// Its file may be gone by now. It is tried again with each save, and stops none that is right without it.
+#[test]
+fn a_script_that_is_refused_stops_no_other() {
+    let mut game = Game::new(&[("Game.hor", GAME)]);
+    game.steps(3);
+    let first = game.save_beside(&[("New.hor", "behaviour {")]);
+    assert!(matches!(game.answers(1)[..], [(save, Some(_))] if save == first));
+    for (step, count) in [(10, 13.0), (20, 33.0)] {
+        let save = game.save_beside(&[("Game.hor", &counts(step))]);
+        assert_eq!(game.answers(1), [(save, None)]);
+        game.steps(1);
+        assert_eq!(game.walker("count"), count);
+    }
+    assert!(game.host.sources().iter().all(|source| source.path != "New.hor"));
+    let save = game.save_beside(&[("New.hor", "func one(): int { return 1; }\n")]);
+    assert_eq!(game.answers(1), [(save, None)]);
+    assert!(game.host.sources().iter().any(|source| source.path == "New.hor"));
+}
+
 #[test]
 fn saved_scripts_arrive_although_others_came_in_between() {
     let mut game = Game::new(&[("Game.hor", GAME), ("Other.hor", "func one(): int { return 1; }\n")]);

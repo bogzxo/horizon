@@ -6,7 +6,9 @@
 //!
 //! What is saved while the thread is busy waits for it, however many times that is, and is compiled at once then.
 //! Scripts that are refused are not forgotten: the next that are saved go on top of them, as they do in the files of
-//! the project. So a function that moves from one file to another arrives when both are saved.
+//! the project. So a function that moves from one file to another arrives when both are saved. If they don't compile
+//! together, the new ones are tried without them. A file with a mistake may be gone by now, or its change thrown away,
+//! and then it stops no other.
 use super::*;
 use crate::assets2d::Assets2D;
 use hidl_runtime::vm::reload::{Prepared, Replacing};
@@ -15,6 +17,8 @@ use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 /// All that is needed to compile the next scripts.
 pub(super) struct Order {
     sources: Vec<ScriptSource>,
+    /// What to compile if `sources` is refused.
+    or_else: Option<Vec<ScriptSource>>,
     rules: Rules,
     replacing: Replacing,
     assets: Option<Assets2D>,
@@ -24,6 +28,8 @@ pub(super) struct Order {
 pub(super) struct Made {
     pub prepared: Prepared,
     pub sources: Vec<ScriptSource>,
+    /// The scripts that were refused before are not in it.
+    without_older: bool,
     /// The scenes there are now, by name and file. Some may be newer than the game.
     pub scenes: Vec<(String, String)>,
     pub prefabs: Vec<(String, String)>,
@@ -34,17 +40,30 @@ impl Order {
         let documents = self.assets.as_ref().map(|assets| crate::gameplay::project::documents_in(assets.store()));
         let (scenes, prefabs) = documents.unwrap_or_default();
         add_named(&mut self.rules.scenes, scenes);
-        let texts = transform_sources(&self.sources, &self.rules)?;
+        let sources = std::mem::take(&mut self.sources);
+        let (prepared, sources, without_older) = match self.prepare(&sources) {
+            Ok(prepared) => (prepared, sources, false),
+            Err(why) => {
+                // What is wrong is told for all of them, as they are in the files of the project.
+                let newer = self.or_else.take().and_then(|newer| Some((self.prepare(&newer).ok()?, newer)));
+                let (prepared, newer) = newer.ok_or(why)?;
+                (prepared, newer, true)
+            }
+        };
+        Ok(Made { prepared, sources, without_older, scenes: self.rules.scenes, prefabs })
+    }
+
+    fn prepare(&self, sources: &[ScriptSource]) -> Result<Prepared, GameplayError> {
+        let texts = transform_sources(sources, &self.rules)?;
         let modules: Vec<Module<'_>> = texts.iter().map(|(path, source)| Module { path, source }).collect();
         let resolution = hidl_compiler::resolve_with_effects(&modules, &host_names(self.rules.is_3d));
         if !resolution.errors.is_empty() {
             return Err(GameplayError::Compile(CompileError::Type(resolution.errors.clone()).lines(&resolution)));
         }
-        let prepared = self.replacing.changes(&resolution).map_err(|e| match e {
+        self.replacing.changes(&resolution).map_err(|e| match e {
             Refused::Compile(e) => GameplayError::Compile(e.lines(&resolution)),
             e => GameplayError::Reload(hidl_debug::describe_reload_error(&e)),
-        })?;
-        Ok(Made { prepared, sources: self.sources, scenes: self.rules.scenes, prefabs })
+        })
     }
 
     /// Makes it on threads of its own. The others may belong to the game, whose frame must not wait for a piece of
@@ -90,6 +109,8 @@ pub struct Reloaded {
 #[derive(Default)]
 struct Batch {
     edits: Vec<ScriptSource>,
+    /// Scripts that were refused before, and that none of `edits` replaces.
+    older: Vec<ScriptSource>,
     saves: Vec<u64>,
 }
 
@@ -153,7 +174,7 @@ impl GameplayHost {
 
     /// Between two ticks: lets scripts that have been compiled take the place of those that run. Never waits.
     pub fn finish_reloads(&mut self, world: &mut World) {
-        let Some((batch, progress)) = self.reloads.runs.take() else { return };
+        let Some((mut batch, progress)) = self.reloads.runs.take() else { return };
         let made = match progress {
             Progress::Ready(made) => Ok(*made),
             Progress::Compiles(made) => match made.try_recv() {
@@ -174,12 +195,21 @@ impl GameplayHost {
             }
             // Other scripts run by now, because a debugger came or the game went back. At a fault it goes back first.
             Ok(made) if self.fault.is_none() && !made.prepared.follows(&self.vm) => return self.compile(batch),
-            Ok(made) => self.reload_with(world, &batch.edits, Some(made)),
-            Err(why) => Err(why),
+            Ok(made) => {
+                if made.without_older {
+                    self.reloads.refused = std::mem::take(&mut batch.older);
+                }
+                batch.edits.append(&mut batch.older);
+                self.reload_with(world, &batch.edits, Some(made))
+            }
+            Err(why) => {
+                batch.edits.append(&mut batch.older);
+                Err(why)
+            }
         };
         let paths: Vec<_> = batch.edits.iter().map(|edit| edit.path.clone()).collect();
         if result.is_err() {
-            self.reloads.refused = batch.edits;
+            self.reloads.refused.append(&mut batch.edits);
         }
         let said = batch.saves.into_iter().map(|save| Reloaded { save, paths: paths.clone(), result: result.clone() });
         self.reloads.done.extend(said);
@@ -190,7 +220,7 @@ impl GameplayHost {
     pub(crate) fn forget_saved(&mut self, newer: &[ScriptSource]) {
         let is_old = |edit: &ScriptSource| newer.iter().any(|newer| newer.path == edit.path);
         let Reloads { runs, waits, refused, .. } = &mut self.reloads;
-        let runs = runs.iter_mut().map(|(batch, _)| &mut batch.edits);
+        let runs = runs.iter_mut().flat_map(|(batch, _)| [&mut batch.edits, &mut batch.older]);
         for edits in runs.chain([&mut waits.edits, refused]) {
             edits.retain(|edit| !is_old(edit));
         }
@@ -202,6 +232,7 @@ impl GameplayHost {
         join(&mut sources, edits);
         Order {
             sources,
+            or_else: None,
             rules: self.rules.clone(),
             replacing: self.vm.replacing(),
             assets: self.assets.as_ref().map(|assets| assets.assets().clone()),
@@ -211,14 +242,19 @@ impl GameplayHost {
     fn compile_waiting(&mut self) {
         let mut batch = std::mem::take(&mut self.reloads.waits);
         if !batch.saves.is_empty() {
-            let newer = std::mem::replace(&mut batch.edits, std::mem::take(&mut self.reloads.refused));
-            join(&mut batch.edits, &newer);
+            batch.older = std::mem::take(&mut self.reloads.refused);
+            batch.older.retain(|old| batch.edits.iter().all(|edit| edit.path != old.path));
             self.compile(batch);
         }
     }
 
     fn compile(&mut self, batch: Batch) {
-        let made = self.order(&batch.edits).make_beside();
-        self.reloads.runs = Some((batch, Progress::Compiles(made)));
+        let mut order = self.order(&batch.edits);
+        if !batch.older.is_empty() {
+            let newer = order.sources.clone();
+            join(&mut order.sources, &batch.older);
+            order.or_else = Some(newer);
+        }
+        self.reloads.runs = Some((batch, Progress::Compiles(order.make_beside())));
     }
 }
