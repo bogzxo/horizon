@@ -1306,7 +1306,6 @@ impl Extractor3D {
                     Some(material)
                 };
                 let count = (ready.mesh.header().material_slot_count as usize).max(1);
-                let sways = ready.mesh.header().flags & CLUSTER_SWAYS != 0;
                 let run = self.materials.acquire((0..count).map(|i| {
                     let name = ready.slots.get(i).map_or("", String::as_str);
                     let metres = ready.texture_metres.get(i).copied().unwrap_or(f32::INFINITY);
@@ -1320,7 +1319,7 @@ impl Extractor3D {
                     } else if let Some(block) = block(name) {
                         block.into()
                     } else if let Some(from) = own {
-                        imported(from, sways, &ready.textures, metres, &mut self.textures, &mut self.used)
+                        imported(from, &ready.textures, metres, &mut self.textures, &mut self.used)
                     } else {
                         GpuMaterial::default().into()
                     }
@@ -1333,7 +1332,7 @@ impl Extractor3D {
                 };
                 slot.raster = self.materials.raster_flags(run, cooked, |i| ready.outlined.get(i) == Some(&true));
                 slot.glass = self.materials.has_glass(run);
-                slot.sways = sways;
+                slot.sways = ready.mesh.header().flags & CLUSTER_SWAYS != 0;
             }
             if let Some(old) = old {
                 self.materials.release(old);

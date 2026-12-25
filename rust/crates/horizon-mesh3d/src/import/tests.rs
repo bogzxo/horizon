@@ -625,6 +625,45 @@ fn materials_and_textures_are_read() {
     assert!((mesh.mesh.uvs[corner] - Vec2::new(2.5, -2.0)).length() < 1e-5);
 }
 
+/// Nobody has to call a leaf one. What the file says comes first, then what it looks like, and the name only where there are no holes.
+#[test]
+fn light_comes_through_leaves_whatever_their_name_is() {
+    let png = |pixels: &[u8]| {
+        let mut picture = vec![];
+        let encoder = image::codecs::png::PngEncoder::new(&mut picture);
+        image::ImageEncoder::write_image(encoder, pixels, 2, 1, image::ExtendedColorType::Rgba8).unwrap();
+        picture
+    };
+    let through = |pixels: &[u8], material: serde_json::Value| {
+        let (mut json, blob) = textured(&png(pixels));
+        json["materials"] = json!([material]);
+        load(&json, &blob).unwrap().materials[0].translucency
+    };
+    let sheet = |name: &str, mode: &str, two_sided: bool, metal: f32| {
+        json!({ "name": name, "alphaMode": mode, "doubleSided": two_sided, "pbrMetallicRoughness":
+            {"metallicFactor": metal, "baseColorTexture": {"index": 0}} })
+    };
+    let holes = [0, 90, 0, 255, 0, 90, 0, 0];
+    let solid = [0, 90, 0, 255, 0, 90, 0, 255];
+    assert_eq!(through(&holes, sheet("dandelion_01", "MASK", true, 0.0)), 0.6);
+    assert_eq!(through(&holes, sheet("celandine_01", "BLEND", true, 0.0)), 0.6);
+    assert_eq!(through(&holes, sheet("Fence", "MASK", true, 1.0)), 0.0, "wire is metal");
+    assert_eq!(through(&holes, sheet("Label", "MASK", false, 0.0)), 0.0, "one side is a sticker");
+    assert_eq!(through(&solid, sheet("Fir needles", "OPAQUE", true, 0.0)), 0.6);
+    assert_eq!(through(&solid, sheet("Bark", "OPAQUE", true, 0.0)), 0.0);
+    // Metal in a picture counts where something is seen. Here only the hole has it.
+    let mut fence = sheet("dandelion_01", "MASK", true, 1.0);
+    fence["pbrMetallicRoughness"]["metallicRoughnessTexture"] = json!({"index": 0});
+    assert_eq!(through(&[0, 90, 0, 255, 0, 90, 255, 0], fence.clone()), 0.6);
+    assert_eq!(through(&[0, 90, 255, 255, 0, 90, 0, 0], fence), 0.0);
+    // The file has the last word, also when it says none.
+    for says in [0.25, 0.0] {
+        let mut leaf = sheet("Leaves", "MASK", true, 0.0);
+        leaf["extensions"] = json!({"KHR_materials_diffuse_transmission": {"diffuseTransmissionFactor": says}});
+        assert_eq!(through(&holes, leaf), says);
+    }
+}
+
 #[test]
 fn a_blended_sheet_with_holes_is_cut_out() {
     let leaves = |pixels: &[u8], factor: f32| {
