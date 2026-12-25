@@ -165,7 +165,8 @@ fn step(world: &mut World, dt: f32) {
         if world.resources.contains::<Happenings>() {
             let made_of = made_of(world, step.on, Some(step.at));
             let one = Happening { what: What::Step, place: step.at, size: 0.15, strength: STEP * step.loud, made_of, on: Some(step.on), by: Some(id) };
-            world.resources.get_or_default::<Happenings>().tell(one);
+            // The feet have found the ground only now, when the tick is over for all else.
+            world.resources.get_or_default::<Happenings>().tell_late(one);
         }
         let Some(sound) = walk.sound(world, id, &from, step) else { continue };
         world.resources.get_or_default::<SoundRequests3D>().play_at(sound, step.at);
