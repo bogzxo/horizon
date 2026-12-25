@@ -94,7 +94,7 @@ publish.workspace = true
 [features]
 allocation-counts = ["dep:allocation-counter"]
 default = ["gameplay", "assets", "tools", "audio", "editor", "effects", "gamepad", "scripting"]
-scripting = ["gameplay", "assets", "dep:hidl-compiler", "dep:hidl-runtime", "dep:hidl-aot", "dep:hidl-native", "dep:hidl-std", "dep:hidl-debug"]
+scripting = ["gameplay", "assets", "dep:horizon-tween", "dep:hidl-compiler", "dep:hidl-runtime", "dep:hidl-aot", "dep:hidl-native", "dep:hidl-std", "dep:hidl-debug"]
 gameplay = ["dep:horizon-physics2d", "horizon-physics2d/gpu-particles", "dep:horizon-particles", "horizon-tilemap?/physics2d", "horizon-tilemap?/particles"]
 assets = ["dep:horizon-hidl", "dep:horizon-content", "dep:horizon-atlas", "horizon-atlas/content", "dep:horizon-tilemap", "horizon-tilemap/content", "horizon-audio?/content"]
 tools = ["dep:horizon-tooling", "dep:horizon-bridge"]

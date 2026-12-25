@@ -1,0 +1,836 @@
+//! What scripts of a 2D project do with the sounds and the animated sprites of their scene.
+#![cfg(all(feature = "scripting", feature = "audio", feature = "assets"))]
+
+use std::{collections::BTreeMap, io, path::PathBuf, sync::Arc};
+
+use horizon::{
+    assets2d::{Assets2D, SceneAssets, SpriteSource},
+    audio::{AudioMixer, SceneAudioSource2D},
+    components2d::{Animator2D, DebugDraw2D, ParticleEmitter, SpriteRenderer},
+    camera::Camera2DControllerComponent,
+    content::{ContentStore, MemorySource},
+    gameplay::{GameplayHost, ProjectFiles, ScriptProject, TickInput},
+    glam::Vec2,
+    hidl::Value,
+    scene::{EntityId, World},
+};
+
+const DT: f32 = 1.0 / 64.0;
+const RATE: u32 = 48_000;
+
+/// Two clips of two pictures, a quarter of a second each.
+const SHEET: &str = r#"let sheet = {
+    images: {
+        strip: {
+            file: "strip.png",
+            cell: (4, 4),
+            sprites: {
+                idle: { cell: (0, 0), step: (4, 0), frames: 2, time: 0.25, repeat: 0 },
+                run: { cell: (2, 0), step: (4, 0), frames: 2, time: 0.25, repeat: 0 },
+            },
+        },
+    },
+};
+"#;
+
+struct Files(BTreeMap<String, Vec<u8>>);
+
+impl ProjectFiles for Files {
+    fn list(&self) -> Vec<String> {
+        self.0.keys().cloned().collect()
+    }
+
+    fn read(&self, path: &str) -> io::Result<Vec<u8>> {
+        self.0.get(path).cloned().ok_or_else(|| io::ErrorKind::NotFound.into())
+    }
+}
+
+fn png(width: u32, height: u32) -> Vec<u8> {
+    let mut out = io::Cursor::new(Vec::new());
+    image::RgbaImage::from_pixel(width, height, image::Rgba([255; 4])).write_to(&mut out, image::ImageFormat::Png).unwrap();
+    out.into_inner()
+}
+
+/// One second of a loud square wave.
+fn wav() -> Vec<u8> {
+    let samples: Vec<u8> =
+        (0..RATE).flat_map(|n| if n / 50 % 2 == 0 { 20_000i16 } else { -20_000 }.to_le_bytes()).collect();
+    let mut out = b"RIFF".to_vec();
+    out.extend((36 + samples.len() as u32).to_le_bytes());
+    out.extend(b"WAVEfmt ");
+    out.extend(16u32.to_le_bytes());
+    out.extend([1u16, 1].map(u16::to_le_bytes).concat());
+    out.extend([RATE, RATE * 2].map(u32::to_le_bytes).concat());
+    out.extend([2u16, 16].map(u16::to_le_bytes).concat());
+    out.extend(b"data");
+    out.extend((samples.len() as u32).to_le_bytes());
+    out.extend(samples);
+    out
+}
+
+struct Game {
+    host: GameplayHost,
+    world: World,
+    mixer: Arc<AudioMixer>,
+}
+
+impl Game {
+    fn new(script: &str, scene: &str) -> Self {
+        Self::of("project {}", script, scene, None)
+    }
+
+    /// `saves` is where the player's things are kept.
+    fn of(manifest: &str, script: &str, scene: &str, saves: Option<PathBuf>) -> Self {
+        let text = |text: &str| text.as_bytes().to_vec();
+        let files = [
+            ("project.hor", text(manifest)),
+            ("scripts/Probe.hor", text(script)),
+            ("scenes/Main.scene.hor", text(&format!("scene 2d\n{scene}"))),
+            ("assets/strip.sheet.hor", text(SHEET)),
+            ("assets/strip.png", png(16, 4)),
+            ("assets/flat.png", png(8, 8)),
+            ("assets/tone.wav", wav()),
+        ];
+        let files: BTreeMap<_, _> = files.into_iter().map(|(path, bytes)| (path.to_owned(), bytes)).collect();
+        let project = ScriptProject { saves, ..ScriptProject::scan(&Files(files.clone())) };
+        let source = MemorySource::from_entries(files).unwrap();
+        let assets = Assets2D::new(Arc::new(ContentStore::new(Arc::new(source))));
+        let scope = SceneAssets::new(&assets, "scenes/Main.scene.hor");
+        let host = GameplayHost::for_project(project, Some(scope.clone())).unwrap_or_else(|error| panic!("{error}"));
+        let mut world = World::new();
+        let mixer = Arc::new(AudioMixer::new(RATE));
+        world.resources.insert(scope.clone());
+        world.resources.insert(mixer.clone());
+        let scene = scope.scene_spec("scenes/Main.scene.hor").unwrap();
+        let report = scene.apply_with(&mut world, host.registry(), Some(&scope));
+        assert!(report.is_clean(), "{report:?}");
+        world.initialize_all();
+        Self { host, world, mixer }
+    }
+
+    /// A tick as the player runs it.
+    fn step(&mut self) {
+        self.host.step(&mut self.world, DT, &TickInput::default()).unwrap_or_else(|error| panic!("{error}"));
+        self.host.play_sounds(&mut self.world);
+        self.world.update(DT);
+    }
+
+    fn steps(&mut self, count: usize) {
+        (0..count).for_each(|_| self.step());
+    }
+
+    fn entity(&self, name: &str) -> EntityId {
+        self.world.find(name).unwrap()
+    }
+
+    fn text(&self, field: &str) -> String {
+        match self.host.script_field(self.entity("Probe"), "probe", field) {
+            Some(Value::String(text)) => text,
+            other => panic!("{field} is {other:?}"),
+        }
+    }
+
+    fn is_playing(&self, name: &str) -> bool {
+        self.world.get::<SceneAudioSource2D>(self.entity(name)).unwrap().is_playing()
+    }
+
+    fn loudest(&self) -> f32 {
+        self.mixer.render_frames(4_800).iter().fold(0.0, |loudest, sample| sample.abs().max(loudest))
+    }
+
+    /// Where the picture that is shown lies in the strip, in pictures.
+    fn picture(&self, name: &str) -> f32 {
+        let frame = self.world.get::<SpriteRenderer>(self.entity(name)).unwrap().frame.as_ref().unwrap();
+        assert_eq!(frame.frame_size, Vec2::splat(4.0));
+        frame.source.x / 4.0
+    }
+
+    fn animator(&self, name: &str) -> &Animator2D {
+        self.world.get::<Animator2D>(self.entity(name)).unwrap()
+    }
+}
+
+#[test]
+fn a_script_starts_and_stops_a_sound() {
+    let mut game = Game::new(
+        "behaviour Probe {
+    var tick: int = 0;
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if this.tick == 2 { scene.Horn.sound.play(); }
+        if this.tick == 4 { scene.Horn.sound.stop(); }
+    }
+}",
+        r#"entity Probe { Probe probe {} }
+        entity Horn { AudioSource2D sound { audio: "assets/tone.wav", spatialize: false } }"#,
+    );
+    game.step();
+    assert!(!game.is_playing("Horn"));
+    assert_eq!(game.loudest(), 0.0);
+    game.step();
+    assert!(game.is_playing("Horn"));
+    assert!(game.loudest() > 0.1);
+    game.steps(2);
+    assert!(!game.is_playing("Horn"));
+    game.loudest();
+    assert_eq!(game.loudest(), 0.0);
+}
+
+#[test]
+fn a_sound_can_start_with_its_scene() {
+    let game = |autoplay| {
+        let scene = format!(
+            r#"entity Probe {{ Probe probe {{}} }}
+            entity Wind {{ AudioSource2D sound {{ audio: "assets/tone.wav", loop: true, spatialize: false, autoplay: {autoplay} }} }}"#
+        );
+        let mut game = Game::new("behaviour Probe {}", &scene);
+        game.step();
+        game.loudest()
+    };
+    assert!(game(true) > 0.1);
+    assert_eq!(game(false), 0.0);
+}
+
+#[test]
+fn going_back_keeps_the_sounds_of_the_scene() {
+    let mut game = Game::new(
+        "behaviour Probe {
+    var tick: int = 0;
+    on fixed_tick(dt) { this.tick += 1; if this.tick == 20 { scene.Horn.sound.play(); } }
+}",
+        r#"entity Probe { Probe probe {} }
+        entity Wind { AudioSource2D sound { audio: "assets/tone.wav", loop: true, spatialize: false, autoplay: true } }
+        entity Horn { AudioSource2D sound { audio: "assets/tone.wav", spatialize: false } }"#,
+    );
+    game.host.record_history(60);
+    game.steps(30);
+    assert_eq!(game.mixer.playing(), 2);
+    game.host.rewind_to_tick(&mut game.world, 10).unwrap();
+    game.step();
+    assert!(game.is_playing("Wind"));
+    assert!(!game.is_playing("Horn"));
+    game.loudest();
+    assert_eq!(game.mixer.playing(), 1, "no voice is left from the time that is undone");
+    game.steps(9);
+    assert!(game.is_playing("Horn"));
+}
+
+const SPRITE: &str = r#"entity Probe { Probe probe {} }
+    entity Hero {
+        Sprite2D sprite { asset: "assets/strip.sheet.hor", sprite_name: "idle" },
+        Animator2D animator {},
+    }"#;
+
+#[test]
+fn a_sprite_plays_the_animation_of_its_sheet() {
+    let mut game = Game::new("behaviour Probe {}", SPRITE);
+    let mut seen = Vec::new();
+    for _ in 0..40 {
+        game.step();
+        let picture = game.picture("Hero");
+        if seen.last() != Some(&picture) {
+            seen.push(picture);
+        }
+    }
+    assert_eq!(seen, [0.0, 1.0, 0.0]);
+}
+
+#[test]
+fn a_script_can_say_what_is_played_in_each_tick() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var seen: text = "";
+    on fixed_tick(dt) {
+        this.tick += 1;
+        let animator = scene.Hero.animator;
+        if this.tick < 40 { animator.play("run"); }
+        if this.tick == 10 { this.seen = $"{animator.clip} {animator.playing}"; }
+        if this.tick == 40 { animator.time = 0; }
+        if this.tick == 50 { animator.stop(); }
+        if this.tick == 60 { animator.play("idle"); animator.speed = 2.0; }
+    }
+}"#,
+        SPRITE,
+    );
+    game.steps(10);
+    assert_eq!(game.text("seen"), "run true");
+    assert_eq!((game.picture("Hero"), game.animator("Hero").time()), (2.0, 10.0 * DT));
+    game.steps(10);
+    assert_eq!(game.picture("Hero"), 3.0, "it goes on although it is asked for in each tick");
+    game.steps(20);
+    assert_eq!((game.picture("Hero"), game.animator("Hero").time()), (2.0, DT), "it began again");
+    game.steps(15);
+    assert!(!game.animator("Hero").playing);
+    assert_eq!(game.animator("Hero").time(), 10.0 * DT);
+    game.steps(5);
+    let animator = game.animator("Hero");
+    assert_eq!((animator.clip.as_str(), animator.speed, animator.time()), ("idle", 2.0, 2.0 * DT));
+    assert_eq!(game.picture("Hero"), 0.0);
+}
+
+#[test]
+fn the_end_of_a_clip_is_told_once_and_again_after_going_back() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var log: text = "";
+    on ready { nodes.Body.animator.loop = false; nodes.Body.animator.play("run"); }
+    on fixed_tick(dt) { this.tick += 1; }
+    func on_finished(clip: text) {
+        this.log += $"{clip}@{this.tick} ";
+        if clip == "run" { nodes.Body.animator.play("idle"); }
+    }
+}"#,
+        r#"entity Probe {
+            Probe probe {},
+            entity Body { Sprite2D sprite { asset: "assets/strip.sheet.hor" }, Animator2D animator {} },
+        }"#,
+    );
+    game.host.record_history(200);
+    game.steps(100);
+    let log = game.text("log");
+    assert_eq!((log.matches("run@").count(), log.matches("idle@").count()), (1, 1), "{log}");
+    game.host.rewind_to_tick(&mut game.world, 20).unwrap();
+    assert_eq!(game.text("log"), "");
+    game.steps(80);
+    assert_eq!(game.text("log"), log);
+}
+
+#[test]
+fn a_clip_stays_at_its_end_until_a_script_sets_the_time() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var ends: int = 0;
+    on ready { me.animator.loop = false; }
+    on fixed_tick(dt) {
+        this.tick += 1;
+        me.animator.play("run");
+        if this.tick == 200 { me.animator.time = 0; }
+    }
+    func on_finished(clip: text) { this.ends += 1; }
+}"#,
+        r#"entity Probe { Probe probe {}, Sprite2D sprite { asset: "assets/strip.sheet.hor" }, Animator2D animator {} }"#,
+    );
+    game.steps(190);
+    let last = (game.picture("Probe"), game.animator("Probe").time());
+    assert_eq!(number(&game, "ends"), 1.0);
+    game.steps(9);
+    assert_eq!((game.picture("Probe"), game.animator("Probe").time()), last);
+    game.step();
+    assert_eq!(game.animator("Probe").time(), DT);
+    game.steps(190);
+    assert_eq!(number(&game, "ends"), 2.0);
+}
+
+#[test]
+fn a_script_gives_a_sprite_a_sheet() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if this.tick == 2 { scene.Hero.sprite.asset = "assets/strip.sheet.hor"; scene.Hero.animator.play("run"); }
+    }
+}"#,
+        r#"entity Probe { Probe probe {} }
+        entity Hero { Sprite2D sprite { asset: "assets/flat.png" }, Animator2D animator {} }"#,
+    );
+    game.steps(3);
+    assert_eq!(game.world.get::<SpriteSource>(game.entity("Hero")).unwrap().asset_path, "assets/strip.sheet.hor");
+    assert_eq!(game.picture("Hero"), 2.0);
+    game.steps(16);
+    assert_eq!(game.picture("Hero"), 3.0);
+}
+
+#[test]
+fn a_sound_outlives_the_entity_that_asked_for_it() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    on fixed_tick(dt) {
+        play_sound("assets/tone.wav", at: me.at, volume: 0.5);
+        destroy(me);
+    }
+}"#,
+        "entity Probe { at: (10, 0), Probe probe {} }",
+    );
+    game.host.record_history(60);
+    game.step();
+    assert!(game.world.find("Probe").is_none());
+    game.steps(3);
+    assert_eq!(game.mixer.playing(), 1, "it is played once");
+    let loud = game.loudest();
+    assert!(loud > 0.1 && loud < 0.4, "{loud}");
+}
+
+/// A floor from -100 to 100 whose upper edge is at 0, a wall whose left edge is at 40, and the one who asks.
+const ROOM: &str = r#"entity Probe { at: (0, 10), Collider2D hull { size: (8, 8) }, Probe probe {} }
+    entity Floor { at: (0, -10), Collider2D box { size: (200, 20) } }
+    entity Wall { at: (50, 20), Collider2D box { size: (20, 40) } }"#;
+
+#[test]
+fn a_script_looks_with_rays_and_circles() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var seen: text = "";
+    var near: text = "";
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if this.tick != 3 { return; }
+        let wall = physics2d.raycast(me.at, vec2(1.0, 0.0), 100.0);
+        let none = physics2d.raycast(me.at, vec2(1.0, 0.0), 30.0);
+        this.seen = $"{wall.entity.name} {wall.distance} {wall.normal.x} {none == null}";
+        for thing in physics2d.overlap(me.at, 45.0) { this.near += thing.name + " "; }
+    }
+}"#,
+        ROOM,
+    );
+    game.steps(3);
+    assert_eq!(game.text("seen"), "Wall 40 -1 true");
+    assert_eq!(game.text("near"), "Floor Wall ", "without the one who asks");
+}
+
+#[test]
+fn a_script_finds_the_place_under_the_pointer() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var seen: text = "";
+    on fixed_tick(dt) {
+        let view = scene.Camera.view;
+        let goal = view.place(input.pointer());
+        let back = view.project(goal);
+        this.seen = $"{round(goal.x)} {round(goal.y)} {round(back.x * 10.0)} {round(back.y * 10.0)}";
+    }
+}"#,
+        r#"entity Probe { Probe probe {} }
+        entity Camera { at: (100, 50), Camera2D view { viewport: (320, 180), zoom: 1 } }"#,
+    );
+    let input = TickInput::default().with("pointer_x", 1.0, false, false).with("pointer_y", -0.5, false, false);
+    game.host.step(&mut game.world, DT, &input).unwrap();
+    assert_eq!(game.text("seen"), "190 5 10 -5");
+}
+
+#[test]
+fn a_script_shakes_bursts_and_pushes_and_again_after_going_back() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if this.tick != 5 { return; }
+        scene.Camera.view.shake(6.0, 300ms);
+        scene.Sparks.sparks.burst(20);
+        scene.Sparks.sparks.burst(5);
+        scene.Crate.body.push(vec2(30.0, 0.0));
+    }
+}"#,
+        r#"entity Probe { Probe probe {} }
+        entity Camera { Camera2D view { viewport: (320, 180), zoom: 1 } }
+        entity Sparks { ParticleEmitter2D sparks { emitting: false, rate: 0 } }
+        entity Crate { RigidBody2D body { mass: 2, gravity_scale: 0, box_size: (8, 8) } }"#,
+    );
+    game.host.record_history(60);
+    game.steps(4);
+    assert_eq!(game.world.transform(game.entity("Crate")).unwrap().position, Vec2::ZERO);
+    game.steps(4);
+    let state = |game: &Game| {
+        let sparks = game.world.get::<ParticleEmitter>(game.entity("Sparks")).unwrap().count();
+        let camera = game.world.get::<Camera2DControllerComponent>(game.entity("Camera")).unwrap();
+        (sparks, camera.camera.position != Vec2::ZERO, game.world.transform(game.entity("Crate")).unwrap().position)
+    };
+    let seen = state(&game);
+    assert_eq!((seen.0, seen.1), (25, true));
+    assert!(seen.2.x > 0.5 && seen.2.y == 0.0, "{}", seen.2);
+    game.host.rewind_to_tick(&mut game.world, 3).unwrap();
+    assert_eq!(state(&game).0, 0);
+    game.steps(5);
+    assert_eq!(state(&game).0, 25);
+    assert_eq!(state(&game).2, seen.2);
+}
+
+#[test]
+fn an_emitter_throws_what_its_scene_says_once() {
+    let mut game = Game::new(
+        "behaviour Probe { var tick: int = 0; on fixed_tick(dt) { this.tick += 1; if this.tick == 5 { me.sparks.burst(4); } } }",
+        "entity Probe { Probe probe {}, ParticleEmitter2D sparks { emitting: false, burst_at_start: 30, lifetime: 9 } }",
+    );
+    let count = |game: &Game| game.world.get::<ParticleEmitter>(game.entity("Probe")).unwrap().count();
+    game.host.record_history(60);
+    game.step();
+    assert_eq!(count(&game), 30);
+    game.steps(3);
+    assert_eq!(count(&game), 30);
+    game.steps(6);
+    assert_eq!(count(&game), 34);
+    game.host.rewind_to_tick(&mut game.world, 2).unwrap();
+    assert_eq!(count(&game), 30);
+    game.step();
+    assert_eq!(count(&game), 30, "it began long ago");
+}
+
+fn number(game: &Game, field: &str) -> f64 {
+    let value = game.host.script_field(game.entity("Probe"), "probe", field);
+    value.as_ref().and_then(Value::as_f64).unwrap_or_else(|| panic!("{field} is {value:?}"))
+}
+
+#[test]
+fn a_field_moves_softly_to_another_value() {
+    // The share of the way after half of the time.
+    for (ease, half) in [("linear", 0.5), ("in_quad", 0.25), ("out_quad", 0.75)] {
+        let script = format!(
+            r#"behaviour Probe {{
+    var height: f32 = 0.0;
+    var done: int = 0;
+    var tick: int = 0;
+    on fixed_tick(dt) {{ this.tick += 1; if this.tick == 1 {{ this.rise(); }} }}
+    func rise() {{
+        await tween(this.height, to: 100.0, time: 500ms, ease: {ease});
+        this.done = this.tick;
+    }}
+}}"#
+        );
+        for rate in [32.0, 64.0] {
+            let mut game = Game::new(&script, "entity Probe { Probe probe {} }");
+            let half_way = (rate / 4.0) as usize;
+            let steps = |game: &mut Game, count: usize| {
+                for _ in 0..count {
+                    game.host.step(&mut game.world, 1.0 / rate as f32, &TickInput::default()).unwrap();
+                }
+            };
+            steps(&mut game, 1);
+            assert_eq!(number(&game, "height"), 0.0);
+            steps(&mut game, half_way);
+            assert!((number(&game, "height") - 100.0 * half).abs() < 1e-3, "{ease} at {rate}: {}", number(&game, "height"));
+            steps(&mut game, half_way - 1);
+            assert!(number(&game, "height") < 100.0 && number(&game, "done") == 0.0);
+            steps(&mut game, 2);
+            assert_eq!(number(&game, "height"), 100.0, "{ease} at {rate}");
+            assert!(number(&game, "done") > 0.0);
+        }
+    }
+}
+
+#[test]
+fn going_back_leads_into_the_middle_of_a_tween() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if this.tick == 1 { tween(scene.Gate.at, to: vec2(0.0, 64.0), time: 1s); }
+        if this.tick == 40 { tween(scene.Gate.at, to: vec2(0.0, 0.0), time: 500ms); }
+        if this.tick == 60 { destroy(scene.Gate); }
+    }
+}"#,
+        "entity Probe { Probe probe {} } entity Gate { Sprite2D sprite {} }",
+    );
+    game.host.record_history(100);
+    let height = |game: &Game| game.world.transform(game.entity("Gate")).unwrap().position.y;
+    game.steps(20);
+    let early = height(&game);
+    assert!((early - 19.0).abs() < 1.01, "{early}");
+    game.steps(20);
+    let turned = height(&game);
+    game.steps(10);
+    let late = height(&game);
+    assert!(late < turned, "the second one took over, {late} after {turned}");
+    // It ends with its entity.
+    game.steps(40);
+    assert!(game.world.find("Gate").is_none());
+    game.host.rewind_to_tick(&mut game.world, 20).unwrap();
+    assert_eq!(height(&game), early);
+    game.steps(30);
+    assert_eq!(height(&game), late);
+}
+
+#[test]
+fn a_tween_is_a_task() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var left: f32 = 0.0;
+    var right: f32 = 0.0;
+    var far: f32 = 0.0;
+    var said: text = "";
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if this.tick == 1 { this.both(); this.first(); this.gate(); }
+        if this.tick == 5 { tween(this.far, to: 0.0, time: 1s); }
+        if this.tick == 8 { destroy(scene.Gate); }
+    }
+    func say(what: text) { this.said += $"{what}{this.tick} "; }
+    func both() {
+        await all(tween(this.left, to: 1.0, time: 100ms), tween(this.right, to: 2.0, time: 200ms));
+        this.say($"both {this.left} {this.right} at ");
+    }
+    func first() {
+        let way = tween(this.far, to: 100.0, time: 10s);
+        this.say("on ");
+        let got_there = await way;
+        this.say($"replaced {got_there} at ");
+    }
+    func gate() {
+        let got_there = await tween(scene.Gate.at, to: vec2(0.0, 64.0), time: 10s);
+        this.say($"gone {got_there} at ");
+    }
+}"#,
+        "entity Probe { Probe probe {} } entity Gate { Sprite2D sprite {} }",
+    );
+    game.host.record_history(60);
+    game.steps(20);
+    let said = game.text("said");
+    // What waited goes on before the scripts count the tick.
+    assert!(said.starts_with("on 1 replaced false at 5 "), "{said}");
+    assert!(said.contains("gone false at 8 ") && said.contains("both 1 2 at "), "{said}");
+    game.host.rewind_to_tick(&mut game.world, 3).unwrap();
+    game.steps(17);
+    assert_eq!(game.text("said"), said);
+}
+
+/// Whoever waits with a limit goes on when it is over, and the field stays where it got to.
+#[test]
+fn a_tween_that_takes_too_long_is_given_up() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    var slow: f32 = 0.0;
+    var quick: f32 = 0.0;
+    var said: text = "";
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if this.tick == 1 { this.wait_for_slow(); this.wait_for_quick(); }
+    }
+    func wait_for_slow() {
+        let got_there = try await tween(this.slow, to: 640.0, time: 10s) within 10fr else false;
+        this.said += $"slow {got_there} ";
+    }
+    func wait_for_quick() {
+        let got_there = try await tween(this.quick, to: 1.0, time: 100ms) within 1s else false;
+        this.said += $"quick {got_there} ";
+    }
+}"#,
+        "entity Probe { Probe probe {} }",
+    );
+    game.host.record_history(60);
+    game.steps(20);
+    assert_eq!(game.text("said"), "quick true slow false ");
+    let reached = number(&game, "slow");
+    // A tick moves it by one.
+    assert!((8.0..=12.0).contains(&reached), "{reached}");
+    game.steps(10);
+    assert_eq!(number(&game, "slow"), reached);
+    game.host.rewind_to_tick(&mut game.world, 5).unwrap();
+    game.steps(25);
+    assert_eq!(game.text("said"), "quick true slow false ");
+    assert_eq!(number(&game, "slow"), reached);
+}
+
+/// A thousand fields on their way cost no memory in a tick.
+#[test]
+fn a_tick_with_many_tweens_does_not_allocate() {
+    let actors: String = (0..1000).map(|n| format!("entity A{n} {{ Probe probe {{}} }}\n")).collect();
+    let mut game = Game::new(
+        "behaviour Probe { var way: f32 = 0.0; on start() { tween(this.way, to: 100.0, time: 60s, ease: out_quad); } }",
+        &actors,
+    );
+    let input = TickInput::default();
+    game.steps(3);
+    let counts = horizon::measure_thread_allocations(|| {
+        for _ in 0..10 {
+            game.host.step(&mut game.world, DT, &input).unwrap();
+        }
+    })
+    .unwrap();
+    assert!(counts.count <= 20, "{} allocations in 10 ticks of 1,000 tweens", counts.count);
+}
+
+#[test]
+fn what_a_script_draws_is_there_for_its_ticks_and_no_part_of_the_game() {
+    let game = |draws: bool| {
+        let lines = if draws {
+            r#"if this.tick == 2 { debug.line(me.at, vec2(9.0, 9.0), 0xff4040); debug.text(me.at, "here"); }
+        if this.tick == 2 { debug.circle(me.at, 5.0, 0x40ff40, 100ms); }"#
+        } else {
+            ""
+        };
+        let script = format!("behaviour Probe {{ var tick: int = 0; on fixed_tick(dt) {{ this.tick += 1;\n{lines}\n}} }}");
+        Game::new(&script, "entity Probe { Probe probe {} }")
+    };
+    let mut game = game(true);
+    let count = |game: &Game| game.world.resources.get::<DebugDraw2D>().map_or(0, DebugDraw2D::len);
+    game.host.record_history(60);
+    let seen: Vec<_> = (0..10)
+        .map(|_| {
+            game.step();
+            count(&game)
+        })
+        .collect();
+    // 100 ms are six ticks and a bit.
+    assert_eq!(seen, [0, 3, 1, 1, 1, 1, 0, 0, 0, 0]);
+    // Hidden, they come and go as before, also when the world is another one.
+    let is_shown = |game: &Game| game.world.resources.get::<DebugDraw2D>().unwrap().is_shown();
+    assert!(is_shown(&game));
+    game.host.show_drawings(Some(&game.world), false);
+    assert!(!is_shown(&game));
+    game.world.resources.remove::<DebugDraw2D>();
+    game.host.rewind_to_tick(&mut game.world, 1).unwrap();
+    game.step();
+    assert_eq!((count(&game), is_shown(&game)), (3, false));
+    game.host.show_drawings(Some(&game.world), true);
+    assert!(is_shown(&game));
+    game.steps(8);
+    // Whoever looks at what was sees no more lines for it.
+    let probe = game.entity("Probe");
+    game.host.preview_replay(&mut game.world, DT, probe, 1, &Default::default()).unwrap();
+    assert_eq!(count(&game), 0);
+    let snapshot = |game: &Game| game.host.state_digest(&game.world).unwrap();
+    let before = snapshot(&game);
+    game.world.resources.get_or_default::<DebugDraw2D>().line(Vec2::ZERO, Vec2::ONE, horizon::core::Color::WHITE);
+    assert_eq!(snapshot(&game), before);
+}
+
+#[test]
+fn a_script_shakes_the_gamepad_and_a_preview_does_not() {
+    let mut game = Game::new(
+        "behaviour Probe { var tick: int = 0; on fixed_tick(dt) { this.tick += 1; if this.tick == 2 { input.rumble(0.6, 200ms); } } }",
+        "entity Probe { Probe probe {} }",
+    );
+    game.host.record_history(60);
+    game.step();
+    assert_eq!(game.host.take_rumble(), None);
+    game.step();
+    assert_eq!(game.host.take_rumble(), Some((0.6, 0.2)));
+    let probe = game.entity("Probe");
+    game.host.preview_replay(&mut game.world, DT, probe, 0, &Default::default()).unwrap();
+    assert_eq!(game.host.take_rumble(), None);
+}
+
+#[test]
+fn a_camera_follows_the_entity_it_names() {
+    let mut game = Game::new(
+        "behaviour Probe { var tick: int = 0; on fixed_tick(dt) { this.tick += 1; me.at = vec2(this.tick as f32, 0.0); \
+         if this.tick == 200 { destroy(me); } } }",
+        r#"entity Probe { Probe probe {} }
+        entity Camera { Camera2D view { follow: "Probe", viewport: (320, 180), damping: 8, deadzone: (24, 16) } }"#,
+    );
+    let place = |game: &Game| game.world.get::<Camera2DControllerComponent>(game.entity("Camera")).unwrap().camera.position;
+    game.steps(8);
+    assert_eq!(place(&game).x, 0.0, "the hero is still within the dead zone");
+    game.host.record_history(300);
+    game.steps(150);
+    let there = place(&game);
+    assert!(there.x > 100.0 && there.x < 158.0, "{there}");
+    game.steps(100);
+    let last = place(&game);
+    game.steps(20);
+    assert!(place(&game).x >= last.x && place(&game).x < 200.0, "it stays where the hero was");
+    game.host.rewind_to_tick(&mut game.world, 100).unwrap();
+    game.steps(58);
+    assert!((place(&game) - there).length() < 1e-3, "{} instead of {there}", place(&game));
+}
+
+const KEYS: &str = r#"behaviour Probe {
+    var shown: text = "";
+    var jumps: int = 0;
+    on ready { this.shown = $"{input.buttons_of(jump)[0]}"; }
+    on fixed_tick(dt) {
+        if input.pressed(jump) { this.jumps += 1; }
+        if input.pressed(menu) { this.change(); }
+        if input.pressed(use) { input.reset(jump); input.reset(use); }
+    }
+    func change() {
+        this.shown = "Press a key";
+        let button = await input.next_button();
+        input.rebind(jump, button);
+        this.shown = $"{input.buttons_of(jump)[0]} {input.buttons_of(use).length}";
+    }
+}"#;
+
+#[test]
+fn a_player_changes_a_key_and_finds_it_again() {
+    let folder = std::env::temp_dir().join(format!("horizon-keys-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let start = |jump: &str| {
+        let manifest = format!("project {{ actions: {{ jump: [{jump}], use: [E], menu: [M] }} }}");
+        Game::of(&manifest, KEYS, "entity Probe { Probe probe {} }", Some(folder.join("save.json")))
+    };
+    let buttons = |game: &mut Game| {
+        let all = game.host.take_buttons()?;
+        Some(all.into_iter().filter(|(name, _)| ["jump", "use"].contains(&&**name)).map(|(_, list)| list).collect::<Vec<_>>())
+    };
+    let mut game = start("Space, Pad.A");
+    game.host.record_history(60);
+    assert_eq!(buttons(&mut game), Some(vec!["Space, Pad.A".into(), "E".into()]));
+    game.step();
+    assert_eq!(buttons(&mut game), None, "nothing changed");
+    assert_eq!(game.text("shown"), "Space");
+    let press = |game: &mut Game, menu: bool, button: Option<&str>| {
+        let input = TickInput::default().with("menu", 0.0, menu, menu).with("jump", 0.0, false, false);
+        let input = TickInput { button: button.map(str::to_owned), ..input };
+        game.host.step(&mut game.world, DT, &input).unwrap();
+        game.host.wants_button()
+    };
+    // Escape changes nothing.
+    assert!(press(&mut game, true, None));
+    assert!(press(&mut game, false, None));
+    assert!(!press(&mut game, false, Some("Escape")));
+    assert_eq!((game.text("shown").as_str(), buttons(&mut game)), ("Space 1", None));
+    assert!(press(&mut game, true, None));
+    assert!(!press(&mut game, false, Some("E")));
+    assert_eq!(game.text("shown"), "E 0");
+    assert_eq!(buttons(&mut game), Some(vec!["E, Pad.A".into(), "".into()]));
+    // The same ticks end in the same state.
+    let end = game.host.tick();
+    let state = game.host.state_digest(&game.world).unwrap();
+    let probe = game.entity("Probe");
+    game.host.replay_from_tick(&mut game.world, DT, probe, 1, &Default::default()).unwrap();
+    assert_eq!((game.host.tick(), game.host.state_digest(&game.world).unwrap() == state), (end, true));
+    drop(game);
+    // The key stays changed when the project gives the action another one.
+    let mut game = start("K");
+    assert_eq!(buttons(&mut game), Some(vec!["E, Pad.A".into(), "".into()]));
+    // Until the player wants those of the project.
+    let input = TickInput::default().with("use", 0.0, true, true).with("jump", 0.0, false, false).with("menu", 0.0, false, false);
+    game.host.step(&mut game.world, DT, &input).unwrap();
+    assert_eq!(buttons(&mut game), Some(vec!["K".into(), "E".into()]));
+    drop(game);
+    let mut game = start("K, Pad.B");
+    assert_eq!(buttons(&mut game), Some(vec!["K, Pad.B".into(), "E".into()]));
+    drop(game);
+    std::fs::write(folder.join("options.json"), "{ broken").unwrap();
+    let mut game = start("K");
+    assert_eq!(buttons(&mut game), Some(vec!["K".into(), "E".into()]));
+    assert!(game.host.take_output().contains("keys can't be read"));
+    drop(game);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// Scripts that say in each tick what is to be played cost no memory for it, and neither does an entity that has a
+/// sound and an animation and no script.
+#[test]
+fn a_steady_tick_does_not_allocate() {
+    let actors: String = (0..200)
+        .map(|n| {
+            format!(
+                "entity A{n} {{ Sprite2D sprite {{ asset: \"assets/strip.sheet.hor\" }}, Animator2D animator {{}},
+                AudioSource2D sound {{ audio: \"assets/tone.wav\" }}, {} }}\n",
+                if n % 2 == 0 { "Probe probe {}" } else { "" }
+            )
+        })
+        .collect();
+    let mut game = Game::new(
+        "behaviour Probe { on fixed_tick(dt) { me.at = me.at + (1.0 * dt, 0.0); me.animator.play(\"run\"); } }",
+        &actors,
+    );
+    let input = TickInput::default();
+    game.steps(3);
+    let counts = horizon::measure_thread_allocations(|| {
+        for _ in 0..10 {
+            game.host.step(&mut game.world, DT, &input).unwrap();
+        }
+    })
+    .unwrap();
+    assert!(counts.count <= 20, "{} allocations in 10 ticks of 200 entities", counts.count);
+}

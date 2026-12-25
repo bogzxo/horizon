@@ -21,6 +21,33 @@ func destroy(target: dynamic) {
     destroy_queue[$"d{queue_seq}"] = target;
     queue_seq += 1;
 }
+// The last one first.
+var sounds_wanted: dynamic = null;
+func play_sound(sound: dynamic, at: dynamic, volume: dynamic, pitch: dynamic, bus: dynamic) {
+    sounds_wanted = new { sound: sound, at: at, volume: volume, pitch: pitch, bus: bus, before: sounds_wanted };
+}
+// The last one first, and the objects whose fields are on their way. The task has no parts. The host takes it before
+// tasks are delivered and ends it with the tween.
+var tweens_wanted: dynamic = null;
+var tweens_running: dynamic = null;
+func tween(target: dynamic, field: text, to: dynamic, time: dynamic, ease: dynamic): dynamic {
+    let task = all();
+    tweens_wanted = new { target: target, field: field, to: to, time: time, ease: ease, task: task, before: tweens_wanted };
+    return task;
+}
+// The last one first.
+var drawings_wanted: dynamic = null;
+class DebugView { public:
+    func line(from: dynamic, to: dynamic, color: dynamic, time: dynamic) { this._draw("line", from, to, color, time); }
+    func arrow(from: dynamic, to: dynamic, color: dynamic, time: dynamic) { this._draw("arrow", from, to, color, time); }
+    func box(at: dynamic, size: dynamic, color: dynamic, time: dynamic) { this._draw("box", at, size, color, time); }
+    func circle(at: dynamic, radius: dynamic, color: dynamic, time: dynamic) { this._draw("circle", at, radius, color, time); }
+    func text(at: dynamic, what: dynamic, color: dynamic, time: dynamic) { this._draw("text", at, $"{what}", color, time); }
+    func _draw(what: text, at: dynamic, to: dynamic, color: dynamic, time: dynamic) {
+        drawings_wanted = new { what: what, at: at, to: to, color: color, time: time, before: drawings_wanted };
+    }
+}
+let debug = DebugView();
 func quit() { quit_wanted = true; }
 // The compiler puts what goes along into `values`, with the names of the parameters.
 func change_scene(scene: dynamic, values: dynamic, fade: dynamic) {
@@ -39,7 +66,34 @@ func load(name: text): dynamic {
     if kept == null { return null; }
     return json.parse(kept);
 }
+// The buttons of each action as in project.hor. The way back of one with two ways has a minus before its name.
+let own_buttons: map<text, text> = __buttons(true);
+var buttons: map<text, text> = __buttons(false);
+// While a script waits for a button, the next one isn't for the game. The host says before each tick which it was.
+var button_wanted = false;
+var button_heard: dynamic = null;
+// The last one wins.
+var rumble_wanted: dynamic = null;
 class InputFrame { public:
+    func rumble(strength: dynamic, time: dynamic) {
+        rumble_wanted = new { strength: strength, time: time };
+    }
+    func next_button(): dynamic {
+        while (true) {
+            button_wanted = true;
+            // What was heard in this tick already was for somebody else.
+            await 1fr;
+            if (button_heard != null) return button_heard == "Escape" ? null : button_heard;
+        }
+        null
+    }
+    func rebind(action: text, button: dynamic, way: dynamic) { buttons = __rebound(buttons, action, button, way); }
+    func reset(action: text) { buttons = __reset(buttons, own_buttons, action); }
+    func buttons_of(action: text, way: dynamic): dynamic {
+        let all = buttons[way == "minus" ? $"-{action}" : action];
+        if (all == null || all == "") return [];
+        return core.text.split(all, ", ");
+    }
     var axes: map<text,
     f32> = {};
     var _held: map<text,
@@ -50,6 +104,7 @@ class InputFrame { public:
     func down(action: text): bool => this._held[action] ?? false;
     func held(action: text): bool => this._held[action] ?? false;
     func pressed(action: text): bool => this.edges[action] ?? false;
+    func pointer(): vec2 => vec2(this.axis("pointer_x"), this.axis("pointer_y"));
 }
 class WorldView { public:
     var by_tag: map<text,

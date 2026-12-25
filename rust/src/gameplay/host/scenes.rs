@@ -44,8 +44,16 @@ pub(super) struct Asked {
     /// What `change_scene` gave along, for the behaviours of the next scene.
     values: Global,
     /// What the game keeps, and whether a script changed it.
+    pub sounds: Global,
+    pub rumble: Global,
+    pub drawings: Global,
+    pub tweens: Global,
+    pub tweens_running: Global,
     pub saves: Global,
     pub saves_changed: Global,
+    pub buttons: Global,
+    pub button_wanted: Global,
+    pub button_heard: Global,
 }
 
 impl Asked {
@@ -55,8 +63,16 @@ impl Asked {
             quit: find("quit_wanted")?,
             scene: find("scene_wanted")?,
             values: find("scene_values")?,
+            sounds: find("sounds_wanted")?,
+            rumble: find("rumble_wanted")?,
+            drawings: find("drawings_wanted")?,
+            tweens: find("tweens_wanted")?,
+            tweens_running: find("tweens_running")?,
             saves: find("saves")?,
             saves_changed: find("saves_changed")?,
+            buttons: find("buttons")?,
+            button_wanted: find("button_wanted")?,
+            button_heard: find("button_heard")?,
         })
     }
 }
@@ -86,6 +102,8 @@ impl GameplayHost {
 
     /// Gives what is wrong with the scene they asked for.
     fn hear(&mut self) -> Result<Option<String>, Trap> {
+        self.hear_sounds()?;
+        self.hear_rumble()?;
         let Asked { quit, scene, values, .. } = self.globals.asked;
         if self.state.begun && self.state.entered.take().is_some() {
             // Whoever comes into the scene later has nothing from the door.
@@ -266,8 +284,14 @@ impl GameplayHost {
         let _ = heap.remove_field(self.globals.anchor, GIVEN);
         // What the last scripts of the old scene asked for has nothing to come to.
         self.take_queues()?;
-        self.vm.set_global(self.globals.asked.scene, Value::Null)?;
+        let Asked { scene, sounds, rumble, drawings, tweens, tweens_running, .. } = self.globals.asked;
+        for asked in [scene, sounds, rumble, drawings, tweens, tweens_running] {
+            self.vm.set_global(asked, Value::Null)?;
+        }
         self.vm.set_global(self.globals.asked.quit, Value::Bool(false))?;
+        for tween in &self.state.tweens {
+            self.vm.end_task(tween.task, hidl_runtime::PortableValue::Bool(false));
+        }
         self.wishes = Wishes::default();
         self.codecs = Some(standard_snapshot_codecs(assets.clone()).map_err(|e| GameplayError::Snapshot(e.to_string()))?);
         self.assets = assets;
@@ -288,11 +312,11 @@ impl GameplayHost {
         self.changes = Changes::default();
         self.names = Names::default();
         self.other_entities = true;
+        self.sounds.start_again();
         #[cfg(feature = "nanite")]
         {
             self.space.environment = None;
             self.space.contacts.clear();
-            self.space.sounds.clear();
             self.space.capture_mouse = None;
             self.space.cut = true;
             self.note_entities();

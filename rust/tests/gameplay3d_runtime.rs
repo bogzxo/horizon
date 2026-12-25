@@ -10,10 +10,10 @@ use horizon::{
     components2d::SceneLight2D,
     assets3d::AssetPath,
     components3d::{
-        Animator3D, Camera3D, Collider3D, GroundMasks3D, GroundPaint, GroundPart3D, Poses, RigidBody3D, WorldEnvironment3D, provide_rig,
+        Animator3D, Camera3D, Collider3D, GroundMasks3D, GroundPaint, GroundPart3D, ParticleEmitter3D, Poses, RigidBody3D, WorldEnvironment3D, provide_rig,
     },
     content::{ContentStore, MemorySource},
-    gameplay::{GameplayHost, Preset3D, ProjectFiles, ScriptProject, ScriptSource, ScriptTier, TickInput, set_scene_gravity},
+    gameplay::{GameplayHost, Preset3D, ProjectFiles, ScriptProject, ScriptSource, ScriptTier, SoundRequest, TickInput, set_scene_gravity},
     glam::{Affine3A, Vec2, Vec3},
     render3d::nanite::mesh3d::rig::{Bone, Clip, Joint, Placement, Rig},
     hidl::Value,
@@ -886,11 +886,10 @@ fn a_script_pushes_bodies_plays_sounds_and_takes_the_mouse() {
     );
     game.step();
     let horn = game.entity("Horn");
-    let sounds = |game: &mut Game| game.host.take_sounds().iter().map(|s| (s.entity, s.play)).collect::<Vec<_>>();
-    assert_eq!(sounds(&mut game), [(horn, true)]);
+    assert_eq!(game.host.take_sounds(), [SoundRequest::Play(horn)]);
     assert_eq!(game.host.take_mouse_capture(), Some(true));
     game.step();
-    assert_eq!(sounds(&mut game), [(horn, false)]);
+    assert_eq!(game.host.take_sounds(), [SoundRequest::Stop(horn)]);
     assert_eq!(game.host.take_mouse_capture(), None);
     game.step();
     let velocity = game.world.get::<RigidBody3D>(game.entity("Ball")).unwrap().velocity;
@@ -923,7 +922,7 @@ fn a_script_plays_animations() {
         this.tick += 1;
         let animator = nodes.Model.animator;
         if this.tick == 3 {
-            animator.play("Run", 0.25);
+            animator.play("Run", 250ms);
             this.seen = $"{animator.clip} {animator.time} {animator.playing}";
         }
         if this.tick == 6 { animator.play("Jump"); animator.speed = 2.0; }
@@ -962,6 +961,52 @@ fn a_script_plays_animations() {
     assert_eq!((now.clip.as_str(), now.playing), ("Wave", true));
     assert_eq!(game.text("seen"), "Wave true");
     assert_eq!(game.host.take_output(), "");
+}
+
+#[test]
+fn an_animation_that_is_asked_for_in_each_tick_goes_on() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    on fixed_tick(dt) {
+        this.tick += 1;
+        let animator = nodes.Model.animator;
+        animator.play("Run", 100ms);
+        if this.tick == 20 { animator.time = 0; }
+    }
+}"#,
+        ACTOR,
+    );
+    (0..19).for_each(|_| game.step());
+    assert!((animator(&game).time() - 19.0 * DT).abs() < 1e-4, "{}", animator(&game).time());
+    game.step();
+    assert!((animator(&game).time() - DT).abs() < 1e-4, "it begins anew: {}", animator(&game).time());
+    (0..5).for_each(|_| game.step());
+    assert!((animator(&game).time() - 6.0 * DT).abs() < 1e-4, "{}", animator(&game).time());
+}
+
+#[test]
+fn an_emitter_throws_what_a_script_says_and_again_after_going_back() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if this.tick == 3 { me.sparks.burst(20); me.sparks.burst(5); }
+    }
+}"#,
+        "entity Probe { Probe probe {}, ParticleEmitter3D sparks { rate: 0, burst_at_start: 7 } }",
+    );
+    let thrown = |game: &Game| game.world.get::<ParticleEmitter3D>(game.entity("Probe")).unwrap().thrown();
+    game.host.record_history(60);
+    (0..2).for_each(|_| game.step());
+    assert_eq!(thrown(&game), 7);
+    (0..4).for_each(|_| game.step());
+    assert_eq!(thrown(&game), 32);
+    game.host.rewind_to_tick(&mut game.world, 1).unwrap();
+    assert_eq!(thrown(&game), 7);
+    (0..5).for_each(|_| game.step());
+    assert_eq!(thrown(&game), 32);
 }
 
 /// A body, a neck and a head, with something to see around each.
@@ -1024,7 +1069,7 @@ fn the_end_of_an_animation_is_told_once_and_again_after_going_back() {
     on fixed_tick(dt) { this.tick += 1; }
     func on_finished(clip: text) {
         this.log += $"{clip}@{this.tick} ";
-        nodes.Model.animator.play("Idle", 0.1);
+        nodes.Model.animator.play("Idle", 100ms);
     }
 }
 behaviour Other { var log: text = ""; func on_finished(clip: text) { this.log += clip; } }"#,

@@ -160,6 +160,21 @@ impl Saves {
     }
 }
 
+/// Something else that a game keeps in the folder of its save, if there is one.
+pub(super) fn read_beside(save: Option<&PathBuf>, file: &str) -> Option<String> {
+    let path = save?.with_file_name(file);
+    let bytes = PlatformStorage::exists(&path).then(|| PlatformStorage::current().read(&path).ok()).flatten()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+impl Saves {
+    pub fn keep_beside(&mut self, file: &str, text: String) {
+        if let Some(path) = &self.path {
+            self.writer.write(path.with_file_name(file), text);
+        }
+    }
+}
+
 impl GameplayHost {
     /// Notes whether a script saved something, and writes it down if the last time is long enough ago.
     pub(super) fn hear_saves(&mut self) -> Result<(), Trap> {

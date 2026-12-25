@@ -17,12 +17,13 @@ use horizon_scene::{EntityId, World};
 
 use super::{
     convert::as_f64,
-    host::{GameplayError, entity_key, read_f32},
+    host::{GameplayError, Sounds, entity_key, read_f32},
+    plane2d::{layers_of, seconds},
     view3d::{read_vec3, vec3},
 };
 use crate::{
-    components3d::{Animator3D, Camera3D, Ground3D, GroundAsked, GroundMasks3D, Ragdoll3D, behind_the_pivot},
-    assets2d::{SceneSpec, layers},
+    components3d::{Animator3D, Camera3D, Ground3D, GroundAsked, GroundMasks3D, ParticleEmitter3D, Ragdoll3D, behind_the_pivot},
+    assets2d::SceneSpec,
     hidl::Value as Doc,
     physics3d::{ALL_LAYERS, CharacterState3D, Filter, Hit3D, Physics3D},
     render3d::{Camera, Projection3D},
@@ -142,28 +143,9 @@ impl Shared {
     fn filter(&self, heap: &Heap, layer: Option<&Value>) -> Result<Filter, Error> {
         let mask = match layer {
             None | Some(Value::Null) => ALL_LAYERS,
-            Some(layer) => self.layers_of(heap, layer)?,
+            Some(layer) => layers_of(&self.layers, heap, layer)?,
         };
         Ok(Filter { mask, exclude: self.asker, sensors: false })
-    }
-
-    /// The bits of a layer, or of a list of them.
-    fn layers_of(&self, heap: &Heap, value: &Value) -> Result<u32, Error> {
-        match value {
-            Value::Text(name) if name.as_str() == layers::ALL => Ok(ALL_LAYERS),
-            Value::Text(name) => layers::number_of(Some(&self.layers), name.as_str())
-                .map(|number| 1 << (number - 1))
-                .map_err(Error::Failed),
-            Value::Int(number) if (1..=layers::LAYERS as i64).contains(number) => Ok(1 << (number - 1)),
-            Value::List(list) | Value::Tuple(list) => {
-                let mut bits = 0;
-                for layer in heap.list(*list).map_err(|_| Error::Failed("the list of layers is gone".into()))? {
-                    bits |= self.layers_of(heap, layer)?;
-                }
-                Ok(bits)
-            }
-            _ => Err(Error::Failed("a layer is one of the project's names, or a number from 1 to 32".into())),
-        }
     }
 
     fn hit(&self, heap: &mut Heap, hit: Option<Hit3D>) -> Result<Value, Error> {
@@ -349,6 +331,7 @@ pub(super) enum Kind3D {
     Environment,
     Ground,
     Camera,
+    Particles,
 }
 
 impl Kind3D {
@@ -362,6 +345,7 @@ impl Kind3D {
             "Horizon.Rendering.WorldEnvironment3D" => Self::Environment,
             "Horizon.Rendering.Ground3D" => Self::Ground,
             "Horizon.Rendering.Camera3D" => Self::Camera,
+            "Horizon.Rendering.ParticleEmitter3D" => Self::Particles,
             _ => return None,
         })
     }
@@ -376,6 +360,7 @@ impl Kind3D {
             Self::Animator => "make_animator_view3d",
             Self::Ground => "make_ground_view3d",
             Self::Camera => "make_camera_view3d",
+            Self::Particles => "make_particles_view3d",
             Self::Environment => return None,
         })
     }
@@ -456,7 +441,8 @@ fn move_bones(heap: &mut Heap, view: Handle<Object>, world: &mut World, entity: 
         };
         if let (Some(bone), Some(does)) = (text("bone"), text("does")) {
             let what = fields.get("what").cloned().unwrap_or(Value::Null);
-            let share = fields.get("share").and_then(read_f32).filter(|share| share.is_finite());
+            // Beside `play` and `stop` it is the time to fade in.
+            let share = fields.get("share").and_then(seconds).filter(|share| share.is_finite());
             asked.push((bone, does, what, share, matches!(fields.get("again"), Some(Value::Bool(true)))));
         }
         last = fields.get("before").cloned().unwrap_or(Value::Null);
@@ -496,7 +482,7 @@ pub(super) fn animate(
                 Some(Value::Text(clip)) => clip.as_str().to_owned(),
                 _ => return Err(Trap::ExpectedReference),
             };
-            let fade = asked.get("fade").and_then(read_f32).filter(|fade| *fade > 0.0).unwrap_or(0.0);
+            let fade = asked.get("fade").and_then(seconds).filter(|fade| *fade > 0.0).unwrap_or(0.0);
             Some((clip, fade, matches!(asked.get("in_step"), Some(Value::Bool(true)))))
         }
         _ => None,
@@ -523,15 +509,6 @@ pub(super) fn animate(
     Ok(asked.map(|(clip, ..)| clip))
 }
 
-/// Whether a sound should start or stop, for the engine to carry out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct SoundRequest3D {
-    /// The entity with the [`AudioSource3D`](crate::components3d::AudioSource3D).
-    pub entity: EntityId,
-    /// Starts it, from the beginning if it plays already. Stops it otherwise.
-    pub play: bool,
-}
-
 /// Tells physics and `sounds` what a script asked of one component since the last time.
 pub(super) fn carry_out(
     kind: Kind3D,
@@ -539,17 +516,17 @@ pub(super) fn carry_out(
     view: Handle<Object>,
     world: &mut World,
     entity: EntityId,
-    sounds: &mut Vec<SoundRequest3D>,
+    sounds: &mut Sounds,
 ) -> Result<(), Trap> {
     let (field, nothing) = match kind {
         Kind3D::Character => ("_leave", Value::Bool(false)),
         Kind3D::Rigid | Kind3D::Ragdoll => ("_pushes", Value::Null),
-        Kind3D::Audio => ("_sound", Value::Null),
+        Kind3D::Particles => ("_burst", Value::Null),
+        Kind3D::Audio => return sounds.take_from(heap, view, entity),
         Kind3D::Animator | Kind3D::Environment | Kind3D::Ground | Kind3D::Camera => return Ok(()),
     };
     let asked = match heap.object(view)?.get(field) {
-        None | Some(Value::Null | Value::Bool(false)) if kind != Kind3D::Audio => return Ok(()),
-        None | Some(Value::Null) => return Ok(()),
+        None | Some(Value::Null | Value::Bool(false)) => return Ok(()),
         Some(asked) => asked.clone(),
     };
     heap.set_field(view, field, nothing)?;
@@ -557,7 +534,11 @@ pub(super) fn carry_out(
         (Kind3D::Character, Value::Bool(true)) => {
             world.resources.get_or_default::<Physics3D>().leave_floor(entity);
         }
-        (Kind3D::Audio, Value::Bool(play)) => sounds.push(SoundRequest3D { entity, play }),
+        (Kind3D::Particles, count) => {
+            if let (Some(count), Some(emitter)) = (read_f32(&count), world.get_mut::<ParticleEmitter3D>(entity)) {
+                emitter.burst(count.max(0.0) as u32);
+            }
+        }
         (Kind3D::Rigid | Kind3D::Ragdoll, mut last) => {
             let mut pushes = Vec::new();
             while let Value::Object(push) = last {

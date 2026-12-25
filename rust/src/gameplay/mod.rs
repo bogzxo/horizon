@@ -12,6 +12,7 @@ mod native;
 mod physics3d;
 #[cfg(feature = "nanite")]
 mod pipeline3d;
+mod plane2d;
 mod project;
 mod replay;
 mod ring;
@@ -21,7 +22,7 @@ pub use binding::{ScriptBinding, register_script_types};
 pub(crate) use binding::register_snapshot_codecs;
 pub use host::{
     GameplayError, GameplayHost, PRELUDE_PATH, ReloadReport, SceneChange, ScriptFault, ScriptSource, TickInput, Went,
-    save_file, scene_problems,
+    SoundBus, SoundRequest, save_file, scene_problems,
 };
 pub use input::{InputBinder, parse_manifest_actions};
 pub use native::{
@@ -29,7 +30,7 @@ pub use native::{
     native_image,
 };
 #[cfg(feature = "nanite")]
-pub use physics3d::{SoundRequest3D, set_scene_gravity};
+pub use physics3d::set_scene_gravity;
 #[cfg(feature = "nanite")]
 pub use pipeline3d::{Pipeline3D, Preset3D};
 pub use project::{DirFiles, META, Pack, PackSource, ProjectFiles, ScriptProject};

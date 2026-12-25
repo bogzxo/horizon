@@ -206,8 +206,12 @@ impl GameplayHost {
         let fault = self.fault().cloned();
         let output = self.take_output();
         let wishes = self.take_wishes();
+        let (sounds, rumble) = (self.take_sounds(), self.take_rumble());
         #[cfg(feature = "nanite")]
-        let asked = (self.take_sounds(), self.take_mouse_capture());
+        let capture = self.take_mouse_capture();
+        let drawings = world.resources.remove::<crate::components2d::DebugDraw2D>();
+        #[cfg(feature = "audio")]
+        let mixer = world.resources.remove::<std::sync::Arc<horizon_audio::AudioMixer>>();
         let recording = std::mem::replace(&mut self.recording, false);
 
         let (done, restored) = self.quietly(|host| {
@@ -218,8 +222,19 @@ impl GameplayHost {
         self.set_fault(fault);
         self.set_output(output);
         self.set_wishes(wishes);
+        self.set_sounds(sounds);
+        self.set_rumble(rumble);
         #[cfg(feature = "nanite")]
-        self.set_requests(asked);
+        self.set_mouse_capture(capture);
+        world.resources.remove::<crate::components2d::DebugDraw2D>();
+        if let Some(drawings) = drawings {
+            world.resources.insert(drawings);
+        }
+        // Without it nothing that starts in there is heard.
+        #[cfg(feature = "audio")]
+        if let Some(mixer) = mixer {
+            world.resources.insert(mixer);
+        }
         restored?;
         done
     }

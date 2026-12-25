@@ -371,6 +371,9 @@ pub struct ScriptProject {
     /// Where the scripts' `save` keeps things, such as [`save_file`](super::save_file) says. Without it a game forgets
     /// everything when it ends.
     pub saves: Option<PathBuf>,
+    /// What the row of numbers begins with that chance gives, for a run that is to be the same as another. Without it
+    /// every game throws its dice differently.
+    pub seed: Option<i64>,
 }
 
 impl ScriptProject {
@@ -415,6 +418,7 @@ impl ScriptProject {
             manifest,
             published: files.is_published(),
             saves: None,
+            seed: None,
         }
     }
 }

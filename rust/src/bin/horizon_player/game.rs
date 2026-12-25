@@ -75,10 +75,17 @@ pub struct Game {
     scene: Arc<SceneSpec>,
     registry: Registry,
     #[cfg(feature = "scripting")]
-    actions: Vec<String>,
+    pub actions: Vec<String>,
     #[cfg(feature = "scripting")]
-    is_3d: bool,
+    pub is_3d: bool,
+    /// Who plays a game that nobody hears.
+    #[cfg(feature = "scripting")]
+    pub made_up: Option<MadeUp>,
 }
+
+/// Gives the input of each tick.
+#[cfg(feature = "scripting")]
+pub type MadeUp = Rc<RefCell<dyn FnMut() -> TickInput>>;
 
 /// What a game that runs tells about itself.
 pub struct Progress {
@@ -126,6 +133,8 @@ impl Game {
             actions: files.actions,
             #[cfg(feature = "scripting")]
             is_3d,
+            #[cfg(feature = "scripting")]
+            made_up: None,
         })
     }
 
@@ -135,7 +144,14 @@ impl Game {
         let _ = hears;
         let progress = Progress { result: Rc::new(RefCell::new(Ok(()))), ticks: Rc::new(Cell::new(0)), leave: Rc::default() };
         #[cfg(feature = "scripting")]
-        let actions = self.actions.clone();
+        let input_binder = hears.then(|| {
+            let binder = InputBinder::new(self.actions);
+            let mut binder = if self.is_3d { binder.in_3d() } else { binder };
+            if let Some(buttons) = self.scripts.as_ref().and_then(|host| host.borrow_mut().take_buttons()) {
+                binder.set_buttons(&buttons);
+            }
+            binder
+        });
         let player = Player {
             title: self.title,
             assets: self.assets,
@@ -144,15 +160,13 @@ impl Game {
             #[cfg(feature = "scripting")]
             gameplay: self.scripts,
             #[cfg(feature = "scripting")]
-            input_binder: hears
-                .then(|| InputBinder::new(self.actions))
-                .map(|binder| if self.is_3d { binder.in_3d() } else { binder }),
+            input_binder,
             #[cfg(feature = "scripting")]
             has_mouse: false,
             #[cfg(feature = "scripting")]
             mid_tick: false,
             #[cfg(feature = "scripting")]
-            way: Way { name: self.name, config: self.config.clone(), actions, is_3d: self.is_3d, hears, ..Way::default() },
+            way: Way { name: self.name, config: self.config.clone(), hears, made_up: self.made_up, ..Way::default() },
             result: progress.result.clone(),
             leave: progress.leave.clone(),
             fixed_ticks: progress.ticks.clone(),
@@ -275,12 +289,15 @@ impl Player {
             if resources.get::<horizon::gameplay::Pipeline3D>().copied().unwrap_or_default() != look {
                 resources.insert(look);
             }
-            let sounds = host.take_sounds();
-            if !sounds.is_empty() {
-                let requests = ctx.world.resources.get_or_default::<horizon::sound3d::SoundRequests3D>();
-                for sound in sounds {
-                    if sound.play { requests.play(sound.entity) } else { requests.stop(sound.entity) }
-                }
+        }
+        host.play_sounds(ctx.world);
+        if let Some((strength, seconds)) = host.take_rumble() {
+            ctx.commands.rumble(strength, seconds);
+        }
+        if let Some(binder) = &mut self.input_binder {
+            binder.listen(host.wants_button());
+            if let Some(buttons) = host.take_buttons() {
+                binder.set_buttons(&buttons);
             }
         }
     }
@@ -342,6 +359,7 @@ impl Scene2DApp for Player {
         #[cfg(feature = "scripting")]
         if let Some(binder) = &mut self.input_binder {
             binder.observe(ctx.input);
+            SceneLayouts::be_deaf(ctx.world, binder.listens());
             let used = SceneLayouts::take_used(ctx.world);
             binder.leave_out(&used.keys, &used.buttons, &used.pads);
             if self.has_mouse && !ctx.commands.has_pointer() {
@@ -350,7 +368,7 @@ impl Scene2DApp for Player {
                 if ctx.input.button(MouseButton::Left).pressed {
                     ctx.commands.grab_pointer(true);
                 }
-            } else if self.has_mouse && ctx.input.key(Key::Escape).pressed {
+            } else if self.has_mouse && !binder.listens() && ctx.input.key(Key::Escape).pressed {
                 binder.leave_out(&[Key::Escape], &[], &[]);
                 ctx.commands.grab_pointer(false);
             }
@@ -429,7 +447,7 @@ impl Scene2DApp for Player {
             }
             let mut input = match &mut self.input_binder {
                 Some(binder) => binder.take_tick_input_for(ctx.input, dt),
-                None => TickInput::default(),
+                None => self.way.made_up.as_ref().map_or_else(TickInput::default, |player| player.borrow_mut()()),
             };
             input.said = said;
             if let Err(fault) = host.begin_tick(ctx.world, &input) {
@@ -533,10 +551,9 @@ const FADE: f32 = 0.4;
 struct Way {
     name: Option<String>,
     config: EngineConfig,
-    actions: Vec<String>,
-    is_3d: bool,
     /// Whether somebody plays. Otherwise a scene is read at once, so that every run has the same ticks.
     hears: bool,
+    made_up: Option<MadeUp>,
     /// Whether there was a scene before this one.
     followed: bool,
     /// Whether that one had the mouse locked, and this one hasn't said yet what it wants.
@@ -670,14 +687,13 @@ impl Player {
             self.way.hears.then(|| SceneTransition::crossfade(0.0))
         };
         let has_mouse = self.has_mouse;
-        let binder = InputBinder::new(self.way.actions.clone());
         let player = Self {
             title: opened.title,
             assets: opened.assets,
             scene: opened.scene,
             registry: Registry::standard(),
             gameplay: self.gameplay.clone(),
-            input_binder: self.way.hears.then(|| if self.way.is_3d { binder.in_3d() } else { binder }),
+            input_binder: self.input_binder.as_ref().map(InputBinder::anew),
             has_mouse,
             mid_tick: false,
             result: self.result.clone(),
@@ -686,9 +702,8 @@ impl Player {
             way: Way {
                 name: self.way.name.clone(),
                 config: opened.config,
-                actions: self.way.actions.clone(),
-                is_3d: self.way.is_3d,
                 hears: self.way.hears,
+                made_up: self.way.made_up.clone(),
                 followed: true,
                 brought_mouse: has_mouse,
                 ..Way::default()

@@ -3,6 +3,9 @@
 mod output;
 #[path = "horizon_player/game.rs"]
 mod game;
+#[cfg(feature = "scripting")]
+#[path = "horizon_player/repeat.rs"]
+mod repeat;
 
 use std::{
     cell::{Cell, RefCell},
@@ -41,7 +44,7 @@ use horizon::{
 use game::entry_scene_from_manifest;
 use game::{Files, Game, Player, Progress};
 
-const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--pack FILE.hpak] [--bridge ENDPOINT] [--headless-ticks N] [--verify-replay N] [--vm | --no-aot] [--wait-for-debugger] [--emit-hni FILE] [--emit-shaders FILE]\n  --vm, --no-aot  run the scripts on the bytecode VM, not from the game's NativeAOT image\n  --wait-for-debugger  with --bridge, let no tick begin before a debugger said where to stop, for up to 10 s\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni\n  --emit-shaders  write the shaders that DX12 compiled on this computer in the last days and exit;\n                  as shaders.dxil beside a program they make its first start seconds shorter";
+const USAGE: &str = "Usage: horizon-player [--project DIR] [--scene PATH] [--pack FILE.hpak] [--bridge ENDPOINT] [--headless-ticks N] [--verify-replay N] [--repeat FILE [--sums-every N] [--keep-state TICK]] [--vm | --no-aot] [--wait-for-debugger] [--emit-hni FILE] [--emit-shaders FILE]\n  --vm, --no-aot  run the scripts on the bytecode VM, not from the game's NativeAOT image\n  --wait-for-debugger  with --bridge, let no tick begin before a debugger said where to stop, for up to 10 s\n  --repeat        with --headless-ticks, let a made-up player play. The first run writes FILE,\n                  and the next one says whether it goes the same way\n  --emit-hni      write a NativeAOT image of the scripts for this processor and exit; the game\n                  takes it from __hpak__/native/<arch>.hni\n  --emit-shaders  write the shaders that DX12 compiled on this computer in the last days and exit;\n                  as shaders.dxil beside a program they make its first start seconds shorter";
 
 #[derive(Clone)]
 struct Options {
@@ -58,6 +61,9 @@ struct Options {
     wait_for_debugger: bool,
     #[cfg(feature = "scripting")]
     emit_hni: Option<PathBuf>,
+    /// The file, how many ticks lie between two sums, and the tick whose state is kept.
+    #[cfg(feature = "scripting")]
+    repeat: Option<(PathBuf, u32, Option<u32>)>,
     #[cfg(all(feature = "nanite", target_os = "windows"))]
     emit_shaders: Option<PathBuf>,
 }
@@ -71,6 +77,8 @@ fn options() -> Result<Option<Options>, String> {
     let mut verify_replay = None;
     #[cfg(feature = "scripting")]
     let (mut vm, mut wait_for_debugger, mut emit_hni) = (false, false, None);
+    #[cfg(feature = "scripting")]
+    let (mut repeat, mut sums_every, mut keep_state) = (None, 600, None);
     #[cfg_attr(not(all(feature = "nanite", target_os = "windows")), allow(unused_mut))]
     let mut emit_shaders: Option<PathBuf> = None;
     let mut args = env::args_os().skip(1);
@@ -105,6 +113,11 @@ fn options() -> Result<Option<Options>, String> {
             emit_hni = Some(PathBuf::from(value));
             continue;
         }
+        #[cfg(feature = "scripting")]
+        if key == "--repeat" {
+            repeat = Some(PathBuf::from(value));
+            continue;
+        }
         #[cfg(all(feature = "nanite", target_os = "windows"))]
         if key == "--emit-shaders" {
             emit_shaders = Some(PathBuf::from(value));
@@ -122,11 +135,19 @@ fn options() -> Result<Option<Options>, String> {
             "--verify-replay" => {
                 verify_replay = Some(value.parse().map_err(|_| "invalid replay tick count")?)
             }
+            #[cfg(feature = "scripting")]
+            "--sums-every" => sums_every = value.parse().map_err(|_| "invalid tick count")?,
+            #[cfg(feature = "scripting")]
+            "--keep-state" => keep_state = Some(value.parse().map_err(|_| "invalid tick")?),
             _ => return Err(format!("unknown argument {key}")),
         }
     }
     if verify_replay.is_some() && headless_ticks.is_none() {
         return Err("--verify-replay requires --headless-ticks".into());
+    }
+    #[cfg(feature = "scripting")]
+    if repeat.is_some() && headless_ticks.is_none() {
+        return Err("--repeat requires --headless-ticks".into());
     }
     if project.is_some() && pack.is_some() {
         return Err("pass either --project or --pack, not both".into());
@@ -160,6 +181,8 @@ fn options() -> Result<Option<Options>, String> {
         wait_for_debugger,
         #[cfg(feature = "scripting")]
         emit_hni,
+        #[cfg(feature = "scripting")]
+        repeat: repeat.map(|file| (file, sums_every, keep_state)),
         #[cfg(all(feature = "nanite", target_os = "windows"))]
         emit_shaders,
     }))
@@ -745,6 +768,8 @@ struct Loaded {
     scope: SceneAssets,
     #[cfg(feature = "scripting")]
     gameplay: Option<Rc<RefCell<GameplayHost>>>,
+    #[cfg(feature = "scripting")]
+    repeat: Option<repeat::Repeat>,
     progress: Progress,
     dt: f32,
 }
@@ -847,7 +872,26 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
     if files.scripts.is_3d && options.headless_ticks.is_none() {
         horizon::prepare_3d();
     }
+    #[cfg(feature = "scripting")]
+    let repeat = match &options.repeat {
+        Some((file, every, keep)) => Some(repeat::Repeat::open(file, *every, *keep)?),
+        None => None,
+    };
+    #[cfg(feature = "scripting")]
+    let files = {
+        let mut files = files;
+        files.scripts.seed = repeat.as_ref().map(repeat::Repeat::seed);
+        files
+    };
     let mut read = Game::read(files)?;
+    #[cfg(feature = "scripting")]
+    if let Some(repeat) = &repeat {
+        let mut player = repeat::Inputs::new(repeat.seed(), &read.actions, read.is_3d);
+        read.made_up = Some(Rc::new(RefCell::new(move || player.next())));
+        if let Some(host) = &read.scripts {
+            repeat.begin(&mut host.borrow_mut());
+        }
+    }
     #[cfg(feature = "scripting")]
     let gameplay = read.scripts.clone();
     #[cfg(feature = "scripting")]
@@ -937,6 +981,9 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
             let local = local.with_registry(move |work| work(lent.borrow().registry()));
             let (scripts, root) = (host_rc.clone(), options.project.clone());
             let root = root.and_then(|root| Some(root.canonicalize().ok()?.to_str()?.trim_start_matches(r"\\?\").to_owned()));
+            let drawn = host_rc.clone();
+            let local = local
+                .with_drawings(move |engine, on| drawn.borrow_mut().show_drawings(engine.scenes.world(), on));
             let mut began = None;
             let local = local.with_debugger(move |engine, message| {
                 let mut host = scripts.borrow_mut();
@@ -985,6 +1032,8 @@ fn load(options: &Options) -> Result<Loaded, Box<dyn std::error::Error>> {
         scope,
         #[cfg(feature = "scripting")]
         gameplay,
+        #[cfg(feature = "scripting")]
+        repeat,
         progress,
         dt,
     })
@@ -1076,6 +1125,8 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
         scope,
         #[cfg(feature = "scripting")]
         gameplay,
+        #[cfg(feature = "scripting")]
+        mut repeat,
         progress,
         dt,
     } = load(&options)?;
@@ -1093,12 +1144,20 @@ fn run(options: Options) -> Result<(), Box<dyn std::error::Error>> {
             engine.config.max_delta = step;
             let scene = engine.scenes.generation;
             engine.tick(step);
+            #[cfg(feature = "scripting")]
+            if let (Some(repeat), Some(host), Some(world)) = (&mut repeat, &gameplay, engine.scenes.world_mut()) {
+                repeat.note(&mut host.borrow_mut(), world)?;
+            }
             #[cfg(feature = "nanite")]
             if engine.scenes.generation != scene {
                 wait_for_models(&mut engine);
             }
         }
         let ended = engine.exiting();
+        #[cfg(feature = "scripting")]
+        if let Some(repeat) = repeat {
+            repeat.finish()?;
+        }
         let world = engine.scenes.world_mut().ok_or("scene did not start")?;
         let completed = progress.ticks.get();
         #[cfg(feature = "scripting")]
