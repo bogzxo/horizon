@@ -14,7 +14,7 @@ use horizon_scene::{EntityId, Transform3D, World};
 use crate::scene2d::EditedByHand;
 
 use super::{
-    host::{GameplayError, GameplayHost, ScriptFault, ScriptSource, TickInput},
+    host::{GameplayError, GameplayHost, ScriptFault, ScriptSource, TickInput, Voices},
     ring::RingEntry,
 };
 
@@ -211,7 +211,8 @@ impl GameplayHost {
         let (sounds, rumble) = (self.take_sounds(), self.take_rumble());
         #[cfg(feature = "nanite")]
         let capture = self.take_mouse_capture();
-        let drawings = world.resources.remove::<crate::components2d::DebugDraw2D>();
+        let drawings = self.take_drawings(world);
+        let voices = Voices::take(world);
         #[cfg(feature = "audio")]
         let mixer = world.resources.remove::<std::sync::Arc<horizon_audio::AudioMixer>>();
         let recording = std::mem::replace(&mut self.recording, false);
@@ -235,10 +236,8 @@ impl GameplayHost {
         self.set_rumble(rumble);
         #[cfg(feature = "nanite")]
         self.set_mouse_capture(capture);
-        world.resources.remove::<crate::components2d::DebugDraw2D>();
-        if let Some(drawings) = drawings {
-            world.resources.insert(drawings);
-        }
+        self.put_drawings(world, drawings);
+        voices.give_back(world);
         // Without it nothing that starts in there is heard.
         #[cfg(feature = "audio")]
         if let Some(mixer) = mixer {
@@ -300,12 +299,15 @@ impl GameplayHost {
         let before = self.trail_between(entity, from_tick, to_tick);
         self.rewind_to_tick(world, from_tick)?;
         let mut after = Vec::with_capacity(inputs.len() + 1);
+        let sounds = self.take_sounds();
         let fault = self.quietly(|host| {
             host.apply_change(world, entity, change)?;
             host.ring_mut().truncate_after(from_tick);
             after.extend(pose_of(world, entity, from_tick));
             Ok::<_, GameplayError>(host.run_inputs(world, dt, entity, &inputs, &mut after))
-        })?;
+        });
+        self.catch_up_sounds(world, sounds);
+        let fault = fault?;
         // Whoever looks at what was doesn't want the game to end or go elsewhere over it.
         self.take_wishes();
         let excess = after.len().saturating_sub(TRAIL_LIMIT);

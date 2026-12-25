@@ -77,7 +77,7 @@ pub use reloads::Reloaded;
 use reloads::{Made, Reloads};
 mod sounds;
 pub use sounds::{SoundBus, SoundRequest};
-pub(super) use sounds::Sounds;
+pub(super) use sounds::{Sounds, Voices};
 mod tweens;
 use tweens::Tween;
 mod stops;
@@ -4265,6 +4265,7 @@ impl GameplayHost {
         self.refresh_hooks();
         self.fault = None;
         self.wishes = Wishes::default();
+        self.forget_drawings(world);
         self.note_entities();
         #[cfg(feature = "nanite")]
         {
@@ -4445,7 +4446,10 @@ impl GameplayHost {
         self.reloadable()?;
         let before = fault.tick.saturating_sub(1);
         if self.ring().get(before).is_some() {
-            self.rewind_with_edits(world, before)?;
+            let voices = Voices::take(world);
+            let rewound = self.rewind_with_edits(world, before);
+            voices.give_back(world);
+            rewound?;
         }
         self.fault = None;
         let done = self.swap_scripts(world, edits, made);

@@ -2468,6 +2468,16 @@ impl GameEngine {
             assets.written(path);
             assets.reload(path);
         }
+        #[cfg(feature = "audio")]
+        if let Some(assets) = self.resources.get::<crate::assets2d::Assets2D>() {
+            let changed = assets.store().resolve_path(path);
+            for layer in self.scenes.layers.iter_mut().chain(self.scenes.persistent.values_mut()) {
+                let resources = &mut layer.world.resources;
+                let scope = resources.get::<crate::assets2d::SceneAssets>().cloned();
+                let read = |path: &str| scope.as_ref()?.sound(path).ok();
+                horizon_audio::renew_sounds(resources, |known| assets.store().resolve_path(known) == changed, read);
+            }
+        }
         // What is wrong with a map stands in its component.
         _ = self.show_edited_maps();
         #[cfg(feature = "nanite")]

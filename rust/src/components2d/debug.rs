@@ -134,6 +134,11 @@ impl DebugDraw2D {
         goes_on
     }
 
+    /// Takes away the shapes that count ticks, for a world that went to another tick.
+    pub fn forget_ticks(&self) {
+        self.entries.borrow_mut().retain(|entry| matches!(entry.remaining, Remaining::Seconds(_)));
+    }
+
     /// Whether [`flush`](Self::flush) paints. Without it the shapes come and go as they do otherwise.
     pub fn set_shown(&self, shown: bool) {
         self.hidden.set(!shown);

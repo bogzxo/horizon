@@ -177,7 +177,7 @@ pub(super) fn carry_out(
 }
 
 /// Of one burst. The emitter has a limit of its own, but works through all that it is asked for.
-const MOST_PARTICLES: f32 = 100_000.0;
+pub(super) const MOST_PARTICLES: f32 = 100_000.0;
 
 /// A length of time as it comes from a script.
 pub(super) fn seconds(time: &Value) -> Option<f32> {

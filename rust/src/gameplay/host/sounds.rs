@@ -1,6 +1,8 @@
 //! The sounds that scripts ask for, by the component of an entity or with `play_sound`, which needs none, and the shaking
 //! of a gamepad. Nothing here
 //! belongs to the state of a game: what was heard isn't heard again when the game goes back, and a preview is silent.
+use std::collections::HashSet;
+
 use glam::Vec3;
 use hidl_compiler::{Program, mir::Op};
 use hidl_runtime::{Handle, Heap, Object, Trap, Value};
@@ -32,6 +34,43 @@ pub enum SoundBus {
     #[default]
     Effects,
     Interface,
+}
+
+/// What the sources of a 2D scene are playing, while the world is somewhere else for a moment. Those of a 3D scene play on
+/// by themselves.
+pub(in crate::gameplay) struct Voices {
+    #[cfg(feature = "audio")]
+    held: horizon_audio::HeldVoices2D,
+}
+
+impl Voices {
+    #[cfg_attr(not(feature = "audio"), allow(unused_variables))]
+    pub fn take(world: &mut World) -> Self {
+        Self {
+            #[cfg(feature = "audio")]
+            held: horizon_audio::HeldVoices2D::take(world),
+        }
+    }
+
+    #[cfg_attr(not(feature = "audio"), allow(unused_variables))]
+    pub fn give_back(self, world: &mut World) {
+        #[cfg(feature = "audio")]
+        self.held.give_back(world);
+    }
+}
+
+/// Whether the source of an entity plays on until somebody stops it.
+#[cfg_attr(not(feature = "audio"), allow(unused_variables))]
+fn is_loop(world: &World, entity: EntityId) -> bool {
+    #[cfg(feature = "audio")]
+    if let Some(source) = world.get::<horizon_audio::SceneAudioSource2D>(entity) {
+        return source.source.looping;
+    }
+    #[cfg(all(feature = "audio", feature = "nanite"))]
+    if let Some(source) = world.get::<crate::components3d::AudioSource3D>(entity) {
+        return source.looping;
+    }
+    false
 }
 
 /// The requests that nobody has taken yet.
@@ -84,6 +123,21 @@ impl Sounds {
         self.asked.truncate(count);
     }
 
+    /// The ticks that asked for these ran one after the other in a moment. What ended meanwhile isn't heard any more, and
+    /// only music that goes on is. `before` were there already.
+    pub fn catch_up(&mut self, world: &World, before: Vec<SoundRequest>) {
+        self.rumble = None;
+        let mut known = HashSet::new();
+        let mut last: Vec<_> = std::mem::replace(&mut self.asked, before).into_iter().rev().filter(|one| match one {
+            SoundRequest::Once { .. } => false,
+            SoundRequest::Stop(entity) => known.insert(*entity),
+            SoundRequest::Play(entity) => known.insert(*entity) && is_loop(world, *entity),
+        }).collect();
+        while let Some(one) = last.pop() {
+            self.ask(one);
+        }
+    }
+
     /// Another scene begins, which has files of its own.
     pub fn start_again(&mut self) {
         self.asked.clear();
@@ -107,7 +161,7 @@ impl GameplayHost {
         let wanted = self.globals.asked.sounds;
         let Value::Object(mut last) = *self.vm.global(wanted)? else { return Ok(()) };
         self.vm.set_global(wanted, Value::Null)?;
-        let mut asked = Vec::new();
+        let (mut asked, mut nowhere) = (Vec::new(), None);
         let heap = self.vm.heap();
         loop {
             let fields = heap.object(last)?;
@@ -117,18 +171,26 @@ impl GameplayHost {
                 at => read_vec2(heap, at).map(|at| at.extend(0.0)),
             });
             if let Some(Value::Text(file)) = fields.get("sound") {
-                let (file, at) = (file.as_str().to_owned(), at.filter(|at| at.is_finite()));
+                let file = file.as_str().to_owned();
                 let bus = match fields.get("bus") {
                     Some(Value::Text(bus)) if bus.as_str() == "music" => SoundBus::Music,
                     Some(Value::Text(bus)) if bus.as_str() == "interface" => SoundBus::Interface,
                     _ => SoundBus::Effects,
                 };
-                asked.push(SoundRequest::Once { file, at, volume: number("volume"), pitch: number("pitch"), bus });
+                // Without a place it would be heard everywhere.
+                if at.is_some_and(|at| !at.is_finite()) {
+                    nowhere = Some(file);
+                } else {
+                    asked.push(SoundRequest::Once { file, at, volume: number("volume"), pitch: number("pitch"), bus });
+                }
             }
             let Some(&Value::Object(before)) = fields.get("before") else { break };
             last = before;
         }
         asked.into_iter().rev().for_each(|one| self.sounds.ask(one));
+        if let Some(file) = nowhere {
+            self.say(format!("play_sound {file}: the place it is to be heard from is not a number"));
+        }
         Ok(())
     }
 
@@ -164,6 +226,11 @@ impl GameplayHost {
     /// Puts back what was not taken yet, in the place of what a preview asked for.
     pub(in crate::gameplay) fn set_sounds(&mut self, sounds: Vec<SoundRequest>) {
         self.sounds.asked = sounds;
+    }
+
+    /// See [`Sounds::catch_up`].
+    pub(in crate::gameplay) fn catch_up_sounds(&mut self, world: &World, before: Vec<SoundRequest>) {
+        self.sounds.catch_up(world, before);
     }
 
     /// Lets the scripts be heard. Whoever draws `world` calls it after each tick.
@@ -228,6 +295,20 @@ impl GameplayHost {
         use horizon_audio::{ActiveAudioListener2D, AudioBus, AudioMixer, AudioSource2D, SceneAudioSource2D};
         match request {
             SoundRequest::Play(entity) => {
+                // A script may have given it another file, and one that went back has none loaded.
+                if let Some(source) = world.get::<SceneAudioSource2D>(entity)
+                    && source.source.clip.is_none()
+                    && !source.sound_path.is_empty()
+                    && let Some(assets) = world.resources.get::<crate::assets2d::SceneAssets>()
+                {
+                    match assets.sound(&source.sound_path) {
+                        Ok(clip) => SceneAudioSource2D::give_clip(world, entity, clip),
+                        Err(error) => {
+                            let problem = format!("AudioSource2D {}: {error}", source.sound_path);
+                            return self.say(problem);
+                        }
+                    }
+                }
                 if let Some(source) = world.get_mut::<SceneAudioSource2D>(entity) {
                     source.play();
                 }

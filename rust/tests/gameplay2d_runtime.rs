@@ -9,7 +9,7 @@ use horizon::{
     components2d::{Animator2D, DebugDraw2D, ParticleEmitter, SpriteRenderer},
     camera::Camera2DControllerComponent,
     content::{ContentStore, MemorySource},
-    gameplay::{GameplayHost, ProjectFiles, ScriptProject, TickInput},
+    gameplay::{GameplayHost, ProjectFiles, ScriptProject, ScriptSource, SoundRequest, TickInput},
     glam::Vec2,
     hidl::Value,
     scene::{EntityId, World},
@@ -392,6 +392,27 @@ fn a_script_looks_with_rays_and_circles() {
     assert_eq!(game.text("near"), "Floor Wall ", "without the one who asks");
 }
 
+/// The checker refuses it for a `Hit2D`, and what is `dynamic` can be one.
+#[test]
+fn a_tween_of_what_can_not_change_is_said_and_the_game_goes_on() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if this.tick != 3 { return; }
+        let hit: dynamic = physics2d.raycast(me.at, vec2(1.0, 0.0), 100.0);
+        tween(hit.distance, to: 0.0, time: 1s);
+    }
+}"#,
+        ROOM,
+    );
+    game.steps(10);
+    assert_eq!(number(&game, "tick"), 10.0);
+    let said = game.host.take_output();
+    assert!(said.contains("tween of `distance`: the fields of a struct can't be changed"), "{said}");
+}
+
 #[test]
 fn a_script_finds_the_place_under_the_pointer() {
     let mut game = Game::new(
@@ -627,6 +648,27 @@ fn a_tween_that_takes_too_long_is_given_up() {
     assert_eq!(number(&game, "slow"), reached);
 }
 
+/// The saved script has another kind of value there, which the tween knows nothing of.
+#[test]
+fn a_tween_ends_when_a_saved_script_changes_its_field() {
+    let script = |way: &str, seen: &str| {
+        format!(
+            "behaviour Probe {{\n    var way: {way};\n    var seen: text = \"\";\n    var end: text = \"\";\n    on ready {{ \
+             let got_there = await tween(this.way, to: 100.0, time: 10s); this.end = $\"{{got_there}}\"; }}\n    \
+             on fixed_tick(dt) {{ this.seen = $\"{{{seen}}}\"; }}\n}}"
+        )
+    };
+    let mut game = Game::new(&script("f32 = 0.0", "this.way > 0.0"), "entity Probe { Probe probe {} }");
+    game.steps(20);
+    assert_eq!((game.text("seen").as_str(), game.text("end").as_str()), ("true", ""));
+    // Only the field and who reads it are others, or the tween itself would be refused.
+    let saved = script("vec2 = vec2(3.0, 4.0)", "this.way.x + this.way.y").replace("tween(this.way", "tween(this.other");
+    let saved = saved.replace("var seen", "var other: f32 = 0.0;\n    var seen");
+    game.host.reload_scripts(&mut game.world, &[ScriptSource::new("scripts/Probe.hor", saved)]).unwrap();
+    game.steps(5);
+    assert_eq!((game.text("seen").as_str(), game.text("end").as_str()), ("7", "false"));
+}
+
 /// A thousand fields on their way cost no memory in a tick.
 #[test]
 fn a_tick_with_many_tweens_does_not_allocate() {
@@ -685,10 +727,104 @@ fn what_a_script_draws_is_there_for_its_ticks_and_no_part_of_the_game() {
     let probe = game.entity("Probe");
     game.host.preview_replay(&mut game.world, DT, probe, 1, &Default::default()).unwrap();
     assert_eq!(count(&game), 0);
+    // What there was goes on for as long as it was to, though nothing is drawn in between.
+    game.host.rewind_to_tick(&mut game.world, 1).unwrap();
+    game.steps(2);
+    assert_eq!(count(&game), 1);
+    game.host.preview_replay(&mut game.world, DT, probe, 2, &Default::default()).unwrap();
+    assert_eq!(count(&game), 1);
+    game.steps(3);
+    assert_eq!(count(&game), 1);
+    // A tick before has not drawn it.
+    game.host.rewind_to_tick(&mut game.world, 1).unwrap();
+    assert_eq!(count(&game), 0);
+    game.steps(8);
+    assert_eq!(count(&game), 0);
     let snapshot = |game: &Game| game.host.state_digest(&game.world).unwrap();
     let before = snapshot(&game);
     game.world.resources.get_or_default::<DebugDraw2D>().line(Vec2::ZERO, Vec2::ONE, horizon::core::Color::WHITE);
     assert_eq!(snapshot(&game), before);
+}
+
+/// A shot in every tick, and music that a script starts.
+const SHOTS: &str = r#"behaviour Probe {
+    var tick: int = 0;
+    on fixed_tick(dt) {
+        this.tick += 1;
+        play_sound("assets/tone.wav");
+        scene.Horn.sound.play();
+        if this.tick == 5 { scene.Music.sound.play(); }
+        if this.tick == 7 { input.rumble(0.5, 1s); }
+    }
+}"#;
+const BAND: &str = r#"entity Probe { Probe probe {} }
+    entity Horn { AudioSource2D sound { audio: "assets/tone.wav", spatialize: false } }
+    entity Music { AudioSource2D sound { audio: "assets/tone.wav", spatialize: false, loop: true } }"#;
+
+#[test]
+fn the_sounds_of_a_replay_are_not_heard_together() {
+    let mut game = Game::new(SHOTS, BAND);
+    game.host.record_history(60);
+    game.steps(30);
+    game.host.take_rumble();
+    let probe = game.entity("Probe");
+    game.host.replay_from_tick(&mut game.world, DT, probe, 1, &Default::default()).unwrap();
+    assert_eq!(game.host.take_rumble(), None);
+    let sounds = game.host.take_sounds();
+    assert_eq!(sounds, [SoundRequest::Play(game.entity("Music"))], "only what goes on");
+}
+
+#[test]
+fn a_preview_lets_the_sounds_play_on() {
+    let mut game = Game::new(SHOTS, BAND);
+    game.host.record_history(60);
+    game.steps(10);
+    game.loudest();
+    let music = |game: &Game| {
+        let source = game.world.get::<SceneAudioSource2D>(game.entity("Music")).unwrap();
+        (source.source.handle(), source.playback_position())
+    };
+    let before = (music(&game), game.mixer.playing());
+    assert!(before.0.1.is_some_and(|place| place > 0.0), "{before:?}");
+    let probe = game.entity("Probe");
+    game.host.preview_replay(&mut game.world, DT, probe, 1, &Default::default()).unwrap();
+    assert_eq!((music(&game), game.mixer.playing()), before);
+    // As the player does it for a click on an entity.
+    game.host.last_pose_writer(&mut game.world, DT, probe);
+    game.world.update(DT);
+    assert_eq!((music(&game), game.mixer.playing()), before);
+}
+
+#[test]
+fn a_script_gives_a_source_another_file() {
+    let mut game = Game::new(
+        r#"behaviour Probe {
+    var tick: int = 0;
+    on fixed_tick(dt) {
+        this.tick += 1;
+        if this.tick == 2 { scene.Horn.sound.audio = "assets/tone.wav"; scene.Horn.sound.play(); }
+        if this.tick == 4 { scene.Horn.sound.audio = "assets/gone.wav"; scene.Horn.sound.play(); }
+        if this.tick == 6 { play_sound("assets/tone.wav", at: vec2(sqrt(-1.0), 0.0)); }
+    }
+}"#,
+        "entity Probe { Probe probe {} } entity Horn { AudioSource2D sound { spatialize: false } }",
+    );
+    game.host.record_history(60);
+    game.steps(2);
+    assert!(game.is_playing("Horn") && game.loudest() > 0.1);
+    game.steps(2);
+    let said = game.host.take_output();
+    assert!(said.contains("AudioSource2D assets/gone.wav"), "{said}");
+    // One that goes back has lost its sound, and has it again when it is to play.
+    game.host.rewind_to_tick(&mut game.world, 1).unwrap();
+    assert!(!game.is_playing("Horn"));
+    game.steps(1);
+    assert!(game.is_playing("Horn") && game.loudest() > 0.1);
+    game.steps(4);
+    game.mixer.stop_all();
+    game.loudest();
+    assert_eq!(game.loudest(), 0.0, "a place that is none is not everywhere");
+    assert!(game.host.take_output().contains("play_sound assets/tone.wav"));
 }
 
 #[test]

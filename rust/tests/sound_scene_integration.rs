@@ -219,3 +219,58 @@ fn bundled_stream_loops_and_stops_offline() {
     mixer.stop(handle, 0.0);
     assert!(!mixer.is_playing(handle));
 }
+
+/// So many samples of a wave file.
+fn wave(samples: u32) -> Vec<u8> {
+    let mut out = b"RIFF".to_vec();
+    out.extend((36 + samples * 2).to_le_bytes());
+    out.extend(b"WAVEfmt ");
+    out.extend(16u32.to_le_bytes());
+    out.extend([1u16, 1].map(u16::to_le_bytes).concat());
+    out.extend([RATE, RATE * 2].map(u32::to_le_bytes).concat());
+    out.extend([2u16, 16].map(u16::to_le_bytes).concat());
+    out.extend(b"data");
+    out.extend((samples * 2).to_le_bytes());
+    out.extend((0..samples).flat_map(|_| 9_000i16.to_le_bytes()));
+    out
+}
+
+#[test]
+fn a_sound_that_was_edited_is_heard_by_the_sources_made_afterwards() {
+    let folder = std::env::temp_dir().join(format!("horizon-edited-sound-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("bell.wav"), wave(4_800)).unwrap();
+    let scene = r#"scene 2d
+entity bell { AudioSource2D sound { audio: "bell.wav", loop: true, autoplay: true, spatialize: false } }"#;
+    std::fs::write(folder.join("stage.hor"), scene).unwrap();
+    let mut engine = GameEngine::default();
+    let source = horizon::content::DiskSource::with_root(&folder);
+    engine.resources.insert(Assets2D::new(Arc::new(ContentStore::new(Arc::new(source)))));
+    engine.install_offline_audio(RATE);
+    engine.start(Empty);
+    engine.tick(0.016);
+    engine.replace_asset_scene("stage.hor", Registry::standard(), None, false, |e| panic!("{e}"));
+    engine.tick(0.016);
+    engine.tick(0.016);
+
+    // It has only the name of its file, like one that goes back in time.
+    let add = |engine: &mut GameEngine| {
+        let world = engine.scenes.world_mut().unwrap();
+        let owner = world.spawn("another");
+        let mut source = SceneAudioSource2D::new(Default::default(), None).with_sound_path("bell.wav");
+        source.autoplay = true;
+        let source = world.add(owner, source).unwrap();
+        engine.tick(0.016);
+        let world = engine.scenes.world().unwrap();
+        world.component::<SceneAudioSource2D>(source).unwrap().source.clip.as_ref().map(Sound::frames)
+    };
+    assert_eq!(add(&mut engine), Some(4_800));
+    std::fs::write(folder.join("bell.wav"), wave(9_600)).unwrap();
+    engine.file_changed("bell.wav");
+    assert_eq!(add(&mut engine), Some(9_600));
+    // Half of a file is no sound, and what was there stays.
+    std::fs::write(folder.join("bell.wav"), b"RIFF").unwrap();
+    engine.file_changed("bell.wav");
+    assert_eq!(add(&mut engine), Some(9_600));
+    std::fs::remove_dir_all(folder).unwrap();
+}

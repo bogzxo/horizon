@@ -291,6 +291,7 @@ impl TileMap {
             dependencies: Vec::new(),
             directory: directory.to_owned(),
             painted: None,
+            reach: Default::default(),
         };
         let ways: Vec<TileFlip> = painted.kinds.iter().map(|(_, way)| *way).collect();
         // A large map has a million signs, and nearly all of them are plain ones.

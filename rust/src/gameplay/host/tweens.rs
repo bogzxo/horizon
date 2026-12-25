@@ -2,7 +2,7 @@
 //! before the scripts run. The list belongs to the state of a game, so going back leads into the middle of one. Each has a
 //! task, which a script can wait for or cancel. It gives `true` when the field got there, and `false` when another tween
 //! took it over or its entity is gone.
-use std::collections::HashMap;
+use std::{collections::HashMap, ops::ControlFlow};
 
 use glam::{Quat, Vec4};
 use hidl_runtime::{Handle, Heap, Object, PortableValue, TaskId, Text, Trap, Value};
@@ -205,8 +205,13 @@ struct Place {
 const NEARLY: f64 = 1e-4;
 
 impl Tween {
-    /// Moves it on by so many seconds. Whether it is there.
-    fn go_on(&mut self, heap: &mut Heap, seconds: f64) -> Result<bool, Trap> {
+    /// Moves it on by so many seconds. It breaks off with whether it is there.
+    fn go_on(&mut self, heap: &mut Heap, seconds: f64) -> Result<ControlFlow<bool>, Trap> {
+        // A script that was saved may have another kind of value there now, or no such field.
+        let now = heap.object(self.target)?.get(self.field.as_str());
+        if now.and_then(|now| Form::of(now, self.form == Form::Hex)).is_none_or(|(form, _)| form != self.form) {
+            return Ok(ControlFlow::Break(false));
+        }
         self.age += seconds;
         let is_there = self.age + NEARLY >= self.length;
         let lanes = if is_there {
@@ -215,7 +220,7 @@ impl Tween {
             self.form.between(self.from, self.to, self.easing.apply((self.age / self.length) as f32))
         };
         heap.set_field(self.target, self.field.as_str(), self.form.write(lanes))?;
-        Ok(is_there)
+        Ok(if is_there { ControlFlow::Break(true) } else { ControlFlow::Continue(()) })
     }
 }
 
@@ -237,8 +242,8 @@ impl GameplayHost {
             let mut got_there = false;
             if tween.entity.is_none_or(|entity| world.contains(entity)) {
                 match tween.go_on(vm.heap_mut(), f64::from(dt)) {
-                    Ok(false) => return true,
-                    Ok(true) => got_there = true,
+                    Ok(ControlFlow::Continue(())) => return true,
+                    Ok(ControlFlow::Break(there)) => got_there = there,
                     Err(trap) => fault = Some(trap),
                 }
             }
@@ -297,7 +302,12 @@ impl GameplayHost {
         let name = field.as_str();
         let is_color = place.component.as_ref().is_some_and(|ty| ty.kind_of(name) == Some(PropertyKind::Color));
         let heap = self.vm.heap();
-        let now = heap.object(target).map_err(|trap| trap.to_string())?.get(name).ok_or("there is no such field")?;
+        let fields = heap.object(target).map_err(|trap| trap.to_string())?;
+        let now = fields.get(name).ok_or("there is no such field")?;
+        // The checker says so too, unless it was reached through a `dynamic`.
+        if fields.shape().is_some() {
+            return Err(Trap::ReadOnlyRecord.to_string());
+        }
         let (form, from) = Form::of(now, is_color).ok_or("it holds nothing that has values in between")?;
         let to = form.read(heap, &to).ok_or("it can't become what `to` says")?;
         let length = f64::from(seconds(&time).ok_or("`time` is a time, such as `0.5s`")?);

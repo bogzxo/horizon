@@ -601,7 +601,11 @@ impl GameplayHost {
         let input = self.last_input().clone();
         let program = self.vm.shared_program().clone();
         let (printed, sounds) = self.stops.began;
-        self.rewind_to_tick(world, before).map_err(|e| self.host_error(e))?;
+        // Its sounds weren't to be heard yet, and those of the ticks before play on.
+        let voices = Voices::take(world);
+        let rewound = self.rewind_to_tick(world, before);
+        voices.give_back(world);
+        rewound.map_err(|e| self.host_error(e))?;
         // That it went on belongs to the first run too.
         if let Some(guest) = &mut self.stops.guest {
             guest.take_messages();

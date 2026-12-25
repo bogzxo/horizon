@@ -597,6 +597,9 @@ fn handle_time_travel(
         "step" => {
             host.step_forward(world, dt, &TickInput::default())
                 .map_err(|e| e.to_string())?;
+            // Now, or all steps would be heard together when the game goes on.
+            host.play_sounds(world);
+            host.take_rumble();
             Ok(status_json(&host.time_travel_status()))
         }
         "step_back" => {

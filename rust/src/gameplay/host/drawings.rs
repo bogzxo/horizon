@@ -30,6 +30,29 @@ impl GameplayHost {
         }
     }
 
+    /// The world goes to another tick, whose scripts have drawn something else.
+    pub(super) fn forget_drawings(&mut self, world: &World) {
+        if std::mem::take(&mut self.has_drawn)
+            && let Some(drawings) = world.resources.get::<DebugDraw2D>()
+        {
+            drawings.forget_ticks();
+        }
+    }
+
+    /// Takes away all that is to be seen for as long as a preview runs, see [`put_drawings`](Self::put_drawings).
+    pub(in crate::gameplay) fn take_drawings(&mut self, world: &mut World) -> (Option<DebugDraw2D>, bool) {
+        (world.resources.remove(), std::mem::take(&mut self.has_drawn))
+    }
+
+    /// Puts it back in the place of what the preview has drawn.
+    pub(in crate::gameplay) fn put_drawings(&mut self, world: &mut World, (drawings, has_drawn): (Option<DebugDraw2D>, bool)) {
+        world.resources.remove::<DebugDraw2D>();
+        if let Some(drawings) = drawings {
+            world.resources.insert(drawings);
+        }
+        self.has_drawn = has_drawn;
+    }
+
     /// Whether what scripts draw is to be seen, here and in the scenes that follow. They go on drawing without it.
     pub fn show_drawings(&mut self, world: Option<&World>, shown: bool) {
         self.hides_drawings = !shown;

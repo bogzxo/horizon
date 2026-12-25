@@ -247,8 +247,8 @@ fn layer_color(
 }
 
 /// The columns and rows (counted from the first of the map, `0..width` and `0..height`) a layer
-/// moved by `moved` can show in the world `view`, two tiles of slack each side for tiles drawn
-/// bigger than their cell (the draw checks each tile against the view again). The rows count down from the top of the map while the world goes up, so the
+/// moved by `moved` can show in the world `view`, with two tiles of slack each side, and more where
+/// tiles are drawn bigger than that (the draw checks each tile against the view again). The rows count down from the top of the map while the world goes up, so the
 /// top of the view is the first row and its bottom the last: both corners are worked out and
 /// ordered, which also holds for a map with a `left` and `top` that are not 0 and a view that
 /// reaches past the map in every direction. `min > max` means nothing is in view.
@@ -256,13 +256,15 @@ pub(crate) fn visible_cells(map: &TileMap, view: Rect, moved: Vec2) -> (i32, i32
     // The view in the space of the layer, which `moved` took away from the map.
     let a = map.world_to_tile(view.min() - moved);
     let b = map.world_to_tile(view.max() - moved);
-    let first = |p: i32, q: i32, start: i32| p.min(q).saturating_sub(start).saturating_sub(2);
-    let last = |p: i32, q: i32, start: i32| p.max(q).saturating_sub(start).saturating_add(2);
+    let first = |p: i32, q: i32, start: i32, more: i32| p.min(q).saturating_sub(start).saturating_sub(more.max(2));
+    let last = |p: i32, q: i32, start: i32, more: i32| p.max(q).saturating_sub(start).saturating_add(more.max(2));
+    // A tile that stands out to the right is seen from cells that lie to the left of the view.
+    let reach = map.reach();
     (
-        first(a.0, b.0, map.left).max(0),
-        last(a.0, b.0, map.left).min(map.width - 1),
-        first(a.1, b.1, map.top).max(0),
-        last(a.1, b.1, map.top).min(map.height - 1),
+        first(a.0, b.0, map.left, reach.right).max(0),
+        last(a.0, b.0, map.left, reach.left).min(map.width - 1),
+        first(a.1, b.1, map.top, reach.down).max(0),
+        last(a.1, b.1, map.top, reach.up).min(map.height - 1),
     )
 }
 
@@ -512,6 +514,38 @@ mod tests {
         );
         let nan = Rect::from_min_size(Vec2::NAN, Vec2::splat(16.));
         let _ = visible_cells(&map, nan, Vec2::ZERO);
+    }
+
+    /// Its foot is below the view, and to the left of it.
+    #[test]
+    fn a_tile_that_is_larger_than_its_cell_is_seen_from_far_away() {
+        // The map begins with its first tile, which is far above.
+        let rows = format!("\"x\", {}", "\".\", ".repeat(38));
+        let painted = |size: &str| {
+            let text = format!(
+                "tiles {{ size: (16, 16), sets: {{ a: {{ image: \"a.png\", size: {size}, kinds: {{ x: {{ tile: (0, 0) }} }} }} }}, \
+                 layers: {{ a: {{ rows: [{rows}\"x{}x\"] }} }} }}",
+                ".".repeat(38)
+            );
+            TileMap::read_painted(&text, "maps/a.tiles.hor").unwrap_or_else(|error| panic!("{error}"))
+        };
+        let foot = 39;
+        let sees = |map: &TileMap, row: i32, col: i32| {
+            let view = around(map, map.left + col, map.top + row, 1., 1.);
+            let (first_col, last_col, first_row, last_row) = visible_cells(map, view, Vec2::ZERO);
+            ((first_col..=last_col).contains(&0), (first_row..=last_row).contains(&foot))
+        };
+        let small = painted("(16, 16)");
+        assert_eq!((small.width, small.height), (40, 40));
+        assert_eq!(small.reach(), Default::default());
+        assert_eq!((sees(&small, foot - 5, 5), sees(&small, foot - 2, 2)), ((false, false), (true, true)));
+        // Five cells above its own.
+        let tree = painted("(16, 96)");
+        assert_eq!(sees(&tree, foot - 5, 5), (true, true));
+        assert_eq!(sees(&tree, foot - 7, 7), (false, false));
+        let wide = painted("(96, 16)");
+        assert_eq!(sees(&wide, foot, 5), (true, true));
+        assert_eq!(sees(&wide, foot, 7), (false, true));
     }
 
     #[test]

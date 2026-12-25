@@ -18,7 +18,7 @@ use horizon_scene::{EntityId, World};
 use super::{
     convert::as_f64,
     host::{GameplayError, Sounds, entity_key, read_f32},
-    plane2d::{layers_of, seconds},
+    plane2d::{MOST_PARTICLES, layers_of, seconds},
     view3d::{read_vec3, vec3},
 };
 use crate::{
@@ -536,7 +536,7 @@ pub(super) fn carry_out(
         }
         (Kind3D::Particles, count) => {
             if let (Some(count), Some(emitter)) = (read_f32(&count), world.get_mut::<ParticleEmitter3D>(entity)) {
-                emitter.burst(count.max(0.0) as u32);
+                emitter.burst(count.clamp(0.0, MOST_PARTICLES) as u32);
             }
         }
         (Kind3D::Rigid | Kind3D::Ragdoll, mut last) => {

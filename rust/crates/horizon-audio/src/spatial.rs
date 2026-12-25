@@ -124,6 +124,17 @@ impl AudioSource2D {
         self.handle
     }
 
+    /// Hands over what is playing. The source knows nothing of it any more.
+    #[cfg(feature = "scene")]
+    pub(crate) fn take_handle(&mut self) -> SoundHandle {
+        std::mem::replace(&mut self.handle, SoundHandle::NONE)
+    }
+
+    #[cfg(feature = "scene")]
+    pub(crate) fn set_handle(&mut self, handle: SoundHandle) {
+        self.handle = handle;
+    }
+
     pub fn compute_spatial(&self, source_pos: Vec2, listener_pos: Vec2) -> (f32, f32) {
         compute_spatial(
             source_pos,

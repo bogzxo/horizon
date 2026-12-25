@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::OnceLock};
 
 use glam::{Vec2, Vec3, Vec4};
 use roxmltree::Document;
@@ -473,6 +473,18 @@ pub struct TileMap {
     pub(crate) directory: String,
     /// Of a map that is from a `.tiles.hor`.
     pub(crate) painted: Option<crate::painted::Painted>,
+    /// See [`TileMap::reach`].
+    #[serde(skip)]
+    pub(crate) reach: OnceLock<TileReach>,
+}
+
+/// How many cells beyond its own the largest tiles of a map take on each side.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TileReach {
+    pub(crate) left: i32,
+    pub(crate) right: i32,
+    pub(crate) up: i32,
+    pub(crate) down: i32,
 }
 
 impl TileMap {
@@ -667,6 +679,7 @@ impl TileMap {
             dependencies: Vec::new(),
             directory: directory.to_owned(),
             painted: None,
+            reach: OnceLock::new(),
         };
 
         // measure
@@ -1121,6 +1134,30 @@ impl TileMap {
     /// loops that only look at it use [`tile_ref`](Self::tile_ref), which borrows the same.
     pub fn resolve_tile(&self, gid: u32) -> Option<TileMapTile> {
         self.tile_ref(gid).map(|tile| tile.to_owned())
+    }
+
+    /// How far tiles stand out of their cells. It is worked out once, as the tilesets of a map stay what they are.
+    pub(crate) fn reach(&self) -> TileReach {
+        *self.reach.get_or_init(|| {
+            let mut reach = TileReach::default();
+            for set in &self.tilesets {
+                // All tiles of one picture have the same size.
+                let first = set.image_path.is_some().then_some(0);
+                let ids = first.into_iter().chain(set.tiles.keys().copied().filter(|_| first.is_none()));
+                for tile in ids.filter_map(|id| self.tile_ref(set.first_gid + id)) {
+                    // One that is turned has its sides the other way round.
+                    let size = if self.is_painted() { Vec2::splat(tile.size.max_element()) } else { tile.size };
+                    let least = (tile.offset / self.tile_size).floor();
+                    let most = ((tile.offset + size) / self.tile_size).ceil() - 1.0;
+                    // What is not a number becomes 0.
+                    reach.left = reach.left.max((-least.x) as i32);
+                    reach.down = reach.down.max((-least.y) as i32);
+                    reach.right = reach.right.max(most.x as i32);
+                    reach.up = reach.up.max(most.y as i32);
+                }
+            }
+            reach
+        })
     }
 
     /// The tile of a GID borrowed from the tileset: no strings, properties or collision are
