@@ -279,7 +279,7 @@ impl WeatherSound {
 }
 
 /// The loops that are there by now.
-pub(crate) fn decoded() -> impl Iterator<Item = &'static Sound> {
+pub(crate) fn decoded<'a>() -> impl Iterator<Item = &'a Sound> {
     LOOPS.iter().filter_map(OnceLock::get)
 }
 

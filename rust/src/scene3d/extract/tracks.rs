@@ -5,8 +5,9 @@ use std::collections::HashMap;
 
 use glam::{Vec2, Vec3};
 
-use crate::components3d::{Footsteps3D, Physics3D};
+use crate::components3d::Footsteps3D;
 use crate::nature::{Happening, Happenings, Outside, What};
+use crate::physics3d::Physics3D;
 use crate::render3d::tracks::{Ground, Press};
 use crate::scene::{EntityId, World};
 
