@@ -28,6 +28,11 @@ pub(crate) fn made_of_painted(world: &World, on: EntityId, painted: impl FnOnce(
         .unwrap_or_default()
 }
 
+/// What the collider alone says.
+pub(crate) fn collider_made_of(entity: &Entity) -> Option<MadeOf> {
+    said(entity, |collider: &Collider3D| collider.made_of)
+}
+
 fn said<T: Component>(entity: &Entity, of: impl Fn(&T) -> MadeOf) -> Option<MadeOf> {
     entity.enabled_components::<T>().find_map(|one| of(one).known())
 }
