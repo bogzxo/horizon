@@ -231,6 +231,8 @@ pub struct Ui {
     smooth: bool,
     autoscroll: Option<Autoscroll>,
     pub(crate) autoscroll_speed: f32,
+    /// How much further a notch of the wheel goes, see [`set_scroll_speed`](Self::set_scroll_speed).
+    scroll_speed: f32,
     redraw_after: Option<f32>,
     clipboard: Option<String>,
     viewport: Rect,
@@ -367,6 +369,7 @@ impl Ui {
             smooth: false,
             autoscroll: None,
             autoscroll_speed: 1.0,
+            scroll_speed: 1.0,
             redraw_after: None,
             clipboard: None,
             viewport: Rect::ZERO,
@@ -4056,7 +4059,13 @@ impl Ui {
     }
 
     fn route_scroll(&mut self, event: &Event, scroll: &Scroll, out: &mut FrameOutput) {
-        use horizon_input::ScrollPhase;
+        use horizon_input::{ScrollPhase, ScrollUnit};
+        let is_wheel = scroll.phase == ScrollPhase::None && scroll.unit != ScrollUnit::Pixels;
+        let faster = (self.scroll_speed != 1.0 && is_wheel && !event.modifiers.primary()).then(|| {
+            let scroll = Scroll { delta: scroll.delta * self.scroll_speed, ..*scroll };
+            (Event { event: InputEvent::Scroll(scroll), ..event.clone() }, scroll)
+        });
+        let (event, scroll) = faster.as_ref().map_or((event, scroll), |(event, scroll)| (event, scroll));
         // A deferred finger has no mouse hover. The scroll carries the original
         // hit point even when the moving finger leaves the module or lifts.
         let from = self.scroll_from(scroll);
@@ -4696,6 +4705,13 @@ impl Ui {
 
     pub fn appearance(&self) -> Appearance {
         self.appearance
+    }
+
+    /// How far a notch of the mouse wheel scrolls, 1 for as far as the system says. A finger moves what is under it
+    /// by its own way, so touch and touchpads stay as they are, and so does the wheel with Ctrl, which zooms. Set it
+    /// on the outermost `Ui` only, the ones inside its widgets get what comes from it.
+    pub fn set_scroll_speed(&mut self, speed: f32) {
+        self.scroll_speed = if speed.is_finite() { speed.clamp(0.1, 10.0) } else { 1.0 };
     }
 
     /// Let the system's light or dark and its accent colour choose the theme, as the C# UI does on a Mac.
@@ -5836,6 +5852,27 @@ mod tests {
             modifiers: Modifiers::default(),
             mouse: Vec2::ZERO,
         }
+    }
+
+    #[test]
+    fn a_wheel_scrolls_as_far_as_it_is_set_to_and_zooms_as_before() {
+        let mut ui = Ui::new();
+        let id = ui.add(Probe::default());
+        ui.set_scroll_speed(3.0);
+        let view = Rect::new(0.0, 0.0, 200.0, 100.0);
+        ui.update(&InputState::default(), view, 0.016);
+        let mut plain = scroll_event(Vec2::new(0.0, 2.0));
+        plain.mouse = ui.bounds(id).unwrap().center();
+        let mut zooms = plain.clone();
+        (zooms.modifiers.control, zooms.modifiers.super_key) = (true, true);
+        let mut touchpad = plain.clone();
+        let points = Scroll { unit: horizon_input::ScrollUnit::Pixels, ..Scroll::lines(Vec2::new(0.0, 7.0)) };
+        touchpad.event = InputEvent::Scroll(points);
+        for event in [plain, zooms, touchpad] {
+            ui.route_event_for_test(&event);
+        }
+        let seen = ui.get::<Probe>(id).unwrap().seen_text.borrow().clone();
+        assert_eq!(seen, "scroll:6scroll:2scroll:7");
     }
 
     #[test]
